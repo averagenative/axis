@@ -984,7 +984,7 @@ What the portal's container can reach differs by example:
 | Example | The portal reaches | How |
 | --- | --- | --- |
 | [Traefik, Compose](examples/traefik/README.md#the-request-portal) | The daemon's portal port, and Traefik's ports, where every request from the portal's address gets 403 | The portal's two networks are internal, and the portal has a fixed address on each. The portal API listens on the daemon's address on the shared network. The main port listens on the daemon's address on Traefik's network, so nothing answers it on a network that the portal is on. The portal shares a network with Traefik, and Traefik routes to Axis: a router refuses the portal's address whatever it asks for, and `AXIS_PORTAL_PEERS` holds the portal's address on both networks, so Axis refuses a login that Traefik forwards for the portal. |
-| [Kubernetes](examples/kubernetes/README.md#the-request-portal) | The daemon's portal port and the cluster's DNS only, if your network plugin enforces NetworkPolicy | A NetworkPolicy allows that port and nothing else. `AXIS_PORTAL_PEERS` is the range that the portal's pods have addresses in, which your network plugin must give them. Without enforced policies, the portal's pod reaches every pod: Axis still refuses a login from the portal's range, directly or through the ingress controller. |
+| [Kubernetes](examples/kubernetes/README.md#the-request-portal) | The daemon's portal port and the cluster's DNS only, if your network plugin enforces NetworkPolicy | A NetworkPolicy allows that port and nothing else. `AXIS_PORTAL_PEERS` is the range that the portal's pods have addresses in, which your network plugin must give them. Without enforced policies, the portal's pod reaches every pod: Axis still refuses a login from the portal's range directly, and through the ingress controller where the controller sees the pod's own address (not through the controller's Service, whose cluster address kube-proxy rewrites to the node's: see the example's README). |
 | [Podman Quadlet](examples/quadlet/README.md#the-request-portal) | The daemon's portal port and its main port | The shared network is internal, so the portal reaches the daemon and nothing else. The portal API listens on the daemon's address on that network. The main port listens on every address, so the portal's container can open the login page, the static files and the probes of Axis. `AXIS_PORTAL_PEERS` holds the portal's address, so a login from it is refused. This example cannot close the main port to the portal: see its README. |
 
 The minimal and full-stack Compose examples and the run commands have no
@@ -1197,11 +1197,24 @@ limit of failed logins in an hour or its limit of requests in a day. The
   Podman and published ports. A system-wide Podman was not tried. Docker 29
   was tried once, by hand, for the portal's ways to Traefik only (the
   Traefik example's README, "What the address rule covers").
-- The Kubernetes manifests of the portal are only rendered
-  (`kubectl kustomize`). They have not been applied to a cluster, their
-  NetworkPolicy has not been exercised, and the annotations that give the
-  portal's pods a range of their own have not been tried with any network
-  plugin.
+- The Kubernetes example, with the portal, was applied once, by hand, to a
+  kind cluster of one node with Calico 3.33.1 and Traefik 3.6 (rootless
+  Podman, 2026-11-28; the example's README, "What was run, and what was
+  not"). Every pod became ready, and a requester logged in at the portal
+  through Traefik. The NetworkPolicies held: from the portal's pod, only the
+  daemon's port 7801 and the cluster's DNS answered, and the daemon's main
+  port, PostgreSQL, Traefik, the node and the internet did not; from other
+  namespaces, nothing of Axis answered but what the ingress controller's
+  namespace may reach. Calico's pool annotation was tried. The
+  administrator's password, from a pod in the portal's range, was refused
+  at the daemon and through Traefik's pod address, and was taken through
+  Traefik's Service, whose cluster address kube-proxy rewrites to the
+  node's. Over IPv6 link-local, the portal's pod reached the kubelet and the
+  API server on its node. After the run, the daemon's two Services are
+  headless (through a cluster address the daemon saw the node and answered
+  the portal 403), and the README gives Calico's pool and says what the
+  namespace's Pod Security level refuses. Not run: more than one node,
+  Cilium, another ingress controller, a dual-stack cluster, and the worker.
 - Docker has not been run for any example. A certificate from a real
   certificate authority has not been used: the checks use Traefik's own
   default certificate.

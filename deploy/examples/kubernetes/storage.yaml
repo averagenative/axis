@@ -40,5 +40,8 @@ spec:
       # EDIT: the size of the disk.
       storage: 1Ti
   # EDIT: a class that offers ReadWriteMany (NFS, CephFS), or bind this
-  # claim to a PersistentVolume of your own that points at the disk.
+  # claim to a PersistentVolume of your own that points at the disk.  The
+  # local-path class of k3s and kind offers ReadWriteOnce only: there this
+  # claim stays Pending, and the daemon with it (README.md, "The media
+  # volume").
   # storageClassName: nfs
