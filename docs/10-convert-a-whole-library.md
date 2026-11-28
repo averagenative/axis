@@ -191,7 +191,7 @@ What the choice changes, and what it does not:
   disk waits for its disk, like any other file.
 - A kept file goes through the same conditions and the same ten checks as
   any other file. A replacement still needs a proven profile and a safe
-  playback verdict.
+  playback verdict, or an unknown one that an administrator accepted.
 - The file stays kept after it is converted. Upgrades, searches and the
   file's links page treat it as before.
 - Only an administrator can make the choice, and Axis logs who made it.
@@ -245,6 +245,7 @@ Only one run runs at a time.
 | **Start replacing originals** is missing | The version is locked. "A run with a locked version makes trials until enough have passed, then pauses for you to prove it." |
 | "Conversion work has been paused since Axis started" | Select **Resume conversion work**. |
 | "Replacing originals needs the profile's current version: this run's is not, so it can only make trials." | Make a new run with the current version. |
+| "The run paused itself." with "The verdict is unknown" or "The verdict is risky" | The playback verdict of a library folder no longer lets a replacement through. Follow the link to **Playback verdicts** to see which devices. When the verdict is safe again, or you accepted the unknown verdict ([Accept an unknown verdict](08-see-what-converting-would-save.md#accept-an-unknown-verdict)), resume the run. A risky verdict cannot be accepted. |
 
 ## Verified
 

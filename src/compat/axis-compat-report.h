@@ -290,6 +290,17 @@ typedef struct
 void
 axis_compat_device_verdict_free(AxisCompatDeviceVerdict *verdict);
 
+/**
+ * AxisCompatTargetVerdict:
+ * @accepted_by: the administrator who accepted the unknown verdict for this
+ *   library and profile (compat_verdict_acceptance), or %NULL for none;
+ *   @accepted_us when, @accepted_revision the profile version's number it
+ *   was given for, @accepted_unknown how many devices were unknown then
+ * @accepted: the acceptance counts now: it was given for the version judged
+ *   here (the profile's current one) and the verdict is unknown.  It never
+ *   counts for risky or safe; what it lets through is a replacement, nothing
+ *   else (the verdict itself stays unknown everywhere).
+ */
 typedef struct
 {
 	AxisEstimateTarget  target;
@@ -299,6 +310,11 @@ typedef struct
 	guint               n_safe;
 	guint               n_risky;
 	guint               n_unknown;
+	gchar              *accepted_by;
+	gint64              accepted_us;
+	gint                accepted_revision;
+	guint               accepted_unknown;
+	gboolean            accepted;
 } AxisCompatTargetVerdict;
 
 typedef struct
@@ -383,6 +399,74 @@ axis_compat_report_root_verdict(
 	gint64                  root_id,
 	const gchar            *target_id,
 	guint                  *libraries
+);
+
+/**
+ * axis_compat_report_root_verdict_accepted:
+ * @accepted: (out) (optional) (transfer full): when the verdict is unknown
+ *   and every library behind it whose verdict is unknown has an acceptance
+ *   that counts (AxisCompatTargetVerdict.accepted), who accepted and when:
+ *   "alice on 2026-11-28" (several joined with "and"); %NULL otherwise, and
+ *   always %NULL for safe, risky, or a root no library maps to
+ *
+ * As axis_compat_report_root_verdict(), which it is with @accepted %NULL.
+ */
+AxisCompatVerdict
+axis_compat_report_root_verdict_accepted(
+	const AxisCompatReport *report,
+	gint64                  root_id,
+	const gchar            *target_id,
+	guint                  *libraries,
+	gchar                 **accepted
+);
+
+/* The target verdict of @target_id in @library, or %NULL. */
+const AxisCompatTargetVerdict *
+axis_compat_library_target(
+	const AxisCompatLibraryReport *library,
+	const gchar                   *target_id
+);
+
+/* ── Accepting an unknown verdict ───────────────────────────────── */
+
+/**
+ * axis_compat_accept_unknown:
+ * @library: the library's handle (axis_compat_handle() of its kind and key)
+ * @target_id: a conversion profile's slug
+ * @revision: the number of the profile version the person was shown
+ * @user: the administrator who accepts, recorded
+ * @unknown: (out) (optional): how many devices are unknown now
+ *
+ * Records that @user accepts the unknown verdict of the profile's current
+ * version for the library, so that a replacement may run in the library
+ * folders it maps to although devices are unknown (the verdict itself stays
+ * unknown).  The verdict is worked out now: fails with
+ * %AXIS_COMPAT_ERROR_NOT_FOUND when the library has no verdict for the
+ * profile (not listed, not mapped, the profile does not apply), and with
+ * %AXIS_COMPAT_ERROR_INVALID when it is not unknown (risky is never
+ * accepted; safe needs nothing), when the profile's current version is not
+ * @revision, or without a person.  Accepting again replaces the earlier
+ * acceptance.  Blocks.
+ */
+gboolean
+axis_compat_accept_unknown(
+	AxisCompat   *self,
+	const gchar  *library,
+	const gchar  *target_id,
+	gint          revision,
+	const gchar  *user,
+	guint        *unknown,
+	GError      **error
+);
+
+/* Withdraws the acceptance of the library and profile;
+ * %AXIS_COMPAT_ERROR_NOT_FOUND when there is none.  Blocks. */
+gboolean
+axis_compat_withdraw_acceptance(
+	AxisCompat   *self,
+	const gchar  *library,
+	const gchar  *target_id,
+	GError      **error
 );
 
 /* The library report with this key (a Plex library's key as it is, another

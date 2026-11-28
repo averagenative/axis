@@ -1018,8 +1018,14 @@ one_done(
 
 		axis_web_browser_fact_node(facts, "Part of", axis_web_browser_link(href, text));
 	}
-	axis_web_browser_fact(facts, "Playback verdict when asked", g_strcmp0(r->verdict, "safe") == 0 ? "Safe" :
-		g_strcmp0(r->verdict, "risky") == 0 ? "Risky" : "Unknown");
+	if (g_strcmp0(r->verdict, "unknown") == 0 && r->verdict_accepted != NULL) {
+		g_autofree gchar *text = g_strdup_printf("Unknown, accepted by %s", r->verdict_accepted);
+
+		axis_web_browser_fact(facts, "Playback verdict when asked", text);
+	} else {
+		axis_web_browser_fact(facts, "Playback verdict when asked", g_strcmp0(r->verdict, "safe") == 0 ? "Safe" :
+			g_strcmp0(r->verdict, "risky") == 0 ? "Risky" : "Unknown");
+	}
 	if (r->source_quality != NULL)
 		axis_web_browser_fact(facts, "Quality of the original", r->source_quality);
 	{
@@ -1615,8 +1621,14 @@ preview_done(
 
 		axis_web_browser_fact(facts, "Estimated size after", text);
 	}
-	axis_web_browser_fact(facts, "Playback verdict", p->verdict == AXIS_VERDICT_SAFE ? "Safe" :
-		p->verdict == AXIS_VERDICT_RISKY ? "Risky" : "Unknown");
+	if (p->verdict == AXIS_VERDICT_UNKNOWN && p->verdict_accepted != NULL) {
+		g_autofree gchar *text = g_strdup_printf("Unknown, accepted by %s", p->verdict_accepted);
+
+		axis_web_browser_fact(facts, "Playback verdict", text);
+	} else {
+		axis_web_browser_fact(facts, "Playback verdict", p->verdict == AXIS_VERDICT_SAFE ? "Safe" :
+			p->verdict == AXIS_VERDICT_RISKY ? "Risky" : "Unknown");
+	}
 	if (p->encoder != NULL)
 		axis_web_browser_fact(facts, "Encoder", p->encoder);
 	if (replace && p->new_rel_path != NULL && g_strcmp0(p->new_rel_path, p->rel_path) != 0)
@@ -1651,6 +1663,9 @@ preview_done(
 			refusal->detail != NULL ? refusal->detail : "");
 
 		ADD(card, axis_web_storage_text("notice notice-error", text));
+		/* Where the verdict, its devices and the acceptance of unknown are. */
+		if (g_strcmp0(refusal->id, "verdict") == 0)
+			ADD(card, axis_web_browser_link("/compat/verdicts", "Player compatibility, Playback verdicts"));
 	} else {
 		HtmxNode *form = axis_web_auth_post_form(request, "/conversions");
 		g_autofree gchar *file = g_strdup_printf("%" G_GINT64_FORMAT, p->file_id);
@@ -2148,7 +2163,8 @@ AxisCompatVerdict
 axis_web_conversions_compat_verdict(
 	gpointer     compat,
 	gint64       root_id,
-	const gchar *slug
+	const gchar *slug,
+	gchar      **accepted
 ){
 	g_autoptr(AxisCompatReport) report = NULL;
 	g_autoptr(GError) error = NULL;
@@ -2159,7 +2175,7 @@ axis_web_conversions_compat_verdict(
 		g_message("conversions: the player check's verdict cannot be worked out: %s", error->message);
 		return AXIS_VERDICT_UNKNOWN;
 	}
-	return axis_compat_report_root_verdict(report, root_id, slug, NULL);
+	return axis_compat_report_root_verdict_accepted(report, root_id, slug, NULL, accepted);
 }
 
 /* ── The module ─────────────────────────────────────────────────── */

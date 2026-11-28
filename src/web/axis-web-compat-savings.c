@@ -222,6 +222,8 @@ axis_web_compat_target_card(
 			cu = htmx_td_new();
 			htmx_node_set_text_content(HTMX_NODE(name), l->title != NULL ? l->title : l->key);
 			BROWSER_ADD(verdict, verdict_badge(tv->verdict));
+			if (tv->accepted)
+				BROWSER_ADD(verdict, axis_web_storage_text("help", "Accepted for replacements"));
 			htmx_element_add_class(HTMX_ELEMENT(cs), "num");
 			htmx_node_set_text_content(HTMX_NODE(cs), safe);
 			htmx_element_add_class(HTMX_ELEMENT(cr), "num");

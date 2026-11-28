@@ -383,18 +383,29 @@ axis_conversion_options_recorded(
 
 AxisCompatVerdict
 axis_conversion_verdict(
-	AxisConversions *self,
-	gint64           root_id,
-	const gchar     *slug
+	AxisConversions  *self,
+	gint64            root_id,
+	const gchar      *slug,
+	gchar           **accepted
 ){
 	AxisConversionVerdictFunc func;
 	gpointer data;
+	AxisCompatVerdict verdict;
+	gchar *words = NULL;
 
 	g_mutex_lock(&self->lock);
 	func = self->verdict;
 	data = self->verdict_data;
 	g_mutex_unlock(&self->lock);
-	return func != NULL ? func(data, root_id, slug) : AXIS_VERDICT_UNKNOWN;
+	verdict = func != NULL ? func(data, root_id, slug, &words) : AXIS_VERDICT_UNKNOWN;
+	/* An acceptance is of unknown only, whatever the function said. */
+	if (verdict != AXIS_VERDICT_UNKNOWN || words == NULL || words[0] == '\0')
+		g_clear_pointer(&words, g_free);
+	if (accepted != NULL)
+		*accepted = words;
+	else
+		g_free(words);
+	return verdict;
 }
 
 AxisConversionHookVerdict
@@ -1058,7 +1069,7 @@ axis_conversions_request_tidy(
 	" CASE WHEN vj.state = 'running' AND vj.started_at IS NOT NULL" \
 	"  THEN greatest(extract(epoch FROM now() - vj.started_at), 0)::bigint ELSE -1 END," \
 	" CASE WHEN c.state IN ('queued', 'encoding', 'verifying', 'placing') THEN coalesce((SELECT mi.duration_ms" \
-	"  FROM media_info mi WHERE mi.file_id = c.file_id), 0) ELSE 0 END"
+	"  FROM media_info mi WHERE mi.file_id = c.file_id), 0) ELSE 0 END, c.verdict_accepted"
 
 #define RECORD_FROM \
 	" FROM conversion c JOIN conversion_profile_revision pr ON pr.id = c.revision_id" \
@@ -1079,6 +1090,7 @@ axis_conversion_record_free(AxisConversionRecord *record)
 	g_free(record->state);
 	g_free(record->requested_by);
 	g_free(record->verdict);
+	g_free(record->verdict_accepted);
 	g_free(record->source_quality);
 	g_free(record->worker);
 	g_free(record->encoder);
@@ -1194,6 +1206,7 @@ record_from(
 	r->job_running_s = cell_int(result, i, 53);
 	r->verify_running_s = cell_int(result, i, 54);
 	r->duration_ms = cell_int(result, i, 55);
+	r->verdict_accepted = cell_text(result, i, 56);
 	/* What it counts for in proving its revision, by the marks. */
 	if (g_strcmp0(r->outcome, "trial") == 0) {
 		if (g_strcmp0(r->state, "rejected") == 0 && r->failed_check >= 3 && r->failed_check <= 8) {

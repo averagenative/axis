@@ -1085,6 +1085,241 @@ test_a_library_with_two_roots_adds_their_savings(Fixture *fx, gconstpointer data
 	g_assert_cmpint(axis_test_compat_target(films, "space_saver")->saving, ==, 6000 + 1500);
 }
 
+/* "alice on <today>": the words of an acceptance given today (UTC). */
+static gchar *
+accepted_today(const gchar *who)
+{
+	g_autoptr(GDateTime) now = g_date_time_new_now_utc();
+	g_autofree gchar *day = g_date_time_format(now, "%Y-%m-%d");
+
+	return g_strdup_printf("%s on %s", who, day);
+}
+
+/* The root verdict of the Films root for the Space saver, with its
+ * acceptance. */
+static AxisCompatVerdict
+films_verdict(
+	Fixture  *fx,
+	gchar   **accepted
+){
+	g_autoptr(AxisCompatReport) report = axis_test_compat_report(fx->t);
+
+	return axis_compat_report_root_verdict_accepted(report, fx->t->s.films_a, "space_saver", NULL, accepted);
+}
+
+static gint
+space_saver_version(Fixture *fx)
+{
+	g_autoptr(AxisCompatReport) report = axis_test_compat_report(fx->t);
+
+	return axis_test_compat_target(axis_test_compat_library(report, "1"), "space_saver")->target.revision;
+}
+
+static void
+accept_refused(
+	Fixture     *fx,
+	const gchar *library,
+	const gchar *target,
+	gint         revision,
+	gint         code,
+	const gchar *needle
+){
+	g_autoptr(GError) error = NULL;
+	gint64 before = axis_test_compat_count(fx->t, "compat_verdict_acceptance", NULL);
+
+	g_assert_false(axis_compat_accept_unknown(fx->t->compat, library, target, revision, "alice", NULL, &error));
+	g_assert_error(error, AXIS_COMPAT_ERROR, code);
+	if (needle != NULL && strstr(error->message, needle) == NULL)
+		g_error("expected the refusal to say '%s'; it says: %s", needle, error->message);
+	g_assert_cmpint(axis_test_compat_count(fx->t, "compat_verdict_acceptance", NULL), ==, before);
+}
+
+/*
+ * Spec (client-compatibility): An administrator may accept an unknown
+ * verdict.  Kept per media server library and profile version, with who and
+ * when; it counts while the verdict is unknown, whichever devices are
+ * unknown; never for risky; not for another version; a library folder that
+ * two libraries map to needs both accepted; withdrawn, or gone with its
+ * library.
+ */
+static void
+test_an_unknown_verdict_can_be_accepted_and_risky_never(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *today = NULL;
+	g_autofree gchar *films2 = NULL;
+	gchar *accepted = NULL;
+	gint version;
+	guint unknown = 0;
+
+	SKIP_WITHOUT_DB(fx);
+	fetch_libraries(fx);
+	today = accepted_today("alice");
+	/* The TV has been seen playing what the Space saver makes; the box has
+	 * played the library and been seen with nothing. */
+	axis_test_compat_device(fx->t, "tv", "Living room TV");
+	axis_test_compat_play(fx->t, "tv", "1", 1);
+	axis_test_compat_evidence(fx->t, "tv", "1", 1, "hevc", "main 10", 10, "2160p", 0, "mkv", "direct", FALSE, 1);
+	axis_test_compat_evidence(fx->t, "tv", "1", 1, "hevc", "main 10", 10, "2160p", 1, "mkv", "direct", FALSE, 1);
+	version = space_saver_version(fx);
+	g_assert_cmpint(version, >=, 1);
+	/* Safe: there is nothing to accept. */
+	g_assert_cmpint(films_verdict(fx, &accepted), ==, AXIS_VERDICT_SAFE);
+	g_assert_null(accepted);
+	accept_refused(fx, "1", "space_saver", version, AXIS_COMPAT_ERROR_INVALID, "safe");
+	axis_test_compat_device(fx->t, "box", "Bedroom box");
+	axis_test_compat_play(fx->t, "box", "1", 1);
+	g_assert_cmpint(films_verdict(fx, &accepted), ==, AXIS_VERDICT_UNKNOWN);
+	g_assert_null(accepted);
+
+	/* Refused: another version than the page showed, no person, a library
+	 * without a verdict, a profile that does not apply. */
+	accept_refused(fx, "1", "space_saver", version + 1, AXIS_COMPAT_ERROR_INVALID, "current version");
+	g_assert_false(axis_compat_accept_unknown(fx->t->compat, "1", "space_saver", version, "", NULL, &error));
+	g_assert_error(error, AXIS_COMPAT_ERROR, AXIS_COMPAT_ERROR_INVALID);
+	g_clear_error(&error);
+	accept_refused(fx, "2", "space_saver", version, AXIS_COMPAT_ERROR_NOT_FOUND, NULL);
+	accept_refused(fx, "99", "space_saver", version, AXIS_COMPAT_ERROR_NOT_FOUND, NULL);
+	accept_refused(fx, "1", "music_space_saver", version, AXIS_COMPAT_ERROR_NOT_FOUND, NULL);
+
+	/* Accepted: kept with who, when and how many were unknown. */
+	g_assert_true(axis_compat_accept_unknown(fx->t->compat, "1", "space_saver", version, "alice", &unknown, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(unknown, ==, 1);
+	g_assert_cmpint(axis_test_compat_count(fx->t, "compat_verdict_acceptance",
+		"server_kind = 'plex' AND library_key = '1' AND accepted_by = 'alice' AND unknown_devices = 1"), ==, 1);
+	{
+		g_autoptr(AxisCompatReport) report = axis_test_compat_report(fx->t);
+		const AxisCompatTargetVerdict *tv = axis_test_compat_target(axis_test_compat_library(report, "1"),
+			"space_saver");
+
+		/* The verdict stays unknown: the acceptance is beside it. */
+		g_assert_cmpint(tv->verdict, ==, AXIS_VERDICT_UNKNOWN);
+		g_assert_true(tv->accepted);
+		g_assert_cmpstr(tv->accepted_by, ==, "alice");
+		g_assert_cmpint(tv->accepted_revision, ==, version);
+		g_assert_cmpuint(tv->accepted_unknown, ==, 1);
+		g_assert_cmpint(tv->accepted_us, >, 0);
+		/* Another profile of the same library is not accepted. */
+		g_assert_false(axis_test_compat_target(axis_test_compat_library(report, "1"), "max_compat")->accepted);
+		g_assert_cmpint(axis_compat_report_root_verdict_accepted(report, fx->t->s.films_a, "max_compat", NULL,
+			&accepted), ==, AXIS_VERDICT_UNKNOWN);
+		g_assert_null(accepted);
+	}
+	g_assert_cmpint(films_verdict(fx, &accepted), ==, AXIS_VERDICT_UNKNOWN);
+	g_assert_cmpstr(accepted, ==, today);
+	g_clear_pointer(&accepted, g_free);
+
+	/* A device unknown that was not then: the acceptance still counts. */
+	axis_test_compat_device(fx->t, "phone", "Phone");
+	axis_test_compat_play(fx->t, "phone", "1", 2);
+	g_assert_cmpint(films_verdict(fx, &accepted), ==, AXIS_VERDICT_UNKNOWN);
+	g_assert_cmpstr(accepted, ==, today);
+	g_clear_pointer(&accepted, g_free);
+
+	/* Risky: a device seen having the server convert the codec.  The
+	 * acceptance never counts for it, and risky cannot be accepted. */
+	axis_test_compat_device(fx->t, "tablet", "Old tablet");
+	axis_test_compat_play(fx->t, "tablet", "1", 2);
+	axis_test_compat_evidence(fx->t, "tablet", "1", 1, "hevc", "main 10", 10, "1080p", 0, NULL, "converted_codec",
+		FALSE, 2);
+	g_assert_cmpint(films_verdict(fx, &accepted), ==, AXIS_VERDICT_RISKY);
+	g_assert_null(accepted);
+	{
+		g_autoptr(AxisCompatReport) report = axis_test_compat_report(fx->t);
+		const AxisCompatTargetVerdict *tv = axis_test_compat_target(axis_test_compat_library(report, "1"),
+			"space_saver");
+
+		g_assert_cmpint(tv->verdict, ==, AXIS_VERDICT_RISKY);
+		g_assert_false(tv->accepted);
+		g_assert_cmpstr(tv->accepted_by, ==, "alice");
+	}
+	accept_refused(fx, "1", "space_saver", version, AXIS_COMPAT_ERROR_INVALID, "risky");
+	/* The tablet goes: unknown again, and the acceptance counts again. */
+	axis_test_db_exec(fx->t->lib->db, "DELETE FROM compat_device WHERE client_id = 'tablet'");
+	g_assert_cmpint(films_verdict(fx, &accepted), ==, AXIS_VERDICT_UNKNOWN);
+	g_assert_cmpstr(accepted, ==, today);
+	g_clear_pointer(&accepted, g_free);
+
+	/* A new version of the profile becomes current: the acceptance was for
+	 * the old one and does not count. */
+	axis_test_db_exec(fx->t->lib->db,
+		"WITH old AS (SELECT r.* FROM conversion_profile_revision r JOIN conversion_profile p"
+		"  ON r.id = p.current_revision_id WHERE p.slug = 'space_saver'),"
+		" made AS (INSERT INTO conversion_profile_revision (profile_id, number, name, note, definition, hash, origin,"
+		"  created_by) SELECT profile_id, number + 1, name, note, definition, hash, origin, created_by FROM old"
+		"  RETURNING id, profile_id)"
+		" UPDATE conversion_profile p SET current_revision_id = made.id FROM made WHERE p.id = made.profile_id");
+	g_assert_cmpint(space_saver_version(fx), ==, version + 1);
+	g_assert_cmpint(films_verdict(fx, &accepted), ==, AXIS_VERDICT_UNKNOWN);
+	g_assert_null(accepted);
+	{
+		g_autoptr(AxisCompatReport) report = axis_test_compat_report(fx->t);
+		const AxisCompatTargetVerdict *tv = axis_test_compat_target(axis_test_compat_library(report, "1"),
+			"space_saver");
+
+		g_assert_false(tv->accepted);
+		g_assert_cmpint(tv->accepted_revision, ==, version);
+	}
+	/* Accepted again, for the new version: it replaces the old row. */
+	g_assert_true(axis_compat_accept_unknown(fx->t->compat, "1", "space_saver", version + 1, "alice", &unknown,
+		&error));
+	g_assert_cmpuint(unknown, ==, 2);
+	g_assert_cmpint(axis_test_compat_count(fx->t, "compat_verdict_acceptance", NULL), ==, 1);
+	g_assert_cmpint(films_verdict(fx, &accepted), ==, AXIS_VERDICT_UNKNOWN);
+	g_assert_cmpstr(accepted, ==, today);
+	g_clear_pointer(&accepted, g_free);
+
+	/* Withdrawn: nothing counts; a second withdrawal finds nothing. */
+	g_assert_true(axis_compat_withdraw_acceptance(fx->t->compat, "1", "space_saver", &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(films_verdict(fx, &accepted), ==, AXIS_VERDICT_UNKNOWN);
+	g_assert_null(accepted);
+	g_assert_false(axis_compat_withdraw_acceptance(fx->t->compat, "1", "space_saver", &error));
+	g_assert_error(error, AXIS_COMPAT_ERROR, AXIS_COMPAT_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+
+	/* A second library maps to the same library folder: unknown (nobody
+	 * played it), so the folder needs both accepted. */
+	films2 = g_build_filename(fx->t->s.disk_a, "Films", NULL);
+	axis_test_plex_route(fx->t->plex, "/library/sections", -1, AXIS_TEST_PLEX_NORMAL, 200,
+		"{\"MediaContainer\":{\"Directory\":[{\"key\":\"1\",\"type\":\"movie\",\"title\":\"Films\","
+		"\"Location\":[{\"path\":\"/data/movies\"}]},{\"key\":\"4\",\"type\":\"movie\",\"title\":\"More films\","
+		"\"Location\":[{\"path\":\"/data/films-again\"}]}]}}", 0);
+	axis_test_compat_map(fx->t, "/data/films-again", films2);
+	axis_test_db_exec(fx->t->lib->db, "UPDATE compat_state SET libraries_at = NULL");
+	poll(fx, TRUE);
+	g_assert_cmpint(axis_test_compat_count(fx->t, "compat_library", NULL), ==, 2);
+	g_assert_true(axis_compat_accept_unknown(fx->t->compat, "1", "space_saver", version + 1, "alice", NULL, &error));
+	g_assert_cmpint(films_verdict(fx, &accepted), ==, AXIS_VERDICT_UNKNOWN);
+	g_assert_null(accepted);
+	g_assert_true(axis_compat_accept_unknown(fx->t->compat, "4", "space_saver", version + 1, "bob", &unknown,
+		&error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(unknown, ==, 0);
+	g_assert_cmpint(films_verdict(fx, &accepted), ==, AXIS_VERDICT_UNKNOWN);
+	{
+		g_autofree gchar *bob = accepted_today("bob");
+		g_autofree gchar *both = g_strdup_printf("%s and %s", today, bob);
+
+		g_assert_cmpstr(accepted, ==, both);
+	}
+	g_clear_pointer(&accepted, g_free);
+
+	/* The server stops listing the second library: its acceptance goes with
+	 * it, and the folder is judged by the first alone. */
+	axis_test_plex_route(fx->t->plex, "/library/sections", -1, AXIS_TEST_PLEX_NORMAL, 200,
+		"{\"MediaContainer\":{\"Directory\":[{\"key\":\"1\",\"type\":\"movie\",\"title\":\"Films\","
+		"\"Location\":[{\"path\":\"/data/movies\"}]}]}}", 0);
+	axis_test_db_exec(fx->t->lib->db, "UPDATE compat_state SET libraries_at = NULL");
+	poll(fx, TRUE);
+	g_assert_cmpint(axis_test_compat_count(fx->t, "compat_library", NULL), ==, 1);
+	g_assert_cmpint(axis_test_compat_count(fx->t, "compat_verdict_acceptance", "library_key = '4'"), ==, 0);
+	g_assert_cmpint(films_verdict(fx, &accepted), ==, AXIS_VERDICT_UNKNOWN);
+	g_assert_cmpstr(accepted, ==, today);
+	g_clear_pointer(&accepted, g_free);
+}
+
 /* The server changes: what was recorded about the old one is removed. */
 static void
 test_another_server_starts_the_records_again(Fixture *fx, gconstpointer data)
@@ -1152,6 +1387,7 @@ main(int argc, char **argv)
 	ADD("verdicts/recommendation", 1, test_the_recommendation_is_the_largest_safe_saving);
 	ADD("verdicts/two-roots", 1, test_a_library_with_two_roots_adds_their_savings);
 	ADD("verdicts/made-by-axis", 1, test_a_file_axis_made_from_sdr_stays_sdr);
+	ADD("verdicts/accepted", 1, test_an_unknown_verdict_can_be_accepted_and_risky_never);
 	ADD("server/change", 1, test_another_server_starts_the_records_again);
 #undef ADD
 	return g_test_run();

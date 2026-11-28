@@ -1012,6 +1012,9 @@ status_block(
 			g_strdup_printf("The run paused itself. %s", info->pause_text);
 
 		ADD(card, axis_web_storage_text("notice notice-warning", text));
+		/* Where the verdict, its devices and the acceptance of unknown are. */
+		if (g_strcmp0(info->pause_code, "verdict") == 0)
+			ADD(card, axis_web_browser_link("/compat/verdicts", "Player compatibility, Playback verdicts"));
 	}
 	if (g_strcmp0(info->state, "running") == 0 && info->wait_text != NULL) {
 		g_autofree gchar *text = g_strdup_printf("Waiting: %s", info->wait_text);
