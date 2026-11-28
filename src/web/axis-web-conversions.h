@@ -92,6 +92,18 @@ axis_web_conversions_stop(AxisWebConversions *self);
 void
 axis_web_conversions_free(AxisWebConversions *self);
 
+/* Gives a conversion's page its card "Play the original and the trial" and
+ * registers the routes that play a trial's file (web/axis-web-preview.h)
+ * with this module's; main thread, before the routes are registered.
+ * @preview is referenced; %NULL removes it. */
+typedef struct _AxisWebPreview AxisWebPreview;
+
+void
+axis_web_conversions_set_preview(
+	AxisWebConversions *self,
+	AxisWebPreview     *preview
+);
+
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisWebConversions, axis_web_conversions_free)
 
 const AxisModuleInfo *

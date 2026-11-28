@@ -10,7 +10,9 @@
  *  - default deny: a request without a valid session is refused unless
  *    its path is /healthz, /login, /setup, one of the three well-known
  *    icon paths (/favicon.ico, /apple-touch-icon.png,
- *    /apple-touch-icon-precomposed.png) or under /static/ (a page
+ *    /apple-touch-icon-precomposed.png), under /static/ or under the links
+ *    for a media player (AXIS_WEB_PREVIEW_LINK_PREFIX, whose handler checks
+ *    the link's signature before anything else) (a page
  *    request is sent to /login?next=..., an htmx request gets 401 with
  *    HX-Redirect), and a route only answers without a session if it was
  *    also registered as public (AXIS_WEB_ROUTE_PUBLIC, allowed for those

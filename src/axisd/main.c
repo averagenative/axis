@@ -80,6 +80,7 @@
 #include "web/axis-web-library.h"
 #include "web/axis-web-meta.h"
 #include "web/axis-web-metrics.h"
+#include "web/axis-web-preview.h"
 #include "web/axis-web-probe.h"
 #include "web/axis-web-profiles.h"
 #include "web/axis-web-quality.h"
@@ -948,6 +949,7 @@ serve(
 	g_autoptr(AxisWebStorage) storage_ui = NULL;	/* after @web, before @hub */
 	g_autoptr(AxisWebLibrary) library_ui = NULL;	/* after @web */
 	g_autoptr(AxisWebProbe) probe_ui = NULL;	/* after @web */
+	g_autoptr(AxisWebPreview) preview = NULL;	/* after @web; stopped before @storage */
 	g_autoptr(AxisWebBrowser) browser_ui = NULL;	/* after @web, before @hub */
 	g_autoptr(AxisWebAnalysis) analysis_ui = NULL;	/* after @web */
 	g_autoptr(AxisWebSavings) savings_ui = NULL;	/* after @web */
@@ -1082,6 +1084,12 @@ serve(
 		return 1;
 	axis_web_probe_set_file_card(probe_ui, axis_web_conversions_file_collect, axis_web_conversions_file_render,
 		axis_web_conversions_file_free, conversions_ui);
+	/* Playing a file, or a trial's converted file, in the browser or in a
+	 * media player through a link: the file page and a conversion's page
+	 * show the players, and their modules register the routes. */
+	preview = axis_web_preview_new(storage, probe, conversions, NULL);
+	axis_web_probe_set_preview(probe_ui, preview);
+	axis_web_conversions_set_preview(conversions_ui, preview);
 	/* The Workers page says what workers do where the checks run. */
 	axis_web_workers_set_conversions(workers_ui, conversions);
 	/* Metadata: titles from the providers, kept in the database, and their
@@ -1526,6 +1534,9 @@ serve(
 	axis_web_auth_stop(auth);
 	axis_web_settings_stop(web_settings);
 	axis_web_jobs_stop(jobs_ui);
+	/* Files being played are cut off; their openings are bounded by the
+	 * storage deadlines. */
+	axis_web_preview_stop(preview);
 	/* Storage work in flight is bounded by the storage deadlines. */
 	axis_web_storage_stop(storage_ui);
 	axis_web_library_stop(library_ui);

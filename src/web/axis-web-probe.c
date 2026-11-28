@@ -22,6 +22,7 @@
 #include "library/axis-library-name.h"
 #include "web/axis-web-notice.h"
 #include "web/axis-web-place.h"
+#include "web/axis-web-preview.h"
 
 #define ADD axis_web_storage_add
 
@@ -33,6 +34,7 @@ struct _AxisWebProbe
 	AxisProbe     *probe;	/* owned reference */
 	AxisStorage   *storage;	/* owned reference */
 	AxisEstimator *estimator;	/* owned reference, nullable: the "If converted" card */
+	AxisWebPreview *preview;	/* owned reference, nullable: the "Play" card and its routes */
 	guint          pending;	/* dispatched, not yet answered */
 	gboolean       stopping;
 	/* Another module's card (nullable). */
@@ -879,6 +881,13 @@ file_page(
 		ADD(line, link_to(by_hand, "Link to a movie or episode by hand"));
 		ADD(content, line);
 	}
+	/* Playing it in the browser (an administrator's). */
+	{
+		HtmxNode *play = axis_web_preview_file_card(self->preview, request, view);
+
+		if (play != NULL)
+			ADD(content, play);
+	}
 	if (!media)
 		ADD(content, axis_web_storage_text("help", "Axis looks inside video and audio files only; there "
 			"is nothing more to know about this one."));
@@ -1336,6 +1345,8 @@ axis_web_probe_free(AxisWebProbe *self)
 	axis_storage_unref(self->storage);
 	if (self->estimator != NULL)
 		axis_estimator_unref(self->estimator);
+	if (self->preview != NULL)
+		axis_web_preview_unref(self->preview);
 	g_free(self);
 }
 
@@ -1351,6 +1362,20 @@ axis_web_probe_set_estimator(
 	if (self->estimator != NULL)
 		axis_estimator_unref(self->estimator);
 	self->estimator = estimator;
+}
+
+void
+axis_web_probe_set_preview(
+	AxisWebProbe   *self,
+	AxisWebPreview *preview
+){
+	g_return_if_fail(self != NULL);
+
+	if (preview != NULL)
+		axis_web_preview_ref(preview);
+	if (self->preview != NULL)
+		axis_web_preview_unref(self->preview);
+	self->preview = preview;
 }
 
 void
@@ -1415,6 +1440,9 @@ register_routes(
 	axis_web_get(web, "/storage/roots/:id/probe", handle_root, user_data);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/storage/roots/:id/probe", AXIS_WEB_ROUTE_ADMIN,
 		handle_root_probe, user_data);
+	/* Playing a file: switched with this module, as the file page is. */
+	if (((AxisWebProbe *)user_data)->preview != NULL)
+		axis_web_preview_register_files(((AxisWebProbe *)user_data)->preview, web);
 }
 
 static const AxisJobHandlerInfo handlers[] = {

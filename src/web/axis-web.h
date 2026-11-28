@@ -48,9 +48,10 @@ typedef struct _AxisWebHub AxisWebHub;
  * @AXIS_WEB_ROUTE_PUBLIC: no session is required.  Only accepted for
  *   /healthz, /login, /setup, the three well-known icon paths
  *   (/favicon.ico, /apple-touch-icon.png and
- *   /apple-touch-icon-precomposed.png) and the static assets; any other
- *   pattern is refused with a critical and not registered.  A public route that is
- *   not GET still needs the pre-session CSRF token.
+ *   /apple-touch-icon-precomposed.png), the static assets and the two
+ *   routes of the links for a media player (web/axis-web-preview.h); any
+ *   other pattern is refused with a critical and not registered.  A public
+ *   route that is not GET still needs the pre-session CSRF token.
  * @AXIS_WEB_ROUTE_WORKER: the worker API: a worker's token is required, and
  *   a session counts for nothing (see web/axis-web-auth.h).  Only accepted
  *   alone, for POST, and for patterns under the worker API's prefix
