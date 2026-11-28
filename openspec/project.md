@@ -612,6 +612,13 @@ Three phrases are used with a fixed meaning:
 - A file Axis made from an SDR source counts as SDR for the player verdicts only while its inode, size and modification time are those Axis settled. Eligibility and the Library pages still show such a file as HDR uncertain.
 - A trial rejected for a reason that is not the profile's can be set aside by an administrator.
 
+### File preview
+
+- Playing a file or a trial ran in the tests with an HTTP client only. No browser, VLC or mpv has played a file from Axis, and what the Play cards say a browser can play comes from the probe's record and general knowledge, not from trying browsers.
+- A file being sent is not stopped when its administrator logs out or loses the role, and a link for a media player is not tied to the account that made it: it works for its 4 hours or until the daemon restarts. A standby that takes over does not accept the links of the daemon before it.
+- Several ranges in one request are answered with the whole file, not with a multipart body.
+- While an answer waits for the disk, libsoup does not watch its socket: a client that leaves then is noticed one or two pieces later. A read on a disk that hangs cannot be cancelled and holds its place under the cap of 8 until the disk answers.
+
 ### Conversion runs
 
 - A run's list is a snapshot. A file that became eligible later is not added, and a file that is no longer eligible is skipped when reached.
