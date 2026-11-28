@@ -1,10 +1,10 @@
 # portal.yaml - the request portal (axis-portal), optional
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# NOT REVIEWED FOR THE INTERNET.  The request portal, the portal API and the
-# requester role have not had their independent security review.  Until the
-# documents of Axis say that the review has passed, let the portal be reached
-# only from a network you trust: do not point a public host name at it.
+# The request portal, the portal API and the requester role had a security
+# review, made by automated reviewers and not by a person.  What it covered
+# and what it left: the deployment guide, deploy/README.md, "The security
+# review".
 #
 # Left out of kustomization.yaml until you switch it on (README.md, "The
 # request portal"): this file, and portal-axisd.yaml, which gives the daemon

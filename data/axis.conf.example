@@ -85,7 +85,7 @@ port = 7800
 # there: that port answers nothing else, and the port above answers none of
 # it.  0, the default, is no such listener.  It needs a token made on the
 # page System, Request portal.  Allow only the portal to reach it, and do not
-# make it reachable from the internet: it has not been reviewed for that.
+# make it reachable from the internet: only the portal needs it.
 # portal_listen_port = 0
 #
 # The address that listener binds (AXIS_PORTAL_LISTEN_HOST); without it, the

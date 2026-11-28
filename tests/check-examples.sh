@@ -1419,9 +1419,9 @@ traefik_portal() {
 		podman logs --tail 20 "$portal" >&2 2>&1
 		return
 	fi
-	podman logs "$portal" 2>&1 | grep -q 'has not been reviewed for exposure to the internet' &&
-		pass "traefik: the portal says at start that it is not reviewed for the internet" ||
-		fail "traefik: the portal says at start that it is not reviewed for the internet"
+	podman logs "$portal" 2>&1 | grep -q 'not been reviewed for' &&
+		fail "traefik: the portal no longer says at start that it is not reviewed for the internet" ||
+		pass "traefik: the portal no longer says at start that it is not reviewed for the internet"
 	portal_hardened traefik "$portal"
 
 	# Step 7: the login page at the portal's own host name, over HTTPS, as a

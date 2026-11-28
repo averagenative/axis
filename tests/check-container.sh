@@ -1096,8 +1096,8 @@ esac
 # every program it runs, none of it a secret.
 echo "  info     the portal's environment, names only: $(printf '%s\n' "$penv" | cut -d= -f1 | grep -v '^$' | tr '\n' ' ')"
 case $("$runtime" logs "$portal" 2>&1) in
-*"has not been reviewed for exposure to the internet"*) pass "the portal says at start that it is not reviewed for the internet" ;;
-*) fail "the portal says at start that it is not reviewed for the internet" ;;
+*"not been reviewed for"*) fail "the portal no longer says at start that it is not reviewed for the internet" ;;
+*) pass "the portal no longer says at start that it is not reviewed for the internet" ;;
 esac
 
 # A requester logs in and asks, through the portal alone.  The client is a

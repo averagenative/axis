@@ -29,8 +29,7 @@ Environment=AXIS_LOG_LEVEL=info
 # journal (README.md, step 1):
 # Secret=axis_admin_password,type=mount,target=/run/secrets/axis_admin_password
 # Environment=AXIS_ADMIN_USERNAME=admin AXIS_ADMIN_PASSWORD_FILE=/run/secrets/axis_admin_password
-# The request portal (optional, and not reviewed for the internet: README.md,
-# "The request portal").  Uncomment the four lines.  The daemon joins the
+# The request portal (optional: README.md, "The request portal").  Uncomment the four lines.  The daemon joins the
 # portal's network at a fixed address, and answers the portal API there, on
 # a port of its own that answers nothing else and answers the portal's
 # address alone (AXIS_PORTAL_PEERS: the address in axis-portal.container).

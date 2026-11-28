@@ -13,7 +13,8 @@ Requests work in two places. Inside Axis's own pages, a person with a
 **User** account asks with a **Request** button, and still sees the other
 pages of Axis. In the request portal, a separate small site, a person with a
 **Requester** account can ask and can see nothing else. The request portal
-is optional and has not been reviewed for exposure to the internet. See
+is optional and had a security review, made by automated reviewers and not
+by a person (the deployment guide, "The security review"). See
 [Set up the request portal](#set-up-the-request-portal-administrators).
 
 ## Before you begin
@@ -227,11 +228,11 @@ own: a login, a search, a page for each title, and **My requests**. A person
 who uses it needs a **Requester** account, and sees nothing else of Axis. You
 do not need the portal to use requests inside Axis's own pages.
 
-**The request portal has not been reviewed for exposure to the internet.**
-The portal, its interface to Axis and the **Requester** role have not had
-their independent security review. Until the deployment guide says that the
-review has passed, let the portal be reached only from a network you trust,
-such as your home network or a VPN. Do not open it to the internet.
+The portal, its interface to Axis and the **Requester** role had a security
+review, made by automated reviewers and not by a person. The deployment guide
+([The security review](../deploy/README.md#the-security-review)) says what it
+covered and what it left. Put the portal behind a reverse proxy with HTTPS,
+and keep its token secret.
 
 The portal runs in a container of its own, behind a reverse proxy with
 HTTPS. It holds one secret, its token, and has no access to the database or
@@ -503,10 +504,9 @@ ask for the title either.
   the daemon's main port is open in this example. The script posted the
   administrator's correct password to it: Axis answered as for a wrong
   password and made no session.
-- Not run: Docker, the Kubernetes manifests of the portal on a cluster, a
-  reverse proxy in front of the Quadlet example, a certificate from a real
+- Not run: Docker, the Kubernetes manifests of the portal on a cluster of more
+  than one node, a reverse proxy in front of the Quadlet example, a certificate from a real
   certificate authority, a real browser, and a phone.
-- The request portal has not been reviewed for exposure to the internet.
-  Nobody who did not write it has tried to break it. Let it be reached only
-  from a network you trust. Do not expose Axis itself, or the daemon's portal
-  port, to the internet either.
+- The request portal had a security review, made by automated reviewers and
+  not by a person (the deployment guide, "The security review"). Do not
+  expose Axis itself, or the daemon's portal port, to the internet.

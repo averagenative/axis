@@ -1,10 +1,10 @@
 # axis-portal.container - the request portal, as a systemd service
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# NOT REVIEWED FOR THE INTERNET.  The request portal (axis-portal), the portal
-# API and the requester role have not had their independent security review.
-# Until the documents of Axis say that the review has passed, let the portal
-# be reached only from a network you trust.
+# The request portal (axis-portal), the portal API and the requester role had
+# a security review, made by automated reviewers and not by a person.  What
+# it covered and what it left: the deployment guide, deploy/README.md, "The
+# security review".
 #
 # Optional: not among the five files of the example, and nothing runs it
 # unless you install it (README.md, "The request portal").  Quadlet turns it

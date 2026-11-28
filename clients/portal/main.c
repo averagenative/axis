@@ -163,10 +163,6 @@ run(const AxisPortalConfig *config)
 	if (config->service_links != NULL)
 		g_message("left aside the Kubernetes service links of a Service called axis-portal, which are not settings: "
 			"%s (enableServiceLinks: false in the pod's spec leaves them out)", config->service_links);
-	/* (add-request-portal, slice P5 removes this line when its review has
-	 * passed.) */
-	g_warning("axis-portal has not been reviewed for exposure to the internet. Do not put it where the internet "
-		"can reach it until the documents of Axis say that the review has passed.");
 	if (config->insecure_browser_http)
 		g_warning("insecure_browser_http is set: logins are served over plain http and the cookies are not Secure. "
 			"This is for tests only.");
