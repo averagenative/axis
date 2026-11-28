@@ -70,10 +70,10 @@ from the files, and says which line it does not understand.
 for a title. They are optional and not among the five files above. Without
 them no portal runs, and the daemon has no portal listener.
 
-**The request portal has not been reviewed for exposure to the internet.**
-Until [the deployment guide](../../README.md#the-request-portal) says that
-the review has passed, let the portal be reached only from a network you
-trust. Do not forward a port from the internet to it.
+The request portal had a security review, made by automated reviewers and
+not by a person. [The security review](../../README.md#the-security-review)
+in the deployment guide says what it covered and what it left. Put a reverse proxy with HTTPS in
+front of the portal, and keep its token secret.
 
 The portal needs an image that contains `axis-portal`: a release after
 0.1.0-rc2, or `localhost/axis:latest` from `make container`.

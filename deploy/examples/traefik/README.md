@@ -100,10 +100,10 @@ example: the pages that people who are not administrators use to ask for a
 title. It is optional. `compose.yaml` alone starts no portal, and the daemon
 then has no portal listener.
 
-**The request portal has not been reviewed for exposure to the internet.**
-Until [the deployment guide](../../README.md#the-request-portal) says that
-the review has passed, let the portal be reached only from a network you
-trust. Do not open its host name to the internet.
+The request portal had a security review, made by automated reviewers and
+not by a person. [The security review](../../README.md#the-security-review)
+in the deployment guide says what it covered and what it left. Keep the portal behind HTTPS, as here,
+and keep its token secret.
 
 The portal needs an image that contains `axis-portal`: a release after
 0.1.0-rc2, or an image that you build (`make container`, then

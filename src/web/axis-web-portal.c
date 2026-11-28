@@ -253,9 +253,9 @@ page_response(Work *work)
 			"portal_listen_port in the [server] section of the configuration file, or AXIS_PORTAL_LISTEN_PORT in the "
 			"environment, to a port of its own, and restart Axis. Allow only the portal to reach that port."));
 	}
-	axis_web_auth_add(listener, paragraph("The request portal (axis-portal) and this API have not been reviewed for "
-		"exposure to the internet. Until the documents of Axis say that the review has passed, let the portal be "
-		"reached only from a network you trust."));
+	axis_web_auth_add(listener, paragraph("The request portal (axis-portal) and this API had a security review, made by "
+		"automated reviewers and not by a person. The deployment guide, \"The security review\", says what it "
+		"covered and what it left."));
 	/* The portal's addresses: what they are, what they mean, and what an
 	 * administrator who was refused at the login needs to find out why. */
 	{

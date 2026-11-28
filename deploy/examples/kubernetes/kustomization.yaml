@@ -21,8 +21,8 @@ resources:
   - ingress.yaml
   - networkpolicy.yaml
   # - worker.yaml
-  # The request portal (not reviewed for the internet; README.md, "The
-  # request portal"): uncomment the line below and the patches block
+  # The request portal (README.md, "The request portal"; the
+  # deployment guide, "The security review"): uncomment the line below and the patches block
   # under it.
   # - portal.yaml
 # patches:

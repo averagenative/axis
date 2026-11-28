@@ -834,12 +834,11 @@ not administrators. They log in to it, look for a title, ask for it, and see
 what became of the request. It is optional. An example that you start as it
 is published runs no portal, and the daemon has no portal listener.
 
-**The request portal has not been reviewed for exposure to the internet.**
-The portal, the portal API and the requester role have not had their
-independent security review. Until this page says that the review has
-passed, let the portal be reached only from a network you trust, such as
-your home network or a VPN. Do not open its host name to the internet. The
-portal logs the same warning each time it starts.
+The portal, the portal API and the requester role had a security review.
+Automated reviewers made it, and no person or firm outside the project has
+reviewed it. [The security review](#the-security-review) says what it
+covered and what it left. Put the portal behind a reverse proxy with HTTPS,
+keep its token secret, and keep Axis's main port off the internet.
 
 [Let other people ask for titles](../docs/20-let-other-people-ask-for-titles.md#set-up-the-request-portal-administrators)
 has the steps in order, from the requester account to the login page.
@@ -1218,8 +1217,64 @@ limit of failed logins in an hour or its limit of requests in a day. The
 - Docker has not been run for any example. A certificate from a real
   certificate authority has not been used: the checks use Traefik's own
   default certificate.
-- Nobody who did not write the portal has tried to break it. That review is
-  what this page waits for.
+- Nobody outside the project has reviewed the portal. See
+  [The security review](#the-security-review).
+
+### The security review
+
+The request portal, the portal API and the requester role had a security
+review. It was made in two halves, both on 2026-11-28, by automated
+reviewers: AI agent sessions that wrote none of the code, and were given only
+what an attacker or an operator would have. No outside person or firm has
+reviewed it. Read the result for what it is: a careful search by reviewers
+who did not write the code, not a guarantee.
+
+#### What the review covered
+
+- A reading of the portal's code, the portal API and the requester role.
+  It found six problems: one that blocked the review, two that should be
+  fixed, and three minor ones. All six are fixed, each with tests.
+- A live attack on a running stack, with a requester account: the login,
+  sessions, forms, the quotas, and the pages and what they show to a
+  requester. It found nothing.
+- A live attack with the portal's container and its token: the portal API,
+  its scope and its budgets. It found nothing.
+- Every row of the table in
+  [If the portal is taken over](#if-the-portal-is-taken-over), tried in
+  both directions: what a taken-over portal can do held to the table, and
+  what the table says it cannot do, it could not.
+- The Kubernetes NetworkPolicies, exercised on a one-node kind cluster.
+
+#### What the review left
+
+- The background fetch of a poster from a details provider was not watched
+  leaving the daemon, because none was configured. The ways to aim it were
+  closed, and the code was read.
+- The real clocks were not waited out: the 30 minutes of a login form, and
+  the 30 days of idle time and the 90 days of a remembered browser. The
+  time binding of the form's token was checked by altering the time.
+- A poster served from the art page was not tried, because the test
+  library had no artwork.
+- The portal program's own budget of 240 calls a minute was not measured.
+  The daemon's budget for each person was.
+- IPv6 and link-local addresses, and a reverse proxy that is set up wrongly.
+- Browser headers beyond `Origin`, `Cookie` and `Sec-Fetch-Site`.
+- A cluster of more than one node, other network plugins and other
+  ingress controllers.
+- Denial of service by volume, beyond the budgets that were tested.
+- The review of a person.
+
+#### What still holds
+
+- Put the portal behind a reverse proxy with HTTPS, as
+  [The proxy in front of the portal](#the-proxy-in-front-of-the-portal)
+  describes.
+- Keep the portal's token secret. Whoever has it can do what the table in
+  [If the portal is taken over](#if-the-portal-is-taken-over) says.
+- Keep Axis's main port off the internet. Only the portal's address
+  reaches the portal API's port.
+- Keep the advice in [Hardening](#hardening). The review did not replace
+  any of it.
 
 ## Metrics
 

@@ -3624,8 +3624,9 @@ test_limit_notice(Fixture *fx, gconstpointer data)
 	assert_holds(reply.body, "Requests made through the portal today count 0 of 30");
 	assert_holds(reply.body, "Failed logins through the portal in the last hour: 0 of 30.");
 	assert_holds(reply.body, "Neither limit was reached in the last 24 hours");
-	assert_holds(reply.body, "have not been reviewed for exposure to the internet");
-	assert_holds(reply.body, "only from a network you trust");
+	assert_holds(reply.body, "had a security review");
+	assert_holds(reply.body, "not by a person");
+	assert_lacks(reply.body, "not been reviewed");
 	assert_lacks(reply.body, "is not part of this version");
 	axis_test_reply_clear(&reply);
 

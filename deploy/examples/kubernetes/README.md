@@ -138,10 +138,10 @@ For a GPU, uncomment the device plugin's resource in `worker.yaml` and add
 for a title. They are optional and left out of `kustomization.yaml`. Without
 them no portal runs, and the daemon has no portal listener.
 
-**The request portal has not been reviewed for exposure to the internet.**
-Until [the deployment guide](../../README.md#the-request-portal) says that
-the review has passed, let the portal be reached only from a network you
-trust. Do not point a public host name at it.
+The request portal had a security review, made by automated reviewers and
+not by a person. [The security review](../../README.md#the-security-review)
+in the deployment guide says what it covered and what it left. Put the portal behind HTTPS, and keep
+its token secret.
 
 The portal needs an image that contains `axis-portal`: a release after
 0.1.0-rc2, or an image that you build and push to your own registry.

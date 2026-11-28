@@ -819,8 +819,8 @@ read_log(const gchar *path)
 /* ── Tests ──────────────────────────────────────────────────────── */
 
 /* Spec (portal): A restart -- a person is logged in, the portal restarts,
- * and their next page is served without logging in again.  And: the line at
- * start that says the portal is not reviewed for the internet; its settings
+ * and their next page is served without logging in again.  And: that the log at
+ * start no longer says the portal is not reviewed for the internet; its settings
  * in the log without its token; --healthcheck. */
 static void
 test_restart(Fixture *fx, gconstpointer data)
@@ -893,7 +893,7 @@ test_restart(Fixture *fx, gconstpointer data)
 
 	g_assert_cmpint(stop(&fx->portal), ==, 0);
 	log = read_log(fx->portal_log);
-	assert_has(log, "axis-portal has not been reviewed for exposure to the internet");
+	assert_lacks(log, "not been reviewed for");
 	assert_has(log, "starts: url=http://127.0.0.1:");
 	assert_has(log, "login: robin from " OUTSIDE);
 	assert_lacks(log, fx->token);

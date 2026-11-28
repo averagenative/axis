@@ -21,8 +21,13 @@
 # missing, or that tells how to run the portal without saying so, fails.
 #
 # Once the line is gone (after the review, slice P5), no place may still say
-# "not reviewed", and the deployment guide must name the review.  P5 extends
-# this part with what the review covered and what it left.
+# "not reviewed for the internet", and the deployment guide must record the
+# review: a heading with "security review" (at the time of writing, "The
+# security review"), and under it a subsection whose heading says what the
+# review covered ("What the review covered") and one that says what it left
+# ("What the review left").  Each other place (the portal's part of each
+# example, the user guide, the example configuration and the page "Request
+# portal") must point to that section: it must name "the security review".
 #
 # No network and no build: it reads tracked files only.
 
@@ -33,6 +38,9 @@ import sys
 
 # The line at start.
 PROGRAM = "clients/portal/main.c"
+
+# The deployment guide.
+GUIDE = "deploy/README.md"
 
 # Every place that tells how to run the portal.
 PLACES = [
@@ -51,6 +59,9 @@ PLACES = [
 NOT_REVIEWED = re.compile(r"not (been )?reviewed for (exposure to )?the internet", re.IGNORECASE)
 TRUSTED_ONLY = re.compile(r"only from a network you trust", re.IGNORECASE)
 REVIEW_NAMED = re.compile(r"^#+ .*security review", re.IGNORECASE | re.MULTILINE)
+REVIEW_COVERED = re.compile(r"^#+ .*what the review covered", re.IGNORECASE | re.MULTILINE)
+REVIEW_LEFT = re.compile(r"^#+ .*what the review left", re.IGNORECASE | re.MULTILINE)
+REVIEW_POINTED = re.compile(r"the security review", re.IGNORECASE)
 
 
 def plain(text):
@@ -98,13 +109,20 @@ def check(root):
                 "%s still says that the portal is not reviewed, and axis-portal no longer says so at "
                 "start" % path
             )
+        elif not before and path != GUIDE and not REVIEW_POINTED.search(text):
+            wrong.append("%s does not point to the deployment guide's \"The security review\"" % path)
     if not before:
-        guide = read(root, "deploy/README.md") or ""
+        guide = read(root, GUIDE) or ""
         if not REVIEW_NAMED.search(guide):
             wrong.append(
-                "deploy/README.md does not name the security review (a heading with \"security review\"), "
-                "and axis-portal no longer says at start that it is not reviewed"
+                "%s does not name the security review (a heading with \"security review\"), "
+                "and axis-portal no longer says at start that it is not reviewed" % GUIDE
             )
+        else:
+            if not REVIEW_COVERED.search(guide):
+                wrong.append("%s does not say what the review covered (a heading \"What the review covered\")" % GUIDE)
+            if not REVIEW_LEFT.search(guide):
+                wrong.append("%s does not say what the review left (a heading \"What the review left\")" % GUIDE)
     return wrong
 
 
@@ -158,11 +176,20 @@ def self_test():
     # After the review: the line is gone and the places still say it.
     expect("after, still said", tree("int main(void) { return 0; }\n", said), len(PLACES) + 1)
     # After the review, as it should be.
-    expect(
-        "after, review named",
-        tree("int main(void) { return 0; }\n", "The portal was reviewed.\n", "\n### The security review\n"),
-        0,
-    )
+    done = "int main(void) { return 0; }\n"
+    pointer = "See the deployment guide, The security review.\n"
+    full = "\n### The security review\n#### What the review covered\n#### What the review left\n"
+    expect("after, as it should be", tree(done, pointer, full), 0)
+    # After: the review named, but not what it covered or what it left.
+    expect("after, nothing under the heading", tree(done, pointer, "\n### The security review\n"), 2)
+    expect("after, nothing left", tree(done, pointer, "\n### The security review\n#### What the review covered\n"), 1)
+    # After: a place that does not point to the section.
+    root = tree(done, pointer, full)
+    with open(os.path.join(root, PLACES[2]), "w", encoding="utf-8") as handle:
+        handle.write("How to run the portal.\n")
+    expect("after, one without a pointer", root, 1)
+    # After: the guide has no heading at all.
+    expect("after, no heading", tree(done, pointer), 1)
     # The program is missing.
     root = tree(line, said)
     os.remove(os.path.join(root, PROGRAM))

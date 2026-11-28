@@ -1,10 +1,9 @@
 # axis-portal.conf.example - axis-portal's configuration
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# The request portal has not been reviewed for exposure to the internet.
-# Until the documents of Axis say that the review has passed, let it be
-# reached only from a network you trust (deploy/README.md, "The request
-# portal").
+# The request portal had a security review, made by automated reviewers and
+# not by a person.  deploy/README.md, "The security review", says what it
+# covered and what it left.
 #
 # Copy it, change what is marked, and start the portal with
 #

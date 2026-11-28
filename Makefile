@@ -562,8 +562,8 @@ check-made-up:
 	$(Q)python3 -I $(TESTDIR)/tools/check-made-up.py
 
 # The documents and the program agree on whether the request portal has been
-# reviewed for the internet (tests/tools/check-portal-review.py says where
-# and how).  No network, no build needed.
+# reviewed for the internet, and the deployment guide says what the review
+# covered and left (tests/tools/check-portal-review.py says where and how).  No network, no build needed.
 .PHONY: check-portal-review
 check-portal-review:
 	$(ECHO) "  CHECK   the request portal's review statement"
