@@ -79,6 +79,7 @@ struct _Fixture
 	gint64                    movies;
 	guint                     n_movies;
 	AxisCompatVerdict         verdict;
+	const gchar              *accepted;	/* the acceptance of an unknown verdict, or NULL */
 	GString                  *steps;
 	const gchar              *stop_at;
 	AxisConversionHookVerdict stop_how;
@@ -223,10 +224,12 @@ static AxisCompatVerdict
 verdict_of(
 	gpointer     data,
 	gint64       root_id,
-	const gchar *slug
+	const gchar *slug,
+	gchar      **accepted
 ){
 	Fixture *fx = data;
 
+	*accepted = g_strdup(fx->accepted);
 	return fx->verdict;
 }
 
@@ -2508,6 +2511,131 @@ test_replace_kept_by_choice(Fixture *fx, gconstpointer data)
 }
 
 /* Spec: the gates again when a worker takes the work. */
+/* The gate @id of a preview. */
+static const AxisConversionGate *
+preview_gate(
+	const AxisConversionPreview *preview,
+	const gchar                 *id
+){
+	guint i;
+
+	for (i = 0; i < preview->gates->len; i++) {
+		const AxisConversionGate *gate = g_ptr_array_index(preview->gates, i);
+
+		if (g_strcmp0(gate->id, id) == 0)
+			return gate;
+	}
+	g_error("the preview has no gate %s", id);
+	return NULL;
+}
+
+/*
+ * Spec (conversion-execution): Gates, an unknown verdict accepted.  An
+ * unknown verdict that an administrator accepted lets a replacement
+ * through, the gate saying who and when, and the conversion records it; a
+ * risky verdict never passes with an acceptance, nor does a version that is
+ * not its profile's current one; withdrawn before a worker takes the work,
+ * the conversion is refused there.
+ */
+static void
+test_gate_verdict_accepted(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisConversionPreview) preview = NULL;
+	const AxisConversionGate *gate;
+	g_autofree gchar *why = NULL;
+	AxisWorkerJob *job;
+	gint64 space_saver;
+	gint64 file;
+	gint64 other;
+	gint64 trial;
+	gint64 id;
+	guint number;
+
+	SKIP_UNLESS_READY(fx);
+	space_saver = revision_of(fx, "space_saver");
+	do_register(fx);
+	prove_on_devices(fx, space_saver);
+	file = add_movie(fx, "movie.mkv", &number);
+	other = add_movie(fx, "movie.mkv", &number);
+
+	/* Unknown, nobody accepted it: refused, saying where to go. */
+	fx->verdict = AXIS_VERDICT_UNKNOWN;
+	fx->accepted = NULL;
+	request_refused(fx, file, space_saver, AXIS_CONVERSION_REPLACE, TRUE,
+		"The verdict is unknown; a replacement needs safe, or the unknown verdict accepted by an administrator on "
+		"Player compatibility, Playback verdicts.");
+
+	/* Risky, whatever an acceptance says: refused. */
+	fx->verdict = AXIS_VERDICT_RISKY;
+	fx->accepted = "alice on 2026-11-28";
+	request_refused(fx, file, space_saver, AXIS_CONVERSION_REPLACE, TRUE, "The verdict is risky");
+	g_assert_true(axis_conversions_preview(fx->conv, file, space_saver, AXIS_CONVERSION_REPLACE, &preview, &error));
+	g_assert_no_error(error);
+	g_assert_false(preview->ok);
+	g_assert_false(preview_gate(preview, "verdict")->passed);
+	g_assert_null(preview->verdict_accepted);
+	g_clear_pointer(&preview, axis_conversion_preview_free);
+
+	/* Unknown and accepted: the condition holds and says by whom. */
+	fx->verdict = AXIS_VERDICT_UNKNOWN;
+	g_assert_true(axis_conversions_preview(fx->conv, file, space_saver, AXIS_CONVERSION_REPLACE, &preview, &error));
+	g_assert_no_error(error);
+	g_assert_true(preview->ok);
+	gate = preview_gate(preview, "verdict");
+	g_assert_true(gate->applies);
+	g_assert_true(gate->passed);
+	g_assert_cmpstr(gate->detail, ==, "The verdict is unknown; accepted by alice on 2026-11-28.");
+	g_assert_cmpint(preview->verdict, ==, AXIS_VERDICT_UNKNOWN);
+	g_assert_cmpstr(preview->verdict_accepted, ==, "alice on 2026-11-28");
+	g_clear_pointer(&preview, axis_conversion_preview_free);
+
+	/* Requested: the conversion records the verdict and who accepted it. */
+	id = request(fx, file, "space_saver", AXIS_CONVERSION_REPLACE);
+	why = axis_test_library_q(fx->t, "SELECT verdict || ' ' || coalesce(verdict_accepted, '-') FROM conversion"
+		" WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_cmpstr(why, ==, "unknown alice on 2026-11-28");
+	g_clear_pointer(&why, g_free);
+	{
+		g_autoptr(AxisConversionRecord) record = NULL;
+
+		g_assert_true(axis_conversions_get(fx->conv, id, &record, NULL, &error));
+		g_assert_no_error(error);
+		g_assert_cmpstr(record->verdict, ==, "unknown");
+		g_assert_cmpstr(record->verdict_accepted, ==, "alice on 2026-11-28");
+	}
+
+	/* Withdrawn before a worker takes it: refused when one does. */
+	fx->accepted = NULL;
+	job = claim(fx);
+	g_assert_null(job);
+	assert_state(fx, id, "refused");
+	why = axis_test_library_q(fx->t, "SELECT result_text FROM conversion WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_nonnull(strstr(why, "Refused when a worker took it"));
+	g_assert_nonnull(strstr(why, "The verdict is unknown; a replacement needs safe"));
+	g_clear_pointer(&why, g_free);
+
+	/* A trial needs no verdict, and records no acceptance, accepted or
+	 * not. */
+	fx->accepted = "alice on 2026-11-28";
+	trial = request(fx, other, "space_saver", AXIS_CONVERSION_TRIAL);
+	why = axis_test_library_q(fx->t, "SELECT verdict || ' ' || coalesce(verdict_accepted, '-') FROM conversion"
+		" WHERE id = %" G_GINT64_FORMAT, trial);
+	g_assert_cmpstr(why, ==, "unknown -");
+
+	/* A version that is not its profile's current one: refused, accepted
+	 * or not.  (Last: the current version only moves on.) */
+	sql(fx, "WITH old AS (SELECT r.* FROM conversion_profile_revision r JOIN conversion_profile p"
+		"  ON r.id = p.current_revision_id WHERE p.slug = 'space_saver'),"
+		" made AS (INSERT INTO conversion_profile_revision (profile_id, number, name, note, definition, hash, origin,"
+		"  created_by) SELECT profile_id, number + 1, name, note, definition, hash, origin, created_by FROM old"
+		"  RETURNING id, profile_id)"
+		" UPDATE conversion_profile p SET current_revision_id = made.id FROM made WHERE p.id = made.profile_id");
+	request_refused(fx, file, space_saver, AXIS_CONVERSION_REPLACE, TRUE, "this is not the current one");
+	fx->accepted = NULL;
+	fx->verdict = AXIS_VERDICT_SAFE;
+}
+
 static void
 test_gates_at_claim(Fixture *fx, gconstpointer data)
 {
@@ -6009,6 +6137,7 @@ main(int argc, char **argv)
 	ADD("path-trickery", test_path_trickery);
 	ADD("gates-at-request", test_gates_at_request);
 	ADD("gate-kept", test_gate_kept);
+	ADD("gate-verdict-accepted", test_gate_verdict_accepted);
 	ADD("replace-kept-by-choice", test_replace_kept_by_choice);
 	ADD("gates-at-claim", test_gates_at_claim);
 	ADD("recover-same-name", test_recover_same_name);

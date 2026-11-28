@@ -71,6 +71,7 @@ typedef struct
 	gint64              space_saver;
 	gint64              worker;
 	AxisCompatVerdict   verdict;
+	const gchar        *accepted;	/* the acceptance of an unknown verdict, or NULL */
 	GPtrArray          *pending;
 	GPtrArray          *strings;	/* what Q() read, freed at the end */
 } Fixture;
@@ -79,10 +80,12 @@ static AxisCompatVerdict
 verdict_of(
 	gpointer     data,
 	gint64       root_id,
-	const gchar *slug
+	const gchar *slug,
+	gchar      **accepted
 ){
 	Fixture *fx = data;
 
+	*accepted = g_strdup(fx->accepted);
 	return fx->verdict;
 }
 
@@ -1320,10 +1323,67 @@ test_verdict_pause(Fixture *fx, gconstpointer data)
 	step(fx);
 	assert_state(fx, run, "paused/verdict");
 	g_assert_nonnull(strstr(Q(fx, "SELECT pause_text FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run),
-		"The verdict is unknown; a replacement needs safe."));
+		"The verdict is unknown; a replacement needs safe, or the unknown verdict accepted by an administrator on "
+		"Player compatibility, Playback verdicts."));
 	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
 		" AND state = 'waiting'", run), ==, 3);
 	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion WHERE run_id = %" G_GINT64_FORMAT, run), ==, 1);
+}
+
+/*
+ * Spec (conversion-runs): The player check stops saying safe, with an
+ * acceptance.  A run replacing originals asks for replacements while the
+ * verdict is unknown and accepted, each recording who accepted it; when the
+ * acceptance is withdrawn, or the verdict turns risky with the acceptance
+ * still there, the request is refused by that gate and the run pauses
+ * itself, saying where to look.
+ */
+static void
+test_verdict_accepted_then_withdrawn(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 conversion;
+	gint64 run;
+
+	four_movies(fx);
+	sql(fx, "INSERT INTO conversion_profile_proof (revision_id, method) VALUES (%" G_GINT64_FORMAT ", 'canary')",
+		fx->space_saver);
+	fx->verdict = AXIS_VERDICT_UNKNOWN;
+	fx->accepted = "alice on 2026-11-28";
+	run = make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
+	start(fx, run, AXIS_CONVERSION_REPLACE);
+	g_assert_cmpuint(step(fx).asked, ==, 1);
+	conversion = asked_conversion(fx, run, "Copper Road (2002).mkv");
+	g_assert_cmpstr(Q(fx, "SELECT outcome || ' ' || verdict || ' ' || verdict_accepted || ' ' || requested_by"
+		" FROM conversion WHERE id = %" G_GINT64_FORMAT, conversion), ==, "replace unknown alice on 2026-11-28 alice");
+	end_conversion(fx, conversion, "done", 0, 0.4);
+
+	/* Risky, the acceptance still there: refused, and the run pauses. */
+	fx->verdict = AXIS_VERDICT_RISKY;
+	step(fx);
+	assert_state(fx, run, "paused/verdict");
+	g_assert_nonnull(strstr(Q(fx, "SELECT pause_text FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run),
+		"The verdict is risky; a replacement needs safe, and risky is never accepted."));
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion WHERE run_id = %" G_GINT64_FORMAT, run), ==, 1);
+
+	/* Unknown and accepted again: resumed, it goes on. */
+	fx->verdict = AXIS_VERDICT_UNKNOWN;
+	g_assert_true(axis_conversion_runs_resume(fx->runs, run, "root", &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(step(fx).asked, ==, 1);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion WHERE run_id = %" G_GINT64_FORMAT
+		" AND verdict_accepted = 'alice on 2026-11-28'", run), ==, 2);
+	end_conversion(fx, N(fx, "SELECT max(id) FROM conversion WHERE run_id = %" G_GINT64_FORMAT, run), "done", 0, 0.4);
+
+	/* Withdrawn: refused, and the run pauses, the file left waiting. */
+	fx->accepted = NULL;
+	step(fx);
+	assert_state(fx, run, "paused/verdict");
+	g_assert_nonnull(strstr(Q(fx, "SELECT pause_text FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run),
+		"Player compatibility, Playback verdicts."));
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND state = 'waiting'", run), ==, 2);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion WHERE run_id = %" G_GINT64_FORMAT, run), ==, 2);
 }
 
 /*
@@ -3137,6 +3197,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/pause/refusals", Fixture, NULL, test_refusals_pause);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/pause/crash", Fixture, NULL, test_crash_pause);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/pause/verdict", Fixture, NULL, test_verdict_pause);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/pause/verdict-accepted", Fixture, NULL, test_verdict_accepted_then_withdrawn);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/pause/bad-trial", Fixture, NULL, test_bad_trial);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/wait/no-worker", Fixture, NULL, test_no_worker_waits);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/wait/read-only", Fixture, NULL, test_read_only_waits);

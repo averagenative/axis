@@ -211,6 +211,11 @@ done_message(const gchar *key)
 		return "The device is always considered now.";
 	if (g_strcmp0(key, "unpinned") == 0)
 		return "The device is no longer always considered.";
+	if (g_strcmp0(key, "accepted") == 0)
+		return "The unknown verdict was accepted: conversions with this profile may replace originals in this "
+			"library while the verdict stays unknown.";
+	if (g_strcmp0(key, "withdrawn") == 0)
+		return "The acceptance was withdrawn: a replacement in this library needs a safe verdict again.";
 	return NULL;
 }
 
@@ -231,7 +236,9 @@ typedef enum
 	ACTION_MAP_ADD,
 	ACTION_MAP_REMOVE,
 	ACTION_PIN,
-	ACTION_ASK_AGAIN
+	ACTION_ASK_AGAIN,
+	ACTION_ACCEPT,
+	ACTION_WITHDRAW
 } Kind;
 
 typedef struct
@@ -243,6 +250,9 @@ typedef struct
 	gboolean              flag;
 	gchar                *user;
 	gchar                *server;	/* a kind of server, for the test and the path map */
+	gchar                *profile;	/* a conversion profile's slug, for an acceptance */
+	gint                  revision;	/* the number of the version the page showed, for an acceptance */
+	guint                 unknown;	/* the devices unknown when it was accepted */
 	GPtrArray            *addresses;	/* the address of each kind (utf8 or NULL), in the kinds' order */
 	AxisCompatReport     *report;
 	GPtrArray            *devices;
@@ -270,6 +280,7 @@ work_free(gpointer data)
 	g_free(work->axis_path);
 	g_free(work->user);
 	g_free(work->server);
+	g_free(work->profile);
 	g_clear_pointer(&work->addresses, g_ptr_array_unref);
 	g_free(work->problem);
 	g_free(work->address);
@@ -347,6 +358,13 @@ work_run(
 		break;
 	case ACTION_ASK_AGAIN:
 		axis_compat_notify_ask_again(compat, g_ascii_strtoll(work->id, NULL, 10), &work->asked, &work->error);
+		break;
+	case ACTION_ACCEPT:
+		axis_compat_accept_unknown(compat, work->id, work->profile, work->revision, work->user, &work->unknown,
+			&work->error);
+		break;
+	case ACTION_WITHDRAW:
+		axis_compat_withdraw_acceptance(compat, work->id, work->profile, &work->error);
 		break;
 	}
 }
@@ -863,9 +881,113 @@ target_devices_table(const AxisCompatTargetVerdict *tv)
 	return table;
 }
 
+/* The place of a library's verdict for a profile: a fixed word and a digest
+ * of the two names, so that nothing of the server reaches an id or an
+ * address. */
+static gchar *
+verdict_place(
+	const gchar *handle,
+	const gchar *target_id
+){
+	g_autofree gchar *both = g_strdup_printf("%s\n%s", handle, target_id);
+	g_autofree gchar *digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, both, -1);
+
+	return g_strdup_printf("accept-%.20s", digest);
+}
+
+/*
+ * An administrator's acceptance of an unknown verdict for this library and
+ * profile (accept-unknown-verdict): who and when, with a button to withdraw
+ * it, and, while the verdict is unknown and no acceptance counts, the form
+ * that gives one.  The acceptance only lets a replacement run: the verdict
+ * stays unknown on every page.
+ */
+static void
+add_acceptance(
+	HtmxRequest                   *request,
+	HtmxDiv                       *block,
+	const AxisCompatLibraryReport *l,
+	const AxisCompatTargetVerdict *tv
+){
+	g_autofree gchar *handle = axis_compat_handle(l->server_kind, l->key);
+	g_autofree gchar *place = verdict_place(handle, tv->target.id);
+
+	if (tv->accepted_by != NULL) {
+		g_autofree gchar *when = axis_web_storage_format_time(tv->accepted_us, "an unknown time");
+		g_autofree gchar *text = NULL;
+		HtmxNode *form;
+
+		if (tv->accepted)
+			text = g_strdup_printf("Unknown, accepted by %s on %s, for version %d of this profile, when %u device%s "
+				"%s unknown. Conversions with this profile may replace originals in this library while the verdict "
+				"stays unknown.", tv->accepted_by, when, tv->accepted_revision, tv->accepted_unknown,
+				tv->accepted_unknown == 1 ? "" : "s", tv->accepted_unknown == 1 ? "was" : "were");
+		else if (tv->target.revision != tv->accepted_revision)
+			text = g_strdup_printf("%s accepted the unknown verdict on %s for version %d of this profile. Version %d "
+				"is current now, so that acceptance does not count: a new version can make a different file.",
+				tv->accepted_by, when, tv->accepted_revision, tv->target.revision);
+		else if (tv->verdict == AXIS_VERDICT_RISKY)
+			text = g_strdup_printf("%s accepted the unknown verdict on %s, but the verdict is risky now, and an "
+				"acceptance never counts for risky: nothing is replaced in this library with this profile.",
+				tv->accepted_by, when);
+		else
+			text = g_strdup_printf("%s accepted the unknown verdict on %s. It is not needed while the verdict is "
+				"safe, and counts again if the verdict becomes unknown.", tv->accepted_by, when);
+		BROWSER_ADD(block, axis_web_storage_text(tv->accepted ? "notice notice-warning" : "help", text));
+		form = axis_web_auth_post_form(request, "/compat/verdicts/withdraw");
+		htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
+		axis_web_auth_add(form, axis_web_auth_hidden("library", handle));
+		axis_web_auth_add(form, axis_web_auth_hidden("profile", tv->target.id));
+		axis_web_auth_add(form, axis_web_auth_button("Withdraw the acceptance", NULL));
+		BROWSER_ADD(block, form);
+	}
+	if (tv->verdict == AXIS_VERDICT_UNKNOWN && !tv->accepted && tv->target.revision_id > 0) {
+		HtmxNode *form = axis_web_auth_post_form(request, "/compat/verdicts/accept");
+		g_autofree gchar *version = g_strdup_printf("%d", tv->target.revision);
+		g_autofree gchar *tick = g_strdup_printf("%s-tick", place);
+		g_autofree gchar *what = l->n_devices == 0 ?
+			g_strdup_printf("No device has played this library within the look-back window, so nothing is known of "
+				"what plays it, and Axis does not replace originals here with this profile. You can accept the unknown "
+				"verdict, so that conversions with this profile (version %d) may replace originals in this library "
+				"anyway.", tv->target.revision) :
+			g_strdup_printf("%u of the %u devices that play this library %s never been seen playing what this "
+				"profile makes, so the verdict is unknown, and Axis does not replace originals here with this profile. "
+				"You can accept the unknown verdict, so that conversions with this profile (version %d) may replace "
+				"originals in this library anyway.", tv->n_unknown, l->n_devices, tv->n_unknown == 1 ? "has" : "have",
+				tv->target.revision);
+		g_autofree gchar *label = l->n_devices == 0 ?
+			g_strdup("I accept that the players that come to this library may be unable to play the converted files, "
+				"and that the originals are deleted") :
+			g_strdup_printf("I accept that %s may be unable to play the converted files, and that the originals are "
+				"deleted", tv->n_unknown == 1 ? "this device" : "these devices");
+
+		axis_web_auth_add(form, axis_web_auth_hidden("library", handle));
+		axis_web_auth_add(form, axis_web_auth_hidden("profile", tv->target.id));
+		axis_web_auth_add(form, axis_web_auth_hidden("version", version));
+		axis_web_auth_add(form, axis_web_storage_text("help", what));
+		axis_web_auth_add(form, axis_web_storage_text("notice notice-warning", "A player that cannot play a converted "
+			"file either has the media server convert it while it plays, which loads the media server's machine, or, "
+			"on some players (a phone's web browser, for example), cannot play it at all. The remedy then is to "
+			"download the title again, because a replacement deletes the original once the converted file has passed "
+			"every check. If Settings, \"Keep replaced originals for\", is set, the original waits in the disk's "
+			"recycle folder for that long first; Axis has no way to bring it back."));
+		axis_web_auth_add(form, axis_web_storage_text("help", "The acceptance counts while the verdict stays unknown, "
+			"whichever devices are unknown. It never counts while the verdict is risky (a device seen having the media "
+			"server convert what this profile makes): replacements stop, and a conversion run that replaces originals "
+			"pauses itself. It ends when you withdraw it, when a new version of the profile becomes current, or when "
+			"the media server no longer lists this library. Trials never need it."));
+		axis_web_auth_add(form, axis_web_storage_checkbox(tick, label, "accept", TRUE));
+		axis_web_auth_add(form, axis_web_auth_button("Accept the unknown verdict", "button-danger"));
+		BROWSER_ADD(block, form);
+	}
+}
+
 static HtmxNode *
-library_card(const AxisCompatLibraryReport *l)
-{
+library_card(
+	HtmxRequest                   *request,
+	AxisWebNotice                 *notice,
+	const AxisCompatLibraryReport *l
+){
 	g_autofree gchar *card_title = g_strdup_printf("%s (%s library)", l->title != NULL ? l->title : l->key,
 		server_label(l->server_kind));
 	HtmxNode *card = axis_web_storage_card(card_title);
@@ -900,14 +1022,18 @@ library_card(const AxisCompatLibraryReport *l)
 		HtmxDiv *block = htmx_div_new();
 		HtmxHeading *h3 = htmx_h3_new();
 		HtmxDetails *details = htmx_details_new();
+		g_autofree gchar *handle = axis_compat_handle(l->server_kind, l->key);
+		g_autofree gchar *place = verdict_place(handle, tv->target.id);
 		g_autofree gchar *name = axis_web_analysis_profile_label(tv->target.family_name, tv->target.name);
 		g_autofree gchar *saving = tv->saving >= 0 ? size_text(tv->saving) : NULL;
 		g_autofree gchar *summary = g_strdup_printf("%s%s: %u %s safe, %u risky, %u unknown", name,
 			(gint)i == l->recommended ? " (recommended)" : "", tv->n_safe, tv->n_safe == 1 ? "device" : "devices",
 			tv->n_risky, tv->n_unknown);
 
+		htmx_element_set_id(HTMX_ELEMENT(block), place);
 		htmx_node_set_text_content(HTMX_NODE(h3), name);
 		BROWSER_ADD(block, h3);
+		axis_web_notice_put(notice, HTMX_NODE(block), place);
 		BROWSER_ADD(block, verdict_badge(tv->verdict));
 		if (saving != NULL) {
 			g_autofree gchar *text = g_strdup_printf("Estimated saving in this library: about %s.", saving);
@@ -921,6 +1047,7 @@ library_card(const AxisCompatLibraryReport *l)
 		if (tv->devices->len > 0)
 			BROWSER_ADD(details, target_devices_table(tv));
 		BROWSER_ADD(block, details);
+		add_acceptance(request, block, l, tv);
 		BROWSER_ADD(card, block);
 	}
 	if (l->targets->len == 0) {
@@ -981,15 +1108,21 @@ verdicts_done(
 ){
 	g_autoptr(HtmxDiv) content = page_start("/compat/verdicts", "Player compatibility: playback verdicts");
 	HtmxNode *intro = axis_web_storage_card("How the playback verdicts are decided");
+	AxisWebNotice notice;
 	guint shown = 0;
 	guint i;
 
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
+	axis_web_notice_begin(&notice, request, FALSE,
+		g_strdup(done_message(htmx_request_get_query_param(request, "done"))), HTMX_NODE(content));
 	BROWSER_ADD(intro, axis_web_storage_text(NULL, "For each conversion profile and media server library: safe if every device that played "
 		"the library in the look-back window has been seen playing that combination directly (or a harder one of the "
 		"same codec and container); risky if one has been seen having the server convert the codec for it; unknown "
 		"if any has never been seen with it. Unknown is never safe, and a library nobody has played is unknown."));
+	BROWSER_ADD(intro, axis_web_storage_text("help", "A replacement of an original needs a safe verdict. An "
+		"administrator can accept an unknown verdict for one profile in one library, below, so that replacements may "
+		"run there anyway; risky is never accepted."));
 	if (work->report->have_estimates) {
 		g_autofree gchar *when = axis_web_storage_format_time(work->report->estimates_us, "unknown");
 		g_autofree gchar *text = g_strdup_printf("Savings are from the estimates of %s.", when);
@@ -1002,7 +1135,7 @@ verdicts_done(
 
 		if (l->state != AXIS_MAP_MAPPED)
 			continue;
-		BROWSER_ADD(content, library_card(l));
+		BROWSER_ADD(content, library_card(request, &notice, l));
 		shown++;
 	}
 	if (shown == 0) {
@@ -1013,6 +1146,7 @@ verdicts_done(
 		BROWSER_ADD(card, axis_web_browser_link("/compat/mapping", "Map media server libraries to library folders"));
 		BROWSER_ADD(content, card);
 	}
+	axis_web_notice_end(&notice);
 	return page_response(request, "Player compatibility: playback verdicts", content);
 }
 
@@ -1551,6 +1685,24 @@ action_done(
 			return axis_web_internal_error(request, work->error);
 		axis_web_storage_audit(request, "compat path map entry %s removed", work->id);
 		return axis_web_place_redirect(request, "/compat/mapping", "mapping-removed", "path-map");
+	case ACTION_ACCEPT:
+	case ACTION_WITHDRAW:
+		if (g_error_matches(work->error, AXIS_COMPAT_ERROR, AXIS_COMPAT_ERROR_NOT_FOUND))
+			return not_found(request);
+		if (g_error_matches(work->error, AXIS_COMPAT_ERROR, AXIS_COMPAT_ERROR_INVALID))
+			return axis_web_error_respond(request, 409, work->kind == ACTION_ACCEPT ? "Not accepted" : "Not withdrawn",
+				work->error->message);
+		if (work->error != NULL)
+			return axis_web_internal_error(request, work->error);
+		if (work->kind == ACTION_ACCEPT)
+			axis_web_storage_audit(request, "compat unknown playback verdict accepted: library=%s profile=%s version=%d"
+				" unknown_devices=%u", work->id, work->profile, work->revision, work->unknown);
+		else
+			axis_web_storage_audit(request, "compat acceptance of an unknown playback verdict withdrawn: library=%s"
+				" profile=%s", work->id, work->profile);
+		where = verdict_place(work->id, work->profile);
+		return axis_web_place_redirect(request, "/compat/verdicts", work->kind == ACTION_ACCEPT ? "accepted" :
+			"withdrawn", where);
 	case ACTION_ASK_AGAIN:
 		if (g_error_matches(work->error, AXIS_COMPAT_ERROR, AXIS_COMPAT_ERROR_NOT_FOUND))
 			return not_found(request);
@@ -1756,6 +1908,71 @@ handle_ask_again(
 	return start(user_data, request, work);
 }
 
+/* The library (a handle) and the profile (a slug) a form names, checked for
+ * their form only; whether they have a verdict is worked out with it. */
+static gboolean
+verdict_names(
+	HtmxRequest  *request,
+	const gchar **library,
+	const gchar **profile
+){
+	*library = htmx_request_get_form_value(request, "library");
+	*profile = htmx_request_get_form_value(request, "profile");
+	if (*library == NULL || !axis_compat_handle_split(*library, NULL, NULL))
+		return FALSE;
+	if (*profile == NULL || (*profile)[0] == '\0' || strlen(*profile) > 64 ||
+	    strspn(*profile, "abcdefghijklmnopqrstuvwxyz0123456789_") != strlen(*profile))
+		return FALSE;
+	return TRUE;
+}
+
+static HtmxResponse *
+handle_accept(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	const gchar *version = htmx_request_get_form_value(request, "version");
+	const gchar *library;
+	const gchar *profile;
+	gint64 number = 0;
+	Work *work;
+
+	if (!verdict_names(request, &library, &profile) || version == NULL ||
+	    !g_ascii_string_to_signed(version, 10, 1, G_MAXINT, &number, NULL))
+		return axis_web_error_respond(request, 400, "Not accepted", "Choose a media server library and a conversion "
+			"profile on Playback verdicts.");
+	/* Only an explicit tick: anything else accepts nothing. */
+	if (!axis_web_storage_form_yes(request, "accept"))
+		return axis_web_error_respond(request, 400, "Not accepted", "Accepting an unknown verdict lets replacements "
+			"delete originals that some devices may not play: tick the box to accept.");
+	work = work_new(ACTION_ACCEPT);
+	work->id = g_strdup(library);
+	work->profile = g_strdup(profile);
+	work->revision = (gint)number;
+	work->user = g_strdup(axis_web_request_get_username(request));
+	return start(user_data, request, work);
+}
+
+static HtmxResponse *
+handle_withdraw(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	const gchar *library;
+	const gchar *profile;
+	Work *work;
+
+	if (!verdict_names(request, &library, &profile))
+		return axis_web_error_respond(request, 400, "Not withdrawn", "Choose a media server library and a conversion "
+			"profile on Playback verdicts.");
+	work = work_new(ACTION_WITHDRAW);
+	work->id = g_strdup(library);
+	work->profile = g_strdup(profile);
+	return start(user_data, request, work);
+}
+
 void
 axis_web_compat_register_pages(
 	AxisWebCompat *self,
@@ -1778,5 +1995,8 @@ axis_web_compat_register_pages(
 		self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/compat/devices/:id/pin", AXIS_WEB_ROUTE_ADMIN, handle_pin, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/compat/rescans/:id/again", AXIS_WEB_ROUTE_ADMIN, handle_ask_again,
+		self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/compat/verdicts/accept", AXIS_WEB_ROUTE_ADMIN, handle_accept, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/compat/verdicts/withdraw", AXIS_WEB_ROUTE_ADMIN, handle_withdraw,
 		self);
 }

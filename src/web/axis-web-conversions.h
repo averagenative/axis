@@ -133,13 +133,15 @@ axis_web_conversions_paused_notice(
 );
 
 /* The player check's verdict (AxisConversionVerdictFunc), from @compat (an
- * AxisCompat, nullable): worked out now; unknown while the compatibility
- * module is off. */
+ * AxisCompat, nullable): worked out now, with an administrator's acceptance
+ * of an unknown verdict in @accepted; unknown, and nothing accepted, while
+ * the compatibility module is off. */
 AxisCompatVerdict
 axis_web_conversions_compat_verdict(
 	gpointer     compat,
 	gint64       root_id,
-	const gchar *slug
+	const gchar *slug,
+	gchar      **accepted
 );
 
 G_END_DECLS

@@ -97,6 +97,8 @@ typedef struct
 	gint64              volume;
 	gint64              movies;
 	guint               n_movies;
+	AxisCompatVerdict   verdict;
+	const gchar        *accepted;	/* the acceptance of an unknown verdict, or NULL */
 } Fixture;
 
 #define SKIP_UNLESS_READY(fx) do { \
@@ -115,13 +117,18 @@ run(const gchar *const *argv)
 	return g_spawn_check_wait_status(status, NULL);
 }
 
+/* Safe unless a test says otherwise. */
 static AxisCompatVerdict
-always_safe(
+verdict_of(
 	gpointer     data,
 	gint64       root_id,
-	const gchar *slug
+	const gchar *slug,
+	gchar      **accepted
 ){
-	return AXIS_VERDICT_SAFE;
+	Fixture *fx = data;
+
+	*accepted = g_strdup(fx->accepted);
+	return fx->verdict;
 }
 
 static void
@@ -165,7 +172,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	sample.scratch_parent = fx->scratch;
 	axis_estimator_set_sample_tuning(fx->estimator, &sample);
 	fx->conv = axis_conversions_new(fx->pool, fx->settings, fx->storage, fx->probe, fx->estimator);
-	axis_conversions_set_verdict(fx->conv, always_safe, NULL);
+	fx->verdict = AXIS_VERDICT_SAFE;
+	axis_conversions_set_verdict(fx->conv, verdict_of, fx);
 	memset(&convert, 0, sizeof(convert));
 	convert.software_preset = "fast";
 	convert.threads = 2;
@@ -724,6 +732,67 @@ test_request(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM conversion WHERE state = 'cancelled'"), ==, 1);
 }
 
+/*
+ * Spec (conversion-execution): Gates, an unknown verdict accepted.  The
+ * confirmation of a replacement refused for its verdict says where the
+ * verdicts are; with the unknown verdict accepted it says by whom and
+ * offers the replacement; the conversion's page records it.
+ */
+static void
+test_verdict_accepted(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *new_replace = NULL;
+	g_autofree gchar *path = NULL;
+	AxisTestReply reply;
+	gint64 file;
+	gint64 space_saver;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	do_register(fx);
+	file = add_movie(fx, "First Movie (2001)");
+	space_saver = revision_of(fx, "space_saver");
+	{
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *statement = g_strdup_printf("INSERT INTO conversion_profile_proof (revision_id, method)"
+			" VALUES (%" G_GINT64_FORMAT ", 'canary')", space_saver);
+
+		g_assert_true(axis_db_pool_exec(fx->pool, statement, 0, NULL, NULL, &error));
+	}
+	new_replace = g_strdup_printf("/conversions/new?file=%" G_GINT64_FORMAT "&revision=%" G_GINT64_FORMAT
+		"&outcome=replace", file, space_saver);
+
+	/* Unknown: refused, with where to go. */
+	fx->verdict = AXIS_VERDICT_UNKNOWN;
+	fx->accepted = NULL;
+	reply = page(fx, new_replace, "new-replace-unknown");
+	assert_contains(reply.body, "This conversion cannot start now: The playback verdict for this library folder is "
+		"safe, or unknown and accepted.");
+	assert_contains(reply.body, "<a href=\"/compat/verdicts\">Player compatibility, Playback verdicts</a>");
+	assert_lacks(reply.body, "Replace the original</button>");
+	axis_test_reply_clear(&reply);
+
+	/* Accepted: the condition holds and says by whom; the replacement is
+	 * offered. */
+	fx->accepted = "root on 2026-11-28";
+	reply = page(fx, new_replace, "new-replace-accepted");
+	assert_contains(reply.body, "Unknown, accepted by root on 2026-11-28");
+	assert_contains(reply.body, "The verdict is unknown; accepted by root on 2026-11-28.");
+	assert_contains(reply.body, "Replace the original</button>");
+	assert_lacks(reply.body, "This conversion cannot start now");
+	axis_test_reply_clear(&reply);
+
+	/* Asked: its page records the verdict as it was, with the acceptance. */
+	id = ask(fx, file, space_saver, "replace", TRUE);
+	path = g_strdup_printf("/conversions/%" G_GINT64_FORMAT, id);
+	fx->accepted = NULL;
+	reply = page(fx, path, "replace-accepted");
+	assert_contains(reply.body, "Playback verdict when asked");
+	assert_contains(reply.body, "Unknown, accepted by root on 2026-11-28");
+	axis_test_reply_clear(&reply);
+	fx->verdict = AXIS_VERDICT_SAFE;
+}
+
 /* Spec: a conversion's page shows each check with what it found: all nine
  * passed for a trial kept aside, the failed one and the ones not run for a
  * rejected one; the list shows both and the revisions tried; proving a
@@ -1182,6 +1251,7 @@ main(int argc, char **argv)
 		}
 	}
 	ADD("request", test_request);
+	ADD("verdict-accepted", test_verdict_accepted);
 	ADD("checks-and-proving", test_checks_and_proving);
 	ADD("paused-and-where", test_paused_and_where);
 	ADD("back-to-place", test_back_to_place);

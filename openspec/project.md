@@ -585,6 +585,7 @@ Three phrases are used with a fixed meaning:
 - Nothing is fed back into the estimator from finished conversions. The ratio of real size to estimate for each revision is kept as a view (`conversion_estimate_seen`) for that.
 - The Maximum compatibility target converts almost nothing as configured, because "already efficient" reuses the Analysis threshold for H.264. That threshold needs its own value for this target.
 - The compatibility verdict is stored when a profile is assigned and can go stale; a conversion computes it again.
+- An administrator's acceptance of an unknown verdict is of a media server library and a profile version, not of devices: a device that starts playing the library later is covered by it. It does not count while the verdict is risky, but it is not ended by it: once the risky device stops counting, the acceptance counts again. Assigning a profile to a library folder does not read it and asks for its own confirmation.
 - The test that no profile definition can reach a fixed rule compares the eligibility code with an oracle written by the same author, so a shared misreading of a rule would not be caught.
 - In a large generated library the music Space saver profile converted no files. The cause was not confirmed; check on real music before building audio conversion.
 - Lists filtered by a target or a profile are slow on very large libraries (seconds at 770,000 files in a sanitizer build), and some miss their deadline at 2.4 million files.
@@ -620,7 +621,7 @@ Three phrases are used with a fixed meaning:
 - The step runs every minute on the `maintenance` queue, so the next file can wait a minute plus whatever runs there.
 - The unit for TV is the series that identification linked. A TV folder that is no series is one unit. Two copies of one movie are two units.
 - Hours are the server's local time. A time budget counts paused time.
-- A run pauses itself after three failures in a row, twenty refusals in a row (a constant), an encoder crash, or a verdict that is no longer safe.
+- A run pauses itself after three failures in a row, twenty refusals in a row (a constant), an encoder crash, or a verdict that no longer lets a replacement through (not safe, and not unknown with an acceptance in force).
 - Tested against generated libraries of up to 50,000 files and 1,500 series, with the tests standing in for the worker's results.
 
 ### Workers

@@ -52,6 +52,7 @@ target_verdict_free(AxisCompatTargetVerdict *tv)
 		return;
 	if (tv->devices != NULL)
 		g_ptr_array_unref(tv->devices);
+	g_free(tv->accepted_by);
 	g_free(tv);
 }
 
@@ -634,6 +635,56 @@ judge_library(
 	return TRUE;
 }
 
+/* The administrators' acceptances of unknown verdicts, on the verdicts they
+ * are for.  One counts only for the version it was given for, while the
+ * verdict is unknown: it never makes risky, or anything but a replacement,
+ * pass (accept-unknown-verdict). */
+static gboolean
+load_acceptances(
+	AxisDbConn  *conn,
+	GPtrArray   *libraries,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	guint n;
+	guint i;
+
+	if (!axis_db_conn_exec(conn,
+	        "SELECT a.server_kind, a.library_key, p.slug, a.revision_id, r.number, a.unknown_devices, a.accepted_by,"
+	        " (extract(epoch FROM a.accepted_at) * 1000000)::bigint"
+	        " FROM compat_verdict_acceptance a JOIN conversion_profile p ON p.id = a.profile_id"
+	        " JOIN conversion_profile_revision r ON r.id = a.revision_id",
+	        0, NULL, &rows, error))
+		return FALSE;
+	n = axis_db_result_get_n_rows(rows);
+	for (i = 0; i < n; i++) {
+		const gchar *kind = axis_db_result_get_text(rows, i, 0);
+		const gchar *key = axis_db_result_get_text(rows, i, 1);
+		const gchar *slug = axis_db_result_get_text(rows, i, 2);
+		guint l;
+
+		for (l = 0; l < libraries->len; l++) {
+			AxisCompatLibraryReport *library = g_ptr_array_index(libraries, l);
+			AxisCompatTargetVerdict *tv;
+
+			if (g_strcmp0(library->server_kind, kind) != 0 || g_strcmp0(library->key, key) != 0)
+				continue;
+			tv = (AxisCompatTargetVerdict *)axis_compat_library_target(library, slug);
+			if (tv == NULL)
+				break;
+			g_free(tv->accepted_by);
+			tv->accepted_by = g_strdup(axis_db_result_get_text(rows, i, 6));
+			tv->accepted_us = int_at(rows, i, 7);
+			tv->accepted_revision = (gint)int_at(rows, i, 4);
+			tv->accepted_unknown = (guint)MAX(int_at(rows, i, 5), 0);
+			tv->accepted = tv->verdict == AXIS_VERDICT_UNKNOWN && tv->target.revision_id > 0 &&
+				tv->target.revision_id == int_at(rows, i, 3);
+			break;
+		}
+	}
+	return TRUE;
+}
+
 /* The path map of each kind of server. */
 static gboolean
 load_maps(
@@ -777,6 +828,8 @@ axis_compat_compute_report(
 		if (!judge_library(conn, &ctx, lookback, rep->libraries, g_ptr_array_index(rep->libraries, i), error))
 			goto out_conn;
 	}
+	if (!load_acceptances(conn, rep->libraries, error))
+		goto out_conn;
 	ok = TRUE;
 out_conn:
 	axis_db_conn_rollback(conn, NULL);
@@ -842,10 +895,35 @@ axis_compat_report_root_verdict(
 	const gchar            *target_id,
 	guint                  *libraries
 ){
+	return axis_compat_report_root_verdict_accepted(report, root_id, target_id, libraries, NULL);
+}
+
+/* "alice on 2026-11-28": who accepted and on which day (UTC). */
+static gchar *
+acceptance_words(const AxisCompatTargetVerdict *tv)
+{
+	g_autoptr(GDateTime) when = g_date_time_new_from_unix_utc(tv->accepted_us / G_USEC_PER_SEC);
+	g_autofree gchar *day = when != NULL ? g_date_time_format(when, "%Y-%m-%d") : g_strdup("an unknown day");
+
+	return g_strdup_printf("%s on %s", tv->accepted_by, day);
+}
+
+AxisCompatVerdict
+axis_compat_report_root_verdict_accepted(
+	const AxisCompatReport *report,
+	gint64                  root_id,
+	const gchar            *target_id,
+	guint                  *libraries,
+	gchar                 **accepted
+){
+	g_autoptr(GPtrArray) who = g_ptr_array_new_with_free_func(g_free);
 	AxisCompatVerdict worst = AXIS_VERDICT_SAFE;
+	gboolean all_accepted = TRUE;
 	guint seen = 0;
 	guint i;
 
+	if (accepted != NULL)
+		*accepted = NULL;
 	for (i = 0; report != NULL && target_id != NULL && i < report->libraries->len; i++) {
 		const AxisCompatLibraryReport *library = g_ptr_array_index(report->libraries, i);
 		gboolean maps = FALSE;
@@ -864,12 +942,56 @@ axis_compat_report_root_verdict(
 				continue;
 			worst = axis_compat_verdict_worse(worst, tv->verdict);
 			seen++;
+			/* Every library that is unknown must be accepted itself. */
+			if (tv->verdict == AXIS_VERDICT_UNKNOWN) {
+				if (tv->accepted && tv->accepted_by != NULL) {
+					g_autofree gchar *words = acceptance_words(tv);
+					guint w;
+					gboolean known = FALSE;
+
+					for (w = 0; w < who->len; w++)
+						known = known || strcmp(g_ptr_array_index(who, w), words) == 0;
+					if (!known)
+						g_ptr_array_add(who, g_steal_pointer(&words));
+				} else {
+					all_accepted = FALSE;
+				}
+			}
 		}
 	}
 	if (libraries != NULL)
 		*libraries = seen;
-	/* Nothing seen is unknown: never safe by default. */
+	/* Nothing seen is unknown: never safe by default, and nothing to
+	 * accept.  Only unknown is ever accepted; risky never. */
+	if (accepted != NULL && seen > 0 && worst == AXIS_VERDICT_UNKNOWN && all_accepted && who->len > 0) {
+		GString *text = g_string_new(NULL);
+		guint w;
+
+		/* At most three named: the words go into a conversion's record. */
+		for (w = 0; w < who->len && w < 3; w++)
+			g_string_append_printf(text, "%s%s", w == 0 ? "" : (w + 1 == who->len ? " and " : ", "),
+				(const gchar *)g_ptr_array_index(who, w));
+		if (who->len > 3)
+			g_string_append_printf(text, " and %u more", who->len - 3);
+		*accepted = g_string_free(text, FALSE);
+	}
 	return seen > 0 ? worst : AXIS_VERDICT_UNKNOWN;
+}
+
+const AxisCompatTargetVerdict *
+axis_compat_library_target(
+	const AxisCompatLibraryReport *library,
+	const gchar                   *target_id
+){
+	guint t;
+
+	for (t = 0; library != NULL && library->targets != NULL && target_id != NULL && t < library->targets->len; t++) {
+		const AxisCompatTargetVerdict *tv = g_ptr_array_index(library->targets, t);
+
+		if (strcmp(tv->target.id, target_id) == 0)
+			return tv;
+	}
+	return NULL;
 }
 
 const AxisCompatLibraryReport *

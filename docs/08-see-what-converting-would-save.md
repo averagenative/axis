@@ -77,6 +77,37 @@ read-only.
    safe. This is because a conversion cannot be undone once the original is
    gone.
 
+## Accept an unknown verdict
+
+A replacement of an original needs a safe playback verdict. If the players
+of a library rarely meet what a profile makes, its verdict can stay
+**Unknown** for good, and no replacement runs there. An administrator can
+accept the unknown verdict for one conversion profile in one media server
+library:
+
+1. Open **Player compatibility**, then **Playback verdicts**.
+2. In the library's card, under the profile whose verdict is **Unknown**,
+   read what accepting means, tick "I accept that these devices may be
+   unable to play the converted files, and that the originals are
+   deleted", and select **Accept the unknown verdict**.
+
+A player that cannot play a converted file then either has the media server
+convert it while it plays, which loads the media server's machine, or, on
+some players (a phone's web browser, for example), cannot play it at all.
+The remedy then is to download the title again, because the original is
+deleted once the converted file has passed every check. If **Keep replaced
+originals for** is set, the original waits in the disk's recycle folder for
+that long first; Axis cannot bring it back.
+
+The verdict still shows **Unknown** everywhere, with who accepted it and
+when; the acceptance only lets replacements run. It counts while the
+verdict stays unknown, whichever devices are unknown. It never counts while
+the verdict is **Risky**: replacements stop, and a conversion run that
+replaces originals pauses itself. It ends when you select **Withdraw the
+acceptance**, when a new version of the profile becomes current, or when
+the media server no longer lists the library. A library folder that two
+media server libraries map to needs both accepted. Trials never need it.
+
 ## What can go wrong
 
 | What you see | What to do |

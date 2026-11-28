@@ -115,8 +115,9 @@ that load again by itself. Downloads, imports and scans go on.
    it rests on.
 
 The version now shows **Proven by hand**. A proven profile still needs a
-safe playback verdict for the film's library folder, and every other
-condition to hold, before Axis replaces an original. To replace one file,
+safe playback verdict for the film's library folder (or an unknown one
+that an administrator accepted), and every other condition to hold, before
+Axis replaces an original. To replace one file,
 open its page, choose **Replace the original** in **Trial or replacement**,
 read the conditions,
 tick **I understand: the original will be deleted**, and select **Replace
@@ -138,7 +139,7 @@ convert many kept files, see
 
 | What you see | What to do |
 | --- | --- |
-| **Refused: a condition did not hold** | Read the conditions on the conversion's page. A common one is the playback verdict not being safe. |
+| **Refused: a condition did not hold** | Read the conditions on the conversion's page. A common one is the playback verdict not being safe. The link under the refusal opens **Playback verdicts**, which names the devices behind it. If the verdict stays **Unknown**, an administrator can accept it there ([Accept an unknown verdict](08-see-what-converting-would-save.md#accept-an-unknown-verdict)). |
 | **Rejected by a check** | Open the conversion and read the failed check and "What was found". Nothing was changed. |
 | "Kept: Axis does not replace this file." | Axis keeps the file. To convert it and leave it kept, tick **Also convert files Axis keeps** on the confirmation. To let Axis replace it with other releases too, let the file go with **Let Axis upgrade it again** ([Migrate from Radarr and Sonarr](16-migrate-from-radarr-and-sonarr.md)). |
 | **Failed**, "Not judged: ..." | Axis changed between the encode and the checks, so it could not judge the file against the plan it gave. Nothing was changed, and the profile can still be proven. Convert the file again. |

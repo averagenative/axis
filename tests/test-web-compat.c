@@ -44,6 +44,7 @@
 #include "web/axis-web-auth.h"
 #include "web/axis-web-browser.h"
 #include "web/axis-web-compat.h"
+#include "web/axis-web-conversions.h"
 #include "web/axis-web-hub.h"
 #include "web/axis-web-library.h"
 #include "web/axis-web-probe.h"
@@ -529,7 +530,8 @@ test_only_administrators_see_the_pages_and_every_post_needs_the_token(Fixture *f
 	};
 	static const gchar *const posts[] = {
 		"/compat/test", "/compat/poll", "/compat/history", "/compat/mapping/add", "/compat/mapping/1/remove",
-		"/compat/devices/client-tizen-1/pin", "/compat/rescans/1/again", NULL
+		"/compat/devices/client-tizen-1/pin", "/compat/rescans/1/again", "/compat/verdicts/accept",
+		"/compat/verdicts/withdraw", NULL
 	};
 	AxisTestReply reply;
 	guint i;
@@ -553,18 +555,20 @@ test_only_administrators_see_the_pages_and_every_post_needs_the_token(Fixture *f
 	}
 	for (i = 0; posts[i] != NULL; i++) {
 		/* A user who is not an administrator, with a valid token. */
-		reply = post_as(fx, fx->viewer, posts[i], "server_path=/a&axis_path=/b&pinned=yes");
+		reply = post_as(fx, fx->viewer, posts[i], "server_path=/a&axis_path=/b&pinned=yes&library=1"
+			"&profile=space_saver&version=1&accept=yes");
 		g_assert_cmpuint(reply.status, ==, 403);
 		axis_test_reply_clear(&reply);
 		/* An administrator without the token. */
 		reply = axis_test_web_request(fx->session, fx->port, "POST", posts[i], fx->admin, NULL,
-			"server_path=/a&axis_path=/b&pinned=yes");
+			"server_path=/a&axis_path=/b&pinned=yes&library=1&profile=space_saver&version=1&accept=yes");
 		g_assert_cmpuint(reply.status, ==, 403);
 		axis_test_reply_clear(&reply);
 	}
 	g_assert_cmpint(axis_test_compat_count(&fx->tc, "job", "kind LIKE 'compat.%'"), ==, 0);
 	g_assert_cmpint(axis_test_compat_count(&fx->tc, "compat_path_map", NULL), ==, 0);
 	g_assert_cmpint(axis_test_compat_count(&fx->tc, "compat_device", "pinned"), ==, 0);
+	g_assert_cmpint(axis_test_compat_count(&fx->tc, "compat_verdict_acceptance", NULL), ==, 0);
 }
 
 /* ── The pages ──────────────────────────────────────────────────── */
@@ -762,6 +766,208 @@ test_the_verdicts_page_names_the_devices_behind_each_verdict(Fixture *fx, gconst
 	page = get_as(fx, fx->admin, "/compat/verdicts");
 	assert_contains(page.body, "Recommended for this library: Video: Space saver");
 	axis_test_reply_clear(&page);
+}
+
+/* The place of a library's verdict for a profile on the verdicts page. */
+static gchar *
+verdict_place(
+	const gchar *library,
+	const gchar *target
+){
+	g_autofree gchar *both = g_strdup_printf("%s\n%s", library, target);
+	g_autofree gchar *digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, both, -1);
+
+	return g_strdup_printf("accept-%.20s", digest);
+}
+
+/* The form that accepts the unknown verdict of @target, on @body. */
+static gboolean
+offers_acceptance(
+	const gchar *body,
+	const gchar *target
+){
+	g_autofree gchar *field = g_strdup_printf("name=\"profile\" value=\"%s\"", target);
+	const gchar *at = body;
+
+	while ((at = strstr(at, "action=\"/compat/verdicts/accept\"")) != NULL) {
+		const gchar *end = strstr(at, "</form>");
+
+		at++;
+		if (end != NULL && g_strstr_len(at, end - at, field) != NULL)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* The version of the Space saver that the verdicts are of. */
+static gint
+space_saver_version(Fixture *fx)
+{
+	g_autoptr(AxisCompatReport) report = NULL;
+	g_autoptr(GError) error = NULL;
+	const AxisCompatTargetVerdict *tv;
+
+	g_assert_true(axis_compat_compute_report(fx->compat, &report, &error));
+	tv = axis_compat_library_target(axis_compat_report_find_library(report, "1"), "space_saver");
+	g_assert_nonnull(tv);
+	g_assert_cmpint(tv->target.revision_id, >, 0);
+	return tv->target.revision;
+}
+
+/*
+ * Spec (client-compatibility): An administrator may accept an unknown
+ * verdict.  The form is offered only for an unknown verdict, needs its box
+ * ticked, and only an administrator with the token sends it; accepted, the
+ * page says who and when, the verdict stays unknown, and the replacement
+ * gate's verdict says accepted; risky never passes with an acceptance; it
+ * is withdrawn from the same place.
+ */
+static void
+test_an_unknown_verdict_is_accepted_and_withdrawn_on_the_page(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *place = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *wrong = NULL;
+	g_autofree gchar *unticked = NULL;
+	g_autofree gchar *today = NULL;
+	gchar *accepted = NULL;
+	AxisTestReply page;
+	AxisTestReply reply;
+	gint version;
+
+	SKIP_WITHOUT_DB(fx);
+	axis_test_compat_map_standard(&fx->tc);
+	poll_only(fx);
+	axis_test_compat_device(&fx->tc, "tv", "Living room TV");
+	axis_test_compat_play(&fx->tc, "tv", "1", 1);
+	axis_test_compat_evidence(&fx->tc, "tv", "1", 1, "hevc", "main 10", 10, "2160p", 0, "mkv", "direct", FALSE, 1);
+	axis_test_compat_evidence(&fx->tc, "tv", "1", 1, "hevc", "main 10", 10, "2160p", 1, "mkv", "direct", FALSE, 1);
+	refresh_estimates(fx);
+	version = space_saver_version(fx);
+	place = verdict_place("1", "space_saver");
+	form = g_strdup_printf("library=1&profile=space_saver&version=%d&accept=yes", version);
+	wrong = g_strdup_printf("library=1&profile=space_saver&version=%d&accept=yes", version + 1);
+	unticked = g_strdup_printf("library=1&profile=space_saver&version=%d", version);
+	{
+		g_autoptr(GDateTime) now = g_date_time_new_now_utc();
+		g_autofree gchar *day = g_date_time_format(now, "%Y-%m-%d");
+
+		today = g_strdup_printf("root on %s", day);
+	}
+
+	/* Safe for the Space saver: nothing to accept there; H.264 was never
+	 * seen, so the Maximum compatibility profile is unknown and offers it. */
+	page = get_as(fx, fx->admin, "/compat/verdicts");
+	g_assert_cmpuint(page.status, ==, 200);
+	g_assert_false(offers_acceptance(page.body, "space_saver"));
+	g_assert_true(offers_acceptance(page.body, "max_compat"));
+	assert_contains(page.body, "risky is never accepted");
+	axis_test_reply_clear(&page);
+	/* Refused for a safe verdict, and nothing stored. */
+	reply = post_as(fx, fx->admin, "/compat/verdicts/accept", form);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "nothing to accept");
+	axis_test_reply_clear(&reply);
+
+	/* The box has played the library and been seen with nothing: unknown. */
+	axis_test_compat_device(&fx->tc, "box", "Bedroom box");
+	axis_test_compat_play(&fx->tc, "box", "1", 1);
+	page = get_as(fx, fx->admin, "/compat/verdicts");
+	g_assert_true(offers_acceptance(page.body, "space_saver"));
+	assert_contains(page.body, "1 of the 2 devices that play this library has never been seen playing what this "
+		"profile makes");
+	assert_contains(page.body, "cannot play it at all");
+	assert_contains(page.body, "download the title again");
+	assert_contains(page.body, "I accept that this device may be unable to play the converted files");
+	assert_contains(page.body, "Accept the unknown verdict");
+	assert_csp_clean(page.body);
+	assert_links_safe(page.body);
+	save_page("verdicts-unknown.html", page.body);
+	axis_test_reply_clear(&page);
+	g_assert_cmpint(axis_web_conversions_compat_verdict(fx->compat, fx->s.films_a, "space_saver", &accepted), ==,
+		AXIS_VERDICT_UNKNOWN);
+	g_assert_null(accepted);
+
+	/* Not an administrator, or without the token: refused. */
+	reply = post_as(fx, fx->viewer, "/compat/verdicts/accept", form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = axis_test_web_request(fx->session, fx->port, "POST", "/compat/verdicts/accept", fx->admin, NULL, form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	/* Without the tick, or for a version the page did not show: refused. */
+	reply = post_as(fx, fx->admin, "/compat/verdicts/accept", unticked);
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "tick the box");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/compat/verdicts/accept", wrong);
+	g_assert_cmpuint(reply.status, ==, 409);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/compat/verdicts/accept", "library=..%2F&profile=space_saver&version=1&accept=yes");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(axis_test_compat_count(&fx->tc, "compat_verdict_acceptance", NULL), ==, 0);
+
+	/* Accepted: back at the verdict, which says who and when and stays
+	 * unknown; the replacement gate's verdict says accepted. */
+	reply = post_as(fx, fx->admin, "/compat/verdicts/accept", form);
+	assert_place(fx, &reply, place);
+	g_assert_cmpint(axis_test_compat_count(&fx->tc, "compat_verdict_acceptance",
+		"library_key = '1' AND accepted_by = 'root' AND unknown_devices = 1"), ==, 1);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "*unknown playback verdict accepted*"), >=, 1);
+	page = get_as(fx, fx->admin, "/compat/verdicts");
+	assert_contains(page.body, "Unknown, accepted by root on ");
+	assert_contains(page.body, "Withdraw the acceptance");
+	g_assert_false(offers_acceptance(page.body, "space_saver"));
+	save_page("verdicts-accepted.html", page.body);
+	axis_test_reply_clear(&page);
+	g_assert_cmpint(axis_web_conversions_compat_verdict(fx->compat, fx->s.films_a, "space_saver", &accepted), ==,
+		AXIS_VERDICT_UNKNOWN);
+	g_assert_cmpstr(accepted, ==, today);
+	g_clear_pointer(&accepted, g_free);
+	/* The Savings page still says unknown, with a word beside it. */
+	page = get_as(fx, fx->viewer, "/savings/target/space_saver");
+	assert_contains(page.body, "badge-warn");
+	assert_contains(page.body, "Accepted for replacements");
+	assert_lacks(page.body, "root on");
+	axis_test_reply_clear(&page);
+
+	/* Risky: the acceptance never counts, and the page says so. */
+	axis_test_compat_device(&fx->tc, "tablet", "Old tablet");
+	axis_test_compat_play(&fx->tc, "tablet", "1", 2);
+	axis_test_compat_evidence(&fx->tc, "tablet", "1", 1, "hevc", "main 10", 10, "1080p", 0, NULL, "converted_codec",
+		FALSE, 2);
+	g_assert_cmpint(axis_web_conversions_compat_verdict(fx->compat, fx->s.films_a, "space_saver", &accepted), ==,
+		AXIS_VERDICT_RISKY);
+	g_assert_null(accepted);
+	page = get_as(fx, fx->admin, "/compat/verdicts");
+	assert_contains(page.body, "an acceptance never counts for risky");
+	g_assert_false(offers_acceptance(page.body, "space_saver"));
+	axis_test_reply_clear(&page);
+	reply = post_as(fx, fx->admin, "/compat/verdicts/accept", form);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "Risky cannot be accepted");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->db, "DELETE FROM compat_device WHERE client_id = 'tablet'");
+
+	/* Withdrawn: back at the verdict, the form again; twice is not found. */
+	reply = post_as(fx, fx->viewer, "/compat/verdicts/withdraw", "library=1&profile=space_saver");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(axis_test_compat_count(&fx->tc, "compat_verdict_acceptance", NULL), ==, 1);
+	reply = post_as(fx, fx->admin, "/compat/verdicts/withdraw", "library=1&profile=space_saver");
+	assert_place(fx, &reply, place);
+	g_assert_cmpint(axis_test_compat_count(&fx->tc, "compat_verdict_acceptance", NULL), ==, 0);
+	page = get_as(fx, fx->admin, "/compat/verdicts");
+	g_assert_true(offers_acceptance(page.body, "space_saver"));
+	assert_lacks(page.body, "Withdraw the acceptance");
+	axis_test_reply_clear(&page);
+	g_assert_cmpint(axis_web_conversions_compat_verdict(fx->compat, fx->s.films_a, "space_saver", &accepted), ==,
+		AXIS_VERDICT_UNKNOWN);
+	g_assert_null(accepted);
+	reply = post_as(fx, fx->admin, "/compat/verdicts/withdraw", "library=1&profile=space_saver");
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
 }
 
 /* The verdicts and the recommendation on the Savings pages: counts only. */
@@ -1199,6 +1405,7 @@ main(int argc, char **argv)
 	ADD("pages", test_the_pages_show_what_was_collected);
 	ADD("escaping", test_names_from_the_server_are_escaped_and_never_part_of_a_link);
 	ADD("verdicts", test_the_verdicts_page_names_the_devices_behind_each_verdict);
+	ADD("verdicts/accept", test_an_unknown_verdict_is_accepted_and_withdrawn_on_the_page);
 	ADD("savings", test_the_savings_pages_show_verdicts_without_devices_or_accounts);
 	ADD("module-off", test_the_module_off_removes_the_pages_and_the_verdicts);
 	ADD("connection-test", test_the_connection_test_page);

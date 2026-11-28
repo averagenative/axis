@@ -92,11 +92,14 @@ axis_conversion_options_recorded(
 	AxisConvertOptions *options
 );
 
+/* @accepted: (out) (transfer full): as AxisConversionVerdictFunc's, %NULL
+ * unless the verdict is unknown and accepted. */
 AxisCompatVerdict
 axis_conversion_verdict(
-	AxisConversions *self,
-	gint64           root_id,
-	const gchar     *slug
+	AxisConversions  *self,
+	gint64            root_id,
+	const gchar      *slug,
+	gchar           **accepted
 );
 
 AxisConversionHookVerdict
@@ -342,6 +345,7 @@ typedef struct
 {
 	AxisEstimateModel *model;	/* nullable: the estimates cannot be worked out */
 	AxisCompatVerdict  verdict;
+	gchar             *verdict_accepted;	/* nullable: unknown, and accepted by whom and when */
 } AxisConversionInputs;
 
 void

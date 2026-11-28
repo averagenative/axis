@@ -376,13 +376,19 @@ axis_conversions_resume(
  * @root_id: the file's root
  * @slug: the profile's slug (its current revision is what the verdict is
  *   for)
+ * @accepted: (out) (transfer full): set, when the verdict is unknown and an
+ *   administrator accepted it for every media server library behind it, to
+ *   who accepted and when ("alice on 2026-11-28"); left %NULL otherwise
+ *   (it is %NULL on entry).  The replacement gate passes an unknown verdict
+ *   with it and never a risky one, whatever the function says.
  *
  * The player check's verdict, worked out now.  Any thread.
  */
 typedef AxisCompatVerdict (*AxisConversionVerdictFunc)(
 	gpointer     data,
 	gint64       root_id,
-	const gchar *slug
+	const gchar *slug,
+	gchar      **accepted
 );
 
 /* Without one, every verdict is unknown (so nothing can be replaced).
@@ -486,6 +492,7 @@ typedef struct
 	AxisProfileRevision   *revision;	/* nullable */
 	AxisConversionOutcome  outcome;
 	AxisCompatVerdict      verdict;
+	gchar                 *verdict_accepted;	/* nullable: unknown, accepted by whom and when */
 	gboolean               estimated;
 	gint64                 estimate_low;
 	gint64                 estimate_mid;
@@ -935,6 +942,7 @@ typedef struct
 	gchar   *requested_by;
 	gint64   requested_us;
 	gchar   *verdict;
+	gchar   *verdict_accepted;	/* nullable: unknown at the request, accepted by whom and when */
 	gint64   src_size;
 	gchar   *source_quality;
 	gint64   estimate_bytes;

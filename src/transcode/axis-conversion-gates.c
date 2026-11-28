@@ -203,7 +203,8 @@ axis_conversion_inputs_load(
 	if (inputs->model == NULL)
 		g_message("conversions: the estimates cannot be worked out: %s", local != NULL ? local->message : "?");
 	if (facts->file != NULL && facts->revision != NULL)
-		inputs->verdict = axis_conversion_verdict(self, facts->file->index.root_id, facts->revision->slug);
+		inputs->verdict = axis_conversion_verdict(self, facts->file->index.root_id, facts->revision->slug,
+			&inputs->verdict_accepted);
 }
 
 void
@@ -212,6 +213,7 @@ axis_conversion_inputs_clear(AxisConversionInputs *inputs)
 	if (inputs->model != NULL)
 		axis_estimator_model_unref(inputs->model);
 	inputs->model = NULL;
+	g_clear_pointer(&inputs->verdict_accepted, g_free);
 }
 
 /* ── The gates ──────────────────────────────────────────────────── */
@@ -271,6 +273,7 @@ axis_conversion_preview_free(AxisConversionPreview *preview)
 		axis_profile_revision_unref(preview->revision);
 	g_free(preview->source_quality);
 	g_free(preview->encoder);
+	g_free(preview->verdict_accepted);
 	if (preview->gates != NULL)
 		g_ptr_array_unref(preview->gates);
 	g_free(preview);
@@ -548,20 +551,31 @@ axis_conversion_gates(
 				"Trials are allowed with a locked version."));
 	}
 
-	/* G10 */
+	/* G10.  An administrator may accept an unknown verdict for a media
+	 * server library and profile (accept-unknown-verdict): unknown with an
+	 * acceptance of every library behind the root passes.  Risky never does,
+	 * and neither does a profile version that is not the current one. */
 	{
 		AxisCompatVerdict verdict = inputs->verdict;
+		const gchar *accepted = verdict == AXIS_VERDICT_UNKNOWN ? inputs->verdict_accepted : NULL;
 		gboolean ok;
 
-		if (preview != NULL)
+		if (preview != NULL) {
 			preview->verdict = verdict;
-		ok = verdict == AXIS_VERDICT_SAFE && facts->is_current;
-		add_gate(gates, "verdict", "The playback verdict for this library folder is safe", replace, ok,
+			g_free(preview->verdict_accepted);
+			preview->verdict_accepted = g_strdup(accepted);
+		}
+		ok = (verdict == AXIS_VERDICT_SAFE || accepted != NULL) && facts->is_current;
+		add_gate(gates, "verdict", "The playback verdict for this library folder is safe, or unknown and accepted",
+			replace, ok,
 			!facts->is_current ? g_strdup("The playback verdict is for a profile's current version only, and "
 				"this is not the current one.") :
 			verdict == AXIS_VERDICT_SAFE ? NULL :
-			g_strdup_printf("The verdict is %s; a replacement needs safe.",
-				axis_compat_verdict_to_string(verdict)));
+			accepted != NULL ? g_strdup_printf("The verdict is unknown; accepted by %s.", accepted) :
+			verdict == AXIS_VERDICT_RISKY ? g_strdup("The verdict is risky; a replacement needs safe, and risky is "
+				"never accepted. Player compatibility, Playback verdicts, names the device.") :
+			g_strdup("The verdict is unknown; a replacement needs safe, or the unknown verdict accepted by an "
+				"administrator on Player compatibility, Playback verdicts."));
 	}
 
 	/* G11 */
@@ -912,7 +926,7 @@ request(
 		g_autofree gchar *estimate = preview->estimated ? axis_conversion_int_text(preview->estimate_mid) : NULL;
 		g_autofree gchar *run = run_id > 0 ? axis_conversion_int_text(run_id) : NULL;
 		g_autofree gchar *entry = entry_id > 0 ? axis_conversion_int_text(entry_id) : NULL;
-		const gchar *params[23];
+		const gchar *params[24];
 
 		params[0] = file_text;
 		params[1] = volume;
@@ -937,13 +951,15 @@ request(
 		params[20] = run;
 		params[21] = entry;
 		params[22] = covered ? "true" : "false";
+		/* Recorded only for the replacement it let through. */
+		params[23] = outcome == AXIS_CONVERSION_REPLACE ? preview->verdict_accepted : NULL;
 		if (!axis_db_conn_exec(conn, "INSERT INTO conversion (file_id, volume_id, root_id, root_path, rel_path,"
 		        " new_rel_path, container, revision_id, outcome, requested_by, verdict, src_size, src_mtime_sec,"
 		        " src_mtime_nsec, src_ctime_sec, src_ctime_nsec, src_inode, src_nlink, source_quality, source_hdr,"
-		        " run_id, run_entry_id, convert_kept)"
+		        " run_id, run_entry_id, convert_kept, verdict_accepted)"
 		        " VALUES ($1::bigint, $2::bigint, $3::bigint, $4, $5, $6, $7, $8::bigint, $9, $10, $11, $12::bigint,"
 		        "  $13::bigint, $14::integer, $15::bigint, $16::integer, $17::bigint, $18::bigint, $19, $20,"
-		        "  $21::bigint, $22::bigint, $23::boolean) RETURNING id", 23,
+		        "  $21::bigint, $22::bigint, $23::boolean, $24) RETURNING id", 24,
 		        params, &inserted, error))
 			goto rollback;
 		axis_db_result_get_int64(inserted, 0, 0, conversion_id);

@@ -95,7 +95,8 @@ static AxisCompatVerdict
 always_safe(
 	gpointer     data,
 	gint64       root_id,
-	const gchar *slug
+	const gchar *slug,
+	gchar      **accepted
 ){
 	return AXIS_VERDICT_SAFE;
 }
@@ -768,7 +769,17 @@ test_actions(Fixture *fx, gconstpointer data)
 	reply = page(fx, path, "run-paused");
 	assert_contains(reply.body, "Paused by root.");
 	assert_contains(reply.body, "Resume the run");
+	assert_lacks(reply.body, "Player compatibility, Playback verdicts</a>");
 	axis_test_reply_clear(&reply);
+	/* Paused by itself for the playback verdict: the page says where the
+	 * verdict and its acceptance are (accept-unknown-verdict). */
+	sql(fx, "UPDATE conversion_run SET pause_code = 'verdict', pause_text = 'Copper Road (2002).mkv was refused.'"
+		" WHERE id = 1");
+	reply = page(fx, path, NULL);
+	assert_contains(reply.body, "The run paused itself. Copper Road (2002).mkv was refused.");
+	assert_contains(reply.body, "<a href=\"/compat/verdicts\">Player compatibility, Playback verdicts</a>");
+	axis_test_reply_clear(&reply);
+	sql(fx, "UPDATE conversion_run SET pause_code = 'person', pause_text = 'Paused by root.' WHERE id = 1");
 	/* (Under what needs attention through the board: add-attention-notices,
 	 * slice N2.  Paused by a person, it is "Worth a look".) */
 	axis_test_web_read_attention(fx->web);
