@@ -232,6 +232,7 @@ LIVE_BINS            := $(patsubst $(TESTDIR)/%.c,$(OUTDIR)/tests/%,$(LIVE_SOURC
 FUZZ_SOURCES     := $(sort $(wildcard $(TESTDIR)/fuzz/fuzz-*.c))
 FUZZ_BINS        := $(patsubst $(TESTDIR)/fuzz/%.c,$(FUZZ_OUTDIR)/%,$(FUZZ_SOURCES))
 FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-path.c \
+                    $(SRCDIR)/web/axis-web-preview-parse.c \
                     $(SRCDIR)/core/axis-proxy.c $(SRCDIR)/web/axis-web-auth-input.c \
                     $(SRCDIR)/core/axis-outbound-parse.c $(SRCDIR)/core/axis-outbound.c \
                     $(SRCDIR)/web/axis-web-hub-topic.c $(SRCDIR)/core/axis-setting-units.c \
