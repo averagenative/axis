@@ -48,7 +48,7 @@ CREATE TABLE compat_verdict_acceptance (
 	CONSTRAINT compat_verdict_acceptance_library FOREIGN KEY (server_kind, library_key)
 		REFERENCES compat_library (server_kind, key) ON DELETE CASCADE,
 	CONSTRAINT compat_verdict_acceptance_revision FOREIGN KEY (revision_id, profile_id)
-		REFERENCES conversion_profile_revision (id, profile_id) ON DELETE CASCADE,
+		REFERENCES conversion_profile_revision (id, profile_id) ON DELETE RESTRICT,
 	CONSTRAINT compat_verdict_acceptance_form CHECK (unknown_devices >= 0
 		AND char_length(accepted_by) BETWEEN 1 AND 200)
 );
