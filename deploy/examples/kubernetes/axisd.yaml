@@ -14,6 +14,15 @@ metadata:
     app.kubernetes.io/name: axis
     app.kubernetes.io/component: daemon
 spec:
+  # Headless: the name gives the daemon pod's own address, and there is no
+  # cluster address for kube-proxy to rewrite connections to.  kube-proxy
+  # rewrites the source of a connection to a cluster address that comes from
+  # outside the cluster CIDR it was given to the node's address; the request
+  # portal's pods are outside it (portal-axisd.yaml), and Axis must see their
+  # own address to refuse a login from them.  Ingress controllers route to
+  # the pods' addresses anyway; one set to use the Service's cluster address
+  # instead (ingress-nginx's service-upstream) needs this line removed.
+  clusterIP: None
   selector:
     app.kubernetes.io/name: axis
     app.kubernetes.io/component: daemon
@@ -154,11 +163,10 @@ spec:
         - name: media
           persistentVolumeClaim:
             claimName: axis-media
-        # EDIT: or a disk on the node itself (one node only):
-        # - name: media
-        #   hostPath:
-        #     path: /path/to/data
-        #     type: Directory
+        # A disk on the node itself (one node only) is not a hostPath volume
+        # here: the namespace's restricted Pod Security Standard refuses the
+        # pod.  Bind the claim to a PersistentVolume of your own that points
+        # at the disk instead (storage.yaml, README.md "The media volume").
         - name: secrets
           secret:
             secretName: axis-secrets
