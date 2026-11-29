@@ -24,6 +24,10 @@
  *                                   (axis_web_probe_set_estimator()) what
  *                                   each conversion target would make of it
  *   POST /library/file/:id/probe    probes it again
+ *   GET  /library/file/:id/play     its bytes, for the "Play" card, and the
+ *                                   links for a media player
+ *                                   (axis_web_probe_set_preview(): an
+ *                                   administrator's)
  *   GET  /storage/roots/:id/probe   a root's probe results: counts, the
  *                                   files whose probe failed, the latest
  *   POST /storage/roots/:id/probe   probes the failed files of the root again
@@ -67,6 +71,17 @@ void
 axis_web_probe_set_estimator(
 	AxisWebProbe  *self,
 	AxisEstimator *estimator
+);
+
+/* Gives the file page its "Play" card and registers the routes that play a
+ * file (web/axis-web-preview.h) with this module's; main thread, before the
+ * routes are registered.  @preview is referenced; %NULL removes it. */
+typedef struct _AxisWebPreview AxisWebPreview;
+
+void
+axis_web_probe_set_preview(
+	AxisWebProbe   *self,
+	AxisWebPreview *preview
 );
 
 /**

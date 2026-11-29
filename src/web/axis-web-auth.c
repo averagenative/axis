@@ -9,6 +9,7 @@
 #include "web/axis-web-auth-input.h"
 #include "web/axis-web-auth-portal.h"
 #include "web/axis-web-path.h"
+#include "web/axis-web-preview.h"
 
 #include <sodium.h>
 #include <stdarg.h>
@@ -84,17 +85,49 @@ axis_web_auth_from_request(HtmxRequest *request)
 
 /*
  * The exact paths answered without a session, besides everything under
- * /static/.  /livez, /readyz and /healthz are the probes (they say only
- * whether the daemon is alive or ready); /metrics answers only a request
- * carrying the metrics token, and 404 while there is none.  The last three
- * are the icons browsers and phones ask for at the site root without being
- * told to (see axis-web-assets.c); nothing else joins them.
+ * /static/ and the links for a media player.  /livez, /readyz and /healthz
+ * are the probes (they say only whether the daemon is alive or ready);
+ * /metrics answers only a request carrying the metrics token, and 404 while
+ * there is none.  The last three are the icons browsers and phones ask for
+ * at the site root without being told to (see axis-web-assets.c); nothing
+ * else joins them.
  */
 static const gchar *const public_paths[] = {
 	"/healthz", "/livez", "/readyz", "/metrics", "/login", "/setup",
 	"/favicon.ico", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png",
 	NULL
 };
+
+/*
+ * A link for a media player (axis-web-preview.h) is answered without a
+ * session: its own signature, checked by its handler before anything else,
+ * is what lets it in, for the one file it names.  These two patterns are the
+ * only routes under its prefix; any other path there has no route (404).
+ */
+static const gchar *const public_link_patterns[] = {
+	AXIS_WEB_PREVIEW_LINK_PREFIX "file/:token",
+	AXIS_WEB_PREVIEW_LINK_PREFIX "trial/:token",
+	NULL
+};
+
+/* "/play/file/<token>" or "/play/trial/<token>", one non-empty segment. */
+static gboolean
+is_link_path(const gchar *path)
+{
+	static const gchar *const kinds[] = {
+		AXIS_WEB_PREVIEW_LINK_PREFIX "file/", AXIS_WEB_PREVIEW_LINK_PREFIX "trial/", NULL
+	};
+	guint i;
+
+	for (i = 0; kinds[i] != NULL; i++) {
+		if (g_str_has_prefix(path, kinds[i])) {
+			const gchar *token = path + strlen(kinds[i]);
+
+			return token[0] != '\0' && strchr(token, '/') == NULL;
+		}
+	}
+	return FALSE;
+}
 
 gboolean
 axis_web_auth_is_public_path(const gchar *path)
@@ -109,7 +142,7 @@ axis_web_auth_is_public_path(const gchar *path)
 			return TRUE;
 	}
 
-	return g_str_has_prefix(path, AXIS_WEB_STATIC_PREFIX);
+	return g_str_has_prefix(path, AXIS_WEB_STATIC_PREFIX) || is_link_path(path);
 }
 
 gboolean
@@ -122,6 +155,10 @@ axis_web_auth_is_public_pattern(const gchar *pattern)
 
 	for (i = 0; public_paths[i] != NULL; i++) {
 		if (strcmp(pattern, public_paths[i]) == 0)
+			return TRUE;
+	}
+	for (i = 0; public_link_patterns[i] != NULL; i++) {
+		if (strcmp(pattern, public_link_patterns[i]) == 0)
 			return TRUE;
 	}
 

@@ -575,8 +575,8 @@ axis_web_route_full(
 
 	if ((flags & AXIS_WEB_ROUTE_PUBLIC) && !axis_web_auth_is_public_pattern(pattern)) {
 		g_critical("refusing to register '%s' as a public route: only /healthz, /login, "
-			"/setup, the three well-known icon paths and the static assets may be used "
-			"without logging in", pattern);
+			"/setup, the three well-known icon paths, the static assets and the links for a "
+			"media player may be used without logging in", pattern);
 		return;
 	}
 	/* The worker API is a class of its own: only its routes are there, and

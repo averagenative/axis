@@ -385,6 +385,27 @@ database, at once; while it serves, after giving running jobs
 `AXIS_JOBS_GRACE_PERIOD` (30 s) to finish and handing the rest back. Give the
 container a stop timeout above that (the examples use 45 s).
 
+### Playing files through a proxy
+
+A file played from Axis (the **Play** cards, and the links for a media
+player) is one long answer under `/library/file/<id>/play`,
+`/conversions/<id>/play` or `/play/`. A player keeps it open while the
+film plays, and asks for parts of the file with `Range` headers. Axis sends
+at most 8 such answers at once.
+
+- Pass the `Range` and `If-Range` headers through, and do not compress
+  these answers. Traefik and nginx do both by default (nginx compresses
+  only `text/html` unless `gzip_types` says more).
+- Leave these paths out of a response write timeout, or give them hours,
+  as for `/events`.
+- A link for a media player is in the request's path (`/play/file/...` or
+  `/play/trial/...`), so a reverse proxy's access log records it. Leave
+  `/play/` out of the access logs, or treat those logs as holding secrets
+  that stay valid for 4 hours.
+- With nginx, set `proxy_buffering off;` for these paths. Otherwise nginx
+  reads the file ahead into a temporary file of up to 1 GiB, and a seek
+  waits for it. Traefik does not buffer by default.
+
 ## One daemon per database
 
 Only one Axis daemon uses a database at a time. After `axisd` connects, and before it applies any migration, it takes a lock in PostgreSQL (a session advisory lock on a connection of its own) and holds it until it stops. Another `axisd` that you point at the same database finds the lock taken and waits as a standby.

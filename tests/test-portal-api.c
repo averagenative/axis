@@ -731,7 +731,9 @@ test_listener(Fixture *fx, gconstpointer data)
 {
 	static const gchar *const elsewhere[] = {
 		"/", "/login", "/static/axis.css", "/admin/users", "/api/v1/worker/claim", "/healthz", "/livez", "/readyz",
-		"/metrics", "/requests", "/api/v1/portal", "/api/v1/portalx/hello", "/API/V1/PORTAL/hello", NULL
+		"/metrics", "/requests", "/api/v1/portal", "/api/v1/portalx/hello", "/API/V1/PORTAL/hello",
+		/* Playing a file (web/axis-web-preview.h): the main listener's only. */
+		"/library/file/1/play", "/conversions/1/play", "/play/file/1.2.x", NULL
 	};
 	static const gchar *const methods[] = { "GET", "POST", "HEAD", NULL };
 	g_autofree gchar *admin = engine_session(fx, "root", ADMIN_PASSWORD);

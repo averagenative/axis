@@ -19,9 +19,12 @@ G_BEGIN_DECLS
 
 /*
  * No inline script or style is ever allowed (the pages need neither), and
- * nothing may be loaded from anywhere but the program itself.
+ * nothing may be loaded from anywhere but the program itself.  Media (the
+ * players of web/axis-web-preview.h) come from the program too: said
+ * outright, although default-src already says it.
  */
-#define AXIS_WEB_CSP "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+#define AXIS_WEB_CSP "default-src 'self'; media-src 'self'; frame-ancestors 'none'; base-uri 'none'; " \
+	"form-action 'self'"
 
 /* The headers' names, %NULL-ended: for the tests that compare two
  * interfaces' answers. */

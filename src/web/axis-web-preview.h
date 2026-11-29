@@ -1,0 +1,212 @@
+/*
+ * axis-web-preview.h - playing a file, or a trial's converted file, in the
+ * browser or in a media player: a file handler with byte ranges, links for
+ * a media player, and the Play cards
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The routes (registered by the module whose pages show them, so that they
+ * are switched with it):
+ *
+ *   GET  /library/file/:id/play        an indexed video or audio file's
+ *                                      bytes (the probe module's)
+ *   POST /library/file/:id/play-link   a link for a media player to it
+ *   GET  /play/file/:token             that link: no session
+ *   GET  /conversions/:id/play         a kept trial's converted file (the
+ *                                      conversions module's)
+ *   POST /conversions/:id/play-link    a link for a media player to it
+ *   GET  /play/trial/:token            that link: no session
+ *
+ * What is served is named by a database identifier, never by a path in the
+ * request.  The path comes from the database and is opened beneath the
+ * proven top of its volume: a library file through its library folder with
+ * axis_storage_open_file_beneath(), a trial through the work area with
+ * axis_conversions_open_trial_file(); no link is followed, nothing on
+ * another filesystem or mount is opened, and only a regular file is sent.
+ *
+ * Who: the first two routes of each kind are an administrator's
+ * (AXIS_WEB_ROUTE_ADMIN, the main listener's session; a POST with the CSRF
+ * token).  A link for a media player is "<id>.<until>.<signature>" under
+ * AXIS_WEB_PREVIEW_LINK_PREFIX, the signature a keyed BLAKE2b (32 bytes) of
+ * the kind ("file" or "trial"), the identifier and the end, under a key
+ * made at random when this object is made and kept in memory only, so a
+ * restart ends every link.  It is compared in constant time.  A link works
+ * for AXIS_WEB_PREVIEW_LINK_S from when it was made, for GET and HEAD of
+ * that one file, without a cookie; a session counts for nothing there.
+ * The routes are on the main listener only: the portal API and the worker
+ * API have routers of their own.
+ *
+ * The answer: Accept-Ranges, the content type of the container, the length,
+ * an entity tag and Last-Modified (If-Range is honoured), and the shell's
+ * security headers with "no-store".  One range ("bytes=a-b", "a-", "-n")
+ * is 206 with Content-Range; a range with no byte in the file is 416 with
+ * "Content-Range: bytes * / size" (without the spaces); several ranges, or a
+ * Range header that is not read, get the whole file with 200.  HEAD gets
+ * the same head and no body.
+ *
+ * The body is never read whole into memory, and the main loop never waits
+ * for the disk or the client: opening runs on a thread, the file is read in
+ * pieces of AXIS_WEB_PREVIEW_CHUNK_BYTES on a thread (pread, at most one
+ * piece in flight and two queued for each answer), and each piece is handed
+ * to libsoup, which writes it as the client takes it ("wrote-chunk" asks
+ * for the next).  When the client goes away libsoup ends the message and
+ * no more is read; a client that takes nothing for AXIS_WEB_PREVIEW_STALL_S
+ * while a piece waits for it is cut off.  At most
+ * AXIS_WEB_PREVIEW_MAX_STREAMS answers are being opened or sent at once;
+ * beyond that a request is answered 503 with Retry-After.
+ *
+ * Nothing is converted or remuxed, and no script is involved: whether a
+ * browser plays a file is the browser's affair, which the cards say.
+ *
+ * Main loop only, but for axis_web_preview_trial_collect().
+ */
+
+#ifndef AXIS_WEB_PREVIEW_H
+#define AXIS_WEB_PREVIEW_H
+
+#include <glib.h>
+#include <htmx-glib.h>
+
+#include "probe/axis-probe.h"
+#include "storage/axis-storage.h"
+#include "transcode/axis-conversion.h"
+#include "web/axis-web.h"
+
+G_BEGIN_DECLS
+
+/* The links for a media player: the only paths under it that answer are
+ * the two GET routes above, without a session (web/axis-web-auth.c). */
+#define AXIS_WEB_PREVIEW_LINK_PREFIX   "/play/"
+
+#define AXIS_WEB_PREVIEW_MAX_STREAMS   8
+#define AXIS_WEB_PREVIEW_RETRY_S       5
+#define AXIS_WEB_PREVIEW_CHUNK_BYTES   (256 * 1024)
+#define AXIS_WEB_PREVIEW_STALL_S       120
+#define AXIS_WEB_PREVIEW_LINK_S        (4 * 3600)
+
+typedef struct _AxisWebPreview AxisWebPreview;
+
+/**
+ * AxisWebPreviewOptions:
+ *
+ * Every field left 0 takes its default (tests make them small).
+ */
+typedef struct
+{
+	guint max_streams;
+	guint chunk_bytes;
+	guint stall_ms;
+	guint tick_ms;	/* how often stalled clients are looked for */
+} AxisWebPreviewOptions;
+
+/**
+ * axis_web_preview_new:
+ * @storage: (transfer none): referenced
+ * @probe: (transfer none): referenced, for the files' records
+ * @conversions: (nullable) (transfer none): referenced, for the trials;
+ *   %NULL serves none
+ * @options: (nullable): the limits
+ *
+ * Returns: (transfer full): the object; call axis_web_preview_stop()
+ *   before the storage and the pool go
+ */
+AxisWebPreview *
+axis_web_preview_new(
+	AxisStorage                 *storage,
+	AxisProbe                   *probe,
+	AxisConversions             *conversions,
+	const AxisWebPreviewOptions *options
+);
+
+AxisWebPreview *
+axis_web_preview_ref(AxisWebPreview *self);
+
+void
+axis_web_preview_unref(AxisWebPreview *self);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisWebPreview, axis_web_preview_unref)
+
+/* Refuses new requests, cuts off every answer being sent, and waits
+ * (running the default main context) for the openings in flight and,
+ * for a while, for the reads in flight. */
+void
+axis_web_preview_stop(AxisWebPreview *self);
+
+/* The routes of the library's files (from the probe module's
+ * register_routes) and of the trials (from the conversions module's). */
+void
+axis_web_preview_register_files(
+	AxisWebPreview *self,
+	AxisWeb        *web
+);
+
+void
+axis_web_preview_register_trials(
+	AxisWebPreview *self,
+	AxisWeb        *web
+);
+
+/**
+ * axis_web_preview_file_card:
+ * @view: the file as the file page read it
+ *
+ * The file page's card "Play" (id file-play), for an administrator and a
+ * video or audio file that the last scan found; %NULL otherwise.  No I/O.
+ *
+ * Returns: (transfer full) (nullable): the card
+ */
+HtmxNode *
+axis_web_preview_file_card(
+	AxisWebPreview     *self,
+	HtmxRequest        *request,
+	const AxisFileView *view
+);
+
+typedef struct _AxisWebPreviewTrial AxisWebPreviewTrial;
+
+/* What a conversion's card "Play the original and the trial" shows, read on
+ * the page's worker thread (blocking: the database); %NULL when the
+ * conversion has no kept trial file. */
+AxisWebPreviewTrial *
+axis_web_preview_trial_collect(
+	AxisWebPreview *self,
+	gint64          conversion_id
+);
+
+void
+axis_web_preview_trial_free(AxisWebPreviewTrial *trial);
+
+/* That card (id conversion-play), for an administrator; %NULL otherwise.
+ * No I/O. */
+HtmxNode *
+axis_web_preview_trial_card(
+	AxisWebPreview            *self,
+	HtmxRequest               *request,
+	const AxisWebPreviewTrial *trial
+);
+
+/* ── For tests ────────────────────────────────────────────────── */
+
+/* The answers being opened or sent now (what the cap counts). */
+guint
+axis_web_preview_get_n_busy(AxisWebPreview *self);
+
+/* Moves the links' clock by @offset_s. */
+void
+axis_web_preview_set_time_offset(
+	AxisWebPreview *self,
+	gint64          offset_s
+);
+
+/* The path of a link for a media player to the file (or, with @trial, the
+ * conversion's trial file) @id, ending at @until (seconds since 1970). */
+gchar *
+axis_web_preview_link_path(
+	AxisWebPreview *self,
+	gboolean        trial,
+	gint64          id,
+	gint64          until
+);
+
+G_END_DECLS
+
+#endif /* AXIS_WEB_PREVIEW_H */

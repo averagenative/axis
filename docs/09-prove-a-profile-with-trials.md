@@ -99,9 +99,11 @@ that load again by itself. Downloads, imports and scans go on.
    <!-- screenshot: a conversion page with the ten checks passed -->
 
 6. When the state is **Done**, play the trial file on your household's
-   players. The conversion's page shows where it is kept. By default it
-   stays for 14 days (the setting **Keep trial files for**), or until you
-   remove it from the page.
+   players. The conversion's page shows where it is kept, and its card
+   **Play the original and the trial** plays both from Axis (see
+   [Play a trial and its original](#play-a-trial-and-its-original)). By
+   default the trial file stays for 14 days (the setting **Keep trial files
+   for**), or until you remove it from the page.
 7. Repeat steps 1 to 6 on two more films.
 8. Open **Conversions**. In **Profile versions being proven**, the profile
    shows **Locked: trials only** and its **Passed trials** against **Trials
@@ -135,10 +137,53 @@ trial of a kept file needs no tick, because a trial replaces nothing. To
 convert many kept files, see
 [Convert files that Axis keeps](10-convert-a-whole-library.md#convert-files-that-axis-keeps).
 
+## Play a trial and its original
+
+You can play a trial's converted file, and the original beside it, without
+looking for them on the disk.
+
+1. Open **Library**, then **Conversions**. In **Latest conversions**, a
+   trial whose file is kept says **Trial: play it**. Select **play it**.
+2. The card **Play the original and the trial** has a player for
+   **The original** and one for **The trial's converted file**. Play
+   each, and compare them.
+3. If a player stays black or shows an error, select **Make a link for a
+   media player** under it. The page shows an address. Open it in VLC
+   (**Media**, then **Open Network Stream**) or in mpv.
+
+The same **Play** card is on every video or audio file's page under
+**Library**, then **Files**, for administrators.
+
+Keep in mind:
+
+- Axis sends the file as it is on the disk. It does not convert or remux it
+  to play it, so whether the file plays depends on your browser. Many
+  browsers cannot play HEVC or Matroska (`.mkv`), which is what the Space
+  saver profile makes. The card says so when the probe's record shows it,
+  for example "Most browsers cannot play HEVC in Matroska. Use a link for a
+  media player". Axis does not ask which browser you use, so the card says
+  what most browsers do.
+- A link for a media player works for 4 hours, for that one file, without
+  logging in. Anyone who has the address can play the file until then, so
+  keep it to your own devices. Restarting Axis ends every link. Making a
+  link is recorded in the log with your account name.
+- Axis sends at most 8 files at once. A browser's player can use two or
+  three of those for one file. When all are in use, a player gets "Too many
+  files playing": close a player that you no longer use, or wait a few
+  seconds. A player that is paused and takes nothing for two minutes is
+  cut off; the browser asks again when you play on.
+- Behind a reverse proxy, set the proxy so that it does not cut a long
+  answer off. See
+  [Playing files through a proxy](../deploy/README.md#playing-files-through-a-proxy).
+
 ## What can go wrong
 
 | What you see | What to do |
 | --- | --- |
+| A player stays black, or plays the picture without sound | Your browser cannot play that kind of file. Select **Make a link for a media player** and open the address in VLC or mpv. |
+| "This link has ended" | A link works for 4 hours, and until Axis restarts. Make a new one on the file's or the conversion's page. |
+| "Too many files playing" | Axis sends at most 8 files at once. Close a player that you no longer use, or wait a few seconds and try again. |
+| "The file is gone" | The file is not on the disk any more. For a trial, it was removed or its time ran out; convert the film again for a new trial. |
 | **Refused: a condition did not hold** | Read the conditions on the conversion's page. A common one is the playback verdict not being safe. The link under the refusal opens **Playback verdicts**, which names the devices behind it. If the verdict stays **Unknown**, an administrator can accept it there ([Accept an unknown verdict](08-see-what-converting-would-save.md#accept-an-unknown-verdict)). |
 | **Rejected by a check** | Open the conversion and read the failed check and "What was found". Nothing was changed. |
 | "Kept: Axis does not replace this file." | Axis keeps the file. To convert it and leave it kept, tick **Also convert files Axis keeps** on the confirmation. To let Axis replace it with other releases too, let the file go with **Let Axis upgrade it again** ([Migrate from Radarr and Sonarr](16-migrate-from-radarr-and-sonarr.md)). |
@@ -160,3 +205,6 @@ convert many kept files, see
   range is limited range) and the check messages name what differed.
 - Proving a version, replacing an original and the recycle folder have
   run in the tests only. No original in a real library has been replaced.
+- Playing a file or a trial (ranges, HEAD, the links for a media player,
+  the cap on files sent at once) has run in the automated tests only, with
+  an HTTP client. No browser, VLC or mpv has played a file from Axis yet.

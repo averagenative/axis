@@ -6122,3 +6122,17 @@ a.folder-mark:hover {
 		transition: none;
 	}
 }
+
+/* ── Playing a file (the Play cards) ──────────────────────────────── */
+
+.preview-player {
+	display: block;
+	width: 100%;
+	max-width: 48rem;
+	margin: var(--space) 0;
+	border-radius: var(--radius);
+}
+
+audio.preview-player {
+	max-width: 32rem;
+}

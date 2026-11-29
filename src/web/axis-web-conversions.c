@@ -27,6 +27,7 @@
 #include "web/axis-web-conversion-runs.h"
 #include "web/axis-web-notice.h"
 #include "web/axis-web-place.h"
+#include "web/axis-web-preview.h"
 #include "web/axis-web-storage-private.h"
 
 #define ADD axis_web_storage_add
@@ -45,6 +46,7 @@ struct _AxisWebConversions
 	gboolean            stopping;
 	guint               listener;
 	gint                enabled;	/* atomic: the module is on */
+	AxisWebPreview     *preview;	/* owned reference, nullable: playing a trial */
 };
 
 typedef void (*WorkFunc)(AxisWebConversions *self, gpointer data);
@@ -576,7 +578,19 @@ conversions_table(GPtrArray *records)
 			ADD(row, cell_node(state_badge(r->state)));
 		}
 		ADD(row, cell_text(profile));
-		ADD(row, cell_text(g_strcmp0(r->outcome, "replace") == 0 ? "Replacement" : "Trial"));
+		if (g_strcmp0(r->outcome, "trial") == 0 && g_strcmp0(r->trial_state, "kept") == 0) {
+			/* A kept trial: where to play it. */
+			g_autofree gchar *play = g_strdup_printf("/conversions/%" G_GINT64_FORMAT "#conversion-play", r->id);
+			HtmxSpan *cell = htmx_span_new();
+			HtmxSpan *word = htmx_span_new();
+
+			htmx_node_set_text_content(HTMX_NODE(word), "Trial: ");
+			ADD(cell, word);
+			ADD(cell, axis_web_browser_link(play, "play it"));
+			ADD(row, cell_node(HTMX_NODE(cell)));
+		} else {
+			ADD(row, cell_text(g_strcmp0(r->outcome, "replace") == 0 ? "Replacement" : "Trial"));
+		}
 		ADD(row, cell_size(r->src_size));
 		ADD(row, cell_size(r->output_size > 0 ? r->output_size : -1));
 		ADD(row, cell_time(r->requested_us));
@@ -852,6 +866,7 @@ typedef struct
 	gboolean               progress_only;
 	AxisConversionRecord  *record;
 	GPtrArray             *checks;
+	AxisWebPreviewTrial   *play;	/* nullable: a kept trial to play */
 	GError                *error;
 } OneWork;
 
@@ -862,6 +877,7 @@ one_work_free(gpointer data)
 
 	axis_conversion_record_free(work->record);
 	g_clear_pointer(&work->checks, g_ptr_array_unref);
+	axis_web_preview_trial_free(work->play);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -875,6 +891,8 @@ one_run(
 
 	axis_conversions_get(self->conversions, work->id, &work->record, work->progress_only ? NULL : &work->checks,
 		&work->error);
+	if (!work->progress_only && work->error == NULL)
+		work->play = axis_web_preview_trial_collect(self->preview, work->id);
 }
 
 static HtmxNode *
@@ -1201,6 +1219,13 @@ one_done(
 			ADD(trial, list);
 		}
 		ADD(content, trial);
+	}
+	/* The original and the trial's file, each in a player. */
+	{
+		HtmxNode *play = axis_web_preview_trial_card(self->preview, request, work->play);
+
+		if (play != NULL)
+			ADD(content, play);
 	}
 	axis_web_notice_end(&placed);
 	return axis_web_page_respond(request, title, HTMX_NODE(content));
@@ -2294,6 +2319,9 @@ register_routes(
 		handle_remove_trial, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/conversions/:id/set-aside", AXIS_WEB_ROUTE_ADMIN, handle_set_aside,
 		self);
+	/* Playing a trial's file: switched with this module. */
+	if (self->preview != NULL)
+		axis_web_preview_register_trials(self->preview, web);
 }
 
 /* A volume that comes back: what was in flight on it is looked at again. */
@@ -2410,5 +2438,21 @@ axis_web_conversions_free(AxisWebConversions *self)
 	axis_web_runs_free(self->runs_ui);
 	axis_conversion_runs_unref(self->runs);
 	axis_conversions_unref(self->conversions);
+	if (self->preview != NULL)
+		axis_web_preview_unref(self->preview);
 	g_free(self);
+}
+
+void
+axis_web_conversions_set_preview(
+	AxisWebConversions *self,
+	AxisWebPreview     *preview
+){
+	g_return_if_fail(self != NULL);
+
+	if (preview != NULL)
+		axis_web_preview_ref(preview);
+	if (self->preview != NULL)
+		axis_web_preview_unref(self->preview);
+	self->preview = preview;
 }
