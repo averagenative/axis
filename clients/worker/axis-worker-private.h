@@ -62,6 +62,8 @@ struct _AxisWorkerRunJob
 	gchar          **ffmpeg;
 	gchar          **ffprobe;
 	guint            skip_families;
+	guint            ffmpeg_threads;	/* the configuration's: 0, ffmpeg's own choice */
+	gboolean         decode_on_gpu;
 
 	GMutex           lock;
 	gdouble          progress;		/* (lock) */

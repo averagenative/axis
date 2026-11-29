@@ -388,17 +388,64 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisConvertPlan, axis_convert_plan_free)
  *   (%NULL: /dev/dri/renderD128)
  * @threads: the software encoders' threads, 1 to 64; 0 is theirs to
  *   choose
+ * @family_order: the encoder families a choice tries first, in this order
+ *   (the setting convert.encoder_order), each at most once: the
+ *   profile's families that are named, in this order, then its others in
+ *   its own order; a family the profile does not list is never tried
+ *   (axis_convert_families_in_order())
+ * @n_family_order: how many, 0 to %AXIS_ENCODER_COUNT (0: the profile's
+ *   own order)
  *
  * Settings of the machine that encodes.  Anything not in the table is
  * refused (%AXIS_CONVERT_REFUSE_OPTIONS), never passed on.
  */
 typedef struct
 {
-	const gchar *software_preset;
-	const gchar *nvenc_preset;
-	const gchar *vaapi_device;
-	guint        threads;
+	const gchar       *software_preset;
+	const gchar       *nvenc_preset;
+	const gchar       *vaapi_device;
+	guint              threads;
+	AxisEncoderFamily  family_order[AXIS_ENCODER_COUNT];
+	guint              n_family_order;
 } AxisConvertOptions;
+
+/**
+ * axis_convert_families_in_order:
+ * @def: a video profile definition
+ * @options: (nullable): the settings whose family order applies
+ * @order: (out caller-allocates) (array fixed-size=3): the profile's
+ *   families in the order a choice tries them
+ *
+ * The families of @def that @options names, in the order it names them,
+ * then the others of @def in its own order.  With no order named, @def's
+ * own order.  Returns: how many (the profile's count)
+ */
+guint
+axis_convert_families_in_order(
+	const AxisProfileDefinition *def,
+	const AxisConvertOptions    *options,
+	AxisEncoderFamily           *order
+);
+
+/**
+ * axis_convert_family_order_parse:
+ * @text: (nullable): the setting's text: family names ("software",
+ *   "nvenc", "vaapi", in any case) separated by commas or spaces; empty is
+ *   no order
+ * @order: (out caller-allocates) (array fixed-size=3): the families
+ * @n_order: (out): how many
+ * @reason: (out) (optional) (transfer full): on refusal, what is wrong, as
+ *   the end of a sentence that names the setting, without the text
+ *
+ * Returns: %TRUE when every name is a family and none is named twice
+ */
+gboolean
+axis_convert_family_order_parse(
+	const gchar       *text,
+	AxisEncoderFamily *order,
+	guint             *n_order,
+	gchar            **reason
+);
 
 /**
  * axis_convert_plan_build:
@@ -428,13 +475,15 @@ axis_convert_plan_build(
 /**
  * axis_convert_plan_choose:
  * @refusals: (out caller-allocates) (array fixed-size=3) (optional): the
- *   refusal of each family of the profile's preference that was tried, in
- *   that order (%AXIS_CONVERT_OK where none was tried)
+ *   refusal of each family that was tried, at the family's place in the
+ *   profile's list (%AXIS_CONVERT_OK where none was tried)
  *
- * The profile's encoder families in order of preference: the plan of the
- * first that can make one.  An encoder the machine cannot use (or that was
- * not shown to carry what the file needs, such as HDR10) is passed over for
- * the next.  @refusal is the first family's refusal when none can.
+ * The profile's encoder families in the order of @options'
+ * family order (axis_convert_families_in_order(); without one, the
+ * profile's order of preference): the plan of the first that can make
+ * one.  An encoder the machine cannot use (or that was not shown to carry
+ * what the file needs, such as HDR10) is passed over for the next.
+ * @refusal is the first family's refusal when none can.
  */
 gboolean
 axis_convert_plan_choose(
@@ -463,6 +512,81 @@ axis_convert_plan_choose(
  */
 gboolean
 axis_convert_args_valid(
+	const gchar *const  *args,
+	const AxisMediaInfo *info,
+	gchar              **problem
+);
+
+/* ── A machine's load limits ────────────────────────────────────── */
+
+/* The most threads a limit gives one part of ffmpeg (the builder's bound
+ * for an encoder's threads). */
+#define AXIS_CONVERT_MAX_THREADS 64
+
+/**
+ * AxisConvertLimits:
+ * @threads: at most this many threads for each of ffmpeg's decoder, its
+ *   filters and a software encoder (x265's pool, x264's threads), 1 to
+ *   %AXIS_CONVERT_MAX_THREADS; 0: theirs to choose
+ * @gpu_decode: decode the source on the GPU of the vector's hardware
+ *   encoder (CUDA for NVENC; for VA-API, the device the vector names);
+ *   nothing for a software encoder
+ *
+ * What the machine that runs ffmpeg lets one encode use (axis-worker's
+ * ffmpeg_threads and decode_on_gpu).  Neither changes what the output must
+ * be: the plan, and so every check of the output against it, is the same
+ * with them as without.
+ */
+typedef struct
+{
+	guint    threads;
+	gboolean gpu_decode;
+} AxisConvertLimits;
+
+/**
+ * axis_convert_args_limit:
+ * @args: a vector the builder made (axis_convert_args_valid())
+ * @info: the file it is for (as for axis_convert_args_valid())
+ * @limits: (nullable): the machine's limits
+ * @gpu_decode: (out) (optional): whether the result decodes on the GPU
+ *
+ * @args with @limits applied, in two places only.  After the global
+ * options and VA-API's device, the load options: `-filter_threads N` (a
+ * global option), then `-threads N` and `-hwaccel cuda` or `-hwaccel
+ * vaapi` (the input's).  And a software encoder's threads, as the builder
+ * writes AxisConvertOptions.threads (x265's `pools=N`, x264's
+ * `-threads:0 N`), the smaller where @args has a number already.  The GPU
+ * is asked only of a hardware encoder's vector, and which of the source's
+ * codecs and profiles it decodes is ffmpeg's to decide per file: a stream
+ * its hardware decoder does not take is decoded on the processor.  With no
+ * limit the result is @args itself, argument for argument.
+ *
+ * Returns: (transfer full) (nullable): the vector, or %NULL when @args is
+ *   not one the builder makes or a limit is out of range
+ */
+gchar **
+axis_convert_args_limit(
+	const gchar *const      *args,
+	const AxisMediaInfo     *info,
+	const AxisConvertLimits *limits,
+	gboolean                *gpu_decode
+);
+
+/**
+ * axis_convert_args_limited_valid:
+ * @args: an argument vector, ended by %NULL
+ * @info: the file it is for
+ * @problem: (out) (optional) (transfer full): what is wrong (an argument's
+ *   number is counted without the load options)
+ *
+ * Whether @args is one axis_convert_args_limit() can make: at most the
+ * load options, in their place and order, with numbers of 1 to
+ * %AXIS_CONVERT_MAX_THREADS, `-hwaccel cuda` only with an NVENC encoder
+ * and `-hwaccel vaapi` only with a VA-API one and its device; and without
+ * them a vector axis_convert_args_valid() accepts.
+ */
+gboolean
+axis_convert_args_limited_valid(
 	const gchar *const  *args,
 	const AxisMediaInfo *info,
 	gchar              **problem

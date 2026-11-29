@@ -461,6 +461,77 @@ axis_convert_args_valid(
 	return TRUE;
 }
 
+/* ── With a machine's load options ──────────────────────────────── */
+
+gboolean
+axis_convert_args_limited_valid(
+	const gchar *const  *args,
+	const AxisMediaInfo *info,
+	gchar              **problem
+){
+	static const gchar *const nvenc[] = { "hevc_nvenc", "h264_nvenc", NULL };
+	static const gchar *const vaapi[] = { "hevc_vaapi", "h264_vaapi", NULL };
+	g_autoptr(GPtrArray) rest = g_ptr_array_new();
+	const gchar *hwaccel = NULL;
+	const gchar *encoder = NULL;
+	gboolean device = FALSE;
+	guint at = 0;
+	guint n;
+	guint i;
+
+	if (problem != NULL)
+		*problem = NULL;
+	if (args == NULL)
+		return fail(problem, 0, "no vector");
+	for (n = 0; args[n] != NULL; n++) {
+		if (n > 100000)
+			return fail(problem, n, "too long");
+	}
+	/* The global options, and VA-API's device, are the builder's: the
+	 * check below reads them. */
+	for (; at < n && at < 7; at++)
+		g_ptr_array_add(rest, (gpointer)args[at]);
+	if (at + 1 < n && strcmp(args[at], "-vaapi_device") == 0) {
+		g_ptr_array_add(rest, (gpointer)args[at]);
+		g_ptr_array_add(rest, (gpointer)args[at + 1]);
+		device = TRUE;
+		at += 2;
+	}
+	/* The load options, each at most once, in this order. */
+	if (at < n && strcmp(args[at], "-filter_threads") == 0) {
+		if (!number_in(args[at + 1], 1, AXIS_CONVERT_MAX_THREADS))
+			return fail(problem, at + 1, "not a number of threads the limits give");
+		at += 2;
+	}
+	if (at < n && strcmp(args[at], "-threads") == 0) {
+		if (!number_in(args[at + 1], 1, AXIS_CONVERT_MAX_THREADS))
+			return fail(problem, at + 1, "not a number of threads the limits give");
+		at += 2;
+	}
+	if (at < n && strcmp(args[at], "-hwaccel") == 0) {
+		hwaccel = args[at + 1];
+		if (g_strcmp0(hwaccel, "cuda") != 0 && g_strcmp0(hwaccel, "vaapi") != 0)
+			return fail(problem, at + 1, "not a way of decoding on the GPU the limits give");
+		at += 2;
+	}
+	for (; at < n; at++)
+		g_ptr_array_add(rest, (gpointer)args[at]);
+	g_ptr_array_add(rest, NULL);
+	/* The GPU decodes for its own encoder only: CUDA for NVENC, VA-API on
+	 * the device the VA-API encoder is given. */
+	for (i = 0; i + 1 < rest->len && g_ptr_array_index(rest, i) != NULL; i++) {
+		if (strcmp(g_ptr_array_index(rest, i), "-c:0") == 0) {
+			encoder = g_ptr_array_index(rest, i + 1);
+			break;
+		}
+	}
+	if (hwaccel != NULL && strcmp(hwaccel, "cuda") == 0 && !one_of(encoder, nvenc))
+		return fail(problem, 0, "decoding with CUDA for an encoder that is not NVENC");
+	if (hwaccel != NULL && strcmp(hwaccel, "vaapi") == 0 && (!device || !one_of(encoder, vaapi)))
+		return fail(problem, 0, "decoding with VA-API for an encoder that is not VA-API on its device");
+	return axis_convert_args_valid((const gchar *const *)rest->pdata, info, problem);
+}
+
 /* ── The output against the plan ────────────────────────────────── */
 
 /* The ten mastering display values (the light levels apart). */

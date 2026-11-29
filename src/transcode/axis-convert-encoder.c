@@ -127,6 +127,55 @@ axis_convert_encoder_index(const AxisConvertEncoder *encoder)
 	return (guint)(encoder - encoders);
 }
 
+/* ── The order of encoder families ──────────────────────────────── */
+
+gboolean
+axis_convert_family_order_parse(
+	const gchar       *text,
+	AxisEncoderFamily *order,
+	guint             *n_order,
+	gchar            **reason
+){
+	g_auto(GStrv) words = NULL;
+	guint named = 0;
+	guint n = 0;
+	guint i;
+	guint j;
+
+	*n_order = 0;
+	if (reason != NULL)
+		*reason = NULL;
+	if (text == NULL)
+		return TRUE;
+	words = g_strsplit_set(text, ", \t", -1);
+	for (i = 0; words[i] != NULL; i++) {
+		g_autofree gchar *word = g_ascii_strdown(words[i], -1);
+		AxisEncoderFamily family;
+
+		if (word[0] == '\0')
+			continue;
+		named++;
+		/* The words are not quoted back: a reason never holds the text. */
+		if (!axis_encoder_family_from_string(word, &family)) {
+			if (reason != NULL)
+				*reason = g_strdup_printf("must name only the encoder families software, nvenc and vaapi, "
+					"separated by commas: name %u is none of them", named);
+			return FALSE;
+		}
+		for (j = 0; j < n; j++) {
+			if (order[j] == family) {
+				if (reason != NULL)
+					*reason = g_strdup_printf("must name each encoder family at most once: name %u "
+						"repeats an earlier one", named);
+				return FALSE;
+			}
+		}
+		order[n++] = family;
+	}
+	*n_order = n;
+	return TRUE;
+}
+
 /* ── Colour names ───────────────────────────────────────────────── */
 
 /*

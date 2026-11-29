@@ -349,7 +349,7 @@ axis_conversion_plan_recorded(
 			row->id, problem != NULL ? problem : "?");
 		return NULL;
 	}
-	axis_conversion_options_recorded(row->plan_preset, (guint)MAX(row->plan_threads, 0), &options);
+	axis_conversion_options_recorded(row->plan_preset, (guint)MAX(row->plan_threads, 0), row->encoder, &options);
 	return plan_with(facts, caps, &options, refusal);
 }
 

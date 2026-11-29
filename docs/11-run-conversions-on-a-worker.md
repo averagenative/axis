@@ -183,6 +183,72 @@ work.
 Such a board is fine for trying the worker out on a short file. It is not
 for converting a library: for that, use a machine with a GPU.
 
+## Keep an encode from taking the whole machine
+
+By default, ffmpeg on a worker uses about one thread per processor for the
+decoder, as many for its filters, and, with the software encoders, as many
+again for the encoder. Even with a GPU encoder, the source is decoded on the
+processor. If the machine has other work to do, or stops responding under
+full load, give the worker one or both of these options. Set them in the
+worker's configuration file, or as environment variables in the text the
+guide gives you:
+
+| Option | Environment variable | What it does |
+| --- | --- | --- |
+| `ffmpeg_threads = 4` | `AXIS_WORKER_FFMPEG_THREADS=4` | Each of ffmpeg's decoder, its filters and a software encoder (x265's thread pool, x264's threads) uses at most this many threads, from 1 to 64. The checks this worker measures use the same number for their decoders and filters. Unset, the default, leaves ffmpeg its own choice. |
+| `decode_on_gpu = true` | `AXIS_WORKER_DECODE_ON_GPU=true` | A conversion with a GPU encoder (NVENC or VA-API) also decodes the source on that GPU, so that the processor has little left to do. The default is `false`. |
+
+The worker writes both values in its log when it starts, in the line that
+says `axis-worker ... starting:`.
+
+`ffmpeg_threads` limits each part of ffmpeg, not the machine: an encode can
+still keep about three times that many threads busy. To cap the whole
+container, also give it a CPU limit, such as `--cpus 4` for Podman or
+Docker, or `cpus:` in a `compose.yaml`.
+
+With `decode_on_gpu`, ffmpeg still decodes a stream on the processor when
+the GPU's decoder does not take its codec or profile, such as H.264 at
+10 bits. If ffmpeg fails while the GPU decodes, for example because the
+GPU did not reach the container, the worker converts the same file again
+right away with the processor decoding, and its log says "converting again,
+decoding on the processor". The conversion fails only if that second run
+fails too. If ffmpeg crashes, the worker is paused as after any crash, and
+the file is not converted again. Every converted file goes through the same
+ten checks, whichever way it was decoded.
+
+Neither option changes what Axis makes: the quality, the streams and the
+checks are the same. With neither option set, the worker runs exactly the
+command Axis sends it.
+
+## Choose which encoders a conversion tries first
+
+Every built-in conversion profile tries the software encoders first,
+because they make the smallest files. On a worker that is allowed to run
+both the software encoders and its GPU, that means the slow software
+encoders. The guide avoids this by telling a GPU worker to run its GPU's
+encoders only.
+
+To keep the software encoders as a fallback and still use the GPU first,
+change the order instead:
+
+1. In **Settings**, in the **Conversions** card, set **Order of encoder
+   families** to `nvenc, vaapi, software`.
+2. Allow the worker to run both families, for example
+   `AXIS_WORKER_ENCODER_FAMILIES=nvenc,software`, and restart it.
+
+Of the families a profile allows and a worker runs, a conversion tries the
+ones named in the setting first, in that order, and then the others in the
+profile's order. A worker with a GPU then uses its GPU, and falls back to
+the software encoders for a file its GPU encoder cannot make, such as an
+HDR10 film on a GPU that did not pass the HDR10 test. A worker without a GPU
+uses the software encoders. The setting never adds a family that a profile
+does not allow.
+
+Leave the setting empty to use each profile's own order. A conversion that
+is waiting for its checks keeps the encoder it was given if you change the
+order. The savings estimates do not follow this setting: they use
+**Encoder the video estimates assume**.
+
 ## Choose where Axis checks converted files
 
 Before Axis places a converted file, it runs ten checks. Several of them
@@ -261,4 +327,12 @@ The ones you meet most:
   has not been measured.
 - The worker survives its server or mount going away. A real crash found
   this, and a stand-in for a dead mount reproduces it in the tests.
+- `ffmpeg_threads` and `decode_on_gpu` are tested with a real `axis-worker`
+  and a stand-in for ffmpeg: the commands it is given, and the second run
+  with the processor decoding when the first one fails. No GPU has decoded
+  a file for Axis yet, with NVIDIA's decoder or with VA-API. That ffmpeg
+  falls back to the processor for a codec or profile the GPU does not take
+  comes from ffmpeg's documentation and code, and was not tried.
+- **Order of encoder families** is tested on the plans and on the checks'
+  plan made again. A conversion run with it has not run on real hardware.
 - The queue records no real run with NFS or SMB. Only sshfs ran.
