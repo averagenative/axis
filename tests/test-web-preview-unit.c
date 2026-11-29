@@ -314,7 +314,7 @@ test_playable_note(void)
 	assert_note(note_for(TRUE, "mov,mp4,m4a,3gp,3g2,mj2", "a.mp4", TRUE, "hevc", 8, "aac"),
 		"Many browsers cannot play HEVC");
 	assert_note(note_for(TRUE, "matroska,webm", "a.mkv", TRUE, "h264", 8, "aac"),
-		"Some browsers cannot play Matroska (.mkv) files");
+		"Chrome and Edge on a computer can usually play Matroska (.mkv) files");
 	assert_note(note_for(TRUE, "mov,mp4,m4a,3gp,3g2,mj2", "a.mp4", TRUE, "h264", 10, "aac"),
 		"Browsers cannot play H.264 of more than 8 bits");
 	assert_note(note_for(TRUE, "avi", "a.avi", TRUE, "mpeg4", 8, "mp3"), "Most browsers cannot play AVI files");

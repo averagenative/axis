@@ -440,8 +440,9 @@ axis_preview_playable_note(const AxisPreviewMedia *media)
 			g_string_append(note, "Browsers cannot play H.264 of more than 8 bits. " USE_A_LINK);
 			told_link = TRUE;
 		} else if (family == FAMILY_MATROSKA) {
-			g_string_append(note, "Some browsers cannot play Matroska (.mkv) files; Chrome and Edge usually can. "
-				"If it does not play, " USE_A_LINK);
+			g_string_append(note, "Chrome and Edge on a computer can usually play Matroska (.mkv) files. Safari "
+				"cannot, and neither can any browser on an iPhone or iPad. If it does not play, use a "
+				"link for a media player, such as VLC or mpv.");
 			told_link = TRUE;
 		}
 	} else if (family == FAMILY_MATROSKA) {
