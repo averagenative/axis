@@ -10,7 +10,9 @@
  * redirect to another host):
  *
  *   api.github.com             the branch's commit, then the folder's files
- *                              at that commit (name, size, git blob id)
+ *                              at that commit (name, size, git blob id); a
+ *                              folder the contents API may have cut (1,000
+ *                              files) is read through the git trees API
  *   raw.githubusercontent.com  one file, at that commit
  *
  * What is listed is what is fetched: a file is asked for by the commit of
@@ -37,6 +39,7 @@
 
 #define COMMIT_PATH  "/repos/" REPOSITORY "/commits/" AXIS_INDEXER_JACKETT_BRANCH
 #define LISTING_PATH "/repos/" REPOSITORY "/contents/" AXIS_INDEXER_JACKETT_FOLDER "?ref="
+#define TREE_PATH    "/repos/" REPOSITORY "/git/trees/"
 #define RAW_PATH     "/" REPOSITORY "/"
 
 #define PEER "GitHub"
@@ -298,6 +301,42 @@ store_listing(
 	return ok;
 }
 
+/* The folder's files through the git trees API, for a folder that the
+ * contents API may have cut: the repository's whole tree at @commit, of which
+ * the folder's own files are taken.  A tree that GitHub says it cut, or that
+ * is not read, gives no list: the one kept stays. */
+static gboolean
+read_tree(
+	const gchar    *commit,
+	GCancellable   *cancellable,
+	GPtrArray     **files,
+	guint          *n_left_out,
+	GError        **error
+){
+	g_autoptr(GBytes) body = NULL;
+	g_autoptr(GError) failure = NULL;
+	g_autofree gchar *path = g_strconcat(TREE_PATH, commit, "?recursive=1", NULL);
+	g_autofree gchar *problem = NULL;
+	AxisHttpResponse response;
+	const gchar *data;
+	gsize length = 0;
+
+	if (!ask(FALSE, path, "application/vnd.github+json", LISTING_MAX_BYTES, REQUEST_TIMEOUT_MS * 2, cancellable, &body,
+	        &response, &failure)) {
+		explain(failure, &response, "the list of Jackett's definitions", error);
+		return FALSE;
+	}
+	axis_http_response_clear(&response);
+	data = g_bytes_get_data(body, &length);
+	if (!axis_jackett_parse_tree(data, length, AXIS_INDEXER_JACKETT_FOLDER, files, n_left_out, &problem)) {
+		g_set_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_UNREADABLE, "The folder holds more files than "
+			"GitHub lists in one answer, and the other way of listing them did not give the whole list. %s "
+			"Nothing was changed.", problem);
+		return FALSE;
+	}
+	return TRUE;
+}
+
 gboolean
 axis_indexers_jackett_refresh(
 	AxisIndexers  *self,
@@ -357,6 +396,14 @@ axis_indexers_jackett_refresh(
 	if (!axis_jackett_parse_listing(data, length, &files, &n_left_out, &cut, &problem)) {
 		g_set_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_UNREADABLE, "%s Nothing was changed.", problem);
 		goto out;
+	}
+	if (cut) {
+		/* At the limit of the contents API: that list may be a part. */
+		g_clear_pointer(&files, g_ptr_array_unref);
+		n_left_out = 0;
+		if (!read_tree(commit, cancellable, &files, &n_left_out, error))
+			goto out;
+		cut = FALSE;
 	}
 	if (files->len == 0) {
 		g_set_error_literal(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_UNREADABLE, "GitHub's list of that folder "

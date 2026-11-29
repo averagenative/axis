@@ -78,6 +78,26 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		g_free(problem);
 	}
 
+	files = NULL;
+	problem = NULL;
+	if (axis_jackett_parse_tree(text, size, "a/b", &files, &left_out, &problem)) {
+		if (files == NULL || problem != NULL || files->len > AXIS_JACKETT_MAX_ENTRIES)
+			abort();
+		for (i = 0; i < files->len; i++) {
+			const AxisJackettFile *file = g_ptr_array_index(files, i);
+
+			if (!axis_jackett_name_valid(file->name) || !axis_jackett_id_valid(file->blob) || file->size_bytes < 0)
+				abort();
+			if (i > 0 && strcmp(((const AxisJackettFile *)g_ptr_array_index(files, i - 1))->name, file->name) >= 0)
+				abort();
+		}
+		g_ptr_array_unref(files);
+	} else {
+		if (files != NULL || problem == NULL || !g_utf8_validate(problem, -1, NULL))
+			abort();
+		g_free(problem);
+	}
+
 	commit = axis_jackett_parse_commit(text, size);
 	if (commit != NULL && (!axis_jackett_id_valid(commit) || strlen(commit) != 40))
 		abort();

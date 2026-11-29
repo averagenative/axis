@@ -30,6 +30,10 @@ G_BEGIN_DECLS
 /* At most this many entries of a listing are read, whatever it holds. */
 #define AXIS_JACKETT_MAX_ENTRIES    4000
 
+/* At most this many entries of a git tree are looked at, whatever it holds
+ * (GitHub itself gives at most 100,000). */
+#define AXIS_JACKETT_MAX_TREE_ENTRIES 120000
+
 typedef struct
 {
 	gchar  *name;		/* "madeupsite.yml" */
@@ -84,6 +88,35 @@ axis_jackett_parse_listing(
 	GPtrArray   **files,
 	guint        *n_left_out,
 	gboolean     *cut,
+	gchar       **problem
+);
+
+/**
+ * axis_jackett_parse_tree:
+ * @data: the answer to the git trees request for the whole repository at a
+ *   commit, with "recursive": a JSON object with a "tree" array
+ * @folder: the folder's path in the repository, without a slash at either end
+ * @files: (out) (transfer full) (element-type AxisJackettFile): the files
+ *   directly in @folder, as for axis_jackett_parse_listing()
+ * @n_left_out: (out): entries directly in @folder that were something else;
+ *   entries of other folders, and of folders below @folder, are not counted
+ * @problem: (out) (optional) (transfer full): why not, a sentence
+ *
+ * What the contents API cannot give for a folder of more than
+ * %AXIS_JACKETT_LISTING_CAP files.  An answer that GitHub says is truncated
+ * is never read as the whole list: it is refused, as is one with more than
+ * %AXIS_JACKETT_MAX_ENTRIES files of the folder.
+ *
+ * Returns: %TRUE when the answer is a complete tree and holds a list of
+ *   @folder (which may hold no file)
+ */
+gboolean
+axis_jackett_parse_tree(
+	const gchar  *data,
+	gsize         length,
+	const gchar  *folder,
+	GPtrArray   **files,
+	guint        *n_left_out,
 	gchar       **problem
 );
 
