@@ -17,6 +17,7 @@
 
 #include "axis-test-case.h"
 #include "axis-test-db.h"
+#include "axis-test-jobs.h"
 #include "axis-test-requests.h"
 #include "requests/axis-requests-private.h"
 #include "web/axis-user-store.h"
@@ -2682,6 +2683,42 @@ test_portal_ceiling(Fixture *fx, gconstpointer data)
 	axis_request_made_clear(&made);
 }
 
+/* Spec (database, A session lock never stays with a pooled connection;
+ * review of db-resilience-1, finding 7): a placing lock whose COMMIT is
+ * refused after the lock was taken (its connection still open) is let go of
+ * before its connection goes back to the pool; one whose unlock at the end
+ * of a placing fails is let go of with its connection, which is closed.
+ * Nobody holds the lock afterwards. */
+static void
+test_placing_unlock_fails(Fixture *fx, gconstpointer data)
+{
+	static const gchar held[] = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 2"
+		" AND objid = 4242 AND granted";
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *conn;
+
+	if (fx->r == NULL)
+		return;
+	axis_db_test_fault_after("pg_advisory_lock(", "COMMIT", 0, 1, AXIS_DB_TEST_FAULT_REFUSE, NULL);
+	g_assert_null(axis_requests_lock_placing(fx->r->requests, 4242, &error));
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_QUERY);
+	g_clear_error(&error);
+	g_assert_cmpuint(axis_db_test_fault_count(), ==, 1);
+	g_assert_true(axis_test_wait_query(fx->r->t->db, held, "0", AXIS_TEST_WAIT_MS));
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*the lock on placing title 4242 could not be let go*");
+	conn = axis_requests_lock_placing(fx->r->requests, 4242, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(conn);
+	g_assert_true(axis_test_wait_query(fx->r->t->db, held, "1", AXIS_TEST_WAIT_MS));
+	axis_db_test_fault("pg_advisory_unlock(", 0, 1, AXIS_DB_TEST_FAULT_REFUSE, NULL);
+	axis_requests_unlock_placing(fx->r->requests, conn, 4242);
+	g_assert_cmpuint(axis_db_test_fault_count(), ==, 1);
+	axis_db_test_fault(NULL, 0, 0, AXIS_DB_TEST_FAULT_REFUSE, NULL);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_WARNING, "*could not be let go*"), ==, 1);
+	g_assert_true(axis_test_wait_query(fx->r->t->db, held, "0", AXIS_TEST_WAIT_MS));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2704,6 +2741,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/requests/decide/decline-has-reason", Fixture, NULL, test_decline_has_reason);
 	AXIS_TEST_ADD_DB_CASE("/requests/decide/two-at-once", Fixture, NULL, test_two_at_once);
 	AXIS_TEST_ADD_DB_CASE("/requests/decide/two-placings", Fixture, NULL, test_two_placings);
+	AXIS_TEST_ADD_DB_CASE("/requests/decide/placing-unlock-fails", Fixture, NULL, test_placing_unlock_fails);
 	AXIS_TEST_ADD_DB_CASE("/requests/decide/folder-gone", Fixture, NULL, test_could_not_be_added);
 	AXIS_TEST_ADD_DB_CASE("/requests/decide/stopped-before-placing", Fixture, NULL, test_stopped_before_placing);
 	AXIS_TEST_ADD_DB_CASE("/requests/auto/movie", Fixture, NULL, test_auto);

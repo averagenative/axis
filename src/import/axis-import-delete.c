@@ -474,6 +474,7 @@ step_claim(
 		axis_db_pool_release(self->pool, conn);
 		return TRUE;
 	}
+	axis_db_conn_note_session_lock(conn);
 	*claim = conn;
 	return TRUE;
 }
@@ -490,9 +491,10 @@ step_release(
 
 	params[0] = id;
 	/* A session's lock outlives a statement: let go of it before the
-	 * connection goes back to the pool. */
-	if (!axis_db_conn_exec(claim, "SELECT pg_advisory_unlock(hashtext('" AXIS_IMPORT_DELETE_CLAIM "'),"
-	        " ($1::bigint % 2147483647)::integer)", 1, params, NULL, &local))
+	 * connection goes back to the pool (one that could not let go of it is
+	 * closed instead, and the lock goes with its session). */
+	if (!axis_db_conn_unlock(claim, "SELECT pg_advisory_unlock(hashtext('" AXIS_IMPORT_DELETE_CLAIM "'),"
+	        " ($1::bigint % 2147483647)::integer)", 1, params, &local))
 		g_warning("import %" G_GINT64_FORMAT ": the claim on its download's deletion could not be let go: %s",
 			import_id, local->message);
 	axis_db_pool_release(self->pool, claim);
