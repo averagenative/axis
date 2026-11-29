@@ -353,7 +353,7 @@ all_held(
 		const AxisTvEpisode *e = g_ptr_array_index(episodes, i);
 
 		if (e->gone || !e->monitored || !axis_tv_episode_aired(e, &rules, NULL) || axis_tv_episode_in_flight(e) ||
-		    axis_tv_hold_stops(e->search_hold) || !(e->n_files == 0 || axis_tv_episode_upgradable(e, series)))
+		    axis_tv_hold_stops(e->search_hold) || !(e->n_files == 0 || axis_tv_episode_upgradable(e, series, &rules)))
 			continue;
 		if (e->search_queued || e->search_running)
 			(*held)++;

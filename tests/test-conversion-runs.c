@@ -701,9 +701,13 @@ test_list_ranked(Fixture *fx, gconstpointer data)
 }
 
 /*
- * A file whose link is kept (by hand, or brought over) is left out of the
- * list with the reason "kept", for a movie's file and an episode's alike, and
- * counted under it; letting it go lists it again in the next run.
+ * brought-over-not-kept.  A file whose link is kept by hand is left out of
+ * the list with the reason "kept" ("Kept by hand"), for a movie's file and an
+ * episode's alike, and counted under it; letting it go lists it again in the
+ * next run.  A file brought over from Radarr or Sonarr (kept, kept_how and
+ * hand_how 'brought': not upgraded automatically) is not kept for this: a run
+ * without the choice lists it, a movie's and an episode's alike.  One
+ * database holds both kinds, as one upgraded from before the change does.
  */
 static void
 test_list_kept(Fixture *fx, gconstpointer data)
@@ -711,47 +715,100 @@ test_list_kept(Fixture *fx, gconstpointer data)
 	g_autofree gchar *order = NULL;
 	gint64 film;
 	gint64 show;
+	gint64 brought;
 	gint64 run;
 
 	movie(fx, "Lantern Hill (2001)", 12);
 	movie(fx, "Copper Road (2002)", 24);
 	movie(fx, "Glass Orchard (2003)", 18);
+	movie(fx, "Paper Tide (2004)", 6);
 	settle(fx);
 	film = file_of(fx, fx->movies, "Lantern Hill (2001)/Lantern Hill (2001).mkv");
 	show = file_of(fx, fx->movies, "Copper Road (2002)/Copper Road (2002).mkv");
+	brought = file_of(fx, fx->movies, "Paper Tide (2004)/Paper Tide (2004).mkv");
 	sql(fx, "INSERT INTO meta_title (kind, title, year, provider, provider_id) VALUES ('film', 'Kept Film', 2001,"
-		" 'fixture', 'kept-film'), ('series', 'Kept Show', 2002, 'fixture', 'kept-show')");
+		" 'fixture', 'kept-film'), ('series', 'Kept Show', 2002, 'fixture', 'kept-show'), ('film', 'Brought Film',"
+		" 2004, 'fixture', 'brought-film')");
 	sql(fx, "INSERT INTO movie (title_id, quality_profile_id) SELECT t.id, (SELECT min(id) FROM quality_profile)"
-		" FROM meta_title t WHERE t.provider_id = 'kept-film'");
+		" FROM meta_title t WHERE t.provider_id IN ('kept-film', 'brought-film')");
 	sql(fx, "INSERT INTO series (title_id, quality_profile_id) SELECT t.id, (SELECT min(id) FROM quality_profile)"
 		" FROM meta_title t WHERE t.provider_id = 'kept-show'");
-	sql(fx, "INSERT INTO movie_file (file_id, movie_id, quality, kept) SELECT %" G_GINT64_FORMAT ", id, 'webdl_1080p', true"
-		" FROM movie", film);
-	sql(fx, "INSERT INTO series_file (file_id, series_id, quality, kept, kept_how) SELECT %" G_GINT64_FORMAT
-		", id, 'webdl_1080p', true, 'brought' FROM series", show);
+	/* Kept by hand: a movie's file, and an episode's that a person keeps
+	 * after it was brought over (kept_how went, hand_how stayed). */
+	sql(fx, "INSERT INTO movie_file (file_id, movie_id, quality, kept) SELECT %" G_GINT64_FORMAT
+		", m.id, 'webdl_1080p',"
+		" true FROM movie m JOIN meta_title t ON t.id = m.title_id WHERE t.provider_id = 'kept-film'", film);
+	sql(fx, "INSERT INTO series_file (file_id, series_id, quality, kept, hand_how, hand_at) SELECT %" G_GINT64_FORMAT
+		", id, 'webdl_1080p', true, 'brought', now() FROM series", show);
+	/* Brought over, and not let go of. */
+	sql(fx, "INSERT INTO movie_file (file_id, movie_id, quality, kept, kept_how, hand_how, hand_at) SELECT %"
+		G_GINT64_FORMAT
+		", m.id, 'webdl_1080p', true, 'brought', 'brought', now() FROM movie m JOIN meta_title t ON t.id = m.title_id"
+		" WHERE t.provider_id = 'brought-film'", brought);
 
 	run = make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
 	order = entry_order(fx, run);
-	g_assert_cmpstr(order, ==, "Glass Orchard (2003).mkv");
+	g_assert_cmpstr(order, ==, "Glass Orchard (2003).mkv,Paper Tide (2004).mkv");
 	g_assert_cmpint(reason_count(fx, run, "kept"), ==, 2);
-	g_assert_cmpint(N(fx, "SELECT scope_files FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==, 3);
-	g_assert_cmpstr(axis_conversion_run_reason_label("kept"), ==, "Kept: Axis does not replace this file");
-	/* The help says what kept means, the two ways a file comes to be kept,
-	 * and both ways on: the run's choice, and the file's links page. */
-	g_assert_nonnull(strstr(axis_conversion_run_reason_help("kept"), "A kept file is one Axis leaves alone"));
-	g_assert_nonnull(strstr(axis_conversion_run_reason_help("kept"), "came over from Radarr or Sonarr"));
+	g_assert_cmpint(N(fx, "SELECT scope_files FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==, 4);
+	/* Listed as any file: the choice does not cover it, and its marks stay. */
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT " AND NOT convert_kept", run, brought), ==, 1);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM movie_file WHERE file_id = %" G_GINT64_FORMAT
+		" AND kept AND kept_how = 'brought' AND hand_how = 'brought'", brought), ==, 1);
+	g_assert_cmpstr(axis_conversion_run_reason_label("kept"), ==, "Kept by hand: Axis does not replace this file");
+	/* The help says what kept by hand means, how a file comes to be kept,
+	 * that a brought-over file is not, and both ways on: the run's choice,
+	 * and the file's own page. */
+	g_assert_nonnull(strstr(axis_conversion_run_reason_help("kept"), "A file kept by hand is one a person chose "
+		"to keep"));
+	g_assert_nonnull(strstr(axis_conversion_run_reason_help("kept"), "Files brought over from Radarr or Sonarr are not "
+		"kept: a run lists them like any other file."));
+	g_assert_null(strstr(axis_conversion_run_reason_help("kept"), "every file brought over starts kept"));
 	g_assert_nonnull(strstr(axis_conversion_run_reason_help("kept"), "\"Keep it by hand\""));
 	g_assert_nonnull(strstr(axis_conversion_run_reason_help("kept"), "\"Also convert files Axis keeps\""));
-	g_assert_nonnull(strstr(axis_conversion_run_reason_help("kept"), "on its links page"));
+	g_assert_nonnull(strstr(axis_conversion_run_reason_help("kept"), "on its movie or series page"));
 	/* The default is off, and nothing of the choice is recorded. */
 	g_assert_cmpstr(Q(fx, "SELECT convert_kept::text || coalesce(convert_kept_by, '-') FROM conversion_run WHERE id = %"
 		G_GINT64_FORMAT, run), ==, "false-");
+
+	/* A run planned before brought-over-not-kept left the brought-over file
+	 * out as kept: that row is its history, kept as it was, and its list
+	 * says what the file is now (brought over, not kept). */
+	sql(fx, "INSERT INTO conversion_run_excluded (run_id, reason, file_id, size) SELECT %" G_GINT64_FORMAT
+		", 'kept', id,"
+		" size FROM library_file WHERE id = %" G_GINT64_FORMAT, run, brought);
+	{
+		g_autoptr(GError) error = NULL;
+		g_autoptr(GPtrArray) left = NULL;
+		gboolean more = FALSE;
+		guint i;
+		guint seen = 0;
+
+		g_assert_true(axis_conversion_runs_excluded(fx->runs, run, "kept", 0, 0, 10, &left, &more, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(left->len, ==, 3);
+		for (i = 0; i < left->len; i++) {
+			const AxisConversionRunExcluded *x = g_ptr_array_index(left, i);
+
+			if (x->file_id == brought) {
+				g_assert_false(x->kept);
+				g_assert_cmpstr(x->kept_how, ==, "brought");
+				seen++;
+			} else {
+				g_assert_true(x->kept);
+				g_assert_null(x->kept_how);
+				seen++;
+			}
+		}
+		g_assert_cmpuint(seen, ==, 3);
+	}
 
 	/* A person lets one go: the next run lists it. */
 	sql(fx, "UPDATE movie_file SET kept = false, kept_how = NULL WHERE file_id = %" G_GINT64_FORMAT, film);
 	run = make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
 	g_assert_cmpint(reason_count(fx, run, "kept"), ==, 1);
-	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT, run), ==, 2);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT, run), ==, 3);
 }
 
 /*
@@ -2234,8 +2291,9 @@ test_marks(Fixture *fx, gconstpointer data)
 
 /* ── Kept files, by choice (convert-kept-files) ─────────────────── */
 
-/* Marks @file kept: by hand, as a movie's file, or brought over, as an
- * episode's (of a made-up movie or series of its own). */
+/* Marks @file kept by hand: as a movie's file, or as an episode's that a person
+ * kept after it was brought over (hand_how 'brought' stayed, kept_how went:
+ * brought-over-not-kept), each of a made-up movie or series of its own. */
 static void
 keep_file(
 	Fixture  *fx,
@@ -2247,8 +2305,9 @@ keep_file(
 	if (brought) {
 		sql(fx, "INSERT INTO series (title_id, quality_profile_id) SELECT t.id, (SELECT min(id) FROM quality_profile)"
 			" FROM meta_title t WHERE t.provider_id = 'kept-%" G_GINT64_FORMAT "'", file);
-		sql(fx, "INSERT INTO series_file (file_id, series_id, quality, kept, kept_how) SELECT %" G_GINT64_FORMAT
-			", s.id, 'webdl_1080p', true, 'brought' FROM series s JOIN meta_title t ON t.id = s.title_id"
+		sql(fx, "INSERT INTO series_file (file_id, series_id, quality, kept, hand_how, hand_at) SELECT %"
+			G_GINT64_FORMAT
+			", s.id, 'webdl_1080p', true, 'brought', now() FROM series s JOIN meta_title t ON t.id = s.title_id"
 			" WHERE t.provider_id = 'kept-%" G_GINT64_FORMAT "'", file, file);
 	} else {
 		sql(fx, "INSERT INTO movie (title_id, quality_profile_id) SELECT t.id, (SELECT min(id) FROM quality_profile)"
@@ -2407,7 +2466,7 @@ test_kept_by_choice(Fixture *fx, gconstpointer data)
 		" AND file_id = %" G_GINT64_FORMAT, chosen, copper), &refused, &gate, &error));
 	g_assert_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_REFUSED);
 	g_assert_cmpstr(gate, ==, "kept");
-	g_assert_nonnull(strstr(error->message, "Kept: Axis does not replace this file."));
+	g_assert_nonnull(strstr(error->message, "Kept by hand: Axis does not replace this file."));
 	g_clear_error(&error);
 	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion"), ==, 0);
 
@@ -2431,7 +2490,7 @@ test_kept_by_choice(Fixture *fx, gconstpointer data)
 	/* Nothing of it changed a mark. */
 	g_assert_cmpint(kept_marks(fx), ==, 4);
 	g_assert_cmpint(N(fx, "SELECT count(*) FROM series_file WHERE file_id = %" G_GINT64_FORMAT " AND kept"
-		" AND kept_how = 'brought'", copper), ==, 1);
+		" AND kept_how IS NULL AND hand_how = 'brought'", copper), ==, 1);
 }
 
 /*
@@ -2897,7 +2956,7 @@ finish(
 static void
 test_kept_claim_check_place(Fixture *fx, gconstpointer data)
 {
-	static const gchar *const kept_text = "Kept: Axis does not replace this file.";
+	static const gchar *const kept_text = "Kept by hand: Axis does not replace this file.";
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *why = NULL;
 	g_autofree gchar *original = NULL;
@@ -2963,7 +3022,7 @@ test_kept_claim_check_place(Fixture *fx, gconstpointer data)
 	keep_file(fx, glass, FALSE);
 	why = claim_and_encode(fx, refused, 0.4);
 	g_assert_nonnull(why);
-	g_assert_nonnull(strstr(why, "Refused when a worker took it: The file is not kept by hand or brought over"));
+	g_assert_nonnull(strstr(why, "Refused when a worker took it: The file is not kept by hand"));
 	g_assert_nonnull(strstr(why, kept_text));
 	g_assert_cmpstr(Q(fx, "SELECT state FROM conversion WHERE id = %" G_GINT64_FORMAT, refused), ==, "refused");
 	g_clear_pointer(&why, g_free);
@@ -3027,7 +3086,7 @@ test_kept_after_listing(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(Q(fx, "SELECT state || ' ' || reason_code FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
 		" AND file_id = %" G_GINT64_FORMAT, run, glass), ==, "skipped gate_kept");
 	g_assert_nonnull(strstr(Q(fx, "SELECT reason_text FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
-		" AND file_id = %" G_GINT64_FORMAT, run, glass), "Kept: Axis does not replace this file."));
+		" AND file_id = %" G_GINT64_FORMAT, run, glass), "Kept by hand: Axis does not replace this file."));
 	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion WHERE file_id = %" G_GINT64_FORMAT, glass), ==, 0);
 	g_assert_cmpstr(asked_names(fx, run), ==, "Lantern Hill (2001).mkv");
 	g_assert_cmpstr(Q(fx, "SELECT convert_kept::text FROM conversion WHERE id = %" G_GINT64_FORMAT,

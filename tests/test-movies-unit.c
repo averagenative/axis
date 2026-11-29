@@ -12,17 +12,22 @@
 #include <glib.h>
 #include <string.h>
 
+#include "library/axis-library-keep.h"
 #include "modules/movies/axis-movies.h"
 
 /* 2026-11-14 12:00 UTC */
 #define NOW_US (G_GINT64_CONSTANT(1794657600) * G_USEC_PER_SEC)
 
+/* The rules as of NOW_US, with Better releases at "As each quality profile
+ * says": these tests are of the profiles' rules; test_upgrades_never() is
+ * the setting's own, at its default. */
 static AxisMovieRules
 rules_now(void)
 {
 	AxisMovieRules rules;
 
 	axis_movie_rules_init(&rules, NOW_US);
+	rules.upgrades_never = FALSE;
 	return rules;
 }
 
@@ -270,6 +275,67 @@ test_kept_by_hand(void)
 	assert_state(f, AXIS_MOVIE_IN_LIBRARY, "kept by hand by root: it is not upgraded by itself");
 	g_clear_pointer(&f->kept_by, g_free);
 	assert_state(f, AXIS_MOVIE_UPGRADE_WANTED, NULL);
+}
+
+/* brought-over-not-kept.  A file brought over is not kept: it is in the
+ * library, not upgraded automatically, and its reason says so with no
+ * person; while Better releases is never (its default, and that of
+ * axis_movie_rules_init()), no file below the cutoff wants an upgrade, and a
+ * brought-over one says only where it came from. */
+static void
+test_upgrades_never(void)
+{
+	g_autoptr(AxisMovieFacts) f = facts_new();
+	g_autofree gchar *reason = NULL;
+	AxisMovieRules rules;
+
+	f->n_files = 1;
+	f->file_quality = AXIS_QUALITY_WEBDL_1080P;
+	axis_movie_rules_init(&rules, NOW_US);
+	g_assert_true(rules.upgrades_never);
+	g_assert_cmpint(axis_movie_derive(f, &rules, &reason), ==, AXIS_MOVIE_IN_LIBRARY);
+	g_assert_cmpstr(reason, ==, "In the library as WEB-DL 1080p.");
+	g_clear_pointer(&reason, g_free);
+	/* The profile upgrades a file of unknown source: still nothing. */
+	f->file_quality = AXIS_QUALITY_UNKNOWN;
+	f->file_resolution = AXIS_RELEASE_RESOLUTION_720P;
+	f->profile_upgrade_unknown = TRUE;
+	g_assert_cmpint(axis_movie_derive(f, &rules, &reason), ==, AXIS_MOVIE_IN_LIBRARY);
+	g_clear_pointer(&reason, g_free);
+	f->file_quality = AXIS_QUALITY_WEBDL_1080P;
+	f->file_resolution = AXIS_RELEASE_RESOLUTION_NONE;
+
+	/* Brought over: "Brought over" alone while never... */
+	f->kept_by = g_strdup("a person");
+	f->kept_brought = TRUE;
+	g_assert_cmpint(axis_movie_derive(f, &rules, &reason), ==, AXIS_MOVIE_IN_LIBRARY);
+	g_assert_cmpstr(reason, ==, "In the library as WEB-DL 1080p. Brought over from Radarr.");
+	g_clear_pointer(&reason, g_free);
+	/* ... and not upgraded automatically while the profiles decide. */
+	assert_state(f, AXIS_MOVIE_IN_LIBRARY, "Brought over from Radarr: not upgraded automatically. Let Axis upgrade "
+		"it again under Files");
+	/* Let go: the ordinary rule (the profile's) is back. */
+	g_clear_pointer(&f->kept_by, g_free);
+	f->kept_brought = FALSE;
+	assert_state(f, AXIS_MOVIE_UPGRADE_WANTED, "below the cutoff of its quality profile");
+
+	/* The one helper, its order and its words. */
+	g_assert_cmpint(axis_library_release_may_replace(FALSE, FALSE, FALSE), ==, AXIS_LIBRARY_RELEASE_MAY);
+	g_assert_cmpint(axis_library_release_may_replace(TRUE, FALSE, FALSE), ==, AXIS_LIBRARY_RELEASE_NEVER);
+	g_assert_cmpint(axis_library_release_may_replace(TRUE, TRUE, TRUE), ==, AXIS_LIBRARY_RELEASE_BROUGHT);
+	g_assert_cmpint(axis_library_release_may_replace(FALSE, TRUE, FALSE), ==, AXIS_LIBRARY_RELEASE_KEPT);
+	g_assert_cmpint(axis_library_release_may_replace(TRUE, TRUE, FALSE), ==, AXIS_LIBRARY_RELEASE_KEPT);
+	g_assert_false(axis_library_release_needs_tick(AXIS_LIBRARY_RELEASE_NEVER));
+	g_assert_true(axis_library_release_needs_tick(AXIS_LIBRARY_RELEASE_BROUGHT));
+	g_assert_true(axis_library_release_needs_tick(AXIS_LIBRARY_RELEASE_KEPT));
+	g_assert_null(axis_library_release_words(AXIS_LIBRARY_RELEASE_MAY));
+	g_assert_cmpstr(axis_library_release_words(AXIS_LIBRARY_RELEASE_KEPT), ==, "kept by hand");
+	/* And the conversions' own question: brought over is not asked. */
+	g_assert_true(axis_library_conversion_may_replace(FALSE, FALSE));
+	g_assert_false(axis_library_conversion_may_replace(TRUE, FALSE));
+	g_assert_true(axis_library_conversion_may_replace(TRUE, TRUE));
+	/* The setting's reader: never while there is no store or no such key. */
+	g_assert_true(axis_library_upgrades_never(NULL));
 }
 
 /* Review finding 2 and 6: a grab by force let go (not_imported) whose import
@@ -606,6 +672,7 @@ main(int argc, char **argv)
 	g_test_add_func("/movies/unit/to-import", test_to_import);
 	g_test_add_func("/movies/unit/library", test_library);
 	g_test_add_func("/movies/unit/kept-by-hand", test_kept_by_hand);
+	g_test_add_func("/movies/unit/upgrades-never", test_upgrades_never);
 	g_test_add_func("/movies/unit/held-forced", test_held_forced);
 	g_test_add_func("/acquire/unit/force-allowed", test_force_allowed);
 	g_test_add_func("/movies/unit/on-disk", test_on_disk);

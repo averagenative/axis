@@ -250,6 +250,10 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_settings_add_table(fx->settings, AXIS_IMPORT_MODULE_ID, axis_import_get_setting_table(),
 		&error));
 	g_assert_true(axis_settings_load(fx->settings, fx->t->pool, &error));
+	/* These tests are of the quality profiles' upgrade rules: Better releases lets
+	 * the profiles decide (brought-over-not-kept tests its default, never, by
+	 * itself). */
+	g_assert_true(axis_settings_set(fx->settings, "quality.upgrades", "profile", &error));
 	g_assert_true(axis_settings_set(fx->settings, "metadata.fixture_key", AXIS_TEST_META_KEY, &error));
 	g_assert_true(axis_settings_set(fx->settings, AXIS_META_TVDB_SETTING_KEY, AXIS_TEST_TVDB_KEY, &error));
 	g_assert_no_error(error);

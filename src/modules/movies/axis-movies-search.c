@@ -29,6 +29,7 @@
 
 #include <string.h>
 
+#include "library/axis-library-keep.h"
 #include "library/axis-library-name.h"
 
 /* What a film's search holds besides the facts. */
@@ -48,6 +49,23 @@ film_free(Film *film)
 	axis_meta_title_answer_clear(&film->title);
 	g_clear_pointer(&film->others, g_ptr_array_unref);
 	g_free(film);
+}
+
+/* Why an automatic search does not look for a film whose file no release
+ * may replace by itself: the search's report, the history. */
+static const gchar *
+axis_movies_release_skip(AxisLibraryRelease refusal)
+{
+	switch (refusal) {
+	case AXIS_LIBRARY_RELEASE_KEPT:
+		return "its file is kept by hand";
+	case AXIS_LIBRARY_RELEASE_BROUGHT:
+		return "its file was brought over from Radarr, and Axis does not upgrade it automatically";
+	case AXIS_LIBRARY_RELEASE_NEVER:
+	default:
+		return "it has a file, and Axis never replaces a file it has with another release (Settings, Better "
+			"releases)";
+	}
 }
 
 static gboolean
@@ -94,13 +112,15 @@ load(
 		*skip = "a grab of it is in flight";
 	else if (!target->by_hand && !axis_movie_available(facts, &rules, NULL))
 		*skip = "it is not available yet";
-	/* A file a person keeps by hand is replaced only by a person (a manual
-	 * search and its grab): neither the scheduled search nor Search now. */
-	/* So is a file kept because it was migrated (import-from-arr), until a
-	 * person lets it go.  (Both sentences hold "its file is kept": the grab of
-	 * one click reads it, axis_acquire_grab().) */
-	else if (!target->by_hand && facts->kept_by != NULL && facts->n_files > 0)
-		*skip = facts->kept_brought ? "its file is kept as it was migrated from Radarr" : "its file is kept by hand";
+	/* A file no release may replace by itself (axis_library_release_may_replace():
+	 * Settings say never, a person keeps it by hand, or it was brought over
+	 * and not let go of) is replaced only by a person (a manual search and
+	 * its grab): neither the scheduled search, nor Search now, nor the search
+	 * after a request's approval or a change of profile. */
+	else if (!target->by_hand && facts->n_files > 0 && axis_library_release_may_replace(rules.upgrades_never,
+	         facts->kept_by != NULL, facts->kept_brought) != AXIS_LIBRARY_RELEASE_MAY)
+		*skip = axis_movies_release_skip(axis_library_release_said(axis_library_release_may_replace(
+			rules.upgrades_never, facts->kept_by != NULL, facts->kept_brought), rules.upgrades_never));
 	/* A release grabbed by force that no file could be taken from: its
 	 * download waits for a person, so the movie is not searched for meanwhile. */
 	else if (!target->by_hand && facts->held_forced != NULL)

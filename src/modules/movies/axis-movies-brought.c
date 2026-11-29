@@ -510,7 +510,7 @@ axis_movies_bring_file(
 	if (brought->file != AXIS_MOVIE_BROUGHT_LINKED)
 		return TRUE;
 	return axis_movies_store_eventf(conn, facts, "hand_link", user, 0, 0, error, "Migrated from %s%s%s: its file "
-		"%s, which %s, is linked as migrated, and kept. The file on disk was not touched.", origin,
-		user != NULL ? " by " : "", user != NULL ? user : "", path != NULL ? path : "on disk",
+		"%s, which %s, is linked as brought over, not upgraded automatically. The file on disk was not touched.",
+		origin, user != NULL ? " by " : "", user != NULL ? user : "", path != NULL ? path : "on disk",
 		was_identified ? "identification had linked since" : "Axis did not see before");
 }

@@ -104,6 +104,7 @@ axis_tv_get_rules(
 	axis_tv_rules_init(rules, self->clock_us > 0 ? self->clock_us : g_get_real_time());
 	rules->air_delay_s = axis_tv_setting_duration(self, AXIS_TV_SETTING_AIR_DELAY, 3600);
 	rules->give_up_after_s = axis_tv_setting_duration(self, AXIS_TV_SETTING_GIVE_UP, 6 * 3600);
+	rules->upgrades_never = axis_library_upgrades_never(self->settings);
 }
 
 void

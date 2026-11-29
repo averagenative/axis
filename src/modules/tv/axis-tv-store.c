@@ -678,7 +678,9 @@ axis_tv_store_schedule_series(
 		gint q;
 
 		profile_facts_read((gint)get_int(profiles, i, 1, 0), axis_db_result_get_text(profiles, i, 2), &facts);
-		if (!facts.usable || !facts.upgrades)
+		/* While Settings say never, no profile upgrades (as the rule says):
+		 * only the episodes without a file are due. */
+		if (!facts.usable || !facts.upgrades || rules->upgrades_never)
 			continue;
 		g_string_append_printf(upgrading, "%s%" G_GINT64_FORMAT, upgrading->len > 1 ? "," : "",
 			get_int(profiles, i, 0, 0));

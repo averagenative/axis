@@ -672,8 +672,17 @@ grabbed by force. Axis does not upgrade such a file: no scheduled search and
 no **Search** button grabs a replacement, and a season pack that would
 replace it is rejected with the reason that the file is kept by hand.
 
-To let Axis upgrade the file again, select **Let Axis upgrade S01E03 again**
-on the episode's row. To keep it again, select **Keep S01E03 by hand**.
+To let go of the file, select **Let Axis upgrade S01E03 again** on the
+episode's row, or, while **Better releases** is **Never replace a file Axis
+has with another release**, **Stop keeping S01E03 by hand**. To keep it again, select **Keep S01E03 by hand**.
+A file that was brought over from Sonarr is not kept by hand: see
+[Migrate from Radarr and Sonarr](16-migrate-from-radarr-and-sonarr.md#upgrades-of-migrated-episode-files).
+
+While the setting **Better releases** is **Never replace a file Axis has
+with another release**, which is the default, Axis replaces no episode file
+by itself, whether or not it is kept by hand. A season pack that holds an
+episode with a file is rejected, and only **Grab this one** takes it. See
+[Choose whether Axis replaces a file with a better release](04-find-and-download-a-movie.md#choose-whether-axis-replaces-a-file-with-a-better-release).
 
 You can still replace a kept file yourself. **Grab this one** and **Grab it
 by force** list the kept file on their confirmation with a tick box that

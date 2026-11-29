@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "db/axis-db-error.h"
+#include "library/axis-library-keep.h"
 #include "quality/axis-quality-private.h"
 
 G_DEFINE_QUARK(axis-quality-error-quark, axis_quality_error)
@@ -119,6 +120,14 @@ default_validate(
 	return TRUE;
 }
 
+/* Better releases (brought-over-not-kept): "never" by default, for a new
+ * installation and for one that has no value stored (the owner's decision of
+ * 2026-11-28).  axis_library_upgrades_never() is its one reader. */
+static const gchar *const upgrades_choices[] = { AXIS_LIBRARY_UPGRADES_NEVER, AXIS_LIBRARY_UPGRADES_PROFILE, NULL };
+static const gchar *const upgrades_labels[] = {
+	"Never replace a file Axis has with another release", "As each quality profile says", NULL
+};
+
 const AxisSettingInfo *
 axis_quality_store_settings(void)
 {
@@ -127,11 +136,26 @@ axis_quality_store_settings(void)
 		  "The quality profile a title gets when it is added, by the short name the Quality profiles page shows for it"
 		  "(balanced, space_saver, best_1080p, uhd, anything, or custom_ and a number for a copy). A profile that "
 		  "is the default cannot be deleted.", 0, AXIS_QUALITY_DEFAULT_SLUG, 1, 41, 0, 0, NULL },
+		{ AXIS_LIBRARY_SETTING_UPGRADES, AXIS_SETTING_CHOICE, "Better releases",
+		  "Never: once a title has a file, Axis does not search for, grab or import another release of it by itself, "
+		  "whatever its quality profile says about upgrades, a proper or a repack included. A title without a file "
+		  "is searched for as before, and you can still replace a file yourself from a manual search on its page. As "
+		  "each quality profile says: a profile that upgrades replaces a file below its cutoff with a better release.",
+		  0, AXIS_LIBRARY_UPGRADES_NEVER, 0, 0, 0, 0, upgrades_choices },
 		{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 	};
 
 	axis_setting_set_validator(AXIS_QUALITY_SETTING_DEFAULT, default_validate);
+	axis_setting_set_choice_labels(AXIS_LIBRARY_SETTING_UPGRADES, upgrades_labels);
 	return settings;
+}
+
+gboolean
+axis_quality_store_upgrades_never(AxisQualityStore *self)
+{
+	g_return_val_if_fail(self != NULL, TRUE);
+
+	return axis_library_upgrades_never(self->settings);
 }
 
 gchar *

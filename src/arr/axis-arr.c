@@ -131,6 +131,26 @@ axis_arr_set_tv(
 	self->tv = tv != NULL ? axis_tv_ref(tv) : NULL;
 }
 
+gboolean
+axis_arr_upgrades_never(AxisArr *self)
+{
+	g_return_val_if_fail(self != NULL, TRUE);
+
+	if (self->movies != NULL) {
+		AxisMovieRules rules;
+
+		axis_movies_get_rules(self->movies, &rules);
+		return rules.upgrades_never;
+	}
+	if (self->tv != NULL) {
+		AxisTvRules rules;
+
+		axis_tv_get_rules(self->tv, &rules);
+		return rules.upgrades_never;
+	}
+	return TRUE;
+}
+
 void
 axis_arr_stop(AxisArr *self)
 {

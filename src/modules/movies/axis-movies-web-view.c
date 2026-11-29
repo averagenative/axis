@@ -345,6 +345,7 @@ library_card(
 	const AxisMovieDetail *detail,
 	const AxisMovieFacts  *f,
 	gboolean               admin,
+	gboolean               upgrades_never,
 	AxisWebNotice         *notice
 ){
 	static const AxisWebColumn columns[] = {
@@ -432,33 +433,43 @@ library_card(
 		if (file->hand_how != NULL) {
 			g_autofree gchar *by = g_strdup_printf("%s by %s.", g_strcmp0(file->hand_how, "forced") == 0 ?
 				"From a release grabbed by force" : g_strcmp0(file->hand_how, "assigned") == 0 ?
-				"Assigned by hand" : g_strcmp0(file->hand_how, "brought") == 0 ? "Migrated from Radarr" :
+				"Assigned by hand" : g_strcmp0(file->hand_how, "brought") == 0 ? "Brought over from Radarr" :
 				"Linked by hand", file->hand_by != NULL ? file->hand_by : "a person");
 
 			ADD(how, axis_web_storage_text("range-detail film-file-hand", by));
-			/* Let go by a person: it is upgraded as any file (import-from-arr). */
-			if (g_strcmp0(file->hand_how, "brought") == 0 && !file->kept)
+			/* Let go by a person: it is upgraded as any file (import-from-arr),
+			 * when Settings let the profiles upgrade at all. */
+			if (g_strcmp0(file->hand_how, "brought") == 0 && !file->kept && !upgrades_never)
 				ADD(how, axis_web_storage_text("range-detail film-file-brought", "Axis upgrades it by the movie's "
 					"quality profile, as any file."));
 		}
-		/* A brought file is kept from the start, by no person's choice. */
-		if (file->kept && file->kept_brought)
-			ADD(how, axis_web_storage_text("range-detail film-file-kept", "Axis does not replace it: no automatic "
-				"search and no Search now does, until you let Axis upgrade it again."));
-		else if (file->kept)
+		/* Brought over (brought-over-not-kept): not kept, not upgraded
+		 * automatically, by no person's choice.  While Settings say never,
+		 * nothing is upgraded automatically, and its origin above says it all. */
+		if (file->kept && file->kept_brought && !upgrades_never)
+			ADD(how, axis_web_storage_text("range-detail film-file-kept", "Brought over: not upgraded automatically. "
+				"No automatic search and no Search now replaces it until you let Axis upgrade it again; a conversion "
+				"may, as for any file."));
+		else if (file->kept && !file->kept_brought)
 			ADD(how, axis_web_storage_text("range-detail film-file-kept", "Kept by hand: no automatic search and no "
 				"Search now replaces it."));
+		/* One control a file: a kept one is let go, any other kept by hand.
+		 * A brought-over one is let go only while the profiles decide
+		 * upgrades (it says "upgrade"); while Settings say never, it may be
+		 * kept by hand (which also keeps conversions off it), and a file kept
+		 * by hand is no longer "upgraded" when let go, only no longer kept. */
 		if (admin && !f->library_only && f->id > 0 && g_strcmp0(file->state, "present") == 0 &&
 		    (file->kept || file->hand_how != NULL)) {
 			g_autofree gchar *action = g_strdup_printf("/films/%" G_GINT64_FORMAT "/links/keep", f->id);
 			g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, file->file_id);
 			HtmxNode *form = axis_web_auth_post_form(request, action);
+			gboolean let_go = file->kept && !(file->kept_brought && upgrades_never);
 
 			htmx_element_add_class(HTMX_ELEMENT(form), "film-button");
 			ADD(form, axis_web_auth_hidden("file", id));
-			ADD(form, axis_web_auth_hidden("keep", file->kept ? "no" : "yes"));
-			ADD(form, axis_web_auth_button(file->kept ? "Let Axis upgrade it again" : "Keep it by hand",
-				"button-small"));
+			ADD(form, axis_web_auth_hidden("keep", let_go ? "no" : "yes"));
+			ADD(form, axis_web_auth_button(!let_go ? "Keep it by hand" : upgrades_never ? "Stop keeping it by hand" :
+				"Let Axis upgrade it again", "button-small"));
 			ADD(how, form);
 		}
 		ADD(row, how);
@@ -1305,12 +1316,43 @@ verdict_badge(const AxisMovieCandidate *c)
 	return axis_web_browser_badge(c->safety ? "Ruled out" : "Rejected", NULL);
 }
 
+/* Why no single click replaces the film's file: the one test
+ * (axis_library_release_may_replace(), as the grab itself asks it), or
+ * %AXIS_LIBRARY_RELEASE_MAY when nothing stops a click (or it has no file). */
+static AxisLibraryRelease
+film_refusal(const AxisMoviesShown *shown)
+{
+	const AxisMovieFacts *f = shown->facts;
+
+	if (f->n_files == 0)
+		return AXIS_LIBRARY_RELEASE_MAY;
+	return axis_library_release_may_replace(shown->upgrades_never, f->kept_by != NULL, f->kept_brought);
+}
+
+/* The start of the sentence that sends a person to a manual search
+ * instead, for @refusal (not MAY). */
+static const gchar *
+film_refusal_words(AxisLibraryRelease refusal)
+{
+	switch (refusal) {
+	case AXIS_LIBRARY_RELEASE_KEPT:
+		return "Its file is kept by hand: to replace it, use ";
+	case AXIS_LIBRARY_RELEASE_BROUGHT:
+		return "Its file was brought over from Radarr and is not upgraded automatically: to replace it, use ";
+	case AXIS_LIBRARY_RELEASE_NEVER:
+	default:
+		return "Axis never replaces a file it has with another release by itself (Settings, Better releases): to "
+			"replace its file, use ";
+	}
+}
+
 static HtmxNode *
 release_row(
 	HtmxRequest              *request,
 	const AxisMovieFacts     *f,
 	const AxisMovieCandidate *c,
-	gboolean                  admin
+	gboolean                  admin,
+	AxisLibraryRelease        refusal
 ){
 	HtmxTr *row = htmx_tr_new();
 	HtmxTd *name = htmx_td_new();
@@ -1379,16 +1421,16 @@ release_row(
 		ADD(row, cell);
 	}
 	ADD(row, cell_node(verdict_badge(c)));
-	if (admin && !c->safety && !c->blocklisted && f->grab_id == 0 && f->other_live == 0 && f->kept_by != NULL &&
-	    f->n_files > 0) {
-		/* A file kept by hand is replaced only through a confirmation that
-		 * names it (Manual search), never by one click. */
+	if (admin && !c->safety && !c->blocklisted && f->grab_id == 0 && f->other_live == 0 &&
+	    refusal != AXIS_LIBRARY_RELEASE_MAY) {
+		/* A file no release replaces by itself (kept by hand, brought over,
+		 * or any while Settings say never) is replaced only through a
+		 * confirmation that names it (Manual search), never by one click. */
 		g_autofree gchar *href = axis_web_manual_path("/films", f->id, "movie", -1);
 		HtmxTd *cell = htmx_td_new();
 		HtmxSpan *words = htmx_span_new();
 
-		htmx_node_set_text_content(HTMX_NODE(words), f->kept_brought ? "Its file was migrated from Radarr; Axis "
-			"does not replace it: to replace it, use " : "Its file is kept by hand: to replace it, use ");
+		htmx_node_set_text_content(HTMX_NODE(words), film_refusal_words(refusal));
 		ADD(cell, words);
 		ADD(cell, axis_web_browser_link(href, "Manual search"));
 		ADD(row, HTMX_NODE(cell));
@@ -1478,7 +1520,8 @@ releases_card(
 		HtmxTbody *body = htmx_tbody_new();
 
 		for (i = 0; i < order->len && i < AXIS_MOVIES_WEB_RELEASES_SHOWN; i++)
-			ADD(body, release_row(request, shown->facts, g_ptr_array_index(order, i), admin));
+			ADD(body, release_row(request, shown->facts, g_ptr_array_index(order, i), admin,
+				axis_library_release_said(film_refusal(shown), shown->upgrades_never)));
 		ADD(table, body);
 		ADD(card, table);
 	}
@@ -1740,13 +1783,16 @@ axis_movies_web_resolve(
 			break;
 		}
 		/* (a) Grab it anyway, with the guards of a grab by hand. */
-		if (n > 0 && f->kept_by != NULL && f->n_files > 0) {
+		if (n > 0 && film_refusal(shown) != AXIS_LIBRARY_RELEASE_MAY) {
 			g_autofree gchar *href = axis_web_manual_path("/films", f->id, "movie", -1);
+			AxisLibraryRelease refusal = axis_library_release_said(film_refusal(shown), shown->upgrades_never);
 
-			ADD(box, line_with_link("help", f->kept_brought ? "The movie's file in the library was migrated from "
-				"Radarr and Axis does not replace it, so no single click does. To replace it, use " :
-				"The movie's file in the library is kept by hand, so no single click "
-				"replaces it. To replace it, use ", href, "Manual search", ", which asks you to confirm."));
+			ADD(box, line_with_link("help", refusal == AXIS_LIBRARY_RELEASE_BROUGHT ? "The movie's file in the library "
+				"was brought over from Radarr and is not upgraded automatically, so no single click replaces it. To "
+				"replace it, use " : refusal == AXIS_LIBRARY_RELEASE_KEPT ? "The movie's file in the library is kept by "
+				"hand, so no single click replaces it. To replace it, use " : "Axis never replaces a file it has with "
+				"another release by itself (Settings, Better releases), so no single click replaces the movie's file. "
+				"To replace it, use ", href, "Manual search", ", which asks you to confirm."));
 		} else if (n == 1 && f->grab_id == 0 && f->other_live == 0) {
 			g_autofree gchar *action = g_strdup_printf("/films/%" G_GINT64_FORMAT "/grab", f->id);
 			g_autofree gchar *id = axis_movies_int_text(only->id);
@@ -2046,7 +2092,7 @@ axis_movies_web_detail(
 
 	htmx_element_add_class(HTMX_ELEMENT(box), "film-detail");
 	if (detail->files != NULL && detail->files->len > 0)
-		ADD(box, library_card(request, detail, f, admin, notice));
+		ADD(box, library_card(request, detail, f, admin, shown->upgrades_never, notice));
 	/* A movie on disk Axis does not manage: its files, and what its title
 	 * kept of a film removed before; nothing else is Axis's. */
 	if (f->library_only) {

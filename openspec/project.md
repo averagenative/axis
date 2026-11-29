@@ -36,6 +36,7 @@ Axis is designed to run in a container, with Compose or Kubernetes, beside the i
 | One daemon per database | A second daemon on the same database waits as a standby and takes over when the first stops. |
 | Kind of source | The preference between Usenet and torrents is a tie-break between two releases the quality profile ranks equal. Axis never takes a lesser copy, or waits, because of where a release comes from. |
 | After import | Imports move a download's files by default. A torrent is removed from its client after import unless `import.torrents_after` is `seed`. A replaced file goes to a recycle folder on its own volume and is kept two days by default. |
+| Better releases | `quality.upgrades` is `never` by default, for new and upgraded installations: once a film or an episode has a file, Axis does not search for, grab or import another release for it, whatever the quality profile says. A person can still replace it from a manual search. `profile` lets each quality profile decide. |
 | Deployment | Containers first. The image runs as any non-root user, takes secrets as files, and has separate liveness and readiness probes. Examples for run commands, Compose, Traefik, Kubernetes and Quadlet are in `deploy/examples/`. |
 
 ## Architecture
@@ -724,9 +725,10 @@ Anime support is for a well-known series that is found, downloaded and numbered 
 - Believed and central: that Sonarr's season and episode numbers and its episode identifier are TheTVDB's aired order and episode id. If that is wrong, a run links nothing and reports every file; it does not link files wrongly.
 - A Sonarr cannot be read at all without a TheTVDB key in Axis. See the roadmap.
 - When a download queue's answer does not say which titles it is for, "Start searching" holds nothing back and only warns. A run ticked to start its own searches then starts nothing; that path has no test.
-- Nothing in the conversion code reads the "kept" mark, so a conversion can replace a kept, migrated file. Whether that is wanted is undecided.
+- A file brought over is not "kept": it carries the mark that keeps another release from replacing it, but a conversion treats it as any file. Only a file kept by hand is left out of a run, and only a conversion with the choice replaces it. A run planned before that decision keeps its stored left-out counts, which name brought-over files as kept.
+- The per-file control on an episode under Better releases "Never" decides by whether every kept file of the episode is brought over, so an episode with one file of each kind offers "Stop keeping it by hand".
 - A reading and a run can be in progress for one connection at once. A reading that completes replaces the plan, and the run then stops, keeping what it migrated.
-- After "Forget" on a connection, its held titles can only be started one at a time, the action that lets Axis upgrade its files is gone, and Axis no longer remembers which titles a person removed.
+- After "Forget" on a connection, its held titles can only be started one at a time, the bulk action that lets Axis upgrade its brought-over files is gone (each file still has its own), and Axis no longer remembers which titles a person removed.
 - The TV list has no "Held" mark. The connection's page has no cancel or continue button: cancel is on the Jobs page, and to continue you confirm again.
 - The preview does not say before the run how many episodes will not match.
 - An app that uses Windows paths gets "Path cannot be mapped".

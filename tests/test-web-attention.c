@@ -383,6 +383,10 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_no_error(error);
 	g_assert_true(axis_settings_add_modules(fx->settings, fx->registry, &error));
 	g_assert_true(axis_settings_load(fx->settings, fx->t->pool, &error));
+	/* These tests are of the quality profiles' upgrade rules: Better releases lets
+	 * the profiles decide (brought-over-not-kept tests its default, never, by
+	 * itself). */
+	g_assert_true(axis_settings_set(fx->settings, "quality.upgrades", "profile", &error));
 	g_assert_true(axis_module_state_load(fx->registry, fx->t->pool, &error));
 	g_assert_no_error(error);
 	axis_web_settings_sync(fx->web_settings);

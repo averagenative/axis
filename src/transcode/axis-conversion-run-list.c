@@ -234,15 +234,16 @@ decide(
 	gint64 title = 0;
 
 	l->scope_files++;
-	/* A file a person keeps, or one brought over: a run replaces files, and
-	 * does not replace this one (gate "kept"), until the keep is lifted, or
-	 * unless an administrator chose, for this run, to convert kept files.
-	 * The choice passes over this reason only: the file is decided by
-	 * everything below exactly as a file that is not kept.  The entry says
-	 * that the choice covers it (it is kept now); a file that is not kept now
-	 * is not covered, and a mark set on it later refuses it when its turn
-	 * comes. */
-	if (kept && !l->convert_kept) {
+	/* A file a person keeps by hand: a run replaces files, and does not
+	 * replace this one (gate "kept"), until the keep is lifted, or unless an
+	 * administrator chose, for this run, to convert kept files.  A file
+	 * brought over is not kept for this (brought-over-not-kept): it is listed
+	 * as any file.  The choice passes over this reason only: the file is
+	 * decided by everything below exactly as a file that is not kept.  The
+	 * entry says that the choice covers it (it is kept now); a file that is
+	 * not kept now is not covered, and a mark set on it later refuses it when
+	 * its turn comes.  The one test: axis_library_conversion_may_replace(). */
+	if (!axis_library_conversion_may_replace(kept, l->convert_kept)) {
 		exclude(l, file, "kept");
 		return;
 	}
@@ -370,8 +371,7 @@ read_scope(
 		" CASE WHEN r.media_type = 'movies' AND mt.kind = 'movie' THEN li.title_id END,"
 		" CASE WHEN r.media_type = 'tv' AND strpos(f.rel_path, '/') > 0 THEN split_part(f.rel_path, '/', 1) END,"
 		" ep.season_number, ep.number,"
-		" (EXISTS (SELECT 1 FROM movie_file kf WHERE kf.file_id = f.id AND kf.kept)"
-		"  OR EXISTS (SELECT 1 FROM series_file ks WHERE ks.file_id = f.id AND ks.kept))"
+		" " AXIS_LIBRARY_SQL_FILE_KEPT_BY_HAND("f.id")
 		" " AXIS_ESTIMATE_SQL_FROM
 		" LEFT JOIN conversion_memory mem ON mem.file_id = f.id AND mem.revision_id = %" G_GINT64_FORMAT
 		" LEFT JOIN library_identity_file lif ON lif.file_id = f.id"

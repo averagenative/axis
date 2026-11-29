@@ -1203,6 +1203,7 @@ axis_arr_run_state(
 	run->n_unkept = (guint)axis_arr_int_at(counts, 0, 10, 0);
 	run->n_waiting = (guint)axis_arr_int_at(counts, 0, 11, 0);
 	run->n_with_file = (guint)axis_arr_int_at(counts, 0, 12, 0);
+	run->upgrades_never = axis_arr_upgrades_never(self);
 	*out = run;
 	return TRUE;
 }
@@ -1767,6 +1768,7 @@ axis_arr_release_review(
 		return FALSE;
 	release->n_files = (guint)axis_arr_int_at(counts, 0, 0, 0);
 	release->n_titles = (guint)axis_arr_int_at(counts, 0, 1, 0);
+	release->upgrades_never = axis_arr_upgrades_never(self);
 	text = g_strdup_printf("release|%" G_GINT64_FORMAT "|%u|%u", source_id, release->n_files, release->n_titles);
 	release->digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, text, -1);
 	*out = g_steal_pointer(&release);
@@ -1810,7 +1812,8 @@ axis_arr_release_kept(
 		return FALSE;
 	}
 	if (release->n_files == 0) {
-		g_set_error_literal(error, AXIS_ARR_ERROR, AXIS_ARR_ERROR_INVALID, "No file migrated by this connection is kept.");
+		g_set_error_literal(error, AXIS_ARR_ERROR, AXIS_ARR_ERROR_INVALID, "No file brought over by this connection "
+			"is marked as not upgraded automatically.");
 		return FALSE;
 	}
 	params[0] = source;

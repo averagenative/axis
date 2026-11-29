@@ -867,7 +867,13 @@ disk_read(
 	disk->revision = axis_quality_revision_rank(d->fields);
 	label = axis_quality_label(disk->quality);
 
-	if (!p->upgrades) {
+	/* Settings say no file Axis has is replaced by itself: before anything
+	 * the profile says, a proper or a repack included. */
+	if (ctx->upgrades_never) {
+		disk->reached = TRUE;
+		disk->reached_text = g_strdup("a file is on disk, and Axis never replaces a file it has with another release "
+			"(Settings, Better releases)");
+	} else if (!p->upgrades) {
 		disk->reached = TRUE;
 		disk->reached_text = g_strdup("a file is on disk, and this profile does not upgrade");
 	} else if (disk->unknown_source && !p->upgrade_unknown) {
@@ -920,7 +926,8 @@ check_upgrade(
 	gint order;
 
 	if (disk->reached) {
-		reason(v, AXIS_QUALITY_REASON_UPGRADE, p->upgrades ? "cutoff" : "upgrades_off", "%s", disk->reached_text);
+		reason(v, AXIS_QUALITY_REASON_UPGRADE, ctx->upgrades_never ? "upgrades_never" : p->upgrades ? "cutoff" :
+			"upgrades_off", "%s", disk->reached_text);
 		return;
 	}
 	if (disk->unknown_source)

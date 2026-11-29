@@ -24,6 +24,7 @@
 
 #include "db/axis-db-conn.h"
 #include "jobs/axis-job-context.h"
+#include "library/axis-library-keep.h"
 #include "web/axis-web-attention.h"
 
 G_BEGIN_DECLS

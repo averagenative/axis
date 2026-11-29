@@ -888,6 +888,13 @@ axis_arr_set_tv(
 	AxisTv  *tv
 );
 
+/* Settings, Better releases, is "never" (the modules' rules, which read it
+ * with axis_library_upgrades_never(); the default while neither module is
+ * set): nothing is upgraded automatically, so the pages say only that a file
+ * was brought over, and offer no "Let Axis upgrade" control.  Any thread. */
+gboolean
+axis_arr_upgrades_never(AxisArr *self);
+
 /**
  * axis_arr_request_apply:
  * @digest: the digest of the preview the confirmation was shown with
@@ -982,8 +989,11 @@ axis_arr_run_apply(
  *   because Radarr has a file Axis does not see; @n_downloading: held because
  *   Radarr was downloading them when searching was started
  * @started_us: when searching was last started (0: never)
- * @n_kept: files of what it brought that are still kept because they were
- *   brought over (what "Let Axis upgrade these files" would let go)
+ * @n_kept: files of what it brought that are still marked as brought over,
+ *   not upgraded automatically (kept, kept_how 'brought': what "Let Axis
+ *   upgrade these files" would let go); not kept for conversions
+ *   (brought-over-not-kept)
+ * @upgrades_never: axis_arr_upgrades_never() when it was read
  * @run_note: (nullable): what the last run said about starting the searches
  *   at its end (the tick on its confirmation)
  * @n_waiting: of the titles held as brought, those "Start searching" would
@@ -1020,6 +1030,7 @@ typedef struct
 	 * has a file for each that Axis does not see); they outlast "Start
 	 * searching".  @n_unseen is a Radarr's (movies) and 0 here. */
 	guint     n_unseen_episodes;
+	gboolean  upgrades_never;
 } AxisArrRun;
 
 void
@@ -1185,6 +1196,9 @@ axis_arr_start_searching(
  * @digest: of the connection and those two counts: what the confirmation's
  *   post carries
  * @released: after axis_arr_release_kept(): how many files were let go
+ * @upgrades_never: axis_arr_upgrades_never() when it was read: letting the
+ *   files go then changes nothing for upgrades until Settings let the
+ *   profiles decide them
  */
 typedef struct
 {
@@ -1193,6 +1207,7 @@ typedef struct
 	guint          n_titles;
 	gchar         *digest;
 	guint          released;
+	gboolean       upgrades_never;
 } AxisArrRelease;
 
 void

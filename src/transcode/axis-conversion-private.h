@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 
 #include "core/axis-size.h"
+#include "library/axis-library-keep.h"
 #include "storage/axis-volume-guard.h"
 #include "transcode/axis-convert.h"
 #include "transcode/axis-estimate.h"
@@ -292,16 +293,18 @@ axis_conversion_split(
 
 /* ── axis-conversion-gates.c ────────────────────────────────────── */
 
-/* What a file kept by hand or brought over is told, by a gate and by a run's
- * list: the same words. */
+/* What a file kept by hand is told, by a gate and by a run's list: the same
+ * words.  A file brought over is not kept for a conversion
+ * (brought-over-not-kept: axis_library_conversion_may_replace()). */
 #define AXIS_CONVERSION_KEPT_TEXT \
-	"Kept: Axis does not replace this file. Let Axis upgrade it again on its links page to allow a conversion."
+	"Kept by hand: Axis does not replace this file. Stop keeping it on its movie or series page, or choose to convert " \
+	"kept files, to allow a conversion."
 
 /* What the same gate says of a kept file an administrator chose to convert
  * (convert-kept-files): it holds, and the mark is not touched. */
 #define AXIS_CONVERSION_KEPT_CHOSEN_TEXT \
-	"The file is kept, and converting kept files was chosen for this conversion: it is converted in place and stays " \
-	"kept, so Axis still does not replace it with another release."
+	"The file is kept by hand, and converting kept files was chosen for this conversion: it is converted in place and " \
+	"stays kept, so Axis still does not replace it with another release."
 
 /**
  * AxisConversionFacts:
@@ -319,7 +322,7 @@ typedef struct
 	AxisEstimateTarget   target;
 	gboolean             has_target;
 	gboolean             pinned_downloads;
-	gboolean             kept;	/* a link of the file is kept (by hand, or brought over) */
+	gboolean             kept;	/* a link of the file is kept by hand (AXIS_LIBRARY_SQL_FILE_KEPT_BY_HAND) */
 	gboolean             is_current;	/* the revision is its profile's current one */
 	gchar               *source_quality;	/* nullable */
 	gchar               *container;	/* "mkv", "mp4" */

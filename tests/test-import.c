@@ -231,6 +231,10 @@ fixture_setup(Fixture *fx, gconstpointer data)
 		&error));
 	g_assert_true(axis_settings_add_table(fx->settings, AXIS_COMPAT_MODULE_ID, axis_compat_get_setting_table(), &error));
 	g_assert_true(axis_settings_load(fx->settings, fx->t->pool, &error));
+	/* These tests are of the quality profiles' upgrade rules: Better releases lets
+	 * the profiles decide (brought-over-not-kept tests its default, never, by
+	 * itself). */
+	g_assert_true(axis_settings_set(fx->settings, "quality.upgrades", "profile", &error));
 	g_assert_true(axis_settings_set(fx->settings, "metadata.fixture_key", AXIS_TEST_META_KEY, &error));
 	g_assert_no_error(error);
 	/* These tests are of the hardlinks (import.take_files "hardlink"): the
@@ -2518,6 +2522,76 @@ test_upgrade_of_a_brought_file(Fixture *fx, gconstpointer data)
 	/* What else Radarr's folder held stays where it was: Axis removes no
 	 * folder and nothing it did not link. */
 	g_assert_true(g_file_test(extra, G_FILE_TEST_IS_REGULAR));
+}
+
+/*
+ * brought-over-not-kept.  Spec (import): Better releases at never.  The
+ * import of a release Axis grabbed by itself does not replace the film's
+ * file, whatever its profile says: blocked as not an upgrade, in the
+ * setting's words; a grab a person made from a manual search, with the
+ * profile set aside, replaces it.  A brought-over file is not replaced by an
+ * import of a release that was not grabbed with its tick, whatever the
+ * setting.
+ */
+static void
+test_upgrade_never(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *why = NULL;
+	gint64 movie = add_film(fx, "107");
+	gint64 download;
+	gint64 id;
+
+	old_hearth(fx, movie);
+	g_assert_true(axis_settings_set(fx->settings, "quality.upgrades", "never", &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(movie_state(fx, movie), ==, AXIS_MOVIE_IN_LIBRARY);
+
+	/* A grab Axis made (as one made before the setting changed would be). */
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-never", &download);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "blocked");
+	assert_state(fx, id, "blocked/not_upgrade");
+	why = q(fx, "SELECT blockers::text FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_nonnull(strstr(why, "Axis never replaces a file it has with another release (Settings, Better releases)"));
+	assert_qf(fx, "webdl_1080p", "SELECT quality FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, movie);
+	exec(fx, "UPDATE import SET state = 'dismissed', finished_at = now() WHERE id = %" G_GINT64_FORMAT, id);
+	exec(fx, "UPDATE movie_grab SET closed_at = now(), close_reason = 'dismissed' WHERE download_id = %"
+		G_GINT64_FORMAT, download);
+
+	/* Brought over, and a person's grab without its tick: not replaced. */
+	exec(fx, "UPDATE movie_file SET hand_how = 'brought', hand_by = 'root', hand_at = now(), kept = true,"
+		" kept_how = 'brought' WHERE movie_id = %" G_GINT64_FORMAT, movie);
+	{
+		g_autofree gchar *rel = g_strconcat("downloads/", HEARTH_RELEASE, NULL);
+
+		download = add_download(fx, movie, "torrent", HEARTH_RELEASE, rel, "t-brought-hand");
+		exec(fx, "UPDATE movie_grab SET manual = true, set_aside = 'hand' WHERE download_id = %" G_GINT64_FORMAT,
+			download);
+		id = request(fx, download);
+	}
+	g_assert_cmpstr(run(fx, id, NULL), ==, "blocked");
+	assert_state(fx, id, "blocked/kept_by_hand");
+	g_clear_pointer(&why, g_free);
+	why = q(fx, "SELECT blockers::text FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_nonnull(strstr(why, "was brought over from Radarr and is not upgraded automatically"));
+	g_assert_null(strstr(why, "kept as it was migrated"));
+	exec(fx, "UPDATE import SET state = 'dismissed', finished_at = now() WHERE id = %" G_GINT64_FORMAT, id);
+	exec(fx, "UPDATE movie_grab SET closed_at = now(), close_reason = 'dismissed' WHERE download_id = %"
+		G_GINT64_FORMAT, download);
+
+	/* Not brought over any more: a person's grab with the profile set aside
+	 * replaces it, the setting notwithstanding. */
+	exec(fx, "UPDATE movie_file SET kept = false, kept_how = NULL WHERE movie_id = %" G_GINT64_FORMAT, movie);
+	{
+		g_autofree gchar *rel = g_strconcat("downloads/", HEARTH_RELEASE, NULL);
+
+		download = add_download(fx, movie, "torrent", HEARTH_RELEASE, rel, "t-hand");
+		exec(fx, "UPDATE movie_grab SET manual = true, set_aside = 'hand' WHERE download_id = %" G_GINT64_FORMAT,
+			download);
+		id = request(fx, download);
+	}
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	assert_qf(fx, "bluray_1080p", "SELECT quality FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, movie);
 }
 
 /* Spec (import): an upgrade retires the old file's subtitles and nothing of
@@ -7355,6 +7429,7 @@ main(int argc, char **argv)
 	ADD("/import/upgrade", test_upgrade);
 	ADD("/import/upgrade-no-retention", test_upgrade_no_retention);
 	ADD("/import/upgrade-of-a-brought-file", test_upgrade_of_a_brought_file);
+	ADD("/import/upgrade-never", test_upgrade_never);
 	ADD("/import/same-name", test_same_name);
 	ADD("/import/upgrade-crash", test_upgrade_crash);
 	ADD("/import/leftover", test_leftover);

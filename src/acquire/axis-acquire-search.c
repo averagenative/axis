@@ -43,6 +43,7 @@
 
 #include "compat/axis-compat.h"
 #include "compat/axis-compat-report.h"
+#include "library/axis-library-keep.h"
 #include "quality/axis-quality-store.h"
 
 static void
@@ -754,13 +755,14 @@ compare_rank(
 }
 
 /* What every decision about a release shares, whatever the profile: the
- * languages, protocol and retention settings, the time, and the household's
- * players (read once, when a profile asks for them). */
+ * languages, protocol, retention and Better releases settings, the time, and
+ * the household's players (read once, when a profile asks for them). */
 typedef struct
 {
 	gchar                         **languages;
 	AxisQualityProtocolPreference   protocol;
 	gint                            retention_days;
+	gboolean                        upgrades_never;
 	gint64                          now_us;
 	Players                         players;
 	gboolean                        players_read;
@@ -779,6 +781,9 @@ around_init(
 	a->protocol = g_strcmp0(protocol, "usenet") == 0 ? AXIS_QUALITY_PROTOCOL_USENET :
 		g_strcmp0(protocol, "torrent") == 0 ? AXIS_QUALITY_PROTOCOL_TORRENT : AXIS_QUALITY_PROTOCOL_ANY;
 	a->retention_days = (gint)axis_acquire_setting_integer(self, self->info->setting_retention, 0);
+	/* With "never" no release is an upgrade over a file on disk: a search
+	 * by hand lists them as such, and only Grab this one takes one. */
+	a->upgrades_never = axis_library_upgrades_never(self->settings);
 	a->now_us = now_us;
 }
 
@@ -807,6 +812,7 @@ around_context(
 	context->disk = disk;
 	context->protocol = a->protocol;
 	context->retention_days = a->retention_days;
+	context->upgrades_never = a->upgrades_never;
 	context->now_us = a->now_us;
 	if (profile->players > 0 && !a->players_read) {
 		players_read(self, &a->players);
@@ -1235,6 +1241,7 @@ code_phrase(
 		{ "retention", "older than the Usenet retention" },
 		{ "profile_invalid", "an unusable profile" },
 		{ "upgrades_off", "not wanted over the file on disk" },
+		{ "upgrades_never", "not wanted over the file on disk" },
 		{ "cutoff", "not wanted over the file on disk" },
 		{ "not_better", "not better than the file on disk" },
 		{ "blocklisted", "on the blocklist" },
@@ -2003,34 +2010,32 @@ axis_acquire_grab_stored(
 		*result = want == NULL ? AXIS_ACQUIRE_GRAB_NOT_FOUND : AXIS_ACQUIRE_GRAB_NO_CANDIDATE;
 		goto out;
 	}
-	/* A file a person keeps by hand is replaced only through a confirmation
-	 * that names it and carries its tick: never by one click (Grab, Grab it
-	 * anyway), whatever the profile says. */
-	if (!how->by_hand && how->force == NULL && skipped != NULL && strstr(skipped, "its file is kept") != NULL) {
-		/* The module's own words say how it is kept: by hand, or as it was
-		 * brought over from another app. */
-		*result = AXIS_ACQUIRE_GRAB_NEEDS_TICK;
-		*problem = g_strdup_printf("%s, so no single click replaces it. Use Manual search: it asks you to confirm "
-			"replacing that file. Nothing was sent", strstr(skipped, "kept by hand") != NULL ?
-			"its file in the library is kept by hand" : skipped);
-		goto out;
-	}
-	/* The same for what the release itself would replace (an episode's kept
-	 * file under a pack). */
-	for (i = 0; !how->by_hand && how->force == NULL && preview != NULL && preview->replaces != NULL &&
-	     i < preview->replaces->len; i++) {
-		const AxisAcquireReplaced *r = g_ptr_array_index(preview->replaces, i);
+	/* A file that no release may replace by itself (kept by hand, brought
+	 * over, or every file while Settings say never: the one test,
+	 * axis_library_release_may_replace()) is replaced only through a manual
+	 * search's confirmation that names it: never by one click (Grab, Grab it
+	 * anyway), whatever the profile says.  What the release would replace is
+	 * the module's: a film's files, an episode's under a pack. */
+	if (!how->by_hand && how->force == NULL && preview != NULL && preview->replaces != NULL) {
+		gboolean never = axis_library_upgrades_never(self->settings);
 
-		g_autofree gchar *kept_words = NULL;
+		for (i = 0; i < preview->replaces->len; i++) {
+			const AxisAcquireReplaced *r = g_ptr_array_index(preview->replaces, i);
+			AxisLibraryRelease refusal = axis_library_release_may_replace(never, r->kept_by != NULL,
+				r->kept_from != NULL);
+			g_autofree gchar *kept_words = NULL;
 
-		if (r->kept_by == NULL)
-			continue;
-		kept_words = axis_acquire_replaced_kept_words(r);
-		*result = AXIS_ACQUIRE_GRAB_NEEDS_TICK;
-		*problem = g_strdup_printf("%s in the library is %s, so no single click replaces it. Use "
-			"Manual search: it asks you to confirm replacing that file. Nothing was sent", r->label != NULL ? r->label :
-			"a file", kept_words);
-		goto out;
+			if (refusal == AXIS_LIBRARY_RELEASE_MAY)
+				continue;
+			refusal = axis_library_release_said(refusal, never);
+			kept_words = refusal == AXIS_LIBRARY_RELEASE_NEVER ? g_strdup(axis_library_release_words(refusal)) :
+				axis_acquire_replaced_kept_words(r);
+			*result = AXIS_ACQUIRE_GRAB_NEEDS_TICK;
+			*problem = g_strdup_printf("%s%s is %s, so no single click replaces it. Use "
+				"Manual search: it asks you to confirm replacing that file. Nothing was sent", r->label != NULL ?
+				r->label : "a file", refusal == AXIS_LIBRARY_RELEASE_NEVER ? "" : " in the library", kept_words);
+			goto out;
+		}
 	}
 	if (how->force != NULL) {
 		/* By force: only the fixed rules about its name are set aside, and

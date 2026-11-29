@@ -182,6 +182,10 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_no_error(error);
 	g_assert_true(axis_settings_add_modules(fx->settings, fx->registry, &error));
 	g_assert_true(axis_settings_load(fx->settings, fx->t->pool, &error));
+	/* These tests are of the quality profiles' upgrade rules: Better releases lets
+	 * the profiles decide (brought-over-not-kept tests its default, never, by
+	 * itself). */
+	g_assert_true(axis_settings_set(fx->settings, "quality.upgrades", "profile", &error));
 	g_assert_true(axis_module_state_load(fx->registry, fx->t->pool, &error));
 	g_assert_no_error(error);
 	axis_web_settings_sync(fx->web_settings);
@@ -2007,6 +2011,123 @@ test_kept_grab_anyway(Fixture *fx, gconstpointer data)
 
 			g_assert_cmpstr(n, ==, expected);
 		}
+	}
+}
+
+/*
+ * brought-over-not-kept.  Spec (quality-profiles): Better releases.  At its
+ * default, never, with a profile that upgrades and a better release there: a
+ * film whose file is below the cutoff is not wanted for an upgrade (its page
+ * and the films list), the scheduled search and Search now look for nothing
+ * (and grab nothing), no one-click grab is offered and a post to one sends
+ * nothing; a person's Grab this one, from a manual search, takes the release,
+ * its confirmation naming the file it replaces, and its import replaces it.
+ * A film without a file is searched for as before.
+ */
+static void
+test_upgrades_never(Fixture *fx, gconstpointer data)
+{
+	static const Rel found[] = {
+		{ "Paper.Kite.2019.2160p.WEB-DL.x265-BIG", 4294967296, 9200001 }
+	};
+	static const gchar never_skip[] = "it has a file, and Axis never replaces a file it has with another release "
+		"(Settings, Better releases)";
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *action = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *n = NULL;
+	g_autofree gchar *file = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisMovieSearchReport report;
+	AxisTestReply reply;
+	gint64 film;
+	gint64 candidate;
+
+	set_route(fx, "/title/film/161", "{\"id\":\"161\",\"kind\":\"film\",\"title\":\"Paper Kite\",\"year\":2019,"
+		"\"runtime\":100,\"status\":\"released\",\"release_date\":\"2019-04-05\",\"ids\":{\"imdb\":\"tt9200001\"}}");
+	set_route(fx, "/search/film", "{\"results\":[{\"id\":\"161\",\"kind\":\"film\",\"title\":\"Paper Kite\","
+		"\"year\":2019,\"ids\":{\"imdb\":\"tt9200001\"}}]}");
+	film = add_film_as(fx, "161", "space_saver", TRUE);
+	set_releases(fx, found, G_N_ELEMENTS(found));
+	g_assert_true(axis_settings_set(fx->settings, "quality.upgrades", "never", &error));
+	g_assert_no_error(error);
+
+	/* No file yet: searched for as before (the release is stored; the
+	 * profile rejects it for its own reasons, not for the setting). */
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_movies_run_search(fx->movies, film, "manual", "root", NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_null(report.skipped);
+	n = q(fx, "SELECT count(*) FROM movie_candidate c JOIN movie_search s ON s.id = c.search_id WHERE s.movie_id = %"
+		G_GINT64_FORMAT, film);
+	g_assert_cmpstr(n, ==, "1");
+	g_clear_pointer(&n, g_free);
+
+	/* A file below the cutoff of a profile that upgrades. */
+	add_kite_file(fx, film, "webdl_720p");
+	page = g_strdup_printf("/title/%" G_GINT64_FORMAT, title_id_of(fx, film));
+	action = g_strdup_printf("/films/%" G_GINT64_FORMAT "/grab", film);
+	file = q(fx, "SELECT file_id FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, film);
+	reply = get_as(fx, fx->admin, page);
+	assert_lacks(reply.body, "film-mark-upgrade_wanted");
+	assert_contains(reply.body, "In the library as WEB-DL 720p.");
+	assert_lacks(reply.body, "Kept by hand");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/films?state=upgrade_wanted");
+	assert_lacks(reply.body, "Paper Kite");
+	axis_test_reply_clear(&reply);
+
+	/* The scheduled search and Search now: nothing looked for. */
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_movies_run_search(fx->movies, film, "scheduled", NULL, NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(report.skipped, ==, never_skip);
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_movies_run_search(fx->movies, film, "manual", "root", NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(report.skipped, ==, never_skip);
+	n = q(fx, "SELECT count(*) FROM movie_grab WHERE movie_id = %" G_GINT64_FORMAT, film);
+	g_assert_cmpstr(n, ==, "0");
+	g_clear_pointer(&n, g_free);
+
+	/* What the first search stored: no one-click grab of it. */
+	n = q(fx, "SELECT c.id FROM movie_candidate c JOIN movie_search s ON s.id = c.search_id WHERE s.movie_id = %"
+		G_GINT64_FORMAT " ORDER BY c.id DESC LIMIT 1", film);
+	candidate = g_ascii_strtoll(n, NULL, 10);
+	g_clear_pointer(&n, g_free);
+	reply = get_as(fx, fx->admin, page);
+	assert_lacks(reply.body, ">Grab it anyway</button>");
+	assert_lacks(reply.body, ">Grab</button>");
+	assert_contains(reply.body, "Axis never replaces a file it has with another release by itself (Settings, Better "
+		"releases): to replace its file, use ");
+	axis_test_reply_clear(&reply);
+	form = g_strdup_printf("candidate=%" G_GINT64_FORMAT, candidate);
+	reply = post_as(fx, fx->admin, page, action, form);
+	g_assert_cmpuint(reply.status, !=, 500);
+	axis_test_reply_clear(&reply);
+	n = q(fx, "SELECT count(*) FROM movie_grab WHERE movie_id = %" G_GINT64_FORMAT, film);
+	g_assert_cmpstr(n, ==, "0");
+	g_clear_pointer(&n, g_free);
+
+	/* A person's own grab, from a manual search: its confirmation names the
+	 * file it replaces, needs no tick for a file that is not kept, and the
+	 * grab sets the profile aside. */
+	{
+		g_autofree gchar *manual = g_strdup_printf("/films/%" G_GINT64_FORMAT "/manual/grab", film);
+		g_autofree gchar *confirm = g_strdup_printf("%s?candidate=%" G_GINT64_FORMAT "&level=movie", manual, candidate);
+
+		reply = get_as(fx, fx->admin, confirm);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "Paper Kite");
+		assert_contains(reply.body, "WEB-DL 720p");
+		axis_test_reply_clear(&reply);
+		g_free(form);
+		form = g_strdup_printf("candidate=%" G_GINT64_FORMAT "&level=movie&confirm=yes", candidate);
+		reply = post_as(fx, fx->admin, confirm, manual, form);
+		g_assert_cmpuint(reply.status, ==, 303);
+		axis_test_reply_clear(&reply);
+		n = q(fx, "SELECT set_aside FROM movie_grab WHERE movie_id = %" G_GINT64_FORMAT, film);
+		g_assert_cmpstr(n, ==, "hand");
 	}
 }
 
@@ -5911,6 +6032,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/movies/manual-sort", Fixture, NULL, test_manual_sort);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/force-grab", Fixture, NULL, test_force_grab);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/kept-by-hand", Fixture, NULL, test_kept_by_hand);
+	AXIS_TEST_ADD_DB_CASE("/web/movies/upgrades-never", Fixture, NULL, test_upgrades_never);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/kept-grab-anyway", Fixture, NULL, test_kept_grab_anyway);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/module-off", Fixture, NULL, test_module_off);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/getting-started", Fixture, NULL, test_getting_started);

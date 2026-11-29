@@ -732,6 +732,11 @@ typedef AxisCompatVerdict (*AxisQualityPlayersFunc)(
  * @no_title: only for trying a name with no title to match it against (the
  *   Quality page): the match is not checked, and every verdict says so.
  *   Searches never set it.
+ * @upgrades_never: Settings, Better releases, is "never"
+ *   (axis_library_upgrades_never()): with a file on disk no release is an
+ *   upgrade, whatever the profile says (a proper or a repack included); the
+ *   reason is the upgrade's "upgrades_never", which a person's own grab sets
+ *   aside as it sets aside the profile's "upgrades_off"
  */
 typedef struct
 {
@@ -744,6 +749,7 @@ typedef struct
 	AxisQualityPlayersFunc         players;
 	gpointer                       players_data;
 	gboolean                       no_title;
+	gboolean                       upgrades_never;
 } AxisQualityContext;
 
 /**
@@ -767,7 +773,8 @@ typedef enum
  *   "executable", "post_subject", "no_title", "no_match", "ambiguous", "unwanted",
  *   "not_allowed", "unknown_quality", "too_large", "too_small",
  *   "over_limit", "rule_require", "rule_reject", "language",
- *   "retention", "profile_invalid", "upgrades_off", "cutoff", "not_better"
+ *   "retention", "profile_invalid", "upgrades_off", "upgrades_never",
+ *   "cutoff", "not_better"
  * @text: the sentence
  */
 typedef struct

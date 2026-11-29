@@ -166,6 +166,7 @@ typedef struct
 	AxisQualityStored  *stored;	/* the profile of the page */
 	GPtrArray          *stored_uses;
 	gchar              *default_slug;
+	gboolean            upgrades_never;	/* Settings, Better releases: never */
 	/* Trying a name. */
 	gchar              *name;
 	gchar              *runtime_text;
@@ -300,6 +301,7 @@ page_run(
 	guint i;
 
 	work->default_slug = axis_quality_store_default_slug(self->store);
+	work->upgrades_never = axis_quality_store_upgrades_never(self->store);
 	if (!axis_quality_store_list(self->store, &work->profiles, &work->error))
 		return;
 	if (work->page == PAGE_LIST) {
@@ -573,6 +575,10 @@ profile_done(
 		else
 			axis_web_browser_fact_node(facts, "Default for new titles", axis_web_browser_link("/admin/settings#module-quality",
 				"no (Settings, Quality profiles, \"Default quality profile\")"));
+		/* The setting comes first (brought-over-not-kept). */
+		if (work->upgrades_never)
+			axis_web_browser_fact_node(facts, "Upgrades", axis_web_browser_link("/admin/settings#module-quality",
+				"switched off for every profile: Settings say Axis never replaces a file it has (Better releases)"));
 		axis_web_browser_fact(facts, "Last changed", s->built_in ? "with this version of Axis" : changed_by);
 		BROWSER_ADD(card, facts);
 		if (builtin != NULL)

@@ -384,15 +384,19 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMovieFacts, axis_movie_facts_free)
  * @now_us: the time
  * @released_after_days: movies.released_after, in days
  * @give_up_after_s: movies.give_up_after
+ * @upgrades_never: quality.upgrades is "never" (axis_library_upgrades_never(),
+ *   the default): no film with a file wants an upgrade, whatever its profile
+ *   says, and no automatic search looks for one
  *
  * The settings and the clock the derivation reads.
  */
 typedef struct
 {
-	gchar  today[11];
-	gint64 now_us;
-	gint   released_after_days;
-	gint64 give_up_after_s;
+	gchar    today[11];
+	gint64   now_us;
+	gint     released_after_days;
+	gint64   give_up_after_s;
+	gboolean upgrades_never;
 } AxisMovieRules;
 
 /* The rules as of now with the defaults (a test changes them). */

@@ -777,8 +777,9 @@ typedef struct
 	gchar  *root_name;
 	gchar  *rel_path;
 	gchar  *state;	/* the file's index state now, nullable when it is gone */
-	gboolean kept;	/* a movie or an episode keeps it now */
-	gchar  *kept_how;	/* "brought" (brought over from Radarr or Sonarr), or NULL: by hand */
+	gboolean kept;	/* a link of it is kept by hand now (AXIS_LIBRARY_SQL_FILE_KEPT_BY_HAND) */
+	gchar  *kept_how;	/* "brought": a link of it is brought over now (left out as kept by a run planned
+				 * before brought-over-not-kept), or NULL */
 } AxisConversionRunExcluded;
 
 void

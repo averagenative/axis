@@ -150,8 +150,9 @@ axis_conversion_facts_load(
 	        " (SELECT reason FROM conversion_memory m WHERE m.file_id = f.id AND m.revision_id = $2::bigint),"
 	        " coalesce((SELECT c.id FROM conversion c WHERE c.file_id = f.id AND c.id <> $3::bigint"
 	        "   AND c.state IN ('queued', 'encoding', 'verifying', 'placing') LIMIT 1), 0),"
-	        " EXISTS (SELECT 1 FROM movie_file m WHERE m.file_id = f.id AND m.kept)"
-	        "  OR EXISTS (SELECT 1 FROM series_file s WHERE s.file_id = f.id AND s.kept)"
+	        /* Kept by hand: a file brought over is not kept for a conversion
+	         * (brought-over-not-kept). */
+	        " " AXIS_LIBRARY_SQL_FILE_KEPT_BY_HAND("f.id")
 	        " FROM library_file f WHERE f.id = $1::bigint", 3, params, &result, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) == 1) {
@@ -583,15 +584,17 @@ axis_conversion_gates(
 		facts->other_in_flight != 0 ? g_strdup_printf("Conversion %" G_GINT64_FORMAT " of it is in flight.",
 			facts->other_in_flight) : NULL);
 
-	/* G11b: a file a person keeps by hand, or one brought over from Radarr or
-	 * Sonarr, is not replaced by a conversion until a person lets it go (the
-	 * keep is read now, so lifting it makes the file eligible again).  An
-	 * administrator may choose to convert kept files (convert-kept-files):
-	 * @convert_kept lifts this gate, and this gate only; the mark is read
-	 * here and written nowhere, so the converted file is as kept as its
-	 * original was. */
-	add_gate(gates, "kept", "The file is not kept by hand or brought over", replace, !facts->kept || convert_kept,
-		!facts->kept ? NULL :
+	/* G11b: a file a person keeps by hand is not replaced by a conversion
+	 * until a person lets it go (the keep is read now, so lifting it makes the
+	 * file eligible again).  One brought over from Radarr or Sonarr is not
+	 * kept for this (brought-over-not-kept): it is converted as any file, and
+	 * stays brought over.  An administrator may choose to convert kept files
+	 * (convert-kept-files): @convert_kept lifts this gate, and this gate only;
+	 * the marks are read here and written nowhere, so the converted file is as
+	 * kept, or as brought over, as its original was.  The one test:
+	 * axis_library_conversion_may_replace(). */
+	add_gate(gates, "kept", "The file is not kept by hand", replace,
+		axis_library_conversion_may_replace(facts->kept, convert_kept), !facts->kept ? NULL :
 		g_strdup(convert_kept ? AXIS_CONVERSION_KEPT_CHOSEN_TEXT : AXIS_CONVERSION_KEPT_TEXT));
 
 	/* G12 */
@@ -1018,7 +1021,7 @@ request(
 		goto rollback;
 	if (run_id > 0 && covered)
 		g_message("audit: %s requested conversion %" G_GINT64_FORMAT " (%s) of file %" G_GINT64_FORMAT " with revision %"
-			G_GINT64_FORMAT " through conversion run %" G_GINT64_FORMAT "; the file is kept, and %s chose to convert "
+			G_GINT64_FORMAT " through conversion run %" G_GINT64_FORMAT "; the file is kept by hand, and %s chose to convert "
 			"the files Axis keeps in this run", user, *conversion_id, axis_conversion_outcome_to_string(outcome), file_id,
 			revision_id, run_id, convert_kept_by);
 	else if (run_id > 0)
@@ -1028,7 +1031,7 @@ request(
 	else
 		g_message("audit: %s requested conversion %" G_GINT64_FORMAT " (%s) of file %" G_GINT64_FORMAT " with revision %"
 			G_GINT64_FORMAT "%s", user, *conversion_id, axis_conversion_outcome_to_string(outcome), file_id, revision_id,
-			covered ? "; the file is kept, and they chose to convert it" : "");
+			covered ? "; the file is kept by hand, and they chose to convert it" : "");
 	goto out;
 
 rollback:

@@ -30,6 +30,7 @@ typedef struct
 	AxisTvKnown   *known;
 	GHashTable    *files;		/* episode id -> GPtrArray of AxisImportExisting */
 	GHashTable    *grabbed;		/* episode ids the grab was for */
+	AxisTvRules    rules;		/* as of the import: what an episode wants (Better releases) */
 	AxisMetaTitle *title;		/* the series, with its other names */
 	gint           bound_season;	/* a grab by force for a whole season: it; else -1 */
 	gboolean       one_file;	/* the person ticked: one file holds the episodes picked */
@@ -248,15 +249,12 @@ resolve(
 		d->known[i].air_date = e->air_date;
 	}
 	/* An anime series: its absolute numbers as they are now, at import time,
-	 * and its names, for files named by absolute number. */
-	{
-		AxisTvRules rules;
-
-		axis_tv_get_rules(self, &rules);
-		if (!axis_tv_anime_init(&d->anime, conn, d->series, d->episodes, rules.today, error)) {
-			import_data_free(d);
-			return FALSE;
-		}
+	 * and its names, for files named by absolute number.  The rules are the
+	 * import's from here (what an episode wants, below). */
+	axis_tv_get_rules(self, &d->rules);
+	if (!axis_tv_anime_init(&d->anime, conn, d->series, d->episodes, d->rules.today, error)) {
+		import_data_free(d);
+		return FALSE;
 	}
 	/* Whether the release was grabbed by absolute numbers: by what its name
 	 * states (nothing but absolute numbers, read by itself or after the
@@ -1103,7 +1101,7 @@ match(
 
 		g_array_append_val(ids, e->id);
 		g_array_append_val(numbers, e->number);
-		if (e->monitored && (e->n_files == 0 || axis_tv_episode_upgradable(e, d->series)))
+		if (e->monitored && (e->n_files == 0 || axis_tv_episode_upgradable(e, d->series, &d->rules)))
 			wanted = TRUE;
 		if (g_hash_table_contains(d->grabbed, &e->id))
 			wanted = TRUE;

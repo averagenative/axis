@@ -2279,16 +2279,17 @@ test_gates_at_request(Fixture *fx, gconstpointer data)
 }
 
 /*
- * A file whose link is kept (by hand, or brought over from Radarr or Sonarr)
- * is not replaced by a conversion until a person lets it go: the gate "kept"
- * refuses a replacement, for a movie's file and an episode's alike, and not a
- * trial (nothing is replaced); letting it go makes the file eligible again.
+ * A file whose link is kept by hand is not replaced by a conversion until a
+ * person lets it go: the gate "kept" refuses a replacement, and not a trial
+ * (nothing is replaced); letting it go makes the file eligible again.  A file
+ * brought over from Radarr or Sonarr (brought-over-not-kept) is not kept for
+ * this: the gate passes for it, as for any file, and its marks stay.
  */
 static void
 test_gate_kept(Fixture *fx, gconstpointer data)
 {
-	static const gchar *const kept_text = "Kept: Axis does not replace this file. Let Axis upgrade it again on its links "
-		"page to allow a conversion.";
+	static const gchar *const kept_text = "Kept by hand: Axis does not replace this file. Stop keeping it on its "
+		"movie or series page, or choose to convert kept files, to allow a conversion.";
 	g_autoptr(GError) error = NULL;
 	g_autoptr(AxisConversionPreview) preview = NULL;
 	gint64 space_saver;
@@ -2335,18 +2336,23 @@ test_gate_kept(Fixture *fx, gconstpointer data)
 	/* Kept by hand (a movie) and brought over (an episode). */
 	{
 		g_autofree gchar *a = g_strdup_printf("UPDATE movie_file SET kept = true WHERE file_id = %" G_GINT64_FORMAT, film);
-		g_autofree gchar *b = g_strdup_printf("UPDATE series_file SET kept = true, kept_how = 'brought' WHERE file_id = %"
-			G_GINT64_FORMAT, episode);
+		g_autofree gchar *b = g_strdup_printf("UPDATE series_file SET kept = true, kept_how = 'brought',"
+			" hand_how = 'brought', hand_at = now() WHERE file_id = %" G_GINT64_FORMAT, episode);
 
 		sql(fx, a);
 		sql(fx, b);
 	}
 	request_refused(fx, film, space_saver, AXIS_CONVERSION_REPLACE, TRUE, kept_text);
-	request_refused(fx, episode, space_saver, AXIS_CONVERSION_REPLACE, TRUE, kept_text);
 	g_assert_true(axis_conversions_preview(fx->conv, film, space_saver, AXIS_CONVERSION_REPLACE, &preview, &error));
 	g_assert_no_error(error);
 	g_assert_false(preview->ok);
 	g_assert_cmpstr(axis_conversion_preview_refusal(preview)->id, ==, "kept");
+	g_clear_pointer(&preview, axis_conversion_preview_free);
+	/* Brought over: the gate passes, and the preview says nothing of kept. */
+	g_assert_true(axis_conversions_preview(fx->conv, episode, space_saver, AXIS_CONVERSION_REPLACE, &preview, &error));
+	g_assert_no_error(error);
+	g_assert_true(preview->ok);
+	g_assert_false(preview->kept);
 	g_clear_pointer(&preview, axis_conversion_preview_free);
 	/* A file with no link at all is not kept. */
 	g_assert_true(axis_conversions_preview(fx->conv, plain, space_saver, AXIS_CONVERSION_REPLACE, &preview, &error));
@@ -2361,11 +2367,11 @@ test_gate_kept(Fixture *fx, gconstpointer data)
 	/* (convert-kept-files.)  With the choice to convert kept files the gate
 	 * holds, and says that the file stays kept; it lifts that gate only: a
 	 * version that is not proven refuses the kept file as it refuses any. */
-	for (i = 0; i < 2; i++) {
+	for (i = 0; i < 1; i++) {
 		const AxisConversionGate *gate = NULL;
 		guint k;
 
-		g_assert_true(axis_conversions_preview_full(fx->conv, i == 0 ? film : episode, space_saver,
+		g_assert_true(axis_conversions_preview_full(fx->conv, film, space_saver,
 			AXIS_CONVERSION_REPLACE, TRUE, &preview, &error));
 		g_assert_no_error(error);
 		g_assert_true(preview->ok);
@@ -2393,6 +2399,11 @@ test_gate_kept(Fixture *fx, gconstpointer data)
 	/* Nothing above changed a mark. */
 	g_assert_cmpint(n(fx, "SELECT (SELECT count(*) FROM movie_file WHERE kept) + (SELECT count(*) FROM series_file"
 		" WHERE kept)"), ==, 2);
+	/* The brought-over episode's replacement is asked for as any file's, and
+	 * its marks stay: it is still brought over, not upgraded automatically. */
+	g_assert_cmpint(request(fx, episode, "space_saver", AXIS_CONVERSION_REPLACE), >, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM series_file WHERE kept AND kept_how = 'brought' AND hand_how ="
+		" 'brought'"), ==, 1);
 
 	/* A person lets the file go: eligible again. */
 	{
@@ -2420,7 +2431,7 @@ test_gate_kept(Fixture *fx, gconstpointer data)
 static void
 test_replace_kept_by_choice(Fixture *fx, gconstpointer data)
 {
-	static const gchar *const kept_text = "Kept: Axis does not replace this file.";
+	static const gchar *const kept_text = "Kept by hand: Axis does not replace this file.";
 	g_autoptr(GError) error = NULL;
 	g_autoptr(AxisConversionPreview) preview = NULL;
 	g_autofree gchar *path = NULL;
@@ -2448,8 +2459,8 @@ test_replace_kept_by_choice(Fixture *fx, gconstpointer data)
 		" 'fixture', 'kept-film'), ('film', 'Other Film', 2002, 'fixture', 'other-film')");
 	sql(fx, "INSERT INTO movie (title_id, quality_profile_id) SELECT t.id, (SELECT min(id) FROM quality_profile)"
 		" FROM meta_title t WHERE t.provider = 'fixture'");
-	link = g_strdup_printf("INSERT INTO movie_file (file_id, movie_id, quality, kept, kept_how) SELECT %" G_GINT64_FORMAT
-		", m.id, 'webdl_1080p', true, 'brought' FROM movie m JOIN meta_title t ON t.id = m.title_id"
+	link = g_strdup_printf("INSERT INTO movie_file (file_id, movie_id, quality, kept) SELECT %" G_GINT64_FORMAT
+		", m.id, 'webdl_1080p', true FROM movie m JOIN meta_title t ON t.id = m.title_id"
 		" WHERE t.provider_id = 'kept-film'", file);
 	sql(fx, link);
 	g_clear_pointer(&link, g_free);
@@ -2479,7 +2490,7 @@ test_replace_kept_by_choice(Fixture *fx, gconstpointer data)
 		G_GINT64_FORMAT, id));
 	/* Still kept, as it was, in the same link. */
 	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM movie_file WHERE file_id = %" G_GINT64_FORMAT
-		" AND kept AND kept_how = 'brought'", file), ==, 1);
+		" AND kept AND kept_how IS NULL", file), ==, 1);
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM movie_file WHERE kept"), ==, 1);
 	/* And what reads the mark reads it as before: the condition refuses
 	 * without the choice. */

@@ -12,6 +12,7 @@
 #include "jobs/axis-job-builtin.h"
 #include "jobs/axis-job-error.h"
 #include "jobs/axis-job-registry.h"
+#include "library/axis-library-keep.h"
 
 /* ── Settings ───────────────────────────────────────────────────── */
 
@@ -127,6 +128,7 @@ axis_movies_get_rules(
 	rules->released_after_days = (gint)(axis_movies_setting_duration(self, AXIS_MOVIES_SETTING_RELEASED_AFTER,
 		90 * 86400) / 86400);
 	rules->give_up_after_s = axis_movies_setting_duration(self, AXIS_MOVIES_SETTING_GIVE_UP, 6 * 3600);
+	rules->upgrades_never = axis_library_upgrades_never(self->settings);
 }
 
 /* ── Lifetime ───────────────────────────────────────────────────── */

@@ -164,7 +164,7 @@ episode_wanted(
 	if (axis_tv_hold_stops(e->search_hold))
 		return FALSE;
 	if (e->n_files > 0)
-		return axis_tv_episode_upgradable(e, w->series);
+		return axis_tv_episode_upgradable(e, w->series, &w->rules);
 	return axis_tv_episode_aired(e, &w->rules, NULL) || e->id == w->target;
 }
 
@@ -519,6 +519,7 @@ judge(
 	const AxisTvEpisode *offender = NULL;
 	const AxisTvEpisode *flying = NULL;
 	const AxisTvEpisode *kept = NULL;
+	AxisLibraryRelease kept_refusal = AXIS_LIBRARY_RELEASE_MAY;
 	const AxisTvEpisode *worst = NULL;
 	gboolean hole = FALSE;
 	gboolean holds_target = FALSE;
@@ -605,9 +606,19 @@ judge(
 				flying = e;
 			continue;
 		}
-		/* A file kept by hand, monitored or not: no search replaces it. */
-		if (e->kept_by != NULL && e->n_files > 0 && kept == NULL)
-			kept = e;
+		/* A file no release may replace by itself, monitored or not: no
+		 * search replaces it (axis_library_release_may_replace(): kept by
+		 * hand, brought over, or any file while Settings say never).  The
+		 * refusal that binds most is the one said. */
+		if (e->n_files > 0) {
+			AxisLibraryRelease refusal = axis_library_release_may_replace(w->rules.upgrades_never, e->kept_by != NULL,
+				e->kept_brought);
+
+			if (refusal > kept_refusal) {
+				kept = e;
+				kept_refusal = refusal;
+			}
+		}
 		if (!e->monitored)
 			continue;
 		if (episode_wanted(w, e)) {
@@ -663,14 +674,22 @@ judge(
 	} else if (kept != NULL) {
 		g_autofree gchar *label = axis_tv_episode_label(kept->season, kept->number);
 
-		if (kept->kept_brought)
-			not_wanted(c, "kept_by_hand", "replacing a file kept as it was migrated", g_strdup_printf("It holds %s, "
-				"and the file in the library was migrated from Sonarr; Axis does not replace it: no search does. "
-				"Only Grab this one, from a manual search, replaces it, with the tick that names it.", label));
-		else
+		/* (Words only: while Settings say never, a brought-over file is said
+		 * as any file Axis has.  What a person's grab needs is the file's
+		 * own, on its confirmation.) */
+		kept_refusal = axis_library_release_said(kept_refusal, w->rules.upgrades_never);
+		if (kept_refusal == AXIS_LIBRARY_RELEASE_BROUGHT)
+			not_wanted(c, "kept_by_hand", "replacing a file brought over", g_strdup_printf("It holds %s, and the file "
+				"in the library was brought over from Sonarr and is not upgraded automatically: no search replaces "
+				"it. Only Grab this one, from a manual search, replaces it, with the tick that names it.", label));
+		else if (kept_refusal == AXIS_LIBRARY_RELEASE_KEPT)
 			not_wanted(c, "kept_by_hand", "replacing a file kept by hand", g_strdup_printf("It holds %s, and the file "
 				"in the library is kept by hand by %s: no search replaces it. Only Grab this one, from a manual "
 				"search, replaces it, with the tick that names it.", label, kept->kept_by));
+		else
+			not_wanted(c, "upgrades_never", "replacing a file Axis has", g_strdup_printf("It holds %s, which has a "
+				"file, and Axis never replaces a file it has with another release (Settings, Better releases): no "
+				"search replaces it. Only Grab this one, from a manual search, replaces it.", label));
 	} else if (offender != NULL) {
 		g_autofree gchar *label = axis_tv_episode_label(offender->season, offender->number);
 
@@ -1098,14 +1117,16 @@ search_stored(
  * of those that leave the release to a person: every search passes it over,
  * and Grab this one, from a manual search, takes it.  The codes judge() gives
  * with the words "Only Grab this one": numbered beyond the series' data, a
- * file kept by hand in its place, an absolute number read too weakly (anime),
+ * file kept by hand or brought over in its place, a file in its place while
+ * Settings say never, an absolute number read too weakly (anime),
  * downloaded before without a file for an episode (anime).
  */
 static gboolean
 axis_tv_reject_is_person_only(const gchar *code)
 {
 	return g_strcmp0(code, "not_in_data") == 0 || g_strcmp0(code, "kept_by_hand") == 0 ||
-		g_strcmp0(code, "bare_number") == 0 || g_strcmp0(code, "had_before") == 0;
+		g_strcmp0(code, "upgrades_never") == 0 || g_strcmp0(code, "bare_number") == 0 ||
+		g_strcmp0(code, "had_before") == 0;
 }
 
 /* What every stored release of a search holds, and the search's two counts
@@ -2212,8 +2233,9 @@ axis_tv_set_kept(
 		axis_db_result_get_boolean(row, 0, 4, &was_brought);
 		text = kept ? g_strdup_printf("The file of %s is kept by hand%s%s: no automatic search and no Search now "
 				"replaces it until a person lets it go.", episodes, by != NULL ? " by " : "", by != NULL ? by : "") :
-			was_brought ? g_strdup_printf("The file of %s, kept since it was migrated, is let go%s%s: it is "
-				"upgraded by the ordinary rules again.", episodes, by != NULL ? " by " : "", by != NULL ? by : "") :
+			was_brought ? g_strdup_printf("The file of %s, brought over and not upgraded automatically, is let "
+				"go%s%s: it is upgraded by the ordinary rules again.", episodes, by != NULL ? " by " : "", by != NULL ?
+				by : "") :
 			g_strdup_printf("The file of %s is no longer kept by hand%s%s: it is upgraded by the ordinary rules again.",
 				episodes, by != NULL ? ", let go by " : "", by != NULL ? by : "");
 		ok = axis_tv_store_event(conn, series_id, title_id, label, 0, "hand_link", text, by, 0, 0, error) &&

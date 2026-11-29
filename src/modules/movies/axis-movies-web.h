@@ -64,6 +64,9 @@ typedef struct
 	AxisAcquireAttention  kind;	/* why it needs attention, NONE else */
 	AxisMoviesWork       *work;	/* (nullable) its searches in hand and lately
 					 * ended: on its own page only */
+	gboolean              upgrades_never;	/* the rules' Better releases is "never": the
+						 * words of a brought-over file and the controls to
+						 * let Axis upgrade one follow it */
 } AxisMoviesShown;
 
 void

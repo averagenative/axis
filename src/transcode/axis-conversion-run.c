@@ -84,7 +84,7 @@ axis_conversion_run_reason_label(const gchar *reason)
 	if (g_strcmp0(reason, "in_flight") == 0)
 		return "Another conversion of it is in flight";
 	if (g_strcmp0(reason, "kept") == 0)
-		return "Kept: Axis does not replace this file";
+		return "Kept by hand: Axis does not replace this file";
 	if (axis_estimate_reason_from_string(reason, &estimated))
 		return axis_estimate_reason_label(estimated);
 	return "Other";
@@ -102,13 +102,16 @@ axis_conversion_run_reason_help(const gchar *reason)
 		return "It replaced its original with this version already.";
 	if (g_strcmp0(reason, "in_flight") == 0)
 		return "Someone asked for a conversion of it that has not ended yet; plan a new run when it has.";
+	/* brought-over-not-kept: a run planned before it left the files brought
+	 * over out here too; this row of such a run is its history, and the
+	 * page names those files as brought over. */
 	if (g_strcmp0(reason, "kept") == 0)
-		return "A kept file is one Axis leaves alone: it does not look for a better release of it and does not "
-			"replace it. A file is kept because it came over from Radarr or Sonarr (every file brought over starts "
-			"kept, so that Axis does not download your library again), or because you chose \"Keep it by hand\" for it. "
-			"A conversion run leaves kept files out unless you tell it to convert them: with \"Also convert files Axis "
-			"keeps\" it converts them in place, and they stay kept. To stop keeping one file, let Axis upgrade it again "
-			"on its links page.";
+		return "A file kept by hand is one a person chose to keep: Axis does not look for a better release of it and "
+			"does not replace it. A file is kept by hand because you chose \"Keep it by hand\" for it, or because it "
+			"came from a release you grabbed by force or a file you assigned by hand. A conversion run leaves these "
+			"files out unless you tell it to convert them: with \"Also convert files Axis keeps\" it converts them in "
+			"place, and they stay kept. Files brought over from Radarr or Sonarr are not kept: a run lists them like "
+			"any other file. To stop keeping one file, use the button beside it on its movie or series page.";
 	if (axis_estimate_reason_from_string(reason, &estimated))
 		return axis_estimate_reason_help(estimated);
 	return "";

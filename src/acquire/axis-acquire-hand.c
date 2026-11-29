@@ -49,8 +49,9 @@ axis_acquire_replaced_free(AxisAcquireReplaced *replaced)
 gchar *
 axis_acquire_replaced_kept_words(const AxisAcquireReplaced *replaced)
 {
+	/* Brought over (brought-over-not-kept): not "kept", and no person. */
 	if (replaced->kept_from != NULL)
-		return g_strdup_printf("kept as it was migrated from %s", replaced->kept_from);
+		return g_strdup_printf("brought over from %s and not upgraded automatically", replaced->kept_from);
 	return g_strdup_printf("kept by hand by %s", replaced->kept_by != NULL ? replaced->kept_by : "a person");
 }
 

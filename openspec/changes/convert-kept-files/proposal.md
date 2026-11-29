@@ -2,7 +2,7 @@
 
 ## Why
 
-After a migration from Radarr or Sonarr nearly every file carries the kept mark: Axis does not replace it with another release. A conversion run leaves every kept file out, so on a migrated library a run finds almost nothing: a run found a handful of files and left hundreds out as kept. The only way round was to let each file go on its own page, which also opens it to upgrades, and that is not what an administrator who kept it wants.
+After a migration from Radarr or Sonarr nearly every file carried the kept mark: Axis does not replace it with another release. A conversion run left every kept file out, so on a migrated library a run found a handful of files and left hundreds out as kept. A later decision (see the change brought-over-not-kept) calls those files brought over and not kept, and converts them like any file. The mark that remains is a file kept by hand: a person kept it, or a forced grab or a link by hand made it, and an administrator may still want it converted in one step, without giving up the mark. The only way round was to let each file go on its own page, which also opens it to upgrades, and that is not what an administrator who kept it wants.
 
 The kept mark is about replacing a file with another download. A conversion is a different thing: it re-encodes the file that is there, and puts the result in its place only after ten checks. An administrator may want that for kept files, and must be able to say so for a run in one step, without giving up the mark.
 

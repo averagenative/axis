@@ -440,10 +440,10 @@ done_message(
 			"started and this page says so." },
 		{ "started", FALSE, "Searching has been started for the movies migrated. Nothing was searched for just now: "
 			"the scheduler takes them at its ordinary pace." },
-		{ "released", FALSE, "The files migrated are no longer kept: Axis upgrades them by the ordinary rules of "
-			"their quality profiles, where it searches for their titles." },
-		{ "nothing-kept", TRUE, "No file migrated by this connection is kept: there was nothing "
-			"to let go." },
+		{ "released", FALSE, "The files brought over are let go: Axis upgrades them by the ordinary rules of "
+			"their quality profiles, where it searches for their titles. Nothing was searched for just now." },
+		{ "nothing-kept", TRUE, "No file brought over by this connection is marked as not upgraded automatically: "
+			"there was nothing to let go." },
 		{ "nothing-held", TRUE, "No movie this connection migrated is held: there was nothing to start." },
 		{ "no-key", TRUE, "No API key is stored for this connection: type it under Settings for this connection." },
 		{ "no-tvdb-key", TRUE, "Nothing was read: Axis has no TheTVDB key. %s numbers its series as TheTVDB does. Set "
@@ -830,12 +830,14 @@ source_page(
 		ADD(card, axis_web_storage_text("help", "Movies it migrated are still held. Without the connection they can "
 			"only be started one by one, on each movie's page: start searching above first if you want them all "
 			"started."));
-	/* The files it brought stay kept, and the one control that lets them all
-	 * go, goes with the connection. */
-	ADD(card, axis_web_storage_text("help", "The files this connection migrated stay kept: Axis does not upgrade "
-		"or replace them. After you forget the connection, Let Axis upgrade these files is gone with it, and only the "
-		"control of each file, on its title's page, lets a file go. Let them go above first if you want Axis to "
-		"upgrade them all."));
+	/* The files it brought stay marked as brought over, and the one control
+	 * that lets them all go, goes with the connection (a control offered
+	 * only while the profiles decide upgrades). */
+	if (run == NULL || !run->upgrades_never)
+		ADD(card, axis_web_storage_text("help", "The files this connection brought over stay not upgraded "
+			"automatically. After you forget the connection, Let Axis upgrade these files is gone with it, and only "
+			"the control of each file, on its title's page, lets a file go. Let them go above first if you want Axis "
+			"to upgrade them all."));
 	form = axis_web_auth_post_form(request, forget);
 	htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
 	ADD(form, axis_web_storage_checkbox("arr-forget-confirm", "Forget it for good", "confirm", TRUE));

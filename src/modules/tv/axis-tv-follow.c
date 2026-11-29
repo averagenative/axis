@@ -124,7 +124,7 @@ scheduled_wanted(
 	 * never an episode's. */
 	if (axis_tv_held(person ? NULL : s, e))
 		return FALSE;
-	return e->n_files == 0 || axis_tv_episode_upgradable(e, s);
+	return e->n_files == 0 || axis_tv_episode_upgradable(e, s, rules);
 }
 
 /* @leave_out: (nullable) episode ids (gint64) not to search for now: they
