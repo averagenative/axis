@@ -24,6 +24,12 @@
  *   history.keep_imports    imports that ended, imported or dismissed
  *                           (finished_at)
  *
+ * and one that the movies' and the series' follow-up reads (1 day to a
+ * year, or 0; a week by default):
+ *
+ *   history.keep_searches   searches, with the releases each considered
+ *                           (finished_at)
+ *
  * What is never deleted, whatever its age, is in axis-history.c beside each
  * statement: what another row names, what is open, live or pending, what a
  * blocklist, a file in the library or an attention line needs, and a floor
@@ -52,11 +58,21 @@ G_BEGIN_DECLS
 #define AXIS_HISTORY_SETTING_KEEP_GRABS     "history.keep_grabs"
 #define AXIS_HISTORY_SETTING_KEEP_DOWNLOADS "history.keep_downloads"
 #define AXIS_HISTORY_SETTING_KEEP_IMPORTS   "history.keep_imports"
+/* How long the searches of movies and series are kept, with every release
+ * each considered: a setting of this module that the movies' and the
+ * series' follow-up reads, once an hour, when it deletes old searches
+ * (axis_acquire_prune_searches()); not one of this job's tables. */
+#define AXIS_HISTORY_SETTING_KEEP_SEARCHES  "history.keep_searches"
 
 /* The settings' limits, in days (0, kept forever, besides), and the default. */
 #define AXIS_HISTORY_MIN_DAYS     30
 #define AXIS_HISTORY_MAX_DAYS     3650
 #define AXIS_HISTORY_DEFAULT_DAYS 365
+
+/* history.keep_searches: a day to a year, or 0 for ever; a week by default. */
+#define AXIS_HISTORY_SEARCHES_MIN_DAYS     1
+#define AXIS_HISTORY_SEARCHES_MAX_DAYS     365
+#define AXIS_HISTORY_SEARCHES_DEFAULT_DAYS 7
 
 /* The rows one statement looks at, at most: as many parents may go in it.
  * An import takes its files with it (at most AXIS_IMPORT_MAX_FILES each),

@@ -1977,6 +1977,102 @@ test_report(Fixture *fx, gconstpointer data)
 	print_table(fx);
 }
 
+/* ── The indexes of the foreign keys (schema-check-and-key-indexes) ── */
+
+/* The indexes of 0088_foreign_key_indexes.sql, and the key each serves. */
+static const struct
+{
+	const gchar *index;
+	const gchar *table;
+	const gchar *column;
+} key_indexes[] = {
+	{ "download_volume", "download", "volume_id" },
+	{ "import_source_volume", "import", "source_volume_id" },
+	{ "import_dest_volume", "import", "dest_volume_id" },
+	{ "import_recycle_volume", "import_recycle", "volume_id" },
+	{ "conversion_volume", "conversion", "volume_id" },
+	{ "conversion_run_entry_volume", "conversion_run_entry", "volume_id" },
+	{ "youtube_video_volume", "youtube_video", "volume_id" },
+	{ "import_root", "import", "root_id" },
+	{ "conversion_root", "conversion", "root_id" },
+	{ "conversion_run_entry_root", "conversion_run_entry", "root_id" },
+	{ "conversion_run_unit_root", "conversion_run_unit", "root_id" },
+	{ "youtube_video_root", "youtube_video", "root_id" },
+	{ "request_root", "request", "root_id" },
+	{ "conversion_run_unit_title", "conversion_run_unit", "title_id" },
+	{ "download_client_id", "download", "client_id" },
+	{ "request_quality_profile", "request", "quality_profile_id" }
+};
+
+/* What the database runs for each referencing table at the delete of one
+ * parent row (the look-up of a foreign key's action), for a parent that
+ * nothing names. */
+static gchar *
+key_lookup(guint i)
+{
+	return g_strdup_printf("SELECT 1 FROM ONLY %s x WHERE %s = 0 FOR KEY SHARE OF x", key_indexes[i].table,
+		key_indexes[i].column);
+}
+
+/* Each index of 0088 built on the generated database, with its time and
+ * size, and the look-up a delete of a parent row makes before and after:
+ * a read of the whole table, then the index. */
+static void
+test_key_indexes(Fixture *fx, gconstpointer data)
+{
+	gchar *defs[G_N_ELEMENTS(key_indexes)];
+	gdouble before[G_N_ELEMENTS(key_indexes)];
+	gdouble total = 0;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(key_indexes); i++) {
+		g_autofree gchar *ask = g_strdup_printf("SELECT indexdef FROM pg_indexes WHERE schemaname = 'public'"
+			" AND indexname = '%s'", key_indexes[i].index);
+
+		defs[i] = axis_test_db_query(fx->t->db, ask);
+		g_assert_nonnull(defs[i]);
+		sql(fx, "DROP INDEX %s", key_indexes[i].index);
+	}
+	make_database(fx);
+	sql(fx, "VACUUM ANALYZE");
+	for (i = 0; i < G_N_ELEMENTS(key_indexes); i++) {
+		g_autofree gchar *lookup = key_lookup(i);
+		g_autofree gchar *plan = plan_of(fx, lookup, TRUE, NULL);
+
+		before[i] = plan_ms(plan);
+	}
+
+	g_print("the indexes of 0088_foreign_key_indexes.sql, each built on the database above, and the look-up of\n"
+		"one deleted parent row without and with it:\n");
+	for (i = 0; i < G_N_ELEMENTS(key_indexes); i++) {
+		g_autofree gchar *size = NULL;
+		g_autofree gchar *rows = NULL;
+		g_autofree gchar *ask = g_strdup_printf("SELECT pg_size_pretty(pg_relation_size('%s'::regclass))",
+			key_indexes[i].index);
+		g_autofree gchar *count = g_strdup_printf("SELECT count(*) FROM %s", key_indexes[i].table);
+		g_autofree gchar *lookup = key_lookup(i);
+		g_autofree gchar *plan = NULL;
+		gint64 began = g_get_monotonic_time();
+		gdouble ms;
+
+		axis_test_db_exec(fx->t->db, defs[i]);
+		ms = (g_get_monotonic_time() - began) / 1000.0;
+		total += ms;
+		size = axis_test_db_query(fx->t->db, ask);
+		rows = axis_test_db_query(fx->t->db, count);
+		sql(fx, "ANALYZE %s", key_indexes[i].table);
+		plan = plan_of(fx, lookup, TRUE, NULL);
+		g_print("  %-28s %8.0f ms  %8s  %9s rows of %-21s look-up %7.2f ms, then %5.2f ms\n",
+			key_indexes[i].index, ms, size, rows, key_indexes[i].table, before[i], plan_ms(plan));
+		/* With rows to read, the look-up is the index's. */
+		if (g_ascii_strtoll(rows, NULL, 10) > 1000 && strstr(plan, "Seq Scan") != NULL)
+			g_error("the look-up of %s.%s still reads the table:\n%s", key_indexes[i].table, key_indexes[i].column,
+				plan);
+		g_free(defs[i]);
+	}
+	g_print("  %-28s %8.0f ms\n", "all of them", total);
+}
+
 /* ── The deletion of old history (history retention) ────────────── */
 
 /* The indexes of 0082_history_retention.sql. */
@@ -2167,6 +2263,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/db/scale/second", Fixture, NULL, test_second);
 	AXIS_TEST_ADD_DB_CASE("/db/scale/report", Fixture, NULL, test_report);
 	AXIS_TEST_ADD_DB_CASE("/db/scale/retention", Fixture, NULL, test_retention);
+	AXIS_TEST_ADD_DB_CASE("/db/scale/key-indexes", Fixture, NULL, test_key_indexes);
 
 	return g_test_run();
 }

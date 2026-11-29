@@ -25,6 +25,7 @@
 #include "axis-version.h"
 #include "db/axis-db-migrate.h"
 #include "db/axis-db-pool.h"
+#include "db/axis-db-schema.h"
 #include "web/axis-web-health.h"
 
 #ifndef AXISD_PATH
@@ -159,7 +160,7 @@ static const gchar *const clean[] = {
 	"AXIS_WORKER_LEASE", "AXIS_DATA_DIR", "AXIS_ADMIN_USERNAME", "AXIS_ADMIN_PASSWORD",
 	"AXIS_ADMIN_PASSWORD_FILE", "AXIS_METRICS_TOKEN", "AXIS_METRICS_TOKEN_FILE", "AXIS_HEAD_TIMEOUT",
 	"AXIS_BODY_TIMEOUT", "AXIS_IDLE_TIMEOUT", "AXIS_MAX_CONNECTIONS", "AXIS_MAX_CONNECTIONS_PER_ADDRESS",
-	"AXIS_PORTAL_LISTEN_PORT", "AXIS_PORTAL_LISTEN_HOST", "AXIS_PORTAL_PEERS", NULL
+	"AXIS_PORTAL_LISTEN_PORT", "AXIS_PORTAL_LISTEN_HOST", "AXIS_PORTAL_PEERS", "AXIS_DATABASE_SCHEMA_CHECK", NULL
 };
 
 /* The process id of the daemon the test started last: what answers a
@@ -2217,6 +2218,61 @@ test_probes_and_metrics(Fixture *fx, gconstpointer data)
 	stop_and_expect_zero(fx);
 }
 
+/*
+ * Spec (database): the schema check at start -- a database as the migrations
+ * make it is ready; one that differs is logged object by object and is not
+ * ready, while it stays alive and its database healthy, so that an
+ * orchestrator does not restart it for this; warn makes it ready all the
+ * same.
+ */
+static void
+test_schema_check(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const warn[] = { "AXIS_DATABASE_SCHEMA_CHECK", "warn", NULL };
+	guint16 port = pick_free_port();
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *health = NULL;
+	g_autofree gchar *out = NULL;
+	guint status = 0;
+
+	fx->db = axis_test_db_new();
+	if (fx->db == NULL)
+		return;
+
+	spawn_axisd_env(fx, port, axis_test_db_get_url(fx->db), NULL, NULL, NULL);
+	g_assert_true(wait_status(port, "/readyz", 200, 30));
+	stop_and_expect_zero(fx);
+	g_assert_nonnull(strstr(fx->stderr_text, "schema check: the database has every object the migrations make"));
+	g_clear_object(&fx->proc);
+
+	/* An index dropped outside Axis. */
+	out = axis_test_db_query(fx->db, "DROP INDEX movie_search_movie");
+	port = pick_free_port();
+	spawn_axisd_env(fx, port, axis_test_db_get_url(fx->db), NULL, NULL, NULL);
+	body = http_get_retry(port, "/readyz", STARTUP_TIMEOUT_MS, &status, NULL);
+	g_assert_cmpuint(status, ==, 503);
+	g_assert_cmpstr(body, ==, "{\"status\":\"" AXIS_DB_SCHEMA_NOT_READY "\"}");
+	g_assert_cmpuint(status_now(port, "/livez", NULL), ==, 200);
+	g_assert_cmpuint(status_now(port, "/healthz", &health), ==, 200);
+	g_assert_cmpstr(health, ==, "{\"status\":\"ok\"}");
+	/* It serves: the login page answers. */
+	g_assert_cmpuint(status_now(port, "/login", NULL), ==, 200);
+	stop_and_expect_zero(fx);
+	g_assert_nonnull(strstr(fx->stderr_text, "schema check: the index movie_search_movie of table movie_search is "
+		"missing"));
+	g_assert_nonnull(strstr(fx->stderr_text, "schema check: 1 difference from what the migrations make"));
+	g_clear_object(&fx->proc);
+
+	/* Set to warn: ready all the same, and said so. */
+	port = pick_free_port();
+	spawn_axisd_env(fx, port, axis_test_db_get_url(fx->db), warn, NULL, NULL);
+	g_assert_true(wait_status(port, "/readyz", 200, 30));
+	stop_and_expect_zero(fx);
+	g_assert_nonnull(strstr(fx->stderr_text, "schema check: the index movie_search_movie of table movie_search is "
+		"missing"));
+	g_assert_nonnull(strstr(fx->stderr_text, "database.schema_check is warn, so Axis reports ready all the same"));
+}
+
 /* Spec (deployment): JSON logs -- every line the daemon writes is one JSON
  * object, and secrets stay out of it as they do out of the text format. */
 static void
@@ -2660,6 +2716,8 @@ main(int argc, char **argv)
 		fixture_setup, test_first_admin_refused, fixture_teardown);
 	g_test_add("/daemon/probes-and-metrics", Fixture, NULL,
 		fixture_setup, test_probes_and_metrics, fixture_teardown);
+	g_test_add("/daemon/database/schema-check", Fixture, NULL,
+		fixture_setup, test_schema_check, fixture_teardown);
 	g_test_add("/portal/api/listener/off-by-default", Fixture, NULL,
 		fixture_setup, test_portal_listener, fixture_teardown);
 	g_test_add("/daemon/log/json", Fixture, NULL,

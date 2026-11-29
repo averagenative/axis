@@ -139,6 +139,8 @@ gcc, GNU Make, pkg-config, and the development packages for glib2, libsoup3, jso
 - A migration is never edited once it is released. A correction is a new migration.
 - Migrations are applied in order, each in a transaction, and their checksums are recorded. A database that a newer build migrated is refused.
 - A migration must be safe on a live database of realistic size.
+- A migration is committed with `data/schema-manifest.txt` written again by `make schema-manifest`: the schema check at start compares the database with it, and `/db/schema/manifest` fails until it is current.
+- A new foreign key gets an index that leads with its columns, or an entry with its reason in the exemptions of `tests/test-db-schema.c`; `/db/schema/foreign-keys-indexed` fails otherwise.
 
 ### Tests and the four gates
 
@@ -268,8 +270,8 @@ A review of the database layer led to these planned changes, in order:
 
 1. Timeouts and retries: a `lock_timeout` below the statement timeout, an error code of its own for a deadlock, a serialization failure and a lock wait that ran out, a bounded retry for transactions that change several rows, one lock order (the job's row before the module's own row), TCP keep-alives and a client-side deadline, and the pool's use in `/metrics`. Built by the change `timeouts-and-retries`.
 2. Disk steps that survive a lost commit: a conversion records its settled stamp before it settles; a failed retire transaction is retried; a session lock whose unlock fails closes its connection.
-3. A schema check at start: the catalog is compared with what the migrations create, each missing or different object is logged, and the daemon does not report ready.
-4. Indexes for the foreign keys that bulk deletes follow, a test that fails on a new unindexed foreign key, and retention for search history.
+3. A schema check at start: the catalog is compared with what the migrations create, each missing or different object is logged, and the daemon does not report ready. Built by the change `schema-check-and-key-indexes`.
+4. Indexes for the foreign keys that bulk deletes follow, a test that fails on a new unindexed foreign key, and retention for search history. Built by the change `schema-check-and-key-indexes`.
 5. `axisd --check-database`, read-only: orphaned jobs, recycle and partial files that no row records, rows that point at nothing, volumes without a marker. Repairs come later, one at a time, each with a test.
 6. A Database page under System: server version, checksums, size, pool use, the longest open transaction, and health messages that tell "refused", "no answer" and "disk full" apart.
 
@@ -377,14 +379,14 @@ Three phrases are used with a fixed meaning:
 
 ### Database and job queue
 
-- Only PostgreSQL 17 is tested. TLS to the database and multi-host URLs are unverified.
+- Only PostgreSQL 17 is tested. The schema check's manifest was generated once on PostgreSQL 15, 16 and 18 as well, and was the same file. TLS to the database and multi-host URLs are unverified.
 - A statement on a pooled connection gives up on a server that stopped answering once its statement timeout and 30 s more have passed (90 s by default). A migration, and a session whose statement timeout was changed other than by `SET LOCAL statement_timeout` in a transaction, have no such client-side bound: TCP keep-alives notice a host or a network that is gone, not a server process that hangs. A commit given up that way may still have committed.
 - A deadlock, a serialization failure and a lock wait past the lock timeout (15 s) are run again, at most three times in 30 to 60 s (a call that waits on two locks can take two waits of 15 s in one attempt), only where `timeouts-and-retries` applies the retry: a worker's report and the end of its job, an in-process job's result, the cancels of a conversion and a run, the record of an import, the decisions on requests, the deletes of old searches, history and jobs. Elsewhere, a person's edit on a page among them, the error is reported and the work is not run again. The transactions between an import's or a conversion's disk steps are not run again (planned with "Disk steps that survive a lost commit").
 - Storage operations (adding or relocating a volume, restoring a marker, writing a late marker) hold the storage advisory lock while they probe or write on the disk. A second one at the same moment fails after the 15 s lock timeout with "lock not had in time", and so can a volume guard writing a late marker; it needs two at once on a slow disk.
 - A transaction that sends a notification (a job's enqueue or cancel) takes the database-wide notification lock at commit. During a disk stall of more than 15 s, other notifying commits fail with a lock timeout and are rolled back; only the callers that run again are retried.
-- The start-up and readiness checks read only the migration table. A table dropped or changed outside Axis goes unnoticed.
-- Bulk deletes (the identities of a library folder, the folders of a volume) cascade through some foreign keys that no index leads, so they can be slow on a large library.
-- Search history (searches, candidates, events) has no retention.
+- The schema check runs at start only: a table dropped or changed outside Axis while the daemon runs goes unnoticed until the next start. It compares a view by its columns and the columns it reads, not by its text (PostgreSQL 15 writes that differently), and a deparsed expression with its white space made single spaces; storage options, owners, privileges and comments are not compared. When another session holds a lock it needs for more than 2 seconds, the check is not made, which the log says, and nothing is held back. A foreign key from a table of the administrator's to one of Axis's is noted with its table and not judged, although its action can refuse a delete of Axis's.
+- Seventeen foreign keys have no index that leads with their columns, each for the reason that `tests/test-db-schema.c` gives: their parent rows are never deleted, their table stays small, or another index's first columns serve the look-up.
+- Searches are kept a week by default (`history.keep_searches`). Beyond that, an episode's latest automatic search that grabbed nothing is kept for as long as the episode is, with every release it considered, and the five latest automatic and five latest manual searches of every title for as long as the title is: those grow with the library, not with time. The prune of searches runs in the follow-up of each module, so a module that is switched off keeps its searches.
 - A full database disk stops PostgreSQL, and Axis can say only that the connection is refused.
 - There is no consistency check and no repair command. The runbook in `docs/` says what a person can do by hand, and marks the steps that were not run.
 - A commit lost with its connection is reported as "not recorded" although it may have committed.

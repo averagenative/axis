@@ -1269,6 +1269,37 @@ test_database_timeouts(void)
 	assert_config_error(error, "statement_timeout", "86400");
 }
 
+/*
+ * schema-check-and-key-indexes: database.schema_check, strict by default,
+ * warn from the file or the environment, nothing else.
+ */
+static void
+test_database_schema_check(void)
+{
+	g_autoptr(AxisConfig) config = axis_config_new();
+	g_autoptr(AxisConfig) bad = axis_config_new();
+	g_autoptr(GError) error = NULL;
+	g_auto(GStrv) env = make_env("AXIS_DATABASE_SCHEMA_CHECK", "strict", NULL);
+	g_autofree gchar *text = NULL;
+
+	g_assert_false(axis_config_get_database_schema_warn(config));
+	text = axis_config_describe(config);
+	g_assert_nonnull(strstr(text, "database_schema_check=strict"));
+	g_assert_true(axis_config_load_data(config, "[database]\nurl = postgres://u@h/db\nschema_check = warn\n",
+		&error));
+	g_assert_no_error(error);
+	g_assert_true(axis_config_get_database_schema_warn(config));
+	g_free(text);
+	text = axis_config_describe(config);
+	g_assert_nonnull(strstr(text, "database_schema_check=warn"));
+	g_assert_true(axis_config_apply_environment(config, env, &error));
+	g_assert_no_error(error);
+	g_assert_false(axis_config_get_database_schema_warn(config));
+
+	g_assert_false(axis_config_load_data(bad, "[database]\nschema_check = off\n", &error));
+	assert_config_error(error, "schema_check", "expected strict or warn");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1280,6 +1311,7 @@ main(int argc, char **argv)
 	g_test_add_func("/config/secrets/environ-without", test_environ_without_secrets);
 	g_test_add_func("/config/setup/admin-needs-both", test_admin_needs_both);
 	g_test_add_func("/config/database/timeouts", test_database_timeouts);
+	g_test_add_func("/config/database/schema-check", test_database_schema_check);
 	g_test_add_func("/config/metrics/token-rules", test_metrics_token_rules);
 	g_test_add_func("/config/database/wait", test_database_wait);
 	g_test_add_func("/config/log/format", test_log_format);

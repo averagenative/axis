@@ -16,7 +16,10 @@
  *               statement_timeout, lock_timeout (seconds 0..86400, 0 for
  *               none; default 60 and 15; the lock timeout shorter than the
  *               statement timeout when both are set): every database
- *               session's (db/axis-db-conn.h)
+ *               session's (db/axis-db-conn.h),
+ *               schema_check (strict|warn, default strict): whether a
+ *               difference the schema check at start finds keeps /readyz
+ *               from answering ready (db/axis-db-schema.h)
  *   [log]       level (debug|info|warning|error), format (text|json)
  *   [jobs]      concurrency (list of queue:count), grace_period (seconds)
  *   [workers]   lease (seconds, 2..3600, default 60)
@@ -71,7 +74,8 @@
  * AXIS_PORTAL_LISTEN_PORT, AXIS_PORTAL_PEERS, AXIS_TRUSTED_PROXIES,
  * AXIS_SECURE_COOKIES, AXIS_DATABASE_URL, AXIS_DATABASE_POOL_SIZE,
  * AXIS_DATABASE_WAIT, AXIS_DATABASE_STATEMENT_TIMEOUT,
- * AXIS_DATABASE_LOCK_TIMEOUT, AXIS_LOG_LEVEL, AXIS_LOG_FORMAT, AXIS_JOBS_CONCURRENCY,
+ * AXIS_DATABASE_LOCK_TIMEOUT, AXIS_DATABASE_SCHEMA_CHECK, AXIS_LOG_LEVEL,
+ * AXIS_LOG_FORMAT, AXIS_JOBS_CONCURRENCY,
  * AXIS_JOBS_GRACE_PERIOD, AXIS_WORKER_LEASE, AXIS_DATA_DIR,
  * AXIS_ADMIN_USERNAME, AXIS_ADMIN_PASSWORD, AXIS_METRICS_TOKEN,
  * AXIS_OUTBOUND_BIND, AXIS_OUTBOUND_BIND_SCOPE, AXIS_HEAD_TIMEOUT,
@@ -413,6 +417,11 @@ axis_config_get_database_statement_timeout(AxisConfig *self);
 
 guint
 axis_config_get_database_lock_timeout(AxisConfig *self);
+
+/* database.schema_check: %TRUE when it is warn (a difference the schema
+ * check finds is a warning only), %FALSE when strict (the default). */
+gboolean
+axis_config_get_database_schema_warn(AxisConfig *self);
 
 AxisLogFormat
 axis_config_get_log_format(AxisConfig *self);

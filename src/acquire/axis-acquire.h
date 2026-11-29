@@ -78,7 +78,8 @@ G_BEGIN_DECLS
 #define AXIS_ACQUIRE_SEARCH_AGAIN_S  60
 
 /* An owner keeps its latest searches (with every release they considered),
- * and any of the last week. */
+ * and any of the last week by default (history.keep_searches, the History
+ * module's setting; AXIS_ACQUIRE_SEARCH_KEEP_S without a settings store). */
 #define AXIS_ACQUIRE_SEARCHES_KEPT   5
 #define AXIS_ACQUIRE_SEARCH_KEEP_S   (7 * 86400)
 
@@ -969,10 +970,16 @@ typedef struct
 	 * (AxisAcquireStanding, with what it holds and what of that the release
 	 * does not).  Read only.  Without it (an owner with no parts: a movie)
 	 * they are the owner's open grabs and its grabs still being removed.  The
-	 * last member, so that an owner that does not name it has none. */
+	 * last member but one, so that an owner that does not name it has none. */
 	gboolean (*standing)(gpointer data, AxisDbConn *conn, AxisAcquireWant *want,
 	                     const AxisAcquireCandidate *candidate, const AxisAcquireHandPreview *preview,
 	                     GPtrArray *standing, GError **error);
+	/* (nullable) A condition on a stored search (alias s of @search_table)
+	 * under which the prune of old searches keeps it whatever its age,
+	 * besides the rules of every module (axis_acquire_prune_searches()):
+	 * what the module's pages read of old searches that those rules would
+	 * let go.  The last member. */
+	const gchar *search_kept_sql;
 } AxisAcquireOwnerInfo;
 
 /* ── The layer ──────────────────────────────────────────────────── */
@@ -1641,11 +1648,17 @@ axis_acquire_run_follow(
  *   start
  * @deleted: (out) (optional): how many searches went
  *
- * Deletes the searches that ended more than AXIS_ACQUIRE_SEARCH_KEEP_S ago
- * and are not among their owner's latest AXIS_ACQUIRE_SEARCHES_KEPT (the
- * manual ones counted apart), with the releases they stored: at most
- * AXIS_ACQUIRE_PRUNE_BATCH a statement and AXIS_ACQUIRE_PRUNE_BATCHES
- * statements, each its own transaction.
+ * Deletes the searches that ended longer ago than history.keep_searches
+ * says (AXIS_ACQUIRE_SEARCH_KEEP_S without a settings store; 0 keeps them
+ * for ever), with the releases they stored, at most AXIS_ACQUIRE_PRUNE_BATCH
+ * a statement and AXIS_ACQUIRE_PRUNE_BATCHES statements, each its own
+ * transaction.  Kept whatever their age: the owner's latest
+ * AXIS_ACQUIRE_SEARCHES_KEPT automatic ones and latest
+ * AXIS_ACQUIRE_SEARCHES_KEPT manual ones; one that an open grab names (by
+ * the search, or by one of the releases it stored); and what the module's
+ * search_kept_sql keeps.  A closed grab's link to its search becomes NULL
+ * (nothing reads it once the grab is closed).  When anything went, one info
+ * line says how many.
  */
 gboolean
 axis_acquire_prune_searches(

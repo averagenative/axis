@@ -120,6 +120,31 @@ $(MIGRATION_H): $(MIGRATION_XML)
 		--c-name axis_migrations --manual-register --target=$@.tmp $<
 	$(Q)if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; echo "  GEN     $@"; fi
 
+# The schema manifest's resource list: one file.  Its source and header are
+# made as the migrations' are; the header does not change when the manifest
+# does, so a new manifest rebuilds only its own object.
+$(SCHEMA_XML): FORCE | $(OUTDIR)
+	$(Q)( \
+		echo '<?xml version="1.0" encoding="UTF-8"?>'; \
+		echo '<!-- generated; do not edit -->'; \
+		echo '<gresources>'; \
+		echo '  <gresource prefix="/axis/schema">'; \
+		echo '    <file>$(notdir $(SCHEMA_MANIFEST))</file>'; \
+		echo '  </gresource>'; \
+		echo '</gresources>'; \
+	) > $@.tmp || { rm -f $@.tmp; exit 1; }
+	$(Q)if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; echo "  GEN     $@"; fi
+
+$(SCHEMA_C): $(SCHEMA_XML) $(SCHEMA_MANIFEST)
+	$(ECHO) "  GEN     $@"
+	$(Q)$(GLIB_COMPILE_RESOURCES) --sourcedir=$(dir $(SCHEMA_MANIFEST)) --generate-source \
+		--c-name axis_schema --manual-register --target=$@ $<
+
+$(SCHEMA_H): $(SCHEMA_XML)
+	$(Q)$(GLIB_COMPILE_RESOURCES) --sourcedir=$(dir $(SCHEMA_MANIFEST)) --generate-header \
+		--c-name axis_schema --manual-register --target=$@.tmp $<
+	$(Q)if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; echo "  GEN     $@"; fi
+
 # Web asset resource list, from the directory listing.  Regenerated on
 # every build, rewritten only when it changes.  A file the server could not
 # serve stops the build here: its extension must have a content type in

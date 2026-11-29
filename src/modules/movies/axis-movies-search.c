@@ -522,7 +522,8 @@ static const AxisAcquireOwnerInfo acquire_info = {
 	hand_preview,
 	TRUE,	/* force: Grab it by force is offered */
 	NULL,	/* unmatched: a film's name is read by itself alone */
-	NULL	/* standing: a film has no parts; its own open grab stands in the way */
+	NULL,	/* standing: a film has no parts; its own open grab stands in the way */
+	NULL	/* search_kept_sql: a film's state reads its latest search, which the owner's latest keep */
 };
 
 const AxisAcquireOwnerInfo *

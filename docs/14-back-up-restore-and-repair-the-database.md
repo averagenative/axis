@@ -172,6 +172,22 @@ Each run deletes a limited number of records at a time, in short steps, so that 
 
 **Run:** each rule above and each button of the **Keep history for** row run in `tests/test-history-retention.c`, and the runs on a generated database of 3,000,000 events run in `tests/test-db-scale.c`. **Not run:** the hourly job on a real server.
 
+### Choose how long Axis keeps searches
+
+Each search for a movie or an episode keeps every release it found and why Axis took or left each one: the list you see when you open what a search found. These records are the largest, so Axis keeps them for a week by default. The follow-up of movies and of series deletes older ones once an hour, at most 10,000 for each a time, and the log says how many went.
+
+To change the time, set **Keep the searches of movies and series, with every release they considered, for** on the **History settings** card, then select **Save History settings**. It takes `1d` to `365d`, or `0` to keep searches forever, which a large library pays for in space. The **Keep history for** buttons don't change it.
+
+Axis keeps these searches whatever their age:
+
+- The 5 latest automatic searches and the 5 latest manual searches of each movie and series.
+- A search whose release is still being downloaded: an open grab names it, or names one of the releases it found.
+- The latest automatic search of each episode when it grabbed nothing. An episode's state, such as **Nothing found** or a release that only a person can grab, is read from it.
+
+When a search goes, a closed grab that came from it stays, and the grab no longer links to the search.
+
+**Run:** each rule in `tests/test-movies.c` and `tests/test-tv.c`. **Not run:** on a real server.
+
 ## Start again from an empty database
 
 If you lost the database and have no backup, Axis starts on an empty one and builds its schema.
@@ -197,7 +213,8 @@ The following table lists what you see when the database is the problem, what it
 | Warnings such as "database connection 4 is no longer usable (closed by the server?); reconnecting" and "no answer within 10010 ms" | PostgreSQL stopped answering without closing its connections: a paused container, a host that froze, or a lost network. | Find out why the server does not answer. Axis recovers by itself when it answers again. |
 | Axis does not start, and its log says "the database records migration ..., which this build of Axis does not have" | The database was migrated by a newer Axis. | Run that newer image, or restore a backup taken before it. |
 | Axis does not start, and its log says a migration "has been changed since it was applied" | The image was built from edited migrations. | Run a released image. |
-| A page fails with "relation ... does not exist" or names a missing column | The database was changed outside Axis. Axis does not check the schema when it starts. | Restore a backup. |
+| `/readyz` answers `{"status":"not ready: schema check"}`, the log has lines that begin with "schema check:", and **Needs attention** has the notice "The database differs from what Axis's migrations make" | The database was changed outside Axis: at start, Axis found an object of its schema missing or different. Each log line names one. Axis serves and works, and `/healthz` still says `ok`. | Open **Database schema** from the notice. Restore a backup, or make each object again as its migration makes it, then restart Axis. If you changed the schema on purpose, see [The schema check](../deploy/README.md#the-schema-check). |
+| A page fails with "relation ... does not exist" or names a missing column | The database was changed outside Axis after it started: the schema check runs only at start. | Restart Axis to see what the check finds, then restore a backup. |
 | "the settings table holds ..., which no module declares" or "the stored value of setting ... is not valid; using the default" | A setting row was changed outside Axis. | Set the setting again on **Settings**, or remove the row. |
 | Pages and jobs wait a long time, then fail with "no database connection became free" | Every database connection is in use. | Look at the database's sessions (see the query after this table). |
 | `/readyz` answers `{"status":"held by another daemon"}`, and the log says "the database is in use by another Axis daemon" | Another Axis daemon holds this database, and this one waits as a standby. | See [Run one Axis per database](#run-one-axis-per-database). |

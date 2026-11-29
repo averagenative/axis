@@ -36,6 +36,7 @@ typedef struct
 	gboolean open;		/* (lock) the questions may answer */
 	gboolean reachable;	/* (lock) what they answer */
 	gboolean held;		/* the lock, for /readyz */
+	const gchar *blocked;	/* what the start found, for /readyz; NULL: nothing */
 } Database;
 
 typedef struct
@@ -81,6 +82,14 @@ lock_held(gpointer data)
 	return database->held;
 }
 
+static const gchar *
+schema_blocked(gpointer data)
+{
+	Database *database = data;
+
+	return database->blocked;
+}
+
 static void
 database_set(
 	Database *database,
@@ -122,6 +131,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	hooks.ping = ask_database;
 	hooks.current = ask_database;
 	hooks.held = lock_held;
+	hooks.blocked = schema_blocked;
 	hooks.data = &fx->database;
 	hooks.metrics = fx->metrics;
 	hooks.reuse_ms = REUSE_MS;
@@ -265,7 +275,22 @@ test_probe_words(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(reply.body, ==, "{\"status\":\"database lock lost\"}");
 	axis_test_reply_clear(&reply);
 
+	/* What the start found (the schema check) holds readiness back, and
+	 * says so; liveness and the database's health are not touched. */
 	fx->database.held = TRUE;
+	fx->database.blocked = "not ready: schema check";
+	reply = probe(fx, "/readyz", NULL, NULL);
+	g_assert_cmpuint(reply.status, ==, 503);
+	g_assert_cmpstr(reply.body, ==, "{\"status\":\"not ready: schema check\"}");
+	axis_test_reply_clear(&reply);
+	reply = probe(fx, "/healthz", NULL, NULL);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	reply = probe(fx, "/livez", NULL, NULL);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	fx->database.blocked = NULL;
+
 	database_set(&fx->database, TRUE, FALSE);
 	axis_test_pump_for(REUSE_MS + 50);
 	reply = probe(fx, "/readyz", NULL, NULL);

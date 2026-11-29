@@ -31,6 +31,7 @@
  */
 
 #include "acquire/axis-acquire-private.h"
+#include "jobs/axis-history.h"
 
 #include <string.h>
 
@@ -538,14 +539,28 @@ axis_acquire_prune_searches(
 	GError      **error
 ){
 	g_autofree gchar *kept = axis_acquire_int_text(AXIS_ACQUIRE_SEARCHES_KEPT);
-	g_autofree gchar *after = axis_acquire_int_text(AXIS_ACQUIRE_SEARCH_KEEP_S);
+	g_autofree gchar *after = NULL;
 	g_autofree gchar *batch = axis_acquire_int_text(AXIS_ACQUIRE_PRUNE_BATCH);
-	g_autofree gchar *sql = axis_acquire_sql(self, "WITH gone AS (DELETE FROM %S WHERE id IN (SELECT s.id FROM %S s"
-		" WHERE s.finished_at < now() - $2::integer * interval '1 second' AND s.id NOT IN (SELECT k.id FROM %S k"
-		" WHERE k.%O = s.%O AND (k.cause = 'list') = (s.cause = 'list') ORDER BY k.id DESC LIMIT $1::integer)"
-		" LIMIT $3::integer) RETURNING 1) SELECT count(*) FROM gone");
+	/* What the module's pages read besides (an episode's latest search). */
+	g_autofree gchar *module_kept = self->info->search_kept_sql != NULL ?
+		g_strconcat(" AND NOT (", self->info->search_kept_sql, ")", NULL) : g_strdup("");
+	g_autofree gchar *pattern = g_strconcat("WITH gone AS (DELETE FROM %S WHERE id IN (SELECT s.id FROM %S s"
+		" WHERE s.finished_at < now() - $2::bigint * interval '1 second'"
+		/* The owner's latest, automatic and manual apart. */
+		" AND s.id NOT IN (SELECT k.id FROM %S k WHERE k.%O = s.%O AND (k.cause = 'list') = (s.cause = 'list')"
+		"  ORDER BY k.id DESC LIMIT $1::integer)"
+		/* What explains a grab that is open: its search, and the search of
+		 * the stored release it took. */
+		" AND s.id NOT IN (SELECT g.search_id FROM %G g WHERE g.closed_at IS NULL AND g.search_id IS NOT NULL)"
+		" AND s.id NOT IN (SELECT c.search_id FROM %G g JOIN %C c ON c.id = g.candidate_id"
+		"  WHERE g.closed_at IS NULL)",
+		module_kept,
+		" LIMIT $3::integer) RETURNING 1) SELECT count(*) FROM gone", NULL);
+	g_autofree gchar *sql = axis_acquire_sql(self, pattern);
 	const gchar *params[3];
 	gint64 at = g_get_monotonic_time();
+	gint64 keep_s = AXIS_ACQUIRE_SEARCH_KEEP_S;
+	gboolean more = TRUE;
 	guint deleted = 0;
 	guint i;
 
@@ -558,10 +573,15 @@ axis_acquire_prune_searches(
 	}
 	g_mutex_unlock(&self->hook_lock);
 
+	/* The History module's setting, read at each time; 0 keeps them all. */
+	if (self->settings != NULL && axis_settings_lookup(self->settings, AXIS_HISTORY_SETTING_KEEP_SEARCHES, NULL) !=
+	    NULL)
+		keep_s = axis_settings_get_duration(self->settings, AXIS_HISTORY_SETTING_KEEP_SEARCHES);
+	after = g_strdup_printf("%" G_GINT64_FORMAT, keep_s);
 	params[0] = kept;
 	params[1] = after;
 	params[2] = batch;
-	for (i = 0; i < AXIS_ACQUIRE_PRUNE_BATCHES; i++) {
+	for (i = 0; keep_s > 0 && i < AXIS_ACQUIRE_PRUNE_BATCHES; i++) {
 		g_autoptr(AxisDbResult) result = NULL;
 		gint64 n = 0;
 
@@ -571,8 +591,18 @@ axis_acquire_prune_searches(
 			return FALSE;
 		axis_db_result_get_int64(result, 0, 0, &n);
 		deleted += (guint)MAX(n, 0);
-		if (n < AXIS_ACQUIRE_PRUNE_BATCH)
+		if (n < AXIS_ACQUIRE_PRUNE_BATCH) {
+			more = FALSE;
 			break;
+		}
+	}
+	if (deleted > 0) {
+		const gchar *noun = self->info->noun;
+
+		g_info("deleted %u old search%s of %s%s, with the releases each considered: they ended more than %"
+			G_GINT64_FORMAT " days ago (history.keep_searches)%s", deleted, deleted == 1 ? "" : "es", noun,
+			g_str_has_suffix(noun, "s") ? "" : "s", keep_s / 86400,
+			more ? "; older ones are left for the next hour" : "");
 	}
 	/* The hour is spent only by a time that worked: after a failure the next
 	 * follow-up tries again. */

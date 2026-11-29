@@ -2103,6 +2103,58 @@ test_sync_paced(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(report.synced, ==, 0);
 }
 
+/* ── Old searches ───────────────────────────────────────────────── */
+
+/* Spec (history-retention): an episode's latest automatic search that
+ * grabbed nothing is kept whatever its age, beyond the series' latest five,
+ * since the episode's state is read from it; once it grabbed, the grab
+ * explains the episode, and only the series' latest five stay. */
+static void
+test_prune_keeps_episode_latest(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 series = add_series(fx);
+	gint64 n = qi(fx, "SELECT count(*) FROM series_episode WHERE series_id = %" G_GINT64_FORMAT, series);
+	guint deleted = 0;
+
+	g_assert_cmpint(n, >, AXIS_ACQUIRE_SEARCHES_KEPT);
+	/* Two old automatic searches of each episode, found nothing, the older
+	 * of each first; and an old manual look at the series. */
+	exec(fx, "INSERT INTO series_search (series_id, cause, started_at, finished_at, outcome, scope, episode_id)"
+		" SELECT series_id, 'scheduled', now() - interval '12 days', now() - interval '12 days', 'nothing_found',"
+		" 'episode', id FROM series_episode WHERE series_id = %" G_GINT64_FORMAT " ORDER BY id", series);
+	exec(fx, "INSERT INTO series_search (series_id, cause, started_at, finished_at, outcome, scope, episode_id)"
+		" SELECT series_id, 'scheduled', now() - interval '10 days', now() - interval '10 days', 'none_acceptable',"
+		" 'episode', id FROM series_episode WHERE series_id = %" G_GINT64_FORMAT " ORDER BY id", series);
+	exec(fx, "INSERT INTO series_search (series_id, cause, started_at, finished_at, outcome, scope)"
+		" VALUES (%" G_GINT64_FORMAT ", 'list', now() - interval '20 days', now() - interval '20 days',"
+		" 'nothing_found', 'series')", series);
+
+	g_assert_true(axis_tv_prune_searches(fx->tv, &deleted, &error));
+	g_assert_no_error(error);
+	/* The older search of each episode goes; the latest of each stays, and
+	 * so does the manual look, the latest of its kind. */
+	g_assert_cmpint((gint64)deleted, ==, n);
+	assert_qf(fx, "0", "SELECT count(*) FROM series_search WHERE outcome = 'nothing_found' AND cause <> 'list'"
+		" AND series_id = %" G_GINT64_FORMAT, series);
+	g_assert_cmpint(qi(fx, "SELECT count(DISTINCT episode_id) FROM series_search WHERE cause <> 'list'"
+		" AND series_id = %" G_GINT64_FORMAT, series), ==, n);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_search WHERE cause = 'list' AND series_id = %" G_GINT64_FORMAT,
+		series);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_INFO, "deleted * old searches of series, with the releases each "
+		"considered*"), ==, 1);
+
+	/* They grabbed: the series' latest five stay, the rest go. */
+	exec(fx, "UPDATE series_search SET outcome = 'grabbed' WHERE cause <> 'list' AND series_id = %" G_GINT64_FORMAT,
+		series);
+	g_assert_true(axis_tv_prune_searches(fx->tv, &deleted, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint((gint64)deleted, ==, n - AXIS_ACQUIRE_SEARCHES_KEPT);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series_search WHERE cause <> 'list' AND series_id = %"
+		G_GINT64_FORMAT " AND id > (SELECT max(id) - 5 FROM series_search WHERE cause <> 'list')", series), ==,
+		AXIS_ACQUIRE_SEARCHES_KEPT);
+}
+
 /* ── 6.3, 6.5 A double episode; overlapping releases ────────────── */
 
 #define HIGH_WATER_1   "Harbour.Lights.S01E03.1080p.WEB-DL.DDP5.1.H.264-NTb"
@@ -6388,6 +6440,7 @@ main(int argc, char **argv)
 	ADD("/tv/pack-fits", test_pack_fits);
 	ADD("/tv/pack-threshold", test_pack_threshold);
 	ADD("/tv/schedule/reads-what-can-be-due", test_schedule_reads_what_can_be_due);
+	ADD("/tv/prune-keeps-episode-latest", test_prune_keeps_episode_latest);
 	ADD("/tv/schedule/keeps-the-best", test_schedule_keeps_the_best);
 	g_test_add_func("/tv/schedule/sync-batch", test_sync_batch);
 	ADD("/tv/schedule/sync-paced", test_sync_paced);

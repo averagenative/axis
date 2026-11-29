@@ -308,6 +308,13 @@ handle_readyz(HtmxRequest *request, GHashTable *params, gpointer user_data)
 		axis_web_health_mark(request, response);
 		return response;
 	}
+	/* So is what the start found (the schema check), for good. */
+	if (self->hooks.blocked != NULL && self->hooks.blocked(self->hooks.data) != NULL) {
+		HtmxResponse *response = axis_web_health_probe_response(503, self->hooks.blocked(self->hooks.data));
+
+		axis_web_health_mark(request, response);
+		return response;
+	}
 
 	return ask(&self->current, request, FALSE);
 }
