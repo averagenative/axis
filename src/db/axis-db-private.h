@@ -38,6 +38,9 @@ struct _AxisDbConn
 	gboolean    close_on_release;  /* (holder) state unknown or settings
 	                                * changed: close instead of reusing */
 	gint64      idle_since;        /* (holder) monotonic time of release */
+	guint       session_locks;     /* (holder) session-level locks noted and
+	                                * not let go: closed on release while
+	                                * any is (axis_db_conn_note_session_lock()) */
 
 	/* What bounds a statement's answer on the client's side (the client
 	 * deadline, axis-db-conn.c): the session's statement_timeout and the one

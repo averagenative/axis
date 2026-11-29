@@ -1418,6 +1418,267 @@ test_main_thread_warning(Fixture *fx, gconstpointer data)
 }
 #endif
 
+/* ── Faults made by tests, records, session locks ───────────────── */
+
+static gchar *
+count_of(
+	Fixture     *fx,
+	const gchar *sql
+){
+	return axis_test_db_query(fx->db, sql);
+}
+
+/* The test's own faults: refused with the SQLSTATE asked for, lost before
+ * the statement is sent (nothing done), lost after it is answered (done),
+ * and only for the statements that match, after those skipped. */
+static void
+test_fault(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *rows = NULL;
+	AxisDbConn *conn;
+
+	if (fx->db == NULL)
+		return;
+
+	axis_test_db_exec(fx->db, "CREATE TABLE t (x int)");
+	conn = axis_db_pool_acquire(fx->pool, &error);
+	g_assert_no_error(error);
+
+	axis_db_test_fault("INSERT INTO t", 1, 1, AXIS_DB_TEST_FAULT_REFUSE, "40P01");
+	g_assert_true(axis_db_conn_exec(conn, "INSERT INTO t VALUES (1)", 0, NULL, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_exec(conn, "SELECT 1", 0, NULL, NULL, &error));
+	g_assert_false(axis_db_conn_exec(conn, "INSERT INTO t VALUES (2)", 0, NULL, NULL, &error));
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_DEADLOCK);
+	g_assert_true(axis_db_error_is_retryable(error));
+	g_clear_error(&error);
+	g_assert_cmpuint(axis_db_test_fault_count(), ==, 1);
+	/* Then they pass again. */
+	g_assert_true(axis_db_conn_exec(conn, "INSERT INTO t VALUES (3)", 0, NULL, NULL, &error));
+	g_assert_no_error(error);
+
+	axis_db_test_fault("INSERT INTO t", 0, 1, AXIS_DB_TEST_FAULT_LOST_BEFORE, NULL);
+	g_assert_false(axis_db_conn_exec(conn, "INSERT INTO t VALUES (4)", 0, NULL, NULL, &error));
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECTION_LOST);
+	g_assert_true(axis_db_error_is_unknown_outcome(error));
+	g_clear_error(&error);
+	axis_db_pool_release(fx->pool, conn);
+
+	conn = axis_db_pool_acquire(fx->pool, &error);
+	g_assert_no_error(error);
+	axis_db_test_fault("INSERT INTO t", 0, 1, AXIS_DB_TEST_FAULT_LOST_AFTER, NULL);
+	g_assert_false(axis_db_conn_exec(conn, "INSERT INTO t VALUES (5)", 0, NULL, NULL, &error));
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECTION_LOST);
+	g_clear_error(&error);
+	axis_db_pool_release(fx->pool, conn);
+	axis_db_test_fault(NULL, 0, 0, AXIS_DB_TEST_FAULT_REFUSE, NULL);
+
+	rows = count_of(fx, "SELECT string_agg(x::text, ',' ORDER BY x) FROM t");
+	g_assert_cmpstr(rows, ==, "1,3,5");
+}
+
+typedef struct
+{
+	guint runs;
+	guint checks;
+} Record;
+
+static gboolean
+record_work(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	Record *r = data;
+
+	r->runs++;
+	return axis_db_conn_exec(conn, "INSERT INTO t (x) VALUES (1) ON CONFLICT (x) DO NOTHING", 0, NULL, NULL, error);
+}
+
+static gboolean
+record_check(
+	AxisDbConn  *conn,
+	gpointer     data,
+	gboolean    *there,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	Record *r = data;
+
+	r->checks++;
+	if (!axis_db_conn_exec(conn, "SELECT count(*) > 0 FROM t WHERE x = 1", 0, NULL, &result, error))
+		return FALSE;
+	return axis_db_result_get_boolean(result, 0, 0, there);
+}
+
+/* Spec (database, A record whose answer was lost is read before it is made
+ * again): a COMMIT answered but lost is found made; one lost before it was
+ * sent is made again; a deadlock is run again; lost twice, it fails; and an
+ * answer lost with nothing to read it by fails as it came. */
+static void
+test_record(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	Record r;
+
+	if (fx->db == NULL)
+		return;
+
+	axis_test_db_exec(fx->db, "CREATE TABLE t (x int PRIMARY KEY)");
+
+	memset(&r, 0, sizeof(r));
+	axis_db_test_fault("COMMIT", 0, 1, AXIS_DB_TEST_FAULT_LOST_AFTER, NULL);
+	g_assert_true(axis_db_pool_record(fx->pool, "a test's record", record_work, record_check, &r, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(r.runs, ==, 1);
+	g_assert_cmpuint(r.checks, ==, 1);
+	axis_test_db_exec(fx->db, "DELETE FROM t");
+
+	memset(&r, 0, sizeof(r));
+	axis_db_test_fault("COMMIT", 0, 1, AXIS_DB_TEST_FAULT_LOST_BEFORE, NULL);
+	g_assert_true(axis_db_pool_record(fx->pool, "a test's record", record_work, record_check, &r, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(r.runs, ==, 2);
+	g_assert_cmpuint(r.checks, ==, 1);
+	axis_test_db_exec(fx->db, "DELETE FROM t");
+
+	memset(&r, 0, sizeof(r));
+	axis_db_test_fault("INSERT INTO t", 0, 1, AXIS_DB_TEST_FAULT_REFUSE, "40P01");
+	g_assert_true(axis_db_pool_record(fx->pool, "a test's record", record_work, record_check, &r, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(r.runs, ==, 2);
+	g_assert_cmpuint(r.checks, ==, 0);
+	axis_test_db_exec(fx->db, "DELETE FROM t");
+
+	memset(&r, 0, sizeof(r));
+	axis_db_test_fault("COMMIT", 0, 2, AXIS_DB_TEST_FAULT_LOST_BEFORE, NULL);
+	g_assert_false(axis_db_pool_record(fx->pool, "a test's record", record_work, record_check, &r, &error));
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECTION_LOST);
+	g_clear_error(&error);
+	g_assert_cmpuint(r.runs, ==, 2);
+	g_assert_cmpuint(r.checks, ==, 2);
+	{
+		g_autofree gchar *rows = count_of(fx, "SELECT count(*) FROM t");
+
+		g_assert_cmpstr(rows, ==, "0");
+	}
+
+	memset(&r, 0, sizeof(r));
+	axis_db_test_fault("COMMIT", 0, 1, AXIS_DB_TEST_FAULT_LOST_AFTER, NULL);
+	g_assert_false(axis_db_pool_record(fx->pool, "a test's record", record_work, NULL, &r, &error));
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECTION_LOST);
+	g_clear_error(&error);
+	g_assert_cmpuint(r.runs, ==, 1);
+	axis_db_test_fault(NULL, 0, 0, AXIS_DB_TEST_FAULT_REFUSE, NULL);
+}
+
+/* Whether any session holds the advisory lock (0, @key), looked at until it
+ * is as @held says or a while has passed (a session closed by the client
+ * ends a moment later on the server). */
+static gboolean
+advisory_held(
+	Fixture *fx,
+	gint     key,
+	gboolean held
+){
+	g_autofree gchar *sql = g_strdup_printf("SELECT count(*) > 0 FROM pg_locks WHERE locktype = 'advisory'"
+		" AND classid = 0 AND objid = %d AND granted", key);
+	gint64 deadline = g_get_monotonic_time() + WAIT_LIMIT_US;
+
+	for (;;) {
+		g_autofree gchar *now = axis_test_db_query(fx->db, sql);
+		gboolean is = g_strcmp0(now, "t") == 0;
+
+		if (is == held || g_get_monotonic_time() >= deadline)
+			return is;
+		g_usleep(10000);
+	}
+}
+
+static void
+take_session_lock(
+	AxisDbConn *conn,
+	gint        key
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = g_strdup_printf("%d", key);
+	const gchar *params[1] = { text };
+
+	g_assert_true(axis_db_conn_exec(conn, "SELECT pg_advisory_lock($1::bigint)", 1, params, NULL, &error));
+	g_assert_no_error(error);
+	axis_db_conn_note_session_lock(conn);
+}
+
+/* Spec (database, A session lock never stays with a pooled connection): a
+ * lock let go of keeps the connection; an unlock that fails (refused, or its
+ * answer lost) closes it, and the lock goes with its session; so does a
+ * connection released still holding one. */
+static void
+test_session_lock(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	const gchar *params[1] = { "7301" };
+	AxisDbConn *conn;
+	gint64 pid;
+
+	if (fx->db == NULL)
+		return;
+
+	/* Let go of: the same connection again. */
+	conn = axis_db_pool_acquire(fx->pool, &error);
+	g_assert_no_error(error);
+	pid = backend_pid(conn);
+	take_session_lock(conn, 7301);
+	g_assert_true(advisory_held(fx, 7301, TRUE));
+	g_assert_true(axis_db_conn_unlock(conn, "SELECT pg_advisory_unlock($1::bigint)", 1, params, &error));
+	g_assert_no_error(error);
+	axis_db_pool_release(fx->pool, conn);
+	conn = axis_db_pool_acquire(fx->pool, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(backend_pid(conn), ==, pid);
+	g_assert_false(advisory_held(fx, 7301, FALSE));
+
+	/* The unlock refused (the connection stays open): closed on release. */
+	take_session_lock(conn, 7301);
+	axis_db_test_fault("pg_advisory_unlock", 0, 1, AXIS_DB_TEST_FAULT_REFUSE, NULL);
+	g_assert_false(axis_db_conn_unlock(conn, "SELECT pg_advisory_unlock($1::bigint)", 1, params, &error));
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_QUERY);
+	g_clear_error(&error);
+	g_assert_true(advisory_held(fx, 7301, TRUE));
+	axis_db_pool_release(fx->pool, conn);
+	g_assert_false(advisory_held(fx, 7301, FALSE));
+	conn = axis_db_pool_acquire(fx->pool, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(backend_pid(conn), !=, pid);
+	pid = backend_pid(conn);
+
+	/* Its answer lost (the server let go of it, or not: unknown). */
+	take_session_lock(conn, 7301);
+	axis_db_test_fault("pg_advisory_unlock", 0, 1, AXIS_DB_TEST_FAULT_LOST_BEFORE, NULL);
+	g_assert_false(axis_db_conn_unlock(conn, "SELECT pg_advisory_unlock($1::bigint)", 1, params, &error));
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECTION_LOST);
+	g_clear_error(&error);
+	axis_db_pool_release(fx->pool, conn);
+	g_assert_false(advisory_held(fx, 7301, FALSE));
+
+	/* Released still holding it (no unlock at all): closed, said. */
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*released holding 1 session lock*");
+	conn = axis_db_pool_acquire(fx->pool, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(backend_pid(conn), !=, pid);
+	pid = backend_pid(conn);
+	take_session_lock(conn, 7301);
+	axis_db_pool_release(fx->pool, conn);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_WARNING, "*released holding 1 session lock*"), ==, 1);
+	g_assert_false(advisory_held(fx, 7301, FALSE));
+	conn = axis_db_pool_acquire(fx->pool, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(backend_pid(conn), !=, pid);
+	axis_db_pool_release(fx->pool, conn);
+	axis_db_test_fault(NULL, 0, 0, AXIS_DB_TEST_FAULT_REFUSE, NULL);
+}
+
 #define ADD(path, size, func) \
 	g_test_add(path, Fixture, GUINT_TO_POINTER(size), fixture_setup, func, fixture_teardown)
 
@@ -1450,6 +1711,9 @@ main(int argc, char **argv)
 	ADD("/db/pool/client-deadline", 1, test_client_deadline);
 	ADD("/db/pool/usage", 2, test_usage);
 	ADD("/db/pool/connect-errors-hide-password", 1, test_connect_errors_hide_password);
+	ADD("/db/pool/test-fault", 1, test_fault);
+	ADD("/db/pool/record", 2, test_record);
+	ADD("/db/pool/session-lock", 1, test_session_lock);
 #ifdef AXIS_DEBUG
 	ADD("/db/pool/main-thread-warning", 1, test_main_thread_warning);
 #endif

@@ -210,6 +210,27 @@ typedef gboolean (*AxisDbWork)(
 	GError     **error
 );
 
+/**
+ * AxisDbCheck:
+ * @conn: a connection held by the calling thread (not the one the work ran
+ *   on)
+ * @data: as given with the work
+ * @there: (out): whether what the work records is in the database now
+ * @error: (nullable): return location for an error
+ *
+ * Reads, with statements on @conn only, whether the record a piece of work
+ * makes is there: for axis_db_pool_record(), after the work's answer was
+ * lost.
+ *
+ * Returns: %TRUE when it could be read (*@there says what was found)
+ */
+typedef gboolean (*AxisDbCheck)(
+	AxisDbConn  *conn,
+	gpointer     data,
+	gboolean    *there,
+	GError     **error
+);
+
 /* How many times in all axis_db_conn_transact() runs a piece of work, and
  * the time after the first start at which it no longer starts it again. */
 #define AXIS_DB_RETRY_ATTEMPTS   3
@@ -276,6 +297,123 @@ axis_db_conn_retry(
 	gpointer      data,
 	GError      **error
 );
+
+/**
+ * axis_db_conn_note_session_lock:
+ * @self: a connection held by the calling thread
+ *
+ * Says that a session-level lock (pg_advisory_lock() and its kin, not the
+ * _xact_ forms, which end with their transaction) was taken on @self.  A
+ * session's lock outlives its statements and transactions, so a pooled
+ * connection that kept one would hold it for as long as it lives: until
+ * axis_db_conn_unlock() has let go of every lock noted, the connection is
+ * closed on release instead of going back to the pool, and the lock ends
+ * with its session.
+ */
+void
+axis_db_conn_note_session_lock(AxisDbConn *self);
+
+/**
+ * axis_db_conn_unlock:
+ * @self: a connection held by the calling thread
+ * @sql: the statement that lets go of the lock ("SELECT
+ *   pg_advisory_unlock(...)"), which answers one boolean
+ * @n_params: the number of parameters
+ * @params: (array length=n_params) (nullable): the parameters
+ * @error: (nullable): return location for an error
+ *
+ * Lets go of a session-level lock noted on @self
+ * (axis_db_conn_note_session_lock()).  When the statement fails, for
+ * whatever reason (the outcome of one whose answer was lost is unknown), or
+ * answers that the session held no such lock, what the session holds is not
+ * known: the connection is marked to be closed on release, which ends the
+ * session and every lock with it.
+ *
+ * Returns: %TRUE when the lock was let go
+ */
+gboolean
+axis_db_conn_unlock(
+	AxisDbConn         *self,
+	const gchar        *sql,
+	guint               n_params,
+	const gchar *const *params,
+	GError            **error
+);
+
+/**
+ * AxisDbTestFault:
+ * @AXIS_DB_TEST_FAULT_REFUSE: the server refuses the statement with the
+ *   SQLSTATE given: it is not run, and a transaction open is aborted, as by
+ *   any error
+ * @AXIS_DB_TEST_FAULT_LOST_BEFORE: the connection is lost before the
+ *   statement is sent: nothing of it is done (the server rolls back a
+ *   transaction open, and lets go of the session's locks)
+ * @AXIS_DB_TEST_FAULT_LOST_AFTER: the statement runs and is answered, and
+ *   the connection is lost before the answer is read: a COMMIT has
+ *   committed, a statement outside a transaction is done (one inside is
+ *   rolled back with its transaction), and the caller is told that the
+ *   connection was lost
+ *
+ * For tests: how axis_db_test_fault() makes a statement fail.
+ */
+typedef enum
+{
+	AXIS_DB_TEST_FAULT_REFUSE,
+	AXIS_DB_TEST_FAULT_LOST_BEFORE,
+	AXIS_DB_TEST_FAULT_LOST_AFTER
+} AxisDbTestFault;
+
+/**
+ * axis_db_test_fault:
+ * @match: (nullable): the statements it applies to, by a part of their
+ *   text ("COMMIT", "UPDATE import_recycle"); %NULL clears it
+ * @skip: how many of those pass first
+ * @times: how many of them fail after those
+ * @fault: how they fail
+ * @sqlstate: (nullable): for %AXIS_DB_TEST_FAULT_REFUSE, the SQLSTATE the
+ *   server gives ("40P01"); a general error when %NULL
+ *
+ * For tests only.  The statements the calling thread sends whose text holds
+ * @match fail as @fault says, after @skip of them passed, @times times; then
+ * they pass again.  A statement of another thread is never touched.  It
+ * replaces what this thread set before.
+ */
+void
+axis_db_test_fault(
+	const gchar     *match,
+	guint            skip,
+	guint            times,
+	AxisDbTestFault  fault,
+	const gchar     *sqlstate
+);
+
+/**
+ * axis_db_test_fault_after:
+ * @after: (nullable): a part of the text of a statement the calling thread
+ *   sends first: the statements that match @match count only after it
+ *
+ * As axis_db_test_fault(), from the first statement that holds @after on
+ * (that statement itself passes): to fail the COMMIT of one transaction
+ * ("UPDATE import_recycle", then "COMMIT").
+ */
+void
+axis_db_test_fault_after(
+	const gchar     *after,
+	const gchar     *match,
+	guint            skip,
+	guint            times,
+	AxisDbTestFault  fault,
+	const gchar     *sqlstate
+);
+
+/**
+ * axis_db_test_fault_count:
+ *
+ * Returns: how many statements of the calling thread failed by
+ *   axis_db_test_fault() since it was last set
+ */
+guint
+axis_db_test_fault_count(void);
 
 /**
  * axis_db_quote_identifier:

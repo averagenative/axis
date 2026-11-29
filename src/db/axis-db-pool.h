@@ -442,6 +442,64 @@ axis_db_pool_exec_retry(
 );
 
 /**
+ * axis_db_pool_record:
+ * @self: the pool
+ * @what: what the work records, for the log ("recording a retired file")
+ * @work: the record (#AxisDbWork), made in a transaction of its own; it
+ *   must be the same made twice as made once
+ * @check: (nullable): reads whether the record is there
+ * @data: passed to @work and @check
+ * @error: (nullable): return location for an error
+ *
+ * The record of a step already taken outside the database (a file renamed,
+ * moved or removed), which must be made.  It is made as
+ * axis_db_pool_transact() makes it, run again after a deadlock, a
+ * serialization failure or a lock not had in time.  When its answer was
+ * lost (axis_db_error_is_unknown_outcome(): the connection lost, no answer
+ * to the COMMIT in time), that is not taken for a failure: @check reads, on
+ * another connection of the pool's, whether the record is there.  When it
+ * is, the record is done.  When it is not, the record is made once more from
+ * the start, and its outcome looked at the same way.  Without @check, an
+ * answer lost fails as it came.
+ *
+ * Returns: %TRUE when the record is known to be there; %FALSE with @error
+ *   (the last failure of the work) when it is not, or cannot be known: the
+ *   step's own recovery finishes it later
+ */
+gboolean
+axis_db_pool_record(
+	AxisDbPool   *self,
+	const gchar  *what,
+	AxisDbWork    work,
+	AxisDbCheck   check,
+	gpointer      data,
+	GError      **error
+);
+
+/**
+ * axis_db_pool_check:
+ * @self: the pool
+ * @check: reads whether a record is there
+ * @data: passed to @check
+ * @there: (out): what it found
+ * @error: (nullable): return location for an error
+ *
+ * Runs @check on a connection acquired for it: after a record made on a
+ * connection of the caller's (one that holds a lock the record needs) whose
+ * answer was lost, to tell a record that is there from one that is not.
+ *
+ * Returns: %TRUE when it could be read
+ */
+gboolean
+axis_db_pool_check(
+	AxisDbPool   *self,
+	AxisDbCheck   check,
+	gpointer      data,
+	gboolean     *there,
+	GError      **error
+);
+
+/**
  * axis_db_check_server_version:
  * @server_version: a version as from PQserverVersion(), for example
  *   170004 for 17.4 or 90624 for 9.6.24; 0 if unknown

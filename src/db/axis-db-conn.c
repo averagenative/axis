@@ -52,6 +52,118 @@ struct _AxisDbInterrupt
 /* The interrupt the calling thread's waits end by: borrowed. */
 static GPrivate thread_interrupt;
 
+/* ── Faults made by tests ───────────────────────────────────────── */
+
+typedef struct
+{
+	gchar           *after;	/* NULL, or met once before @match counts */
+	gchar           *match;
+	guint            skip;
+	guint            times;
+	AxisDbTestFault  fault;
+	gchar            sqlstate[6];
+	guint            count;
+} TestFault;
+
+static void
+test_fault_free(gpointer data)
+{
+	TestFault *f = data;
+
+	if (f == NULL)
+		return;
+	g_free(f->after);
+	g_free(f->match);
+	g_free(f);
+}
+
+/* The calling thread's (axis_db_test_fault()); NULL in a daemon. */
+static GPrivate thread_fault = G_PRIVATE_INIT(test_fault_free);
+
+void
+axis_db_test_fault_after(
+	const gchar     *after,
+	const gchar     *match,
+	guint            skip,
+	guint            times,
+	AxisDbTestFault  fault,
+	const gchar     *sqlstate
+){
+	TestFault *f;
+	guint i;
+
+	if (match == NULL || match[0] == '\0' || times == 0) {
+		g_private_replace(&thread_fault, NULL);
+		return;
+	}
+	f = g_new0(TestFault, 1);
+	f->after = after != NULL && after[0] != '\0' ? g_strdup(after) : NULL;
+	f->match = g_strdup(match);
+	f->skip = skip;
+	f->times = times;
+	f->fault = fault;
+	/* Five letters or digits, as a SQLSTATE is; anything else is a general
+	 * error ("P0001", raise_exception). */
+	g_strlcpy(f->sqlstate, "P0001", sizeof(f->sqlstate));
+	if (sqlstate != NULL && strlen(sqlstate) == 5) {
+		for (i = 0; i < 5 && g_ascii_isalnum(sqlstate[i]); i++)
+			;
+		if (i == 5)
+			g_strlcpy(f->sqlstate, sqlstate, sizeof(f->sqlstate));
+	}
+	g_private_replace(&thread_fault, f);
+}
+
+void
+axis_db_test_fault(
+	const gchar     *match,
+	guint            skip,
+	guint            times,
+	AxisDbTestFault  fault,
+	const gchar     *sqlstate
+){
+	axis_db_test_fault_after(NULL, match, skip, times, fault, sqlstate);
+}
+
+guint
+axis_db_test_fault_count(void)
+{
+	TestFault *f = g_private_get(&thread_fault);
+
+	return f != NULL ? f->count : 0;
+}
+
+/* The fault the calling thread set for @sql now, if any: TRUE and *@fault,
+ * *@sqlstate. */
+static gboolean
+test_fault_take(
+	const gchar      *sql,
+	AxisDbTestFault  *fault,
+	gchar            *sqlstate
+){
+	TestFault *f = g_private_get(&thread_fault);
+
+	if (G_LIKELY(f == NULL) || f->times == 0)
+		return FALSE;
+	/* Not yet met what it comes after: this one may be it. */
+	if (f->after != NULL) {
+		if (strstr(sql, f->after) != NULL)
+			g_clear_pointer(&f->after, g_free);
+		return FALSE;
+	}
+	if (strstr(sql, f->match) == NULL)
+		return FALSE;
+	if (f->skip > 0) {
+		f->skip--;
+		return FALSE;
+	}
+	f->times--;
+	f->count++;
+	*fault = f->fault;
+	memcpy(sqlstate, f->sqlstate, 6);
+	return TRUE;
+}
+
 AxisDbInterrupt *
 axis_db_interrupt_new(void)
 {
@@ -526,6 +638,10 @@ axis_db_conn_run(
 	gboolean copying = FALSE;
 	gboolean in_transaction;
 	gint64 followed_ms = 0;
+	AxisDbTestFault fault = AXIS_DB_TEST_FAULT_REFUSE;
+	gchar fault_state[6];
+	gboolean lose_after = FALSE;
+	g_autofree gchar *refusal = NULL;
 	int sent;
 
 	if (result != NULL)
@@ -558,6 +674,30 @@ axis_db_conn_run(
 		conn_set_error(self, error, AXIS_DB_ERROR_QUERY,
 			"the database connection is still busy with an abandoned statement");
 		return FALSE;
+	}
+
+	/* A test's fault: the server refuses it (a statement that raises the
+	 * SQLSTATE asked for is sent instead), or the connection is lost before
+	 * it is sent or after it is answered. */
+	if (G_UNLIKELY(test_fault_take(sql, &fault, fault_state))) {
+		if (fault == AXIS_DB_TEST_FAULT_LOST_BEFORE) {
+			PQfinish(self->pg);
+			self->pg = NULL;
+			self->close_on_release = TRUE;
+			conn_set_error(self, error, AXIS_DB_ERROR_CONNECTION_LOST,
+				"lost the database connection: a test's fault, before the statement was sent");
+			return FALSE;
+		}
+		if (fault == AXIS_DB_TEST_FAULT_LOST_AFTER) {
+			lose_after = TRUE;
+		} else {
+			refusal = g_strdup_printf("DO $axis_test$BEGIN RAISE EXCEPTION 'a test''s fault' USING ERRCODE = '%s';"
+				" END$axis_test$", fault_state);
+			sql = refusal;
+			n_params = 0;
+			params = NULL;
+			simple = TRUE;
+		}
 	}
 
 	/* No deadline of the caller's: the client deadline (above). */
@@ -662,6 +802,16 @@ axis_db_conn_run(
 		return FALSE;
 	}
 
+	if (G_UNLIKELY(lose_after)) {
+		PQclear(last);
+		PQfinish(self->pg);
+		self->pg = NULL;
+		self->close_on_release = TRUE;
+		conn_set_error(self, error, AXIS_DB_ERROR_CONNECTION_LOST,
+			"lost the database connection: a test's fault, after the statement was answered");
+		return FALSE;
+	}
+
 	follow_timeout(self, sql, in_transaction);
 
 	if (result != NULL)
@@ -723,6 +873,44 @@ axis_db_conn_set_close_on_release(AxisDbConn *self)
 	g_return_if_fail(self != NULL);
 
 	self->close_on_release = TRUE;
+}
+
+void
+axis_db_conn_note_session_lock(AxisDbConn *self)
+{
+	g_return_if_fail(self != NULL);
+
+	self->session_locks++;
+}
+
+gboolean
+axis_db_conn_unlock(
+	AxisDbConn         *self,
+	const gchar        *sql,
+	guint               n_params,
+	const gchar *const *params,
+	GError            **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	gboolean unlocked = FALSE;
+
+	g_return_val_if_fail(self != NULL, FALSE);
+	g_return_val_if_fail(sql != NULL, FALSE);
+
+	if (!axis_db_conn_run(self, sql, n_params, params, FALSE, -1, &result, error)) {
+		/* Held still, or not: the session ends with the connection. */
+		self->close_on_release = TRUE;
+		return FALSE;
+	}
+	if (!axis_db_result_get_boolean(result, 0, 0, &unlocked) || !unlocked) {
+		self->close_on_release = TRUE;
+		conn_set_error(self, error, AXIS_DB_ERROR_QUERY,
+			"the session held no such lock; its connection is closed on release");
+		return FALSE;
+	}
+	if (self->session_locks > 0)
+		self->session_locks--;
+	return TRUE;
 }
 
 gboolean

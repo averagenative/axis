@@ -10,6 +10,11 @@
  * The helpers here do that for work that is safe to run again
  * (axis-db-conn.h, AxisDbWork): a few times, with a short wait drawn at
  * random so that two that met do not meet again at once.
+ *
+ * The record of a step already taken outside the database (a file moved on
+ * a disk) is made the same way, and one whose answer was lost is not taken
+ * for failed: whether it is there is read on another connection first
+ * (axis_db_pool_record()).
  */
 
 #include "db/axis-db-conn.h"
@@ -253,4 +258,85 @@ axis_db_pool_exec_retry(
 	ok = axis_db_conn_retry(conn, what, statement_work, &statement, error);
 	axis_db_pool_release(self, conn);
 	return ok;
+}
+
+/* ── Records of steps taken outside the database ────────────────── */
+
+/* How many times in all a record whose answer was lost, and that was then
+ * not found, is made. */
+#define RECORD_ROUNDS 2
+
+gboolean
+axis_db_pool_check(
+	AxisDbPool   *self,
+	AxisDbCheck   check,
+	gpointer      data,
+	gboolean     *there,
+	GError      **error
+){
+	AxisDbConn *conn;
+	gboolean ok;
+
+	*there = FALSE;
+
+	g_return_val_if_fail(self != NULL, FALSE);
+	g_return_val_if_fail(check != NULL, FALSE);
+
+	conn = axis_db_pool_acquire(self, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = check(conn, data, there, error);
+	if (!ok)
+		*there = FALSE;
+	axis_db_pool_release(self, conn);
+	return ok;
+}
+
+gboolean
+axis_db_pool_record(
+	AxisDbPool   *self,
+	const gchar  *what,
+	AxisDbWork    work,
+	AxisDbCheck   check,
+	gpointer      data,
+	GError      **error
+){
+	guint round;
+
+	g_return_val_if_fail(self != NULL, FALSE);
+	g_return_val_if_fail(what != NULL, FALSE);
+	g_return_val_if_fail(work != NULL, FALSE);
+
+	for (round = 1;; round++) {
+		GError *local = NULL;
+		GError *look = NULL;
+		gboolean there = FALSE;
+
+		if (axis_db_pool_transact(self, what, work, data, &local))
+			return TRUE;
+		if (check == NULL || !axis_db_error_is_unknown_outcome(local)) {
+			g_propagate_error(error, local);
+			return FALSE;
+		}
+		/* No answer: the record may be there all the same.  It is read on
+		 * a connection of its own (the one it was made on is closed). */
+		if (!axis_db_pool_check(self, check, data, &there, &look)) {
+			g_debug("database: %s: its answer was lost (%s), and whether it was made cannot be read now: %s", what,
+				local->message, look != NULL ? look->message : "?");
+			g_clear_error(&look);
+			g_propagate_error(error, local);
+			return FALSE;
+		}
+		if (there) {
+			g_debug("database: %s: its answer was lost (%s), and it was made", what, local->message);
+			g_error_free(local);
+			return TRUE;
+		}
+		if (round >= RECORD_ROUNDS) {
+			g_propagate_error(error, local);
+			return FALSE;
+		}
+		g_debug("database: %s: its answer was lost (%s), and it was not made: made again", what, local->message);
+		g_error_free(local);
+	}
 }

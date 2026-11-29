@@ -510,6 +510,7 @@ conn_prepare(
 	}
 
 	if (conn->pg == NULL) {
+		conn->session_locks = 0;
 		conn->pg = pool_connect(self, connect_deadline(self, work_deadline), error);
 		if (conn->pg == NULL)
 			return FALSE;
@@ -871,11 +872,22 @@ axis_db_pool_release(
 			}
 		}
 
+		/* A session-level lock not let go would stay with the pooled
+		 * connection for as long as it lives: the session ends here,
+		 * and the lock with it. */
+		if (conn->session_locks > 0 && !conn->close_on_release) {
+			g_warning("database connection %u released holding %u session lock%s; closing it, which lets go "
+				"of them", conn->index + 1, conn->session_locks, conn->session_locks == 1 ? "" : "s");
+			conn->close_on_release = TRUE;
+		}
+
 		if (conn->close_on_release) {
 			PQfinish(conn->pg);
 			conn->pg = NULL;
 		}
 	}
+	if (conn->pg == NULL)
+		conn->session_locks = 0;
 	conn->close_on_release = FALSE;
 	conn->idle_since = g_get_monotonic_time();
 
