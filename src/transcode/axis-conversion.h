@@ -354,6 +354,26 @@ axis_conversions_is_held(
 	gint64          *since_us
 );
 
+/**
+ * axis_conversions_held_work:
+ * @deadline_ms: how long its one statement may take in all
+ *   (axis_db_pool_query_bounded())
+ * @jobs: (out): the jobs of axis_conversion_held_kinds() that wait to run
+ * @runs: (out): the conversion runs that are started, which ask for nothing
+ *   while the work is held
+ *
+ * What waits for conversion work to be resumed, for the notice under "Needs
+ * attention" while it is held (axis_conversions_is_held()).
+ */
+gboolean
+axis_conversions_held_work(
+	AxisConversions  *self,
+	guint             deadline_ms,
+	guint64          *jobs,
+	guint64          *runs,
+	GError          **error
+);
+
 /* Called after a resume (any thread): the job queue is woken. */
 void
 axis_conversions_set_on_resume(
@@ -1148,6 +1168,32 @@ gboolean
 axis_conversions_trial_revisions(
 	AxisConversions  *self,
 	GPtrArray       **rows,
+	GError          **error
+);
+
+/**
+ * axis_conversions_versions_waiting:
+ * @deadline_ms: how long its one statement may take in all
+ *   (axis_db_pool_query_bounded())
+ * @result: (out) (transfer full): one row for each current version of a
+ *   video profile that is not archived, is not proven and has trials: its id,
+ *   its name, its number, its passed trials on different files, its trials
+ *   rejected by a check of the converted file that count against it
+ *   (axis_conversion_bad_trial_sql()), the highest id of those, and when the
+ *   latest of them finished (seconds since 1970, 0 for none)
+ * @needed: (out): how many passed trials proving needs
+ *   (convert.prove_trials)
+ *
+ * The versions that wait for a person, for the notices under "Needs
+ * attention": one that may be proven by hand now (enough passed trials,
+ * none against it), and one that a rejected trial keeps from it.
+ */
+gboolean
+axis_conversions_versions_waiting(
+	AxisConversions  *self,
+	guint             deadline_ms,
+	AxisDbResult    **result,
+	guint            *needed,
 	GError          **error
 );
 

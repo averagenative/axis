@@ -318,6 +318,26 @@ axis_outbound_may_apply(AxisOutboundTraffic traffic);
 void
 axis_outbound_read(AxisOutboundState *state);
 
+/**
+ * axis_outbound_get_last:
+ * @state: (out): the state the last read found (zeroed when there is none)
+ * @not_up_since_us: (out) (optional): while that state is not up, since when
+ *   (real time, microseconds) no read has found the interface up: one outage
+ *   whatever the reason became meanwhile; 0 while it is up
+ *
+ * What the reads already made found, without reading the system: for the
+ * notice under "Needs attention", which may not wait on anything but its
+ * database.  Any thread.
+ *
+ * Returns: %FALSE when no binding is configured, or none was read since it
+ *   was
+ */
+gboolean
+axis_outbound_get_last(
+	AxisOutboundState *state,
+	gint64            *not_up_since_us
+);
+
 /* While the default main context runs: reads the state every
  * AXIS_OUTBOUND_WATCH_SECONDS, so that a change is logged when it happens
  * and not at the next request.  Nothing when no binding is configured. */

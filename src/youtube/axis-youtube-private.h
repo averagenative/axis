@@ -38,6 +38,10 @@ struct _AxisYoutube
 	gchar                *version_text;	/* (lock) */
 	GMutex                look_lock;	/* held by the one look at a time */
 	gint                  runs;	/* atomic */
+	/* (lock) What the last look at yt-dlp's program and folders found
+	 * (axis_youtube_get_trouble()): AXIS_YOUTUBE_RUNS, _NO_PROGRAM or
+	 * _FOLDERS; AXIS_YOUTUBE_NOT_KNOWN before the first. */
+	AxisYoutubeTrouble    local_trouble;
 };
 
 /* What a run of yt-dlp needs from the settings, read once for it. */

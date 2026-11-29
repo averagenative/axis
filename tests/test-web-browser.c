@@ -515,6 +515,76 @@ test_dashboard_attention(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&list);
 }
 
+/* A scan of the root that ended incomplete for @reason, as its last. */
+static void
+end_incomplete(
+	Fixture     *fx,
+	const gchar *reason
+){
+	execf(fx, "INSERT INTO library_scan (root_id, generation, trigger, status, reason, finished_at) SELECT %"
+		G_GINT64_FORMAT ", max(generation) + 1, 'schedule', 'incomplete', '%s', now() FROM library_scan WHERE root_id = %"
+		G_GINT64_FORMAT, fx->root, reason, fx->root);
+	execf(fx, "UPDATE library_root_state SET last_scan_id = (SELECT max(id) FROM library_scan),"
+		" generation = (SELECT max(generation) FROM library_scan WHERE root_id = %" G_GINT64_FORMAT ") WHERE root_id = %"
+		G_GINT64_FORMAT, fx->root, fx->root);
+}
+
+/* Spec (attention): A library scan that ended incomplete
+ * (attention-missing-sources).  After a complete one, a scan that ended
+ * incomplete for a reason a person can act on is "Worth a look", naming the
+ * reason and linking to the folder; one cut short by a stop is none; one
+ * scanned again is kept as it was; a complete scan ends it. */
+static void
+test_last_scan_incomplete(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply board;
+	g_autofree gchar *link = NULL;
+
+	SKIP_WITHOUT_DB(fx);
+	tree(fx);
+	scan_now(fx);
+	axis_test_web_read_attention(fx->web);
+	board = get_as(fx, fx->admin, "/attention");
+	assert_contains(board.body, "Nothing needs attention.");
+	axis_test_reply_clear(&board);
+
+	/* Cut short by a stop: the next scan comes by itself. */
+	end_incomplete(fx, "shutdown");
+	axis_test_web_read_attention(fx->web);
+	board = get_as(fx, fx->admin, "/attention");
+	assert_lacks(board.body, "ended incomplete");
+	axis_test_reply_clear(&board);
+
+	end_incomplete(fx, "root_empty");
+	axis_test_web_read_attention(fx->web);
+	board = get_as(fx, fx->admin, "/attention");
+	assert_contains(board.body, "id=\"attention-look\"");
+	assert_contains(board.body, "<span>The last scan of 1 library folder ended incomplete. The library folder was empty "
+		"while Axis had files on record in it. Axis keeps what its last complete scan found, and does not know what "
+		"changed since.</span>");
+	link = g_strdup_printf("<a href=\"/storage/roots/%" G_GINT64_FORMAT "\">Open the library folder</a>", fx->root);
+	assert_contains(board.body, link);
+	assert_lacks(board.body, "never completely scanned");
+	axis_test_reply_clear(&board);
+
+	/* Scanned again, the scan running: kept as it was. */
+	execf(fx, "INSERT INTO job (kind, queue, max_attempts, dedupe_key) VALUES ('" AXIS_LIBRARY_SCAN_KIND "', 'scan',"
+		" 1, '" AXIS_LIBRARY_SCAN_KIND ":volume:' || %" G_GINT64_FORMAT ")", fx->volume);
+	axis_test_web_read_attention(fx->web);
+	board = get_as(fx, fx->admin, "/attention");
+	assert_contains(board.body, "The last scan of 1 library folder ended incomplete.");
+	axis_test_reply_clear(&board);
+	execf(fx, "DELETE FROM job WHERE kind = '" AXIS_LIBRARY_SCAN_KIND "'");
+
+	/* A scan that ends complete: gone. */
+	scan_now(fx);
+	axis_test_web_read_attention(fx->web);
+	board = get_as(fx, fx->admin, "/attention");
+	assert_lacks(board.body, "ended incomplete");
+	assert_contains(board.body, "Nothing needs attention.");
+	axis_test_reply_clear(&board);
+}
+
 /* ── The overview ───────────────────────────────────────────────── */
 
 /* Spec: Overview. */
@@ -1733,6 +1803,7 @@ main(int argc, char **argv)
 #define ADD(path, func) g_test_add(path, Fixture, NULL, fixture_setup, func, fixture_teardown)
 	ADD("/web/browser/overview", test_overview);
 	ADD("/web/browser/dashboard-attention", test_dashboard_attention);
+	ADD("/web/browser/last-scan-incomplete", test_last_scan_incomplete);
 	ADD("/web/browser/offline-volume", test_offline_volume);
 	ADD("/web/browser/folder", test_folder_view);
 	ADD("/web/browser/folder-paging", test_folder_paging);

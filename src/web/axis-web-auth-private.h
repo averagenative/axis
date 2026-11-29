@@ -105,6 +105,12 @@ struct _AxisWebAuth
 	guint              forwarding_seen;	/* how many, while it was the one */
 	gboolean           forwarding_mixed;	/* they came from more than one */
 	gboolean           forwarding_logged;
+	/* The hint as a thread that is not the main loop may read it (the
+	 * notice under "Needs attention"): */
+	GMutex             forwarding_lock;
+	gchar             *forwarding_shown;	/* (forwarding_lock) the one address while the hint holds */
+	gint64             forwarding_shown_us;	/* (forwarding_lock) since when, real time */
+	gboolean           forwarding_settled;	/* (forwarding_lock) it holds, or never will in this run */
 	gchar             *setup_token;	/* while no account exists */
 	GThreadPool       *workers;
 	GThread           *warmup;		/* makes the dummy hash at start */
@@ -466,6 +472,20 @@ axis_web_auth_note_forwarded(
  */
 gchar *
 axis_web_auth_forwarding_hint(AxisWebAuth *self);
+
+/*
+ * The forwarding hint as any thread may read it: *@peer (transfer full) is
+ * the one private address while every forwarded request came from it and
+ * AXIS_FORWARDING_HINT_REQUESTS have (else %NULL), *@since_us when that
+ * began (real time).  Returns %FALSE while it cannot be said yet: fewer such
+ * requests than that, all from one private address, and no proxy trusted.
+ */
+gboolean
+axis_web_auth_forwarding_state(
+	AxisWebAuth  *self,
+	gchar       **peer,
+	gint64       *since_us
+);
 
 /* ── Page parts ───────────────────────────────────────────────── */
 

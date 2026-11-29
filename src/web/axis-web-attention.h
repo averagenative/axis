@@ -114,6 +114,11 @@ G_BEGIN_DECLS
  * apart. */
 #define AXIS_ATTENTION_TITLES_FLOOR_S  (5 * 60)
 
+/* The wait of the sources added by attention-missing-sources, a constant as
+ * the others are: the outbound interface is read every few seconds, and a VPN
+ * that reconnects is usually back within a minute or two. */
+#define AXIS_ATTENTION_OUTBOUND_WAIT_S (10 * 60)
+
 /**
  * AxisAttentionLevel:
  * @AXIS_ATTENTION_LOOK: "Worth a look": something is degraded and the rest

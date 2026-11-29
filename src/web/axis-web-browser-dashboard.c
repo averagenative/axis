@@ -183,6 +183,79 @@ unscanned_source(
 	return TRUE;
 }
 
+/*
+ * The library folders whose last scan ended incomplete after one had ended
+ * complete (attention-missing-sources): the index keeps what the complete one
+ * found, and no file is taken as gone, but what changed since is not known.
+ * Only for the reasons a person can do something about: reading errors, the
+ * folder missing, replaced or empty, a filesystem that stopped answering, a
+ * scan that failed.  Not for a scan that was cancelled, cut short by a stop
+ * or a kill, or waited for another scan of its disk (the next scan comes by
+ * itself), nor for a disk that is away (its own notice).  A folder that was
+ * never completely scanned is library.unscanned's.  As there, a folder whose
+ * disk is away, or that is being scanned again, cannot be said of, and while
+ * the only such folders are those the notice stays as it was.  "newest" is
+ * the highest folder among them: the same folder ending incomplete again is
+ * not a new occurrence.
+ */
+static gboolean
+incomplete_source(
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	gpointer                     user_data,
+	GError                     **error
+){
+	AxisWebBrowser *self = user_data;
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *text = NULL;
+	AxisAttentionItem *item;
+	AxisScanReason reason = AXIS_SCAN_REASON_FAILED;
+	gint64 n = 0;
+	gint64 newest = 0;
+	gint64 unsure = 0;
+
+	if (!axis_db_pool_query_bounded(axis_storage_get_pool(self->storage),
+	        "SELECT count(*) FILTER (WHERE NOT u.unsure), coalesce(max(u.id) FILTER (WHERE NOT u.unsure), 0),"
+	        " count(*) FILTER (WHERE u.unsure), (array_agg(u.reason ORDER BY u.id DESC) FILTER (WHERE NOT u.unsure))[1]"
+	        " FROM (SELECT r.id, ls.reason, (v.state IN ('offline', 'mismatch')"
+	        "   OR EXISTS (SELECT 1 FROM job j WHERE j.dedupe_key = '" AXIS_LIBRARY_SCAN_KIND ":volume:' || r.volume_id"
+	        "    AND j.state IN ('queued', 'running'))) AS unsure"
+	        "  FROM library_root r JOIN volume v ON v.id = r.volume_id"
+	        "  JOIN library_root_state s ON s.root_id = r.id"
+	        "  JOIN library_scan ls ON ls.id = s.last_scan_id"
+	        "  WHERE s.last_complete_scan_id IS NOT NULL AND s.last_scan_id <> s.last_complete_scan_id"
+	        "  AND ls.status = 'incomplete'"
+	        "  AND ls.reason IN ('io_errors', 'root_missing', 'root_changed', 'root_empty', 'stalled', 'failed')) u",
+	        reading->deadline_ms, &result, error))
+		return FALSE;
+	axis_db_result_get_int64(result, 0, 0, &n);
+	axis_db_result_get_int64(result, 0, 1, &newest);
+	axis_db_result_get_int64(result, 0, 2, &unsure);
+	if (n <= 0) {
+		if (unsure > 0)
+			axis_attention_not_known(items, "library.incomplete", NULL);
+		return TRUE;
+	}
+	item = axis_attention_item_new("library.incomplete", "", AXIS_ATTENTION_LOOK, (guint64)n, newest);
+	if (n == 1) {
+		g_autofree gchar *href = g_strdup_printf("/storage/roots/%" G_GINT64_FORMAT, newest);
+
+		if (!axis_scan_reason_from_string(axis_db_result_get_text(result, 0, 3), &reason) ||
+		    reason == AXIS_SCAN_REASON_NONE)
+			reason = AXIS_SCAN_REASON_FAILED;
+		text = g_strdup_printf("The last scan of 1 library folder ended incomplete. %s Axis keeps what its last "
+			"complete scan found, and does not know what changed since.", axis_scan_reason_describe(reason));
+		axis_attention_item_link(item, href, "Open the library folder");
+	} else {
+		text = g_strdup_printf("The last scans of %" G_GINT64_FORMAT " library folders ended incomplete. Axis keeps "
+			"what their last complete scans found, and does not know what changed since.", n);
+		axis_attention_item_link(item, "/library", "Open Library");
+	}
+	axis_attention_item_say(item, text, NULL, NULL);
+	g_ptr_array_add(items, item);
+	return TRUE;
+}
+
 void
 axis_web_browser_register_dashboard(
 	AxisWebBrowser *self,
@@ -191,4 +264,5 @@ axis_web_browser_register_dashboard(
 	axis_web_add_attention_source(web, "the files Axis could not read", unread_source, self);
 	axis_web_add_attention_source(web, "the files that were not found", missing_source, self);
 	axis_web_add_attention_source(web, "the library folders' scans", unscanned_source, self);
+	axis_web_add_attention_source(web, "the library folders' last scans", incomplete_source, self);
 }

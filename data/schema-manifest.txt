@@ -2687,6 +2687,7 @@ index	movie_file.movie_file_movie	unique=no	definition=USING btree (movie_id)	va
 index	movie_grab.movie_grab_age	unique=no	definition=USING btree (closed_at, id) WHERE (closed_at IS NOT NULL)	valid=yes
 index	movie_grab.movie_grab_candidate	unique=no	definition=USING btree (candidate_id) WHERE (candidate_id IS NOT NULL)	valid=yes
 index	movie_grab.movie_grab_download	unique=no	definition=USING btree (download_id) WHERE (download_id IS NOT NULL)	valid=yes
+index	movie_grab.movie_grab_hand_failed	unique=no	definition=USING btree (movie_id, id) WHERE ((set_aside = 'hand'::text) AND (close_reason = ANY (ARRAY['failed'::text, 'stalled'::text, 'gone'::text, 'not_taken'::text])))	valid=yes
 index	movie_grab.movie_grab_movie	unique=no	definition=USING btree (movie_id, id DESC)	valid=yes
 index	movie_grab.movie_grab_one_open	unique=yes	definition=USING btree (movie_id) WHERE (closed_at IS NULL)	valid=yes
 index	movie_grab.movie_grab_search	unique=no	definition=USING btree (search_id) WHERE (search_id IS NOT NULL)	valid=yes
@@ -2728,6 +2729,7 @@ index	series_grab.series_grab_age	unique=no	definition=USING btree (closed_at, i
 index	series_grab.series_grab_candidate	unique=no	definition=USING btree (candidate_id) WHERE (candidate_id IS NOT NULL)	valid=yes
 index	series_grab.series_grab_download	unique=no	definition=USING btree (download_id) WHERE (download_id IS NOT NULL)	valid=yes
 index	series_grab.series_grab_for_episode	unique=no	definition=USING btree (episode_id) WHERE (episode_id IS NOT NULL)	valid=yes
+index	series_grab.series_grab_hand_failed	unique=no	definition=USING btree (series_id, id) WHERE ((set_aside = 'hand'::text) AND (close_reason = ANY (ARRAY['failed'::text, 'stalled'::text, 'gone'::text, 'not_taken'::text])))	valid=yes
 index	series_grab.series_grab_open	unique=no	definition=USING btree (series_id) WHERE (closed_at IS NULL)	valid=yes
 index	series_grab.series_grab_search	unique=no	definition=USING btree (search_id) WHERE (search_id IS NOT NULL)	valid=yes
 index	series_grab.series_grab_series	unique=no	definition=USING btree (series_id, id DESC)	valid=yes

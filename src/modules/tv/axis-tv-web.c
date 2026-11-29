@@ -3092,6 +3092,75 @@ attention_source(
 	return TRUE;
 }
 
+/*
+ * The series with a release chosen by hand that failed
+ * (attention-missing-sources): a person's Grab this one whose download then
+ * failed, stalled, vanished or was not taken (AXIS_ACQUIRE_HAND_FAILED_SQL).
+ * No search follows it: the next release is chosen by hand too, so it is
+ * "Waiting for you" at once.  Counted while that grab is the latest word for
+ * one of its episodes that is still the series': no grab of that episode came
+ * after it, and no automatic search of the episode, its season or the whole
+ * series finished after it closed (a manual search is a person's look, and
+ * changes nothing).  A grab of other episodes does not end it.  One statement
+ * over the partial index series_grab_hand_failed (0089), whose rows are the
+ * handful such grabs, each looked up through its episodes
+ * (series_grab_episode_episode) and the series' searches
+ * (series_search_series).  "newest" is the highest grab id among them.
+ */
+static gboolean
+hand_source(
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	gpointer                     user_data,
+	GError                     **error
+){
+	AxisTv *self = user_data;
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *href = NULL;
+	AxisAttentionItem *item;
+	gint64 n = 0;
+	gint64 newest = 0;
+	gint64 series = 0;
+	gint64 since = 0;
+
+	if (!axis_db_pool_query_bounded(self->pool,
+	        "SELECT count(DISTINCT g.series_id), coalesce(max(g.id), 0), coalesce(min(g.series_id), 0),"
+	        " coalesce(floor(extract(epoch FROM max(g.closed_at)))::bigint, 0)"
+	        " FROM series_grab g WHERE " AXIS_ACQUIRE_HAND_FAILED_SQL
+	        " AND EXISTS (SELECT 1 FROM series_grab_episode ge JOIN series_episode e ON e.id = ge.episode_id"
+	        "  WHERE ge.grab_id = g.id AND e.gone_at IS NULL"
+	        "  AND NOT EXISTS (SELECT 1 FROM series_grab_episode ne WHERE ne.episode_id = ge.episode_id"
+	        "   AND ne.grab_id > g.id)"
+	        "  AND NOT EXISTS (SELECT 1 FROM series_search s WHERE s.series_id = g.series_id AND s.cause <> 'list'"
+	        "   AND s.finished_at > g.closed_at AND (s.scope = 'series' OR (s.scope = 'season'"
+	        "   AND s.season_number = e.season_number) OR s.episode_id = e.id)))", reading->deadline_ms, &result,
+	        error))
+		return FALSE;
+	axis_db_result_get_int64(result, 0, 0, &n);
+	axis_db_result_get_int64(result, 0, 1, &newest);
+	axis_db_result_get_int64(result, 0, 2, &series);
+	axis_db_result_get_int64(result, 0, 3, &since);
+	if (n <= 0)
+		return TRUE;
+	text = n == 1 ? g_strdup("The release chosen by hand for 1 series failed to download, and no search follows it: "
+			"Axis leaves the next choice to a person. Choose another release from the series' manual search.") :
+		g_strdup_printf("The releases chosen by hand for %" G_GINT64_FORMAT " series failed to download, and no "
+			"search follows them: Axis leaves the next choice to a person. Choose another release from each series' "
+			"manual search.", n);
+	item = axis_attention_item_new("tv.hand_failed", "", AXIS_ATTENTION_WAITING, (guint64)n, newest);
+	axis_attention_item_say(item, text, NULL, NULL);
+	if (n == 1) {
+		href = g_strdup_printf("/series/%" G_GINT64_FORMAT, series);
+		axis_attention_item_link(item, href, "Open the series");
+	} else {
+		axis_attention_item_link(item, "/series/history", "Open TV, History");
+	}
+	item->since_us = since * G_USEC_PER_SEC;
+	g_ptr_array_add(items, item);
+	return TRUE;
+}
+
 /* ── The routes ─────────────────────────────────────────────────── */
 
 void
@@ -3103,6 +3172,7 @@ axis_tv_web_register(
 	axis_web_add_dashboard_part(web, dash_collect, dash_render, dash_free, self);
 	axis_web_set_dashboard_part_card(web, AXIS_WEB_DASHBOARD_COMING_IN);
 	axis_web_add_attention_source(web, "the series", attention_source, self);
+	axis_web_add_attention_source(web, "the series' grabs by hand", hand_source, self);
 	/* Before "/series/:id": the first route that matches answers. */
 	axis_web_block_register(web, &block_info, self);
 	axis_tv_web_register_pages(self, web);

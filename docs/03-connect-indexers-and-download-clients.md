@@ -148,6 +148,14 @@ allowance of files is used up.", or "It serves its files from another address:
 accept it on its page." An address that starts with `http` shows a
 **Not encrypted** badge: the key crosses the network in the clear.
 
+Two of these problems also have a notice under **Needs attention**, so that
+you see them from any page: a Newznab, Torznab or Prowlarr indexer that has
+no API key and has not worked without one, and a Newznab or Torznab indexer
+whose capabilities Axis could not read, which Axis searches by words only.
+Each notice goes away by itself when you add the key, or when a later
+reading of the capabilities works. See
+[See what needs your attention](19-see-what-needs-your-attention.md).
+
 To try a search, open **Indexers**, then **Search every indexer**. In **Look
 for**, pick **A movie**, enter a title in **Title or words**, and select
 **Search every indexer**. The page lists each release

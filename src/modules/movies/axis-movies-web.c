@@ -1673,6 +1673,69 @@ attention_source(
 	return TRUE;
 }
 
+/*
+ * The movies whose release chosen by hand failed (attention-missing-sources):
+ * a person's Grab this one whose download then failed, stalled, vanished or
+ * was not taken (AXIS_ACQUIRE_HAND_FAILED_SQL).  No search follows it: the
+ * next release is chosen by hand too, so it is "Waiting for you" at once.
+ * Counted while that grab is the movie's latest word: no grab of the movie
+ * came after it, and no automatic search of it finished after it closed (a
+ * manual search is a person's look, and changes nothing).  A grab by hand
+ * that worked, any later grab, a later search, the movie removed and the
+ * history's keeping time end it.  One statement over the partial index
+ * movie_grab_hand_failed (0089), whose rows are the handful such grabs, each
+ * looked up against movie_grab_movie and movie_search_movie.  "newest" is
+ * the highest grab id among them: another failure is a new occurrence.
+ */
+static gboolean
+hand_source(
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	gpointer                     user_data,
+	GError                     **error
+){
+	AxisMovies *self = user_data;
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *href = NULL;
+	AxisAttentionItem *item;
+	gint64 n = 0;
+	gint64 newest = 0;
+	gint64 movie = 0;
+	gint64 since = 0;
+
+	if (!axis_db_pool_query_bounded(self->pool,
+	        "SELECT count(DISTINCT g.movie_id), coalesce(max(g.id), 0), coalesce(min(g.movie_id), 0),"
+	        " coalesce(floor(extract(epoch FROM max(g.closed_at)))::bigint, 0)"
+	        " FROM movie_grab g WHERE " AXIS_ACQUIRE_HAND_FAILED_SQL
+	        " AND NOT EXISTS (SELECT 1 FROM movie_grab n WHERE n.movie_id = g.movie_id AND n.id > g.id)"
+	        " AND NOT EXISTS (SELECT 1 FROM movie_search s WHERE s.movie_id = g.movie_id AND s.cause <> 'list'"
+	        "  AND s.finished_at > g.closed_at)", reading->deadline_ms, &result, error))
+		return FALSE;
+	axis_db_result_get_int64(result, 0, 0, &n);
+	axis_db_result_get_int64(result, 0, 1, &newest);
+	axis_db_result_get_int64(result, 0, 2, &movie);
+	axis_db_result_get_int64(result, 0, 3, &since);
+	if (n <= 0)
+		return TRUE;
+	text = n == 1 ? g_strdup("The release chosen by hand for 1 movie failed to download, and no search follows it: "
+			"Axis leaves the next choice to a person. Choose another release from the movie's manual search.") :
+		g_strdup_printf("The releases chosen by hand for %" G_GINT64_FORMAT " movies failed to download, and no "
+			"search follows them: Axis leaves the next choice to a person. Choose another release from each movie's "
+			"manual search.", n);
+	item = axis_attention_item_new("movies.hand_failed", "", AXIS_ATTENTION_WAITING, (guint64)n, newest);
+	axis_attention_item_say(item, text, NULL, NULL);
+	if (n == 1) {
+		href = g_strdup_printf("/films/%" G_GINT64_FORMAT, movie);
+		axis_attention_item_link(item, href, "Open the movie");
+	} else {
+		axis_attention_item_link(item, "/films/history", "Open Movies, History");
+	}
+	item->since_us = since * G_USEC_PER_SEC;
+	g_ptr_array_add(items, item);
+	return TRUE;
+}
+
 /* ── The routes ─────────────────────────────────────────────────── */
 
 void
@@ -1684,6 +1747,7 @@ axis_movies_web_register(
 	axis_web_add_dashboard_part(web, dash_collect, dash_render, dash_free, self);
 	axis_web_set_dashboard_part_card(web, AXIS_WEB_DASHBOARD_COMING_IN);
 	axis_web_add_attention_source(web, "the movies", attention_source, self);
+	axis_web_add_attention_source(web, "the movies' grabs by hand", hand_source, self);
 	/* Before any route with a parameter in its place: the first route that
 	 * matches answers. */
 	axis_web_block_register(web, &block_info, self);

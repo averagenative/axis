@@ -22,6 +22,7 @@
 #include "jobs/axis-job-registry.h"
 #include "library/axis-library-name.h"
 #include "web/axis-web.h"
+#include "web/axis-web-attention.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
 #include "web/axis-web-conversion-runs.h"
@@ -2295,6 +2296,195 @@ static const gchar *const retry_elsewhere[] = {
 	NULL
 };
 
+/* ── What needs attention ───────────────────────────────────────── */
+
+/*
+ * Conversion work held after a restart (attention-missing-sources): while
+ * convert.wait_after_start holds it (axis_conversions_is_held(), in memory),
+ * nothing is encoded, checked or measured for conversions until a person
+ * resumes it, so it is "Waiting for you" at once, but only while something
+ * waits for it: a job of conversion work, or a conversion run that is started.
+ * A hold with nothing behind it is no notice (a restart of a server whose
+ * conversions are idle).  The resume, or the last of that work ending some
+ * other way (cancelled), ends it.  One statement, only while the work is
+ * held, over the jobs that wait (job_live_idx) and the few rows of
+ * conversion_run.  "newest" is the second the hold began: each start is a new
+ * occurrence.
+ */
+static gboolean
+held_source(
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	gpointer                     user_data,
+	GError                     **error
+){
+	AxisWebConversions *self = user_data;
+	g_autofree gchar *what = NULL;
+	g_autofree gchar *text = NULL;
+	AxisAttentionItem *item;
+	guint64 jobs = 0;
+	guint64 runs = 0;
+	gint64 since = 0;
+
+	if (!axis_conversions_is_held(self->conversions, &since))
+		return TRUE;
+	if (!axis_conversions_held_work(self->conversions, reading->deadline_ms, &jobs, &runs, error))
+		return FALSE;
+	if (jobs + runs == 0)
+		return TRUE;
+	if (jobs > 0 && runs > 0)
+		what = g_strdup_printf("%" G_GUINT64_FORMAT " conversion job%s and %" G_GUINT64_FORMAT " conversion run%s wait",
+			jobs, jobs == 1 ? "" : "s", runs, runs == 1 ? "" : "s");
+	else if (jobs > 0)
+		what = g_strdup_printf("%" G_GUINT64_FORMAT " conversion job%s", jobs, jobs == 1 ? " waits" : "s wait");
+	else
+		what = g_strdup_printf("%" G_GUINT64_FORMAT " conversion run%s", runs, runs == 1 ? " waits" : "s wait");
+	text = g_strdup_printf("Conversion work has been paused since Axis started, as the setting \"Conversion work waits "
+		"after a restart\" says: %s until you select Resume conversion work on the Conversions page.", what);
+	item = axis_attention_item_new("conversion.held", "", AXIS_ATTENTION_WAITING, jobs + runs, since / G_USEC_PER_SEC);
+	axis_attention_item_say(item, text, NULL, NULL);
+	axis_attention_item_link(item, "/conversions", "Open Conversions");
+	item->since_us = since;
+	g_ptr_array_add(items, item);
+	return TRUE;
+}
+
+/*
+ * The profile versions that wait for a person (attention-missing-sources),
+ * from one statement over the current versions of the video profiles in use
+ * that are not proven, and their trials (axis_conversions_versions_waiting()):
+ *
+ *   waits to be    enough passed trials on different files
+ *   proved         (convert.prove_trials) and none rejected against it: only a
+ *                  person proves a version, after playing the trial files, so
+ *                  it is "Waiting for you" at once.  Proving it, a rejected
+ *                  trial, a new version of the profile or fewer passed trials
+ *                  (a trial file removed and its record gone) end it.
+ *   rejected       a trial of it rejected by a check of the converted file
+ *   trials         itself that counts against it: it cannot be proven until a
+ *                  person looks (and sets the trial aside when the profile is
+ *                  not to blame, or changes the profile).  "Waiting for you".
+ *                  "newest" is the highest such trial: another rejection is a
+ *                  new occurrence.
+ *
+ * One item each, a version being one thing; more than
+ * AXIS_ATTENTION_MAX_OF_A_KIND of a kind are one notice with their number.
+ */
+static gboolean
+versions_source(
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	gpointer                     user_data,
+	GError                     **error
+){
+	AxisWebConversions *self = user_data;
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(GArray) provable = g_array_new(FALSE, FALSE, sizeof(guint));
+	g_autoptr(GArray) rejected = g_array_new(FALSE, FALSE, sizeof(guint));
+	guint needed = 0;
+	guint i;
+
+	if (!axis_conversions_versions_waiting(self->conversions, reading->deadline_ms, &result, &needed, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		gint64 passed = 0;
+		gint64 bad = 0;
+
+		axis_db_result_get_int64(result, i, 3, &passed);
+		axis_db_result_get_int64(result, i, 4, &bad);
+		if (bad > 0)
+			g_array_append_val(rejected, i);
+		else if (needed > 0 && passed >= (gint64)needed)
+			g_array_append_val(provable, i);
+	}
+
+	if (provable->len > AXIS_ATTENTION_MAX_OF_A_KIND) {
+		g_autofree gchar *text = g_strdup_printf("%u conversion profile versions passed enough trials and wait for you "
+			"to prove them, after playing their trial files.", provable->len);
+		AxisAttentionItem *item = axis_attention_item_new("conversion.provable", "", AXIS_ATTENTION_WAITING,
+			provable->len, 0);
+
+		axis_attention_item_say(item, text, NULL, NULL);
+		axis_attention_item_link(item, "/conversions", "Open Conversions");
+		g_ptr_array_add(items, item);
+	} else {
+		for (i = 0; i < provable->len; i++) {
+			guint row = g_array_index(provable, guint, i);
+			g_autofree gchar *subject = g_strdup(axis_db_result_get_text(result, row, 0));
+			g_autofree gchar *href = g_strdup_printf("/conversions/prove/%s", subject);
+			g_autofree gchar *label = NULL;
+			g_autofree gchar *tail = NULL;
+			gint64 number = 0;
+			gint64 passed = 0;
+			AxisAttentionItem *item;
+
+			axis_db_result_get_int64(result, row, 2, &number);
+			axis_db_result_get_int64(result, row, 3, &passed);
+			label = profile_label(axis_db_result_get_text(result, row, 1), (gint)number);
+			tail = g_strdup_printf(" passed %" G_GINT64_FORMAT " trials on different files and waits for you to prove it, "
+				"after playing its trial files. Until then it makes trials only, and replaces no file.", passed);
+			item = axis_attention_item_new("conversion.provable", subject, AXIS_ATTENTION_WAITING, 1, 0);
+			axis_attention_item_say(item, "The conversion profile version ", label, tail);
+			axis_attention_item_link(item, href, "Open the proving page");
+			g_ptr_array_add(items, item);
+		}
+	}
+
+	if (rejected->len > AXIS_ATTENTION_MAX_OF_A_KIND) {
+		g_autofree gchar *text = g_strdup_printf("%u conversion profile versions have trials rejected by a check of the "
+			"converted file, so they cannot be proven. Look at each trial.", rejected->len);
+		AxisAttentionItem *item = axis_attention_item_new("conversion.trial_rejected", "", AXIS_ATTENTION_WAITING,
+			rejected->len, 0);
+		gint64 newest = 0;
+
+		for (i = 0; i < rejected->len; i++) {
+			gint64 one = 0;
+
+			axis_db_result_get_int64(result, g_array_index(rejected, guint, i), 5, &one);
+			newest = MAX(newest, one);
+		}
+		item->newest = newest;
+		axis_attention_item_say(item, text, NULL, NULL);
+		axis_attention_item_link(item, "/conversions", "Open Conversions");
+		g_ptr_array_add(items, item);
+		return TRUE;
+	}
+	for (i = 0; i < rejected->len; i++) {
+		guint row = g_array_index(rejected, guint, i);
+		g_autofree gchar *label = NULL;
+		g_autofree gchar *tail = NULL;
+		g_autofree gchar *href = NULL;
+		gint64 number = 0;
+		gint64 bad = 0;
+		gint64 trial = 0;
+		gint64 finished = 0;
+		AxisAttentionItem *item;
+
+		axis_db_result_get_int64(result, row, 2, &number);
+		axis_db_result_get_int64(result, row, 4, &bad);
+		axis_db_result_get_int64(result, row, 5, &trial);
+		axis_db_result_get_int64(result, row, 6, &finished);
+		label = profile_label(axis_db_result_get_text(result, row, 1), (gint)number);
+		tail = bad == 1 ? g_strdup(" has a trial rejected by a check of the converted file, so it cannot be proven. "
+				"Look at the trial: set it aside if the profile is not to blame, or change the profile.") :
+			g_strdup_printf(" has %" G_GINT64_FORMAT " trials rejected by a check of the converted file, so it cannot "
+				"be proven. Look at each trial: set one aside if the profile is not to blame, or change the profile.",
+				bad);
+		item = axis_attention_item_new("conversion.trial_rejected", axis_db_result_get_text(result, row, 0),
+			AXIS_ATTENTION_WAITING, (guint64)bad, trial);
+		axis_attention_item_say(item, "The conversion profile version ", label, tail);
+		if (bad == 1) {
+			href = g_strdup_printf("/conversions/%" G_GINT64_FORMAT, trial);
+			axis_attention_item_link(item, href, "Open the trial");
+		} else {
+			axis_attention_item_link(item, "/conversions", "Open Conversions");
+		}
+		item->since_us = finished * G_USEC_PER_SEC;
+		g_ptr_array_add(items, item);
+	}
+	return TRUE;
+}
+
 static void
 register_routes(
 	AxisWeb  *web,
@@ -2302,6 +2492,8 @@ register_routes(
 ){
 	AxisWebConversions *self = user_data;
 
+	axis_web_add_attention_source(web, "the conversion work that is held", held_source, self);
+	axis_web_add_attention_source(web, "the conversion profile versions' trials", versions_source, self);
 	/* The conversion runs first: "/conversions/runs" is no conversion's id. */
 	axis_web_runs_register(self->runs_ui, web);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/conversions", AXIS_WEB_ROUTE_ADMIN, handle_list, self);

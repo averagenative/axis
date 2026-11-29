@@ -595,6 +595,40 @@ axis_conversions_is_held(
 	return held;
 }
 
+gboolean
+axis_conversions_held_work(
+	AxisConversions  *self,
+	guint             deadline_ms,
+	guint64          *jobs,
+	guint64          *runs,
+	GError          **error
+){
+	const gchar *const *kinds = axis_conversion_held_kinds();
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *sql = NULL;
+	GString *list = g_string_new(NULL);
+	gint64 n_jobs = 0;
+	gint64 n_runs = 0;
+	guint i;
+
+	g_return_val_if_fail(self != NULL && jobs != NULL && runs != NULL, FALSE);
+
+	*jobs = *runs = 0;
+	/* The kinds are constants of this build ([a-z.]), not input. */
+	for (i = 0; kinds[i] != NULL; i++)
+		g_string_append_printf(list, "%s'%s'", i > 0 ? ", " : "", kinds[i]);
+	sql = g_strdup_printf("SELECT (SELECT count(*) FROM job WHERE kind IN (%s) AND state = 'queued'),"
+		" (SELECT count(*) FROM conversion_run WHERE state = 'running')", list->str);
+	g_string_free(list, TRUE);
+	if (!axis_db_pool_query_bounded(self->pool, sql, deadline_ms, &result, error))
+		return FALSE;
+	axis_db_result_get_int64(result, 0, 0, &n_jobs);
+	axis_db_result_get_int64(result, 0, 1, &n_runs);
+	*jobs = (guint64)MAX(n_jobs, 0);
+	*runs = (guint64)MAX(n_runs, 0);
+	return TRUE;
+}
+
 void
 axis_conversions_set_on_resume(
 	AxisConversions *self,
@@ -1730,6 +1764,36 @@ axis_conversions_trial_revisions(
 	}
 	*out = list;
 	return TRUE;
+}
+
+gboolean
+axis_conversions_versions_waiting(
+	AxisConversions  *self,
+	guint             deadline_ms,
+	AxisDbResult    **result,
+	guint            *needed,
+	GError          **error
+){
+	g_autofree gchar *passed = axis_conversion_passed_trial_sql();
+	g_autofree gchar *bad = axis_conversion_bad_trial_sql();
+	g_autofree gchar *sql = NULL;
+
+	g_return_val_if_fail(self != NULL && result != NULL && needed != NULL, FALSE);
+
+	*result = NULL;
+	*needed = (guint)axis_conversion_setting_integer(self, AXIS_CONVERSION_SETTING_PROVE_TRIALS, 3);
+	/* The current version of each video profile in use, not proven, with its
+	 * trials (conversion_revision: by version, outcome and state). */
+	sql = g_strconcat("SELECT pr.id, pr.name, pr.number,"
+		" count(DISTINCT c.file_id) FILTER (WHERE c.file_id IS NOT NULL AND ", passed, "),"
+		" count(*) FILTER (WHERE ", bad, "), coalesce(max(c.id) FILTER (WHERE ", bad, "), 0),"
+		" coalesce(floor(extract(epoch FROM max(c.finished_at) FILTER (WHERE ", bad, ")))::bigint, 0)"
+		" FROM conversion_profile p JOIN conversion_profile_revision pr ON pr.id = p.current_revision_id"
+		" JOIN conversion c ON c.revision_id = pr.id AND c.outcome = 'trial'"
+		" WHERE NOT p.archived AND p.kind = 'video'"
+		" AND NOT EXISTS (SELECT 1 FROM conversion_profile_proof pf WHERE pf.revision_id = pr.id)"
+		" GROUP BY pr.id, pr.name, pr.number ORDER BY pr.id", NULL);
+	return axis_db_pool_query_bounded(self->pool, sql, deadline_ms, result, error);
 }
 
 /* ── Proving by hand ────────────────────────────────────────────── */

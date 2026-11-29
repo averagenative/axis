@@ -13,6 +13,8 @@
 
 #include <string.h>
 
+#include "web/axis-web-attention.h"
+
 #define PROXIES_PATH "/admin/proxies"
 
 static HtmxNode *
@@ -189,10 +191,53 @@ handle_proxies(
 	return axis_web_page_respond(request, "Reverse proxies", HTMX_NODE(content));
 }
 
+/*
+ * A reverse proxy that should be trusted (attention-missing-sources): no proxy
+ * is trusted, and every request with an X-Forwarded-For header so far, at
+ * least AXIS_FORWARDING_HINT_REQUESTS of them, came from one private address
+ * (the forwarding hint, axis-web-auth-device.c).  If that address is a reverse
+ * proxy, every visitor shares one login throttle and one set of limits, and
+ * only a person ends that (the setting, and a restart), so it is "Worth a
+ * look" at once.  A forwarded request from another address ends it.  The hint
+ * is known in memory only and is worked out again after each start: until
+ * enough forwarded requests have come it cannot be said, and a dismissal made
+ * before the start is kept meanwhile.  The connection limits' refusals, which
+ * the Reverse proxies page also shows, are no notice.  "newest" is when the
+ * hint began to hold.
+ */
+static gboolean
+attention_source(
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	gpointer                     user_data,
+	GError                     **error
+){
+	AxisWebAuth *self = user_data;
+	g_autofree gchar *peer = NULL;
+	AxisAttentionItem *item;
+	gint64 since = 0;
+
+	if (!axis_web_auth_forwarding_state(self, &peer, &since)) {
+		axis_attention_not_known(items, "web.proxy", NULL);
+		return TRUE;
+	}
+	if (peer == NULL)
+		return TRUE;
+	item = axis_attention_item_new("web.proxy", "", AXIS_ATTENTION_LOOK, 1, since / G_USEC_PER_SEC);
+	axis_attention_item_say(item, "Every request with an X-Forwarded-For header came from one private address, ", peer,
+		", and no reverse proxy is trusted. If it is your reverse proxy, every visitor shares one login throttle: add it "
+		"to AXIS_TRUSTED_PROXIES (trusted_proxies in the configuration file) and restart Axis.");
+	axis_attention_item_link(item, PROXIES_PATH, "Open Reverse proxies");
+	item->since_us = since;
+	g_ptr_array_add(items, item);
+	return TRUE;
+}
+
 void
 axis_web_auth_proxies_register(
 	AxisWebAuth *self,
 	AxisWeb     *web
 ){
 	axis_web_route_full(web, HTMX_METHOD_GET, PROXIES_PATH, AXIS_WEB_ROUTE_ADMIN, handle_proxies, self);
+	axis_web_add_attention_source(web, "the reverse proxies", attention_source, self);
 }

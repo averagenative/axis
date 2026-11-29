@@ -74,6 +74,7 @@ axis_web_auth_device_init(AxisWebAuth *self)
 	randombytes_buf(self->device_key, sizeof(self->device_key));
 	self->devices = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, (GDestroyNotify)g_ptr_array_unref);
 	self->device_dir_fd = -1;
+	g_mutex_init(&self->forwarding_lock);
 }
 
 void
@@ -84,6 +85,8 @@ axis_web_auth_device_clear(AxisWebAuth *self)
 		close(self->device_dir_fd);
 		self->device_dir_fd = -1;
 	}
+	g_clear_pointer(&self->forwarding_shown, g_free);
+	g_mutex_clear(&self->forwarding_lock);
 }
 
 /* The devices of @user_id, oldest first (made when @create). */
@@ -556,6 +559,19 @@ axis_web_auth_load_device_key(
 
 /* ── The forwarding hint ────────────────────────────────────────── */
 
+/* Forwarded requests came from more than one address, or from one that is
+ * not private: the hint never holds again in this run. */
+static void
+forwarding_mixed(AxisWebAuth *self)
+{
+	self->forwarding_mixed = TRUE;
+	g_mutex_lock(&self->forwarding_lock);
+	g_clear_pointer(&self->forwarding_shown, g_free);
+	self->forwarding_shown_us = 0;
+	self->forwarding_settled = TRUE;
+	g_mutex_unlock(&self->forwarding_lock);
+}
+
 void
 axis_web_auth_note_forwarded(
 	AxisWebAuth *self,
@@ -568,12 +584,12 @@ axis_web_auth_note_forwarded(
 		return;
 	if (self->forwarding_peer == NULL) {
 		if (!axis_ip_address_parse(peer, &address) || !axis_ip_address_is_private(&address)) {
-			self->forwarding_mixed = TRUE;
+			forwarding_mixed(self);
 			return;
 		}
 		self->forwarding_peer = g_strdup(peer);
 	} else if (strcmp(self->forwarding_peer, peer) != 0) {
-		self->forwarding_mixed = TRUE;
+		forwarding_mixed(self);
 		return;
 	}
 
@@ -583,9 +599,34 @@ axis_web_auth_note_forwarded(
 		return;
 
 	self->forwarding_logged = TRUE;
+	g_mutex_lock(&self->forwarding_lock);
+	g_free(self->forwarding_shown);
+	self->forwarding_shown = g_strdup(self->forwarding_peer);
+	self->forwarding_shown_us = axis_web_auth_now(self);
+	self->forwarding_settled = TRUE;
+	g_mutex_unlock(&self->forwarding_lock);
 	hint = axis_web_auth_forwarding_hint(self);
 	if (hint != NULL)
 		g_warning("%s", hint);
+}
+
+gboolean
+axis_web_auth_forwarding_state(
+	AxisWebAuth  *self,
+	gchar       **peer,
+	gint64       *since_us
+){
+	gboolean settled;
+
+	g_return_val_if_fail(self != NULL && peer != NULL && since_us != NULL, FALSE);
+
+	g_mutex_lock(&self->forwarding_lock);
+	/* A proxy trusted: nothing forwarded is noted, and nothing is to say. */
+	settled = self->forwarding_settled || axis_proxy_list_get_length(self->trusted) > 0;
+	*peer = g_strdup(self->forwarding_shown);
+	*since_us = self->forwarding_shown_us;
+	g_mutex_unlock(&self->forwarding_lock);
+	return settled;
 }
 
 gchar *

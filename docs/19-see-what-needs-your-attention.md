@@ -99,6 +99,18 @@ table gives the words of that link.
 | Series have episodes that only a person can take | Waiting for you | When the series are counted | **Open TV, Wanted** |
 | Requests wait for approval | Waiting for you | At once. The notice gives their number and how long the oldest has waited, and names no person and no title. It goes when none waits. A request that was approved automatically never appears. See [Let other people ask for titles](20-let-other-people-ask-for-titles.md). | **Open Requests** |
 | Approved requests could not be added | Waiting for you | At once, until you try again on the **Requests** page | **Open Requests** |
+| An indexer has no API key | Worth a look, or Not working when no other indexer works | At once, for a Newznab, Torznab or Prowlarr indexer whose last contact did not work. An indexer that works without a key gets no notice. | **Open the indexer** |
+| Axis could not read what an indexer can be searched by | Worth a look | At once. Axis searches the indexer by words only until a reading of its capabilities works. | **Open the indexer** |
+| No TMDb key is set, and Axis has titles from TMDb | Not working | At once, when a movie or a series that Axis manages, a linked library folder or a request needs the key. Before that, the dashboard's **Still needed** card tells you. | **Open Settings, Movie and TV details** |
+| No TheTVDB key is set, and series follow TheTVDB's numbering | Worth a look | At once | **Open Settings, Movie and TV details** |
+| A release that you chose with **Grab this one** failed to download | Waiting for you | At once. No search follows such a release, so you choose the next one too. The notice goes when the title or the episode is grabbed again, or when Axis searches for it again. A manual search does not end it. | **Open the movie** or **Open the series**; for more than one, **Open Movies, History** or **Open TV, History** |
+| YouTube is switched on and cannot run | Not working | At once, while the outbound binding holds it back, yt-dlp is not installed where its setting says, or the folders Axis keeps for yt-dlp are not as Axis keeps them | **Open YouTube downloader** |
+| Conversion work has been paused since Axis started | Waiting for you | At once, while a conversion job or a conversion run waits for it. Axis pauses conversion work at each start so that a server that stopped under the load of a conversion does not start it again by itself. See [Convert a whole library](10-convert-a-whole-library.md). | **Open Conversions** |
+| A conversion profile version waits for you to prove it | Waiting for you | At once, when enough of its trials on different files passed every check and none was rejected | **Open the proving page** |
+| A conversion profile version has a trial rejected by a check of the converted file | Waiting for you | At once, until you set the trial aside or change the profile | **Open the trial**, or **Open Conversions** for more than one |
+| The outbound interface is not up | Not working | After 10 minutes | **Open Outbound network and VPN** |
+| A reverse proxy should be trusted | Worth a look | When 10 requests with an X-Forwarded-For header have all come from one private address, and no proxy is trusted | **Open Reverse proxies** |
+| The last scan of a library folder ended incomplete | Worth a look | At once, after an earlier scan of the folder ended complete, when the scan ended because of read errors, a missing, replaced or empty folder, a filesystem that stopped answering, or a failure | **Open the library folder**, or **Open Library** for more than one |
 
 ### Releases that only you can take
 
@@ -143,17 +155,21 @@ download waits. Axis shows one notice for all of them. If you keep
 dismissed while more downloads arrive.
 
 Axis waits before it tells you about a disk, a download client, an
-indexer, a media server, a silent worker, or a finished download that
-cannot be imported, because these usually come right by themselves within
-minutes. A refused key never comes right by itself, so Axis tells you at
-once.
+indexer, a media server, a silent worker, a finished download that cannot
+be imported, or the outbound interface, because these usually come right
+by themselves within minutes. A refused key or a missing key never comes
+right by itself, so Axis tells you at once.
 
 Axis does not tell you about things that end by themselves, such as an
-indexer that asked Axis to wait, a daily allowance that is used up, or a
-download that is stalled. It also does not count a movie or a series whose
-only problem is the consequence of another notice. For example, when no
-indexer works, the indexer has a notice and the movies that could not be
-searched for do not.
+indexer that asked Axis to wait, a daily allowance that is used up, a
+download that is stalled, YouTube work that is paused after YouTube refused
+the server, or a library scan that ended because Axis was stopping. It also
+does not count a movie or a series whose only problem is the consequence of
+another notice. For example, when no indexer works, the indexer has a
+notice and the movies that could not be searched for do not. In the same
+way, an indexer without its key has the notice about its key and no notice
+for being refused, and while the outbound interface is down, an indexer
+that Axis could not reach through it has no notice of its own.
 
 Axis counts each wait from when the thing stopped working. A download
 client that stops answering and later answers with errors is one outage.
@@ -240,6 +256,11 @@ Only administrators see this card.
 | There is no notice about duplicates just after an update | The first hourly count after the update writes the number. |
 | A worker that you switch off every night has a notice every evening | A worker that is not heard from for about 10 minutes has a notice. The notice goes away after a day of silence. Dismiss it, or revoke the worker while it is not in use. |
 | The notice about failed jobs counts jobs that failed weeks ago | The notice counts every failed job that the **Jobs** page lists. Retry the jobs, or dismiss the notice. Axis removes a failed job after the keeping time for failed jobs. |
+| The notice that yt-dlp is not installed stays after you installed it | Axis looks for yt-dlp when a YouTube page opens, when it looks a video up or downloads one, and when it starts. It does not look for the notice itself. Open the **YouTube** page, and the notice goes at the next look. |
+| An indexer that refuses Axis has the notice "has no API key" instead of "refused its API key" | The indexer has no key, so its refusal is expected. Add the key in the indexer's settings. |
+| There is no notice about a reverse proxy just after a restart | Axis counts the forwarded requests again after each start. The notice appears after 10 of them. A notice that you dismissed before the restart stays dismissed. |
+| The notice about a release that you chose with **Grab this one** stays after you looked at the manual search again | A look changes nothing. Choose another release, or wait for Axis's next search of the title. |
+| A conversion profile version that passed its trials has no notice | One of its trials was rejected by a check of the converted file, so it has the notice about that trial instead. Set the trial aside if the profile is not to blame, or change the profile. |
 
 ## Verified
 
@@ -253,7 +274,15 @@ Only administrators see this card.
   were not found, library folders never scanned, a media server that is not
   reached, a paused, refused, or silent worker, a conversion run that is
   paused by a person or is ready, failed jobs, failed YouTube downloads,
-  duplicates, and series with episodes that only a person can take.
+  duplicates, series with episodes that only a person can take, an indexer
+  without its key or whose capabilities could not be read, a missing TMDb
+  or TheTVDB key, a release chosen with **Grab this one** that failed, for
+  movies and series, YouTube that cannot run, paused conversion work, a
+  conversion profile version that waits to be proved or has a rejected
+  trial, the outbound interface, a reverse proxy that should be trusted,
+  and a library scan that ended incomplete (`tests/test-web-attention.c`,
+  `tests/test-web-youtube.c`, `tests/test-web-conversion-runs.c`,
+  `tests/test-web-browser.c`).
 - A dismissal that is kept across a restart, during the first count of the
   series, and while a disk is offline is covered by the test suite.
 - Not covered by a test: a disk mounted read-only, a marker file that

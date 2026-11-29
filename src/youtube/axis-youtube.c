@@ -431,6 +431,7 @@ axis_youtube_new(
 	self->stopping = g_cancellable_new();
 	g_mutex_init(&self->lock);
 	g_mutex_init(&self->look_lock);
+	self->local_trouble = AXIS_YOUTUBE_NOT_KNOWN;
 	self->kind.name = AXIS_YOUTUBE_KIND_NAME;
 	self->kind.label = AXIS_YOUTUBE_KIND_LABEL;
 	self->kind.protocol = AXIS_DOWNLOAD_YOUTUBE;
@@ -583,15 +584,42 @@ bound_without_way(AxisYoutube *self)
 	return proxy == NULL || !axis_youtube_proxy_valid(proxy);
 }
 
+/* What a look at yt-dlp's program and folders found, for
+ * axis_youtube_get_trouble(). */
+static void
+note_local(
+	AxisYoutube        *self,
+	AxisYoutubeTrouble  trouble
+){
+	g_mutex_lock(&self->lock);
+	self->local_trouble = trouble;
+	g_mutex_unlock(&self->lock);
+}
+
 static gchar *
 blocked_from(
 	AxisYoutube  *self,
 	const Switch *state
 ){
 	g_autofree gchar *program = NULL;
+	g_autofree gchar *problem = NULL;
 
 	if (!state->enabled)
 		return g_strdup("YouTube is switched off. An administrator switches it on under System, YouTube downloader.");
+	/* yt-dlp's program and its folders are looked at whatever else holds
+	 * the work back, so that what axis_youtube_get_trouble() gives is never
+	 * older than the latest look: its home and its settings folder hold
+	 * nothing, or it is not run. */
+	program = resolve_program(self);
+	if (program != NULL) {
+		g_autofree gchar *home = NULL;
+		g_autofree gchar *config = NULL;
+		g_autofree gchar *cache = NULL;
+
+		problem = surroundings(self, &home, &config, &cache);
+	}
+	note_local(self, program == NULL ? AXIS_YOUTUBE_NO_PROGRAM : problem != NULL ? AXIS_YOUTUBE_FOLDERS :
+		AXIS_YOUTUBE_RUNS);
 	if (state->paused_until_us > 0) {
 		g_autofree gchar *until = time_words(state->paused_until_us);
 
@@ -606,17 +634,46 @@ blocked_from(
 			"own connections, which the binding does not cover. Set a proxy for YouTube, or, when Axis runs in the "
 			"VPN container's network, switch on \"All of Axis's network goes through the VPN\", both in Settings "
 			"under YouTube.");
-	program = resolve_program(self);
 	if (program == NULL)
 		return g_strdup("yt-dlp is not installed where the setting \"yt-dlp program\" says (youtube.ytdlp_path).");
-	/* Its home and its settings folder hold nothing, or it is not run. */
-	{
-		g_autofree gchar *home = NULL;
-		g_autofree gchar *config = NULL;
-		g_autofree gchar *cache = NULL;
+	return g_steal_pointer(&problem);
+}
 
-		return surroundings(self, &home, &config, &cache);
+gboolean
+axis_youtube_get_trouble(
+	AxisYoutube         *self,
+	guint                deadline_ms,
+	AxisYoutubeTrouble  *trouble,
+	GError             **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	gboolean enabled = FALSE;
+	gboolean paused = FALSE;
+
+	g_return_val_if_fail(self != NULL && trouble != NULL, FALSE);
+
+	*trouble = AXIS_YOUTUBE_OFF;
+	if (!axis_db_pool_query_bounded(self->pool, "SELECT enabled, coalesce(paused_until > now(), false) FROM youtube_state",
+	        deadline_ms, &result, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(result) > 0) {
+		axis_db_result_get_boolean(result, 0, 0, &enabled);
+		axis_db_result_get_boolean(result, 0, 1, &paused);
 	}
+	/* In the order blocked_from() asks, except that a pause, which ends by
+	 * itself, does not hide the binding, which does not. */
+	if (!enabled || g_cancellable_is_cancelled(self->stopping))
+		return TRUE;
+	if (bound_without_way(self)) {
+		*trouble = AXIS_YOUTUBE_BOUND;
+		return TRUE;
+	}
+	if (paused)
+		return TRUE;
+	g_mutex_lock(&self->lock);
+	*trouble = self->local_trouble;
+	g_mutex_unlock(&self->lock);
+	return TRUE;
 }
 
 gchar *

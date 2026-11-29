@@ -2090,6 +2090,145 @@ test_kept_replacing(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(Q(fx, "SELECT outcome FROM conversion_run WHERE id = %" G_GINT64_FORMAT, trials), ==, "replace");
 }
 
+/* ── Needs attention: held work, versions that wait ─────────────── */
+
+/* The page "Needs attention" as the administrator sees it after a
+ * reading. */
+static gchar *
+notices_now(Fixture *fx)
+{
+	AxisTestReply reply;
+	gchar *body;
+
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	body = g_strdup(reply.body);
+	axis_test_reply_clear(&reply);
+	return body;
+}
+
+/* Spec (attention): Conversion work held (attention-missing-sources).  No
+ * notice while nothing waits for it; "Waiting for you" while a job of
+ * conversion work or a started run waits; gone with the resume. */
+static void
+test_held_work(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *idle = NULL;
+	g_autofree gchar *one = NULL;
+	g_autofree gchar *both = NULL;
+	g_autofree gchar *resumed = NULL;
+	gboolean was_held = FALSE;
+
+	axis_conversions_hold_after_start(fx->conv);
+	g_assert_true(axis_conversions_is_held(fx->conv, NULL));
+	idle = notices_now(fx);
+	assert_lacks(idle, "Conversion work has been paused");
+
+	sql(fx, "INSERT INTO job (kind, queue, max_attempts) VALUES ('" AXIS_WORKER_KIND_CONVERT "', 'worker', 1)");
+	one = notices_now(fx);
+	assert_contains(one, "id=\"attention-waiting\"");
+	assert_contains(one, "Conversion work has been paused since Axis started, as the setting &quot;Conversion work "
+		"waits after a restart&quot; says: 1 conversion job waits until you select Resume conversion work on the "
+		"Conversions page.");
+	assert_contains(one, "<a href=\"/conversions\">Open Conversions</a>");
+
+	sql(fx, "INSERT INTO conversion_run (revision_id, scope, scope_text, created_by, state, started_at, started_by)"
+		" VALUES (%" G_GINT64_FORMAT ", 'movies', 'Every movie', 'root', 'running', now(), 'root')", fx->space_saver);
+	both = notices_now(fx);
+	assert_contains(both, "says: 1 conversion job and 1 conversion run wait until you select Resume");
+
+	g_assert_true(axis_conversions_resume(fx->conv, "root", &was_held, &error));
+	g_assert_no_error(error);
+	g_assert_true(was_held);
+	resumed = notices_now(fx);
+	assert_lacks(resumed, "Conversion work has been paused");
+}
+
+/* A trial of the space saver's current version on the file at @rel, in
+ * @state, its ten checks passed when it is done.  Returns its id. */
+static gint64
+add_trial(
+	Fixture     *fx,
+	const gchar *rel,
+	const gchar *state,
+	gint         failed_check
+){
+	g_autofree gchar *check = failed_check > 0 ? g_strdup_printf("%d", failed_check) : g_strdup("NULL");
+	gint64 id = N(fx, "INSERT INTO conversion (file_id, volume_id, root_id, root_path, rel_path, new_rel_path,"
+		" container, revision_id, outcome, state, requested_by, verdict, src_size, src_mtime_sec, src_mtime_nsec,"
+		" src_ctime_sec, src_ctime_nsec, src_inode, src_nlink, failed_check, finished_at) SELECT f.id, f.volume_id,"
+		" f.root_id, 'Movies', f.rel_path, f.rel_path, 'mkv', %" G_GINT64_FORMAT ", 'trial', '%s', 'root', 'safe',"
+		" f.size, 0, 0, 0, 0, f.inode, 1, %s, now() FROM library_file f WHERE f.root_id = %" G_GINT64_FORMAT
+		" AND f.rel_path = '%s' RETURNING id", fx->space_saver, state, check, fx->movies, rel);
+
+	if (g_strcmp0(state, "done") == 0)
+		sql(fx, "INSERT INTO conversion_check (conversion_id, number, result, detail) SELECT %" G_GINT64_FORMAT ", n,"
+			" 'passed', 'as planned' FROM generate_series(1, 10) n", id);
+	return id;
+}
+
+/* Spec (attention): A profile version waiting to be proved; A rejected
+ * trial (attention-missing-sources).  Proved: gone; a rejected trial keeps
+ * the version from proof and is its own notice until it is set aside. */
+static void
+test_versions_waiting(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *short_of = NULL;
+	g_autofree gchar *enough = NULL;
+	g_autofree gchar *rejected = NULL;
+	g_autofree gchar *aside = NULL;
+	g_autofree gchar *proven = NULL;
+	g_autofree gchar *prove = NULL;
+	g_autofree gchar *open = NULL;
+	gint64 first;
+	gint64 second;
+	gint64 bad;
+
+	g_assert_true(axis_settings_set(fx->settings, AXIS_CONVERSION_SETTING_PROVE_TRIALS, "2", &error));
+	g_assert_no_error(error);
+	put_video(fx, fx->movies, "Harbour Lights (2001)/Harbour Lights (2001).mkv", 8.0, -1, 0);
+	put_video(fx, fx->movies, "Copper Bell (2002)/Copper Bell (2002).mkv", 8.0, -1, 0);
+	put_video(fx, fx->movies, "Gull Rock (2003)/Gull Rock (2003).mkv", 8.0, -1, 0);
+	first = add_trial(fx, "Harbour Lights (2001)/Harbour Lights (2001).mkv", "done", 0);
+	short_of = notices_now(fx);
+	assert_lacks(short_of, "waits for you to prove it");
+
+	second = add_trial(fx, "Copper Bell (2002)/Copper Bell (2002).mkv", "done", 0);
+	enough = notices_now(fx);
+	assert_contains(enough, "id=\"attention-waiting\"");
+	assert_contains(enough, "</bdi><span> passed 2 trials on different files and waits for you to prove it, after playing "
+		"its trial files. Until then it makes trials only, and replaces no file.</span>");
+	prove = g_strdup_printf("<a href=\"/conversions/prove/%" G_GINT64_FORMAT "\">Open the proving page</a>",
+		fx->space_saver);
+	assert_contains(enough, prove);
+
+	/* A trial rejected by a check of the converted file: the version cannot
+	 * be proven, and that is the notice. */
+	bad = add_trial(fx, "Gull Rock (2003)/Gull Rock (2003).mkv", "rejected", 5);
+	rejected = notices_now(fx);
+	assert_lacks(rejected, "waits for you to prove it");
+	assert_contains(rejected, "</bdi><span> has a trial rejected by a check of the converted file, so it cannot be "
+		"proven. Look at the trial: set it aside if the profile is not to blame, or change the profile.</span>");
+	open = g_strdup_printf("<a href=\"/conversions/%" G_GINT64_FORMAT "\">Open the trial</a>", bad);
+	assert_contains(rejected, open);
+
+	sql(fx, "UPDATE conversion SET set_aside_at = now(), set_aside_by = 'root', set_aside_reason = 'A check found"
+		" wrong since.' WHERE id = %" G_GINT64_FORMAT, bad);
+	aside = notices_now(fx);
+	assert_lacks(aside, "rejected by a check");
+	assert_contains(aside, "waits for you to prove it");
+
+	sql(fx, "INSERT INTO conversion_profile_proof (revision_id, method, recorded_by, trials) VALUES (%" G_GINT64_FORMAT
+		", 'trials', 'root', ARRAY[%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT "]::bigint[])", fx->space_saver, first,
+		second);
+	proven = notices_now(fx);
+	assert_lacks(proven, "waits for you to prove it");
+	assert_lacks(proven, "rejected by a check");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2105,6 +2244,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/back-to-place", Fixture, NULL, test_back_to_place);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/series", Fixture, NULL, test_series_page);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/scale", Fixture, NULL, test_scale);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/attention/held-work", Fixture, NULL, test_held_work);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/attention/versions-waiting", Fixture, NULL, test_versions_waiting);
 	g_test_add_func("/web/conversion-runs/progress-figures", test_progress_figures);
 	return g_test_run();
 }
