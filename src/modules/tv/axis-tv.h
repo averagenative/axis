@@ -1995,6 +1995,7 @@ typedef struct
 	 * states, which TheTVDB's numbers gave that episode; 0: its name states a
 	 * season and an episode. */
 	gint      name_absolute;
+	gboolean  renamable;		/* (by-hand) linked here by hand: it can be renamed to match */
 } AxisTvLinkFile;
 
 void

@@ -466,6 +466,7 @@ links_from(
 		out->kept = f->kept;
 		out->unlinked_by_hand = f->unlinked_hand;
 		out->other = f->other != NULL ? g_strdup(f->other->label) : NULL;
+		out->renamable = f->linked && g_strcmp0(f->hand_how, "linked") == 0;
 		g_ptr_array_add(links->files, out);
 	}
 	links->movie = g_steal_pointer(&model->movie);

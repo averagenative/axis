@@ -284,7 +284,7 @@ To read the page again, reload it.
 
    [Checking the database](../deploy/README.md#checking-the-database) gives the Kubernetes and Quadlet forms. It takes seconds on a small library, and up to 5 minutes for each disk that holds millions of files.
 
-2. Read the report. It lists each finding under one of four headings, with its kind first, and then what it could not look at:
+2. Read the report. It lists each finding under one of five headings, with its kind first, and then what it could not look at:
 
    ```text
    Rows that point at nothing: 1 finding
@@ -306,6 +306,7 @@ The following table describes each kind of finding and what you can do about it 
 | `unlink-without-title` | A file that you unlinked by hand from a movie or a series that no longer exists. Identification leaves the file alone. | Nothing yet. A later version repairs it. |
 | `volume-without-marker` | A disk whose directory has files and no `.axis-volume` marker, or a disk you added without a marker from a read-only mount that still has none. | Mount the right disk at the path, or restore the marker on **Disks and library folders**. For a read-only disk, mount it read-write: Axis then writes the marker. |
 | `volume-marker-not-its-own` | A disk whose directory has a marker that is not valid, or another disk's marker. The line names the other disk. | Mount the right disk at the path. If you copied a disk, its copy carries the original's marker. |
+| `step-unfinished` | A file renamed to match its link, or a removed duplicate being put back, whose record was never finished, more than 2 hours after it was begun. The line names the file and where it is. | Nothing, if a daemon runs: the hourly job **Removing old replaced files and download leftovers after imports** finishes the record from where the file is, or forgets it when the file never moved. If the finding stays, read the daemon's log for that job. |
 
 Each kind lists at most 100 findings and counts the rest. The check reads at most 2,000,000 directory entries and spends at most 5 minutes on one disk, and says so when it stops at either. It does not read download folders.
 

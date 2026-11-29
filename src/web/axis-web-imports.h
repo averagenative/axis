@@ -12,11 +12,20 @@
  *                                   (position), assign (owner), dismiss,
  *                                   retry (admin)
  *   GET  /imports/manual            the completed downloads and the folders
- *                                   of the downloads roots (admin)
- *   GET  /imports/manual/inspect    what Axis reads from one, and the film to
- *                                   choose (?download=N or ?root=N&path=P;
- *                                   admin)
- *   POST /imports/manual            import it for the film chosen (admin)
+ *                                   of the downloads roots (admin); with
+ *                                   ?for=series, for a series (by-hand)
+ *   GET  /imports/manual/inspect    what Axis reads from one, and the film
+ *                                   (or, for=series, the series) to choose
+ *                                   (?download=N or ?root=N&path=P; admin)
+ *   POST /imports/manual            import it for the film or the series
+ *                                   chosen (for=series; admin)
+ *   GET  /imports/rename            what renaming a file linked by hand to
+ *                                   match its link would do (?module=&owner=
+ *                                   &file=; admin; by-hand)
+ *   POST /imports/rename            rename it (digest=; admin)
+ *   GET  /duplicates/recycled/restore  what putting a removed duplicate back
+ *                                   would do (?row=N; admin; by-hand)
+ *   POST /duplicates/recycled/restore  put it back (row=, digest=; admin)
  *   GET  /imports/naming            the naming settings with a preview of
  *                                   three sample films (admin)
  *   GET  /imports/naming/preview    the preview alone, for what is typed

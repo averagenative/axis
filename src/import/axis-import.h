@@ -468,6 +468,38 @@ axis_import_choice_free(AxisImportChoice *choice);
  */
 typedef struct _AxisImportDupGroup AxisImportDupGroup;
 
+/**
+ * AxisImportFileLink:
+ * @items: (element-type gint64): what of the title the file holds: the ids
+ *   of its episodes, in the order of the data; empty for a movie
+ * @quality: its quality as the link records it (%AXIS_QUALITY_UNKNOWN for
+ *   none)
+ * @release_name: (nullable): the release name the link records
+ * @hand_how: (nullable): how a person made the link ("linked", "assigned",
+ *   "forced", "brought"); %NULL for an import's or identification's
+ * @hand_by: (nullable): who
+ * @kept: it is kept by hand
+ *
+ * How one file is linked to one title (the owner's file_link(), by-hand).
+ */
+typedef struct
+{
+	GArray      *items;
+	AxisQuality  quality;
+	gchar       *release_name;
+	gchar       *hand_how;
+	gchar       *hand_by;
+	gboolean     kept;
+} AxisImportFileLink;
+
+AxisImportFileLink *
+axis_import_file_link_new(void);
+
+void
+axis_import_file_link_free(AxisImportFileLink *link);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisImportFileLink, axis_import_file_link_free)
+
 typedef struct
 {
 	const gchar *module;
@@ -509,6 +541,13 @@ typedef struct
 	 * without it is told dismissed(). */
 	gboolean   (*download_deleted)(gpointer data, AxisDbConn *conn, const AxisImportTarget *target, const gchar *user,
 	                               gboolean block, GError **error);
+	/* (nullable; after download_deleted, so that an owner that names neither
+	 * has none) On @conn: how the library file @file_id is linked to the
+	 * title @owner_id (by-hand): *@link, or %NULL when it is not linked to
+	 * it.  What a file renamed to match its link is named after, and what a
+	 * duplicate removed by hand is linked to again when it is put back. */
+	gboolean   (*file_link)(gpointer data, AxisDbConn *conn, gint64 owner_id, gint64 file_id,
+	                        AxisImportFileLink **link, GError **error);
 } AxisImportOwnerInfo;
 
 /* ── The layer ──────────────────────────────────────────────────── */
@@ -551,6 +590,13 @@ axis_import_add_owner(
 	AxisImport                *self,
 	const AxisImportOwnerInfo *info,
 	gpointer                   data
+);
+
+/* Whether an owner of @module ("tv") was added: its titles can be imported. */
+gboolean
+axis_import_has_owner(
+	AxisImport  *self,
+	const gchar *module
 );
 
 AxisStorage *
@@ -652,7 +698,8 @@ axis_import_run(
  *   import (the import ended so), or after it while they seeded (recorded)
  * @recovered: recycle rows with no import that were left "moving" (a
  *   duplicate removed by hand whose record was cut short), finished or
- *   forgotten
+ *   forgotten; and (by-hand) the records of a rename to match a link and of
+ *   a duplicate put back that were cut short, finished or forgotten
  */
 typedef struct
 {
@@ -1268,6 +1315,7 @@ typedef struct
 	gchar     *mode;
 	gchar     *checksum;
 	gchar     *note;
+	gboolean   placed;	/* a run of the import placed it, or is placing it */
 } AxisImportFileInfo;
 
 void
@@ -1315,6 +1363,10 @@ typedef struct
 	gchar     *client_removal_text;
 	gchar     *folder_removal;	/* a Usenet download's leftover folder: pending, waiting, done, gone, left */
 	gchar     *folder_removal_text;
+	/* (by-hand) The files it left are where they were, by its records: no
+	 * removal of the download was asked and no deletion of its folder is due
+	 * or done, or a rule left its folder. */
+	gboolean   files_left;
 	gint       attempts;
 	gint64     retry_after_us;
 	gchar     *requested_by;
@@ -1331,6 +1383,17 @@ void
 axis_import_info_free(AxisImportInfo *info);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisImportInfo, axis_import_info_free)
+
+/* Whether the import's page offers "Assign by hand": an import that is
+ * blocked or partly imported, once a video file of it was read; and
+ * (by-hand) one that ended imported with a video file it did not place, of
+ * an owner that places file by file, while the files it left are where they
+ * were (@files_left).  The review says why, when it is not. */
+gboolean
+axis_import_assign_offered(
+	AxisImport            *self,
+	const AxisImportInfo  *info
+);
 
 typedef struct
 {
@@ -1359,6 +1422,13 @@ typedef struct
 	gchar  *volume_name;
 	gint64  volume_id;
 	gint64  removed_us;
+	/* (by-hand) Its row, who put it back and when (state "restored"), and
+	 * whether it can be put back now (in the recycle folder, its time not
+	 * yet up). */
+	gint64    id;
+	gchar    *restored_by;
+	gint64    restored_us;
+	gboolean  restorable;
 } AxisImportRecycledInfo;
 
 void
@@ -1940,6 +2010,9 @@ axis_import_duplicates_remove(
  *   where the file may be.
  * @label: (nullable): what it was a file of, for the list of recycled
  *   duplicates; @user: (nullable): who removes it
+ * @module, @owner_id, @link: (nullable): the title it is a file of, and how
+ *   (the owner's file_link()), recorded on its recycle row so that it is
+ *   linked to that again when a person puts it back (by-hand)
  * @recycle_row: (out) (optional): its import_recycle row, whenever it was
  *   moved
  * @recycle_path: (out) (optional) (transfer full) (nullable): where the file
@@ -1957,6 +2030,9 @@ axis_import_retire_duplicate(
 	const AxisImportExisting  *file,
 	const gchar               *label,
 	const gchar               *user,
+	const gchar               *module,
+	gint64                     owner_id,
+	const AxisImportFileLink  *link,
 	gint64                    *recycle_row,
 	gchar                    **recycle_path,
 	gboolean                  *moved,
@@ -2029,6 +2105,314 @@ axis_import_duplicates_recycled(
 	GError     **error
 );
 
+/* ── Putting a recycled duplicate back (by-hand) ─────────────────── */
+
+/*
+ * A duplicate removed on the Duplicates page is in the recycle folder of its
+ * disk until import.recycle_retention has passed.  Until then a person can
+ * put it back: the file goes back to the place it had, by one rename on its
+ * own disk that never replaces a name, and is linked again to what it was a
+ * file of (the movie, or every episode it held), as a link made by hand by
+ * that person (kept by hand, as "Link to a movie or episode by hand" makes
+ * one).  The title then holds two files again.  A file whose title is not
+ * managed any more, or whose row does not say what it was a file of (it was
+ * removed by an older version of Axis), goes back unlinked, and the review
+ * says so.
+ *
+ * The steps: the record of intent (the row "restoring", made only while it
+ * is "kept" and its time is more than AXIS_IMPORT_RESTORE_MARGIN_S away, so
+ * that the cleanup, which deletes only a row that is "kept" and due, never
+ * deletes it meanwhile); the rename; the record (the file in the index at
+ * its place, linked, the row "restored", in one transaction, with
+ * axis_db_pool_record()).  A rename that fails puts the row back to "kept".
+ * A record cut short (the daemon died, or lost the database) is finished by
+ * the cleanup by where the file is (axis_import_recover_restores()).
+ */
+
+/* A put back is not begun when the file is deleted from the recycle folder
+ * within this many seconds: the cleanup may be about to. */
+#define AXIS_IMPORT_RESTORE_MARGIN_S 120
+
+/**
+ * AxisImportRestore:
+ * @row: its import_recycle row
+ * @label: what it was a file of ("Hearth (1995)", "Harbour Lights (2024)
+ *   S01E03")
+ * @volume_name: (nullable): its disk
+ * @recycle_path: where it is now (stored form, from the disk's top)
+ * @original_path: where it goes back to (the same)
+ * @size: its size
+ * @remove_after_us: when the cleanup deletes it
+ * @link_label: (nullable): what it is linked to again ("Hearth (1995)",
+ *   "Harbour Lights (2024) S01E03 S01E04"); %NULL: it goes back unlinked,
+ *   and @unlinked_why says why
+ * @unlinked_why: (nullable)
+ * @refused: (nullable): why it cannot be put back now (its place is taken,
+ *   its folder is gone, it is not in the recycle folder as recorded, its time
+ *   is up, an import of the title is open, the disk cannot be written)
+ * @digest: what the review showed, for the post
+ */
+typedef struct
+{
+	gint64   row;
+	gchar   *label;
+	gchar   *volume_name;
+	gchar   *recycle_path;
+	gchar   *original_path;
+	gint64   size;
+	gint64   remove_after_us;
+	gchar   *link_label;
+	gchar   *unlinked_why;
+	gchar   *refused;
+	gchar   *digest;
+} AxisImportRestore;
+
+void
+axis_import_restore_free(AxisImportRestore *restore);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisImportRestore, axis_import_restore_free)
+
+/**
+ * axis_import_restore_preview:
+ *
+ * What putting the recycled duplicate of row @row back would do: where it
+ * goes, what it is linked to, or why it cannot.  Looks at the disk through a
+ * read guard; writes nothing.  Fails with %AXIS_IMPORT_ERROR_NOT_FOUND for a
+ * row that is not a duplicate removed by hand.
+ */
+gboolean
+axis_import_restore_preview(
+	AxisImport          *self,
+	gint64               row,
+	AxisImportRestore  **restore,
+	GError             **error
+);
+
+/**
+ * AxisImportRestoreOutcome:
+ * @AXIS_IMPORT_RESTORE_DONE: it is at its place, in the index and linked
+ *   (or unlinked, as the review said)
+ * @AXIS_IMPORT_RESTORE_REFUSED: nothing was moved; the review says why
+ * @AXIS_IMPORT_RESTORE_CHANGED: nothing was moved: what the review showed is
+ *   out of date
+ * @AXIS_IMPORT_RESTORE_UNRECORDED: it is at its place, but its record could
+ *   not be made: the cleanup job finishes it within the hour
+ */
+typedef enum
+{
+	AXIS_IMPORT_RESTORE_DONE,
+	AXIS_IMPORT_RESTORE_REFUSED,
+	AXIS_IMPORT_RESTORE_CHANGED,
+	AXIS_IMPORT_RESTORE_UNRECORDED
+} AxisImportRestoreOutcome;
+
+/**
+ * axis_import_restore:
+ * @digest: the review's, as posted
+ * @user: who asks (recorded, and the link is theirs)
+ * @outcome: (out)
+ * @restore: (out) (optional) (transfer full): the review as it stood when it
+ *   was judged again, with its refusal when refused
+ *
+ * Puts the recycled duplicate of row @row back, after judging it again, in
+ * the steps above.  The title's history says who put it back, and from
+ * where.  %FALSE only for the database before anything was moved, and for
+ * %AXIS_IMPORT_ERROR_NOT_FOUND.
+ */
+gboolean
+axis_import_restore(
+	AxisImport                *self,
+	gint64                     row,
+	const gchar               *digest,
+	const gchar               *user,
+	AxisImportRestoreOutcome  *outcome,
+	AxisImportRestore        **restore,
+	GError                   **error
+);
+
+/**
+ * axis_import_recover_restores:
+ * @older_than_s: only rows that have been "restoring" at least this long
+ * @report: (nullable): its @recovered is raised for each row settled
+ *
+ * A put back whose record was cut short (a row left "restoring"), by where
+ * the recorded inode is now: at its place (a regular file, that inode and
+ * size), the record is made as the put back would have made it; in the
+ * recycle folder at its recorded place, the row is "kept" again, its time
+ * as it was.  Anything else (a disk that cannot be read now, a file in
+ * neither place) is left for the next time.  Moves nothing.
+ */
+gboolean
+axis_import_recover_restores(
+	AxisImport               *self,
+	gint64                    older_than_s,
+	AxisImportCleanupReport  *report,
+	GError                  **error
+);
+
+/* ── Renaming a file to match its link made by hand (by-hand) ───── */
+
+/*
+ * A file linked to a movie or to episodes by hand, on the links pages, keeps
+ * the name it had.  A person can give it the name an import would give it
+ * now (the import's naming, from the title, what it holds, the quality and
+ * release name its link records, and what the analysis read of it), in the
+ * folder it is in: only its name changes, never its folder or its disk.  The
+ * subtitles beside it whose names begin with its name are renamed with it,
+ * as an import names a film's subtitles.  A name that is taken in that
+ * folder is never replaced: the review says so, and nothing is renamed.
+ *
+ * The steps: the record of intent (one library_rename row for each name,
+ * committed), the renames, each one that never replaces a name; the record
+ * (each renamed index row's new path, the intent rows deleted, the title's
+ * history, in one transaction, with axis_db_pool_record()).  A rename that
+ * fails stops the others; those done are recorded.  A record cut short is
+ * finished by the cleanup by where each inode is
+ * (axis_import_recover_renames()); a scan would also find the move by the
+ * inode.
+ */
+
+/**
+ * AxisImportRenameName:
+ * @from: its name now (stored form)
+ * @to: the name it gets (stored form)
+ * @file_id: its index row, 0 for a subtitle that is not indexed
+ * @inode: its inode, as looked at for the review
+ * @subtitle: a subtitle of the video file
+ * @problem: (nullable): why it cannot be renamed (the name is taken)
+ * @renamed: after a rename: it has its new name
+ */
+typedef struct
+{
+	gchar    *from;
+	gchar    *to;
+	gint64    file_id;
+	gint64    inode;
+	gboolean  subtitle;
+	gchar    *problem;
+	gboolean  renamed;
+} AxisImportRenameName;
+
+/**
+ * AxisImportRename:
+ * @module, @owner_id, @file_id: what was asked
+ * @label: what the file is linked to ("Hearth (1995)", "Harbour Lights
+ *   (2024) S01E03")
+ * @volume_name: (nullable): its disk; @root_name: its library folder
+ * @folder: the folder it is in, in the library folder (stored form; "" for
+ *   its top)
+ * @names: (element-type AxisImportRenameName): the video file first, then
+ *   its subtitles
+ * @same: its name is the one an import would give it already: nothing to do
+ * @refused: (nullable): why nothing can be renamed (not linked by hand, a
+ *   pinned file, renaming off, an import of the title open, a conversion of
+ *   the file under way, a disk that cannot be written)
+ * @ready: something is to be renamed and nothing refuses it
+ * @digest: what the review showed, for the post
+ */
+typedef struct
+{
+	gchar     *module;
+	gint64     owner_id;
+	gint64     file_id;
+	gchar     *label;
+	gchar     *volume_name;
+	gchar     *root_name;
+	gchar     *folder;
+	GPtrArray *names;
+	gboolean   same;
+	gchar     *refused;
+	gboolean   ready;
+	gchar     *digest;
+} AxisImportRename;
+
+void
+axis_import_rename_free(AxisImportRename *rename);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisImportRename, axis_import_rename_free)
+
+/**
+ * axis_import_rename_preview:
+ *
+ * What renaming the library file @file_id, linked by hand to the title
+ * @owner_id of @module, would do.  Looks at its folder through a read guard;
+ * writes nothing.  Fails with %AXIS_IMPORT_ERROR_NOT_FOUND for no such file.
+ */
+gboolean
+axis_import_rename_preview(
+	AxisImport         *self,
+	const gchar        *module,
+	gint64              owner_id,
+	gint64              file_id,
+	AxisImportRename  **rename,
+	GError            **error
+);
+
+/**
+ * AxisImportRenameOutcome:
+ * @AXIS_IMPORT_RENAME_DONE: renamed and recorded
+ * @AXIS_IMPORT_RENAME_REFUSED: nothing was renamed; the review says why
+ * @AXIS_IMPORT_RENAME_CHANGED: nothing was renamed: the review is out of date
+ * @AXIS_IMPORT_RENAME_UNRECORDED: renamed (all or some: each name says), but
+ *   the record could not be made: the cleanup job finishes it within the
+ *   hour
+ * @AXIS_IMPORT_RENAME_STOPPED: a rename failed part way: the names renamed
+ *   before it are recorded, the one that failed says why, and the rest keep
+ *   their names
+ */
+typedef enum
+{
+	AXIS_IMPORT_RENAME_DONE,
+	AXIS_IMPORT_RENAME_REFUSED,
+	AXIS_IMPORT_RENAME_CHANGED,
+	AXIS_IMPORT_RENAME_UNRECORDED,
+	AXIS_IMPORT_RENAME_STOPPED
+} AxisImportRenameOutcome;
+
+/**
+ * axis_import_rename:
+ * @digest: the review's, as posted
+ * @user: who asks (recorded)
+ * @outcome: (out)
+ * @rename: (out) (optional) (transfer full): the review as it stood when it
+ *   was judged again, each name saying whether it was renamed
+ *
+ * Renames the file and its subtitles as the review said, after judging it
+ * again with the title locked, in the steps above.  %FALSE only for the
+ * database before anything was renamed, and for
+ * %AXIS_IMPORT_ERROR_NOT_FOUND.
+ */
+gboolean
+axis_import_rename(
+	AxisImport               *self,
+	const gchar              *module,
+	gint64                    owner_id,
+	gint64                    file_id,
+	const gchar              *digest,
+	const gchar              *user,
+	AxisImportRenameOutcome  *outcome,
+	AxisImportRename        **rename,
+	GError                  **error
+);
+
+/**
+ * axis_import_recover_renames:
+ * @older_than_s: only records of intent at least this old
+ * @report: (nullable): its @recovered is raised for each record settled
+ *
+ * Renames whose record was cut short (library_rename rows left), by where
+ * each inode is now: at the new name, the index row takes it and the row
+ * goes; at the old name with nothing of it at the new one, the row goes;
+ * anything else is left for the next time.  Renames nothing.
+ */
+gboolean
+axis_import_recover_renames(
+	AxisImport               *self,
+	gint64                    older_than_s,
+	AxisImportCleanupReport  *report,
+	GError                  **error
+);
+
 /* ── For tests ──────────────────────────────────────────────────── */
 
 /**
@@ -2062,6 +2446,13 @@ typedef enum
  * database would.  And "duplicate_checked", once the ticks are accepted and
  * before the owner locks the files' links: its verdict is ignored (a test
  * changes a link there, as another session might).
+ *
+ * And, with @import_id 0 (by-hand): "restore_moved" once a recycled
+ * duplicate is back at its place (@file_id: its import_recycle row), and
+ * "rename_moved" once a file and its subtitles have their new names
+ * (@file_id: the library file), before each one's record: anything but GO
+ * leaves the record unmade, as a lost database or a daemon that stopped
+ * there would, for the cleanup to finish.
  */
 typedef AxisImportHookVerdict (*AxisImportHook)(
 	const gchar *step,

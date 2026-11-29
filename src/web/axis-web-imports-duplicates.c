@@ -21,7 +21,10 @@
  *                                         each is in the recycle folder, what
  *                                         it was a file of, who removed it
  *                                         and when, and when it is deleted;
- *                                         anyone signed in; a list only
+ *                                         anyone signed in; for an
+ *                                         administrator, a link to put each
+ *                                         one back while it can be (by-hand,
+ *                                         axis-web-imports-byhand.c)
  *
  * The review and the post are an administrator's.  A post that is out of
  * date, or that the rules refuse (every file ticked, a file that is not
@@ -305,8 +308,8 @@ list_done(
 	return axis_web_page_respond(request, "Duplicates", HTMX_NODE(content));
 }
 
-/* The duplicates removed on this page: where each is now, and until when.
- * A list only: a file is put back by hand. */
+/* The duplicates removed on this page: where each is now, and until when;
+ * and (by-hand) for an administrator, a link to put one back. */
 static HtmxResponse *
 recycled_done(
 	AxisWebImports *self,
@@ -330,8 +333,8 @@ recycled_done(
 	ADD(content, axis_web_storage_text(NULL, "The files removed on the Duplicates page. Each was moved into the recycle "
 		"folder of its own disk (.axis-recycle at the top of the disk), under the path it had in the library, and is "
 		"deleted from there after the time set in \"Keep files replaced by an upgrade for\" (Settings, Imports). Until "
-		"then you can put one back by hand: move it from the place shown here to where it was, then scan the "
-		"library. Axis has no button for that."));
+		"then an administrator can put one back: it goes back to where it was and is linked again to what it was a "
+		"file of, after a page that says so."));
 	if (work->items->len == 0) {
 		ADD(content, axis_web_storage_text(NULL, "No duplicate was removed yet."));
 	} else {
@@ -361,7 +364,24 @@ recycled_done(
 			ADD(row, name);
 			ADD(row, htmx_td_new_with_text(item->label));
 			ADD(row, htmx_td_new_with_text(who));
-			if (g_strcmp0(item->state, "kept") == 0) {
+			if (g_strcmp0(item->state, "kept") == 0 && item->restorable && axis_web_request_is_admin(request)) {
+				g_autofree gchar *href = g_strdup_printf("/duplicates/recycled/restore?row=%" G_GINT64_FORMAT, item->id);
+
+				ADD(name, axis_web_browser_link(href, "Put it back"));
+			}
+			if (g_strcmp0(item->state, "restored") == 0) {
+				g_autofree gchar *put = axis_web_format_time(item->restored_us, "");
+				g_autofree gchar *by = g_strdup_printf("%s%s%s", put, item->restored_by != NULL ? ", by " : "",
+					item->restored_by != NULL ? item->restored_by : "");
+
+				state = "Put back";
+				htmx_node_set_text_content(HTMX_NODE(due), "Not deleted: it is at its place again");
+				ADD(due, axis_web_storage_text("range-detail", by));
+			} else if (g_strcmp0(item->state, "restoring") == 0) {
+				state = "Being put back";
+				htmx_node_set_text_content(HTMX_NODE(due), "Not deleted while it is put back: the clean-up job finishes "
+					"its record");
+			} else if (g_strcmp0(item->state, "kept") == 0) {
 				/* Due and still here: say what holds the deletion back. */
 				g_autofree gchar *wait = axis_web_storage_removal_wait_note(axis_import_get_storage(self->import),
 					item->volume_id, item->remove_after_us);
@@ -463,8 +483,8 @@ review_card(
 	} else {
 		g_autofree gchar *kept = retention_text(group->retention_s);
 		g_autofree gchar *text = g_strdup_printf("A removed file is moved into the recycle folder of its own disk "
-			"(.axis-recycle), under its library path, and deleted from there after %s. Until then it can be moved back "
-			"by hand.", kept);
+			"(.axis-recycle), under its library path, and deleted from there after %s. Until then it can be put back "
+			"from Recycled duplicates.", kept);
 
 		ADD(form, axis_web_storage_text("help", text));
 	}

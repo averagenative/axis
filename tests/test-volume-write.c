@@ -1664,6 +1664,141 @@ test_unlink_beside(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* Spec (storage-volumes, by-hand): a library file's new name in its folder,
+ * and a recycled file put back at its place, each by one rename that never
+ * replaces a name: a name that is taken is refused and both files keep
+ * theirs; another inode, a name of Axis's own and read-only storage are
+ * refused, changing nothing. */
+static void
+test_rename_and_restore(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *movie = NULL;
+	g_autofree gchar *renamed = NULL;
+	g_autofree gchar *taken = NULL;
+	g_autofree gchar *recycled = NULL;
+	g_autofree gchar *back = NULL;
+	struct stat st;
+	guint64 ino;
+	guint64 recycled_ino;
+
+	if (fx->t == NULL)
+		return;
+	movie = g_build_filename(fx->disk, FOLDER, MOVIE, NULL);
+	renamed = g_build_filename(fx->disk, FOLDER, "Movie (2001) {tmdb-1}.mkv", NULL);
+	taken = g_build_filename(fx->disk, FOLDER, "Taken.mkv", NULL);
+	ino = inode_of(movie);
+	axis_test_storage_write(taken, "another file of that name");
+	{
+		g_autoptr(AxisVolumeGuard) guard = guard_of(fx);
+		gint folder = open_dir(guard, FOLDER);
+
+		/* A name that is taken: never replaced, both keep their names. */
+		g_assert_false(axis_volume_write_rename(guard, folder, MOVIE, ino, "Taken.mkv", &error));
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_EXISTS);
+		g_clear_error(&error);
+		g_assert_cmpuint(inode_of(movie), ==, ino);
+		{
+			g_autofree gchar *content = axis_test_storage_read(taken);
+
+			g_assert_cmpstr(content, ==, "another file of that name");
+		}
+		/* Another inode, a temporary name, the recycle folder's name: refused. */
+		g_assert_false(axis_volume_write_rename(guard, folder, MOVIE, ino + 1, "Movie (2001) {tmdb-1}.mkv", &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED);
+		g_clear_error(&error);
+		g_assert_false(axis_volume_write_rename(guard, folder, MOVIE, ino, AXIS_VOLUME_TEMP_PREFIX "30", &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+		g_clear_error(&error);
+		g_assert_false(axis_volume_write_rename(guard, folder, MOVIE, ino, AXIS_VOLUME_RECYCLE_DIR, &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+		g_clear_error(&error);
+		g_assert_false(axis_volume_write_rename(guard, folder, MOVIE, ino, "../Elsewhere.mkv", &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+		g_clear_error(&error);
+		/* Read-only storage: refused. */
+		set_read_only(fx, TRUE);
+		g_assert_false(axis_volume_write_rename(guard, folder, MOVIE, ino, "Movie (2001) {tmdb-1}.mkv", &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_READ_ONLY);
+		g_clear_error(&error);
+		set_read_only(fx, FALSE);
+		g_assert_cmpuint(inode_of(movie), ==, ino);
+		g_assert_false(g_file_test(renamed, G_FILE_TEST_EXISTS));
+		close(folder);
+	}
+	{
+		g_autoptr(AxisVolumeGuard) guard = guard_of(fx);
+		gint folder = open_dir(guard, FOLDER);
+
+		/* Renamed: the same file, its data and times untouched. */
+		g_assert_cmpint(lstat(movie, &st), ==, 0);
+		g_assert_true(axis_volume_write_rename(guard, folder, MOVIE, ino, "Movie (2001) {tmdb-1}.mkv", &error));
+		g_assert_no_error(error);
+		g_assert_false(g_file_test(movie, G_FILE_TEST_EXISTS));
+		g_assert_cmpuint(inode_of(renamed), ==, ino);
+		{
+			struct stat now;
+			g_autofree gchar *content = axis_test_storage_read(renamed);
+
+			g_assert_cmpint(lstat(renamed, &now), ==, 0);
+			g_assert_cmpint(mtime_of(&now), ==, mtime_of(&st));
+			g_assert_cmpstr(content, ==, "the movie");
+		}
+		close(folder);
+	}
+
+	/* Put back from the recycle folder: refused while its place is taken,
+	 * then renamed there. */
+	recycled = g_build_filename(fx->disk, AXIS_VOLUME_RECYCLE_DIR, "Movies", "Back.mkv", NULL);
+	back = g_build_filename(fx->disk, FOLDER, "Back.mkv", NULL);
+	{
+		g_autofree gchar *dir = g_path_get_dirname(recycled);
+
+		axis_test_storage_mkdir(dir);
+	}
+	axis_test_storage_write(recycled, "a recycled duplicate");
+	recycled_ino = inode_of(recycled);
+	axis_test_storage_write(back, "a file at its place again");
+	{
+		const gchar *const parts[] = { AXIS_VOLUME_RECYCLE_DIR, "Movies", "Back.mkv", NULL };
+		const gchar *const outside[] = { "Movies", "Old.mkv", NULL };
+		g_autoptr(AxisVolumeGuard) guard = guard_of(fx);
+		gint folder = open_dir(guard, FOLDER);
+
+		g_assert_false(axis_volume_write_restore(guard, parts, recycled_ino, 20, folder, "Back.mkv", &error));
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_EXISTS);
+		g_clear_error(&error);
+		g_assert_cmpuint(inode_of(recycled), ==, recycled_ino);
+		{
+			g_autofree gchar *content = axis_test_storage_read(back);
+
+			g_assert_cmpstr(content, ==, "a file at its place again");
+		}
+		g_assert_cmpint(unlink(back), ==, 0);
+		/* Not the size recorded, another inode, or not in the recycle folder:
+		 * refused, nothing moved. */
+		g_assert_false(axis_volume_write_restore(guard, parts, recycled_ino, 21, folder, "Back.mkv", &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED);
+		g_clear_error(&error);
+		g_assert_false(axis_volume_write_restore(guard, parts, recycled_ino + 1, 20, folder, "Back.mkv", &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED);
+		g_clear_error(&error);
+		g_assert_false(axis_volume_write_restore(guard, outside, ino, 9, folder, "Back.mkv", &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+		g_clear_error(&error);
+		g_assert_false(g_file_test(back, G_FILE_TEST_EXISTS));
+		g_assert_true(axis_volume_write_restore(guard, parts, recycled_ino, 20, folder, "Back.mkv", &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(inode_of(back), ==, recycled_ino);
+		g_assert_false(g_file_test(recycled, G_FILE_TEST_EXISTS));
+		/* Gone from the recycle folder: said so. */
+		g_assert_false(axis_volume_write_restore(guard, parts, recycled_ino, 20, folder, "Back again.mkv", &error));
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND);
+		g_clear_error(&error);
+		close(folder);
+	}
+}
+
 #define ADD(name, func) g_test_add("/storage/write/" name, Fixture, NULL, fixture_setup, func, fixture_teardown)
 
 int
@@ -1679,6 +1814,7 @@ main(int argc, char **argv)
 	ADD("copy-source-changed", test_copy_source_changed);
 	ADD("copy-changed-during-read-back", test_copy_changed_during_read_back);
 	ADD("unlink-beside", test_unlink_beside);
+	ADD("rename-and-restore", test_rename_and_restore);
 	g_test_add_func("/storage/write/replaced-mounts", test_replaced_mounts);
 	return g_test_run();
 }

@@ -3,7 +3,7 @@
  * the disks say of each other, read only
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * The check looks for nine kinds of finding in four groups:
+ * The check looks for ten kinds of finding in five groups:
  *
  *   Orphaned jobs
  *     job-without-holder        a job running whose lease ran out long ago,
@@ -31,6 +31,13 @@
  *                               no marker
  *     volume-marker-not-its-own a volume whose directory has a marker that
  *                               is not valid, or another volume's
+ *   Steps left unfinished
+ *     step-unfinished           a record of intent of a step on a disk made
+ *                               by hand (a file renamed to match its link, a
+ *                               removed duplicate put back) that is still
+ *                               there long after the step: its record was
+ *                               cut short, and the hourly clean-up has not
+ *                               finished it yet (by-hand)
  *
  * It changes nothing, in the database or on a disk, and repairs nothing.
  * Every statement runs in a read-only transaction of its own, with a lock
@@ -73,6 +80,11 @@ G_BEGIN_DECLS
  * lease sweeper hands such a job back within seconds. */
 #define AXIS_DATABASE_CHECK_LEASE_GRACE_S         600
 
+/* A record of intent of a step made by hand (a rename to match a link, a
+ * duplicate put back) this old is one the clean-up should have finished: it
+ * finishes one after five minutes, every hour. */
+#define AXIS_DATABASE_CHECK_STEP_GRACE_S          (2 * 3600)
+
 /* What one volume's look may read and take. */
 #define AXIS_DATABASE_CHECK_MAX_ENTRIES           2000000
 #define AXIS_DATABASE_CHECK_VOLUME_TIMEOUT_MS     300000
@@ -97,6 +109,7 @@ typedef enum
 	AXIS_DATABASE_CHECK_UNLINK_WITHOUT_TITLE,
 	AXIS_DATABASE_CHECK_VOLUME_WITHOUT_MARKER,
 	AXIS_DATABASE_CHECK_VOLUME_MARKER_NOT_ITS_OWN,
+	AXIS_DATABASE_CHECK_STEP_UNFINISHED,
 	AXIS_DATABASE_CHECK_N_KINDS
 } AxisDatabaseCheckKind;
 

@@ -395,7 +395,7 @@ review(
 		*store_out = NULL;
 	params[0] = id;
 	if (!axis_db_conn_exec(conn, "SELECT state, module, download_id, owner_id, title_label, source_path, release_name,"
-	        " protocol FROM import WHERE id = $1::bigint", 1, params, &row, error))
+	        " protocol, " AXIS_IMPORT_FILES_LEFT("") " FROM import WHERE id = $1::bigint", 1, params, &row, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) == 0) {
 		g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_NOT_FOUND, "There is no such import.");
@@ -412,10 +412,28 @@ review(
 	out->files = g_ptr_array_new_with_free_func((GDestroyNotify)file_free);
 	owner = axis_import_find_owner(self, out->module);
 	out->by_file = owner != NULL && owner->info->match != NULL;
-	if (g_strcmp0(state, "blocked") != 0 && g_strcmp0(state, "partial") != 0) {
+	/* (by-hand) One that ended imported with files left is assigned as a
+	 * partly imported one is: only a series' (a movie's import ends with its
+	 * one file in the library), and only while the files it left are where
+	 * they were (nothing removed the download, or deleted its folder). */
+	if (g_strcmp0(state, "imported") == 0) {
+		gboolean left = FALSE;
+
+		axis_db_result_get_boolean(row, 0, 8, &left);
+		if (!out->by_file)
+			out->refused = g_strdup("This import is not waiting for a person (it was imported), so its files cannot "
+				"be assigned now: the movie's file is in the library.");
+		else if (!left)
+			out->refused = g_strdup("This import was imported, and the files it left are not where they were: the "
+				"download was removed from its client with its files, or its folder was deleted after the import, as "
+				"it is when every wanted file is in the library. There is nothing left to assign.");
+		if (out->refused != NULL) {
+			*out_p = g_steal_pointer(&out);
+			return TRUE;
+		}
+	} else if (g_strcmp0(state, "blocked") != 0 && g_strcmp0(state, "partial") != 0) {
 		out->refused = g_strdup_printf("This import is not waiting for a person (%s), so its files cannot be assigned "
-			"now.", g_strcmp0(state, "imported") == 0 ? "it was imported" : g_strcmp0(state, "dismissed") == 0 ?
-			"it was dismissed" : "it is waiting or being placed");
+			"now.", g_strcmp0(state, "dismissed") == 0 ? "it was dismissed" : "it is waiting or being placed");
 		*out_p = g_steal_pointer(&out);
 		return TRUE;
 	}
@@ -494,6 +512,18 @@ review(
 			"Retry the import first, so that it reads the files.");
 		*out_p = g_steal_pointer(&out);
 		return TRUE;
+	}
+	if (g_strcmp0(state, "imported") == 0) {
+		gboolean any = FALSE;
+
+		for (i = 0; i < out->files->len; i++)
+			any = any || !((const AxisImportAssignFile *)g_ptr_array_index(out->files, i))->imported;
+		if (!any) {
+			out->refused = g_strdup("Every video file of this download is in the library already: nothing is left to "
+				"assign.");
+			*out_p = g_steal_pointer(&out);
+			return TRUE;
+		}
 	}
 
 	/* The choices, each read by the owner. */

@@ -73,6 +73,14 @@ axis_web_imports_register_duplicates(
 	AxisWeb        *web
 );
 
+/* (by-hand) A file renamed to match its link made by hand, and a removed
+ * duplicate put back (axis-web-imports-byhand.c). */
+void
+axis_web_imports_register_byhand(
+	AxisWebImports *self,
+	AxisWeb        *web
+);
+
 /* Downloads -> Leftovers (axis-web-imports-leftovers.c). */
 void
 axis_web_imports_register_leftovers(

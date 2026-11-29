@@ -23,6 +23,10 @@
  *   axis-import-duplicates.c  titles that hold more than one linked file
  *                          (the Duplicates page): the recommendation (pure)
  *                          and the removal, by the run's own retirement
+ *   axis-import-restore.c  a removed duplicate put back from the recycle
+ *                          folder, linked again (by-hand)
+ *   axis-import-rename.c   a file linked by hand given the import's name for
+ *                          it, in its folder, with its subtitles (by-hand)
  *   axis-import.c          lifetime, settings, owners, requests, actions,
  *                          reading
  */
@@ -138,6 +142,50 @@ axis_import_library_file_seen(
 	AxisImport                *self,
 	const AxisImportExisting  *file
 );
+
+/* The bytes of a stored path's parts (an empty array for "" or %NULL; %NULL
+ * for a path that does not decode).  (axis-import-run.c) */
+gchar **
+axis_import_stored_parts(const gchar *stored);
+
+/* The folder of the first @n @parts below the directory @top (not
+ * consumed), never through a link or onto another device than @dev: a new
+ * descriptor, or -1 with @error (%G_IO_ERROR_NOT_FOUND only for a folder on
+ * the way that is not there).  (axis-import-run.c) */
+gint
+axis_import_open_below(
+	gint      top,
+	gchar   **parts,
+	guint     n,
+	guint64   dev,
+	GError  **error
+);
+
+/* A file of the library at @name in @dir (the regular file there, looked at
+ * now) in the index, at @rel_stored in the root @root_id: inserted, or the
+ * row of that path brought up to date, its generations fitting the root's
+ * scans, in the caller's transaction.  (axis-import-run.c; an import's file,
+ * a recycled duplicate put back) */
+gboolean
+axis_import_index_file(
+	AxisDbConn   *conn,
+	gint64        root_id,
+	gint64        volume_id,
+	gint          dir,
+	const gchar  *name,
+	const gchar  *rel_stored,
+	gint64       *file_id,
+	GError      **error
+);
+
+/* (by-hand) Whether the files an import left are where they were, by its
+ * records: nothing asked its download's client to remove it and no deletion
+ * of its folder is due or done (a folder imported by hand, a torrent left
+ * seeding or left at its client), or a rule left its folder.  An SQL
+ * expression over the import's row, its columns prefixed by @t ("i."). */
+#define AXIS_IMPORT_FILES_LEFT(t) \
+	"(coalesce(" t "folder_removal = 'left', false) OR ((" t "client_removal IS NULL OR " t "client_removal = 'kept')" \
+	" AND " t "folder_removal IS NULL))"
 
 /* Queues the import's job on @conn. */
 gboolean

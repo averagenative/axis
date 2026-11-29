@@ -585,6 +585,68 @@ axis_import_find_owner(
 	return NULL;
 }
 
+gboolean
+axis_import_has_owner(
+	AxisImport  *self,
+	const gchar *module
+){
+	g_return_val_if_fail(self != NULL, FALSE);
+
+	return axis_import_find_owner(self, module) != NULL;
+}
+
+gboolean
+axis_import_assign_offered(
+	AxisImport            *self,
+	const AxisImportInfo  *info
+){
+	const AxisImportOwner *owner;
+	gboolean videos = FALSE;
+	gboolean left = FALSE;
+	guint i;
+
+	g_return_val_if_fail(self != NULL && info != NULL, FALSE);
+
+	for (i = 0; info->files != NULL && i < info->files->len; i++) {
+		const AxisImportFileInfo *file = g_ptr_array_index(info->files, i);
+
+		if (g_strcmp0(file->kind, "video") != 0)
+			continue;
+		videos = TRUE;
+		left = left || !file->placed;
+	}
+	if (g_strcmp0(info->state, "blocked") == 0 || g_strcmp0(info->state, "partial") == 0)
+		return videos;
+	if (g_strcmp0(info->state, "imported") != 0)
+		return FALSE;
+	/* (by-hand) Ended imported with a video file left, of an owner that
+	 * places file by file, while the files it left are where they were. */
+	owner = axis_import_find_owner(self, info->module);
+	return left && info->files_left && owner != NULL && owner->info->match != NULL;
+}
+
+AxisImportFileLink *
+axis_import_file_link_new(void)
+{
+	AxisImportFileLink *link = g_new0(AxisImportFileLink, 1);
+
+	link->items = g_array_new(FALSE, FALSE, sizeof(gint64));
+	link->quality = AXIS_QUALITY_UNKNOWN;
+	return link;
+}
+
+void
+axis_import_file_link_free(AxisImportFileLink *link)
+{
+	if (link == NULL)
+		return;
+	g_array_unref(link->items);
+	g_free(link->release_name);
+	g_free(link->hand_how);
+	g_free(link->hand_by);
+	g_free(link);
+}
+
 AxisStorage *
 axis_import_get_storage(AxisImport *self)
 {
@@ -1540,6 +1602,7 @@ axis_import_recycled_info_free(AxisImportRecycledInfo *info)
 	g_free(info->label);
 	g_free(info->by_user);
 	g_free(info->volume_name);
+	g_free(info->restored_by);
 	g_free(info);
 }
 
@@ -1594,7 +1657,8 @@ static const gchar import_select[] =
 	" CASE WHEN i.reason = 'download_deleted' THEN (SELECT dd.folder_removal FROM download dd"
 	"  WHERE dd.id = i.download_id) ELSE i.folder_removal END,"
 	" CASE WHEN i.reason = 'download_deleted' THEN (SELECT dd.folder_removal_text FROM download dd"
-	"  WHERE dd.id = i.download_id) ELSE i.folder_removal_text END"
+	"  WHERE dd.id = i.download_id) ELSE i.folder_removal_text END,"
+	" " AXIS_IMPORT_FILES_LEFT("i.")
 	" FROM import i LEFT JOIN volume sv ON sv.id = i.source_volume_id LEFT JOIN library_root r ON r.id = i.root_id"
 	" LEFT JOIN volume dv ON dv.id = i.dest_volume_id";
 
@@ -1646,6 +1710,7 @@ info_from_row(
 	info->n_recycled = (guint)row_int(result, row, 38, 0);
 	info->folder_removal = row_text(result, row, 39);
 	info->folder_removal_text = row_text(result, row, 40);
+	info->files_left = row_bool(result, row, 41);
 	return info;
 }
 
@@ -1714,7 +1779,8 @@ axis_import_get(
 		return FALSE;
 	}
 	if (!axis_db_pool_exec(self->pool, "SELECT id, position, path, kind, size, role, accepted, reasons::text,"
-	        " duration_ms, width, height, video_codec, probe_text, dest_dir, dest_name, step, mode, checksum, note"
+	        " duration_ms, width, height, video_codec, probe_text, dest_dir, dest_name, step, mode, checksum, note,"
+	        " library_file_id IS NOT NULL OR step IS NOT NULL"
 	        " FROM import_file WHERE import_id = $1::bigint ORDER BY position", 1, params, &files, error) ||
 	    !axis_db_pool_exec(self->pool, "SELECT action, by_user, text, " US("created_at") " FROM import_action"
 	        " WHERE import_id = $1::bigint ORDER BY id", 1, params, &actions, error) ||
@@ -1746,6 +1812,7 @@ axis_import_get(
 		file->mode = row_text(files, i, 16);
 		file->checksum = row_text(files, i, 17);
 		file->note = row_text(files, i, 18);
+		file->placed = row_bool(files, i, 19);
 		g_ptr_array_add(info->files, file);
 	}
 	info->actions = g_ptr_array_new_with_free_func((GDestroyNotify)axis_import_action_info_free);

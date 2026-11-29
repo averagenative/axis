@@ -49,7 +49,8 @@ static const gchar *const kind_names[AXIS_DATABASE_CHECK_N_KINDS] = {
 	"folder-without-parent",
 	"unlink-without-title",
 	"volume-without-marker",
-	"volume-marker-not-its-own"
+	"volume-marker-not-its-own",
+	"step-unfinished"
 };
 
 /* The groups of the report, each with its first kind. */
@@ -61,7 +62,8 @@ static const struct
 	{ AXIS_DATABASE_CHECK_JOB_WITHOUT_HOLDER, "Orphaned jobs" },
 	{ AXIS_DATABASE_CHECK_RECYCLE_FILE_UNRECORDED, "Files that no row records" },
 	{ AXIS_DATABASE_CHECK_RECYCLE_ROW_WITHOUT_FILE, "Rows that point at nothing" },
-	{ AXIS_DATABASE_CHECK_VOLUME_WITHOUT_MARKER, "Volumes without a marker" }
+	{ AXIS_DATABASE_CHECK_VOLUME_WITHOUT_MARKER, "Volumes without a marker" },
+	{ AXIS_DATABASE_CHECK_STEP_UNFINISHED, "Steps left unfinished" }
 };
 
 /*
@@ -511,6 +513,51 @@ unlinks_without_title(Check *check)
 		listing_total(rows, 5));
 }
 
+/* (by-hand) The records of intent of the steps made by hand that are still
+ * there long after: a file renamed to match its link (library_rename), a
+ * removed duplicate being put back (import_recycle "restoring"). */
+static void
+steps_unfinished(Check *check)
+{
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *grace = int_text(AXIS_DATABASE_CHECK_STEP_GRACE_S);
+	g_autofree gchar *limit = int_text(check->max_listed);
+	const gchar *params[2];
+	guint i;
+
+	params[0] = grace;
+	params[1] = limit;
+	if (!read_only(check, "SELECT what, id, place, extract(epoch FROM now() - since)::bigint,"
+	        " to_char(since AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI'), count(*) OVER () FROM ("
+	        " SELECT 'rename' AS what, n.id, r.name || ': ' || CASE WHEN n.dir_path = '' THEN n.from_name"
+	        "  ELSE n.dir_path || '/' || n.from_name END || ' to ' || n.to_name AS place, n.created_at AS since"
+	        " FROM library_rename n JOIN library_root r ON r.id = n.root_id"
+	        " WHERE n.created_at < now() - $1::bigint * interval '1 second'"
+	        " UNION ALL SELECT 'restore', c.id, coalesce(v.name, 'a disk') || ': ' || coalesce(c.recycle_path, '') || ' to '"
+	        "  || c.original_path, coalesce(c.restored_at, c.retired_at)"
+	        " FROM import_recycle c LEFT JOIN volume v ON v.id = c.volume_id WHERE c.state = 'restoring'"
+	        " AND coalesce(c.restored_at, c.retired_at) < now() - $1::bigint * interval '1 second') x"
+	        " ORDER BY since, what, id LIMIT $2::bigint", 2, params, &rows, &error)) {
+		not_looked_at(check, g_strdup_printf("the records of steps made by hand could not be read: %s",
+			error->message));
+		return;
+	}
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		g_autofree gchar *place = axis_library_name_display(column_text(rows, i, 2));
+		g_autofree gchar *span = span_text(column_int64(rows, i, 3));
+		gboolean rename = g_strcmp0(column_text(rows, i, 0), "rename") == 0;
+
+		found(check, AXIS_DATABASE_CHECK_STEP_UNFINISHED, g_strdup_printf("%s (%s %" G_GINT64_FORMAT ") was begun %s "
+			"ago (%s UTC) and its record was never finished: %s. The hourly clean-up finishes it by where the file is, "
+			"or forgets it when the file never moved; until then %s", rename ? "a file renamed to match its link" :
+			"a removed duplicate put back", rename ? "rename" : "recycle row", column_int64(rows, i, 1), span,
+			column_text(rows, i, 4), place, rename ? "the library may list the file under its old name" :
+			"the library does not list the file, and it is not linked"));
+	}
+	found_more(check, AXIS_DATABASE_CHECK_STEP_UNFINISHED, axis_db_result_get_n_rows(rows), listing_total(rows, 5));
+}
+
 /* ── The volumes ────────────────────────────────────────────────── */
 
 typedef struct
@@ -751,7 +798,10 @@ read_recycle_records(
 		r->state = g_strdup(state);
 		r->until = g_strdup(axis_db_result_get_text(rows, i, 4));
 		r->size = column_int64(rows, i, 5);
-		g_hash_table_replace(strcmp(state, "kept") == 0 || strcmp(state, "moving") == 0 ? live : *others,
+		/* (by-hand) A file being put back is the row's too: in the recycle
+		 * folder until it is moved. */
+		g_hash_table_replace(strcmp(state, "kept") == 0 || strcmp(state, "moving") == 0 ||
+			strcmp(state, "restoring") == 0 ? live : *others,
 			g_strdup(column_text(rows, i, 0)), r);
 	}
 	return live;
@@ -1125,6 +1175,7 @@ axis_database_check_run(
 	folders_without_parent(&check);
 	unlinks_without_title(&check);
 	check_volumes(&check);
+	steps_unfinished(&check);
 	g_hash_table_unref(check.volume_names);
 	axis_storage_probe_unref(check.probe);
 

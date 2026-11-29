@@ -36,12 +36,15 @@
 #include "axis-test-web.h"
 #include "core/axis-data-dir.h"
 #include "core/axis-module-state.h"
+#include "db/axis-db-conn.h"
 #include "download/axis-download.h"
 #include "import/axis-import.h"
+#include "import/axis-import-private.h"
 #include "indexer/axis-indexer.h"
 #include "indexer/axis-indexer-prowlarr.h"
 #include "meta/axis-meta.h"
 #include "modules/movies/axis-movies.h"
+#include "modules/tv/axis-tv.h"
 #include "probe/axis-probe.h"
 #include "quality/axis-quality-store.h"
 #include "web/axis-session-store.h"
@@ -59,6 +62,11 @@
 #define PASSWORD     AXIS_TEST_DOWNLOAD_PASSWORD
 #define TOOL         "tests/fixtures/import/fake-ffprobe.sh"
 #define FILM_LINE    "AXISFAKE duration=10200 width=1920 height=800 vcodec=h264 acodec=dts aprofile=DTS-HD_MA channels=6"
+/* (by-hand) An episode of Harbour Lights (45 minutes), and two of them. */
+#define EPISODE_LINE "AXISFAKE duration=2700 width=1920 height=1080 vcodec=h264 acodec=eac3 channels=6"
+#define DOUBLE_LINE  "AXISFAKE duration=5400 width=1920 height=1080 vcodec=h264 acodec=eac3 channels=6"
+/* 2026-11-14 12:00:00 UTC: the TV module's clock. */
+#define NOW_US       ((gint64)1794657600 * G_USEC_PER_SEC)
 
 typedef struct
 {
@@ -67,7 +75,9 @@ typedef struct
 	gint64                volume_id;
 	gint64                root_id;
 	gint64                downloads_root;
+	gint64                series_root;	/* (by-hand) a library folder for series */
 	gchar                *films;
+	gchar                *shows;
 	gchar                *downloads;
 	AxisDataDir          *data;
 	AxisSettings         *settings;
@@ -84,6 +94,7 @@ typedef struct
 	AxisQualityStore     *quality;
 	AxisWebQuality       *quality_ui;
 	AxisMovies           *movies;
+	AxisTv               *tv;	/* (by-hand) the series, for their manual import */
 	AxisProbe            *probe;
 	AxisImport           *import;
 	AxisWebImports       *imports_ui;
@@ -133,7 +144,9 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->volume_id = axis_test_library_add_volume(fx->t, fx->disk, "Disk one");
 	fx->root_id = axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "films", AXIS_MEDIA_MOVIES);
 	fx->downloads_root = axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "downloads", AXIS_MEDIA_DOWNLOADS);
+	fx->series_root = axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "series", AXIS_MEDIA_TV);
 	fx->films = g_build_filename(fx->disk, "films", NULL);
+	fx->shows = g_build_filename(fx->disk, "series", NULL);
 	fx->downloads = g_build_filename(fx->disk, "downloads", NULL);
 	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
 	g_assert_no_error(error);
@@ -176,6 +189,10 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	axis_probe_set_tuning(fx->probe, &probe_tuning);
 	fx->import = axis_import_new(fx->t->pool, fx->settings, fx->t->storage, fx->downloads_layer, fx->probe);
 	axis_movies_set_import(fx->movies, fx->import);
+	fx->tv = axis_tv_new(fx->t->pool, fx->settings, fx->meta, fx->indexers, fx->downloads_layer, fx->t->storage,
+		fx->quality);
+	axis_tv_set_import(fx->tv, fx->import);
+	axis_tv_set_clock(fx->tv, NOW_US);
 	fx->imports_ui = axis_web_imports_new(fx->import, fx->settings);
 	fx->hub = axis_web_hub_new(NULL);
 	fx->storage_ui = axis_web_storage_new(fx->t->storage, fx->hub);
@@ -191,6 +208,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_indexers_get_module(), fx->indexers_ui, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_quality_get_module(), fx->quality_ui, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_movies_get_module(), fx->movies, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_tv_get_module(), fx->tv, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_imports_get_module(), fx->imports_ui, &error));
 	g_assert_no_error(error);
 	g_assert_true(axis_settings_add_modules(fx->settings, fx->registry, &error));
@@ -230,6 +248,11 @@ fixture_setup(Fixture *fx, gconstpointer data)
 		"\"status\":\"released\",\"release_date\":\"2004-08-06\",\"ids\":{\"tmdb\":\"6004\"}}");
 	set_route(fx, "/title/film/110", "{\"id\":\"110\",\"kind\":\"film\",\"title\":\"Thistle\",\"year\":1981,"
 		"\"status\":\"released\",\"release_date\":\"1981-03-27\",\"ids\":{\"tmdb\":\"6005\"}}");
+	/* (by-hand) Harbour Lights, for the series' manual import. */
+	axis_test_plex_route_file(fx->fa->api, "/title/series/202", -1, "tests/fixtures/meta/title-series-202.json");
+	axis_test_plex_route_file(fx->fa->api, "/title/series/202/season/0", -1, "tests/fixtures/meta/season-202-0.json");
+	axis_test_plex_route_file(fx->fa->api, "/title/series/202/season/1", -1, "tests/fixtures/meta/season-202-1.json");
+	axis_test_plex_route_file(fx->fa->api, "/title/series/202/season/2", -1, "tests/fixtures/meta/season-202-2.json");
 
 	fx->fake = axis_test_download_fake_new(PASSWORD);
 	base = axis_test_download_fake_base(fx->fake);
@@ -255,6 +278,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	htmx_server_stop(fx->server);
 	axis_web_stop(fx->web);
 	axis_movies_stop(fx->movies);
+	axis_tv_stop(fx->tv);
 	axis_web_meta_stop(fx->meta_ui);
 	axis_web_downloads_stop(fx->downloads_ui);
 	axis_web_indexers_stop(fx->indexers_ui);
@@ -276,6 +300,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_module_registry_free(fx->registry);
 	axis_web_imports_free(fx->imports_ui);
 	axis_movies_unref(fx->movies);
+	axis_tv_unref(fx->tv);
 	axis_import_unref(fx->import);
 	axis_probe_unref(fx->probe);
 	axis_web_quality_free(fx->quality_ui);
@@ -295,6 +320,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	g_free(fx->tool[1]);
 	g_free(fx->disk);
 	g_free(fx->films);
+	g_free(fx->shows);
 	g_free(fx->downloads);
 	g_free(fx->admin);
 	g_free(fx->viewer);
@@ -3143,6 +3169,800 @@ test_delete_download_block(Fixture *fx, gconstpointer data)
 		movie);
 }
 
+/* ── By hand (by-hand) ─────────────────────────────────────────── */
+
+/* Harbour Lights, managed, every episode monitored. */
+static gint64
+add_harbour(Fixture *fx)
+{
+	AxisMetaTitleAnswer answer;
+	AxisTvSpec spec;
+	g_autoptr(GError) error = NULL;
+	gint64 id = 0;
+
+	memset(&answer, 0, sizeof(answer));
+	g_assert_true(axis_meta_lookup(fx->meta, "fixture", AXIS_META_KIND_SERIES, "202", 5000, &answer, &error));
+	g_assert_no_error(error);
+	g_assert_nonnull(answer.title);
+	memset(&spec, 0, sizeof(spec));
+	spec.title_id = answer.title->id;
+	axis_meta_title_answer_clear(&answer);
+	spec.root_id = fx->series_root;
+	spec.monitor = AXIS_TV_MONITOR_ALL;
+	spec.user = "root";
+	g_assert_true(axis_tv_add(fx->tv, &spec, &id, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(id, >, 0);
+	return id;
+}
+
+static gint64
+qi(
+	Fixture     *fx,
+	const gchar *format,
+	...
+) G_GNUC_PRINTF(2, 3);
+
+static gint64
+qi(
+	Fixture     *fx,
+	const gchar *format,
+	...
+){
+	g_autofree gchar *sql = NULL;
+	g_autofree gchar *value = NULL;
+	va_list ap;
+
+	va_start(ap, format);
+	sql = g_strdup_vprintf(format, ap);
+	va_end(ap);
+	value = axis_test_db_query(fx->t->db, sql);
+	if (value == NULL)
+		g_error("%s: no value", sql);
+	return g_ascii_strtoll(value, NULL, 10);
+}
+
+static void
+exec(
+	Fixture     *fx,
+	const gchar *format,
+	...
+) G_GNUC_PRINTF(2, 3);
+
+static void
+exec(
+	Fixture     *fx,
+	const gchar *format,
+	...
+){
+	g_autofree gchar *sql = NULL;
+	va_list ap;
+
+	va_start(ap, format);
+	sql = g_strdup_vprintf(format, ap);
+	va_end(ap);
+	axis_test_db_exec(fx->t->db, sql);
+}
+
+/* The episodes the files linked to @series hold, "S01E01,S01E02". */
+static gchar *
+linked_episodes(
+	Fixture *fx,
+	gint64   series
+){
+	return q(fx, "SELECT string_agg('S' || lpad(e.season_number::text, 2, '0') || 'E' || lpad(e.number::text, 2, '0'),"
+		" ',' ORDER BY e.season_number, e.number) FROM series_file_episode x JOIN series_episode e ON e.id = x.episode_id"
+		" WHERE e.series_id = %" G_GINT64_FORMAT, series);
+}
+
+/* A test's hook for the steps made by hand: each one asked of it (a
+ * "rename_moved" or a "restore_moved") fails, as a lost database would,
+ * while there are some left. */
+static gint byhand_fail;
+
+static AxisImportHookVerdict
+byhand_hook(
+	const gchar *step,
+	gint64       import_id,
+	gint64       file_id,
+	gpointer     data
+){
+	if ((g_strcmp0(step, "rename_moved") != 0 && g_strcmp0(step, "restore_moved") != 0) ||
+	    g_atomic_int_get(&byhand_fail) <= 0)
+		return AXIS_IMPORT_HOOK_GO;
+	g_atomic_int_add(&byhand_fail, -1);
+	return AXIS_IMPORT_HOOK_FAIL;
+}
+
+/*
+ * by-hand, part 1 and part 2: a series imported by hand from a folder of a
+ * downloads root.  The pages say what happens before anything is done and
+ * post with the token; a file that holds a double episode is read by its
+ * name and linked to both; a file whose name says no episode is left, and
+ * the import, which ended imported, offers "Assign by hand" for it while the
+ * folder's files are where they were; assigned, it is imported for the
+ * episode a person named.  Once the files it left are gone (its download
+ * removed), nothing is offered.
+ */
+static void
+test_manual_series(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_harbour(fx);
+	g_autofree gchar *pack = g_build_filename(fx->downloads, "Harbour.Lights.S01.Part", NULL);
+	g_autofree gchar *two = g_build_filename(pack, "Harbour.Lights.S01E01E02.1080p.WEB-DL.x264-GRP.mkv", NULL);
+	g_autofree gchar *plain = g_build_filename(pack, "harbour lights night one.mkv", NULL);
+	g_autofree gchar *other = g_build_filename(pack, "harbour lights night two.mkv", NULL);
+	g_autofree gchar *inspect = g_strdup_printf("/imports/manual/inspect?root=%" G_GINT64_FORMAT
+		"&path=Harbour.Lights.S01.Part&for=series", fx->downloads_root);
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *assign = NULL;
+	g_autofree gchar *position = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *episodes = NULL;
+	AxisTestReply reply;
+	gint64 id;
+
+	write_media(two, DOUBLE_LINE, 96 * 1024, 11);
+	write_media(plain, EPISODE_LINE, 64 * 1024, 12);
+	write_media(other, EPISODE_LINE, 64 * 1024, 13);
+
+	/* The Imports page leads to it, for an administrator. */
+	reply = get_as(fx, fx->admin, "/imports");
+	assert_contains(reply.body, "Import a series by hand");
+	assert_contains(reply.body, "/imports/manual?for=series");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/imports/manual?for=series");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	/* The downloads and folders, each to be looked at for a series. */
+	reply = get_as(fx, fx->admin, "/imports/manual?for=series");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	save_page("import-series-by-hand.html", reply.body);
+	assert_contains(reply.body, "Import a series by hand");
+	assert_contains(reply.body, "S01E03E04 for a file that holds two");
+	assert_contains(reply.body, "Harbour.Lights.S01.Part");
+	assert_contains(reply.body, "for=series");
+	axis_test_reply_clear(&reply);
+	/* What Axis reads from the folder, and the series to choose: no file of a
+	 * movie to choose.  Nothing is written. */
+	reply = get_as(fx, fx->admin, inspect);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	assert_forms_carry_token(reply.body);
+	save_page("import-series-inspect.html", reply.body);
+	assert_contains(reply.body, "The series");
+	assert_contains(reply.body, "Harbour Lights");
+	assert_contains(reply.body, "Import the files for this series");
+	assert_contains(reply.body, "harbour lights night one.mkv");
+	assert_lacks(reply.body, "The movie&#39;s file");
+	axis_test_reply_clear(&reply);
+	assert_qf(fx, "0", "SELECT count(*) FROM import WHERE module = 'tv'");
+
+	/* Imported by hand: the double episode's file is linked to both of its
+	 * episodes; the files whose names say no episode are left. */
+	form = g_strdup_printf("for=series&owner=%" G_GINT64_FORMAT "&root=%" G_GINT64_FORMAT
+		"&path=Harbour.Lights.S01.Part", series, fx->downloads_root);
+	reply = post_as(fx, fx->admin, inspect, "/imports/manual", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "?done=manual");
+	axis_test_reply_clear(&reply);
+	id = qi(fx, "SELECT id FROM import WHERE module = 'tv' AND owner_id = %" G_GINT64_FORMAT, series);
+	assert_qf(fx, "manual", "SELECT kind FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	run_again(fx, id);
+	assert_qf(fx, "imported", "SELECT state FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	episodes = linked_episodes(fx, series);
+	g_assert_cmpstr(episodes, ==, "S01E01,S01E02");
+	assert_qf(fx, "1|2", "SELECT count(DISTINCT x.file_id) || '|' || count(*) FROM series_file_episode x"
+		" JOIN series_episode e ON e.id = x.episode_id WHERE e.series_id = %" G_GINT64_FORMAT, series);
+	/* A folder's files stay where they are. */
+	g_assert_true(g_file_test(two, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(g_file_test(plain, G_FILE_TEST_IS_REGULAR));
+
+	/* Ended imported with files left where they were: "Assign by hand". */
+	page = g_strdup_printf("/imports/%" G_GINT64_FORMAT, id);
+	assign = g_strdup_printf("/imports/%" G_GINT64_FORMAT "/assign", id);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "import-assign-card");
+	assert_contains(reply.body, "This import placed what it could read");
+	assert_contains(reply.body, assign);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, page);
+	assert_lacks(reply.body, "import-assign-card");
+	axis_test_reply_clear(&reply);
+	position = q(fx, "SELECT position FROM import_file WHERE import_id = %" G_GINT64_FORMAT
+		" AND path LIKE 'harbour lights night one%%'", id);
+	g_assert_nonnull(position);
+	reply = get_as(fx, fx->admin, assign);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "harbour lights night one.mkv");
+	axis_test_reply_clear(&reply);
+	g_free(form);
+	form = g_strdup_printf("step=review&to_%s=S01E03", position);
+	reply = post_as(fx, fx->admin, assign, assign, form);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "S01E03");
+	digest = digest_of(reply.body);
+	axis_test_reply_clear(&reply);
+	g_free(form);
+	form = g_strdup_printf("step=apply&to_%s=S01E03&digest=%s", position, digest);
+	reply = post_as(fx, fx->admin, assign, assign, form);
+	if (reply.status != 303)
+		g_error("expected a redirect, got %u:\n%s", reply.status, reply.body);
+	axis_test_reply_clear(&reply);
+	assert_qf(fx, "waiting", "SELECT state FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	run_again(fx, id);
+	assert_qf(fx, "imported", "SELECT state FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	g_free(episodes);
+	episodes = linked_episodes(fx, series);
+	g_assert_cmpstr(episodes, ==, "S01E01,S01E02,S01E03");
+	assert_qf(fx, "assigned", "SELECT sf.hand_how FROM series_file sf JOIN series_file_episode x ON x.file_id = sf.file_id"
+		" JOIN series_episode e ON e.id = x.episode_id WHERE e.series_id = %" G_GINT64_FORMAT
+		" AND e.season_number = 1 AND e.number = 3", series);
+	g_assert_true(g_file_test(other, G_FILE_TEST_IS_REGULAR));
+
+	/* The file left still is where it was: offered again.  Once the import's
+	 * download is removed with its files, it is not, and the review says
+	 * why. */
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "import-assign-card");
+	axis_test_reply_clear(&reply);
+	exec(fx, "UPDATE import SET client_removal = 'done', folder_removal = 'done' WHERE id = %" G_GINT64_FORMAT, id);
+	reply = get_as(fx, fx->admin, page);
+	assert_lacks(reply.body, "import-assign-card");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, assign);
+	assert_contains(reply.body, "the files it left are not where they were");
+	axis_test_reply_clear(&reply);
+}
+
+/* The new name of a review's first file, from its page ("X becomes Y."). */
+static gchar *
+becomes(
+	const gchar *body,
+	const gchar *from
+){
+	g_autofree gchar *escaped = g_regex_escape_string(from, -1);
+	g_autofree gchar *pattern = g_strdup_printf("%s becomes ([^<]+?)\\.(<| )", escaped);
+	g_autoptr(GRegex) regex = g_regex_new(pattern, 0, 0, NULL);
+	g_autoptr(GMatchInfo) match = NULL;
+	g_autofree gchar *plain = axis_test_web_unbroken(body);
+
+	if (!g_regex_match(regex, plain, 0, &match))
+		g_error("no new name for %s in:\n%s", from, body);
+	return g_match_info_fetch(match, 1);
+}
+
+/* A file of @root at @rel, written, scanned and linked by hand by root to
+ * @movie: its library file id. */
+static gint64
+hand_linked_film(
+	Fixture     *fx,
+	gint64       movie,
+	const gchar *rel,
+	const gchar *release
+){
+	g_autofree gchar *path = g_build_filename(fx->films, rel, NULL);
+	gint64 file;
+
+	write_media(path, FILM_LINE, 96 * 1024, 21);
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->root_id));
+	axis_test_db_exec(fx->t->db, "UPDATE library_root_state SET complete_generation = generation");
+	file = qi(fx, "SELECT id FROM library_file WHERE rel_path = '%s'", rel);
+	exec(fx, "INSERT INTO movie_file (file_id, movie_id, quality, release_name, linked_by, hand_how, hand_by, hand_at,"
+		" kept) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", 'webdl_1080p', '%s', 'root', 'linked', 'root',"
+		" now(), true)", file, movie, release);
+	return file;
+}
+
+/*
+ * by-hand, part 3: a file linked by hand renamed to match its link.  The
+ * links page offers it; the review says what each name becomes, the file's
+ * and its subtitle's, and writes nothing; a new name that is taken is never
+ * replaced and nothing is renamed; renamed, the file is the same inode and
+ * keeps its link, the index has its new path, and the history says so.  A
+ * record lost after the renames is finished by the clean-up from the disk,
+ * and one whose answer was lost is read and taken for made.  A series'
+ * episode is given the episode's name.
+ */
+static void
+test_rename(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 movie = add_film(fx, "107");
+	gint64 file = hand_linked_film(fx, movie, "Odd Folder/hearth.1995.1080p.web-dl.x264-grp.mkv",
+		"Hearth.1995.1080p.WEB-DL.x264-GRP");
+	g_autofree gchar *folder = g_build_filename(fx->films, "Odd Folder", NULL);
+	g_autofree gchar *old_path = g_build_filename(folder, "hearth.1995.1080p.web-dl.x264-grp.mkv", NULL);
+	g_autofree gchar *old_sub = g_build_filename(folder, "hearth.1995.1080p.web-dl.x264-grp.en.srt", NULL);
+	g_autofree gchar *links = g_strdup_printf("/films/%" G_GINT64_FORMAT "/links", movie);
+	g_autofree gchar *review = g_strdup_printf("/imports/rename?module=movies&owner=%" G_GINT64_FORMAT "&file=%"
+		G_GINT64_FORMAT, movie, file);
+	g_autofree gchar *href = g_strdup_printf("/imports/rename?module=movies&amp;owner=%" G_GINT64_FORMAT "&amp;file=%"
+		G_GINT64_FORMAT, movie, file);
+	g_autofree gchar *new_name = NULL;
+	g_autofree gchar *new_sub = NULL;
+	g_autofree gchar *new_path = NULL;
+	g_autofree gchar *taken = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *form = NULL;
+	guint64 inode;
+	AxisTestReply reply;
+
+	axis_test_storage_write(old_sub, "1\n00:00:01,000 --> 00:00:02,000\nA line.\n");
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->root_id));
+	inode = inode_of(old_path);
+
+	/* The links page offers it for the file linked by hand. */
+	reply = get_as(fx, fx->admin, links);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Rename it to match its link");
+	assert_contains(reply.body, href);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, review);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	/* The review: what each name becomes; nothing is written. */
+	reply = get_as(fx, fx->admin, review);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	assert_forms_carry_token(reply.body);
+	save_page("rename-review.html", reply.body);
+	assert_contains(reply.body, "Rename the file to match its link?");
+	assert_contains(reply.body, "Linked by hand to");
+	assert_contains(reply.body, "Hearth (1995)");
+	new_name = becomes(reply.body, "hearth.1995.1080p.web-dl.x264-grp.mkv");
+	new_sub = becomes(reply.body, "The subtitle hearth.1995.1080p.web-dl.x264-grp.en.srt");
+	g_assert_true(g_str_has_prefix(new_name, "Hearth (1995) {tmdb-6001}"));
+	g_assert_true(g_str_has_suffix(new_name, ".mkv"));
+	g_assert_true(g_str_has_prefix(new_sub, "Hearth (1995) {tmdb-6001}"));
+	g_assert_true(g_str_has_suffix(new_sub, ".en.srt"));
+	digest = digest_of(reply.body);
+	axis_test_reply_clear(&reply);
+	g_assert_true(g_file_test(old_path, G_FILE_TEST_IS_REGULAR));
+	assert_qf(fx, "0", "SELECT count(*) FROM library_rename");
+
+	/* A rename whose new name is taken: the review says so and offers
+	 * nothing; the post made from the earlier review renames nothing, and
+	 * the file of that name is the one it was. */
+	taken = g_build_filename(folder, new_name, NULL);
+	axis_test_storage_write(taken, "another file of that name");
+	reply = get_as(fx, fx->admin, review);
+	assert_contains(reply.body, "is in that folder already: Axis does not replace it");
+	assert_lacks(reply.body, "name=\"digest\"");
+	axis_test_reply_clear(&reply);
+	form = g_strdup_printf("module=movies&owner=%" G_GINT64_FORMAT "&file=%" G_GINT64_FORMAT "&confirm=yes&digest=%s",
+		movie, file, digest);
+	reply = post_as(fx, fx->admin, review, "/imports/rename", form);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "nothing was renamed");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(inode_of(old_path), ==, inode);
+	{
+		g_autofree gchar *content = axis_test_storage_read(taken);
+
+		g_assert_cmpstr(content, ==, "another file of that name");
+	}
+	g_assert_cmpint(g_unlink(taken), ==, 0);
+	assert_qf(fx, "0", "SELECT count(*) FROM library_rename");
+
+	/* Renamed: the same inode, the link kept, the index's paths new. */
+	reply = post_as(fx, fx->admin, review, "/imports/rename", form);
+	if (reply.status != 200)
+		g_error("expected the page of what was done, got %u:\n%s", reply.status, reply.body);
+	assert_contains(reply.body, "rename-done");
+	save_page("rename-done.html", reply.body);
+	axis_test_reply_clear(&reply);
+	new_path = g_build_filename(folder, new_name, NULL);
+	g_assert_false(g_file_test(old_path, G_FILE_TEST_EXISTS));
+	g_assert_false(g_file_test(old_sub, G_FILE_TEST_EXISTS));
+	g_assert_cmpuint(inode_of(new_path), ==, inode);
+	{
+		g_autofree gchar *sub_path = g_build_filename(folder, new_sub, NULL);
+
+		g_assert_true(g_file_test(sub_path, G_FILE_TEST_IS_REGULAR));
+	}
+	{
+		g_autofree gchar *rel = q(fx, "SELECT rel_path FROM library_file WHERE id = %" G_GINT64_FORMAT, file);
+		g_autofree gchar *expected = g_strconcat("Odd Folder/", new_name, NULL);
+		g_autofree gchar *sub_rel = g_strconcat("Odd Folder/", new_sub, NULL);
+
+		g_assert_cmpstr(rel, ==, expected);
+		assert_qf(fx, "1", "SELECT count(*) FROM library_file WHERE rel_path = '%s' AND kind = 'subtitle'", sub_rel);
+	}
+	assert_qf(fx, "1", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT " AND file_id = %"
+		G_GINT64_FORMAT " AND hand_how = 'linked'", movie, file);
+	assert_qf(fx, "0", "SELECT count(*) FROM library_rename");
+	assert_qf(fx, "true", "SELECT (text LIKE 'root renamed a file and its subtitles to match its link made by hand%%')"
+		"::text FROM movie_event WHERE kind = 'hand_link' AND movie_id = %" G_GINT64_FORMAT, movie);
+	/* Its name is the import's now: nothing to rename. */
+	reply = get_as(fx, fx->admin, review);
+	assert_contains(reply.body, "Its name is already the one an import would give it");
+	assert_lacks(reply.body, "name=\"digest\"");
+	axis_test_reply_clear(&reply);
+
+	/* A record lost after the renames: the files have their new names, the
+	 * index the old ones and the records of intent stay; the clean-up
+	 * finishes it from where the inodes are. */
+	{
+		AxisImportCleanupReport report;
+		gint64 rokan = add_film(fx, "108");
+		gint64 other = hand_linked_film(fx, rokan, "Rokan Here/rokan.1998.mkv", "Rokan.1998.1080p.WEB-DL.x264-GRP");
+		g_autofree gchar *path = g_strdup_printf("/imports/rename?module=movies&owner=%" G_GINT64_FORMAT "&file=%"
+			G_GINT64_FORMAT, rokan, other);
+		g_autofree gchar *old = g_build_filename(fx->films, "Rokan Here", "rokan.1998.mkv", NULL);
+		g_autofree gchar *name = NULL;
+		g_autofree gchar *moved = NULL;
+		g_autofree gchar *expected = NULL;
+		g_autofree gchar *rel = NULL;
+		guint64 ino = inode_of(old);
+
+		reply = get_as(fx, fx->admin, path);
+		name = becomes(reply.body, "rokan.1998.mkv");
+		g_free(digest);
+		digest = digest_of(reply.body);
+		axis_test_reply_clear(&reply);
+		g_free(form);
+		form = g_strdup_printf("module=movies&owner=%" G_GINT64_FORMAT "&file=%" G_GINT64_FORMAT "&confirm=yes&digest=%s",
+			rokan, other, digest);
+		axis_test_log_allow(G_LOG_LEVEL_WARNING, "*was renamed, but that could not be recorded*");
+		axis_import_set_hook(fx->import, byhand_hook, NULL);
+		g_atomic_int_set(&byhand_fail, 1);
+		reply = post_as(fx, fx->admin, path, "/imports/rename", form);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "the clean-up job finishes the record within the hour");
+		axis_test_reply_clear(&reply);
+		axis_import_set_hook(fx->import, NULL, NULL);
+		g_assert_cmpint(g_atomic_int_get(&byhand_fail), ==, 0);
+		moved = g_build_filename(fx->films, "Rokan Here", name, NULL);
+		g_assert_cmpuint(inode_of(moved), ==, ino);
+		g_assert_false(g_file_test(old, G_FILE_TEST_EXISTS));
+		assert_qf(fx, "Rokan Here/rokan.1998.mkv", "SELECT rel_path FROM library_file WHERE id = %" G_GINT64_FORMAT,
+			other);
+		assert_qf(fx, "1", "SELECT count(*) FROM library_rename");
+		/* Not yet old enough for the clean-up: left. */
+		memset(&report, 0, sizeof(report));
+		g_assert_true(axis_import_recover_renames(fx->import, 300, &report, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(report.recovered, ==, 0);
+		assert_qf(fx, "1", "SELECT count(*) FROM library_rename");
+		g_assert_true(axis_import_recover_renames(fx->import, 0, &report, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(report.recovered, ==, 1);
+		expected = g_strconcat("Rokan Here/", name, NULL);
+		rel = q(fx, "SELECT rel_path FROM library_file WHERE id = %" G_GINT64_FORMAT, other);
+		g_assert_cmpstr(rel, ==, expected);
+		assert_qf(fx, "0", "SELECT count(*) FROM library_rename");
+		assert_qf(fx, "1", "SELECT count(*) FROM movie_file WHERE file_id = %" G_GINT64_FORMAT, other);
+		g_assert_cmpuint(inode_of(moved), ==, ino);
+	}
+
+	/* The record's COMMIT answered and its answer lost: read on another
+	 * connection, and taken for made. */
+	{
+		g_autoptr(AxisImportRename) preview = NULL;
+		g_autoptr(AxisImportRename) after = NULL;
+		gint64 colliery = add_film(fx, "109");
+		gint64 other = hand_linked_film(fx, colliery, "Colliery Here/colliery.2004.mkv",
+			"Colliery.2004.1080p.WEB-DL.x264-GRP");
+		AxisImportRenameOutcome outcome = AXIS_IMPORT_RENAME_REFUSED;
+
+		g_assert_true(axis_import_rename_preview(fx->import, "movies", colliery, other, &preview, &error));
+		g_assert_no_error(error);
+		g_assert_true(preview->ready);
+		axis_db_test_fault_after("DELETE FROM library_rename", "COMMIT", 0, 1, AXIS_DB_TEST_FAULT_LOST_AFTER, NULL);
+		g_assert_true(axis_import_rename(fx->import, "movies", colliery, other, preview->digest, "root", &outcome, &after,
+			&error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(axis_db_test_fault_count(), ==, 1);
+		axis_db_test_fault(NULL, 0, 0, AXIS_DB_TEST_FAULT_REFUSE, NULL);
+		g_assert_cmpint(outcome, ==, AXIS_IMPORT_RENAME_DONE);
+		assert_qf(fx, "0", "SELECT count(*) FROM library_rename");
+		assert_qf(fx, "false", "SELECT (rel_path = 'Colliery Here/colliery.2004.mkv')::text FROM library_file"
+			" WHERE id = %" G_GINT64_FORMAT, other);
+	}
+
+	/* An episode's file linked by hand: named after its episode. */
+	{
+		gint64 series = add_harbour(fx);
+		gint64 episode = qi(fx, "SELECT id FROM series_episode WHERE series_id = %" G_GINT64_FORMAT
+			" AND season_number = 1 AND number = 3 AND gone_at IS NULL", series);
+		g_autofree gchar *path = g_build_filename(fx->shows, "Somewhere", "harbour lights three.mkv", NULL);
+		g_autofree gchar *series_links = g_strdup_printf("/series/%" G_GINT64_FORMAT "/links", series);
+		g_autofree gchar *series_review = NULL;
+		g_autofree gchar *name = NULL;
+		gint64 episode_file;
+
+		write_media(path, EPISODE_LINE, 64 * 1024, 31);
+		axis_scan_result_free(axis_test_library_scan(fx->t, fx->series_root));
+		axis_test_db_exec(fx->t->db, "UPDATE library_root_state SET complete_generation = generation");
+		episode_file = qi(fx, "SELECT id FROM library_file WHERE rel_path = 'Somewhere/harbour lights three.mkv'");
+		exec(fx, "INSERT INTO series_file (file_id, series_id, quality, linked_by, hand_how, hand_by, hand_at, kept)"
+			" VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", 'webdl_1080p', 'root', 'linked', 'root', now(), true)",
+			episode_file, series);
+		exec(fx, "INSERT INTO series_file_episode (file_id, episode_id) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT
+			")", episode_file, episode);
+		reply = get_as(fx, fx->admin, series_links);
+		assert_contains(reply.body, "Rename it to match its link");
+		axis_test_reply_clear(&reply);
+		series_review = g_strdup_printf("/imports/rename?module=tv&owner=%" G_GINT64_FORMAT "&file=%" G_GINT64_FORMAT,
+			series, episode_file);
+		reply = get_as(fx, fx->admin, series_review);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "Harbour Lights (2024) S01E03");
+		name = becomes(reply.body, "harbour lights three.mkv");
+		g_assert_true(g_str_has_prefix(name, "Harbour Lights (2024) - S01E03"));
+		axis_test_reply_clear(&reply);
+	}
+}
+
+/*
+ * by-hand, part 4: a duplicate removed on the Duplicates page, put back.
+ * Its row says what it was a file of; Recycled duplicates offers it to an
+ * administrator; the review says where it goes and what it is linked to, and
+ * writes nothing; a place that is taken again is never replaced and nothing
+ * moves; put back, it is at its place, in the index and linked to the movie
+ * as a link made by hand.  A record lost after the move is finished by the
+ * clean-up, from where the file is; one whose answer was lost is read and
+ * taken for made.
+ */
+static void
+test_restore(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *poor_path = NULL;
+	g_autofree gchar *recycled = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *review = NULL;
+	g_autofree gchar *restore = NULL;
+	g_autofree gchar *href = NULL;
+	gint64 good = 0;
+	gint64 poor = 0;
+	gint64 hearth = two_files(fx, "107", "Hearth (1995) {tmdb-6001}", FALSE, &good, &poor);
+	gint64 row;
+	guint64 poor_inode;
+	AxisImportCleanupReport report;
+	AxisTestReply reply;
+
+	poor_path = path_of(fx, poor);
+	poor_inode = inode_of(poor_path);
+	recycled = g_build_filename(fx->disk, ".axis-recycle", "films", "Hearth (1995) {tmdb-6001}",
+		"Hearth (1995) {tmdb-6001} [HDTV 720p].mkv", NULL);
+	/* Removed on the Duplicates page: its row says what it was a file of. */
+	review = g_strdup_printf("/duplicates/review?module=movies&owner=%" G_GINT64_FORMAT "&item=0", hearth);
+	digest = review_digest(fx, hearth);
+	form = g_strdup_printf("module=movies&owner=%" G_GINT64_FORMAT "&item=0&digest=%s&remove_%" G_GINT64_FORMAT "=yes",
+		hearth, digest, poor);
+	reply = post_as(fx, fx->admin, review, "/duplicates/remove", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_true(g_file_test(recycled, G_FILE_TEST_IS_REGULAR));
+	assert_qf(fx, "movies|true|{}|hdtv_720p|B.x264-GRP", "SELECT owner_module || '|' || (owner_id = %" G_GINT64_FORMAT
+		")::text || '|' || owner_items::text || '|' || link_quality || '|' || link_release FROM import_recycle", hearth);
+	row = qi(fx, "SELECT id FROM import_recycle");
+
+	/* Recycled duplicates offers it to an administrator, not to a viewer. */
+	restore = g_strdup_printf("/duplicates/recycled/restore?row=%" G_GINT64_FORMAT, row);
+	href = g_strdup_printf("/duplicates/recycled/restore?row=%" G_GINT64_FORMAT, row);
+	reply = get_as(fx, fx->admin, "/duplicates/recycled");
+	assert_contains(reply.body, href);
+	assert_contains(reply.body, "Put it back");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/duplicates/recycled");
+	assert_lacks(reply.body, href);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, restore);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	/* The review: where it goes, what it is linked to; nothing written. */
+	reply = get_as(fx, fx->admin, restore);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	assert_forms_carry_token(reply.body);
+	save_page("restore-review.html", reply.body);
+	assert_contains(reply.body, "Put this file back?");
+	assert_contains(reply.body, "Goes back to");
+	assert_contains(reply.body, "films/Hearth (1995) {tmdb-6001}/Hearth (1995) {tmdb-6001} [HDTV 720p].mkv");
+	assert_contains(reply.body, "as a link made by hand by you");
+	g_free(digest);
+	digest = digest_of(reply.body);
+	axis_test_reply_clear(&reply);
+	assert_qf(fx, "kept", "SELECT state FROM import_recycle WHERE id = %" G_GINT64_FORMAT, row);
+
+	/* Its place is taken again: the review says so and offers nothing; the
+	 * post made from the earlier review moves nothing, and the file at the
+	 * place is the one there. */
+	axis_test_storage_write(poor_path, "a file at its place again");
+	reply = get_as(fx, fx->admin, restore);
+	assert_contains(reply.body, "A file is at its place again");
+	assert_lacks(reply.body, "name=\"digest\"");
+	axis_test_reply_clear(&reply);
+	g_free(form);
+	form = g_strdup_printf("row=%" G_GINT64_FORMAT "&confirm=yes&digest=%s", row, digest);
+	reply = post_as(fx, fx->admin, restore, "/duplicates/recycled/restore", form);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "nothing was moved");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(inode_of(recycled), ==, poor_inode);
+	{
+		g_autofree gchar *content = axis_test_storage_read(poor_path);
+
+		g_assert_cmpstr(content, ==, "a file at its place again");
+	}
+	assert_qf(fx, "kept", "SELECT state FROM import_recycle WHERE id = %" G_GINT64_FORMAT, row);
+	g_assert_cmpint(g_unlink(poor_path), ==, 0);
+
+	/* A record lost after the move: the file is at its place, the row is
+	 * "restoring", and nothing lists or links it until the clean-up finishes
+	 * the record from where the file is. */
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*is at its place again, but that could not be recorded*");
+	axis_import_set_hook(fx->import, byhand_hook, NULL);
+	g_atomic_int_set(&byhand_fail, 1);
+	reply = post_as(fx, fx->admin, restore, "/duplicates/recycled/restore", form);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "the clean-up job finishes the record within the hour");
+	axis_test_reply_clear(&reply);
+	axis_import_set_hook(fx->import, NULL, NULL);
+	g_assert_cmpint(g_atomic_int_get(&byhand_fail), ==, 0);
+	g_assert_cmpuint(inode_of(poor_path), ==, poor_inode);
+	g_assert_false(g_file_test(recycled, G_FILE_TEST_EXISTS));
+	assert_qf(fx, "restoring|root", "SELECT state || '|' || restored_by FROM import_recycle WHERE id = %"
+		G_GINT64_FORMAT, row);
+	assert_qf(fx, "1", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, hearth);
+	/* The cleanup does not delete a row that is being put back. */
+	memset(&report, 0, sizeof(report));
+	exec(fx, "UPDATE import_recycle SET remove_after = now() - interval '1 minute' WHERE id = %" G_GINT64_FORMAT, row);
+	g_assert_true(axis_import_cleanup_due(fx->import, 0, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(inode_of(poor_path), ==, poor_inode);
+	assert_qf(fx, "restoring", "SELECT state FROM import_recycle WHERE id = %" G_GINT64_FORMAT, row);
+	g_assert_true(axis_import_recover_restores(fx->import, 0, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(report.recovered, ==, 1);
+	assert_qf(fx, "restored", "SELECT state FROM import_recycle WHERE id = %" G_GINT64_FORMAT, row);
+	assert_qf(fx, "2", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, hearth);
+	assert_qf(fx, "linked|root|true|hdtv_720p|B.x264-GRP", "SELECT mf.hand_how || '|' || mf.hand_by || '|' ||"
+		" mf.kept::text || '|' || mf.quality || '|' || mf.release_name FROM movie_file mf JOIN library_file lf"
+		" ON lf.id = mf.file_id WHERE lf.inode = %" G_GUINT64_FORMAT " AND lf.state = 'present'", poor_inode);
+	assert_qf(fx, "true", "SELECT (text LIKE 'root put a removed duplicate back from the recycle folder%%')::text"
+		" FROM movie_event WHERE kind = 'hand_link' AND text LIKE '%%put a removed duplicate back%%'");
+	reply = get_as(fx, fx->viewer, "/duplicates/recycled");
+	assert_contains(reply.body, "Put back");
+	assert_lacks(reply.body, href);
+	axis_test_reply_clear(&reply);
+	/* The same post again: it was put back already. */
+	reply = post_as(fx, fx->admin, restore, "/duplicates/recycled/restore", form);
+	g_assert_cmpuint(reply.status, ==, 409);
+	axis_test_reply_clear(&reply);
+
+	/* Removed again, and put back with its record's answer lost: read on
+	 * another connection, and taken for made. */
+	{
+		g_autoptr(AxisImportRestore) preview = NULL;
+		g_autoptr(AxisImportRestore) after = NULL;
+		AxisImportRestoreOutcome outcome = AXIS_IMPORT_RESTORE_REFUSED;
+		gint64 again = qi(fx, "SELECT lf.id FROM library_file lf WHERE lf.inode = %" G_GUINT64_FORMAT
+			" AND lf.state = 'present'", poor_inode);
+		gint64 second;
+
+		g_free(digest);
+		digest = review_digest(fx, hearth);
+		g_free(form);
+		form = g_strdup_printf("module=movies&owner=%" G_GINT64_FORMAT "&item=0&digest=%s&remove_%" G_GINT64_FORMAT
+			"=yes", hearth, digest, again);
+		reply = post_as(fx, fx->admin, review, "/duplicates/remove", form);
+		g_assert_cmpuint(reply.status, ==, 303);
+		axis_test_reply_clear(&reply);
+		second = qi(fx, "SELECT id FROM import_recycle WHERE state = 'kept'");
+		g_assert_true(axis_import_restore_preview(fx->import, second, &preview, &error));
+		g_assert_no_error(error);
+		g_assert_null(preview->refused);
+		axis_db_test_fault_after("UPDATE import_recycle SET state = 'restored'", "COMMIT", 0, 1,
+			AXIS_DB_TEST_FAULT_LOST_AFTER, NULL);
+		g_assert_true(axis_import_restore(fx->import, second, preview->digest, "root", &outcome, &after, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(axis_db_test_fault_count(), ==, 1);
+		axis_db_test_fault(NULL, 0, 0, AXIS_DB_TEST_FAULT_REFUSE, NULL);
+		g_assert_cmpint(outcome, ==, AXIS_IMPORT_RESTORE_DONE);
+		assert_qf(fx, "restored", "SELECT state FROM import_recycle WHERE id = %" G_GINT64_FORMAT, second);
+		assert_qf(fx, "2", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, hearth);
+		g_assert_cmpuint(inode_of(poor_path), ==, poor_inode);
+	}
+}
+
+
+/* A video file of the series folder @rel, scanned and analysed, linked to
+ * @series' episodes @episodes ("1,2", numbers of season 1): its id. */
+static gint64
+series_file(
+	Fixture     *fx,
+	gint64       series,
+	const gchar *rel,
+	const gchar *line,
+	const gchar *episodes,
+	guint        seed
+){
+	g_autofree gchar *path = g_build_filename(fx->shows, rel, NULL);
+	gint64 file;
+
+	write_media(path, line, 64 * 1024 + seed * 1024, seed);
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->series_root));
+	axis_test_db_exec(fx->t->db, "UPDATE library_root_state SET complete_generation = generation");
+	file = qi(fx, "SELECT id FROM library_file WHERE rel_path = '%s'", rel);
+	exec(fx, "INSERT INTO series_file (file_id, series_id, quality, release_name, linked_by) VALUES (%" G_GINT64_FORMAT
+		", %" G_GINT64_FORMAT ", 'webdl_1080p', 'Harbour.Lights.S01.1080p.WEB-DL.x264-GRP', 'root')", file, series);
+	exec(fx, "INSERT INTO series_file_episode (file_id, episode_id) SELECT %" G_GINT64_FORMAT ", e.id FROM series_episode e"
+		" WHERE e.series_id = %" G_GINT64_FORMAT " AND e.season_number = 1 AND e.number = ANY ('{%s}'::integer[])"
+		" AND e.gone_at IS NULL", file, series, episodes);
+	exec(fx, "INSERT INTO media_info (file_id, status, probe_version, file_size, mtime_sec, mtime_nsec, ctime_sec,"
+		" ctime_nsec, inode, container, duration_ms, resolution_class) SELECT f.id, 'ok', 1, f.size, f.mtime_sec,"
+		" f.mtime_nsec, f.ctime_sec, f.ctime_nsec, f.inode, 'matroska', 45 * 60000, '1080p' FROM library_file f"
+		" WHERE f.id = %" G_GINT64_FORMAT, file);
+	return file;
+}
+
+/*
+ * by-hand, part 4, for a series: a file that holds S01E01 and S01E02,
+ * removed as a duplicate of S01E01, is put back linked to both episodes
+ * again, with its quality and release name.
+ */
+static void
+test_restore_double(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisImportRestore) preview = NULL;
+	g_autoptr(AxisImportRestore) after = NULL;
+	gint64 series = add_harbour(fx);
+	gint64 double_file = series_file(fx, series, "Harbour Lights (2024)/Season 01/double.mkv", DOUBLE_LINE, "1,2", 41);
+	gint64 first = series_file(fx, series, "Harbour Lights (2024)/Season 01/first.mkv", EPISODE_LINE, "1", 42);
+	gint64 e1 = qi(fx, "SELECT id FROM series_episode WHERE series_id = %" G_GINT64_FORMAT " AND season_number = 1"
+		" AND number = 1", series);
+	g_autofree gchar *review = g_strdup_printf("/duplicates/review?module=tv&owner=%" G_GINT64_FORMAT "&item=%"
+		G_GINT64_FORMAT, series, e1);
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *place = g_build_filename(fx->shows, "Harbour Lights (2024)", "Season 01", "double.mkv", NULL);
+	AxisImportRestoreOutcome outcome = AXIS_IMPORT_RESTORE_REFUSED;
+	AxisTestReply reply;
+	guint64 inode = inode_of(place);
+	gint64 row;
+
+	/* S01E02 keeps a file of its own, so the double may go from S01E01. */
+	series_file(fx, series, "Harbour Lights (2024)/Season 01/second.mkv", EPISODE_LINE, "2", 43);
+	reply = get_as(fx, fx->admin, review);
+	g_assert_cmpuint(reply.status, ==, 200);
+	digest = digest_of(reply.body);
+	axis_test_reply_clear(&reply);
+	form = g_strdup_printf("module=tv&owner=%" G_GINT64_FORMAT "&item=%" G_GINT64_FORMAT "&digest=%s&remove_%"
+		G_GINT64_FORMAT "=yes", series, e1, digest, double_file);
+	reply = post_as(fx, fx->admin, review, "/duplicates/remove", form);
+	if (reply.status != 303)
+		g_error("expected a redirect, got %u:\n%s", reply.status, reply.body);
+	axis_test_reply_clear(&reply);
+	g_assert_false(g_file_test(place, G_FILE_TEST_EXISTS));
+	/* The row says what it held: both episodes. */
+	assert_qf(fx, "tv|2|webdl_1080p", "SELECT owner_module || '|' || cardinality(owner_items) || '|' || link_quality"
+		" FROM import_recycle");
+	row = qi(fx, "SELECT id FROM import_recycle");
+	g_assert_true(axis_import_restore_preview(fx->import, row, &preview, &error));
+	g_assert_no_error(error);
+	g_assert_null(preview->refused);
+	g_assert_cmpstr(preview->link_label, ==, "Harbour Lights (2024) S01E01-E02");
+	g_assert_true(axis_import_restore(fx->import, row, preview->digest, "root", &outcome, &after, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(outcome, ==, AXIS_IMPORT_RESTORE_DONE);
+	g_assert_cmpuint(inode_of(place), ==, inode);
+	/* Linked to both episodes again, as a link made by hand. */
+	assert_qf(fx, "1,2|linked|webdl_1080p", "SELECT string_agg(e.number::text, ',' ORDER BY e.number) || '|' ||"
+		" min(sf.hand_how) || '|' || min(sf.quality) FROM library_file lf JOIN series_file sf ON sf.file_id = lf.id"
+		" JOIN series_file_episode x ON x.file_id = lf.id JOIN series_episode e ON e.id = x.episode_id"
+		" WHERE lf.inode = %" G_GUINT64_FORMAT " AND lf.state = 'present'", inode);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file WHERE file_id = %" G_GINT64_FORMAT, first);
+}
+
+
 int
 main(int argc, char **argv)
 {
@@ -3165,6 +3985,10 @@ main(int argc, char **argv)
 	ADD("/web/imports/leftovers-other-clients", test_leftovers_other_clients);
 	ADD("/web/imports/leftovers-exact-names", test_leftovers_exact_names);
 	ADD("/web/imports/leftovers-taken-over", test_leftovers_taken_over);
+	ADD("/web/imports/by-hand/manual-series", test_manual_series);
+	ADD("/web/imports/by-hand/rename", test_rename);
+	ADD("/web/imports/by-hand/restore", test_restore);
+	ADD("/web/imports/by-hand/restore-double", test_restore_double);
 #undef ADD
 	return g_test_run();
 }

@@ -173,6 +173,11 @@ typedef struct
 	 * What it was a file of and who removes it, for its recycle row. */
 	const gchar           *dup_label;
 	const gchar           *dup_user;
+	/* (by-hand) And the title it is a file of, and how, so that a person
+	 * who puts it back has it linked to that again. */
+	const gchar           *dup_module;
+	gint64                 dup_owner;
+	const AxisImportFileLink *dup_link;
 	/* Files an earlier run moved into the recycle folder and whose record
 	 * recover_recycled() finished ("<volume>:<inode>"): retired already, so
 	 * that retire_list() does not try them again. */
@@ -730,6 +735,12 @@ stored_parts(const gchar *stored)
 	return g_strsplit(bytes->str, "/", AXIS_LIBRARY_DEPTH_MAX + 1);
 }
 
+gchar **
+axis_import_stored_parts(const gchar *stored)
+{
+	return stored_parts(stored);
+}
+
 /* The folder @parts below @top (not consumed), no link, the same device.
  * Fails with %G_IO_ERROR_NOT_FOUND only when a folder on the way is not
  * there (ENOENT); with %AXIS_STORAGE_ERROR_NOT_CONTAINED for a link or
@@ -775,6 +786,17 @@ open_below(
 		current = next;
 	}
 	return current;
+}
+
+gint
+axis_import_open_below(
+	gint      top,
+	gchar   **parts,
+	guint     n,
+	guint64   dev,
+	GError  **error
+){
+	return open_below(top, parts, n, dev, error);
 }
 
 /* ── Recovering from a run that died ────────────────────────────── */
@@ -2175,10 +2197,11 @@ undo_folders(Run *run)
  * brought up to date: an upgrade to the same name).  Its generations fit
  * the root's scans so that a scan running now does not take it for gone,
  * and the probe takes it as soon as the root has had a complete scan. */
-static gboolean
-index_file(
-	Run          *run,
+gboolean
+axis_import_index_file(
 	AxisDbConn   *conn,
+	gint64        root_id,
+	gint64        volume_id,
 	gint          dir,
 	const gchar  *name,
 	const gchar  *rel_stored,
@@ -2187,8 +2210,8 @@ index_file(
 ){
 	g_autoptr(AxisDbResult) gen = NULL;
 	g_autoptr(AxisDbResult) row = NULL;
-	g_autofree gchar *root = axis_import_int_text(run->root->id);
-	g_autofree gchar *volume = axis_import_int_text(run->root->volume_id);
+	g_autofree gchar *root = axis_import_int_text(root_id);
+	g_autofree gchar *volume = axis_import_int_text(volume_id);
 	g_autofree gchar *size = NULL;
 	g_autofree gchar *ms = NULL;
 	g_autofree gchar *mn = NULL;
@@ -2267,6 +2290,19 @@ index_file(
 	        " RETURNING id", 16, params, &row, error))
 		return FALSE;
 	return axis_db_result_get_int64(row, 0, 0, file_id);
+}
+
+static gboolean
+index_file(
+	Run          *run,
+	AxisDbConn   *conn,
+	gint          dir,
+	const gchar  *name,
+	const gchar  *rel_stored,
+	gint64       *file_id,
+	GError      **error
+){
+	return axis_import_index_file(conn, run->root->id, run->root->volume_id, dir, name, rel_stored, file_id, error);
 }
 
 /* ── The film ───────────────────────────────────────────────────── */
@@ -2363,7 +2399,11 @@ recycle_row(
 	g_autofree gchar *volume = axis_import_int_text(volume_id);
 	g_autofree gchar *ino = axis_import_int_text(inode);
 	g_autofree gchar *bytes = axis_import_int_text(size);
-	const gchar *params[8];
+	g_autofree gchar *owner = NULL;
+	g_autofree gchar *items = NULL;
+	g_autofree gchar *release = NULL;
+	const AxisImportFileLink *link = run->dup_link;
+	const gchar *params[13];
 
 	params[0] = id;
 	params[1] = volume;
@@ -2371,12 +2411,32 @@ recycle_row(
 	params[3] = ino;
 	params[4] = bytes;
 	params[5] = how;
-	/* Only a duplicate removed by hand says what it was and who removed it. */
+	/* Only a duplicate removed by hand says what it was and who removed it,
+	 * and (by-hand) what it is linked to now, for a person who puts it
+	 * back. */
 	params[6] = run->dup_label != NULL && run->dup_label[0] != '\0' ? run->dup_label : NULL;
 	params[7] = run->dup_user != NULL && run->dup_user[0] != '\0' ? run->dup_user : NULL;
+	if (link != NULL && run->dup_module != NULL && run->dup_owner > 0 &&
+	    (link->items == NULL || link->items->len <= 64)) {
+		GString *array = g_string_new("{");
+		guint i;
+
+		for (i = 0; link->items != NULL && i < link->items->len; i++)
+			g_string_append_printf(array, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", g_array_index(link->items, gint64, i));
+		g_string_append_c(array, '}');
+		items = g_string_free(array, FALSE);
+		owner = axis_import_int_text(run->dup_owner);
+		release = axis_import_text_cut(link->release_name, 300);
+	}
+	params[8] = owner != NULL ? run->dup_module : NULL;
+	params[9] = owner;
+	params[10] = items;
+	params[11] = owner != NULL && link->quality != AXIS_QUALITY_UNKNOWN ? axis_quality_name(link->quality) : NULL;
+	params[12] = release;
 	if (!axis_db_pool_exec(run->self->pool, "INSERT INTO import_recycle (import_id, volume_id, original_path, inode,"
-	        " size, how, label, by_user) VALUES ($1::bigint, $2::bigint, $3, $4::bigint, $5::bigint, $6, left($7, 500),"
-	        " left($8, 200)) RETURNING id", 8, params, &result, error))
+	        " size, how, label, by_user, owner_module, owner_id, owner_items, link_quality, link_release)"
+	        " VALUES ($1::bigint, $2::bigint, $3, $4::bigint, $5::bigint, $6, left($7, 500), left($8, 200), $9,"
+	        " $10::bigint, $11::bigint[], $12, $13) RETURNING id", 13, params, &result, error))
 		return FALSE;
 	return axis_db_result_get_int64(result, 0, 0, row);
 }
@@ -3138,6 +3198,9 @@ axis_import_retire_duplicate(
 	const AxisImportExisting  *file,
 	const gchar               *label,
 	const gchar               *user,
+	const gchar               *module,
+	gint64                     owner_id,
+	const AxisImportFileLink  *link,
 	gint64                    *recycle_row,
 	gchar                    **recycle_path,
 	gboolean                  *moved,
@@ -3173,6 +3236,9 @@ axis_import_retire_duplicate(
 	run.self = self;
 	run.dup_label = label;
 	run.dup_user = user;
+	run.dup_module = module;
+	run.dup_owner = owner_id;
+	run.dup_link = link;
 	axis_import_settings_read(self, &run.settings);
 	guard = axis_volume_guard_acquire(self->storage, file->volume_id, AXIS_VOLUME_INTENT_WRITE, error);
 	if (guard == NULL) {

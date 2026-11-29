@@ -275,7 +275,8 @@ link_file(
 ){
 	g_autofree gchar *file = axis_movies_int_text(linked->library_file_id);
 	g_autofree gchar *movie = axis_movies_int_text(target->owner_id);
-	g_autofree gchar *import = axis_movies_int_text(linked->import_id);
+	/* (No import: a recycled duplicate a person put back, by-hand.) */
+	g_autofree gchar *import = linked->import_id > 0 ? axis_movies_int_text(linked->import_id) : NULL;
 	g_autofree gchar *release = axis_movies_text_cut(linked->release_name, 300);
 	g_autofree gchar *quality_text = axis_movies_text_cut(linked->quality_text, 1000);
 	g_autofree gchar *grab = target->grab_id > 0 ? axis_movies_int_text(target->grab_id) : NULL;
@@ -662,6 +663,43 @@ dup_guard(
 	return TRUE;
 }
 
+/* (by-hand) How @file_id is linked to the movie @owner_id, if it is. */
+static gboolean
+file_link(
+	gpointer             data,
+	AxisDbConn          *conn,
+	gint64               owner_id,
+	gint64               file_id,
+	AxisImportFileLink **link_out,
+	GError             **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *movie = axis_movies_int_text(owner_id);
+	g_autofree gchar *file = axis_movies_int_text(file_id);
+	const gchar *quality;
+	AxisImportFileLink *link;
+	const gchar *params[2];
+
+	*link_out = NULL;
+	params[0] = movie;
+	params[1] = file;
+	if (!axis_db_conn_exec(conn, "SELECT quality, release_name, hand_how, hand_by, kept FROM movie_file"
+	        " WHERE movie_id = $1::bigint AND file_id = $2::bigint", 2, params, &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) == 0)
+		return TRUE;
+	link = axis_import_file_link_new();
+	quality = axis_db_result_get_text(row, 0, 0);
+	if (quality == NULL || !axis_quality_from_name(quality, &link->quality))
+		link->quality = AXIS_QUALITY_UNKNOWN;
+	link->release_name = row_text(row, 0, 1);
+	link->hand_how = row_text(row, 0, 2);
+	link->hand_by = row_text(row, 0, 3);
+	axis_db_result_get_boolean(row, 0, 4, &link->kept);
+	*link_out = link;
+	return TRUE;
+}
+
 static const AxisImportOwnerInfo owner_info = {
 	AXIS_MOVIES_MODULE_ID,
 	"movie",
@@ -680,7 +718,8 @@ static const AxisImportOwnerInfo owner_info = {
 	assign_claimed,
 	dup_list,
 	dup_guard,
-	download_deleted
+	download_deleted,
+	file_link
 };
 
 void
