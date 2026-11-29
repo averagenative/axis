@@ -132,6 +132,22 @@ After a migration, a run without the choice finds little to do. Its list is
 short, and **Files left out, and why** shows most of the library under
 **Kept: Axis does not replace this file**.
 
+To convert kept files, for example the first 100, without reading further:
+
+1. Open **Conversions**, then **Conversion runs**, then **Plan a conversion
+   run**. Under **Files Axis keeps**, read how many of your files are kept.
+2. Select **Also convert files Axis keeps**, choose the files and the
+   profile, and select **Make the list**.
+3. Under **Limits**, enter 100 in **Stop after this many files**, and select
+   **Save the limits**. The run converts only the first 100 files of the
+   list.
+4. Start the run.
+
+If you made the run without the choice, a notice at the top of the run says
+how many kept files it leaves out. In a run that can take them, select the
+button in the notice to add them. In a cancelled run, select **Plan a new
+run with the same files and profile that includes kept files**.
+
 To add those files to a run you already made:
 
 1. Open the run. It must be **Ready to start**, **Paused** or **Finished**,

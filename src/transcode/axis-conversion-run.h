@@ -508,6 +508,12 @@ typedef struct
 	gchar     *convert_kept_by;
 	gint64     convert_kept_us;
 	gchar     *relist_state;
+	/* What the run was asked to look at beyond its scope word, for planning
+	 * the same run again (axis_conversion_runs_get() only): the series' title
+	 * (0 for none) and the library folders as a comma list of ids (NULL for
+	 * none). */
+	gint64     title_id;
+	gchar     *root_ids;
 	/* The list: every unit and file not removed, and those within the caps. */
 	gint64     units;
 	gint64     files;
@@ -817,6 +823,28 @@ axis_conversion_runs_series_on_disk(
 	guint                limit,
 	GPtrArray          **series,
 	GError             **error
+);
+
+/*
+ * AxisConversionRunKeptCounts:
+ *
+ * The present video files in the movie and the TV library folders, and how
+ * many of them Axis keeps (a run leaves those out unless told otherwise).
+ */
+typedef struct
+{
+	gint64 movies;
+	gint64 movies_kept;
+	gint64 tv;
+	gint64 tv_kept;
+} AxisConversionRunKeptCounts;
+
+/* One count query over the library files; @counts is filled. */
+gboolean
+axis_conversion_runs_kept_counts(
+	AxisConversionRuns          *self,
+	AxisConversionRunKeptCounts *counts,
+	GError                     **error
 );
 
 G_END_DECLS
