@@ -143,6 +143,33 @@ test_manifest(Fixture *fx, gconstpointer data)
 
 /* ── A database as the migrations make it ───────────────────────── */
 
+/* A database restored from pg_dump: PostgreSQL reads each check's deparsed
+ * text again and stores its ANDs flat, where the migration's BETWEEN had
+ * nested them.  That is the same check, and the schema check passes it (54
+ * checks of a restored copy differed in nothing else). */
+static void
+test_restored_checks(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisDbSchemaReport) report = NULL;
+
+	if (fx->db == NULL)
+		return;
+	/* Every check constraint dropped and made again from its deparsed text,
+	 * as a restore does. */
+	exec(fx, "DO $$ DECLARE r record; BEGIN"
+		" FOR r IN SELECT c.conrelid::regclass AS rel, c.conname, pg_get_constraintdef(c.oid) AS def"
+		"  FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace"
+		"  WHERE c.contype = 'c' AND n.nspname = current_schema() LOOP"
+		"  EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I', r.rel, r.conname);"
+		"  EXECUTE format('ALTER TABLE %s ADD CONSTRAINT %I %s', r.rel, r.conname, r.def);"
+		" END LOOP; END $$");
+	report = axis_db_schema_check(fx->pool, NULL, AXIS_DB_SCHEMA_STRICT);
+	dump(report);
+	g_assert_null(report->not_run);
+	g_assert_cmpuint(report->differences->len, ==, 0);
+	g_assert_false(axis_db_schema_report_blocks(report));
+}
+
 /* Spec: a schema as the migrations make it passes, in one statement, fast. */
 static void
 test_clean(Fixture *fx, gconstpointer data)
@@ -218,7 +245,7 @@ static const Drift drifts[] = {
 	{ "check-altered", "ALTER TABLE movie_search DROP CONSTRAINT movie_search_counts, ADD CONSTRAINT movie_search_counts"
 	  " CHECK (n_sources >= 0)",
 	  { "the check constraint movie_search_counts of table movie_search differs", "its definition is \"CHECK "
-	    "((n_sources >= 0))\"", NULL } },
+	    "n_sources >= 0\"", NULL } },
 	/* A function's body replaced. */
 	{ "function-body", "CREATE OR REPLACE FUNCTION quality_profile_no_truncate() RETURNS trigger LANGUAGE plpgsql AS"
 	  " $$ BEGIN RETURN NULL; END $$",
@@ -607,6 +634,7 @@ main(int argc, char **argv)
 
 	ADD("/db/schema/manifest", test_manifest);
 	ADD("/db/schema/clean", test_clean);
+	ADD("/db/schema/restored-checks", test_restored_checks);
 	for (i = 0; i < G_N_ELEMENTS(drifts); i++) {
 		g_autofree gchar *path = g_strdup_printf("/db/schema/drift/%s", drifts[i].name);
 

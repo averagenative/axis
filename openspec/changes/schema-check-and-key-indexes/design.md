@@ -192,3 +192,7 @@ So the migration holds its locks for about a fifth of a second at that scale. A 
 - `/healthz` stays `ok` on a schema difference, on purpose.
 - The exemptions of `/db/schema/foreign-keys-indexed` and their reasons.
 - The TV prune's `search_kept_sql` mirrors the lateral join of `axis-tv-store.c` that reads an episode's latest search; if that join changes, so must this.
+
+## After the dry run on a restored copy
+
+Before the first deploy, the check was run against a copy of a long-lived database's structure, made with `pg_dump --schema-only` and restored. It reported 54 differences, all check constraints, all the same in meaning: PostgreSQL keeps the nesting an expression was written with (`a BETWEEN 1 AND 2 AND b` is stored as two nested ANDs), and a restore reads the deparsed text again and stores the ANDs flat. A restored backup is an ordinary database, so the check must pass it. A check constraint's definition is therefore compared without its brackets (`NO_BRACKETS` in `src/db/axis-db-schema.c`), and the manifest was generated again. The cost: a check changed only in how its ANDs and ORs are grouped is not seen as a difference. `/db/schema/restored-checks` makes every check again from its deparsed text and expects no difference. Index definitions, defaults and generated columns showed no such difference on that copy and are compared as before.

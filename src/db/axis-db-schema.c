@@ -41,6 +41,16 @@
  * it breaks is not the schema. */
 #define ONE_LINE(text) "regexp_replace(" text ", '[[:space:]]+', ' ', 'g')"
 
+/* A check's deparsed text without its brackets.  PostgreSQL keeps the
+ * nesting an expression was written with: "a BETWEEN 1 AND 2 AND b" is
+ * stored as ((a >= 1) AND (a <= 2)) AND (b), and a database restored from
+ * pg_dump, which reads the deparsed text again, stores it flat as (a >= 1)
+ * AND (a <= 2) AND (b).  Both are the same check, so the brackets are not
+ * compared (found on a restored copy: 54 checks differed in nothing else).
+ * A check changed only in how its ANDs and ORs are grouped is therefore not
+ * seen as a difference. */
+#define NO_BRACKETS(text) "translate(" text ", '()', '')"
+
 #define ACTION(column) \
 	"CASE " column " WHEN 'a' THEN 'no action' WHEN 'r' THEN 'restrict' WHEN 'c' THEN 'cascade'" \
 	" WHEN 'n' THEN 'set null' ELSE 'set default' END"
@@ -92,7 +102,7 @@ static const gchar facts_sql[] =
 	T "'match=' || CASE c.confmatchtype WHEN 'f' THEN 'full' WHEN 'p' THEN 'partial' ELSE 'simple' END"
 	"    ELSE '' END"
 	"   || CASE WHEN c.contype IN ('c', 'x') THEN chr(9) || 'definition=' ||"
-	"    regexp_replace(" ONE_LINE("pg_get_constraintdef(c.oid)") ", ' NOT VALID$', '') ELSE '' END"
+	"    regexp_replace(" ONE_LINE(NO_BRACKETS("pg_get_constraintdef(c.oid)")) ", ' NOT VALID$', '') ELSE '' END"
 	T "'deferrable=' || CASE WHEN NOT c.condeferrable THEN 'no' WHEN c.condeferred THEN 'initially deferred'"
 	"    ELSE 'initially immediate' END"
 	T "'valid=' || CASE WHEN c.convalidated THEN 'yes' ELSE 'no' END"
