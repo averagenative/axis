@@ -228,6 +228,7 @@ interface and kept in the database.
 | `AXIS_DATABASE_WAIT` | `forever` | How long start-up keeps trying to reach the database (seconds; `0` tries once) |
 | `AXIS_DATABASE_STATEMENT_TIMEOUT` | `60` | Seconds a database statement may run before PostgreSQL cancels it (`0`: no limit) |
 | `AXIS_DATABASE_LOCK_TIMEOUT` | `15` | Seconds a statement may wait for a lock; shorter than the statement timeout (`0`: no limit) |
+| `AXIS_DATABASE_SCHEMA_CHECK` | `strict` | `warn`: a difference the schema check at start finds is logged and shown, and Axis reports ready all the same ([The schema check](#the-schema-check)) |
 | `AXIS_ADMIN_USERNAME` | none | The first administrator, created while no account exists |
 | `AXIS_ADMIN_PASSWORD` / `_FILE` | none | Its password (at least 10 characters). Use the `_FILE` form. |
 | `AXIS_TRUSTED_PROXIES` | empty | Reverse proxies (addresses, CIDR ranges, host names) whose forwarded headers are believed ([Behind a proxy](#behind-a-proxy)) |
@@ -293,12 +294,12 @@ for everything else.
 | Path | Answers 200 when | Use it for |
 | --- | --- | --- |
 | `/livez` | the process is serving (always, once listening) | Kubernetes liveness and startup probes |
-| `/readyz` | this daemon holds the database lock, the database answers, and its schema is the version this build expects | Kubernetes readiness probe |
+| `/readyz` | this daemon holds the database lock, the database answers, its schema is the version this build expects, and the schema check at start found nothing missing or different ([The schema check](#the-schema-check)) | Kubernetes readiness probe |
 | `/healthz` | the database answers | `axisd --healthcheck`, the Compose and Quadlet health checks |
 
 None of them needs a session, and their answers say only `alive`, `ready`,
-`not ready`, `ok`, `degraded`, `starting`, `held by another daemon` or
-`database lock lost`. `/healthz` also says the version and the database's
+`not ready`, `not ready: schema check`, `ok`, `degraded`, `starting`, `held
+by another daemon` or `database lock lost`. `/healthz` also says the version and the database's
 state (`"database":"ok"` or `"unreachable"`) to a request that has a session
 or carries the metrics token as a bearer token; a wrong token counts against
 the address as it does at `/metrics`. To a client on the same machine (a
@@ -313,6 +314,50 @@ The probes cannot be used to tire the database. Each database question
 thread at a time; every probe that arrives meanwhile waits for that answer,
 and the answer is reused for one second. However many probes arrive, they
 hold at most two of the pool's connections.
+
+### The schema check
+
+At each start, after the migrations, Axis compares its database with what
+its migrations make: every table, column (type, `NULL` or not, default,
+identity), primary key, unique, check and foreign key constraint (with its
+`ON DELETE`), index (with its condition and whether it is valid), trigger,
+the functions the triggers run, view, enumerated type, sequence, and the
+`pg_trgm` extension. It reads only the schema Axis works in, in one
+read-only statement that runs in about 60 ms in the database at the current
+schema; it waits at most 2 seconds for a lock that another session holds
+(a `VACUUM FULL`, an `ALTER TABLE`), and then gives up, says so, and holds
+nothing back.
+
+Each object that is missing or differs is one warning in the log, which
+says what is missing or how it differs, followed by one line that counts
+them:
+
+```text
+schema check: the index movie_search_movie of table movie_search is missing
+schema check: 1 difference from what the migrations make (2944 objects checked in 334 ms). Axis serves and works, but /readyz answers "not ready: schema check" until the schema is mended and Axis restarted, or until database.schema_check is warn (AXIS_DATABASE_SCHEMA_CHECK=warn)
+```
+
+While there is a difference, `/readyz` answers `503` and `{"status":"not
+ready: schema check"}`, so Kubernetes sends the daemon no traffic. Axis
+still serves and runs its jobs, `/livez` and `/healthz` still answer `200`,
+so a liveness probe or a Compose health check does not restart it for this,
+and an administrator who logs in sees a notice under **Needs attention**
+that leads to the page **Database schema** with the list. The check runs at
+start only: mend the schema (restore a backup taken before the change, or
+make the object again as its migration in `data/migrations` makes it), then
+restart Axis.
+
+Objects that Axis does not make are left alone and logged at info level: a
+table, a view or a function of your own, a plain index you added, and a
+column you added to one of Axis's tables that allows `NULL` or has a
+default. What can refuse or change what Axis writes to its own tables is a
+difference: a unique index, a constraint or a trigger you added there, or a
+`NOT NULL` column without a default.
+
+If you changed the schema knowingly, set `schema_check = warn` in the
+`[database]` section of the configuration file, or
+`AXIS_DATABASE_SCHEMA_CHECK=warn`, and restart: Axis then logs and shows the
+differences and reports ready all the same. The default is `strict`.
 
 ### Request limits
 
@@ -1410,8 +1455,15 @@ and an older Axis refuses to start on a database a newer one has migrated
 into a newly created empty database, as above, and starting the older image. Migration 0057 (seasons and episodes kept per source of numbering) is one-way: it changes the keys of the metadata tables, so an image from before it can't store a season on a database it has migrated. To go back past 0057, restore the backup you took before the upgrade. With a published image: change the tag (or
 pull the moving one) and recreate the container. With your own build: `git
 pull --recurse-submodules`, `make container`, then recreate. Watch the log
-for `applied migration` lines and `listening on`. A new PostgreSQL major
-version needs a dump and restore, not a restart.
+for `applied migration` lines, the `schema check:` line, and `listening on`. A
+new PostgreSQL major version needs a dump and restore, not a restart.
+
+Migration 0088 (`schema-check-and-key-indexes`) builds sixteen indexes on
+the tables of imports, downloads, conversions, conversion runs, YouTube
+videos and requests. Each build blocks writes to its table, not reads, and
+the migration holds those locks until its last index is built: about a fifth
+of a second in all at 300,000 imports, before Axis starts anything that
+writes. Another program that writes to those tables waits as long.
 
 Recreate the container rather than start the new one beside the old one. A new Axis that starts while the old one runs waits for it, and migrates nothing until it holds the database ([One daemon per database](#one-daemon-per-database)). A daemon built before the single-daemon lock doesn't take the lock, so a newer one does not wait for it: stop it first.
 
