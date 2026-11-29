@@ -617,6 +617,7 @@ Three phrases are used with a fixed meaning:
 - Playing a file or a trial ran in the tests with an HTTP client only. No browser, VLC or mpv has played a file from Axis, and what the Play cards say a browser can play comes from the probe's record and general knowledge, not from trying browsers.
 - A file being sent is not stopped when its administrator logs out or loses the role, and a link for a media player is not tied to the account that made it: it works for its 4 hours or until the daemon restarts. A standby that takes over does not accept the links of the daemon before it.
 - Several ranges in one request are answered with the whole file, not with a multipart body.
+- A core dump of the daemon holds the key that signs the links. Stopping waits for the openings on a thread with no deadline. A read that hangs keeps its thread after its place under the cap is given back.
 - While an answer waits for the disk, libsoup does not watch its socket: a client that leaves then is noticed one or two pieces later. A read on a disk that hangs cannot be cancelled and holds its place under the cap of 8 until the disk answers.
 
 ### Conversion runs

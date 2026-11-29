@@ -144,18 +144,20 @@ test_if_range(void)
 	const gchar *etag = "\"1f-64-5f-0\"";
 	const gchar *date = "Sat, 28 Nov 2026 10:00:00 GMT";
 
-	g_assert_true(axis_preview_if_range_holds(NULL, etag, date));
-	g_assert_true(axis_preview_if_range_holds(etag, etag, date));
-	g_assert_true(axis_preview_if_range_holds(" \"1f-64-5f-0\" ", etag, date));
-	g_assert_true(axis_preview_if_range_holds(date, etag, date));
+	g_assert_true(axis_preview_if_range_holds(NULL, etag));
+	g_assert_true(axis_preview_if_range_holds(etag, etag));
+	g_assert_true(axis_preview_if_range_holds(" \"1f-64-5f-0\" ", etag));
 	/* Another file, or one changed since. */
-	g_assert_false(axis_preview_if_range_holds("\"1f-64-60-0\"", etag, date));
-	g_assert_false(axis_preview_if_range_holds("Sat, 28 Nov 2026 10:00:01 GMT", etag, date));
+	g_assert_false(axis_preview_if_range_holds("\"1f-64-60-0\"", etag));
+	/* A date never holds, the file's own included: a replacement is given
+	 * the original's modification time. */
+	g_assert_false(axis_preview_if_range_holds(date, etag));
+	g_assert_false(axis_preview_if_range_holds("Sat, 28 Nov 2026 10:00:01 GMT", etag));
 	/* A weak tag never matches for If-Range. */
-	g_assert_false(axis_preview_if_range_holds("W/\"1f-64-5f-0\"", etag, date));
-	g_assert_false(axis_preview_if_range_holds("", etag, date));
-	g_assert_false(axis_preview_if_range_holds("*", etag, date));
-	g_assert_false(axis_preview_if_range_holds(date, etag, NULL));
+	g_assert_false(axis_preview_if_range_holds("W/\"1f-64-5f-0\"", etag));
+	g_assert_false(axis_preview_if_range_holds("", etag));
+	g_assert_false(axis_preview_if_range_holds("*", etag));
+	g_assert_false(axis_preview_if_range_holds("\"1f-64-5f-0\"", NULL));
 }
 
 /* ── The text of a link ─────────────────────────────────────────── */

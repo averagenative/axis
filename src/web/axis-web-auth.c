@@ -110,6 +110,25 @@ static const gchar *const public_link_patterns[] = {
 	NULL
 };
 
+/* "/play/file/<token>" or "/play/trial/<token>", one non-empty segment. */
+static gboolean
+is_link_path(const gchar *path)
+{
+	static const gchar *const kinds[] = {
+		AXIS_WEB_PREVIEW_LINK_PREFIX "file/", AXIS_WEB_PREVIEW_LINK_PREFIX "trial/", NULL
+	};
+	guint i;
+
+	for (i = 0; kinds[i] != NULL; i++) {
+		if (g_str_has_prefix(path, kinds[i])) {
+			const gchar *token = path + strlen(kinds[i]);
+
+			return token[0] != '\0' && strchr(token, '/') == NULL;
+		}
+	}
+	return FALSE;
+}
+
 gboolean
 axis_web_auth_is_public_path(const gchar *path)
 {
@@ -123,7 +142,7 @@ axis_web_auth_is_public_path(const gchar *path)
 			return TRUE;
 	}
 
-	return g_str_has_prefix(path, AXIS_WEB_STATIC_PREFIX) || g_str_has_prefix(path, AXIS_WEB_PREVIEW_LINK_PREFIX);
+	return g_str_has_prefix(path, AXIS_WEB_STATIC_PREFIX) || is_link_path(path);
 }
 
 gboolean

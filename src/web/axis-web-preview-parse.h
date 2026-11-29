@@ -68,17 +68,17 @@ axis_preview_range_parse(
  * axis_preview_if_range_holds:
  * @if_range: (nullable): the If-Range header's value
  * @etag: the file's entity tag, as sent (quoted)
- * @last_modified: the file's Last-Modified, as sent
  *
- * Whether a Range header still applies: there is no If-Range, or it names
- * the file as it is now (the same strong entity tag, or exactly the same
- * date).  A weak tag never does (RFC 9110 section 13.1.5).
+ * Whether a Range header still applies: there is no If-Range, or it is the
+ * file's strong entity tag as it is now.  A weak tag never does (RFC 9110
+ * section 13.1.5), and neither does a date: a replacement is given the
+ * original's modification time, so a date cannot tell the two files apart
+ * (the whole file is sent then, which a server may do).
  */
 gboolean
 axis_preview_if_range_holds(
 	const gchar *if_range,
-	const gchar *etag,
-	const gchar *last_modified
+	const gchar *etag
 );
 
 /* The text length of a link's signature (32 bytes, URL-safe base64 without

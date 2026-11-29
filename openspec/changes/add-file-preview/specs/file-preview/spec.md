@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A file played with byte ranges
-The daemon SHALL send the bytes of a file it may play with HTTP byte ranges (RFC 9110 section 14). An answer SHALL carry `Accept-Ranges: bytes`, the media type of the file's container, its length, an entity tag and `Last-Modified`, and the security headers of every page with `Cache-Control: no-store`. One range (`bytes=a-b`, `bytes=a-`, `bytes=-n`) with at least one byte in the file SHALL be answered 206 with exactly those bytes and `Content-Range`; a last position beyond the end SHALL reach the end, and a suffix longer than the file SHALL be the whole file. One range with no byte in the file SHALL be answered 416 with `Content-Range: bytes */<size>`. Several ranges, a Range header that is not of bytes or not well formed, and a Range header whose `If-Range` does not name the file as it is now SHALL be answered with the whole file and 200, never with a multipart body. HEAD SHALL get the same head and no body. The body SHALL be read from the disk in pieces, never whole into memory, and neither reading the disk nor writing to the client SHALL block the daemon's main loop. When the client goes away, no more of the file SHALL be read for it. Nothing SHALL be converted, remuxed or written.
+The daemon SHALL send the bytes of a file it may play with HTTP byte ranges (RFC 9110 section 14). An answer SHALL carry `Accept-Ranges: bytes`, the media type of the file's container, its length, an entity tag and `Last-Modified`, and the security headers of every page with `Cache-Control: no-store`. One range (`bytes=a-b`, `bytes=a-`, `bytes=-n`) with at least one byte in the file SHALL be answered 206 with exactly those bytes and `Content-Range`; a last position beyond the end SHALL reach the end, and a suffix longer than the file SHALL be the whole file. One range with no byte in the file SHALL be answered 416 with `Content-Range: bytes */<size>`. Several ranges, a Range header that is not of bytes or not well formed, and a Range header whose `If-Range` is not the file's strong entity tag as it is now (a date never is) SHALL be answered with the whole file and 200, never with a multipart body. HEAD SHALL get the same head and no body. The body SHALL be read from the disk in pieces, never whole into memory, and neither reading the disk nor writing to the client SHALL block the daemon's main loop. When the client goes away, no more of the file SHALL be read for it. Nothing SHALL be converted, remuxed or written.
 
 #### Scenario: The whole file
 - **WHEN** an administrator asks for a file without a Range header
@@ -36,8 +36,8 @@ The daemon SHALL send the bytes of a file it may play with HTTP byte ranges (RFC
 - **THEN** the head is that of the GET (200 or 206, the same length and range) and there is no body
 
 #### Scenario: If-Range
-- **WHEN** a range comes with `If-Range` naming the file's entity tag or its `Last-Modified`, and again with another entity tag
-- **THEN** the first is 206 with the range, the second 200 with the whole file
+- **WHEN** a range comes with `If-Range` naming the file's entity tag, and again with another entity tag and with the file's `Last-Modified`
+- **THEN** the first is 206 with the range, the others 200 with the whole file
 
 #### Scenario: Sent in pieces
 - **WHEN** a file many pieces long is asked for
@@ -106,7 +106,7 @@ Playing a file and making a link for it SHALL be an administrator's, with the se
 - **THEN** the answer is 403 and no link is shown
 
 ### Requirement: A link for a media player
-An administrator SHALL be able to make a link to a file or to a trial's file for a player outside the browser. The link SHALL carry the identifier, when it ends and a signature: a keyed hash of the kind, the identifier and the end under a key made at random when the daemon starts and kept in memory only, so that a restart ends every link. It SHALL work without a cookie, for GET and HEAD of that one file only, for 4 hours from when it was made; the page that shows it SHALL say when it ends and that anyone who has it can play the file until then. The signature SHALL be compared in constant time. A link with a wrong signature, for another identifier or kind, or ending further ahead than a link is made for, SHALL be answered 404; one that has ended, 410. Under the links' prefix nothing else SHALL answer.
+An administrator SHALL be able to make a link to a file or to a trial's file for a player outside the browser. The link SHALL carry the identifier, when it ends and a signature: a keyed hash of the kind, the identifier and the end under a key made at random when the daemon starts and kept in memory only, so that a restart ends every link. It SHALL work without a cookie, for GET and HEAD of that one file only, for 4 hours from when it was made; the page that shows it SHALL say when it ends and that anyone who has it can play the file until then. The signature SHALL be compared in constant time. A link with a wrong signature, for another identifier or kind, or ending further ahead than a link is made for, SHALL be answered 404; one that has ended, 410. A request from one of the request portal's addresses SHALL be answered 404. A link SHALL be made only for a video or audio file, or a kept trial, that is in the records. Under the links' prefix nothing else SHALL answer: only `/play/file/<one segment>` and `/play/trial/<one segment>` are public paths, and any other path there SHALL be answered as any unknown path is without a session.
 
 #### Scenario: Making a link
 - **WHEN** an administrator presses **Make a link for a media player**
@@ -134,10 +134,10 @@ An administrator SHALL be able to make a link to a file or to a trial's file for
 
 #### Scenario: Nothing else under the prefix
 - **WHEN** a path under the links' prefix that is not a link is asked for without a session
-- **THEN** the answer is 404, not a login
+- **THEN** the answer is that of any unknown path without a session (the login), not a file
 
 ### Requirement: Answers at once are capped
-At most a small number of files (8) SHALL be opened or sent at once, in all, links included; a request beyond that SHALL be answered 503 with `Retry-After` and a page that says why. A client that goes away SHALL give its place back. A client that takes nothing of its answer for two minutes while a piece waits for it SHALL be cut off and SHALL give its place back.
+At most a small number of files (8) SHALL be opened or sent at once, in all, links included; answers through links SHALL take at most that number less two places (at least one), so that an administrator's session always has places; a request beyond that SHALL be answered 503 with `Retry-After` and a page that says why. An answer through a link SHALL end when the link ends. A client that goes away SHALL give its place back. A client that takes nothing of its answer for two minutes while a piece waits for it SHALL be cut off and SHALL give its place back.
 
 #### Scenario: Over the cap
 - **WHEN** as many players as the cap allows each hold an answer, and one more file is asked for, directly or through a link

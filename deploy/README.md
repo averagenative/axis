@@ -398,6 +398,10 @@ at most 8 such answers at once.
   only `text/html` unless `gzip_types` says more).
 - Leave these paths out of a response write timeout, or give them hours,
   as for `/events`.
+- A link for a media player is in the request's path (`/play/file/...` or
+  `/play/trial/...`), so a reverse proxy's access log records it. Leave
+  `/play/` out of the access logs, or treat those logs as holding secrets
+  that stay valid for 4 hours.
 - With nginx, set `proxy_buffering off;` for these paths. Otherwise nginx
   reads the file ahead into a temporary file of up to 1 GiB, and a seek
   waits for it. Traefik does not buffer by default.

@@ -124,8 +124,7 @@ axis_preview_range_parse(
 gboolean
 axis_preview_if_range_holds(
 	const gchar *if_range,
-	const gchar *etag,
-	const gchar *last_modified
+	const gchar *etag
 ){
 	g_autofree gchar *value = NULL;
 
@@ -134,9 +133,12 @@ axis_preview_if_range_holds(
 	value = g_strstrip(g_strdup(if_range));
 	if (g_str_has_prefix(value, "W/"))
 		return FALSE;
-	if (value[0] == '"')
-		return etag != NULL && strcmp(value, etag) == 0;
-	return last_modified != NULL && strcmp(value, last_modified) == 0;
+	/* A date never holds: a conversion's replacement is given the original's
+	 * modification time, so a date names the old file as well as the new one
+	 * and a player could stitch two files together.  The whole file is sent. */
+	if (value[0] != '"')
+		return FALSE;
+	return etag != NULL && strcmp(value, etag) == 0;
 }
 
 /* ── The text of a link ─────────────────────────────────────────── */

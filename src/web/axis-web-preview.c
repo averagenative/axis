@@ -36,6 +36,8 @@
 #include "storage/axis-volume-guard.h"
 #include "transcode/axis-conversion-trial-file.h"
 #include "web/axis-secret.h"
+#include "web/axis-web-auth-portal.h"
+#include "web/axis-web-auth-private.h"
 #include "web/axis-web-headers.h"
 #include "web/axis-web-storage-private.h"
 
@@ -44,6 +46,8 @@
 /* A link that ends further ahead than a link is made for was not made by
  * this rule (a little slack for the clock). */
 #define LINK_SLACK_S   60
+/* Places under the cap that answers through links never take. */
+#define LINK_RESERVED  2
 /* Pieces waiting in libsoup for one answer, at most. */
 #define MAX_QUEUED     2
 /* How long stopping waits for reads still on a thread. */
@@ -226,9 +230,22 @@ typedef struct
 	guint              queued;	/* pieces appended and not yet written */
 	gboolean           reading;
 	gint64             last_progress_us;	/* the client last took a piece, or one began to wait */
+	gboolean           link;	/* asked for through a link */
+	gint64             until;	/* a link's end, in the links' seconds; 0 for none */
 } Stream;
 
 static void start_read(Stream *stream);
+
+/* A place under the cap is given back. */
+static void
+give_back(
+	AxisWebPreview *self,
+	gboolean        link
+){
+	self->busy--;
+	if (link)
+		self->link_busy--;
+}
 
 static Stream *
 stream_ref(Stream *stream)
@@ -273,7 +290,7 @@ stream_end(Stream *stream)
 	g_signal_handler_disconnect(message, stream->disconnected_id);
 	g_object_unref(message);
 	g_hash_table_remove(self->live, stream);
-	self->busy--;
+	give_back(self, stream->link);
 	stop_tick(self);
 	stream_unref(stream);
 }
@@ -421,7 +438,8 @@ start_read(Stream *stream)
 }
 
 /* Cuts off every answer whose client has taken nothing for too long while
- * a piece waited for it. */
+ * a piece waited for it, and every answer through a link once the link has
+ * ended (a link is for 4 hours, not for as long as the player reads). */
 static gboolean
 on_tick(gpointer user_data)
 {
@@ -430,19 +448,21 @@ on_tick(gpointer user_data)
 	GHashTableIter iter;
 	gpointer key;
 	gint64 now = g_get_monotonic_time();
+	gint64 now_s = axis_web_preview_now_s(self);
 	guint i;
 
 	g_hash_table_iter_init(&iter, self->live);
 	while (g_hash_table_iter_next(&iter, &key, NULL)) {
 		Stream *stream = key;
 
-		if (stream->queued > 0 && now - stream->last_progress_us >= self->stall_us)
+		if ((stream->queued > 0 && now - stream->last_progress_us >= self->stall_us) ||
+		    (stream->until != 0 && now_s > stream->until))
 			g_ptr_array_add(stalled, stream_ref(stream));
 	}
 	for (i = 0; i < stalled->len; i++) {
 		Stream *stream = g_ptr_array_index(stalled, i);
 
-		g_debug("preview: cutting off a client that stopped reading");
+		g_debug("preview: cutting off a client that stopped reading, or a link that ended");
 		stream_drop(stream);
 		stream_unref(stream);
 	}
@@ -462,6 +482,7 @@ typedef struct
 	HtmxResponse   *deferred;	/* owned reference */
 	gboolean        trial;
 	gint64          id;
+	gint64          until;		/* a link's end; 0 when asked for by an administrator */
 	/* What the thread found. */
 	gint            fd;
 	struct stat     st;
@@ -619,6 +640,37 @@ open_trial(Open *open)
 		"mov,mp4,m4a,3gp,3g2,mj2" : "matroska,webm", trial->trial_name, g_strcmp0(trial->kind, "video") == 0);
 }
 
+gboolean
+axis_web_preview_qualifies(
+	AxisWebPreview *self,
+	gboolean        trial,
+	gint64          id,
+	GError        **error
+){
+	/* The same rule as the first steps of open_file() and open_trial(): the
+	 * record, and for a file its kind. */
+	if (trial) {
+		g_autoptr(AxisConversionTrialFile) kept = NULL;
+
+		if (self->conversions == NULL)
+			return FALSE;
+		if (!axis_conversions_trial_file(self->conversions, id, &kept, error))
+			return FALSE;
+		return kept != NULL;
+	} else {
+		g_autoptr(AxisFileView) view = NULL;
+		g_autoptr(GError) failure = NULL;
+
+		if (!axis_probe_get_file_view(self->probe, id, &view, &failure)) {
+			if (g_error_matches(failure, AXIS_PROBE_ERROR, AXIS_PROBE_ERROR_NOT_FOUND))
+				return FALSE;
+			g_propagate_error(error, g_steal_pointer(&failure));
+			return FALSE;
+		}
+		return g_strcmp0(view->kind, "video") == 0 || g_strcmp0(view->kind, "audio") == 0;
+	}
+}
+
 static void
 open_thread(
 	GTask        *task,
@@ -656,14 +708,14 @@ answer(Open *open)
 	guint status = 200;
 	Stream *stream;
 
-	if (axis_preview_if_range_holds(soup_message_headers_get_one(in, "If-Range"), etag, last_modified))
+	if (axis_preview_if_range_holds(soup_message_headers_get_one(in, "If-Range"), etag))
 		range = axis_preview_range_parse(soup_message_headers_get_list(in, "Range"), size, &first, &last);
 
 	if (range == AXIS_PREVIEW_RANGE_UNSATISFIABLE) {
 		g_autoptr(HtmxResponse) refused = htmx_response_new();
 		g_autofree gchar *unsatisfied = g_strdup_printf("bytes */%" G_GUINT64_FORMAT, size);
 
-		self->busy--;
+		give_back(self, open->until != 0);
 		htmx_response_set_status(refused, 416);
 		htmx_response_set_content_type(refused, "text/plain; charset=utf-8");
 		htmx_response_add_header(refused, "Accept-Ranges", "bytes");
@@ -696,7 +748,7 @@ answer(Open *open)
 
 	/* HEAD, and an empty file: the head is all. */
 	if (htmx_request_get_method(open->request) == HTMX_METHOD_HEAD || size == 0) {
-		self->busy--;
+		give_back(self, open->until != 0);
 		htmx_response_complete(open->deferred, streaming);
 		return;
 	}
@@ -710,6 +762,8 @@ answer(Open *open)
 	stream->next = first;
 	stream->end = last + 1;
 	stream->last_progress_us = g_get_monotonic_time();
+	stream->link = open->until != 0;
+	stream->until = open->until;
 	stream->wrote_id = g_signal_connect(message, "wrote-chunk", G_CALLBACK(on_wrote_chunk), stream);
 	stream->finished_id = g_signal_connect(message, "finished", G_CALLBACK(on_ended), stream);
 	stream->disconnected_id = g_signal_connect(message, "disconnected", G_CALLBACK(on_ended), stream);
@@ -735,22 +789,28 @@ open_done(
 
 	self->opening--;
 	if (open->error != NULL) {
-		self->busy--;
-		g_message("preview: %s %" G_GINT64_FORMAT " could not be played: %s", open->trial ? "trial" : "file",
+		/* Answered without logging the request's path: for a link the path
+		 * is the link, a credential.  The line here names the kind and the
+		 * number instead. */
+		g_autoptr(HtmxResponse) failed = axis_web_error_respond(open->request, 500, "Something went wrong",
+			"Axis could not complete the request. Try again; if it fails again, the reason is in the Axis log.");
+
+		give_back(self, open->until != 0);
+		g_warning("preview: %s %" G_GINT64_FORMAT " could not be played: %s", open->trial ? "trial" : "file",
 			open->id, open->error->message);
-		htmx_response_complete(open->deferred, axis_web_internal_error(open->request, open->error));
+		htmx_response_complete(open->deferred, failed);
 	} else if (open->fd < 0) {
 		g_autoptr(HtmxResponse) refused = refusal(open->request, open->status, open->heading, open->message,
 			open->retry);
 
-		self->busy--;
+		give_back(self, open->until != 0);
 		htmx_response_complete(open->deferred, refused);
 	} else if (gone || self->stopping) {
 		g_autoptr(HtmxResponse) refused = stopping(open->request);
 
 		/* The client went away while the file was opened (nothing is
 		 * written), or Axis is stopping. */
-		self->busy--;
+		give_back(self, open->until != 0);
 		htmx_response_complete(open->deferred, refused);
 	} else {
 		answer(open);
@@ -758,13 +818,25 @@ open_done(
 	open_free(open);
 }
 
-/* Takes a place under the cap and opens the file on a thread. */
+/* The places answers through links may take: two are left for an
+ * administrator's session, so that whoever holds a link cannot lock the
+ * administrator out of the player (one place at least, when the cap is
+ * small). */
+static guint
+link_places(AxisWebPreview *self)
+{
+	return self->max_streams > LINK_RESERVED + 1 ? self->max_streams - LINK_RESERVED : 1;
+}
+
+/* Takes a place under the cap and opens the file on a thread; @until is a
+ * link's end, or 0 when an administrator asked. */
 static HtmxResponse *
 serve(
 	AxisWebPreview *self,
 	HtmxRequest    *request,
 	gboolean        trial,
-	gint64          id
+	gint64          id,
+	gint64          until
 ){
 	g_autoptr(GTask) task = NULL;
 	Open *open;
@@ -773,7 +845,7 @@ serve(
 		return stopping(request);
 	if (htmx_request_get_message(request) == NULL)
 		return not_found(request);
-	if (self->busy >= self->max_streams)
+	if (self->busy >= self->max_streams || (until != 0 && self->link_busy >= link_places(self)))
 		return too_many(request);
 
 	open = g_new0(Open, 1);
@@ -782,8 +854,11 @@ serve(
 	open->deferred = htmx_response_new_deferred();
 	open->trial = trial;
 	open->id = id;
+	open->until = until;
 	open->fd = -1;
 	self->busy++;
+	if (until != 0)
+		self->link_busy++;
 	self->opening++;
 
 	task = g_task_new(NULL, NULL, open_done, open);
@@ -804,7 +879,7 @@ handle_file(
 
 	if (id <= 0)
 		return not_found(request);
-	return serve(user_data, request, FALSE, id);
+	return serve(user_data, request, FALSE, id, 0);
 }
 
 static HtmxResponse *
@@ -817,7 +892,7 @@ handle_trial(
 
 	if (id <= 0)
 		return not_found(request);
-	return serve(user_data, request, TRUE, id);
+	return serve(user_data, request, TRUE, id, 0);
 }
 
 /* A link for a media player: its signature first, then its end, then the
@@ -833,10 +908,19 @@ serve_link(
 	const gchar *text = params != NULL ? g_hash_table_lookup(params, "token") : NULL;
 	g_autofree gchar *expected = NULL;
 	const gchar *mac = NULL;
+	const AxisAuthState *state = axis_web_auth_state(request);
+	AxisWebAuth *auth = axis_web_auth_from_request(request);
 	gint64 id = 0;
 	gint64 until = 0;
 	gint64 now;
 
+	/* Nobody at the request portal's addresses plays a file: it is where
+	 * strangers' requests come from, and a link is no business of theirs.
+	 * The same rule, and the same inputs, as for a login. */
+	if (state != NULL && auth != NULL &&
+	    axis_web_auth_portal_bars_login(auth, state->peer_address, state->client_address, state->forwarded_for,
+	                                    "playing a file through a link"))
+		return not_found(request);
 	if (!axis_preview_link_parse(text, &id, &until, &mac))
 		return not_found(request);
 	expected = link_mac(self, trial, id, until);
@@ -848,7 +932,7 @@ serve_link(
 	if (until < now)
 		return refusal(request, 410, "This link has ended", "A link for a media player works for 4 hours. Make "
 			"a new one on the file's page in Axis.", FALSE);
-	return serve(self, request, trial, id);
+	return serve(self, request, trial, id, until);
 }
 
 static HtmxResponse *

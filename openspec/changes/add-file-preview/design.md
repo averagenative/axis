@@ -37,9 +37,11 @@ Many browsers cannot play Matroska or HEVC, and an outside player cannot log in.
 
 The key is 32 random bytes made when the daemon starts and held in memory only (wiped when it is freed). A restart ends every link, which is the safe side for a credential in an address, and a standby that takes over does not accept the links of the daemon before it. A link made by one daemon is not accepted by another on the same database.
 
-The handler reads the text strictly (`axis_preview_link_parse()`), computes the signature it expects, compares the two in constant time (`axis_secret_equal()`), and only then looks at the end: 410 for a link that has ended, 404 for one that ends further ahead than a link is made for, or for a wrong signature (which looks the same as no link). A link is for its kind and number only; another number, or the same text under the other kind, is a wrong signature. Then the file is served as for an administrator, under the same cap. Nothing else of the request is looked at; a session counts for nothing there.
+The handler reads the text strictly (`axis_preview_link_parse()`), computes the signature it expects, compares the two in constant time (`axis_secret_equal()`), and only then looks at the end: 410 for a link that has ended, 404 for one that ends further ahead than a link is made for, or for a wrong signature (which looks the same as no link). A link is for its kind and number only; another number, or the same text under the other kind, is a wrong signature. A request from one of the request portal's addresses (`server.portal_peers`, by the same rule and the same inputs as a login) is answered 404 before the signature is looked at. Then the file is served as for an administrator, under the cap (see below). Nothing else of the request is looked at; a session counts for nothing there.
 
-The prefix `/play/` is the only one added to the paths answered without a session (`axis-web-auth.c`): exactly the two patterns are public, and any other path under it has no route (404).
+The link is in the request's path, so a reverse proxy's access log records it. The daemon does not log the path of a link (a failed open is logged by kind and number). A link is made only for a video or audio file, or a kept trial, that is in the records when it is made (404 otherwise).
+
+The prefix `/play/` is the only one added to the paths answered without a session (`axis-web-auth.c`): exactly `/play/file/<one segment>` and `/play/trial/<one segment>` (non-empty, no further `/`) are public, and any other path under it is treated as any unknown path is without a session.
 
 A link is valid for 4 hours. The page that shows it says when it ends, that anyone with the address can play the file until then, and that a restart ends it. Making one is logged as an audit line with the account and the client's address.
 
@@ -49,13 +51,13 @@ A link is valid for 4 hours. The page that shows it says when it ends, that anyo
 
 Several ranges are answered with the whole file and 200, never with a multipart body: a browser's player asks for one range at a time, and a multipart answer is code that nothing here would use. A range with no byte in the file (it starts at or beyond the end, `bytes=-0`, or the file is empty) is 416 with `Content-Range: bytes */<size>`.
 
-`If-Range` is honoured: the range applies only when the header is the file's strong entity tag (inode, size, modification time) or exactly its `Last-Modified`; else the whole file is sent. So a player that resumes after the file was replaced does not stitch two files together.
+`If-Range` is honoured with the file's strong entity tag (inode, size, modification time) only: the range applies when the header is that tag, and otherwise the whole file is sent. A date never holds, even the exact `Last-Modified`, because a conversion's replacement is given the original's modification time, so a date cannot tell the old file from the new one. So a player that resumes after the file was replaced does not stitch two files together.
 
 The answers carry the shell's security headers and `Cache-Control: no-store`, like every other answer.
 
 ## The cap
 
-At most 8 answers are being opened or sent at once, in all. A browser opens two or three range requests for one player (the start, the index at the end, a seek), so one page with two players fits. The 9th request is answered 503 with `Retry-After: 5` and a page that says why. A link is held to the same cap.
+At most 8 answers are being opened or sent at once, in all. A browser opens two or three range requests for one player (the start, the index at the end, a seek), so one page with two players fits. The 9th request is answered 503 with `Retry-After: 5` and a page that says why. Answers through links take at most the cap less two places (at least one), so that two places stay for an administrator's session whatever a holder of a link does. An answer through a link also ends when the link does: the tick cuts it off once the time is past the link's end, so a player cannot keep a place for longer than the 4 hours.
 
 A player that is paused keeps its connection, and libsoup holds what it has queued until the client reads it. So an answer whose client has taken nothing for two minutes while a piece waits for it is cut off: the connection is stolen and closed, as the hub does. A browser asks again with a range when it plays on.
 
@@ -83,4 +85,7 @@ A trial's file is described by its container and its profile's codec and bit dep
 - Several ranges are answered whole, not as a multipart body.
 - Seeking needs the browser's player to ask for ranges, which every current one does; a player that does not gets the file from its start.
 - The run's unit page does not link to the trials' players; the conversion's page does.
+- A core dump of the daemon holds the link key, so anyone who can read a core dump can sign links until the daemon restarts.
+- Stopping waits for the openings on a thread with no deadline, and a database or disk that does not answer holds the stop.
+- A read that hangs on a disk keeps its thread after its place under the cap was given back (stopping waits 10 seconds for such reads and goes on).
 - Whether a browser plays a file is said from the probe's record only. Nothing was looked at in a browser here.

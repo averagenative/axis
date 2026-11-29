@@ -50,6 +50,7 @@
 #include "web/axis-session-store.h"
 #include "web/axis-web.h"
 #include "web/axis-web-auth.h"
+#include "web/axis-web-auth-portal.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-conversions.h"
 #include "web/axis-web-headers.h"
@@ -520,7 +521,9 @@ test_ranges(Fixture *fx, gconstpointer data)
 		assert_body(fx, &reply, 0, 4);
 		axis_test_reply_clear(&reply);
 		reply = request(fx, "GET", play, fx->admin, dated);
-		assert_status(&reply, 206, "If-Range, the same date");
+		/* A date never holds: a replacement has the original's time. */
+		assert_status(&reply, 200, "If-Range, the same date");
+		assert_body(fx, &reply, 0, FILE_BYTES - 1);
 		axis_test_reply_clear(&reply);
 		reply = request(fx, "GET", play, fx->admin, other);
 		assert_status(&reply, 200, "If-Range, another tag");
@@ -738,12 +741,29 @@ test_who(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_web_auth_is_public_pattern("/play/trial/:token"));
 	g_assert_false(axis_web_auth_is_public_pattern("/play/*"));
 	g_assert_false(axis_web_auth_is_public_pattern("/play/:kind/:token"));
-	reply = request(fx, "GET", "/play/other/1", NULL, NULL);
-	assert_status(&reply, 404, "another path under the links' prefix");
-	axis_test_reply_clear(&reply);
-	reply = request(fx, "GET", "/play/file/1/2", NULL, NULL);
-	assert_status(&reply, 404, "a deeper path");
-	axis_test_reply_clear(&reply);
+	/* The exemption is for exactly one segment after the kind. */
+	g_assert_true(axis_web_auth_is_public_path("/play/trial/1.2.x"));
+	g_assert_false(axis_web_auth_is_public_path("/play/file/"));
+	g_assert_false(axis_web_auth_is_public_path("/play/trial/"));
+	g_assert_false(axis_web_auth_is_public_path("/play/other/x"));
+	g_assert_false(axis_web_auth_is_public_path("/play/file/a/b"));
+	g_assert_false(axis_web_auth_is_public_path("/play/trial/a/"));
+	{
+		/* Other paths under the prefix get what any unknown path gets
+		 * without a session: the login. */
+		const gchar *const others[] = { "/play/other/x", "/play/file/a/b", "/play/file/", "/play/events", NULL };
+		AxisTestReply unknown = request(fx, "GET", "/no/such/path", NULL, NULL);
+		guint i;
+
+		g_assert_cmpuint(unknown.status, ==, 303);
+		for (i = 0; others[i] != NULL; i++) {
+			reply = request(fx, "GET", others[i], NULL, NULL);
+			assert_status(&reply, unknown.status, others[i]);
+			g_assert_true(g_str_has_prefix(axis_test_reply_header(&reply, "Location"), "/login?next="));
+			axis_test_reply_clear(&reply);
+		}
+		axis_test_reply_clear(&unknown);
+	}
 	assert_idle(fx);
 }
 
@@ -1094,6 +1114,157 @@ test_trial(Fixture *fx, gconstpointer data)
 	assert_idle(fx);
 }
 
+/* Scenario: Links under the cap.  Answers through links take at most the
+ * cap less two places, so that an administrator's player always has one,
+ * and a link's answer ends with the link. */
+static void
+test_link_places(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *big = big_film(fx);
+	gint64 id = g_ascii_strtoll(big + strlen("/library/file/"), NULL, 10);
+	gint64 now = g_get_real_time() / G_USEC_PER_SEC;
+	g_autofree gchar *link = axis_web_preview_link_path(fx->preview, FALSE, id, now + 60);
+	g_autofree gchar *other = axis_web_preview_link_path(fx->preview, FALSE, id, now + 600);
+	AxisTestStream *held;
+	AxisTestStream *admin[2];
+	AxisTestReply reply;
+
+	/* With a cap of 3, a link may take 1 place. */
+	held = axis_test_stream_open(fx->port, link, NULL, 4096);
+	g_assert_true(axis_test_stream_wait_for(held, "HTTP/1.1 200", 10000));
+	axis_test_stream_set_paused(held, TRUE);
+	wait_busy(fx, 1);
+	reply = request(fx, "GET", other, NULL, NULL);
+	assert_status(&reply, 503, "a second answer through a link");
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Retry-After"), ==, "5");
+	axis_test_reply_clear(&reply);
+	/* An administrator's own player still has its places. */
+	admin[0] = axis_test_stream_open(fx->port, big, fx->admin, 4096);
+	g_assert_true(axis_test_stream_wait_for(admin[0], "HTTP/1.1 200", 10000));
+	axis_test_stream_set_paused(admin[0], TRUE);
+	admin[1] = axis_test_stream_open(fx->port, big, fx->admin, 4096);
+	g_assert_true(axis_test_stream_wait_for(admin[1], "HTTP/1.1 200", 10000));
+	axis_test_stream_set_paused(admin[1], TRUE);
+	wait_busy(fx, 3);
+	axis_test_stream_free(admin[0]);
+	axis_test_stream_free(admin[1]);
+	wait_busy(fx, 1);
+
+	/* The link ends while its player is still reading: the answer ends. */
+	axis_web_preview_set_time_offset(fx->preview, 2 * 3600);
+	wait_busy(fx, 0);
+	axis_test_stream_set_paused(held, FALSE);
+	g_assert_true(axis_test_stream_wait_closed(held, 10000));
+	axis_test_stream_free(held);
+	axis_web_preview_set_time_offset(fx->preview, 0);
+
+	/* The place is the link's no more: the next link is served. */
+	reply = request(fx, "GET", other, NULL, NULL);
+	assert_status(&reply, 200, "a link, the place given back");
+	axis_test_reply_clear(&reply);
+	assert_idle(fx);
+}
+
+/* Scenario: A link's address stays out of the log.  The open fails (the
+ * file cannot be read), and the answer is a 500 that the log describes
+ * without the request's path, which for a link is the link. */
+static void
+test_link_not_logged(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *link = axis_web_preview_link_path(fx->preview, FALSE, fx->film,
+		g_get_real_time() / G_USEC_PER_SEC + 600);
+	g_autofree gchar *path = g_build_filename(fx->movies_dir, FILM, NULL);
+	g_autofree gchar *pattern = g_strdup_printf("*%s*", strrchr(link, '.') + 1);
+	g_autofree gchar *named = g_strdup_printf("*file %" G_GINT64_FORMAT " could not be played*", fx->film);
+	AxisTestReply reply;
+
+	if (geteuid() == 0) {
+		g_test_skip("root reads any file");
+		return;
+	}
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*could not be played*");
+	g_assert_cmpint(chmod(path, 0), ==, 0);
+	reply = request(fx, "GET", link, NULL, NULL);
+	g_assert_cmpint(chmod(path, 0644), ==, 0);
+	assert_status(&reply, 500, "a file that cannot be opened");
+	assert_lacks(reply.body, strrchr(link, '.') + 1);
+	axis_test_reply_clear(&reply);
+	/* Said once, naming the kind and the number, at a level that shows. */
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_WARNING, named), ==, 1);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_WARNING, pattern), ==, 0);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, pattern), ==, 0);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_INFO, pattern), ==, 0);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_DEBUG, pattern), ==, 0);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_WARNING, "*internal error answering*"), ==, 0);
+	assert_idle(fx);
+}
+
+/* Scenario: Nobody at the request portal's addresses plays through a
+ * link. */
+static void
+test_link_barred(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *link = axis_web_preview_link_path(fx->preview, FALSE, fx->film,
+		g_get_real_time() / G_USEC_PER_SEC + 600);
+	g_autoptr(GError) error = NULL;
+	AxisTestReply reply;
+
+	g_assert_true(axis_web_auth_set_portal_peers(fx->auth, "127.0.0.0/30", &error));
+	g_assert_no_error(error);
+	reply = request(fx, "GET", link, NULL, NULL);
+	assert_status(&reply, 404, "a link, from a portal's address");
+	g_assert_cmpuint(reply.length, <, 5000);
+	g_assert_true(memcmp(reply.body, fx->content, MIN(reply.length, 64)) != 0);
+	axis_test_reply_clear(&reply);
+	/* Where the portal's address is only forwarded. */
+	{
+		const gchar *const forwarded[] = { "X-Forwarded-For", "127.0.0.1", NULL };
+
+		reply = request(fx, "GET", link, NULL, forwarded);
+		assert_status(&reply, 404, "a link, forwarded for a portal's address");
+		axis_test_reply_clear(&reply);
+	}
+	g_assert_true(axis_web_auth_set_portal_peers(fx->auth, "", &error));
+	g_assert_no_error(error);
+	reply = request(fx, "GET", link, NULL, NULL);
+	assert_status(&reply, 200, "the link, no portal's address");
+	assert_body(fx, &reply, 0, FILE_BYTES - 1);
+	axis_test_reply_clear(&reply);
+	assert_idle(fx);
+}
+
+/* Scenario: A link is made only for a file or a kept trial that is
+ * there. */
+static void
+test_link_for_nothing(Fixture *fx, gconstpointer data)
+{
+	gint64 trial = add_trial(fx, NULL);
+	g_autofree gchar *kept = g_strdup_printf("/conversions/%" G_GINT64_FORMAT "/play-link", trial);
+	AxisTestReply reply;
+
+	reply = post_as(fx, fx->admin, "/library/file/987654/play-link", TRUE);
+	assert_status(&reply, 404, "a link to a file that does not exist");
+	assert_lacks(reply.body, "/play/file/");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/conversions/987654/play-link", TRUE);
+	assert_status(&reply, 404, "a link to a conversion that does not exist");
+	assert_lacks(reply.body, "/play/trial/");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "audit: made a link for a media player*"), ==, 0);
+
+	/* The kept trial is there; once removed it is not. */
+	reply = post_as(fx, fx->admin, kept, TRUE);
+	assert_status(&reply, 200, "a link to a kept trial");
+	axis_test_reply_clear(&reply);
+	axis_test_library_n(&fx->view, "UPDATE conversion SET trial_state = 'removed' WHERE id = %" G_GINT64_FORMAT
+		" RETURNING 1", trial);
+	reply = post_as(fx, fx->admin, kept, TRUE);
+	assert_status(&reply, 404, "a link to a removed trial");
+	assert_lacks(reply.body, "/play/trial/");
+	axis_test_reply_clear(&reply);
+	assert_idle(fx);
+}
+
 /* ── The Play cards ─────────────────────────────────────────────── */
 
 /* A clip installed as @name in the movies folder, scanned and probed: its
@@ -1246,6 +1417,10 @@ main(int argc, char **argv)
 	ADD("/web/preview/cap", NULL, test_cap);
 	ADD("/web/preview/stall", STALL_SHORT, test_stall);
 	ADD("/web/preview/trial", NULL, test_trial);
+	ADD("/web/preview/link-places", NULL, test_link_places);
+	ADD("/web/preview/link-not-logged", NULL, test_link_not_logged);
+	ADD("/web/preview/link-barred", NULL, test_link_barred);
+	ADD("/web/preview/link-for-nothing", NULL, test_link_for_nothing);
 	ADD("/web/preview/file-card", NULL, test_file_card);
 	ADD("/web/preview/trial-card", NULL, test_trial_card);
 #undef ADD

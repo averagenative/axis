@@ -301,8 +301,8 @@ absolute_address(
 	return g_strdup_printf("%s://%s%s", state != NULL && state->https ? "https" : "http", host, path);
 }
 
-HtmxResponse *
-axis_web_preview_link_page(
+static HtmxResponse *
+build_link_page(
 	AxisWebPreview *self,
 	HtmxRequest    *request,
 	gboolean        trial,
@@ -349,4 +349,88 @@ axis_web_preview_link_page(
 		"disk: the player decides whether it can play it."));
 	ADD(content, card);
 	return axis_web_page_respond(request, "A link for a media player", HTMX_NODE(content));
+}
+
+/* ── Asking whether there is a file to make a link to ───────────── */
+
+typedef struct
+{
+	AxisWebPreview *owner;		/* owned reference */
+	HtmxRequest    *request;	/* owned reference */
+	HtmxResponse   *deferred;	/* owned reference */
+	gboolean        trial;
+	gint64          id;
+	gboolean        found;		/* what the thread found */
+	GError         *error;
+} LinkCheck;
+
+static void
+link_check_free(LinkCheck *check)
+{
+	g_clear_error(&check->error);
+	g_object_unref(check->deferred);
+	g_object_unref(check->request);
+	axis_web_preview_unref(check->owner);
+	g_free(check);
+}
+
+static void
+link_check_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	LinkCheck *check = task_data;
+
+	check->found = axis_web_preview_qualifies(check->owner, check->trial, check->id, &check->error);
+	g_task_return_boolean(task, TRUE);
+}
+
+static void
+link_check_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LinkCheck *check = user_data;
+	AxisWebPreview *self = check->owner;
+	g_autoptr(HtmxResponse) response = NULL;
+
+	self->opening--;
+	if (check->error != NULL)
+		response = axis_web_internal_error(check->request, check->error);
+	else if (!check->found)
+		response = axis_web_error_respond(check->request, 404, "Not found", check->trial ?
+			"There is no kept trial file to make a link to." : "There is no video or audio file here to make a link to.");
+	else
+		response = build_link_page(self, check->request, check->trial, check->id);
+	htmx_response_complete(check->deferred, response);
+	link_check_free(check);
+}
+
+HtmxResponse *
+axis_web_preview_link_page(
+	AxisWebPreview *self,
+	HtmxRequest    *request,
+	gboolean        trial,
+	gint64          id
+){
+	g_autoptr(GTask) task = NULL;
+	LinkCheck *check;
+
+	/* A link is signed for something that is there, so that the key is
+	 * never a way to sign for anything else; the database is asked on a
+	 * thread. */
+	check = g_new0(LinkCheck, 1);
+	check->owner = axis_web_preview_ref(self);
+	check->request = g_object_ref(request);
+	check->deferred = htmx_response_new_deferred();
+	check->trial = trial;
+	check->id = id;
+	self->opening++;
+	task = g_task_new(NULL, NULL, link_check_done, check);
+	g_task_set_task_data(task, check, NULL);
+	g_task_run_in_thread(task, link_check_thread);
+	return g_object_ref(check->deferred);
 }
