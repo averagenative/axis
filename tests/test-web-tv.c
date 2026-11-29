@@ -2311,6 +2311,10 @@ close_grabs(Fixture *fx)
 {
 	axis_test_db_exec(fx->t->db, "UPDATE series_grab SET closed_at = now(), close_reason = 'dismissed'"
 		" WHERE closed_at IS NULL");
+	/* Their downloads leave the client with them: one left there that no grab
+	 * follows refuses the next grab of the series (the stray-download check). */
+	axis_test_db_exec(fx->t->db, "UPDATE download SET state = 'removed' WHERE module = 'tv' AND state IN"
+		" ('sending', 'queued', 'downloading', 'paused')");
 }
 
 /* The episodes the grab of @candidate claimed, "S01E03,S01E04". */
