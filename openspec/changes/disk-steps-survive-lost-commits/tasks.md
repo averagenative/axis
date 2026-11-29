@@ -32,3 +32,10 @@
 ## 5. Records
 
 - [x] 5.1 `openspec/project.md`: point 2 of "Database resilience" built; the known limits of the database corrected.
+
+## 6. The review's findings
+
+- [x] 6.1 Finding 1: `axis_db_pool_record()` decides a lost answer by its transaction's outcome (`pg_current_xact_id()` read in the transaction, `pg_xact_status()` on another connection; in progress waited for until the answer grace, then a failure); a caller's check only confirms a committed one. Tests: `/db/pool/record`, `/db/pool/record-in-progress`, `/import/relink-lost` (the review's probe), each seen to fail with the caller's check deciding alone.
+- [x] 6.2 Finding 2: the settling's intent records the whole file's SHA-256 (the one the checks have, or read on the server that measured them, never under "Only on a worker"), and the intent is enough only with it, read again, and not under "Only on a worker". Tests: `/conversion/settle-record-lost` (the digest recorded), `/conversion/settle-intent-no-digest`, `/conversion/settle-intent-worker-only`, each seen to fail with the digest not made or not required.
+- [x] 6.3 Finding 3: settling refused the original's owner records the rejection first, then removes the output (`axis_volume_write_test_refuse_owner()` for the test). Test: `/conversion/owner-refused-record-lost`, seen to fail with the old order.
+- [x] 6.4 `axis_conversion_record_there()`, never called, removed; the design note corrected (the claim that every check read what only its record sets), the settled stamp's shortcut stated exactly, and the limits of a COMMIT given up while the server makes it and of a failover added.

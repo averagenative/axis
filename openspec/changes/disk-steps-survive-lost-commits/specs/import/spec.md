@@ -18,3 +18,7 @@ The record that an upgrade's old file (or its subtitle) was moved into the recyc
 #### Scenario: The link's answer lost
 - **WHEN** the record that links the new file to its title commits and its answer is lost
 - **THEN** the record is read, taken for made, and the import goes on in the same run
+
+#### Scenario: The link lost in a run taken up again
+- **WHEN** a run taken up again after an earlier run linked the new file, whose link was undone since, loses its own link before its COMMIT
+- **THEN** the link is made again, and the import is recorded with the new file linked to its title

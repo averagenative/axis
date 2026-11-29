@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A record whose answer was lost is read before it is made again
-The database layer SHALL make the record of a step already taken outside the database (a file settled, renamed, moved or removed) in a transaction, run again after a deadlock, a serialization failure or a lock not had in time. When the answer to it was lost (the connection lost, or no answer in time), the layer SHALL NOT take it for failed: it SHALL read, on another connection, whether the record is there, take it for made when it is, and make it once more when it is not. Such a record SHALL be the same made twice as made once. When it is still not made, the layer SHALL report the failure, and the step's own recovery SHALL finish it later.
+The database layer SHALL make the record of a step already taken outside the database (a file settled, renamed, moved or removed) in a transaction, run again after a deadlock, a serialization failure or a lock not had in time. When the answer to it was lost (the connection lost, or no answer in time), the layer SHALL NOT take it for failed: it SHALL read, on another connection, what became of the record's transaction. Committed, and the record found, it SHALL take it for made; aborted, or lost before its COMMIT was sent, it SHALL make it once more; still in progress once the answer grace has passed, or not known, it SHALL neither take it for made nor make it again. Such a record SHALL be the same made twice as made once. When it is still not made, or cannot be known, the layer SHALL report the failure, and the step's own recovery SHALL finish it later.
 
 #### Scenario: A COMMIT answered and the answer lost
 - **WHEN** the server commits a record and its connection is lost before the answer is read
@@ -9,7 +9,15 @@ The database layer SHALL make the record of a step already taken outside the dat
 
 #### Scenario: The connection lost before the COMMIT
 - **WHEN** the connection under a record is lost before its COMMIT is sent
-- **THEN** the record is read on another connection, found not made, made once more, and is there once
+- **THEN** its transaction is found not committed, and the record is made once more and is there once
+
+#### Scenario: A COMMIT given up while the server holds it
+- **WHEN** the client gives up a record's COMMIT at its deadline and the server has not ended the transaction
+- **THEN** once the answer grace has passed, the record is neither taken for made nor made again, and the failure is reported as a timeout
+
+#### Scenario: Committed while it is looked at
+- **WHEN** the server commits a record whose COMMIT the client gave up, while its transaction is looked at
+- **THEN** the record is taken for made, and not made again
 
 #### Scenario: A deadlock
 - **WHEN** a record is ended by the server as a deadlock
