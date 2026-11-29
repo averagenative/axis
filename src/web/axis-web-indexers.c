@@ -8,7 +8,9 @@
 
 #include <string.h>
 
+#include "core/axis-outbound.h"
 #include "indexer/axis-indexer-cardigann.h"
+#include "indexer/axis-indexer-kind.h"
 #include "jobs/axis-job-builtin.h"
 #include "jobs/axis-job-registry.h"
 #include "web/axis-web-auth-private.h"
@@ -174,6 +176,29 @@ typedef struct
 	gint64       since;	/* seconds since 1970; 0: its row does not say */
 } Failing;
 
+/* Whether an indexer of @kind_name is sent a key (Newznab, Torznab,
+ * Prowlarr; not a public site, nor one run from a site definition).  A kind
+ * this daemon does not have is not judged. */
+static gboolean
+kind_takes_key(
+	AxisWebIndexers *self,
+	const gchar     *kind_name
+){
+	const AxisIndexerKindInfo *kind = kind_name != NULL ? axis_indexers_find_kind(self->indexers, kind_name) : NULL;
+
+	return kind != NULL && (kind->key_header != NULL || kind->key_param != NULL);
+}
+
+/* Whether the outbound binding is set and the last read of its interface
+ * found it not up (from memory: core/axis-outbound.h). */
+static gboolean
+outbound_down(void)
+{
+	AxisOutboundState state;
+
+	return axis_outbound_get_last(&state, NULL) && state.condition != AXIS_OUTBOUND_STATE_UP;
+}
+
 /*
  * The indexers' notices (add-attention-notices), from one statement over the
  * handful of switched-on rows of indexer_source.
@@ -195,6 +220,13 @@ typedef struct
  * look" while another switched-on indexer works, "Not working" when none
  * does.  More than AXIS_ATTENTION_MAX_OF_A_KIND are one notice with their
  * number.  "newest" is when the state began.
+ *
+ * Two causes have notices of their own, and what follows from them is not
+ * counted here (attention-missing-sources): an indexer whose kind takes a key
+ * and that has none (keys_source() below), and one whose contacts the
+ * outbound binding refused while its interface is not up (the interface's
+ * notice, web/axis-web-outbound-page.c): its state's message names the
+ * interface.
  */
 static gboolean
 attention_source(
@@ -209,17 +241,22 @@ attention_source(
 	AxisAttentionLevel level;
 	gboolean one_works = FALSE;
 	gint64 newest = 0;
+	gboolean bound_down = outbound_down();
 	guint i;
 
 	if (!axis_db_pool_query_bounded(axis_indexers_get_pool(self->indexers),
 	        "SELECT s.id, s.name, s.state, coalesce(floor(extract(epoch FROM s.not_working_since))::bigint, 0),"
-	        " coalesce(s.last_checked_at > s.not_working_since, false), " HELD_BY_AXIS_SQL
-	        " FROM indexer_source s WHERE s.enabled ORDER BY s.id", reading->deadline_ms, &result, error))
+	        " coalesce(s.last_checked_at > s.not_working_since, false), " HELD_BY_AXIS_SQL ", s.kind,"
+	        " (k.source_id IS NOT NULL), s.state_message"
+	        " FROM indexer_source s LEFT JOIN indexer_source_secret k ON k.source_id = s.id"
+	        " WHERE s.enabled ORDER BY s.id", reading->deadline_ms, &result, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
 		const gchar *state = axis_db_result_get_text(result, i, 2);
+		const gchar *message = axis_db_result_get_text(result, i, 8);
 		gboolean again = FALSE;
 		gboolean held = FALSE;
+		gboolean key_set = FALSE;
 		Failing one;
 
 		memset(&one, 0, sizeof(one));
@@ -233,6 +270,13 @@ attention_source(
 			one_works = TRUE;
 			continue;
 		}
+		/* Without the key its kind takes: that is its notice. */
+		axis_db_result_get_boolean(result, i, 7, &key_set);
+		if (!key_set && kind_takes_key(self, axis_db_result_get_text(result, i, 6)))
+			continue;
+		/* Refused by the outbound binding while its interface is not up. */
+		if (bound_down && message != NULL && strstr(message, "outbound interface") != NULL)
+			continue;
 		axis_db_result_get_int64(result, i, 0, &one.id);
 		axis_db_result_get_int64(result, i, 3, &one.since);
 		axis_db_result_get_boolean(result, i, 4, &again);
@@ -354,6 +398,126 @@ held_source(
 	return TRUE;
 }
 
+/* One indexer with a notice of keys_source(), as its statement gave it. */
+typedef struct
+{
+	gint64       id;
+	const gchar *name;	/* the result's */
+} Named;
+
+/* The items of one kind of keys_source(): one each, or more than
+ * AXIS_ATTENTION_MAX_OF_A_KIND as one notice with their number (@many, which
+ * says it). */
+static void
+add_named(
+	GPtrArray          *items,
+	GArray             *named,
+	const gchar        *kind,
+	AxisAttentionLevel  level,
+	const gchar        *tail,
+	const gchar        *many
+){
+	guint i;
+
+	if (named->len > AXIS_ATTENTION_MAX_OF_A_KIND) {
+		AxisAttentionItem *item = axis_attention_item_new(kind, "", level, named->len, 0);
+
+		axis_attention_item_say(item, many, NULL, NULL);
+		axis_attention_item_link(item, "/indexers", "Open Indexers");
+		g_ptr_array_add(items, item);
+		return;
+	}
+	for (i = 0; i < named->len; i++) {
+		const Named *one = &g_array_index(named, Named, i);
+		g_autofree gchar *subject = g_strdup_printf("%" G_GINT64_FORMAT, one->id);
+		g_autofree gchar *href = g_strdup_printf("/indexers/%" G_GINT64_FORMAT, one->id);
+		AxisAttentionItem *item = axis_attention_item_new(kind, subject, level, 1, 0);
+
+		axis_attention_item_say(item, "The indexer ", one->name != NULL ? one->name : "", tail);
+		axis_attention_item_link(item, href, "Open the indexer");
+		g_ptr_array_add(items, item);
+	}
+}
+
+/*
+ * What a person must give an indexer (attention-missing-sources), from one
+ * statement over the switched-on rows of indexer_source, as the list's
+ * Problem column says it:
+ *
+ *   no key      its kind is sent a key (Newznab, Torznab, Prowlarr) and none
+ *               is set: only a person ends that, so it is a notice at once.
+ *               One whose last contact worked all the same needs none and has
+ *               no notice.  Its refusal or failure is this notice's, not
+ *               attention_source()'s.  "Worth a look" while another
+ *               switched-on indexer works, "Not working" when none does.
+ *   what it can a Newznab or Torznab indexer whose capabilities Axis read and
+ *   be searched could not make out (it did not answer with them, says it has
+ *   by          no such function, or its answer cannot be read): it is
+ *               searched by words only, so no identifier and no episode number
+ *               is used.  The scheduled reading tries again; one that works,
+ *               a new address or a new key ends it.  "Worth a look".  Not for
+ *               an indexer that has the notice about its key.
+ *
+ * "newest" is 0 for both: the capabilities are read again every day, and
+ * that is not a new occurrence.
+ */
+static gboolean
+keys_source(
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	gpointer                     user_data,
+	GError                     **error
+){
+	AxisWebIndexers *self = user_data;
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(GArray) no_key = g_array_new(FALSE, TRUE, sizeof(Named));
+	g_autoptr(GArray) unread = g_array_new(FALSE, TRUE, sizeof(Named));
+	g_autofree gchar *no_key_text = NULL;
+	g_autofree gchar *unread_text = NULL;
+	gboolean one_works = FALSE;
+	guint i;
+
+	if (!axis_db_pool_query_bounded(axis_indexers_get_pool(self->indexers),
+	        "SELECT s.id, s.name, s.kind, (k.source_id IS NOT NULL), s.state = 'ok',"
+	        " (s.caps_at IS NOT NULL AND s.caps_problem IS NOT NULL)"
+	        " FROM indexer_source s LEFT JOIN indexer_source_secret k ON k.source_id = s.id"
+	        " WHERE s.enabled ORDER BY s.id", reading->deadline_ms, &result, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		const gchar *kind_name = axis_db_result_get_text(result, i, 2);
+		const AxisIndexerKindInfo *kind = kind_name != NULL ? axis_indexers_find_kind(self->indexers, kind_name) :
+			NULL;
+		gboolean key_set = FALSE;
+		gboolean works = FALSE;
+		gboolean unreadable = FALSE;
+		Named one;
+
+		axis_db_result_get_boolean(result, i, 3, &key_set);
+		axis_db_result_get_boolean(result, i, 4, &works);
+		axis_db_result_get_boolean(result, i, 5, &unreadable);
+		one_works = one_works || works;
+		if (kind == NULL)
+			continue;
+		memset(&one, 0, sizeof(one));
+		axis_db_result_get_int64(result, i, 0, &one.id);
+		one.name = axis_db_result_get_text(result, i, 1);
+		if (!key_set && !works && (kind->key_header != NULL || kind->key_param != NULL))
+			g_array_append_val(no_key, one);
+		else if (unreadable && kind->native && kind->caps != NULL)
+			g_array_append_val(unread, one);
+	}
+	no_key_text = g_strdup_printf("%u indexers have no API key, which indexers of their kind need. Add each one's key "
+		"in its settings.", no_key->len);
+	unread_text = g_strdup_printf("Axis could not read what %u indexers can be searched by, so they are searched by "
+		"words only. Test each one, or check its address and base path.", unread->len);
+	add_named(items, no_key, "indexer.no_key", one_works ? AXIS_ATTENTION_LOOK : AXIS_ATTENTION_BROKEN,
+		" has no API key, which an indexer of its kind needs. Add the key in the indexer's settings.", no_key_text);
+	add_named(items, unread, "indexer.caps", AXIS_ATTENTION_LOOK,
+		": Axis could not read what it can be searched by, so it is searched by words only. Test it, or check "
+		"its address and base path.", unread_text);
+	return TRUE;
+}
+
 static void
 register_routes(
 	AxisWeb  *web,
@@ -361,6 +525,7 @@ register_routes(
 ){
 	axis_web_add_attention_source(web, "the indexers", attention_source, user_data);
 	axis_web_add_attention_source(web, "the indexers Axis holds", held_source, user_data);
+	axis_web_add_attention_source(web, "the indexers' keys and capabilities", keys_source, user_data);
 	axis_web_indexers_register_pages(user_data, web);
 }
 

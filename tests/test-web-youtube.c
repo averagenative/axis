@@ -1730,6 +1730,91 @@ test_outbound_binding_fails_closed(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&taken);
 }
 
+/* The page "Needs attention" as an administrator sees it after a reading. */
+static gchar *
+notices_now(Fixture *fx)
+{
+	AxisTestReply reply;
+	gchar *body;
+
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	body = g_strdup(reply.body);
+	axis_test_reply_clear(&reply);
+	return body;
+}
+
+/* Spec (attention): YouTube that cannot run (attention-missing-sources).  No
+ * notice while it is switched off or paused; "Not working" while it is
+ * switched on and the outbound binding holds it back, or yt-dlp is not where
+ * its setting says; gone once a proxy is set, or once a look finds yt-dlp
+ * again. */
+static void
+test_cannot_run(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *off = NULL;
+	g_autofree gchar *on = NULL;
+	g_autofree gchar *bound = NULL;
+	g_autofree gchar *proxied = NULL;
+	g_autofree gchar *missing = NULL;
+	g_autofree gchar *found = NULL;
+	g_autofree gchar *paused = NULL;
+	AxisOutboundTarget target;
+	AxisTestReply page;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "outbound connections: *");
+	axis_test_log_allow(G_LOG_LEVEL_MESSAGE, "outbound connections: *");
+	g_assert_true(axis_outbound_target_parse("axis-absent0", &target, NULL));
+	axis_outbound_configure(&target, AXIS_OUTBOUND_SCOPE_INTERNET);
+	/* Switched off: a person's choice, whatever would hold it back. */
+	off = notices_now(fx);
+	assert_lacks(off, "YouTube is switched on");
+
+	switch_on(fx);
+	bound = notices_now(fx);
+	assert_contains(bound, "id=\"attention-broken\"");
+	assert_contains(bound, "YouTube is switched on, but Axis does not run yt-dlp: Axis&#39;s connections are bound to a "
+		"network interface (outbound.bind), and yt-dlp makes its own, which the binding does not cover.");
+	assert_contains(bound, "<a href=\"/admin/youtube\">Open YouTube downloader</a>");
+
+	g_assert_true(axis_settings_set(fx->settings, AXIS_YOUTUBE_SETTING_PROXY, "socks5://vpn:1080", &error));
+	g_assert_no_error(error);
+	proxied = notices_now(fx);
+	assert_lacks(proxied, "YouTube is switched on");
+	assert_lacks(proxied, "socks5://vpn:1080");
+	g_assert_true(axis_settings_clear(fx->settings, AXIS_YOUTUBE_SETTING_PROXY, &error));
+	g_assert_no_error(error);
+	axis_outbound_configure(NULL, AXIS_OUTBOUND_SCOPE_INTERNET);
+	on = notices_now(fx);
+	assert_lacks(on, "YouTube is switched on");
+
+	/* yt-dlp is not where the setting says: known once something looks (a
+	 * page opened, here), and gone once a look finds it again. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_YOUTUBE_SETTING_PROGRAM, "/nowhere/yt-dlp", &error));
+	g_assert_no_error(error);
+	page = get_as(fx, fx->admin, "/youtube");
+	axis_test_reply_clear(&page);
+	missing = notices_now(fx);
+	assert_contains(missing, "YouTube is switched on, but yt-dlp is not installed where the setting &quot;yt-dlp "
+		"program&quot; (youtube.ytdlp_path) says, so nothing can be downloaded from YouTube.");
+	assert_lacks(missing, "/nowhere/yt-dlp");
+
+	/* Paused after YouTube refused this server: that ends by itself. */
+	axis_test_db_exec(fx->t->db, "UPDATE youtube_state SET paused_until = now() + interval '1 hour'");
+	paused = notices_now(fx);
+	assert_lacks(paused, "YouTube is switched on");
+	axis_test_db_exec(fx->t->db, "UPDATE youtube_state SET paused_until = NULL");
+
+	g_assert_true(axis_settings_set(fx->settings, AXIS_YOUTUBE_SETTING_PROGRAM, fx->script, &error));
+	g_assert_no_error(error);
+	page = get_as(fx, fx->admin, "/youtube");
+	axis_test_reply_clear(&page);
+	found = notices_now(fx);
+	assert_lacks(found, "YouTube is switched on");
+}
+
 /* Spec (downloaders): An address for another protocol */
 static void
 test_address_and_protocol(Fixture *fx, gconstpointer data)
@@ -1803,6 +1888,7 @@ main(int argc, char **argv)
 	ADD("not-fetched", test_not_fetched);
 	ADD("outbound-binding", test_outbound_binding_fails_closed);
 	ADD("address-and-protocol", test_address_and_protocol);
+	ADD("cannot-run", test_cannot_run);
 #undef ADD
 	return g_test_run();
 }

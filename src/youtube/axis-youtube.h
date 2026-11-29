@@ -197,8 +197,9 @@ axis_youtube_stop(AxisYoutube *self);
  * layer's tracking does the same each time it looks).  And in every YouTube
  * library folder whose disk can be written now, the folders in
  * ".axis-youtube" that belong to no queued or running fetch are removed,
- * through the volume write guard, following no link.  Blocks (the database,
- * the disks).
+ * through the volume write guard, following no link.  First, when YouTube is
+ * switched on, yt-dlp's program and its folders are looked at once, for
+ * axis_youtube_get_trouble().  Blocks (the database, the disks).
  */
 void
 axis_youtube_recover(AxisYoutube *self);
@@ -284,6 +285,52 @@ axis_youtube_get_status(
 	gboolean            ask_version,
 	AxisYoutubeStatus  *status,
 	GError            **error
+);
+
+/**
+ * AxisYoutubeTrouble:
+ * @AXIS_YOUTUBE_RUNS: YouTube is switched on and nothing known holds it back
+ * @AXIS_YOUTUBE_OFF: switched off, paused after YouTube refused this server
+ *   (which ends by itself), or Axis is stopping
+ * @AXIS_YOUTUBE_BOUND: switched on, and held back by the outbound binding
+ *   (no proxy for YouTube, and nobody said the whole network is bound)
+ * @AXIS_YOUTUBE_NO_PROGRAM: switched on, and yt-dlp was not found where the
+ *   setting says when it was last looked for
+ * @AXIS_YOUTUBE_FOLDERS: switched on, and the folders Axis keeps for yt-dlp
+ *   were not as it keeps them when they were last looked at
+ * @AXIS_YOUTUBE_NOT_KNOWN: switched on, and yt-dlp's program and folders
+ *   have not been looked at since the start
+ *
+ * Why YouTube work cannot run although it is switched on, as
+ * axis_youtube_get_trouble() can say it without a program or a disk.
+ */
+typedef enum
+{
+	AXIS_YOUTUBE_RUNS,
+	AXIS_YOUTUBE_OFF,
+	AXIS_YOUTUBE_BOUND,
+	AXIS_YOUTUBE_NO_PROGRAM,
+	AXIS_YOUTUBE_FOLDERS,
+	AXIS_YOUTUBE_NOT_KNOWN
+} AxisYoutubeTrouble;
+
+/**
+ * axis_youtube_get_trouble:
+ * @deadline_ms: how long its one statement (the switch) may take in all
+ * @trouble: (out): what holds YouTube work back
+ *
+ * For the notice under "Needs attention", which may wait on nothing but its
+ * database: the switch is read, the outbound binding and the settings are
+ * looked at in memory, and yt-dlp's program and folders are as the last look
+ * at them found (each status, look, download and fetch looks, and so does
+ * the module's start, axis_youtube_recover()).  Any thread.
+ */
+gboolean
+axis_youtube_get_trouble(
+	AxisYoutube         *self,
+	guint                deadline_ms,
+	AxisYoutubeTrouble  *trouble,
+	GError             **error
 );
 
 /* Switches YouTube on (recording @by and the time) or off.  Switching it

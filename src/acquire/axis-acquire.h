@@ -129,6 +129,18 @@ axis_acquire_cause_valid(const gchar *cause);
 
 /* ── Why something needs a person ───────────────────────────────── */
 
+/*
+ * A grab by hand whose download failed, of the grab table's alias g: a
+ * release a person chose with Grab this one (set_aside 'hand'), closed by the
+ * follow-up for a failed, stalled, vanished or untaken download.  No search
+ * follows it (@retry of AxisAcquireOwnerInfo): the next release is chosen by
+ * hand too.  The partial indexes movie_grab_hand_failed and
+ * series_grab_hand_failed (0089_hand_grab_failures.sql) hold exactly these
+ * rows; keep the three alike.
+ */
+#define AXIS_ACQUIRE_HAND_FAILED_SQL \
+	"g.set_aside = 'hand' AND g.close_reason IN ('failed', 'stalled', 'gone', 'not_taken')"
+
 /**
  * AxisAcquireAttention:
  * @AXIS_ACQUIRE_ATTENTION_NONE: nothing needs a person

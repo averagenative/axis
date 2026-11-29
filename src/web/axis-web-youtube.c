@@ -689,12 +689,68 @@ attention_source(
 	return TRUE;
 }
 
+/*
+ * YouTube switched on and unable to run (attention-missing-sources): nothing
+ * is looked up or downloaded until a person mends it, so it is "Not working"
+ * at once.  The outbound binding without a proxy for YouTube (or the word that
+ * the whole network is bound), yt-dlp not where its setting says, or yt-dlp's
+ * folders not as Axis keeps them; as axis_youtube_get_trouble() says it, from
+ * one statement (the switch) and memory: the program and the folders are as
+ * the last look at them found, and until the first since the start the notice
+ * is not known.  Switched off, it is no notice: that is a person's choice.
+ * Paused after YouTube refused this server, it is none either: the pause ends
+ * by itself, and the YouTube pages say until when.  "newest" is 0.
+ */
+static gboolean
+blocked_source(
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	gpointer                     user_data,
+	GError                     **error
+){
+	AxisWebYoutube *self = user_data;
+	AxisYoutubeTrouble trouble = AXIS_YOUTUBE_OFF;
+	AxisAttentionItem *item;
+	const gchar *text;
+
+	if (!axis_youtube_get_trouble(self->youtube, reading->deadline_ms, &trouble, error))
+		return FALSE;
+	switch (trouble) {
+	case AXIS_YOUTUBE_BOUND:
+		text = "YouTube is switched on, but Axis does not run yt-dlp: Axis's connections are bound to a network "
+			"interface (outbound.bind), and yt-dlp makes its own, which the binding does not cover. Set a proxy for "
+			"YouTube, or say that all of Axis's network goes through the VPN, in Settings under YouTube.";
+		break;
+	case AXIS_YOUTUBE_NO_PROGRAM:
+		text = "YouTube is switched on, but yt-dlp is not installed where the setting \"yt-dlp program\" "
+			"(youtube.ytdlp_path) says, so nothing can be downloaded from YouTube.";
+		break;
+	case AXIS_YOUTUBE_FOLDERS:
+		text = "YouTube is switched on, but Axis does not run yt-dlp: the folders Axis keeps for it are not as Axis "
+			"keeps them. The YouTube downloader page says which, and what to do.";
+		break;
+	case AXIS_YOUTUBE_NOT_KNOWN:
+		axis_attention_not_known(items, "youtube.blocked", NULL);
+		return TRUE;
+	case AXIS_YOUTUBE_RUNS:
+	case AXIS_YOUTUBE_OFF:
+	default:
+		return TRUE;
+	}
+	item = axis_attention_item_new("youtube.blocked", "", AXIS_ATTENTION_BROKEN, 1, 0);
+	axis_attention_item_say(item, text, NULL, NULL);
+	axis_attention_item_link(item, ADMIN_PATH, "Open YouTube downloader");
+	g_ptr_array_add(items, item);
+	return TRUE;
+}
+
 static void
 register_routes(
 	AxisWeb  *web,
 	gpointer  user_data
 ){
 	axis_web_add_attention_source(web, "the YouTube downloads", attention_source, user_data);
+	axis_web_add_attention_source(web, "what holds YouTube back", blocked_source, user_data);
 	axis_web_route_full(web, HTMX_METHOD_GET, PAGE_PATH, AXIS_WEB_ROUTE_DEFAULT, handle_page, user_data);
 	axis_web_route_full(web, HTMX_METHOD_POST, PAGE_PATH "/look", AXIS_WEB_ROUTE_ADMIN, handle_look, user_data);
 	axis_web_route_full(web, HTMX_METHOD_POST, PAGE_PATH "/download", AXIS_WEB_ROUTE_ADMIN, handle_download, user_data);

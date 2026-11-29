@@ -231,7 +231,7 @@ What 1.0 holds, decided with the owner on 2026-11-28. "In" is built before the r
 | 10 | Database resilience 6: a Database page under System | Small | Built 2026-11-29 (`check-database-and-database-page`). |
 | 11 | File preview: play a file or a trial in the browser, with byte ranges and no script | Medium | Asked for by the owner; it ends the search for trial files on a disk. Built 2026-11-28 (`add-file-preview`); not yet tried in a real browser. |
 | 12 | Worker load limits: decode on the GPU or cap ffmpeg's threads; the order of encoder families as a setting | Small | |
-| 13 | Needs attention: the ten missing sources of notices | Medium | Telling a person outside Axis (webhook, push, e-mail) is Later. |
+| 13 | Needs attention: the ten missing sources of notices | Medium | Built 2026-11-29 (`attention-missing-sources`). Telling a person outside Axis (webhook, push, e-mail) is Later. |
 | 14 | Migration: the strict check for a Sonarr without a TheTVDB key, the links to the Migrate page, starting held titles | Medium | |
 | 15 | Downloads page: the stray-download check for series | Small | |
 | 16 | By hand: manual import for series, "Assign by hand" on a partly imported download, renaming to match a link, restoring a recycled duplicate | Medium | |
@@ -254,7 +254,7 @@ Nothing here is built. Each item becomes one or more changes under `openspec/cha
 
 ### The remainder of what is partly built
 
-- **Needs attention.** Ten sources of notices are missing: an indexer without a key or with capabilities that cannot be read, a details provider's key missing while titles exist, a grab by hand that failed, YouTube that cannot run, conversion work held, a profile version waiting to be proved, a rejected trial, the outbound interface, a proxy that should be trusted, and a library scan that ended incomplete. Notices for users who are not administrators would show only what they can act on. Telling a person outside Axis (a webhook, a push or an e-mail, chosen by each user) is planned and not designed.
+- **Needs attention.** The ten sources of notices that were missing are built (`attention-missing-sources`): an indexer without a key or with capabilities that cannot be read, a details provider's key missing while titles need it, a grab by hand that failed, YouTube that cannot run, conversion work held, a profile version waiting to be proved, a rejected trial, the outbound interface, a proxy that should be trusted, and a library scan that ended incomplete. Notices for users who are not administrators would show only what they can act on. Telling a person outside Axis (a webhook, a push or an e-mail, chosen by each user) is planned and not designed.
 - **Migration from Radarr and Sonarr.** Without a TheTVDB key a Sonarr cannot be migrated. The planned strict check brings a series under TMDb's numbering only when every monitored or file-bearing episode agrees in season, number and air date, and skips the rest with a reason. Also open: links to the Migrate page from the setup guide and the empty lists, and one step to start the held titles of a connection that was forgotten.
 - **TheTVDB.** A default source for new series, and TheTVDB's other episode orders with a warning. Identification of folder tags and year-less folders under both sources, recording the source that the files fit. A suggestion to change a series' numbering, shown with its evidence and never applied by itself. Provider keys from the environment or a file. The first step is a session against the real API to confirm what is assumed.
 - **Anime.** Confirm the searches against real indexers. Then decide whether to loosen the rule that leaves low numbers under another name to a person, whether to read mixed forms such as `S2 - 05`, and whether a person may correct a number that TheTVDB has wrong. Further out: an anime details provider, and preferences for audio, subtitles and groups.
@@ -671,7 +671,7 @@ Three phrases are used with a fixed meaning:
 ### Needs attention
 
 - Every notice is an administrator's. A user who is not an administrator sees no bell, no page and no "Needs attention" card on the dashboard.
-- The waits before a notice appears are constants: a disk 10 minutes, a download client or an indexer 30 minutes (an indexer also needs a second failed contact), a media server 30 minutes and two checks, a silent worker 10 minutes. Only the low-space share (`storage.low_space_percent`) is a setting.
+- The waits before a notice appears are constants: a disk 10 minutes, a download client or an indexer 30 minutes (an indexer also needs a second failed contact), a media server 30 minutes and two checks, a silent worker 10 minutes, the outbound interface 10 minutes. Only the low-space share (`storage.low_space_percent`) is a setting.
 - The counts for movies and series, including the line for releases that wait for "Grab this one", are made only after a search or an import ended, at most every 5 minutes, and every 10 minutes otherwise. They can be up to 10 minutes late.
 - The duplicates notice reads a number that the hourly import cleanup leaves, so it can be an hour behind the Duplicates page. The leftovers notice is as old as its hourly count.
 - A dismissal lasts while its notice lasts. A count that drops without reaching nothing keeps its dismissal, so 12 dismissed, 5 left and then 12 again (others, with no higher id) stays hidden.
@@ -684,8 +684,15 @@ Three phrases are used with a fixed meaning:
 - Files that were not found are a notice although they end by themselves.
 - The notice for imports that wait for Read-only storage always has the number 1, so a dismissal holds while more arrive.
 - A details provider's refused key is known in memory only, so its notice, once dismissed, is shown again after a restart while the key is still refused.
-- A reading has no overall deadline: against a database that does not answer it takes the sum of its sources' deadlines, about 10 seconds.
-- No test: a disk not recognised at its path, a disk mounted read-only, a marker that cannot be written, a conversion run that paused itself, and the cleanup step that writes the duplicates count.
+- A reading has no overall deadline: against a database that does not answer it takes the sum of its sources' deadlines, about 14 seconds.
+- An indexer without its key is a notice only while its last contact did not work, since a feed that answers without one needs none. While the outbound interface is down, only the indexers whose state's message names the interface are left out as its consequence; download clients and media servers under scope `all` still have their own notices after their waits.
+- A details provider's missing key counts only the titles that modules refer to (managed movies and series, linked library folders, requests); a title only seen in a search or in Discover does not. TheTVDB's is told only while a series follows its numbering.
+- A release chosen with Grab this one that failed lasts while no later grab of its movie or episode exists and no automatic search of it finished since. A movie that has its file (a replacement chosen by hand) and that Axis does not search for keeps the notice until a person grabs again, or the history's keeping time removes the grab.
+- What holds YouTube back is known from the last look at yt-dlp's program and folders (a YouTube page, a look, a download, a fetch, the start), not from the notice's reading: after yt-dlp is installed or a setting is changed, the notice follows the next look.
+- The notice about a reverse proxy is known in memory only and is worked out again after each start, once ten forwarded requests came; until then it is not known and a dismissal is kept. The connection limits' refusals are no notice.
+- A version that waits to be proved and a rejected trial are counted for the current version of each video profile that is not proven; a trial rejected after a proof is no notice. A run of trials that paused itself for a rejected trial has its own notice beside the trial's.
+- A library scan that ended incomplete is a notice only for read errors, a missing, replaced or empty folder, a filesystem that stopped answering and a failure, and only after a complete scan of the folder.
+- No test: a disk not recognised at its path, a disk mounted read-only, a marker that cannot be written, a conversion run that paused itself, the cleanup step that writes the duplicates count, TheTVDB's missing key with titles of its own, yt-dlp's folders not as Axis keeps them, and the one notice with their number for more than five indexers, versions or trials of a kind.
 - Measured under the sanitizers: the movies count takes 55 to 58 ms on 5,000 movies; the series count takes about 1.2 seconds over three readings on 1,500 series with no files, grabs or searches. A library whose episodes have them was not measured.
 
 ### Deleting and replacing downloads
@@ -781,7 +788,7 @@ Anime support is for a well-known series that is found, downloaded and numbered 
 - One video at a time: no playlists, channels or following, no quality profile (only a height cap), and a fetch that was killed is not retried.
 - A video that needs an account (private, members-only, age-restricted) is not fetched. No cookies are used.
 - The media server is not told to rescan after a fetch. The folder layout by channel and year was not confirmed in Plex or Jellyfin.
-- A pause after YouTube refuses the server, and a block by the outbound binding, are shown only on the YouTube pages, not under "Needs attention".
+- A pause after YouTube refuses the server is shown only on the YouTube pages, not under "Needs attention": it ends by itself. The outbound binding holding YouTube back, yt-dlp not found and its folders not as Axis keeps them are a notice there (see "Needs attention" above for how up to date it is).
 - With a `socks5://` proxy, YouTube's host names are looked up locally. Use `socks5h://` to keep lookups at the proxy.
 - Whether fetching a video is allowed by the service's terms and by law where you live is the administrator's to answer.
 

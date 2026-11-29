@@ -20,6 +20,7 @@ static AxisOutboundTarget configured;		/* (lock) off until configured */
 static AxisOutboundScope  configured_scope;	/* (lock) */
 static AxisOutboundState  last;			/* (lock) the last state read */
 static gboolean           have_last;		/* (lock) */
+static gint64             down_since_us;		/* (lock) real time; 0 while it is up or not read */
 static guint              watch_id;		/* the default main context's */
 
 /* ── Pure parts ─────────────────────────────────────────────────── */
@@ -429,6 +430,7 @@ axis_outbound_configure(
 	configured_scope = scope;
 	have_last = FALSE;
 	memset(&last, 0, sizeof(last));
+	down_since_us = 0;
 	on = configured.kind != AXIS_OUTBOUND_OFF;
 	g_mutex_unlock(&lock);
 
@@ -489,9 +491,38 @@ axis_outbound_read(AxisOutboundState *state)
 		last = *state;
 		have_last = TRUE;
 	}
+	/* One outage from the first read that did not find it up to the next one
+	 * that does, whatever the reason becomes meanwhile (missing, then down). */
+	if (memcmp(&configured, &target, sizeof(target)) == 0) {
+		if (state->condition == AXIS_OUTBOUND_STATE_UP)
+			down_since_us = 0;
+		else if (down_since_us == 0)
+			down_since_us = g_get_real_time();
+	}
 	g_mutex_unlock(&lock);
 	if (changed)
 		log_state(&target, scope, state);
+}
+
+gboolean
+axis_outbound_get_last(
+	AxisOutboundState *state,
+	gint64            *not_up_since_us
+){
+	gboolean known;
+
+	g_return_val_if_fail(state != NULL, FALSE);
+
+	g_mutex_lock(&lock);
+	known = configured.kind != AXIS_OUTBOUND_OFF && have_last;
+	if (known)
+		*state = last;
+	else
+		memset(state, 0, sizeof(*state));
+	if (not_up_since_us != NULL)
+		*not_up_since_us = known ? down_since_us : 0;
+	g_mutex_unlock(&lock);
+	return known;
 }
 
 static gboolean

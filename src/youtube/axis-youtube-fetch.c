@@ -375,6 +375,10 @@ axis_youtube_recover(AxisYoutube *self)
 
 	g_return_if_fail(self != NULL);
 
+	/* A first look at yt-dlp's program and folders, when YouTube is
+	 * switched on, for the notice of what holds it back
+	 * (axis_youtube_get_trouble()), which looks at neither itself. */
+	g_free(axis_youtube_blocked(self));
 	recover_once(self);
 	/* A video still in hand has a job that is queued or running: its own,
 	 * or one of the run before that the job queue has not taken back yet

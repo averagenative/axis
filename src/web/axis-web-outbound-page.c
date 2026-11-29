@@ -12,6 +12,7 @@
 
 #include "web/axis-web-settings-private.h"
 #include "core/axis-outbound.h"
+#include "web/axis-web-attention.h"
 
 #define ADD axis_web_settings_add
 
@@ -273,10 +274,59 @@ handle_outbound(
 	return axis_web_page_respond(request, "Outbound network and VPN", HTMX_NODE(content));
 }
 
+/*
+ * The outbound interface that is not up (attention-missing-sources): while
+ * outbound.bind is set and its interface is missing, down or without an
+ * address, every connection the binding covers is refused and nothing goes
+ * another way, so nothing can be searched for or looked up.  "Not working"
+ * once it has been so for AXIS_ATTENTION_OUTBOUND_WAIT_S (a VPN that
+ * reconnects comes back by itself), counted from the first read that did not
+ * find it up whatever the reason became since.  From memory: the state the
+ * daemon's own reads found (every few seconds, and at each covered
+ * connection: axis_outbound_get_last()), never a read of the system here.
+ * "newest" is when the outage began.
+ */
+static gboolean
+attention_source(
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	gpointer                     user_data,
+	GError                     **error
+){
+	AxisOutboundTarget target;
+	AxisOutboundScope scope;
+	AxisOutboundState state;
+	g_autofree gchar *problem = NULL;
+	g_autofree gchar *how_long = NULL;
+	g_autofree gchar *text = NULL;
+	AxisAttentionItem *item;
+	gint64 since = 0;
+
+	if (!axis_outbound_get_last(&state, &since) || state.condition == AXIS_OUTBOUND_STATE_UP || since <= 0 ||
+	    reading->now_us - since < (gint64)AXIS_ATTENTION_OUTBOUND_WAIT_S * G_USEC_PER_SEC)
+		return TRUE;
+	axis_outbound_get_config(&target, &scope);
+	problem = axis_outbound_describe_problem(&target, &state);
+	if (problem == NULL)
+		return TRUE;
+	how_long = axis_attention_duration(reading->now_us - since);
+	text = g_strdup_printf("The outbound interface has not been up for %s: %s. Axis sends nothing the binding covers "
+		"(%s) until it is up, and nothing goes another way.", how_long, problem,
+		scope == AXIS_OUTBOUND_SCOPE_ALL ? "every connection but the database's and this machine's" :
+		"the indexers and the details providers on the internet");
+	item = axis_attention_item_new("outbound.down", "", AXIS_ATTENTION_BROKEN, 1, since / G_USEC_PER_SEC);
+	axis_attention_item_say(item, text, NULL, NULL);
+	axis_attention_item_link(item, OUTBOUND_PATH, "Open Outbound network and VPN");
+	item->since_us = since;
+	g_ptr_array_add(items, item);
+	return TRUE;
+}
+
 void
 axis_web_outbound_register_page(
 	AxisWebSettings *self,
 	AxisWeb         *web
 ){
 	axis_web_route_full(web, HTMX_METHOD_GET, OUTBOUND_PATH, AXIS_WEB_ROUTE_ADMIN, handle_outbound, self);
+	axis_web_add_attention_source(web, "the outbound interface", attention_source, self);
 }

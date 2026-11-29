@@ -36,9 +36,11 @@
 #include "arr/axis-arr.h"
 #include "core/axis-data-dir.h"
 #include "core/axis-module-state.h"
+#include "core/axis-outbound.h"
 #include "download/axis-download.h"
 #include "import/axis-import.h"
 #include "indexer/axis-indexer.h"
+#include "indexer/axis-indexer-newznab.h"
 #include "indexer/axis-indexer-prowlarr.h"
 #include "meta/axis-meta.h"
 #include "meta/axis-meta-tvdb.h"
@@ -51,6 +53,7 @@
 #include "web/axis-web-arr.h"
 #include "web/axis-web-attention.h"
 #include "web/axis-web-auth.h"
+#include "web/axis-web-auth-private.h"
 #include "web/axis-web-downloads.h"
 #include "web/axis-web-hub.h"
 #include "web/axis-web-imports.h"
@@ -335,6 +338,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->meta_ui = axis_web_meta_new(fx->meta);
 	fx->indexers = axis_indexers_new(fx->t->pool, fx->settings);
 	g_assert_true(axis_indexers_add_kind(fx->indexers, axis_indexer_prowlarr_kind(), &error));
+	g_assert_true(axis_indexers_add_kind(fx->indexers, axis_indexer_newznab_kind(), &error));
 	memset(&indexer_tuning, 0, sizeof(indexer_tuning));
 	indexer_tuning.request_timeout_ms = 2000;
 	indexer_tuning.wait_ms = 2000;
@@ -3123,6 +3127,372 @@ test_low_space_while_away(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(qi(fx, "SELECT count(*) FROM attention_dismissal"), ==, 1);
 }
 
+/* ── The sources of attention-missing-sources ───────────────────── */
+
+/* An indexer of @kind saved as a person would, with its key or none.
+ * Returns its id. */
+static gint64
+save_indexer(
+	Fixture     *fx,
+	const gchar *name,
+	const gchar *kind,
+	const gchar *key
+){
+	g_autoptr(GError) error = NULL;
+	AxisIndexerSourceSpec source;
+	gint64 id = 0;
+
+	memset(&source, 0, sizeof(source));
+	source.name = name;
+	source.kind = kind;
+	source.address = NOWHERE;
+	source.enabled = TRUE;
+	source.secret = key;
+	g_assert_true(axis_indexers_save_source(fx->indexers, 0, &source, &id, &error));
+	g_assert_no_error(error);
+	return id;
+}
+
+/* Spec (attention): An indexer without its key; Capabilities that cannot be
+ * read.  Raised at once, and gone when the key is added or the capabilities
+ * are read; a refusal for want of a key is not the indexers' notice. */
+static void
+test_indexer_keys(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *alone = NULL;
+	g_autofree gchar *refused = NULL;
+	g_autofree gchar *beside = NULL;
+	g_autofree gchar *keyed = NULL;
+	g_autofree gchar *link = NULL;
+	gint64 keyless;
+	gint64 native;
+
+	start(fx);
+	/* A Prowlarr saved without its key and not contacted yet, the only
+	 * indexer: nothing can be searched. */
+	keyless = save_indexer(fx, "Kelpwater", AXIS_INDEXER_PROWLARR_NAME, NULL);
+	read_board(fx);
+	alone = page_of(fx, fx->admin);
+	assert_contains(alone, "id=\"attention-broken\"");
+	assert_contains(alone, "<span>The indexer </span><bdi>Kelpwater</bdi><span> has no API key, which an indexer of its "
+		"kind needs. Add the key in the indexer&#39;s settings.</span>");
+	link = g_strdup_printf("<a href=\"/indexers/%" G_GINT64_FORMAT "\">Open the indexer</a>", keyless);
+	assert_contains(alone, link);
+
+	/* Refused for want of it: the refusal is the missing key's. */
+	sql(fx, "UPDATE indexer_source SET state = 'refused', " NOT_WORKING_SINCE " = now(), last_checked_at = now()"
+		" WHERE id = %" G_GINT64_FORMAT, keyless);
+	read_board(fx);
+	refused = page_of(fx, fx->admin);
+	assert_contains(refused, "<bdi>Kelpwater</bdi><span> has no API key");
+	assert_lacks(refused, "refused its API key");
+
+	/* Another indexer works: worth a look.  A Newznab indexer whose
+	 * capabilities could not be made out is searched by words only. */
+	add_indexer(fx, "Driftwood", "ok", 600, 1);
+	native = save_indexer(fx, "Brinefield", AXIS_INDEXER_NEWZNAB_NAME, KEY);
+	sql(fx, "UPDATE indexer_source SET state = 'ok', caps_at = now(), caps_problem = 'it says it has no capabilities"
+		" function' WHERE id = %" G_GINT64_FORMAT, native);
+	/* A Prowlarr without a key whose contacts work all the same needs none. */
+	sql(fx, "UPDATE indexer_source SET state = 'ok' WHERE id = %" G_GINT64_FORMAT,
+		save_indexer(fx, "Saltgrass", AXIS_INDEXER_PROWLARR_NAME, NULL));
+	read_board(fx);
+	beside = page_of(fx, fx->admin);
+	assert_contains(beside, "id=\"attention-look\"");
+	assert_lacks(beside, "id=\"attention-broken\"");
+	assert_contains(beside, "<bdi>Kelpwater</bdi><span> has no API key");
+	assert_contains(beside, "<span>The indexer </span><bdi>Brinefield</bdi><span>: Axis could not read what it can be "
+		"searched by, so it is searched by words only. Test it, or check its address and base path.</span>");
+	assert_lacks(beside, "Saltgrass");
+	assert_lacks(beside, "Driftwood");
+
+	/* The key added, the capabilities read: both are gone, and the refusal
+	 * of the key it had then is the indexers' own notice again. */
+	sql(fx, "INSERT INTO indexer_source_secret (source_id, secret) VALUES (%" G_GINT64_FORMAT ", 'stand-in')", keyless);
+	sql(fx, "UPDATE indexer_source SET caps_problem = NULL WHERE id = %" G_GINT64_FORMAT, native);
+	read_board(fx);
+	keyed = page_of(fx, fx->admin);
+	assert_lacks(keyed, "has no API key");
+	assert_lacks(keyed, "could not read what");
+	assert_contains(keyed, "<bdi>Kelpwater</bdi><span> refused its API key.</span>");
+}
+
+/* Spec (attention): A details provider's key missing while titles need it.
+ * None while no title does; "Not working" for the provider Axis relies on,
+ * "Worth a look" for TheTVDB while a series follows its numbering; gone when
+ * the key is set or nothing needs it. */
+static void
+test_provider_key_missing(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const tvdb[] = { "tvdb", NULL };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *none = NULL;
+	g_autofree gchar *missing = NULL;
+	g_autofree gchar *removed = NULL;
+	g_autofree gchar *followed = NULL;
+	g_autofree gchar *set = NULL;
+	gint64 movie;
+
+	start(fx);
+	g_assert_true(axis_settings_clear(fx->settings, "metadata.fixture_key", &error));
+	g_assert_no_error(error);
+	read_board(fx);
+	none = page_of(fx, fx->admin);
+	assert_contains(none, "Nothing needs attention.");
+
+	movie = add_movie(fx, "Lantern Bay", NULL, TRUE, NULL);
+	read_board(fx);
+	missing = page_of(fx, fx->admin);
+	assert_contains(missing, "id=\"attention-broken\"");
+	assert_contains(missing, "No Fixture key is set, and Axis has titles from Fixture: their details are not refreshed, "
+		"and no title can be looked up, until a key is set.");
+	assert_contains(missing, "<a href=\"/admin/settings#module-metadata\">Open Settings, Movie and TV details</a>");
+	assert_lacks(missing, "Lantern Bay");
+
+	/* The movie removed: nothing needs the key any more. */
+	sql(fx, "DELETE FROM movie WHERE id = %" G_GINT64_FORMAT, movie);
+	read_board(fx);
+	removed = page_of(fx, fx->admin);
+	assert_contains(removed, "Nothing needs attention.");
+
+	/* A series follows TheTVDB's numbering, and its key is not set. */
+	axis_meta_set_followed(fx->meta, tvdb);
+	read_board(fx);
+	followed = page_of(fx, fx->admin);
+	assert_contains(followed, "id=\"attention-look\"");
+	assert_contains(followed, "No TheTVDB key is set, and series follow TheTVDB&#39;s episode numbering: they are not "
+		"refreshed until a key is set.");
+
+	g_assert_true(axis_settings_set(fx->settings, AXIS_META_TVDB_SETTING_KEY, AXIS_TEST_TVDB_KEY, &error));
+	g_assert_no_error(error);
+	add_movie(fx, "Copper Kettle Lane", NULL, TRUE, NULL);
+	g_assert_true(axis_settings_set(fx->settings, "metadata.fixture_key", AXIS_TEST_META_KEY, &error));
+	g_assert_no_error(error);
+	read_board(fx);
+	set = page_of(fx, fx->admin);
+	assert_contains(set, "Nothing needs attention.");
+	axis_meta_set_followed(fx->meta, NULL);
+}
+
+/* A movie's grab, closed for @reason @minutes ago, or open for a %NULL
+ * @reason (@set_aside: "hand" for Grab this one, %NULL for an ordinary
+ * grab).  Returns its id. */
+static gint64
+add_movie_grab(
+	Fixture     *fx,
+	gint64       movie,
+	const gchar *set_aside,
+	const gchar *reason,
+	gint         minutes
+){
+	g_autofree gchar *aside = set_aside != NULL ? g_strdup_printf("'%s'", set_aside) : g_strdup("NULL");
+	g_autofree gchar *closed = reason != NULL ? g_strdup_printf("now() - interval '%d minutes'", minutes) :
+		g_strdup("NULL");
+	g_autofree gchar *why = reason != NULL ? g_strdup_printf("'%s'", reason) : g_strdup("NULL");
+
+	return qi(fx, "INSERT INTO movie_grab (movie_id, release_name, protocol, name_key, manual, set_aside, closed_at,"
+		" close_reason) VALUES (%" G_GINT64_FORMAT ", 'Made.Up.Release.2001.1080p', 'usenet', '1:0:made up release',"
+		" %s, %s, %s, %s) RETURNING id", movie, set_aside != NULL ? "true" : "false", aside, closed, why);
+}
+
+/* Spec (attention): A grab by hand that failed.  Only Grab this one's
+ * failures, while the grab is the latest word: a later grab or an automatic
+ * search ends it, a person's manual search does not. */
+static void
+test_hand_grabs_failed(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *one = NULL;
+	g_autofree gchar *two = NULL;
+	g_autofree gchar *looked = NULL;
+	g_autofree gchar *later = NULL;
+	g_autofree gchar *searched = NULL;
+	g_autofree gchar *link = NULL;
+	g_autofree gchar *series_one = NULL;
+	g_autofree gchar *other_episode = NULL;
+	g_autofree gchar *season_searched = NULL;
+	gint64 ferry;
+	gint64 road;
+	gint64 title;
+	gint64 series;
+	gint64 low_water;
+	gint64 ropes;
+	gint64 grab;
+
+	start(fx);
+	ferry = add_movie(fx, "Gullwing Ferry", NULL, TRUE, NULL);
+	add_movie_grab(fx, ferry, "hand", "failed", 30);
+	/* A grab by hand that worked, and an ordinary grab that failed (a
+	 * search follows that one): neither. */
+	add_movie_grab(fx, add_movie(fx, "Copper Kettle Lane", NULL, TRUE, NULL), "hand", "imported", 30);
+	add_movie_grab(fx, add_movie(fx, "Tidewater Inn", NULL, TRUE, NULL), NULL, "failed", 30);
+	read_board(fx);
+	one = page_of(fx, fx->admin);
+	assert_contains(one, "id=\"attention-waiting\"");
+	assert_contains(one, "The release chosen by hand for 1 movie failed to download, and no search follows it: Axis "
+		"leaves the next choice to a person. Choose another release from the movie&#39;s manual search.");
+	link = g_strdup_printf("<a href=\"/films/%" G_GINT64_FORMAT "\">Open the movie</a>", ferry);
+	assert_contains(one, link);
+	assert_lacks(one, "Gullwing Ferry");
+
+	road = add_movie(fx, "Saltmarsh Road", NULL, TRUE, NULL);
+	add_movie_grab(fx, road, "hand", "stalled", 20);
+	read_board(fx);
+	two = page_of(fx, fx->admin);
+	assert_contains(two, "The releases chosen by hand for 2 movies failed to download, and no search follows them");
+	assert_contains(two, "<a href=\"/films/history\">Open Movies, History</a>");
+
+	/* A person's manual search afterwards changes nothing. */
+	sql(fx, "INSERT INTO movie_search (movie_id, cause, finished_at, outcome, outcome_text) VALUES (%" G_GINT64_FORMAT
+		", 'list', now(), 'nothing_found', 'As the test made it.')", road);
+	read_board(fx);
+	looked = page_of(fx, fx->admin);
+	assert_contains(looked, "for 2 movies failed to download");
+
+	/* A later grab of the first, and an automatic search of the second
+	 * after its failure: none is left. */
+	add_movie_grab(fx, ferry, NULL, NULL, 0);
+	read_board(fx);
+	later = page_of(fx, fx->admin);
+	assert_contains(later, "for 1 movie failed to download");
+	g_clear_pointer(&link, g_free);
+	link = g_strdup_printf("<a href=\"/films/%" G_GINT64_FORMAT "\">Open the movie</a>", road);
+	assert_contains(later, link);
+	sql(fx, "INSERT INTO movie_search (movie_id, cause, finished_at, outcome, outcome_text) VALUES (%" G_GINT64_FORMAT
+		", 'scheduled', now(), 'nothing_found', 'As the test made it.')", road);
+	read_board(fx);
+	searched = page_of(fx, fx->admin);
+	assert_lacks(searched, "chosen by hand");
+
+	/* A series: the grab by hand of one episode failed. */
+	title = qi(fx, "INSERT INTO meta_title (kind, title, year, status, provider, provider_id) VALUES"
+		" ('series', 'The Morning Tide Report', 2019, 'ended', 'fixture', 's1') RETURNING id");
+	series = qi(fx, "INSERT INTO series (title_id, quality_profile_id, root_id) VALUES (%" G_GINT64_FORMAT ","
+		" (SELECT id FROM quality_profile WHERE slug = 'balanced'), %" G_GINT64_FORMAT ") RETURNING id", title,
+		fx->root_id);
+	sql(fx, "INSERT INTO series_season (series_id, number, monitored) VALUES (%" G_GINT64_FORMAT ", 1, true)", series);
+	low_water = qi(fx, "INSERT INTO series_episode (series_id, season_number, number, title, air_date, monitored)"
+		" VALUES (%" G_GINT64_FORMAT ", 1, 1, 'Low Water', DATE '2019-03-04', true) RETURNING id", series);
+	ropes = qi(fx, "INSERT INTO series_episode (series_id, season_number, number, title, air_date, monitored)"
+		" VALUES (%" G_GINT64_FORMAT ", 1, 2, 'The Ropes', DATE '2019-03-11', true) RETURNING id", series);
+	grab = qi(fx, "INSERT INTO series_grab (series_id, release_name, protocol, name_key, manual, set_aside, scope,"
+		" episode_id, season_number, closed_at, close_reason) VALUES (%" G_GINT64_FORMAT ", 'Made.Up.Show.S01E01',"
+		" 'torrent', '1:0:made up show s01e01', true, 'hand', 'episode', %" G_GINT64_FORMAT ", 1, now() - interval"
+		" '15 minutes', 'gone') RETURNING id", series, low_water);
+	sql(fx, "INSERT INTO series_grab_episode (grab_id, episode_id, open) VALUES (%" G_GINT64_FORMAT ", %"
+		G_GINT64_FORMAT ", false)", grab, low_water);
+	read_board(fx);
+	series_one = page_of(fx, fx->admin);
+	assert_contains(series_one, "The release chosen by hand for 1 series failed to download, and no search follows it");
+	g_clear_pointer(&link, g_free);
+	link = g_strdup_printf("<a href=\"/series/%" G_GINT64_FORMAT "\">Open the series</a>", series);
+	assert_contains(series_one, link);
+
+	/* A grab of another episode is not its episode's. */
+	grab = qi(fx, "INSERT INTO series_grab (series_id, release_name, protocol, name_key, scope, episode_id,"
+		" season_number) VALUES (%" G_GINT64_FORMAT ", 'Made.Up.Show.S01E02', 'torrent', '1:0:made up show s01e02',"
+		" 'episode', %" G_GINT64_FORMAT ", 1) RETURNING id", series, ropes);
+	sql(fx, "INSERT INTO series_grab_episode (grab_id, episode_id) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ")",
+		grab, ropes);
+	read_board(fx);
+	other_episode = page_of(fx, fx->admin);
+	assert_contains(other_episode, "for 1 series failed to download");
+
+	/* A search of its season that finished after it: gone. */
+	sql(fx, "INSERT INTO series_search (series_id, scope, season_number, cause, finished_at, outcome) VALUES (%"
+		G_GINT64_FORMAT ", 'season', 1, 'scheduled', now(), 'nothing_found')", series);
+	read_board(fx);
+	season_searched = page_of(fx, fx->admin);
+	assert_lacks(season_searched, "chosen by hand");
+}
+
+/* Spec (attention): The outbound interface.  After its wait, "Not working";
+ * an indexer the binding refused is its consequence meanwhile; gone with the
+ * binding. */
+static void
+test_outbound_interface(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *early = NULL;
+	g_autofree gchar *late = NULL;
+	g_autofree gchar *off = NULL;
+	AxisOutboundTarget target;
+	gint64 indexer;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "outbound connections: *");
+	axis_test_log_allow(G_LOG_LEVEL_MESSAGE, "outbound connections: *");
+	start(fx);
+	g_assert_true(axis_outbound_target_parse("axis-absent0", &target, NULL));
+	axis_outbound_configure(&target, AXIS_OUTBOUND_SCOPE_INTERNET);
+	/* Refused by the binding at two contacts, for 40 minutes. */
+	indexer = add_indexer(fx, "Driftwood", "unreachable", 40, 2);
+	sql(fx, "UPDATE indexer_source SET state_message = 'Driftwood cannot be reached: the outbound interface"
+		" axis-absent0 does not exist; nothing was sent' WHERE id = %" G_GINT64_FORMAT, indexer);
+	read_board(fx);
+	early = page_of(fx, fx->admin);
+	/* Just found missing: a VPN that reconnects comes back by itself. */
+	assert_lacks(early, "outbound interface has not been up");
+	assert_lacks(early, "Driftwood");
+
+	clock_at(fx, 11);
+	read_board(fx);
+	late = page_of(fx, fx->admin);
+	assert_contains(late, "id=\"attention-broken\"");
+	assert_contains(late, "The outbound interface has not been up for 11 minutes: the outbound interface axis-absent0 "
+		"does not exist. Axis sends nothing the binding covers (the indexers and the details providers on the "
+		"internet) until it is up, and nothing goes another way.");
+	assert_contains(late, "<a href=\"/admin/network\">Open Outbound network and VPN</a>");
+	assert_lacks(late, "Driftwood");
+
+	/* The binding taken away: its notice is gone, and the indexer's own is
+	 * there. */
+	axis_outbound_configure(NULL, AXIS_OUTBOUND_SCOPE_INTERNET);
+	read_board(fx);
+	off = page_of(fx, fx->admin);
+	assert_lacks(off, "outbound interface has not been up");
+	assert_contains(off, "<bdi>Driftwood</bdi><span> has not answered for 51 minutes.</span>");
+}
+
+/* Spec (attention): A proxy that should be trusted.  Not known until ten
+ * forwarded requests came; then "Worth a look"; gone when one comes from
+ * another address. */
+static void
+test_proxy_to_trust(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const forwarded[] = { "X-Forwarded-For", "203.0.113.9", NULL };
+	g_autofree gchar *few = NULL;
+	g_autofree gchar *ten = NULL;
+	g_autofree gchar *mixed = NULL;
+	guint i;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "Every request so far came through one private address*");
+	start(fx);
+	for (i = 0; i < 10; i++) {
+		AxisTestReply reply;
+
+		if (i == 9) {
+			read_board(fx);
+			few = page_of(fx, fx->admin);
+			assert_lacks(few, "X-Forwarded-For");
+		}
+		reply = axis_test_web_request(fx->session, fx->port, "GET", "/test-things", fx->admin, forwarded, NULL);
+		g_assert_cmpuint(reply.status, ==, 200);
+		axis_test_reply_clear(&reply);
+	}
+	read_board(fx);
+	ten = page_of(fx, fx->admin);
+	assert_contains(ten, "id=\"attention-look\"");
+	assert_contains(ten, "<span>Every request with an X-Forwarded-For header came from one private address, </span>"
+		"<bdi>127.0.0.1</bdi><span>, and no reverse proxy is trusted. If it is your reverse proxy, every visitor shares "
+		"one login throttle: add it to AXIS_TRUSTED_PROXIES (trusted_proxies in the configuration file) and restart "
+		"Axis.</span>");
+	assert_contains(ten, "<a href=\"/admin/proxies\">Open Reverse proxies</a>");
+
+	/* A forwarded request from another address: no single proxy. */
+	axis_web_auth_note_forwarded(fx->auth, "10.9.9.9");
+	read_board(fx);
+	mixed = page_of(fx, fx->admin);
+	assert_lacks(mixed, "X-Forwarded-For header");
+}
+
 /* ── Words ──────────────────────────────────────────────────────── */
 
 static void
@@ -3193,6 +3563,11 @@ main(int argc, char **argv)
 	ADD("/web-attention/n2/series-held", test_series_held);
 	ADD("/web-attention/n2/jobs-and-duplicates", test_jobs_and_duplicates);
 	ADD("/web-attention/n2/series-count-at-scale", test_series_count_at_scale);
+	ADD("/web-attention/n3/indexer-keys", test_indexer_keys);
+	ADD("/web-attention/n3/provider-key-missing", test_provider_key_missing);
+	ADD("/web-attention/n3/hand-grabs-failed", test_hand_grabs_failed);
+	ADD("/web-attention/n3/outbound-interface", test_outbound_interface);
+	ADD("/web-attention/n3/proxy-to-trust", test_proxy_to_trust);
 
 	return g_test_run();
 }

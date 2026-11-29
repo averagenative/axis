@@ -1046,6 +1046,85 @@ attention_source(
 	return TRUE;
 }
 
+/*
+ * A details provider whose key is missing while Axis has titles that need it
+ * (attention-missing-sources): only a person sets a key, so it is a notice at
+ * once, and it ends when the key is set or nothing needs it any more.  Before
+ * any title needs it, the dashboard's "Still needed" card says a key is
+ * missing, and this says nothing.
+ *
+ *   a provider Axis relies on   (TMDb) when a title of its is one a module
+ *                               refers to (a movie or a series Axis manages,
+ *                               a folder of the library linked to it, a
+ *                               request: axis_meta_referenced_sql()): their
+ *                               details are not refreshed and no title can be
+ *                               looked up.  "Not working", as its refused
+ *                               key is.  One small statement, which stops at
+ *                               the first such title, and only while the key
+ *                               is missing.
+ *   a secondary provider        (TheTVDB) while a managed series follows its
+ *                               numbering (axis_meta_provider_followed(), in
+ *                               memory): those series keep the episodes they
+ *                               have and are not refreshed.  "Worth a look".
+ *
+ * "newest" is 0: the state has no time of its own.
+ */
+static gboolean
+keys_source(
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	gpointer                     user_data,
+	GError                     **error
+){
+	AxisWebMeta *self = user_data;
+	guint i;
+
+	for (i = 0; i < axis_meta_n_providers(self->meta); i++) {
+		AxisMetaProviderStatus status;
+		g_autofree gchar *text = NULL;
+		AxisAttentionItem *item;
+		gboolean needed = FALSE;
+
+		axis_meta_provider_status(self->meta, i, &status);
+		if (status.info == NULL || !status.needs_key || status.key_set) {
+			axis_meta_provider_status_clear(&status);
+			continue;
+		}
+		if (status.info->secondary) {
+			needed = axis_meta_provider_followed(self->meta, status.info);
+		} else if (axis_meta_provider_name_valid(status.info->name)) {
+			g_autoptr(AxisDbResult) result = NULL;
+			g_autofree gchar *referenced = axis_meta_referenced_sql(self->meta);
+			/* The provider's name is a code constant, of [a-z0-9_] only. */
+			g_autofree gchar *sql = g_strdup_printf("SELECT EXISTS (SELECT 1 FROM (%s) r JOIN meta_title t ON t.id = r.id"
+				" WHERE t.provider = '%s')", referenced, status.info->name);
+
+			if (!axis_db_pool_query_bounded(axis_meta_get_pool(self->meta), sql, reading->deadline_ms, &result,
+			        error)) {
+				axis_meta_provider_status_clear(&status);
+				return FALSE;
+			}
+			axis_db_result_get_boolean(result, 0, 0, &needed);
+		}
+		if (!needed) {
+			axis_meta_provider_status_clear(&status);
+			continue;
+		}
+		text = g_strdup_printf(status.info->secondary ?
+			"No %s key is set, and series follow %s's episode numbering: they are not refreshed until a key is set." :
+			"No %s key is set, and Axis has titles from %s: their details are not refreshed, and no title can be "
+			"looked up, until a key is set.", status.info->label, status.info->label);
+		item = axis_attention_item_new("meta.no_key", status.info->name, status.info->secondary ?
+			AXIS_ATTENTION_LOOK : AXIS_ATTENTION_BROKEN, 1, 0);
+		axis_attention_item_say(item, text, NULL, NULL);
+		axis_attention_item_link(item, "/admin/settings#module-" AXIS_META_MODULE_ID,
+			"Open Settings, Movie and TV details");
+		g_ptr_array_add(items, item);
+		axis_meta_provider_status_clear(&status);
+	}
+	return TRUE;
+}
+
 static void
 register_routes(
 	AxisWeb  *web,
@@ -1053,6 +1132,7 @@ register_routes(
 ){
 	axis_web_set_footer_notices(web, footer_notices, user_data);
 	axis_web_add_attention_source(web, "the details providers", attention_source, user_data);
+	axis_web_add_attention_source(web, "the details providers' keys", keys_source, user_data);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/metadata", AXIS_WEB_ROUTE_ADMIN, handle_page, user_data);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/metadata/refresh", AXIS_WEB_ROUTE_ADMIN, handle_refresh, user_data);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/metadata/test-key", AXIS_WEB_ROUTE_ADMIN, handle_test_key,
