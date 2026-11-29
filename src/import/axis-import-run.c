@@ -173,6 +173,10 @@ typedef struct
 	 * What it was a file of and who removes it, for its recycle row. */
 	const gchar           *dup_label;
 	const gchar           *dup_user;
+	/* Files an earlier run moved into the recycle folder and whose record
+	 * recover_recycled() finished ("<volume>:<inode>"): retired already, so
+	 * that retire_list() does not try them again. */
+	GHashTable            *retired;
 } Run;
 
 /* The block of a run stranded (Run.stranded). */
@@ -240,6 +244,7 @@ run_clear(Run *run)
 		g_string_free(run->notes, TRUE);
 	axis_import_units_verdict_clear(&run->units);
 	g_clear_pointer(&run->kept, g_hash_table_unref);
+	g_clear_pointer(&run->retired, g_hash_table_unref);
 	g_free(run->released);
 	g_free(run->release_ref);
 	axis_import_settings_clear(&run->settings);
@@ -2399,6 +2404,97 @@ recycle_kept(
 		" WHERE id = $1::bigint", 3, params, NULL, error);
 }
 
+/* The record that a file is in the recycle folder (its recycle row kept at
+ * @path) and, when it was moved out of its place, no longer in the index at
+ * that place (its row by @file's id, or by @root and @rel, or by @volume and
+ * @original from the volume's top; with its @inode), in one transaction: a
+ * step taken on the disk, made with axis_db_pool_record() (run again after a
+ * deadlock or a lock not had in time, and read before it is made again or
+ * said to have failed when its answer was lost).  Made twice is made once. */
+typedef struct
+{
+	Run         *run;
+	gint64       row;
+	const gchar *path;
+	const gchar *file;
+	const gchar *root;
+	const gchar *rel;
+	const gchar *volume;
+	const gchar *original;
+	const gchar *inode;
+} Kept;
+
+static gboolean
+kept_work(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	Kept *k = data;
+	const gchar *params[3];
+
+	if (!recycle_kept(k->run, conn, k->row, k->path, error))
+		return FALSE;
+	/* Out of the index (its link to the title goes with it). */
+	if (k->file != NULL) {
+		params[0] = k->file;
+		params[1] = k->inode;
+		return axis_db_conn_exec(conn, "DELETE FROM library_file WHERE id = $1::bigint AND inode = $2::bigint", 2,
+			params, NULL, error);
+	}
+	if (k->root != NULL && k->rel != NULL) {
+		params[0] = k->rel;
+		params[1] = k->inode;
+		params[2] = k->root;
+		return axis_db_conn_exec(conn, "DELETE FROM library_file WHERE root_id = $3::bigint"
+			" AND path_hash = library_path_hash($1) AND rel_path = $1 AND inode = $2::bigint", 3, params, NULL, error);
+	}
+	if (k->volume != NULL && k->original != NULL) {
+		params[0] = k->volume;
+		params[1] = k->inode;
+		params[2] = k->original;
+		return axis_db_conn_exec(conn, "DELETE FROM library_file lf USING library_root r WHERE r.id = lf.root_id"
+			" AND lf.volume_id = $1::bigint AND lf.inode = $2::bigint"
+			" AND CASE WHEN r.rel_path = '' THEN lf.rel_path ELSE r.rel_path || '/' || lf.rel_path END = $3", 3, params,
+			NULL, error);
+	}
+	return TRUE;
+}
+
+/* Whether the record is there: its recycle row kept at its place (the
+ * index row goes in the same transaction). */
+static gboolean
+kept_there(
+	AxisDbConn  *conn,
+	gpointer     data,
+	gboolean    *there,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *id = NULL;
+	Kept *k = data;
+	const gchar *params[2];
+
+	*there = FALSE;
+	id = axis_import_int_text(k->row);
+	params[0] = id;
+	params[1] = k->path;
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM import_recycle WHERE id = $1::bigint AND state = 'kept'"
+	        " AND recycle_path = $2", 2, params, &result, error))
+		return FALSE;
+	*there = axis_db_result_get_n_rows(result) > 0;
+	return TRUE;
+}
+
+static gboolean
+record_kept(
+	Kept    *k,
+	GError **error
+){
+	return axis_db_pool_record(k->run->self->pool, "recording a file in the recycle folder", kept_work, kept_there, k,
+		error);
+}
+
 static gboolean
 recycle_forget(
 	Run          *run,
@@ -2452,7 +2548,6 @@ place_film(
 		 * recycle folder first, so that it is never without one. */
 		g_auto(GStrv) where = recycle_where(run->root->rel_path, rel);
 		g_autofree gchar *original = original_stored(run->root->rel_path, rel);
-		AxisDbConn *conn;
 		gboolean ok;
 
 		if (where == NULL || !recycle_row(run, run->root->volume_id, original, same->inode, same->size, "linked",
@@ -2463,13 +2558,17 @@ place_film(
 			recycle_forget(run, recycle, NULL);
 			goto fail;
 		}
-		conn = axis_db_pool_acquire(run->self->pool, &local);
-		ok = conn != NULL;
-		if (ok) {
+		{
 			g_autofree gchar *path = recycle_stored(where, recycle_name);
+			Kept k;
 
-			ok = recycle_kept(run, conn, recycle, path, &local);
-			axis_db_pool_release(run->self->pool, conn);
+			memset(&k, 0, sizeof(k));
+			k.run = run;
+			k.row = recycle;
+			k.path = path;
+			/* Not recorded: its row stays 'moving', and the next run's
+			 * recover_recycled() finds the name. */
+			ok = record_kept(&k, &local);
 		}
 		if (!ok)
 			goto fail;
@@ -2497,6 +2596,80 @@ fail:
 
 /* ── Recording the film ─────────────────────────────────────────── */
 
+/* The record of a file given its name in the library, in one transaction:
+ * the file in the index (looked at through its folder's descriptor), the
+ * owner's link to it, the import's mode and folder (@import_sql, with its
+ * nine parameters), and the import's row of it.  Made with
+ * axis_db_pool_record(): run again after a deadlock or a lock not had in
+ * time (a scan that ends holds the index rows for a while), and read before
+ * it is made again or said to have failed when its answer was lost.  Not
+ * made even so: the run stops, and the next one (recover()) finds the file
+ * at its name and links it. */
+typedef struct
+{
+	Run                *run;
+	gint                dir;
+	const gchar        *name;
+	const gchar        *rel;
+	AxisImportLinked    linked;	/* its library_file_id set by the work */
+	const gchar        *import_sql;
+	const gchar *const *import_params;
+	const gchar        *row;	/* the import_file row */
+	gint64              library_id;	/* set afresh by each attempt */
+} Linking;
+
+static gboolean
+linking_work(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	Linking *l = data;
+	AxisImportLinked linked = l->linked;
+	g_autofree gchar *library = NULL;
+	const gchar *params[2];
+
+	l->library_id = 0;
+	if (!index_file(l->run, conn, l->dir, l->name, l->rel, &l->library_id, error))
+		return FALSE;
+	linked.library_file_id = l->library_id;
+	if (!l->run->owner->info->link(l->run->owner->data, conn, l->run->target, &linked, error))
+		return FALSE;
+	if (!axis_db_conn_exec(conn, l->import_sql, 9, l->import_params, NULL, error))
+		return FALSE;
+	library = axis_import_int_text(l->library_id);
+	params[0] = l->row;
+	params[1] = library;
+	return axis_db_conn_exec(conn, "UPDATE import_file SET library_file_id = $2::bigint WHERE id = $1::bigint", 2,
+		params, NULL, error);
+}
+
+/* Whether the record is there, once its transaction was found committed
+ * (axis_db_pool_record() decides by that): the import's row of the file
+ * names its index row (the last statement of the transaction).  Alone it
+ * would not tell, as an earlier run of the import may have set it. */
+static gboolean
+linking_there(
+	AxisDbConn  *conn,
+	gpointer     data,
+	gboolean    *there,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	Linking *l = data;
+	const gchar *params[1];
+
+	*there = FALSE;
+	params[0] = l->row;
+	if (!axis_db_conn_exec(conn, "SELECT library_file_id FROM import_file WHERE id = $1::bigint"
+	        " AND library_file_id IS NOT NULL", 1, params, &result, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(result) == 0)
+		return TRUE;
+	*there = axis_db_result_get_int64(result, 0, 0, &l->library_id);
+	return TRUE;
+}
+
 static gboolean
 link_film(
 	Run     *run,
@@ -2506,36 +2679,28 @@ link_film(
 	g_autofree gchar *rel = g_strconcat(run->dest_dir, "/", file_stored, NULL);
 	g_autofree gchar *id = axis_import_int_text(run->import_id);
 	g_autofree gchar *row = axis_import_int_text(run->film_row);
-	g_autofree gchar *library_id = NULL;
 	g_autofree gchar *root = axis_import_int_text(run->root->id);
 	g_autofree gchar *volume = axis_import_int_text(run->root->volume_id);
-	AxisImportLinked linked;
-	const gchar *params[10];
-	AxisDbConn *conn;
-	gboolean ok;
+	const gchar *params[9];
+	Linking l;
 
-	conn = axis_db_pool_acquire(run->self->pool, error);
-	if (conn == NULL)
-		return FALSE;
-	ok = axis_db_conn_begin(conn, error) &&
-		index_file(run, conn, run->film_fd, run->film_name, rel, &run->film_library_id, error);
-	if (ok) {
-		library_id = axis_import_int_text(run->film_library_id);
-		memset(&linked, 0, sizeof(linked));
-		linked.import_id = run->import_id;
-		linked.library_file_id = run->film_library_id;
-		linked.quality = run->verdict.quality;
-		linked.quality_text = run->verdict.quality_text;
-		linked.release_name = run->target->grab_release != NULL ? run->target->grab_release : run->release_name;
-		linked.mode = run->mode;
-		linked.upgrade = run->verdict.upgrade;
-		linked.user = run->override_by != NULL ? run->override_by : run->requested_by;
-		/* Assigned by hand: the link is that person's, and kept. */
-		if (run->assigned != NULL) {
-			linked.hand_how = "assigned";
-			linked.hand_by = run->assigned_by;
-		}
-		ok = run->owner->info->link(run->owner->data, conn, run->target, &linked, error);
+	memset(&l, 0, sizeof(l));
+	l.run = run;
+	l.dir = run->film_fd;
+	l.name = run->film_name;
+	l.rel = rel;
+	l.row = row;
+	l.linked.import_id = run->import_id;
+	l.linked.quality = run->verdict.quality;
+	l.linked.quality_text = run->verdict.quality_text;
+	l.linked.release_name = run->target->grab_release != NULL ? run->target->grab_release : run->release_name;
+	l.linked.mode = run->mode;
+	l.linked.upgrade = run->verdict.upgrade;
+	l.linked.user = run->override_by != NULL ? run->override_by : run->requested_by;
+	/* Assigned by hand: the link is that person's, and kept. */
+	if (run->assigned != NULL) {
+		l.linked.hand_how = "assigned";
+		l.linked.hand_by = run->assigned_by;
 	}
 	params[0] = id;
 	params[1] = run->mode;
@@ -2546,19 +2711,13 @@ link_film(
 	params[6] = run->dest_dir;
 	params[7] = root;
 	params[8] = volume;
-	params[9] = NULL;
-	ok = ok && axis_db_conn_exec(conn, "UPDATE import SET mode = $2, mode_text = $3, quality = $4, quality_text = $5,"
+	l.import_sql = "UPDATE import SET mode = $2, mode_text = $3, quality = $4, quality_text = $5,"
 		" upgrade = $6::boolean, dest_dir = $7, root_id = $8::bigint, dest_volume_id = $9::bigint, updated_at = now()"
-		" WHERE id = $1::bigint", 9, params, NULL, error);
-	params[0] = row;
-	params[1] = library_id;
-	ok = ok && axis_db_conn_exec(conn, "UPDATE import_file SET library_file_id = $2::bigint WHERE id = $1::bigint", 2,
-		params, NULL, error);
-	ok = ok && axis_db_conn_commit(conn, error);
-	axis_db_conn_rollback(conn, NULL);
-	axis_db_pool_release(run->self->pool, conn);
-	if (!ok)
+		" WHERE id = $1::bigint";
+	l.import_params = params;
+	if (!axis_db_pool_record(run->self->pool, "recording an imported file", linking_work, linking_there, &l, error))
 		return FALSE;
+	run->film_library_id = l.library_id;
 	/* Its probe, now (the probe takes it once the root has had a complete
 	 * scan). */
 	{
@@ -2762,7 +2921,10 @@ retire_move(
 }
 
 /* The second half: the recycle row marked kept at @path and the file's row
- * dropped from the index, in one transaction on a connection of its own. */
+ * dropped from the index (by its path when it was not recorded by id: a
+ * subtitle), in one transaction (record_kept()).  When it cannot be made
+ * even so, the row stays 'moving' and the next run's recover_recycled()
+ * finishes it, by where the file is. */
 static gboolean
 retire_record(
 	Run          *run,
@@ -2777,35 +2939,27 @@ retire_record(
 	g_autofree gchar *file = library_file_id > 0 ? axis_import_int_text(library_file_id) : NULL;
 	g_autofree gchar *ino = axis_import_int_text(inode);
 	g_autofree gchar *root = axis_import_int_text(root_id);
-	AxisDbConn *conn;
-	const gchar *params[3];
-	gboolean ok;
+	Kept k;
 
-	conn = axis_db_pool_acquire(run->self->pool, error);
-	if (conn == NULL)
+	/* A test's: the record fails here as a lost database would, or the
+	 * daemon stops between the move and its record. */
+	if (!step(run, "retire_moved", library_file_id, error))
 		return FALSE;
-	params[0] = file;
-	params[1] = ino;
-	params[2] = root;
-	ok = axis_db_conn_begin(conn, error) && recycle_kept(run, conn, row, path, error);
-	/* Out of the index (its link to the title goes with it); by its path
-	 * when it was not recorded by id (a subtitle). */
-	if (ok && file != NULL)
-		ok = axis_db_conn_exec(conn, "DELETE FROM library_file WHERE id = $1::bigint AND inode = $2::bigint", 2, params,
-			NULL, error);
-	else if (ok) {
-		params[0] = rel_stored;
-		ok = axis_db_conn_exec(conn, "DELETE FROM library_file WHERE root_id = $3::bigint"
-			" AND path_hash = library_path_hash($1) AND rel_path = $1 AND inode = $2::bigint", 3, params, NULL, error);
-	}
-	ok = ok && axis_db_conn_commit(conn, error);
-	axis_db_conn_rollback(conn, NULL);
-	axis_db_pool_release(run->self->pool, conn);
-	return ok;
+	memset(&k, 0, sizeof(k));
+	k.run = run;
+	k.row = row;
+	k.path = path;
+	k.file = file;
+	k.root = root;
+	k.rel = rel_stored;
+	k.inode = ino;
+	return record_kept(&k, error);
 }
 
 /* Moves one file of the library into its volume's recycle folder and drops
- * it from the index.  %FALSE (with @error) when it could not: it stays. */
+ * it from the index.  %FALSE (with @error) when it could not: it stays,
+ * unless *@moved says that it was moved and only its record failed (the
+ * run then stops, and the next one finishes the record). */
 static gboolean
 retire_file(
 	Run              *run,
@@ -2819,14 +2973,17 @@ retire_file(
 	gint64            inode,
 	gint64            size,
 	gint64            library_file_id,
+	gboolean         *moved,
 	GError          **error
 ){
 	g_autofree gchar *path = NULL;
 	gint64 row = 0;
 	gboolean ok;
 
+	*moved = FALSE;
 	if (!retire_move(run, guard, dir, root_path, volume_id, rel_stored, name, inode, size, &row, &path, error))
 		return FALSE;
+	*moved = TRUE;
 	ok = retire_record(run, row, path, root_id, rel_stored, inode, library_file_id, error);
 	if (ok) {
 		run->recycled++;
@@ -2836,9 +2993,26 @@ retire_file(
 	return ok;
 }
 
+/* A file moved into the recycle folder whose record could not be made: the
+ * run stops (what it placed stays), and the next run finishes the record
+ * (recover_recycled()) before it goes on. */
+static void
+moved_unrecorded(
+	Run           *run,
+	const gchar   *rel_stored,
+	GError       **error,
+	GError        *local
+){
+	g_autofree gchar *shown = axis_library_name_display(rel_stored);
+
+	g_warning("import %" G_GINT64_FORMAT ": %s was moved into the recycle folder, but that could not be recorded "
+		"(the next run records it): %s", run->import_id, shown, local != NULL ? local->message : "?");
+	g_propagate_error(error, local);
+}
+
 /*
  * A duplicate a person removed on the Duplicates page (slice D of
- * add-force-grab-and-assign): retired by retire_file(), as an upgrade's old
+ * add-force-grab-and-assign): retired by retire_move(), as an upgrade's old
  * file is, with no import behind it.  It is looked at on disk first: the
  * regular file the library records (inode and size), with one name only (a
  * second name means something else still uses it, whatever the last scan
@@ -3279,8 +3453,9 @@ placed_inodes(Run *run)
 }
 
 /* The subtitles of a file being retired: "<its stem>.*" beside it, but none
- * this import placed. */
-static void
+ * this import placed.  %FALSE only when one was moved and could not be
+ * recorded (the run stops). */
+static gboolean
 retire_sidecars(
 	Run              *run,
 	AxisVolumeGuard  *guard,
@@ -3290,7 +3465,8 @@ retire_sidecars(
 	gint64            volume_id,
 	const gchar      *dir_stored,
 	const gchar      *stem,
-	GHashTable       *ours
+	GHashTable       *ours,
+	GError          **error
 ){
 	g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
 	g_autoptr(GPtrArray) others = g_ptr_array_new_with_free_func(g_free);
@@ -3303,7 +3479,7 @@ retire_sidecars(
 	if (listing == NULL) {
 		if (copy >= 0)
 			close(copy);
-		return;
+		return TRUE;
 	}
 	while ((entry = readdir(listing)) != NULL) {
 		AxisImportFileKind kind = axis_import_file_kind(entry->d_name, strlen(entry->d_name));
@@ -3332,10 +3508,11 @@ retire_sidecars(
 		g_autofree gchar *name_stored = stored_of(name);
 		g_autofree gchar *rel = dir_stored[0] != '\0' ? g_strconcat(dir_stored, "/", name_stored, NULL) :
 			g_strdup(name_stored);
-		g_autoptr(GError) local = NULL;
+		GError *local = NULL;
 		struct stat st;
 		gint64 ino;
 		gboolean theirs = FALSE;
+		gboolean moved = FALSE;
 		guint k;
 
 		for (k = 0; k < others->len; k++) {
@@ -3352,9 +3529,16 @@ retire_sidecars(
 		if (g_hash_table_contains(ours, &ino))
 			continue;
 		if (!retire_file(run, guard, dir, root_path, root_id, volume_id, rel, name, (gint64)st.st_ino,
-		        (gint64)st.st_size, 0, &local))
+		        (gint64)st.st_size, 0, &moved, &local)) {
+			if (moved || run->crashed) {
+				moved_unrecorded(run, rel, error, local);
+				return FALSE;
+			}
 			note(run, "A subtitle of the old file (%s) could not be retired, and stays: %s", name, local->message);
+			g_error_free(local);
+		}
 	}
+	return TRUE;
 }
 
 /* The files of @replace (AxisImportExisting) retired, but not the one that
@@ -3382,6 +3566,7 @@ retire_list(
 		gint root = -1;
 		gint dir = -1;
 		gboolean same = e->library_file_id == new_library_id;
+		gboolean moved = FALSE;
 
 		if (parts == NULL || (n = g_strv_length(parts)) == 0)
 			continue;
@@ -3416,9 +3601,24 @@ retire_list(
 			continue;
 		}
 		/* Its subtitles first: the new file's come after. */
-		retire_sidecars(run, guard, dir, e->root_path, e->root_id, e->volume_id, dir_stored, stem, ours);
+		if (!retire_sidecars(run, guard, dir, e->root_path, e->root_id, e->volume_id, dir_stored, stem, ours, error)) {
+			close(dir);
+			return FALSE;
+		}
+		/* Moved by an earlier run, which died before its record: that run's
+		 * record is finished already (recover_recycled()). */
+		if (!same && run->retired != NULL) {
+			g_autofree gchar *key = g_strdup_printf("%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT, e->volume_id, e->inode);
+
+			same = g_hash_table_contains(run->retired, key);
+		}
 		if (!same && !retire_file(run, guard, dir, e->root_path, e->root_id, e->volume_id, e->rel_path, last, e->inode,
-		        e->size, e->library_file_id, &local)) {
+		        e->size, e->library_file_id, &moved, &local)) {
+			if (moved || run->crashed) {
+				close(dir);
+				moved_unrecorded(run, e->rel_path, error, g_steal_pointer(&local));
+				return FALSE;
+			}
 			if (g_error_matches(local, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_UNAVAILABLE) && guard == run->dest) {
 				close(dir);
 				g_propagate_error(error, g_steal_pointer(&local));
@@ -3444,7 +3644,45 @@ retire_old(
 	return retire_list(run, run->verdict.replace, run->film_library_id, error);
 }
 
-/* A recycle row left 'moving' by a run that died: where is its inode? */
+/* Whether the place @parts (@n of them, from the volume's top) holds the
+ * regular file @inode now; *@unknown when that cannot be told (a folder on
+ * the way, or the name, cannot be looked at for another reason than its
+ * absence). */
+static gboolean
+place_holds(
+	AxisVolumeGuard  *guard,
+	gchar           **parts,
+	guint             n,
+	gint64            inode,
+	gboolean         *unknown
+){
+	g_autoptr(GError) local = NULL;
+	struct stat st;
+	gboolean held;
+	gint dir;
+
+	*unknown = FALSE;
+	dir = open_below(axis_volume_guard_get_fd(guard), parts, n - 1, axis_volume_guard_get_dev(guard), &local);
+	if (dir < 0) {
+		*unknown = !g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND);
+		return FALSE;
+	}
+	if (fstatat(dir, parts[n - 1], &st, AT_SYMLINK_NOFOLLOW) != 0) {
+		*unknown = errno != ENOENT;
+		close(dir);
+		return FALSE;
+	}
+	held = S_ISREG(st.st_mode) && (gint64)st.st_ino == inode;
+	close(dir);
+	return held;
+}
+
+/* A recycle row left 'moving' by a run that died, or whose record after the
+ * move could not be made: where is its inode?  In the recycle folder: the
+ * record is finished, and for a file moved there (not a second name given it
+ * there) that is no longer at its place, its index row at that place goes
+ * with it, as retire_record() would have dropped it.  Not there: the row
+ * goes, and the step is made again. */
 static gboolean
 recover_recycled(
 	Run     *run,
@@ -3464,6 +3702,7 @@ recover_recycled(
 		gint64 volume = 0;
 		gint64 inode = 0;
 		const gchar *original = axis_db_result_get_text(rows, i, 2);
+		const gchar *how = axis_db_result_get_text(rows, i, 4);
 		g_auto(GStrv) parts = stored_parts(original);
 		g_autoptr(AxisVolumeGuard) other = NULL;
 		AxisVolumeGuard *guard = run->dest;
@@ -3504,25 +3743,40 @@ recover_recycled(
 				if (S_ISREG(st.st_mode) && (gint64)st.st_ino == inode) {
 					g_auto(GStrv) inside = g_new0(gchar *, n);
 					g_autofree gchar *path = NULL;
-					AxisDbConn *conn;
+					g_autofree gchar *volume_text = axis_import_int_text(volume);
+					g_autofree gchar *inode_text = axis_import_int_text(inode);
+					gboolean unknown = FALSE;
+					gboolean moved = FALSE;
+					Kept kept;
 					guint m;
 
 					for (m = 0; m + 1 < n; m++)
 						inside[m] = g_strdup(parts[m]);
 					path = recycle_stored(inside, candidate);
-					conn = axis_db_pool_acquire(run->self->pool, error);
-					if (conn == NULL) {
+					memset(&kept, 0, sizeof(kept));
+					kept.run = run;
+					kept.row = row;
+					kept.path = path;
+					if (g_strcmp0(how, "moved") == 0 && !place_holds(guard, parts, n, inode, &unknown) && !unknown) {
+						kept.volume = volume_text;
+						kept.original = original;
+						kept.inode = inode_text;
+						moved = TRUE;
+					}
+					if (!record_kept(&kept, error)) {
 						close(dir);
 						g_strfreev(where);
 						return FALSE;
 					}
-					if (!recycle_kept(run, conn, row, path, error)) {
-						axis_db_pool_release(run->self->pool, conn);
-						close(dir);
-						g_strfreev(where);
-						return FALSE;
+					if (moved) {
+						if (run->retired == NULL)
+							run->retired = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+						g_hash_table_add(run->retired, g_strdup_printf("%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT,
+							volume, inode));
+						run->recycled++;
+						if (run->report != NULL)
+							run->report->recycled++;
 					}
-					axis_db_pool_release(run->self->pool, conn);
 					found = TRUE;
 				}
 			}
@@ -4892,7 +5146,6 @@ place_unit(
 		 * recycle folder first, so that it is never without one. */
 		g_auto(GStrv) where = recycle_where(run->root->rel_path, rel);
 		g_autofree gchar *original = original_stored(run->root->rel_path, rel);
-		AxisDbConn *conn;
 		gboolean ok;
 
 		if (where == NULL || !recycle_row(run, run->root->volume_id, original, same->inode, same->size, "linked",
@@ -4903,13 +5156,17 @@ place_unit(
 			recycle_forget(run, recycle, NULL);
 			goto fail;
 		}
-		conn = axis_db_pool_acquire(run->self->pool, &local);
-		ok = conn != NULL;
-		if (ok) {
+		{
 			g_autofree gchar *path = recycle_stored(where, recycle_name);
+			Kept k;
 
-			ok = recycle_kept(run, conn, recycle, path, &local);
-			axis_db_pool_release(run->self->pool, conn);
+			memset(&k, 0, sizeof(k));
+			k.run = run;
+			k.row = recycle;
+			k.path = path;
+			/* Not recorded: its row stays 'moving', and the next run's
+			 * recover_recycled() finds the name. */
+			ok = record_kept(&k, &local);
 		}
 		if (!ok)
 			goto fail;
@@ -4949,14 +5206,11 @@ link_unit(
 	g_autofree gchar *rel = g_strconcat(dest_dir, "/", file_stored, NULL);
 	g_autofree gchar *id = axis_import_int_text(run->import_id);
 	g_autofree gchar *row = axis_import_int_text(plan->found->row_id);
-	g_autofree gchar *library = NULL;
 	g_autofree gchar *root = axis_import_int_text(run->root->id);
 	g_autofree gchar *volume = axis_import_int_text(run->root->volume_id);
 	g_autofree gchar *series_dir = NULL;
-	AxisImportLinked linked;
 	const gchar *params[9];
-	AxisDbConn *conn;
-	gboolean ok;
+	Linking l;
 
 	{
 		const gchar *slash = strchr(dest_dir, '/');
@@ -4964,28 +5218,24 @@ link_unit(
 		series_dir = slash != NULL ? g_strndup(dest_dir, (gsize)(slash - dest_dir)) : g_strdup(dest_dir);
 	}
 	*library_id = 0;
-	conn = axis_db_pool_acquire(run->self->pool, error);
-	if (conn == NULL)
-		return FALSE;
-	ok = axis_db_conn_begin(conn, error) && index_file(run, conn, dir, file_name, rel, library_id, error);
-	if (ok) {
-		library = axis_import_int_text(*library_id);
-		memset(&linked, 0, sizeof(linked));
-		linked.import_id = run->import_id;
-		linked.library_file_id = *library_id;
-		linked.quality = plan->quality;
-		linked.quality_text = plan->quality_text;
-		linked.release_name = run->target->grab_release != NULL ? run->target->grab_release : run->release_name;
-		linked.mode = run->mode;
-		linked.upgrade = plan->upgrade;
-		linked.user = run->override_by != NULL ? run->override_by : run->requested_by;
-		linked.unit = plan->unit;
-		/* Assigned by hand: the link is that person's, and kept. */
-		if (plan->assigned) {
-			linked.hand_how = "assigned";
-			linked.hand_by = run->assigned_by;
-		}
-		ok = run->owner->info->link(run->owner->data, conn, run->target, &linked, error);
+	memset(&l, 0, sizeof(l));
+	l.run = run;
+	l.dir = dir;
+	l.name = file_name;
+	l.rel = rel;
+	l.row = row;
+	l.linked.import_id = run->import_id;
+	l.linked.quality = plan->quality;
+	l.linked.quality_text = plan->quality_text;
+	l.linked.release_name = run->target->grab_release != NULL ? run->target->grab_release : run->release_name;
+	l.linked.mode = run->mode;
+	l.linked.upgrade = plan->upgrade;
+	l.linked.user = run->override_by != NULL ? run->override_by : run->requested_by;
+	l.linked.unit = plan->unit;
+	/* Assigned by hand: the link is that person's, and kept. */
+	if (plan->assigned) {
+		l.linked.hand_how = "assigned";
+		l.linked.hand_by = run->assigned_by;
 	}
 	params[0] = id;
 	params[1] = run->mode;
@@ -4997,19 +5247,13 @@ link_unit(
 	params[7] = root;
 	params[8] = volume;
 	/* The import's own quality is its first file's; upgrade when any is. */
-	ok = ok && axis_db_conn_exec(conn, "UPDATE import SET mode = $2, mode_text = $3, quality = coalesce(quality, $4),"
+	l.import_sql = "UPDATE import SET mode = $2, mode_text = $3, quality = coalesce(quality, $4),"
 		" quality_text = coalesce(quality_text, $5), upgrade = upgrade OR $6::boolean, dest_dir = $7,"
-		" root_id = $8::bigint, dest_volume_id = $9::bigint, updated_at = now() WHERE id = $1::bigint", 9, params, NULL,
-		error);
-	params[0] = row;
-	params[1] = library;
-	ok = ok && axis_db_conn_exec(conn, "UPDATE import_file SET library_file_id = $2::bigint WHERE id = $1::bigint", 2,
-		params, NULL, error);
-	ok = ok && axis_db_conn_commit(conn, error);
-	axis_db_conn_rollback(conn, NULL);
-	axis_db_pool_release(run->self->pool, conn);
-	if (!ok)
+		" root_id = $8::bigint, dest_volume_id = $9::bigint, updated_at = now() WHERE id = $1::bigint";
+	l.import_params = params;
+	if (!axis_db_pool_record(run->self->pool, "recording an imported file", linking_work, linking_there, &l, error))
 		return FALSE;
+	*library_id = l.library_id;
 	{
 		g_autoptr(GError) local = NULL;
 

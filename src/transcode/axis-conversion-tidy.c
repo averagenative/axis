@@ -54,8 +54,76 @@ pool_state(
 	return ok;
 }
 
-/* A check failed: the output goes (a file of the work area, by its name and
- * the inode the checks saw), the original is not touched. */
+/* The output of a conversion that ended without being placed goes, by its
+ * name in the work area and the inode the checks saw, once its end is
+ * recorded: a removal that does not happen leaves a file no conversion
+ * accounts for, which the tidy job removes after the grace time; an end not
+ * recorded removes nothing, and a later finish job looks at the file again.
+ * The original is not touched. */
+static void
+drop_output(
+	AxisConversionRow  *row,
+	AxisVolumeGuard    *guard,
+	gint                work,
+	guint64             inode,
+	const gchar        *what
+){
+	g_autoptr(GError) local = NULL;
+
+	if (work >= 0 && inode != 0 && row->output_name != NULL &&
+	    !axis_volume_write_unlink_work(guard, work, row->output_name, inode, NULL, &local))
+		g_message("conversions: the %s of conversion %" G_GINT64_FORMAT " stays for the tidy job: %s", what, row->id,
+			local->message);
+}
+
+/* A conversion's end without its output placed (@state "rejected" or
+ * "failed", @failed_check 0 for none, @retryable), and @more (nullable) in
+ * the same transaction, recorded before its output is removed
+ * (drop_output()): made again after a deadlock, and read before it is said
+ * to have failed when its answer was lost. */
+static gboolean
+record_end(
+	AxisConversions               *self,
+	AxisConversionRow             *row,
+	const gchar                   *state,
+	guint                          failed_check,
+	gboolean                       retryable,
+	const gchar                   *text,
+	const AxisConversionStatement *more,
+	GError                       **error
+){
+	g_autofree gchar *id = axis_conversion_int_text(row->id);
+	g_autofree gchar *check = failed_check > 0 ? axis_conversion_int_text(failed_check) : NULL;
+	g_autofree gchar *what = g_strdup_printf("recording that conversion %" G_GINT64_FORMAT " is %s", row->id, state);
+	const gchar *params[5];
+	AxisConversionStatement statements[2];
+	AxisConversionStatement there;
+
+	params[0] = id;
+	params[1] = state;
+	params[2] = check;
+	params[3] = text;
+	params[4] = retryable ? "true" : "false";
+	/* The rules it was judged by go with a rejection: one by a rule that
+	 * changes later stops counting against proving its revision. */
+	statements[0].sql = "UPDATE conversion SET state = $2, failed_check = coalesce($3::integer, failed_check),"
+		" result_text = coalesce(left($4, 2000), result_text), updated_at = now(), finished_at = now(),"
+		" retryable = CASE WHEN $5::boolean THEN true ELSE retryable END,"
+		" checks_waiting = CASE WHEN $2 = 'failed' THEN NULL ELSE checks_waiting END,"
+		" checks_version = CASE WHEN $2 = 'rejected' THEN " G_STRINGIFY(AXIS_CONVERSION_CHECKS_VERSION)
+		"  ELSE checks_version END WHERE id = $1::bigint";
+	statements[0].n_params = 5;
+	statements[0].params = params;
+	if (more != NULL)
+		statements[1] = *more;
+	there.sql = "SELECT 1 FROM conversion WHERE id = $1::bigint AND state = $2";
+	there.n_params = 2;
+	there.params = params;
+	return axis_conversion_record_pool(self->pool, what, statements, more != NULL ? 2 : 1, &there, error);
+}
+
+/* A check failed: recorded, then the output goes; the original is not
+ * touched. */
 static gboolean
 reject(
 	AxisConversions            *self,
@@ -68,58 +136,33 @@ reject(
 ){
 	g_autofree gchar *text = g_strdup_printf("Rejected by check %u, \"%s\": the converted file was removed and the "
 		"original is as it was.", failed, axis_conversion_check_label(failed));
-	g_autoptr(GError) local = NULL;
-	AxisDbConn *conn;
+	g_autofree gchar *file = axis_conversion_int_text(row->file_id);
+	g_autofree gchar *revision = axis_conversion_int_text(row->revision_id);
+	g_autofree gchar *id = axis_conversion_int_text(row->id);
+	const gchar *params[3];
+	AxisConversionStatement memory;
 
-	if (work >= 0 && found->output.st_ino != 0 &&
-	    !axis_volume_write_unlink_work(guard, work, row->output_name, (guint64)found->output.st_ino, NULL, &local))
-		g_message("conversions: the rejected output of conversion %" G_GINT64_FORMAT " stays for the tidy job: %s",
-			row->id, local->message);
-	conn = axis_db_pool_acquire(self->pool, error);
-	if (conn == NULL)
-		return FALSE;
-	if (!axis_conversion_set_state(conn, row->id, "rejected", (gint)failed, text, error)) {
-		axis_db_pool_release(self->pool, conn);
-		return FALSE;
-	}
-	/* The rules it was judged by: a rejection by a rule that changes later
-	 * stops counting against proving its revision. */
-	{
-		g_autofree gchar *id = axis_conversion_int_text(row->id);
-		const gchar *params[1];
-
-		params[0] = id;
-		if (!axis_db_conn_exec(conn, "UPDATE conversion SET checks_version = " G_STRINGIFY(AXIS_CONVERSION_CHECKS_VERSION)
-		        " WHERE id = $1::bigint", 1, params, NULL, error)) {
-			axis_db_pool_release(self->pool, conn);
-			return FALSE;
-		}
-	}
 	/* Not smaller by the minimum: not offered again with this revision. */
-	if (failed == 9 && row->file_id > 0) {
-		g_autofree gchar *file = axis_conversion_int_text(row->file_id);
-		g_autofree gchar *revision = axis_conversion_int_text(row->revision_id);
-		g_autofree gchar *id = axis_conversion_int_text(row->id);
-		const gchar *params[3];
-
-		params[0] = file;
-		params[1] = revision;
-		params[2] = id;
-		if (!axis_db_conn_exec(conn, "INSERT INTO conversion_memory (file_id, revision_id, reason, conversion_id)"
-		        " VALUES ($1::bigint, $2::bigint, 'not_worth_it', $3::bigint) ON CONFLICT (file_id, revision_id) DO NOTHING",
-		        3, params, NULL, error)) {
-			axis_db_pool_release(self->pool, conn);
-			return FALSE;
-		}
-	}
-	axis_db_pool_release(self->pool, conn);
+	params[0] = file;
+	params[1] = revision;
+	params[2] = id;
+	memory.sql = "INSERT INTO conversion_memory (file_id, revision_id, reason, conversion_id)"
+		" VALUES ($1::bigint, $2::bigint, 'not_worth_it', $3::bigint) ON CONFLICT (file_id, revision_id) DO NOTHING";
+	memory.n_params = 3;
+	memory.params = params;
+	if (!record_end(self, row, "rejected", failed, FALSE, text, failed == 9 && row->file_id > 0 ? &memory : NULL,
+	        error))
+		return FALSE;
+	drop_output(row, guard, work, (guint64)found->output.st_ino, "rejected output");
 	g_message("conversions: conversion %" G_GINT64_FORMAT " rejected by check %u; the original is untouched", row->id,
 		failed);
 	return TRUE;
 }
 
 /* The settled output's stamp, recorded (it is what every later step
- * compares with). */
+ * compares with); after settling, the record of a step taken on the disk:
+ * made again after a deadlock, and read before it is said to have failed
+ * when its answer was lost. */
 static gboolean
 record_output(
 	AxisConversions    *self,
@@ -135,6 +178,8 @@ record_output(
 	g_autofree gchar *cs = axis_conversion_int_text((gint64)st->st_ctim.tv_sec);
 	g_autofree gchar *cn = axis_conversion_int_text((gint64)st->st_ctim.tv_nsec);
 	const gchar *params[7];
+	AxisConversionStatement update;
+	AxisConversionStatement check;
 
 	params[0] = id;
 	params[1] = ino;
@@ -143,9 +188,17 @@ record_output(
 	params[4] = mn;
 	params[5] = cs;
 	params[6] = cn;
-	if (!axis_db_pool_exec(self->pool, "UPDATE conversion SET output_inode = $2::bigint, output_size = $3::bigint,"
-	        " output_mtime_sec = $4::bigint, output_mtime_nsec = $5::integer, output_ctime_sec = $6::bigint,"
-	        " output_ctime_nsec = $7::integer, updated_at = now() WHERE id = $1::bigint", 7, params, NULL, error))
+	update.sql = "UPDATE conversion SET output_inode = $2::bigint, output_size = $3::bigint,"
+		" output_mtime_sec = $4::bigint, output_mtime_nsec = $5::integer, output_ctime_sec = $6::bigint,"
+		" output_ctime_nsec = $7::integer, updated_at = now() WHERE id = $1::bigint";
+	update.n_params = 7;
+	update.params = params;
+	check.sql = "SELECT 1 FROM conversion WHERE id = $1::bigint AND output_inode = $2::bigint"
+		" AND output_size = $3::bigint AND output_mtime_sec = $4::bigint AND output_mtime_nsec = $5::integer"
+		" AND output_ctime_sec = $6::bigint AND output_ctime_nsec = $7::integer";
+	check.n_params = 7;
+	check.params = params;
+	if (!axis_conversion_record_pool(self->pool, "recording a converted file's stamp", &update, 1, &check, error))
 		return FALSE;
 	row->output_inode = (gint64)st->st_ino;
 	row->output_size = (gint64)st->st_size;
@@ -153,6 +206,68 @@ record_output(
 	row->output_mtime_nsec = (gint)st->st_mtim.tv_nsec;
 	row->output_ctime_sec = (gint64)st->st_ctim.tv_sec;
 	row->output_ctime_nsec = (gint)st->st_ctim.tv_nsec;
+	row->output_settling = FALSE;
+	return TRUE;
+}
+
+/* Before the output is settled: the stamp settling gives it, as far as it
+ * can be known before (its inode and size, which it keeps, and the
+ * original's modification time, which it is given; its change time is the
+ * disk's to set), recorded as intended (its change time NULL), with the
+ * whole SHA-256 of the file whose checks passed (@digest, nullable: then
+ * the one recorded with the pass is kept, if any).  A run after a stop
+ * between settling and the record of its stamp knows the file by it for the
+ * one whose checks passed (axis_conversion_verify(), AGAIN), and does not
+ * check it from the start, only with a digest it reads again.  Nothing is
+ * settled until it is known to be recorded. */
+static gboolean
+record_settling(
+	AxisConversions    *self,
+	AxisConversionRow  *row,
+	const struct stat  *output,
+	const struct stat  *source,
+	const gchar        *digest,
+	GError            **error
+){
+	g_autofree gchar *id = axis_conversion_int_text(row->id);
+	g_autofree gchar *ino = axis_conversion_int_text((gint64)output->st_ino);
+	g_autofree gchar *size = axis_conversion_int_text((gint64)output->st_size);
+	g_autofree gchar *ms = axis_conversion_int_text((gint64)source->st_mtim.tv_sec);
+	g_autofree gchar *mn = axis_conversion_int_text((gint64)source->st_mtim.tv_nsec);
+	const gchar *params[6];
+	AxisConversionStatement update;
+	AxisConversionStatement check;
+
+	params[0] = id;
+	params[1] = ino;
+	params[2] = size;
+	params[3] = ms;
+	params[4] = mn;
+	params[5] = digest;
+	update.sql = "UPDATE conversion SET output_inode = $2::bigint, output_size = $3::bigint,"
+		" output_mtime_sec = $4::bigint, output_mtime_nsec = $5::integer, output_ctime_sec = NULL,"
+		" output_ctime_nsec = NULL, passed_digest = coalesce($6, passed_digest), updated_at = now()"
+		" WHERE id = $1::bigint";
+	update.n_params = 6;
+	update.params = params;
+	check.sql = "SELECT 1 FROM conversion WHERE id = $1::bigint AND output_inode = $2::bigint"
+		" AND output_size = $3::bigint AND output_mtime_sec = $4::bigint AND output_mtime_nsec = $5::integer"
+		" AND output_ctime_sec IS NULL AND ($6::text IS NULL OR passed_digest = $6)";
+	check.n_params = 6;
+	check.params = params;
+	if (!axis_conversion_record_pool(self->pool, "recording a converted file's settling", &update, 1, &check, error))
+		return FALSE;
+	if (digest != NULL) {
+		g_free(row->passed_digest);
+		row->passed_digest = g_strdup(digest);
+	}
+	row->output_inode = (gint64)output->st_ino;
+	row->output_size = (gint64)output->st_size;
+	row->output_mtime_sec = (gint64)source->st_mtim.tv_sec;
+	row->output_mtime_nsec = (gint)source->st_mtim.tv_nsec;
+	row->output_ctime_sec = 0;
+	row->output_ctime_nsec = 0;
+	row->output_settling = TRUE;
 	return TRUE;
 }
 
@@ -271,31 +386,14 @@ not_judged(
 	const AxisConversionVerify  *found,
 	GError                     **error
 ){
-	g_autoptr(GError) local = NULL;
 	g_autofree gchar *text = g_strdup_printf("Not judged: %s. This is not a rejection by a check: the converted file "
 		"was removed unjudged, the original is as it was, and asking for it again converts it again.", found->not_judged);
-	g_autofree gchar *id = axis_conversion_int_text(row->id);
-	const gchar *params[1];
-	AxisDbConn *conn;
-	gboolean ok;
 
-	if (work >= 0 && found->output.st_ino != 0 &&
-	    !axis_volume_write_unlink_work(guard, work, row->output_name, (guint64)found->output.st_ino, NULL, &local))
-		g_message("conversions: the unjudged output of conversion %" G_GINT64_FORMAT " stays for the tidy job: %s",
-			row->id, local->message);
-	conn = axis_db_pool_acquire(self->pool, error);
-	if (conn == NULL)
+	if (!record_end(self, row, "failed", 0, TRUE, text, NULL, error))
 		return FALSE;
-	params[0] = id;
-	ok = axis_db_conn_begin(conn, error) && axis_conversion_set_state(conn, row->id, "failed", 0, text, error) &&
-		axis_db_conn_exec(conn, "UPDATE conversion SET retryable = true, checks_waiting = NULL WHERE id = $1::bigint", 1,
-			params, NULL, error) && axis_db_conn_commit(conn, error);
-	if (!ok)
-		axis_db_conn_rollback(conn, NULL);
-	axis_db_pool_release(self->pool, conn);
-	if (ok)
-		g_message("conversions: conversion %" G_GINT64_FORMAT " not judged: %s", row->id, found->not_judged);
-	return ok;
+	drop_output(row, guard, work, (guint64)found->output.st_ino, "unjudged output");
+	g_message("conversions: conversion %" G_GINT64_FORMAT " not judged: %s", row->id, found->not_judged);
+	return TRUE;
 }
 
 /* ── The trial ──────────────────────────────────────────────────── */
@@ -451,7 +549,8 @@ verify_job_state(
 }
 
 /* The conversion fails without a check having failed (no measurements, or
- * measurements not of these files): the output goes, the original stays. */
+ * measurements not of these files): recorded, then the output goes; the
+ * original stays. */
 static gboolean
 fail_checks(
 	AxisConversions    *self,
@@ -462,16 +561,11 @@ fail_checks(
 	const gchar        *text,
 	GError            **error
 ){
-	g_autoptr(GError) local = NULL;
-
-	if (work >= 0 && inode != 0 && row->output_name != NULL &&
-	    !axis_volume_write_unlink_work(guard, work, row->output_name, inode, NULL, &local))
-		g_message("conversions: the output of conversion %" G_GINT64_FORMAT " stays for the tidy job: %s", row->id,
-			local->message);
-	if (!note_waiting(self, row->id, NULL, error))
+	if (!record_end(self, row, "failed", 0, FALSE, text, NULL, error))
 		return FALSE;
+	drop_output(row, guard, work, inode, "output");
 	g_message("conversions: conversion %" G_GINT64_FORMAT " failed: %s", row->id, text);
-	return pool_state(self, row->id, "failed", 0, text, error);
+	return TRUE;
 }
 
 /*
@@ -719,6 +813,7 @@ axis_conversions_finish(
 	g_autoptr(AxisVerifyResult) result = NULL;
 	AxisConversionCheckMode mode = AXIS_CONVERSION_CHECK_ALL;
 	AxisConversionVerify found;
+	g_autofree gchar *settle_digest = NULL;
 	AxisDbConn *conn;
 	gboolean done = FALSE;
 	gboolean held = FALSE;
@@ -896,6 +991,7 @@ axis_conversions_finish(
 		close(work);
 		return FALSE;
 	}
+	settle_digest = g_steal_pointer(&found.settle_digest);
 	axis_conversion_verify_clear(&found);
 
 	if (row->outcome == AXIS_CONVERSION_TRIAL) {
@@ -905,11 +1001,16 @@ axis_conversions_finish(
 	}
 
 	/* The original's owner, mode and time, flushed; then its stamp is the
-	 * one every step compares with. */
+	 * one every step compares with.  The stamp it is to have is recorded
+	 * first (record_settling()). */
 	{
 		struct stat settled;
 		gboolean any_owner = axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_OTHER_OWNER, FALSE);
 
+		if (!record_settling(self, row, &found.output, &found.source, settle_digest, error)) {
+			close(work);
+			return FALSE;
+		}
 		if (axis_conversion_hook(self, "settle", row->id) != AXIS_CONVERSION_HOOK_CONTINUE) {
 			close(work);
 			g_set_error_literal(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_BUSY, "Stopped before settling "
@@ -919,15 +1020,16 @@ axis_conversions_finish(
 		if (!axis_volume_write_settle(guard, work, row->output_name, (guint64)found.output.st_ino,
 		        (guint)found.source.st_mode, (guint)found.source.st_uid, (guint)found.source.st_gid,
 		        (gint64)found.source.st_mtim.tv_sec, (gint)found.source.st_mtim.tv_nsec, !any_owner, &settled, &local)) {
+			/* Refused the original's owner: recorded first, then the
+			 * output goes (drop_output()). */
 			if (g_error_matches(local, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED)) {
-				g_autoptr(GError) gone = NULL;
-
-				if (!axis_volume_write_unlink_work(guard, work, row->output_name, (guint64)found.output.st_ino, NULL,
-				        &gone))
-					g_message("conversions: an output stays for the tidy job: %s", gone->message);
+				ok = record_end(self, row, "rejected", 0, FALSE, "The new file's owner and group cannot be made the "
+					"original's (a worker of another user; convert.allow_other_owner): nothing was replaced.", NULL,
+					error);
+				if (ok)
+					drop_output(row, guard, work, (guint64)found.output.st_ino, "output");
 				close(work);
-				return pool_state(self, row->id, "rejected", 0, "The new file's owner and group cannot be made the "
-					"original's (a worker of another user; convert.allow_other_owner): nothing was replaced.", error);
+				return ok;
 			}
 			close(work);
 			return busy(error, local);

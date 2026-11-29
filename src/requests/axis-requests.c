@@ -358,16 +358,26 @@ axis_requests_lock_placing(
 	 * lock is the session's and outlives the transaction; the setting does
 	 * not. */
 	if (!axis_db_conn_begin(conn, error) ||
-	    !axis_db_conn_exec(conn, "SELECT set_config('lock_timeout', '0', true)", 0, NULL, NULL, error) ||
-	    !axis_db_conn_exec(conn, "SELECT pg_advisory_lock(" LOCK_KEY("axis.request.placing") ")", 1, params, NULL,
-	        error) ||
-	    !axis_db_conn_commit(conn, error)) {
+	    !axis_db_conn_exec(conn, "SELECT set_config('lock_timeout', '0', true)", 0, NULL, NULL, error)) {
+		axis_db_conn_rollback(conn, NULL);
+		axis_db_pool_release(self->pool, conn);
+		return NULL;
+	}
+	if (!axis_db_conn_exec(conn, "SELECT pg_advisory_lock(" LOCK_KEY("axis.request.placing") ")", 1, params, NULL,
+	        error)) {
+		axis_db_conn_rollback(conn, NULL);
+		axis_db_pool_release(self->pool, conn);
+		return NULL;
+	}
+	axis_db_conn_note_session_lock(conn);
+	if (!axis_db_conn_commit(conn, error)) {
 		axis_db_conn_rollback(conn, NULL);
 		/* A session lock survives a rollback: a COMMIT that failed on a
 		 * connection that stays open must not send it back to the pool
-		 * holding the lock (a lost connection has dropped it already, and
-		 * this fails without harm). */
-		axis_db_conn_exec(conn, "SELECT pg_advisory_unlock(" LOCK_KEY("axis.request.placing") ")", 1, params, NULL,
+		 * holding the lock.  It is let go of, and when that fails too (a lost
+		 * connection has dropped it already), the connection is closed on
+		 * release, and the lock goes with its session. */
+		axis_db_conn_unlock(conn, "SELECT pg_advisory_unlock(" LOCK_KEY("axis.request.placing") ")", 1, params,
 			NULL);
 		axis_db_pool_release(self->pool, conn);
 		return NULL;
@@ -388,9 +398,9 @@ axis_requests_unlock_placing(
 	if (conn == NULL)
 		return;
 	/* A session's lock outlives a statement: let go of it before the
-	 * connection goes back to the pool.  (A connection that failed to is a
-	 * bad one, which the pool closes, and the lock goes with it.) */
-	if (!axis_db_conn_exec(conn, "SELECT pg_advisory_unlock(" LOCK_KEY("axis.request.placing") ")", 1, params, NULL,
+	 * connection goes back to the pool.  (A connection that could not let go
+	 * of it is closed on release, and the lock goes with its session.) */
+	if (!axis_db_conn_unlock(conn, "SELECT pg_advisory_unlock(" LOCK_KEY("axis.request.placing") ")", 1, params,
 	        &local))
 		g_warning("requests: the lock on placing title %" G_GINT64_FORMAT " could not be let go: %s", title_id,
 			local->message);

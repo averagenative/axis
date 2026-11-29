@@ -315,9 +315,49 @@ note_recycled(
 	return TRUE;
 }
 
+typedef struct
+{
+	const gchar *const *params;	/* the conversion, its state, the text */
+} Abandoned;
+
+static gboolean
+abandoned_work(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	Abandoned *a = data;
+
+	return axis_db_conn_exec(conn, "UPDATE conversion SET state = $2, result_text = coalesce(left($3, 2000), result_text),"
+		" updated_at = now(), finished_at = now(), step = NULL, recycle_path = NULL WHERE id = $1::bigint", 3, a->params,
+		NULL, error);
+}
+
+static gboolean
+abandoned_there(
+	AxisDbConn  *conn,
+	gpointer     data,
+	gboolean    *there,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	Abandoned *a = data;
+
+	*there = FALSE;
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM conversion WHERE id = $1::bigint AND state = $2 AND step IS NULL", 2,
+	        a->params, &result, error))
+		return FALSE;
+	*there = axis_db_result_get_n_rows(result) > 0;
+	return TRUE;
+}
+
 /* Gives up a placement while the original is under its name: the new file
  * goes (it is a copy of the original's content; the original is there), and
- * the original's name in the recycle folder (if it was given one) goes. */
+ * the original's name in the recycle folder (if it was given one) goes.
+ * The record after those removals is made on the placement's connection,
+ * run again after a deadlock, and read on another when its answer was lost;
+ * one that is still not made is the next finish job's, which finds the
+ * original under its name and the new file gone. */
 static gboolean
 abandon(
 	Place        *p,
@@ -378,15 +418,26 @@ abandon(
 		}
 	}
 	text = g_strdup_printf("%s Nothing was replaced: the original is as it was.", why);
-	if (!axis_conversion_set_state(p->conn, p->row->id, state, 0, text, error))
-		return FALSE;
 	{
 		g_autofree gchar *id = axis_conversion_int_text(p->row->id);
-		const gchar *params[1];
+		const gchar *params[3];
+		GError *local = NULL;
+		gboolean there = FALSE;
+		Abandoned a;
 
 		params[0] = id;
-		return axis_db_conn_exec(p->conn, "UPDATE conversion SET step = NULL, recycle_path = NULL WHERE id = $1::bigint",
-			1, params, NULL, error);
+		params[1] = state;
+		params[2] = text;
+		a.params = params;
+		if (axis_db_conn_transact(p->conn, "recording a placement given up", abandoned_work, &a, &local))
+			return TRUE;
+		if (axis_db_error_is_unknown_outcome(local) &&
+		    axis_db_pool_check(p->self->pool, abandoned_there, &a, &there, NULL) && there) {
+			g_error_free(local);
+			return TRUE;
+		}
+		g_propagate_error(error, local);
+		return FALSE;
 	}
 }
 
@@ -452,6 +503,111 @@ find_recycled(
 
 /* ── P6: the record ─────────────────────────────────────────────── */
 
+/* The record of a replacement, in one transaction: the file's index row
+ * takes the new file, the conversion is done, and it is remembered for the
+ * file.  Statements only, each the same made twice as made once, so that it
+ * runs again after a deadlock or a lock not had in time. */
+typedef struct
+{
+	const AxisConversionRow *row;
+	gboolean                 same;
+	const gchar             *file;
+	const gchar             *root;
+	const gchar             *id;
+	const gchar             *keep;
+	const gchar             *revision;
+	const gchar             *ino;
+	const gchar             *text;
+	const gchar *const      *index;	/* the index row's 11 parameters */
+} Bookkeeping;
+
+static gboolean
+bookkeeping_work(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	Bookkeeping *b = data;
+	const AxisConversionRow *r = b->row;
+	g_autoptr(AxisDbResult) updated = NULL;
+
+	/* A row a scan made for the new name after a crash is the same file:
+	 * it goes, and the file's own row (its id: the links of the movie or
+	 * the episodes, its history) takes the new name. */
+	if (!b->same && r->file_id > 0) {
+		const gchar *more[4];
+
+		more[0] = b->file;
+		more[1] = b->root;
+		more[2] = r->new_rel_path;
+		more[3] = b->ino;
+		if (!axis_db_conn_exec(conn, "DELETE FROM library_file WHERE root_id = $2::bigint AND rel_path = $3"
+		        " AND id <> $1::bigint AND inode = $4::bigint", 4, more, NULL, error))
+			return FALSE;
+	}
+	if (r->file_id > 0 &&
+	    !axis_db_conn_exec(conn, "UPDATE library_file SET rel_path = $3, kind = $11, size = $4::bigint,"
+	        " mtime_sec = $5::bigint, mtime_nsec = $6::integer, ctime_sec = $7::bigint, ctime_nsec = $8::integer,"
+	        " inode = $9::bigint, nlink = 1, pinned = false, pinned_links = false, stat_racy = true, changed = true,"
+	        " changed_generation = last_seen_generation, content_changed_at = now(),"
+	        " moved_at = CASE WHEN rel_path <> $3 THEN now() ELSE moved_at END"
+	        " WHERE id = $1::bigint AND root_id = $2::bigint AND (inode = $10::bigint OR inode = $9::bigint)"
+	        " AND NOT pinned_downloads RETURNING id", 11, b->index, &updated, error))
+		return FALSE;
+	if (r->file_id > 0 && axis_db_result_get_n_rows(updated) != 1)
+		g_message("conversions: conversion %" G_GINT64_FORMAT ": the index row of the file was not the one expected; "
+			"the next scan settles it", r->id);
+	{
+		const gchar *more[4];
+
+		more[0] = b->id;
+		more[1] = b->keep;
+		more[2] = b->text;
+		more[3] = r->recycle_path;
+		if (!axis_db_conn_exec(conn, "UPDATE conversion SET state = 'done', step = 'recorded', finished_at = now(),"
+		        " updated_at = now(), result_text = left($3, 2000),"
+		        " recycle_state = CASE WHEN $4::text IS NULL THEN 'gone' ELSE 'kept' END,"
+		        " recycle_remove_after = CASE WHEN $4::text IS NULL THEN NULL ELSE now() + $2::bigint * interval '1 second' END"
+		        " WHERE id = $1::bigint", 4, more, NULL, error))
+			return FALSE;
+	}
+	if (r->file_id > 0) {
+		const gchar *more[3];
+
+		more[0] = b->file;
+		more[1] = b->revision;
+		more[2] = b->id;
+		if (!axis_db_conn_exec(conn, "INSERT INTO conversion_memory (file_id, revision_id, reason, conversion_id)"
+		        " VALUES ($1::bigint, $2::bigint, 'converted', $3::bigint) ON CONFLICT (file_id, revision_id) DO UPDATE"
+		        " SET reason = 'converted', conversion_id = EXCLUDED.conversion_id, recorded_at = now()", 3, more, NULL,
+		        error))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* Whether the record of the replacement is there (after its answer was
+ * lost): it is one transaction, so the conversion done says it all. */
+static gboolean
+bookkeeping_there(
+	AxisDbConn  *conn,
+	gpointer     data,
+	gboolean    *there,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	Bookkeeping *b = data;
+	const gchar *params[1];
+
+	*there = FALSE;
+	params[0] = b->id;
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM conversion WHERE id = $1::bigint AND state = 'done'"
+	        " AND step = 'recorded'", 1, params, &result, error))
+		return FALSE;
+	*there = axis_db_result_get_n_rows(result) > 0;
+	return TRUE;
+}
+
 static gboolean
 bookkeeping(
 	Place        *p,
@@ -473,9 +629,10 @@ bookkeeping(
 	g_autofree gchar *src_ino = axis_conversion_int_text(r->src_inode);
 	g_autofree gchar *revision = axis_conversion_int_text(r->revision_id);
 	g_autofree gchar *text = NULL;
-	g_autoptr(AxisDbResult) updated = NULL;
 	const gchar *final_name = p->same ? p->name : p->new_name;
-	const gchar *params[12];
+	const gchar *params[11];
+	GError *local = NULL;
+	Bookkeeping b;
 	struct stat st;
 
 	if (!hook(p, "record", error))
@@ -491,8 +648,6 @@ bookkeeping(
 	text = g_strdup_printf("Replaced: the new file is in place%s%s", note != NULL ? "; " : ".",
 		note != NULL ? note : "");
 
-	if (!axis_db_conn_begin(p->conn, error))
-		return FALSE;
 	params[0] = file;
 	params[1] = root;
 	params[2] = r->new_rel_path;
@@ -504,60 +659,33 @@ bookkeeping(
 	params[8] = ino;
 	params[9] = src_ino;
 	params[10] = axis_file_kind_to_string(axis_file_kind_from_name(final_name, strlen(final_name)));
-	/* A row a scan made for the new name after a crash is the same file:
-	 * it goes, and the file's own row (its id: the links of the movie or
-	 * the episodes, its history) takes the new name. */
-	if (!p->same && r->file_id > 0) {
-		const gchar *more[4];
+	memset(&b, 0, sizeof(b));
+	b.row = r;
+	b.same = p->same;
+	b.file = file;
+	b.root = root;
+	b.id = id;
+	b.keep = keep;
+	b.revision = revision;
+	b.ino = ino;
+	b.text = text;
+	b.index = params;
+	/* On the connection that holds the scan's lock: run again after a
+	 * deadlock or a lock not had in time.  When its answer was lost (the
+	 * connection, and the lock with it), it is read on another connection:
+	 * done is done; else the next finish job makes it, under the lock. */
+	if (!axis_db_conn_transact(p->conn, "recording a replacement", bookkeeping_work, &b, &local)) {
+		gboolean there = FALSE;
 
-		more[0] = file;
-		more[1] = root;
-		more[2] = r->new_rel_path;
-		more[3] = ino;
-		if (!axis_db_conn_exec(p->conn, "DELETE FROM library_file WHERE root_id = $2::bigint AND rel_path = $3"
-		        " AND id <> $1::bigint AND inode = $4::bigint", 4, more, NULL, error))
-			goto rollback;
+		if (!axis_db_error_is_unknown_outcome(local) ||
+		    !axis_db_pool_check(p->self->pool, bookkeeping_there, &b, &there, NULL) || !there) {
+			g_propagate_error(error, local);
+			return FALSE;
+		}
+		g_debug("conversions: conversion %" G_GINT64_FORMAT ": the answer to its record was lost (%s), and it was "
+			"made", r->id, local->message);
+		g_error_free(local);
 	}
-	if (r->file_id > 0 &&
-	    !axis_db_conn_exec(p->conn, "UPDATE library_file SET rel_path = $3, kind = $11, size = $4::bigint,"
-	        " mtime_sec = $5::bigint, mtime_nsec = $6::integer, ctime_sec = $7::bigint, ctime_nsec = $8::integer,"
-	        " inode = $9::bigint, nlink = 1, pinned = false, pinned_links = false, stat_racy = true, changed = true,"
-	        " changed_generation = last_seen_generation, content_changed_at = now(),"
-	        " moved_at = CASE WHEN rel_path <> $3 THEN now() ELSE moved_at END"
-	        " WHERE id = $1::bigint AND root_id = $2::bigint AND (inode = $10::bigint OR inode = $9::bigint)"
-	        " AND NOT pinned_downloads RETURNING id", 11, params, &updated, error))
-		goto rollback;
-	if (r->file_id > 0 && axis_db_result_get_n_rows(updated) != 1)
-		g_message("conversions: conversion %" G_GINT64_FORMAT ": the index row of the file was not the one expected; "
-			"the next scan settles it", r->id);
-	{
-		const gchar *more[4];
-
-		more[0] = id;
-		more[1] = keep;
-		more[2] = text;
-		more[3] = r->recycle_path;
-		if (!axis_db_conn_exec(p->conn, "UPDATE conversion SET state = 'done', step = 'recorded', finished_at = now(),"
-		        " updated_at = now(), result_text = left($3, 2000),"
-		        " recycle_state = CASE WHEN $4::text IS NULL THEN 'gone' ELSE 'kept' END,"
-		        " recycle_remove_after = CASE WHEN $4::text IS NULL THEN NULL ELSE now() + $2::bigint * interval '1 second' END"
-		        " WHERE id = $1::bigint", 4, more, NULL, error))
-			goto rollback;
-	}
-	if (r->file_id > 0) {
-		const gchar *more[3];
-
-		more[0] = file;
-		more[1] = revision;
-		more[2] = id;
-		if (!axis_db_conn_exec(p->conn, "INSERT INTO conversion_memory (file_id, revision_id, reason, conversion_id)"
-		        " VALUES ($1::bigint, $2::bigint, 'converted', $3::bigint) ON CONFLICT (file_id, revision_id) DO UPDATE"
-		        " SET reason = 'converted', conversion_id = EXCLUDED.conversion_id, recorded_at = now()", 3, more, NULL,
-		        error))
-			goto rollback;
-	}
-	if (!axis_db_conn_commit(p->conn, error))
-		goto rollback;
 	g_free(p->row->state);
 	p->row->state = g_strdup("done");
 	g_free(p->row->recycle_state);
@@ -565,10 +693,6 @@ bookkeeping(
 	g_message("audit: conversion %" G_GINT64_FORMAT " replaced file %" G_GINT64_FORMAT " (requested by %s)", r->id,
 		r->file_id, r->requested_by);
 	return TRUE;
-
-rollback:
-	axis_db_conn_rollback(p->conn, NULL);
-	return FALSE;
 }
 
 /* ── The loop ───────────────────────────────────────────────────── */
@@ -765,8 +889,10 @@ scan_lock(
 		        &result, error))
 			return FALSE;
 		axis_db_result_get_boolean(result, 0, 0, &got);
-		if (got)
+		if (got) {
+			axis_db_conn_note_session_lock(conn);
 			return TRUE;
+		}
 		if (g_get_monotonic_time() >= until) {
 			g_set_error_literal(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_BUSY,
 				"A scan of the volume is running; the placement waits for it to end.");
@@ -785,9 +911,11 @@ scan_unlock(
 	const gchar *params[1];
 
 	params[0] = volume;
-	if (!axis_db_conn_exec(conn, "SELECT pg_advisory_unlock_shared(" AXIS_LIBRARY_VOLUME_LOCK_KEY ")", 1, params, NULL,
+	/* One that cannot be let go of goes with its session: the connection is
+	 * closed on release. */
+	if (!axis_db_conn_unlock(conn, "SELECT pg_advisory_unlock_shared(" AXIS_LIBRARY_VOLUME_LOCK_KEY ")", 1, params,
 	        NULL))
-		g_debug("conversions: the scan lock could not be given back (the connection will be)");
+		g_debug("conversions: the scan lock could not be given back (the connection is closed instead)");
 }
 
 static gboolean

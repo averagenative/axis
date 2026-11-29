@@ -72,6 +72,8 @@ axis_library_index_lock(
 		return FALSE;
 	if (axis_db_result_get_boolean(result, 0, 0, &value))
 		*got = value;
+	if (*got)
+		axis_db_conn_note_session_lock(conn);
 	return TRUE;
 }
 
@@ -85,9 +87,11 @@ axis_library_index_unlock(
 	g_autoptr(GError) error = NULL;
 
 	params[0] = id;
-	/* A connection that broke has lost the lock with its session. */
-	if (!axis_db_conn_exec(conn, "SELECT pg_advisory_unlock(" AXIS_LIBRARY_VOLUME_LOCK_KEY ")", 1,
-	                       params, NULL, &error))
+	/* A connection that broke has lost the lock with its session; one that
+	 * could not let go of it is closed on release, and the lock goes with
+	 * its session. */
+	if (!axis_db_conn_unlock(conn, "SELECT pg_advisory_unlock(" AXIS_LIBRARY_VOLUME_LOCK_KEY ")", 1,
+	                         params, &error))
 		g_debug("library: unlocking volume %" G_GINT64_FORMAT ": %s", volume_id, error->message);
 }
 

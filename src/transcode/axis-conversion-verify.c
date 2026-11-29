@@ -1274,23 +1274,31 @@ axis_conversion_verify_clear(AxisConversionVerify *found)
 	g_free(found->not_judged);
 	g_free(found->output_sample);
 	g_free(found->output_digest);
+	g_free(found->settle_digest);
 	found->plan = NULL;
 	found->source_sample = NULL;
 	found->unbound = NULL;
 	found->not_judged = NULL;
 	found->output_sample = NULL;
 	found->output_digest = NULL;
+	found->settle_digest = NULL;
 }
 
 /*
  * AGAIN: whether the output in the work area is the file whose checks all
  * passed (the row's passed_* record): the same inode and size, the daemon's
  * samples of it the same, and its stamp either as it was then, as Axis left
- * it after settling it (the row's output_* record), or, measured on a worker
- * after a stop between settling and that record, in the one shape settling
- * gives (the original's modification time, a change time not earlier); a
- * whole-file digest recorded then is required again in that last case.
- * FALSE with *@why when it is not; FALSE with @error when it cannot be read.
+ * it after settling it (the row's output_* record), or, after a stop between
+ * settling and that record, in the one shape settling gives (the original's
+ * modification time, a change time not earlier): as the settling recorded
+ * before it began intended it (the row's output_* with no change time), or,
+ * measured on a worker, from before that intent was recorded.  A whole-file
+ * digest recorded is required again in those last cases.  The intent alone
+ * is taken only with one (recorded with it, or with the pass) and where this
+ * server may read the file whole to compare (not "Only on a worker"):
+ * otherwise a file without the worker's shape is checked from the start, as
+ * before the intent was recorded.  FALSE with *@why when it is not; FALSE
+ * with @error when it cannot be read.
  */
 static gboolean
 is_passed_file(
@@ -1303,7 +1311,9 @@ is_passed_file(
 	g_autofree gchar *sample = NULL;
 	gboolean as_passed;
 	gboolean as_settled;
+	gboolean as_intended;
 	gboolean as_settling;
+	gboolean later;
 	gint err = 0;
 
 	*why = NULL;
@@ -1313,14 +1323,17 @@ is_passed_file(
 	}
 	as_passed = (gint64)st->st_mtim.tv_sec == r->passed_mtime_sec && (gint)st->st_mtim.tv_nsec == r->passed_mtime_nsec &&
 		(gint64)st->st_ctim.tv_sec == r->passed_ctime_sec && (gint)st->st_ctim.tv_nsec == r->passed_ctime_nsec;
-	as_settled = r->output_inode == r->passed_inode && (gint64)st->st_mtim.tv_sec == r->output_mtime_sec &&
-		(gint)st->st_mtim.tv_nsec == r->output_mtime_nsec && (gint64)st->st_ctim.tv_sec == r->output_ctime_sec &&
-		(gint)st->st_ctim.tv_nsec == r->output_ctime_nsec;
+	as_settled = !r->output_settling && r->output_inode == r->passed_inode &&
+		(gint64)st->st_mtim.tv_sec == r->output_mtime_sec && (gint)st->st_mtim.tv_nsec == r->output_mtime_nsec &&
+		(gint64)st->st_ctim.tv_sec == r->output_ctime_sec && (gint)st->st_ctim.tv_nsec == r->output_ctime_nsec;
+	later = (gint64)st->st_ctim.tv_sec > r->passed_ctime_sec ||
+		((gint64)st->st_ctim.tv_sec == r->passed_ctime_sec && (gint)st->st_ctim.tv_nsec >= r->passed_ctime_nsec);
+	as_intended = r->output_settling && r->output_inode == r->passed_inode && r->output_size == r->passed_size &&
+		(gint64)st->st_mtim.tv_sec == r->output_mtime_sec && (gint)st->st_mtim.tv_nsec == r->output_mtime_nsec && later &&
+		r->passed_digest != NULL && axis_conversions_checks_where(v->self) != AXIS_CONVERSION_CHECKS_WORKER_ONLY;
 	as_settling = g_strcmp0(r->checked_where, "worker") == 0 && (gint64)st->st_mtim.tv_sec == r->src_mtime_sec &&
-		(gint)st->st_mtim.tv_nsec == r->src_mtime_nsec &&
-		((gint64)st->st_ctim.tv_sec > r->passed_ctime_sec ||
-		 ((gint64)st->st_ctim.tv_sec == r->passed_ctime_sec && (gint)st->st_ctim.tv_nsec >= r->passed_ctime_nsec));
-	if (!as_passed && !as_settled && !as_settling) {
+		(gint)st->st_mtim.tv_nsec == r->src_mtime_nsec && later;
+	if (!as_passed && !as_settled && !as_intended && !as_settling) {
 		*why = g_strdup("its times are neither those it had then nor those Axis gave it when it settled it");
 		return FALSE;
 	}
@@ -1595,6 +1608,25 @@ axis_conversion_verify(
 				"the converted file cannot be read now: %s", g_strerror(err != 0 ? err : EIO));
 			goto out;
 		}
+	}
+	/* The whole file's SHA-256 for the record of the settling's intent
+	 * (record_settling(), axis-conversion-tidy.c), by which a finish job
+	 * after a stop between settling and the record of its stamp knows the
+	 * file: the one the checks have (read whole here when a worker's checks
+	 * were confirmed, or recorded with the pass); for a file checked on this
+	 * server, read whole now (the checks have just read it), unless this
+	 * server does no heavy work ("Only on a worker").  None for a trial,
+	 * which is not settled. */
+	if (row->outcome != AXIS_CONVERSION_TRIAL) {
+		if (v.output_digest != NULL)
+			found->settle_digest = g_strdup(v.output_digest);
+		else if (mode == AXIS_CONVERSION_CHECK_AGAIN && row->passed_digest != NULL)
+			found->settle_digest = g_strdup(row->passed_digest);
+		else if ((mode == AXIS_CONVERSION_CHECK_ALL ||
+		          (mode == AXIS_CONVERSION_CHECK_AGAIN && g_strcmp0(row->checked_where, "worker") != 0)) &&
+		         axis_conversions_checks_where(self) != AXIS_CONVERSION_CHECKS_WORKER_ONLY &&
+		         !whole_digest(&v, &found->settle_digest, error))
+			goto out;
 	}
 	found->output = v.out_st;
 	found->source = v.src_st;

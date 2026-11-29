@@ -217,6 +217,31 @@ test_new_files(Fixture *fx, gconstpointer data)
 		G_GINT64_FORMAT " AND status = 'complete' AND files = 5", fx->root), ==, 1);
 }
 
+/* Spec (database, A session lock never stays with a pooled connection;
+ * database-resilience-2): a scan whose unlock of its volume's lock fails
+ * (refused, its connection still open) does not leave the lock with a pooled
+ * connection: that connection is closed, nobody holds the lock after the
+ * scan, and the next scan of the volume runs. */
+static void
+test_unlock_fails(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisScanResult) first = NULL;
+	g_autoptr(AxisScanResult) second = NULL;
+	g_autofree gchar *held = NULL;
+
+	SKIP_WITHOUT_DB(fx);
+	basic_tree(fx);
+	axis_db_test_fault("pg_advisory_unlock(", 0, 1, AXIS_DB_TEST_FAULT_REFUSE, NULL);
+	first = scan(fx);
+	g_assert_cmpuint(axis_db_test_fault_count(), ==, 1);
+	axis_db_test_fault(NULL, 0, 0, AXIS_DB_TEST_FAULT_REFUSE, NULL);
+	held = g_strdup_printf("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 2"
+		" AND objid = %" G_GINT64_FORMAT " AND granted", fx->volume);
+	g_assert_true(axis_test_wait_query(fx->t->db, held, "0", AXIS_TEST_WAIT_MS));
+	second = scan(fx);
+	g_assert_cmpuint(second->new_files, ==, 0);
+}
+
 /* Spec: Unchanged files are not rewritten */
 static void
 test_unchanged(Fixture *fx, gconstpointer data)
@@ -1789,6 +1814,7 @@ main(int argc, char **argv)
 
 	ADD_TEST("/library/scan/index/new", test_new_files);
 	ADD_TEST("/library/scan/index/unchanged", test_unchanged);
+	ADD_TEST("/library/scan/unlock-fails", test_unlock_fails);
 	ADD_TEST("/library/scan/index/modified", test_modified);
 	ADD_TEST("/library/scan/index/racy", test_racy);
 	ADD_TEST("/library/scan/containment/symlink-out", test_symlink_out);

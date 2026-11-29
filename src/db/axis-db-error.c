@@ -14,3 +14,10 @@ axis_db_error_is_retryable(const GError *error)
 	       (error->code == AXIS_DB_ERROR_DEADLOCK || error->code == AXIS_DB_ERROR_SERIALIZATION ||
 	        error->code == AXIS_DB_ERROR_LOCK_TIMEOUT);
 }
+
+gboolean
+axis_db_error_is_unknown_outcome(const GError *error)
+{
+	return error != NULL && error->domain == AXIS_DB_ERROR &&
+	       (error->code == AXIS_DB_ERROR_CONNECTION_LOST || error->code == AXIS_DB_ERROR_TIMEOUT);
+}

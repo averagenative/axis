@@ -78,6 +78,23 @@ axis_db_error_quark(void);
 gboolean
 axis_db_error_is_retryable(const GError *error);
 
+/**
+ * axis_db_error_is_unknown_outcome:
+ * @error: (nullable): an error
+ *
+ * Whether the statement that failed with @error may have been done all the
+ * same: the connection was lost (%AXIS_DB_ERROR_CONNECTION_LOST) or no
+ * answer came in time (%AXIS_DB_ERROR_TIMEOUT: the client deadline, which
+ * gives up a COMMIT that may still commit; a statement the server cancelled
+ * is counted too, which only costs a look).  The caller of a record that
+ * must be made reads whether it is there before it repeats it or reports
+ * it failed (axis_db_pool_record()).
+ *
+ * Returns: %TRUE if @error is one of those two
+ */
+gboolean
+axis_db_error_is_unknown_outcome(const GError *error);
+
 G_END_DECLS
 
 #endif /* AXIS_DB_ERROR_H */

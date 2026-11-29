@@ -97,9 +97,13 @@ scan_running(
 	                       params, &result, error))
 		return FALSE;
 	axis_db_result_get_boolean(result, 0, 0, &got);
-	if (got)
-		return axis_db_conn_exec(conn, "SELECT pg_advisory_unlock_shared(" AXIS_LIBRARY_VOLUME_LOCK_KEY ")",
-		                         1, params, NULL, error);
+	if (got) {
+		/* (One that could not be let go of goes with the connection,
+		 * closed on release.) */
+		axis_db_conn_note_session_lock(conn);
+		return axis_db_conn_unlock(conn, "SELECT pg_advisory_unlock_shared(" AXIS_LIBRARY_VOLUME_LOCK_KEY ")",
+		                           1, params, error);
+	}
 	*running = TRUE;
 	return TRUE;
 }
@@ -121,6 +125,8 @@ probe_lock_try(
 	                       &result, error))
 		return FALSE;
 	axis_db_result_get_boolean(result, 0, 0, got);
+	if (*got)
+		axis_db_conn_note_session_lock(conn);
 	return TRUE;
 }
 
@@ -134,9 +140,10 @@ probe_lock_release(
 	const gchar *params[1];
 
 	params[0] = id;
-	/* A connection that broke has lost the lock with its session. */
-	if (!axis_db_conn_exec(conn, "SELECT pg_advisory_unlock(" AXIS_PROBE_VOLUME_LOCK_KEY ")", 1, params, NULL,
-	                       &error))
+	/* A connection that broke has lost the lock with its session; one that
+	 * could not let go of it is closed on release. */
+	if (!axis_db_conn_unlock(conn, "SELECT pg_advisory_unlock(" AXIS_PROBE_VOLUME_LOCK_KEY ")", 1, params,
+	                         &error))
 		g_debug("probe: unlocking volume %" G_GINT64_FORMAT ": %s", volume_id, error->message);
 }
 
