@@ -46,6 +46,19 @@ G_BEGIN_DECLS
 /* PQserverVersion() form: 150000 is 15.0. */
 #define AXIS_DB_MIN_SERVER_VERSION           150000
 
+/* What every connection asks of its own TCP stack, unless the URL sets it
+ * itself: the first keep-alive probe after this many seconds without
+ * traffic, then one every interval, and the connection is given up after
+ * that many go unanswered (about a minute for a host or a network that is
+ * gone while a statement waits for its answer); and it is given up when
+ * data it sent stays unacknowledged this long.  libpq's keywords keepalives,
+ * keepalives_idle, keepalives_interval, keepalives_count and
+ * tcp_user_timeout; ignored over a Unix socket. */
+#define AXIS_DB_KEEPALIVES_IDLE_S            30
+#define AXIS_DB_KEEPALIVES_INTERVAL_S        10
+#define AXIS_DB_KEEPALIVES_COUNT             3
+#define AXIS_DB_TCP_USER_TIMEOUT_MS          60000
+
 typedef struct _AxisDbPool AxisDbPool;
 
 /**
@@ -67,6 +80,31 @@ AxisDbPool *
 axis_db_pool_new(
 	const gchar  *url,
 	guint         size,
+	GError      **error
+);
+
+/**
+ * axis_db_pool_new_full:
+ * @url: as for axis_db_pool_new()
+ * @size: as for axis_db_pool_new()
+ * @statement_timeout_ms: every session's statement_timeout; 0 for none
+ * @lock_timeout_ms: every session's lock_timeout, below the statement
+ *   timeout when both are set; 0 for none
+ * @error: (nullable): return location for an error
+ *
+ * As axis_db_pool_new(), with these timeouts instead of
+ * %AXIS_DB_STATEMENT_TIMEOUT_MS and %AXIS_DB_LOCK_TIMEOUT_MS.  The
+ * statement timeout also sets the client deadline (axis-db-conn.h): none
+ * when it is 0.
+ *
+ * Returns: (transfer full) (nullable): the pool, or %NULL on error
+ */
+AxisDbPool *
+axis_db_pool_new_full(
+	const gchar  *url,
+	guint         size,
+	guint         statement_timeout_ms,
+	guint         lock_timeout_ms,
 	GError      **error
 );
 
@@ -314,6 +352,94 @@ axis_db_pool_get_n_in_use(AxisDbPool *self);
  */
 guint
 axis_db_pool_get_n_waiting(AxisDbPool *self);
+
+guint
+axis_db_pool_get_statement_timeout(AxisDbPool *self);
+
+guint
+axis_db_pool_get_lock_timeout(AxisDbPool *self);
+
+/**
+ * axis_db_pool_set_answer_grace:
+ * @grace_ms: how long a statement's answer is waited for beyond the
+ *   statement timeout it runs under before the client gives it up
+ *
+ * The default is %AXIS_DB_DEFAULT_ANSWER_GRACE_MS.  Applies to statements
+ * sent after the call.  For tests, which cannot wait half a minute.
+ */
+void
+axis_db_pool_set_answer_grace(
+	AxisDbPool *self,
+	guint       grace_ms
+);
+
+guint
+axis_db_pool_get_answer_grace(AxisDbPool *self);
+
+/**
+ * AxisDbPoolUsage:
+ * @size: the most connections the pool holds
+ * @in_use: acquired right now
+ * @idle: open and free right now (a free slot may also be closed)
+ * @waiting: callers waiting for a connection right now
+ * @wait_timeouts: waits for a connection that ran out (the acquire timeout,
+ *   or a bounded caller's deadline) since the pool was made
+ *
+ * One reading, all taken at the same moment.
+ */
+typedef struct
+{
+	guint   size;
+	guint   in_use;
+	guint   idle;
+	guint   waiting;
+	guint64 wait_timeouts;
+} AxisDbPoolUsage;
+
+void
+axis_db_pool_get_usage(
+	AxisDbPool      *self,
+	AxisDbPoolUsage *usage
+);
+
+/**
+ * axis_db_pool_transact:
+ *
+ * As axis_db_conn_transact() on a connection acquired from @self for it,
+ * and released afterwards.  Fails also as axis_db_pool_acquire().
+ *
+ * Returns: %TRUE when the work succeeded and its transaction committed
+ */
+gboolean
+axis_db_pool_transact(
+	AxisDbPool   *self,
+	const gchar  *what,
+	AxisDbWork    work,
+	gpointer      data,
+	GError      **error
+);
+
+/**
+ * axis_db_pool_exec_retry:
+ * @what: what the statement does, for the log
+ *
+ * As axis_db_pool_exec(), and the statement is sent again, on the terms of
+ * axis_db_conn_retry(), when it fails with an error worth running again.
+ * Only for a statement whose second run, after a first that failed, is the
+ * same as one run (a delete of what is old enough, a conditional update).
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+axis_db_pool_exec_retry(
+	AxisDbPool         *self,
+	const gchar        *what,
+	const gchar        *sql,
+	guint               n_params,
+	const gchar *const *params,
+	AxisDbResult      **result,
+	GError            **error
+);
 
 /**
  * axis_db_check_server_version:

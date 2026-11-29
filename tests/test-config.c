@@ -1217,6 +1217,58 @@ test_environ_without_secrets(void)
 	g_assert_nonnull(g_environ_getenv(env, "AXIS_DATABASE_URL"));
 }
 
+/*
+ * timeouts-and-retries: database.statement_timeout and lock_timeout, 60 and
+ * 15 seconds by default, from the file or the environment; 0 is none; a lock
+ * timeout that is not shorter than the statement timeout is refused once
+ * both are known.
+ */
+static void
+test_database_timeouts(void)
+{
+	g_autoptr(AxisConfig) config = axis_config_new();
+	g_autoptr(AxisConfig) off = axis_config_new();
+	g_autoptr(AxisConfig) wrong = axis_config_new();
+	g_autoptr(AxisConfig) bad = axis_config_new();
+	g_autoptr(GError) error = NULL;
+	g_auto(GStrv) env = make_env("AXIS_DATABASE_LOCK_TIMEOUT", "20", NULL);
+	g_autofree gchar *text = NULL;
+
+	g_assert_cmpuint(axis_config_get_database_statement_timeout(config), ==, 60);
+	g_assert_cmpuint(axis_config_get_database_lock_timeout(config), ==, 15);
+	g_assert_true(axis_config_load_data(config, "[database]\nurl = postgres://u@h/db\nstatement_timeout = 120\n"
+		"lock_timeout = 30\n", &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(axis_config_get_database_statement_timeout(config), ==, 120);
+	g_assert_cmpuint(axis_config_get_database_lock_timeout(config), ==, 30);
+	g_assert_true(axis_config_apply_environment(config, env, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(axis_config_get_database_lock_timeout(config), ==, 20);
+	g_assert_true(axis_config_check_required(config, &error));
+	g_assert_no_error(error);
+	text = axis_config_describe(config);
+	g_assert_nonnull(strstr(text, "database_statement_timeout=120 database_lock_timeout=20"));
+
+	/* None at all is the administrator's to choose. */
+	g_assert_true(axis_config_load_data(off, "[database]\nurl = postgres://u@h/db\nstatement_timeout = 0\n"
+		"lock_timeout = 0\n", &error));
+	g_assert_true(axis_config_check_required(off, &error));
+	g_assert_no_error(error);
+
+	/* Not shorter than the statement timeout. */
+	g_assert_true(axis_config_load_data(wrong, "[database]\nurl = postgres://u@h/db\nstatement_timeout = 15\n", &error));
+	g_assert_false(axis_config_check_required(wrong, &error));
+	assert_config_error(error, "lock timeout (15 s) must be shorter than its statement timeout (15 s)",
+		"AXIS_DATABASE_LOCK_TIMEOUT");
+	g_clear_error(&error);
+
+	g_assert_false(axis_config_load_data(bad, "[database]\nlock_timeout = soon\n", &error));
+	assert_config_error(error, "lock_timeout", "0 is none");
+	g_clear_error(&error);
+	g_assert_false(axis_config_load_data(bad, "[database]\nstatement_timeout = 86401\n", &error));
+	assert_config_error(error, "statement_timeout", "86400");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1227,6 +1279,7 @@ main(int argc, char **argv)
 	g_test_add_func("/config/secrets/unreadable", test_secret_file_unreadable);
 	g_test_add_func("/config/secrets/environ-without", test_environ_without_secrets);
 	g_test_add_func("/config/setup/admin-needs-both", test_admin_needs_both);
+	g_test_add_func("/config/database/timeouts", test_database_timeouts);
 	g_test_add_func("/config/metrics/token-rules", test_metrics_token_rules);
 	g_test_add_func("/config/database/wait", test_database_wait);
 	g_test_add_func("/config/log/format", test_log_format);

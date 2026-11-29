@@ -334,6 +334,8 @@ typedef struct
 {
 	gchar          *url;		/* a copy; wiped when freed */
 	guint           pool_size;
+	guint           statement_timeout_ms;	/* database.statement_timeout; 0: none */
+	guint           lock_timeout_ms;	/* database.lock_timeout; 0: none */
 	gint            wait_s;	/* or AXIS_CONFIG_WAIT_FOREVER */
 	gint           *phase;	/* the gate's, atomic */
 	GMutex          lock;
@@ -505,7 +507,8 @@ start_main(gpointer data)
 		g_autoptr(GError) local = NULL;
 		gint64 elapsed_s;
 
-		pool = axis_db_pool_new(work->url, work->pool_size, &local);
+		pool = axis_db_pool_new_full(work->url, work->pool_size, work->statement_timeout_ms, work->lock_timeout_ms,
+			&local);
 		if (pool != NULL)
 			break;
 		/* A server that is too old does not get younger. */
@@ -528,7 +531,9 @@ start_main(gpointer data)
 			goto done;
 		delay = MIN(delay * 2, START_RETRY_MAX_S);
 	}
-	g_info("connected to the database (pool of %u connections)", axis_db_pool_get_size(pool));
+	g_info("connected to the database (pool of %u connections; statement timeout %u s, lock timeout %u s)",
+		axis_db_pool_get_size(pool), axis_db_pool_get_statement_timeout(pool) / 1000,
+		axis_db_pool_get_lock_timeout(pool) / 1000);
 
 	if (start_cancelled(work))
 		goto done;
@@ -685,6 +690,8 @@ wait_for_database(
 		return NULL;
 	work.url = g_strdup(axis_config_get_database_url(config));
 	work.wait_s = axis_config_get_database_wait(config);
+	work.statement_timeout_ms = axis_config_get_database_statement_timeout(config) * 1000;
+	work.lock_timeout_ms = axis_config_get_database_lock_timeout(config) * 1000;
 	work.phase = &gate->phase;
 	work.loop = loop;
 	g_mutex_init(&work.lock);

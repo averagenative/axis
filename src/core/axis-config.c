@@ -25,6 +25,8 @@ struct _AxisConfig
 	gboolean      database_pool_size_set;	/* by the file or the environment */
 	guint         database_pool_size_used;	/* the size axisd chose (0: not chosen yet) */
 	gint          database_wait;	/* seconds, or AXIS_CONFIG_WAIT_FOREVER */
+	guint         database_statement_timeout;	/* seconds, 0: none */
+	guint         database_lock_timeout;		/* seconds, 0: none */
 	AxisLogLevel  log_level;
 	AxisLogFormat log_format;
 	guint         jobs_grace_period;
@@ -79,6 +81,8 @@ static gboolean set_grace_period(AxisConfig *cfg, const gchar *value, const gcha
 static gboolean set_worker_lease(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_data_dir(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_database_wait(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
+static gboolean set_statement_timeout(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
+static gboolean set_lock_timeout(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_log_format(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_admin_username(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_admin_password(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
@@ -110,6 +114,8 @@ static const Setting settings[] = {
 	{ "database", "url",         "AXIS_DATABASE_URL",       set_url,          TRUE  },
 	{ "database", "pool_size",    "AXIS_DATABASE_POOL_SIZE", set_pool_size,    FALSE },
 	{ "database", "wait",         "AXIS_DATABASE_WAIT",      set_database_wait, FALSE },
+	{ "database", "statement_timeout", "AXIS_DATABASE_STATEMENT_TIMEOUT", set_statement_timeout, FALSE },
+	{ "database", "lock_timeout", "AXIS_DATABASE_LOCK_TIMEOUT", set_lock_timeout, FALSE },
 	{ "log",      "level",        "AXIS_LOG_LEVEL",          set_level,        FALSE },
 	{ "log",      "format",       "AXIS_LOG_FORMAT",         set_log_format,   FALSE },
 	{ "jobs",     "concurrency",  "AXIS_JOBS_CONCURRENCY",   set_concurrency,  FALSE },
@@ -146,6 +152,8 @@ axis_config_new(void)
 	self->database_url = NULL;
 	self->database_pool_size = AXIS_CONFIG_DEFAULT_POOL_SIZE;
 	self->database_wait = AXIS_CONFIG_WAIT_FOREVER;
+	self->database_statement_timeout = AXIS_CONFIG_DEFAULT_STATEMENT_TIMEOUT;
+	self->database_lock_timeout = AXIS_CONFIG_DEFAULT_LOCK_TIMEOUT;
 	self->log_level = AXIS_CONFIG_DEFAULT_LOG_LEVEL;
 	self->log_format = AXIS_LOG_FORMAT_TEXT;
 	self->jobs_grace_period = AXIS_CONFIG_DEFAULT_GRACE_PERIOD;
@@ -709,6 +717,44 @@ set_database_wait(
 	return TRUE;
 }
 
+/* A number of seconds from 0 (none) to AXIS_CONFIG_MAX_DATABASE_TIMEOUT. */
+static gboolean
+parse_database_timeout(
+	const gchar *value,
+	const gchar *label,
+	const gchar *what,
+	guint       *seconds,
+	GError     **error
+){
+	if (!parse_uint(value, 0, AXIS_CONFIG_MAX_DATABASE_TIMEOUT, seconds)) {
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG,
+			"%s: invalid %s '%s' (expected a number of seconds from 0 to %d; 0 is none)", label, what,
+			value != NULL ? value : "", AXIS_CONFIG_MAX_DATABASE_TIMEOUT);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+static gboolean
+set_statement_timeout(
+	AxisConfig  *cfg,
+	const gchar *value,
+	const gchar *label,
+	GError     **error
+){
+	return parse_database_timeout(value, label, "statement timeout", &cfg->database_statement_timeout, error);
+}
+
+static gboolean
+set_lock_timeout(
+	AxisConfig  *cfg,
+	const gchar *value,
+	const gchar *label,
+	GError     **error
+){
+	return parse_database_timeout(value, label, "lock timeout", &cfg->database_lock_timeout, error);
+}
+
 static gboolean
 set_log_format(
 	AxisConfig  *cfg,
@@ -1172,6 +1218,15 @@ axis_config_check_required(
 			AXIS_CONFIG_ENV_DATABASE_URL_FILE);
 		return FALSE;
 	}
+	/* A wait for a lock fails as such, and before the statement would. */
+	if (self->database_lock_timeout > 0 && self->database_statement_timeout > 0 &&
+	    self->database_lock_timeout >= self->database_statement_timeout) {
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG,
+			"the database's lock timeout (%u s) must be shorter than its statement timeout (%u s): set "
+			"lock_timeout and statement_timeout in the [database] group, or AXIS_DATABASE_LOCK_TIMEOUT and "
+			"AXIS_DATABASE_STATEMENT_TIMEOUT", self->database_lock_timeout, self->database_statement_timeout);
+		return FALSE;
+	}
 	if ((self->admin_username == NULL) != (self->admin_password == NULL)) {
 		g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG,
 			"the first administrator needs both a username and a password: %s is set and %s is not "
@@ -1190,6 +1245,20 @@ axis_config_get_database_wait(AxisConfig *self)
 {
 	g_return_val_if_fail(self != NULL, AXIS_CONFIG_WAIT_FOREVER);
 	return self->database_wait;
+}
+
+guint
+axis_config_get_database_statement_timeout(AxisConfig *self)
+{
+	g_return_val_if_fail(self != NULL, AXIS_CONFIG_DEFAULT_STATEMENT_TIMEOUT);
+	return self->database_statement_timeout;
+}
+
+guint
+axis_config_get_database_lock_timeout(AxisConfig *self)
+{
+	g_return_val_if_fail(self != NULL, AXIS_CONFIG_DEFAULT_LOCK_TIMEOUT);
+	return self->database_lock_timeout;
 }
 
 AxisLogFormat
@@ -1594,7 +1663,8 @@ axis_config_describe(AxisConfig *self)
 	 * whether they are set. */
 	return g_strdup_printf(
 		"host=%s port=%u trusted_proxies=%s secure_cookies=%s log_level=%s log_format=%s database_url=%s "
-		"database_pool_size=%u database_wait=%s jobs_concurrency=%s jobs_grace_period=%u worker_lease=%u "
+		"database_pool_size=%u database_wait=%s database_statement_timeout=%u database_lock_timeout=%u "
+		"jobs_concurrency=%s jobs_grace_period=%u worker_lease=%u "
 		"data_dir=%s first_admin=%s metrics=%s outbound_bind=%s outbound_bind_scope=%s head_timeout=%u "
 		"body_timeout=%u idle_timeout=%u max_connections=%u max_connections_per_address=%u portal_listen_host=%s "
 		"portal_listen_port=%u portal_peers=%s",
@@ -1605,6 +1675,7 @@ axis_config_describe(AxisConfig *self)
 		self->log_format == AXIS_LOG_FORMAT_JSON ? "json" : "text",
 		url != NULL ? url : "(none)",
 			self->database_pool_size_used != 0 ? self->database_pool_size_used : self->database_pool_size, wait,
+		self->database_statement_timeout, self->database_lock_timeout,
 		self->jobs_concurrency != NULL && *self->jobs_concurrency != '\0' ?
 			self->jobs_concurrency : "(default)",
 		self->jobs_grace_period, self->worker_lease, self->data_dir,

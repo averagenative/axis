@@ -16,8 +16,19 @@
  * axis_db_quote_identifier(); values always go in as parameters.
  *
  * Every connection has these session settings: application_name=axis,
- * client_encoding=UTF8, TimeZone=UTC, statement_timeout=60s and
- * idle_in_transaction_session_timeout=5min.
+ * client_encoding=UTF8, TimeZone=UTC, idle_in_transaction_session_timeout=5min,
+ * jit=off, and the pool's statement_timeout and lock_timeout (60 s and 15 s
+ * unless axis_db_pool_new_full() was given others).  The lock timeout is
+ * below the statement timeout, so that a statement that waits for a lock
+ * fails as one that did not get it (%AXIS_DB_ERROR_LOCK_TIMEOUT, worth
+ * running again) and not as one that was slow.
+ *
+ * A statement given no deadline of its own (every call here) is also bounded
+ * on the client's side: it fails with %AXIS_DB_ERROR_TIMEOUT, and its
+ * connection is closed on release, once the statement timeout it runs under
+ * and the pool's answer grace (30 s) have passed without an answer, so that a
+ * server that went silent without closing the connection cannot hold a
+ * thread for ever (axis-db-conn.c says which timeout is followed).
  */
 
 #ifndef AXIS_DB_CONN_H
@@ -29,8 +40,15 @@
 
 G_BEGIN_DECLS
 
+/* The defaults of the pool's statement and lock timeouts, and the session's
+ * fixed idle-in-transaction timeout. */
 #define AXIS_DB_STATEMENT_TIMEOUT_MS            60000
+#define AXIS_DB_LOCK_TIMEOUT_MS                 15000
 #define AXIS_DB_IDLE_IN_TRANSACTION_TIMEOUT_MS  300000
+
+/* How long a statement's answer is waited for beyond the statement timeout
+ * before the client gives it up (axis_db_pool_set_answer_grace()). */
+#define AXIS_DB_DEFAULT_ANSWER_GRACE_MS         30000
 
 /* The protocol's limit on parameters per statement. */
 #define AXIS_DB_MAX_PARAMS 65535
@@ -170,6 +188,91 @@ axis_db_conn_rollback(
  */
 gboolean
 axis_db_conn_in_transaction(AxisDbConn *self);
+
+/**
+ * AxisDbWork:
+ * @conn: the connection the work runs on, held by the calling thread
+ * @data: as given
+ * @error: (nullable): return location for an error
+ *
+ * Work for axis_db_conn_transact() and its kin: statements on @conn, and
+ * nothing outside the database (no file, no request to another service, no
+ * message to the main loop), so that running it again, from the start, is
+ * the same as running it once.  What it hands back through @data it sets
+ * afresh each time it runs.  It never begins, commits or rolls back.
+ *
+ * Returns: %TRUE when the work is done; %FALSE with @error set when it
+ *   failed (the database's own error, as it came, when it was one)
+ */
+typedef gboolean (*AxisDbWork)(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+);
+
+/* How many times in all axis_db_conn_transact() runs a piece of work, and
+ * the time after the first start at which it no longer starts it again. */
+#define AXIS_DB_RETRY_ATTEMPTS   3
+#define AXIS_DB_RETRY_BUDGET_MS  30000
+
+/* The wait before the second attempt: between half of this and all of it,
+ * drawn at random, and twice as long before the third. */
+#define AXIS_DB_RETRY_WAIT_MS    50
+
+/**
+ * axis_db_conn_transact:
+ * @self: a connection held by the calling thread, with no transaction open
+ * @what: what the work does, for the log ("cancelling a conversion")
+ * @work: the work (#AxisDbWork says what it may do)
+ * @data: passed to @work
+ * @error: (nullable): return location for an error
+ *
+ * Runs @work in a transaction of its own and commits it.  When the
+ * transaction fails with an error worth running again
+ * (axis_db_error_is_retryable(): a deadlock, a serialization failure or a
+ * lock not had in time), at its work or at its commit, it is rolled back,
+ * the thread waits a little (%AXIS_DB_RETRY_WAIT_MS, at random, and twice
+ * that the next time) and @work runs again in a new transaction: at most
+ * %AXIS_DB_RETRY_ATTEMPTS times in all, and never starting later than
+ * %AXIS_DB_RETRY_BUDGET_MS after the first, nor once the thread's database
+ * work was called off (#AxisDbInterrupt).  Each new attempt is logged at
+ * debug level; when they run out, one warning names @what, at most once a
+ * minute for each @what.  Any other failure is returned at once, the
+ * transaction rolled back.
+ *
+ * It blocks and sleeps the calling thread: never on the main loop's.
+ *
+ * Returns: %TRUE when @work succeeded and its transaction committed
+ */
+gboolean
+axis_db_conn_transact(
+	AxisDbConn   *self,
+	const gchar  *what,
+	AxisDbWork    work,
+	gpointer      data,
+	GError      **error
+);
+
+/**
+ * axis_db_conn_retry:
+ *
+ * As axis_db_conn_transact(), for @work whose statements are each atomic on
+ * their own (one statement, or deletes of what is old enough) and whose run
+ * after one that failed part-way is the same as one run: it runs without a
+ * transaction around it (no BEGIN or COMMIT is sent), and again on the same
+ * terms.  Inside a transaction of the caller's it is not run again (that
+ * transaction is aborted): it fails as @work did.
+ *
+ * Returns: %TRUE when @work succeeded
+ */
+gboolean
+axis_db_conn_retry(
+	AxisDbConn   *self,
+	const gchar  *what,
+	AxisDbWork    work,
+	gpointer      data,
+	GError      **error
+);
 
 /**
  * axis_db_quote_identifier:

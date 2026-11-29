@@ -52,6 +52,8 @@ struct _AxisDbPool
 	guint        validation_interval_ms;
 	gint         connections_opened;	/* atomic */
 	gint         statements_sent;		/* atomic */
+	gint         answer_grace_ms;		/* atomic */
+	guint64      wait_timeouts;		/* under mutex */
 	AxisDbStatementObserver observer;	/* under mutex */
 	gpointer     observer_data;
 
@@ -61,6 +63,8 @@ struct _AxisDbPool
 	gchar       *redacted_url;
 	gchar       *password;		/* to scrub from messages; NULL if none */
 	gint64       connect_timeout_us;	/* per attempt; -1 for none */
+	guint        statement_timeout_ms;	/* every session's; 0: none */
+	guint        lock_timeout_ms;		/* every session's; 0: none */
 };
 
 /*
@@ -226,23 +230,27 @@ static const gchar settings_sql[] =
 	"SELECT set_config('TimeZone', 'UTC', false),"
 	" set_config('statement_timeout', $1, false),"
 	" set_config('idle_in_transaction_session_timeout', $2, false),"
+	" set_config('lock_timeout', $3, false),"
 	" set_config('jit', 'off', false)";
 
 /* Applies the session settings to a fresh connection within @deadline.
  * Returns NULL on success, or what went wrong. */
 static gchar *
 apply_settings(
-	PGconn *pg,
-	gint64  deadline
+	AxisDbPool *self,
+	PGconn     *pg,
+	gint64      deadline
 ){
-	g_autofree gchar *statement_timeout = g_strdup_printf("%d", AXIS_DB_STATEMENT_TIMEOUT_MS);
+	g_autofree gchar *statement_timeout = g_strdup_printf("%u", self->statement_timeout_ms);
 	g_autofree gchar *idle_timeout = g_strdup_printf("%d", AXIS_DB_IDLE_IN_TRANSACTION_TIMEOUT_MS);
-	const gchar *params[2];
+	g_autofree gchar *lock_timeout = g_strdup_printf("%u", self->lock_timeout_ms);
+	const gchar *params[3];
 	gchar *failure = NULL;
 
 	params[0] = statement_timeout;
 	params[1] = idle_timeout;
-	if (!PQsendQueryParams(pg, settings_sql, 2, NULL, params, NULL, NULL, 0))
+	params[2] = lock_timeout;
+	if (!PQsendQueryParams(pg, settings_sql, 3, NULL, params, NULL, NULL, 0))
 		return libpq_message(PQerrorMessage(pg));
 
 	for (;;) {
@@ -306,8 +314,8 @@ pool_connect_counted(
 	gboolean     counted,
 	GError     **error
 ){
-	const gchar *keywords[4];
-	const gchar *values[4];
+	const gchar *keywords[9];
+	const gchar *values[9];
 	g_autofree gchar *text = NULL;
 	g_autofree gchar *clean = NULL;
 	g_autoptr(GError) local = NULL;
@@ -315,15 +323,28 @@ pool_connect_counted(
 	gint64 start = g_get_monotonic_time();
 	PGconn *pg;
 
-	/* The URL comes first; what follows overrides it. */
-	keywords[0] = "dbname";
-	values[0] = self->url;
-	keywords[1] = "application_name";
-	values[1] = "axis";
-	keywords[2] = "client_encoding";
-	values[2] = "UTF8";
-	keywords[3] = NULL;
-	values[3] = NULL;
+	/* libpq takes the last value of a keyword it is given, and the URL's
+	 * own as they come where the URL is.  So the keep-alives come before
+	 * the URL, which may set its own; the name and the encoding after it,
+	 * which it may not.  (Over a Unix socket libpq ignores keep-alives.) */
+	keywords[0] = "keepalives";
+	values[0] = "1";
+	keywords[1] = "keepalives_idle";
+	values[1] = G_STRINGIFY(AXIS_DB_KEEPALIVES_IDLE_S);
+	keywords[2] = "keepalives_interval";
+	values[2] = G_STRINGIFY(AXIS_DB_KEEPALIVES_INTERVAL_S);
+	keywords[3] = "keepalives_count";
+	values[3] = G_STRINGIFY(AXIS_DB_KEEPALIVES_COUNT);
+	keywords[4] = "tcp_user_timeout";
+	values[4] = G_STRINGIFY(AXIS_DB_TCP_USER_TIMEOUT_MS);
+	keywords[5] = "dbname";
+	values[5] = self->url;
+	keywords[6] = "application_name";
+	values[6] = "axis";
+	keywords[7] = "client_encoding";
+	values[7] = "UTF8";
+	keywords[8] = NULL;
+	values[8] = NULL;
 
 	pg = PQconnectStartParams(keywords, values, 1);
 	if (pg == NULL) {
@@ -368,7 +389,7 @@ pool_connect_counted(
 		return NULL;
 	}
 
-	text = apply_settings(pg, deadline);
+	text = apply_settings(self, pg, deadline);
 	if (text != NULL) {
 		clean = axis_db_pool_scrub(self, text);
 		g_set_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECT,
@@ -462,6 +483,16 @@ conn_is_alive(
 	return TRUE;
 }
 
+/* A slot's connection was just opened, with the pool's session settings. */
+static void
+conn_opened(
+	AxisDbPool *self,
+	AxisDbConn *conn
+){
+	conn->session_timeout_ms = self->statement_timeout_ms;
+	conn->local_timeout_ms = AXIS_DB_LOCAL_TIMEOUT_NONE;
+}
+
 /* Makes a just-acquired connection usable: checks it, and opens it (once)
  * if it is closed or dead. */
 static gboolean
@@ -482,6 +513,7 @@ conn_prepare(
 		conn->pg = pool_connect(self, connect_deadline(self, work_deadline), error);
 		if (conn->pg == NULL)
 			return FALSE;
+		conn_opened(self, conn);
 	}
 
 	conn->close_on_release = FALSE;
@@ -496,6 +528,17 @@ AxisDbPool *
 axis_db_pool_new(
 	const gchar  *url,
 	guint         size,
+	GError      **error
+){
+	return axis_db_pool_new_full(url, size, AXIS_DB_STATEMENT_TIMEOUT_MS, AXIS_DB_LOCK_TIMEOUT_MS, error);
+}
+
+AxisDbPool *
+axis_db_pool_new_full(
+	const gchar  *url,
+	guint         size,
+	guint         statement_timeout_ms,
+	guint         lock_timeout_ms,
 	GError      **error
 ){
 	g_autoptr(AxisDbPool) self = NULL;
@@ -531,6 +574,9 @@ axis_db_pool_new(
 	g_mutex_init(&self->mutex);
 	g_queue_init(&self->waiters);
 	self->size = size;
+	self->statement_timeout_ms = statement_timeout_ms;
+	self->lock_timeout_ms = lock_timeout_ms;
+	self->answer_grace_ms = AXIS_DB_DEFAULT_ANSWER_GRACE_MS;
 	self->acquire_timeout_ms = AXIS_DB_POOL_DEFAULT_ACQUIRE_TIMEOUT_MS;
 	self->validation_interval_ms = AXIS_DB_POOL_DEFAULT_VALIDATION_INTERVAL_MS;
 	self->url = g_strdup(url);
@@ -576,6 +622,7 @@ axis_db_pool_new(
 	self->slots[0].pg = pool_connect(self, connect_deadline(self, -1), error);
 	if (self->slots[0].pg == NULL)
 		return NULL;
+	conn_opened(self, &self->slots[0]);
 	self->slots[0].idle_since = g_get_monotonic_time();
 
 	return g_steal_pointer(&self);
@@ -712,6 +759,9 @@ pool_acquire(
 			if (!g_cond_wait_until(&waiter.cond, &self->mutex, until) && waiter.conn == NULL &&
 			    (until == wait_deadline || axis_db_thread_is_interrupted())) {
 				g_queue_unlink(&self->waiters, &waiter.link);
+				/* A wait that ran out, for the metrics; not one called off. */
+				if (until == wait_deadline)
+					self->wait_timeouts++;
 				break;
 			}
 		}
@@ -1030,4 +1080,62 @@ axis_db_pool_get_n_waiting(AxisDbPool *self)
 	g_mutex_unlock(&self->mutex);
 
 	return n;
+}
+
+guint
+axis_db_pool_get_statement_timeout(AxisDbPool *self)
+{
+	g_return_val_if_fail(self != NULL, 0);
+
+	return self->statement_timeout_ms;
+}
+
+guint
+axis_db_pool_get_lock_timeout(AxisDbPool *self)
+{
+	g_return_val_if_fail(self != NULL, 0);
+
+	return self->lock_timeout_ms;
+}
+
+void
+axis_db_pool_set_answer_grace(
+	AxisDbPool *self,
+	guint       grace_ms
+){
+	g_return_if_fail(self != NULL);
+
+	g_atomic_int_set(&self->answer_grace_ms, (gint)MIN(grace_ms, (guint)G_MAXINT));
+}
+
+guint
+axis_db_pool_get_answer_grace(AxisDbPool *self)
+{
+	g_return_val_if_fail(self != NULL, AXIS_DB_DEFAULT_ANSWER_GRACE_MS);
+
+	return (guint)g_atomic_int_get(&self->answer_grace_ms);
+}
+
+void
+axis_db_pool_get_usage(
+	AxisDbPool      *self,
+	AxisDbPoolUsage *usage
+){
+	guint i;
+
+	g_return_if_fail(self != NULL);
+	g_return_if_fail(usage != NULL);
+
+	memset(usage, 0, sizeof(*usage));
+	g_mutex_lock(&self->mutex);
+	usage->size = self->size;
+	usage->in_use = self->n_in_use;
+	usage->waiting = g_queue_get_length(&self->waiters);
+	usage->wait_timeouts = self->wait_timeouts;
+	/* A free slot's pg is only looked at under the mutex (axis-db-private.h). */
+	for (i = 0; i < self->n_free; i++) {
+		if (self->free[i]->pg != NULL)
+			usage->idle++;
+	}
+	g_mutex_unlock(&self->mutex);
 }

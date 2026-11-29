@@ -123,9 +123,9 @@ axis_db_migrate_check_current(
  * by a newer binary), a recorded checksum or name differs from the
  * migration of the same version (an applied migration was edited), or the
  * recorded versions are not 1..N without gaps.  It then applies each
- * pending migration in order, with statement_timeout disabled, and stops
- * at the first that fails with an error naming it; the migrations before
- * it stay applied.  The lock is released on every path.
+ * pending migration in order, with statement_timeout and lock_timeout
+ * disabled, and stops at the first that fails with an error naming it; the
+ * migrations before it stay applied.  The lock is released on every path.
  *
  * Also fails with %AXIS_DB_ERROR_MIGRATION, before touching the database,
  * when @migrations itself breaks the rules above, and as
