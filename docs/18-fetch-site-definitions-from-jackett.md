@@ -49,6 +49,13 @@ Axis asks GitHub for the newest commit of Jackett's repository and for the
 names of the definition files in it. No file is fetched. The page that opens
 shows the files, the commit that Axis read them at, and when.
 
+GitHub gives at most 1,000 files of a folder in one answer. When the folder
+holds that many, Axis asks once more, for the repository's file tree at the
+same commit, and takes the folder's files from it. You do not need to do
+anything. If GitHub says that this second answer is cut short too, Axis
+refuses to use a part of the list as the whole one: it changes nothing and
+keeps the list that you had.
+
 For each file, the column **On this Axis** says one of the following:
 
 | What it says | What it means |
@@ -147,6 +154,11 @@ newer version again, update the definition again.
   your network count too. Nothing was changed. The message ends with how long
   to wait, for example "Try again in about 20 minutes". When GitHub does not
   say, it reads "Try again in an hour".
+- **"The folder holds more files than GitHub lists in one answer, and the
+  other way of listing them did not give the whole list"**: the folder is
+  too large for both ways that GitHub offers, or GitHub cut its answer. Axis
+  changed nothing and kept your list. Try again later; if it stays, report
+  the problem.
 - **"What GitHub sent is not the file that was listed"**: the file that
   arrived is not the one in the list. Axis installed nothing. Select **See
   what Jackett has now**, then fetch the file again.

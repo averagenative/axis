@@ -46,6 +46,8 @@
 
 #define API_COMMIT  "/repos/Jackett/Jackett/commits/master"
 #define API_LISTING "/repos/Jackett/Jackett/contents/src/Jackett.Common/Definitions"
+#define API_TREE_A  "/repos/Jackett/Jackett/git/trees/" COMMIT_A
+#define API_TREE_B  "/repos/Jackett/Jackett/git/trees/" COMMIT_B
 #define RAW_PREFIX  "/Jackett/Jackett/"
 #define RAW_FOLDER  "/src/Jackett.Common/Definitions/"
 
@@ -1258,6 +1260,184 @@ test_answers(void)
 	g_assert_true(axis_jackett_id_valid(blob));
 }
 
+/* GitHub's contents answer at its limit: @n files of the folder (names
+ * "madeup0000.yml" on), as many as it gives. */
+static gchar *
+contents_at_limit(guint n)
+{
+	GString *json = g_string_new("[");
+	guint i;
+
+	for (i = 0; i < n; i++)
+		g_string_append_printf(json, "%s{\"name\":\"madeup%04u.yml\",\"sha\":\"" COMMIT_B "\",\"size\":10,"
+			"\"type\":\"file\"}", i > 0 ? "," : "", i);
+	g_string_append(json, "]");
+	return g_string_free(json, FALSE);
+}
+
+/* GitHub's git tree of the repository: @n files of the folder (the same
+ * names), files of other folders and of a folder below it, and a folder. */
+static gchar *
+tree_json(
+	guint    n,
+	gboolean truncated
+){
+	GString *json = g_string_new("{\"sha\":\"" COMMIT_A "\",\"tree\":[");
+	guint i;
+
+	g_string_append(json, "{\"path\":\"README.md\",\"type\":\"blob\",\"sha\":\"" COMMIT_B "\",\"size\":5},"
+		"{\"path\":\"src/Jackett.Common\",\"type\":\"tree\",\"sha\":\"" COMMIT_B "\"},"
+		"{\"path\":\"src/Jackett.Common/Definitions\",\"type\":\"tree\",\"sha\":\"" COMMIT_B "\"},"
+		"{\"path\":\"src/Jackett.Common/Definitions/more\",\"type\":\"tree\",\"sha\":\"" COMMIT_B "\"},"
+		"{\"path\":\"src/Jackett.Common/Definitions/more/deeper.yml\",\"type\":\"blob\",\"sha\":\"" COMMIT_B
+		"\",\"size\":5},"
+		"{\"path\":\"src/Jackett.Common/Definitions/Bad_Name.yml\",\"type\":\"blob\",\"sha\":\"" COMMIT_B
+		"\",\"size\":5},"
+		"{\"path\":\"src/Jackett.Common/Indexers/elsewhere.yml\",\"type\":\"blob\",\"sha\":\"" COMMIT_B
+		"\",\"size\":5},"
+		"{\"path\":\"src/Jackett.Common/DefinitionsOld/lookalike.yml\",\"type\":\"blob\",\"sha\":\"" COMMIT_B
+		"\",\"size\":5}");
+	for (i = 0; i < n; i++)
+		g_string_append_printf(json, ",{\"path\":\"src/Jackett.Common/Definitions/madeup%04u.yml\","
+			"\"mode\":\"100644\",\"type\":\"blob\",\"sha\":\"" COMMIT_B "\",\"size\":10}", i);
+	g_string_append_printf(json, "],\"truncated\":%s}", truncated ? "true" : "false");
+	return g_string_free(json, FALSE);
+}
+
+static void
+github_route(
+	Fixture     *fx,
+	const gchar *path,
+	const gchar *text
+){
+	g_autoptr(GBytes) body = g_bytes_new(text, strlen(text));
+
+	axis_test_plex_route_full(fx->github, path, 200, "application/json", body, NULL);
+}
+
+/* A folder of 1,000 files, the most the contents API gives: the list is
+ * read again through the git trees API, which holds more, and only the
+ * folder's own files are taken. */
+static void
+test_listing_at_the_limit(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *contents = contents_at_limit(1000);
+	g_autofree gchar *tree = tree_json(1200, FALSE);
+	g_autofree gchar *transcript = NULL;
+	AxisTestReply reply;
+
+	github_route(fx, API_COMMIT, COMMIT_A);
+	github_route(fx, API_LISTING, contents);
+	github_route(fx, API_TREE_A, tree);
+	ask_for_the_list(fx);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->github), ==, 3);
+	g_assert_cmpuint(axis_test_plex_count(fx->github, API_LISTING), ==, 1);
+	g_assert_cmpuint(axis_test_plex_count(fx->github, API_TREE_A), ==, 1);
+	g_assert_false(axis_test_plex_saw_non_get(fx->github));
+	transcript = axis_test_plex_transcript(fx->github);
+	g_assert_nonnull(strstr(transcript, API_TREE_A "?recursive=1"));
+	g_assert_null(strstr(transcript, "Cookie"));
+	g_assert_null(strstr(transcript, "Authorization"));
+	assert_q(fx, "1200", "SELECT count(*) FROM definition_listing_file");
+	assert_q(fx, "f", "SELECT cut FROM definition_listing");
+	/* The folder and the bad name; the files below that folder and in other folders are no
+	 * entries of this one. */
+	assert_q(fx, "2", "SELECT n_left_out FROM definition_listing");
+	assert_q(fx, "0", "SELECT count(*) FROM definition_listing_file WHERE name IN"
+		" ('elsewhere.yml', 'lookalike.yml', 'deeper.yml')");
+	assert_q(fx, "1", "SELECT count(*) FROM definition_listing_file WHERE name = 'madeup1199.yml'");
+	reply = get_as(fx, fx->admin, PAGE);
+	assert_contains(reply.body, "1,200 definition files");
+	assert_lacks(reply.body, "some definitions may be missing");
+	axis_test_reply_clear(&reply);
+}
+
+/* A tree that GitHub cut is no list: the request is refused and the list
+ * kept before stays, with the files it names. */
+static void
+test_listing_at_the_limit_truncated(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *one = definition("madeupsite", NULL);
+	g_autofree gchar *two = definition("othersite", NULL);
+	g_autofree gchar *contents = contents_at_limit(1000);
+	g_autofree gchar *tree = tree_json(1200, TRUE);
+	g_autofree gchar *silent = g_strdup("{\"tree\":[{\"path\":\"src/Jackett.Common/Definitions/madeup0001.yml\","
+		"\"type\":\"blob\",\"sha\":\"" COMMIT_B "\",\"size\":10}]}");
+	Listed files[2];
+	AxisTestReply reply;
+
+	files[0].name = "madeupsite.yml";
+	files[0].body = one;
+	files[1].name = "othersite.yml";
+	files[1].body = two;
+	github_head(fx, COMMIT_A, files, 2);
+	ask_for_the_list(fx);
+	assert_q(fx, "2", "SELECT count(*) FROM definition_listing_file");
+
+	github_route(fx, API_COMMIT, COMMIT_B);
+	github_route(fx, API_LISTING, contents);
+	github_route(fx, API_TREE_B, tree);
+	reply = post_as(fx, fx->admin, LIST, "");
+	g_assert_cmpuint(reply.status, >=, 400);
+	assert_contains(reply.body, "did not give the whole list");
+	assert_contains(reply.body, "is cut short");
+	assert_contains(reply.body, "Nothing was changed.");
+	axis_test_reply_clear(&reply);
+	assert_q(fx, COMMIT_A, "SELECT commit_id FROM definition_listing WHERE origin = 'jackett'");
+	assert_q(fx, "2", "SELECT count(*) FROM definition_listing_file");
+
+	/* A tree that does not say whether it is whole is not taken either. */
+	github_route(fx, API_TREE_B, silent);
+	reply = post_as(fx, fx->admin, LIST, "");
+	g_assert_cmpuint(reply.status, >=, 400);
+	axis_test_reply_clear(&reply);
+	assert_q(fx, COMMIT_A, "SELECT commit_id FROM definition_listing WHERE origin = 'jackett'");
+	assert_q(fx, "2", "SELECT count(*) FROM definition_listing_file");
+}
+
+static void
+test_tree_answers(void)
+{
+	static const gchar tree[] =
+		"{\"tree\":["
+		"{\"path\":\"a/x.yml\",\"type\":\"blob\",\"sha\":\"" COMMIT_A "\",\"size\":3},"
+		"{\"path\":\"a/b.yml\",\"type\":\"blob\",\"sha\":\"" COMMIT_B "\",\"size\":7},"
+		"{\"path\":\"a/a.yml\",\"type\":\"blob\",\"sha\":\"" COMMIT_B "\",\"size\":7},"
+		"{\"path\":\"a/a.yml\",\"type\":\"blob\",\"sha\":\"" COMMIT_B "\",\"size\":7},"
+		"{\"path\":\"a/c.yml\",\"type\":\"tree\",\"sha\":\"" COMMIT_B "\"},"
+		"{\"path\":\"a/d.yml\",\"type\":\"blob\",\"sha\":\"short\",\"size\":7},"
+		"{\"path\":\"a/sub/e.yml\",\"type\":\"blob\",\"sha\":\"" COMMIT_B "\",\"size\":7},"
+		"{\"path\":\"ab/f.yml\",\"type\":\"blob\",\"sha\":\"" COMMIT_B "\",\"size\":7},"
+		"7, null],\"truncated\":false}";
+	g_autoptr(GPtrArray) files = NULL;
+	g_autofree gchar *problem = NULL;
+	guint left_out = 0;
+
+	g_assert_true(axis_jackett_parse_tree(tree, strlen(tree), "a", &files, &left_out, &problem));
+	g_assert_null(problem);
+	g_assert_cmpuint(files->len, ==, 3);
+	g_assert_cmpstr(((AxisJackettFile *)g_ptr_array_index(files, 0))->name, ==, "a.yml");
+	g_assert_cmpstr(((AxisJackettFile *)g_ptr_array_index(files, 2))->name, ==, "x.yml");
+	/* A second entry of a name, a tree, a short id. */
+	g_assert_cmpuint(left_out, ==, 3);
+	g_clear_pointer(&files, g_ptr_array_unref);
+
+	g_assert_false(axis_jackett_parse_tree("{\"tree\":[],\"truncated\":true}", 28, "a", &files, &left_out, &problem));
+	g_assert_nonnull(problem);
+	g_assert_null(files);
+	g_clear_pointer(&problem, g_free);
+	g_assert_false(axis_jackett_parse_tree("{\"tree\":[]}", 11, "a", &files, &left_out, &problem));
+	g_assert_null(files);
+	g_clear_pointer(&problem, g_free);
+	g_assert_false(axis_jackett_parse_tree("[]", 2, "a", &files, &left_out, &problem));
+	g_assert_null(files);
+	g_assert_nonnull(problem);
+	g_clear_pointer(&problem, g_free);
+	/* No file of the folder is an answer, for the caller to judge. */
+	g_assert_true(axis_jackett_parse_tree("{\"tree\":[],\"truncated\":false}", 29, "a", &files, &left_out, &problem));
+	g_assert_cmpuint(files->len, ==, 0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1265,9 +1445,12 @@ main(int argc, char **argv)
 
 	g_test_add_func("/web/jackett/names", test_names);
 	g_test_add_func("/web/jackett/answers", test_answers);
+	g_test_add_func("/web/jackett/tree-answers", test_tree_answers);
 #define ADD(path, func) AXIS_TEST_ADD_DB_CASE("/web/jackett/" path, Fixture, NULL, func)
 	ADD("nothing-at-start", test_nothing_at_start);
 	ADD("listing", test_listing);
+	ADD("listing-at-the-limit", test_listing_at_the_limit);
+	ADD("listing-at-the-limit-truncated", test_listing_at_the_limit_truncated);
 	ADD("rate-limited", test_rate_limited);
 	ADD("fetch-at-listed-commit", test_fetch_at_listed_commit);
 	ADD("bad-names", test_bad_names);
