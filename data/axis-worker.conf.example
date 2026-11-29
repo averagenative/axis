@@ -48,8 +48,22 @@ volumes = /media/disk1;/media/disk2
 # max_jobs = 1
 
 # Which encoders it may run: software, nvenc, vaapi.  A family left out is
-# never run, not even to measure it.
+# never run, not even to measure it.  Which of them a conversion tries
+# first is Axis's setting "Order of encoder families".
 # encoder_families = software, nvenc, vaapi
+
+# At most this many threads, 1 to 64, for each of ffmpeg's decoder, its
+# filters and a software encoder, in conversions and in the checks this
+# worker measures.  Left out: ffmpeg's own choice, about one per processor
+# for each.  This caps each part, not the machine: a CPU limit on the
+# container caps the whole.
+# ffmpeg_threads = 4
+
+# true: a conversion with a GPU encoder (nvenc, vaapi) decodes the source on
+# that GPU too, so that ffmpeg barely uses the processor.  If ffmpeg fails
+# while the GPU decodes, the file is converted again with the processor
+# decoding.  Neither option changes what is made.
+# decode_on_gpu = false
 
 # The programs (default: found on PATH).
 # ffmpeg = /usr/bin/ffmpeg

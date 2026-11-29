@@ -14,6 +14,14 @@
  *   [-default_mode passthrough] -f matroska|mp4
  *   -protocol_whitelist fd -fd 4 fd:
  *
+ * The machine that runs it may add its load options in one place, after
+ * VA-API's device (axis_convert_args_limit(), at the end of this file):
+ *
+ *   [-filter_threads N] [-threads N] [-hwaccel cuda|vaapi]
+ *
+ * and a software encoder's threads where the builder writes them for
+ * AxisConvertOptions.threads.
+ *
  * Why each global option is there (and why others are not) is in design.md:
  * each one was measured on ffmpeg 7.1 and 8.1.  In short: `-nostdin`, never
  * the terminal; errors only; progress as key=value lines on standard output;
@@ -426,6 +434,22 @@ resolve_options(
 	if (given->threads > 64)
 		return FALSE;
 	out->threads = given->threads;
+	/* The family order: known families, each once. */
+	if (given->n_family_order > AXIS_ENCODER_COUNT)
+		return FALSE;
+	{
+		guint i;
+		guint j;
+
+		for (i = 0; i < given->n_family_order; i++) {
+			if ((guint)given->family_order[i] >= AXIS_ENCODER_COUNT)
+				return FALSE;
+			for (j = 0; j < i; j++) {
+				if (given->family_order[j] == given->family_order[i])
+					return FALSE;
+			}
+		}
+	}
 	return TRUE;
 }
 
@@ -1058,6 +1082,56 @@ refuse:
 	return FALSE;
 }
 
+/* The places in @def's list of its families in the order a choice tries
+ * them: those @options names, in its order, then the others in the
+ * profile's; how many. */
+static guint
+order_places(
+	const AxisProfileDefinition *def,
+	const AxisConvertOptions    *options,
+	guint                       *places
+){
+	gboolean taken[AXIS_ENCODER_COUNT];
+	guint listed = MIN(def->n_encoders, (guint)AXIS_ENCODER_COUNT);
+	guint n = 0;
+	guint i;
+	guint j;
+
+	for (j = 0; j < AXIS_ENCODER_COUNT; j++)
+		taken[j] = FALSE;
+	for (i = 0; options != NULL && i < options->n_family_order && i < AXIS_ENCODER_COUNT; i++) {
+		for (j = 0; j < listed; j++) {
+			if (!taken[j] && def->encoders[j] == options->family_order[i]) {
+				taken[j] = TRUE;
+				places[n++] = j;
+			}
+		}
+	}
+	for (j = 0; j < listed; j++) {
+		if (!taken[j])
+			places[n++] = j;
+	}
+	return n;
+}
+
+guint
+axis_convert_families_in_order(
+	const AxisProfileDefinition *def,
+	const AxisConvertOptions    *options,
+	AxisEncoderFamily           *order
+){
+	guint places[AXIS_ENCODER_COUNT];
+	guint n;
+	guint i;
+
+	g_return_val_if_fail(def != NULL && order != NULL, 0);
+
+	n = order_places(def, options, places);
+	for (i = 0; i < n; i++)
+		order[i] = def->encoders[places[i]];
+	return n;
+}
+
 gboolean
 axis_convert_plan_choose(
 	const AxisProfileDefinition   *def,
@@ -1070,6 +1144,8 @@ axis_convert_plan_choose(
 	AxisConvertRefusal            *refusals
 ){
 	AxisConvertRefusal first = AXIS_CONVERT_REFUSE_NOT_VIDEO;
+	guint places[AXIS_ENCODER_COUNT];
+	guint n;
 	guint i;
 
 	if (plan != NULL)
@@ -1084,22 +1160,165 @@ axis_convert_plan_choose(
 				AXIS_CONVERT_REFUSE_NOT_VIDEO;
 		return FALSE;
 	}
-	for (i = 0; i < def->n_encoders && i < AXIS_ENCODER_COUNT; i++) {
+	n = order_places(def, options, places);
+	for (i = 0; i < n; i++) {
 		AxisConvertRefusal one = AXIS_CONVERT_OK;
+		guint at = places[i];
 
-		if (axis_convert_plan_build(def, info, file_size, def->encoders[i], caps, options, plan, &one)) {
+		if (axis_convert_plan_build(def, info, file_size, def->encoders[at], caps, options, plan, &one)) {
 			if (refusals != NULL)
-				refusals[i] = AXIS_CONVERT_OK;
+				refusals[at] = AXIS_CONVERT_OK;
 			if (refusal != NULL)
 				*refusal = AXIS_CONVERT_OK;
 			return TRUE;
 		}
 		if (refusals != NULL)
-			refusals[i] = one;
+			refusals[at] = one;
 		if (i == 0)
 			first = one;
 	}
 	if (refusal != NULL)
 		*refusal = first;
 	return FALSE;
+}
+
+/* ── A machine's load limits ────────────────────────────────────── */
+
+/* The position of option @name in @args, or -1. */
+static gint
+position_of(
+	const gchar *const *args,
+	const gchar        *name
+){
+	gint i;
+
+	for (i = 0; args[i] != NULL; i++) {
+		if (strcmp(args[i], name) == 0)
+			return i;
+	}
+	return -1;
+}
+
+/* x265's parameters with its pool of at most @threads threads, where the
+ * builder puts it for AxisConvertOptions.threads: just before
+ * log-level=error, which every x265 vector ends with. */
+static gchar *
+x265_pools(
+	const gchar *params,
+	guint        threads
+){
+	g_auto(GStrv) pairs = g_strsplit(params, ":", -1);
+	GString *out = g_string_new(NULL);
+	gboolean pooled = FALSE;
+	guint i;
+
+	for (i = 0; pairs[i] != NULL; i++) {
+		if (g_str_has_prefix(pairs[i], "pools=")) {
+			guint64 had = g_ascii_strtoull(pairs[i] + strlen("pools="), NULL, 10);
+
+			g_string_append_printf(out, "%spools=%u", out->len > 0 ? ":" : "",
+				(guint)MIN(had, (guint64)threads));
+			pooled = TRUE;
+			continue;
+		}
+		if (!pooled && strcmp(pairs[i], "log-level=error") == 0) {
+			g_string_append_printf(out, "%spools=%u", out->len > 0 ? ":" : "", threads);
+			pooled = TRUE;
+		}
+		g_string_append_printf(out, "%s%s", out->len > 0 ? ":" : "", pairs[i]);
+	}
+	return g_string_free(out, FALSE);
+}
+
+gchar **
+axis_convert_args_limit(
+	const gchar *const      *args,
+	const AxisMediaInfo     *info,
+	const AxisConvertLimits *limits,
+	gboolean                *gpu_decode
+){
+	g_autoptr(GPtrArray) out = NULL;
+	const gchar *encoder = NULL;
+	const gchar *hwaccel = NULL;
+	gchar **result;
+	guint threads = limits != NULL ? limits->threads : 0;
+	gint input;
+	gint at;
+	gint x264_after = -1;
+	gint i;
+
+	if (gpu_decode != NULL)
+		*gpu_decode = FALSE;
+	if (args == NULL || !axis_convert_args_valid(args, info, NULL) || threads > AXIS_CONVERT_MAX_THREADS)
+		return NULL;
+	/* The builder's grammar: the input's options start at the first
+	 * -protocol_whitelist, after the global options and VA-API's device;
+	 * output stream 0 is the picture, with its encoder. */
+	input = position_of(args, "-protocol_whitelist");
+	at = position_of(args, "-c:0");
+	if (input < 0 || at < 0)
+		return NULL;
+	encoder = args[at + 1];
+	if (limits != NULL && limits->gpu_decode) {
+		if (g_str_has_suffix(encoder, "_nvenc"))
+			hwaccel = "cuda";
+		else if (g_str_has_suffix(encoder, "_vaapi") && position_of(args, "-vaapi_device") >= 0)
+			hwaccel = "vaapi";
+	}
+	/* x264's threads go where the builder writes them: after its own
+	 * parameters, or after its quality when there are none (and after the
+	 * encoder itself in a vector of the grammar that has neither). */
+	if (threads > 0 && strcmp(encoder, "libx264") == 0 && position_of(args, "-threads:0") < 0) {
+		x264_after = position_of(args, "-x264-params:0");
+		if (x264_after < 0)
+			x264_after = position_of(args, "-crf:0");
+		if (x264_after < 0)
+			x264_after = at;
+		x264_after++;
+	}
+
+	out = g_ptr_array_new_with_free_func(g_free);
+	for (i = 0; args[i] != NULL; i++) {
+		if (i == input) {
+			if (threads > 0) {
+				g_ptr_array_add(out, g_strdup("-filter_threads"));
+				g_ptr_array_add(out, g_strdup_printf("%u", threads));
+				g_ptr_array_add(out, g_strdup("-threads"));
+				g_ptr_array_add(out, g_strdup_printf("%u", threads));
+			}
+			if (hwaccel != NULL) {
+				g_ptr_array_add(out, g_strdup("-hwaccel"));
+				g_ptr_array_add(out, g_strdup(hwaccel));
+			}
+		}
+		if (threads > 0 && args[i + 1] != NULL && strcmp(args[i], "-x265-params:0") == 0) {
+			g_ptr_array_add(out, g_strdup(args[i]));
+			g_ptr_array_add(out, x265_pools(args[i + 1], threads));
+			i++;
+			continue;
+		}
+		if (threads > 0 && args[i + 1] != NULL && strcmp(args[i], "-threads:0") == 0) {
+			guint64 had = g_ascii_strtoull(args[i + 1], NULL, 10);
+
+			g_ptr_array_add(out, g_strdup(args[i]));
+			g_ptr_array_add(out, g_strdup_printf("%u", (guint)MIN(had, (guint64)threads)));
+			i++;
+			continue;
+		}
+		g_ptr_array_add(out, g_strdup(args[i]));
+		if (i == x264_after) {
+			g_ptr_array_add(out, g_strdup("-threads:0"));
+			g_ptr_array_add(out, g_strdup_printf("%u", threads));
+		}
+	}
+	g_ptr_array_add(out, NULL);
+	result = (gchar **)g_ptr_array_free(g_steal_pointer(&out), FALSE);
+	/* The result checks against the grammar, read separately. */
+	if (!axis_convert_args_limited_valid((const gchar *const *)result, info, NULL)) {
+		g_strfreev(result);
+		return NULL;
+	}
+	if (gpu_decode != NULL)
+		*gpu_decode = hwaccel != NULL;
+	return result;
 }

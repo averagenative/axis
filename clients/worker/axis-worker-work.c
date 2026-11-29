@@ -484,6 +484,7 @@ typedef struct
 	gint              stop;	/* atomic */
 	gboolean          checking;	/* the decode of a check job, not an encode */
 	gdouble           share;	/* of the job's progress (checking) */
+	const gchar      *doing;	/* (nullable): an encode's words for itself ("converting") */
 } Watch;
 
 /* How far ffmpeg has read the source (or, checking, the converted file): it
@@ -506,7 +507,8 @@ watch_thread(gpointer data)
 			if (fraction > best) {
 				g_autofree gchar *message = watch->checking ?
 					g_strdup_printf("checking: %.0f%% of the converted file decoded", fraction * 100) :
-					g_strdup_printf("converting: %.0f%% of the source read", fraction * 100);
+					g_strdup_printf("%s: %.0f%% of the source read", watch->doing != NULL ? watch->doing :
+						"converting", fraction * 100);
 
 				best = fraction;
 				say(watch->job, watch->checking ? fraction * watch->share : fraction, message);
@@ -556,30 +558,75 @@ family_refused(
 	return FALSE;
 }
 
+/* One run of the encoder with @args, reading @src and writing @out, its
+ * progress told as @doing and how far it has read the source. */
+static void
+encode_once(
+	AxisWorkerRunJob    *job,
+	const gchar *const  *args,
+	gint                 src,
+	gint                 out,
+	const gchar         *doing,
+	AxisProbeRunResult  *run
+){
+	const AxisConvertWork *work = job->job->convert;
+	g_autoptr(GPtrArray) argv = g_ptr_array_new();
+	AxisProbeRunSpec spec;
+	GThread *watcher;
+	Watch watch;
+	guint i;
+
+	for (i = 0; job->ffmpeg[i] != NULL; i++)
+		g_ptr_array_add(argv, job->ffmpeg[i]);
+	for (i = 0; args[i] != NULL; i++)
+		g_ptr_array_add(argv, (gpointer)args[i]);
+	g_ptr_array_add(argv, NULL);
+	memset(&spec, 0, sizeof(spec));
+	spec.argv = (const gchar *const *)argv->pdata;
+	spec.fd = src;
+	spec.output_fd = out;
+	spec.file_size_limit = (guint64)work->size;
+	spec.timeout_ms = work->timeout_ms;
+	spec.output_cap = 4 * 1024 * 1024;
+	spec.error_cap = ERROR_CAP;
+	spec.cancellable = job->cancel;
+	spec.memory_limit = MEMORY_LIMIT;
+	spec.working_directory = job->scratch;
+	spec.cpu_seconds = work->timeout_ms / 1000 * 16 + 60;
+	memset(&watch, 0, sizeof(watch));
+	watch.job = job;
+	watch.fd = src;
+	watch.size = (guint64)work->size;
+	watch.doing = doing;
+	say(job, 0.0, doing);
+	watcher = g_thread_new("axis-convert-watch", watch_thread, &watch);
+	axis_probe_run(&spec, run);
+	g_atomic_int_set(&watch.stop, 1);
+	g_thread_join(watcher);
+}
+
 static void
 run_convert(AxisWorkerRunJob *job)
 {
 	const AxisConvertWork *work = job->job->convert;
 	g_autoptr(AxisVolumeProof) proof = NULL;
 	g_autoptr(AxisMediaInfo) shape = NULL;
-	g_autoptr(GPtrArray) argv = NULL;
+	g_auto(GStrv) args = NULL;
 	g_autofree gchar *problem = NULL;
 	const AxisWorkerMount *mount = NULL;
 	AxisVolumeProofStatus status = AXIS_VOLUME_PROOF_MISSING;
 	AxisStorageOpenStatus opened;
-	AxisProbeRunSpec spec;
+	AxisConvertLimits limits;
 	AxisProbeRunResult run;
 	struct statvfs vfs;
 	struct stat st;
-	GThread *watcher;
-	Watch watch;
+	gboolean on_gpu = FALSE;
 	gint saved = 0;
 	gint err = 0;
 	gint src = -1;
 	gint area = -1;
 	gint out = -1;
 	gint anchor = -1;
-	guint i;
 
 	say(job, 0.0, "proving the volume");
 	mount = mount_for(job, work->volume);
@@ -622,6 +669,18 @@ run_convert(AxisWorkerRunJob *job)
 	}
 	if (family_refused(job, (const gchar *const *)work->args)) {
 		axis_worker_work_fail(job, "this worker is not allowed to run that encoder family", TRUE, FALSE);
+		return;
+	}
+	/* This machine's load limits (ffmpeg_threads, decode_on_gpu), as load
+	 * options the grammar knows: how much of the machine the encode uses,
+	 * never what it makes.  With none, the vector as it was given. */
+	memset(&limits, 0, sizeof(limits));
+	limits.threads = job->ffmpeg_threads;
+	limits.gpu_decode = job->decode_on_gpu;
+	args = axis_convert_args_limit((const gchar *const *)work->args, shape, &limits, &on_gpu);
+	if (args == NULL) {
+		axis_worker_work_fail(job, "this worker's load limits cannot be given to the arguments (a bug in Axis): "
+			"nothing was run", FALSE, FALSE);
 		return;
 	}
 
@@ -721,33 +780,40 @@ run_convert(AxisWorkerRunJob *job)
 		return;
 	}
 
-	argv = g_ptr_array_new();
-	for (i = 0; job->ffmpeg[i] != NULL; i++)
-		g_ptr_array_add(argv, job->ffmpeg[i]);
-	for (i = 0; work->args[i] != NULL; i++)
-		g_ptr_array_add(argv, work->args[i]);
-	g_ptr_array_add(argv, NULL);
-	memset(&spec, 0, sizeof(spec));
-	spec.argv = (const gchar *const *)argv->pdata;
-	spec.fd = src;
-	spec.output_fd = out;
-	spec.file_size_limit = (guint64)work->size;
-	spec.timeout_ms = work->timeout_ms;
-	spec.output_cap = 4 * 1024 * 1024;
-	spec.error_cap = ERROR_CAP;
-	spec.cancellable = job->cancel;
-	spec.memory_limit = MEMORY_LIMIT;
-	spec.working_directory = job->scratch;
-	spec.cpu_seconds = work->timeout_ms / 1000 * 16 + 60;
-	memset(&watch, 0, sizeof(watch));
-	watch.job = job;
-	watch.fd = src;
-	watch.size = (guint64)work->size;
-	say(job, 0.0, "converting");
-	watcher = g_thread_new("axis-convert-watch", watch_thread, &watch);
-	axis_probe_run(&spec, &run);
-	g_atomic_int_set(&watch.stop, 1);
-	g_thread_join(watcher);
+	encode_once(job, (const gchar *const *)args, src, out, on_gpu ? "converting, decoding on the GPU" : "converting",
+		&run);
+	/* Decoding on the GPU failed for this file (no device, a driver or a
+	 * build without it, an error midway): the same conversion again from
+	 * the start, decoding on the processor, into the same output emptied.
+	 * Only an encoder that gave up: a crash, a limit, a time-out or a stop
+	 * is no reason to think the processor would do better. */
+	if (on_gpu && run.status == AXIS_PROBE_RUN_EXITED && !cancelled(job)) {
+		g_autofree gchar *raw = run.errors->len > 0 ? g_strndup((const gchar *)run.errors->data, run.errors->len) : NULL;
+		g_autofree gchar *said = raw != NULL ? axis_library_text_clean(raw, 300) : NULL;
+		gint failed = 0;
+
+		if (said != NULL)
+			g_strstrip(said);
+		g_message("job %" G_GINT64_FORMAT ": the encoder %s while decoding on the GPU%s%s; converting again, "
+			"decoding on the processor", job->job->id, axis_probe_run_status_describe(run.status),
+			said != NULL && said[0] != '\0' ? ": " : "", said != NULL ? said : "");
+		axis_probe_run_result_clear(&run);
+		g_clear_pointer(&args, g_strfreev);
+		limits.gpu_decode = FALSE;
+		args = axis_convert_args_limit((const gchar *const *)work->args, shape, &limits, NULL);
+		if (args == NULL)
+			failed = EINVAL;
+		else if (ftruncate(out, 0) != 0 || lseek(out, 0, SEEK_SET) != 0 || lseek(src, 0, SEEK_SET) != 0)
+			failed = errno != 0 ? errno : EIO;
+		if (failed != 0) {
+			g_autofree gchar *why = g_strdup_printf("decoding on the GPU failed, and the output cannot be emptied "
+				"to convert again on the processor: %s", g_strerror(failed));
+
+			axis_worker_work_fail(job, why, TRUE, FALSE);
+			goto drop;
+		}
+		encode_once(job, (const gchar *const *)args, src, out, "converting again, decoding on the processor", &run);
+	}
 
 	if (run.status == AXIS_PROBE_RUN_CANCELLED || cancelled(job)) {
 		axis_probe_run_result_clear(&run);
@@ -1043,6 +1109,9 @@ run_verify(AxisWorkerRunJob *job)
 	tools.ffprobe = (const gchar *const *)job->ffprobe;
 	tools.scratch = job->scratch;
 	tools.cancellable = job->cancel;
+	/* This machine's ffmpeg_threads: how long the decode takes, never what
+	 * it measures. */
+	tools.threads = job->ffmpeg_threads;
 
 	/* 5: the decode, with the whole file's SHA-256 read beside it (pread(),
 	 * so ffmpeg's offset is its own; the page cache usually serves one

@@ -42,6 +42,8 @@ static const struct
 	{ "volumes_without_file_identity", "AXIS_WORKER_VOLUMES_WITHOUT_FILE_IDENTITY" },
 	{ "max_jobs", "AXIS_WORKER_MAX_JOBS" },
 	{ "encoder_families", "AXIS_WORKER_ENCODER_FAMILIES" },
+	{ "ffmpeg_threads", "AXIS_WORKER_FFMPEG_THREADS" },
+	{ "decode_on_gpu", "AXIS_WORKER_DECODE_ON_GPU" },
 	{ "ffmpeg", "AXIS_WORKER_FFMPEG" },
 	{ "ffprobe", "AXIS_WORKER_FFPROBE" },
 	{ "volume_check_interval", "AXIS_WORKER_VOLUME_CHECK_INTERVAL" },
@@ -723,6 +725,16 @@ axis_worker_config_load(
 		fail(error, "%s is not a number from 1 to 16", raw_from(&raw, "max_jobs"));
 		goto out;
 	}
+	if ((text = raw_get(&raw, "ffmpeg_threads")) != NULL &&
+	    !parse_uint(text, 0, AXIS_CONVERT_MAX_THREADS, &config->ffmpeg_threads)) {
+		fail(error, "%s is not a number of threads from 1 to %d (0: ffmpeg's own choice)",
+			raw_from(&raw, "ffmpeg_threads"), AXIS_CONVERT_MAX_THREADS);
+		goto out;
+	}
+	if ((text = raw_get(&raw, "decode_on_gpu")) != NULL && !parse_bool(text, &config->decode_on_gpu)) {
+		fail(error, "%s is not true or false", raw_from(&raw, "decode_on_gpu"));
+		goto out;
+	}
 	if ((text = raw_get(&raw, "volume_check_interval")) != NULL) {
 		gchar *end = NULL;
 		gdouble seconds = g_ascii_strtod(text, &end);
@@ -807,9 +819,11 @@ axis_worker_config_describe(const AxisWorkerConfig *self)
 	{
 		gchar *text = g_strdup_printf("url=%s ca_file=%s scratch=%s state=%s volumes=%s "
 			"volumes_without_file_identity=%s max_jobs=%u "
-			"encoder_families=%s ffmpeg=%s ffprobe=%s request_timeout=%us volume_check_interval=%ums log_level=%s",
+			"encoder_families=%s ffmpeg_threads=%u decode_on_gpu=%s ffmpeg=%s ffprobe=%s request_timeout=%us "
+			"volume_check_interval=%ums log_level=%s",
 			self->url, self->ca_file != NULL ? self->ca_file : "(system)", self->scratch, self->state, volumes,
-			no_identity, self->max_jobs, families->str, self->ffmpeg != NULL ? self->ffmpeg[0] : "?",
+			no_identity, self->max_jobs, families->str, self->ffmpeg_threads, self->decode_on_gpu ? "true" : "false",
+			self->ffmpeg != NULL ? self->ffmpeg[0] : "?",
 			self->ffprobe != NULL ? self->ffprobe[0] : "?", self->request_timeout_ms / 1000, self->volume_check_ms,
 			axis_log_level_to_string(self->log_level));
 

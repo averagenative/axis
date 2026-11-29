@@ -191,6 +191,13 @@ static const AxisSettingInfo setting_table[] = {
 	{ AXIS_CONVERSION_SETTING_PRESET, AXIS_SETTING_CHOICE, "Software encoders' preset",
 	  "x265's and x264's speed preset for conversions: slower presets make smaller files at the same quality.",
 	  0, "medium", 0, 0, 0, 0, preset_choices },
+	{ AXIS_CONVERSION_SETTING_ENCODER_ORDER, AXIS_SETTING_STRING, "Order of encoder families",
+	  "The encoder families a conversion tries first, in order and separated by commas: software (x265 and x264, "
+	  "on the processor), nvenc (an NVIDIA GPU), vaapi (an Intel or AMD GPU). A conversion profile still decides "
+	  "which families may be used, and each worker which it runs: of those, the ones named here are tried first, in "
+	  "this order, and the others after them, in the profile's order. For example, \"nvenc, vaapi, software\" uses "
+	  "a worker's GPU where it has one. Empty: each profile's own order (the built-in profiles try software first). "
+	  "The estimates assume the encoder of \"Encoder the video estimates assume\".", 0, NULL, 0, 64, 0, 0, NULL },
 	{ AXIS_CONVERSION_SETTING_CHECKS_WHERE, AXIS_SETTING_CHOICE, "Where converted files are checked",
 	  "Where the heavy measurements of a converted file's checks are made (a full decode, the picture's packets, "
 	  "the copied tracks, a picture comparison). On this server: the checks are measured here. On a worker when "
@@ -220,10 +227,22 @@ static const AxisSettingInfo setting_table[] = {
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 };
 
+static gboolean
+validate_encoder_order(
+	const gchar  *text,
+	gchar       **reason
+){
+	AxisEncoderFamily order[AXIS_ENCODER_COUNT];
+	guint n = 0;
+
+	return axis_convert_family_order_parse(text, order, &n, reason);
+}
+
 const AxisSettingInfo *
 axis_conversions_get_setting_table(void)
 {
 	axis_setting_set_choice_labels(AXIS_CONVERSION_SETTING_CHECKS_WHERE, checks_where_labels);
+	axis_setting_set_validator(AXIS_CONVERSION_SETTING_ENCODER_ORDER, validate_encoder_order);
 	return setting_table;
 }
 
@@ -345,6 +364,7 @@ axis_conversion_options(
 	AxisConvertOptions *options
 ){
 	g_autofree gchar *preset = NULL;
+	g_autofree gchar *order = NULL;
 	guint i;
 
 	memset(options, 0, sizeof(*options));
@@ -362,14 +382,21 @@ axis_conversion_options(
 		if (strcmp(preset_choices[i], preset) == 0)
 			options->software_preset = preset_choices[i];
 	}
+	/* The order of the families tried: the store keeps only a value its
+	 * check accepted; one it would not is no order at all. */
+	order = setting_string(self, AXIS_CONVERSION_SETTING_ENCODER_ORDER);
+	if (!axis_convert_family_order_parse(order, options->family_order, &options->n_family_order, NULL))
+		options->n_family_order = 0;
 }
 
 void
 axis_conversion_options_recorded(
 	const gchar        *preset,
 	guint               threads,
+	const gchar        *encoder,
 	AxisConvertOptions *options
 ){
+	const AxisConvertEncoder *row = axis_convert_encoder_named(encoder);
 	guint i;
 
 	memset(options, 0, sizeof(*options));
@@ -378,6 +405,13 @@ axis_conversion_options_recorded(
 	for (i = 0; preset != NULL && preset_choices[i] != NULL; i++) {
 		if (strcmp(preset_choices[i], preset) == 0)
 			options->software_preset = preset_choices[i];
+	}
+	/* The family the worker was given is tried first: the plan is made
+	 * again as it was handed out, whatever the order of families says
+	 * now. */
+	if (row != NULL) {
+		options->family_order[0] = row->family;
+		options->n_family_order = 1;
 	}
 }
 

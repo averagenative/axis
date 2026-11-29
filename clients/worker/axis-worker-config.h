@@ -34,6 +34,15 @@
  *   max_jobs               1..16 (default 1)
  *   encoder_families       which encoders may be run: software, nvenc,
  *                          vaapi (default all three)
+ *   ffmpeg_threads         1..64: at most this many threads for each of
+ *                          ffmpeg's decoder, its filters and a software
+ *                          encoder, in conversions and in the checks
+ *                          measured here (default 0: ffmpeg's own choice,
+ *                          about one per processor each)
+ *   decode_on_gpu          true: a conversion with a hardware encoder
+ *                          decodes the source on that GPU too, and is run
+ *                          again decoding on the processor when that fails
+ *                          (default false)
  *   ffmpeg, ffprobe        the programs (absolute paths; in the file, a
  *                          ';'-separated command whose first word is the
  *                          program); default: found on PATH at start
@@ -47,6 +56,7 @@
  * AXIS_WORKER_SCRATCH, AXIS_WORKER_STATE, AXIS_WORKER_VOLUMES
  * (','-separated), AXIS_WORKER_VOLUMES_WITHOUT_FILE_IDENTITY
  * (','-separated), AXIS_WORKER_MAX_JOBS, AXIS_WORKER_ENCODER_FAMILIES,
+ * AXIS_WORKER_FFMPEG_THREADS, AXIS_WORKER_DECODE_ON_GPU,
  * AXIS_WORKER_FFMPEG, AXIS_WORKER_FFPROBE, AXIS_WORKER_VOLUME_CHECK_INTERVAL,
  * AXIS_WORKER_LOG_LEVEL.
  *
@@ -89,6 +99,8 @@ typedef struct
 	gchar       **no_identity;		/* of @volumes: seen through a mount without file identities */
 	guint         max_jobs;
 	guint         skip_families;	/* AXIS_CONVERT_FAMILY_BIT of the families not allowed */
+	guint         ffmpeg_threads;	/* 0: ffmpeg's own choice */
+	gboolean      decode_on_gpu;
 	gchar       **ffmpeg;
 	gchar       **ffprobe;
 	guint         volume_check_ms;

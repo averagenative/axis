@@ -85,11 +85,13 @@ axis_conversion_options(
 );
 
 /* The options recorded with a conversion (its preset, a word of the table or
- * "medium", and its threads): the strings are static. */
+ * "medium", its threads, and the encoder it was given, whose family is
+ * tried first): the strings are static. */
 void
 axis_conversion_options_recorded(
 	const gchar        *preset,
 	guint               threads,
+	const gchar        *encoder,
 	AxisConvertOptions *options
 );
 

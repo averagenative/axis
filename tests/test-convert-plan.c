@@ -2,8 +2,9 @@
  * test-convert-plan.c - conversion plans from data alone: golden argument
  * vectors for representative files and every encoder family, nothing of
  * the file in the vector, refusals, dropped and added streams, the choice
- * of encoder, the output check, the vector's grammar, the progress parser
- * and the capability parsers
+ * of encoder and the order of encoder families, the output check, the
+ * vector's grammar, a machine's load limits, the progress parser and the
+ * capability parsers
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * No ffmpeg and no database: the files are probe records built by hand
@@ -1781,6 +1782,565 @@ test_args_grammar(void)
 	g_assert_false(axis_convert_args_valid(NULL, info, NULL));
 }
 
+/* ── The order of encoder families ──────────────────────────────── */
+
+static AxisConvertPlan *
+chosen(
+	const AxisProfileDefinition   *def,
+	const AxisMediaInfo           *info,
+	const AxisEncoderCapabilities *caps,
+	const AxisConvertOptions      *options,
+	AxisConvertRefusal            *tried
+){
+	AxisConvertPlan *plan = NULL;
+	AxisConvertRefusal refusal = AXIS_CONVERT_OK;
+
+	if (!axis_convert_plan_choose(def, info, 8 * GB, caps, options, &plan, &refusal, tried))
+		g_error("no choice: %s", axis_convert_refusal_to_string(refusal));
+	return plan;
+}
+
+/* The setting's words, parsed into @options. */
+static void
+order_of(
+	const gchar        *text,
+	AxisConvertOptions *options
+){
+	g_autofree gchar *reason = NULL;
+
+	memset(options, 0, sizeof(*options));
+	if (!axis_convert_family_order_parse(text, options->family_order, &options->n_family_order, &reason))
+		g_error("refused: %s", reason);
+	g_assert_null(reason);
+}
+
+/* Spec (conversion-arguments, The order of encoder families): with no order
+ * set, every profile's own order, as before; a set order is honoured among
+ * the profile's families, the others after it in the profile's order; a
+ * family the profile does not list is never tried; one that cannot is
+ * passed over; and the setting's words are checked. */
+static void
+test_family_order(void)
+{
+	g_autoptr(AxisEncoderCapabilities) caps = axis_test_convert_caps_all();
+	g_autoptr(AxisMediaInfo) info = film();
+	AxisConvertRefusal tried[AXIS_ENCODER_COUNT];
+	AxisEncoderFamily order[AXIS_ENCODER_COUNT];
+	AxisConvertOptions options;
+	AxisProfileDefinition def;
+	guint n;
+
+	builtin("space_saver", &def);
+	g_assert_cmpuint(def.n_encoders, ==, 3);
+
+	/* No order: the profile's, as today (the built-ins try software first),
+	 * and the very plan of choosing without options. */
+	order_of("", &options);
+	g_assert_cmpuint(options.n_family_order, ==, 0);
+	n = axis_convert_families_in_order(&def, &options, order);
+	g_assert_cmpuint(n, ==, 3);
+	g_assert_cmpint(order[0], ==, AXIS_ENCODER_SOFTWARE);
+	g_assert_cmpint(order[1], ==, AXIS_ENCODER_NVENC);
+	g_assert_cmpint(order[2], ==, AXIS_ENCODER_VAAPI);
+	{
+		g_autoptr(AxisConvertPlan) with = chosen(&def, info, caps, &options, tried);
+		g_autoptr(AxisConvertPlan) without = chosen(&def, info, caps, NULL, NULL);
+
+		g_assert_cmpstr(with->encoder->name, ==, "libx265");
+		g_assert_true(g_strv_equal((const gchar *const *)with->args, (const gchar *const *)without->args));
+	}
+	/* A profile of its own order keeps it while no order is set. */
+	{
+		AxisProfileDefinition own = def;
+		g_autoptr(AxisConvertPlan) plan = NULL;
+
+		own.encoders[0] = AXIS_ENCODER_VAAPI;
+		own.encoders[1] = AXIS_ENCODER_SOFTWARE;
+		own.encoders[2] = AXIS_ENCODER_NVENC;
+		g_assert_true(axis_profile_definition_check(&own, NULL));
+		plan = chosen(&own, info, caps, &options, NULL);
+		g_assert_cmpstr(plan->encoder->name, ==, "hevc_vaapi");
+	}
+
+	/* Hardware first: NVENC, then VA-API, then software. */
+	order_of("nvenc, vaapi, software", &options);
+	g_assert_cmpuint(options.n_family_order, ==, 3);
+	{
+		g_autoptr(AxisConvertPlan) plan = chosen(&def, info, caps, &options, tried);
+
+		g_assert_cmpstr(plan->encoder->name, ==, "hevc_nvenc");
+		/* Refusals stay at the family's place in the profile's list: only
+		 * NVENC (its second) was tried. */
+		g_assert_cmpint(tried[0], ==, AXIS_CONVERT_OK);
+		g_assert_cmpint(tried[1], ==, AXIS_CONVERT_OK);
+		g_assert_cmpint(tried[2], ==, AXIS_CONVERT_OK);
+	}
+	/* One that cannot is passed over for the next in the order. */
+	{
+		g_autoptr(AxisEncoderCapabilities) no_nvenc = axis_test_convert_caps_all();
+		g_autoptr(AxisConvertPlan) plan = NULL;
+
+		axis_encoder_capabilities_set(no_nvenc, axis_convert_encoder_named("hevc_nvenc"), FALSE, FALSE, FALSE,
+			"No NVENC capable devices found");
+		plan = chosen(&def, info, no_nvenc, &options, tried);
+		g_assert_cmpstr(plan->encoder->name, ==, "hevc_vaapi");
+		g_assert_cmpint(tried[1], ==, AXIS_CONVERT_REFUSE_NOT_CAPABLE);
+		g_assert_cmpint(tried[2], ==, AXIS_CONVERT_OK);
+		g_assert_cmpint(tried[0], ==, AXIS_CONVERT_OK);
+	}
+	/* A part of an order: the named first, the others in the profile's. */
+	order_of("VAAPI", &options);
+	n = axis_convert_families_in_order(&def, &options, order);
+	g_assert_cmpuint(n, ==, 3);
+	g_assert_cmpint(order[0], ==, AXIS_ENCODER_VAAPI);
+	g_assert_cmpint(order[1], ==, AXIS_ENCODER_SOFTWARE);
+	g_assert_cmpint(order[2], ==, AXIS_ENCODER_NVENC);
+	/* A family the profile does not list is not tried, whatever the order:
+	 * the profile decides which may be used. */
+	{
+		AxisProfileDefinition software = def;
+		g_autoptr(AxisConvertPlan) plan = NULL;
+
+		software.encoders[0] = AXIS_ENCODER_SOFTWARE;
+		software.n_encoders = 1;
+		g_assert_true(axis_profile_definition_check(&software, NULL));
+		order_of("nvenc vaapi", &options);
+		n = axis_convert_families_in_order(&software, &options, order);
+		g_assert_cmpuint(n, ==, 1);
+		g_assert_cmpint(order[0], ==, AXIS_ENCODER_SOFTWARE);
+		plan = chosen(&software, info, caps, &options, NULL);
+		g_assert_cmpstr(plan->encoder->name, ==, "libx265");
+	}
+
+	/* The setting's words: any case, commas or spaces; an unknown family
+	 * or one named twice is refused, saying which name, never quoting it. */
+	{
+		g_autofree gchar *reason = NULL;
+
+		memset(&options, 0, sizeof(options));
+		g_assert_true(axis_convert_family_order_parse(NULL, options.family_order, &options.n_family_order, NULL));
+		g_assert_cmpuint(options.n_family_order, ==, 0);
+		g_assert_true(axis_convert_family_order_parse(" , ,", options.family_order, &options.n_family_order, NULL));
+		g_assert_cmpuint(options.n_family_order, ==, 0);
+		g_assert_true(axis_convert_family_order_parse("Software,NVENC", options.family_order,
+			&options.n_family_order, NULL));
+		g_assert_cmpuint(options.n_family_order, ==, 2);
+		g_assert_cmpint(options.family_order[1], ==, AXIS_ENCODER_NVENC);
+
+		g_assert_false(axis_convert_family_order_parse("nvenc, quicksync", options.family_order,
+			&options.n_family_order, &reason));
+		g_assert_cmpuint(options.n_family_order, ==, 0);
+		g_assert_cmpstr(reason, ==, "must name only the encoder families software, nvenc and vaapi, separated by "
+			"commas: name 2 is none of them");
+		g_assert_null(strstr(reason, "quicksync"));
+		g_clear_pointer(&reason, g_free);
+		g_assert_false(axis_convert_family_order_parse("vaapi software Vaapi", options.family_order,
+			&options.n_family_order, &reason));
+		g_assert_cmpstr(reason, ==, "must name each encoder family at most once: name 3 repeats an earlier one");
+		g_clear_pointer(&reason, g_free);
+		g_assert_false(axis_convert_family_order_parse("software;nvenc", options.family_order,
+			&options.n_family_order, &reason));
+		g_assert_nonnull(strstr(reason, "name 1 is none of them"));
+	}
+	/* An order not of the table is refused as settings outside it. */
+	{
+		AxisConvertPlan *plan = NULL;
+		AxisConvertRefusal refusal = AXIS_CONVERT_OK;
+
+		memset(&options, 0, sizeof(options));
+		options.family_order[0] = AXIS_ENCODER_NVENC;
+		options.family_order[1] = AXIS_ENCODER_NVENC;
+		options.n_family_order = 2;
+		g_assert_false(axis_convert_plan_build(&def, info, 8 * GB, AXIS_ENCODER_SOFTWARE, caps, &options, &plan,
+			&refusal));
+		g_assert_cmpint(refusal, ==, AXIS_CONVERT_REFUSE_OPTIONS);
+		options.family_order[1] = (AxisEncoderFamily)7;
+		g_assert_false(axis_convert_plan_build(&def, info, 8 * GB, AXIS_ENCODER_SOFTWARE, caps, &options, &plan,
+			&refusal));
+		g_assert_cmpint(refusal, ==, AXIS_CONVERT_REFUSE_OPTIONS);
+		options.n_family_order = 4;
+		g_assert_false(axis_convert_plan_choose(&def, info, 8 * GB, caps, &options, &plan, &refusal, NULL));
+		g_assert_cmpint(refusal, ==, AXIS_CONVERT_REFUSE_OPTIONS);
+		g_assert_null(plan);
+	}
+}
+
+/* ── A machine's load limits ────────────────────────────────────── */
+
+/* @args without its load options (-filter_threads N, -threads N, -hwaccel
+ * X), as a line. */
+static gchar *
+without_load(const gchar *const *args)
+{
+	g_autoptr(GPtrArray) kept = g_ptr_array_new();
+	guint i;
+
+	for (i = 0; args[i] != NULL; i++) {
+		if ((strcmp(args[i], "-filter_threads") == 0 || strcmp(args[i], "-threads") == 0 ||
+		     strcmp(args[i], "-hwaccel") == 0) && args[i + 1] != NULL) {
+			i++;
+			continue;
+		}
+		g_ptr_array_add(kept, (gpointer)args[i]);
+	}
+	g_ptr_array_add(kept, NULL);
+	return g_strjoinv(" ", (gchar **)kept->pdata);
+}
+
+static gchar **
+limited(
+	const AxisConvertPlan *plan,
+	const AxisMediaInfo   *info,
+	guint                  threads,
+	gboolean               gpu,
+	gboolean              *on_gpu
+){
+	AxisConvertLimits limits;
+	gchar **args;
+
+	limits.threads = threads;
+	limits.gpu_decode = gpu;
+	args = axis_convert_args_limit((const gchar *const *)plan->args, info, &limits, on_gpu);
+	g_assert_nonnull(args);
+	g_assert_true(axis_convert_args_limited_valid((const gchar *const *)args, info, NULL));
+	return args;
+}
+
+/* The plan of @family with the software encoders' threads @threads. */
+static AxisConvertPlan *
+build_threads(
+	const AxisProfileDefinition   *def,
+	const AxisMediaInfo           *info,
+	AxisEncoderFamily              family,
+	const AxisEncoderCapabilities *caps,
+	guint                          threads
+){
+	AxisConvertOptions options;
+	AxisConvertPlan *plan = NULL;
+	AxisConvertRefusal refusal = AXIS_CONVERT_OK;
+
+	memset(&options, 0, sizeof(options));
+	options.threads = threads;
+	if (!axis_convert_plan_build(def, info, 8 * GB, family, caps, &options, &plan, &refusal))
+		g_error("no plan: %s", axis_convert_refusal_to_string(refusal));
+	return plan;
+}
+
+/* Spec (worker-protocol, A worker's load limits: Nothing configured): with
+ * no limit the vector is the builder's, argument for argument, for every
+ * family and target; and asking the GPU of a software encoder's vector
+ * changes nothing. */
+static void
+test_limits_none(void)
+{
+	static const gchar *const slugs[] = { "space_saver", "balanced", "max_compat" };
+	static const AxisEncoderFamily families[] = { AXIS_ENCODER_SOFTWARE, AXIS_ENCODER_NVENC, AXIS_ENCODER_VAAPI };
+	g_autoptr(AxisEncoderCapabilities) caps = axis_test_convert_caps_all();
+	g_autoptr(AxisMediaInfo) sdr = film();
+	g_autoptr(AxisMediaInfo) hdr = hdr_film();
+	g_autoptr(AxisMediaInfo) mp4 = mp4_source();
+	guint s;
+	guint f;
+
+	for (s = 0; s < G_N_ELEMENTS(slugs); s++) {
+		const AxisMediaInfo *info = strcmp(slugs[s], "max_compat") == 0 ? mp4 : sdr;
+		AxisProfileDefinition def;
+
+		builtin(slugs[s], &def);
+		for (f = 0; f < G_N_ELEMENTS(families); f++) {
+			g_autoptr(AxisConvertPlan) plan = build(&def, info, 8 * GB, families[f], caps);
+			AxisConvertLimits none;
+			gboolean on_gpu = TRUE;
+			gchar **args;
+
+			args = axis_convert_args_limit((const gchar *const *)plan->args, info, NULL, &on_gpu);
+			g_assert_true(g_strv_equal((const gchar *const *)args, (const gchar *const *)plan->args));
+			g_assert_false(on_gpu);
+			g_strfreev(args);
+			memset(&none, 0, sizeof(none));
+			args = axis_convert_args_limit((const gchar *const *)plan->args, info, &none, NULL);
+			g_assert_true(g_strv_equal((const gchar *const *)args, (const gchar *const *)plan->args));
+			g_strfreev(args);
+			if (families[f] == AXIS_ENCODER_SOFTWARE) {
+				args = limited(plan, info, 0, TRUE, &on_gpu);
+				g_assert_true(g_strv_equal((const gchar *const *)args, (const gchar *const *)plan->args));
+				g_assert_false(on_gpu);
+				g_strfreev(args);
+			}
+		}
+	}
+	{
+		AxisProfileDefinition def;
+		g_autoptr(AxisConvertPlan) plan = NULL;
+		gchar **args;
+
+		builtin("space_saver", &def);
+		plan = build(&def, hdr, 40 * GB, AXIS_ENCODER_SOFTWARE, caps);
+		args = axis_convert_args_limit((const gchar *const *)plan->args, hdr, NULL, NULL);
+		g_assert_true(g_strv_equal((const gchar *const *)args, (const gchar *const *)plan->args));
+		g_strfreev(args);
+	}
+}
+
+/* Spec (worker-protocol, A worker's load limits: The threads): the decoder's
+ * and the filters' threads before the input, and a software encoder's as
+ * the builder writes them; without the load options the vector is the
+ * builder's with that many threads, the smaller number kept where it has
+ * one; out of range is refused. */
+static void
+test_limits_threads(void)
+{
+	static const AxisEncoderFamily families[] = { AXIS_ENCODER_SOFTWARE, AXIS_ENCODER_NVENC, AXIS_ENCODER_VAAPI };
+	g_autoptr(AxisEncoderCapabilities) caps = axis_test_convert_caps_all();
+	g_autoptr(AxisMediaInfo) sdr = film();
+	g_autoptr(AxisMediaInfo) hdr = hdr_film();
+	g_autoptr(AxisMediaInfo) mp4 = mp4_source();
+	AxisProfileDefinition space;
+	AxisProfileDefinition compat;
+	guint f;
+
+	builtin("space_saver", &space);
+	builtin("max_compat", &compat);
+	for (f = 0; f < G_N_ELEMENTS(families); f++) {
+		g_autoptr(AxisConvertPlan) plan = build(&space, sdr, 8 * GB, families[f], caps);
+		g_autoptr(AxisConvertPlan) four = build_threads(&space, sdr, families[f], caps, 4);
+		g_auto(GStrv) args = limited(plan, sdr, 4, FALSE, NULL);
+		g_autofree gchar *line = g_strjoinv(" ", args);
+		g_autofree gchar *rest = without_load((const gchar *const *)args);
+		g_autofree gchar *want = g_strjoinv(" ", four->args);
+
+		g_assert_nonnull(strstr(line, families[f] == AXIS_ENCODER_VAAPI ?
+			"-progress pipe:1 -vaapi_device /dev/dri/renderD128 -filter_threads 4 -threads 4 -protocol_whitelist fd " :
+			"-progress pipe:1 -filter_threads 4 -threads 4 -protocol_whitelist fd "));
+		g_assert_cmpstr(rest, ==, want);
+		/* Not what the builder's grammar alone accepts: a vector a worker
+		 * is given never carries load options. */
+		g_assert_false(axis_convert_args_valid((const gchar *const *)args, sdr, NULL));
+	}
+	/* x265: its pool; HDR10's parameters kept as they were. */
+	{
+		g_autoptr(AxisConvertPlan) plan = build(&space, hdr, 40 * GB, AXIS_ENCODER_SOFTWARE, caps);
+		g_auto(GStrv) args = limited(plan, hdr, 3, FALSE, NULL);
+		g_autofree gchar *line = g_strjoinv(" ", args);
+
+		g_assert_nonnull(strstr(line, ":max-cll=1000,400:pools=3:log-level=error -a53cc:0 1 "));
+	}
+	/* x264: its threads after its own parameters. */
+	{
+		g_autoptr(AxisConvertPlan) plan = build(&compat, mp4, 8 * GB, AXIS_ENCODER_SOFTWARE, caps);
+		g_autoptr(AxisConvertPlan) two = build_threads(&compat, mp4, AXIS_ENCODER_SOFTWARE, caps, 2);
+		g_auto(GStrv) args = limited(plan, mp4, 2, FALSE, NULL);
+		g_autofree gchar *line = g_strjoinv(" ", args);
+		g_autofree gchar *rest = without_load((const gchar *const *)args);
+		g_autofree gchar *want = g_strjoinv(" ", two->args);
+
+		g_assert_nonnull(strstr(line, "colormatrix=bt709:range=tv -threads:0 2 -metadata:s:0 BPS="));
+		g_assert_cmpstr(rest, ==, want);
+	}
+	/* A number the vector has already: the smaller stays. */
+	{
+		g_autoptr(AxisConvertPlan) eight = build_threads(&space, sdr, AXIS_ENCODER_SOFTWARE, caps, 8);
+		g_autoptr(AxisConvertPlan) two = build_threads(&space, sdr, AXIS_ENCODER_SOFTWARE, caps, 2);
+		g_auto(GStrv) lower = limited(eight, sdr, 3, FALSE, NULL);
+		g_auto(GStrv) kept = limited(two, sdr, 3, FALSE, NULL);
+		g_autofree gchar *lower_line = g_strjoinv(" ", lower);
+		g_autofree gchar *kept_line = g_strjoinv(" ", kept);
+
+		g_assert_nonnull(strstr(lower_line, ":pools=3:log-level=error "));
+		g_assert_null(strstr(lower_line, "pools=8"));
+		g_assert_nonnull(strstr(kept_line, ":pools=2:log-level=error "));
+		g_assert_nonnull(strstr(kept_line, " -filter_threads 3 -threads 3 "));
+	}
+	{
+		g_autoptr(AxisConvertPlan) eight = build_threads(&compat, mp4, AXIS_ENCODER_SOFTWARE, caps, 8);
+		g_auto(GStrv) args = limited(eight, mp4, 5, FALSE, NULL);
+		g_autofree gchar *line = g_strjoinv(" ", args);
+
+		g_assert_nonnull(strstr(line, " -threads:0 5 "));
+		g_assert_null(strstr(line, " -threads:0 8 "));
+	}
+	/* Out of range. */
+	{
+		g_autoptr(AxisConvertPlan) plan = build(&space, sdr, 8 * GB, AXIS_ENCODER_SOFTWARE, caps);
+		AxisConvertLimits limits;
+
+		limits.threads = AXIS_CONVERT_MAX_THREADS + 1;
+		limits.gpu_decode = FALSE;
+		g_assert_null(axis_convert_args_limit((const gchar *const *)plan->args, sdr, &limits, NULL));
+		limits.threads = AXIS_CONVERT_MAX_THREADS;
+		{
+			g_auto(GStrv) args = axis_convert_args_limit((const gchar *const *)plan->args, sdr, &limits, NULL);
+
+			g_assert_nonnull(args);
+		}
+	}
+}
+
+/* Spec (worker-protocol, A worker's load limits: Decoding on the GPU): asked
+ * of a hardware encoder's vector, its own GPU decodes, after the threads;
+ * nothing else changes. */
+static void
+test_limits_gpu_decode(void)
+{
+	g_autoptr(AxisEncoderCapabilities) caps = axis_test_convert_caps_all();
+	g_autoptr(AxisMediaInfo) sdr = film();
+	g_autoptr(AxisMediaInfo) hdr = hdr_film();
+	AxisProfileDefinition space;
+	gboolean on_gpu = FALSE;
+
+	builtin("space_saver", &space);
+	{
+		g_autoptr(AxisConvertPlan) plan = build(&space, sdr, 8 * GB, AXIS_ENCODER_NVENC, caps);
+		g_auto(GStrv) args = limited(plan, sdr, 0, TRUE, &on_gpu);
+		g_autofree gchar *line = g_strjoinv(" ", args);
+		g_autofree gchar *rest = without_load((const gchar *const *)args);
+		g_autofree gchar *want = g_strjoinv(" ", plan->args);
+
+		g_assert_true(on_gpu);
+		g_assert_nonnull(strstr(line, "-progress pipe:1 -hwaccel cuda -protocol_whitelist fd "));
+		g_assert_cmpstr(rest, ==, want);
+		g_assert_false(axis_convert_args_valid((const gchar *const *)args, sdr, NULL));
+	}
+	{
+		g_autoptr(AxisConvertPlan) plan = build(&space, hdr, 40 * GB, AXIS_ENCODER_NVENC, caps);
+		g_auto(GStrv) args = limited(plan, hdr, 6, TRUE, &on_gpu);
+		g_autofree gchar *line = g_strjoinv(" ", args);
+		g_autofree gchar *rest = without_load((const gchar *const *)args);
+		g_autofree gchar *want = g_strjoinv(" ", plan->args);
+
+		g_assert_true(on_gpu);
+		g_assert_nonnull(strstr(line, "-progress pipe:1 -filter_threads 6 -threads 6 -hwaccel cuda "
+			"-protocol_whitelist fd "));
+		/* NVENC has no encoder threads of the builder's: the rest is the
+		 * plan's. */
+		g_assert_cmpstr(rest, ==, want);
+	}
+	{
+		g_autoptr(AxisConvertPlan) plan = build(&space, sdr, 8 * GB, AXIS_ENCODER_VAAPI, caps);
+		g_auto(GStrv) args = limited(plan, sdr, 2, TRUE, &on_gpu);
+		g_autofree gchar *line = g_strjoinv(" ", args);
+
+		g_assert_true(on_gpu);
+		g_assert_nonnull(strstr(line, "-vaapi_device /dev/dri/renderD128 -filter_threads 2 -threads 2 -hwaccel vaapi "
+			"-protocol_whitelist fd "));
+	}
+	/* Not asked: no GPU decode for a hardware encoder either. */
+	{
+		g_autoptr(AxisConvertPlan) plan = build(&space, sdr, 8 * GB, AXIS_ENCODER_NVENC, caps);
+		g_auto(GStrv) args = limited(plan, sdr, 0, FALSE, &on_gpu);
+
+		g_assert_false(on_gpu);
+		g_assert_true(g_strv_equal((const gchar *const *)args, (const gchar *const *)plan->args));
+	}
+	/* A software encoder's vector with threads and the GPU asked: threads
+	 * only. */
+	{
+		g_autoptr(AxisConvertPlan) plan = build(&space, sdr, 8 * GB, AXIS_ENCODER_SOFTWARE, caps);
+		g_auto(GStrv) args = limited(plan, sdr, 2, TRUE, &on_gpu);
+		g_autofree gchar *line = g_strjoinv(" ", args);
+
+		g_assert_false(on_gpu);
+		g_assert_null(strstr(line, "-hwaccel"));
+	}
+}
+
+/* The load options' grammar: only in their place, order and range, the GPU
+ * only for its own encoder; a vector that has them already is not one the
+ * builder makes, and is given no more. */
+static void
+test_limits_grammar(void)
+{
+	g_autoptr(AxisEncoderCapabilities) caps = axis_test_convert_caps_all();
+	g_autoptr(AxisMediaInfo) info = film();
+	g_autoptr(AxisConvertPlan) software = NULL;
+	g_autoptr(AxisConvertPlan) nvenc = NULL;
+	g_autoptr(AxisConvertPlan) vaapi = NULL;
+	AxisProfileDefinition def;
+	AxisConvertLimits limits;
+
+	builtin("space_saver", &def);
+	software = build(&def, info, 8 * GB, AXIS_ENCODER_SOFTWARE, caps);
+	nvenc = build(&def, info, 8 * GB, AXIS_ENCODER_NVENC, caps);
+	vaapi = build(&def, info, 8 * GB, AXIS_ENCODER_VAAPI, caps);
+	g_assert_true(axis_convert_args_limited_valid((const gchar *const *)software->args, info, NULL));
+	{
+		static const struct
+		{
+			guint        plan;	/* 0 software, 1 NVENC, 2 VA-API */
+			const gchar *load;	/* inserted before the input */
+		} cases[] = {
+			{ 0, "-hwaccel cuda" },
+			{ 1, "-hwaccel vaapi" },
+			{ 2, "-hwaccel cuda" },
+			{ 1, "-hwaccel qsv" },
+			{ 1, "-hwaccel" },
+			{ 0, "-threads 0" },
+			{ 0, "-threads 65" },
+			{ 0, "-threads 08" },
+			{ 0, "-filter_threads x" },
+			{ 0, "-threads 2 -filter_threads 2" },
+			{ 0, "-threads 2 -threads 2" },
+			{ 1, "-hwaccel cuda -threads 2" },
+			{ 1, "-hwaccel cuda -hwaccel cuda" },
+			{ 0, "-threads:0 2" },
+			{ 1, "-hwaccel_device /dev/dri/renderD128" },
+			{ 1, "-hwaccel_output_format cuda" }
+		};
+		guint c;
+
+		for (c = 0; c < G_N_ELEMENTS(cases); c++) {
+			const AxisConvertPlan *plan = cases[c].plan == 0 ? software : cases[c].plan == 1 ? nvenc : vaapi;
+			g_auto(GStrv) load = g_strsplit(cases[c].load, " ", -1);
+			g_autoptr(GPtrArray) args = g_ptr_array_new();
+			gboolean put = FALSE;
+			g_autofree gchar *problem = NULL;
+			guint i;
+			guint j;
+
+			for (i = 0; plan->args[i] != NULL; i++) {
+				if (!put && strcmp(plan->args[i], "-protocol_whitelist") == 0) {
+					for (j = 0; load[j] != NULL; j++)
+						g_ptr_array_add(args, load[j]);
+					put = TRUE;
+				}
+				g_ptr_array_add(args, plan->args[i]);
+			}
+			g_ptr_array_add(args, NULL);
+			if (axis_convert_args_limited_valid((const gchar *const *)args->pdata, info, &problem))
+				g_error("load options not of the grammar accepted: %s", cases[c].load);
+			g_assert_nonnull(problem);
+		}
+	}
+	/* Load options after the input. */
+	{
+		g_autoptr(GPtrArray) args = g_ptr_array_new();
+		guint i;
+
+		for (i = 0; nvenc->args[i] != NULL; i++) {
+			g_ptr_array_add(args, nvenc->args[i]);
+			if (strcmp(nvenc->args[i], "fd:") == 0 && i < 20) {
+				g_ptr_array_add(args, (gpointer)"-hwaccel");
+				g_ptr_array_add(args, (gpointer)"cuda");
+			}
+		}
+		g_ptr_array_add(args, NULL);
+		g_assert_false(axis_convert_args_limited_valid((const gchar *const *)args->pdata, info, NULL));
+	}
+	/* A vector that has them already is given none. */
+	{
+		g_auto(GStrv) once = limited(nvenc, info, 2, TRUE, NULL);
+
+		limits.threads = 2;
+		limits.gpu_decode = TRUE;
+		g_assert_null(axis_convert_args_limit((const gchar *const *)once, info, &limits, NULL));
+		limits.threads = 0;
+		limits.gpu_decode = FALSE;
+		g_assert_null(axis_convert_args_limit((const gchar *const *)once, info, &limits, NULL));
+	}
+	g_assert_null(axis_convert_args_limit(NULL, info, NULL, NULL));
+	g_assert_false(axis_convert_args_limited_valid(NULL, info, NULL));
+}
+
 /* ── Progress ───────────────────────────────────────────────────── */
 
 static void
@@ -2014,6 +2574,11 @@ main(int argc, char **argv)
 	g_test_add_func("/convert/plan/colour/by-meaning", test_colour_meaning);
 	g_test_add_func("/convert/plan/colour/hdr-class", test_colour_hdr_class);
 	g_test_add_func("/convert/plan/args-grammar", test_args_grammar);
+	g_test_add_func("/convert/plan/family-order", test_family_order);
+	g_test_add_func("/convert/plan/limits/none", test_limits_none);
+	g_test_add_func("/convert/plan/limits/threads", test_limits_threads);
+	g_test_add_func("/convert/plan/limits/gpu-decode", test_limits_gpu_decode);
+	g_test_add_func("/convert/plan/limits/grammar", test_limits_grammar);
 	g_test_add_func("/convert/progress/half-way", test_progress_half_way);
 	g_test_add_func("/convert/progress/unknown-duration", test_progress_unknown_duration);
 	g_test_add_func("/convert/progress/hostile", test_progress_hostile);

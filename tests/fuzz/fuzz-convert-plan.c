@@ -28,7 +28,11 @@
  *  - a vector changed anywhere that the grammar still accepts is still
  *    safe: one input and one output, both descriptors with only `fd`
  *    allowed, every map a stream of the file, only options the builder
- *    uses, nothing of the file and no path.
+ *    uses, nothing of the file and no path; the same holds for the grammar
+ *    with a machine's load options;
+ *  - a machine's load limits on a plan's vector give a vector of that
+ *    grammar, the plan's own when nothing is limited, the GPU only for a
+ *    hardware encoder, and none for threads out of range.
  *
  * The checks are written from the specification, apart from the builder;
  * they share its colour name table and format whitelist only.
@@ -1277,7 +1281,8 @@ static const gchar *const tokens[] = {
 	"passthrough", "matroska", "mp4", "mpegts", "-vaapi_device", "/dev/dri/renderD128", "/dev/dri/../sda", "-progress",
 	"-loglevel", "error", "-nostdin", "", "a b", "-attach", "-map_metadata", "-map_chapters", "0", "-b:1", "96000",
 	"-ac:1", "2", "-threads:0", "64", "setparams=range=pc", "format=nv12,hwupload", "-filter:0", "-pix_fmt:0",
-	"yuv420p", "-format_whitelist", "concat", "-c", "-c:v", "libx265", "-preset:0", "medium"
+	"yuv420p", "-format_whitelist", "concat", "-c", "-c:v", "libx265", "-preset:0", "medium", "-threads",
+	"-filter_threads", "-hwaccel", "cuda", "vaapi", "qsv", "8", "65", "-hwaccel_output_format"
 };
 
 static gboolean
@@ -1318,7 +1323,7 @@ check_safe(
 	static const gchar *const flags[] = { "-nostdin", "-hide_banner", "-nostats", NULL };
 	static const gchar *const valued[] = {
 		"-loglevel", "-progress", "-vaapi_device", "-protocol_whitelist", "-format_whitelist", "-fd", "-i", "-map",
-		"-map_chapters", "-map_metadata", "-default_mode", "-f", NULL
+		"-map_chapters", "-map_metadata", "-default_mode", "-f", "-filter_threads", "-threads", "-hwaccel", NULL
 	};
 	static const gchar *const per_stream[] = {
 		"c", "filter", "pix_fmt", "preset", "crf", "cq", "qp", "rc", "rc_mode", "b", "ac", "x265-params",
@@ -1377,6 +1382,12 @@ check_safe(
 			} else if (strcmp(a, "-f") == 0) {
 				if (strcmp(v, "matroska") != 0 && strcmp(v, "mp4") != 0)
 					unsafe("another output format");
+			} else if (strcmp(a, "-filter_threads") == 0 || strcmp(a, "-threads") == 0) {
+				if (inputs > 0 || !digits(v) || strlen(v) > 2 || v[0] == '0' || g_ascii_strtoull(v, NULL, 10) > 64)
+					unsafe("a number of threads out of range, or given after the input");
+			} else if (strcmp(a, "-hwaccel") == 0) {
+				if (inputs > 0 || (strcmp(v, "cuda") != 0 && strcmp(v, "vaapi") != 0))
+					unsafe("another way of decoding on the GPU, or given after the input");
 			}
 			i += 2;
 			continue;
@@ -1451,9 +1462,65 @@ check_changed(
 		}
 	}
 	g_ptr_array_add(v, NULL);
-	if (axis_convert_args_valid((const gchar *const *)v->pdata, info, NULL))
+	if (axis_convert_args_valid((const gchar *const *)v->pdata, info, NULL)) {
+		AxisConvertLimits limits;
+		gchar **more;
+
+		check_safe((const gchar *const *)v->pdata, info);
+		/* A vector the grammar accepts takes a machine's limits. */
+		limits.threads = 1 + axis_gen_pick(in, AXIS_CONVERT_MAX_THREADS);
+		limits.gpu_decode = axis_gen_pick(in, 2) == 0;
+		more = axis_convert_args_limit((const gchar *const *)v->pdata, info, &limits, NULL);
+		if (more == NULL || !axis_convert_args_limited_valid((const gchar *const *)more, info, NULL))
+			broken("a vector of the grammar that a machine's limits refuse, or make into another grammar's");
+		check_safe((const gchar *const *)more, info);
+		g_strfreev(more);
+	}
+	if (axis_convert_args_limited_valid((const gchar *const *)v->pdata, info, NULL))
 		check_safe((const gchar *const *)v->pdata, info);
 	g_ptr_array_free(v, TRUE);
+}
+
+/* A machine's load limits on the plan's own vector. */
+static void
+check_limits(
+	AxisGenInput          *in,
+	const AxisConvertPlan *plan,
+	const AxisMediaInfo   *info
+){
+	static const guint threads[] = { 0, 1, 4, 64, 65 };
+	AxisConvertLimits limits;
+	gboolean hardware = plan->encoder->family != AXIS_ENCODER_SOFTWARE;
+	gboolean on_gpu = FALSE;
+	gchar **args;
+	guint added;
+
+	limits.threads = threads[axis_gen_pick(in, G_N_ELEMENTS(threads))];
+	limits.gpu_decode = axis_gen_pick(in, 2) == 0;
+	args = axis_convert_args_limit((const gchar *const *)plan->args, info, &limits, &on_gpu);
+	if (limits.threads > AXIS_CONVERT_MAX_THREADS) {
+		if (args != NULL || on_gpu)
+			broken("threads out of range taken");
+		return;
+	}
+	if (args == NULL)
+		broken("a plan's vector that a machine's limits refuse");
+	if (!axis_convert_args_limited_valid((const gchar *const *)args, info, NULL))
+		broken("a plan's vector limited out of the grammar");
+	if (on_gpu != (limits.gpu_decode && hardware))
+		broken("the GPU decoding for a software encoder, or not when asked of a hardware one");
+	check_safe((const gchar *const *)args, info);
+	/* Only the load options are added, and x264's threads where it has
+	 * none. */
+	added = (limits.threads > 0 ? 4 : 0) + (on_gpu ? 2 : 0);
+	if (limits.threads > 0 && strcmp(plan->encoder->name, "libx264") == 0 &&
+	    !g_strv_contains((const gchar *const *)plan->args, "-threads:0"))
+		added += 2;
+	if (g_strv_length(args) != g_strv_length(plan->args) + added)
+		broken("a machine's limits that change more than their own options");
+	if (limits.threads == 0 && !on_gpu && !g_strv_equal((const gchar *const *)args, (const gchar *const *)plan->args))
+		broken("nothing limited, yet not the plan's own vector");
+	g_strfreev(args);
 }
 
 /* ── The target ─────────────────────────────────────────────────── */
@@ -1514,6 +1581,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		check_plan(&def, info, family, caps, plan);
 		check_output(&in, plan);
 		check_changed(&in, plan, info);
+		check_limits(&in, plan, info);
 	}
 
 	/* Choosing: the plan of the first family of the profile's that has

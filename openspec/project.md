@@ -230,7 +230,7 @@ What 1.0 holds, decided with the owner on 2026-11-28. "In" is built before the r
 | 9 | Database resilience 5: `axisd --check-database` | Medium | Built 2026-11-29 (`check-database-and-database-page`). |
 | 10 | Database resilience 6: a Database page under System | Small | Built 2026-11-29 (`check-database-and-database-page`). |
 | 11 | File preview: play a file or a trial in the browser, with byte ranges and no script | Medium | Asked for by the owner; it ends the search for trial files on a disk. Built 2026-11-28 (`add-file-preview`); not yet tried in a real browser. |
-| 12 | Worker load limits: decode on the GPU or cap ffmpeg's threads; the order of encoder families as a setting | Small | |
+| 12 | Worker load limits: decode on the GPU or cap ffmpeg's threads; the order of encoder families as a setting | Small | Built 2026-11-29 (`worker-load-limits`); no GPU has decoded a file for Axis yet. |
 | 13 | Needs attention: the ten missing sources of notices | Medium | Telling a person outside Axis (webhook, push, e-mail) is Later. |
 | 14 | Migration: the strict check for a Sonarr without a TheTVDB key, the links to the Migrate page, starting held titles | Medium | |
 | 15 | Downloads page: the stray-download check for series | Small | |
@@ -280,7 +280,7 @@ Replication, high availability and point-in-time recovery are not goals.
 
 ### Conversion
 
-- **Worker load limits.** Decode on the GPU as well, or cap ffmpeg's threads, so that an encode does not saturate a weak CPU. Make the order of encoder families a setting.
+- **Worker load limits.** Decode on the GPU as well, or cap ffmpeg's threads, so that an encode does not saturate a weak CPU. Make the order of encoder families a setting. Built by the change `worker-load-limits`: a worker's `ffmpeg_threads` and `decode_on_gpu`, and the setting `convert.encoder_order`.
 - **Canary and watch.** A small sample set for each new target (SDR 1080p, HDR10 4K, a file with several audio tracks, one with image subtitles) that you play on your real devices before the profile is unlocked, and a watch on the media server for a rise in server-side conversions of files Axis made.
 - **Audio conversion.** Music and audiobooks through the same profiles, runs and checks. An album converts as a unit. Tags, cover art and gapless information are carried over and compared. Lossy to lossy is never the default. Built-in families: keep lossless, space saver (Opus), maximum compatibility (MP3 or AAC), and audiobooks.
 - **File preview.** A file handler with byte ranges, to play a file or a trial in the browser. It needs no script. A playback module could grow from it; replacing a media server is not a goal.
@@ -601,6 +601,7 @@ Three phrases are used with a fixed meaning:
 
 - The hardware encoders (`hevc_nvenc`, `h264_nvenc`, `hevc_vaapi`, `h264_vaapi`) are run by the tests only on request (`make check-hwenc`). They have produced files with ffmpeg 8.1 on one-second clips, where both HEVC hardware encoders kept 10 bits, colour and exact HDR10 values. They have not run with ffmpeg 7.1 or inside the container image. Each worker's capability check decides what it offers.
 - The hardware encoders' quality mappings are priors, never compared for picture quality.
+- **Order of encoder families** (`convert.encoder_order`) changes which encoder a conversion uses, and so its file: the profile's quality level is the same, but each family's number for it is a prior. A conversion run with the order set has not run on real hardware. The estimates do not follow the setting; they assume the encoder of `estimate.encoder`.
 - No encoder option states HDR10 values for the hardware encoders. They pass on what the source frames carry and write it at keyframes but not in the stream header; players read the container's values, which are present.
 - Found by experiment and worth remembering: MP4 `+faststart` with output to a descriptor writes a corrupt file and still exits 0 (not used); the `-color_primaries` and `-color_trc` output options carry nothing (a filter on the frames does); x265 told that a file is HDR10 without light levels writes zeros.
 - The image is about 560 MB, nearly all of it ffmpeg and its dependencies. Its ffmpeg has the NVENC encoders compiled in; using them needs GPU pass-through to a worker.
@@ -644,7 +645,10 @@ Three phrases are used with a fixed meaning:
 - Wrong worker tokens are throttled by client address. Behind a reverse proxy that is not listed in `server.trusted_proxies`, every worker shares the proxy's address, and one misconfigured worker can get the others throttled for a time.
 - A worker token is a bearer secret. Whoever holds it can claim work and read job descriptions (paths relative to a volume, stream facts), though not media. The daemon speaks plain HTTP, so across a network the token needs TLS at a reverse proxy. The worker refuses unencrypted addresses that are not loopback unless told otherwise.
 - A worker reaches media through a mount that is checked by content. A mount that hangs when the worker starts does not block its registration, and a job whose thread does not end is abandoned safely. A worker pauses itself after an encoder crash.
-- A worker cannot yet limit ffmpeg's threads or decode on the GPU, so a software decode can saturate a weak CPU. See the roadmap.
+- A worker's `ffmpeg_threads` caps each of ffmpeg's decoder, filters and software encoder, not the machine: an encode can keep about three times that many threads busy. A CPU limit on the container caps the whole. The sample measurement keeps its own four encoder threads and the capability measurement its two.
+- `decode_on_gpu` has run only with a stand-in for ffmpeg: no GPU has decoded a file for Axis, with NVDEC or VA-API, and no fallback was caused by a real device that was missing. Believed, not run: ffmpeg decodes on the processor a stream whose codec or profile the GPU's decoder does not take, and an HDR10 source's static values survive a GPU decode (check 4 compares them). A software encoder's conversion never decodes on the GPU, and the decoded frames always come back to memory.
+- When ffmpeg fails while the GPU decodes, the file is converted again with the processor decoding, with the encode's whole time limit, so a file whose GPU decode fails late takes up to twice as long. Only an exit with an error status is run again: a crash pauses the worker as before.
+- The daemon is not told a worker's load limits (that would be a new member of the protocol): the Workers page does not show them, the attach guide does not offer them, and a conversion records the vector the daemon gave, not the load options the worker added. The worker writes them in its log at start.
 - The Compose example's worker service has not been started by a Compose front end.
 
 ### Deployment

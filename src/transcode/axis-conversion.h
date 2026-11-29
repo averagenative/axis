@@ -94,6 +94,7 @@ G_BEGIN_DECLS
 #define AXIS_CONVERSION_SETTING_FFMPEG           "convert.ffmpeg_path"
 #define AXIS_CONVERSION_SETTING_FFPROBE          "convert.ffprobe_path"
 #define AXIS_CONVERSION_SETTING_PRESET           "convert.software_preset"
+#define AXIS_CONVERSION_SETTING_ENCODER_ORDER    "convert.encoder_order"
 #define AXIS_CONVERSION_SETTING_CHECKS_WHERE     "convert.checks_where"
 #define AXIS_CONVERSION_SETTING_WAIT_AFTER_START "convert.wait_after_start"
 #define AXIS_CONVERSION_SETTING_CHECK_THREADS    "convert.check_threads"

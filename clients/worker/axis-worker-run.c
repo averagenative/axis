@@ -938,6 +938,8 @@ start_job(
 	run->ffmpeg = g_strdupv(w->config->ffmpeg);
 	run->ffprobe = g_strdupv(w->config->ffprobe);
 	run->skip_families = w->config->skip_families;
+	run->ffmpeg_threads = w->config->ffmpeg_threads;
+	run->decode_on_gpu = w->config->decode_on_gpu;
 	run->retry = TRUE;
 	run->output_area = -1;
 	run->output_anchor = -1;

@@ -853,6 +853,30 @@ in `AXIS_TRUSTED_PROXIES` so that the throttle on wrong tokens counts per
 worker. A GPU: add `nvenc` or `vaapi` to `AXIS_WORKER_ENCODER_FAMILIES` and
 give the container the device (commented lines in the examples).
 
+Two options keep an encode from taking the whole machine; neither changes
+what Axis makes, and with neither set the worker runs exactly the command
+Axis sends:
+
+- `AXIS_WORKER_FFMPEG_THREADS` (`ffmpeg_threads`), 1 to 64: at most that
+  many threads for each of ffmpeg's decoder, its filters and a software
+  encoder, in conversions and in the checks the worker measures. Unset by
+  default, which leaves ffmpeg its own choice (about one thread per
+  processor for each). It caps each part, not the container: for that, give
+  the container a CPU limit as well.
+- `AXIS_WORKER_DECODE_ON_GPU` (`decode_on_gpu`), `true` or `false`
+  (default): a conversion with a GPU encoder decodes the source on that GPU
+  too. ffmpeg decodes a stream it cannot decode there on the processor, and
+  when ffmpeg fails while the GPU decodes, the worker converts the file again
+  at once with the processor decoding. A crash pauses the worker as before.
+
+Which encoder families a conversion tries first is a setting of Axis, not
+of the worker: **Order of encoder families** (`convert.encoder_order`),
+such as `nvenc, vaapi, software`. Empty, the default, keeps each conversion
+profile's own order, in which every built-in profile tries software first.
+With the order set, a worker can be allowed `nvenc,software` and use its GPU
+first ([Choose which encoders a conversion tries
+first](../docs/11-run-conversions-on-a-worker.md#choose-which-encoders-a-conversion-tries-first)).
+
 On another machine it reaches the disks through a mount of them, at paths
 of its own (it finds each disk by its marker). NFS keeps file identities
 (the server's inode numbers and times to the nanosecond), so the worker
