@@ -160,10 +160,11 @@ standing_read(
 	return TRUE;
 }
 
-/* An owner with no parts: a download of its title that is still at a client
- * and that none of the grabs in the way follows (the module counts it as in
- * flight: its claim refuses while it is there).  *@stray: (nullable) its
- * release and client, in words. */
+/* A download of the owner's title that is still at a client and that none of
+ * the owner's grabs follows: a grab of a movie, or of a series (one download
+ * of a season pack serves its episodes and is one download, followed by its
+ * one grab).  The module counts it as in flight: its claim refuses while it
+ * is there.  *@stray: (nullable) its release and client, in words. */
 static gboolean
 stray_download(
 	AxisAcquire      *self,
@@ -246,9 +247,14 @@ axis_acquire_standing_fill(
 	}
 	if (!standing_read(self, conn, want->owner_id, candidate, standing, error))
 		return FALSE;
-	/* (An owner with parts says what is in flight itself: its standing().) */
-	if (self->info->standing == NULL && standing->len == 1 && !stray_download(self, conn, want, &stray, error))
+	if (standing->len <= 1 && !stray_download(self, conn, want, &stray, error))
 		return FALSE;
+	/* No grab to name and nothing in flight by the module's facts (a series'
+	 * facts are its episodes'): a stray download is all that is in the way. */
+	if (standing->len == 0 && !want->in_flight && preview->flying == NULL && stray != NULL)
+		preview->flying = g_strdup_printf("A download of the %s is still at a download client (%s), which no grab "
+			"follows any more. Axis does not grab it again while that one is there. Remove it on the Downloads page "
+			"first, then grab this release.", noun, stray);
 	if (standing->len == 0 && !want->in_flight && preview->flying == NULL)
 		return TRUE;
 

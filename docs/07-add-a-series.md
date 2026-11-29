@@ -596,6 +596,15 @@ while two of its episodes are downloading as two releases, the page names
 each download with its episodes and offers no replace. Give up on each of
 them on the **Downloads** page first, then grab the pack.
 
+A series has the same check as a movie for a download that no grab follows. If
+another download of the series is still at a download client, and Axis no longer
+follows it with a grab, the page does not offer the replace. It names that
+download and says "another download of the series is still at a download client
+...". A season pack is one download, however many episodes it holds, so it never
+counts. Select **Open the Downloads page** and remove the other download first.
+Axis grabs nothing for the series while it is there. If it is the only download
+left, the page says so in the same way and offers nothing.
+
 A download that has arrived is not replaced: the page says so and leads to
 its import. What the page says when the client cannot be asked or cannot
 remove the old download, when the new release cannot be sent, or when the
