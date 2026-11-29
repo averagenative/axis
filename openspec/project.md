@@ -219,7 +219,7 @@ What 1.0 holds, decided with the owner on 2026-11-28. "In" is built before the r
 | 2 | The Kubernetes example applied to a real cluster (task 4.16 of `add-request-portal`) | Small | Done 2026-11-28: applied to a one-node kind cluster, NetworkPolicies exercised. |
 | 3 | The crash of 2026-11-27 (a segmentation fault in a pool thread, no report): found and fixed, or shown not to come back | Unknown | Crash reports are in the log since `decb8fb`. Hunted on 2026-11-28 by reading and under the sanitizers: not found; it waits for a report or a core dump. |
 | 4 | Logging: the level changed while Axis runs (a setting), milliseconds in the time stamp | Small | Debug lines are added area by area as each is touched. |
-| 5 | Database resilience 1: timeouts and retries | Medium | |
+| 5 | Database resilience 1: timeouts and retries | Medium | Built and reviewed 2026-11-28 (`timeouts-and-retries`). |
 | 6 | Database resilience 2: disk steps that survive a lost commit | Medium | |
 | 7 | Database resilience 3: a schema check at start | Small | |
 | 8 | Database resilience 4: foreign-key indexes, retention for search history | Small | |
