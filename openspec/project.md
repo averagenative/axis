@@ -217,7 +217,7 @@ What 1.0 holds, decided with the owner on 2026-11-28. "In" is built before the r
 |---|---|---|---|
 | 1 | Request portal: the independent security review (section 5 of `add-request-portal`) and its fixes | Medium | Done 2026-11-28: code reading (six findings, all fixed with tests) and live attack (none), by automated reviewers; no person has reviewed it. |
 | 2 | The Kubernetes example applied to a real cluster (task 4.16 of `add-request-portal`) | Small | Done 2026-11-28: applied to a one-node kind cluster, NetworkPolicies exercised. |
-| 3 | The crash of 2026-11-27 (a segmentation fault in a pool thread, no report): found and fixed, or shown not to come back | Unknown | Crash reports are in the log since `decb8fb`. |
+| 3 | The crash of 2026-11-27 (a segmentation fault in a pool thread, no report): found and fixed, or shown not to come back | Unknown | Crash reports are in the log since `decb8fb`. Hunted on 2026-11-28 by reading and under the sanitizers: not found; it waits for a report or a core dump. |
 | 4 | Logging: the level changed while Axis runs (a setting), milliseconds in the time stamp | Small | Debug lines are added area by area as each is touched. |
 | 5 | Database resilience 1: timeouts and retries | Medium | |
 | 6 | Database resilience 2: disk steps that survive a lost commit | Medium | |
@@ -225,7 +225,7 @@ What 1.0 holds, decided with the owner on 2026-11-28. "In" is built before the r
 | 8 | Database resilience 4: foreign-key indexes, retention for search history | Small | |
 | 9 | Database resilience 5: `axisd --check-database` | Medium | |
 | 10 | Database resilience 6: a Database page under System | Small | |
-| 11 | File preview: play a file or a trial in the browser, with byte ranges and no script | Medium | Asked for by the owner; it ends the search for trial files on a disk. |
+| 11 | File preview: play a file or a trial in the browser, with byte ranges and no script | Medium | Asked for by the owner; it ends the search for trial files on a disk. Built 2026-11-28 (`add-file-preview`); not yet tried in a real browser. |
 | 12 | Worker load limits: decode on the GPU or cap ffmpeg's threads; the order of encoder families as a setting | Small | |
 | 13 | Needs attention: the ten missing sources of notices | Medium | Telling a person outside Axis (webhook, push, e-mail) is Later. |
 | 14 | Migration: the strict check for a Sonarr without a TheTVDB key, the links to the Migrate page, starting held titles | Medium | |
