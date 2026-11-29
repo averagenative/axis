@@ -22,12 +22,15 @@
  * request to an address is system/status, and nothing else is asked until
  * that answer names the app the connection was made for.
  *
- * A series from Sonarr is matched by its TheTVDB identifier and would follow
- * TheTVDB's aired order (%AXIS_ARR_SERIES_SOURCE), the numbering Sonarr's
- * seasons, episodes and monitoring are in.  While Axis has no TheTVDB key no
- * series is brought: a reading of a Sonarr is refused saying so, and a plan
- * read before the key went skips every series for that reason
- * (axis_arr_series_ready()).
+ * A series from Sonarr is matched by its TheTVDB identifier.  While Axis has
+ * a TheTVDB key it follows TheTVDB's aired order (%AXIS_ARR_SERIES_SOURCE),
+ * the numbering Sonarr's seasons, episodes and monitoring are in.  Without
+ * one it follows the details provider's own numbering (TMDb's), and only
+ * when the strict check passes (axis-arr-numbering.c): every episode Sonarr
+ * monitors or has a file for is at the same season and number there with
+ * the same air date, and no aired episode of the provider's that the series
+ * would monitor is missing from Sonarr's list.  Any other series is skipped
+ * with the episode at fault (axis_arr_series_tvdb()).
  *
  *  - A connection (arr_source) is an app, a name, an address and an API key.
  *    The key is a secret: stored in a table of its own, read in one place
@@ -117,8 +120,14 @@ G_BEGIN_DECLS
 #define AXIS_ARR_PLAN_MAX_EPISODES    1000000
 #define AXIS_ARR_PLAN_MAX_FILES       500000
 
-/* The source of numbering a series brought from Sonarr follows
- * (series.episode_source): TheTVDB's aired order. */
+/* Without a TheTVDB key, a reading asks the details provider for the
+ * episodes of at most this many seasons in all, and of at most this many
+ * seasons of one series (design.md of migrate-without-tvdb-key). */
+#define AXIS_ARR_SEASONS_MAX       20000
+#define AXIS_ARR_SEASONS_A_SERIES  200
+
+/* The source of numbering a series brought from Sonarr follows while Axis
+ * has a TheTVDB key (series.episode_source): TheTVDB's aired order. */
 #define AXIS_ARR_SERIES_SOURCE     "tvdb"
 /* ... and the metadata provider whose numbering that is. */
 #define AXIS_ARR_SERIES_PROVIDER   "tvdb"
@@ -163,8 +172,7 @@ typedef enum
 	AXIS_ARR_ERROR_CANCELLED,
 	AXIS_ARR_ERROR_FAILED,
 	AXIS_ARR_ERROR_STALE,		/* the preview changed since its confirmation was shown */
-	AXIS_ARR_ERROR_NEEDS_TICK,	/* Radarr did not answer: the person's statement is needed */
-	AXIS_ARR_ERROR_NO_TVDB_KEY	/* a Sonarr cannot be read: Axis has no TheTVDB key */
+	AXIS_ARR_ERROR_NEEDS_TICK	/* Radarr did not answer: the person's statement is needed */
 } AxisArrError;
 
 GQuark
@@ -229,15 +237,17 @@ axis_arr_set_tuning(
 );
 
 /**
- * axis_arr_series_ready:
+ * axis_arr_series_tvdb:
  *
- * Whether series can be brought from a Sonarr now: Axis has a TheTVDB key
- * (metadata.tvdb_key; the provider is offered).  Without one the reading of a
- * Sonarr is not offered and is refused, and the preview skips every series
- * as "No TheTVDB key in Axis".  Any thread.
+ * Which numbering a Sonarr's series come under now: TheTVDB's aired order
+ * while Axis has a TheTVDB key (metadata.tvdb_key; the provider is offered),
+ * else the details provider's own numbering under the strict check.  A
+ * reading asks for what the numbering of the moment needs, and the preview
+ * and the run decide by the numbering of the moment (a confirmation is of
+ * it).  Any thread.
  */
 gboolean
-axis_arr_series_ready(AxisArr *self);
+axis_arr_series_tvdb(AxisArr *self);
 
 /* ── Connections ────────────────────────────────────────────────── */
 
@@ -409,8 +419,9 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisArrPlan, axis_arr_plan_free)
  *
  * Queues the job arr.read for the connection, one at a time (its
  * de-duplication key): %AXIS_ARR_ERROR_BUSY when one is queued or running.
- * A Sonarr is not read while Axis has no TheTVDB key
- * (%AXIS_ARR_ERROR_NO_TVDB_KEY): nothing is asked of it and no plan is made.
+ * A Sonarr is read whether or not Axis has a TheTVDB key: without one the
+ * reading asks the details provider for each matched series' own episodes,
+ * which the strict check compares with Sonarr's.
  */
 gboolean
 axis_arr_request_read(
@@ -468,8 +479,10 @@ typedef enum
 	AXIS_ARR_SKIP_PROFILE,
 	AXIS_ARR_SKIP_FOLDER,
 	AXIS_ARR_SKIP_OFFLINE,
-	/* A series only (decided after "twice" and before the identifier). */
-	AXIS_ARR_SKIP_NO_TVDB_KEY,	/* Axis has no TheTVDB key: no series is brought */
+	/* A series only.  Without a TheTVDB key: the strict check found an episode
+	 * that does not agree (decided after "removed"; the row's detail says
+	 * which, axis_arr_fault_text()). */
+	AXIS_ARR_SKIP_NUMBERING,
 	AXIS_ARR_SKIP_NOT_LISTED,	/* TheTVDB's aired order does not list it */
 	/* A kind of series Axis does not know (decided after the key).  A series
 	 * Sonarr has as anime is no reason: it is brought as any series, and is of
@@ -619,7 +632,9 @@ typedef struct
 	guint        seq;	/* its place in the app's list, from 1 */
 	AxisArrSkip  skip;
 	gchar       *detail;	/* the disk's name, for %AXIS_ARR_SKIP_OFFLINE; "anime" for an anime series
-	                        * of an older plan, for %AXIS_ARR_SKIP_NOT_LOOKED_UP */
+	                        * of an older plan, and "episodes" for a series whose provider's
+	                        * episodes were not read, for %AXIS_ARR_SKIP_NOT_LOOKED_UP; the
+	                        * episode at fault, for %AXIS_ARR_SKIP_NUMBERING */
 	gint64       title_id;	/* the stored title, for a link; 0 for none */
 } AxisArrSkipRow;
 
@@ -734,10 +749,11 @@ typedef struct
 	/* (nullable) The plan and the choices alone: what a run holds to while
 	 * it works (its counts change as it brings). */
 	gchar         *choices;
-	/* A Sonarr's: whether series can be brought now (axis_arr_series_ready());
-	 * what its lists held in all, and of the series that would be brought;
-	 * and one page of those series. */
-	gboolean       series_ready;
+	/* A Sonarr's: whether its series come under TheTVDB's aired order now
+	 * (axis_arr_series_tvdb()), else under the provider's own numbering and
+	 * the strict check; what its lists held in all, and of the series that
+	 * would be brought; and one page of those series. */
+	gboolean       series_tvdb;
 	guint          n_series_read;		/* series whose two lists were read */
 	guint          n_episodes;
 	guint          n_episodes_monitored;
@@ -905,8 +921,8 @@ axis_arr_upgrades_never(AxisArr *self);
  * library holds changed since the page was made), %AXIS_ARR_ERROR_INVALID
  * when there is nothing to bring, %AXIS_ARR_ERROR_BUSY when a run of the
  * connection is queued or running, %AXIS_ARR_ERROR_FAILED when the module of
- * the connection's app is not there, and %AXIS_ARR_ERROR_NO_TVDB_KEY for a
- * Sonarr while Axis has no TheTVDB key.
+ * the connection's app is not there.  The numbering a Sonarr's series come
+ * under is part of the choices the digest is of.
  *
  * @start: (nullable): the value the tick "Start searching for these as soon
  * as they are brought over" was posted with; %NULL or empty: not ticked.  The
@@ -970,11 +986,15 @@ axis_arr_run_apply(
 	" WHERE wmf.movie_id = " m ".id AND wlf.state = 'present')"
 #define AXIS_ARR_MOVIE_WAITS_SQL(m) \
 	"(" m ".search_hold = 'brought' AND " m ".monitored AND NOT " AXIS_ARR_MOVIE_HAS_FILE_SQL(m) ")"
-#define AXIS_ARR_SERIES_WAITS_SQL(s) \
-	"(" s ".search_hold = 'brought' AND EXISTS (SELECT 1 FROM series_episode wse WHERE wse.series_id = " s ".id" \
+/* (A series has a monitored episode, not gone and not held apart, without a
+ * file present: whatever its own hold.) */
+#define AXIS_ARR_SERIES_MISSING_SQL(s) \
+	"EXISTS (SELECT 1 FROM series_episode wse WHERE wse.series_id = " s ".id" \
 	" AND wse.gone_at IS NULL AND wse.monitored AND wse.search_hold IS NULL AND NOT EXISTS (SELECT 1" \
 	" FROM series_file_episode wsfe JOIN library_file wsl ON wsl.id = wsfe.file_id AND wsl.state = 'present'" \
-	" WHERE wsfe.episode_id = wse.id)))"
+	" WHERE wsfe.episode_id = wse.id))"
+#define AXIS_ARR_SERIES_WAITS_SQL(s) \
+	"(" s ".search_hold = 'brought' AND " AXIS_ARR_SERIES_MISSING_SQL(s) ")"
 
 /**
  * AxisArrRun:
@@ -1247,6 +1267,101 @@ axis_arr_release_kept(
 	const gchar     *user,
 	AxisArrRelease **release,
 	GError         **error
+);
+
+/* ── The held titles of a connection that was forgotten ─────────── */
+
+/*
+ * "Forget this connection" deletes what the connection brought
+ * (arr_brought) and leaves the titles as they are, holds included.  A title
+ * held as brought (or as downloading) that no connection's row names any
+ * more is a forgotten connection's: these start them all in one step, as
+ * "Start searching" does for a connection, with what cannot be done without
+ * one said.  With no connection there is no download queue to read, so
+ * starting always needs the person's statement that Radarr and Sonarr are
+ * stopped or no longer monitor these titles.  A movie or an episode held
+ * because the app had a file Axis does not see stays held.
+ */
+#define AXIS_ARR_FORGOTTEN_MOVIE_SQL(m) \
+	"(" m ".search_hold IN ('" AXIS_MOVIE_HOLD_BROUGHT "', '" AXIS_MOVIE_HOLD_DOWNLOADING "') AND NOT EXISTS" \
+	" (SELECT 1 FROM arr_brought fb WHERE fb.movie_id = " m ".id))"
+#define AXIS_ARR_FORGOTTEN_SERIES_SQL(s) \
+	"(" s ".search_hold IN ('" AXIS_TV_HOLD_BROUGHT "', '" AXIS_TV_HOLD_DOWNLOADING "') AND NOT EXISTS" \
+	" (SELECT 1 FROM arr_brought fb WHERE fb.series_id = " s ".id))"
+
+/**
+ * AxisArrForgotten:
+ * @n_movies, @n_series: the held titles no connection names
+ * @n_movies_missing: of the movies, those monitored and without a file: what
+ *   the scheduler will search for once they are started
+ * @n_series_missing: of the series, those with a monitored episode, not held
+ *   apart, without a file
+ * @n_movies_unseen: movies no connection names that stay held, because the
+ *   app had a file Axis does not see; @n_episodes_unseen: such episodes of
+ *   the series no connection names
+ * @movies_per_run, @movies_interval_s, @series_per_run, @series_interval_s:
+ *   the schedulers' pace (0 where the module is not there)
+ * @digest: of the counts: what the confirmation's post carries
+ * @started_movies, @started_series: after axis_arr_forgotten_start()
+ */
+typedef struct
+{
+	guint  n_movies;
+	guint  n_series;
+	guint  n_movies_missing;
+	guint  n_series_missing;
+	guint  n_movies_unseen;
+	guint  n_episodes_unseen;
+	guint  movies_per_run;
+	guint  movies_interval_s;
+	guint  series_per_run;
+	guint  series_interval_s;
+	gchar *digest;
+	guint  started_movies;
+	guint  started_series;
+} AxisArrForgotten;
+
+void
+axis_arr_forgotten_free(AxisArrForgotten *forgotten);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisArrForgotten, axis_arr_forgotten_free)
+
+/* What starting the held titles of forgotten connections would do now.
+ * Reads Axis's own tables only; writes nothing and asks no app. */
+gboolean
+axis_arr_forgotten_review(
+	AxisArr           *self,
+	AxisArrForgotten **forgotten,
+	GError           **error
+);
+
+/**
+ * axis_arr_forgotten_start:
+ * @digest: the digest of the review the confirmation was shown with
+ * @stopped: the person stated that Radarr and Sonarr are stopped or no
+ *   longer monitor these titles (always needed: there is no connection to
+ *   ask what they are downloading)
+ * @forgotten: (out): the review, with what was started; or, with
+ *   %AXIS_ARR_ERROR_STALE or %AXIS_ARR_ERROR_NEEDS_TICK, the review to show
+ *   again
+ *
+ * Ends the hold of every movie and series held as brought or as downloading
+ * that no connection names, in one transaction, through the modules' own
+ * "Start searching" (each title's history says so).  Nothing is searched at
+ * once: the scheduler takes them at its ordinary pace, and a title that has
+ * its file is not searched for by it (a migrated file is not upgraded
+ * automatically).  A hold for a file Axis does not see is not touched.
+ * Fails with %AXIS_ARR_ERROR_INVALID when nothing is held so, and
+ * %AXIS_ARR_ERROR_STALE, changing nothing, when the review differs now.
+ */
+gboolean
+axis_arr_forgotten_start(
+	AxisArr           *self,
+	const gchar       *digest,
+	gboolean           stopped,
+	const gchar       *user,
+	AxisArrForgotten **forgotten,
+	GError           **error
 );
 
 G_END_DECLS

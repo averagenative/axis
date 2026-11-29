@@ -27,6 +27,7 @@
 
 #include "core/axis-size.h"
 #include "web/axis-web-activity.h"
+#include "web/axis-web-arr.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-back.h"
 #include "web/axis-web-browser-private.h"
@@ -2411,6 +2412,14 @@ list_done(
 			"identification has recognised them." : work->name != NULL ? "No movie's name matches." :
 			"No movie is in this state. Choose All to see every movie.");
 		ADD(content, line);
+		/* An empty library may be one Radarr manages: the way to migrate it,
+		 * for an administrator while Migrate is on. */
+		if (total == 0 && work->name == NULL) {
+			HtmxNode *hint = axis_web_arr_migrate_hint(request, FALSE);
+
+			if (hint != NULL)
+				ADD(content, hint);
+		}
 	} else {
 		g_autoptr(GPtrArray) owned = g_ptr_array_new_with_free_func(g_free);
 

@@ -149,13 +149,6 @@ axis_arr_request_apply(
 		g_set_error_literal(error, AXIS_ARR_ERROR, AXIS_ARR_ERROR_INVALID, "Nothing can be migrated from this app.");
 		return FALSE;
 	}
-	/* A series is added under TheTVDB's aired order, which Axis can follow
-	 * only while it has a TheTVDB key. */
-	if (source->app == AXIS_ARR_SONARR && !axis_arr_series_ready(self)) {
-		g_set_error_literal(error, AXIS_ARR_ERROR, AXIS_ARR_ERROR_NO_TVDB_KEY, "Sonarr numbers its series as TheTVDB "
-			"does, and Axis has no TheTVDB key now. Nothing was migrated.");
-		return FALSE;
-	}
 	if (!axis_arr_preview(self, source_id, AXIS_ARR_SKIP_NONE, 0, 0, &preview, error))
 		return FALSE;
 	/* The page that would be drawn now is not the one that was confirmed. */
@@ -523,11 +516,18 @@ counts_json(
 
 /*
  * One series, in a transaction of its own: the series through the TV
- * module's own Add under TheTVDB's aired order, its monitoring, its links,
- * its holds and its row of arr_brought, whole or not at all.  The plan gives
- * what Sonarr said (its seasons, its episodes, its files); the decision gives
- * where each file stands in Axis's index.  *@gone: the plan's item is not
- * there any more.
+ * module's own Add under the decision's numbering (TheTVDB's aired order, or
+ * its provider's own when the strict check passed), its monitoring, its
+ * links, its holds and its row of arr_brought, whole or not at all.  The plan
+ * gives what Sonarr said (its seasons, its episodes, its files); the decision
+ * gives where each file stands in Axis's index.  *@gone: the plan's item is
+ * not there any more.
+ *
+ * A series taken in its provider's own numbering is checked again here, in
+ * its transaction and after its episodes were fetched, by the one strict
+ * check: the preview's look may be older than the store.  One that does not
+ * pass now is not brought (or, a later run, linked nothing) and is counted as
+ * refused, with the episode at fault.
  */
 static gboolean
 apply_series(
@@ -570,7 +570,7 @@ apply_series(
 	 * its aired order, asked for only when they are not fresh.  A series
 	 * linked later needs neither. */
 	if (!decision->relink)
-		axis_tv_bring_prepare(run->self->tv, decision->title_id, AXIS_ARR_SERIES_SOURCE);
+		axis_tv_bring_prepare(run->self->tv, decision->title_id, decision->source);
 	params[0] = plan;
 	params[1] = seq;
 	params[2] = title;
@@ -594,6 +594,29 @@ apply_series(
 		label = year > 0 ? g_strdup_printf("%s (%" G_GINT64_FORMAT ")", axis_db_result_get_text(item, 0, 0), year) :
 			axis_arr_text_at(item, 0, 0);
 	}
+	if (decision->strict) {
+		g_autoptr(GHashTable) checked = NULL;
+		g_autoptr(GHashTable) faults = NULL;
+		g_autofree gchar *only = g_strdup_printf("{%u}", decision->seq);
+		const AxisArrFault *fault;
+
+		if (!axis_arr_numbering_check(conn, run->plan_id, only, TRUE, &checked, &faults, error))
+			goto fail;
+		fault = g_hash_table_lookup(faults, GUINT_TO_POINTER(decision->seq));
+		if (!g_hash_table_contains(checked, GUINT_TO_POINTER(decision->seq)) || fault != NULL) {
+			g_autofree gchar *why = fault != NULL ? axis_arr_fault_text(fault) : NULL;
+
+			/* (The words go inside a sentence: no full stop of their own.) */
+			if (why != NULL && g_str_has_suffix(why, "."))
+				why[strlen(why) - 1] = '\0';
+			run->refused++;
+			if (run->refusal == NULL)
+				run->refusal = g_strdup_printf("%s: TMDb's numbering of it no longer agrees with Sonarr's%s%s", label,
+					why != NULL ? ": " : "", why != NULL ? why : "");
+			axis_db_conn_rollback(conn, NULL);
+			return TRUE;
+		}
+	}
 	/* Its episodes and its files as Sonarr listed them. */
 	if (!axis_db_conn_exec(conn, "SELECT season, episode, coalesce(tvdb_id, 0), monitored, coalesce(file_arr_id, 0), odd,"
 	        " coalesce(absolute_number, 0)"
@@ -608,7 +631,10 @@ apply_series(
 		memset(&episode, 0, sizeof(episode));
 		episode.season = (gint)axis_arr_int_at(rows, i, 0, 0);
 		episode.number = (gint)axis_arr_int_at(rows, i, 1, 0);
-		episode.tvdb_id = axis_arr_int_at(rows, i, 2, 0);
+		/* TheTVDB's id of the episode is the check of a match only in
+		 * TheTVDB's own numbering: in the provider's, the strict check has
+		 * taken its place (the provider's ids are not TheTVDB's). */
+		episode.tvdb_id = decision->strict ? 0 : axis_arr_int_at(rows, i, 2, 0);
 		episode.monitored = axis_arr_bool_at(rows, i, 3);
 		episode.file_ref = axis_arr_int_at(rows, i, 4, 0);
 		/* A place whose entry could not be read: the TV module leaves the
@@ -659,7 +685,7 @@ apply_series(
 			axis_db_conn_rollback(conn, NULL);
 			return TRUE;
 		}
-		ok = axis_tv_bring_files(run->self->tv, conn, series_id, AXIS_ARR_SERIES_SOURCE,
+		ok = axis_tv_bring_files(run->self->tv, conn, series_id, decision->source,
 			(const AxisTvBringEpisode *)episodes->data, episodes->len, (const AxisTvBringFile *)files->data, files->len,
 			run->origin, run->user, &brought, &local);
 		if (!ok && g_error_matches(local, AXIS_TV_ERROR, AXIS_TV_ERROR_NOT_FOUND)) {
@@ -720,8 +746,10 @@ apply_series(
 		bring.spec.user = run->user;
 		bring.spec.brought_from = run->origin;
 		/* TheTVDB's aired order, from the start: the numbering Sonarr's
-		 * seasons, episodes and monitoring are in. */
-		bring.spec.source = AXIS_ARR_SERIES_SOURCE;
+		 * seasons, episodes and monitoring are in.  Without a TheTVDB key,
+		 * its provider's own (NULL), which the strict check found to agree
+		 * with Sonarr's wherever it matters. */
+		bring.spec.source = decision->source;
 		/* Its kind, as Sonarr has it: an anime series is brought exactly as
 		 * any other (the same match, links, kept files and hold), marked as
 		 * anime in Axis, with its absolute numbers compared and reported. */
@@ -1008,9 +1036,6 @@ axis_arr_run_apply(
 		return permanent(error, "Movies cannot be migrated: the Movies module is not there.");
 	if (series && self->tv == NULL)
 		return permanent(error, "Series cannot be migrated: the TV module is not there. Nothing was migrated.");
-	if (series && !preview->series_ready)
-		return permanent(error, "Axis has no TheTVDB key now, and a series from Sonarr follows TheTVDB's aired order. "
-			"Nothing more was migrated.");
 	if (preview->plan == NULL || decisions == NULL || preview->plan->id != run.plan_id || preview->choices == NULL ||
 	    strcmp(preview->choices, choices) != 0)
 		return permanent(error, "The reading or the choices changed after this run was confirmed. Open the preview "
@@ -1050,8 +1075,8 @@ axis_arr_run_apply(
 		}
 	}
 	axis_db_pool_release(self->pool, conn);
-	/* The series brought follow TheTVDB's aired order: the metadata layer is
-	 * told, so that it keeps that order fresh. */
+	/* The series brought follow TheTVDB's aired order or their provider's
+	 * own: the metadata layer is told, so that it keeps them fresh. */
 	if (series && run.brought > 0)
 		axis_tv_brought_refresh(self->tv);
 	g_info("migrate: connection %" G_GINT64_FORMAT ": %u %s brought, %u files linked, %u already there, %u refused, "
@@ -1318,8 +1343,8 @@ axis_arr_brought_counts_label(
 		g_string_append_printf(text, " %" G_GINT64_FORMAT " %s %s has that Axis's numbering does not: left as they "
 			"are, and nothing was made of them.", n, n == 1 ? "episode" : "episodes", label);
 	if (count_member(object, "other_numbering") > 0)
-		g_string_append(text, " The series no longer follows TheTVDB's numbering in Axis: a later run linked nothing "
-			"more of it.");
+		g_string_append(text, " The series no longer follows, in Axis, the numbering Sonarr's places were taken in: a "
+			"later run linked nothing more of it.");
 	/* A page names the app, never "the app". */
 	g_string_replace(text, "the app", label, 0);
 	/* A series migrated as anime: what came of comparing Sonarr's absolute
@@ -1841,5 +1866,175 @@ axis_arr_release_kept(
 	axis_db_pool_release(self->pool, conn);
 	if (ok)
 		*out = g_steal_pointer(&release);
+	return ok;
+}
+
+/* ── The held titles of a connection that was forgotten ─────────── */
+
+void
+axis_arr_forgotten_free(AxisArrForgotten *forgotten)
+{
+	if (forgotten == NULL)
+		return;
+	g_free(forgotten->digest);
+	g_free(forgotten);
+}
+
+/* The app and the connection, for the history lines of a title whose
+ * connection is gone. */
+#define FORGOTTEN_RADARR "Radarr (a connection that was forgotten)"
+#define FORGOTTEN_SONARR "Sonarr (a connection that was forgotten)"
+
+/*
+ * The held titles no connection names, in one statement: how many movies
+ * and series, those of them that are missing something monitored (what the
+ * schedulers will search for), and what stays held for a file Axis does not
+ * see.  A series is missing something as the connection's card counts it
+ * (AXIS_ARR_SERIES_MISSING_SQL), for either of the two holds that end here.
+ */
+static const gchar *const forgotten_sql =
+	"SELECT (SELECT count(*) FROM movie m WHERE " AXIS_ARR_FORGOTTEN_MOVIE_SQL("m") "),"
+	" (SELECT count(*) FROM series s WHERE " AXIS_ARR_FORGOTTEN_SERIES_SQL("s") "),"
+	" (SELECT count(*) FROM movie m WHERE " AXIS_ARR_FORGOTTEN_MOVIE_SQL("m") " AND m.monitored"
+	"   AND NOT " AXIS_ARR_MOVIE_HAS_FILE_SQL("m") "),"
+	" (SELECT count(*) FROM series s WHERE " AXIS_ARR_FORGOTTEN_SERIES_SQL("s") " AND "
+	AXIS_ARR_SERIES_MISSING_SQL("s") "),"
+	" (SELECT count(*) FROM movie m WHERE m.search_hold = '" AXIS_MOVIE_HOLD_FILE_UNSEEN "'"
+	"   AND NOT EXISTS (SELECT 1 FROM arr_brought fb WHERE fb.movie_id = m.id)),"
+	" (SELECT count(*) FROM series_episode e JOIN series s ON s.id = e.series_id WHERE e.gone_at IS NULL"
+	"   AND " AXIS_TV_EPISODE_HELD_SQL("e") " AND NOT EXISTS (SELECT 1 FROM arr_brought fb WHERE fb.series_id = s.id))";
+
+static gboolean
+forgotten_look(
+	AxisArr           *self,
+	AxisDbConn        *conn,
+	AxisArrForgotten **out,
+	GError           **error
+){
+	g_autoptr(AxisArrForgotten) forgotten = g_new0(AxisArrForgotten, 1);
+	g_autoptr(AxisDbResult) counts = NULL;
+	g_autofree gchar *text = NULL;
+
+	*out = NULL;
+	if (!axis_db_conn_exec(conn, forgotten_sql, 0, NULL, &counts, error))
+		return FALSE;
+	forgotten->n_movies = (guint)axis_arr_int_at(counts, 0, 0, 0);
+	forgotten->n_series = (guint)axis_arr_int_at(counts, 0, 1, 0);
+	forgotten->n_movies_missing = (guint)axis_arr_int_at(counts, 0, 2, 0);
+	forgotten->n_series_missing = (guint)axis_arr_int_at(counts, 0, 3, 0);
+	forgotten->n_movies_unseen = (guint)axis_arr_int_at(counts, 0, 4, 0);
+	forgotten->n_episodes_unseen = (guint)axis_arr_int_at(counts, 0, 5, 0);
+	if (self->movies != NULL)
+		axis_movies_search_pace(self->movies, &forgotten->movies_per_run, &forgotten->movies_interval_s);
+	if (self->tv != NULL)
+		axis_tv_search_pace(self->tv, &forgotten->series_per_run, &forgotten->series_interval_s);
+	text = g_strdup_printf("forgotten|%u|%u|%u|%u", forgotten->n_movies, forgotten->n_series,
+		forgotten->n_movies_missing, forgotten->n_series_missing);
+	forgotten->digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, text, -1);
+	*out = g_steal_pointer(&forgotten);
+	return TRUE;
+}
+
+gboolean
+axis_arr_forgotten_review(
+	AxisArr           *self,
+	AxisArrForgotten **forgotten,
+	GError           **error
+){
+	AxisDbConn *conn;
+	gboolean ok;
+
+	*forgotten = NULL;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = forgotten_look(self, conn, forgotten, error);
+	axis_db_pool_release(self->pool, conn);
+	return ok;
+}
+
+/* The ids of the rows @sql lists, into @ids. */
+static gboolean
+ids_of(
+	AxisDbConn   *conn,
+	const gchar  *sql,
+	GArray       *ids,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	guint i;
+
+	if (!axis_db_conn_exec(conn, sql, 0, NULL, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		gint64 id = axis_arr_int_at(rows, i, 0, 0);
+
+		g_array_append_val(ids, id);
+	}
+	return TRUE;
+}
+
+gboolean
+axis_arr_forgotten_start(
+	AxisArr           *self,
+	const gchar       *digest,
+	gboolean           stopped,
+	const gchar       *user,
+	AxisArrForgotten **out,
+	GError           **error
+){
+	g_autoptr(AxisArrForgotten) forgotten = NULL;
+	g_autoptr(GArray) movies = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GArray) series = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GArray) none = g_array_new(FALSE, FALSE, sizeof(gint64));
+	AxisDbConn *conn;
+	gboolean ok;
+
+	*out = NULL;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	/* The review, the ids and the holds in one transaction: what is started
+	 * is what the counts the confirmation was of are made of. */
+	ok = axis_db_conn_begin(conn, error) && forgotten_look(self, conn, &forgotten, error);
+	if (ok && forgotten->n_movies + forgotten->n_series == 0) {
+		g_set_error_literal(error, AXIS_ARR_ERROR, AXIS_ARR_ERROR_INVALID, "No title of a connection that was "
+			"forgotten is held.");
+		ok = FALSE;
+	} else if (ok && (digest == NULL || strcmp(forgotten->digest, digest) != 0)) {
+		g_set_error_literal(error, AXIS_ARR_ERROR, AXIS_ARR_ERROR_STALE, "The held titles changed after this page was "
+			"made. Nothing was started: look at it again, then confirm.");
+		*out = g_steal_pointer(&forgotten);
+		ok = FALSE;
+	} else if (ok && !stopped) {
+		/* No connection, so no queue to read and no reading of what Radarr or
+		 * Sonarr still monitor: the person's word stands in for both. */
+		g_set_error_literal(error, AXIS_ARR_ERROR, AXIS_ARR_ERROR_NEEDS_TICK, "Without the connection Axis cannot ask "
+			"Radarr or Sonarr what they are downloading. Tick the box to start anyway.");
+		*out = g_steal_pointer(&forgotten);
+		ok = FALSE;
+	} else if (ok && ((forgotten->n_movies > 0 && self->movies == NULL) ||
+	                  (forgotten->n_series > 0 && self->tv == NULL))) {
+		g_set_error_literal(error, AXIS_ARR_ERROR, AXIS_ARR_ERROR_FAILED, forgotten->n_movies > 0 &&
+			self->movies == NULL ? "The Movies module is not there." : "The TV module is not there.");
+		ok = FALSE;
+	}
+	ok = ok &&
+		ids_of(conn, "SELECT m.id FROM movie m WHERE " AXIS_ARR_FORGOTTEN_MOVIE_SQL("m") " ORDER BY m.id FOR UPDATE",
+			movies, error) &&
+		ids_of(conn, "SELECT s.id FROM series s WHERE " AXIS_ARR_FORGOTTEN_SERIES_SQL("s") " ORDER BY s.id FOR UPDATE",
+			series, error) &&
+		(movies->len == 0 || axis_movies_start_brought(self->movies, conn, movies, none, FORGOTTEN_RADARR, user,
+			&forgotten->started_movies, error)) &&
+		(series->len == 0 || axis_tv_start_brought(self->tv, conn, series, none, FORGOTTEN_SONARR, user,
+			&forgotten->started_series, error)) &&
+		axis_db_conn_commit(conn, error);
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	if (ok) {
+		g_info("migrate: held titles of forgotten connections started: %u movies, %u series",
+			forgotten->started_movies, forgotten->started_series);
+		*out = g_steal_pointer(&forgotten);
+	}
 	return ok;
 }

@@ -123,6 +123,14 @@ axis_web_arr_register_run(
 	AxisWeb    *web
 );
 
+/* The held titles of connections that were forgotten (axis-web-arr-run.c):
+ * registered before any route with a connection's number in its place. */
+void
+axis_web_arr_register_held(
+	AxisWebArr *self,
+	AxisWeb    *web
+);
+
 G_END_DECLS
 
 #endif /* AXIS_WEB_ARR_PRIVATE_H */

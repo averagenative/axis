@@ -1382,8 +1382,9 @@ test_renumbered(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(page.status, ==, 200);
 	/* (Two: season 2's, and the one on an episode the aired order lacks, which
 	 * is not matched against a numbering that is not TheTVDB's.) */
-	assert_contains(page.body, "Not linked: 2 episode files of series migrated before that no longer follow "
-		"TheTVDB's numbering in Axis.");
+	assert_contains(page.body, "Not linked: 2 episode files of series migrated before whose numbering in Axis "
+		"Sonarr's places cannot be used in: such a series no longer follows TheTVDB's aired order, or follows TMDb's "
+		"numbering where TMDb no longer agrees with Sonarr in every episode that matters.");
 	axis_test_reply_clear(&page);
 	run_ok(fx, source);
 	assert_query(fx, "SELECT count(*) FROM series_file WHERE file_id = (SELECT id FROM library_file"

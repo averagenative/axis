@@ -48,6 +48,7 @@
 #include "axis-test-storage.h"
 #include "axis-test-web.h"
 #include "acquire/axis-acquire-ready.h"
+#include "arr/axis-arr.h"
 #include "core/axis-data-dir.h"
 #include "core/axis-module-state.h"
 #include "download/axis-download.h"
@@ -61,6 +62,7 @@
 #include "quality/axis-quality-store.h"
 #include "web/axis-session-store.h"
 #include "web/axis-web.h"
+#include "web/axis-web-arr.h"
 #include "web/axis-web-auth.h"
 #include "web/axis-web-downloads.h"
 #include "web/axis-web-identify.h"
@@ -107,6 +109,8 @@ typedef struct
 	AxisMovies           *movies;
 	AxisWebReady         *ready_ui;
 	AxisWebSetup         *setup_ui;
+	AxisArr              *arr;
+	AxisWebArr           *arr_ui;
 	AxisModuleRegistry   *registry;
 	HtmxServer           *server;
 	AxisWebAuth          *auth;
@@ -217,6 +221,9 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	layers.quality = fx->quality;
 	layers.identify = fx->identify;
 	fx->setup_ui = axis_web_setup_new(&layers);
+	/* Migrate, which the step about what is already on disk leads to. */
+	fx->arr = axis_arr_new(fx->pool, fx->meta);
+	fx->arr_ui = axis_web_arr_new(fx->arr);
 
 	fx->registry = axis_module_registry_new();
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_settings_get_module(), fx->web_settings,
@@ -233,6 +240,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_module_registry_register(fx->registry, axis_movies_get_module(), fx->movies, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_ready_get_module(), fx->ready_ui, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_setup_get_module(), fx->setup_ui, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_arr_get_module(), fx->arr_ui, &error));
 	g_assert_no_error(error);
 	g_assert_true(axis_settings_add_modules(fx->settings, fx->registry, &error));
 	g_assert_true(axis_settings_load(fx->settings, fx->pool, &error));
@@ -276,6 +284,8 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	htmx_server_stop(fx->server);
 	axis_web_stop(fx->web);
 	axis_web_setup_stop(fx->setup_ui);
+	axis_web_arr_stop(fx->arr_ui);
+	axis_arr_stop(fx->arr);
 	axis_movies_stop(fx->movies);
 	axis_web_identify_stop(fx->identify_ui);
 	axis_web_meta_stop(fx->meta_ui);
@@ -295,6 +305,8 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	g_object_unref(fx->server);
 	axis_module_registry_free(fx->registry);
 	axis_web_setup_free(fx->setup_ui);
+	axis_web_arr_free(fx->arr_ui);
+	axis_arr_unref(fx->arr);
 	axis_web_ready_free(fx->ready_ui);
 	axis_movies_unref(fx->movies);
 	axis_web_identify_free(fx->identify_ui);
@@ -1197,6 +1209,25 @@ test_links(Fixture *fx, gconstpointer data)
 
 /* ── 2.5: administrators only, no secret shown ──────────────────── */
 
+/* Spec (arr-migration): the step about what is already on disk leads to the
+ * Migrate page while Migrate is on, and says nothing of it while it is off. */
+static void
+test_migrate_link(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *page = step_page(fx, "existing", "existing-migrate.html");
+
+	assert_contains(page, "id=\"setup-migrate\"");
+	assert_contains(page, "If Radarr or Sonarr manages your library now, migrate from it: Axis reads what it has");
+	assert_contains(page, "<a href=\"/migrate\">Migrate from Radarr or Sonarr</a>");
+	g_clear_pointer(&page, g_free);
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_ARR_MODULE_ID, FALSE, &error));
+	g_assert_no_error(error);
+	page = step_page(fx, "existing", NULL);
+	assert_lacks(page, "setup-migrate");
+	assert_lacks(page, "Migrate from Radarr or Sonarr");
+}
+
 static void
 test_admin_only(Fixture *fx, gconstpointer data)
 {
@@ -1388,6 +1419,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/setup/return", Fixture, NULL, test_return_rule);
 	AXIS_TEST_ADD_DB_CASE("/web/setup/links", Fixture, NULL, test_links);
 	AXIS_TEST_ADD_DB_CASE("/web/setup/admin-only", Fixture, NULL, test_admin_only);
+	AXIS_TEST_ADD_DB_CASE("/web/setup/migrate-link", Fixture, NULL, test_migrate_link);
 	AXIS_TEST_ADD_DB_CASE("/web/setup/tmdb", Fixture, "tmdb", test_tmdb);
 	return g_test_run();
 }

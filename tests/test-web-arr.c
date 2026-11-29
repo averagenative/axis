@@ -21,7 +21,8 @@
  * Changed in Axis since; Interrupted; and, of the movies and
  * library-identification capabilities, Held through the scheduler; One
  * movie, by a person; A file Axis does not see; Shown; The run reads the
- * folder otherwise.  Task 3.9.
+ * folder otherwise.  Task 3.9.  And (migrate-without-tvdb-key) the held
+ * titles of a forgotten connection started in one step.
  *
  * With AXIS_TEST_ARR_PAGES set to a directory, the pages are also saved
  * there, for looking at in a browser.
@@ -2673,6 +2674,186 @@ test_hold_and_start(Fixture *fx, gconstpointer data)
 	assert_secret_nowhere(fx, KEY);
 }
 
+/* Spec (bring-over): "The held titles of a forgotten connection start in
+ * one step": a connection forgotten with its movies still held; the Migrate
+ * page counts them and leads to the step; its confirmation needs the
+ * person's statement and the digest of the page it was made on; starting
+ * ends the holds of every movie no connection names, searches nothing at
+ * once, leaves a movie whose file Axis does not see held, and the scheduler
+ * then searches only for the monitored movie without a file, never one that
+ * has its file. */
+static void
+test_forgotten_held(Fixture *fx, gconstpointer data)
+{
+	gint64 source = bring_odd_library(fx);
+	gint64 ash_id = movie_of(fx, "Ash and Ember");
+	gint64 paper_id = movie_of(fx, "Paper Lanterns");
+	gint64 quiet_id = movie_of(fx, "The Quiet Orchard");
+	gint64 nine_id = movie_of(fx, "Nine Winters");
+	g_autoptr(AxisArrForgotten) review = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *found = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *said = NULL;
+	AxisTestReply page;
+	AxisTestReply posted;
+
+	g_assert_cmpint(source, ==, 1);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_title SET release_date = '2000-01-01', status = 'released'"
+		" WHERE kind = 'film'");
+	/* While the connection is there, nothing is a forgotten connection's,
+	 * and its page says where its held movies can be started once it is
+	 * forgotten. */
+	g_assert_true(axis_arr_forgotten_review(fx->arr, &review, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(review->n_movies + review->n_series, ==, 0);
+	g_clear_pointer(&review, axis_arr_forgotten_free);
+	page = get_as(fx, fx->admin, "/migrate/1");
+	assert_contains(page.body, "Movies it migrated are still held. They stay held after you forget the connection: "
+		"start them then on the Migrate page, with Start the held titles");
+	axis_test_reply_clear(&page);
+	page = get_as(fx, fx->admin, "/migrate");
+	assert_lacks(page.body, "arr-forgotten");
+	axis_test_reply_clear(&page);
+
+	posted = post_as(fx, fx->admin, "/migrate/1", "/migrate/1/forget", "confirm=yes");
+	g_assert_cmpuint(posted.status, ==, 303);
+	axis_test_reply_clear(&posted);
+	/* Forgetting changed no hold. */
+	found = brought_movies(fx);
+	g_assert_cmpstr(found, ==, BROUGHT_ODD);
+
+	/* The Migrate page counts them and leads to the one step. */
+	page = get_as(fx, fx->admin, "/migrate");
+	g_assert_cmpuint(page.status, ==, 200);
+	assert_csp_clean(page.body);
+	assert_contains(page.body, "id=\"arr-forgotten\"");
+	assert_contains(page.body, "3 movies migrated through a connection that was forgotten are still held: Axis does "
+		"not search for them until they are started. Of these, 1 movie is monitored and has no file.");
+	assert_contains(page.body, "href=\"/migrate/held\"");
+	axis_test_reply_clear(&page);
+
+	/* The confirmation: what starts, what stays held, and no app to ask. */
+	page = get_as(fx, fx->admin, "/migrate/held");
+	g_assert_cmpuint(page.status, ==, 200);
+	assert_csp_clean(page.body);
+	assert_contains(page.body, "3 movies are held. Of these, 1 movie is monitored and has no file: Axis would search "
+		"for it. A movie that has its file is not searched for: a file that was migrated is not upgraded "
+		"automatically.");
+	assert_contains(page.body, "3 movies stay held and are not started: Radarr had a file for each that Axis does not "
+		"see, and searching would fetch a second copy.");
+	assert_contains(page.body, "The connections are forgotten, so Axis cannot ask Radarr or Sonarr what they are "
+		"downloading or still monitor.");
+	assert_contains(page.body, "Radarr and Sonarr are stopped, or no longer monitor these titles");
+	assert_contains(page.body, "Start searching for 3 held titles");
+	save_page("held.html", page.body);
+	axis_test_reply_clear(&page);
+	/* Looking changed nothing, and nothing was asked of Radarr. */
+	g_free(found);
+	found = brought_movies(fx);
+	g_assert_cmpstr(found, ==, BROUGHT_ODD);
+
+	g_assert_true(axis_arr_forgotten_review(fx->arr, &review, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(review->n_movies, ==, 3);
+	g_assert_cmpuint(review->n_movies_missing, ==, 1);
+	g_assert_cmpuint(review->n_movies_unseen, ==, 3);
+
+	/* A viewer cannot start them. */
+	posted = post_as(fx, fx->viewer, "/", "/migrate/held", NULL);
+	g_assert_cmpuint(posted.status, ==, 403);
+	axis_test_reply_clear(&posted);
+	/* Without the statement: the page again, and nothing started. */
+	form = g_strdup_printf("digest=%s", review->digest);
+	posted = post_as(fx, fx->admin, "/migrate/held", "/migrate/held", form);
+	g_assert_cmpuint(posted.status, ==, 409);
+	assert_contains(posted.body, "Tick the box to start anyway.");
+	axis_test_reply_clear(&posted);
+	/* With a page made before something changed: refused. */
+	posted = post_as(fx, fx->admin, "/migrate/held", "/migrate/held", "digest=0123abcd&stopped=yes");
+	g_assert_cmpuint(posted.status, ==, 409);
+	assert_contains(posted.body, "The held titles changed after this page was made. Nothing was started");
+	axis_test_reply_clear(&posted);
+	g_free(found);
+	found = brought_movies(fx);
+	g_assert_cmpstr(found, ==, BROUGHT_ODD);
+
+	/* Confirmed: the holds of the movies no connection names end; those
+	 * whose file Axis does not see stay held. */
+	g_free(form);
+	form = g_strdup_printf("digest=%s&stopped=yes", review->digest);
+	posted = post_as(fx, fx->admin, "/migrate/held", "/migrate/held", form);
+	g_assert_cmpuint(posted.status, ==, 303);
+	assert_contains(axis_test_reply_header(&posted, "Location"), "/migrate?done=held-started");
+	axis_test_reply_clear(&posted);
+	g_free(found);
+	found = brought_movies(fx);
+	g_assert_cmpstr(found, ==,
+		"Ash and Ember=none/true/released/true/balanced "
+		"Copper Kettle=file_unseen/true/released/true/balanced "
+		"Marrow Lane=file_unseen/true/released/true/balanced "
+		"Nine Winters=file_unseen/true/released/true/balanced "
+		"Paper Lanterns=none/true/released/true/balanced "
+		"The Quiet Orchard=none/false/released/true/balanced");
+	said = axis_test_db_queryf(fx->t->db, "SELECT count(*) FROM movie_event WHERE movie_id = %" G_GINT64_FORMAT
+		" AND text LIKE 'Searching was started for the movies migrated from Radarr (a connection that was forgotten) "
+		"by root.%%'", ash_id);
+	g_assert_cmpstr(said, ==, "1");
+	page = get_as(fx, fx->admin, "/migrate?done=held-started");
+	assert_contains(page.body, "The held titles of the connections that were forgotten have been started. Nothing was "
+		"searched for just now");
+	assert_lacks(page.body, "arr-forgotten");
+	axis_test_reply_clear(&page);
+	/* Nothing was searched at once.  The scheduler then searches for the
+	 * monitored movie without a file, and for nothing that has its file, is
+	 * not monitored, or is held for a file Axis does not see. */
+	g_assert_cmpuint(search_jobs(fx, ash_id), ==, 0);
+	schedule(fx);
+	schedule(fx);
+	g_assert_cmpuint(search_jobs(fx, ash_id), ==, 1);
+	g_assert_cmpuint(search_jobs(fx, paper_id), ==, 0);
+	g_assert_cmpuint(search_jobs(fx, quiet_id), ==, 0);
+	g_assert_cmpuint(search_jobs(fx, nine_id), ==, 0);
+
+	/* Nothing is left to start. */
+	page = get_as(fx, fx->admin, "/migrate/held");
+	assert_contains(page.body, "No title of a connection that was forgotten is held: there is nothing to start.");
+	axis_test_reply_clear(&page);
+	posted = post_as(fx, fx->admin, "/migrate/held", "/migrate/held", form);
+	g_assert_cmpuint(posted.status, ==, 303);
+	assert_contains(axis_test_reply_header(&posted, "Location"), "/migrate?done=nothing-forgotten");
+	axis_test_reply_clear(&posted);
+	g_assert_cmpuint(axis_test_plex_n_requests(axis_test_radarr_server(fx->radarr)), >, 0);
+	axis_test_radarr_assert_read_only(fx->radarr);
+}
+
+/* Spec (arr-migration): the empty Movies list leads an administrator to the
+ * Migrate page; not a viewer, and not once a movie is listed. */
+static void
+test_empty_list(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+
+	reply = get_as(fx, fx->admin, "/films");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "No movies yet.");
+	assert_contains(reply.body, "id=\"migrate-hint\"");
+	assert_contains(reply.body, "Coming from Radarr? Axis can read what it has and migrate its movies, with their "
+		"monitoring and the files you already have, where they are. Nothing changes in Radarr.");
+	assert_contains(reply.body, "<a href=\"/migrate\">Migrate from Radarr or Sonarr</a>");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/films");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "migrate-hint");
+	axis_test_reply_clear(&reply);
+
+	bring_odd_library(fx);
+	reply = get_as(fx, fx->admin, "/films");
+	assert_contains(reply.body, "Paper Lanterns");
+	assert_lacks(reply.body, "migrate-hint");
+	axis_test_reply_clear(&reply);
+}
+
 /* Review fix 1: a movie held because its file was not seen, whose file a
  * person (or a scan and identification) linked to it since, is released from
  * that hold by a later run; the link stays as it is. */
@@ -3801,6 +3982,8 @@ main(int argc, char **argv)
 	ADD("run/brings", test_run_brings);
 	ADD("run/second-run", test_second_run);
 	ADD("run/hold-and-start", test_hold_and_start);
+	ADD("run/forgotten-held", test_forgotten_held);
+	ADD("links/empty-list", test_empty_list);
 	ADD("run/hold-lifted-when-linked-meanwhile", test_hold_lifted_when_linked_meanwhile);
 	ADD("run/removed-and-added-again", test_removed_and_added_again);
 	ADD("run/two-entries-one-title", test_two_entries_one_title);

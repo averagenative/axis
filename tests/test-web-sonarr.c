@@ -24,7 +24,12 @@
  *                              files found and not found, each skip reason,
  *                              the series that would be migrated with their
  *                              profile, folder and numbering
- *   reading/no-tvdb-key        no reading and no series without a TheTVDB key
+ *   reading/no-tvdb-key        without a TheTVDB key Sonarr is read and TheTVDB
+ *                              asked nothing; what cannot be checked against
+ *                              TMDb's own episodes is not looked up yet; a plan
+ *                              read under one numbering is read again under
+ *                              the other (test-web-sonarr-strict.c proves the
+ *                              strict check itself)
  *   reading/paging-and-odd     the queue page by page, a series whose list
  *                              cannot be read incomplete alone, odd entries
  *                              counted, the lists of the preview paged
@@ -1514,101 +1519,107 @@ test_suggested(Fixture *fx, gconstpointer data)
 	axis_test_sonarr_assert_read_only(fx->sonarr);
 }
 
-/* Without a TheTVDB key in Axis no Sonarr is read and no series is brought,
- * and the pages say why and where the key goes. */
+/* Without a TheTVDB key Sonarr is read all the same (migrate-without-tvdb-key):
+ * TheTVDB is asked nothing, a series comes under TMDb's numbering only through
+ * the strict check, and one whose provider's episodes could not be read is not
+ * looked up yet, with the way on.  A plan read under one numbering is read
+ * again under the other. */
 static void
 test_no_tvdb_key(Fixture *fx, gconstpointer data)
 {
 	gint64 source = add_sonarr(fx);
-	AxisTestPlex *server = axis_test_sonarr_server(fx->sonarr);
+	AxisTestPlex *tvdb = axis_test_tvdb_api(fx->tvdb);
+	g_autoptr(AxisArrPreview) preview = NULL;
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *text = NULL;
 	AxisTestReply page;
 	AxisTestReply posted;
-	gint64 plan = 0;
+	guint asked;
 
 	odd_library(fx);
-	g_assert_true(axis_arr_series_ready(fx->arr));
+	g_assert_true(axis_arr_series_tvdb(fx->arr));
 	g_assert_true(axis_settings_clear(fx->settings, AXIS_META_TVDB_SETTING_KEY, &error));
 	g_assert_no_error(error);
-	g_assert_false(axis_arr_series_ready(fx->arr));
+	g_assert_false(axis_arr_series_tvdb(fx->arr));
 
-	/* The connection's page: the reading is not offered, and the page says
-	 * why and where to enter the key.  Testing the connection still works. */
+	/* The connection's page offers the reading, and says what comes of it
+	 * without the key, and where the key goes. */
 	page = get_as(fx, fx->admin, "/migrate/1");
 	g_assert_cmpuint(page.status, ==, 200);
-	assert_contains(page.body, "Sonarr numbers its series as TheTVDB does. Set a TheTVDB key on the Movie and TV "
-		"details page to migrate them: until then Axis does not read Sonarr, and migrates no series.");
+	assert_contains(page.body, "/migrate/1/read");
+	assert_contains(page.body, "Axis has no TheTVDB key. Sonarr numbers its series as TheTVDB does, so without the "
+		"key a series is migrated under TMDb's numbering");
 	assert_contains(page.body, "href=\"/metadata\"");
 	assert_contains(page.body, "Open Movie and TV details to set the TheTVDB key");
-	assert_lacks(page.body, "/migrate/1/read");
 	assert_contains(page.body, "Test the connection");
 	save_page("sonarr-source-no-key.html", page.body);
 	axis_test_reply_clear(&page);
 
-	/* The post itself is refused: nothing is asked of Sonarr, no plan is
-	 * made and no job is queued. */
-	queue_start(fx);
-	posted = post_as(fx, fx->admin, "/migrate/1", "/migrate/1/read", NULL);
+	/* Read: TheTVDB is asked nothing, and each series is matched by its
+	 * title alone (no aired order to look for). */
+	asked = axis_test_plex_n_requests(tvdb);
+	read_from_page(fx, source, "complete", 90000);
+	g_assert_cmpuint(axis_test_plex_n_requests(tvdb), ==, asked);
+	text = axis_test_db_query(fx->t->db, "SELECT string_agg(match, ' ' ORDER BY seq) FROM arr_plan_item");
+	g_assert_cmpstr(text, ==, "matched matched matched no_id unknown matched matched matched incomplete matched"
+		" matched matched not_looked_up");
+	posted = map_tv(fx, source, fx->root_id, NULL);
 	g_assert_cmpuint(posted.status, ==, 303);
-	assert_contains(axis_test_reply_header(&posted, "Location"), "/migrate/1?done=no-tvdb-key");
 	axis_test_reply_clear(&posted);
-	page = get_as(fx, fx->admin, "/migrate/1?done=no-tvdb-key");
-	assert_contains(page.body, "Nothing was read: Axis has no TheTVDB key.");
-	axis_test_reply_clear(&page);
-	g_assert_false(axis_arr_request_read(fx->arr, source, "root", &plan, &error));
-	g_assert_error(error, AXIS_ARR_ERROR, AXIS_ARR_ERROR_NO_TVDB_KEY);
-	g_clear_error(&error);
-	text = axis_test_db_query(fx->t->db, "SELECT (SELECT count(*) FROM arr_plan) + (SELECT count(*) FROM job WHERE kind"
-		" = 'arr.read')");
-	g_assert_cmpstr(text, ==, "0");
-	g_assert_cmpuint(axis_test_plex_n_requests(server), ==, 0);
-	/* The preview has nothing, and says the same. */
+
+	/* This provider gives no episodes of its own: nothing can be checked, so
+	 * every series matched is not looked up yet, and none is migrated. */
+	g_assert_true(axis_arr_preview(fx->arr, source, AXIS_ARR_SKIP_NONE, 0, 0, &preview, &error));
+	g_assert_no_error(error);
+	g_assert_false(preview->series_tvdb);
+	g_assert_cmpuint(preview->counts[AXIS_ARR_SKIP_NONE], ==, 0);
+	g_assert_cmpuint(preview->counts[AXIS_ARR_SKIP_NOT_LOOKED_UP], ==, 9);
+	g_assert_cmpuint(preview->counts[AXIS_ARR_SKIP_NUMBERING], ==, 0);
+	g_clear_pointer(&preview, axis_arr_preview_free);
 	page = get_as(fx, fx->admin, "/migrate/1/preview");
 	g_assert_cmpuint(page.status, ==, 200);
-	assert_contains(page.body, "There is nothing to preview");
-	assert_contains(page.body, "Axis has no TheTVDB key, so no series would be migrated.");
-	assert_contains(page.body, "href=\"/metadata\"");
+	assert_contains(page.body, "id=\"arr-needs-tvdb\"");
+	assert_contains(page.body, "Axis has no TheTVDB key. Sonarr numbers its series as TheTVDB does, so without the key "
+		"a series is migrated under TMDb's numbering, and only when the two agree wherever it matters");
+	assert_contains(page.body, "To migrate the series skipped for this, set a TheTVDB key on the Movie and TV details "
+		"page, then read Sonarr again");
+	assert_contains(page.body, "Would migrate 0 series with 0 episodes (0 monitored)");
+	assert_contains(page.body, "Not looked up yet: TMDb's episodes of it were not read. Read Sonarr again");
+	assert_contains(page.body, "Sonarr's answer for it is incomplete (1)");
+	assert_contains(page.body, "Sonarr lists it twice (1)");
+	assert_lacks(page.body, "No TheTVDB key in Axis");
+	save_page("sonarr-preview-no-key.html", page.body);
 	axis_test_reply_clear(&page);
 
-	/* With the key, Sonarr is read; and a Radarr is read without one. */
+	/* With the key, this plan is read again: none of its series has TheTVDB's
+	 * aired order looked up. */
 	g_assert_true(axis_settings_set(fx->settings, AXIS_META_TVDB_SETTING_KEY, AXIS_TEST_TVDB_KEY, &error));
 	g_assert_no_error(error);
 	page = get_as(fx, fx->admin, "/migrate/1");
 	assert_contains(page.body, "/migrate/1/read");
-	assert_lacks(page.body, "Set a TheTVDB key");
+	assert_lacks(page.body, "Axis has no TheTVDB key");
 	axis_test_reply_clear(&page);
+	g_assert_true(axis_arr_preview(fx->arr, source, AXIS_ARR_SKIP_NONE, 0, 0, &preview, &error));
+	g_assert_no_error(error);
+	g_assert_true(preview->series_tvdb);
+	g_assert_cmpuint(preview->counts[AXIS_ARR_SKIP_NONE], ==, 0);
+	g_clear_pointer(&preview, axis_arr_preview_free);
 	read_from_page(fx, source, "complete", 90000);
-	posted = map_tv(fx, source, fx->root_id, NULL);
-	g_assert_cmpuint(posted.status, ==, 303);
-	axis_test_reply_clear(&posted);
 	page = get_as(fx, fx->admin, "/migrate/1/preview");
 	/* (No series is managed here, so the one of the other test is brought.) */
 	assert_contains(page.body, "Would migrate 3 series with 10 episodes (7 monitored)");
-	assert_lacks(page.body, "No TheTVDB key in Axis");
+	assert_lacks(page.body, "id=\"arr-needs-tvdb\"");
 	axis_test_reply_clear(&page);
 
-	/* The key goes after the reading: the plan is still there, and nothing of
-	 * it would be brought.  Every series a reason of its own does not skip
-	 * first (an incomplete answer, a second entry) is skipped for the key. */
+	/* The key goes after the reading: what was read for TheTVDB's aired order
+	 * is read again for TMDb's own episodes. */
 	g_assert_true(axis_settings_clear(fx->settings, AXIS_META_TVDB_SETTING_KEY, &error));
 	g_assert_no_error(error);
 	page = get_as(fx, fx->admin, "/migrate/1/preview");
 	g_assert_cmpuint(page.status, ==, 200);
-	assert_contains(page.body, "Axis has no TheTVDB key, so no series would be migrated.");
-	assert_contains(page.body, "Set a TheTVDB key on the Movie and TV details page, then read Sonarr again.");
-	assert_contains(page.body, "href=\"/metadata\"");
+	assert_contains(page.body, "id=\"arr-needs-tvdb\"");
 	assert_contains(page.body, "Would migrate 0 series with 0 episodes (0 monitored)");
-	assert_contains(page.body, "No TheTVDB key in Axis (11)");
-	assert_contains(page.body, "Sonarr's answer for it is incomplete (1)");
-	assert_contains(page.body, "Sonarr lists it twice (1)");
-	assert_contains(page.body, "No series would be migrated now");
-	assert_lacks(page.body, "Already in Axis (");
-	save_page("sonarr-preview-no-key.html", page.body);
-	axis_test_reply_clear(&page);
-	page = get_as(fx, fx->admin, "/migrate/1/preview?skip=no-tvdb-key");
-	assert_contains(page.body, "Gullwing Ferry (2025)");
-	assert_lacks(page.body, "Hollow Compass Club");
+	assert_contains(page.body, "Not looked up yet: TMDb's episodes of it were not read. Read Sonarr again");
 	axis_test_reply_clear(&page);
 
 	/* The key back: as before. */

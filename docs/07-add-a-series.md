@@ -392,8 +392,9 @@ S06E12 by TheTVDB (TheTVDB's numbering as of 2026-11-21)."
 To take a release that Axis rules out, see
 [Grab a release that Axis cannot match by its name](#grab-a-release-that-axis-cannot-match-by-its-name).
 
-For an anime series that you migrate from Sonarr, the card also shows how
-Sonarr's absolute numbers compare with TheTVDB's. See
+For an anime series that you migrate from Sonarr while Axis has a TheTVDB
+key, the card also shows how Sonarr's absolute numbers compare with
+TheTVDB's. See
 [Anime series](16-migrate-from-radarr-and-sonarr.md#anime-series).
 
 ### See what Axis is doing

@@ -52,8 +52,9 @@ Each item links to its page in the [user guide](docs/README.md).
   ([Add from a list](docs/04-find-and-download-a-movie.md#add-several-movies-from-a-list))
 - **Migrate from Radarr and Sonarr.** Axis reads their APIs, read-only, and
   takes over your titles and the files you have, where they are. It moves
-  and renames nothing, and searches for nothing until you start it. Partly
-  built: for example, Sonarr needs a TheTVDB key.
+  and renames nothing, and searches for nothing until you start it. Without
+  a TheTVDB key, a series from Sonarr comes over only when TMDb numbers it
+  as Sonarr does.
   ([Migrate](docs/16-migrate-from-radarr-and-sonarr.md))
 - **Download a video from YouTube.** One video at a time, through yt-dlp,
   into a library folder of its own. Playlists and channels are planned.

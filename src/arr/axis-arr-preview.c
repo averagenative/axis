@@ -44,7 +44,7 @@
 
 static const gchar *const skip_keys[AXIS_ARR_SKIP_N] = {
 	"bring", "incomplete", "twice", "no-id", "unknown", "not-looked-up", "already", "removed", "unmonitored", "profile",
-	"folder", "offline", "no-tvdb-key", "not-listed",
+	"folder", "offline", "numbering", "not-listed",
 	"unknown-kind"
 };
 
@@ -91,8 +91,8 @@ axis_arr_skip_label(
 	case AXIS_ARR_SKIP_NOT_LOOKED_UP:
 		return g_strdup(series ? "Not looked up yet: TMDb or TheTVDB did not answer" :
 			"Not looked up yet: TMDb did not answer");
-	case AXIS_ARR_SKIP_NO_TVDB_KEY:
-		return g_strdup("No TheTVDB key in Axis");
+	case AXIS_ARR_SKIP_NUMBERING:
+		return g_strdup("TMDb's numbering does not agree with Sonarr's");
 	case AXIS_ARR_SKIP_NOT_LISTED:
 		return g_strdup("TheTVDB's aired order does not list it");
 	case AXIS_ARR_SKIP_UNKNOWN_KIND:
@@ -245,6 +245,7 @@ axis_arr_decision_free(gpointer data)
 	if (decision == NULL)
 		return;
 	g_free(decision->other);
+	g_free(decision->source);
 	g_clear_pointer(&decision->files, g_array_unref);
 	g_free(decision);
 }
@@ -511,6 +512,16 @@ typedef struct
 	gboolean          brought_before;	/* by this connection (arr_brought) */
 	gboolean          brought_here;	/* ... and that movie is the one in Axis now, under this entry's number */
 	gboolean          hold_unseen;	/* the movie is held as its file was not seen */
+	/* A series: the store holds TheTVDB's aired order of it; and the
+	 * numbering its managed series follows (nullable: none is managed), and
+	 * whether that is its record provider's own. */
+	gboolean          order_held;
+	gchar            *series_source;
+	gboolean          series_own;
+	/* (nullable) What the strict check found wrong with it; and whether the
+	 * check was made for it. */
+	const AxisArrFault *fault;
+	gboolean          strict_checked;
 	/* Decided here. */
 	gint64            to_profile;	/* Axis's profile it would get */
 	gint64            to_root;	/* the library folder it would get */
@@ -542,6 +553,7 @@ item_free(gpointer data)
 	g_free(item->path);
 	g_free(item->file_path);
 	g_free(item->match);
+	g_free(item->series_source);
 	g_free(item->file_stored);
 	g_free(item->other);
 	g_free(item);
@@ -559,6 +571,12 @@ typedef struct
 	GHashTable     *seen_arr;	/* gint64 *: the app's ids an item took */
 	GPtrArray      *decisions;	/* (nullable) AxisArrDecision: what a run would do, for the run */
 	gboolean        sonarr;	/* the titles are series */
+	/* A Sonarr's series come under the provider's own numbering now (no
+	 * TheTVDB key), and what the strict check found (axis-arr-numbering.c):
+	 * the items it was made for, and the faults of those that fail. */
+	gboolean        own;
+	GHashTable     *checked;
+	GHashTable     *faults;
 	/* What a profile of the app's with no saved choice and no namesake in
 	 * Axis is set to: the profile new movies (or series) get by the saved
 	 * defaults of the person who read the app, else Axis's default profile;
@@ -1226,10 +1244,6 @@ decide(
 		} else if (!first_tmdb || !first_arr) {
 			/* The same movie again: it would be made once. */
 			item->skip = AXIS_ARR_SKIP_TWICE;
-		} else if (work->sonarr && !preview->series_ready) {
-			/* A series would follow TheTVDB's aired order, which Axis cannot
-			 * fetch now: none is brought, whatever else is so of it. */
-			item->skip = AXIS_ARR_SKIP_NO_TVDB_KEY;
 		} else if (work->sonarr && item->unknown_kind) {
 			/* (A series Sonarr has as anime is decided as any other.) */
 			item->skip = AXIS_ARR_SKIP_UNKNOWN_KIND;
@@ -1237,11 +1251,19 @@ decide(
 			item->skip = AXIS_ARR_SKIP_NO_ID;
 		} else if (g_strcmp0(item->match, "unknown") == 0) {
 			item->skip = AXIS_ARR_SKIP_UNKNOWN;
-		} else if (g_strcmp0(item->match, "not_listed") == 0) {
+		} else if (g_strcmp0(item->match, "not_listed") == 0 && !work->own) {
+			/* (Without a key no aired order is asked about: a plan read with
+			 * one is read again, below.) */
 			item->skip = AXIS_ARR_SKIP_NOT_LISTED;
 		} else if (g_strcmp0(item->match, "matched") != 0 || item->title_id <= 0 ||
-		           (work->sonarr && item->n_episodes < 0)) {
-			/* (A series is matched with its lists read, or not at all.) */
+		           (work->sonarr && item->n_episodes < 0) ||
+		           (work->sonarr && !item->managed && !work->own && !item->order_held) ||
+		           (work->sonarr && !item->managed && work->own &&
+		            (!item->strict_checked || (item->fault != NULL && item->fault->kind == AXIS_ARR_FAULT_UNREAD)))) {
+			/* (A series is matched with its lists read, or not at all; and
+			 * it is looked up for the numbering of the moment: TheTVDB's
+			 * aired order held, or its provider's own episodes read.  A plan
+			 * read under the other numbering is read again.) */
 			item->skip = AXIS_ARR_SKIP_NOT_LOOKED_UP;
 		} else if (item->managed) {
 			item->skip = AXIS_ARR_SKIP_ALREADY;
@@ -1249,6 +1271,11 @@ decide(
 			/* This connection brought it, and a person removed it in Axis
 			 * since: bringing it again would undo that. */
 			item->skip = AXIS_ARR_SKIP_REMOVED;
+		} else if (work->sonarr && work->own && item->fault != NULL) {
+			/* Without a TheTVDB key: the strict check found an episode that
+			 * does not agree in the provider's own numbering.  Never brought
+			 * so, whatever the choices below. */
+			item->skip = AXIS_ARR_SKIP_NUMBERING;
 		} else if (!item->monitored && !preview->unmonitored) {
 			item->skip = AXIS_ARR_SKIP_UNMONITORED;
 		} else {
@@ -1312,7 +1339,7 @@ static const gchar *const movie_items_sql =
 	"   AND b.arr_id = i.arr_id)),"
 	" (i.title_id IS NOT NULL AND EXISTS (SELECT 1 FROM movie m WHERE m.title_id = i.title_id"
 	"   AND m.search_hold = 'file_unseen')),"
-	" false, -1, 0, 0, 0, 0, false, 0"
+	" false, -1, 0, 0, 0, 0, false, 0, false, false, NULL::text"
 	ITEMS_TAIL;
 
 static const gchar *const series_items_sql =
@@ -1333,7 +1360,15 @@ static const gchar *const series_items_sql =
 	" coalesce(i.n_episodes_with_file, 0), coalesce(i.n_files, 0), coalesce(i.n_odd, 0),"
 	" (i.series_type IS NULL),"
 	/* The seasons Sonarr monitors ([{"n": 1, "m": true}]). */
-	" (SELECT count(*) FROM jsonb_array_elements(coalesce(i.seasons, '[]'::jsonb)) e WHERE e -> 'm' = 'true'::jsonb)"
+	" (SELECT count(*) FROM jsonb_array_elements(coalesce(i.seasons, '[]'::jsonb)) e WHERE e -> 'm' = 'true'::jsonb),"
+	/* The store holds TheTVDB's aired order of it (a plan read without a key
+	 * may not have asked for it); the numbering its managed series follows,
+	 * and whether that is its record provider's own. */
+	" (i.title_id IS NOT NULL AND EXISTS (SELECT 1 FROM meta_season ms WHERE ms.title_id = i.title_id"
+	"   AND ms.source = '" AXIS_ARR_SERIES_SOURCE "')),"
+	" coalesce((SELECT s.episode_source = t.provider FROM series s JOIN meta_title t ON t.id = s.title_id"
+	"   WHERE s.title_id = i.title_id LIMIT 1), false),"
+	" (SELECT s.episode_source FROM series s WHERE s.title_id = i.title_id LIMIT 1)"
 	ITEMS_TAIL;
 
 static gboolean
@@ -1347,6 +1382,14 @@ load_and_decide(
 	gboolean more = TRUE;
 
 	work->items = g_ptr_array_new_with_free_func(item_free);
+	/* A Sonarr's: the strict check of the whole plan in one statement, before
+	 * the items are decided.  Without a TheTVDB key it is what brings a
+	 * series; with one it is only asked about series managed already that
+	 * follow their provider's own numbering (what a later run links). */
+	if (work->sonarr &&
+	    !axis_arr_numbering_check(work->conn, work->preview->plan->id, NULL, work->own, &work->checked, &work->faults,
+	        error))
+		return FALSE;
 	work->seen_tmdb = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
 	work->seen_arr = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
 	while (more) {
@@ -1388,6 +1431,13 @@ load_and_decide(
 			item->n_odd = (guint)axis_arr_int_at(result, i, 22, 0);
 			item->unknown_kind = axis_arr_bool_at(result, i, 23);
 			item->n_seasons_on = (guint)axis_arr_int_at(result, i, 24, 0);
+			item->order_held = axis_arr_bool_at(result, i, 25);
+			item->series_own = axis_arr_bool_at(result, i, 26);
+			item->series_source = axis_arr_text_at(result, i, 27);
+			if (work->checked != NULL) {
+				item->strict_checked = g_hash_table_contains(work->checked, GUINT_TO_POINTER(item->seq));
+				item->fault = g_hash_table_lookup(work->faults, GUINT_TO_POINTER(item->seq));
+			}
 			item->shown_row = -1;
 			item->mapped_row = -1;
 			item->file_row = -1;
@@ -1648,7 +1698,10 @@ decide_file(
  * person, and on episodes that all match episodes of that series (the TV
  * module's one rule, AXIS_TV_BROUGHT_EPISODE_MATCH: a file on an episode
  * Axis's numbering does not have is never linked, so it is not offered again
- * and again).  One statement a batch.
+ * and again).  Sonarr's places are taken in the numbering the series follows
+ * when that is TheTVDB's aired order, or its provider's own while the strict
+ * check passes for it (and then by place alone, since the provider's ids are
+ * not TheTVDB's).  One statement a batch.
  */
 static gboolean
 relink_batch(
@@ -1685,6 +1738,9 @@ relink_batch(
 		json_object_set_int_member(row, "t", file->item->title_id);
 		json_object_set_int_member(row, "id", file->file_id);
 		json_object_set_boolean_member(row, "n", file->linked);
+		/* Its places can be used in the provider's own numbering. */
+		json_object_set_boolean_member(row, "o", file->item->series_own && file->item->strict_checked &&
+			file->item->fault == NULL);
 		json_array_add_object_element(rows, row);
 	}
 	if (json_array_get_length(rows) == 0)
@@ -1696,15 +1752,17 @@ relink_batch(
 	params[1] = text;
 	params[2] = source_text;
 	if (!axis_db_conn_exec(work->conn,
-	        /* The second column: the series still follows the numbering Sonarr's
-	         * places are in.  One a person switched to another numbering is
-	         * linked nothing (the same season and number may be another episode
-	         * there): its files are counted, to be said, and not offered.  The
-	         * last condition is match_episodes()'s in the TV module: a place
-	         * Sonarr lists twice matches nothing, so the preview and the run
-	         * agree. */
-	        "SELECT q.ord, s.episode_source = '" AXIS_ARR_SERIES_SOURCE "'"
-	        " FROM jsonb_to_recordset($2::jsonb) AS q(ord integer, seq integer, f bigint, t bigint, id bigint, n boolean)"
+	        /* The second column: Sonarr's places can be used in the numbering
+	         * the series follows (TheTVDB's aired order, or its provider's own
+	         * that the strict check passes, q.o).  One a person switched to
+	         * another numbering is linked nothing (the same season and number
+	         * may be another episode there): its files are counted, to be said,
+	         * and not offered.  The last condition is match_episodes()'s in the
+	         * TV module: a place Sonarr lists twice matches nothing, so the
+	         * preview and the run agree. */
+	        "SELECT q.ord, s.episode_source = '" AXIS_ARR_SERIES_SOURCE "' OR q.o"
+	        " FROM jsonb_to_recordset($2::jsonb) AS q(ord integer, seq integer, f bigint, t bigint, id bigint, n boolean,"
+	        "  o boolean)"
 	        " JOIN arr_brought b ON b.source_id = $3::bigint AND b.title_id = q.t"
 	        " JOIN series s ON s.id = b.series_id"
 	        " WHERE EXISTS (SELECT 1 FROM arr_plan_episode pe WHERE pe.plan_id = $1::bigint AND pe.seq = q.seq"
@@ -1714,11 +1772,12 @@ relink_batch(
 	         * the ones Sonarr has it on (all of which match, by the condition
 	         * below) a run moves its link; on the very same ones a run stamps
 	         * it as brought over, and so kept.  Either way it is offered. */
-	        " AND (NOT q.n OR s.episode_source = '" AXIS_ARR_SERIES_SOURCE "')"
-	        " AND (s.episode_source <> '" AXIS_ARR_SERIES_SOURCE "'"
+	        " AND (NOT q.n OR s.episode_source = '" AXIS_ARR_SERIES_SOURCE "' OR q.o)"
+	        " AND ((s.episode_source <> '" AXIS_ARR_SERIES_SOURCE "' AND NOT q.o)"
 	        "  OR NOT EXISTS (SELECT 1 FROM arr_plan_episode pe WHERE pe.plan_id = $1::bigint AND pe.seq = q.seq"
 	        "   AND pe.file_arr_id = q.f AND (NOT EXISTS (SELECT 1 FROM series_episode e WHERE "
-	        AXIS_TV_BROUGHT_EPISODE_MATCH("e", "s", "pe.season", "pe.episode", "pe.tvdb_id") ")"
+	        AXIS_TV_BROUGHT_EPISODE_MATCH("e", "s", "pe.season", "pe.episode",
+	            "(CASE WHEN s.episode_source = '" AXIS_ARR_SERIES_SOURCE "' THEN pe.tvdb_id END)") ")"
 	        "   OR (SELECT count(*) FROM arr_plan_episode twice WHERE twice.plan_id = pe.plan_id AND twice.seq = pe.seq"
 	        "    AND twice.season = pe.season AND twice.episode = pe.episode) <> 1)))", 3, params, &result, error))
 		return FALSE;
@@ -1919,6 +1978,10 @@ compare_absolute(
 	guint at = 0;
 	guint i;
 
+	/* Under the provider's own numbering an episode has no absolute number
+	 * (TheTVDB's alone are used): nothing to compare. */
+	if (work->own)
+		return TRUE;
 	for (i = 0; preview->bringing != NULL && i < preview->bringing->len; i++) {
 		const AxisArrBringRow *row = g_ptr_array_index(preview->bringing, i);
 
@@ -2099,6 +2162,18 @@ tally(
 			decision->file_id = item->file == AXIS_ARR_FILE_FOUND ? item->file_id : 0;
 			decision->other = g_strdup(item->other);
 			decision->files = g_steal_pointer(&item->file_decisions);
+			/* A Sonarr's: the numbering Sonarr's places are taken in.  A
+			 * series to bring follows TheTVDB's aired order while Axis has a
+			 * key, else its provider's own (NULL), the strict check having
+			 * passed; a later run's, the numbering its series follows now
+			 * (relink_batch() offered it only when that can be used). */
+			if (work->sonarr && relink) {
+				decision->source = g_strdup(item->series_source);
+				decision->strict = g_strcmp0(item->series_source, AXIS_ARR_SERIES_SOURCE) != 0;
+			} else if (work->sonarr) {
+				decision->source = work->own ? NULL : g_strdup(AXIS_ARR_SERIES_SOURCE);
+				decision->strict = work->own;
+			}
 			g_ptr_array_add(work->decisions, decision);
 		}
 		if (item->skip != AXIS_ARR_SKIP_NONE) {
@@ -2122,6 +2197,13 @@ tally(
 				 * what to do, not "did not answer". */
 				if (item->skip == AXIS_ARR_SKIP_NOT_LOOKED_UP && work->sonarr && item->anime)
 					row->detail = g_strdup("anime");
+				/* Without a TheTVDB key: its provider's episodes were not
+				 * read, or the episode the strict check found at fault. */
+				else if (item->skip == AXIS_ARR_SKIP_NOT_LOOKED_UP && work->sonarr && work->own &&
+				         item->fault != NULL && item->fault->kind == AXIS_ARR_FAULT_UNREAD)
+					row->detail = g_strdup("episodes");
+				if (item->skip == AXIS_ARR_SKIP_NUMBERING && item->fault != NULL)
+					row->detail = axis_arr_fault_text(item->fault);
 				g_ptr_array_add(preview->skipped, row);
 			}
 			preview->n_skipped_listed++;
@@ -2192,6 +2274,10 @@ tally(
 		 * now (the index changed, a default did) is another digest, as a
 		 * saved choice changed is. */
 		g_string_append_printf(choices, "%" G_GINT64_FORMAT "|%d", preview->plan->id, preview->unmonitored ? 1 : 0);
+		/* A Sonarr's: the numbering its series come under.  A key set or
+		 * taken away since the page was made is another run. */
+		if (work->sonarr)
+			g_string_append(choices, work->own ? "|own" : "|tvdb");
 		for (i = 0; i < preview->profile_rows->len; i++) {
 			const AxisArrProfileRow *row = g_ptr_array_index(preview->profile_rows, i);
 
@@ -2215,6 +2301,14 @@ tally(
 		for (i = 0; i < AXIS_ARR_FILE_N; i++)
 			g_string_append_printf(text, "|%u", preview->files[i]);
 		g_string_append_printf(text, "|%u", preview->n_relink);
+		/* Which series the strict check lets through, not only how many: one
+		 * that fails now and another that passes are another run. */
+		for (i = 0; work->sonarr && work->own && i < work->items->len; i++) {
+			const Item *item = g_ptr_array_index(work->items, i);
+
+			if (item->skip == AXIS_ARR_SKIP_NUMBERING)
+				g_string_append_printf(text, "|n%u", item->seq);
+		}
 		preview->digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, text->str, -1);
 		/* The same run with its tick to start searching at its end. */
 		preview->digest_start = axis_arr_run_digest(preview->digest, TRUE);
@@ -2311,8 +2405,9 @@ preview_work(
 	    !axis_arr_plans(self, source_id, &preview->latest, &preview->plan, error))
 		return FALSE;
 	work.sonarr = preview->source->app == AXIS_ARR_SONARR;
-	/* Whether a series can be brought at all now; a movie always can. */
-	preview->series_ready = !work.sonarr || axis_arr_series_ready(self);
+	/* The numbering a Sonarr's series come under now. */
+	preview->series_tvdb = work.sonarr && axis_arr_series_tvdb(self);
+	work.own = work.sonarr && !preview->series_tvdb;
 	if (preview->plan == NULL) {
 		*out = g_steal_pointer(&preview);
 		return TRUE;
@@ -2353,6 +2448,8 @@ preview_work(
 	g_clear_pointer(&work.seen_arr, g_hash_table_unref);
 	g_clear_pointer(&work.items, g_ptr_array_unref);
 	g_clear_pointer(&work.maps, g_ptr_array_unref);
+	g_clear_pointer(&work.checked, g_hash_table_unref);
+	g_clear_pointer(&work.faults, g_hash_table_unref);
 	mappings_clear(&work.mappings);
 	if (ok) {
 		*out = g_steal_pointer(&preview);

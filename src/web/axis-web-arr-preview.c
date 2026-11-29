@@ -263,21 +263,27 @@ counts_card(const AxisArrPreview *preview)
 /* Where the TheTVDB key is entered. */
 #define METADATA_PAGE "/metadata"
 
-/* Why no series is brought while Axis has no TheTVDB key, and where the key
- * goes: on the preview of a plan read before the key went. */
+/* Without a TheTVDB key: which numbering the series come under, the strict
+ * check that lets one through, and where the key goes for the others. */
 static HtmxNode *
 no_key_notice(const AxisArrPreview *preview)
 {
 	const gchar *app = axis_arr_app_label(preview->source->app);
 	HtmxDiv *box = htmx_div_new();
 	HtmxP *where = htmx_p_new();
-	g_autofree gchar *why = g_strdup_printf("Axis has no TheTVDB key, so no series would be migrated. %s numbers its "
-		"series, its seasons' and episodes' monitoring and its files as TheTVDB does, and a series migrated from %s"
-		"follows TheTVDB's aired order, which Axis cannot fetch without a key. Set a TheTVDB key on the Movie and TV "
-		"details page, then read %s again.", app, app, app);
+	g_autofree gchar *why = g_strdup_printf("Axis has no TheTVDB key. %s numbers its series as TheTVDB does, so "
+		"without the key a series is migrated under TMDb's numbering, and only when the two agree wherever it "
+		"matters: every episode %s monitors or has a file for, the specials included, is at the same season and "
+		"number in TMDb with the same air date, and TMDb has no aired episode %s does not list in a season Axis "
+		"would monitor. A series that fails is skipped, with the episode at fault, and nothing of it is migrated.",
+		app, app, app);
+	g_autofree gchar *then = g_strdup_printf("To migrate the series skipped for this, set a TheTVDB key on the Movie "
+		"and TV details page, then read %s again: with the key every series follows TheTVDB's aired order. Or add "
+		"such a series by hand.", app);
 
 	htmx_element_set_id(HTMX_ELEMENT(box), "arr-needs-tvdb");
-	ADD(box, axis_web_browser_warning(why));
+	ADD(box, axis_web_storage_text(NULL, why));
+	ADD(box, axis_web_storage_text("help", then));
 	ADD(where, axis_web_browser_link(METADATA_PAGE, "Open Movie and TV details to set the TheTVDB key"));
 	ADD(box, where);
 	return HTMX_NODE(box);
@@ -319,8 +325,10 @@ series_counts_card(const AxisArrPreview *preview)
 	ADD(card, axis_web_storage_text(NULL, has));
 	ADD(card, axis_web_storage_text(NULL, lists));
 	ADD(card, axis_web_storage_text(NULL, would));
-	ADD(card, axis_web_storage_text(NULL, "A series migrated from Sonarr would follow TheTVDB's aired order, the "
-		"numbering Sonarr's seasons, episodes and files are in, whatever the numbering of new series in Axis is."));
+	ADD(card, axis_web_storage_text(NULL, preview->series_tvdb ? "A series migrated from Sonarr would follow TheTVDB's "
+		"aired order, the numbering Sonarr's seasons, episodes and files are in, whatever the numbering of new series in "
+		"Axis is." : "A series migrated from Sonarr would follow TMDb's numbering: Axis has no TheTVDB key. Only a "
+		"series whose episodes agree with Sonarr's wherever it matters is migrated (see above)."));
 	if (preview->n_unusable > 0) {
 		g_autofree gchar *files = files_text(preview->n_unusable);
 		g_autofree gchar *line = g_strdup_printf("%s of these series would not be linked (see below): the series "
@@ -339,9 +347,10 @@ series_counts_card(const AxisArrPreview *preview)
 		/* A series brought before, whose numbering a person changed since:
 		 * Sonarr's places are TheTVDB's, so nothing more of it is linked. */
 		guint n = preview->n_relink_renumbered;
-		g_autofree gchar *line = g_strdup_printf("Not linked: %u episode %s of series migrated before that no longer "
-			"follow TheTVDB's numbering in Axis. Sonarr's places are TheTVDB's, and the same season and number may be "
-			"another episode in the numbering such a series follows now. Link %s by hand on the series' links page.",
+		g_autofree gchar *line = g_strdup_printf("Not linked: %u episode %s of series migrated before whose numbering "
+			"in Axis Sonarr's places cannot be used in: such a series no longer follows TheTVDB's aired order, or "
+			"follows TMDb's numbering where TMDb no longer agrees with Sonarr in every episode that matters. The same "
+			"season and number may be another episode there. Link %s by hand on the series' links page.",
 			n, n == 1 ? "file" : "files", n == 1 ? "it" : "them");
 
 		ADD(card, axis_web_storage_text(NULL, line));
@@ -400,13 +409,17 @@ bringing_card(
 		"and how many of its episode files Axis's index holds at their mapped paths."));
 	if (preview->bring_anime > 0) {
 		g_autofree gchar *n = count_text(preview->bring_anime);
-		g_autofree gchar *line = g_strdup_printf("%s of these %s anime in Sonarr. An anime series is migrated as any "
-			"series: matched by its TheTVDB identifier, numbered by season as TheTVDB's aired order numbers it, its "
-			"files linked on the episodes Sonarr has them on and marked as brought over, and held until you start "
-			"searching. It is marked as anime in Axis. Its row says whether Sonarr's absolute episode numbers agree with TheTVDB's; a "
-			"difference changes nothing of what is migrated. Once you start searching, Axis recognises a release "
-			"named by an absolute episode number for it, and searches by that number too, when TheTVDB's absolute "
-			"numbers for it can be used.", n, preview->bring_anime == 1 ? "is" : "are");
+		g_autofree gchar *line = preview->series_tvdb ? g_strdup_printf("%s of these %s anime in Sonarr. An anime "
+			"series is migrated as any series: matched by its TheTVDB identifier, numbered by season as TheTVDB's aired "
+			"order numbers it, its files linked on the episodes Sonarr has them on and marked as brought over, and held "
+			"until you start searching. It is marked as anime in Axis. Its row says whether Sonarr's absolute episode "
+			"numbers agree with TheTVDB's; a difference changes nothing of what is migrated. Once you start searching, "
+			"Axis recognises a release named by an absolute episode number for it, and searches by that number too, "
+			"when TheTVDB's absolute numbers for it can be used.", n, preview->bring_anime == 1 ? "is" : "are") :
+			g_strdup_printf("%s of these %s anime in Sonarr. An anime series is migrated as any series, under TMDb's "
+			"numbering by season, and marked as anime in Axis. Under TMDb's numbering an episode has no absolute "
+			"number, so Sonarr's are not compared, and a release is matched by season and episode only.", n,
+			preview->bring_anime == 1 ? "is" : "are");
 
 		ADD(card, axis_web_storage_text("help arr-bringing-anime", line));
 	}
@@ -437,8 +450,9 @@ bringing_card(
 			row->absolute_list != NULL && row->absolute_differ > 1 ? " They differ for: " : "",
 			row->absolute_list != NULL && row->absolute_differ > 1 ? row->absolute_list : "",
 			row->absolute_list != NULL && row->absolute_differ > 1 ? "." : "");
-		g_autofree gchar *becomes = g_strdup_printf("%s, in %s. TheTVDB's aired order.%s",
+		g_autofree gchar *becomes = g_strdup_printf("%s, in %s. %s%s",
 			row->profile != NULL ? row->profile : "(no profile)", row->root != NULL ? row->root : "(no folder)",
+			preview->series_tvdb ? "TheTVDB's aired order." : "TMDb's numbering: its episodes agree with Sonarr's.",
 			anime != NULL ? anime : "");
 		g_autofree gchar *linked = row->n_files == 0 ? g_strdup("No files.") :
 			g_strdup_printf("%s: %s found in Axis, %s not.", files, found, missing);
@@ -545,20 +559,15 @@ series_run_card(
 	g_autofree gchar *bring = titles_text(AXIS_ARR_SONARR, preview->counts[AXIS_ARR_SKIP_NONE]);
 	g_autofree gchar *link = files_text(preview->files[AXIS_ARR_FILE_FOUND] + preview->n_relink);
 	g_autofree gchar *does = g_strdup_printf("Migrates %s into Axis, each with the quality profile and the library folder "
-		"chosen above, numbered as TheTVDB's aired order numbers it from the start, with each season and each episode "
-		"monitored as in %s, and links %s that Axis's index holds at the mapped paths, each to the episode or episodes "
-		"%s has it on.", bring, app, link, app);
+		"chosen above, numbered as %s numbers it from the start, with each season and each episode monitored as in %s, "
+		"and links %s that Axis's index holds at the mapped paths, each to the episode or episodes %s has it on.", bring,
+		preview->series_tvdb ? "TheTVDB's aired order" : "TMDb", app, link, app);
 	g_autofree gchar *label = g_strdup_printf("Migrate %s", bring);
 	HtmxNode *card = axis_web_storage_card("Migrate");
 	HtmxNode *form;
 	guint i;
 
 	htmx_element_set_id(HTMX_ELEMENT(card), "arr-run");
-	if (!preview->series_ready) {
-		ADD(card, axis_web_storage_text(NULL, "No series can be migrated now: Axis has no TheTVDB key, and a series "
-			"from Sonarr follows TheTVDB's aired order."));
-		return card;
-	}
 	if (preview->counts[AXIS_ARR_SKIP_NONE] + preview->n_relink == 0) {
 		ADD(card, axis_web_storage_text(NULL, "There is nothing to migrate now: every series is in Axis already or "
 			"skipped for the reason listed above."));
@@ -586,9 +595,12 @@ series_run_card(
 			ADD(card, axis_web_storage_text("help", line));
 		}
 	}
-	ADD(card, axis_web_storage_text(NULL, "An episode Sonarr has that TheTVDB's aired order, as Axis holds it, does not "
-		"(or whose TheTVDB identifier disagrees) is not guessed: its monitoring is not copied, its file is not linked, "
-		"and the list of what was migrated says how many there were for each series."));
+	ADD(card, axis_web_storage_text(NULL, preview->series_tvdb ? "An episode Sonarr has that TheTVDB's aired order, as "
+		"Axis holds it, does not (or whose TheTVDB identifier disagrees) is not guessed: its monitoring is not copied, its "
+		"file is not linked, and the list of what was migrated says how many there were for each series." :
+		"Each series is checked again as it is migrated: one whose episodes no longer agree with TMDb's at that moment "
+		"is not migrated, and the run says so. An episode Sonarr has that TMDb does not, and that Sonarr neither "
+		"monitors nor has a file for, is not guessed: nothing is made of it."));
 	ADD(card, axis_web_storage_text(NULL, "Nothing is searched for unless you tick the box below: every series migrated "
 		"is held until you start searching, on this connection's page or on a series' own page. An episode Sonarr "
 		"has a file for that Axis does not see stays held after that, so that no second copy is fetched."));
@@ -1164,7 +1176,11 @@ skipped_card(const AxisArrPreview *preview)
 		g_autofree gchar *why = row->skip == AXIS_ARR_SKIP_OFFLINE && row->detail != NULL ?
 			g_strdup_printf("%s: the library folder is on %s, which Axis cannot see now", reason, row->detail) :
 			row->skip == AXIS_ARR_SKIP_NOT_LOOKED_UP && g_strcmp0(row->detail, "anime") == 0 ?
-			g_strdup("Read Sonarr again to include this anime series") : g_strdup(reason);
+			g_strdup("Read Sonarr again to include this anime series") :
+			row->skip == AXIS_ARR_SKIP_NOT_LOOKED_UP && g_strcmp0(row->detail, "episodes") == 0 ?
+			g_strdup("Not looked up yet: TMDb's episodes of it were not read. Read Sonarr again") :
+			row->skip == AXIS_ARR_SKIP_NUMBERING && row->detail != NULL ?
+			g_strdup_printf("%s: %s", reason, row->detail) : g_strdup(reason);
 		HtmxTr *line = htmx_tr_new();
 		HtmxTd *first = htmx_td_new();
 		HtmxBdi *text = htmx_bdi_new();
@@ -1286,16 +1302,16 @@ preview_page(
 			"reading is kept for a day).", app);
 
 		ADD(content, axis_web_storage_text("notice", none));
-		if (!preview->series_ready)
+		if (preview->source->app == AXIS_ARR_SONARR && !preview->series_tvdb)
 			ADD(content, no_key_notice(preview));
 		ADD(content, axis_web_browser_link(back, back_text));
 	} else {
 		HtmxNode *form = axis_web_auth_post_form(request, action);
 		gboolean series = preview->source->app == AXIS_ARR_SONARR;
 
-		/* Without a TheTVDB key no series is brought: said first, with where
-		 * the key goes. */
-		if (!preview->series_ready)
+		/* Without a TheTVDB key a series comes under TMDb's numbering, and
+		 * only through the strict check: said first, with where the key goes. */
+		if (series && !preview->series_tvdb)
 			ADD(content, no_key_notice(preview));
 		ADD(content, series ? series_counts_card(preview) : counts_card(preview));
 		htmx_element_set_id(HTMX_ELEMENT(form), "arr-mappings");
@@ -1391,7 +1407,6 @@ preview_run(
 		if (!g_error_matches(work->refused, AXIS_ARR_ERROR, AXIS_ARR_ERROR_STALE) &&
 		    !g_error_matches(work->refused, AXIS_ARR_ERROR, AXIS_ARR_ERROR_INVALID) &&
 		    !g_error_matches(work->refused, AXIS_ARR_ERROR, AXIS_ARR_ERROR_FAILED) &&
-		    !g_error_matches(work->refused, AXIS_ARR_ERROR, AXIS_ARR_ERROR_NO_TVDB_KEY) &&
 		    !g_error_matches(work->refused, AXIS_ARR_ERROR, AXIS_ARR_ERROR_BUSY)) {
 			g_propagate_error(&work->error, g_steal_pointer(&work->refused));
 			return;
