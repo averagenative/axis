@@ -115,6 +115,7 @@ axis_conversion_run_info_free(AxisConversionRunInfo *info)
 	g_free(info->wait_text);
 	g_free(info->convert_kept_by);
 	g_free(info->relist_state);
+	g_free(info->root_ids);
 	if (info->waits != NULL)
 		g_ptr_array_unref(info->waits);
 	g_free(info);
@@ -308,6 +309,7 @@ axis_conversion_runs_get(
 ){
 	g_autoptr(AxisConversionRunInfo) info = NULL;
 	g_autoptr(AxisDbResult) run = NULL;
+	g_autoptr(AxisDbResult) scope = NULL;
 	g_autoptr(AxisDbResult) entries = NULL;
 	g_autoptr(AxisDbResult) units = NULL;
 	g_autoptr(AxisDbResult) waits = NULL;
@@ -329,6 +331,16 @@ axis_conversion_runs_get(
 	info = info_from(run, 0);
 	cap = int_text(info->cap_unit);
 	revision = int_text(info->revision_id);
+
+	if (!exec(self, "SELECT coalesce(title_id, 0), array_to_string(root_ids, ',') FROM conversion_run WHERE id = $1::bigint",
+	        1, params, &scope, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(scope) == 1) {
+		info->title_id = int_at(scope, 0, 0);
+		info->root_ids = text_at(scope, 0, 1);
+		if (info->root_ids != NULL && info->root_ids[0] == '\0')
+			g_clear_pointer(&info->root_ids, g_free);
+	}
 
 	/* Its files by state, what the done ones came to, its units done (every
 	 * file of the unit settled and one done at least), the files that wait
@@ -800,6 +812,31 @@ axis_conversion_runs_series_on_disk(
 		g_ptr_array_add(list, s);
 	}
 	*out = list;
+	return TRUE;
+}
+
+gboolean
+axis_conversion_runs_kept_counts(
+	AxisConversionRuns          *self,
+	AxisConversionRunKeptCounts *counts,
+	GError                     **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+
+	memset(counts, 0, sizeof *counts);
+	if (!exec(self, "SELECT count(*) FILTER (WHERE r.media_type = 'movies'),"
+	        " count(*) FILTER (WHERE r.media_type = 'movies' AND k.kept),"
+	        " count(*) FILTER (WHERE r.media_type = 'tv'),"
+	        " count(*) FILTER (WHERE r.media_type = 'tv' AND k.kept)"
+	        " FROM library_file f JOIN library_root r ON r.id = f.root_id"
+	        " CROSS JOIN LATERAL (SELECT (EXISTS (SELECT 1 FROM movie_file kf WHERE kf.file_id = f.id AND kf.kept)"
+	        "  OR EXISTS (SELECT 1 FROM series_file ks WHERE ks.file_id = f.id AND ks.kept)) AS kept) k"
+	        " WHERE f.kind = 'video' AND f.state = 'present' AND r.media_type IN ('movies', 'tv')", 0, NULL, &result, error))
+		return FALSE;
+	counts->movies = int_at(result, 0, 0);
+	counts->movies_kept = int_at(result, 0, 1);
+	counts->tv = int_at(result, 0, 2);
+	counts->tv_kept = int_at(result, 0, 3);
 	return TRUE;
 }
 

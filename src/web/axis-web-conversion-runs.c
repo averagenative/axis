@@ -547,6 +547,7 @@ typedef struct
 	GPtrArray *roots;	/* AxisRootInfo */
 	GPtrArray *series;	/* AxisConversionRunSeries */
 	GPtrArray *revisions;	/* AxisProfileRevision */
+	AxisConversionRunKeptCounts kept;
 	GError    *error;
 } PlanWork;
 
@@ -573,6 +574,8 @@ plan_run(
 	if (!axis_storage_list_roots(axis_conversions_get_storage(conversions), 0, &work->roots, &work->error))
 		return;
 	if (!axis_conversion_runs_series_on_disk(self->runs, 5000, &work->series, &work->error))
+		return;
+	if (!axis_conversion_runs_kept_counts(self->runs, &work->kept, &work->error))
 		return;
 	axis_conversions_offer(conversions, &work->revisions, &work->error);
 }
@@ -681,6 +684,40 @@ plan_done(
 	}
 	ADD(form, set);
 
+	/* Off unless ticked: the run then lists the files Axis keeps as well.  It
+	 * sits beside the choice of files, with what is at stake in numbers. */
+	set = fieldset("Files Axis keeps");
+	{
+		const AxisConversionRunKeptCounts *k = &work->kept;
+		gint64 total = k->movies + k->tv;
+		gint64 kept = k->movies_kept + k->tv_kept;
+
+		if (k->movies_kept > 0) {
+			g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT " of your %" G_GINT64_FORMAT " film%s %s kept "
+				"(they came over from Radarr or Sonarr, or you keep them by hand). Without this tick the run skips "
+				"them.", k->movies_kept, k->movies, k->movies == 1 ? "" : "s", k->movies_kept == 1 ? "is" : "are");
+
+			ADD(set, axis_web_storage_text("help", text));
+		}
+		if (k->tv_kept > 0) {
+			g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT " of your %" G_GINT64_FORMAT " TV file%s %s "
+				"kept. Without this tick the run skips them.", k->tv_kept, k->tv, k->tv == 1 ? "" : "s",
+				k->tv_kept == 1 ? "is" : "are");
+
+			ADD(set, axis_web_storage_text("help", text));
+		}
+		if (kept == 0)
+			ADD(set, axis_web_storage_text("help", "None of your movie or TV files is kept now."));
+		if (kept * 2 > total)
+			ADD(set, axis_web_storage_text("notice notice-warning", "More than half of your files are kept, so a run "
+				"planned without this tick lists little. Tick the box to include them: a kept file is converted in "
+				"place and stays kept."));
+	}
+	ADD(set, axis_web_storage_checkbox("run-convert-kept", AXIS_WEB_CONVERT_KEPT_LABEL, "convert_kept", FALSE));
+	ADD(set, axis_web_storage_text("help", AXIS_WEB_CONVERT_KEPT_HELP " Without this, a run leaves kept files out; "
+		"you can still add them from the run's page."));
+	ADD(form, set);
+
 	set = fieldset("Conversion profile");
 	if (work->revisions != NULL && work->revisions->len > 0) {
 		HtmxDiv *field = htmx_div_new();
@@ -709,13 +746,6 @@ plan_done(
 	}
 	ADD(form, set);
 
-	/* Off unless ticked: the run then lists the files Axis keeps as well. */
-	set = fieldset("Files Axis keeps");
-	ADD(set, axis_web_storage_checkbox("run-convert-kept", AXIS_WEB_CONVERT_KEPT_LABEL, "convert_kept", FALSE));
-	ADD(set, axis_web_storage_text("help", AXIS_WEB_CONVERT_KEPT_HELP " Files are kept when you keep them by hand, "
-		"and nearly every file is after a migration from Radarr or Sonarr. Without this, a run leaves kept files out; "
-		"you can still add them from the run's page."));
-	ADD(form, set);
 	ADD(form, axis_web_auth_button("Make the list", "button-primary"));
 	ADD(card, form);
 	ADD(content, card);
@@ -1206,7 +1236,8 @@ limits_form(
 	ADD(set, number_field("run-at-once", "Files at once", "at_once", info->at_once, "1 to 8. Never more than the "
 		"connected workers can take."));
 	ADD(set, number_field("run-cap-files", "Stop after this many files", "cap_files", info->cap_files, "Leave empty for "
-		"every file. A series is kept whole: the list ends after the series in which the cap is reached."));
+		"every file. To convert only the first 100, enter 100 here before you start. A series is kept whole: the list "
+		"ends after the series in which the cap is reached."));
 	ADD(set, number_field("run-cap-gib", "Only until this many GiB are saved (estimated)", "cap_gib",
 		info->cap_bytes > 0 ? (info->cap_bytes + 1073741823) / 1073741824 : 0, "Leave empty for no cap."));
 	ADD(set, number_field("run-cap-hours", "A time budget, in hours", "cap_hours",
@@ -1501,6 +1532,76 @@ include_kept_form(
 	return HTMX_NODE(box);
 }
 
+/* A form to plan the run again with the same files and profile, including the
+ * files Axis keeps: for a run that cannot take them now. */
+static HtmxNode *
+plan_again_form(
+	HtmxRequest                 *request,
+	const AxisConversionRunInfo *info
+){
+	g_autofree gchar *revision = g_strdup_printf("%" G_GINT64_FORMAT, info->revision_id);
+	g_autofree gchar *series = g_strdup_printf("%" G_GINT64_FORMAT, info->title_id);
+	HtmxNode *form = axis_web_auth_post_form(request, "/conversions/runs");
+
+	ADD(form, axis_web_auth_hidden("scope", info->scope));
+	ADD(form, axis_web_auth_hidden("revision", revision));
+	if (g_strcmp0(info->scope, "series") == 0)
+		ADD(form, axis_web_auth_hidden("series", series));
+	if (g_strcmp0(info->scope, "roots") == 0 && info->root_ids != NULL) {
+		gchar **ids = g_strsplit(info->root_ids, ",", -1);
+		guint i;
+
+		for (i = 0; ids[i] != NULL; i++) {
+			g_autofree gchar *name = g_strdup_printf("root_%s", ids[i]);
+
+			ADD(form, axis_web_auth_hidden(name, "yes"));
+		}
+		g_strfreev(ids);
+	}
+	ADD(form, axis_web_auth_hidden("convert_kept", "yes"));
+	ADD(form, axis_web_auth_button("Plan a new run with the same files and profile that includes kept files", NULL));
+	return form;
+}
+
+/* Near the top of a run: when the files left out as kept outnumber those
+ * listed, say so, and offer the way to include them. */
+static HtmxNode *
+kept_notice(
+	AxisWebRuns                 *self,
+	HtmxRequest                 *request,
+	const AxisConversionRunInfo *info,
+	GPtrArray                   *reasons
+){
+	gint64 kept = 0;
+	guint i;
+	g_autofree gchar *text = NULL;
+	HtmxDiv *box;
+
+	if (info->convert_kept || reasons == NULL)
+		return NULL;
+	for (i = 0; i < reasons->len; i++) {
+		const AxisConversionRunReason *r = g_ptr_array_index(reasons, i);
+
+		if (g_strcmp0(r->reason, "kept") == 0)
+			kept = r->files;
+	}
+	if (kept <= info->files)
+		return NULL;
+	text = g_strdup_printf("This run leaves out %" G_GINT64_FORMAT " file%s that Axis keeps, and lists %" G_GINT64_FORMAT
+		". Axis does not convert a kept file unless you include it.", kept, kept == 1 ? "" : "s", info->files);
+	box = htmx_div_new();
+	htmx_element_set_id(HTMX_ELEMENT(box), "run-kept-notice");
+	ADD(box, axis_web_storage_text("notice notice-warning", text));
+	if (may_include_kept(info))
+		ADD(box, include_kept_form(self, request, info, kept));
+	else if (g_strcmp0(info->state, "cancelled") == 0 || g_strcmp0(info->state, "failed") == 0)
+		ADD(box, plan_again_form(request, info));
+	else
+		ADD(box, axis_web_storage_text("help", "You can add them when nothing of the run is in flight: pause the run "
+			"first."));
+	return HTMX_NODE(box);
+}
+
 static HtmxNode *
 reasons_card(
 	AxisWebRuns                 *self,
@@ -1699,6 +1800,12 @@ run_done(
 			ADD(content, paused);
 	}
 	ADD(content, status_block(info, work->in_flight));
+	{
+		HtmxNode *kept = kept_notice(self, request, info, work->reasons);
+
+		if (kept != NULL)
+			ADD(content, kept);
+	}
 	ADD(content, what_card(self, info));
 	if (g_strcmp0(info->state, "finished") != 0 && g_strcmp0(info->state, "cancelled") != 0 &&
 	    g_strcmp0(info->state, "failed") != 0)

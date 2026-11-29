@@ -1416,6 +1416,86 @@ test_kept(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * Spec (conversion-runs, Kept files are converted only by choice): the plan
+ * says how many files are kept, with a notice when more than half are; a run
+ * whose left-out kept files outnumber its list says so near the top, with the
+ * add form while it can take them and, once cancelled, a form that plans the
+ * same run again with them; that form makes a run that lists them; no notice
+ * when the kept files do not outnumber the list.
+ */
+static void
+test_kept_notice(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *path = NULL;
+	AxisTestReply reply;
+	gint64 run;
+	gint64 again;
+
+	movie(fx, "Lantern Hill (2001)", 12);
+	movie(fx, "Copper Road (2002)", 24);
+	movie(fx, "Glass Orchard (2003)", 18);
+	movie(fx, "Maple Court (2004)", 30);
+	keep_movie(fx, "Lantern Hill (2001)");
+	keep_movie(fx, "Glass Orchard (2003)");
+	keep_movie(fx, "Maple Court (2004)");
+
+	/* The plan: the numbers, a notice, the box beside the files, not ticked. */
+	reply = page(fx, "/conversions/runs/new", "runs-new-kept-counts");
+	assert_contains(reply.body, "3 of your 4 films are kept (they came over from Radarr or Sonarr, or you keep them by "
+		"hand). Without this tick the run skips them.");
+	assert_contains(reply.body, "More than half of your files are kept");
+	assert_lacks(reply.body, "name=\"convert_kept\" checked");
+	g_assert_true(strstr(reply.body, "Files Axis keeps") < strstr(reply.body, "Conversion profile"));
+	axis_test_reply_clear(&reply);
+
+	/* A run that lists 1 and leaves out 3 kept: the notice, the add form. */
+	form = g_strdup_printf("scope=movies&revision=%" G_GINT64_FORMAT, fx->space_saver);
+	run = plan(fx, form);
+	list(fx, run);
+	path = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT, run);
+	reply = page(fx, path, "run-kept-notice");
+	assert_contains(reply.body, "id=\"run-kept-notice\"");
+	assert_contains(reply.body, "This run leaves out 3 files that Axis keeps, and lists 1.");
+	assert_contains(reply.body, "To convert only the first 100, enter 100 here before you start.");
+	assert_contains(reply.body, "Add these 3 files to the run");
+	assert_lacks(reply.body, "Plan a new run with the same files and profile that includes kept files");
+	axis_test_reply_clear(&reply);
+
+	/* Cancelled: the add form is gone, the plan-again form is there. */
+	{
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_conversion_runs_cancel(fx->runs, run, "root", &error));
+		g_assert_no_error(error);
+	}
+	reply = page(fx, path, "run-kept-notice-cancelled");
+	assert_contains(reply.body, "This run leaves out 3 files that Axis keeps, and lists 1.");
+	assert_contains(reply.body, "Plan a new run with the same files and profile that includes kept files");
+	assert_contains(reply.body, "name=\"scope\" value=\"movies\"");
+	assert_contains(reply.body, "name=\"convert_kept\" value=\"yes\"");
+	assert_lacks(reply.body, "/include-kept\" ");
+	axis_test_reply_clear(&reply);
+
+	/* What the form posts makes a run that lists the kept files too. */
+	{
+		g_autofree gchar *posted = g_strdup_printf("%s&convert_kept=yes", form);
+
+		again = plan(fx, posted);
+	}
+	list(fx, again);
+	g_assert_cmpstr(Q(fx, "SELECT convert_kept::text FROM conversion_run WHERE id = %" G_GINT64_FORMAT, again), ==, "true");
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT, again), ==, 4);
+	{
+		g_autofree gchar *again_path = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT, again);
+
+		reply = page(fx, again_path, NULL);
+		assert_lacks(reply.body, "id=\"run-kept-notice\"");
+		axis_test_reply_clear(&reply);
+	}
+}
+
+/*
  * Spec (conversion-execution, A kept file is converted only by choice): the
  * confirmation of a replacement of a kept file that nothing else holds back
  * offers the choice as a tick of its own, not ticked; without the tick the
@@ -2013,6 +2093,7 @@ main(int argc, char **argv)
 	g_test_init(&argc, &argv, NULL);
 
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/kept", Fixture, NULL, test_kept);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/kept-notice", Fixture, NULL, test_kept_notice);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/kept-single", Fixture, NULL, test_kept_single);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/kept-replacing", Fixture, NULL, test_kept_replacing);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/progress", Fixture, NULL, test_progress);
