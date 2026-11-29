@@ -196,7 +196,7 @@ typedef struct
 	gint64   passed_ctime_sec;
 	gint     passed_ctime_nsec;
 	gchar   *passed_sample;	/* the daemon's sample digest of it then */
-	gchar   *passed_digest;	/* nullable: its whole SHA-256 (a worker's, bound) */
+	gchar   *passed_digest;	/* nullable: its whole SHA-256 (a worker's, bound; or read here for the settling) */
 	gint     claims;	/* how many times the encode was handed out */
 	gchar   *plan_caps;	/* nullable: the capabilities the plan was made with */
 	gchar   *plan_preset;	/* nullable: the software preset it was made with */
@@ -274,9 +274,9 @@ typedef struct
 /* A record of a step taken on a disk, made with @n statements that are each
  * the same made twice as made once, in one transaction, as
  * axis_db_pool_record() makes it: run again after a deadlock or a lock not
- * had in time, and when its answer was lost, @check (nullable: a row when
- * the record is there) is read before it is made again or said to have
- * failed. */
+ * had in time, and when its answer was lost, its transaction's outcome is
+ * read before it is made again or said to have failed, and @check
+ * (nullable: a row when the record is there) confirms a committed one. */
 gboolean
 axis_conversion_record_pool(
 	AxisDbPool                     *pool,
@@ -284,16 +284,6 @@ axis_conversion_record_pool(
 	const AxisConversionStatement  *statements,
 	guint                           n,
 	const AxisConversionStatement  *check,
-	GError                        **error
-);
-
-/* Whether @check (a row when the record is there) finds it, on a
- * connection of @pool's: TRUE when it could be read, *@there what it found. */
-gboolean
-axis_conversion_record_there(
-	AxisDbPool                     *pool,
-	const AxisConversionStatement  *check,
-	gboolean                       *there,
 	GError                        **error
 );
 
@@ -513,6 +503,13 @@ typedef enum
  *   the output when every check passed
  * @output_digest: (nullable): JUDGE with the whole file confirmed: its
  *   SHA-256
+ * @settle_digest: (nullable): ALL, JUDGE, AGAIN, a file to be settled: its
+ *   whole SHA-256, for the record of the settling's intent: the one the
+ *   checks have (@output_digest, or the pass's passed_digest), or for a file
+ *   checked on this server read whole after its checks passed; NULL where
+ *   none is had without reading the file whole on a server that does no
+ *   heavy work ("Only on a worker"), or of a file checked on a worker
+ *   without its whole file confirmed
  *
  * What the checks found, for the placement.
  */
@@ -530,6 +527,7 @@ typedef struct
 	gboolean        not_passed;
 	gchar          *output_sample;
 	gchar          *output_digest;
+	gchar          *settle_digest;
 } AxisConversionVerify;
 
 void

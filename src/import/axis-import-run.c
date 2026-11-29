@@ -2644,8 +2644,10 @@ linking_work(
 		params, NULL, error);
 }
 
-/* Whether the record is there: the import's row of the file names its index
- * row (the last statement of the transaction). */
+/* Whether the record is there, once its transaction was found committed
+ * (axis_db_pool_record() decides by that): the import's row of the file
+ * names its index row (the last statement of the transaction).  Alone it
+ * would not tell, as an earlier run of the import may have set it. */
 static gboolean
 linking_there(
 	AxisDbConn  *conn,

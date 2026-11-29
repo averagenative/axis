@@ -447,20 +447,27 @@ axis_db_pool_exec_retry(
  * @what: what the work records, for the log ("recording a retired file")
  * @work: the record (#AxisDbWork), made in a transaction of its own; it
  *   must be the same made twice as made once
- * @check: (nullable): reads whether the record is there
+ * @check: (nullable): reads whether the record is there: a second witness
+ *   for a transaction found committed
  * @data: passed to @work and @check
  * @error: (nullable): return location for an error
  *
  * The record of a step already taken outside the database (a file renamed,
  * moved or removed), which must be made.  It is made as
  * axis_db_pool_transact() makes it, run again after a deadlock, a
- * serialization failure or a lock not had in time.  When its answer was
- * lost (axis_db_error_is_unknown_outcome(): the connection lost, no answer
- * to the COMMIT in time), that is not taken for a failure: @check reads, on
- * another connection of the pool's, whether the record is there.  When it
- * is, the record is done.  When it is not, the record is made once more from
- * the start, and its outcome looked at the same way.  Without @check, an
- * answer lost fails as it came.
+ * serialization failure or a lock not had in time; each transaction reads
+ * its own id first (pg_current_xact_id()).  When its answer was lost
+ * (axis_db_error_is_unknown_outcome(): the connection lost, no answer in
+ * time), that is not taken for a failure: what became of that transaction
+ * is read on another connection of the pool's (pg_xact_status()), which
+ * tells it exactly.  Committed, and @check (when given) finds the record
+ * too: the record is done.  Aborted, or lost before its id was read (its
+ * COMMIT never sent): the record is made once more from the start, and its
+ * outcome looked at the same way.  Still in progress (a COMMIT the server is
+ * still making, a session it has not yet seen closed): looked at again,
+ * after short waits, until the pool's answer grace has passed, and then
+ * neither taken for made nor made again: it fails, as when the outcome
+ * cannot be read at all.
  *
  * Returns: %TRUE when the record is known to be there; %FALSE with @error
  *   (the last failure of the work) when it is not, or cannot be known: the
@@ -487,6 +494,7 @@ axis_db_pool_record(
  * Runs @check on a connection acquired for it: after a record made on a
  * connection of the caller's (one that holds a lock the record needs) whose
  * answer was lost, to tell a record that is there from one that is not.
+ * @check alone decides here: it must read what only that record sets.
  *
  * Returns: %TRUE when it could be read
  */

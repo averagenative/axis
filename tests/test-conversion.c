@@ -5742,27 +5742,23 @@ no_fault(void)
 	axis_db_test_fault(NULL, 0, 0, AXIS_DB_TEST_FAULT_REFUSE, NULL);
 }
 
-/* Spec (conversion-execution, The settling of a converted file is recorded
- * before it is made; database-resilience-2): with the checks measured on this
- * server, a finish job whose record of the settled file's stamp is lost (the
- * connection lost before it, twice) stops, the file settled and only the
- * intent recorded; the next one knows the settled file by that intent and
- * places it without measuring anything again.  A record whose answer alone
- * was lost (its COMMIT answered) is read and taken for made: placed in the
- * same turn. */
-static void
-test_settle_record_lost(Fixture *fx, gconstpointer data)
-{
+/* As noting_encoded(), and a finish job whose record of the settled file's
+ * stamp is lost (the connection lost before it, twice) stops, the file
+ * settled and only the intent recorded, with the whole SHA-256 of the file
+ * whose checks passed (read on this server, which measured the checks). */
+static gint64
+settled_stamp_lost(
+	Fixture  *fx,
+	gchar   **calls,
+	gchar   **out
+){
 	g_autoptr(GError) error = NULL;
-	g_autofree gchar *calls = NULL;
-	g_autofree gchar *out = NULL;
-	g_autofree gchar *before = NULL;
-	g_autofree gchar *after = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *sum = NULL;
 	struct stat st;
 	gint64 id;
 
-	SKIP_UNLESS_READY(fx);
-	id = noting_encoded(fx, &calls, &out);
+	id = noting_encoded(fx, calls, out);
 	axis_db_test_fault("output_ctime_sec = $6::bigint,", 0, 2, AXIS_DB_TEST_FAULT_LOST_BEFORE, NULL);
 	g_assert_false(finish(fx, id, &error));
 	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECTION_LOST);
@@ -5776,9 +5772,34 @@ test_settle_record_lost(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM conversion WHERE id = %" G_GINT64_FORMAT
 		" AND output_inode = passed_inode AND output_size = passed_size AND output_mtime_sec = src_mtime_sec"
 		" AND output_mtime_nsec = src_mtime_nsec AND output_ctime_sec IS NULL", id), ==, 1);
-	g_assert_cmpint(lstat(out, &st), ==, 0);
+	g_assert_cmpint(lstat(*out, &st), ==, 0);
 	g_assert_cmpint((gint64)st.st_mtim.tv_sec, ==, axis_test_library_n(fx->t, "SELECT src_mtime_sec FROM conversion"
 		" WHERE id = %" G_GINT64_FORMAT, id));
+	digest = record_text(fx, id, "passed_digest");
+	sum = file_checksum(*out);
+	g_assert_cmpstr(digest, ==, sum);
+	return id;
+}
+
+/* Spec (conversion-execution, The settling of a converted file is recorded
+ * before it is made; database-resilience-2): with the checks measured on this
+ * server, a finish job whose record of the settled file's stamp is lost (the
+ * connection lost before it, twice) stops, the file settled and only the
+ * intent recorded, with the file's whole SHA-256; the next one knows the
+ * settled file by that intent, reading it whole again, and places it without
+ * measuring anything again.  A record whose answer alone was lost (its COMMIT
+ * answered) is read and taken for made: placed in the same turn. */
+static void
+test_settle_record_lost(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *calls = NULL;
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	id = settled_stamp_lost(fx, &calls, &out);
 	before = listing(calls);
 	g_assert_nonnull(strstr(before, "decode-"));
 	g_assert_nonnull(strstr(before, "point-"));
@@ -5789,6 +5810,64 @@ test_settle_record_lost(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(after, ==, before);
 	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM conversion WHERE id = %" G_GINT64_FORMAT
 		" AND output_ctime_sec IS NOT NULL", id), ==, 1);
+}
+
+/* Review of database-resilience-2, minor 2 (conversion-execution, The
+ * settling of a converted file is recorded before it is made): an intent
+ * with no whole-file SHA-256 (one recorded before the digest was, or of a
+ * file checked on a worker without its whole file confirmed) is not enough:
+ * the settled file is checked from the start, measured again, and placed. */
+static void
+test_settle_intent_no_digest(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *statement = NULL;
+	g_autofree gchar *calls = NULL;
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	id = settled_stamp_lost(fx, &calls, &out);
+	statement = g_strdup_printf("UPDATE conversion SET passed_digest = NULL WHERE id = %" G_GINT64_FORMAT, id);
+	sql(fx, statement);
+	before = listing(calls);
+
+	finish_ok(fx, id);
+	assert_state(fx, id, "done");
+	assert_all_passed(fx, id);
+	after = listing(calls);
+	g_assert_cmpstr(after, !=, before);
+}
+
+/* Review of database-resilience-2, minor 2: where this server does no heavy
+ * work ("Only on a worker"), it does not read the settled file whole to know
+ * it by its intent: the file is checked from the start, which is a worker's
+ * to measure; nothing is measured here and nothing is placed meanwhile. */
+static void
+test_settle_intent_worker_only(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *calls = NULL;
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	g_autofree gchar *waiting = NULL;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	id = settled_stamp_lost(fx, &calls, &out);
+	before = listing(calls);
+	set(fx, AXIS_CONVERSION_SETTING_CHECKS_WHERE, "worker_only");
+
+	finish_ok(fx, id);
+	assert_state(fx, id, "verifying");
+	waiting = record_text(fx, id, "checks_waiting");
+	g_assert_nonnull(strstr(waiting, "Waiting for a worker"));
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM conversion WHERE id = %" G_GINT64_FORMAT
+		" AND passed_at IS NULL", id), ==, 1);
+	after = listing(calls);
+	g_assert_cmpstr(after, ==, before);
+	g_assert_true(exists(out));
 }
 
 /* The same, its answer lost after the record committed: made, and placed in
@@ -5994,6 +6073,41 @@ test_reject_record_lost(Fixture *fx, gconstpointer data)
 	do_register(fx);
 	fx->end_lost = TRUE;
 	one_bad_output(fx, BAD_LARGER, 9);
+}
+
+/* Review of database-resilience-2, minor 3 (conversion-execution, A
+ * conversion's end is recorded before its output is removed): settling
+ * refused the original's owner and group, whose record of the rejection is
+ * lost (the connection lost before it, and again), removes nothing; the next
+ * finish job is refused the same, records the rejection and only then
+ * removes the output.  The original is not touched. */
+static void
+test_owner_refused_record_lost(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *calls = NULL;
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *text = NULL;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	id = noting_encoded(fx, &calls, &out);
+	axis_volume_write_test_refuse_owner(TRUE);
+	axis_db_test_fault("UPDATE conversion SET state = $2, failed_check", 0, 2, AXIS_DB_TEST_FAULT_LOST_BEFORE, NULL);
+	g_assert_false(finish(fx, id, &error));
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECTION_LOST);
+	g_clear_error(&error);
+	g_assert_true(exists(out));
+	g_assert_cmpuint(axis_db_test_fault_count(), ==, 2);
+	no_fault();
+	assert_state(fx, id, "verifying");
+
+	finish_ok(fx, id);
+	axis_volume_write_test_refuse_owner(FALSE);
+	assert_state(fx, id, "rejected");
+	text = record_text(fx, id, "result_text");
+	g_assert_nonnull(strstr(text, "cannot be made the original's"));
+	g_assert_false(exists(out));
 }
 
 /* Review of fix-conversion-hunt-findings, item 1 (conversion-execution,
@@ -6584,8 +6698,11 @@ main(int argc, char **argv)
 	ADD("settle-record-lost", test_settle_record_lost);
 	ADD("settle-record-answer-lost", test_settle_record_answer_lost);
 	ADD("settle-intent-lost", test_settle_intent_lost);
+	ADD("settle-intent-no-digest", test_settle_intent_no_digest);
+	ADD("settle-intent-worker-only", test_settle_intent_worker_only);
 	ADD("place-record-lost", test_place_record_lost);
 	ADD("reject-record-lost", test_reject_record_lost);
+	ADD("owner-refused-record-lost", test_owner_refused_record_lost);
 	ADD("abandon-record-lost", test_abandon_record_lost);
 	ADD("retry-held-not-same", test_retry_held_not_same);
 	ADD("retry-after-lenient-mark", test_retry_after_lenient_mark);

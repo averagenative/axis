@@ -213,17 +213,20 @@ record_output(
 /* Before the output is settled: the stamp settling gives it, as far as it
  * can be known before (its inode and size, which it keeps, and the
  * original's modification time, which it is given; its change time is the
- * disk's to set), recorded as intended (its change time NULL).  A run after
- * a stop between settling and the record of its stamp knows the file by it
- * for the one whose checks passed (axis_conversion_verify(), AGAIN), and
- * does not check it from the start.  Nothing is settled until it is known
- * to be recorded. */
+ * disk's to set), recorded as intended (its change time NULL), with the
+ * whole SHA-256 of the file whose checks passed (@digest, nullable: then
+ * the one recorded with the pass is kept, if any).  A run after a stop
+ * between settling and the record of its stamp knows the file by it for the
+ * one whose checks passed (axis_conversion_verify(), AGAIN), and does not
+ * check it from the start, only with a digest it reads again.  Nothing is
+ * settled until it is known to be recorded. */
 static gboolean
 record_settling(
 	AxisConversions    *self,
 	AxisConversionRow  *row,
 	const struct stat  *output,
 	const struct stat  *source,
+	const gchar        *digest,
 	GError            **error
 ){
 	g_autofree gchar *id = axis_conversion_int_text(row->id);
@@ -231,7 +234,7 @@ record_settling(
 	g_autofree gchar *size = axis_conversion_int_text((gint64)output->st_size);
 	g_autofree gchar *ms = axis_conversion_int_text((gint64)source->st_mtim.tv_sec);
 	g_autofree gchar *mn = axis_conversion_int_text((gint64)source->st_mtim.tv_nsec);
-	const gchar *params[5];
+	const gchar *params[6];
 	AxisConversionStatement update;
 	AxisConversionStatement check;
 
@@ -240,18 +243,24 @@ record_settling(
 	params[2] = size;
 	params[3] = ms;
 	params[4] = mn;
+	params[5] = digest;
 	update.sql = "UPDATE conversion SET output_inode = $2::bigint, output_size = $3::bigint,"
 		" output_mtime_sec = $4::bigint, output_mtime_nsec = $5::integer, output_ctime_sec = NULL,"
-		" output_ctime_nsec = NULL, updated_at = now() WHERE id = $1::bigint";
-	update.n_params = 5;
+		" output_ctime_nsec = NULL, passed_digest = coalesce($6, passed_digest), updated_at = now()"
+		" WHERE id = $1::bigint";
+	update.n_params = 6;
 	update.params = params;
 	check.sql = "SELECT 1 FROM conversion WHERE id = $1::bigint AND output_inode = $2::bigint"
 		" AND output_size = $3::bigint AND output_mtime_sec = $4::bigint AND output_mtime_nsec = $5::integer"
-		" AND output_ctime_sec IS NULL";
-	check.n_params = 5;
+		" AND output_ctime_sec IS NULL AND ($6::text IS NULL OR passed_digest = $6)";
+	check.n_params = 6;
 	check.params = params;
 	if (!axis_conversion_record_pool(self->pool, "recording a converted file's settling", &update, 1, &check, error))
 		return FALSE;
+	if (digest != NULL) {
+		g_free(row->passed_digest);
+		row->passed_digest = g_strdup(digest);
+	}
 	row->output_inode = (gint64)output->st_ino;
 	row->output_size = (gint64)output->st_size;
 	row->output_mtime_sec = (gint64)source->st_mtim.tv_sec;
@@ -804,6 +813,7 @@ axis_conversions_finish(
 	g_autoptr(AxisVerifyResult) result = NULL;
 	AxisConversionCheckMode mode = AXIS_CONVERSION_CHECK_ALL;
 	AxisConversionVerify found;
+	g_autofree gchar *settle_digest = NULL;
 	AxisDbConn *conn;
 	gboolean done = FALSE;
 	gboolean held = FALSE;
@@ -981,6 +991,7 @@ axis_conversions_finish(
 		close(work);
 		return FALSE;
 	}
+	settle_digest = g_steal_pointer(&found.settle_digest);
 	axis_conversion_verify_clear(&found);
 
 	if (row->outcome == AXIS_CONVERSION_TRIAL) {
@@ -996,7 +1007,7 @@ axis_conversions_finish(
 		struct stat settled;
 		gboolean any_owner = axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_OTHER_OWNER, FALSE);
 
-		if (!record_settling(self, row, &found.output, &found.source, error)) {
+		if (!record_settling(self, row, &found.output, &found.source, settle_digest, error)) {
 			close(work);
 			return FALSE;
 		}
@@ -1009,15 +1020,16 @@ axis_conversions_finish(
 		if (!axis_volume_write_settle(guard, work, row->output_name, (guint64)found.output.st_ino,
 		        (guint)found.source.st_mode, (guint)found.source.st_uid, (guint)found.source.st_gid,
 		        (gint64)found.source.st_mtim.tv_sec, (gint)found.source.st_mtim.tv_nsec, !any_owner, &settled, &local)) {
+			/* Refused the original's owner: recorded first, then the
+			 * output goes (drop_output()). */
 			if (g_error_matches(local, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED)) {
-				g_autoptr(GError) gone = NULL;
-
-				if (!axis_volume_write_unlink_work(guard, work, row->output_name, (guint64)found.output.st_ino, NULL,
-				        &gone))
-					g_message("conversions: an output stays for the tidy job: %s", gone->message);
+				ok = record_end(self, row, "rejected", 0, FALSE, "The new file's owner and group cannot be made the "
+					"original's (a worker of another user; convert.allow_other_owner): nothing was replaced.", NULL,
+					error);
+				if (ok)
+					drop_output(row, guard, work, (guint64)found.output.st_ino, "output");
 				close(work);
-				return pool_state(self, row->id, "rejected", 0, "The new file's owner and group cannot be made the "
-					"original's (a worker of another user; convert.allow_other_owner): nothing was replaced.", error);
+				return ok;
 			}
 			close(work);
 			return busy(error, local);

@@ -3000,6 +3000,40 @@ test_retire_record_answer_lost(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* Review of database-resilience-2, minor 1 (import, The records between an
+ * import's disk steps): a run taken up again after an earlier run linked the
+ * new film, whose link was undone between the two runs, and whose own link is
+ * lost before its COMMIT, does not take the earlier run's record for its own:
+ * its transaction is found not committed, the link is made again, and the
+ * import is recorded with the new film linked to the movie. */
+static void
+test_relink_lost(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *links = NULL;
+	g_autofree gchar *new_linked = NULL;
+	gint64 movie;
+	gint64 id;
+
+	movie = add_film(fx, "107");
+	old_hearth(fx, movie);
+	id = hearth_import(fx, movie, "torrent", "Hearth.1995.1080p.BluRay.x264-GRP", "relink", NULL);
+	hook_at(fx, "linked", AXIS_IMPORT_HOOK_CRASH);
+	g_free(run_failing(fx, id));
+	hook_reset(fx);
+	exec(fx, "DELETE FROM movie_file WHERE file_id IN (SELECT library_file_id FROM import_file WHERE import_id = %"
+		G_GINT64_FORMAT " AND library_file_id IS NOT NULL)", id);
+	axis_db_test_fault_after("UPDATE import_file SET library_file_id", "COMMIT", 0, 1, AXIS_DB_TEST_FAULT_LOST_BEFORE,
+		NULL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_cmpuint(axis_db_test_fault_count(), ==, 1);
+	axis_db_test_fault(NULL, 0, 0, AXIS_DB_TEST_FAULT_REFUSE, NULL);
+	links = q(fx, "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, movie);
+	new_linked = q(fx, "SELECT count(*) FROM movie_file mf JOIN library_file lf ON lf.id = mf.file_id"
+		" WHERE mf.movie_id = %" G_GINT64_FORMAT " AND lf.rel_path NOT LIKE '%%-OLD.%%'", movie);
+	g_assert_cmpstr(links, ==, "1");
+	g_assert_cmpstr(new_linked, ==, "1");
+}
+
 /* A temporary name left by a run that died, of an import a person then
  * dismissed: the cleanup removes it (another name of its file exists). */
 static void
@@ -7560,6 +7594,7 @@ main(int argc, char **argv)
 	ADD("/import/upgrade-crash", test_upgrade_crash);
 	ADD("/import/retire-record-lost", test_retire_record_lost);
 	ADD("/import/retire-record-answer-lost", test_retire_record_answer_lost);
+	ADD("/import/relink-lost", test_relink_lost);
 	ADD("/import/leftover", test_leftover);
 	ADD("/import/partial", test_partial);
 	ADD("/import/reasons", test_reasons);

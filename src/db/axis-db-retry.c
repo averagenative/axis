@@ -13,8 +13,8 @@
  *
  * The record of a step already taken outside the database (a file moved on
  * a disk) is made the same way, and one whose answer was lost is not taken
- * for failed: whether it is there is read on another connection first
- * (axis_db_pool_record()).
+ * for failed: what became of its transaction is read on another connection
+ * first (axis_db_pool_record()).
  */
 
 #include "db/axis-db-conn.h"
@@ -266,6 +266,11 @@ axis_db_pool_exec_retry(
  * not found, is made. */
 #define RECORD_ROUNDS 2
 
+/* The waits between two looks at a transaction still in progress: the
+ * first, doubled each time up to the last. */
+#define OUTCOME_WAIT_FIRST_MS 10
+#define OUTCOME_WAIT_LAST_MS  500
+
 gboolean
 axis_db_pool_check(
 	AxisDbPool   *self,
@@ -292,6 +297,146 @@ axis_db_pool_check(
 	return ok;
 }
 
+/* A record's work, and the id of the transaction it ran in the last time
+ * (read inside it, before the work; NULL when that transaction was lost
+ * before its id was read, so before its COMMIT was sent). */
+typedef struct
+{
+	AxisDbWork  work;
+	gpointer    data;
+	gchar      *xid;
+} Recorded;
+
+static gboolean
+recorded_work(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	Recorded *r = data;
+	const gchar *xid;
+
+	g_clear_pointer(&r->xid, g_free);
+	if (!axis_db_conn_exec(conn, "SELECT pg_current_xact_id()::text", 0, NULL, &result, error))
+		return FALSE;
+	xid = axis_db_result_get_n_rows(result) == 1 ? axis_db_result_get_text(result, 0, 0) : NULL;
+	if (xid == NULL || xid[0] == '\0') {
+		g_set_error_literal(error, AXIS_DB_ERROR, AXIS_DB_ERROR_QUERY, "the transaction's id cannot be read");
+		return FALSE;
+	}
+	r->xid = g_strdup(xid);
+	return r->work(conn, r->data, error);
+}
+
+typedef enum
+{
+	OUTCOME_COMMITTED,
+	OUTCOME_ABORTED,
+	OUTCOME_UNKNOWN
+} Outcome;
+
+/*
+ * What became of transaction @xid, read on @conn with pg_xact_status(),
+ * which tells it exactly: committed (and visible to every transaction that
+ * starts now), aborted (rolled back, or ended by a crash), or in progress.
+ * One in progress (a COMMIT the server is still making, for example while
+ * it waits for a synchronous standby; a session whose client has gone and
+ * that the server has not yet ended) is looked at again, after short waits,
+ * until the pool's answer grace has passed (never on the main loop's
+ * thread, nor once the thread's database work is called off): then it is
+ * unknown.  So is one older than the server keeps the outcome of (NULL;
+ * seconds after the transaction, it is not).  FALSE with @error when it
+ * cannot be read (an id the server has not given, "in the future", is an
+ * error: a server that took over from another without this transaction).
+ */
+static gboolean
+outcome_of(
+	AxisDbPool   *self,
+	AxisDbConn   *conn,
+	const gchar  *xid,
+	Outcome      *outcome,
+	GError      **error
+){
+	gint64 until = g_get_monotonic_time() + (gint64)axis_db_pool_get_answer_grace(self) * 1000;
+	guint wait_ms = OUTCOME_WAIT_FIRST_MS;
+	const gchar *params[1];
+
+	*outcome = OUTCOME_UNKNOWN;
+	params[0] = xid;
+	for (;;) {
+		g_autoptr(AxisDbResult) result = NULL;
+		const gchar *status;
+		gint64 now;
+
+		if (!axis_db_conn_exec(conn, "SELECT pg_xact_status($1::xid8)", 1, params, &result, error))
+			return FALSE;
+		status = axis_db_result_get_n_rows(result) == 1 ? axis_db_result_get_text(result, 0, 0) : NULL;
+		if (g_strcmp0(status, "committed") == 0) {
+			*outcome = OUTCOME_COMMITTED;
+			return TRUE;
+		}
+		if (g_strcmp0(status, "aborted") == 0) {
+			*outcome = OUTCOME_ABORTED;
+			return TRUE;
+		}
+		if (g_strcmp0(status, "in progress") != 0)
+			return TRUE;
+		now = g_get_monotonic_time();
+		if (now >= until || axis_db_thread_is_interrupted() || g_main_context_is_owner(g_main_context_default()))
+			return TRUE;
+		g_usleep((gulong)MIN((gint64)wait_ms * 1000, until - now));
+		wait_ms = MIN(wait_ms * 2, OUTCOME_WAIT_LAST_MS);
+	}
+}
+
+/*
+ * Whether the record of @r, whose answer was lost, is there: read on a
+ * connection of its own (the one it was made on is closed).  A transaction
+ * lost before its id was read never sent its COMMIT: not there.  Otherwise
+ * its outcome decides; a committed one is there when @check (nullable) also
+ * finds the record, a second witness for a server that took over from
+ * another and may have given the lost transaction's id to a new one.  FALSE
+ * with @error when it cannot be told (not read, or the transaction still in
+ * progress after the wait): then it is never taken for made, nor made
+ * again.
+ */
+static gboolean
+recorded_there(
+	AxisDbPool      *self,
+	const Recorded  *r,
+	AxisDbCheck      check,
+	gpointer         data,
+	gboolean        *there,
+	GError         **error
+){
+	AxisDbConn *conn;
+	Outcome outcome = OUTCOME_UNKNOWN;
+	gboolean ok;
+
+	*there = FALSE;
+	if (r->xid == NULL)
+		return TRUE;
+	conn = axis_db_pool_acquire(self, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = outcome_of(self, conn, r->xid, &outcome, error);
+	if (ok && outcome == OUTCOME_UNKNOWN) {
+		g_set_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_TIMEOUT, "its transaction (%s) was still in progress after "
+			"%u ms, or is too old to be known", r->xid, axis_db_pool_get_answer_grace(self));
+		ok = FALSE;
+	}
+	if (ok && outcome == OUTCOME_COMMITTED) {
+		*there = TRUE;
+		if (check != NULL && !check(conn, data, there, error))
+			ok = FALSE;
+	}
+	if (!ok)
+		*there = FALSE;
+	axis_db_pool_release(self, conn);
+	return ok;
+}
+
 gboolean
 axis_db_pool_record(
 	AxisDbPool   *self,
@@ -301,38 +446,48 @@ axis_db_pool_record(
 	gpointer      data,
 	GError      **error
 ){
+	Recorded r;
 	guint round;
 
 	g_return_val_if_fail(self != NULL, FALSE);
 	g_return_val_if_fail(what != NULL, FALSE);
 	g_return_val_if_fail(work != NULL, FALSE);
 
+	r.work = work;
+	r.data = data;
+	r.xid = NULL;
 	for (round = 1;; round++) {
 		GError *local = NULL;
 		GError *look = NULL;
 		gboolean there = FALSE;
 
-		if (axis_db_pool_transact(self, what, work, data, &local))
+		g_clear_pointer(&r.xid, g_free);
+		if (axis_db_pool_transact(self, what, recorded_work, &r, &local)) {
+			g_free(r.xid);
 			return TRUE;
-		if (check == NULL || !axis_db_error_is_unknown_outcome(local)) {
+		}
+		if (!axis_db_error_is_unknown_outcome(local)) {
+			g_free(r.xid);
 			g_propagate_error(error, local);
 			return FALSE;
 		}
-		/* No answer: the record may be there all the same.  It is read on
-		 * a connection of its own (the one it was made on is closed). */
-		if (!axis_db_pool_check(self, check, data, &there, &look)) {
-			g_debug("database: %s: its answer was lost (%s), and whether it was made cannot be read now: %s", what,
+		/* No answer: the record may be there all the same. */
+		if (!recorded_there(self, &r, check, data, &there, &look)) {
+			g_debug("database: %s: its answer was lost (%s), and whether it was made cannot be told now: %s", what,
 				local->message, look != NULL ? look->message : "?");
 			g_clear_error(&look);
+			g_free(r.xid);
 			g_propagate_error(error, local);
 			return FALSE;
 		}
 		if (there) {
 			g_debug("database: %s: its answer was lost (%s), and it was made", what, local->message);
 			g_error_free(local);
+			g_free(r.xid);
 			return TRUE;
 		}
 		if (round >= RECORD_ROUNDS) {
+			g_free(r.xid);
 			g_propagate_error(error, local);
 			return FALSE;
 		}

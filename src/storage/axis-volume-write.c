@@ -236,9 +236,11 @@ sync_dir(gint dir)
 }
 
 /* Tests: the directory fsyncs after a publish or a swap fail; those of a
- * folder made, and of a folder flushed for what is in it, fail. */
+ * folder made, and of a folder flushed for what is in it, fail; settling a
+ * work-area file is refused its owner. */
 static gint fail_publish_sync;
 static gint fail_folder_sync;
+static gint refuse_owner;
 
 void
 axis_volume_write_test_fail_publish_sync(gboolean fail)
@@ -250,6 +252,12 @@ void
 axis_volume_write_test_fail_folder_sync(gboolean fail)
 {
 	g_atomic_int_set(&fail_folder_sync, fail ? 1 : 0);
+}
+
+void
+axis_volume_write_test_refuse_owner(gboolean refuse)
+{
+	g_atomic_int_set(&refuse_owner, refuse ? 1 : 0);
 }
 
 /* The directory fsync of a folder that holds a folder just made, or that is
@@ -1782,6 +1790,7 @@ axis_volume_write_settle(
 ){
 	struct timespec times[2];
 	struct stat now;
+	gboolean refused = g_atomic_int_get(&refuse_owner) != 0;
 	gint fd;
 
 	memset(st, 0, sizeof(*st));
@@ -1805,13 +1814,13 @@ axis_volume_write_settle(
 		close(fd);
 		return not_contained(error, "The new file is not the one that was checked.");
 	}
-	if (now.st_uid != (uid_t)uid || now.st_gid != (gid_t)gid) {
+	if (now.st_uid != (uid_t)uid || now.st_gid != (gid_t)gid || refused) {
 		if (!axis_volume_guard_writable(guard, error)) {
 			close(fd);
 			return FALSE;
 		}
-		if (fchown(fd, (uid_t)uid, (gid_t)gid) != 0) {
-			gint err = errno;
+		if (refused || fchown(fd, (uid_t)uid, (gid_t)gid) != 0) {
+			gint err = refused ? EPERM : errno;
 
 			if (owner_must_match || (err != EPERM && err != EACCES)) {
 				close(fd);

@@ -1030,21 +1030,6 @@ axis_conversion_record_pool(
 }
 
 gboolean
-axis_conversion_record_there(
-	AxisDbPool                     *pool,
-	const AxisConversionStatement  *check,
-	gboolean                       *there,
-	GError                        **error
-){
-	Record r;
-
-	r.statements = NULL;
-	r.n = 0;
-	r.check = check;
-	return axis_db_pool_check(pool, record_found, &r, there, error);
-}
-
-gboolean
 axis_conversion_record_check_pool(
 	AxisDbPool   *pool,
 	gint64        id,

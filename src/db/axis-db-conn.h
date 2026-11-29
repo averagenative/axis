@@ -220,7 +220,8 @@ typedef gboolean (*AxisDbWork)(
  *
  * Reads, with statements on @conn only, whether the record a piece of work
  * makes is there: for axis_db_pool_record(), after the work's answer was
- * lost.
+ * lost and its transaction was found committed (a second witness), and for
+ * axis_db_pool_check().
  *
  * Returns: %TRUE when it could be read (*@there says what was found)
  */

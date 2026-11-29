@@ -378,6 +378,11 @@ axis_volume_write_test_fail_publish_sync(gboolean fail);
 void
 axis_volume_write_test_fail_folder_sync(gboolean fail);
 
+/* Tests: while @refuse, axis_volume_write_settle() is refused the change of
+ * owner and group (as with EPERM), even of a file that has them already. */
+void
+axis_volume_write_test_refuse_owner(gboolean refuse);
+
 /* Flushes the directory @dir (on the guard's filesystem) to the disk, as a
  * publish does after it: for a run taken up again that finds a file given its
  * name by an earlier one.  Changes nothing.  %FALSE when it could not be
