@@ -85,6 +85,7 @@ struct _Fixture
 	AxisConversionHookVerdict stop_how;
 	void                    (*at_stop)(Fixture *fx);
 	gboolean                  lock_was_free;
+	gboolean                  end_lost;	/* one_bad_output(): the end's record lost first */
 };
 
 #define SKIP_UNLESS_READY(fx) do { \
@@ -1672,6 +1673,19 @@ one_bad_output(
 	if (bad == BAD_VERDICT)
 		fx->verdict = AXIS_VERDICT_RISKY;
 
+	/* The record of its end lost (the connection lost before it, and again):
+	 * nothing is removed, and the next finish job judges the file again. */
+	if (fx->end_lost) {
+		axis_db_test_fault("UPDATE conversion SET state = $2, failed_check", 0, 2, AXIS_DB_TEST_FAULT_LOST_BEFORE,
+			NULL);
+		g_assert_false(finish(fx, id, &error));
+		g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECTION_LOST);
+		g_clear_error(&error);
+		g_assert_cmpuint(axis_db_test_fault_count(), ==, 2);
+		axis_db_test_fault(NULL, 0, 0, AXIS_DB_TEST_FAULT_REFUSE, NULL);
+		assert_state(fx, id, "verifying");
+		g_assert_true(exists(out));
+	}
 	finish_ok(fx, id);
 	fx->verdict = AXIS_VERDICT_SAFE;
 	if (bad == BAD_TRUNCATED) {
@@ -5608,13 +5622,12 @@ test_checks_on_worker_retried(Fixture *fx, gconstpointer data)
 	}
 }
 
-/* A replacement whose checks, measured on this server by a stand-in ffmpeg
- * that notes each heavy measurement as an empty file in *@calls (a decode,
- * a picture comparison), all passed, and whose placement then gave up for
- * now (a scan held the volume past its wait): its pass is kept, settled.
- * *@out is the converted file. */
+/* A replacement encoded and reported, whose checks are measured on this
+ * server by a stand-in ffmpeg that notes each heavy measurement as an empty
+ * file in *@calls (a decode, a picture comparison).  *@out is the converted
+ * file. */
 static gint64
-passed_then_busy(
+noting_encoded(
 	Fixture  *fx,
 	gchar   **calls,
 	gchar   **out
@@ -5632,11 +5645,8 @@ passed_then_busy(
 		"exec ffmpeg \"$@\"\n";
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *script = NULL;
-	g_autofree gchar *volume = NULL;
 	AxisConversionTuning tuning;
 	AxisWorkerJob *job = NULL;
-	AxisDbConn *scanner;
-	const gchar *params[1];
 	const gchar *tool[4];
 	guint number;
 	gint64 id;
@@ -5664,7 +5674,25 @@ passed_then_busy(
 	*out = work_path(fx, job->convert->output);
 	encode_and_report(fx, job, NULL);
 	axis_worker_job_free(job);
+	return id;
+}
 
+/* As noting_encoded(), and every check passed, and the placement then gave
+ * up for now (a scan held the volume past its wait): its pass is kept,
+ * settled. */
+static gint64
+passed_then_busy(
+	Fixture  *fx,
+	gchar   **calls,
+	gchar   **out
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *volume = NULL;
+	AxisDbConn *scanner;
+	const gchar *params[1];
+	gint64 id;
+
+	id = noting_encoded(fx, calls, out);
 	scanner = axis_db_pool_acquire(fx->t->pool, &error);
 	volume = g_strdup_printf("%" G_GINT64_FORMAT, fx->volume);
 	params[0] = volume;
@@ -5706,6 +5734,266 @@ test_retry_measures_nothing_again(Fixture *fx, gconstpointer data)
 	assert_all_passed(fx, id);
 	after = listing(calls);
 	g_assert_cmpstr(after, ==, before);
+}
+
+static void
+no_fault(void)
+{
+	axis_db_test_fault(NULL, 0, 0, AXIS_DB_TEST_FAULT_REFUSE, NULL);
+}
+
+/* Spec (conversion-execution, The settling of a converted file is recorded
+ * before it is made; database-resilience-2): with the checks measured on this
+ * server, a finish job whose record of the settled file's stamp is lost (the
+ * connection lost before it, twice) stops, the file settled and only the
+ * intent recorded; the next one knows the settled file by that intent and
+ * places it without measuring anything again.  A record whose answer alone
+ * was lost (its COMMIT answered) is read and taken for made: placed in the
+ * same turn. */
+static void
+test_settle_record_lost(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *calls = NULL;
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	struct stat st;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	id = noting_encoded(fx, &calls, &out);
+	axis_db_test_fault("output_ctime_sec = $6::bigint,", 0, 2, AXIS_DB_TEST_FAULT_LOST_BEFORE, NULL);
+	g_assert_false(finish(fx, id, &error));
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECTION_LOST);
+	g_clear_error(&error);
+	g_assert_cmpuint(axis_db_test_fault_count(), ==, 2);
+	no_fault();
+	assert_state(fx, id, "verifying");
+	assert_all_passed(fx, id);
+	/* Settled (the original's modification time), with only the intent of
+	 * it recorded. */
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM conversion WHERE id = %" G_GINT64_FORMAT
+		" AND output_inode = passed_inode AND output_size = passed_size AND output_mtime_sec = src_mtime_sec"
+		" AND output_mtime_nsec = src_mtime_nsec AND output_ctime_sec IS NULL", id), ==, 1);
+	g_assert_cmpint(lstat(out, &st), ==, 0);
+	g_assert_cmpint((gint64)st.st_mtim.tv_sec, ==, axis_test_library_n(fx->t, "SELECT src_mtime_sec FROM conversion"
+		" WHERE id = %" G_GINT64_FORMAT, id));
+	before = listing(calls);
+	g_assert_nonnull(strstr(before, "decode-"));
+	g_assert_nonnull(strstr(before, "point-"));
+
+	finish_ok(fx, id);
+	assert_state(fx, id, "done");
+	after = listing(calls);
+	g_assert_cmpstr(after, ==, before);
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM conversion WHERE id = %" G_GINT64_FORMAT
+		" AND output_ctime_sec IS NOT NULL", id), ==, 1);
+}
+
+/* The same, its answer lost after the record committed: made, and placed in
+ * the same turn. */
+static void
+test_settle_record_answer_lost(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *calls = NULL;
+	g_autofree gchar *out = NULL;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	id = noting_encoded(fx, &calls, &out);
+	axis_db_test_fault_after("output_ctime_sec = $6::bigint,", "COMMIT", 0, 1, AXIS_DB_TEST_FAULT_LOST_AFTER, NULL);
+	finish_ok(fx, id);
+	g_assert_cmpuint(axis_db_test_fault_count(), ==, 1);
+	no_fault();
+	assert_state(fx, id, "done");
+}
+
+/* Spec (conversion-execution, The settling of a converted file is recorded
+ * before it is made): the intent's record lost (twice): nothing is settled
+ * (the file's times are the ones its checks saw), and the next finish job
+ * settles and places the file whose checks passed, measuring nothing again. */
+static void
+test_settle_intent_lost(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *calls = NULL;
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	struct stat st;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	id = noting_encoded(fx, &calls, &out);
+	axis_db_test_fault("output_ctime_sec = NULL", 0, 2, AXIS_DB_TEST_FAULT_LOST_BEFORE, NULL);
+	g_assert_false(finish(fx, id, &error));
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECTION_LOST);
+	g_clear_error(&error);
+	no_fault();
+	assert_state(fx, id, "verifying");
+	assert_all_passed(fx, id);
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM conversion WHERE id = %" G_GINT64_FORMAT
+		" AND output_inode IS NULL", id), ==, 1);
+	g_assert_cmpint(lstat(out, &st), ==, 0);
+	g_assert_cmpint((gint64)st.st_mtim.tv_sec, ==, axis_test_library_n(fx->t, "SELECT passed_mtime_sec FROM conversion"
+		" WHERE id = %" G_GINT64_FORMAT, id));
+	before = listing(calls);
+
+	finish_ok(fx, id);
+	assert_state(fx, id, "done");
+	after = listing(calls);
+	g_assert_cmpstr(after, ==, before);
+}
+
+/* Spec (conversion-execution, Replacement is atomic or recoverable;
+ * database-resilience-2): the record of a replacement whose COMMIT was
+ * answered and the answer lost is read and taken for made (the original is
+ * removed then, as at once); one whose connection was lost before its COMMIT
+ * stops the finish job with the new file in place, and the next records
+ * it. */
+static void
+test_place_record_lost(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	guint round;
+
+	SKIP_UNLESS_READY(fx);
+	do_register(fx);
+	prove_on_devices(fx, revision_of(fx, "space_saver"));
+	for (round = 0; round < 2; round++) {
+		g_autofree gchar *original = NULL;
+		g_autofree gchar *output_checksum = NULL;
+		g_autofree gchar *now = NULL;
+		g_autofree gchar *recycled = NULL;
+		AxisWorkerJob *job;
+		guint number;
+		gint64 id;
+
+		id = requested_and_claimed(fx, "movie.mkv", "space_saver", AXIS_CONVERSION_REPLACE, &number, &job);
+		original = movie_path(fx, number, "mkv");
+		encode_and_report(fx, job, NULL);
+		{
+			g_autofree gchar *out = work_path(fx, job->convert->output);
+
+			output_checksum = file_checksum(out);
+		}
+		axis_worker_job_free(job);
+		axis_db_test_fault_after("UPDATE conversion SET state = 'done', step = 'recorded'", "COMMIT", 0, 1,
+			round == 0 ? AXIS_DB_TEST_FAULT_LOST_AFTER : AXIS_DB_TEST_FAULT_LOST_BEFORE, NULL);
+		if (round == 0) {
+			finish_ok(fx, id);
+		} else {
+			g_assert_false(finish(fx, id, &error));
+			g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECTION_LOST);
+			g_clear_error(&error);
+			assert_state(fx, id, "placing");
+			now = file_checksum(original);
+			g_assert_cmpstr(now, ==, output_checksum);
+			g_clear_pointer(&now, g_free);
+		}
+		g_assert_cmpuint(axis_db_test_fault_count(), ==, 1);
+		no_fault();
+		if (round == 1)
+			finish_ok(fx, id);
+		assert_state(fx, id, "done");
+		now = file_checksum(original);
+		g_assert_cmpstr(now, ==, output_checksum);
+		recycled = axis_test_library_q(fx->t, "SELECT recycle_state FROM conversion WHERE id = %" G_GINT64_FORMAT, id);
+		g_assert_cmpstr(recycled, ==, "removed");
+	}
+}
+
+/* The original that abandoned_twice() changes, just after the new file
+ * reached its folder. */
+static gchar *touched_original;
+
+static void
+touch_original(Fixture *fx)
+{
+	axis_test_set_mtime(touched_original, 1600000000, 0);
+}
+
+/* Spec (conversion-execution, Replacement is atomic or recoverable;
+ * database-resilience-2): a placement given up (the original changed just
+ * before it: the new file goes, the original stays) whose record's answer
+ * was lost after it committed is read and taken for made; one whose
+ * connection was lost before it was sent stops the finish job, and the next
+ * finds the original changed and the new file gone, and gives it up for the
+ * same reason.  The original is never touched. */
+static void
+test_abandon_record_lost(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	guint round;
+
+	SKIP_UNLESS_READY(fx);
+	do_register(fx);
+	prove_on_devices(fx, revision_of(fx, "space_saver"));
+	for (round = 0; round < 2; round++) {
+		g_autofree gchar *checksum = NULL;
+		g_autofree gchar *now = NULL;
+		g_autofree gchar *folder = NULL;
+		g_autofree gchar *names = NULL;
+		g_autofree gchar *text = NULL;
+		AxisWorkerJob *job;
+		guint number;
+		gint64 id;
+
+		id = requested_and_claimed(fx, "movie.mkv", "space_saver", AXIS_CONVERSION_REPLACE, &number, &job);
+		touched_original = movie_path(fx, number, "mkv");
+		encode_and_report(fx, job, NULL);
+		axis_worker_job_free(job);
+		fx->stop_at = "adopt-done";
+		fx->stop_how = AXIS_CONVERSION_HOOK_CONTINUE;
+		fx->at_stop = touch_original;
+		if (round == 0)
+			axis_db_test_fault_after("UPDATE conversion SET state = $2, result_text = coalesce(left($3", "COMMIT", 0,
+				1, AXIS_DB_TEST_FAULT_LOST_AFTER, NULL);
+		else
+			axis_db_test_fault("UPDATE conversion SET state = $2, result_text = coalesce(left($3", 0, 1,
+				AXIS_DB_TEST_FAULT_LOST_BEFORE, NULL);
+		if (round == 0) {
+			finish_ok(fx, id);
+		} else {
+			g_assert_false(finish(fx, id, &error));
+			g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECTION_LOST);
+			g_clear_error(&error);
+			assert_state(fx, id, "placing");
+		}
+		g_assert_cmpuint(axis_db_test_fault_count(), ==, 1);
+		no_fault();
+		fx->at_stop = NULL;
+		checksum = file_checksum(touched_original);
+		if (round == 1)
+			finish_ok(fx, id);
+		assert_state(fx, id, "rejected");
+		text = record_text(fx, id, "result_text");
+		g_assert_nonnull(strstr(text, "The original changed"));
+		g_assert_nonnull(strstr(text, "the original is as it was"));
+		/* The original as it was changed, alone in its folder. */
+		now = file_checksum(touched_original);
+		g_assert_cmpstr(now, ==, checksum);
+		g_assert_cmpint(inode_of(touched_original), ==, axis_test_library_n(fx->t, "SELECT src_inode FROM conversion"
+			" WHERE id = %" G_GINT64_FORMAT, id));
+		folder = g_path_get_dirname(touched_original);
+		names = listing(folder);
+		g_assert_null(strstr(names, ".axis-"));
+		g_clear_pointer(&touched_original, g_free);
+	}
+}
+
+/* Spec (conversion-execution, A conversion's end is recorded before its
+ * output is removed): a rejection whose record is lost removes nothing, and
+ * the next finish job rejects the file, remembering that it was not worth
+ * it. */
+static void
+test_reject_record_lost(Fixture *fx, gconstpointer data)
+{
+	SKIP_UNLESS_READY(fx);
+	do_register(fx);
+	fx->end_lost = TRUE;
+	one_bad_output(fx, BAD_LARGER, 9);
 }
 
 /* Review of fix-conversion-hunt-findings, item 1 (conversion-execution,
@@ -6293,6 +6581,12 @@ main(int argc, char **argv)
 	ADD("checks-on-worker-retried", test_checks_on_worker_retried);
 	ADD("recover-on-worker", test_recover_on_worker);
 	ADD("retry-measures-nothing-again", test_retry_measures_nothing_again);
+	ADD("settle-record-lost", test_settle_record_lost);
+	ADD("settle-record-answer-lost", test_settle_record_answer_lost);
+	ADD("settle-intent-lost", test_settle_intent_lost);
+	ADD("place-record-lost", test_place_record_lost);
+	ADD("reject-record-lost", test_reject_record_lost);
+	ADD("abandon-record-lost", test_abandon_record_lost);
 	ADD("retry-held-not-same", test_retry_held_not_same);
 	ADD("retry-after-lenient-mark", test_retry_after_lenient_mark);
 	ADD("plan-as-handed-out", test_plan_as_handed_out);

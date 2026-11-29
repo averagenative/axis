@@ -162,6 +162,10 @@ typedef struct
 	gint     output_mtime_nsec;
 	gint64   output_ctime_sec;
 	gint     output_ctime_nsec;
+	/* The settling of the output was intended, its stamp recorded but its
+	 * change time not yet (output_ctime_* NULL): the inode, size and
+	 * modification time above are the ones settling gives it. */
+	gboolean output_settling;
 	gchar   *step;
 	gchar   *temp_name;
 	gchar   *recycle_path;
@@ -257,6 +261,40 @@ axis_conversion_record_check_pool(
 	const gchar  *result,
 	const gchar  *detail,
 	GError      **error
+);
+
+/* One statement of a record, with its parameters. */
+typedef struct
+{
+	const gchar         *sql;
+	guint                n_params;
+	const gchar *const  *params;
+} AxisConversionStatement;
+
+/* A record of a step taken on a disk, made with @n statements that are each
+ * the same made twice as made once, in one transaction, as
+ * axis_db_pool_record() makes it: run again after a deadlock or a lock not
+ * had in time, and when its answer was lost, @check (nullable: a row when
+ * the record is there) is read before it is made again or said to have
+ * failed. */
+gboolean
+axis_conversion_record_pool(
+	AxisDbPool                     *pool,
+	const gchar                    *what,
+	const AxisConversionStatement  *statements,
+	guint                           n,
+	const AxisConversionStatement  *check,
+	GError                        **error
+);
+
+/* Whether @check (a row when the record is there) finds it, on a
+ * connection of @pool's: TRUE when it could be read, *@there what it found. */
+gboolean
+axis_conversion_record_there(
+	AxisDbPool                     *pool,
+	const AxisConversionStatement  *check,
+	gboolean                       *there,
+	GError                        **error
 );
 
 gboolean

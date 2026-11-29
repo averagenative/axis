@@ -1286,11 +1286,13 @@ axis_conversion_verify_clear(AxisConversionVerify *found)
  * AGAIN: whether the output in the work area is the file whose checks all
  * passed (the row's passed_* record): the same inode and size, the daemon's
  * samples of it the same, and its stamp either as it was then, as Axis left
- * it after settling it (the row's output_* record), or, measured on a worker
- * after a stop between settling and that record, in the one shape settling
- * gives (the original's modification time, a change time not earlier); a
- * whole-file digest recorded then is required again in that last case.
- * FALSE with *@why when it is not; FALSE with @error when it cannot be read.
+ * it after settling it (the row's output_* record), or, after a stop between
+ * settling and that record, in the one shape settling gives (the original's
+ * modification time, a change time not earlier): as the settling recorded
+ * before it began intended it (the row's output_* with no change time), or,
+ * measured on a worker, from before that intent was recorded; a whole-file
+ * digest recorded then is required again in those last cases.  FALSE with
+ * *@why when it is not; FALSE with @error when it cannot be read.
  */
 static gboolean
 is_passed_file(
@@ -1303,7 +1305,9 @@ is_passed_file(
 	g_autofree gchar *sample = NULL;
 	gboolean as_passed;
 	gboolean as_settled;
+	gboolean as_intended;
 	gboolean as_settling;
+	gboolean later;
 	gint err = 0;
 
 	*why = NULL;
@@ -1313,14 +1317,16 @@ is_passed_file(
 	}
 	as_passed = (gint64)st->st_mtim.tv_sec == r->passed_mtime_sec && (gint)st->st_mtim.tv_nsec == r->passed_mtime_nsec &&
 		(gint64)st->st_ctim.tv_sec == r->passed_ctime_sec && (gint)st->st_ctim.tv_nsec == r->passed_ctime_nsec;
-	as_settled = r->output_inode == r->passed_inode && (gint64)st->st_mtim.tv_sec == r->output_mtime_sec &&
-		(gint)st->st_mtim.tv_nsec == r->output_mtime_nsec && (gint64)st->st_ctim.tv_sec == r->output_ctime_sec &&
-		(gint)st->st_ctim.tv_nsec == r->output_ctime_nsec;
+	as_settled = !r->output_settling && r->output_inode == r->passed_inode &&
+		(gint64)st->st_mtim.tv_sec == r->output_mtime_sec && (gint)st->st_mtim.tv_nsec == r->output_mtime_nsec &&
+		(gint64)st->st_ctim.tv_sec == r->output_ctime_sec && (gint)st->st_ctim.tv_nsec == r->output_ctime_nsec;
+	later = (gint64)st->st_ctim.tv_sec > r->passed_ctime_sec ||
+		((gint64)st->st_ctim.tv_sec == r->passed_ctime_sec && (gint)st->st_ctim.tv_nsec >= r->passed_ctime_nsec);
+	as_intended = r->output_settling && r->output_inode == r->passed_inode && r->output_size == r->passed_size &&
+		(gint64)st->st_mtim.tv_sec == r->output_mtime_sec && (gint)st->st_mtim.tv_nsec == r->output_mtime_nsec && later;
 	as_settling = g_strcmp0(r->checked_where, "worker") == 0 && (gint64)st->st_mtim.tv_sec == r->src_mtime_sec &&
-		(gint)st->st_mtim.tv_nsec == r->src_mtime_nsec &&
-		((gint64)st->st_ctim.tv_sec > r->passed_ctime_sec ||
-		 ((gint64)st->st_ctim.tv_sec == r->passed_ctime_sec && (gint)st->st_ctim.tv_nsec >= r->passed_ctime_nsec));
-	if (!as_passed && !as_settled && !as_settling) {
+		(gint)st->st_mtim.tv_nsec == r->src_mtime_nsec && later;
+	if (!as_passed && !as_settled && !as_intended && !as_settling) {
 		*why = g_strdup("its times are neither those it had then nor those Axis gave it when it settled it");
 		return FALSE;
 	}

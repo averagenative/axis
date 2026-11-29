@@ -717,7 +717,7 @@ axis_conversion_split(
 	" coalesce(c.passed_inode, 0), coalesce(c.passed_size, 0), coalesce(c.passed_mtime_sec, 0)," \
 	" coalesce(c.passed_mtime_nsec, 0), coalesce(c.passed_ctime_sec, 0), coalesce(c.passed_ctime_nsec, 0)," \
 	" c.passed_sample, c.passed_digest, c.claims, c.plan_caps, c.plan_preset, coalesce(c.plan_threads, 0)," \
-	" coalesce(c.checks_version, 0), c.convert_kept"
+	" coalesce(c.checks_version, 0), c.convert_kept, (c.output_inode IS NOT NULL AND c.output_ctime_sec IS NULL)"
 
 void
 axis_conversion_row_free(AxisConversionRow *row)
@@ -856,6 +856,7 @@ row_from(AxisDbResult *result)
 	row->plan_threads = (gint)int_at(result, 70);
 	row->checks_version = (gint)int_at(result, 71);
 	axis_db_result_get_boolean(result, 0, 72, &row->convert_kept);
+	axis_db_result_get_boolean(result, 0, 73, &row->output_settling);
 	return row;
 }
 
@@ -967,6 +968,80 @@ axis_conversion_record_check(
 	return axis_db_conn_exec(conn, "INSERT INTO conversion_check (conversion_id, number, result, detail)"
 		" VALUES ($1::bigint, $2::integer, $3, $4) ON CONFLICT (conversion_id, number) DO UPDATE"
 		" SET result = EXCLUDED.result, detail = EXCLUDED.detail, checked_at = now()", 4, params, NULL, error);
+}
+
+typedef struct
+{
+	const AxisConversionStatement *statements;
+	guint                          n;
+	const AxisConversionStatement *check;
+} Record;
+
+static gboolean
+record_work(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	Record *r = data;
+	guint i;
+
+	for (i = 0; i < r->n; i++) {
+		const AxisConversionStatement *s = &r->statements[i];
+
+		if (!axis_db_conn_exec(conn, s->sql, s->n_params, s->params, NULL, error))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+static gboolean
+record_found(
+	AxisDbConn  *conn,
+	gpointer     data,
+	gboolean    *there,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	Record *r = data;
+
+	*there = FALSE;
+	if (!axis_db_conn_exec(conn, r->check->sql, r->check->n_params, r->check->params, &result, error))
+		return FALSE;
+	*there = axis_db_result_get_n_rows(result) > 0;
+	return TRUE;
+}
+
+gboolean
+axis_conversion_record_pool(
+	AxisDbPool                     *pool,
+	const gchar                    *what,
+	const AxisConversionStatement  *statements,
+	guint                           n,
+	const AxisConversionStatement  *check,
+	GError                        **error
+){
+	Record r;
+
+	r.statements = statements;
+	r.n = n;
+	r.check = check;
+	return axis_db_pool_record(pool, what, record_work, check != NULL ? record_found : NULL, &r, error);
+}
+
+gboolean
+axis_conversion_record_there(
+	AxisDbPool                     *pool,
+	const AxisConversionStatement  *check,
+	gboolean                       *there,
+	GError                        **error
+){
+	Record r;
+
+	r.statements = NULL;
+	r.n = 0;
+	r.check = check;
+	return axis_db_pool_check(pool, record_found, &r, there, error);
 }
 
 gboolean
