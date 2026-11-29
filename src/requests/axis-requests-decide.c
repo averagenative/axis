@@ -103,28 +103,43 @@ lock_request(
 	return TRUE;
 }
 
-/* Runs @body in a transaction on a connection of the pool. */
+/* Runs @body in a transaction on a connection of the pool, and again after
+ * a deadlock or a lock not had in time (axis_db_pool_transact()): a body
+ * changes the database only, and sets what it hands back afresh. */
 typedef gboolean (*Body)(AxisRequests *self, AxisDbConn *conn, gpointer data, GError **error);
+
+typedef struct
+{
+	AxisRequests *self;
+	Body          body;
+	gpointer      data;
+} Bodied;
+
+static gboolean
+body_work(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	Bodied *bodied = data;
+
+	return bodied->body(bodied->self, conn, bodied->data, error);
+}
 
 static gboolean
 in_transaction(
 	AxisRequests  *self,
+	const gchar   *what,
 	Body           body,
 	gpointer       data,
 	GError       **error
 ){
-	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
-	gboolean ok;
+	Bodied bodied;
 
-	if (conn == NULL)
-		return FALSE;
-	ok = axis_db_conn_begin(conn, error) && body(self, conn, data, error);
-	if (ok)
-		ok = axis_db_conn_commit(conn, error);
-	else
-		axis_db_conn_rollback(conn, NULL);
-	axis_db_pool_release(self->pool, conn);
-	return ok;
+	bodied.self = self;
+	bodied.body = body;
+	bodied.data = data;
+	return axis_db_pool_transact(self->pool, what, body_work, &bodied, error);
 }
 
 /* ── Placing ────────────────────────────────────────────────────── */
@@ -566,7 +581,7 @@ approve(
 		return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "an approval is an administrator's");
 	if (approval->root_id < 0 || approval->profile_id < 0)
 		return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "there is no such folder or profile");
-	if (!in_transaction(self, approve_body, approval, error))
+	if (!in_transaction(self, "approving a request", approve_body, approval, error))
 		return FALSE;
 	return axis_requests_place(self, approval->ref.id, added, error);
 }
@@ -692,7 +707,7 @@ axis_requests_decline(
 		if (g_unichar_iscntrl(g_utf8_get_char(p)))
 			return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "the reason must be one line of plain text");
 	}
-	return in_transaction(self, decline_body, &decline, error);
+	return in_transaction(self, "declining a request", decline_body, &decline, error);
 }
 
 gboolean
@@ -809,6 +824,7 @@ withdraw_body(
 	gint64 by = 0;
 	Ref ref;
 
+	withdrawal->handed_over = FALSE;
 	if (!find_ref(conn, withdrawal->public_id, &ref, error) || !axis_requests_lock_title(conn, ref.title_id, error) ||
 	    !lock_request(conn, &ref, &decision, &by, NULL, error))
 		return FALSE;
@@ -830,7 +846,7 @@ axis_requests_withdraw(
 ){
 	Withdrawal withdrawal = { public_id, user_id, FALSE };
 
-	if (!in_transaction(self, withdraw_body, &withdrawal, error))
+	if (!in_transaction(self, "withdrawing a request", withdraw_body, &withdrawal, error))
 		return FALSE;
 	if (handed_over != NULL)
 		*handed_over = withdrawal.handed_over;
@@ -911,7 +927,7 @@ axis_requests_account_gone(
 		axis_db_result_get_int64(waiting, i, 0, &gone.ref.id);
 		axis_db_result_get_int64(waiting, i, 1, &gone.ref.title_id);
 		axis_request_kind_from_name(axis_db_result_get_text(waiting, i, 2), &gone.ref.kind);
-		if (!in_transaction(self, gone_body, &gone, error))
+		if (!in_transaction(self, "withdrawing the requests of a deleted account", gone_body, &gone, error))
 			return FALSE;
 	}
 	/* Its part in what it follows ends. */

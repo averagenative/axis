@@ -765,9 +765,38 @@ release:
 
 /* ── heartbeat ──────────────────────────────────────────────────── */
 
-/* Ends a job the worker holds, in one transaction that locks it first:
- * @how is 'f' (fail), 'b' (hand back) or 'c' (cancelled: fail, which ends
- * it as cancelled). */
+typedef struct
+{
+	Work         *work;
+	gint64        job;
+	const gchar  *token;
+	gchar         how;
+	const gchar  *message;
+	gboolean      permanent;
+	guint         base;
+	guint         cap;
+	AxisJobState *state;
+} EndHeld;
+
+static gboolean
+end_held_work(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	EndHeld *end = data;
+
+	if (!axis_job_lock_remote(conn, end->job, end->token, end->work->holder, NULL, NULL, error))
+		return FALSE;
+	if (end->how == 'b')
+		return axis_job_hand_back(conn, end->job, end->token, end->state, error);
+	return axis_job_fail(conn, end->job, end->token, end->message, end->permanent, end->base, end->cap, end->state,
+		error);
+}
+
+/* Ends a job the worker holds, in one transaction that locks it first (run
+ * again after a deadlock or a lock not had in time): @how is 'f' (fail),
+ * 'b' (hand back) or 'c' (cancelled: fail, which ends it as cancelled). */
 static gboolean
 end_held(
 	Work          *work,
@@ -781,26 +810,18 @@ end_held(
 	GError       **error
 ){
 	AxisWorkerApi *self = work->api;
-	guint base = self->timing.backoff_base_ms != 0 ? self->timing.backoff_base_ms : AXIS_JOB_DEFAULT_BACKOFF_BASE_MS;
-	guint cap = self->timing.backoff_cap_ms != 0 ? self->timing.backoff_cap_ms : AXIS_JOB_DEFAULT_BACKOFF_CAP_MS;
+	EndHeld end;
 
-	if (!axis_db_conn_begin(conn, error))
-		return FALSE;
-	if (!axis_job_lock_remote(conn, job, token, work->holder, NULL, NULL, error))
-		goto rollback;
-	if (how == 'b') {
-		if (!axis_job_hand_back(conn, job, token, state, error))
-			goto rollback;
-	} else if (!axis_job_fail(conn, job, token, message, permanent, base, cap, state, error)) {
-		goto rollback;
-	}
-	if (!axis_db_conn_commit(conn, error))
-		goto rollback;
-	return TRUE;
-
-rollback:
-	axis_db_conn_rollback(conn, NULL);
-	return FALSE;
+	end.work = work;
+	end.job = job;
+	end.token = token;
+	end.how = how;
+	end.message = message;
+	end.permanent = permanent;
+	end.base = self->timing.backoff_base_ms != 0 ? self->timing.backoff_base_ms : AXIS_JOB_DEFAULT_BACKOFF_BASE_MS;
+	end.cap = self->timing.backoff_cap_ms != 0 ? self->timing.backoff_cap_ms : AXIS_JOB_DEFAULT_BACKOFF_CAP_MS;
+	end.state = state;
+	return axis_db_conn_transact(conn, "ending a job a worker holds", end_held_work, &end, error);
 }
 
 static void
@@ -903,6 +924,89 @@ capabilities_for(
 	return worker == NULL || g_strcmp0(worker, name) == 0;
 }
 
+/* How the transaction of a worker's result ended when it did not commit. */
+typedef enum
+{
+	COMPLETE_FAILED,	/* the error says why */
+	COMPLETE_OTHER_KIND,	/* a result of another kind than the job */
+	COMPLETE_REFUSED,	/* measurements that do not fit the job */
+	COMPLETE_INVALID,	/* a sample result that does not fit its plan */
+	COMPLETE_NOT_THEIRS	/* a capabilities job for another worker */
+} CompleteEnd;
+
+typedef struct
+{
+	Work                *work;
+	AxisWorkerComplete  *request;
+	AxisWorkerCompleted *answer;	/* set afresh by each attempt */
+	CompleteEnd          end;
+} Complete;
+
+/* The result recorded, with the job locked first and ended last, in the
+ * transaction axis_db_conn_transact() runs (again after a deadlock or a lock
+ * not had in time: what it records is in the database only). */
+static gboolean
+complete_work(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	Complete *complete = data;
+	Work *work = complete->work;
+	AxisWorkerApi *self = work->api;
+	AxisWorkerComplete *request = complete->request;
+	g_autofree gchar *kind = NULL;
+	g_autofree gchar *payload = NULL;
+
+	complete->end = COMPLETE_FAILED;
+	memset(complete->answer, 0, sizeof(*complete->answer));
+	/* The job is the worker's now, and stays so until this ends. */
+	if (!axis_job_lock_remote(conn, request->job, request->lease_token, work->holder, &kind, &payload, error))
+		return FALSE;
+	if (g_strcmp0(kind, request->kind) != 0) {
+		complete->end = COMPLETE_OTHER_KIND;
+		g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_INVALID, "the result is of another kind than the job");
+		return FALSE;
+	}
+	if (request->convert != NULL) {
+		if (self->convert.encoded == NULL) {
+			g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_INVALID, "this daemon does not convert files");
+			return FALSE;
+		}
+		if (!self->convert.encoded(self->convert_data, conn, request->job, request->convert, work->name, error))
+			return FALSE;
+	} else if (request->verify != NULL) {
+		if (self->convert.verified == NULL) {
+			g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_INVALID, "this daemon does not check converted "
+				"files");
+			return FALSE;
+		}
+		if (!self->convert.verified(self->convert_data, conn, request->job, request->verify, work->name, error)) {
+			if (error != NULL && g_error_matches(*error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_REFUSED))
+				complete->end = COMPLETE_REFUSED;
+			return FALSE;
+		}
+	} else if (request->sample != NULL) {
+		if (self->estimator == NULL) {
+			g_set_error_literal(error, AXIS_ESTIMATE_ERROR, AXIS_ESTIMATE_ERROR_FAILED, "no estimator");
+			return FALSE;
+		}
+		if (!axis_estimator_record_remote_sample(self->estimator, conn, request->job, payload, request->sample,
+		                                         work->name, &complete->answer->recorded, &complete->answer->refused,
+		                                         error)) {
+			if (error != NULL && g_error_matches(*error, AXIS_ESTIMATE_ERROR, AXIS_ESTIMATE_ERROR_INVALID))
+				complete->end = COMPLETE_INVALID;
+			return FALSE;
+		}
+	} else if (!capabilities_for(payload, work->name)) {
+		complete->end = COMPLETE_NOT_THEIRS;
+		g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_INVALID, "the capabilities job is another "
+			"worker's");
+		return FALSE;
+	}
+	return axis_job_succeed(conn, request->job, request->lease_token, error);
+}
+
 static void
 op_complete(Work *work)
 {
@@ -910,9 +1014,8 @@ op_complete(Work *work)
 	g_autoptr(GError) error = NULL;
 	g_autoptr(AxisWorkerComplete) request = NULL;
 	g_autofree gchar *problem = NULL;
-	g_autofree gchar *kind = NULL;
-	g_autofree gchar *payload = NULL;
 	AxisWorkerCompleted answer;
+	Complete complete;
 	LeaseCheck check;
 	const gchar *data;
 	AxisDbConn *conn;
@@ -934,75 +1037,43 @@ op_complete(Work *work)
 		goto busy;
 	touch(work, conn);
 	memset(&answer, 0, sizeof(answer));
-	if (!axis_db_conn_begin(conn, &error))
-		goto release;
-	/* The job is the worker's now, and stays so until this ends. */
-	if (!axis_job_lock_remote(conn, request->job, request->lease_token, work->holder, &kind, &payload, &error))
-		goto rollback;
-	if (g_strcmp0(kind, request->kind) != 0) {
-		axis_db_conn_rollback(conn, NULL);
+	complete.work = work;
+	complete.request = request;
+	complete.answer = &answer;
+	complete.end = COMPLETE_FAILED;
+	if (!axis_db_conn_transact(conn, "recording a worker's result", complete_work, &complete, &error)) {
 		axis_db_pool_release(self->pool, conn);
-		if (check == LEASE_HELD)
-			lease_leave(self, request->job, request->lease_token);
-		reply_malformed(&work->reply, "the result is of another kind than the job");
-		return;
+		switch (complete.end) {
+		case COMPLETE_OTHER_KIND:
+		case COMPLETE_INVALID:
+			if (check == LEASE_HELD)
+				lease_leave(self, request->job, request->lease_token);
+			reply_malformed(&work->reply, error->message);
+			return;
+		case COMPLETE_REFUSED:
+			/* Measurements that do not fit the job: refused, nothing
+			 * kept; the lease runs out and the job is tried again. */
+			if (check == LEASE_HELD)
+				lease_leave(self, request->job, request->lease_token);
+			g_warning("worker API: worker %s's measurements for job %" G_GINT64_FORMAT " are refused: %s",
+				work->name, request->job, error->message);
+			reply_malformed(&work->reply, error->message);
+			return;
+		case COMPLETE_NOT_THEIRS:
+			lease_drop(self, request->job, request->lease_token);
+			reply_lease(&work->reply);
+			return;
+		case COMPLETE_FAILED:
+		default:
+			break;
+		}
+		if (g_error_matches(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_LEASE_LOST)) {
+			lease_drop(self, request->job, request->lease_token);
+			reply_lease(&work->reply);
+			return;
+		}
+		goto busy;
 	}
-	if (request->convert != NULL) {
-		if (self->convert.encoded == NULL) {
-			g_set_error_literal(&error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_INVALID, "this daemon does not convert files");
-			goto rollback;
-		}
-		if (!self->convert.encoded(self->convert_data, conn, request->job, request->convert, work->name, &error))
-			goto rollback;
-	} else if (request->verify != NULL) {
-		if (self->convert.verified == NULL) {
-			g_set_error_literal(&error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_INVALID, "this daemon does not check converted "
-				"files");
-			goto rollback;
-		}
-		if (!self->convert.verified(self->convert_data, conn, request->job, request->verify, work->name, &error)) {
-			if (g_error_matches(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_REFUSED)) {
-				/* Measurements that do not fit the job: refused, nothing
-				 * kept; the lease runs out and the job is tried again. */
-				axis_db_conn_rollback(conn, NULL);
-				axis_db_pool_release(self->pool, conn);
-				if (check == LEASE_HELD)
-					lease_leave(self, request->job, request->lease_token);
-				g_warning("worker API: worker %s's measurements for job %" G_GINT64_FORMAT " are refused: %s",
-					work->name, request->job, error->message);
-				reply_malformed(&work->reply, error->message);
-				return;
-			}
-			goto rollback;
-		}
-	} else if (request->sample != NULL) {
-		if (self->estimator == NULL) {
-			g_set_error_literal(&error, AXIS_ESTIMATE_ERROR, AXIS_ESTIMATE_ERROR_FAILED, "no estimator");
-			goto rollback;
-		}
-		if (!axis_estimator_record_remote_sample(self->estimator, conn, request->job, payload, request->sample,
-		                                         work->name, &answer.recorded, &answer.refused, &error)) {
-			if (g_error_matches(error, AXIS_ESTIMATE_ERROR, AXIS_ESTIMATE_ERROR_INVALID)) {
-				axis_db_conn_rollback(conn, NULL);
-				axis_db_pool_release(self->pool, conn);
-				if (check == LEASE_HELD)
-					lease_leave(self, request->job, request->lease_token);
-				reply_malformed(&work->reply, error->message);
-				return;
-			}
-			goto rollback;
-		}
-	} else if (!capabilities_for(payload, work->name)) {
-		axis_db_conn_rollback(conn, NULL);
-		axis_db_pool_release(self->pool, conn);
-		lease_drop(self, request->job, request->lease_token);
-		reply_lease(&work->reply);
-		return;
-	}
-	if (!axis_job_succeed(conn, request->job, request->lease_token, &error))
-		goto rollback;
-	if (!axis_db_conn_commit(conn, &error))
-		goto rollback;
 
 	if (request->caps != NULL) {
 		g_autoptr(GError) local = NULL;
@@ -1024,15 +1095,6 @@ op_complete(Work *work)
 	reply_set(&work->reply, 200, axis_worker_completed_to_json(&answer));
 	return;
 
-rollback:
-	axis_db_conn_rollback(conn, NULL);
-release:
-	axis_db_pool_release(self->pool, conn);
-	if (g_error_matches(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_LEASE_LOST)) {
-		lease_drop(self, request->job, request->lease_token);
-		reply_lease(&work->reply);
-		return;
-	}
 busy:
 	if (check == LEASE_HELD)
 		lease_leave(self, request->job, request->lease_token);

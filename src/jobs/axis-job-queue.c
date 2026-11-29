@@ -759,6 +759,42 @@ action_name(Action action)
 	}
 }
 
+typedef struct
+{
+	Core           *core;
+	AxisJobContext *context;
+	Action          action;
+	const gchar    *message;
+	AxisJobState    state;
+} Record;
+
+/* One statement, conditional on the lease: running it again after a
+ * deadlock or a lock not had in time is running it once. */
+static gboolean
+record_work(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	Record *record = data;
+	Core *core = record->core;
+	AxisJobContext *context = record->context;
+
+	switch (record->action) {
+	case ACTION_SUCCEED:
+		record->state = AXIS_JOB_STATE_SUCCEEDED;
+		return axis_job_succeed(conn, context->id, context->lease_token, error);
+	case ACTION_HAND_BACK:
+		return axis_job_hand_back(conn, context->id, context->lease_token, &record->state, error);
+	case ACTION_FAIL:
+	case ACTION_FAIL_PERMANENTLY:
+	default:
+		return axis_job_fail(conn, context->id, context->lease_token, record->message,
+			record->action == ACTION_FAIL_PERMANENTLY, core->backoff_base_ms, core->backoff_cap_ms,
+			&record->state, error);
+	}
+}
+
 /*
  * Records a result with the job's lease token, unless the thread has been
  * abandoned meanwhile.  Logs what happened.
@@ -789,22 +825,15 @@ record_result(
 
 	conn = axis_db_pool_acquire(core->pool, &error);
 	if (conn != NULL) {
-		switch (action) {
-		case ACTION_SUCCEED:
-			ok = axis_job_succeed(conn, context->id, context->lease_token, &error);
-			state = AXIS_JOB_STATE_SUCCEEDED;
-			break;
-		case ACTION_HAND_BACK:
-			ok = axis_job_hand_back(conn, context->id, context->lease_token, &state, &error);
-			break;
-		case ACTION_FAIL:
-		case ACTION_FAIL_PERMANENTLY:
-		default:
-			ok = axis_job_fail(conn, context->id, context->lease_token, message,
-				action == ACTION_FAIL_PERMANENTLY, core->backoff_base_ms, core->backoff_cap_ms,
-				&state, &error);
-			break;
-		}
+		Record record;
+
+		record.core = core;
+		record.context = context;
+		record.action = action;
+		record.message = message;
+		record.state = AXIS_JOB_STATE_QUEUED;
+		ok = axis_db_conn_retry(conn, "recording a job's result", record_work, &record, &error);
+		state = record.state;
 		axis_db_pool_release(core->pool, conn);
 	}
 
