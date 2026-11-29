@@ -45,6 +45,21 @@
  * where "runnable" says a queued job may be claimed now, and "message" is
  * the progress message for "progress" and the error text for a job that
  * failed or is queued again after a failure.
+ *
+ * The lock order.  A transaction that changes a job and a row of a module's
+ * own (a conversion, a conversion run, an estimate's samples) locks the
+ * job's row first and the module's row after it, never the other way round:
+ * a worker's report locks its job (axis_job_lock_remote()) and then records
+ * what the job did on the module's row, so a transaction that took the
+ * module's row first and then the job's would wait for that report while the
+ * report waited for it, and PostgreSQL would end one of the two as a
+ * deadlock.  A module that holds only an id of the job reads it from its row
+ * without a lock, locks the job (axis_job_lock()), then locks its own row and
+ * checks that the job is still the one it locked (axis-conversion.c).  A
+ * statement on its own may lock both (FOR UPDATE OF the job, then the update
+ * of the module's rows); a module's own row changed alone and the job
+ * changed alone, in two statements outside a transaction, take no order.
+ * tests/test-conversion.c (/conversion/lock-order) holds it.
  */
 
 #ifndef AXIS_JOB_LIFECYCLE_H
@@ -807,6 +822,27 @@ axis_job_heartbeat_remote(
 	const AxisJobProgress  *progress,
 	gboolean               *cancel_requested,
 	GError                **error
+);
+
+/**
+ * axis_job_lock:
+ * @id: a job
+ * @found: (out) (optional): whether the job exists
+ * @error: (nullable): return location for an error
+ *
+ * Inside a transaction: locks the job's row (FOR UPDATE), whatever its
+ * state, waiting for whoever holds it; the first lock of a transaction that
+ * goes on to lock a module's own row (the lock order, above).  A job that
+ * does not exist is no error: *@found says so.
+ *
+ * Returns: %TRUE unless the statement failed
+ */
+gboolean
+axis_job_lock(
+	AxisDbConn  *conn,
+	gint64       id,
+	gboolean    *found,
+	GError     **error
 );
 
 /**

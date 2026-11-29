@@ -397,7 +397,10 @@ prune_part(
 		params[3] = rows;
 		params[4] = kept;
 		began = g_get_monotonic_time();
-		if (!axis_db_pool_exec(pool, p->sql, p->kept > 0 ? 5 : 4, params, &result, error)) {
+		/* One batch, from the cursor: sent again after a deadlock with a
+		 * writer of the rows it cascades to. */
+		if (!axis_db_pool_exec_retry(pool, "deleting old history", p->sql, p->kept > 0 ? 5 : 4, params, &result,
+		                             error)) {
 			g_prefix_error(error, "%s: ", p->table);
 			return FALSE;
 		}

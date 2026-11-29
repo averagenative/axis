@@ -12,7 +12,11 @@
  *               512), max_connections_per_address (1..65536, default 64):
  *               what a request and a client may cost (web/axis-web-limits.h)
  *   [database]  url (string, secret), pool_size (1..64),
- *               wait (seconds 0..86400, or forever; default forever)
+ *               wait (seconds 0..86400, or forever; default forever),
+ *               statement_timeout, lock_timeout (seconds 0..86400, 0 for
+ *               none; default 60 and 15; the lock timeout shorter than the
+ *               statement timeout when both are set): every database
+ *               session's (db/axis-db-conn.h)
  *   [log]       level (debug|info|warning|error), format (text|json)
  *   [jobs]      concurrency (list of queue:count), grace_period (seconds)
  *   [workers]   lease (seconds, 2..3600, default 60)
@@ -66,7 +70,8 @@
  * way: AXIS_LISTEN_HOST, AXIS_LISTEN_PORT, AXIS_PORTAL_LISTEN_HOST,
  * AXIS_PORTAL_LISTEN_PORT, AXIS_PORTAL_PEERS, AXIS_TRUSTED_PROXIES,
  * AXIS_SECURE_COOKIES, AXIS_DATABASE_URL, AXIS_DATABASE_POOL_SIZE,
- * AXIS_DATABASE_WAIT, AXIS_LOG_LEVEL, AXIS_LOG_FORMAT, AXIS_JOBS_CONCURRENCY,
+ * AXIS_DATABASE_WAIT, AXIS_DATABASE_STATEMENT_TIMEOUT,
+ * AXIS_DATABASE_LOCK_TIMEOUT, AXIS_LOG_LEVEL, AXIS_LOG_FORMAT, AXIS_JOBS_CONCURRENCY,
  * AXIS_JOBS_GRACE_PERIOD, AXIS_WORKER_LEASE, AXIS_DATA_DIR,
  * AXIS_ADMIN_USERNAME, AXIS_ADMIN_PASSWORD, AXIS_METRICS_TOKEN,
  * AXIS_OUTBOUND_BIND, AXIS_OUTBOUND_BIND_SCOPE, AXIS_HEAD_TIMEOUT,
@@ -108,6 +113,10 @@ G_BEGIN_DECLS
 /* database.wait: forever, or this many seconds at most. */
 #define AXIS_CONFIG_WAIT_FOREVER      (-1)
 #define AXIS_CONFIG_MAX_DATABASE_WAIT 86400
+/* database.statement_timeout and database.lock_timeout, in seconds. */
+#define AXIS_CONFIG_DEFAULT_STATEMENT_TIMEOUT 60
+#define AXIS_CONFIG_DEFAULT_LOCK_TIMEOUT      15
+#define AXIS_CONFIG_MAX_DATABASE_TIMEOUT      86400
 /* The shortest metrics token accepted. */
 #define AXIS_CONFIG_MIN_METRICS_TOKEN 24
 #define AXIS_CONFIG_DEFAULT_WORKER_LEASE 60
@@ -377,8 +386,9 @@ axis_config_get_jobs_concurrency(
  * Checks that every setting without a default has been given; call it
  * after the file and the environment have been applied.  Fails with
  * %AXIS_ERROR_CONFIG when the database URL is missing (the message says
- * a database URL is required and where to set it), and when only one of
- * the first administrator's username and password is given.
+ * a database URL is required and where to set it), when only one of
+ * the first administrator's username and password is given, and when the
+ * database's lock timeout is not shorter than its statement timeout.
  *
  * Returns: %TRUE if nothing required is missing
  */
@@ -396,6 +406,13 @@ axis_config_check_required(
  */
 gint
 axis_config_get_database_wait(AxisConfig *self);
+
+/* database.statement_timeout and database.lock_timeout, in seconds; 0: none. */
+guint
+axis_config_get_database_statement_timeout(AxisConfig *self);
+
+guint
+axis_config_get_database_lock_timeout(AxisConfig *self);
 
 AxisLogFormat
 axis_config_get_log_format(AxisConfig *self);

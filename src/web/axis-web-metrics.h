@@ -23,7 +23,9 @@
  * a histogram of their durations (from the moment the shell sees a request
  * to its answer; streams are counted but not timed), the jobs queued and
  * running by queue, downloads and imports by state (counts only: no title,
- * no path, no name), whether the database answered, and the build's version.
+ * no path, no name), whether the database answered, the database pool's use
+ * (connections in use and idle, its size, callers waiting, waits that ran
+ * out), and the build's version.
  * No label holds anything a request or a user typed.
  *
  * Main loop thread only, apart from the database reads, which run on a

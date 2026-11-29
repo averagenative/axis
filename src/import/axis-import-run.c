@@ -3579,12 +3579,65 @@ not_running(
 	return FALSE;
 }
 
+/* The record of an import that placed its files: its row from running to its
+ * end, the recycled files' removal dates, the download done with, the
+ * title's history.  The database only, so that axis_db_pool_transact() runs
+ * it again after a deadlock or a lock not had in time; nothing on a disk
+ * happens in it (the files were placed before, and recover() settles a run
+ * whose record never committed). */
+typedef struct
+{
+	Run                *run;
+	const gchar        *sql;	/* the import's row, RETURNING id while it was running */
+	guint               n_params;
+	const gchar *const *params;	/* $1 the import */
+	const gchar        *retention;
+	gboolean            complete;	/* every wanted file placed: the download is done with */
+	gboolean            finished;	/* tell the owner (a series' import) */
+	const gchar        *kind;	/* of the title's history event */
+	const gchar        *text;
+	gboolean            marked;	/* the download marked imported (set afresh by each attempt) */
+} Finish;
+
+static gboolean
+finish_work(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	Finish *f = data;
+	Run *run = f->run;
+	g_autoptr(AxisDbResult) done = NULL;
+	const gchar *more[2];
+
+	f->marked = FALSE;
+	if (!axis_db_conn_exec(conn, f->sql, f->n_params, f->params, &done, error))
+		return FALSE;
+	/* Its state changed while it ran (something ended it meanwhile): never
+	 * recorded as imported as if nothing had (the files placed stay). */
+	if (axis_db_result_get_n_rows(done) == 0)
+		return not_running(run, error);
+	more[0] = f->params[0];
+	more[1] = f->retention;
+	if (!axis_db_conn_exec(conn, "UPDATE import_recycle SET remove_after = now() + $2::integer * interval"
+	        " '1 second' WHERE import_id = $1::bigint AND state = 'kept' AND remove_after IS NULL", 2, more, NULL, error))
+		return FALSE;
+	/* Only a download whose every wanted file is in the library is done
+	 * with (and, Usenet, removed from its client). */
+	if (f->complete && run->download_id > 0 && !axis_downloads_mark_imported(conn, run->download_id, &f->marked, error))
+		return FALSE;
+	if (run->owner->info->note != NULL &&
+	    !run->owner->info->note(run->owner->data, conn, run->target, f->kind, f->text, NULL, error))
+		return FALSE;
+	return !f->finished || run->owner->info->finished == NULL ||
+		run->owner->info->finished(run->owner->data, conn, run->target, f->complete, error);
+}
+
 static gboolean
 finish(
 	Run     *run,
 	GError **error
 ){
-	g_autoptr(AxisDbResult) done = NULL;
 	g_autofree gchar *id = axis_import_int_text(run->import_id);
 	g_autofree gchar *retention = axis_import_int_text(run->settings.retention_s);
 	g_autofree gchar *text = NULL;
@@ -3604,9 +3657,7 @@ finish(
 	const gchar *folder = !leaves && !run->not_ours && run->download_id > 0 && run->protocol_known &&
 		(run->protocol == AXIS_DOWNLOAD_USENET || (run->released != NULL && mode_moves(run->mode))) ? "pending" : NULL;
 	const gchar *params[5];
-	gboolean marked = FALSE;
-	AxisDbConn *conn;
-	gboolean ok;
+	Finish f;
 
 	{
 		g_autofree gchar *file_stored = stored_of(run->film_name);
@@ -3618,46 +3669,27 @@ finish(
 		run->root->name, run->mode_text != NULL ? run->mode_text : run->mode,
 		run->recycled > 0 ? " The file it replaced is in the recycle folder of its disk." : "",
 		run->notes->len > 0 ? " " : "", run->notes->str);
-	conn = axis_db_pool_acquire(run->self->pool, error);
-	if (conn == NULL)
-		return FALSE;
 	params[0] = id;
 	params[1] = removal;
 	params[2] = run->notes->len > 0 ? run->notes->str : NULL;
 	params[3] = folder;
 	params[4] = run->released != NULL || run->not_ours ? "true" : "false";
-	ok = axis_db_conn_begin(conn, error) &&
-		axis_db_conn_exec(conn, "UPDATE import SET state = 'imported', finished_at = now(), updated_at = now(),"
-			" reason = NULL, reason_text = left($3, 2000), blockers = '[]', retry_after = NULL,"
-			" client_removal = CASE WHEN $5::boolean THEN client_removal ELSE $2 END,"
-			" folder_removal = $4, folder_removal_text = NULL"
-			" WHERE id = $1::bigint AND state = 'running' RETURNING id", 5, params, &done, error);
-	/* Its state changed while it ran (something ended it meanwhile): never
-	 * recorded as imported as if nothing had (the files placed stay). */
-	if (ok && axis_db_result_get_n_rows(done) == 0)
-		ok = not_running(run, error);
-	if (ok) {
-		const gchar *more[2];
-
-		more[0] = id;
-		more[1] = retention;
-		ok = axis_db_conn_exec(conn, "UPDATE import_recycle SET remove_after = now() + $2::integer * interval"
-			" '1 second' WHERE import_id = $1::bigint AND state = 'kept' AND remove_after IS NULL", 2, more, NULL,
-			error);
-	}
-	if (ok && axis_db_result_get_n_rows(done) > 0) {
-		if (run->download_id > 0)
-			ok = axis_downloads_mark_imported(conn, run->download_id, &marked, error);
-		if (ok && run->owner->info->note != NULL)
-			ok = run->owner->info->note(run->owner->data, conn, run->target, run->verdict.upgrade ? "upgraded" :
-				"imported", text, NULL, error);
-	}
-	ok = ok && axis_db_conn_commit(conn, error);
-	axis_db_conn_rollback(conn, NULL);
-	axis_db_pool_release(run->self->pool, conn);
-	if (!ok)
+	memset(&f, 0, sizeof(f));
+	f.run = run;
+	f.sql = "UPDATE import SET state = 'imported', finished_at = now(), updated_at = now(),"
+		" reason = NULL, reason_text = left($3, 2000), blockers = '[]', retry_after = NULL,"
+		" client_removal = CASE WHEN $5::boolean THEN client_removal ELSE $2 END,"
+		" folder_removal = $4, folder_removal_text = NULL"
+		" WHERE id = $1::bigint AND state = 'running' RETURNING id";
+	f.n_params = 5;
+	f.params = params;
+	f.retention = retention;
+	f.complete = TRUE;
+	f.kind = run->verdict.upgrade ? "upgraded" : "imported";
+	f.text = text;
+	if (!axis_db_pool_transact(run->self->pool, "recording an import", finish_work, &f, error))
 		return FALSE;
-	if (marked)
+	if (f.marked)
 		axis_downloads_notify_changed(run->self->downloads, run->download_id);
 	notify_servers(run);
 	if (run->report != NULL) {
@@ -5094,7 +5126,6 @@ finish_units(
 	const gchar  *failures,
 	GError      **error
 ){
-	g_autoptr(AxisDbResult) finished = NULL;
 	g_autofree gchar *id = axis_import_int_text(run->import_id);
 	g_autofree gchar *retention = axis_import_int_text(run->settings.retention_s);
 	g_autofree gchar *text = NULL;
@@ -5113,9 +5144,7 @@ finish_units(
 	const gchar *folder = !leaves && !run->not_ours && complete && run->download_id > 0 && run->protocol_known &&
 		(run->protocol == AXIS_DOWNLOAD_USENET || (run->released != NULL && mode_moves(run->mode))) ? "pending" : NULL;
 	const gchar *params[7];
-	gboolean marked = FALSE;
-	AxisDbConn *conn;
-	gboolean ok;
+	Finish f;
 
 	if (complete)
 		text = g_strdup_printf("Imported %u %s into %s, by %s.%s%s%s%s", total, total == 1 ? "file" : "files",
@@ -5127,9 +5156,6 @@ finish_units(
 	else
 		text = g_strdup_printf("Partly imported: %u of %u files are in the library; %s Retry the import once that is "
 			"put right.%s%s", done, total, failures, run->notes->len > 0 ? " " : "", run->notes->str);
-	conn = axis_db_pool_acquire(run->self->pool, error);
-	if (conn == NULL)
-		return FALSE;
 	params[0] = id;
 	params[1] = complete ? "imported" : "partial";
 	params[2] = removal;
@@ -5137,40 +5163,23 @@ finish_units(
 	params[4] = complete ? NULL : "partly_imported";
 	params[5] = folder;
 	params[6] = run->released != NULL || run->not_ours ? "true" : "false";
-	ok = axis_db_conn_begin(conn, error) &&
-		axis_db_conn_exec(conn, "UPDATE import SET state = $2, finished_at = now(), updated_at = now(), reason = $5,"
-			" reason_text = left($4, 2000), blockers = '[]', retry_after = NULL,"
-			" client_removal = CASE WHEN $7::boolean THEN client_removal ELSE $3 END,"
-			" folder_removal = $6, folder_removal_text = NULL"
-			" WHERE id = $1::bigint AND state = 'running' RETURNING id", 7, params, &finished, error);
-	if (ok && axis_db_result_get_n_rows(finished) == 0)
-		ok = not_running(run, error);
-	if (ok) {
-		const gchar *more[2];
-
-		more[0] = id;
-		more[1] = retention;
-		ok = axis_db_conn_exec(conn, "UPDATE import_recycle SET remove_after = now() + $2::integer * interval"
-			" '1 second' WHERE import_id = $1::bigint AND state = 'kept' AND remove_after IS NULL", 2, more, NULL,
-			error);
-	}
-	if (ok && axis_db_result_get_n_rows(finished) > 0) {
-		/* Only a download whose every wanted file is in the library is done
-		 * with (and, Usenet, removed from its client). */
-		if (complete && run->download_id > 0)
-			ok = axis_downloads_mark_imported(conn, run->download_id, &marked, error);
-		if (ok && run->owner->info->note != NULL)
-			ok = run->owner->info->note(run->owner->data, conn, run->target, complete ? "imported" : "import_blocked",
-				text, NULL, error);
-		if (ok && run->owner->info->finished != NULL)
-			ok = run->owner->info->finished(run->owner->data, conn, run->target, complete, error);
-	}
-	ok = ok && axis_db_conn_commit(conn, error);
-	axis_db_conn_rollback(conn, NULL);
-	axis_db_pool_release(run->self->pool, conn);
-	if (!ok)
+	memset(&f, 0, sizeof(f));
+	f.run = run;
+	f.sql = "UPDATE import SET state = $2, finished_at = now(), updated_at = now(), reason = $5,"
+		" reason_text = left($4, 2000), blockers = '[]', retry_after = NULL,"
+		" client_removal = CASE WHEN $7::boolean THEN client_removal ELSE $3 END,"
+		" folder_removal = $6, folder_removal_text = NULL"
+		" WHERE id = $1::bigint AND state = 'running' RETURNING id";
+	f.n_params = 7;
+	f.params = params;
+	f.retention = retention;
+	f.complete = complete;
+	f.finished = TRUE;
+	f.kind = complete ? "imported" : "import_blocked";
+	f.text = text;
+	if (!axis_db_pool_transact(run->self->pool, "recording an import", finish_work, &f, error))
 		return FALSE;
-	if (marked)
+	if (f.marked)
 		axis_downloads_notify_changed(run->self->downloads, run->download_id);
 	if (done > 0)
 		notify_servers(run);

@@ -4,9 +4,27 @@
  *
  * Every statement goes through axis_db_conn_run(), which drives libpq's
  * asynchronous calls itself so that a wait can have a deadline.  Without
- * a deadline it behaves as PQexecParams() (or PQexec() for a migration
- * script): it reads every result up to the end of the command, keeps the
- * first error, and stops early when the connection breaks or enters COPY.
+ * a deadline of the caller's it behaves as PQexecParams() (or PQexec() for a
+ * migration script): it reads every result up to the end of the command,
+ * keeps the first error, and stops early when the connection breaks or
+ * enters COPY.
+ *
+ * The client deadline.  A server that has stopped answering without
+ * closing the connection (a process that hangs, a proxy that holds the
+ * connection open) would keep a statement waiting for ever: TCP keep-alives
+ * notice a host or a network that is gone, not a peer whose kernel still
+ * answers.  So a statement the caller gave no deadline gets one: the
+ * statement timeout the session runs under, which the server enforces
+ * itself, and the pool's answer grace on top (axis_db_pool_set_answer_grace(),
+ * 30 s by default).  A server that is alive has answered by then, with the
+ * result or with its own cancellation (SQLSTATE 57014); one that has not is
+ * not answering, and the statement is given up as at any deadline: the call
+ * fails with AXIS_DB_ERROR_TIMEOUT and the connection is closed on release.
+ * The statement timeout followed is the pool's (set at connect), or the one
+ * a transaction set for itself with SET LOCAL statement_timeout = '...', for
+ * the rest of that transaction.  A session whose statement timeout was
+ * changed any other way (a migration turns it off), or is off, has no
+ * client deadline.
  */
 
 #include "db/axis-db-conn.h"
@@ -297,6 +315,12 @@ conn_set_result_error(
 		code = AXIS_DB_ERROR_UNIQUE_VIOLATION;
 	else if (sqlstate != NULL && strcmp(sqlstate, "57014") == 0)
 		code = AXIS_DB_ERROR_TIMEOUT;
+	else if (sqlstate != NULL && strcmp(sqlstate, "40P01") == 0)
+		code = AXIS_DB_ERROR_DEADLOCK;
+	else if (sqlstate != NULL && strcmp(sqlstate, "40001") == 0)
+		code = AXIS_DB_ERROR_SERIALIZATION;
+	else if (sqlstate != NULL && strcmp(sqlstate, "55P03") == 0)
+		code = AXIS_DB_ERROR_LOCK_TIMEOUT;
 	else
 		code = AXIS_DB_ERROR_QUERY;
 
@@ -333,6 +357,157 @@ is_copy_status(ExecStatusType status)
 	       status == PGRES_COPY_BOTH;
 }
 
+/* Whether @haystack holds @needle (lower case), whatever the case. */
+static gboolean
+mentions(
+	const gchar *haystack,
+	const gchar *needle
+){
+	gsize n = strlen(needle);
+	const gchar *p;
+
+	for (p = haystack; *p != '\0'; p++) {
+		if (g_ascii_strncasecmp(p, needle, n) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* Skips @word (lower case, whatever the case in @p) and the white space
+ * after it; NULL when @p does not start with it as a whole word. */
+static const gchar *
+skip_word(
+	const gchar *p,
+	const gchar *word
+){
+	gsize n = strlen(word);
+
+	if (g_ascii_strncasecmp(p, word, n) != 0 || g_ascii_isalnum(p[n]) || p[n] == '_')
+		return NULL;
+	p += n;
+	while (g_ascii_isspace(*p))
+		p++;
+	return p;
+}
+
+/*
+ * The milliseconds of "SET LOCAL statement_timeout = '<value>'" (or TO, the
+ * value quoted or not, as a number with ms, s, min or h, or none for ms), or
+ * -1 when @sql is not exactly that.
+ */
+static gint64
+parse_set_local_timeout(const gchar *sql)
+{
+	const gchar *p = sql;
+	gchar quote = '\0';
+	guint64 value = 0;
+	guint64 scale = 1;
+	gboolean digits = FALSE;
+
+	while (g_ascii_isspace(*p))
+		p++;
+	if ((p = skip_word(p, "set")) == NULL || (p = skip_word(p, "local")) == NULL ||
+	    (p = skip_word(p, "statement_timeout")) == NULL)
+		return -1;
+	if (*p == '=') {
+		p++;
+		while (g_ascii_isspace(*p))
+			p++;
+	} else if ((p = skip_word(p, "to")) == NULL) {
+		return -1;
+	}
+	if (*p == '\'') {
+		quote = *p;
+		p++;
+	}
+	while (g_ascii_isdigit(*p)) {
+		if (value > G_GUINT64_CONSTANT(1) << 40)
+			return -1;
+		value = value * 10 + (guint64)(*p - '0');
+		digits = TRUE;
+		p++;
+	}
+	if (!digits)
+		return -1;
+	if (g_ascii_strncasecmp(p, "ms", 2) == 0)
+		p += 2;
+	else if (g_ascii_strncasecmp(p, "min", 3) == 0)
+		scale = 60000, p += 3;
+	else if (g_ascii_strncasecmp(p, "s", 1) == 0)
+		scale = 1000, p += 1;
+	else if (g_ascii_strncasecmp(p, "h", 1) == 0)
+		scale = 3600000, p += 1;
+	if (quote != '\0') {
+		if (*p != quote)
+			return -1;
+		p++;
+	}
+	while (g_ascii_isspace(*p) || *p == ';')
+		p++;
+	if (*p != '\0')
+		return -1;
+	return (gint64)(value * scale);
+}
+
+/*
+ * After @sql succeeded: follows what it did to the statement timeout.  A
+ * SET LOCAL inside a transaction sets that transaction's; any other
+ * statement that sets it (SET, RESET, set_config()) leaves the session's
+ * unknown, and the connection without a client deadline until it closes.
+ */
+static void
+follow_timeout(
+	AxisDbConn  *self,
+	const gchar *sql,
+	gboolean     in_transaction
+){
+	const gchar *p = sql;
+	gint64 local;
+
+	if (!mentions(sql, "statement_timeout"))
+		return;
+	while (g_ascii_isspace(*p))
+		p++;
+	if (skip_word(p, "set") == NULL && skip_word(p, "reset") == NULL && !mentions(sql, "set_config"))
+		return;
+	local = parse_set_local_timeout(sql);
+	if (local >= 0 && in_transaction)
+		self->local_timeout_ms = local;
+	else if (local < 0 && in_transaction && skip_word(p, "set") != NULL && mentions(sql, "local"))
+		self->local_timeout_ms = AXIS_DB_LOCAL_TIMEOUT_UNKNOWN;
+	else if (local < 0)
+		self->session_timeout_ms = -1;
+}
+
+/* "90 s", "1.5 s": a duration for a message. */
+static gchar *
+seconds_text(gint64 ms)
+{
+	if (ms % 1000 == 0)
+		return g_strdup_printf("%" G_GINT64_FORMAT " s", ms / 1000);
+	return g_strdup_printf("%" G_GINT64_FORMAT ".%" G_GINT64_FORMAT " s", ms / 1000, (ms % 1000) / 100);
+}
+
+/* The client deadline of a statement sent now (-1: none), and the
+ * statement timeout it follows (*@timeout_ms). */
+static gint64
+client_deadline(
+	AxisDbConn *self,
+	gint64     *timeout_ms
+){
+	gint64 timeout;
+
+	if (PQtransactionStatus(self->pg) == PQTRANS_IDLE)
+		self->local_timeout_ms = AXIS_DB_LOCAL_TIMEOUT_NONE;
+	if (self->local_timeout_ms == AXIS_DB_LOCAL_TIMEOUT_UNKNOWN)
+		return -1;
+	timeout = self->local_timeout_ms >= 0 ? self->local_timeout_ms : self->session_timeout_ms;
+	if (timeout <= 0)
+		return -1;
+	*timeout_ms = timeout;
+	return g_get_monotonic_time() + (timeout + (gint64)axis_db_pool_get_answer_grace(self->pool)) * 1000;
+}
+
 gboolean
 axis_db_conn_run(
 	AxisDbConn         *self,
@@ -349,6 +524,8 @@ axis_db_conn_run(
 	PGresult *res;
 	ExecStatusType status;
 	gboolean copying = FALSE;
+	gboolean in_transaction;
+	gint64 followed_ms = 0;
 	int sent;
 
 	if (result != NULL)
@@ -383,6 +560,11 @@ axis_db_conn_run(
 		return FALSE;
 	}
 
+	/* No deadline of the caller's: the client deadline (above). */
+	if (deadline < 0)
+		deadline = client_deadline(self, &followed_ms);
+	in_transaction = PQtransactionStatus(self->pg) == PQTRANS_INTRANS;
+
 	if (simple)
 		sent = PQsendQuery(self->pg, sql);
 	else
@@ -402,8 +584,20 @@ axis_db_conn_run(
 				self->close_on_release = TRUE;
 				PQclear(first_error);
 				PQclear(last);
-				conn_set_error(self, error, AXIS_DB_ERROR_TIMEOUT,
-					"the database did not answer in time");
+				if (followed_ms > 0 && !axis_db_thread_is_interrupted()) {
+					gint64 grace_ms = axis_db_pool_get_answer_grace(self->pool);
+					g_autofree gchar *all = seconds_text(followed_ms + grace_ms);
+					g_autofree gchar *timeout = seconds_text(followed_ms);
+					g_autofree gchar *grace = seconds_text(grace_ms);
+
+					conn_set_error(self, error, AXIS_DB_ERROR_TIMEOUT,
+						"the database did not answer within %s (the statement timeout of %s and %s "
+						"more); the statement is given up and its connection closed", all, timeout,
+						grace);
+				} else {
+					conn_set_error(self, error, AXIS_DB_ERROR_TIMEOUT,
+						"the database did not answer in time");
+				}
 				return FALSE;
 			}
 			/* On failure the connection is marked bad, and the
@@ -468,11 +662,35 @@ axis_db_conn_run(
 		return FALSE;
 	}
 
+	follow_timeout(self, sql, in_transaction);
+
 	if (result != NULL)
 		*result = axis_db_result_new_take(last);
 	else
 		PQclear(last);
 
+	return TRUE;
+}
+
+gboolean
+axis_db_conn_set_session_timeouts(
+	AxisDbConn  *self,
+	guint        statement_timeout_ms,
+	guint        lock_timeout_ms,
+	GError     **error
+){
+	g_autofree gchar *statement = g_strdup_printf("%u", statement_timeout_ms);
+	g_autofree gchar *lock = g_strdup_printf("%u", lock_timeout_ms);
+	const gchar *params[2];
+
+	g_return_val_if_fail(self != NULL, FALSE);
+
+	params[0] = statement;
+	params[1] = lock;
+	if (!axis_db_conn_run(self, "SELECT set_config('statement_timeout', $1, false),"
+	                      " set_config('lock_timeout', $2, false)", 2, params, FALSE, -1, NULL, error))
+		return FALSE;
+	self->session_timeout_ms = statement_timeout_ms;
 	return TRUE;
 }
 

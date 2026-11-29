@@ -352,8 +352,23 @@ axis_requests_lock_placing(
 
 	if (conn == NULL)
 		return NULL;
-	if (!axis_db_conn_exec(conn, "SELECT pg_advisory_lock(" LOCK_KEY("axis.request.placing") ")", 1, params, NULL,
-	        error)) {
+	/* Another placing of the title holds it while its module adds the title,
+	 * which may ask a details provider: it is waited for as long as the
+	 * statement timeout allows, not the session's shorter lock timeout.  The
+	 * lock is the session's and outlives the transaction; the setting does
+	 * not. */
+	if (!axis_db_conn_begin(conn, error) ||
+	    !axis_db_conn_exec(conn, "SELECT set_config('lock_timeout', '0', true)", 0, NULL, NULL, error) ||
+	    !axis_db_conn_exec(conn, "SELECT pg_advisory_lock(" LOCK_KEY("axis.request.placing") ")", 1, params, NULL,
+	        error) ||
+	    !axis_db_conn_commit(conn, error)) {
+		axis_db_conn_rollback(conn, NULL);
+		/* A session lock survives a rollback: a COMMIT that failed on a
+		 * connection that stays open must not send it back to the pool
+		 * holding the lock (a lost connection has dropped it already, and
+		 * this fails without harm). */
+		axis_db_conn_exec(conn, "SELECT pg_advisory_unlock(" LOCK_KEY("axis.request.placing") ")", 1, params, NULL,
+			NULL);
 		axis_db_pool_release(self->pool, conn);
 		return NULL;
 	}

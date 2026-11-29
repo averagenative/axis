@@ -4,16 +4,23 @@
  *
  * Reuse, hand-over to waiters (in order), acquire timeouts, ownership
  * checks, rollback on release, recovery from connections the server
- * terminates (pg_terminate_backend), ping, and the session settings.
+ * terminates (pg_terminate_backend), ping, the session settings, the
+ * statement and lock timeouts, TCP keep-alives, the client deadline and what
+ * the metrics read of the pool.
  */
 
 #include <glib.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <string.h>
+#include <sys/socket.h>
 
 #include "axis-test-db.h"
+#include "axis-test-relay.h"
 #include "db/axis-db-conn.h"
 #include "db/axis-db-error.h"
 #include "db/axis-db-pool.h"
+#include "db/axis-db-private.h"
 
 /* Generous bounds for "promptly", so a loaded machine does not fail them. */
 #define PROMPT_US       (2 * G_USEC_PER_SEC)
@@ -1002,6 +1009,7 @@ test_session_settings(Fixture *fx, gconstpointer data)
 		assert_setting(conns[i], "client_encoding", "UTF8");
 		assert_setting(conns[i], "TimeZone", "UTC");
 		assert_setting(conns[i], "statement_timeout", "1min");
+		assert_setting(conns[i], "lock_timeout", "15s");
 		assert_setting(conns[i], "idle_in_transaction_session_timeout", "5min");
 		/* (scale-database-first-batch: no statement is compiled.) */
 		assert_setting(conns[i], "jit", "off");
@@ -1031,6 +1039,313 @@ test_statement_timeout(Fixture *fx, gconstpointer data)
 	assert_conn_works(conn);
 	axis_db_pool_release(fx->pool, conn);
 	g_assert_cmpuint(axis_db_pool_get_connections_opened(fx->pool), ==, 1);
+}
+
+/*
+ * timeouts-and-retries: the statement and lock timeouts a pool is made
+ * with are every session's, the lock timeout below the statement timeout.
+ */
+static void
+test_timeouts_configured(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisDbPool *pool;
+	AxisDbConn *conn;
+
+	if (fx->db == NULL)
+		return;
+
+	g_assert_cmpuint(axis_db_pool_get_statement_timeout(fx->pool), ==, AXIS_DB_STATEMENT_TIMEOUT_MS);
+	g_assert_cmpuint(axis_db_pool_get_lock_timeout(fx->pool), ==, AXIS_DB_LOCK_TIMEOUT_MS);
+	g_assert_cmpuint(AXIS_DB_LOCK_TIMEOUT_MS, <, AXIS_DB_STATEMENT_TIMEOUT_MS);
+
+	pool = axis_db_pool_new_full(axis_test_db_get_url(fx->db), 2, 2000, 500, &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(axis_db_pool_get_statement_timeout(pool), ==, 2000);
+	g_assert_cmpuint(axis_db_pool_get_lock_timeout(pool), ==, 500);
+	conn = axis_db_pool_acquire(pool, &error);
+	g_assert_no_error(error);
+	assert_setting(conn, "statement_timeout", "2s");
+	assert_setting(conn, "lock_timeout", "500ms");
+	axis_db_pool_release(pool, conn);
+	axis_db_pool_free(pool);
+}
+
+typedef struct
+{
+	AxisDbPool *pool;
+	GMutex      lock;
+	GCond       cond;
+	gboolean    holding;
+	gboolean    release;
+} RowHolder;
+
+/* Holds row 1 of pool_row until told to let go. */
+static gpointer
+hold_row(gpointer data)
+{
+	RowHolder *holder = data;
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *conn = axis_db_pool_acquire(holder->pool, &error);
+
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_true(axis_db_conn_exec(conn, "UPDATE pool_row SET v = v + 1 WHERE id = 1", 0, NULL, NULL, &error));
+	g_mutex_lock(&holder->lock);
+	holder->holding = TRUE;
+	g_cond_broadcast(&holder->cond);
+	while (!holder->release)
+		g_cond_wait(&holder->cond, &holder->lock);
+	g_mutex_unlock(&holder->lock);
+	g_assert_true(axis_db_conn_commit(conn, &error));
+	axis_db_pool_release(holder->pool, conn);
+	return NULL;
+}
+
+static GThread *
+start_holder(
+	RowHolder     *holder,
+	AxisDbPool *pool
+){
+	GThread *thread;
+
+	memset(holder, 0, sizeof(*holder));
+	holder->pool = pool;
+	g_mutex_init(&holder->lock);
+	g_cond_init(&holder->cond);
+	thread = g_thread_new("pool-holder", hold_row, holder);
+	g_mutex_lock(&holder->lock);
+	while (!holder->holding)
+		g_cond_wait(&holder->cond, &holder->lock);
+	g_mutex_unlock(&holder->lock);
+	return thread;
+}
+
+static void
+stop_holder(
+	RowHolder  *holder,
+	GThread *thread
+){
+	g_mutex_lock(&holder->lock);
+	holder->release = TRUE;
+	g_cond_broadcast(&holder->cond);
+	g_mutex_unlock(&holder->lock);
+	g_thread_join(thread);
+	g_mutex_clear(&holder->lock);
+	g_cond_clear(&holder->cond);
+}
+
+/* timeouts-and-retries: a wait for a lock that runs past the lock timeout
+ * fails as such (55P03), worth running again, well before the statement
+ * timeout; the connection stays usable. */
+static void
+test_lock_timeout(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisDbPool *pool;
+	AxisDbConn *conn;
+	GThread *thread;
+	RowHolder holder;
+	gint64 start;
+	gint64 took;
+
+	if (fx->db == NULL)
+		return;
+
+	axis_test_db_exec(fx->db, "CREATE TABLE pool_row (id integer PRIMARY KEY, v integer NOT NULL)");
+	axis_test_db_exec(fx->db, "INSERT INTO pool_row VALUES (1, 0)");
+	pool = axis_db_pool_new_full(axis_test_db_get_url(fx->db), 2, 30000, 300, &error);
+	g_assert_no_error(error);
+	thread = start_holder(&holder, pool);
+
+	conn = axis_db_pool_acquire(pool, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	start = g_get_monotonic_time();
+	g_assert_false(axis_db_conn_exec(conn, "UPDATE pool_row SET v = v + 1 WHERE id = 1", 0, NULL, NULL, &error));
+	took = g_get_monotonic_time() - start;
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_LOCK_TIMEOUT);
+	g_assert_nonnull(strstr(error->message, "55P03"));
+	g_assert_true(axis_db_error_is_retryable(error));
+	g_test_message("the lock wait ended after %" G_GINT64_FORMAT " ms", took / 1000);
+	g_assert_cmpint(took, >=, 250 * 1000);
+	g_assert_cmpint(took, <, WAIT_LIMIT_US);
+	g_clear_error(&error);
+	g_assert_true(axis_db_conn_rollback(conn, &error));
+	assert_conn_works(conn);
+	axis_db_pool_release(pool, conn);
+
+	stop_holder(&holder, thread);
+	axis_db_pool_free(pool);
+}
+
+#ifdef TCP_KEEPIDLE
+static gint
+sockopt(
+	gint fd,
+	gint level,
+	gint name
+){
+	gint value = -1;
+	socklen_t length = sizeof(value);
+
+	g_assert_cmpint(getsockopt(fd, level, name, &value, &length), ==, 0);
+	return value;
+}
+#endif
+
+/* timeouts-and-retries: every connection's socket has TCP keep-alives and a
+ * user timeout, unless the URL sets its own, which it keeps. */
+static void
+test_keepalives(Fixture *fx, gconstpointer data)
+{
+#ifdef TCP_KEEPIDLE
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *own = NULL;
+	AxisDbPool *pool;
+	AxisDbConn *conn;
+	gint fd;
+
+	if (fx->db == NULL)
+		return;
+
+	conn = axis_db_pool_acquire(fx->pool, &error);
+	g_assert_no_error(error);
+	fd = PQsocket(conn->pg);
+	g_assert_cmpint(fd, >=, 0);
+	g_assert_cmpint(sockopt(fd, SOL_SOCKET, SO_KEEPALIVE), ==, 1);
+	g_assert_cmpint(sockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE), ==, AXIS_DB_KEEPALIVES_IDLE_S);
+	g_assert_cmpint(sockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL), ==, AXIS_DB_KEEPALIVES_INTERVAL_S);
+	g_assert_cmpint(sockopt(fd, IPPROTO_TCP, TCP_KEEPCNT), ==, AXIS_DB_KEEPALIVES_COUNT);
+	g_assert_cmpint(sockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT), ==, AXIS_DB_TCP_USER_TIMEOUT_MS);
+	axis_db_pool_release(fx->pool, conn);
+
+	/* The administrator's own, kept; the rest as before. */
+	own = axis_test_db_url_via(fx->db, axis_test_db_get_port(fx->db), "keepalives_idle=7&tcp_user_timeout=9000");
+	pool = axis_db_pool_new(own, 1, &error);
+	g_assert_no_error(error);
+	conn = axis_db_pool_acquire(pool, &error);
+	g_assert_no_error(error);
+	fd = PQsocket(conn->pg);
+	g_assert_cmpint(sockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE), ==, 7);
+	g_assert_cmpint(sockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT), ==, 9000);
+	g_assert_cmpint(sockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL), ==, AXIS_DB_KEEPALIVES_INTERVAL_S);
+	axis_db_pool_release(pool, conn);
+	axis_db_pool_free(pool);
+#else
+	g_test_skip("no TCP_KEEPIDLE on this system");
+#endif
+}
+
+/*
+ * timeouts-and-retries: a server that went silent without closing the
+ * connection (a relay that passes nothing either way) does not hold a
+ * statement for ever: it fails with a timeout once the statement timeout and
+ * the answer grace have passed, and its connection is replaced.  A SET LOCAL
+ * statement_timeout of a transaction is the bound of its statements.
+ */
+static void
+test_client_deadline(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *url = NULL;
+	AxisTestRelay *relay;
+	AxisDbPool *pool;
+	AxisDbConn *conn;
+	gint64 start;
+	gint64 took;
+
+	if (fx->db == NULL)
+		return;
+
+	relay = axis_test_relay_new(axis_test_db_get_host(fx->db), axis_test_db_get_port(fx->db));
+	url = axis_test_db_url_via(fx->db, axis_test_relay_get_port(relay), NULL);
+	pool = axis_db_pool_new_full(url, 1, 1000, 500, &error);
+	g_assert_no_error(error);
+	axis_db_pool_set_answer_grace(pool, 500);
+	g_assert_cmpuint(axis_db_pool_get_answer_grace(pool), ==, 500);
+
+	/* Silent from the first statement on. */
+	conn = axis_db_pool_acquire(pool, &error);
+	g_assert_no_error(error);
+	assert_conn_works(conn);
+	axis_test_relay_stall(relay, 1, TRUE);
+	start = g_get_monotonic_time();
+	g_assert_false(axis_db_conn_exec(conn, "SELECT 1", 0, NULL, NULL, &error));
+	took = g_get_monotonic_time() - start;
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_TIMEOUT);
+	g_assert_nonnull(strstr(error->message, "did not answer within 1.5 s (the statement timeout of 1 s and 0.5 s more)"));
+	g_test_message("given up after %" G_GINT64_FORMAT " ms: %s", took / 1000, error->message);
+	g_assert_cmpint(took, >=, 1400 * 1000);
+	g_assert_cmpint(took, <, WAIT_LIMIT_US);
+	g_clear_error(&error);
+	axis_db_pool_release(pool, conn);
+
+	/* Replaced on the next acquire, through a new connection of the relay. */
+	conn = axis_db_pool_acquire(pool, &error);
+	g_assert_no_error(error);
+	assert_conn_works(conn);
+	g_assert_cmpuint(axis_db_pool_get_connections_opened(pool), ==, 2);
+
+	/* A transaction's own statement timeout, longer: its bound. */
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_true(axis_db_conn_exec(conn, "SET LOCAL statement_timeout = '3s'", 0, NULL, NULL, &error));
+	axis_test_relay_stall(relay, 2, TRUE);
+	start = g_get_monotonic_time();
+	g_assert_false(axis_db_conn_exec(conn, "SELECT 1", 0, NULL, NULL, &error));
+	took = g_get_monotonic_time() - start;
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_TIMEOUT);
+	g_assert_nonnull(strstr(error->message, "the statement timeout of 3 s"));
+	g_assert_cmpint(took, >=, 3400 * 1000);
+	g_assert_cmpint(took, <, WAIT_LIMIT_US);
+	g_clear_error(&error);
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(pool, conn);
+
+	axis_db_pool_free(pool);
+	axis_test_relay_free(relay);
+}
+
+/* timeouts-and-retries: what the metrics read of the pool. */
+static void
+test_usage(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisDbPoolUsage usage;
+	AxisDbConn *a;
+	AxisDbConn *b;
+
+	if (fx->db == NULL)
+		return;
+
+	axis_db_pool_get_usage(fx->pool, &usage);
+	g_assert_cmpuint(usage.size, ==, 2);
+	g_assert_cmpuint(usage.in_use, ==, 0);
+	g_assert_cmpuint(usage.idle, ==, 1);	/* the one opened with the pool */
+	g_assert_cmpuint(usage.waiting, ==, 0);
+	g_assert_cmpuint(usage.wait_timeouts, ==, 0);
+
+	a = axis_db_pool_acquire(fx->pool, &error);
+	b = axis_db_pool_acquire(fx->pool, &error);
+	g_assert_no_error(error);
+	axis_db_pool_get_usage(fx->pool, &usage);
+	g_assert_cmpuint(usage.in_use, ==, 2);
+	g_assert_cmpuint(usage.idle, ==, 0);
+
+	axis_db_pool_set_acquire_timeout(fx->pool, 50);
+	g_assert_null(axis_db_pool_acquire(fx->pool, &error));
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_TIMEOUT);
+	g_clear_error(&error);
+	axis_db_pool_get_usage(fx->pool, &usage);
+	g_assert_cmpuint(usage.wait_timeouts, ==, 1);
+	g_assert_cmpuint(usage.waiting, ==, 0);
+
+	axis_db_pool_release(fx->pool, a);
+	axis_db_pool_release(fx->pool, b);
+	axis_db_pool_get_usage(fx->pool, &usage);
+	g_assert_cmpuint(usage.in_use, ==, 0);
+	g_assert_cmpuint(usage.idle, ==, 2);
+	g_assert_cmpuint(usage.wait_timeouts, ==, 1);
 }
 
 /* A wrong password, or a database that does not exist, is reported
@@ -1129,6 +1444,11 @@ main(int argc, char **argv)
 	ADD("/db/pool/ping-timeout", 1, test_ping_timeout);
 	ADD("/db/pool/session-settings", 2, test_session_settings);
 	ADD("/db/pool/statement-timeout", 1, test_statement_timeout);
+	ADD("/db/pool/timeouts-configured", 1, test_timeouts_configured);
+	ADD("/db/pool/lock-timeout", 1, test_lock_timeout);
+	ADD("/db/pool/keepalives", 1, test_keepalives);
+	ADD("/db/pool/client-deadline", 1, test_client_deadline);
+	ADD("/db/pool/usage", 2, test_usage);
 	ADD("/db/pool/connect-errors-hide-password", 1, test_connect_errors_hide_password);
 #ifdef AXIS_DEBUG
 	ADD("/db/pool/main-thread-warning", 1, test_main_thread_warning);

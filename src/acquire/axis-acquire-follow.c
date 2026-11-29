@@ -565,7 +565,9 @@ axis_acquire_prune_searches(
 		g_autoptr(AxisDbResult) result = NULL;
 		gint64 n = 0;
 
-		if (!axis_db_pool_exec(self->pool, sql, 3, params, &result, error))
+		/* A delete of what is old enough: sent again after a deadlock with
+		 * a writer of the rows it cascades to. */
+		if (!axis_db_pool_exec_retry(self->pool, "deleting old searches", sql, 3, params, &result, error))
 			return FALSE;
 		axis_db_result_get_int64(result, 0, 0, &n);
 		deleted += (guint)MAX(n, 0);

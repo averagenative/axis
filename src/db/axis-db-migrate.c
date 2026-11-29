@@ -4,7 +4,9 @@
  *
  * One run, on one connection held throughout:
  *
- *   1. statement_timeout off for this session (a migration may be long)
+ *   1. statement_timeout and lock_timeout off for this session (a migration
+ *      may be long, and may wait for the locks of a backup that runs), and
+ *      with them the client deadline (axis-db-conn.c)
  *   2. pg_advisory_lock(AXIS_DB_MIGRATION_LOCK_KEY), waiting if another
  *      runner holds it; a second runner then finds the work done
  *   3. create axis_schema_migration if missing (the lock makes this safe)
@@ -445,8 +447,7 @@ axis_db_migrate_with(
 
 	key = g_strdup_printf("%" G_GINT64_FORMAT, AXIS_DB_MIGRATION_LOCK_KEY);
 
-	if (!axis_db_conn_exec(conn, "SELECT set_config('statement_timeout', '0', false)",
-	                       0, NULL, NULL, &local) ||
+	if (!axis_db_conn_set_session_timeouts(conn, 0, 0, &local) ||
 	    !take_lock(conn, key, &local)) {
 		g_set_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_MIGRATION,
 			"cannot start migrating the database: %s", local->message);

@@ -21,6 +21,8 @@
  *    and the single-daemon lock itself (/db/lock/...) and what the job
  *    queue does with it (/jobs/lock/..., /jobs/take-over/...).  The lock
  *    as two real daemons meet it is in tests/test-daemon-lock.c.
+ *  - F-10 and F-11 (timeouts-and-retries): /db/review/lock-timeout,
+ *    /db/review/deadlock-retryable, and the bounded retry (/db/retry/...).
  */
 
 #include <glib.h>
@@ -204,24 +206,29 @@ test_catalog_session(Fixture *fx, gconstpointer data)
  * Wanted: what the findings say should hold
  */
 
-/* F-10: a pooled session waits for a row or table lock for as long as the
- * statement timeout allows (a minute), never less. */
+/* F-10, fixed by timeouts-and-retries: a pooled session waited for a row or
+ * table lock for as long as the statement timeout allowed (a minute); it
+ * waits for the lock timeout, below that. */
 static void
-test_wanted_lock_timeout(Fixture *fx, gconstpointer data)
+test_lock_timeout(Fixture *fx, gconstpointer data)
 {
 	g_autoptr(AxisDbResult) result = NULL;
 
-	if (fx->db == NULL || !wanted("F-10"))
+	if (fx->db == NULL)
 		return;
 
-	result = pool_query(fx, "SHOW lock_timeout");
+	result = pool_query(fx, "SELECT current_setting('lock_timeout'), "
+		"(SELECT setting::bigint FROM pg_settings WHERE name = 'lock_timeout') <"
+		" (SELECT setting::bigint FROM pg_settings WHERE name = 'statement_timeout')");
 	g_test_message("lock_timeout on a pooled connection: %s", axis_db_result_get_text(result, 0, 0));
-	g_assert_cmpstr(axis_db_result_get_text(result, 0, 0), !=, "0");
+	g_assert_cmpstr(axis_db_result_get_text(result, 0, 0), ==, "15s");
+	g_assert_cmpstr(axis_db_result_get_text(result, 0, 1), ==, "t");
 }
 
 /*
- * F-11: a deadlock comes back as AXIS_DB_ERROR_QUERY, the code of any
- * failed statement, so no caller can tell it from a bug and retry it.
+ * F-11, fixed by timeouts-and-retries: a deadlock came back as
+ * AXIS_DB_ERROR_QUERY, the code of any failed statement, so no caller could
+ * tell it from a bug and retry it.  It is AXIS_DB_ERROR_DEADLOCK now.
  */
 typedef struct
 {
@@ -252,7 +259,7 @@ deadlock_side(gpointer data)
 }
 
 static void
-test_wanted_deadlock_retryable(Fixture *fx, gconstpointer data)
+test_deadlock_retryable(Fixture *fx, gconstpointer data)
 {
 	g_autoptr(GError) error = NULL;
 	GError *deadlock;
@@ -291,11 +298,292 @@ test_wanted_deadlock_retryable(Fixture *fx, gconstpointer data)
 	g_test_message("the deadlock as the caller sees it: domain %s, code %d, \"%s\"",
 		g_quark_to_string(deadlock->domain), deadlock->code, deadlock->message);
 	g_assert_nonnull(strstr(deadlock->message, "40P01"));
-
-	if (wanted("F-11"))
-		g_assert_false(g_error_matches(deadlock, AXIS_DB_ERROR, AXIS_DB_ERROR_QUERY));
+	g_assert_true(g_error_matches(deadlock, AXIS_DB_ERROR, AXIS_DB_ERROR_DEADLOCK));
+	g_assert_true(axis_db_error_is_retryable(deadlock));
 	g_clear_error(&side.error);
 }
+
+/*
+ * Serialization: two REPEATABLE READ transactions change one row; the second
+ * to change it fails as a serialization failure (40001), worth running again.
+ */
+static void
+test_serialization_retryable(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *a;
+	AxisDbConn *b;
+
+	if (fx->db == NULL)
+		return;
+
+	axis_test_db_exec(fx->db, "CREATE TABLE review_row (id integer PRIMARY KEY, v integer NOT NULL)");
+	axis_test_db_exec(fx->db, "INSERT INTO review_row VALUES (1, 0)");
+	a = axis_db_pool_acquire(fx->pool, &error);
+	b = axis_db_pool_acquire(fx->pool, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_exec(a, "BEGIN ISOLATION LEVEL REPEATABLE READ", 0, NULL, NULL, &error));
+	g_assert_true(axis_db_conn_exec(b, "BEGIN ISOLATION LEVEL REPEATABLE READ", 0, NULL, NULL, &error));
+	/* Both snapshots taken before either changes the row. */
+	g_assert_true(axis_db_conn_exec(a, "SELECT v FROM review_row WHERE id = 1", 0, NULL, NULL, &error));
+	g_assert_true(axis_db_conn_exec(b, "SELECT v FROM review_row WHERE id = 1", 0, NULL, NULL, &error));
+	g_assert_true(axis_db_conn_exec(a, "UPDATE review_row SET v = v + 1 WHERE id = 1", 0, NULL, NULL, &error));
+	g_assert_true(axis_db_conn_commit(a, &error));
+	g_assert_false(axis_db_conn_exec(b, "UPDATE review_row SET v = v + 1 WHERE id = 1", 0, NULL, NULL, &error));
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_SERIALIZATION);
+	g_assert_nonnull(strstr(error->message, "40001"));
+	g_assert_true(axis_db_error_is_retryable(error));
+	axis_db_conn_rollback(b, NULL);
+	axis_db_pool_release(fx->pool, a);
+	axis_db_pool_release(fx->pool, b);
+
+	/* Neither a lost connection, a statement timeout nor any other failure. */
+	g_clear_error(&error);
+	g_set_error_literal(&error, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECTION_LOST, "gone");
+	g_assert_false(axis_db_error_is_retryable(error));
+	g_clear_error(&error);
+	g_set_error_literal(&error, AXIS_DB_ERROR, AXIS_DB_ERROR_TIMEOUT, "slow");
+	g_assert_false(axis_db_error_is_retryable(error));
+	g_clear_error(&error);
+	g_set_error_literal(&error, AXIS_DB_ERROR, AXIS_DB_ERROR_QUERY, "wrong");
+	g_assert_false(axis_db_error_is_retryable(error));
+	g_assert_false(axis_db_error_is_retryable(NULL));
+}
+
+/*
+ * The bounded retry
+ */
+
+typedef struct
+{
+	gint     first;	/* the row locked first */
+	gint     second;
+	guint    pause_ms;	/* between the two, on the first attempt only */
+	guint    attempts;
+	gboolean unique;	/* fail with a unique violation instead */
+} RetryWork;
+
+static gboolean
+retry_work(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	RetryWork *work = data;
+	g_autofree gchar *first = g_strdup_printf("UPDATE review_row SET v = v + 1 WHERE id = %d", work->first);
+	g_autofree gchar *second = g_strdup_printf("UPDATE review_row SET v = v + 1 WHERE id = %d", work->second);
+
+	work->attempts++;
+	if (work->unique)
+		return axis_db_conn_exec(conn, "INSERT INTO review_row VALUES (1, 0)", 0, NULL, NULL, error);
+	if (!axis_db_conn_exec(conn, first, 0, NULL, NULL, error))
+		return FALSE;
+	if (work->attempts == 1 && work->pause_ms > 0)
+		g_usleep(work->pause_ms * 1000);
+	return work->second == 0 || axis_db_conn_exec(conn, second, 0, NULL, NULL, error);
+}
+
+typedef struct
+{
+	AxisDbPool *pool;
+	RetryWork   work;
+	GError     *error;
+	gboolean    ok;
+} RetrySide;
+
+static gpointer
+retry_side(gpointer data)
+{
+	RetrySide *side = data;
+
+	side->ok = axis_db_pool_transact(side->pool, "the review's side of a deadlock", retry_work, &side->work,
+		&side->error);
+	return NULL;
+}
+
+/* timeouts-and-retries: two transactions that lock two rows in opposite
+ * orders meet in a deadlock; the one PostgreSQL ends is run again, from the
+ * start, and both commit, each once. */
+static void
+test_retry_deadlock(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *values = NULL;
+	RetrySide side;
+	RetryWork work;
+	GThread *thread;
+	gboolean ok;
+
+	if (fx->db == NULL)
+		return;
+
+	axis_test_db_exec(fx->db, "CREATE TABLE review_row (id integer PRIMARY KEY, v integer NOT NULL)");
+	axis_test_db_exec(fx->db, "INSERT INTO review_row VALUES (1, 0), (2, 0)");
+	memset(&side, 0, sizeof(side));
+	side.pool = fx->pool;
+	side.work.first = 2;
+	side.work.second = 1;
+	side.work.pause_ms = 400;
+	memset(&work, 0, sizeof(work));
+	work.first = 1;
+	work.second = 2;
+	work.pause_ms = 400;
+	thread = g_thread_new("review-retry", retry_side, &side);
+	ok = axis_db_pool_transact(fx->pool, "the review's deadlock", retry_work, &work, &error);
+	g_thread_join(thread);
+
+	g_assert_no_error(error);
+	g_assert_no_error(side.error);
+	g_assert_true(ok);
+	g_assert_true(side.ok);
+	/* One of them ran twice (or more), the other once. */
+	g_test_message("attempts: %u and %u", work.attempts, side.work.attempts);
+	g_assert_cmpuint(work.attempts + side.work.attempts, >=, 3);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_DEBUG, "*met*40P01*trying again*"), >=, 1);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_WARNING, "*failed after*"), ==, 0);
+	values = axis_test_db_query(fx->db, "SELECT string_agg(v::text, ',' ORDER BY id) FROM review_row");
+	g_assert_cmpstr(values, ==, "2,2");
+}
+
+/* timeouts-and-retries: a lock that stays taken: three attempts, each ended
+ * by the lock timeout, then one warning that names the operation; the next
+ * time within the minute, no second warning. */
+static void
+test_retry_runs_out(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisDbPool *pool;
+	AxisDbConn *holder;
+	RetryWork work;
+
+	if (fx->db == NULL)
+		return;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*the review's held row*failed after 3 attempts*");
+	axis_test_db_exec(fx->db, "CREATE TABLE review_row (id integer PRIMARY KEY, v integer NOT NULL)");
+	axis_test_db_exec(fx->db, "INSERT INTO review_row VALUES (1, 0)");
+	pool = axis_db_pool_new_full(axis_test_db_get_url(fx->db), 2, 10000, 100, &error);
+	g_assert_no_error(error);
+	holder = axis_db_pool_acquire(pool, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(holder, &error));
+	g_assert_true(axis_db_conn_exec(holder, "UPDATE review_row SET v = 10 WHERE id = 1", 0, NULL, NULL, &error));
+
+	memset(&work, 0, sizeof(work));
+	work.first = 1;
+	g_assert_false(axis_db_pool_transact(pool, "the review's held row", retry_work, &work, &error));
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_LOCK_TIMEOUT);
+	g_assert_cmpuint(work.attempts, ==, AXIS_DB_RETRY_ATTEMPTS);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_DEBUG, "*the review's held row met*trying again*"), ==,
+		AXIS_DB_RETRY_ATTEMPTS - 1);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_WARNING, "*the review's held row failed after 3 attempts*"), ==,
+		1);
+	g_clear_error(&error);
+
+	memset(&work, 0, sizeof(work));
+	work.first = 1;
+	g_assert_false(axis_db_pool_transact(pool, "the review's held row", retry_work, &work, &error));
+	g_assert_cmpuint(work.attempts, ==, AXIS_DB_RETRY_ATTEMPTS);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_WARNING, "*the review's held row failed after*"), ==, 1);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_DEBUG, "*the review's held row still failed after 3*"), ==, 1);
+	g_clear_error(&error);
+
+	g_assert_true(axis_db_conn_rollback(holder, &error));
+	axis_db_pool_release(pool, holder);
+	axis_db_pool_free(pool);
+}
+
+/* timeouts-and-retries: any other failure is not run again. */
+static void
+test_retry_not_retried(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	RetryWork work;
+
+	if (fx->db == NULL)
+		return;
+
+	axis_test_db_exec(fx->db, "CREATE TABLE review_row (id integer PRIMARY KEY, v integer NOT NULL)");
+	axis_test_db_exec(fx->db, "INSERT INTO review_row VALUES (1, 0)");
+	memset(&work, 0, sizeof(work));
+	work.unique = TRUE;
+	g_assert_false(axis_db_pool_transact(fx->pool, "the review's duplicate", retry_work, &work, &error));
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_UNIQUE_VIOLATION);
+	g_assert_cmpuint(work.attempts, ==, 1);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_DEBUG, "*trying again*"), ==, 0);
+}
+
+typedef struct
+{
+	AxisDbPool *pool;
+	guint       after_ms;
+	GMutex      lock;
+	GCond       cond;
+	gboolean    holding;
+} LetGo;
+
+/* Holds row 2 for @after_ms, then commits. */
+static gpointer
+let_go(gpointer data)
+{
+	LetGo *let = data;
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *conn = axis_db_pool_acquire(let->pool, &error);
+
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_true(axis_db_conn_exec(conn, "UPDATE review_row SET v = 1 WHERE id = 2", 0, NULL, NULL, &error));
+	g_mutex_lock(&let->lock);
+	let->holding = TRUE;
+	g_cond_broadcast(&let->cond);
+	g_mutex_unlock(&let->lock);
+	g_usleep(let->after_ms * 1000);
+	g_assert_true(axis_db_conn_commit(conn, &error));
+	axis_db_pool_release(let->pool, conn);
+	return NULL;
+}
+
+/* timeouts-and-retries: one statement on its own (a retention delete) is
+ * sent again when a lock it waits for is let go after its lock timeout. */
+static void
+test_retry_statement(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *left = NULL;
+	GThread *thread;
+	LetGo let;
+
+	if (fx->db == NULL)
+		return;
+
+	axis_test_db_exec(fx->db, "CREATE TABLE review_row (id integer PRIMARY KEY, v integer NOT NULL)");
+	axis_test_db_exec(fx->db, "INSERT INTO review_row VALUES (1, 0), (2, 0)");
+	memset(&let, 0, sizeof(let));
+	let.pool = axis_db_pool_new_full(axis_test_db_get_url(fx->db), 2, 10000, 200, &error);
+	g_assert_no_error(error);
+	let.after_ms = 250;
+	g_mutex_init(&let.lock);
+	g_cond_init(&let.cond);
+	thread = g_thread_new("review-let-go", let_go, &let);
+	g_mutex_lock(&let.lock);
+	while (!let.holding)
+		g_cond_wait(&let.cond, &let.lock);
+	g_mutex_unlock(&let.lock);
+
+	g_assert_true(axis_db_pool_exec_retry(let.pool, "the review's old rows", "DELETE FROM review_row WHERE id IN (1, 2)",
+		0, NULL, &result, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(axis_db_result_get_affected_rows(result), ==, 2);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_DEBUG, "*the review's old rows met*55P03*trying again*"), >=, 1);
+	g_thread_join(thread);
+	left = axis_test_db_query(fx->db, "SELECT count(*) FROM review_row");
+	g_assert_cmpstr(left, ==, "0");
+	g_mutex_clear(&let.lock);
+	g_cond_clear(&let.cond);
+	axis_db_pool_free(let.pool);
+}
+
 
 /*
  * A handler that waits for a gate: it succeeds once the gate is open, and
@@ -1465,8 +1753,13 @@ main(int argc, char **argv)
 
 	ADD("/db/review/catalog/foreign-keys", test_catalog_foreign_keys);
 	ADD("/db/review/catalog/session", test_catalog_session);
-	ADD("/db/review/wanted/lock-timeout", test_wanted_lock_timeout);
-	ADD("/db/review/wanted/deadlock-retryable", test_wanted_deadlock_retryable);
+	ADD("/db/review/lock-timeout", test_lock_timeout);
+	ADD("/db/review/deadlock-retryable", test_deadlock_retryable);
+	ADD("/db/review/serialization-retryable", test_serialization_retryable);
+	ADD("/db/retry/deadlock", test_retry_deadlock);
+	ADD("/db/retry/runs-out", test_retry_runs_out);
+	ADD("/db/retry/not-retried", test_retry_not_retried);
+	ADD("/db/retry/statement", test_retry_statement);
 	ADD("/db/review/orphan-of-same-name-swept", test_orphan_of_same_name_swept);
 	ADD("/db/review/wanted/missing-table-noticed", test_wanted_missing_table_noticed);
 	ADD("/db/lock/second-busy", test_lock_second_busy);

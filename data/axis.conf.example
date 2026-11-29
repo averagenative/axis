@@ -132,6 +132,14 @@ port = 7800
 # if that fails.
 # wait = forever
 
+# How long a database statement may run before PostgreSQL cancels it, and
+# how long it may wait for a lock, in seconds (0: no limit).  The lock
+# timeout must be the shorter: a statement that waits for a lock then fails
+# as such, and Axis runs the work that can meet other work again.  Schema
+# migrations run with neither.
+# statement_timeout = 60
+# lock_timeout = 15
+
 [log]
 # debug, info, warning or error
 level = info

@@ -41,6 +41,33 @@ payload_age_ms(
 	return TRUE;
 }
 
+typedef struct
+{
+	gint64  finished_ms;
+	gint64  failed_ms;
+	guint64 deleted;
+} Prune;
+
+/* Two deletes of what is old enough: run again after a deadlock. */
+static gboolean
+prune_work(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	Prune *prune = data;
+	guint64 n = 0;
+
+	/* The first delete is committed as it runs: when the second fails and
+	 * this runs again, the count of the first run is kept. */
+	if (!axis_job_prune(conn, prune->finished_ms, prune->failed_ms, &n, error)) {
+		prune->deleted += n;
+		return FALSE;
+	}
+	prune->deleted += n;
+	return TRUE;
+}
+
 /*
  * The ages come from the settings "jobs.keep_finished" and
  * "jobs.keep_failed", read once here, at the start of the run, so that one
@@ -73,7 +100,15 @@ prune_handler(
 	conn = axis_db_pool_acquire(pool, error);
 	if (conn == NULL)
 		return FALSE;
-	ok = axis_job_prune(conn, finished_ms, failed_ms, &deleted, error);
+	{
+		Prune prune;
+
+		prune.finished_ms = finished_ms;
+		prune.failed_ms = failed_ms;
+		prune.deleted = 0;
+		ok = axis_db_conn_retry(conn, "deleting old jobs", prune_work, &prune, error);
+		deleted = prune.deleted;
+	}
 	axis_db_pool_release(pool, conn);
 	if (!ok)
 		return FALSE;

@@ -103,6 +103,7 @@ typedef struct
 	guint     claims_listing;	/* claims that listed the volume */
 	guint     completes;
 	guint     fails;
+	guint     complete_503;	/* the first complete answers this many 503, the rest 409 "lease" */
 	GString  *reports;	/* the bodies of every complete and fail */
 } Daemon;
 
@@ -194,6 +195,14 @@ on_request(
 
 		d->completes++;
 		g_string_append_printf(d->reports, "%s\n", body);
+		if (d->complete_503 > 0) {
+			if (d->completes <= d->complete_503)
+				answer(message, 503, axis_worker_error_to_json("busy", "the database is busy"));
+			else
+				answer(message, 409, axis_worker_error_to_json("lease",
+					"the job is not held under this lease by this worker now"));
+			return;
+		}
 		completed.recorded = 1;
 		completed.refused = 0;
 		answer(message, 200, axis_worker_completed_to_json(&completed));
@@ -907,6 +916,38 @@ test_given_up_after_failing(void)
 	fixture_free(fx);
 }
 
+/* Review of db-resilience-1, finding 1: a report answered 503 (the daemon's
+ * commit had an outcome it did not know) and then 409 (the job is no longer
+ * held: the first report may have been taken) keeps the conversion's output,
+ * as for an answer that was lost.  The daemon lists it as a leftover if it
+ * did not take it. */
+static void
+test_report_503_then_409(void)
+{
+	g_autofree gchar *output = NULL;
+	AxisTestWorker *w;
+	Fixture *fx;
+
+	SKIP_UNLESS_READY();
+	fx = fixture_new();
+	release(fx);
+	set_mode(fx, "write");
+	fx->d.complete_503 = 1;
+	add_convert(fx, 7601);
+	w = start_worker(fx, NULL);
+	wait_log(w, "registered as garage", AXIS_TEST_WAIT_MS);
+	wait_log(w, "the report was answered 503", LONG_WAIT_MS);
+	wait_log(w, "the daemon no longer holds its lease for this worker", LONG_WAIT_MS);
+	g_assert_cmpuint(fx->d.completes, ==, 2);
+	/* The drop, if it were to happen, is on a thread: give it time. */
+	axis_test_pump_for(800);
+	output = g_build_filename(fx->area, "7601-1.tmp", NULL);
+	g_assert_true(g_file_test(output, G_FILE_TEST_IS_REGULAR));
+	g_assert_null(strstr(axis_test_worker_get_log(w), "its output was removed from the work area"));
+	finish(w, 0);
+	fixture_free(fx);
+}
+
 /* ── A read-only mount (in a user and mount namespace) ──────────── */
 
 static gboolean
@@ -1023,6 +1064,7 @@ main(int argc, char **argv)
 	g_test_add_func("/worker/stuck/stopped-while-stuck", test_stopped_while_stuck);
 	g_test_add_func("/worker/stuck/name-exists", test_name_exists);
 	g_test_add_func("/worker/stuck/given-up-after-failing", test_given_up_after_failing);
+	g_test_add_func("/worker/stuck/report-503-then-409", test_report_503_then_409);
 	g_test_add_func("/worker/stuck/read-only-mount", test_read_only_mount);
 	status = g_test_run();
 	axis_test_worker_cleanup();

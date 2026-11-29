@@ -31,6 +31,7 @@
 #include "axis-test-analysis.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
+#include "axis-test-jobs.h"
 #include "axis-test-library.h"
 #include "axis-test-savings.h"
 #include "axis-test-storage.h"
@@ -1580,6 +1581,76 @@ test_window(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_conversion_runs_set_limits(fx->runs, run, &limits, "alice", &error));
 	g_assert_cmpuint(step(fx).asked, ==, 1);
 	assert_state(fx, run, "running");
+}
+
+typedef struct
+{
+	AxisConversionRuns *runs;
+	gint64              run;
+	gboolean            ok;
+	gint                done;	/* atomic */
+	GError             *error;
+} CancelCall;
+
+static gpointer
+cancel_thread(gpointer data)
+{
+	CancelCall *call = data;
+
+	call->ok = axis_conversion_runs_cancel(call->runs, call->run, "alice", &call->error);
+	g_atomic_int_set(&call->done, 1);
+	return NULL;
+}
+
+static gboolean
+cancel_done(gpointer data)
+{
+	return g_atomic_int_get(&((CancelCall *)data)->done) == 1;
+}
+
+/*
+ * Review of db-resilience-1, finding 2: the list job inserts entries in a
+ * transaction that stays open, and each insert holds FOR KEY SHARE on the
+ * run's row through its foreign key.  Cancelling the run takes the row FOR NO
+ * KEY UPDATE, which does not conflict with it, so the cancel does not wait
+ * for the list (it used to fail after its lock timeout).
+ */
+static void
+test_cancel_during_list(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *id = NULL;
+	CancelCall call;
+	AxisDbConn *holder;
+	const gchar *params[1];
+	GThread *thread;
+	gboolean in_time;
+	gint64 run;
+
+	four_movies(fx);
+	run = make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
+	id = g_strdup_printf("%" G_GINT64_FORMAT, run);
+	params[0] = id;
+	holder = axis_db_pool_acquire(fx->t->pool, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(holder, &error));
+	g_assert_true(axis_db_conn_exec(holder, "INSERT INTO conversion_run_reason (run_id, reason, files, bytes)"
+		" VALUES ($1::bigint, 'probe', 1, 1)", 1, params, NULL, &error));
+	g_assert_no_error(error);
+
+	memset(&call, 0, sizeof(call));
+	call.runs = fx->runs;
+	call.run = run;
+	thread = g_thread_new("cancel", cancel_thread, &call);
+	in_time = axis_test_pump_until(cancel_done, &call, 5000);
+	/* Let a cancel that waits go, so that the test ends either way. */
+	g_assert_true(axis_db_conn_rollback(holder, &error));
+	axis_db_pool_release(fx->t->pool, holder);
+	g_thread_join(thread);
+	g_assert_true(in_time);
+	g_assert_no_error(call.error);
+	g_assert_true(call.ok);
+	assert_state(fx, run, "cancelled");
 }
 
 /*
@@ -3207,6 +3278,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/wait/window", Fixture, NULL, test_window);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/trials-then-replace", Fixture, NULL, test_trials_then_replace);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/caps", Fixture, NULL, test_caps);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/cancel-during-list", Fixture, NULL, test_cancel_during_list);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/pause-and-cancel", Fixture, NULL, test_pause_and_cancel);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/estimates", Fixture, NULL, test_estimates_and_reality);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/wait/in-flight-volume-without-worker", Fixture, NULL,

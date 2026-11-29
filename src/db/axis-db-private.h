@@ -38,7 +38,20 @@ struct _AxisDbConn
 	gboolean    close_on_release;  /* (holder) state unknown or settings
 	                                * changed: close instead of reusing */
 	gint64      idle_since;        /* (holder) monotonic time of release */
+
+	/* What bounds a statement's answer on the client's side (the client
+	 * deadline, axis-db-conn.c): the session's statement_timeout and the one
+	 * the open transaction set with SET LOCAL. */
+	gint64      session_timeout_ms;  /* (holder) as this layer set it; 0: none;
+	                                  * -1: changed in a way not followed, so
+	                                  * no client deadline until it is closed */
+	gint64      local_timeout_ms;    /* (holder) -1: none in this transaction;
+	                                  * -2: one set that was not understood */
 };
+
+/* A local timeout of none, or one not understood (local_timeout_ms). */
+#define AXIS_DB_LOCAL_TIMEOUT_NONE     (-1)
+#define AXIS_DB_LOCAL_TIMEOUT_UNKNOWN  (-2)
 
 typedef enum
 {
@@ -97,6 +110,17 @@ axis_db_conn_run(
 /* The connection will be closed, not reused, when it is released. */
 void
 axis_db_conn_set_close_on_release(AxisDbConn *self);
+
+/* Sets the session's statement_timeout and lock_timeout (milliseconds, 0 for
+ * none) for the rest of the connection's life, and the client deadline with
+ * them.  For the migration runner, whose connection is closed on release. */
+gboolean
+axis_db_conn_set_session_timeouts(
+	AxisDbConn  *self,
+	guint        statement_timeout_ms,
+	guint        lock_timeout_ms,
+	GError     **error
+);
 
 /* PQtransactionStatus() of the connection (PQTRANS_UNKNOWN if closed). */
 PGTransactionStatusType

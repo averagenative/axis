@@ -34,6 +34,17 @@ G_BEGIN_DECLS
  * @AXIS_DB_ERROR_MIGRATION: the schema cannot be brought up to date: a
  *   migration failed (the message names it), or the recorded history does
  *   not match the migrations in this binary
+ * @AXIS_DB_ERROR_DEADLOCK: the server broke a deadlock by failing this
+ *   statement (SQLSTATE 40P01); its transaction is aborted
+ * @AXIS_DB_ERROR_SERIALIZATION: the transaction could not be serialized
+ *   with a concurrent one (SQLSTATE 40001); it is aborted
+ * @AXIS_DB_ERROR_LOCK_TIMEOUT: a lock was not had in time: the wait ran
+ *   past the session's lock_timeout, or NOWAIT found the lock taken
+ *   (SQLSTATE 55P03); the transaction it was in is aborted
+ *
+ * The last three are the ones worth running again: the same work, in a new
+ * transaction, may well succeed (axis_db_error_is_retryable(),
+ * axis_db_conn_transact()).  The codes are appended, never renumbered.
  */
 typedef enum
 {
@@ -43,11 +54,29 @@ typedef enum
 	AXIS_DB_ERROR_QUERY,
 	AXIS_DB_ERROR_UNIQUE_VIOLATION,
 	AXIS_DB_ERROR_CONNECTION_LOST,
-	AXIS_DB_ERROR_MIGRATION
+	AXIS_DB_ERROR_MIGRATION,
+	AXIS_DB_ERROR_DEADLOCK,
+	AXIS_DB_ERROR_SERIALIZATION,
+	AXIS_DB_ERROR_LOCK_TIMEOUT
 } AxisDbError;
 
 GQuark
 axis_db_error_quark(void);
+
+/**
+ * axis_db_error_is_retryable:
+ * @error: (nullable): an error
+ *
+ * Whether the work that failed with @error is worth running again as it
+ * was, in a new transaction: a deadlock, a serialization failure or a lock
+ * not had in time (%AXIS_DB_ERROR_DEADLOCK, %AXIS_DB_ERROR_SERIALIZATION,
+ * %AXIS_DB_ERROR_LOCK_TIMEOUT).  Never a lost connection (a commit may have
+ * happened), a statement timeout or any other failure.
+ *
+ * Returns: %TRUE if @error is one of those three
+ */
+gboolean
+axis_db_error_is_retryable(const GError *error);
 
 G_END_DECLS
 
