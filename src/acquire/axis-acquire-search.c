@@ -2027,6 +2027,7 @@ axis_acquire_grab_stored(
 
 			if (refusal == AXIS_LIBRARY_RELEASE_MAY)
 				continue;
+			refusal = axis_library_release_said(refusal, never);
 			kept_words = refusal == AXIS_LIBRARY_RELEASE_NEVER ? g_strdup(axis_library_release_words(refusal)) :
 				axis_acquire_replaced_kept_words(r);
 			*result = AXIS_ACQUIRE_GRAB_NEEDS_TICK;

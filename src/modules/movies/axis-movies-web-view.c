@@ -1520,7 +1520,8 @@ releases_card(
 		HtmxTbody *body = htmx_tbody_new();
 
 		for (i = 0; i < order->len && i < AXIS_MOVIES_WEB_RELEASES_SHOWN; i++)
-			ADD(body, release_row(request, shown->facts, g_ptr_array_index(order, i), admin, film_refusal(shown)));
+			ADD(body, release_row(request, shown->facts, g_ptr_array_index(order, i), admin,
+				axis_library_release_said(film_refusal(shown), shown->upgrades_never)));
 		ADD(table, body);
 		ADD(card, table);
 	}
@@ -1784,7 +1785,7 @@ axis_movies_web_resolve(
 		/* (a) Grab it anyway, with the guards of a grab by hand. */
 		if (n > 0 && film_refusal(shown) != AXIS_LIBRARY_RELEASE_MAY) {
 			g_autofree gchar *href = axis_web_manual_path("/films", f->id, "movie", -1);
-			AxisLibraryRelease refusal = film_refusal(shown);
+			AxisLibraryRelease refusal = axis_library_release_said(film_refusal(shown), shown->upgrades_never);
 
 			ADD(box, line_with_link("help", refusal == AXIS_LIBRARY_RELEASE_BROUGHT ? "The movie's file in the library "
 				"was brought over from Radarr and is not upgraded automatically, so no single click replaces it. To "

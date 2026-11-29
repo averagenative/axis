@@ -46,6 +46,14 @@ axis_library_release_needs_tick(AxisLibraryRelease refusal)
 	return refusal == AXIS_LIBRARY_RELEASE_KEPT || refusal == AXIS_LIBRARY_RELEASE_BROUGHT;
 }
 
+AxisLibraryRelease
+axis_library_release_said(
+	AxisLibraryRelease refusal,
+	gboolean           upgrades_never
+){
+	return refusal == AXIS_LIBRARY_RELEASE_BROUGHT && upgrades_never ? AXIS_LIBRARY_RELEASE_NEVER : refusal;
+}
+
 const gchar *
 axis_library_release_words(AxisLibraryRelease refusal)
 {

@@ -831,11 +831,13 @@ source_page(
 			"only be started one by one, on each movie's page: start searching above first if you want them all "
 			"started."));
 	/* The files it brought stay marked as brought over, and the one control
-	 * that lets them all go, goes with the connection. */
-	ADD(card, axis_web_storage_text("help", "The files this connection brought over stay not upgraded "
-		"automatically. After you forget the connection, Let Axis upgrade these files is gone with it, and only the "
-		"control of each file, on its title's page, lets a file go. Let them go above first if you want Axis to "
-		"upgrade them all."));
+	 * that lets them all go, goes with the connection (a control offered
+	 * only while the profiles decide upgrades). */
+	if (run == NULL || !run->upgrades_never)
+		ADD(card, axis_web_storage_text("help", "The files this connection brought over stay not upgraded "
+			"automatically. After you forget the connection, Let Axis upgrade these files is gone with it, and only "
+			"the control of each file, on its title's page, lets a file go. Let them go above first if you want Axis "
+			"to upgrade them all."));
 	form = axis_web_auth_post_form(request, forget);
 	htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
 	ADD(form, axis_web_storage_checkbox("arr-forget-confirm", "Forget it for good", "confirm", TRUE));

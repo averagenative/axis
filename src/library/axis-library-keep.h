@@ -149,6 +149,17 @@ axis_library_release_may_replace(
 gboolean
 axis_library_release_needs_tick(AxisLibraryRelease refusal);
 
+/* The refusal the words name (a search's report, a release's reason, a
+ * page): @refusal, except that while Settings say never a brought-over file
+ * is said as any file Axis has, since nothing is upgraded automatically then
+ * and "not upgraded automatically" would say nothing.  Words only: the tick
+ * is still axis_library_release_needs_tick() of @refusal itself. */
+AxisLibraryRelease
+axis_library_release_said(
+	AxisLibraryRelease refusal,
+	gboolean           upgrades_never
+);
+
 /* What @refusal says of a title's file, as the end of a sentence about it
  * ("its file is ..."): "kept by hand", "brought over, and Axis does not
  * upgrade it automatically", "in the library, and Axis never replaces a

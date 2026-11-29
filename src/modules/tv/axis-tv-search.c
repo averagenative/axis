@@ -674,6 +674,10 @@ judge(
 	} else if (kept != NULL) {
 		g_autofree gchar *label = axis_tv_episode_label(kept->season, kept->number);
 
+		/* (Words only: while Settings say never, a brought-over file is said
+		 * as any file Axis has.  What a person's grab needs is the file's
+		 * own, on its confirmation.) */
+		kept_refusal = axis_library_release_said(kept_refusal, w->rules.upgrades_never);
 		if (kept_refusal == AXIS_LIBRARY_RELEASE_BROUGHT)
 			not_wanted(c, "kept_by_hand", "replacing a file brought over", g_strdup_printf("It holds %s, and the file "
 				"in the library was brought over from Sonarr and is not upgraded automatically: no search replaces "

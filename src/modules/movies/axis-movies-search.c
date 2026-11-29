@@ -119,8 +119,8 @@ load(
 	 * after a request's approval or a change of profile. */
 	else if (!target->by_hand && facts->n_files > 0 && axis_library_release_may_replace(rules.upgrades_never,
 	         facts->kept_by != NULL, facts->kept_brought) != AXIS_LIBRARY_RELEASE_MAY)
-		*skip = axis_movies_release_skip(axis_library_release_may_replace(rules.upgrades_never, facts->kept_by != NULL,
-			facts->kept_brought));
+		*skip = axis_movies_release_skip(axis_library_release_said(axis_library_release_may_replace(
+			rules.upgrades_never, facts->kept_by != NULL, facts->kept_brought), rules.upgrades_never));
 	/* A release grabbed by force that no file could be taken from: its
 	 * download waits for a person, so the movie is not searched for meanwhile. */
 	else if (!target->by_hand && facts->held_forced != NULL)
