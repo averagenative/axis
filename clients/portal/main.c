@@ -227,7 +227,13 @@ main(int argc, char **argv)
 	g_option_context_set_summary(context, "Axis request portal: the pages people use to ask Axis for a title");
 	g_option_context_add_main_entries(context, entries, NULL);
 	if (!g_option_context_parse(context, &argc, &argv, &error)) {
-		g_printerr("axis-portal: %s\n", error->message);
+		/* An option that is not known is not repeated: a token that begins
+		 * with a dash, given as an argument, reads as one. */
+		if (g_error_matches(error, G_OPTION_ERROR, G_OPTION_ERROR_UNKNOWN_OPTION))
+			g_printerr("axis-portal: an option that axis-portal does not know (the token is never given on the "
+				"command line: use token_file or AXIS_PORTAL_TOKEN_FILE); see --help\n");
+		else
+			g_printerr("axis-portal: %s\n", error->message);
 		return 1;
 	}
 	if (argc > 1) {

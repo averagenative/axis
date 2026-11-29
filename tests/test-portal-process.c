@@ -982,6 +982,15 @@ test_refuses_to_start(Fixture *fx, gconstpointer data)
 	assert_has(err, "the token is never given on the command line");
 	assert_lacks(err, fx->token);
 	g_clear_pointer(&err, g_free);
+	/* Nor when it begins with a dash and reads as an option. */
+	{
+		g_autofree gchar *dashed = g_strconcat("-", fx->token, NULL);
+
+		g_assert_cmpint(run_portal(fx, env, dashed, NULL, &err), ==, 1);
+		assert_has(err, "the token is never given on the command line");
+		assert_lacks(err, fx->token);
+		g_clear_pointer(&err, g_free);
+	}
 
 	/* Found by the review of P3 (M8): --healthcheck asked 127.0.0.1
 	 * whatever the listener was bound to.  A listener on one address that is
