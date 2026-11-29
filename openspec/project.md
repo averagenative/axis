@@ -265,7 +265,7 @@ Nothing here is built. Each item becomes one or more changes under `openspec/cha
 
 A review of the database layer led to these planned changes, in order:
 
-1. Timeouts and retries: a `lock_timeout` below the statement timeout, an error code of its own for a deadlock, a serialization failure and a lock wait that ran out, a bounded retry for transactions that change several rows, one lock order (the job's row before the module's own row), TCP keep-alives and a client-side deadline, and the pool's use in `/metrics`.
+1. Timeouts and retries: a `lock_timeout` below the statement timeout, an error code of its own for a deadlock, a serialization failure and a lock wait that ran out, a bounded retry for transactions that change several rows, one lock order (the job's row before the module's own row), TCP keep-alives and a client-side deadline, and the pool's use in `/metrics`. Built by the change `timeouts-and-retries`.
 2. Disk steps that survive a lost commit: a conversion records its settled stamp before it settles; a failed retire transaction is retried; a session lock whose unlock fails closes its connection.
 3. A schema check at start: the catalog is compared with what the migrations create, each missing or different object is logged, and the daemon does not report ready.
 4. Indexes for the foreign keys that bulk deletes follow, a test that fails on a new unindexed foreign key, and retention for search history.
@@ -377,8 +377,8 @@ Three phrases are used with a fixed meaning:
 ### Database and job queue
 
 - Only PostgreSQL 17 is tested. TLS to the database and multi-host URLs are unverified.
-- An ordinary query has no client-side deadline on a silently dead network. PostgreSQL's 60-second statement timeout covers the normal case.
-- There is no `lock_timeout`: a statement waits for a lock up to the statement timeout. A deadlock, a serialization failure and a lock wait that ran out are plain query errors that nothing retries, with one exception: cancelling a conversion and a worker's report lock two rows in opposite orders, and the one PostgreSQL fails is retried.
+- A statement on a pooled connection gives up on a server that stopped answering once its statement timeout and 30 s more have passed (90 s by default). A migration, and a session whose statement timeout was changed other than by `SET LOCAL statement_timeout` in a transaction, have no such client-side bound: TCP keep-alives notice a host or a network that is gone, not a server process that hangs. A commit given up that way may still have committed.
+- A deadlock, a serialization failure and a lock wait past the lock timeout (15 s) are run again, at most three times in about 30 s, only where `timeouts-and-retries` applies the retry: a worker's report and the end of its job, an in-process job's result, the cancels of a conversion and a run, the record of an import, the decisions on requests, the deletes of old searches, history and jobs. Elsewhere, a person's edit on a page among them, the error is reported and the work is not run again. The transactions between an import's or a conversion's disk steps are not run again (planned with "Disk steps that survive a lost commit").
 - The start-up and readiness checks read only the migration table. A table dropped or changed outside Axis goes unnoticed.
 - Bulk deletes (the identities of a library folder, the folders of a volume) cascade through some foreign keys that no index leads, so they can be slow on a large library.
 - Search history (searches, candidates, events) has no retention.

@@ -226,6 +226,8 @@ interface and kept in the database.
 | --- | --- | --- |
 | `AXIS_DATABASE_URL` / `_FILE` | none (required) | The PostgreSQL URL, password included. Use the `_FILE` form. |
 | `AXIS_DATABASE_WAIT` | `forever` | How long start-up keeps trying to reach the database (seconds; `0` tries once) |
+| `AXIS_DATABASE_STATEMENT_TIMEOUT` | `60` | Seconds a database statement may run before PostgreSQL cancels it (`0`: no limit) |
+| `AXIS_DATABASE_LOCK_TIMEOUT` | `15` | Seconds a statement may wait for a lock; shorter than the statement timeout (`0`: no limit) |
 | `AXIS_ADMIN_USERNAME` | none | The first administrator, created while no account exists |
 | `AXIS_ADMIN_PASSWORD` / `_FILE` | none | Its password (at least 10 characters). Use the `_FILE` form. |
 | `AXIS_TRUSTED_PROXIES` | empty | Reverse proxies (addresses, CIDR ranges, host names) whose forwarded headers are believed ([Behind a proxy](#behind-a-proxy)) |
@@ -243,6 +245,12 @@ interface and kept in the database.
 | `AXIS_MAX_CONNECTIONS` | `512` | Connections open at once, in all |
 | `AXIS_MAX_CONNECTIONS_PER_ADDRESS` | `64` | Connections from one address (behind a trusted proxy: requests in flight from one client) |
 | `AXIS_DATABASE_POOL_SIZE`, `AXIS_JOBS_CONCURRENCY`, `AXIS_JOBS_GRACE_PERIOD`, `AXIS_WORKER_LEASE` | | See `data/axis.conf.example` |
+
+### Database timeouts and keep-alives
+
+Each database session runs with the statement timeout and the lock timeout above. A statement that waits for a lock longer than the lock timeout fails as a lock wait. Axis runs the work that can meet other work (a worker's report, the end of a job, a cancel, the record of an import, a decision on a request, the deletes of old history) again, up to three times in about 30 seconds, and logs one warning naming the operation when it still fails. Schema migrations run with neither timeout.
+
+Axis also gives up on a statement whose server stops answering without closing the connection, once the statement timeout and 30 seconds more have passed (90 seconds by default), and opens a new connection. Every connection asks for TCP keep-alives (after 30 seconds idle, then every 10 seconds, given up after 3) and a TCP user timeout of 60 seconds, so that a database host or a network that is gone is noticed within about a minute. To use other values, set libpq's `keepalives_idle`, `keepalives_interval`, `keepalives_count` or `tcp_user_timeout` in the database URL: the URL's own values are kept.
 
 ### Secrets from files
 
@@ -1292,7 +1300,13 @@ header (another scheme, or a forward-auth proxy's own bearer token) is not
 counted. Wrong tokens are logged at most once a minute. It reports requests by
 status class and their durations, jobs waiting and running by queue,
 downloads and imports by state (counts only: no titles, paths or names),
-whether the database answered, and the version. The token is the only
+whether the database answered, the database pool's use, and the version.
+The pool's use is `axis_database_connections{state="in_use"}` and
+`{state="idle"}`, `axis_database_connections_max` (the pool's size),
+`axis_database_waiting` (callers waiting for a connection now) and
+`axis_database_wait_timeouts_total` (waits for a connection that ran out
+since the daemon started). If the pool is often full or waits run out, raise
+`AXIS_DATABASE_POOL_SIZE`. The token is the only
 protection: keep `/metrics` behind the same TLS as the pages if it crosses
 a network, and give Prometheus the token from a file:
 
