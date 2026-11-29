@@ -167,6 +167,16 @@ test_clean(Fixture *fx, gconstpointer data)
 		1);
 	g_printerr("# the schema check: %u objects, %.1f ms reading the catalog, %.1f ms in all\n", report->checked,
 		report->ms, ms);
+	/* Again, on the connection that is open now: the reading alone. */
+	{
+		g_autoptr(GPtrArray) facts = NULL;
+		g_autoptr(GError) error = NULL;
+
+		began = g_get_monotonic_time();
+		g_assert_true(axis_db_schema_read(fx->pool, &facts, &error));
+		g_assert_no_error(error);
+		g_printerr("# read again: %.1f ms\n", (g_get_monotonic_time() - began) / 1000.0);
+	}
 }
 
 /* ── Drift: one test for each kind of object ────────────────────── */

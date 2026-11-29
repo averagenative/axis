@@ -246,7 +246,6 @@ axis_db_schema_read(
 		const gchar *kind = axis_db_result_get_text(result, i, 0);
 		const gchar *name = axis_db_result_get_text(result, i, 1);
 		const gchar *detail = axis_db_result_get_text(result, i, 2);
-
 		gchar *line;
 
 		if (kind == NULL || name == NULL)

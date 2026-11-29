@@ -34,10 +34,10 @@
 -- one transaction, so the locks are held until the last index is built.  The
 -- daemon runs migrations before it starts anything that writes, so nothing
 -- of its own waits; another program writing to these tables would.  At the
--- scale of tests/test-db-scale.c (300,000 imports, 242,000 downloads) each
--- of these builds in about a tenth of a second, as the indexes of 0082 on
--- the same tables did (design.md of schema-check-and-key-indexes has the
--- figures).
+-- design scale of tests/test-db-scale.c (292,000 imports, 242,000 downloads)
+-- each built in 52 ms or less, 212 ms in all (/db/scale/key-indexes prints
+-- each one's time and size; design.md of schema-check-and-key-indexes has
+-- the figures).
 
 -- The volume a row is on.
 CREATE INDEX download_volume ON download (volume_id) WHERE volume_id IS NOT NULL;

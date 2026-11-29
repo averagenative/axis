@@ -2060,7 +2060,7 @@ test_key_indexes(Fixture *fx, gconstpointer data)
 		total += ms;
 		size = axis_test_db_query(fx->t->db, ask);
 		rows = axis_test_db_query(fx->t->db, count);
-		axis_test_db_exec(fx->t->db, "ANALYZE");
+		sql(fx, "ANALYZE %s", key_indexes[i].table);
 		plan = plan_of(fx, lookup, TRUE, NULL);
 		g_print("  %-28s %8.0f ms  %8s  %9s rows of %-21s look-up %7.2f ms, then %5.2f ms\n",
 			key_indexes[i].index, ms, size, rows, key_indexes[i].table, before[i], plan_ms(plan));
