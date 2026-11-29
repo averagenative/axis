@@ -126,6 +126,9 @@ run(
 	g_return_val_if_fail(self != NULL, FALSE);
 	g_return_val_if_fail(what != NULL, FALSE);
 	g_return_val_if_fail(work != NULL, FALSE);
+	/* With a transaction open, the failure of begin would roll back the
+	 * caller's: refuse before touching it. */
+	g_return_val_if_fail(!transaction || !axis_db_conn_in_transaction(self), FALSE);
 
 	for (attempt = 1;; attempt++) {
 		GError *local = NULL;

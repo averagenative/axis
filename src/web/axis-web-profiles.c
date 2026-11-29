@@ -220,7 +220,8 @@ axis_web_profiles_error(
 			return axis_web_error_respond(request, 409, "Not done", error->message);
 		}
 	}
-	if (g_error_matches(error, AXIS_DB_ERROR, AXIS_DB_ERROR_TIMEOUT))
+	if (g_error_matches(error, AXIS_DB_ERROR, AXIS_DB_ERROR_TIMEOUT) ||
+	    axis_db_error_is_retryable(error))
 		return axis_web_error_respond(request, 503, "Too slow", "The profiles could not be read in time. Try again "
 			"in a moment.");
 	return axis_web_internal_error(request, error);

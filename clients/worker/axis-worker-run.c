@@ -146,7 +146,7 @@ typedef struct
 	gint64            abandoned_us;	/* when it was given up */
 	guint             report_retry_id;	/* its report is sent again then */
 	guint             report_tries;	/* times it was sent */
-	gboolean          report_lost;	/* an answer to its report was lost */
+	gboolean          report_lost;	/* an answer to its report was lost, or was a 5xx */
 	guint             beat_retry_id;	/* a heartbeat sent again sooner than the next */
 	guint             beat_tries;	/* heartbeats not renewed in a row */
 } Job;
@@ -506,6 +506,11 @@ on_reported(
 	} else {
 		word = error_word(body, &message);
 		if (report_again(status, word)) {
+			/* A 5xx may follow a commit whose outcome the daemon did not
+			 * know: the report may have been taken.  A later 409 then
+			 * keeps the output (the daemon lists it as a leftover if it
+			 * did not take it). */
+			job->report_lost = TRUE;
 			g_message("job %" G_GINT64_FORMAT ": the report was answered %u (%s); trying again until its lease runs "
 				"out", job->run->job->id, status, word != NULL ? word : "not the worker API's own answer");
 			if (retry_report(job, job->report_tries))

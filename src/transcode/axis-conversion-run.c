@@ -613,7 +613,7 @@ lock_run(
 	memset(row, 0, sizeof(*row));
 	params[0] = id;
 	if (!axis_db_conn_exec(conn, "SELECT id, revision_id, state, outcome, pause_code, coalesce(cap_files, 0),"
-	        " coalesce(cap_bytes, 0), coalesce(list_job_id, 0) FROM conversion_run WHERE id = $1::bigint FOR UPDATE", 1,
+	        " coalesce(cap_bytes, 0), coalesce(list_job_id, 0) FROM conversion_run WHERE id = $1::bigint FOR NO KEY UPDATE", 1,
 	        params, &result, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) != 1) {

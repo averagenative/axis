@@ -238,7 +238,10 @@ typedef gboolean (*AxisDbWork)(
  * work was called off (#AxisDbInterrupt).  Each new attempt is logged at
  * debug level; when they run out, one warning names @what, at most once a
  * minute for each @what.  Any other failure is returned at once, the
- * transaction rolled back.
+ * transaction rolled back.  The budget limits when an attempt starts, not
+ * how long the call takes: each lock wait has the lock timeout, so an
+ * attempt that waits on two locks can take twice that, and the call about
+ * 60 s in all.
  *
  * It blocks and sleeps the calling thread: never on the main loop's.
  *

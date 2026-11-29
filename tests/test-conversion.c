@@ -6140,6 +6140,7 @@ test_lock_order(Fixture *fx, gconstpointer data)
 {
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *claim = NULL;
+	g_autofree gchar *output_name = NULL;
 	AxisConvertResult result;
 	CancelSide side;
 	GThread *thread;
@@ -6164,7 +6165,8 @@ test_lock_order(Fixture *fx, gconstpointer data)
 		"'worker:attic', started_at = now(), heartbeat_at = now() WHERE id = %" G_GINT64_FORMAT, job);
 	sql(fx, claim);
 	g_free(claim);
-	claim = g_strdup_printf("UPDATE conversion SET state = 'encoding' WHERE id = %" G_GINT64_FORMAT, id);
+	claim = g_strdup_printf("UPDATE conversion SET state = 'encoding', output_name = '%" G_GINT64_FORMAT "-1.tmp' WHERE id = %"
+		G_GINT64_FORMAT, id, id);
 	sql(fx, claim);
 
 	/* The report: its job locked first. */
@@ -6190,7 +6192,11 @@ test_lock_order(Fixture *fx, gconstpointer data)
 
 	/* The report goes on to the conversion, and commits. */
 	memset(&result, 0, sizeof(result));
-	result.output = (gchar *)"lock-order.mkv";
+	/* The name the conversion expects, or the report is rejected at the
+	 * first check and the cancel is refused for that. */
+	output_name = axis_test_library_q(fx->t, "SELECT output_name FROM conversion WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_nonnull(output_name);
+	result.output = output_name;
 	result.size = 1000;
 	ok = axis_conversions_encoded(fx->conv, conn, job, &result, "attic", &error);
 	g_assert_no_error(error);

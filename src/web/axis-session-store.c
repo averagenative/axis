@@ -240,7 +240,8 @@ is_transient(const GError *error)
 {
 	return error->domain == AXIS_DB_ERROR &&
 	       (error->code == AXIS_DB_ERROR_CONNECT || error->code == AXIS_DB_ERROR_TIMEOUT ||
-	        error->code == AXIS_DB_ERROR_CONNECTION_LOST);
+	        error->code == AXIS_DB_ERROR_CONNECTION_LOST ||
+	        axis_db_error_is_retryable(error));
 }
 
 /* Sleeps for @us, waking early when the store starts stopping. */

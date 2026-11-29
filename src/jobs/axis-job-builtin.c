@@ -56,8 +56,16 @@ prune_work(
 	GError     **error
 ){
 	Prune *prune = data;
+	guint64 n = 0;
 
-	return axis_job_prune(conn, prune->finished_ms, prune->failed_ms, &prune->deleted, error);
+	/* The first delete is committed as it runs: when the second fails and
+	 * this runs again, the count of the first run is kept. */
+	if (!axis_job_prune(conn, prune->finished_ms, prune->failed_ms, &n, error)) {
+		prune->deleted += n;
+		return FALSE;
+	}
+	prune->deleted += n;
+	return TRUE;
 }
 
 /*

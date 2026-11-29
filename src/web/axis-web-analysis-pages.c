@@ -1989,7 +1989,8 @@ page_done(
 	PageWork *work = data;
 
 	if (work->error != NULL) {
-		if (g_error_matches(work->error, AXIS_DB_ERROR, AXIS_DB_ERROR_TIMEOUT))
+		if (g_error_matches(work->error, AXIS_DB_ERROR, AXIS_DB_ERROR_TIMEOUT) ||
+		    axis_db_error_is_retryable(work->error))
 			return axis_web_error_respond(request, 503, "Too slow",
 				"The reports could not be read in time. Try again in a moment.");
 		return axis_web_internal_error(request, work->error);
