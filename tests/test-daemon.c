@@ -2273,6 +2273,108 @@ test_schema_check(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(strstr(fx->stderr_text, "database.schema_check is warn, so Axis reports ready all the same"));
 }
 
+/* `axisd --check-database` with @url (NULL: none) and a clean environment:
+ * its exit status, and what it printed on standard output and error. */
+static gint
+run_check_database(
+	Fixture      *fx,
+	const gchar  *url,
+	gchar       **out,
+	gchar       **err
+){
+	g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+		G_SUBPROCESS_FLAGS_STDERR_PIPE);
+	g_autoptr(GSubprocess) proc = NULL;
+	g_autoptr(GError) error = NULL;
+	const gchar *argv[] = { AXISD_PATH, "--check-database", NULL };
+	guint i;
+
+	for (i = 0; clean[i] != NULL; i++)
+		g_subprocess_launcher_unsetenv(launcher, clean[i]);
+	g_subprocess_launcher_setenv(launcher, "AXIS_DATA_DIR", fx->data_dir, TRUE);
+	if (url != NULL)
+		g_subprocess_launcher_setenv(launcher, "AXIS_DATABASE_URL", url, TRUE);
+	g_subprocess_launcher_set_child_setup(launcher, child_setup, NULL, NULL);
+	proc = g_subprocess_launcher_spawnv(launcher, argv, &error);
+	g_assert_no_error(error);
+	/* Bounded by the check's own timeouts: seconds on an empty database. */
+	g_assert_true(g_subprocess_communicate_utf8(proc, NULL, NULL, out, err, &error));
+	g_assert_no_error(error);
+	g_assert_true(g_subprocess_get_if_exited(proc));
+	g_assert_null(strstr(*err, "Sanitizer"));
+	g_assert_null(strstr(*err, "runtime error"));
+	if (fx->db != NULL)
+		g_assert_null(strstr(*out, axis_test_db_get_password(fx->db)));
+	return g_subprocess_get_exit_status(proc);
+}
+
+/*
+ * Spec (database): `axisd --check-database` reports on standard output and
+ * says by its exit status whether it found nothing (0), something (1) or
+ * could not check (2); it runs beside a daemon that serves, and changes
+ * nothing.
+ */
+static void
+test_check_database(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisTestDb) empty = NULL;
+	guint16 port = pick_free_port();
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *err = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	gint status;
+
+	/* No database named: it cannot check. */
+	status = run_check_database(fx, NULL, &out, &err);
+	g_assert_cmpint(status, ==, 2);
+	g_assert_nonnull(strstr(err, "a database URL is required"));
+	g_clear_pointer(&out, g_free);
+	g_clear_pointer(&err, g_free);
+
+	fx->db = axis_test_db_new();
+	if (fx->db == NULL)
+		return;
+	/* A database no build migrated: not judged. */
+	empty = axis_test_db_new();
+	status = run_check_database(fx, axis_test_db_get_url(empty), &out, &err);
+	g_assert_cmpint(status, ==, 2);
+	g_assert_nonnull(strstr(out, "The check could not be made: the database's schema is not the one this build "
+		"expects"));
+	g_assert_nonnull(strstr(out, "Exit status 2"));
+	g_clear_pointer(&out, g_free);
+	g_clear_pointer(&err, g_free);
+
+	/* Beside a daemon that serves: clean, and the daemon stays ready. */
+	spawn_axisd_env(fx, port, axis_test_db_get_url(fx->db), NULL, NULL, NULL);
+	g_assert_true(wait_status(port, "/readyz", 200, 30));
+	before = axis_test_db_query(fx->db, "SELECT count(*) FROM job WHERE state IN ('queued', 'running')");
+	status = run_check_database(fx, axis_test_db_get_url(fx->db), &out, &err);
+	g_assert_cmpint(status, ==, 0);
+	g_assert_nonnull(strstr(out, "axisd --check-database: read only; nothing was changed"));
+	g_assert_nonnull(strstr(out, "Orphaned jobs: none"));
+	g_assert_nonnull(strstr(out, "Exit status 0: nothing was found."));
+	g_assert_cmpuint(status_now(port, "/readyz", NULL), ==, 200);
+	g_clear_pointer(&out, g_free);
+	g_clear_pointer(&err, g_free);
+	stop_and_expect_zero(fx);
+	g_clear_object(&fx->proc);
+
+	/* A finding. */
+	after = axis_test_db_query(fx->db, "WITH v AS (INSERT INTO volume (uuid, name, path, mount_root, state,"
+		" marker_created_at) VALUES (gen_random_uuid(), 'disk-away', '/nonexistent/made-up', false, 'offline', now())"
+		" RETURNING id), r AS (INSERT INTO library_root (volume_id, rel_path, media_type, name) SELECT v.id, 'films',"
+		" 'movies', 'films' FROM v RETURNING id) INSERT INTO library_dir (root_id, parent_id, path, name, direct_files,"
+		" direct_bytes, total_files, total_bytes, subdirs) SELECT r.id, 987654, 'Lost', 'Lost', 0, 0, 0, 0, 0 FROM r"
+		" RETURNING 1");
+	g_assert_cmpstr(after, ==, "1");
+	status = run_check_database(fx, axis_test_db_get_url(fx->db), &out, &err);
+	g_assert_cmpint(status, ==, 1);
+	g_assert_nonnull(strstr(out, "Rows that point at nothing: 1 finding\n  folder-without-parent: the folder \"Lost\""));
+	g_assert_nonnull(strstr(out, "Volume \"disk-away\": there is no directory at /nonexistent/made-up"));
+	g_assert_nonnull(strstr(out, "Exit status 1: 1 finding of 1 kind."));
+}
+
 /* Spec (deployment): JSON logs -- every line the daemon writes is one JSON
  * object, and secrets stay out of it as they do out of the text format. */
 static void
@@ -2718,6 +2820,8 @@ main(int argc, char **argv)
 		fixture_setup, test_probes_and_metrics, fixture_teardown);
 	g_test_add("/daemon/database/schema-check", Fixture, NULL,
 		fixture_setup, test_schema_check, fixture_teardown);
+	g_test_add("/daemon/database/check-database", Fixture, NULL,
+		fixture_setup, test_check_database, fixture_teardown);
 	g_test_add("/portal/api/listener/off-by-default", Fixture, NULL,
 		fixture_setup, test_portal_listener, fixture_teardown);
 	g_test_add("/daemon/log/json", Fixture, NULL,

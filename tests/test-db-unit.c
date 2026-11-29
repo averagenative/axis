@@ -248,6 +248,63 @@ test_unreachable_server(void)
 	assert_connect_error_hides(url, SECRET, "password=****");
 }
 
+/* Spec (database): what an administrator is told of a database that does
+ * not work tells "refused", "no answer" and "disk full" apart. */
+static void
+test_trouble(void)
+{
+	static const struct
+	{
+		GQuark        domain;
+		gint          code;
+		const gchar  *message;
+		AxisDbTrouble trouble;
+	} cases[] = {
+		{ 0, AXIS_DB_ERROR_TIMEOUT, "no database connection became free within 2000 ms", AXIS_DB_TROUBLE_NO_ANSWER },
+		{ 0, AXIS_DB_ERROR_TIMEOUT, "the database did not answer within 90 s (the statement timeout of 60 s and "
+		  "30 s more); the statement is given up and its connection closed", AXIS_DB_TROUBLE_NO_ANSWER },
+		{ 0, AXIS_DB_ERROR_CONNECT, "cannot connect to the database at postgresql://axis:****@db.example/axis: no "
+		  "answer within 10002 ms", AXIS_DB_TROUBLE_NO_ANSWER },
+		{ 0, AXIS_DB_ERROR_CONNECT, "cannot connect to the database at postgresql://axis:****@db.example/axis: "
+		  "connection to server at \"192.0.2.7\", port 5432 failed: Connection refused", AXIS_DB_TROUBLE_REFUSED },
+		{ 0, AXIS_DB_ERROR_CONNECT, "cannot connect to the database at postgresql://axis:****@db.example/axis: FATAL: "
+		  "the database system is starting up", AXIS_DB_TROUBLE_REFUSED },
+		{ 0, AXIS_DB_ERROR_CONNECT, "cannot connect to the database at postgresql://axis:****@db.example/axis: FATAL: "
+		  "could not write init file: No space left on device", AXIS_DB_TROUBLE_DISK_FULL },
+		{ 0, AXIS_DB_ERROR_CONNECTION_LOST, "lost the database connection: server closed the connection unexpectedly",
+		  AXIS_DB_TROUBLE_REFUSED },
+		{ 0, AXIS_DB_ERROR_CONNECTION_LOST, "lost the database connection: could not receive data from server: "
+		  "Connection timed out", AXIS_DB_TROUBLE_NO_ANSWER },
+		{ 0, AXIS_DB_ERROR_QUERY, "could not extend file \"base/16384/16385\": No space left on device [SQLSTATE "
+		  "53100]", AXIS_DB_TROUBLE_DISK_FULL },
+		{ 0, AXIS_DB_ERROR_QUERY, "a test's fault [SQLSTATE 53100]", AXIS_DB_TROUBLE_DISK_FULL },
+		{ 0, AXIS_DB_ERROR_QUERY, "relation \"made_up_shelf\" does not exist [SQLSTATE 42P01]",
+		  AXIS_DB_TROUBLE_FAILED },
+		{ 0, AXIS_DB_ERROR_VERSION, "the database at postgresql://db.example/axis: PostgreSQL 14.2 is too old",
+		  AXIS_DB_TROUBLE_FAILED },
+		{ 1, G_IO_ERROR_FAILED, "something else", AXIS_DB_TROUBLE_FAILED }
+	};
+	g_autoptr(AxisDbPool) pool = NULL;
+	g_autoptr(GError) refused = NULL;
+	g_autofree gchar *url = NULL;
+	guint i;
+
+	g_assert_cmpint(axis_db_error_trouble(NULL), ==, AXIS_DB_TROUBLE_NONE);
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autoptr(GError) error = g_error_new_literal(cases[i].domain == 0 ? AXIS_DB_ERROR : G_IO_ERROR,
+			cases[i].code, cases[i].message);
+
+		if (axis_db_error_trouble(error) != cases[i].trouble)
+			g_error("%s: %d, not %d", cases[i].message, axis_db_error_trouble(error), cases[i].trouble);
+	}
+
+	/* What the pool says of a port nothing listens on. */
+	url = g_strdup_printf("postgresql://axis@127.0.0.1:%u/axis", (guint)closed_port());
+	pool = axis_db_pool_new(url, 1, &refused);
+	g_assert_null(pool);
+	g_assert_cmpint(axis_db_error_trouble(refused), ==, AXIS_DB_TROUBLE_REFUSED);
+}
+
 /* libpq's own message for an unparsable URL quotes the bad part, which
  * may be the password. */
 static void
@@ -275,6 +332,7 @@ main(int argc, char **argv)
 	g_test_add_func("/db/unit/quote-identifier", test_quote_identifier);
 	g_test_add_func("/db/unit/unreachable-server", test_unreachable_server);
 	g_test_add_func("/db/unit/invalid-url-hides-password", test_invalid_url_hides_password);
+	g_test_add_func("/db/unit/trouble", test_trouble);
 
 	return g_test_run();
 }

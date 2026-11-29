@@ -54,6 +54,9 @@ struct _AxisDbPool
 	gint         statements_sent;		/* atomic */
 	gint         answer_grace_ms;		/* atomic */
 	guint64      wait_timeouts;		/* under mutex */
+	guint64      disk_full;		/* under mutex: refusals for a full disk */
+	gint64       disk_full_at_us;		/* under mutex: the last, real time; 0: none */
+	gchar       *disk_full_text;		/* under mutex: what the server said then */
 	AxisDbStatementObserver observer;	/* under mutex */
 	gpointer     observer_data;
 
@@ -362,7 +365,7 @@ pool_connect_counted(
 
 		if (wait == AXIS_DB_WAIT_TIMEOUT) {
 			g_set_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECT,
-				"cannot connect to the database at %s: no answer within %" G_GINT64_FORMAT " ms",
+				"cannot connect to the database at %s: " AXIS_DB_NO_ANSWER_WITHIN " %" G_GINT64_FORMAT " ms",
 				self->redacted_url, (g_get_monotonic_time() - start) / 1000);
 			PQfinish(pg);
 			return NULL;
@@ -376,6 +379,9 @@ pool_connect_counted(
 	if (polling != PGRES_POLLING_OK || PQstatus(pg) != CONNECTION_OK) {
 		text = libpq_message(PQerrorMessage(pg));
 		clean = axis_db_pool_scrub(self, *text != '\0' ? text : "connection failed");
+		/* A server whose disk is full can refuse a session it cannot set up. */
+		if (strstr(clean, AXIS_DB_DISK_FULL_TEXT) != NULL)
+			axis_db_pool_note_disk_full(self, clean);
 		g_set_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECT,
 			"cannot connect to the database at %s: %s", self->redacted_url, clean);
 		PQfinish(pg);
@@ -656,6 +662,7 @@ axis_db_pool_free(AxisDbPool *self)
 	g_free(self->url);
 	g_free(self->redacted_url);
 	g_free(self->password);
+	g_free(self->disk_full_text);
 	g_mutex_clear(&self->mutex);
 	g_free(self);
 }
@@ -1144,10 +1151,40 @@ axis_db_pool_get_usage(
 	usage->in_use = self->n_in_use;
 	usage->waiting = g_queue_get_length(&self->waiters);
 	usage->wait_timeouts = self->wait_timeouts;
+	usage->disk_full = self->disk_full;
+	usage->disk_full_at_us = self->disk_full_at_us;
 	/* A free slot's pg is only looked at under the mutex (axis-db-private.h). */
 	for (i = 0; i < self->n_free; i++) {
 		if (self->free[i]->pg != NULL)
 			usage->idle++;
 	}
 	g_mutex_unlock(&self->mutex);
+}
+
+void
+axis_db_pool_note_disk_full(
+	AxisDbPool  *self,
+	const gchar *text
+){
+	g_return_if_fail(self != NULL);
+
+	g_mutex_lock(&self->mutex);
+	self->disk_full++;
+	self->disk_full_at_us = g_get_real_time();
+	g_free(self->disk_full_text);
+	self->disk_full_text = g_strdup(text != NULL ? text : "");
+	g_mutex_unlock(&self->mutex);
+}
+
+gchar *
+axis_db_pool_get_disk_full_text(AxisDbPool *self)
+{
+	gchar *text;
+
+	g_return_val_if_fail(self != NULL, NULL);
+
+	g_mutex_lock(&self->mutex);
+	text = g_strdup(self->disk_full_text);
+	g_mutex_unlock(&self->mutex);
+	return text;
 }

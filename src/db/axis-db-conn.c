@@ -416,6 +416,14 @@ conn_set_result_error(
 
 	suffix = sqlstate != NULL ? g_strdup_printf(" [SQLSTATE %s]", sqlstate) : g_strdup("");
 
+	/* Remembered by the pool, for the Database page: a refused connection
+	 * that follows says nothing of why. */
+	if (g_strcmp0(sqlstate, AXIS_DB_DISK_FULL_STATE) == 0 || strstr(text, AXIS_DB_DISK_FULL_TEXT) != NULL) {
+		g_autofree gchar *said = axis_db_pool_scrub(self->pool, text);
+
+		axis_db_pool_note_disk_full(self->pool, said);
+	}
+
 	if (PQstatus(self->pg) == CONNECTION_BAD || sqlstate_ends_session(sqlstate)) {
 		self->close_on_release = TRUE;
 		conn_set_error(self, error, AXIS_DB_ERROR_CONNECTION_LOST,

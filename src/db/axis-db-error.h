@@ -95,6 +95,44 @@ axis_db_error_is_retryable(const GError *error);
 gboolean
 axis_db_error_is_unknown_outcome(const GError *error);
 
+/**
+ * AxisDbTrouble:
+ * @AXIS_DB_TROUBLE_NONE: no error
+ * @AXIS_DB_TROUBLE_REFUSED: the server, or its host, turned the connection
+ *   away or ended it: nothing listens at its address (PostgreSQL is stopped
+ *   or restarting), it is starting up or shutting down, it refused the
+ *   password, or it has no connection slot free
+ * @AXIS_DB_TROUBLE_NO_ANSWER: nothing came back in time: a connection
+ *   attempt or a statement past its deadline, a connection the system gave
+ *   up for want of an answer (a paused server, a host or a network that is
+ *   gone, a server too busy to answer)
+ * @AXIS_DB_TROUBLE_DISK_FULL: the server could not write, its disk being
+ *   full (SQLSTATE 53100, or "No space left on device" in what it said)
+ * @AXIS_DB_TROUBLE_FAILED: anything else: a statement the server refused
+ *   for another reason, a server too old
+ *
+ * What an administrator is told of a database that does not work, so that
+ * "refused", "no answer" and "disk full" are three things to do.
+ */
+typedef enum
+{
+	AXIS_DB_TROUBLE_NONE,
+	AXIS_DB_TROUBLE_REFUSED,
+	AXIS_DB_TROUBLE_NO_ANSWER,
+	AXIS_DB_TROUBLE_DISK_FULL,
+	AXIS_DB_TROUBLE_FAILED
+} AxisDbTrouble;
+
+/**
+ * axis_db_error_trouble:
+ * @error: (nullable): an error of this domain, as the pool and the
+ *   connections give them
+ *
+ * Returns: which of the troubles above @error is
+ */
+AxisDbTrouble
+axis_db_error_trouble(const GError *error);
+
 G_END_DECLS
 
 #endif /* AXIS_DB_ERROR_H */

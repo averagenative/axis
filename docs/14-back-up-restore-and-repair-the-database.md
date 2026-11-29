@@ -1,8 +1,8 @@
 # Back up, restore, and repair the database
 
-> **Note.** The backup, checksum, and restore sections are tested (see [Verified](#verified)). The sections on finding out what is wrong, repairing, and running one Axis per database come from a review of how Axis behaves when its database fails. Where a step says **Not run**, treat it as untested.
+> **Note.** The backup, checksum, and restore sections are tested (see [Verified](#verified)), and so are the Database page and the database check. The sections on finding out what is wrong, repairing, and running one Axis per database come from a review of how Axis behaves when its database fails. Where a step says **Not run**, treat it as untested.
 
-Axis keeps everything that it cannot fetch again in its PostgreSQL database: accounts, settings, the passwords and keys of your indexers and download clients, your movie and series lists, the reviews and trials you confirmed, and the history of your downloads, imports, and conversions. This page shows you how to back up that database, check a backup, restore it, choose how long Axis keeps its history, start again from an empty database, and find out what is wrong when the database is the problem. Allow about 15 minutes for a backup and a restore of a small library.
+Axis keeps everything that it cannot fetch again in its PostgreSQL database: accounts, settings, the passwords and keys of your indexers and download clients, your movie and series lists, the reviews and trials you confirmed, and the history of your downloads, imports, and conversions. This page shows you how to back up that database, check a backup, restore it, choose how long Axis keeps its history, start again from an empty database, find out what is wrong when the database is the problem, see how the database is doing, and check that the database and your disks agree. Allow about 15 minutes for a backup and a restore of a small library.
 
 The commands use the names of [the Compose example](../deploy/examples/compose/README.md): the services `postgres` and `axis`, and the database user and database `axis`. If you run PostgreSQL yourself, run the same programs (`pg_dump`, `pg_restore`, `dropdb`, `createdb`, and `psql`) against your server.
 
@@ -133,7 +133,7 @@ If your disks changed after the backup, expect the following, and scan every lib
 
 - Axis never deletes or converts a file because of the older records: it compares each file on disk with what it recorded before it changes anything.
 - A download that waited to be imported when the backup was taken is gone, so Axis wants its title again and downloads it again. The new import then stops with a name that is taken, because the file is already in the library and the backup does not know it.
-- Files that Axis moved to `.axis-recycle` or left as `.axis-partial-` files after the backup are not removed: Axis removes only what it recorded.
+- Files that Axis moved to `.axis-recycle` or left as `.axis-partial-` files after the backup are not removed: Axis removes only what it recorded. `axisd --check-database` lists them ([Check the database](#check-the-database)).
 - A disk that you removed from Axis after the backup is back, because its marker stays on the disk.
 - Everything you decided after the backup is gone: accounts, settings, reviews, trials, and conversion runs.
 
@@ -203,13 +203,16 @@ If you lost the database and have no backup, Axis starts on an empty one and bui
 
 ## Find out what is wrong
 
-The following table lists what you see when the database is the problem, what it means, and what to do:
+Start with **System**, then **Database** ([See how the database is doing](#see-how-the-database-is-doing)): its **Health** card says in one word whether the database answers, refuses, does not answer, or has a full disk. The following table lists what you see when the database is the problem, what it means, and what to do:
 
 | What you see | What it means | What to do |
 | --- | --- | --- |
+| The **Database** page says **Refused**, with "The database turned the connection away" | PostgreSQL is stopped or restarting, is starting up or shutting down, refuses Axis's password, or has no connection free. The page quotes what the connection attempt said. | Read `docker compose logs postgres`. Axis connects again by itself when PostgreSQL is back. |
+| The **Database** page says **No answer**, with "Nothing came back from the database within" | PostgreSQL is paused or too busy to answer, or its host or the network is down. If the page also says that every connection of the pool was in use, Axis's own connections are all taken. | Find out why the server does not answer. Look at **Longest open transaction** once it answers again. |
+| The **Database** page says **Disk full**, with "The database could not write, its disk being full" | PostgreSQL refused a write of Axis's because its disk is full, in the last 15 minutes. It may still answer reads, and it stops when it cannot write its log. | Give the database's volume more room, then start PostgreSQL if it stopped. |
 | Every page answers `503` with "Axis is starting: it is waiting for its database." | Axis has not reached its database since it started. It tries again, forever by default. | Read `docker compose logs postgres`. A PostgreSQL older than 15 stops Axis at once. |
 | `/healthz` answers `503` and `{"status":"degraded"}` (with a session or the metrics token, also `"database":"unreachable"`) and the log has "job notifications: lost the connection" and "cannot claim jobs: ... Connection refused" | PostgreSQL stopped or restarted. | Start PostgreSQL. Axis reconnects by itself; in the review it was back within about 3 seconds of the server. |
-| As in the preceding row, and PostgreSQL's log has "No space left on device" | The database's disk is full. PostgreSQL cannot start again until it has room. | Give the database volume more room, then start PostgreSQL. Axis's own log does not say that the disk is full. |
+| As in the preceding row, and PostgreSQL's log has "No space left on device" | The database's disk is full. PostgreSQL cannot start again until it has room. | Give the database volume more room, then start PostgreSQL. The **Database** page says **Disk full** when PostgreSQL refused one of Axis's writes for it in the last 15 minutes. If PostgreSQL stopped before it refused one, the page can say only **Refused**. |
 | Warnings such as "database connection 4 is no longer usable (closed by the server?); reconnecting" and "no answer within 10010 ms" | PostgreSQL stopped answering without closing its connections: a paused container, a host that froze, or a lost network. | Find out why the server does not answer. Axis recovers by itself when it answers again. |
 | Axis does not start, and its log says "the database records migration ..., which this build of Axis does not have" | The database was migrated by a newer Axis. | Run that newer image, or restore a backup taken before it. |
 | Axis does not start, and its log says a migration "has been changed since it was applied" | The image was built from edited migrations. | Run a released image. |
@@ -242,9 +245,75 @@ docker compose exec postgres psql --username axis --dbname axis --command "SELEC
 
 **Run:** the messages in the table are quoted from the review's runs (a restart, a full disk, a paused server, and a dropped table), except the two "does not start" rows, which come from the code, and "no database connection became free", which the review did not cause. The three rows about the database lock are quoted from the runs of `tests/test-daemon-lock.c`. The rows about the clock, the schedules and a job without a handler are quoted from the runs of `tests/test-job-queue.c`; the pool message is quoted from `tests/test-daemon.c`. The query of the daemons ran. **Not run:** the query of the sessions.
 
+## See how the database is doing
+
+The **Database** page shows how Axis's PostgreSQL database is doing when you open it. It needs no change to your setup, and it answers within about 5 seconds whatever the database does.
+
+1. Open **System**, then **Database**. Only an administrator can open it.
+2. Read the **Health** card. It shows one of five words:
+
+   | Word | What it means |
+   | --- | --- |
+   | **Answering** | The database answered, and gives the time it took. |
+   | **Refused** | The database turned the connection away. The card quotes why. |
+   | **No answer** | Nothing came back within the page's 5 seconds. |
+   | **Disk full** | PostgreSQL refused a write because its disk is full, in the last 15 minutes. The card quotes what it said and when. |
+   | **Failed** | The database answered with another error, which the card quotes. |
+
+   [Find out what is wrong](#find-out-what-is-wrong) says what to do for each.
+
+3. Read the other cards:
+
+   - **Server**: the PostgreSQL version, the database's name and size, whether data checksums are on and whether they found a damaged page, the schema version, and what the schema check found when Axis started. **Open Database schema** leads to the list of differences ([The schema check](../deploy/README.md#the-schema-check)).
+   - **Axis's connections**: the size of Axis's pool of connections, how many are in use, idle, and waited for now, how many waits ran out since Axis started, and the timeouts. Axis reads these without the database, so they show even when the database does not answer.
+   - **Longest open transaction**: the session of this database whose transaction has been open longest, the program that opened it, how long it has been open, and what it waits on. The page never shows its statement. A transaction open for hours holds back PostgreSQL's cleanup of old rows for the whole database. PostgreSQL shows the times of another database user's sessions only to a user that may read every statistic (`pg_read_all_stats`), so the card normally shows Axis's own sessions only.
+
+To read the page again, reload it.
+
+**Run:** each word but **Failed**, and each card, in `tests/test-web-settings.c`, against `postgres:17-alpine`: a full disk by a refusal with SQLSTATE 53100, a refusal by a database address where nothing listens, and no answer by connections that stop answering. **Not run:** a real full disk.
+
+## Check the database
+
+`axisd --check-database` checks that the database and your disks agree. It runs beside the Axis daemon while the daemon serves, and it changes nothing: not a row, not a file. It reads with short read-only transactions that never wait long for a lock, and it reads a disk only when the disk's marker shows that it is the disk Axis knows. It repairs nothing; repairs come in later versions, one at a time.
+
+1. Run the check in Axis's container, so that it uses the same settings and sees your disks at the same paths:
+
+   ```sh
+   docker compose exec axis axisd --check-database
+   ```
+
+   [Checking the database](../deploy/README.md#checking-the-database) gives the Kubernetes and Quadlet forms. It takes seconds on a small library, and up to 5 minutes for each disk that holds millions of files.
+
+2. Read the report. It lists each finding under one of four headings, with its kind first, and then what it could not look at:
+
+   ```text
+   Rows that point at nothing: 1 finding
+     folder-without-parent: the folder "Lost/Made-up Title (2001)" of library folder "Films" (row 3) names as its parent the row 987654, which is gone, so the Library pages cannot reach it from the folder above.
+   ```
+
+3. Check the exit status. `0` means that the check looked at everything and found nothing. `1` means that it found something. `2` means that it could not check: the database could not be reached or is at another schema version, or a part could not be looked at, such as a disk that is not mounted, and the rest held nothing.
+
+The following table describes each kind of finding and what you can do about it now:
+
+| Kind | What it means | What to do |
+| --- | --- | --- |
+| `job-without-holder` | A job is **Running**, but its lease ran out more than 10 minutes ago, so no daemon holds it. A running daemon hands such a job back within seconds. | If no daemon runs, start one. If one runs, read its log: its job queue is not working. |
+| `job-for-nothing` | A queued or running job names an import, a file, a disk, a library folder, a conversion, a movie, a series, or a YouTube video that is gone. | Nothing. The job fails when it runs, with the reason. |
+| `recycle-file-unrecorded` | A file in a disk's `.axis-recycle` folder that no record of Axis's names, so Axis never removes it. | Look at the file. If you don't need it, delete it yourself. |
+| `partial-file-unrecorded` | A temporary file, `.axis-partial-` and a number, in a library folder that no open import and no conversion records, so Axis never removes it. The line says which import or conversion named it, if one did. | Check that the folder's real file is there and plays, then delete the temporary file yourself. |
+| `recycle-row-without-file` | A record of a file kept in the recycle folder, whose place holds nothing, or another file. | Nothing. The file was removed or replaced outside Axis; the recycle cleanup records it when its time comes. |
+| `folder-without-parent` | A folder of the library index names a parent folder that is no longer recorded. | Scan the library folder with **Scan now**: a complete scan sets each folder's parent again. |
+| `unlink-without-title` | A file that you unlinked by hand from a movie or a series that no longer exists. Identification leaves the file alone. | Nothing yet. A later version repairs it. |
+| `volume-without-marker` | A disk whose directory has files and no `.axis-volume` marker, or a disk you added without a marker from a read-only mount that still has none. | Mount the right disk at the path, or restore the marker on **Disks and library folders**. For a read-only disk, mount it read-write: Axis then writes the marker. |
+| `volume-marker-not-its-own` | A disk whose directory has a marker that is not valid, or another disk's marker. The line names the other disk. | Mount the right disk at the path. If you copied a disk, its copy carries the original's marker. |
+
+Each kind lists at most 100 findings and counts the rest. The check reads at most 2,000,000 directory entries and spends at most 5 minutes on one disk, and says so when it stops at either. It does not read download folders.
+
+**Run:** each kind, the bounds, a disk that is away, a database at another schema version, a table another session holds locked, and the run beside a serving daemon, in `tests/test-db-check.c` and `tests/test-daemon.c` against `postgres:17-alpine`. **Not run:** the `docker compose exec` form and a real library. The suggestion for `folder-without-parent` comes from reading the code.
+
 ## Repair the database
 
-Axis has no repair command and no consistency check. When the database is damaged or was changed outside Axis, restore a backup into an empty database. Don't change tables by hand, apart from the read-only storage step of [Restore a backup](#restore-a-backup).
+Axis has no repair command. When the database is damaged or was changed outside Axis, restore a backup into an empty database. Don't change tables by hand, apart from the read-only storage step of [Restore a backup](#restore-a-backup). The schema check at each start says what differs in the schema ([The schema check](../deploy/README.md#the-schema-check)), and `axisd --check-database` says where the rows and the disks disagree ([Check the database](#check-the-database)).
 
 ## Run one Axis per database
 
@@ -273,4 +342,5 @@ Axis needs a direct connection to PostgreSQL, or a pooler in session mode. A poo
 - `make check-examples` runs the Compose example for real, with Podman and `podman compose` only, and in it: the data checksums check, the backup, the listing of the backup, a change after the backup, the restore into a newly created empty database, and the start of Axis on it. It checks that the change is gone, that `/readyz` is ready, and that the administrator logs in. Docker was not used.
 - The review also showed that a `pg_restore --clean` over a database that a newer migration had changed leaves later data in it, and ran a restart of PostgreSQL, a full database disk, and a paused PostgreSQL under a running Axis, and two daemons on one database.
 - The deletion of old history ran in the tests only: each rule of what it keeps in `tests/test-history-retention.c`, and its runs on a generated database of 3,000,000 events, 257,000 grabs, 242,000 downloads, and 292,000 imports in `tests/test-db-scale.c`. It has not run on a real server.
+- `axisd --check-database` ran in the tests beside a daemon that served, against a database the tests migrated, and on scratch directories with an Axis marker. It has not run on a real library.
 - Nothing ran the Quadlet, Kubernetes, or `docker run` forms of the commands, a restore of a large library, a restore after a newer Axis migrated the database in the same check, `pg_checksums`, or the adoption of a disk into an empty database.

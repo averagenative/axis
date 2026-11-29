@@ -43,7 +43,7 @@ Axis is designed to run in a container, with Compose or Kubernetes, beside the i
 
 ### Binaries
 
-- `axisd`: the daemon. It has one GLib main loop, and all shared state lives on that loop. Blocking work (disk, database, subprocesses) goes to tasks, thread pools, or htmx-glib's deferred responses. `axisd --healthcheck` and `axisd --check-definition` are modes of the same binary.
+- `axisd`: the daemon. It has one GLib main loop, and all shared state lives on that loop. Blocking work (disk, database, subprocesses) goes to tasks, thread pools, or htmx-glib's deferred responses. `axisd --healthcheck`, `axisd --check-definition` and `axisd --check-database` are modes of the same binary.
 - `axis-worker`: the conversion worker. It claims a job, runs ffmpeg, reports progress and sends heartbeats over the worker API. It reaches media through a local path or a network mount, with a path map for each worker.
 - `axis-portal`: the request portal (`clients/portal/`). It serves its own few pages to people who only ask for titles, and talks to the daemon through the portal API only. It is linked without the database client and holds no database connection, no media and no provider's key. It is in the image, run with another entry point as the worker is, and it is an optional service of the Traefik, Kubernetes and Quadlet examples. It had a security review on 2026-11-28, by automated reviewers and not by a person (see "The request portal" and "The request portal in containers" under "Known limits").
 
@@ -55,6 +55,7 @@ There is no command-line client.
 src/axisd/      the daemon's main program and the single-daemon lock
 src/core/       configuration, logging, errors, the HTTP client, outbound binding
 src/db/         libpq wrapper: connection pool, queries, migration runner
+src/check/      axisd --check-database: the records against each other and the disks, read only
 src/jobs/       PostgreSQL-backed job queue, schedules, retries, leases
 src/storage/    volumes, library folders, guards, the volume write layer
 src/library/    scanner, file index, browser queries, analysis, links made by hand
@@ -226,8 +227,8 @@ What 1.0 holds, decided with the owner on 2026-11-28. "In" is built before the r
 | 6 | Database resilience 2: disk steps that survive a lost commit | Medium | Built and reviewed 2026-11-29 (`disk-steps-survive-lost-commits`). |
 | 7 | Database resilience 3: a schema check at start | Small | Built 2026-11-29 (`schema-check-and-key-indexes`). |
 | 8 | Database resilience 4: foreign-key indexes, retention for search history | Small | Built 2026-11-29 (`schema-check-and-key-indexes`). |
-| 9 | Database resilience 5: `axisd --check-database` | Medium | |
-| 10 | Database resilience 6: a Database page under System | Small | |
+| 9 | Database resilience 5: `axisd --check-database` | Medium | Built 2026-11-29 (`check-database-and-database-page`). |
+| 10 | Database resilience 6: a Database page under System | Small | Built 2026-11-29 (`check-database-and-database-page`). |
 | 11 | File preview: play a file or a trial in the browser, with byte ranges and no script | Medium | Asked for by the owner; it ends the search for trial files on a disk. Built 2026-11-28 (`add-file-preview`); not yet tried in a real browser. |
 | 12 | Worker load limits: decode on the GPU or cap ffmpeg's threads; the order of encoder families as a setting | Small | |
 | 13 | Needs attention: the ten missing sources of notices | Medium | Telling a person outside Axis (webhook, push, e-mail) is Later. |
@@ -272,8 +273,8 @@ A review of the database layer led to these planned changes, in order:
 2. Disk steps that survive a lost commit: a conversion records its settled stamp before it settles; a failed retire transaction is retried; a session lock whose unlock fails closes its connection. Built by the change `disk-steps-survive-lost-commits`.
 3. A schema check at start: the catalog is compared with what the migrations create, each missing or different object is logged, and the daemon does not report ready. Built by the change `schema-check-and-key-indexes`.
 4. Indexes for the foreign keys that bulk deletes follow, a test that fails on a new unindexed foreign key, and retention for search history. Built by the change `schema-check-and-key-indexes`.
-5. `axisd --check-database`, read-only: orphaned jobs, recycle and partial files that no row records, rows that point at nothing, volumes without a marker. Repairs come later, one at a time, each with a test.
-6. A Database page under System: server version, checksums, size, pool use, the longest open transaction, and health messages that tell "refused", "no answer" and "disk full" apart.
+5. `axisd --check-database`, read-only: orphaned jobs, recycle and partial files that no row records, rows that point at nothing, volumes without a marker. Repairs come later, one at a time, each with a test. Built by the change `check-database-and-database-page`.
+6. A Database page under System: server version, checksums, size, pool use, the longest open transaction, and health messages that tell "refused", "no answer" and "disk full" apart. Built by the change `check-database-and-database-page`.
 
 Replication, high availability and point-in-time recovery are not goals.
 
@@ -387,8 +388,10 @@ Three phrases are used with a fixed meaning:
 - The schema check runs at start only: a table dropped or changed outside Axis while the daemon runs goes unnoticed until the next start. It compares a view by its columns and the columns it reads, not by its text (PostgreSQL 15 writes that differently), a deparsed expression with its white space made single spaces, and a check constraint without its brackets (a database restored from pg_dump stores the ANDs of a check flat where the migration's BETWEEN nested them, so a check changed only in how its ANDs and ORs are grouped is not seen); storage options, owners, privileges and comments are not compared. When another session holds a lock it needs for more than 2 seconds, the check is not made, which the log says, and nothing is held back. A foreign key from a table of the administrator's to one of Axis's is noted with its table and not judged, although its action can refuse a delete of Axis's.
 - Seventeen foreign keys have no index that leads with their columns, each for the reason that `tests/test-db-schema.c` gives: their parent rows are never deleted, their table stays small, or another index's first columns serve the look-up.
 - Searches are kept a week by default (`history.keep_searches`). Beyond that, an episode's latest automatic search that grabbed nothing is kept for as long as the episode is, with every release it considered, and the five latest automatic and five latest manual searches of every title for as long as the title is: those grow with the library, not with time. The prune of searches runs in the follow-up of each module, so a module that is switched off keeps its searches.
-- A full database disk stops PostgreSQL, and Axis can say only that the connection is refused.
-- There is no consistency check and no repair command. The runbook in `docs/` says what a person can do by hand, and marks the steps that were not run.
+- A full database disk is said ("Disk full" on the Database page) only once PostgreSQL refused one of Axis's statements or connections for it, and for 15 minutes after the last (a constant), whatever the server answers then. A PostgreSQL that stopped for a full disk before it refused anything of Axis's is said as "Refused". The page's other words follow the error the layer gives (`axis_db_error_trouble()`), which for a failed connection reads the layer's own message and libpq's.
+- The Database page reads in one statement bounded at 5 s (a constant). PostgreSQL shows the times of another role's sessions only to a role that may read every statistic, so its longest open transaction is normally one of Axis's own role.
+- There is no repair command. The runbook in `docs/` says what a person can do by hand, and marks the steps that were not run.
+- `axisd --check-database` finds nine kinds of disagreement and repairs none. It was run in the tests only, on scratch directories and a database the tests filled, never on a real library; its time on millions of files is not measured. It walks library folders but not downloads folders, follows no symbolic link, enters no other filesystem, and reads at most 2,000,000 entries and 5 minutes for each disk and 64 folders deep. A disk added without a marker is a finding for as long as it has none, so a disk mounted read-only for good keeps the check from exiting 0. The jobs it judges by what their payload names are a table in `src/check/axis-database-check.c` that must follow any change to those payloads. A file looked at twice, before and after the records are read, is reported only when it is the same both times; a cleanup that recorded a removal before making it, in the instant between the second look and the removal, would be reported once. Not judged: a hand unlink of a module other than movies and series, and what the tidy job, a run's step, the next scan or the start already set right (design.md of the change).
 - A commit lost with its connection is reported as "not recorded" although it may have committed, except for the records between an import's or a conversion's steps on a disk (above), whose transaction's outcome is read on another connection before they are made again or reported failed (one the server has not ended within the answer grace is reported failed).
 - A file moved into the recycle folder by an upgrade whose record cannot be made even so stops its import, which its next run finishes from the disk. A recycled original whose removal's record is lost is recorded as gone instead of removed. A placement given up whose record stays lost is given up again by the next finish job for what it finds, which may be "the new file is gone" when it was the new file that changed. A recycle row written before a move, whose answer was lost after it was made, stays with an import that is then recorded, naming a file that is still at its place.
 - The single-daemon lock needs a direct connection or session pooling; it does not work through a transaction pooler. It was tested with real daemons on one database, not under Kubernetes or Compose.
@@ -656,7 +659,7 @@ Three phrases are used with a fixed meaning:
 - Logs, JSON or not, go to standard error.
 - `/metrics` sees what the shell answers, not requests that libsoup refuses itself, and counts event streams without timing them.
 - The documented restore goes into a database created empty. Never restore over a database Axis has used. The examples create the database with data checksums; an existing database needs `pg_checksums --enable` with PostgreSQL stopped. There is no point-in-time recovery in the examples.
-- An older backup restored over disks that moved on loses no file, but titles are downloaded again, imports block, and recycle and partial files are orphaned.
+- An older backup restored over disks that moved on loses no file, but titles are downloaded again, imports block, and recycle and partial files are orphaned. `axisd --check-database` lists those files and removes none.
 
 ### Outbound binding
 
