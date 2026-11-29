@@ -337,6 +337,27 @@ render(
 		"Whether the database answered this scrape's questions in time (1) or not (0).");
 	g_string_append_printf(out, "axis_database_up %d\n", database_up ? 1 : 0);
 
+	/* The pool as it is, read without asking the database (after the
+	 * questions above, which held one of its connections). */
+	if (pool != NULL) {
+		AxisDbPoolUsage usage;
+
+		axis_db_pool_get_usage(pool, &usage);
+		append_help(out, "axis_database_connections", "gauge",
+			"Connections of the daemon's database pool now: in use, or open and idle.");
+		g_string_append_printf(out, "axis_database_connections{state=\"in_use\"} %u\n", usage.in_use);
+		g_string_append_printf(out, "axis_database_connections{state=\"idle\"} %u\n", usage.idle);
+		append_help(out, "axis_database_connections_max", "gauge",
+			"The most connections the daemon's database pool holds.");
+		g_string_append_printf(out, "axis_database_connections_max %u\n", usage.size);
+		append_help(out, "axis_database_waiting", "gauge",
+			"Callers waiting now for a connection of the database pool, all of them in use.");
+		g_string_append_printf(out, "axis_database_waiting %u\n", usage.waiting);
+		append_help(out, "axis_database_wait_timeouts_total", "counter",
+			"Waits for a connection of the database pool that ran out since the daemon started.");
+		g_string_append_printf(out, "axis_database_wait_timeouts_total %" G_GUINT64_FORMAT "\n", usage.wait_timeouts);
+	}
+
 	return g_string_free(out, FALSE);
 }
 

@@ -1,7 +1,7 @@
 /*
  * test-web-metrics.c - the metrics endpoint's token check, its text, and
  * the throttle on wrong tokens (the last through the real shell on a
- * loopback port), without a database
+ * loopback port), without a database; and the database pool's use, with one
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
@@ -12,6 +12,8 @@
 
 #include "axis-test-db.h"
 #include "axis-test-web.h"
+#include "db/axis-db-migrate.h"
+#include "db/axis-db-pool.h"
 #include "core/axis-module.h"
 #include "web/axis-web.h"
 #include "web/axis-web-auth.h"
@@ -179,6 +181,60 @@ test_wrong_tokens_throttled(void)
 	axis_test_log_reset();
 }
 
+/* timeouts-and-retries: the database pool's use, read without a question
+ * to the database: connections in use and idle, the most it holds, callers
+ * waiting, and waits that ran out. */
+static void
+test_render_pool(void)
+{
+	g_autoptr(AxisWebMetrics) metrics = axis_web_metrics_new(TOKEN);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	AxisTestDb *db;
+	AxisDbPool *pool;
+	AxisDbConn *held;
+	AxisDbConn *a;
+	AxisDbConn *b;
+
+	axis_test_log_init();
+	db = axis_test_db_new();
+	if (db == NULL)
+		return;
+	pool = axis_db_pool_new(axis_test_db_get_url(db), 3, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_db_migrate(pool, &error));
+	g_assert_no_error(error);
+	held = axis_db_pool_acquire(pool, &error);
+	g_assert_no_error(error);
+	/* The pool's other two, then one that is not had. */
+	a = axis_db_pool_acquire(pool, &error);
+	b = axis_db_pool_acquire(pool, &error);
+	g_assert_no_error(error);
+	axis_db_pool_set_acquire_timeout(pool, 0);
+	g_assert_null(axis_db_pool_acquire(pool, &error));
+	g_clear_error(&error);
+	axis_db_pool_set_acquire_timeout(pool, AXIS_DB_POOL_DEFAULT_ACQUIRE_TIMEOUT_MS);
+	axis_db_pool_release(pool, a);
+	axis_db_pool_release(pool, b);
+
+	/* The scrape's own questions take one of the two that are free, and
+	 * give it back before the pool is read. */
+	text = axis_web_metrics_render(metrics, pool);
+	g_assert_nonnull(strstr(text, "axis_database_up 1\n"));
+	g_assert_nonnull(strstr(text, "# TYPE axis_database_connections gauge\n"));
+	g_assert_nonnull(strstr(text, "axis_database_connections{state=\"in_use\"} 1\n"));
+	g_assert_nonnull(strstr(text, "axis_database_connections{state=\"idle\"} 2\n"));
+	g_assert_nonnull(strstr(text, "axis_database_connections_max 3\n"));
+	g_assert_nonnull(strstr(text, "axis_database_waiting 0\n"));
+	g_assert_nonnull(strstr(text, "# TYPE axis_database_wait_timeouts_total counter\n"));
+	g_assert_nonnull(strstr(text, "axis_database_wait_timeouts_total 1\n"));
+
+	axis_db_pool_release(pool, held);
+	axis_db_pool_free(pool);
+	axis_test_db_free(db);
+	axis_test_log_reset();
+}
+
 int
 main(int argc, char **argv)
 {
@@ -186,6 +242,7 @@ main(int argc, char **argv)
 
 	g_test_add_func("/web-metrics/authorized", test_authorized);
 	g_test_add_func("/web-metrics/render", test_render);
+	g_test_add_func("/web-metrics/render-pool", test_render_pool);
 	g_test_add_func("/web-metrics/wrong-tokens-throttled", test_wrong_tokens_throttled);
 
 	return g_test_run();
