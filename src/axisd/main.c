@@ -15,6 +15,7 @@
 
 #include "axis-version.h"
 #include "axisd/axis-daemon-lock.h"
+#include "check/axis-database-check.h"
 #include "acquire/axis-acquire.h"
 #include "api/axis-portal-api.h"
 #include "api/axis-portal-tokens.h"
@@ -73,6 +74,7 @@
 #include "web/axis-web-downloads.h"
 #include "web/axis-web-health.h"
 #include "web/axis-web-schema.h"
+#include "web/axis-web-database.h"
 #include "web/axis-web-identify.h"
 #include "web/axis-web-imports.h"
 #include "web/axis-web-hub.h"
@@ -1025,6 +1027,7 @@ serve(
 	g_autoptr(AxisLibrary) library = NULL;
 	g_autoptr(AxisStorage) storage = NULL;
 	AxisWebHealth *health = NULL;
+	AxisWebDatabase *database_ui = NULL;	/* the shell's: freed with @web */
 	Probes probes;
 	Serving serving;
 	guint sigint_id;
@@ -1472,6 +1475,9 @@ serve(
 	/* What the schema check at start found, for an administrator: a page,
 	 * and a notice while there is something to say. */
 	axis_web_schema_register(web, schema, g_get_real_time() / G_USEC_PER_SEC);
+	/* The Database page under System: health, server, pool, the longest
+	 * open transaction, read when it is opened. */
+	database_ui = axis_web_database_register(web, pool, schema);
 	/* /metrics, only when a metrics token is configured. */
 	axis_web_metrics_register(metrics, web, pool);
 	axis_web_hub_install(hub, web, auth);
@@ -1573,6 +1579,7 @@ serve(
 	 * changes still queued are written, while the pool is certainly
 	 * there. */
 	axis_web_auth_stop(auth);
+	axis_web_database_stop(database_ui);
 	axis_web_settings_stop(web_settings);
 	axis_web_jobs_stop(jobs_ui);
 	/* Files being played are cut off; their openings are bounded by the
@@ -1836,6 +1843,48 @@ healthcheck(AxisConfig *config)
 	return 0;
 }
 
+/*
+ * --check-database: the read-only check of axis-database-check.h, against
+ * the database the configuration names, while a daemon serves or not.  It
+ * takes no lock, migrates nothing, listens on nothing and writes nothing;
+ * the report goes to standard output, the log to standard error.  Exit
+ * status 0: nothing found; 1: findings; 2: it could not check, or not all.
+ */
+static int
+check_database(
+	AxisConfig  *config,
+	const gchar *config_path,
+	gchar      **envp
+){
+	g_autoptr(AxisDatabaseCheckReport) report = NULL;
+	g_autoptr(AxisDbPool) pool = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+
+	if ((config_path != NULL && !axis_config_load_file(config, config_path, &error)) ||
+	    !axis_config_apply_environment(config, envp, &error) ||
+	    !axis_config_check_required(config, &error)) {
+		g_printerr("axisd: %s\n", error->message);
+		return AXIS_DATABASE_CHECK_NOT_CHECKED;
+	}
+	axis_log_init(axis_config_get_log_level(config));
+	axis_log_set_format(axis_config_get_log_format(config));
+
+	/* Two connections: one for the reading, one for a pool that replaces a
+	 * connection lost on the way. */
+	if (axis_db_url_check(axis_config_get_database_url(config), &error))
+		pool = axis_db_pool_new_full(axis_config_get_database_url(config), 2,
+			axis_config_get_database_statement_timeout(config) * 1000,
+			axis_config_get_database_lock_timeout(config) * 1000, &error);
+	if (pool == NULL)
+		report = axis_database_check_report_not_run(error->message);
+	else
+		report = axis_database_check_run(pool, NULL);
+	text = axis_database_check_report_text(report);
+	g_print("%s", text);
+	return axis_database_check_report_status(report);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1855,6 +1904,7 @@ main(int argc, char **argv)
 	g_autofree gchar *check_address = NULL;
 	g_autofree gchar *check_save = NULL;
 	gboolean check_excerpts = FALSE;
+	gboolean check_db = FALSE;
 	int status;
 	GOptionEntry entries[] = {
 		{ "config", 'c', 0, G_OPTION_ARG_FILENAME, &config_path,
@@ -1878,6 +1928,10 @@ main(int argc, char **argv)
 		  "With --check-definition: print an excerpt of each row read", NULL },
 		{ "save", 0, 0, G_OPTION_ARG_FILENAME, &check_save,
 		  "With --check-definition: write the site's answers into DIR, to make a fixture of", "DIR" },
+		{ "check-database", 0, 0, G_OPTION_ARG_NONE, &check_db,
+		  "Check the database and the disks, read only, beside a running daemon or without one: orphaned jobs, "
+		  "files that no row records, rows that point at nothing, volumes without a marker; exit 0 when nothing "
+		  "is found, 1 when something is, 2 when it could not check", NULL },
 		{ NULL, 0, 0, G_OPTION_ARG_NONE, NULL, NULL, NULL }
 	};
 
@@ -1908,6 +1962,8 @@ main(int argc, char **argv)
 		}
 		return healthcheck(config);
 	}
+	if (check_db)
+		return check_database(config, config_path, envp);
 	if (check_definition != NULL) {
 		/* A developer's or an administrator's check, not the daemon: only
 		 * the outbound binding is taken from the settings (no secret is read

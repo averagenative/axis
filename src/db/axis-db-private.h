@@ -137,6 +137,24 @@ axis_db_pool_scrub(
 	const gchar *text
 );
 
+/* What a connection attempt that ran out of time says, before the time it
+ * waited: axis_db_error_trouble() reads it as no answer. */
+#define AXIS_DB_NO_ANSWER_WITHIN "no answer within"
+
+/* What the system says of a write that found the disk full; PostgreSQL
+ * quotes it in the message of SQLSTATE 53100 (disk_full). */
+#define AXIS_DB_DISK_FULL_TEXT   "No space left on device"
+#define AXIS_DB_DISK_FULL_STATE  "53100"
+
+/* Notes that the server refused a statement or a connection because its
+ * disk is full (axis_db_pool_get_usage(), axis_db_pool_get_disk_full_text()):
+ * @text is the message, scrubbed of the password.  Any thread. */
+void
+axis_db_pool_note_disk_full(
+	AxisDbPool  *self,
+	const gchar *text
+);
+
 /* The pool's URL as axis_config_redact_url() renders it.  Owned by the
  * pool. */
 const gchar *

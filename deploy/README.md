@@ -1519,6 +1519,44 @@ not been tested for Axis. Checksums catch a damaged page when it is read;
 they do not replace a backup. Point-in-time recovery needs WAL archiving,
 which the examples do not set up; PostgreSQL's documentation describes it.
 
+## Checking the database
+
+`axisd --check-database` checks that the database and the disks agree:
+jobs that no daemon holds or that name a record that is gone, files in a
+recycle folder or temporary files in a library folder that no row records,
+rows that point at nothing, and disks without their marker. It is read only:
+it changes no row and no file, repairs nothing, takes no lock, listens on
+nothing, and writes nothing to the container's filesystem, so it runs beside
+the daemon that serves and with a read-only root filesystem. Run it in the
+daemon's own container, so that it reads the same configuration (the
+environment, the configuration file, the secrets from files) and sees the
+disks at the same paths:
+
+```sh
+docker compose exec axis axisd --check-database          # Compose
+kubectl -n axis exec deploy/axisd -- axisd --check-database   # Kubernetes
+podman exec axis axisd --check-database                  # Quadlet and the run examples
+```
+
+The report goes to standard output, one line for each finding, and the log
+to standard error. The exit status says what it found:
+
+| Status | Meaning |
+| --- | --- |
+| `0` | It looked at everything and found nothing. |
+| `1` | It found something; the report lists each finding. |
+| `2` | It could not check: no database URL, a database it cannot reach or at another schema version, or a part it could not look at (a disk not mounted, a disk that did not answer within 5 minutes) while the rest held nothing. |
+
+Each statement runs in a read-only transaction of its own and gives up
+after 2 seconds behind another session's lock, so a check during a backup or
+a `VACUUM FULL` reports that part as not read instead of waiting. A disk is
+read only when its marker shows it is the volume, and never through a
+symbolic link or into another filesystem. [Check the
+database](../docs/14-back-up-restore-and-repair-the-database.md#check-the-database)
+lists each kind of finding and what to do about it. The **Database** page
+under **System** shows the database's health, its server, Axis's
+connections and its longest open transaction.
+
 ## SELinux
 
 On a host with SELinux enforcing (Fedora, for instance), a bind mount from

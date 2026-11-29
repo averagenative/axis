@@ -384,6 +384,10 @@ axis_db_pool_get_answer_grace(AxisDbPool *self);
  * @waiting: callers waiting for a connection right now
  * @wait_timeouts: waits for a connection that ran out (the acquire timeout,
  *   or a bounded caller's deadline) since the pool was made
+ * @disk_full: statements and connections the server refused because its
+ *   disk is full (SQLSTATE 53100, or the system's "No space left on device"
+ *   in its message) since the pool was made
+ * @disk_full_at_us: when the last of those was, g_get_real_time(); 0: never
  *
  * One reading, all taken at the same moment.
  */
@@ -394,6 +398,8 @@ typedef struct
 	guint   idle;
 	guint   waiting;
 	guint64 wait_timeouts;
+	guint64 disk_full;
+	gint64  disk_full_at_us;
 } AxisDbPoolUsage;
 
 void
@@ -401,6 +407,16 @@ axis_db_pool_get_usage(
 	AxisDbPool      *self,
 	AxisDbPoolUsage *usage
 );
+
+/**
+ * axis_db_pool_get_disk_full_text:
+ *
+ * Returns: (transfer full) (nullable): what the server said the last time
+ *   it refused something because its disk is full (without the password),
+ *   or %NULL when it never did since the pool was made
+ */
+gchar *
+axis_db_pool_get_disk_full_text(AxisDbPool *self);
 
 /**
  * axis_db_pool_transact:

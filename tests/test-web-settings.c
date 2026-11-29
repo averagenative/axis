@@ -17,6 +17,7 @@
 
 #include "axis-test-db.h"
 #include "axis-test-jobs.h"
+#include "axis-test-relay.h"
 #include "axis-test-web.h"
 #include "core/axis-error.h"
 #include "core/axis-module.h"
@@ -27,7 +28,9 @@
 #include "web/axis-web.h"
 #include "web/axis-web-auth.h"
 #include "core/axis-log.h"
+#include "db/axis-db-conn.h"
 #include "db/axis-db-schema.h"
+#include "web/axis-web-database.h"
 #include "web/axis-web-schema.h"
 #include "web/axis-web-settings.h"
 #include "web/axis-web-theme.h"
@@ -87,6 +90,8 @@ typedef struct
 	guint16             port;
 	gchar              *admin;
 	gchar              *viewer;
+	AxisTestRelay      *relay;	/* a test's way to the database, when it has one */
+	AxisDbPool         *relayed;	/* a pool through @relay */
 } Fixture;
 
 static gboolean
@@ -224,6 +229,10 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	while (g_main_context_iteration(NULL, FALSE))
 		;
 	axis_web_free(fx->web);
+	if (fx->relayed != NULL)
+		axis_db_pool_free(fx->relayed);
+	if (fx->relay != NULL)
+		axis_test_relay_free(fx->relay);
 	axis_web_settings_free(fx->web_settings);
 	axis_web_auth_free(fx->auth);
 	g_object_unref(fx->server);
@@ -870,6 +879,165 @@ test_schema_page(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/* ── The Database page ──────────────────────────────────────────── */
+
+/* Spec (database): the page says how the database is doing: its health,
+ * the server, the pool and the longest open transaction, to an
+ * administrator only; System lists it. */
+static void
+test_database_page(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisDbSchemaReport) report = NULL;
+	g_autoptr(GPtrArray) facts = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GError) error = NULL;
+	AxisTestReply reply;
+	AxisDbConn *conn;
+
+	SKIP_WITHOUT_DB(fx);
+	g_ptr_array_add(facts, g_strdup("table\tfilm"));
+	report = axis_db_schema_compare("table\tfilm\n", facts, AXIS_DB_SCHEMA_STRICT);
+	axis_web_database_register(fx->web, fx->pool, report);
+
+	/* Another session's transaction, open while the page is read. */
+	conn = axis_db_pool_acquire(fx->pool, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_true(axis_db_conn_exec(conn, "SELECT count(*) FROM setting", 0, NULL, NULL, &error));
+	g_assert_no_error(error);
+	reply = get_as(fx, fx->admin, AXIS_WEB_DATABASE_PATH);
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(fx->pool, conn);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<h1>Database</h1><p class=\"page-intro\">");
+	assert_contains(reply.body, "id=\"database-health\" class=\"badge badge-succeeded\">Answering</span>");
+	assert_contains(reply.body, "The database answered in");
+	assert_contains(reply.body, "<dt>PostgreSQL</dt>");
+	assert_contains(reply.body, "<dt>Data checksums</dt>");
+	assert_contains(reply.body, "<dt>Schema version</dt>");
+	assert_contains(reply.body, ", as this version of Axis expects</dd>");
+	assert_contains(reply.body, "At this start the schema check found every object the migrations make (1).");
+	assert_contains(reply.body, "href=\"" AXIS_WEB_SCHEMA_PATH "\">Open Database schema</a>");
+	assert_contains(reply.body, "Axis&#39;s connections");
+	assert_contains(reply.body, "<dt>In use</dt>");
+	assert_contains(reply.body, "Longest open transaction");
+	assert_contains(reply.body, "<dt>Program</dt><dd>Axis</dd>");
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->viewer, AXIS_WEB_DATABASE_PATH);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	/* In the System row of an administrator's pages, not a viewer's. */
+	reply = get_as(fx, fx->admin, "/admin/settings");
+	assert_contains(reply.body, "href=\"" AXIS_WEB_DATABASE_PATH "\"");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/");
+	assert_lacks(reply.body, AXIS_WEB_DATABASE_PATH);
+	axis_test_reply_clear(&reply);
+}
+
+/* Spec (database): a refusal for a full disk is "Disk full", while the
+ * server still answers reads. */
+static void
+test_database_disk_full(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisTestReply reply;
+	AxisDbConn *conn;
+
+	SKIP_WITHOUT_DB(fx);
+	axis_web_database_register(fx->web, fx->pool, NULL);
+	/* What PostgreSQL answers when it cannot extend a table's file. */
+	conn = axis_db_pool_acquire(fx->pool, &error);
+	g_assert_no_error(error);
+	axis_db_test_fault("INSERT INTO made_up_shelf", 0, 1, AXIS_DB_TEST_FAULT_REFUSE, "53100");
+	g_assert_false(axis_db_conn_exec(conn, "INSERT INTO made_up_shelf VALUES (1)", 0, NULL, NULL, &error));
+	g_assert_cmpint(axis_db_error_trouble(error), ==, AXIS_DB_TROUBLE_DISK_FULL);
+	axis_db_test_fault(NULL, 0, 0, AXIS_DB_TEST_FAULT_REFUSE, NULL);
+	axis_db_pool_release(fx->pool, conn);
+
+	reply = get_as(fx, fx->admin, AXIS_WEB_DATABASE_PATH);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "id=\"database-health\" class=\"badge badge-failed\">Disk full</span>");
+	assert_contains(reply.body, "The database could not write, its disk being full: ");
+	assert_contains(reply.body, "1 refusal of this kind since Axis started");
+	assert_contains(reply.body, "It still answers reads now");
+	assert_contains(reply.body, "Give the database&#39;s volume more room.");
+	/* The rest is read as usual. */
+	assert_contains(reply.body, "<dt>PostgreSQL</dt>");
+	axis_test_reply_clear(&reply);
+}
+
+/* A pool of the test's database through a relay (fx->relay). */
+static AxisDbPool *
+relayed_pool(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *url = NULL;
+
+	fx->relay = axis_test_relay_new(axis_test_db_get_host(fx->db), axis_test_db_get_port(fx->db));
+	url = axis_test_db_url_via(fx->db, axis_test_relay_get_port(fx->relay), "connect_timeout=2");
+	fx->relayed = axis_db_pool_new(url, 2, &error);
+	g_assert_no_error(error);
+	return fx->relayed;
+}
+
+/* Spec (database): a server that turns the connection away is "Refused",
+ * and the page answers at once. */
+static void
+test_database_refused(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+
+	SKIP_WITHOUT_DB(fx);
+	axis_web_database_register(fx->web, relayed_pool(fx), NULL);
+	/* Nothing listens at the address any more. */
+	axis_test_relay_free(fx->relay);
+	fx->relay = NULL;
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*database connection*");
+
+	reply = get_as(fx, fx->admin, AXIS_WEB_DATABASE_PATH);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "id=\"database-health\" class=\"badge badge-failed\">Refused</span>");
+	assert_contains(reply.body, "The database turned the connection away: ");
+	assert_contains(reply.body, "PostgreSQL is stopped or restarting");
+	assert_contains(reply.body, "Not read: the database did not answer.");
+	/* The pool is read without the database. */
+	assert_contains(reply.body, "<dt>Connections at most</dt><dd>2</dd>");
+	assert_lacks(reply.body, axis_test_db_get_password(fx->db));
+	axis_test_reply_clear(&reply);
+}
+
+/* Spec (database): a server that says nothing is "No answer", within the
+ * page's bound and not later. */
+static void
+test_database_no_answer(Fixture *fx, gconstpointer data)
+{
+	AxisWebDatabase *page;
+	AxisTestReply reply;
+	gint64 began;
+	guint i;
+
+	SKIP_WITHOUT_DB(fx);
+	page = axis_web_database_register(fx->web, relayed_pool(fx), NULL);
+	axis_web_database_set_read_timeout(page, 1500);
+	/* Every connection made goes silent, and so does the one the pool has. */
+	axis_test_relay_hold_new(fx->relay, TRUE);
+	for (i = 1; i <= axis_test_relay_count(fx->relay); i++)
+		axis_test_relay_stall(fx->relay, i, TRUE);
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*database*");
+
+	began = g_get_monotonic_time();
+	reply = get_as(fx, fx->admin, AXIS_WEB_DATABASE_PATH);
+	g_assert_cmpint(g_get_monotonic_time() - began, <, 6 * G_USEC_PER_SEC);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "id=\"database-health\" class=\"badge badge-failed\">No answer</span>");
+	assert_contains(reply.body, "Nothing came back from the database within ");
+	assert_contains(reply.body, "The server is paused or too busy to answer");
+	axis_test_reply_clear(&reply);
+	for (i = 1; i <= axis_test_relay_count(fx->relay); i++)
+		axis_test_relay_stall(fx->relay, i, FALSE);
+}
+
 /* Spec (outbound-binding): The state is shown, and what is not covered */
 static void
 test_outbound_page(Fixture *fx, gconstpointer data)
@@ -1456,6 +1624,10 @@ main(int argc, char **argv)
 
 	ADD("outbound/page", test_outbound_page);
 	ADD("schema/page", test_schema_page);
+	ADD("database/page", test_database_page);
+	ADD("database/disk-full", test_database_disk_full);
+	ADD("database/refused", test_database_refused);
+	ADD("database/no-answer", test_database_no_answer);
 
 	g_test_add("/web/settings/back-to-place", Fixture, NULL, fixture_setup, test_back_to_place, fixture_teardown);
 

@@ -93,10 +93,13 @@ static const struct
 	{ AXIS_NAV_GROUP_SYSTEM, "System" }
 };
 
-/* The shell's own pages: the users page comes with the accounts. */
+/* The shell's own pages: the users page comes with the accounts; the
+ * Database page with the daemon's pool (axis-web-database.h), and from it
+ * Database schema. */
 static const AxisNavEntry shell_entries[] = {
 	{ "Users", "/admin/users", 20, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
 	{ "Reverse proxies", "/admin/proxies", 21, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
+	{ "Database", "/admin/database", 32, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
 
