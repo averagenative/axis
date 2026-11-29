@@ -415,13 +415,17 @@ check_kept(
 	}
 	for (i = 0; target->existing != NULL && i < target->existing->len; i++) {
 		const AxisImportExisting *existing = g_ptr_array_index(target->existing, i);
+		/* The one test; the setting is the quality decision's (a person's
+		 * grab with the profile set aside passes it), the marks are here. */
+		AxisLibraryRelease refusal = axis_library_release_may_replace(FALSE, existing->kept,
+			existing->kept_from != NULL);
 
-		if (existing->kept && !ticked(target, existing->library_file_id)) {
-			/* Kept because it was brought over: no person keeps it by hand. */
-			if (existing->kept_from != NULL) {
-				g_autofree gchar *why = g_strdup_printf("The movie's file in the library is kept as it was migrated "
-					"from %s, and this release was not grabbed with the tick to replace it: import it anyway to "
-					"replace it, or dismiss this import.", existing->kept_from);
+		if (axis_library_release_needs_tick(refusal) && !ticked(target, existing->library_file_id)) {
+			/* Brought over: no person keeps it by hand. */
+			if (refusal == AXIS_LIBRARY_RELEASE_BROUGHT) {
+				g_autofree gchar *why = g_strdup_printf("The movie's file in the library was brought over from %s and "
+					"is not upgraded automatically, and this release was not grabbed with the tick to replace it: "
+					"import it anyway to replace it, or dismiss this import.", existing->kept_from);
 
 				block(verdict, film, "kept_by_hand", TRUE, why);
 			} else {
@@ -478,6 +482,10 @@ check_quality(
 	context.title = &title;
 	context.protocol = AXIS_QUALITY_PROTOCOL_ANY;
 	context.now_us = expect->now_us;
+	/* Settings, Better releases: with "never" nothing is an upgrade over the
+	 * file on disk; a grab a person made with the profile set aside passes
+	 * that as it passes the profile's own "no upgrades" (by_hand()). */
+	context.upgrades_never = expect->settings == NULL || expect->settings->upgrades_never;
 	if (best != NULL) {
 		memset(&disk, 0, sizeof(disk));
 		disk.quality = best->quality;
@@ -1086,10 +1094,13 @@ unit_quality(
 	} else {
 		for (i = 0; unit->existing != NULL && i < unit->existing->len; i++) {
 			const AxisImportExisting *existing = g_ptr_array_index(unit->existing, i);
+			/* The one test, as for a film (check_kept()). */
+			AxisLibraryRelease refusal = axis_library_release_may_replace(FALSE, existing->kept,
+				existing->kept_from != NULL);
 
-			if (existing->kept && !ticked(target, existing->library_file_id)) {
-				g_autofree gchar *how = existing->kept_from != NULL ? g_strdup_printf("kept as it was migrated "
-					"from %s", existing->kept_from) : g_strdup("kept by hand");
+			if (axis_library_release_needs_tick(refusal) && !ticked(target, existing->library_file_id)) {
+				g_autofree gchar *how = refusal == AXIS_LIBRARY_RELEASE_BROUGHT ? g_strdup_printf("brought over "
+					"from %s and not upgraded automatically", existing->kept_from) : g_strdup("kept by hand");
 				g_autofree gchar *why = g_strdup_printf("The file of %s in the library is %s, and this "
 					"release was not grabbed with the tick to replace it: import it anyway to replace it, or dismiss "
 					"this import.", unit->label, how);
@@ -1117,6 +1128,10 @@ unit_quality(
 	context.title = &title;
 	context.protocol = AXIS_QUALITY_PROTOCOL_ANY;
 	context.now_us = expect->now_us;
+	/* As a film's (check_quality()): with "never" nothing is an upgrade over
+	 * an episode's file, unless a person grabbed it with the profile set
+	 * aside. */
+	context.upgrades_never = expect->settings == NULL || expect->settings->upgrades_never;
 	if (worst != NULL) {
 		memset(&disk, 0, sizeof(disk));
 		disk.quality = worst->quality;

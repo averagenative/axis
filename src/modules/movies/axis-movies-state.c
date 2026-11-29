@@ -164,6 +164,8 @@ axis_movie_rules_init(
 	axis_movies_today(now_us, rules->today);
 	rules->released_after_days = 90;
 	rules->give_up_after_s = 6 * 3600;
+	/* Better releases' default. */
+	rules->upgrades_never = TRUE;
 }
 
 /* @date ("YYYY-MM-DD") plus @days, or %NULL when @date is not a date. */
@@ -438,25 +440,39 @@ axis_movie_derive_attention(
 	} else if (facts->n_files > 0) {
 		gboolean unknown_source = facts->file_quality == AXIS_QUALITY_UNKNOWN &&
 			facts->file_resolution != AXIS_RELEASE_RESOLUTION_NONE;
+		/* The one test of whether another release may replace it by itself
+		 * (brought-over-not-kept): the search's load() asks the same. */
+		AxisLibraryRelease refusal = axis_library_release_may_replace(rules->upgrades_never, facts->kept_by != NULL,
+			facts->kept_brought);
 
-		if (facts->kept_by != NULL && facts->kept_brought) {
-			/* Kept because it was brought over (import-from-arr): no person
-			 * chose that, so none is named. */
+		if (refusal == AXIS_LIBRARY_RELEASE_BROUGHT) {
+			/* Brought over (import-from-arr): not upgraded automatically, by
+			 * no person's choice, so none is named.  While Settings say
+			 * never, nothing is upgraded automatically, and only where it
+			 * came from is said. */
 			state = AXIS_MOVIE_IN_LIBRARY;
-			why = g_strdup_printf("In the library%s%s. Migrated from Radarr; Axis does not replace it. Let Axis "
-				"upgrade it again under Files, or replace it yourself from a manual search.",
+			why = g_strdup_printf("In the library%s%s. %s",
 				facts->file_quality != AXIS_QUALITY_UNKNOWN ? " as " : "",
-				facts->file_quality != AXIS_QUALITY_UNKNOWN ? axis_quality_label(facts->file_quality) : "");
-		} else if (facts->kept_by != NULL) {
+				facts->file_quality != AXIS_QUALITY_UNKNOWN ? axis_quality_label(facts->file_quality) : "",
+				rules->upgrades_never ? "Brought over from Radarr." : "Brought over from Radarr: not upgraded "
+				"automatically. Let Axis upgrade it again under Files, or replace it yourself from a manual search.");
+		} else if (refusal == AXIS_LIBRARY_RELEASE_KEPT) {
 			/* Kept by hand (a forced grab's file, or one a person keeps): no
 			 * upgrade is wanted for it, whatever the cutoff says, until a
 			 * person lets it go (add-force-grab-and-assign). */
 			state = AXIS_MOVIE_IN_LIBRARY;
-			why = g_strdup_printf("In the library%s%s, kept by hand by %s: it is not upgraded by itself. Let Axis "
-				"upgrade it again under Files, or replace it yourself from a manual search.",
+			why = g_strdup_printf("In the library%s%s, kept by hand by %s: it is not upgraded by itself. %s",
 				facts->file_quality != AXIS_QUALITY_UNKNOWN ? " as " : "",
 				facts->file_quality != AXIS_QUALITY_UNKNOWN ? axis_quality_label(facts->file_quality) : "",
-				facts->kept_by);
+				facts->kept_by, rules->upgrades_never ? "Stop keeping it under Files, or replace it yourself from a "
+				"manual search." : "Let Axis upgrade it again under Files, or replace it yourself from a manual search.");
+		} else if (refusal == AXIS_LIBRARY_RELEASE_NEVER) {
+			/* Settings: no file Axis has is replaced by itself. */
+			state = AXIS_MOVIE_IN_LIBRARY;
+			why = unknown_source ? g_strdup_printf("In the library as %s: its name states no source.",
+				axis_quality_unknown_source_label(facts->file_resolution)) :
+				g_strdup_printf("In the library%s%s.", facts->file_quality != AXIS_QUALITY_UNKNOWN ? " as " : "",
+				facts->file_quality != AXIS_QUALITY_UNKNOWN ? axis_quality_label(facts->file_quality) : "");
 		} else if (facts->monitored && facts->profile_upgrades && facts->file_quality != AXIS_QUALITY_UNKNOWN &&
 		    facts->profile_cutoff != AXIS_QUALITY_UNKNOWN &&
 		    axis_quality_compare(facts->file_quality, facts->profile_cutoff) < 0) {
@@ -518,14 +534,15 @@ axis_movie_derive_attention(
 	 * state is what it is, and the reason says that nothing is searched for.
 	 * A movie that is only wanted says nothing else: what a wanted movie's
 	 * reason says of the next search is not so for it.
-	 * A movie whose file was brought over and is kept says nothing of the
-	 * hold: its reason says already that the file was migrated and is not
-	 * replaced, and no search waits for it, so "until you start searching"
-	 * would promise something that starting does not do. */
+	 * A movie whose file no release may replace by itself (brought over and
+	 * not let go of, or every file while Settings say never) says nothing of
+	 * the hold: no search waits for it, so "until you start searching" would
+	 * promise something that starting does not do. */
 	if (axis_movie_hold_stops(facts->search_hold) && state != AXIS_MOVIE_DOWNLOADING &&
 	    state != AXIS_MOVIE_TO_IMPORT && state != AXIS_MOVIE_SEARCHING &&
-	    !(state == AXIS_MOVIE_IN_LIBRARY && facts->n_files > 0 && facts->kept_by != NULL && facts->kept_brought &&
-	      strcmp(facts->search_hold, AXIS_MOVIE_HOLD_BROUGHT) == 0)) {
+	    !(state == AXIS_MOVIE_IN_LIBRARY && facts->n_files > 0 && strcmp(facts->search_hold, AXIS_MOVIE_HOLD_BROUGHT) == 0 &&
+	      axis_library_release_may_replace(rules->upgrades_never, facts->kept_by != NULL, facts->kept_brought) !=
+	      AXIS_LIBRARY_RELEASE_MAY && (facts->kept_by == NULL || facts->kept_brought))) {
 		gchar *held = state == AXIS_MOVIE_WANTED || why == NULL ? g_strdup(axis_movie_hold_sentence(facts->search_hold)) :
 			g_strdup_printf("%s %s", why, axis_movie_hold_sentence(facts->search_hold));
 

@@ -246,6 +246,9 @@ cursor_parse(
 	" WHEN coalesce(idl.state, iow.state) IN ('waiting', 'running') THEN 'to_import'" \
 	" WHEN sj.dedupe_key IS NOT NULL THEN 'searching'" \
 	" WHEN fl.n > 0 THEN CASE" \
+	/* A kept file (by hand, or brought over) wants no upgrade, as on the \
+	 * film's page (axis_library_release_may_replace()). */ \
+	"   WHEN fl.kept THEN 'in_library'" \
 	"   WHEN m.monitored AND p.upgrades AND fl.best > 0 AND fl.best % 2 = 0 AND p.cutoff > 0" \
 	"     AND fl.best < 2 * p.cutoff THEN 'upgrade_wanted'" \
 	"   WHEN fl.best % 2 = 1 AND m.monitored AND p.upgrades AND p.upgrade_unknown AND p.cutoff_source" \
@@ -295,7 +298,8 @@ cursor_parse(
 	"    AND nx.owner_id = ii.owner_id AND nx.id > ii.id)) iow ON iow.owner_id = m.id" \
 	" LEFT JOIN (SELECT f.movie_id, count(*) AS n, coalesce(max(CASE" \
 	"     WHEN array_position($7::text[], f.quality) IS NOT NULL THEN 2 * array_position($7::text[], f.quality)" \
-	"     ELSE coalesce(($9::integer[])[array_position($8::text[], f.resolution)], 0) END), 0) AS best" \
+	"     ELSE coalesce(($9::integer[])[array_position($8::text[], f.resolution)], 0) END), 0) AS best," \
+	"   bool_or(f.kept) AS kept" \
 	/* (Each film's file looked up by its id, which OFFSET 0 holds the planner \
 	 * to: joined as two tables, it walked the whole file index, every \
 	 * series' and every other file's entries among the films'.) */ \
@@ -372,8 +376,12 @@ state_params_init(
 
 	memset(params, 0, sizeof(*params));
 	params->owned = g_ptr_array_new_with_free_func(g_free);
+	axis_movies_get_rules(self, &rules);
 
-	/* The profiles, each checked as the facts query's reader checks it. */
+	/* The profiles, each checked as the facts query's reader checks it.  A
+	 * profile upgrades only while Settings let the profiles decide (Better
+	 * releases): with "never" no film is wanted for an upgrade, as
+	 * axis_movie_derive() says. */
 	if (!axis_db_conn_exec(conn, "SELECT id, format, definition FROM quality_profile ORDER BY id", 0, NULL,
 	        &result, error))
 		return FALSE;
@@ -390,7 +398,7 @@ state_params_init(
 		ok = axis_quality_stored_check((gint)format, axis_db_result_get_text(result, i, 2), &parsed, &unusable);
 		g_ptr_array_add(cols[0], g_strdup(axis_db_result_get_text(result, i, 0)));
 		g_ptr_array_add(cols[1], g_strdup(ok ? "true" : "false"));
-		g_ptr_array_add(cols[2], g_strdup(ok && parsed.upgrades ? "true" : "false"));
+		g_ptr_array_add(cols[2], g_strdup(ok && parsed.upgrades && !rules.upgrades_never ? "true" : "false"));
 		g_ptr_array_add(cols[3], g_strdup(ok && parsed.upgrade_unknown ? "true" : "false"));
 		g_ptr_array_add(cols[4], g_strdup_printf("%u", ok ? (guint)parsed.cutoff : 0u));
 		g_ptr_array_add(cols[5], g_strdup(ok && axis_quality_above_unknown(parsed.cutoff,
@@ -421,7 +429,6 @@ state_params_init(
 	}
 	params->values[9] = keep(params, plain_array(attention));
 
-	axis_movies_get_rules(self, &rules);
 	params->values[10] = keep(params, g_strdup(rules.today));
 	params->values[11] = keep(params, g_strdup_printf("%d", MAX(rules.released_after_days, 0)));
 

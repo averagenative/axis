@@ -34,6 +34,7 @@
 
 #include "core/axis-size.h"
 #include "db/axis-db-conn.h"
+#include "library/axis-library-keep.h"
 #include "probe/axis-probe-model.h"
 #include "storage/axis-volume-guard.h"
 
@@ -82,6 +83,10 @@ typedef struct
 	gint              runtime_tolerance;	/* percent */
 	gboolean          torrents_remove;	/* import.torrents_after is "remove" */
 	gboolean          move;		/* import.take_files is "move" */
+	/* quality.upgrades is "never" (axis_library_upgrades_never()): a file
+	 * on disk is replaced only by a grab a person made with the profile set
+	 * aside, or by their "import anyway" */
+	gboolean          upgrades_never;
 } AxisImportSettings;
 
 void

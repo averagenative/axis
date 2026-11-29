@@ -255,13 +255,18 @@ axis_tv_state_severity(AxisTvState state);
  * @now_us: the time
  * @air_delay_s: tv.air_delay
  * @give_up_after_s: tv.give_up_after
+ * @upgrades_never: quality.upgrades is "never" (axis_library_upgrades_never(),
+ *   the default; also axis_tv_rules_init()'s): no episode with a file wants
+ *   an upgrade, whatever its series' profile says, and no automatic search
+ *   takes a release that would replace one
  */
 typedef struct
 {
-	gchar  today[11];
-	gint64 now_us;
-	gint64 air_delay_s;
-	gint64 give_up_after_s;
+	gchar    today[11];
+	gint64   now_us;
+	gint64   air_delay_s;
+	gint64   give_up_after_s;
+	gboolean upgrades_never;
 } AxisTvRules;
 
 void
@@ -706,11 +711,14 @@ axis_tv_episode_aired(
 	gint64              *from
 );
 
-/* Whether an episode with a file is below its profile's cutoff. */
+/* Whether an episode with a file is below its profile's cutoff and another
+ * release may replace its file by itself (axis_library_release_may_replace():
+ * @rules' Better releases, and the file's marks). */
 gboolean
 axis_tv_episode_upgradable(
 	const AxisTvEpisode *episode,
-	const AxisTvSeries  *series
+	const AxisTvSeries  *series,
+	const AxisTvRules   *rules
 );
 
 /* Whether a grab of the episode is in flight (open, or a download Axis gave

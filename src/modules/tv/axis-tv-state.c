@@ -169,6 +169,8 @@ axis_tv_rules_init(
 	axis_tv_today(now_us, rules->today);
 	rules->air_delay_s = 3600;
 	rules->give_up_after_s = 6 * 3600;
+	/* Better releases' default. */
+	rules->upgrades_never = TRUE;
 }
 
 void
@@ -335,7 +337,8 @@ axis_tv_episode_aired(
 gboolean
 axis_tv_episode_upgradable(
 	const AxisTvEpisode *episode,
-	const AxisTvSeries  *series
+	const AxisTvSeries  *series,
+	const AxisTvRules   *rules
 ){
 	/* A file of unknown quality is not replaced by itself: nothing says a
 	 * release would be better.  One of an unknown source whose resolution is
@@ -343,10 +346,13 @@ axis_tv_episode_upgradable(
 	 * says an unknown source may be upgraded, as a film's is. */
 	if (episode->n_files == 0 || !series->profile_usable || !series->profile_upgrades)
 		return FALSE;
-	/* A file a person keeps by hand (a forced grab's, an assigned one) is not
-	 * upgraded by itself: the releases Axis would pick are the ones in doubt
-	 * (add-force-grab-and-assign).  A person lets it go on the series' page. */
-	if (episode->kept_by != NULL)
+	/* The one test (brought-over-not-kept): Settings say never; a file a
+	 * person keeps by hand (a forced grab's, an assigned one), whose releases
+	 * Axis would pick are the ones in doubt (add-force-grab-and-assign); or
+	 * one brought over and not let go of.  None is upgraded by itself; a
+	 * person lets a kept one go on the series' page. */
+	if (axis_library_release_may_replace(rules->upgrades_never, episode->kept_by != NULL, episode->kept_brought) !=
+	    AXIS_LIBRARY_RELEASE_MAY)
 		return FALSE;
 	if (episode->worst_quality == AXIS_QUALITY_UNKNOWN)
 		return episode->worst_resolution != AXIS_RELEASE_RESOLUTION_NONE && !episode->worst_converted &&
@@ -475,21 +481,24 @@ axis_tv_episode_derive_attention(
 		why = g_strdup(e->search_running ? "A search that holds it is running." : "A search that holds it is "
 			"queued.");
 	} else if (e->n_files > 0) {
-		if (e->monitored && axis_tv_episode_upgradable(e, s)) {
+		if (e->monitored && axis_tv_episode_upgradable(e, s, rules)) {
 			state = AXIS_TV_UPGRADE_WANTED;
 			why = g_strdup_printf("In the library as %s, below the cutoff of its quality profile (%s): a better release is "
 				"sought.", quality_text(e), axis_quality_label(s->profile_cutoff));
 		} else if (e->kept_by != NULL && e->kept_brought) {
-			/* Kept because it was brought over (import-from-arr): no person
-			 * chose that, so none is named. */
+			/* Brought over (import-from-arr): not upgraded automatically, by no
+			 * person's choice, so none is named.  While Settings say never,
+			 * nothing is upgraded automatically: only where it came from. */
 			state = AXIS_TV_IN_LIBRARY;
-			why = g_strdup_printf("In the library as %s. Migrated from Sonarr; Axis does not replace it. Let Axis "
-				"upgrade it again on its row.", quality_text(e));
+			why = g_strdup_printf("In the library as %s. %s", quality_text(e), rules->upgrades_never ?
+				"Brought over from Sonarr." : "Brought over from Sonarr: not upgraded automatically. Let Axis upgrade "
+				"it again on its row.");
 		} else if (e->kept_by != NULL) {
 			/* Kept by hand: said, with who and the way to let it go. */
 			state = AXIS_TV_IN_LIBRARY;
-			why = g_strdup_printf("In the library as %s. Kept by hand by %s: not upgraded by itself. Let Axis upgrade "
-				"it again on its row.", quality_text(e), e->kept_by);
+			why = g_strdup_printf("In the library as %s. Kept by hand by %s: not upgraded by itself. %s",
+				quality_text(e), e->kept_by, rules->upgrades_never ? "Stop keeping it on its row." :
+				"Let Axis upgrade it again on its row.");
 		} else {
 			state = AXIS_TV_IN_LIBRARY;
 			why = g_strdup_printf("In the library as %s.", quality_text(e));

@@ -495,6 +495,7 @@ axis_import_settings_read(
 
 		s->move = g_strcmp0(take, AXIS_IMPORT_TAKE_HARDLINK) != 0;
 	}
+	s->upgrades_never = axis_library_upgrades_never(self->settings);
 }
 
 void

@@ -407,7 +407,7 @@ override_codes_text(gchar **codes)
 	} names[] = {
 		{ "profile", "the quality profile check" },
 		{ "not_upgrade", "the upgrade check" },
-		{ "kept_by_hand", "the file being kept by hand" },
+		{ "kept_by_hand", "the file being kept by hand or brought over" },
 		{ "quality", "the quality check" },
 		{ "wrong_name", "the name check" },
 		{ "probe_tool", "the file reading check" },
