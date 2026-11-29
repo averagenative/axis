@@ -45,7 +45,7 @@ You need:
    - **Search from**: when Axis may first search. A movie that is not out
      yet waits until its availability, as the setting **Minimum
      availability of a new movie** says.
-   - **Monitored**: Axis keeps looking for it and for upgrades.
+   - **Monitored**: Axis keeps looking for it and, if Better releases allows, for upgrades.
    - **Search now**: search as soon as you add it.
 
 4. Select **Add to Movies**. Axis shows "The movie was added." and, with
@@ -363,6 +363,13 @@ the import is blocked and you decide on the **Imports** page.
 
 ### A file that is kept by hand
 
+A file is kept by hand when you or Axis, at your request, marked it so: the
+file of a forced release, a file that you linked by hand, or a file where you
+selected **Keep it by hand**. A file that was brought over from Radarr or
+Sonarr is not kept by hand. It says "Brought over: not upgraded
+automatically", and a conversion treats it as any file. See
+[Migrate from Radarr and Sonarr](16-migrate-from-radarr-and-sonarr.md#what-happens-to-your-files-later).
+
 The file of a forced release is kept by hand. On the movie's page, the
 **Files of this movie** card says "From a release grabbed by force by ..."
 and "Kept by hand", and the movie's state says who keeps it. Axis does not
@@ -371,8 +378,11 @@ upgrade a file that is kept by hand: neither the scheduled search nor
 because Axis could not tell which releases are this movie, so Axis does not
 choose its replacement either.
 
-- To let Axis upgrade the file by the profile's rules again, select
-  **Let Axis upgrade it again** beside the file.
+- To let go of the file, select **Let Axis upgrade it again** beside it, or,
+  while **Better releases** is **Never replace a file Axis has with another
+  release**, **Stop keeping it by hand**. Axis then upgrades the file by
+  the profile's rules only while **Better releases** is **As each quality
+  profile says**.
 - To keep it by hand again, select **Keep it by hand**.
 - To replace a kept file yourself, use **Manual search** and grab a release
   by hand. Its confirmation names the file that it replaces.
@@ -446,6 +456,42 @@ the reasons under each release. Typical reasons are a quality the profile
 does not accept, a size outside the allowed range, a release too old for
 your Usenet provider's retention, or a name that does not match the movie.
 
+## Choose whether Axis replaces a file with a better release
+
+The setting **Better releases** decides whether Axis ever replaces a file it
+has with another release. Open **Settings**, find **Quality profiles**, and
+choose one of two values:
+
+| Value | What it means |
+| --- | --- |
+| **Never replace a file Axis has with another release** (default) | Once a movie or an episode has a file, Axis does not search for, grab, or import another release of it by itself. This holds whatever the quality profile says, and for a proper or a repack too. |
+| **As each quality profile says** | A quality profile that upgrades replaces a file below its cutoff with a better release. |
+
+The default is **Never** for a new installation and for an installation that
+you upgraded, because the setting has no stored value until you change it.
+If you relied on profile upgrades, set it to **As each quality profile
+says**.
+
+While the setting is **Never**:
+
+- A title without a file is searched for as before.
+- No scheduled search, **Search now**, search after you approve a request or
+  change a profile, one-click **Grab** or **Grab it anyway**, and no import
+  of a grab that Axis made takes another release for a title that has a
+  file. Axis has no RSS feature, so no other path exists.
+- No movie or episode shows **Upgrade wanted**.
+- The quality profile editor says that the upgrade rules are switched off,
+  with a link, **Better releases in Settings**.
+- You can still replace a file yourself. **Manual search** lists the
+  releases as rejected, with the reason that Axis never replaces a file it
+  has. **Grab this one** takes the release you choose, with the profile set
+  aside, and its confirmation names the file that it replaces. After the
+  download, the import replaces the file.
+
+A file that is kept by hand or brought over from Radarr or Sonarr is
+protected further: replacing it needs the tick that names the file. See
+[A file that is kept by hand](#a-file-that-is-kept-by-hand).
+
 ## Follow it to the library
 
 The movie's page says what is happening to it under its state: a search
@@ -510,6 +556,7 @@ import changed. The Setup guide step **Media servers (Plex, Jellyfin)** connects
 | A search finds releases and every one is **Rejected** | Read **What you can do** under the state. Choose a profile marked "accepts this release" and select **Use this profile and search again**, or use **Grab it anyway** on a release you accept. To see every release and choose one, use **Manual search**. |
 | **Grab this one** says "the search that found it has expired: search again" | Select **Manual search again**, then grab the release from the new list. |
 | **Grab this one** shows **A download is in flight** | Another release of the movie is downloading. To take the release you chose instead, see [Replace a download in flight](#replace-a-download-in-flight). |
+| A movie with a file is never searched for a better release, and no movie says **Upgrade wanted** | **Better releases** is **Never replace a file Axis has with another release**, the default. Set it to **As each quality profile says**, or replace the file from **Manual search**. See [Choose whether Axis replaces a file with a better release](#choose-whether-axis-replaces-a-file-with-a-better-release). |
 | **Wanted** forever, last search found nothing | Check that an indexer is **Working** and that it covers movies. |
 | A search job is **Failed** on the **Jobs** page | Open the job and select **Retry job**. Axis runs that same job again, with its attempts counted from the start, and lists how the earlier run ended under **Earlier runs of this job**. If another job is already searching for the movie, **Retry job** names that job and runs nothing; follow that job instead. |
 | The download is done and the import is **Blocked** | Open the import. The **What resolves it** card offers **Import anyway** (tick "I checked: it is this movie"), **Import this file**, **Assign to it** for another movie, or **Dismiss (leave the download where it is)**. |

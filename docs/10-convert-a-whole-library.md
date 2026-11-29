@@ -41,9 +41,9 @@ You need:
 3. In **Conversion profile**, choose the profile in **Convert with**.
 4. In **Files Axis keeps**, decide whether to tick **Also convert files
    Axis keeps**. It is off by default. Axis keeps a file when you keep it by
-   hand, and keeps nearly every file after a migration from Radarr or
-   Sonarr. Without the tick, the run leaves every kept file out. With the
-   tick, a kept file is re-encoded in place after every check passes. It
+   hand. A file brought over from Radarr or Sonarr is not kept, and a run
+   lists it like any other file. Without the tick, the run leaves every file
+   kept by hand out. With the tick, a kept file is re-encoded in place after every check passes. It
    stays kept, so Axis still does not replace it with another release. You
    can also decide later: see
    [Convert files that Axis keeps](#convert-files-that-axis-keeps).
@@ -61,7 +61,7 @@ You need:
 7. Read **Files left out, and why**. Every file Axis looked at and would not
    convert is here with its reason, for example **Converted with this
    version already**, **Remembered as not worth it**, **Another
-   conversion of it is in flight** or **Kept: Axis does not replace this
+   conversion of it is in flight** or **Kept by hand: Axis does not replace this
    file**. The counts add up, so nothing disappears without a reason.
 8. In **Start, pause, cancel or limit this run**, under **Limits**, set what
    you want, and select **Save the limits**:
@@ -120,24 +120,31 @@ You need:
 
 ## Convert files that Axis keeps
 
-Axis keeps a file when you select **Keep it by hand** on it, and keeps
-every file that was migrated from Radarr or Sonarr
-([Migrate from Radarr and Sonarr](16-migrate-from-radarr-and-sonarr.md)).
-Kept means that Axis does not replace the file with another release. A
-conversion is a different thing: it re-encodes the file you have, and
-replaces it only after the ten checks pass. So a run leaves kept files out
-unless you choose to convert them, and you make that choice for each run.
+Axis keeps a file when you select **Keep it by hand** on it, and for a file
+that a forced grab or a link by hand made. Kept means that Axis does not
+replace the file with another release. A conversion is a different thing: it
+re-encodes the file you have, and replaces it only after the ten checks
+pass. So a run leaves files kept by hand out unless you choose to convert
+them, and you make that choice for each run.
 
-After a migration, a run without the choice finds little to do. Its list is
-short, and **Files left out, and why** shows most of the library under
-**Kept: Axis does not replace this file**.
+A file that was brought over from Radarr or Sonarr
+([Migrate from Radarr and Sonarr](16-migrate-from-radarr-and-sonarr.md)) is
+not kept. Axis only does not upgrade it automatically. A run lists it like
+any other file, and the converted file is brought over still. To leave a
+brought-over file out of runs, select **Keep it by hand** on it.
+
+An older run, planned before Axis listed brought-over files like any file, keeps the counts it stored. It shows
+its brought-over files under **Kept by hand: Axis does not replace this
+file**, and its list names each one "Brought over: not kept any more, a new
+run would list it". **Add these N files to the run** still adds them, and
+the run lists them as ordinary files.
 
 To add those files to a run you already made:
 
 1. Open the run. It must be **Ready to start**, **Paused** or **Finished**,
    with no file in flight. Pause a running run first, and wait for the file
    in flight to finish.
-2. In **Files left out, and why**, on the row **Kept: Axis does not replace
+2. In **Files left out, and why**, on the row **Kept by hand: Axis does not replace
    this file**, read what the row says about this run:
    - On a run that replaces originals, the files are replaced too. The row
      says that their N originals are replaced by their converted files once
@@ -177,7 +184,7 @@ including the files it converted before.
 The choice covers the files that are kept when you make it: the files of
 the list when it is made, or the files you add. A file that was not kept
 then, and that you keep by hand later, is not converted: the run skips it
-when its turn comes, with **Kept: Axis does not replace this file**. A
+when its turn comes, with **Kept by hand: Axis does not replace this file**. A
 single conversion works the same way.
 
 The card **What this run converts, and how** says under **Files Axis keeps**
@@ -203,7 +210,7 @@ original** on the **Convert this file** card, and select **Review the
 conversion**. When nothing else holds the file back, the page offers **Also
 convert files Axis keeps** as a box of its own. Tick it, tick **I
 understand: the original will be deleted**, and select **Replace the
-original**. Without the first tick, Axis refuses with "Kept: Axis does not
+original**. Without the first tick, Axis refuses with "Kept by hand: Axis does not
 replace this file."
 
 ## What the screen shows
@@ -238,7 +245,7 @@ Only one run runs at a time.
 | "There is no usable video conversion profile." | Open **Conversion profiles**, copy a built-in profile, and check that the profile validates. |
 | The state is **The list could not be made** | Read the message on the run page. Make the run again. |
 | "Nothing would be converted: see what is not in the list, below." | Look at **Files left out, and why**. The profile may skip everything, for example HEVC sources. |
-| Nearly every file is under **Kept: Axis does not replace this file** | The library was migrated, or you keep its files by hand. Select **Add these N files to the run** on that row. See [Convert files that Axis keeps](#convert-files-that-axis-keeps). |
+| Many files are under **Kept by hand: Axis does not replace this file** | You keep those files by hand, or the run was planned before brought-over files were listed like any file. Select **Add these N files to the run** on that row. See [Convert files that Axis keeps](#convert-files-that-axis-keeps). |
 | "Pause the run to add these files." or "You can add these files once nothing of the run is in flight." | Pause the run, wait for the file in flight to finish, and then select **Add these N files to the run**. |
 | "This run replaces originals: adding the files Axis keeps replaces their originals too" | The run replaces originals, and you did not tick the box. Read the warning on the row, tick **I understand: the originals will be deleted**, and select **Add these N files to the run** again. |
 | "The files Axis keeps were not added, and the run is as it was" | The job that adds them stopped. The run and its list did not change, and the choice is off again. Read the rest of the message, and then select **Add these N files to the run** again. |

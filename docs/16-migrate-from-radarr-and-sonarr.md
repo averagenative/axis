@@ -95,9 +95,10 @@ Unless you selected the option, every movie that was migrated is held: Axis
 does not search for it. What that means depends on whether the movie has its
 file:
 
-- **A movie that has its file needs nothing from you.** Axis keeps the file
-  and does not replace it. The movie's page says "Migrated from Radarr; Axis
-  does not replace it." You do not need to start searching for it.
+- **A movie that has its file needs nothing from you.** Axis brings the file
+  over and does not upgrade it automatically. The movie's page says
+  "Brought over: not upgraded automatically." You do not need to start
+  searching for it.
 - **A monitored movie without a file waits.** Its page says "Migrated from
   Radarr: Axis does not search for it until you start searching." The movie
   list marks it **Held**.
@@ -110,10 +111,10 @@ for them until you start searching." If every migrated movie has its file,
 there is no notice.
 
 A movie that was already in Axis before the run is left exactly as it is.
-The run does not migrate it, so the run does not keep its files: Axis's
-usual rules continue to apply to them. The preview says how many movies this
-concerns. To keep a file of such a movie, open the movie, find the file
-under **Files**, and select **Keep it by hand**.
+The run does not migrate it, so the run does not mark its files as brought
+over: Axis's usual rules continue to apply to them. The preview says how many
+movies this concerns. To keep a file of such a movie, open the movie, find
+the file under **Files**, and select **Keep it by hand**.
 
 Axis does not migrate Radarr's blocklist or its history. To block a
 release in Axis, block it on the movie's page when you need to.
@@ -123,7 +124,8 @@ release in Axis, block it on the movie's page when you need to.
 Starting searching affects only the movies without a file. Do this when you
 are ready for Axis to download them. Until then, Radarr can keep working as
 before. If every migrated movie has its file, you do not need to do this:
-the files are kept and are not replaced, whether you start or not.
+the files are brought over and are not upgraded automatically, whether you
+start or not.
 
 1. In Radarr, unmonitor the movies you migrated, or stop Radarr. Axis
    cannot do this for you. If both monitor a movie, both download it.
@@ -139,8 +141,8 @@ the files are kept and are not replaced, whether you start or not.
 
 Nothing is searched for at once. The scheduler takes the movies at its usual
 pace, so your download client fills as it would on any day. Axis searches
-for the monitored movies that have no file. It does not replace a migrated
-file: see [What happens to your files later](#what-happens-to-your-files-later).
+for the monitored movies that have no file. It does not upgrade a file that
+it brought over: see [What happens to your files later](#what-happens-to-your-files-later).
 
 Starting also ends the hold of the movies that have a file. Nothing changes
 for them now. If such a file is lost later, or you let Axis upgrade it,
@@ -181,12 +183,21 @@ back. To have it again, add it yourself.
 
 ## What happens to your files later
 
-Axis keeps every file that was migrated. Axis does not upgrade or
-replace such a file by itself, whatever the quality profile says, and whether
-or not you started searching. The movie's page says "Migrated from
-Radarr; Axis does not replace it."
+Axis marks every file that was migrated as brought over. A brought-over file
+is not "kept": nobody chose to keep it. Axis only does not upgrade it
+automatically, whatever the quality profile says, and whether or not you
+started searching. The movie's page says "Brought over: not upgraded
+automatically." Where the origin helps, a page says "Brought over from
+Radarr".
 
-To let Axis upgrade the files again:
+The setting **Better releases** decides what else is true. It is **Never
+replace a file Axis has with another release** by default. Then Axis never
+replaces any file it has with another release, brought over or not, and you
+have nothing to let go. See
+[Choose whether Axis replaces a file with a better release](04-find-and-download-a-movie.md#choose-whether-axis-replaces-a-file-with-a-better-release).
+
+To let Axis upgrade the brought-over files, first set **Better releases** to
+**As each quality profile says**. Only then do these switches appear:
 
 - **Every file of a connection.** On the connection's page, on the
   **Migrated** card, select **Let Axis upgrade these files**. The page
@@ -194,23 +205,23 @@ To let Axis upgrade the files again:
   confirm. A file that you kept or linked by hand yourself is not counted
   and not changed.
 - **One file.** Open the movie, find the file under **Files**, and select
-  **Let Axis upgrade it again**. To keep it again later, select **Keep it by
-  hand**.
+  **Let Axis upgrade it again**. To protect it again later, select **Keep it
+  by hand**.
 
-After that, Axis replaces a file that is below the cutoff of its quality
+The switches only clear the marks. They search for nothing at once. After
+that, Axis replaces a file that is below the cutoff of its quality
 profile, at the scheduler's usual pace. A movie that is still held is not
 searched for until you start searching.
 
-To replace one kept file yourself, use **Manual search** on the movie. The
-page asks you to confirm that the file is replaced.
+To replace one brought-over file yourself, use **Manual search** on the
+movie. The page asks you to confirm that the file is replaced.
 
-A kept file is also left out of a conversion unless you choose otherwise. A
-conversion re-encodes the file you have. It does not download another
-release. To convert kept files and leave them kept, tick **Also convert
-files Axis keeps** when you plan a conversion run, or add them from the
-run's page
-([Convert a whole library with a conversion run](10-convert-a-whole-library.md)).
-You do not need to let the files go first.
+A conversion treats a brought-over file as any other file. A conversion
+re-encodes the file you have. It does not download another release, and the
+converted file is still brought over. Only a file that you keep by hand is
+left out of a conversion unless you choose otherwise. To keep a brought-over
+file out of conversions too, select **Keep it by hand** on it. See
+[Convert a whole library with a conversion run](10-convert-a-whole-library.md).
 
 When Axis upgrades a movie, it puts the new file in a folder that Axis names,
 inside the movie's library folder. It then moves the old file, with its
@@ -228,8 +239,8 @@ There is no undo for a whole run. To undo one movie, open it, and under
 
 To forget the connection and its API key, open the connection's page and
 select **Forget this connection**. The movies that were migrated stay, and their
-files stay kept. After you forget the connection, **Let Axis upgrade these
-files** is no longer available, and you can let a file go only on its own
+files stay brought over. After you forget the connection, **Let Axis upgrade
+these files** is no longer available, and you can let a file go only on its own
 movie's or series' page. To let them all go, do that first. Movies
 that are still held can then be started one at a time only, so start
 searching first. Axis also forgets which movies you removed after they were
@@ -274,7 +285,7 @@ To read, preview and migrate:
    folder. If you change a row, select **Save the choices and count again**.
    The option **Also migrate unmonitored series** starts selected, so that a
    series that Sonarr does not monitor still comes to Axis, unmonitored, with
-   its files linked and kept. Clear it to leave those series out. Axis keeps
+   its files linked and brought over. Clear it to leave those series out. Axis keeps
    the choice that you save.
 5. Under **Migrate**, read what the run does, then select the button
    that starts it. The connection's page shows where the run is. If the run
@@ -309,7 +320,7 @@ A series that Sonarr marks as anime is not skipped for that. See
   episode, and whether seasons that come later are monitored. A series that
   Sonarr does not monitor is migrated, unless you clear the option **Also
   migrate unmonitored series**, with nothing monitored. Its files are linked
-  and kept, so that Axis does not replace them. Without this option, a series
+  and brought over, so that Axis does not upgrade them automatically. Without this option, a series
   that you have files for but that Sonarr does not monitor stays outside Axis.
 - **Episodes that do not match.** To link a file, Axis matches an episode by
   its season and episode number in TheTVDB's aired order, and checks
@@ -354,8 +365,8 @@ name states. If the file is on the wrong episode, move the link there.
 Axis migrates a series that Sonarr marks as anime exactly as it migrates any
 other series. Axis matches the series by its TheTVDB identifier and numbers
 it by season, as TheTVDB's aired order numbers it. Axis copies the
-monitoring, links each file to the episode that Sonarr has it on, keeps
-those files, and holds the series until you start searching. A file that is
+monitoring, links each file to the episode that Sonarr has it on, marks
+those files as brought over, and holds the series until you start searching. A file that is
 named by an absolute number, for example
 `[KumoSubs] Hoshi no Kagami - 14 [1080p].mkv`, stays on the episode that
 Sonarr has it on.
@@ -402,8 +413,8 @@ and the connection's page says so. Without the option, every series that
 was migrated is held, and its page says so.
 
 Starting searching affects only the episodes without a file. The episode
-files that were migrated are kept and are not replaced, whether you start or
-not. The **Migrated** card on the connection's page says how many series
+files that were migrated are brought over and are not upgraded
+automatically, whether you start or not. The **Migrated** card on the connection's page says how many series
 have a monitored episode without a file, and how many have none. The **Needs
 attention** page shows a notice for the first group only, for example "3
 series migrated from Sonarr have monitored episodes without a file. Axis
@@ -455,13 +466,17 @@ files by hand on the series' **Links** page.
 
 ### Upgrades of migrated episode files
 
-Axis keeps every episode file that was migrated from Sonarr. Axis does not
-upgrade or replace such a file by itself, before or after you start
-searching. The episode's state says "Migrated from Sonarr; Axis does not
-replace it." Axis also takes no season pack that holds an episode whose file
-is kept. It searches for the season's missing episodes one by one instead.
+Axis marks every episode file that was migrated from Sonarr as brought
+over. Axis does not upgrade or replace such a file by itself, before or
+after you start searching. The episode's row says "Brought over from
+Sonarr: not upgraded automatically." Axis also takes no season pack that
+holds an episode whose file is brought over. It searches for the season's
+missing episodes one by one instead.
 
-To let Axis upgrade the files again:
+While **Better releases** is **Never replace a file Axis has with another
+release**, which is the default, Axis replaces no file by itself, and the
+switches that follow are not offered. To let Axis upgrade the files again,
+set **Better releases** to **As each quality profile says**, and then:
 
 - **Every file of a connection.** On the connection's page, select **Let
   Axis upgrade these files**, read the page that opens, and confirm. A file
@@ -484,7 +499,9 @@ Axis then upgrades a file by the rules of the series' quality profile:
   searches for the other episode again.
 
 To stop Axis from upgrading one file again, open the series' page and, on
-the episode's row, keep the file by hand.
+the episode's row, select **Keep S01E04 by hand** (the episode's number
+replaces S01E04). The file is then kept by hand, and a conversion leaves it
+out too.
 
 ## If something goes wrong
 

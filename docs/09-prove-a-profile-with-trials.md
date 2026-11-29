@@ -127,14 +127,14 @@ the original**. The old file waits in the disk's recycle folder for the
 time **Keep replaced originals for** sets (the default is 0, which removes
 it as soon as the new file is in place).
 
-A file that Axis keeps (you keep it by hand, or it was migrated from Radarr
-or Sonarr) is not replaced unless you say so. When nothing else holds such
-a file back, the page **Replace a file with its conversion** offers **Also
-convert files Axis keeps** as a box of its own, not ticked. Tick it to
-convert the file: it is re-encoded in place after every check passes, and
-it stays kept, so Axis still does not replace it with another release. A
-trial of a kept file needs no tick, because a trial replaces nothing. To
-convert many kept files, see
+A file that you keep by hand is not replaced unless you say so. When
+nothing else holds such a file back, the page **Replace a file with its
+conversion** offers **Also convert files Axis keeps** as a box of its own,
+not ticked. Tick it to convert the file: it is re-encoded in place after
+every check passes, and it stays kept, so Axis still does not replace it
+with another release. A file that was brought over from Radarr or Sonarr is
+not kept, so it needs no tick. A trial of any file needs no tick, because a
+trial replaces nothing. To convert many files kept by hand, see
 [Convert files that Axis keeps](10-convert-a-whole-library.md#convert-files-that-axis-keeps).
 
 ## Play a trial and its original
@@ -186,7 +186,7 @@ Keep in mind:
 | "The file is gone" | The file is not on the disk any more. For a trial, it was removed or its time ran out; convert the film again for a new trial. |
 | **Refused: a condition did not hold** | Read the conditions on the conversion's page. A common one is the playback verdict not being safe. The link under the refusal opens **Playback verdicts**, which names the devices behind it. If the verdict stays **Unknown**, an administrator can accept it there ([Accept an unknown verdict](08-see-what-converting-would-save.md#accept-an-unknown-verdict)). |
 | **Rejected by a check** | Open the conversion and read the failed check and "What was found". Nothing was changed. |
-| "Kept: Axis does not replace this file." | Axis keeps the file. To convert it and leave it kept, tick **Also convert files Axis keeps** on the confirmation. To let Axis replace it with other releases too, let the file go with **Let Axis upgrade it again** ([Migrate from Radarr and Sonarr](16-migrate-from-radarr-and-sonarr.md)). |
+| "Kept by hand: Axis does not replace this file." | You keep the file by hand. To convert it and leave it kept, tick **Also convert files Axis keeps** on the confirmation. To stop keeping it, select **Stop keeping it by hand** or **Let Axis upgrade it again** on its page. |
 | **Failed**, "Not judged: ..." | Axis changed between the encode and the checks, so it could not judge the file against the plan it gave. Nothing was changed, and the profile can still be proven. Convert the file again. |
 | **Waiting for a worker** forever | No worker can reach the disk, or conversion work is paused after a restart. Open **Conversion workers**, and select **Resume conversion work**. |
 | "Storage is read-only (Settings, Read-only storage): nothing is converted until ..." | Switch **Read-only storage** off. |

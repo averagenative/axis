@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Kept files are converted only by choice
-A conversion run SHALL leave out every file that Axis keeps, with the reason "kept", unless an administrator chose, for that run, to convert kept files. The choice SHALL be offered when a run is planned, off by default, with one sentence saying that a kept file is re-encoded in place after every check passes and stays kept, so that Axis still does not replace it with another release. A run with the choice SHALL decide a kept file exactly as a file that is not kept: the choice SHALL lift the reason "kept" and no other, so a kept file that has another reason to be left out SHALL be left out under that reason. The choice SHALL cover the files that are kept when the list is made (or when they are added to it), and each conversion the run asks for of a file it covers SHALL carry the choice; a file of the list that was not kept then and is kept when its turn comes SHALL be refused by the condition "kept" as without the choice, skipped with that reason, and nothing SHALL be asked for it. Listing, asking and converting SHALL NOT change whether a file is kept. The run's page SHALL say whether kept files are included and, when they are, who chose it and when.
+A conversion run SHALL leave out every file kept by hand, with the reason "kept", unless an administrator chose, for that run, to convert kept files. The choice SHALL be offered when a run is planned, off by default, with one sentence saying that a kept file is re-encoded in place after every check passes and stays kept, so that Axis still does not replace it with another release. A run with the choice SHALL decide a kept file exactly as a file that is not kept: the choice SHALL lift the reason "kept" and no other, so a kept file that has another reason to be left out SHALL be left out under that reason. The choice SHALL cover the files that are kept when the list is made (or when they are added to it), and each conversion the run asks for of a file it covers SHALL carry the choice; a file of the list that was not kept then and is kept when its turn comes SHALL be refused by the condition "kept" as without the choice, skipped with that reason, and nothing SHALL be asked for it. Listing, asking and converting SHALL NOT change whether a file is kept. The run's page SHALL say whether kept files are included and, when they are, who chose it and when.
 
 #### Scenario: Off by default
 - **WHEN** a run is made without the choice over a library with kept files
@@ -79,7 +79,7 @@ A run made without the choice SHALL offer, on the row of the files left out as k
 
 #### Scenario: The count on the switch to replacing originals
 - **WHEN** a run of trials is shown with the switch to replacing originals, and kept files were added to it as trials
-- **THEN** the form says how many originals the run replaces from now on within its caps and how many of them are files Axis keeps, and the request is refused, with the run unchanged, when the run holds more kept files than the count the form carried (read under the run's lock)
+- **THEN** the form says how many originals the run replaces from now on within its caps and how many of them are files kept by hand, and the request is refused, with the run unchanged, when the run holds more kept files than the count the form carried (read under the run's lock)
 
 #### Scenario: Kept files added to a run that waits for its profile to be proven
 - **WHEN** the add form is shown for a run paused until its profile is proven

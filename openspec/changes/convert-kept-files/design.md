@@ -2,7 +2,7 @@
 
 ## Where the kept mark is read, and where it is passed over
 
-The mark is `movie_file.kept` and `series_file.kept`. Conversions read it in two places and write it nowhere.
+The mark is `movie_file.kept` and `series_file.kept`. A file brought over from Radarr or Sonarr is not kept by hand and is not left out by it (see the change brought-over-not-kept); everything below is about files kept by hand. Conversions read it in two places and write it nowhere.
 
 | Place | Before | Now |
 | --- | --- | --- |
