@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * One row of buttons ("Keep history for": 1 month ... Forever) above the
- * card's four fields.  A button saves the same time to all four keeping
- * times in one step; the button that matches all four current values is
+ * card's fields.  A button saves the same time to the four keeping times of
+ * history in one step (not to history.keep_searches, whose times are days,
+ * not months); the button that matches all four current values is
  * marked as the current one, and the row says "Custom" when the four differ
  * or match none.  Only the values in the table below are accepted: the
  * request names one of them, never a duration of its own.

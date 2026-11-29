@@ -34,6 +34,7 @@
 #include <string.h>
 
 #include "axis-test-case.h"
+#include "jobs/axis-history.h"
 #include "axis-test-db.h"
 #include "axis-test-download.h"
 #include "axis-test-jobs.h"
@@ -220,6 +221,9 @@ fixture_setup(Fixture *fx, gconstpointer data)
 		&error));
 	g_assert_true(axis_settings_add_table(fx->settings, AXIS_QUALITY_MODULE_ID, axis_quality_store_settings(), &error));
 	g_assert_true(axis_settings_add_table(fx->settings, AXIS_MOVIES_MODULE_ID, axis_movies_get_module()->settings,
+		&error));
+	/* history.keep_searches, which the prune of old searches reads. */
+	g_assert_true(axis_settings_add_table(fx->settings, AXIS_HISTORY_MODULE_ID, axis_history_get_module()->settings,
 		&error));
 	g_assert_true(axis_settings_load(fx->settings, fx->t->pool, &error));
 	/* These tests are of the quality profiles' upgrade rules: Better releases lets
@@ -1809,6 +1813,93 @@ test_prune_failed_is_tried_again(Fixture *fx, gconstpointer data)
 	assert_qf(fx, "5", "SELECT count(*) FROM movie_search WHERE movie_id = %" G_GINT64_FORMAT, movie);
 }
 
+/* Spec (history-retention): what an open grab names is kept whatever its
+ * age (its search, and the search of the stored release it took); a
+ * closed grab's search goes, and the grab stays, its link emptied. */
+static void
+test_prune_keeps_open_grabs(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 movie = add_film(fx, "101");
+	gint64 other = add_film(fx, "102");
+	guint deleted = 0;
+
+	/* Eight old searches of each film, each with one release: the latest
+	 * five of each stay by the owner's floor.  Of the three older ones of
+	 * the first film, an open grab names the oldest by its search, and a
+	 * closed grab the third by its release; of the second film's, an open
+	 * grab names the oldest by its release alone. */
+	exec(fx, "INSERT INTO movie_search (movie_id, cause, started_at, finished_at, outcome) SELECT m, 'scheduled',"
+		" now() - interval '10 days', now() - interval '10 days', 'nothing_found' FROM (VALUES (%" G_GINT64_FORMAT
+		"), (%" G_GINT64_FORMAT ")) f(m), generate_series(1, 8)", movie, other);
+	exec(fx, "INSERT INTO movie_candidate (search_id, position, release_id, source_id, name, protocol, name_key,"
+		" quality, match, accepted, safety) SELECT id, 0, 1, 1, 'Made.Up.Film.' || id, 'usenet', 'x', 'unknown',"
+		" 'none', false, false FROM movie_search");
+	exec(fx, "INSERT INTO movie_grab (movie_id, release_name, protocol, name_key, search_id) SELECT %" G_GINT64_FORMAT
+		", 'Made.Up.Film.A', 'usenet', 'a', min(id) FROM movie_search WHERE movie_id = %" G_GINT64_FORMAT, movie,
+		movie);
+	exec(fx, "INSERT INTO movie_grab (movie_id, release_name, protocol, name_key, candidate_id, closed_at, close_reason)"
+		" SELECT %" G_GINT64_FORMAT ", 'Made.Up.Film.C', 'usenet', 'c', c.id, now(), 'failed' FROM movie_candidate c"
+		" WHERE c.search_id = (SELECT min(id) + 2 FROM movie_search WHERE movie_id = %" G_GINT64_FORMAT ")", movie,
+		movie);
+	exec(fx, "INSERT INTO movie_grab (movie_id, release_name, protocol, name_key, candidate_id) SELECT %"
+		G_GINT64_FORMAT ", 'Made.Up.Film.B', 'usenet', 'b', c.id FROM movie_candidate c WHERE c.search_id ="
+		" (SELECT min(id) FROM movie_search WHERE movie_id = %" G_GINT64_FORMAT ")", other, other);
+
+	g_assert_true(axis_movies_prune_searches(fx->movies, &deleted, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(deleted, ==, 4);
+	assert_q(fx, "1", "SELECT count(*) FROM movie_search s JOIN movie_grab g ON g.search_id = s.id");
+	assert_q(fx, "1", "SELECT count(*) FROM movie_candidate c JOIN movie_grab g ON g.candidate_id = c.id");
+	assert_qf(fx, "6", "SELECT count(*) FROM movie_search WHERE movie_id = %" G_GINT64_FORMAT, movie);
+	assert_qf(fx, "6", "SELECT count(*) FROM movie_search WHERE movie_id = %" G_GINT64_FORMAT, other);
+	/* The closed grab stays, its link to the release that went emptied. */
+	assert_q(fx, "1", "SELECT count(*) FROM movie_grab WHERE release_name = 'Made.Up.Film.C' AND candidate_id IS NULL");
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_INFO, "deleted 4 old searches of movies, with the releases each "
+		"considered: they ended more than 7 days ago (history.keep_searches)"), ==, 1);
+
+	/* Closed, the grab no longer keeps its search. */
+	exec(fx, "UPDATE movie_grab SET closed_at = now(), close_reason = 'failed' WHERE closed_at IS NULL");
+	g_assert_true(axis_movies_prune_searches(fx->movies, &deleted, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(deleted, ==, 2);
+	assert_q(fx, "10", "SELECT count(*) FROM movie_search");
+}
+
+/* Spec (history-retention): history.keep_searches says how long searches
+ * are kept; 0 keeps them for ever. */
+static void
+test_prune_follows_the_setting(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 movie = add_film(fx, "101");
+	guint deleted = 99;
+
+	g_assert_cmpint(axis_settings_get_duration(fx->settings, AXIS_HISTORY_SETTING_KEEP_SEARCHES), ==, 7 * 86400);
+	exec(fx, "INSERT INTO movie_search (movie_id, cause, started_at, finished_at, outcome) SELECT %" G_GINT64_FORMAT
+		", 'scheduled', now() - interval '20 days', now() - interval '20 days', 'nothing_found'"
+		" FROM generate_series(1, 8)", movie);
+
+	/* A month: twenty days is young enough. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_HISTORY_SETTING_KEEP_SEARCHES, "30d", &error));
+	g_assert_true(axis_movies_prune_searches(fx->movies, &deleted, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(deleted, ==, 0);
+	/* Forever. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_HISTORY_SETTING_KEEP_SEARCHES, "0", &error));
+	g_assert_true(axis_movies_prune_searches(fx->movies, &deleted, &error));
+	g_assert_cmpuint(deleted, ==, 0);
+	assert_qf(fx, "8", "SELECT count(*) FROM movie_search WHERE movie_id = %" G_GINT64_FORMAT, movie);
+	/* Two weeks: the older three go, and the latest five stay. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_HISTORY_SETTING_KEEP_SEARCHES, "14d", &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_movies_prune_searches(fx->movies, &deleted, &error));
+	g_assert_cmpuint(deleted, ==, 3);
+	assert_qf(fx, "5", "SELECT count(*) FROM movie_search WHERE movie_id = %" G_GINT64_FORMAT, movie);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_INFO, "deleted 3 old searches of movies*more than 14 days ago*"),
+		==, 1);
+}
+
 /* ── A title merge ──────────────────────────────────────────────── */
 
 static void
@@ -2525,6 +2616,8 @@ main(int argc, char **argv)
 	ADD("/movies/prune", test_prune);
 	ADD("/movies/prune-paced", test_prune_paced);
 	ADD("/movies/prune-failed-is-tried-again", test_prune_failed_is_tried_again);
+	ADD("/movies/prune-keeps-open-grabs", test_prune_keeps_open_grabs);
+	ADD("/movies/prune-follows-the-setting", test_prune_follows_the_setting);
 	ADD("/movies/title-merge", test_title_merge);
 	ADD("/movies/on-disk", test_on_disk);
 #undef ADD

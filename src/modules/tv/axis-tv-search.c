@@ -1861,7 +1861,15 @@ static const AxisAcquireOwnerInfo acquire_info = {
 	hand_preview,
 	TRUE,	/* force: Grab it by force is offered, for the episodes a person names */
 	unmatched,
-	standing
+	standing,
+	/* search_kept_sql: an episode's state reads its own latest automatic
+	 * search (its outcome, and whether only a person can grab what it found:
+	 * axis-tv-store.c), which the series' latest five do not hold when many
+	 * of its episodes are searched apart.  Kept while it grabbed nothing: a
+	 * search that grabbed is explained by the grab from then on. */
+	"s.episode_id IS NOT NULL AND s.cause <> 'list' AND s.outcome IS DISTINCT FROM 'grabbed'"
+	" AND NOT EXISTS (SELECT 1 FROM series_search n WHERE n.episode_id = s.episode_id AND n.cause <> 'list'"
+	" AND n.finished_at IS NOT NULL AND n.id > s.id)"
 };
 
 const AxisAcquireOwnerInfo *

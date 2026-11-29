@@ -565,6 +565,19 @@ static const AxisSettingInfo setting_table[] = {
 		AXIS_SETTING_ZERO_OFF, "365d",
 		(gint64)AXIS_HISTORY_MIN_DAYS * 24 * 3600, (gint64)AXIS_HISTORY_MAX_DAYS * 24 * 3600, 0, 0, NULL
 	},
+	{
+		AXIS_HISTORY_SETTING_KEEP_SEARCHES, AXIS_SETTING_DURATION,
+		"Keep the searches of movies and series, with every release they considered, for",
+		"How long a search stays, with each release it found and why each was taken or left, before the hourly "
+		"clean-up deletes it, counted from when it ended. The 5 latest automatic searches and the 5 latest manual "
+		"searches of each movie and series are always kept, and so are a search whose release is still being "
+		"downloaded and the latest automatic search of an episode when it grabbed nothing, which the episode's "
+		"state is read from. The default is a week (7d); 0 keeps them forever, which a large library pays for in "
+		"space. The Keep history for buttons leave this one alone.",
+		AXIS_SETTING_ZERO_OFF, "7d",
+		(gint64)AXIS_HISTORY_SEARCHES_MIN_DAYS * 24 * 3600, (gint64)AXIS_HISTORY_SEARCHES_MAX_DAYS * 24 * 3600, 0, 0,
+		NULL
+	},
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 };
 
