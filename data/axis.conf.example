@@ -140,6 +140,14 @@ port = 7800
 # statement_timeout = 60
 # lock_timeout = 15
 
+# At each start, after the migrations, Axis compares the database's tables,
+# columns, keys, indexes, triggers and functions with what its migrations
+# make, and logs each one that is missing or differs.  strict (the default):
+# while there is a difference, /readyz answers "not ready: schema check".
+# warn: the differences are logged and shown all the same, and Axis reports
+# ready; for a schema you changed knowingly.
+# schema_check = strict
+
 [log]
 # debug, info, warning or error
 level = info

@@ -31,6 +31,7 @@
 #include "core/axis-outbound.h"
 #include "core/axis-settings.h"
 #include "db/axis-db-migrate.h"
+#include "db/axis-db-schema.h"
 #include "db/axis-db-pool.h"
 #include "download/axis-download.h"
 #include "download/axis-download-deluge.h"
@@ -71,6 +72,7 @@
 #include "web/axis-web-discover.h"
 #include "web/axis-web-downloads.h"
 #include "web/axis-web-health.h"
+#include "web/axis-web-schema.h"
 #include "web/axis-web-identify.h"
 #include "web/axis-web-imports.h"
 #include "web/axis-web-hub.h"
@@ -164,8 +166,9 @@ G_STATIC_ASSERT(AXIS_CONFIG_MAX_POOL_SIZE <= AXIS_DB_POOL_MAX_SIZE);
  */
 typedef struct
 {
-	AxisDbPool     *pool;
-	AxisDaemonLock *daemon_lock;
+	AxisDbPool               *pool;
+	AxisDaemonLock           *daemon_lock;
+	const AxisDbSchemaReport *schema;	/* (nullable) what the schema check at start found */
 } Probes;
 
 static gboolean
@@ -207,6 +210,16 @@ probe_held(gpointer data)
 	Probes *probes = data;
 
 	return probes->daemon_lock == NULL || axis_daemon_lock_is_held(probes->daemon_lock);
+}
+
+/* Any thread: the schema check at start found a difference, and it is
+ * strict.  The report does not change while the daemon serves. */
+static const gchar *
+probe_blocked(gpointer data)
+{
+	Probes *probes = data;
+
+	return axis_db_schema_report_blocks(probes->schema) ? AXIS_DB_SCHEMA_NOT_READY : NULL;
 }
 
 /*
@@ -327,7 +340,8 @@ start_gate(
  * The start thread: connects to the database (retrying with back-off for
  * as long as database.wait allows), takes the single-daemon lock (waiting,
  * within the same database.wait, while another daemon holds it), applies the
- * migrations and brings the built-in profiles up to date.  It touches
+ * migrations, checks the schema against what they make (db/axis-db-schema.h)
+ * and brings the built-in profiles up to date.  It touches
  * nothing of the main loop's but the gate's phase (atomic); it hands its
  * result back through start_finished().
  */
@@ -338,6 +352,7 @@ typedef struct
 	guint           statement_timeout_ms;	/* database.statement_timeout; 0: none */
 	guint           lock_timeout_ms;	/* database.lock_timeout; 0: none */
 	gint            wait_s;	/* or AXIS_CONFIG_WAIT_FOREVER */
+	AxisDbSchemaMode schema_mode;	/* database.schema_check */
 	gint           *phase;	/* the gate's, atomic */
 	GMutex          lock;
 	GCond           wake;
@@ -345,6 +360,7 @@ typedef struct
 	GMainLoop      *loop;
 	AxisDbPool     *pool;		/* the result, or NULL */
 	AxisDaemonLock *daemon_lock;	/* with it, held */
+	AxisDbSchemaReport *schema;	/* what the schema check found, once migrated */
 	GError         *error;	/* why not, unless cancelled */
 } StartWork;
 
@@ -546,14 +562,19 @@ start_main(gpointer data)
 		goto done;
 	if (start_cancelled(work))
 		goto done;
-	/* The schema, then the built-in conversion profiles as this version's
-	 * code has them (a built-in whose definition changed gets a new
-	 * revision: the old one is kept, and the new one is locked), then the
-	 * built-in quality profiles, brought up to date in place (a person
-	 * never edits one), then every title's name keys that a migration left
-	 * to be made again (nothing reads them before this). */
-	if (!axis_db_migrate(pool, &work->error) ||
-	    !axis_profile_store_sync_builtins(pool, NULL, &work->error) ||
+	/* The schema, then the schema check (the catalog against what the
+	 * migrations make: each difference is logged, and while there is one in
+	 * strict mode /readyz does not answer ready; it never stops the start),
+	 * then the built-in conversion profiles as this version's code has them
+	 * (a built-in whose definition changed gets a new revision: the old one
+	 * is kept, and the new one is locked), then the built-in quality
+	 * profiles, brought up to date in place (a person never edits one), then
+	 * every title's name keys that a migration left to be made again
+	 * (nothing reads them before this). */
+	if (!axis_db_migrate(pool, &work->error))
+		goto done;
+	work->schema = axis_db_schema_check(pool, NULL, work->schema_mode);
+	if (!axis_profile_store_sync_builtins(pool, NULL, &work->error) ||
 	    !axis_quality_store_sync_builtins(pool, NULL, &work->error) ||
 	    !axis_meta_fill_every_name_key(pool, &work->error))
 		goto done;
@@ -667,16 +688,18 @@ pool_size_for(
  * works.  SIGINT and SIGTERM cancel the wait between attempts; a connection
  * attempt or migration in progress is finished first (each is bounded, and a
  * migration is a transaction).  Returns the migrated pool and, in
- * *@daemon_lock, the single-daemon lock, held; or %NULL: with *@stopped set
- * when a signal ended the wait, else with @error set.
+ * *@daemon_lock, the single-daemon lock, held, and in *@schema what the
+ * schema check found; or %NULL: with *@stopped set when a signal ended the
+ * wait, else with @error set.
  */
 static AxisDbPool *
 wait_for_database(
-	AxisConfig      *config,
-	StartGate       *gate,
-	AxisDaemonLock **daemon_lock,
-	gboolean        *stopped,
-	GError         **error
+	AxisConfig          *config,
+	StartGate           *gate,
+	AxisDaemonLock     **daemon_lock,
+	AxisDbSchemaReport **schema,
+	gboolean            *stopped,
+	GError             **error
 ){
 	g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
 	StartWork work;
@@ -686,6 +709,7 @@ wait_for_database(
 
 	*stopped = FALSE;
 	*daemon_lock = NULL;
+	*schema = NULL;
 	memset(&work, 0, sizeof(work));
 	if (!pool_size_for(config, &work.pool_size, error))
 		return NULL;
@@ -693,6 +717,7 @@ wait_for_database(
 	work.wait_s = axis_config_get_database_wait(config);
 	work.statement_timeout_ms = axis_config_get_database_statement_timeout(config) * 1000;
 	work.lock_timeout_ms = axis_config_get_database_lock_timeout(config) * 1000;
+	work.schema_mode = axis_config_get_database_schema_warn(config) ? AXIS_DB_SCHEMA_WARN : AXIS_DB_SCHEMA_STRICT;
 	work.phase = &gate->phase;
 	work.loop = loop;
 	g_mutex_init(&work.lock);
@@ -725,6 +750,9 @@ wait_for_database(
 	g_cond_clear(&work.wake);
 
 	*daemon_lock = work.daemon_lock;
+	if (work.pool != NULL)
+		*schema = g_steal_pointer(&work.schema);
+	axis_db_schema_report_free(work.schema);
 	return work.pool;
 }
 
@@ -929,6 +957,7 @@ serve(
 	AxisConfig     *config,
 	AxisDbPool     *pool,
 	AxisDaemonLock *daemon_lock,
+	const AxisDbSchemaReport *schema,
 	AxisDataDir    *data,
 	HtmxServer     *server,
 	StartGate      *gate,
@@ -1421,10 +1450,12 @@ serve(
 		memset(&probes, 0, sizeof(probes));
 		probes.pool = pool;
 		probes.daemon_lock = daemon_lock;
+		probes.schema = schema;
 		memset(&hooks, 0, sizeof(hooks));
 		hooks.ping = probe_ping;
 		hooks.current = probe_current;
 		hooks.held = probe_held;
+		hooks.blocked = probe_blocked;
 		hooks.data = &probes;
 		hooks.metrics = metrics;
 		health = axis_web_health_new(&hooks);
@@ -1438,6 +1469,9 @@ serve(
 	 * database answers and is at this build's schema) are for Kubernetes. */
 	web = axis_web_new(server, registry, auth);
 	axis_web_health_register(health, web);
+	/* What the schema check at start found, for an administrator: a page,
+	 * and a notice while there is something to say. */
+	axis_web_schema_register(web, schema, g_get_real_time() / G_USEC_PER_SEC);
 	/* /metrics, only when a metrics token is configured. */
 	axis_web_metrics_register(metrics, web, pool);
 	axis_web_hub_install(hub, web, auth);
@@ -1666,6 +1700,7 @@ run(
 	g_autoptr(AxisDbPool) pool = NULL;
 	g_autoptr(AxisWebMetrics) metrics = NULL;	/* before @server goes */
 	g_autoptr(GError) local = NULL;
+	g_autoptr(AxisDbSchemaReport) schema = NULL;	/* after serve(), whose pages read it */
 	AxisDaemonLock *daemon_lock = NULL;
 	StartGate gate;
 	gboolean pool_in_use = FALSE;
@@ -1717,13 +1752,13 @@ run(
 		"/readyz and /healthz (not ready)",
 		axis_config_get_host(config), (guint)axis_config_get_port(config));
 
-	pool = wait_for_database(config, &gate, &daemon_lock, &stopped, error);
+	pool = wait_for_database(config, &gate, &daemon_lock, &schema, &stopped, error);
 	if (pool == NULL) {
 		htmx_server_stop(server);
 		return stopped ? 0 : 1;
 	}
 
-	status = serve(config, pool, daemon_lock, data, server, &gate, metrics, &pool_in_use, error);
+	status = serve(config, pool, daemon_lock, schema, data, server, &gate, metrics, &pool_in_use, error);
 	/* Whatever serve() left: stopped already on its way out. */
 	if (status != 0)
 		htmx_server_stop(server);

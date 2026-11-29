@@ -27,6 +27,7 @@ struct _AxisConfig
 	gint          database_wait;	/* seconds, or AXIS_CONFIG_WAIT_FOREVER */
 	guint         database_statement_timeout;	/* seconds, 0: none */
 	guint         database_lock_timeout;		/* seconds, 0: none */
+	gboolean      database_schema_warn;	/* database.schema_check is warn */
 	AxisLogLevel  log_level;
 	AxisLogFormat log_format;
 	guint         jobs_grace_period;
@@ -83,6 +84,7 @@ static gboolean set_data_dir(AxisConfig *cfg, const gchar *value, const gchar *l
 static gboolean set_database_wait(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_statement_timeout(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_lock_timeout(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
+static gboolean set_schema_check(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_log_format(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_admin_username(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_admin_password(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
@@ -116,6 +118,7 @@ static const Setting settings[] = {
 	{ "database", "wait",         "AXIS_DATABASE_WAIT",      set_database_wait, FALSE },
 	{ "database", "statement_timeout", "AXIS_DATABASE_STATEMENT_TIMEOUT", set_statement_timeout, FALSE },
 	{ "database", "lock_timeout", "AXIS_DATABASE_LOCK_TIMEOUT", set_lock_timeout, FALSE },
+	{ "database", "schema_check", "AXIS_DATABASE_SCHEMA_CHECK", set_schema_check, FALSE },
 	{ "log",      "level",        "AXIS_LOG_LEVEL",          set_level,        FALSE },
 	{ "log",      "format",       "AXIS_LOG_FORMAT",         set_log_format,   FALSE },
 	{ "jobs",     "concurrency",  "AXIS_JOBS_CONCURRENCY",   set_concurrency,  FALSE },
@@ -405,6 +408,28 @@ set_secure_cookies(
 	} else {
 		g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG,
 			"%s: invalid value '%s' (expected auto or always)",
+			label, value != NULL ? value : "");
+		return FALSE;
+	}
+
+	return TRUE;
+}
+
+/* database.schema_check: strict (the default) or warn. */
+static gboolean
+set_schema_check(
+	AxisConfig  *cfg,
+	const gchar *value,
+	const gchar *label,
+	GError     **error
+){
+	if (g_strcmp0(value, "strict") == 0) {
+		cfg->database_schema_warn = FALSE;
+	} else if (g_strcmp0(value, "warn") == 0) {
+		cfg->database_schema_warn = TRUE;
+	} else {
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG,
+			"%s: invalid value '%s' (expected strict or warn)",
 			label, value != NULL ? value : "");
 		return FALSE;
 	}
@@ -1261,6 +1286,13 @@ axis_config_get_database_lock_timeout(AxisConfig *self)
 	return self->database_lock_timeout;
 }
 
+gboolean
+axis_config_get_database_schema_warn(AxisConfig *self)
+{
+	g_return_val_if_fail(self != NULL, FALSE);
+	return self->database_schema_warn;
+}
+
 AxisLogFormat
 axis_config_get_log_format(AxisConfig *self)
 {
@@ -1664,6 +1696,7 @@ axis_config_describe(AxisConfig *self)
 	return g_strdup_printf(
 		"host=%s port=%u trusted_proxies=%s secure_cookies=%s log_level=%s log_format=%s database_url=%s "
 		"database_pool_size=%u database_wait=%s database_statement_timeout=%u database_lock_timeout=%u "
+		"database_schema_check=%s "
 		"jobs_concurrency=%s jobs_grace_period=%u worker_lease=%u "
 		"data_dir=%s first_admin=%s metrics=%s outbound_bind=%s outbound_bind_scope=%s head_timeout=%u "
 		"body_timeout=%u idle_timeout=%u max_connections=%u max_connections_per_address=%u portal_listen_host=%s "
@@ -1676,6 +1709,7 @@ axis_config_describe(AxisConfig *self)
 		url != NULL ? url : "(none)",
 			self->database_pool_size_used != 0 ? self->database_pool_size_used : self->database_pool_size, wait,
 		self->database_statement_timeout, self->database_lock_timeout,
+		self->database_schema_warn ? "warn" : "strict",
 		self->jobs_concurrency != NULL && *self->jobs_concurrency != '\0' ?
 			self->jobs_concurrency : "(default)",
 		self->jobs_grace_period, self->worker_lease, self->data_dir,

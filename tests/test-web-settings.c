@@ -27,6 +27,8 @@
 #include "web/axis-web.h"
 #include "web/axis-web-auth.h"
 #include "core/axis-log.h"
+#include "db/axis-db-schema.h"
+#include "web/axis-web-schema.h"
 #include "web/axis-web-settings.h"
 #include "web/axis-web-theme.h"
 
@@ -797,6 +799,77 @@ test_non_administrator_is_refused(Fixture *fx, gconstpointer data)
 
 /* ── The Outbound network page ──────────────────────────────────── */
 
+/* Spec (database): what the schema check at start found is shown to an
+ * administrator, on its page and as a notice, and to nobody else. */
+static void
+test_schema_page(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisDbSchemaReport) report = NULL;
+	g_autoptr(AxisDbSchemaReport) clean = NULL;
+	g_autoptr(GPtrArray) facts = g_ptr_array_new_with_free_func(g_free);
+	AxisTestReply reply;
+
+	SKIP_WITHOUT_DB(fx);
+	/* A manifest with a film table and an index, a catalog without the
+	 * index and with a table of the administrator's. */
+	g_ptr_array_add(facts, g_strdup("table\tfilm"));
+	g_ptr_array_add(facts, g_strdup("table\thousehold_notes"));
+	report = axis_db_schema_compare("table\tfilm\nindex\tfilm.film_name\tunique=no\tvalid=yes\n", facts,
+		AXIS_DB_SCHEMA_STRICT);
+	g_assert_cmpuint(report->differences->len, ==, 1);
+	axis_web_schema_register(fx->web, report, 1700000000);
+
+	reply = get_as(fx, fx->admin, AXIS_WEB_SCHEMA_PATH);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<h1>Database schema</h1><p class=\"page-intro\">");
+	assert_contains(reply.body, "1 object differs from what the migrations make");
+	assert_contains(reply.body, "not ready: schema check");
+	assert_contains(reply.body, "<li>The index film_name of table film is missing.</li>");
+	assert_contains(reply.body, "What to do");
+	assert_contains(reply.body, "AXIS_DATABASE_SCHEMA_CHECK=warn");
+	assert_contains(reply.body, "Left alone");
+	assert_contains(reply.body, "The table household_notes is not one the migrations make; it is left alone.");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, AXIS_WEB_SCHEMA_PATH);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+
+	/* The notice, "Not working", leads to the page. */
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The database differs from what Axis&#39;s migrations make in 1 place, so Axis "
+		"reports itself not ready to a container platform.");
+	assert_contains(reply.body, "href=\"" AXIS_WEB_SCHEMA_PATH "\"");
+	axis_test_reply_clear(&reply);
+
+	/* Set to warn: the same differences, said as such. */
+	report->mode = AXIS_DB_SCHEMA_WARN;
+	reply = get_as(fx, fx->admin, AXIS_WEB_SCHEMA_PATH);
+	assert_contains(reply.body, "The schema check is set to warn (database.schema_check), so Axis reports ready all "
+		"the same.");
+	assert_lacks(reply.body, "not ready: schema check");
+	axis_test_reply_clear(&reply);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "and the schema check is set to warn.");
+	axis_test_reply_clear(&reply);
+
+	/* Nothing found: the page says so, and there is no notice. */
+	clean = axis_db_schema_compare("table\tfilm\n", facts, AXIS_DB_SCHEMA_STRICT);
+	g_assert_cmpuint(clean->differences->len, ==, 0);
+	report->mode = AXIS_DB_SCHEMA_STRICT;
+	g_ptr_array_set_size(report->differences, 0);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, AXIS_WEB_SCHEMA_PATH);
+	assert_contains(reply.body, "The database has every object the migrations make, as they make it");
+	assert_lacks(reply.body, "What to do");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_lacks(reply.body, "The database differs");
+	axis_test_reply_clear(&reply);
+}
+
 /* Spec (outbound-binding): The state is shown, and what is not covered */
 static void
 test_outbound_page(Fixture *fx, gconstpointer data)
@@ -1382,6 +1455,7 @@ main(int argc, char **argv)
 	ADD("modules/state-survives-restart", test_page_state_survives_restart);
 
 	ADD("outbound/page", test_outbound_page);
+	ADD("schema/page", test_schema_page);
 
 	g_test_add("/web/settings/back-to-place", Fixture, NULL, fixture_setup, test_back_to_place, fixture_teardown);
 

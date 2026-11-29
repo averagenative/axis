@@ -127,6 +127,17 @@ DEFINITION_C      := $(OUTDIR)/axis-definitions-resource.c
 DEFINITION_H      := $(OUTDIR)/axis-definitions-resource.h
 DEFINITION_OBJECT := $(OBJDIR)/gen/axis-definitions-resource.o
 
+# The schema manifest (schema-check-and-key-indexes), compiled into the
+# binary as a fourth GResource: what the migrations make, as the schema
+# check at start reads it (src/db/axis-db-schema.h).  It is generated, never
+# written by hand: `make schema-manifest` applies data/migrations to an empty
+# database and writes it, and tests/test-db-schema.c fails when it is stale.
+SCHEMA_MANIFEST := data/schema-manifest.txt
+SCHEMA_XML      := $(OUTDIR)/axis-schema.gresource.xml
+SCHEMA_C        := $(OUTDIR)/axis-schema-resource.c
+SCHEMA_H        := $(OUTDIR)/axis-schema-resource.h
+SCHEMA_OBJECT   := $(OBJDIR)/gen/axis-schema-resource.o
+
 # libaxis-core.a is what axisd and axis-worker share: code that is pure,
 # works through descriptors or runs ffmpeg, and has nothing of the
 # database, the job queue or the web in it.  It is compiled with GLib's
@@ -293,7 +304,7 @@ FUZZ_HEADERS    := $(shell find $(SRCDIR) -name '*.h' | sort) $(TESTDIR)/axis-te
 TOOL_SOURCES     := $(sort $(wildcard $(TESTDIR)/tools/*.c))
 TOOL_BINS        := $(patsubst $(TESTDIR)/%.c,$(OUTDIR)/tests/%,$(TOOL_SOURCES))
 
-GENERATED    := $(OUTDIR)/axis-version.h $(MIGRATION_H) $(WEB_H) $(WEB_VERSION_H) $(DEFINITION_H)
+GENERATED    := $(OUTDIR)/axis-version.h $(MIGRATION_H) $(WEB_H) $(WEB_VERSION_H) $(DEFINITION_H) $(SCHEMA_H)
 
 include rules.mk
 
@@ -308,14 +319,14 @@ $(HTMX_LIB):
 	$(ECHO) "  MAKE    $(HTMX_DIR)"
 	$(Q)$(MAKE) --no-print-directory -C $(HTMX_DIR) DEBUG=0 ASAN=0 UBSAN=0 static
 
-$(LIB_OBJECTS) $(AXISD_OBJECTS) $(MIGRATION_OBJECT) $(WEB_OBJECT) $(DEFINITION_OBJECT): $(GENERATED) | $(HTMX_LIB)
+$(LIB_OBJECTS) $(AXISD_OBJECTS) $(MIGRATION_OBJECT) $(WEB_OBJECT) $(DEFINITION_OBJECT) $(SCHEMA_OBJECT): $(GENERATED) | $(HTMX_LIB)
 $(CORE_OBJECTS) $(WORKER_OBJECTS): $(GENERATED)
 $(PORTAL_OBJECTS): $(GENERATED) | $(HTMX_LIB)
 
-$(LIB_STATIC): $(LIB_OBJECTS) $(MIGRATION_OBJECT) $(WEB_OBJECT) $(DEFINITION_OBJECT)
+$(LIB_STATIC): $(LIB_OBJECTS) $(MIGRATION_OBJECT) $(WEB_OBJECT) $(DEFINITION_OBJECT) $(SCHEMA_OBJECT)
 	$(ECHO) "  AR      $@"
 	$(Q)rm -f $@
-	$(Q)$(AR) rcs $@ $(LIB_OBJECTS) $(MIGRATION_OBJECT) $(WEB_OBJECT) $(DEFINITION_OBJECT)
+	$(Q)$(AR) rcs $@ $(LIB_OBJECTS) $(MIGRATION_OBJECT) $(WEB_OBJECT) $(DEFINITION_OBJECT) $(SCHEMA_OBJECT)
 
 $(CORE_STATIC): $(CORE_OBJECTS)
 	$(ECHO) "  AR      $@"
@@ -552,6 +563,17 @@ run-jellyfin: $(AXISD) $(LIVE_BINS)
 	$(Q)$(TESTDIR)/with-postgres.sh sh $(TESTDIR)/jellyfin/with-jellyfin.sh sh $(TESTDIR)/jellyfin/check.sh \
 		$(LIVE_BINS)
 	@echo "The Jellyfin check passed."
+
+# The schema manifest written again from the migrations: the schema check's
+# test program, run against a throwaway PostgreSQL, applies them to an empty
+# database and writes what it reads of its catalog.  Run it after adding a
+# migration (or renumbering one), and commit the file with the migration;
+# /db/schema/manifest fails until then.
+.PHONY: schema-manifest
+schema-manifest: $(OUTDIR)/tests/test-db-schema
+	$(Q)AXIS_SCHEMA_MANIFEST_WRITE=$(abspath $(SCHEMA_MANIFEST)) $(TESTDIR)/with-postgres.sh \
+		$(OUTDIR)/tests/test-db-schema -p /db/schema/manifest
+	@echo "  GEN     $(SCHEMA_MANIFEST)"
 
 # The repository is public, so its files hold made-up titles, identifiers,
 # hosts and addresses only: every tracked file is read for values that are

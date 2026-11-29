@@ -8,7 +8,8 @@
  *   /livez    200 "alive": the process serves; asks nothing.
  *   /readyz   200 "ready" when this daemon holds the database lock and the
  *             database answers at this build's schema; 503 "not ready", or
- *             "database lock lost".
+ *             "database lock lost", or what the blocked hook says (the
+ *             schema check at start: "not ready: schema check").
  *   /healthz  200 "ok" when the database answers, 503 "degraded" when not.
  *             To a request with a session, or with the metrics token as a
  *             bearer token, it also says the version and "database": "ok"
@@ -49,11 +50,16 @@ typedef gboolean (*AxisWebHealthAsk)(
 /* Any thread, quick: whether this daemon holds the database lock. */
 typedef gboolean (*AxisWebHealthHeld)(gpointer data);
 
+/* Any thread, quick: why this daemon is not ready whatever the database
+ * answers (/readyz's status word), or NULL when nothing holds it back. */
+typedef const gchar *(*AxisWebHealthBlocked)(gpointer data);
+
 typedef struct
 {
 	AxisWebHealthAsk   ping;		/* /healthz */
 	AxisWebHealthAsk   current;	/* /readyz */
 	AxisWebHealthHeld  held;		/* /readyz; NULL: always held */
+	AxisWebHealthBlocked blocked;	/* /readyz; NULL: nothing holds it back */
 	gpointer           data;
 	AxisWebMetrics    *metrics;	/* nullable: whose token opens the full /healthz */
 	guint              reuse_ms;	/* 0: AXIS_WEB_HEALTH_REUSE_MS */
