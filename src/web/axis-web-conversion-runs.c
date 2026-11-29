@@ -712,9 +712,9 @@ plan_done(
 	/* Off unless ticked: the run then lists the files Axis keeps as well. */
 	set = fieldset("Files Axis keeps");
 	ADD(set, axis_web_storage_checkbox("run-convert-kept", AXIS_WEB_CONVERT_KEPT_LABEL, "convert_kept", FALSE));
-	ADD(set, axis_web_storage_text("help", AXIS_WEB_CONVERT_KEPT_HELP " Files are kept when you keep them by hand, "
-		"and nearly every file is after a migration from Radarr or Sonarr. Without this, a run leaves kept files out; "
-		"you can still add them from the run's page."));
+	ADD(set, axis_web_storage_text("help", AXIS_WEB_CONVERT_KEPT_HELP " Files are kept when you keep them by hand; "
+		"files brought over from Radarr or Sonarr are not kept, and a run lists them like any other. Without this, a "
+		"run leaves kept files out; you can still add them from the run's page."));
 	ADD(form, set);
 	ADD(form, axis_web_auth_button("Make the list", "button-primary"));
 	ADD(card, form);
@@ -1125,13 +1125,13 @@ what_card(
 	}
 	if (info->convert_kept) {
 		g_autofree gchar *when = axis_web_format_time(info->convert_kept_us, "");
-		g_autofree gchar *text = g_strdup_printf("Included: a kept file is converted in place after every check passes, "
-			"and stays kept. Chosen by %s, %s.", info->convert_kept_by != NULL ? info->convert_kept_by : "?", when);
+		g_autofree gchar *text = g_strdup_printf("Included: a file kept by hand is converted in place after every check "
+			"passes, and stays kept. Chosen by %s, %s.", info->convert_kept_by != NULL ? info->convert_kept_by : "?", when);
 
 		axis_web_browser_fact(facts, "Files Axis keeps", text);
 	} else {
-		axis_web_browser_fact(facts, "Files Axis keeps", "Left out: the run converts no file that Axis keeps (kept by "
-			"hand, or brought over from Radarr or Sonarr).");
+		axis_web_browser_fact(facts, "Files Axis keeps", "Left out: the run converts no file kept by hand. Files brought "
+			"over from Radarr or Sonarr are not kept, and are listed like any other.");
 	}
 	axis_web_browser_fact(facts, "Made by", who);
 	if (info->started_by != NULL) {
@@ -2007,10 +2007,12 @@ left_done(
 			} else {
 				ADD(row, cell_text("(no longer in the library)"));
 			}
+			/* As each file is now (brought-over-not-kept): a run planned
+			 * before it left the files brought over out as kept. */
 			if (kept)
-				ADD(row, cell_text(!x->kept ? "Not kept any more: a new run would list it" :
-					g_strcmp0(x->kept_how, "brought") == 0 ? "Brought over from Radarr or Sonarr" :
-					"You chose \"Keep it by hand\" on its movie or series"));
+				ADD(row, cell_text(x->kept ? "You chose \"Keep it by hand\" on its movie or series" :
+					g_strcmp0(x->kept_how, "brought") == 0 ? "Brought over: not kept any more, a new run would list it" :
+					"Not kept any more: a new run would list it"));
 			ADD(row, cell_text(x->root_name));
 			ADD(row, cell_size(x->size));
 			ADD(body, row);

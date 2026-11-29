@@ -1020,7 +1020,7 @@ one_done(
 	axis_web_browser_fact(facts, "Trial or replacement", replace ? "Replace the original" : "Trial");
 	if (r->convert_kept)
 		axis_web_browser_fact(facts, "Files Axis keeps", "Asked for with the choice to convert kept files: if the "
-			"file is kept, it is converted in place and stays kept.");
+			"file is kept by hand, it is converted in place and stays kept.");
 	axis_web_browser_fact_node(facts, "State", state_badge(r->state));
 	if (r->result_text != NULL)
 		axis_web_browser_fact(facts, "Result", r->result_text);

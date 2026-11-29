@@ -60,11 +60,12 @@ gchar *
 axis_web_conversions_keep_sentence(gint64 seconds);
 
 /* The sentence of the choice to convert kept files, the same on a run's plan,
- * a run's page and a single conversion's confirmation. */
+ * a run's page and a single conversion's confirmation.  The files Axis keeps
+ * are the files kept by hand (brought-over-not-kept). */
 #define AXIS_WEB_CONVERT_KEPT_LABEL "Also convert files Axis keeps"
 #define AXIS_WEB_CONVERT_KEPT_HELP \
-	"A kept file is re-encoded in place after every check passes. It stays kept, so Axis still does not replace it " \
-	"with another release."
+	"A file kept by hand is re-encoded in place after every check passes. It stays kept, so Axis still does not " \
+	"replace it with another release."
 
 /* Where a conversion in flight is, in words: "Encoding: 42%, 2.5 times real
  * time, about 12 minutes left"; "Checking: no progress reported yet". */

@@ -864,13 +864,12 @@ axis_conversion_runs_excluded(
 	params[2] = size;
 	params[3] = file;
 	params[4] = n;
+	/* Each file as it is now: kept by hand, or brought over (a run planned
+	 * before brought-over-not-kept left those out as kept; they stay on its
+	 * list of what it left out, which is its history). */
 	if (!exec(self, "SELECT x.file_id, x.size, lr.name, f.rel_path, f.state,"
-	        " (EXISTS (SELECT 1 FROM movie_file kf WHERE kf.file_id = x.file_id AND kf.kept)"
-	        "  OR EXISTS (SELECT 1 FROM series_file ks WHERE ks.file_id = x.file_id AND ks.kept)),"
-	        " coalesce((SELECT kf.kept_how FROM movie_file kf WHERE kf.file_id = x.file_id AND kf.kept"
-	        "   ORDER BY kf.kept_how NULLS LAST LIMIT 1),"
-	        "  (SELECT ks.kept_how FROM series_file ks WHERE ks.file_id = x.file_id AND ks.kept"
-	        "   ORDER BY ks.kept_how NULLS LAST LIMIT 1))"
+	        " " AXIS_LIBRARY_SQL_FILE_KEPT_BY_HAND("x.file_id") ","
+	        " CASE WHEN " AXIS_LIBRARY_SQL_FILE_BROUGHT("x.file_id") " THEN '" AXIS_LIBRARY_KEPT_HOW_BROUGHT "' END"
 	        " FROM conversion_run_excluded x"
 	        " LEFT JOIN library_file f ON f.id = x.file_id LEFT JOIN library_root lr ON lr.id = f.root_id"
 	        " WHERE x.run_id = $1::bigint AND x.reason = $2"
