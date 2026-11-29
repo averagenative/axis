@@ -2874,6 +2874,132 @@ test_upgrade_crash(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* After an upgrade of Hearth whose old film was @old_ino: the new film and
+ * its subtitle in place, each old file in the recycle folder once and
+ * recorded there (kept, its time counted), none indexed at its old place,
+ * the film with one file, and the import saying nothing of a file that
+ * stayed; then the folders as before the upgrade, for the next round. */
+static void
+assert_retired_once(
+	Fixture *fx,
+	gint64   id,
+	gint64   movie,
+	guint64  old_ino
+){
+	g_autofree gchar *folder = g_build_filename(fx->films, HEARTH_FOLDER, NULL);
+	g_autofree gchar *placed = hearth_path(fx, HEARTH_FILE);
+	g_autofree gchar *recycle = g_build_filename(fx->disk, ".axis-recycle", "films", HEARTH_FOLDER, NULL);
+	g_autofree gchar *recycled = g_build_filename(recycle, OLD_FILE, NULL);
+	g_autofree gchar *recycled_sub = g_build_filename(recycle, OLD_SUB, NULL);
+	g_autofree gchar *text = NULL;
+
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	g_assert_cmpuint(count_videos(folder), ==, 1);
+	g_assert_cmpuint((guint64)stat_of(recycled).st_ino, ==, old_ino);
+	g_assert_true(g_file_test(recycled_sub, G_FILE_TEST_IS_REGULAR));
+	assert_qf(fx, "2", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT
+		" AND state = 'kept' AND remove_after IS NOT NULL", id);
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT " AND state <> 'kept'",
+		id);
+	assert_qf(fx, "0", "SELECT count(*) FROM library_file WHERE root_id = %" G_GINT64_FORMAT
+		" AND rel_path LIKE '%%-OLD.%%'", fx->root_id);
+	assert_qf(fx, "1", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, movie);
+	assert_qf(fx, "1", "SELECT count(*) FROM movie_event WHERE movie_id = %" G_GINT64_FORMAT " AND kind = 'upgraded'",
+		movie);
+	text = q(fx, "SELECT coalesce(reason_text, '') FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_null(strstr(text, "could not"));
+	g_assert_cmpuint(count_names(fx->films, ".axis-"), ==, 0);
+	clear_film(fx, folder);
+	g_assert_cmpint(g_unlink(recycled), ==, 0);
+	g_assert_cmpint(g_unlink(recycled_sub), ==, 0);
+	exec(fx, "DELETE FROM import_recycle");
+}
+
+/* Spec (import, A retired file's record is finished by the next run;
+ * database-resilience-2): an upgrade whose record of a retired file (the
+ * old subtitle, then the old film) fails after the file was moved into the
+ * recycle folder (the database's attempts used up), or whose run dies right
+ * there, stops with the record not made; the next run finishes it by where
+ * the file is (the recycle row kept, the old index row gone), retires
+ * nothing twice, says nothing of a file that stayed, and records the
+ * upgrade. */
+static void
+test_retire_record_lost(Fixture *fx, gconstpointer data)
+{
+	static const AxisImportHookVerdict verdicts[] = { AXIS_IMPORT_HOOK_FAIL, AXIS_IMPORT_HOOK_CRASH };
+	guint i;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*was moved into the recycle folder, but that could not be recorded*");
+	for (i = 0; i < 4; i++) {
+		g_autofree gchar *ref = g_strdup_printf("rl-%u", i);
+		g_autofree gchar *old_path = hearth_path(fx, OLD_FILE);
+		g_autofree gchar *old_sub = hearth_path(fx, OLD_SUB);
+		guint64 old_ino;
+		gint64 movie;
+		gint64 id;
+
+		g_test_message("round %u: %s at the record of the old %s", i, i % 2 == 0 ? "failed" : "stopped",
+			i < 2 ? "subtitle" : "film");
+		exec(fx, "DELETE FROM movie");
+		movie = add_film(fx, "107");
+		old_hearth(fx, movie);
+		old_ino = (guint64)stat_of(old_path).st_ino;
+		id = hearth_import(fx, movie, "torrent", "Hearth.1995.1080p.BluRay.x264-GRP", ref, NULL);
+		hook_at(fx, "retire_moved", verdicts[i % 2]);
+		fx->hook.nth = 1 + i / 2;
+		g_free(run_failing(fx, id));
+		/* Moved, its record not made: the row is still 'moving', and the
+		 * old film is still linked when it was its record. */
+		g_assert_false(g_file_test(i < 2 ? old_sub : old_path, G_FILE_TEST_EXISTS));
+		assert_qf(fx, "1", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT
+			" AND state = 'moving'", id);
+		if (i >= 2)
+			assert_qf(fx, "2", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, movie);
+		hook_reset(fx);
+		g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+		assert_retired_once(fx, id, movie, old_ino);
+	}
+}
+
+/* Spec (import, A retired file's record is finished by the next run;
+ * database-resilience-2): the records between an upgrade's steps on the disk,
+ * made in the same run: a retired file's whose COMMIT was answered and the
+ * answer lost (read, and taken for made), one refused for a deadlock (made
+ * again), and an imported file's whose answer was lost (read, and taken for
+ * made). */
+static void
+test_retire_record_answer_lost(Fixture *fx, gconstpointer data)
+{
+	guint i;
+
+	for (i = 0; i < 3; i++) {
+		g_autofree gchar *ref = g_strdup_printf("ra-%u", i);
+		g_autofree gchar *old_path = hearth_path(fx, OLD_FILE);
+		guint64 old_ino;
+		gint64 movie;
+		gint64 id;
+
+		exec(fx, "DELETE FROM movie");
+		movie = add_film(fx, "107");
+		old_hearth(fx, movie);
+		old_ino = (guint64)stat_of(old_path).st_ino;
+		id = hearth_import(fx, movie, "torrent", "Hearth.1995.1080p.BluRay.x264-GRP", ref, NULL);
+		hook_reset(fx);
+		if (i == 0)
+			axis_db_test_fault_after("UPDATE import_recycle SET state = 'kept'", "COMMIT", 0, 1,
+				AXIS_DB_TEST_FAULT_LOST_AFTER, NULL);
+		else if (i == 1)
+			axis_db_test_fault("UPDATE import_recycle SET state = 'kept'", 0, 1, AXIS_DB_TEST_FAULT_REFUSE, "40P01");
+		else
+			axis_db_test_fault_after("UPDATE import_file SET library_file_id", "COMMIT", 0, 1,
+				AXIS_DB_TEST_FAULT_LOST_AFTER, NULL);
+		g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+		g_assert_cmpuint(axis_db_test_fault_count(), ==, 1);
+		axis_db_test_fault(NULL, 0, 0, AXIS_DB_TEST_FAULT_REFUSE, NULL);
+		assert_retired_once(fx, id, movie, old_ino);
+	}
+}
+
 /* A temporary name left by a run that died, of an import a person then
  * dismissed: the cleanup removes it (another name of its file exists). */
 static void
@@ -7432,6 +7558,8 @@ main(int argc, char **argv)
 	ADD("/import/upgrade-never", test_upgrade_never);
 	ADD("/import/same-name", test_same_name);
 	ADD("/import/upgrade-crash", test_upgrade_crash);
+	ADD("/import/retire-record-lost", test_retire_record_lost);
+	ADD("/import/retire-record-answer-lost", test_retire_record_answer_lost);
 	ADD("/import/leftover", test_leftover);
 	ADD("/import/partial", test_partial);
 	ADD("/import/reasons", test_reasons);
