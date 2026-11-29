@@ -6108,6 +6108,111 @@ test_migration_0049(void)
 	axis_db_pool_free(pool);
 }
 
+typedef struct
+{
+	AxisConversions *conv;
+	gint64           id;
+	gboolean         ok;
+	GError          *error;
+} CancelSide;
+
+static gpointer
+cancel_side(gpointer data)
+{
+	CancelSide *side = data;
+
+	side->ok = axis_conversions_cancel(side->conv, side->id, "root", &side->error);
+	return NULL;
+}
+
+/*
+ * Spec (job-queue): One lock order.  A worker's report locks its job and
+ * then the conversion; a cancel by a person, at the same moment, waits for
+ * the job before it locks the conversion, so the two never wait for each
+ * other.  With the old order (the conversion first, then its job) the cancel
+ * held the conversion while it waited for the job, and the report, waiting
+ * for the conversion, was ended by PostgreSQL as a deadlock: the report's
+ * session looks for deadlocks first here (deadlock_timeout 50 ms against the
+ * server's 1 s), so that it would be the one ended.
+ */
+static void
+test_lock_order(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *claim = NULL;
+	AxisConvertResult result;
+	CancelSide side;
+	GThread *thread;
+	AxisDbConn *conn;
+	gint64 deadline;
+	gint64 file;
+	gint64 job;
+	gint64 id;
+	guint number;
+	gboolean ok;
+
+	SKIP_UNLESS_READY(fx);
+	file = add_movie(fx, "movie.mkv", &number);
+	do_register(fx);
+	id = request(fx, file, "space_saver", AXIS_CONVERSION_TRIAL);
+	job = axis_test_library_n(fx->t, "SELECT job_id FROM conversion WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_cmpint(job, >, 0);
+	/* As a worker's claim leaves them: the job running under its lease, the
+	 * conversion being encoded. */
+	claim = g_strdup_printf("UPDATE job SET state = 'running', attempts = 1, lease_token = "
+		"'0b3c3f9e-8a8f-4c4e-9d0a-1f2e3d4c5b6a', lease_expires_at = now() + interval '1 hour', worker_id = "
+		"'worker:attic', started_at = now(), heartbeat_at = now() WHERE id = %" G_GINT64_FORMAT, job);
+	sql(fx, claim);
+	g_free(claim);
+	claim = g_strdup_printf("UPDATE conversion SET state = 'encoding' WHERE id = %" G_GINT64_FORMAT, id);
+	sql(fx, claim);
+
+	/* The report: its job locked first. */
+	conn = axis_db_pool_acquire(fx->t->pool, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_exec(conn, "SET deadlock_timeout = '50ms'", 0, NULL, NULL, &error));
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_true(axis_job_lock_remote(conn, job, "0b3c3f9e-8a8f-4c4e-9d0a-1f2e3d4c5b6a", "worker:attic", NULL, NULL,
+		&error));
+	g_assert_no_error(error);
+
+	/* The cancel, until it waits for a lock. */
+	memset(&side, 0, sizeof(side));
+	side.conv = fx->conv;
+	side.id = id;
+	thread = g_thread_new("lock-order-cancel", cancel_side, &side);
+	deadline = g_get_monotonic_time() + AXIS_TEST_WAIT_MS * 1000;
+	while (axis_test_library_n(fx->t, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+	        " AND wait_event_type = 'Lock'") != 1) {
+		g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+		g_usleep(10 * 1000);
+	}
+
+	/* The report goes on to the conversion, and commits. */
+	memset(&result, 0, sizeof(result));
+	result.output = (gchar *)"lock-order.mkv";
+	result.size = 1000;
+	ok = axis_conversions_encoded(fx->conv, conn, job, &result, "attic", &error);
+	g_assert_no_error(error);
+	g_assert_true(ok);
+	g_assert_true(axis_job_succeed(conn, job, "0b3c3f9e-8a8f-4c4e-9d0a-1f2e3d4c5b6a", &error));
+	g_assert_true(axis_db_conn_commit(conn, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_exec(conn, "RESET deadlock_timeout", 0, NULL, NULL, &error));
+	axis_db_pool_release(fx->t->pool, conn);
+
+	/* The cancel then finds the conversion past encoding: refused, as a
+	 * conversion being checked is, and not as a deadlock. */
+	g_thread_join(thread);
+	g_assert_false(side.ok);
+	g_assert_error(side.error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_STATE);
+	g_clear_error(&side.error);
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM conversion WHERE id = %" G_GINT64_FORMAT
+		" AND state <> 'cancelled'", id), ==, 1);
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM job WHERE id = %" G_GINT64_FORMAT
+		" AND state = 'succeeded'", job), ==, 1);
+}
+
 #define ADD(name, func) g_test_add("/conversion/" name, Fixture, NULL, fixture_setup, func, fixture_teardown)
 #define ADD_LEASE(name, func, lease_ms) g_test_add("/conversion/" name, Fixture, GUINT_TO_POINTER(lease_ms), \
 	fixture_setup, func, fixture_teardown)
@@ -6136,6 +6241,7 @@ main(int argc, char **argv)
 	ADD("copied-tracks", test_copied_tracks);
 	ADD("path-trickery", test_path_trickery);
 	ADD("gates-at-request", test_gates_at_request);
+	ADD("lock-order", test_lock_order);
 	ADD("gate-kept", test_gate_kept);
 	ADD("gate-verdict-accepted", test_gate_verdict_accepted);
 	ADD("replace-kept-by-choice", test_replace_kept_by_choice);

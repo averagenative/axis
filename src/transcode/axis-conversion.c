@@ -1836,6 +1836,97 @@ axis_conversions_set_aside(
 
 /* ── Actions ────────────────────────────────────────────────────── */
 
+/*
+ * Locks a conversion's row in the order of jobs/axis-job-lifecycle.h: its
+ * job's row first (read from the conversion without a lock), then its own,
+ * so that a worker's report on the job, which locks the job and then the
+ * conversion, never waits for this while this waits for it.  *@row is %NULL
+ * when there is no such conversion.  A job that changed between the two
+ * reads fails as a serialization failure, so that the work is run again.
+ */
+static gboolean
+lock_with_job(
+	AxisDbConn         *conn,
+	gint64              conversion_id,
+	AxisConversionRow **row,
+	GError            **error
+){
+	g_autoptr(AxisConversionRow) seen = NULL;
+	gint64 job;
+
+	*row = NULL;
+	if (!axis_conversion_row_load(conn, conversion_id, FALSE, &seen, error))
+		return FALSE;
+	if (seen == NULL)
+		return TRUE;
+	job = seen->job_id;
+	g_clear_pointer(&seen, axis_conversion_row_free);
+	if (job > 0 && !axis_job_lock(conn, job, NULL, error))
+		return FALSE;
+	if (!axis_conversion_row_load(conn, conversion_id, TRUE, &seen, error))
+		return FALSE;
+	if (seen != NULL && seen->job_id != job) {
+		g_set_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_SERIALIZATION, "conversion %" G_GINT64_FORMAT " was given "
+			"another job while it was being locked", conversion_id);
+		return FALSE;
+	}
+	*row = g_steal_pointer(&seen);
+	return TRUE;
+}
+
+/* Cancels the job of @row, if it has one that still exists. */
+static gboolean
+cancel_job_of(
+	AxisDbConn               *conn,
+	const AxisConversionRow  *row,
+	GError                  **error
+){
+	GError *local = NULL;
+
+	if (row->job_id <= 0)
+		return TRUE;
+	if (!axis_job_cancel(conn, row->job_id, NULL, &local) &&
+	    !g_error_matches(local, AXIS_JOB_ERROR, AXIS_JOB_ERROR_NOT_FOUND)) {
+		g_propagate_error(error, local);
+		return FALSE;
+	}
+	g_clear_error(&local);
+	return TRUE;
+}
+
+typedef struct
+{
+	gint64       conversion_id;
+	gint64       entry_id;	/* give back: the run's entry */
+	const gchar *text;
+	gboolean     given;	/* give back: done (set afresh by each attempt) */
+} Cancel;
+
+static gboolean
+cancel_work(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	Cancel *cancel = data;
+	g_autoptr(AxisConversionRow) row = NULL;
+
+	if (!lock_with_job(conn, cancel->conversion_id, &row, error))
+		return FALSE;
+	if (row == NULL) {
+		g_set_error_literal(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_NOT_FOUND, "There is no such conversion.");
+		return FALSE;
+	}
+	if (g_strcmp0(row->state, "queued") != 0 && g_strcmp0(row->state, "encoding") != 0) {
+		g_set_error_literal(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_STATE,
+			"Only a conversion that waits for a worker or is being converted can be cancelled; one being checked or "
+			"placed finishes what it is doing.");
+		return FALSE;
+	}
+	return cancel_job_of(conn, row, error) &&
+		axis_conversion_set_state(conn, cancel->conversion_id, "cancelled", 0, cancel->text, error);
+}
+
 gboolean
 axis_conversions_cancel(
 	AxisConversions  *self,
@@ -1843,53 +1934,47 @@ axis_conversions_cancel(
 	const gchar      *user,
 	GError          **error
 ){
-	g_autoptr(AxisConversionRow) row = NULL;
-	AxisDbConn *conn;
-	gboolean ok = FALSE;
+	g_autofree gchar *text = g_strdup_printf("Cancelled by %s.", user != NULL ? user : "an administrator");
+	Cancel cancel;
 
-	conn = axis_db_pool_acquire(self->pool, error);
-	if (conn == NULL)
+	memset(&cancel, 0, sizeof(cancel));
+	cancel.conversion_id = conversion_id;
+	cancel.text = text;
+	if (!axis_db_pool_transact(self->pool, "cancelling a conversion", cancel_work, &cancel, error))
 		return FALSE;
-	if (!axis_db_conn_begin(conn, error))
-		goto out;
-	if (!axis_conversion_row_load(conn, conversion_id, TRUE, &row, error))
-		goto rollback;
-	if (row == NULL) {
-		g_set_error_literal(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_NOT_FOUND, "There is no such conversion.");
-		goto rollback;
-	}
-	if (g_strcmp0(row->state, "queued") != 0 && g_strcmp0(row->state, "encoding") != 0) {
-		g_set_error_literal(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_STATE,
-			"Only a conversion that waits for a worker or is being converted can be cancelled; one being checked or "
-			"placed finishes what it is doing.");
-		goto rollback;
-	}
-	if (row->job_id > 0) {
-		GError *local = NULL;
+	g_message("audit: %s cancelled conversion %" G_GINT64_FORMAT, user != NULL ? user : "?", conversion_id);
+	return TRUE;
+}
 
-		if (!axis_job_cancel(conn, row->job_id, NULL, &local) &&
-		    !g_error_matches(local, AXIS_JOB_ERROR, AXIS_JOB_ERROR_NOT_FOUND)) {
-			g_propagate_error(error, local);
-			goto rollback;
-		}
-		g_clear_error(&local);
-	}
-	{
-		g_autofree gchar *text = g_strdup_printf("Cancelled by %s.", user != NULL ? user : "an administrator");
+static gboolean
+give_back_work(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	Cancel *cancel = data;
+	g_autoptr(AxisConversionRow) row = NULL;
+	g_autofree gchar *id = axis_conversion_int_text(cancel->conversion_id);
+	g_autofree gchar *entry = axis_conversion_int_text(cancel->entry_id);
+	const gchar *params[2];
 
-		if (!axis_conversion_set_state(conn, conversion_id, "cancelled", 0, text, error))
-			goto rollback;
-	}
-	ok = axis_db_conn_commit(conn, error);
-	if (ok)
-		g_message("audit: %s cancelled conversion %" G_GINT64_FORMAT, user != NULL ? user : "?", conversion_id);
-	goto out;
-
-rollback:
-	axis_db_conn_rollback(conn, NULL);
-out:
-	axis_db_pool_release(self->pool, conn);
-	return ok;
+	cancel->given = FALSE;
+	if (!lock_with_job(conn, cancel->conversion_id, &row, error))
+		return FALSE;
+	/* Only what no worker took yet: nothing was made of it. */
+	if (row == NULL || g_strcmp0(row->state, "queued") != 0)
+		return TRUE;
+	if (!cancel_job_of(conn, row, error) ||
+	    !axis_conversion_set_state(conn, cancel->conversion_id, "cancelled", 0, cancel->text, error))
+		return FALSE;
+	params[0] = entry;
+	params[1] = id;
+	if (!axis_db_conn_exec(conn, "UPDATE conversion_run_entry SET state = 'waiting', conversion_id = NULL, outcome = NULL,"
+	        " asked_at = NULL WHERE id = $1::bigint AND state = 'asked' AND conversion_id = $2::bigint", 2, params, NULL,
+	        error))
+		return FALSE;
+	cancel->given = TRUE;
+	return TRUE;
 }
 
 gboolean
@@ -1901,53 +1986,17 @@ axis_conversions_give_back_for_run(
 	gboolean         *given,
 	GError          **error
 ){
-	g_autoptr(AxisConversionRow) row = NULL;
-	g_autofree gchar *id = axis_conversion_int_text(conversion_id);
-	g_autofree gchar *entry = axis_conversion_int_text(entry_id);
-	const gchar *params[2];
-	AxisDbConn *conn;
-	gboolean ok = FALSE;
+	Cancel cancel;
 
 	*given = FALSE;
-	conn = axis_db_pool_acquire(self->pool, error);
-	if (conn == NULL)
+	memset(&cancel, 0, sizeof(cancel));
+	cancel.conversion_id = conversion_id;
+	cancel.entry_id = entry_id;
+	cancel.text = text;
+	if (!axis_db_pool_transact(self->pool, "giving a conversion back to its run", give_back_work, &cancel, error))
 		return FALSE;
-	if (!axis_db_conn_begin(conn, error))
-		goto out;
-	if (!axis_conversion_row_load(conn, conversion_id, TRUE, &row, error))
-		goto rollback;
-	/* Only what no worker took yet: nothing was made of it. */
-	if (row == NULL || g_strcmp0(row->state, "queued") != 0) {
-		ok = axis_db_conn_commit(conn, error);
-		goto out;
-	}
-	if (row->job_id > 0) {
-		GError *local = NULL;
-
-		if (!axis_job_cancel(conn, row->job_id, NULL, &local) &&
-		    !g_error_matches(local, AXIS_JOB_ERROR, AXIS_JOB_ERROR_NOT_FOUND)) {
-			g_propagate_error(error, local);
-			goto rollback;
-		}
-		g_clear_error(&local);
-	}
-	if (!axis_conversion_set_state(conn, conversion_id, "cancelled", 0, text, error))
-		goto rollback;
-	params[0] = entry;
-	params[1] = id;
-	if (!axis_db_conn_exec(conn, "UPDATE conversion_run_entry SET state = 'waiting', conversion_id = NULL, outcome = NULL,"
-	        " asked_at = NULL WHERE id = $1::bigint AND state = 'asked' AND conversion_id = $2::bigint", 2, params, NULL,
-	        error))
-		goto rollback;
-	ok = axis_db_conn_commit(conn, error);
-	*given = ok;
-	if (ok)
+	*given = cancel.given;
+	if (cancel.given)
 		g_message("conversions: conversion %" G_GINT64_FORMAT " given back by its conversion run: %s", conversion_id, text);
-	goto out;
-
-rollback:
-	axis_db_conn_rollback(conn, NULL);
-out:
-	axis_db_pool_release(self->pool, conn);
-	return ok;
+	return TRUE;
 }

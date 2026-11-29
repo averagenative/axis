@@ -1700,6 +1700,29 @@ axis_job_heartbeat_remote(
 }
 
 gboolean
+axis_job_lock(
+	AxisDbConn  *conn,
+	gint64       id,
+	gboolean    *found,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *id_text = g_strdup_printf("%" G_GINT64_FORMAT, id);
+	const gchar *params[1];
+
+	g_return_val_if_fail(conn != NULL, FALSE);
+
+	if (found != NULL)
+		*found = FALSE;
+	params[0] = id_text;
+	if (!axis_db_conn_exec(conn, "SELECT id FROM job WHERE id = $1::bigint FOR UPDATE", 1, params, &result, error))
+		return FALSE;
+	if (found != NULL)
+		*found = axis_db_result_get_n_rows(result) == 1;
+	return TRUE;
+}
+
+gboolean
 axis_job_lock_remote(
 	AxisDbConn   *conn,
 	gint64        id,
