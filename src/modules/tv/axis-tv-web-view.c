@@ -1304,16 +1304,21 @@ episode_row(
 		 * go, here (add-force-grab-and-assign). */
 		if (e->hand_files != NULL && e->n_files > 0) {
 			g_autofree gchar *keep = g_strdup_printf("/series/%" G_GINT64_FORMAT "/links/keep", e->series_id);
-			g_autofree gchar *let_go = g_strdup_printf("Let Axis upgrade %s again", label);
+			gboolean never = work->rules.upgrades_never;
+			g_autofree gchar *let_go = g_strdup_printf(never ? "Stop keeping %s by hand" : "Let Axis upgrade %s again",
+				label);
 			g_autofree gchar *hold = g_strdup_printf("Keep %s by hand", label);
 			g_auto(GStrv) files = g_strsplit(e->hand_files, ",", -1);
 			guint k;
 
 			/* Each file has a control of its own: the one that is kept is
-			 * let go, the one that is not is kept. */
+			 * let go, the one that is not is kept.  One brought over is let
+			 * go ("upgrade") only while the profiles decide upgrades; while
+			 * Settings say never, it may be kept by hand instead (which also
+			 * keeps conversions off it). */
 			for (k = 0; files[k] != NULL; k++) {
 				gchar *colon = strchr(files[k], ':');
-				gboolean kept = colon != NULL && g_strcmp0(colon + 1, "1") == 0;
+				gboolean kept = colon != NULL && g_strcmp0(colon + 1, "1") == 0 && !(never && e->kept_brought);
 
 				if (colon != NULL)
 					*colon = '\0';

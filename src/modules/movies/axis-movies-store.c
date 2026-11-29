@@ -768,8 +768,9 @@ axis_movies_set_kept(
 			axis_library_name_display(axis_db_result_get_text(row, 0, 3)) : g_strdup("its file");
 		text = kept ? g_strdup_printf("The file %s is kept by hand%s%s: no automatic search and no Search now "
 				"replaces it until a person lets it go.", shown, by != NULL ? " by " : "", by != NULL ? by : "") :
-			get_bool(row, 0, 4) ? g_strdup_printf("The file %s, kept since it was migrated, is let go%s%s: it is "
-				"upgraded by the ordinary rules again.", shown, by != NULL ? " by " : "", by != NULL ? by : "") :
+			get_bool(row, 0, 4) ? g_strdup_printf("The file %s, brought over and not upgraded automatically, is let "
+				"go%s%s: it is upgraded by the ordinary rules again.", shown, by != NULL ? " by " : "", by != NULL ? by :
+				"") :
 			g_strdup_printf("The file %s is no longer kept by hand%s%s: it is upgraded by the ordinary rules again.",
 				shown, by != NULL ? ", let go by " : "", by != NULL ? by : "");
 		ok = axis_movies_store_event(conn, movie_id, title_id, label, "hand_link", text, by, 0, 0, error) &&

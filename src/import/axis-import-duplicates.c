@@ -367,8 +367,8 @@ hand_words(const AxisImportDupFile *f)
 	if (g_strcmp0(f->hand_how, "assigned") == 0)
 		return g_strdup_printf("%s assigned it by hand%s", who, f->file->kept ? ", and it is kept by hand" : "");
 	if (g_strcmp0(f->hand_how, "brought") == 0)
-		return g_strdup_printf("%s migrated it from Radarr or Sonarr%s", who, !f->file->kept ? "" :
-			f->file->kept_from != NULL ? ", and Axis does not replace it" : ", and it is kept by hand");
+		return g_strdup_printf("%s brought it over from Radarr or Sonarr%s", who, !f->file->kept ? "" :
+			f->file->kept_from != NULL ? ", and it is not upgraded automatically" : ", and it is kept by hand");
 	if (f->hand_how != NULL)
 		return g_strdup_printf("%s linked it by hand%s", who, f->file->kept ? ", and it is kept by hand" : "");
 	return g_strdup("it is kept by hand");

@@ -1145,8 +1145,8 @@ axis_tv_bring_files(
 	if (brought->n_linked == 0)
 		return TRUE;
 	return axis_tv_store_eventf(conn, series, 0, "hand_link", user, error, "Migrated from %s%s%s: %u episode %s "
-		"Axis did not see before, or that identification had linked since, %s linked as migrated, and kept. No "
-		"file on disk was touched.", origin, user != NULL ? " by " : "",
+		"Axis did not see before, or that identification had linked since, %s linked as brought over, not upgraded "
+		"automatically. No file on disk was touched.", origin, user != NULL ? " by " : "",
 		user != NULL ? user : "", brought->n_linked, brought->n_linked == 1 ? "file" : "files",
 		brought->n_linked == 1 ? "is" : "are");
 }

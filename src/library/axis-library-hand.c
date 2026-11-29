@@ -24,19 +24,23 @@ axis_library_hand_how(const AxisLibraryHandHow *how)
 			g_string_append_printf(text, "%s%s%s%s%s", g_strcmp0(how->hand_how, "forced") == 0 ?
 				"From a release grabbed by force" : g_strcmp0(how->hand_how, "assigned") == 0 ? "Assigned by hand" :
 				g_strcmp0(how->hand_how, "brought") != 0 ? "Linked by hand" :
-				g_strcmp0(how->brought_from, "Sonarr") == 0 ? "Migrated from Sonarr" : "Migrated from Radarr",
+				g_strcmp0(how->brought_from, "Sonarr") == 0 ? "Brought over from Sonarr" : "Brought over from Radarr",
 				how->hand_by != NULL ? " by " : "", how->hand_by != NULL ? how->hand_by : "",
 				how->hand_on != NULL ? " on " : "", how->hand_on != NULL ? how->hand_on : "");
 		else
 			g_string_append(text, how->by_import ? "Linked by an import" : how->by_identity ?
 				"Linked by identification" : "Linked by Axis");
-		/* A file brought over is kept from the start, by no person's choice
-		 * (import-from-arr): said as what Axis does, not as "by hand".  One a
-		 * person keeps by hand since is said as any file kept by hand. */
-		if (how->kept && how->kept_brought && g_strcmp0(how->hand_how, "brought") == 0)
-			g_string_append(text, "; Axis does not replace it");
-		else if (how->kept)
+		/* A file brought over is not upgraded automatically from the start, by
+		 * no person's choice (import-from-arr), and is not kept
+		 * (brought-over-not-kept): said as what Axis does, and not at all
+		 * while Settings say never (nothing is upgraded automatically then).
+		 * One a person keeps by hand since is said as any file kept by hand. */
+		if (how->kept && how->kept_brought && g_strcmp0(how->hand_how, "brought") == 0) {
+			if (!how->upgrades_never)
+				g_string_append(text, ": not upgraded automatically");
+		} else if (how->kept) {
 			g_string_append(text, "; kept by hand");
+		}
 	}
 	return g_string_free(text, FALSE);
 }

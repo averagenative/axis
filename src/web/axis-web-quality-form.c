@@ -38,6 +38,7 @@ typedef struct
 	GHashTable         *texts;	/* field -> submitted text (reflected), shown again */
 	GHashTable         *errors;	/* field -> message */
 	gchar              *general;
+	gboolean            upgrades_never;	/* Settings, Better releases: never (the upgrade rules are off) */
 } Form;
 
 static void
@@ -970,6 +971,21 @@ upgrades_fieldset(Form *form)
 
 	r.container = set;
 	r.form = form;
+	/* The setting comes first (brought-over-not-kept): said beside the
+	 * rules it switches off, with the way to it. */
+	if (form->upgrades_never) {
+		HtmxP *off = htmx_p_new();
+		HtmxSpan *words = htmx_span_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(off), "help");
+		htmx_element_add_class(HTMX_ELEMENT(off), "quality-upgrades-off");
+		htmx_node_set_text_content(HTMX_NODE(words), "These rules are switched off now: Settings say that Axis never "
+			"replaces a file it has with another release, whatever a profile says. They apply once Better releases is "
+			"As each quality profile says. ");
+		BROWSER_ADD(off, words);
+		BROWSER_ADD(off, axis_web_browser_link("/admin/settings#module-quality", "Better releases in Settings"));
+		BROWSER_ADD(set, off);
+	}
 	BROWSER_ADD(set, checkbox("upgrades", "Look for a better release while the file on disk is below the cutoff",
 		p->upgrades));
 	BROWSER_ADD(set, checkbox("revisions", "A proper or repack of the same quality counts as better",
@@ -1203,9 +1219,11 @@ edit_run(
 		return;
 	if (!work->post) {
 		form_from(&work->form, work->current);
+		work->form.upgrades_never = axis_quality_store_upgrades_never(self->store);
 		return;
 	}
 	form_read(work->fields, &work->form);
+	work->form.upgrades_never = axis_quality_store_upgrades_never(self->store);
 	if (g_strcmp0(work->op, "save") != 0) {
 		work->bad_op = !apply_op(&work->form, work->op);
 		/* What could not be read is said on save, not on every button. */

@@ -156,14 +156,16 @@ linked_text(const AxisImportDupFile *f)
 	else if (g_strcmp0(f->hand_how, "assigned") == 0)
 		how = g_strdup_printf("Assigned by hand by %s.", who);
 	else if (g_strcmp0(f->hand_how, "brought") == 0)
-		how = g_strdup_printf("Migrated from Radarr or Sonarr by %s.", who);
+		how = g_strdup_printf("Brought over from Radarr or Sonarr by %s.", who);
 	else if (f->hand_how != NULL)
 		how = g_strdup_printf("Linked by hand by %s.", who);
 	else if (f->by_import)
 		how = g_strdup("Imported by Axis.");
 	else
 		how = g_strdup("Found on disk and identified.");
-	return g_strdup_printf("%s%s%s%s%s", how, f->file->kept ? " Kept by hand." : "", f->volume_name != NULL ? " On " : "",
+	/* Brought over is not kept (brought-over-not-kept). */
+	return g_strdup_printf("%s%s%s%s%s", how, !f->file->kept ? "" : f->file->kept_from != NULL ?
+		" Not upgraded automatically." : " Kept by hand.", f->volume_name != NULL ? " On " : "",
 		f->volume_name != NULL ? f->volume_name : "", f->volume_name != NULL ? "." : "");
 }
 

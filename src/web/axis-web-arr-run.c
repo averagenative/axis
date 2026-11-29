@@ -71,7 +71,10 @@ add_run_note(
 		ADD(card, axis_web_storage_text("arr-run-note", run->run_note));
 }
 
-/* The files migrated are kept; the way to let Axis upgrade them. */
+/* The files brought over, not upgraded automatically (brought-over-not-kept:
+ * not "kept"); the way to let Axis upgrade them all, the bulk switch, while
+ * the profiles decide upgrades.  While Settings say never nothing is upgraded
+ * automatically: the page says only that they were brought over. */
 static void
 add_kept(
 	HtmxNode            *card,
@@ -80,8 +83,12 @@ add_kept(
 ){
 	g_autofree gchar *release = axis_web_arr_path(source->id, "/release");
 	g_autofree gchar *files = files_text(run->n_kept);
-	g_autofree gchar *text = g_strdup_printf("%s migrated from %s %s kept: Axis does not upgrade or replace %s, "
-		"whatever the quality profile says.", files, axis_arr_app_label(source->app), run->n_kept == 1 ? "is" : "are",
+	g_autofree gchar *text = run->upgrades_never ? g_strdup_printf("%s %s brought over from %s. Axis never replaces a "
+		"file it has with another release (Settings, Better releases), and converts %s like any other file.", files,
+		run->n_kept == 1 ? "was" : "were", axis_arr_app_label(source->app), run->n_kept == 1 ? "it" : "them") :
+		g_strdup_printf("%s brought over from %s %s not upgraded automatically: Axis does not search for a better "
+		"release of %s, whatever the quality profile says. A conversion may replace %s like any other file.", files,
+		axis_arr_app_label(source->app), run->n_kept == 1 ? "is" : "are", run->n_kept == 1 ? "it" : "them",
 		run->n_kept == 1 ? "it" : "them");
 	HtmxP *go;
 	HtmxA *link;
@@ -89,9 +96,9 @@ add_kept(
 	if (run->n_unkept > 0) {
 		g_autofree gchar *unkept = axis_web_format_count(run->n_unkept);
 		g_autofree gchar *preview = axis_web_arr_path(source->id, "/preview");
-		g_autofree gchar *warn = g_strdup_printf("%s migrated %s %s not kept yet. Run the migration again to keep %s.",
-			unkept, run->n_unkept == 1 ? "file" : "files", run->n_unkept == 1 ? "is" : "are",
-			run->n_unkept == 1 ? "it" : "them");
+		g_autofree gchar *warn = g_strdup_printf("%s %s that the migration found later %s not marked as brought over yet. "
+			"Run the migration again to mark %s.", unkept, run->n_unkept == 1 ? "file" : "files",
+			run->n_unkept == 1 ? "is" : "are", run->n_unkept == 1 ? "it" : "them");
 		HtmxP *again = htmx_p_new();
 
 		ADD(card, axis_web_storage_text("arr-unkept", warn));
@@ -100,15 +107,18 @@ add_kept(
 	}
 	if (run->n_kept == 0)
 		return;
+	ADD(card, axis_web_storage_text("arr-kept", text));
+	if (run->upgrades_never)
+		return;
 	go = htmx_p_new();
 	link = htmx_a_new_with_href(release);
-	ADD(card, axis_web_storage_text("arr-kept", text));
 	htmx_element_add_class(HTMX_ELEMENT(link), "button");
 	htmx_node_set_text_content(HTMX_NODE(link), "Let Axis upgrade these files");
 	ADD(go, link);
 	ADD(card, go);
 	ADD(card, axis_web_storage_text("help", "This opens a page that says how many files it lets go and what happens to "
-		"them then. Nothing changes until you confirm there. One file can also be let go alone, on its title's page."));
+		"them then. Nothing changes until you confirm there, and nothing is searched for at once. One file can also "
+		"be let go alone, on its title's page."));
 }
 
 /* A Sonarr's: what it brought in its own words (series, and the episodes
@@ -153,7 +163,7 @@ series_brought_card(
 	if (run->n_with_file > 0) {
 		g_autofree gchar *have = series_text(run->n_with_file);
 		g_autofree gchar *text = g_strdup_printf("%s %s no monitored episode without a file. Episode files that were "
-			"migrated are kept, and Axis does not replace them: %s nothing from you now. Axis does not search for %s "
+			"migrated are not upgraded automatically: %s nothing from you now. Axis does not search for %s "
 			"new episodes until you start searching.", have, run->n_with_file == 1 ? "has" : "have",
 			run->n_with_file == 1 ? "this series needs" : "these series need", run->n_with_file == 1 ? "its" : "their");
 
@@ -208,7 +218,7 @@ series_brought_card(
 		ADD(go, link);
 		ADD(card, go);
 		ADD(card, axis_web_storage_text("help", "Starting searching affects only the episodes without a file: the "
-			"episode files that were migrated are kept and are not replaced. This opens a page that says what would be "
+			"episode files that were migrated are not upgraded automatically. This opens a page that says what would be "
 			"started and checks what Sonarr is downloading. Nothing starts until you confirm there."));
 	}
 	add_kept(card, source, run);
@@ -268,9 +278,9 @@ movies_brought_card(
 	 * that have their file need nothing; only those without one wait. */
 	if (run->n_with_file > 0) {
 		g_autofree gchar *have = movies_text(run->n_with_file);
-		g_autofree gchar *text = g_strdup_printf("%s %s. %s kept, and Axis does not replace %s: %s nothing from you.",
+		g_autofree gchar *text = g_strdup_printf("%s %s. %s not upgraded automatically: %s nothing from you.",
 			have, run->n_with_file == 1 ? "has its file" : "have their files",
-			run->n_with_file == 1 ? "The file is" : "The files are", run->n_with_file == 1 ? "it" : "them",
+			run->n_with_file == 1 ? "The file is" : "The files are",
 			run->n_with_file == 1 ? "this movie needs" : "these movies need");
 
 		ADD(card, axis_web_storage_text("arr-settled", text));
@@ -334,7 +344,7 @@ movies_brought_card(
 		ADD(go, link);
 		ADD(card, go);
 		ADD(card, axis_web_storage_text("help", "Starting searching affects only the movies without a file: the files "
-			"that were migrated are kept and are not replaced. This opens a page that says what would be started and "
+			"that were migrated are not upgraded automatically. This opens a page that says what would be started and "
 			"checks what Radarr is downloading. Nothing starts until you confirm there."));
 	}
 	add_kept(card, source, run);
@@ -610,8 +620,8 @@ series_start_page(
 	 * searched for. */
 	g_autofree gchar *would = g_strdup_printf("Starting searching affects only the episodes without a file. Of %s "
 		"migrated from %s that %s still held, %s %s monitored episodes without a file (%s in all): Axis would search "
-		"for them once they have aired. An episode whose file was migrated is not searched for: that file is kept "
-		"and is not replaced.", held, app, start->n_held == 1 ? "is" : "are", missing,
+		"for them once they have aired. An episode whose file was migrated is not searched for: that file is not "
+		"upgraded automatically.", held, app, start->n_held == 1 ? "is" : "are", missing,
 		start->n_missing == 1 ? "has" : "have", episodes);
 	HtmxHeading *heading = htmx_h1_new();
 	HtmxNode *card = axis_web_storage_card("What would be started");
@@ -632,9 +642,10 @@ series_start_page(
 		return axis_web_page_respond(request, "Start searching", HTMX_NODE(content));
 	}
 	ADD(card, axis_web_storage_text(NULL, would));
-	ADD(card, axis_web_storage_text(NULL, "The episode files that were migrated from Sonarr are kept: Axis does not upgrade "
-		"or replace them, before or after you start, until you release them with Let Axis upgrade these files on this "
-		"connection's page, or one file at a time on its series' page."));
+	ADD(card, axis_web_storage_text(NULL, "The episode files that were migrated from Sonarr are not upgraded "
+		"automatically, before or after you start. While Settings let the quality profiles decide upgrades (Better "
+		"releases), Let Axis upgrade these files on this connection's page lets them go, or one file at a time on its "
+		"series' page."));
 	if (start->per_run > 0 && start->interval_s > 0) {
 		g_autofree gchar *pace = g_strdup_printf("The pace: at most %u %s every %u minutes, and at most %d of one series "
 			"a run. A season with several wanted episodes is sought as one search first. The download client fills as "
@@ -727,10 +738,10 @@ series_start_page(
 				"series", "stopped", TRUE));
 		ADD(form, axis_web_auth_button(label, start->n_missing > 0 ? "button-primary" : NULL));
 		ADD(card, form);
-		ADD(card, axis_web_storage_text("help", start->n_missing > 0 ? "The episode files that were migrated are kept "
-			"and are not replaced. The hold of every series counted above ends, so Axis also searches for their "
+		ADD(card, axis_web_storage_text("help", start->n_missing > 0 ? "The episode files that were migrated are not "
+			"upgraded automatically. The hold of every series counted above ends, so Axis also searches for their "
 			"monitored episodes that are still to come." : "No episode would be searched for now, and the episode "
-			"files that were migrated are kept and are not replaced. Ending the hold means that Axis searches for "
+			"files that were migrated are not upgraded automatically. Ending the hold means that Axis searches for "
 			"these series' monitored episodes that are still to come."));
 		ADD(card, axis_web_storage_text("help", "A series can also be started alone, on its own page, with Let Axis "
 			"search for it."));
@@ -782,7 +793,7 @@ movies_start_page(
 	 * Radarr is downloading now: only a movie without a file is searched for. */
 	g_autofree gchar *would = g_strdup_printf("Starting searching affects only the movies without a file. Of %s "
 		"migrated from %s that %s still held, %s %s monitored and %s no file: Axis would search for %s. %s %s a file: "
-		"nothing changes for %s, because a file that was migrated is kept and is not replaced.", held, app,
+		"nothing changes for %s, because a file that was migrated is not upgraded automatically.", held, app,
 		start->n_held == 1 ? "is" : "are", missing, start->n_missing == 1 ? "is" : "are",
 		start->n_missing == 1 ? "has" : "have", start->n_missing == 1 ? "it" : "them", with_file,
 		start->n_with_file == 1 ? "has" : "have", start->n_with_file == 1 ? "it" : "them");
@@ -806,9 +817,10 @@ movies_start_page(
 	}
 	ADD(card, axis_web_storage_text(NULL, would));
 	if (start->n_with_file > 0)
-		ADD(card, axis_web_storage_text(NULL, "The files that were migrated from Radarr are kept: Axis does not upgrade or "
-			"replace them, before or after you start, until you release them with Let Axis upgrade these files on this "
-			"connection's page, or one file at a time on its movie's page."));
+		ADD(card, axis_web_storage_text(NULL, "The files that were migrated from Radarr are not upgraded automatically, "
+			"before or after you start. While Settings let the quality profiles decide upgrades (Better releases), Let "
+			"Axis upgrade these files on this connection's page lets them go, or one file at a time on its movie's "
+			"page."));
 	if (start->per_run > 0 && start->interval_s > 0 && start->n_missing > 0) {
 		guint64 runs = ((guint64)start->n_missing + start->per_run - 1) / start->per_run;
 		g_autofree gchar *takes = duration_text(runs * start->interval_s);
@@ -900,10 +912,10 @@ movies_start_page(
 				"movies", "stopped", TRUE));
 		ADD(form, axis_web_auth_button(label, start->n_missing > 0 ? "button-primary" : NULL));
 		ADD(card, form);
-		ADD(card, axis_web_storage_text("help", start->n_missing > 0 ? "The files that were migrated are kept and are not "
-			"replaced. The hold of every movie counted above ends, so a movie whose file is lost or let go later is "
-			"searched for then." : "No movie would be searched for now, and the files that were migrated are kept and "
-			"are not replaced. Ending the hold only means that a movie whose file is lost or let go later is searched "
+		ADD(card, axis_web_storage_text("help", start->n_missing > 0 ? "The files that were migrated are not upgraded "
+			"automatically. The hold of every movie counted above ends, so a movie whose file is lost or let go later is "
+			"searched for then." : "No movie would be searched for now, and the files that were migrated are not "
+			"upgraded automatically. Ending the hold only means that a movie whose file is lost or let go later is searched "
 			"for then."));
 		ADD(card, axis_web_storage_text("help", "A movie can also be started alone, on its own page, with Let Axis "
 			"search for it."));
@@ -1036,9 +1048,10 @@ release_page(
 	g_autofree gchar *back_text = g_strdup_printf("Back to %s", source->name);
 	g_autofree gchar *files = files_text(release->n_files);
 	g_autofree gchar *titles = series ? series_text(release->n_titles) : movies_text(release->n_titles);
-	g_autofree gchar *would = g_strdup_printf("%s migrated from %s, of %s, %s kept now: Axis does not upgrade or "
-		"replace %s. This lets Axis upgrade %s.", files, app, titles, release->n_files == 1 ? "is" : "are",
-		release->n_files == 1 ? "it" : "them", release->n_files == 1 ? "it" : "them");
+	g_autofree gchar *would = g_strdup_printf("%s brought over from %s, of %s, %s not upgraded automatically now: Axis "
+		"does not search for a better release of %s. This lets Axis upgrade %s.", files, app, titles,
+		release->n_files == 1 ? "is" : "are", release->n_files == 1 ? "it" : "them", release->n_files == 1 ? "it" :
+		"them");
 	g_autofree gchar *label = g_strdup_printf("Let Axis upgrade %s", files);
 	HtmxHeading *heading = htmx_h1_new();
 	HtmxNode *card = axis_web_storage_card("What would change");
@@ -1046,16 +1059,23 @@ release_page(
 
 	htmx_node_set_text_content(HTMX_NODE(heading), "Let Axis upgrade these files");
 	ADD(content, heading);
-	ADD(content, axis_web_page_intro(series ? "The episode files Axis migrated from Sonarr are kept: Axis never "
-		"upgrades or replaces them by itself. This lets them go, for this connection." :
-		"The files Axis migrated from Radarr are kept: Axis never upgrades or replaces them by itself. This lets "
-		"them go, for this connection."));
+	ADD(content, axis_web_page_intro(series ? "The episode files Axis brought over from Sonarr are not upgraded "
+		"automatically: Axis does not replace them with another release by itself. This lets them go, for this "
+		"connection." : "The files Axis brought over from Radarr are not upgraded automatically: Axis does not "
+		"replace them with another release by itself. This lets them go, for this connection."));
 	if (notice != NULL)
 		ADD(content, axis_web_auth_notice(TRUE, notice));
+	/* While Settings say never, letting them go changes nothing until the
+	 * profiles decide upgrades: said, and the form stays (it only clears the
+	 * marks). */
+	if (release->upgrades_never)
+		ADD(content, axis_web_auth_notice(FALSE, "Settings say that Axis never replaces a file it has with another "
+			"release (Better releases). Letting these files go changes nothing until you set Better releases to As "
+			"each quality profile says."));
 	htmx_element_set_id(HTMX_ELEMENT(card), "arr-release");
 	if (release->n_files == 0) {
-		ADD(card, axis_web_storage_text(NULL, "No file migrated by this connection is kept: "
-			"there is nothing to let go."));
+		ADD(card, axis_web_storage_text(NULL, "No file brought over by this connection is marked as not upgraded "
+			"automatically: there is nothing to let go."));
 		ADD(content, card);
 		ADD(content, axis_web_browser_link(back, back_text));
 		response = axis_web_page_respond(request, "Let Axis upgrade these files", HTMX_NODE(content));

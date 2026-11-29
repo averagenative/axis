@@ -150,6 +150,14 @@ axis_quality_store_settings(void)
 	return settings;
 }
 
+gboolean
+axis_quality_store_upgrades_never(AxisQualityStore *self)
+{
+	g_return_val_if_fail(self != NULL, TRUE);
+
+	return axis_library_upgrades_never(self->settings);
+}
+
 gchar *
 axis_quality_store_default_slug(AxisQualityStore *self)
 {

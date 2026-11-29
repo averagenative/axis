@@ -119,6 +119,12 @@ axis_quality_store_add_user(
 gchar *
 axis_quality_store_default_slug(AxisQualityStore *self);
 
+/* Settings, Better releases, is "never" (axis_library_upgrades_never() of
+ * the store's settings): every profile's upgrade rules are switched off by
+ * it, which the profiles' pages say.  Any thread. */
+gboolean
+axis_quality_store_upgrades_never(AxisQualityStore *self);
+
 /**
  * AxisQualityStored:
  * @copied_from: (nullable): the slug of the profile it was copied from

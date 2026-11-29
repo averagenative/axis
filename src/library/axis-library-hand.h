@@ -35,10 +35,13 @@ typedef struct
 	gboolean     by_identity;
 	gboolean     kept;
 	gboolean     kept_brought;	/* with @kept: kept because it was brought over (kept_how), by no person's choice */
+	gboolean     upgrades_never;	/* Settings, Better releases, is "never": nothing is upgraded automatically */
 } AxisLibraryHandHow;
 
 /* "Linked by hand by root on 2026-11-20; kept by hand", "Brought over from
- * Radarr by root on 2026-11-21; Axis does not replace it", "No link", ... */
+ * Radarr by root on 2026-11-21: not upgraded automatically" (only "Brought
+ * over from Radarr by root on 2026-11-21" while Settings say never), "No
+ * link", ... */
 gchar *
 axis_library_hand_how(const AxisLibraryHandHow *how);
 

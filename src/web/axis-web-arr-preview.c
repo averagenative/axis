@@ -402,8 +402,8 @@ bringing_card(
 		g_autofree gchar *n = count_text(preview->bring_anime);
 		g_autofree gchar *line = g_strdup_printf("%s of these %s anime in Sonarr. An anime series is migrated as any "
 			"series: matched by its TheTVDB identifier, numbered by season as TheTVDB's aired order numbers it, its "
-			"files linked on the episodes Sonarr has them on and kept, and held until you start searching. It is marked "
-			"as anime in Axis. Its row says whether Sonarr's absolute episode numbers agree with TheTVDB's; a "
+			"files linked on the episodes Sonarr has them on and marked as brought over, and held until you start "
+			"searching. It is marked as anime in Axis. Its row says whether Sonarr's absolute episode numbers agree with TheTVDB's; a "
 			"difference changes nothing of what is migrated. Once you start searching, Axis recognises a release "
 			"named by an absolute episode number for it, and searches by that number too, when TheTVDB's absolute "
 			"numbers for it can be used.", n, preview->bring_anime == 1 ? "is" : "are");
@@ -486,7 +486,7 @@ start_tick(const AxisArrPreview *preview)
 		"does. It reads what %s is downloading and leaves those %s held; if %s does not answer then, it starts nothing "
 		"and says so. %s %s has a file for that Axis does not see stays held either way. Axis then searches at the "
 		"scheduler's ordinary pace for what is missing and monitored, while %s may still be doing the same: unmonitor "
-		"them in %s, or stop it, first. The migrated files are kept: Axis does not replace them.", app,
+		"them in %s, or stop it, first. The migrated files are not upgraded automatically.", app,
 		series ? "series" : "movies", app, series ? "An episode" : "A movie", app, app, app);
 	HtmxDiv *wrap = htmx_div_new();
 	HtmxDiv *field = htmx_div_new();
@@ -522,12 +522,12 @@ add_already(
 		return;
 	text = series ?
 		g_strdup_printf("%s series %s in Axis already. This run leaves %s exactly as %s: Axis's ordinary rules go on "
-			"applying to %s files, which this run does not migrate and so does not keep. What an earlier run of "
-			"this connection migrated and kept stays kept.", count, n == 1 ? "is" : "are", n == 1 ? "it" : "them",
-			n == 1 ? "it is" : "they are", n == 1 ? "its" : "their") :
+			"applying to %s files, which this run does not migrate and so does not mark as brought over. What an "
+			"earlier run of this connection brought over stays so.", count, n == 1 ? "is" : "are", n == 1 ? "it" :
+			"them", n == 1 ? "it is" : "they are", n == 1 ? "its" : "their") :
 		g_strdup_printf("%s %s in Axis already. This run leaves %s exactly as %s: Axis's ordinary rules go on "
-			"applying to %s, which this run does not migrate and so does not keep. What an earlier run of this "
-			"connection migrated and kept stays kept.", count, n == 1 ? "movie is" : "movies are",
+			"applying to %s, which this run does not migrate and so does not mark as brought over. What an earlier "
+			"run of this connection brought over stays so.", count, n == 1 ? "movie is" : "movies are",
 			n == 1 ? "it" : "them", n == 1 ? "it is" : "they are", n == 1 ? "its file" : "their files");
 	ADD(card, axis_web_storage_text("arr-run-already", text));
 }
@@ -592,9 +592,9 @@ series_run_card(
 	ADD(card, axis_web_storage_text(NULL, "Nothing is searched for unless you tick the box below: every series migrated "
 		"is held until you start searching, on this connection's page or on a series' own page. An episode Sonarr "
 		"has a file for that Axis does not see stays held after that, so that no second copy is fetched."));
-	ADD(card, axis_web_storage_text(NULL, "The migrated episode files are kept: Axis does not upgrade or replace "
-		"them by itself, until you let it, for one file on the series' page or for all of them on this connection's "
-		"page."));
+	ADD(card, axis_web_storage_text(NULL, "The migrated episode files are brought over, not kept: Axis does not "
+		"replace them with another release by itself, until you let it, for one file on the series' page or for all "
+		"of them on this connection's page. A conversion may replace them like any other file."));
 	add_already(card, preview);
 	ADD(card, axis_web_storage_text(NULL, "No file is moved, renamed or deleted, and nothing in Sonarr is changed. A "
 		"series migrated by mistake is removed as any series, which touches no file."));
@@ -659,8 +659,9 @@ run_card(
 	}
 	ADD(card, axis_web_storage_text(NULL, "Nothing is searched for unless you tick the box below: every movie migrated "
 		"is held until you start searching, on this connection's page or on a movie's own page."));
-	ADD(card, axis_web_storage_text(NULL, "The migrated files are kept: Axis does not upgrade or replace them by "
-		"itself, until you let it, for one file on the movie's page or for all of them on this connection's page."));
+	ADD(card, axis_web_storage_text(NULL, "The migrated files are brought over, not kept: Axis does not replace them "
+		"with another release by itself, until you let it, for one file on the movie's page or for all of them on "
+		"this connection's page. A conversion may replace them like any other file."));
 	add_already(card, preview);
 	ADD(card, axis_web_storage_text(NULL, "No file is moved, renamed or deleted, and nothing in Radarr is changed. A "
 		"movie migrated by mistake is removed as any movie, which touches no file."));

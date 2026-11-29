@@ -151,6 +151,7 @@ axis_movies_shown_new(
 
 	shown->facts = facts;
 	shown->state = axis_movie_derive_attention(facts, rules, &shown->reason, &shown->kind);
+	shown->upgrades_never = rules->upgrades_never;
 	return shown;
 }
 

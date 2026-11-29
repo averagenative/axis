@@ -319,7 +319,10 @@ model_read(
 /* ── Words ──────────────────────────────────────────────────────── */
 
 static gchar *
-how_text(const LFile *file)
+how_text(
+	const LFile *file,
+	gboolean     upgrades_never
+)
 {
 	AxisLibraryHandHow how;
 
@@ -336,6 +339,7 @@ how_text(const LFile *file)
 	how.by_identity = file->by_identity;
 	how.kept = file->kept;
 	how.kept_brought = file->kept_brought;
+	how.upgrades_never = upgrades_never;
 	return axis_library_hand_how(&how);
 }
 
@@ -431,7 +435,10 @@ axis_movie_links_free(AxisMovieLinks *links)
 
 /* The page's reading of @model (which gives up its movie's facts). */
 static AxisMovieLinks *
-links_from(Model *model)
+links_from(
+	Model    *model,
+	gboolean  upgrades_never
+)
 {
 	AxisMovieLinks *links = g_new0(AxisMovieLinks, 1);
 	g_autofree gchar *all = NULL;
@@ -454,7 +461,7 @@ links_from(Model *model)
 		out->file_id = f->id;
 		out->path = g_strdup(f->path);
 		out->linked = f->linked;
-		out->how = how_text(f);
+		out->how = how_text(f, upgrades_never);
 		out->hand = f->hand_how != NULL || f->kept;
 		out->kept = f->kept;
 		out->unlinked_by_hand = f->unlinked_hand;
@@ -692,7 +699,7 @@ axis_movies_links_read(
 	axis_db_pool_release(self->pool, conn);
 	if (!ok)
 		return FALSE;
-	*links = links_from(&model);
+	*links = links_from(&model, axis_library_upgrades_never(self->settings));
 	(*links)->page = MIN(page, 1000000u);
 	model_clear(&model);
 	return TRUE;
@@ -735,7 +742,7 @@ axis_movies_links_review(
 	axis_db_pool_release(self->pool, conn);
 	if (!ok)
 		return FALSE;
-	out = links_from(&model);
+	out = links_from(&model, axis_library_upgrades_never(self->settings));
 	ok = plan(&model, out->movie, asks, others, out, error);
 	model_clear(&model);
 	if (ok)
@@ -1013,7 +1020,7 @@ axis_movies_links_apply(
 		read = ok;
 	}
 	if (ok) {
-		out = links_from(&model);
+		out = links_from(&model, axis_library_upgrades_never(self->settings));
 		ok = plan(&model, out->movie, asks, others, out, error);
 	}
 	if (ok && g_strcmp0(out->digest, digest) != 0) {
@@ -1036,7 +1043,7 @@ axis_movies_links_apply(
 			ok = model_read(conn, movie_id, also, -1, &model, error);
 			read = ok;
 			if (ok) {
-				out = links_from(&model);
+				out = links_from(&model, axis_library_upgrades_never(self->settings));
 				ok = plan(&model, out->movie, asks, others, out, error);
 			}
 			if (ok && changed != NULL)

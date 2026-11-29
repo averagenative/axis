@@ -2229,8 +2229,9 @@ axis_tv_set_kept(
 		axis_db_result_get_boolean(row, 0, 4, &was_brought);
 		text = kept ? g_strdup_printf("The file of %s is kept by hand%s%s: no automatic search and no Search now "
 				"replaces it until a person lets it go.", episodes, by != NULL ? " by " : "", by != NULL ? by : "") :
-			was_brought ? g_strdup_printf("The file of %s, kept since it was migrated, is let go%s%s: it is "
-				"upgraded by the ordinary rules again.", episodes, by != NULL ? " by " : "", by != NULL ? by : "") :
+			was_brought ? g_strdup_printf("The file of %s, brought over and not upgraded automatically, is let "
+				"go%s%s: it is upgraded by the ordinary rules again.", episodes, by != NULL ? " by " : "", by != NULL ?
+				by : "") :
 			g_strdup_printf("The file of %s is no longer kept by hand%s%s: it is upgraded by the ordinary rules again.",
 				episodes, by != NULL ? ", let go by " : "", by != NULL ? by : "");
 		ok = axis_tv_store_event(conn, series_id, title_id, label, 0, "hand_link", text, by, 0, 0, error) &&
