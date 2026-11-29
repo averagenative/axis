@@ -239,6 +239,7 @@ What 1.0 holds, decided with the owner on 2026-11-28. "In" is built before the r
 | 22 | Anime: find an indexer that carries anime and that the owner can use, then confirm the searches against it | Small | The research is the first step; the owner has no such indexer today. |
 | 23 | YouTube: a video picked for one episode of a series, imported under the series' numbering | Medium | |
 | 24 | Before the tag: the known flakes (`/web/tv-scale/pages`), the workflow actions pinned to commits, a first run by a stranger, an adversarial bug hunt | Medium | |
+| 25 | An API for agents and power users: JSON over HTTP with tokens made in Settings (read only, or read and act), for looking a title up, adding it, searching for releases and grabbing one, and reading the library, the downloads and what is wanted; an OpenAPI description served by Axis | Large | Asked for by the owner on 2026-11-28. Proposed and reviewed before it is built; it is a new way in, so it gets the review the portal got. Before the user guide and the tag in the order of work. |
 
 ### Later
 
