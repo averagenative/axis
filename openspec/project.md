@@ -205,7 +205,7 @@ The table lists each capability in `openspec/specs/` and what is planned beyond 
 | Downloads | `downloaders`, `import`, `outbound-binding` | Built |
 | Media | `movies`, `tv` | Built; anime support in `tv` is partly built |
 | Media | `youtube` | Partly built: one video at a time |
-| Migration | `arr-migration` (from Radarr and Sonarr) | Partly built |
+| Migration | `arr-migration` (from Radarr and Sonarr) | Built; without a TheTVDB key a series comes over only through the strict check |
 | Players | `client-compatibility` | Built for Plex and Jellyfin |
 | Conversion | `space-estimate`, `conversion-profiles`, `conversion-arguments`, `conversion-execution`, `conversion-runs`, `worker-protocol` | Built for video; see the roadmap for what a run does not do yet |
 | Operations | `deployment`, `user-documentation` | Built; the guide is partly written |
@@ -232,7 +232,7 @@ What 1.0 holds, decided with the owner on 2026-11-28. "In" is built before the r
 | 11 | File preview: play a file or a trial in the browser, with byte ranges and no script | Medium | Asked for by the owner; it ends the search for trial files on a disk. Built 2026-11-28 (`add-file-preview`); not yet tried in a real browser. |
 | 12 | Worker load limits: decode on the GPU or cap ffmpeg's threads; the order of encoder families as a setting | Small | Built 2026-11-29 (`worker-load-limits`); no GPU has decoded a file for Axis yet. |
 | 13 | Needs attention: the ten missing sources of notices | Medium | Built 2026-11-29 (`attention-missing-sources`). Telling a person outside Axis (webhook, push, e-mail) is Later. |
-| 14 | Migration: the strict check for a Sonarr without a TheTVDB key, the links to the Migrate page, starting held titles | Medium | |
+| 14 | Migration: the strict check for a Sonarr without a TheTVDB key, the links to the Migrate page, starting held titles | Medium | Built 2026-11-29 (`migrate-without-tvdb-key`); not yet run against a real Sonarr without a key. |
 | 15 | Downloads page: the stray-download check for series | Small | Built 2026-11-29 (`series-stray-download-check`). |
 | 16 | By hand: manual import for series, "Assign by hand" on a partly imported download, renaming to match a link, restoring a recycled duplicate | Medium | |
 | 17 | Conversion runs: the space projection for each volume, other orderings, estimates corrected from results | Medium | With standing runs (number 20). A read limit for each physical disk is Later: one worker converts one file at a time today. |
@@ -255,7 +255,7 @@ Nothing here is built. Each item becomes one or more changes under `openspec/cha
 ### The remainder of what is partly built
 
 - **Needs attention.** The ten sources of notices that were missing are built (`attention-missing-sources`): an indexer without a key or with capabilities that cannot be read, a details provider's key missing while titles need it, a grab by hand that failed, YouTube that cannot run, conversion work held, a profile version waiting to be proved, a rejected trial, the outbound interface, a proxy that should be trusted, and a library scan that ended incomplete. Notices for users who are not administrators would show only what they can act on. Telling a person outside Axis (a webhook, a push or an e-mail, chosen by each user) is planned and not designed.
-- **Migration from Radarr and Sonarr.** Without a TheTVDB key a Sonarr cannot be migrated. The planned strict check brings a series under TMDb's numbering only when every monitored or file-bearing episode agrees in season, number and air date, and skips the rest with a reason. Also open: links to the Migrate page from the setup guide and the empty lists, and one step to start the held titles of a connection that was forgotten.
+- **Migration from Radarr and Sonarr.** Built (`migrate-without-tvdb-key`): without a TheTVDB key a Sonarr is read, and the strict check brings a series under TMDb's numbering only when every monitored or file-bearing episode agrees in season, number and air date and TMDb has no aired episode Sonarr lacks in a season Axis would monitor, and skips the rest with the episode at fault; the setup guide and the empty Movies and TV lists lead to the Migrate page; and one step starts the held titles of a connection that was forgotten. What remains is in the known limits.
 - **TheTVDB.** A default source for new series, and TheTVDB's other episode orders with a warning. Identification of folder tags and year-less folders under both sources, recording the source that the files fit. A suggestion to change a series' numbering, shown with its evidence and never applied by itself. Provider keys from the environment or a file. The first step is a session against the real API to confirm what is assumed.
 - **Anime.** Confirm the searches against real indexers. Then decide whether to loosen the rule that leaves low numbers under another name to a person, whether to read mixed forms such as `S2 - 05`, and whether a person may correct a number that TheTVDB has wrong. Further out: an anime details provider, and preferences for audio, subtitles and groups.
 - **YouTube.** Next is picking a YouTube video for one episode of a series, imported under the series' numbering with a file name and history that say where it came from. After that: a series' YouTube source (a channel or playlist) listed and paired with episodes by title and date, where only a confident or confirmed pairing is fetched; playlists and channels followed into the YouTube library, with retention; subtitles and thumbnails. The principles hold for every slice: off until switched on, nothing re-encoded or cut, no cookies by default, one record and one place for each video, and failing closed under the outbound binding.
@@ -737,12 +737,16 @@ Anime support is for a well-known series that is found, downloaded and numbered 
 - The answer shapes were confirmed against Radarr 6.4.4 and Sonarr 4.0.20. Sonarr 3 was never read.
 - Still believed: a queue record's `movieId` in Radarr and `seriesId` in Sonarr, and whether a season pack is one record; addresses with a URL base; `tmdbId` and `tvdbId` where the app has none (0, null and absent are all taken as none); the `minimumAvailability` values `tba` and `preDB`; the series type `daily`; the `monitorNewItems` value `none`; quality names other than the ones seen; rate limits over thousands of requests in a row.
 - Believed and central: that Sonarr's season and episode numbers and its episode identifier are TheTVDB's aired order and episode id. If that is wrong, a run links nothing and reports every file; it does not link files wrongly.
-- A Sonarr cannot be read at all without a TheTVDB key in Axis. See the roadmap.
+- Without a TheTVDB key a series comes over under TMDb's numbering only through the strict check (design.md of `migrate-without-tvdb-key`), which errs toward skipping: air dates must be equal, so a series that TMDb and TheTVDB date a day apart is skipped though its numbering may be the same; a monitored episode dated on one side only skips its series, also when it is only announced; an episode with a file that neither side dates skips it. The check compares places and dates, not titles. A TheTVDB key migrates every series under TheTVDB's aired order instead.
+- Without a key a reading asks TMDb for every season of every matched series that is not fresh in the store (at most 20,000 seasons a reading): a library of 500 series with five seasons each is about 2,500 requests more, at TMDb's pace.
+- An anime series migrated under TMDb's numbering has no absolute numbers: a release named by an absolute number is not matched to it, and nothing is compared.
+- A plan read with the key is "Not looked up yet" once the key is gone, and the reverse, until it is read again.
+- The strict check has run against the stand-ins only: no real Sonarr has been migrated without a key.
 - When a download queue's answer does not say which titles it is for, "Start searching" holds nothing back and only warns. A run ticked to start its own searches then starts nothing; that path has no test.
 - A file brought over is not "kept": it carries the mark that keeps another release from replacing it, but a conversion treats it as any file. Only a file kept by hand is left out of a run, and only a conversion with the choice replaces it. A run planned before that decision keeps its stored left-out counts, which name brought-over files as kept.
 - The per-file control on an episode under Better releases "Never" decides by whether every kept file of the episode is brought over, so an episode with one file of each kind offers "Stop keeping it by hand".
 - A reading and a run can be in progress for one connection at once. A reading that completes replaces the plan, and the run then stops, keeping what it migrated.
-- After "Forget" on a connection, its held titles can only be started one at a time, the bulk action that lets Axis upgrade its brought-over files is gone (each file still has its own), and Axis no longer remembers which titles a person removed.
+- After "Forget" on a connection, its held titles are started together with Start the held titles on the Migrate page (or one at a time), which cannot ask Radarr or Sonarr what they are downloading or still monitor, so it needs the person's statement. The bulk action that lets Axis upgrade its brought-over files is gone (each file still has its own), and Axis no longer remembers which titles a person removed.
 - The TV list has no "Held" mark. The connection's page has no cancel or continue button: cancel is on the Jobs page, and to continue you confirm again.
 - The preview does not say before the run how many episodes will not match.
 - An app that uses Windows paths gets "Path cannot be mapped".
@@ -769,7 +773,7 @@ Anime support is for a well-known series that is found, downloaded and numbered 
 
 ### TheTVDB and a series' numbering
 
-- A series follows one numbering at a time: TMDb's, or TheTVDB's aired order. TheTVDB's other orders are not offered. A new series follows TMDb unless it was migrated from Sonarr or added as anime; there is no default setting.
+- A series follows one numbering at a time: TMDb's, or TheTVDB's aired order. TheTVDB's other orders are not offered. A new series follows TMDb unless it was migrated from Sonarr while Axis had a TheTVDB key, or added as anime; there is no default setting.
 - TheTVDB is a secondary provider. It never makes a title of its own, so a series that TMDb does not know cannot be added through it. It is not searched by name and not used by identification.
 - TheTVDB's artwork is never shown, because its terms grant no right to display images.
 - That indexers and release names follow TheTVDB's aired order is inferred, not documented.

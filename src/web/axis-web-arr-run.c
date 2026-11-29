@@ -1188,3 +1188,225 @@ axis_web_arr_register_run(
 	axis_web_route_full(web, HTMX_METHOD_GET, "/migrate/:id/start", AXIS_WEB_ROUTE_ADMIN, handle_start, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/migrate/:id/start", AXIS_WEB_ROUTE_ADMIN, handle_start_post, self);
 }
+
+/* ── The held titles of connections that were forgotten ─────────── */
+
+typedef struct
+{
+	gboolean          posting;
+	gboolean          stopped;
+	gchar            *digest;
+	gchar            *user;
+	AxisArrForgotten *forgotten;
+	GError           *error;
+} HeldWork;
+
+static void
+held_work_free(gpointer data)
+{
+	HeldWork *work = data;
+
+	g_free(work->digest);
+	g_free(work->user);
+	g_clear_pointer(&work->forgotten, axis_arr_forgotten_free);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+held_run(
+	AxisWebArr *self,
+	gpointer    data
+){
+	HeldWork *work = data;
+
+	if (work->posting)
+		axis_arr_forgotten_start(self->arr, work->digest, work->stopped, work->user, &work->forgotten, &work->error);
+	else
+		axis_arr_forgotten_review(self->arr, &work->forgotten, &work->error);
+}
+
+/* "Start the held titles": what starting the titles of forgotten
+ * connections would do, and the one form that does it.  Nothing here asks
+ * Radarr or Sonarr anything: there is no connection left to ask. */
+static HtmxResponse *
+held_page(
+	HtmxRequest            *request,
+	const AxisArrForgotten *forgotten,
+	const gchar            *notice,
+	guint                   status
+){
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+	guint held = forgotten->n_movies + forgotten->n_series;
+	guint missing = forgotten->n_movies_missing + forgotten->n_series_missing;
+	HtmxHeading *heading = htmx_h1_new();
+	HtmxNode *card = axis_web_storage_card("What would be started");
+	HtmxResponse *response;
+
+	htmx_node_set_text_content(HTMX_NODE(heading), "Start the held titles");
+	ADD(content, heading);
+	ADD(content, axis_web_page_intro("These movies and series were migrated through a connection that has been "
+		"forgotten since. They are still held: Axis does not search for them. Starting them ends the hold, as Start "
+		"searching does on a connection's page. Nothing is searched for at once: the scheduler takes them at its "
+		"ordinary pace."));
+	if (notice != NULL)
+		ADD(content, axis_web_auth_notice(TRUE, notice));
+	htmx_element_set_id(HTMX_ELEMENT(card), "arr-held");
+	if (held == 0) {
+		ADD(card, axis_web_storage_text(NULL, "No title of a connection that was forgotten is held: there is nothing "
+			"to start."));
+		ADD(content, card);
+		ADD(content, axis_web_browser_link("/migrate", "Back to Migrate"));
+		response = axis_web_page_respond(request, "Start the held titles", HTMX_NODE(content));
+		if (status != 200)
+			htmx_response_set_status(response, status);
+		return response;
+	}
+	if (forgotten->n_movies > 0) {
+		g_autofree gchar *movies = movies_text(forgotten->n_movies);
+		g_autofree gchar *without = movies_text(forgotten->n_movies_missing);
+		g_autofree gchar *line = g_strdup_printf("%s %s held. Of these, %s %s monitored and %s no file: Axis would "
+			"search for %s. A movie that has its file is not searched for: a file that was migrated is not upgraded "
+			"automatically.", movies, forgotten->n_movies == 1 ? "is" : "are", without,
+			forgotten->n_movies_missing == 1 ? "is" : "are", forgotten->n_movies_missing == 1 ? "has" : "have",
+			forgotten->n_movies_missing == 1 ? "it" : "them");
+
+		ADD(card, axis_web_storage_text(NULL, line));
+	}
+	if (forgotten->n_series > 0) {
+		g_autofree gchar *series = series_text(forgotten->n_series);
+		g_autofree gchar *without = series_text(forgotten->n_series_missing);
+		g_autofree gchar *line = g_strdup_printf("%s %s held. Of these, %s %s monitored episodes without a file: Axis "
+			"would search for them once they have aired. An episode that has its file is not searched for.", series,
+			forgotten->n_series == 1 ? "is" : "are", without, forgotten->n_series_missing == 1 ? "has" : "have");
+
+		ADD(card, axis_web_storage_text(NULL, line));
+	}
+	if (forgotten->n_movies > 0 && forgotten->movies_per_run > 0 && forgotten->movies_interval_s > 0) {
+		g_autofree gchar *pace = g_strdup_printf("The pace for movies: at most %u %s every %u minutes.",
+			forgotten->movies_per_run, forgotten->movies_per_run == 1 ? "search" : "searches",
+			forgotten->movies_interval_s / 60);
+
+		ADD(card, axis_web_storage_text(NULL, pace));
+	}
+	if (forgotten->n_series > 0 && forgotten->series_per_run > 0 && forgotten->series_interval_s > 0) {
+		g_autofree gchar *pace = g_strdup_printf("The pace for series: at most %u %s every %u minutes, and at most %d "
+			"of one series a run.", forgotten->series_per_run, forgotten->series_per_run == 1 ? "search" : "searches",
+			forgotten->series_interval_s / 60, AXIS_TV_PER_SERIES_RUN);
+
+		ADD(card, axis_web_storage_text(NULL, pace));
+	}
+	if (forgotten->n_movies_unseen + forgotten->n_episodes_unseen > 0) {
+		g_autofree gchar *movies = movies_text(forgotten->n_movies_unseen);
+		g_autofree gchar *episodes = episodes_text(forgotten->n_episodes_unseen);
+		g_autofree gchar *what = forgotten->n_movies_unseen > 0 && forgotten->n_episodes_unseen > 0 ?
+			g_strdup_printf("%s and %s", movies, episodes) : g_strdup(forgotten->n_movies_unseen > 0 ? movies : episodes);
+		g_autofree gchar *line = g_strdup_printf("%s %s held and %s not started: %s had a file for %s that Axis does not "
+			"see, and searching would fetch a second copy. Start one alone on its page, with Let Axis search for it, "
+			"once you have looked for its file.", what,
+			forgotten->n_movies_unseen + forgotten->n_episodes_unseen == 1 ? "stays" : "stay",
+			forgotten->n_movies_unseen + forgotten->n_episodes_unseen == 1 ? "is" : "are",
+			forgotten->n_episodes_unseen == 0 ? "Radarr" : forgotten->n_movies_unseen == 0 ? "Sonarr" :
+			"Radarr or Sonarr", forgotten->n_movies_unseen + forgotten->n_episodes_unseen == 1 ? "it" : "each");
+
+		ADD(card, axis_web_storage_text(NULL, line));
+	}
+	ADD(content, card);
+
+	card = axis_web_storage_card("Radarr and Sonarr beside Axis");
+	htmx_element_set_id(HTMX_ELEMENT(card), "arr-beside");
+	ADD(card, axis_web_browser_warning("The connections are forgotten, so Axis cannot ask Radarr or Sonarr what they "
+		"are downloading or still monitor. If either still monitors these titles, both would download them. Unmonitor "
+		"them there, or stop it, before you start: Axis cannot do that for you."));
+	ADD(content, card);
+
+	card = axis_web_storage_card("Start");
+	{
+		HtmxNode *form = axis_web_auth_post_form(request, AXIS_WEB_ARR_HELD_PATH);
+		g_autofree gchar *count = axis_web_format_count(held);
+		g_autofree gchar *label = missing > 0 ? g_strdup_printf("Start searching for %s held %s", count,
+			held == 1 ? "title" : "titles") : g_strdup_printf("End the hold of %s %s", count, held == 1 ? "title" :
+			"titles");
+
+		htmx_element_add_class(HTMX_ELEMENT(form), "form");
+		ADD(form, axis_web_auth_hidden("digest", forgotten->digest != NULL ? forgotten->digest : ""));
+		ADD(form, axis_web_storage_checkbox("arr-held-stopped", "Radarr and Sonarr are stopped, or no longer monitor "
+			"these titles", "stopped", TRUE));
+		ADD(form, axis_web_auth_button(label, missing > 0 ? "button-primary" : NULL));
+		ADD(card, form);
+		ADD(card, axis_web_storage_text("help", "The files that were migrated are not upgraded automatically. The hold "
+			"of every title counted above ends, so Axis also searches for monitored episodes still to come, and for a "
+			"movie whose file is lost later."));
+		ADD(card, axis_web_storage_text("help", "A title can also be started alone, on its own page, with Let Axis "
+			"search for it."));
+	}
+	ADD(content, card);
+	ADD(content, axis_web_browser_link("/migrate", "Back to Migrate"));
+	response = axis_web_page_respond(request, "Start the held titles", HTMX_NODE(content));
+	if (status != 200)
+		htmx_response_set_status(response, status);
+	return response;
+}
+
+static HtmxResponse *
+held_done(
+	AxisWebArr  *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	HeldWork *work = data;
+
+	/* The page that was confirmed is not the one drawn now, or the box was
+	 * not ticked: the page again, as it stands. */
+	if ((g_error_matches(work->error, AXIS_ARR_ERROR, AXIS_ARR_ERROR_STALE) ||
+	     g_error_matches(work->error, AXIS_ARR_ERROR, AXIS_ARR_ERROR_NEEDS_TICK)) && work->forgotten != NULL)
+		return held_page(request, work->forgotten, work->error->message, 409);
+	if (g_error_matches(work->error, AXIS_ARR_ERROR, AXIS_ARR_ERROR_INVALID))
+		return axis_web_auth_redirect(request, "/migrate?done=nothing-forgotten");
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	if (work->posting) {
+		axis_web_storage_audit(request, "migrate: the held titles of forgotten connections were started: %u movies, "
+			"%u series", work->forgotten->started_movies, work->forgotten->started_series);
+		return axis_web_auth_redirect(request, "/migrate?done=held-started");
+	}
+	return held_page(request, work->forgotten, NULL, 200);
+}
+
+static HtmxResponse *
+handle_held(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	HeldWork *work = g_new0(HeldWork, 1);
+
+	return axis_web_arr_dispatch(user_data, request, held_run, held_done, work, held_work_free);
+}
+
+/* The one post that starts them: an administrator's, with the CSRF token
+ * (the route's), the digest of the confirmation it was made on and the
+ * person's statement. */
+static HtmxResponse *
+handle_held_post(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	HeldWork *work = g_new0(HeldWork, 1);
+
+	work->posting = TRUE;
+	work->stopped = axis_web_storage_form_yes(request, "stopped");
+	work->digest = axis_web_arr_form_text(request, "digest", 128);
+	work->user = g_strdup(axis_web_request_get_username(request));
+	return axis_web_arr_dispatch(user_data, request, held_run, held_done, work, held_work_free);
+}
+
+void
+axis_web_arr_register_held(
+	AxisWebArr *self,
+	AxisWeb    *web
+){
+	axis_web_route_full(web, HTMX_METHOD_GET, AXIS_WEB_ARR_HELD_PATH, AXIS_WEB_ROUTE_ADMIN, handle_held, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_WEB_ARR_HELD_PATH, AXIS_WEB_ROUTE_ADMIN, handle_held_post, self);
+}

@@ -27,6 +27,7 @@
 
 #include <string.h>
 
+#include "web/axis-web-arr.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-back.h"
 #include "web/axis-web-browser-private.h"
@@ -768,7 +769,16 @@ grid_done(
 		ADD(content, axis_web_storage_text("no-results", total == 0 && work->name == NULL ? "No series yet. Find one "
 			"with the search box above and add it from its page." : work->name != NULL ? "No series' name matches." :
 			"No series is in this state. Choose All to see every series."));
-	} else {
+	}
+	/* An empty library may be one Sonarr manages: the way to migrate it, for
+	 * an administrator while Migrate is on. */
+	if (n == 0 && total == 0 && work->name == NULL) {
+		HtmxNode *hint = axis_web_arr_migrate_hint(request, TRUE);
+
+		if (hint != NULL)
+			ADD(content, hint);
+	}
+	if (n > 0) {
 		g_autoptr(GPtrArray) owned = g_ptr_array_new_with_free_func(g_free);
 		AxisWebTitleRow *rows = g_new0(AxisWebTitleRow, n);
 

@@ -13,8 +13,10 @@
  * the list of every title, its storing and its matching are one path.  A
  * Sonarr then has the two lists of each matched series read, one series at a
  * time (read_series_lists()), each stored and freed before the next is asked
- * for.  A reading that fails or starts over deletes its items, and with them
- * the episodes and files stored so far.
+ * for.  Without a TheTVDB key the details provider is then asked for its own
+ * episodes of each of those series (read_own_episodes()), which the strict
+ * check compares with Sonarr's.  A reading that fails or starts over deletes
+ * its items, and with them the episodes and files stored so far.
  *
  * A reading has one attempt: the person who started it is looking at the
  * page, and "Read again" is the retry.  A daemon that stops in the middle
@@ -33,11 +35,6 @@
 
 /* Titles stored a statement. */
 #define INSERT_BATCH 500
-
-/* Why a Sonarr is not read without a TheTVDB key: the words of the plan, the
- * job and the page. */
-#define NO_TVDB_KEY "Axis has no TheTVDB key. Sonarr numbers its series as TheTVDB does: set a TheTVDB key on the " \
-	"Metadata page, then read."
 
 void
 axis_arr_plan_free(AxisArrPlan *plan)
@@ -82,12 +79,6 @@ axis_arr_request_read(
 		goto out;
 	if (!source->secret_set) {
 		g_set_error_literal(error, AXIS_ARR_ERROR, AXIS_ARR_ERROR_INVALID, "No API key is stored for this connection.");
-		goto out;
-	}
-	/* Nothing is asked of a Sonarr, and no plan is made, while its series
-	 * could not be brought. */
-	if (source->app == AXIS_ARR_SONARR && !axis_arr_series_ready(self)) {
-		g_set_error_literal(error, AXIS_ARR_ERROR, AXIS_ARR_ERROR_NO_TVDB_KEY, NO_TVDB_KEY);
 		goto out;
 	}
 	if (!axis_db_conn_begin(conn, error))
@@ -243,6 +234,10 @@ typedef struct
 	GPtrArray      *profiles;	/* AxisArrProfile */
 	GPtrArray      *folders;	/* AxisArrFolder */
 	gboolean        sonarr;	/* the titles are series */
+	/* A Sonarr's series come under the details provider's own numbering (no
+	 * TheTVDB key): matched by their title alone, then that provider's
+	 * episodes of each are read for the strict check. */
+	gboolean        own;
 	GPtrArray      *titles;	/* AxisArrMovie, or AxisArrSeries */
 	guint           n_titles;
 	GHashTable     *queued;	/* gint64 * of the titles the app is downloading (something of) */
@@ -354,11 +349,9 @@ reading_begin(
 	if (ok) {
 		reading->app = axis_arr_app_label(reading->source->app);
 		reading->sonarr = reading->source->app == AXIS_ARR_SONARR;
-		/* The key went after the reading was asked for: Sonarr is not asked. */
-		if (reading->sonarr && !axis_arr_series_ready(reading->self)) {
-			g_set_error_literal(error, AXIS_ARR_ERROR, AXIS_ARR_ERROR_NO_TVDB_KEY, NO_TVDB_KEY);
-			ok = FALSE;
-		}
+		/* The numbering of the moment: what the reading asks the providers
+		 * for follows it. */
+		reading->own = reading->sonarr && !axis_arr_series_tvdb(reading->self);
 	}
 	if (ok) {
 		reading->client = axis_arr_client_new(reading->self, reading->source, secret,
@@ -753,9 +746,11 @@ look_up_order(
  * title of the details provider, never one TheTVDB alone made), and matched
  * at once when the store holds TheTVDB's aired order of it; one with its
  * title and no order yet stays pending, with its title, for the question to
- * TheTVDB.  A series Sonarr has as anime is matched, asked about and read as
- * any other (add-anime-support, A1).  One of a kind Axis does not know (its
- * type is not said) is asked about nowhere: it is not brought. */
+ * TheTVDB.  Without a TheTVDB key a series with its title is matched: its
+ * provider's own episodes are read after Sonarr's lists.  A series Sonarr has
+ * as anime is matched, asked about and read as any other (add-anime-support,
+ * A1).  One of a kind Axis does not know (its type is not said) is asked
+ * about nowhere: it is not brought. */
 static gboolean
 match_from_store(
 	Reading  *reading,
@@ -779,7 +774,9 @@ match_from_store(
 			" JOIN meta_title t ON t.id = e.title_id AND t.kind = 'series' AND t.provider = $2"
 			" WHERE i.plan_id = $1::bigint AND i.match = 'pending' AND e.kind = 'series' AND e.scheme = 'tvdb'"
 			" AND e.value = i.tvdb_id::text", 2, params, NULL, error) &&
-		axis_db_pool_exec(reading->self->pool,
+		axis_db_pool_exec(reading->self->pool, reading->own ?
+			"UPDATE arr_plan_item i SET match = 'matched' WHERE i.plan_id = $1::bigint AND i.match = 'pending'"
+			" AND i.title_id IS NOT NULL" :
 			"UPDATE arr_plan_item i SET match = 'matched' WHERE i.plan_id = $1::bigint AND i.match = 'pending'"
 			" AND i.title_id IS NOT NULL AND EXISTS (SELECT 1 FROM meta_season s WHERE s.title_id = i.title_id"
 			" AND s.source = '" AXIS_ARR_SERIES_SOURCE "')", 1, params, NULL, error);
@@ -839,8 +836,8 @@ match_titles(
 		}
 		match = look == LOOK_MATCHED ? "matched" : "unknown";
 		/* A series whose title is known: does the numbering it would follow
-		 * list it? */
-		if (reading->sonarr && look == LOOK_MATCHED) {
+		 * list it?  (Its provider's own: asked after Sonarr's lists.) */
+		if (reading->sonarr && !reading->own && look == LOOK_MATCHED) {
 			asked++;
 			look = look_up_order(reading, title_id);
 			match = look == LOOK_MATCHED ? "matched" : "not_listed";
@@ -1191,6 +1188,89 @@ read_series_lists(
 	return TRUE;
 }
 
+/* ── Without a TheTVDB key: the provider's own episodes ─────────── */
+
+/*
+ * For every series that is matched and whose two lists were read: its full
+ * record from the details provider (which lists its seasons) and the
+ * episodes of each of those seasons, each asked for only when the store's
+ * are not fresh, as adding the series would ask.  At most
+ * AXIS_ARR_SEASONS_MAX seasons a reading; once the provider has not answered
+ * for so many in a row (the lookups' limit), nothing more is asked.  What is
+ * not read is "not looked up yet" to the strict check, and a later reading
+ * goes on from what the store keeps.  Nothing is written but the store.
+ */
+static gboolean
+read_own_episodes(
+	Reading  *reading,
+	gdouble   from,
+	gdouble   span,
+	GError  **error
+){
+	g_autoptr(AxisDbResult) titles = NULL;
+	g_autofree gchar *plan_text = g_strdup_printf("%" G_GINT64_FORMAT, reading->plan_id);
+	const gchar *params[1];
+	guint misses = 0;
+	guint asked = 0;
+	guint n;
+	guint i;
+
+	params[0] = plan_text;
+	if (!axis_db_pool_exec(reading->self->pool, "SELECT DISTINCT title_id FROM arr_plan_item WHERE plan_id = $1::bigint"
+	        " AND match = 'matched' AND n_episodes IS NOT NULL AND title_id IS NOT NULL ORDER BY title_id", 1, params,
+	        &titles, error))
+		return FALSE;
+	n = axis_db_result_get_n_rows(titles);
+	for (i = 0; i < n && misses < reading->tuning.lookup_give_up && asked < AXIS_ARR_SEASONS_MAX; i++) {
+		g_autoptr(AxisDbResult) seasons = NULL;
+		g_autoptr(GError) local = NULL;
+		g_autofree gchar *title_text = axis_arr_text_at(titles, i, 0);
+		g_autofree gchar *message = g_strdup_printf("Reading TMDb's episodes of series %u of %u", i + 1, n);
+		const gchar *title_params[1];
+		AxisMetaTitleAnswer answer;
+		gint64 title_id = axis_arr_int_at(titles, i, 0, 0);
+		gboolean answered;
+		guint k;
+
+		if (stopped(reading, error))
+			return FALSE;
+		axis_job_context_set_progress(reading->context, from + span * i / n, message);
+		memset(&answer, 0, sizeof(answer));
+		/* The full record: a title found by an identifier may be a brief one,
+		 * without its seasons. */
+		answered = axis_meta_get_title(reading->self->meta, title_id, reading->tuning.lookup_wait_ms, &answer, &local) &&
+			answer.title != NULL && answer.fetched_us > 0;
+		axis_meta_title_answer_clear(&answer);
+		if (!answered) {
+			misses++;
+			continue;
+		}
+		misses = 0;
+		title_params[0] = title_text;
+		if (!axis_db_pool_exec(reading->self->pool, "SELECT ms.number FROM meta_season ms JOIN meta_title t"
+		        " ON t.id = ms.title_id WHERE ms.title_id = $1::bigint AND ms.source = t.provider ORDER BY ms.number"
+		        " LIMIT " G_STRINGIFY(AXIS_ARR_SEASONS_A_SERIES), 1, title_params, &seasons, error))
+			return FALSE;
+		for (k = 0; k < axis_db_result_get_n_rows(seasons) && misses < reading->tuning.lookup_give_up &&
+		     asked < AXIS_ARR_SEASONS_MAX; k++) {
+			g_autoptr(GError) failed = NULL;
+			AxisMetaSeasonAnswer season;
+
+			if (stopped(reading, error))
+				return FALSE;
+			asked++;
+			memset(&season, 0, sizeof(season));
+			/* (No source named: the record provider's own seasons.) */
+			answered = axis_meta_get_source_season(reading->self->meta, title_id, NULL,
+				(gint)axis_arr_int_at(seasons, k, 0, 0), reading->tuning.lookup_wait_ms, &season, &failed) &&
+				!season.saved;
+			axis_meta_season_answer_clear(&season);
+			misses = answered ? 0 : misses + 1;
+		}
+	}
+	return TRUE;
+}
+
 static gboolean
 complete_plan(
 	Reading  *reading,
@@ -1283,9 +1363,11 @@ reading_run(
 	if (!store_titles(reading, error))
 		return FALSE;
 	if (reading->sonarr) {
-		/* A series that is matched has its two lists read; no other does. */
+		/* A series that is matched has its two lists read; no other does.
+		 * Without a TheTVDB key, its provider's own episodes then. */
 		if (!match_titles(reading, 0.32, 0.28, error) || stopped(reading, error) ||
-		    !read_series_lists(reading, 0.60, 0.37, error))
+		    !read_series_lists(reading, 0.60, reading->own ? 0.20 : 0.37, error) ||
+		    (reading->own && (stopped(reading, error) || !read_own_episodes(reading, 0.80, 0.17, error))))
 			return FALSE;
 	} else if (!match_titles(reading, 0.32, 0.63, error)) {
 		return FALSE;

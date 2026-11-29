@@ -20,6 +20,7 @@
 #include "indexer/axis-indexer-prowlarr.h"
 #include "meta/axis-meta-tmdb.h"
 #include "meta/axis-meta-tmdb-parse.h"
+#include "web/axis-web-arr.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-downloads.h"
 #include "web/axis-web-identify.h"
@@ -1219,6 +1220,21 @@ step_existing(
 		ADD(what, acts);
 	}
 	ADD(body, card);
+	/* A library that Radarr or Sonarr manages now is migrated rather than
+	 * recognised: the way there, while the Migrate page is on. */
+	if (axis_web_arr_migrate_offered(request)) {
+		HtmxNode *from = card_new("Coming from Radarr or Sonarr");
+		HtmxP *go = htmx_p_new();
+
+		htmx_element_set_id(HTMX_ELEMENT(from), "setup-migrate");
+		ADD(from, axis_web_setup_text(NULL, "If Radarr or Sonarr manages your library now, migrate from it: Axis reads "
+			"what it has (the movies and series you want, their monitoring, their quality profile and folder, and the "
+			"files you already have) and links each file where it is. Nothing changes in Radarr or Sonarr, no file is "
+			"moved or renamed, and nothing is searched for until you start it."));
+		ADD(go, link_to("/migrate", "Migrate from Radarr or Sonarr"));
+		ADD(from, go);
+		ADD(body, from);
+	}
 	if (s->off) {
 		if (self->identify != NULL)
 			ADD(body, line_with_links("help", "Switch Identification on in ", "/admin/modules", "Modules", " first.",

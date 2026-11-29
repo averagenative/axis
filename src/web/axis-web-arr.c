@@ -22,6 +22,7 @@
 #include "web/axis-password.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
+#include "web/axis-web-private.h"
 #include "web/axis-web-storage-private.h"
 
 #define ADD axis_web_storage_add
@@ -446,8 +447,10 @@ done_message(
 			"there was nothing to let go." },
 		{ "nothing-held", TRUE, "No movie this connection migrated is held: there was nothing to start." },
 		{ "no-key", TRUE, "No API key is stored for this connection: type it under Settings for this connection." },
-		{ "no-tvdb-key", TRUE, "Nothing was read: Axis has no TheTVDB key. %s numbers its series as TheTVDB does. Set "
-			"a TheTVDB key on the Movie and TV details page, then read." },
+		{ "held-started", FALSE, "The held titles of the connections that were forgotten have been started. Nothing "
+			"was searched for just now: the scheduler takes them at its ordinary pace." },
+		{ "nothing-forgotten", TRUE, "No title of a connection that was forgotten is held: there was nothing to "
+			"start." },
 		{ NULL, FALSE, NULL }
 	};
 	guint i;
@@ -533,13 +536,52 @@ source_row(
 	return HTMX_NODE(row);
 }
 
+/* The titles that connections forgotten since left held, when there are
+ * any: how many, and the way to start them. */
+static HtmxNode *
+forgotten_card(const AxisArrForgotten *forgotten)
+{
+	g_autofree gchar *movies = axis_web_format_count(forgotten->n_movies);
+	g_autofree gchar *series = axis_web_format_count(forgotten->n_series);
+	g_autofree gchar *movies_missing = axis_web_format_count(forgotten->n_movies_missing);
+	g_autofree gchar *series_missing = axis_web_format_count(forgotten->n_series_missing);
+	/* Each kind only when there is one of it. */
+	g_autofree gchar *what = forgotten->n_movies > 0 && forgotten->n_series > 0 ?
+		g_strdup_printf("%s %s and %s series", movies, forgotten->n_movies == 1 ? "movie" : "movies", series) :
+		forgotten->n_movies > 0 ? g_strdup_printf("%s %s", movies, forgotten->n_movies == 1 ? "movie" : "movies") :
+		g_strdup_printf("%s series", series);
+	g_autofree gchar *of_movies = forgotten->n_movies == 0 ? NULL : g_strdup_printf("%s %s monitored and %s no file",
+		movies_missing, forgotten->n_movies_missing == 1 ? "movie is" : "movies are",
+		forgotten->n_movies_missing == 1 ? "has" : "have");
+	g_autofree gchar *of_series = forgotten->n_series == 0 ? NULL : g_strdup_printf("%s series %s monitored episodes "
+		"without a file", series_missing, forgotten->n_series_missing == 1 ? "has" : "have");
+	g_autofree gchar *text = g_strdup_printf("%s migrated through a connection that was forgotten %s still held: Axis "
+		"does not search for them until they are started. Of these, %s%s%s.", what,
+		forgotten->n_movies + forgotten->n_series == 1 ? "is" : "are", of_movies != NULL ? of_movies : "",
+		of_movies != NULL && of_series != NULL ? ", and " : "", of_series != NULL ? of_series : "");
+	HtmxNode *card = axis_web_storage_card("Held from a connection that was forgotten");
+	HtmxP *go = htmx_p_new();
+	HtmxA *link = htmx_a_new_with_href(AXIS_WEB_ARR_HELD_PATH);
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "arr-forgotten");
+	ADD(card, axis_web_storage_text(NULL, text));
+	htmx_element_add_class(HTMX_ELEMENT(link), "button");
+	htmx_node_set_text_content(HTMX_NODE(link), "Start the held titles");
+	ADD(go, link);
+	ADD(card, go);
+	ADD(card, axis_web_storage_text("help", "This opens a page that says what starting does. Nothing changes until you "
+		"confirm there, and nothing is searched for at once."));
+	return card;
+}
+
 static HtmxResponse *
 list_page(
-	HtmxRequest  *request,
-	GPtrArray    *sources,
-	const gchar  *notice,
-	gboolean      notice_error,
-	const Values *submitted
+	HtmxRequest            *request,
+	GPtrArray              *sources,
+	const AxisArrForgotten *forgotten,
+	const gchar            *notice,
+	gboolean                notice_error,
+	const Values           *submitted
 ){
 	g_autoptr(HtmxDiv) content = htmx_div_new();
 	HtmxNode *card;
@@ -564,14 +606,19 @@ list_page(
 		ADD(card, table);
 	}
 	ADD(content, card);
+	if (forgotten != NULL && forgotten->n_movies + forgotten->n_series > 0)
+		ADD(content, forgotten_card(forgotten));
 
 	card = axis_web_storage_card("Add a connection");
 	ADD(card, axis_web_storage_text(NULL, "Four steps: connect, read what the app has, look at the preview, "
 		"migrate. Nothing changes in Axis before you confirm at the end of the preview, and nothing is searched for "
 		"until you start searching afterwards."));
 	ADD(card, axis_web_storage_text("help", "A Sonarr migrates the same way: its series, each season's and "
-		"episode's monitoring, and its episode files. Sonarr numbers its series as TheTVDB does, so reading one and "
-		"migrating its series need a TheTVDB key in Axis (the Movie and TV details page)."));
+		"episode's monitoring, and its episode files. Sonarr numbers its series as TheTVDB does. With a TheTVDB key in "
+		"Axis (the Movie and TV details page) every series follows TheTVDB's aired order. Without one a series is "
+		"migrated under TMDb's numbering, and only when TMDb has every episode Sonarr monitors or has a file for at "
+		"the same season and number, with the same air date; the preview lists the others with the episode at "
+		"fault."));
 	memset(&fresh, 0, sizeof(fresh));
 	ADD(card, source_form(request, "/migrate", submitted != NULL ? submitted : &fresh, TRUE, FALSE,
 		"Add the connection", "new-arr"));
@@ -581,9 +628,10 @@ list_page(
 
 typedef struct
 {
-	gchar     *done;
-	GPtrArray *sources;
-	GError    *error;
+	gchar            *done;
+	GPtrArray        *sources;
+	AxisArrForgotten *forgotten;
+	GError           *error;
 } ListWork;
 
 static void
@@ -593,6 +641,7 @@ list_work_free(gpointer data)
 
 	g_free(work->done);
 	g_clear_pointer(&work->sources, g_ptr_array_unref);
+	g_clear_pointer(&work->forgotten, axis_arr_forgotten_free);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -604,7 +653,8 @@ list_run(
 ){
 	ListWork *work = data;
 
-	axis_arr_list_sources(self->arr, &work->sources, &work->error);
+	if (axis_arr_list_sources(self->arr, &work->sources, &work->error))
+		axis_arr_forgotten_review(self->arr, &work->forgotten, &work->error);
 }
 
 static HtmxResponse *
@@ -620,7 +670,7 @@ list_done(
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
 	message = done_message(work->done, NULL, &is_error);
-	return list_page(request, work->sources, message, is_error, NULL);
+	return list_page(request, work->sources, work->forgotten, message, is_error, NULL);
 }
 
 static HtmxResponse *
@@ -647,7 +697,7 @@ reading_block(
 	const AxisArrPlan   *latest,
 	const AxisArrPlan   *usable,
 	const AxisArrRun    *run,
-	gboolean             series_ready
+	gboolean             series_tvdb
 ){
 	HtmxDiv *block = htmx_div_new();
 	const gchar *app = axis_arr_app_label(source->app);
@@ -717,22 +767,26 @@ reading_block(
 		ADD(block, axis_web_storage_text(NULL, "The last reading is more than a day old: read again to see a "
 			"preview."));
 	}
-	if (source->app == AXIS_ARR_SONARR && !series_ready) {
-		/* No series could be brought, so none is read: said here, with the
-		 * way to the key, and no button. */
-		g_autofree gchar *why = g_strdup_printf("%s numbers its series as TheTVDB does. Set a TheTVDB key on the Movie "
-			"and TV details page to migrate them: until then Axis does not read %s, and migrates no series.", app, app);
-		HtmxP *where = htmx_p_new();
-
-		htmx_element_set_id(HTMX_ELEMENT(where), "arr-needs-tvdb");
-		ADD(block, axis_web_browser_warning(why));
-		ADD(where, axis_web_browser_link(METADATA_PAGE, "Open Movie and TV details to set the TheTVDB key"));
-		ADD(block, where);
-	} else if (source->secret_set) {
+	if (source->secret_set) {
 		ADD(block, post_button(request, read_path, latest != NULL ? "Read again" : read_label, NULL));
 	} else {
 		ADD(block, axis_web_storage_text("help", "A reading needs the API key: type it under Settings for this "
 			"connection."));
+	}
+	if (source->app == AXIS_ARR_SONARR && !series_tvdb) {
+		/* Without a TheTVDB key a series comes under TMDb's numbering, and
+		 * only when its episodes agree: said here, with the way to the key. */
+		g_autofree gchar *why = g_strdup_printf("Axis has no TheTVDB key. %s numbers its series as TheTVDB does, so "
+			"without the key a series is migrated under TMDb's numbering, and only when TMDb has every episode %s "
+			"monitors or has a file for at the same season and number, with the same air date. The preview names the "
+			"episode at fault for each series it skips. With a TheTVDB key every series can follow TheTVDB's aired "
+			"order: set it, then read %s again.", app, app, app);
+		HtmxP *where = htmx_p_new();
+
+		htmx_element_set_id(HTMX_ELEMENT(where), "arr-needs-tvdb");
+		ADD(block, axis_web_storage_text("help", why));
+		ADD(where, axis_web_browser_link(METADATA_PAGE, "Open Movie and TV details to set the TheTVDB key"));
+		ADD(block, where);
 	}
 	return HTMX_NODE(block);
 }
@@ -744,7 +798,7 @@ source_page(
 	const AxisArrPlan   *latest,
 	const AxisArrPlan   *usable,
 	const AxisArrRun    *run,
-	gboolean             series_ready,
+	gboolean             series_tvdb,
 	const gchar         *notice,
 	gboolean             notice_error,
 	const Values        *submitted,
@@ -804,7 +858,7 @@ source_page(
 
 	card = axis_web_storage_card(has);
 	ADD(card, axis_web_storage_text(NULL, only));
-	ADD(card, reading_block(request, source, latest, usable, run, series_ready));
+	ADD(card, reading_block(request, source, latest, usable, run, series_tvdb));
 	ADD(content, card);
 
 	/* What it brought, the holds, and the way to start searching. */
@@ -827,9 +881,11 @@ source_page(
 	card = axis_web_storage_card("Forget this connection");
 	ADD(card, axis_web_storage_text(NULL, forgets));
 	if (run != NULL && run->n_held > 0)
-		ADD(card, axis_web_storage_text("help", "Movies it migrated are still held. Without the connection they can "
-			"only be started one by one, on each movie's page: start searching above first if you want them all "
-			"started."));
+		ADD(card, axis_web_storage_text("help", sonarr ? "Series it migrated are still held. They stay held after you "
+			"forget the connection: start them then on the Migrate page, with Start the held titles, or one by one on "
+			"each series' page. That start cannot ask Sonarr what it is downloading." : "Movies it migrated are still "
+			"held. They stay held after you forget the connection: start them then on the Migrate page, with Start the "
+			"held titles, or one by one on each movie's page. That start cannot ask Radarr what it is downloading."));
 	/* The files it brought stay marked as brought over, and the one control
 	 * that lets them all go, goes with the connection (a control offered
 	 * only while the profiles decide upgrades). */
@@ -860,7 +916,7 @@ typedef struct
 	AxisArrPlan   *latest;
 	AxisArrPlan   *usable;
 	AxisArrRun    *run;
-	gboolean       series_ready;	/* Axis has a TheTVDB key (a Sonarr can be read) */
+	gboolean       series_tvdb;	/* Axis has a TheTVDB key (a Sonarr's series follow TheTVDB's aired order) */
 	GError        *error;
 } SourceWork;
 
@@ -885,7 +941,7 @@ source_run(
 ){
 	SourceWork *work = data;
 
-	work->series_ready = axis_arr_series_ready(self->arr);
+	work->series_tvdb = axis_arr_series_tvdb(self->arr);
 	if (axis_arr_get_source(self->arr, work->id, &work->source, &work->error) &&
 	    axis_arr_plans(self->arr, work->id, &work->latest, &work->usable, &work->error))
 		axis_arr_run_state(self->arr, work->id, &work->run, &work->error);
@@ -913,7 +969,7 @@ source_done(
 		return axis_web_internal_error(request, work->error);
 	if (work->fragment) {
 		HtmxNode *block = reading_block(request, work->source, work->latest, work->usable, work->run,
-			work->series_ready);
+			work->series_tvdb);
 		HtmxResponse *response = htmx_response_new();
 		g_autofree gchar *markup = htmx_element_render(HTMX_ELEMENT(block));
 		gboolean running = (work->latest != NULL && g_strcmp0(work->latest->state, "reading") == 0 &&
@@ -929,7 +985,7 @@ source_done(
 		return response;
 	}
 	message = done_message(work->done, axis_arr_app_label(work->source->app), &is_error);
-	return source_page(request, work->source, work->latest, work->usable, work->run, work->series_ready, message,
+	return source_page(request, work->source, work->latest, work->usable, work->run, work->series_tvdb, message,
 		is_error, NULL, 200);
 }
 
@@ -992,7 +1048,7 @@ typedef struct
 	AxisArrSource *source;	/* to show the page again */
 	AxisArrPlan   *latest;
 	AxisArrPlan   *usable;
-	gboolean       series_ready;
+	gboolean       series_tvdb;
 	GPtrArray     *sources;	/* the list, to show it again */
 } ChangeWork;
 
@@ -1048,7 +1104,7 @@ change_run(
 	g_clear_pointer(&work->secret, axis_secret_free);
 	/* A refused form shows its page again: read what it shows. */
 	if (work->change == CHANGE_SAVE && g_error_matches(work->error, AXIS_ARR_ERROR, AXIS_ARR_ERROR_INVALID)) {
-		work->series_ready = axis_arr_series_ready(self->arr);
+		work->series_tvdb = axis_arr_series_tvdb(self->arr);
 		if (work->id == 0)
 			axis_arr_list_sources(self->arr, &work->sources, &reread);
 		else if (axis_arr_get_source(self->arr, work->id, &work->source, &reread))
@@ -1072,22 +1128,17 @@ change_done(
 		/* The layer's words name the field, never its value. */
 		values_for_page(&work->values);
 		if (work->id == 0) {
-			HtmxResponse *response = list_page(request, work->sources, work->error->message, TRUE, &work->values);
+			HtmxResponse *response = list_page(request, work->sources, NULL, work->error->message, TRUE,
+				&work->values);
 
 			htmx_response_set_status(response, 400);
 			return response;
 		}
-		return source_page(request, work->source, work->latest, work->usable, NULL, work->series_ready,
+		return source_page(request, work->source, work->latest, work->usable, NULL, work->series_tvdb,
 			work->error->message, TRUE, &work->values, 400);
 	}
 	if (g_error_matches(work->error, AXIS_ARR_ERROR, AXIS_ARR_ERROR_BUSY)) {
 		location = axis_web_arr_path(work->id, "?done=busy");
-		return axis_web_auth_redirect(request, location);
-	}
-	if (g_error_matches(work->error, AXIS_ARR_ERROR, AXIS_ARR_ERROR_NO_TVDB_KEY)) {
-		/* A reading of a Sonarr while Axis has no TheTVDB key: nothing was
-		 * asked of Sonarr, and the page says where the key goes. */
-		location = axis_web_arr_path(work->id, "?done=no-tvdb-key");
 		return axis_web_auth_redirect(request, location);
 	}
 	if (g_error_matches(work->error, AXIS_ARR_ERROR, AXIS_ARR_ERROR_INVALID)) {
@@ -1284,6 +1335,67 @@ handle_old_address(
  * that brings more is a new occurrence.  The sentence names the app, the
  * connection where its name says more than the app's, and no title.
  */
+/*
+ * The titles of connections forgotten since that "Start the held titles"
+ * would have Axis search for: one notice for the movies and one for the
+ * series, while any waits, counted as a connection's are (a movie monitored
+ * without a file, a series with a monitored episode without one), of either
+ * hold that the step ends.  "newest" is the highest id among them.  One
+ * bounded statement, through the partial indexes on search_hold.
+ */
+static gboolean
+attention_forgotten(
+	AxisWebArr                  *self,
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	GError                     **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	gint64 movies = 0;
+	gint64 newest_movie = 0;
+	gint64 series = 0;
+	gint64 newest_series = 0;
+
+	if (!axis_db_pool_query_bounded(axis_arr_get_pool(self->arr),
+	        "SELECT (SELECT count(*) FROM movie m WHERE " AXIS_ARR_FORGOTTEN_MOVIE_SQL("m") " AND m.monitored"
+	        "   AND NOT " AXIS_ARR_MOVIE_HAS_FILE_SQL("m") "),"
+	        " (SELECT coalesce(max(m.id), 0) FROM movie m WHERE " AXIS_ARR_FORGOTTEN_MOVIE_SQL("m") " AND m.monitored"
+	        "   AND NOT " AXIS_ARR_MOVIE_HAS_FILE_SQL("m") "),"
+	        " (SELECT count(*) FROM series s WHERE " AXIS_ARR_FORGOTTEN_SERIES_SQL("s") " AND "
+	        AXIS_ARR_SERIES_MISSING_SQL("s") "),"
+	        " (SELECT coalesce(max(s.id), 0) FROM series s WHERE " AXIS_ARR_FORGOTTEN_SERIES_SQL("s") " AND "
+	        AXIS_ARR_SERIES_MISSING_SQL("s") ")", reading->deadline_ms, &result, error))
+		return FALSE;
+	axis_db_result_get_int64(result, 0, 0, &movies);
+	axis_db_result_get_int64(result, 0, 1, &newest_movie);
+	axis_db_result_get_int64(result, 0, 2, &series);
+	axis_db_result_get_int64(result, 0, 3, &newest_series);
+	if (movies > 0) {
+		g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT " %s migrated from Radarr through a connection "
+			"that was forgotten %s. Axis does not search for %s until you start %s.", movies,
+			movies == 1 ? "movie" : "movies", movies == 1 ? "has no file" : "have no file", movies == 1 ? "it" : "them",
+			movies == 1 ? "it" : "them");
+		AxisAttentionItem *item = axis_attention_item_new("arr.forgotten_movies", "", AXIS_ATTENTION_WAITING,
+			(guint64)movies, newest_movie);
+
+		axis_attention_item_say(item, text, NULL, NULL);
+		axis_attention_item_link(item, AXIS_WEB_ARR_HELD_PATH, "Start the held titles");
+		g_ptr_array_add(items, item);
+	}
+	if (series > 0) {
+		g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT " series migrated from Sonarr through a "
+			"connection that was forgotten %s monitored episodes without a file. Axis does not search for them until "
+			"you start %s.", series, series == 1 ? "has" : "have", series == 1 ? "it" : "them");
+		AxisAttentionItem *item = axis_attention_item_new("arr.forgotten_series", "", AXIS_ATTENTION_WAITING,
+			(guint64)series, newest_series);
+
+		axis_attention_item_say(item, text, NULL, NULL);
+		axis_attention_item_link(item, AXIS_WEB_ARR_HELD_PATH, "Start the held titles");
+		g_ptr_array_add(items, item);
+	}
+	return TRUE;
+}
+
 static gboolean
 attention_source(
 	const AxisAttentionReading  *reading,
@@ -1341,7 +1453,7 @@ attention_source(
 		item->since_us = newest * G_USEC_PER_SEC;
 		g_ptr_array_add(items, item);
 	}
-	return TRUE;
+	return attention_forgotten(self, reading, items, error);
 }
 
 static void
@@ -1352,6 +1464,9 @@ register_routes(
 	AxisWebArr *self = user_data;
 
 	axis_web_add_attention_source(web, "the migrations", attention_source, self);
+	/* Before every route with a connection's number in its place: the first
+	 * route that matches answers. */
+	axis_web_arr_register_held(self, web);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/bring-over", AXIS_WEB_ROUTE_ADMIN, handle_old_address, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/bring-over/:id", AXIS_WEB_ROUTE_ADMIN, handle_old_address, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/bring-over/:id/preview", AXIS_WEB_ROUTE_ADMIN, handle_old_address,
@@ -1426,7 +1541,8 @@ axis_web_arr_get_module(void)
 			"migrates the movies when you confirm: each with its profile and folder, its file on disk linked "
 			"where it is, and nothing searched for until you start it. It only reads from Radarr: nothing there "
 			"is changed, and no file is moved, renamed or deleted. The API key goes only to that Radarr's address. A "
-			"Sonarr migrates the same way: its series under TheTVDB's aired order, each season's and episode's "
+			"Sonarr migrates the same way: its series under TheTVDB's aired order (or, without a TheTVDB key, under "
+			"TMDb's numbering when every episode that matters agrees there), each season's and episode's "
 			"monitoring, and its episode files linked to the episodes Sonarr has them on.";
 		info.depends_on = depends_on;
 		info.job_retry_elsewhere = retry_elsewhere;
@@ -1465,4 +1581,37 @@ axis_web_arr_free(AxisWebArr *self)
 	axis_web_arr_stop(self);
 	axis_arr_unref(self->arr);
 	g_free(self);
+}
+
+gboolean
+axis_web_arr_migrate_offered(HtmxRequest *request)
+{
+	AxisWeb *web = axis_web_from_request(request);
+	AxisModuleRegistry *registry = web != NULL ? axis_web_get_registry(web) : NULL;
+
+	return axis_web_request_is_admin(request) && registry != NULL &&
+		axis_module_registry_is_enabled(registry, AXIS_ARR_MODULE_ID);
+}
+
+HtmxNode *
+axis_web_arr_migrate_hint(
+	HtmxRequest *request,
+	gboolean     series
+){
+	HtmxP *line;
+	HtmxSpan *words;
+
+	if (!axis_web_arr_migrate_offered(request))
+		return NULL;
+	line = htmx_p_new();
+	words = htmx_span_new();
+	htmx_element_add_class(HTMX_ELEMENT(line), "help");
+	htmx_element_set_id(HTMX_ELEMENT(line), "migrate-hint");
+	htmx_node_set_text_content(HTMX_NODE(words), series ? "Coming from Sonarr? Axis can read what it has and migrate "
+		"its series, with each season's and episode's monitoring and the episode files you already have, where they "
+		"are. Nothing changes in Sonarr. " : "Coming from Radarr? Axis can read what it has and migrate its movies, "
+		"with their monitoring and the files you already have, where they are. Nothing changes in Radarr. ");
+	ADD(line, words);
+	ADD(line, axis_web_browser_link("/migrate", "Migrate from Radarr or Sonarr"));
+	return HTMX_NODE(line);
 }

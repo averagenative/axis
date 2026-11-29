@@ -17,6 +17,9 @@
  *   GET  /migrate/:id/status   the reading's state, as a fragment (polled
  *                                 while a reading runs)
  *   POST /migrate/:id/forget   forget the connection, its key and plans
+ *   GET  /migrate/held         the held titles of connections that were
+ *                                 forgotten, and the confirmation that starts
+ *                                 them; POST starts them
  *   GET  /migrate/:id/preview  what a run would bring
  *   POST /migrate/:id/preview  change the mapping tables and options
  *
@@ -32,6 +35,7 @@
 #define AXIS_WEB_ARR_H
 
 #include <glib.h>
+#include <htmx-glib.h>
 
 #include "arr/axis-arr.h"
 #include "core/axis-module.h"
@@ -57,6 +61,29 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisWebArr, axis_web_arr_free)
  * the navigation.  Register it with the AxisWebArr as its user data. */
 const AxisModuleInfo *
 axis_web_arr_get_module(void);
+
+/* The page of the held titles of forgotten connections. */
+#define AXIS_WEB_ARR_HELD_PATH "/migrate/held"
+
+/* Whether the Migrate page is there for the user of @request: an
+ * administrator, while the Migrate module is on.  Main loop. */
+gboolean
+axis_web_arr_migrate_offered(HtmxRequest *request);
+
+/**
+ * axis_web_arr_migrate_hint:
+ * @series: the words of a series' list (Sonarr), else of a movie's (Radarr)
+ *
+ * For an administrator, while the Migrate module is on: one line that says a
+ * library Radarr or Sonarr manages can be migrated, with the link to the
+ * Migrate page; %NULL for anyone else, or while the module is off.  The empty
+ * Movies and TV lists and the setup guide show it.  Main loop.
+ */
+HtmxNode *
+axis_web_arr_migrate_hint(
+	HtmxRequest *request,
+	gboolean     series
+);
 
 G_END_DECLS
 

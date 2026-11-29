@@ -221,14 +221,14 @@ axis_arr_get_tuning(
 }
 
 gboolean
-axis_arr_series_ready(AxisArr *self)
+axis_arr_series_tvdb(AxisArr *self)
 {
 	const AxisMetaProviderInfo *info;
 
 	g_return_val_if_fail(self != NULL, FALSE);
 
-	/* The provider of the numbering a series from Sonarr follows: offered
-	 * only while its key is set. */
+	/* The provider of the numbering Sonarr's places are in: offered only
+	 * while its key is set. */
 	info = axis_meta_provider_find(self->meta, AXIS_ARR_SERIES_PROVIDER);
 	return info != NULL && axis_meta_provider_offered(self->meta, info);
 }

@@ -1264,6 +1264,7 @@ test_migration(Fixture *fx, gconstpointer data)
 	g_autofree gchar *kept = NULL;
 	g_autofree gchar *waits = NULL;
 	g_autofree gchar *started = NULL;
+	g_autofree gchar *forgotten = NULL;
 	g_autofree gchar *link = NULL;
 	g_autofree gchar *link_plain = NULL;
 	g_autofree gchar *link_kept = NULL;
@@ -1334,6 +1335,21 @@ test_migration(Fixture *fx, gconstpointer data)
 	assert_lacks(waits, "wait for you to start searching");
 	assert_lacks(waits, "Brought Film");
 	assert_lacks(waits, "Brought Show");
+
+	/* Two connections are forgotten: their held titles have a notice of
+	 * their own, counted the same way, that leads to the one step that starts
+	 * them; the connections' own notices are gone. */
+	sql(fx, "DELETE FROM arr_source WHERE id IN (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ")", source, tv);
+	read_board(fx);
+	forgotten = page_of(fx, fx->admin);
+	assert_contains(forgotten, "<span>7 movies migrated from Radarr through a connection that was forgotten have no "
+		"file. Axis does not search for them until you start them.</span>");
+	assert_contains(forgotten, "<span>1 series migrated from Sonarr through a connection that was forgotten has "
+		"monitored episodes without a file. Axis does not search for them until you start it.</span>");
+	assert_contains(forgotten, "<a href=\"/migrate/held\">Start the held titles</a>");
+	assert_lacks(forgotten, link);
+	assert_lacks(forgotten, link_tv);
+	assert_contains(forgotten, link_plain);
 
 	/* "Start searching" was selected. */
 	sql(fx, "UPDATE movie SET search_hold = NULL WHERE search_hold = 'brought'");

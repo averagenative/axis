@@ -48,6 +48,7 @@
 #include "quality/axis-quality-store.h"
 #include "web/axis-session-store.h"
 #include "web/axis-web.h"
+#include "web/axis-web-arr.h"
 #include "web/axis-web-activity.h"
 #include "web/axis-web-auth.h"
 #include "web/axis-web-browser.h"
@@ -89,6 +90,8 @@ typedef struct
 	AxisWebQuality       *quality_ui;
 	AxisMovies           *movies;
 	AxisTv               *tv;
+	AxisArr              *arr;
+	AxisWebArr           *arr_ui;
 	AxisModuleRegistry   *registry;
 	AxisWebHub           *hub;
 	AxisWebJobs          *jobs;
@@ -184,6 +187,10 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_quality_get_module(), fx->quality_ui, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_movies_get_module(), fx->movies, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_tv_get_module(), fx->tv, &error));
+	/* Migrate, which the empty list leads to. */
+	fx->arr = axis_arr_new(fx->t->pool, fx->meta);
+	fx->arr_ui = axis_web_arr_new(fx->arr);
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_arr_get_module(), fx->arr_ui, &error));
 	/* The hub and the Activity page (add-activity-feedback). */
 	fx->hub = axis_web_hub_new(NULL);
 	fx->jobs = axis_web_jobs_new(fx->t->pool, fx->hub);
@@ -273,6 +280,8 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	htmx_server_stop(fx->server);
 	axis_web_stop(fx->web);
 	axis_web_jobs_stop(fx->jobs);
+	axis_web_arr_stop(fx->arr_ui);
+	axis_arr_stop(fx->arr);
 	axis_tv_stop(fx->tv);
 	axis_movies_stop(fx->movies);
 	axis_web_meta_stop(fx->meta_ui);
@@ -292,6 +301,8 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_web_auth_free(fx->auth);
 	g_object_unref(fx->server);
 	axis_module_registry_free(fx->registry);
+	axis_web_arr_free(fx->arr_ui);
+	axis_arr_unref(fx->arr);
 	axis_tv_unref(fx->tv);
 	axis_movies_unref(fx->movies);
 	axis_web_quality_free(fx->quality_ui);
@@ -2864,7 +2875,8 @@ test_module_off(Fixture *fx, gconstpointer data)
  * Spec (tv): The empty TV list says why.  With a root for TV and nothing
  * listed, it names the root and says what lists its series (Identify, here
  * switched off), not that there is no TV; with a series, nothing of that;
- * with no root for TV, the plain empty list.
+ * with no root for TV, the plain empty list.  Spec (arr-migration): an
+ * empty list leads an administrator to the Migrate page while it is on.
  */
 static void
 test_empty_list(Fixture *fx, gconstpointer data)
@@ -2879,12 +2891,31 @@ test_empty_list(Fixture *fx, gconstpointer data)
 		"folder series are not recognised: an administrator can switch it on under Modules.");
 	assert_lacks(reply.body, "No series yet.");
 	assert_lacks(reply.body, "as if none of its episodes were on disk");
+	/* The way to migrate is an administrator's. */
+	assert_lacks(reply.body, "migrate-hint");
 	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/series");
+	assert_contains(reply.body, "id=\"migrate-hint\"");
+	assert_contains(reply.body, "Coming from Sonarr? Axis can read what it has and migrate its series, with each "
+		"season's and episode's monitoring and the episode files you already have, where they are. Nothing "
+		"changes in Sonarr.");
+	assert_contains(reply.body, "<a href=\"/migrate\">Migrate from Radarr or Sonarr</a>");
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_ARR_MODULE_ID, FALSE, &error));
+	g_assert_no_error(error);
+	reply = get_as(fx, fx->admin, "/series");
+	assert_lacks(reply.body, "migrate-hint");
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_ARR_MODULE_ID, TRUE, &error));
+	g_assert_no_error(error);
 
 	series = add_series(fx, "202", AXIS_TV_MONITOR_ALL);
 	reply = get_as(fx, fx->viewer, "/series");
 	assert_lacks(reply.body, "No series are listed yet");
 	assert_lacks(reply.body, "not recognise");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/series");
+	assert_lacks(reply.body, "migrate-hint");
 	axis_test_reply_clear(&reply);
 
 	/* No root for TV: nothing about disks. */
@@ -2895,6 +2926,9 @@ test_empty_list(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->viewer, "/series");
 	assert_contains(reply.body, "No series yet. Find one with the search box above and add it from its page.");
 	assert_lacks(reply.body, "TV library folder");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/series");
+	assert_contains(reply.body, "id=\"migrate-hint\"");
 	axis_test_reply_clear(&reply);
 }
 

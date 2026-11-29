@@ -17,7 +17,10 @@
  *    both give TheTVDB's id of the episode, the ids agree
  *    (AXIS_TV_BROUGHT_EPISODE_MATCH, the one rule).  Anything else is no
  *    match: it is counted, and its file is not linked.  Nothing is guessed
- *    from a title, a date or a file's name.
+ *    from a title, a date or a file's name.  A series brought under its
+ *    provider's own numbering (no TheTVDB key) is handed no TheTVDB ids: the
+ *    bring-over layer's strict check, made before, compared every place that
+ *    matters by its air date instead (src/arr/axis-arr-numbering.c).
  *  - Monitoring and the hold of an episode whose file Axis does not see go
  *    by place alone, not by that rule: the episode of Axis's at a place the
  *    app lists is monitored as the app monitors that place, and held when
@@ -1086,8 +1089,11 @@ axis_tv_bring(
 	if (!moved_event(conn, series, spec.brought_from, spec.user, brought->n_moved, error))
 		return FALSE;
 	/* An anime series: the app's absolute numbers beside TheTVDB's, after
-	 * everything above was decided, and changing none of it. */
-	if (spec.anime && !compare_absolute(conn, series, bring, matched, brought, error))
+	 * everything above was decided, and changing none of it.  Under another
+	 * numbering than TheTVDB's an episode has no absolute number: nothing to
+	 * compare. */
+	if (spec.anime && axis_tv_source_is_tvdb(series->episode_source) &&
+	    !compare_absolute(conn, series, bring, matched, brought, error))
 		return FALSE;
 	/* Held, whatever it has: nothing is searched for until a person starts. */
 	id = axis_tv_int_text(series->id);

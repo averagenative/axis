@@ -38,6 +38,10 @@ You need:
    **Radarr** as the app, then enter a name, Radarr's address (for example
    `http://radarr:7878`) and the API key. Select **Add the connection**.
 
+   The setup guide's step **Identifying the movies already on disk**, and
+   the **Movies** and **TV** lists while they are empty, also link to this
+   page.
+
    A connection keeps the app you select. To connect Sonarr, add a second
    connection.
 
@@ -241,10 +245,35 @@ To forget the connection and its API key, open the connection's page and
 select **Forget this connection**. The movies that were migrated stay, and their
 files stay brought over. After you forget the connection, **Let Axis upgrade
 these files** is no longer available, and you can let a file go only on its own
-movie's or series' page. To let them all go, do that first. Movies
-that are still held can then be started one at a time only, so start
-searching first. Axis also forgets which movies you removed after they were
-migrated, so a later connection to the same Radarr can migrate them again.
+movie's or series' page. To let them all go, do that first. Movies that are
+still held stay held: see
+[Start the held titles of a forgotten connection](#start-the-held-titles-of-a-forgotten-connection).
+Axis also forgets which movies you removed after they were migrated, so a later
+connection to the same Radarr can migrate them again.
+
+## Start the held titles of a forgotten connection
+
+If you forget a connection while some of the titles it migrated are still
+held, they stay held: Axis does not search for them. The **Migrate** page then
+shows the card **Held from a connection that was forgotten**, with how many
+movies and series are held. **Needs attention** shows a notice while some of
+them are missing something monitored.
+
+1. In Radarr and Sonarr, unmonitor these titles, or stop the apps. Axis cannot
+   ask them what they are downloading or still monitor, because the
+   connection is gone. If both monitor a title, both download it.
+2. On the **Migrate** page, select **Start the held titles**.
+3. Read the page. It says how many titles are held, how many of them are
+   missing something monitored, and at what pace Axis searches.
+4. Select **Radarr and Sonarr are stopped, or no longer monitor these
+   titles**, then select **Start searching for N held titles**.
+
+Nothing is searched for at once. The scheduler takes the titles at its usual
+pace, and searches only for what is monitored and has no file. A title that
+has its file is not searched for: a file that was migrated is not upgraded
+automatically. A movie or an episode that the app had a file for, and that
+Axis does not see, stays held. Start it on its own page with **Let Axis search
+for it** once you have looked for its file.
 
 ## Migrate series from Sonarr
 
@@ -253,18 +282,23 @@ then migrate it: your series, the monitoring of each season and episode,
 their quality profile, their folder, and the episode files you already have.
 Axis only reads from Sonarr. It changes nothing there.
 
-Sonarr numbers its series as TheTVDB does, and a series that comes from
-Sonarr follows TheTVDB's aired order in Axis from the moment it is added.
-For that reason Axis reads Sonarr, and migrates series, only when it has
-a TheTVDB key.
+Sonarr numbers its series as TheTVDB does. Which numbering a series follows
+in Axis depends on whether Axis has a TheTVDB key:
+
+- **With a TheTVDB key**, every series that comes from Sonarr follows
+  TheTVDB's aired order in Axis from the moment it is added, as in Sonarr.
+- **Without a TheTVDB key**, a series follows TMDb's numbering, and Axis
+  migrates it only when TMDb numbers it exactly as Sonarr does wherever it
+  matters. Axis skips any other series, and says which episode does not agree.
+  See [Migrate series without a TheTVDB key](#migrate-series-without-a-thetvdb-key).
 
 You need:
 
 - Sonarr's address as Axis reaches it (for example `http://sonarr:8989`), and
   Sonarr's API key. In Sonarr, open **Settings**, then **General**, then
   **Security**.
-- A TMDb token and a TheTVDB key. To enter the TheTVDB key, open **System**,
-  then **Movie and TV details**.
+- A TMDb token. A TheTVDB key is recommended, so that every series can be
+  migrated. To enter it, open **System**, then **Movie and TV details**.
 - Your series folder added to Axis as a **TV** library folder, and scanned at
   least once.
 
@@ -277,6 +311,8 @@ To read, preview and migrate:
 3. Select **Read what Sonarr has**. Axis asks Sonarr for its series, and then
    for the episodes and the episode files of each series, at most four
    requests a second. A library of 500 series takes about four minutes.
+   Without a TheTVDB key, Axis then asks TMDb for its own episodes of each
+   series, which takes longer.
 4. Select **Open the preview**. It arrives filled in, as it does for Radarr.
    The first line says how many series would be migrated as monitored and
    how many as unmonitored, and how many seasons and episodes would be
@@ -304,12 +340,59 @@ Reasons that only a series has:
 
 | Reason | What it means |
 | --- | --- |
-| **No TheTVDB key in Axis** | Axis has no TheTVDB key now. Enter one, then read Sonarr again. |
-| **TheTVDB's aired order does not list it** | TheTVDB lists no episodes for the series, so Axis cannot number it as Sonarr does. |
+| **TheTVDB's aired order does not list it** | With a TheTVDB key: TheTVDB lists no episodes for the series, so Axis cannot number it as Sonarr does. |
+| **TMDb's numbering does not agree with Sonarr's** | Without a TheTVDB key: an episode that matters is not where TMDb has it. The reason names the episode. See [Migrate series without a TheTVDB key](#migrate-series-without-a-thetvdb-key). |
+| **Not looked up yet: TMDb's episodes of it were not read** | Without a TheTVDB key: TMDb did not answer for the series, or the reading was made with a key that is gone now. Read Sonarr again. |
 | **Sonarr gives a kind of series Axis does not know** | Sonarr's type for the series is not standard, daily or anime. Axis does not migrate it. |
 
 A series that Sonarr marks as anime is not skipped for that. See
 [Anime series](#anime-series).
+
+### Migrate series without a TheTVDB key
+
+Without a TheTVDB key, Axis reads Sonarr all the same, and asks TMDb for its
+own episodes of each series. It then checks each series, and migrates it under
+TMDb's numbering only when all of these are true:
+
+- **Every episode that Sonarr monitors or has a file for agrees.** TMDb has
+  an episode at the same season and number, with the same air date. An episode
+  that Sonarr neither monitors nor has a file for is not checked.
+- **Specials count too.** A special (season 0) that Sonarr monitors or has a
+  file for must agree like any other episode.
+- **Air dates are exact.** Dates a day apart do not agree. An episode that has
+  no file and that neither Sonarr nor TMDb dates yet (an announced episode)
+  agrees. An episode dated on one side only does not, and neither does an
+  episode with a file that neither side dates.
+- **A file with two episodes** agrees only when both of its episodes agree.
+- **Sonarr lists each place once.** An episode that Sonarr lists twice, or an
+  entry of Sonarr's that Axis cannot read, does not agree.
+- **TMDb has no aired episode that Sonarr lacks** in a season that Axis would
+  monitor. Axis would otherwise search for that episode as missing, and the
+  file Sonarr has for it is probably on another episode.
+
+The preview lists every series that fails, with the first episode that does
+not agree and both dates, for example "TMDb's numbering does not agree with
+Sonarr's: Sonarr dates S01E02 2020-01-13, and TMDb 2020-01-14." Nothing of
+such a series is migrated, and none of its files is linked.
+
+The run checks each series again just before it migrates it. If TMDb's
+episodes changed since the preview, and the series no longer agrees, the run
+leaves it out and says which episode.
+
+To migrate the series that are skipped this way, do one of these:
+
+- Enter a TheTVDB key, then read Sonarr again. Every series then follows
+  TheTVDB's aired order, as in Sonarr.
+- Add the series by hand in Axis. Identify then links the files that it
+  recognises by their names.
+
+If you add or remove the TheTVDB key after a reading, read Sonarr again: the
+preview lists the series of the older reading as not looked up yet. A page
+that you opened before the change is refused when you confirm it.
+
+An anime series that is migrated under TMDb's numbering has no absolute
+episode numbers. Axis does not compare Sonarr's absolute numbers, and matches
+its releases by season and episode only.
 
 ### What the run does with a series
 
@@ -508,7 +591,7 @@ out too.
 | What you see | What to do |
 | --- | --- |
 | "This address answers, but not as Sonarr" | Check the address and the app. A connection that you added as Sonarr must reach Sonarr, not Radarr. |
-| "Nothing was read: Axis has no TheTVDB key" | Open **System**, then **Movie and TV details**, and enter a TheTVDB key. Then read Sonarr again. |
+| "TMDb's numbering does not agree with Sonarr's" | Enter a TheTVDB key, then read Sonarr again, or add the series by hand. See [Migrate series without a TheTVDB key](#migrate-series-without-a-thetvdb-key). |
 | "The key was refused" | Enter the API key again under **Settings for this connection**. |
 | "This address answers, but not as Radarr" | Check the address. If Radarr has a URL base, add it, for example `http://media.example/radarr`. |
 | "None of Radarr's files are at these paths" | The folder choice is not the same folder. Choose the library folder that holds these files. |
