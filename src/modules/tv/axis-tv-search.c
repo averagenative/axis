@@ -999,6 +999,26 @@ claim_check(
 	        " LIMIT 1", 2, params, &flying, error))
 		return FALSE;
 	*in_flight = axis_db_result_get_n_rows(flying) > 0;
+	if (*in_flight)
+		return TRUE;
+	/* A download of the series that no grab of it follows any more and that is
+	 * still at a client (the replace's stray_download() says it in words): the
+	 * same refusal as a movie's.  A season pack's download is followed by its
+	 * one grab, whatever number of episodes it serves. */
+	{
+		g_autoptr(AxisDbResult) followed = NULL;
+		g_autofree gchar *title = axis_tv_int_text(want->title_id);
+		const gchar *stray[2];
+
+		stray[0] = series;
+		stray[1] = title;
+		if (!axis_db_conn_exec(conn, "SELECT 1 FROM download d WHERE d.module = '" AXIS_TV_MODULE_ID "'"
+		        " AND d.title_id = $2::bigint AND d.state IN " LIVE_STATES
+		        " AND NOT EXISTS (SELECT 1 FROM series_grab g WHERE g.download_id = d.id AND g.series_id = $1::bigint"
+		        "  AND (g.closed_at IS NULL OR g.removal IN ('pending', 'failed'))) LIMIT 1", 2, stray, &followed, error))
+			return FALSE;
+		*in_flight = axis_db_result_get_n_rows(followed) > 0;
+	}
 	return TRUE;
 }
 

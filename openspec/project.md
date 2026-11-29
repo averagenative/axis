@@ -233,7 +233,7 @@ What 1.0 holds, decided with the owner on 2026-11-28. "In" is built before the r
 | 12 | Worker load limits: decode on the GPU or cap ffmpeg's threads; the order of encoder families as a setting | Small | Built 2026-11-29 (`worker-load-limits`); no GPU has decoded a file for Axis yet. |
 | 13 | Needs attention: the ten missing sources of notices | Medium | Built 2026-11-29 (`attention-missing-sources`). Telling a person outside Axis (webhook, push, e-mail) is Later. |
 | 14 | Migration: the strict check for a Sonarr without a TheTVDB key, the links to the Migrate page, starting held titles | Medium | |
-| 15 | Downloads page: the stray-download check for series | Small | |
+| 15 | Downloads page: the stray-download check for series | Small | Built 2026-11-29 (`series-stray-download-check`). |
 | 16 | By hand: manual import for series, "Assign by hand" on a partly imported download, renaming to match a link, restoring a recycled duplicate | Medium | |
 | 17 | Conversion runs: the space projection for each volume, other orderings, estimates corrected from results | Medium | With standing runs (number 20). A read limit for each physical disk is Later: one worker converts one file at a time today. |
 | 18 | Site definitions: the git trees fallback for the Jackett fetch | Small | Logins are Later: the owner uses no site that asks for one. |
@@ -261,7 +261,6 @@ Nothing here is built. Each item becomes one or more changes under `openspec/cha
 - **YouTube.** Next is picking a YouTube video for one episode of a series, imported under the series' numbering with a file name and history that say where it came from. After that: a series' YouTube source (a channel or playlist) listed and paired with episodes by title and date, where only a confident or confirmed pairing is fetched; playlists and channels followed into the YouTube library, with retention; subtitles and thumbnails. The principles hold for every slice: off until switched on, nothing re-encoded or cut, no cookies by default, one record and one place for each video, and failing closed under the outbound binding.
 - **Site definitions.** Logins (form, cookie and key) with the session kept in memory and a hard back-off after a refusal, so that an account is not locked by retries. Then an optional browser-challenge helper that an administrator configures; Axis never embeds a browser. Also the git trees fallback for the Jackett fetch, for a folder of more than 1,000 files.
 - **Conversion runs.** The space projection for each volume, other orderings (the fullest volume first), a read limit for each physical disk, standing runs that pick up newly imported files, and estimates corrected from the results of files already converted.
-- **Downloads page.** Give series the stray-download check that movies have.
 - **By hand.** A manual import page for series, "Assign by hand" on an import that ended imported with files left, renaming a file to match a link made by hand, and restoring a recycled duplicate.
 - **User guide.** The missing pages, and screenshots from the demo instance.
 

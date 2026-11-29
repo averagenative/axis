@@ -6410,6 +6410,131 @@ test_anime_batch_files(Fixture *fx, gconstpointer data)
 	assert_contains(text, "was downloaded before and S02E02 got no file from it");
 }
 
+/* ── A download no grab follows ─────────────────────────────────── */
+
+#define STRAY_E01 ARRIVAL_WEBDL
+#define STRAY_E02 "Harbour.Lights.S01E02.1080p.WEB-DL.DDP5.1.H.264-NTb"
+
+/* The release named @name, listed by a manual search of @scope and @item. */
+static gint64
+listed_candidate(
+	Fixture     *fx,
+	gint64       series,
+	AxisTvScope  scope,
+	gint64       item,
+	const gchar *name
+){
+	AxisAcquireSearchReport report;
+	g_autoptr(GError) error = NULL;
+
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_tv_run_search(fx->tv, series, scope, item, "list", "root", NULL, &report, &error));
+	g_assert_no_error(error);
+	return qi(fx, "SELECT id FROM series_candidate WHERE name = '%s' ORDER BY id DESC LIMIT 1", name);
+}
+
+/*
+ * Spec (tv): "A download that no grab follows stops a replace", as it does for
+ * a film: another download of the series still at a client, which no grab
+ * follows, is named, and nothing is ended.  A season pack's one download is
+ * followed by its one grab, however many episodes it serves: it is no stray.
+ */
+static void
+test_replace_stray(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = {
+		{ STRAY_E01, 1500000000 },
+		{ STRAY_E02, 1500000000 },
+		{ PACK_S01, 12000000000 }
+	};
+	g_autoptr(AxisAcquireHandPreview) preview = NULL;
+	g_autoptr(AxisAcquireHandPreview) alone = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisAcquireHandTicks none = { FALSE, FALSE, NULL, NULL };
+	AxisAcquireHandTicks ticks;
+	AxisAcquireReplaceTicks swap;
+	AxisAcquireHandGrabbed grabbed;
+	AxisAcquireGrabResult result = AXIS_ACQUIRE_GRAB_SOURCE_ERROR;
+	const AxisAcquireStanding *standing;
+	gint64 series = add_series(fx);
+	gint64 e01 = episode_id(fx, series, 1, 1);
+	gint64 e02 = episode_id(fx, series, 1, 2);
+	gint64 first;
+	gint64 pack;
+	gint64 other;
+
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	first = listed_candidate(fx, series, AXIS_TV_SCOPE_EPISODE, e01, STRAY_E01);
+	pack = listed_candidate(fx, series, AXIS_TV_SCOPE_SEASON, 1, PACK_S01);
+	other = listed_candidate(fx, series, AXIS_TV_SCOPE_EPISODE, e02, STRAY_E02);
+	g_assert_true(axis_tv_grab_by_hand(fx->tv, series, first, &none, "root", &grabbed, &result, &error));
+	g_assert_no_error(error);
+	/* Its grab is closed with nothing left to remove, as far as Axis knows,
+	 * while its download is at the client still; then the pack is grabbed. */
+	exec(fx, "UPDATE series_grab SET closed_at = now(), close_reason = 'given_up', removal = 'done'");
+	exec(fx, "UPDATE series_grab_episode SET open = false");
+	exec(fx, "UPDATE download SET state = 'failed'");
+	g_assert_true(axis_tv_grab_by_hand(fx->tv, series, pack, &none, "root", &grabbed, &result, &error));
+	g_assert_no_error(error);
+	assert_qf(fx, "4", "SELECT count(*) FROM series_grab_episode WHERE open");
+
+	/* The pack alone serves four episodes and is one download: no stray.  It
+	 * is offered the replace as before. */
+	exec(fx, "UPDATE download SET state = 'downloading' WHERE release_name = '" PACK_S01 "'");
+	g_assert_true(axis_tv_hand_preview(fx->tv, series, other, &alone, &error));
+	g_assert_no_error(error);
+	g_assert_true(alone->in_flight);
+	g_assert_true(alone->replaceable);
+	g_assert_nonnull(alone->replace_digest);
+
+	/* The first download is at its client still: no replace is offered. */
+	exec(fx, "UPDATE download SET state = 'downloading' WHERE release_name = '" STRAY_E01 "'");
+	g_assert_true(axis_tv_hand_preview(fx->tv, series, other, &preview, &error));
+	g_assert_no_error(error);
+	g_assert_true(preview->in_flight);
+	g_assert_false(preview->replaceable);
+	g_assert_null(preview->replace_digest);
+	assert_contains(preview->refused, PACK_S01 " is downloading");
+	assert_contains(preview->refused, "another download of the series is still at a download client (" STRAY_E01);
+	assert_contains(preview->refused, "Remove it on the Downloads page first");
+	g_assert_true(preview->standing_downloads);
+	g_assert_cmpuint(preview->standing->len, ==, 1);
+	standing = g_ptr_array_index(preview->standing, 0);
+
+	/* A post that asks for the replace all the same: nothing is ended. */
+	memset(&swap, 0, sizeof(swap));
+	memset(&ticks, 0, sizeof(ticks));
+	swap.grab_id = standing->grab_id;
+	swap.ok = TRUE;
+	swap.digest = "0123456789abcdef0123456789abcdef";
+	ticks.in_flight = &swap;
+	g_assert_false(axis_tv_grab_by_hand(fx->tv, series, other, &ticks, "root", &grabbed, &result, &error));
+	g_assert_cmpint(result, ==, AXIS_ACQUIRE_GRAB_CHANGED);
+	assert_contains(error->message, "Nothing was ended and nothing was sent");
+	g_clear_error(&error);
+	assert_qf(fx, PACK_S01, "SELECT release_name FROM series_grab WHERE closed_at IS NULL");
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "remove", NULL), ==, 0);
+	g_assert_cmpuint(n_adds(fx), ==, 2);
+
+	/* With the pack gone too, the first download is all that is left: it
+	 * stops a grab of the series, and the page says so. */
+	exec(fx, "UPDATE series_grab SET closed_at = now(), close_reason = 'given_up', removal = 'done'"
+		" WHERE closed_at IS NULL");
+	exec(fx, "UPDATE series_grab_episode SET open = false");
+	exec(fx, "UPDATE download SET state = 'failed' WHERE release_name = '" PACK_S01 "'");
+	g_clear_pointer(&preview, axis_acquire_hand_preview_free);
+	g_assert_true(axis_tv_hand_preview(fx->tv, series, other, &preview, &error));
+	g_assert_no_error(error);
+	g_assert_true(preview->in_flight);
+	g_assert_false(preview->replaceable);
+	assert_contains(preview->refused, "A download of the series is still at a download client (" STRAY_E01);
+	assert_contains(preview->refused, "Remove it on the Downloads page first");
+	g_assert_false(axis_tv_grab_by_hand(fx->tv, series, other, &none, "root", &grabbed, &result, &error));
+	g_assert_cmpint(result, ==, AXIS_ACQUIRE_GRAB_IN_FLIGHT);
+	g_clear_error(&error);
+	g_assert_cmpuint(n_adds(fx), ==, 2);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -6474,6 +6599,7 @@ main(int argc, char **argv)
 	ADD("/tv/forced-multi-season-picks", test_forced_multi_season_picks);
 	ADD("/tv/kept-by-hand", test_kept_by_hand);
 	ADD("/tv/brought-and-never", test_brought_and_never);
+	ADD("/tv/replace-stray-download", test_replace_stray);
 #undef ADD
 	return g_test_run();
 }
