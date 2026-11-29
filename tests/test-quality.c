@@ -1351,6 +1351,40 @@ test_upgrades(void)
 		g_assert_true(has_reason(v, "upgrades_off"));
 	}
 
+	/* brought-over-not-kept: Settings, Better releases, at never.  With a
+	 * file on disk nothing is an upgrade, whatever the profile says: a better
+	 * quality, a proper of the same quality, a better score.  Without a file
+	 * the release is taken as before. */
+	{
+		AxisQualityProfile p = balanced;
+		AxisQualityContext ctx;
+		AxisQualityTitle title;
+		AxisQualityOnDisk web;
+		g_autoptr(AxisQualityVerdict) better = NULL;
+		g_autoptr(AxisQualityVerdict) proper = NULL;
+		g_autoptr(AxisQualityVerdict) none = NULL;
+
+		p.upgrade_revisions = TRUE;
+		memset(&web, 0, sizeof(web));
+		web.quality = AXIS_QUALITY_WEBDL_1080P;
+		web.fields = web_fields;
+		context_init(&ctx, &title, &p, 0);
+		ctx.upgrades_never = TRUE;
+		ctx.disk = &web;
+		better = decide_name(&ctx, "Some.Film.2020.1080p.BluRay.x264-GRP", 8000000000);
+		g_assert_false(better->accepted);
+		g_assert_true(has_reason(better, "upgrades_never"));
+		g_assert_false(has_reason(better, "cutoff"));
+		g_assert_cmpstr(reason_text(better, "upgrades_never"), ==, "a file is on disk, and Axis never replaces a file "
+			"it has with another release (Settings, Better releases)");
+		proper = decide_name(&ctx, "Some.Film.2020.PROPER.1080p.WEB-DL.DDP5.1.H.264-GRP", 8000000000);
+		g_assert_false(proper->accepted);
+		g_assert_true(has_reason(proper, "upgrades_never"));
+		ctx.disk = NULL;
+		none = decide_name(&ctx, "Some.Film.2020.1080p.BluRay.x264-GRP", 8000000000);
+		g_assert_true(none->accepted);
+	}
+
 	/* Scenario: A file Axis converted.  Converted from a Remux, it counts as
 	 * a Remux: a BluRay encode is not an upgrade, nor its own source
 	 * quality; something better is. */

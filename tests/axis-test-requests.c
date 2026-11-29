@@ -193,6 +193,9 @@ axis_test_requests_ready(AxisTestRequests *r)
 	g_autoptr(GError) error = NULL;
 
 	g_assert_true(axis_settings_load(r->settings, r->t->pool, &error));
+	/* The profiles decide upgrades (brought-over-not-kept: the default, never, is
+	 * tested by itself). */
+	g_assert_true(axis_settings_set(r->settings, "quality.upgrades", "profile", &error));
 	g_assert_true(axis_settings_set(r->settings, "metadata.fixture_key", AXIS_TEST_META_KEY, &error));
 	g_assert_no_error(error);
 	r->profile_id = axis_test_requests_n(r, "SELECT id FROM quality_profile ORDER BY id LIMIT 1");

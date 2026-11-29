@@ -254,6 +254,10 @@ fixture_setup(Fixture *fx, gconstpointer data)
 		&error));
 	g_assert_no_error(error);
 	g_assert_true(axis_settings_load(fx->settings, fx->t->pool, &error));
+	/* These tests are of the quality profiles' upgrade rules: Better releases lets
+	 * the profiles decide (brought-over-not-kept tests its default, never, by
+	 * itself). */
+	g_assert_true(axis_settings_set(fx->settings, "quality.upgrades", "profile", &error));
 	g_assert_true(axis_module_state_load(fx->registry, fx->t->pool, &error));
 	g_assert_no_error(error);
 	axis_web_settings_sync(fx->web_settings);
@@ -991,7 +995,7 @@ test_brings(Fixture *fx, gconstpointer data)
 	assert_contains(page.body, "3 series migrated from Sonarr, 4 episode files linked.");
 	/* The held, as the notice of "Needs attention" counts them. */
 	assert_contains(page.body, "1 series has no monitored episode without a file. Episode files that were migrated are "
-		"kept, and Axis does not replace them: this series needs nothing from you now.");
+		"not upgraded automatically: this series needs nothing from you now.");
 	assert_contains(page.body, "2 series have monitored episodes without a file. Axis does not search for them until "
 		"you start searching.");
 	g_assert_null(strstr(page.body, "series are held:"));
@@ -1082,7 +1086,7 @@ test_name(Fixture *fx, gconstpointer data)
 		said = TRUE;
 		g_assert_true(file->linked);
 		g_assert_cmpstr(file->on, ==, "S01E05");
-		g_assert_nonnull(strstr(file->how, "Migrated from Sonarr by root"));
+		g_assert_nonnull(strstr(file->how, "Brought over from Sonarr by root"));
 		g_assert_nonnull(strstr(file->how, "Its name states S01E04, another episode than the one Sonarr had it on"));
 	}
 	g_assert_true(said);
@@ -1490,7 +1494,8 @@ test_unkept_stays_held(Fixture *fx, gconstpointer data)
 	assert_query(fx, EP("Lantern Row", 2, 1, "search_hold"), "file_unseen");
 	assert_query(fx, "SELECT count(*) FROM series_episode WHERE search_hold = 'file_unseen'", "6");
 	page = get_as(fx, fx->admin, "/migrate/1");
-	assert_contains(page.body, "1 migrated file is not kept yet. Run the migration again to keep it.");
+	assert_contains(page.body, "1 file that the migration found later is not marked as brought over yet. Run the "
+		"migration again to mark it.");
 	assert_contains(page.body, "/migrate/1/preview");
 	axis_test_reply_clear(&page);
 
@@ -1502,7 +1507,7 @@ test_unkept_stays_held(Fixture *fx, gconstpointer data)
 		" library_file WHERE rel_path LIKE '%Night Crossing.mkv')", "brought:true:brought");
 	assert_query(fx, EP("Lantern Row", 2, 1, "search_hold"), NULL);
 	page = get_as(fx, fx->admin, "/migrate/1");
-	g_assert_null(strstr(page.body, "not kept yet"));
+	g_assert_null(strstr(page.body, "not marked as brought over yet"));
 	axis_test_reply_clear(&page);
 }
 
@@ -1698,9 +1703,9 @@ test_kept(Fixture *fx, gconstpointer data)
 		if (e->n_files == 0)
 			continue;
 		with_file++;
-		g_assert_false(axis_tv_episode_upgradable(e, series));
+		g_assert_false(axis_tv_episode_upgradable(e, series, &rules));
 		g_assert_cmpint(axis_tv_episode_derive(e, series, &rules, &reason), ==, AXIS_TV_IN_LIBRARY);
-		g_assert_nonnull(strstr(reason, "Migrated from Sonarr; Axis does not replace it."));
+		g_assert_nonnull(strstr(reason, "Brought over from Sonarr: not upgraded automatically."));
 		g_assert_null(strstr(reason, "ept by hand"));
 	}
 	/* 1x1, the double episode's two, and 1x5. */
@@ -1716,12 +1721,13 @@ test_kept(Fixture *fx, gconstpointer data)
 	/* The connection's page offers to let them go; the confirmation writes
 	 * nothing; a digest of no page is refused. */
 	page = get_as(fx, fx->admin, "/migrate/1");
-	assert_contains(page.body, "4 files migrated from Sonarr are kept: Axis does not upgrade or replace them");
+	assert_contains(page.body, "4 files brought over from Sonarr are not upgraded automatically: Axis does not "
+		"search for a better release of them");
 	assert_contains(page.body, "Let Axis upgrade these files");
 	axis_test_reply_clear(&page);
 	page = get_as(fx, fx->admin, "/migrate/1/release");
 	g_assert_cmpuint(page.status, ==, 200);
-	assert_contains(page.body, "4 files migrated from Sonarr, of 2 series, are kept now");
+	assert_contains(page.body, "4 files brought over from Sonarr, of 2 series, are not upgraded automatically now");
 	assert_contains(page.body, "is replaced at the scheduler's ordinary pace, and the old file goes to the recycle "
 		"folder.");
 	axis_test_reply_clear(&page);
@@ -1756,7 +1762,7 @@ test_kept(Fixture *fx, gconstpointer data)
 		const AxisTvEpisode *e = g_ptr_array_index(episodes, i);
 
 		if (e->n_files > 0)
-			g_assert_true(axis_tv_episode_upgradable(e, series));
+			g_assert_true(axis_tv_episode_upgradable(e, series, &rules));
 	}
 	for (i = 0; i < 3; i++) {
 		memset(&report, 0, sizeof(report));
@@ -2019,7 +2025,7 @@ test_hold(Fixture *fx, gconstpointer data)
 	assert_contains(page.body, "Start searching for the migrated series");
 	assert_contains(page.body, "Starting searching affects only the episodes without a file. Of 2 series migrated from "
 		"Sonarr that are still held,");
-	assert_contains(page.body, "that file is kept and is not replaced.");
+	assert_contains(page.body, "that file is not upgraded automatically.");
 	assert_contains(page.body, "Sonarr is downloading for none of these series now.");
 	axis_test_reply_clear(&page);
 	assert_query(fx, "SELECT count(*) FROM series s WHERE s.search_hold = 'brought'", "2");

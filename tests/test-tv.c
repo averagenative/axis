@@ -221,6 +221,10 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_settings_add_table(fx->settings, AXIS_IMPORT_MODULE_ID, axis_import_get_setting_table(),
 		&error));
 	g_assert_true(axis_settings_load(fx->settings, fx->t->pool, &error));
+	/* These tests are of the quality profiles' upgrade rules: Better releases lets
+	 * the profiles decide (brought-over-not-kept tests its default, never, by
+	 * itself). */
+	g_assert_true(axis_settings_set(fx->settings, "quality.upgrades", "profile", &error));
 	g_assert_true(axis_settings_set(fx->settings, "metadata.fixture_key", AXIS_TEST_META_KEY, &error));
 	g_assert_no_error(error);
 
@@ -3880,6 +3884,124 @@ test_kept_by_hand(Fixture *fx, gconstpointer data)
 	}
 }
 
+/*
+ * brought-over-not-kept.  Two files below a profile that upgrades.
+ *  - Brought over (Better releases at "As each quality profile says"): not
+ *    wanted for an upgrade, said with no person; a search of the episode,
+ *    and a pack, are rejected for it; no one click replaces it; letting it go
+ *    makes it wanted again.
+ *  - Better releases at never: no episode with a file is wanted for an
+ *    upgrade, whatever its profile says; a search of it and a pack holding
+ *    it are rejected with the setting's reason, which only a person's grab
+ *    passes; no one click replaces it; the import of a release Axis did not
+ *    grab with the profile set aside does not replace it; an episode without
+ *    a file is still searched for and grabbed; a person's Grab this one from
+ *    a manual search is sent.
+ */
+static void
+test_brought_and_never(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const first[] = { ARRIVAL_FILE, LOW_TIDE_FILE, NULL };
+	static const Rel better[] = { { BETTER_LOW, 1500000000 }, { PACK_S01, 6000000000 } };
+	static const Rel arrival_better[] = { { BETTER_ARRIVAL, 1500000000 } };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *pair = NULL;
+	gint64 series = add_series(fx);
+	gint64 arrival = episode_id(fx, series, 1, 1);
+	gint64 low_tide = episode_id(fx, series, 1, 2);
+	gint64 low_tide_file;
+	gint64 candidate;
+	gint64 grab = 0;
+	AxisAcquireGrabResult result = AXIS_ACQUIRE_GRAB_SOURCE_ERROR;
+	AxisAcquireSearchReport report;
+	AxisAcquireHandTicks ticks = { FALSE, FALSE, NULL, NULL };
+	AxisAcquireHandGrabbed grabbed;
+
+	pair = g_strdup_printf("{%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT "}", arrival, low_tide);
+	write_download(fx, "Harbour.Lights.S01E01-E02.WEB-DL", first);
+	assert_import(fx, request_import(fx, add_download(fx, series, "Harbour.Lights.S01E01-E02.WEB-DL", "nzo_first",
+		pair)), "imported");
+	assert_ep(fx, series, 1, 2, AXIS_TV_UPGRADE_WANTED, NULL);
+	low_tide_file = qi(fx, "SELECT file_id FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, low_tide);
+
+	/* Brought over from Sonarr (as a run links it). */
+	exec(fx, "UPDATE series_file SET hand_how = 'brought', hand_by = 'root', hand_at = now(), kept = true,"
+		" kept_how = 'brought' WHERE series_id = %" G_GINT64_FORMAT, series);
+	assert_ep(fx, series, 1, 2, AXIS_TV_IN_LIBRARY, "Brought over from Sonarr: not upgraded automatically.");
+	set_releases(fx, better, G_N_ELEMENTS(better));
+	report = search(fx, series, AXIS_TV_SCOPE_EPISODE, low_tide);
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_reason(fx, BETTER_LOW, "kept_by_hand");
+	report = search(fx, series, AXIS_TV_SCOPE_SEASON, 1);
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_reason(fx, PACK_S01, "kept_by_hand");
+	candidate = qi(fx, "SELECT id FROM series_candidate WHERE name = '" BETTER_LOW "' ORDER BY id LIMIT 1");
+	g_assert_false(axis_tv_grab(fx->tv, series, candidate, "root", &grab, &error));
+	g_assert_nonnull(error);
+	assert_contains(error->message, "brought over from Sonarr and not upgraded automatically");
+	g_clear_error(&error);
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	/* Let go: not kept, and wanted for an upgrade by the ordinary rules. */
+	exec(fx, "UPDATE series_file SET kept = false, kept_how = NULL WHERE series_id = %" G_GINT64_FORMAT, series);
+	assert_ep(fx, series, 1, 2, AXIS_TV_UPGRADE_WANTED, NULL);
+
+	/* Better releases at never: the same files, ordinary, below the cutoff
+	 * of a profile that upgrades. */
+	g_assert_true(axis_settings_set(fx->settings, "quality.upgrades", "never", &error));
+	g_assert_no_error(error);
+	assert_ep(fx, series, 1, 2, AXIS_TV_IN_LIBRARY, "In the library as");
+	report = search(fx, series, AXIS_TV_SCOPE_EPISODE, low_tide);
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_reason(fx, BETTER_LOW, "upgrades_never");
+	report = search(fx, series, AXIS_TV_SCOPE_SEASON, 1);
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_reason(fx, PACK_S01, "upgrades_never");
+	/* The scheduler: nothing due for an episode with a file (S01E01 and
+	 * S01E02 are not among what it queues). */
+	{
+		AxisTvRules rules;
+		g_autofree gchar *queued = NULL;
+
+		axis_tv_get_rules(fx->tv, &rules);
+		g_assert_true(rules.upgrades_never);
+		schedule(fx);
+		queued = queued_searches(fx, series);
+		if (queued == NULL)
+			queued = g_strdup("");
+		{
+			g_autofree gchar *one = g_strdup_printf("episode:%" G_GINT64_FORMAT, arrival);
+			g_autofree gchar *two = g_strdup_printf("episode:%" G_GINT64_FORMAT, low_tide);
+
+			g_assert_null(strstr(queued, one));
+			g_assert_null(strstr(queued, two));
+		}
+	}
+	/* No one click. */
+	candidate = qi(fx, "SELECT id FROM series_candidate WHERE name = '" BETTER_LOW "' ORDER BY id DESC LIMIT 1");
+	g_assert_false(axis_tv_grab(fx->tv, series, candidate, "root", &grab, &error));
+	g_assert_nonnull(error);
+	assert_contains(error->message, "Axis never replaces a file it has with another release (Settings, Better "
+		"releases)");
+	g_clear_error(&error);
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+
+	/* A person's own grab from a manual search is sent: it replaces a file
+	 * that is not kept with no tick, the confirmation naming it. */
+	set_releases(fx, arrival_better, G_N_ELEMENTS(arrival_better));
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_tv_run_search(fx->tv, series, AXIS_TV_SCOPE_EPISODE, arrival, "list", "root", NULL, &report,
+		&error));
+	g_assert_no_error(error);
+	assert_reason(fx, BETTER_ARRIVAL, "upgrades_never");
+	candidate = qi(fx, "SELECT id FROM series_candidate WHERE name = '" BETTER_ARRIVAL "' ORDER BY id DESC LIMIT 1");
+	g_assert_true(axis_tv_grab_by_hand(fx->tv, series, candidate, &ticks, "root", &grabbed, &result, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(result, ==, AXIS_ACQUIRE_GRAB_SENT);
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+	assert_qf(fx, "hand", "SELECT set_aside FROM series_grab WHERE id = %" G_GINT64_FORMAT, grabbed.grab_id);
+	(void)low_tide_file;
+}
+
 /* ── Assign by hand (add-force-grab-and-assign, slice B) ────────── */
 
 #define ASSIGN_PACK   "Harbour.Evenings.Four.Parts.1080p.WEB-DL.x264-GRP"
@@ -6298,6 +6420,7 @@ main(int argc, char **argv)
 	ADD("/tv/forced-multi-season", test_forced_multi_season);
 	ADD("/tv/forced-multi-season-picks", test_forced_multi_season_picks);
 	ADD("/tv/kept-by-hand", test_kept_by_hand);
+	ADD("/tv/brought-and-never", test_brought_and_never);
 #undef ADD
 	return g_test_run();
 }

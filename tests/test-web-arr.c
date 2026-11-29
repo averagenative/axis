@@ -308,6 +308,10 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_settings_add_table(fx->settings, AXIS_IDENTIFY_MODULE_ID, axis_identify_get_setting_table(),
 		&error));
 	g_assert_true(axis_settings_load(fx->settings, fx->t->pool, &error));
+	/* These tests are of the quality profiles' upgrade rules: Better releases lets
+	 * the profiles decide (brought-over-not-kept tests its default, never, by
+	 * itself). */
+	g_assert_true(axis_settings_set(fx->settings, "quality.upgrades", "profile", &error));
 	g_assert_true(axis_module_state_load(fx->registry, fx->t->pool, &error));
 	g_assert_no_error(error);
 	axis_web_settings_sync(fx->web_settings);
@@ -2220,7 +2224,8 @@ test_run_brings(Fixture *fx, gconstpointer data)
 	assert_contains(page.body, "links 1 file that Axis's index holds at the mapped paths");
 	assert_contains(page.body, "Radarr's /movies is the library folder films.");
 	assert_contains(page.body, "Nothing is searched for unless you tick the box below: every movie migrated is held");
-	assert_contains(page.body, "The migrated files are kept: Axis does not upgrade or replace them by itself");
+	assert_contains(page.body, "The migrated files are brought over, not kept: Axis does not replace them with "
+		"another release by itself");
 	assert_contains(page.body, "No file is moved, renamed or deleted");
 	assert_contains(page.body, "Migrate 5 movies");
 	/* The tick to start searching with the run is offered, and not ticked;
@@ -2332,7 +2337,7 @@ test_run_brings(Fixture *fx, gconstpointer data)
 	/* The held, as the notice of "Needs attention" counts them: the one
 	 * with its file needs nothing, the monitored one without a file waits,
 	 * and the unmonitored one without a file is searched for by nothing. */
-	assert_contains(page.body, "1 movie has its file. The file is kept, and Axis does not replace it: this movie needs "
+	assert_contains(page.body, "1 movie has its file. The file is not upgraded automatically: this movie needs "
 		"nothing from you.");
 	assert_contains(page.body, "1 movie is monitored and has no file. Axis does not search for it until you start "
 		"searching.");
@@ -2342,7 +2347,7 @@ test_run_brings(Fixture *fx, gconstpointer data)
 	assert_contains(page.body, "3 movies are held apart: Radarr has a file for them that Axis does not see.");
 	assert_contains(page.body, "Start searching for the movies without a file");
 	assert_contains(page.body, "Starting searching affects only the movies without a file: the files that were migrated "
-		"are kept and are not replaced.");
+		"are not upgraded automatically.");
 	save_page("source-brought.html", page.body);
 	axis_test_reply_clear(&page);
 	page = get_as(fx, fx->admin, "/migrate/1/brought");
@@ -2380,7 +2385,7 @@ test_run_brings(Fixture *fx, gconstpointer data)
 	state_path = g_strdup_printf("/films/%" G_GINT64_FORMAT "/state", movie_of(fx, "Paper Lanterns"));
 	page = get_as(fx, fx->admin, state_path);
 	g_assert_cmpuint(page.status, ==, 200);
-	assert_contains(page.body, "Migrated from Radarr; Axis does not replace it.");
+	assert_contains(page.body, "Brought over from Radarr: not upgraded automatically.");
 	assert_lacks(page.body, "until you start searching");
 	axis_test_reply_clear(&page);
 	g_free(state_path);
@@ -2551,7 +2556,7 @@ test_hold_and_start(Fixture *fx, gconstpointer data)
 	assert_contains(page.body, "Start searching for 1 movie without a file");
 	assert_contains(page.body, "Starting searching affects only the movies without a file. Of 3 movies migrated from "
 		"Radarr that are still held, 1 movie is monitored and has no file: Axis would search for it. 1 movie has a "
-		"file: nothing changes for it, because a file that was migrated is kept and is not replaced.");
+		"file: nothing changes for it, because a file that was migrated is not upgraded automatically.");
 	/* The pace, in plain numbers. */
 	assert_contains(page.body, "every 15 minutes, so about 15 minutes for the 1 movie that is missing.");
 	axis_test_reply_clear(&page);
@@ -2568,8 +2573,9 @@ test_hold_and_start(Fixture *fx, gconstpointer data)
 	assert_contains(page.body, "3 movies stay held and are not started: Radarr has a file for them that Axis does not "
 		"see");
 	/* The truth about the files migrated: kept until released here. */
-	assert_contains(page.body, "The files that were migrated from Radarr are kept: Axis does not upgrade or replace them, "
-		"before or after you start, until you release them with Let Axis upgrade these files");
+	assert_contains(page.body, "The files that were migrated from Radarr are not upgraded automatically, before "
+		"or after you start. While Settings let the quality profiles decide upgrades (Better releases), Let Axis "
+		"upgrade these files on this connection's page lets them go");
 	assert_lacks(page.body, "is upgraded at the ordinary pace");
 	save_page("start.html", page.body);
 	axis_test_reply_clear(&page);
@@ -2866,15 +2872,15 @@ test_brought_kept_until_released(Fixture *fx, gconstpointer data)
 	/* Its state and its pages say why, and name no person as keeping it. */
 	state_path = g_strdup_printf("/films/%" G_GINT64_FORMAT "/state", paper_id);
 	page = get_as(fx, fx->admin, state_path);
-	assert_contains(page.body, "Migrated from Radarr; Axis does not replace it.");
+	assert_contains(page.body, "Brought over from Radarr: not upgraded automatically.");
 	assert_lacks(page.body, "below the cutoff");
 	assert_lacks(page.body, "kept by hand");
 	axis_test_reply_clear(&page);
 	links_path = g_strdup_printf("/films/%" G_GINT64_FORMAT "/links", paper_id);
 	page = get_as(fx, fx->admin, links_path);
 	g_assert_cmpuint(page.status, ==, 200);
-	assert_contains(page.body, "Migrated from Radarr by root on ");
-	assert_contains(page.body, "; Axis does not replace it");
+	assert_contains(page.body, "Brought over from Radarr by root on ");
+	assert_contains(page.body, ": not upgraded automatically");
 	assert_lacks(page.body, "; kept by hand");
 	axis_test_reply_clear(&page);
 	{
@@ -2885,15 +2891,58 @@ test_brought_kept_until_released(Fixture *fx, gconstpointer data)
 	}
 	page = get_as(fx, fx->admin, film_path);
 	g_assert_cmpuint(page.status, ==, 200);
-	assert_contains(page.body, "Migrated from Radarr by root.");
-	assert_contains(page.body, "Axis does not replace it: no automatic search and no Search now does");
+	assert_contains(page.body, "Brought over from Radarr by root.");
+	assert_contains(page.body, "Brought over: not upgraded automatically. No automatic search and no Search now "
+		"replaces it");
 	assert_contains(page.body, "Let Axis upgrade it again");
 	axis_test_reply_clear(&page);
+
+	/* brought-over-not-kept: while Better releases is never, nothing is
+	 * upgraded automatically: the pages say only that the file was brought
+	 * over, and offer no switch to let Axis upgrade it (one file, or the
+	 * connection's); a brought-over file may be kept by hand instead. */
+	{
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_settings_set(fx->settings, "quality.upgrades", "never", &error));
+		g_assert_no_error(error);
+	}
+	page = get_as(fx, fx->admin, film_path);
+	assert_contains(page.body, "Brought over from Radarr by root.");
+	assert_lacks(page.body, "not upgraded automatically");
+	assert_lacks(page.body, "Let Axis upgrade it again");
+	assert_contains(page.body, ">Keep it by hand</button>");
+	axis_test_reply_clear(&page);
+	page = get_as(fx, fx->admin, state_path);
+	assert_contains(page.body, "Brought over from Radarr.");
+	assert_lacks(page.body, "not upgraded automatically");
+	axis_test_reply_clear(&page);
+	page = get_as(fx, fx->admin, links_path);
+	assert_contains(page.body, "Brought over from Radarr by root on ");
+	assert_lacks(page.body, ": not upgraded automatically");
+	axis_test_reply_clear(&page);
+	page = get_as(fx, fx->admin, "/migrate/1");
+	assert_contains(page.body, "1 file was brought over from Radarr. Axis never replaces a file it has with another "
+		"release (Settings, Better releases), and converts it like any other file.");
+	assert_lacks(page.body, "href=\"/migrate/1/release\"");
+	assert_lacks(page.body, "Let Axis upgrade these files");
+	axis_test_reply_clear(&page);
+	page = get_as(fx, fx->admin, "/migrate/1/release");
+	assert_contains(page.body, "Letting these files go changes nothing until you set Better releases to As each "
+		"quality profile says.");
+	axis_test_reply_clear(&page);
+	{
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_settings_set(fx->settings, "quality.upgrades", "profile", &error));
+		g_assert_no_error(error);
+	}
 
 	/* The connection's page offers to let them go; the confirmation says how
 	 * many and what happens then, and writes nothing. */
 	page = get_as(fx, fx->admin, "/migrate/1");
-	assert_contains(page.body, "1 file migrated from Radarr is kept: Axis does not upgrade or replace it");
+	assert_contains(page.body, "1 file brought over from Radarr is not upgraded automatically: Axis does not search "
+		"for a better release of it");
 	assert_contains(page.body, "Let Axis upgrade these files");
 	axis_test_reply_clear(&page);
 	page = get_as(fx, fx->viewer, "/migrate/1/release");
@@ -2902,7 +2951,7 @@ test_brought_kept_until_released(Fixture *fx, gconstpointer data)
 	page = get_as(fx, fx->admin, "/migrate/1/release");
 	g_assert_cmpuint(page.status, ==, 200);
 	assert_csp_clean(page.body);
-	assert_contains(page.body, "1 file migrated from Radarr, of 1 movie, is kept now");
+	assert_contains(page.body, "1 file brought over from Radarr, of 1 movie, is not upgraded automatically now");
 	assert_contains(page.body, "a file that is below the cutoff of its quality profile is replaced at the scheduler's "
 		"ordinary pace, and the old file goes to the recycle folder.");
 	assert_contains(page.body, "Let Axis upgrade 1 file");
@@ -2940,7 +2989,7 @@ test_brought_kept_until_released(Fixture *fx, gconstpointer data)
 		" SELECT f.id, m.id, 'linked', 'root', now(), true FROM library_file f, movie m JOIN meta_title t ON t.id ="
 		" m.title_id WHERE t.title = 'Copper Kettle' AND f.rel_path = 'Copper Kettle (2003)/Copper Kettle (2003).mkv'");
 	page = get_as(fx, fx->admin, "/migrate/1/release");
-	assert_contains(page.body, "1 file migrated from Radarr, of 1 movie, is kept now");
+	assert_contains(page.body, "1 file brought over from Radarr, of 1 movie, is not upgraded automatically now");
 	axis_test_reply_clear(&page);
 
 	/* Confirmed: the brought link is let go, with a history line; the links a
@@ -2995,9 +3044,9 @@ test_brought_kept_until_released(Fixture *fx, gconstpointer data)
 	/* The card offers it no more; forgetting the connection says what then
 	 * lets a file go. */
 	page = get_as(fx, fx->admin, "/migrate/1");
-	assert_lacks(page.body, "migrated from Radarr is kept: Axis does not upgrade or replace it");
+	assert_lacks(page.body, "brought over from Radarr is not upgraded automatically");
 	assert_lacks(page.body, "/migrate/1/release");
-	assert_contains(page.body, "The files this connection migrated stay kept");
+	assert_contains(page.body, "The files this connection brought over stay not upgraded automatically");
 	assert_contains(page.body, "only the control of each file, on its title's page, lets a file go");
 	axis_test_reply_clear(&page);
 	axis_test_radarr_assert_read_only(fx->radarr);
@@ -3182,7 +3231,7 @@ test_identified_first_is_kept(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(search_jobs(fx, movie_of(fx, "Ash and Ember")), ==, 1);
 	state_path = g_strdup_printf("/films/%" G_GINT64_FORMAT "/state", paper_id);
 	page = get_as(fx, fx->admin, state_path);
-	assert_contains(page.body, "Migrated from Radarr; Axis does not replace it.");
+	assert_contains(page.body, "Brought over from Radarr: not upgraded automatically.");
 	assert_lacks(page.body, "below the cutoff");
 	axis_test_reply_clear(&page);
 }
@@ -3411,7 +3460,7 @@ test_run_ticked_starts_only_its_own(Fixture *fx, gconstpointer data)
 	/* The preview says what the run does not touch: what is in Axis already. */
 	page = get_as(fx, fx->admin, "/migrate/1/preview");
 	assert_contains(page.body, "in Axis already. This run leaves them exactly as they are: Axis's ordinary rules go on "
-		"applying to their files, which this run does not migrate and so does not keep.");
+		"applying to their files, which this run does not migrate and so does not mark as brought over.");
 	axis_test_reply_clear(&page);
 	state = run_ticked(fx, source);
 	g_assert_cmpstr(state, ==, "succeeded");

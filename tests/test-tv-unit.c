@@ -1508,16 +1508,38 @@ episode_new(const gchar *air_date)
 	return e;
 }
 
+/* The rules as of NOW_US, with Better releases at "As each quality profile
+ * says": these tests are of the profiles' rules; test_upgrades_never() is
+ * the setting's own, at its default. */
+static AxisTvRules
+profile_rules(void)
+{
+	AxisTvRules rules;
+
+	axis_tv_rules_init(&rules, NOW_US);
+	rules.upgrades_never = FALSE;
+	return rules;
+}
+
 static AxisTvState
 derive(
 	const AxisTvEpisode  *e,
 	const AxisTvSeries   *s,
 	gchar               **reason
 ){
-	AxisTvRules rules;
+	AxisTvRules rules = profile_rules();
 
-	axis_tv_rules_init(&rules, NOW_US);
 	return axis_tv_episode_derive(e, s, &rules, reason);
+}
+
+static gboolean
+upgradable(
+	const AxisTvEpisode *e,
+	const AxisTvSeries  *s
+){
+	AxisTvRules rules = profile_rules();
+
+	return axis_tv_episode_upgradable(e, s, &rules);
 }
 
 static void
@@ -1582,6 +1604,52 @@ test_aired(void)
 	/* Not monitored comes first. */
 	e->monitored = FALSE;
 	assert_derived(e, s, AXIS_TV_UNMONITORED, "Not monitored");
+	axis_tv_episode_free(e);
+}
+
+/* brought-over-not-kept.  While Better releases is never (its default, and
+ * that of axis_tv_rules_init()), no episode with a file below its profile's
+ * cutoff is upgradable or wanted for an upgrade; one without a file is still
+ * wanted.  A file brought over says so, with no person, and "not upgraded
+ * automatically" only while the profiles decide upgrades. */
+static void
+test_upgrades_never(void)
+{
+	g_autoptr(AxisTvSeries) s = series_new();
+	AxisTvEpisode *e = episode_new("2026-11-06");
+	g_autofree gchar *reason = NULL;
+	AxisTvRules rules;
+
+	axis_tv_rules_init(&rules, NOW_US);
+	g_assert_true(rules.upgrades_never);
+	g_assert_cmpint(axis_tv_episode_derive(e, s, &rules, NULL), ==, AXIS_TV_WANTED);
+	e->n_files = 1;
+	e->file_quality = AXIS_QUALITY_HDTV_720P;
+	e->worst_quality = AXIS_QUALITY_HDTV_720P;
+	g_assert_false(axis_tv_episode_upgradable(e, s, &rules));
+	g_assert_true(upgradable(e, s));
+	g_assert_cmpint(axis_tv_episode_derive(e, s, &rules, &reason), ==, AXIS_TV_IN_LIBRARY);
+	g_assert_cmpstr(reason, ==, "In the library as HDTV 720p.");
+	g_clear_pointer(&reason, g_free);
+
+	/* Brought over: only where it came from, while never... */
+	e->kept_by = g_strdup("a person");
+	e->kept_brought = TRUE;
+	g_assert_cmpint(axis_tv_episode_derive(e, s, &rules, &reason), ==, AXIS_TV_IN_LIBRARY);
+	g_assert_cmpstr(reason, ==, "In the library as HDTV 720p. Brought over from Sonarr.");
+	g_clear_pointer(&reason, g_free);
+	/* ... and not upgraded automatically, the switch named, while the
+	 * profiles decide; not upgradable either way. */
+	g_assert_false(upgradable(e, s));
+	assert_derived(e, s, AXIS_TV_IN_LIBRARY, "Brought over from Sonarr: not upgraded automatically. Let Axis "
+		"upgrade it again on its row.");
+	/* Kept by hand: said with who, and the way out in the setting's words. */
+	e->kept_brought = FALSE;
+	g_free(e->kept_by);
+	e->kept_by = g_strdup("root");
+	g_assert_cmpint(axis_tv_episode_derive(e, s, &rules, &reason), ==, AXIS_TV_IN_LIBRARY);
+	g_assert_nonnull(strstr(reason, "Kept by hand by root: not upgraded by itself. Stop keeping it on its row."));
+	assert_derived(e, s, AXIS_TV_IN_LIBRARY, "Let Axis upgrade it again on its row.");
 	axis_tv_episode_free(e);
 }
 
@@ -1658,10 +1726,10 @@ test_states(void)
 	e->file_quality = AXIS_QUALITY_WEBDL_1080P;
 	e->worst_quality = AXIS_QUALITY_WEBDL_1080P;
 	assert_derived(e, s, AXIS_TV_IN_LIBRARY, "In the library as");
-	g_assert_false(axis_tv_episode_upgradable(e, s));
+	g_assert_false(upgradable(e, s));
 	e->file_quality = AXIS_QUALITY_HDTV_720P;
 	e->worst_quality = AXIS_QUALITY_HDTV_720P;
-	g_assert_true(axis_tv_episode_upgradable(e, s));
+	g_assert_true(upgradable(e, s));
 	assert_derived(e, s, AXIS_TV_UPGRADE_WANTED, "below the cutoff of its quality profile");
 	/* Not monitored: no upgrade sought. */
 	e->monitored = FALSE;
@@ -1675,7 +1743,7 @@ test_states(void)
 	 * quality: it is never replaced by itself. */
 	e->file_quality = AXIS_QUALITY_UNKNOWN;
 	e->worst_quality = AXIS_QUALITY_UNKNOWN;
-	g_assert_false(axis_tv_episode_upgradable(e, s));
+	g_assert_false(upgradable(e, s));
 	assert_derived(e, s, AXIS_TV_IN_LIBRARY, NULL);
 	e->n_files = 0;
 
@@ -1920,5 +1988,6 @@ main(int argc, char **argv)
 	g_test_add_func("/tv/unit/anime-search-words", test_anime_search_words);
 	g_test_add_func("/tv/unit/aired", test_aired);
 	g_test_add_func("/tv/unit/states", test_states);
+	g_test_add_func("/tv/unit/upgrades-never", test_upgrades_never);
 	return g_test_run();
 }

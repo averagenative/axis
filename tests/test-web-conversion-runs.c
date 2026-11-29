@@ -1252,7 +1252,8 @@ test_kept(Fixture *fx, gconstpointer data)
 	/* The plan: the choice, not ticked, with what it means. */
 	reply = page(fx, "/conversions/runs/new", "runs-new-kept");
 	assert_contains(reply.body, "Also convert files Axis keeps");
-	assert_contains(reply.body, "A kept file is re-encoded in place after every check passes. It stays kept, so Axis "
+	assert_contains(reply.body, "A file kept by hand is re-encoded in place after every check passes. It stays kept, "
+		"so Axis "
 		"still does not replace it with another release.");
 	assert_contains(reply.body, "name=\"convert_kept\"");
 	assert_lacks(reply.body, "name=\"convert_kept\" checked");
@@ -1277,8 +1278,9 @@ test_kept(Fixture *fx, gconstpointer data)
 	action = g_strdup_printf("%s/include-kept", path);
 	reply = page(fx, path, "run-kept-left-out");
 	assert_contains(reply.body, "Files Axis keeps");
-	assert_contains(reply.body, "Left out: the run converts no file that Axis keeps");
-	assert_contains(reply.body, "Kept: Axis does not replace this file");
+	assert_contains(reply.body, "Left out: the run converts no file kept by hand. Files brought over from Radarr "
+		"or Sonarr are not kept");
+	assert_contains(reply.body, "Kept by hand: Axis does not replace this file");
 	assert_contains(reply.body, "Add these 2 files to the run");
 	assert_contains(reply.body, "/include-kept\"");
 	/* The crumbs are one line: links with " / " between, no paragraph
@@ -1291,7 +1293,7 @@ test_kept(Fixture *fx, gconstpointer data)
 
 		g_assert_cmpuint(why.status, ==, 200);
 		assert_contains(why.body, "Why Axis keeps it");
-		assert_contains(why.body, "A kept file is one Axis leaves alone");
+		assert_contains(why.body, "A file kept by hand is one a person chose to keep");
 		g_assert_true(strstr(why.body, "Brought over from Radarr or Sonarr") != NULL ||
 			strstr(why.body, "You chose &quot;Keep it by hand&quot;") != NULL ||
 			strstr(why.body, "You chose \"Keep it by hand\"") != NULL);
@@ -1333,7 +1335,8 @@ test_kept(Fixture *fx, gconstpointer data)
 	list(fx, run);
 	reply = page(fx, path, "run-kept-added");
 	assert_contains(reply.body, "Ready to start");
-	assert_contains(reply.body, "Included: a kept file is converted in place after every check passes, and stays kept. "
+	assert_contains(reply.body, "Included: a file kept by hand is converted in place after every check passes, and "
+		"stays kept. "
 		"Chosen by root, ");
 	assert_contains(reply.body, "3 movies and series, 3 files of the 3 looked at");
 	assert_contains(reply.body, "Every file looked at is in the list.");
@@ -1442,9 +1445,9 @@ test_kept_single(Fixture *fx, gconstpointer data)
 	new_replace = g_strdup_printf("/conversions/new?file=%" G_GINT64_FORMAT "&revision=%" G_GINT64_FORMAT
 		"&outcome=replace", file, fx->space_saver);
 	reply = page(fx, new_replace, "new-replace-kept");
-	assert_contains(reply.body, "Kept: Axis does not replace this file.");
+	assert_contains(reply.body, "Kept by hand: Axis does not replace this file.");
 	assert_contains(reply.body, "Also convert files Axis keeps");
-	assert_contains(reply.body, "A kept file is re-encoded in place after every check passes. It stays kept");
+	assert_contains(reply.body, "A file kept by hand is re-encoded in place after every check passes. It stays kept");
 	assert_contains(reply.body, "name=\"convert_kept\"");
 	assert_lacks(reply.body, "name=\"convert_kept\" checked");
 	assert_contains(reply.body, "I understand: the original will be deleted");
@@ -1466,7 +1469,7 @@ test_kept_single(Fixture *fx, gconstpointer data)
 	/* Without the tick: refused by the condition. */
 	reply = post_as(fx, fx->admin, "/conversions", form);
 	g_assert_cmpuint(reply.status, ==, 409);
-	assert_contains(reply.body, "Kept: Axis does not replace this file.");
+	assert_contains(reply.body, "Kept by hand: Axis does not replace this file.");
 	axis_test_reply_clear(&reply);
 	/* Not a viewer's, nor without the token. */
 	reply = post_as(fx, fx->viewer, "/conversions", ticked);
@@ -1484,7 +1487,8 @@ test_kept_single(Fixture *fx, gconstpointer data)
 		" WHERE file_id = %" G_GINT64_FORMAT, file), ==, "replace true root");
 	g_assert_cmpint(N(fx, "SELECT count(*) FROM movie_file WHERE file_id = %" G_GINT64_FORMAT " AND kept", file), ==, 1);
 	reply = page(fx, "/conversions/1", NULL);
-	assert_contains(reply.body, "Asked for with the choice to convert kept files: if the file is kept, it is converted "
+	assert_contains(reply.body, "Asked for with the choice to convert kept files: if the file is kept by hand, it is "
+		"converted "
 		"in place and stays kept.");
 	axis_test_reply_clear(&reply);
 }
