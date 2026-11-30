@@ -30,7 +30,7 @@
 
 - [x] 5.1 `pick-to-import`: Picked for an episode and imported under the series' numbering; Nothing is fetched before a person confirms; A fetch for an episode waits for its import; Another episode's file; Imported from Axis's own folder.
 - [x] 5.2 `switched-off`: Offered only while YouTube can run.
-- [x] 5.3 `episode-with-file`: An episode that has a file.
+- [x] 5.3 `episode-with-file`: An episode that has a file. `bad-address-and-module-off`: a look's refusal keeps the box; the YouTube module switched off.
 - [x] 5.4 `changed-digest`: What the confirmation showed has changed.
 - [x] 5.5 `in-flight`: A pick in flight is not grabbed from the indexers; The same episode again.
 - [x] 5.6 `failed-fetch`: A failed fetch for an episode.

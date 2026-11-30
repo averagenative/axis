@@ -32,6 +32,7 @@ The scope (`scope-youtube-source`, section 2, option D, and section 9) chose to 
 
 - The folder yt-dlp left an episode's file in stays, empty, until the next start or the next fetch into that library folder.
 - A pick is refused while any import of the series is open, as a grab by force is.
+- "Delete this download" on the page of a blocked import of a picked video is refused: its folder is inside the series' library folder, which that action never deletes from. Remove the download on the Downloads page instead, which removes the folder (`axis_youtube_remove_handed()`).
 - The Duplicates page and the library's link words say "grabbed by force" for a picked file.
 - A video in the YouTube library is not moved into a series: it is refused for an episode.
 - The video id is not in the file's name, and YouTube is not, under a file format without `{-group}`.
@@ -46,6 +47,7 @@ The scope (`scope-youtube-source`, section 2, option D, and section 9) chose to 
 | --- | --- |
 | `pick-to-import` | The row's link (an administrator's only), the page, the look (one run of yt-dlp, nothing recorded as a download), the confirmation, the grab (protocol, set aside, bound, by, release name, quality, the episode claimed, the reason), the fetch into the series' folder and the download completed there; a start keeps the folder while the download waits; the history's line; the follow-up and the import; the file's name and place, moved out of the folder; the hand link; the grab closed; the row's words; the folder gone at the next start; the video refused for another episode and for the YouTube library. |
 | `switched-off` | No link, the page says why with no box, a look asks nothing of YouTube, a pick fetches nothing, a viewer is refused. |
+| `bad-address-and-module-off` | A playlist's address is the look's refusal and the box stays; with the YouTube module switched off, the page says so (409), the row offers nothing and nothing is asked of YouTube. |
 | `episode-with-file` | Refused on the page and at the look, nothing asked of YouTube. |
 | `changed-digest` | A confirmation for another episode than the one shown fetches nothing. |
 | `in-flight` | An automatic search of the episode is skipped and a person's search grabs nothing while the pick waits; the episode and the video are refused again. |
