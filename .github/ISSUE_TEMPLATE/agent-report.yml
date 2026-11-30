@@ -1,0 +1,180 @@
+name: Report from an agent
+description: A complete, redacted report that an AI agent looking after an Axis installation fills in, with its person's approval.
+title: "[agent] "
+labels: ["agent-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Fill in every section. Read [Report a problem](https://github.com/averagenative/axis/blob/main/docs/REPORTING.md) first: it says how to get each piece of evidence and how to redact it.
+
+        **Do not file a suspected vulnerability here.** Report it privately: [Security, then Report a vulnerability](https://github.com/averagenative/axis/security/advisories/new).
+
+        Never paste API keys, tokens, passwords, cookies, database URLs with passwords, database dumps or whole logs.
+  - type: input
+    id: filed_by
+    attributes:
+      label: Filed by
+      description: The model or agent name and its version, for example "ExampleAgent 2.1 (model example-large)". A person writes "person".
+    validations:
+      required: true
+  - type: checkboxes
+    id: approval
+    attributes:
+      label: Approval
+      description: An agent files only when a person asked for the report or approved it.
+      options:
+        - label: A person asked for this report or approved it before it was filed.
+          required: true
+  - type: input
+    id: version
+    attributes:
+      label: Axis version and commit
+      description: "The output of `axisd --version` (for example `axisd 0.1.0 (abc1234)`), or the version in the footer of any page, or the System page."
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: How Axis runs
+      description: "One line each: how it runs (Compose, Kubernetes, Quadlet or plain), the image tag, the architecture (`uname -m`), and the PostgreSQL version (`SHOW server_version;`, or System, then Database)."
+      placeholder: |
+        Runs as: Compose
+        Image tag: 0.1.0-rc3
+        Architecture: x86_64
+        PostgreSQL: 17.2
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: The part of Axis that the problem is in. It mirrors the areas of the user guide.
+      options:
+        - Install and setup
+        - Disks and library
+        - Indexers
+        - Download clients
+        - Search and grab
+        - Import
+        - Series
+        - Migration
+        - Conversions and workers
+        - YouTube
+        - Request portal
+        - Accounts and proxy
+        - Database
+        - Web interface
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      description: "What sort of problem it is. A suspected vulnerability is NOT filed here: use GitHub's private vulnerability reporting for this repository. Choose Security only for a weakness that is already public or has no effect on a real installation."
+      options:
+        - Crash
+        - Wrong result
+        - Data safety
+        - Stuck
+        - Performance
+        - Security (not a vulnerability)
+    validations:
+      required: true
+  - type: input
+    id: summary
+    attributes:
+      label: Summary
+      description: The problem in one sentence.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What was expected
+      description: What Axis should have done, and where the guide or the troubleshooting page says so.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: What Axis did instead, in the words it showed on the screen or wrote to the log.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered steps from a clean state, as commands or page actions, with made-up titles and names.
+      placeholder: |
+        1. Start a new Axis with an empty database.
+        2. Add the library folder "Films" at /media/films.
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: frequency
+    attributes:
+      label: How often
+      description: "Always, sometimes (give a ratio, for example 3 of 10 runs), or once."
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: "Fenced blocks. The log lines of the relevant window only (the reporting page shows `--since` and `--until`). The crash report lines whole, if there is one. The output of `axisd --check-database` and its exit status, if the database is involved. The text of the Needs attention notice. All redacted."
+      placeholder: |
+        Log, 2026-11-30 10:02 to 10:04 UTC:
+        ```text
+        ...
+        ```
+    validations:
+      required: true
+  - type: textarea
+    id: ruled_out
+    attributes:
+      label: What was ruled out
+      description: What the agent checked that is not the cause, and how it checked.
+    validations:
+      required: false
+  - type: textarea
+    id: hypothesis
+    attributes:
+      label: Hypothesis
+      description: "Mark it as a hypothesis. Give the file and the function if the agent read the source."
+    validations:
+      required: false
+  - type: textarea
+    id: fix
+    attributes:
+      label: Suggested fix or patch
+      description: Optional. A description or a diff of a change. The maintainers decide whether to use it.
+    validations:
+      required: false
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact and workaround
+      description: Who or what the problem affects, whether data is at risk, and what keeps things working until it is fixed.
+    validations:
+      required: true
+  - type: checkboxes
+    id: redaction
+    attributes:
+      label: Redaction
+      description: Confirm each line before you submit. The reporting page has the rules and an example.
+      options:
+        - label: "The report holds no API keys, tokens, passwords or cookies, and no database URL with a password."
+          required: true
+        - label: "Real titles, file names and release names are replaced by made-up ones. If the title itself is the bug, the report gives its pattern instead, such as 'a title that ends in a year'."
+          required: true
+        - label: "Host names, user names, home paths, IP addresses and the names of private indexers are replaced."
+          required: true
+        - label: "Each replacement is the same everywhere in the report."
+          required: true
+        - label: "The report attaches no database dump and no whole log."
+          required: true

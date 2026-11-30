@@ -1,0 +1,92 @@
+name: Report a bug
+description: Tell us about a problem you found in Axis.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Look at [Troubleshoot by symptom](https://github.com/averagenative/axis/blob/main/docs/23-troubleshoot-by-symptom.md) first, and search the existing issues.
+
+        **Do not file a suspected vulnerability here.** Report it privately: [Security, then Report a vulnerability](https://github.com/averagenative/axis/security/advisories/new).
+
+        Never paste API keys, tokens, passwords, cookies or database URLs with passwords. Replace real titles, host names, user names and IP addresses with made-up ones. [How to redact a report](https://github.com/averagenative/axis/blob/main/docs/REPORTING.md#redact-the-report)
+  - type: input
+    id: version
+    attributes:
+      label: Axis version and commit
+      description: "Run `axisd --version`, or read the footer of any page."
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: How Axis runs
+      description: How it runs (Compose, Kubernetes, Quadlet or plain), the image tag, the architecture, and the PostgreSQL version.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: The part of Axis that the problem is in.
+      options:
+        - Install and setup
+        - Disks and library
+        - Indexers
+        - Download clients
+        - Search and grab
+        - Import
+        - Series
+        - Migration
+        - Conversions and workers
+        - YouTube
+        - Request portal
+        - Accounts and proxy
+        - Database
+        - Web interface
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: summary
+    attributes:
+      label: Summary
+      description: The problem in one sentence.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What was expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: What you saw, in the words Axis showed.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered steps, with made-up titles and names.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: "The log lines around the time of the problem, in a fenced block, and the text of any Needs attention notice. Redacted, and no whole logs."
+    validations:
+      required: false
+  - type: checkboxes
+    id: redaction
+    attributes:
+      label: Redaction
+      options:
+        - label: "I removed keys, tokens, passwords, cookies and database passwords, and replaced real titles, host names, user names and IP addresses with made-up ones."
+          required: true

@@ -85,7 +85,9 @@ data/definitions/  the built-in site definitions
 deps/htmx-glib  git submodule
 tests/          GLib test programs, fixtures/, fuzz/, tools/
 deploy/         Containerfile, images.sh, examples/
-docs/           the user guide
+docs/           the user guide; docs/REPORTING.md is how a person or an agent reports a problem
+.github/        workflows/, and ISSUE_TEMPLATE/ (the agent and bug report forms, whose headings docs/REPORTING.md repeats)
+AGENTS.md       short pointers for agents that work on an installation or in this repository
 ```
 
 ### The job queue
