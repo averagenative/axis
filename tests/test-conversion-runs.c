@@ -3299,10 +3299,479 @@ test_kept_other_reasons(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(kept_marks(fx), ==, 3);
 }
 
+/* ── Orders, corrected estimates, the space on each disk ─────────── */
+
+/* A run listed as make_run(), in @order. */
+static gint64
+make_run_in(
+	Fixture                *fx,
+	AxisConversionRunScope  scope,
+	gint64                  title,
+	AxisConversionRunOrder  order
+){
+	g_autoptr(GError) error = NULL;
+	gint64 id = 0;
+
+	g_assert_true(axis_conversion_runs_create_full(fx->runs, scope, NULL, 0, title, fx->space_saver, FALSE, order,
+		"alice", &id, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_conversion_runs_build_list(fx->runs, id, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(Q(fx, "SELECT state FROM conversion_run WHERE id = %" G_GINT64_FORMAT, id), ==, "ready");
+	return id;
+}
+
+/* A second disk, "Disk two", with a movies root (*@movies2) the worker has
+ * proved; two "disks" are directories of one filesystem, which storage only
+ * lets be two volumes while the first is away. */
+static gint64
+second_disk(
+	Fixture  *fx,
+	gchar   **disk2,
+	gint64   *movies2
+){
+	g_autoptr(GError) error = NULL;
+	gint64 volume2;
+
+	axis_test_library_unplug(fx->t, fx->disk, "away");
+	g_assert_true(axis_storage_check_volume(fx->t->storage, fx->volume, NULL, &error));
+	*disk2 = axis_test_library_disk(fx->t, "disk2");
+	volume2 = axis_test_library_add_volume_beside(fx->t, *disk2, "Disk two");
+	axis_test_library_plug(fx->t, fx->disk, "away");
+	g_assert_true(axis_storage_check_volume(fx->t->storage, fx->volume, NULL, &error));
+	g_assert_no_error(error);
+	*movies2 = axis_test_library_add_root(fx->t, volume2, *disk2, "Movies", AXIS_MEDIA_MOVIES);
+	sql(fx, "INSERT INTO worker_volume (worker_id, volume_id, path) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT
+		", '/media/disk2')", fx->worker, volume2);
+	return volume2;
+}
+
+/* The disk sizes the tests give: as each disk's last check stored them. */
+static void
+disk_space(
+	Fixture *fx,
+	gint64   volume,
+	gint64   total,
+	gint64   free_bytes
+){
+	sql(fx, "UPDATE volume SET total_bytes = %" G_GINT64_FORMAT ", free_bytes = %s, available_bytes = %s,"
+		" space_checked_at = now() WHERE id = %" G_GINT64_FORMAT, total, free_bytes >= 0 ?
+		keep(fx, g_strdup_printf("%" G_GINT64_FORMAT, free_bytes)) : "NULL", free_bytes >= 0 ?
+		keep(fx, g_strdup_printf("%" G_GINT64_FORMAT, free_bytes)) : "NULL", volume);
+}
+
+/* Ends the file in flight of @run as done, its converted file @ratio of its
+ * size, and settles it. */
+static void
+done_at(
+	Fixture *fx,
+	gint64   run,
+	gdouble  ratio
+){
+	gint64 conversion = N(fx, "SELECT conversion_id FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND state = 'asked' ORDER BY position LIMIT 1", run);
+
+	g_assert_cmpint(conversion, >, 0);
+	end_conversion(fx, conversion, "done", 0, ratio);
+	step(fx);
+}
+
+/*
+ * Spec (conversion-runs, The order of the list): the fullest disk first.
+ * Two disks; the second has the least free space: its files come first, the
+ * largest saving first on it, then the first disk's.  A disk whose free
+ * space is not known comes last.  The order is stored with the run and
+ * holds: started after a restart, with the disks' space changed meanwhile,
+ * the run asks for its files in the order its list was made in.  The same
+ * selection in another order is another run; in the same order, the same.
+ */
+static void
+test_order_fullest_volume(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *disk2 = NULL;
+	g_autofree gchar *order = NULL;
+	gint64 volume2;
+	gint64 movies2;
+	gint64 saving;
+	gint64 fullest;
+	gint64 unknown;
+	gint64 again = 0;
+	gboolean created = FALSE;
+
+	volume2 = second_disk(fx, &disk2, &movies2);
+	movie(fx, "Copper Road (2002)", 24);
+	movie(fx, "Lantern Hill (2001)", 12);
+	movie_on(fx, disk2, movies2, "Glass Orchard (2003)", 18);
+	movie_on(fx, disk2, movies2, "Paper Tide (2004)", 9);
+	axis_scan_result_free(axis_test_library_scan_expect(fx->t, movies2, AXIS_SCAN_COMPLETE, AXIS_SCAN_REASON_NONE));
+	settle(fx);
+	disk_space(fx, fx->volume, G_GINT64_CONSTANT(4000000000000), G_GINT64_CONSTANT(900000000000));
+	disk_space(fx, volume2, G_GINT64_CONSTANT(2000000000000), G_GINT64_CONSTANT(100000000000));
+
+	saving = make_run_in(fx, AXIS_CONVERSION_RUN_MOVIES, 0, AXIS_CONVERSION_RUN_BY_SAVING);
+	order = entry_order(fx, saving);
+	g_assert_cmpstr(order, ==, "Copper Road (2002).mkv,Glass Orchard (2003).mkv,Lantern Hill (2001).mkv,"
+		"Paper Tide (2004).mkv");
+	g_clear_pointer(&order, g_free);
+	g_assert_cmpstr(Q(fx, "SELECT ordering FROM conversion_run WHERE id = %" G_GINT64_FORMAT, saving), ==, "saving");
+
+	fullest = make_run_in(fx, AXIS_CONVERSION_RUN_MOVIES, 0, AXIS_CONVERSION_RUN_FULLEST_VOLUME);
+	g_assert_cmpstr(Q(fx, "SELECT ordering FROM conversion_run WHERE id = %" G_GINT64_FORMAT, fullest), ==,
+		"fullest_volume");
+	order = entry_order(fx, fullest);
+	g_assert_cmpstr(order, ==, "Glass Orchard (2003).mkv,Paper Tide (2004).mkv,Copper Road (2002).mkv,"
+		"Lantern Hill (2001).mkv");
+	g_clear_pointer(&order, g_free);
+
+	/* Not known: last. */
+	disk_space(fx, volume2, G_GINT64_CONSTANT(2000000000000), -1);
+	unknown = make_run_in(fx, AXIS_CONVERSION_RUN_MOVIES, 0, AXIS_CONVERSION_RUN_FULLEST_VOLUME);
+	order = entry_order(fx, unknown);
+	g_assert_cmpstr(order, ==, "Copper Road (2002).mkv,Lantern Hill (2001).mkv,Glass Orchard (2003).mkv,"
+		"Paper Tide (2004).mkv");
+	g_clear_pointer(&order, g_free);
+
+	/* A person's second click: the same order is that run, another order
+	 * another run. */
+	g_assert_true(axis_conversion_runs_create_full(fx->runs, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver,
+		FALSE, AXIS_CONVERSION_RUN_FULLEST_VOLUME, "alice", &again, &created, &error));
+	g_assert_no_error(error);
+	g_assert_false(created);
+	g_assert_cmpint(again, ==, unknown);
+	g_assert_true(axis_conversion_runs_create_full(fx->runs, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver,
+		FALSE, AXIS_CONVERSION_RUN_BY_SIZE, "alice", &again, &created, &error));
+	g_assert_no_error(error);
+	g_assert_true(created);
+	g_assert_cmpstr(Q(fx, "SELECT ordering FROM conversion_run WHERE id = %" G_GINT64_FORMAT, again), ==, "size");
+
+	/* The first disk is the fullest now, and the daemon starts again: the
+	 * run of the fullest disk first keeps the order its list was made in. */
+	disk_space(fx, volume2, G_GINT64_CONSTANT(2000000000000), G_GINT64_CONSTANT(1500000000000));
+	disk_space(fx, fx->volume, G_GINT64_CONSTANT(4000000000000), G_GINT64_CONSTANT(10000000));
+	axis_conversion_runs_unref(fx->runs);
+	fx->runs = axis_conversion_runs_new(fx->conv);
+	start(fx, fullest, AXIS_CONVERSION_TRIAL);
+	g_assert_cmpuint(step(fx).asked, ==, 1);
+	g_assert_cmpstr(asked_names(fx, fullest), ==, "Glass Orchard (2003).mkv");
+	done_at(fx, fullest, 0.4);
+	g_assert_cmpstr(asked_names(fx, fullest), ==, "Paper Tide (2004).mkv");
+	done_at(fx, fullest, 0.4);
+	g_assert_cmpstr(asked_names(fx, fullest), ==, "Copper Road (2002).mkv");
+}
+
+/* Five samples of a real result for every quality level of the HEVC software
+ * cells of 1080p: the model's own calibration (from the measurement job and
+ * every verified conversion) moves its estimates away from its priors. */
+static void
+calibrate_model(Fixture *fx)
+{
+	sql(fx, "INSERT INTO estimate_sample (origin, codec, family, quality, part, source_codec, width, height, frame_rate,"
+		" source_bitrate, seconds, output_bitrate, revision_id, out_bit_depth, reduce_to_cd)"
+		" SELECT 'measured', 'hevc', 'software', q, 'video', 'h264', 1920, 1080, 24, 12000000, 60, 1500000, %"
+		G_GINT64_FORMAT ", 10, false FROM generate_series(1, 7) q, generate_series(1, 20) n", fx->space_saver);
+}
+
+/*
+ * Spec (conversion-runs, Estimates corrected from results): five episodes of
+ * one kind (H.264, 1080p, a bitrate high for that size) are converted, each
+ * to 95% of its size, far less of a saving than the model said.  Meanwhile
+ * the model is calibrated from samples, so its estimates are not its priors.
+ * A later run's estimate of a movie of that kind is corrected from the five:
+ * its uncalibrated middle times their ratio of real size to uncalibrated
+ * middle (not the calibrated estimate: the calibration is not counted
+ * twice), with the estimator's figure kept beside it; a movie of another
+ * kind keeps the model's.  The order follows the corrected figures: by
+ * saving the other movie comes first; by size, the larger.
+ */
+static void
+test_estimates_corrected(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *order = NULL;
+	gint64 series;
+	gint64 first;
+	gint64 movies;
+	gint64 sizes;
+	gint64 copper;
+	gint64 paper;
+	gint64 expected;
+	guint i;
+
+	for (i = 1; i <= 5; i++)
+		episode(fx, "Glass Harbour", 1, (gint)i, 14.0 + i);
+	movie(fx, "Copper Road (2002)", 12);
+	movie(fx, "Paper Tide (2004)", 9);
+	settle(fx);
+	series = identify_series(fx, "Glass Harbour", "Glass Harbour", 2018);
+
+	/* No result yet: the model's, each with its kind and uncalibrated
+	 * figure. */
+	first = make_run(fx, AXIS_CONVERSION_RUN_SERIES, NULL, 0, series, fx->space_saver);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND kind = '%d/h264/1080p/high' AND prior_mid > 0 AND model_mid IS NULL AND corrected_from IS NULL",
+		first, AXIS_ESTIMATE_MODEL_VERSION), ==, 5);
+	start(fx, first, AXIS_CONVERSION_TRIAL);
+	g_assert_cmpuint(step(fx).asked, ==, 1);
+	/* Each settled, and the next asked for, by the step. */
+	for (i = 0; i < 5; i++)
+		done_at(fx, first, 0.95);
+	assert_state(fx, first, "finished");
+
+	calibrate_model(fx);
+	movies = make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
+	copper = file_of(fx, fx->movies, "Copper Road (2002)/Copper Road (2002).mkv");
+	paper = file_of(fx, fx->movies, "Paper Tide (2004)/Paper Tide (2004).mkv");
+	/* Corrected from the five: the uncalibrated middle times their ratio,
+	 * within the size now. */
+	g_assert_cmpint(N(fx, "SELECT corrected_from FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT, movies, copper), ==, 5);
+	expected = N(fx, "SELECT least(round(e.prior_mid * (SELECT sum(x.result_size)::numeric / sum(x.prior_mid)"
+		" FROM conversion_run_entry x WHERE x.run_id = %" G_GINT64_FORMAT " AND x.state = 'done')), e.size)::bigint"
+		" FROM conversion_run_entry e WHERE e.run_id = %" G_GINT64_FORMAT " AND e.file_id = %" G_GINT64_FORMAT, first,
+		movies, copper);
+	g_assert_cmpint(ABS(N(fx, "SELECT mid FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT " AND file_id = %"
+		G_GINT64_FORMAT, movies, copper) - expected), <=, 1);
+	/* The estimator's figure is kept, and it is the calibrated one, not the
+	 * priors the correction is measured against. */
+	{
+		g_autoptr(GArray) estimates = NULL;
+
+		g_assert_true(axis_estimator_estimate_file(fx->estimator, copper, &estimates, &error));
+		g_assert_no_error(error);
+		for (i = 0; i < estimates->len; i++) {
+			const AxisFileEstimate *e = &g_array_index(estimates, AxisFileEstimate, i);
+
+			if (g_strcmp0(e->target.id, "space_saver") != 0)
+				continue;
+			g_assert_cmpint(N(fx, "SELECT model_mid FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+				" AND file_id = %" G_GINT64_FORMAT, movies, copper), ==, e->result.mid);
+		}
+	}
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT " AND model_mid <> prior_mid", movies, copper), ==, 1);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT " AND low <= mid AND mid <= high AND high <= size", movies, copper), ==, 1);
+	/* Another kind: the model's. */
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT " AND kind = '%d/h264/1080p/typical' AND corrected_from IS NULL"
+		" AND model_mid IS NULL", movies, paper, AXIS_ESTIMATE_MODEL_VERSION), ==, 1);
+	/* The order follows: Copper Road saves next to nothing now. */
+	order = entry_order(fx, movies);
+	g_assert_cmpstr(order, ==, "Paper Tide (2004).mkv,Copper Road (2002).mkv");
+	g_clear_pointer(&order, g_free);
+	{
+		g_autoptr(AxisConversionRunInfo) info = NULL;
+
+		g_assert_true(axis_conversion_runs_get(fx->runs, movies, &info, &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(info->corrected, ==, 1);
+		g_assert_cmpint(info->order, ==, AXIS_CONVERSION_RUN_BY_SAVING);
+	}
+	/* The files of the unit say where their estimates came from. */
+	{
+		g_autoptr(GPtrArray) entries = NULL;
+		gboolean more = FALSE;
+		const AxisConversionRunEntry *e;
+
+		g_assert_true(axis_conversion_runs_entries(fx->runs, movies, 2, 0, 10, &entries, &more, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(entries->len, ==, 1);
+		e = g_ptr_array_index(entries, 0);
+		g_assert_cmpint(e->corrected_from, ==, 5);
+		g_assert_cmpint(e->model_mid, >, 0);
+	}
+	/* By size, the larger first, whatever it saves. */
+	sizes = make_run_in(fx, AXIS_CONVERSION_RUN_MOVIES, 0, AXIS_CONVERSION_RUN_BY_SIZE);
+	order = entry_order(fx, sizes);
+	g_assert_cmpstr(order, ==, "Copper Road (2002).mkv,Paper Tide (2004).mkv");
+}
+
+/*
+ * Spec (conversion-runs, The space on each disk): before the run starts, each
+ * disk with its size, used and free space as its last check found it, the
+ * files to convert on it and their estimated saving, and the free space when
+ * the run is done; while it runs, what was saved, the originals still in the
+ * recycle folder and when they go, and what is still to come.  A disk that
+ * is away shows no free space.
+ */
+static void
+test_projection(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisConversionProving) proving = NULL;
+	g_autoptr(AxisConversionRunProjection) p = NULL;
+	g_autoptr(GArray) trials = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autofree gchar *disk2 = NULL;
+	const AxisConversionRunVolume *one;
+	const AxisConversionRunVolume *two;
+	gint64 volume2;
+	gint64 movies2;
+	gint64 run;
+	gint64 copper;
+	guint i;
+
+	volume2 = second_disk(fx, &disk2, &movies2);
+	movie(fx, "Copper Road (2002)", 24);
+	movie(fx, "Lantern Hill (2001)", 12);
+	movie_on(fx, disk2, movies2, "Glass Orchard (2003)", 18);
+	movie_on(fx, disk2, movies2, "Paper Tide (2004)", 9);
+	axis_scan_result_free(axis_test_library_scan_expect(fx->t, movies2, AXIS_SCAN_COMPLETE, AXIS_SCAN_REASON_NONE));
+	settle(fx);
+	disk_space(fx, fx->volume, G_GINT64_CONSTANT(4000000000000), G_GINT64_CONSTANT(900000000000));
+	disk_space(fx, volume2, G_GINT64_CONSTANT(2000000000000), G_GINT64_CONSTANT(100000000000));
+	set(fx, AXIS_CONVERSION_SETTING_KEEP_ORIGINAL, "2d");
+	set(fx, AXIS_CONVERSION_SETTING_PROVE_TRIALS, "2");
+
+	/* Before it starts. */
+	run = make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
+	g_assert_true(axis_conversion_runs_projection(fx->runs, run, &p, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(p->volumes->len, ==, 2);
+	one = g_ptr_array_index(p->volumes, 0);
+	two = g_ptr_array_index(p->volumes, 1);
+	g_assert_cmpstr(one->name, ==, "Disk one");
+	g_assert_cmpstr(two->name, ==, "Disk two");
+	g_assert_true(one->usable && one->has_space && two->usable && two->has_space);
+	g_assert_cmpint(one->total_bytes, ==, G_GINT64_CONSTANT(4000000000000));
+	g_assert_cmpint(two->free_bytes, ==, G_GINT64_CONSTANT(100000000000));
+	g_assert_cmpint(one->to_come, ==, 2);
+	g_assert_cmpint(two->to_come, ==, 2);
+	g_assert_cmpint(one->estimate, ==, N(fx, "SELECT sum(size - mid) FROM conversion_run_entry WHERE run_id = %"
+		G_GINT64_FORMAT " AND volume_id = %" G_GINT64_FORMAT, run, fx->volume));
+	g_assert_cmpint(two->estimate, ==, N(fx, "SELECT sum(size - mid) FROM conversion_run_entry WHERE run_id = %"
+		G_GINT64_FORMAT " AND volume_id = %" G_GINT64_FORMAT, run, volume2));
+	g_assert_cmpint(one->expected, ==, one->estimate);
+	g_assert_cmpfloat(p->share, ==, 0.0);
+	g_assert_cmpint(one->done + one->saved + one->held + one->corrected, ==, 0);
+	g_assert_cmpint(p->estimate, ==, one->estimate + two->estimate);
+	g_assert_cmpint(p->keep_original_s, ==, 2 * 86400);
+	g_clear_pointer(&p, axis_conversion_run_projection_free);
+
+	/* Two trials prove the version, the run replaces from then on, and its
+	 * first replacement is done; its original waits in the recycle folder. */
+	start(fx, run, AXIS_CONVERSION_TRIAL);
+	g_assert_cmpuint(step(fx).asked, ==, 1);
+	done_at(fx, run, 0.4);
+	done_at(fx, run, 0.4);
+	assert_state(fx, run, "paused/prove");
+	g_assert_true(axis_conversions_proving(fx->conv, fx->space_saver, &proving, &error));
+	for (i = 0; i < proving->trials->len; i++)
+		g_array_append_val(trials, ((AxisConversionRecord *)g_ptr_array_index(proving->trials, i))->id);
+	g_assert_true(axis_conversions_prove(fx->conv, fx->space_saver, (const gint64 *)trials->data, trials->len, "carol",
+		&error));
+	g_assert_no_error(error);
+	g_assert_true(axis_conversion_runs_replace(fx->runs, run, TRUE, -1, "carol", &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(step(fx).asked, ==, 1);
+	g_assert_cmpstr(asked_names(fx, run), ==, "Copper Road (2002).mkv");
+	copper = asked_conversion(fx, run, "Copper Road (2002).mkv");
+	done_at(fx, run, 0.4);
+	sql(fx, "UPDATE conversion SET recycle_state = 'kept', recycle_size = src_size, recycle_inode = src_inode,"
+		" recycle_path = '.axis-recycle/Copper Road (2002).mkv', recycle_remove_after = now() + interval '2 days'"
+		" WHERE id = %" G_GINT64_FORMAT, copper);
+	g_assert_true(axis_conversion_runs_pause(fx->runs, run, "alice", &error));
+	g_assert_no_error(error);
+
+	g_assert_true(axis_conversion_runs_projection(fx->runs, run, &p, &error));
+	g_assert_no_error(error);
+	one = g_ptr_array_index(p->volumes, 0);
+	two = g_ptr_array_index(p->volumes, 1);
+	g_assert_cmpint(one->done, ==, 1);
+	g_assert_cmpint(one->saved, ==, N(fx, "SELECT src_size - output_size FROM conversion WHERE id = %" G_GINT64_FORMAT,
+		copper));
+	g_assert_cmpint(one->held, ==, N(fx, "SELECT src_size FROM conversion WHERE id = %" G_GINT64_FORMAT, copper));
+	g_assert_cmpint(one->held_until_us, ==, N(fx, "SELECT (extract(epoch FROM recycle_remove_after) * 1000000)::bigint"
+		" FROM conversion WHERE id = %" G_GINT64_FORMAT, copper));
+	g_assert_cmpint(one->to_come, ==, 1);
+	g_assert_cmpint(two->to_come, ==, 2);
+	g_assert_cmpint(two->done + two->saved + two->held, ==, 0);
+	g_assert_cmpint(p->saved, ==, one->saved);
+	g_clear_pointer(&p, axis_conversion_run_projection_free);
+
+	/* Disk two away: no free space is shown for it; its files stay to come. */
+	sql(fx, "UPDATE volume SET state = 'offline', state_reason = 'path_missing' WHERE id = %" G_GINT64_FORMAT, volume2);
+	g_assert_true(axis_conversion_runs_projection(fx->runs, run, &p, &error));
+	g_assert_no_error(error);
+	two = g_ptr_array_index(p->volumes, 1);
+	g_assert_false(two->usable);
+	g_assert_cmpint(two->to_come, ==, 2);
+	g_clear_pointer(&p, axis_conversion_run_projection_free);
+
+	/* Cancelled: nothing more to come. */
+	g_assert_true(axis_conversion_runs_cancel(fx->runs, run, "alice", &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_conversion_runs_projection(fx->runs, run, &p, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(p->to_come, ==, 0);
+	g_assert_cmpint(p->saved, >, 0);
+}
+
+/*
+ * Spec (conversion-runs, Estimates corrected from results): of six files of
+ * the version that ran to their end, three saved nothing (two failed, one
+ * was not smaller by the minimum saving): the projection takes half of the
+ * rest as saving nothing.  A file skipped for its own matter does not count.
+ */
+static void
+test_projection_share(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const endings[] = { "done", "failed", "done", "failed", "done", "rejected", NULL };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisConversionRunProjection) p = NULL;
+	const AxisConversionRunVolume *one;
+	gint64 run;
+	guint i;
+
+	for (i = 0; i < 9; i++) {
+		g_autofree gchar *title = g_strdup_printf("Quiet Signal %u (20%02u)", i + 1, i + 1);
+
+		movie(fx, title, 10.0 + i);
+	}
+	settle(fx);
+	run = make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
+	start(fx, run, AXIS_CONVERSION_TRIAL);
+	/* Each step settles the file that ended and asks for the next. */
+	for (i = 0; endings[i] != NULL; i++) {
+		gint64 conversion;
+
+		g_assert_cmpuint(step(fx).asked, ==, 1);
+		conversion = N(fx, "SELECT conversion_id FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+			" AND state = 'asked'", run);
+		end_conversion(fx, conversion, endings[i], g_strcmp0(endings[i], "rejected") == 0 ? 9 : 0, 0.4);
+	}
+	/* One skipped for its own matter (the source changed): not counted. */
+	g_assert_cmpuint(step(fx).asked, ==, 1);
+	end_conversion(fx, N(fx, "SELECT conversion_id FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND state = 'asked'", run), "rejected", 2, 0.4);
+	g_assert_cmpuint(step(fx).asked, ==, 1);
+	g_assert_true(axis_conversion_runs_pause(fx->runs, run, "alice", &error));
+	g_assert_no_error(error);
+
+	g_assert_true(axis_conversion_runs_projection(fx->runs, run, &p, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(p->settled, ==, 6);
+	g_assert_cmpint(p->nothing, ==, 3);
+	g_assert_cmpfloat_with_epsilon(p->share, 0.5, 1e-12);
+	one = g_ptr_array_index(p->volumes, 0);
+	/* What is to come: the one that waits, the one in flight and the three
+	 * converted as trials. */
+	g_assert_cmpint(one->to_come, ==, 5);
+	g_assert_cmpint(one->estimate, ==, N(fx, "SELECT sum(size - mid) FROM conversion_run_entry WHERE run_id = %"
+		G_GINT64_FORMAT " AND (state IN ('waiting', 'asked') OR (state = 'done' AND outcome = 'trial'))", run));
+	g_assert_cmpint(one->expected, ==, axis_conversion_run_expected(one->estimate, 0.5));
+	g_assert_cmpint(one->expected, <, one->estimate);
+}
+
 int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
+
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/order/fullest-volume", Fixture, NULL, test_order_fullest_volume);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/estimates/corrected", Fixture, NULL, test_estimates_corrected);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/projection", Fixture, NULL, test_projection);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/projection/share", Fixture, NULL, test_projection_share);
 
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/kept/by-choice", Fixture, NULL, test_kept_by_choice);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/kept/trials-then-replace", Fixture, NULL, test_kept_trials_then_replace);
