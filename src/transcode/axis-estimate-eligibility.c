@@ -70,7 +70,8 @@ static const struct
 	{ "album", "Album not eligible as a whole",
 	  "Albums are converted whole, and another file of its album is not eligible." },
 	{ "would_not_shrink", "Would not shrink enough",
-	  "The estimated saving is below the minimum saving the profile asks for." },
+	  "The estimated saving (the model's, or corrected from files of the same kind already converted by "
+	  "a run) is below the minimum saving the profile asks for." },
 	{ "offline", "Disk offline",
 	  "It would be converted, but its disk is offline now; it is counted from what Axis last saw." }
 };
@@ -205,6 +206,16 @@ min_saving_of(const AxisEstimateTarget *target)
 	if (!isfinite(asked) || asked < AXIS_ESTIMATE_MIN_SAVING_FLOOR)
 		return AXIS_ESTIMATE_MIN_SAVING_FLOOR;
 	return asked;
+}
+
+gboolean
+axis_estimate_saving_enough(
+	const AxisEstimateTarget *target,
+	gint64                    size,
+	gint64                    after
+){
+	return size - after > 0 && (gdouble)(size - after) >= min_saving_of(target) * (gdouble)size &&
+		!(target->min_saving_bytes > 0 && size - after < target->min_saving_bytes);
 }
 
 /* A double as whole bytes, within what a file can be. */

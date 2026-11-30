@@ -1,12 +1,14 @@
 # Convert a whole library with a conversion run
 
-This page shows you how to plan a conversion run, read its list, set
-limits, start it, and watch it work through your library. Allow about 30
-minutes to set up. The run itself takes as long as the files take.
+This page shows you how to plan a conversion run, read its list and what it
+means for each disk, set limits, start it, and watch it work through your
+library. Allow about 30 minutes to set up. The run itself takes as long as
+the files take.
 
-A conversion run works through a list of files for you. The files that would
-save the most come first, and a series is kept together so that it finishes
-as a whole. Axis converts one file at a time by default, and each file is an
+A conversion run works through a list of files for you. By default, the
+files that would save the most come first; you can choose to start with the
+fullest disk instead. A series is kept together so that it finishes as a
+whole. Axis converts one file at a time by default, and each file is an
 ordinary conversion with its ten checks.
 
 ## Before you begin
@@ -47,42 +49,65 @@ You need:
    stays kept, so Axis still does not replace it with another release. You
    can also decide later: see
    [Convert files that Axis keeps](#convert-files-that-axis-keeps).
-5. Select **Make the list**. Axis shows "The run is made: its list is being
+5. In **Order of the list**, choose the order the run converts in:
+
+   - **The largest estimated saving first**: the default.
+   - **The fullest disk first**: the files on the disk with the least free
+     space first, then the next fullest disk. A disk too full to hold one
+     converted file beside its original cannot be started on, and its files
+     wait. See
+     [Free space on the fullest disk first](#free-space-on-the-fullest-disk-first).
+   - **The largest first**: the largest movies and series first, by their
+     size now.
+
+   The order is fixed when the list is made.
+6. Select **Make the list**. Axis shows "The run is made: its list is being
    made now (this page follows it). Nothing is converted until you start
    it." The state is **Making the list**, then **Ready to start**.
-6. Read **Movies and series in this run**. Each row is a movie or a series,
-   with **Rank**, **Files**, **Size now**, **After (estimated)**, **Saving**
-   and **Progress**.
-   The largest saving comes first. Open a row to see its files. Select
-   **Take out of the run** on anything you do not want converted.
+7. Read **Movies and series in this run**. Each row is a movie or a series,
+   with **Rank**, **Files**, **Size now**, **After (estimated)**, **Saving
+   (estimate)** and **Progress**.
+   The list is in the order you chose. **After (estimated)** says where each
+   estimate comes from: **from the model**, or **corrected from results**
+   ([Where the estimates come from](#where-the-estimates-come-from)). Open a
+   row to see its files. Select **Take out of the run** on anything you do
+   not want converted.
 
    <!-- screenshot: a conversion run list with series grouped and savings in the Saving column -->
 
-7. Read **Files left out, and why**. Every file Axis looked at and would not
+8. Read **Space on each disk**. Each row is a disk with its **Size**,
+   **Used** and **Free now**, the **Files to convert** on it, their
+   **Saving (estimate)**, **Free when done (estimate)**, and **Room to
+   convert**. See
+   [Read the space on each disk](#read-the-space-on-each-disk).
+
+   <!-- screenshot: the Space on each disk table of a run that is ready to start -->
+
+9. Read **Files left out, and why**. Every file Axis looked at and would not
    convert is here with its reason, for example **Converted with this
    version already**, **Remembered as not worth it**, **Another
    conversion of it is in flight** or **Kept by hand: Axis does not replace this
    file**. The counts add up, so nothing disappears without a reason.
-8. In **Start, pause, cancel or limit this run**, under **Limits**, set what
-   you want, and select **Save the limits**:
+10. In **Start, pause, cancel or limit this run**, under **Limits**, set
+    what you want, and select **Save the limits**:
 
-   | Limit | What it does |
-   | --- | --- |
-   | **Files at once** | 1 to 8, and never more than the connected workers can take. |
-   | **Stop after this many files** | A cap on files. A series is kept whole, so the list ends after the series where the cap is reached. |
-   | **Only until this many GiB are saved (estimated)** | A cap on the estimated saving. |
-   | **A time budget, in hours** | The run asks for nothing after this long. What is in flight finishes. |
-   | **Only from (HH:MM)** and **Until (HH:MM)** | A daily window, in the server's local time, such as 22:00 to 06:00. |
+    | Limit | What it does |
+    | --- | --- |
+    | **Files at once** | 1 to 8, and never more than the connected workers can take. |
+    | **Stop after this many files** | A cap on files. A series is kept whole, so the list ends after the series where the cap is reached. |
+    | **Only until this many GiB are saved (estimated)** | A cap on the estimated saving. |
+    | **A time budget, in hours** | The run asks for nothing after this long. What is in flight finishes. |
+    | **Only from (HH:MM)** and **Until (HH:MM)** | A daily window, in the server's local time, such as 22:00 to 06:00. |
 
-9. Choose how to start:
+11. Choose how to start:
 
-   - **Start with trials**: each file is converted and checked, and the
-     converted file is kept aside to be played. The library is not touched.
-   - **Start replacing originals**: tick the confirmation ("I understand:
-     the originals will be deleted") and select it. This button is offered
-     only when the profile's current version is proven.
+    - **Start with trials**: each file is converted and checked, and the
+      converted file is kept aside to be played. The library is not touched.
+    - **Start replacing originals**: tick the confirmation ("I understand:
+      the originals will be deleted") and select it. This button is offered
+      only when the profile's current version is proven.
 
-10. Watch the run page. The card **Progress of this run** follows the run
+12. Watch the run page. The card **Progress of this run** follows the run
     while it works. It shows **State**, **Files**, **Movies and series
     finished**, **Saved so far** and **Files being converted or checked
     now**, with progress bars:
@@ -106,8 +131,9 @@ You need:
     **Being converted on a worker**, **Trial done**, **Replaced**,
     **Skipped**, **Failed** or **Taken out**. The card **Estimates and real
     sizes** compares what the converted files came to with what Axis
-    estimated.
-11. To control the run, use **Pause the run** (what is in flight finishes),
+    estimated. After the run starts, **Space on each disk** also shows
+    **Saved so far** on each disk and what is **Still to come (estimate)**.
+13. To control the run, use **Pause the run** (what is in flight finishes),
     **Resume the run** and **Cancel the run**. To switch a trial run to
     replacing, after you proved the version, select **Replace originals
     from now on**. The files converted as trials are converted again as
@@ -117,6 +143,118 @@ You need:
     added as trials. If someone adds kept files after you load the page,
     Axis refuses your tick and changes nothing, so reload the page and
     confirm again.
+
+## Free space on the fullest disk first
+
+If one disk is nearly full, you can have the run convert the files on that
+disk before any other:
+
+1. Plan the run as in [Steps](#steps). In **Order of the list**, select
+   **The fullest disk first**.
+2. Select **Make the list**. Axis ranks the disks by the space each had
+   available to a conversion at its last check, the least first. On each disk, the files that would
+   save the most come first. A series counts as on the disk that holds most
+   of it, and it is still converted whole. A disk whose free space Axis does
+   not know comes last.
+3. In **Space on each disk**, check that the full disk has the files and the
+   saving you expect, and read its **Free when done (estimate)** and its
+   **Room to convert**.
+
+A disk can be too full for this order to help. Before each conversion, Axis
+checks that the disk would keep enough free space: the converted file's
+largest estimated size plus the space set in **Free space to keep when
+converting**, which is 10 GiB or 5% of the disk, whichever is more, unless
+you changed it. A disk that cannot hold one converted file beside its
+original, with that space kept, cannot be started on. Its files stay first
+in the list and wait, and the run converts the other disks' files meanwhile.
+**Room to convert** then says "Too full to convert on", with the disk's
+space available and the space the next file needs. This is the same under
+every order. Axis does not lower the check, because it protects the disk.
+To start on that disk, free some space by hand, or lower **Free space to
+keep when converting** if you accept less.
+
+The order is fixed when the list is made. It does not change when the run
+frees space on the first disk, or when Axis restarts. To try another order
+on a run that has not started, choose it under **Another order** in
+**Movies and series in this run** and select **Plan the run again in this
+order**. Axis makes a second run of the same files and profile in that
+order. The first run stays as it is, so cancel the one you do not want. A
+run that has started keeps its order.
+
+## Read the space on each disk
+
+The card **Space on each disk** has a row for each disk that holds files of
+the run's list:
+
+| Column | What it shows |
+| --- | --- |
+| **Size**, **Used** and **Free now** | The disk as its last check found it. **Free now** is the space a conversion may use, which can be less than the free space the Storage page shows: the file system keeps some back for itself. |
+| **Saved so far** | What the run's replacements on that disk saved. Shown after the run starts. |
+| **Originals in the recycle folder** | The originals that wait to be removed, and when the last of them goes. Shown while some wait. |
+| **Files to convert** | The files the run can still convert on that disk, within its caps. |
+| **Saving (estimate)** or **Still to come (estimate)** | The estimated saving of those files. |
+| **Free when done (estimate)** | **Free now**, plus the originals in the recycle folder, plus the saving still to come. |
+| **Room to convert** | Whether the disk can take the run's next file, or "Too full to convert on", with the space it has and the space that file needs. Shown while the run can still ask for files. |
+
+The saving still to come counts a file already converted as a trial at its
+real saving. For the other files, it is an estimate, less the share
+expected to save nothing. While Axis makes the list again, for example to
+add files Axis keeps, the card says that the list is being made and shows
+no figures for what is to come.
+
+If a disk is offline or Axis does not recognize it, its row says "Not known
+while it is away" instead of figures. If Axis has not read a disk's space
+yet, its row says "Not known yet". Axis does not guess free space.
+
+When the space of a replaced original comes back depends on the setting
+**Keep replaced originals for**:
+
+- If it is 0, Axis deletes each original as soon as its converted file is in
+  place and checked. The space comes back as each file is done.
+- If it is a time, each original stays in the recycle folder at the top of
+  its disk for that long. The conversions' tidy-up then removes it within 15
+  minutes, while the disk is online. Until then the disk holds both files,
+  so its free space first goes down by the size of the new file.
+  **Free when done (estimate)** counts every original as removed.
+
+A run of trials replaces nothing, so it frees no space until you switch it
+to replacing originals. The figures show what it would free then. Each
+trial file takes space in its disk's work area for the time **Keep trial
+files for** sets. A file that is being converted also holds its output in
+the work area until it is in place.
+
+## Where the estimates come from
+
+Each estimate starts from the estimator's model. For each file of the list,
+Axis also records its kind: the encoder the estimate assumes (software,
+NVENC or VA-API, from **Encoder the video estimates assume** in Settings),
+its video codec, its picture size (standard definition, 720p, 1080p or
+2160p), and whether its bitrate is low, typical or high for that size.
+Results of one encoder never correct the estimates made for another,
+because their figures differ.
+
+When runs with the same profile version have converted at least five files
+of a kind, a list made after that corrects the estimates for that kind from
+how large those converted files really are. Each file's **After
+(estimated)** says "corrected from N results", with the model's figure, or
+"from the model". The order of the list follows the corrected figures. If a
+corrected estimate shows that a file would save less than the profile's
+minimum saving, Axis leaves the file out of the list as "Would not shrink
+enough", as it does when the model says so. The correction is measured against the model's figures before the model learned
+from any conversion, so the model's own learning is not counted twice.
+
+The list keeps the estimates it was made with. **Space on each disk**
+corrects what is still to come each time you open the run page, with every
+result there is then, including the run's own.
+
+Some files save nothing: a check rejects the converted file, the conversion
+fails, or the converted file is not smaller by the profile's minimum saving.
+Axis counts each file once, by its latest outcome: a file that failed in
+one run and was converted in a later one counts as converted. A trial's
+result still counts after you switch the run to replacing. When at least
+five files of the profile version have finished in runs,
+**Space on each disk** takes the same share of the files still to come as
+saving nothing, and says what share it took.
 
 ## Convert files that Axis keeps
 
@@ -265,6 +403,8 @@ Only one run runs at a time.
 | "Pause the run to add these files." or "You can add these files once nothing of the run is in flight." | Pause the run, wait for the file in flight to finish, and then select **Add these N files to the run**. |
 | "This run replaces originals: adding the files Axis keeps replaces their originals too" | The run replaces originals, and you did not tick the box. Read the warning on the row, tick **I understand: the originals will be deleted**, and select **Add these N files to the run** again. |
 | "The files Axis keeps were not added, and the run is as it was" | The job that adds them stopped. The run and its list did not change, and the choice is off again. Read the rest of the message, and then select **Add these N files to the run** again. |
+| "Choose one of the orders offered." | Select one of the three choices in **Order of the list**, and select **Make the list** again. |
+| A disk's row in **Space on each disk** says "Not known while it is away" | The disk is offline or not recognized. Look at it under **Storage**. Its files wait, and the run goes on with the other disks. |
 | **Start replacing originals** is missing | The version is locked. "A run with a locked version makes trials until enough have passed, then pauses for you to prove it." |
 | "Conversion work has been paused since Axis started" | Select **Resume conversion work**. |
 | "Replacing originals needs the profile's current version: this run's is not, so it can only make trials." | Make a new run with the current version. |
@@ -288,6 +428,11 @@ Only one run runs at a time.
   been looked at in a browser in every theme. The speed and the time left
   are worked out from the percent the worker reports and the time the job
   has run. The worker does not report frames a second.
-- Planned and not built yet: a space projection per disk, other orderings,
-  a per-disk read limit, standing runs, and estimates corrected from the
-  results.
+- The orders, **Space on each disk** and the corrected estimates have run
+  in the tests only, on generated libraries, with the tests standing in for
+  the worker's results. No run on a real library has used them, and the
+  table has not been looked at in a browser.
+- Only the files of runs whose list records the kind of each file count as
+  results. A run planned before Axis recorded kinds keeps the estimates it
+  was made with, and its converted files do not correct later estimates.
+- Planned and not built yet: a per-disk read limit, and standing runs.

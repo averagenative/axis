@@ -542,6 +542,49 @@ complexity(
 	return c;
 }
 
+/* ── The kind of a file ─────────────────────────────────────────── */
+
+/*
+ * Where a picture's bits per pixel, counted in H.264 bits, stand against
+ * what is typical for its size (the complexity factor's ratio, before it is
+ * damped): below the first, "low"; at or above the second, "high"; between,
+ * "typical".  A factor of two in bitrate spans the middle class.
+ */
+#define KIND_LOW_RATIO  0.7
+#define KIND_HIGH_RATIO 1.4
+
+gchar *
+axis_estimate_video_kind(
+	const AxisMediaInfo *info,
+	AxisEncoderFamily    family
+){
+	AxisEstimateShape shape;
+	const gchar *codec;
+	const gchar *p;
+	gdouble efficiency;
+	gdouble ratio;
+
+	axis_estimate_shape_init(&shape, info);
+	if (shape.video == NULL || shape.pixels <= 0 || shape.source_bpp <= 0)
+		return NULL;
+	codec = shape.video->codec;
+	if (codec == NULL || codec[0] == '\0' || strlen(codec) > 64)
+		return NULL;
+	for (p = codec; *p != '\0'; p++) {
+		if (!g_ascii_islower(*p) && !g_ascii_isdigit(*p) && *p != '_' && *p != '.' && *p != '-')
+			return NULL;
+	}
+	efficiency = axis_estimate_codec_efficiency(codec);
+	if (efficiency <= 0)
+		return NULL;
+	ratio = shape.source_bpp * efficiency / reference_at((gdouble)shape.pixels);
+	if (!isfinite(ratio) || ratio <= 0)
+		return NULL;
+	return g_strdup_printf("%d/%s/%s/%s/%s", AXIS_ESTIMATE_MODEL_VERSION, axis_encoder_family_to_string(family), codec,
+		anchor_names[nearest((gdouble)shape.pixels)],
+		ratio < KIND_LOW_RATIO ? "low" : ratio < KIND_HIGH_RATIO ? "typical" : "high");
+}
+
 /* ── Calibration ────────────────────────────────────────────────── */
 
 gboolean

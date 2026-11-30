@@ -176,6 +176,26 @@ size_text(gint64 bytes)
 	return axis_size_format((guint64)MAX(bytes, 0));
 }
 
+/* An estimated size with where it came from, small, under it. */
+static HtmxNode *
+estimate_cell(
+	gint64       bytes,
+	const gchar *from
+){
+	g_autofree gchar *size = size_text(bytes);
+	HtmxTd *cell = htmx_td_new();
+	HtmxSpan *figure = htmx_span_new();
+
+	htmx_node_set_text_content(HTMX_NODE(figure), size);
+	ADD(cell, figure);
+	if (from != NULL) {
+		g_autofree gchar *text = g_strdup_printf(" (%s)", from);
+
+		ADD(cell, htmx_small_new_with_text(text));
+	}
+	return HTMX_NODE(cell);
+}
+
 static HtmxNode *
 link_text(
 	const gchar *href,
@@ -614,6 +634,62 @@ fieldset(const gchar *legend)
 	return HTMX_NODE(set);
 }
 
+/* What an order does, in a sentence for its choice. */
+static const gchar *
+order_help(AxisConversionRunOrder order)
+{
+	switch (order) {
+	case AXIS_CONVERSION_RUN_FULLEST_VOLUME:
+		return "The fullest disk first: the files on the disk with the least free space come first, the largest "
+			"estimated saving first on that disk, then the next fullest disk. A series counts as on the disk that holds "
+			"most of it. A disk too full to hold one converted file beside its original (less free than the file and "
+			"the free-space floor of Settings) cannot be started on: its files wait, the run converts the other disks' "
+			"files, and the space table says which disk that is.";
+	case AXIS_CONVERSION_RUN_BY_SIZE:
+		return "The largest first: the largest movies and series, by their size now, come first.";
+	default:
+		return "The largest estimated saving first: the movies and series that would save the most space come first.";
+	}
+}
+
+static HtmxNode *
+order_radio(
+	AxisConversionRunOrder order,
+	gboolean               checked
+){
+	return radio("order", axis_conversion_run_order_to_string(order), order_help(order), checked);
+}
+
+/* How a list is ranked, for the sentence over it. */
+static const gchar *
+ranked_text(AxisConversionRunOrder order)
+{
+	switch (order) {
+	case AXIS_CONVERSION_RUN_FULLEST_VOLUME:
+		return "Ranked by disk, the disk with the least free space when the list was made first, and on each disk by "
+			"estimated saving, the largest first";
+	case AXIS_CONVERSION_RUN_BY_SIZE:
+		return "Ranked by size now, the largest first";
+	default:
+		return "Ranked by estimated saving, the largest first";
+	}
+}
+
+/* Where the list's estimates came from, in a sentence. */
+static gchar *
+corrected_text(const AxisConversionRunInfo *info)
+{
+	if (info->corrected <= 0)
+		return g_strdup_printf("Each estimate is the model's: either this list was made before runs kept the results "
+			"of their files, or fewer than %d files of each kind (encoder, codec, picture size and bitrate) had been "
+			"converted with this version by a run when it was made, so none could be corrected from results.",
+			AXIS_CONVERSION_RUN_CORRECTION_FLOOR);
+	return g_strdup_printf("%" G_GINT64_FORMAT " of the %" G_GINT64_FORMAT " estimates are corrected from the results "
+		"of files of the same kind (encoder, codec, picture size and bitrate) already converted with this version, where there "
+		"were at least %d; the others are the model's. The order follows the corrected figures.", info->corrected,
+		info->files, AXIS_CONVERSION_RUN_CORRECTION_FLOOR);
+}
+
 static HtmxResponse *
 plan_done(
 	AxisWebRuns *self,
@@ -632,10 +708,9 @@ plan_done(
 		return axis_web_internal_error(request, work->error);
 	ADD(content, crumbs(0));
 	ADD(content, heading(1, "Plan a conversion run"));
-	ADD(content, axis_web_page_intro("Choose what to look at and the profile to convert with. Axis then makes the "
-		"list: every file the profile would convert, the largest estimated saving first, a series kept together, and "
-		"every file left out with its reason. Nothing is converted until you have looked at the list and started the "
-		"run."));
+	ADD(content, axis_web_page_intro("Choose what to look at, the profile to convert with and the order. Axis then "
+		"makes the list: every file the profile would convert, in that order, a series kept together, and every file "
+		"left out with its reason. Nothing is converted until you have looked at the list and started the run."));
 	card = axis_web_storage_card("Files and conversion profile for the run");
 	form = axis_web_auth_post_form(request, "/conversions/runs");
 	htmx_element_add_class(HTMX_ELEMENT(form), "film-form");
@@ -747,6 +822,14 @@ plan_done(
 	}
 	ADD(form, set);
 
+	set = fieldset("Order of the list");
+	ADD(set, order_radio(AXIS_CONVERSION_RUN_BY_SAVING, TRUE));
+	ADD(set, order_radio(AXIS_CONVERSION_RUN_FULLEST_VOLUME, FALSE));
+	ADD(set, order_radio(AXIS_CONVERSION_RUN_BY_SIZE, FALSE));
+	ADD(set, axis_web_storage_text("help", "The order is kept with the run, and does not change once the list is "
+		"made: a series is always converted whole, in episode order. To try another order, plan the run again."));
+	ADD(form, set);
+
 	ADD(form, axis_web_auth_button("Make the list", "button-primary"));
 	ADD(card, form);
 	ADD(content, card);
@@ -769,6 +852,7 @@ typedef struct
 	gint64                  title_id;
 	gint64                  revision_id;
 	gboolean                convert_kept;	/* the tick "Also convert files Axis keeps" */
+	AxisConversionRunOrder  order;
 	gchar                  *user;
 	gint64                  run_id;
 	gboolean                created;
@@ -795,7 +879,8 @@ create_run(
 	CreateWork *work = data;
 
 	axis_conversion_runs_create_full(self->runs, work->scope, (const gint64 *)work->roots->data, work->roots->len,
-		work->title_id, work->revision_id, work->convert_kept, work->user, &work->run_id, &work->created, &work->error);
+		work->title_id, work->revision_id, work->convert_kept, work->order, work->user, &work->run_id, &work->created,
+		&work->error);
 }
 
 static HtmxResponse *
@@ -814,7 +899,8 @@ create_done(
 		location = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT, work->run_id);
 		return axis_web_place_redirect(request, location, "exists", "run-controls");
 	}
-	axis_web_storage_audit(request, "conversion run %" G_GINT64_FORMAT " made%s", work->run_id,
+	axis_web_storage_audit(request, "conversion run %" G_GINT64_FORMAT " made, ordered: %s%s", work->run_id,
+		axis_conversion_run_order_to_string(work->order),
 		work->convert_kept ? ", also converting the files Axis keeps" : "");
 	location = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT "?done=created", work->run_id);
 	return axis_web_auth_redirect(request, location);
@@ -877,6 +963,16 @@ handle_create(
 	}
 	/* Only an explicit tick: anything else is no choice. */
 	work->convert_kept = axis_web_storage_form_yes(request, "convert_kept");
+	/* No order is the default; one that is none of the three is refused. */
+	{
+		const gchar *order = htmx_request_get_form_value(request, "order");
+
+		work->order = AXIS_CONVERSION_RUN_BY_SAVING;
+		if (order != NULL && order[0] != '\0' && !axis_conversion_run_order_from_string(order, &work->order)) {
+			create_work_free(work);
+			return axis_web_error_respond(request, 400, "Not done", "Choose one of the orders offered.");
+		}
+	}
 	work->user = g_strdup(axis_web_request_get_username(request));
 	return dispatch(user_data, request, create_run, create_done, work, create_work_free);
 }
@@ -894,6 +990,7 @@ typedef struct
 	GPtrArray             *reasons;
 	GPtrArray             *in_flight;
 	GPtrArray             *recent;
+	AxisConversionRunProjection *projection;
 	GError                *error;
 } RunWork;
 
@@ -907,6 +1004,7 @@ run_work_free(gpointer data)
 	g_clear_pointer(&work->reasons, g_ptr_array_unref);
 	g_clear_pointer(&work->in_flight, g_ptr_array_unref);
 	g_clear_pointer(&work->recent, g_ptr_array_unref);
+	axis_conversion_run_projection_free(work->projection);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -929,7 +1027,9 @@ run_read(
 		return;
 	if (!axis_conversion_runs_reasons(self->runs, work->id, &work->reasons, &work->error))
 		return;
-	axis_conversion_runs_recent(self->runs, work->id, RECENT, &work->recent, &work->error);
+	if (!axis_conversion_runs_recent(self->runs, work->id, RECENT, &work->recent, &work->error))
+		return;
+	axis_conversion_runs_projection(self->runs, work->id, &work->projection, &work->error);
 }
 
 /* "about 1.2 TiB, from 3.4 TiB to 2.2 TiB" */
@@ -1164,6 +1264,7 @@ what_card(
 		axis_web_browser_fact(facts, "Files Axis keeps", "Left out: the run converts no file kept by hand. Files brought "
 			"over from Radarr or Sonarr are not kept, and are listed like any other.");
 	}
+	axis_web_browser_fact(facts, "Order of the list", order_help(info->order));
 	axis_web_browser_fact(facts, "Made by", who);
 	if (info->started_by != NULL) {
 		g_autofree gchar *when = axis_web_format_time(info->started_us, "");
@@ -1361,6 +1462,16 @@ controls_card(
 	return card;
 }
 
+/* Defined with the files Axis keeps, below. */
+static HtmxNode *
+plan_again_form(
+	HtmxRequest                 *request,
+	const AxisConversionRunInfo *info,
+	gboolean                     convert_kept,
+	AxisConversionRunOrder       order,
+	gboolean                     reorder
+);
+
 static HtmxNode *
 units_card(
 	HtmxRequest                 *request,
@@ -1375,8 +1486,8 @@ units_card(
 		{ "Movie or series", AXIS_WEB_COL_NAME },
 		{ "Files", AXIS_WEB_COL_COUNT },
 		{ "Size now", AXIS_WEB_COL_SIZE },
-		{ "After (estimated)", AXIS_WEB_COL_SIZE },
-		{ "Saving", AXIS_WEB_COL_SIZE },
+		{ "After (estimated)", AXIS_WEB_COL_RANGE },
+		{ "Saving (estimate)", AXIS_WEB_COL_SIZE },
 		{ "Progress", AXIS_WEB_COL_TEXT },
 		{ "Action", AXIS_WEB_COL_ACTIONS },
 		{ NULL, 0 }
@@ -1393,12 +1504,17 @@ units_card(
 	{
 		g_autofree gchar *saving = saving_sentence(info->bytes, info->mid);
 		g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT " movies and series, %" G_GINT64_FORMAT " files of "
-			"the %" G_GINT64_FORMAT " looked at, estimated to save %s. Ranked by their estimated saving, the largest "
-			"first; a series' episodes are converted one after another, in order, before the next.", info->units,
-			info->files, info->scope_files, saving);
+			"the %" G_GINT64_FORMAT " looked at, estimated to save %s. %s; a series' episodes are converted one after "
+			"another, in order, before the next.", info->units, info->files, info->scope_files, saving,
+			ranked_text(info->order));
+
+		g_autofree gchar *corrected = corrected_text(info);
 
 		ADD(card, axis_web_storage_text("help", text));
+		ADD(card, axis_web_storage_text("help", corrected));
 	}
+	if (g_strcmp0(info->state, "ready") == 0)
+		ADD(card, plan_again_form(request, info, info->convert_kept, info->order, TRUE));
 	if (units == NULL || units->len == 0) {
 		ADD(card, axis_web_storage_text("help", after > 0 ? "There is nothing after this." :
 			"Nothing would be converted: see what is not in the list, below."));
@@ -1433,7 +1549,8 @@ units_card(
 			ADD(row, cell_node(HTMX_NODE(name)));
 			ADD(row, cell_count(u->files));
 			ADD(row, cell_size(u->bytes));
-			ADD(row, cell_size(u->mid));
+			ADD(row, estimate_cell(u->mid, u->corrected >= u->files ? "corrected from results" : u->corrected > 0 ?
+				"partly corrected from results" : "from the model"));
 			ADD(row, cell_size(u->bytes - u->mid));
 			ADD(row, cell_text(progress));
 			if (changeable && !u->removed && u->waiting > 0) {
@@ -1533,12 +1650,20 @@ include_kept_form(
 	return HTMX_NODE(box);
 }
 
-/* A form to plan the run again with the same files and profile, including the
- * files Axis keeps: for a run that cannot take them now. */
+/*
+ * A form to plan the run again with the same files and profile: including
+ * the files Axis keeps, in the run's order (for a run that cannot take them
+ * now); or, with @reorder, with its choice about kept files in another
+ * order, chosen in the form (for a run that has not started: its order is
+ * not changed, another run is made).
+ */
 static HtmxNode *
 plan_again_form(
 	HtmxRequest                 *request,
-	const AxisConversionRunInfo *info
+	const AxisConversionRunInfo *info,
+	gboolean                     convert_kept,
+	AxisConversionRunOrder       order,
+	gboolean                     reorder
 ){
 	g_autofree gchar *revision = g_strdup_printf("%" G_GINT64_FORMAT, info->revision_id);
 	g_autofree gchar *series = g_strdup_printf("%" G_GINT64_FORMAT, info->title_id);
@@ -1559,8 +1684,37 @@ plan_again_form(
 		}
 		g_strfreev(ids);
 	}
-	ADD(form, axis_web_auth_hidden("convert_kept", "yes"));
-	ADD(form, axis_web_auth_button("Plan a new run with the same files and profile that includes kept files", NULL));
+	if (convert_kept)
+		ADD(form, axis_web_auth_hidden("convert_kept", "yes"));
+	if (!reorder) {
+		ADD(form, axis_web_auth_hidden("order", axis_conversion_run_order_to_string(order)));
+		ADD(form, axis_web_auth_button("Plan a new run with the same files and profile that includes kept files", NULL));
+		return form;
+	}
+	{
+		static const AxisConversionRunOrder orders[] = {
+			AXIS_CONVERSION_RUN_BY_SAVING, AXIS_CONVERSION_RUN_FULLEST_VOLUME, AXIS_CONVERSION_RUN_BY_SIZE
+		};
+		HtmxDiv *field = htmx_div_new();
+		HtmxLabel *label = htmx_label_new_for("run-other-order");
+		HtmxSelect *select = htmx_select_new_with_name("order");
+		guint i;
+
+		htmx_element_add_class(HTMX_ELEMENT(field), "field");
+		htmx_node_set_text_content(HTMX_NODE(label), "Another order");
+		htmx_element_set_id(HTMX_ELEMENT(select), "run-other-order");
+		for (i = 0; i < G_N_ELEMENTS(orders); i++) {
+			if (orders[i] != order)
+				ADD(select, htmx_option_new_with_value(axis_conversion_run_order_to_string(orders[i]),
+					axis_conversion_run_order_label(orders[i])));
+		}
+		ADD(field, label);
+		ADD(field, select);
+		ADD(form, field);
+	}
+	ADD(form, axis_web_storage_text("help", "The order of a list is fixed when it is made. This makes another run of "
+		"the same files and profile, listed in the order you choose; this one stays as it is until you cancel it."));
+	ADD(form, axis_web_auth_button("Plan the run again in this order", NULL));
 	return form;
 }
 
@@ -1596,7 +1750,7 @@ kept_notice(
 	if (may_include_kept(info))
 		ADD(box, include_kept_form(self, request, info, kept));
 	else if (g_strcmp0(info->state, "cancelled") == 0 || g_strcmp0(info->state, "failed") == 0)
-		ADD(box, plan_again_form(request, info));
+		ADD(box, plan_again_form(request, info, TRUE, info->order, FALSE));
 	else
 		ADD(box, axis_web_storage_text("help", "You can add them when nothing of the run is in flight: pause the run "
 			"first."));
@@ -1676,7 +1830,7 @@ entries_table(
 		{ "File", AXIS_WEB_COL_NAME },
 		{ "State", AXIS_WEB_COL_STATE },
 		{ "Size now", AXIS_WEB_COL_SIZE },
-		{ "After (estimated)", AXIS_WEB_COL_SIZE },
+		{ "After (estimated)", AXIS_WEB_COL_RANGE },
 		{ "After (real)", AXIS_WEB_COL_SIZE },
 		{ "Why", AXIS_WEB_COL_WIDE },
 		{ "Action", AXIS_WEB_COL_ACTIONS },
@@ -1714,7 +1868,15 @@ entries_table(
 		}
 		ADD(row, cell_node(HTMX_NODE(state)));
 		ADD(row, cell_size(e->size));
-		ADD(row, cell_size(e->mid));
+		if (e->corrected_from > 0) {
+			g_autofree gchar *model = size_text(e->model_mid);
+			g_autofree gchar *from = g_strdup_printf("corrected from %" G_GINT64_FORMAT " result%s (the model said %s)",
+				e->corrected_from, e->corrected_from == 1 ? "" : "s", model);
+
+			ADD(row, estimate_cell(e->mid, from));
+		} else {
+			ADD(row, estimate_cell(e->mid, "from the model"));
+		}
 		ADD(row, cell_size(e->result_size));
 		ADD(row, cell_text(e->reason_text));
 		if (removable && g_strcmp0(e->state, "waiting") == 0) {
@@ -1741,7 +1903,8 @@ estimates_card(const AxisConversionRunInfo *info)
 	HtmxNode *facts = axis_web_browser_facts_new();
 
 	ADD(card, axis_web_storage_text("help", "The size the converted files came to, beside the size estimated for them. "
-		"Axis keeps the ratio; it does not correct its estimates with it yet."));
+		"A run's estimates are corrected from these results, kind by kind (encoder, codec, picture size and bitrate), once "
+		"enough files of a kind have been converted with this version; the model itself is not changed by them."));
 	if (info->done > 0) {
 		g_autofree gchar *real = size_text(info->done_after);
 		g_autofree gchar *estimated = size_text(info->done_estimate);
@@ -1764,6 +1927,216 @@ estimates_card(const AxisConversionRunInfo *info)
 		axis_web_browser_fact(facts, "Every finished conversion with this version", text);
 	}
 	ADD(card, facts);
+	return card;
+}
+
+/* A volume's state, as a badge. */
+static HtmxNode *
+volume_badge(const AxisConversionRunVolume *v)
+{
+	AxisVolumeState state;
+
+	if (v->volume_id <= 0 || v->state == NULL || !axis_volume_state_from_string(v->state, &state))
+		return axis_web_browser_badge("Not known", "badge-note");
+	return axis_web_browser_badge(axis_volume_state_label(state), v->usable ? "badge-succeeded" : "badge-warn");
+}
+
+/* @bytes as a cell, or why it is not known. */
+static HtmxNode *
+known_size_cell(
+	const AxisConversionRunVolume *v,
+	gint64                         bytes
+){
+	if (!v->usable)
+		return cell_text(v->volume_id > 0 ? "Not known while it is away" : "Not known");
+	if (!v->has_space)
+		return cell_text("Not known yet");
+	return cell_size(bytes);
+}
+
+/*
+ * What the run means for the space on each disk: before it starts, what it
+ * would free; while it runs, what it freed and what is still to come; with
+ * the disk's size, used and free space as its last check found them.  What
+ * is an estimate says so, and a disk whose space is not known shows no
+ * figure.
+ */
+static HtmxNode *
+space_card(
+	const AxisConversionRunInfo       *info,
+	const AxisConversionRunProjection *p
+){
+	AxisWebColumn columns[12];
+	HtmxNode *card = axis_web_storage_card("Space on each disk");
+	gboolean started = info->started_by != NULL;
+	gboolean open = g_strcmp0(info->state, "ready") == 0 || g_strcmp0(info->state, "running") == 0 ||
+		g_strcmp0(info->state, "paused") == 0;
+	gboolean recycle;
+	guint n = 0;
+	guint i;
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "run-space");
+	/* While the list is made (or grows: kept files being added), what is to
+	 * come is not known: no figure of the space when it is done. */
+	if (g_strcmp0(info->state, "listing") == 0) {
+		ADD(card, axis_web_storage_text("help", "The list is being made. The space the run would free on each disk "
+			"is shown when it is done."));
+		return card;
+	}
+	if (p == NULL || p->volumes->len == 0) {
+		ADD(card, axis_web_storage_text("help", "The list has no file, so the run changes no disk."));
+		return card;
+	}
+	recycle = started && p->held > 0;
+	ADD(card, axis_web_storage_text("help", started ? "What the run has freed on each disk so far, and what it is "
+		"estimated to free still, beside the space each disk has now." : "What the run would free on each disk if it "
+		"replaces the originals of every file within its caps, beside the space each disk has now."));
+
+	columns[n].heading = "Disk";
+	columns[n++].role = AXIS_WEB_COL_NAME;
+	columns[n].heading = "State";
+	columns[n++].role = AXIS_WEB_COL_STATE;
+	columns[n].heading = "Size";
+	columns[n++].role = AXIS_WEB_COL_SIZE;
+	columns[n].heading = "Used";
+	columns[n++].role = AXIS_WEB_COL_SIZE;
+	columns[n].heading = "Free now";
+	columns[n++].role = AXIS_WEB_COL_SIZE;
+	if (started) {
+		columns[n].heading = "Saved so far";
+		columns[n++].role = AXIS_WEB_COL_SIZE;
+	}
+	if (recycle) {
+		columns[n].heading = "Originals in the recycle folder";
+		columns[n++].role = AXIS_WEB_COL_RANGE;
+	}
+	columns[n].heading = "Files to convert";
+	columns[n++].role = AXIS_WEB_COL_COUNT;
+	columns[n].heading = started ? "Still to come (estimate)" : "Saving (estimate)";
+	columns[n++].role = AXIS_WEB_COL_SIZE;
+	columns[n].heading = "Free when done (estimate)";
+	columns[n++].role = AXIS_WEB_COL_SIZE;
+	if (open) {
+		columns[n].heading = "Room to convert";
+		columns[n++].role = AXIS_WEB_COL_TEXT;
+	}
+	columns[n].heading = NULL;
+	columns[n].role = 0;
+	{
+		HtmxNode *table = axis_web_table_new("conversion-run-space", columns);
+		HtmxTbody *body = htmx_tbody_new();
+
+		for (i = 0; i < p->volumes->len; i++) {
+			const AxisConversionRunVolume *v = g_ptr_array_index(p->volumes, i);
+			HtmxTr *row = htmx_tr_new();
+
+			if (v->name != NULL) {
+				HtmxNode *bdi = HTMX_NODE(htmx_bdi_new());
+
+				htmx_node_set_text_content(bdi, v->name);
+				ADD(row, cell_node(bdi));
+			} else {
+				ADD(row, cell_text("A disk Axis no longer has"));
+			}
+			ADD(row, cell_node(volume_badge(v)));
+			ADD(row, known_size_cell(v, v->total_bytes));
+			ADD(row, known_size_cell(v, MAX(v->total_bytes - v->free_bytes, 0)));
+			ADD(row, known_size_cell(v, v->available_bytes));
+			if (started)
+				ADD(row, cell_size(v->saved));
+			if (recycle) {
+				if (v->held > 0) {
+					g_autofree gchar *size = size_text(v->held);
+					g_autofree gchar *when = axis_web_format_time(v->held_until_us, "");
+					g_autofree gchar *text = g_strdup_printf("%s, removed after %s", size, when);
+
+					ADD(row, cell_text(text));
+				} else {
+					ADD(row, cell_text(""));
+				}
+			}
+			ADD(row, cell_count(v->to_come));
+			ADD(row, cell_size(v->expected));
+			ADD(row, known_size_cell(v, v->free_after));
+			if (open) {
+				if (v->blocked) {
+					g_autofree gchar *have = size_text(v->available_bytes);
+					g_autofree gchar *need = size_text(v->need_next);
+					g_autofree gchar *text = g_strdup_printf("Too full to convert on: %s free, the next file needs %s",
+						have, need);
+
+					ADD(row, cell_text(text));
+				} else {
+					ADD(row, cell_text(v->need_next > 0 ? "Enough for the next file" : ""));
+				}
+			}
+			ADD(body, row);
+		}
+		ADD(table, body);
+		ADD(card, table);
+	}
+
+	/* What the estimates are made of. */
+	if (p->to_come > 0) {
+		g_autofree gchar *text = p->corrected > 0 ?
+			g_strdup_printf("The estimate of %" G_GINT64_FORMAT " of the %" G_GINT64_FORMAT " files to convert is corrected "
+				"from the %" G_GINT64_FORMAT " results there are now of files of the same kind (encoder, codec, picture "
+				"size and bitrate) converted with this version, at least %d of each kind; the others are the list's, from the "
+				"model.", p->corrected, p->to_come, p->corrected_results, AXIS_CONVERSION_RUN_CORRECTION_FLOOR) :
+			g_strdup_printf("Every estimate is the model's: no kind of file in the list has had %d files converted with "
+				"this version yet.", AXIS_CONVERSION_RUN_CORRECTION_FLOOR);
+
+		ADD(card, axis_web_storage_text("help", text));
+	}
+	if (open && p->to_come > 0) {
+		g_autofree gchar *text = NULL;
+
+		if (p->share > 0)
+			text = g_strdup_printf("Of the %" G_GINT64_FORMAT " files this version has converted in runs, %" G_GINT64_FORMAT
+				" saved nothing: a check rejected the converted file, the conversion failed, or the file was not smaller "
+				"by the profile's minimum saving. The estimate takes the same share of the rest, %d%%, as saving nothing.",
+				p->settled, p->nothing, (gint)(p->share * 100.0 + 0.5));
+		else if (p->settled < AXIS_CONVERSION_RUN_CORRECTION_FLOOR)
+			text = g_strdup_printf("Fewer than %d files of this version have been converted in runs, so the estimate "
+				"takes every file as replaced. Some may save nothing: a file whose converted file is rejected by a check, "
+				"or is not smaller by the profile's minimum saving, keeps its original.",
+				AXIS_CONVERSION_RUN_CORRECTION_FLOOR);
+		else
+			text = g_strdup_printf("All %" G_GINT64_FORMAT " files this version has converted in runs saved space, so "
+				"the estimate takes every file as replaced.", p->settled);
+		ADD(card, axis_web_storage_text("help", text));
+	}
+	/* When the space comes back. */
+	if (p->keep_original_s <= 0) {
+		ADD(card, axis_web_storage_text("help", "A replaced original is deleted as soon as its converted file is in "
+			"place and checked (Settings, \"Keep replaced originals for\" is 0), so the space comes back as each file is "
+			"done."));
+	} else {
+		g_autofree gchar *keep = duration_text(p->keep_original_s);
+		g_autofree gchar *text = g_strdup_printf("A replaced original stays in its disk's recycle folder for %s "
+			"(Settings, \"Keep replaced originals for\"), and is removed at the next tidy-up after that, within 15 "
+			"minutes, while the disk is online. Until then the disk holds both files: its free space first goes down by "
+			"the size of the new file, and the original's space comes back only when the original is removed. Free when "
+			"done counts every original as removed.", keep);
+
+		ADD(card, axis_web_storage_text("help", text));
+	}
+	/* Trials or replacing is chosen at the start. */
+	if (started && g_strcmp0(info->outcome, "trial") == 0) {
+		g_autofree gchar *keep = duration_text(MAX(p->trial_keep_s, 60));
+		g_autofree gchar *text = g_strdup_printf("This run makes trials: it replaces nothing and frees no space until it "
+			"is switched to replacing originals, and the figures are what it would free then. Each trial's file takes "
+			"space in its disk's work area for %s (Settings, \"Keep trial files for\").", keep);
+
+		ADD(card, axis_web_storage_text("help", text));
+	}
+	ADD(card, axis_web_storage_text("help", "Size, used and free space are as each disk's last check found them "
+		"(Storage). Free now is the space a conversion may use, which is what the free-space check below reads, and "
+		"can be less than the space the disk reports as free: a file system keeps some back. A disk that is away or not recognised shows no figure: Axis does not guess it. A file being converted "
+		"holds its output in its disk's work area until it is in place, and a conversion that would leave less than the "
+		"free-space floor on its disk waits (Settings, \"Free space to keep when converting\"). A disk that has less "
+		"free than the next file needs and that floor is too full to convert on, in every order: its files wait, "
+		"and the run goes on with the other disks' files."));
 	return card;
 }
 
@@ -1808,6 +2181,7 @@ run_done(
 			ADD(content, kept);
 	}
 	ADD(content, what_card(self, info));
+	ADD(content, space_card(info, work->projection));
 	if (g_strcmp0(info->state, "finished") != 0 && g_strcmp0(info->state, "cancelled") != 0 &&
 	    g_strcmp0(info->state, "failed") != 0)
 		ADD(content, controls_card(self, request, info, &placed));

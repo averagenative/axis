@@ -51,6 +51,48 @@ axis_conversion_run_scope_from_string(
 }
 
 const gchar *
+axis_conversion_run_order_to_string(AxisConversionRunOrder order)
+{
+	switch (order) {
+	case AXIS_CONVERSION_RUN_FULLEST_VOLUME:
+		return "fullest_volume";
+	case AXIS_CONVERSION_RUN_BY_SIZE:
+		return "size";
+	default:
+		return "saving";
+	}
+}
+
+gboolean
+axis_conversion_run_order_from_string(
+	const gchar            *text,
+	AxisConversionRunOrder *order
+){
+	if (g_strcmp0(text, "saving") == 0)
+		*order = AXIS_CONVERSION_RUN_BY_SAVING;
+	else if (g_strcmp0(text, "fullest_volume") == 0)
+		*order = AXIS_CONVERSION_RUN_FULLEST_VOLUME;
+	else if (g_strcmp0(text, "size") == 0)
+		*order = AXIS_CONVERSION_RUN_BY_SIZE;
+	else
+		return FALSE;
+	return TRUE;
+}
+
+const gchar *
+axis_conversion_run_order_label(AxisConversionRunOrder order)
+{
+	switch (order) {
+	case AXIS_CONVERSION_RUN_FULLEST_VOLUME:
+		return "The fullest disk first";
+	case AXIS_CONVERSION_RUN_BY_SIZE:
+		return "The largest first";
+	default:
+		return "The largest estimated saving first";
+	}
+}
+
+const gchar *
 axis_conversion_run_state_label(const gchar *state)
 {
 	static const gchar *const states[][2] = {
@@ -395,8 +437,8 @@ axis_conversion_runs_create(
 	gint64                 *run_id,
 	GError                **error
 ){
-	return axis_conversion_runs_create_full(self, scope, root_ids, n_roots, title_id, revision_id, FALSE, user, run_id,
-		NULL, error);
+	return axis_conversion_runs_create_full(self, scope, root_ids, n_roots, title_id, revision_id, FALSE,
+		AXIS_CONVERSION_RUN_BY_SAVING, user, run_id, NULL, error);
 }
 
 gboolean
@@ -408,6 +450,7 @@ axis_conversion_runs_create_full(
 	gint64                  title_id,
 	gint64                  revision_id,
 	gboolean                convert_kept,
+	AxisConversionRunOrder  order,
 	const gchar            *user,
 	gint64                 *run_id,
 	gboolean               *created,
@@ -423,7 +466,7 @@ axis_conversion_runs_create_full(
 	g_autofree gchar *key = NULL;
 	g_autofree gchar *id_text = NULL;
 	g_autofree gchar *job_text = NULL;
-	const gchar *params[7];
+	const gchar *params[8];
 	AxisJobSpec spec;
 	AxisDbConn *conn;
 	gint64 job = 0;
@@ -470,27 +513,29 @@ axis_conversion_runs_create_full(
 	params[4] = text;
 	params[5] = user;
 	params[6] = convert_kept ? "true" : "false";
+	params[7] = axis_conversion_run_order_to_string(order);
 	/* A person's (created asked for): the same selection with the same
-	 * revision and the same choice about kept files, not started yet, is
-	 * that run, not another (a second click of Make the run).  A later run
-	 * beside a started one stays possible: it skips what the started one
-	 * holds. */
+	 * revision, the same choice about kept files and the same order, not
+	 * started yet, is that run, not another (a second click of Make the run).
+	 * A later run beside a started one stays possible: it skips what the
+	 * started one holds. */
 	if (created != NULL) {
 		g_autoptr(AxisDbResult) same = NULL;
-		const gchar *same_params[5];
+		const gchar *same_params[6];
 
 		same_params[0] = params[0];
 		same_params[1] = params[1];
 		same_params[2] = params[2];
 		same_params[3] = params[3];
 		same_params[4] = params[6];
+		same_params[5] = params[7];
 		if (!axis_db_conn_exec(conn, "SELECT pg_advisory_xact_lock(hashtext('conversion_run:' || $1))", 1, params,
 		        NULL, error) ||
 		    !axis_db_conn_exec(conn, "SELECT id FROM conversion_run WHERE revision_id = $1::bigint AND scope = $2"
 		        " AND (SELECT array_agg(DISTINCT r ORDER BY r) FROM unnest(root_ids) r)"
 		        "   IS NOT DISTINCT FROM (SELECT array_agg(DISTINCT r ORDER BY r) FROM unnest($3::bigint[]) r)"
-		        " AND title_id IS NOT DISTINCT FROM $4::bigint AND convert_kept = $5::boolean"
-		        " AND state IN ('listing', 'ready') AND relist_state IS NULL ORDER BY id DESC LIMIT 1", 5, same_params,
+		        " AND title_id IS NOT DISTINCT FROM $4::bigint AND convert_kept = $5::boolean AND ordering = $6"
+		        " AND state IN ('listing', 'ready') AND relist_state IS NULL ORDER BY id DESC LIMIT 1", 6, same_params,
 		        &same, error))
 			goto rollback;
 		if (axis_db_result_get_n_rows(same) > 0) {
@@ -503,9 +548,9 @@ axis_conversion_runs_create_full(
 		}
 	}
 	if (!axis_db_conn_exec(conn, "INSERT INTO conversion_run (revision_id, scope, root_ids, title_id, scope_text,"
-	        " created_by, convert_kept, convert_kept_by, convert_kept_at) VALUES ($1::bigint, $2, $3::bigint[], $4::bigint,"
-	        " left($5, 500), $6, $7::boolean, CASE WHEN $7::boolean THEN $6 END, CASE WHEN $7::boolean THEN now() END)"
-	        " RETURNING id", 7, params, &inserted, error))
+	        " created_by, convert_kept, convert_kept_by, convert_kept_at, ordering) VALUES ($1::bigint, $2, $3::bigint[],"
+	        " $4::bigint, left($5, 500), $6, $7::boolean, CASE WHEN $7::boolean THEN $6 END,"
+	        " CASE WHEN $7::boolean THEN now() END, $8) RETURNING id", 8, params, &inserted, error))
 		goto rollback;
 	axis_db_result_get_int64(inserted, 0, 0, run_id);
 	id_text = int_text(*run_id);
@@ -525,8 +570,9 @@ axis_conversion_runs_create_full(
 	if (!axis_db_conn_exec(conn, "UPDATE conversion_run SET list_job_id = $2::bigint WHERE id = $1::bigint", 2, params,
 	        NULL, error) || !axis_db_conn_commit(conn, error))
 		goto rollback;
-	g_message("audit: %s made conversion run %" G_GINT64_FORMAT " (%s, %s, revision %d)%s", user, *run_id, text,
-		revision->name, revision->number, convert_kept ? ", choosing to convert the files Axis keeps as well" : "");
+	g_message("audit: %s made conversion run %" G_GINT64_FORMAT " (%s, %s, revision %d, ordered: %s)%s", user, *run_id,
+		text, revision->name, revision->number, axis_conversion_run_order_to_string(order),
+		convert_kept ? ", choosing to convert the files Axis keeps as well" : "");
 	if (created != NULL)
 		*created = TRUE;
 	ok = TRUE;
@@ -1101,9 +1147,11 @@ axis_conversion_runs_replace(
 		        " current_unit = NULL, updated_at = now() WHERE id = $1::bigint", 3, params, NULL, error))
 			goto rollback;
 		/* The files converted as trials are asked for again as
-		 * replacements; their trials stay on record. */
+		 * replacements; their trials stay on record, with their results
+		 * (trial_size), which still count for corrections and the share. */
 		if (!axis_db_conn_exec(conn, "UPDATE conversion_run_entry SET state = 'waiting', trial_id = conversion_id,"
-		        " conversion_id = NULL, outcome = NULL, result_size = NULL, reason_code = NULL, reason_text = NULL,"
+		        " trial_size = result_size, trial_settled_at = settled_at, conversion_id = NULL, outcome = NULL,"
+		        " result_size = NULL, reason_code = NULL, reason_text = NULL,"
 		        " settled_at = NULL WHERE run_id = $1::bigint AND state = 'done' AND outcome = 'trial'", 1, params, NULL,
 		        error))
 			goto rollback;

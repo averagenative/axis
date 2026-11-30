@@ -398,6 +398,52 @@ axis_estimate_unit_key(
 	" CASE WHEN f.rel_path ~ '^[^/]+/[^/]+/' THEN substring(f.rel_path FROM '^[^/]+/[^/]+')" \
 	" ELSE library_dir_of(f.rel_path) END END)"
 
+/**
+ * axis_estimate_video_kind:
+ * @info: (nullable): the probe's record with its streams
+ * @family: the encoder family the estimate assumes (the target's)
+ *
+ * The kind of a video file, for putting its estimate beside the results of
+ * files of the same kind already converted (the conversion runs' corrected
+ * estimates): the model's version, the main picture's codec, the picture
+ * size it is nearest of the model's four (sd, 720p, 1080p, 2160p), and
+ * whether the picture's bits per pixel, counted in H.264 bits, are below,
+ * about or above what is typical for that size (less than 0.7 times, less
+ * than 1.4 times, or more), as "1/software/h264/1080p/typical".  The model's
+ * version and the encoder family are part of it: results measured against
+ * other priors (another model, or the other family's, whose figures differ by
+ * a factor) are another kind.
+ *
+ * Returns: (transfer full) (nullable): the kind; %NULL without a picture,
+ *   its size, frame rate or bitrate, or for a codec the model has no figure
+ *   for
+ */
+gchar *
+axis_estimate_video_kind(
+	const AxisMediaInfo *info,
+	AxisEncoderFamily    family
+);
+
+/**
+ * axis_estimate_saving_enough:
+ * @target: the target
+ * @size: the file's size now
+ * @after: the estimated size after (the middle figure)
+ *
+ * Whether a file of @size estimated to be @after is worth converting: strictly
+ * smaller, and saving at least the target's minimum (a share of its size, and
+ * its floor in bytes).  The test of the eligibility, for an estimate a person
+ * can correct from results.
+ *
+ * Returns: %TRUE when the saving is enough
+ */
+gboolean
+axis_estimate_saving_enough(
+	const AxisEstimateTarget *target,
+	gint64                    size,
+	gint64                    after
+);
+
 /* ── Aggregates ─────────────────────────────────────────────────── */
 
 /**

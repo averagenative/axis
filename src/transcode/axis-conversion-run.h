@@ -1,8 +1,10 @@
 /*
  * axis-conversion-run.h - conversion runs: a suggested list of a library's
- * files, the largest estimated saving first and each series kept together,
- * worked through by asking for ordinary single conversions, one at a time
- * by default
+ * files, in the order chosen (the largest estimated saving first by
+ * default) and each series kept together, worked through by asking for
+ * ordinary single conversions, one at a time by default; its estimates
+ * corrected from the results of files of the same kind, and what it means
+ * for the space on each volume
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * What a run keeps true (design.md of add-conversion-runs):
@@ -29,9 +31,15 @@
  *    every page of it reads a bounded number of rows in a bounded number of
  *    statements.
  *  - A series is a unit: its episodes are asked for one after another, in
- *    season and episode order, before the next unit; units are ranked by
- *    their total estimated saving.  A movie (or any file that is no
+ *    season and episode order, before the next unit; units are ranked in
+ *    the run's order (AxisConversionRunOrder), by their total estimated
+ *    saving unless another was chosen.  A movie (or any file that is no
  *    series') is a unit of its own.
+ *  - A file's estimate is the estimator's, corrected when the list is made
+ *    from the results of files of its kind already converted with the
+ *    revision (at least AXIS_CONVERSION_RUN_CORRECTION_FLOOR of them); the
+ *    estimator's figure is kept beside it.  Nothing is written into the
+ *    estimator's model.
  *  - The run asks for nothing while conversion work is held after a
  *    restart, storage is read-only, no suitable worker is connected, or it
  *    is outside its hours; it pauses itself, and says why, when files keep
@@ -111,6 +119,131 @@ axis_conversion_run_reason_help(const gchar *reason);
 gchar *
 axis_conversion_run_clock_text(gint minute);
 
+/**
+ * AxisConversionRunOrder:
+ * @AXIS_CONVERSION_RUN_BY_SAVING: the movies and series that would save the
+ *   most first (the default, and every run's order before there was a
+ *   choice)
+ * @AXIS_CONVERSION_RUN_FULLEST_VOLUME: by volume, the one with the least
+ *   free space when the list is made first (one whose free space is not
+ *   known last), and on each volume the largest saving first; a series is on
+ *   the volume that holds most of its bytes
+ * @AXIS_CONVERSION_RUN_BY_SIZE: the largest movies and series first (their
+ *   size now)
+ *
+ * The order of a run's list, chosen when the run is planned and stored with
+ * it.  It is applied when the list is made (and to files added to it later,
+ * among themselves): the units' places are stored, so the order holds across
+ * a restart, and ties are broken by the unit's key, so the same files give
+ * the same order.  It is not changed afterwards: another order is another
+ * run.
+ */
+typedef enum
+{
+	AXIS_CONVERSION_RUN_BY_SAVING,
+	AXIS_CONVERSION_RUN_FULLEST_VOLUME,
+	AXIS_CONVERSION_RUN_BY_SIZE
+} AxisConversionRunOrder;
+
+/* "saving", "fullest_volume", "size" (as stored and posted) */
+const gchar *
+axis_conversion_run_order_to_string(AxisConversionRunOrder order);
+
+gboolean
+axis_conversion_run_order_from_string(
+	const gchar            *text,
+	AxisConversionRunOrder *order
+);
+
+/* "The largest estimated saving first", ... */
+const gchar *
+axis_conversion_run_order_label(AxisConversionRunOrder order);
+
+/* ── Estimates corrected from results ───────────────────────────── */
+
+/*
+ * A run's estimate of a file is the estimator's, corrected from the results
+ * of files of the same kind (axis_estimate_video_kind()) converted with the
+ * same revision by a run, once there are at least
+ * AXIS_CONVERSION_RUN_CORRECTION_FLOOR of them.  The correction is measured
+ * against the model's uncalibrated figure (its priors), which does not move
+ * when the model is calibrated, so the model's own calibration from samples
+ * and this correction are never counted twice: a corrected estimate is the
+ * file's uncalibrated middle times the ratio of the results' real sizes to
+ * their uncalibrated middles.  These functions are pure.
+ */
+#define AXIS_CONVERSION_RUN_CORRECTION_FLOOR 5
+
+/**
+ * AxisConversionRunResults:
+ * @files: files of one kind converted with the revision (done, with a size)
+ * @prior: the sum of the model's uncalibrated middle estimate for them
+ * @actual: the sum of their real sizes after
+ */
+typedef struct
+{
+	gint64 files;
+	gint64 prior;
+	gint64 actual;
+} AxisConversionRunResults;
+
+/* Whether @results are enough to correct an estimate of their kind: at least
+ * the floor of files, with sums that make a ratio. */
+gboolean
+axis_conversion_run_results_correct(const AxisConversionRunResults *results);
+
+/**
+ * axis_conversion_run_correct:
+ * @size: the size now (of a file, or the sum of several)
+ * @prior_mid: the model's uncalibrated middle for it (or their sum); < 0
+ *   when not known
+ * @results: (nullable): the results of its kind
+ * @corrected: (out): the size after, corrected: @prior_mid times
+ *   @results->actual over @results->prior, rounded, within 0 and @size
+ *
+ * Returns: %TRUE when corrected; %FALSE when the estimate stays the
+ *   model's (fewer results than the floor, no prior, no results), and
+ *   *@corrected is not set
+ */
+gboolean
+axis_conversion_run_correct(
+	gint64                          size,
+	gint64                          prior_mid,
+	const AxisConversionRunResults *results,
+	gint64                         *corrected
+);
+
+/* The low and high figures of an estimate whose middle @mid was corrected to
+ * @corrected: scaled by the same ratio, then held within 0 <= low <=
+ * corrected <= high <= max(@size, corrected).  A @mid of 0 gives the
+ * corrected figure for all three. */
+void
+axis_conversion_run_correct_range(
+	gint64  size,
+	gint64  low,
+	gint64  mid,
+	gint64  high,
+	gint64  corrected,
+	gint64 *out_low,
+	gint64 *out_high
+);
+
+/* The share of files expected to save nothing, from @settled files of the
+ * revision whose conversion ran to its end (done, failed, or not smaller by
+ * the minimum saving) of which @nothing saved nothing; 0 below the floor. */
+gdouble
+axis_conversion_run_nothing_share(
+	gint64 settled,
+	gint64 nothing
+);
+
+/* @saving less the @share expected to save nothing, rounded. */
+gint64
+axis_conversion_run_expected(
+	gint64  saving,
+	gdouble share
+);
+
 typedef struct _AxisConversionRuns AxisConversionRuns;
 
 /**
@@ -179,7 +312,10 @@ axis_conversion_runs_create(
  * files Axis keeps (kept by hand, or brought over from Radarr or Sonarr);
  * stored with the run with @user as who chose it.  It lifts the reason
  * "kept" only; the kept mark of a file is never changed by a conversion.
- * A run of the same selection with the other choice is another run. */
+ * A run of the same selection with the other choice is another run.
+ *
+ * @order: the order of its list (run-projection-orderings-estimates); a run
+ * of the same selection in another order is another run too. */
 gboolean
 axis_conversion_runs_create_full(
 	AxisConversionRuns     *self,
@@ -189,6 +325,7 @@ axis_conversion_runs_create_full(
 	gint64                  title_id,
 	gint64                  revision_id,
 	gboolean                convert_kept,
+	AxisConversionRunOrder  order,
 	const gchar            *user,
 	gint64                 *run_id,
 	gboolean               *created,
@@ -508,6 +645,8 @@ typedef struct
 	gchar     *convert_kept_by;
 	gint64     convert_kept_us;
 	gchar     *relist_state;
+	/* The order of its list. */
+	AxisConversionRunOrder order;
 	/* What the run was asked to look at beyond its scope word, for planning
 	 * the same run again (axis_conversion_runs_get() only): the series' title
 	 * (0 for none) and the library folders as a comma list of ids (NULL for
@@ -533,6 +672,9 @@ typedef struct
 	 * them are files Axis keeps (axis_conversion_runs_get() only). */
 	gint64     replace_in;
 	gint64     replace_kept_in;
+	/* The files of the list (not taken out) whose estimate was corrected
+	 * from results when it was listed (axis_conversion_runs_get() only). */
+	gint64     corrected;
 	gint64     asked;
 	gint64     done;
 	gint64     skipped;
@@ -636,6 +778,7 @@ typedef struct
 	gint     waiting;
 	gint64   done_after;
 	gint64   done_before;
+	gint     corrected;	/* files whose estimate was corrected from results */
 } AxisConversionRunUnit;
 
 void
@@ -704,6 +847,11 @@ typedef struct
 	gdouble verify_fraction;
 	gint64  verify_running_s;
 	gint64  duration_ms;
+	/* Where its estimate (@low, @mid, @high) came from when it was listed:
+	 * corrected from this many results (the estimator's middle was
+	 * @model_mid), or 0 and -1: the estimator's own. */
+	gint64  corrected_from;
+	gint64  model_mid;
 } AxisConversionRunEntry;
 
 void
@@ -846,6 +994,139 @@ axis_conversion_runs_kept_counts(
 	AxisConversionRuns          *self,
 	AxisConversionRunKeptCounts *counts,
 	GError                     **error
+);
+
+/* ── The space on each volume ───────────────────────────────────── */
+
+/**
+ * AxisConversionRunVolume:
+ * @volume_id: the volume, 0 for files whose volume Axis no longer has
+ * @name: (nullable): its name; %NULL for such files
+ * @state: (nullable): its state as its last check stored it ("online",
+ *   "read_only", "offline", "mismatch")
+ * @usable: online or read-only now: only then are its space figures shown
+ * @has_space: its size and free space are known (from its last check)
+ * @total_bytes, @free_bytes: its size and free space then (the space used is
+ *   the difference)
+ * @available_bytes: the free space a conversion may use then (what the
+ *   free-space gate reads: less than @free_bytes by the share a file system
+ *   keeps back); "Free now" is this figure, and the order of disks follows it
+ * @space_checked_us: when they were read
+ * @done: files of the list on it whose original was replaced
+ * @saved: what those saved, for real (size before less size after)
+ * @held: the size of the originals of those still in the recycle folder:
+ *   counted in @saved, but their space comes back only when each is removed
+ * @held_until_us: when the last of them is due to be removed (0: none)
+ * @to_come: files of the list on it the run may still replace, within its
+ *   caps (waiting, in flight, or converted as trials): none once the run
+ *   finished, was cancelled or failed
+ * @estimate: their saving: estimated for those not converted yet, corrected
+ *   again from the results there are now (axis_conversion_run_correct() on
+ *   each kind's sums) else the list's figures, and, for @known, real
+ * @known: of @estimate, the saving of the files converted as trials, for
+ *   real (their size less the trial's); these files are not expected to save
+ *   nothing, so no share is taken off them
+ * @expected: @estimate less the share expected to save nothing (taken off
+ *   the rest), plus @known
+ * @need_next: what gate 12 needs free on this volume for the next file the
+ *   run asks for on it: that file's high estimate plus the free-space floor;
+ *   0 when no file waits there
+ * @blocked: the disk is usable, its space is known, and @available_bytes is
+ *   less than @need_next: the run cannot start the next file on it, whatever
+ *   the order, and the files on it wait
+ * @corrected: of @to_come, the files whose estimate is corrected from
+ *   results now
+ * @free_after: its free space when the run is done: @available_bytes + @held +
+ *   @expected; -1 when not known (not usable, or no space known)
+ *
+ * What a run means for one volume.
+ */
+typedef struct
+{
+	gint64   volume_id;
+	gchar   *name;
+	gchar   *state;
+	gboolean usable;
+	gboolean has_space;
+	gint64   total_bytes;
+	gint64   free_bytes;
+	gint64   available_bytes;
+	gint64   space_checked_us;
+	gint64   done;
+	gint64   saved;
+	gint64   held;
+	gint64   held_until_us;
+	gint64   to_come;
+	gint64   estimate;
+	gint64   known;
+	gint64   expected;
+	gint64   corrected;
+	gint64   need_next;
+	gboolean blocked;
+	gint64   free_after;
+} AxisConversionRunVolume;
+
+void
+axis_conversion_run_volume_free(AxisConversionRunVolume *volume);
+
+/**
+ * AxisConversionRunProjection:
+ * @volumes: (element-type AxisConversionRunVolume): by name, files whose
+ *   volume Axis no longer has last
+ * @results: the results of the revision that corrections are made of (one
+ *   for each file, of every kind)
+ * @corrected_results: of @results, those of the kinds that correct an
+ *   estimate of a file still to come (each kind once)
+ * @kinds: the kinds with enough results to correct an estimate
+ * @settled: the revision's files whose latest conversion in a run ran to its
+ *   end: done (or a trial's result kept), failed, or not smaller by the
+ *   minimum saving; each file once, as @results counts it
+ * @nothing: of them, those that saved nothing (failed, or not smaller)
+ * @share: the share of the rest expected to save nothing
+ *   (axis_conversion_run_nothing_share())
+ * @keep_original_s: how long a replaced original stays in the recycle
+ *   folder (convert.keep_original)
+ * @trial_keep_s: how long a trial's file is kept (convert.trial_retention)
+ * @done, @saved, @held, @to_come, @estimate, @known, @expected, @corrected: the sums
+ *   of the volumes'
+ *
+ * What a run means for the space on each volume, before it starts and while
+ * it runs.
+ */
+typedef struct
+{
+	GPtrArray *volumes;
+	gint64     results;
+	gint64     corrected_results;
+	guint      kinds;
+	gint64     settled;
+	gint64     nothing;
+	gdouble    share;
+	gint64     keep_original_s;
+	gint64     trial_keep_s;
+	gint64     done;
+	gint64     saved;
+	gint64     held;
+	gint64     to_come;
+	gint64     estimate;
+	gint64     known;
+	gint64     expected;
+	gint64     corrected;
+} AxisConversionRunProjection;
+
+void
+axis_conversion_run_projection_free(AxisConversionRunProjection *projection);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisConversionRunProjection, axis_conversion_run_projection_free)
+
+/* The projection of a run, in five statements whatever the size of its
+ * list (a run that is not there has no volume). */
+gboolean
+axis_conversion_runs_projection(
+	AxisConversionRuns           *self,
+	gint64                        run_id,
+	AxisConversionRunProjection **projection,
+	GError                      **error
 );
 
 G_END_DECLS

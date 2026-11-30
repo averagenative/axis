@@ -43,6 +43,18 @@ struct _AxisConversions
 	gpointer                   on_resume_data;
 };
 
+/* ── axis-conversion-gates.c ────────────────────────────────────── */
+
+/* The free space gate 12 keeps on a disk of @total bytes: the larger of
+ * Settings' "minimum free space" and its share of the disk.  A conversion
+ * starts only when the disk's available space covers the output's high
+ * estimate plus this. */
+guint64
+axis_conversion_space_floor(
+	AxisConversions *self,
+	guint64          total
+);
+
 /* ── axis-conversion.c ──────────────────────────────────────────── */
 
 gchar *

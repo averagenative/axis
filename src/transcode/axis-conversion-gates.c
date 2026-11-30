@@ -43,6 +43,19 @@ static const gchar *const local_filesystems[] = {
 
 /* ── Facts ──────────────────────────────────────────────────────── */
 
+guint64
+axis_conversion_space_floor(
+	AxisConversions *self,
+	guint64          total
+){
+	guint64 floor_bytes = (guint64)MAX(axis_conversion_setting_integer(self, AXIS_CONVERSION_SETTING_MIN_FREE,
+		G_GINT64_CONSTANT(10) * 1024 * 1024 * 1024), 0);
+	guint64 share = total / 100 * (guint64)CLAMP(axis_conversion_setting_integer(self,
+		AXIS_CONVERSION_SETTING_MIN_FREE_PERCENT, 5), 0, 50);
+
+	return MAX(floor_bytes, share);
+}
+
 void
 axis_conversion_facts_clear(AxisConversionFacts *facts)
 {
@@ -607,15 +620,11 @@ axis_conversion_gates(
 		} else {
 			guint64 total = (guint64)vfs.f_blocks * (guint64)vfs.f_frsize;
 			guint64 available = (guint64)vfs.f_bavail * (guint64)vfs.f_frsize;
-			guint64 floor_bytes = (guint64)MAX(axis_conversion_setting_integer(self, AXIS_CONVERSION_SETTING_MIN_FREE,
-				G_GINT64_CONSTANT(10) * 1024 * 1024 * 1024), 0);
-			guint64 share = total / 100 * (guint64)CLAMP(axis_conversion_setting_integer(self,
-				AXIS_CONVERSION_SETTING_MIN_FREE_PERCENT, 5), 0, 50);
 			/* At verification the output is on the volume already; before, it
 			 * may grow to the estimate's high figure (to the source's size
 			 * when there is no estimate). */
 			guint64 need = (stamp != NULL && stamp->output_reported > 0 ? 0 : (guint64)(high >= 0 ? high :
-				file != NULL ? file->index.size : 0)) + MAX(floor_bytes, share);
+				file != NULL ? file->index.size : 0)) + axis_conversion_space_floor(self, total);
 			g_autofree gchar *left = axis_size_format(available);
 			g_autofree gchar *needed = axis_size_format(need);
 

@@ -287,13 +287,17 @@ settle(
 				 * the file is asked for again as a replacement. */
 				g_autofree gchar *id = int_text(entry);
 				g_autofree gchar *trial = int_text(conversion);
-				const gchar *params[2];
+				g_autofree gchar *size = int_text(MAX(output, 0));
+				const gchar *params[3];
 
+				/* Its result stays, as the trials switched with the run
+				 * keep theirs. */
 				params[0] = id;
 				params[1] = trial;
+				params[2] = size;
 				if (!exec(self, "UPDATE conversion_run_entry SET state = 'waiting', trial_id = $2::bigint,"
-				        " conversion_id = NULL, outcome = NULL WHERE id = $1::bigint AND state = 'asked'", 2, params, NULL,
-				        error))
+				        " trial_size = $3::bigint, trial_settled_at = now(), conversion_id = NULL, outcome = NULL"
+				        " WHERE id = $1::bigint AND state = 'asked'", 3, params, NULL, error))
 					return FALSE;
 			} else if (!settle_entry(self, entry, "done", NULL, NULL, output, error)) {
 				return FALSE;

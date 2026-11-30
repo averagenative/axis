@@ -18,8 +18,18 @@
  * describes one moment.  Units are made at the end in SQL: a series (every
  * episode file identification linked to it, whichever TV root it is in), a
  * TV folder that is no identified series (taken as one), or a file; ranked
- * by their estimated saving, largest first; a unit's files in season and
+ * in the run's order (by their estimated saving, largest first, unless
+ * another was chosen; ties by the unit's key); a unit's files in season and
  * episode order (then by path).
+ *
+ * Each file listed keeps its kind (axis_estimate_video_kind()) and the
+ * model's uncalibrated middle for it (the priors, decided by the same
+ * function with a model that has no sample).  When files of its kind were
+ * converted with the revision by a run, at least the floor of them, its
+ * estimate is corrected from them (axis_conversion_run_correct()) and the
+ * estimator's middle is kept beside it; the order follows the corrected
+ * figures.  The results are read in the list's own transaction, so the list
+ * describes one moment for them too.
  */
 
 #include "transcode/axis-conversion-run-private.h"
@@ -70,6 +80,13 @@ typedef struct
 	 * to a list there is already instead of making the list. */
 	gboolean                  convert_kept;
 	gboolean                  adding;
+	/* run-projection-orderings-estimates: the order of the list; the model
+	 * without samples (the reference of a correction); the results of the
+	 * revision by kind (AxisConversionRunResults); files corrected. */
+	AxisConversionRunOrder    order;
+	AxisEstimateModel        *prior;
+	GHashTable               *results;
+	gint64                    corrected;
 } List;
 
 static gchar *
@@ -155,11 +172,12 @@ flush(
 		params[1] = json;
 		if (!axis_db_conn_exec(l->conn, "INSERT INTO conversion_run_entry (run_id, unit_key, unit_kind, unit_title_id,"
 		        " unit_path, file_id, volume_id, root_id, rel_path, season_number, episode_number, size, low, mid, high,"
-		        " convert_kept)"
-		        " SELECT $1::bigint, x.k, x.uk, x.t, x.up, x.f, x.v, x.r, x.p, x.s, x.e, x.z, x.l, x.m, x.h, x.kk"
+		        " convert_kept, kind, prior_mid, model_mid, corrected_from)"
+		        " SELECT $1::bigint, x.k, x.uk, x.t, x.up, x.f, x.v, x.r, x.p, x.s, x.e, x.z, x.l, x.m, x.h, x.kk,"
+		        "  x.kd, x.pm, x.mm, x.cf"
 		        " FROM jsonb_to_recordset($2::jsonb) AS x(k text, uk text, t bigint, up text, f bigint, v bigint,"
-		        "  r bigint, p text, s integer, e integer, z bigint, l bigint, m bigint, h bigint, kk boolean)", 2, params,
-		        NULL, error))
+		        "  r bigint, p text, s integer, e integer, z bigint, l bigint, m bigint, h bigint, kk boolean, kd text,"
+		        "  pm bigint, mm bigint, cf integer)", 2, params, NULL, error))
 			return FALSE;
 	}
 	if (l->n_excluded > 0) {
@@ -220,7 +238,14 @@ decide(
 	guint                   row
 ){
 	AxisEstimateResult estimate;
+	AxisEstimateResult prior;
 	AxisEstimateReason reason;
+	g_autofree gchar *kind_text = NULL;
+	gint64 prior_mid = -1;
+	gint64 low;
+	gint64 mid;
+	gint64 high;
+	gint64 from = 0;
 	const gchar *memory = axis_db_result_is_null(result, row, COL_MEMORY) ? NULL :
 		axis_db_result_get_text(result, row, COL_MEMORY);
 	gboolean series = !axis_db_result_is_null(result, row, COL_SERIES);
@@ -264,6 +289,36 @@ decide(
 			AXIS_ESTIMATE_FACTS_MISSING : reason));
 		return;
 	}
+	/* The kind and the uncalibrated figure; the estimate corrected from the
+	 * results of its kind when there are enough. */
+	kind_text = axis_estimate_video_kind(file->info, l->target.encoder);
+	memset(&prior, 0, sizeof(prior));
+	axis_estimate_eligibility(file, &l->target, l->prior, &prior);
+	if (prior.sized)
+		prior_mid = prior.mid;
+	low = estimate.low;
+	mid = estimate.mid;
+	high = estimate.high;
+	if (kind_text != NULL && prior_mid >= 0) {
+		const AxisConversionRunResults *results = l->results != NULL ?
+			g_hash_table_lookup(l->results, kind_text) : NULL;
+		gint64 corrected = 0;
+
+		if (axis_conversion_run_correct(MAX(file->index.size, 0), prior_mid, results, &corrected)) {
+			axis_conversion_run_correct_range(MAX(file->index.size, 0), estimate.low, estimate.mid, estimate.high,
+				corrected, &low, &high);
+			mid = corrected;
+			from = results->files;
+			/* The corrected figure decides eligibility as the model's
+			 * does: a file that would save less than the profile's
+			 * minimum is left out. */
+			if (!axis_estimate_saving_enough(&l->target, MAX(file->index.size, 0), corrected)) {
+				exclude(l, file, axis_estimate_reason_to_string(AXIS_ESTIMATE_WOULD_NOT_SHRINK));
+				return;
+			}
+			l->corrected++;
+		}
+	}
 	/* Its unit. */
 	if (series) {
 		title = int_at(result, row, COL_SERIES, 0);
@@ -303,13 +358,21 @@ decide(
 	json_builder_set_member_name(l->entries, "z");
 	json_builder_add_int_value(l->entries, MAX(file->index.size, 0));
 	json_builder_set_member_name(l->entries, "l");
-	json_builder_add_int_value(l->entries, estimate.low);
+	json_builder_add_int_value(l->entries, low);
 	json_builder_set_member_name(l->entries, "m");
-	json_builder_add_int_value(l->entries, estimate.mid);
+	json_builder_add_int_value(l->entries, mid);
 	json_builder_set_member_name(l->entries, "h");
-	json_builder_add_int_value(l->entries, estimate.high);
+	json_builder_add_int_value(l->entries, high);
 	json_builder_set_member_name(l->entries, "kk");
 	json_builder_add_boolean_value(l->entries, kept && l->convert_kept);
+	json_builder_set_member_name(l->entries, "kd");
+	if (kind_text != NULL)
+		json_builder_add_string_value(l->entries, kind_text);
+	else
+		json_builder_add_null_value(l->entries);
+	add_null_or_int(l->entries, "pm", prior_mid, prior_mid >= 0);
+	add_null_or_int(l->entries, "mm", estimate.mid, from > 0);
+	add_null_or_int(l->entries, "cf", from, from > 0);
 	json_builder_end_object(l->entries);
 	l->n_entries++;
 	l->listed++;
@@ -422,6 +485,65 @@ read_scope(
 	return axis_db_conn_exec(l->conn, "CLOSE axis_run_files", 0, NULL, NULL, error);
 }
 
+/*
+ * The order of units for the run's order, over u (a unit's sums: bytes, mid,
+ * unit_key) and v (the volume that holds most of its bytes, m.volume_id).
+ * Ties are broken by the unit's key, which is unique in a run, so the same
+ * files always give the same order.  Fixed texts only.
+ */
+static const gchar *
+order_sql(AxisConversionRunOrder order)
+{
+	switch (order) {
+	case AXIS_CONVERSION_RUN_FULLEST_VOLUME:
+		/* The least space available to a conversion first (the figure gate 12
+		 * reads, not the space the file system keeps for itself); a volume
+		 * whose space is not known, or
+		 * files whose volume is gone, last; on each volume, by saving. */
+		return "v.available_bytes IS NULL, v.available_bytes, m.volume_id NULLS LAST, u.bytes - u.mid DESC, u.unit_key";
+	case AXIS_CONVERSION_RUN_BY_SIZE:
+		return "u.bytes DESC, u.unit_key";
+	default:
+		return "u.bytes - u.mid DESC, u.unit_key";
+	}
+}
+
+/*
+ * The units of the entries not in a unit yet, ranked in the run's order,
+ * after the units there are (none, for a list being made): with @adding,
+ * only the entries added (position 0) whose unit the list does not have.
+ * A unit is on the volume that holds most of its bytes (the lowest volume's
+ * id on a tie), as the list found its files.
+ */
+static gboolean
+rank_units(
+	List      *l,
+	gboolean   adding,
+	GError   **error
+){
+	g_autofree gchar *run = int_text(l->run_id);
+	g_autofree gchar *sql = NULL;
+	const gchar *only = adding ? " AND e.position = 0 AND NOT EXISTS (SELECT 1 FROM conversion_run_unit x"
+		" WHERE x.run_id = $1::bigint AND x.unit_key = e.unit_key)" : "";
+	const gchar *params[1];
+
+	params[0] = run;
+	sql = g_strdup_printf("INSERT INTO conversion_run_unit (run_id, position, unit_key, kind, title_id, root_id,"
+		" rel_path, files, bytes, mid)"
+		" SELECT $1::bigint, (SELECT coalesce(max(x.position), 0) FROM conversion_run_unit x WHERE x.run_id = $1::bigint)"
+		"  + row_number() OVER (ORDER BY %s), u.unit_key, u.kind, u.title_id, u.root_id, u.unit_path, u.files, u.bytes,"
+		"  u.mid"
+		" FROM (SELECT e.unit_key, min(e.unit_kind) AS kind, min(e.unit_title_id) AS title_id, min(e.root_id) AS root_id,"
+		"   min(e.unit_path) AS unit_path, count(*) AS files, sum(e.size) AS bytes, sum(e.mid) AS mid"
+		"  FROM conversion_run_entry e WHERE e.run_id = $1::bigint%s GROUP BY e.unit_key) u"
+		" LEFT JOIN (SELECT DISTINCT ON (b.unit_key) b.unit_key, b.volume_id FROM (SELECT e.unit_key, e.volume_id,"
+		"   sum(e.size) AS bytes FROM conversion_run_entry e WHERE e.run_id = $1::bigint%s"
+		"   GROUP BY e.unit_key, e.volume_id) b ORDER BY b.unit_key, b.bytes DESC, b.volume_id NULLS LAST) m"
+		"  ON m.unit_key = u.unit_key"
+		" LEFT JOIN volume v ON v.id = m.volume_id", order_sql(l->order), only, only);
+	return axis_db_conn_exec(l->conn, sql, 1, params, NULL, error);
+}
+
 /* The units, ranked; every entry's unit and place in the run's order. */
 static gboolean
 make_units(
@@ -432,11 +554,7 @@ make_units(
 	const gchar *params[1];
 
 	params[0] = run;
-	if (!axis_db_conn_exec(l->conn, "INSERT INTO conversion_run_unit (run_id, position, unit_key, kind, title_id,"
-	        " root_id, rel_path, files, bytes, mid)"
-	        " SELECT $1::bigint, row_number() OVER (ORDER BY sum(e.size - e.mid) DESC, e.unit_key), e.unit_key,"
-	        "  min(e.unit_kind), min(e.unit_title_id), min(e.root_id), min(e.unit_path), count(*), sum(e.size), sum(e.mid)"
-	        " FROM conversion_run_entry e WHERE e.run_id = $1::bigint GROUP BY e.unit_key", 1, params, NULL, error))
+	if (!rank_units(l, FALSE, error))
 		return FALSE;
 	return axis_db_conn_exec(l->conn, "UPDATE conversion_run_entry e SET unit_position = o.unit, position = o.n"
 		" FROM (SELECT e2.id, u.position AS unit, row_number() OVER (ORDER BY u.position, e2.season_number NULLS LAST,"
@@ -489,9 +607,11 @@ write_reasons(
  * Adding to a list there is (convert-kept-files): the new entries are those
  * with position 0.  Those of a unit the list has join it, after its files;
  * the others make new units after the ones there are, ranked among
- * themselves by their estimated saving.  Nothing of an entry or a unit that
- * was there is changed but a unit's totals.  A unit a person took out of
- * the list stays out: its new files are taken out with it.
+ * themselves in the run's order.  Nothing of an entry or a unit that was
+ * there is changed but a unit's totals.  A unit a person took out of the
+ * list stays out: its new files are taken out with it.  (A run whose list
+ * grows, such as a standing run would, can take its new files the same way:
+ * the places there are do not move.)
  */
 static gboolean
 add_units(
@@ -508,14 +628,7 @@ add_units(
 	        "  FROM conversion_run_entry e WHERE e.run_id = $1::bigint AND e.position = 0 GROUP BY e.unit_key) n"
 	        " WHERE u.run_id = $1::bigint AND u.unit_key = n.unit_key", 1, params, NULL, error))
 		return FALSE;
-	if (!axis_db_conn_exec(l->conn, "INSERT INTO conversion_run_unit (run_id, position, unit_key, kind, title_id,"
-	        " root_id, rel_path, files, bytes, mid)"
-	        " SELECT $1::bigint, (SELECT coalesce(max(u.position), 0) FROM conversion_run_unit u WHERE u.run_id = $1::bigint)"
-	        "  + row_number() OVER (ORDER BY sum(e.size - e.mid) DESC, e.unit_key), e.unit_key,"
-	        "  min(e.unit_kind), min(e.unit_title_id), min(e.root_id), min(e.unit_path), count(*), sum(e.size), sum(e.mid)"
-	        " FROM conversion_run_entry e WHERE e.run_id = $1::bigint AND e.position = 0"
-	        "  AND NOT EXISTS (SELECT 1 FROM conversion_run_unit u WHERE u.run_id = $1::bigint AND u.unit_key = e.unit_key)"
-	        " GROUP BY e.unit_key", 1, params, NULL, error))
+	if (!rank_units(l, TRUE, error))
 		return FALSE;
 	return axis_db_conn_exec(l->conn, "UPDATE conversion_run_entry e SET unit_position = o.unit, position = o.n,"
 		" state = CASE WHEN o.removed THEN 'removed' ELSE e.state END,"
@@ -608,8 +721,8 @@ axis_conversion_runs_build_list(
 	params[0] = id;
 	if (!axis_db_pool_exec(self->conversions->pool, "SELECT state, scope, root_ids::text, coalesce(title_id, 0),"
 	        " revision_id, convert_kept, relist_state, coalesce(cap_files, 0), coalesce(cap_bytes, 0), convert_kept_by,"
-	        " outcome, coalesce(cap_seconds, 0), coalesce((extract(epoch FROM started_at) * 1000000)::bigint, 0)"
-	        " FROM conversion_run WHERE id = $1::bigint", 1, params, &run, error))
+	        " outcome, coalesce(cap_seconds, 0), coalesce((extract(epoch FROM started_at) * 1000000)::bigint, 0),"
+	        " ordering FROM conversion_run WHERE id = $1::bigint", 1, params, &run, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(run) != 1 || g_strcmp0(axis_db_result_get_text(run, 0, 0), "listing") != 0)
 		return TRUE;
@@ -628,6 +741,9 @@ axis_conversion_runs_build_list(
 	outcome = axis_db_result_is_null(run, 0, 10) ? NULL : g_strdup(axis_db_result_get_text(run, 0, 10));
 	cap_seconds = int_at(run, 0, 11, 0);
 	started_us = int_at(run, 0, 12, 0);
+	/* A value the row's check does not know is the default order. */
+	if (!axis_conversion_run_order_from_string(axis_db_result_get_text(run, 0, 13), &l.order))
+		l.order = AXIS_CONVERSION_RUN_BY_SAVING;
 
 	/* The revision's target, configured as every estimate's is, and the
 	 * model with its calibration. */
@@ -650,6 +766,10 @@ axis_conversion_runs_build_list(
 	if (l.model == NULL)
 		return FALSE;
 	l.reasons = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	/* The reference of a correction: the same model with no sample, its
+	 * priors. */
+	l.prior = axis_estimate_model_new();
+	axis_estimate_model_finish(l.prior);
 
 	l.conn = axis_db_pool_acquire(self->conversions->pool, error);
 	if (l.conn == NULL)
@@ -659,6 +779,17 @@ axis_conversion_runs_build_list(
 	if (!axis_db_conn_exec(l.conn, "SET LOCAL statement_timeout = '" AXIS_ESTIMATE_STATEMENT_TIMEOUT "'", 0, NULL, NULL,
 	        error))
 		goto rollback;
+	/* The results of the revision by kind, as this transaction sees them. */
+	{
+		g_autoptr(AxisDbResult) results = NULL;
+		g_autofree gchar *revision_text = int_text(revision_id);
+		const gchar *more[1];
+
+		more[0] = revision_text;
+		if (!axis_db_conn_exec(l.conn, AXIS_CONVERSION_RUN_RESULTS_SQL, 1, more, &results, error))
+			goto rollback;
+		l.results = axis_conversion_run_results_table(results);
+	}
 	if (l.adding) {
 		g_autoptr(AxisDbResult) before = NULL;
 		g_autoptr(AxisDbResult) added = NULL;
@@ -789,7 +920,8 @@ axis_conversion_runs_build_list(
 	if (!axis_db_conn_commit(l.conn, error))
 		goto rollback;
 	g_message("conversion runs: run %" G_GINT64_FORMAT " listed: %" G_GINT64_FORMAT " of %" G_GINT64_FORMAT
-		" files", run_id, l.listed, l.scope_files);
+		" files, %" G_GINT64_FORMAT " of their estimates corrected from results, in the order \"%s\"", run_id, l.listed,
+		l.scope_files, l.corrected, axis_conversion_run_order_to_string(l.order));
 	ok = TRUE;
 	goto out;
 
@@ -811,6 +943,10 @@ out:
 		axis_db_pool_release(self->conversions->pool, l.conn);
 	if (l.model != NULL)
 		axis_estimator_model_unref(l.model);
+	if (l.prior != NULL)
+		axis_estimate_model_free(l.prior);
+	if (l.results != NULL)
+		g_hash_table_unref(l.results);
 	if (l.reasons != NULL)
 		g_hash_table_unref(l.reasons);
 	g_clear_object(&l.entries);

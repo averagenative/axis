@@ -395,6 +395,7 @@ column	conversion_run.id	type=bigint	null=no	default=	identity=always	generated=
 column	conversion_run.list_job_id	type=bigint	null=yes	default=	identity=	generated=
 column	conversion_run.list_text	type=text	null=yes	default=	identity=	generated=
 column	conversion_run.listed_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	conversion_run.ordering	type=text	null=no	default='saving'::text	identity=	generated=
 column	conversion_run.outcome	type=text	null=no	default='trial'::text	identity=	generated=
 column	conversion_run.pause_code	type=text	null=yes	default=	identity=	generated=
 column	conversion_run.pause_text	type=text	null=yes	default=	identity=	generated=
@@ -423,14 +424,18 @@ column	conversion_run_entry.confirmed_at	type=timestamp with time zone	null=yes	
 column	conversion_run_entry.confirmed_by	type=text	null=yes	default=	identity=	generated=
 column	conversion_run_entry.conversion_id	type=bigint	null=yes	default=	identity=	generated=
 column	conversion_run_entry.convert_kept	type=boolean	null=no	default=false	identity=	generated=
+column	conversion_run_entry.corrected_from	type=integer	null=yes	default=	identity=	generated=
 column	conversion_run_entry.episode_number	type=integer	null=yes	default=	identity=	generated=
 column	conversion_run_entry.file_id	type=bigint	null=yes	default=	identity=	generated=
 column	conversion_run_entry.high	type=bigint	null=no	default=	identity=	generated=
 column	conversion_run_entry.id	type=bigint	null=no	default=	identity=always	generated=
+column	conversion_run_entry.kind	type=text	null=yes	default=	identity=	generated=
 column	conversion_run_entry.low	type=bigint	null=no	default=	identity=	generated=
 column	conversion_run_entry.mid	type=bigint	null=no	default=	identity=	generated=
+column	conversion_run_entry.model_mid	type=bigint	null=yes	default=	identity=	generated=
 column	conversion_run_entry.outcome	type=text	null=yes	default=	identity=	generated=
 column	conversion_run_entry.position	type=integer	null=no	default=0	identity=	generated=
+column	conversion_run_entry.prior_mid	type=bigint	null=yes	default=	identity=	generated=
 column	conversion_run_entry.reason_code	type=text	null=yes	default=	identity=	generated=
 column	conversion_run_entry.reason_text	type=text	null=yes	default=	identity=	generated=
 column	conversion_run_entry.rel_path	type=text	null=no	default=	identity=	generated=	collation=C
@@ -442,6 +447,8 @@ column	conversion_run_entry.settled_at	type=timestamp with time zone	null=yes	de
 column	conversion_run_entry.size	type=bigint	null=no	default=	identity=	generated=
 column	conversion_run_entry.state	type=text	null=no	default='waiting'::text	identity=	generated=
 column	conversion_run_entry.trial_id	type=bigint	null=yes	default=	identity=	generated=
+column	conversion_run_entry.trial_settled_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	conversion_run_entry.trial_size	type=bigint	null=yes	default=	identity=	generated=
 column	conversion_run_entry.unit_key	type=text	null=no	default=	identity=	generated=	collation=C
 column	conversion_run_entry.unit_kind	type=text	null=no	default=	identity=	generated=
 column	conversion_run_entry.unit_path	type=text	null=no	default=	identity=	generated=	collation=C
@@ -1904,6 +1911,7 @@ constraint	conversion_run.conversion_run_codes	type=check	definition=CHECK pause
 constraint	conversion_run.conversion_run_convert_kept	type=check	definition=CHECK convert_kept = convert_kept_by IS NOT NULL AND convert_kept = convert_kept_at IS NOT NULL AND convert_kept_by IS NULL OR char_lengthconvert_kept_by >= 1 AND char_lengthconvert_kept_by <= 200	deferrable=no	valid=yes
 constraint	conversion_run.conversion_run_counters	type=check	definition=CHECK failed_in_row >= 0 AND refused_in_row >= 0 AND scope_files >= 0	deferrable=no	valid=yes
 constraint	conversion_run.conversion_run_limits	type=check	definition=CHECK at_once >= 1 AND at_once <= 8 AND cap_files IS NULL OR cap_files >= 1 AND cap_bytes IS NULL OR cap_bytes >= 1 AND cap_seconds IS NULL OR cap_seconds >= 60 AND cap_unit IS NULL OR cap_unit >= 0 AND window_start IS NULL = window_end IS NULL AND window_start IS NULL OR window_start >= 0 AND window_start <= 1439 AND window_end >= 0 AND window_end <= 1439 AND window_start <> window_end	deferrable=no	valid=yes
+constraint	conversion_run.conversion_run_ordering	type=check	definition=CHECK ordering = ANY ARRAY['saving'::text, 'fullest_volume'::text, 'size'::text]	deferrable=no	valid=yes
 constraint	conversion_run.conversion_run_outcome	type=check	definition=CHECK outcome = ANY ARRAY['trial'::text, 'replace'::text] AND outcome = 'trial'::text OR confirmed_by IS NOT NULL	deferrable=no	valid=yes
 constraint	conversion_run.conversion_run_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	conversion_run.conversion_run_relist	type=check	definition=CHECK relist_state IS NULL OR relist_state = ANY ARRAY['ready'::text, 'paused'::text, 'finished'::text] AND state = 'listing'::text AND convert_kept	deferrable=no	valid=yes
@@ -1914,6 +1922,7 @@ constraint	conversion_run.conversion_run_texts	type=check	definition=CHECK char_
 constraint	conversion_run.conversion_run_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	conversion_run_entry.conversion_run_entry_confirmed	type=check	definition=CHECK confirmed_by IS NULL = confirmed_at IS NULL AND confirmed_by IS NULL OR char_lengthconfirmed_by >= 1 AND char_lengthconfirmed_by <= 200	deferrable=no	valid=yes
 constraint	conversion_run_entry.conversion_run_entry_conversion_id_fkey	type=foreign key	columns=conversion_id	references=conversion (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	conversion_run_entry.conversion_run_entry_estimate	type=check	definition=CHECK kind IS NULL OR kind ~ '^[0-9]{1,4}/software|nvenc|vaapi/[a-z0-9_.-]{1,64}/sd|720p|1080p|2160p/low|typical|high$'::text AND prior_mid IS NULL OR prior_mid >= 0 AND model_mid IS NULL = corrected_from IS NULL AND model_mid IS NULL OR model_mid >= 0 AND corrected_from IS NULL OR corrected_from >= 1 AND trial_size IS NULL OR trial_size >= 0	deferrable=no	valid=yes
 constraint	conversion_run_entry.conversion_run_entry_file_id_fkey	type=foreign key	columns=file_id	references=library_file (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	conversion_run_entry.conversion_run_entry_form	type=check	definition=CHECK unit_kind = ANY ARRAY['movie'::text, 'series'::text, 'folder'::text, 'file'::text] AND rel_path <> ''::text AND octet_lengthunit_key <= 4200 AND reason_code IS NULL OR reason_code ~ '^[a-z_0-9]{1,32}$'::text AND reason_text IS NULL OR char_lengthreason_text <= 2000	deferrable=no	valid=yes
 constraint	conversion_run_entry.conversion_run_entry_outcome	type=check	definition=CHECK outcome IS NULL OR outcome = ANY ARRAY['trial'::text, 'replace'::text]	deferrable=no	valid=yes
@@ -2592,6 +2601,7 @@ index	conversion_run_entry.conversion_run_entry_asked	unique=no	definition=USING
 index	conversion_run_entry.conversion_run_entry_conversion	unique=no	definition=USING btree (conversion_id) WHERE (conversion_id IS NOT NULL)	valid=yes
 index	conversion_run_entry.conversion_run_entry_file	unique=no	definition=USING btree (file_id)	valid=yes
 index	conversion_run_entry.conversion_run_entry_order	unique=no	definition=USING btree (run_id, "position")	valid=yes
+index	conversion_run_entry.conversion_run_entry_results	unique=no	definition=USING btree (run_id) WHERE ((state = ANY (ARRAY['done'::text, 'failed'::text, 'skipped'::text])) OR (trial_size IS NOT NULL))	valid=yes
 index	conversion_run_entry.conversion_run_entry_root	unique=no	definition=USING btree (root_id) WHERE (root_id IS NOT NULL)	valid=yes
 index	conversion_run_entry.conversion_run_entry_settled	unique=no	definition=USING btree (run_id, settled_at DESC) WHERE (settled_at IS NOT NULL)	valid=yes
 index	conversion_run_entry.conversion_run_entry_trial	unique=no	definition=USING btree (trial_id) WHERE (trial_id IS NOT NULL)	valid=yes
