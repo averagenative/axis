@@ -34,7 +34,7 @@ You need:
 2. Open the result with the right year. The title page shows its
    **Details**: original title, runtime, genres and the rest.
 
-   <!-- screenshot: the title page of a made-up movie with the Add to Movies form -->
+   ![The title page of The Lantern Keepers with the Add to Movies form: quality profile, destination, Search from, Monitored and Search now](images/04-title-lantern.png)
 
 3. In the add form, read the lead line: "Not among your movies. Add it, and
    Axis looks for a release the quality profile accepts and sends it to a
@@ -498,7 +498,7 @@ its link. The new name follows **File naming** under **Settings**,
 **Imports**, from the movie, the quality and release name that the link
 records, and what the analysis read of the file. A name that is taken in the
 folder is never replaced: the page says so and renames nothing. The page
-renames nothing either while **Rename files** is off, while an import of the
+renames nothing either while **Rename imported files** is off, while an import of the
 movie is open, while a conversion of the file is under way, or when the file
 has another name on its disk. The movie's history says what was renamed.
 

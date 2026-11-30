@@ -237,7 +237,7 @@ What 1.0 holds, decided with the owner on 2026-11-28. "In" is built before the r
 | 16 | By hand: manual import for series, "Assign by hand" on a partly imported download, renaming to match a link, restoring a recycled duplicate | Medium | Built 2026-11-29 (`by-hand`); not yet tried in a browser or on a real server. |
 | 17 | Conversion runs: the space projection for each volume, other orderings, estimates corrected from results | Medium | Built 2026-11-30 (`run-projection-orderings-estimates`); not run on a real library or looked at in a browser. With standing runs (number 20). A read limit for each physical disk is Later: one worker converts one file at a time today. |
 | 18 | Site definitions: the git trees fallback for the Jackett fetch | Small | Built 2026-11-29 (`jackett-git-trees-fallback`). Logins are Later: the owner uses no site that asks for one. |
-| 19 | User guide: the missing pages, screenshots from the demo instance | Medium | Last, so that it shows what was built. |
+| 19 | User guide: the missing pages, screenshots from the demo instance | Medium | Done 2026-11-30: the pages for Plex and Jellyfin, a VPN interface and troubleshooting by symptom (21 to 23), a Verified note on every page, and 21 images from the demo instance, taken again with `make guide-images`. Taken last; pages that change after it need their images taken again. |
 | 20 | Conversion runs: standing runs that pick up newly imported files | Medium | Only when the first replacement runs on the owner's library have gone well. |
 | 21 | TheTVDB, in part: provider keys from the environment or a file, and TheTVDB as a default source for new series | Medium | After a session against the real API with the owner's key. |
 | 22 | Anime: find an indexer that carries anime and that the owner can use, then confirm the searches against it | Small | The research is the first step; the owner has no such indexer today. |
@@ -910,8 +910,10 @@ Anime support is for a well-known series that is found, downloaded and numbered 
 
 ### User guide
 
-- Not every page has a "Verified" note yet, and there are no screenshots. `docs/SCREENSHOTS.md` lists the images the pages need; `tests/tools/axis-demo.c` and `tests/tools/axis-screenshots.py` make a demo instance with made-up titles and take them.
-- Not written: pages for Plex and Jellyfin, a VPN interface, and troubleshooting by symptom.
+- The images are of a demo instance (`tests/tools/axis-demo.c`), at a computer's width only (1280 pixels), in the default theme. Some of what they show is written into the demo's database rather than made by Axis's own work: the disks' sizes, the worker `desk` and its encoders, and the trial whose ten checks passed. The stand-in download clients carry the real kinds' names. The pages render those rows as they would real ones.
+- Nothing checks that the images are current: a page that changes keeps its old image until `make guide-images` is run again. The demo's namespace (its disks at `/media`) needs unprivileged user namespaces; without them the images would show scratch paths.
+- No image on pages 14 to 18 and 20 to 23: the demo has no stand-in for YouTube, Radarr and Sonarr, the media servers, a VPN interface or the request portal, and no Database page. The README's screenshots of the Movies and TV lists are not placed.
+- The pages for Plex and Jellyfin, a VPN interface and troubleshooting by symptom are written from the code. Each says in its Verified note what has run against the real service; Plex and the VPN have not.
 - In the database runbook, the sections on backup, checksums and restore are tested by `make check-examples`. The sections on finding out what is wrong and on repair mark each step that was not run.
 
 ### Wording of the interface

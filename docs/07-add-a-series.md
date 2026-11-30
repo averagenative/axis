@@ -36,7 +36,7 @@ off. You also need a **TV** library folder on an online disk
 4. Select **Add to TV**. Open **Media**, then **TV**, then **All**, and
    open the series.
 
-   <!-- screenshot: the Episodes and downloads page of a series, with its seasons and episode states -->
+   ![The page of the series Harbour Lights: season 3 with episodes In library, Downloading, Wanted and Not aired, and seasons 2 and 1 folded](images/07-series.png)
 
 To add several series from the search results or a **Discover** page,
 choose in the bar above the list where they go: **New series go to** a

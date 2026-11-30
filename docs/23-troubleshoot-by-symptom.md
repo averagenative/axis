@@ -1,0 +1,110 @@
+# Troubleshoot by symptom
+
+This page helps you find the cause of a problem from what you see, and
+points you to the page or the setting that deals with it. Each row quotes
+what Axis shows, so you can search this page for the words on your screen.
+
+Start with three places that see the most:
+
+- **Needs attention**: the bell in the header. It gathers what is broken
+  and what waits for a person, and links to where you deal with it
+  ([See what needs your attention](19-see-what-needs-your-attention.md)).
+- **System**, then **Database**: whether the database answers, and how
+  ([See how the database is doing](14-back-up-restore-and-repair-the-database.md#see-how-the-database-is-doing)).
+- `axisd --check-database`: whether the database and your disks agree. It
+  changes nothing
+  ([Check the database](14-back-up-restore-and-repair-the-database.md#check-the-database)).
+
+## Nothing is found for a title
+
+The title's page says what the last search found, under its state.
+
+| What you see | Why | What to read |
+| --- | --- | --- |
+| "No indexer is set up and switched on: nothing was searched for. Add one under Indexers." | No indexer, and no Prowlarr, is set up, or every one is switched off. | [Connect indexers and download clients](03-connect-indexers-and-download-clients.md) |
+| "The indexers could not be searched:" and a reason | Every indexer failed: it is down, it refused its key, or a VPN interface that Axis is tied to is down. | [Read an indexer's test result](03-connect-indexers-and-download-clients.md#read-an-indexers-test-result), [Send Axis's connections through a VPN](22-send-axis-traffic-through-a-vpn.md) |
+| "No release was found." | The indexers answered, and had nothing for the title. | Use **Manual search** to see what each indexer returns ([Find and download a movie](04-find-and-download-a-movie.md)). |
+| "N releases were found and the profile NAME rejected them all:" and the reasons | Releases exist, and the quality profile accepts none of them. | [Read what Axis decided](04-find-and-download-a-movie.md#read-what-axis-decided) |
+| "Every acceptable release is on its blocklist" | Each release the profile accepts failed before, or a person blocked it. | [Read what Axis decided](04-find-and-download-a-movie.md#read-what-axis-decided) |
+| "Every acceptable release that was tried could not be had" | The indexer would not give the release file, or the download client refused it. The parentheses say which. | [Read a download client's test result](03-connect-indexers-and-download-clients.md#read-a-download-clients-test-result) |
+| "(Not every indexer answered: ...)" after another message | Some indexers failed. The search used the others. | [Read an indexer's test result](03-connect-indexers-and-download-clients.md#read-an-indexers-test-result) |
+| An episode that only a person can take waits with **Grab this one** | The release was found by a search of a whole season or series. | [Add a series](07-add-a-series.md) |
+
+## A download sits and is not imported
+
+Open **Activity**, then **Imports**. An import that waits says why under
+**Waiting imports**. One that needs a person is under **Blocked imports**.
+
+| What you see | Why | What to read |
+| --- | --- | --- |
+| "Read-only storage is on (Settings, Storage; storage.read_only), and Axis writes nothing to any disk while it is." | Axis starts read-only. Nothing is imported until you allow it. **Needs attention** says "imports wait because Read-only storage is on". | The Setup guide step **Letting Axis write** ([Install and look read-only](01-install-and-look-read-only.md)) |
+| An import under **Blocked imports**, with its reason, such as a runtime that does not match or a quality that the profile does not accept | Axis will not guess. A person decides. **Needs attention** says "imports are blocked: each needs a person to decide what to do with its files." | [Imports, leftovers and your own cleanup jobs](05-imports-leftovers-and-cleanup-jobs.md) |
+| "The download's place is not on a disk Axis knows." | The client reported a path that no path mapping of the client, and no disk, reaches. | [Add a download client](03-connect-indexers-and-download-clients.md#add-a-download-client), [Add disks and library folders](02-add-disks-and-library-folders.md) |
+| "The download's disk, NAME, is offline:" or "Disk NAME, where FOLDER goes, is offline:" | A disk is not mounted, or not recognized at its path. The import waits for it. | [Add disks and library folders](02-add-disks-and-library-folders.md#what-can-go-wrong) |
+| "Disk NAME, where FOLDER goes, is mounted read-only: nothing is written to it until it is mounted read-write." | The library's disk is mounted read-only. | Mount it read-write. |
+| "Another import of the same title is open; this one waits for it." | Two downloads of one title arrived. | Let the first finish, or dismiss it on its page. |
+| **Needs attention** says "finished downloads at the download client NAME cannot be imported yet. The Downloads page says why for each." | The download finished, and no import could start. | **Activity**, then **Downloads** |
+| A finished download that Axis did not grab, in the client's folder for Axis | It is a leftover. Axis lists it and deletes nothing by itself. | [Clear the leftovers](05-imports-leftovers-and-cleanup-jobs.md#clear-the-leftovers) |
+
+## The page says Axis is not ready
+
+| What you see | Why | What to read |
+| --- | --- | --- |
+| Every page answers "Axis is starting: it is waiting for its database. Try again in a few seconds." | Axis has not reached its database since it started. It keeps trying. | [Find out what is wrong](14-back-up-restore-and-repair-the-database.md#find-out-what-is-wrong) |
+| "Axis is waiting: another Axis daemon is using this database. This one takes over when that one stops." | Two daemons share one database. This one is a standby. | [Run one Axis per database](14-back-up-restore-and-repair-the-database.md#run-one-axis-per-database) |
+| "Axis has lost its hold on its database and is taking it back; it serves nothing meanwhile." | The connection that holds Axis's lock ended. Axis takes the lock again by itself. | [Find out what is wrong](14-back-up-restore-and-repair-the-database.md#find-out-what-is-wrong) |
+| `/readyz` answers "not ready: schema check", and **Needs attention** says "The database differs from what Axis's migrations make" | The database was changed outside Axis. | [Find out what is wrong](14-back-up-restore-and-repair-the-database.md#find-out-what-is-wrong) |
+| The **Database** page says **Refused**, **No answer**, **Disk full** or **Failed** | The database has a problem of that kind. | [See how the database is doing](14-back-up-restore-and-repair-the-database.md#see-how-the-database-is-doing) |
+| A page answers `503` with "Axis has too many connections open right now. Try again in a few seconds." | Axis reached its connection limit, often because a reverse proxy that it does not trust sends every request from one address. | [Run behind a reverse proxy](13-run-behind-a-reverse-proxy.md#what-can-go-wrong) |
+
+## A conversion is rejected or does not start
+
+| What you see | Why | What to read |
+| --- | --- | --- |
+| The state **Rejected by a check** | A check of the converted file failed. Axis removed the file and left the original as it was. The conversion's page says which check and what it found. | [Prove a profile with trials](09-prove-a-profile-with-trials.md#what-can-go-wrong) |
+| The state **Refused: a condition did not hold** | A condition did not hold when the conversion was to start, often the playback verdict. | [Prove a profile with trials](09-prove-a-profile-with-trials.md#what-can-go-wrong) |
+| "Conversion work has been paused since Axis started" | After every start, Axis holds conversion work until you select **Resume conversion work**. | [Prove a profile with trials](09-prove-a-profile-with-trials.md) |
+| The state stays **Waiting for a worker** | No connected worker can make this conversion or reach its disk. | [Run conversions on a worker](11-run-conversions-on-a-worker.md#what-can-go-wrong) |
+| A conversion run's disk says it is too full to convert on | The disk has less free space than the next file needs and the free space that Axis keeps. The run converts the other disks' files. | [Convert a whole library](10-convert-a-whole-library.md) |
+| **No profile is safe yet** | No device has been seen playing what the profile makes. | [See what converting would save](08-see-what-converting-would-save.md) |
+
+## The worker does not register
+
+| What you see | Why | What to read |
+| --- | --- | --- |
+| Step 5 of **Attach a worker** says "The worker has not registered." | The worker did not reach Axis, or Axis refused its token. The page lists what to check. | [Run conversions on a worker](11-run-conversions-on-a-worker.md#what-can-go-wrong) |
+| The worker has the badge **Never seen** | The worker has never called Axis with its token. | The worker's log on its machine |
+| The worker has the badge **Not heard from** | The worker called before, and has not been heard from recently. | [Run conversions on a worker](11-run-conversions-on-a-worker.md#what-can-go-wrong) |
+| The worker has the badge **Paused** | Its encoder crashed. It takes no more work until you select **Resume this worker**. | [Run conversions on a worker](11-run-conversions-on-a-worker.md#what-can-go-wrong) |
+| A disk of the worker is **Not proved** | The worker did not find the disk's `.axis-volume` marker where it was told the disk is. | [Run conversions on a worker](11-run-conversions-on-a-worker.md#what-can-go-wrong) |
+
+## YouTube cannot run
+
+**Needs attention** says one of these under **Not working**:
+
+| What you see | Why | What to read |
+| --- | --- | --- |
+| "YouTube is switched on, but Axis does not run yt-dlp: Axis's connections are bound to a network interface (outbound.bind)" | yt-dlp makes its own connections, which the binding does not cover. | Set **Proxy for YouTube**, or switch on **All of Axis's network goes through the VPN** ([Download a video from YouTube](17-download-from-youtube.md)) |
+| "YouTube is switched on, but yt-dlp is not installed where the setting \"yt-dlp program\" (youtube.ytdlp_path) says" | yt-dlp is missing, or the setting names the wrong program. | [Download a video from YouTube](17-download-from-youtube.md) |
+| "YouTube is switched on, but Axis does not run yt-dlp: the folders Axis keeps for it are not as Axis keeps them." | Something is in the folder that Axis keeps empty for yt-dlp. The **YouTube downloader** page says which folder. | [Download a video from YouTube](17-download-from-youtube.md#if-something-goes-wrong) |
+
+## Other symptoms
+
+| What you see | Why | What to read |
+| --- | --- | --- |
+| A disk shows **Offline** | The disk is not mounted, or a different disk is mounted at its path. | [Add disks and library folders](02-add-disks-and-library-folders.md#what-can-go-wrong) |
+| A new movie does not show in Plex or Jellyfin | No path mapping reaches its folder, or no Plex library holds it. | [See what Axis told the server](21-use-plex-or-jellyfin-beside-axis.md#see-what-axis-told-the-server) |
+| "The outbound interface has not been up for" a time | The VPN interface that Axis is tied to is down. Searches are refused, and nothing is sent another way. | [Send Axis's connections through a VPN](22-send-axis-traffic-through-a-vpn.md) |
+| Every session shows the proxy's address | Axis does not trust the reverse proxy. | [Run behind a reverse proxy](13-run-behind-a-reverse-proxy.md) |
+| The Identify page holds a folder as **Likely** or **Unknown** | Axis is not sure what the folder holds. It waits for you. | [Recognize movies and series on disk](06-identify-movies-and-series-on-disk.md) |
+
+## Verified
+
+- Every message on this page is quoted from Axis's code, from the version
+  that this guide describes. The pages that each row links to say what was
+  run against a real service.
+- The messages about the database were seen in the review's runs and in
+  the test suite. The messages about imports, conversions, workers,
+  YouTube and the outbound interface are covered by the test suite, with
+  stand-ins for the services. None of the rows was checked against every
+  real service that can cause it.

@@ -162,3 +162,18 @@ breaks them:
 - It needs no login and no key.
 - Everything it reads is bounded: the size of an answer, the number of rows,
   the time a regular expression may take.
+
+## Verified
+
+- `axisd --check-definition` against a saved page, and a repaired
+  definition pasted on its page, are covered by the test suite
+  (`tests/test-indexer-builtin.c`, `tests/test-web-definitions.c`).
+- Each definition that Axis ships was checked with `axisd
+  --check-definition` against answers its site gave on 2026-11-18. The
+  daemon has not searched the live sites.
+- The fixtures of the shipped sites were written by hand from the
+  structure of their answers, not made with `tests/tools/scrub-fixture.py`.
+  The script has no test of its own. The test `/builtin/fixtures-made-up`
+  checks the hashes of what you commit, whichever way you made it.
+- The steps under "Send the repair to the repository" have not been
+  followed end to end by a contributor.

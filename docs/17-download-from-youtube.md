@@ -248,3 +248,20 @@ Axis never updates yt-dlp by itself. The **YouTube downloader** page shows
 the version that runs. An image takes the newest yt-dlp on the day it is
 built, so the amd64 and arm64 images of one Axis release can hold different
 yt-dlp versions if they were built on different days.
+
+## Verified
+
+- Not run against YouTube. The options that Axis gives yt-dlp, and the
+  shape of a lookup's answer, were checked against yt-dlp 2026.10.26
+  without a download.
+- Looking a video up, downloading it, its progress, a stop, a failure, a
+  hang, a refusal by YouTube, a live stream, read-only storage, and a video
+  for an episode are covered by the test suite, with a real database and a
+  script in yt-dlp's place (`tests/test-web-youtube.c`,
+  `tests/test-web-tv-youtube.c`).
+- Not checked: a real download with its progress, the name of a merged
+  file, whether the download that ffmpeg makes goes through a SOCKS proxy,
+  and whether Plex or Jellyfin read the folder layout by channel and year.
+- A video for an episode was not tried in a browser.
+- The notices on **Needs attention** about YouTube are covered by the test
+  suite.

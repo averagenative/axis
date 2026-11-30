@@ -598,3 +598,19 @@ out too.
 | "The preview changed after this page was made" | Read the preview again, then confirm. |
 | "The last run did not finish" | Open the preview and confirm again. Nothing is migrated twice. |
 | "Radarr did not answer" on the start page | Start Radarr, or select the box that says Radarr is stopped or no longer monitors these movies. |
+
+## Verified
+
+- The answers that Axis reads were confirmed against Radarr 6.4.4 and
+  Sonarr 4.0.20. Sonarr 3 was never read.
+- Reading, previews, runs, held titles, the strict check without a
+  TheTVDB key, and the links that a run makes are covered by the test
+  suite, with a real database and stand-ins for Radarr and Sonarr whose
+  answers follow those confirmed shapes. Every title is made up.
+- The strict check ran against the stand-ins only. No real Sonarr has been
+  migrated without a TheTVDB key.
+- Believed, not confirmed: that Sonarr's season and episode numbers are
+  TheTVDB's aired order. If they are not, a run links nothing and reports
+  every file; it does not link a file wrongly.
+- Not tested: a daemon restart in the middle of a run, a series that Sonarr
+  does not monitor, and the links pages with thousands of migrated links.

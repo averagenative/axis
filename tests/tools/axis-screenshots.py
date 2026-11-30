@@ -26,8 +26,9 @@ Options:
   --tiles N         at most N viewport-high images from the top (default 4;
                     0 takes only the full-page image)
   --chrome PATH     the Chrome binary (default google-chrome)
-  --only NAMES      capture only these entries of the list (comma-separated);
-                    @login and @logout lines still apply
+  --only NAMES      capture only these entries of the list (comma-separated;
+                    a name may end in '*', as guide-*); @login and @logout
+                    lines still apply
   --settle MS       wait this long after each load and after each snippet,
                     for htmx to swap content in (default 300)
 
@@ -55,6 +56,22 @@ For each entry and width the tool writes, into --out:
                                           the part not shown yet)
   NAME-WIDTH-full.png                     the whole page, at most 6000 CSS px
                                           tall
+  NAME-WIDTH-clip.png                     only when the snippet set
+                                          document.documentElement.dataset
+                                          .shotClip to a CSS selector, or
+                                          .shotCard to headings separated
+                                          by '|': the box around every
+                                          element the selector matches and
+                                          every card (section) with one of
+                                          those headings, with a margin of
+                                          dataset.shotPad CSS px (default
+                                          12), at most dataset.shotHeight
+                                          CSS px tall (default 2400); the
+                                          guide's images (docs/SCREENSHOTS.md).
+                                          A snippet that opens another page
+                                          puts them in sessionStorage
+                                          (shotClip, shotCard, shotPad,
+                                          shotHeight) instead
 
 and measures the page: the HTTP status of the document, whether it scrolls
 sideways, the elements whose right edge passes the viewport (elements inside
@@ -514,8 +531,12 @@ class Chrome:
                 "--no-pings",
                 "--mute-audio",
                 "--password-store=basic",
-                "about:blank",
             ]
+            # As root (the demo's user namespace, tests/tools/axis-demo-shots.sh)
+            # Chrome starts only without its sandbox.
+            if os.geteuid() == 0:
+                args.append("--no-sandbox")
+            args.append("about:blank")
             with open(log_path, "wb") as log:
                 try:
                     self.proc = subprocess.Popen(
@@ -856,6 +877,50 @@ MEASURE_JS = r"""
 })
 """
 
+# The box to clip to, in page coordinates (CSS px), when the snippet asked
+# for one: document.documentElement.dataset.shotClip, a selector.
+CLIP_JS = r"""
+(() => {
+  // On the page, or kept in sessionStorage by a snippet that opens another
+  // page (a form it submits).
+  const ds = document.documentElement.dataset;
+  let kept = {};
+  try {
+    for (const k of ['Clip', 'Card', 'Pad', 'Height']) {
+      kept[k] = sessionStorage.getItem('shot' + k);
+      sessionStorage.removeItem('shot' + k);
+    }
+  } catch (e) { /* no storage: the page's own only */ }
+  const clipSel = ds.shotClip || kept.Clip, cards = ds.shotCard || kept.Card;
+  const padSaid = ds.shotPad !== undefined ? ds.shotPad : kept.Pad;
+  const capSaid = ds.shotHeight !== undefined ? ds.shotHeight : kept.Height;
+  if (!clipSel && !cards) return null;
+  let els = clipSel ? Array.from(document.querySelectorAll(clipSel)) : [];
+  if (cards) {
+    const want = cards.split('|');
+    for (const h of document.querySelectorAll('h2, h3')) {
+      const card = want.includes(h.textContent.trim()) ? h.closest('section, fieldset, .card') : null;
+      if (card) els.push(card);
+    }
+  }
+  els = els.filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+  if (!els.length) return { error: 'nothing shown matches ' + (clipSel || '') + ' ' + (cards || '') };
+  let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+  for (const e of els) {
+    const x = e.getBoundingClientRect();
+    l = Math.min(l, x.left + window.scrollX); t = Math.min(t, x.top + window.scrollY);
+    r = Math.max(r, x.right + window.scrollX); b = Math.max(b, x.bottom + window.scrollY);
+  }
+  const pad = padSaid !== undefined && padSaid !== null ? Number(padSaid) : 12;
+  const cap = capSaid !== undefined && capSaid !== null ? Number(capSaid) : 2400;
+  const de = document.documentElement;
+  const x = Math.max(0, Math.floor(l - pad)), y = Math.max(0, Math.floor(t - pad));
+  const w = Math.min(de.scrollWidth, Math.ceil(r + pad)) - x;
+  const h = Math.min(Math.max(de.scrollHeight, document.body.scrollHeight), Math.ceil(b + pad), y + cap) - y;
+  return { x: x, y: y, width: w, height: h };
+})()
+"""
+
 LOGIN_JS = r"""
 (function (user, password) {
   const u = document.querySelector('input[name="username"]');
@@ -1108,6 +1173,9 @@ class Session:
             self.settle(rec["warnings"])
             start = 0
             if entry.js:
+                # A clip asked for by an earlier entry is not this one's.
+                self.cdp.evaluate("(() => { try { for (const k of ['Clip', 'Card', 'Pad', 'Height'])"
+                                  " sessionStorage.removeItem('shot' + k); } catch (e) {} })()")
                 start = len(self.cdp.events)
                 try:
                     self.cdp.evaluate(entry.js, await_promise=True, user_gesture=True, by_value=False)
@@ -1137,6 +1205,14 @@ class Session:
                 rec["warnings"].append(f"the layout is {m['client_width']} px wide, not {w['width']}: "
                                        "does the page have a viewport meta tag?")
             rec["images"] = self.shoot(entry.name, wname, m)
+            clip = self.cdp.evaluate(CLIP_JS)
+            if clip and clip.get("error"):
+                rec["warnings"].append(f"no clip: {clip['error']}")
+            elif clip:
+                data = self.screenshot(clip, beyond=True, scale=1)
+                rec["images"].append(self.write(f"{entry.name}-{wname}-clip.png", data,
+                                                {"top": clip["y"], "height_css": clip["height"]}))
+                self.cdp.evaluate("window.scrollTo({top: 0, left: 0, behavior: 'instant'})")
             rec["browser_errors"] = self.browser_errors()
             rec["captured"] = True
         except (CaptureError, CDPError, JSError, TimeoutError) as e:
@@ -1351,6 +1427,11 @@ def summary(records, report_path, fatal):
 
 # -- Main ---------------------------------------------------------------
 
+def wanted(name, only):
+    """Whether --only's list names NAME: a name, or a prefix ending in '*'."""
+    return any(name == n or (n.endswith("*") and name.startswith(n[:-1])) for n in only)
+
+
 def parse_args(argv):
     ap = argparse.ArgumentParser(
         description="Take screenshots of a running Axis web instance with headless Chrome.",
@@ -1408,7 +1489,7 @@ def main(argv=None):
             raise ToolError("the page list has @login, which needs --user and --password")
         if args.only:
             known = {e.name for e in entries if e.kind == "page"}
-            unknown = [n for n in args.only if n not in known]
+            unknown = [n for n in args.only if not any(wanted(k, [n]) for k in known)]
             if unknown:
                 raise ToolError(f"--only names entries the list does not have: {', '.join(unknown)}")
         os.makedirs(args.out, exist_ok=True)
@@ -1438,7 +1519,7 @@ def main(argv=None):
                 session.logout()
             elif entry.kind == "login":
                 session.login()
-            elif args.only is None or entry.name in args.only:
+            elif args.only is None or wanted(entry.name, args.only):
                 for wname in args.widths:
                     records.append(session.capture(entry, wname))
     except KeyboardInterrupt:

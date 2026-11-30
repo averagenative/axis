@@ -62,7 +62,7 @@ read or change the databases of Radarr, Sonarr or Plex.
    `_` and `-`), and enter a **Password (at least 10 characters)** twice.
    Select **Create administrator**.
 
-   <!-- screenshot: the Set up Axis page with the token, username and password fields filled in -->
+   ![The Set up Axis page with a made-up setup token, the username admin and both password fields filled in, above the Create administrator button](images/01-setup.png)
 
 5. Log in with **Log in**. Axis opens the dashboard. The dashboard has a
    **Still needed before Axis can download** card, which lists what is
@@ -99,7 +99,7 @@ read or change the databases of Radarr, Sonarr or Plex.
      media type, codec and resolution, with likely duplicates and the
      largest files.
 
-   <!-- screenshot: the Disk usage page for a demo library -->
+   ![The Disk usage overview of a demo library: what the figures could not see, the size of the whole library, and the space on three disks, one of them offline](images/01-disk-usage.png)
 
 ## What the screen shows
 

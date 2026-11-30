@@ -39,7 +39,7 @@ that load again by itself. Downloads, imports and scans go on.
 1. Open **Library**, then **Files**, and open a video file. An
    administrator sees a **Convert this file** card.
 
-   <!-- screenshot: a file page with the Convert this file card -->
+   ![The Convert this file card with the conversion profile Space saver (locked: trials only) and Trial: the original stays](images/09-file-convert.png)
 
 2. In **Conversion profile**, choose a profile. A profile that is not
    proven says "locked: trials only". In **Trial or replacement**, choose
@@ -96,7 +96,7 @@ that load again by itself. Downloads, imports and scans go on.
    "Not judged". That is not a rejection: it does not count against the
    conversion profile, and you can convert the file again.
 
-   <!-- screenshot: a conversion page with the ten checks passed -->
+   ![The card The ten checks of the converted file, each check Passed, with what was found](images/09-conversion.png)
 
 6. When the state is **Done**, play the trial file on your household's
    players. The conversion's page shows where it is kept, and its card

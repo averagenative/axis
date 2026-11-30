@@ -575,6 +575,14 @@ schema-manifest: $(OUTDIR)/tests/test-db-schema
 		$(OUTDIR)/tests/test-db-schema -p /db/schema/manifest
 	@echo "  GEN     $(SCHEMA_MANIFEST)"
 
+# The user guide's images (docs/SCREENSHOTS.md): the demo instance of
+# tests/tools/axis-demo.c in three scenes, each with a throwaway PostgreSQL,
+# taken by headless Chrome.  Needs podman or docker, Google Chrome and
+# python3-pillow; writes docs/images/ and nothing else outside build/.
+.PHONY: guide-images
+guide-images: $(OUTDIR)/tests/tools/axis-demo
+	$(Q)AXIS_DEMO=$(OUTDIR)/tests/tools/axis-demo $(TESTDIR)/tools/axis-guide-images.sh docs/images
+
 # The repository is public, so its files hold made-up titles, identifiers,
 # hosts and addresses only: every tracked file is read for values that are
 # not (tests/tools/made_up.py says what is).  No network, no build needed.
