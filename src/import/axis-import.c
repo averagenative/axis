@@ -98,6 +98,7 @@ axis_import_existing_free(AxisImportExisting *existing)
 	g_free(existing->rel_path);
 	g_free(existing->release_name);
 	g_free(existing->also);
+	g_clear_pointer(&existing->also_episodes, g_array_unref);
 	g_free(existing);
 }
 

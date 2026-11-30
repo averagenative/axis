@@ -143,6 +143,15 @@ typedef struct
 	/* File by file (an owner with match()). */
 	AxisImportUnitsVerdict units;
 	GHashTable            *kept;	/* paths an earlier run took */
+	/* The episodes this import has placed a file for, by this run or an
+	 * earlier one ("<season>:<number>"), and the old files that also hold
+	 * episodes outside the unit they were met in, every one of which this
+	 * import places (AxisImportExisting, borrowed from the units): retired
+	 * at the end of the run once all of those are placed
+	 * (retire_deferred()), and left otherwise. */
+	GHashTable            *placed_episodes;
+	GPtrArray             *deferred;
+	gboolean               retiring_deferred;
 
 	/* A move (import.take_files): a torrent's client has let go of it, as
 	 * recorded in client_removal ("done" or "gone"; NULL: not asked). */
@@ -254,6 +263,8 @@ run_clear(Run *run)
 		g_string_free(run->notes, TRUE);
 	axis_import_units_verdict_clear(&run->units);
 	g_clear_pointer(&run->kept, g_hash_table_unref);
+	g_clear_pointer(&run->placed_episodes, g_hash_table_unref);
+	g_clear_pointer(&run->deferred, g_ptr_array_unref);
 	g_clear_pointer(&run->retired, g_hash_table_unref);
 	g_free(run->released);
 	g_free(run->release_ref);
@@ -3654,6 +3665,118 @@ retire_sidecars(
 	return TRUE;
 }
 
+static gchar *
+episode_key(
+	gint season,
+	gint number
+){
+	return g_strdup_printf("%d:%d", season, number);
+}
+
+/* Whether this import places a file for every episode @e also holds (its
+ * units, as decided). */
+static gboolean
+import_places(
+	Run                       *run,
+	const AxisImportExisting  *e
+){
+	guint i;
+	guint k;
+	guint m;
+
+	if (e->also_episodes == NULL || e->also_episodes->len == 0 || run->units.plans == NULL)
+		return FALSE;
+	for (i = 0; i < e->also_episodes->len; i++) {
+		const AxisImportEpisodeRef *ref = &g_array_index(e->also_episodes, AxisImportEpisodeRef, i);
+		gboolean held = FALSE;
+
+		for (k = 0; k < run->units.plans->len && !held; k++) {
+			const AxisImportPlan *plan = g_ptr_array_index(run->units.plans, k);
+
+			if (plan->unit == NULL || plan->unit->season != ref->season)
+				continue;
+			for (m = 0; m < plan->unit->n_episodes && !held; m++)
+				held = plan->unit->episodes[m] == ref->number;
+		}
+		if (!held)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+static void
+defer(
+	Run                       *run,
+	const AxisImportExisting  *e
+){
+	guint i;
+
+	if (run->deferred == NULL)
+		run->deferred = g_ptr_array_new();
+	for (i = 0; i < run->deferred->len; i++) {
+		if (((const AxisImportExisting *)g_ptr_array_index(run->deferred, i))->library_file_id == e->library_file_id)
+			return;
+	}
+	g_ptr_array_add(run->deferred, (gpointer)e);
+}
+
+/* The unit @unit's file is in the library (placed and linked). */
+static void
+placed_unit(
+	Run                   *run,
+	const AxisImportUnit  *unit
+){
+	guint i;
+
+	if (run->placed_episodes == NULL)
+		run->placed_episodes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	for (i = 0; unit != NULL && i < unit->n_episodes; i++)
+		g_hash_table_add(run->placed_episodes, episode_key(unit->season, unit->episodes[i]));
+}
+
+static gboolean retire_list(Run *run, GPtrArray *replace, gint64 new_library_id, GError **error);
+
+/* The files deferred by retire_list(): each retired once this import has
+ * placed a file for every episode it holds; one that waits for a file not
+ * placed (yet) stays, and is said. */
+static gboolean
+retire_deferred(
+	Run     *run,
+	GError **error
+){
+	g_autoptr(GPtrArray) ready = g_ptr_array_new();
+	gboolean ok;
+	guint i;
+	guint k;
+
+	for (i = 0; run->deferred != NULL && i < run->deferred->len; i++) {
+		AxisImportExisting *e = g_ptr_array_index(run->deferred, i);
+		gboolean all = TRUE;
+
+		for (k = 0; all && k < e->also_episodes->len; k++) {
+			const AxisImportEpisodeRef *ref = &g_array_index(e->also_episodes, AxisImportEpisodeRef, k);
+			g_autofree gchar *key = episode_key(ref->season, ref->number);
+
+			all = run->placed_episodes != NULL && g_hash_table_contains(run->placed_episodes, key);
+		}
+		if (all) {
+			g_ptr_array_add(ready, e);
+		} else {
+			g_autofree gchar *shown = axis_library_name_display(e->rel_path);
+
+			note(run, "The old file %s stays in the library beside the new one for now: it also holds %s, whose new "
+				"file is not in the library yet, and removing it would take it from there too. It is retired when "
+				"that one is placed; until then the Duplicates page lists it.", shown, e->also);
+		}
+	}
+	if (ready->len == 0)
+		return TRUE;
+	run->retiring_deferred = TRUE;
+	ok = retire_list(run, ready, 0, error);
+	run->retiring_deferred = FALSE;
+	return ok;
+}
+
 /* The files of @replace (AxisImportExisting) retired, but not the one that
  * is @new_library_id (an upgrade to the same name: swapped already). */
 static gboolean
@@ -3683,13 +3806,20 @@ retire_list(
 
 		if (parts == NULL || (n = g_strv_length(parts)) == 0)
 			continue;
-		/* A file that also holds an episode this import does not place (a
-		 * double episode's file, for an import of one of them): retiring it
-		 * would take that episode's file too.  It stays, and is said; the
-		 * Duplicates page offers it with the same words. */
-		if (e->also != NULL && !same) {
-			g_autofree gchar *shown = axis_library_name_display(e->rel_path);
+		/* A file that also holds an episode outside this unit (a double
+		 * episode's file, for a file of one of them): retiring it would take
+		 * that episode's file too.  Retired at the end of the run when this
+		 * import places a file for every such episode as well; else it
+		 * stays, and is said; the Duplicates page offers it with the same
+		 * words. */
+		if (e->also != NULL && !same && !run->retiring_deferred) {
+			g_autofree gchar *shown = NULL;
 
+			if (import_places(run, e)) {
+				defer(run, e);
+				continue;
+			}
+			shown = axis_library_name_display(e->rel_path);
 			note(run, "The old file %s stays in the library beside the new one: it also holds %s, which this import "
 				"does not place, and removing it would take it from there too. The Duplicates page lists it, to remove "
 				"by hand if you no longer want it.", shown, e->also);
@@ -3764,8 +3894,8 @@ retire_list(
 /* The library files @replace (AxisImportExisting) names, recorded on the
  * row @row of the file that replaces them before it is placed
  * (import_file.replaces): a run taken up after that file was placed retires
- * these and no other (resumed_retires()).  A file that also holds an episode
- * outside what is placed is not among them (retire_list() leaves it). */
+ * these and no other (resumed_retires()); one that also holds an episode
+ * outside its unit is among them, and retire_list() judges it then. */
 static gboolean
 record_replaces(
 	Run        *run,
@@ -3784,7 +3914,7 @@ record_replaces(
 	for (i = 0; replace != NULL && i < replace->len && n < 1000; i++) {
 		const AxisImportExisting *e = g_ptr_array_index(replace, i);
 
-		if (e->also != NULL || e->library_file_id <= 0)
+		if (e->library_file_id <= 0)
 			continue;
 		g_string_append_printf(ids, "%s%" G_GINT64_FORMAT, n > 0 ? "," : "", e->library_file_id);
 		n++;
@@ -3859,12 +3989,6 @@ resumed_retires(
 
 		if ((new_id > 0 && e->library_file_id == new_id) || (new_inode > 0 && (guint64)e->inode == new_inode))
 			continue;
-		/* One that also holds another episode: retire_list() leaves it, and
-		 * says why. */
-		if (e->also != NULL) {
-			g_ptr_array_add(out, e);
-			continue;
-		}
 		if (recorded == NULL) {
 			unrecorded = TRUE;
 			continue;
@@ -5788,6 +5912,7 @@ run_units(
 			if (dir >= 0)
 				close(dir);
 			g_clear_error(&local);
+			placed_unit(run, plan->unit);
 			done++;
 			continue;
 		}
@@ -5875,8 +6000,13 @@ run_units(
 		}
 		close(dir);
 		note_row(run, plan->found->row_id, NULL);
+		placed_unit(run, plan->unit);
 		done++;
 	}
+	/* The old files that also hold an episode of another unit: retired now,
+	 * when every episode they hold has its new file. */
+	if (!retire_deferred(run, error))
+		return FALSE;
 	/* A file kept under its temporary name (it could be neither given its
 	 * name nor put back): a person looks, the import naming it; a retry
 	 * carries on from what is recorded. */

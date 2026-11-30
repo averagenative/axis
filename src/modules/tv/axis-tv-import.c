@@ -75,6 +75,8 @@ import_data_free(ImportData *d)
 typedef struct
 {
 	gint64  episode;
+	gint    season;
+	gint    number;
 	gchar  *label;	/* "S01E02" */
 } Holds;
 
@@ -120,22 +122,26 @@ existing_copy(const AxisImportExisting *e)
 	copy->rel_path = g_strdup(e->rel_path);
 	copy->release_name = g_strdup(e->release_name);
 	copy->also = g_strdup(e->also);
+	copy->also_episodes = e->also_episodes != NULL ? g_array_copy(e->also_episodes) : NULL;
 	return copy;
 }
 
 /* The episodes the file @file_id holds that are not among @ids (gint64), in
- * words ("S01E02, S01E03"); %NULL when it holds none other. */
+ * words ("S01E02, S01E03"), and in *@refs (AxisImportEpisodeRef); %NULL
+ * (and *@refs %NULL) when it holds none other. */
 static gchar *
 also_holds(
-	const ImportData *d,
-	gint64            file_id,
-	const GArray     *ids
+	const ImportData  *d,
+	gint64             file_id,
+	const GArray      *ids,
+	GArray           **refs
 ){
 	GPtrArray *holds = d->holds != NULL ? g_hash_table_lookup(d->holds, &file_id) : NULL;
 	GString *out = NULL;
 	guint i;
 	guint k;
 
+	*refs = NULL;
 	for (i = 0; holds != NULL && i < holds->len; i++) {
 		const Holds *h = g_ptr_array_index(holds, i);
 		gboolean inside = FALSE;
@@ -144,9 +150,16 @@ also_holds(
 			inside = g_array_index(ids, gint64, k) == h->episode;
 		if (inside)
 			continue;
-		if (out == NULL)
+		if (out == NULL) {
 			out = g_string_new(NULL);
+			*refs = g_array_new(FALSE, FALSE, sizeof(AxisImportEpisodeRef));
+		}
 		g_string_append_printf(out, "%s%s", out->len > 0 ? ", " : "", h->label != NULL ? h->label : "another episode");
+		{
+			AxisImportEpisodeRef ref = { h->season, h->number };
+
+			g_array_append_val(*refs, ref);
+		}
 	}
 	return out != NULL ? g_string_free(out, FALSE) : NULL;
 }
@@ -165,7 +178,8 @@ mark_also(
 		AxisImportExisting *existing = g_ptr_array_index(unit->existing, i);
 
 		g_free(existing->also);
-		existing->also = also_holds(d, existing->library_file_id, ids);
+		g_clear_pointer(&existing->also_episodes, g_array_unref);
+		existing->also = also_holds(d, existing->library_file_id, ids, &existing->also_episodes);
 	}
 }
 
@@ -282,7 +296,7 @@ resolve(
 	        " coalesce(sf.kept_how = '" AXIS_TV_KEPT_HOW_BROUGHT "' AND sf.hand_how = 'brought', false),"
 	        /* Each episode a file holds, gone ones too, for the files that
 	         * also hold an episode outside what an import places. */
-	        " " EPISODE_CODE("ep")
+	        " " EPISODE_CODE("ep") ", ep.season_number, ep.number"
 	        " FROM series_file sf"
 	        " JOIN series_file_episode sfe ON sfe.file_id = sf.file_id JOIN library_file lf ON lf.id = sf.file_id"
 	        " JOIN series_episode ep ON ep.id = sfe.episode_id"
@@ -367,6 +381,8 @@ resolve(
 		}
 		h->episode = episode;
 		h->label = row_text(files, i, 13);
+		h->season = (gint)row_int(files, i, 14, -1);
+		h->number = (gint)row_int(files, i, 15, -1);
 		g_ptr_array_add(held, h);
 
 		if (list == NULL) {

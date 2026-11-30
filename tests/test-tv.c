@@ -6824,6 +6824,62 @@ test_import_resume_retires_what_was_decided(Fixture *fx, gconstpointer data)
 	}
 }
 
+/*
+ * Spec (import, An import never retires a file that holds another episode):
+ * the library has one file for S01E03 and S01E04, and an import places a
+ * file for each.  While the file of S01E04 cannot be placed, the double file
+ * stays (S01E04 would be left with nothing); once it is, the double file is
+ * retired into the recycle folder, the very file.
+ */
+static void
+test_import_double_waits_for_all(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const both[] = {
+		"Harbour.Lights.S01E03.1080p.BluRay.x264-DEMAND.mkv", "Harbour.Lights.S01E04.1080p.BluRay.x264-DEMAND.mkv", NULL
+	};
+	g_autofree gchar *dir = season_dir(fx, 1);
+	g_autofree gchar *double_path = g_build_filename(dir, "Harbour Lights (2024) - S01E03-E04 [WEB-DL 1080p].mkv", NULL);
+	g_autofree gchar *recycled = g_build_filename(fx->disk, ".axis-recycle", "series", SERIES_FOLDER, "Season 01",
+		"Harbour Lights (2024) - S01E03-E04 [WEB-DL 1080p].mkv", NULL);
+	g_autofree gchar *pair = NULL;
+	g_autofree gchar *text = NULL;
+	gint64 series = add_series(fx);
+	gint64 e3 = episode_id(fx, series, 1, 3);
+	gint64 e4 = episode_id(fx, series, 1, 4);
+	gint64 twin;
+	gint64 import_id;
+	guint64 twin_inode;
+
+	pair = g_strdup_printf("{%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT "}", e3, e4);
+	twin = linked_file(fx, series, "Harbour Lights (2024) - S01E03-E04 [WEB-DL 1080p].mkv", 128 * 1024, 1,
+		"webdl_1080p", pair);
+	twin_inode = inode_at(double_path);
+	write_download(fx, "Harbour.Lights.S01E03-E04.1080p.BluRay.x264-DEMAND", both);
+	import_id = request_import(fx, add_download(fx, series, "Harbour.Lights.S01E03-E04.1080p.BluRay.x264-DEMAND",
+		"nzo_both", pair));
+
+	/* S01E04's file cannot be placed: S01E03's is, and the double file
+	 * stays, linked to both. */
+	hook_set(fx, "temp", "S01E04", AXIS_IMPORT_HOOK_FAIL, 1);
+	assert_import(fx, import_id, "waiting/place_failed");
+	g_assert_cmpuint(inode_at(double_path), ==, twin_inode);
+	assert_qf(fx, "2", "SELECT count(*) FROM series_file_episode WHERE file_id = %" G_GINT64_FORMAT, twin);
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT, import_id);
+
+	/* Placed: the double file goes into the recycle folder. */
+	hook_set(fx, NULL, NULL, AXIS_IMPORT_HOOK_GO, 0);
+	assert_import(fx, import_id, "imported");
+	g_assert_false(g_file_test(double_path, G_FILE_TEST_EXISTS));
+	g_assert_cmpuint(inode_at(recycled), ==, twin_inode);
+	assert_qf(fx, "1", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT " AND state = 'kept'",
+		import_id);
+	assert_qf(fx, "0", "SELECT count(*) FROM series_file WHERE file_id = %" G_GINT64_FORMAT, twin);
+	assert_ep(fx, series, 1, 3, AXIS_TV_IN_LIBRARY, NULL);
+	assert_ep(fx, series, 1, 4, AXIS_TV_IN_LIBRARY, NULL);
+	text = q(fx, "SELECT coalesce(reason_text, '') FROM import WHERE id = %" G_GINT64_FORMAT, import_id);
+	g_assert_null(strstr(text, "stays"));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -6869,6 +6925,7 @@ main(int argc, char **argv)
 	ADD("/tv/import/blocked", test_import_blocked);
 	ADD("/tv/import/upgrade", test_import_upgrade);
 	ADD("/tv/import/keeps-double", test_import_keeps_double);
+	ADD("/tv/import/double-waits-for-all", test_import_double_waits_for_all);
 	ADD("/tv/import/resume-retires-what-was-decided", test_import_resume_retires_what_was_decided);
 	ADD("/tv/import/upgrade-of-a-brought-file", test_upgrade_of_brought);
 	ADD("/tv/import/pack-over-brought-files", test_pack_over_brought);
