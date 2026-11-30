@@ -9,7 +9,9 @@ A conversion run works through a list of files for you. By default, the
 files that would save the most come first; you can choose to start with the
 fullest disk instead. A series is kept together so that it finishes as a
 whole. Axis converts one file at a time by default, and each file is an
-ordinary conversion with its ten checks.
+ordinary conversion with its ten checks. A run you keep standing goes on
+after its list is done, and converts the files that arrive later, once each
+has settled.
 
 ## Before you begin
 
@@ -61,10 +63,14 @@ You need:
      size now.
 
    The order is fixed when the list is made.
-6. Select **Make the list**. Axis shows "The run is made: its list is being
+6. In **Files that arrive later**, decide whether to tick **Keep this run
+   standing: convert the files that arrive later too**. It is off by
+   default. See
+   [Keep a run standing for new files](#keep-a-run-standing-for-new-files).
+7. Select **Make the list**. Axis shows "The run is made: its list is being
    made now (this page follows it). Nothing is converted until you start
    it." The state is **Making the list**, then **Ready to start**.
-7. Read **Movies and series in this run**. Each row is a movie or a series,
+8. Read **Movies and series in this run**. Each row is a movie or a series,
    with **Rank**, **Files**, **Size now**, **After (estimated)**, **Saving
    (estimate)** and **Progress**.
    The list is in the order you chose. **After (estimated)** says where each
@@ -75,7 +81,7 @@ You need:
 
    ![The card Movies and series in this run: twelve movies and series ranked by estimated saving, each series one row with its episodes](images/10-run-list.png)
 
-8. Read **Space on each disk**. Each row is a disk with its **Size**,
+9. Read **Space on each disk**. Each row is a disk with its **Size**,
    **Used** and **Free now**, the **Files to convert** on it, their
    **Saving (estimate)**, **Free when done (estimate)**, and **Room to
    convert**. See
@@ -83,12 +89,12 @@ You need:
 
    ![The Space on each disk table of a run that is ready to start: Disk one has room for the next file, and Disk two is too full to convert on](images/10-run-space.png)
 
-9. Read **Files left out, and why**. Every file Axis looked at and would not
+10. Read **Files left out, and why**. Every file Axis looked at and would not
    convert is here with its reason, for example **Converted with this
    version already**, **Remembered as not worth it**, **Another
    conversion of it is in flight** or **Kept by hand: Axis does not replace this
    file**. The counts add up, so nothing disappears without a reason.
-10. In **Start, pause, cancel or limit this run**, under **Limits**, set
+11. In **Start, pause, cancel or limit this run**, under **Limits**, set
     what you want, and select **Save the limits**:
 
     | Limit | What it does |
@@ -99,7 +105,7 @@ You need:
     | **A time budget, in hours** | The run asks for nothing after this long. What is in flight finishes. |
     | **Only from (HH:MM)** and **Until (HH:MM)** | A daily window, in the server's local time, such as 22:00 to 06:00. |
 
-11. Choose how to start:
+12. Choose how to start:
 
     - **Start with trials**: each file is converted and checked, and the
       converted file is kept aside to be played. The library is not touched.
@@ -107,7 +113,7 @@ You need:
       the originals will be deleted") and select it. This button is offered
       only when the profile's current version is proven.
 
-12. Watch the run page. The card **Progress of this run** follows the run
+13. Watch the run page. The card **Progress of this run** follows the run
     while it works. It shows **State**, **Files**, **Movies and series
     finished**, **Saved so far** and **Files being converted or checked
     now**, with progress bars:
@@ -133,7 +139,7 @@ You need:
     sizes** compares what the converted files came to with what Axis
     estimated. After the run starts, **Space on each disk** also shows
     **Saved so far** on each disk and what is **Still to come (estimate)**.
-13. To control the run, use **Pause the run** (what is in flight finishes),
+14. To control the run, use **Pause the run** (what is in flight finishes),
     **Resume the run** and **Cancel the run**. To switch a trial run to
     replacing, after you proved the version, select **Replace originals
     from now on**. The files converted as trials are converted again as
@@ -367,6 +373,80 @@ understand: the original will be deleted**, and select **Replace the
 original**. Without the first tick, Axis refuses with "Kept by hand: Axis does not
 replace this file."
 
+## Keep a run standing for new files
+
+A standing run does not end when its list is done. It waits, and takes each
+movie or episode that arrives later in the library folders it looks at,
+whether Axis imported it or a scan found it. Each new file is decided by
+the same rules as the list: a file that is already efficient, of an HDR
+kind Axis skips, pinned or hard-linked, kept by hand, or that would not
+save the minimum is left out with its reason.
+
+A standing run converts files that no one looks at first, so it needs a
+proven profile version, and it replaces originals once you start it. To
+keep a run standing:
+
+1. Plan the run as in [Steps](#steps). In **Files that arrive later**, tick
+   **Keep this run standing: convert the files that arrive later too**.
+2. Choose a proven profile in **Convert with**. With a locked profile, Axis
+   refuses the run: "only a run with a proven version can stand".
+3. Select **Make the list**, read the list, and select **Start replacing
+   originals** with its confirmation ticked. A standing run does not offer
+   **Start with trials**.
+
+When every file of its list is done, the state is **Waiting for new files**
+and the run asks the workers for nothing. Axis looks for new files every
+15 minutes, and after each import. A new file is taken only once it has
+settled:
+
+- Its import is over, and so is any step by hand on it, such as a rename.
+- No file that its import replaced is still in the recycle folder, where you
+  could put it back.
+- Axis has probed it, and, for a TV file, identified it.
+- It has been in the library for the time that **Before a standing run
+  takes a new file, wait** sets (a day by default) since it was linked or
+  found. Until then, you still have the file exactly as it was downloaded if
+  you change your mind about the import.
+
+A file that is taken goes after every file of the list. An episode of a
+series in the list joins that series. The run then goes on by itself,
+unless another run is running: one run runs at a time, so it waits for that
+one. A file is decided once: a file you take out of the list stays out, and
+a file converted with this version, or left out, is not looked at again.
+Files kept by hand are left out of a standing run's new files, even when you
+ticked **Also convert files Axis keeps**: that choice covers the files kept
+when you made it.
+
+The card **Progress of this run** shows, under **New files**, when the run
+last looked, how many files it added, how many wait for the time a new file
+is left alone and when the first can be taken, and how many wait for
+something else. **Taken in later** says how many files the run added since
+its list was made, and how many of them it converted. On a file's row, the
+state says when it was added.
+
+One standing run takes the new files of each kind of library folder:
+movie, TV or other. Axis refuses a second standing run for a kind that a
+standing run already takes, so two runs never take the same file. A run
+that is cancelled or finished, or whose standing you switched off, takes no
+kind any more.
+
+Pausing, resuming, cancelling, the limits and **Take out of the run** work
+as for any run. A cap on files or on the saving counts the files added
+later too. When a cap is reached, or the time budget is used up, the run
+finishes. When conversion work is paused after a restart, the run asks for
+nothing until you select **Resume conversion work**.
+
+To stop taking new files, select **Switch standing off**. The run then ends
+when its list is done, as any run. You cannot switch standing on again, or
+on a run planned without it: plan a new standing run instead. Its list
+leaves out the files already converted with the version as **Converted with
+this version already**.
+
+If the run's profile version cannot replace files any more, for example
+because you made a new version of the profile, the run pauses itself and
+**Needs attention** says so. Make a new standing run with the current
+version, and cancel the old one.
+
 ## What the screen shows
 
 Axis stops a run by itself in a few cases and says why on the run page:
@@ -389,7 +469,9 @@ Axis stops a run by itself in a few cases and says why on the run page:
   the checks), the run asks for that file again. This does not count as a
   failure.
 
-Only one run runs at a time.
+Only one run runs at a time. A standing run that waits for new files is not
+running: you can start another run, and the standing run goes on with its
+new files when no other run is running.
 
 ## What can go wrong
 
@@ -408,6 +490,11 @@ Only one run runs at a time.
 | **Start replacing originals** is missing | The version is locked. "A run with a locked version makes trials until enough have passed, then pauses for you to prove it." |
 | "Conversion work has been paused since Axis started" | Select **Resume conversion work**. |
 | "Replacing originals needs the profile's current version: this run's is not, so it can only make trials." | Make a new run with the current version. |
+| "only a run with a proven version can stand" | Prove the profile ([Prove a conversion profile with trials](09-prove-a-profile-with-trials.md)), or plan the run without standing. |
+| "Conversion run N stands for the movie library folders already" (or TV, or other video) | One standing run takes the new files of each kind of library folder. Switch standing off on that run, or plan this one without standing. |
+| "A standing run replaces originals: start it replacing originals, or switch standing off to make trials with it." | Select **Start replacing originals** with the box ticked, or switch standing off first. |
+| A standing run says **Waiting for new files** and a file you added is not in the list | The file has not settled yet. **New files** says how many wait and for what. A file waits a day by default after it arrives. |
+| A standing run paused itself: "its profile version cannot replace files any more" | Make a new standing run with the profile's current version, and cancel this one. |
 | "The run paused itself." with "The verdict is unknown" or "The verdict is risky" | The playback verdict of a library folder no longer lets a replacement through. Follow the link to **Playback verdicts** to see which devices. When the verdict is safe again, or you accepted the unknown verdict ([Accept an unknown verdict](08-see-what-converting-would-save.md#accept-an-unknown-verdict)), resume the run. A risky verdict cannot be accepted. |
 
 ## Verified
@@ -435,4 +522,9 @@ Only one run runs at a time.
 - Only the files of runs whose list records the kind of each file count as
   results. A run planned before Axis recorded kinds keeps the estimates it
   was made with, and its converted files do not correct later estimates.
-- Planned and not built yet: a per-disk read limit, and standing runs.
+- Standing runs have run in the tests only, on generated libraries, with
+  imports, recycled duplicates and renames by hand written as the
+  database records them, and the tests standing in for the worker's
+  results. No standing run has taken a real import, and the run page has
+  not been looked at in a browser.
+- Planned and not built yet: a per-disk read limit.
