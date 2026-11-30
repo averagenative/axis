@@ -44,6 +44,11 @@
 #include "web/axis-web-place.h"
 #include "web/axis-web-ready.h"
 #include "web/axis-web-storage-private.h"
+#include "web/axis-web-limits.h"
+
+/* A picker's form of one item too many must reach the page, which refuses
+ * it in its own words (axis-web-limits.h). */
+G_STATIC_ASSERT(AXIS_WEB_MAX_FORM_FIELDS > AXIS_ACQUIRE_FORCE_PICK_MAX + 16);
 
 #define ADD axis_web_storage_add
 
