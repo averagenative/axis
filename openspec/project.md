@@ -208,7 +208,7 @@ The table lists each capability in `openspec/specs/` and what is planned beyond 
 | Migration | `arr-migration` (from Radarr and Sonarr) | Built; without a TheTVDB key a series comes over only through the strict check |
 | Players | `client-compatibility` | Built for Plex and Jellyfin |
 | Conversion | `space-estimate`, `conversion-profiles`, `conversion-arguments`, `conversion-execution`, `conversion-runs`, `worker-protocol` | Built for video; see the roadmap for what a run does not do yet |
-| Operations | `deployment`, `user-documentation` | Built; the guide is partly written |
+| Operations | `deployment`, `user-documentation` | Built; the guide has 23 pages and 21 images |
 | Planned | Music, books, audiobooks, games, a request portal, placement between disks, audio conversion, file preview | Not built |
 
 ## The 1.0 release
@@ -556,7 +556,7 @@ Three phrases are used with a fixed meaning:
 - An upgrade to the same name links the old file into `.axis-recycle` before the swap. If the import is then dismissed, or a placement fails after that link and is never retried, that recycled name has no removal time and stays until removed by hand. Nothing is lost: it is a second name of the old file.
 - Waiting imports, and imports left running for ten minutes by a job that gave up, are queued again by the movies' follow-up job, so only while the Movies module is on.
 - That media servers ignore the dot-names `.axis-partial-*` and `.axis-recycle` follows from their documented rules and was not checked against a running Plex or Jellyfin.
-- The naming scheme is the one both Plex and Jellyfin read: `Title (Year) {tmdb-N}/Title (Year) {tmdb-N}.ext` for movies and `Show (Year) {tvdb-N}/Season 01/Show (Year) - S01E01 - Title.ext` for series. It cannot express editions, and Jellyfin's `default` subtitle flag is not written.
+- The naming scheme is the one both Plex and Jellyfin read: `Title (Year) {tmdb-N}/Title (Year) {tmdb-N}.ext` for movies and `Show (Year) {tvdb-N}/Season 01/Show (Year) - S01E01 - Title.ext` for series. A file name carries an edition through the file format's `{edition}` token, written `{edition-Director's Cut}` after the folder's text, but a folder name never does. Jellyfin's `default` subtitle flag is not written.
 - The stop during a copy was tested with a real daemon for a movie only. The test needs strace and unprivileged namespaces, or it is skipped.
 - Notifications to media servers are recorded after an import is committed, so a crash between the two loses one. The servers' own scans are the backstop. Failures are retried five times over about half an hour and then dropped.
 

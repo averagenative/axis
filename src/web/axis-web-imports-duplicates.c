@@ -259,13 +259,20 @@ group_card(
 	}
 	ADD(table, body);
 	ADD(card, table);
-	if (group->href != NULL)
-		ADD(card, axis_web_browser_link(group->href, group->title_label));
-	if (admin && removable) {
-		g_autofree gchar *href = review_href(group);
+	if (group->href != NULL || (admin && removable)) {
+		HtmxDiv *links = htmx_div_new();
 
-		ADD(card, axis_web_browser_link(href, "Review the clean-up"));
-	} else if (admin) {
+		htmx_element_add_class(HTMX_ELEMENT(links), "actions");
+		if (group->href != NULL)
+			ADD(links, axis_web_browser_link(group->href, group->title_label));
+		if (admin && removable) {
+			g_autofree gchar *href = review_href(group);
+
+			ADD(links, axis_web_browser_link(href, "Review the clean-up"));
+		}
+		ADD(card, links);
+	}
+	if (admin && !removable) {
 		ADD(card, axis_web_storage_text("help", "No file of it can be removed now: each says why."));
 	}
 	return card;

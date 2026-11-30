@@ -663,7 +663,7 @@ test_offline_volume(Fixture *fx, gconstpointer data)
 	assert_contains(page.body, "<dd><a href=\"/library/files\">32</a></dd>");
 	assert_contains(page.body, "Offline: last known");
 	assert_contains(page.body, "Disk offline: </span><a href=\"/library/files?volume=2\">8 files</a>");
-	assert_contains(page.body, "(5.5" NBSP "KiB) on disk Disk B, which is Offline. They are counted as Axis last saw them");
+	assert_contains(page.body, "(5.5" NBSP "KiB) on the disk &quot;Disk B&quot;, which is Offline. They are counted as Axis last saw them");
 	assert_contains(page.body, "totals do not change while the disk is offline");
 	axis_test_reply_clear(&page);
 	page = get_as(fx, fx->viewer, "/analysis/space");

@@ -867,6 +867,36 @@ test_list_series(Fixture *fx, gconstpointer data)
 	g_assert_true(more);
 }
 
+/* Spec (conversion-runs): A film's file is a movie unit, listed under the
+ * film's title; a movie nothing identifies stays a file. */
+static void
+test_list_movie_title(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *order = NULL;
+	gint64 title_id;
+	gint64 identity;
+	gint64 file;
+	gint64 run;
+
+	movie(fx, "Lantern Hill (2001)", 20);
+	movie(fx, "Copper Road (2002)", 10);
+	settle(fx);
+	sql(fx, "INSERT INTO meta_title (kind, title, year, status, provider, provider_id, detail_fetched_at, name_keys)"
+		" VALUES ('film', 'Lantern Hill', 2001, 'released', 'fixture', 'test-lantern', now(), 'lanternhill')");
+	title_id = N(fx, "SELECT id FROM meta_title WHERE provider_id = 'test-lantern'");
+	sql(fx, "INSERT INTO library_identity (root_id, scope_hash, unit_kind, rel_path, state, confidence, title_id,"
+		" linked_how) VALUES (%" G_GINT64_FORMAT ", library_path_hash('Lantern Hill (2001)'), 'folder',"
+		" 'Lantern Hill (2001)', 'linked', 'sure', %" G_GINT64_FORMAT ", 'auto')", fx->movies, title_id);
+	identity = N(fx, "SELECT id FROM library_identity WHERE title_id = %" G_GINT64_FORMAT, title_id);
+	file = file_of(fx, fx->movies, "Lantern Hill (2001)/Lantern Hill (2001).mkv");
+	sql(fx, "INSERT INTO library_identity_file (file_id, identity_id, best, quality) VALUES (%" G_GINT64_FORMAT ", %"
+		G_GINT64_FORMAT ", false, 'webdl_1080p')", file, identity);
+
+	run = make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
+	order = unit_order(fx, run);
+	g_assert_cmpstr(order, ==, "movie:Lantern Hill,file:Copper Road (2002).mkv");
+}
+
 /* Spec (conversion-runs): Scopes.  Libraries chosen, and one series. */
 static void
 test_list_scopes(Fixture *fx, gconstpointer data)
@@ -4145,6 +4175,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/kept/other-reasons", Fixture, NULL, test_kept_other_reasons);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/list/ranked", Fixture, NULL, test_list_ranked);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/list/series", Fixture, NULL, test_list_series);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/list/movie-title", Fixture, NULL, test_list_movie_title);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/list/scopes", Fixture, NULL, test_list_scopes);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/list/lost", Fixture, NULL, test_lost_list);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/ask/one-at-a-time", Fixture, NULL, test_one_at_a_time);

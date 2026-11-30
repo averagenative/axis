@@ -332,7 +332,7 @@ list_done(
 		{ "Profile", AXIS_WEB_COL_NAME },
 		{ "Kind", AXIS_WEB_COL_TEXT },
 		{ "Origin", AXIS_WEB_COL_WIDE },
-		{ "Current version", AXIS_WEB_COL_NUMBER },
+		{ "Current version", AXIS_WEB_COL_WIDE },
 		{ "Locked or proven", AXIS_WEB_COL_STATE },
 		{ "Assigned to", AXIS_WEB_COL_WIDE },
 		{ "Estimated saving", AXIS_WEB_COL_WIDE },
