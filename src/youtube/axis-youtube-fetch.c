@@ -989,11 +989,17 @@ axis_youtube_run_fetch(
 		        " finished_at = now(), updated_at = now() WHERE video_id = $1::text AND job_id = $2::bigint", 5, params,
 		        NULL, &local)) {
 			/* The file is in the library and stays; the record could not say
-			 * so.  The job fails, and the next look at the folder finds it. */
-			g_warning("youtube: a video is in the library but its record could not be written: %s", local->message);
+			 * so.  The job fails, and the next look at the folder finds it.
+			 * (For an episode the file is in yt-dlp's folder: the record fails
+			 * as cut short, and the folder goes with the next sweep.) */
+			gboolean for_episode = f.video->for_episode;
+
+			g_warning("youtube: a video is %s but its record could not be written: %s", for_episode ?
+				"downloaded for an episode" : "in the library", local->message);
 			fetch_clear(&f);
-			g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_PERMANENT, "The video is in the library folder, "
-				"but Axis could not record that. Scan the folder to see it.");
+			g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_PERMANENT, for_episode ? "The video was "
+				"downloaded, but Axis could not record that. Pick it for the episode again." : "The video is in the "
+				"library folder, but Axis could not record that. Scan the folder to see it.");
 			return FALSE;
 		}
 	}

@@ -37,6 +37,7 @@ The scope (`scope-youtube-source`, section 2, option D, and section 9) chose to 
 - A video in the YouTube library is not moved into a series: it is refused for an episode.
 - The video id is not in the file's name, and YouTube is not, under a file format without `{-group}`.
 - The release parser does not know YouTube as a streaming service (the scope's "YT"): a profile rule cannot prefer or avoid it.
+- Two people picking one video for two episodes at the same moment: one fetch is queued (the built-in kind's claim of the video's record), the other grab is closed as not sent, and the video's words for what it was fetched for may name the other episode.
 - Not run against YouTube, Plex or Jellyfin. No test: two people picking for one episode at once (the claim's unique index decides, as for any grab), the daemon killed between the claim and the send (the follow-up settles a claim never handed over), a pick on read-only storage through the page (the aim's refusal is the Y1 check), the pages in a browser.
 
 ## Tests
