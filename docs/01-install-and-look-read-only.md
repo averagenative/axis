@@ -22,6 +22,18 @@ You need:
 Axis keeps its own PostgreSQL database in its own container. It does not
 read or change the databases of Radarr, Sonarr or Plex.
 
+## With Podman
+
+The commands on this page use `docker compose`. With Podman, replace
+`docker compose` with `podman compose`, and `docker pull` with `podman pull`.
+Compose names the project after the directory that holds `compose.yaml`. To
+choose another name, add the project-name flag before the command:
+`podman compose -p axis-first-look up -d` (Docker Compose accepts the same
+flag). Give every later `podman compose` command the same `-p` value, or it
+looks at a different project. If SELinux is enforcing on your host (Fedora),
+read the [SELinux note](../deploy/examples/compose/README.md#podman) before
+you start the stack.
+
 ## Steps
 
 1. Choose how you run Axis. For a first look, use the
@@ -52,10 +64,16 @@ read or change the databases of Radarr, Sonarr or Plex.
    level:
 
    ```sh
-   docker compose logs axis | grep "setup token"
+   docker compose logs --no-color --no-log-prefix axis | grep "one-time setup token" | tail -n 1
    ```
 
-   The token is the last word of the line.
+   The first start prints about a hundred lines at info level (one for each
+   database migration and each default schedule). The token line is the only
+   one that has `WARNING` after its time stamp, and it says "no account
+   exists yet". The token is the last word of the line. The two options turn
+   off the colour and the container-name prefix that Compose adds. Without
+   them, a pipe can hand you a token that ends in a colour code, which
+   `/setup` does not accept.
 
 4. Open `http://127.0.0.1:7800/setup`. The page is titled **Set up Axis**.
    Enter the **Setup token**, choose a **Username** (letters, digits, `.`,
@@ -64,12 +82,13 @@ read or change the databases of Radarr, Sonarr or Plex.
 
    ![The Set up Axis page with a made-up setup token, the username admin and both password fields filled in, above the Create administrator button](images/01-setup.png)
 
-5. Log in with **Log in**. Axis opens the dashboard. The dashboard has a
-   **Still needed before Axis can download** card, which lists what is
+5. Look at the dashboard. Creating the administrator logs you in, so Axis
+   opens the dashboard without asking for the password again. The dashboard
+   has a **Still needed before Axis can download** card, which lists what is
    still needed before Axis can find, download and import a movie.
 
 6. Confirm that storage is read-only. Open **System**, then **Settings**,
-   and find the **Storage** card. **Read-only storage** is on. While it is
+   and find the **Disks settings** card. **Read-only storage** is on. While it is
    on, Axis changes nothing on any disk.
 
    There is one exception. Axis recognizes a disk by a small marker file,
@@ -129,9 +148,11 @@ already on disk** (optional). You do not need any of them to look at your librar
 - The Compose, full-stack, Traefik, Quadlet and `podman run` examples run
   for real under Podman (`make check-examples`). The Kubernetes manifests
   run on kind.
-- The tag-triggered image workflow has never run. The first image is
-  published when the tag `v0.1.0-rc2` is pushed and its workflow run
-  finishes. Until then, you build the image from a checkout.
+- The image is published, and `docker pull ghcr.io/averagenative/axis:0.1.0-rc2`
+  (or `podman pull`) works, so you don't need to build it from a checkout.
+  A published image can be older than the source in the repository: a page
+  or a message that this guide names can differ from the image you pull. If
+  the two differ, build the image from your checkout with `make container`.
 - Adding a disk that is mounted read-only (the change
   `add-volume-read-only`) is built and tested on generated data. It has not
   been seen on a real server. The example checks add a first disk through

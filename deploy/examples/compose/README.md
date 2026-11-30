@@ -34,9 +34,19 @@ In `compose.yaml`, every line to change is marked `EDIT`:
   media that other users may read (mode `r-x` for others); for media only
   your own user can read, see [User and
   group](../../README.md#user-and-group).
-- **SELinux enforcing** (Fedora): a bind mount of your disks is refused to
-  the container unless `label=disable` is added to the service's
-  `security_opt` ([SELinux](../../README.md#selinux)).
+- **SELinux enforcing** (Fedora): every bind mount is refused to a container
+  unless it is labelled, and that includes the secret files, not only your
+  disks. Uncomment `# - label=disable` under `security_opt` in **every**
+  service (`axis`, `worker` and `postgres`), not only in `axis`
+  ([SELinux](../../README.md#selinux)). If you miss one, the symptom is
+  this: `postgres` restarts over and over, its log says `Permission denied`
+  for `/run/secrets/axis_db_password`, and `axis` stays in the `Created`
+  state because it waits for a healthy database.
+- **The commands**: use `podman compose` where this page says `docker
+  compose`, and `podman pull` where it says `docker pull`. To name the
+  Compose project yourself, put `-p` before the command (`podman compose -p
+  axis up -d`) and give every later command the same `-p`. Without it,
+  Compose names the project after this directory.
 - `podman compose` may print `Could not find mount at destination
   "/var/run/postgresql"` for the database. It is harmless: the directory is
   a tmpfs the container makes itself.
@@ -69,9 +79,12 @@ In `compose.yaml`, every line to change is marked `EDIT`:
 3. Create the first administrator, one of two ways:
 
    - **From the log.** Axis prints a one-time setup token at warning level.
-     Run `docker compose logs axis | grep "setup token"`, open
+     Run `docker compose logs --no-color --no-log-prefix axis | grep
+     "one-time setup token" | tail -n 1`, open
      `http://127.0.0.1:7800/setup`, and enter the token, which is the last
-     word of that line.
+     word of that line. The line is the only one marked `WARNING` among the
+     first start's roughly one hundred `INFO` lines. Without `--no-color`,
+     the line can end in a colour code that `/setup` does not accept.
    - **From a secret file** (no log reading). Before the first start, put the
      password (at least 10 characters) in `secrets/axis_admin_password`, and
      uncomment the three `axis_admin_password` lines and the two
@@ -80,7 +93,7 @@ In `compose.yaml`, every line to change is marked `EDIT`:
      you can then remove the lines and the file. Log in at
      `http://127.0.0.1:7800/login` as `admin` with that password.
 
-4. Add your disks. In Axis, open **Disks**, enter `/media/disk1`, select
+4. Add your disks. In Axis, open **Library**, then **Disks**, enter `/media/disk1`, select
    **Look at this directory**, and confirm. Then add the disk's movie and TV
    folders as library folders. The disk is mounted read-only and has no marker
    yet, so Axis writes nothing to it and recognises it by its filesystem's

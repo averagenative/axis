@@ -156,7 +156,8 @@ Each notice goes away by itself when you add the key, or when a later
 reading of the capabilities works. See
 [See what needs your attention](19-see-what-needs-your-attention.md).
 
-To try a search, open **Indexers**, then **Search every indexer**. In **Look
+To try a search, open **Indexers**. The **Search every indexer** card
+appears once you have added at least one indexer. In it, in **Look
 for**, pick **A movie**, enter a title in **Title or words**, and select
 **Search every indexer**. The page lists each release
 with its indexer, size and age, and what each indexer answered.
