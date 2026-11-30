@@ -285,7 +285,7 @@ link_file(
 	g_autofree gchar *by = axis_movies_text_cut(linked->hand_how != NULL && linked->hand_by != NULL ? linked->hand_by :
 		target->grab_by, 200);
 	const gchar *how = linked->hand_how != NULL ? linked->hand_how : target->grab_bound ? "forced" : NULL;
-	const gchar *params[9];
+	const gchar *params[11];
 
 	params[0] = file;
 	params[1] = movie;
@@ -300,12 +300,16 @@ link_file(
 	 * other import's link is the import's. */
 	params[7] = how;
 	params[8] = how != NULL ? by : NULL;
+	/* A link put back as it was: when the hand made it, and why it is kept. */
+	params[9] = how != NULL ? linked->hand_at : NULL;
+	params[10] = how != NULL ? linked->kept_how : NULL;
 	/* An import's link wins over identification's (which made the row, if
 	 * any, from an identity: that is taken off it, and the identity is looked
 	 * at again on the next run, where the import is its evidence). */
 	if (!axis_db_conn_exec(conn, "INSERT INTO movie_file (file_id, movie_id, quality, linked_by, import_id, release_name,"
-	        " quality_text, hand_how, hand_by, hand_at, kept) VALUES ($1::bigint, $2::bigint, $3, $4, $5::bigint, $6,"
-	        " $7, $8::text, $9::text, CASE WHEN $8::text IS NOT NULL THEN now() END, $8::text IS NOT NULL)"
+	        " quality_text, hand_how, hand_by, hand_at, kept, kept_how) VALUES ($1::bigint, $2::bigint, $3, $4, $5::bigint,"
+	        " $6, $7, $8::text, $9::text, CASE WHEN $8::text IS NOT NULL THEN coalesce($10::timestamptz, now()) END,"
+	        " $8::text IS NOT NULL, $11::text)"
 	        " ON CONFLICT (file_id) DO UPDATE SET movie_id = EXCLUDED.movie_id, quality = EXCLUDED.quality,"
 	        " linked_at = now(), linked_by = EXCLUDED.linked_by, import_id = EXCLUDED.import_id,"
 	        " release_name = EXCLUDED.release_name, quality_text = EXCLUDED.quality_text, identity_id = NULL,"
@@ -319,7 +323,8 @@ link_file(
 	        " hand_by = CASE WHEN EXCLUDED.hand_how IS NOT NULL THEN EXCLUDED.hand_by ELSE movie_file.hand_by END,"
 	        " hand_at = coalesce(EXCLUDED.hand_at, movie_file.hand_at),"
 	        " kept = EXCLUDED.kept OR movie_file.kept,"
-	        " kept_how = CASE WHEN EXCLUDED.hand_how IS NULL THEN movie_file.kept_how END", 9, params, NULL, error) ||
+	        " kept_how = CASE WHEN EXCLUDED.hand_how IS NULL THEN movie_file.kept_how ELSE EXCLUDED.kept_how END", 11,
+	        params, NULL, error) ||
 	    /* An import by Axis of a file at a path a person unlinked by hand is a
 	     * new file: that decision does not hold for it. */
 	    !axis_library_hand_unlink_clear(conn, linked->library_file_id, error) ||
@@ -683,7 +688,8 @@ file_link(
 	*link_out = NULL;
 	params[0] = movie;
 	params[1] = file;
-	if (!axis_db_conn_exec(conn, "SELECT quality, release_name, hand_how, hand_by, kept FROM movie_file"
+	if (!axis_db_conn_exec(conn, "SELECT quality, release_name, hand_how, hand_by, kept, hand_at::text,"
+	        " kept_how FROM movie_file"
 	        " WHERE movie_id = $1::bigint AND file_id = $2::bigint", 2, params, &row, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) == 0)
@@ -696,6 +702,8 @@ file_link(
 	link->hand_how = row_text(row, 0, 2);
 	link->hand_by = row_text(row, 0, 3);
 	axis_db_result_get_boolean(row, 0, 4, &link->kept);
+	link->hand_at = row_text(row, 0, 5);
+	link->kept_how = row_text(row, 0, 6);
 	*link_out = link;
 	return TRUE;
 }

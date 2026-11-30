@@ -1164,11 +1164,11 @@ link_file(
 	g_autofree gchar *quality_text = axis_tv_text_cut(linked->quality_text, 1000);
 	/* A file a person assigned by hand is theirs; else the file of a grab by
 	 * force is the person's who forced it. */
-	g_autofree gchar *by = axis_tv_text_cut(linked->hand_how != NULL && linked->hand_by != NULL ? linked->hand_by :
+	g_autofree gchar *by = axis_tv_text_cut(linked->hand_how != NULL ? linked->hand_by :
 		target->grab_by != NULL ? target->grab_by : linked->user, 200);
 	gboolean forced = target->grab_bound && linked->unit != NULL && linked->unit->by_hand;
 	const gchar *how = linked->hand_how != NULL ? linked->hand_how : forced ? "forced" : NULL;
-	const gchar *params[9];
+	const gchar *params[11];
 	guint i;
 
 	if (ids == NULL || ids->len == 0) {
@@ -1191,9 +1191,13 @@ link_file(
 	 * ("assigned").  Any other import's link is the import's. */
 	params[7] = how;
 	params[8] = how != NULL ? by : NULL;
+	/* A link put back as it was: when the hand made it, and why it is kept. */
+	params[9] = how != NULL ? linked->hand_at : NULL;
+	params[10] = how != NULL ? linked->kept_how : NULL;
 	if (!axis_db_conn_exec(conn, "INSERT INTO series_file (file_id, series_id, quality, release_name, quality_text,"
-	        " import_id, linked_by, hand_how, hand_by, hand_at, kept) VALUES ($1::bigint, $2::bigint, $3, $4, $5,"
-	        " $6::bigint, $7, $8, $9, CASE WHEN $8::text IS NOT NULL THEN now() END, $8::text IS NOT NULL)"
+	        " import_id, linked_by, hand_how, hand_by, hand_at, kept, kept_how) VALUES ($1::bigint, $2::bigint, $3, $4, $5,"
+	        " $6::bigint, $7, $8, $9, CASE WHEN $8::text IS NOT NULL THEN coalesce($10::timestamptz, now()) END,"
+	        " $8::text IS NOT NULL, $11::text)"
 	        " ON CONFLICT (file_id) DO UPDATE SET series_id = EXCLUDED.series_id, quality = EXCLUDED.quality,"
 	        " release_name = EXCLUDED.release_name, quality_text = EXCLUDED.quality_text, import_id = EXCLUDED.import_id,"
 	        " identity_id = NULL, resolution = NULL, linked_by = EXCLUDED.linked_by, linked_at = now(),"
@@ -1204,8 +1208,8 @@ link_file(
 	        " hand_at = coalesce(EXCLUDED.hand_at, series_file.hand_at), kept = EXCLUDED.kept OR series_file.kept,"
 	        /* Kept because it was brought over only while the stamp stays the
 	         * bringing over's (0073_arr_brought_kept.sql). */
-	        " kept_how = CASE WHEN EXCLUDED.hand_how IS NULL THEN series_file.kept_how END", 9,
-	        params, NULL, error))
+	        " kept_how = CASE WHEN EXCLUDED.hand_how IS NULL THEN series_file.kept_how ELSE EXCLUDED.kept_how END",
+	        11, params, NULL, error))
 		return FALSE;
 	params[1] = array->str;
 	/* An import by Axis of a file at a path a person unlinked by hand is a new
@@ -1672,7 +1676,8 @@ file_link(
 	*link_out = NULL;
 	params[0] = series;
 	params[1] = file;
-	if (!axis_db_conn_exec(conn, "SELECT quality, release_name, hand_how, hand_by, kept FROM series_file"
+	if (!axis_db_conn_exec(conn, "SELECT quality, release_name, hand_how, hand_by, kept, hand_at::text,"
+	        " kept_how FROM series_file"
 	        " WHERE series_id = $1::bigint AND file_id = $2::bigint", 2, params, &row, error) ||
 	    !axis_db_conn_exec(conn, "SELECT e.id FROM series_file_episode x JOIN series_episode e ON e.id = x.episode_id"
 	        " WHERE x.file_id = $2::bigint AND e.series_id = $1::bigint AND e.gone_at IS NULL"
@@ -1688,6 +1693,8 @@ file_link(
 	link->hand_how = row_text(row, 0, 2);
 	link->hand_by = row_text(row, 0, 3);
 	axis_db_result_get_boolean(row, 0, 4, &link->kept);
+	link->hand_at = row_text(row, 0, 5);
+	link->kept_how = row_text(row, 0, 6);
 	for (i = 0; i < axis_db_result_get_n_rows(episodes); i++) {
 		gint64 id = row_int(episodes, i, 0, 0);
 

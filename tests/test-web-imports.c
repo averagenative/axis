@@ -42,6 +42,7 @@
 #include "import/axis-import-private.h"
 #include "indexer/axis-indexer.h"
 #include "indexer/axis-indexer-prowlarr.h"
+#include "library/axis-library-keep.h"
 #include "meta/axis-meta.h"
 #include "modules/movies/axis-movies.h"
 #include "modules/tv/axis-tv.h"
@@ -3787,7 +3788,9 @@ test_restore(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Put this file back?");
 	assert_contains(reply.body, "Goes back to");
 	assert_contains(reply.body, "films/Hearth (1995) {tmdb-6001}/Hearth (1995) {tmdb-6001} [HDTV 720p].mkv");
-	assert_contains(reply.body, "as a link made by hand by you");
+	/* An ordinary import's file comes back ordinary, and the page says so. */
+	assert_contains(reply.body, "as it was when it was removed: an ordinary link, not kept by hand");
+	assert_lacks(reply.body, "made by hand by you");
 	g_free(digest);
 	digest = digest_of(reply.body);
 	axis_test_reply_clear(&reply);
@@ -3888,9 +3891,11 @@ test_restore(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(report.recovered, ==, 1);
 	assert_qf(fx, "restored", "SELECT state FROM import_recycle WHERE id = %" G_GINT64_FORMAT, row);
 	assert_qf(fx, "2", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, hearth);
-	assert_qf(fx, "linked|root|true|hdtv_720p|B.x264-GRP", "SELECT mf.hand_how || '|' || mf.hand_by || '|' ||"
-		" mf.kept::text || '|' || mf.quality || '|' || mf.release_name FROM movie_file mf JOIN library_file lf"
-		" ON lf.id = mf.file_id WHERE lf.inode = %" G_GUINT64_FORMAT " AND lf.state = 'present'", poor_inode);
+	/* The recovered link has the standing the file had: an ordinary import's. */
+	assert_qf(fx, "-|false|-|hdtv_720p|B.x264-GRP", "SELECT coalesce(mf.hand_how, '-') || '|' || mf.kept::text || '|' ||"
+		" coalesce(mf.kept_how, '-') || '|' || mf.quality || '|' || mf.release_name FROM movie_file mf JOIN"
+		" library_file lf ON lf.id = mf.file_id WHERE lf.inode = %" G_GUINT64_FORMAT " AND lf.state = 'present'",
+		poor_inode);
 	assert_qf(fx, "true", "SELECT (text LIKE 'root put a removed duplicate back from the recycle folder%%')::text"
 		" FROM movie_event WHERE kind = 'hand_link' AND text LIKE '%%put a removed duplicate back%%'");
 	reply = get_as(fx, fx->viewer, "/duplicates/recycled");
@@ -3971,6 +3976,143 @@ test_restore(Fixture *fx, gconstpointer data)
 }
 
 
+/* A film's poor file removed on the Duplicates page: the recycle row. */
+static gint64
+remove_poor(
+	Fixture     *fx,
+	gint64       movie,
+	gint64       poor
+){
+	g_autofree gchar *review = g_strdup_printf("/duplicates/review?module=movies&owner=%" G_GINT64_FORMAT "&item=0",
+		movie);
+	g_autofree gchar *token = NULL;
+	g_autofree gchar *form = NULL;
+	AxisTestReply reply;
+
+	token = review_digest(fx, movie);
+	form = g_strdup_printf("module=movies&owner=%" G_GINT64_FORMAT "&item=0&digest=%s&remove_%" G_GINT64_FORMAT "=yes",
+		movie, token, poor);
+	reply = post_as(fx, fx->admin, review, "/duplicates/remove", form);
+	if (reply.status != 303)
+		g_error("expected a redirect, got %u:\n%s", reply.status, reply.body);
+	axis_test_reply_clear(&reply);
+	return qi(fx, "SELECT id FROM import_recycle WHERE state = 'kept' ORDER BY id DESC LIMIT 1");
+}
+
+/* The row put back by "root": its review, then the put back.  The review's
+ * words of how it is linked are returned. */
+static gchar *
+put_back(
+	Fixture *fx,
+	gint64   row
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisImportRestore) preview = NULL;
+	g_autoptr(AxisImportRestore) after = NULL;
+	AxisImportRestoreOutcome outcome = AXIS_IMPORT_RESTORE_REFUSED;
+	gchar *standing;
+
+	g_assert_true(axis_import_restore_preview(fx->import, row, &preview, &error));
+	g_assert_no_error(error);
+	g_assert_null(preview->refused);
+	standing = g_strdup(preview->link_standing);
+	g_assert_true(axis_import_restore(fx->import, row, preview->digest, "root", &outcome, &after, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(outcome, ==, AXIS_IMPORT_RESTORE_DONE);
+	return standing;
+}
+
+/*
+ * by-hand, after the owner's decision on standing: a file put back gets the
+ * standing its link had when it was removed.  An ordinary import's file comes
+ * back not kept by hand; one linked by hand by another person comes back with
+ * that person's facts, not those of the one who puts it back; one brought
+ * over comes back brought over; a row that stored no standing comes back
+ * ordinary, and the review says so.
+ */
+static void
+test_restore_standing(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *standing = NULL;
+	g_autofree gchar *path = NULL;
+	gint64 good = 0;
+	gint64 poor = 0;
+	gint64 movie;
+	gint64 row;
+	guint64 inode;
+
+	/* An ordinary import's file. */
+	movie = two_files(fx, "107", "Hearth (1995) {tmdb-6001}", FALSE, &good, &poor);
+	path = path_of(fx, poor);
+	inode = inode_of(path);
+	row = remove_poor(fx, movie, poor);
+	assert_qf(fx, "false||||", "SELECT link_kept::text || '|' || coalesce(link_kept_how, '') || '|' ||"
+		" coalesce(link_hand_how, '') || '|' || coalesce(link_hand_by, '') || '|' || coalesce(link_hand_at::text, '')"
+		" FROM import_recycle WHERE id = %" G_GINT64_FORMAT, row);
+	standing = put_back(fx, row);
+	g_assert_cmpstr(standing, ==, "as it was when it was removed: an ordinary link, not kept by hand");
+	assert_qf(fx, "false|false|false|-|-|-", "SELECT " AXIS_LIBRARY_SQL_FILE_KEPT_BY_HAND("lf.id") "::text || '|' ||"
+		" mf.kept::text || '|' || " AXIS_LIBRARY_SQL_FILE_BROUGHT("lf.id") "::text || '|' ||"
+		" coalesce(mf.hand_how, '-') || '|' || coalesce(mf.hand_by, '-') || '|' || coalesce(mf.hand_at::text, '-')"
+		" FROM movie_file mf JOIN library_file lf ON lf.id = mf.file_id WHERE lf.inode = %" G_GUINT64_FORMAT
+		" AND lf.state = 'present' AND mf.movie_id = %" G_GINT64_FORMAT, inode, movie);
+	g_clear_pointer(&standing, g_free);
+	g_clear_pointer(&path, g_free);
+
+	/* Linked by hand by another person: their facts come back, not root's. */
+	movie = two_files(fx, "108", "Rokan (1998) {tmdb-6002}", FALSE, &good, &poor);
+	path = path_of(fx, poor);
+	inode = inode_of(path);
+	exec(fx, "UPDATE movie_file SET hand_how = 'linked', hand_by = 'mina',"
+		" hand_at = '2026-03-04 05:06:07+00', kept = true WHERE file_id = %" G_GINT64_FORMAT, poor);
+	row = remove_poor(fx, movie, poor);
+	assert_qf(fx, "true|linked|mina", "SELECT link_kept::text || '|' || link_hand_how || '|' || link_hand_by"
+		" FROM import_recycle WHERE id = %" G_GINT64_FORMAT, row);
+	standing = put_back(fx, row);
+	g_assert_cmpstr(standing, ==, "as it was when it was removed: a link made by hand by mina, kept by hand");
+	assert_qf(fx, "true|linked|mina|2026-03-04 05:06:07+00|true", "SELECT " AXIS_LIBRARY_SQL_FILE_KEPT_BY_HAND("lf.id")
+		"::text || '|' || mf.hand_how || '|' || mf.hand_by || '|' || (mf.hand_at AT TIME ZONE 'UTC')::text || '+00|'"
+		" || mf.kept::text FROM movie_file mf JOIN library_file lf ON lf.id = mf.file_id WHERE lf.inode = %"
+		G_GUINT64_FORMAT " AND lf.state = 'present' AND mf.movie_id = %" G_GINT64_FORMAT, inode, movie);
+	g_clear_pointer(&standing, g_free);
+	g_clear_pointer(&path, g_free);
+
+	/* Brought over by migration. */
+	movie = two_files(fx, "109", "Colliery (2004) {tmdb-6004}", FALSE, &good, &poor);
+	path = path_of(fx, poor);
+	inode = inode_of(path);
+	exec(fx, "UPDATE movie_file SET hand_how = 'brought', hand_by = 'root',"
+		" hand_at = now(), kept = true, kept_how = 'brought' WHERE file_id = %" G_GINT64_FORMAT, poor);
+	row = remove_poor(fx, movie, poor);
+	standing = put_back(fx, row);
+	g_assert_cmpstr(standing, ==, "as it was when it was removed: brought over from another app, so not upgraded "
+		"automatically");
+	assert_qf(fx, "false|true|brought|brought", "SELECT " AXIS_LIBRARY_SQL_FILE_KEPT_BY_HAND("lf.id")
+		"::text || '|' || " AXIS_LIBRARY_SQL_FILE_BROUGHT("lf.id") "::text || '|' || mf.hand_how || '|' || mf.kept_how"
+		" FROM movie_file mf JOIN library_file lf ON lf.id = mf.file_id WHERE lf.inode = %" G_GUINT64_FORMAT
+		" AND lf.state = 'present' AND mf.movie_id = %" G_GINT64_FORMAT, inode, movie);
+	g_clear_pointer(&standing, g_free);
+	g_clear_pointer(&path, g_free);
+
+	/* A row recycled before the standing was stored: ordinary, and the
+	 * review says why. */
+	movie = two_files(fx, "110", "Thistle (1981) {tmdb-6005}", FALSE, &good, &poor);
+	path = path_of(fx, poor);
+	inode = inode_of(path);
+	exec(fx, "UPDATE movie_file SET hand_how = 'linked', hand_by = 'mina', hand_at = now(),"
+		" kept = true WHERE file_id = %" G_GINT64_FORMAT, poor);
+	row = remove_poor(fx, movie, poor);
+	exec(fx, "UPDATE import_recycle SET link_kept = NULL, link_kept_how = NULL, link_hand_how = NULL,"
+		" link_hand_by = NULL, link_hand_at = NULL WHERE id = %" G_GINT64_FORMAT, row);
+	standing = put_back(fx, row);
+	assert_contains(standing, "did not record how it was linked");
+	assert_contains(standing, "an ordinary link, not kept by hand");
+	assert_qf(fx, "false|-", "SELECT " AXIS_LIBRARY_SQL_FILE_KEPT_BY_HAND("lf.id") "::text || '|' ||"
+		" coalesce(mf.hand_how, '-') FROM movie_file mf JOIN library_file lf ON lf.id = mf.file_id"
+		" WHERE lf.inode = %" G_GUINT64_FORMAT " AND lf.state = 'present' AND mf.movie_id = %" G_GINT64_FORMAT,
+		inode, movie);
+}
+
 /* A video file of the series folder @rel, scanned and analysed, linked to
  * @series' episodes @episodes ("1,2", numbers of season 1): its id. */
 static gint64
@@ -4027,7 +4169,11 @@ test_restore_double(Fixture *fx, gconstpointer data)
 	guint64 inode = inode_of(place);
 	gint64 row;
 
-	/* S01E02 keeps a file of its own, so the double may go from S01E01. */
+	/* S01E02 keeps a file of its own, so the double may go from S01E01.  The
+	 * double was assigned by hand by another person, who is not the one who
+	 * puts it back. */
+	exec(fx, "UPDATE series_file SET hand_how = 'assigned', hand_by = 'mina', hand_at = '2026-03-04 05:06:07+00',"
+		" kept = true WHERE file_id = %" G_GINT64_FORMAT, double_file);
 	series_file(fx, series, "Harbour Lights (2024)/Season 01/second.mkv", EPISODE_LINE, "2", 43);
 	reply = get_as(fx, fx->admin, review);
 	g_assert_cmpuint(reply.status, ==, 200);
@@ -4052,9 +4198,11 @@ test_restore_double(Fixture *fx, gconstpointer data)
 	g_assert_no_error(error);
 	g_assert_cmpint(outcome, ==, AXIS_IMPORT_RESTORE_DONE);
 	g_assert_cmpuint(inode_of(place), ==, inode);
-	/* Linked to both episodes again, as a link made by hand. */
-	assert_qf(fx, "1,2|linked|webdl_1080p", "SELECT string_agg(e.number::text, ',' ORDER BY e.number) || '|' ||"
-		" min(sf.hand_how) || '|' || min(sf.quality) FROM library_file lf JOIN series_file sf ON sf.file_id = lf.id"
+	/* Linked to both episodes again, as it was: assigned by mina, not by root. */
+	assert_qf(fx, "1,2|assigned|mina|2026-03-04 05:06:07+00|true|webdl_1080p", "SELECT string_agg(e.number::text, ','"
+		" ORDER BY e.number) || '|' || min(sf.hand_how) || '|' || min(sf.hand_by) || '|' ||"
+		" (min(sf.hand_at) AT TIME ZONE 'UTC')::text || '+00|' || bool_and(sf.kept)::text || '|' || min(sf.quality)"
+		" FROM library_file lf JOIN series_file sf ON sf.file_id = lf.id"
 		" JOIN series_file_episode x ON x.file_id = lf.id JOIN series_episode e ON e.id = x.episode_id"
 		" WHERE lf.inode = %" G_GUINT64_FORMAT " AND lf.state = 'present'", inode);
 	assert_qf(fx, "1", "SELECT count(*) FROM series_file WHERE file_id = %" G_GINT64_FORMAT, first);
@@ -4087,6 +4235,7 @@ main(int argc, char **argv)
 	ADD("/web/imports/by-hand/rename", test_rename);
 	ADD("/web/imports/by-hand/restore", test_restore);
 	ADD("/web/imports/by-hand/restore-double", test_restore_double);
+	ADD("/web/imports/by-hand/restore-standing", test_restore_standing);
 #undef ADD
 	return g_test_run();
 }

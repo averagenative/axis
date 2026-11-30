@@ -59,6 +59,7 @@ axis_import_restore_free(AxisImportRestore *restore)
 	g_free(restore->recycle_path);
 	g_free(restore->original_path);
 	g_free(restore->link_label);
+	g_free(restore->link_standing);
 	g_free(restore->unlinked_why);
 	g_free(restore->refused);
 	g_free(restore->digest);
@@ -86,6 +87,14 @@ typedef struct
 	gchar    *release;
 	gchar    *volume_name;
 	gchar    *restored_by;
+	/* The standing its link had (0091_restore_standing.sql): @standing is
+	 * whether it was stored; without it, it goes back as an ordinary link. */
+	gboolean  standing;
+	gboolean  kept;
+	gchar    *kept_how;
+	gchar    *hand_how;
+	gchar    *hand_by;
+	gchar    *hand_at;
 	/* Its library folder, found by the place: the longest one of its disk
 	 * that holds it (never a downloads folder). */
 	gint64    root_id;
@@ -108,6 +117,10 @@ recycled_free(Recycled *r)
 	g_free(r->release);
 	g_free(r->volume_name);
 	g_free(r->restored_by);
+	g_free(r->kept_how);
+	g_free(r->hand_how);
+	g_free(r->hand_by);
+	g_free(r->hand_at);
 	g_free(r->root_path);
 	g_free(r->rel);
 	g_free(r);
@@ -145,7 +158,8 @@ read_row(
 	g_autofree gchar *sql = g_strdup_printf("SELECT c.id, c.volume_id, c.original_path, c.recycle_path, c.inode,"
 		" c.size, c.state, c.label, coalesce(" US("c.remove_after") ", 0),"
 		" coalesce(c.remove_after > clock_timestamp() + $2::bigint * interval '1 second', false), c.owner_module, c.owner_id,"
-		" array_to_string(c.owner_items, ','), c.link_quality, c.link_release, v.name, c.restored_by"
+		" array_to_string(c.owner_items, ','), c.link_quality, c.link_release, v.name, c.restored_by,"
+		" c.link_kept, c.link_kept_how, c.link_hand_how, c.link_hand_by, c.link_hand_at::text"
 		" FROM import_recycle c LEFT JOIN volume v ON v.id = c.volume_id"
 		" WHERE c.id = $1::bigint AND c.label IS NOT NULL AND c.import_id IS NULL%s",
 		lock ? " FOR UPDATE OF c" : "");
@@ -180,6 +194,13 @@ read_row(
 	r->release = text_at(rows, 0, 14);
 	r->volume_name = text_at(rows, 0, 15);
 	r->restored_by = text_at(rows, 0, 16);
+	r->standing = !axis_db_result_is_null(rows, 0, 17);
+	if (r->standing)
+		axis_db_result_get_boolean(rows, 0, 17, &r->kept);
+	r->kept_how = text_at(rows, 0, 18);
+	r->hand_how = text_at(rows, 0, 19);
+	r->hand_by = text_at(rows, 0, 20);
+	r->hand_at = text_at(rows, 0, 21);
 	/* Its library folder, by its place. */
 	volume = axis_import_int_text(r->volume_id);
 	params[0] = volume;
@@ -268,6 +289,24 @@ link_of(
 		l->label = g_strdup(l->target->label);
 	}
 	return TRUE;
+}
+
+/* How the file is linked when it goes back, in words (the review, the result
+ * and the title's history say the same): the standing its link had when it was
+ * removed, or, when that was not recorded, an ordinary link. */
+static gchar *
+standing_words(const Recycled *r)
+{
+	if (!r->standing)
+		return g_strdup("as an ordinary link, not kept by hand (Axis did not record how it was linked when it was "
+			"removed)");
+	if (g_strcmp0(r->hand_how, "brought") == 0)
+		return g_strdup("as it was when it was removed: brought over from another app, so not upgraded "
+			"automatically");
+	if (r->hand_how != NULL)
+		return g_strdup_printf("as it was when it was removed: a link made by hand%s%s, kept by hand",
+			r->hand_by != NULL ? " by " : "", r->hand_by != NULL ? r->hand_by : "");
+	return g_strdup("as it was when it was removed: an ordinary link, not kept by hand");
 }
 
 /* ── The look on disk ───────────────────────────────────────────── */
@@ -383,6 +422,7 @@ review(
 	out->size = r->size;
 	out->remove_after_us = r->remove_after_us;
 	out->link_label = g_strdup(l->label);
+	out->link_standing = l->label != NULL ? standing_words(r) : NULL;
 	out->unlinked_why = g_strdup(l->why);
 	if (g_strcmp0(r->state, "restored") == 0)
 		out->refused = g_strdup_printf("It was put back already%s%s.", r->restored_by != NULL ? ", by " : "",
@@ -432,9 +472,9 @@ review(
 			out->refused = g_strdup_printf("The library still lists a file at its place (%s), one that was there at the "
 				"last scan: scan the library, then look again. Nothing was moved.", shown);
 	}
-	g_string_append_printf(digest, "|%" G_GINT64_FORMAT "|%s|%s|%s|%" G_GINT64_FORMAT "|%" G_GINT64_FORMAT "|%s|%s|%s",
+	g_string_append_printf(digest, "|%" G_GINT64_FORMAT "|%s|%s|%s|%" G_GINT64_FORMAT "|%" G_GINT64_FORMAT "|%s|%s|%s|%s",
 		r->id, r->state, r->original, r->recycle != NULL ? r->recycle : "", r->inode, r->size,
-		l->label != NULL ? l->label : "", l->why != NULL ? l->why : "", out->refused != NULL ? out->refused : "");
+		l->label != NULL ? l->label : "", out->link_standing != NULL ? out->link_standing : "", l->why != NULL ? l->why : "", out->refused != NULL ? out->refused : "");
 	out->digest = g_compute_checksum_for_string(G_CHECKSUM_MD5, digest->str, -1);
 	return g_steal_pointer(&out);
 }
@@ -489,14 +529,15 @@ static gchar *
 event_text(
 	const Recycled  *r,
 	const gchar     *user,
-	const gchar     *linked
+	const gchar     *linked,
+	const gchar     *standing
 ){
 	g_autofree gchar *from = axis_library_name_display(r->recycle != NULL ? r->recycle : "");
 	g_autofree gchar *to = axis_library_name_display(r->original);
 
-	return g_strdup_printf("%s put a removed duplicate back from the recycle folder: %s is at %s again%s%s%s.",
+	return g_strdup_printf("%s put a removed duplicate back from the recycle folder: %s is at %s again%s%s%s%s.",
 		user != NULL ? user : "A person", from, to, linked != NULL ? ", linked to " : "",
-		linked != NULL ? linked : "", linked != NULL ? " as a link made by hand (kept by hand)" : ", unlinked");
+		linked != NULL ? linked : "", linked != NULL ? ", " : ", unlinked", linked != NULL ? standing : "");
 }
 
 static gboolean
@@ -511,6 +552,7 @@ record_work(
 	g_autofree gchar *id = axis_import_int_text(r->id);
 	g_autofree gchar *text = NULL;
 	g_autofree gchar *note = NULL;
+	g_autofree gchar *standing = NULL;
 	const gchar *params[3];
 	Link l;
 	gboolean ok;
@@ -553,17 +595,24 @@ record_work(
 		linked.release_name = r->release;
 		linked.user = rec->user;
 		linked.unit = l.unit;
-		/* A person put it back: the link is theirs, and kept, as a link made
-		 * on the links page is. */
-		linked.hand_how = "linked";
-		linked.hand_by = rec->user;
+		/* Its standing as it was when it was removed, with the hand facts
+		 * it had (who and when, not the person's who puts it back): an
+		 * ordinary link has none, so it is not kept by hand.  A row with no
+		 * standing recorded goes back as an ordinary link. */
+		if (r->standing) {
+			linked.hand_how = r->hand_how;
+			linked.hand_by = r->hand_by;
+			linked.hand_at = r->hand_at;
+			linked.kept_how = r->kept_how;
+		}
 		ok = l.owner->info->link(l.owner->data, conn, l.target, &linked, error);
 		if (ok)
 			rec->linked = g_strdup(l.label);
 	}
 	if (ok && l.target == NULL)
 		rec->why = g_strdup(l.why);
-	text = event_text(r, rec->user, rec->linked);
+	standing = standing_words(r);
+	text = event_text(r, rec->user, rec->linked, standing);
 	note = rec->linked != NULL ? g_strdup_printf("Put back by %s; linked again to %s.", rec->user != NULL ?
 		rec->user : "a person", rec->linked) : g_strdup_printf("Put back by %s, unlinked: %s", rec->user != NULL ?
 		rec->user : "a person", rec->why != NULL ? rec->why : "");

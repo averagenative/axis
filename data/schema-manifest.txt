@@ -720,6 +720,11 @@ column	import_recycle.id	type=bigint	null=no	default=	identity=always	generated=
 column	import_recycle.import_id	type=bigint	null=yes	default=	identity=	generated=
 column	import_recycle.inode	type=bigint	null=no	default=	identity=	generated=
 column	import_recycle.label	type=text	null=yes	default=	identity=	generated=
+column	import_recycle.link_hand_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	import_recycle.link_hand_by	type=text	null=yes	default=	identity=	generated=
+column	import_recycle.link_hand_how	type=text	null=yes	default=	identity=	generated=
+column	import_recycle.link_kept	type=boolean	null=yes	default=	identity=	generated=
+column	import_recycle.link_kept_how	type=text	null=yes	default=	identity=	generated=
 column	import_recycle.link_quality	type=text	null=yes	default=	identity=	generated=
 column	import_recycle.link_release	type=text	null=yes	default=	identity=	generated=
 column	import_recycle.note	type=text	null=yes	default=	identity=	generated=
@@ -2070,6 +2075,7 @@ constraint	import_recycle.import_recycle_import_id_fkey	type=foreign key	columns
 constraint	import_recycle.import_recycle_link	type=check	definition=CHECK link_quality IS NULL OR char_lengthlink_quality >= 1 AND char_lengthlink_quality <= 64 AND link_release IS NULL OR char_lengthlink_release >= 1 AND char_lengthlink_release <= 300 AND restored_by IS NULL OR char_lengthrestored_by >= 1 AND char_lengthrestored_by <= 200	deferrable=no	valid=yes
 constraint	import_recycle.import_recycle_owner	type=check	definition=CHECK owner_module IS NULL AND owner_id IS NULL AND owner_items IS NULL OR owner_module ~ '^[a-z][a-z0-9_]{0,31}$'::text AND owner_id > 0 AND owner_items IS NOT NULL AND cardinalityowner_items <= 64	deferrable=no	valid=yes
 constraint	import_recycle.import_recycle_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	import_recycle.import_recycle_standing	type=check	definition=CHECK link_kept_how IS NULL OR link_kept_how = 'brought'::text AND link_hand_how IS NULL OR link_hand_how = ANY ARRAY['forced'::text, 'assigned'::text, 'linked'::text, 'brought'::text] AND link_hand_by IS NULL OR char_lengthlink_hand_by >= 1 AND char_lengthlink_hand_by <= 200 AND link_hand_how IS NULL = link_hand_at IS NULL AND link_kept IS NOT NULL OR link_kept_how IS NULL AND link_hand_how IS NULL AND link_hand_by IS NULL AND link_kept_how IS NULL OR link_kept	deferrable=no	valid=yes
 constraint	import_recycle.import_recycle_state	type=check	definition=CHECK state = ANY ARRAY['moving'::text, 'kept'::text, 'removed'::text, 'gone'::text, 'changed'::text, 'restoring'::text, 'restored'::text]	deferrable=no	valid=yes
 constraint	import_recycle.import_recycle_volume_id_fkey	type=foreign key	columns=volume_id	references=volume (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	indexer_definition.indexer_definition_def_id_key	type=unique	columns=def_id	nulls=distinct	deferrable=no	valid=yes

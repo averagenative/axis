@@ -52,7 +52,7 @@ A put back needs a state the cleanup leaves alone while the file is on its way (
 
 ## A put back is a link made by hand
 
-The person chose to have the file back as that title's: the link is theirs (`hand_how` "linked", kept by hand), as "Link to a movie or episode by hand" makes one. The quality and release name the link had are carried over, so that the title's upgrades judge the file as before. A file that was brought over by migration and removed comes back as a link made by hand, not as brought over: the person, not the migration, made this link.
+(Superseded by "After the owner's decision on standing" below: a file put back gets the standing it had.) The quality and release name the link had are carried over, so that the title's upgrades judge the file as before.
 
 ## What the rename names a file
 
@@ -81,3 +81,16 @@ A review of this change found five things, all fixed.
 3. A `restoring` row whose library folder no longer resolves was skipped by the recovery for good. Only the at-place branch needs the folder; a file still in the recycle folder now makes the row `kept` again whatever the folder. Tested by changing the folder's media type to downloads.
 4. A put back revived a stale index row (and what was tied to it). The review now refuses while `library_file` lists a row at the place ("scan the library, then look again"), as the rename does. Tested.
 5. "Assign by hand" on an imported import offered a file it had placed once its step was cleared and its index row gone. For an import that is `imported`, a row with `dest_inode` counts as placed, in the review and in the files the page lists (`placed`). Tested, and seen to fail with the change removed.
+
+## After the owner's decision on standing
+
+The first design linked every file put back as a link made by hand by the person who put it back, kept by hand, whatever it was before. The owner decided that a file put back gets its original standing:
+
+- An ordinary import's file comes back ordinary: no `hand_how`, not kept, so it is not "kept by hand" for a conversion or an upgrade.
+- A file brought over by migration comes back brought over (`hand_how` and `kept_how` "brought", kept), so it stays out of "kept by hand" and is not upgraded automatically.
+- A file linked or kept by hand comes back so, with the hand facts it had (`hand_how`, `hand_by`, `hand_at`), not the facts of the person who puts it back.
+- The history of the title still says who put it back, and when, and now says how the file is linked.
+
+What is stored: migration `0091_restore_standing.sql` adds five nullable columns to `import_recycle`, filled at the removal from the link that `file_link()` reads (which now also reads `hand_at` and `kept_how`): `link_kept`, `link_kept_how`, `link_hand_how`, `link_hand_by`, `link_hand_at`. `link_kept` NULL means that no standing was stored: a row recycled before this migration, or one whose link could not be read. Such a row comes back ordinary, and the review says so ("an ordinary link, not kept by hand (Axis did not record how it was linked when it was removed)"). A row recycled before 0090 has no owner and still comes back unlinked. Migration 0090 is not changed.
+
+At the put back, `record_work()` passes the stored standing to the owner's `link()` through `AxisImportLinked` (`hand_how`, `hand_by`, `hand_at`, `kept_how`). The direct record and the recovery of a lost record both use `record_work()`, so both give the stored standing. The two modules' `link()` now insert `hand_at` and `kept_how` when given, and a series' hand link no longer falls back to the person's name when `hand_by` is empty (a link brought over has none). The review's sentence, the result page and the title's history say the same words, made by one function, and the review's digest includes them. No check of the restore is weakened: the claim, the clock, the never-replace rename and the stale-row refusal are as before.
