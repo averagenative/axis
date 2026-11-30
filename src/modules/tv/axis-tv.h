@@ -62,6 +62,7 @@
 #include "quality/axis-quality.h"
 #include "quality/axis-quality-store.h"
 #include "storage/axis-storage.h"
+#include "youtube/axis-youtube.h"
 
 G_BEGIN_DECLS
 
@@ -689,6 +690,10 @@ typedef struct
 	 * keeps, for a keep button of its own: "<library file id>:<1 if kept>",
 	 * comma between, by file id. */
 	gchar                 *hand_files;
+	/* A present file of it came from a YouTube video a person picked for it
+	 * (youtube-episode): its link's @hand_how is "forced", the grab bound to
+	 * the episode, and its import's download the built-in YouTube client's. */
+	gboolean               from_youtube;
 
 	/* The last finished search for it alone. */
 	gint64                 search_id;
@@ -1055,6 +1060,146 @@ void
 axis_tv_set_import(
 	AxisTv     *self,
 	AxisImport *import
+);
+
+/* ── A YouTube video picked for an episode (youtube-episode) ────── */
+
+/* The YouTube downloader, which an episode with no file may be given a video
+ * from: the series' pages offer it while this is set and YouTube is
+ * switched on.  Main thread, before use; @youtube must outlive the module. */
+void
+axis_tv_set_youtube(
+	AxisTv      *self,
+	AxisYoutube *youtube
+);
+
+/* (nullable) What axis_tv_set_youtube() set. */
+AxisYoutube *
+axis_tv_get_youtube(AxisTv *self);
+
+/* The source word in the name of the grab, its download and its file
+ * ("... WEB-DL-YouTube [<video id>]": the release group's place, which the
+ * import's naming puts in the file's name). */
+#define AXIS_TV_YOUTUBE_SOURCE "YouTube"
+
+/**
+ * AxisTvYoutubePick:
+ * @series_id, @episode_id: what it is for
+ * @series_label: "Moon Kettle (2019)"
+ * @episode_label: "S2021E05"
+ * @season: its season's number (0: the specials)
+ * @episode_title, @air_date: (nullable): the episode's, as the data has them
+ * @runtime_minutes: the episode's (else the series'); 0 when not known
+ * @blocked: (nullable): why no YouTube work runs now (switched off, paused,
+ *   the outbound binding, yt-dlp not found): a whole sentence; nothing is
+ *   offered then
+ * @refused: (nullable): why this episode, or this video, cannot be given a
+ *   video now: a whole sentence; nothing is offered then
+ * @refused_video: @refused is about the address or the video (not one
+ *   video's address, the look failed, the video has a place already), not
+ *   the episode: another video may be looked up
+ * @video: (nullable): the video looked up
+ * @length_note: (nullable): the video runs further from the episode's
+ *   runtime than an import allows: its import will stop and ask a person
+ * @release: (nullable): with @video, the name the grab, its download and the
+ *   file's record will carry
+ * @digest: (nullable): with @video, what the confirmation shows (the video
+ *   and the episode), which the pick checks again
+ *
+ * What a person sees before a YouTube video is picked for an episode.
+ */
+typedef struct
+{
+	gint64            series_id;
+	gint64            episode_id;
+	gchar            *series_label;
+	gchar            *episode_label;
+	gint              season;
+	gchar            *episode_title;
+	gchar            *air_date;
+	gint              runtime_minutes;
+	gchar            *blocked;
+	gchar            *refused;
+	gboolean          refused_video;
+	AxisYoutubeVideo *video;
+	gchar            *length_note;
+	gchar            *release;
+	gchar            *digest;
+} AxisTvYoutubePick;
+
+void
+axis_tv_youtube_pick_free(AxisTvYoutubePick *pick);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisTvYoutubePick, axis_tv_youtube_pick_free)
+
+/**
+ * axis_tv_youtube_episode:
+ * @pick: (out) (transfer full) (nullable): %NULL when there is no such
+ *   episode of that series
+ *
+ * The episode as a pick shows it, and what holds a pick back now (YouTube,
+ * the episode: gone, with a file, in flight, no usable library folder).
+ * Runs no program.  Fails for a database error only.
+ */
+gboolean
+axis_tv_youtube_episode(
+	AxisTv             *self,
+	gint64              series_id,
+	gint64              episode_id,
+	AxisTvYoutubePick **pick,
+	GError            **error
+);
+
+/**
+ * axis_tv_youtube_look:
+ * @address: what was typed
+ * @user: (nullable): who asks
+ *
+ * axis_tv_youtube_episode(), then, when nothing holds it back, the video at
+ * @address looked up with the YouTube downloader's look (yt-dlp asked what
+ * it is, nothing downloaded; a video Axis has in hand is shown as it is), and
+ * what holds that video back (it has a place already: being downloaded, in
+ * the YouTube library, another episode's).  What the look refused is in
+ * @refused.  Fails for a database error only.
+ */
+gboolean
+axis_tv_youtube_look(
+	AxisTv             *self,
+	gint64              series_id,
+	gint64              episode_id,
+	const gchar        *address,
+	const gchar        *user,
+	AxisTvYoutubePick **pick,
+	GError            **error
+);
+
+/**
+ * axis_tv_youtube_confirm:
+ * @video_id: the video the confirmation showed
+ * @digest: the confirmation's digest
+ * @user: (nullable): who confirms
+ * @grab_id: (out) (optional): the grab
+ * @problem: (out) (transfer full) (nullable): why nothing was asked for
+ *
+ * The pick, confirmed: everything judged again (the digest must be what the
+ * page showed), the video made ready for the episode
+ * (axis_youtube_aim_episode()), and a grab by hand bound to the episode
+ * claimed (the episode in flight from then on: no search grabs it) and sent
+ * to the built-in YouTube client, which fetches the video; the series'
+ * import takes the file.  %TRUE with *@problem when refused.  Fails for a
+ * database error only.
+ */
+gboolean
+axis_tv_youtube_confirm(
+	AxisTv       *self,
+	gint64        series_id,
+	gint64        episode_id,
+	const gchar  *video_id,
+	const gchar  *digest,
+	const gchar  *user,
+	gint64       *grab_id,
+	gchar       **problem,
+	GError      **error
 );
 
 /**

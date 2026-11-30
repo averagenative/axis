@@ -2338,3 +2338,58 @@ grab_failed(
 	}
 	return FALSE;
 }
+
+/* ── A YouTube video picked for an episode (youtube-episode) ────── */
+
+gboolean
+axis_tv_grab_youtube(
+	AxisTv                        *self,
+	gint64                         series_id,
+	gint64                         episode_id,
+	const gchar                   *label,
+	const AxisAcquireAddressSpec  *spec,
+	gint64                        *grab_id,
+	AxisAcquireGrabResult         *result,
+	gchar                        **problem,
+	GError                       **error
+){
+	g_autoptr(AxisAcquireWant) want = NULL;
+	AxisAcquireTarget target;
+	const gchar *skip = NULL;
+	AxisDbConn *conn;
+	Want *w;
+	gboolean ok;
+
+	*result = AXIS_ACQUIRE_GRAB_GONE;
+	*problem = NULL;
+	if (grab_id != NULL)
+		*grab_id = 0;
+	/* A person's own, for the one episode: as Grab this one loads it. */
+	memset(&target, 0, sizeof(target));
+	target.owner_id = series_id;
+	target.scope = axis_tv_scope_name(AXIS_TV_SCOPE_EPISODE);
+	target.item_id = episode_id;
+	target.by_hand = TRUE;
+	target.person = TRUE;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = load(self, conn, &target, &want, &skip, error);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok)
+		return FALSE;
+	if (want == NULL || skip != NULL) {
+		*problem = g_strdup(skip != NULL ? skip : "the series was removed");
+		return TRUE;
+	}
+	/* Bound to that episode, as a grab by force is to what a person named:
+	 * the claim takes it (grab_episodes()), its import does not read the
+	 * file's name for it, and the profile is set aside for it. */
+	w = want->data;
+	w->forced_ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_array_append_val(w->forced_ids, episode_id);
+	w->forced_season = -1;
+	g_free(w->forced_label);
+	w->forced_label = g_strdup(label);
+	return axis_acquire_grab_address(self->acquire, want, spec, grab_id, NULL, result, problem, error);
+}

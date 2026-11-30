@@ -332,6 +332,14 @@ axis_tv_web_register_numbering(
 	AxisWeb *web
 );
 
+/* An episode given a YouTube video: its page, the look and the pick
+ * (axis-tv-web-youtube.c, youtube-episode). */
+void
+axis_tv_web_register_youtube(
+	AxisTv  *self,
+	AxisWeb *web
+);
+
 G_END_DECLS
 
 #endif /* AXIS_TV_WEB_H */

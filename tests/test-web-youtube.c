@@ -445,7 +445,7 @@ wait_download(
 	const gchar *video_id,
 	const gchar *state
 ){
-	g_autofree gchar *sql = g_strdup_printf("SELECT state FROM download WHERE client_ref = '%s' AND protocol = 'youtube'"
+	g_autofree gchar *sql = g_strdup_printf("SELECT state FROM download WHERE left(client_ref, 11) = '%s' AND protocol = 'youtube'"
 		" ORDER BY id DESC LIMIT 1", video_id);
 
 	return axis_test_wait_query(fx->t->db, sql, state, 2 * AXIS_TEST_WAIT_MS);
@@ -964,7 +964,7 @@ assert_fails(
 	message = video_field(fx, video_id, "message");
 	if (message == NULL || strstr(message, words) == NULL)
 		g_error("expected the reason to say '%s', but it says: %s", words, message != NULL ? message : "(nothing)");
-	said = axis_test_db_queryf(fx->t->db, "SELECT message FROM download WHERE client_ref = '%s'", video_id);
+	said = axis_test_db_queryf(fx->t->db, "SELECT message FROM download WHERE left(client_ref, 11) = '%s'", video_id);
 	g_assert_cmpstr(said, ==, message);
 	assert_nothing_left(fx);
 	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));

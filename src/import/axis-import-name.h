@@ -76,6 +76,12 @@ G_BEGIN_DECLS
 /* The recycle folder at the top of every volume. */
 #define AXIS_IMPORT_RECYCLE_DIR     ".axis-recycle"
 
+/* The folder in a library root where the built-in YouTube client has yt-dlp
+ * work (youtube/axis-youtube.h, AXIS_YOUTUBE_STAGING_DIR): Axis's own, never a
+ * folder of the library.  A video fetched for an episode is left in a folder
+ * of its own directly in it, for the series' import (youtube-episode). */
+#define AXIS_IMPORT_YOUTUBE_DIR     ".axis-youtube"
+
 /* The longest file format, in bytes; an edition's longest text (Plex reads
  * at most 32 characters). */
 #define AXIS_IMPORT_FORMAT_MAX      200

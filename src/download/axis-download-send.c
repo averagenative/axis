@@ -407,6 +407,7 @@ axis_downloads_add(
 	release.name = release_name;
 	release.info_hash = info_hash;
 	release.address = request->address;
+	release.module = request->module;
 	memset(&call, 0, sizeof(call));
 	call.release = &release;
 	ok = axis_download_with_client(self, client->id, NULL, add_call, &call, &sent, &local);

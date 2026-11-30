@@ -1979,6 +1979,91 @@ axis_acquire_grab(
 }
 
 gboolean
+axis_acquire_grab_address(
+	AxisAcquire                   *self,
+	AxisAcquireWant               *want,
+	const AxisAcquireAddressSpec  *spec,
+	gint64                        *grab_id_out,
+	gint64                        *download_id_out,
+	AxisAcquireGrabResult         *result,
+	gchar                        **problem,
+	GError                       **error
+){
+	g_autofree gchar *name_key = axis_acquire_name_key(0, 0, spec->source, spec->name);
+	g_autoptr(GError) failure = NULL;
+	AxisDownloadRequest request;
+	GrabSpec g;
+	gint64 grab_id = 0;
+	gint64 download_id = 0;
+	gboolean sent;
+
+	g_return_val_if_fail(self != NULL && want != NULL && spec != NULL && spec->name != NULL && spec->address != NULL,
+		FALSE);
+
+	*result = AXIS_ACQUIRE_GRAB_NOT_FOUND;
+	*problem = NULL;
+	if (grab_id_out != NULL)
+		*grab_id_out = 0;
+	if (download_id_out != NULL)
+		*download_id_out = 0;
+	memset(&g, 0, sizeof(g));
+	g.want = want;
+	g.spec.name = spec->name;
+	g.spec.protocol = spec->protocol;
+	g.spec.size_bytes = spec->size_bytes;
+	g.spec.indexer = spec->source;
+	g.spec.quality = spec->quality;
+	g.spec.name_key = name_key;
+	g.spec.why = spec->why;
+	g.spec.manual = TRUE;
+	/* A person's own, bound to what they named: its import sets the profile
+	 * aside and does not judge the name of the file. */
+	g.spec.set_aside = "hand";
+	g.spec.bound = TRUE;
+	g.spec.user = spec->user;
+	if (!claim(self, &g, &grab_id, result, error))
+		return FALSE;
+	if (*result != AXIS_ACQUIRE_GRAB_SENT) {
+		*problem = *result == AXIS_ACQUIRE_GRAB_GONE ? g_strdup_printf("the %s was removed meanwhile", noun(self)) :
+			g_strdup_printf("another grab of the %s is in flight", noun(self));
+		return TRUE;
+	}
+	if (grab_id_out != NULL)
+		*grab_id_out = grab_id;
+
+	memset(&request, 0, sizeof(request));
+	request.protocol = spec->protocol;
+	request.address = spec->address;
+	request.release_name = spec->name;
+	request.title_id = want->title_id;
+	request.title_label = want->label;
+	request.module = self->info->module;
+	sent = axis_downloads_add(self->downloads, &request, &download_id, &failure);
+	if (download_id_out != NULL)
+		*download_id_out = download_id;
+	if (sent || g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_UNCERTAIN)) {
+		/* Uncertain counts as sent, as for any grab: the downloads layer
+		 * settles it. */
+		*result = AXIS_ACQUIRE_GRAB_SENT;
+		return record_outcome(self, &g, grab_id, AXIS_ACQUIRE_GRAB_SENT, download_id, NULL, NULL, NULL, !sent, error);
+	}
+	if (g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_NO_CLIENT)) {
+		*result = AXIS_ACQUIRE_GRAB_NO_CLIENT;
+		*problem = sentence("no download client takes it: ", failure->message);
+	} else if (g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID) ||
+	           g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_REFUSED) ||
+	           g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_EXISTS)) {
+		*result = AXIS_ACQUIRE_GRAB_BAD_RELEASE;
+		*problem = sentence("it could not be queued: ", failure->message);
+	} else {
+		*result = AXIS_ACQUIRE_GRAB_CLIENT_ERROR;
+		*problem = sentence("it could not be queued: ", failure != NULL ? failure->message : NULL);
+	}
+	/* (No blocklist: it is no indexer's release.) */
+	return record_outcome(self, &g, grab_id, *result, download_id, NULL, *problem, NULL, FALSE, error);
+}
+
+gboolean
 axis_acquire_grab_stored(
 	AxisAcquire              *self,
 	const AxisAcquireTarget  *target,

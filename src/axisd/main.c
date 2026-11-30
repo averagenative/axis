@@ -1006,7 +1006,8 @@ serve(
 	g_autoptr(AxisDiscover) discover = NULL;
 	g_autoptr(AxisWebArr) arr_ui = NULL;	/* after @web */
 	g_autoptr(AxisArr) arr = NULL;
-	g_autoptr(AxisYoutube) youtube = NULL;	/* before @downloads, whose built-in kind it is */
+	g_autoptr(AxisYoutube) youtube = NULL;	/* before @downloads, whose built-in kind it is; before @tv,
+						 * which borrows it */
 	g_autoptr(AxisWebYoutube) youtube_ui = NULL;	/* after @web; declared after @youtube, which its
 							 * stop calls, so that it is freed first */
 	g_autoptr(AxisRequests) requests = NULL;	/* after @web; it keeps its own references */
@@ -1267,6 +1268,9 @@ serve(
 		if (youtube == NULL)
 			return 1;
 	}
+	/* An episode of a series may be given a YouTube video, which the
+	 * series' import takes into its folder (youtube-episode). */
+	axis_tv_set_youtube(tv, youtube);
 	youtube_ui = axis_web_youtube_new(youtube, storage);
 	if (!axis_module_registry_register(registry, axis_web_youtube_get_module(), youtube_ui, error))
 		return 1;

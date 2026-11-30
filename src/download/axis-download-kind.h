@@ -208,6 +208,8 @@ axis_download_conn_get_category(AxisDownloadConn *conn);
  * @info_hash: (nullable): a torrent's info-hash, 40 lower-case hex digits
  * @address: (nullable): an address (axis_download_address_valid()), instead
  *   of a file or a magnet link: what a built-in kind fetches
+ * @module: (nullable): the module that asked (AxisDownloadRequest.module): a
+ *   built-in kind tells by it what its fetch is for (youtube-episode)
  *
  * What add() hands to the client: exactly one of @file, @magnet and
  * @address.
@@ -221,6 +223,7 @@ typedef struct
 	const gchar          *name;
 	const gchar          *info_hash;
 	const gchar          *address;
+	const gchar          *module;
 } AxisDownloadRelease;
 
 /**

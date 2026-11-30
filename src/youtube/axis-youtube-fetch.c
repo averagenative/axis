@@ -33,6 +33,16 @@
  *      ended; the downloads layer is asked to look at once, and a fetched
  *      video's download is marked imported (its file is the library's).
  *
+ * A fetch for an episode (youtube-episode) works the same way in the series'
+ * TV library folder, up to step 5: there the one file is looked at as it is
+ * there and left where it is, in yt-dlp's folder, which is the place its
+ * download completes at; the series' import takes it from there into the
+ * series' folder, under the series' naming, as it takes any grab's download.
+ * The folder stays while its download waits for or is in its import, and
+ * goes after (the next start, or the next fetch into that library folder:
+ * axis_youtube_sweep_staging()), or at once when its download is removed with
+ * its data (axis_youtube_remove_handed()).
+ *
  * A fetch cut short because the daemon is stopping (axis_youtube_stop(), the
  * job queue's shutdown, a lost lease) removes its folder and fails, saying
  * that Axis stopped: nothing takes it up again by itself.  One cut short by
@@ -208,6 +218,7 @@ typedef struct
 	gchar            *disk;	/* the volume's name, for a person */
 	guint             dir_mode;
 	gint64            placed_bytes;
+	gboolean          keep_staging;	/* handed over: its folder is its download's place */
 } Fetch;
 
 static void
@@ -291,8 +302,16 @@ axis_youtube_sweep_staging(
 	if (names->len == 0)
 		return 0;
 
+	/* And the folders of videos fetched for an episode whose download waits
+	 * for its import, or is in it: the file is there for the import to take
+	 * (youtube-episode).  Once the download is imported, removed, failed or
+	 * gone, its folder is nobody's. */
 	jobs_known = axis_db_pool_exec(self->pool, "SELECT id FROM job WHERE state IN ('queued', 'running')"
-		" AND kind = '" AXIS_YOUTUBE_FETCH_KIND "'", 0, NULL, &result, NULL);
+		" AND kind = '" AXIS_YOUTUBE_FETCH_KIND "'"
+		" UNION SELECT y.job_id FROM youtube_video y WHERE y.target = 'episode' AND y.state = 'fetched'"
+		" AND y.job_id IS NOT NULL AND EXISTS (SELECT 1 FROM download d WHERE d.protocol = 'youtube'"
+		" AND d.client_ref IN (y.video_id, y.video_id || '-' || y.job_id) AND d.state IN ('sending', 'queued', 'downloading', 'paused', 'completed'))",
+		0, NULL, &result, NULL);
 	for (i = 0; jobs_known && i < axis_db_result_get_n_rows(result); i++) {
 		gint64 *id = g_new0(gint64, 1);
 
@@ -342,7 +361,9 @@ recover_once(AxisYoutube *self)
 		gint root_fd;
 		gint stage;
 
-		if (root->media_type != AXIS_MEDIA_YOUTUBE)
+		/* A YouTube library folder, or a TV one, where yt-dlp worked for an
+		 * episode (youtube-episode). */
+		if (root->media_type != AXIS_MEDIA_YOUTUBE && root->media_type != AXIS_MEDIA_TV)
 			continue;
 		/* Only a disk that can be written now (not read-only storage, not
 		 * one that is offline): the next fetch into the folder looks again. */
@@ -462,9 +483,11 @@ prepare(
 	guint64 floor = 0;
 	gint fd;
 
+	/* A YouTube library folder; for an episode, its series' TV one. */
 	if (f->video->root_id <= 0 || !axis_storage_get_root(f->self->storage, f->video->root_id, &f->root, NULL) ||
-	    f->root->media_type != AXIS_MEDIA_YOUTUBE)
-		return g_strdup("The YouTube library folder this video was to go to is no longer there.");
+	    f->root->media_type != (f->video->for_episode ? AXIS_MEDIA_TV : AXIS_MEDIA_YOUTUBE))
+		return g_strdup(f->video->for_episode ? "The series' library folder this video was to go to is no longer "
+			"there." : "The YouTube library folder this video was to go to is no longer there.");
 	volume = axis_storage_get_volume(f->self->storage, f->root->volume_id);
 	f->disk = g_strdup(volume != NULL ? volume->name : "the library's");
 	name = f->disk;
@@ -479,7 +502,12 @@ prepare(
 	}
 	f->root_fd = axis_volume_guard_open_dir(f->guard, f->root->rel_path, &error);
 	if (f->root_fd < 0)
-		return reason_printf("The YouTube library folder on the disk %s cannot be opened.", name);
+		return reason_printf(f->video->for_episode ? "The series' library folder on the disk %s cannot be opened." :
+			"The YouTube library folder on the disk %s cannot be opened.", name);
+	/* For an episode, the import names and places the file: here only the
+	 * room, and the folder yt-dlp works in. */
+	if (f->video->for_episode)
+		goto room;
 
 	axis_youtube_names(f->video, &f->channel_dir, &f->season_dir, &f->file_name);
 	f->rel_path = g_strdup_printf("%s%s%s/%s/%s", f->root->rel_path, f->root->rel_path[0] != '\0' ? "/" : "",
@@ -501,6 +529,7 @@ prepare(
 					"replaced.", f->file_name);
 		}
 	}
+room:
 	/* Room: the streams and the merged file (twice the size limit when
 	 * yt-dlp gave no size), and the floor imports keep. */
 	need = axis_youtube_need_bytes(f->video->expected_bytes, max_bytes);
@@ -554,10 +583,77 @@ remove_staging(Fetch *f)
 		return;
 	close(f->stage_fd);
 	f->stage_fd = -1;
+	/* Handed over: its download's place, until its import took the file. */
+	if (f->keep_staging)
+		return;
 	if (!axis_volume_write_remove_folder(f->guard, f->stage_parent, f->stage_name, f->stage_ino, &outcome, NULL, &error) ||
 	    (outcome != AXIS_VOLUME_FOLDER_REMOVED && outcome != AXIS_VOLUME_FOLDER_GONE))
 		g_warning("youtube: the folder yt-dlp worked in (%s/%s in a YouTube library folder) could not be removed%s%s",
 			AXIS_YOUTUBE_STAGING_DIR, f->stage_name, error != NULL ? ": " : "", error != NULL ? error->message : "");
+}
+
+/* The one video file yt-dlp left in its folder: its name (*@staged), its
+ * extension and what it is.  %NULL when there is exactly one, a plain file
+ * on the volume with no other name; else why not. */
+static gchar *
+staged_file(
+	Fetch        *f,
+	gchar       **staged,
+	const gchar **extension,
+	struct stat  *st
+){
+	/* Streams it merged are Matroska, as asked; a video YouTube serves as
+	 * one file is not merged, and comes in the container it has. */
+	static const gchar *const extensions[] = { "mkv", "mp4", "webm" };
+	guint found = 0;
+	guint i;
+
+	*staged = NULL;
+	*extension = NULL;
+	for (i = 0; i < G_N_ELEMENTS(extensions); i++) {
+		g_autofree gchar *candidate = g_strdup_printf(AXIS_YOUTUBE_STAGING_STEM ".%s", extensions[i]);
+		struct stat seen;
+
+		if (fstatat(f->stage_fd, candidate, &seen, AT_SYMLINK_NOFOLLOW) != 0)
+			continue;
+		if (found++ == 0) {
+			*st = seen;
+			*extension = extensions[i];
+			*staged = g_steal_pointer(&candidate);
+		}
+	}
+	if (found == 0)
+		return g_strdup("yt-dlp finished without a video file. The video may be larger than the size limit "
+			"(youtube.max_size).");
+	if (found > 1)
+		return g_strdup("yt-dlp left more than one video file, so none was taken.");
+	if (!S_ISREG(st->st_mode) || st->st_nlink != 1 || st->st_size <= 0 ||
+	    (guint64)st->st_dev != axis_volume_guard_get_dev(f->guard))
+		return g_strdup("What yt-dlp left is not a plain video file, so it was not taken.");
+	return NULL;
+}
+
+/* Step 5 for an episode: the one file is left in yt-dlp's folder, which
+ * is now its download's place, for the series' import.  %NULL when it is
+ * there as it must be. */
+static gchar *
+hand_over(Fetch *f)
+{
+	g_autofree gchar *staged = NULL;
+	const gchar *extension = NULL;
+	struct stat st;
+	gchar *problem = staged_file(f, &staged, &extension, &st);
+
+	if (problem != NULL)
+		return problem;
+	g_free(f->rel_path);
+	f->rel_path = g_strdup_printf("%s%s%s/%s", f->root->rel_path, f->root->rel_path[0] != '\0' ? "/" : "",
+		AXIS_YOUTUBE_STAGING_DIR, f->stage_name);
+	if (strlen(f->rel_path) > 1024)
+		return g_strdup("The place of the folder yt-dlp worked in would be longer than a path may be.");
+	f->placed_bytes = (gint64)st.st_size;
+	f->keep_staging = TRUE;
+	return NULL;
 }
 
 /* Step 5: the one file into the library.  %NULL when it is there. */
@@ -576,34 +672,12 @@ place(Fetch *f)
 	guint64 season_ino = 0;
 	gint channel_fd = -1;
 	gint season_fd = -1;
-	/* Streams it merged are Matroska, as asked; a video YouTube serves as
-	 * one file is not merged, and comes in the container it has. */
-	static const gchar *const extensions[] = { "mkv", "mp4", "webm" };
 	g_autofree gchar *staged = NULL;
 	const gchar *extension = NULL;
-	guint found = 0;
-	guint i;
 
-	for (i = 0; i < G_N_ELEMENTS(extensions); i++) {
-		g_autofree gchar *candidate = g_strdup_printf(AXIS_YOUTUBE_STAGING_STEM ".%s", extensions[i]);
-		struct stat seen;
-
-		if (fstatat(f->stage_fd, candidate, &seen, AT_SYMLINK_NOFOLLOW) != 0)
-			continue;
-		if (found++ == 0) {
-			st = seen;
-			extension = extensions[i];
-			staged = g_steal_pointer(&candidate);
-		}
-	}
-	if (found == 0)
-		return g_strdup("yt-dlp finished without a video file. The video may be larger than the size limit "
-			"(youtube.max_size).");
-	if (found > 1)
-		return g_strdup("yt-dlp left more than one video file, so none was taken.");
-	if (!S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size <= 0 ||
-	    (guint64)st.st_dev != axis_volume_guard_get_dev(f->guard))
-		return g_strdup("What yt-dlp left is not a plain video file, so it was not taken.");
+	problem = staged_file(f, &staged, &extension, &st);
+	if (problem != NULL)
+		return problem;
 	/* Its name in the library has the extension it came with. */
 	if (strcmp(extension, "mkv") != 0) {
 		g_clear_pointer(&f->channel_dir, g_free);
@@ -662,7 +736,7 @@ tell_downloads(
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *client_text = NULL;
-	const gchar *params[2];
+	const gchar *params[3];
 	gint64 client_id = 0;
 	gint64 download_id = 0;
 	AxisDbConn *conn;
@@ -670,7 +744,9 @@ tell_downloads(
 
 	/* Whether or not it could look now (when not, its next turn does). */
 	axis_youtube_poll_now(f->self);
-	if (!fetched || !axis_youtube_client(f->self, &client_id, &error))
+	/* (One fetched for an episode waits for its import, as any client's
+	 * completed download does.) */
+	if (!fetched || f->video->for_episode || !axis_youtube_client(f->self, &client_id, &error))
 		return;
 	/* The file is the library's now: the download is imported, so nothing
 	 * else takes it for one waiting to be.  The downloads layer writes a
@@ -680,9 +756,10 @@ tell_downloads(
 	client_text = g_strdup_printf("%" G_GINT64_FORMAT, client_id);
 	params[0] = client_text;
 	params[1] = f->video_id;
+	params[2] = f->stage_name;
 	if (!axis_db_pool_exec(f->self->pool,
-	        "SELECT id FROM download WHERE client_id = $1::bigint AND client_ref = $2::text AND state = 'completed'"
-	        " ORDER BY id DESC LIMIT 1", 2, params, &result, &error) ||
+	        "SELECT id FROM download WHERE client_id = $1::bigint AND client_ref IN ($2::text, $3::text)"
+	        " AND state = 'completed' ORDER BY id DESC LIMIT 1", 3, params, &result, &error) ||
 	    axis_db_result_get_n_rows(result) == 0 || !axis_db_result_get_int64(result, 0, 0, &download_id))
 		return;
 	conn = axis_db_pool_acquire(f->self->pool, &error);
@@ -840,7 +917,7 @@ axis_youtube_run_fetch(
 			/* Stopped for the disk's sake, whatever yt-dlp did meanwhile. */
 			reason = g_steal_pointer(&progress.space_problem);
 		} else if (result.status == AXIS_PROBE_RUN_OK) {
-			reason = place(&f);
+			reason = f.video->for_episode ? hand_over(&f) : place(&f);
 		} else if (result.status == AXIS_PROBE_RUN_EXITED) {
 			refused = axis_youtube_failure_read((const gchar *)result.errors->data, result.errors->len, &reason) ==
 				AXIS_YOUTUBE_FAILURE_REFUSED;
@@ -913,23 +990,87 @@ axis_youtube_run_fetch(
 		        " finished_at = now(), updated_at = now() WHERE video_id = $1::text AND job_id = $2::bigint", 5, params,
 		        NULL, &local)) {
 			/* The file is in the library and stays; the record could not say
-			 * so.  The job fails, and the next look at the folder finds it. */
-			g_warning("youtube: a video is in the library but its record could not be written: %s", local->message);
+			 * so.  The job fails, and the next look at the folder finds it.
+			 * (For an episode the file is in yt-dlp's folder: the record fails
+			 * as cut short, and the folder goes with the next sweep.) */
+			gboolean for_episode = f.video->for_episode;
+
+			g_warning("youtube: a video is %s but its record could not be written: %s", for_episode ?
+				"downloaded for an episode" : "in the library", local->message);
 			fetch_clear(&f);
-			g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_PERMANENT, "The video is in the library folder, "
-				"but Axis could not record that. Scan the folder to see it.");
+			g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_PERMANENT, for_episode ? "The video was "
+				"downloaded, but Axis could not record that. Pick it for the episode again." : "The video is in the "
+				"library folder, but Axis could not record that. Scan the folder to see it.");
 			return FALSE;
 		}
 	}
 	axis_youtube_note_worked(self);
 	tell_downloads(&f, TRUE);
-	if (self->library != NULL) {
+	/* (For an episode, the import asks for the scan of what it placed.) */
+	if (self->library != NULL && !f.video->for_episode) {
 		g_autoptr(GError) local = NULL;
 
 		if (!axis_library_request_scan(self->library, f.root->id, NULL, &local))
 			g_debug("youtube: the library folder's scan could not be asked for: %s", local->message);
 	}
-	axis_job_context_set_progress(context, 1.0, "In the library");
+	axis_job_context_set_progress(context, 1.0, f.video->for_episode ? "Waiting for its import" : "In the library");
 	fetch_clear(&f);
 	return TRUE;
+}
+
+void
+axis_youtube_remove_handed(
+	AxisYoutube *self,
+	const gchar *video_id,
+	gint64       job_id
+){
+	g_autoptr(AxisYoutubeVideo) video = NULL;
+	g_autoptr(AxisRootInfo) root = NULL;
+	g_autoptr(AxisVolumeGuard) guard = NULL;
+	g_autoptr(AxisDbResult) busy = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *name = NULL;
+	AxisVolumeFolderOutcome outcome = AXIS_VOLUME_FOLDER_GONE;
+	const gchar *params[2];
+	struct stat st;
+	gint root_fd;
+	gint stage;
+
+	if (!axis_youtube_get_video(self, video_id, &video, NULL) || !video->for_episode ||
+	    video->state != AXIS_YOUTUBE_FETCHED || video->rel_path == NULL || video->job_id <= 0 ||
+	    video->root_id <= 0 || !axis_storage_get_root(self->storage, video->root_id, &root, NULL))
+		return;
+	/* The record serves another fetch now: this one's folder is not its. */
+	if (job_id > 0 && video->job_id != job_id)
+		return;
+	/* Only the folder this very fetch made, directly in the root's folder
+	 * for yt-dlp, and never while an import of it is placing its file. */
+	name = g_strdup_printf("%s-%" G_GINT64_FORMAT, video_id, video->job_id);
+	expected = g_strdup_printf("%s%s%s/%s", root->rel_path, root->rel_path[0] != '\0' ? "/" : "",
+		AXIS_YOUTUBE_STAGING_DIR, name);
+	if (strcmp(expected, video->rel_path) != 0 || video->volume_id != root->volume_id)
+		return;
+	params[0] = name;
+	params[1] = video_id;
+	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM download d JOIN import i ON i.download_id = d.id"
+	        " WHERE d.protocol = 'youtube' AND d.client_ref IN ($1::text, $2::text) AND i.state = 'running' LIMIT 1", 2,
+	        params,
+	        &busy, NULL) || axis_db_result_get_n_rows(busy) > 0)
+		return;
+	guard = axis_volume_guard_acquire(self->storage, root->volume_id, AXIS_VOLUME_INTENT_WRITE, NULL);
+	if (guard == NULL)
+		return;
+	root_fd = axis_volume_guard_open_dir(guard, root->rel_path, NULL);
+	if (root_fd < 0)
+		return;
+	stage = openat(root_fd, AXIS_YOUTUBE_STAGING_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	close(root_fd);
+	if (stage < 0)
+		return;
+	if (fstat(stage, &st) == 0 && (guint64)st.st_dev == axis_volume_guard_get_dev(guard) &&
+	    !axis_volume_write_remove_folder(guard, stage, name, 0, &outcome, NULL, &error))
+		g_warning("youtube: the folder a video fetched for an episode was left in (%s/%s) could not be removed: %s",
+			AXIS_YOUTUBE_STAGING_DIR, name, error->message);
+	close(stage);
 }

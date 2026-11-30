@@ -330,7 +330,7 @@ enum
 	E_GRAB_ID, E_GRAB_RELEASE, E_GRAB_HOLDS, E_GRAB_COMPLETED, E_DOWNLOAD_ID, E_D_STATE, E_D_SIZE, E_D_DONE,
 	E_D_CLIENT, E_REMOVAL_PENDING, E_IMPORT_ID, E_IMPORT_STATE, E_IMPORT_TEXT, E_FILES, E_FILE_QUALITIES,
 	E_FILE_PATH, E_SEARCH_ID, E_SEARCH_OUTCOME, E_SEARCH_TEXT, E_FILES_SIZE, E_SOURCE, E_KEPT_BY, E_HAND_HOW,
-	E_HAND_FILE, E_HOLD, E_KEPT_BROUGHT
+	E_HAND_FILE, E_HOLD, E_KEPT_BROUGHT, E_FROM_YOUTUBE
 };
 
 /*
@@ -381,7 +381,8 @@ static const gchar episodes_select[] =
 	 * is not held, for every reader of these facts (AXIS_TV_EPISODE_HELD_SQL
 	 * says the same in SQL). */
 	" coalesce(f.size, 0), e.source, f.kept_by, f.hand_how, f.hand_file,"
-	" CASE WHEN NOT coalesce(f.settled, false) THEN e.search_hold END, coalesce(f.kept_brought, false)"
+	" CASE WHEN NOT coalesce(f.settled, false) THEN e.search_hold END, coalesce(f.kept_brought, false),"
+	" coalesce(f.from_youtube, false)"
 	" FROM series_episode e"
 	" LEFT JOIN series_season ss ON ss.series_id = e.series_id AND ss.number = e.season_number"
 	JOBS_JOINS("e")
@@ -414,6 +415,12 @@ static const gchar episodes_select[] =
 	"    AS kept_brought,"
 	"   string_agg(lf.id || ':' || sf.kept::int, ',' ORDER BY lf.id) FILTER (WHERE sf.kept OR sf.hand_how IS NOT NULL)"
 	"    AS hand_file,"
+	/* A file a YouTube video picked for the episode became: a bound grab's
+	 * link whose import's download is the built-in YouTube client's
+	 * (youtube-episode).  Only a link by force is looked into. */
+	"   bool_or(EXISTS (SELECT 1 FROM import iy JOIN download dy ON dy.id = iy.download_id WHERE iy.id = sf.import_id"
+	"    AND dy.protocol = 'youtube')) FILTER (WHERE sf.hand_how = 'forced' AND sf.import_id IS NOT NULL)"
+	"    AS from_youtube,"
 	"   max(lf.rel_path) AS path FROM series_file_episode sfe JOIN series_file sf ON sf.file_id = sfe.file_id"
 	"   JOIN library_file lf ON lf.id = sf.file_id WHERE sfe.episode_id = e.id AND lf.state = 'present') f ON true"
 	" LEFT JOIN LATERAL (SELECT s2.id, s2.outcome, s2.outcome_text FROM series_search s2"
@@ -561,6 +568,7 @@ episode_from_row(
 	e->kept_brought = e->kept_by != NULL && get_bool(result, row, E_KEPT_BROUGHT);
 	e->hand_how = get_text(result, row, E_HAND_HOW);
 	e->hand_files = get_text(result, row, E_HAND_FILE);
+	e->from_youtube = e->hand_how != NULL && get_bool(result, row, E_FROM_YOUTUBE);
 	e->search_id = get_int(result, row, E_SEARCH_ID, 0);
 	e->search_outcome = get_text(result, row, E_SEARCH_OUTCOME);
 	e->search_text = get_text(result, row, E_SEARCH_TEXT);
