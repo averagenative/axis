@@ -951,13 +951,14 @@ axis_youtube_video_free(AxisYoutubeVideo *video)
 	g_free(video->volume_name);
 	g_free(video->rel_path);
 	g_free(video->message);
+	g_free(video->target_label);
 	g_free(video);
 }
 
 #define VIDEO_COLUMNS \
 	"y.video_id, y.state, y.title, y.channel, y.channel_id, y.upload_date::text, y.duration_s, y.format_note," \
 	" y.expected_bytes, y.root_id, y.volume_id, v.name, y.rel_path, y.size_bytes, y.done_bytes, y.rate_bps, y.eta_s," \
-	" y.message, y.job_id, " US("y.updated_at")
+	" y.message, y.job_id, " US("y.updated_at") ", y.target = 'episode', y.target_label"
 
 #define VIDEO_FROM " FROM youtube_video y LEFT JOIN volume v ON v.id = y.volume_id"
 
@@ -1007,6 +1008,8 @@ video_at(
 	video->message = g_strdup(axis_db_result_get_text(result, row, 17));
 	video->job_id = MAX(figure_at(result, row, 18), 0);
 	video->updated_us = MAX(figure_at(result, row, 19), 0);
+	axis_db_result_get_boolean(result, row, 20, &video->for_episode);
+	video->target_label = g_strdup(axis_db_result_get_text(result, row, 21));
 	return video;
 }
 
@@ -1317,6 +1320,100 @@ axis_youtube_look(
 	return axis_youtube_get_video(self, video_id, video, error);
 }
 
+/* ── One record and one place ───────────────────────────────────── */
+
+/* Whether something is at @rel (a path from the volume's top) on the volume
+ * the guard holds: 1, 0, or -1 when it cannot be told. */
+static gint exists_at(AxisVolumeGuard *guard, const gchar *rel);
+
+gboolean
+axis_youtube_place(
+	AxisYoutube             *self,
+	const AxisYoutubeVideo  *video,
+	gboolean                *has_place,
+	gchar                  **where,
+	GError                 **error
+){
+	g_autoptr(AxisDbResult) placed = NULL;
+	g_autoptr(AxisDbResult) waiting = NULL;
+	const gchar *label = video->target_label != NULL ? video->target_label : "an episode";
+	const gchar *params[1];
+
+	*has_place = FALSE;
+	if (where != NULL)
+		*where = NULL;
+	if (video->state == AXIS_YOUTUBE_WANTED || video->state == AXIS_YOUTUBE_FETCHING) {
+		*has_place = TRUE;
+		if (where != NULL)
+			*where = video->for_episode ? g_strdup_printf("This video is being downloaded already, for %s. It is on "
+				"the Downloads page.", label) : g_strdup("This video is being downloaded already. It is on the "
+				"Downloads page.");
+		return TRUE;
+	}
+	if (video->state != AXIS_YOUTUBE_FETCHED)
+		return TRUE;
+	/* In a YouTube library folder: while its file is there. */
+	if (!video->for_episode) {
+		g_autoptr(AxisVolumeGuard) guard = video->volume_id > 0 ?
+			axis_volume_guard_acquire(self->storage, video->volume_id, AXIS_VOLUME_INTENT_READ, NULL) : NULL;
+
+		if (video->volume_id > 0 && (guard == NULL || video->rel_path == NULL || exists_at(guard, video->rel_path) != 0)) {
+			*has_place = TRUE;
+			if (where != NULL)
+				*where = g_strdup_printf(guard == NULL ?
+					"This video is in the library already, on a disk that is not online now (%s)." :
+					"This video is in the library already (%s).", video->rel_path != NULL ? video->rel_path : "its file");
+		}
+		return TRUE;
+	}
+	/* Fetched for an episode: the file its import placed, while the library
+	 * has it; else its download, while that waits for its import or is in
+	 * it (every download of the video is the built-in client's, by its id). */
+	params[0] = video->video_id;
+	if (!axis_db_pool_exec(self->pool, "SELECT r.name, lf.rel_path FROM download d JOIN import i ON i.download_id = d.id"
+	        " JOIN import_file f ON f.import_id = i.id JOIN library_file lf ON lf.id = f.library_file_id"
+	        " JOIN library_root r ON r.id = lf.root_id WHERE d.protocol = 'youtube' AND d.client_ref = $1::text"
+	        " AND lf.state = 'present' ORDER BY f.id DESC LIMIT 1", 1, params, &placed, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(placed) > 0) {
+		*has_place = TRUE;
+		if (where != NULL)
+			*where = g_strdup_printf("This video is the file of %s already (%s, in the library folder %s). A video is "
+				"downloaded once.", label, axis_db_result_get_text(placed, 0, 1) != NULL ?
+				axis_db_result_get_text(placed, 0, 1) : "its file", axis_db_result_get_text(placed, 0, 0) != NULL ?
+				axis_db_result_get_text(placed, 0, 0) : "of the series");
+		return TRUE;
+	}
+	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM download d WHERE d.protocol = 'youtube' AND d.client_ref = $1::text"
+	        " AND d.state IN ('sending', 'queued', 'downloading', 'paused', 'completed') LIMIT 1", 1, params, &waiting,
+	        error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(waiting) > 0) {
+		*has_place = TRUE;
+		if (where != NULL)
+			*where = g_strdup_printf("This video was downloaded for %s and waits for its import (see the Imports page). "
+				"A video is downloaded once: to download it again, remove that download on the Downloads page first.",
+				label);
+	}
+	return TRUE;
+}
+
+gboolean
+axis_youtube_switched_on(
+	AxisYoutube  *self,
+	gboolean     *on,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+
+	*on = FALSE;
+	if (!axis_db_pool_exec(self->pool, "SELECT enabled FROM youtube_state", 0, NULL, &result, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(result) > 0)
+		axis_db_result_get_boolean(result, 0, 0, on);
+	return TRUE;
+}
+
 /* ── Asking for the download ────────────────────────────────────── */
 
 static gboolean
@@ -1442,12 +1539,15 @@ axis_youtube_free_space(
 /* Whether the root can take the video now: storage is not read-only, the
  * disk is there, no file has the video's name, and the disk has room for it
  * with the free space imports keep.  The fetch job asks again; this is so
- * that nothing is queued that cannot be written. */
+ * that nothing is queued that cannot be written.  @for_episode: an
+ * episode's TV library folder, where the file is left for the series'
+ * import, which names it: no name of the YouTube library's is looked for. */
 static gboolean
 root_takes(
 	AxisYoutube             *self,
 	const AxisRootInfo      *root,
 	const AxisYoutubeVideo  *video,
+	gboolean                 for_episode,
 	GError                 **error
 ){
 	g_autoptr(AxisVolumeInfo) volume = axis_storage_get_volume(self->storage, root->volume_id);
@@ -1473,15 +1573,18 @@ root_takes(
 				"The disk %s is mounted read-only, so nothing is downloaded to it.", name);
 		return storage_refusal(error, "The disk %s is not online, so nothing is downloaded to it.", name);
 	}
-	axis_youtube_names(video, &channel_dir, &season_dir, &file_name);
-	rel = g_strdup_printf("%s%s%s/%s/%s", root->rel_path, root->rel_path[0] != '\0' ? "/" : "", channel_dir, season_dir,
-		file_name);
-	if (exists_at(guard, rel) != 0)
-		return storage_refusal(error, "A file with this video's name is already in the library folder (%s). Nothing is "
-			"replaced.", file_name);
+	if (!for_episode) {
+		axis_youtube_names(video, &channel_dir, &season_dir, &file_name);
+		rel = g_strdup_printf("%s%s%s/%s/%s", root->rel_path, root->rel_path[0] != '\0' ? "/" : "", channel_dir,
+			season_dir, file_name);
+		if (exists_at(guard, rel) != 0)
+			return storage_refusal(error, "A file with this video's name is already in the library folder (%s). Nothing "
+				"is replaced.", file_name);
+	}
 	fd = axis_volume_guard_open_dir(guard, root->rel_path, NULL);
 	if (fd < 0)
-		return storage_refusal(error, "The YouTube library folder on the disk %s cannot be opened.", name);
+		return storage_refusal(error, for_episode ? "The series' library folder on the disk %s cannot be opened." :
+			"The YouTube library folder on the disk %s cannot be opened.", name);
 	need = axis_youtube_need_bytes(video->expected_bytes, max_bytes_setting(self));
 	roomy = !axis_youtube_free_space(self, fd, &available, &floor) || available >= need + floor;
 	close(fd);
@@ -1523,20 +1626,16 @@ axis_youtube_download(
 		axis_youtube_poll_now(self);
 	if (!axis_youtube_get_video(self, video_id, &video, error))
 		return FALSE;
-	if (video->state == AXIS_YOUTUBE_WANTED || video->state == AXIS_YOUTUBE_FETCHING) {
-		g_set_error_literal(error, AXIS_YOUTUBE_ERROR, AXIS_YOUTUBE_ERROR_EXISTS, "This video is being downloaded "
-			"already. It is on the Downloads page.");
-		return FALSE;
-	}
-	/* Fetched once: again only when its file is no longer there. */
-	if (video->state == AXIS_YOUTUBE_FETCHED) {
-		g_autoptr(AxisVolumeGuard) guard = video->volume_id > 0 ?
-			axis_volume_guard_acquire(self->storage, video->volume_id, AXIS_VOLUME_INTENT_READ, NULL) : NULL;
+	/* Fetched once: again only when it has no place any more (its file in
+	 * the YouTube library, or an episode's, is gone). */
+	{
+		g_autofree gchar *where = NULL;
+		gboolean has = FALSE;
 
-		if (video->volume_id > 0 && (guard == NULL || video->rel_path == NULL || exists_at(guard, video->rel_path) != 0)) {
-			g_set_error(error, AXIS_YOUTUBE_ERROR, AXIS_YOUTUBE_ERROR_EXISTS, guard == NULL ?
-				"This video is in the library already, on a disk that is not online now (%s)." :
-				"This video is in the library already (%s).", video->rel_path != NULL ? video->rel_path : "its file");
+		if (!axis_youtube_place(self, video, &has, &where, error))
+			return FALSE;
+		if (has) {
+			g_set_error_literal(error, AXIS_YOUTUBE_ERROR, AXIS_YOUTUBE_ERROR_EXISTS, where);
 			return FALSE;
 		}
 	}
@@ -1545,7 +1644,7 @@ axis_youtube_download(
 		g_set_error_literal(error, AXIS_YOUTUBE_ERROR, AXIS_YOUTUBE_ERROR_OFF, blocked);
 		return FALSE;
 	}
-	if (!choose_root(self, root_id, &root, error) || !root_takes(self, root, video, error))
+	if (!choose_root(self, root_id, &root, error) || !root_takes(self, root, video, FALSE, error))
 		return FALSE;
 
 	/* Where it goes; and a video whose file is gone is one to fetch. */
@@ -1555,6 +1654,7 @@ axis_youtube_download(
 	params[2] = who;
 	if (!axis_db_pool_exec(self->pool,
 	        "UPDATE youtube_video SET root_id = $2::bigint, asked_by = coalesce($3::text, asked_by),"
+	        " target = 'library', target_label = NULL,"
 	        " state = CASE WHEN state = 'fetched' THEN 'listed' ELSE state END,"
 	        " volume_id = CASE WHEN state = 'fetched' THEN NULL ELSE volume_id END,"
 	        " rel_path = CASE WHEN state = 'fetched' THEN NULL ELSE rel_path END, updated_at = now()"
@@ -1572,6 +1672,72 @@ axis_youtube_download(
 	request.release_name = name;
 	request.module = AXIS_YOUTUBE_MODULE_ID;
 	return axis_downloads_add(self->downloads, &request, download_id, error);
+}
+
+gboolean
+axis_youtube_aim_episode(
+	AxisYoutube  *self,
+	const gchar  *video_id,
+	gint64        root_id,
+	const gchar  *label,
+	const gchar  *by,
+	GError      **error
+){
+	g_autoptr(AxisYoutubeVideo) video = NULL;
+	g_autoptr(AxisRootInfo) root = NULL;
+	g_autoptr(AxisDbResult) aimed = NULL;
+	g_autofree gchar *blocked = NULL;
+	g_autofree gchar *where = NULL;
+	g_autofree gchar *root_text = NULL;
+	g_autofree gchar *what = axis_download_text_clean(label, 300);
+	g_autofree gchar *who = axis_download_text_clean(by, 200);
+	const gchar *params[4];
+	gboolean has = FALSE;
+
+	/* One cut short when Axis was killed is not "being downloaded". */
+	if (axis_youtube_fail_orphans(self) > 0)
+		axis_youtube_poll_now(self);
+	if (!axis_youtube_get_video(self, video_id, &video, error))
+		return FALSE;
+	if (!axis_youtube_place(self, video, &has, &where, error))
+		return FALSE;
+	if (has) {
+		g_set_error_literal(error, AXIS_YOUTUBE_ERROR, AXIS_YOUTUBE_ERROR_EXISTS, where);
+		return FALSE;
+	}
+	blocked = axis_youtube_blocked(self);
+	if (blocked != NULL) {
+		g_set_error_literal(error, AXIS_YOUTUBE_ERROR, AXIS_YOUTUBE_ERROR_OFF, blocked);
+		return FALSE;
+	}
+	if (root_id <= 0 || !axis_storage_get_root(self->storage, root_id, &root, NULL) ||
+	    root->media_type != AXIS_MEDIA_TV)
+		return storage_refusal(error, "The series has no TV library folder to put the video in. Choose one in its "
+			"settings.");
+	if (!root_takes(self, root, video, TRUE, error))
+		return FALSE;
+	/* For the episode, in its series' folder; a video whose file is gone
+	 * is one to fetch.  Only from a state nothing is fetching. */
+	root_text = g_strdup_printf("%" G_GINT64_FORMAT, root->id);
+	params[0] = video_id;
+	params[1] = root_text;
+	params[2] = what != NULL ? what : "an episode";
+	params[3] = who;
+	if (!axis_db_pool_exec(self->pool,
+	        "UPDATE youtube_video SET root_id = $2::bigint, target = 'episode', target_label = $3::text,"
+	        " asked_by = coalesce($4::text, asked_by),"
+	        " state = CASE WHEN state = 'fetched' THEN 'listed' ELSE state END,"
+	        " volume_id = CASE WHEN state = 'fetched' THEN NULL ELSE volume_id END,"
+	        " rel_path = CASE WHEN state = 'fetched' THEN NULL ELSE rel_path END, updated_at = now()"
+	        " WHERE video_id = $1::text AND state IN ('listed', 'failed', 'cancelled', 'fetched') RETURNING video_id", 4,
+	        params, &aimed, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(aimed) == 0) {
+		g_set_error_literal(error, AXIS_YOUTUBE_ERROR, AXIS_YOUTUBE_ERROR_EXISTS, "This video is being downloaded "
+			"already. It is on the Downloads page.");
+		return FALSE;
+	}
+	return TRUE;
 }
 
 /* ── The built-in download kind ─────────────────────────────────── */
@@ -1624,6 +1790,12 @@ kind_add(
 	gboolean ok;
 
 	*client_ref = NULL;
+	/* What the fetch is for, by who asks: this module, for its YouTube
+	 * library; another (a series' grab), for an episode.  The record must
+	 * have been made ready for that very thing (axis_youtube_download(),
+	 * axis_youtube_aim_episode()): a record another asker took meanwhile is
+	 * not fetched for this one. */
+	params[1] = release->module == NULL || strcmp(release->module, AXIS_YOUTUBE_MODULE_ID) == 0 ? "library" : "episode";
 	/* Only an address of the form Axis writes itself, read again here. */
 	if (release->address == NULL || !axis_youtube_address_parse(release->address, &video_id, &why)) {
 		g_set_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID, "that is not a YouTube video's address%s%s",
@@ -1644,11 +1816,12 @@ kind_add(
 			"UPDATE youtube_video SET state = 'wanted', wanted_at = now(), started_at = NULL, finished_at = NULL,"
 			" message = NULL, size_bytes = NULL, done_bytes = NULL, rate_bps = NULL, eta_s = NULL, updated_at = now()"
 			" WHERE video_id = $1::text AND state IN ('listed', 'failed', 'cancelled') AND root_id IS NOT NULL"
-			" RETURNING video_id", 1, params, &claimed, &local);
+			" AND target = $2::text RETURNING video_id", 2, params, &claimed, &local);
 	if (ok && axis_db_result_get_n_rows(claimed) == 0) {
 		ok = FALSE;
 		g_set_error_literal(&local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_REFUSED,
-			"that video is being downloaded or is in the library already, or was not looked at first");
+			"that video is being downloaded or is in the library already, was made ready for something else "
+			"meanwhile, or was not looked at first");
 	}
 	if (ok) {
 		json_object_set_string_member(payload, "video", video_id);
@@ -1730,9 +1903,12 @@ kind_list(
 			break;
 		case AXIS_YOUTUBE_FETCHED:
 			item->state = AXIS_DOWNLOAD_ITEM_COMPLETED;
-			/* Axis's own path: the volume and the path on it. */
+			/* Axis's own path: the volume and the path on it.  For an
+			 * episode, the folder the file was left in, which its import
+			 * takes it from (youtube-episode). */
 			if (video->volume_id > 0 && video->rel_path != NULL)
 				item->path = g_strdup_printf("/%" G_GINT64_FORMAT "/%s", video->volume_id, video->rel_path);
+			item->awaits_import = video->for_episode;
 			break;
 		default:
 			item->state = AXIS_DOWNLOAD_ITEM_FAILED;
@@ -1783,5 +1959,10 @@ kind_remove(
 	    !axis_job_cancel(db, job_id, NULL, &local))
 		g_warning("youtube: the job of a download that was stopped could not be cancelled: %s", local->message);
 	axis_db_pool_release(self->pool, db);
+	/* A video fetched for an episode whose download is removed with its data
+	 * before its import took it: the folder it was left in goes now (it is
+	 * Axis's own, and nothing of the library). */
+	if (delete_data && axis_db_result_get_n_rows(result) == 0)
+		axis_youtube_remove_handed(self, client_ref);
 	return TRUE;
 }

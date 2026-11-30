@@ -948,6 +948,11 @@ typedef struct
 	gchar          *not_refreshed;	/* (nullable) */
 	GPtrArray      *misplaced;	/* (nullable) AxisTvMisplaced: files whose names say another episode */
 	gboolean        tvdb_key;	/* Axis has a TheTVDB key (what an anime series without numbers is told) */
+	/* An episode may be given a YouTube video (youtube-episode): the YouTube
+	 * module is on (asked on the main loop), and YouTube is switched on
+	 * (asked in the run, for an administrator only). */
+	gboolean        youtube_module;
+	gboolean        youtube_on;
 	GError         *error;
 } SeriesWork;
 
@@ -1006,6 +1011,12 @@ series_run(
 		work->not_refreshed = axis_tv_numbering_not_refreshed(self, work->series);
 	}
 	work->tvdb_key = axis_tv_tvdb_offered(self);
+	/* One statement, no program: whether the switch is on. */
+	if (work->youtube_module && self->youtube != NULL &&
+	    !axis_youtube_switched_on(self->youtube, &work->youtube_on, &local)) {
+		g_debug("series: whether YouTube is switched on could not be read: %s", local->message);
+		g_clear_error(&local);
+	}
 	if (!axis_tv_list_misplaced(self, work->series_id, 0, &work->misplaced, NULL, NULL, &local)) {
 		g_debug("series: the files whose names say another episode could not be read: %s", local->message);
 		g_clear_error(&local);
@@ -1256,7 +1267,9 @@ episode_row(
 	ADD(name, axis_web_storage_text("episode-reason", reason));
 	/* A link a person made: said, with how. */
 	if (e->hand_how != NULL && e->n_files > 0)
-		ADD(name, axis_web_storage_text("range-detail episode-hand", g_strcmp0(e->hand_how, "forced") == 0 ?
+		ADD(name, axis_web_storage_text("range-detail episode-hand", e->from_youtube ?
+			"Its file came from a YouTube video a person picked for it." :
+			g_strcmp0(e->hand_how, "forced") == 0 ?
 			"Its file came from a release grabbed by force: a person said what it is." :
 			g_strcmp0(e->hand_how, "assigned") == 0 ? "Its file was assigned by hand." :
 			g_strcmp0(e->hand_how, "brought") == 0 ? "Its file was migrated from Sonarr, on the episode Sonarr had "
@@ -1303,6 +1316,16 @@ episode_row(
 		/* What the indexers have for it, whatever the rules say now. */
 		ADD(controls, axis_tv_web_manual_act(request, e->series_id, AXIS_TV_SCOPE_EPISODE, e->id, e->season,
 			work->work, "Manual search"));
+		/* A YouTube video for it (youtube-episode): while YouTube is switched
+		 * on, for an episode with no file and nothing in flight.  Its page
+		 * says what holds it back otherwise. */
+		if (work->youtube_on && e->n_files == 0 && !axis_tv_episode_in_flight(e)) {
+			g_autofree gchar *href = g_strdup_printf("/series/%" G_GINT64_FORMAT "/youtube?episode=%" G_GINT64_FORMAT,
+				e->series_id, e->id);
+			g_autofree gchar *pick = g_strdup_printf("Pick a YouTube video for %s", label);
+
+			ADD(controls, axis_web_browser_link(href, pick));
+		}
 		/* (Its season with it: the page comes back with that season open.) */
 		if (e->monitored)
 			ADD(controls, button_form(request, monitor, stop, "button-small", "episode", item, "season", season,
@@ -2464,6 +2487,12 @@ handle_series(
 
 		if (known != NULL)
 			work->done = g_strdup(done);
+	}
+	if (axis_web_request_is_admin(request)) {
+		AxisWeb *web = axis_web_from_request(request);
+		AxisModuleRegistry *registry = web != NULL ? axis_web_get_registry(web) : NULL;
+
+		work->youtube_module = registry != NULL && axis_module_registry_is_enabled(registry, AXIS_YOUTUBE_MODULE_ID);
 	}
 	return axis_tv_web_dispatch(user_data, request, series_run, series_done, work, series_work_free);
 }

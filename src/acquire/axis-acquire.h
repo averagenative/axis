@@ -1233,6 +1233,63 @@ axis_acquire_grab(
 	GError                  **error
 );
 
+/**
+ * AxisAcquireAddressSpec:
+ * @name: the release name the grab and its download carry
+ * @address: what a built-in download kind fetches (a YouTube video's
+ *   address, axis_youtube_address_for())
+ * @protocol: that kind's protocol (%AXIS_DOWNLOAD_YOUTUBE)
+ * @source: where it is from, said where an indexer's name would be
+ *   ("YouTube"), and part of its blocklist key
+ * @quality: (nullable): the stored name of its quality ("webdl_1080p")
+ * @size_bytes: -1 when not known
+ * @why: the grab's reason, as recorded on it and in the history
+ * @user: who
+ *
+ * A person's grab of something that is no indexer's release (youtube-episode).
+ */
+typedef struct
+{
+	const gchar          *name;
+	const gchar          *address;
+	AxisDownloadProtocol  protocol;
+	const gchar          *source;
+	const gchar          *quality;
+	gint64                size_bytes;
+	const gchar          *why;
+	const gchar          *user;
+} AxisAcquireAddressSpec;
+
+/**
+ * axis_acquire_grab_address:
+ * @want: what the module's load() gave for the target, which the module may
+ *   have bound to the items a person named (a series: the one episode)
+ * @grab_id: (out) (optional): the grab, once claimed
+ * @download_id: (out) (optional): its download, once recorded
+ * @result: (out): SENT, IN_FLIGHT, GONE, or what the client said
+ *   (NO_CLIENT, BAD_RELEASE, CLIENT_ERROR)
+ * @problem: (out) (transfer full) (nullable): the words for it when not sent
+ *
+ * The claim, as every grab's (the owner's row locked, the module's
+ * claim_check() and claimed()), of a grab made by hand and bound to what
+ * @want names (set_aside "hand", bound, manual), then the address sent to
+ * the built-in kind's client, outside the transaction, and the outcome
+ * recorded in the history.  The follow-up then treats it as any grab: its
+ * completed download is imported by the module's owner.  Nothing is put on
+ * the blocklist when it is not sent.  Fails only for a database error.
+ */
+gboolean
+axis_acquire_grab_address(
+	AxisAcquire                   *self,
+	AxisAcquireWant               *want,
+	const AxisAcquireAddressSpec  *spec,
+	gint64                        *grab_id,
+	gint64                        *download_id,
+	AxisAcquireGrabResult         *result,
+	gchar                        **problem,
+	GError                       **error
+);
+
 /* ── A person's own look, and a grab by hand ────────────────────── */
 
 /**

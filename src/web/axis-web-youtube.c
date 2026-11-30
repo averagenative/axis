@@ -229,6 +229,11 @@ video_words(const AxisYoutubeVideo *video)
 {
 	switch (video->state) {
 	case AXIS_YOUTUBE_FETCHED:
+		/* Fetched for an episode (youtube-episode): the series' import takes
+		 * it into the series' folder, under the series' naming. */
+		if (video->for_episode)
+			return g_strdup_printf("Downloaded for %s: the series' import takes it into the series' folder.",
+				video->target_label != NULL ? video->target_label : "an episode of a series");
 		return g_strdup_printf("%s: %s", video->volume_name != NULL ? video->volume_name : "A disk",
 			video->rel_path != NULL ? video->rel_path : "");
 	case AXIS_YOUTUBE_FAILED:
@@ -326,8 +331,11 @@ looked_card(
 	}
 	if (video->state == AXIS_YOUTUBE_FETCHED) {
 		g_autofree gchar *where = video_words(video);
-		g_autofree gchar *text = g_strdup_printf("It is in the library already (%s). It is downloaded again only when "
-			"that file is gone.", where);
+		g_autofree gchar *text = video->for_episode ?
+			g_strdup_printf("It was downloaded for %s, as that episode's file. It is downloaded again only when that "
+				"file is gone.", video->target_label != NULL ? video->target_label : "an episode of a series") :
+			g_strdup_printf("It is in the library already (%s). It is downloaded again only when that file is gone.",
+				where);
 
 		ADD(card, axis_web_storage_text("help", text));
 	}

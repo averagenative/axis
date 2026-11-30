@@ -219,6 +219,11 @@ typedef enum
  *   %NULL.  What is compared with a file's or a folder's name on disk, or with
  *   a release's name, is this, never @name (cleaned for showing: white space
  *   collapsed and trimmed, cut at %AXIS_DOWNLOAD_NAME_MAX_CHARS)
+ * @awaits_import: a built-in kind's finished download whose file is not in a
+ *   library yet but in the kind's own folder, for an import to take, as any
+ *   client's completed download is (youtube-episode: a YouTube video fetched
+ *   for an episode).  Without it a built-in kind's finished download is one
+ *   its kind put in the library itself, and is imported in the same step
  * @unreadable: (nullable): why the client's entry cannot be used, when its
  *   identifier (@client_ref) can still be read: a kind returns such an entry
  *   instead of leaving it out, so that the layer knows which download it is
@@ -248,6 +253,7 @@ typedef struct
 	gchar                 *place;
 	gchar                 *own_name;
 	gchar                 *unreadable;
+	gboolean               awaits_import;
 } AxisDownloadItem;
 
 AxisDownloadItem *

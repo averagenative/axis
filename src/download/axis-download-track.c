@@ -324,8 +324,10 @@ take_item(
 			/* A built-in kind's finished download is a file its kind has put
 			 * in the library already: imported in the same step, so that it
 			 * is never one waiting to be imported (which a manual import
-			 * would offer, and the import pipeline has nothing to do with). */
-			change->state = builtin ? AXIS_DOWNLOAD_IMPORTED : AXIS_DOWNLOAD_COMPLETED;
+			 * would offer, and the import pipeline has nothing to do with).
+			 * Unless the kind says its file waits in its own folder for an
+			 * import, as any client's does (youtube-episode). */
+			change->state = builtin && !item->awaits_import ? AXIS_DOWNLOAD_IMPORTED : AXIS_DOWNLOAD_COMPLETED;
 			change->volume_id = volume_id;
 			g_free(change->rel_path);
 			change->rel_path = g_steal_pointer(&rel);

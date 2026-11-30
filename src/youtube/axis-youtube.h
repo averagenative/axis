@@ -42,6 +42,15 @@
  *    fetch, its folder is removed.
  *  - A video is fetched once: one record per video id, and a video that is
  *    being fetched or is in the library is not fetched again.
+ *  - A fetch is for a YouTube library folder (the file is placed there, as
+ *    below), or for one episode of a series (youtube-episode): the video's
+ *    record says which (its target).  A fetch for an episode works in the
+ *    series' TV library folder and leaves the one file it fetched in its
+ *    folder there, which is its download's place: the series' import takes
+ *    it as it takes any grab's download, and the folder goes once its
+ *    download is done with (axis_youtube_sweep_staging()).  Such a video has
+ *    a place while its download waits for or is in its import, and while
+ *    the file its import placed is in the library (axis_youtube_place()).
  *  - Nothing is re-encoded or cut: separate video and audio streams are
  *    merged into a Matroska file by yt-dlp's ffmpeg, as a stream copy; a
  *    video YouTube serves as one file is kept as it comes (mp4 or webm).
@@ -76,6 +85,7 @@
 #include "core/axis-settings.h"
 #include "db/axis-db-pool.h"
 #include "download/axis-download.h"
+#include "import/axis-import-name.h"
 #include "jobs/axis-job-context.h"
 #include "library/axis-library.h"
 #include "storage/axis-storage.h"
@@ -98,8 +108,10 @@ G_BEGIN_DECLS
 /* Where the image's build wrote which yt-dlp it took (deploy/Containerfile). */
 #define AXIS_YOUTUBE_VERSION_FILE       "/usr/share/axis/yt-dlp.version"
 
-/* The folder yt-dlp works in, inside a YouTube library root. */
-#define AXIS_YOUTUBE_STAGING_DIR        ".axis-youtube"
+/* The folder yt-dlp works in, inside a YouTube library root (or, for an
+ * episode, the series' TV library root): import/axis-import-name.h names it,
+ * so that the import knows it for Axis's own. */
+#define AXIS_YOUTUBE_STAGING_DIR        AXIS_IMPORT_YOUTUBE_DIR
 /* What yt-dlp is told to call its output there; the extension is its own:
  * "mkv" for streams it merged, "mp4" or "webm" for a video YouTube serves as
  * one file. */
@@ -129,7 +141,7 @@ G_BEGIN_DECLS
  * @AXIS_YOUTUBE_ERROR_EXISTS: the video is being fetched or is in the library
  * @AXIS_YOUTUBE_ERROR_NOT_FOUND: no such video was looked at
  * @AXIS_YOUTUBE_ERROR_STORAGE: there is no YouTube library folder, or it
- *   cannot be written now
+ *   (or an episode's TV library folder) cannot be written now
  * @AXIS_YOUTUBE_ERROR_FAILED: yt-dlp failed; the message is for a person
  */
 typedef enum
@@ -368,7 +380,10 @@ axis_youtube_video_state_label(AxisYoutubeVideoState state);
  *
  * One video as recorded (youtube_video).  Texts are cleaned; @upload_date is
  * "2021-03-15" or %NULL; figures are -1 when not known; @volume_name and
- * @rel_path say where its file is once fetched.
+ * @rel_path say where its file is once fetched.  @for_episode: its fetch is
+ * for an episode (youtube-episode), @target_label what for in words ("Moon
+ * Kettle (2019) S2021E05"); once fetched, @rel_path is then the folder its
+ * file was left in for the series' import.
  */
 typedef struct
 {
@@ -392,6 +407,8 @@ typedef struct
 	gchar                 *message;
 	gint64                 job_id;
 	gint64                 updated_us;
+	gboolean               for_episode;
+	gchar                 *target_label;
 } AxisYoutubeVideo;
 
 void
@@ -443,6 +460,65 @@ axis_youtube_download(
 	gint64        root_id,
 	const gchar  *by,
 	gint64       *download_id,
+	GError      **error
+);
+
+/**
+ * axis_youtube_place:
+ * @video: a video's record
+ * @where: (out) (transfer full) (nullable): with %TRUE, where it is, a whole
+ *   sentence for a person
+ * @has_place: (out): whether it has one
+ *
+ * One record and one place for each video: whether @video is being fetched,
+ * is in a YouTube library folder with its file still there, waits for the
+ * import of an episode it was fetched for, or is that episode's file in the
+ * library still (the import of its download placed a file that is present).
+ * A video with a place is not fetched again, for the YouTube library or for
+ * an episode.  Blocks (the database, a disk).
+ */
+gboolean
+axis_youtube_place(
+	AxisYoutube             *self,
+	const AxisYoutubeVideo  *video,
+	gboolean                *has_place,
+	gchar                  **where,
+	GError                 **error
+);
+
+/**
+ * axis_youtube_aim_episode:
+ * @video_id: a video that was looked at
+ * @root_id: the TV library folder of the series the episode is of
+ * @label: what it is for, in words ("Moon Kettle (2019) S2021E05")
+ * @by: (nullable): who asked
+ *
+ * Makes a video ready to be fetched for an episode (youtube-episode): its
+ * record's target is the episode, in @root_id, where yt-dlp will work and
+ * leave the file for the series' import.  The fetch itself is asked for
+ * through the downloads layer by the module whose grab it is (an
+ * AxisDownloadRequest of protocol %AXIS_DOWNLOAD_YOUTUBE whose @module is
+ * not this one's).  Fails with %AXIS_YOUTUBE_ERROR_NOT_FOUND,
+ * %AXIS_YOUTUBE_ERROR_OFF, %AXIS_YOUTUBE_ERROR_EXISTS (it has a place:
+ * axis_youtube_place()) and %AXIS_YOUTUBE_ERROR_STORAGE (not a TV library
+ * folder, storage read-only, the disk offline or short of room).
+ */
+gboolean
+axis_youtube_aim_episode(
+	AxisYoutube  *self,
+	const gchar  *video_id,
+	gint64        root_id,
+	const gchar  *label,
+	const gchar  *by,
+	GError      **error
+);
+
+/* Whether YouTube is switched on (its switch only: what else may hold it
+ * back is axis_youtube_get_status()'s).  One statement; starts no program. */
+gboolean
+axis_youtube_switched_on(
+	AxisYoutube  *self,
+	gboolean     *on,
 	GError      **error
 );
 

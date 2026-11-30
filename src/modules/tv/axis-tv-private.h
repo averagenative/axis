@@ -40,6 +40,7 @@ struct _AxisTv
 	AxisQualityStore  *quality;	/* owned */
 	AxisImport        *import;	/* (nullable) borrowed */
 	AxisIdentify      *identify;	/* (nullable) borrowed: outlives the module */
+	AxisYoutube       *youtube;	/* (nullable) borrowed: outlives the module */
 	AxisAcquire       *acquire;	/* owned */
 	gint64             clock_us;	/* tests: the time (0: real) */
 	/* The scheduler's page (axis_tv_set_schedule_page()), atomic. */
@@ -73,6 +74,26 @@ struct _AxisTv
 
 #define axis_tv_int_text axis_acquire_int_text
 #define axis_tv_text_cut axis_acquire_text_cut
+
+/* ── A YouTube video picked for an episode (axis-tv-search.c) ───── */
+
+/* The grab of a YouTube video picked for @episode_id (@label "S01E02"):
+ * the target loaded as a person's own (load()), bound to that one episode
+ * (as a grab by force is to what the person named), then
+ * axis_acquire_grab_address() with @spec (youtube-episode).  A series or an
+ * episode that is gone: GONE with *@problem. */
+gboolean
+axis_tv_grab_youtube(
+	AxisTv                        *self,
+	gint64                         series_id,
+	gint64                         episode_id,
+	const gchar                   *label,
+	const AxisAcquireAddressSpec  *spec,
+	gint64                        *grab_id,
+	AxisAcquireGrabResult         *result,
+	gchar                        **problem,
+	GError                       **error
+);
 
 /* ── Settings (axis-tv.c) ───────────────────────────────────────── */
 

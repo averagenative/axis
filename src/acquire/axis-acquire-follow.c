@@ -64,7 +64,7 @@ enqueue_retry(
 ){
 	g_autofree gchar *grab = axis_acquire_int_text(grab_id);
 	g_autofree gchar *sql = axis_acquire_sql(self, "UPDATE %G SET retry_at = now() WHERE id = $1::bigint"
-		" AND retry_at IS NULL RETURNING id, coalesce(set_aside = 'hand', false), release_name");
+		" AND retry_at IS NULL RETURNING id, coalesce(set_aside = 'hand', false), release_name, protocol = 'youtube'");
 	g_autoptr(AxisDbResult) marked = NULL;
 	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
 	const gchar *params[1];
@@ -84,10 +84,20 @@ enqueue_retry(
 	 * search's level would take what the profile says, which they set
 	 * aside).  The history says so. */
 	if (ok && by_hand) {
-		ok = axis_acquire_eventf(self, conn, owner_id, NULL, "skipped", user, 0, grab_id, error, "No search follows "
-			"the failed grab by hand of %s: it was chosen from a manual search, so the next release is chosen by "
-			"hand too. Use Manual search again, or wait for the scheduled search.", axis_db_result_get_text(marked, 0,
-			2) != NULL ? axis_db_result_get_text(marked, 0, 2) : "the release");
+		gboolean youtube = FALSE;
+
+		/* A YouTube video a person picked for it (youtube-episode): the same,
+		 * in its own words. */
+		axis_db_result_get_boolean(marked, 0, 3, &youtube);
+		ok = youtube ?
+			axis_acquire_eventf(self, conn, owner_id, NULL, "skipped", user, 0, grab_id, error, "No search follows "
+				"the failed download of %s: the YouTube video was picked by hand, so what comes next is chosen by hand "
+				"too. Pick the video again, or another, or wait for the scheduled search.",
+				axis_db_result_get_text(marked, 0, 2) != NULL ? axis_db_result_get_text(marked, 0, 2) : "the video") :
+			axis_acquire_eventf(self, conn, owner_id, NULL, "skipped", user, 0, grab_id, error, "No search follows "
+				"the failed grab by hand of %s: it was chosen from a manual search, so the next release is chosen by "
+				"hand too. Use Manual search again, or wait for the scheduled search.",
+				axis_db_result_get_text(marked, 0, 2) != NULL ? axis_db_result_get_text(marked, 0, 2) : "the release");
 	} else if (ok && axis_db_result_get_n_rows(marked) > 0) {
 		gboolean monitored = TRUE;
 
@@ -724,7 +734,8 @@ handle_problems(
 	g_autofree gchar *give_up = axis_acquire_int_text(axis_acquire_setting_duration(self, self->info->setting_give_up,
 		6 * 3600));
 	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT g.id, g.%O, d.state, d.client_ref IS NOT NULL,"
-		" d.message, d.client_name, " US("coalesce(d.progress_at, d.sent_at, d.created_at)") " FROM %G g"
+		" d.message, d.client_name, " US("coalesce(d.progress_at, d.sent_at, d.created_at)") ","
+		" d.protocol = 'youtube' FROM %G g"
 		" JOIN download d ON d.id = g.download_id"
 		" WHERE g.closed_at IS NULL AND g.completed_at IS NULL"
 		" AND (d.state IN ('failed', 'gone', 'removed') OR (d.state IN " LIVE_STATES " AND d.stalled"
@@ -743,11 +754,13 @@ handle_problems(
 		AxisAcquireFailure failure;
 		gboolean has_ref = FALSE;
 		gboolean handled = FALSE;
+		gboolean youtube = FALSE;
 		gboolean ok;
 
 		if (client == NULL)
 			client = "the download client";
 		axis_db_result_get_boolean(rows, i, 3, &has_ref);
+		axis_db_result_get_boolean(rows, i, 7, &youtube);
 		memset(&failure, 0, sizeof(failure));
 		if (g_strcmp0(state, "failed") == 0 && !has_ref) {
 			failure.close_reason = "not_taken";
@@ -782,6 +795,12 @@ handle_problems(
 			failure.remove = TRUE;
 			failure.retry = TRUE;
 		}
+		/* A YouTube video a person picked (youtube-episode) is no indexer's
+		 * release: a fetch that failed (YouTube's refusal, a pause, the
+		 * network) says nothing against the video, and nothing a search could
+		 * find would match its name.  It goes on no blocklist. */
+		if (youtube)
+			failure.block_reason = NULL;
 		ok = axis_acquire_handle_failure(self, row_int(rows, i, 1), row_int(rows, i, 0), &failure, NULL, FALSE,
 			&handled, report, error);
 		g_free(failure.text);

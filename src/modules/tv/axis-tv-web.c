@@ -653,6 +653,8 @@ axis_tv_web_done_message(const gchar *key)
 		{ "numbering", "The episode numbering was changed. No file was moved or renamed." },
 		{ "placed", "Placed by its name: only the file's link moved, to the episode its name says; the file on disk was "
 		  "not touched. Both episodes' history says so." },
+		{ "youtube", "The YouTube video is queued for the episode, and the Downloads page shows how far it is. Once it is "
+		  "downloaded, the series' import takes it into the series' folder." },
 		{ NULL, NULL }
 	};
 	guint i;
@@ -3178,6 +3180,7 @@ axis_tv_web_register(
 	axis_tv_web_register_pages(self, web);
 	axis_tv_web_register_numbering(self, web);
 	axis_tv_web_register_links(self, web);
+	axis_tv_web_register_youtube(self, web);
 	axis_web_manual_register(web, &manual_info, self);
 	axis_web_add_activity_words(web, AXIS_TV_SEARCH_KIND, activity_words, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/series", AXIS_WEB_ROUTE_ADMIN, handle_add, self);
