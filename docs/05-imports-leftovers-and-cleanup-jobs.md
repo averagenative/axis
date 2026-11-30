@@ -63,7 +63,7 @@ Open **Activity**, then **Imports**, to see all of this. The page has three
 cards: **Blocked imports**, **Waiting imports** and **Recent imports**. **File naming** (an
 administrator's link on that page) shows what names Axis gives the files.
 
-<!-- screenshot: the Imports page with one import Moved and one Blocked -->
+![The Imports page with two blocked imports and their reasons, one waiting import, and three recent imports that were moved](images/05-imports.png)
 
 ## Assign a download's files by hand
 
@@ -278,7 +278,7 @@ after imports** finishes it under the same rules. The job looks at the
 download again first. If you moved the torrent in the meantime, the job
 deletes nothing and the import's page says why.
 
-<!-- screenshot: the Delete this download? page for a made-up Usenet download, with the path, the number of files, the size and the blocklist box -->
+![The Delete this download? page for a made-up Usenet download: its place on the disk and at the client, a folder with one file of 5.4 GiB, who deletes it, and the blocklist box](images/05-delete-download.png)
 
 ## Clean up duplicates
 
@@ -422,7 +422,7 @@ with the same content and for folders of the same title in more than one
 place, whether or not Axis links them. The **Duplicates** page links to
 it.
 
-<!-- screenshot: the Duplicates page with one made-up movie that has two files, and the recommendation -->
+![The Duplicates page with one made-up movie that has two files: Axis would keep the 1080p file and remove the 720p one](images/05-duplicates.png)
 
 ## Clear the leftovers
 
@@ -469,7 +469,7 @@ no folder of their own, because they may be in this one. Each client's
 page says the same under **Problem**: within a minute after you select
 **Test**, and otherwise within the hour.
 
-<!-- screenshot: the Leftovers in the download folders page listing two entries for a made-up client -->
+![The Leftovers in the download folders page: nothing left at qBittorrent, and a folder and a file at SABnzbd that belong to no download and no import](images/05-leftovers.png)
 
 ## Run a cleanup job of your own
 

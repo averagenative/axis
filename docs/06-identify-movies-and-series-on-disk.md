@@ -138,7 +138,7 @@ You need:
    own page, such as **All 40 unknown folders and files**, and on a folder's page that you
    opened from a list: you return to that list.
 
-   <!-- screenshot: the Identify page for a TV library folder with likely and unknown entries -->
+   ![The Identify page of a TV library folder: its progress, one likely series to confirm, one unknown folder, and the folders linked lately](images/06-identify-tv.png)
 
 4. When a library folder is matched, look at the result under **Media**:
 

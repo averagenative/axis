@@ -45,7 +45,7 @@ read-only.
    saving, see
    [Convert files that Axis keeps](10-convert-a-whole-library.md#convert-files-that-axis-keeps).
 
-   <!-- screenshot: the Space savings overview with the three video profiles -->
+   ![The Space savings overview: the three video profiles side by side with the files to convert, the size now and after, and the estimated saving](images/08-savings.png)
 
 4. Read the notice above the table. At first it says **Informed guesses
    only**: the estimates come from how the encoders usually behave, and not

@@ -122,7 +122,7 @@ that generates it, and a worker of another version is refused.
    selected, the page says "The worker is attached" and links to **Measure
    samples on a worker** and **Plan a conversion run**.
 
-   <!-- screenshot: the Conversion workers page with a connected worker, its encoders and the disks it can reach -->
+   ![The Conversion workers page with the worker desk Connected, its usable encoders, and the two disks it can reach](images/11-workers.png)
 
 8. If you did not already, select **Resume conversion work** on the
    **Conversions** page. Axis holds conversion work after every start.

@@ -53,7 +53,7 @@ You need:
    | **Trusted addresses** | The addresses the entry stands for now. |
    | **Last looked up** | When Axis last looked a name up. |
 
-   <!-- screenshot: the Reverse proxies page with one resolved host name -->
+   ![The Reverse proxies page with the host name traefik Resolved to one trusted address](images/13-proxies.png)
 
 6. Check the visitor's address. Open your **Your account** page. In **Browsers
    logged in to your account**,

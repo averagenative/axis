@@ -36,7 +36,7 @@ administrator account.
    | **Linen** | Light |
    | **Match my device** | Follows the device: Oxblood on a dark device, Linen on a light one |
 
-   <!-- screenshot: the Theme card on the Your account page with Midnight selected -->
+   ![The Theme card on the Your account page, with Use the default selected, which is currently Midnight](images/12-account.png)
 
 3. Select **Save theme**. Axis shows "Your theme has been saved." The theme
    applies to your account only, on every browser you log in from.

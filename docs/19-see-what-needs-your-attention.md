@@ -47,6 +47,8 @@ The number changes while the page is open. You do not need to reload.
      Example: "The indexer Lanternfish refused its API key." while another
      indexer still answers.
 
+   ![The Needs attention page with one made-up notice in each of the three groups, Not working, Waiting for you and Worth a look, and the bell in the header showing 3](images/19-attention.png)
+
 3. Select the link under a notice, for example **Open the disk** or **Open
    Imports**. The page where you deal with it opens.
 4. Deal with the cause there. The notice goes away by itself. You do not

@@ -45,7 +45,7 @@ You need:
    | **Marker** | **None**, or the identifier of a marker already there. |
    | **Contents** | **Empty** or **Has files or folders**. |
 
-   <!-- screenshot: the Add a disk confirmation page for a demo disk -->
+   ![The Add a disk page for /media/disk4: a mount point, mounted read-write, with no marker and nothing in it, and the button Write the marker and add the disk](images/02-add-disk.png)
 
 5. If Axis shows a warning, read it. The most common one is that the
    directory is not a mount point. A disk mounted here later would then look

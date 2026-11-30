@@ -8,6 +8,9 @@ what has only run in tests. Read that note before you rely on a page.
 Axis is early software. Do not point it at a library you care about until
 you have read the note on the page you are following.
 
+When something goes wrong, start at
+[Troubleshoot by symptom](23-troubleshoot-by-symptom.md).
+
 To install Axis, and for container, Kubernetes and Podman detail, see
 [the deployment notes](../deploy/README.md). This guide links to them and
 does not repeat them.
@@ -52,6 +55,9 @@ does not repeat them.
 | Pick a theme and manage accounts | [Themes and accounts](12-themes-and-accounts.md) |
 | Let people who are not administrators ask for a movie or a series, and approve or decline what they ask for | [Let other people ask for titles](20-let-other-people-ask-for-titles.md) |
 | Put Axis behind a reverse proxy | [Run behind a reverse proxy](13-run-behind-a-reverse-proxy.md) |
+| Send Axis's own connections through a VPN, and know what stops while the VPN is down | [Send Axis's connections through a VPN](22-send-axis-traffic-through-a-vpn.md) |
+| Let Plex or Jellyfin see what Axis imports, and map their paths to Axis's | [Use Plex or Jellyfin beside Axis](21-use-plex-or-jellyfin-beside-axis.md) |
+| Find the cause of a problem from what I see | [Troubleshoot by symptom](23-troubleshoot-by-symptom.md) |
 | Back up and restore the database, check data checksums, and find out what is wrong when the database is the problem | [Back up, restore, and repair the database](14-back-up-restore-and-repair-the-database.md) |
 | Choose how long Axis keeps the history of movies, series, downloads, and imports | [Choose how long Axis keeps history](14-back-up-restore-and-repair-the-database.md#choose-how-long-axis-keeps-history) |
 
@@ -61,19 +67,11 @@ does not repeat them.
 | --- | --- |
 | Repair a site definition when a torrent site changes its pages, with a test | [How to repair an indexer definition](CONTRIBUTING-definitions.md) |
 
-## Not written yet
-
-These use cases are planned and have no page:
-
-- Tell Plex or Jellyfin about changes, and map their paths.
-- Bind Axis's outbound traffic to a VPN interface. The deployment notes
-  describe it in [Sending Axis's traffic through a VPN](../deploy/README.md#sending-axiss-traffic-through-a-vpn).
-- Troubleshooting by symptom.
-
 ## How the pages are written
 
 - Every example title, host name and path is made up. Example hosts use
   `example.com`.
 - A label in **bold** is the text Axis shows on the page.
-- Screenshots are not made yet. [`SCREENSHOTS.md`](SCREENSHOTS.md) lists
-  the images each page needs, and the demo data for each.
+- The screenshots come from a demo instance filled with made-up titles,
+  in the default theme. [`SCREENSHOTS.md`](SCREENSHOTS.md) says what each
+  one shows and how to take them all again with one command.

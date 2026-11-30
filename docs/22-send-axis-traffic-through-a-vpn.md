@@ -1,0 +1,134 @@
+# Send Axis's connections through a VPN
+
+This page shows you how to tie Axis's own connections to a VPN's network
+interface, so that they fail closed: while the VPN is down, they are refused
+and never sent another way. It also shows you where to see the state and
+what stops while the VPN is down. Allow about 15 minutes.
+
+Axis downloads nothing itself. The download clients do, and their traffic is
+theirs to route: put them behind the VPN where they run. Axis makes
+connections of its own: searches and release files to indexers, details and
+artwork to TMDb, and API calls to the download clients and the media
+servers. Those are the connections this page is about.
+
+There are two ways to send them through a VPN:
+
+- **Run Axis in the VPN container's network.** Everything Axis sends goes
+  where the VPN container sends it, name lookups included, and the VPN
+  container's kill switch decides what happens when the tunnel is down. Axis
+  is not involved. [Sending Axis's traffic through a VPN](../deploy/README.md#sending-axiss-traffic-through-a-vpn)
+  in the deployment notes shows how.
+- **Tie Axis's connections to the VPN's interface.** This page. Use it when
+  Axis runs on the host, in a pod with a VPN sidecar, or in a network where
+  it can see the VPN's interface.
+
+## Before you begin
+
+You need:
+
+- A VPN whose interface Axis can see, such as `tun0` or `wg0`. Axis sees
+  only the interfaces of its own network namespace: on the host, in a pod
+  with the VPN as a sidecar, or inside the VPN container's network. A
+  container on a bridge network does not see the host's `wg0`.
+- Linux 5.7 or later. On an older kernel, Axis without privileges cannot
+  tie a connection to an interface, and every connection that must be tied
+  is refused.
+- Access to Axis's environment or its configuration file, and a way to
+  restart it.
+
+## Tie Axis to the VPN's interface
+
+1. Set `AXIS_OUTBOUND_BIND` to the interface, such as `tun0`, or to an
+   address that the interface holds, such as `10.8.0.2`. In the
+   configuration file, it is `bind` in the `[outbound]` section. Axis
+   refuses to start, and says why, if the value is neither an interface
+   name nor an address.
+2. Choose what to tie with `AXIS_OUTBOUND_BIND_SCOPE` (`bind_scope` in the
+   configuration file):
+
+   | Scope | What is tied |
+   | --- | --- |
+   | `internet` (the default) | Connections to public addresses: indexers, an indexer's own site after a redirect, and TMDb. |
+   | `all` | Every connection except to this machine: also the download clients, the media servers, and Radarr and Sonarr when you migrate. |
+
+   Some connections are never tied, whatever the scope: anything on this
+   machine (`127.0.0.1`, `::1`), the database, and name lookups (DNS). Name
+   lookups go through the DNS server that the host or the container is
+   given, so that server sees which names Axis looks up. To send name
+   lookups through the VPN too, run Axis in the VPN container's network.
+
+3. Restart Axis. Axis does not wait for the interface at start, so a VPN
+   that comes up later is used from then on.
+
+## Check what Axis uses
+
+1. Open **System**, then **Outbound network and VPN**. The page is read
+   when you open it. To read it again, reload it.
+2. Read the **Interface Axis is bound to** card:
+
+   | Fact | What it shows |
+   | --- | --- |
+   | **Bound to** | The interface, or the address and the interface that holds it. |
+   | **Connections covered** | The scope in effect. |
+   | **State now** | **Up**, **Missing**, **Down** or **No address**, with what is wrong. |
+   | **Addresses used** | The addresses that tied connections leave from. |
+   | **System allows binding** | Whether the kernel lets Axis tie a connection to the interface. |
+
+   With no interface set, the card says "Not set: Axis's connections follow
+   the system's routes, whatever they are."
+
+3. Read **Which connections use the interface**. Each kind of traffic is
+   **Bound**, **Not bound** or **Never bound**, with the route it takes.
+
+## What "fails closed" means
+
+Each tied connection is tied, as it is made, to the interface and to its
+address. The kernel then sends it out of that interface only, whatever the
+routing table says. If the interface goes down during a connection, its
+packets are not sent at all.
+
+When the interface is missing, down, or has no address, a connection that
+must be tied is not made. The request fails at once, with the reason, for
+example "the outbound interface tun0 is down", and nothing is sent another
+way. A VPN that reconnects with a new address is used from the next
+connection.
+
+While the interface is down:
+
+| What | What happens |
+| --- | --- |
+| Searches for movies and episodes | They fail. The title page says "The indexers could not be searched:" and the reason. Axis searches again on its schedule. |
+| Details, posters and Discover's lists from TMDb | They are not fetched. Pages show what Axis already has. |
+| Download clients and media servers | With the scope `internet`, they are reached as usual. With `all`, they are refused too. |
+| Imports, scans, conversions and the pages | They go on. They need no connection that is tied. |
+| YouTube | Axis does not run yt-dlp while Axis is bound to an interface, unless you set **Proxy for YouTube** or switch on **All of Axis's network goes through the VPN** ([Download a video from YouTube](17-download-from-youtube.md)). |
+
+If the interface has not been up for 10 minutes, **Needs attention** has a
+notice under **Not working**: "The outbound interface has not been up for"
+how long, what is wrong, and what Axis does not send until it is up. The
+notice links to **Outbound network and VPN**. It goes away by itself when
+the interface is up again. The log has one line when Axis starts and one at
+each change of state, checked every ten seconds, never one per request.
+
+## What can go wrong
+
+| What you see | What to do |
+| --- | --- |
+| **State now** is **Missing**: "the outbound interface tun0 does not exist" | Axis cannot see the interface. Check its name, and that Axis runs in the network namespace that has it. |
+| **State now** is **Down**, or **No address** | Bring the VPN up. Axis uses it from the next connection. |
+| **System allows binding** is **Refused** | The kernel is older than 5.7 and Axis has no `CAP_NET_RAW`. Use a newer kernel, or run Axis in the VPN container's network instead. |
+| Searches fail with "the outbound interface tun0 is down" | The VPN is down. Nothing was sent another way. |
+| IPv6 connections fail | The VPN has no IPv6 route. Axis does not send them another way. |
+| A Prowlarr beside Axis is reached directly | With the scope `internet`, an indexer at a local address is not tied. Prowlarr makes its own connections to the indexers: put Prowlarr behind the VPN, or set the scope to `all`. |
+| "YouTube is switched on, but Axis does not run yt-dlp: Axis's connections are bound to a network interface (outbound.bind)" | Set **Proxy for YouTube**, or switch on **All of Axis's network goes through the VPN** in **Settings**, under **YouTube**. |
+
+## Verified
+
+- The binding was proven in a network namespace with a test interface
+  (`tests/test-outbound.c`): a connection leaves by the interface only, is
+  refused while the interface is missing, down or without an address, and
+  is not sent another way.
+- Not run with a real VPN, or in a container. The VPN container lines of the
+  full-stack example are written from that container's documentation and
+  were not run.
+- The notice on **Needs attention** is covered by the test suite.

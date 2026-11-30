@@ -45,7 +45,7 @@ rename and not a copy. See
    | **TorrentProject**, **LimeTorrents**, **TheRARBG**, **Torrents-CSV**, each **for movies and TV** | Public sites that Axis reads with a site definition of its own. They need no account, no key and no file to install. See [Add a built-in torrent site](#add-a-built-in-torrent-site). |
    | **Prowlarr, for every indexer in it** | Prowlarr, which searches all its indexers with one request. |
 
-   <!-- screenshot: the Indexers page with the Add an indexer cards -->
+   ![The Indexers page with no indexer added yet, and the Add an indexer card](images/03-indexers.png)
 
 3. Fill in the form:
 
@@ -186,7 +186,7 @@ with its indexer, size and age, and what each indexer answered.
    mappings."
 4. Select **Test**, and read the **State** column.
 
-   <!-- screenshot: the Download clients list with one client Working -->
+   ![The Your download clients card with SABnzbd and qBittorrent, each Working, each with the category axis](images/03-download-clients.png)
 
 5. Map the client's folders to your disks. Open the client. In **Path
    mappings**, enter the **Client's path** (the folder as the client names

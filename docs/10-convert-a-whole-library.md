@@ -73,7 +73,7 @@ You need:
    row to see its files. Select **Take out of the run** on anything you do
    not want converted.
 
-   <!-- screenshot: a conversion run list with series grouped and savings in the Saving column -->
+   ![The card Movies and series in this run: twelve movies and series ranked by estimated saving, each series one row with its episodes](images/10-run-list.png)
 
 8. Read **Space on each disk**. Each row is a disk with its **Size**,
    **Used** and **Free now**, the **Files to convert** on it, their
@@ -81,7 +81,7 @@ You need:
    convert**. See
    [Read the space on each disk](#read-the-space-on-each-disk).
 
-   <!-- screenshot: the Space on each disk table of a run that is ready to start -->
+   ![The Space on each disk table of a run that is ready to start: Disk one has room for the next file, and Disk two is too full to convert on](images/10-run-space.png)
 
 9. Read **Files left out, and why**. Every file Axis looked at and would not
    convert is here with its reason, for example **Converted with this
