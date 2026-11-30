@@ -30,6 +30,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "axis-test-sandbox.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
 #include "axis-test-download.h"
@@ -1720,6 +1721,7 @@ int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
+	axis_test_sandbox_enforce();
 
 #define ADD(path, func) AXIS_TEST_ADD_DB_CASE(path, Fixture, NULL, func)
 	ADD("/tv/numbering/hand-link-import", test_hand_link_import);

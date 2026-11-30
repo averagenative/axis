@@ -60,6 +60,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "axis-test-sandbox.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
 #include "axis-test-download.h"
@@ -7825,6 +7826,7 @@ int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
+	axis_test_sandbox_enforce();
 #define ADD(path, func) AXIS_TEST_ADD_DB_CASE(path, Fixture, NULL, func)
 	ADD("/import/delete-download/usenet", test_delete_download_usenet);
 	ADD("/import/delete-download/torrent-at-client", test_delete_download_torrent_at_client);

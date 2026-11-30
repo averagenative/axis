@@ -41,6 +41,10 @@ run_call(
 	spec.error_cap = AXIS_PROBE_STDERR_CAP;
 	spec.cancellable = cancellable;
 	spec.memory_limit = AXIS_PROBE_MEMORY_LIMIT;
+	/* The probe profile: the file is descriptor 3, and the command's own
+	 * files are all it reads by name. */
+	spec.sandbox.profile = AXIS_SANDBOX_PROBE;
+	spec.sandbox.command = prefix;
 	axis_probe_run(&spec, result);
 	return result->status == AXIS_PROBE_RUN_OK;
 }

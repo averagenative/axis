@@ -19,6 +19,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "axis-test-sandbox.h"
 #include "axis-test-analysis.h"
 #include "axis-test-db.h"
 #include "axis-test-library.h"
@@ -736,6 +737,7 @@ int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
+	axis_test_sandbox_enforce();
 
 	ADD("measure-real", test_measure_real);
 	ADD("measure-nvenc-fake", test_measure_nvenc_fake);

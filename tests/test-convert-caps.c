@@ -17,6 +17,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "axis-test-sandbox.h"
 #include "axis-test-convert.h"
 #include "axis-test-db.h"
 #include "axis-test-storage.h"
@@ -469,6 +470,7 @@ int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
+	axis_test_sandbox_enforce();
 
 	ADD("listed-but-failing", test_encoder_listed_but_failing);
 	ADD("eight-bit-instead-of-ten", test_eight_bit_instead_of_ten);

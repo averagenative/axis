@@ -976,6 +976,22 @@ axis_sandbox_argv_uses_gpu(const gchar *const *argv)
 	return FALSE;
 }
 
+GPtrArray *
+axis_sandbox_command_join(
+	const gchar *const *first,
+	const gchar *const *second
+){
+	GPtrArray *words = g_ptr_array_new();
+	guint i;
+
+	for (i = 0; first != NULL && first[i] != NULL; i++)
+		g_ptr_array_add(words, (gpointer)first[i]);
+	for (i = 0; second != NULL && second[i] != NULL; i++)
+		g_ptr_array_add(words, (gpointer)second[i]);
+	g_ptr_array_add(words, NULL);
+	return words;
+}
+
 /* ── Refusals ───────────────────────────────────────────────────── */
 
 static void
@@ -1050,8 +1066,14 @@ allow_path(
 	struct stat st;
 	gint fd;
 
-	if (path == NULL || path[0] == '\0')
-		return TRUE;
+	/* Only absolute paths: a relative one would be read against the
+	 * daemon's own working directory. */
+	if (path == NULL || !g_path_is_absolute(path)) {
+		if (!required)
+			return TRUE;
+		r->problem = g_strdup_printf("%s is not an absolute path", path != NULL ? path : "(none)");
+		return FALSE;
+	}
 	fd = open(path, O_PATH | O_CLOEXEC);
 	if (fd < 0) {
 		if (!required)
@@ -1246,6 +1268,12 @@ build_ruleset(
 		for (i = 0; i < G_N_ELEMENTS(network_files); i++)
 			(void)allow_path(&r, network_files[i], READ_ONLY, FALSE);
 		allow_named(&r, "/etc", "python3", READ_ONLY);
+		/* yt-dlp starts ffmpeg and the JavaScript runtime, new processes
+		 * whose /proc entries the child's own rule does not cover: /proc
+		 * is read.  What another process keeps there (its environment,
+		 * its memory, its descriptors) stays behind Landlock's rule that a
+		 * sandboxed process may not look into one outside its sandbox. */
+		(void)allow_path(&r, "/proc", READ_ONLY, FALSE);
 		if ((layers & AXIS_SANDBOX_LAYER_TCP) != 0) {
 			for (i = 0; i < n_ports; i++) {
 				if (!allow_port(&r, LL_NET_CONNECT_TCP, ports[i]))

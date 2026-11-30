@@ -429,16 +429,24 @@ test_youtube_profile(Fixture *fx, gconstpointer data)
 	g_autofree gchar *in_cache = g_build_filename(cache, "entry", NULL);
 	g_autofree gchar *in_work = g_build_filename(fx->work, "video.part", NULL);
 	g_autofree gchar *made = g_build_filename(fx->dir, "made.txt", NULL);
+	g_autofree gchar *parent_environ = g_strdup_printf("/proc/%d/environ", (gint)getpid());
+	g_autofree gchar *home = g_build_filename(fx->dir, "home", NULL);
+	g_autofree gchar *plugin = g_build_filename(home, "plugin.py", NULL);
 	const gchar *write[2];
+	const gchar *read[2];
 	AxisSandboxSpec spec;
 	g_auto(GStrv) lines = NULL;
 
 	g_assert_cmpint(g_mkdir(cache, 0700), ==, 0);
+	g_assert_cmpint(g_mkdir(home, 0700), ==, 0);
 	write[0] = cache;
 	write[1] = NULL;
+	read[0] = home;
+	read[1] = NULL;
 	memset(&spec, 0, sizeof(spec));
 	spec.profile = AXIS_SANDBOX_YOUTUBE;
 	spec.write = write;
+	spec.read = read;
 	spec.ports[0] = fx->ports[0];
 	spec.n_ports = 1;
 	lines = run_try(&spec, fx->work,
@@ -450,7 +458,10 @@ test_youtube_profile(Fixture *fx, gconstpointer data)
 		"write", in_cache, "--",
 		"write", made, "--",
 		"udp", other, "--",
-		"read", fx->outside, NULL);
+		"read", fx->outside, "--",
+		"read", "/proc/self/status", "--",
+		"read", parent_environ, "--",
+		"write", plugin, NULL);
 	expect_ok(lines, 0, "connect");
 	expect_by_layer(lines, 1, "connect", AXIS_SANDBOX_LAYER_TCP, EACCES);
 	g_assert_true(g_str_has_prefix(lines[2], "socket ok") || g_str_equal(lines[2], "socket refused 97"));
@@ -460,6 +471,14 @@ test_youtube_profile(Fixture *fx, gconstpointer data)
 	expect_by_layer(lines, 6, "write", AXIS_SANDBOX_LAYER_FILES, EACCES);
 	expect_by_layer(lines, 7, "udp", AXIS_SANDBOX_LAYER_UDP, EACCES);
 	expect_by_layer(lines, 8, "read", AXIS_SANDBOX_LAYER_FILES, EACCES);
+	/* /proc is read (yt-dlp's own children read theirs), and still not the
+	 * environment of the process that started it. */
+	expect_ok(lines, 9, "read");
+	expect_by_layer(lines, 10, "read", AXIS_SANDBOX_LAYER_FILES, EACCES);
+	/* Spec (youtube): A plugin left for the next run.  Its home is read,
+	 * never written. */
+	expect_by_layer(lines, 11, "write", AXIS_SANDBOX_LAYER_FILES, EACCES);
+	g_assert_false(has(AXIS_SANDBOX_LAYER_FILES) && g_file_test(plugin, G_FILE_TEST_EXISTS));
 }
 
 /* ── The command's own files ────────────────────────────────────── */

@@ -54,7 +54,19 @@ typedef struct
 	gchar   *cache_dir;	/* NULL for none (made, when it is said) */
 	gchar  **environment;	/* its home, settings and cache folders, and the proxy */
 	gchar   *problem;	/* why yt-dlp is not run with this (its home is not as Axis keeps it), or NULL */
+	gchar  **sandbox_read;	/* its home and settings folder: read, never written */
+	gchar  **sandbox_write;	/* its cache (and a test's records) */
+	guint16  proxy_port;	/* the proxy's port, 0 without one */
 } AxisYoutubeRun;
+
+/* The sandbox of a run of yt-dlp (probe/axis-sandbox.h): the YouTube
+ * profile, its folders, and the proxy's port as the only TCP port besides
+ * DNS when there is a proxy. */
+void
+axis_youtube_run_sandbox(
+	const AxisYoutubeRun *run,
+	AxisSandboxSpec      *spec
+);
 
 void
 axis_youtube_run_read(

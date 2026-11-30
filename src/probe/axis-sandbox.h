@@ -240,6 +240,15 @@ axis_sandbox_describe(void);
 gboolean
 axis_sandbox_argv_uses_gpu(const gchar *const *argv);
 
+/* The words of two commands (each nullable) as one %NULL-ended list, for
+ * @command when a caller runs either (ffmpeg's and ffprobe's).  The strings
+ * are not copied; free with g_ptr_array_unref(). */
+GPtrArray *
+axis_sandbox_command_join(
+	const gchar *const *first,
+	const gchar *const *second
+);
+
 /* ── One run ────────────────────────────────────────────────────── */
 
 typedef struct _AxisSandboxRun AxisSandboxRun;

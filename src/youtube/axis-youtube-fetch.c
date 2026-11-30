@@ -906,6 +906,9 @@ axis_youtube_run_fetch(
 		spec.file_size_limit = run.max_bytes + 64 * 1024 * 1024;
 		spec.output_func = on_output;
 		spec.output_data = &progress;
+		/* Its folder (the working directory) and its cache are all it
+		 * writes; the network, to YouTube or the proxy. */
+		axis_youtube_run_sandbox(&run, &spec.sandbox);
 		g_atomic_int_inc(&self->runs);
 		axis_probe_run(&spec, &result);
 		ran = TRUE;

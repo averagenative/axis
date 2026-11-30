@@ -232,15 +232,19 @@ axis_youtube_get_setting_table(void);
  * @fetch_output_max: the most a fetch may print (0: the default)
  * @space_check_ms: how often a running fetch looks at the disk's free space
  *   (0: once a minute)
+ * @sandbox_write: (nullable): files a stand-in for yt-dlp may write besides
+ *   its folders (where it records how it was run), ended by %NULL; the
+ *   caller keeps them for as long as the tuning is set
  *
  * For tests.
  */
 typedef struct
 {
-	guint look_timeout_ms;
-	guint fetch_timeout_ms;
-	gsize fetch_output_max;
-	guint space_check_ms;
+	guint               look_timeout_ms;
+	guint               fetch_timeout_ms;
+	gsize               fetch_output_max;
+	guint               space_check_ms;
+	const gchar *const *sandbox_write;
 } AxisYoutubeTuning;
 
 void
@@ -592,8 +596,9 @@ axis_youtube_build_argv(
  * (probe/axis-probe-run.h): HOME, XDG_CONFIG_HOME and XDG_CACHE_HOME, each
  * the directory given or, for %NULL, a place that does not exist (never the
  * daemon user's own home, which yt-dlp would find by itself when HOME is not
- * set); and, with @proxy, ALL_PROXY, HTTPS_PROXY and HTTP_PROXY in both
- * spellings, which yt-dlp reads when it has no --proxy.
+ * set); TMPDIR, the cache's (its sandbox lets it write its folder and its
+ * cache, not /tmp); and, with @proxy, ALL_PROXY, HTTPS_PROXY and HTTP_PROXY
+ * in both spellings, which yt-dlp reads when it has no --proxy.
  *
  * Returns: (transfer full): "NAME=value" entries, ended by %NULL
  */
@@ -646,6 +651,13 @@ axis_youtube_names_as(
  * socks4a, socks5 or socks5h address of printable ASCII. */
 gboolean
 axis_youtube_proxy_valid(const gchar *text);
+
+/* The TCP port yt-dlp connects to for the proxy @proxy: the one it names,
+ * else its scheme's (80 for http, 443 for https, 1080 for socks); 0 when it
+ * cannot be read.  yt-dlp's sandbox lets it connect to this port alone (and
+ * to DNS). */
+guint16
+axis_youtube_proxy_port(const gchar *proxy);
 
 G_END_DECLS
 

@@ -248,6 +248,69 @@ axis_youtube_run_read(
 	if (run->problem == NULL && cache != NULL)
 		run->cache_dir = g_strdup(cache);
 	run->environment = axis_youtube_build_environment(home, config, cache, proxy);
+
+	/* Its sandbox: the home and settings folder it reads (and, sandboxed,
+	 * cannot write, so that no plugin lands there), the cache it writes,
+	 * and a test's records. */
+	{
+		GPtrArray *read = g_ptr_array_new();
+		GPtrArray *write = g_ptr_array_new();
+		guint i;
+
+		if (home != NULL)
+			g_ptr_array_add(read, g_strdup(home));
+		if (config != NULL)
+			g_ptr_array_add(read, g_strdup(config));
+		if (cache != NULL)
+			g_ptr_array_add(write, g_strdup(cache));
+		g_mutex_lock(&self->lock);
+		for (i = 0; self->tuning.sandbox_write != NULL && self->tuning.sandbox_write[i] != NULL; i++)
+			g_ptr_array_add(write, g_strdup(self->tuning.sandbox_write[i]));
+		g_mutex_unlock(&self->lock);
+		g_ptr_array_add(read, NULL);
+		g_ptr_array_add(write, NULL);
+		run->sandbox_read = (gchar **)g_ptr_array_free(read, FALSE);
+		run->sandbox_write = (gchar **)g_ptr_array_free(write, FALSE);
+	}
+	run->proxy_port = proxy != NULL ? axis_youtube_proxy_port(proxy) : 0;
+}
+
+guint16
+axis_youtube_proxy_port(const gchar *proxy)
+{
+	g_autoptr(GUri) uri = proxy != NULL ? g_uri_parse(proxy, G_URI_FLAGS_NONE, NULL) : NULL;
+	const gchar *scheme;
+	gint port;
+
+	if (uri == NULL)
+		return 0;
+	port = g_uri_get_port(uri);
+	if (port > 0 && port < 65536)
+		return (guint16)port;
+	/* What yt-dlp takes when the address names none. */
+	scheme = g_uri_get_scheme(uri);
+	if (g_strcmp0(scheme, "http") == 0)
+		return 80;
+	if (g_strcmp0(scheme, "https") == 0)
+		return 443;
+	if (scheme != NULL && g_str_has_prefix(scheme, "socks"))
+		return 1080;
+	return 0;
+}
+
+void
+axis_youtube_run_sandbox(
+	const AxisYoutubeRun *run,
+	AxisSandboxSpec      *spec
+){
+	spec->profile = AXIS_SANDBOX_YOUTUBE;
+	spec->read = (const gchar *const *)run->sandbox_read;
+	spec->write = (const gchar *const *)run->sandbox_write;
+	spec->n_ports = 0;
+	if (run->proxy_port > 0) {
+		spec->ports[0] = run->proxy_port;
+		spec->n_ports = 1;
+	}
 }
 
 void
@@ -258,6 +321,8 @@ axis_youtube_run_clear(AxisYoutubeRun *run)
 	g_free(run->cache_dir);
 	g_free(run->problem);
 	g_strfreev(run->environment);
+	g_strfreev(run->sandbox_read);
+	g_strfreev(run->sandbox_write);
 	memset(run, 0, sizeof(*run));
 }
 
@@ -278,6 +343,10 @@ axis_youtube_build_environment(
 	g_ptr_array_add(env, g_strconcat("HOME=", home != NULL ? home : nowhere, NULL));
 	g_ptr_array_add(env, g_strconcat("XDG_CONFIG_HOME=", config != NULL ? config : nowhere, NULL));
 	g_ptr_array_add(env, g_strconcat("XDG_CACHE_HOME=", cache != NULL ? cache : nowhere, NULL));
+	/* Temporary files (Python's, the JavaScript runtime's) in the cache
+	 * too: in its sandbox, yt-dlp may write its folder and its cache and
+	 * nothing else, not /tmp. */
+	g_ptr_array_add(env, g_strconcat("TMPDIR=", cache != NULL ? cache : nowhere, NULL));
 	/* The proxy here and not in the command: a command is in the process
 	 * list for anyone on the machine, an environment only for the daemon's
 	 * user.  With no proxy none of these is set, and nothing the daemon
@@ -826,6 +895,7 @@ ask_version(
 	spec.file_size_limit = 1024 * 1024;
 	spec.cancellable = self->stopping;
 	spec.environment = (const gchar *const *)run.environment;
+	axis_youtube_run_sandbox(&run, &spec.sandbox);
 	g_atomic_int_inc(&self->runs);
 	axis_probe_run(&spec, &result);
 	if (result.status == AXIS_PROBE_RUN_OK)
@@ -1283,6 +1353,7 @@ axis_youtube_look(
 	spec.environment = (const gchar *const *)run.environment;
 	/* It downloads nothing; its cache is all it may write. */
 	spec.file_size_limit = 64 * 1024 * 1024;
+	axis_youtube_run_sandbox(&run, &spec.sandbox);
 	g_atomic_int_inc(&self->runs);
 	axis_probe_run(&spec, &result);
 	axis_youtube_run_clear(&run);

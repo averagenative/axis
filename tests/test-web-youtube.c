@@ -39,6 +39,7 @@
 #include "axis-test-db.h"
 #include "axis-test-jobs.h"
 #include "axis-test-library.h"
+#include "axis-test-sandbox.h"
 #include "axis-test-web.h"
 #include "core/axis-module-state.h"
 #include "core/axis-outbound.h"
@@ -176,13 +177,25 @@ typedef struct
 	gchar              *disk;
 	gchar              *root_dir;
 	gchar              *script;
+	gchar              *records;	/* where the stand-in writes the three below: its sandbox lets it */
 	gchar              *log;
 	gchar              *pid_file;
 	gchar              *env_file;	/* what the stand-in's last run had in its environment */
 	gchar              *state_dir;	/* yt-dlp's home, settings folder and cache are in it */
+	const gchar        *sandbox_write[2];
 	gint64              volume_id;
 	gint64              root_id;
 } Fixture;
+
+/* The tuning every test starts from: the stand-in may write its records. */
+static void
+tuning_init(
+	Fixture           *fx,
+	AxisYoutubeTuning *tuning
+){
+	memset(tuning, 0, sizeof(*tuning));
+	tuning->sandbox_write = fx->sandbox_write;
+}
 
 static void
 fixture_setup(Fixture *fx, gconstpointer data)
@@ -209,9 +222,13 @@ fixture_setup(Fixture *fx, gconstpointer data)
 
 	/* The stand-in, with where it records its arguments and its process. */
 	fx->script = g_build_filename(fx->t->dir, "yt-dlp-standin", NULL);
-	fx->log = g_build_filename(fx->t->dir, "standin-arguments", NULL);
-	fx->pid_file = g_build_filename(fx->t->dir, "standin-pid", NULL);
-	fx->env_file = g_build_filename(fx->t->dir, "standin-environment", NULL);
+	fx->records = g_build_filename(fx->t->dir, "standin-records", NULL);
+	g_assert_cmpint(g_mkdir(fx->records, 0700), ==, 0);
+	fx->sandbox_write[0] = fx->records;
+	fx->sandbox_write[1] = NULL;
+	fx->log = g_build_filename(fx->records, "standin-arguments", NULL);
+	fx->pid_file = g_build_filename(fx->records, "standin-pid", NULL);
+	fx->env_file = g_build_filename(fx->records, "standin-environment", NULL);
 	fx->state_dir = g_build_filename(fx->t->dir, "youtube-state", NULL);
 	parts = g_strsplit(standin, "@LOG@", 2);
 	{
@@ -231,6 +248,12 @@ fixture_setup(Fixture *fx, gconstpointer data)
 		fx->state_dir, &error);
 	g_assert_no_error(error);
 	g_assert_nonnull(fx->youtube);
+	{
+		AxisYoutubeTuning tuning;
+
+		tuning_init(fx, &tuning);
+		axis_youtube_set_tuning(fx->youtube, &tuning);
+	}
 	fx->hub = axis_web_hub_new(NULL);
 	fx->downloads_ui = axis_web_downloads_new(fx->downloads, fx->t->storage, fx->hub);
 	fx->web_settings = axis_web_settings_new(fx->settings, fx->t->pool);
@@ -313,6 +336,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	g_free(fx->disk);
 	g_free(fx->root_dir);
 	g_free(fx->script);
+	g_free(fx->records);
 	g_free(fx->log);
 	g_free(fx->pid_file);
 	g_free(fx->env_file);
@@ -1001,7 +1025,7 @@ test_hang(Fixture *fx, gconstpointer data)
 {
 	AxisYoutubeTuning tuning;
 
-	memset(&tuning, 0, sizeof(tuning));
+	tuning_init(fx, &tuning);
 	tuning.fetch_timeout_ms = 1500;
 	axis_youtube_set_tuning(fx->youtube, &tuning);
 	switch_on(fx);
@@ -1016,7 +1040,7 @@ test_flood(Fixture *fx, gconstpointer data)
 {
 	AxisYoutubeTuning tuning;
 
-	memset(&tuning, 0, sizeof(tuning));
+	tuning_init(fx, &tuning);
 	tuning.fetch_output_max = 65536;
 	axis_youtube_set_tuning(fx->youtube, &tuning);
 	switch_on(fx);
@@ -1174,7 +1198,7 @@ test_free_space_floor(Fixture *fx, gconstpointer data)
 	/* And while a video comes in: the disk is looked at again as yt-dlp
 	 * reports (once a minute; here ten times a second), and a disk below the
 	 * floor stops it, with nothing of it left. */
-	memset(&tuning, 0, sizeof(tuning));
+	tuning_init(fx, &tuning);
 	tuning.space_check_ms = 100;
 	axis_youtube_set_tuning(fx->youtube, &tuning);
 	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_FREE_FLOOR, "1MiB", &error));
@@ -1863,6 +1887,7 @@ int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
+	axis_test_sandbox_enforce();
 
 #define ADD(path, func) AXIS_TEST_ADD_DB_CASE("/web-youtube/" path, Fixture, NULL, func)
 	ADD("off-until-switched-on", test_off_until_switched_on);

@@ -409,6 +409,9 @@ run_sample(AxisWorkerRunJob *job)
 			spec.discard_output = TRUE;
 			spec.working_directory = job->scratch;
 			spec.cpu_seconds = desc->excerpt_timeout_ms / 1000 * 16 + 60;
+			spec.sandbox.profile = AXIS_SANDBOX_CONVERT;
+			spec.sandbox.command = (const gchar *const *)job->ffmpeg;
+			spec.sandbox.devices = axis_sandbox_argv_uses_gpu((const gchar *const *)argv);
 			axis_probe_run(&spec, &run);
 			if (run.status == AXIS_PROBE_RUN_CANCELLED || cancelled(job)) {
 				axis_probe_run_result_clear(&run);
@@ -595,6 +598,12 @@ encode_once(
 	spec.memory_limit = MEMORY_LIMIT;
 	spec.working_directory = job->scratch;
 	spec.cpu_seconds = work->timeout_ms / 1000 * 16 + 60;
+	/* The encode: the source is descriptor 3 and the output 4; by name it
+	 * writes its scratch directory alone, and reaches the GPU's devices
+	 * only when its arguments name a hardware encoder or decoder. */
+	spec.sandbox.profile = AXIS_SANDBOX_CONVERT;
+	spec.sandbox.command = (const gchar *const *)job->ffmpeg;
+	spec.sandbox.devices = axis_sandbox_argv_uses_gpu(args);
 	memset(&watch, 0, sizeof(watch));
 	watch.job = job;
 	watch.fd = src;

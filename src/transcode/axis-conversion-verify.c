@@ -162,6 +162,8 @@ run_tool(
 	guint64             output_cap,
 	AxisProbeRunResult *result
 ){
+	g_autoptr(GPtrArray) own = axis_sandbox_command_join((const gchar *const *)v->ffmpeg,
+		(const gchar *const *)v->ffprobe);
 	AxisProbeRunSpec spec;
 
 	g_ptr_array_add(argv, NULL);
@@ -170,6 +172,12 @@ run_tool(
 	if (second >= 0)
 		(void)lseek(second, 0, SEEK_SET);
 	memset(&spec, 0, sizeof(spec));
+	/* A measurement: it reads its descriptors and prints; the GPU only
+	 * when its arguments decode there. */
+	spec.sandbox.profile = axis_sandbox_argv_uses_gpu((const gchar *const *)argv->pdata) ? AXIS_SANDBOX_CONVERT :
+		AXIS_SANDBOX_PROBE;
+	spec.sandbox.devices = spec.sandbox.profile == AXIS_SANDBOX_CONVERT;
+	spec.sandbox.command = (const gchar *const *)own->pdata;
 	spec.argv = (const gchar *const *)argv->pdata;
 	spec.fd = in;
 	spec.output_fd = second >= 0 ? second : 0;
