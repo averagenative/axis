@@ -126,6 +126,49 @@ assert_item(
 	g_assert_cmpint(slot->item->eta_s, ==, eta);
 }
 
+/*
+ * A torrent of several files, with the content layout "Don't create
+ * subfolder": qBittorrent says its content path is the save folder, the
+ * category's.  That folder is no place of this download (other downloads'
+ * files are in it), so the torrent has none, and says why.
+ */
+static void
+test_parse_flat_layout(void)
+{
+	static const gchar answer[] =
+		"[{\"hash\": \"2121212121212121212121212121212121212121\", \"name\": \"Made.Up.Box.Set\", "
+		"\"category\": \"axis\", \"state\": \"uploading\", \"size\": 3000, \"progress\": 1, "
+		"\"save_path\": \"/downloads/axis/\", \"content_path\": \"/downloads/axis\"},"
+		" {\"hash\": \"2222222222222222222222222222222222222222\", \"name\": \"Made.Up.Single.mkv\", "
+		"\"category\": \"axis\", \"state\": \"uploading\", \"size\": 3000, \"progress\": 1, "
+		"\"save_path\": \"/downloads/axis\", \"content_path\": \"/downloads/axis/Made.Up.Single.mkv\"},"
+		" {\"hash\": \"2323232323232323232323232323232323232323\", \"name\": \"Made.Up.Running\", "
+		"\"category\": \"axis\", \"state\": \"downloading\", \"size\": 3000, \"progress\": 0.5, "
+		"\"save_path\": \"/downloads/axis\", \"content_path\": \"/downloads/axis\"}]";
+	g_autoptr(GPtrArray) slots = axis_qbit_parse_torrents(answer, strlen(answer), "axis", NULL);
+	const AxisQbitSlot *slot;
+
+	g_assert_nonnull(slots);
+	g_assert_cmpuint(slots->len, ==, 3);
+	slot = slot_by_ref(slots, "2121212121212121212121212121212121212121");
+	g_assert_cmpint(slot->item->state, ==, AXIS_DOWNLOAD_ITEM_COMPLETED);
+	g_assert_null(slot->item->path);
+	g_assert_null(slot->item->place);
+	g_assert_nonnull(slot->item->message);
+	g_assert_nonnull(strstr(slot->item->message, "Don't create subfolder"));
+	g_assert_nonnull(strstr(slot->item->message, "Create subfolder"));
+
+	/* A single file in the same folder has its own path. */
+	slot = slot_by_ref(slots, "2222222222222222222222222222222222222222");
+	g_assert_cmpstr(slot->item->path, ==, "/downloads/axis/Made.Up.Single.mkv");
+	g_assert_null(slot->item->message);
+
+	/* Not finished: no place either, and nothing to say yet. */
+	slot = slot_by_ref(slots, "2323232323232323232323232323232323232323");
+	g_assert_null(slot->item->place);
+	g_assert_null(slot->item->message);
+}
+
 /* Task 2.1: the plain text answers */
 static void
 test_parse_text(void)
@@ -2660,6 +2703,7 @@ main(int argc, char **argv)
 	g_test_add_func("/download/qbittorrent/parse/states", test_state_map);
 	g_test_add_func("/download/qbittorrent/parse/torrents", test_parse_torrents);
 	g_test_add_func("/download/qbittorrent/parse/broken", test_parse_broken_answers);
+	g_test_add_func("/download/qbittorrent/parse/flat-layout", test_parse_flat_layout);
 	g_test_add_func("/download/qbittorrent/parse/capped", test_parse_capped);
 	ADD("client/test", test_client_test);
 	ADD("client/test-makes-the-category", test_client_test_makes_the_category);
