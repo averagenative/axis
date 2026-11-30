@@ -4145,6 +4145,668 @@ test_estimates_encoder_family(Fixture *fx, gconstpointer data)
 		" AND corrected_from = 5", again), ==, 1);
 }
 
+/* ── Standing runs (standing-conversion-runs) ───────────────────── */
+
+static void
+prove(Fixture *fx)
+{
+	if (N(fx, "SELECT count(*) FROM conversion_profile_proof WHERE revision_id = %" G_GINT64_FORMAT, fx->space_saver) == 0)
+		sql(fx, "INSERT INTO conversion_profile_proof (revision_id, method) VALUES (%" G_GINT64_FORMAT ", 'canary')",
+			fx->space_saver);
+}
+
+static gint64
+plan_standing(
+	Fixture                *fx,
+	AxisConversionRunScope  scope,
+	const gint64           *roots,
+	guint                   n_roots,
+	gint64                  title,
+	gboolean                convert_kept,
+	GError                **error
+){
+	gint64 id = 0;
+	gboolean created = FALSE;
+
+	if (!axis_conversion_runs_plan(fx->runs, scope, roots, n_roots, title, fx->space_saver, convert_kept,
+	        AXIS_CONVERSION_RUN_BY_SAVING, TRUE, "alice", &id, &created, error))
+		return 0;
+	g_assert_true(created);
+	return id;
+}
+
+/* A standing run planned and listed, ready to start. */
+static gint64
+make_standing(
+	Fixture                *fx,
+	AxisConversionRunScope  scope,
+	gint64                  title,
+	gboolean                convert_kept
+){
+	g_autoptr(GError) error = NULL;
+	gint64 id = plan_standing(fx, scope, NULL, 0, title, convert_kept, &error);
+
+	g_assert_no_error(error);
+	g_assert_cmpint(id, >, 0);
+	g_assert_true(axis_conversion_runs_build_list(fx->runs, id, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(Q(fx, "SELECT state || ' ' || standing FROM conversion_run WHERE id = %" G_GINT64_FORMAT, id), ==,
+		"ready true");
+	return id;
+}
+
+static AxisConversionRunPickupReport
+pick_up(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+	AxisConversionRunPickupReport report;
+
+	g_assert_true(axis_conversion_runs_pick_up(fx->runs, &report, &error));
+	g_assert_no_error(error);
+	return report;
+}
+
+/* The run asks for its files one at a time and each is done, until it
+ * waits for new files. */
+static void
+work_through(
+	Fixture *fx,
+	gint64   run
+){
+	guint i;
+
+	for (i = 0; i < 30; i++) {
+		step(fx);
+		if (N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT " AND state = 'asked'",
+		        run) == 0)
+			break;
+		end_asked(fx, run, "done", 0);
+	}
+	assert_state(fx, run, "idle");
+}
+
+/* The file as found (or imported) @hours ago. */
+static void
+arrived(
+	Fixture *fx,
+	gint64   file,
+	gint     hours
+){
+	sql(fx, "UPDATE library_file SET created_at = now() - %d * interval '1 hour', content_changed_at = now() - %d"
+		" * interval '1 hour' WHERE id = %" G_GINT64_FORMAT, hours, hours, file);
+}
+
+/* A made-up movie title with a movie of it, its id. */
+static gint64
+movie_title(
+	Fixture     *fx,
+	const gchar *title,
+	gint         year
+){
+	sql(fx, "INSERT INTO meta_title (kind, title, year, provider, provider_id) VALUES ('film', '%s', %d, 'fixture',"
+		" 'standing-%d')", title, year, year);
+	sql(fx, "INSERT INTO movie (title_id, quality_profile_id) SELECT t.id, (SELECT min(id) FROM quality_profile)"
+		" FROM meta_title t WHERE t.provider_id = 'standing-%d'", year);
+	return N(fx, "SELECT m.id FROM movie m JOIN meta_title t ON t.id = m.title_id WHERE t.provider_id = 'standing-%d'",
+		year);
+}
+
+/* An import of @label in @state, its id. */
+static gint64
+import_row(
+	Fixture     *fx,
+	const gchar *label,
+	const gchar *state
+){
+	gboolean ended = g_strcmp0(state, "imported") == 0 || g_strcmp0(state, "dismissed") == 0 ||
+		g_strcmp0(state, "partial") == 0;
+
+	sql(fx, "INSERT INTO import (module, source_path, title_label, state, finished_at) VALUES ('movies', 'downloads/%s',"
+		" '%s', '%s', %s)", label, label, state, ended ? "now()" : "NULL");
+	return N(fx, "SELECT max(id) FROM import");
+}
+
+/*
+ * Spec (conversion-runs): A standing run takes the files that arrive later;
+ * New files settle first.  A standing run done with its list waits for new
+ * files instead of finishing, and asks a worker for nothing.  A movie found
+ * after it started is not taken within its quiet period (the run says that
+ * one waits, and until when); once the period is over it is decided like the
+ * list's files, takes the place after every file there is, the run goes on
+ * and converts it, and waits again.  A file is taken once.
+ */
+static void
+test_standing_quiet(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisConversionRunInfo) info = NULL;
+	AxisConversionRunPickupReport report;
+	gint64 conversions;
+	gint64 ferry;
+	gint64 run;
+
+	four_movies(fx);
+	prove(fx);
+	run = make_standing(fx, AXIS_CONVERSION_RUN_MOVIES, 0, FALSE);
+	start(fx, run, AXIS_CONVERSION_REPLACE);
+	work_through(fx, run);
+	conversions = N(fx, "SELECT count(*) FROM conversion");
+	g_assert_cmpint(conversions, ==, 4);
+	/* Nothing new: it looks, and adds nothing; it asks for nothing. */
+	report = pick_up(fx);
+	g_assert_cmpuint(report.runs, ==, 1);
+	g_assert_cmpuint(report.added, ==, 0);
+	step(fx);
+	assert_state(fx, run, "idle");
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run WHERE id = %" G_GINT64_FORMAT " AND looked_at IS NOT NULL",
+		run), ==, 1);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion"), ==, conversions);
+
+	/* A movie arrives: within its quiet period it waits, and is neither
+	 * listed nor left out. */
+	movie(fx, "Night Ferry (2005)", 20);
+	settle(fx);
+	ferry = file_of(fx, fx->movies, "Night Ferry (2005)/Night Ferry (2005).mkv");
+	report = pick_up(fx);
+	g_assert_cmpuint(report.added, ==, 0);
+	g_assert_cmpuint(report.quiet, ==, 1);
+	g_assert_cmpuint(report.held, ==, 0);
+	g_assert_cmpstr(Q(fx, "SELECT looked_added || ' ' || looked_quiet || ' ' || looked_held || ' '"
+		" || (quiet_until > now() + interval '23 hours') FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==,
+		"0 1 0 true");
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT " AND file_id = %"
+		G_GINT64_FORMAT, run, ferry), ==, 0);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_excluded WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT, run, ferry), ==, 0);
+	step(fx);
+	assert_state(fx, run, "idle");
+	/* Almost a day: still waiting. */
+	arrived(fx, ferry, 23);
+	g_assert_cmpuint(pick_up(fx).added, ==, 0);
+
+	/* A day after it arrived: taken, after every file there is. */
+	arrived(fx, ferry, 25);
+	report = pick_up(fx);
+	g_assert_cmpuint(report.added, ==, 1);
+	g_assert_cmpuint(report.quiet, ==, 0);
+	g_assert_cmpstr(Q(fx, "SELECT position || ' ' || unit_position || ' ' || state || ' ' || (added_at IS NOT NULL)"
+		" FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT " AND file_id = %" G_GINT64_FORMAT, run, ferry), ==,
+		"5 5 waiting true");
+	g_assert_cmpint(N(fx, "SELECT scope_files FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==, 5);
+	assert_state(fx, run, "idle");
+	/* The step makes it running and asks for it, as for any file. */
+	g_assert_cmpuint(step(fx).asked, ==, 1);
+	assert_state(fx, run, "running");
+	g_assert_cmpstr(asked_names(fx, run), ==, "Night Ferry (2005).mkv");
+	g_assert_cmpstr(Q(fx, "SELECT outcome || ' ' || requested_by FROM conversion WHERE id = %" G_GINT64_FORMAT,
+		asked_conversion(fx, run, "Night Ferry (2005).mkv")), ==, "replace alice");
+	end_asked(fx, run, "done", 0);
+	step(fx);
+	assert_state(fx, run, "idle");
+	/* Taken once. */
+	g_assert_cmpuint(pick_up(fx).added, ==, 0);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT, run), ==, 5);
+
+	g_assert_true(axis_conversion_runs_get(fx->runs, run, &info, &error));
+	g_assert_no_error(error);
+	g_assert_true(info->standing);
+	g_assert_cmpstr(info->state, ==, "idle");
+	g_assert_cmpint(info->added, ==, 1);
+	g_assert_cmpint(info->added_done, ==, 1);
+	g_assert_cmpint(info->looked_us, >, 0);
+	g_assert_cmpint(info->quiet_s, ==, 86400);
+	g_assert_cmpstr(axis_conversion_run_state_label("idle"), ==, "Waiting for new files");
+}
+
+/*
+ * Spec (conversion-runs): New files settle first.  A file past its quiet
+ * period still waits while its import is open, while a file its import
+ * replaced is in the recycle folder (a person can put it back), while a step
+ * by hand on it (a rename) is not over, and while another import that would
+ * replace it is open; each is taken once that is over.
+ */
+static void
+test_standing_settling(Fixture *fx, gconstpointer data)
+{
+	const gchar *names[] = { "Copper Road (2002)", "Glass Orchard (2003)", "Paper Tide (2004)", "Night Ferry (2005)" };
+	gint64 files[4];
+	gint64 movies[4];
+	gint64 open_import;
+	gint64 replacing;
+	gint64 waiting;
+	AxisConversionRunPickupReport report;
+	gint64 run;
+	guint i;
+
+	movie(fx, "Lantern Hill (2001)", 12);
+	settle(fx);
+	prove(fx);
+	run = make_standing(fx, AXIS_CONVERSION_RUN_MOVIES, 0, FALSE);
+	start(fx, run, AXIS_CONVERSION_REPLACE);
+	work_through(fx, run);
+
+	movie(fx, names[0], 24);
+	movie(fx, names[1], 18);
+	movie(fx, names[2], 9);
+	movie(fx, names[3], 20);
+	settle(fx);
+	for (i = 0; i < 4; i++) {
+		g_autofree gchar *rel = g_strdup_printf("%s/%s.mkv", names[i], names[i]);
+
+		files[i] = file_of(fx, fx->movies, rel);
+		arrived(fx, files[i], 24 * 7);
+		movies[i] = movie_title(fx, names[i], 2002 + (gint)i);
+	}
+	/* Its import is still running. */
+	open_import = import_row(fx, "Copper Road", "running");
+	sql(fx, "INSERT INTO movie_file (file_id, movie_id, quality, import_id, linked_at) VALUES (%" G_GINT64_FORMAT ", %"
+		G_GINT64_FORMAT ", 'webdl_1080p', %" G_GINT64_FORMAT ", now() - interval '7 days')", files[0], movies[0],
+		open_import);
+	/* Its import ended, and the file it replaced is in the recycle folder. */
+	replacing = import_row(fx, "Glass Orchard", "imported");
+	sql(fx, "INSERT INTO movie_file (file_id, movie_id, quality, import_id, linked_at) VALUES (%" G_GINT64_FORMAT ", %"
+		G_GINT64_FORMAT ", 'webdl_1080p', %" G_GINT64_FORMAT ", now() - interval '7 days')", files[1], movies[1],
+		replacing);
+	sql(fx, "INSERT INTO import_recycle (import_id, volume_id, original_path, recycle_path, inode, size, state, how,"
+		" remove_after) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", 'Movies/Glass Orchard (2003)/Glass Orchard"
+		" (2003) older.mkv', '.axis-recycle/glass-orchard-older.mkv', 4242, 1000, 'kept', 'moved', now() + interval"
+		" '1 day')", replacing, fx->volume);
+	/* A person renames it by hand, and the rename is not recorded yet. */
+	sql(fx, "INSERT INTO library_rename (root_id, dir_path, from_name, to_name, inode, file_id, by_user) VALUES (%"
+		G_GINT64_FORMAT ", 'Paper Tide (2004)', 'Paper Tide (2004).mkv', 'Paper Tide (2004) WEBDL-1080p.mkv', 4343, %"
+		G_GINT64_FORMAT ", 'bob')", fx->movies, files[2]);
+	/* An import waiting to run would replace it. */
+	waiting = import_row(fx, "Night Ferry", "waiting");
+	sql(fx, "INSERT INTO import_file (import_id, path, position, kind, replaces) VALUES (%" G_GINT64_FORMAT ","
+		" 'Night Ferry (2005).mkv', 0, 'video', ARRAY[%" G_GINT64_FORMAT "]::bigint[])", waiting, files[3]);
+
+	report = pick_up(fx);
+	g_assert_cmpuint(report.added, ==, 0);
+	g_assert_cmpuint(report.left_out, ==, 0);
+	g_assert_cmpuint(report.held, ==, 4);
+	g_assert_cmpuint(report.quiet, ==, 0);
+	g_assert_cmpstr(Q(fx, "SELECT looked_added || ' ' || looked_quiet || ' ' || looked_held FROM conversion_run"
+		" WHERE id = %" G_GINT64_FORMAT, run), ==, "0 0 4");
+	/* Its mark stays below the first of them. */
+	g_assert_cmpint(N(fx, "SELECT standing_after FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), <, files[0]);
+	step(fx);
+	assert_state(fx, run, "idle");
+
+	/* Each is over: taken. */
+	sql(fx, "UPDATE import SET state = 'imported', finished_at = now() WHERE id = %" G_GINT64_FORMAT, open_import);
+	sql(fx, "UPDATE import_recycle SET state = 'removed', removed_at = now() WHERE import_id = %" G_GINT64_FORMAT,
+		replacing);
+	sql(fx, "DELETE FROM library_rename");
+	sql(fx, "UPDATE import SET state = 'dismissed', finished_at = now() WHERE id = %" G_GINT64_FORMAT, waiting);
+	report = pick_up(fx);
+	g_assert_cmpuint(report.added, ==, 4);
+	g_assert_cmpuint(report.held, ==, 0);
+	g_assert_cmpstr(keep(fx, entry_order(fx, run)), ==, "Lantern Hill (2001).mkv,Copper Road (2002).mkv,Night Ferry (2005).mkv,"
+		"Glass Orchard (2003).mkv,Paper Tide (2004).mkv");
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND added_at IS NOT NULL AND state = 'waiting'", run), ==, 4);
+}
+
+/*
+ * Spec (conversion-runs): A file is decided once.  A new file remembered as
+ * converted with the version is left out for that, and never listed; one a
+ * person took out of the list stays out; a file kept by hand is left out as
+ * kept even in a run with the choice to convert kept files (the choice covers
+ * the files kept when it was made).  Looking again changes none of them.
+ */
+static void
+test_standing_decided_once(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisConversionRunPickupReport report;
+	gint64 copper;
+	gint64 glass;
+	gint64 paper;
+	gint64 entry;
+	gint64 run;
+
+	movie(fx, "Lantern Hill (2001)", 12);
+	settle(fx);
+	prove(fx);
+	run = make_standing(fx, AXIS_CONVERSION_RUN_MOVIES, 0, TRUE);
+	start(fx, run, AXIS_CONVERSION_REPLACE);
+	work_through(fx, run);
+
+	movie(fx, "Copper Road (2002)", 24);
+	movie(fx, "Glass Orchard (2003)", 18);
+	movie(fx, "Paper Tide (2004)", 9);
+	settle(fx);
+	copper = file_of(fx, fx->movies, "Copper Road (2002)/Copper Road (2002).mkv");
+	glass = file_of(fx, fx->movies, "Glass Orchard (2003)/Glass Orchard (2003).mkv");
+	paper = file_of(fx, fx->movies, "Paper Tide (2004)/Paper Tide (2004).mkv");
+	arrived(fx, copper, 48);
+	arrived(fx, glass, 48);
+	arrived(fx, paper, 48);
+	/* Converted with this version already (a single conversion). */
+	sql(fx, "INSERT INTO conversion_memory (file_id, revision_id, reason) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT
+		", 'converted')", copper, fx->space_saver);
+	/* Kept by hand. */
+	sql(fx, "INSERT INTO movie_file (file_id, movie_id, quality, kept, linked_at) VALUES (%" G_GINT64_FORMAT ", %"
+		G_GINT64_FORMAT ", 'webdl_1080p', true, now() - interval '2 days')", paper,
+		movie_title(fx, "Paper Tide", 2004));
+
+	report = pick_up(fx);
+	g_assert_cmpuint(report.added, ==, 1);
+	g_assert_cmpuint(report.left_out, ==, 2);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_excluded WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT " AND reason = 'converted'", run, copper), ==, 1);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_excluded WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT " AND reason = 'kept'", run, paper), ==, 1);
+	g_assert_cmpint(reason_count(fx, run, "converted"), ==, 1);
+	g_assert_cmpint(reason_count(fx, run, "kept"), ==, 1);
+	/* A person takes the one added out before the run asks for it. */
+	entry = N(fx, "SELECT id FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT " AND file_id = %" G_GINT64_FORMAT,
+		run, glass);
+	g_assert_true(axis_conversion_runs_remove_entry(fx->runs, run, entry, "bob", &error));
+	g_assert_no_error(error);
+	step(fx);
+	assert_state(fx, run, "idle");
+
+	/* Looking again: nothing changes. */
+	report = pick_up(fx);
+	g_assert_cmpuint(report.added, ==, 0);
+	g_assert_cmpuint(report.left_out, ==, 0);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT, run), ==, 2);
+	g_assert_cmpstr(Q(fx, "SELECT state FROM conversion_run_entry WHERE id = %" G_GINT64_FORMAT, entry), ==, "removed");
+	g_assert_cmpint(reason_count(fx, run, "converted"), ==, 1);
+	step(fx);
+	assert_state(fx, run, "idle");
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion WHERE file_id IN (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT
+		", %" G_GINT64_FORMAT ")", copper, glass, paper), ==, 0);
+}
+
+/*
+ * Spec (conversion-runs): One standing run for each kind of library folder.
+ * A standing run is refused while another that is not over claims a kind of
+ * library folder its scope reaches, and the database refuses such a row too;
+ * a standing run of another kind, and an ordinary run beside it, are made; a
+ * run whose standing was switched off, or that was cancelled, claims nothing.
+ */
+static void
+test_standing_overlap(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 roots[2];
+	gint64 movies;
+	gint64 tv;
+	gint64 other;
+	gint64 run = 0;
+	gboolean created = FALSE;
+
+	roots[0] = fx->movies;
+	roots[1] = fx->tv;
+	prove(fx);
+	movies = plan_standing(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, FALSE, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(movies, >, 0);
+	g_assert_cmpstr(Q(fx, "SELECT array_to_string(standing_media, ',') FROM conversion_run WHERE id = %" G_GINT64_FORMAT,
+		movies), ==, "movies");
+
+	/* The movie folder again, through the folders chosen. */
+	g_assert_cmpint(plan_standing(fx, AXIS_CONVERSION_RUN_ROOTS, roots, 1, 0, FALSE, &error), ==, 0);
+	g_assert_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_REFUSED);
+	g_assert_nonnull(strstr(error->message, "stands for the movie library folders already"));
+	g_clear_error(&error);
+	/* TV: another kind. */
+	tv = plan_standing(fx, AXIS_CONVERSION_RUN_TV, NULL, 0, 0, FALSE, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(tv, >, 0);
+	/* Both folders: both kinds are claimed. */
+	g_assert_cmpint(plan_standing(fx, AXIS_CONVERSION_RUN_ROOTS, roots, 2, 0, FALSE, &error), ==, 0);
+	g_assert_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_REFUSED);
+	g_clear_error(&error);
+	/* An ordinary run beside a standing one. */
+	g_assert_true(axis_conversion_runs_create_full(fx->runs, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver,
+		FALSE, AXIS_CONVERSION_RUN_BY_SAVING, "alice", &run, &created, &error));
+	g_assert_no_error(error);
+	g_assert_true(created);
+	/* The database refuses a second live claim of a kind, whatever asks. */
+	{
+		g_autoptr(GError) local = NULL;
+
+		g_autofree gchar *again = g_strdup_printf("INSERT INTO conversion_run (revision_id, scope, scope_text, created_by,"
+			" standing, standing_media) SELECT revision_id, 'roots', 'The library folder Movies', 'mallory', true,"
+			" '{movies,other}' FROM conversion_run WHERE id = %" G_GINT64_FORMAT, movies);
+
+		g_assert_false(axis_db_pool_exec(fx->t->pool, again, 0, NULL, NULL, &local));
+		g_assert_error(local, AXIS_DB_ERROR, AXIS_DB_ERROR_UNIQUE_VIOLATION);
+	}
+	/* Switched off, the movie run claims nothing: another may stand. */
+	g_assert_true(axis_conversion_runs_stop_standing(fx->runs, movies, "bob", &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(Q(fx, "SELECT standing || ' ' || standing_off_by FROM conversion_run WHERE id = %" G_GINT64_FORMAT,
+		movies), ==, "false bob");
+	other = plan_standing(fx, AXIS_CONVERSION_RUN_ROOTS, roots, 1, 0, FALSE, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(other, >, 0);
+	/* Cancelled, the TV run claims nothing either. */
+	g_assert_true(axis_conversion_runs_cancel(fx->runs, tv, "bob", &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(plan_standing(fx, AXIS_CONVERSION_RUN_TV, NULL, 0, 0, FALSE, &error), >, 0);
+	g_assert_no_error(error);
+	/* Switching standing off is not undone, and an ordinary run never stands. */
+	g_assert_false(axis_conversion_runs_stop_standing(fx->runs, movies, "bob", &error));
+	g_assert_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_STATE);
+	g_clear_error(&error);
+	g_assert_false(axis_conversion_runs_stop_standing(fx->runs, run, "bob", &error));
+	g_assert_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_STATE);
+}
+
+/*
+ * Spec (conversion-runs): A standing run replaces originals with a proven
+ * version.  It is refused with a locked version, cannot start with trials,
+ * pauses itself when its version cannot replace any more (and says so), and
+ * switched off while it waits for new files it finishes.
+ */
+static void
+test_standing_rules(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 run;
+
+	four_movies(fx);
+	g_assert_cmpint(plan_standing(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, FALSE, &error), ==, 0);
+	g_assert_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_REFUSED);
+	g_assert_nonnull(strstr(error->message, "only a run with a proven version can stand"));
+	g_clear_error(&error);
+	prove(fx);
+	run = make_standing(fx, AXIS_CONVERSION_RUN_MOVIES, 0, FALSE);
+	g_assert_false(axis_conversion_runs_start(fx->runs, run, AXIS_CONVERSION_TRIAL, FALSE, "alice", &error));
+	g_assert_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_REFUSED);
+	g_clear_error(&error);
+	/* The database holds it too: a standing run that runs replaces. */
+	{
+		g_autoptr(GError) local = NULL;
+
+		g_assert_false(axis_db_pool_exec(fx->t->pool, "UPDATE conversion_run SET state = 'running' WHERE standing", 0,
+			NULL, NULL, &local));
+		g_assert_nonnull(local);
+	}
+	start(fx, run, AXIS_CONVERSION_REPLACE);
+	work_through(fx, run);
+	/* Paused and resumed as any run; it waits for new files again. */
+	g_assert_true(axis_conversion_runs_pause(fx->runs, run, "bob", &error));
+	g_assert_no_error(error);
+	assert_state(fx, run, "paused/person");
+	g_assert_true(axis_conversion_runs_resume(fx->runs, run, "bob", &error));
+	g_assert_no_error(error);
+	step(fx);
+	assert_state(fx, run, "idle");
+
+	/* Its version is not proven any more: it pauses, saying why. */
+	sql(fx, "DELETE FROM conversion_profile_proof WHERE revision_id = %" G_GINT64_FORMAT, fx->space_saver);
+	pick_up(fx);
+	assert_state(fx, run, "paused/revision");
+	g_assert_nonnull(strstr(Q(fx, "SELECT pause_text FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run),
+		"Make a new standing run with the current version"));
+	prove(fx);
+	g_assert_true(axis_conversion_runs_resume(fx->runs, run, "bob", &error));
+	g_assert_no_error(error);
+	step(fx);
+	assert_state(fx, run, "idle");
+
+	/* Switched off while it waits: finished. */
+	g_assert_true(axis_conversion_runs_stop_standing(fx->runs, run, "bob", &error));
+	g_assert_no_error(error);
+	assert_state(fx, run, "finished");
+	g_assert_nonnull(strstr(Q(fx, "SELECT finish_text FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run),
+		"Standing was switched off by bob"));
+	g_assert_cmpuint(pick_up(fx).runs, ==, 0);
+}
+
+/*
+ * Spec (conversion-runs): An idle standing run costs almost nothing.  With
+ * nothing to do, the step reads what it reads with no run at all, and the
+ * look for new files is one statement; neither asks a worker for anything.
+ */
+static void
+test_standing_idle_cost(Fixture *fx, gconstpointer data)
+{
+	AxisConversionRunPickupReport report;
+	guint64 before;
+	guint64 bare;
+	guint64 idle;
+	guint64 look;
+	gint64 run;
+
+	/* The step with no run. */
+	before = axis_db_pool_get_statements_sent(fx->t->pool);
+	step(fx);
+	bare = axis_db_pool_get_statements_sent(fx->t->pool) - before;
+
+	four_movies(fx);
+	prove(fx);
+	run = make_standing(fx, AXIS_CONVERSION_RUN_MOVIES, 0, FALSE);
+	start(fx, run, AXIS_CONVERSION_REPLACE);
+	work_through(fx, run);
+	/* Every file older than the margin: its mark passes them. */
+	sql(fx, "UPDATE library_file SET created_at = now() - interval '2 hours', content_changed_at = now() - interval"
+		" '2 hours'");
+	pick_up(fx);
+
+	before = axis_db_pool_get_statements_sent(fx->t->pool);
+	report = pick_up(fx);
+	look = axis_db_pool_get_statements_sent(fx->t->pool) - before;
+	g_assert_cmpuint(report.runs, ==, 1);
+	g_assert_cmpuint(report.looked, ==, 0);
+	g_test_message("an idle standing run: the look for new files %" G_GUINT64_FORMAT " statement(s)", look);
+	g_assert_cmpuint(look, ==, 1);
+
+	before = axis_db_pool_get_statements_sent(fx->t->pool);
+	g_assert_cmpuint(step(fx).asked, ==, 0);
+	idle = axis_db_pool_get_statements_sent(fx->t->pool) - before;
+	g_test_message("the step: %" G_GUINT64_FORMAT " statements with no run, %" G_GUINT64_FORMAT " with an idle standing"
+		" run", bare, idle);
+	g_assert_cmpuint(idle, ==, bare);
+	assert_state(fx, run, "idle");
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion WHERE state IN ('queued', 'encoding', 'verifying',"
+		" 'placing')"), ==, 0);
+}
+
+/*
+ * Spec (conversion-runs): A standing run and conversion work held after a
+ * restart.  While conversion work is held, an idle standing run counts as
+ * work that waits (the notice); a file taken then makes it running, and it
+ * asks for nothing until a person resumes conversion work.
+ */
+static void
+test_standing_held(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisConversions) conv = NULL;
+	g_autoptr(AxisConversionRuns) runs = NULL;
+	AxisConversionRunStepReport step_report;
+	AxisConversionRunPickupReport report;
+	gboolean was_held = FALSE;
+	guint64 jobs = 0;
+	guint64 held_runs = 0;
+	gint64 run;
+
+	movie(fx, "Lantern Hill (2001)", 12);
+	settle(fx);
+	prove(fx);
+	run = make_standing(fx, AXIS_CONVERSION_RUN_MOVIES, 0, FALSE);
+	start(fx, run, AXIS_CONVERSION_REPLACE);
+	work_through(fx, run);
+
+	/* The daemon again, held. */
+	conv = axis_conversions_new(fx->t->pool, fx->settings, fx->t->storage, fx->probe, fx->estimator);
+	axis_conversions_set_verdict(conv, verdict_of, fx);
+	axis_conversions_hold_after_start(conv);
+	runs = axis_conversion_runs_new(conv);
+	g_assert_true(axis_conversions_held_work(conv, 5000, &jobs, &held_runs, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(held_runs, ==, 1);
+
+	movie(fx, "Night Ferry (2005)", 20);
+	settle(fx);
+	arrived(fx, file_of(fx, fx->movies, "Night Ferry (2005)/Night Ferry (2005).mkv"), 48);
+	g_assert_true(axis_conversion_runs_pick_up(runs, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(report.added, ==, 1);
+	g_assert_true(axis_conversion_runs_step(runs, &step_report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(step_report.asked, ==, 0);
+	assert_state(fx, run, "running+held");
+	g_assert_true(axis_conversions_resume(conv, "alice", &was_held, &error));
+	g_assert_true(was_held);
+	g_assert_true(axis_conversion_runs_step(runs, &step_report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(step_report.asked, ==, 1);
+	g_assert_cmpstr(asked_names(fx, run), ==, "Night Ferry (2005).mkv");
+}
+
+/*
+ * Spec (conversion-runs): A new episode joins its series.  A TV file that
+ * identification has not looked at waits; once it is linked to a series of
+ * the list, it is added to that series (after every file there is), and the
+ * series' totals count it.
+ */
+static void
+test_standing_series(Fixture *fx, gconstpointer data)
+{
+	AxisConversionRunPickupReport report;
+	gint64 third;
+	gint64 run;
+
+	episode(fx, "Harbor Lights", 1, 1, 14);
+	episode(fx, "Harbor Lights", 1, 2, 14);
+	settle(fx);
+	identify_series(fx, "Harbor Lights", "Harbor Lights", 2019);
+	prove(fx);
+	run = make_standing(fx, AXIS_CONVERSION_RUN_TV, 0, FALSE);
+	g_assert_cmpstr(keep(fx, unit_order(fx, run)), ==, "series:Harbor Lights");
+	start(fx, run, AXIS_CONVERSION_REPLACE);
+	work_through(fx, run);
+
+	episode(fx, "Harbor Lights", 1, 3, 14);
+	settle(fx);
+	third = file_of(fx, fx->tv, "Harbor Lights/Season 01/Harbor Lights - S01E03.mkv");
+	arrived(fx, third, 48);
+	report = pick_up(fx);
+	g_assert_cmpuint(report.added, ==, 0);
+	g_assert_cmpuint(report.held, ==, 1);
+
+	/* Identification links it to the series. */
+	sql(fx, "INSERT INTO library_identity_file (file_id, identity_id, best, quality) SELECT %" G_GINT64_FORMAT ", id,"
+		" false, 'webdl_1080p' FROM library_identity WHERE rel_path = 'Harbor Lights'", third);
+	sql(fx, "INSERT INTO library_identity_episode (file_id, position, season_number, number) VALUES (%" G_GINT64_FORMAT
+		", 0, 1, 3)", third);
+	report = pick_up(fx);
+	g_assert_cmpuint(report.added, ==, 1);
+	g_assert_cmpstr(keep(fx, unit_order(fx, run)), ==, "series:Harbor Lights");
+	g_assert_cmpstr(Q(fx, "SELECT position || ' ' || unit_position || ' ' || unit_kind FROM conversion_run_entry"
+		" WHERE run_id = %" G_GINT64_FORMAT " AND file_id = %" G_GINT64_FORMAT, run, third), ==, "3 1 series");
+	g_assert_cmpint(N(fx, "SELECT files FROM conversion_run_unit WHERE run_id = %" G_GINT64_FORMAT, run), ==, 3);
+	g_assert_cmpuint(step(fx).asked, ==, 1);
+	g_assert_cmpstr(asked_names(fx, run), ==, "Harbor Lights - S01E03.mkv");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -4206,5 +4868,13 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/ask/link-after-stop",Fixture, NULL, test_link_after_stop);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/pause/bad-trial-set-aside", Fixture, NULL, test_bad_trial_set_aside);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/pause/marks", Fixture, NULL, test_marks);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/quiet", Fixture, NULL, test_standing_quiet);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/settling", Fixture, NULL, test_standing_settling);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/decided-once", Fixture, NULL, test_standing_decided_once);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/overlap", Fixture, NULL, test_standing_overlap);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/rules", Fixture, NULL, test_standing_rules);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/idle-cost", Fixture, NULL, test_standing_idle_cost);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/held", Fixture, NULL, test_standing_held);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/series", Fixture, NULL, test_standing_series);
 	return g_test_run();
 }

@@ -915,6 +915,143 @@ test_run_orders_on_runs(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_db_pool_get_n_in_use(fx->pool), ==, 0);
 }
 
+/*
+ * standing-conversion-runs: 0095 on a database with a conversion run in
+ * progress (a file done, a file waiting) and one finished.  Neither stands,
+ * each keeps its state, and no entry was added later.  The checks and the
+ * indexes hold for the rows written from then on: a standing run needs the
+ * kinds of library folder it claims, replaces once it runs, only a standing
+ * run is idle, and two live standing runs never claim one kind.
+ */
+static void
+test_standing_on_runs(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GDir) dir = NULL;
+	g_autoptr(GPtrArray) files = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) keep = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GArray) before = g_array_new(FALSE, TRUE, sizeof(AxisDbMigration));
+	const gchar *entry;
+	guint version_of = 0;
+	guint i;
+
+	if (fx->db == NULL)
+		return;
+
+	dir = g_dir_open(AXIS_MIGRATION_DIR, 0, &error);
+	g_assert_no_error(error);
+	while ((entry = g_dir_read_name(dir)) != NULL)
+		g_ptr_array_add(files, g_strdup(entry));
+	g_ptr_array_sort_values(files, (GCompareFunc)strcmp);
+	/* Every migration before 0095, as an older daemon applied them. */
+	for (i = 0; i < files->len; i++) {
+		const gchar *file = g_ptr_array_index(files, i);
+		g_autofree gchar *path = g_build_filename(AXIS_MIGRATION_DIR, file, NULL);
+		AxisDbMigration migration;
+		gchar *contents = NULL;
+		gchar *name = NULL;
+		guint version = 0;
+
+		g_assert_true(axis_db_migration_parse_filename(file, &version, &name));
+		g_ptr_array_add(keep, name);
+		if (g_strcmp0(name, "standing_conversion_runs") == 0) {
+			version_of = version;
+			break;
+		}
+		g_assert_true(g_file_get_contents(path, &contents, NULL, &error));
+		g_ptr_array_add(keep, contents);
+		memset(&migration, 0, sizeof(migration));
+		migration.version = version;
+		migration.name = name;
+		migration.sql = contents;
+		migration.no_transaction = axis_db_migration_has_no_transaction_marker(contents);
+		g_array_append_val(before, migration);
+	}
+	g_assert_cmpuint(version_of, ==, 95);
+	g_assert_true(axis_db_migrate_with(fx->pool, (const AxisDbMigration *)before->data, before->len, &error));
+	g_assert_no_error(error);
+	axis_test_db_exec(fx->db, "INSERT INTO conversion_profile_revision (profile_id, number, name, definition, hash, origin)"
+		" SELECT p.id, coalesce((SELECT max(r.number) FROM conversion_profile_revision r WHERE r.profile_id = p.id), 0) + 1,"
+		" 'Space saver', '{}', encode(sha256(convert_to('{}', 'UTF8')), 'hex'), 'code'"
+		" FROM conversion_profile p WHERE p.slug = 'space_saver'");
+	axis_test_db_exec(fx->db, "INSERT INTO conversion_run (revision_id, scope, scope_text, created_by, state, started_by,"
+		" started_at, listed_at, outcome, confirmed_by, confirmed_at) SELECT max(id), 'movies', 'Every movie library folder',"
+		" 'alice', 'running', 'alice', now(), now(), 'replace', 'alice', now() FROM conversion_profile_revision");
+	axis_test_db_exec(fx->db, "INSERT INTO conversion_run (revision_id, scope, scope_text, created_by, state, started_by,"
+		" started_at, listed_at, finished_at) SELECT max(id), 'tv', 'Every TV library folder', 'alice', 'finished',"
+		" 'alice', now(), now(), now() FROM conversion_profile_revision");
+	axis_test_db_exec(fx->db, "INSERT INTO conversion_run_unit (run_id, position, unit_key, kind, rel_path, files, bytes,"
+		" mid) SELECT r.id, p, 'f:' || p, 'movie', 'Movie ' || p || '.mkv', 1, 4000000000, 1500000000 FROM conversion_run r,"
+		" generate_series(1, 2) p WHERE r.scope = 'movies'");
+	axis_test_db_exec(fx->db, "INSERT INTO conversion_run_entry (run_id, position, unit_position, unit_key, unit_kind,"
+		" unit_path, rel_path, size, low, mid, high, state, outcome, result_size, settled_at)"
+		" SELECT r.id, p, p, 'f:' || p, 'movie', 'Movie ' || p || '.mkv', 'Movie ' || p || '/Movie ' || p || '.mkv',"
+		" 4000000000, 900000000, 1500000000, 2400000000, CASE WHEN p = 1 THEN 'done' ELSE 'waiting' END,"
+		" CASE WHEN p = 1 THEN 'replace' END, CASE WHEN p = 1 THEN 1700000000 END, CASE WHEN p = 1 THEN now() END"
+		" FROM conversion_run r, generate_series(1, 2) p WHERE r.scope = 'movies'");
+
+	g_assert_true(axis_db_migrate(fx->pool, &error));
+	g_assert_no_error(error);
+	assert_query(fx, "SELECT string_agg(scope || ' ' || state || ' ' || standing || ' ' || coalesce(standing_after::text,"
+		" '-') || ' ' || looked_added || ' ' || coalesce(looked_at::text, '-'), ', ' ORDER BY id) FROM conversion_run",
+		"movies running false - 0 -, tv finished false - 0 -");
+	assert_query(fx, "SELECT count(*) FROM conversion_run_entry WHERE added_at IS NOT NULL", "0");
+	assert_query(fx, "SELECT string_agg(position || ' ' || state, ', ' ORDER BY position) FROM conversion_run_entry",
+		"1 done, 2 waiting");
+
+	/* What the checks and the indexes refuse from now on. */
+	{
+		static const gchar *const refused[] = {
+			/* Standing, claiming no kind, or a kind that is none. */
+			"UPDATE conversion_run SET standing = true WHERE scope = 'movies'",
+			"UPDATE conversion_run SET standing = true, standing_media = '{}' WHERE scope = 'movies'",
+			"UPDATE conversion_run SET standing = true, standing_media = '{music}' WHERE scope = 'movies'",
+			/* Idle without standing. */
+			"UPDATE conversion_run SET state = 'idle' WHERE scope = 'movies'",
+			/* Running standing, making trials. */
+			"UPDATE conversion_run SET standing = true, standing_media = '{tv}', state = 'running', outcome = 'trial'"
+			" WHERE scope = 'tv'",
+			/* Switched off, and standing still. */
+			"UPDATE conversion_run SET standing = true, standing_media = '{movies}', standing_off_by = 'bob',"
+			" standing_off_at = now() WHERE scope = 'movies'",
+			"UPDATE conversion_run SET standing_off_by = 'bob' WHERE scope = 'movies'",
+			"UPDATE conversion_run SET looked_added = -1 WHERE scope = 'movies'",
+			NULL
+		};
+
+		for (i = 0; refused[i] != NULL; i++) {
+			g_autoptr(GError) local = NULL;
+
+			if (axis_db_pool_exec(fx->pool, refused[i], 0, NULL, NULL, &local))
+				g_error("not refused: %s", refused[i]);
+			g_assert_nonnull(local);
+		}
+	}
+	/* A standing run that runs and replaces; then idle. */
+	axis_test_db_exec(fx->db, "UPDATE conversion_run SET standing = true, standing_media = '{movies}' WHERE scope = 'movies'");
+	axis_test_db_exec(fx->db, "UPDATE conversion_run SET state = 'idle' WHERE scope = 'movies'");
+	/* A second live standing run claiming movies: refused by the index. */
+	{
+		g_autoptr(GError) local = NULL;
+
+		g_assert_false(axis_db_pool_exec(fx->pool, "INSERT INTO conversion_run (revision_id, scope, root_ids, scope_text,"
+			" created_by, standing, standing_media) SELECT revision_id, 'roots', '{1,2}', 'The library folders Films, Clips',"
+			" 'bob', true, '{movies,other}' FROM conversion_run WHERE scope = 'movies'", 0, NULL, NULL, &local));
+		g_assert_error(local, AXIS_DB_ERROR, AXIS_DB_ERROR_UNIQUE_VIOLATION);
+	}
+	/* Of another kind, or once the first is over: made. */
+	axis_test_db_exec(fx->db, "INSERT INTO conversion_run (revision_id, scope, root_ids, scope_text, created_by, standing,"
+		" standing_media) SELECT revision_id, 'roots', '{2}', 'The library folder Clips', 'bob', true, '{other}'"
+		" FROM conversion_run WHERE scope = 'movies'");
+	axis_test_db_exec(fx->db, "UPDATE conversion_run SET state = 'finished', finished_at = now() WHERE scope = 'movies'");
+	axis_test_db_exec(fx->db, "INSERT INTO conversion_run (revision_id, scope, scope_text, created_by, standing,"
+		" standing_media) SELECT revision_id, 'movies', 'Every movie library folder', 'bob', true, '{movies}'"
+		" FROM conversion_run WHERE scope = 'movies'");
+	assert_query(fx, "SELECT count(*) FROM conversion_run WHERE standing", "3");
+	assert_lock_free(fx);
+	g_assert_cmpuint(axis_db_pool_get_n_in_use(fx->pool), ==, 0);
+}
+
 #define ADD(path, func) \
 	g_test_add(path, Fixture, NULL, fixture_setup, func, fixture_teardown)
 
@@ -940,6 +1077,7 @@ main(int argc, char **argv)
 	ADD("/db/migrate/check-current", test_check_current);
 	ADD("/db/migrate/requests-on-accounts", test_requests_on_accounts);
 	ADD("/db/migrate/run-orders-on-runs", test_run_orders_on_runs);
+	ADD("/db/migrate/standing-on-runs", test_standing_on_runs);
 
 	return g_test_run();
 }

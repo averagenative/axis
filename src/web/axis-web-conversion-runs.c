@@ -1482,12 +1482,13 @@ controls_card(
 	axis_web_notice_put(placed, card, "run-controls");
 	if (ready) {
 		g_autofree gchar *action = g_strdup_printf("%s/start", base);
-		HtmxNode *form = axis_web_auth_post_form(request, action);
 
 		ADD(card, axis_web_storage_text("help", "Look at the list below first: take out what you do not want converted, "
 			"or cap it. Then start the run."));
 		/* A standing run replaces originals, or does not start. */
 		if (!info->standing) {
+			HtmxNode *form = axis_web_auth_post_form(request, action);
+
 			ADD(form, axis_web_auth_hidden("outcome", "trial"));
 			ADD(form, axis_web_storage_text("help", "Trials: each file is converted and checked, and the converted file is "
 				"kept aside in its disk's work area to be played. The library is not touched."));
