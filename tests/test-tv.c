@@ -6638,6 +6638,89 @@ test_replace_stray(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(n_adds(fx), ==, 2);
 }
 
+/* ── A file that holds another episode (hunt-disk-safety, finding 1) ─ */
+
+#define DOUBLE_FILE "Harbour Lights (2024) - S01E01-E02 [WEB-DL 1080p].mkv"
+
+/*
+ * Spec (import, An import never retires a file that holds another episode;
+ * tv, No search seeks to replace a file that holds another episode): the
+ * library has one file for S01E01 and S01E02, below the cutoff.  A search of
+ * S01E01 does not take a release of S01E01 alone for it.  An import of such
+ * a release (grabbed before, or by a person) places the new file and leaves
+ * the double file where it is, linked to both episodes, and says so: S01E02
+ * keeps its only file.
+ */
+static void
+test_import_keeps_double(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const better[] = { "Harbour.Lights.S01E01.1080p.BluRay.x264-DEMAND.mkv", NULL };
+	static const Rel arrival_better[] = { { BETTER_ARRIVAL, 1500000000 } };
+	g_autofree gchar *dir = season_dir(fx, 1);
+	g_autofree gchar *double_path = g_build_filename(dir, DOUBLE_FILE, NULL);
+	g_autofree gchar *pair = NULL;
+	g_autofree gchar *one = NULL;
+	g_autofree gchar *placed = NULL;
+	g_autofree gchar *text = NULL;
+	gint64 series = add_series(fx);
+	gint64 arrival = episode_id(fx, series, 1, 1);
+	gint64 low_tide = episode_id(fx, series, 1, 2);
+	gint64 twin;
+	gint64 import_id;
+	guint64 twin_inode;
+
+	pair = g_strdup_printf("{%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT "}", arrival, low_tide);
+	one = g_strdup_printf("{%" G_GINT64_FORMAT "}", arrival);
+	twin = linked_file(fx, series, DOUBLE_FILE, 128 * 1024, 1, "webdl_1080p", pair);
+	twin_inode = inode_at(double_path);
+	assert_ep(fx, series, 1, 1, AXIS_TV_UPGRADE_WANTED, NULL);
+
+	/* The search: a release of S01E01 alone is not sought to replace it. */
+	set_releases(fx, arrival_better, G_N_ELEMENTS(arrival_better));
+	search(fx, series, AXIS_TV_SCOPE_EPISODE, arrival);
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_reason(fx, BETTER_ARRIVAL, "also_holds");
+	text = q(fx, "SELECT r->>'t' FROM series_candidate c, jsonb_array_elements(c.reasons) r WHERE c.name = '"
+		BETTER_ARRIVAL "' AND r->>'c' = 'also_holds' ORDER BY c.id DESC LIMIT 1");
+	g_assert_nonnull(text);
+	assert_contains(text, "also holds S01E02");
+	g_clear_pointer(&text, g_free);
+
+	/* The import of S01E01 alone: the new file is placed, and the double
+	 * file stays, the very file, linked to both episodes. */
+	write_download(fx, BETTER_ARRIVAL, better);
+	import_id = request_import(fx, add_download(fx, series, BETTER_ARRIVAL, "nzo_better", one));
+	assert_import(fx, import_id, "imported");
+	placed = videos_in(dir);
+	g_assert_cmpstr(placed, ==, "Harbour Lights (2024) - S01E01 - Arrival [BluRay 1080p][EAC3 5.1][x264]-DEMAND.mkv|"
+		DOUBLE_FILE);
+	g_assert_cmpuint(inode_at(double_path), ==, twin_inode);
+	assert_qf(fx, "present", "SELECT state FROM library_file WHERE id = %" G_GINT64_FORMAT, twin);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE file_id = %" G_GINT64_FORMAT
+		" AND episode_id = %" G_GINT64_FORMAT, twin, low_tide);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE file_id = %" G_GINT64_FORMAT
+		" AND episode_id = %" G_GINT64_FORMAT, twin, arrival);
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT, import_id);
+	g_assert_cmpuint(count_hidden(fx->shows), ==, 0);
+	/* Said, in the Duplicates page's words. */
+	text = q(fx, "SELECT coalesce(reason_text, '') FROM import WHERE id = %" G_GINT64_FORMAT, import_id);
+	assert_contains(text, "it also holds S01E02");
+	assert_contains(text, "Duplicates page");
+	/* S01E02 has its file still; S01E01 has both, and the Duplicates page
+	 * holds the double file as S01E02's only one. */
+	assert_ep(fx, series, 1, 2, AXIS_TV_UPGRADE_WANTED, NULL);
+	{
+		g_autoptr(AxisImportDupGroup) group = NULL;
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_import_duplicates_review(fx->import, AXIS_TV_MODULE_ID, series, arrival, &group, &error));
+		g_assert_no_error(error);
+		g_assert_nonnull(group);
+		g_assert_nonnull(strstr(dup_file_of(group, twin)->also, "It also holds S01E02"));
+		g_assert_nonnull(dup_file_of(group, twin)->held);
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -6682,6 +6765,7 @@ main(int argc, char **argv)
 	ADD("/tv/import/extra", test_import_extra);
 	ADD("/tv/import/blocked", test_import_blocked);
 	ADD("/tv/import/upgrade", test_import_upgrade);
+	ADD("/tv/import/keeps-double", test_import_keeps_double);
 	ADD("/tv/import/upgrade-of-a-brought-file", test_upgrade_of_brought);
 	ADD("/tv/import/pack-over-brought-files", test_pack_over_brought);
 	ADD("/tv/hand-grab-import", test_hand_grab_import);

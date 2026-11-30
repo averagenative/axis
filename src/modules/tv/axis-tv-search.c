@@ -89,6 +89,12 @@ typedef struct
 	 * grabbed for, which still has none: each with those episodes, "S02E01".
 	 * No search grabs one of them again (the A3 review). */
 	GHashTable          *had;
+	/* (nullable) For each episode with a present video file that holds
+	 * other episodes too (a double episode's file): episode id -> GArray of
+	 * those other episodes' ids (gint64).  An import never retires such a
+	 * file for a release that does not hold them all, so no search seeks one
+	 * to replace it. */
+	GHashTable          *shares;
 } Want;
 
 static void
@@ -96,6 +102,7 @@ want_free(Want *w)
 {
 	axis_tv_anime_clear(&w->anime);
 	g_clear_pointer(&w->had, g_hash_table_unref);
+	g_clear_pointer(&w->shares, g_hash_table_unref);
 	axis_tv_series_free(w->series);
 	g_clear_pointer(&w->episodes, g_ptr_array_unref);
 	g_free(w->known);
@@ -262,6 +269,42 @@ load(
 				g_strdup(axis_db_result_get_text(had, i, 1)));
 		}
 	}
+	/* The episodes whose files also hold other episodes. */
+	{
+		g_autoptr(AxisDbResult) shared = NULL;
+		g_autofree gchar *id = axis_tv_int_text(series->id);
+		const gchar *params[1];
+
+		params[0] = id;
+		if (!axis_db_conn_exec(conn, "SELECT a.episode_id, b.episode_id FROM series_file sf"
+		        " JOIN library_file lf ON lf.id = sf.file_id AND lf.state = 'present' AND lf.kind = 'video'"
+		        " JOIN series_file_episode a ON a.file_id = sf.file_id"
+		        " JOIN series_file_episode b ON b.file_id = sf.file_id AND b.episode_id <> a.episode_id"
+		        " WHERE sf.series_id = $1::bigint ORDER BY a.episode_id, b.episode_id LIMIT 100000", 1, params, &shared,
+		        error)) {
+			want_free(w);
+			return FALSE;
+		}
+		for (i = 0; i < axis_db_result_get_n_rows(shared); i++) {
+			gint64 episode = 0;
+			gint64 other = 0;
+			GArray *list;
+
+			axis_db_result_get_int64(shared, i, 0, &episode);
+			axis_db_result_get_int64(shared, i, 1, &other);
+			if (w->shares == NULL)
+				w->shares = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, (GDestroyNotify)g_array_unref);
+			list = g_hash_table_lookup(w->shares, &episode);
+			if (list == NULL) {
+				gint64 *key = g_new(gint64, 1);
+
+				*key = episode;
+				list = g_array_new(FALSE, FALSE, sizeof(gint64));
+				g_hash_table_insert(w->shares, key, list);
+			}
+			g_array_append_val(list, other);
+		}
+	}
 
 	want = axis_acquire_want_new();
 	want->owner_id = series->id;
@@ -327,6 +370,45 @@ episode_by_id(
 			return e;
 	}
 	return NULL;
+}
+
+/* The episodes that a present file of @e also holds and that the release
+ * (@indices, into the episodes) does not, in words ("S01E02"); %NULL when
+ * there are none.  An import of the release would leave such a file in
+ * place (it never retires a file that holds an episode outside what it
+ * places), so a release is never sought to replace it. */
+static gchar *
+shared_outside(
+	const Want          *w,
+	const AxisTvEpisode *e,
+	const GArray        *indices
+){
+	GArray *others = w->shares != NULL ? g_hash_table_lookup(w->shares, &e->id) : NULL;
+	GString *out = NULL;
+	guint i;
+	guint k;
+
+	for (i = 0; others != NULL && i < others->len; i++) {
+		gint64 other = g_array_index(others, gint64, i);
+		const AxisTvEpisode *o = episode_by_id(w, other);
+		gboolean held = FALSE;
+
+		for (k = 0; k < indices->len && !held; k++)
+			held = ((const AxisTvEpisode *)g_ptr_array_index(w->episodes, g_array_index(indices, guint, k)))->id == other;
+		if (held)
+			continue;
+		if (out == NULL)
+			out = g_string_new(NULL);
+		if (o != NULL) {
+			g_autofree gchar *label = axis_tv_episode_label(o->season, o->number);
+
+			g_string_append_printf(out, "%s%s", out->len > 0 ? ", " : "", label);
+		} else if (out->len == 0) {
+			/* Gone from the series' data. */
+			g_string_append(out, "an episode no longer in the series' data");
+		}
+	}
+	return out != NULL ? g_string_free(out, FALSE) : NULL;
 }
 
 /*
@@ -521,6 +603,8 @@ judge(
 	const AxisTvEpisode *kept = NULL;
 	AxisLibraryRelease kept_refusal = AXIS_LIBRARY_RELEASE_MAY;
 	const AxisTvEpisode *worst = NULL;
+	const AxisTvEpisode *shared = NULL;
+	g_autofree gchar *shared_also = NULL;
 	gboolean hole = FALSE;
 	gboolean holds_target = FALSE;
 	gboolean partial = FALSE;
@@ -622,6 +706,22 @@ judge(
 		if (!e->monitored)
 			continue;
 		if (episode_wanted(w, e)) {
+			/* Its file also holds an episode the release does not: an
+			 * import would leave that file, so it is not sought on this
+			 * one's account. */
+			if (e->n_files > 0) {
+				gchar *also = shared_outside(w, e, holds.indices);
+
+				if (also != NULL) {
+					if (shared == NULL) {
+						shared = e;
+						shared_also = also;
+					} else {
+						g_free(also);
+					}
+					continue;
+				}
+			}
 			wanted++;
 			if (e->season == w->season)
 				wanted_of_season++;
@@ -695,6 +795,13 @@ judge(
 
 		not_wanted(c, "holds_unwanted", "holding an episode not wanted", g_strdup_printf("It holds %s, which is "
 			"monitored and not wanted (in the library at its profile's cutoff, or not aired).", label));
+	} else if (wanted == 0 && shared != NULL) {
+		g_autofree gchar *label = axis_tv_episode_label(shared->season, shared->number);
+
+		not_wanted(c, "also_holds", "replacing a file that also holds another episode", g_strdup_printf("It holds %s, "
+			"and the file of %s in the library also holds %s, which this release does not: an import never replaces "
+			"that file (removing it would take %s's file too), so no search seeks a release for it. The Duplicates "
+			"page removes it by hand.", label, label, shared_also, shared_also));
 	} else if (wanted == 0) {
 		not_wanted(c, "not_wanted", "not wanted", g_strdup_printf("Nothing it holds (%s) is wanted.", holds.label));
 	}

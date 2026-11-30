@@ -97,6 +97,7 @@ axis_import_existing_free(AxisImportExisting *existing)
 	g_free(existing->root_path);
 	g_free(existing->rel_path);
 	g_free(existing->release_name);
+	g_free(existing->also);
 	g_free(existing);
 }
 

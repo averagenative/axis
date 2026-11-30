@@ -199,6 +199,12 @@ typedef struct
 	/* (nullable) (static) With @kept: it is kept because it was brought over
 	 * from another app, by no person's choice: that app's name ("Radarr"). */
 	const gchar           *kept_from;
+	/* (nullable) A series' file that also holds episodes outside the unit it
+	 * is listed in: those, in words ("S01E02").  An import never retires
+	 * such a file (it would take those episodes' file with it): it stays,
+	 * and the import says so; the Duplicates page offers it with the same
+	 * words. */
+	gchar                 *also;
 } AxisImportExisting;
 
 void

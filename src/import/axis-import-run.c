@@ -3670,6 +3670,18 @@ retire_list(
 
 		if (parts == NULL || (n = g_strv_length(parts)) == 0)
 			continue;
+		/* A file that also holds an episode this import does not place (a
+		 * double episode's file, for an import of one of them): retiring it
+		 * would take that episode's file too.  It stays, and is said; the
+		 * Duplicates page offers it with the same words. */
+		if (e->also != NULL && !same) {
+			g_autofree gchar *shown = axis_library_name_display(e->rel_path);
+
+			note(run, "The old file %s stays in the library beside the new one: it also holds %s, which this import "
+				"does not place, and removing it would take it from there too. The Duplicates page lists it, to remove "
+				"by hand if you no longer want it.", shown, e->also);
+			continue;
+		}
 		last = parts[n - 1];
 		{
 			const gchar *slash = strrchr(e->rel_path, '/');
@@ -5253,6 +5265,14 @@ place_unit(
 	if (!step(run, "folder", f->row_id, &local))
 		goto fail;
 	same = same_name_in(plan->unit->existing, run->root->id, rel);
+	if (same != NULL && same->also != NULL) {
+		/* The file of that name also holds an episode this import does not
+		 * place: never swapped away (see retire_list()). */
+		g_set_error(&local, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_REFUSED, "a file of that name is in its folder "
+			"already, and it also holds %s, which this import does not place: Axis does not replace it, as that would "
+			"take it from there too", same->also);
+		goto fail;
+	}
 	if (same != NULL) {
 		/* An upgrade to the same name: the old file gets its name in the
 		 * recycle folder first, so that it is never without one. */

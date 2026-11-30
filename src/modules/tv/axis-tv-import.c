@@ -22,6 +22,9 @@
 #include "import/axis-import.h"
 #include "identify/axis-identify.h"
 
+/* An episode's code in SQL ("S01E02"), of the series_episode row @e. */
+#define EPISODE_CODE(e) "'S' || lpad(" e ".season_number::text, 2, '0') || 'E' || lpad(" e ".number::text, 2, '0')"
+
 /* What a series' import holds on to (the target's owner data). */
 typedef struct
 {
@@ -29,6 +32,9 @@ typedef struct
 	GPtrArray     *episodes;	/* AxisTvEpisode, not gone */
 	AxisTvKnown   *known;
 	GHashTable    *files;		/* episode id -> GPtrArray of AxisImportExisting */
+	/* library file id -> GPtrArray of Holds: every episode each file holds,
+	 * gone ones too (what an import must not take from them). */
+	GHashTable    *holds;
 	GHashTable    *grabbed;		/* episode ids the grab was for */
 	AxisTvRules    rules;		/* as of the import: what an episode wants (Better releases) */
 	AxisMetaTitle *title;		/* the series, with its other names */
@@ -59,9 +65,24 @@ import_data_free(ImportData *d)
 	g_clear_pointer(&d->episodes, g_ptr_array_unref);
 	g_free(d->known);
 	g_clear_pointer(&d->files, g_hash_table_unref);
+	g_clear_pointer(&d->holds, g_hash_table_unref);
 	g_clear_pointer(&d->grabbed, g_hash_table_unref);
 	axis_meta_title_free(d->title);
 	g_free(d);
+}
+
+/* One episode a library file holds, for ImportData.holds. */
+typedef struct
+{
+	gint64  episode;
+	gchar  *label;	/* "S01E02" */
+} Holds;
+
+static void
+holds_free(Holds *h)
+{
+	g_free(h->label);
+	g_free(h);
 }
 
 static gint64
@@ -98,7 +119,54 @@ existing_copy(const AxisImportExisting *e)
 	copy->root_path = g_strdup(e->root_path);
 	copy->rel_path = g_strdup(e->rel_path);
 	copy->release_name = g_strdup(e->release_name);
+	copy->also = g_strdup(e->also);
 	return copy;
+}
+
+/* The episodes the file @file_id holds that are not among @ids (gint64), in
+ * words ("S01E02, S01E03"); %NULL when it holds none other. */
+static gchar *
+also_holds(
+	const ImportData *d,
+	gint64            file_id,
+	const GArray     *ids
+){
+	GPtrArray *holds = d->holds != NULL ? g_hash_table_lookup(d->holds, &file_id) : NULL;
+	GString *out = NULL;
+	guint i;
+	guint k;
+
+	for (i = 0; holds != NULL && i < holds->len; i++) {
+		const Holds *h = g_ptr_array_index(holds, i);
+		gboolean inside = FALSE;
+
+		for (k = 0; ids != NULL && k < ids->len && !inside; k++)
+			inside = g_array_index(ids, gint64, k) == h->episode;
+		if (inside)
+			continue;
+		if (out == NULL)
+			out = g_string_new(NULL);
+		g_string_append_printf(out, "%s%s", out->len > 0 ? ", " : "", h->label != NULL ? h->label : "another episode");
+	}
+	return out != NULL ? g_string_free(out, FALSE) : NULL;
+}
+
+/* Each file of @unit's that also holds an episode outside @ids is marked so
+ * (AxisImportExisting.also): no import retires it. */
+static void
+mark_also(
+	const ImportData *d,
+	AxisImportUnit   *unit,
+	const GArray     *ids
+){
+	guint i;
+
+	for (i = 0; unit->existing != NULL && i < unit->existing->len; i++) {
+		AxisImportExisting *existing = g_ptr_array_index(unit->existing, i);
+
+		g_free(existing->also);
+		existing->also = also_holds(d, existing->library_file_id, ids);
+	}
 }
 
 static gboolean
@@ -211,11 +279,15 @@ resolve(
 	    /* The files its episodes have now: what an import replaces. */
 	    !axis_db_conn_exec(conn, "SELECT sfe.episode_id, lf.id, lf.root_id, lf.volume_id, r.rel_path, lf.rel_path,"
 	        " lf.inode, lf.size, sf.quality, sf.release_name, sf.resolution, sf.kept,"
-	        " coalesce(sf.kept_how = '" AXIS_TV_KEPT_HOW_BROUGHT "' AND sf.hand_how = 'brought', false)"
+	        " coalesce(sf.kept_how = '" AXIS_TV_KEPT_HOW_BROUGHT "' AND sf.hand_how = 'brought', false),"
+	        /* Each episode a file holds, gone ones too, for the files that
+	         * also hold an episode outside what an import places. */
+	        " " EPISODE_CODE("ep")
 	        " FROM series_file sf"
 	        " JOIN series_file_episode sfe ON sfe.file_id = sf.file_id JOIN library_file lf ON lf.id = sf.file_id"
+	        " JOIN series_episode ep ON ep.id = sfe.episode_id"
 	        " JOIN library_root r ON r.id = lf.root_id WHERE sf.series_id = $1::bigint AND lf.state = 'present'"
-	        " AND lf.kind = 'video' ORDER BY lf.id", 1, params, &files, error)) {
+	        " AND lf.kind = 'video' ORDER BY lf.id, ep.season_number, ep.number, ep.id", 1, params, &files, error)) {
 		import_data_free(d);
 		return FALSE;
 	}
@@ -276,11 +348,26 @@ resolve(
 		}
 	}
 	d->files = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, (GDestroyNotify)g_ptr_array_unref);
+	d->holds = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, (GDestroyNotify)g_ptr_array_unref);
 	for (i = 0; i < axis_db_result_get_n_rows(files); i++) {
 		gint64 episode = row_int(files, i, 0, 0);
+		gint64 file_id = row_int(files, i, 1, 0);
 		GPtrArray *list = g_hash_table_lookup(d->files, &episode);
+		GPtrArray *held = g_hash_table_lookup(d->holds, &file_id);
 		AxisImportExisting *existing = g_new0(AxisImportExisting, 1);
 		const gchar *quality = axis_db_result_get_text(files, i, 8);
+		Holds *h = g_new0(Holds, 1);
+
+		if (held == NULL) {
+			gint64 *key = g_new(gint64, 1);
+
+			*key = file_id;
+			held = g_ptr_array_new_with_free_func((GDestroyNotify)holds_free);
+			g_hash_table_insert(d->holds, key, held);
+		}
+		h->episode = episode;
+		h->label = row_text(files, i, 13);
+		g_ptr_array_add(held, h);
 
 		if (list == NULL) {
 			gint64 *key = g_new(gint64, 1);
@@ -668,6 +755,7 @@ unit_by_hand(
 		unit->label = unit->n_episodes > 1 ? g_strdup_printf("%s-E%02d", first, unit->episodes[unit->n_episodes - 1]) :
 			g_strdup(first);
 	}
+	mark_also(d, unit, ids);
 	unit->by_hand = TRUE;
 	unit->note = g_strdup(note);
 	unit->owner_data = ids;
@@ -1129,6 +1217,7 @@ match(
 		axis_tv_holds_clear(&holds);
 		return FALSE;
 	}
+	mark_also(d, unit, ids);
 	g_array_sort(numbers, compare_ints);
 	unit->season = holds.season_first;
 	unit->n_episodes = numbers->len;
@@ -1407,8 +1496,6 @@ list_series(
 }
 
 /* ── Duplicates (add-force-grab-and-assign, slice D) ────────────── */
-
-#define EPISODE_CODE(e) "'S' || lpad(" e ".season_number::text, 2, '0') || 'E' || lpad(" e ".number::text, 2, '0')"
 
 /* The episodes (never one the numbering lacks) that hold more than one
  * linked video file that is present, each with its files.  A file that

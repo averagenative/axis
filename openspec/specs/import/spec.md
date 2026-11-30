@@ -69,7 +69,7 @@ Every path read or written by an import SHALL be beneath a known volume, reached
 - **THEN** it is not followed and not imported
 
 ### Requirement: Episodes are imported file by file
-For a series download the daemon SHALL match each video file to the episode or episodes it holds and import each into the series' season folder under a name both media servers read. A file that matches no wanted episode SHALL be left where it is and listed.
+For a series download the daemon SHALL match each video file to the episode or episodes it holds and import each into the series' season folder under a name both media servers read. A file that matches no wanted episode SHALL be left where it is and listed. An import SHALL NOT retire a file of the library that also holds an episode outside what the file it places holds (a double episode's file, for a file of one of them), whatever the profile, the ticks or "import anyway" say: that file SHALL stay where it is, linked as it was, and the import SHALL say that it stays, in the words the Duplicates page uses, and that the Duplicates page lists it.
 
 #### Scenario: Season pack
 - **WHEN** a season pack completes
@@ -82,6 +82,10 @@ For a series download the daemon SHALL match each video file to the episode or e
 #### Scenario: Unmatched file
 - **WHEN** a file in the download matches no wanted episode
 - **THEN** it is not imported and the import lists it
+
+#### Scenario: A file that also holds another episode
+- **WHEN** the library's file of S01E01 also holds S01E02, and an import places a better file of S01E01 alone
+- **THEN** the new file is placed, the double file stays where it is with its links to both episodes, nothing goes to the recycle folder, and the import says "it also holds S01E02" and that the Duplicates page lists it
 
 ### Requirement: What happens to a torrent after import is a setting, and the default removes it
 Unless the administrator has chosen to leave torrents seeding, the daemon SHALL take a torrent away from its client when it is imported: with files moved (the default), its client SHALL let go of it, without its files, before the first of them is moved; with "Files taken from a download" on hardlink, its client SHALL remove it with its downloaded files after every wanted file of it is imported and recorded. Neither SHALL affect the imported library files.
