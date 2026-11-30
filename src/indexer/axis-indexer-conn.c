@@ -465,6 +465,12 @@ axis_indexer_conn_get_base_path(AxisIndexerConn *conn)
 	return conn->base_path != NULL ? conn->base_path : "";
 }
 
+GCancellable *
+axis_indexer_conn_get_cancellable(AxisIndexerConn *conn)
+{
+	return conn->cancel;
+}
+
 const gchar *
 axis_indexer_conn_get_label(AxisIndexerConn *conn)
 {

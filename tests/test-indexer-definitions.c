@@ -243,6 +243,71 @@ test_yaml_limits(void)
 	g_string_free(wide, TRUE);
 }
 
+/* A key written twice is refused whatever the map's size (a large map is
+ * checked with a set, a small one by comparing), in a block map and in a
+ * flow one; and a map of tens of thousands of distinct keys loads. */
+static void
+test_yaml_duplicate_keys(void)
+{
+	static const guint sizes[] = { 3, 31, 32, 33, 40, 1000 };
+	g_autofree gchar *problem = NULL;
+	GString *text = NULL;
+	AxisYamlNode *tree;
+	guint i;
+	guint k;
+
+	for (i = 0; i < G_N_ELEMENTS(sizes); i++) {
+		/* The repeated key is the first, the last and one in the middle. */
+		guint repeat[3] = { 0, sizes[i] - 1, sizes[i] / 2 };
+
+		for (k = 0; k < 3; k++) {
+			guint j;
+
+			text = g_string_new("");
+			for (j = 0; j < sizes[i]; j++)
+				g_string_append_printf(text, "key%u: %u\n", j, j);
+			g_string_append_printf(text, "key%u: again\n", repeat[k]);
+			g_assert_null(axis_yaml_parse(text->str, text->len, &problem));
+			g_assert_nonnull(strstr(problem, "a key written twice in one map"));
+			g_clear_pointer(&problem, g_free);
+			g_string_free(text, TRUE);
+
+			text = g_string_new("m: {");
+			for (j = 0; j < sizes[i]; j++)
+				g_string_append_printf(text, "key%u: %u, ", j, j);
+			g_string_append_printf(text, "key%u: again}\n", repeat[k]);
+			g_assert_null(axis_yaml_parse(text->str, text->len, &problem));
+			g_assert_nonnull(strstr(problem, "a key written twice in one map"));
+			g_clear_pointer(&problem, g_free);
+			g_string_free(text, TRUE);
+		}
+		/* The same keys, once each, load. */
+		text = g_string_new("");
+		for (k = 0; k < sizes[i]; k++)
+			g_string_append_printf(text, "key%u: %u\n", k, k);
+		tree = axis_yaml_parse(text->str, text->len, &problem);
+		g_assert_nonnull(tree);
+		g_assert_cmpuint(axis_yaml_length(tree), ==, sizes[i]);
+		axis_yaml_node_free(tree);
+		g_string_free(text, TRUE);
+	}
+
+	/* A map as large as a definition may be: about 40,000 distinct short
+	 * keys (the size limit is 256 KiB), then the same with the last one
+	 * repeated. */
+	text = g_string_new("");
+	for (k = 0; k < 24000; k++)
+		g_string_append_printf(text, "k%u: 1\n", k);
+	tree = axis_yaml_parse(text->str, text->len, &problem);
+	g_assert_nonnull(tree);
+	g_assert_cmpuint(axis_yaml_length(tree), ==, 24000);
+	axis_yaml_node_free(tree);
+	g_string_append(text, "k23999: 1\n");
+	g_assert_null(axis_yaml_parse(text->str, text->len, &problem));
+	g_assert_nonnull(strstr(problem, "a key written twice in one map"));
+	g_string_free(text, TRUE);
+}
+
 /* ── Pages and selectors ────────────────────────────────────────── */
 
 static const AxisHtmlNode *
@@ -582,6 +647,47 @@ test_template_refuses(void)
 		    unsupported != cases[i].unsupported)
 			g_error("%s: expected %s, got %s", cases[i].text, cases[i].problem, problem != NULL ? problem : "a template");
 	}
+}
+
+/* Nested ranges whose bodies emit nothing: the output limit never stops
+ * them, so the render's step budget has to (256^5 passes otherwise). */
+static void
+test_template_steps_budget(void)
+{
+	static const gchar nested[] = "{{range .Categories}}{{range .Categories}}{{range .Categories}}"
+		"{{range .Categories}}{{range .Categories}}{{end}}{{end}}{{end}}{{end}}{{end}}";
+	g_autoptr(AxisDefRegexCache) regex = axis_def_regex_cache_new(0);
+	g_autoptr(GPtrArray) categories = g_ptr_array_new();
+	g_autoptr(GCancellable) cancel = g_cancellable_new();
+	g_autofree gchar *problem = NULL;
+	g_autofree gchar *out = NULL;
+	AxisTemplateVars vars;
+	guint i;
+
+	memset(&vars, 0, sizeof(vars));
+	for (i = 0; i < 300; i++)
+		g_ptr_array_add(categories, (gpointer)"1");
+	vars.categories = categories;
+
+	out = axis_template_expand(nested, &vars, NULL, regex, &problem);
+	g_assert_null(out);
+	g_assert_nonnull(problem);
+	g_assert_true(g_str_has_prefix(problem, AXIS_TEMPLATE_STEPS_PROBLEM));
+	g_clear_pointer(&problem, g_free);
+
+	/* A cancelled search stops too, long before the budget. */
+	g_cancellable_cancel(cancel);
+	vars.cancellable = cancel;
+	out = axis_template_expand(nested, &vars, NULL, regex, &problem);
+	g_assert_null(out);
+	g_assert_nonnull(strstr(problem, "cancelled"));
+	g_clear_pointer(&problem, g_free);
+	vars.cancellable = NULL;
+
+	/* What a real definition does is far inside the budget. */
+	out = axis_template_expand("{{range .Categories}}c[]={{.}}&{{end}}", &vars, NULL, regex, &problem);
+	g_assert_nonnull(out);
+	g_assert_cmpuint(strlen(out), ==, 256 * 6);
 }
 
 /* ── Filters ────────────────────────────────────────────────────── */
@@ -1319,6 +1425,35 @@ test_engine_elsewhere(void)
 
 /* An answer that is not one is refused whole; the site's own error is
  * said. */
+/* The same through a definition: the search is refused, naming it. */
+static void
+test_engine_template_budget(void)
+{
+	GString *mappings = g_string_new(NULL);
+	g_autofree gchar *with_path = NULL;
+	g_autofree gchar *text = NULL;
+	g_autoptr(AxisDefSearch) search = NULL;
+	g_autofree gchar *problem = NULL;
+	AxisIndexerRequest request;
+	Site site;
+	guint i;
+
+	for (i = 0; i < 300; i++)
+		g_string_append_printf(mappings, "    - {id: %u, cat: Movies, desc: Films %u}\n", 100 + i, i);
+	with_path = variant("@PATH@", "'{{range .Categories}}{{range .Categories}}{{range .Categories}}"
+		"{{range .Categories}}{{end}}{{end}}{{end}}{{end}}/search'");
+	text = replaced(with_path, "    - {id: 1, cat: Movies, desc: Movies}\n", mappings->str);
+	g_string_free(mappings, TRUE);
+	site_open(&site, load_ok(text), "https://base.example.invalid");
+	movie_request(&request, "Hearth", 1995, NULL);
+	search = axis_def_search_new(&site.site, &request, &problem);
+	g_assert_null(search);
+	g_assert_nonnull(problem);
+	g_assert_nonnull(strstr(problem, "the definition base"));
+	g_assert_nonnull(strstr(problem, "takes too long"));
+	site_close(&site);
+}
+
 static void
 test_engine_refuses(void)
 {
@@ -1827,6 +1962,7 @@ main(int argc, char **argv)
 	g_test_add_func("/definitions/yaml/reads", test_yaml_reads);
 	g_test_add_func("/definitions/yaml/refuses", test_yaml_refuses);
 	g_test_add_func("/definitions/yaml/limits", test_yaml_limits);
+	g_test_add_func("/definitions/yaml/duplicate-keys", test_yaml_duplicate_keys);
 	g_test_add_func("/definitions/html/tree", test_html_tree);
 	g_test_add_func("/definitions/html/xml", test_html_xml);
 	g_test_add_func("/definitions/html/limits", test_html_limits);
@@ -1835,6 +1971,8 @@ main(int argc, char **argv)
 	g_test_add_func("/definitions/select/budget", test_select_budget);
 	g_test_add_func("/definitions/template/renders", test_template_renders);
 	g_test_add_func("/definitions/template/refuses", test_template_refuses);
+	g_test_add_func("/definitions/template/steps-budget", test_template_steps_budget);
+	g_test_add_func("/definitions/engine/template-budget", test_engine_template_budget);
 	g_test_add_func("/definitions/filters", test_filters);
 	g_test_add_func("/definitions/values", test_values);
 	g_test_add_func("/definitions/regex/bounds", test_regex_bounds);

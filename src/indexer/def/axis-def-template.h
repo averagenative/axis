@@ -35,6 +35,7 @@
 #ifndef AXIS_DEF_TEMPLATE_H
 #define AXIS_DEF_TEMPLATE_H
 
+#include <gio/gio.h>
 #include <glib.h>
 
 #include "indexer/def/axis-def-regex.h"
@@ -47,6 +48,20 @@ G_BEGIN_DECLS
 #define AXIS_TEMPLATE_MAX_OUTPUT  (64 * 1024)
 #define AXIS_TEMPLATE_MAX_RANGE   256
 
+/*
+ * The steps one render may take: each node, each expression and each pass of
+ * a range counts one.  The ranges nest, each over up to 256 items, and an
+ * empty body emits nothing for the output limit to stop, so without this a
+ * few lines could run 256^5 passes.  The bundled definitions and Jackett's
+ * need a few hundred steps at most (one range over the categories, with a
+ * handful of nodes in it).
+ */
+#define AXIS_TEMPLATE_MAX_STEPS   100000
+
+/* What a render's problem starts with when the steps ran out, so that the
+ * caller can say whose template it was. */
+#define AXIS_TEMPLATE_STEPS_PROBLEM "a template takes too long to render"
+
 typedef struct _AxisTemplate AxisTemplate;
 
 /**
@@ -54,13 +69,16 @@ typedef struct _AxisTemplate AxisTemplate;
  * @values: variable name without its dot ("Keywords", "Config.sort",
  *   "Result.title") -> text; borrowed
  * @categories: (nullable) (element-type utf8): .Categories; borrowed
+ * @cancellable: (nullable): looked at as the steps go by; a render stops
+ *   when it is cancelled; borrowed
  *
  * What a template is rendered with.
  */
 typedef struct
 {
-	GHashTable *values;
-	GPtrArray  *categories;
+	GHashTable   *values;
+	GPtrArray    *categories;
+	GCancellable *cancellable;
 } AxisTemplateVars;
 
 /* Applied to an action's output (a search path's values are

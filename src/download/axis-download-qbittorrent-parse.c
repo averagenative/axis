@@ -315,9 +315,30 @@ without_trailing_slashes(const gchar *text)
 	return g_strndup(text, n);
 }
 
+/* Whether "content_path" is the torrent's save folder itself: what
+ * qBittorrent reports for a torrent of several files when its content layout
+ * is "Don't create subfolder" (or its files share no root folder).  The
+ * place of such a torrent is a folder that holds other downloads' files too
+ * (the category's), so it is no place of its own. */
+static gboolean
+content_is_save_folder(const AxisJsonNode *status)
+{
+	const gchar *content = axis_json_string(axis_json_member(status, "content_path"));
+	const gchar *save = axis_json_string(axis_json_member(status, "save_path"));
+	g_autofree gchar *a = NULL;
+	g_autofree gchar *b = NULL;
+
+	if (!plain_text_ok(content) || !plain_text_ok(save) || content[0] != '/' || save[0] != '/')
+		return FALSE;
+	a = without_trailing_slashes(content);
+	b = without_trailing_slashes(save);
+	return strcmp(a, b) == 0;
+}
+
 /* Where the torrent's files are: "content_path" when it is a plain absolute
- * path; otherwise (qBittorrent 4.1 to 4.3.1 have none) "save_path" and the
- * torrent's own name, which must be a single path segment. */
+ * path (and not the save folder itself, see above); otherwise (qBittorrent
+ * 4.1 to 4.3.1 have none) "save_path" and the torrent's own name, which must
+ * be a single path segment. */
 static gchar *
 path_of(
 	const AxisJsonNode *status,
@@ -327,6 +348,8 @@ path_of(
 	const gchar *save = axis_json_string(axis_json_member(status, "save_path"));
 	g_autofree gchar *folder = NULL;
 
+	if (content_is_save_folder(status))
+		return NULL;
 	if (plain_text_ok(content) && content[0] == '/') {
 		gchar *path = without_trailing_slashes(content);
 
@@ -439,6 +462,11 @@ torrent_slot(
 	} else if (known && mapped.finished) {
 		item->done_bytes = size;
 		item->path = path_of(status, raw_name);
+		if (item->path == NULL && content_is_save_folder(status))
+			item->message = g_strdup("qBittorrent keeps this torrent's files straight in its download folder, "
+				"with no folder of their own (its content layout is \"Don't create subfolder\"), so Axis cannot "
+				"tell which files are this torrent's. In qBittorrent, set the content layout to \"Create subfolder\" "
+				"(in Options, Downloads, or in this torrent's own options), then add the release again");
 	} else if (known && mapped.state == AXIS_DOWNLOAD_ITEM_DOWNLOADING) {
 		item->rate_bps = rate;
 		item->eta_s = eta;

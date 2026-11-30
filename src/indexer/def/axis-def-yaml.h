@@ -58,6 +58,8 @@ typedef struct _AxisYamlNode AxisYamlNode;
  * @line: the line it starts on, from 1
  * @keys: (element-type utf8): a map's keys, in the order written
  * @values: (element-type AxisYamlNode): a map's values, or a list's items
+ * @seen: (nullable): while a map is read, the set of its keys when it has many
+ *   (the keys are @keys' own); gone when the reader is done with it
  */
 struct _AxisYamlNode
 {
@@ -67,6 +69,7 @@ struct _AxisYamlNode
 	guint         line;
 	GPtrArray    *keys;
 	GPtrArray    *values;
+	GHashTable   *seen;
 };
 
 /**

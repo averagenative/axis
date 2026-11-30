@@ -809,7 +809,27 @@ typedef struct
 	const gchar            *dot;	/* the item of the range we are in */
 	GString                *out;
 	gchar                  *problem;
+	guint                   steps;
 } Render;
+
+/* One step of the render's budget; %FALSE (with the reason) when it has run
+ * out or the search was cancelled. */
+static gboolean
+step(Render *r)
+{
+	if (r->problem != NULL)
+		return FALSE;
+	if (++r->steps > AXIS_TEMPLATE_MAX_STEPS) {
+		r->problem = g_strdup_printf("%s (it went over %d steps)", AXIS_TEMPLATE_STEPS_PROBLEM,
+			AXIS_TEMPLATE_MAX_STEPS);
+		return FALSE;
+	}
+	if (r->vars->cancellable != NULL && (r->steps & 63) == 0 && g_cancellable_is_cancelled(r->vars->cancellable)) {
+		r->problem = g_strdup("a template was stopped because the search was cancelled");
+		return FALSE;
+	}
+	return TRUE;
+}
 
 static void
 value_clear(Value *value)
@@ -982,6 +1002,8 @@ eval(
 	const gchar *text;
 
 	memset(value, 0, sizeof(*value));
+	if (!step(r))
+		return FALSE;
 	switch (expr->kind) {
 	case E_STRING:
 		value->kind = V_TEXT;
@@ -1053,6 +1075,8 @@ render_node(
 	gboolean ok = TRUE;
 	guint i;
 
+	if (!step(r))
+		return FALSE;
 	switch (node->kind) {
 	case N_TEXT:
 		return emit(r, node->text);
@@ -1086,6 +1110,9 @@ render_node(
 			const gchar *saved = r->dot;
 
 			for (i = 0; i < value.list->len && i < AXIS_TEMPLATE_MAX_RANGE && ok; i++) {
+				ok = step(r);
+				if (!ok)
+					break;
 				r->dot = g_ptr_array_index(value.list, i);
 				ok = render_list(r, node->body);
 			}

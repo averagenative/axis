@@ -105,6 +105,17 @@ page_poke(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	return axis_web_page_respond(request, "Poke", HTMX_NODE(text));
 }
 
+/* Counts the requests that reached the middleware, which is after the
+ * library has read the request, form included. */
+static guint probed;
+
+static void
+count_middleware(HtmxContext *context, HtmxMiddlewareNext next, gpointer next_data, gpointer user_data)
+{
+	probed++;
+	next(context, next_data);
+}
+
 static HtmxResponse *
 page_livez(HtmxRequest *request, GHashTable *params, gpointer user_data)
 {
@@ -167,6 +178,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	options.local_is_public = (flags & LOCAL_PUBLIC) != 0;
 
 	fx->server = htmx_server_new();
+	htmx_server_use(fx->server, count_middleware, NULL, NULL);
 	fx->limits = axis_web_limits_install(fx->server, &options);
 	if (flags & NO_BODIES)
 		axis_web_limits_set_bodies(fx->limits, FALSE);
@@ -778,6 +790,89 @@ test_bodies_refused(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&page);
 }
 
+/* A form with @n fields. */
+static gchar *
+form_of(guint n)
+{
+	GString *out = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; i < n; i++)
+		g_string_append_printf(out, "%sk%u=v", i > 0 ? "&" : "", i);
+	return g_string_free(out, FALSE);
+}
+
+/*
+ * The library reads a form into a table with an unseeded hash, so a form with
+ * more fields than AXIS_WEB_MAX_FORM_FIELDS is answered 413 when its body
+ * arrives, and no handler (and so no parse) follows; one at the cap is served.
+ */
+static void
+test_form_fields_capped(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *at_cap = form_of(AXIS_WEB_MAX_FORM_FIELDS);
+	g_autofree gchar *over = form_of(AXIS_WEB_MAX_FORM_FIELDS + 1);
+	AxisTestReply reply;
+
+	g_assert_true(axis_web_limits_form_fields_ok(at_cap, strlen(at_cap)));
+	g_assert_false(axis_web_limits_form_fields_ok(over, strlen(over)));
+	g_assert_true(axis_web_limits_form_fields_ok("", 0));
+
+	probed = 0;
+	reply = axis_test_web_request(fx->session, fx->port, "POST", "/login", NULL, NULL, at_cap);
+	g_assert_cmpuint(reply.status, !=, 413);
+	g_assert_cmpuint(probed, ==, 1);
+	axis_test_reply_clear(&reply);
+
+	reply = axis_test_web_request(fx->session, fx->port, "POST", "/login", NULL, NULL, over);
+	g_assert_cmpuint(reply.status, ==, 413);
+	g_assert_cmpuint(probed, ==, 1);
+	axis_test_reply_clear(&reply);
+}
+
+static void
+test_multipart_boundary_capped(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GString) got = g_string_new(NULL);
+	g_autoptr(GSocketConnection) io = raw_open(fx);
+	g_autofree gchar *longer = g_strnfill(AXIS_WEB_MAX_MULTIPART_BOUNDARY + 1, 'b');
+	g_autofree gchar *exact = g_strnfill(AXIS_WEB_MAX_MULTIPART_BOUNDARY, 'b');
+	g_autofree gchar *head = NULL;
+	g_autofree gchar *type = NULL;
+	AxisTestReply reply;
+	const gchar *extra[3];
+
+	type = g_strdup_printf("multipart/form-data; boundary=%s", exact);
+	g_assert_true(axis_web_limits_multipart_ok(type));
+	g_clear_pointer(&type, g_free);
+	type = g_strdup_printf("multipart/form-data; boundary=%s", longer);
+	g_assert_false(axis_web_limits_multipart_ok(type));
+	g_clear_pointer(&type, g_free);
+	type = g_strdup_printf("multipart/form-data; BOUNDARY=\"%s\"", longer);
+	g_assert_false(axis_web_limits_multipart_ok(type));
+	g_assert_true(axis_web_limits_multipart_ok("application/json"));
+	g_assert_true(axis_web_limits_multipart_ok(NULL));
+
+	probed = 0;
+	head = g_strdup_printf("POST /login HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data; "
+		"boundary=%s\r\nContent-Length: 5\r\n\r\nabcde", longer);
+	raw_send(io, head);
+	g_assert_true(raw_wait_ended(io, AXIS_TEST_WAIT_MS, got));
+	if (!g_str_has_prefix(got->str, "HTTP/1.1 400"))
+		g_error("expected a 400, got: %s", got->str);
+	g_assert_cmpuint(probed, ==, 0);
+
+	g_clear_pointer(&type, g_free);
+	type = g_strdup_printf("multipart/form-data; boundary=%s", exact);
+	extra[0] = "Content-Type";
+	extra[1] = type;
+	extra[2] = NULL;
+	reply = axis_test_web_request(fx->session, fx->port, "POST", "/login", NULL, extra, "abcde");
+	g_assert_cmpuint(reply.status, !=, 400);
+	g_assert_cmpuint(probed, ==, 1);
+	axis_test_reply_clear(&reply);
+}
+
 /* ── The real daemon, before its database is ready ──────────────── */
 
 typedef struct
@@ -996,6 +1091,8 @@ main(int argc, char **argv)
 	ADD("cap/proxy-streams-and-workers", TWO_PER_ADDRESS | PROXY, test_proxy_streams_and_workers_not_counted);
 	ADD("cap/worker-exempt", TWO_PER_ADDRESS | LOCAL_PUBLIC, test_worker_exempt);
 	ADD("body/refused-before-serving", NO_BODIES | LONG_BODY, test_bodies_refused);
+	ADD("body/form-fields-capped", 0, test_form_fields_capped);
+	ADD("body/multipart-boundary-capped", 0, test_multipart_boundary_capped);
 	g_test_add("/web-limits/daemon/limits-while-starting", Daemon, NULL,
 		daemon_setup, test_daemon_limits_while_starting, daemon_teardown);
 

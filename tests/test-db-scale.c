@@ -389,11 +389,13 @@ typedef struct
 	gdouble  wall_ms;	/* of the daemon's function; < 0: not timed */
 	gdouble  exec_ms;	/* the plan's "Execution Time" */
 	gchar   *lines;		/* the plan's lines that matter */
+	gchar   *plan;		/* the whole plan */
 } Row;
 
 static void
 row_free(Row *row)
 {
+	g_free(row->plan);
 	g_free(row->name);
 	g_free(row->phase);
 	g_free(row->lines);
@@ -559,6 +561,15 @@ make_database(Fixture *fx)
 	g_auto(GStrv) work_kinds = axis_job_registry_list_class(fx->kinds, AXIS_JOB_CLASS_WORK);
 	g_autofree gchar *upkeep = sql_array(upkeep_kinds, "download.poll");
 	g_autofree gchar *work = sql_array(work_kinds, "tv.search");
+
+	/* The planner's inputs are made the same every run: no autovacuum to
+	 * change the statistics or the visibility map while the test measures
+	 * (only this test's own ANALYZE and VACUUM write them), and the
+	 * frequencies of the job states counted over every row, not drawn from
+	 * a sample of about as many rows as the live jobs are. */
+	sql(fx, "DO $do$ DECLARE t record; BEGIN FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
+		" LOOP EXECUTE format('ALTER TABLE %%I SET (autovacuum_enabled = off)', t.tablename); END LOOP; END $do$");
+	sql(fx, "ALTER TABLE job ALTER COLUMN state SET STATISTICS 10000");
 
 	/* The series: three seasons of twenty episodes, aired and monitored but
 	 * for one series in ten whose last season airs now. */
@@ -875,6 +886,7 @@ add_row(
 	row->wall_ms = wall_ms;
 	row->exec_ms = plan != NULL ? plan_ms(plan) : -1;
 	row->lines = plan == NULL ? g_strdup("") : needles != NULL ? plan_lines(plan, needles) : plan_heavy(plan);
+	row->plan = g_strdup(plan != NULL ? plan : "");
 	g_ptr_array_add(fx->rows, row);
 	/* (Progress; the table at the end has the plans' lines.) */
 	g_print("%-7s %-62s %10.1f ms\n", phase, name, row->exec_ms);
@@ -995,9 +1007,54 @@ create_new_indexes(
 	}
 	g_print("  %-32s %8.0f ms\n", "all of them", total);
 	sql(fx, "ANALYZE");
+	/* The "before" phase inserted into job (the analysis's due check), and
+	 * an index-only scan's cost depends on how much of the table the
+	 * visibility map says is all-visible. */
+	sql(fx, "VACUUM (ANALYZE) job");
 }
 
 /* ── What this change fixed ─────────────────────────────────────── */
+
+/* What the planner went by, printed when a plan is not the one asked for:
+ * the whole plan, the statistics of job.state and the table's pages. */
+static void
+print_evidence(
+	Fixture   *fx,
+	const Row *row
+){
+	g_autofree gchar *stats = axis_test_db_query(fx->t->db, "SELECT row_to_json(s)::text FROM pg_stats s WHERE"
+		" schemaname = 'public' AND tablename = 'job' AND attname = 'state'");
+	g_autofree gchar *pages = axis_test_db_query(fx->t->db, "SELECT row_to_json(c)::text FROM (SELECT relpages,"
+		" reltuples, relallvisible FROM pg_class WHERE oid = 'job'::regclass) c");
+
+	g_print("\nTHE PLAN WAS NOT THE ONE ASKED FOR: %s (%s)\nthe whole plan:\n%s\n"
+		"pg_stats of job.state: %s\npg_class of job: %s\n", row->name, row->phase, row->plan,
+		stats != NULL ? stats : "(none)", pages != NULL ? pages : "(none)");
+}
+
+/* The plan has no sequential scan of job. */
+static void
+no_seq_scan(
+	Fixture   *fx,
+	const Row *row
+){
+	if (strstr(row->lines, "Seq Scan on job") != NULL) {
+		print_evidence(fx, row);
+		g_assert_null(strstr(row->lines, "Seq Scan on job"));
+	}
+}
+
+/* The plan ran in less than @bound_ms. */
+static void
+within_ms(
+	Fixture   *fx,
+	const Row *row,
+	gdouble    bound_ms
+){
+	if (!(row->exec_ms < bound_ms))
+		print_evidence(fx, row);
+	g_assert_cmpfloat(row->exec_ms, <, bound_ms);
+}
 
 static void
 call_activity(Fixture *fx)
@@ -1142,37 +1199,39 @@ measure_fixes(
 	row = measure_call(fx, "jobs: the header's count (count_activity)", phase, call_activity,
 		"count(*) FILTER", " job |on job");
 	if (after) {
-		g_assert_null(strstr(row->lines, "Seq Scan on job"));
-		g_assert_cmpfloat(row->exec_ms, <, BOUND_LIVE_JOBS_MS);
+		no_seq_scan(fx, row);
+		within_ms(fx, row, BOUND_LIVE_JOBS_MS);
 	}
 	row = measure_call(fx, "jobs: running now (count_running)", phase, call_running, "FROM job", " job |on job");
 	if (after)
-		g_assert_null(strstr(row->lines, "Seq Scan on job"));
+		no_seq_scan(fx, row);
 	row = measure_call(fx, "jobs: waiting and running, of work (count_active)", phase, call_active, "FROM job",
 		" job |on job");
 	if (after)
-		g_assert_null(strstr(row->lines, "Seq Scan on job"));
+		no_seq_scan(fx, row);
 	row = measure_call(fx, "Now: the work that waits or runs (the page)", phase, call_activity_page,
 		"j.state IN ('queued', 'running') AND NOT", " job j|on job j");
 	if (after)
-		g_assert_null(strstr(row->lines, "Seq Scan on job"));
+		no_seq_scan(fx, row);
 	row = measure_call(fx, "Now: the work that ended this hour (the page)", phase, call_activity_page,
 		"j.state IN ('succeeded', 'failed', 'cancelled') AND NOT", " job j|on job j");
-	g_assert_null(strstr(row->lines, "Seq Scan on job"));
+	no_seq_scan(fx, row);
 	for (i = 0; i < G_N_ELEMENTS(job_statements); i++) {
 		row = measure_sql(fx, job_statements[i].name, phase, job_statements[i].statement, FALSE, " job |on job");
 		if (after) {
-			g_assert_null(strstr(row->lines, "Seq Scan on job"));
-			g_assert_cmpfloat(row->exec_ms, <, BOUND_LIVE_JOBS_MS);
+			no_seq_scan(fx, row);
+			within_ms(fx, row, BOUND_LIVE_JOBS_MS);
 		}
 	}
 
 	row = measure_call(fx, "analysis: whether a refresh is due (enqueue_due)", phase, call_analysis_due, "WITH s AS",
 		" job|on job");
 	if (after) {
-		g_assert_null(strstr(row->lines, "Seq Scan on job"));
+		no_seq_scan(fx, row);
+		if (strstr(row->lines, "job_finished_idx") != NULL)
+			print_evidence(fx, row);
 		g_assert_null(strstr(row->lines, "job_finished_idx"));
-		g_assert_cmpfloat(row->exec_ms, <, BOUND_LIVE_JOBS_MS);
+		within_ms(fx, row, BOUND_LIVE_JOBS_MS);
 	}
 	for (i = 0; i < G_N_ELEMENTS(other_statements); i++)
 		measure_sql(fx, other_statements[i].name, phase, other_statements[i].statement, FALSE,
@@ -1554,7 +1613,7 @@ measure_jobs_page(
 		"Scan on job|Scan using job|Sort Method");
 
 	g_assert_cmpstr(jobs_ids, ==, before);
-	g_assert_null(strstr(row->lines, "Seq Scan on job"));
+	no_seq_scan(fx, row);
 	g_assert_cmpfloat(row->exec_ms, <, BOUND_JOBS_LIST_MS);
 }
 
@@ -1693,7 +1752,7 @@ test_second(Fixture *fx, gconstpointer data)
 	memset(&jobs_filter, 0, sizeof(jobs_filter));
 	row = measure_call(fx, "Jobs: the queues' names", "after", call_jobs_list, "SELECT DISTINCT queue",
 		"Scan on job|Scan using job");
-	g_assert_null(strstr(row->lines, "Seq Scan on job"));
+	no_seq_scan(fx, row);
 	g_assert_cmpfloat(row->exec_ms, <, BOUND_JOBS_LIST_MS);
 	g_clear_pointer(&jobs_ids, g_free);
 	g_clear_pointer(&jobs_next, g_free);

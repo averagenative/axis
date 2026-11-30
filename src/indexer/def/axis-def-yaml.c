@@ -35,6 +35,7 @@ axis_yaml_node_free(AxisYamlNode *node)
 	if (node == NULL)
 		return;
 	g_free(node->text);
+	g_clear_pointer(&node->seen, g_hash_table_unref);
 	g_clear_pointer(&node->keys, g_ptr_array_unref);
 	g_clear_pointer(&node->values, g_ptr_array_unref);
 	g_free(node);
@@ -697,6 +698,34 @@ flow_value(Parser *p)
 	return flow_plain(p);
 }
 
+/* A map with this many keys or fewer is checked for a key written twice by
+ * comparing; a larger one by a set, so that the check does not cost the
+ * square of the keys. */
+#define SEEN_SET_FROM 32
+
+/* A string hash with a seed chosen when the process first needs it: keys
+ * are the definition's, and a definition may be hostile, so the unseeded
+ * g_str_hash would let one built to collide make the set a list again. */
+static guint
+seeded_key_hash(gconstpointer key)
+{
+	static gsize seed = 0;
+	const guchar *s = key;
+	guint64 h;
+
+	if (g_once_init_enter(&seed)) {
+		gsize chosen = ((gsize)g_random_int() << 16) ^ (gsize)g_random_int() ^ 0x9e3779b9u;
+
+		g_once_init_leave(&seed, chosen != 0 ? chosen : 1);
+	}
+	h = 14695981039346656037ull ^ (guint64)seed;
+	for (; *s != '\0'; s++) {
+		h ^= *s;
+		h *= 1099511628211ull;
+	}
+	return (guint)(h ^ (h >> 32));
+}
+
 /* A key and the map's keys so far: a key written twice is refused. */
 static gboolean
 add_pair(
@@ -705,15 +734,27 @@ add_pair(
 	gchar        *key,
 	AxisYamlNode *value
 ){
+	gboolean twice = FALSE;
 	guint i;
 
-	for (i = 0; i < map->keys->len; i++) {
-		if (strcmp(g_ptr_array_index(map->keys, i), key) == 0) {
-			g_free(key);
-			axis_yaml_node_free(value);
-			return fail(p, "a key written twice in one map");
-		}
+	if (map->seen != NULL) {
+		twice = g_hash_table_contains(map->seen, key);
+	} else {
+		for (i = 0; i < map->keys->len && !twice; i++)
+			twice = strcmp(g_ptr_array_index(map->keys, i), key) == 0;
 	}
+	if (twice) {
+		g_free(key);
+		axis_yaml_node_free(value);
+		return fail(p, "a key written twice in one map");
+	}
+	if (map->seen == NULL && map->keys->len + 1 >= SEEN_SET_FROM) {
+		map->seen = g_hash_table_new(seeded_key_hash, g_str_equal);
+		for (i = 0; i < map->keys->len; i++)
+			g_hash_table_add(map->seen, g_ptr_array_index(map->keys, i));
+	}
+	if (map->seen != NULL)
+		g_hash_table_add(map->seen, key);
 	g_ptr_array_add(map->keys, key);
 	g_ptr_array_add(map->values, value);
 	return TRUE;

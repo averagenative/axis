@@ -318,7 +318,8 @@ take_item(
 		g_free(change->client_path);
 		change->client_path = g_strdup(item->path);
 		if (item->path == NULL) {
-			problem = g_strdup("the client says it is complete but gives no path for it");
+			problem = item->message != NULL ? g_strdup(item->message) :
+				g_strdup("the client says it is complete but gives no path for it");
 		} else if (axis_download_locate_full(self, maps, item->path, &volume_id, &rel, &change->location_inode,
 		           &problem)) {
 			/* A built-in kind's finished download is a file its kind has put
