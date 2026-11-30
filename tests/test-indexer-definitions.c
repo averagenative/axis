@@ -584,6 +584,47 @@ test_template_refuses(void)
 	}
 }
 
+/* Nested ranges whose bodies emit nothing: the output limit never stops
+ * them, so the render's step budget has to (256^5 passes otherwise). */
+static void
+test_template_steps_budget(void)
+{
+	static const gchar nested[] = "{{range .Categories}}{{range .Categories}}{{range .Categories}}"
+		"{{range .Categories}}{{range .Categories}}{{end}}{{end}}{{end}}{{end}}{{end}}";
+	g_autoptr(AxisDefRegexCache) regex = axis_def_regex_cache_new(0);
+	g_autoptr(GPtrArray) categories = g_ptr_array_new();
+	g_autoptr(GCancellable) cancel = g_cancellable_new();
+	g_autofree gchar *problem = NULL;
+	g_autofree gchar *out = NULL;
+	AxisTemplateVars vars;
+	guint i;
+
+	memset(&vars, 0, sizeof(vars));
+	for (i = 0; i < 300; i++)
+		g_ptr_array_add(categories, (gpointer)"1");
+	vars.categories = categories;
+
+	out = axis_template_expand(nested, &vars, NULL, regex, &problem);
+	g_assert_null(out);
+	g_assert_nonnull(problem);
+	g_assert_true(g_str_has_prefix(problem, AXIS_TEMPLATE_STEPS_PROBLEM));
+	g_clear_pointer(&problem, g_free);
+
+	/* A cancelled search stops too, long before the budget. */
+	g_cancellable_cancel(cancel);
+	vars.cancellable = cancel;
+	out = axis_template_expand(nested, &vars, NULL, regex, &problem);
+	g_assert_null(out);
+	g_assert_nonnull(strstr(problem, "cancelled"));
+	g_clear_pointer(&problem, g_free);
+	vars.cancellable = NULL;
+
+	/* What a real definition does is far inside the budget. */
+	out = axis_template_expand("{{range .Categories}}c[]={{.}}&{{end}}", &vars, NULL, regex, &problem);
+	g_assert_nonnull(out);
+	g_assert_cmpuint(strlen(out), ==, 256 * 6);
+}
+
 /* ── Filters ────────────────────────────────────────────────────── */
 
 static void
@@ -1319,6 +1360,35 @@ test_engine_elsewhere(void)
 
 /* An answer that is not one is refused whole; the site's own error is
  * said. */
+/* The same through a definition: the search is refused, naming it. */
+static void
+test_engine_template_budget(void)
+{
+	GString *mappings = g_string_new(NULL);
+	g_autofree gchar *with_path = NULL;
+	g_autofree gchar *text = NULL;
+	g_autoptr(AxisDefSearch) search = NULL;
+	g_autofree gchar *problem = NULL;
+	AxisIndexerRequest request;
+	Site site;
+	guint i;
+
+	for (i = 0; i < 300; i++)
+		g_string_append_printf(mappings, "    - {id: %u, cat: Movies, desc: Films %u}\n", 100 + i, i);
+	with_path = variant("@PATH@", "'{{range .Categories}}{{range .Categories}}{{range .Categories}}"
+		"{{range .Categories}}{{end}}{{end}}{{end}}{{end}}/search'");
+	text = replaced(with_path, "    - {id: 1, cat: Movies, desc: Movies}\n", mappings->str);
+	g_string_free(mappings, TRUE);
+	site_open(&site, load_ok(text), "https://base.example.invalid");
+	movie_request(&request, "Hearth", 1995, NULL);
+	search = axis_def_search_new(&site.site, &request, &problem);
+	g_assert_null(search);
+	g_assert_nonnull(problem);
+	g_assert_nonnull(strstr(problem, "the definition base"));
+	g_assert_nonnull(strstr(problem, "takes too long"));
+	site_close(&site);
+}
+
 static void
 test_engine_refuses(void)
 {
@@ -1835,6 +1905,8 @@ main(int argc, char **argv)
 	g_test_add_func("/definitions/select/budget", test_select_budget);
 	g_test_add_func("/definitions/template/renders", test_template_renders);
 	g_test_add_func("/definitions/template/refuses", test_template_refuses);
+	g_test_add_func("/definitions/template/steps-budget", test_template_steps_budget);
+	g_test_add_func("/definitions/engine/template-budget", test_engine_template_budget);
 	g_test_add_func("/definitions/filters", test_filters);
 	g_test_add_func("/definitions/values", test_values);
 	g_test_add_func("/definitions/regex/bounds", test_regex_bounds);

@@ -256,6 +256,10 @@ axis_indexer_conn_get_origin(AxisIndexerConn *conn);
 const gchar *
 axis_indexer_conn_get_base_path(AxisIndexerConn *conn);
 
+/* Returns: (transfer none) (nullable): the cancellable of this call */
+GCancellable *
+axis_indexer_conn_get_cancellable(AxisIndexerConn *conn);
+
 /* What messages call the source: its configured name. */
 const gchar *
 axis_indexer_conn_get_label(AxisIndexerConn *conn);

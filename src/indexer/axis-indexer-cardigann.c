@@ -67,6 +67,7 @@ running_open(
 	running->site.origin = axis_indexer_conn_get_origin(conn);
 	running->site.base_path = axis_indexer_conn_get_base_path(conn);
 	running->site.now_us = g_get_real_time();
+	running->site.cancellable = axis_indexer_conn_get_cancellable(conn);
 	return TRUE;
 }
 

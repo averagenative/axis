@@ -254,6 +254,7 @@ render(
 	gchar              **problem
 ){
 	AxisTemplate *template_;
+	gchar *result;
 
 	if (text == NULL)
 		return g_strdup("");
@@ -263,7 +264,15 @@ render(
 	template_ = template_of(search, text, problem);
 	if (template_ == NULL)
 		return NULL;
-	return axis_template_render(template_, &search->vars, escape, search->regex, problem);
+	result = axis_template_render(template_, &search->vars, escape, search->regex, problem);
+	if (result == NULL && problem != NULL && *problem != NULL &&
+	    g_str_has_prefix(*problem, AXIS_TEMPLATE_STEPS_PROBLEM)) {
+		gchar *named = g_strdup_printf("the definition %s: %s", search->site.def->id, *problem);
+
+		g_free(*problem);
+		*problem = named;
+	}
+	return result;
 }
 
 static AxisSelector *
@@ -708,6 +717,7 @@ axis_def_search_new(
 	}
 	search = g_new0(AxisDefSearch, 1);
 	search->site = *site;
+	search->vars.cancellable = site->cancellable;
 	search->regex = axis_def_regex_cache_new(AXIS_DEF_REGEX_BUDGET_US);
 	search->selectors = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)axis_selector_free);
 	search->templates = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)axis_template_free);

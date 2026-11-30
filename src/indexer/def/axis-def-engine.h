@@ -49,6 +49,7 @@
 #ifndef AXIS_DEF_ENGINE_H
 #define AXIS_DEF_ENGINE_H
 
+#include <gio/gio.h>
 #include <glib.h>
 
 #include "core/axis-http-origin.h"
@@ -68,6 +69,8 @@ G_BEGIN_DECLS
  * @base_path: the path of its link ("" or "/forum"), which relative paths
  *   are joined to
  * @now_us: now, for dates
+ * @cancellable: (nullable): the search's, looked at while a template is
+ *   rendered; borrowed
  *
  * Where a definition is run.
  */
@@ -77,6 +80,7 @@ typedef struct
 	const AxisHttpOrigin *origin;
 	const gchar          *base_path;
 	gint64                now_us;
+	GCancellable         *cancellable;
 } AxisDefSite;
 
 /**
