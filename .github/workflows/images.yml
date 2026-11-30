@@ -36,9 +36,8 @@
 # The version in the tag must be config.mk's: the image build stops when the
 # program it built reports another version (deploy/Containerfile).
 #
-# The actions are referred to by major version tag.  They should be pinned to
-# full commit SHAs (with the version in a comment) before the first release:
-# the SHAs were not known for certain when this file was written.
+# The actions are pinned to full commit SHAs, with the version tag each was
+# read from in a comment.
 
 name: images
 

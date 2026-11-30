@@ -77,13 +77,19 @@
 # The private word list that `make check-made-up` can read from
 # AXIS_MADE_UP_PRIVATE_WORDS is not given here; the check runs without it.
 #
-# The actions are referred to by major version tag, as in images.yml.  They
-# should be pinned to full commit SHAs (with the version in a comment).
+# The actions are pinned to full commit SHAs, with the version tag each was
+# read from in a comment, as in images.yml.
 
 name: checks
 
 on:
   push:
+    branches:
+      - main
+  # A pull request to main must pass all four jobs before it can be merged
+  # (the branch's protection names them).  A pull request from a fork runs
+  # with a read-only token and no secrets; nothing here needs either.
+  pull_request:
     branches:
       - main
   workflow_dispatch:

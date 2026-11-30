@@ -235,15 +235,17 @@ check-hwenc` runs the hardware encoder tests when you ask for them.
 
 ### The checks on GitHub
 
-Every push to `main` runs the same four gates on GitHub, each in a job of
-its own, by the workflow
+Every push to `main` and every pull request to `main` runs the same four
+gates on GitHub, each in a job of its own, by the workflow
 [`.github/workflows/checks.yml`](.github/workflows/checks.yml). The badge at
 the top of this page shows the result for the newest commit on `main`. A
 commit whose run has four green jobs is ready to deploy.
 
-The workflow doesn't run on pull requests, because a pull request from a
-fork is code that nobody has read yet. Before you open one, run the same
-four commands yourself:
+Changes reach `main` through a pull request, and a pull request can be
+merged only when all four jobs have passed. A pull request from a fork is
+code that nobody has read yet, so its run waits until a maintainer approves
+it. The run takes a while; to find a failure sooner, run the same four
+commands yourself first:
 
 ```sh
 make -j16 check
