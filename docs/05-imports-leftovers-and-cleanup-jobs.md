@@ -382,16 +382,20 @@ can put it back.
    is in the recycle folder, and not in the last two minutes before it is
    deleted.
 3. Read the page. It writes nothing. It shows where the file is now, the
-   place it goes back to, its size, and what it is linked to again.
+   place it goes back to, its size, and what it is linked to again, and how.
 4. Select **Put it back**.
 
 Axis moves the file back to the place that it had, on its own disk, by one
 rename. Nothing is copied, and no file is replaced: if a file is at that
 place again, or the folder is gone, the page says so and nothing moves. The
-file is linked again to the movie, or to every episode that it held, as a
-link made by hand by you. It is kept by hand, so Axis does not replace it
-by itself. The movie or the episode then has two files again, and the
-**Duplicates** page lists them. Its subtitles stayed where they were, so
+file is linked again to the movie, or to every episode that it held, as it
+was linked when it was removed. A file from an ordinary import comes back as
+an ordinary link, not kept by hand. A file that Axis brought over from
+Radarr or Sonarr comes back brought over. A file that a person linked or
+kept by hand comes back that way, with the name and the time that it had,
+not yours. A file removed before Axis recorded this comes back as an
+ordinary link, and the page says so. The movie or the episode then has two
+files again, and the **Duplicates** page lists them. Its subtitles stayed where they were, so
 they are beside it again. The title's history says who put the file back.
 
 A file goes back unlinked, and the page says why, when the movie or the

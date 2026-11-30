@@ -2403,7 +2403,8 @@ recycle_row(
 	g_autofree gchar *items = NULL;
 	g_autofree gchar *release = NULL;
 	const AxisImportFileLink *link = run->dup_link;
-	const gchar *params[13];
+	g_autofree gchar *hand_by = NULL;
+	const gchar *params[18];
 
 	params[0] = id;
 	params[1] = volume;
@@ -2427,16 +2428,27 @@ recycle_row(
 		items = g_string_free(array, FALSE);
 		owner = axis_import_int_text(run->dup_owner);
 		release = axis_import_text_cut(link->release_name, 300);
+		hand_by = axis_import_text_cut(link->hand_by, 200);
 	}
 	params[8] = owner != NULL ? run->dup_module : NULL;
 	params[9] = owner;
 	params[10] = items;
 	params[11] = owner != NULL && link->quality != AXIS_QUALITY_UNKNOWN ? axis_quality_name(link->quality) : NULL;
 	params[12] = release;
+	/* The standing its link had, to give back (0091_restore_standing.sql):
+	 * with a link read, whether it was kept, why, and the hand facts it had;
+	 * with none, nothing, and it goes back as an ordinary link. */
+	params[13] = owner != NULL ? (link->kept ? "true" : "false") : NULL;
+	params[14] = owner != NULL && link->kept ? link->kept_how : NULL;
+	params[15] = owner != NULL ? link->hand_how : NULL;
+	params[16] = owner != NULL && link->hand_how != NULL && hand_by != NULL && hand_by[0] != '\0' ? hand_by : NULL;
+	params[17] = owner != NULL && link->hand_how != NULL ? link->hand_at : NULL;
 	if (!axis_db_pool_exec(run->self->pool, "INSERT INTO import_recycle (import_id, volume_id, original_path, inode,"
-	        " size, how, label, by_user, owner_module, owner_id, owner_items, link_quality, link_release)"
+	        " size, how, label, by_user, owner_module, owner_id, owner_items, link_quality, link_release, link_kept,"
+	        " link_kept_how, link_hand_how, link_hand_by, link_hand_at)"
 	        " VALUES ($1::bigint, $2::bigint, $3, $4::bigint, $5::bigint, $6, left($7, 500), left($8, 200), $9,"
-	        " $10::bigint, $11::bigint[], $12, $13) RETURNING id", 13, params, &result, error))
+	        " $10::bigint, $11::bigint[], $12, $13, $14::boolean, $15, $16, $17, CASE WHEN $16::text IS NOT NULL"
+	        " THEN coalesce($18::timestamptz, now()) END) RETURNING id", 18, params, &result, error))
 		return FALSE;
 	return axis_db_result_get_int64(result, 0, 0, row);
 }

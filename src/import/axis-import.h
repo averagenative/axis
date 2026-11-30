@@ -383,6 +383,11 @@ typedef struct
 	 * the link is theirs (hand_how, hand_by, hand_at) and kept by hand. */
 	const gchar          *hand_how;
 	const gchar          *hand_by;
+	/* (nullable) A link put back as it was (by-hand): when the hand made it
+	 * (a timestamp as the database prints it; %NULL: now), and its kept_how
+	 * ("brought" for a link brought over; %NULL otherwise). */
+	const gchar          *hand_at;
+	const gchar          *kept_how;
 } AxisImportLinked;
 
 /* One title a person can choose, for a manual import or "assign to another". */
@@ -478,7 +483,9 @@ typedef struct _AxisImportDupGroup AxisImportDupGroup;
  * @hand_how: (nullable): how a person made the link ("linked", "assigned",
  *   "forced", "brought"); %NULL for an import's or identification's
  * @hand_by: (nullable): who
- * @kept: it is kept by hand
+ * @hand_at: (nullable): when, as the database prints it
+ * @kept: the link is kept (kept by hand, or brought over)
+ * @kept_how: (nullable): "brought" when it is kept because it was brought over
  *
  * How one file is linked to one title (the owner's file_link(), by-hand).
  */
@@ -489,7 +496,9 @@ typedef struct
 	gchar       *release_name;
 	gchar       *hand_how;
 	gchar       *hand_by;
+	gchar       *hand_at;
 	gboolean     kept;
+	gchar       *kept_how;
 } AxisImportFileLink;
 
 AxisImportFileLink *
@@ -2146,6 +2155,9 @@ axis_import_duplicates_recycled(
  * @link_label: (nullable): what it is linked to again ("Hearth (1995)",
  *   "Harbour Lights (2024) S01E03 S01E04"); %NULL: it goes back unlinked,
  *   and @unlinked_why says why
+ * @link_standing: (nullable): with @link_label, in words how it is linked: "as it was when it was
+ *   removed: an ordinary link, not kept by hand", a link brought over, a link made by hand
+ *   by whom, or (its standing was not recorded) an ordinary link
  * @unlinked_why: (nullable)
  * @refused: (nullable): why it cannot be put back now (its place is taken,
  *   its folder is gone, it is not in the recycle folder as recorded, its time
@@ -2162,6 +2174,7 @@ typedef struct
 	gint64   size;
 	gint64   remove_after_us;
 	gchar   *link_label;
+	gchar   *link_standing;
 	gchar   *unlinked_why;
 	gchar   *refused;
 	gchar   *digest;

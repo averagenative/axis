@@ -644,6 +644,8 @@ axis_import_file_link_free(AxisImportFileLink *link)
 	g_free(link->release_name);
 	g_free(link->hand_how);
 	g_free(link->hand_by);
+	g_free(link->hand_at);
+	g_free(link->kept_how);
 	g_free(link);
 }
 

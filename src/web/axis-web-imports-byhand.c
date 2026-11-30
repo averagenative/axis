@@ -408,9 +408,9 @@ restore_page(
 	{
 		HtmxUl *list = htmx_ul_new();
 		g_autofree gchar *link = r->link_label != NULL ?
-			g_strdup_printf("It is linked to %s again, as a link made by hand by you: kept by hand, so Axis does not "
-				"replace it automatically. %s then holds this file and the one it kept, and the Duplicates page lists "
-				"them again.", r->link_label, r->link_label) :
+			g_strdup_printf("It is linked to %s again, %s. %s then holds this file and the one it kept, and the "
+				"Duplicates page lists them again.", r->link_label,
+				r->link_standing != NULL ? r->link_standing : "as an ordinary link, not kept by hand", r->link_label) :
 			g_strdup(r->unlinked_why != NULL ? r->unlinked_why : "It goes back unlinked.");
 
 		htmx_element_add_class(HTMX_ELEMENT(list), "release-reasons");
@@ -486,8 +486,8 @@ restore_done(
 		text = work->outcome == AXIS_IMPORT_RESTORE_UNRECORDED ?
 			g_strdup_printf("%s is at its place again. %s", place, r->refused != NULL ? r->refused : "") :
 			r->link_label != NULL ?
-			g_strdup_printf("%s is at its place again, linked to %s as a link made by hand by you (kept by hand).", place,
-				r->link_label) :
+			g_strdup_printf("%s is at its place again, linked to %s, %s.", place, r->link_label,
+				r->link_standing != NULL ? r->link_standing : "as an ordinary link, not kept by hand") :
 			g_strdup_printf("%s is at its place again, unlinked. %s", place, r->unlinked_why != NULL ?
 				r->unlinked_why : "");
 	}
