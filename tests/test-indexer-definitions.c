@@ -243,6 +243,71 @@ test_yaml_limits(void)
 	g_string_free(wide, TRUE);
 }
 
+/* A key written twice is refused whatever the map's size (a large map is
+ * checked with a set, a small one by comparing), in a block map and in a
+ * flow one; and a map of tens of thousands of distinct keys loads. */
+static void
+test_yaml_duplicate_keys(void)
+{
+	static const guint sizes[] = { 3, 31, 32, 33, 40, 1000 };
+	g_autofree gchar *problem = NULL;
+	GString *text = NULL;
+	AxisYamlNode *tree;
+	guint i;
+	guint k;
+
+	for (i = 0; i < G_N_ELEMENTS(sizes); i++) {
+		/* The repeated key is the first, the last and one in the middle. */
+		guint repeat[3] = { 0, sizes[i] - 1, sizes[i] / 2 };
+
+		for (k = 0; k < 3; k++) {
+			guint j;
+
+			text = g_string_new("");
+			for (j = 0; j < sizes[i]; j++)
+				g_string_append_printf(text, "key%u: %u\n", j, j);
+			g_string_append_printf(text, "key%u: again\n", repeat[k]);
+			g_assert_null(axis_yaml_parse(text->str, text->len, &problem));
+			g_assert_nonnull(strstr(problem, "a key written twice in one map"));
+			g_clear_pointer(&problem, g_free);
+			g_string_free(text, TRUE);
+
+			text = g_string_new("m: {");
+			for (j = 0; j < sizes[i]; j++)
+				g_string_append_printf(text, "key%u: %u, ", j, j);
+			g_string_append_printf(text, "key%u: again}\n", repeat[k]);
+			g_assert_null(axis_yaml_parse(text->str, text->len, &problem));
+			g_assert_nonnull(strstr(problem, "a key written twice in one map"));
+			g_clear_pointer(&problem, g_free);
+			g_string_free(text, TRUE);
+		}
+		/* The same keys, once each, load. */
+		text = g_string_new("");
+		for (k = 0; k < sizes[i]; k++)
+			g_string_append_printf(text, "key%u: %u\n", k, k);
+		tree = axis_yaml_parse(text->str, text->len, &problem);
+		g_assert_nonnull(tree);
+		g_assert_cmpuint(axis_yaml_length(tree), ==, sizes[i]);
+		axis_yaml_node_free(tree);
+		g_string_free(text, TRUE);
+	}
+
+	/* A map as large as a definition may be: about 40,000 distinct short
+	 * keys (the size limit is 256 KiB), then the same with the last one
+	 * repeated. */
+	text = g_string_new("");
+	for (k = 0; k < 24000; k++)
+		g_string_append_printf(text, "k%u: 1\n", k);
+	tree = axis_yaml_parse(text->str, text->len, &problem);
+	g_assert_nonnull(tree);
+	g_assert_cmpuint(axis_yaml_length(tree), ==, 24000);
+	axis_yaml_node_free(tree);
+	g_string_append(text, "k23999: 1\n");
+	g_assert_null(axis_yaml_parse(text->str, text->len, &problem));
+	g_assert_nonnull(strstr(problem, "a key written twice in one map"));
+	g_string_free(text, TRUE);
+}
+
 /* ── Pages and selectors ────────────────────────────────────────── */
 
 static const AxisHtmlNode *
@@ -1897,6 +1962,7 @@ main(int argc, char **argv)
 	g_test_add_func("/definitions/yaml/reads", test_yaml_reads);
 	g_test_add_func("/definitions/yaml/refuses", test_yaml_refuses);
 	g_test_add_func("/definitions/yaml/limits", test_yaml_limits);
+	g_test_add_func("/definitions/yaml/duplicate-keys", test_yaml_duplicate_keys);
 	g_test_add_func("/definitions/html/tree", test_html_tree);
 	g_test_add_func("/definitions/html/xml", test_html_xml);
 	g_test_add_func("/definitions/html/limits", test_html_limits);
