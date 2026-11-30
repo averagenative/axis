@@ -2046,7 +2046,7 @@ constraint	import.import_kind	type=check	definition=CHECK kind = ANY ARRAY['auto
 constraint	import.import_mode	type=check	definition=CHECK mode IS NULL OR mode = ANY ARRAY['hardlink'::text, 'copy'::text, 'move'::text, 'move_copy'::text]	deferrable=no	valid=yes
 constraint	import.import_module_form	type=check	definition=CHECK module ~ '^[a-z][a-z0-9-]{0,31}$'::text	deferrable=no	valid=yes
 constraint	import.import_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
-constraint	import.import_protocol	type=check	definition=CHECK protocol IS NULL OR protocol = ANY ARRAY['usenet'::text, 'torrent'::text]	deferrable=no	valid=yes
+constraint	import.import_protocol	type=check	definition=CHECK protocol IS NULL OR protocol = ANY ARRAY['usenet'::text, 'torrent'::text, 'youtube'::text]	deferrable=no	valid=yes
 constraint	import.import_removal	type=check	definition=CHECK client_removal IS NULL OR client_removal = ANY ARRAY['pending'::text, 'done'::text, 'failed'::text, 'kept'::text, 'gone'::text]	deferrable=no	valid=yes
 constraint	import.import_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	import.import_source_volume_id_fkey	type=foreign key	columns=source_volume_id	references=volume (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes

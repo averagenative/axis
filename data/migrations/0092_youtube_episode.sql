@@ -9,6 +9,7 @@
 -- any grab's download.
 --
 --   series_grab.protocol  gains 'youtube'.
+--   import.protocol       gains 'youtube': the import of that download.
 --
 --   youtube_video.target  what a fetch is for: 'library' (a YouTube library
 --                         folder, the file placed there by the fetch, as
@@ -20,10 +21,10 @@
 --                         text, so that it stays readable when the series
 --                         goes.
 --
--- Safe on a live database: series_grab's form check is dropped and added
--- again NOT VALID, then validated, which reads the table once without
--- blocking reads or writes of it (it allows everything the old one did, so no
--- row can fail it).  youtube_video gains a column with a constant default (no
+-- Safe on a live database: series_grab's form check and import's protocol
+-- check are dropped and added again NOT VALID, then validated, which reads
+-- each table once without blocking reads or writes of it (each allows
+-- everything the old one did, so no row can fail it).  youtube_video gains a column with a constant default (no
 -- rewrite) and a nullable one, and a check added NOT VALID and validated over
 -- a table of one row for each video ever looked at.
 
@@ -40,6 +41,11 @@ ALTER TABLE series_grab ADD CONSTRAINT series_grab_form CHECK (
 	AND (holds IS NULL OR char_length(holds) <= 200)
 	AND (job_key IS NULL OR char_length(job_key) <= 100)) NOT VALID;
 ALTER TABLE series_grab VALIDATE CONSTRAINT series_grab_form;
+
+ALTER TABLE import DROP CONSTRAINT import_protocol;
+ALTER TABLE import ADD CONSTRAINT import_protocol
+	CHECK (protocol IS NULL OR protocol IN ('usenet', 'torrent', 'youtube')) NOT VALID;
+ALTER TABLE import VALIDATE CONSTRAINT import_protocol;
 
 ALTER TABLE youtube_video
 	ADD COLUMN target       text NOT NULL DEFAULT 'library',
