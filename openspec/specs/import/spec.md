@@ -33,7 +33,7 @@ While a file is being placed it SHALL exist only under a temporary name that med
 - **THEN** no file under the final name exists and the temporary file is removed
 
 ### Requirement: An upgrade never leaves a title without a file
-When an import replaces a file, the new file SHALL be in place and verified before the old file is retired, and the old file SHALL be moved to a recycle folder and kept for the retention time.
+When an import replaces a file, the new file SHALL be in place and verified before the old file is retired, and the old file SHALL be moved to a recycle folder and kept for the retention time. The files of the library a decision replaces SHALL be recorded before the file that replaces them is placed, and a run taken up again after that file was placed (the film given its name, an episode's file published or linked) SHALL retire only those, and of those none that is kept by hand, or brought over and not let go of, without a tick for it or "import anyway" given against that. A file linked to the title since the decision (by a person, a migration, a scan) SHALL NOT be retired by such a run: it stays, and the import says so. An import decided before Axis recorded what it replaces SHALL retire nothing when it is taken up again, and SHALL say that an older file may remain beside the new one, which the Duplicates page lists.
 
 #### Scenario: Upgrade
 - **WHEN** a better file is imported for a film already in the library
@@ -42,6 +42,14 @@ When an import replaces a file, the new file SHALL be in place and verified befo
 #### Scenario: Upgrade fails
 - **WHEN** placing the new file fails
 - **THEN** the old file is still in the library
+
+#### Scenario: A file linked while the import waited
+- **WHEN** a run placed an import's file (a film given its name, an episode's file published or linked) and stopped, and a person links another file to the title, or keeps the old file by hand, before the import is taken up again
+- **THEN** the run taken up again leaves that file where it is, linked, and says why; what the decision named and is still the title's, and not kept by hand since, is retired as before
+
+#### Scenario: Decided before what it replaces was recorded
+- **WHEN** an import decided by an earlier version of Axis, which did not record the files it replaces, is taken up again after its file was placed
+- **THEN** nothing is retired, and the import says that an older file may remain beside the new one and that the Duplicates page lists it
 
 ### Requirement: Imported files are named so both media servers recognise them
 An imported film SHALL be placed in a folder named with its title, year and provider identifier, and its file SHALL carry that name with its quality and release group, with unsafe characters replaced by one documented rule and every name within the filesystem's length limit.
@@ -69,7 +77,7 @@ Every path read or written by an import SHALL be beneath a known volume, reached
 - **THEN** it is not followed and not imported
 
 ### Requirement: Episodes are imported file by file
-For a series download the daemon SHALL match each video file to the episode or episodes it holds and import each into the series' season folder under a name both media servers read. A file that matches no wanted episode SHALL be left where it is and listed.
+For a series download the daemon SHALL match each video file to the episode or episodes it holds and import each into the series' season folder under a name both media servers read. A file that matches no wanted episode SHALL be left where it is and listed. An import SHALL NOT retire a file of the library that also holds an episode outside what this import places (a double episode's file, for a release of one of them), whatever the profile, the ticks or "import anyway" say, nor before it has placed a file for every episode that file holds: until then that file SHALL stay where it is, linked as it was, and the import SHALL say that it stays, in the words the Duplicates page uses, and that the Duplicates page lists it.
 
 #### Scenario: Season pack
 - **WHEN** a season pack completes
@@ -82,6 +90,14 @@ For a series download the daemon SHALL match each video file to the episode or e
 #### Scenario: Unmatched file
 - **WHEN** a file in the download matches no wanted episode
 - **THEN** it is not imported and the import lists it
+
+#### Scenario: A file that also holds another episode
+- **WHEN** the library's file of S01E01 also holds S01E02, and an import places a better file of S01E01 alone
+- **THEN** the new file is placed, the double file stays where it is with its links to both episodes, nothing goes to the recycle folder, and the import says "it also holds S01E02" and that the Duplicates page lists it
+
+#### Scenario: A double file replaced by one file for each episode
+- **WHEN** the library's file holds S01E03 and S01E04, and an import places a file for each, the second only at a later try
+- **THEN** the double file stays while S01E04 has no new file, and is retired into the recycle folder once both are placed
 
 ### Requirement: What happens to a torrent after import is a setting, and the default removes it
 Unless the administrator has chosen to leave torrents seeding, the daemon SHALL take a torrent away from its client when it is imported: with files moved (the default), its client SHALL let go of it, without its files, before the first of them is moved; with "Files taken from a download" on hardlink, its client SHALL remove it with its downloaded files after every wanted file of it is imported and recorded. Neither SHALL affect the imported library files.
@@ -103,11 +119,15 @@ Unless the administrator has chosen to leave torrents seeding, the daemon SHALL 
 - **THEN** the torrent's client has let go of it already, the files not placed stay in its folder, the import ends partly imported, and a retry moves them once the client says again that it does not have the torrent
 
 ### Requirement: The recycle period defaults to two days
-Replaced files SHALL be kept in the recycle folder for a settable time that defaults to two days.
+Replaced files SHALL be kept in the recycle folder for a settable time that defaults to two days. A file that is due SHALL be removed at the next cleanup when its disk can be written, however many files that fell due earlier wait on a disk that cannot be written now.
 
 #### Scenario: Default
 - **WHEN** the recycle time has not been set
 - **THEN** a replaced file is removed two days after it was replaced
+
+#### Scenario: Another disk offline
+- **WHEN** a disk that is offline holds more recycled files that fell due than one cleanup takes, and a recycled file on a disk that is there falls due
+- **THEN** the next cleanup removes that file, and the offline disk's files wait, untouched
 
 ### Requirement: A Usenet download's leftover folder is removed after its import
 After a Usenet download's import is recorded and its client has removed the job, the daemon SHALL delete the job's folder that the client left, with everything in it, and SHALL do so only when all of these hold: the path the client reported for the download when it completed is a full path with no "." or ".." part; it lies strictly inside the folder the client keeps Axis's category in, as the client says now, and is not that folder; the path mapping that reaches it also holds that folder; through the mapping it is the place the download was recorded at, on a known volume, and the import took its files from it or, for a file the client reported inside a job's folder, from that job's folder; it is not the volume's top or a folder of Axis's own; it is not inside a library root other than a downloads root, and is neither a root nor holds one; no other download still at its client and no import still open is in it or around it; it is reached without a symbolic link or another filesystem, is a folder, and is still the folder imported from: it still holds a file the import took from it, by name and inode, or, when the import moved its files, it passes the check of a folder a move left (see "After a move, the folder is told by what the move left"). When the client reported the download's file rather than its folder (as SABnzbd reports a job of one file), the folder deleted SHALL be the job's folder that holds the file, the first part beneath the category's folder on the way to it, and the rules about the place SHALL apply to that folder; a file the client put straight into the category's folder SHALL be deleted alone, by its inode, and the category's folder never. The library's files SHALL keep their own names. A torrent's files SHALL be removed this way only when its client no longer has the torrent, as the requirement on a torrent gone from its client says, or let go of it before the import moved its files. A folder that a rule refuses SHALL be left, and the import SHALL say which rule.
@@ -797,7 +817,7 @@ A page named Duplicates SHALL list every movie with more than one linked video f
 - **THEN** the groups are shown, with no way to review or remove
 
 ### Requirement: A duplicate is removed only through the recycle folder, by a person
-An administrator SHALL be able to review one group: the review SHALL list exactly which files would go to the recycle folder and which stay, each removable file with a tick of its own, set beforehand only for a file Axis recommends removing that was not kept or linked by hand, and it SHALL write nothing. Removing SHALL be one post with the review's digest. It SHALL be refused, with nothing removed, when the digest no longer matches, when every file of the group is ticked, when more than 20 files are ticked, when no file that stays is one the title can be left with, when a ticked file is pinned, on a disk that cannot be written or the only file of another episode, when a ticked file is no longer linked to the movie or the episode of the group, when an import of the title is open, when a grab of the movie or the episode is open, and for someone who is not an administrator. A file the title can be left with SHALL be on a disk that is online, on that disk at that moment as the library records it (a regular file with the recorded inode and size), not empty, and read by the analysis as it is now; a row of the index that says present SHALL NOT be enough. Every other episode that a ticked file holds SHALL keep such a file too, judged by the same test, or the removal SHALL be refused. The digest SHALL cover everything the review showed and the recommendation stood on, among it who linked a file by hand, what else a file holds, and each file's analysis and running time. A file that was not ticked SHALL NOT be removed. A ticked file SHALL be retired into the recycle folder of its own disk by the import's own path for a replaced file, never deleted directly, and its link SHALL go with its index row; it SHALL be deleted from the recycle folder after `import.recycle_retention` by the cleanup job. Subtitle files beside a removed file SHALL be left where they are, and the review SHALL say so. When that retention is 0 the review SHALL say that the file is deleted for good. When a ticked file cannot be moved after the checks passed, the other ticked files SHALL still be moved, and the page SHALL say how each went. The removal SHALL be recorded in the title's history with the person's name, where each file is in the recycle folder, and when it is deleted from there. What the page says afterwards SHALL be what happened: a file that was moved while its record could not be written SHALL be said to be in the recycle folder, never "not removed", and the cleanup job SHALL finish such a record, or forget it when the file never moved. A page SHALL list the duplicates removed, with where each is, what it was a file of, who removed it and when, and when it is deleted; it SHALL offer no restore.
+An administrator SHALL be able to review one group: the review SHALL list exactly which files would go to the recycle folder and which stay, each removable file with a tick of its own, set beforehand only for a file Axis recommends removing that was not kept or linked by hand, and it SHALL write nothing. Removing SHALL be one post with the review's digest. It SHALL be refused, with nothing removed, when the digest no longer matches, when every file of the group is ticked, when more than 20 files are ticked, when no file that stays is one the title can be left with, when a ticked file is pinned, on a disk that cannot be written or the only file of another episode, when a ticked file is no longer linked to the movie or the episode of the group, when an import of the title is open, when a grab of the movie or the episode is open, when a conversion of a ticked file is queued, being encoded, checked or placed, and for someone who is not an administrator. A file the title can be left with SHALL be on a disk that is online, on that disk at that moment as the library records it (a regular file with the recorded inode and size), not empty, and read by the analysis as it is now; a row of the index that says present SHALL NOT be enough. Every other episode that a ticked file holds SHALL keep such a file too, judged by the same test, or the removal SHALL be refused. The digest SHALL cover everything the review showed and the recommendation stood on, among it who linked a file by hand, what else a file holds, and each file's analysis and running time. A file that was not ticked SHALL NOT be removed. A ticked file SHALL be retired into the recycle folder of its own disk by the import's own path for a replaced file, never deleted directly, and its link SHALL go with its index row; it SHALL be deleted from the recycle folder after `import.recycle_retention` by the cleanup job. Subtitle files beside a removed file SHALL be left where they are, and the review SHALL say so. When that retention is 0 the review SHALL say that the file is deleted for good. When a ticked file cannot be moved after the checks passed, the other ticked files SHALL still be moved, and the page SHALL say how each went. The removal SHALL be recorded in the title's history with the person's name, where each file is in the recycle folder, and when it is deleted from there. What the page says afterwards SHALL be what happened: a file that was moved while its record could not be written SHALL be said to be in the recycle folder, never "not removed", and the cleanup job SHALL finish such a record, or forget it when the file never moved. A page SHALL list the duplicates removed, with where each is, what it was a file of, who removed it and when, and when it is deleted; it SHALL offer no restore.
 
 #### Scenario: The recommended file removed
 - **WHEN** an administrator reviews Copper Heron (1995), leaves the tick on the HDTV 720p file and confirms
@@ -818,6 +838,10 @@ An administrator SHALL be able to review one group: the review SHALL list exactl
 #### Scenario: An import is open
 - **WHEN** an import of the movie is blocked and a post removes one of its duplicates
 - **THEN** it is refused and no file is moved
+
+#### Scenario: A conversion of it is under way
+- **WHEN** a post ticks a file whose conversion is being placed (or is queued, encoded or checked)
+- **THEN** it is refused, saying that a conversion of it is under way, and no file is moved; once the conversion has ended, the same removal goes through
 
 #### Scenario: The page is out of date
 - **WHEN** a file of the group changed after the review was shown

@@ -64,7 +64,7 @@ When every check of a converted file has passed, the daemon SHALL record that fi
 - **THEN** nothing is measured or handed out: the conversion waits, saying that conversion work is paused, and is checked from the start once conversion work is resumed
 
 ### Requirement: Replacement is atomic or recoverable
-A replacement SHALL be performed only by the daemon, by one job at a time per conversion, holding a write guard and the shared form of the scan's volume lock, and proving the volume again before each change. At every instant the library SHALL hold either the complete original or the complete verified output under the file's name, and never a partial file. The original SHALL be retired into the volume's recycle folder and removed from it only after the replacement is in place, verified and recorded, and only after its retention (`convert.keep_original`, default zero). An interruption at any point SHALL leave a state from which the daemon completes or abandons the replacement from its own records without losing both files; when the records and the disk do not agree, nothing SHALL be removed. The record of a replacement, and of a placement given up, SHALL be made again after a deadlock, and when its answer was lost SHALL be read before the finish job reports it failed; a record that is not made SHALL be made by the next finish job from what the disk holds.
+A replacement SHALL be performed only by the daemon, by one job at a time per conversion, holding a write guard and the shared form of the scan's volume lock, and proving the volume again before each change. At every instant the library SHALL hold either the complete original or the complete verified output under the file's name, and never a partial file. The original SHALL be retired into the volume's recycle folder and removed from it only after the replacement is in place, verified and recorded, and only after its retention (`convert.keep_original`, default zero). An interruption at any point SHALL leave a state from which the daemon completes or abandons the replacement from its own records without losing both files; when the records and the disk do not agree, nothing of the library or its recycle folder SHALL be removed and the conversion SHALL stop for a person, saying where each file is; its output still in the work area is then accounted for by nothing, SHALL be listed as a leftover and removed after the leftover time, and the conversion SHALL say so. The record of a replacement, and of a placement given up, SHALL be made again after a deadlock, and when its answer was lost SHALL be read before the finish job reports it failed; a record that is not made SHALL be made by the next finish job from what the disk holds.
 
 #### Scenario: Same extension
 - **WHEN** the output has the source's extension
@@ -85,6 +85,14 @@ A replacement SHALL be performed only by the daemon, by one job at a time per co
 #### Scenario: Volume goes away
 - **WHEN** the volume becomes unavailable during a conversion
 - **THEN** nothing is concluded, and the conversion is completed or abandoned when the volume is provably back
+
+#### Scenario: The records and the disk disagree before the output left the work area
+- **WHEN** a replacement is taken up again before its output was moved out of the work area, and the original is no longer under its name
+- **THEN** the conversion stops for a person and removes nothing of the library, and says that its output is still in the work area, listed as a leftover and removed after the leftover time
+
+#### Scenario: A removed duplicate is never taken for the original
+- **WHEN** a replacement into another container is taken up again after its new file was published, and meanwhile the original was removed as a duplicate (it is in the recycle folder, held by its recycle row)
+- **THEN** the conversion does not take that file for its original, nor delete it: it stays in the recycle folder for its retention time and can be put back, and the conversion records its original as not found
 
 #### Scenario: The replacement's record answered and the answer lost
 - **WHEN** the record of a replacement commits and its answer is lost

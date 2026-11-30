@@ -448,15 +448,61 @@ stuck(
 	const gchar  *why,
 	GError      **error
 ){
-	g_autofree gchar *text = g_strdup_printf("%s Nothing was removed; a person must look (the conversion's page says "
-		"where each file is).", why);
+	struct stat o;
+	/* Its output still in the work area is no longer accounted for by
+	 * anything (the conversion has failed): the tidy job lists it and
+	 * removes it after the leftover grace time, and the page says so
+	 * (hunt-disk-safety, finding 6).  Nothing of the library or its recycle
+	 * folder is removed. */
+	gboolean left = p->row->output_name != NULL && look(p->work, p->row->output_name, &o) &&
+		is_inode(&o, p->row->output_inode);
+	g_autofree gchar *text = left ? g_strdup_printf("%s Nothing in the library was removed; a person must look (the "
+		"conversion's page says where each file is). The converted file is still in the disk's work area (.axis-work), "
+		"where no conversion accounts for it now: it is listed under \"Leftover files in work areas\" on the "
+		"Conversions page and removed after the time set in Settings, \"Remove work-area leftovers after\".", why) :
+		g_strdup_printf("%s Nothing was removed; a person must look (the conversion's page says where each file is).",
+		why);
 
 	g_warning("conversions: conversion %" G_GINT64_FORMAT " stopped: %s", p->row->id, why);
 	return axis_conversion_set_state(p->conn, p->row->id, "failed", 0, text, error);
 }
 
+/* *@owned: the recycle folder's name @candidate (in p->where) is held by a
+ * recycle row of an import or of a duplicate a person removed (kept, being
+ * put back, or still being moved: its name not yet recorded, its inode
+ * this one).  The file there is that row's, never this conversion's
+ * original: a duplicate removed while a conversion waited between placing
+ * its new file and retiring the original has the original's inode, and
+ * taking it would delete it at once and break the promise to keep it for
+ * the retention time (hunt-disk-safety, finding 3). */
+static gboolean
+recycle_owned(
+	Place        *p,
+	const gchar  *candidate,
+	gboolean     *owned,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *volume = axis_conversion_int_text(p->row->volume_id);
+	g_autofree gchar *path = recycle_stored(p->where, candidate);
+	g_autofree gchar *ino = axis_conversion_int_text(p->row->src_inode);
+	const gchar *params[3];
+
+	*owned = FALSE;
+	params[0] = volume;
+	params[1] = path;
+	params[2] = ino;
+	if (!axis_db_conn_exec(p->conn, "SELECT 1 FROM import_recycle WHERE volume_id = $1::bigint"
+	        " AND state IN ('moving', 'kept', 'restoring')"
+	        " AND (recycle_path = $2 OR (recycle_path IS NULL AND inode = $3::bigint)) LIMIT 1", 3, params, &rows, error))
+		return FALSE;
+	*owned = axis_db_result_get_n_rows(rows) > 0;
+	return TRUE;
+}
+
 /* The original is in the recycle folder now but not recorded there (a
- * crash between the step and its record): found again by its inode. */
+ * crash between the step and its record): found again by its inode, at a
+ * name no other recycle row holds (recycle_owned()). */
 static gboolean
 find_recycled(
 	Place        *p,
@@ -486,16 +532,25 @@ find_recycled(
 	}
 	if (dir < 0)
 		return TRUE;
-	for (n = 0; n < 1000; n++) {
+	for (n = 0; n < AXIS_VOLUME_RECYCLE_TRIES; n++) {
 		g_free(candidate);
-		candidate = n == 0 ? g_strdup(p->name) : g_strdup_printf("%.*s.%u", (gint)MIN(strlen(p->name), 250),
-			p->name, n);
+		candidate = axis_volume_write_recycle_candidate(p->name, n);
 		if (look(dir, candidate, &st) && is_inode(&st, p->row->src_inode)) {
+			gboolean owned = FALSE;
+
+			if (!recycle_owned(p, candidate, &owned, error)) {
+				close(dir);
+				return FALSE;
+			}
+			if (owned) {
+				g_message("conversions: conversion %" G_GINT64_FORMAT ": a file in the recycle folder has the original's "
+					"inode, but it is held there for another reason (a removed duplicate); it was left alone",
+					p->row->id);
+				continue;
+			}
 			close(dir);
 			return note_recycled(p, candidate, error);
 		}
-		if (n > 0 && !look(dir, candidate, &st))
-			break;
 	}
 	close(dir);
 	return TRUE;

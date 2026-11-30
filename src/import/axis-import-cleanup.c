@@ -58,6 +58,13 @@
 
 /* ── Recycled files ─────────────────────────────────────────────── */
 
+/* At most this many batches of due rows a run, each after a disk was found
+ * away in a full one. */
+#define REMOVE_PASSES 8
+
+static gboolean remove_rows(AxisImport *self, AxisDbResult *rows, GHashTable *guards, GHashTable *away,
+                            AxisImportCleanupReport *report, GError **error);
+
 static gboolean
 remove_due(
 	AxisImport               *self,
@@ -70,14 +77,59 @@ remove_due(
 		(GDestroyNotify)axis_volume_guard_release);
 	g_autoptr(GHashTable) away = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
 	g_autofree gchar *id = axis_import_int_text(import_id);
-	const gchar *params[1];
+	guint pass;
+
+	/* The due rows of disks that can be written first (by what the
+	 * database says of each disk), and those of a disk found away left out
+	 * of the next batch: rows of a disk that is offline for long never fill
+	 * the batch and starve every other disk's (hunt-disk-safety, finding 5).
+	 * A batch is read again only when it was full and a disk was found away
+	 * in it. */
+	for (pass = 0; pass < REMOVE_PASSES; pass++) {
+		g_autoptr(GString) skip = g_string_new("{");
+		GHashTableIter iter;
+		gpointer key;
+		const gchar *params[2];
+		guint before = g_hash_table_size(away);
+		guint n;
+
+		g_hash_table_iter_init(&iter, away);
+		while (g_hash_table_iter_next(&iter, &key, NULL))
+			g_string_append_printf(skip, "%s%" G_GINT64_FORMAT, skip->len > 1 ? "," : "", *(gint64 *)key);
+		g_string_append_c(skip, '}');
+		params[0] = id;
+		params[1] = skip->str;
+		g_clear_pointer(&rows, axis_db_result_free);
+		if (!axis_db_pool_exec(self->pool, "SELECT c.id, c.volume_id, c.recycle_path, c.inode, c.size"
+		        " FROM import_recycle c LEFT JOIN volume v ON v.id = c.volume_id"
+		        " WHERE c.state = 'kept' AND c.remove_after IS NOT NULL AND c.remove_after <= now()"
+		        " AND ($1::bigint = 0 OR c.import_id = $1::bigint) AND NOT (c.volume_id = ANY ($2::bigint[]))"
+		        " ORDER BY v.state IS DISTINCT FROM 'online', c.remove_after LIMIT " G_STRINGIFY(BATCH), 2, params, &rows,
+		        error))
+			return FALSE;
+		n = axis_db_result_get_n_rows(rows);
+		if (!remove_rows(self, rows, guards, away, report, error))
+			return FALSE;
+		if (n < BATCH || g_hash_table_size(away) == before)
+			break;
+	}
+	return TRUE;
+}
+
+/* The due rows of @rows removed from the recycle folder, each on its disk's
+ * guard (@guards, kept between batches); a disk that cannot be written now
+ * goes into @away, and its rows wait. */
+static gboolean
+remove_rows(
+	AxisImport               *self,
+	AxisDbResult             *rows,
+	GHashTable               *guards,
+	GHashTable               *away,
+	AxisImportCleanupReport  *report,
+	GError                  **error
+){
 	guint i;
 
-	params[0] = id;
-	if (!axis_db_pool_exec(self->pool, "SELECT id, volume_id, recycle_path, inode, size FROM import_recycle"
-	        " WHERE state = 'kept' AND remove_after IS NOT NULL AND remove_after <= now()"
-	        " AND ($1::bigint = 0 OR import_id = $1::bigint) ORDER BY remove_after LIMIT 500", 1, params, &rows, error))
-		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
 		g_autoptr(GString) bytes = NULL;
 		g_auto(GStrv) parts = NULL;

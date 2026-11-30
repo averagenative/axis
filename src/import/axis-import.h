@@ -174,6 +174,13 @@ axis_import_error_quark(void);
 
 /* ── What an owner answers ──────────────────────────────────────── */
 
+/* One episode, by its season and its number in the season (a series'). */
+typedef struct
+{
+	gint season;
+	gint number;
+} AxisImportEpisodeRef;
+
 /**
  * AxisImportExisting:
  *
@@ -199,6 +206,14 @@ typedef struct
 	/* (nullable) (static) With @kept: it is kept because it was brought over
 	 * from another app, by no person's choice: that app's name ("Radarr"). */
 	const gchar           *kept_from;
+	/* (nullable) A series' file that also holds episodes outside the unit it
+	 * is listed in: those, in words ("S01E02"), and (element-type
+	 * AxisImportEpisodeRef) each by its numbers.  An import retires such a
+	 * file only once it has placed a file for every one of them too (else
+	 * it would take those episodes' file with it): until then it stays, and
+	 * the import says so, in the words the Duplicates page offers it with. */
+	gchar                 *also;
+	GArray                *also_episodes;
 } AxisImportExisting;
 
 void

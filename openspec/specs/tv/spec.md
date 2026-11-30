@@ -47,6 +47,10 @@ A release SHALL be grabbed only for episodes of the series that its name states 
 - **WHEN** a release of a series that is not marked as anime states only an absolute episode number
 - **THEN** it is rejected with that reason
 
+#### Scenario: A file that also holds another episode
+- **WHEN** an episode's file is below the cutoff and also holds another episode, and a search finds a release that holds the first episode but not the other
+- **THEN** the release is rejected with the reason "replacing a file that also holds another episode" (an import would leave that file in place), unless something else it holds is wanted
+
 ### Requirement: An episode is never grabbed twice at once
 A release SHALL NOT be grabbed while any episode it holds has a grab in flight.
 

@@ -143,6 +143,19 @@ axis_import_library_file_seen(
 	const AxisImportExisting  *file
 );
 
+/* *@busy: a conversion of the library file @file_id is under way (queued,
+ * encoding, checked or being placed): its result takes the file's place, and
+ * a conversion being placed finds its original in the recycle folder by its
+ * inode.  Neither a rename nor a duplicate's removal acts on it then.
+ * (axis-import-rename.c) */
+gboolean
+axis_import_converting(
+	AxisDbConn  *conn,
+	gint64       file_id,
+	gboolean    *busy,
+	GError     **error
+);
+
 /* The bytes of a stored path's parts (an empty array for "" or %NULL; %NULL
  * for a path that does not decode).  (axis-import-run.c) */
 gchar **
