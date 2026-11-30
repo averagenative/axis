@@ -135,14 +135,14 @@ A report is public. Redact it before you file it.
 For example, this evidence is not redacted:
 
 ```text
-2026-11-30T10:02:11.482Z WARNING axis: import: could not move "/home/jsmith/downloads/The.Real.Movie.2019.1080p.BluRay.x264-GRP/The.Real.Movie.2019.1080p.BluRay.x264-GRP.mkv" to "/mnt/nas01/films/The Real Movie (2019)/": Permission denied
+2026-11-30T10:02:11.482Z WARNING axis: import: could not move "/home/someone/downloads/The.Real.Movie.2019.1080p.BluRay.x264-GRP/The.Real.Movie.2019.1080p.BluRay.x264-GRP.mkv" to "/mnt/nas01/films/The Real Movie (2019)/": Permission denied
 2026-11-30T10:02:11.490Z INFO axis: indexer SecretTracker: 3 results
 ```
 
 After redaction it reads:
 
 ```text
-2026-11-30T10:02:11.482Z WARNING axis: import: could not move "/home/user1/downloads/Made.Up.Title.2001.1080p.BluRay.x264-GRP/Made.Up.Title.2001.1080p.BluRay.x264-GRP.mkv" to "/mnt/disk1/films/Made Up Title (2001)/": Permission denied
+2026-11-30T10:02:11.482Z WARNING axis: import: could not move "/home/user/downloads/Made.Up.Title.2001.1080p.BluRay.x264-GRP/Made.Up.Title.2001.1080p.BluRay.x264-GRP.mkv" to "/mnt/disk1/films/Made Up Title (2001)/": Permission denied
 2026-11-30T10:02:11.490Z INFO axis: indexer Indexer-A: 3 results
 ```
 
