@@ -279,8 +279,9 @@ axis_web_analysis_coverage(
 				g_string_append_printf(names, "%s%s", i > 0 ? ", " : "",
 					json_object_get_string_member_with_default(root, "name", ""));
 			}
-			rest = g_strdup_printf(" (%s%s): what %s holds may be missing from every figure.", names->str,
-				json_array_get_length(array) > 8 ? ", ..." : "", json_array_get_length(array) == 1 ? "it" : "they");
+			rest = g_strdup_printf(" (%s%s): what %s may be missing from every figure.", names->str,
+				json_array_get_length(array) > 8 ? ", ..." : "",
+				json_array_get_length(array) == 1 ? "it holds" : "they hold");
 			item(HTMX_NODE(list), "Never completely scanned", count, "/library", rest);
 			lines++;
 		}
@@ -304,7 +305,7 @@ axis_web_analysis_coverage(
 			if (!axis_volume_state_from_string(json_object_get_string_member_with_default(volume, "state", ""),
 				&vstate))
 				vstate = AXIS_VOLUME_OFFLINE;
-			rest = g_strdup_printf(" (%s) on disk %s, which is %s. They are counted as Axis last saw them, "
+			rest = g_strdup_printf(" (%s) on the disk \"%s\", which is %s. They are counted as Axis last saw them, "
 				"and totals do not change while the disk is offline.", size,
 				json_object_get_string_member_with_default(volume, "name", ""),
 				axis_volume_state_label(vstate));

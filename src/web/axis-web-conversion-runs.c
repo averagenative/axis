@@ -1489,7 +1489,7 @@ units_card(
 		{ "After (estimated)", AXIS_WEB_COL_RANGE },
 		{ "Saving (estimate)", AXIS_WEB_COL_SIZE },
 		{ "Progress", AXIS_WEB_COL_TEXT },
-		{ "Action", AXIS_WEB_COL_ACTIONS },
+		{ "Action", AXIS_WEB_COL_CONTROLS },
 		{ NULL, 0 }
 	};
 	HtmxNode *card = axis_web_storage_card("Movies and series in this run");
@@ -1770,7 +1770,7 @@ reasons_card(
 		{ "Files", AXIS_WEB_COL_COUNT },
 		{ "Size", AXIS_WEB_COL_SIZE },
 		{ "What it means", AXIS_WEB_COL_WIDE },
-		{ "Action", AXIS_WEB_COL_ACTIONS },
+		{ "Action", AXIS_WEB_COL_CONTROLS },
 		{ NULL, 0 }
 	};
 	HtmxNode *card = axis_web_storage_card("Files left out, and why");
@@ -1833,7 +1833,7 @@ entries_table(
 		{ "After (estimated)", AXIS_WEB_COL_RANGE },
 		{ "After (real)", AXIS_WEB_COL_SIZE },
 		{ "Why", AXIS_WEB_COL_WIDE },
-		{ "Action", AXIS_WEB_COL_ACTIONS },
+		{ "Action", AXIS_WEB_COL_CONTROLS },
 		{ NULL, 0 }
 	};
 	HtmxNode *table = axis_web_table_new(kind, columns);
@@ -1919,10 +1919,11 @@ estimates_card(const AxisConversionRunInfo *info)
 	if (info->seen_files > 0) {
 		g_autofree gchar *real = size_text(info->seen_actual);
 		g_autofree gchar *estimated = size_text(info->seen_estimated);
-		g_autofree gchar *text = info->seen_estimated > 0 ? g_strdup_printf("%" G_GINT64_FORMAT " files: %s, estimated %s "
-			"(%.2f times the estimate)", info->seen_files, real, estimated,
-			(gdouble)info->seen_actual / (gdouble)info->seen_estimated) : g_strdup_printf("%" G_GINT64_FORMAT " files: %s",
-			info->seen_files, real);
+		g_autofree gchar *count = g_strdup_printf("%" G_GINT64_FORMAT " %s", info->seen_files,
+			info->seen_files == 1 ? "file" : "files");
+		g_autofree gchar *text = info->seen_estimated > 0 ? g_strdup_printf("%s: %s, estimated %s "
+			"(%.2f times the estimate)", count, real, estimated,
+			(gdouble)info->seen_actual / (gdouble)info->seen_estimated) : g_strdup_printf("%s: %s", count, real);
 
 		axis_web_browser_fact(facts, "Every finished conversion with this version", text);
 	}

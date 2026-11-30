@@ -76,6 +76,7 @@ axis_web_compat_recommendation_card(
 	HtmxTbody *body;
 	guint unmapped = 0;
 	guint rows = 0;
+	gboolean map_link = FALSE;
 	guint i;
 
 	if (report == NULL) {
@@ -149,9 +150,7 @@ axis_web_compat_recommendation_card(
 		g_object_unref(table);
 		BROWSER_ADD(card, axis_web_storage_text(NULL, "No media server library is mapped to a library folder yet, "
 			"so nothing is recommended: every verdict is unknown."));
-		if (admin)
-			BROWSER_ADD(card, axis_web_browser_link("/compat/mapping", "Map media server libraries to library "
-				"folders"));
+		map_link = admin;
 	} else {
 		BROWSER_ADD(table, body);
 		BROWSER_ADD(card, table);
@@ -162,8 +161,16 @@ axis_web_compat_recommendation_card(
 
 		BROWSER_ADD(card, axis_web_storage_text("help", text));
 	}
-	if (admin)
-		BROWSER_ADD(card, axis_web_browser_link("/compat/verdicts", "The devices behind each verdict"));
+	if (admin) {
+		HtmxDiv *links = htmx_div_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(links), "actions");
+		if (map_link)
+			BROWSER_ADD(links, axis_web_browser_link("/compat/mapping", "Map media server libraries to library "
+				"folders"));
+		BROWSER_ADD(links, axis_web_browser_link("/compat/verdicts", "The devices behind each verdict"));
+		BROWSER_ADD(card, links);
+	}
 	return card;
 }
 
@@ -185,6 +192,7 @@ axis_web_compat_target_card(
 	HtmxNode *table;
 	HtmxTbody *body;
 	guint rows = 0;
+	gboolean map_link = FALSE;
 	guint i;
 
 	if (report == NULL) {
@@ -244,16 +252,22 @@ axis_web_compat_target_card(
 		g_object_unref(table);
 		BROWSER_ADD(card, axis_web_storage_text("help", "No media server library is mapped for this conversion "
 			"profile, so it has no verdict: nobody knows yet whether your devices can play what it makes."));
-		if (admin)
-			BROWSER_ADD(card, axis_web_browser_link("/compat/mapping", "Map media server libraries to library "
-				"folders"));
+		map_link = admin;
 	} else {
 		BROWSER_ADD(card, axis_web_storage_text("help", "Whether the devices that play each media server library "
 			"have been seen playing what this conversion profile makes, directly. Unknown is never safe."));
 		BROWSER_ADD(table, body);
 		BROWSER_ADD(card, table);
 	}
-	if (admin)
-		BROWSER_ADD(card, axis_web_browser_link("/compat/verdicts", "The devices behind each verdict"));
+	if (admin) {
+		HtmxDiv *links = htmx_div_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(links), "actions");
+		if (map_link)
+			BROWSER_ADD(links, axis_web_browser_link("/compat/mapping", "Map media server libraries to library "
+				"folders"));
+		BROWSER_ADD(links, axis_web_browser_link("/compat/verdicts", "The devices behind each verdict"));
+		BROWSER_ADD(card, links);
+	}
 	return card;
 }

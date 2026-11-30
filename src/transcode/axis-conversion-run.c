@@ -373,8 +373,11 @@ scope_text(
 		g_string_append_c(list, '}');
 		literal = g_string_free(list, FALSE);
 		params[0] = literal;
-		if (!axis_db_conn_exec(conn, "SELECT name, media_type IN ('movies', 'tv', 'other') FROM library_root"
-		        " WHERE id = ANY($1::bigint[]) ORDER BY name", 1, params, &result, error)) {
+		if (!axis_db_conn_exec(conn, "SELECT r.name, r.media_type IN ('movies', 'tv', 'other'),"
+		        " CASE WHEN (SELECT count(*) FROM library_root o WHERE o.name = r.name) > 1"
+		        "  THEN r.name || ' (on the disk \"' || v.name || '\")' ELSE r.name END"
+		        " FROM library_root r JOIN volume v ON v.id = r.volume_id"
+		        " WHERE r.id = ANY($1::bigint[]) ORDER BY r.name, v.name", 1, params, &result, error)) {
 			g_string_free(names, TRUE);
 			return NULL;
 		}
@@ -392,7 +395,7 @@ scope_text(
 				refuse(error, "%s is not a movie, TV or other video library folder.", axis_db_result_get_text(result, i, 0));
 				return NULL;
 			}
-			g_string_append_printf(names, "%s%s", i > 0 ? ", " : "", axis_db_result_get_text(result, i, 0));
+			g_string_append_printf(names, "%s%s", i > 0 ? ", " : "", axis_db_result_get_text(result, i, 2));
 		}
 		{
 			gchar *text = g_strdup_printf("%s %s", n_roots == 1 ? "The library folder" : "The library folders", names->str);

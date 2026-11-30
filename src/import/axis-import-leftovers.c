@@ -155,6 +155,26 @@ client_internal(const gchar *name)
 
 /* @name as a filesystem that ignores case or normalises Unicode may hold it:
  * composed, case folded; %NULL for a name that is not text. */
+/* A failure's words to put inside parentheses: its own parentheses become
+ * a comma, so "the client refused it (404)" reads "the client refused it, 404". */
+static gchar *
+inner(const gchar *text)
+{
+	g_autoptr(GString) out = g_string_new(NULL);
+	const gchar *p;
+
+	for (p = text != NULL ? text : ""; *p != '\0'; p++) {
+		if (*p == '(') {
+			while (out->len > 0 && out->str[out->len - 1] == ' ')
+				g_string_truncate(out, out->len - 1);
+			g_string_append(out, ", ");
+		} else if (*p != ')') {
+			g_string_append_c(out, *p);
+		}
+	}
+	return g_string_free(g_steal_pointer(&out), FALSE);
+}
+
 static gchar *
 folded(const gchar *name)
 {
@@ -397,13 +417,16 @@ find_place(
 		if (g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_REFUSED) ||
 		    g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID) ||
 		    g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_NOT_FOUND)) {
+			g_autofree gchar *words = inner(local->message);
+
 			*problem = g_strdup_printf("It keeps Axis's downloads in no folder of their own (%s), so there is no "
-				"folder of Axis's to look in: what is in its folder for every download is not Axis's to list.",
-				local->message);
-			/* No folder of its own: none shared either (this page says why). */
+				"folder of Axis's to look in: what is in its folder for every download is not Axis's to list.", words);
+			/* No folder of its own: none shared either (this page says words). */
 			axis_downloads_set_folder_warning(self->downloads, client_id, NULL);
 		} else {
-			*problem = g_strdup_printf("It could not be asked where it keeps Axis's downloads (%s).", local->message);
+			g_autofree gchar *words = inner(local->message);
+
+			*problem = g_strdup_printf("It could not be asked where it keeps Axis's downloads (%s).", words);
 		}
 		return FALSE;
 	}
@@ -515,13 +538,17 @@ client_now(
 	place->unplaced = g_ptr_array_new_with_free_func(g_free);
 	/* Everything it has, in every category or label. */
 	if (!axis_downloads_client_items_full(self->downloads, client_id, &items, &unreadable, &unreadable_why, &local)) {
+		g_autofree gchar *why = inner(local->message);
+
 		place->unknown = g_strdup_printf("Its client could not be asked what it has now (%s), so nothing here is "
-			"offered for deletion: any of it may be a download still at the client.", local->message);
+			"offered for deletion: any of it may be a download still at the client.", why);
 		items = NULL;
 	} else if (unreadable > 0) {
+		g_autofree gchar *first = inner(unreadable_why != NULL ? unreadable_why : "its list was not whole");
+
 		place->unknown = g_strdup_printf("Its client has %u %s Axis cannot read (the first: %s), so nothing here is "
 			"offered for deletion: any of it may be what the client has.", unreadable,
-			unreadable == 1 ? "thing" : "things", unreadable_why != NULL ? unreadable_why : "its list was not whole");
+			unreadable == 1 ? "thing" : "things", first);
 	}
 	for (i = 0; items != NULL && i < items->len; i++) {
 		const AxisDownloadItem *item = g_ptr_array_index(items, i);

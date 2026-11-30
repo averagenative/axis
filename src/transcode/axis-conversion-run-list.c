@@ -431,7 +431,7 @@ read_scope(
 		" EXISTS (SELECT 1 FROM conversion c WHERE c.file_id = f.id"
 		"  AND c.state IN ('queued', 'encoding', 'verifying', 'placing')),"
 		" CASE WHEN r.media_type = 'tv' AND mt.kind = 'series' THEN li.title_id END,"
-		" CASE WHEN r.media_type = 'movies' AND mt.kind = 'movie' THEN li.title_id END,"
+		" CASE WHEN r.media_type = 'movies' AND mt.kind = 'film' THEN li.title_id END,"
 		" CASE WHEN r.media_type = 'tv' AND strpos(f.rel_path, '/') > 0 THEN split_part(f.rel_path, '/', 1) END,"
 		" ep.season_number, ep.number,"
 		" " AXIS_LIBRARY_SQL_FILE_KEPT_BY_HAND("f.id")

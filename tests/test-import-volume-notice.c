@@ -136,9 +136,9 @@ test_one_per_client(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(first->roots->len, ==, 3);
 	text = axis_import_volume_warning_text(first);
 	g_assert_nonnull(strstr(text, "Made-up Newsbox"));
-	g_assert_nonnull(strstr(text, "disk Made-up disk A"));
-	g_assert_nonnull(strstr(text, "Made-up films B (disk Made-up disk B)"));
-	g_assert_nonnull(strstr(text, "Made-up films C2 (disk Made-up disk C)"));
+	g_assert_nonnull(strstr(text, "on the disk \"Made-up disk A\""));
+	g_assert_nonnull(strstr(text, "Made-up films B (on the disk \"Made-up disk B\")"));
+	g_assert_nonnull(strstr(text, "Made-up films C2 (on the disk \"Made-up disk C\")"));
 	/* The folder on the client's own disk and the TV folder are not named. */
 	g_assert_null(strstr(text, "Made-up films A"));
 	g_assert_null(strstr(text, "shows"));

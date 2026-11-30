@@ -1983,12 +1983,12 @@ axis_import_volume_warning_text(const AxisImportVolumeWarning *warning)
 	for (i = 0; i < warning->roots->len && i < VOLUME_ROOTS_SHOWN; i++) {
 		const AxisImportVolumeRoot *root = g_ptr_array_index(warning->roots, i);
 
-		g_string_append_printf(list, "%s%s (disk %s)", i > 0 ? ", " : "", root->name, root->volume);
+		g_string_append_printf(list, "%s%s (on the disk \"%s\")", i > 0 ? ", " : "", root->name, root->volume);
 	}
 	if (warning->roots->len > VOLUME_ROOTS_SHOWN)
 		more = g_strdup_printf(", and %u more", warning->roots->len - VOLUME_ROOTS_SHOWN);
 	if (axis_import_volume_warning_is_costly(warning)) {
-		return g_strdup_printf("%s puts its downloads (%s) on disk %s, and a torrent is left seeding after it is "
+		return g_strdup_printf("%s puts its downloads (%s) on the disk \"%s\", and a torrent is left seeding after it is "
 			"imported. These Movies library folders are on other disks: %s%s. A hardlink cannot cross disks, so "
 			"a movie imported into them is copied, and the copy takes as much space again while the torrent "
 			"seeds. Map the download client's folder to a folder on the disk of the library folder. To block such "
@@ -1996,7 +1996,7 @@ axis_import_volume_warning_text(const AxisImportVolumeWarning *warning)
 			warning->client_name, warning->client_prefix, warning->download_volume, list->str,
 			more != NULL ? more : "");
 	}
-	return g_strdup_printf("%s puts its downloads (%s) on disk %s. These Movies library folders are on other "
+	return g_strdup_printf("%s puts its downloads (%s) on the disk \"%s\". These Movies library folders are on other "
 		"disks: %s%s. A movie imported into them is copied instead of moved in one step. That costs the time of "
 		"the copy and nothing else, and it needs no action. To block such imports instead, change \"Download "
 		"and library on different disks\" in Settings, under Imports.", warning->client_name,
