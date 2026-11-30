@@ -108,7 +108,7 @@ load(
 	g_array_append_val(want->pace_ids, facts->id);
 	/* A person's own look or grab: whatever the automatic rules say now (a
 	 * grab by hand is still refused while one is in flight). */
-	if (!target->by_hand && want->in_flight)
+	if (!target->by_hand && axis_movie_grab_open(facts))
 		*skip = "a grab of it is in flight";
 	else if (!target->by_hand && !axis_movie_available(facts, &rules, NULL))
 		*skip = "it is not available yet";
@@ -294,6 +294,15 @@ claim_check(
 		*gone = TRUE;
 	else
 		*in_flight = axis_movie_in_flight(now);
+	/* A file that arrived while the indexers were asked (a scan, an import by
+	 * hand): Axis never replaces a file by itself, and the film had none when
+	 * load() judged it.  Only a person's grab replaces. */
+	if (now != NULL && !*in_flight && !grab->manual && want->data != NULL &&
+	    ((Film *)want->data)->facts->n_files == 0 && now->n_files > 0) {
+		g_free(want->refusal);
+		want->refusal = g_strdup("it has a file now, and Axis does not replace a file by itself");
+		*in_flight = TRUE;
+	}
 	return TRUE;
 }
 

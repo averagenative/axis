@@ -560,6 +560,7 @@ axis_tv_run_schedule(
 	AxisTvScheduleReport report;
 	AxisTvRules rules;
 	AxisDbConn *conn;
+	gint64 db_clock = 0;
 	gboolean ok;
 	guint i;
 
@@ -580,7 +581,12 @@ axis_tv_run_schedule(
 	 * search when that file is replaced or removed later.  (No reader counts
 	 * it held in the meantime: AXIS_TV_EPISODE_HELD_SQL.)  The held are few:
 	 * a partial index finds them. */
-	ok = axis_db_conn_exec(conn, "UPDATE series_episode e SET search_hold = NULL WHERE e.search_hold IS NOT NULL"
+	/* The next search times that a database clock ahead of its time wrote are
+	 * brought back.  (The times are still compared with the daemon's clock,
+	 * which is the one the episodes' air dates are read by, and which a test
+	 * sets: project.md says so.) */
+	ok = axis_acquire_schedule_clock(self->acquire, conn, &db_clock, error) &&
+		axis_db_conn_exec(conn, "UPDATE series_episode e SET search_hold = NULL WHERE e.search_hold IS NOT NULL"
 		" AND EXISTS (SELECT 1 FROM series_file_episode sfe JOIN library_file lf ON lf.id = sfe.file_id"
 		" AND lf.state = 'present' JOIN series_file sf ON sf.file_id = sfe.file_id"
 		" WHERE sfe.episode_id = e.id AND (sf.kept OR sf.hand_at IS NOT NULL OR sf.import_id IS NOT NULL))",

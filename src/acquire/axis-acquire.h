@@ -457,6 +457,9 @@ typedef struct
  * @asks: (element-type AxisAcquireAsk) (nullable): what the indexers are asked
  *   besides prepare()'s request (axis_acquire_want_add_ask()); %NULL for none,
  *   which is every search but an anime series' (add-anime-support, A3)
+ * @refusal: (nullable): set by claim_check() when it refuses with *in_flight
+ *   for a reason other than a grab in flight (a title that got a file since
+ *   the search began): the sentence the refused claim says
  * @ask_label: (nullable): what prepare()'s own request is called in the
  *   search's record ("by season 6 episode 12, in TV and Anime"); %NULL: the
  *   record names the indexers and how each was searched, and no more
@@ -482,6 +485,7 @@ typedef struct
 	gchar             *disk_name;	/* owned: what disk.name points at */
 	GPtrArray         *asks;
 	gchar             *ask_label;
+	gchar             *refusal;
 	gpointer           data;
 	GDestroyNotify     data_free;
 } AxisAcquireWant;
@@ -1798,14 +1802,33 @@ axis_acquire_prune_searches(
 /* ── Pacing ─────────────────────────────────────────────────────── */
 
 /**
+ * axis_acquire_schedule_clock:
+ * @now_us: (out): the database's clock, microseconds since the epoch
+ *
+ * For a scheduler: first brings back the next search time of every item that
+ * lies further ahead than the floor's maximum (the database's clock read
+ * later than it does now; pull_back_sql in axis-job-schedule.c does the same
+ * for the schedules), then reads the database's clock, the one that times
+ * were written by and are compared with.
+ */
+gboolean
+axis_acquire_schedule_clock(
+	AxisAcquire  *self,
+	AxisDbConn   *conn,
+	gint64       *now_us,
+	GError      **error
+);
+
+/**
  * axis_acquire_pace:
  * @ids: (element-type gint64): rows of the pace table
  * @outcome: the search's outcome
  *
  * After a search: "grabbed" sets the floor back to its base and waits it;
  * "nothing_found", "none_acceptable" and "exhausted" wait the floor and
- * double it (up to its maximum); "in_flight" and "failed" change nothing;
- * anything else (nothing could be asked) waits the floor without doubling.
+ * double it (up to its maximum); "failed" changes nothing; anything else
+ * (nothing could be asked, a claim refused as "in_flight", a search skipped)
+ * waits the floor without doubling.
  */
 gboolean
 axis_acquire_pace(

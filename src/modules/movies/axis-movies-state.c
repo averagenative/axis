@@ -229,6 +229,12 @@ axis_movie_in_flight(const AxisMovieFacts *facts)
 }
 
 gboolean
+axis_movie_grab_open(const AxisMovieFacts *facts)
+{
+	return facts->other_live > 0 || facts->grab_id != 0;
+}
+
+gboolean
 axis_movie_outcome_needs_attention(const gchar *outcome)
 {
 	static const gchar *const attention[] = {

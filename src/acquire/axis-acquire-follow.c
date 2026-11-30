@@ -700,7 +700,8 @@ settle_claims(
 	g_autoptr(AxisDbResult) claims = NULL;
 	g_autofree gchar *after = axis_acquire_int_text(AXIS_ACQUIRE_CLAIM_STALE_S);
 	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT g.id, g.%O FROM %G g WHERE g.closed_at IS NULL"
-		" AND g.download_id IS NULL AND g.created_at < now() - $1::integer * interval '1 second'"
+		" AND g.download_id IS NULL AND (g.created_at < now() - $1::integer * interval '1 second'"
+		"  OR g.created_at > now() + $1::integer * interval '1 second')"
 		" AND NOT EXISTS (SELECT 1 FROM job j WHERE j.dedupe_key = %K AND j.state = 'running')"
 		" ORDER BY g.id LIMIT 100");
 	const gchar *params[1];
@@ -861,9 +862,11 @@ handle_files_gone(
 }
 
 /* Grabs given up on whose download is still at the client: the removal
- * again; and the next best once nothing is left there.  A download that is
- * not live any more needs no removal (it failed, was removed or is gone), or
- * has completed: for a grab a person replaced, that one is still asked for
+ * again; and the next best once nothing is left there.  A download that
+ * failed is asked again as long as the client has it (handle_failure() asked
+ * for its removal, and a failure of that is retried like a live one's);
+ * one that was removed or is gone needs no removal; and one that has
+ * completed: for a grab a person replaced, that one is still asked for
  * (nothing imports it), and where its place is refused it is left at its
  * client for good, said on the Downloads page and in the owner's history.
  * (For the other reasons a completed one is marked done without asking, as
@@ -875,7 +878,8 @@ retry_removals(
 	GError                  **error
 ){
 	g_autoptr(AxisDbResult) rows = NULL;
-	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT g.id, g.%O, g.download_id, d.state IN " LIVE_STATES ","
+	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT g.id, g.%O, g.download_id, (d.state IN " LIVE_STATES
+		" OR (d.state = 'failed' AND d.client_ref IS NOT NULL)),"
 		" g.close_reason IN ('failed', 'stalled', 'given_up', 'gone', 'not_taken') AND g.retry_at IS NULL,"
 		" g.close_reason = 'files_gone',"
 		/* A grab a person replaced: the place is judged before the client is

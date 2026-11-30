@@ -65,6 +65,12 @@ Wanted films SHALL be searched automatically when they become available and on a
 - **WHEN** many films are wanted
 - **THEN** only a limited number are searched in each run
 
+A film with an open grab (including a completed one whose import waits or is blocked) or a download still at a client SHALL NOT be searched automatically; a search that is refused for that reason, or skipped, SHALL wait the floor so that it is not due at the next run. A file that arrives while the indexers are asked SHALL NOT be replaced by a grab.
+
+#### Scenario: A blocked import
+- **WHEN** a film's download has completed, its import is blocked and the scheduler runs
+- **THEN** no search is queued for it and no indexer is asked
+
 ### Requirement: A finished download waits for import
 When a film's download completes the film SHALL be marked to import and the files SHALL be left where they are.
 

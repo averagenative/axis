@@ -486,6 +486,7 @@ axis_acquire_want_free(AxisAcquireWant *want)
 	g_free(want->disk_name);
 	g_clear_pointer(&want->asks, g_ptr_array_unref);
 	g_free(want->ask_label);
+	g_free(want->refusal);
 	if (want->data_free != NULL && want->data != NULL)
 		want->data_free(want->data);
 	g_free(want);
@@ -1116,6 +1117,28 @@ id_array(GArray *ids)
 }
 
 gboolean
+axis_acquire_schedule_clock(
+	AxisAcquire  *self,
+	AxisDbConn   *conn,
+	gint64       *now_us,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) clock = NULL;
+	g_autofree gchar *most = axis_acquire_int_text(axis_acquire_setting_duration(self, self->info->setting_floor_max,
+		7 * 86400));
+	g_autofree gchar *sql = axis_acquire_sql(self, "UPDATE %P SET next_search_at = now()"
+		" WHERE next_search_at > now() + $1::integer * interval '1 second'");
+	const gchar *params[1];
+
+	params[0] = most;
+	if (!axis_db_conn_exec(conn, sql, 1, params, NULL, error) ||
+	    !axis_db_conn_exec(conn, "SELECT (extract(epoch FROM now()) * 1000000)::bigint", 0, NULL, &clock, error))
+		return FALSE;
+	*now_us = g_ascii_strtoll(axis_db_result_get_text(clock, 0, 0), NULL, 10);
+	return TRUE;
+}
+
+gboolean
 axis_acquire_pace(
 	AxisAcquire  *self,
 	AxisDbConn   *conn,
@@ -1134,7 +1157,7 @@ axis_acquire_pace(
 	params[0] = rows;
 	params[1] = base;
 	params[2] = most;
-	if (ids == NULL || ids->len == 0 || g_strcmp0(outcome, "in_flight") == 0 || g_strcmp0(outcome, "failed") == 0)
+	if (ids == NULL || ids->len == 0 || g_strcmp0(outcome, "failed") == 0)
 		return TRUE;
 	if (g_strcmp0(outcome, "grabbed") == 0) {
 		sql = axis_acquire_sql(self, "UPDATE %P SET last_search_at = now(), search_floor_s = $2::integer,"
@@ -1151,8 +1174,10 @@ axis_acquire_pace(
 			" WHERE id = ANY ($1::bigint[])");
 		return axis_db_conn_exec(conn, sql, 3, params, NULL, error);
 	}
-	/* Nothing could be asked (no client, no indexer, ...): wait the floor,
-	 * without doubling it. */
+	/* Nothing could be asked (no client, no indexer, ...), or the claim was
+	 * refused because a grab or a download of it is in flight, or the search
+	 * was skipped ("skipped"): wait the floor, without doubling it, so that a
+	 * refused item never comes due again at once and sorts first. */
 	sql = axis_acquire_sql(self, "UPDATE %P SET last_search_at = now(),"
 		" next_search_at = now() + least(greatest(search_floor_s, $2::integer), $3::integer) * interval '1 second'"
 		" WHERE id = ANY ($1::bigint[])");
