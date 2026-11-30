@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Troubleshoot by symptom
+    url: https://github.com/averagenative/axis/blob/main/docs/23-troubleshoot-by-symptom.md
+    about: Find the cause of a problem from what Axis shows, before you file an issue.
+  - name: Report a suspected vulnerability privately
+    url: https://github.com/averagenative/axis/security/advisories/new
+    about: Do not file a suspected vulnerability as a public issue. Use GitHub's private vulnerability reporting.

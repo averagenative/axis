@@ -15,6 +15,9 @@ Start with three places that see the most:
   changes nothing
   ([Check the database](14-back-up-restore-and-repair-the-database.md#check-the-database)).
 
+If nothing here explains the problem, see [Report a problem](REPORTING.md)
+for what to gather and how to file it, for a person or for an agent.
+
 ## Nothing is found for a title
 
 The title's page says what the last search found, under its state.
