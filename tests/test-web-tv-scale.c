@@ -68,7 +68,21 @@
 #define TARGET_DASHBOARD_MS 100
 #define TARGET_LIST_MS      300
 #define TARGET_OTHER_MS     500
-#define SLACK               3
+/* How many times a target a page may take before the test fails: 3 on a
+ * developer's machine.  A shared runner is slower and less even, so the
+ * workflow sets AXIS_TEST_TIME_SLACK higher; the statement counts, which
+ * are what keeps a page from growing with the library, are asserted the
+ * same everywhere. */
+static gint
+time_slack(void)
+{
+	const gchar *text = g_getenv("AXIS_TEST_TIME_SLACK");
+	gint64 value = text != NULL ? g_ascii_strtoll(text, NULL, 10) : 0;
+
+	return value >= 1 && value <= 100 ? (gint)value : 3;
+}
+
+#define SLACK               time_slack()
 
 typedef struct
 {

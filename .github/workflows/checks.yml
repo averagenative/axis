@@ -102,6 +102,10 @@ env:
   # FUZZ_SECONDS, so FUZZ_JOBS stays at the number of processors.
   TEST_JOBS: 4
   FUZZ_JOBS: 4
+  # How many times its target a page of a scale test may take here (3 on a
+  # developer's machine): a shared runner is slower and less even.  The
+  # statement counts are asserted the same everywhere.
+  AXIS_TEST_TIME_SLACK: 10
   FUZZ_SECONDS: 20
   # The version of podman-compose the examples are checked with.  The name
   # must not start with PODMAN_COMPOSE_: podman-compose reads every such

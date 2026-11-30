@@ -666,6 +666,14 @@ heartbeat_handled(gpointer data)
 	return g_strcmp0(now, wait->before) != 0;
 }
 
+static gboolean
+no_leases(gpointer data)
+{
+	Fixture *fx = data;
+
+	return axis_worker_api_count_leases(fx->d->api) == 0;
+}
+
 static void
 test_fence_unanswered(Fixture *fx, gconstpointer data)
 {
@@ -696,7 +704,9 @@ test_fence_unanswered(Fixture *fx, gconstpointer data)
 	g_assert_true(wait_job_state(fx, id, "failed", AXIS_TEST_WAIT_MS));
 	wait_log(w, "its encoder is stopped and what it made is dropped", AXIS_TEST_WAIT_MS);
 	g_assert_true(axis_test_pump_until(scratch_empty, w, AXIS_TEST_WAIT_MS));
-	g_assert_cmpuint(axis_worker_api_count_leases(fx->d->api), ==, 0);
+	/* The lease goes when the daemon has handled the expiry, which on a
+	 * loaded machine is a moment after the job reads failed. */
+	g_assert_true(axis_test_pump_until(no_leases, fx, AXIS_TEST_WAIT_MS));
 	stand_still(fx, FALSE);
 	finish(fx, w, 0);
 }
