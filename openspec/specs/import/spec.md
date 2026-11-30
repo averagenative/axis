@@ -33,7 +33,7 @@ While a file is being placed it SHALL exist only under a temporary name that med
 - **THEN** no file under the final name exists and the temporary file is removed
 
 ### Requirement: An upgrade never leaves a title without a file
-When an import replaces a file, the new file SHALL be in place and verified before the old file is retired, and the old file SHALL be moved to a recycle folder and kept for the retention time.
+When an import replaces a file, the new file SHALL be in place and verified before the old file is retired, and the old file SHALL be moved to a recycle folder and kept for the retention time. The files of the library a decision replaces SHALL be recorded before the file that replaces them is placed, and a run taken up again after that file was placed (the film given its name, an episode's file published or linked) SHALL retire only those, and of those none that is kept by hand, or brought over and not let go of, without a tick for it or "import anyway" given against that. A file linked to the title since the decision (by a person, a migration, a scan) SHALL NOT be retired by such a run: it stays, and the import says so. An import decided before Axis recorded what it replaces SHALL retire nothing when it is taken up again, and SHALL say that an older file may remain beside the new one, which the Duplicates page lists.
 
 #### Scenario: Upgrade
 - **WHEN** a better file is imported for a film already in the library
@@ -42,6 +42,14 @@ When an import replaces a file, the new file SHALL be in place and verified befo
 #### Scenario: Upgrade fails
 - **WHEN** placing the new file fails
 - **THEN** the old file is still in the library
+
+#### Scenario: A file linked while the import waited
+- **WHEN** a run placed an import's file (a film given its name, an episode's file published or linked) and stopped, and a person links another file to the title, or keeps the old file by hand, before the import is taken up again
+- **THEN** the run taken up again leaves that file where it is, linked, and says why; what the decision named and is still the title's, and not kept by hand since, is retired as before
+
+#### Scenario: Decided before what it replaces was recorded
+- **WHEN** an import decided by an earlier version of Axis, which did not record the files it replaces, is taken up again after its file was placed
+- **THEN** nothing is retired, and the import says that an older file may remain beside the new one and that the Duplicates page lists it
 
 ### Requirement: Imported files are named so both media servers recognise them
 An imported film SHALL be placed in a folder named with its title, year and provider identifier, and its file SHALL carry that name with its quality and release group, with unsafe characters replaced by one documented rule and every name within the filesystem's length limit.

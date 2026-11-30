@@ -6721,6 +6721,109 @@ test_import_keeps_double(Fixture *fx, gconstpointer data)
 	}
 }
 
+/*
+ * Spec (import, A run taken up again retires only what its decision named;
+ * hunt-disk-safety, finding 2), for a series: an import whose episode file
+ * was published (rounds 0, 2) or linked (rounds 1, 3, 4) by a run that then
+ * stopped is taken up again.  Meanwhile a person linked another file to the
+ * episode (rounds 0, 1), the old file it was to replace became kept by hand
+ * (round 3), or the import was decided before Axis recorded what it replaces
+ * (round 4).  None of those is retired: each stays, the very file, linked,
+ * and the import says why.  Round 2 is the control: the old file the
+ * decision named is retired as before.
+ */
+static void
+test_import_resume_retires_what_was_decided(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *step;
+		gboolean     old_before;
+		const gchar *said;	/* NULL: the old file is retired */
+	} rounds[] = {
+		{ "published", FALSE, "after this import was decided" },
+		{ "linked", FALSE, "after this import was decided" },
+		{ "published", TRUE, NULL },
+		{ "linked", TRUE, "is kept by hand now" },
+		{ "linked", TRUE, "decided by an earlier version of Axis" }
+	};
+	static const gchar *const files[] = { ARRIVAL_FILE, NULL };
+	g_autofree gchar *dir = season_dir(fx, 1);
+	g_autofree gchar *series_dir = g_build_filename(fx->shows, SERIES_FOLDER, NULL);
+	g_autofree gchar *placed = g_build_filename(dir, "Harbour Lights (2024) - S01E01 - Arrival [WEB-DL 1080p][EAC3 5.1]"
+		"[x264]-NTb.mkv", NULL);
+	g_autofree gchar *old_path = g_build_filename(dir, "Harbour Lights (2024) - S01E01 [WEB-DL 720p].mkv", NULL);
+	g_autofree gchar *recycled = g_build_filename(fx->disk, ".axis-recycle", "series", SERIES_FOLDER, "Season 01",
+		"Harbour Lights (2024) - S01E01 [WEB-DL 720p].mkv", NULL);
+	gint64 series = add_series(fx);
+	gint64 arrival = episode_id(fx, series, 1, 1);
+	g_autofree gchar *one = g_strdup_printf("{%" G_GINT64_FORMAT "}", arrival);
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(rounds); i++) {
+		g_autofree gchar *release = g_strdup_printf("Harbour.Lights.S01E01.WEB-DL.Resume%u", i);
+		g_autofree gchar *ref = g_strdup_printf("nzo_resume%u", i);
+		g_autofree gchar *text = NULL;
+		gint64 old = 0;
+		gint64 import_id;
+		guint64 old_ino;
+
+		g_test_message("round %u: stopped at %s", i, rounds[i].step);
+		if (rounds[i].old_before)
+			old = linked_file(fx, series, "Harbour Lights (2024) - S01E01 [WEB-DL 720p].mkv", 64 * 1024, 7,
+				"webdl_720p", one);
+		write_download(fx, release, files);
+		import_id = request_import(fx, add_download(fx, series, release, ref, one));
+		hook_set(fx, rounds[i].step, NULL, AXIS_IMPORT_HOOK_CRASH, 1);
+		g_free(run_import_failing(fx, import_id));
+		hook_set(fx, NULL, NULL, AXIS_IMPORT_HOOK_GO, 0);
+		g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+		/* Meanwhile. */
+		if (!rounds[i].old_before)
+			old = linked_file(fx, series, "Harbour Lights (2024) - S01E01 [WEB-DL 720p].mkv", 64 * 1024, 7,
+				"webdl_720p", one);
+		if (i == 0 || i == 1)
+			exec(fx, "UPDATE series_file SET hand_how = 'linked', hand_by = 'root', hand_at = now() WHERE file_id = %"
+				G_GINT64_FORMAT, old);
+		if (i == 3)
+			exec(fx, "UPDATE series_file SET kept = true, hand_how = 'linked', hand_by = 'root', hand_at = now()"
+				" WHERE file_id = %" G_GINT64_FORMAT, old);
+		if (i == 4)
+			exec(fx, "UPDATE import_file SET replaces = NULL WHERE import_id = %" G_GINT64_FORMAT, import_id);
+		old_ino = inode_at(old_path);
+
+		assert_import(fx, import_id, "imported");
+		g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+		text = q(fx, "SELECT coalesce(reason_text, '') FROM import WHERE id = %" G_GINT64_FORMAT, import_id);
+		if (rounds[i].said == NULL) {
+			/* What the decision named is retired, as before. */
+			g_assert_false(g_file_test(old_path, G_FILE_TEST_EXISTS));
+			g_assert_cmpuint(inode_at(recycled), ==, old_ino);
+			assert_qf(fx, "1", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT
+				" AND state = 'kept'", import_id);
+			assert_qf(fx, "0", "SELECT count(*) FROM series_file WHERE file_id = %" G_GINT64_FORMAT, old);
+			g_assert_cmpint(g_unlink(recycled), ==, 0);
+		} else {
+			/* Where it was, the very file, linked to the episode. */
+			g_assert_cmpuint(inode_at(old_path), ==, old_ino);
+			assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE file_id = %" G_GINT64_FORMAT
+				" AND episode_id = %" G_GINT64_FORMAT, old, arrival);
+			assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT, import_id);
+			assert_contains(text, rounds[i].said);
+			assert_contains(text, "Duplicates page");
+			g_assert_cmpint(g_unlink(old_path), ==, 0);
+		}
+		g_assert_cmpuint(count_hidden(fx->shows), ==, 0);
+		/* For the next round: the library as it was. */
+		g_assert_cmpint(g_unlink(placed), ==, 0);
+		g_assert_cmpint(g_rmdir(dir), ==, 0);
+		g_assert_cmpint(g_rmdir(series_dir), ==, 0);
+		exec(fx, "DELETE FROM import_recycle");
+		exec(fx, "DELETE FROM series_file");
+		exec(fx, "DELETE FROM library_file WHERE root_id = %" G_GINT64_FORMAT, fx->root_id);
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -6766,6 +6869,7 @@ main(int argc, char **argv)
 	ADD("/tv/import/blocked", test_import_blocked);
 	ADD("/tv/import/upgrade", test_import_upgrade);
 	ADD("/tv/import/keeps-double", test_import_keeps_double);
+	ADD("/tv/import/resume-retires-what-was-decided", test_import_resume_retires_what_was_decided);
 	ADD("/tv/import/upgrade-of-a-brought-file", test_upgrade_of_brought);
 	ADD("/tv/import/pack-over-brought-files", test_pack_over_brought);
 	ADD("/tv/hand-grab-import", test_hand_grab_import);

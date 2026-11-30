@@ -132,6 +132,10 @@ typedef struct
 	gchar                 *film_name;	/* its final name */
 	guint64                film_inode;
 	gboolean               film_upgrade;	/* recorded by an earlier run */
+	/* (nullable) A film placed by an earlier run: the library files its
+	 * decision replaces (import_file.replaces); NULL when not recorded (an
+	 * import decided before 0094_import_replaces.sql). */
+	GArray                *film_replaces;
 	gint64                 film_library_id;
 	GString               *notes;	/* what went wrong but did not stop it */
 	guint                  recycled;
@@ -245,6 +249,7 @@ run_clear(Run *run)
 	if (run->made != NULL)
 		g_array_unref(run->made);
 	g_free(run->film_name);
+	g_clear_pointer(&run->film_replaces, g_array_unref);
 	if (run->notes != NULL)
 		g_string_free(run->notes, TRUE);
 	axis_import_units_verdict_clear(&run->units);
@@ -840,6 +845,10 @@ typedef struct
 	gint64   library_file_id;
 	gint64   dest_dir_inode;	/* the folder's, when the temporary name was made; 0: not recorded */
 	gboolean verified;		/* a copy, read back and found the same (its checksum recorded) */
+	/* (nullable) The library files its decision replaces (import_file.replaces,
+	 * recorded before it was placed); NULL: not recorded (decided before
+	 * 0094_import_replaces.sql). */
+	GArray  *replaces;
 } Placed;
 
 static void
@@ -854,6 +863,7 @@ placed_free(gpointer data)
 	g_free(p->temp_name);
 	g_free(p->step);
 	g_free(p->mode);
+	g_clear_pointer(&p->replaces, g_array_unref);
 	g_free(p);
 }
 
@@ -870,7 +880,8 @@ load_placed(
 
 	params[0] = id;
 	if (!axis_db_pool_exec(run->self->pool, "SELECT id, role, path, dest_dir, dest_name, temp_name, temp_inode, step,"
-	        " mode, dest_inode, replaced_inode, inode, library_file_id, dest_dir_inode, checksum IS NOT NULL"
+	        " mode, dest_inode, replaced_inode, inode, library_file_id, dest_dir_inode, checksum IS NOT NULL,"
+	        " array_to_string(replaces, ',')"
 	        " FROM import_file WHERE import_id = $1::bigint AND role IS NOT NULL ORDER BY role <> 'film', position", 1,
 	        params, &rows, error))
 		return NULL;
@@ -893,6 +904,8 @@ load_placed(
 		axis_db_result_get_int64(rows, i, 12, &p->library_file_id);
 		axis_db_result_get_int64(rows, i, 13, &p->dest_dir_inode);
 		p->verified = g_strcmp0(axis_db_result_get_text(rows, i, 14), "t") == 0;
+		if (!axis_db_result_is_null(rows, i, 15))
+			p->replaces = axis_import_file_ids(axis_db_result_get_text(rows, i, 15));
 		g_ptr_array_add(placed, p);
 	}
 	return placed;
@@ -3748,6 +3761,139 @@ retire_list(
 	return step(run, "retired", 0, error);
 }
 
+/* The library files @replace (AxisImportExisting) names, recorded on the
+ * row @row of the file that replaces them before it is placed
+ * (import_file.replaces): a run taken up after that file was placed retires
+ * these and no other (resumed_retires()).  A file that also holds an episode
+ * outside what is placed is not among them (retire_list() leaves it). */
+static gboolean
+record_replaces(
+	Run        *run,
+	gint64      row,
+	GPtrArray  *replace,
+	GError    **error
+){
+	g_autoptr(GString) ids = g_string_new("{");
+	g_autofree gchar *id = axis_import_int_text(row);
+	const gchar *params[2];
+	guint n = 0;
+	guint i;
+
+	if (row <= 0)
+		return TRUE;
+	for (i = 0; replace != NULL && i < replace->len && n < 1000; i++) {
+		const AxisImportExisting *e = g_ptr_array_index(replace, i);
+
+		if (e->also != NULL || e->library_file_id <= 0)
+			continue;
+		g_string_append_printf(ids, "%s%" G_GINT64_FORMAT, n > 0 ? "," : "", e->library_file_id);
+		n++;
+	}
+	g_string_append_c(ids, '}');
+	params[0] = id;
+	params[1] = ids->str;
+	return axis_db_pool_exec(run->self->pool, "UPDATE import_file SET replaces = $2::bigint[] WHERE id = $1::bigint", 2,
+		params, NULL, error);
+}
+
+/* Whether a person ticked @id to be replaced for this import (the grab's
+ * ticks, or those of the files assigned by hand). */
+static gboolean
+resume_ticked(
+	Run    *run,
+	gint64  id
+){
+	const GArray *ticked = run->target != NULL ? run->target->grab_ticked : NULL;
+	guint i;
+	guint k;
+
+	for (i = 0; ticked != NULL && i < ticked->len; i++) {
+		if (g_array_index(ticked, gint64, i) == id)
+			return TRUE;
+	}
+	for (i = 0; run->assigned != NULL && i < run->assigned->len; i++) {
+		const AxisImportAssigned *hand = g_ptr_array_index(run->assigned, i);
+
+		for (k = 0; hand->replaces != NULL && k < hand->replaces->len; k++) {
+			if (g_array_index(hand->replaces, gint64, k) == id)
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/*
+ * What a run taken up after the file was placed (the film given its name, an
+ * episode's file published or linked by an earlier run) retires: of
+ * @current (AxisImportExisting: the title's files as they are now), only
+ * those the decision recorded (@recorded, library file ids), and of those
+ * none that is kept by hand (or brought over and not let go of) now without
+ * a tick for it or "import anyway" given against that.  A file linked to
+ * the title since the decision (by a person, a migration, a scan) is never
+ * retired here: it stays beside the new file, and so does every other file
+ * left, each said.  @recorded %NULL: the import was decided before Axis
+ * recorded that (0094_import_replaces.sql), and nothing is retired; the
+ * import says a duplicate may remain.  The placed file itself (@new_id, or
+ * the inode @new_inode) is never among them, nor said.  @what: "the movie",
+ * "S01E02".  The elements are @current's (borrowed).
+ */
+static GPtrArray *
+resumed_retires(
+	Run           *run,
+	GPtrArray     *current,
+	const GArray  *recorded,
+	gint64         new_id,
+	guint64        new_inode,
+	const gchar   *what
+){
+	GPtrArray *out = g_ptr_array_new();
+	gboolean unrecorded = FALSE;
+	guint i;
+	guint k;
+
+	for (i = 0; current != NULL && i < current->len; i++) {
+		AxisImportExisting *e = g_ptr_array_index(current, i);
+		g_autofree gchar *shown = NULL;
+		gboolean named = FALSE;
+		AxisLibraryRelease refusal;
+
+		if ((new_id > 0 && e->library_file_id == new_id) || (new_inode > 0 && (guint64)e->inode == new_inode))
+			continue;
+		/* One that also holds another episode: retire_list() leaves it, and
+		 * says why. */
+		if (e->also != NULL) {
+			g_ptr_array_add(out, e);
+			continue;
+		}
+		if (recorded == NULL) {
+			unrecorded = TRUE;
+			continue;
+		}
+		for (k = 0; k < recorded->len && !named; k++)
+			named = g_array_index(recorded, gint64, k) == e->library_file_id;
+		shown = axis_library_name_display(e->rel_path);
+		if (!named) {
+			note(run, "%s was linked to %s after this import was decided, and stays in the library beside the new file "
+				"(the Duplicates page lists it).", shown != NULL ? shown : "A file", what);
+			continue;
+		}
+		refusal = axis_library_release_may_replace(FALSE, e->kept, e->kept_from != NULL);
+		if (axis_library_release_needs_tick(refusal) && !resume_ticked(run, e->library_file_id) &&
+		    !axis_import_overridden(run->overrides, "kept_by_hand")) {
+			note(run, "%s is %s now, and stays in the library beside the new file (the Duplicates page lists it).",
+				shown != NULL ? shown : "The old file", refusal == AXIS_LIBRARY_RELEASE_BROUGHT ? "brought over and "
+				"not upgraded automatically" : "kept by hand");
+			continue;
+		}
+		g_ptr_array_add(out, e);
+	}
+	if (unrecorded)
+		note(run, "This import was decided by an earlier version of Axis, which did not record which files it replaces, "
+			"so nothing was retired when it was taken up again: an older file of %s may remain beside the new one (the "
+			"Duplicates page lists it).", what);
+	return out;
+}
+
 static gboolean
 retire_old(
 	Run     *run,
@@ -4879,7 +5025,8 @@ reload_film(
 
 	params[0] = id;
 	if (!axis_db_pool_exec(run->self->pool, "SELECT f.id, f.dest_dir, f.dest_name, f.dest_inode, f.mode, i.mode_text,"
-	        " i.quality, i.quality_text, i.upgrade FROM import_file f JOIN import i ON i.id = f.import_id"
+	        " i.quality, i.quality_text, i.upgrade, array_to_string(f.replaces, ',')"
+	        " FROM import_file f JOIN import i ON i.id = f.import_id"
 	        " WHERE f.import_id = $1::bigint AND f.role = 'film' AND f.step IN ('published', 'swapped') LIMIT 1", 1,
 	        params, &row, error))
 		return FALSE;
@@ -4905,6 +5052,9 @@ reload_film(
 		run->verdict.quality = AXIS_QUALITY_UNKNOWN;
 	run->verdict.quality_text = g_strdup(axis_db_result_get_text(row, 0, 7));
 	run->film_upgrade = g_strcmp0(axis_db_result_get_text(row, 0, 8), "t") == 0;
+	g_clear_pointer(&run->film_replaces, g_array_unref);
+	if (!axis_db_result_is_null(row, 0, 9))
+		run->film_replaces = axis_import_file_ids(axis_db_result_get_text(row, 0, 9));
 	{
 		g_autofree gchar *ext = axis_import_extension(run->film_name, strlen(run->film_name));
 
@@ -5609,6 +5759,7 @@ run_units(
 		gint64 library_id = 0;
 		guint64 inode = 0;
 		gint dir = -1;
+		gboolean resumed = FALSE;
 
 		if (cancelled(run, error))
 			return FALSE;
@@ -5617,10 +5768,14 @@ run_units(
 			continue;
 		}
 		if (p != NULL && p->library_file_id > 0 && p->dest_dir != NULL && p->dest_name != NULL) {
-			/* Done by an earlier run: what it replaced is retired, its
-			 * subtitles placed, if that run did not get so far. */
+			/* Done by an earlier run: what its decision replaced is
+			 * retired, its subtitles placed, if that run did not get so
+			 * far.  Only what the decision recorded: a file linked since
+			 * stays (resumed_retires()). */
 			g_autoptr(GString) name = NULL;
-			g_autoptr(GPtrArray) retire = retirable(run, plan);
+			g_autoptr(GPtrArray) candidates = retirable(run, plan);
+			g_autoptr(GPtrArray) retire = resumed_retires(run, candidates, p->replaces, p->library_file_id,
+				(guint64)MAX(p->dest_inode, 0), plan->unit->label);
 
 			dir = open_dest_dir(run, p->dest_dir, &local);
 			if (dir >= 0 && axis_library_name_decode(p->dest_name, &name)) {
@@ -5637,8 +5792,11 @@ run_units(
 			continue;
 		}
 		if (p != NULL && g_strcmp0(p->step, "published") == 0 && p->dest_dir != NULL && p->dest_name != NULL) {
-			/* Published by an earlier run that died before linking it. */
+			/* Published by an earlier run that died before linking it: what
+			 * its decision replaced is retired, after the link. */
 			g_autoptr(GString) name = NULL;
+
+			resumed = TRUE;
 
 			dir = open_dest_dir(run, p->dest_dir, &local);
 			if (dir < 0 || !axis_library_name_decode(p->dest_name, &name)) {
@@ -5661,6 +5819,12 @@ run_units(
 				g_clear_error(&local);
 				failed++;
 				continue;
+			}
+			/* What this decision replaces, recorded before the file is
+			 * placed: a run taken up after that retires these alone. */
+			if (!record_replaces(run, plan->found->row_id, plan->upgrade ? plan->unit->existing : NULL, error)) {
+				axis_import_name_clear(&name);
+				return FALSE;
 			}
 			if (!place_unit(run, plan, &name, &dir, &dest_dir, &inode, &local)) {
 				axis_import_name_clear(&name);
@@ -5691,9 +5855,21 @@ run_units(
 			axis_import_name_clear(&name);
 		}
 		/* In place: the rest only adds to the library. */
-		if (!link_unit(run, plan, dir, dest_dir, file_name, &library_id, error) ||
-		    (plan->upgrade && !retire_list(run, plan->unit->existing, library_id, error)) ||
-		    !place_unit_subtitles(run, plan, dir, dest_dir, file_name, placed, error)) {
+		if (!link_unit(run, plan, dir, dest_dir, file_name, &library_id, error)) {
+			close(dir);
+			return FALSE;
+		}
+		{
+			g_autoptr(GPtrArray) recorded = resumed ? resumed_retires(run, plan->unit->existing, p->replaces, library_id,
+				(guint64)MAX(p->dest_inode, 0), plan->unit->label) : NULL;
+
+			if ((recorded != NULL ? recorded->len > 0 : plan->upgrade) &&
+			    !retire_list(run, recorded != NULL ? recorded : plan->unit->existing, library_id, error)) {
+				close(dir);
+				return FALSE;
+			}
+		}
+		if (!place_unit_subtitles(run, plan, dir, dest_dir, file_name, placed, error)) {
 			close(dir);
 			return FALSE;
 		}
@@ -6185,16 +6361,16 @@ axis_import_run(
 				run.verdict.replace = g_ptr_array_new();
 			g_ptr_array_set_size(run.verdict.replace, 0);
 			{
+				/* What it replaces: what its decision recorded, of the
+				 * title's files now, but not the new one (linked already
+				 * when the earlier run died after that); a file linked
+				 * since stays (resumed_retires()). */
+				g_autoptr(GPtrArray) recorded = resumed_retires(&run, run.target->existing, run.film_replaces, 0,
+					run.film_inode, "the movie");
 				guint i;
 
-				/* What it replaces: the title's files, but not the new one
-				 * (linked already when the earlier run died after that). */
-				for (i = 0; i < run.target->existing->len; i++) {
-					AxisImportExisting *e = g_ptr_array_index(run.target->existing, i);
-
-					if ((guint64)e->inode != run.film_inode)
-						g_ptr_array_add(run.verdict.replace, e);
-				}
+				for (i = 0; i < recorded->len; i++)
+					g_ptr_array_add(run.verdict.replace, g_ptr_array_index(recorded, i));
 			}
 			run.verdict.upgrade = run.film_upgrade || run.verdict.replace->len > 0;
 		}
@@ -6207,6 +6383,10 @@ axis_import_run(
 			ok = TRUE;
 			goto out;
 		}
+		/* What this decision replaces, recorded before the film is placed:
+		 * a run taken up after that retires these alone. */
+		if (!record_replaces(&run, run.film_row, run.verdict.upgrade ? run.verdict.replace : NULL, error))
+			goto out;
 		if (!choose_mode(&run, &go, error))
 			goto out;
 		if (!go) {

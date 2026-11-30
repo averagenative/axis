@@ -711,6 +711,7 @@ column	import_file.position	type=integer	null=no	default=	identity=	generated=
 column	import_file.probe_text	type=text	null=yes	default=	identity=	generated=
 column	import_file.reasons	type=jsonb	null=no	default='[]'::jsonb	identity=	generated=
 column	import_file.replaced_inode	type=bigint	null=yes	default=	identity=	generated=
+column	import_file.replaces	type=bigint[]	null=yes	default=	identity=	generated=
 column	import_file.role	type=text	null=yes	default=	identity=	generated=
 column	import_file.size	type=bigint	null=yes	default=	identity=	generated=
 column	import_file.source_ctime_ns	type=bigint	null=yes	default=	identity=	generated=
@@ -2077,6 +2078,7 @@ constraint	import_file.import_file_library_file_id_fkey	type=foreign key	columns
 constraint	import_file.import_file_mode	type=check	definition=CHECK mode IS NULL OR mode = ANY ARRAY['hardlink'::text, 'copy'::text, 'move'::text, 'move_copy'::text]	deferrable=no	valid=yes
 constraint	import_file.import_file_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	import_file.import_file_position	type=unique	columns=import_id, position	nulls=distinct	deferrable=no	valid=yes
+constraint	import_file.import_file_replaces	type=check	definition=CHECK replaces IS NULL OR cardinalityreplaces <= 1000	deferrable=no	valid=yes
 constraint	import_file.import_file_role	type=check	definition=CHECK role IS NULL OR role = ANY ARRAY['film'::text, 'subtitle'::text, 'extra'::text, 'episode'::text]	deferrable=no	valid=yes
 constraint	import_file.import_file_source_state	type=check	definition=CHECK source_state IS NULL OR source_state = ANY ARRAY['moved'::text, 'pending'::text, 'deleted'::text, 'gone'::text, 'kept'::text]	deferrable=no	valid=yes
 constraint	import_file.import_file_step	type=check	definition=CHECK step IS NULL OR step = ANY ARRAY['temp'::text, 'published'::text, 'swapped'::text]	deferrable=no	valid=yes

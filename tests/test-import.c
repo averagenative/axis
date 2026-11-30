@@ -2874,6 +2874,85 @@ test_upgrade_crash(Fixture *fx, gconstpointer data)
 	}
 }
 
+/*
+ * Spec (import, A run taken up again retires only what its decision named;
+ * hunt-disk-safety, finding 2): an import whose film was given its name (or
+ * linked) by a run that then stopped is taken up again.  Meanwhile a file
+ * was linked to the movie (round 0, by a person), or the old file it was to
+ * replace became kept by hand (round 1), or the import was decided before
+ * Axis recorded what it replaces (round 2).  The run taken up again retires
+ * none of them: each stays where it was, the very file, still linked, and
+ * the import says why.
+ */
+static void
+test_resume_retires_what_was_decided(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *step;
+		gboolean     old_before;
+		const gchar *said;
+	} rounds[] = {
+		{ "published", FALSE, "after this import was decided" },
+		{ "linked", TRUE, "is kept by hand now" },
+		{ "linked", TRUE, "decided by an earlier version of Axis" }
+	};
+	g_autofree gchar *folder = g_build_filename(fx->films, HEARTH_FOLDER, NULL);
+	g_autofree gchar *old_path = hearth_path(fx, OLD_FILE);
+	g_autofree gchar *placed = hearth_path(fx, HEARTH_FILE);
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(rounds); i++) {
+		g_autofree gchar *ref = g_strdup_printf("rd-%u", i);
+		g_autofree gchar *text = NULL;
+		guint64 old_ino;
+		gint64 old_id;
+		gint64 movie;
+		gint64 id;
+
+		g_test_message("round %u: stopped at %s", i, rounds[i].step);
+		exec(fx, "DELETE FROM movie");
+		movie = add_film(fx, "107");
+		if (rounds[i].old_before)
+			old_hearth(fx, movie);
+		id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, ref, NULL);
+		hook_at(fx, rounds[i].step, AXIS_IMPORT_HOOK_CRASH);
+		g_free(run_failing(fx, id));
+		hook_reset(fx);
+		g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+		/* Meanwhile. */
+		if (i == 0)
+			old_hearth(fx, movie);
+		{
+			g_autofree gchar *found = q(fx, "SELECT id FROM library_file WHERE rel_path LIKE '%%-OLD.mkv'");
+
+			g_assert_nonnull(found);
+			old_id = g_ascii_strtoll(found, NULL, 10);
+		}
+		if (i == 1)
+			exec(fx, "UPDATE movie_file SET kept = true, hand_how = 'linked', hand_by = 'root', hand_at = now()"
+				" WHERE file_id = %" G_GINT64_FORMAT, old_id);
+		if (i == 2)
+			exec(fx, "UPDATE import_file SET replaces = NULL WHERE import_id = %" G_GINT64_FORMAT, id);
+		old_ino = (guint64)stat_of(old_path).st_ino;
+
+		g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+		/* The old file where it was, the very file, linked to the movie;
+		 * nothing went to the recycle folder. */
+		g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+		g_assert_cmpuint((guint64)stat_of(old_path).st_ino, ==, old_ino);
+		assert_qf(fx, "1", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT " AND file_id = %"
+			G_GINT64_FORMAT, movie, old_id);
+		assert_qf(fx, "2", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, movie);
+		assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT, id);
+		g_assert_cmpuint(count_names(fx->films, ".axis-"), ==, 0);
+		text = q(fx, "SELECT coalesce(reason_text, '') FROM import WHERE id = %" G_GINT64_FORMAT, id);
+		assert_contains(text, rounds[i].said);
+		assert_contains(text, "Duplicates page");
+		clear_film(fx, folder);
+	}
+}
+
 /* After an upgrade of Hearth whose old film was @old_ino: the new film and
  * its subtitle in place, each old file in the recycle folder once and
  * recorded there (kept, its time counted), none indexed at its old place,
@@ -7592,6 +7671,7 @@ main(int argc, char **argv)
 	ADD("/import/upgrade-never", test_upgrade_never);
 	ADD("/import/same-name", test_same_name);
 	ADD("/import/upgrade-crash", test_upgrade_crash);
+	ADD("/import/resume-retires-what-was-decided", test_resume_retires_what_was_decided);
 	ADD("/import/retire-record-lost", test_retire_record_lost);
 	ADD("/import/retire-record-answer-lost", test_retire_record_answer_lost);
 	ADD("/import/relink-lost", test_relink_lost);
