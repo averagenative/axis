@@ -6,6 +6,7 @@
  *                           reasons, the blocklist, the stored searches,
  *                           pacing
  *   axis-acquire-search.c   the search-and-grab job, the manual grab
+ *   axis-acquire-ids.c      the identifiers an indexer states on a release
  *   axis-acquire-hand.c     a manual search's groups, and what a grab by
  *                           hand would do
  *   axis-acquire-follow.c   the follow-up of grabs

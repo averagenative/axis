@@ -22,7 +22,8 @@
  *       fixed rule's, recorded with the user
  *   4.9 (half) every action is in the film's history with the user
  * Also: an uncertain send counts as in flight; a film follows its title
- * through a metadata merge.
+ * through a metadata merge; an identifier the indexer states settles a name
+ * two films fit, or rules the release out (match-by-stated-identifier).
  */
 
 #ifndef _GNU_SOURCE
@@ -821,12 +822,14 @@ test_end_to_end(Fixture *fx, gconstpointer data)
 }
 
 /* What the native indexer answers to every search from now on: the same
- * releases as a Newznab feed, each file by t=get on the indexer. */
+ * releases as a Newznab feed, each file by t=get on the indexer, and each
+ * with the TMDb identifier @tmdb gives it (nullable; 0: none). */
 static void
-set_native_releases(
-	Fixture   *fx,
-	const Rel *rels,
-	guint      n
+set_native_releases_ids(
+	Fixture      *fx,
+	const Rel    *rels,
+	const gint64 *tmdb,
+	guint         n
 ){
 	g_autoptr(GString) items = g_string_new(NULL);
 	g_autofree gchar *feed = NULL;
@@ -840,11 +843,23 @@ set_native_releases(
 			"<enclosure url=\"@FILES@@BASE@/api?t=get&amp;id=nzb-r%u&amp;apikey=@KEY@\" length=\"%" G_GINT64_FORMAT
 			"\" type=\"application/x-nzb\"/><newznab:attr name=\"category\" value=\"2040\"/>"
 			"<newznab:attr name=\"size\" value=\"%" G_GINT64_FORMAT "\"/><newznab:attr name=\"imdb\" value=\"%07"
-			G_GINT64_FORMAT "\"/></item>", r->title, i, i, r->size, r->size, r->imdb);
+			G_GINT64_FORMAT "\"/>", r->title, i, i, r->size, r->size, r->imdb);
+		if (tmdb != NULL && tmdb[i] > 0)
+			g_string_append_printf(items, "<newznab:attr name=\"tmdbid\" value=\"%" G_GINT64_FORMAT "\"/>", tmdb[i]);
+		g_string_append(items, "</item>");
 	}
 	feed = axis_test_newznab_feed(items->str, 40, 5000, 2, 100);
 	axis_test_newznab_set_search(fx->nzb, NULL, feed);
 	axis_test_db_exec(fx->t->db, "UPDATE indexer_search SET expires_at = now() - interval '1 second'");
+}
+
+static void
+set_native_releases(
+	Fixture   *fx,
+	const Rel *rels,
+	guint      n
+){
+	set_native_releases_ids(fx, rels, NULL, n);
 }
 
 /* add-indexer-newznab task 4.7; spec: Without Prowlarr: a native Usenet
@@ -967,7 +982,9 @@ test_never_grabbed(Fixture *fx, gconstpointer data)
 {
 	static const Rel rels[] = {
 		{ RELOADED, "usenet", 12000000000, RELOADED_IMDB, NULL },
-		{ "The.Mazework.1080p.BluRay.x264-NOYEAR", "usenet", 12000000000, MAZEWORK_IMDB, NULL },
+		/* (No identifier: one of the film's own would settle it, as
+		 * test_stated_identifier() shows.) */
+		{ "The.Mazework.1080p.BluRay.x264-NOYEAR", "usenet", 12000000000, 0, NULL },
 		{ "The.Mazework.1999.1080p.BluRay.x264-BLOCKED", "usenet", 12000000000, MAZEWORK_IMDB, NULL },
 		{ "The.Mazework.1999.1080p.BluRay.x264-OTHERID", "usenet", 12000000000, 9999999, NULL }
 	};
@@ -1221,6 +1238,192 @@ test_same_name_searched(Fixture *fx, gconstpointer data)
 		}
 	}
 	g_assert_cmpuint(seen, ==, 3);
+}
+
+/* A film of a TMDb search's results named The Tin Meridian, as TMDb gives
+ * it. */
+#define TIN_RESULT(id, date, language) "{\"adult\":false,\"id\":" id ",\"original_language\":\"" language "\"," \
+	"\"original_title\":\"The Tin Meridian\",\"overview\":\"A made-up film.\",\"release_date\":\"" date "\"," \
+	"\"title\":\"The Tin Meridian\"}"
+
+#define TIN_SAME  "The.Tin.Meridian.2026.1080p.WEB-DL.DDP5.1.H.264-SAME"
+#define TIN_NOID  "The.Tin.Meridian.2026.1080p.BluRay.x264-NOID"
+#define TIN_OTHER "The.Tin.Meridian.2026.720p.WEB-DL.x264-OTHER"
+#define TIN_ELSE  "The.Tin.Meridian.2026.1080p.WEB-DL.x264-ELSE"
+#define TIN_YEAR  "The.Tin.Meridian.1987.1080p.BluRay.x264-YEAR"
+#define TIN_NAME  "The.Copper.Meridian.2026.1080p.WEB-DL.x264-NAME"
+#define TIN_PROG  "The.Tin.Meridian.2026.1080p.WEB-DL.x264-PROG.exe"
+#define TIN_UHD   "The.Tin.Meridian.2026.2160p.UHD.BluRay.x265-UHD"
+
+/* What the latest search of @cause stored of @name: "accepted|match|the
+ * code of its first reason". */
+static gchar *
+verdict_of(
+	Fixture     *fx,
+	const gchar *cause,
+	const gchar *name
+){
+	return q(fx, "SELECT c.accepted || '|' || c.match || '|' || coalesce(c.reasons->0->>'c', '') FROM movie_candidate c"
+		" WHERE c.name = '%s' AND c.search_id = (SELECT max(id) FROM movie_search WHERE cause = '%s')", name, cause);
+}
+
+/* Its match_text, the same way. */
+static gchar *
+match_text_of(
+	Fixture     *fx,
+	const gchar *cause,
+	const gchar *name
+){
+	return q(fx, "SELECT c.match_text FROM movie_candidate c WHERE c.name = '%s' AND c.search_id = (SELECT max(id) FROM"
+		" movie_search WHERE cause = '%s')", name, cause);
+}
+
+/*
+ * match-by-stated-identifier.  Spec (release-parsing): "An identifier the
+ * indexer states on a release settles its title", scenarios "Two films of
+ * one name and year", "The other film's identifier", "Another identifier",
+ * "No identifier", "A name of another title", "Settled and still a
+ * program".  Found on a real search: a film with TMDb and IMDb identifiers,
+ * and another film of the same name and year in another language, in the
+ * store only because a title search listed it (by TMDb's identifier alone);
+ * every release was ruled out as "2 titles fit", though the indexer stated
+ * the film's IMDb identifier on most of them (Newznab's imdb attribute).
+ * Here with the real TMDb provider against a fake TMDb and a native Newznab
+ * indexer (made-up films): the film's own identifier settles the name, in a
+ * manual search and in an automatic one, which grabs it; the other film's
+ * identifier, or another of the kind, rules the release out with its own
+ * reason; no identifier stays ambiguous; and the identifier never overrides
+ * a name that is another title's or no title's, a fixed rule, or the
+ * profile.
+ */
+static void
+test_stated_identifier(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = {
+		{ TIN_SAME, "usenet", 6000000000, 900001, NULL },
+		{ TIN_NOID, "usenet", 12000000000, 0, NULL },
+		{ TIN_OTHER, "usenet", 3000000000, 0, NULL },
+		{ TIN_ELSE, "usenet", 6000000000, 900009, NULL },
+		{ TIN_YEAR, "usenet", 12000000000, 900001, NULL },
+		{ TIN_NAME, "usenet", 6000000000, 900001, NULL },
+		{ TIN_PROG, "usenet", 6000000000, 900001, NULL },
+		{ TIN_UHD, "usenet", 40000000000, 900001, NULL }
+	};
+	/* The TMDb identifiers stated: the other film's on one. */
+	static const gint64 tmdb[] = { 0, 0, 7012, 0, 0, 0, 0, 0 };
+	static const gchar *const causes[] = { "list", "scheduled" };
+	static const gchar search_json[] = "{\"page\":1,\"results\":[" TIN_RESULT("7011", "2026-03-06", "en") ","
+		TIN_RESULT("7012", "2026-05-22", "fr") "," TIN_RESULT("7013", "1987-09-11", "en")
+		"],\"total_pages\":1,\"total_results\":3}";
+	static const gchar film_json[] = "{\"adult\":false,\"id\":7011,\"imdb_id\":\"tt0900001\",\"original_language\":"
+		"\"en\",\"original_title\":\"The Tin Meridian\",\"overview\":\"A made-up film.\",\"release_date\":"
+		"\"2026-03-06\",\"runtime\":120,\"status\":\"Released\",\"title\":\"The Tin Meridian\",\"external_ids\":"
+		"{\"imdb_id\":\"tt0900001\"},\"release_dates\":{\"results\":[{\"iso_3166_1\":\"US\",\"release_dates\":"
+		"[{\"certification\":\"\",\"release_date\":\"2026-03-06T00:00:00.000Z\",\"type\":3}]}]}}";
+	g_autoptr(GBytes) search_body = g_bytes_new_static(search_json, strlen(search_json));
+	g_autoptr(GBytes) film_body = g_bytes_new_static(film_json, strlen(film_json));
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *grabbed = NULL;
+	AxisMetaSearchAnswer found;
+	AxisMovieSearchReport report;
+	AxisMovieSpec spec;
+	gint64 film = 0;
+	gint64 movie = 0;
+	guint k;
+	guint i;
+
+	g_assert_nonnull(fx->tmdb);
+	axis_test_plex_route_full(fx->tmdb, "/3/search/movie", 200, "application/json", search_body, NULL);
+	axis_test_plex_route_full(fx->tmdb, "/3/movie/7011", 200, "application/json", film_body, NULL);
+
+	/* The owner's title search keeps every film of the name; the film is
+	 * added by its record. */
+	memset(&found, 0, sizeof(found));
+	g_assert_true(axis_meta_search(fx->meta, "tmdb", AXIS_META_KIND_FILM, "the tin meridian", 0, 5000, &found,
+		&error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(found.titles->len, ==, 3);
+	for (i = 0; i < found.titles->len; i++) {
+		const AxisMetaTitle *title = g_ptr_array_index(found.titles, i);
+
+		if (g_strcmp0(title->provider_id, "7011") == 0)
+			film = title->id;
+	}
+	axis_meta_search_answer_clear(&found);
+	g_assert_cmpint(film, >, 0);
+	memset(&spec, 0, sizeof(spec));
+	spec.title_id = film;
+	spec.root_id = fx->root_id;
+	spec.monitored = TRUE;
+	spec.availability = AXIS_MOVIE_RELEASED;
+	spec.user = "root";
+	g_assert_true(axis_movies_add(fx->movies, &spec, &movie, &error));
+	g_assert_no_error(error);
+	G_STATIC_ASSERT(G_N_ELEMENTS(tmdb) == G_N_ELEMENTS(rels));
+	set_native_releases_ids(fx, rels, tmdb, G_N_ELEMENTS(rels));
+
+	/* A manual search lists, an automatic one grabs: the same verdicts. */
+	for (k = 0; k < G_N_ELEMENTS(causes); k++) {
+		g_autofree gchar *text = NULL;
+		g_autofree gchar *verdict = NULL;
+
+		report = search(fx, movie, causes[k]);
+		g_assert_true(report.searched);
+		g_assert_cmpstr(report.outcome, ==, k == 0 ? "listed" : "grabbed");
+		assert_qf(fx, "3|8", "SELECT n_compared || '|' || n_found FROM movie_search WHERE cause = '%s'", causes[k]);
+
+		/* The film's own IMDb identifier: this film, and the reason says the
+		 * identifier decided it. */
+		verdict = verdict_of(fx, causes[k], TIN_SAME);
+		g_assert_cmpstr(verdict, ==, "true|match|");
+		text = match_text_of(fx, causes[k], TIN_SAME);
+		g_assert_cmpstr(text, ==, "2 titles fit: 'The Tin Meridian' (2026), 'The Tin Meridian' (2026); its indexer says "
+			"it is this movie (IMDb tt0900001), and that decided it");
+		g_clear_pointer(&verdict, g_free);
+		g_clear_pointer(&text, g_free);
+		/* None: as before, ambiguous. */
+		verdict = verdict_of(fx, causes[k], TIN_NOID);
+		g_assert_cmpstr(verdict, ==, "false|ambiguous|ambiguous");
+		g_clear_pointer(&verdict, g_free);
+		/* The other film's TMDb identifier: not this film, that one named. */
+		verdict = verdict_of(fx, causes[k], TIN_OTHER);
+		g_assert_cmpstr(verdict, ==, "false|none|no_match");
+		text = match_text_of(fx, causes[k], TIN_OTHER);
+		g_assert_cmpstr(text, ==, "its indexer says it is TMDb 7012, which is 'The Tin Meridian' (2026), another movie "
+			"than this one (TMDb 7011)");
+		g_clear_pointer(&verdict, g_free);
+		g_clear_pointer(&text, g_free);
+		/* Any other IMDb identifier: not this film. */
+		verdict = verdict_of(fx, causes[k], TIN_ELSE);
+		g_assert_cmpstr(verdict, ==, "false|none|no_match");
+		text = match_text_of(fx, causes[k], TIN_ELSE);
+		g_assert_cmpstr(text, ==, "its indexer says it is IMDb tt0900009, another movie than this one (IMDb "
+			"tt0900001)");
+		g_clear_pointer(&verdict, g_free);
+		g_clear_pointer(&text, g_free);
+		/* The film's own identifier on a name that is another film's, or no
+		 * film's: the name stands. */
+		verdict = verdict_of(fx, causes[k], TIN_YEAR);
+		g_assert_cmpstr(verdict, ==, "false|none|no_match");
+		text = match_text_of(fx, causes[k], TIN_YEAR);
+		assert_contains(text, "another movie: it matches 'The Tin Meridian' (1987), the same year");
+		g_clear_pointer(&verdict, g_free);
+		g_clear_pointer(&text, g_free);
+		verdict = verdict_of(fx, causes[k], TIN_NAME);
+		g_assert_cmpstr(verdict, ==, "false|none|no_match");
+		g_clear_pointer(&verdict, g_free);
+		/* Settled by it, and still a program, and still not the profile's. */
+		verdict = verdict_of(fx, causes[k], TIN_PROG);
+		g_assert_cmpstr(verdict, ==, "false|match|executable");
+		g_clear_pointer(&verdict, g_free);
+		verdict = verdict_of(fx, causes[k], TIN_UHD);
+		g_assert_cmpstr(verdict, ==, "false|match|not_allowed");
+		/* Only the one is acceptable. */
+		assert_qf(fx, "1", "SELECT n_accepted FROM movie_search WHERE cause = '%s'", causes[k]);
+	}
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+	grabbed = grabbed_name(fx, movie);
+	g_assert_cmpstr(grabbed, ==, TIN_SAME);
 }
 
 /* ── 4.4 Grabbed once ───────────────────────────────────────────── */
@@ -2606,6 +2809,8 @@ main(int argc, char **argv)
 	ADD("/movies/never-grabbed", test_never_grabbed);
 	ADD("/movies/same-name", test_same_name);
 	AXIS_TEST_ADD_DB_CASE("/movies/same-name-searched", Fixture, GUINT_TO_POINTER(WITH_TMDB), test_same_name_searched);
+	AXIS_TEST_ADD_DB_CASE("/movies/stated-identifier", Fixture, GUINT_TO_POINTER(WITH_TMDB | NATIVE_ONLY),
+		test_stated_identifier);
 	ADD("/movies/grab-once", test_grab_once);
 	ADD("/movies/failure", test_failure);
 	ADD("/movies/scheduler", test_scheduler);

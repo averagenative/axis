@@ -19,7 +19,8 @@
  *       episode satisfies both
  *   6.4 numbered beyond the series' data: rejected and counted; absolute
  *       only: rejected; another series (or one of the same name) never
- *       grabbed
+ *       grabbed; the identifier the indexer states settles a name two
+ *       series fit, or rules the release out (match-by-stated-identifier)
  *   6.5 overlapping releases: one grab; two searches at once: one grab
  *   6.6 not searched before air date plus delay; no air date: never
  *       automatically
@@ -606,13 +607,16 @@ typedef struct
 } Rel;
 
 /* What the fake Prowlarr answers to every search (of @type: "tvsearch",
- * "search"; NULL: every type) from now on: Usenet releases. */
+ * "search"; NULL: every type) from now on: Usenet releases, each with the
+ * TheTVDB identifier @tvdb gives it (nullable: Harbour Lights' own, 360002,
+ * for every one; 0 for none). */
 static void
-set_releases_of(
-	Fixture     *fx,
-	const gchar *type,
-	const Rel   *rels,
-	guint        n
+set_releases_ids(
+	Fixture      *fx,
+	const gchar  *type,
+	const Rel    *rels,
+	const gint64 *tvdb,
+	guint         n
 ){
 	g_autofree gchar *origin = axis_test_prowlarr_base(fx->prowlarr);
 	g_autoptr(GString) body = g_string_new("[");
@@ -622,12 +626,23 @@ set_releases_of(
 		g_string_append_printf(body, "%s{\"guid\":\"https://indexer.example/%u\",\"title\":\"%s\",\"size\":%"
 			G_GINT64_FORMAT ",\"indexerId\":3,\"indexer\":\"NewsOwl\",\"publishDate\":\"2026-11-13T10:00:00Z\","
 			"\"downloadUrl\":\"%s/3/download?apikey=%s&link=L%u&file=hearth-nzb\",\"magnetUrl\":null,\"protocol\":"
-			"\"usenet\",\"tvdbId\":360002,\"seeders\":null,\"leechers\":null,\"categories\":[{\"id\":5040}]}",
-			i > 0 ? "," : "", i, rels[i].title, rels[i].size, origin, KEY, i);
+			"\"usenet\",\"tvdbId\":%" G_GINT64_FORMAT ",\"seeders\":null,\"leechers\":null,\"categories\":"
+			"[{\"id\":5040}]}", i > 0 ? "," : "", i, rels[i].title, rels[i].size, origin, KEY, i,
+			tvdb != NULL ? tvdb[i] : 360002);
 	g_string_append_c(body, ']');
 	axis_test_prowlarr_set_search(fx->prowlarr, type, body->str);
 	/* A new answer: what the layer kept of the old one is forgotten. */
 	axis_test_db_exec(fx->t->db, "UPDATE indexer_search SET expires_at = now() - interval '1 second'");
+}
+
+static void
+set_releases_of(
+	Fixture     *fx,
+	const gchar *type,
+	const Rel   *rels,
+	guint        n
+){
+	set_releases_ids(fx, type, rels, NULL, n);
 }
 
 static void
@@ -2426,7 +2441,8 @@ test_mismatch(Fixture *fx, gconstpointer data)
 }
 
 /* A series of the same name: a release name without a year is not
- * certainly this one; with the other's year, it is the other's. */
+ * certainly this one (when its indexer states no identifier of the series:
+ * test_same_name_identifier()); with the other's year, it is the other's. */
 static void
 test_same_name(Fixture *fx, gconstpointer data)
 {
@@ -2436,6 +2452,7 @@ test_same_name(Fixture *fx, gconstpointer data)
 		{ "Harbour.Lights.2024.S01E02.720p.WEB-DL.DDP5.1.H.264-NTb", 1500000000 },
 		{ "Harbour.Lights.2024.S01E02.1080p.WEB-DL.DDP5.1.H.264-NTb", 1500000000 }
 	};
+	static const gint64 tvdb[] = { 0, 360002, 360002, 360002 };
 	gint64 series;
 	AxisAcquireSearchReport report;
 
@@ -2444,15 +2461,101 @@ test_same_name(Fixture *fx, gconstpointer data)
 	set_route(fx, "/title/series/203", "{\"id\":\"203\",\"kind\":\"series\",\"title\":\"Harbour Lights\",\"year\":1998,"
 		"\"status\":\"ended\",\"seasons\":[]}");
 	series = add_series(fx);
-	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	set_releases_ids(fx, NULL, rels, tvdb, G_N_ELEMENTS(rels));
 	report = search(fx, series, AXIS_TV_SCOPE_EPISODE, episode_id(fx, series, 1, 2));
 	g_assert_cmpstr(report.outcome, ==, "grabbed");
 	assert_qf(fx, "Harbour.Lights.2024.S01E02.1080p.WEB-DL.DDP5.1.H.264-NTb", "SELECT release_name FROM series_grab");
 	assert_qf(fx, "ambiguous", "SELECT match FROM series_candidate WHERE name ="
 		" 'Harbour.Lights.S01E02.1080p.WEB-DL.DDP5.1.H.264-NTb'");
+	/* (The series' own identifier on it does not make the other's name
+	 * this series'.) */
 	assert_qf(fx, "none", "SELECT match FROM series_candidate WHERE name ="
 		" 'Harbour.Lights.1998.S01E02.1080p.WEB-DL.DDP5.1.H.264-NTb'");
 	g_assert_cmpuint(n_adds(fx), ==, 1);
+}
+
+#define LIGHTS_SAME   "Harbour.Lights.2024.S01E02.1080p.WEB-DL.DDP5.1.H.264-SAME"
+#define LIGHTS_NOYEAR "Harbour.Lights.S01E02.720p.WEB-DL.DDP5.1.H.264-NOYEAR"
+#define LIGHTS_OTHER  "Harbour.Lights.2024.S01E02.1080p.WEB-DL.DDP5.1.H.264-OTHER"
+#define LIGHTS_NONE   "Harbour.Lights.2024.S01E02.1080p.WEB-DL.DDP5.1.H.264-NONE"
+#define LIGHTS_ODD    "Harbour.Lights.2024.S01E02.1080p.WEB-DL.DDP5.1.H.264-ODD"
+#define LIGHTS_OLD    "Harbour.Lights.1998.S01E02.1080p.WEB-DL.DDP5.1.H.264-OLD"
+#define LIGHTS_TWO    "Harbour.Lights.2024.S01E03.1080p.WEB-DL.DDP5.1.H.264-SAME"
+
+/*
+ * match-by-stated-identifier, for a series.  Spec (release-parsing): "An
+ * identifier the indexer states on a release settles its title", scenarios
+ * "Two series of one name and year" and "Not a number".  Another series of
+ * the same name and year (and one of 1998), known by its TheTVDB identifier
+ * from a title search: the series' own TheTVDB identifier on a release
+ * settles the name, with or without a year in it, and the release is judged
+ * as any of the series' (the episode it holds); the other series'
+ * identifier rules it out, naming that series; none, or one that does not
+ * read as a number, leaves it ambiguous; and it never makes the 1998
+ * series' name this series'.
+ */
+static void
+test_same_name_identifier(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = {
+		{ LIGHTS_SAME, 1500000000 },
+		{ LIGHTS_NOYEAR, 900000000 },
+		{ LIGHTS_OTHER, 1500000000 },
+		{ LIGHTS_NONE, 1500000000 },
+		{ LIGHTS_ODD, 1500000000 },
+		{ LIGHTS_OLD, 1500000000 },
+		{ LIGHTS_TWO, 1500000000 }
+	};
+	/* (A negative number is not an identifier: Prowlarr's reader drops it.) */
+	static const gint64 tvdb[] = { 360002, 360002, 345678, 0, -360002, 360002, 360002 };
+	g_autofree gchar *text = NULL;
+	gint64 series;
+	AxisAcquireSearchReport report;
+
+	G_STATIC_ASSERT(G_N_ELEMENTS(tvdb) == G_N_ELEMENTS(rels));
+	set_route(fx, "/search/series", "{\"results\":[{\"id\":\"202\",\"kind\":\"series\",\"title\":\"Harbour Lights\","
+		"\"year\":2024,\"ids\":{\"tvdb\":\"360002\"}},{\"id\":\"204\",\"kind\":\"series\",\"title\":\"Harbour Lights\","
+		"\"year\":2024,\"ids\":{\"tvdb\":\"345678\"}},{\"id\":\"203\",\"kind\":\"series\",\"title\":\"Harbour Lights\","
+		"\"year\":1998}]}");
+	series = add_series(fx);
+	set_releases_ids(fx, NULL, rels, tvdb, G_N_ELEMENTS(rels));
+	report = search(fx, series, AXIS_TV_SCOPE_EPISODE, episode_id(fx, series, 1, 2));
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	assert_qf(fx, LIGHTS_SAME, "SELECT release_name FROM series_grab");
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+	assert_qf(fx, "3", "SELECT n_compared FROM series_search");
+
+	/* The series' own: this series, said so, and judged as its. */
+	assert_qf(fx, "match|true", "SELECT match || '|' || accepted FROM series_candidate WHERE name = '" LIGHTS_SAME "'");
+	text = q(fx, "SELECT match_text FROM series_candidate WHERE name = '" LIGHTS_SAME "'");
+	g_assert_cmpstr(text, ==, "2 titles fit: 'Harbour Lights' (2024), 'Harbour Lights' (2024); its indexer says it is "
+		"this series (TheTVDB 360002), and that decided it; it holds S01E02");
+	g_clear_pointer(&text, g_free);
+	assert_qf(fx, "match", "SELECT match FROM series_candidate WHERE name = '" LIGHTS_NOYEAR "'");
+	text = q(fx, "SELECT match_text FROM series_candidate WHERE name = '" LIGHTS_NOYEAR "'");
+	assert_contains(text, "3 titles fit");
+	assert_contains(text, "its indexer says it is this series (TheTVDB 360002), and that decided it");
+	g_clear_pointer(&text, g_free);
+	assert_reason(fx, LIGHTS_TWO, "other_episode");
+
+	/* The other series': not this series, that one named. */
+	assert_qf(fx, "none|false|true", "SELECT match || '|' || accepted || '|' || safety FROM series_candidate WHERE name = '"
+		LIGHTS_OTHER "'");
+	text = q(fx, "SELECT match_text FROM series_candidate WHERE name = '" LIGHTS_OTHER "'");
+	g_assert_cmpstr(text, ==, "its indexer says it is TheTVDB 345678, which is 'Harbour Lights' (2024), another series "
+		"than this one (TheTVDB 360002)");
+	g_clear_pointer(&text, g_free);
+	assert_reason(fx, LIGHTS_OTHER, "no_match");
+
+	/* None, or not a number: ambiguous, as before. */
+	assert_qf(fx, "ambiguous", "SELECT match FROM series_candidate WHERE name = '" LIGHTS_NONE "'");
+	assert_qf(fx, "ambiguous", "SELECT match FROM series_candidate WHERE name = '" LIGHTS_ODD "'");
+	assert_reason(fx, LIGHTS_NONE, "ambiguous");
+
+	/* The 1998 series' name stays that series'. */
+	assert_qf(fx, "none", "SELECT match FROM series_candidate WHERE name = '" LIGHTS_OLD "'");
+	text = q(fx, "SELECT match_text FROM series_candidate WHERE name = '" LIGHTS_OLD "'");
+	assert_contains(text, "another series: it matches 'Harbour Lights' (1998)");
 }
 
 /* ── 6.6 The air date and its delay ─────────────────────────────── */
@@ -6573,6 +6676,7 @@ main(int argc, char **argv)
 	ADD("/tv/race", test_race);
 	ADD("/tv/mismatch", test_mismatch);
 	ADD("/tv/same-name", test_same_name);
+	ADD("/tv/same-name-identifier", test_same_name_identifier);
 	ADD("/tv/air-delay", test_air_delay);
 	ADD("/tv/failure", test_failure);
 	ADD("/tv/import/extra", test_import_extra);

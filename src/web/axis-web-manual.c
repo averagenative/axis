@@ -1037,12 +1037,19 @@ results_card(
 		guint g;
 		guint at = 0;
 		const gchar *landed = axis_web_place_of(work->request);
+		/* What a sort or a filter of the page shows is in sight: the ruled out
+		 * group is not folded away when it is all the page lists, or when the
+		 * list is filtered (a person who picked Usenet or an indexer looks for
+		 * those rows, in every group). */
+		gboolean in_sight = rows->len == counts[AXIS_ACQUIRE_GROUP_RULED_OUT] || work->indexer != NULL ||
+			work->protocol != NULL;
 
 		for (g = 0; g < AXIS_ACQUIRE_N_GROUPS; g++) {
 			g_autofree gchar *title = g_strdup_printf("%s (%u)", groups[g].heading, counts[g]);
 			g_autofree gchar *id = g_strdup_printf("manual-group-%u", g);
 			/* The ruled out can be hundreds: in a disclosure, closed when long, open
-			 * when it is short, anchored into, or was just sorted. */
+			 * when it is short, anchored into, or was just sorted from its heading,
+			 * and when it is in sight (above). */
 			gboolean folds = g == AXIS_ACQUIRE_GROUP_RULED_OUT && counts[g] > 0;
 			HtmxNode *section = folds ? HTMX_NODE(htmx_details_new()) : HTMX_NODE(htmx_div_new());
 			g_autoptr(GPtrArray) hrefs = g_ptr_array_new_with_free_func(g_free);
@@ -1062,7 +1069,7 @@ results_card(
 				htmx_element_add_class(HTMX_ELEMENT(summary), "manual-fold");
 				ADD(section, summary);
 				/* (Or a row of it: a release that was just blocked is here now.) */
-				htmx_details_set_open(HTMX_DETAILS(section), counts[g] <= RULED_OUT_OPEN_MAX ||
+				htmx_details_set_open(HTMX_DETAILS(section), counts[g] <= RULED_OUT_OPEN_MAX || in_sight ||
 					g_strcmp0(landed, id) == 0 || (landed != NULL && g_str_has_prefix(landed, ROW_PREFIX)));
 			} else {
 				ADD(section, heading(3, title));
@@ -1264,7 +1271,10 @@ handle_page(
 		return refused;
 	work->part = g_strcmp0(htmx_request_get_query_param(request, "part"), "results") == 0;
 	indexer = htmx_request_get_query_param(request, "indexer");
-	if (indexer != NULL && indexer[0] != '\0' && strlen(indexer) <= 100 && g_utf8_validate(indexer, -1, NULL))
+	/* An indexer's name as a release keeps it: at most 100 characters (not
+	 * bytes: a name in another script is longer in bytes). */
+	if (indexer != NULL && indexer[0] != '\0' && strlen(indexer) <= 400 && g_utf8_validate(indexer, -1, NULL) &&
+	    g_utf8_strlen(indexer, -1) <= 100)
 		work->indexer = g_strdup(indexer);
 	protocol = htmx_request_get_query_param(request, "protocol");
 	work->protocol = g_strcmp0(protocol, "usenet") == 0 ? "usenet" : g_strcmp0(protocol, "torrent") == 0 ?

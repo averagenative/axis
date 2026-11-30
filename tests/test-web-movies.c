@@ -1308,11 +1308,11 @@ static void
 test_manual_sort(Fixture *fx, gconstpointer data)
 {
 	static const Rel found[] = {
-		{ SORT_ALPHA, 3221225472, 9200001 },
-		{ SORT_BRAVO, 2147483648, 9200001 },
-		{ SORT_CHARLIE, 1073741824, 9200001 },
-		{ SORT_DELTA, 2147483648, 9200001 },
-		{ SORT_ECHO, 4294967296, 9200001 }
+		{ SORT_ALPHA, 3221225472, 0 },
+		{ SORT_BRAVO, 2147483648, 0 },
+		{ SORT_CHARLIE, 1073741824, 0 },
+		{ SORT_DELTA, 2147483648, 0 },
+		{ SORT_ECHO, 4294967296, 0 }
 	};
 	static const gchar *const by_size_desc[] = { SORT_ECHO, SORT_ALPHA, SORT_DELTA, SORT_CHARLIE, SORT_BRAVO, NULL };
 	static const gchar *const by_size_asc[] = { SORT_CHARLIE, SORT_DELTA, SORT_ALPHA, SORT_ECHO, SORT_BRAVO, NULL };
@@ -1460,13 +1460,18 @@ test_manual_sort(Fixture *fx, gconstpointer data)
 	assert_in_order(reply.body, forced_first);
 	g_assert_cmpuint(count_of(reply.body, ">Grab it by force</button>"), ==, 1);
 	axis_test_reply_clear(&reply);
-	/* Many, it is closed, unless the address says it is the place, or it was
-	 * just sorted (the heading's link says where it lands). */
+	/* Many, it is closed while another group lists a release, unless the
+	 * address says it is the place, or it was just sorted (the heading's link
+	 * says where it lands). */
 	axis_test_db_exec(fx->t->db, "INSERT INTO movie_candidate (search_id, position, release_id, source_id, name,"
 		" protocol, name_key, quality, match, accepted, safety, reasons) SELECT search_id, 100 + g, release_id,"
 		" source_id, 'Kite.Sort.Extra.' || g, protocol, name_key || g, 'unknown', 'none', false, true,"
 		" '[{\"k\": \"safety\", \"c\": \"password\", \"t\": \"It is password-protected.\"}]'::jsonb FROM"
 		" movie_candidate, generate_series(1, 16) g WHERE name = '" SORT_ALPHA "'");
+	axis_test_db_exec(fx->t->db, "INSERT INTO movie_candidate (search_id, position, release_id, source_id, name,"
+		" protocol, name_key, quality, match, accepted, safety, rank) SELECT search_id, 200, release_id, source_id,"
+		" 'Kite.Sort.Kept', protocol, name_key || 'kept', 'webdl_1080p', 'match', true, false, 1 FROM movie_candidate"
+		" WHERE name = '" SORT_ALPHA "'");
 	reply = get_as(fx, fx->admin, manual);
 	assert_contains(reply.body, "<summary class=\"manual-fold\">Ruled out (21)</summary>");
 	g_assert_false(group_open(reply.body, "manual-group-3"));
@@ -1485,6 +1490,23 @@ test_manual_sort(Fixture *fx, gconstpointer data)
 	g_assert_false(group_open(reply.body, "manual-group-3"));
 	axis_test_reply_clear(&reply);
 	/* A shorter one is open again. */
+	/* Filtered, it is open: the rows a person picked are in sight in every
+	 * group. */
+	g_free(path);
+	path = g_strdup_printf("%s&protocol=usenet", manual);
+	reply = get_as(fx, fx->admin, path);
+	assert_contains(reply.body, "<summary class=\"manual-fold\">Ruled out (21)</summary>");
+	g_assert_true(group_open(reply.body, "manual-group-3"));
+	axis_test_reply_clear(&reply);
+	/* All the page lists, it is open, and the bar's sort is seen in it. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM movie_candidate WHERE name = 'Kite.Sort.Kept'");
+	g_free(path);
+	path = g_strdup_printf("%s&sort=indexer", manual);
+	reply = get_as(fx, fx->admin, path);
+	assert_contains(reply.body, "<summary class=\"manual-fold\">Ruled out (21)</summary>");
+	g_assert_true(group_open(reply.body, "manual-group-3"));
+	assert_in_order(reply.body, by_found_asc);
+	axis_test_reply_clear(&reply);
 	axis_test_db_exec(fx->t->db, "DELETE FROM movie_candidate WHERE name LIKE 'Kite.Sort.Extra.%' AND position > 105");
 	reply = get_as(fx, fx->admin, manual);
 	assert_contains(reply.body, "<summary class=\"manual-fold\">Ruled out (10)</summary>");
@@ -1521,7 +1543,9 @@ digest_of(const gchar *body)
 /* Paper Kite (2019), managed, and another film of the same name and year in
  * the store: a release named for it cannot be told apart by its name (the
  * matcher takes the one title of the release's own year, so two of the same
- * year stay ambiguous).  Made-up films. */
+ * year stay ambiguous) when its indexer states no identifier of the film (one
+ * of the film's own would settle it: match-by-stated-identifier).  Made-up
+ * films. */
 static gint64
 add_kite(Fixture *fx)
 {
@@ -1566,9 +1590,9 @@ static void
 test_force_grab(Fixture *fx, gconstpointer data)
 {
 	static const Rel found[] = {
-		{ KITE_FORCED, 4294967296, 9200001 },
-		{ KITE_PROGRAM, 3000000000, 9200001 },
-		{ KITE_LOCKED, 2000000000, 9200001 }
+		{ KITE_FORCED, 4294967296, 0 },
+		{ KITE_PROGRAM, 3000000000, 0 },
+		{ KITE_LOCKED, 2000000000, 0 }
 	};
 	g_autofree gchar *manual = NULL;
 	g_autofree gchar *grab = NULL;
@@ -5904,8 +5928,8 @@ static void
 test_replace_grab_force(Fixture *fx, gconstpointer data)
 {
 	static const Rel found[] = {
-		{ KITE_FORCED, 4294967296, 9200001 },
-		{ "Paper.Kite.2019.720p.HDTV.x264-MADEUP", 2000000000, 9200001 }
+		{ KITE_FORCED, 4294967296, 0 },
+		{ "Paper.Kite.2019.720p.HDTV.x264-MADEUP", 2000000000, 0 }
 	};
 	g_autofree gchar *manual = NULL;
 	g_autofree gchar *grab = NULL;

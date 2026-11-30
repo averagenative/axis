@@ -17,9 +17,9 @@
  *  - prepare(): the film's full record, every other film of its name the
  *    metadata provider knows (a release that matches one of them is not
  *    this film), and the request by its identifiers (the indexer layer falls
- *    back to the title and year).
- *  - judge(): a release whose indexer names another film's IMDb or TMDb
- *    identifier is not this film, by a fixed rule.
+ *    back to the title and year).  The identifiers an indexer states on a
+ *    release are read against the record's by the shared code
+ *    (axis_acquire_stated()), as for a series.
  *  - claim_check(): the facts read again under the film's row lock, and
  *    axis_movie_in_flight(); the unique index movie_grab_one_open refuses a
  *    second open grab besides.
@@ -272,44 +272,6 @@ prepare(
 	return TRUE;
 }
 
-/* A release whose indexer states an identifier of another film. */
-static gchar *
-id_mismatch(
-	const AxisIndexerRelease *release,
-	const AxisMetaTitle      *title
-){
-	const gchar *imdb = axis_meta_title_get_id(title, "imdb");
-	const gchar *tmdb = axis_meta_title_get_id(title, "tmdb");
-
-	if (release->imdb_id != NULL && imdb != NULL && g_ascii_strcasecmp(release->imdb_id, imdb) != 0)
-		return g_strdup_printf("its indexer says it is %s, another movie than this one (%s)", release->imdb_id, imdb);
-	if (release->tmdb_id > 0 && tmdb != NULL && g_ascii_strtoll(tmdb, NULL, 10) != release->tmdb_id)
-		return g_strdup_printf("its indexer says it is TMDb %" G_GINT64_FORMAT ", another movie than this one (TMDb %s)",
-			release->tmdb_id, tmdb);
-	return NULL;
-}
-
-static void
-judge(
-	gpointer               data,
-	AxisAcquireWant       *want,
-	AxisAcquireConsidered *c
-){
-	Film *film = want->data;
-	gchar *other;
-
-	/* Read again without its record (another profile tried on a stored
-	 * release): the match the search stored stands. */
-	if (film->title.title == NULL)
-		return;
-	other = id_mismatch(c->release, film->title.title);
-	if (other == NULL)
-		return;
-	c->match = AXIS_RELEASE_MATCH_NONE;
-	g_free(c->match_text);
-	c->match_text = other;
-}
-
 /* In the claim's transaction, the film's row locked: the one facts query
  * again, and the grab-once check. */
 static gboolean
@@ -510,7 +472,7 @@ static const AxisAcquireOwnerInfo acquire_info = {
 	load,
 	read_disk,
 	prepare,
-	judge,
+	NULL,	/* judge: the shared code reads the name and the identifiers */
 	NULL,
 	NULL,
 	claim_check,

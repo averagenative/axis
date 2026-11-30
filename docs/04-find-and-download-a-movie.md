@@ -203,7 +203,13 @@ or is in the library already.
 
 3. To change the order, select a link after **Sort**: **Size**, **Age**,
    **Quality**, **Indexer** or **Seeders**. To show the releases of one
-   indexer or one kind, select its link after **Indexer** or **Kind**.
+   indexer or one kind, select its link after **Indexer** or **Kind**. For
+   example, to pick a Usenet release, select **Usenet** after **Kind**. The
+   **Found at** column names the indexer and the kind (**Usenet**, or
+   **Torrent** with its seeders), and its heading sorts by indexer. The order
+   and the filter apply in every group. **Ruled out** is folded when it holds
+   more than 20 releases and another group lists a release. It is open when
+   it is all that the page lists, and when you choose an indexer or a kind.
 4. Select **Grab this one** on the release you want. A confirmation page
    says in one sentence what happens, for example "Grab ... (WEB-DL 1080p)
    by hand for the movie, with the quality profile Small 1080p set aside."
@@ -319,14 +325,39 @@ indexer it came from. The **Blocklist of this movie** card says how each
 entry got there: **Failed**, **Blocked by** a person, or **Download given up
 on by** a person. To undo a block, select **Unblock** on its entry.
 
+### How Axis tells two movies of the same name apart
+
+Axis reads a release's name to decide whether it is your movie. It compares
+the name with your movie and with every other movie of that name that Axis
+knows, including the movies that a title search showed you. Two movies of the
+same name and year, for example two films called *The Tin Meridian* (2026) in
+different languages, fit the same release name.
+
+Many indexers also state the movie's IMDb or TMDb identifier on each
+release. Axis uses that identifier as follows:
+
+| What the indexer states | What Axis decides |
+| --- | --- |
+| Your movie's identifier, on a name that fits more than one movie | The release is your movie. Its line says, for example, "its indexer says it is this movie (IMDb tt0900001), and that decided it". |
+| Another identifier of the same kind | The release is another movie. Its reason names the identifier, the other movie when Axis knows it, and your movie's identifier. |
+| No identifier, or only a kind that your movie has none of | Axis decides by the name alone, as before. |
+
+Axis reads the name first. An identifier never makes a release whose name
+reads as another movie, or as no movie, into yours, and every other rule
+still applies: a sample, an archive, a program, the blocklist, and the
+quality profile. Only an identifier on the release counts. That Axis asked
+the indexer by the identifier does not, because an indexer can ignore a
+parameter that it does not support. A release that a search stored keeps the
+verdict it got; search again to have it judged anew.
+
 ### Grab a release that Axis cannot match by its name
 
-Sometimes the right release is under **Ruled out**. Axis reads a release's
-name to decide whether it is your movie. When the name fits more than one
-movie that Axis knows (two movies of the same name and year, for example),
-when it reads as another title or another year, or when no title can be read
-from it, Axis does not guess, and no search takes the release. If you have
-checked the release yourself, you can grab it by force.
+Sometimes the right release is under **Ruled out**. When its name fits more
+than one movie that Axis knows and the indexer states no identifier of your
+movie, when the name reads as another title or another year, or when no
+title can be read from it, Axis does not guess, and no search takes the
+release. If you have checked the release yourself, you can grab it by
+force.
 
 1. On the movie's **Manual search** page, find the release under
    **Ruled out**. A release you can force says "Ruled out by a fixed rule
@@ -558,6 +589,8 @@ import changed. The Setup guide step **Media servers (Plex, Jellyfin)** connects
 | **Grab this one** shows **A download is in flight** | Another release of the movie is downloading. To take the release you chose instead, see [Replace a download in flight](#replace-a-download-in-flight). |
 | A movie with a file is never searched for a better release, and no movie says **Upgrade wanted** | **Better releases** is **Never replace a file Axis has with another release**, the default. Set it to **As each quality profile says**, or replace the file from **Manual search**. See [Choose whether Axis replaces a file with a better release](#choose-whether-axis-replaces-a-file-with-a-better-release). |
 | **Wanted** forever, last search found nothing | Check that an indexer is **Working** and that it covers movies. |
+| Every release is under **Ruled out** with "it could be more than one title (2 titles fit ...)" | Another movie of the same name and year is known to Axis, and the indexers state no identifier of your movie on those releases. Use an indexer that states the IMDb or TMDb identifier, or check a release and use **Grab it by force**. See [How Axis tells two movies of the same name apart](#how-axis-tells-two-movies-of-the-same-name-apart). |
+| A release is under **Ruled out** with "its indexer says it is ..., another movie than this one" | The indexer states another movie's identifier on it. If you have checked that the release is your movie, use **Grab it by force**. |
 | A search job is **Failed** on the **Jobs** page | Open the job and select **Retry job**. Axis runs that same job again, with its attempts counted from the start, and lists how the earlier run ended under **Earlier runs of this job**. If another job is already searching for the movie, **Retry job** names that job and runs nothing; follow that job instead. |
 | The download is done and the import is **Blocked** | Open the import. The **What resolves it** card offers **Import anyway** (tick "I checked: it is this movie"), **Import this file**, **Assign to it** for another movie, or **Dismiss (leave the download where it is)**. |
 | The import is **Waiting**: its path does not map | Add a path mapping on the client's page. |
@@ -583,6 +616,10 @@ import changed. The Setup guide step **Media servers (Plex, Jellyfin)** connects
   run in the tests only, with made-up movies and test doubles for the
   indexer and the download client. They have not run against a real
   indexer or been seen in a browser yet.
+- The identifier that an indexer states, used to tell two movies of the same
+  name apart, has run in the tests only, with made-up movies, a test double
+  of TMDb and a test double of a Newznab indexer. The defect it fixes was
+  seen on a real search.
 - **Replace the download in flight with this one** has run in the tests
   only, with made-up movies and test doubles for the indexer and the download
   client (a Usenet client and a torrent client). It has not run against a

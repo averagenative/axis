@@ -507,7 +507,11 @@ monitor, and episodes already in the library.
    The **Episodes** column says which episodes each release holds.
 3. To change the order, select a link after **Sort**: **Size**, **Age**,
    **Quality**, **Indexer** or **Seeders**. To show the releases of one
-   indexer or one kind, select its link after **Indexer** or **Kind**.
+   indexer or one kind, select its link after **Indexer** or **Kind**. The
+   order and the filter apply in every group. **Ruled out** is folded when it
+   holds more than 20 releases and another group lists a release. It is open
+   when it is all that the page lists, and when you choose an indexer or a
+   kind.
 4. Select **Grab this one** on the release you want. A confirmation page
    says in one sentence what happens, for example "Grab ... (WEB-DL 1080p)
    by hand for S01E03 (no air date, not monitored), with the quality profile
@@ -615,13 +619,30 @@ see [Replace a download in flight](04-find-and-download-a-movie.md#replace-a-dow
 
 Only an administrator can replace a download.
 
+### How Axis tells two series of the same name apart
+
+Axis compares a release's name with your series and with every other series
+of that name that Axis knows. When the name fits more than one series, the
+identifier that the indexer states on the release decides, as for a movie
+(see [How Axis tells two movies of the same name apart](04-find-and-download-a-movie.md#how-axis-tells-two-movies-of-the-same-name-apart)).
+Newznab indexers usually state the series' TheTVDB identifier. When it is
+your series' identifier, the release is your series, and its line says, for
+example, "its indexer says it is this series (TheTVDB 360002), and that
+decided it". Axis then judges it as any release of the series, by the
+episodes that it holds. When the indexer states another identifier of the
+same kind, the release is another series, and its reason names both
+identifiers. An identifier never makes a release whose name reads as another
+series into yours.
+
 ### Grab a release that Axis cannot match by its name
 
 Some releases are listed under **Ruled out** only because of their names: the
-name reads as another series, more than one series fits, the name states no
-episode, or it states a number that the series' episode list does not have.
-Axis never guesses, so no search takes such a release. When you have checked
-the release yourself, you can grab it by force and say what it is.
+name reads as another series, more than one series fits and the indexer
+states no identifier of your series, the name states no episode, or it states
+a number that the series' episode list does not have. A release whose indexer
+states another series' identifier is listed there too. Axis never guesses, so
+no search takes such a release. When you have checked the release yourself,
+you can grab it by force and say what it is.
 
 1. Open a manual search of the series, a season, or an episode, and find the
    release under **Ruled out**. A release you can force says "Ruled out by a
@@ -820,6 +841,7 @@ happened to every series.
 | Season pack imported but some episodes missing | Open the series and read each episode's state. Axis searches for what is still wanted. |
 | "Nothing new was queued: a search of season 1 ended a moment ago" | That search ran less than a minute ago. Read what it found on the season's line, or ask again at the time the notice gives. |
 | A season search found no pack, and its episodes are searched one by one | This is expected: when no whole-season pack is acceptable, Axis searches for each wanted episode of the season by itself. |
+| Releases are under **Ruled out** with "its indexer says it is TheTVDB ..., another series than this one" | The indexer states another series' identifier on them. If you have checked that a release is your series, use **Grab it by force**. |
 
 ## Verified
 
@@ -840,6 +862,9 @@ happened to every series.
   import of a release grabbed by hand have run in the tests only, with a
   made-up series and test doubles for the indexer and the download client.
   They have not run against a real indexer or been seen in a browser yet.
+- The identifier that an indexer states, used to tell two series of the same
+  name apart, has run in the tests only, with made-up series and a test
+  double of Prowlarr.
 - **Replace the download in flight with this one** has run in the tests
   only, with a made-up series and test doubles for the indexer and the
   download client. It has not run against a real download client or been

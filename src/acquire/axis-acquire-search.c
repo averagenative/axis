@@ -15,9 +15,11 @@
  *     names are matched against; every enabled indexer source is asked.
  *  3. Each release name is read (release/axis-release.h) and matched against
  *     those titles: anything but a match to the first is rejected by a
- *     fixed rule.  The module's judge() then says what the release is for
- *     (an identifier of another film, the episodes it holds).  The
- *     blocklist rejects what failed before.
+ *     fixed rule.  The identifiers its indexer states on it
+ *     (axis_acquire_stated()) rule out a release that is another title, and
+ *     settle a name that the first and other titles fit alike.  The
+ *     module's judge() then says what the release is for (the episodes it
+ *     holds).  The blocklist rejects what failed before.
  *  4. The profile decides every release (quality/axis-quality.h), against
  *     the file on disk it would replace (the want's, or with decide_each the
  *     release's own), and ranks the acceptable ones.
@@ -668,6 +670,9 @@ read_releases(Search *s)
 		for (k = 0; k < result->releases->len && taken < share[i] &&
 		     s->considered->len < AXIS_INDEXER_MAX_RESULTS; k++) {
 			const AxisIndexerRelease *release = g_ptr_array_index(result->releases, k);
+			const AxisMetaTitle *const *titles = (const AxisMetaTitle *const *)s->titles->pdata;
+			g_autofree gchar *ids_text = NULL;
+			AxisAcquireStated stated;
 			AxisAcquireConsidered *c;
 
 			/* Several requests (an anime series' search): a release that a
@@ -694,8 +699,32 @@ read_releases(Search *s)
 			c->source_id = release->source_id != 0 ? release->source_id : result->source_id;
 			c->matched = -1;
 			c->parsed = axis_release_parse(release->name);
-			c->match = axis_release_match(c->parsed, (const AxisMetaTitle *const *)s->titles->pdata, s->titles->len,
-				&c->matched, &c->match_text);
+			c->match = axis_release_match(c->parsed, titles, s->titles->len, &c->matched, &c->match_text);
+			/*
+			 * The identifiers the indexer states on it.  One that differs from
+			 * the title's of its kind: not this title, whatever its name fits.
+			 * One that is the title's settles a name that more than one title
+			 * fits, the title asked for among them by its name alone (never a
+			 * name that matches another title, or none): the name is read
+			 * first, and the identifier only breaks the tie.  Neither changes
+			 * anything else.
+			 */
+			stated = axis_acquire_stated(release, titles, s->titles->len, noun(s->self), &ids_text);
+			if (stated == AXIS_ACQUIRE_STATED_OTHER && (c->match == AXIS_RELEASE_MATCH_AMBIGUOUS ||
+			    (c->match == AXIS_RELEASE_MATCH_YES && c->matched == 0))) {
+				c->match = AXIS_RELEASE_MATCH_NONE;
+				c->matched = -1;
+				g_free(c->match_text);
+				c->match_text = g_steal_pointer(&ids_text);
+			} else if (stated == AXIS_ACQUIRE_STATED_THIS && c->match == AXIS_RELEASE_MATCH_AMBIGUOUS &&
+			           axis_release_match(c->parsed, titles, 1, NULL, NULL) != AXIS_RELEASE_MATCH_NONE) {
+				g_autofree gchar *read = c->match_text;
+
+				c->match = AXIS_RELEASE_MATCH_YES;
+				c->matched = 0;
+				c->match_text = g_strdup_printf("%s; %s, and that decided it", read != NULL ? read :
+					"more than one title fits", ids_text);
+			}
 			/* A match to another title is not what was asked for. */
 			if (c->match == AXIS_RELEASE_MATCH_YES && c->matched != 0) {
 				g_autofree gchar *said = c->match_text;
@@ -705,9 +734,11 @@ read_releases(Search *s)
 					said != NULL ? said : "matches another title");
 			} else if (c->match == AXIS_RELEASE_MATCH_YES && s->self->info->judge != NULL) {
 				s->self->info->judge(s->self->data, s->want, c);
-			} else if (c->match == AXIS_RELEASE_MATCH_NONE && c->matched < 0 && s->self->info->unmatched != NULL) {
+			} else if (c->match == AXIS_RELEASE_MATCH_NONE && c->matched < 0 && stated != AXIS_ACQUIRE_STATED_OTHER &&
+			           s->self->info->unmatched != NULL) {
 				/* None of the titles by its own reading: the module's own
-				 * fixed rule, if it has one (an anime series alone). */
+				 * fixed rule, if it has one (an anime series alone), never for
+				 * a release its indexer says is another title. */
 				s->self->info->unmatched(s->self->data, s->want, c);
 			}
 			c->name_key = axis_acquire_name_key(c->source_id, release->indexer_id, release->indexer_name,
