@@ -291,7 +291,7 @@ decide(
 	}
 	/* The kind and the uncalibrated figure; the estimate corrected from the
 	 * results of its kind when there are enough. */
-	kind_text = axis_estimate_video_kind(file->info);
+	kind_text = axis_estimate_video_kind(file->info, l->target.encoder);
 	memset(&prior, 0, sizeof(prior));
 	axis_estimate_eligibility(file, &l->target, l->prior, &prior);
 	if (prior.sized)
@@ -309,6 +309,13 @@ decide(
 				corrected, &low, &high);
 			mid = corrected;
 			from = results->files;
+			/* The corrected figure decides eligibility as the model's
+			 * does: a file that would save less than the profile's
+			 * minimum is left out. */
+			if (!axis_estimate_saving_enough(&l->target, MAX(file->index.size, 0), corrected)) {
+				exclude(l, file, axis_estimate_reason_to_string(AXIS_ESTIMATE_WOULD_NOT_SHRINK));
+				return;
+			}
 			l->corrected++;
 		}
 	}
@@ -489,9 +496,11 @@ order_sql(AxisConversionRunOrder order)
 {
 	switch (order) {
 	case AXIS_CONVERSION_RUN_FULLEST_VOLUME:
-		/* The least free space first; a volume whose space is not known, or
+		/* The least space available to a conversion first (the figure gate 12
+		 * reads, not the space the file system keeps for itself); a volume
+		 * whose space is not known, or
 		 * files whose volume is gone, last; on each volume, by saving. */
-		return "v.free_bytes IS NULL, v.free_bytes, m.volume_id NULLS LAST, u.bytes - u.mid DESC, u.unit_key";
+		return "v.available_bytes IS NULL, v.available_bytes, m.volume_id NULLS LAST, u.bytes - u.mid DESC, u.unit_key";
 	case AXIS_CONVERSION_RUN_BY_SIZE:
 		return "u.bytes DESC, u.unit_key";
 	default:

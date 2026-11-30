@@ -186,16 +186,16 @@ test_kind(void)
 		const gchar *kind;
 	} cases[] = {
 		/* 0.24 bits per pixel at 1080p, 1.6 times typical. */
-		{ "h264", 1920, 1080, 24.0, 12000000, "/h264/1080p/high" },
-		{ "h264", 1920, 1080, 24.0, 6000000, "/h264/1080p/typical" },
-		{ "h264", 1920, 1080, 24.0, 2000000, "/h264/1080p/low" },
+		{ "h264", 1920, 1080, 24.0, 12000000, "/software/h264/1080p/high" },
+		{ "h264", 1920, 1080, 24.0, 6000000, "/software/h264/1080p/typical" },
+		{ "h264", 1920, 1080, 24.0, 2000000, "/software/h264/1080p/low" },
 		/* HEVC counts 1.6 H.264 bits a bit. */
-		{ "hevc", 1920, 1080, 24.0, 6000000, "/hevc/1080p/typical" },
-		{ "hevc", 3840, 2160, 24.0, 20000000, "/hevc/2160p/high" },
-		{ "mpeg2video", 720, 480, 30.0, 6000000, "/mpeg2video/sd/typical" },
-		{ "h264", 1280, 720, 24.0, 3000000, "/h264/720p/typical" },
+		{ "hevc", 1920, 1080, 24.0, 6000000, "/software/hevc/1080p/typical" },
+		{ "hevc", 3840, 2160, 24.0, 20000000, "/software/hevc/2160p/high" },
+		{ "mpeg2video", 720, 480, 30.0, 6000000, "/software/mpeg2video/sd/typical" },
+		{ "h264", 1280, 720, 24.0, 3000000, "/software/h264/720p/typical" },
 		/* A wide film is nearer 1080p than 720p. */
-		{ "h264", 1920, 800, 24.0, 5000000, "/h264/1080p/typical" },
+		{ "h264", 1920, 800, 24.0, 5000000, "/software/h264/1080p/typical" },
 		{ NULL, 0, 0, 0, 0, NULL }
 	};
 	guint i;
@@ -203,26 +203,64 @@ test_kind(void)
 	for (i = 0; cases[i].codec != NULL; i++) {
 		g_autoptr(AxisMediaInfo) info = axis_test_video_info(cases[i].codec, cases[i].width, cases[i].height,
 			cases[i].fps, cases[i].bitrate, 60.0, AXIS_HDR_SDR);
-		g_autofree gchar *kind = axis_estimate_video_kind(info);
+		g_autofree gchar *kind = axis_estimate_video_kind(info, AXIS_ENCODER_SOFTWARE);
 		g_autofree gchar *expected = g_strdup_printf("%d%s", AXIS_ESTIMATE_MODEL_VERSION, cases[i].kind);
 
 		g_assert_cmpstr(kind, ==, expected);
 	}
+	/* The encoder family is in the kind: the priors differ by family, so a
+	 * result measured against one is another kind than the other's. */
+	{
+		g_autoptr(AxisMediaInfo) info = axis_test_video_info("h264", 1920, 1080, 24.0, 6000000, 60.0, AXIS_HDR_SDR);
+		g_autofree gchar *software = axis_estimate_video_kind(info, AXIS_ENCODER_SOFTWARE);
+		g_autofree gchar *nvenc = axis_estimate_video_kind(info, AXIS_ENCODER_NVENC);
+		g_autofree gchar *vaapi = axis_estimate_video_kind(info, AXIS_ENCODER_VAAPI);
+		g_autofree gchar *expected = g_strdup_printf("%d/nvenc/h264/1080p/typical", AXIS_ESTIMATE_MODEL_VERSION);
+
+		g_assert_cmpstr(nvenc, ==, expected);
+		g_assert_cmpstr(software, !=, nvenc);
+		g_assert_cmpstr(vaapi, !=, nvenc);
+		g_assert_cmpstr(vaapi, !=, software);
+	}
 	/* None without a picture's facts, or for a codec without a figure. */
-	g_assert_null(axis_estimate_video_kind(NULL));
+	g_assert_null(axis_estimate_video_kind(NULL, AXIS_ENCODER_SOFTWARE));
 	{
 		g_autoptr(AxisMediaInfo) unknown = axis_test_video_info("cinepak", 640, 480, 24.0, 1000000, 60.0, AXIS_HDR_SDR);
 		g_autoptr(AxisMediaInfo) no_rate = axis_test_video_info("h264", 1920, 1080, 24.0, 0, 60.0, AXIS_HDR_SDR);
 		g_autoptr(AxisMediaInfo) audio = axis_test_audio_info("flac", 1, 900000, 200.0, 2, 44100, 16);
 		gchar *kind;
 
-		kind = axis_estimate_video_kind(unknown);
+		kind = axis_estimate_video_kind(unknown, AXIS_ENCODER_SOFTWARE);
 		g_assert_null(kind);
-		kind = axis_estimate_video_kind(no_rate);
+		kind = axis_estimate_video_kind(no_rate, AXIS_ENCODER_SOFTWARE);
 		g_assert_null(kind);
-		kind = axis_estimate_video_kind(audio);
+		kind = axis_estimate_video_kind(audio, AXIS_ENCODER_SOFTWARE);
 		g_assert_null(kind);
 	}
+}
+
+/* The test a corrected estimate is held to, as the model's is. */
+static void
+test_saving_enough(void)
+{
+	AxisEstimateTarget target;
+
+	memset(&target, 0, sizeof(target));
+	target.min_saving = 0.2;
+	g_assert_true(axis_estimate_saving_enough(&target, 1000, 700));
+	g_assert_true(axis_estimate_saving_enough(&target, 1000, 800));
+	g_assert_false(axis_estimate_saving_enough(&target, 1000, 850));
+	g_assert_false(axis_estimate_saving_enough(&target, 1000, 1000));
+	g_assert_false(axis_estimate_saving_enough(&target, 1000, 1200));
+	/* Never below the floor, whatever the target asks. */
+	target.min_saving = 0.0;
+	g_assert_false(axis_estimate_saving_enough(&target, 1000, 1000));
+	g_assert_true(axis_estimate_saving_enough(&target, 1000, 500));
+	/* The floor in bytes. */
+	target.min_saving = 0.2;
+	target.min_saving_bytes = 400;
+	g_assert_false(axis_estimate_saving_enough(&target, 1000, 700));
+	g_assert_true(axis_estimate_saving_enough(&target, 1000, 500));
 }
 
 /* The words of the orders, and the stored forms read back. */
@@ -253,6 +291,7 @@ main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
 
+	g_test_add_func("/conversion-runs/estimate/saving-enough", test_saving_enough);
 	g_test_add_func("/conversion-runs/estimate/floor", test_floor);
 	g_test_add_func("/conversion-runs/estimate/not-corrected", test_not_corrected);
 	g_test_add_func("/conversion-runs/estimate/bounds", test_bounds_and_rounding);

@@ -447,6 +447,8 @@ column	conversion_run_entry.settled_at	type=timestamp with time zone	null=yes	de
 column	conversion_run_entry.size	type=bigint	null=no	default=	identity=	generated=
 column	conversion_run_entry.state	type=text	null=no	default='waiting'::text	identity=	generated=
 column	conversion_run_entry.trial_id	type=bigint	null=yes	default=	identity=	generated=
+column	conversion_run_entry.trial_settled_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	conversion_run_entry.trial_size	type=bigint	null=yes	default=	identity=	generated=
 column	conversion_run_entry.unit_key	type=text	null=no	default=	identity=	generated=	collation=C
 column	conversion_run_entry.unit_kind	type=text	null=no	default=	identity=	generated=
 column	conversion_run_entry.unit_path	type=text	null=no	default=	identity=	generated=	collation=C
@@ -1920,7 +1922,7 @@ constraint	conversion_run.conversion_run_texts	type=check	definition=CHECK char_
 constraint	conversion_run.conversion_run_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	conversion_run_entry.conversion_run_entry_confirmed	type=check	definition=CHECK confirmed_by IS NULL = confirmed_at IS NULL AND confirmed_by IS NULL OR char_lengthconfirmed_by >= 1 AND char_lengthconfirmed_by <= 200	deferrable=no	valid=yes
 constraint	conversion_run_entry.conversion_run_entry_conversion_id_fkey	type=foreign key	columns=conversion_id	references=conversion (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
-constraint	conversion_run_entry.conversion_run_entry_estimate	type=check	definition=CHECK kind IS NULL OR kind ~ '^[0-9]{1,4}/[a-z0-9_.-]{1,64}/sd|720p|1080p|2160p/low|typical|high$'::text AND prior_mid IS NULL OR prior_mid >= 0 AND model_mid IS NULL = corrected_from IS NULL AND model_mid IS NULL OR model_mid >= 0 AND corrected_from IS NULL OR corrected_from >= 1	deferrable=no	valid=yes
+constraint	conversion_run_entry.conversion_run_entry_estimate	type=check	definition=CHECK kind IS NULL OR kind ~ '^[0-9]{1,4}/software|nvenc|vaapi/[a-z0-9_.-]{1,64}/sd|720p|1080p|2160p/low|typical|high$'::text AND prior_mid IS NULL OR prior_mid >= 0 AND model_mid IS NULL = corrected_from IS NULL AND model_mid IS NULL OR model_mid >= 0 AND corrected_from IS NULL OR corrected_from >= 1 AND trial_size IS NULL OR trial_size >= 0	deferrable=no	valid=yes
 constraint	conversion_run_entry.conversion_run_entry_file_id_fkey	type=foreign key	columns=file_id	references=library_file (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	conversion_run_entry.conversion_run_entry_form	type=check	definition=CHECK unit_kind = ANY ARRAY['movie'::text, 'series'::text, 'folder'::text, 'file'::text] AND rel_path <> ''::text AND octet_lengthunit_key <= 4200 AND reason_code IS NULL OR reason_code ~ '^[a-z_0-9]{1,32}$'::text AND reason_text IS NULL OR char_lengthreason_text <= 2000	deferrable=no	valid=yes
 constraint	conversion_run_entry.conversion_run_entry_outcome	type=check	definition=CHECK outcome IS NULL OR outcome = ANY ARRAY['trial'::text, 'replace'::text]	deferrable=no	valid=yes
@@ -2599,6 +2601,7 @@ index	conversion_run_entry.conversion_run_entry_asked	unique=no	definition=USING
 index	conversion_run_entry.conversion_run_entry_conversion	unique=no	definition=USING btree (conversion_id) WHERE (conversion_id IS NOT NULL)	valid=yes
 index	conversion_run_entry.conversion_run_entry_file	unique=no	definition=USING btree (file_id)	valid=yes
 index	conversion_run_entry.conversion_run_entry_order	unique=no	definition=USING btree (run_id, "position")	valid=yes
+index	conversion_run_entry.conversion_run_entry_results	unique=no	definition=USING btree (run_id) WHERE ((state = ANY (ARRAY['done'::text, 'failed'::text, 'skipped'::text])) OR (trial_size IS NOT NULL))	valid=yes
 index	conversion_run_entry.conversion_run_entry_root	unique=no	definition=USING btree (root_id) WHERE (root_id IS NOT NULL)	valid=yes
 index	conversion_run_entry.conversion_run_entry_settled	unique=no	definition=USING btree (run_id, settled_at DESC) WHERE (settled_at IS NOT NULL)	valid=yes
 index	conversion_run_entry.conversion_run_entry_trial	unique=no	definition=USING btree (trial_id) WHERE (trial_id IS NOT NULL)	valid=yes

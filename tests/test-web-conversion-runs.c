@@ -1125,6 +1125,63 @@ test_order_and_space(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/*
+ * Spec (conversion-runs, The space on each disk): a disk with less available
+ * than the next file on it needs and the free-space floor says it is too full
+ * to convert on, with the figures, whatever the order; one with enough does
+ * not.  "Free now" is the space a conversion may use.  The order's help says
+ * that such a disk waits.  While the list is being made again (kept files
+ * added), no figure of the space when it is done is shown.  The units' saving
+ * is an estimate.
+ */
+static void
+test_space_too_full(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *path = NULL;
+	AxisTestReply reply;
+	gint64 run;
+
+	movie(fx, "Lantern Hill (2001)", 12);
+	movie(fx, "Copper Road (2002)", 24);
+	reply = page(fx, "/conversions/runs/new", NULL);
+	assert_contains(reply.body, "cannot be started on: its files wait");
+	axis_test_reply_clear(&reply);
+
+	form = g_strdup_printf("scope=movies&revision=%" G_GINT64_FORMAT "&order=size", fx->space_saver);
+	run = plan(fx, form);
+	list(fx, run);
+	path = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT, run);
+
+	/* 5% of 4 TB is 200 GB: 100 GB is not enough, whatever the order. */
+	g_assert_true(axis_settings_set(fx->settings, "convert.min_free", "10GiB", NULL));
+	g_assert_true(axis_settings_set(fx->settings, "convert.min_free_percent", "5", NULL));
+	sql(fx, "UPDATE volume SET total_bytes = 4000000000000, free_bytes = 600000000000, available_bytes = 100000000000"
+		" WHERE id = %" G_GINT64_FORMAT, fx->volume);
+	reply = page(fx, path, NULL);
+	assert_contains(reply.body, "Room to convert");
+	assert_contains(reply.body, "Too full to convert on: 93.1\xc2\xa0GiB free, the next file needs ");
+	assert_contains(reply.body, "Free now");
+	assert_contains(reply.body, "the space a conversion may use");
+	assert_contains(reply.body, "Saving (estimate)</th>");
+	axis_test_reply_clear(&reply);
+
+	sql(fx, "UPDATE volume SET free_bytes = 3000000000000, available_bytes = 2900000000000 WHERE id = %" G_GINT64_FORMAT,
+		fx->volume);
+	reply = page(fx, path, NULL);
+	assert_lacks(reply.body, "Too full to convert on");
+	assert_contains(reply.body, "Enough for the next file");
+	axis_test_reply_clear(&reply);
+
+	/* The list made again: nothing is to come yet. */
+	sql(fx, "UPDATE conversion_run SET state = 'listing' WHERE id = %" G_GINT64_FORMAT, run);
+	reply = page(fx, path, NULL);
+	assert_contains(reply.body, "The list is being made. The space the run would free on each disk is shown when it is done.");
+	assert_lacks(reply.body, "Free when done (estimate)");
+	assert_lacks(reply.body, "Too full to convert on");
+	axis_test_reply_clear(&reply);
+}
+
 /* ── At scale ───────────────────────────────────────────────────── */
 
 #define SCALE_MOVIES   5000
@@ -1226,6 +1283,7 @@ test_scale(Fixture *fx, gconstpointer data)
 	gint64 started;
 	gint64 files;
 	gint64 run;
+	gint64 second;
 	gint last;
 
 	files = make_scale(fx);
@@ -1313,6 +1371,32 @@ test_scale(Fixture *fx, gconstpointer data)
 		g_assert_cmpint(seen, ==, N(fx, "SELECT count(*) FROM conversion_run_unit WHERE run_id = %" G_GINT64_FORMAT, run));
 		g_assert_cmpuint(pages, ==, (seen + AXIS_CONVERSION_RUN_PAGE - 1) / AXIS_CONVERSION_RUN_PAGE);
 	}
+
+	/* A history: the first run settled 3,000 of its files and was cancelled;
+	 * a second run of the same files in another order is planned.  Its page
+	 * reads the results and the share of every run of the revision, and costs
+	 * the same few statements, answered from the entries that settled, not
+	 * from all of the 99,000. */
+	sql(fx, "UPDATE conversion_run_entry SET state = 'done', outcome = 'replace', result_size = size / 2,"
+		" settled_at = now() WHERE run_id = %" G_GINT64_FORMAT " AND position <= 3000", run);
+	sql(fx, "UPDATE conversion_run_entry SET state = 'failed', reason_code = 'convert', settled_at = now() WHERE run_id = %"
+		G_GINT64_FORMAT " AND position BETWEEN 3001 AND 3500", run);
+	g_assert_true(axis_conversion_runs_cancel(fx->runs, run, "root", &error));
+	g_assert_no_error(error);
+	g_clear_pointer(&form, g_free);
+	form = g_strdup_printf("scope=roots&root_%" G_GINT64_FORMAT "=yes&root_%" G_GINT64_FORMAT "=yes&order=size&revision=%"
+		G_GINT64_FORMAT, fx->movies, fx->tv, fx->space_saver);
+	second = plan(fx, form);
+	g_assert_cmpint(second, !=, run);
+	list(fx, second);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id IN (%" G_GINT64_FORMAT ", %"
+		G_GINT64_FORMAT ")", run, second), >=, 90000);
+	g_free(path);
+	path = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT, second);
+	started = g_get_monotonic_time();
+	g_assert_cmpuint(statements_for(fx, path, "Ready to start"), <=, 16);
+	g_test_message("the page of a second run of %" G_GINT64_FORMAT " files: %" G_GINT64_FORMAT " ms", files,
+		(g_get_monotonic_time() - started) / 1000);
 }
 
 /* ── Kept files, by choice (convert-kept-files) ─────────────────── */
@@ -2359,6 +2443,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/back-to-place", Fixture, NULL, test_back_to_place);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/series", Fixture, NULL, test_series_page);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/order-and-space", Fixture, NULL, test_order_and_space);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/space-too-full", Fixture, NULL, test_space_too_full);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/scale", Fixture, NULL, test_scale);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/attention/held-work", Fixture, NULL, test_held_work);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/attention/versions-waiting", Fixture, NULL, test_versions_waiting);

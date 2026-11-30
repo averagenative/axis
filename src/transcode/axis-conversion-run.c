@@ -1147,9 +1147,11 @@ axis_conversion_runs_replace(
 		        " current_unit = NULL, updated_at = now() WHERE id = $1::bigint", 3, params, NULL, error))
 			goto rollback;
 		/* The files converted as trials are asked for again as
-		 * replacements; their trials stay on record. */
+		 * replacements; their trials stay on record, with their results
+		 * (trial_size), which still count for corrections and the share. */
 		if (!axis_db_conn_exec(conn, "UPDATE conversion_run_entry SET state = 'waiting', trial_id = conversion_id,"
-		        " conversion_id = NULL, outcome = NULL, result_size = NULL, reason_code = NULL, reason_text = NULL,"
+		        " trial_size = result_size, trial_settled_at = settled_at, conversion_id = NULL, outcome = NULL,"
+		        " result_size = NULL, reason_code = NULL, reason_text = NULL,"
 		        " settled_at = NULL WHERE run_id = $1::bigint AND state = 'done' AND outcome = 'trial'", 1, params, NULL,
 		        error))
 			goto rollback;

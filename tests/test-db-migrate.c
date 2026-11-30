@@ -878,18 +878,22 @@ test_run_orders_on_runs(Fixture *fx, gconstpointer data)
 	assert_query(fx, "SELECT state || ' ' || ordering FROM conversion_run", "running saving");
 	entries = q(fx, "SELECT string_agg(position || ' ' || state || ' ' || low || ' ' || mid || ' ' || high || ' '"
 		" || coalesce(result_size::text, '-') || ' ' || coalesce(kind, '-') || ' ' || coalesce(prior_mid::text, '-')"
-		" || ' ' || coalesce(model_mid::text, '-') || ' ' || coalesce(corrected_from::text, '-'), ', ' ORDER BY position)"
+		" || ' ' || coalesce(model_mid::text, '-') || ' ' || coalesce(corrected_from::text, '-') || ' '"
+		" || coalesce(trial_size::text, '-'), ', ' ORDER BY position)"
 		" FROM conversion_run_entry");
-	g_assert_cmpstr(entries, ==, "1 done 900000000 1500000000 2400000000 1700000000 - - - -, "
-		"2 waiting 900000000 1500000000 2400000000 - - - - -");
+	g_assert_cmpstr(entries, ==, "1 done 900000000 1500000000 2400000000 1700000000 - - - - -, "
+		"2 waiting 900000000 1500000000 2400000000 - - - - - -");
 	/* What the list job writes from now on, and what the checks refuse. */
-	axis_test_db_exec(fx->db, "UPDATE conversion_run_entry SET kind = '1/h264/1080p/high', prior_mid = 1200000000,"
+	axis_test_db_exec(fx->db, "UPDATE conversion_run_entry SET kind = '1/software/h264/1080p/high', prior_mid = 1200000000,"
 		" model_mid = 1500000000, corrected_from = 5, mid = 1800000000 WHERE position = 2");
 	{
 		static const gchar *const refused[] = {
 			"UPDATE conversion_run SET ordering = 'fullest'",
 			"UPDATE conversion_run_entry SET kind = 'h264 1080p' WHERE position = 2",
-			"UPDATE conversion_run_entry SET kind = '1/h264/1080p/average' WHERE position = 2",
+			"UPDATE conversion_run_entry SET kind = '1/software/h264/1080p/average' WHERE position = 2",
+			"UPDATE conversion_run_entry SET kind = '1/h264/1080p/high' WHERE position = 2",
+			"UPDATE conversion_run_entry SET kind = '1/cuda/h264/1080p/high' WHERE position = 2",
+			"UPDATE conversion_run_entry SET trial_size = -1 WHERE position = 2",
 			"UPDATE conversion_run_entry SET corrected_from = NULL WHERE position = 2",
 			"UPDATE conversion_run_entry SET model_mid = 1500000000 WHERE position = 1",
 			"UPDATE conversion_run_entry SET corrected_from = 0 WHERE position = 2",

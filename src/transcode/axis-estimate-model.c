@@ -554,8 +554,10 @@ complexity(
 #define KIND_HIGH_RATIO 1.4
 
 gchar *
-axis_estimate_video_kind(const AxisMediaInfo *info)
-{
+axis_estimate_video_kind(
+	const AxisMediaInfo *info,
+	AxisEncoderFamily    family
+){
 	AxisEstimateShape shape;
 	const gchar *codec;
 	const gchar *p;
@@ -578,7 +580,7 @@ axis_estimate_video_kind(const AxisMediaInfo *info)
 	ratio = shape.source_bpp * efficiency / reference_at((gdouble)shape.pixels);
 	if (!isfinite(ratio) || ratio <= 0)
 		return NULL;
-	return g_strdup_printf("%d/%s/%s/%s", AXIS_ESTIMATE_MODEL_VERSION, codec,
+	return g_strdup_printf("%d/%s/%s/%s/%s", AXIS_ESTIMATE_MODEL_VERSION, axis_encoder_family_to_string(family), codec,
 		anchor_names[nearest((gdouble)shape.pixels)],
 		ratio < KIND_LOW_RATIO ? "low" : ratio < KIND_HIGH_RATIO ? "typical" : "high");
 }

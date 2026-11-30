@@ -642,7 +642,9 @@ order_help(AxisConversionRunOrder order)
 	case AXIS_CONVERSION_RUN_FULLEST_VOLUME:
 		return "The fullest disk first: the files on the disk with the least free space come first, the largest "
 			"estimated saving first on that disk, then the next fullest disk. A series counts as on the disk that holds "
-			"most of it.";
+			"most of it. A disk too full to hold one converted file beside its original (less free than the file and "
+			"the free-space floor of Settings) cannot be started on: its files wait, the run converts the other disks' "
+			"files, and the space table says which disk that is.";
 	case AXIS_CONVERSION_RUN_BY_SIZE:
 		return "The largest first: the largest movies and series, by their size now, come first.";
 	default:
@@ -678,11 +680,12 @@ static gchar *
 corrected_text(const AxisConversionRunInfo *info)
 {
 	if (info->corrected <= 0)
-		return g_strdup_printf("Each estimate is the model's: when the list was made, fewer than %d files of each "
-			"kind (codec, picture size and bitrate) had been converted with this version by a run, so none could be "
-			"corrected from results yet.", AXIS_CONVERSION_RUN_CORRECTION_FLOOR);
+		return g_strdup_printf("Each estimate is the model's: either this list was made before runs kept the results "
+			"of their files, or fewer than %d files of each kind (encoder, codec, picture size and bitrate) had been "
+			"converted with this version by a run when it was made, so none could be corrected from results.",
+			AXIS_CONVERSION_RUN_CORRECTION_FLOOR);
 	return g_strdup_printf("%" G_GINT64_FORMAT " of the %" G_GINT64_FORMAT " estimates are corrected from the results "
-		"of files of the same kind (codec, picture size and bitrate) already converted with this version, where there "
+		"of files of the same kind (encoder, codec, picture size and bitrate) already converted with this version, where there "
 		"were at least %d; the others are the model's. The order follows the corrected figures.", info->corrected,
 		info->files, AXIS_CONVERSION_RUN_CORRECTION_FLOOR);
 }
@@ -1484,7 +1487,7 @@ units_card(
 		{ "Files", AXIS_WEB_COL_COUNT },
 		{ "Size now", AXIS_WEB_COL_SIZE },
 		{ "After (estimated)", AXIS_WEB_COL_RANGE },
-		{ "Saving", AXIS_WEB_COL_SIZE },
+		{ "Saving (estimate)", AXIS_WEB_COL_SIZE },
 		{ "Progress", AXIS_WEB_COL_TEXT },
 		{ "Action", AXIS_WEB_COL_ACTIONS },
 		{ NULL, 0 }
@@ -1900,7 +1903,7 @@ estimates_card(const AxisConversionRunInfo *info)
 	HtmxNode *facts = axis_web_browser_facts_new();
 
 	ADD(card, axis_web_storage_text("help", "The size the converted files came to, beside the size estimated for them. "
-		"A run's estimates are corrected from these results, kind by kind (codec, picture size and bitrate), once "
+		"A run's estimates are corrected from these results, kind by kind (encoder, codec, picture size and bitrate), once "
 		"enough files of a kind have been converted with this version; the model itself is not changed by them."));
 	if (info->done > 0) {
 		g_autofree gchar *real = size_text(info->done_after);
@@ -1963,7 +1966,7 @@ space_card(
 	const AxisConversionRunInfo       *info,
 	const AxisConversionRunProjection *p
 ){
-	AxisWebColumn columns[11];
+	AxisWebColumn columns[12];
 	HtmxNode *card = axis_web_storage_card("Space on each disk");
 	gboolean started = info->started_by != NULL;
 	gboolean open = g_strcmp0(info->state, "ready") == 0 || g_strcmp0(info->state, "running") == 0 ||
@@ -1973,9 +1976,15 @@ space_card(
 	guint i;
 
 	htmx_element_set_id(HTMX_ELEMENT(card), "run-space");
+	/* While the list is made (or grows: kept files being added), what is to
+	 * come is not known: no figure of the space when it is done. */
+	if (g_strcmp0(info->state, "listing") == 0) {
+		ADD(card, axis_web_storage_text("help", "The list is being made. The space the run would free on each disk "
+			"is shown when it is done."));
+		return card;
+	}
 	if (p == NULL || p->volumes->len == 0) {
-		ADD(card, axis_web_storage_text("help", g_strcmp0(info->state, "listing") == 0 ? "The list is being made." :
-			"The list has no file, so the run changes no disk."));
+		ADD(card, axis_web_storage_text("help", "The list has no file, so the run changes no disk."));
 		return card;
 	}
 	recycle = started && p->held > 0;
@@ -2007,6 +2016,10 @@ space_card(
 	columns[n++].role = AXIS_WEB_COL_SIZE;
 	columns[n].heading = "Free when done (estimate)";
 	columns[n++].role = AXIS_WEB_COL_SIZE;
+	if (open) {
+		columns[n].heading = "Room to convert";
+		columns[n++].role = AXIS_WEB_COL_TEXT;
+	}
 	columns[n].heading = NULL;
 	columns[n].role = 0;
 	{
@@ -2028,7 +2041,7 @@ space_card(
 			ADD(row, cell_node(volume_badge(v)));
 			ADD(row, known_size_cell(v, v->total_bytes));
 			ADD(row, known_size_cell(v, MAX(v->total_bytes - v->free_bytes, 0)));
-			ADD(row, known_size_cell(v, v->free_bytes));
+			ADD(row, known_size_cell(v, v->available_bytes));
 			if (started)
 				ADD(row, cell_size(v->saved));
 			if (recycle) {
@@ -2045,6 +2058,18 @@ space_card(
 			ADD(row, cell_count(v->to_come));
 			ADD(row, cell_size(v->expected));
 			ADD(row, known_size_cell(v, v->free_after));
+			if (open) {
+				if (v->blocked) {
+					g_autofree gchar *have = size_text(v->available_bytes);
+					g_autofree gchar *need = size_text(v->need_next);
+					g_autofree gchar *text = g_strdup_printf("Too full to convert on: %s free, the next file needs %s",
+						have, need);
+
+					ADD(row, cell_text(text));
+				} else {
+					ADD(row, cell_text(v->need_next > 0 ? "Enough for the next file" : ""));
+				}
+			}
 			ADD(body, row);
 		}
 		ADD(table, body);
@@ -2055,9 +2080,9 @@ space_card(
 	if (p->to_come > 0) {
 		g_autofree gchar *text = p->corrected > 0 ?
 			g_strdup_printf("The estimate of %" G_GINT64_FORMAT " of the %" G_GINT64_FORMAT " files to convert is corrected "
-				"from the %" G_GINT64_FORMAT " results there are now of files of the same kind (codec, picture size and "
-				"bitrate) converted with this version, at least %d of each kind; the others are the list's, from the "
-				"model.", p->corrected, p->to_come, p->results, AXIS_CONVERSION_RUN_CORRECTION_FLOOR) :
+				"from the %" G_GINT64_FORMAT " results there are now of files of the same kind (encoder, codec, picture "
+				"size and bitrate) converted with this version, at least %d of each kind; the others are the list's, from the "
+				"model.", p->corrected, p->to_come, p->corrected_results, AXIS_CONVERSION_RUN_CORRECTION_FLOOR) :
 			g_strdup_printf("Every estimate is the model's: no kind of file in the list has had %d files converted with "
 				"this version yet.", AXIS_CONVERSION_RUN_CORRECTION_FLOOR);
 
@@ -2106,9 +2131,12 @@ space_card(
 		ADD(card, axis_web_storage_text("help", text));
 	}
 	ADD(card, axis_web_storage_text("help", "Size, used and free space are as each disk's last check found them "
-		"(Storage). A disk that is away or not recognised shows no figure: Axis does not guess it. A file being converted "
+		"(Storage). Free now is the space a conversion may use, which is what the free-space check below reads, and "
+		"can be less than the space the disk reports as free: a file system keeps some back. A disk that is away or not recognised shows no figure: Axis does not guess it. A file being converted "
 		"holds its output in its disk's work area until it is in place, and a conversion that would leave less than the "
-		"free-space floor on its disk waits (Settings, \"Free space to keep when converting\")."));
+		"free-space floor on its disk waits (Settings, \"Free space to keep when converting\"). A disk that has less "
+		"free than the next file needs and that floor is too full to convert on, in every order: its files wait, "
+		"and the run goes on with the other disks' files."));
 	return card;
 }
 

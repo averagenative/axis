@@ -1006,7 +1006,11 @@ axis_conversion_runs_kept_counts(
  *   "read_only", "offline", "mismatch")
  * @usable: online or read-only now: only then are its space figures shown
  * @has_space: its size and free space are known (from its last check)
- * @total_bytes, @free_bytes: its size and free space then
+ * @total_bytes, @free_bytes: its size and free space then (the space used is
+ *   the difference)
+ * @available_bytes: the free space a conversion may use then (what the
+ *   free-space gate reads: less than @free_bytes by the share a file system
+ *   keeps back); "Free now" is this figure, and the order of disks follows it
  * @space_checked_us: when they were read
  * @done: files of the list on it whose original was replaced
  * @saved: what those saved, for real (size before less size after)
@@ -1016,13 +1020,23 @@ axis_conversion_runs_kept_counts(
  * @to_come: files of the list on it the run may still replace, within its
  *   caps (waiting, in flight, or converted as trials): none once the run
  *   finished, was cancelled or failed
- * @estimate: their estimated saving, corrected again from the results there
- *   are now (axis_conversion_run_correct() on each kind's sums), else the
- *   list's figures
- * @expected: @estimate less the share expected to save nothing
+ * @estimate: their saving: estimated for those not converted yet, corrected
+ *   again from the results there are now (axis_conversion_run_correct() on
+ *   each kind's sums) else the list's figures, and, for @known, real
+ * @known: of @estimate, the saving of the files converted as trials, for
+ *   real (their size less the trial's); these files are not expected to save
+ *   nothing, so no share is taken off them
+ * @expected: @estimate less the share expected to save nothing (taken off
+ *   the rest), plus @known
+ * @need_next: what gate 12 needs free on this volume for the next file the
+ *   run asks for on it: that file's high estimate plus the free-space floor;
+ *   0 when no file waits there
+ * @blocked: the disk is usable, its space is known, and @available_bytes is
+ *   less than @need_next: the run cannot start the next file on it, whatever
+ *   the order, and the files on it wait
  * @corrected: of @to_come, the files whose estimate is corrected from
  *   results now
- * @free_after: its free space when the run is done: @free_bytes + @held +
+ * @free_after: its free space when the run is done: @available_bytes + @held +
  *   @expected; -1 when not known (not usable, or no space known)
  *
  * What a run means for one volume.
@@ -1036,6 +1050,7 @@ typedef struct
 	gboolean has_space;
 	gint64   total_bytes;
 	gint64   free_bytes;
+	gint64   available_bytes;
 	gint64   space_checked_us;
 	gint64   done;
 	gint64   saved;
@@ -1043,8 +1058,11 @@ typedef struct
 	gint64   held_until_us;
 	gint64   to_come;
 	gint64   estimate;
+	gint64   known;
 	gint64   expected;
 	gint64   corrected;
+	gint64   need_next;
+	gboolean blocked;
 	gint64   free_after;
 } AxisConversionRunVolume;
 
@@ -1057,16 +1075,19 @@ axis_conversion_run_volume_free(AxisConversionRunVolume *volume);
  *   volume Axis no longer has last
  * @results: the results of the revision that corrections are made of (one
  *   for each file, of every kind)
+ * @corrected_results: of @results, those of the kinds that correct an
+ *   estimate of a file still to come (each kind once)
  * @kinds: the kinds with enough results to correct an estimate
- * @settled: the revision's files whose conversion in a run ran to its end:
- *   done, failed, or not smaller by the minimum saving
+ * @settled: the revision's files whose latest conversion in a run ran to its
+ *   end: done (or a trial's result kept), failed, or not smaller by the
+ *   minimum saving; each file once, as @results counts it
  * @nothing: of them, those that saved nothing (failed, or not smaller)
  * @share: the share of the rest expected to save nothing
  *   (axis_conversion_run_nothing_share())
  * @keep_original_s: how long a replaced original stays in the recycle
  *   folder (convert.keep_original)
  * @trial_keep_s: how long a trial's file is kept (convert.trial_retention)
- * @done, @saved, @held, @to_come, @estimate, @expected, @corrected: the sums
+ * @done, @saved, @held, @to_come, @estimate, @known, @expected, @corrected: the sums
  *   of the volumes'
  *
  * What a run means for the space on each volume, before it starts and while
@@ -1076,6 +1097,7 @@ typedef struct
 {
 	GPtrArray *volumes;
 	gint64     results;
+	gint64     corrected_results;
 	guint      kinds;
 	gint64     settled;
 	gint64     nothing;
@@ -1087,6 +1109,7 @@ typedef struct
 	gint64     held;
 	gint64     to_come;
 	gint64     estimate;
+	gint64     known;
 	gint64     expected;
 	gint64     corrected;
 } AxisConversionRunProjection;
@@ -1096,7 +1119,7 @@ axis_conversion_run_projection_free(AxisConversionRunProjection *projection);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisConversionRunProjection, axis_conversion_run_projection_free)
 
-/* The projection of a run, in four statements whatever the size of its
+/* The projection of a run, in five statements whatever the size of its
  * list (a run that is not there has no volume). */
 gboolean
 axis_conversion_runs_projection(
