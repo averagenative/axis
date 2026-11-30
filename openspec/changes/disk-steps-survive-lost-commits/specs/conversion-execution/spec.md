@@ -86,6 +86,14 @@ A replacement SHALL be performed only by the daemon, by one job at a time per co
 - **WHEN** the volume becomes unavailable during a conversion
 - **THEN** nothing is concluded, and the conversion is completed or abandoned when the volume is provably back
 
+#### Scenario: The records and the disk disagree before the output left the work area
+- **WHEN** a replacement is taken up again before its output was moved out of the work area, and the original is no longer under its name
+- **THEN** the conversion stops for a person and removes nothing of the library, and says that its output is still in the work area, listed as a leftover and removed after the leftover time
+
+#### Scenario: A removed duplicate is never taken for the original
+- **WHEN** a replacement into another container is taken up again after its new file was published, and meanwhile the original was removed as a duplicate (it is in the recycle folder, held by its recycle row)
+- **THEN** the conversion does not take that file for its original, nor delete it: it stays in the recycle folder for its retention time and can be put back, and the conversion records its original as not found
+
 #### Scenario: The replacement's record answered and the answer lost
 - **WHEN** the record of a replacement commits and its answer is lost
 - **THEN** the record is read, taken for made, and the original is removed from the recycle folder in the same turn
