@@ -78,6 +78,24 @@ G_BEGIN_DECLS
  */
 #define AXIS_WEB_MAX_REQUEST_BODY (1024 * 1024)
 
+/*
+ * The most fields (name=value pairs) an urlencoded body may have.  htmx-glib
+ * reads every pair into a hash table whose string hash has no seed, so a
+ * body of many keys that collide costs time that grows with the square of
+ * their number, on the main loop, before any session is asked for.  The
+ * widest real form of Axis (the Jackett fetch list, by-hand imports) sends
+ * hundreds of fields; 4,096 leaves a wide margin and bounds the cost.  The
+ * check is made when the body has arrived, before the library parses it.
+ */
+#define AXIS_WEB_MAX_FORM_FIELDS 4096
+
+/*
+ * The longest boundary a multipart body may name: RFC 2046, section 5.1.1.
+ * htmx-glib searches the body for the boundary with a naive scan, so a long
+ * one makes each search cost the body's size times the boundary's length.
+ */
+#define AXIS_WEB_MAX_MULTIPART_BOUNDARY 70
+
 /* The worker API's paths ("/api/v1/worker" and below) take a body of their
  * own size.  Said here as plain values so that this file needs nothing of
  * the worker API; web/axis-web.c asserts that they are the worker API's own
@@ -153,6 +171,25 @@ axis_web_limits_install(
 	HtmxServer                 *server,
 	const AxisWebLimitsOptions *options
 );
+
+/*
+ * Whether an urlencoded @body of @len bytes has at most
+ * AXIS_WEB_MAX_FORM_FIELDS fields (counted by its '&').
+ */
+gboolean
+axis_web_limits_form_fields_ok(
+	const gchar *body,
+	gsize        len
+);
+
+/*
+ * Whether a multipart @content_type names no boundary longer than
+ * AXIS_WEB_MAX_MULTIPART_BOUNDARY bytes (every "boundary=" in it is looked
+ * at, since the library reads the first one in its own spelling).  Any
+ * other content type is fine.
+ */
+gboolean
+axis_web_limits_multipart_ok(const gchar *content_type);
 
 /* Returns: (transfer none) (nullable): @server's limits, if installed */
 AxisWebLimits *

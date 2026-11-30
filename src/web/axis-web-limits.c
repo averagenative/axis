@@ -602,6 +602,88 @@ on_got_headers(
 	}
 }
 
+gboolean
+axis_web_limits_form_fields_ok(
+	const gchar *body,
+	gsize        len
+){
+	gsize amps = 0;
+	const gchar *p = body;
+	const gchar *end = body + len;
+
+	/* n pairs have n - 1 '&'. */
+	while (p != NULL && p < end && (p = memchr(p, '&', (gsize)(end - p))) != NULL) {
+		amps++;
+		p++;
+		if (amps >= AXIS_WEB_MAX_FORM_FIELDS)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+gboolean
+axis_web_limits_multipart_ok(const gchar *content_type)
+{
+	const gchar *pos;
+
+	if (content_type == NULL || g_ascii_strncasecmp(content_type, "multipart/", 10) != 0)
+		return TRUE;
+	for (pos = content_type; *pos != '\0'; pos++) {
+		const gchar *start;
+		const gchar *end;
+
+		if (g_ascii_strncasecmp(pos, "boundary=", 9) != 0)
+			continue;
+		start = pos + 9;
+		if (*start == '"') {
+			start++;
+			end = strchr(start, '"');
+			if (end == NULL)
+				end = start + strlen(start);
+		} else {
+			end = start;
+			while (*end != '\0' && *end != ';' && *end != ' ' && *end != '\t' && *end != '\r' && *end != '\n')
+				end++;
+		}
+		if ((gsize)(end - start) > AXIS_WEB_MAX_MULTIPART_BOUNDARY)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/*
+ * The whole request has arrived.  libsoup emits this before it calls the
+ * path handler (htmx-glib's, which reads a form into a table with an
+ * unseeded hash and then runs the middleware); "got-body" on the message
+ * comes after the handler, too late.  A refusal made here, with a status
+ * set, means no handler runs, and so no parse.
+ */
+static void
+on_request_read(
+	SoupServer        *server,
+	SoupServerMessage *message,
+	gpointer           user_data
+){
+	AxisWebLimits *self = user_data;
+	SoupMessageHeaders *headers = soup_server_message_get_request_headers(message);
+	const gchar *type = soup_message_headers_get_one(headers, "Content-Type");
+	SoupMessageBody *body = soup_server_message_get_request_body(message);
+
+	if (type != NULL && body != NULL && body->data != NULL &&
+	    g_ascii_strncasecmp(type, "application/x-www-form-urlencoded", 33) == 0 &&
+	    !axis_web_limits_form_fields_ok(body->data, (gsize)body->length)) {
+		refuse(self, message, 413);
+		soup_server_message_set_response(message, "text/plain; charset=utf-8", SOUP_MEMORY_COPY,
+			"That form has more fields than Axis takes.\n", 43);
+		return;
+	}
+	if (!axis_web_limits_multipart_ok(type)) {
+		refuse(self, message, 400);
+		soup_server_message_set_response(message, "text/plain; charset=utf-8", SOUP_MEMORY_COPY,
+			"The multipart boundary is longer than 70 bytes.\n", 48);
+	}
+}
+
 static void
 on_got_body(
 	SoupServerMessage *message,
@@ -813,6 +895,7 @@ axis_web_limits_install(
 	self->soup = htmx_server_get_soup_server(server);
 	g_object_add_weak_pointer(G_OBJECT(self->soup), (gpointer *)&self->soup);
 	g_signal_connect(self->soup, "request-started", G_CALLBACK(on_request_started), self);
+	g_signal_connect(self->soup, "request-read", G_CALLBACK(on_request_read), self);
 
 	/* The server's reference: dropped when the server goes. */
 	g_object_set_data_full(G_OBJECT(server), LIMITS_KEY, self, limits_detach);

@@ -7,6 +7,7 @@
 #include "web/axis-web-auth-private.h"
 #include "web/axis-password.h"
 #include "web/axis-web-auth-input.h"
+#include "web/axis-web-limits.h"
 #include "web/axis-web-auth-portal.h"
 #include "web/axis-web-path.h"
 #include "web/axis-web-preview.h"
@@ -581,7 +582,8 @@ multipart_presents(
 	GPtrArray *files;
 	gboolean ok;
 
-	if (content_type == NULL || body == NULL || g_ascii_strncasecmp(content_type, "multipart/form-data", 19) != 0)
+	if (content_type == NULL || body == NULL || g_ascii_strncasecmp(content_type, "multipart/form-data", 19) != 0 ||
+	    !axis_web_limits_multipart_ok(content_type))
 		return FALSE;
 	files = htmx_uploaded_file_parse_multipart(content_type, body, &fields, NULL);
 	ok = fields != NULL && axis_secret_equal(g_hash_table_lookup(fields, AXIS_CSRF_FIELD), expected);

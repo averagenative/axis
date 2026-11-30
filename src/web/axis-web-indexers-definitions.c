@@ -27,6 +27,7 @@
 #include "indexer/def/axis-def.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
+#include "web/axis-web-limits.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-storage-private.h"
 
@@ -753,7 +754,8 @@ uploaded_file(HtmxRequest *request)
 	GBytes *found = NULL;
 	guint i;
 
-	if (content_type == NULL || body == NULL || g_ascii_strncasecmp(content_type, "multipart/form-data", 19) != 0)
+	if (content_type == NULL || body == NULL || g_ascii_strncasecmp(content_type, "multipart/form-data", 19) != 0 ||
+	    !axis_web_limits_multipart_ok(content_type))
 		return NULL;
 	files = htmx_uploaded_file_parse_multipart(content_type, body, &fields, NULL);
 	g_clear_pointer(&fields, g_hash_table_unref);
