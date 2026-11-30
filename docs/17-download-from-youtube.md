@@ -5,6 +5,10 @@ library folder, and download one video. The example is a video called "The
 Lost Spoon" from a channel called "Moon Kettle Studio". Allow about 10
 minutes of your time. The download itself takes as long as YouTube takes.
 
+It also shows you how to give one episode of a series a video from YouTube,
+when your indexers don't have that episode
+([Use a YouTube video for an episode](#use-a-youtube-video-for-an-episode)).
+
 Axis downloads one video at a time in this version. Playlists, channels, and
 following a channel for new uploads come later.
 
@@ -121,6 +125,77 @@ the video and on the **Downloads** page:
 In each case, look the video up and download it again when you are ready.
 Axis does not start it again by itself.
 
+## Use a YouTube video for an episode
+
+Some series publish episodes on YouTube that no indexer carries. You can give
+one episode of a series that Axis manages a video from YouTube. Axis
+downloads it and imports it as that episode's file, in the series' folder and
+named the way the series' other episodes are. The example is the episode
+S2021E05 of a series called "Moon Kettle".
+
+You need YouTube switched on ([Switch YouTube on](#switch-youtube-on)). You
+don't need a YouTube library folder: the video goes into the series' own
+library folder.
+
+1. Open **Media**, then **TV**, and open the series.
+2. Open the episode's season. In the episode's row, select **Pick a YouTube
+   video for S2021E05**. The link is there only while YouTube is switched on,
+   and only for an episode that has no file and is not being downloaded.
+3. In **Address of the video**, paste the video's address, and select **Look
+   it up**.
+4. Compare the **This video** card with **The episode** card: the title, the
+   channel, the upload date, and the length against the episode's runtime.
+   Nothing is downloaded yet.
+5. Select **Download it for S2021E05**.
+
+The series' page comes back with the episode in flight. From then on no
+search grabs a release of it from your indexers. The **Downloads** page shows
+the video's progress under **YouTube (yt-dlp)**. Once it is downloaded, the
+series' import moves the file into the series' folder, as it does for any
+download:
+
+```
+TV/
+  Moon Kettle (2019) {tvdb-...}/
+    Season 2021/
+      Moon Kettle (2019) - S2021E05 - The Lost Spoon [WEB-DL 1080p][AAC 2.0][x264]-YouTube.mkv
+```
+
+The file's name says where it came from: `-YouTube`, where a release's group
+usually is. A file format of your own without the `{-group}` token leaves it
+out. The series' history says who picked the video, when, the video's id,
+its title and its channel. The episode's row says that its file came from a
+YouTube video a person picked for it.
+
+Axis keeps such a file by hand, as a file grabbed by force: Axis never
+replaces it by itself. To replace it, use **Manual search** for the episode,
+which asks you to confirm replacing the file.
+
+What Axis checks first:
+
+- **The episode has no file.** Axis never replaces an episode's file by
+  itself, so it doesn't offer a video for an episode that has one.
+- **The episode isn't being downloaded.** One copy of an episode at a time.
+- **The video has no other place.** A video is downloaded once. If it is in
+  the YouTube library, or another episode's file, or downloaded for an
+  episode and waiting for its import, the page says where it is.
+- **What the page showed is still so.** If the video's details or the episode
+  changed after you looked the video up, nothing is downloaded and the page
+  asks you to look it up again.
+
+If the video runs much longer or shorter than the episode's runtime, the
+confirmation says so. The import then stops and asks you, on the import's
+page, to confirm it with **Import anyway**. The limit is the setting
+**Runtime difference that blocks an import**, and at least 10 minutes.
+
+If the download fails, Axis doesn't put the video on the series' blocklist
+and doesn't search for the episode by itself. The episode is wanted again:
+pick the video again, or another, or wait for the scheduled search.
+
+To give up on a video before it is imported, remove its download on the
+**Downloads** page. Axis deletes the folder it was downloaded into, and the
+episode is wanted again.
+
 ## Change what is taken
 
 Open **System**, then **Settings**, and find the **YouTube** card:
@@ -158,6 +233,9 @@ so other users of the machine can't read it in the process list.
 | "The disk ... has ... free, less than the ... Axis keeps free" | The disk filled up while the video was downloading. Axis stopped the download and removed what it had written. | Free some space, then download the video again. |
 | "Axis stopped while it was downloading; download it again." | Axis stopped, restarted, or was killed during the download. | Look the video up and download it again. |
 | "Stopped: YouTube was switched off." | An administrator switched YouTube off while the video was downloading or waiting. | Switch YouTube on, then download the video again. |
+| "... has a file in the library already" on an episode's page | The episode has a file, and Axis never replaces one by itself. | Keep the file, or use **Manual search** for the episode to replace it with a release. |
+| "This video is the file of ... already" or "This video was downloaded for ... and waits for its import" | A video is downloaded once, and this one has a place. | Use another video. To use this one for another episode, remove that episode's file first, or remove the waiting download on the **Downloads** page. |
+| "An import of this series ... is ..." on an episode's page | A video for an episode is grabbed as a grab by force is, and that waits while an import of the series is open. | Let the import finish, or dismiss it on its page, then pick the video again. |
 | "The folder Axis gives yt-dlp as its home ... is not empty" | yt-dlp loads plugins from its home folder. Axis keeps that folder empty and doesn't run yt-dlp while something is in it. | Look at what is in the folder that the message names, in Axis's data directory under `youtube`. If you didn't put it there, treat it as suspicious. Remove it, then try again. |
 | A download fails with "yt-dlp said:" and yt-dlp's own words | yt-dlp could not download the video. Often YouTube has changed and your yt-dlp is too old. | Pull or build a newer Axis image, which takes the newest yt-dlp, or point **yt-dlp program** at a newer copy. Then look the video up and download it again. |
 

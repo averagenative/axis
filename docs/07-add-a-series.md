@@ -721,6 +721,17 @@ names it. Without that tick, Axis sends nothing. The one-click **Grab** and
 **Grab it anyway** never replace a kept file. The same applies to a movie's
 kept file.
 
+### Use a YouTube video for an episode
+
+When your indexers don't have an episode and it is on YouTube, select **Pick
+a YouTube video for S01E03** on the episode's row, paste the video's address,
+look at what Axis found beside the episode, and confirm. The link is there
+while YouTube is switched on, for an episode with no file that is not being
+downloaded. Axis downloads the video and imports it as the episode's file,
+named like the series' other episodes with `-YouTube` where a release's group
+usually is, and kept by hand, like the file of a release grabbed by force.
+See [Use a YouTube video for an episode](17-download-from-youtube.md#use-a-youtube-video-for-an-episode).
+
 ### Say by hand which episode a file is
 
 Sometimes a file is linked to the wrong episode, or to none. For example,
