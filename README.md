@@ -160,7 +160,7 @@ change before it is released.
 
    ```sh
    docker compose up -d        # or: podman compose up -d
-   docker compose logs axis | grep "setup token"
+   docker compose logs --no-color --no-log-prefix axis | grep "one-time setup token" | tail -n 1
    ```
 
 6. Open `http://127.0.0.1:7800/setup` and enter the token, which is the last

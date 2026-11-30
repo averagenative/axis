@@ -861,6 +861,95 @@ handle_files_gone(
 	return TRUE;
 }
 
+/* When a removal that failed is asked again: the wait grows by doubling from
+ * a minute to an hour (AXIS_ACQUIRE_REMOVAL_RETRY_*). */
+typedef struct
+{
+	gint64 next_us;
+	gint64 delay_us;
+} RemovalWait;
+
+/* TRUE when the grab's removal may be asked for now (no wait runs). */
+static gboolean
+removal_due(
+	AxisAcquire *self,
+	gint64       grab_id
+){
+	RemovalWait *wait;
+	gboolean due = TRUE;
+
+	g_mutex_lock(&self->hook_lock);
+	wait = self->removal_waits != NULL ? g_hash_table_lookup(self->removal_waits, &grab_id) : NULL;
+	if (wait != NULL && g_get_monotonic_time() < wait->next_us)
+		due = FALSE;
+	g_mutex_unlock(&self->hook_lock);
+	return due;
+}
+
+/* The removal was asked for: a failure doubles the wait before the next ask;
+ * a success (or an end of the asking) forgets it. */
+static void
+removal_asked(
+	AxisAcquire *self,
+	gint64       grab_id,
+	gboolean     failed
+){
+	RemovalWait *wait;
+
+	g_mutex_lock(&self->hook_lock);
+	if (self->removal_waits == NULL)
+		self->removal_waits = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
+	if (!failed) {
+		g_hash_table_remove(self->removal_waits, &grab_id);
+	} else {
+		wait = g_hash_table_lookup(self->removal_waits, &grab_id);
+		if (wait == NULL) {
+			gint64 *key = g_new(gint64, 1);
+
+			*key = grab_id;
+			wait = g_new0(RemovalWait, 1);
+			wait->delay_us = (gint64)AXIS_ACQUIRE_REMOVAL_RETRY_S * G_USEC_PER_SEC;
+			g_hash_table_insert(self->removal_waits, key, wait);
+		} else {
+			wait->delay_us = MIN(wait->delay_us * 2, (gint64)AXIS_ACQUIRE_REMOVAL_RETRY_MAX_S * G_USEC_PER_SEC);
+		}
+		wait->next_us = g_get_monotonic_time() + wait->delay_us;
+	}
+	g_mutex_unlock(&self->hook_lock);
+}
+
+/* A removal asked for a day without success: Axis stops asking.  The
+ * download stays at its client, said on the grab (removal "kept"), on the
+ * download (the Downloads page shows the words and offers its Remove by hand)
+ * and, by the caller, in the owner's history. */
+static gboolean
+give_up_removal(
+	AxisAcquire  *self,
+	gint64        grab_id,
+	gint64        download_id,
+	const gchar  *last,
+	gchar       **why,
+	GError      **error
+){
+	g_autofree gchar *grab = axis_acquire_int_text(grab_id);
+	g_autofree gchar *text = g_strdup_printf("Axis asked the client to remove it for a day and the client did not do it "
+		"(%s). Axis does not ask again: remove it in the client, or select Remove here.",
+		last != NULL && *last != '\0' ? last : "no reason was given");
+	g_autofree gchar *sql = axis_acquire_sql(self, "UPDATE %G SET removal = 'kept', removal_text = left($2, 1000)"
+		" WHERE id = $1::bigint");
+	const gchar *params[2];
+
+	g_message("%s: download %" G_GINT64_FORMAT " is left at its client: %s", self->info->module, download_id, text);
+	params[0] = grab;
+	params[1] = text;
+	if (!axis_db_pool_exec(self->pool, sql, 2, params, NULL, error) ||
+	    !axis_downloads_note_left(self->downloads, download_id, text, error))
+		return FALSE;
+	removal_asked(self, grab_id, FALSE);
+	*why = g_steal_pointer(&text);
+	return TRUE;
+}
+
 /* Grabs given up on whose download is still at the client: the removal
  * again; and the next best once nothing is left there.  A download that
  * failed is asked again as long as the client has it (handle_failure() asked
@@ -870,7 +959,10 @@ handle_files_gone(
  * (nothing imports it), and where its place is refused it is left at its
  * client for good, said on the Downloads page and in the owner's history.
  * (For the other reasons a completed one is marked done without asking, as
- * before: it arrived after Axis gave up on it, and stays at its client.) */
+ * before: it arrived after Axis gave up on it, and stays at its client.)
+ * A removal the client did not do is asked again after a minute, then after
+ * twice as long each time, up to an hour (removal_asked()), and a day after
+ * the grab closed Axis stops (give_up_removal()). */
 static gboolean
 retry_removals(
 	AxisAcquire              *self,
@@ -889,7 +981,8 @@ retry_removals(
 		/* It finished downloading while its removal waited: for a replace it
 		 * is still asked for (nobody imports it: its grab is closed), and a
 		 * place that is refused ends the removal as kept. */
-		" g.close_reason = 'replaced' AND d.state = 'completed' AND d.client_ref IS NOT NULL, g.release_name"
+		" g.close_reason = 'replaced' AND d.state = 'completed' AND d.client_ref IS NOT NULL, g.release_name,"
+		" extract(epoch FROM now() - g.closed_at)::bigint, g.removal_text"
 		" FROM %G g JOIN download d ON d.id = g.download_id"
 		" WHERE g.closed_at IS NOT NULL AND g.removal IN ('pending', 'failed') ORDER BY g.id LIMIT 100");
 	g_autofree gchar *done_sql = axis_acquire_sql(self, "UPDATE %G SET removal = 'done' WHERE id = $1::bigint");
@@ -917,9 +1010,19 @@ retry_removals(
 		if (live || arrived) {
 			g_autofree gchar *why = NULL;
 
-			if (!remove_download(self, grab_id, row_int(rows, i, 2), keep_data, judge_place, &gone,
-			        arrived ? &kept : NULL, &why, report, error))
-				return FALSE;
+			if (row_int(rows, i, 9) >= AXIS_ACQUIRE_REMOVAL_GIVE_UP_S) {
+				if (!give_up_removal(self, grab_id, row_int(rows, i, 2), axis_db_result_get_text(rows, i, 10), &why,
+				        error))
+					return FALSE;
+				kept = TRUE;
+			} else if (!removal_due(self, grab_id)) {
+				continue;
+			} else {
+				if (!remove_download(self, grab_id, row_int(rows, i, 2), keep_data, judge_place, &gone,
+				        arrived ? &kept : NULL, &why, report, error))
+					return FALSE;
+				removal_asked(self, grab_id, !gone && !kept);
+			}
 			/* Left at its client for good: said in the owner's history, once. */
 			if (kept) {
 				AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);

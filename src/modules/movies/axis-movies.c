@@ -224,6 +224,12 @@ axis_movies_set_replace_hook(
 	axis_acquire_set_replace_hook(self->acquire, hook, user_data);
 }
 
+void
+axis_movies_forget_removal_waits(AxisMovies *self)
+{
+	axis_acquire_forget_removal_waits(self->acquire);
+}
+
 /* ── Jobs ───────────────────────────────────────────────────────── */
 
 static gint64

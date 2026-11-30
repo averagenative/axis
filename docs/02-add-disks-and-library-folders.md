@@ -125,9 +125,11 @@ filesystem, whether or not that disk is online.
    `Movies`, or the full path of a folder inside it. Empty means the whole
    disk.
 4. Choose **What it holds**: **Movies**, **TV**, **Music**,
-   **Audiobooks**, **Books**, **Downloads** or **Other**. Axis uses
-   **Movies** and **TV** library folders for finding, downloading and
-   identifying today.
+   **Audiobooks**, **Books**, **Downloads**, **Other** or **YouTube**. Axis
+   uses **Movies** and **TV** library folders for finding, downloading and
+   identifying today. **YouTube** holds videos that you download from
+   YouTube, apart from your movies and series; see [Download a video from
+   YouTube](17-download-from-youtube.md).
 5. Enter a **Name** if you want one. Select **Add the library folder**.
 
 Axis shows "The library folder has been added." and starts to scan it.

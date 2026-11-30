@@ -44,10 +44,16 @@ The data directory, `/var/lib/axis`, holds only artwork that Axis can fetch agai
 2. Check that the file is a whole backup. `pg_restore --list` reads the file without a database:
 
    ```sh
-   docker run --rm -i docker.io/library/postgres:17 pg_restore --list < axis-2026-11-17.dump | grep -c "TABLE DATA"
+   docker compose exec -T postgres pg_restore --list < axis-2026-11-17.dump | grep -c "TABLE DATA"
    ```
 
-   The count is the number of tables in the backup, 98 at schema version 0047. The listing starts with `; Archive created at` and the time of the backup.
+   The count is the number of tables in the backup. To read the number to expect from the running instance, count its tables:
+
+   ```sh
+   docker compose exec -T postgres psql --username axis --dbname axis --tuples-only --command "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'"
+   ```
+
+   The two numbers match. The schema version that the backup holds is the one that the **Database** page shows under **System**. The listing starts with `; Archive created at` and the time of the backup. With Podman, use `podman compose` in place of `docker compose`.
 
 3. Copy the file off the machine. A named volume is not a backup: `docker compose down -v` deletes it.
 4. Take a backup before every upgrade, and keep it until the upgrade has proved itself. An older Axis refuses a database that a newer one has migrated, so going back means restoring that backup with the older image. Migration 0057, which keeps seasons and episodes per source of numbering, is one-way: to go back past it, restore the backup you took before the upgrade.

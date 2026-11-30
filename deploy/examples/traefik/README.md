@@ -44,7 +44,7 @@ address (`172.30.0.2`) is optional.
 2. Point the host name's DNS at this machine, with ports 80 and 443 open.
 3. `docker compose up -d`.
 4. Create the first administrator with the setup token (the last word of the
-   log line, `docker compose logs axis | grep "setup token"`) at
+   log line, `docker compose logs --no-color --no-log-prefix axis | grep "one-time setup token" | tail -n 1`) at
    `https://axis.example.com/setup`, using your host name.
 5. Add your disks on the Disks page, as `/media/disk1`. A disk mounted
    read-only is added without a marker
@@ -62,7 +62,9 @@ different from Docker:
   the socket listens: `systemctl --user is-active podman.socket` does.
 - **SELinux enforcing** (Fedora): uncomment the `security_opt` lines in
   Traefik's service, or it is refused the socket (`permission denied` in its
-  log, and no route).
+  log, and no route). Uncomment `# - label=disable` in `axis` and `postgres`
+  too: the secret files are bind mounts, and `postgres` restarts with
+  `Permission denied` on `/run/secrets/...` without it.
 - **Rootless**: ports below 1024 are refused unless the host allows them
   (`sysctl net.ipv4.ip_unprivileged_port_start`). Put `TRAEFIK_HTTP_PORT=8080`
   and `TRAEFIK_HTTPS_PORT=8443` in `.env` and forward 80 and 443 to them.

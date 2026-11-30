@@ -1586,7 +1586,18 @@ connections and its longest open transaction.
 On a host with SELinux enforcing (Fedora, for instance), a bind mount from
 your disks is not readable by the container unless it is labelled. Do not
 use `:z` on whole disks (it relabels every file on them); add
-`label=disable` to the service's `security_opt` instead.
+`label=disable` to the `security_opt` of every service instead.
+
+The secret files are bind mounts too, so the rule is not only for the
+services that mount disks. The examples carry a commented
+`# - label=disable` under `security_opt` in each service. Uncomment it in
+every service, or the service that you miss fails to read its secrets: the
+usual sign is `postgres` restarting with `Permission denied` for
+`/run/secrets/axis_db_password` in its log, while `axis` stays in the
+`Created` state because it waits for a healthy database. Compose has no
+option to relabel a secret's mount (`:Z` and `:z` work only on a
+`volumes:` entry), so `label=disable` is the one form that fits every
+secret.
 
 ## The checks
 

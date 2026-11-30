@@ -80,10 +80,13 @@ Every line to change is marked `EDIT`:
   `podman unshare chown -R 1000:1000 /path/to/data` (with the ids you chose).
   Without that, Axis and the download clients cannot write the folders. To
   remove them later, use `podman unshare rm -r`.
-- **SELinux enforcing** (Fedora): add `label=disable` to the `security_opt`
-  of every service that mounts `/path/to/data` (Axis, SABnzbd, Deluge; the
-  last two have no `security_opt` yet, so add the key), as in
-  [SELinux](../../README.md#selinux).
+- **SELinux enforcing** (Fedora): uncomment `# - label=disable` under `security_opt`
+  in **every** service that has one (`axis` and `postgres`), because the
+  secret files are bind mounts too. Also add `label=disable` to the
+  `security_opt` of every service that mounts `/path/to/data` (SABnzbd,
+  Deluge; they have no `security_opt` yet, so add the key), as in
+  [SELinux](../../README.md#selinux). If `postgres` restarts with `Permission
+  denied` for `/run/secrets/axis_db_password`, a service is missing it.
 
 ## Steps
 

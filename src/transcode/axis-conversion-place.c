@@ -516,26 +516,51 @@ find_recycled(
 
 	if (p->row->recycle_path != NULL && recycle_holds_original(p))
 		return TRUE;
+	/* Only a folder that is not there (ENOENT) says the original was not
+	 * moved into it.  A folder that cannot be looked at now keeps the record
+	 * and the step waits and is tried again (as the import's
+	 * recover_recycled() does). */
+	errno = 0;
 	dir = fcntl(axis_volume_guard_get_fd(p->guard), F_DUPFD_CLOEXEC, 0);
-	{
-		gint next = dir >= 0 ? openat(dir, AXIS_VOLUME_RECYCLE_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
-
-		if (dir >= 0)
-			close(dir);
-		dir = next;
-	}
-	for (i = 0; dir >= 0 && p->where[i] != NULL; i++) {
-		gint next = openat(dir, p->where[i], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC);
+	if (dir >= 0) {
+		gint next = openat(dir, AXIS_VOLUME_RECYCLE_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		gint err = errno;
 
 		close(dir);
 		dir = next;
+		errno = err;
 	}
-	if (dir < 0)
-		return TRUE;
+	for (i = 0; dir >= 0 && p->where[i] != NULL; i++) {
+		gint next = openat(dir, p->where[i], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC);
+		gint err = errno;
+
+		close(dir);
+		dir = next;
+		errno = err;
+	}
+	if (dir < 0) {
+		gint err = errno;
+
+		if (err == ENOENT)
+			return TRUE;
+		g_set_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_BUSY,
+			"The recycle folder cannot be looked at now (%s); the step is tried again.", g_strerror(err));
+		return FALSE;
+	}
 	for (n = 0; n < AXIS_VOLUME_RECYCLE_TRIES; n++) {
 		g_free(candidate);
 		candidate = axis_volume_write_recycle_candidate(p->name, n);
-		if (look(dir, candidate, &st) && is_inode(&st, p->row->src_inode)) {
+		if (fstatat(dir, candidate, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+			gint err = errno;
+
+			if (err == ENOENT)
+				continue;
+			close(dir);
+			g_set_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_BUSY,
+				"The recycle folder cannot be looked at now (%s); the step is tried again.", g_strerror(err));
+			return FALSE;
+		}
+		if (is_inode(&st, p->row->src_inode)) {
 			gboolean owned = FALSE;
 
 			if (!recycle_owned(p, candidate, &owned, error)) {
