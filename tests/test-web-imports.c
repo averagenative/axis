@@ -3402,6 +3402,24 @@ test_manual_series(Fixture *fx, gconstpointer data)
 		" AND e.season_number = 1 AND e.number = 3", series);
 	g_assert_true(g_file_test(other, G_FILE_TEST_IS_REGULAR));
 
+	/* A file this import placed whose step a later run cleared (it was
+	 * upgraded since, and its index row is gone) is still a placed file, by
+	 * the final name's inode it recorded: not offered, on the page or in the
+	 * review, while the file left is. */
+	assert_qf(fx, "true", "SELECT (dest_inode IS NOT NULL)::text FROM import_file WHERE import_id = %" G_GINT64_FORMAT
+		" AND position = %s", id, position);
+	exec(fx, "UPDATE import_file SET step = NULL, library_file_id = NULL WHERE import_id = %" G_GINT64_FORMAT
+		" AND position = %s", id, position);
+	reply = get_as(fx, fx->admin, assign);
+	{
+		g_auto(GStrv) parts = g_strsplit(reply.body, "In the library already, from this import.", -1);
+
+		/* The double episode's file and the one assigned, both imported. */
+		g_assert_cmpuint(g_strv_length(parts), ==, 3);
+	}
+	assert_contains(reply.body, "assign-to-");
+	axis_test_reply_clear(&reply);
+
 	/* The file left still is where it was: offered again.  Once the import's
 	 * download is removed with its files, it is not, and the review says
 	 * why. */
@@ -3712,11 +3730,13 @@ test_restore(Fixture *fx, gconstpointer data)
 {
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *poor_path = NULL;
+	g_autofree gchar *stale_rel = NULL;
 	g_autofree gchar *recycled = NULL;
 	g_autofree gchar *digest = NULL;
 	g_autofree gchar *form = NULL;
 	g_autofree gchar *review = NULL;
 	g_autofree gchar *restore = NULL;
+	gint64 stale_root;
 	g_autofree gchar *href = NULL;
 	gint64 good = 0;
 	gint64 poor = 0;
@@ -3728,6 +3748,8 @@ test_restore(Fixture *fx, gconstpointer data)
 
 	poor_path = path_of(fx, poor);
 	poor_inode = inode_of(poor_path);
+	stale_rel = q(fx, "SELECT rel_path FROM library_file WHERE id = %" G_GINT64_FORMAT, poor);
+	stale_root = qi(fx, "SELECT root_id FROM library_file WHERE id = %" G_GINT64_FORMAT, poor);
 	recycled = g_build_filename(fx->disk, ".axis-recycle", "films", "Hearth (1995) {tmdb-6001}",
 		"Hearth (1995) {tmdb-6001} [HDTV 720p].mkv", NULL);
 	/* Removed on the Duplicates page: its row says what it was a file of. */
@@ -3770,6 +3792,23 @@ test_restore(Fixture *fx, gconstpointer data)
 	digest = digest_of(reply.body);
 	axis_test_reply_clear(&reply);
 	assert_qf(fx, "kept", "SELECT state FROM import_recycle WHERE id = %" G_GINT64_FORMAT, row);
+
+	/* The index still lists a row at its place (the last scan saw a file there,
+	 * not yet forgotten by a scan): the put back would revive it, with what
+	 * is tied to it, so the review refuses; the row gone, it offers it. */
+	exec(fx, "INSERT INTO library_file (root_id, volume_id, rel_path, kind, size, mtime_sec, mtime_nsec, ctime_sec,"
+		" ctime_nsec, inode, nlink, pinned, pinned_links, pinned_downloads, state, first_seen_generation,"
+		" last_seen_generation, changed_generation, changed) SELECT %" G_GINT64_FORMAT ", r.volume_id, '%s', 'video', 1,"
+		" 1, 0, 1, 0, 987654, 1, false, false, false, 'present', 1, 1, 1, false FROM library_root r WHERE r.id = %"
+		G_GINT64_FORMAT, stale_root, stale_rel, stale_root);
+	reply = get_as(fx, fx->admin, restore);
+	assert_contains(reply.body, "The library still lists a file at its place");
+	assert_lacks(reply.body, "name=\"digest\"");
+	axis_test_reply_clear(&reply);
+	exec(fx, "DELETE FROM library_file WHERE inode = 987654");
+	reply = get_as(fx, fx->admin, restore);
+	assert_lacks(reply.body, "The library still lists");
+	axis_test_reply_clear(&reply);
 
 	/* Its place is taken again: the review says so and offers nothing; the
 	 * post made from the earlier review moves nothing, and the file at the
@@ -3818,6 +3857,32 @@ test_restore(Fixture *fx, gconstpointer data)
 	g_assert_no_error(error);
 	g_assert_cmpuint(inode_of(poor_path), ==, poor_inode);
 	assert_qf(fx, "restoring", "SELECT state FROM import_recycle WHERE id = %" G_GINT64_FORMAT, row);
+	/* A put back that holds its claim is slow, not dead: the recovery leaves
+	 * its row alone, and takes it once the claim is let go. */
+	{
+		g_autoptr(AxisDbResult) got = NULL;
+		g_autofree gchar *key = g_strdup_printf("%" G_GINT64_FORMAT, row);
+		const gchar *params[1];
+		AxisDbConn *claim = axis_db_pool_acquire(fx->t->pool, &error);
+
+		g_assert_no_error(error);
+		params[0] = key;
+		g_assert_true(axis_db_conn_exec(claim, "SELECT pg_try_advisory_lock(hashtext('axis.import.restore'),"
+			" ($1::bigint % 2147483647)::integer)", 1, params, &got, &error));
+		g_assert_no_error(error);
+		g_assert_cmpstr(axis_db_result_get_text(got, 0, 0), ==, "t");
+		axis_db_conn_note_session_lock(claim);
+		memset(&report, 0, sizeof(report));
+		g_assert_true(axis_import_recover_restores(fx->import, 0, &report, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(report.recovered, ==, 0);
+		assert_qf(fx, "restoring", "SELECT state FROM import_recycle WHERE id = %" G_GINT64_FORMAT, row);
+		g_assert_true(axis_db_conn_unlock(claim, "SELECT pg_advisory_unlock(hashtext('axis.import.restore'),"
+			" ($1::bigint % 2147483647)::integer)", 1, params, &error));
+		g_assert_no_error(error);
+		axis_db_pool_release(fx->t->pool, claim);
+	}
+	memset(&report, 0, sizeof(report));
 	g_assert_true(axis_import_recover_restores(fx->import, 0, &report, &error));
 	g_assert_no_error(error);
 	g_assert_cmpuint(report.recovered, ==, 1);
@@ -3869,6 +3934,39 @@ test_restore(Fixture *fx, gconstpointer data)
 		assert_qf(fx, "restored", "SELECT state FROM import_recycle WHERE id = %" G_GINT64_FORMAT, second);
 		assert_qf(fx, "2", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, hearth);
 		g_assert_cmpuint(inode_of(poor_path), ==, poor_inode);
+	}
+
+	/* A put back cut short before its rename, whose library folder is not
+	 * one of Axis's any more when the clean-up looks: the file is still in the
+	 * recycle folder, so the row is "kept" again all the same. */
+	{
+		g_autofree gchar *folder = NULL;
+		gint64 root = qi(fx, "SELECT root_id FROM library_file WHERE inode = %" G_GUINT64_FORMAT
+			" AND state = 'present'", poor_inode);
+		gint64 again = qi(fx, "SELECT id FROM library_file WHERE inode = %" G_GUINT64_FORMAT " AND state = 'present'",
+			poor_inode);
+		gint64 third;
+
+		g_free(digest);
+		digest = review_digest(fx, hearth);
+		g_free(form);
+		form = g_strdup_printf("module=movies&owner=%" G_GINT64_FORMAT "&item=0&digest=%s&remove_%" G_GINT64_FORMAT
+			"=yes", hearth, digest, again);
+		reply = post_as(fx, fx->admin, review, "/duplicates/remove", form);
+		g_assert_cmpuint(reply.status, ==, 303);
+		axis_test_reply_clear(&reply);
+		third = qi(fx, "SELECT id FROM import_recycle WHERE state = 'kept'");
+		g_assert_true(g_file_test(recycled, G_FILE_TEST_IS_REGULAR));
+		exec(fx, "UPDATE import_recycle SET state = 'restoring', restored_by = 'root', restored_at = now() - interval"
+			" '10 minutes' WHERE id = %" G_GINT64_FORMAT, third);
+		exec(fx, "UPDATE library_root SET media_type = 'downloads' WHERE id = %" G_GINT64_FORMAT, root);
+		memset(&report, 0, sizeof(report));
+		g_assert_true(axis_import_recover_restores(fx->import, 0, &report, &error));
+		g_assert_no_error(error);
+		exec(fx, "UPDATE library_root SET media_type = 'movies' WHERE id = %" G_GINT64_FORMAT, root);
+		g_assert_cmpuint(report.recovered, ==, 1);
+		assert_qf(fx, "kept", "SELECT state FROM import_recycle WHERE id = %" G_GINT64_FORMAT, third);
+		g_assert_true(g_file_test(recycled, G_FILE_TEST_IS_REGULAR));
 	}
 }
 

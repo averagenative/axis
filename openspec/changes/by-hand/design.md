@@ -44,7 +44,7 @@ The rows of intent are deleted with the record, so `library_rename` holds only s
 | D1 | The rename back (`axis_volume_write_restore()`); when it fails, the row `kept` again | - | - | `/storage/write/rename-and-restore` |
 | R2 | The record, in one transaction: the row read `FOR UPDATE` (only a `restoring` row is finished, so the recovery and the put back never both make it), the title locked, the file indexed at its place (`axis_import_index_file()`, the import's own), linked by the owner's `link()` with `hand_how` "linked" by the person, the row `restored`, the title's history | The row stays `restoring` and the file is at its place: the cleanup makes the record as the put back would have | Read on another connection: committed, done | `/web/imports/by-hand/restore` (the hook's `restore_moved`, then the recovery; `LOST_AFTER` on the COMMIT) |
 
-While a row is `restoring` the cleanup's removal of due files (`remove_due()`, only `kept` rows) never touches it, so a file on its way is never deleted; the margin of two minutes keeps the put back from beginning on a row the cleanup has already read as due.
+While a row is `restoring` the cleanup's removal of due files (`remove_due()`, only `kept` rows) never touches it, so a file on its way is never deleted; the margin of two minutes keeps the put back from beginning on a row the cleanup has already read as due (the margin is judged by the clock at the update, `clock_timestamp()`, not by the start of the transaction, which a stalled disk can leave minutes old).
 
 ## Why a migration
 
@@ -71,3 +71,13 @@ Only a link made on a links page (`hand_how` "linked") is offered: an import nam
 - The rename's records and the put back's are finished only by the hourly cleanup; until then the library lists a renamed file under its old name, and a file put back is not listed or linked.
 - The rename and the put back hold the title's lock while they judge, not while they rename: a change to the title between the record of intent and the record is not seen by the record (the put back links the file all the same).
 - A removed duplicate whose recycle row was written again by the removal's own record (the row gone when the move ended) has no owner and goes back unlinked.
+
+## After the review
+
+A review of this change found five things, all fixed.
+
+1. The margin used `now()`, the start of the transaction, which a stall on the row lock or on the disk look can leave minutes old: a row the cleanup had read as due could be committed `restoring` and its file deleted before the rename. Both the review's check (`in_time`) and the intent's UPDATE now use `clock_timestamp()`. No test can stall the disk; the existing test of the margin still holds.
+2. The recovery could take over a put back that was only slow, set its row `kept`, and leave the file at its place unrecorded. The put back now holds a session advisory lock on its row (`axis.import.restore`, taken with `pg_try_advisory_lock()` on a connection of its own before the intent, let go after the record, as `step_claim()` does for a deletion) and the recovery passes any row it cannot claim, reading it again under the claim. Tested: a test holds the claim, the recovery recovers nothing, and recovers once it is let go. A put back that cannot take the claim is refused as changed.
+3. A `restoring` row whose library folder no longer resolves was skipped by the recovery for good. Only the at-place branch needs the folder; a file still in the recycle folder now makes the row `kept` again whatever the folder. Tested by changing the folder's media type to downloads.
+4. A put back revived a stale index row (and what was tied to it). The review now refuses while `library_file` lists a row at the place ("scan the library, then look again"), as the rename does. Tested.
+5. "Assign by hand" on an imported import offered a file it had placed once its step was cleared and its index row gone. For an import that is `imported`, a row with `dest_inode` counts as placed, in the review and in the files the page lists (`placed`). Tested, and seen to fail with the change removed.

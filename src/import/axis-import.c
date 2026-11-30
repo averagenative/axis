@@ -1780,7 +1780,8 @@ axis_import_get(
 	}
 	if (!axis_db_pool_exec(self->pool, "SELECT id, position, path, kind, size, role, accepted, reasons::text,"
 	        " duration_ms, width, height, video_codec, probe_text, dest_dir, dest_name, step, mode, checksum, note,"
-	        " library_file_id IS NOT NULL OR step IS NOT NULL"
+	        " library_file_id IS NOT NULL OR step IS NOT NULL OR (dest_inode IS NOT NULL AND"
+	        " (SELECT state FROM import WHERE id = $1::bigint) = 'imported')"
 	        " FROM import_file WHERE import_id = $1::bigint ORDER BY position", 1, params, &files, error) ||
 	    !axis_db_pool_exec(self->pool, "SELECT action, by_user, text, " US("created_at") " FROM import_action"
 	        " WHERE import_id = $1::bigint ORDER BY id", 1, params, &actions, error) ||

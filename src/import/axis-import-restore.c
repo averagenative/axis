@@ -45,6 +45,8 @@
 #include "storage/axis-storage-error.h"
 #include "storage/axis-volume-write.h"
 
+#define AXIS_IMPORT_RESTORE_CLAIM "axis.import.restore"
+
 #define US(column) "(extract(epoch FROM " column ") * 1000000)::bigint"
 
 void
@@ -142,7 +144,7 @@ read_row(
 	g_autofree gchar *margin = axis_import_int_text(AXIS_IMPORT_RESTORE_MARGIN_S);
 	g_autofree gchar *sql = g_strdup_printf("SELECT c.id, c.volume_id, c.original_path, c.recycle_path, c.inode,"
 		" c.size, c.state, c.label, coalesce(" US("c.remove_after") ", 0),"
-		" coalesce(c.remove_after > now() + $2::bigint * interval '1 second', false), c.owner_module, c.owner_id,"
+		" coalesce(c.remove_after > clock_timestamp() + $2::bigint * interval '1 second', false), c.owner_module, c.owner_id,"
 		" array_to_string(c.owner_items, ','), c.link_quality, c.link_release, v.name, c.restored_by"
 		" FROM import_recycle c LEFT JOIN volume v ON v.id = c.volume_id"
 		" WHERE c.id = $1::bigint AND c.label IS NOT NULL AND c.import_id IS NULL%s",
@@ -412,6 +414,24 @@ review(
 			axis_volume_guard_release(guard);
 		}
 	}
+	/* The index lists nothing at its place: a row left there (a file that
+	 * went missing, within the scan's retention) would be revived by the
+	 * record, with whatever is tied to it. */
+	if (out->refused == NULL) {
+		g_autoptr(AxisDbResult) listed = NULL;
+		g_autofree gchar *root = axis_import_int_text(r->root_id);
+		g_autofree gchar *shown = axis_library_name_display(r->original);
+		const gchar *params[2];
+
+		params[0] = root;
+		params[1] = r->rel;
+		if (!axis_db_conn_exec(conn, "SELECT 1 FROM library_file WHERE root_id = $1::bigint"
+		        " AND path_hash = library_path_hash($2) AND rel_path = $2", 2, params, &listed, error))
+			return NULL;
+		if (axis_db_result_get_n_rows(listed) > 0)
+			out->refused = g_strdup_printf("The library still lists a file at its place (%s), one that was there at the "
+				"last scan: scan the library, then look again. Nothing was moved.", shown);
+	}
 	g_string_append_printf(digest, "|%" G_GINT64_FORMAT "|%s|%s|%s|%" G_GINT64_FORMAT "|%" G_GINT64_FORMAT "|%s|%s|%s",
 		r->id, r->state, r->original, r->recycle != NULL ? r->recycle : "", r->inode, r->size,
 		l->label != NULL ? l->label : "", l->why != NULL ? l->why : "", out->refused != NULL ? out->refused : "");
@@ -634,6 +654,59 @@ open_place(
 		error);
 }
 
+/* The claim on one row's put back, held from before its intent is committed
+ * to after its record, on a connection of its own (a session lock: it goes
+ * with the session when the daemon dies).  The recovery passes a row it
+ * cannot claim, so it never takes over a put back that is only slow.
+ * *@claim is %NULL when another has it. */
+static gboolean
+claim_take(
+	AxisImport   *self,
+	gint64        row,
+	AxisDbConn  **claim,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) got = NULL;
+	g_autofree gchar *id = axis_import_int_text(row);
+	const gchar *params[1];
+	AxisDbConn *conn;
+
+	*claim = NULL;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	params[0] = id;
+	if (!axis_db_conn_exec(conn, "SELECT pg_try_advisory_lock(hashtext('" AXIS_IMPORT_RESTORE_CLAIM "'),"
+	        " ($1::bigint % 2147483647)::integer)", 1, params, &got, error)) {
+		axis_db_pool_release(self->pool, conn);
+		return FALSE;
+	}
+	if (axis_db_result_get_n_rows(got) == 0 || g_strcmp0(axis_db_result_get_text(got, 0, 0), "t") != 0) {
+		axis_db_pool_release(self->pool, conn);
+		return TRUE;
+	}
+	axis_db_conn_note_session_lock(conn);
+	*claim = conn;
+	return TRUE;
+}
+
+static void
+claim_release(
+	AxisImport  *self,
+	AxisDbConn  *claim,
+	gint64       row
+){
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *id = axis_import_int_text(row);
+	const gchar *params[1];
+
+	params[0] = id;
+	if (!axis_db_conn_unlock(claim, "SELECT pg_advisory_unlock(hashtext('" AXIS_IMPORT_RESTORE_CLAIM "'),"
+	        " ($1::bigint % 2147483647)::integer)", 1, params, &local))
+		g_warning("restore: the claim on a put back could not be let go: %s", local->message);
+	axis_db_pool_release(self->pool, claim);
+}
+
 /* The row is "kept" again (a put back whose rename failed), its time as it
  * was. */
 static void
@@ -673,6 +746,7 @@ axis_import_restore(
 	g_autofree gchar *name = NULL;
 	g_autofree gchar *who = axis_import_text_cut(user, 200);
 	const gchar *params[3];
+	AxisDbConn *claim = NULL;
 	AxisDbConn *conn;
 	Record rec;
 	Link l;
@@ -685,9 +759,18 @@ axis_import_restore(
 	if (restore_out != NULL)
 		*restore_out = NULL;
 	memset(&l, 0, sizeof(l));
-	conn = axis_db_pool_acquire(self->pool, error);
-	if (conn == NULL)
+	/* The claim first: the recovery leaves a row alone while it is held. */
+	if (!claim_take(self, row, &claim, error))
 		return FALSE;
+	if (claim == NULL) {
+		*outcome = AXIS_IMPORT_RESTORE_CHANGED;
+		return TRUE;
+	}
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL) {
+		claim_release(self, claim, row);
+		return FALSE;
+	}
 	/* The row, then the title, then everything judged again under the
 	 * locks; the record of intent is committed with them. */
 	ok = axis_db_conn_begin(conn, error) && read_row(self, conn, row, TRUE, &r, error);
@@ -715,7 +798,8 @@ axis_import_restore(
 	params[2] = margin;
 	ok = ok && axis_db_conn_exec(conn, "UPDATE import_recycle SET state = 'restoring', restored_by = $2,"
 		" restored_at = now() WHERE id = $1::bigint AND state = 'kept'"
-		" AND remove_after > now() + $3::bigint * interval '1 second' RETURNING id", 3, params, &marked, error);
+		" AND remove_after > clock_timestamp() + $3::bigint * interval '1 second' RETURNING id", 3, params, &marked,
+		error);
 	if (ok && axis_db_result_get_n_rows(marked) == 0) {
 		*outcome = AXIS_IMPORT_RESTORE_CHANGED;
 		goto done;
@@ -797,6 +881,7 @@ done:
 		axis_db_conn_rollback(conn, NULL);
 		axis_db_pool_release(self->pool, conn);
 	}
+	claim_release(self, claim, row);
 	if (ok && restore_out != NULL)
 		*restore_out = g_steal_pointer(&restore);
 	return ok;
@@ -833,19 +918,39 @@ axis_import_recover_restores(
 		gint64 row = 0;
 		gboolean at_place;
 		gboolean recycled = FALSE;
+		AxisDbConn *claim = NULL;
 		guint m = 0;
 		gint dir;
 
 		axis_db_result_get_int64(rows, i, 0, &row);
 		if (!read_row(self, NULL, row, FALSE, &r, error))
 			return FALSE;
-		if (r == NULL || g_strcmp0(r->state, "restoring") != 0 || r->root_id <= 0)
+		if (r == NULL || g_strcmp0(r->state, "restoring") != 0)
 			continue;
+		/* A put back that holds its claim is slow, not dead: not taken over. */
+		if (!claim_take(self, row, &claim, error))
+			return FALSE;
+		if (claim == NULL)
+			continue;
+		/* Read again under the claim: it may have just finished. */
+		g_clear_pointer(&r, recycled_free);
+		if (!read_row(self, NULL, row, FALSE, &r, error)) {
+			claim_release(self, claim, row);
+			return FALSE;
+		}
+		if (r == NULL || g_strcmp0(r->state, "restoring") != 0) {
+			claim_release(self, claim, row);
+			continue;
+		}
 		/* A disk that cannot be read now tells nothing: next time. */
 		guard = axis_volume_guard_acquire(self->storage, r->volume_id, AXIS_VOLUME_INTENT_READ, NULL);
-		if (guard == NULL)
+		if (guard == NULL) {
+			claim_release(self, claim, row);
 			continue;
-		dir = open_place(guard, r, &name, NULL);
+		}
+		/* Its library folder gone from Axis: the file at its place cannot be
+		 * indexed, but one still in the recycle folder is kept there again. */
+		dir = r->root_id > 0 ? open_place(guard, r, &name, NULL) : -1;
 		at_place = dir >= 0 && fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode) &&
 			(gint64)st.st_ino == r->inode && (gint64)st.st_size == r->size;
 		if (!at_place) {
@@ -864,6 +969,7 @@ axis_import_recover_restores(
 		if (!axis_volume_guard_check(guard, NULL)) {
 			if (dir >= 0)
 				close(dir);
+			claim_release(self, claim, row);
 			continue;
 		}
 		if (at_place) {
@@ -897,6 +1003,7 @@ axis_import_recover_restores(
 		}
 		if (dir >= 0)
 			close(dir);
+		claim_release(self, claim, row);
 	}
 	return TRUE;
 }

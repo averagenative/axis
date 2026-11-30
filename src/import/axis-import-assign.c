@@ -452,7 +452,7 @@ review(
 	g_free(out->title_label);
 	out->title_label = g_strdup(target->label);
 	if (!axis_db_conn_exec(conn, "SELECT position, path, kind, size, inode, duration_ms, width, height, video_codec,"
-	        " library_file_id, step, reasons::text FROM import_file WHERE import_id = $1::bigint ORDER BY position", 1,
+	        " library_file_id, step, reasons::text, dest_inode IS NOT NULL FROM import_file WHERE import_id = $1::bigint ORDER BY position", 1,
 	        params, &rows, error))
 		return FALSE;
 	g_string_append_printf(digest, "|%" G_GINT64_FORMAT "|%s|%" G_GINT64_FORMAT "|%s", import_id, state,
@@ -461,7 +461,11 @@ review(
 	/* The files: a video file that no earlier run of this import placed can
 	 * be chosen. */
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
-		gboolean taken = !axis_db_result_is_null(rows, i, 9) || !axis_db_result_is_null(rows, i, 10);
+		/* (A file an import that ended imported placed counts as placed
+		 * though the clearing of a step since forgot its row: its final name
+		 * is recorded in dest_inode.) */
+		gboolean taken = !axis_db_result_is_null(rows, i, 9) || !axis_db_result_is_null(rows, i, 10) ||
+			(g_strcmp0(state, "imported") == 0 && g_strcmp0(axis_db_result_get_text(rows, i, 12), "t") == 0);
 		AxisImportFound *f;
 		AxisImportAssignFile *file;
 
