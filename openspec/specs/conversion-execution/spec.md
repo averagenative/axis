@@ -107,7 +107,7 @@ A trial's verified output SHALL be kept in the work area for a retention time (o
 - **THEN** the library's files are exactly as before and the output is in the work area
 
 ### Requirement: Replacement is atomic or recoverable
-A replacement SHALL be performed only by the daemon, by one job at a time per conversion, holding a write guard and the shared form of the scan's volume lock, and proving the volume again before each change. At every instant the library SHALL hold either the complete original or the complete verified output under the file's name, and never a partial file. The original SHALL be retired into the volume's recycle folder and removed from it only after the replacement is in place, verified and recorded, and only after its retention (`convert.keep_original`, default zero). An interruption at any point SHALL leave a state from which the daemon completes or abandons the replacement from its own records without losing both files; when the records and the disk do not agree, nothing SHALL be removed.
+A replacement SHALL be performed only by the daemon, by one job at a time per conversion, holding a write guard and the shared form of the scan's volume lock, and proving the volume again before each change. At every instant the library SHALL hold either the complete original or the complete verified output under the file's name, and never a partial file. The original SHALL be retired into the volume's recycle folder and removed from it only after the replacement is in place, verified and recorded, and only after its retention (`convert.keep_original`, default zero). An interruption at any point SHALL leave a state from which the daemon completes or abandons the replacement from its own records without losing both files; when the records and the disk do not agree, nothing of the library or its recycle folder SHALL be removed and the conversion SHALL stop for a person, saying where each file is; its output still in the work area is then accounted for by nothing, SHALL be listed as a leftover and removed after the leftover time, and the conversion SHALL say so.
 
 #### Scenario: Same extension
 - **WHEN** the output has the source's extension
@@ -124,6 +124,10 @@ A replacement SHALL be performed only by the daemon, by one job at a time per co
 #### Scenario: Interrupted placement
 - **WHEN** the daemon stops at any point during placement and starts again
 - **THEN** exactly one complete file is under the library name once recovery finishes, and the records agree with the disk
+
+#### Scenario: The records and the disk disagree before the output left the work area
+- **WHEN** a replacement is taken up again before its output was moved out of the work area, and the original is no longer under its name
+- **THEN** the conversion stops for a person and removes nothing of the library, and says that its output is still in the work area, listed as a leftover and removed after the leftover time
 
 #### Scenario: A removed duplicate is never taken for the original
 - **WHEN** a replacement into another container is taken up again after its new file was published, and meanwhile the original was removed as a duplicate (it is in the recycle folder, held by its recycle row)

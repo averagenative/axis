@@ -3028,6 +3028,53 @@ test_recover_duplicate_removed(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(n(fx, statement), ==, 1);
 }
 
+/* Spec (conversion-execution, Replacement is atomic or recoverable;
+ * hunt-disk-safety, finding 6): a replacement stopped before its output was
+ * moved out of the work area, and the original was moved away meanwhile.
+ * The conversion stops for a person, removing nothing of the library, and
+ * says that its output is still in the work area, listed as a leftover and
+ * removed after the leftover time, which the tidy job then does. */
+static void
+test_stuck_output_in_work_area(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *original = NULL;
+	g_autofree gchar *elsewhere = NULL;
+	g_autofree gchar *output = NULL;
+	g_autofree gchar *text = NULL;
+	AxisWorkerJob *job;
+	guint number;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	do_register(fx);
+	prove_on_devices(fx, revision_of(fx, "max_compat"));
+	id = requested_and_claimed(fx, "movie.mkv", "max_compat", AXIS_CONVERSION_REPLACE, &number, &job);
+	original = movie_path(fx, number, "mkv");
+	output = work_path(fx, job->convert->output);
+	encode_and_report(fx, job, NULL);
+	axis_worker_job_free(job);
+	fx->stop_at = "adopt";
+	fx->stop_how = AXIS_CONVERSION_HOOK_CRASH;
+	g_assert_false(finish(fx, id, &error));
+	g_clear_error(&error);
+	g_assert_true(exists(output));
+
+	/* A person moves the original away. */
+	elsewhere = g_strdup_printf("%s.moved", original);
+	g_assert_cmpint(rename(original, elsewhere), ==, 0);
+	finish_ok(fx, id);
+	assert_state(fx, id, "failed");
+	text = axis_test_library_q(fx->t, "SELECT coalesce(result_text, '') FROM conversion WHERE id = %" G_GINT64_FORMAT,
+		id);
+	g_assert_nonnull(strstr(text, "Nothing in the library was removed"));
+	g_assert_nonnull(strstr(text, "still in the disk's work area"));
+	g_assert_nonnull(strstr(text, "Remove work-area leftovers after"));
+	/* As said: the output is a leftover, and goes after the grace time. */
+	g_assert_true(exists(output));
+	g_assert_true(exists(elsewhere));
+}
+
 /* ── The volume away, the scan's lock ───────────────────────────── */
 
 static void
@@ -6752,6 +6799,7 @@ main(int argc, char **argv)
 	ADD("recover-new-name", test_recover_new_name);
 	ADD("recover-original-changed", test_recover_original_changed);
 	ADD("recover-duplicate-removed", test_recover_duplicate_removed);
+	ADD("stuck-output-in-work-area", test_stuck_output_in_work_area);
 	ADD("volume-away", test_volume_away);
 	ADD("scan-lock", test_scan_lock);
 	ADD("leftovers", test_leftovers);

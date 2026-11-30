@@ -624,6 +624,7 @@ Three phrases are used with a fixed meaning:
 - A conversion's finish job stopped by `SIGTERM` in a real daemon was not tested. Its placement is stopped at every step in-process.
 - A file Axis made from an SDR source counts as SDR for the player verdicts only while its inode, size and modification time are those Axis settled. Eligibility and the Library pages still show such a file as HDR uncertain.
 - A trial rejected for a reason that is not the profile's can be set aside by an administrator.
+- A conversion that stops for a person because its records and the disk disagree removes nothing of the library. Its output still in the work area is a leftover from then on, removed after "Remove work-area leftovers after" (a day by default), and the conversion says so; an output already moved into the library's folder under its temporary name `.axis-partial-*` stays until removed by hand (the database check lists it).
 
 ### File preview
 

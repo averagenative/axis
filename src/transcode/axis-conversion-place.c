@@ -448,8 +448,20 @@ stuck(
 	const gchar  *why,
 	GError      **error
 ){
-	g_autofree gchar *text = g_strdup_printf("%s Nothing was removed; a person must look (the conversion's page says "
-		"where each file is).", why);
+	struct stat o;
+	/* Its output still in the work area is no longer accounted for by
+	 * anything (the conversion has failed): the tidy job lists it and
+	 * removes it after the leftover grace time, and the page says so
+	 * (hunt-disk-safety, finding 6).  Nothing of the library or its recycle
+	 * folder is removed. */
+	gboolean left = p->row->output_name != NULL && look(p->work, p->row->output_name, &o) &&
+		is_inode(&o, p->row->output_inode);
+	g_autofree gchar *text = left ? g_strdup_printf("%s Nothing in the library was removed; a person must look (the "
+		"conversion's page says where each file is). The converted file is still in the disk's work area (.axis-work), "
+		"where no conversion accounts for it now: it is listed under \"Leftover files in work areas\" on the "
+		"Conversions page and removed after the time set in Settings, \"Remove work-area leftovers after\".", why) :
+		g_strdup_printf("%s Nothing was removed; a person must look (the conversion's page says where each file is).",
+		why);
 
 	g_warning("conversions: conversion %" G_GINT64_FORMAT " stopped: %s", p->row->id, why);
 	return axis_conversion_set_state(p->conn, p->row->id, "failed", 0, text, error);
