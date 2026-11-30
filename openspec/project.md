@@ -356,6 +356,7 @@ Three phrases are used with a fixed meaning:
 - The Compatibility entry in the navigation is shown to every user and answers 403 to one who is not an administrator.
 - Sizes on the acquisition pages are binary. The conversion Profiles pages and the estimator's sentences write decimal GB.
 - Known gaps in htmx-glib that Axis works around: attribute values are escaped only for `"` and `&`; there is no request-size limit (Axis refuses bodies over 1 MiB itself); the cookie parser accepts duplicate names; the router has no hook for unmatched requests; no doctype is emitted.
+- Two request-parsing weaknesses are in htmx-glib: its form reader hashes field names with an unseeded string hash and has no limit on the number of fields, and its multipart reader searches a body naively for a boundary of any length. Axis refuses the inputs that trigger them, before the library reads them: more than 4,096 fields in a form get a 413, and a multipart boundary over 70 bytes gets a 400 (`axis-web-limits.c`, on libsoup's `request-read` signal). The library itself is unchanged; a report for its author is kept outside the repository.
 
 ### Accounts and sessions
 
