@@ -121,7 +121,7 @@ jobs:
     steps:
       # TODO: pin to a commit SHA.
       - name: Check out (with the htmx-glib submodule)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: recursive
           persist-credentials: false
@@ -189,7 +189,7 @@ jobs:
       # TODO: pin to a commit SHA.
       - name: Keep the logs
         if: ${{ failure() || cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: check-logs
           path: |
@@ -208,7 +208,7 @@ jobs:
     steps:
       # TODO: pin to a commit SHA.
       - name: Check out (with the htmx-glib submodule)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: recursive
           persist-credentials: false
@@ -253,7 +253,7 @@ jobs:
       # TODO: pin to a commit SHA.
       - name: Keep the logs and what crashed
         if: ${{ failure() || cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fuzz-logs
           path: |
@@ -273,7 +273,7 @@ jobs:
     steps:
       # TODO: pin to a commit SHA.
       - name: Check out (with the htmx-glib submodule)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: recursive
           persist-credentials: false
@@ -326,7 +326,7 @@ jobs:
       # TODO: pin to a commit SHA.
       - name: Keep the log
         if: ${{ failure() || cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: check-container-log
           path: ${{ runner.temp }}/check-container.log
@@ -343,7 +343,7 @@ jobs:
     steps:
       # TODO: pin to a commit SHA.
       - name: Check out (with the htmx-glib submodule)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: recursive
           persist-credentials: false
@@ -416,7 +416,7 @@ jobs:
       # TODO: pin to a commit SHA.
       - name: Keep the log
         if: ${{ failure() || cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: check-examples-log
           path: ${{ runner.temp }}/check-examples.log
