@@ -307,6 +307,12 @@ load(
 	}
 	/* A person's own look or grab: whatever the automatic rules want now;
 	 * only an episode gone from the data stops it. */
+	/* A download of the series that no grab follows (it was removed and added
+	 * again while one was live) is at its client: the claim would refuse every
+	 * grab (claim_check()), so nothing is asked of the indexers in vain.  The
+	 * series' page says why (its notice on other_live). */
+	if (*skip == NULL && !target->by_hand && w->series->other_live > 0)
+		*skip = "a download of it that no grab follows is still at its download client";
 	if (want->pace_ids->len == 0 && *skip == NULL && (w->scope == AXIS_TV_SCOPE_EPISODE || !target->by_hand))
 		*skip = w->scope == AXIS_TV_SCOPE_EPISODE ? "the episode is no longer in the series' data" :
 			"nothing in it is wanted now";
@@ -1001,6 +1007,30 @@ claim_check(
 	*in_flight = axis_db_result_get_n_rows(flying) > 0;
 	if (*in_flight)
 		return TRUE;
+	/* An episode that had no file when the search began and has one now (a
+	 * scan, an import by hand while the indexers were asked): Axis never
+	 * replaces a file by itself.  Only a person's grab replaces. */
+	if (!grab->manual && want->data != NULL) {
+		const Want *w = want->data;
+		g_autoptr(AxisDbResult) filed = NULL;
+		guint i;
+
+		if (!axis_db_conn_exec(conn, "SELECT DISTINCT sfe.episode_id FROM series_file_episode sfe"
+		        " JOIN library_file lf ON lf.id = sfe.file_id AND lf.state = 'present'"
+		        " WHERE sfe.episode_id = ANY ($2::bigint[]) AND $1::bigint IS NOT NULL", 2, params, &filed, error))
+			return FALSE;
+		for (i = 0; i < axis_db_result_get_n_rows(filed); i++) {
+			gint64 id = g_ascii_strtoll(axis_db_result_get_text(filed, i, 0), NULL, 10);
+			const AxisTvEpisode *e = episode_by_id(w, id);
+
+			if (e != NULL && e->n_files == 0) {
+				g_free(want->refusal);
+				want->refusal = g_strdup("an episode of it has a file now, and Axis does not replace a file by itself");
+				*in_flight = TRUE;
+				return TRUE;
+			}
+		}
+	}
 	/* A download of the series that no grab of it follows any more and that is
 	 * still at a client (the replace's stray_download() says it in words): the
 	 * same refusal as a movie's.  A season pack's download is followed by its

@@ -1626,6 +1626,33 @@ test_failure(Fixture *fx, gconstpointer data)
 	assert_q(fx, "3", "SELECT count(*) FROM movie_grab WHERE closed_at IS NOT NULL");
 }
 
+/* A failed download whose removal at the client did not work is asked again
+ * (as a live one is), not marked done without asking. */
+static void
+test_failed_removal_retried(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *ref = NULL;
+	AxisMovieFollowReport report;
+	gint64 movie = add_film(fx, "101");
+
+	set_releases(fx, standard, G_N_ELEMENTS(standard));
+	g_assert_cmpstr(search(fx, movie, "manual").outcome, ==, "grabbed");
+	ref = client_ref_of(fx, movie);
+	axis_test_download_fake_set(fx->fake, ref, "failed", 100, NULL, "Out of disk space");
+	poll(fx);
+	/* The client cannot be reached when its removal is asked for. */
+	axis_test_download_fake_set_mode(fx->fake, AXIS_TEST_DOWNLOAD_DOWN);
+	report = follow(fx);
+	g_assert_cmpuint(report.failed, ==, 1);
+	assert_q(fx, "failed", "SELECT removal FROM movie_grab");
+	/* Back: the next run asks again, and it is removed. */
+	axis_test_download_fake_set_mode(fx->fake, AXIS_TEST_DOWNLOAD_NORMAL);
+	report = follow(fx);
+	g_assert_cmpuint(report.removed, ==, 1);
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "remove", ref), ==, 1);
+	assert_q(fx, "done", "SELECT removal FROM movie_grab");
+}
+
 /* ── 4.6 The scheduler ──────────────────────────────────────────── */
 
 static AxisMovieScheduleReport
@@ -1724,6 +1751,150 @@ test_scheduler(Fixture *fx, gconstpointer data)
 	expected = g_strdup_printf("%" G_GINT64_FORMAT, remake);
 	g_assert_cmpstr(queued, ==, expected);
 	g_assert_cmpstr(search(fx, mazework, "scheduled").skipped, ==, "a grab of it is in flight");
+}
+
+/* What happens "meanwhile", while the indexers are being asked: the claim's
+ * hook runs just before the claim's transaction. */
+static void
+hook_open_grab(
+	gint64   movie_id,
+	gpointer data
+){
+	exec(data, "INSERT INTO movie_grab (movie_id, release_name, protocol, name_key) VALUES (%" G_GINT64_FORMAT
+		", 'other', 'usenet', 'other')", movie_id);
+}
+
+static void
+hook_file_arrives(
+	gint64   movie_id,
+	gpointer data
+){
+	Fixture *fx = data;
+	g_autofree gchar *file_id = NULL;
+
+	axis_test_db_exec(fx->t->db, "INSERT INTO library_file (root_id, volume_id, rel_path, kind, size, mtime_sec,"
+		" mtime_nsec, ctime_sec, ctime_nsec, inode, nlink, pinned, pinned_links, pinned_downloads,"
+		" first_seen_generation, last_seen_generation, changed_generation) SELECT id, volume_id,"
+		" 'Mazework (1999)/Mazework.mkv', 'video', 1000, 1, 0, 1, 0, 1, 1, false, false, false, 1, 1, 1"
+		" FROM library_root WHERE media_type = 'movies'");
+	file_id = q(fx, "SELECT max(id) FROM library_file");
+	exec(fx, "INSERT INTO movie_file (file_id, movie_id, quality) VALUES (%s, %" G_GINT64_FORMAT ", 'webdl_1080p')",
+		file_id, movie_id);
+}
+
+/* A completed grab whose import is blocked is the import's: the scheduler
+ * leaves the movie alone, a scheduled search that is refused waits the
+ * floor, and a person's own search is still let through. */
+static void
+test_blocked_import_not_searched(Fixture *fx, gconstpointer data)
+{
+	AxisMovieScheduleReport report;
+	gint64 movie = add_film(fx, "101");
+	g_autofree gchar *queued = NULL;
+	guint searches;
+
+	set_releases(fx, standard, G_N_ELEMENTS(standard));
+	g_assert_cmpstr(search(fx, movie, "manual").outcome, ==, "grabbed");
+	exec(fx, "UPDATE movie_grab SET completed_at = now()");
+	exec(fx, "INSERT INTO import (module, owner_id, grab_id, download_id, title_label, source_path, state, reason,"
+		" reason_text) SELECT 'movies', movie_id, id, download_id, 'A made-up film', 'downloads/made-up', 'blocked',"
+		" 'no_video', 'No video file was found in it.' FROM movie_grab");
+	assert_state(fx, movie, AXIS_MOVIE_ATTENTION, "import is blocked");
+	exec(fx, "UPDATE movie SET next_search_at = NULL, last_search_at = NULL");
+
+	report = schedule(fx);
+	g_assert_cmpuint(report.due, ==, 0);
+	g_assert_cmpuint(report.queued, ==, 0);
+	queued = queued_films(fx);
+	g_assert_null(queued);
+
+	/* A scheduled search that gets through anyway (queued before the grab
+	 * completed) is skipped, and paces the movie at the floor. */
+	searches = axis_test_prowlarr_n_searches(fx->prowlarr);
+	g_assert_cmpstr(search(fx, movie, "scheduled").skipped, ==, "a grab of it is in flight");
+	g_assert_cmpuint(axis_test_prowlarr_n_searches(fx->prowlarr), ==, searches);
+	assert_qf(fx, "t", "SELECT next_search_at BETWEEN now() + interval '5 hours 59 minutes' AND"
+		" now() + interval '6 hours 1 minute' FROM movie WHERE id = %" G_GINT64_FORMAT, movie);
+	assert_qf(fx, "21600", "SELECT search_floor_s FROM movie WHERE id = %" G_GINT64_FORMAT, movie);
+
+	/* A person's own search is still made, whatever the rules say. */
+	g_assert_cmpstr(search(fx, movie, "list").skipped, ==, NULL);
+}
+
+/* A search whose claim is refused ("in_flight") waits the floor, so that it
+ * is not due again at the next run. */
+static void
+test_in_flight_is_paced(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "101");
+
+	set_releases(fx, standard, G_N_ELEMENTS(standard));
+	axis_movies_set_claim_hook(fx->movies, hook_open_grab, fx);
+	g_assert_cmpstr(search(fx, movie, "scheduled").outcome, ==, "in_flight");
+	axis_movies_set_claim_hook(fx->movies, NULL, NULL);
+	assert_qf(fx, "t", "SELECT next_search_at BETWEEN now() + interval '5 hours 59 minutes' AND"
+		" now() + interval '6 hours 1 minute' AND last_search_at IS NOT NULL FROM movie WHERE id = %"
+		G_GINT64_FORMAT, movie);
+	assert_qf(fx, "21600", "SELECT search_floor_s FROM movie WHERE id = %" G_GINT64_FORMAT, movie);
+}
+
+/* A grab by force whose import took no file holds the download for a person:
+ * the scheduler does not queue the movie's search (which would skip). */
+static void
+test_held_forced_not_queued(Fixture *fx, gconstpointer data)
+{
+	AxisMovieScheduleReport report;
+	gint64 movie = add_film(fx, "101");
+
+	set_releases(fx, standard, G_N_ELEMENTS(standard));
+	g_assert_cmpstr(search(fx, movie, "manual").outcome, ==, "grabbed");
+	exec(fx, "UPDATE movie_grab SET completed_at = now(), closed_at = now(), close_reason = 'not_imported', bound = true");
+	exec(fx, "UPDATE download SET state = 'removed'");
+	exec(fx, "INSERT INTO import (module, owner_id, grab_id, download_id, title_label, source_path, state, reason,"
+		" reason_text) SELECT 'movies', movie_id, id, download_id, 'A made-up film', 'downloads/made-up', 'blocked',"
+		" 'no_video', 'No video file was found in it.' FROM movie_grab");
+	assert_state(fx, movie, AXIS_MOVIE_ATTENTION, "by force");
+	exec(fx, "UPDATE movie SET next_search_at = NULL, last_search_at = NULL");
+
+	report = schedule(fx);
+	g_assert_cmpuint(report.due, ==, 0);
+	g_assert_cmpuint(report.queued, ==, 0);
+}
+
+/* A file that arrived while the indexers were asked is not grabbed over. */
+static void
+test_file_arrives_during_search(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "101");
+
+	set_releases(fx, standard, G_N_ELEMENTS(standard));
+	axis_movies_set_claim_hook(fx->movies, hook_file_arrives, fx);
+	g_assert_cmpstr(search(fx, movie, "scheduled").outcome, ==, "in_flight");
+	axis_movies_set_claim_hook(fx->movies, NULL, NULL);
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_q(fx, "0", "SELECT count(*) FROM movie_grab");
+	assert_q_has(fx, "has a file now", "SELECT outcome_text FROM movie_search ORDER BY id DESC LIMIT 1");
+}
+
+/* The database's clock read a month ahead for an hour: the next search times
+ * written then lie further ahead than the floor's maximum, and are brought
+ * back (as the job schedules are), so the movie is due again. */
+static void
+test_search_time_pulled_back(Fixture *fx, gconstpointer data)
+{
+	AxisMovieScheduleReport report;
+	gint64 movie = add_film(fx, "101");
+
+	exec(fx, "UPDATE movie SET next_search_at = now() + interval '30 days', last_search_at = now()");
+	report = schedule(fx);
+	g_assert_cmpuint(report.queued, ==, 1);
+	assert_qf(fx, "t", "SELECT next_search_at <= now() FROM movie WHERE id = %" G_GINT64_FORMAT, movie);
+	/* Within the maximum, a time is kept. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM job WHERE kind = 'movies.search'");
+	exec(fx, "UPDATE movie SET next_search_at = now() + interval '3 days'");
+	report = schedule(fx);
+	g_assert_cmpuint(report.queued, ==, 0);
+	assert_qf(fx, "t", "SELECT next_search_at > now() + interval '2 days' FROM movie WHERE id = %" G_GINT64_FORMAT, movie);
 }
 
 /* ── 4.7 Nothing usable: attention, nothing sent ────────────────── */
@@ -2813,7 +2984,13 @@ main(int argc, char **argv)
 		test_stated_identifier);
 	ADD("/movies/grab-once", test_grab_once);
 	ADD("/movies/failure", test_failure);
+	ADD("/movies/failure/removal-retried", test_failed_removal_retried);
 	ADD("/movies/scheduler", test_scheduler);
+	ADD("/movies/scheduler/clock-went-back", test_search_time_pulled_back);
+	ADD("/movies/scheduler/blocked-import", test_blocked_import_not_searched);
+	ADD("/movies/scheduler/in-flight-paced", test_in_flight_is_paced);
+	ADD("/movies/scheduler/held-forced", test_held_forced_not_queued);
+	ADD("/movies/scheduler/file-arrives", test_file_arrives_during_search);
 	ADD("/movies/unusable", test_unusable);
 	ADD("/movies/manual-grab", test_manual_grab);
 	ADD("/movies/actions-logged", test_actions_logged);

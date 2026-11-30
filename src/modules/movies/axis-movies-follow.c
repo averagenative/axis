@@ -141,7 +141,11 @@ axis_movies_run_schedule(
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
 		return FALSE;
-	ok = axis_movies_store_facts(conn, AXIS_MOVIES_FACTS_MONITORED, NULL, &films, error) &&
+	/* One clock: the times of the next searches were written by the database's,
+	 * and are read against it (a daemon whose clock differs would otherwise
+	 * queue everything at every run, or nothing). */
+	ok = axis_acquire_schedule_clock(self->acquire, conn, &rules.now_us, error) &&
+		axis_movies_store_facts(conn, AXIS_MOVIES_FACTS_MONITORED, NULL, &films, error) &&
 		axis_db_conn_exec(conn, "SELECT id, seen_available, seen_release_date::text FROM movie WHERE monitored", 0, NULL,
 			&seen, error);
 	for (i = 0; ok && i < axis_db_result_get_n_rows(seen); i++) {
@@ -165,7 +169,7 @@ axis_movies_run_schedule(
 		state = axis_movie_derive(facts, &rules, NULL);
 		if (state != AXIS_MOVIE_WANTED && state != AXIS_MOVIE_UPGRADE_WANTED && state != AXIS_MOVIE_ATTENTION)
 			continue;
-		if (!available || axis_movie_in_flight(facts) || facts->search_queued || facts->search_running ||
+		if (!available || axis_movie_grab_open(facts) || facts->search_queued || facts->search_running ||
 		    facts->root_id == 0 || !axis_volume_state_is_usable(facts->volume_state) || !facts->profile_usable)
 			continue;
 		if (facts->next_search_us > rules.now_us)
@@ -174,6 +178,10 @@ axis_movies_run_schedule(
 		 * held movies take none of a run's searches from the others (the
 		 * search job would skip it besides: load() in axis-movies-search.c). */
 		if (axis_movie_hold_stops(facts->search_hold))
+			continue;
+		/* A grab by force whose import took no file: the download is held for
+		 * a person, and load() skips the movie (axis-movies-search.c). */
+		if (facts->held_forced != NULL)
 			continue;
 		g_ptr_array_add(due, facts);
 	}

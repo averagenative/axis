@@ -1715,7 +1715,7 @@ facts_card(
 		ADD(card, axis_web_storage_text("help", text));
 	}
 	if (s->other_live > 0)
-		ADD(card, axis_web_storage_text("help", "A download of it that Axis gave up on is still at its download client: nothing else is grabbed for it until it is gone."));
+		ADD(card, axis_web_storage_text("help", "A download of it that no grab follows (Axis gave up on it, or the series was removed and added again meanwhile) is still at its download client: nothing else is grabbed for it, and it is not searched for, until the download is gone."));
 	/* Identifiers two providers disagree about: shown, never settled by a
 	 * guess. */
 	for (i = 0; i < claims->len; i++)

@@ -435,6 +435,18 @@ gboolean
 axis_movie_in_flight(const AxisMovieFacts *facts);
 
 /**
+ * axis_movie_grab_open:
+ *
+ * Whether any grab of the film is open (a completed one whose import is
+ * waiting or blocked included), or a download of its title is still at a
+ * client.  The automatic searches (the scheduler, and the search's load
+ * step) leave such a film alone: the open grab is the import's, and a new
+ * claim would be refused by the unique index besides.
+ */
+gboolean
+axis_movie_grab_open(const AxisMovieFacts *facts);
+
+/**
  * axis_movie_library_away_note:
  *
  * For a movie on disk that Axis does not manage: the sentence saying that its

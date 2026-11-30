@@ -82,6 +82,15 @@ enum
  * subquery a row (the series' seasons, counted).  The columns are the same
  * either way.
  */
+/* A live download of the series' title that no grab of it follows (none open,
+ * none with its removal pending): the one rule that the claim's check
+ * (claim_check() in axis-tv-search.c), the page's notice and the scheduler
+ * share.  @d, @series and @title are SQL names. */
+#define STRAY_DOWNLOAD(d, series, title) \
+	d ".module = '" AXIS_TV_MODULE_ID "' AND " d ".title_id = " title " AND " d ".state IN " LIVE_STATES \
+	" AND NOT EXISTS (SELECT 1 FROM series_grab og WHERE og.download_id = " d ".id AND og.series_id = " series \
+	"  AND (og.closed_at IS NULL OR og.removal IN ('pending', 'failed')))"
+
 #define SERIES_SELECT_OF(ids, counts, claims, absolute) \
 	"SELECT s.id, s.title_id, t.title, t.original_title, t.year, t.status, t.runtime_minutes, t.poster_ref," \
 	" t.provider," ids \
@@ -109,9 +118,7 @@ static const gchar series_select[] = SERIES_SELECT_OF(
 	"   WHERE ss.series_id = s.id AND c.mismatched),"
 	" (SELECT count(*) FROM series_episode e WHERE e.series_id = s.id AND e.provider_id IS NULL"
 	"   AND e.gone_at IS NULL),"
-	" (SELECT count(*) FROM download od WHERE od.module = '" AXIS_TV_MODULE_ID "' AND od.title_id = s.title_id"
-	"   AND od.state IN " LIVE_STATES " AND NOT EXISTS (SELECT 1 FROM series_grab og WHERE og.download_id = od.id"
-	"   AND og.closed_at IS NULL)),",
+	" (SELECT count(*) FROM download od WHERE " STRAY_DOWNLOAD("od", "s.id", "s.title_id") "),",
 	/* Claims about identifiers that name another title (meta_id_claim):
 	 * provider, scheme, value, whether this title's record makes it, and the
 	 * other title's name, parted by control characters stored text lacks. */
@@ -657,6 +664,7 @@ static const gchar schedule_select[] =
 	" LEFT JOIN ok ON ok.profile_id = s.quality_profile_id LEFT JOIN f ON f.episode_id = e.id"
 	" WHERE e.gone_at IS NULL AND e.monitored AND e.air_date > DATE '1970-01-01' AND e.air_date <= $1::date"
 	" AND coalesce(" US("e.next_search_at") ", 0) <= $2::bigint"
+	" AND NOT EXISTS (SELECT 1 FROM download sd WHERE " STRAY_DOWNLOAD("sd", "s.id", "s.title_id") ")"
 	" AND (f.episode_id IS NULL OR (ok.profile_id IS NOT NULL"
 	"  AND (f.converted OR NOT (f.qualities <@ ok.qualities))))"
 	" ORDER BY e.series_id";

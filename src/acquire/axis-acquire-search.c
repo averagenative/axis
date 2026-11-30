@@ -535,6 +535,7 @@ grab_release(
 		return FALSE;
 	if (*result != AXIS_ACQUIRE_GRAB_SENT) {
 		*problem = *result == AXIS_ACQUIRE_GRAB_GONE ? g_strdup_printf("the %s was removed meanwhile", noun(self)) :
+			g->want->refusal != NULL ? g_strdup(g->want->refusal) :
 			g_strdup_printf("another grab of the %s is in flight", noun(self));
 		return TRUE;
 	}
@@ -1347,8 +1348,18 @@ skip(
 	/* Asked for by a person, on adding or by a new profile: the history says
 	 * why nothing came of it. */
 	if (g_strcmp0(cause, "manual") != 0 && g_strcmp0(cause, "added") != 0 && g_strcmp0(cause, "profile") != 0 &&
-	    g_strcmp0(cause, "list") != 0)
-		return TRUE;
+	    g_strcmp0(cause, "list") != 0) {
+		/* A scheduled search that is refused waits the floor: it must not come
+		 * due again at the next run, first in line. */
+		if (g_strcmp0(cause, "scheduled") != 0 || want->pace_ids == NULL || want->pace_ids->len == 0)
+			return TRUE;
+		conn = axis_db_pool_acquire(self->pool, error);
+		if (conn == NULL)
+			return FALSE;
+		ok = axis_acquire_pace(self, conn, want->pace_ids, "skipped", error);
+		axis_db_pool_release(self->pool, conn);
+		return ok;
+	}
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
 		return FALSE;

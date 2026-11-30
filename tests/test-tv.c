@@ -6638,6 +6638,80 @@ test_replace_stray(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(n_adds(fx), ==, 2);
 }
 
+/*
+ * A series removed while a download of it was live and added again has a
+ * download at its client that no grab follows: the claim refuses every grab
+ * of the series, so the scheduler and the search's load step leave it alone
+ * (and its page says why), rather than ask the indexers in vain at every run.
+ */
+static void
+test_stray_download_not_searched(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { STRAY_E01, 1500000000 }, { STRAY_E02, 1500000000 } };
+	AxisAcquireSearchReport found;
+	g_autoptr(AxisTvSeries) shown = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisTvScheduleReport report;
+	gint64 series = add_series(fx);
+	gint64 e01 = episode_id(fx, series, 1, 1);
+	gint64 e02 = episode_id(fx, series, 1, 2);
+	guint searches;
+
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	found = search(fx, series, AXIS_TV_SCOPE_EPISODE, e01);
+	g_assert_cmpstr(found.outcome, ==, "grabbed");
+	/* The series is removed and added again: the grab goes, the download stays. */
+	exec(fx, "DELETE FROM series_grab");
+	exec(fx, "UPDATE series_episode SET next_search_at = NULL, last_search_at = NULL");
+	assert_qf(fx, "1", "SELECT count(*) FROM download WHERE state IN ('sending', 'queued', 'downloading', 'paused')");
+
+	report = schedule(fx);
+	g_assert_cmpuint(report.queued, ==, 0);
+	g_assert_cmpuint(report.due, ==, 0);
+	/* A search that is queued anyway (before the grab went) asks nobody. */
+	searches = axis_test_prowlarr_n_searches(fx->prowlarr);
+	found = search(fx, series, AXIS_TV_SCOPE_EPISODE, e02);
+	g_assert_cmpstr(found.skipped, ==, "a download of it that no grab follows is still at its download client");
+	g_assert_cmpuint(axis_test_prowlarr_n_searches(fx->prowlarr), ==, searches);
+	/* The page says why (its notice reads this count). */
+	g_assert_true(axis_tv_get(fx->tv, series, &shown, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(shown->other_live, ==, 1);
+
+	/* The download is gone from its client: searched again. */
+	exec(fx, "UPDATE download SET state = 'removed'");
+	exec(fx, "UPDATE series_episode SET next_search_at = NULL, last_search_at = NULL");
+	report = schedule(fx);
+	g_assert_cmpuint(report.queued, >, 0);
+}
+
+static void
+hook_episode_file(
+	gint64   series_id,
+	gpointer data
+){
+	files_on(data, series_id, "e.season_number = 1 AND e.number = 1");
+}
+
+/* A file that arrived while the indexers were asked is not grabbed over. */
+static void
+test_file_arrives_during_search(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { STRAY_E01, 1500000000 } };
+	AxisAcquireSearchReport found;
+	gint64 series = add_series(fx);
+	gint64 e01 = episode_id(fx, series, 1, 1);
+
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	axis_tv_set_claim_hook(fx->tv, hook_episode_file, fx);
+	found = search(fx, series, AXIS_TV_SCOPE_EPISODE, e01);
+	axis_tv_set_claim_hook(fx->tv, NULL, NULL);
+	g_assert_cmpstr(found.outcome, ==, "in_flight");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_qf(fx, "0", "SELECT count(*) FROM series_grab");
+	assert_qf(fx, "t", "SELECT next_search_at > now() FROM series_episode WHERE id = %" G_GINT64_FORMAT, e01);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -6704,6 +6778,8 @@ main(int argc, char **argv)
 	ADD("/tv/kept-by-hand", test_kept_by_hand);
 	ADD("/tv/brought-and-never", test_brought_and_never);
 	ADD("/tv/replace-stray-download", test_replace_stray);
+	ADD("/tv/stray-download-not-searched", test_stray_download_not_searched);
+	ADD("/tv/file-arrives-during-search", test_file_arrives_during_search);
 #undef ADD
 	return g_test_run();
 }
