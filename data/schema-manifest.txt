@@ -720,11 +720,18 @@ column	import_recycle.id	type=bigint	null=no	default=	identity=always	generated=
 column	import_recycle.import_id	type=bigint	null=yes	default=	identity=	generated=
 column	import_recycle.inode	type=bigint	null=no	default=	identity=	generated=
 column	import_recycle.label	type=text	null=yes	default=	identity=	generated=
+column	import_recycle.link_quality	type=text	null=yes	default=	identity=	generated=
+column	import_recycle.link_release	type=text	null=yes	default=	identity=	generated=
 column	import_recycle.note	type=text	null=yes	default=	identity=	generated=
 column	import_recycle.original_path	type=text	null=no	default=	identity=	generated=	collation=C
+column	import_recycle.owner_id	type=bigint	null=yes	default=	identity=	generated=
+column	import_recycle.owner_items	type=bigint[]	null=yes	default=	identity=	generated=
+column	import_recycle.owner_module	type=text	null=yes	default=	identity=	generated=
 column	import_recycle.recycle_path	type=text	null=yes	default=	identity=	generated=	collation=C
 column	import_recycle.remove_after	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	import_recycle.removed_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	import_recycle.restored_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	import_recycle.restored_by	type=text	null=yes	default=	identity=	generated=
 column	import_recycle.retired_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	import_recycle.size	type=bigint	null=no	default=	identity=	generated=
 column	import_recycle.state	type=text	null=no	default='moving'::text	identity=	generated=
@@ -993,6 +1000,15 @@ column	library_identity_scope.fingerprint	type=text	null=no	default=	identity=	g
 column	library_identity_scope.path	type=text	null=no	default=	identity=	generated=	collation=C
 column	library_identity_scope.path_hash	type=bytea	null=no	default=	identity=	generated=library_path_hash(path)
 column	library_identity_scope.root_id	type=bigint	null=no	default=	identity=	generated=
+column	library_rename.by_user	type=text	null=yes	default=	identity=	generated=
+column	library_rename.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	library_rename.dir_path	type=text	null=no	default=	identity=	generated=	collation=C
+column	library_rename.file_id	type=bigint	null=yes	default=	identity=	generated=
+column	library_rename.from_name	type=text	null=no	default=	identity=	generated=	collation=C
+column	library_rename.id	type=bigint	null=no	default=	identity=always	generated=
+column	library_rename.inode	type=bigint	null=no	default=	identity=	generated=
+column	library_rename.root_id	type=bigint	null=no	default=	identity=	generated=
+column	library_rename.to_name	type=text	null=no	default=	identity=	generated=	collation=C
 column	library_root.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	library_root.id	type=bigint	null=no	default=	identity=always	generated=
 column	library_root.media_type	type=text	null=no	default=	identity=	generated=
@@ -2051,8 +2067,10 @@ constraint	import_recycle.import_recycle_by_hand	type=check	definition=CHECK lab
 constraint	import_recycle.import_recycle_form	type=check	definition=CHECK original_path <> ''::text AND original_path !~ '^/|/$|//'::text AND original_path !~ '^\.axis-recycle/|$'::text AND recycle_path IS NULL OR recycle_path ~~ '.axis-recycle/%'::text AND recycle_path !~ '/|^\.\.?/|$'::text AND recycle_path !~ '/$|//'::text AND size >= 0 AND note IS NULL OR char_lengthnote <= 1000	deferrable=no	valid=yes
 constraint	import_recycle.import_recycle_how	type=check	definition=CHECK how = ANY ARRAY['moved'::text, 'linked'::text]	deferrable=no	valid=yes
 constraint	import_recycle.import_recycle_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	import_recycle.import_recycle_link	type=check	definition=CHECK link_quality IS NULL OR char_lengthlink_quality >= 1 AND char_lengthlink_quality <= 64 AND link_release IS NULL OR char_lengthlink_release >= 1 AND char_lengthlink_release <= 300 AND restored_by IS NULL OR char_lengthrestored_by >= 1 AND char_lengthrestored_by <= 200	deferrable=no	valid=yes
+constraint	import_recycle.import_recycle_owner	type=check	definition=CHECK owner_module IS NULL AND owner_id IS NULL AND owner_items IS NULL OR owner_module ~ '^[a-z][a-z0-9_]{0,31}$'::text AND owner_id > 0 AND owner_items IS NOT NULL AND cardinalityowner_items <= 64	deferrable=no	valid=yes
 constraint	import_recycle.import_recycle_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
-constraint	import_recycle.import_recycle_state	type=check	definition=CHECK state = ANY ARRAY['moving'::text, 'kept'::text, 'removed'::text, 'gone'::text, 'changed'::text]	deferrable=no	valid=yes
+constraint	import_recycle.import_recycle_state	type=check	definition=CHECK state = ANY ARRAY['moving'::text, 'kept'::text, 'removed'::text, 'gone'::text, 'changed'::text, 'restoring'::text, 'restored'::text]	deferrable=no	valid=yes
 constraint	import_recycle.import_recycle_volume_id_fkey	type=foreign key	columns=volume_id	references=volume (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	indexer_definition.indexer_definition_def_id_key	type=unique	columns=def_id	nulls=distinct	deferrable=no	valid=yes
 constraint	indexer_definition.indexer_definition_form	type=check	definition=CHECK def_id ~ '^[A-Za-z0-9._-]{1,64}$'::text AND char_lengthname >= 1 AND char_lengthname <= 100 AND name !~ '[\x01-\x1f\x7f]'::text AND octet_lengthbody >= 1 AND octet_lengthbody <= 262144 AND sha256 ~ '^[0-9a-f]{64}$'::text	deferrable=no	valid=yes
@@ -2157,6 +2175,10 @@ constraint	library_identity_root.library_identity_root_text	type=check	definitio
 constraint	library_identity_scope.library_identity_scope_form	type=check	definition=CHECK path <> ''::text AND path !~ '^/|/$|//'::text AND char_lengthpath <= 4096 AND fingerprint ~ '^[0-9a-f]{32}$'::text	deferrable=no	valid=yes
 constraint	library_identity_scope.library_identity_scope_pkey	type=primary key	columns=root_id, path_hash	nulls=distinct	deferrable=no	valid=yes
 constraint	library_identity_scope.library_identity_scope_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	library_rename.library_rename_file_id_fkey	type=foreign key	columns=file_id	references=library_file (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	library_rename.library_rename_form	type=check	definition=CHECK dir_path !~ '^/|/$|//'::text AND char_lengthdir_path <= 4096 AND from_name <> ''::text AND from_name !~ '/'::text AND from_name <> ALL ARRAY['.'::text, '..'::text] AND char_lengthfrom_name <= 1024 AND to_name <> ''::text AND to_name !~ '/'::text AND to_name <> ALL ARRAY['.'::text, '..'::text] AND char_lengthto_name <= 1024 AND from_name <> to_name AND inode > 0 AND by_user IS NULL OR char_lengthby_user >= 1 AND char_lengthby_user <= 200	deferrable=no	valid=yes
+constraint	library_rename.library_rename_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	library_rename.library_rename_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	library_root.library_root_media_type_known	type=check	definition=CHECK media_type = ANY ARRAY['movies'::text, 'tv'::text, 'music'::text, 'audiobooks'::text, 'books'::text, 'downloads'::text, 'other'::text, 'youtube'::text]	deferrable=no	valid=yes
 constraint	library_root.library_root_name_form	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 64 AND name !~ '[\x01-\x1f\x7f\u0080-\u009f]'::text	deferrable=no	valid=yes
 constraint	library_root.library_root_path_form	type=check	definition=CHECK rel_path = ''::text OR rel_path ~ '^[^/]+/[^/]+*$'::text AND rel_path !~ '^|/\.\.?/|$'::text AND octet_lengthrel_path <= 1024 AND rel_path !~ '[\x01-\x1f\x7f\u0080-\u009f]'::text	deferrable=no	valid=yes
@@ -2648,6 +2670,9 @@ index	library_identity_action.library_identity_action_identity	unique=no	definit
 index	library_identity_action.library_identity_action_root	unique=no	definition=USING btree (root_id, id DESC)	valid=yes
 index	library_identity_action.library_identity_action_title	unique=no	definition=USING btree (title_id) WHERE (title_id IS NOT NULL)	valid=yes
 index	library_identity_file.library_identity_file_identity	unique=no	definition=USING btree (identity_id)	valid=yes
+index	library_rename.library_rename_created	unique=no	definition=USING btree (created_at)	valid=yes
+index	library_rename.library_rename_file	unique=no	definition=USING btree (file_id)	valid=yes
+index	library_rename.library_rename_root	unique=no	definition=USING btree (root_id)	valid=yes
 index	library_root.library_root_volume_idx	unique=no	definition=USING btree (volume_id)	valid=yes
 index	library_scan.library_scan_root_idx	unique=no	definition=USING btree (root_id, id DESC)	valid=yes
 index	media_info.media_info_album_idx	unique=no	definition=USING btree (album_key) WHERE (album_key IS NOT NULL)	valid=yes
@@ -2774,6 +2799,7 @@ sequence	library_dir.id	type=bigint	increment=1	minimum=1	maximum=92233720368547
 sequence	library_file.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	library_identity.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	library_identity_action.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	library_rename.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	library_root.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	library_scan.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	meta_title.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
@@ -2871,6 +2897,7 @@ table	library_identity_episode
 table	library_identity_file
 table	library_identity_root
 table	library_identity_scope
+table	library_rename
 table	library_root
 table	library_root_state
 table	library_scan

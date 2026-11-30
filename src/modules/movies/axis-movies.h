@@ -1389,6 +1389,7 @@ typedef struct
 	gboolean  kept;
 	gboolean  unlinked_by_hand;
 	gchar    *other;		/* (nullable) the other movie it is linked to */
+	gboolean  renamable;		/* (by-hand) linked here by hand: it can be renamed to match */
 } AxisMovieLinkFile;
 
 void

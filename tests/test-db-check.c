@@ -586,6 +586,49 @@ test_unlink_without_title(Fixture *fx, gconstpointer data)
 	assert_only(report, AXIS_DATABASE_CHECK_UNLINK_WITHOUT_TITLE);
 }
 
+/* ── Steps left unfinished (by-hand) ────────────────────────────── */
+
+/* Spec (by-hand): a record of intent of a file renamed to match its link,
+ * and a removed duplicate being put back, still there long after the step,
+ * are findings; one made a moment ago is a step under way and is not.  A
+ * file being put back is the row's, wherever it is: not a file that no row
+ * records. */
+static void
+test_step_unfinished(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisDatabaseCheckReport) report = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *recycled = NULL;
+	gint64 volume;
+	gint64 root;
+
+	SKIP_WITHOUT_DB(fx);
+	volume = volume_with_marker(fx, "disk-one", &dir);
+	root = root_on(fx, volume, dir, "films", "movies");
+	execf(fx, "INSERT INTO library_rename (root_id, dir_path, from_name, to_name, inode, by_user, created_at) VALUES"
+		" (%" G_GINT64_FORMAT ", 'Made-up Title (2001)', 'made.up.title.mkv', 'Made-up Title (2001).mkv', 4501, 'root',"
+		" now() - interval '1 day'), (%" G_GINT64_FORMAT ", 'Made-up Title (2001)', 'made.up.other.mkv',"
+		" 'Made-up Other (2002).mkv', 4502, 'root', now()) RETURNING id", root, root);
+	/* Being put back, its file still in the recycle folder: the row's. */
+	recycled = g_build_filename(dir, ".axis-recycle", "films", "Made-up Title (2001)", "Made-up Title (2001).mkv", NULL);
+	{
+		g_autofree gchar *folder = g_path_get_dirname(recycled);
+
+		axis_test_storage_mkdir(folder);
+	}
+	axis_test_storage_write(recycled, "made");
+	execf(fx, "INSERT INTO import_recycle (volume_id, original_path, recycle_path, inode, size, how, state, label,"
+		" by_user, restored_by, restored_at) VALUES (%" G_GINT64_FORMAT ", 'films/Made-up Title (2001)/Made-up Title"
+		" (2001).mkv', '.axis-recycle/films/Made-up Title (2001)/Made-up Title (2001).mkv', %" G_GUINT64_FORMAT ", 4,"
+		" 'moved', 'restoring', 'Made-up Title (2001)', 'root', 'root', now() - interval '1 day') RETURNING id", volume,
+		inode_of(recycled));
+	report = check(fx);
+	assert_found(report, AXIS_DATABASE_CHECK_STEP_UNFINISHED, 2,
+		"a file renamed to match its link (rename ", "made.up.title.mkv to Made-up Title (2001).mkv",
+		"a removed duplicate put back (recycle row ", NULL);
+	assert_only(report, AXIS_DATABASE_CHECK_STEP_UNFINISHED);
+}
+
 /* ── Volumes without a marker ───────────────────────────────────── */
 
 /* Spec: a directory with files and no marker, and a volume added without
@@ -804,6 +847,7 @@ main(int argc, char **argv)
 	ADD("/db/check/recycle-row-without-file", test_recycle_row_without_file);
 	ADD("/db/check/folder-without-parent", test_folder_without_parent);
 	ADD("/db/check/unlink-without-title", test_unlink_without_title);
+	ADD("/db/check/step-unfinished", test_step_unfinished);
 	ADD("/db/check/volume-without-marker", test_volume_without_marker);
 	ADD("/db/check/volume-marker-not-its-own", test_volume_marker_not_its_own);
 	ADD("/db/check/not-looked-at", test_not_looked_at);

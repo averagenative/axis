@@ -424,8 +424,9 @@ Only an administrator can grab by force and change whether a file is kept.
 
 Sometimes a file on disk is linked to the wrong movie, or to none because
 Axis could not match its name. An administrator can put that right on the
-movie's links page. Only the link changes. Axis never moves, renames, or
-deletes the file on disk.
+movie's links page. Only the link changes. Changing a link never moves,
+renames, or deletes the file on disk. To rename the file afterwards, see
+[Give a linked file the import's name](#give-a-linked-file-the-imports-name).
 
 1. Open the movie's page and select **Files and links**.
 2. Find the file. The page lists every video file that is linked to the
@@ -478,6 +479,28 @@ follows before anything changes:
 - For a file that identification reads as another movie, or as none, there
   is nothing to hand back. The link stays as you made it. To give it up,
   unlink the file.
+
+### Give a linked file the import's name
+
+A file that you link by hand keeps the name it had, so a media server may
+still read it by that name. You can give it the name that an import gives a
+file of the movie.
+
+1. On the movie's links page, under **Linked, kept or unlinked by hand**,
+   select **Rename it to match its link** beside the file.
+2. Read the page. It writes nothing. It shows each name and the name it
+   gets: the file's, and the name of each subtitle beside it whose name
+   begins with the file's name.
+3. Select **Rename the file** (or **Rename the file and its subtitles**).
+
+Only the names change. The file stays in its folder, on its disk, and keeps
+its link. The new name follows **File naming** under **Settings**,
+**Imports**, from the movie, the quality and release name that the link
+records, and what the analysis read of the file. A name that is taken in the
+folder is never replaced: the page says so and renames nothing. The page
+renames nothing either while **Rename files** is off, while an import of the
+movie is open, while a conversion of the file is under way, or when the file
+has another name on its disk. The movie's history says what was renamed.
 
 You cannot change links while an import of the movie is open or a download
 for it is in progress. The review says which one to wait for.

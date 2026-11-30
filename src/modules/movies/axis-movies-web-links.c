@@ -294,7 +294,20 @@ links_page(
 			ADD(let, axis_web_auth_hidden("step", "review"));
 			ADD(let, axis_web_auth_hidden("file", id));
 			ADD(let, axis_web_auth_button("Let Axis manage this file again", "button-small"));
-			ADD(hand, cell_node(let));
+			/* (by-hand) A file linked here by hand keeps its name: it can be
+			 * given the one an import would give it, after a page that says
+			 * which. */
+			if (file->renamable) {
+				g_autofree gchar *rename = g_strdup_printf("/imports/rename?module=movies&owner=%" G_GINT64_FORMAT
+					"&file=%" G_GINT64_FORMAT, links->movie->id, file->file_id);
+				HtmxDiv *cell = htmx_div_new();
+
+				ADD(cell, let);
+				ADD(cell, axis_web_browser_link(rename, "Rename it to match its link"));
+				ADD(hand, cell_node(HTMX_NODE(cell)));
+			} else {
+				ADD(hand, cell_node(let));
+			}
 			ADD(hand_body, hand);
 			n_hand++;
 		}

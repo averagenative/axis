@@ -47,7 +47,9 @@
  * axis_volume_write_move_back()).  A
  * file of the library is never removed: it can only be renamed (or, for an
  * upgrade or a conversion that keeps its name, hardlinked) into the recycle
- * folder of its own volume.
+ * folder of its own volume, given a new name in its own folder
+ * (axis_volume_write_rename()), or put back from the recycle folder at its
+ * place (axis_volume_write_restore()), never over a name that is taken.
  *
  * Everything here blocks on the filesystem: call it from a job's thread.
  * Errors: %AXIS_STORAGE_ERROR_READ_ONLY and _UNAVAILABLE from the guard,
@@ -227,6 +229,66 @@ axis_volume_write_move_back(
 	gint              src_dir,
 	const gchar      *src_name,
 	GError          **error
+);
+
+/**
+ * axis_volume_write_rename:
+ * @dir: the folder the file is in, on the guard's filesystem
+ * @from_name: its name (one component, none of Axis's own: not a temporary
+ *   name, the recycle folder or the work area)
+ * @ino: the inode the caller checked it has
+ * @to_name: the name it gets in the same folder (the same rules)
+ *
+ * A library file's new name in its own folder (by-hand: a file renamed to
+ * match a link made by hand): one rename that never replaces a name, as
+ * axis_volume_write_move_temp() moves, so that the file has one of its names
+ * at every moment.  Its data, mode, owner and times are not touched.  A name
+ * that is taken fails with %G_IO_ERROR_EXISTS, changing nothing; a name that
+ * does not lead to @ino with %AXIS_STORAGE_ERROR_NOT_CONTAINED.  The folder is
+ * fsynced after.
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+axis_volume_write_rename(
+	AxisVolumeGuard  *guard,
+	gint              dir,
+	const gchar      *from_name,
+	guint64           ino,
+	const gchar      *to_name,
+	GError          **error
+);
+
+/**
+ * axis_volume_write_restore:
+ * @parts: the file's place in the recycle folder from the top of the volume,
+ *   as components (bytes), ended by %NULL; the first must be
+ *   AXIS_VOLUME_RECYCLE_DIR
+ * @ino: the inode recorded for it
+ * @size: the size recorded for it
+ * @dst_dir: the folder it goes back to, on the guard's filesystem
+ * @dst_name: its name there (one component, none of Axis's own)
+ *
+ * Puts a file retired into the recycle folder back at its place (by-hand: a
+ * recycled duplicate restored): the regular file recorded (inode and size),
+ * reached without a link or another filesystem, renamed into @dst_dir under
+ * @dst_name by one rename that never replaces a name.  A name that is taken
+ * fails with %G_IO_ERROR_EXISTS, a file that is no longer in the recycle
+ * folder with %G_IO_ERROR_NOT_FOUND, another file there with
+ * %AXIS_STORAGE_ERROR_NOT_CONTAINED; each changes nothing.  Both folders are
+ * fsynced after.
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+axis_volume_write_restore(
+	AxisVolumeGuard     *guard,
+	const gchar *const  *parts,
+	guint64              ino,
+	guint64              size,
+	gint                 dst_dir,
+	const gchar         *dst_name,
+	GError             **error
 );
 
 /**

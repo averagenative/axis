@@ -936,16 +936,35 @@ retire_ticked(
 ){
 	guint i;
 
+	const AxisImportOwner *owner = axis_import_find_owner(self, group->module);
+
 	for (i = 0; i < group->files->len; i++) {
 		AxisImportDupFile *f = g_ptr_array_index(group->files, i);
 		g_autofree gchar *line = file_line(f);
 		g_autoptr(GError) local = NULL;
+		g_autoptr(AxisImportFileLink) link = NULL;
 		gboolean moved = FALSE;
 
 		if (!f->ticked)
 			continue;
-		if (axis_import_retire_duplicate(self, conn, f->file, group->label, user, &f->recycle_row, &f->recycle_path,
-		        &moved, &local)) {
+		/* (by-hand) What it is linked to, read under the title's lock, for a
+		 * person who puts it back; under a savepoint, so that a read that
+		 * fails leaves the transaction usable.  Not read: it would go back
+		 * unlinked. */
+		if (owner != NULL && owner->info->file_link != NULL &&
+		    axis_db_conn_exec(conn, "SAVEPOINT axis_duplicate_link", 0, NULL, NULL, NULL)) {
+			if (owner->info->file_link(owner->data, conn, group->owner_id, f->file->library_file_id, &link, &local)) {
+				axis_db_conn_exec(conn, "RELEASE SAVEPOINT axis_duplicate_link", 0, NULL, NULL, NULL);
+			} else {
+				g_debug("duplicates: what %s is linked to could not be read (%s); it would go back unlinked", line,
+					local != NULL ? local->message : "?");
+				g_clear_error(&local);
+				g_clear_pointer(&link, axis_import_file_link_free);
+				axis_db_conn_exec(conn, "ROLLBACK TO SAVEPOINT axis_duplicate_link", 0, NULL, NULL, NULL);
+			}
+		}
+		if (axis_import_retire_duplicate(self, conn, f->file, group->label, user, group->module, group->owner_id,
+		        link, &f->recycle_row, &f->recycle_path, &moved, &local)) {
 			g_autofree gchar *where = recycled_words(f);
 
 			f->removed = TRUE;
@@ -1220,7 +1239,12 @@ axis_import_duplicates_recycled(
 	*items = NULL;
 	if (!axis_db_pool_exec(self->pool, "SELECT c.original_path, c.recycle_path, c.how, c.state, c.size, "
 	        US("c.retired_at") ", " US("c.remove_after") ", c.note, c.label, c.by_user, v.name, c.volume_id, "
-	        US("c.removed_at") " FROM import_recycle c LEFT JOIN volume v ON v.id = c.volume_id"
+	        US("c.removed_at") ", c.id, c.restored_by, " US("c.restored_at") ","
+	        /* (by-hand) It can be put back: in the recycle folder, and not
+	         * about to be deleted from there. */
+	        " c.state = 'kept' AND c.import_id IS NULL AND c.recycle_path IS NOT NULL AND c.remove_after IS NOT NULL"
+	        "  AND c.remove_after > now() + " G_STRINGIFY(AXIS_IMPORT_RESTORE_MARGIN_S) " * interval '1 second'"
+	        " FROM import_recycle c LEFT JOIN volume v ON v.id = c.volume_id"
 	        " WHERE c.label IS NOT NULL ORDER BY c.retired_at DESC, c.id DESC LIMIT 500", 0, NULL, &rows, error))
 		return FALSE;
 	found = g_ptr_array_new_with_free_func((GDestroyNotify)axis_import_recycled_info_free);
@@ -1243,6 +1267,11 @@ axis_import_duplicates_recycled(
 		axis_db_result_get_int64(rows, i, 11, &item->volume_id);
 		if (!axis_db_result_is_null(rows, i, 12))
 			axis_db_result_get_int64(rows, i, 12, &item->removed_us);
+		axis_db_result_get_int64(rows, i, 13, &item->id);
+		item->restored_by = g_strdup(axis_db_result_get_text(rows, i, 14));
+		if (!axis_db_result_is_null(rows, i, 15))
+			axis_db_result_get_int64(rows, i, 15, &item->restored_us);
+		axis_db_result_get_boolean(rows, i, 16, &item->restorable);
 		g_ptr_array_add(found, item);
 	}
 	*items = found;

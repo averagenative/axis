@@ -589,6 +589,7 @@ links_from(
 		out->how = how_text(f, upgrades_never);
 		out->hand = f->hand_how != NULL || f->kept;
 		out->kept = f->kept;
+		out->renamable = f->linked && g_strcmp0(f->hand_how, "linked") == 0;
 		out->import_id = f->linked ? f->import_id : 0;
 		out->grab_open = f->linked && f->grab_open;
 		out->unlinked_by_hand = f->unlinked_hand;

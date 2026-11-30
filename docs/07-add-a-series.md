@@ -726,8 +726,9 @@ kept file.
 Sometimes a file is linked to the wrong episode, or to none. For example,
 after a change of numbering a file can sit on one episode while its name says
 another. An administrator can put that right on the series' links page.
-Only the link changes. Axis never moves, renames, or deletes the file on
-disk.
+Only the link changes. Changing a link never moves, renames, or deletes the
+file on disk. To rename the file afterwards, see [Give a linked file the
+import's name](#give-a-linked-file-the-imports-name).
 
 1. Open the series' page and select **Files and links** in the **Seasons**
    card.
@@ -789,6 +790,28 @@ anything changes:
   marks go.
 - For a file that you unlinked, the page says which episodes the next run
   places it on, if any.
+
+### Give a linked file the import's name
+
+A file that you link to episodes by hand keeps the name it had, and a media
+server reads the episode from the name. You can give the file the name that
+an import gives a file of those episodes, for example `Harbour Lights (2024)
+- S01E03 - High Water (1).mkv`.
+
+1. On the series' links page, under **Linked, kept or unlinked by hand**,
+   select **Rename it to match its link** beside the file.
+2. Read the page. It writes nothing. It shows each name and the name it
+   gets: the file's, and the name of each subtitle beside it whose name
+   begins with the file's name.
+3. Select **Rename the file** (or **Rename the file and its subtitles**).
+
+Only the names change: the file stays in its folder and keeps its link. A
+name that is taken in the folder is never replaced, and nothing is renamed.
+The rest is as for a movie's file, in [Find and download a
+movie](04-find-and-download-a-movie.md#give-a-linked-file-the-imports-name).
+
+To import a series' download or folder by hand, see [Import a series by
+hand](05-imports-leftovers-and-cleanup-jobs.md#import-a-series-by-hand).
 
 The review is refused, and nothing changes, in these cases:
 

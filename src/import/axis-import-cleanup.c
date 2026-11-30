@@ -51,6 +51,11 @@
  * was cut short (axis_import_recover_duplicates()). */
 #define DUPLICATE_RECOVER_AFTER_S 300
 
+/* (by-hand) The same for a duplicate being put back (a row "restoring") and
+ * for the records of intent of a file being renamed to match its link: one
+ * renames and records at once. */
+#define BY_HAND_RECOVER_AFTER_S 300
+
 /* ── Recycled files ─────────────────────────────────────────────── */
 
 static gboolean
@@ -1521,6 +1526,10 @@ axis_import_run_cleanup(
 	/* First the records a removal on the Duplicates page left unfinished, so
 	 * that a file it moved gets its time in the recycle folder. */
 	ok = (import_id > 0 || axis_import_recover_duplicates(self, DUPLICATE_RECOVER_AFTER_S, &report, error)) &&
+		/* (by-hand) A duplicate put back, and a file renamed to match its
+		 * link, whose record was cut short. */
+		(import_id > 0 || axis_import_recover_restores(self, BY_HAND_RECOVER_AFTER_S, &report, error)) &&
+		(import_id > 0 || axis_import_recover_renames(self, BY_HAND_RECOVER_AFTER_S, &report, error)) &&
 		remove_due(self, import_id, &report, error) && (import_id > 0 || dismissed_settle(self, &report, error)) &&
 		(import_id > 0 || leftovers(self, &report, error)) &&
 		axis_import_client_removals(self, import_id, &report, error) &&

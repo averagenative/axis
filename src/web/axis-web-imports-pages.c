@@ -313,6 +313,9 @@ list_done(
 
 		htmx_element_add_class(HTMX_ELEMENT(links), "film-actions");
 		ADD(links, axis_web_browser_link("/imports/manual", "Import a movie by hand"));
+		/* (by-hand) A series' too, while the TV module is on. */
+		if (axis_import_has_owner(self->import, "tv"))
+			ADD(links, axis_web_browser_link("/imports/manual?for=series", "Import a series by hand"));
 		ADD(links, axis_web_browser_link("/imports/naming", "File naming"));
 		ADD(content, links);
 	}
@@ -980,20 +983,19 @@ import_done(
 	ADD(content, card);
 
 	/* Assign by hand: for an import a person must decide, or one that ended
-	 * partly imported, once its video files were read. */
-	if (axis_web_request_is_admin(request) &&
-	    (g_strcmp0(info->state, "blocked") == 0 || g_strcmp0(info->state, "partial") == 0)) {
-		gboolean videos = FALSE;
-		guint i;
+	 * partly imported, once its video files were read; and (by-hand) a
+	 * series' import that ended imported with files left where they were. */
+	if (axis_web_request_is_admin(request) && axis_import_assign_offered(self->import, info)) {
+		g_autofree gchar *href = g_strdup_printf("/imports/%" G_GINT64_FORMAT "/assign", info->id);
 
-		for (i = 0; info->files != NULL && i < info->files->len; i++)
-			videos = videos || g_strcmp0(((const AxisImportFileInfo *)g_ptr_array_index(info->files, i))->kind,
-				"video") == 0;
-		if (videos) {
-			g_autofree gchar *href = g_strdup_printf("/imports/%" G_GINT64_FORMAT "/assign", info->id);
-
-			card = axis_web_storage_card("Assign by hand");
-			htmx_element_set_id(HTMX_ELEMENT(card), "import-assign-card");
+		card = axis_web_storage_card("Assign by hand");
+		htmx_element_set_id(HTMX_ELEMENT(card), "import-assign-card");
+		if (g_strcmp0(info->state, "imported") == 0)
+			ADD(card, axis_web_storage_text("help", "This import placed what it could read, and left the other video "
+				"files where they were, each with its reason. When one of them is an episode of the series, say "
+				"which: Axis imports that file as you said, without judging its name, and leaves the rest alone. "
+				"What this import placed stays. Nothing in the library is replaced without a tick for that file."));
+		else
 			ADD(card, axis_web_storage_text("help", g_strcmp0(info->module, "tv") == 0 ?
 				"When Axis cannot tell what the files are, or reads them wrongly, say it yourself: which episodes each "
 				"video file holds. Axis imports those files as you said, without judging their names, and leaves the "
@@ -1001,9 +1003,8 @@ import_done(
 				"When Axis cannot tell which file is the movie, or reads its name as another movie, say it yourself. "
 				"Axis imports that file as this movie, without judging its name, and leaves the others alone. Nothing "
 				"in the library is replaced without a tick for that file."));
-			ADD(card, axis_web_browser_link(href, "Assign by hand"));
-			ADD(content, card);
-		}
+		ADD(card, axis_web_browser_link(href, "Assign by hand"));
+		ADD(content, card);
 	}
 	if (axis_web_request_is_admin(request) &&
 	    (g_strcmp0(info->state, "blocked") == 0 || g_strcmp0(info->state, "waiting") == 0))
@@ -1151,10 +1152,81 @@ handle_act(
 
 /* ── Manual import ──────────────────────────────────────────────── */
 
+/* What is imported by hand: a movie (the default), or a series (by-hand,
+ * ?for=series), each with its words. */
 typedef struct
 {
-	GPtrArray *sources;
-	GError    *error;
+	const gchar *module;	/* the owner's */
+	const gchar *query;	/* what the page's links carry */
+	const gchar *title;	/* the page's heading and title */
+	const gchar *intro;
+	const gchar *none;	/* no title of the kind is managed */
+	const gchar *search;	/* where to add one */
+	const gchar *choose;	/* the card of the form */
+	const gchar *label;	/* the title's field */
+	const gchar *assign;	/* the tick */
+	const gchar *button;
+	const gchar *missing;	/* no title chosen */
+} ManualKind;
+
+static const ManualKind manual_movie = {
+	"movies", "", "Import a movie by hand",
+	"For a download Axis could not decide, or a folder you put in a downloads folder yourself: look at what Axis "
+	"reads from it, choose the movie, and import. A download's files are moved (or hardlinked) as any import's are; "
+	"the files of a folder you put there yourself are hardlinked or copied and stay where they are, unchanged.",
+	"No movie is managed yet: add the movie first, then come back here.", "Search for a movie",
+	"Choose the movie and import", "The movie",
+	"Assign by hand: Axis reads the files and imports nothing until I say which file is the movie (its name is then "
+	"not judged)",
+	"Import the file for this movie", "Choose the movie."
+};
+
+static const ManualKind manual_series = {
+	"tv", "for=series", "Import a series by hand",
+	"For a download Axis could not place, or a folder you put in a downloads folder yourself: look at what Axis reads "
+	"from it, choose the series, and import. Axis reads which episodes each video file holds from the file's own name "
+	"(S01E03, or S01E03E04 for a file that holds two) and imports each file that holds a wanted episode of the series "
+	"(monitored with no file; or below the profile's cutoff, when Better releases lets the profiles decide), linking a "
+	"file that holds two episodes to both. Every other file is left where it is, with its reason; on the import's page "
+	"afterwards you can assign any of them by hand, saying which episodes it holds. A download's files are moved (or "
+	"hardlinked) as any import's are; the files of a folder you put there yourself are hardlinked or copied and stay "
+	"where they are, unchanged.",
+	"No series is managed yet: add the series first, then come back here.", "Search for a series",
+	"Choose the series and import", "The series",
+	"Assign by hand: Axis reads the files and imports nothing until I say which episodes each file holds (their names "
+	"are then not judged)",
+	"Import the files for this series", "Choose the series."
+};
+
+/* The kind a page or a post is for: ?for=series (a form's field "for"), or a
+ * movie. */
+static const ManualKind *
+manual_kind(HtmxRequest *request)
+{
+	const gchar *wanted = htmx_request_get_query_param(request, "for");
+
+	if (wanted == NULL)
+		wanted = htmx_request_get_form_value(request, "for");
+	return g_strcmp0(wanted, "series") == 0 ? &manual_series : &manual_movie;
+}
+
+/* @path with the kind's query added (@path has a query already when @more). */
+static gchar *
+manual_href(
+	const ManualKind *kind,
+	const gchar      *path,
+	gboolean          more
+){
+	if (kind->query[0] == '\0')
+		return g_strdup(path);
+	return g_strconcat(path, more ? "&" : "?", kind->query, NULL);
+}
+
+typedef struct
+{
+	const ManualKind *kind;
+	GPtrArray        *sources;
+	GError           *error;
 } SourcesWork;
 
 static void
@@ -1190,6 +1262,7 @@ sources_done(
 		{ NULL, 0 }
 	};
 	SourcesWork *work = data;
+	const ManualKind *kind = work->kind;
 	g_autoptr(HtmxDiv) content = NULL;
 	HtmxNode *card;
 	HtmxNode *notice;
@@ -1198,11 +1271,8 @@ sources_done(
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
 	content = htmx_div_new();
-	ADD(content, heading(1, "Import a movie by hand"));
-	ADD(content, axis_web_storage_text(NULL, "For a download Axis could not decide, or a folder you put in a "
-		"downloads folder yourself: look at what Axis reads from it, choose the movie, and import. A download's "
-		"files are moved (or hardlinked) as any import's are; the files of a folder you put there yourself are "
-		"hardlinked or copied and stay where they are, unchanged."));
+	ADD(content, heading(1, kind->title));
+	ADD(content, axis_web_storage_text(NULL, kind->intro));
 	notice = read_only_notice(self);
 	if (notice != NULL)
 		ADD(content, notice);
@@ -1219,18 +1289,20 @@ sources_done(
 
 		for (i = 0; i < work->sources->len; i++) {
 			const AxisImportSource *source = g_ptr_array_index(work->sources, i);
+			g_autofree gchar *base = NULL;
 			g_autofree gchar *href = NULL;
 			g_autofree gchar *escaped = NULL;
 			HtmxTr *row = htmx_tr_new();
 			HtmxTd *name = htmx_td_new();
 
 			if (source->download_id > 0) {
-				href = g_strdup_printf("/imports/manual/inspect?download=%" G_GINT64_FORMAT, source->download_id);
+				base = g_strdup_printf("/imports/manual/inspect?download=%" G_GINT64_FORMAT, source->download_id);
 			} else {
 				escaped = g_uri_escape_string(source->path, NULL, FALSE);
-				href = g_strdup_printf("/imports/manual/inspect?root=%" G_GINT64_FORMAT "&path=%s", source->root_id,
+				base = g_strdup_printf("/imports/manual/inspect?root=%" G_GINT64_FORMAT "&path=%s", source->root_id,
 					escaped);
 			}
+			href = manual_href(kind, base, TRUE);
 			ADD(name, text_link(href, source->label));
 			ADD(row, name);
 			ADD(row, cell_text(source->where));
@@ -1242,7 +1314,7 @@ sources_done(
 	}
 	ADD(content, card);
 	ADD(content, axis_web_browser_link("/imports", "All imports"));
-	return axis_web_page_respond(request, "Import a movie by hand", HTMX_NODE(content));
+	return axis_web_page_respond(request, kind->title, HTMX_NODE(content));
 }
 
 static HtmxResponse *
@@ -1251,19 +1323,22 @@ handle_manual(
 	GHashTable  *params,
 	gpointer     user_data
 ){
-	return axis_web_imports_dispatch(user_data, request, sources_run, sources_done, g_new0(SourcesWork, 1),
-		sources_work_free);
+	SourcesWork *work = g_new0(SourcesWork, 1);
+
+	work->kind = manual_kind(request);
+	return axis_web_imports_dispatch(user_data, request, sources_run, sources_done, work, sources_work_free);
 }
 
 typedef struct
 {
-	gint64     download_id;
-	gint64     root_id;
-	gchar     *path;
-	GPtrArray *files;
-	GPtrArray *choices;
-	gchar     *problem;
-	GError    *error;
+	const ManualKind *kind;
+	gint64            download_id;
+	gint64            root_id;
+	gchar            *path;
+	GPtrArray        *files;
+	GPtrArray        *choices;
+	gchar            *problem;
+	GError           *error;
 } PeekWork;
 
 static void
@@ -1288,7 +1363,7 @@ peek_run(
 
 	if (axis_import_peek(self->import, work->download_id, work->root_id, work->path, &work->files, &work->problem,
 	        &work->error))
-		axis_import_list_choices(self->import, "movies", &work->choices, &work->error);
+		axis_import_list_choices(self->import, work->kind->module, &work->choices, &work->error);
 }
 
 /* A kind the peek stores ("link", "special"), as a person says it. */
@@ -1325,6 +1400,8 @@ peek_done(
 		{ NULL, 0 }
 	};
 	PeekWork *work = data;
+	const ManualKind *kind = work->kind;
+	g_autofree gchar *again = manual_href(kind, "/imports/manual", FALSE);
 	g_autoptr(HtmxDiv) content = NULL;
 	HtmxNode *card;
 	guint i;
@@ -1332,7 +1409,7 @@ peek_done(
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
 	content = htmx_div_new();
-	ADD(content, heading(1, "Import a movie by hand"));
+	ADD(content, heading(1, kind->title));
 	if (work->path != NULL && work->download_id <= 0) {
 		g_autofree gchar *from = g_strdup_printf("From the downloads folder: %s", work->path);
 
@@ -1340,8 +1417,8 @@ peek_done(
 	}
 	if (work->problem != NULL) {
 		ADD(content, axis_web_auth_notice(TRUE, work->problem));
-		ADD(content, axis_web_browser_link("/imports/manual", "Choose another download or folder"));
-		return axis_web_page_respond(request, "Import a movie by hand", HTMX_NODE(content));
+		ADD(content, axis_web_browser_link(again, "Choose another download or folder"));
+		return axis_web_page_respond(request, kind->title, HTMX_NODE(content));
 	}
 	card = axis_web_storage_card("Files in this download or folder");
 	if (work->files->len == 0) {
@@ -1380,23 +1457,20 @@ peek_done(
 	}
 	ADD(content, card);
 
-	card = axis_web_storage_card("Choose the movie and import");
+	card = axis_web_storage_card(kind->choose);
 	if (work->choices == NULL || work->choices->len == 0) {
-		ADD(card, axis_web_storage_text("help", "No movie is managed yet: add the movie first, then come back here."));
-		ADD(card, axis_web_browser_link("/search", "Search for a movie"));
+		ADD(card, axis_web_storage_text("help", kind->none));
+		ADD(card, axis_web_browser_link("/search", kind->search));
 	} else {
 		HtmxNode *form = axis_web_auth_post_form(request, "/imports/manual");
 		HtmxDiv *film_field = htmx_div_new();
 		HtmxLabel *film_label = htmx_label_new_for("manual-film");
 		HtmxSelect *films = htmx_select_new_with_name("owner");
-		HtmxDiv *file_field = htmx_div_new();
-		HtmxLabel *file_label = htmx_label_new_for("manual-file");
-		HtmxSelect *files = htmx_select_new_with_name("position");
 
 		htmx_element_add_class(HTMX_ELEMENT(form), "film-form");
 		htmx_element_add_class(HTMX_ELEMENT(film_field), "field");
 		htmx_element_add_class(HTMX_ELEMENT(film_field), "field-wide");
-		htmx_node_set_text_content(HTMX_NODE(film_label), "The movie");
+		htmx_node_set_text_content(HTMX_NODE(film_label), kind->label);
 		htmx_element_set_id(HTMX_ELEMENT(films), "manual-film");
 		for (i = 0; i < work->choices->len && i < 5000; i++) {
 			const AxisImportChoice *choice = g_ptr_array_index(work->choices, i);
@@ -1406,24 +1480,6 @@ peek_done(
 		}
 		ADD(film_field, film_label);
 		ADD(film_field, films);
-		htmx_element_add_class(HTMX_ELEMENT(file_field), "field");
-		htmx_element_add_class(HTMX_ELEMENT(file_field), "field-wide");
-		htmx_node_set_text_content(HTMX_NODE(file_label), "The movie's file");
-		htmx_element_set_id(HTMX_ELEMENT(files), "manual-file");
-		ADD(files, htmx_option_new_with_value("auto", "Let Axis decide"));
-		for (i = 0; i < work->files->len; i++) {
-			const AxisImportPeek *peek = g_ptr_array_index(work->files, i);
-			g_autofree gchar *value = NULL;
-			g_autofree gchar *shown = NULL;
-
-			if (g_strcmp0(peek->kind, "video") != 0)
-				continue;
-			value = g_strdup_printf("%d", peek->position);
-			shown = axis_library_name_display(peek->path);
-			ADD(files, htmx_option_new_with_value(value, shown));
-		}
-		ADD(file_field, file_label);
-		ADD(file_field, files);
 		if (work->download_id > 0) {
 			g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, work->download_id);
 
@@ -1434,17 +1490,44 @@ peek_done(
 			ADD(form, axis_web_auth_hidden("root", root));
 			ADD(form, axis_web_auth_hidden("path", work->path));
 		}
+		if (kind == &manual_series)
+			ADD(form, axis_web_auth_hidden("for", "series"));
 		ADD(form, film_field);
-		ADD(form, file_field);
+		/* A movie is one file, chosen here or by Axis; a series' files are
+		 * each read by their names. */
+		if (kind == &manual_movie) {
+			HtmxDiv *file_field = htmx_div_new();
+			HtmxLabel *file_label = htmx_label_new_for("manual-file");
+			HtmxSelect *files = htmx_select_new_with_name("position");
+
+			htmx_element_add_class(HTMX_ELEMENT(file_field), "field");
+			htmx_element_add_class(HTMX_ELEMENT(file_field), "field-wide");
+			htmx_node_set_text_content(HTMX_NODE(file_label), "The movie's file");
+			htmx_element_set_id(HTMX_ELEMENT(files), "manual-file");
+			ADD(files, htmx_option_new_with_value("auto", "Let Axis decide"));
+			for (i = 0; i < work->files->len; i++) {
+				const AxisImportPeek *peek = g_ptr_array_index(work->files, i);
+				g_autofree gchar *value = NULL;
+				g_autofree gchar *shown = NULL;
+
+				if (g_strcmp0(peek->kind, "video") != 0)
+					continue;
+				value = g_strdup_printf("%d", peek->position);
+				shown = axis_library_name_display(peek->path);
+				ADD(files, htmx_option_new_with_value(value, shown));
+			}
+			ADD(file_field, file_label);
+			ADD(file_field, files);
+			ADD(form, file_field);
+		}
 		/* Opened to be assigned by hand: Axis reads the files and waits. */
-		ADD(form, axis_web_storage_checkbox("manual-assign", "Assign by hand: Axis reads the files and imports nothing "
-			"until I say which file is the movie (its name is then not judged)", "assign", FALSE));
-		ADD(form, axis_web_auth_button("Import the file for this movie", "button-primary"));
+		ADD(form, axis_web_storage_checkbox("manual-assign", kind->assign, "assign", FALSE));
+		ADD(form, axis_web_auth_button(kind->button, "button-primary"));
 		ADD(card, form);
 	}
 	ADD(content, card);
-	ADD(content, axis_web_browser_link("/imports/manual", "Choose another download or folder"));
-	return axis_web_page_respond(request, "Import a movie by hand", HTMX_NODE(content));
+	ADD(content, axis_web_browser_link(again, "Choose another download or folder"));
+	return axis_web_page_respond(request, kind->title, HTMX_NODE(content));
 }
 
 static gint64
@@ -1468,6 +1551,7 @@ handle_inspect(
 ){
 	PeekWork *work = g_new0(PeekWork, 1);
 
+	work->kind = manual_kind(request);
 	work->download_id = query_id(request, "download");
 	work->root_id = query_id(request, "root");
 	work->path = g_strdup(htmx_request_get_query_param(request, "path"));
@@ -1537,16 +1621,17 @@ handle_manual_post(
 	gpointer     user_data
 ){
 	ManualWork *work = g_new0(ManualWork, 1);
+	const ManualKind *kind = manual_kind(request);
 	const gchar *position = htmx_request_get_form_value(request, "position");
 	guint64 value = 0;
 
-	work->spec.module = "movies";
+	work->spec.module = kind->module;
 	work->spec.position = -1;
 	work->spec.assign = axis_web_storage_form_yes(request, "assign");
 	work->user = g_strdup(axis_web_request_get_username(request));
 	if (!axis_web_storage_form_u64(request, "owner", &value) || value == 0 || value > (guint64)G_MAXINT64) {
 		manual_work_free(work);
-		return axis_web_error_respond(request, 400, "Not imported", "Choose the movie.");
+		return axis_web_error_respond(request, 400, "Not imported", kind->missing);
 	}
 	work->spec.owner_id = (gint64)value;
 	if (axis_web_storage_form_u64(request, "download", &value) && value > 0 && value <= (guint64)G_MAXINT64) {
@@ -1558,7 +1643,9 @@ handle_manual_post(
 		manual_work_free(work);
 		return axis_web_error_respond(request, 400, "Not imported", "Choose a download or a folder.");
 	}
-	if (position != NULL && g_strcmp0(position, "auto") != 0) {
+	/* A movie's one file, when a person chose it; a series' files are each
+	 * read by their names. */
+	if (kind == &manual_movie && position != NULL && g_strcmp0(position, "auto") != 0) {
 		if (!g_ascii_string_to_unsigned(position, 10, 0, 100000, &value, NULL)) {
 			manual_work_free(work);
 			return axis_web_error_respond(request, 400, "Not imported", "Choose the file.");
@@ -1900,6 +1987,8 @@ axis_web_imports_register_pages(
 	axis_web_route_full(web, HTMX_METHOD_GET, "/imports/naming", AXIS_WEB_ROUTE_ADMIN, handle_naming, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/imports/naming/preview", AXIS_WEB_ROUTE_ADMIN, handle_preview, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/imports/naming", AXIS_WEB_ROUTE_ADMIN, handle_naming_save, self);
+	/* (by-hand) Before /imports/:id, as the pages above are. */
+	axis_web_imports_register_byhand(self, web);
 	axis_web_get(web, "/imports/:id", handle_import, self);
 	axis_web_imports_register_assign(self, web);
 	axis_web_imports_register_delete(self, web);

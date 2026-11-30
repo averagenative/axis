@@ -19,14 +19,18 @@
  *                that file only
  *   linkat       a temporary name for a download's file; a final name where
  *                the filesystem has no RENAME_NOREPLACE; a file's name in the
- *                recycle folder (an upgrade that keeps the name); a moved
- *                file's new name where there is no RENAME_NOREPLACE
+ *                recycle folder (an upgrade that keeps the name); a moved,
+ *                renamed or restored file's new name where there is no
+ *                RENAME_NOREPLACE
  *   renameat2(RENAME_NOREPLACE)  a temporary name to its final name; a
  *                library file into the recycle folder; a download's file to a
  *                temporary name in the library (a move on one volume,
  *                axis_volume_write_move_temp()), and back to its download
  *                name when the import cannot publish it
- *                (axis_volume_write_move_back())
+ *                (axis_volume_write_move_back()); a library file's new
+ *                name in its own folder, to match its link made by hand
+ *                (axis_volume_write_rename()); a recycled duplicate back to
+ *                its place (axis_volume_write_restore())
  *   renameat2(RENAME_EXCHANGE)  the one swap of an upgrade that keeps the
  *                name, after the old file was linked into the recycle folder
  *   unlinkat     a temporary name (see axis_volume_write_unlink_temp()); a
@@ -41,7 +45,8 @@
  *                verified copy is in the library, by its inode, size and both
  *                times as they were when it was read for the copy, after a
  *                move across volumes (axis_volume_write_remove_moved()); a
- *                moved file's old name where there is no RENAME_NOREPLACE
+ *                moved, renamed or restored file's old name where there is no
+ *                RENAME_NOREPLACE
  *   fsync       files written here and the directories changed here (a
  *                new directory's parent too)
  *
@@ -645,6 +650,103 @@ axis_volume_write_move_back(
 	    axis_volume_write_temp_name_valid(src_name))
 		return invalid(error, "A name to move back is not allowed.");
 	return rename_checked(guard, dir, temp_name, ino, src_dir, src_name, error);
+}
+
+/* A name a person's library file may be given, or have: one component that
+ * is none of Axis's own (a temporary name, the recycle folder, the work
+ * area). */
+static gboolean
+library_name_valid(const gchar *name)
+{
+	return component_valid(name) && !axis_volume_write_temp_name_valid(name) &&
+		strcmp(name, AXIS_VOLUME_RECYCLE_DIR) != 0 && strcmp(name, AXIS_VOLUME_WORK_DIR) != 0;
+}
+
+gboolean
+axis_volume_write_rename(
+	AxisVolumeGuard  *guard,
+	gint              dir,
+	const gchar      *from_name,
+	guint64           ino,
+	const gchar      *to_name,
+	GError          **error
+){
+	if (!may_write(guard, dir, error))
+		return FALSE;
+	if (!library_name_valid(from_name) || !library_name_valid(to_name) || strcmp(from_name, to_name) == 0)
+		return invalid(error, "A name to rename is not allowed.");
+	return rename_checked(guard, dir, from_name, ino, dir, to_name, error);
+}
+
+gboolean
+axis_volume_write_restore(
+	AxisVolumeGuard     *guard,
+	const gchar *const  *parts,
+	guint64              ino,
+	guint64              size,
+	gint                 dst_dir,
+	const gchar         *dst_name,
+	GError             **error
+){
+	gint dirs[66];
+	guint depth = 0;
+	guint n;
+	guint i;
+	struct stat st;
+	gboolean ok = FALSE;
+
+	g_return_val_if_fail(guard != NULL, FALSE);
+	if (!may_write(guard, dst_dir, error))
+		return FALSE;
+	n = parts != NULL ? g_strv_length((gchar **)parts) : 0;
+	if (n < 2 || n > 64 || strcmp(parts[0], AXIS_VOLUME_RECYCLE_DIR) != 0)
+		return invalid(error, "Only a file inside the recycle folder can be put back from it.");
+	for (i = 0; i < n; i++) {
+		if (!component_valid(parts[i]))
+			return invalid(error, "A recorded place in the recycle folder is not allowed.");
+	}
+	if (!library_name_valid(dst_name))
+		return invalid(error, "The name to put the file back under is not allowed.");
+
+	/* The directories, from the top, none a link or on another filesystem. */
+	dirs[0] = axis_volume_guard_get_fd(guard);
+	for (i = 0; i + 1 < n; i++) {
+		gint next = openat(dirs[depth], parts[i], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC);
+
+		if (next < 0) {
+			gint err = errno;
+
+			if (err == ENOENT)
+				g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "The file is not in the recycle folder "
+					"any more.");
+			else if (err == ELOOP || err == ENOTDIR)
+				not_contained(error, "A folder of the recycle folder is not there as it was.");
+			else
+				system_error(error, err, "Cannot open a folder of the recycle folder");
+			goto out;
+		}
+		dirs[++depth] = next;
+		if (!on_guard_fs(guard, next, error))
+			goto out;
+	}
+	if (!look(dirs[depth], parts[n - 1], &st)) {
+		if (errno == ENOENT)
+			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "The file is not in the recycle folder any "
+				"more.");
+		else
+			system_error(error, errno, "Cannot look at a file of the recycle folder");
+		goto out;
+	}
+	if (!S_ISREG(st.st_mode) || (guint64)st.st_ino != ino || (guint64)st.st_size != size) {
+		not_contained(error, "The file in the recycle folder is not the one Axis recorded.");
+		goto out;
+	}
+	ok = rename_checked(guard, dirs[depth], parts[n - 1], ino, dst_dir, dst_name, error);
+
+out:
+	for (i = depth; i >= 1; i--)
+		close(dirs[i]);
+	return ok;
 }
 
 gboolean

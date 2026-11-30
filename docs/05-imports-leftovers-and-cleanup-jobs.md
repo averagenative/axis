@@ -74,7 +74,8 @@ The import is then blocked, and nothing is guessed. You can say what the
 files are yourself. You need to be an administrator.
 
 1. Open **Activity**, then **Imports**, and open the blocked import (or one
-   that ended partly imported).
+   that ended partly imported). A series' import that ended imported but
+   left video files where they were offers it too (see below).
 2. Select **Assign by hand**.
 3. Say what each video file is:
    - For a movie, choose the one file that is the movie.
@@ -115,9 +116,62 @@ What to expect afterwards:
   assigned until that download is done or removed.
 
 To assign a download that has no open import, open **Import a movie by
-hand**, choose the download and the movie, tick **Assign by hand**, and
-select **Import the file for this movie**. Axis reads the files, imports
-nothing, and waits for you on the import's page.
+hand** (or **Import a series by hand**), choose the download and the movie
+(or the series), tick **Assign by hand**, and select **Import the file for
+this movie** (or **Import the files for this series**). Axis reads the
+files, imports nothing, and waits for you on the import's page.
+
+### Assign the files that a series' import left
+
+A series' import places each file whose name says which wanted episode it
+holds, and leaves every other video file where it is, with its reason. The
+import still ends as imported. While the files that it left are where they
+were, its page offers **Assign by hand** for them. That is the case for:
+
+- A folder that you imported by hand from a downloads folder. Its files are
+  hardlinked or copied, so they stay where they are.
+- A torrent left seeding, or left at its client for another reason.
+- A download whose leftover folder a rule left where it is.
+
+After a Usenet download or a torrent that Axis removes from its client is
+imported, its client deletes what is left, so nothing is left to assign, and
+the import's page offers nothing.
+
+Assign the files as described above. The import opens again, places the
+files that you assigned, and ends as imported again. What it placed before
+stays. The files that you did not assign stay where they are, and Axis no
+longer removes the download from its client or deletes its folder.
+
+## Import a series by hand
+
+For a series' download that Axis could not place, or a folder of episodes
+that you put in a downloads folder yourself, import it by hand. You need to
+be an administrator, and the TV module must be on.
+
+1. Open **Activity**, then **Imports**, and select **Import a series by
+   hand**. The page lists the completed downloads that wait, and what is at
+   the top of each downloads folder.
+2. Select the download or the folder. The next page lists what Axis reads
+   from it: each file, its kind, its size, its runtime, and its picture.
+   Nothing is imported yet.
+3. Under **The series**, choose the series.
+4. To say yourself what each file is, tick **Assign by hand**. Axis then
+   reads the files, imports nothing, and waits for you on the import's page.
+5. Select **Import the files for this series**.
+
+Axis reads which episodes each video file holds from the file's own name,
+for example `S01E03`, or `S01E03E04` for a file that holds two episodes. It
+imports each file that holds a wanted episode of the series: one that you
+monitor and that has no file. When **Better releases** lets the quality
+profiles decide, an episode whose file is below the profile's cutoff is
+wanted too. A file that holds two episodes is linked to both. Every other file
+is left where it is, with its reason on the import's page. Assign those by
+hand afterwards, as described in [Assign the files that a series' import
+left](#assign-the-files-that-a-series-import-left).
+
+A download's files are moved, or hardlinked, as for any import. The files of
+a folder that you put in a downloads folder yourself are hardlinked or
+copied, and stay where they are.
 
 If the download is another title's, use **It is another movie** (or
 **It is another series**) on the import's page first. The new import offers
@@ -284,7 +338,8 @@ What to expect:
 
 - A ticked file moves into `.axis-recycle` at the top of its own disk and
   stays there for the time set in **Keep files replaced by an upgrade
-  for** (two days by default). Until then, you can move it back by hand.
+  for** (two days by default). Until then, you can put it back (see
+  [Put a removed duplicate back](#put-a-removed-duplicate-back)).
 - If that setting is `0`, the recycle folder keeps nothing. The review
   says that the file is deleted for good, and the button reads **Delete
   the ticked files for good**. You cannot undo this.
@@ -315,8 +370,39 @@ What to expect:
 To find a removed file again, open **Duplicates**, then **Recycled
 duplicates**. The list shows each removed file, the movie or episode it
 was a file of, who removed it and when, where it is now, and when it is
-deleted. The list has no restore button. To put a file back, move it by
-hand from the place shown to the place it had, then scan the library.
+deleted.
+
+### Put a removed duplicate back
+
+Until a removed file is deleted from the recycle folder, an administrator
+can put it back.
+
+1. Open **Duplicates**, then **Recycled duplicates**.
+2. Select **Put it back** under the file. The link is there while the file
+   is in the recycle folder, and not in the last two minutes before it is
+   deleted.
+3. Read the page. It writes nothing. It shows where the file is now, the
+   place it goes back to, its size, and what it is linked to again.
+4. Select **Put it back**.
+
+Axis moves the file back to the place that it had, on its own disk, by one
+rename. Nothing is copied, and no file is replaced: if a file is at that
+place again, or the folder is gone, the page says so and nothing moves. The
+file is linked again to the movie, or to every episode that it held, as a
+link made by hand by you. It is kept by hand, so Axis does not replace it
+by itself. The movie or the episode then has two files again, and the
+**Duplicates** page lists them. Its subtitles stayed where they were, so
+they are beside it again. The title's history says who put the file back.
+
+A file goes back unlinked, and the page says why, when the movie or the
+series is no longer managed, when its episodes are gone from the series'
+data, or when a version of Axis before this one removed it. Link it on the
+title's **Files and links** page afterwards.
+
+If Axis loses the database after it moves the file back, the page says that
+the file is at its place again and that the record is not made yet. The
+hourly job **Removing old replaced files and download leftovers after
+imports** finishes the record. You do not need to do anything.
 
 If Axis loses the database while it removes a file, the page says what
 happened to each file. A file can be "moved, but not recorded": it is in
@@ -415,6 +501,10 @@ Here is what happens in each case:
 | **Duplicates** says "Removing these files would leave ... without a file" | A ticked file also holds another episode, and that episode has no other real, readable file. Nothing was removed. Keep that file, or get another file for the other episode first. |
 | **Duplicates** recommends nothing and says "These files run for different lengths" or "Axis could not read one of these files" | The files might not be copies of the same thing, or one might be damaged. Play the files to check them, then tick the one to remove yourself. |
 | **Duplicates** says a file was "moved, but not recorded" | Axis lost the database after it moved the file. The file is in the recycle folder. The hourly job **Removing old replaced files and download leftovers after imports** finishes the record. |
+| **Put this file back?** says "A file is at its place again" | Another file has the name that the removed file had. Axis never replaces it. Move that file away first, or move the removed file back by hand under another name. |
+| **Put this file back?** says that the folder "is not there any more" | The folder that the file was in is gone. Axis does not make it again. Make the folder, then open the page again. |
+| **Put it back** is missing under a removed file | The file is deleted from the recycle folder in less than two minutes, it was deleted already, or you are not an administrator. |
+| **Assign by hand** says "the files it left are not where they were" | The import's download was removed from its client with its files, or its folder was deleted after the import. Nothing is left to assign. Download the episodes again. |
 | The Leftovers page says a client's folder for Axis "is not its own" | Two clients keep Axis's downloads in one folder. Give each client a folder of its own for Axis at the client. |
 | The Leftovers page says a client's folder for Axis "may not be its own" | Another client whose path mappings reach the folder keeps Axis's downloads in no folder of their own. Give that client a folder of its own for Axis, or change its path mapping so that it does not reach this folder. |
 | The Leftovers page says the client has something "Axis cannot read" | The client lists an entry that Axis cannot read, which the page names. Look at that download in the client. Nothing in the folder can be deleted until the entry can be read or is gone. |
@@ -432,6 +522,12 @@ Here is what happens in each case:
 | The client's line says Axis "cannot read its entries" for some downloads | The client lists those downloads without a name, a category or a label that Axis can read. Axis keeps those downloads as they were, and follows the others as before. Look at them in the client. |
 
 ## Verified
+
+- **Import a series by hand**, **Assign by hand** on an import that ended
+  imported, renaming a file to match its link, and putting a removed
+  duplicate back have run in tests only, on a real database and a real
+  directory for the disk. They have not run on a real server or in a
+  browser.
 
 - On a real server, one Usenet download and one torrent were
   each moved into the library on the same disk. The torrent moved after
