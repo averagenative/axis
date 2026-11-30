@@ -79,16 +79,18 @@ G_BEGIN_DECLS
 #define AXIS_WEB_MAX_REQUEST_BODY (1024 * 1024)
 
 /*
- * The most fields (name=value pairs) an urlencoded body may have.  htmx-glib
- * reads every pair into a hash table whose string hash has no seed, so a
- * body of many keys that collide costs time that grows with the square of
- * their number, on the main loop, before any session is asked for.  The
- * widest real form of Axis is a grab by force's picker, which may name
+ * The most fields (name=value pairs) an urlencoded body may have.  Reading
+ * every pair of a body into a table costs the main loop time before any
+ * session is asked for.  htmx-glib once hashed the names without a seed, so
+ * a body of many keys that collide cost time that grew with the square of
+ * their number; it now hashes with a key of the process and has the same
+ * limit of its own (HTMX_REQUEST_MAX_FIELDS), and this check stays as a
+ * second one that does not depend on the library's version.  The widest
+ * real form of Axis is a grab by force's picker, which may name
  * AXIS_ACQUIRE_FORCE_PICK_MAX (10,000) items and must be able to send one
  * more, so that the page's own refusal answers it (axis-tv-web.c asserts
  * that this limit is above that one); 10,240 leaves room for the form's
- * other fields and bounds the cost at a few per cent of what a body of the
- * size limit could otherwise ask for.  The check is made when the body has
+ * other fields.  The check is made when the body has
  * arrived, before the library parses it.
  */
 #define AXIS_WEB_MAX_FORM_FIELDS 10240

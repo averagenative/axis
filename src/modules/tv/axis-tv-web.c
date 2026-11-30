@@ -49,6 +49,8 @@
 /* A picker's form of one item too many must reach the page, which refuses
  * it in its own words (axis-web-limits.h). */
 G_STATIC_ASSERT(AXIS_WEB_MAX_FORM_FIELDS > AXIS_ACQUIRE_FORCE_PICK_MAX + 16);
+/* The page library has a limit of its own on a form's fields; the same holds for it. */
+G_STATIC_ASSERT(HTMX_REQUEST_MAX_FIELDS > AXIS_ACQUIRE_FORCE_PICK_MAX + 16);
 
 #define ADD axis_web_storage_add
 

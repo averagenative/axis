@@ -653,8 +653,8 @@ axis_web_limits_multipart_ok(const gchar *content_type)
 
 /*
  * The whole request has arrived.  libsoup emits this before it calls the
- * path handler (htmx-glib's, which reads a form into a table with an
- * unseeded hash and then runs the middleware); "got-body" on the message
+ * path handler (htmx-glib's, which reads a form into a table and then
+ * runs the middleware); "got-body" on the message
  * comes after the handler, too late.  A refusal made here, with a status
  * set, means no handler runs, and so no parse.
  */
