@@ -1703,6 +1703,7 @@ column	youtube_video.message	type=text	null=yes	default=	identity=	generated=
 column	youtube_video.rate_bps	type=bigint	null=yes	default=	identity=	generated=
 column	youtube_video.rel_path	type=text	null=yes	default=	identity=	generated=
 column	youtube_video.root_id	type=bigint	null=yes	default=	identity=	generated=
+column	youtube_video.sent_name	type=text	null=yes	default=	identity=	generated=
 column	youtube_video.size_bytes	type=bigint	null=yes	default=	identity=	generated=
 column	youtube_video.started_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	youtube_video.state	type=text	null=no	default='listed'::text	identity=	generated=

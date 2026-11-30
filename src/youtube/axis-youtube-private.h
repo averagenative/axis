@@ -157,12 +157,13 @@ axis_youtube_sweep_staging(
 /* A video fetched for an episode whose download is removed with its data
  * before its import took the file (youtube-episode): the folder its fetch
  * left it in, "<video id>-<job>" directly in ".axis-youtube" of its series'
- * library folder, is removed through a write guard, unless an import of its
- * download is placing it now.  Anything else is left alone. */
+ * library folder, is removed through a write guard, unless the video's record serves another fetch now (@job_id, when above 0,
+ * is the fetch asked about) or an import of its download is placing it now.  Anything else is left alone. */
 void
 axis_youtube_remove_handed(
 	AxisYoutube *self,
-	const gchar *video_id
+	const gchar *video_id,
+	gint64       job_id
 );
 
 G_END_DECLS

@@ -102,6 +102,8 @@ static const gchar standin[] =
 	"failvideo01)\n"
 	"	echo 'ERROR: unable to download video data: HTTP Error 403: Forbidden' >&2\n"
 	"	exit 1;;\n"
+	"flakyvideo1)\n"
+	"	[ -e \"$log.ok\" ] || { echo 'ERROR: unable to download video data: HTTP Error 503' >&2; exit 1; };;\n"
 	"esac\n"
 	"echo 'AXIS downloading 4000 4000 NA 2000 0'\n"
 	"echo 'AXIS finished 4000 4000 NA NA NA'\n"
@@ -678,7 +680,7 @@ wait_download(
 	const gchar *video_id,
 	const gchar *state
 ){
-	g_autofree gchar *sql = g_strdup_printf("SELECT state FROM download WHERE client_ref = '%s' AND protocol = 'youtube'"
+	g_autofree gchar *sql = g_strdup_printf("SELECT state FROM download WHERE left(client_ref, 11) = '%s' AND protocol = 'youtube'"
 		" ORDER BY id DESC LIMIT 1", video_id);
 
 	return axis_test_wait_query(fx->t->db, sql, state, 2 * AXIS_TEST_WAIT_MS);
@@ -726,6 +728,17 @@ staging_entries(
 		n++;
 	g_dir_close(dir);
 	return n;
+}
+
+/* A person's Remove on the Downloads page (its form, as posted). */
+static AxisTestReply
+remove_on_page(
+	Fixture *fx,
+	gint64   download
+){
+	g_autofree gchar *path = g_strdup_printf("/downloads/remove/%" G_GINT64_FORMAT, download);
+
+	return post_as(fx, fx->admin, path, path, "confirm=yes");
 }
 
 /* ── The tests ──────────────────────────────────────────────────── */
@@ -966,6 +979,19 @@ test_bad_address_and_module_off(Fixture *fx, gconstpointer data)
 		axis_test_reply_clear(&reply);
 	}
 	g_assert_cmpuint(standin_runs(fx), ==, 0);
+	/* Posted all the same, a look and a pick ask nothing and change nothing. */
+	reply = look(fx, series, episode, "lowtide0001");
+	assert_contains(reply.body, "The YouTube module is switched off");
+	assert_lacks(reply.body, "Download it for");
+	axis_test_reply_clear(&reply);
+	reply = pick(fx, series, episode, "lowtide0001",
+		"0000000000000000000000000000000000000000000000000000000000000000");
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "The YouTube module is switched off");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(standin_runs(fx), ==, 0);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series_grab"), ==, 0);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM youtube_video"), ==, 0);
 }
 
 /* Spec (youtube): An episode that has a file. */
@@ -1156,7 +1182,6 @@ test_removed_before_import(Fixture *fx, gconstpointer data)
 	gint64 episode = episode_id(fx, series, 1, 2);
 	g_autofree gchar *staged = NULL;
 	g_autofree gchar *name = NULL;
-	g_autoptr(GError) error = NULL;
 	AxisTestReply reply;
 	gint64 download;
 
@@ -1173,9 +1198,12 @@ test_removed_before_import(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "This video was downloaded for Harbour Lights (2024) S01E02 and waits for its import");
 	axis_test_reply_clear(&reply);
 
+	/* A person's Remove on the Downloads page, which has no box for the
+	 * files: it takes the folder all the same. */
 	download = qi(fx, "SELECT id FROM download WHERE protocol = 'youtube'");
-	g_assert_true(axis_downloads_remove(fx->downloads, download, TRUE, &error));
-	g_assert_no_error(error);
+	reply = remove_on_page(fx, download);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
 	{
 		g_autofree gchar *folder = g_build_filename(fx->shows, AXIS_YOUTUBE_STAGING_DIR, name, NULL);
 
@@ -1184,6 +1212,119 @@ test_removed_before_import(Fixture *fx, gconstpointer data)
 	follow(fx);
 	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series_grab WHERE close_reason = 'removed'"), ==, 1);
 	g_assert_cmpint(qi(fx, "SELECT count(*) FROM import"), ==, 0);
+	reply = look(fx, series, episode_id(fx, series, 1, 3), "lowtide0001");
+	assert_contains(reply.body, "Download it for S01E03");
+	axis_test_reply_clear(&reply);
+}
+
+/* A failed fetch's download removed with its data (by the follow-up) after
+ * the video was picked again, and fetched, for another episode: the second
+ * fetch and its folder are not touched. */
+static void
+test_old_removal_spares_new_fetch(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_series(fx);
+	gint64 first = episode_id(fx, series, 1, 2);
+	gint64 second = episode_id(fx, series, 1, 3);
+	g_autofree gchar *ok = g_strconcat(fx->log, ".ok", NULL);
+	g_autofree gchar *staged = NULL;
+	g_autofree gchar *folder = NULL;
+	AxisTestReply reply;
+
+	switch_on(fx);
+	reply = look_and_pick(fx, series, first, "flakyvideo1");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_true(wait_video(fx, "flakyvideo1", "failed"));
+	g_assert_true(wait_download(fx, "flakyvideo1", "failed"));
+	/* Before the follow-up has seen the failure, the video is picked again,
+	 * and the fetch works now. */
+	g_assert_true(g_file_set_contents(ok, "ok\n", -1, NULL));
+	reply = look_and_pick(fx, series, second, "flakyvideo1");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_true(wait_video(fx, "flakyvideo1", "fetched"));
+	g_assert_true(axis_test_wait_query(fx->t->db, "SELECT count(*) FROM download WHERE protocol = 'youtube' AND state ="
+		" 'completed'", "1", 2 * AXIS_TEST_WAIT_MS));
+	staged = axis_test_db_query(fx->t->db, "SELECT rel_path FROM youtube_video");
+	{
+		g_autofree gchar *name = g_path_get_basename(staged);
+
+		folder = g_build_filename(fx->shows, AXIS_YOUTUBE_STAGING_DIR, name, NULL);
+	}
+	g_assert_true(g_file_test(folder, G_FILE_TEST_IS_DIR));
+
+	/* The follow-up removes the first download, with its data. */
+	follow(fx);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series_grab WHERE close_reason = 'failed'"), ==, 1);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM download WHERE protocol = 'youtube' AND state = 'removed'"), ==, 1);
+	g_assert_true(g_file_test(folder, G_FILE_TEST_IS_DIR));
+	g_assert_true(wait_video(fx, "flakyvideo1", "fetched"));
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM download WHERE protocol = 'youtube' AND state = 'completed'"), ==, 1);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series_grab WHERE closed_at IS NULL"), ==, 1);
+}
+
+/* A download left 'sending' (the daemon stopped after the client took the
+ * fetch) is adopted by tracking, though an episode's release is sent under
+ * its grab's name. */
+static void
+test_sending_is_adopted(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_series(fx);
+	gint64 episode = episode_id(fx, series, 1, 2);
+	g_autofree gchar *ref = NULL;
+	AxisTestReply reply;
+
+	switch_on(fx);
+	axis_downloads_set_fault(fx->downloads, AXIS_DOWNLOAD_FAULT_AFTER_SEND);
+	reply = look_and_pick(fx, series, episode, "lowtide0001");
+	axis_test_reply_clear(&reply);
+	axis_downloads_set_fault(fx->downloads, AXIS_DOWNLOAD_FAULT_NONE);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM download WHERE protocol = 'youtube' AND state = 'sending'"), ==, 1);
+	axis_test_db_exec(fx->t->db, "UPDATE download SET created_at = now() - interval '1 hour' WHERE state = 'sending'");
+	g_assert_true(wait_video(fx, "lowtide0001", "fetched"));
+	g_assert_true(wait_download(fx, "lowtide0001", "completed"));
+	ref = axis_test_db_query(fx->t->db, "SELECT client_ref FROM download WHERE protocol = 'youtube'");
+	g_assert_true(g_str_has_prefix(ref, "lowtide0001-"));
+}
+
+/* An import dismissed after its video was fetched: the download is left (as
+ * any client's is), the video stays refused with that said, and a person's
+ * Remove on the Downloads page takes the folder and frees the video. */
+static void
+test_dismissed_import_left_until_removed(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_series(fx);
+	gint64 episode = episode_id(fx, series, 1, 2);
+	g_autofree gchar *staged = NULL;
+	g_autofree gchar *folder = NULL;
+	AxisTestReply reply;
+
+	switch_on(fx);
+	reply = look_and_pick(fx, series, episode, "lowtide0001");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_true(wait_download(fx, "lowtide0001", "completed"));
+	follow(fx);
+	staged = axis_test_db_query(fx->t->db, "SELECT rel_path FROM youtube_video");
+	{
+		g_autofree gchar *name = g_path_get_basename(staged);
+
+		folder = g_build_filename(fx->shows, AXIS_YOUTUBE_STAGING_DIR, name, NULL);
+	}
+	/* What a person's Dismiss does (the series' dismissed()). */
+	axis_test_db_exec(fx->t->db, "UPDATE import SET state = 'dismissed', finished_at = now() WHERE module = 'tv'");
+	axis_test_db_exec(fx->t->db, "UPDATE series_grab SET closed_at = now(), close_reason = 'dismissed'");
+	axis_youtube_recover(fx->youtube);
+	g_assert_true(g_file_test(folder, G_FILE_TEST_IS_DIR));
+	reply = look(fx, series, episode_id(fx, series, 1, 3), "lowtide0001");
+	assert_contains(reply.body, "also when its import was dismissed");
+	axis_test_reply_clear(&reply);
+
+	reply = remove_on_page(fx, qi(fx, "SELECT id FROM download WHERE protocol = 'youtube'"));
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_false(g_file_test(folder, G_FILE_TEST_EXISTS));
 	reply = look(fx, series, episode_id(fx, series, 1, 3), "lowtide0001");
 	assert_contains(reply.body, "Download it for S01E03");
 	axis_test_reply_clear(&reply);
@@ -1224,6 +1365,9 @@ main(int argc, char **argv)
 	ADD("failed-fetch", test_failed_fetch);
 	ADD("in-youtube-library", test_in_youtube_library);
 	ADD("removed-before-import", test_removed_before_import);
+	ADD("old-removal-spares-new-fetch", test_old_removal_spares_new_fetch);
+	ADD("sending-is-adopted", test_sending_is_adopted);
+	ADD("dismissed-import-left-until-removed", test_dismissed_import_left_until_removed);
 	ADD("length-note", test_length_note);
 #undef ADD
 	return g_test_run();

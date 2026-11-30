@@ -196,6 +196,11 @@ To give up on a video before it is imported, remove its download on the
 **Downloads** page. Axis deletes the folder it was downloaded into, and the
 episode is wanted again.
 
+If the import stops and you dismiss it, the download stays on the
+**Downloads** page with the video's folder, as a torrent does, and Axis
+refuses the video until you remove that download. Removing it deletes the
+folder.
+
 ## Change what is taken
 
 Open **System**, then **Settings**, and find the **YouTube** card:

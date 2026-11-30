@@ -20,13 +20,18 @@
 --                         ("Moon Kettle (2019) S2021E05"), for the pages; a
 --                         text, so that it stays readable when the series
 --                         goes.
+--   youtube_video.sent_name  the name the fetch's release was sent to the
+--                         built-in client under (an episode's is its grab's),
+--                         which a download left 'sending' is adopted by.
 --
 -- Safe on a live database: series_grab's form check and import's protocol
--- check are dropped and added again NOT VALID, then validated, which reads
--- each table once without blocking reads or writes of it (each allows
--- everything the old one did, so no row can fail it).  youtube_video gains a column with a constant default (no
--- rewrite) and a nullable one, and a check added NOT VALID and validated over
--- a table of one row for each video ever looked at.
+-- check are dropped and added again NOT VALID, then validated (each allows
+-- everything the old one did, so no row can fail it).  The migration runs in
+-- one transaction, so each of the two tables is locked against reads and
+-- writes from the drop until the commit; that is brief, since the validation
+-- is one read of the table.  youtube_video gains a column with a constant
+-- default (no rewrite), two nullable ones, and a check added NOT VALID and
+-- validated over a table of one row for each video ever looked at.
 
 ALTER TABLE series_grab DROP CONSTRAINT series_grab_form;
 ALTER TABLE series_grab ADD CONSTRAINT series_grab_form CHECK (
@@ -50,6 +55,7 @@ ALTER TABLE import VALIDATE CONSTRAINT import_protocol;
 ALTER TABLE youtube_video
 	ADD COLUMN target       text NOT NULL DEFAULT 'library',
 	ADD COLUMN target_label text,
+	ADD COLUMN sent_name    text,
 	ADD CONSTRAINT youtube_video_target CHECK (target IN ('library', 'episode')
 		AND (target_label IS NULL OR (char_length(target_label) BETWEEN 1 AND 300
 			AND target_label !~ '[\x01-\x1f\x7f]'))) NOT VALID;

@@ -43,7 +43,7 @@ A video SHALL have at most one place: being fetched, a file in a YouTube library
 - **THEN** the page says that it was downloaded for S01E02 and waits for its import
 
 ### Requirement: A fetch for an episode is followed as the series' grab
-A video picked for an episode SHALL be fetched through a grab of the series made by hand and bound to that episode, claimed as every grab is, so that from the claim on the episode is in flight. A fetch for an episode that fails, stalls or is gone SHALL put nothing on the series' blocklist, and SHALL be followed by no search; the history SHALL say so. A download removed with its data before its import SHALL take the folder it was fetched into with it, and the episode and the video are free again.
+A video picked for an episode SHALL be fetched through a grab of the series made by hand and bound to that episode, claimed as every grab is, so that from the claim on the episode is in flight. A fetch for an episode that fails, stalls or is gone SHALL put nothing on the series' blocklist, and SHALL be followed by no search; the history SHALL say so. A download removed before its import (on the Downloads page, with or without its data, or by the follow-up) SHALL take the folder it was fetched into with it, and the episode and the video are free again; a removal SHALL concern only the fetch its download is, never a newer fetch of the same video. A download left with its client by a dismissed import SHALL stay, with its folder, until a person removes it.
 
 #### Scenario: A failed fetch for an episode
 - **WHEN** yt-dlp fails for a video picked for an episode, and the follow-up runs

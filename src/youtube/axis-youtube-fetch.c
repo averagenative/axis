@@ -310,7 +310,7 @@ axis_youtube_sweep_staging(
 		" AND kind = '" AXIS_YOUTUBE_FETCH_KIND "'"
 		" UNION SELECT y.job_id FROM youtube_video y WHERE y.target = 'episode' AND y.state = 'fetched'"
 		" AND y.job_id IS NOT NULL AND EXISTS (SELECT 1 FROM download d WHERE d.protocol = 'youtube'"
-		" AND d.client_ref = y.video_id AND d.state IN ('sending', 'queued', 'downloading', 'paused', 'completed'))",
+		" AND d.client_ref IN (y.video_id, y.video_id || '-' || y.job_id) AND d.state IN ('sending', 'queued', 'downloading', 'paused', 'completed'))",
 		0, NULL, &result, NULL);
 	for (i = 0; jobs_known && i < axis_db_result_get_n_rows(result); i++) {
 		gint64 *id = g_new0(gint64, 1);
@@ -736,7 +736,7 @@ tell_downloads(
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *client_text = NULL;
-	const gchar *params[2];
+	const gchar *params[3];
 	gint64 client_id = 0;
 	gint64 download_id = 0;
 	AxisDbConn *conn;
@@ -756,9 +756,10 @@ tell_downloads(
 	client_text = g_strdup_printf("%" G_GINT64_FORMAT, client_id);
 	params[0] = client_text;
 	params[1] = f->video_id;
+	params[2] = f->stage_name;
 	if (!axis_db_pool_exec(f->self->pool,
-	        "SELECT id FROM download WHERE client_id = $1::bigint AND client_ref = $2::text AND state = 'completed'"
-	        " ORDER BY id DESC LIMIT 1", 2, params, &result, &error) ||
+	        "SELECT id FROM download WHERE client_id = $1::bigint AND client_ref IN ($2::text, $3::text)"
+	        " AND state = 'completed' ORDER BY id DESC LIMIT 1", 3, params, &result, &error) ||
 	    axis_db_result_get_n_rows(result) == 0 || !axis_db_result_get_int64(result, 0, 0, &download_id))
 		return;
 	conn = axis_db_pool_acquire(f->self->pool, &error);
@@ -1020,7 +1021,8 @@ axis_youtube_run_fetch(
 void
 axis_youtube_remove_handed(
 	AxisYoutube *self,
-	const gchar *video_id
+	const gchar *video_id,
+	gint64       job_id
 ){
 	g_autoptr(AxisYoutubeVideo) video = NULL;
 	g_autoptr(AxisRootInfo) root = NULL;
@@ -1030,7 +1032,7 @@ axis_youtube_remove_handed(
 	g_autofree gchar *expected = NULL;
 	g_autofree gchar *name = NULL;
 	AxisVolumeFolderOutcome outcome = AXIS_VOLUME_FOLDER_GONE;
-	const gchar *params[1];
+	const gchar *params[2];
 	struct stat st;
 	gint root_fd;
 	gint stage;
@@ -1039,6 +1041,9 @@ axis_youtube_remove_handed(
 	    video->state != AXIS_YOUTUBE_FETCHED || video->rel_path == NULL || video->job_id <= 0 ||
 	    video->root_id <= 0 || !axis_storage_get_root(self->storage, video->root_id, &root, NULL))
 		return;
+	/* The record serves another fetch now: this one's folder is not its. */
+	if (job_id > 0 && video->job_id != job_id)
+		return;
 	/* Only the folder this very fetch made, directly in the root's folder
 	 * for yt-dlp, and never while an import of it is placing its file. */
 	name = g_strdup_printf("%s-%" G_GINT64_FORMAT, video_id, video->job_id);
@@ -1046,9 +1051,11 @@ axis_youtube_remove_handed(
 		AXIS_YOUTUBE_STAGING_DIR, name);
 	if (strcmp(expected, video->rel_path) != 0 || video->volume_id != root->volume_id)
 		return;
-	params[0] = video_id;
+	params[0] = name;
+	params[1] = video_id;
 	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM download d JOIN import i ON i.download_id = d.id"
-	        " WHERE d.protocol = 'youtube' AND d.client_ref = $1::text AND i.state = 'running' LIMIT 1", 1, params,
+	        " WHERE d.protocol = 'youtube' AND d.client_ref IN ($1::text, $2::text) AND i.state = 'running' LIMIT 1", 2,
+	        params,
 	        &busy, NULL) || axis_db_result_get_n_rows(busy) > 0)
 		return;
 	guard = axis_volume_guard_acquire(self->storage, root->volume_id, AXIS_VOLUME_INTENT_WRITE, NULL);

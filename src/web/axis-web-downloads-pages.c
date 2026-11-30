@@ -939,8 +939,18 @@ remove_run(
 	 * else the form carries, and where it is now is recorded all the same. */
 	if (work->leave)
 		axis_downloads_remove_leaving(self->downloads, work->id, &work->left, &work->error);
-	else
-		axis_downloads_remove_full(self->downloads, work->id, work->delete_data, &work->left, &work->error);
+	else {
+		g_autoptr(AxisDownloadInfo) info = NULL;
+		gboolean delete_data = work->delete_data;
+
+		/* Axis's own downloader has no client to ask: removing a YouTube
+		 * download takes the folder a video fetched for an episode was left
+		 * in, as the page says (youtube-episode). */
+		if (!delete_data && axis_downloads_get(self->downloads, work->id, &info, NULL) &&
+		    info->protocol == AXIS_DOWNLOAD_YOUTUBE)
+			delete_data = TRUE;
+		axis_downloads_remove_full(self->downloads, work->id, delete_data, &work->left, &work->error);
+	}
 }
 
 static HtmxResponse *
@@ -969,7 +979,8 @@ remove_page(
 	if (left == NULL) {
 		ADD(card, axis_web_storage_text(NULL, info->protocol == AXIS_DOWNLOAD_YOUTUBE ?
 			"Removing a YouTube download that is still running stops it and deletes what was downloaded so far. A video "
-			"that is in the library already stays there." :
+			"fetched for an episode whose import has not taken it yet is deleted with its folder. A video that is in "
+			"the library already stays there." :
 			info->protocol == AXIS_DOWNLOAD_USENET ?
 			"A Usenet download is usually removed with its files once they are in the library." :
 			"A torrent left in the client keeps seeding; removing its files stops that and deletes them at the "
