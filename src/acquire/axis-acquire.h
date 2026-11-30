@@ -19,7 +19,9 @@
  *
  *  - A release is grabbed only when the matcher says it is the title asked
  *    for (with its other names, against every title of that name the
- *    provider knows; ambiguous is never a match), the module's judge agrees,
+ *    provider knows; ambiguous is never a match, unless the indexer states
+ *    the title's own identifier on it and its name fits the title), its
+ *    indexer states no identifier of another, the module's judge agrees,
  *    the profile accepts it and it is not on the owner's blocklist.  Every
  *    release a search considered is stored with its verdict and reasons.
  *  - A grab is a claim first: in one transaction the owner's row is locked,
@@ -230,6 +232,60 @@ axis_acquire_name_key(
 	gint64       indexer_id,
 	const gchar *indexer,
 	const gchar *name
+);
+
+/**
+ * AxisAcquireStated:
+ * @AXIS_ACQUIRE_STATED_NOTHING: the identifiers decide nothing: the indexer
+ *   states none of a kind the title has one of, or one it states is also
+ *   another compared title's
+ * @AXIS_ACQUIRE_STATED_THIS: an identifier the indexer states is the title's,
+ *   none differs from the title's of its kind, and none is another compared
+ *   title's
+ * @AXIS_ACQUIRE_STATED_OTHER: an identifier the indexer states differs from
+ *   the title's of the same kind
+ *
+ * What the identifiers an indexer states on a release say about the title
+ * asked for (axis_acquire_stated()).
+ */
+typedef enum
+{
+	AXIS_ACQUIRE_STATED_NOTHING,
+	AXIS_ACQUIRE_STATED_THIS,
+	AXIS_ACQUIRE_STATED_OTHER
+} AxisAcquireStated;
+
+/**
+ * axis_acquire_stated:
+ * @release: (nullable): the release as its indexer returned it
+ * @titles: (array length=n) (nullable): the titles a search compares the
+ *   names with, as prepare() gives them: [0] is the one asked for
+ * @n: how many
+ * @noun: "movie", "series"
+ * @reason: (out) (optional) (transfer full): for %AXIS_ACQUIRE_STATED_THIS
+ *   and %AXIS_ACQUIRE_STATED_OTHER, in words ("its indexer says it is IMDb
+ *   tt0900002, another movie than this one (IMDb tt0900001)"); %NULL
+ *   otherwise
+ *
+ * The identifiers the indexer states on @release (IMDb, TMDb, TheTVDB),
+ * each compared with the identifier of the same kind of titles[0] and of
+ * the other titles.  They are compared as numbers: an IMDb identifier with
+ * or without its "tt" and leading zeros, a TMDb or TheTVDB one as digits;
+ * one that does not read as such a number, or is 0, is not compared.  A
+ * kind the title has no identifier of decides nothing.  Whether the
+ * indexer was asked by an identifier is not an identifier on the release,
+ * and is not read: an indexer may ignore a parameter it does not support.
+ * Pure: the search applies the answer (axis-acquire-search.c).
+ *
+ * Returns: what they say
+ */
+AxisAcquireStated
+axis_acquire_stated(
+	const AxisIndexerRelease   *release,
+	const AxisMetaTitle *const *titles,
+	guint                       n,
+	const gchar                *noun,
+	gchar                     **reason
 );
 
 /* ── What is stored, read back ──────────────────────────────────── */
@@ -889,8 +945,9 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisAcquireHandPreview, axis_acquire_hand_preview_
  *   the titles of its name it must not be mistaken for).  %TRUE with
  *   *@problem when its record cannot be read (the search ends with
  *   "metadata_missing").
- * @judge: (nullable) a release the matcher says is titles[0]: what it is
- *   for (see AxisAcquireConsidered)
+ * @judge: (nullable) a release the matcher says is titles[0], and whose
+ *   indexer states no identifier of another title: what it is for (see
+ *   AxisAcquireConsidered)
  * @search_stored, @candidates_stored: (nullable) after the search's row is
  *   written, and after all of its candidates' rows are (each one's
  *   candidate_id is set by then), in the same transaction: the module's own
@@ -966,8 +1023,9 @@ typedef struct
 	 * an administrator may grab a release a rule about its name rules out. */
 	gboolean     force;
 	/* (nullable) A release whose name, read by itself, is none of the titles
-	 * from prepare() (never one that is another of those titles, and never an
-	 * ambiguous one): the module may know it for titles[0] by a fixed rule of
+	 * from prepare() (never one that is another of those titles, never an
+	 * ambiguous one, and never one whose indexer states an identifier that is
+	 * not titles[0]'s): the module may know it for titles[0] by a fixed rule of
 	 * its own that needs what the shared matcher does not have (an anime
 	 * series' name followed by a bare number, which reading by itself leaves
 	 * in the title), set @match to a match with @matched 0 and @match_text,

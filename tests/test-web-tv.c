@@ -2264,13 +2264,17 @@ test_manual_sort(Fixture *fx, gconstpointer data)
 	assert_in_order(reply.body, forced_first);
 	g_assert_cmpuint(count_of(reply.body, ">Grab it by force</button>"), ==, 1);
 	axis_test_reply_clear(&reply);
-	/* Many: closed, unless the address says it is the place (the heading's
-	 * link does, after a sort of it). */
+	/* Many: closed while another group lists a release, unless the address
+	 * says it is the place (the heading's link does, after a sort of it). */
 	axis_test_db_exec(fx->t->db, "INSERT INTO series_candidate (search_id, position, release_id, source_id, name,"
 		" protocol, name_key, quality, match, accepted, safety, reasons) SELECT search_id, 100 + g, release_id,"
 		" source_id, 'Tide.Sort.Extra.' || g, protocol, name_key || g, 'unknown', 'none', false, true,"
 		" '[{\"k\": \"safety\", \"c\": \"password\", \"t\": \"It is password-protected.\"}]'::jsonb FROM"
 		" series_candidate, generate_series(1, 16) g WHERE name = '" TIDE_E01 "'");
+	axis_test_db_exec(fx->t->db, "INSERT INTO series_candidate (search_id, position, release_id, source_id, name,"
+		" protocol, name_key, quality, match, accepted, safety, rank) SELECT search_id, 200, release_id, source_id,"
+		" 'Tide.Sort.Kept', protocol, name_key || 'kept', 'webdl_1080p', 'match', true, false, 1 FROM series_candidate"
+		" WHERE name = '" TIDE_E01 "'");
 	reply = get_as(fx, fx->admin, base);
 	assert_contains(reply.body, "<summary class=\"manual-fold\">Ruled out (21)</summary>");
 	g_assert_false(group_open(reply.body, "manual-group-3"));
@@ -2286,6 +2290,23 @@ test_manual_sort(Fixture *fx, gconstpointer data)
 	path = g_strdup_printf("%s&sort=size&dir=asc", base);
 	reply = get_as(fx, fx->admin, path);
 	g_assert_false(group_open(reply.body, "manual-group-3"));
+	axis_test_reply_clear(&reply);
+	/* Filtered, it is open: the rows a person picked are in sight in every
+	 * group. */
+	g_free(path);
+	path = g_strdup_printf("%s&protocol=usenet", base);
+	reply = get_as(fx, fx->admin, path);
+	assert_contains(reply.body, "<summary class=\"manual-fold\">Ruled out (21)</summary>");
+	g_assert_true(group_open(reply.body, "manual-group-3"));
+	axis_test_reply_clear(&reply);
+	/* All the page lists, it is open, and the bar's sort is seen in it. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM series_candidate WHERE name = 'Tide.Sort.Kept'");
+	g_free(path);
+	path = g_strdup_printf("%s&sort=indexer", base);
+	reply = get_as(fx, fx->admin, path);
+	assert_contains(reply.body, "<summary class=\"manual-fold\">Ruled out (21)</summary>");
+	g_assert_true(group_open(reply.body, "manual-group-3"));
+	assert_in_order(reply.body, by_found_asc);
 	axis_test_reply_clear(&reply);
 	axis_test_db_exec(fx->t->db, "DELETE FROM series_candidate WHERE name LIKE 'Tide.Sort.Extra.%' AND position > 105");
 	reply = get_as(fx, fx->admin, base);

@@ -1,7 +1,7 @@
 /*
  * test-movies-unit.c - a film's state from its facts (the one derivation),
- * availability, the grab-once check's in-flight rule, and the blocklist's
- * name key; no database
+ * availability, the grab-once check's in-flight rule, the blocklist's name
+ * key, and what the identifiers an indexer states say; no database
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Task 4.2 (every state from its conditions; not available before the
@@ -658,6 +658,150 @@ test_place_in_library(void)
 	g_assert_null(why);
 }
 
+/* A title a search compares names with, with these identifiers (each
+ * nullable), as the store gives them. */
+static AxisMetaTitle *
+compared(
+	AxisMetaKind  kind,
+	gint          year,
+	const gchar  *imdb,
+	const gchar  *tmdb,
+	const gchar  *tvdb
+){
+	AxisMetaTitle *t = axis_meta_title_new(kind);
+
+	t->title = g_strdup(kind == AXIS_META_KIND_SERIES ? "Harbour Lights" : "The Tin Meridian");
+	t->year = year;
+	g_assert_true(imdb == NULL || axis_meta_title_add_id(t, "imdb", imdb));
+	g_assert_true(tmdb == NULL || axis_meta_title_add_id(t, "tmdb", tmdb));
+	g_assert_true(tvdb == NULL || axis_meta_title_add_id(t, "tvdb", tvdb));
+	return t;
+}
+
+/* What the identifiers on a release of @imdb, @tmdb and @tvdb say about
+ * titles[0], and the reason in *@why. */
+static AxisAcquireStated
+stated(
+	const GPtrArray  *titles,
+	const gchar      *noun,
+	const gchar      *imdb,
+	gint64            tmdb,
+	gint64            tvdb,
+	gchar           **why
+){
+	AxisIndexerRelease release;
+
+	memset(&release, 0, sizeof(release));
+	release.name = (gchar *)"The.Tin.Meridian.2026.1080p.WEB-DL.x264-GRP";
+	release.imdb_id = (gchar *)imdb;
+	release.tmdb_id = tmdb;
+	release.tvdb_id = tvdb;
+	g_clear_pointer(why, g_free);
+	return axis_acquire_stated(&release, (const AxisMetaTitle *const *)titles->pdata, titles->len, noun, why);
+}
+
+/*
+ * match-by-stated-identifier.  Spec (release-parsing): "An identifier the
+ * indexer states on a release settles its title", every case, and its
+ * scenario "Not a number".  Two films of one name and year (the second
+ * known by TMDb alone, as a title search caches it): the film's own
+ * identifier on a release is this film, whatever its form; the other's, or
+ * any other of a kind the film has, is another film, the other named; an
+ * identifier that is also the other's decides nothing; one the film has
+ * none of, or one that is not a number, decides nothing and never stops the
+ * code.
+ */
+static void
+test_stated_ids(void)
+{
+	static const gchar *const malformed[] = { "", "tt", "tt09x0001", "tt-900001", "tt+900001", "tt 900001",
+		"tt0900001 ", "0", "tt0000000", "tt12345678901234567", "tt0000000000000000900001", "\xef\xbd\x94t0900001",
+		"tt\xd9\xa1" };
+	g_autoptr(GPtrArray) films = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
+	g_autoptr(GPtrArray) series = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
+	g_autoptr(GPtrArray) lone = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
+	g_autofree gchar *why = NULL;
+	AxisMetaExternalId *odd;
+	AxisMetaTitle *bare;
+	guint i;
+
+	g_ptr_array_add(films, compared(AXIS_META_KIND_FILM, 2026, "tt0900001", "45678", NULL));
+	g_ptr_array_add(films, compared(AXIS_META_KIND_FILM, 2026, NULL, "56789", NULL));
+
+	/* The film's own, as an indexer writes it: this film, said so. */
+	g_assert_cmpint(stated(films, "movie", "tt0900001", 0, 0, &why), ==, AXIS_ACQUIRE_STATED_THIS);
+	g_assert_cmpstr(why, ==, "its indexer says it is this movie (IMDb tt0900001)");
+	g_assert_cmpint(stated(films, "movie", "tt00900001", 0, 0, &why), ==, AXIS_ACQUIRE_STATED_THIS);
+	g_assert_cmpint(stated(films, "movie", "TT0900001", 0, 0, &why), ==, AXIS_ACQUIRE_STATED_THIS);
+	g_assert_cmpint(stated(films, "movie", "0900001", 0, 0, &why), ==, AXIS_ACQUIRE_STATED_THIS);
+	g_assert_cmpint(stated(films, "movie", NULL, 45678, 0, &why), ==, AXIS_ACQUIRE_STATED_THIS);
+	g_assert_cmpstr(why, ==, "its indexer says it is this movie (TMDb 45678)");
+	g_assert_cmpint(stated(films, "movie", "tt0900001", 45678, 0, &why), ==, AXIS_ACQUIRE_STATED_THIS);
+
+	/* The other film's: another film, which is named. */
+	g_assert_cmpint(stated(films, "movie", NULL, 56789, 0, &why), ==, AXIS_ACQUIRE_STATED_OTHER);
+	g_assert_cmpstr(why, ==, "its indexer says it is TMDb 56789, which is 'The Tin Meridian' (2026), another movie "
+		"than this one (TMDb 45678)");
+	/* Any other of a kind the film has: another film. */
+	g_assert_cmpint(stated(films, "movie", "tt0900009", 0, 0, &why), ==, AXIS_ACQUIRE_STATED_OTHER);
+	g_assert_cmpstr(why, ==, "its indexer says it is IMDb tt0900009, another movie than this one (IMDb tt0900001)");
+	/* One of the film's and one that is not: the one that is not rules. */
+	g_assert_cmpint(stated(films, "movie", "tt0900001", 56789, 0, &why), ==, AXIS_ACQUIRE_STATED_OTHER);
+	g_assert_nonnull(strstr(why, "TMDb 56789"));
+
+	/* Nothing stated, or only a kind the film has none of: nothing. */
+	g_assert_cmpint(stated(films, "movie", NULL, 0, 0, &why), ==, AXIS_ACQUIRE_STATED_NOTHING);
+	g_assert_null(why);
+	g_assert_cmpint(stated(films, "movie", NULL, 0, 360002, &why), ==, AXIS_ACQUIRE_STATED_NOTHING);
+	g_assert_null(why);
+
+	/* Not a number of its kind, out of range: never compared. */
+	for (i = 0; i < G_N_ELEMENTS(malformed); i++) {
+		if (stated(films, "movie", malformed[i], 0, 0, &why) != AXIS_ACQUIRE_STATED_NOTHING)
+			g_error("\"%s\" read as an identifier", malformed[i]);
+		g_assert_null(why);
+	}
+	g_assert_cmpint(stated(films, "movie", NULL, -45678, 0, &why), ==, AXIS_ACQUIRE_STATED_NOTHING);
+	g_assert_cmpint(stated(films, "movie", NULL, G_MAXINT64, -1, &why), ==, AXIS_ACQUIRE_STATED_NOTHING);
+
+	/* The film has no IMDb identifier, the other has one: a release with the
+	 * film's TMDb and the other's IMDb identifier decides nothing. */
+	g_ptr_array_add(lone, compared(AXIS_META_KIND_FILM, 2026, NULL, "45678", NULL));
+	g_ptr_array_add(lone, compared(AXIS_META_KIND_FILM, 2026, "tt0900002", "56789", NULL));
+	g_assert_cmpint(stated(lone, "movie", "tt0900002", 45678, 0, &why), ==, AXIS_ACQUIRE_STATED_NOTHING);
+	g_assert_null(why);
+	g_assert_cmpint(stated(lone, "movie", "tt0900002", 0, 0, &why), ==, AXIS_ACQUIRE_STATED_NOTHING);
+	g_assert_cmpint(stated(lone, "movie", NULL, 45678, 0, &why), ==, AXIS_ACQUIRE_STATED_THIS);
+	/* A stored identifier that is not a number of its kind is not the
+	 * film's: that kind decides nothing. */
+	bare = compared(AXIS_META_KIND_FILM, 2026, NULL, NULL, NULL);
+	odd = g_new0(AxisMetaExternalId, 1);
+	odd->scheme = g_strdup("imdb");
+	odd->value = g_strdup("ttX0900001");
+	g_ptr_array_add(bare->ids, odd);
+	g_ptr_array_insert(lone, 0, bare);
+	g_assert_cmpint(stated(lone, "movie", "tt0900001", 0, 0, &why), ==, AXIS_ACQUIRE_STATED_NOTHING);
+
+	/* A series, by its TheTVDB identifier. */
+	g_ptr_array_add(series, compared(AXIS_META_KIND_SERIES, 2024, "tt7654321", NULL, "360002"));
+	g_ptr_array_add(series, compared(AXIS_META_KIND_SERIES, 2024, NULL, NULL, "345678"));
+	g_assert_cmpint(stated(series, "series", NULL, 0, 360002, &why), ==, AXIS_ACQUIRE_STATED_THIS);
+	g_assert_cmpstr(why, ==, "its indexer says it is this series (TheTVDB 360002)");
+	g_assert_cmpint(stated(series, "series", NULL, 0, 345678, &why), ==, AXIS_ACQUIRE_STATED_OTHER);
+	g_assert_cmpstr(why, ==, "its indexer says it is TheTVDB 345678, which is 'Harbour Lights' (2024), another series "
+		"than this one (TheTVDB 360002)");
+
+	/* Nothing to compare with: nothing. */
+	g_clear_pointer(&why, g_free);
+	g_assert_cmpint(axis_acquire_stated(NULL, (const AxisMetaTitle *const *)films->pdata, films->len, "movie", &why),
+		==, AXIS_ACQUIRE_STATED_NOTHING);
+	g_assert_null(why);
+	g_assert_cmpint(stated(films, NULL, "tt0900001", 0, 0, &why), ==, AXIS_ACQUIRE_STATED_THIS);
+	g_assert_nonnull(strstr(why, "this title"));
+	g_ptr_array_set_size(films, 0);
+	g_assert_cmpint(stated(films, "movie", "tt0900001", 0, 0, &why), ==, AXIS_ACQUIRE_STATED_NOTHING);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -675,6 +819,7 @@ main(int argc, char **argv)
 	g_test_add_func("/movies/unit/upgrades-never", test_upgrades_never);
 	g_test_add_func("/movies/unit/held-forced", test_held_forced);
 	g_test_add_func("/acquire/unit/force-allowed", test_force_allowed);
+	g_test_add_func("/acquire/unit/stated-ids", test_stated_ids);
 	g_test_add_func("/movies/unit/on-disk", test_on_disk);
 	g_test_add_func("/movies/unit/attention", test_attention);
 	g_test_add_func("/movies/unit/name-key", test_name_key);
