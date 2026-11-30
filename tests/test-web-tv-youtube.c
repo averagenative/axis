@@ -911,6 +911,47 @@ test_switched_off(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/* An address that is not one video's is the look's refusal: the box stays.
+ * And with the YouTube module switched off, nothing is offered or asked. */
+static void
+test_bad_address_and_module_off(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_series(fx);
+	gint64 episode = episode_id(fx, series, 1, 2);
+	g_autofree gchar *page = pick_page(series, episode);
+	g_autofree gchar *path = g_strdup_printf("/series/%" G_GINT64_FORMAT "/youtube/look", series);
+	g_autofree gchar *form = g_strdup_printf("episode=%" G_GINT64_FORMAT "&address=%s", episode,
+		"https%3A%2F%2Fwww.youtube.com%2Fplaylist%3Flist%3DPLmadeup0000000000000000000000001");
+	g_autoptr(GError) error = NULL;
+	AxisTestReply reply;
+
+	switch_on(fx);
+	reply = post_as(fx, fx->admin, page, path, form);
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "one video at a time");
+	assert_contains(reply.body, "/youtube/look");
+	assert_lacks(reply.body, "Download it for");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(standin_runs(fx), ==, 0);
+
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_YOUTUBE_MODULE_ID, FALSE, &error));
+	g_assert_no_error(error);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "The YouTube module is switched off");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/series");
+	axis_test_reply_clear(&reply);
+	{
+		g_autofree gchar *series_page = g_strdup_printf("/series/%" G_GINT64_FORMAT "?season=1", series);
+
+		reply = get_as(fx, fx->admin, series_page);
+		assert_lacks(reply.body, "Pick a YouTube video");
+		axis_test_reply_clear(&reply);
+	}
+	g_assert_cmpuint(standin_runs(fx), ==, 0);
+}
+
 /* Spec (youtube): An episode that has a file. */
 static void
 test_episode_with_file(Fixture *fx, gconstpointer data)
@@ -1151,6 +1192,7 @@ main(int argc, char **argv)
 #define ADD(path, func) AXIS_TEST_ADD_DB_CASE("/web-tv-youtube/" path, Fixture, NULL, func)
 	ADD("pick-to-import", test_pick_to_import);
 	ADD("switched-off", test_switched_off);
+	ADD("bad-address-and-module-off", test_bad_address_and_module_off);
 	ADD("episode-with-file", test_episode_with_file);
 	ADD("changed-digest", test_changed_digest);
 	ADD("in-flight", test_in_flight);

@@ -223,8 +223,10 @@ judge_video(
 
 	if (!axis_youtube_place(self->youtube, video, &has, &where, error))
 		return FALSE;
-	if (has && pick->refused == NULL)
+	if (has && pick->refused == NULL) {
 		pick->refused = g_steal_pointer(&where);
+		pick->refused_video = TRUE;
+	}
 	/* Its length against the runtime, by the import's own rule: the import
 	 * stops for a person when they differ more than that. */
 	if (pick->runtime_minutes > 0 && video->duration_s > 0) {
@@ -298,6 +300,7 @@ axis_tv_youtube_look(
 		/* The look's own words (not one video's address, needs an account,
 		 * a live stream, YouTube refused this server, yt-dlp failed). */
 		pick->refused = g_strdup(local->message);
+		pick->refused_video = TRUE;
 		return TRUE;
 	}
 	return judge_video(self, series, pick, error);

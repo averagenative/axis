@@ -1095,6 +1095,9 @@ axis_tv_get_youtube(AxisTv *self);
  *   offered then
  * @refused: (nullable): why this episode, or this video, cannot be given a
  *   video now: a whole sentence; nothing is offered then
+ * @refused_video: @refused is about the address or the video (not one
+ *   video's address, the look failed, the video has a place already), not
+ *   the episode: another video may be looked up
  * @video: (nullable): the video looked up
  * @length_note: (nullable): the video runs further from the episode's
  *   runtime than an import allows: its import will stop and ask a person
@@ -1117,6 +1120,7 @@ typedef struct
 	gint              runtime_minutes;
 	gchar            *blocked;
 	gchar            *refused;
+	gboolean          refused_video;
 	AxisYoutubeVideo *video;
 	gchar            *length_note;
 	gchar            *release;

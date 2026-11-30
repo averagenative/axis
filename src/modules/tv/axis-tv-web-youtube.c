@@ -208,7 +208,9 @@ youtube_page(
 	g_autofree gchar *back = g_strdup_printf("/series/%" G_GINT64_FORMAT "?season=%d#episode-%" G_GINT64_FORMAT,
 		pick->series_id, pick->season, pick->episode_id);
 	HtmxResponse *response;
-	gboolean held = pick->blocked != NULL || (pick->refused != NULL && pick->video == NULL);
+	/* Another video may be looked up unless YouTube or the episode holds it
+	 * back. */
+	gboolean held = pick->blocked != NULL || (pick->refused != NULL && !pick->refused_video);
 
 	htmx_node_set_text_content(HTMX_NODE(h1), title);
 	ADD(content, h1);
@@ -232,7 +234,8 @@ youtube_page(
 	response = axis_web_page_respond(request, title, HTMX_NODE(content));
 	if (work->problem != NULL)
 		htmx_response_set_status(response, 409);
-	else if (work->step == STEP_LOOK && pick->refused != NULL && pick->video == NULL && pick->blocked == NULL)
+	else if (work->step == STEP_LOOK && pick->refused != NULL && pick->video == NULL && pick->blocked == NULL &&
+	         pick->refused_video)
 		htmx_response_set_status(response, 400);
 	return response;
 }
@@ -265,6 +268,20 @@ youtube_done(
 
 /* ── The handlers ───────────────────────────────────────────────── */
 
+/* The YouTube module switched off on the Modules page: its fetch job would
+ * not run, so nothing is offered or asked. */
+static HtmxResponse *
+module_off(HtmxRequest *request)
+{
+	AxisWeb *web = axis_web_from_request(request);
+	AxisModuleRegistry *registry = web != NULL ? axis_web_get_registry(web) : NULL;
+
+	if (registry == NULL || axis_module_registry_is_enabled(registry, AXIS_YOUTUBE_MODULE_ID))
+		return NULL;
+	return axis_web_error_respond(request, 409, "YouTube is switched off", "The YouTube module is switched off, so "
+		"nothing is downloaded from YouTube. An administrator switches it on under System, Modules.");
+}
+
 static gboolean
 read_id(
 	const gchar *text,
@@ -285,6 +302,7 @@ handle_page(
 	gpointer     user_data
 ){
 	YoutubeWork *work;
+	HtmxResponse *refused;
 	gint64 id = axis_web_storage_param_id(params);
 	gint64 episode = 0;
 
@@ -292,6 +310,8 @@ handle_page(
 		return axis_web_error_respond(request, 404, "Not found", "There is no such series.");
 	if (!read_id(htmx_request_get_query_param(request, "episode"), &episode))
 		return axis_web_error_respond(request, 400, "Not shown", "Say which episode.");
+	if ((refused = module_off(request)) != NULL)
+		return refused;
 	work = g_new0(YoutubeWork, 1);
 	work->step = STEP_PAGE;
 	work->series_id = id;
@@ -306,6 +326,7 @@ handle_look(
 	gpointer     user_data
 ){
 	YoutubeWork *work;
+	HtmxResponse *refused;
 	gint64 id = axis_web_storage_param_id(params);
 	gint64 episode = 0;
 	const gchar *address = htmx_request_get_form_value(request, "address");
@@ -314,6 +335,8 @@ handle_look(
 		return axis_web_error_respond(request, 404, "Not found", "There is no such series.");
 	if (!read_id(htmx_request_get_form_value(request, "episode"), &episode))
 		return axis_web_error_respond(request, 400, "Not looked up", "Say which episode.");
+	if ((refused = module_off(request)) != NULL)
+		return refused;
 	work = g_new0(YoutubeWork, 1);
 	work->step = STEP_LOOK;
 	work->series_id = id;
@@ -331,6 +354,7 @@ handle_pick(
 	gpointer     user_data
 ){
 	YoutubeWork *work;
+	HtmxResponse *refused;
 	gint64 id = axis_web_storage_param_id(params);
 	gint64 episode = 0;
 	const gchar *video = htmx_request_get_form_value(request, "video");
@@ -342,6 +366,8 @@ handle_pick(
 	    strlen(video) > 64 || strlen(digest) > 128)
 		return axis_web_error_respond(request, 400, "Not downloaded", "The form is not complete: look the video up "
 			"again.");
+	if ((refused = module_off(request)) != NULL)
+		return refused;
 	work = g_new0(YoutubeWork, 1);
 	work->step = STEP_PICK;
 	work->series_id = id;
