@@ -96,7 +96,10 @@ check_slots(
 			abort();
 		if (item->path != NULL && (item->path[0] != '/' || strlen(item->path) > AXIS_DOWNLOAD_PATH_MAX))
 			abort();
-		if (item->message != NULL && item->state != AXIS_DOWNLOAD_ITEM_FAILED)
+		/* A message says why a download failed, or why a completed one
+		 * has no path (a torrent with no folder of its own). */
+		if (item->message != NULL && item->state != AXIS_DOWNLOAD_ITEM_FAILED &&
+		    !(item->state == AXIS_DOWNLOAD_ITEM_COMPLETED && item->path == NULL))
 			abort();
 		if (item->state == AXIS_DOWNLOAD_ITEM_FAILED && item->message == NULL)
 			abort();
