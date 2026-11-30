@@ -69,9 +69,18 @@ axis_web_downloads_dispatch(
 
 /* ── Pieces (axis-web-downloads-pages.c) ────────────────────────── */
 
-/* "5 seconds ago", "3 hours ago", "2 days ago". */
+/* "5 seconds ago", "3 hours ago", "2 days ago", counted to now. */
 gchar *
 axis_web_downloads_age_text(gint64 us);
+
+/* The same, counted to @now_us (real time): for figures read at @now_us
+ * and drawn later, as the dashboard's are, so that every drawing of them
+ * says the same. */
+gchar *
+axis_web_downloads_age_text_at(
+	gint64 us,
+	gint64 now_us
+);
 
 /* A thin bar of @fraction (0 to 1), as the dashboard's space bars. */
 HtmxNode *

@@ -1188,6 +1188,90 @@ test_dashboard_shows_what_is_coming_in(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&home);
 }
 
+/* Runs the main loop until the started board has read more than @before
+ * times. */
+static void
+wait_for_reading(
+	Fixture *fx,
+	guint    before
+){
+	gint64 until = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+
+	while (axis_web_dashboard_get_readings(fx->web) <= before) {
+		g_assert_cmpint(g_get_monotonic_time(), <, until);
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+}
+
+/* An open dashboard is sent its cards again only when a reading changed
+ * them: the same figures drawn a second apart are the same cards, an arrived
+ * download's "arrived 30 seconds ago" among them (counted to when the figures
+ * were read, as the card's "As of" says, not to the drawing).  Counted to
+ * the drawing, two requests that straddled a second were different cards:
+ * /web/tv-scale/pages failed so now and then on a loaded machine. */
+static void
+test_dashboard_cards_same_until_read(Fixture *fx, gconstpointer data)
+{
+	gint64 client = 0;
+	g_autofree gchar *place = g_build_filename(fx->disk, "downloads", "Another.Film.2019", NULL);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *ref = NULL;
+	g_autofree gchar *path = NULL;
+	AxisTestReply reply;
+	const gchar *have;
+	guint readings;
+	guint status;
+	gint64 done;
+	gint64 until;
+	guint i;
+
+	downloading(fx, &client);
+	axis_test_storage_mkdir(place);
+	g_assert_true(axis_downloads_add_path_map(fx->downloads, client, "/data", fx->volume_id, "", &error));
+	done = add_magnet(fx, client, "magnet:?xt=urn:btih:1111111111111111111111111111111111111111",
+		"Another.Film.2019.2160p", "Another Film (2019)");
+	ref = ref_of(fx, done);
+	axis_test_download_fake_set(fx->fake, ref, "completed", 4000000000, "/data/downloads/Another.Film.2019", NULL);
+	poll(fx, client);
+	/* Arrived half a minute ago: its age is told to the second. */
+	axis_test_db_exec(fx->t->db, "UPDATE download SET completed_at = now() - interval '30 seconds'"
+		" WHERE completed_at IS NOT NULL");
+
+	axis_web_dashboard_set_tuning(fx->web, 50, 3600 * 1000);
+	axis_web_dashboard_start(fx->web);
+	wait_for_reading(fx, 0);
+	/* (Nothing here reads again before an hour has passed; were something
+	 * to, the cards may differ, and they are asked for again.) */
+	for (i = 0; i < 5; i++) {
+		readings = axis_web_dashboard_get_readings(fx->web);
+		reply = get_as(fx, fx->admin, "/?part=cards&have=0123456789abcdef");
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "Another Film (2019)");
+		assert_contains(reply.body, " seconds ago");
+		have = strstr(reply.body, "hx-get=\"/?part=cards&amp;have=");
+		g_assert_nonnull(have);
+		g_clear_pointer(&path, g_free);
+		path = g_strdup_printf("/?part=cards&have=%.16s", have + strlen("hx-get=\"/?part=cards&amp;have="));
+		axis_test_reply_clear(&reply);
+		/* More than a second later: the age counted to the drawing would
+		 * say one second more. */
+		until = g_get_monotonic_time() + 1100 * 1000;
+		while (g_get_monotonic_time() < until) {
+			g_main_context_iteration(NULL, FALSE);
+			g_usleep(1000);
+		}
+		reply = get_as(fx, fx->admin, path);
+		status = reply.status;
+		axis_test_reply_clear(&reply);
+		if (axis_web_dashboard_get_readings(fx->web) != readings)
+			continue;
+		g_assert_cmpuint(status, ==, 204);
+		break;
+	}
+	g_assert_cmpuint(i, <, 5);
+}
+
 /* ── The job, and secrets (5.5) ─────────────────────────────────── */
 
 /* Runs the tracking job through a real queue (for @run_ms, or its own full
@@ -1448,6 +1532,7 @@ main(int argc, char **argv)
 	ADD("downloads/removed-files", test_removed_download_files_on_the_page);
 	ADD("clients/switched-off", test_switched_off_on_the_pages);
 	ADD("dashboard/coming-in", test_dashboard_shows_what_is_coming_in);
+	ADD("dashboard/same-until-read", test_dashboard_cards_same_until_read);
 	ADD("secrets/nowhere", test_secrets_in_no_page_log_or_job);
 	ADD("track/no-client-ends-at-once", test_tracking_without_a_client_ends_at_once);
 	ADD("track/starts-when-sent", test_tracking_starts_when_a_download_is_sent);
