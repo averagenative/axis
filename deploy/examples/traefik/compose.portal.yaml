@@ -139,7 +139,7 @@ services:
 
   portal:
     # EDIT: the same image as axis in compose.yaml.
-    image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:0.1.0-rc2}
+    image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:0.1.0-rc3}
     entrypoint: ["/usr/bin/axis-portal"]
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"

@@ -16,8 +16,8 @@ What Axis is not:
   through Prowlarr if you run it.
 - **Not a media server.** Plex and Jellyfin stay your players. Axis tells
   them which folder changed.
-- **Not finished.** Axis is early software. Its first public version is a
-  release candidate, 0.1.0-rc2. Do not point it at a library you care about
+- **Not finished.** Axis is early software. Its public versions so far are
+  release candidates; the newest is 0.1.0-rc3. Do not point it at a library you care about
   yet. See [Status](#status).
 
 Axis is a single daemon, `axisd`, with a PostgreSQL database and a
@@ -103,6 +103,14 @@ says what has been run for real, and
 unverified, weak or missing. Each guide page also ends with a **Verified**
 note. Axis writes nothing to a library while **Read-only storage** is on.
 
+The release candidate 0.1.0-rc3 holds nearly everything planned for 1.0
+([the list](openspec/project.md#the-10-release)). Most of what it adds
+since 0.1.0-rc2 has passed the automated checks only and has not yet run on
+a real installation. Version 1.0 waits for that testing, and for three
+parts that need it first: conversion runs that pick up new files, TheTVDB
+as a source for new series, and a check of the anime searches against a
+real indexer.
+
 ## Quick start
 
 This starts Axis and its database from the Compose example in
@@ -113,7 +121,7 @@ You need Linux, `git`, and Docker with the Compose plugin or Podman with
 `podman compose`.
 
 The image is `ghcr.io/averagenative/axis`. The release candidate is published
-under the tag `0.1.0-rc2` and under the moving tag `rc`, for amd64 and
+under the tag `0.1.0-rc3` and under the moving tag `rc`, for amd64 and
 arm64. The tags `0.1` and `latest` appear with the first final release.
 The tag `nightly` is the main branch as it was last night, for trying a
 change before it is released.
@@ -131,7 +139,7 @@ change before it is released.
      there is nothing to change:
 
      ```sh
-     docker pull ghcr.io/averagenative/axis:0.1.0-rc2    # or: podman pull
+     docker pull ghcr.io/averagenative/axis:0.1.0-rc3    # or: podman pull
      ```
 
    - **Build the image yourself.** This also needs GNU Make. It doesn't need

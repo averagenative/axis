@@ -149,7 +149,7 @@ spec:
       containers:
         - name: axis-portal
           # EDIT: the same image as in axisd.yaml.
-          image: ghcr.io/averagenative/axis:0.1.0-rc2
+          image: ghcr.io/averagenative/axis:0.1.0-rc3
           command: ["/usr/bin/axis-portal"]
           ports:
             - name: http

@@ -243,7 +243,7 @@ to your media. Allow about 30 minutes for the setup.
 - Axis runs in containers from one of the deployment examples: Traefik with
   Compose, Kubernetes, or Podman Quadlet. The minimal and full-stack Compose
   examples have no reverse proxy with HTTPS, so they have no portal.
-- Your image contains `axis-portal`: a release after 0.1.0-rc2, or an image
+- Your image contains `axis-portal`: the release 0.1.0-rc3 or a later one, or an image
   that you build with `make container`.
 - You have a host name for the portal, such as `requests.example.com`,
   besides the one for Axis.
