@@ -64,6 +64,7 @@
 #include "axis-test-storage.h"
 #include "acquire/axis-acquire.h"
 #include "api/axis-worker-api.h"
+#include "api/axis-worker-store.h"
 #include "api/axis-worker-tokens.h"
 #include "compat/axis-compat.h"
 #include "core/axis-data-dir.h"
@@ -90,7 +91,11 @@
 #include "quality/axis-quality-store.h"
 #include "storage/axis-storage.h"
 #include "transcode/axis-conversion.h"
+#include "transcode/axis-conversion-run.h"
+#include "transcode/axis-convert.h"
+#include "transcode/axis-convert-caps.h"
 #include "transcode/axis-estimator.h"
+#include "transcode/axis-profile-store.h"
 #include "web/axis-password.h"
 #include "web/axis-user-store.h"
 #include "web/axis-web.h"
@@ -1324,6 +1329,8 @@ typedef struct
 	AxisWeb              *web;
 	gchar                *tool[3];	/* the fake probe's command, ended by NULL */
 	gint                  notices;	/* --attention: made-up notices beside the scene's own */
+	gchar                *media;	/* --media: where the disks are made, NULL for the scratch directory */
+	gchar                *proxies;	/* --trusted-proxies, "" for none */
 } Demo;
 
 static gchar *
@@ -1382,9 +1389,83 @@ must(
 		g_error("demo: %s failed: %s", what, error != NULL ? error->message : "no reason given");
 }
 
+/* Runs @sql (freed) in the demo's database. */
+static void
+axis_test_db_exec_printf_free(
+	Demo  *d,
+	gchar *sql
+){
+	axis_test_db_exec(d->t->db, sql);
+	g_free(sql);
+}
+
 /* The demo's own module of made-up notices (below). */
 static const AxisModuleInfo *
 notices_module(void);
+
+/* The guide's own parts of the scene (below). */
+static void
+duplicate_file(
+	Demo     *d,
+	gboolean  link
+);
+
+static void
+make_worker(Demo *d);
+
+static void
+make_trial(Demo *d);
+
+static void
+make_run(Demo *d);
+
+static void
+test_clients(Demo *d);
+
+static gboolean
+worker_heard(gpointer data);
+
+/* The scene's disks (below). */
+static gchar *
+demo_disk(
+	Demo        *d,
+	const gchar *name
+);
+
+static void
+demo_unplug(
+	Demo        *d,
+	const gchar *path,
+	const gchar *as
+);
+
+/*
+ * The tests' stand-in download clients under the names and labels of the
+ * clients they stand in for (src/download/axis-download-sabnzbd.c and
+ * axis-download-qbittorrent.c), so that the pages say SABnzbd and
+ * qBittorrent and not "Fixture": what they answer is the stand-ins' own.
+ */
+static const AxisDownloadKindInfo *
+demo_kind(AxisDownloadProtocol protocol)
+{
+	static AxisDownloadKindInfo usenet;
+	static AxisDownloadKindInfo torrent;
+
+	if (usenet.name == NULL) {
+		usenet = *axis_test_download_kind(AXIS_DOWNLOAD_USENET);
+		usenet.name = "sabnzbd";
+		usenet.label = "SABnzbd";
+		usenet.secret_label = "API key";
+		usenet.address_help = "SABnzbd's own address, such as http://sabnzbd:8080. If it is served under a path, put "
+			"that in the base path.";
+		torrent = *axis_test_download_kind(AXIS_DOWNLOAD_TORRENT);
+		torrent.name = "qbittorrent";
+		torrent.label = "qBittorrent";
+		torrent.address_help = "qBittorrent's web interface address, such as http://qbittorrent:8080. If it is "
+			"served under a path, put that in the base path. qBittorrent ignores the priority set here.";
+	}
+	return protocol == AXIS_DOWNLOAD_TORRENT ? &torrent : &usenet;
+}
 
 /* Every module the daemon has (src/axisd/main.c), with the stand-ins. */
 static void
@@ -1483,9 +1564,9 @@ demo_build(Demo *d)
 		"the metadata pages");
 
 	d->downloads = axis_downloads_new(d->t->pool, d->t->storage, d->settings);
-	must(axis_downloads_add_kind(d->downloads, axis_test_download_kind(AXIS_DOWNLOAD_TORRENT), &error), error,
+	must(axis_downloads_add_kind(d->downloads, demo_kind(AXIS_DOWNLOAD_TORRENT), &error), error,
 		"the torrent client kind");
-	must(axis_downloads_add_kind(d->downloads, axis_test_download_kind(AXIS_DOWNLOAD_USENET), &error), error,
+	must(axis_downloads_add_kind(d->downloads, demo_kind(AXIS_DOWNLOAD_USENET), &error), error,
 		"the Usenet client kind");
 	memset(&download_tuning, 0, sizeof(download_tuning));
 	download_tuning.request_timeout_ms = 3000;
@@ -1635,8 +1716,8 @@ demo_serve(
 
 	d->server = htmx_server_new();
 	must(htmx_server_listen_on(d->server, "127.0.0.1", port, &error), error, "listening");
-	d->auth = axis_web_auth_new_with_admin(d->t->pool, "", AXIS_SECURE_COOKIES_AUTO, setup ? NULL : ADMIN_NAME,
-		setup ? NULL : ADMIN_PASSWORD, &error);
+	d->auth = axis_web_auth_new_with_admin(d->t->pool, d->proxies, AXIS_SECURE_COOKIES_AUTO,
+		setup ? NULL : ADMIN_NAME, setup ? NULL : ADMIN_PASSWORD, &error);
 	must(d->auth != NULL, error, "the accounts");
 	axis_web_auth_set_worker_tokens(d->auth, d->worker_tokens);
 	if (!setup) {
@@ -1653,7 +1734,7 @@ demo_serve(
 		axis_user_free(existing);
 		/* The auth loaded the accounts before the viewer was made. */
 		axis_web_auth_free(d->auth);
-		d->auth = axis_web_auth_new(d->t->pool, "", AXIS_SECURE_COOKIES_AUTO, &error);
+		d->auth = axis_web_auth_new(d->t->pool, d->proxies, AXIS_SECURE_COOKIES_AUTO, &error);
 		must(d->auth != NULL, error, "the accounts, again");
 		axis_web_auth_set_worker_tokens(d->auth, d->worker_tokens);
 	}
@@ -1742,7 +1823,7 @@ set_releases(
 		serial++;
 		g_string_append_printf(body, "%s{\"guid\":\"https://indexer.example/%u\",\"title\":\"%s\",\"size\":%"
 			G_GINT64_FORMAT ",\"indexerId\":3,\"indexer\":\"Example Usenet\",\"publishDate\":\"2026-11-01T10:00:00Z\","
-			"\"downloadUrl\":\"%s/3/download?apikey=%s&link=L%u&file=heat-nzb\",\"magnetUrl\":null,"
+			"\"downloadUrl\":\"%s/3/download?apikey=%s&link=L%u&file=hearth-nzb\",\"magnetUrl\":null,"
 			"\"protocol\":\"usenet\",\"categories\":[{\"id\":2040}]}", i > 0 ? "," : "", serial, names[i],
 			size + (gint64)i * 700000000, origin, PROWLARR_KEY, serial);
 	}
@@ -1861,7 +1942,7 @@ film_imported(
 	guint i;
 
 	for (i = 0; files[i] != NULL; i++) {
-		g_autofree gchar *path = g_build_filename(d->downloads_dir, release, files[i], NULL);
+		g_autofree gchar *path = g_build_filename(d->downloads_dir, "axis", release, files[i], NULL);
 
 		if (g_str_has_suffix(files[i], ".srt"))
 			g_file_set_contents(path, "1\n00:00:01,000 --> 00:00:02,000\nA line.\n", -1, NULL);
@@ -1871,12 +1952,23 @@ film_imported(
 	download = q(d, "INSERT INTO download (client_id, client_name, client_ref, protocol, source, release_name,"
 		" title_id, title_label, module, state, size_bytes, done_bytes, client_path, volume_id, rel_path, sent_at,"
 		" completed_at) SELECT %" G_GINT64_FORMAT ", 'SABnzbd', 'ref-%s', 'usenet', 'file', '%s', %s, t.title,"
-		" 'movies', 'completed', 6000000000, 6000000000, '/data/downloads/%s', %" G_GINT64_FORMAT ", 'Downloads/%s',"
+		" 'movies', 'completed', 6000000000, 6000000000, '/data/downloads/axis/%s', %" G_GINT64_FORMAT ","
+		" 'Downloads/axis/%s',"
 		" now() - interval '3 hours', now() - interval '2 hours' FROM meta_title t WHERE t.id = %s RETURNING id",
 		d->client_id, release, release, title, release, d->volume1, release, title);
 	if (download == NULL) {
 		g_warning("demo: no download made for %s", release);
 		return 0;
+	}
+	/* What was at the place when it completed, as tracking records it: what
+	 * "Delete this download" compares with. */
+	{
+		g_autofree gchar *place = g_build_filename(d->downloads_dir, "axis", release, NULL);
+		GStatBuf st;
+
+		if (g_stat(place, &st) == 0)
+			axis_test_db_exec_printf_free(d, g_strdup_printf("UPDATE download SET location_inode = %" G_GUINT64_FORMAT
+				" WHERE id = %s", (guint64)st.st_ino, download));
 	}
 	q(d, "INSERT INTO movie_grab (movie_id, release_name, protocol, name_key, download_id, sent_at, completed_at,"
 		" quality) VALUES (%" G_GINT64_FORMAT ", '%s', 'usenet', lower('1:0:%s'), %s, now() - interval '3 hours',"
@@ -1891,6 +1983,13 @@ film_imported(
 	memset(&report, 0, sizeof(report));
 	if (import_id > 0 && !axis_import_run(d->import, import_id, NULL, &report, &error))
 		g_warning("demo: the import of %s did not run: %s", release, error != NULL ? error->message : "no reason");
+	/* The folder a move left empty goes, as the import's own clean-up of the
+	 * client's folder would take it (a blocked import's stays, full). */
+	{
+		g_autofree gchar *place = g_build_filename(d->downloads_dir, "axis", release, NULL);
+
+		g_rmdir(place);
+	}
 	return import_id;
 }
 
@@ -2024,6 +2123,18 @@ probe_root(
 		if (!axis_probe_file(d->probe, g_ascii_strtoll(list[i], NULL, 10), NULL, &outcome, &error))
 			g_warning("demo: a file was not probed: %s", error != NULL ? error->message : "no reason given");
 	}
+	/* The fake probe reads no frames, so it cannot say whether a picture is
+	 * interlaced, and it says 8 Mbit/s of every file; ffprobe would say
+	 * progressive, and a bitrate that fits the file's size (the picture
+	 * most of it), for these. */
+	axis_test_db_exec(d->t->db, "UPDATE media_info SET interlaced = false WHERE interlaced IS NULL"
+		" AND video_streams > 0");
+	axis_test_db_exec(d->t->db, "UPDATE media_info SET bitrate = (file_size::numeric * 8000 / duration_ms)::bigint,"
+		" bits_per_pixel = file_size::numeric * 8000 / duration_ms * 0.85 / (width * height * frame_rate)"
+		" WHERE duration_ms > 0 AND width > 0 AND height > 0 AND frame_rate > 0");
+	axis_test_db_exec(d->t->db, "UPDATE media_stream s SET bitrate = (i.bitrate * 0.85)::bigint,"
+		" bitrate_estimated = false FROM media_info i WHERE s.file_id = i.file_id AND s.kind = 'video'"
+		" AND i.bitrate > 0");
 }
 
 static void
@@ -2234,7 +2345,7 @@ scene_full(Demo *d)
 	add_series(d, 2005, AXIS_TV_MONITOR_ALL);
 
 	/* The disk that is away, after the film was given its folder there. */
-	axis_test_library_unplug(d->t, d->disk3, "disk3");
+	demo_unplug(d, d->disk3, "disk3");
 	axis_test_db_exec(d->t->db, "UPDATE volume SET state = 'offline', state_reason = 'unchecked'"
 		" WHERE name = 'USB enclosure'");
 	movie = qi(d, "SELECT m.id FROM movie m JOIN meta_title t ON t.id = m.title_id WHERE t.title ="
@@ -2246,8 +2357,9 @@ scene_full(Demo *d)
 	make_on_disk(d);
 	scan_and_identify(d, d->movies2_root);
 	scan_and_identify(d, d->tv_root);
-	axis_scan_result_free(axis_test_library_scan(d->t, d->movies_root));
-	probe_root(d, d->movies_root);
+	duplicate_file(d, FALSE);
+	scan_and_identify(d, d->movies_root);
+	duplicate_file(d, TRUE);
 
 	/* Disk usage and Space savings from what is on the disks now. */
 	{
@@ -2272,6 +2384,11 @@ scene_full(Demo *d)
 		write_media(old_file, FILM_LINE, G_GINT64_CONSTANT(4200000000));
 		g_file_set_contents(loose, "a loose nfo, made up", -1, NULL);
 		axis_test_download_fake_set_category_dir(d->fake, "/data/downloads/axis");
+		/* The torrent client's folder for Axis: there, and empty. */
+		g_free(category);
+		category = g_build_filename(d->downloads_dir, "torrents", "axis", NULL);
+		g_mkdir_with_parents(category, 0755);
+		axis_test_download_fake_set_category_dir(d->fake_torrent, "/data/torrents/axis");
 	}
 
 	/* Discover's lists, with the states above on their cards. */
@@ -2284,6 +2401,264 @@ scene_full(Demo *d)
 		g_clear_error(&error);
 	}
 	make_jobs(d);
+	make_worker(d);
+	make_trial(d);
+	make_run(d);
+	test_clients(d);
+}
+
+/*
+ * A disk of the scene: a directory @name in --media when it was given (the
+ * shots script gives /media in a mount namespace of its own, so that the
+ * pages show /media/disk1 and not a scratch path), else in the scratch
+ * directory.
+ */
+static gchar *
+demo_disk(
+	Demo        *d,
+	const gchar *name
+){
+	g_autofree gchar *readme = NULL;
+	gchar *path;
+
+	if (d->media == NULL)
+		return axis_test_library_disk(d->t, name);
+	path = g_build_filename(d->media, name, NULL);
+	readme = g_build_filename(path, "readme.txt", NULL);
+	if (g_mkdir_with_parents(path, 0755) != 0 || !g_file_set_contents(readme, "this disk holds media\n", -1, NULL))
+		g_error("demo: cannot make the disk %s", path);
+	return path;
+}
+
+/* @path is away: renamed beside itself, an empty directory in its place. */
+static void
+demo_unplug(
+	Demo        *d,
+	const gchar *path,
+	const gchar *as
+){
+	g_autofree gchar *away = NULL;
+
+	if (d->media == NULL) {
+		axis_test_library_unplug(d->t, path, as);
+		return;
+	}
+	away = g_strdup_printf("%s/.%s-away", d->media, as);
+	if (g_rename(path, away) != 0 || g_mkdir(path, 0755) != 0)
+		g_error("demo: cannot take %s away", path);
+}
+
+/* ── For the guide's images (docs/SCREENSHOTS.md) ──────────────── */
+
+/*
+ * The space on each disk: made-up figures, whatever the scratch filesystem
+ * has, so that the pages show disks of a household's sizes, with Disk two
+ * almost full (too full to convert on: less free than a file and the 5 %
+ * Axis keeps free).  A trigger, because every check of a disk writes the
+ * figures again.
+ */
+static void
+make_space(Demo *d)
+{
+	axis_test_db_exec(d->t->db,
+		"CREATE FUNCTION demo_volume_space() RETURNS trigger LANGUAGE plpgsql AS $$"
+		" BEGIN"
+		"  IF NEW.name = 'Disk one' THEN"
+		"   NEW.total_bytes := 8001563222016; NEW.free_bytes := 2981000000000; NEW.available_bytes := 2903000000000;"
+		"  ELSIF NEW.name = 'Disk two' THEN"
+		"   NEW.total_bytes := 4000787030016; NEW.free_bytes := 171000000000; NEW.available_bytes := 152000000000;"
+		"  ELSIF NEW.name = 'USB enclosure' THEN"
+		"   NEW.total_bytes := 2000398934016; NEW.free_bytes := 612000000000; NEW.available_bytes := 590000000000;"
+		"  END IF;"
+		"  RETURN NEW;"
+		" END $$");
+	axis_test_db_exec(d->t->db, "CREATE TRIGGER demo_volume_space BEFORE INSERT OR UPDATE ON volume FOR EACH ROW"
+		" EXECUTE FUNCTION demo_volume_space()");
+}
+
+/*
+ * A second file of Paper Moons Over Ostend beside its first, at 720p: the
+ * page Duplicates.  Before the scan (@link FALSE) the file is written; after
+ * the scan and the probe (@link TRUE) it is linked to the film.
+ */
+static void
+duplicate_file(
+	Demo     *d,
+	gboolean  link
+){
+	g_autofree gchar *rel = q(d, "SELECT f.rel_path FROM movie_file mf JOIN library_file f ON f.id = mf.file_id"
+		" JOIN movie m ON m.id = mf.movie_id JOIN meta_title t ON t.id = m.title_id"
+		" WHERE t.title = 'Paper Moons Over Ostend' ORDER BY f.id LIMIT 1");
+	g_autofree gchar *folder = NULL;
+	g_autofree gchar *second = NULL;
+
+	if (rel == NULL) {
+		g_warning("demo: Paper Moons Over Ostend has no file for its duplicate");
+		return;
+	}
+	folder = g_path_get_dirname(rel);
+	second = g_strdup_printf("%s/Paper Moons Over Ostend (2015) 720p.mkv", folder);
+	if (!link) {
+		g_autofree gchar *path = g_build_filename(d->disk1, "Movies", second, NULL);
+
+		write_media(path, "AXISFAKE duration=5940 width=1280 height=534 vcodec=h264 acodec=aac channels=2",
+			G_GINT64_CONSTANT(2900000000));
+		return;
+	}
+	g_free(q(d, "INSERT INTO movie_file (file_id, movie_id, quality, resolution, linked_by, release_name)"
+		" SELECT f.id, mf.movie_id, 'webdl_720p', '720p', '" ADMIN_NAME "',"
+		" 'Paper.Moons.Over.Ostend.2015.720p.WEB-DL.x264-DEMO' FROM library_file f, movie_file mf"
+		" JOIN library_file g ON g.id = mf.file_id WHERE f.root_id = %" G_GINT64_FORMAT " AND f.rel_path = '%s'"
+		" AND g.rel_path = '%s' ON CONFLICT (file_id) DO NOTHING RETURNING file_id", d->movies_root, second, rel));
+}
+
+/* The download clients tested, as from their page: each Working. */
+static void
+test_clients(Demo *d)
+{
+	const gint64 ids[] = { d->client_id, d->torrent_client_id };
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(ids); i++) {
+		g_autoptr(GError) error = NULL;
+		AxisDownloadTestResult result;
+
+		memset(&result, 0, sizeof(result));
+		if (!axis_downloads_test_client(d->downloads, ids[i], &result, &error))
+			g_warning("demo: a client's test failed: %s", error != NULL ? error->message : "no reason given");
+		axis_download_test_result_clear(&result);
+	}
+}
+
+/* Keeps the worker connected (heard from within 30 s) while the demo runs. */
+static gboolean
+worker_heard(gpointer data)
+{
+	Demo *d = data;
+
+	axis_test_db_exec(d->t->db, "UPDATE worker SET last_seen_at = now() WHERE name = 'desk'");
+	return G_SOURCE_CONTINUE;
+}
+
+/*
+ * A worker named desk, as it would be after it registered: its encoders
+ * (the software ones and NVENC usable, VA-API not on this machine) and the
+ * two disks it reaches, Disk two through a mount that does not keep a
+ * file's identity.  The demo keeps it heard from (worker_heard()).
+ */
+static void
+make_worker(Demo *d)
+{
+	g_autoptr(AxisEncoderCapabilities) caps = axis_encoder_capabilities_new();
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *machine = axis_worker_machine("desk");
+	const AxisConvertEncoder *table = axis_convert_encoders();
+	AxisDbConn *conn;
+	guint i;
+
+	axis_test_db_exec(d->t->db, "INSERT INTO worker (name, token_hash, created_at, created_by, registered_at,"
+		" last_seen_at, last_address, max_jobs, worker_version, ffmpeg_version) VALUES ('desk', repeat('5d', 32),"
+		" now() - interval '3 days 10 minutes', '" ADMIN_NAME "', now() - interval '3 days', now(), '192.0.2.40', 1,"
+		" '0.1.0', '7.1.3')");
+	q(d, "INSERT INTO worker_volume (worker_id, volume_id, path, keeps_identity) SELECT id, %" G_GINT64_FORMAT
+		", '/mnt/media/disk1', true FROM worker WHERE name = 'desk' RETURNING worker_id", d->volume1);
+	q(d, "INSERT INTO worker_volume (worker_id, volume_id, path, keeps_identity) SELECT id, %" G_GINT64_FORMAT
+		", '/mnt/media/disk2', false FROM worker WHERE name = 'desk' RETURNING worker_id", d->volume2);
+	caps->tool_version = g_strdup("7.1.3");
+	caps->tool_digest = g_strdup("5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d");
+	caps->aac = caps->mov_text = caps->subrip = TRUE;
+	for (i = 0; i < AXIS_CONVERT_N_ENCODERS; i++) {
+		gboolean vaapi = table[i].family == AXIS_ENCODER_VAAPI;
+
+		axis_encoder_capabilities_set(caps, &table[i], !vaapi, !vaapi && table[i].ten_bit,
+			!vaapi && table[i].ten_bit, vaapi ? "no VA-API device on this machine (/dev/dri is absent)" : NULL);
+	}
+	conn = axis_db_pool_acquire(d->t->pool, &error);
+	must(conn != NULL, error, "a connection");
+	must(axis_convert_capabilities_store(conn, machine, caps, &error), error, "the worker's encoders");
+	axis_db_pool_release(d->t->pool, conn);
+}
+
+/*
+ * A trial of The Glasshouse Year with the built-in Space saver, done on
+ * desk, its ten checks passed: the conversion page of the guide.  Written
+ * as the conversion would have left it; the file it names is not made.
+ */
+static void
+make_trial(Demo *d)
+{
+	static const gchar *const details[] = {
+		"1-0.tmp, a plain file in the work area, 2.6 GB.",
+		"Its size, times to the nanosecond, inode and single link are those of the request.",
+		"2 streams in the planned order, with the planned codecs, flags, languages and titles; 12 chapters.",
+		"1920x800, 10 bits; colour as planned: primaries BT.709, transfer BT.709, matrix BT.709, range limited; SDR.",
+		"The picture and every sound track decode from start to end without an error.",
+		"Every stream's length within tolerance of its source's; 174240 picture packets in both.",
+		"Bit for bit the original's (every packet's data, in order): 1 sound track.",
+		"The lowest SSIM at each of 5 points (picture and colour): 0.981, 0.976, 0.984, 0.979, 0.982; at least 0.950 "
+		"needed.",
+		"5.8 GB against 2.6 GB: 55.2% smaller (at least 5% needed).",
+		"Every gate of the request holds now."
+	};
+	g_autofree gchar *file = q(d, "SELECT f.id FROM movie_file mf JOIN library_file f ON f.id = mf.file_id"
+		" JOIN movie m ON m.id = mf.movie_id JOIN meta_title t ON t.id = m.title_id"
+		" WHERE t.title = 'The Glasshouse Year' ORDER BY f.id LIMIT 1");
+	g_autofree gchar *conversion = NULL;
+	g_autofree gchar *machine = axis_worker_machine("desk");
+	guint i;
+
+	if (file == NULL) {
+		g_warning("demo: The Glasshouse Year has no file for its trial");
+		return;
+	}
+	conversion = q(d, "INSERT INTO conversion (file_id, volume_id, root_id, root_path, rel_path, new_rel_path,"
+		" container, revision_id, outcome, state, requested_by, requested_at, verdict, src_size, src_mtime_sec,"
+		" src_mtime_nsec, src_ctime_sec, src_ctime_nsec, src_inode, src_nlink, source_quality, estimate_bytes,"
+		" attempt, worker, machine, encoder, output_name, output_reported, output_size, trial_name,"
+		" trial_remove_after, trial_state, result_text, finished_at, checked_where, verifier)"
+		" SELECT f.id, f.volume_id, f.root_id, 'Movies', f.rel_path, f.rel_path, 'mkv',"
+		" p.current_revision_id, 'trial', 'done', '" ADMIN_NAME "', now() - interval '2 hours', 'safe', f.size,"
+		" f.mtime_sec, f.mtime_nsec, f.ctime_sec, f.ctime_nsec, f.inode, f.nlink, 'bluray_1080p', 2700000000,"
+		" 1, 'desk', '%s', 'hevc_nvenc', '1-0.tmp', 2598000000, 2598000000, 'trial-1.mkv',"
+		" now() + interval '14 days', 'kept', 'The trial passed every check and is kept aside to be played.',"
+		" now() - interval '1 hour', 'server', NULL"
+		" FROM library_file f, conversion_profile p WHERE f.id = %s AND p.slug = 'space_saver' RETURNING id",
+		machine, file);
+	if (conversion == NULL)
+		return;
+	for (i = 0; i < G_N_ELEMENTS(details); i++) {
+		g_auto(GStrv) parts = g_strsplit(details[i], "'", -1);
+		g_autofree gchar *quoted = g_strjoinv("''", parts);
+		g_autofree gchar *number = q(d, "INSERT INTO conversion_check (conversion_id, number, result, detail,"
+			" checked_at) VALUES (%s, %u, 'passed', '%s', now() - interval '1 hour') RETURNING number", conversion,
+			i + 1, quoted);
+	}
+}
+
+/*
+ * A conversion run over the three library folders with the built-in Space
+ * saver, its list made and ready to start: the run pages of the guide.
+ */
+static void
+make_run(Demo *d)
+{
+	g_autoptr(GError) error = NULL;
+	AxisConversionRuns *runs = axis_web_conversions_get_runs(d->conversions_ui);
+	gint64 roots[] = { d->movies_root, d->movies2_root, d->tv_root };
+	gint64 revision;
+	gint64 run = 0;
+
+	must(axis_profile_store_sync_builtins(d->t->pool, NULL, &error), error, "the built-in conversion profiles");
+	revision = qi(d, "SELECT current_revision_id FROM conversion_profile WHERE slug = 'space_saver'");
+	if (!axis_conversion_runs_create_full(runs, AXIS_CONVERSION_RUN_ROOTS, roots, G_N_ELEMENTS(roots), 0, revision,
+	                                      FALSE, AXIS_CONVERSION_RUN_BY_SAVING, ADMIN_NAME, &run, NULL, &error)) {
+		g_warning("demo: no conversion run: %s", error->message);
+		return;
+	}
+	if (!axis_conversion_runs_build_list(runs, run, NULL, &error))
+		g_warning("demo: the conversion run's list was not made: %s", error->message);
+	/* The job that would have made it, done. */
+	axis_test_db_exec(d->t->db, "DELETE FROM job WHERE kind LIKE 'conversion%' AND state = 'queued'");
 }
 
 /* Disks, roots, the indexer and the clients. */
@@ -2297,7 +2672,8 @@ scene_storage(
 	AxisIndexerSourceSpec source;
 	AxisDownloadClientSpec client;
 
-	d->disk1 = axis_test_library_disk(d->t, "disk1");
+	make_space(d);
+	d->disk1 = demo_disk(d, "disk1");
 	d->volume1 = axis_test_library_add_volume(d->t, d->disk1, "Disk one");
 	d->movies_root = axis_test_library_add_root(d->t, d->volume1, d->disk1, "Movies", AXIS_MEDIA_MOVIES);
 	d->tv_root = axis_test_library_add_root(d->t, d->volume1, d->disk1, "TV", AXIS_MEDIA_TV);
@@ -2305,10 +2681,10 @@ scene_storage(
 		return;
 	d->downloads_root = axis_test_library_add_root(d->t, d->volume1, d->disk1, "Downloads", AXIS_MEDIA_DOWNLOADS);
 	d->downloads_dir = g_build_filename(d->disk1, "Downloads", NULL);
-	d->disk2 = axis_test_library_disk(d->t, "disk2");
+	d->disk2 = demo_disk(d, "disk2");
 	d->volume2 = axis_test_library_add_volume_beside(d->t, d->disk2, "Disk two");
 	d->movies2_root = axis_test_library_add_root(d->t, d->volume2, d->disk2, "Movies", AXIS_MEDIA_MOVIES);
-	d->disk3 = axis_test_library_disk(d->t, "disk3");
+	d->disk3 = demo_disk(d, "disk3");
 	d->volume3 = axis_test_library_add_volume_beside(d->t, d->disk3, "USB enclosure");
 	d->archive_root = axis_test_library_add_root(d->t, d->volume3, d->disk3, "Archive", AXIS_MEDIA_MOVIES);
 
@@ -2327,7 +2703,7 @@ scene_storage(
 	base = axis_test_download_fake_base(d->fake);
 	memset(&client, 0, sizeof(client));
 	client.name = "SABnzbd";
-	client.kind = "fixturenzb";
+	client.kind = "sabnzbd";
 	client.address = base;
 	client.priority = AXIS_DOWNLOAD_PRIORITY_NORMAL;
 	client.enabled = TRUE;
@@ -2341,13 +2717,15 @@ scene_storage(
 	base = axis_test_download_fake_base(d->fake_torrent);
 	memset(&client, 0, sizeof(client));
 	client.name = "qBittorrent";
-	client.kind = "fixture";
+	client.kind = "qbittorrent";
 	client.address = base;
 	client.priority = AXIS_DOWNLOAD_PRIORITY_NORMAL;
 	client.enabled = TRUE;
 	client.secret = CLIENT_PASSWORD;
 	must(axis_downloads_save_client(d->downloads, 0, &client, &d->torrent_client_id, &error), error,
 		"the torrent client");
+	must(axis_downloads_add_path_map(d->downloads, d->torrent_client_id, "/data/torrents", d->volume1,
+		"Downloads/torrents", &error), error, "the torrent client's folder");
 }
 
 /* ── The pages to look at ───────────────────────────────────────── */
@@ -2376,6 +2754,15 @@ page_line(
 	g_string_append_c(list, '\n');
 }
 
+/* The snippet that asks tests/tools/axis-screenshots.py for an image of
+ * only what @selector matches (NAME-WIDTH-clip.png): the guide's images. */
+#define CLIP(selector) "document.documentElement.dataset.shotClip = '" selector "';"
+/* The page below its header, at most @px CSS pixels of it. */
+#define MAIN(px) CLIP("main") " document.documentElement.dataset.shotPad = '0';" \
+	" document.documentElement.dataset.shotHeight = '" #px "';"
+/* The same for the cards with these headings (separated by '|'). */
+#define CARD(headings) "document.documentElement.dataset.shotCard = '" headings "';"
+
 /*
  * The list of pages tests/tools/axis-screenshots.py takes ("NAME PATH [JS]"
  * a line; "@logout" and "@login" between them): every page family, the add
@@ -2394,7 +2781,7 @@ pages_of(
 		page_line(list, "guide-01-setup", "/setup document.querySelector('input[name=setup_token]').value = "
 			"'demo-setup-token-made-up'; document.querySelector('input[name=username]').value = 'admin'; "
 			"document.querySelectorAll('input[type=password]').forEach(function (e) { "
-			"e.value = 'a-made-up-password'; })");
+			"e.value = 'a-made-up-password'; }); " MAIN(1300));
 		return g_string_free(list, FALSE);
 	}
 
@@ -2404,7 +2791,9 @@ pages_of(
 	page_line(list, "dashboard", "/");
 	page_line(list, "attention", "/attention");
 	if (strcmp(scene, "empty") == 0) {
-		page_line(list, "guide-03-indexers", "/indexers");
+		page_line(list, "guide-03-indexers", "/indexers " MAIN(1300));
+		page_line(list, "guide-19-attention", "/attention " CLIP(".site-header, main")
+			" document.documentElement.dataset.shotPad = '0'; document.documentElement.dataset.shotHeight = '1300';");
 		page_line(list, "settings", "/admin/settings");
 		page_line(list, "setup-guide", "/setup-guide");
 		return g_string_free(list, FALSE);
@@ -2502,18 +2891,38 @@ pages_of(
 	/* The images docs/SCREENSHOTS.md asks for that this scene can show (the
 	 * set-up page is the "setup" scene's, the Indexers page with no indexer
 	 * the "empty" scene's). */
-	page_line(list, "guide-01-disk-usage", "/analysis");
-	page_line(list, "guide-03-download-clients", "/downloads/clients");
-	page_line(list, "guide-04-title-lantern", "/title/%" G_GINT64_FORMAT, title_id(d, AXIS_META_KIND_FILM, 1001));
-	page_line(list, "guide-05-imports", "/imports");
-	page_line(list, "guide-05-leftovers", "/downloads/leftovers");
-	page_line(list, "guide-06-identify-tv", "/identify/roots/%" G_GINT64_FORMAT "?list=likely", d->tv_root);
-	page_line(list, "guide-07-series", "/series/%" G_GINT64_FORMAT, qi(d, "SELECT s.id FROM series s JOIN meta_title t"
-		" ON t.id = s.title_id WHERE t.title = 'Harbour Lights'"));
-	page_line(list, "guide-08-savings", "/savings");
-	page_line(list, "guide-11-workers", "/workers");
-	page_line(list, "guide-12-account", "/account");
-	page_line(list, "guide-13-proxies", "/admin/proxies");
+	page_line(list, "guide-01-disk-usage", "/analysis " MAIN(990));
+	page_line(list, "guide-02-add-disk", "/storage document.querySelector('#volume-path').value = '/media/disk4';"
+		" document.querySelector('#volume-name').value = 'Disk four';"
+		" sessionStorage.setItem('shotClip', 'main'); sessionStorage.setItem('shotPad', '0');"
+		" document.querySelector('#volume-path').form.requestSubmit();");
+	page_line(list, "guide-03-download-clients", "/downloads/clients " CARD("Your download clients"));
+	page_line(list, "guide-04-title-lantern", "/title/%" G_GINT64_FORMAT " " CLIP(".title-hero"),
+		title_id(d, AXIS_META_KIND_FILM, 1001));
+	page_line(list, "guide-05-imports", "/imports " MAIN(1000));
+	page_line(list, "guide-05-delete-download", "/imports/%" G_GINT64_FORMAT "/delete-download " MAIN(1000),
+		qi(d, "SELECT i.id FROM import i JOIN download d ON d.id = i.download_id WHERE i.state = 'blocked'"
+		" AND d.release_name LIKE 'Fennimores.%%' ORDER BY i.id LIMIT 1"));
+	page_line(list, "guide-05-duplicates", "/duplicates " MAIN(1000));
+	page_line(list, "guide-05-leftovers", "/downloads/leftovers " MAIN(1000));
+	page_line(list, "guide-06-identify-tv", "/identify/roots/%" G_GINT64_FORMAT " " MAIN(1300),
+		d->tv_root);
+	page_line(list, "guide-07-series", "/series/%" G_GINT64_FORMAT " " MAIN(1780), qi(d, "SELECT s.id FROM series s"
+		" JOIN meta_title t ON t.id = s.title_id WHERE t.title = 'Harbour Lights'"));
+	page_line(list, "guide-08-savings", "/savings " MAIN(1100));
+	page_line(list, "guide-09-file-convert", "/library/file/%" G_GINT64_FORMAT " " CARD("Convert this file"), qi(d,
+		"SELECT f.id FROM movie_file mf JOIN library_file f ON f.id = mf.file_id JOIN movie m ON m.id = mf.movie_id"
+		" JOIN meta_title t ON t.id = m.title_id WHERE t.title = 'Tidewater Hollow' AND f.kind = 'video'"
+		" ORDER BY f.id LIMIT 1"));
+	page_line(list, "guide-09-conversion", "/conversions/%" G_GINT64_FORMAT " " CARD("The ten checks of the converted file"),
+		qi(d, "SELECT id FROM conversion WHERE outcome = 'trial' ORDER BY id LIMIT 1"));
+	page_line(list, "guide-10-run-list", "/conversions/runs/%" G_GINT64_FORMAT " " CARD("Movies and series in this run"),
+		qi(d, "SELECT id FROM conversion_run ORDER BY id LIMIT 1"));
+	page_line(list, "guide-10-run-space", "/conversions/runs/%" G_GINT64_FORMAT " " CARD("Space on each disk"),
+		qi(d, "SELECT id FROM conversion_run ORDER BY id LIMIT 1"));
+	page_line(list, "guide-11-workers", "/workers " CLIP("main h1") " " CARD("desk"));
+	page_line(list, "guide-12-account", "/account " CARD("Theme"));
+	page_line(list, "guide-13-proxies", "/admin/proxies " MAIN(1000));
 	return g_string_free(list, FALSE);
 }
 
@@ -2575,6 +2984,8 @@ main(int argc, char **argv)
 	gchar *ready_file = NULL;
 	gchar *pages_file = NULL;
 	gint notices = 0;
+	gchar *media = NULL;
+	gchar *proxies = NULL;
 	GOptionEntry entries[] = {
 		{ "port", 0, 0, G_OPTION_ARG_INT, &port, "Serve on 127.0.0.1 at PORT", "PORT" },
 		{ "attention", 0, 0, G_OPTION_ARG_INT, &notices,
@@ -2583,6 +2994,10 @@ main(int argc, char **argv)
 		{ "ready-file", 0, 0, G_OPTION_ARG_FILENAME, &ready_file, "Write the address and accounts to FILE", "FILE" },
 		{ "pages-file", 0, 0, G_OPTION_ARG_FILENAME, &pages_file,
 		  "Write the pages to look at, for tests/tools/axis-screenshots.py, to FILE", "FILE" },
+		{ "media", 0, 0, G_OPTION_ARG_FILENAME, &media,
+		  "Make the disks in DIR (disk1, disk2, disk3), not in the scratch directory", "DIR" },
+		{ "trusted-proxies", 0, 0, G_OPTION_ARG_STRING, &proxies,
+		  "The reverse proxies to trust, as AXIS_TRUSTED_PROXIES (default none)", "LIST" },
 		{ NULL, 0, 0, 0, NULL, NULL, NULL }
 	};
 	g_autoptr(GOptionContext) context = g_option_context_new("- a demo instance of Axis with made-up titles");
@@ -2624,6 +3039,8 @@ main(int argc, char **argv)
 	axis_password_use_test_cost();
 	memset(d, 0, sizeof(*d));
 	d->notices = CLAMP(notices, 0, 500);
+	d->media = media;
+	d->proxies = proxies != NULL ? proxies : g_strdup("");
 	d->t = axis_test_library_new(32);
 	if (d->t == NULL) {
 		g_printerr("axis-demo: no database (AXIS_SKIP_DB_TESTS is set?)\n");
@@ -2649,6 +3066,8 @@ main(int argc, char **argv)
 		g_clear_error(&error);
 	}
 	demo_serve(d, (guint16)port, scene);
+	if (strcmp(scene, "full") == 0)
+		g_timeout_add_seconds(5, worker_heard, d);
 
 	ready = g_strdup_printf("url=http://127.0.0.1:%d\nscene=%s\nadmin=%s\nadmin_password=%s\nviewer=%s\n"
 		"viewer_password=%s\n", port, scene, ADMIN_NAME, ADMIN_PASSWORD, VIEWER_NAME, VIEWER_PASSWORD);
@@ -2673,5 +3092,7 @@ main(int argc, char **argv)
 	g_free(scene);
 	g_free(ready_file);
 	g_free(pages_file);
+	g_free(d->media);
+	g_free(d->proxies);
 	return 0;
 }

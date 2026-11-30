@@ -34,7 +34,10 @@
 #    file this part is skipped.
 #
 # Text is also read with its percent-encoding undone ("btih%3A...",
-# "https%3A%2F%2F..."), and file names are read as well as contents.  In C,
+# "https%3A%2F%2F..."), and file names are read as well as contents.  Of a
+# PNG image (the guide's screenshots) only its text chunks are read (tEXt,
+# zTXt, iTXt, where a tool may write a path or a name), not its compressed
+# picture, whose bytes say nothing and can look like anything.  In C,
 # header and JavaScript files only string literals and comments are read
 # for bare host names (a member access such as st.st_mtim.tv_sec looks like
 # one).
@@ -51,9 +54,11 @@
 import collections
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -168,9 +173,42 @@ def check_line(line, bare_line, found, private=frozenset()):
         found.add(("a word on the local list", ""))
 
 
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def png_text(data):
+    """The text chunks of a PNG image, a line each ("keyword: text"); a
+    chunk that cannot be read is given as its raw bytes, so that nothing in
+    it is skipped."""
+    lines = []
+    at = len(PNG_SIGNATURE)
+    while at + 8 <= len(data):
+        length, kind = struct.unpack(">I4s", data[at:at + 8])
+        body = data[at + 8:at + 8 + length]
+        at += 12 + length
+        if kind not in (b"tEXt", b"zTXt", b"iTXt"):
+            continue
+        keyword, _, rest = body.partition(b"\0")
+        try:
+            if kind == b"zTXt":
+                rest = zlib.decompress(rest[1:])
+            elif kind == b"iTXt":
+                compressed = rest[:1] == b"\1"
+                rest = rest[2:].split(b"\0", 2)[-1]
+                if compressed:
+                    rest = zlib.decompress(rest)
+        except (zlib.error, IndexError):
+            pass
+        lines.append(keyword + b": " + rest)
+    return b"\n".join(lines)
+
+
 def read(path):
     with open(path, "rb") as source:
-        return source.read().decode("utf-8", "replace")
+        data = source.read()
+    if path.endswith(".png") and data.startswith(PNG_SIGNATURE):
+        data = png_text(data)
+    return data.decode("utf-8", "replace")
 
 
 def check(paths):
@@ -248,6 +286,19 @@ def self_test():
         ("/home/" + "jdoe/axis", True),
     ]
     failures = 0
+    # A PNG: its text chunks are read, its picture's bytes are not.
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    picture = chunk(b"IDAT", ("someone@" + dotted("somemail", "com")).encode())
+    said = chunk(b"tEXt", b"Comment\0taken on /home/" + b"jdoe/axis")
+    with tempfile.TemporaryDirectory() as scratch:
+        image = os.path.join(scratch, "shot.png")
+        with open(image, "wb") as out:
+            out.write(PNG_SIGNATURE + picture + said + chunk(b"IEND", b""))
+        text = read(image)
+    if refused(text.split("\n")[0]) != {"home directory with a user's name"} or "somemail" in text:
+        print("self-test: a PNG's text chunks are read and its picture is not: %r" % text)
+        failures += 1
     for line, expect_refused in cases:
         if bool(refused(line)) != expect_refused:
             print("self-test: %s for %r" % ("not refused" if expect_refused else "refused", line))
