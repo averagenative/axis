@@ -13,7 +13,8 @@
 # deps/ and .git, when there is no git) and fails, naming each file and
 # line, on:
 #
-#  - a run of 40 hexadecimal digits (an info-hash, or a commit id), or a
+#  - a run of 40 hexadecimal digits (an info-hash, or a commit id; not the
+#    commit a workflow step pins a public action to, "uses: owner/name@..."), or a
 #    magnet link's base-32 hash, that is not one of the made-up patterns
 #    made_up.made_up_hash() accepts; tests/tools/scrub-fixture.py writes
 #    those;
@@ -118,6 +119,11 @@ def code_text(text):
     return "".join(out)
 
 
+# A workflow step pinned to a commit of a public action ("uses:
+# owner/action@<commit>"): the commit is public and names no title.
+ACTION_PIN = re.compile(r"^\s*(?:-\s+)?uses:\s+[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@$")
+
+
 def decoded(line):
     return PERCENT.sub(lambda m: chr(int(m.group(1), 16)), line) if "%" in line else line
 
@@ -128,6 +134,8 @@ def check_line(line, bare_line, found, private=frozenset()):
     local word list (made_up.private_words())."""
     for text in {line, decoded(line)}:
         for m in made_up.HASH.finditer(text):
+            if ACTION_PIN.search(text[:m.start()]):
+                continue
             if not made_up.made_up_hash(m.group(0)):
                 found.add(("info-hash or commit id not made up", m.group(0)))
         for m in made_up.BASE32_MAGNET.finditer(text):

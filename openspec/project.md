@@ -241,8 +241,8 @@ What 1.0 holds, decided with the owner on 2026-11-28. "In" is built before the r
 | 20 | Conversion runs: standing runs that pick up newly imported files | Medium | Only when the first replacement runs on the owner's library have gone well. |
 | 21 | TheTVDB, in part: provider keys from the environment or a file, and TheTVDB as a default source for new series | Medium | After a session against the real API with the owner's key. |
 | 22 | Anime: find an indexer that carries anime and that the owner can use, then confirm the searches against it | Small | The research is the first step; the owner has no such indexer today. |
-| 24 | Before the tag: the known flakes (`/web/tv-scale/pages`), the workflow actions pinned to commits, a first run by a stranger, an adversarial bug hunt | Medium | The workflow actions are pinned (each `uses:` names a commit, with the tag it was read from beside it). |
 | 23 | YouTube: a video picked for one episode of a series, imported under the series' numbering | Medium | Built 2026-11-30 (`youtube-episode`); not run against YouTube or in a browser. |
+| 24 | Before the tag: the known flakes (`/web/tv-scale/pages`), the workflow actions pinned to commits, a first run by a stranger, an adversarial bug hunt | Medium | The workflow actions are pinned (each `uses:` names a commit, with the tag it was read from beside it). |
 
 ### Later
 
