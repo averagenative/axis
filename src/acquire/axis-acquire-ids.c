@@ -158,7 +158,10 @@ axis_acquire_stated(
 		own = title_number(titles[0], k);
 		if (own != 0 && own == stated[k] && same < 0)
 			same = (gint)k;
-		else if (own != 0 && own != stated[k] && differs < 0)
+		/* A series' releases may state an episode's IMDb identifier, not the
+		 * series' own: another one rules nothing out for a series. */
+		else if (own != 0 && own != stated[k] && differs < 0 &&
+		         !(kinds[k].imdb && titles[0]->kind == AXIS_META_KIND_SERIES))
 			differs = (gint)k;
 		for (i = 1; i < n; i++) {
 			if (titles[i] == NULL || title_number(titles[i], k) != stated[k])

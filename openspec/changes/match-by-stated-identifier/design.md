@@ -35,7 +35,7 @@ A search asks an indexer by the title's identifier where the indexer says it can
 
 ## Series
 
-A series is compared by the identifiers its record holds: TheTVDB's and IMDb's from TMDb's external identifiers, TMDb's as its own. Newznab indexers state `tvdbid` on TV results, and an `imdb` attribute that Sonarr reads as the series' identifier; the rule reads them the same way. An indexer that stated an episode's IMDb identifier would make every release of it "another series": the safe direction, a release lost and not a wrong one grabbed. It is listed as a known limit.
+A series is compared by the identifiers its record holds: TheTVDB's and IMDb's from TMDb's external identifiers, TMDb's as its own. Newznab indexers state `tvdbid` on TV results, and an `imdb` attribute that Sonarr reads as the series' identifier; the rule reads them the same way. An indexer may state an episode's IMDb identifier instead, so for a series an IMDb identifier that differs rules nothing out (decided by the main session after the first version, which ruled such releases out and would have cost every release of that indexer); the series' own IMDb identifier still decides an ambiguous name, and a TheTVDB or TMDb identifier that differs still rules a release out.
 
 TMDb numbers films and series apart. A search compares a release with titles of its own kind, so a film's TMDb identifier is compared with films' and a series' with series'. An indexer that stated a series' TMDb number on a release that a film search found could be taken for the film's own only when the name also fits the film.
 

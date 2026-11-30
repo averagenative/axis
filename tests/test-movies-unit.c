@@ -790,6 +790,14 @@ test_stated_ids(void)
 	g_assert_cmpint(stated(series, "series", NULL, 0, 345678, &why), ==, AXIS_ACQUIRE_STATED_OTHER);
 	g_assert_cmpstr(why, ==, "its indexer says it is TheTVDB 345678, which is 'Harbour Lights' (2024), another series "
 		"than this one (TheTVDB 360002)");
+	g_clear_pointer(&why, g_free);
+	/* Another IMDb identifier rules nothing out for a series (an indexer may
+	 * state an episode's); the series' own still says it is this one. */
+	g_assert_cmpint(stated(series, "series", "tt1111111", 0, 0, &why), ==, AXIS_ACQUIRE_STATED_NOTHING);
+	g_assert_null(why);
+	g_assert_cmpint(stated(series, "series", "tt1111111", 0, 360002, &why), ==, AXIS_ACQUIRE_STATED_THIS);
+	g_clear_pointer(&why, g_free);
+	g_assert_cmpint(stated(series, "series", "tt7654321", 0, 0, &why), ==, AXIS_ACQUIRE_STATED_THIS);
 
 	/* Nothing to compare with: nothing. */
 	g_clear_pointer(&why, g_free);
