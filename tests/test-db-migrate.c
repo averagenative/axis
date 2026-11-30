@@ -800,6 +800,117 @@ test_requests_on_accounts(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_db_pool_get_n_in_use(fx->pool), ==, 0);
 }
 
+/*
+ * run-projection-orderings-estimates: 0093 on a database with a conversion
+ * run in progress (a file done, a file waiting).  The run keeps the order its
+ * list has (by saving), and each entry the estimate it was listed with, from
+ * the estimator: no kind, no uncalibrated figure, not corrected.  The checks
+ * hold for the rows written from then on.
+ */
+static void
+test_run_orders_on_runs(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GDir) dir = NULL;
+	g_autoptr(GPtrArray) files = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) keep = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GArray) before = g_array_new(FALSE, TRUE, sizeof(AxisDbMigration));
+	g_autofree gchar *entries = NULL;
+	const gchar *entry;
+	guint version_of = 0;
+	guint i;
+
+	if (fx->db == NULL)
+		return;
+
+	dir = g_dir_open(AXIS_MIGRATION_DIR, 0, &error);
+	g_assert_no_error(error);
+	while ((entry = g_dir_read_name(dir)) != NULL)
+		g_ptr_array_add(files, g_strdup(entry));
+	g_ptr_array_sort_values(files, (GCompareFunc)strcmp);
+	/* Every migration before 0093, as an older daemon applied them. */
+	for (i = 0; i < files->len; i++) {
+		const gchar *file = g_ptr_array_index(files, i);
+		g_autofree gchar *path = g_build_filename(AXIS_MIGRATION_DIR, file, NULL);
+		AxisDbMigration migration;
+		gchar *contents = NULL;
+		gchar *name = NULL;
+		guint version = 0;
+
+		g_assert_true(axis_db_migration_parse_filename(file, &version, &name));
+		g_ptr_array_add(keep, name);
+		if (g_strcmp0(name, "run_projection_orderings_estimates") == 0) {
+			version_of = version;
+			break;
+		}
+		g_assert_true(g_file_get_contents(path, &contents, NULL, &error));
+		g_ptr_array_add(keep, contents);
+		memset(&migration, 0, sizeof(migration));
+		migration.version = version;
+		migration.name = name;
+		migration.sql = contents;
+		migration.no_transaction = axis_db_migration_has_no_transaction_marker(contents);
+		g_array_append_val(before, migration);
+	}
+	g_assert_cmpuint(version_of, ==, 93);
+	g_assert_true(axis_db_migrate_with(fx->pool, (const AxisDbMigration *)before->data, before->len, &error));
+	g_assert_no_error(error);
+	/* A version of the built-in profile the migrations made. */
+	axis_test_db_exec(fx->db, "INSERT INTO conversion_profile_revision (profile_id, number, name, definition, hash, origin)"
+		" SELECT p.id, coalesce((SELECT max(r.number) FROM conversion_profile_revision r WHERE r.profile_id = p.id), 0) + 1,"
+		" 'Space saver', '{}', encode(sha256(convert_to('{}', 'UTF8')), 'hex'), 'code'"
+		" FROM conversion_profile p WHERE p.slug = 'space_saver'");
+	axis_test_db_exec(fx->db, "INSERT INTO conversion_run (revision_id, scope, scope_text, created_by, state, started_by,"
+		" started_at, listed_at) SELECT max(id), 'movies', 'Every movie library folder', 'alice', 'running', 'alice', now(),"
+		" now() FROM conversion_profile_revision");
+	axis_test_db_exec(fx->db, "INSERT INTO conversion_run_unit (run_id, position, unit_key, kind, rel_path, files, bytes,"
+		" mid) SELECT id, p, 'f:' || p, 'movie', 'Movie ' || p || '.mkv', 1, 4000000000, 1500000000 FROM conversion_run,"
+		" generate_series(1, 2) p");
+	axis_test_db_exec(fx->db, "INSERT INTO conversion_run_entry (run_id, position, unit_position, unit_key, unit_kind,"
+		" unit_path, rel_path, size, low, mid, high, state, outcome, result_size, settled_at)"
+		" SELECT r.id, p, p, 'f:' || p, 'movie', 'Movie ' || p || '.mkv', 'Movie ' || p || '/Movie ' || p || '.mkv',"
+		" 4000000000, 900000000, 1500000000, 2400000000, CASE WHEN p = 1 THEN 'done' ELSE 'waiting' END,"
+		" CASE WHEN p = 1 THEN 'trial' END, CASE WHEN p = 1 THEN 1700000000 END, CASE WHEN p = 1 THEN now() END"
+		" FROM conversion_run r, generate_series(1, 2) p");
+
+	g_assert_true(axis_db_migrate(fx->pool, &error));
+	g_assert_no_error(error);
+	assert_query(fx, "SELECT state || ' ' || ordering FROM conversion_run", "running saving");
+	entries = q(fx, "SELECT string_agg(position || ' ' || state || ' ' || low || ' ' || mid || ' ' || high || ' '"
+		" || coalesce(result_size::text, '-') || ' ' || coalesce(kind, '-') || ' ' || coalesce(prior_mid::text, '-')"
+		" || ' ' || coalesce(model_mid::text, '-') || ' ' || coalesce(corrected_from::text, '-'), ', ' ORDER BY position)"
+		" FROM conversion_run_entry");
+	g_assert_cmpstr(entries, ==, "1 done 900000000 1500000000 2400000000 1700000000 - - - -, "
+		"2 waiting 900000000 1500000000 2400000000 - - - - -");
+	/* What the list job writes from now on, and what the checks refuse. */
+	axis_test_db_exec(fx->db, "UPDATE conversion_run_entry SET kind = '1/h264/1080p/high', prior_mid = 1200000000,"
+		" model_mid = 1500000000, corrected_from = 5, mid = 1800000000 WHERE position = 2");
+	{
+		static const gchar *const refused[] = {
+			"UPDATE conversion_run SET ordering = 'fullest'",
+			"UPDATE conversion_run_entry SET kind = 'h264 1080p' WHERE position = 2",
+			"UPDATE conversion_run_entry SET kind = '1/h264/1080p/average' WHERE position = 2",
+			"UPDATE conversion_run_entry SET corrected_from = NULL WHERE position = 2",
+			"UPDATE conversion_run_entry SET model_mid = 1500000000 WHERE position = 1",
+			"UPDATE conversion_run_entry SET corrected_from = 0 WHERE position = 2",
+			"UPDATE conversion_run_entry SET prior_mid = -1 WHERE position = 2",
+			NULL
+		};
+
+		for (i = 0; refused[i] != NULL; i++) {
+			g_autoptr(GError) local = NULL;
+
+			if (axis_db_pool_exec(fx->pool, refused[i], 0, NULL, NULL, &local))
+				g_error("not refused: %s", refused[i]);
+			g_assert_nonnull(local);
+		}
+	}
+	axis_test_db_exec(fx->db, "UPDATE conversion_run SET ordering = 'fullest_volume'");
+	axis_test_db_exec(fx->db, "UPDATE conversion_run SET ordering = 'size'");
+	assert_lock_free(fx);
+	g_assert_cmpuint(axis_db_pool_get_n_in_use(fx->pool), ==, 0);
+}
+
 #define ADD(path, func) \
 	g_test_add(path, Fixture, NULL, fixture_setup, func, fixture_teardown)
 
@@ -824,6 +935,7 @@ main(int argc, char **argv)
 	ADD("/db/migrate/invalid-lists", test_invalid_lists);
 	ADD("/db/migrate/check-current", test_check_current);
 	ADD("/db/migrate/requests-on-accounts", test_requests_on_accounts);
+	ADD("/db/migrate/run-orders-on-runs", test_run_orders_on_runs);
 
 	return g_test_run();
 }

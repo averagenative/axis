@@ -3,6 +3,7 @@
 ## 1. Stored
 
 - [x] 1.1 Migration `0093_run_projection_orderings_estimates.sql`: `conversion_run.ordering` (`saving` for every run there was), `conversion_run_entry.kind`, `prior_mid`, `model_mid`, `corrected_from`, with their checks; `data/schema-manifest.txt`
+- [x] 1.2 Test: 0093 on a database with a run in progress keeps its order by saving and each entry's estimate from the model, and its checks refuse what they should (`/db/migrate/run-orders-on-runs`)
 
 ## 2. The order of the list
 
@@ -38,6 +39,6 @@
 
 ## 7. Verification
 
-- [x] 7.1 `test-conversion-run-estimate`; `test-conversion-runs` and `test-web-conversion-runs` against the database, under the sanitizers; `make check-made-up check-portal-review`
+- [x] 7.1 `test-conversion-run-estimate`; `test-conversion-runs`, `test-web-conversion-runs` and `test-db-migrate` against the database, under the sanitizers; `make check-made-up check-portal-review`
 - [ ] 7.2 Not done here: the four gates (the main session runs them)
 - [ ] 7.3 Not done: a run on a real library in an order other than by saving, with corrected estimates, or with the table by disk looked at in a browser
