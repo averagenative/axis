@@ -599,6 +599,22 @@ look(
 	return post_as(fx, fx->admin, page, path, form);
 }
 
+/* Posts @typed, as a person types it, to be looked up for @episode. */
+static AxisTestReply
+look_typed(
+	Fixture     *fx,
+	gint64       series,
+	gint64       episode,
+	const gchar *typed
+){
+	g_autofree gchar *page = pick_page(series, episode);
+	g_autofree gchar *path = g_strdup_printf("/series/%" G_GINT64_FORMAT "/youtube/look", series);
+	g_autofree gchar *escaped = g_uri_escape_string(typed, NULL, FALSE);
+	g_autofree gchar *form = g_strdup_printf("episode=%" G_GINT64_FORMAT "&address=%s", episode, escaped);
+
+	return post_as(fx, fx->admin, page, path, form);
+}
+
 /* The digest a confirmation carries. */
 static gchar *
 digest_in(const gchar *body)
@@ -995,10 +1011,19 @@ test_changed_digest(Fixture *fx, gconstpointer data)
 	AxisTestReply reply;
 
 	switch_on(fx);
-	reply = look(fx, series, episode, "lowtide0001");
+	/* The video's id alone, as a person may type it, is its address. */
+	reply = look_typed(fx, series, episode, " lowtide0001 ");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Low Tide, the Whole Episode");
 	digest = digest_in(reply.body);
 	g_assert_nonnull(digest);
 	axis_test_reply_clear(&reply);
+	{
+		g_autofree gchar *arguments = NULL;
+
+		g_assert_true(g_file_get_contents(fx->log, &arguments, NULL, NULL));
+		g_assert_nonnull(strstr(arguments, "\n--\nhttps://www.youtube.com/watch?v=lowtide0001\n---\n"));
+	}
 	/* Confirmed for another episode than the one shown. */
 	reply = pick(fx, series, episode_id(fx, series, 1, 3), "lowtide0001", digest);
 	g_assert_cmpuint(reply.status, ==, 409);

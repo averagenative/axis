@@ -279,6 +279,7 @@ axis_tv_youtube_look(
 ){
 	g_autoptr(AxisTvSeries) series = NULL;
 	g_autoptr(GError) local = NULL;
+	g_autofree gchar *written = NULL;
 	AxisTvYoutubePick *pick = NULL;
 
 	g_return_val_if_fail(self != NULL && pick_out != NULL, FALSE);
@@ -292,7 +293,16 @@ axis_tv_youtube_look(
 	/* Nothing is asked of YouTube for an episode that cannot have a video. */
 	if (pick->blocked != NULL || pick->refused != NULL)
 		return TRUE;
-	if (!axis_youtube_look(self->youtube, address, user, &pick->video, &local)) {
+	/* A video's id alone (11 letters, digits, "-" and "_") is taken for the
+	 * address Axis writes from it; anything else is read as an address, as
+	 * strictly as on the YouTube page.  What was typed never reaches yt-dlp. */
+	{
+		g_autofree gchar *typed = g_strstrip(g_strdup(address != NULL ? address : ""));
+
+		if (axis_youtube_video_id_valid(typed))
+			written = axis_youtube_address_for(typed);
+	}
+	if (!axis_youtube_look(self->youtube, written != NULL ? written : address, user, &pick->video, &local)) {
 		if (local->domain != AXIS_YOUTUBE_ERROR) {
 			g_propagate_error(error, g_steal_pointer(&local));
 			return FALSE;

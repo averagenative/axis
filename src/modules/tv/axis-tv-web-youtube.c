@@ -141,7 +141,8 @@ address_card(
 	ADD(form, axis_web_auth_hidden("episode", episode));
 	ADD(form, axis_web_storage_text_field("youtube-address", "Address of the video", "address",
 		address != NULL ? address : "", "https://www.youtube.com/watch?v=...",
-		"One video. Axis first shows what it is beside the episode; nothing is downloaded until you confirm."));
+		"One video's address, or its id alone (the 11 characters after v=). Axis first shows what it is beside the "
+		"episode; nothing is downloaded until you confirm."));
 	ADD(form, axis_web_auth_button("Look it up", NULL));
 	ADD(card, form);
 	return card;

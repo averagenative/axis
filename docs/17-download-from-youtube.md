@@ -141,8 +141,8 @@ library folder.
 2. Open the episode's season. In the episode's row, select **Pick a YouTube
    video for S2021E05**. The link is there only while YouTube is switched on,
    and only for an episode that has no file and is not being downloaded.
-3. In **Address of the video**, paste the video's address, and select **Look
-   it up**.
+3. In **Address of the video**, paste the video's address, or its id alone
+   (the 11 characters after `v=`), and select **Look it up**.
 4. Compare the **This video** card with **The episode** card: the title, the
    channel, the upload date, and the length against the episode's runtime.
    Nothing is downloaded yet.
