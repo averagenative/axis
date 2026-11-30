@@ -1914,8 +1914,12 @@ reasons_card(
 		} else if (g_strcmp0(r->reason, "kept") == 0 && !info->convert_kept && info->asked > 0) {
 			ADD(row, cell_text("You can add these files once nothing of the run is in flight."));
 		} else if (g_strcmp0(r->reason, "kept") == 0 && !info->convert_kept &&
-		    g_strcmp0(info->state, "running") == 0) {
+		    (g_strcmp0(info->state, "running") == 0 || g_strcmp0(info->state, "idle") == 0)) {
 			ADD(row, cell_text("Pause the run to add these files."));
+		} else if (g_strcmp0(r->reason, "kept") == 0 && info->convert_kept && info->standing) {
+			/* The choice covers the files kept when it was made. */
+			ADD(row, cell_text("A standing run leaves out the files kept by hand that arrive after its list was made: "
+				"the choice to convert kept files covers those kept when it was made."));
 		} else {
 			ADD(row, cell_text(""));
 		}
