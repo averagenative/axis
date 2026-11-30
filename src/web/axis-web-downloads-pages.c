@@ -113,10 +113,21 @@ actions_cell(
 gchar *
 axis_web_downloads_age_text(gint64 us)
 {
-	gint64 seconds = us > 0 ? (g_get_real_time() - us) / G_USEC_PER_SEC : -1;
+	return axis_web_downloads_age_text_at(us, g_get_real_time());
+}
 
-	if (seconds < 0)
+gchar *
+axis_web_downloads_age_text_at(
+	gint64 us,
+	gint64 now_us
+){
+	gint64 seconds;
+
+	if (us <= 0)
 		return g_strdup("never");
+	/* Later than @now_us (it arrived while the figures were being read, or
+	 * the clocks differ a little): just now, not "never". */
+	seconds = MAX(now_us - us, 0) / G_USEC_PER_SEC;
 	if (seconds < 10)
 		return g_strdup("just now");
 	if (seconds < 120)

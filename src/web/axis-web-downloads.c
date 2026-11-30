@@ -384,10 +384,15 @@ dash_collect(gpointer user_data)
 	return figures;
 }
 
+/* One download of the card; an arrived one says how long before @taken_us,
+ * when the figures were read, it arrived: a drawing of the same figures a
+ * second later says the same (an open dashboard that has these cards is
+ * sent nothing, axis-web-dashboard.c). */
 static HtmxNode *
 coming_item(
 	const AxisDownloadInfo *info,
-	gboolean                active
+	gboolean                active,
+	gint64                  taken_us
 ){
 	HtmxLi *item = htmx_li_new();
 	HtmxSpan *head = htmx_span_new();
@@ -416,8 +421,8 @@ coming_item(
 		else
 			text = g_strdup_printf("%s, %s", axis_download_state_label(info->state), info->client_name);
 	} else {
-		g_autofree gchar *age = axis_web_downloads_age_text(info->completed_us > 0 ? info->completed_us :
-			info->updated_us);
+		g_autofree gchar *age = axis_web_downloads_age_text_at(info->completed_us > 0 ? info->completed_us :
+			info->updated_us, taken_us);
 
 		text = g_strdup_printf("arrived %s", age);
 	}
@@ -453,7 +458,7 @@ dash_render(
 
 		htmx_element_add_class(HTMX_ELEMENT(list), "space-list");
 		for (i = 0; i < figures->active->len && i < 5; i++)
-			ADD(list, coming_item(g_ptr_array_index(figures->active, i), TRUE));
+			ADD(list, coming_item(g_ptr_array_index(figures->active, i), TRUE, figures->taken_us));
 		ADD(piece, list);
 		if (figures->active->len > 5)
 			ADD(piece, axis_web_browser_link("/downloads", "More on the Downloads page"));
@@ -467,7 +472,7 @@ dash_render(
 		ADD(piece, head);
 		htmx_element_add_class(HTMX_ELEMENT(list), "space-list");
 		for (i = 0; i < figures->arrived->len && i < 3; i++)
-			ADD(list, coming_item(g_ptr_array_index(figures->arrived, i), FALSE));
+			ADD(list, coming_item(g_ptr_array_index(figures->arrived, i), FALSE, figures->taken_us));
 		ADD(piece, list);
 	}
 	ADD(piece, axis_web_dashboard_as_of("As of", figures->taken_us));
