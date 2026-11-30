@@ -173,8 +173,8 @@ axis_conversion_run_excluded_free(AxisConversionRunExcluded *file)
 
 /* ── A run ──────────────────────────────────────────────────────── */
 
-/* The run's row (0..45), then for a list the counts of its files by state
- * (46..51). */
+/* The run's row (0..46), then for a list the counts of its files by state
+ * (47..52). */
 #define RUN_COLUMNS \
 	"r.id, r.revision_id, pr.name, p.slug, pr.number," \
 	" EXISTS (SELECT 1 FROM conversion_profile_proof pf WHERE pf.revision_id = r.revision_id)," \
@@ -185,7 +185,7 @@ axis_conversion_run_excluded_free(AxisConversionRunExcluded *file)
 	" r.finish_text, r.list_text, " US("r.listed_at") ", j.state::text, coalesce(j.progress, 0), j.progress_message," \
 	" r.scope_files, r.pause_code, r.pause_text, r.paused_by, " US("r.paused_at") ", r.wait_code, r.wait_text," \
 	" " US("r.wait_since") ", r.failed_in_row, r.refused_in_row, p.archived," \
-	" r.convert_kept, r.convert_kept_by, " US("r.convert_kept_at") ", r.relist_state"
+	" r.convert_kept, r.convert_kept_by, " US("r.convert_kept_at") ", r.relist_state, r.ordering"
 
 #define RUN_FROM \
 	" FROM conversion_run r JOIN conversion_profile_revision pr ON pr.id = r.revision_id" \
@@ -243,6 +243,8 @@ info_from(
 	info->convert_kept_by = text_at(result, i, 43);
 	info->convert_kept_us = int_at(result, i, 44);
 	info->relist_state = text_at(result, i, 45);
+	if (!axis_conversion_run_order_from_string(axis_db_result_get_text(result, i, 46), &info->order))
+		info->order = AXIS_CONVERSION_RUN_BY_SAVING;
 	return info;
 }
 
@@ -291,9 +293,9 @@ axis_conversion_runs_list(
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
 		AxisConversionRunInfo *info = info_from(result, i);
 
-		counts_from(info, result, i, 46);
+		counts_from(info, result, i, 47);
 		/* Saved for real: replacements done. */
-		info->done_after = int_at(result, i, 52);
+		info->done_after = int_at(result, i, 53);
 		g_ptr_array_add(list, info);
 	}
 	*out = list;
@@ -357,7 +359,8 @@ axis_conversion_runs_get(
 	        " count(*) FILTER (WHERE (e.state = 'waiting' OR (e.state = 'done' AND e.outcome = 'trial'))"
 	        "   AND ($2::integer < 0 OR e.unit_position <= $2::integer)),"
 	        " count(*) FILTER (WHERE (e.state = 'waiting' OR (e.state = 'done' AND e.outcome = 'trial'))"
-	        "   AND e.convert_kept AND ($2::integer < 0 OR e.unit_position <= $2::integer))"
+	        "   AND e.convert_kept AND ($2::integer < 0 OR e.unit_position <= $2::integer)),"
+	        " count(*) FILTER (WHERE e.corrected_from IS NOT NULL AND e.state <> 'removed')"
 	        " FROM conversion_run_entry e WHERE e.run_id = $1::bigint", 2, params, &entries, error))
 		return FALSE;
 	counts_from(info, entries, 0, 0);
@@ -369,6 +372,7 @@ axis_conversion_runs_get(
 	info->waiting_in = int_at(entries, 0, 11);
 	info->replace_in = int_at(entries, 0, 12);
 	info->replace_kept_in = int_at(entries, 0, 13);
+	info->corrected = int_at(entries, 0, 14);
 
 	if (!exec(self, "SELECT count(*), coalesce(sum(u.files), 0), coalesce(sum(u.bytes), 0), coalesce(sum(u.mid), 0),"
 	        " count(*) FILTER (WHERE $2::integer < 0 OR u.position <= $2::integer),"
@@ -520,7 +524,8 @@ unit_counts(
 	        " count(*) FILTER (WHERE e.state = 'skipped'), count(*) FILTER (WHERE e.state = 'failed'),"
 	        " count(*) FILTER (WHERE e.state = 'asked'), count(*) FILTER (WHERE e.state = 'waiting'),"
 	        " coalesce(sum(e.result_size) FILTER (WHERE e.state = 'done'), 0),"
-	        " coalesce(sum(e.size) FILTER (WHERE e.state = 'done'), 0)"
+	        " coalesce(sum(e.size) FILTER (WHERE e.state = 'done'), 0),"
+	        " count(*) FILTER (WHERE e.corrected_from IS NOT NULL)"
 	        " FROM conversion_run_entry e WHERE e.run_id = $1::bigint AND e.unit_position BETWEEN $2::integer AND $3::integer"
 	        " GROUP BY e.unit_position", 3, params, &result, error))
 		return FALSE;
@@ -539,6 +544,7 @@ unit_counts(
 			u->waiting = (gint)int_at(result, i, 5);
 			u->done_after = int_at(result, i, 6);
 			u->done_before = int_at(result, i, 7);
+			u->corrected = (gint)int_at(result, i, 8);
 			break;
 		}
 	}
@@ -629,7 +635,8 @@ axis_conversion_runs_unit(
 	" CASE WHEN vj.state = 'running' AND vj.started_at IS NOT NULL" \
 	"  THEN greatest(extract(epoch FROM now() - vj.started_at), 0)::bigint ELSE -1 END," \
 	" CASE WHEN e.state = 'asked' THEN coalesce((SELECT mi.duration_ms FROM media_info mi" \
-	"  WHERE mi.file_id = e.file_id), 0) ELSE 0 END"
+	"  WHERE mi.file_id = e.file_id), 0) ELSE 0 END," \
+	" coalesce(e.corrected_from, 0), coalesce(e.model_mid, -1)"
 
 /* The jobs are those of a file in flight only: a settled entry's row joins
  * none (its page of the list reads no job). */
@@ -675,6 +682,8 @@ entry_from(
 	e->verify_fraction = double_at(result, i, 26);
 	e->verify_running_s = int_at(result, i, 27);
 	e->duration_ms = int_at(result, i, 28);
+	e->corrected_from = int_at(result, i, 29);
+	e->model_mid = int_at(result, i, 30);
 	return e;
 }
 
@@ -931,5 +940,186 @@ axis_conversion_runs_excluded(
 		g_ptr_array_add(list, x);
 	}
 	*out = list;
+	return TRUE;
+}
+
+/* ── Results and the space on each volume ───────────────────────── */
+
+GHashTable *
+axis_conversion_run_results_table(AxisDbResult *result)
+{
+	GHashTable *table = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	guint i;
+
+	for (i = 0; result != NULL && i < axis_db_result_get_n_rows(result); i++) {
+		AxisConversionRunResults *r;
+
+		if (axis_db_result_is_null(result, i, 0))
+			continue;
+		r = g_new0(AxisConversionRunResults, 1);
+		r->files = int_at(result, i, 1);
+		r->prior = int_at(result, i, 2);
+		r->actual = int_at(result, i, 3);
+		g_hash_table_replace(table, g_strdup(axis_db_result_get_text(result, i, 0)), r);
+	}
+	return table;
+}
+
+void
+axis_conversion_run_volume_free(AxisConversionRunVolume *volume)
+{
+	if (volume == NULL)
+		return;
+	g_free(volume->name);
+	g_free(volume->state);
+	g_free(volume);
+}
+
+void
+axis_conversion_run_projection_free(AxisConversionRunProjection *projection)
+{
+	if (projection == NULL)
+		return;
+	if (projection->volumes != NULL)
+		g_ptr_array_unref(projection->volumes);
+	g_free(projection);
+}
+
+/* The entries a run may still replace, within its caps, while it can ask for
+ * files (ready, running, paused): those that wait, those in flight, and
+ * those converted as trials (asked for again as replacements when the run
+ * is switched to replacing). */
+#define TO_COME \
+	"(e.state IN ('waiting', 'asked') OR (e.state = 'done' AND e.outcome = 'trial'))" \
+	" AND r.state IN ('ready', 'running', 'paused') AND (r.cap_unit IS NULL OR e.unit_position <= r.cap_unit)"
+
+gboolean
+axis_conversion_runs_projection(
+	AxisConversionRuns           *self,
+	gint64                        run_id,
+	AxisConversionRunProjection **out,
+	GError                      **error
+){
+	g_autoptr(AxisConversionRunProjection) p = g_new0(AxisConversionRunProjection, 1);
+	g_autoptr(AxisDbResult) volumes = NULL;
+	g_autoptr(AxisDbResult) to_come = NULL;
+	g_autoptr(AxisDbResult) results = NULL;
+	g_autoptr(AxisDbResult) settled = NULL;
+	g_autoptr(GHashTable) by_id = g_hash_table_new(g_int64_hash, g_int64_equal);
+	g_autoptr(GHashTable) kinds = NULL;
+	g_autofree gchar *id = int_text(run_id);
+	const gchar *params[1];
+	GHashTableIter iter;
+	gpointer value;
+	guint i;
+
+	*out = NULL;
+	params[0] = id;
+	p->volumes = g_ptr_array_new_with_free_func((GDestroyNotify)axis_conversion_run_volume_free);
+	p->keep_original_s = axis_conversions_keep_original(self->conversions);
+	p->trial_keep_s = axis_conversion_setting_integer(self->conversions, AXIS_CONVERSION_SETTING_TRIAL_RETENTION,
+		G_GINT64_CONSTANT(14) * 86400);
+
+	/* Each volume of the list (files taken out aside), as its last check
+	 * found it, with what the replacements done on it saved and the
+	 * originals of those still in its recycle folder. */
+	if (!exec(self, "SELECT coalesce(e.volume_id, 0), v.name, v.state, coalesce(v.state IN ('online', 'read_only'), false),"
+	        " v.total_bytes IS NOT NULL AND v.free_bytes IS NOT NULL, coalesce(v.total_bytes, 0), coalesce(v.free_bytes, 0),"
+	        " " US("v.space_checked_at") ","
+	        " count(*) FILTER (WHERE e.state = 'done' AND e.outcome = 'replace'),"
+	        " coalesce(sum(e.size - e.result_size) FILTER (WHERE e.state = 'done' AND e.outcome = 'replace'), 0)::bigint,"
+	        " coalesce(sum(coalesce(c.recycle_size, e.size)) FILTER (WHERE e.state = 'done' AND e.outcome = 'replace'"
+	        "  AND c.recycle_state = 'kept'), 0)::bigint,"
+	        " coalesce(max((extract(epoch FROM c.recycle_remove_after) * 1000000)::bigint) FILTER (WHERE e.state = 'done'"
+	        "  AND e.outcome = 'replace' AND c.recycle_state = 'kept'), 0)"
+	        " FROM conversion_run_entry e LEFT JOIN volume v ON v.id = e.volume_id"
+	        " LEFT JOIN conversion c ON e.state = 'done' AND c.id = e.conversion_id"
+	        " WHERE e.run_id = $1::bigint AND e.state <> 'removed'"
+	        " GROUP BY coalesce(e.volume_id, 0), v.name, v.state, v.total_bytes, v.free_bytes, v.space_checked_at"
+	        " ORDER BY v.name NULLS LAST, 1", 1, params, &volumes, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(volumes); i++) {
+		AxisConversionRunVolume *v = g_new0(AxisConversionRunVolume, 1);
+
+		v->volume_id = int_at(volumes, i, 0);
+		v->name = text_at(volumes, i, 1);
+		v->state = text_at(volumes, i, 2);
+		v->usable = bool_at(volumes, i, 3);
+		v->has_space = bool_at(volumes, i, 4);
+		v->total_bytes = int_at(volumes, i, 5);
+		v->free_bytes = int_at(volumes, i, 6);
+		v->space_checked_us = int_at(volumes, i, 7);
+		v->done = int_at(volumes, i, 8);
+		v->saved = int_at(volumes, i, 9);
+		v->held = int_at(volumes, i, 10);
+		v->held_until_us = int_at(volumes, i, 11);
+		g_ptr_array_add(p->volumes, v);
+		g_hash_table_insert(by_id, &v->volume_id, v);
+	}
+
+	/* The results of the run's revision, by kind; and how many of its files
+	 * ran to the end, and how many of those saved nothing. */
+	if (!exec(self, AXIS_CONVERSION_RUN_RESULTS_SQL_OF_RUN, 1, params, &results, error))
+		return FALSE;
+	kinds = axis_conversion_run_results_table(results);
+	g_hash_table_iter_init(&iter, kinds);
+	while (g_hash_table_iter_next(&iter, NULL, &value)) {
+		const AxisConversionRunResults *r = value;
+
+		p->results += r->files;
+		if (axis_conversion_run_results_correct(r))
+			p->kinds++;
+	}
+	if (!exec(self, "SELECT count(*), count(*) FILTER (WHERE e.state <> 'done')"
+	        " FROM conversion_run r JOIN conversion_run_entry e ON e.run_id = r.id"
+	        " WHERE r.revision_id = (SELECT x.revision_id FROM conversion_run x WHERE x.id = $1::bigint)"
+	        " AND (e.state IN ('done', 'failed') OR (e.state = 'skipped' AND e.reason_code = 'check_9'))", 1, params,
+	        &settled, error))
+		return FALSE;
+	p->settled = int_at(settled, 0, 0);
+	p->nothing = int_at(settled, 0, 1);
+	p->share = axis_conversion_run_nothing_share(p->settled, p->nothing);
+
+	/* What is still to come on each volume, by kind: corrected again from
+	 * the results there are now, else the list's figures. */
+	if (!exec(self, "SELECT coalesce(e.volume_id, 0), e.kind, e.prior_mid IS NOT NULL, count(*),"
+	        " coalesce(sum(e.size), 0)::bigint, coalesce(sum(e.mid), 0)::bigint, coalesce(sum(e.prior_mid), 0)::bigint"
+	        " FROM conversion_run_entry e JOIN conversion_run r ON r.id = e.run_id"
+	        " WHERE e.run_id = $1::bigint AND " TO_COME
+	        " GROUP BY coalesce(e.volume_id, 0), e.kind, e.prior_mid IS NOT NULL", 1, params, &to_come, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(to_come); i++) {
+		gint64 volume = int_at(to_come, i, 0);
+		const gchar *kind = axis_db_result_is_null(to_come, i, 1) ? NULL : axis_db_result_get_text(to_come, i, 1);
+		gboolean has_prior = bool_at(to_come, i, 2);
+		gint64 files = int_at(to_come, i, 3);
+		gint64 size = int_at(to_come, i, 4);
+		gint64 mid = int_at(to_come, i, 5);
+		gint64 prior = int_at(to_come, i, 6);
+		AxisConversionRunVolume *v = g_hash_table_lookup(by_id, &volume);
+		gint64 after = mid;
+
+		if (v == NULL)
+			continue;
+		if (has_prior && kind != NULL &&
+		    axis_conversion_run_correct(size, prior, g_hash_table_lookup(kinds, kind), &after))
+			v->corrected += files;
+		v->to_come += files;
+		v->estimate += MAX(size - after, 0);
+	}
+
+	for (i = 0; i < p->volumes->len; i++) {
+		AxisConversionRunVolume *v = g_ptr_array_index(p->volumes, i);
+
+		v->expected = axis_conversion_run_expected(v->estimate, p->share);
+		p->done += v->done;
+		p->saved += v->saved;
+		p->held += v->held;
+		p->to_come += v->to_come;
+		p->estimate += v->estimate;
+		p->expected += v->expected;
+		p->corrected += v->corrected;
+	}
+	*out = g_steal_pointer(&p);
 	return TRUE;
 }

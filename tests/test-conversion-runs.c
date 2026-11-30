@@ -911,20 +911,20 @@ test_list_scopes(Fixture *fx, gconstpointer data)
 		both[0] = fx->movies;
 		both[1] = fx->tv;
 		g_assert_true(axis_conversion_runs_create_full(fx->runs, AXIS_CONVERSION_RUN_ROOTS, both, 2, 0, fx->space_saver,
-			FALSE, "alice", &first, &created, &error));
+			FALSE, AXIS_CONVERSION_RUN_BY_SAVING, "alice", &first, &created, &error));
 		g_assert_no_error(error);
 		g_assert_true(created);
 		both[0] = fx->tv;
 		both[1] = fx->movies;
 		g_assert_true(axis_conversion_runs_create_full(fx->runs, AXIS_CONVERSION_RUN_ROOTS, both, 2, 0, fx->space_saver,
-			FALSE, "alice", &again, &created, &error));
+			FALSE, AXIS_CONVERSION_RUN_BY_SAVING, "alice", &again, &created, &error));
 		g_assert_no_error(error);
 		g_assert_false(created);
 		g_assert_cmpint(again, ==, first);
 		/* The same selection with the other choice about kept files is
 		 * another run (convert-kept-files). */
 		g_assert_true(axis_conversion_runs_create_full(fx->runs, AXIS_CONVERSION_RUN_ROOTS, both, 2, 0, fx->space_saver,
-			TRUE, "alice", &again, &created, &error));
+			TRUE, AXIS_CONVERSION_RUN_BY_SAVING, "alice", &again, &created, &error));
 		g_assert_no_error(error);
 		g_assert_true(created);
 		g_assert_cmpint(again, !=, first);
@@ -2343,7 +2343,7 @@ make_run_kept(Fixture *fx)
 	gint64 id = 0;
 
 	g_assert_true(axis_conversion_runs_create_full(fx->runs, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver,
-		TRUE, "alice", &id, NULL, &error));
+		TRUE, AXIS_CONVERSION_RUN_BY_SAVING, "alice", &id, NULL, &error));
 	g_assert_no_error(error);
 	g_assert_true(axis_conversion_runs_build_list(fx->runs, id, NULL, &error));
 	g_assert_no_error(error);
