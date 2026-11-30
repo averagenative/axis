@@ -39,11 +39,16 @@
  *    on a failing disk) is handed to a thread that waits for it and the
  *    run reports %AXIS_PROBE_RUN_UNKILLABLE.  No descriptor is left open.
  *
- * What this does not do: it is not a sandbox.  The child can still open any
- * file the daemon's user can read, make network connections, and fork; the
- * probe layer restricts what ffprobe is asked to open (formats and
- * protocols), and a memory-safety bug in ffprobe is limited to its own
- * process and these limits.  Landlock or seccomp would add to this.
+ *  - Last, between fork and exec, the sandbox of @sandbox's profile
+ *    (axis-sandbox.h): no new privileges, the file system rules (Landlock)
+ *    and the system-call filter (seccomp), as far as the mode and the kernel
+ *    allow.  A run the sandbox refuses is not started and reports
+ *    %AXIS_PROBE_RUN_SPAWN_FAILED with @sandbox_refused set and the reason
+ *    as its message; so does a child that could not apply it (it exits
+ *    before the tool runs).
+ *
+ * The probe layer also restricts what ffprobe is asked to open (formats and
+ * protocols), and the media reach every tool as descriptors, never by name.
  *
  * Blocks: call from a worker thread.
  */
@@ -53,6 +58,8 @@
 
 #include <gio/gio.h>
 #include <glib.h>
+
+#include "probe/axis-sandbox.h"
 
 G_BEGIN_DECLS
 
@@ -101,6 +108,9 @@ typedef enum
  * @extra_fds: (array length=n_extra_fds) (nullable): more open descriptors
  *   for the child to read, as its descriptors 5, 6 and on (the caller keeps
  *   ownership); at most AXIS_PROBE_RUN_MAX_EXTRA_FDS
+ * @sandbox: what the tool may touch (axis-sandbox.h).  Zeroed, it is the
+ *   probe profile: the tool reads the descriptors it is given and the
+ *   system's own files, writes its pipes, and has no network
  */
 typedef struct
 {
@@ -121,6 +131,7 @@ typedef struct
 	const gchar *const *environment;
 	const gint         *extra_fds;
 	guint               n_extra_fds;
+	AxisSandboxSpec     sandbox;
 } AxisProbeRunSpec;
 
 /* The most descriptors a run passes beyond 3 and 4, and the first of them
@@ -138,6 +149,7 @@ typedef struct
 	gint64              elapsed_ms;
 	GPid                pid;	/* 0 when none was started */
 	gchar              *message;	/* spawn failures */
+	gboolean            sandbox_refused;	/* the spawn failure is the sandbox's */
 } AxisProbeRunResult;
 
 /* Runs the command to its end; fills @result (always). */
