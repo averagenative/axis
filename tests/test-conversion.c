@@ -3028,6 +3028,69 @@ test_recover_duplicate_removed(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(n(fx, statement), ==, 1);
 }
 
+/* Spec (conversion-execution, Replacement is atomic or recoverable): a
+ * replacement stopped after the new file was published, and the original is
+ * in the recycle folder without a record of it (a crash between the step and
+ * its record).  The folder cannot be looked at now (a read error that is not
+ * "not there").  The step does not record the original as gone: the finish
+ * fails and is tried again, and once the folder can be read the original's
+ * place in the recycle folder is recorded. */
+static void
+test_recover_recycle_unreadable(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *original = NULL;
+	g_autofree gchar *final = NULL;
+	g_autofree gchar *folder = NULL;
+	g_autofree gchar *recycle_dir = NULL;
+	g_autofree gchar *recycled = NULL;
+	g_autofree gchar *statement = NULL;
+	AxisWorkerJob *job;
+	guint number;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	if (geteuid() == 0) {
+		g_test_skip("root can look at any folder");
+		return;
+	}
+	do_register(fx);
+	prove_on_devices(fx, revision_of(fx, "max_compat"));
+	id = requested_and_claimed(fx, "movie.mkv", "max_compat", AXIS_CONVERSION_REPLACE, &number, &job);
+	original = movie_path(fx, number, "mkv");
+	final = movie_path(fx, number, "mp4");
+	encode_and_report(fx, job, NULL);
+	axis_worker_job_free(job);
+	fx->stop_at = "publish-done";
+	fx->stop_how = AXIS_CONVERSION_HOOK_CRASH;
+	g_assert_false(finish(fx, id, &error));
+	g_clear_error(&error);
+
+	folder = g_strdup_printf("Movie %u (2001)", number);
+	recycle_dir = g_build_filename(fx->disk, AXIS_VOLUME_RECYCLE_DIR, "Movies", folder, NULL);
+	g_assert_cmpint(g_mkdir_with_parents(recycle_dir, 0700), ==, 0);
+	recycled = g_strdup_printf("%s/%s.mkv", recycle_dir, folder);
+	g_assert_cmpint(rename(original, recycled), ==, 0);
+	g_assert_cmpint(chmod(recycle_dir, 0), ==, 0);
+
+	fx->stop_at = NULL;
+	g_assert_false(finish(fx, id, &error));
+	g_assert_nonnull(error);
+	g_clear_error(&error);
+	statement = g_strdup_printf("SELECT count(*) FROM conversion WHERE id = %" G_GINT64_FORMAT
+		" AND recycle_state = 'gone'", id);
+	g_assert_cmpint(n(fx, statement), ==, 0);
+	assert_state(fx, id, "placing");
+
+	g_assert_cmpint(chmod(recycle_dir, 0700), ==, 0);
+	finish_ok(fx, id);
+	assert_state(fx, id, "done");
+	g_free(statement);
+	statement = g_strdup_printf("SELECT count(*) FROM conversion WHERE id = %" G_GINT64_FORMAT
+		" AND recycle_path IS NOT NULL AND recycle_state <> 'gone'", id);
+	g_assert_cmpint(n(fx, statement), ==, 1);
+}
+
 /* Spec (conversion-execution, Replacement is atomic or recoverable;
  * hunt-disk-safety, finding 6): a replacement stopped before its output was
  * moved out of the work area, and the original was moved away meanwhile.
@@ -6799,6 +6862,7 @@ main(int argc, char **argv)
 	ADD("recover-new-name", test_recover_new_name);
 	ADD("recover-original-changed", test_recover_original_changed);
 	ADD("recover-duplicate-removed", test_recover_duplicate_removed);
+	ADD("recover-recycle-unreadable", test_recover_recycle_unreadable);
 	ADD("stuck-output-in-work-area", test_stuck_output_in_work_area);
 	ADD("volume-away", test_volume_away);
 	ADD("scan-lock", test_scan_lock);
