@@ -1092,6 +1092,14 @@ test_order_and_space(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Not known yet");
 	assert_lacks(reply.body, "3.6\xc2\xa0TiB");
 	axis_test_reply_clear(&reply);
+	/* Nor one that is away, whatever its last figures were. */
+	sql(fx, "UPDATE volume SET total_bytes = 4000000000000, free_bytes = 1000000000000, available_bytes = 1000000000000,"
+		" state = 'offline', state_reason = 'path_missing' WHERE id = %" G_GINT64_FORMAT, fx->volume);
+	reply = page(fx, path, NULL);
+	assert_contains(reply.body, "Not known while it is away");
+	assert_lacks(reply.body, "3.6\xc2\xa0TiB");
+	axis_test_reply_clear(&reply);
+	sql(fx, "UPDATE volume SET state = 'online', state_reason = 'none' WHERE id = %" G_GINT64_FORMAT, fx->volume);
 
 	/* Started: what was saved so far, what is still to come; a run of trials
 	 * says that it frees nothing. */

@@ -1,0 +1,94 @@
+## MODIFIED Requirements
+
+### Requirement: A suggested list ranked by saving
+For a chosen scope and profile revision the daemon SHALL make a list of the scope's video files that the estimator would convert with that revision, decided by the estimator's own loader and decision function (no other estimate), each with its size now, its estimated size after (low, middle, high; corrected from results as "Estimates corrected from results" says) and its saving, ranked by unit in the run's order (the largest estimated saving first unless another order was chosen), with the list's totals. The list SHALL be made by a job, a batch of files at a time, in one transaction, so that it appears whole and describes one moment; making it SHALL convert nothing.
+
+#### Scenario: Ranked by saving
+- **WHEN** a list is made of four movies the estimator would convert, with no result of their kind
+- **THEN** they are listed by estimated saving, largest first, each with the estimator's own figures, and nothing is converted
+
+#### Scenario: A file on a volume that is away
+- **WHEN** the list is made while a volume is offline
+- **THEN** its files that would be converted are in the list, and wait for the volume when the run reaches them
+
+#### Scenario: A list job that ends without a list
+- **WHEN** a run's list job fails or is cancelled
+- **THEN** the run is marked as not listed, saying why, and nothing of it is kept
+
+### Requirement: Real savings beside the estimates
+A run SHALL show, for its files done, their size before, the estimate after and the real size after; and for its revision, over every finished conversion with an estimate, the same. Nothing of it SHALL be written into the estimator's model; a run's own estimates SHALL be corrected from the results of runs as "Estimates corrected from results" says.
+
+#### Scenario: Real savings beside the estimates
+- **WHEN** two files of a run are done
+- **THEN** its summary shows their size before, their estimate and their real size, the revision's ratio over its finished conversions, and no calibration sample is added by the run
+
+## ADDED Requirements
+
+### Requirement: The order of the list
+A person SHALL choose the order of a run's list when the run is planned, from three: the largest estimated saving first (the default); the fullest volume first, where the units on the volume with the least free space when the list is made come first, the largest saving first on that volume, then the next fullest volume, a volume whose free space is not known last, and a unit that spans volumes counted on the one that holds most of its bytes; and the largest first, by the units' size now. Any other order SHALL be refused. The order SHALL be stored with the run and applied when the list is made, ties broken by the unit's key, so that the same files give the same order; the units' places SHALL be stored, so that the order holds across a restart and does not follow a later change of the volumes' free space. A series SHALL stay one unit, in episode order, in every order. Files added to the list later SHALL be ranked among themselves in the run's order, after the units there are. The order of a list SHALL NOT change once it is made; a run that has not started SHALL offer to plan the same files and profile again in another order, which SHALL make another run and leave this one as it is. A run of the same selection in another order SHALL be another run; in the same order, a second click SHALL be the same run. The run's page SHALL say the order. A run made before the order was a choice SHALL keep the order by saving.
+
+#### Scenario: The fullest volume first
+- **WHEN** a run of four movies on two volumes, the second with the least free space, is planned with the fullest volume first
+- **THEN** the second volume's movies come first, the largest saving first, then the first volume's
+
+#### Scenario: A volume whose free space is not known
+- **WHEN** the same run is planned while the second volume's free space is not known
+- **THEN** the first volume's movies come first and the second volume's last
+
+#### Scenario: The order holds
+- **WHEN** a run planned with the fullest volume first is started after the daemon started again and the other volume has become the fullest meanwhile
+- **THEN** it asks for its files in the order its list was made in
+
+#### Scenario: Another order is another run
+- **WHEN** a person plans the same selection and profile again in another order while the first run has not started
+- **THEN** a second run is made in that order, and the first stays ready in its own
+
+#### Scenario: An order that is none
+- **WHEN** a run is asked for with an order that is not one of the three
+- **THEN** it is refused, saying to choose one of the orders offered, and nothing is stored
+
+### Requirement: Estimates corrected from results
+Each file listed SHALL keep its kind (the estimator's model version, its picture's codec, the nearest of the model's picture sizes, and whether its picture's bits per pixel are below, about or above what is typical for that size and codec) and the model's uncalibrated estimate of its size after. When runs of the same revision have converted at least five files of that kind (done, as a trial or a replacement, each file counted once), its estimate SHALL be its uncalibrated estimate times the ratio of those files' real sizes after to their uncalibrated estimates, never below 0 nor above its size now, with the low and high figures scaled alike; below five, its estimate SHALL be the model's. A corrected estimate SHALL replace the model's for that file, not be applied on top of the model's own calibration, and the model's figure SHALL be kept beside it and shown. The order and the list's totals SHALL follow the corrected figures. The list SHALL say, for each file, whether its estimate is corrected from how many results or from the model, for each unit whether its files' estimates are corrected, all, some or none, and how many of the list's estimates are corrected. Files listed before kinds were kept SHALL keep their estimates and SHALL NOT be results. Nothing SHALL be written into the estimator's model. The projection of what a run has still to save SHALL take off the share of the revision's files whose conversion in a run ran to its end (done, failed, or not smaller by the minimum saving) that saved nothing, once there are at least five such files, and SHALL say that share with its numbers; a file skipped for its own matter SHALL NOT count.
+
+#### Scenario: Below five results
+- **WHEN** a list is made of files of a kind that runs of the revision converted fewer than five of
+- **THEN** each file's estimate is the model's, and its page says "from the model"
+
+#### Scenario: Corrected from five results
+- **WHEN** five episodes of one kind were converted by a run, each to 95% of its size, and a later run of the same revision lists a movie of that kind and one of another kind
+- **THEN** the first movie's estimate is its uncalibrated estimate times the five's ratio of real size to uncalibrated estimate, with the model's figure kept beside it, and the second movie's estimate is the model's
+
+#### Scenario: The model's calibration is not counted twice
+- **WHEN** the model is calibrated from samples after the results were made
+- **THEN** the corrected estimate is the same as without the calibration, and the model's figure beside it is the calibrated one
+
+#### Scenario: The order follows the corrected figures
+- **WHEN** a correction makes a movie's estimated saving smaller than another's
+- **THEN** in the order by saving the other comes first, and in the order by size the larger still comes first
+
+#### Scenario: Files that saved nothing
+- **WHEN** of six files of a revision that ran to their end in runs, two failed and one was not smaller by the minimum saving, and another was skipped because its source changed
+- **THEN** the projection takes half of what is still to come as saving nothing, and says that three of six saved nothing
+
+### Requirement: The space on each volume
+A run's page SHALL show, for each volume that holds files of its list (taken out aside): the volume's state; its size, used and free space as its last check found them; the files the run may still convert on it within its caps and their estimated saving, corrected again from the results there are when the page is shown and less the share expected to save nothing; and its free space when the run is done, as free now plus the originals still in the recycle folder plus that saving. Once the run has started it SHALL also show what the run's replacements on that volume saved so far and the originals of those still in the recycle folder, with when the last of them is due to go. Every figure that is estimated SHALL say so. A volume that is not online or read-only, or whose space is not known, SHALL show no figure of space, saying it is not known. A run that finished, was cancelled or failed SHALL show nothing still to come. The page SHALL say when the space of a replaced original comes back: at once when originals are not kept, else after the time they are kept and the next tidy-up; that a run of trials frees no space until it replaces originals; and that a file being converted holds its output in the work area meanwhile. The projection SHALL take a bounded number of statements whatever the size of the list.
+
+#### Scenario: Before the run starts
+- **WHEN** a run of four movies on two volumes is ready
+- **THEN** each volume is shown with its size, used and free space, two files to convert, their estimated saving, and its free space when done, as estimates
+
+#### Scenario: While it runs
+- **WHEN** one replacement of the run is done and its original waits in the recycle folder for two days
+- **THEN** its volume shows what it saved, the original's size with when it is due to go, one file still to come, and its free space when done counting the original as removed
+
+#### Scenario: A volume that is away
+- **WHEN** a volume of the run is offline
+- **THEN** it shows no free space, saying it is not known, and its files are still to come
+
+#### Scenario: Space not known
+- **WHEN** a volume's last check stored no size or free space
+- **THEN** its row says "Not known yet" where its figures would be
+
+#### Scenario: A run that ended
+- **WHEN** a run is cancelled after a replacement
+- **THEN** its volumes show what was saved and nothing still to come

@@ -2044,7 +2044,7 @@ space_card(
 			}
 			ADD(row, cell_count(v->to_come));
 			ADD(row, cell_size(v->expected));
-			ADD(row, known_size_cell(v, v->free_bytes + v->held + v->expected));
+			ADD(row, known_size_cell(v, v->free_after));
 			ADD(body, row);
 		}
 		ADD(table, body);

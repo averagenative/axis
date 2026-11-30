@@ -3642,6 +3642,8 @@ test_projection(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(two->estimate, ==, N(fx, "SELECT sum(size - mid) FROM conversion_run_entry WHERE run_id = %"
 		G_GINT64_FORMAT " AND volume_id = %" G_GINT64_FORMAT, run, volume2));
 	g_assert_cmpint(one->expected, ==, one->estimate);
+	g_assert_cmpint(one->free_after, ==, G_GINT64_CONSTANT(900000000000) + one->estimate);
+	g_assert_cmpint(two->free_after, ==, G_GINT64_CONSTANT(100000000000) + two->estimate);
 	g_assert_cmpfloat(p->share, ==, 0.0);
 	g_assert_cmpint(one->done + one->saved + one->held + one->corrected, ==, 0);
 	g_assert_cmpint(p->estimate, ==, one->estimate + two->estimate);
@@ -3687,6 +3689,8 @@ test_projection(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(two->to_come, ==, 2);
 	g_assert_cmpint(two->done + two->saved + two->held, ==, 0);
 	g_assert_cmpint(p->saved, ==, one->saved);
+	/* Free when done counts the original as removed. */
+	g_assert_cmpint(one->free_after, ==, G_GINT64_CONSTANT(900000000000) + one->held + one->expected);
 	g_clear_pointer(&p, axis_conversion_run_projection_free);
 
 	/* Disk two away: no free space is shown for it; its files stay to come. */
@@ -3695,6 +3699,7 @@ test_projection(Fixture *fx, gconstpointer data)
 	g_assert_no_error(error);
 	two = g_ptr_array_index(p->volumes, 1);
 	g_assert_false(two->usable);
+	g_assert_cmpint(two->free_after, ==, -1);
 	g_assert_cmpint(two->to_come, ==, 2);
 	g_clear_pointer(&p, axis_conversion_run_projection_free);
 

@@ -1022,9 +1022,10 @@ axis_conversion_runs_kept_counts(
  * @expected: @estimate less the share expected to save nothing
  * @corrected: of @to_come, the files whose estimate is corrected from
  *   results now
+ * @free_after: its free space when the run is done: @free_bytes + @held +
+ *   @expected; -1 when not known (not usable, or no space known)
  *
- * What a run means for one volume.  Free when done is @free_bytes + @held +
- * @expected, and only for a usable volume with known space.
+ * What a run means for one volume.
  */
 typedef struct
 {
@@ -1044,6 +1045,7 @@ typedef struct
 	gint64   estimate;
 	gint64   expected;
 	gint64   corrected;
+	gint64   free_after;
 } AxisConversionRunVolume;
 
 void

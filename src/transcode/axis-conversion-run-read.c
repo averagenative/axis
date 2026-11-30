@@ -1112,6 +1112,9 @@ axis_conversion_runs_projection(
 		AxisConversionRunVolume *v = g_ptr_array_index(p->volumes, i);
 
 		v->expected = axis_conversion_run_expected(v->estimate, p->share);
+		/* The originals in the recycle folder are counted as removed: their
+		 * space comes back when they are. */
+		v->free_after = v->usable && v->has_space ? v->free_bytes + v->held + v->expected : -1;
 		p->done += v->done;
 		p->saved += v->saved;
 		p->held += v->held;
