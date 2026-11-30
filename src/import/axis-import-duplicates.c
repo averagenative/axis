@@ -859,6 +859,41 @@ ticks_refused(
 	return NULL;
 }
 
+/* Why a ticked file cannot go while a conversion of it is under way, or
+ * %NULL (on @conn, the title's transaction; %FALSE for a database error).  A
+ * conversion that has placed its new file and not yet retired the original
+ * would find the removed file in the recycle folder by its inode, take it
+ * for its own original and delete it at once (hunt-disk-safety, finding 3):
+ * the removal waits until the conversion ends. */
+static gboolean
+converting_refused(
+	AxisDbConn          *conn,
+	AxisImportDupGroup  *group,
+	gchar              **why,
+	GError             **error
+){
+	guint i;
+
+	*why = NULL;
+	for (i = 0; i < group->files->len; i++) {
+		const AxisImportDupFile *f = g_ptr_array_index(group->files, i);
+		gboolean busy = FALSE;
+
+		if (!f->ticked)
+			continue;
+		if (!axis_import_converting(conn, f->file->library_file_id, &busy, error))
+			return FALSE;
+		if (busy) {
+			g_autofree gchar *name = file_name(f);
+
+			*why = g_strdup_printf("%s cannot be removed now: a conversion of it is under way, and its result takes "
+				"the file's place. Wait for it to end, then look again. Nothing was removed.", name);
+			return TRUE;
+		}
+	}
+	return TRUE;
+}
+
 /* Why the ticked files cannot go for the sake of what they hold, or %NULL:
  * each of @others (the owner's, read with the staying files' links locked:
  * the movie, or every episode a ticked file holds, the group's own among
@@ -1184,6 +1219,9 @@ axis_import_duplicates_remove(
 			*outcome = AXIS_IMPORT_DUP_CHANGED;
 		} else if ((why = ticks_refused(self, found, remove)) != NULL) {
 			*outcome = AXIS_IMPORT_DUP_REFUSED;
+		} else if (!(ok = converting_refused(conn, found, &why, error)) || why != NULL) {
+			if (why != NULL)
+				*outcome = AXIS_IMPORT_DUP_REFUSED;
 		} else {
 			/* The owner again, with the files named: what would be left to
 			 * every episode one of them holds.  Whether that is a file that

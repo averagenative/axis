@@ -125,6 +125,10 @@ A replacement SHALL be performed only by the daemon, by one job at a time per co
 - **WHEN** the daemon stops at any point during placement and starts again
 - **THEN** exactly one complete file is under the library name once recovery finishes, and the records agree with the disk
 
+#### Scenario: A removed duplicate is never taken for the original
+- **WHEN** a replacement into another container is taken up again after its new file was published, and meanwhile the original was removed as a duplicate (it is in the recycle folder, held by its recycle row)
+- **THEN** the conversion does not take that file for its original, nor delete it: it stays in the recycle folder for its retention time and can be put back, and the conversion records its original as not found
+
 #### Scenario: Volume goes away
 - **WHEN** the volume becomes unavailable during a conversion
 - **THEN** nothing is concluded, and the conversion is completed or abandoned when the volume is provably back

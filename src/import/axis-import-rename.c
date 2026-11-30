@@ -455,8 +455,8 @@ import_open(
 }
 
 /* A conversion of the file is under way: its result takes the file's name. */
-static gboolean
-converting(
+gboolean
+axis_import_converting(
 	AxisDbConn  *conn,
 	gint64       file_id,
 	gboolean    *busy,
@@ -588,7 +588,7 @@ review(
 		goto judged;
 	}
 	if (!import_open(conn, module, owner_id, &out->refused, error) ||
-	    (out->refused == NULL && !converting(conn, file_id, &busy, error)))
+	    (out->refused == NULL && !axis_import_converting(conn, file_id, &busy, error)))
 		return FALSE;
 	if (out->refused == NULL && busy)
 		out->refused = g_strdup("A conversion of this file is under way: its result takes the file's name. Wait for "

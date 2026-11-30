@@ -2945,6 +2945,89 @@ test_recover_original_changed(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(strstr(text, "changed"));
 }
 
+/* Spec (conversion-execution, A removed duplicate is never taken for the
+ * original; hunt-disk-safety, finding 3): a replacement into another
+ * container stopped after the new file was published, before the original
+ * was retired.  Meanwhile a scan indexed the new file, and a person removed
+ * the original as a duplicate on the Duplicates page (it went into the
+ * recycle folder under its own name, its recycle row kept for the retention
+ * time, its index row gone).  The finish job taken up again leaves that file alone: it stays in the recycle folder, the very
+ * file, held by its row and still to be put back from there; the conversion
+ * records its original as not found; and the scan's row for the new file,
+ * which the removal left the title with, stays. */
+static void
+test_recover_duplicate_removed(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *original = NULL;
+	g_autofree gchar *final = NULL;
+	g_autofree gchar *folder = NULL;
+	g_autofree gchar *recycle_dir = NULL;
+	g_autofree gchar *recycled = NULL;
+	g_autofree gchar *statement = NULL;
+	AxisWorkerJob *job;
+	guint number;
+	gint64 ino;
+	gint64 size;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	do_register(fx);
+	prove_on_devices(fx, revision_of(fx, "max_compat"));
+	id = requested_and_claimed(fx, "movie.mkv", "max_compat", AXIS_CONVERSION_REPLACE, &number, &job);
+	original = movie_path(fx, number, "mkv");
+	final = movie_path(fx, number, "mp4");
+	encode_and_report(fx, job, NULL);
+	axis_worker_job_free(job);
+	fx->stop_at = "publish-done";
+	fx->stop_how = AXIS_CONVERSION_HOOK_CRASH;
+	g_assert_false(finish(fx, id, &error));
+	g_clear_error(&error);
+	g_assert_true(exists(final));
+	g_assert_true(exists(original));
+	ino = (gint64)inode_of(original);
+	size = size_of(original);
+
+	/* A scan sees the new file; the original is removed as a duplicate. */
+	scan(fx);
+	folder = g_strdup_printf("Movie %u (2001)", number);
+	recycle_dir = g_build_filename(fx->disk, AXIS_VOLUME_RECYCLE_DIR, "Movies", folder, NULL);
+	g_assert_cmpint(g_mkdir_with_parents(recycle_dir, 0700), ==, 0);
+	recycled = g_strdup_printf("%s/%s.mkv", recycle_dir, folder);
+	g_assert_cmpint(rename(original, recycled), ==, 0);
+	statement = g_strdup_printf("INSERT INTO import_recycle (volume_id, original_path, recycle_path, inode, size, how,"
+		" state, label, by_user, remove_after) SELECT volume_id, 'Movies/%s/%s.mkv', '" AXIS_VOLUME_RECYCLE_DIR
+		"/Movies/%s/%s.mkv', %" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", 'moved', 'kept', '%s', 'root',"
+		" now() + interval '2 days' FROM conversion WHERE id = %" G_GINT64_FORMAT, folder, folder, folder, folder, ino,
+		size, folder, id);
+	sql(fx, statement);
+	g_free(statement);
+	statement = g_strdup_printf("DELETE FROM library_file WHERE inode = %" G_GINT64_FORMAT, ino);
+	sql(fx, statement);
+	g_free(statement);
+	statement = g_strdup_printf("SELECT count(*) FROM library_file WHERE rel_path = 'Movie %u (2001)/Movie %u (2001).mp4'"
+		" AND inode = %" G_GINT64_FORMAT, number, number, (gint64)inode_of(final));
+	g_assert_cmpint(n(fx, statement), ==, 1);
+
+	fx->stop_at = NULL;
+	finish_ok(fx, id);
+	assert_state(fx, id, "done");
+	/* The removed duplicate is where its removal put it, the very file. */
+	g_assert_true(exists(recycled));
+	g_assert_cmpint((gint64)inode_of(recycled), ==, ino);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle WHERE state = 'kept'"), ==, 1);
+	g_free(statement);
+	statement = g_strdup_printf("SELECT count(*) FROM conversion WHERE id = %" G_GINT64_FORMAT
+		" AND recycle_path IS NULL AND recycle_state = 'gone'", id);
+	g_assert_cmpint(n(fx, statement), ==, 1);
+	/* The new file, and the scan's row of it. */
+	g_assert_true(exists(final));
+	g_free(statement);
+	statement = g_strdup_printf("SELECT count(*) FROM library_file WHERE rel_path = 'Movie %u (2001)/Movie %u (2001).mp4'"
+		" AND inode = %" G_GINT64_FORMAT, number, number, (gint64)inode_of(final));
+	g_assert_cmpint(n(fx, statement), ==, 1);
+}
+
 /* ── The volume away, the scan's lock ───────────────────────────── */
 
 static void
@@ -6668,6 +6751,7 @@ main(int argc, char **argv)
 	ADD("recover-same-name", test_recover_same_name);
 	ADD("recover-new-name", test_recover_new_name);
 	ADD("recover-original-changed", test_recover_original_changed);
+	ADD("recover-duplicate-removed", test_recover_duplicate_removed);
 	ADD("volume-away", test_volume_away);
 	ADD("scan-lock", test_scan_lock);
 	ADD("leftovers", test_leftovers);

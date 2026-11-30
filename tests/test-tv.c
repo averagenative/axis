@@ -6825,6 +6825,54 @@ test_import_resume_retires_what_was_decided(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * Spec (import, A duplicate being converted is not removed; hunt-disk-safety,
+ * finding 3): S01E03 has two files, and a conversion of the one ticked is
+ * being placed.  Its removal is refused, saying why, and nothing moves; once
+ * the conversion has ended, the same removal goes through.
+ */
+static void
+test_duplicates_converting(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *refusal = NULL;
+	g_autofree gchar *dir = season_dir(fx, 1);
+	g_autofree gchar *poor_path = g_build_filename(dir, "Harbour Lights (2024) - S01E03 [WEB-DL 720p].mkv", NULL);
+	g_autofree gchar *three = NULL;
+	gint64 series = add_series(fx);
+	gint64 e3 = episode_id(fx, series, 1, 3);
+	gint64 files[2] = { 0, 0 };
+	gint64 good;
+	gint64 poor;
+	gint64 conversion;
+
+	three = g_strdup_printf("{%" G_GINT64_FORMAT "}", e3);
+	good = linked_file(fx, series, "Harbour Lights (2024) - S01E03 [WEB-DL 1080p].mkv", 128 * 1024, 2, "webdl_1080p",
+		three);
+	poor = linked_file(fx, series, "Harbour Lights (2024) - S01E03 [WEB-DL 720p].mkv", 64 * 1024, 3, "webdl_720p", three);
+	conversion = qi(fx, "INSERT INTO conversion (file_id, volume_id, root_id, root_path, rel_path, new_rel_path,"
+		" container, revision_id, outcome, state, step, requested_by, verdict, src_size, src_mtime_sec, src_mtime_nsec,"
+		" src_ctime_sec, src_ctime_nsec, src_inode, src_nlink) SELECT f.id, f.volume_id, f.root_id, 'series',"
+		" f.rel_path, regexp_replace(f.rel_path, '\\.mkv$', '.mp4'), 'mp4',"
+		" (SELECT current_revision_id FROM conversion_profile ORDER BY id LIMIT 1), 'replace', 'placing', 'published',"
+		" 'root', 'safe', f.size, f.mtime_sec, f.mtime_nsec, f.ctime_sec, f.ctime_nsec, f.inode, 1 FROM library_file f"
+		" WHERE f.id = %" G_GINT64_FORMAT " RETURNING id", poor);
+	files[0] = poor;
+	g_assert_cmpint(dup_remove(fx, series, e3, files, &refusal), ==, AXIS_IMPORT_DUP_REFUSED);
+	g_assert_nonnull(refusal);
+	assert_contains(refusal, "a conversion of it is under way");
+	g_clear_pointer(&refusal, g_free);
+	g_assert_true(g_file_test(poor_path, G_FILE_TEST_IS_REGULAR));
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e3), ==, 2);
+
+	/* Ended: removed as any duplicate. */
+	exec(fx, "UPDATE conversion SET state = 'failed', step = NULL WHERE id = %" G_GINT64_FORMAT, conversion);
+	g_assert_cmpint(dup_remove(fx, series, e3, files, &refusal), ==, AXIS_IMPORT_DUP_DONE);
+	g_assert_null(refusal);
+	g_assert_false(g_file_test(poor_path, G_FILE_TEST_EXISTS));
+	g_assert_cmpint(qi(fx, "SELECT file_id FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e3), ==, good);
+}
+
+/*
  * Spec (import, An import never retires a file that holds another episode):
  * the library has one file for S01E03 and S01E04, and an import places a
  * file for each.  While the file of S01E04 cannot be placed, the double file
@@ -6895,6 +6943,7 @@ main(int argc, char **argv)
 	ADD("/tv/duplicates", test_duplicates);
 	ADD("/tv/duplicates-shared-file", test_duplicates_shared_file);
 	ADD("/tv/duplicates-relinked", test_duplicates_relinked);
+	ADD("/tv/duplicates-converting", test_duplicates_converting);
 	ADD("/tv/assign-import", test_assign_import);
 	ADD("/tv/assign-again-keeps-placed", test_assign_again_keeps_placed);
 	ADD("/tv/assign-left-alone-not-imported", test_assign_left_alone_not_imported);
