@@ -520,10 +520,9 @@ find_recycled(
 	}
 	if (dir < 0)
 		return TRUE;
-	for (n = 0; n < 1000; n++) {
+	for (n = 0; n < AXIS_VOLUME_RECYCLE_TRIES; n++) {
 		g_free(candidate);
-		candidate = n == 0 ? g_strdup(p->name) : g_strdup_printf("%.*s.%u", (gint)MIN(strlen(p->name), 250),
-			p->name, n);
+		candidate = axis_volume_write_recycle_candidate(p->name, n);
 		if (look(dir, candidate, &st) && is_inode(&st, p->row->src_inode)) {
 			gboolean owned = FALSE;
 
@@ -540,8 +539,6 @@ find_recycled(
 			close(dir);
 			return note_recycled(p, candidate, error);
 		}
-		if (n > 0 && !look(dir, candidate, &st))
-			break;
 	}
 	close(dir);
 	return TRUE;

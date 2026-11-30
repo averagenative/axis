@@ -3040,6 +3040,159 @@ test_retire_record_lost(Fixture *fx, gconstpointer data)
 	}
 }
 
+/*
+ * Spec (import, A retired file's record is finished by the next run;
+ * hunt-disk-safety, finding 4): an upgrade whose old film has a long name
+ * (250 bytes) and is retired under a numbered name in the recycle folder
+ * (its own name is taken there), the run stopped before its record.  The
+ * next run finds it under the name the write layer gave it (cut to fit the
+ * number), finishes its record, retires nothing twice and says nothing of
+ * a file that stayed.  Round 1 first makes that place in the recycle folder
+ * unreadable: the record is kept and the import waits, saying why; once it
+ * can be read, the record is finished as in round 0.
+ */
+static void
+test_retire_record_long_name(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *folder = g_build_filename(fx->films, HEARTH_FOLDER, NULL);
+	g_autofree gchar *recycle = g_build_filename(fx->disk, ".axis-recycle", "films", HEARTH_FOLDER, NULL);
+	g_autoptr(GString) long_name = g_string_new("Hearth (1995) {tmdb-6001} ");
+	guint i;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*was moved into the recycle folder, but that could not be recorded*");
+	while (long_name->len < 250 - strlen(".mkv"))
+		g_string_append_c(long_name, 'x');
+	g_string_append(long_name, ".mkv");
+	g_assert_cmpuint(long_name->len, ==, 250);
+	for (i = 0; i < 2; i++) {
+		g_autofree gchar *ref = g_strdup_printf("ln-%u", i);
+		g_autofree gchar *old_path = hearth_path(fx, long_name->str);
+		g_autofree gchar *taken = g_build_filename(recycle, long_name->str, NULL);
+		g_autofree gchar *numbered_name = g_strdup_printf("%.*s.1", 255 - 2, long_name->str);
+		g_autofree gchar *numbered = g_build_filename(recycle, numbered_name, NULL);
+		g_autofree gchar *file_id = NULL;
+		g_autofree gchar *text = NULL;
+		guint64 old_ino;
+		gint64 movie;
+		gint64 id;
+
+		if (i == 1 && geteuid() == 0) {
+			g_test_message("running as root: a folder's mode does not keep it from being read; round 1 skipped");
+			break;
+		}
+		exec(fx, "DELETE FROM movie");
+		movie = add_film(fx, "107");
+		/* (Written under a short name: a temporary name beside a long one
+		 * would be too long.) */
+		{
+			g_autofree gchar *short_path = hearth_path(fx, "short.mkv");
+
+			write_media(short_path, FILM_LINE, 128 * 1024, 9);
+			g_assert_cmpint(g_rename(short_path, old_path), ==, 0);
+		}
+		axis_scan_result_free(axis_test_library_scan(fx->t, fx->root_id));
+		file_id = q(fx, "SELECT id FROM library_file WHERE root_id = %" G_GINT64_FORMAT " AND rel_path LIKE '%%xxxx.mkv'",
+			fx->root_id);
+		g_assert_nonnull(file_id);
+		exec(fx, "INSERT INTO movie_file (file_id, movie_id, quality, release_name) VALUES (%s, %" G_GINT64_FORMAT ","
+			" 'webdl_1080p', 'Hearth.1995.1080p.WEB-DL.x264-OLD')", file_id, movie);
+		old_ino = (guint64)stat_of(old_path).st_ino;
+		/* Its own name is taken in the recycle folder. */
+		g_assert_cmpint(g_mkdir_with_parents(recycle, 0755), ==, 0);
+		{
+			g_autofree gchar *short_path = g_build_filename(recycle, "short", NULL);
+
+			write_text(short_path, "another file\n");
+			g_assert_cmpint(g_rename(short_path, taken), ==, 0);
+		}
+
+		id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, ref, NULL);
+		hook_at(fx, "retire_moved", AXIS_IMPORT_HOOK_CRASH);
+		g_free(run_failing(fx, id));
+		hook_reset(fx);
+		g_assert_false(g_file_test(old_path, G_FILE_TEST_EXISTS));
+		g_assert_cmpuint((guint64)stat_of(numbered).st_ino, ==, old_ino);
+		assert_qf(fx, "1", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT
+			" AND state = 'moving'", id);
+
+		if (i == 1) {
+			/* That place cannot be read: the record stays, and the import
+			 * waits for it, saying so. */
+			g_assert_cmpint(g_chmod(recycle, 0), ==, 0);
+			g_assert_cmpstr(run(fx, id, NULL), ==, "waiting");
+			g_assert_cmpint(g_chmod(recycle, 0755), ==, 0);
+			assert_state(fx, id, "waiting/file_unreadable");
+			assert_qf(fx, "1", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT
+				" AND state = 'moving'", id);
+			text = q(fx, "SELECT coalesce(reason_text, '') FROM import WHERE id = %" G_GINT64_FORMAT, id);
+			assert_contains(text, "cannot be looked at now");
+			g_clear_pointer(&text, g_free);
+		}
+
+		g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+		g_assert_cmpuint((guint64)stat_of(numbered).st_ino, ==, old_ino);
+		assert_qf(fx, "1", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT
+			" AND state = 'kept' AND remove_after IS NOT NULL AND recycle_path LIKE '%%xx.mkv.1'", id);
+		assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT
+			" AND state <> 'kept'", id);
+		assert_qf(fx, "0", "SELECT count(*) FROM library_file WHERE id = %s", file_id);
+		assert_qf(fx, "1", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, movie);
+		text = q(fx, "SELECT coalesce(reason_text, '') FROM import WHERE id = %" G_GINT64_FORMAT, id);
+		g_assert_null(strstr(text, "could not"));
+		g_assert_cmpuint(count_names(fx->films, ".axis-"), ==, 0);
+		/* For the next round. */
+		clear_film(fx, folder);
+		g_assert_cmpint(g_unlink(numbered), ==, 0);
+		g_assert_cmpint(g_unlink(taken), ==, 0);
+		exec(fx, "DELETE FROM import_recycle");
+	}
+}
+
+/*
+ * Spec (import, A removed duplicate found again; hunt-disk-safety, finding
+ * 4): a duplicate with a long name (250 bytes), removed by hand into the
+ * recycle folder under a numbered name (its own is taken there), whose
+ * record was cut short.  The cleanup's recovery finds it under the name the
+ * write layer gave it and finishes its record.
+ */
+static void
+test_recover_duplicate_long_name(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *recycle = g_build_filename(fx->disk, ".axis-recycle", "films", HEARTH_FOLDER, NULL);
+	g_autoptr(GString) long_name = g_string_new("Hearth (1995) {tmdb-6001} ");
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *taken = NULL;
+	g_autofree gchar *numbered = NULL;
+	g_autofree gchar *short_path = NULL;
+	AxisImportCleanupReport report;
+	GStatBuf st;
+
+	while (long_name->len < 250 - strlen(".mkv"))
+		g_string_append_c(long_name, 'y');
+	g_string_append(long_name, ".mkv");
+	taken = g_build_filename(recycle, long_name->str, NULL);
+	numbered = g_strdup_printf("%s.1", taken);
+	short_path = g_build_filename(recycle, "short", NULL);
+	g_assert_cmpint(g_mkdir_with_parents(recycle, 0755), ==, 0);
+	write_text(short_path, "another file\n");
+	g_assert_cmpint(g_rename(short_path, taken), ==, 0);
+	write_media(short_path, FILM_LINE, 64 * 1024, 4);
+	g_assert_cmpint(g_rename(short_path, numbered), ==, 0);
+	st = stat_of(numbered);
+	exec(fx, "INSERT INTO import_recycle (volume_id, original_path, inode, size, how, state, label, by_user, retired_at)"
+		" VALUES (%" G_GINT64_FORMAT ", 'films/" HEARTH_FOLDER "/%s', %" G_GUINT64_FORMAT ", %" G_GINT64_FORMAT ", 'moved',"
+		" 'moving', 'Hearth (1995)', 'root', now() - interval '1 hour')", fx->volume_id, long_name->str,
+		(guint64)st.st_ino, (gint64)st.st_size);
+
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_import_recover_duplicates(fx->import, 0, &report, &error));
+	g_assert_no_error(error);
+	assert_qf(fx, "kept|true", "SELECT state || '|' || (recycle_path LIKE '%%yy.mkv.1' AND remove_after IS NOT NULL)"
+		" FROM import_recycle");
+	g_assert_cmpuint(report.recovered, ==, 1);
+	g_assert_cmpuint((guint64)stat_of(numbered).st_ino, ==, (guint64)st.st_ino);
+}
+
 /* Spec (import, A retired file's record is finished by the next run;
  * database-resilience-2): the records between an upgrade's steps on the disk,
  * made in the same run: a retired file's whose COMMIT was answered and the
@@ -7673,6 +7826,8 @@ main(int argc, char **argv)
 	ADD("/import/upgrade-crash", test_upgrade_crash);
 	ADD("/import/resume-retires-what-was-decided", test_resume_retires_what_was_decided);
 	ADD("/import/retire-record-lost", test_retire_record_lost);
+	ADD("/import/retire-record-long-name", test_retire_record_long_name);
+	ADD("/import/recover-duplicate-long-name", test_recover_duplicate_long_name);
 	ADD("/import/retire-record-answer-lost", test_retire_record_answer_lost);
 	ADD("/import/relink-lost", test_relink_lost);
 	ADD("/import/leftover", test_leftover);

@@ -3431,15 +3431,11 @@ axis_import_recover_duplicates(
 		for (k = 0; k + 1 < n; k++)
 			where[k + 1] = g_strdup(parts[k]);
 		dir = open_below(axis_volume_guard_get_fd(guard), where, n, axis_volume_guard_get_dev(guard), NULL);
-		for (k = 0; dir >= 0 && k < 1000 && !recycled; k++) {
-			g_autofree gchar *candidate = k == 0 ? g_strdup(parts[n - 1]) : g_strdup_printf("%.*s.%u",
-				(gint)MIN(strlen(parts[n - 1]), (gsize)240), parts[n - 1], k);
+		for (k = 0; dir >= 0 && k < AXIS_VOLUME_RECYCLE_TRIES && !recycled; k++) {
+			g_autofree gchar *candidate = axis_volume_write_recycle_candidate(parts[n - 1], k);
 
-			if (fstatat(dir, candidate, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-				if (k > 0)
-					break;
+			if (fstatat(dir, candidate, &st, AT_SYMLINK_NOFOLLOW) != 0)
 				continue;
-			}
 			if (S_ISREG(st.st_mode) && (gint64)st.st_ino == inode && (gint64)st.st_size == size && st.st_nlink == 1) {
 				g_auto(GStrv) inside = g_new0(gchar *, n);
 				guint m;
@@ -4059,6 +4055,24 @@ place_holds(
 	return held;
 }
 
+/* The recycle folder of a row left 'moving' cannot be looked at now (an I/O
+ * error, access refused, no descriptor left): its record is kept, and the
+ * import stops, waits and looks again a few times, then a person looks. */
+static void
+unreadable_recycled(
+	Run          *run,
+	const gchar  *original,
+	const gchar  *why,
+	gboolean      transient
+){
+	g_autofree gchar *shown = axis_library_name_display(original);
+
+	note(run, "An earlier run of this import moved %s into the recycle folder of its disk and could not record it, and "
+		"that place in the recycle folder cannot be looked at now (%s). Axis keeps the record and looks again when the "
+		"import is retried; nothing is retired or moved meanwhile.", shown != NULL ? shown : "a file", why);
+	strand(run, NULL, transient);
+}
+
 /* A recycle row left 'moving' by a run that died, or whose record after the
  * move could not be made: where is its inode?  In the recycle folder: the
  * record is finished, and for a file moved there (not a second name given it
@@ -4093,6 +4107,8 @@ recover_recycled(
 		gint dir;
 		guint k;
 		gboolean found = FALSE;
+		gboolean unseen = FALSE;
+		GError *local = NULL;
 
 		axis_db_result_get_int64(rows, i, 0, &row);
 		axis_db_result_get_int64(rows, i, 1, &volume);
@@ -4105,22 +4121,35 @@ recover_recycled(
 				continue;
 			guard = other;
 		}
-		/* In the recycle folder, under its name or one with a number. */
+		/* In the recycle folder, under its name or one with a number, as
+		 * the write layer names it.  Only a folder or names proven absent
+		 * say it was not moved: one that cannot be looked at now keeps the
+		 * row, and the run stops for that (hunt-disk-safety, finding 4). */
 		where = g_new0(gchar *, n + 1);
 		where[0] = g_strdup(AXIS_VOLUME_RECYCLE_DIR);
 		for (k = 0; k + 1 < n; k++)
 			where[k + 1] = g_strdup(parts[k]);
-		dir = open_below(axis_volume_guard_get_fd(guard), where, n, axis_volume_guard_get_dev(guard), NULL);
+		dir = open_below(axis_volume_guard_get_fd(guard), where, n, axis_volume_guard_get_dev(guard), &local);
+		if (dir < 0 && !g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
+			unreadable_recycled(run, original, local->message, error_transient(local));
+			g_clear_error(&local);
+			g_strfreev(where);
+			continue;
+		}
+		g_clear_error(&local);
 		if (dir >= 0) {
-			for (k = 0; k < 1000 && !found; k++) {
-				g_autofree gchar *candidate = k == 0 ? g_strdup(parts[n - 1]) : g_strdup_printf("%.*s.%u",
-					(gint)MIN(strlen(parts[n - 1]), (gsize)240), parts[n - 1], k);
+			for (k = 0; k < AXIS_VOLUME_RECYCLE_TRIES && !found; k++) {
+				g_autofree gchar *candidate = axis_volume_write_recycle_candidate(parts[n - 1], k);
 				struct stat st;
 
 				if (fstatat(dir, candidate, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-					if (k > 0)
-						break;
-					continue;
+					gint err = errno;
+
+					if (err == ENOENT)
+						continue;
+					unreadable_recycled(run, original, g_strerror(err), errno_transient(err));
+					unseen = TRUE;
+					break;
 				}
 				if (S_ISREG(st.st_mode) && (gint64)st.st_ino == inode) {
 					g_auto(GStrv) inside = g_new0(gchar *, n);
@@ -4165,8 +4194,9 @@ recover_recycled(
 			close(dir);
 		}
 		g_strfreev(where);
-		/* Not moved: the row goes, and the step is made again. */
-		if (!found && !recycle_forget(run, row, error))
+		/* Not moved (every name proven absent): the row goes, and the step
+		 * is made again. */
+		if (!found && !unseen && !recycle_forget(run, row, error))
 			return FALSE;
 	}
 	return TRUE;

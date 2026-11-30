@@ -90,7 +90,7 @@
 #define COPY_CHUNK          (1024 * 1024)
 #define COPY_STEP_US        G_USEC_PER_SEC
 #define COPY_CHECK_US       (5 * G_USEC_PER_SEC)
-#define RECYCLE_TRIES       1000
+#define RECYCLE_TRIES       AXIS_VOLUME_RECYCLE_TRIES
 
 /* ── Checks ─────────────────────────────────────────────────────── */
 
@@ -1270,8 +1270,8 @@ open_recycle(
 }
 
 /* @base, or @base and ".n", within 255 bytes. */
-static gchar *
-recycle_candidate(
+gchar *
+axis_volume_write_recycle_candidate(
 	const gchar *base,
 	guint        n
 ){
@@ -1319,7 +1319,7 @@ axis_volume_write_retire(
 		gint rc;
 
 		g_free(chosen);
-		chosen = recycle_candidate(src_name, n);
+		chosen = axis_volume_write_recycle_candidate(src_name, n);
 		if (!axis_volume_guard_writable(guard, error)) {
 			close(dir);
 			return FALSE;

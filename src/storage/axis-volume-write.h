@@ -561,6 +561,20 @@ typedef enum
 	AXIS_VOLUME_RETIRE_LINK
 } AxisVolumeRetireHow;
 
+/* How many names axis_volume_write_retire() tries in the recycle folder. */
+#define AXIS_VOLUME_RECYCLE_TRIES 1000
+
+/* The name axis_volume_write_retire() gives a file at its @n-th try (0 to
+ * AXIS_VOLUME_RECYCLE_TRIES - 1): @base itself, then @base and ".1",
+ * ".2"..., @base cut so that the name stays within 255 bytes.  What looks for
+ * a retired file whose record was lost builds its names with this, so that
+ * the limits agree. */
+gchar *
+axis_volume_write_recycle_candidate(
+	const gchar *base,
+	guint        n
+);
+
 /**
  * axis_volume_write_retire:
  * @src_dir: the file's directory, on the guard's filesystem
