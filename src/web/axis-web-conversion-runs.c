@@ -1505,8 +1505,10 @@ units_card(
 			"another, in order, before the next.", info->units, info->files, info->scope_files, saving,
 			ranked_text(info->order));
 
+		g_autofree gchar *corrected = corrected_text(info);
+
 		ADD(card, axis_web_storage_text("help", text));
-		ADD(card, axis_web_storage_text("help", corrected_text(info)));
+		ADD(card, axis_web_storage_text("help", corrected));
 	}
 	if (g_strcmp0(info->state, "ready") == 0)
 		ADD(card, plan_again_form(request, info, info->convert_kept, info->order, TRUE));
@@ -2094,7 +2096,8 @@ space_card(
 
 		ADD(card, axis_web_storage_text("help", text));
 	}
-	if (g_strcmp0(info->outcome, "trial") == 0) {
+	/* Trials or replacing is chosen at the start. */
+	if (started && g_strcmp0(info->outcome, "trial") == 0) {
 		g_autofree gchar *keep = duration_text(MAX(p->trial_keep_s, 60));
 		g_autofree gchar *text = g_strdup_printf("This run makes trials: it replaces nothing and frees no space until it "
 			"is switched to replacing originals, and the figures are what it would free then. Each trial's file takes "

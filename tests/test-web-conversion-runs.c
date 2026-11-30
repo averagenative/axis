@@ -1010,6 +1010,113 @@ test_series_page(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/*
+ * Spec (conversion-runs, The order of the list; The space on each disk;
+ * Estimates corrected from results): the plan offers the three orders, by
+ * saving by default, and refuses one that is none of them; the run keeps
+ * the order chosen and says it; a run that has not started offers to plan
+ * it again in another order, which makes another run; its page shows each
+ * disk with its size, used and free space now, the files and the saving to
+ * come, and the free space when it is done, as estimates, and a disk whose
+ * space is not known shows no figure; each estimate says it is the model's;
+ * once the run has started, what it saved so far.
+ */
+static void
+test_order_and_space(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *path = NULL;
+	AxisTestReply reply;
+	gint64 run;
+	gint64 other;
+
+	movie(fx, "Lantern Hill (2001)", 12);
+	movie(fx, "Copper Road (2002)", 24);
+	reply = page(fx, "/conversions/runs/new", NULL);
+	assert_contains(reply.body, "Order of the list");
+	assert_contains(reply.body, "value=\"saving\"");
+	assert_contains(reply.body, "value=\"fullest_volume\"");
+	assert_contains(reply.body, "value=\"size\"");
+	assert_contains(reply.body, "The fullest disk first: the files on the disk with the least free space come first");
+	axis_test_reply_clear(&reply);
+
+	form = g_strdup_printf("scope=movies&revision=%" G_GINT64_FORMAT "&order=fullest", fx->space_saver);
+	reply = post_as(fx, fx->admin, "/conversions/runs", form);
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "Choose one of the orders offered.");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run"), ==, 0);
+	g_clear_pointer(&form, g_free);
+
+	form = g_strdup_printf("scope=movies&revision=%" G_GINT64_FORMAT "&order=fullest_volume", fx->space_saver);
+	run = plan(fx, form);
+	g_assert_cmpstr(Q(fx, "SELECT ordering FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==, "fullest_volume");
+	list(fx, run);
+	sql(fx, "UPDATE volume SET total_bytes = 4000000000000, free_bytes = 1000000000000, available_bytes = 1000000000000"
+		" WHERE id = %" G_GINT64_FORMAT, fx->volume);
+	path = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT, run);
+	reply = page(fx, path, "run-space");
+	assert_contains(reply.body, "Order of the list");
+	assert_contains(reply.body, "Ranked by disk, the disk with the least free space when the list was made first");
+	assert_contains(reply.body, "Space on each disk");
+	assert_contains(reply.body, "kind-conversion-run-space");
+	assert_contains(reply.body, "Disk one");
+	assert_contains(reply.body, "Free when done (estimate)");
+	assert_contains(reply.body, "Saving (estimate)");
+	assert_lacks(reply.body, "Saved so far</th>");
+	assert_contains(reply.body, "3.6\xc2\xa0TiB");
+	assert_contains(reply.body, "2.7\xc2\xa0TiB");
+	assert_contains(reply.body, "931.3\xc2\xa0GiB");
+	assert_contains(reply.body, "Every estimate is the model&#39;s: no kind of file in the list has had 5 files");
+	assert_lacks(reply.body, "This run makes trials");
+	assert_contains(reply.body, "Fewer than 5 files of this version have been converted in runs");
+	assert_contains(reply.body, "A replaced original is deleted as soon as its converted file is in place");
+	assert_contains(reply.body, "(from the model)");
+	assert_contains(reply.body, "Plan the run again in this order");
+	axis_test_reply_clear(&reply);
+
+	/* Another order is another run; this one stays. */
+	{
+		g_autofree gchar *base = g_strdup_printf("scope=movies&revision=%" G_GINT64_FORMAT "&order=size", fx->space_saver);
+
+		other = plan(fx, base);
+	}
+	g_assert_cmpint(other, !=, run);
+	g_assert_cmpstr(Q(fx, "SELECT ordering FROM conversion_run WHERE id = %" G_GINT64_FORMAT, other), ==, "size");
+	g_assert_cmpstr(Q(fx, "SELECT state FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==, "ready");
+
+	/* A disk whose space is not known shows no figure. */
+	sql(fx, "UPDATE volume SET total_bytes = NULL, free_bytes = NULL, available_bytes = NULL WHERE id = %" G_GINT64_FORMAT,
+		fx->volume);
+	reply = page(fx, path, NULL);
+	assert_contains(reply.body, "Not known yet");
+	assert_lacks(reply.body, "3.6\xc2\xa0TiB");
+	axis_test_reply_clear(&reply);
+
+	/* Started: what was saved so far, what is still to come; a run of trials
+	 * says that it frees nothing. */
+	sql(fx, "UPDATE volume SET total_bytes = 4000000000000, free_bytes = 1000000000000, available_bytes = 1000000000000"
+		" WHERE id = %" G_GINT64_FORMAT, fx->volume);
+	{
+		g_autofree gchar *start = g_strdup_printf("%s/start", path);
+
+		reply = post_as(fx, fx->admin, start, "outcome=trial");
+		g_assert_cmpuint(reply.status, ==, 303);
+		axis_test_reply_clear(&reply);
+	}
+	reply = page(fx, path, "run-space-running");
+	assert_contains(reply.body, "Saved so far");
+	assert_contains(reply.body, "Still to come (estimate)");
+	assert_contains(reply.body, "This run makes trials: it replaces nothing and frees no space");
+	assert_lacks(reply.body, "Plan the run again in this order");
+	axis_test_reply_clear(&reply);
+	g_clear_pointer(&path, g_free);
+	path = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT "/units/1", run);
+	reply = page(fx, path, NULL);
+	assert_contains(reply.body, "(from the model)");
+	axis_test_reply_clear(&reply);
+}
+
 /* ── At scale ───────────────────────────────────────────────────── */
 
 #define SCALE_MOVIES   5000
@@ -2243,6 +2350,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/actions", Fixture, NULL, test_actions);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/back-to-place", Fixture, NULL, test_back_to_place);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/series", Fixture, NULL, test_series_page);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/order-and-space", Fixture, NULL, test_order_and_space);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/scale", Fixture, NULL, test_scale);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/attention/held-work", Fixture, NULL, test_held_work);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/attention/versions-waiting", Fixture, NULL, test_versions_waiting);
