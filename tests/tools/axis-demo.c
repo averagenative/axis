@@ -5,14 +5,22 @@
  *
  *   tests/with-postgres.sh build/<cc>-<type>/tests/tools/axis-demo --port 2NNNN \
  *       [--scene full|empty|setup] [--ready-file FILE] [--pages-file FILE]
- *       [--attention N]
+ *       [--attention N] [--media DIR] [--trusted-proxies LIST]
+ *
+ * --media DIR makes the disks DIR/disk1, DIR/disk2 and DIR/disk3 instead of
+ * directories of the scratch directory: tests/tools/axis-demo-shots.sh gives
+ * /media in a mount namespace of its own, so that the pages show those paths.
+ * --trusted-proxies is AXIS_TRUSTED_PROXIES (the shots script trusts
+ * "traefik", which its namespace resolves).
  *
  * --attention N adds N made-up notices to the page "Needs attention" (and to
  * the bell's count in the header), beside the scene's own: 3 or 140 to look
  * at the header with a count and with "99+".
  *
  * tests/tools/axis-demo-shots.sh runs it and takes the screenshots of the
- * pages it lists in --pages-file (docs/SCREENSHOTS.md says how).
+ * pages it lists in --pages-file; tests/tools/axis-guide-images.sh (make
+ * guide-images) takes the user guide's images, the entries named "guide-",
+ * from them (docs/SCREENSHOTS.md says how).
  *
  * Run from the top of the repository (the fake probe and the fixtures are
  * read from there).  It makes a database of its own on the server
