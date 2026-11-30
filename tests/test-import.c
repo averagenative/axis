@@ -2749,6 +2749,62 @@ test_upgrade(Fixture *fx, gconstpointer data)
 	}
 }
 
+/*
+ * Spec (import, The recycle period defaults to two days; hunt-disk-safety,
+ * finding 5): a disk that is offline holds 600 recycled files that fell due
+ * long ago, more than one batch of the cleanup.  A recycled file on the
+ * disk that is there, due since a minute, is removed all the same, and the
+ * offline disk's rows wait, untouched.
+ */
+static void
+test_recycle_purge_offline_disk(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *recycle = g_build_filename(fx->disk, ".axis-recycle", "films", NULL);
+	g_autofree gchar *recycled = g_build_filename(recycle, "Gone Old (1990).mkv", NULL);
+	g_autofree gchar *away = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisImportCleanupReport cleanup;
+	GStatBuf st;
+
+	away = q(fx, "INSERT INTO volume (uuid, name, path, mount_root, state, marker_created_at) VALUES"
+		" (gen_random_uuid(), 'Away disk', '/away-disk', false, 'offline', now()) RETURNING id");
+	exec(fx, "INSERT INTO import_recycle (volume_id, original_path, recycle_path, inode, size, how, state, remove_after)"
+		" SELECT %s, 'films/Old ' || n || '.mkv', '.axis-recycle/films/Old ' || n || '.mkv', 1000 + n, 10, 'moved',"
+		" 'kept', now() - interval '30 days' + n * interval '1 second' FROM generate_series(1, 600) n", away);
+	g_assert_cmpint(g_mkdir_with_parents(recycle, 0755), ==, 0);
+	write_text(recycled, "an old copy\n");
+	st = stat_of(recycled);
+	exec(fx, "INSERT INTO import_recycle (volume_id, original_path, recycle_path, inode, size, how, state, remove_after)"
+		" VALUES (%" G_GINT64_FORMAT ", 'films/Gone Old (1990).mkv', '.axis-recycle/films/Gone Old (1990).mkv', %"
+		G_GUINT64_FORMAT ", %" G_GINT64_FORMAT ", 'moved', 'kept', now() - interval '1 minute')", fx->volume_id,
+		(guint64)st.st_ino, (gint64)st.st_size);
+
+	memset(&cleanup, 0, sizeof(cleanup));
+	g_assert_true(axis_import_run_cleanup(fx->import, 0, &cleanup, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(cleanup.removed, ==, 1);
+	g_assert_false(g_file_test(recycled, G_FILE_TEST_EXISTS));
+	assert_qf(fx, "removed", "SELECT state FROM import_recycle WHERE volume_id = %" G_GINT64_FORMAT, fx->volume_id);
+	assert_qf(fx, "600", "SELECT count(*) FROM import_recycle WHERE volume_id = %s AND state = 'kept'", away);
+
+	/* The database still says that disk is online (it went away since the
+	 * last look): its rows fill the first batch, and the next batch,
+	 * without them, reaches the file that is due. */
+	exec(fx, "UPDATE volume SET state = 'online' WHERE id = %s", away);
+	write_text(recycled, "an old copy again\n");
+	st = stat_of(recycled);
+	exec(fx, "INSERT INTO import_recycle (volume_id, original_path, recycle_path, inode, size, how, state, remove_after)"
+		" VALUES (%" G_GINT64_FORMAT ", 'films/Gone Old (1990).mkv', '.axis-recycle/films/Gone Old (1990).mkv', %"
+		G_GUINT64_FORMAT ", %" G_GINT64_FORMAT ", 'moved', 'kept', now() - interval '1 minute')", fx->volume_id,
+		(guint64)st.st_ino, (gint64)st.st_size);
+	memset(&cleanup, 0, sizeof(cleanup));
+	g_assert_true(axis_import_run_cleanup(fx->import, 0, &cleanup, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(cleanup.removed, ==, 1);
+	g_assert_false(g_file_test(recycled, G_FILE_TEST_EXISTS));
+	assert_qf(fx, "600", "SELECT count(*) FROM import_recycle WHERE volume_id = %s AND state = 'kept'", away);
+}
+
 static void
 test_upgrade_no_retention(Fixture *fx, gconstpointer data)
 {
@@ -7827,6 +7883,7 @@ main(int argc, char **argv)
 	ADD("/import/resume-retires-what-was-decided", test_resume_retires_what_was_decided);
 	ADD("/import/retire-record-lost", test_retire_record_lost);
 	ADD("/import/retire-record-long-name", test_retire_record_long_name);
+	ADD("/import/recycle-purge-offline-disk", test_recycle_purge_offline_disk);
 	ADD("/import/recover-duplicate-long-name", test_recover_duplicate_long_name);
 	ADD("/import/retire-record-answer-lost", test_retire_record_answer_lost);
 	ADD("/import/relink-lost", test_relink_lost);

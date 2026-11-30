@@ -119,11 +119,15 @@ Unless the administrator has chosen to leave torrents seeding, the daemon SHALL 
 - **THEN** the torrent's client has let go of it already, the files not placed stay in its folder, the import ends partly imported, and a retry moves them once the client says again that it does not have the torrent
 
 ### Requirement: The recycle period defaults to two days
-Replaced files SHALL be kept in the recycle folder for a settable time that defaults to two days.
+Replaced files SHALL be kept in the recycle folder for a settable time that defaults to two days. A file that is due SHALL be removed at the next cleanup when its disk can be written, however many files that fell due earlier wait on a disk that cannot be written now.
 
 #### Scenario: Default
 - **WHEN** the recycle time has not been set
 - **THEN** a replaced file is removed two days after it was replaced
+
+#### Scenario: Another disk offline
+- **WHEN** a disk that is offline holds more recycled files that fell due than one cleanup takes, and a recycled file on a disk that is there falls due
+- **THEN** the next cleanup removes that file, and the offline disk's files wait, untouched
 
 ### Requirement: A Usenet download's leftover folder is removed after its import
 After a Usenet download's import is recorded and its client has removed the job, the daemon SHALL delete the job's folder that the client left, with everything in it, and SHALL do so only when all of these hold: the path the client reported for the download when it completed is a full path with no "." or ".." part; it lies strictly inside the folder the client keeps Axis's category in, as the client says now, and is not that folder; the path mapping that reaches it also holds that folder; through the mapping it is the place the download was recorded at, on a known volume, and the import took its files from it or, for a file the client reported inside a job's folder, from that job's folder; it is not the volume's top or a folder of Axis's own; it is not inside a library root other than a downloads root, and is neither a root nor holds one; no other download still at its client and no import still open is in it or around it; it is reached without a symbolic link or another filesystem, is a folder, and is still the folder imported from: it still holds a file the import took from it, by name and inode, or, when the import moved its files, it passes the check of a folder a move left (see "After a move, the folder is told by what the move left"). When the client reported the download's file rather than its folder (as SABnzbd reports a job of one file), the folder deleted SHALL be the job's folder that holds the file, the first part beneath the category's folder on the way to it, and the rules about the place SHALL apply to that folder; a file the client put straight into the category's folder SHALL be deleted alone, by its inode, and the category's folder never. The library's files SHALL keep their own names. A torrent's files SHALL be removed this way only when its client no longer has the torrent, as the requirement on a torrent gone from its client says, or let go of it before the import moved its files. A folder that a rule refuses SHALL be left, and the import SHALL say which rule.
