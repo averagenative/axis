@@ -53,7 +53,9 @@ You need:
 
    - **The largest estimated saving first**: the default.
    - **The fullest disk first**: the files on the disk with the least free
-     space first, then the next fullest disk. See
+     space first, then the next fullest disk. A disk too full to hold one
+     converted file beside its original cannot be started on, and its files
+     wait. See
      [Free space on the fullest disk first](#free-space-on-the-fullest-disk-first).
    - **The largest first**: the largest movies and series first, by their
      size now.
@@ -63,8 +65,8 @@ You need:
    made now (this page follows it). Nothing is converted until you start
    it." The state is **Making the list**, then **Ready to start**.
 7. Read **Movies and series in this run**. Each row is a movie or a series,
-   with **Rank**, **Files**, **Size now**, **After (estimated)**, **Saving**
-   and **Progress**.
+   with **Rank**, **Files**, **Size now**, **After (estimated)**, **Saving
+   (estimate)** and **Progress**.
    The list is in the order you chose. **After (estimated)** says where each
    estimate comes from: **from the model**, or **corrected from results**
    ([Where the estimates come from](#where-the-estimates-come-from)). Open a
@@ -75,7 +77,8 @@ You need:
 
 8. Read **Space on each disk**. Each row is a disk with its **Size**,
    **Used** and **Free now**, the **Files to convert** on it, their
-   **Saving (estimate)**, and **Free when done (estimate)**. See
+   **Saving (estimate)**, **Free when done (estimate)**, and **Room to
+   convert**. See
    [Read the space on each disk](#read-the-space-on-each-disk).
 
    <!-- screenshot: the Space on each disk table of a run that is ready to start -->
@@ -148,13 +151,27 @@ disk before any other:
 
 1. Plan the run as in [Steps](#steps). In **Order of the list**, select
    **The fullest disk first**.
-2. Select **Make the list**. Axis ranks the disks by the free space each had
-   at its last check, the least first. On each disk, the files that would
+2. Select **Make the list**. Axis ranks the disks by the space each had
+   available to a conversion at its last check, the least first. On each disk, the files that would
    save the most come first. A series counts as on the disk that holds most
    of it, and it is still converted whole. A disk whose free space Axis does
    not know comes last.
 3. In **Space on each disk**, check that the full disk has the files and the
-   saving you expect, and read its **Free when done (estimate)**.
+   saving you expect, and read its **Free when done (estimate)** and its
+   **Room to convert**.
+
+A disk can be too full for this order to help. Before each conversion, Axis
+checks that the disk would keep enough free space: the converted file's
+largest estimated size plus the space set in **Free space to keep when
+converting**, which is 10 GiB or 5% of the disk, whichever is more, unless
+you changed it. A disk that cannot hold one converted file beside its
+original, with that space kept, cannot be started on. Its files stay first
+in the list and wait, and the run converts the other disks' files meanwhile.
+**Room to convert** then says "Too full to convert on", with the disk's
+space available and the space the next file needs. This is the same under
+every order. Axis does not lower the check, because it protects the disk.
+To start on that disk, free some space by hand, or lower **Free space to
+keep when converting** if you accept less.
 
 The order is fixed when the list is made. It does not change when the run
 frees space on the first disk, or when Axis restarts. To try another order
@@ -171,12 +188,19 @@ the run's list:
 
 | Column | What it shows |
 | --- | --- |
-| **Size**, **Used** and **Free now** | The disk as its last check found it, the figures of the Storage page. |
+| **Size**, **Used** and **Free now** | The disk as its last check found it. **Free now** is the space a conversion may use, which can be less than the free space the Storage page shows: the file system keeps some back for itself. |
 | **Saved so far** | What the run's replacements on that disk saved. Shown after the run starts. |
 | **Originals in the recycle folder** | The originals that wait to be removed, and when the last of them goes. Shown while some wait. |
 | **Files to convert** | The files the run can still convert on that disk, within its caps. |
 | **Saving (estimate)** or **Still to come (estimate)** | The estimated saving of those files. |
 | **Free when done (estimate)** | **Free now**, plus the originals in the recycle folder, plus the saving still to come. |
+| **Room to convert** | Whether the disk can take the run's next file, or "Too full to convert on", with the space it has and the space that file needs. Shown while the run can still ask for files. |
+
+The saving still to come counts a file already converted as a trial at its
+real saving. For the other files, it is an estimate, less the share
+expected to save nothing. While Axis makes the list again, for example to
+add files Axis keeps, the card says that the list is being made and shows
+no figures for what is to come.
 
 If a disk is offline or Axis does not recognize it, its row says "Not known
 while it is away" instead of figures. If Axis has not read a disk's space
@@ -202,16 +226,21 @@ the work area until it is in place.
 ## Where the estimates come from
 
 Each estimate starts from the estimator's model. For each file of the list,
-Axis also records its kind: its video codec, its picture size (standard
-definition, 720p, 1080p or 2160p), and whether its bitrate is low, typical
-or high for that size.
+Axis also records its kind: the encoder the estimate assumes (software,
+NVENC or VA-API, from **Encoder the video estimates assume** in Settings),
+its video codec, its picture size (standard definition, 720p, 1080p or
+2160p), and whether its bitrate is low, typical or high for that size.
+Results of one encoder never correct the estimates made for another,
+because their figures differ.
 
 When runs with the same profile version have converted at least five files
 of a kind, a list made after that corrects the estimates for that kind from
 how large those converted files really are. Each file's **After
 (estimated)** says "corrected from N results", with the model's figure, or
-"from the model". The order of the list follows the corrected figures. The
-correction is measured against the model's figures before the model learned
+"from the model". The order of the list follows the corrected figures. If a
+corrected estimate shows that a file would save less than the profile's
+minimum saving, Axis leaves the file out of the list as "Would not shrink
+enough", as it does when the model says so. The correction is measured against the model's figures before the model learned
 from any conversion, so the model's own learning is not counted twice.
 
 The list keeps the estimates it was made with. **Space on each disk**
@@ -220,7 +249,10 @@ result there is then, including the run's own.
 
 Some files save nothing: a check rejects the converted file, the conversion
 fails, or the converted file is not smaller by the profile's minimum saving.
-When at least five files of the profile version have finished in runs,
+Axis counts each file once, by its latest outcome: a file that failed in
+one run and was converted in a later one counts as converted. A trial's
+result still counts after you switch the run to replacing. When at least
+five files of the profile version have finished in runs,
 **Space on each disk** takes the same share of the files still to come as
 saving nothing, and says what share it took.
 

@@ -40,5 +40,19 @@
 ## 7. Verification
 
 - [x] 7.1 `test-conversion-run-estimate`; `test-conversion-runs`, `test-web-conversion-runs` and `test-db-migrate` against the database, under the sanitizers; `make check-made-up check-portal-review`
+- [x] 7.4 The fix pass after review: see 8
 - [ ] 7.2 Not done here: the four gates (the main session runs them)
 - [ ] 7.3 Not done: a run on a real library in an order other than by saving, with corrected estimates, or with the table by disk looked at in a browser
+
+## 8. Review findings
+
+- [x] 8.1 Fullest first against the free-space gate: the gate is unchanged; each volume says it is too full to convert on (the next file's need and the floor, `axis_conversion_space_floor()`), under every order; the order's help and the guide say such a disk waits (`/conversion-runs/space/blocked`, `/web/conversion-runs/space-too-full`)
+- [x] 8.2 The encoder family is in the kind (`axis_estimate_video_kind(info, family)`, 0093's check) (`/conversion-runs/estimates/encoder-family`, `/conversion-runs/estimate/kind`)
+- [x] 8.3 The order and "Free now" use `available_bytes`, the gate's figure (`/conversion-runs/order/available-space`)
+- [x] 8.4 A trial that is done counts at its real saving, outside the share (`/conversion-runs/projection/trials`, `/conversion-runs/projection/share`)
+- [x] 8.5 `trial_size` and `trial_settled_at` keep a trial's result through the switch to replacing (`/conversion-runs/projection/trials`)
+- [x] 8.6 The share and the results count the same files, each once by its latest outcome (`/conversion-runs/projection/counts-files`)
+- [x] 8.7 While the list is being made, the space table says so and shows no "Free when done" (`/web/conversion-runs/space-too-full`)
+- [x] 8.8 A corrected estimate below the minimum saving leaves the file out (`/conversion-runs/estimates/corrected-not-worth`, `/conversion-runs/estimate/saving-enough`)
+- [x] 8.9 A partial index for the results and the share, and a second run in the scale test (`/web/conversion-runs/scale`)
+- [x] 8.10 The wording: the units' "Saving (estimate)", the pre-0093 sentence, the results counted are those the corrections use
