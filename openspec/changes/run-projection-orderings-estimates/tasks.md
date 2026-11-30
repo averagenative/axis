@@ -1,0 +1,43 @@
+# Tasks
+
+## 1. Stored
+
+- [x] 1.1 Migration `0093_run_projection_orderings_estimates.sql`: `conversion_run.ordering` (`saving` for every run there was), `conversion_run_entry.kind`, `prior_mid`, `model_mid`, `corrected_from`, with their checks; `data/schema-manifest.txt`
+
+## 2. The order of the list
+
+- [x] 2.1 `AxisConversionRunOrder`, its stored forms and labels; `axis_conversion_runs_create_full()` takes it, stores it, and a run of the same selection in another order is another run
+- [x] 2.2 `rank_units()`: the units ranked in the run's order when the list is made and when files are added to it, the unit's volume the one with most of its bytes, ties by the unit's key
+- [x] 2.3 Tests: by saving and the fullest volume first over two volumes, a volume of unknown free space last, the same and another order on a second click, the order kept across a restart with the volumes' free space changed (`/conversion-runs/order/fullest-volume`); by size (`/conversion-runs/estimates/corrected`); the stored forms (`/conversion-runs/estimate/orders`)
+
+## 3. Estimates corrected from results
+
+- [x] 3.1 `axis_estimate_video_kind()`: model version, codec, picture size class, bitrate class
+- [x] 3.2 `axis_conversion_run_correct()`, `axis_conversion_run_correct_range()`, `axis_conversion_run_nothing_share()`, `axis_conversion_run_expected()`, pure
+- [x] 3.3 The list job: each file's kind and uncalibrated estimate (the decision with a model without samples), the results of the revision read in its transaction, the estimate corrected at five results with the model's figure kept
+- [x] 3.4 Tests on made-up numbers: the floor, no reference, bounds and rounding, sums, monotonic, the range, the share and the expected saving, the kinds (`tests/test-conversion-run-estimate.c`)
+- [x] 3.5 Tests against a database: five results of a kind correct a later run's estimate from the uncalibrated figure while the model is calibrated from samples, the model's figure kept, another kind the model's, the order following (`/conversion-runs/estimates/corrected`)
+
+## 4. The space on each disk
+
+- [x] 4.1 `axis_conversion_runs_projection()`: each volume's state and space, what was saved, the originals in the recycle folder and when they go, what is still to come corrected again from the results now, the share that saved nothing, the free space when done; four statements
+- [x] 4.2 Tests: before the start, a replacement done with its original in the recycle folder, a volume away, a cancelled run (`/conversion-runs/projection`); the share (`/conversion-runs/projection/share`)
+
+## 5. Pages
+
+- [x] 5.1 Plan a conversion run: **Order of the list**, three choices, by saving by default; an order that is none refused
+- [x] 5.2 A run's page: the order under **What this run converts, and how**; the list's sentence by order and how many estimates are corrected; each unit's and file's estimate with where it came from; **Plan the run again in this order** on a run that has not started
+- [x] 5.3 **Space on each disk**: the table, and when the space comes back, trials, the work area and the floor
+- [x] 5.4 Tests: the plan's orders and a refused one, the order said, planning again in another order, the table with figures, without them for a disk of unknown space or away, a started run's columns, a file's "from the model" (`/web/conversion-runs/order-and-space`); every page of a run at 50,000 files in the same few statements (`/web/conversion-runs/scale`)
+
+## 6. Documents
+
+- [x] 6.1 `docs/10-convert-a-whole-library.md`: the order, the table by disk, corrected estimates, what is not run
+- [x] 6.2 `openspec/project.md`: row 17 of the 1.0 table, the roadmap, the known limits of conversion runs
+- [x] 6.3 The spec delta for `conversion-runs`
+
+## 7. Verification
+
+- [x] 7.1 `test-conversion-run-estimate`; `test-conversion-runs` and `test-web-conversion-runs` against the database, under the sanitizers; `make check-made-up check-portal-review`
+- [ ] 7.2 Not done here: the four gates (the main session runs them)
+- [ ] 7.3 Not done: a run on a real library in an order other than by saving, with corrected estimates, or with the table by disk looked at in a browser

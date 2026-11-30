@@ -32,6 +32,7 @@ Rules for every image:
 | [09](09-prove-a-profile-with-trials.md) | A file page with the **Convert this file** card | A generated video file, and at least one **Locked: trials only** profile version. |
 | [09](09-prove-a-profile-with-trials.md) | A conversion page with the ten checks passed | A conversion record with ten **Passed** checks, made by the test double that stands in for a worker. |
 | [10](10-convert-a-whole-library.md) | A conversion run list with series grouped and savings shown | A run over a generated library of about 40 series and 30 movies, in state **Ready to start**. |
+| [10](10-convert-a-whole-library.md) | The **Space on each disk** table of a run that is ready to start | The same run, its files on two disks of the demo, one of them nearly full. |
 | [11](11-run-conversions-on-a-worker.md) | The **Conversion workers** page with a connected worker | A test-double worker named `desk` that reports `hevc_nvenc` usable, with two disks it can reach, one with no file identity. |
 | [12](12-themes-and-accounts.md) | The **Theme** card on the **Your account** page with **Midnight** selected | Any account. |
 | [13](13-run-behind-a-reverse-proxy.md) | The **Reverse proxies** page with one resolved host name | `AXIS_TRUSTED_PROXIES=traefik` with a name that resolves in the demo network. |
