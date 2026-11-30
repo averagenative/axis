@@ -675,6 +675,18 @@ axis_import_set_hook(
 	g_mutex_unlock(&self->hook_lock);
 }
 
+void
+axis_import_set_on_imported(
+	AxisImport         *self,
+	AxisImportImported  func,
+	gpointer            data
+){
+	g_mutex_lock(&self->hook_lock);
+	self->on_imported = func;
+	self->on_imported_data = data;
+	g_mutex_unlock(&self->hook_lock);
+}
+
 AxisImportHookVerdict
 axis_import_hook(
 	AxisImport  *self,

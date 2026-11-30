@@ -21,12 +21,19 @@
  *  - anything about the file itself (not eligible any more, changed,
  *    remembered, in flight): the file is skipped with the gate's words, and
  *    the run goes on; AXIS_CONVERSION_RUN_REFUSALS of those in a row pause it.
+ *
+ * A standing run (standing-conversion-runs) done with its list is idle, not
+ * finished: the step asks it for nothing, and costs no statement more than
+ * with no run at all.  When files are added to its list and no other run is
+ * running, the step makes it running again (the one place a run becomes
+ * running by itself) and asks for them as for any run.
  */
 
 #include "transcode/axis-conversion-run-private.h"
 
 #include <string.h>
 
+#include "db/axis-db-error.h"
 #include "jobs/axis-job-error.h"
 #include "library/axis-library-name.h"
 
@@ -150,6 +157,28 @@ finish_run(
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) == 1)
 		g_message("conversion runs: run %" G_GINT64_FORMAT " finished: %s", run_id, text);
+	return TRUE;
+}
+
+/* A standing run done with its list waits for new files. */
+static gboolean
+go_idle(
+	AxisConversionRuns  *self,
+	gint64               run_id,
+	GError             **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *id = int_text(run_id);
+	const gchar *params[1];
+
+	params[0] = id;
+	if (!exec(self, "UPDATE conversion_run SET state = 'idle', wait_code = NULL, wait_text = NULL, wait_since = NULL,"
+	        " updated_at = now() WHERE id = $1::bigint AND state = 'running' AND standing RETURNING id", 1, params, &result,
+	        error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(result) == 1)
+		g_message("conversion runs: standing run %" G_GINT64_FORMAT " is done with its list and waits for new files",
+			run_id);
 	return TRUE;
 }
 
@@ -457,6 +486,7 @@ typedef struct
 	gchar  *confirmed_by;
 	gint64  in_flight;
 	gint64  in_flight_trials;
+	gboolean standing;
 } Running;
 
 static void
@@ -468,6 +498,12 @@ running_clear(Running *r)
 	memset(r, 0, sizeof(*r));
 }
 
+/*
+ * The running run; else, when no run is running, the oldest standing run
+ * that waits for new files and has files waiting within its caps (added by
+ * the pick-up), made running here.  One statement when there is neither:
+ * an idle standing run costs the step nothing more.
+ */
 static gboolean
 load_running(
 	AxisConversionRuns  *self,
@@ -484,11 +520,39 @@ load_running(
 	        " coalesce((extract(epoch FROM r.started_at) * 1000000)::bigint, 0), r.started_by, r.confirmed_by,"
 	        " (SELECT count(*) FROM conversion_run_entry e WHERE e.run_id = r.id AND e.state = 'asked'),"
 	        " (SELECT count(*) FROM conversion_run_entry e WHERE e.run_id = r.id AND e.state = 'asked'"
-	        "  AND e.outcome = 'trial'), coalesce(r.current_unit, 0)"
-	        " FROM conversion_run r WHERE r.state = 'running' ORDER BY r.id LIMIT 1", 0, NULL, &result, error))
+	        "  AND e.outcome = 'trial'), coalesce(r.current_unit, 0), r.standing, r.state"
+	        " FROM conversion_run r WHERE r.state = 'running'"
+	        "  OR (r.state = 'idle' AND NOT EXISTS (SELECT 1 FROM conversion_run x WHERE x.state = 'running')"
+	        "   AND EXISTS (SELECT 1 FROM conversion_run_entry e WHERE e.run_id = r.id AND e.state = 'waiting'"
+	        "    AND (r.cap_unit IS NULL OR e.unit_position <= r.cap_unit)))"
+	        " ORDER BY (r.state = 'running') DESC, r.id LIMIT 1", 0, NULL, &result, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) != 1)
 		return TRUE;
+	/* A standing run with files added: running again, unless another run
+	 * started meanwhile (one run runs at a time: the database's index says
+	 * so too, and a run that lost the race waits for the next step). */
+	if (g_strcmp0(text_at(result, 0, 15), "idle") == 0) {
+		g_autoptr(AxisDbResult) woken = NULL;
+		g_autoptr(GError) local = NULL;
+		g_autofree gchar *id = int_text(int_at(result, 0, 0));
+		const gchar *params[1];
+
+		params[0] = id;
+		if (!exec(self, "UPDATE conversion_run SET state = 'running', wait_code = NULL, wait_text = NULL,"
+		        " wait_since = NULL, updated_at = now() WHERE id = $1::bigint AND state = 'idle'"
+		        " AND NOT EXISTS (SELECT 1 FROM conversion_run x WHERE x.state = 'running') RETURNING id", 1, params,
+		        &woken, &local)) {
+			if (!g_error_matches(local, AXIS_DB_ERROR, AXIS_DB_ERROR_UNIQUE_VIOLATION)) {
+				g_propagate_error(error, g_steal_pointer(&local));
+				return FALSE;
+			}
+			return TRUE;
+		}
+		if (axis_db_result_get_n_rows(woken) != 1)
+			return TRUE;
+		g_message("conversion runs: standing run %s has new files in its list and runs again", id);
+	}
 	*found = TRUE;
 	r->id = int_at(result, 0, 0);
 	r->revision_id = int_at(result, 0, 1);
@@ -504,6 +568,7 @@ load_running(
 	r->in_flight = int_at(result, 0, 11);
 	r->in_flight_trials = int_at(result, 0, 12);
 	r->current_unit = (gint)int_at(result, 0, 13);
+	axis_db_result_get_boolean(result, 0, 14, &r->standing);
 	return TRUE;
 }
 
@@ -1223,8 +1288,16 @@ step_running(
 			goto out;
 	}
 	if (int_at(left, 0, 0) == 0 && int_at(left, 0, 1) == 0) {
-		ok = finish_run(self, run.id, run.cap_unit >= 0 ? "Every file within its caps is done or was skipped." :
-			"Every file of the list is done or was skipped.", error);
+		/* A standing run waits for new files, until its caps are reached: a
+		 * file added later would be beyond them. */
+		if (run.standing && run.cap_unit < 0) {
+			ok = go_idle(self, run.id, error);
+			goto out;
+		}
+		ok = finish_run(self, run.id, run.cap_unit >= 0 ? (run.standing ? "Every file within its caps is done or was "
+			"skipped. A standing run ends when its caps are reached: a file added later would be beyond them." :
+			"Every file within its caps is done or was skipped.") : "Every file of the list is done or was skipped.",
+			error);
 		goto out;
 	}
 	if (frozen->len > 0 && int_at(left, 0, 1) == 0) {

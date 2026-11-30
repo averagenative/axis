@@ -63,6 +63,8 @@ struct _AxisImport
 	GMutex          hook_lock;
 	AxisImportHook  hook;	/* (hook_lock) */
 	gpointer        hook_data;
+	AxisImportImported on_imported;	/* (hook_lock) */
+	gpointer        on_imported_data;
 
 	/* Where the hourly repair of dismissed imports goes on from: the last
 	 * import it looked at, so that one it cannot settle yet does not hold

@@ -100,6 +100,7 @@ G_BEGIN_DECLS
 #define AXIS_CONVERSION_SETTING_CHECK_THREADS    "convert.check_threads"
 #define AXIS_CONVERSION_SETTING_CONFIRM_WHOLE    "convert.confirm_whole_file"
 #define AXIS_CONVERSION_SETTING_RUN_FAILURES     "convert.run_failures"
+#define AXIS_CONVERSION_SETTING_RUN_QUIET        "convert.run_quiet"
 
 /**
  * AxisConversionChecksWhere:
@@ -359,8 +360,8 @@ axis_conversions_is_held(
  * @deadline_ms: how long its one statement may take in all
  *   (axis_db_pool_query_bounded())
  * @jobs: (out): the jobs of axis_conversion_held_kinds() that wait to run
- * @runs: (out): the conversion runs that are started, which ask for nothing
- *   while the work is held
+ * @runs: (out): the conversion runs that are started (running, or standing
+ *   and idle), which ask for nothing while the work is held
  *
  * What waits for conversion work to be resumed, for the notice under "Needs
  * attention" while it is held (axis_conversions_is_held()).

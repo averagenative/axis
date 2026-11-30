@@ -60,6 +60,7 @@
 #include "storage/axis-storage.h"
 #include "compat/axis-compat.h"
 #include "transcode/axis-conversion.h"
+#include "transcode/axis-conversion-run.h"
 #include "transcode/axis-estimator.h"
 #include "web/axis-web.h"
 #include "web/axis-web-analysis.h"
@@ -843,6 +844,17 @@ on_conversions_resumed(gpointer user_data)
 	g_idle_add(wake_jobs, user_data);
 }
 
+/* An import placed files (on the import job's thread): the standing
+ * conversion runs' pick-up is queued, de-duplicated. */
+static void
+on_imported(
+	gint64   import_id,
+	gpointer user_data
+){
+	(void)import_id;
+	axis_conversion_runs_nudge(user_data);
+}
+
 /*
  * What the single-daemon lock's watcher stops and starts again
  * (axis-daemon-lock.h).  Its hooks run on the watcher's thread; what must
@@ -1159,6 +1171,9 @@ serve(
 	 * volume guard, by hardlink or verified copy; the first code that writes
 	 * into a library (and nothing while storage.read_only is on). */
 	import = axis_import_new(pool, settings, storage, downloads, probe);
+	/* An import that placed files: the standing conversion runs look for
+	 * them now, rather than at their next quarter of an hour. */
+	axis_import_set_on_imported(import, on_imported, conversions);
 	imports_ui = axis_web_imports_new(import, settings);
 	if (!axis_module_registry_register(registry, axis_web_imports_get_module(), imports_ui, error))
 		return 1;

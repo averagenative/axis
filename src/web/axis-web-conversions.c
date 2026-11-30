@@ -2253,6 +2253,17 @@ run_step_handler(
 }
 
 static gboolean
+run_pickup_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisWebConversions *self = user_data;
+
+	return axis_conversion_runs_run_pickup_job(self->runs, context, error);
+}
+
+static gboolean
 tidy_handler(
 	AxisJobContext  *context,
 	gpointer         user_data,
@@ -2272,12 +2283,15 @@ static const AxisJobHandlerInfo handlers[] = {
 	  "Making the list of a conversion run", AXIS_JOB_CLASS_WORK },
 	{ AXIS_CONVERSION_RUN_STEP_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, run_step_handler,
 	  "Starting conversions for the next files of a conversion run", AXIS_JOB_CLASS_UPKEEP },
+	{ AXIS_CONVERSION_RUN_PICKUP_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, run_pickup_handler,
+	  "Looking for new files for the standing conversion runs", AXIS_JOB_CLASS_UPKEEP },
 	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
 };
 
 static const AxisJobScheduleInfo schedules[] = {
 	{ AXIS_CONVERSION_TIDY_SCHEDULE, AXIS_CONVERSION_TIDY_KIND, NULL, AXIS_CONVERSION_TIDY_INTERVAL_S },
 	{ AXIS_CONVERSION_RUN_STEP_SCHEDULE, AXIS_CONVERSION_RUN_STEP_KIND, NULL, AXIS_CONVERSION_RUN_STEP_INTERVAL_S },
+	{ AXIS_CONVERSION_RUN_PICKUP_SCHEDULE, AXIS_CONVERSION_RUN_PICKUP_KIND, NULL, AXIS_CONVERSION_RUN_PICKUP_INTERVAL_S },
 	{ NULL, NULL, NULL, 0 }
 };
 

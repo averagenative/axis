@@ -47,6 +47,16 @@
  *    revision cannot replace any more, or (with trials) enough trials passed
  *    for a person to prove the revision.  An offline volume, or one below
  *    its free-space floor, freezes its files: the run goes on with others.
+ *  - A run planned standing (standing-conversion-runs), with a proven
+ *    revision and replacing originals, does not end when its list is done:
+ *    it is idle, and a job (every 15 minutes, and after each import) adds
+ *    the files that arrived in its scope since, decided by the same code as
+ *    the first list, once each has settled (its import and every step by
+ *    hand on it ended, no file it replaced still in the recycle folder, its
+ *    probe and identification done, and convert.run_quiet past since it was
+ *    linked).  New files take places after every file there is; they are
+ *    asked for through the same request and gates as any.  At most one live
+ *    standing run claims each kind of library folder.
  *
  * Every function blocks (database): call it from a worker thread.
  */
@@ -69,6 +79,18 @@ G_BEGIN_DECLS
 #define AXIS_CONVERSION_RUN_STEP_KIND        "convert.run.step"
 #define AXIS_CONVERSION_RUN_STEP_SCHEDULE    "convert.run.step"
 #define AXIS_CONVERSION_RUN_STEP_INTERVAL_S  60
+
+/* The pick-up of the standing runs: every 15 minutes, and when an import
+ * ends (de-duplicated, on the maintenance queue). */
+#define AXIS_CONVERSION_RUN_PICKUP_KIND       "convert.run.pickup"
+#define AXIS_CONVERSION_RUN_PICKUP_SCHEDULE   "convert.run.pickup"
+#define AXIS_CONVERSION_RUN_PICKUP_INTERVAL_S 900
+
+/* A standing run's mark of what it has looked at never passes a library
+ * file younger than this: far longer than any transaction that writes the
+ * index takes, so that a file whose row commits after a younger one is not
+ * passed by unseen. */
+#define AXIS_CONVERSION_RUN_STANDING_MARGIN_S 3600
 
 /* The most files a run asks for at once (a run's setting, default 1, and
  * never more than the suitable workers can take). */
@@ -342,6 +364,36 @@ axis_conversion_runs_create_full(
  * others kept with their reason; in one transaction; the run becomes ready.
  * A run not being listed any more is left as it is.
  */
+/**
+ * axis_conversion_runs_plan:
+ * @standing: the run stands (standing-conversion-runs): it takes the files
+ *   that arrive in its scope after its list is made, and is idle, not
+ *   finished, when its list is done.  Refused (%AXIS_CONVERSION_ERROR_REFUSED)
+ *   with a revision that is not proven or not its profile's current one, and
+ *   while another standing run that is not over claims a kind of library
+ *   folder this scope reaches (movie, TV or other folders); a standing run
+ *   is started replacing originals only.
+ *
+ * As axis_conversion_runs_create_full(), with @standing.  A run of the same
+ * selection with the other choice of standing is another run.
+ */
+gboolean
+axis_conversion_runs_plan(
+	AxisConversionRuns     *self,
+	AxisConversionRunScope  scope,
+	const gint64           *root_ids,
+	guint                   n_roots,
+	gint64                  title_id,
+	gint64                  revision_id,
+	gboolean                convert_kept,
+	AxisConversionRunOrder  order,
+	gboolean                standing,
+	const gchar            *user,
+	gint64                 *run_id,
+	gboolean               *created,
+	GError                **error
+);
+
 gboolean
 axis_conversion_runs_build_list(
 	AxisConversionRuns  *self,
@@ -505,6 +557,22 @@ axis_conversion_runs_include_kept(
 	GError             **error
 );
 
+/**
+ * axis_conversion_runs_stop_standing:
+ *
+ * Switches standing off (standing-conversion-runs): the run takes no new
+ * file from now on, and ends when its list is done, as any run.  Allowed for
+ * a standing run that is not over; an idle one finishes at once.  Its claim
+ * on its kinds of library folder ends.  It is never switched on again.
+ */
+gboolean
+axis_conversion_runs_stop_standing(
+	AxisConversionRuns  *self,
+	gint64               run_id,
+	const gchar         *user,
+	GError             **error
+);
+
 /* Takes a unit (every file of it not asked for yet) out of the list. */
 gboolean
 axis_conversion_runs_remove_unit(
@@ -531,6 +599,62 @@ axis_conversion_runs_request_step(
 	AxisConversionRuns  *self,
 	GError             **error
 );
+
+/* ── The pick-up of the standing runs ───────────────────────────── */
+
+/**
+ * AxisConversionRunPickupReport:
+ * @runs: standing runs looked at
+ * @looked: library files read past the runs' marks
+ * @added: files added to the runs' lists
+ * @left_out: files left out, each with its one reason
+ * @quiet: files that wait for their quiet period
+ * @held: files that wait for something else (an import or a step by hand
+ *   open, a replaced file in the recycle folder, their probe, identification,
+ *   another conversion of them)
+ */
+typedef struct
+{
+	guint runs;
+	guint looked;
+	guint added;
+	guint left_out;
+	guint quiet;
+	guint held;
+} AxisConversionRunPickupReport;
+
+/**
+ * axis_conversion_runs_pick_up:
+ * @report: (nullable): what it did
+ *
+ * What the pick-up job does: for each standing run that is not over (running,
+ * idle or paused), the library files that arrived in its scope since it last
+ * looked, each settled one decided by the code that made its list (in its
+ * list, or left out with its one reason, never looked at again), those not
+ * settled counted as waiting.  With no file past any run's mark, one
+ * statement.  An idle run whose time budget is used up finishes, and one
+ * whose revision cannot replace any more pauses, saying why.  Files added to
+ * an idle run are asked for by the step, which makes it running when no
+ * other run is.
+ */
+gboolean
+axis_conversion_runs_pick_up(
+	AxisConversionRuns             *self,
+	AxisConversionRunPickupReport  *report,
+	GError                        **error
+);
+
+gboolean
+axis_conversion_runs_run_pickup_job(
+	AxisConversionRuns  *self,
+	AxisJobContext      *context,
+	GError             **error
+);
+
+/* Queues the pick-up now (de-duplicated): after an import ended, with
+ * @conversions' pool.  Logs when it cannot. */
+void
+axis_conversion_runs_nudge(AxisConversions *conversions);
 
 /* ── The step ───────────────────────────────────────────────────── */
 
@@ -647,6 +771,24 @@ typedef struct
 	gchar     *relist_state;
 	/* The order of its list. */
 	AxisConversionRunOrder order;
+	/* Standing (standing-conversion-runs): on, or who switched it off and
+	 * when; its last look for new files (when: 0 for never; how many it
+	 * added; how many wait for their quiet period, how many for something
+	 * else; when the first of those in their quiet period may be taken, 0
+	 * for none); and the files added after its list was made (not taken out),
+	 * those of them done (axis_conversion_runs_get() only). */
+	gboolean   standing;
+	gchar     *standing_off_by;
+	gint64     standing_off_us;
+	gint64     looked_us;
+	gint64     looked_added;
+	gint64     looked_quiet;
+	gint64     looked_held;
+	gint64     quiet_until_us;
+	gint64     added;
+	gint64     added_done;
+	/* convert.run_quiet now, in seconds (axis_conversion_runs_get() only). */
+	gint64     quiet_s;
 	/* What the run was asked to look at beyond its scope word, for planning
 	 * the same run again (axis_conversion_runs_get() only): the series' title
 	 * (0 for none) and the library folders as a comma list of ids (NULL for
@@ -852,6 +994,9 @@ typedef struct
 	 * @model_mid), or 0 and -1: the estimator's own. */
 	gint64  corrected_from;
 	gint64  model_mid;
+	/* When a standing run added it after its list was made; 0: in the list
+	 * from the start. */
+	gint64  added_us;
 } AxisConversionRunEntry;
 
 void

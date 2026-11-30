@@ -2496,6 +2496,27 @@ axis_import_set_hook(
 	gpointer        data
 );
 
+/**
+ * AxisImportImported:
+ * @import_id: the import whose files were placed and recorded
+ *
+ * Called on the job's thread once an import that placed files is recorded
+ * (imported, or partly imported), after its transaction: the standing
+ * conversion runs look for new files then (standing-conversion-runs).  It
+ * must not block.
+ */
+typedef void (*AxisImportImported)(
+	gint64   import_id,
+	gpointer data
+);
+
+void
+axis_import_set_on_imported(
+	AxisImport         *self,
+	AxisImportImported  func,
+	gpointer            data
+);
+
 G_END_DECLS
 
 #endif /* AXIS_IMPORT_H */
