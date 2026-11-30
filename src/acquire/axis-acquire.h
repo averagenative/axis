@@ -91,6 +91,15 @@ G_BEGIN_DECLS
  * AXIS_ACQUIRE_PRUNE_BATCHES statements a time.  What is left waits for the
  * next time: a backlog, after a long stop, goes in pieces. */
 #define AXIS_ACQUIRE_PRUNE_EVERY_S   3600
+
+/* A removal at the client that failed is asked again after
+ * AXIS_ACQUIRE_REMOVAL_RETRY_S, then twice as long each time, up to
+ * AXIS_ACQUIRE_REMOVAL_RETRY_MAX_S; AXIS_ACQUIRE_REMOVAL_GIVE_UP_S after the
+ * grab was closed, Axis stops asking, and the Downloads page says that the
+ * client still holds the download, which it offers to remove by hand. */
+#define AXIS_ACQUIRE_REMOVAL_RETRY_S      60
+#define AXIS_ACQUIRE_REMOVAL_RETRY_MAX_S  3600
+#define AXIS_ACQUIRE_REMOVAL_GIVE_UP_S    86400
 #define AXIS_ACQUIRE_PRUNE_BATCH     1000
 #define AXIS_ACQUIRE_PRUNE_BATCHES   10
 
@@ -1086,6 +1095,11 @@ axis_acquire_new(
 
 void
 axis_acquire_free(AxisAcquire *self);
+
+/* Forget the waits between asks for removals (a test's way of letting the
+ * next follow-up ask again at once). */
+void
+axis_acquire_forget_removal_waits(AxisAcquire *self);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisAcquire, axis_acquire_free)
 

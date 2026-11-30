@@ -303,7 +303,18 @@ axis_acquire_free(AxisAcquire *self)
 	if (self->settings != NULL)
 		axis_settings_unref(self->settings);
 	g_mutex_clear(&self->hook_lock);
+	if (self->removal_waits != NULL)
+		g_hash_table_unref(self->removal_waits);
 	g_free(self);
+}
+
+void
+axis_acquire_forget_removal_waits(AxisAcquire *self)
+{
+	g_mutex_lock(&self->hook_lock);
+	if (self->removal_waits != NULL)
+		g_hash_table_remove_all(self->removal_waits);
+	g_mutex_unlock(&self->hook_lock);
 }
 
 void

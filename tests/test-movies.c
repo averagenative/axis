@@ -1645,12 +1645,71 @@ test_failed_removal_retried(Fixture *fx, gconstpointer data)
 	report = follow(fx);
 	g_assert_cmpuint(report.failed, ==, 1);
 	assert_q(fx, "failed", "SELECT removal FROM movie_grab");
-	/* Back: the next run asks again, and it is removed. */
+	/* Back, but the removal is asked again only when its wait is over (the
+	 * test's way of letting it pass): then it is removed. */
 	axis_test_download_fake_set_mode(fx->fake, AXIS_TEST_DOWNLOAD_NORMAL);
+	report = follow(fx);
+	g_assert_cmpuint(report.removed, ==, 0);
+	assert_q(fx, "failed", "SELECT removal FROM movie_grab");
+	axis_movies_forget_removal_waits(fx->movies);
 	report = follow(fx);
 	g_assert_cmpuint(report.removed, ==, 1);
 	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "remove", ref), ==, 1);
 	assert_q(fx, "done", "SELECT removal FROM movie_grab");
+}
+
+/* A removal the client does not do is not asked every minute without end: a
+ * failed ask waits (a minute, then twice as long each time, up to an hour),
+ * and a day after the grab closed Axis stops asking, leaves the download
+ * marked as left at its client (the Downloads page shows the words and
+ * offers Remove), and says so in the movie's history. */
+static void
+test_failed_removal_backs_off_and_stops(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *ref = NULL;
+	AxisMovieFollowReport report;
+	guint asks;
+	gint64 movie = add_film(fx, "101");
+
+	set_releases(fx, standard, G_N_ELEMENTS(standard));
+	g_assert_cmpstr(search(fx, movie, "manual").outcome, ==, "grabbed");
+	ref = client_ref_of(fx, movie);
+	axis_test_download_fake_set(fx->fake, ref, "failed", 100, NULL, "Out of disk space");
+	poll(fx);
+	axis_test_download_fake_set_mode(fx->fake, AXIS_TEST_DOWNLOAD_DOWN);
+	report = follow(fx);
+	g_assert_cmpuint(report.failed, ==, 1);
+	assert_q(fx, "failed", "SELECT removal FROM movie_grab");
+
+	/* Following again at once does not ask the client again. */
+	report = follow(fx);
+	g_assert_cmpuint(report.removal_failed, ==, 0);
+	report = follow(fx);
+	g_assert_cmpuint(report.removal_failed, ==, 0);
+	assert_q(fx, "failed", "SELECT removal FROM movie_grab");
+
+	/* A wait that is over: asked again, and it still fails. */
+	axis_movies_forget_removal_waits(fx->movies);
+	report = follow(fx);
+	g_assert_cmpuint(report.removal_failed, ==, 1);
+	assert_q(fx, "failed", "SELECT removal FROM movie_grab");
+
+	/* A day after the grab closed: no more asking. */
+	axis_test_db_exec(fx->t->db, "UPDATE movie_grab SET closed_at = now() - interval '25 hours'");
+	axis_movies_forget_removal_waits(fx->movies);
+	axis_test_download_fake_set_mode(fx->fake, AXIS_TEST_DOWNLOAD_NORMAL);
+	asks = axis_test_download_fake_count(fx->fake, "remove", NULL);
+	report = follow(fx);
+	g_assert_cmpuint(report.removed, ==, 0);
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "remove", NULL), ==, asks);
+	assert_q(fx, "kept", "SELECT removal FROM movie_grab");
+	assert_q_has(fx, "Axis does not ask again", "SELECT removal_text FROM movie_grab");
+	assert_qf(fx, "left", "SELECT folder_removal FROM download WHERE client_ref = '%s'", ref);
+	assert_q_has(fx, "The movie is not in flight any more", "SELECT text FROM movie_event WHERE kind = 'removal'"
+		" ORDER BY id DESC LIMIT 1");
+	/* And not again. */
+	follow(fx);
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "remove", NULL), ==, asks);
 }
 
 /* ── 4.6 The scheduler ──────────────────────────────────────────── */
@@ -2656,6 +2715,7 @@ test_replace_torrent_place(Fixture *fx, gconstpointer data)
 	axis_test_storage_write(own_file, "half a film");
 	axis_test_download_fake_set_data_dir(fx->fake, incomplete);
 	axis_test_download_fake_set(fx->fake, ref, "downloading", 1000000, "/data/downloads/incomplete/" WEBDL, NULL);
+	axis_movies_forget_removal_waits(fx->movies);	/* (the wait after the refusal above is over) */
 	follow(fx);
 	g_assert_false(axis_test_download_fake_has(fx->fake, ref));
 	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "remove-data", NULL), ==, 1);
@@ -2723,6 +2783,7 @@ test_replace_torrent_place(Fixture *fx, gconstpointer data)
 	poll(fx);
 	assert_qf(fx, "completed", "SELECT state FROM download WHERE client_ref = '%s'", ref);
 	n_removes = axis_test_download_fake_count(fx->fake, "remove", NULL);
+	axis_movies_forget_removal_waits(fx->movies);
 	follow(fx);
 	/* (First: the file in the library is still there.) */
 	g_assert_true(g_file_test(moved_file, G_FILE_TEST_EXISTS));
@@ -2985,6 +3046,7 @@ main(int argc, char **argv)
 	ADD("/movies/grab-once", test_grab_once);
 	ADD("/movies/failure", test_failure);
 	ADD("/movies/failure/removal-retried", test_failed_removal_retried);
+	ADD("/movies/failure/removal-backs-off-and-stops", test_failed_removal_backs_off_and_stops);
 	ADD("/movies/scheduler", test_scheduler);
 	ADD("/movies/scheduler/clock-went-back", test_search_time_pulled_back);
 	ADD("/movies/scheduler/blocked-import", test_blocked_import_not_searched);

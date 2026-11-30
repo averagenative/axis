@@ -44,6 +44,11 @@ struct _AxisAcquire
 	gpointer                    replace_hook_data;
 	/* No prune of old searches before this (monotonic; 0: none yet). */
 	gint64                      prune_after_us;	/* (hook_lock) */
+	/* The removals the follow-up asked for and the client did not do: grab
+	 * id (gint64 *) -> RemovalWait, when each is asked again (retry_removals()).
+	 * Kept in memory: a restart asks once more, and the day's limit, which
+	 * counts from the grab's closing, is the database's. */
+	GHashTable                 *removal_waits;	/* (hook_lock) */
 };
 
 /* An SQL statement with the module's table and column names put in:

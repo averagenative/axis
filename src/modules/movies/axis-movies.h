@@ -1883,6 +1883,11 @@ axis_movies_set_replace_hook(
 	gpointer             user_data
 );
 
+/* Forget the waits between asks for removals at the client, so that the next
+ * follow-up asks again at once (for tests). */
+void
+axis_movies_forget_removal_waits(AxisMovies *self);
+
 G_END_DECLS
 
 #endif /* AXIS_MOVIES_H */
