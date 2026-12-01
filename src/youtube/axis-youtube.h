@@ -316,6 +316,9 @@ axis_youtube_get_status(
  *   were not as it keeps them when they were last looked at
  * @AXIS_YOUTUBE_NOT_KNOWN: switched on, and yt-dlp's program and folders
  *   have not been looked at since the start
+ * @AXIS_YOUTUBE_NO_SANDBOX: switched on, and this machine lacks the file
+ *   system rules of the helpers' sandbox, without which yt-dlp is not run
+ *   unless the sandbox is off (axis_sandbox_youtube_problem())
  *
  * Why YouTube work cannot run although it is switched on, as
  * axis_youtube_get_trouble() can say it without a program or a disk.
@@ -327,7 +330,8 @@ typedef enum
 	AXIS_YOUTUBE_BOUND,
 	AXIS_YOUTUBE_NO_PROGRAM,
 	AXIS_YOUTUBE_FOLDERS,
-	AXIS_YOUTUBE_NOT_KNOWN
+	AXIS_YOUTUBE_NOT_KNOWN,
+	AXIS_YOUTUBE_NO_SANDBOX
 } AxisYoutubeTrouble;
 
 /**

@@ -1196,7 +1196,8 @@ test_helpers_page(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "kind-sandbox-layers");
 	assert_contains(reply.body, "kind-sandbox-profiles");
 	assert_contains(reply.body, "ffmpeg when it converts");
-	assert_contains(reply.body, "and /proc and /sys, which the drivers read");
+	assert_contains(reply.body, "GPU&#39;s render nodes (not its card nodes)");
+	assert_contains(reply.body, "Not /proc or /sys whole.");
 	if (support.landlock_abi > 0) {
 		g_autofree gchar *version = g_strdup_printf("Landlock version %d", support.landlock_abi);
 
@@ -1214,6 +1215,7 @@ test_helpers_page(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, ">the file system rules (Landlock)</td><td class=\"col-state\" data-label=\"Now\">"
 		"<span class=\"badge badge-failed\">Missing (required)</span>");
 	assert_contains(reply.body, "Missing here: taken away by a test.");
+	assert_contains(reply.body, "but yt-dlp, which is not run without the file system rules");
 	assert_lacks(reply.body, ">the file system rules (Landlock)</td><td class=\"col-state\" data-label=\"Now\">"
 		"<span class=\"badge badge-succeeded\">");
 	axis_test_reply_clear(&reply);

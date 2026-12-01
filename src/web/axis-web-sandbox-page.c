@@ -123,15 +123,20 @@ static const struct
 	  "entry, and what its kind adds below. Media reach it as files Axis opened, never by name." },
 	{ AXIS_SANDBOX_LAYER_SYSCALLS,
 	  "A helper cannot debug other processes, mount, load kernel modules, use keys, BPF, performance counters or "
-	  "io_uring, make namespaces, leave its process group, signal Axis, or (all but yt-dlp) make a socket." },
+	  "io_uring, make namespaces, change a file's mode, owner, attributes or times, change the limits or priority "
+	  "of another process, leave its process group, signal Axis, make a memory file it could run, or use a system "
+	  "call newer than the filter. ffprobe and ffmpeg signal no other process and make no socket; yt-dlp makes "
+	  "only TCP and UDP sockets over IP." },
 	{ AXIS_SANDBOX_LAYER_TCP,
 	  "yt-dlp connects only to the TCP ports it needs (DNS, and YouTube's or the proxy's); the others none." },
 	{ AXIS_SANDBOX_LAYER_UDP,
-	  "yt-dlp sends UDP to DNS alone; the others none." },
+	  "yt-dlp sends UDP to DNS alone (from a port the kernel picks); the others none." },
 	{ AXIS_SANDBOX_LAYER_DEVICE_CALLS,
 	  "A helper sends control calls only to the GPU's devices, and only when it converts on the GPU." },
 	{ AXIS_SANDBOX_LAYER_SCOPES,
-	  "A helper cannot signal a process outside its sandbox or reach an abstract socket." },
+	  "A helper cannot signal a process outside its sandbox or reach an abstract socket. Without it, the "
+	  "system-call filter still keeps every helper from signalling Axis, and ffprobe and ffmpeg from signalling "
+	  "anything but themselves; yt-dlp could signal other programs of Axis's user." },
 	{ AXIS_SANDBOX_LAYER_UNIX_SOCKETS,
 	  "A helper cannot connect to a local socket made outside its sandbox (such as a container runtime's)." }
 };
@@ -168,13 +173,17 @@ mode_card(
 	case AXIS_SANDBOX_OFF:
 		ADD(value, badge("Off", "badge-warn"));
 		ADD(value, text_node(" The helpers run without a sandbox: they can open every file the daemon's user can "
-			"read and use the network. The limits on time, memory, files and output stay."));
+			"read and use the network, yt-dlp too, which runs YouTube's JavaScript. The limits on time, memory, "
+			"files and output stay."));
 		break;
 	case AXIS_SANDBOX_BEST_EFFORT:
 	default:
 		ADD(value, badge("Best effort", missing == 0 ? "badge-succeeded" : "badge-warn"));
 		ADD(value, text_node(missing == 0 ?
 			" Every layer this machine offers is applied, and every required layer is here." :
+			(s->layers & AXIS_SANDBOX_LAYER_FILES) == 0 ?
+			" Every layer this machine offers is applied, and a helper runs whatever is missing, but yt-dlp, which "
+			"is not run without the file system rules: YouTube is held until they are here or the setting is off." :
 			" Every layer this machine offers is applied, and a helper runs whatever is missing."));
 		break;
 	}
@@ -225,7 +234,9 @@ mode_card(
 	ADD(table, body);
 	ADD(card, table);
 	ADD(card, paragraph("Required are no new privileges, the file system rules and the system-call filter. The "
-		"others add to them where this machine's Landlock has them. Read when Axis started."));
+		"others add to them where this machine's Landlock has them. yt-dlp is never run without the file system "
+		"rules, in best effort too. Where Landlock is older than version 3, the filter refuses opening a file to "
+		"read with truncation, which Landlock does not see there. Read when Axis started."));
 	return card;
 }
 
@@ -266,15 +277,18 @@ profiles_card(void)
 		"None.");
 	profile_row(body, "ffmpeg when it converts (on a worker, and in the checks)",
 		"The source, open; the system's programs and libraries. With a hardware encoder or decoder, also the "
-		"GPU's devices (/dev/dri, the NVIDIA devices), and /proc and /sys, which the drivers read.",
+		"GPU's render nodes (not its card nodes) and the NVIDIA devices, the GPU's own folders of /sys, and what "
+		"the drivers read: NVIDIA's entries of /proc and /sys, the lists of devices, modules and PCI devices. Not "
+		"/proc or /sys whole.",
 		"The converted file, open; its own scratch folder.",
 		"None.");
 	profile_row(body, "yt-dlp, and the ffmpeg and JavaScript runtime it starts",
 		"The system's programs and libraries; the name lookup settings and certificates of /etc; /proc (not other "
 		"programs' memory or environment); its home and settings folder, which Axis keeps empty.",
 		"The video's folder while it is fetched; its cache, which holds its temporary files too.",
-		"TCP to ports 443 and 80, or to the proxy's port alone when a proxy is set, and DNS. Where this machine's "
-		"Landlock is older than version 4, any port.");
+		"TCP to ports 443 and 80, or to the proxy's port alone when a proxy is set, and DNS over TCP and UDP, on "
+		"any address. Where this machine's Landlock is older than version 4, any TCP port, and older than 10, any "
+		"UDP port. Never run without the file system rules.");
 	ADD(table, body);
 	ADD(card, table);
 	ADD(card, paragraph("Each worker has its own setting, AXIS_WORKER_SANDBOX, and the Conversion workers page shows "

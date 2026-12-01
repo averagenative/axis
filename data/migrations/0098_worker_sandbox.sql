@@ -7,6 +7,11 @@
 -- of the worker protocol, comma-separated, each known word at most once.
 -- NULL until a worker of protocol 4 registers.  Three nullable columns on a
 -- table of a few rows: nothing is rewritten.
+--
+-- Comes after 0095_standing_conversion_runs.sql of the change
+-- standing-conversion-runs, which is merged first: on its own, this branch
+-- has no 0095 and the migration check refuses the gap.  If this branch is
+-- merged first, renumber this file to 0095 and run `make schema-manifest`.
 
 ALTER TABLE worker
 	ADD COLUMN sandbox_mode         text,

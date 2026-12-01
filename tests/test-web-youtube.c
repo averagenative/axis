@@ -48,6 +48,7 @@
 #include "import/axis-import.h"
 #include "jobs/axis-job-queue.h"
 #include "jobs/axis-job-registry.h"
+#include "probe/axis-sandbox.h"
 #include "web/axis-session-store.h"
 #include "web/axis-web.h"
 #include "web/axis-web-auth.h"
@@ -1772,8 +1773,9 @@ notices_now(Fixture *fx)
 /* Spec (attention): YouTube that cannot run (attention-missing-sources).  No
  * notice while it is switched off or paused; "Not working" while it is
  * switched on and the outbound binding holds it back, or yt-dlp is not where
- * its setting says; gone once a proxy is set, or once a look finds yt-dlp
- * again. */
+ * its setting says, or the helpers' sandbox lacks its file system rules;
+ * gone once a proxy is set, once a look finds yt-dlp again, or once the
+ * sandbox is off. */
 static void
 test_cannot_run(Fixture *fx, gconstpointer data)
 {
@@ -1837,6 +1839,31 @@ test_cannot_run(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&page);
 	found = notices_now(fx);
 	assert_lacks(found, "YouTube is switched on");
+
+	/* The helpers' sandbox without its file system rules: yt-dlp is not
+	 * run, in best effort too, and the page and the notice say why; off
+	 * runs it. */
+	{
+		AxisSandboxMode was = axis_sandbox_get_mode();
+		g_autofree gchar *unsandboxed = NULL;
+		g_autofree gchar *off_mode = NULL;
+
+		axis_sandbox_set_mode(AXIS_SANDBOX_BEST_EFFORT);
+		axis_sandbox_test_hide(AXIS_SANDBOX_LAYER_FILES);
+		unsandboxed = notices_now(fx);
+		assert_contains(unsandboxed, "YouTube is switched on, but Axis does not run yt-dlp: this machine lacks the "
+			"file system rules (Landlock) of the helper programs&#39; sandbox, and yt-dlp, which reaches the network "
+			"and runs YouTube&#39;s JavaScript, is never run without them.");
+		page = get_as(fx, fx->admin, "/admin/youtube");
+		assert_contains(page.body, "Axis does not run yt-dlp: this machine lacks the file system rules (Landlock) of "
+			"the helper programs&#39; sandbox (taken away by a test)");
+		axis_test_reply_clear(&page);
+		axis_sandbox_set_mode(AXIS_SANDBOX_OFF);
+		off_mode = notices_now(fx);
+		assert_lacks(off_mode, "YouTube is switched on");
+		axis_sandbox_test_hide(0);
+		axis_sandbox_set_mode(was);
+	}
 }
 
 /* Spec (downloaders): An address for another protocol */

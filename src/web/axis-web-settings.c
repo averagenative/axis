@@ -301,7 +301,8 @@ static const gchar *const log_level_labels[] = {
 
 static const gchar *const sandbox_choices[] = { "best_effort", "enforce", "off", NULL };
 static const gchar *const sandbox_labels[] = {
-	"Best effort: every layer this machine offers, and run the program whatever is missing",
+	"Best effort: every layer this machine offers, and run the program whatever is missing (never yt-dlp without "
+	"the file system rules)",
 	"Enforce: do not run a program without the required layers",
 	"Off: no sandbox, only the limits",
 	NULL
@@ -343,8 +344,10 @@ static const AxisSettingInfo setting_table[] = {
 		"How ffprobe, ffmpeg and yt-dlp are contained when Axis runs them on files and addresses that "
 		"someone else made: which files they may open, which system calls they may make, and whether they "
 		"may use the network. Best effort applies every layer this machine's kernel offers and runs the "
-		"program whatever is missing; Enforce does not run a program while a required layer is missing, "
-		"and says so under Needs attention. System, Helper programs shows what is applied. This applies to "
+		"program whatever is missing, except yt-dlp, which is never run without the file system rules; "
+		"Enforce does not run a program while a required layer is missing, and says so under Needs "
+		"attention; Off runs every program, yt-dlp too, without a sandbox. System, Helper programs shows "
+		"what is applied. This applies to "
 		"the daemon only: each worker takes its own (AXIS_WORKER_SANDBOX). A change applies to the next "
 		"program started and needs no restart.",
 		0, "best_effort",

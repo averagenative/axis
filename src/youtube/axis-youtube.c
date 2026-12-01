@@ -24,6 +24,7 @@
 #include "import/axis-import.h"
 #include "import/axis-import-name.h"
 #include "jobs/axis-job-lifecycle.h"
+#include "probe/axis-sandbox.h"
 #include "storage/axis-storage-error.h"
 #include "storage/axis-volume-guard.h"
 
@@ -653,6 +654,15 @@ bound_without_way(AxisYoutube *self)
 	return proxy == NULL || !axis_youtube_proxy_valid(proxy);
 }
 
+/* Whether the helpers' sandbox holds yt-dlp back (memory only). */
+static gboolean
+sandbox_missing(void)
+{
+	g_autofree gchar *problem = axis_sandbox_youtube_problem();
+
+	return problem != NULL;
+}
+
 /* What a look at yt-dlp's program and folders found, for
  * axis_youtube_get_trouble(). */
 static void
@@ -703,6 +713,15 @@ blocked_from(
 			"own connections, which the binding does not cover. Set a proxy for YouTube, or, when Axis runs in the "
 			"VPN container's network, switch on \"All of Axis's network goes through the VPN\", both in Settings "
 			"under YouTube.");
+	/* Fail closed: yt-dlp reaches the network and runs a site's
+	 * JavaScript, and is not run without the file system rules. */
+	{
+		g_autofree gchar *sandbox = axis_sandbox_youtube_problem();
+
+		if (sandbox != NULL)
+			return g_strdup_printf("Axis does not run yt-dlp: %s. System, Helper programs says what is missing and "
+				"why; setting sandbox.mode to off runs yt-dlp with no sandbox at all.", sandbox);
+	}
 	if (program == NULL)
 		return g_strdup("yt-dlp is not installed where the setting \"yt-dlp program\" says (youtube.ytdlp_path).");
 	return g_steal_pointer(&problem);
@@ -735,6 +754,11 @@ axis_youtube_get_trouble(
 		return TRUE;
 	if (bound_without_way(self)) {
 		*trouble = AXIS_YOUTUBE_BOUND;
+		return TRUE;
+	}
+	/* The sandbox, as the binding: it does not end by itself either. */
+	if (sandbox_missing()) {
+		*trouble = AXIS_YOUTUBE_NO_SANDBOX;
 		return TRUE;
 	}
 	if (paused)
@@ -949,8 +973,9 @@ axis_youtube_get_status(
 	status->bound = target.kind != AXIS_OUTBOUND_OFF;
 	/* yt-dlp is not run, even for its version, until YouTube is switched
 	 * on: before that, what the image's build recorded is shown.  And only
-	 * a caller that says so starts it: otherwise what it answered before. */
-	if (state.enabled && status->program != NULL)
+	 * a caller that says so starts it: otherwise what it answered before.
+	 * Nor while the sandbox holds it back (it would only be refused). */
+	if (state.enabled && status->program != NULL && !sandbox_missing())
 		status->version = ask ? ask_version(self, status->program) : kept_version(self, status->program);
 	if (status->version == NULL) {
 		g_autofree gchar *recorded = NULL;

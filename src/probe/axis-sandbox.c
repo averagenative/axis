@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <sched.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
@@ -28,6 +29,8 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include <netinet/in.h>
 
 #include <linux/audit.h>
 #include <linux/filter.h>
@@ -123,6 +126,106 @@ struct ll_net_port
 #define NEW_NAMESPACES (CLONE_NEWNS | CLONE_NEWCGROUP | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWUSER | \
                         CLONE_NEWPID | CLONE_NEWNET)
 
+#ifdef FILTER_ARCH
+/*
+ * From 424 on, a system call has the same number on every architecture.  The
+ * build's headers may be older than the kernels the helpers run on (the
+ * image's are Debian's), so the newer calls the filter names are written
+ * here: a call the headers lack would otherwise drop out of the deny list and
+ * be allowed on a newer kernel.
+ */
+#ifndef __NR_pidfd_send_signal
+#define __NR_pidfd_send_signal 424
+#endif
+#ifndef __NR_io_uring_setup
+#define __NR_io_uring_setup 425
+#endif
+#ifndef __NR_io_uring_enter
+#define __NR_io_uring_enter 426
+#endif
+#ifndef __NR_io_uring_register
+#define __NR_io_uring_register 427
+#endif
+#ifndef __NR_open_tree
+#define __NR_open_tree 428
+#endif
+#ifndef __NR_move_mount
+#define __NR_move_mount 429
+#endif
+#ifndef __NR_fsopen
+#define __NR_fsopen 430
+#endif
+#ifndef __NR_fsconfig
+#define __NR_fsconfig 431
+#endif
+#ifndef __NR_fsmount
+#define __NR_fsmount 432
+#endif
+#ifndef __NR_fspick
+#define __NR_fspick 433
+#endif
+#ifndef __NR_clone3
+#define __NR_clone3 435
+#endif
+#ifndef __NR_openat2
+#define __NR_openat2 437
+#endif
+#ifndef __NR_pidfd_getfd
+#define __NR_pidfd_getfd 438
+#endif
+#ifndef __NR_process_madvise
+#define __NR_process_madvise 440
+#endif
+#ifndef __NR_mount_setattr
+#define __NR_mount_setattr 442
+#endif
+#ifndef __NR_quotactl_fd
+#define __NR_quotactl_fd 443
+#endif
+#ifndef __NR_fchmodat2
+#define __NR_fchmodat2 452
+#endif
+#ifndef __NR_statmount
+#define __NR_statmount 457
+#endif
+#ifndef __NR_listmount
+#define __NR_listmount 458
+#endif
+#ifndef __NR_setxattrat
+#define __NR_setxattrat 463
+#endif
+#ifndef __NR_removexattrat
+#define __NR_removexattrat 466
+#endif
+#ifndef __NR_open_tree_attr
+#define __NR_open_tree_attr 467
+#endif
+#ifndef __NR_file_setattr
+#define __NR_file_setattr 469
+#endif
+#ifndef __NR_listns
+#define __NR_listns 470
+#endif
+
+/* The highest call the filter knows: rseq_slice_yield, Linux 7.2.  Every
+ * number above it is answered "not here" (ENOSYS), as an older kernel would:
+ * a call added later is refused until someone has looked at it, and a
+ * program that tries one falls back as it does on such a kernel. */
+#define FILTER_LAST_NR AXIS_SANDBOX_FILTER_LAST_NR
+#endif /* FILTER_ARCH */
+
+/* What the filter's argument checks compare with: the kernel's stable
+ * interface, written here for the same reason as Landlock's. */
+#define FILTER_MFD_NOEXEC_SEAL      0x0008u
+#define FILTER_IOPRIO_WHO_PROCESS   1u
+#define FILTER_IOPRIO_WHO_PGRP      2u
+#define FILTER_PRIO_PROCESS         0u
+#define FILTER_PRIO_PGRP            1u
+#define FILTER_FS_IOC_SETFLAGS      0x40086602u	/* _IOW('f', 2, long) */
+#define FILTER_FS_IOC32_SETFLAGS    0x40046602u	/* _IOW('f', 2, int) */
+#define FILTER_FS_IOC_FSSETXATTR    0x401c5820u	/* _IOW('X', 32, struct fsxattr) */
+#define FILTER_FS_IOC_ENABLE_VERITY 0x40806685u	/* _IOW('f', 133, struct fsverity_enable_arg) */
+
 /* Descriptors made here for the child stay at or above this, so that the
  * child's own descriptors (3, 4 and the extra ones from 5, axis-probe-run.h)
  * never land on one: GLib puts those in place over whatever has their
@@ -155,22 +258,43 @@ static gchar *refusal_last;	/* (refusal_lock) */
 
 #define FILTER_MAX 512
 
+/* The most instructions that compare with the helper's own process id. */
+#define FILTER_OWN_MAX 32
+
+/* What those instructions compare with until the child writes its own id
+ * in (filter_patch()): no process has it (Linux gives ids up to 4194304). */
+#define OWN_UNSET 0x7fffffffu
+
 typedef struct
 {
 	struct sock_filter code[FILTER_MAX];
 	guint              n;
 	gboolean           overflow;
-	struct sock_fprog  program;
+	guint              own[FILTER_OWN_MAX];	/* instructions whose k is the helper's id */
+	guint              n_own;
+	guint              own_group[FILTER_OWN_MAX];	/* those whose k is minus it: its process group */
+	guint              n_own_group;
 } Filter;
 
-static Filter filter_plain;	/* no network */
-static Filter filter_network;	/* yt-dlp's */
+/* Which sockets a filter lets a helper make. */
+typedef enum
+{
+	SOCKETS_NONE,	/* ffprobe, and ffmpeg on the processor */
+	SOCKETS_GPU,	/* ffmpeg on the GPU: local ones it cannot connect */
+	SOCKETS_NETWORK,	/* yt-dlp: TCP and UDP over IP */
+	N_SOCKETS
+} Sockets;
+
+/* [sockets][truncation ruled by Landlock]: for each kind of helper, and for
+ * a kernel whose Landlock rules truncation (ABI 3) or not. */
+static Filter filters[N_SOCKETS][2];
 static GOnce filter_once = G_ONCE_INIT;
 
 #ifdef FILTER_ARCH
 /* Refused with EPERM, whatever the arguments. */
 static const guint32 denied_calls[] = {
-	/* Another process's memory, descriptors or state. */
+	/* Another process's memory, descriptors or state.  pidfd_send_signal
+	 * names its process by a descriptor, which a filter cannot look into. */
 #ifdef __NR_ptrace
 	__NR_ptrace,
 #endif
@@ -180,18 +304,12 @@ static const guint32 denied_calls[] = {
 #ifdef __NR_process_vm_writev
 	__NR_process_vm_writev,
 #endif
-#ifdef __NR_process_madvise
 	__NR_process_madvise,
-#endif
 #ifdef __NR_kcmp
 	__NR_kcmp,
 #endif
-#ifdef __NR_pidfd_getfd
 	__NR_pidfd_getfd,
-#endif
-#ifdef __NR_pidfd_send_signal
 	__NR_pidfd_send_signal,
-#endif
 #ifdef __NR_migrate_pages
 	__NR_migrate_pages,
 #endif
@@ -211,36 +329,17 @@ static const guint32 denied_calls[] = {
 #ifdef __NR_chroot
 	__NR_chroot,
 #endif
-#ifdef __NR_move_mount
 	__NR_move_mount,
-#endif
-#ifdef __NR_open_tree
 	__NR_open_tree,
-#endif
-#ifdef __NR_open_tree_attr
 	__NR_open_tree_attr,
-#endif
-#ifdef __NR_fsopen
 	__NR_fsopen,
-#endif
-#ifdef __NR_fsconfig
 	__NR_fsconfig,
-#endif
-#ifdef __NR_fsmount
 	__NR_fsmount,
-#endif
-#ifdef __NR_fspick
 	__NR_fspick,
-#endif
-#ifdef __NR_mount_setattr
 	__NR_mount_setattr,
-#endif
-#ifdef __NR_listmount
 	__NR_listmount,
-#endif
-#ifdef __NR_statmount
 	__NR_statmount,
-#endif
+	__NR_listns,
 #ifdef __NR_unshare
 	__NR_unshare,
 #endif
@@ -272,15 +371,9 @@ static const guint32 denied_calls[] = {
 #ifdef __NR_userfaultfd
 	__NR_userfaultfd,
 #endif
-#ifdef __NR_io_uring_setup
 	__NR_io_uring_setup,
-#endif
-#ifdef __NR_io_uring_enter
 	__NR_io_uring_enter,
-#endif
-#ifdef __NR_io_uring_register
 	__NR_io_uring_register,
-#endif
 #ifdef __NR_keyctl
 	__NR_keyctl,
 #endif
@@ -305,9 +398,7 @@ static const guint32 denied_calls[] = {
 #ifdef __NR_quotactl
 	__NR_quotactl,
 #endif
-#ifdef __NR_quotactl_fd
 	__NR_quotactl_fd,
-#endif
 #ifdef __NR_swapon
 	__NR_swapon,
 #endif
@@ -361,6 +452,69 @@ static const guint32 denied_calls[] = {
 #ifdef __NR_truncate
 	__NR_truncate,
 #endif
+	/* A file's mode, owner, extended attributes and times, which Landlock
+	 * does not rule: by path they reach every file the daemon's user owns
+	 * (the library's folders, the secrets), and by descriptor the media a
+	 * helper is given to read.  No helper needs them: yt-dlp is run with
+	 * --no-mtime, and where it still sets a mode or a time (its cache's
+	 * files, a merged file's time) it carries on when refused.  The ones an
+	 * architecture lacks (arm64 has no chmod, chown, lchown, utime, utimes or
+	 * futimesat) are left out there. */
+#ifdef __NR_chmod
+	__NR_chmod,
+#endif
+#ifdef __NR_fchmod
+	__NR_fchmod,
+#endif
+#ifdef __NR_fchmodat
+	__NR_fchmodat,
+#endif
+	__NR_fchmodat2,
+#ifdef __NR_chown
+	__NR_chown,
+#endif
+#ifdef __NR_fchown
+	__NR_fchown,
+#endif
+#ifdef __NR_lchown
+	__NR_lchown,
+#endif
+#ifdef __NR_fchownat
+	__NR_fchownat,
+#endif
+#ifdef __NR_setxattr
+	__NR_setxattr,
+#endif
+#ifdef __NR_lsetxattr
+	__NR_lsetxattr,
+#endif
+#ifdef __NR_fsetxattr
+	__NR_fsetxattr,
+#endif
+	__NR_setxattrat,
+#ifdef __NR_removexattr
+	__NR_removexattr,
+#endif
+#ifdef __NR_lremovexattr
+	__NR_lremovexattr,
+#endif
+#ifdef __NR_fremovexattr
+	__NR_fremovexattr,
+#endif
+	__NR_removexattrat,
+#ifdef __NR_utime
+	__NR_utime,
+#endif
+#ifdef __NR_utimes
+	__NR_utimes,
+#endif
+#ifdef __NR_utimensat
+	__NR_utimensat,
+#endif
+#ifdef __NR_futimesat
+	__NR_futimesat,
+#endif
+	__NR_file_setattr,
 	/* Leaving the process group that a time limit kills whole. */
 #ifdef __NR_setsid
 	__NR_setsid,
@@ -370,23 +524,26 @@ static const guint32 denied_calls[] = {
 #endif
 };
 
-/* The calls whose first argument is the process to signal. */
-static const guint32 signal_calls[] = {
-#ifdef __NR_kill
-	__NR_kill,
-#endif
-#ifdef __NR_tkill
-	__NR_tkill,
-#endif
-#ifdef __NR_tgkill
-	__NR_tgkill,
-#endif
-#ifdef __NR_rt_sigqueueinfo
-	__NR_rt_sigqueueinfo,
-#endif
-#ifdef __NR_rt_tgsigqueueinfo
-	__NR_rt_tgsigqueueinfo,
-#endif
+/* ioctl() commands refused: pushing input into a terminal, and a file's
+ * inode flags (append-only, no-dump and the rest) and fs-verity, which
+ * would make a file of the library unchangeable, by descriptor. */
+static const guint32 denied_ioctls[] = {
+	TIOCSTI,
+	TIOCLINUX,
+	FILTER_FS_IOC_SETFLAGS,
+	FILTER_FS_IOC32_SETFLAGS,
+	FILTER_FS_IOC_FSSETXATTR,
+	FILTER_FS_IOC_ENABLE_VERITY
+};
+
+/* The calls whose first argument names a process (or a thread) and that
+ * change it: its limits, its scheduling. */
+static const guint32 self_calls[] = {
+	__NR_prlimit64,
+	__NR_sched_setscheduler,
+	__NR_sched_setparam,
+	__NR_sched_setattr,
+	__NR_sched_setaffinity
 };
 #endif /* FILTER_ARCH */
 
@@ -411,17 +568,133 @@ put(
 
 #define LOAD(f, offset)      put((f), BPF_LD | BPF_W | BPF_ABS, 0, 0, (offset))
 #define JEQ(f, value, t, e)  put((f), BPF_JMP | BPF_JEQ | BPF_K, (t), (e), (value))
+#define JSET(f, bits, t, e)  put((f), BPF_JMP | BPF_JSET | BPF_K, (t), (e), (bits))
 #define RET(f, value)        put((f), BPF_RET | BPF_K, 0, 0, (value))
 #define ERRNO(e)             (SECCOMP_RET_ERRNO | ((guint32)(e) & SECCOMP_RET_DATA))
 
 #ifdef FILTER_ARCH
+/* A comparison with the helper's own process id (or, @group, minus it),
+ * which the child writes in. */
+static void
+put_own(
+	Filter   *f,
+	guint8    jt,
+	guint8    jf,
+	gboolean  group
+){
+	guint *slots = group ? f->own_group : f->own;
+	guint *n = group ? &f->n_own_group : &f->n_own;
+
+	if (*n >= FILTER_OWN_MAX || f->n >= FILTER_MAX) {
+		f->overflow = TRUE;
+		return;
+	}
+	slots[(*n)++] = f->n;
+	JEQ(f, group ? (guint32)(-(gint32)OWN_UNSET) : OWN_UNSET, jt, jf);
+}
+
+/* Which processes an argument may name (target_rule()). */
+enum
+{
+	TARGET_ZERO = 1 << 0,	/* 0: the caller itself, or its own group */
+	TARGET_OWN = 1 << 1,	/* the helper's own process id */
+	TARGET_OWN_GROUP = 1 << 2,	/* minus it: the helper's process group */
+	TARGET_OTHERS = 1 << 3	/* any other positive id but the daemon's */
+};
+
+/*
+ * @nr is allowed when its argument @arg names one of @targets, else refused
+ * with EPERM.  The layout, after the comparison with @nr: the argument's
+ * load, a comparison for each target (each jumps to the allow), with
+ * TARGET_OTHERS a test of the sign and of @parent (each jumps to the
+ * refusal), the refusal, the allow.
+ */
+static void
+target_rule(
+	Filter  *f,
+	guint32  nr,
+	guint    arg,
+	guint    targets,
+	guint32  parent
+){
+	guint n = ((targets & TARGET_ZERO) != 0) + ((targets & TARGET_OWN) != 0) + ((targets & TARGET_OWN_GROUP) != 0);
+	guint extra = (targets & TARGET_OTHERS) != 0 ? 2 : 0;
+	guint allow = n + extra + 2;	/* places after the comparison with @nr */
+	guint refuse = allow - 1;
+	guint q = 1;
+
+	JEQ(f, nr, 0, (guint8)(allow + 1));
+	LOAD(f, ARG_LOW(arg));
+	if ((targets & TARGET_ZERO) != 0) {
+		JEQ(f, 0, (guint8)(allow - q - 1), 0);
+		q++;
+	}
+	if ((targets & TARGET_OWN) != 0) {
+		put_own(f, (guint8)(allow - q - 1), 0, FALSE);
+		q++;
+	}
+	if ((targets & TARGET_OWN_GROUP) != 0) {
+		put_own(f, (guint8)(allow - q - 1), 0, TRUE);
+		q++;
+	}
+	if ((targets & TARGET_OTHERS) != 0) {
+		/* A negative id is a process group, or everyone (-1). */
+		JSET(f, 0x80000000u, (guint8)(refuse - q - 1), 0);
+		q++;
+		JEQ(f, parent, (guint8)(refuse - q - 1), (guint8)(allow - q - 1));
+	}
+	RET(f, ERRNO(EPERM));
+	RET(f, SECCOMP_RET_ALLOW);
+}
+
+/* setpriority() and ioprio_set(): the helper's own process (0 or its id)
+ * or its own group, never all of a user's processes (the daemon's among
+ * them). */
+static void
+priority_rule(
+	Filter  *f,
+	guint32  nr,
+	guint32  which_process,
+	guint32  which_group
+){
+	JEQ(f, nr, 0, 8);
+	LOAD(f, ARG_LOW(0));
+	JEQ(f, which_process, 1, 0);
+	JEQ(f, which_group, 0, 3);
+	LOAD(f, ARG_LOW(1));
+	JEQ(f, 0, 2, 0);
+	put_own(f, 1, 0, FALSE);
+	RET(f, ERRNO(EPERM));
+	RET(f, SECCOMP_RET_ALLOW);
+}
+
+/* @nr opens a file with the flags in argument @arg: refused when they
+ * truncate a file opened only to read, which Landlock before ABI 3 lets
+ * through on any file it lets the helper read. */
+static void
+truncate_rule(
+	Filter  *f,
+	guint32  nr,
+	guint    arg
+){
+	JEQ(f, nr, 0, 5);
+	LOAD(f, ARG_LOW(arg));
+	JSET(f, O_TRUNC, 0, 2);
+	JSET(f, O_ACCMODE, 1, 0);
+	RET(f, ERRNO(EPERM));
+	RET(f, SECCOMP_RET_ALLOW);
+}
+
 static void
 build_filter(
 	Filter   *f,
-	gboolean  network,
-	guint32   parent,
-	guint32   group
+	Sockets   sockets,
+	gboolean  truncate_ruled,
+	guint32   parent
 ){
+	gboolean network = sockets == SOCKETS_NETWORK;
+	guint signal_others = network ? TARGET_OTHERS : 0;
+	guint m = G_N_ELEMENTS(denied_ioctls);
 	guint i;
 
 	memset(f, 0, sizeof(*f));
@@ -435,60 +708,137 @@ build_filter(
 	put(f, BPF_JMP | BPF_JGE | BPF_K, 0, 1, 0x40000000u);
 	RET(f, ERRNO(ENOSYS));
 #endif
+	/* A call newer than the filter: "not here". */
+	put(f, BPF_JMP | BPF_JGT | BPF_K, 0, 1, FILTER_LAST_NR);
+	RET(f, ERRNO(ENOSYS));
 	for (i = 0; i < G_N_ELEMENTS(denied_calls); i++) {
 		JEQ(f, denied_calls[i], 0, 1);
 		RET(f, ERRNO(EPERM));
 	}
-#ifdef __NR_clone3
 	/* Its flags are in memory, where a filter cannot look: "not here", so
 	 * that the C library falls back to clone(). */
 	JEQ(f, __NR_clone3, 0, 1);
 	RET(f, ERRNO(ENOSYS));
-#endif
 	/* clone(): a thread or a process, never a namespace. */
 	JEQ(f, __NR_clone, 0, 4);
 	LOAD(f, ARG_LOW(0));
-	put(f, BPF_JMP | BPF_JSET | BPF_K, 0, 1, NEW_NAMESPACES);
+	JSET(f, NEW_NAMESPACES, 0, 1);
 	RET(f, ERRNO(EPERM));
 	RET(f, SECCOMP_RET_ALLOW);
-	/* ioctl(): not the two that push input into a terminal. */
-	JEQ(f, __NR_ioctl, 0, 5);
+	/* ioctl(): not the commands above (compared as 32 bits, as the kernel
+	 * takes them). */
+	JEQ(f, __NR_ioctl, 0, (guint8)(m + 3));
 	LOAD(f, ARG_LOW(1));
-	JEQ(f, TIOCSTI, 1, 0);
-	JEQ(f, TIOCLINUX, 0, 1);
+	for (i = 0; i < m; i++)
+		JEQ(f, denied_ioctls[i], (guint8)(m - i), 0);
+	RET(f, SECCOMP_RET_ALLOW);
+	RET(f, ERRNO(EPERM));
+	/* personality(): asked (0xffffffff) or set to plain Linux (0), never
+	 * a flag such as switching off address randomisation for what it runs. */
+	JEQ(f, __NR_personality, 0, 5);
+	LOAD(f, ARG_LOW(0));
+	JEQ(f, 0, 2, 0);
+	JEQ(f, 0xffffffffu, 1, 0);
 	RET(f, ERRNO(EPERM));
 	RET(f, SECCOMP_RET_ALLOW);
-	/* No signal to the process that started it, its group, or everyone. */
-	for (i = 0; i < G_N_ELEMENTS(signal_calls); i++) {
-		JEQ(f, signal_calls[i], 0, 7);
-		LOAD(f, ARG_LOW(0));
-		JEQ(f, parent, 4, 0);
-		JEQ(f, (guint32)(-(gint32)parent), 3, 0);
-		JEQ(f, (guint32)(-(gint32)group), 2, 0);
-		JEQ(f, 0xffffffffu, 1, 0);
-		RET(f, SECCOMP_RET_ALLOW);
-		RET(f, ERRNO(EPERM));
+	/* memfd_create(): a memory file is on the kernel's internal mount,
+	 * which Landlock does not rule, so one that can be run would get past
+	 * the rule that a helper runs nothing from outside the system's
+	 * folders (by fexecve(), or by its /proc/self/fd path, which the C
+	 * library falls back to).  Only one sealed against running
+	 * (MFD_NOEXEC_SEAL, Linux 6.3) is made; any other is "not here", so
+	 * that a program falls back to a temporary file, as on a kernel
+	 * without memory files (libffi, Mesa). */
+	JEQ(f, __NR_memfd_create, 0, 4);
+	LOAD(f, ARG_LOW(1));
+	JSET(f, FILTER_MFD_NOEXEC_SEAL, 1, 0);
+	RET(f, ERRNO(ENOSYS));
+	RET(f, SECCOMP_RET_ALLOW);
+	/* Opening to read with O_TRUNC truncates, which Landlock rules from
+	 * ABI 3 only; openat2() keeps its flags in memory, so where Landlock
+	 * does not rule truncation it is "not here" (the C library and the
+	 * helpers use openat()). */
+#ifdef __NR_open
+	truncate_rule(f, __NR_open, 1);
+#endif
+	truncate_rule(f, __NR_openat, 2);
+	if (!truncate_ruled) {
+		JEQ(f, __NR_openat2, 0, 1);
+		RET(f, ERRNO(ENOSYS));
 	}
-	/* Sockets: none without the network; with it, local, IP and the
-	 * routing table's netlink (which the C library reads for name lookups). */
-	if (!network) {
+	/* Limits and scheduling: its own process only (0 or its own id; a
+	 * driver names its own process by its id), never the daemon's. */
+	for (i = 0; i < G_N_ELEMENTS(self_calls); i++)
+		target_rule(f, self_calls[i], 0, TARGET_ZERO | TARGET_OWN, parent);
+	priority_rule(f, __NR_setpriority, FILTER_PRIO_PROCESS, FILTER_PRIO_PGRP);
+	priority_rule(f, __NR_ioprio_set, FILTER_IOPRIO_WHO_PROCESS, FILTER_IOPRIO_WHO_PGRP);
+	/*
+	 * Signals: to itself, its own threads (by its own process id) and its
+	 * own process group, which holds everything it started (it cannot leave
+	 * it).  Never to everyone (-1) or another group.  A filter cannot tell
+	 * which other process is a helper's child: without the network (ffmpeg,
+	 * ffprobe) a helper signals no other process; yt-dlp signals the
+	 * programs it starts, and the JavaScript runtime and ffmpeg it starts
+	 * signal their own threads by their own ids, so its filter lets any
+	 * positive id through but the daemon's.  Landlock's signal scope (ABI
+	 * 6) is what keeps it from the rest.  tkill() names a thread with no
+	 * process: only its own main thread.
+	 */
+	target_rule(f, __NR_kill, 0, TARGET_ZERO | TARGET_OWN | TARGET_OWN_GROUP | signal_others, parent);
+	target_rule(f, __NR_tkill, 0, TARGET_OWN, parent);
+	target_rule(f, __NR_tgkill, 0, TARGET_OWN | signal_others, parent);
+	target_rule(f, __NR_rt_sigqueueinfo, 0, TARGET_OWN | signal_others, parent);
+	target_rule(f, __NR_rt_tgsigqueueinfo, 0, TARGET_OWN | signal_others, parent);
+	/* Sockets: none without the network.  On the GPU: a local stream or
+	 * sequenced socket may be made but connected to nothing (NVIDIA's
+	 * library makes one to look for its MPS server, and takes a refused
+	 * socket() for a broken system, while it goes on without the server
+	 * when the connect() is refused).  With the network: TCP and UDP over
+	 * IPv4 and IPv6 (Landlock's port rules cover those two and nothing
+	 * else: not MPTCP, SCTP, UDP-Lite, ping or raw sockets), and the
+	 * routing table's netlink (which the C library reads for name lookups);
+	 * no local socket (the C library's name service falls back without
+	 * one), but socketpair(), which only ever joins two ends of its own
+	 * (Python's asyncio and Node's child processes use it). */
+	if (sockets == SOCKETS_NONE) {
 		JEQ(f, __NR_socket, 0, 1);
 		RET(f, ERRNO(EACCES));
-	} else {
-		JEQ(f, __NR_socket, 0, 9);
+		JEQ(f, __NR_socketpair, 0, 1);
+		RET(f, ERRNO(EACCES));
+	} else if (sockets == SOCKETS_GPU) {
+		JEQ(f, __NR_socket, 0, 8);
 		LOAD(f, ARG_LOW(0));
-		JEQ(f, AF_UNIX, 6, 0);
-		JEQ(f, AF_INET, 5, 0);
-		JEQ(f, AF_INET6, 4, 0);
-		JEQ(f, AF_NETLINK, 0, 2);
+		JEQ(f, AF_UNIX, 0, 4);
+		LOAD(f, ARG_LOW(1));
+		put(f, BPF_ALU | BPF_AND | BPF_K, 0, 0, ~(guint32)(SOCK_CLOEXEC | SOCK_NONBLOCK));
+		JEQ(f, SOCK_SEQPACKET, 2, 0);
+		JEQ(f, SOCK_STREAM, 1, 0);
+		RET(f, ERRNO(EACCES));
+		RET(f, SECCOMP_RET_ALLOW);
+		JEQ(f, __NR_connect, 0, 1);
+		RET(f, ERRNO(EACCES));
+		JEQ(f, __NR_socketpair, 0, 1);
+		RET(f, ERRNO(EACCES));
+	} else {
+		JEQ(f, __NR_socket, 0, 16);
+		LOAD(f, ARG_LOW(0));
+		JEQ(f, AF_INET, 2, 0);
+		JEQ(f, AF_INET6, 1, 0);
+		JEQ(f, AF_NETLINK, 8, 10);
+		LOAD(f, ARG_LOW(1));
+		put(f, BPF_ALU | BPF_AND | BPF_K, 0, 0, ~(guint32)(SOCK_CLOEXEC | SOCK_NONBLOCK));
+		JEQ(f, SOCK_STREAM, 1, 0);
+		JEQ(f, SOCK_DGRAM, 0, 6);
+		LOAD(f, ARG_LOW(2));
+		JEQ(f, 0, 5, 0);
+		JEQ(f, IPPROTO_TCP, 4, 0);
+		JEQ(f, IPPROTO_UDP, 3, 2);
 		LOAD(f, ARG_LOW(2));
 		JEQ(f, 0, 1, 0);	/* NETLINK_ROUTE */
 		RET(f, ERRNO(EACCES));
 		RET(f, SECCOMP_RET_ALLOW);
 	}
 	RET(f, SECCOMP_RET_ALLOW);
-	f->program.len = (unsigned short)f->n;
-	f->program.filter = f->code;
 }
 #endif
 
@@ -497,62 +847,208 @@ build_filters(gpointer data)
 {
 #ifdef FILTER_ARCH
 	guint32 parent = (guint32)getpid();
-	guint32 group = (guint32)getpgrp();
+	guint sockets;
+	guint ruled;
 
-	build_filter(&filter_plain, FALSE, parent, group);
-	build_filter(&filter_network, TRUE, parent, group);
+	for (sockets = 0; sockets < N_SOCKETS; sockets++) {
+		for (ruled = 0; ruled < 2; ruled++)
+			build_filter(&filters[sockets][ruled], (Sockets)sockets, ruled != 0, parent);
+	}
 #endif
 	return NULL;
 }
 
-/* The filter for a profile, or NULL where none can be written. */
-static const struct sock_fprog *
-get_filter(gboolean network)
-{
+static Sockets
+sockets_of(
+	AxisSandboxProfile profile,
+	gboolean           devices
+){
+	if (profile == AXIS_SANDBOX_YOUTUBE)
+		return SOCKETS_NETWORK;
+	if (profile == AXIS_SANDBOX_CONVERT && devices)
+		return SOCKETS_GPU;
+	return SOCKETS_NONE;
+}
+
+/* The filter for a kind of helper, or NULL where none can be written. */
+static const Filter *
+get_filter(
+	Sockets  sockets,
+	gboolean truncate_ruled
+){
 	const Filter *f;
 
 	g_once(&filter_once, build_filters, NULL);
-	f = network ? &filter_network : &filter_plain;
+	f = &filters[sockets][truncate_ruled ? 1 : 0];
 	if (f->n == 0 || f->overflow)
 		return NULL;
-	return &f->program;
+	return f;
+}
+
+/* In the child: writes the helper's own process id into its copy of the
+ * filter.  Stores only. */
+static void
+filter_patch(
+	struct sock_filter *code,
+	guint               n,
+	const Filter       *f,
+	guint32             own
+){
+	guint i;
+
+	for (i = 0; i < f->n_own; i++) {
+		if (f->own[i] < n)
+			code[f->own[i]].k = own;
+	}
+	for (i = 0; i < f->n_own_group; i++) {
+		if (f->own_group[i] < n)
+			code[f->own_group[i]].k = (guint32)(-(gint32)own);
+	}
+}
+
+gpointer
+axis_sandbox_test_filter(
+	AxisSandboxProfile  profile,
+	gboolean            devices,
+	gboolean            truncate_ruled,
+	guint32             own,
+	guint              *length
+){
+	const Filter *f = get_filter(sockets_of(profile, devices), truncate_ruled);
+	struct sock_filter *code;
+
+	g_return_val_if_fail(length != NULL, NULL);
+
+	*length = 0;
+	if (f == NULL)
+		return NULL;
+	code = g_memdup2(f->code, f->n * sizeof(struct sock_filter));
+	filter_patch(code, f->n, f, own);
+	*length = f->n;
+	return code;
 }
 
 /* ── What the machine offers ────────────────────────────────────── */
 
-static const gchar *
-landlock_reason(gint error_number)
+/* "EPERM": an error's name, for the reasons below. */
+static gchar *
+errno_name(gint error_number)
 {
 	switch (error_number) {
 	case ENOSYS:
-		return "not in this kernel (Landlock needs Linux 5.13 or later, built with it)";
-	case EOPNOTSUPP:
-		return "in this kernel but switched off when it started (landlock is not in its lsm= list)";
+		return g_strdup("ENOSYS");
 	case EPERM:
+		return g_strdup("EPERM");
 	case EACCES:
-		return "refused by a system-call filter around Axis (a container runtime's seccomp profile that does not "
-			"know the Landlock calls)";
+		return g_strdup("EACCES");
+	case EOPNOTSUPP:
+		return g_strdup("EOPNOTSUPP");
 	case E2BIG:
-		return "refused: Axis already runs inside 16 Landlock sandboxes, the most there can be";
+		return g_strdup("E2BIG");
+	case EINVAL:
+		return g_strdup("EINVAL");
+	case ENOMEM:
+		return g_strdup("ENOMEM");
+	case EFAULT:
+		return g_strdup("EFAULT");
 	default:
-		return "not usable here";
+		return g_strdup_printf("error %d", error_number);
 	}
 }
 
-static const gchar *
-seccomp_reason(gint error_number)
+/* Whether Axis itself runs under a system-call filter (a container
+ * runtime's seccomp profile, a service manager's). */
+static gboolean
+filtered_already(void)
 {
+	return prctl(PR_GET_SECCOMP, 0, 0, 0, 0) == 2;
+}
+
+/* Whether the kernel's list of security modules names Landlock: 1 it does, 0
+ * it does not, -1 it cannot be read (securityfs is seldom mounted inside a
+ * container). */
+static gint
+landlock_listed(void)
+{
+	g_autofree gchar *text = NULL;
+	g_auto(GStrv) names = NULL;
+
+	if (!g_file_get_contents("/sys/kernel/security/lsm", &text, NULL, NULL))
+		return -1;
+	names = g_strsplit(g_strstrip(text), ",", -1);
+	return g_strv_contains((const gchar *const *)names, "landlock") ? 1 : 0;
+}
+
+/*
+ * Why Landlock is missing, with the error.  A container runtime's seccomp
+ * profile that does not know the Landlock calls answers them ENOSYS (Podman's
+ * containers-common) or EPERM (Docker's, older ones), so ENOSYS under a
+ * filter is not taken for a kernel without Landlock unless the kernel's list
+ * of security modules says so.
+ */
+static gchar *
+landlock_reason(gint error_number)
+{
+	g_autofree gchar *code = errno_name(error_number);
+
 	switch (error_number) {
-	case EINVAL:
-		return "not in this kernel (it needs CONFIG_SECCOMP_FILTER)";
+	case ENOSYS:
+		switch (landlock_listed()) {
+		case 1:
+			return g_strdup_printf("refused by the container's seccomp profile (%s; the kernel has Landlock)", code);
+		case 0:
+			return g_strdup_printf("not in this kernel (%s; Landlock needs Linux 5.13 or later, built with it)",
+				code);
+		default:
+			if (filtered_already())
+				return g_strdup_printf("refused by the container's seccomp profile or not in this kernel (%s)", code);
+			return g_strdup_printf("not in this kernel (%s; Landlock needs Linux 5.13 or later, built with it)",
+				code);
+		}
+	case EOPNOTSUPP:
+		return g_strdup_printf("in this kernel but switched off when it started (%s; landlock is not in its lsm= "
+			"list)", code);
 	case EPERM:
 	case EACCES:
-		return "refused by a system-call filter around Axis";
-	case ENOMEM:
-		return "refused: there are too many filters around Axis already";
+		return g_strdup_printf("refused by the container's seccomp profile or another system-call filter around Axis "
+			"(%s)", code);
+	case E2BIG:
+		return g_strdup_printf("refused: Axis already runs inside 16 Landlock sandboxes, the most there can be (%s)",
+			code);
 	default:
-		return "not usable here";
+		return g_strdup_printf("not usable here (%s)", code);
 	}
+}
+
+static gchar *
+seccomp_reason(gint error_number)
+{
+	g_autofree gchar *code = errno_name(error_number);
+
+	switch (error_number) {
+	case EINVAL:
+		return g_strdup_printf("not in this kernel (%s; it needs CONFIG_SECCOMP_FILTER)", code);
+	case ENOSYS:
+		return g_strdup_printf("refused by the container's seccomp profile or not in this kernel (%s)", code);
+	case EPERM:
+	case EACCES:
+		return g_strdup_printf("refused by the container's seccomp profile or another system-call filter around Axis "
+			"(%s)", code);
+	case ENOMEM:
+		return g_strdup_printf("refused: there are too many filters around Axis already (%s)", code);
+	default:
+		return g_strdup_printf("not usable here (%s)", code);
+	}
+}
+
+/* Keeps @reason as the support's reason, for as long as the process runs. */
+static void
+set_reason(
+	const gchar **slot,
+	gchar        *reason
+){
+	g_free((gchar *)*slot);
+	*slot = reason;
 }
 
 static guint
@@ -604,12 +1100,20 @@ read_all(
 static void
 trial(AxisSandboxSupport *s)
 {
-	const struct sock_fprog *filter = s->seccomp ? get_filter(FALSE) : NULL;
+	const Filter *f = s->seccomp ? get_filter(SOCKETS_NONE, s->landlock_abi >= 3) : NULL;
+	struct sock_fprog program;
+	struct sock_fprog *filter = NULL;
 	gint answers[3] = { 0, 0, 0 };
 	gint fds[2];
 	gint ruleset = -1;
 	pid_t pid;
 
+	if (f != NULL) {
+		/* As in a run, less its own id (the trial's child signals nobody). */
+		program.len = (unsigned short)f->n;
+		program.filter = (struct sock_filter *)f->code;
+		filter = &program;
+	}
 	if (s->landlock_abi > 0) {
 		struct ll_ruleset_attr attr;
 
@@ -617,7 +1121,7 @@ trial(AxisSandboxSupport *s)
 		attr.handled_access_fs = LL_FS_READ_FILE;
 		ruleset = (gint)syscall(SYS_landlock_create_ruleset, &attr, sizeof(guint64), 0);
 		if (ruleset < 0) {
-			s->landlock_problem = landlock_reason(errno);
+			set_reason(&s->landlock_problem, landlock_reason(errno));
 			s->landlock_abi = 0;
 		}
 	}
@@ -655,11 +1159,11 @@ trial(AxisSandboxSupport *s)
 		s->no_new_privs = FALSE;
 	if (answers[1] != 0 && s->landlock_abi > 0) {
 		s->landlock_abi = 0;
-		s->landlock_problem = landlock_reason(answers[1]);
+		set_reason(&s->landlock_problem, landlock_reason(answers[1]));
 	}
 	if (answers[2] != 0 && s->seccomp) {
 		s->seccomp = FALSE;
-		s->seccomp_problem = seccomp_reason(answers[2]);
+		set_reason(&s->seccomp_problem, seccomp_reason(answers[2]));
 	}
 }
 
@@ -674,14 +1178,14 @@ detect(gpointer data)
 	s->no_new_privs_inherited = prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1;
 	abi = syscall(SYS_landlock_create_ruleset, NULL, 0, LL_CREATE_RULESET_VERSION);
 	if (abi < 0) {
-		s->landlock_problem = landlock_reason(errno);
+		set_reason(&s->landlock_problem, landlock_reason(errno));
 		abi = 0;
 	}
 	s->landlock_abi = (gint)MIN(abi, 255);
 #ifdef FILTER_ARCH
 	s->seccomp = TRUE;
 #else
-	s->seccomp_problem = "not written for this processor architecture (only x86-64 and ARM64)";
+	set_reason(&s->seccomp_problem, g_strdup("not written for this processor architecture (only x86-64 and ARM64)"));
 #endif
 	trial(s);
 
@@ -948,8 +1452,25 @@ axis_sandbox_describe(void)
 	if (m == AXIS_SANDBOX_ENFORCE && (AXIS_SANDBOX_REQUIRED & ~s.layers) != 0)
 		g_string_append(out, "; no helper program is run until they are");
 	else if (m == AXIS_SANDBOX_BEST_EFFORT && (AXIS_SANDBOX_REQUIRED & ~s.layers) != 0)
-		g_string_append(out, "; helper programs run without them");
+		g_string_append(out, (s.layers & AXIS_SANDBOX_LAYER_FILES) == 0 ?
+			"; helper programs run without them, except yt-dlp, which is not run without the file system rules" :
+			"; helper programs run without them");
 	return g_string_free(out, FALSE);
+}
+
+gchar *
+axis_sandbox_youtube_problem(void)
+{
+	AxisSandboxSupport s;
+
+	if (axis_sandbox_get_mode() == AXIS_SANDBOX_OFF)
+		return NULL;
+	axis_sandbox_get_support(&s);
+	if ((s.layers & AXIS_SANDBOX_LAYER_FILES) != 0)
+		return NULL;
+	return g_strdup_printf("this machine lacks the file system rules (Landlock) of the helper programs' sandbox (%s), "
+		"and yt-dlp, which reaches the network and runs YouTube's JavaScript, is never run without them, in best "
+		"effort too", missing_reason(&s, AXIS_SANDBOX_LAYER_FILES));
 }
 
 gboolean
@@ -1028,7 +1549,9 @@ struct _AxisSandboxRun
 	gint                     ruleset;	/* -1: none */
 	guint64                  proc_access;	/* what /proc/self gets, added in the child */
 	gboolean                 no_new_privs;
-	const struct sock_fprog *filter;	/* NULL: none */
+	const Filter            *filter;	/* NULL: none */
+	struct sock_filter      *code;	/* this run's copy of it, which the child completes */
+	struct sock_fprog        program;	/* the copy, as the kernel takes it */
 	gint                     status[2];	/* the child writes a failed step to [1] */
 	guint                    layers;
 };
@@ -1162,9 +1685,56 @@ static const gchar *const system_files[] = { "/etc/ld.so.cache", "/etc/ld.so.pre
 	"/dev/zero", "/dev/urandom", "/dev/random", "/proc/cpuinfo", "/proc/meminfo", "/proc/stat",
 	"/sys/devices/system/cpu", "/sys/devices/system/node" };
 
-/* What a hardware encoder's driver reads, besides /proc and /sys. */
+/* What a hardware encoder's driver reads besides its devices and the GPU's
+ * own folders of /sys (allow_gpu_devices()), as traced for NVENC (libcuda)
+ * and VA-API (libva, libdrm, Intel's iHD): the driver's settings in /etc;
+ * NVIDIA's parameters, the major numbers (for its capability devices), the
+ * loaded modules and the lowest address a mapping may take, in /proc; the
+ * memory block size, the PCI bus's list, the DRM nodes' list and NVIDIA's
+ * modules, in /sys.  Never /proc or /sys whole. */
 static const gchar *const driver_files[] = { "/etc/nvidia", "/etc/OpenCL", "/etc/vulkan", "/etc/glvnd", "/etc/egl",
-	"/etc/drirc", "/etc/libva.conf" };
+	"/etc/drirc", "/etc/libva.conf", "/proc/driver/nvidia", "/proc/devices", "/proc/modules",
+	"/proc/sys/vm/mmap_min_addr", "/sys/devices/system/memory", "/sys/bus/pci", "/sys/class/drm" };
+
+/* The folder of /sys of each GPU (its PCI device's), which libdrm and the
+ * drivers read through /sys/dev/char and /sys/bus/pci: the render nodes'
+ * devices, and the devices the NVIDIA driver holds.  Landlock looks at the
+ * path a link leads to, so the device's own folder is what is given. */
+static void
+allow_gpu_devices(Rules *r)
+{
+	static const struct
+	{
+		const gchar *dir;
+		const gchar *prefix;
+		const gchar *below;
+	} sources[] = {
+		{ "/sys/class/drm", "renderD", "device" },
+		{ "/sys/bus/pci/drivers/nvidia", "0", NULL }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(sources); i++) {
+		GDir *listing = g_dir_open(sources[i].dir, 0, NULL);
+		const gchar *name;
+
+		if (listing == NULL)
+			continue;
+		while ((name = g_dir_read_name(listing)) != NULL) {
+			g_autofree gchar *link = NULL;
+			g_autofree gchar *real = NULL;
+
+			if (!g_str_has_prefix(name, sources[i].prefix))
+				continue;
+			link = g_build_filename(sources[i].dir, name, sources[i].below, NULL);
+			real = realpath(link, NULL);
+			if (real != NULL && g_str_has_prefix(real, "/sys/devices/"))
+				(void)allow_path(r, real, READ_ONLY, FALSE);
+			free(g_steal_pointer(&real));
+		}
+		g_dir_close(listing);
+	}
+}
 
 /* What yt-dlp, Python and the JavaScript runtime read of /etc: name lookups,
  * certificates, users (for a home folder), file types. */
@@ -1251,12 +1821,16 @@ build_ruleset(
 		goto failed;
 
 	if (spec->profile == AXIS_SANDBOX_CONVERT && spec->devices) {
-		(void)allow_path(&r, "/dev/dri", DEVICE, FALSE);
+		/* The render nodes, never the card nodes (which can take a
+		 * display, and which VA-API does not open), and /dev/dri itself to
+		 * list (libdrm does); every NVIDIA device node. */
+		(void)allow_path(&r, "/dev/dri", LL_FS_READ_DIR, FALSE);
+		allow_named(&r, "/dev/dri", "renderD", DEVICE);
 		allow_named(&r, "/dev", "nvidia", DEVICE);
-		(void)allow_path(&r, "/proc", READ_ONLY, FALSE);
-		(void)allow_path(&r, "/sys", READ_ONLY, FALSE);
 		for (i = 0; i < G_N_ELEMENTS(driver_files); i++)
 			(void)allow_path(&r, driver_files[i], READ_ONLY, FALSE);
+		allow_named(&r, "/sys/module", "nvidia", READ_ONLY);
+		allow_gpu_devices(&r);
 	}
 
 	if (spec->profile == AXIS_SANDBOX_YOUTUBE) {
@@ -1282,7 +1856,13 @@ build_ruleset(
 			if (!allow_port(&r, LL_NET_CONNECT_TCP, 53))
 				goto failed;
 		}
-		if ((layers & AXIS_SANDBOX_LAYER_UDP) != 0 && !allow_port(&r, LL_NET_CONNECT_SEND_UDP, 53))
+		/* UDP to 53, and the bind to an ephemeral port that the kernel
+		 * makes for an unbound socket on its first connect() or send
+		 * (the C library's resolver connects its socket): with both UDP
+		 * rights handled, that bind is ruled too, and port 0 is "any
+		 * ephemeral port", never a chosen one. */
+		if ((layers & AXIS_SANDBOX_LAYER_UDP) != 0 &&
+		    (!allow_port(&r, LL_NET_CONNECT_SEND_UDP, 53) || !allow_port(&r, LL_NET_BIND_UDP, 0)))
 			goto failed;
 	}
 	return TRUE;
@@ -1344,6 +1924,11 @@ axis_sandbox_run_prepare(
 		g_string_free(names, TRUE);
 		return refuse(NULL, refusal, problem);
 	}
+	/* yt-dlp reaches the network and runs a site's JavaScript: never
+	 * without the file system rules, in best effort too. */
+	if (spec->profile == AXIS_SANDBOX_YOUTUBE && (s.layers & AXIS_SANDBOX_LAYER_FILES) == 0)
+		return refuse(NULL, refusal, g_strdup_printf("yt-dlp is never run without the file system rules (Landlock), "
+			"which this machine lacks: %s", missing_reason(&s, AXIS_SANDBOX_LAYER_FILES)));
 
 	run = g_new0(AxisSandboxRun, 1);
 	run->ruleset = -1;
@@ -1360,9 +1945,14 @@ axis_sandbox_run_prepare(
 	    !build_ruleset(run, spec, argv, working_directory, s.landlock_abi, s.layers, &problem))
 		return refuse(run, refusal, problem);
 	if ((s.layers & AXIS_SANDBOX_LAYER_SYSCALLS) != 0) {
-		run->filter = get_filter(spec->profile == AXIS_SANDBOX_YOUTUBE);
+		run->filter = get_filter(sockets_of(spec->profile, spec->devices),
+			(s.layers & AXIS_SANDBOX_LAYER_FILES) != 0 && s.landlock_abi >= 3);
 		if (run->filter == NULL)
 			return refuse(run, refusal, g_strdup("its system-call filter could not be written"));
+		/* The child writes its own process id into this copy. */
+		run->code = g_memdup2(run->filter->code, run->filter->n * sizeof(struct sock_filter));
+		run->program.len = (unsigned short)run->filter->n;
+		run->program.filter = run->code;
 	}
 	return run;
 }
@@ -1408,8 +1998,13 @@ axis_sandbox_run_enter(const AxisSandboxRun *run)
 		if (syscall(SYS_landlock_restrict_self, run->ruleset, 0) != 0)
 			report(run, STEP_LANDLOCK, errno);
 	}
-	if (run->filter != NULL && prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, run->filter, 0, 0) != 0)
-		report(run, STEP_FILTER, errno);
+	if (run->filter != NULL) {
+		/* Its own process id, which is also its process group's
+		 * (axis-probe-run.c made it a group leader). */
+		filter_patch(run->code, run->program.len, run->filter, (guint32)getpid());
+		if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &run->program, 0, 0) != 0)
+			report(run, STEP_FILTER, errno);
+	}
 }
 
 void
@@ -1475,5 +2070,6 @@ axis_sandbox_run_free(AxisSandboxRun *run)
 	axis_sandbox_run_started(run);
 	if (run->status[0] >= 0)
 		close(run->status[0]);
+	g_free(run->code);
 	g_free(run);
 }

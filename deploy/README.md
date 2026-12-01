@@ -239,6 +239,7 @@ interface and kept in the database.
 | `AXIS_TVDB_PIN` / `_FILE` | none | TheTVDB's subscriber PIN, only for a user-supported key. Use the `_FILE` form. |
 | `AXIS_LOG_LEVEL` | `info` | `debug`, `info`, `warning` or `error` |
 | `AXIS_LOG_FORMAT` | `text` | `json`: one JSON object per line ([Logs](#logs)) |
+| `AXIS_CORE_DUMPS` | not set | `1`: `axisd` (and an `axis-worker` given it) stays dumpable, so that the kernel can write a core dump of it ([When a program crashes](#when-a-program-crashes)). Without it, no other process of its user can read its memory. |
 | `AXIS_LISTEN_HOST`, `AXIS_LISTEN_PORT` | `0.0.0.0`, `7800` in the image | Where it listens |
 | `AXIS_DATA_DIR` | `/var/lib/axis` | Its data directory ([below](#the-data-directory)) |
 | `AXIS_OUTBOUND_BIND` | none | The interface (`tun0`, `wg0`) or local address Axis's outbound connections are tied to ([VPN](#sending-axiss-traffic-through-a-vpn)) |
@@ -975,8 +976,13 @@ capability or user namespace:
   ffprobe writes nothing; an encode writes its own scratch folder; yt-dlp
   writes the video's folder and its cache;
 - a system-call filter (seccomp): no debugging of other processes, no mounts,
-  kernel modules, keys, BPF or io_uring, no new namespaces, no leaving its
-  process group, no signal to Axis, and no socket at all except for yt-dlp;
+  kernel modules, keys, BPF or io_uring, no new namespaces, no change to a
+  file's mode, owner, extended attributes, times or inode flags, no change to
+  the limits or priority of another process, no leaving its process group,
+  no signal to Axis (ffprobe and ffmpeg signal nothing but themselves), no
+  memory file that could be run, no system call newer than the filter, and
+  no socket at all except for yt-dlp, which makes only TCP and UDP sockets
+  over IP;
 - where the kernel's Landlock is new enough: yt-dlp connects only to ports
   443 and 80, or to its proxy's port alone, and to DNS (Landlock 4 for TCP,
   10 for UDP), device control calls only to the GPU (5), and no signal or
@@ -988,12 +994,16 @@ The limits on time, memory, files and output that Axis always set stay.
 **Settings**:
 
 - **Best effort** (`best_effort`, the default): every layer the machine
-  offers, and the program runs whatever is missing.
+  offers, and the program runs whatever is missing. The one exception is
+  yt-dlp: it reaches the network and runs YouTube's JavaScript, so Axis does
+  not run it without the file system rules. YouTube is then held, with a
+  notice that says why, until the machine has them or the setting is off.
 - **Enforce** (`enforce`): a program is not run while a required layer (no
   new privileges, the file system rules, the system-call filter) is
   missing. Nothing is probed, converted or fetched from YouTube until the
   machine has them; a notice under **Needs attention** says so.
-- **Off** (`off`): no sandbox, only the limits.
+- **Off** (`off`): no sandbox, only the limits. yt-dlp runs too. The
+  **Helper programs** page shows this as a warning.
 
 A worker has its own: `AXIS_WORKER_SANDBOX` (`sandbox` in its file), with the
 same three values and the same default. The **Conversion workers** page
@@ -1021,33 +1031,76 @@ reason for each one missing, and what each program may do.
 
 **When a layer is missing.** The page and the log say why:
 
-- "not in this kernel": the kernel is older than 5.13 or built without
-  Landlock. Upgrade the kernel, or run Axis on a machine that has it.
-- "switched off when it started": add `landlock` to the kernel's `lsm=`
-  boot parameter (keep the others it lists).
-- "refused by a system-call filter around Axis": the container runtime's
-  seccomp profile does not know the Landlock calls. Upgrade the runtime, or
-  give the container a profile that allows them (Docker and Podman:
-  `--security-opt seccomp=PROFILE.json`, the runtime's own default with the
-  three calls added; Kubernetes: a `Localhost` seccomp profile). Do not use
+- "not in this kernel (ENOSYS ...)": the kernel is older than 5.13 or
+  built without Landlock. Upgrade the kernel, or run Axis on a machine that
+  has it.
+- "switched off when it started (EOPNOTSUPP ...)": add `landlock` to the
+  kernel's `lsm=` boot parameter (keep the others it lists).
+- "refused by the container's seccomp profile", with the error (ENOSYS or
+  EPERM): the container runtime's seccomp profile does not know the Landlock
+  calls. Some runtimes answer an unknown call ENOSYS, as a kernel without it
+  would, so when Axis cannot tell the two apart (it runs under a filter and
+  cannot read `/sys/kernel/security/lsm`), it says "refused by the
+  container's seccomp profile or not in this kernel". Run `cat
+  /sys/kernel/security/lsm` on the host: if it lists `landlock`, the
+  profile is the cause. Upgrade the runtime, or give the container a profile
+  that allows the calls (Docker and Podman: `--security-opt
+  seccomp=PROFILE.json`, the runtime's own default with the three calls
+  added; Kubernetes: a `Localhost` seccomp profile). Do not use
   `seccomp=unconfined` for this: it removes the runtime's own filter.
 
-Until then, best effort runs the programs with what there is, and says so.
-Enforce does not run them.
+Until then, best effort runs ffprobe and ffmpeg with what there is, and
+says so, and holds YouTube. Enforce runs none of them.
 
-**A GPU.** An encode with NVENC or VA-API may also open `/dev/dri` and the
-NVIDIA device nodes, and reads `/proc` and `/sys` whole, which the drivers
-need. Nothing else changes for it. A software encode never sees the GPU. If
-a hardware encoder stops working under the sandbox, the worker's capability
+**A GPU.** An encode with NVENC or VA-API may also open the render nodes
+of `/dev/dri` (not the card nodes) and the NVIDIA device nodes, and read
+what the drivers read: the GPU's own folder of `/sys`, NVIDIA's entries of
+`/proc` and `/sys`, and the lists of devices, modules and PCI devices. It
+may make a local socket, which NVIDIA's library needs to look for its MPS
+server, but not connect it. Nothing else changes for it: not `/proc` or
+`/sys` whole, no network. A software encode never sees the GPU. If a
+hardware encoder stops working under the sandbox, the worker's capability
 check, which runs under the same sandbox, finds it not usable and the
 **Conversion workers** page says why; `AXIS_WORKER_SANDBOX=off` on that
-worker shows whether the sandbox is the cause. Please report what the
-driver needed.
+worker shows whether the sandbox is the cause. Report what the driver
+needed. NVIDIA's MPS server is not reachable from the sandbox, so a CUDA
+client cannot use it.
+
+**What the sandbox does not stop.** A program that a crafted file or page
+takes over can still do these things:
+
+- yt-dlp may connect to ports 443 and 80 (or the proxy's port) and to DNS
+  on any address: the internet, your own network, a reverse proxy, and in a
+  cloud Kubernetes cluster the metadata address 169.254.169.254. Set
+  **Proxy for YouTube**, and give Axis an egress NetworkPolicy that blocks
+  the metadata address. Where Landlock is older than version 4, yt-dlp may
+  connect to any TCP port, and older than 10, to any UDP port.
+- yt-dlp's cache is written by each run and read by the next, so a run that
+  was taken over can leave code there for the next one. The next run is
+  sandboxed the same way.
+- yt-dlp and a GPU encode read parts of `/proc`: yt-dlp sees the process
+  list, the command lines and the network tables. No helper reads another
+  process's memory or environment.
+- Where Landlock is older than version 6, yt-dlp may signal programs of
+  Axis's user other than Axis itself, and reach abstract sockets; older than
+  9, it is the filter alone that keeps it from local sockets.
+- A system call that a kernel adds later is refused as "not here" until the
+  filter knows it, which a program takes as an older kernel.
+- A program may still use as much processor time and memory as its limits
+  allow, and fill its own scratch folder.
+
+**Not dumpable.** `axisd` and `axis-worker` make themselves not dumpable
+when they start, as `axis-portal` does: no other process of their user,
+a helper program among them, can trace them or read their memory,
+environment or descriptors in `/proc`. That also means the kernel writes no
+core dump of them. To keep core dumps, see
+[When a program crashes](#when-a-program-crashes).
 
 What has run: the sandbox's own tests and every test that runs a helper,
-with the sandbox enforced, on Linux 7.2 (Landlock 10) outside a container.
-Not run: an NVENC or VA-API encode, a real YouTube fetch, Docker's and
-Kubernetes' default profiles, an older kernel and ARM64.
+with the sandbox enforced, on Linux 7.2 (Landlock 10) outside a container,
+including NVENC and VA-API test encodes (`make check-hwenc`). Not run: a real
+YouTube fetch, Docker's and Kubernetes' default profiles, an older kernel
+and ARM64.
 
 ## The request portal
 
@@ -1587,6 +1640,11 @@ container. To keep core dumps of Axis:
    owned by the user Axis runs as.
 3. Leave the core size limit unlimited (`ulimits: core: -1` in Compose;
    Docker's default already is, Podman's may not be).
+4. Set `AXIS_CORE_DUMPS=1` in the environment of `axisd` and `axis-worker`.
+   Without it, each makes itself not dumpable when it starts, so that no
+   other process of its user can read its memory, and the kernel writes no
+   core dump of a process that is not dumpable. With it, the log says so at
+   start. `axis-portal` never writes one.
 
 A core dump holds everything the program had in memory: session secrets, API
 keys, the database password. Keep that directory as private as the secrets

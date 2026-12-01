@@ -49,4 +49,17 @@
 
 - [x] 7.1 Under the sanitizers on Linux 7.2 (Landlock ABI 10, seccomp): `test-sandbox`, `test-probe-run`, `test-worker-proto`, `test-youtube-unit`, and against the database `test-db-schema`, `test-worker-api`, `test-web-attention`, `test-web-settings`, `test-probe-job`, `test-import`, `test-import-mounts`, `test-tv`, `test-tv-numbering`, `test-web-imports`, `test-estimate-sample`, `test-convert-caps`, `test-convert-real`, `test-web-youtube`, `test-web-tv-youtube`, `test-worker-process`, `test-worker-sample`, `test-worker-stuck`, `test-worker-hung`, `test-worker-daemon`, `test-worker-load`, `test-daemon-stop`, `test-conversion`; `fuzz-worker-request` and `fuzz-worker-response` built with clang, the first run for 20 seconds; with the Landlock step and then the filter switched off in the child, `test-sandbox` fails; `make check-made-up check-portal-review`
 - [ ] 7.2 Not done here: the four gates, the image build (`make test` inside it runs the tests under the build's own seccomp profile), `make check-container`, `make check-examples`
-- [ ] 7.3 Not done: an NVENC or VA-API encode under the sandbox (`make check-hwenc` on a machine whose GPU is free); a real yt-dlp fetch from YouTube under the sandbox (only the stand-in ran); Docker's and Kubernetes' default seccomp profiles; a kernel without Landlock or older than ABI 4, 5 or 6; ARM64
+- [ ] 7.3 Not done: a real yt-dlp fetch from YouTube under the sandbox (only the stand-in ran); Docker's and Kubernetes' default seccomp profiles; a kernel without Landlock or older than ABI 4, 5 or 6; ARM64. (NVENC and VA-API test encodes ran under it after the review, 8.8.)
+
+## 8. From the security review (2026-11-30)
+
+- [x] 8.1 The filter refuses a file's mode, owner, extended attributes, times and inode flags (21 calls, three control calls and fs-verity) in every profile, with the newer calls' numbers written where the headers lack them
+- [x] 8.2 yt-dlp's name lookups: the bind to an ephemeral UDP port, where Landlock rules UDP
+- [x] 8.3 Sockets by kind: yt-dlp's TCP and UDP over IP, routing netlink and `socketpair` only; none for ffprobe and a software encode; a local socket that cannot be connected for a GPU encode (NVIDIA's library needs it)
+- [x] 8.4 Limits and scheduling on the helper's own process only; never every process of a user
+- [x] 8.5 Signals: the helper's own process, threads and group; never the daemon, its group or everyone; no other process for ffprobe and ffmpeg; the child writes its id into its copy of the filter
+- [x] 8.6 yt-dlp never runs without the file system rules (the "YouTube cannot run" notice says why); `axisd` and `axis-worker` are not dumpable unless `AXIS_CORE_DUMPS=1`; the reasons name the error, and ENOSYS under a filter is not taken for the kernel's
+- [x] 8.7 ENOSYS above the highest call the filter knows; personality; memory files that could be run; `O_TRUNC` to read and `openat2` below ABI 3
+- [x] 8.8 The GPU's devices and files by trace: render nodes, NVIDIA nodes, the GPUs' own folders of `/sys`, the drivers' entries of `/proc` and `/sys`; NVENC and VA-API test encodes run enforced
+- [x] 8.9 `setsid` tried in a child; an attempt for each rule, run without the sandbox first; the filter's program run on calls no test makes; each attempt seen to go through with its rule taken out
+- [x] 8.10 Migration 0096's header says it comes after 0095 of standing-conversion-runs

@@ -23,9 +23,16 @@
  *  - The system-call filter (seccomp, written here as BPF by hand, no
  *    libseccomp): refuses debugging other processes, mounting, kernel
  *    modules, keys, BPF, performance counters, userfaultfd, io_uring, new
- *    namespaces, handles that bypass paths, truncating by name, leaving the
- *    process group, signalling the process that started it, and, for every
- *    profile but yt-dlp's, making a socket at all.
+ *    namespaces, handles that bypass paths, truncating by name or by opening
+ *    to read, changing a file's mode, owner, extended attributes, times or
+ *    inode flags, leaving the process group, the limits and scheduling of
+ *    any process but its own, signals outside its own process (yt-dlp's:
+ *    to the process that started it, its group or everyone), memory files
+ *    that could be run, personalities, any call newer than the filter
+ *    ("not here"), and, for every profile but yt-dlp's, making a socket at
+ *    all (an encode on the GPU makes a local one it cannot connect, which
+ *    NVIDIA's library needs); yt-dlp's makes TCP and UDP sockets over IP,
+ *    and routing netlink, nothing else.
  *
  * The profiles (AxisSandboxProfile) say what a helper may touch besides that
  * base.  Which layers a run gets depends on the mode (axis_sandbox_set_mode())
@@ -47,7 +54,8 @@ G_BEGIN_DECLS
 /**
  * AxisSandboxMode:
  * @AXIS_SANDBOX_BEST_EFFORT: apply every layer the kernel offers, run the
- *   helper whatever is missing, and say what is missing (the default)
+ *   helper whatever is missing, and say what is missing (the default); but
+ *   never yt-dlp without the file system rules
  * @AXIS_SANDBOX_ENFORCE: a helper is not run when one of the required
  *   layers (%AXIS_SANDBOX_REQUIRED) cannot be applied, or a rule its profile
  *   needs cannot be made
@@ -77,7 +85,8 @@ typedef enum
  *   (the fetch's folder) and the folders the caller names (its cache and
  *   temporary folder), and connects to the network: TCP to the ports named
  *   (by default 443 and 80) and to 53, and UDP to 53, where the kernel can
- *   restrict ports.
+ *   restrict ports.  Never run without the file system rules, whatever the
+ *   mode but off.
  */
 typedef enum
 {
@@ -126,9 +135,11 @@ typedef enum
  * @write: (nullable): more files or folders it may read and write, ended by
  *   %NULL (yt-dlp's cache and temporary folder; a test's records).  One
  *   that does not exist is left out.
- * @devices: (%AXIS_SANDBOX_CONVERT) the GPU: /dev/dri, the NVIDIA device
- *   nodes, and /proc and /sys to read, which the drivers look at
- *   (axis_sandbox_argv_uses_gpu() says whether a command needs it)
+ * @devices: (%AXIS_SANDBOX_CONVERT) the GPU: the render nodes of /dev/dri
+ *   (not the card nodes), the NVIDIA device nodes, and to read, what the
+ *   drivers look at: the GPUs' own folders of /sys, NVIDIA's entries of
+ *   /proc and /sys, the module and PCI lists (axis_sandbox_argv_uses_gpu()
+ *   says whether a command needs it)
  * @ports: (%AXIS_SANDBOX_YOUTUBE) the TCP ports it may connect to, besides
  *   53; none: %AXIS_SANDBOX_YOUTUBE_PORTS
  * @n_ports: how many, at most %AXIS_SANDBOX_MAX_PORTS
@@ -319,9 +330,35 @@ axis_sandbox_get_refusals(
 	gchar   **last_reason
 );
 
+/*
+ * Why yt-dlp is not run now (the YouTube profile needs the file system
+ * rules, in best effort too), or %NULL: the mode is off, or the machine has
+ * them.  A phrase for a sentence.  Transfer full.
+ */
+gchar *
+axis_sandbox_youtube_problem(void);
+
 /* For tests: the machine is taken to lack @layers (0 restores it). */
 void
 axis_sandbox_test_hide(guint layers);
+
+/* The highest system call number the filter knows; above it, ENOSYS. */
+#define AXIS_SANDBOX_FILTER_LAST_NR 471
+
+/*
+ * For tests: a copy of a profile's filter as the kernel takes it (struct
+ * sock_filter[@length]), with @own written in as the helper's process id,
+ * so that a test can run it on calls it cannot make for real.  %NULL where
+ * this architecture has none.  Free with g_free().
+ */
+gpointer
+axis_sandbox_test_filter(
+	AxisSandboxProfile  profile,
+	gboolean            devices,
+	gboolean            truncate_ruled,
+	guint32             own,
+	guint              *length
+);
 
 G_END_DECLS
 

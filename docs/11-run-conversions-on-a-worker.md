@@ -281,9 +281,11 @@ meantime is checked from the start.
 
 A worker runs ffmpeg and ffprobe on your media in a sandbox: they open only
 the system's files and the files the worker gives them, write only their
-own scratch folder and the converted file, make no network connection, and
-cannot reach other processes. An encode on the GPU may also open the GPU's
-devices and read `/proc` and `/sys`, which its driver needs.
+own scratch folder and the converted file, cannot change a file's mode,
+owner or times, make no network connection, and cannot reach other
+processes. An encode on the GPU may also open the GPU's render nodes and the
+NVIDIA devices, and read the parts of `/proc` and `/sys` that the drivers
+need.
 
 On the **Conversion workers** page, each worker's card shows **Sandbox of
 its ffmpeg**: the mode, the machine's Landlock version, the layers applied,
@@ -364,5 +366,6 @@ The ones you meet most:
   plan made again. A conversion run with it has not run on real hardware.
 - The queue records no real run with NFS or SMB. Only sshfs ran.
 - The sandbox of ffmpeg and ffprobe is tested on Linux 7.2 (Landlock 10),
-  outside a container, with every test that encodes in software. No NVENC
-  or VA-API encode has run in it, and no worker in a container has run it.
+  outside a container, with every test that encodes in software, and with
+  the NVENC and VA-API test encodes of `make check-hwenc` (an NVIDIA GPU and
+  an Intel one), enforced. No worker in a container has run it.
