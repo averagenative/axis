@@ -1132,7 +1132,8 @@ prepare_truncation(Fixture *fx)
  * O_TRUNC, which Landlock before ABI 3 lets through, is refused by the
  * filter alone (Landlock taken away), and so is openat2(), whose flags it
  * cannot see, where Landlock does not rule truncation.  No session of its
- * own, even from a child. */
+ * own, even from a child.  No control call on a device it may read (where
+ * Landlock rules them, ABI 5). */
 static void
 test_escapes(Fixture *fx, gconstpointer data)
 {
@@ -1146,7 +1147,9 @@ test_escapes(Fixture *fx, gconstpointer data)
 		{ "personality-query", { NULL, NULL }, F, 0, FALSE },
 		{ "setsid", { NULL, NULL }, F, EPERM, FALSE },
 		{ "open-trunc", { given, NULL }, F, EPERM, FALSE },
-		{ "openat2", { given, NULL }, F, 0, FALSE }
+		{ "openat2", { given, NULL }, F, 0, FALSE },
+		/* A device it may read, which it may not ask control calls of. */
+		{ "ioctl-dev", { "/dev/urandom", NULL }, AXIS_SANDBOX_LAYER_DEVICE_CALLS, EACCES, FALSE }
 	};
 	const Attempt without_files[] = {
 		{ "open-trunc", { given, NULL }, F, EPERM, FALSE },

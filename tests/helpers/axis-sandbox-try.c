@@ -37,6 +37,9 @@
  *                      leader may never make one)
  *   setpgid            a process group of its own
  *   tiocsti            push a byte into standard input's terminal
+ *   ioctl-dev PATH     open the device PATH to read and ask it a control
+ *                      call (RNDGETENTCNT: give /dev/urandom, which any
+ *                      user may ask)
  *   chmod PATH, fchmodat PATH, fchmodat2 PATH, fchmod PATH
  *                      set PATH's mode to the one it has
  *   chown PATH, lchown PATH, fchownat PATH, fchown PATH
@@ -118,6 +121,7 @@
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <utime.h>
+#include <linux/random.h>
 #include <stdint.h>
 
 /* Newer than some headers the build may have: the same on every
@@ -550,6 +554,20 @@ attempt(
 		r = ioctl(0, TIOCSTI, &c);
 		say("tiocsti", r == 0, errno);
 		return 1;
+	}
+	/* A control call on a device it may read, which Landlock 5 rules. */
+	if (strcmp(what, "ioctl-dev") == 0) {
+		int count = 0;
+
+		fd = open(arg, O_RDONLY | O_CLOEXEC);
+		if (fd < 0) {
+			say(what, 0, errno);
+			return 2;
+		}
+		r = ioctl(fd, RNDGETENTCNT, &count);
+		say(what, r == 0, errno);
+		close(fd);
+		return 2;
 	}
 	if (strcmp(what, "open-trunc") == 0) {
 		fd = open(arg, O_RDONLY | O_TRUNC | O_CLOEXEC);

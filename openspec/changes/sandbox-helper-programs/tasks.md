@@ -69,4 +69,5 @@
 - [x] 9.1 Rebased onto main: migration 0098 after 0097 of dvd-disc-folders, the schema manifest written again; the worker protocol is still 4 (main's is 3)
 - [x] 9.2 The DVD assembly's tools in the probe profile (`axis-disc-assemble.c`): the scratch folder to read, the output descriptor written; the files of the descriptors beyond 3 and 4 readable again through `/proc/self/fd` by a rule made from each descriptor (`axis_sandbox_run_prepare()`'s `given`); the sandbox's own descriptors at 32 and above, clear of the extra ones (5 to 20); the placeholder `AxisDiscTools.sandbox` removed
 - [x] 9.3 `/sandbox/given-files`; `test-import-disc` runs its assemblies enforced; `test-disc`
-- [ ] 9.4 Not done: the DVD reader's way under the sandbox with an ffmpeg that has it (the image's 7.1); this machine's ffmpeg 8.1 has no `dvdvideo`, so the tests assemble from the cells
+- [x] 9.4 A device control call (`ioctl-dev`, RNDGETENTCNT on `/dev/urandom`) refused where Landlock rules them (ABI 5), which the review found untested
+- [ ] 9.5 Not done: the DVD reader's way under the sandbox with an ffmpeg that has it (the image's 7.1); this machine's ffmpeg 8.1 has no `dvdvideo`, so the tests assemble from the cells
