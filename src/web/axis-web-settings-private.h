@@ -25,6 +25,8 @@ struct _AxisWebSettings
 	guint         subscription;
 	guint         theme_subscription;
 	guint         log_level_subscription;
+	guint         sandbox_subscription;
+	gboolean      sandbox_from_settings;	/* sandbox.mode was set when last applied */
 	guint         pending;	/* dispatched, not yet answered */
 	gboolean      stopping;
 	gboolean      module_busy;	/* a module switch is being stored */
@@ -93,6 +95,10 @@ axis_web_modules_register_page(AxisWebSettings *self, AxisWeb *web);
 /* The Outbound network page (web/axis-web-outbound-page.c). */
 void
 axis_web_outbound_register_page(AxisWebSettings *self, AxisWeb *web);
+
+/* The Helper programs page and its notices (web/axis-web-sandbox-page.c). */
+void
+axis_web_sandbox_register_page(AxisWebSettings *self, AxisWeb *web);
 
 G_END_DECLS
 

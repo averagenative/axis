@@ -315,6 +315,15 @@ seed_nvenc_caps(void)
 	json = axis_worker_tool_to_json(caps);
 	g_assert_true(g_file_set_contents(path, json, -1, NULL));
 	g_assert_cmpint(g_chmod(path, 0600), ==, 0);
+	/* A worker that runs without the sandbox keeps its measurement under a
+	 * name of its own (axis-worker-work.c): seeded for it too. */
+	{
+		g_autofree gchar *off_name = g_strdup_printf("capabilities-%u-off.json", skip);
+		g_autofree gchar *off_path = g_build_filename(axis_test_worker_state_dir(), off_name, NULL);
+
+		g_assert_true(g_file_set_contents(off_path, json, -1, NULL));
+		g_assert_cmpint(g_chmod(off_path, 0600), ==, 0);
+	}
 	return TRUE;
 }
 
@@ -408,6 +417,12 @@ start_worker(
 	options.ffmpeg = fx->ffmpeg;
 	options.env = nvenc ? env : NULL;
 	options.extra_config = extra;
+	/* The stand-in encoder writes down each command in a file of the
+	 * test's, outside the job's folder, which an encode's sandbox does not
+	 * let it write: these workers run without the sandbox.  What is tested
+	 * here is the command they give the encoder; test-worker-process and
+	 * test-conversion run real encodes in it. */
+	options.sandbox = "off";
 	return axis_test_worker_start(&options);
 }
 

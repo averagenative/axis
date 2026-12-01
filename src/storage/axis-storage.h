@@ -426,6 +426,11 @@ axis_storage_get_low_space_percent(AxisStorage *self);
 AxisDbPool *
 axis_storage_get_pool(AxisStorage *self);
 
+/* The settings store the storage was made with (borrowed; %NULL for none),
+ * for pages that read a setting beside it. */
+AxisSettings *
+axis_storage_get_settings(AxisStorage *self);
+
 /* ── For tests ──────────────────────────────────────────────────── */
 
 /* How far apart, in seconds by the monotonic clock, two looks at a volume's

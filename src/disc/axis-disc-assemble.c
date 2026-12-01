@@ -46,6 +46,7 @@
 #include "library/axis-library-name.h"
 #include "probe/axis-probe-model.h"
 #include "probe/axis-probe-run.h"
+#include "probe/axis-sandbox.h"
 
 #define FEED_SECTORS      512	/* a megabyte at a time */
 #define ERROR_CAP         (64 * 1024)
@@ -586,6 +587,8 @@ axis_disc_tool_has_dvdvideo(const gchar *const *ffmpeg)
 	gboolean has;
 
 	memset(&spec, 0, sizeof(spec));
+	spec.sandbox.profile = AXIS_SANDBOX_PROBE;
+	spec.sandbox.command = ffmpeg;
 	spec.argv = (const gchar *const *)argv;
 	spec.fd = -1;
 	spec.timeout_ms = 10000;
@@ -672,6 +675,7 @@ run_ffmpeg(
 	AxisProbeRunResult  *result
 ){
 	g_auto(GStrv) argv = command(tools->ffmpeg, args);
+	const gchar *read[] = { tools->scratch, NULL };
 	AxisProbeRunSpec spec;
 	Progress progress;
 
@@ -680,6 +684,15 @@ run_ffmpeg(
 	progress.duration_ms = plan->duration_ms;
 	progress.line = g_string_new(NULL);
 	memset(&spec, 0, sizeof(spec));
+	/* It reads its input (a socket this side feeds, or the parts, which
+	 * the DVD reader opens again by their /proc/self/fd links) and the
+	 * scratch directory (the DVD reader's folder, the cells' chapters),
+	 * and writes only the output descriptor: the probe profile, with the
+	 * scratch directory to read. */
+	spec.sandbox.profile = AXIS_SANDBOX_PROBE;
+	spec.sandbox.command = tools->ffmpeg;
+	spec.sandbox.read = read;
+	spec.sandbox.write = tools->sandbox_write;
 	spec.argv = (const gchar *const *)argv;
 	spec.fd = in;
 	spec.output_fd = out;
@@ -1536,6 +1549,9 @@ probe_into(
 		evidence->output_size = (gint64)st.st_size;
 	(void)lseek(fd, 0, SEEK_SET);
 	memset(&spec, 0, sizeof(spec));
+	spec.sandbox.profile = AXIS_SANDBOX_PROBE;
+	spec.sandbox.command = tools->ffprobe;
+	spec.sandbox.write = tools->sandbox_write;
 	spec.argv = (const gchar *const *)argv;
 	spec.fd = fd;
 	spec.timeout_ms = MIN(plan->timeout_ms, 600000u);
@@ -1604,6 +1620,7 @@ axis_disc_measure_decode(
 	vtools.scratch = tools->scratch;
 	vtools.threads = tools->threads;
 	vtools.cancellable = tools->cancellable;
+	vtools.sandbox_write = tools->sandbox_write;
 	axis_verify_measure_decode(&vtools, vplan, fd, vevidence);
 	axis_verify_run_clear(&evidence->decode);
 	evidence->decode = vevidence->decode;

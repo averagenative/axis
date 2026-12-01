@@ -21,6 +21,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "axis-test-sandbox.h"
 #include "axis-test-db.h"
 #include "axis-test-jobs.h"
 #include "axis-test-storage.h"
@@ -460,6 +461,39 @@ test_register_measure(Fixture *fx, gconstpointer data)
 	finish(fx, w, 0);
 }
 
+/* Spec (sandbox): The worker is not dumpable.  Another process of its user
+ * (here, the test) cannot read its environment; with AXIS_CORE_DUMPS=1,
+ * for core dumps, it can, and the log says so. */
+static void
+test_not_dumpable(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const dumps[] = { "AXIS_CORE_DUMPS", "1", NULL };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *environ_path = NULL;
+	g_autofree gchar *text = NULL;
+	AxisTestWorker *w;
+
+	SKIP_WITHOUT_DB(fx);
+	SKIP_WITHOUT_FFMPEG();
+	w = start_worker(fx, NULL, NULL, NULL);
+	wait_registered(w);
+	environ_path = g_strdup_printf("/proc/%d/environ", (gint)axis_test_worker_get_pid(w));
+	g_assert_false(g_file_get_contents(environ_path, &text, NULL, &error));
+	g_assert_error(error, G_FILE_ERROR, G_FILE_ERROR_ACCES);
+	g_assert_null(strstr(axis_test_worker_get_log(w), "core dumps are kept"));
+	finish(fx, w, 0);
+
+	g_clear_error(&error);
+	g_clear_pointer(&environ_path, g_free);
+	w = start_worker(fx, NULL, dumps, NULL);
+	wait_registered(w);
+	wait_log(w, "core dumps are kept (AXIS_CORE_DUMPS): the process stays dumpable", AXIS_TEST_WAIT_MS);
+	environ_path = g_strdup_printf("/proc/%d/environ", (gint)axis_test_worker_get_pid(w));
+	g_assert_true(g_file_get_contents(environ_path, &text, NULL, &error));
+	g_assert_no_error(error);
+	finish(fx, w, 0);
+}
+
 /* Answers the first @limit of the worker's reports of a job's end (or its
  * heartbeats, with @heartbeats) 503, 429, 503 ..., as a proxy or the
  * daemon's connection limits would: plain text, not the worker API's own
@@ -896,7 +930,7 @@ typedef struct
 } Hostile;
 
 static const gchar claimed_traversal[] =
-	"{\"protocol\":3,\"job\":{\"id\":41,\"kind\":\"estimate.sample.remote\","
+	"{\"protocol\":4,\"job\":{\"id\":41,\"kind\":\"estimate.sample.remote\","
 	"\"lease_token\":\"0b8a7c1e-1d2e-4f3a-9b8c-7d6e5f4a3b2c\",\"lease_ms\":2000,\"heartbeat_ms\":500,\"attempt\":1,"
 	"\"description\":{\"media\":\"video\",\"codec\":\"hevc\",\"family\":\"software\",\"target_quality\":4,"
 	"\"audio_bitrate\":0,\"audio_bitrate_mono\":0,\"audio_quality\":-1,\"reduce_to_cd\":false,"
@@ -906,7 +940,7 @@ static const gchar claimed_traversal[] =
 	"\"paused\":null}";
 
 static const gchar claimed_absolute[] =
-	"{\"protocol\":3,\"job\":{\"id\":42,\"kind\":\"estimate.sample.remote\","
+	"{\"protocol\":4,\"job\":{\"id\":42,\"kind\":\"estimate.sample.remote\","
 	"\"lease_token\":\"1b8a7c1e-1d2e-4f3a-9b8c-7d6e5f4a3b2c\",\"lease_ms\":2000,\"heartbeat_ms\":500,\"attempt\":1,"
 	"\"description\":{\"media\":\"video\",\"codec\":\"hevc\",\"family\":\"software\",\"target_quality\":4,"
 	"\"audio_bitrate\":0,\"audio_bitrate_mono\":0,\"audio_quality\":-1,\"reduce_to_cd\":false,"
@@ -917,7 +951,7 @@ static const gchar claimed_absolute[] =
 
 /* Well formed, for a volume the worker has not proved. */
 static const gchar claimed_unproved[] =
-	"{\"protocol\":3,\"job\":{\"id\":43,\"kind\":\"estimate.sample.remote\","
+	"{\"protocol\":4,\"job\":{\"id\":43,\"kind\":\"estimate.sample.remote\","
 	"\"lease_token\":\"2b8a7c1e-1d2e-4f3a-9b8c-7d6e5f4a3b2c\",\"lease_ms\":2000,\"heartbeat_ms\":500,\"attempt\":1,"
 	"\"description\":{\"media\":\"video\",\"codec\":\"hevc\",\"family\":\"software\",\"target_quality\":4,"
 	"\"audio_bitrate\":0,\"audio_bitrate_mono\":0,\"audio_quality\":-1,\"reduce_to_cd\":false,"
@@ -961,9 +995,9 @@ on_hostile(
 	soup_message_headers_append(response, "Set-Cookie", "axis_session=hostile; Path=/");
 
 	if (g_str_has_suffix(path, "/register")) {
-		static const gchar short_lease[] = "{\"protocol\":3,\"worker\":\"garage\",\"lease_ms\":5,\"heartbeat_ms\":1,"
+		static const gchar short_lease[] = "{\"protocol\":4,\"worker\":\"garage\",\"lease_ms\":5,\"heartbeat_ms\":1,"
 			"\"poll_ms\":100,\"volumes\":[]}";
-		static const gchar fine[] = "{\"protocol\":3,\"worker\":\"garage\",\"lease_ms\":2000,\"heartbeat_ms\":500,"
+		static const gchar fine[] = "{\"protocol\":4,\"worker\":\"garage\",\"lease_ms\":2000,\"heartbeat_ms\":500,"
 			"\"poll_ms\":100,\"volumes\":[{\"uuid\":\"" UUID_A "\",\"accepted\":true,\"reason\":null}]}";
 
 		h->registers++;
@@ -985,7 +1019,7 @@ on_hostile(
 			respond(message, 200, fine, strlen(fine));
 		}
 	} else if (g_str_has_suffix(path, "/claim")) {
-		static const gchar nothing[] = "{\"protocol\":3,\"job\":null,\"paused\":null}";
+		static const gchar nothing[] = "{\"protocol\":4,\"job\":null,\"paused\":null}";
 
 		h->claims++;
 		if (h->claims == 1)
@@ -997,7 +1031,7 @@ on_hostile(
 		else
 			respond(message, 200, nothing, strlen(nothing));
 	} else if (g_str_has_suffix(path, "/fail")) {
-		static const gchar queued[] = "{\"protocol\":3,\"state\":\"queued\"}";
+		static const gchar queued[] = "{\"protocol\":4,\"state\":\"queued\"}";
 		SoupMessageBody *body = soup_server_message_get_request_body(message);
 		g_autoptr(GBytes) bytes = soup_message_body_flatten(body);
 		gsize length = 0;
@@ -1007,7 +1041,7 @@ on_hostile(
 		g_string_append_len(h->fail_bodies, text, length);
 		respond(message, 200, queued, strlen(queued));
 	} else {
-		static const gchar none[] = "{\"protocol\":3,\"error\":\"not-found\",\"message\":\"no\"}";
+		static const gchar none[] = "{\"protocol\":4,\"error\":\"not-found\",\"message\":\"no\"}";
 
 		respond(message, 404, none, strlen(none));
 	}
@@ -1089,7 +1123,7 @@ on_old_daemon(
 	gpointer           data
 ){
 	/* What a daemon of protocol 2 (before the check job) answers to every
-	 * request of protocol 3. */
+	 * request of protocol 4. */
 	static const gchar refused[] = "{\"protocol\":2,\"error\":\"malformed\",\"message\":\"the message is of another "
 		"protocol version\"}";
 	guint *registers = data;
@@ -1131,7 +1165,7 @@ test_old_daemon(Fixture *fx, gconstpointer data)
 
 	w = start_worker(fx, url, NULL, NULL);
 	g_assert_true(axis_test_pump_until(registered_twice, &registers, AXIS_TEST_WAIT_MS));
-	wait_log(w, "the daemon speaks worker protocol 2 and this axis-worker 3: it gives this worker no work; update "
+	wait_log(w, "the daemon speaks worker protocol 2 and this axis-worker 4: it gives this worker no work; update "
 		"the daemon, or run the axis-worker of its version (it said: the message is of another protocol version)",
 		AXIS_TEST_WAIT_MS);
 	g_assert_null(strstr(axis_test_worker_get_log(w), "registered as"));
@@ -1148,9 +1182,11 @@ main(int argc, char **argv)
 	gint status;
 
 	g_test_init(&argc, &argv, NULL);
+	axis_test_sandbox_enforce();
 	have_ffmpeg = axis_test_worker_seed_caps(FALSE);
 	ADD("config", test_config);
 	ADD("register-measure", test_register_measure);
+	ADD("not-dumpable", test_not_dumpable);
 	ADD("report-tried-again", test_report_tried_again);
 	ADD("heartbeat-tried-again", test_heartbeat_tried_again);
 	ADD("fence-stopped", test_fence_stopped);

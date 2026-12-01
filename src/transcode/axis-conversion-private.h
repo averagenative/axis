@@ -33,9 +33,13 @@ struct _AxisConversions
 	AxisConversionTuning       tuning;	/* (lock) the strings owned */
 	gchar                    **ffmpeg;	/* (lock) tuning's */
 	gchar                    **ffprobe;	/* (lock) */
+	gchar                    **sandbox_write;	/* (lock) tuning's */
 	gchar                     *preset;	/* (lock) */
 	AxisConversionHook         hook;	/* (lock) */
 	gpointer                   hook_data;
+
+	AxisConversionsThisServerFunc this_server;	/* (lock) nullable: why its own worker takes no work */
+	gpointer                   this_server_data;
 
 	AxisJobHold               *hold;	/* conversion work after a restart */
 	gint64                     held_since_us;	/* (lock) real time, 0 when not held */
@@ -131,6 +135,10 @@ axis_conversion_ffmpeg(AxisConversions *self);
 
 gchar **
 axis_conversion_ffprobe(AxisConversions *self);
+
+/* What the tuning lets the checks' tools write (tests), or %NULL. */
+gchar **
+axis_conversion_sandbox_write(AxisConversions *self);
 
 /* The machine's options a plan is built with (the strings are static or
  * the object's). */

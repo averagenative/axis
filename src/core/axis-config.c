@@ -44,6 +44,8 @@ struct _AxisConfig
 	gchar        *tvdb_pin;		/* secret, nullable */
 	gchar        *tvdb_pin_origin;
 	gboolean      provider_secrets_ignored;	/* axis_config_ignore_provider_secrets() */
+	gchar        *convert_on_this_server;	/* "true", "false" or NULL: not given */
+	gchar        *convert_on_this_server_origin;
 	gchar        *outbound_bind;	/* canonical (an interface or an address), "" for none */
 	AxisOutboundScope outbound_scope;
 	guint         head_timeout;	/* seconds */
@@ -100,6 +102,7 @@ static gboolean set_metrics_token(AxisConfig *cfg, const gchar *value, const gch
 static gboolean set_tmdb_key(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_tvdb_key(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_tvdb_pin(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
+static gboolean set_on_this_server(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_outbound_bind(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_outbound_scope(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_head_timeout(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
@@ -142,6 +145,7 @@ static const Setting settings[] = {
 	{ "metadata", "tmdb_key",     "AXIS_TMDB_KEY",           set_tmdb_key,     TRUE, TRUE },
 	{ "metadata", "tvdb_key",     "AXIS_TVDB_KEY",           set_tvdb_key,     TRUE, TRUE },
 	{ "metadata", "tvdb_pin",     "AXIS_TVDB_PIN",           set_tvdb_pin,     TRUE, TRUE },
+	{ "convert",  "on_this_server", "AXIS_CONVERT_ON_THIS_SERVER", set_on_this_server, FALSE, FALSE },
 	{ "outbound", "bind",         "AXIS_OUTBOUND_BIND",      set_outbound_bind, FALSE, FALSE },
 	{ "outbound", "bind_scope",   "AXIS_OUTBOUND_BIND_SCOPE", set_outbound_scope, FALSE, FALSE }
 };
@@ -208,6 +212,8 @@ config_clear(AxisConfig *self)
 	g_free(self->tvdb_key_origin);
 	secret_free(self->tvdb_pin);
 	g_free(self->tvdb_pin_origin);
+	g_free(self->convert_on_this_server);
+	g_free(self->convert_on_this_server_origin);
 	g_free(self->outbound_bind);
 }
 
@@ -243,6 +249,8 @@ config_copy(const AxisConfig *self)
 	copy->tvdb_key_origin = g_strdup(self->tvdb_key_origin);
 	copy->tvdb_pin = g_strdup(self->tvdb_pin);
 	copy->tvdb_pin_origin = g_strdup(self->tvdb_pin_origin);
+	copy->convert_on_this_server = g_strdup(self->convert_on_this_server);
+	copy->convert_on_this_server_origin = g_strdup(self->convert_on_this_server_origin);
 	copy->outbound_bind = g_strdup(self->outbound_bind);
 
 	return copy;
@@ -962,6 +970,48 @@ set_tvdb_pin(
 	return set_provider_key(cfg, &cfg->tvdb_pin, &cfg->tvdb_pin_origin, "TheTVDB's PIN", value, label, error);
 }
 
+/* convert.on_this_server: whether this server runs its own worker
+ * (api/axis-worker-builtin.h), given by the deployment, which then wins over
+ * the Settings page (axis_settings_give()).  on, off, true, false, yes, no,
+ * 1 or 0; empty: not given. */
+static gboolean
+set_on_this_server(
+	AxisConfig  *cfg,
+	const gchar *value,
+	const gchar *label,
+	GError     **error
+){
+	static const gchar *const on[] = { "on", "true", "yes", "1", NULL };
+	static const gchar *const off[] = { "off", "false", "no", "0", NULL };
+	const gchar *word = NULL;
+	guint i;
+
+	if (value == NULL || *value == '\0') {
+		g_clear_pointer(&cfg->convert_on_this_server, g_free);
+		g_clear_pointer(&cfg->convert_on_this_server_origin, g_free);
+		return TRUE;
+	}
+	for (i = 0; word == NULL && on[i] != NULL; i++) {
+		if (g_ascii_strcasecmp(value, on[i]) == 0)
+			word = "true";
+	}
+	for (i = 0; word == NULL && off[i] != NULL; i++) {
+		if (g_ascii_strcasecmp(value, off[i]) == 0)
+			word = "false";
+	}
+	if (word == NULL) {
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG, "%s: '%s' is not on or off (true, false, yes, no, 1, 0)",
+			label, value);
+		return FALSE;
+	}
+	g_free(cfg->convert_on_this_server);
+	cfg->convert_on_this_server = g_strdup(word);
+	g_free(cfg->convert_on_this_server_origin);
+	cfg->convert_on_this_server_origin = g_str_has_prefix(label, "AXIS_") ? g_strdup(label) :
+		g_strdup_printf("%s in the configuration file", label);
+	return TRUE;
+}
+
 /* An interface name or a local address (core/axis-outbound-parse.h); empty
  * for none.  Only the form is checked here: the interface may well not
  * exist yet (a VPN that comes up later), which is no reason not to start. */
@@ -1603,6 +1653,18 @@ axis_config_get_provider_key(
 	return key;
 }
 
+const gchar *
+axis_config_get_convert_on_this_server(
+	AxisConfig   *self,
+	const gchar **origin
+){
+	g_return_val_if_fail(self != NULL, NULL);
+
+	if (origin != NULL)
+		*origin = self->convert_on_this_server != NULL ? self->convert_on_this_server_origin : NULL;
+	return self->convert_on_this_server;
+}
+
 void
 axis_config_forget_provider_keys(AxisConfig *self)
 {
@@ -1990,7 +2052,7 @@ axis_config_describe(AxisConfig *self)
 		"jobs_concurrency=%s jobs_grace_period=%u worker_lease=%u "
 		"data_dir=%s first_admin=%s metrics=%s outbound_bind=%s outbound_bind_scope=%s head_timeout=%u "
 		"body_timeout=%u idle_timeout=%u max_connections=%u max_connections_per_address=%u portal_listen_host=%s "
-		"portal_listen_port=%u portal_peers=%s",
+		"portal_listen_port=%u portal_peers=%s convert_on_this_server=%s",
 		self->host, (guint)self->port,
 		self->trusted_proxies[0] != '\0' ? self->trusted_proxies : "(none)",
 		self->secure_cookies == AXIS_SECURE_COOKIES_ALWAYS ? "always" : "auto",
@@ -2009,5 +2071,6 @@ axis_config_describe(AxisConfig *self)
 		axis_outbound_scope_to_string(self->outbound_scope), self->head_timeout, self->body_timeout,
 		self->idle_timeout, self->max_connections, self->max_per_address,
 		self->portal_host != NULL ? self->portal_host : self->host, (guint)self->portal_port,
-		self->portal_peers[0] != '\0' ? self->portal_peers : "(none)");
+		self->portal_peers[0] != '\0' ? self->portal_peers : "(none)",
+		self->convert_on_this_server != NULL ? self->convert_on_this_server : "(the Settings page)");
 }

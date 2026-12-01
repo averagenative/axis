@@ -119,7 +119,7 @@ test_builtins(Fixture *fx, gconstpointer data)
 	/* The migration wrote the size limits of the built-ins as decimal
 	 * megabytes and is never edited; the code has them in mebibytes, so the
 	 * first sync brings its five up to date (as after an upgrade of Axis;
-	 * "anything" is renamed Best available), writes the one added since
+	 * "anything" is renamed Any quality), writes the one added since
 	 * (Small preferred), and a second writes nothing. */
 	g_assert_true(axis_quality_store_sync_builtins(fx->pool, &changed, &error));
 	g_assert_no_error(error);
@@ -169,7 +169,7 @@ test_builtins(Fixture *fx, gconstpointer data)
 	{
 		g_autoptr(AxisQualityStored) s = get(fx, "anything");
 
-		g_assert_cmpstr(s->name, ==, "Best available");
+		g_assert_cmpstr(s->name, ==, "Any quality");
 	}
 	g_assert_true(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "quality profiles: 1 built-in profile written*") >= 1);
 }

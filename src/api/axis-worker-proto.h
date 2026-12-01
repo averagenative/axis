@@ -42,7 +42,10 @@
  * paused after its encoder crashed, and in claim's answer, whether the
  * daemon holds it paused.  Protocol 3 (verify-on-worker) added the kind
  * convert.verify: a converted file's checks measured on a worker, its
- * description and its evidence.  An error answer has the same shape in every
+ * description and its evidence.  Protocol 4 (sandbox-helper-programs) added
+ * register's "sandbox": the worker's sandbox of ffmpeg and ffprobe, its
+ * mode, its machine's Landlock version and the layers it applies.  An
+ * error answer has the same shape in every
  * version, so the worker reads one of any version up to its own (to show
  * what an older daemon said), and the daemon answers a request of another
  * version in that version when it can write it (axis_worker_error_to_json_
@@ -55,13 +58,14 @@
 #include <glib.h>
 
 #include "disc/axis-disc-assemble.h"
+#include "probe/axis-sandbox.h"
 #include "transcode/axis-convert.h"
 #include "transcode/axis-estimate-target.h"
 #include "transcode/axis-verify.h"
 
 G_BEGIN_DECLS
 
-#define AXIS_WORKER_PROTOCOL            3
+#define AXIS_WORKER_PROTOCOL            4
 #define AXIS_WORKER_API_PREFIX          "/api/v1/worker/"
 
 /* The oldest version whose error answers this side reads. */
@@ -224,10 +228,19 @@ typedef struct
  *   set)
  * @volumes: (element-type AxisWorkerVolumeSeen): 0 to
  *   AXIS_WORKER_MAX_VOLUMES, distinct UUIDs
+ * @sandbox_mode: its sandbox's mode (AXIS_WORKER_SANDBOX)
+ * @sandbox_landlock_abi: its machine's Landlock version, 0 to 255 (0: none)
+ * @sandbox_layers: the layers each of its helpers gets
+ *   (AXIS_SANDBOX_LAYER_*; none when the mode is off)
  *
- * {"protocol": 2, "worker_version": ..., "max_jobs": n,
+ * {"protocol": 4, "worker_version": ..., "max_jobs": n,
  *  "ffmpeg_version": ..., "ffmpeg_digest": ..., "capabilities": {...},
- *  "volumes": [{"uuid": ..., "path": ..., "keeps_file_identity": bool}]}
+ *  "volumes": [{"uuid": ..., "path": ..., "keeps_file_identity": bool}],
+ *  "sandbox": {"mode": "enforce" | "best_effort" | "off",
+ *              "landlock_abi": n, "layers": ["files", ...]}}
+ *
+ * A layer is named once, by its word (axis_sandbox_layer_word()); an
+ * unknown word is refused.
  */
 typedef struct
 {
@@ -235,6 +248,9 @@ typedef struct
 	guint                    max_jobs;
 	AxisEncoderCapabilities *caps;
 	GPtrArray               *volumes;
+	AxisSandboxMode          sandbox_mode;
+	guint                    sandbox_landlock_abi;
+	guint                    sandbox_layers;
 } AxisWorkerRegister;
 
 AxisWorkerRegister *

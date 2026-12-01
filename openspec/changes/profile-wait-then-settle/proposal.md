@@ -16,7 +16,7 @@ By default Axis never replaces a file once a title has one (Better releases, `qu
 - Its next automatic search is no later than the moment the next step of the wait is over, however far the back-off had pushed it, and never sooner than the pacing would make it otherwise. So the title is searched again when each step lifts.
 - A film's page, an episode's row and the Wanted lists say, while a title waits, what it waits for and from when each lower quality is accepted: "Waiting for 2160p: 1080p is accepted from 2026-12-14, 720p from 2027-01-13."
 - The profile editor has "accepted after N days" beside each place of the order, with help on the trade-off and on what it means while Better releases is "never".
-- The built-in Anything is called Best available (its slug, `anything`, is kept, so stored references hold). A new built-in, Small preferred (`small_preferred`), takes small streaming 1080p first, HEVC preferred, and otherwise any other 1080p or 720p of a modest size rather than nothing; it is not upgraded. No built-in waits; the guide shows how to add a wait to a copy.
+- The built-in Anything is called Any quality (its slug, `anything`, is kept, so stored references hold). A new built-in, Small preferred (`small_preferred`), takes small streaming 1080p first, HEVC preferred, and otherwise any other 1080p or 720p of a modest size rather than nothing; it is not upgraded. No built-in waits; the guide shows how to add a wait to a copy.
 
 ## What does not change
 

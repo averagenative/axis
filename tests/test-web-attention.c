@@ -3479,6 +3479,77 @@ test_outbound_interface(Fixture *fx, gconstpointer data)
 	assert_contains(off, "<bdi>Driftwood</bdi><span> has not answered for 51 minutes.</span>");
 }
 
+/* Spec (sandbox): Enforce refuses a helper when a required layer is
+ * missing, and the notice says so: "Not working" while the sandbox is
+ * enforced and a required layer is missing, or a run was refused in the last
+ * hour; "Worth a look" while it is best effort and one is missing; none when
+ * it is off or nothing is missing. */
+static void
+test_sandbox_notices(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *enforced = NULL;
+	g_autofree gchar *partial = NULL;
+	g_autofree gchar *refused = NULL;
+	g_autofree gchar *off = NULL;
+	g_autofree gchar *whole = NULL;
+	AxisProbeRunSpec spec;
+	AxisProbeRunResult result;
+	const gchar *argv[2];
+
+	start(fx);
+	axis_sandbox_test_hide(AXIS_SANDBOX_LAYER_FILES);
+	axis_sandbox_set_mode(AXIS_SANDBOX_ENFORCE);
+	read_board(fx);
+	enforced = page_of(fx, fx->admin);
+	assert_contains(enforced, "id=\"attention-broken\"");
+	assert_contains(enforced, "No helper program is run: the sandbox is enforced, and this machine lacks the file "
+		"system rules (Landlock) (taken away by a test). Nothing is probed, converted or fetched from YouTube "
+		"until it has, or until the setting sandbox.mode is best effort.");
+	assert_contains(enforced, "<a href=\"/admin/helpers\">Open Helper programs</a>");
+
+	axis_sandbox_set_mode(AXIS_SANDBOX_BEST_EFFORT);
+	read_board(fx);
+	partial = page_of(fx, fx->admin);
+	assert_lacks(partial, "No helper program is run");
+	assert_contains(partial, "The helper programs run without the file system rules (Landlock) (taken away by a "
+		"test): a file made to break ffprobe or ffmpeg would reach further than the program.");
+
+	/* Off is a choice: no notice. */
+	axis_sandbox_set_mode(AXIS_SANDBOX_OFF);
+	read_board(fx);
+	off = page_of(fx, fx->admin);
+	assert_lacks(off, "helper program");
+
+	/* Every layer here, enforced: a run refused for a folder it cannot be
+	 * given is a notice for an hour. */
+	axis_sandbox_test_hide(0);
+	axis_sandbox_set_mode(AXIS_SANDBOX_ENFORCE);
+	read_board(fx);
+	whole = page_of(fx, fx->admin);
+	assert_lacks(whole, "helper program");
+	if (axis_sandbox_get_missing_required() == 0) {
+		argv[0] = "/bin/true";
+		argv[1] = NULL;
+		memset(&spec, 0, sizeof(spec));
+		spec.argv = argv;
+		spec.fd = -1;
+		spec.timeout_ms = 5000;
+		spec.output_cap = 4096;
+		spec.error_cap = 4096;
+		spec.working_directory = "/nonexistent/axis-scratch";
+		spec.sandbox.profile = AXIS_SANDBOX_CONVERT;
+		axis_probe_run(&spec, &result);
+		g_assert_true(result.sandbox_refused);
+		axis_probe_run_result_clear(&result);
+		read_board(fx);
+		refused = page_of(fx, fx->admin);
+		assert_contains(refused, "A helper program was not run in the last hour: it was not run, because its "
+			"sandbox could not be set up: /nonexistent/axis-scratch cannot be given to it (No such file or "
+			"directory).");
+	}
+	axis_sandbox_set_mode(AXIS_SANDBOX_BEST_EFFORT);
+}
+
 /* Spec (attention): A proxy that should be trusted.  Not known until ten
  * forwarded requests came; then "Worth a look"; gone when one comes from
  * another address. */
@@ -3595,6 +3666,7 @@ main(int argc, char **argv)
 	ADD("/web-attention/n3/provider-key-missing", test_provider_key_missing);
 	ADD("/web-attention/n3/hand-grabs-failed", test_hand_grabs_failed);
 	ADD("/web-attention/n3/outbound-interface", test_outbound_interface);
+	ADD("/web-attention/sandbox", test_sandbox_notices);
 	ADD("/web-attention/n3/proxy-to-trust", test_proxy_to_trust);
 
 	return g_test_run();

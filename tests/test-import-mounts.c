@@ -42,6 +42,7 @@
 #include <unistd.h>
 #include <utime.h>
 
+#include "axis-test-sandbox.h"
 #include "axis-test-db.h"
 #include "axis-test-download.h"
 #include "axis-test-jobs.h"
@@ -1652,6 +1653,7 @@ int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
+	axis_test_sandbox_enforce();
 	g_test_add_func("/import/mounts/copy-usenet", test_copy_usenet);
 	g_test_add_func("/import/mounts/copy-faults", test_copy_faults);
 	g_test_add_func("/import/mounts/refusals", test_refusals);

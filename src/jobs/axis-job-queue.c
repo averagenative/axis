@@ -164,7 +164,8 @@ struct _Core
 	gint              wake[2];		/* the dispatcher's wake pipe */
 
 	gboolean          started;		/* (core) */
-	gboolean          stopping;		/* (core) */
+	gboolean          stopping;		/* (core) stop_begin() or stop() */
+	gboolean          stop_called;		/* (core) stop() */
 	gboolean          stopped;		/* (core) stop() has returned */
 	gboolean          suspended;		/* (core) axis_job_queue_suspend() */
 	gint64            resumed_at;		/* (core) monotonic: the last resume, or 0 */
@@ -2502,31 +2503,23 @@ others_done_locked(Core *core)
 	return TRUE;
 }
 
-gboolean
-axis_job_queue_stop(
+/* Stops claiming, sets the grace period from now and tells every running
+ * handler to stop.  FALSE: not running, or stopping already. */
+static gboolean
+stop_begin(
 	AxisJobQueue *self,
 	guint         grace_ms
 ){
-	Core *core;
-	g_autoptr(GPtrArray) contexts = NULL;
-	g_autoptr(GPtrArray) finished = NULL;
-	g_autoptr(GPtrArray) left = NULL;
+	Core *core = self->core;
+	g_autoptr(GPtrArray) contexts = g_ptr_array_new_with_free_func((GDestroyNotify)axis_job_context_unref);
 	GHashTableIter iter;
 	gpointer key;
-	gint64 limit;
-	gint64 deadline;
-	gboolean clean;
 	guint i;
-
-	g_return_val_if_fail(AXIS_IS_JOB_QUEUE(self), TRUE);
-
-	core = self->core;
-	contexts = g_ptr_array_new_with_free_func((GDestroyNotify)axis_job_context_unref);
 
 	g_mutex_lock(&core->lock);
 	if (!core->started || core->stopping) {
 		g_mutex_unlock(&core->lock);
-		return TRUE;
+		return FALSE;
 	}
 	core->stopping = TRUE;
 	core->grace_deadline = g_get_monotonic_time() + (gint64)grace_ms * US_PER_MS;
@@ -2546,6 +2539,47 @@ axis_job_queue_stop(
 			contexts->len, grace_ms);
 	for (i = 0; i < contexts->len; i++)
 		axis_job_context_stop(g_ptr_array_index(contexts, i), AXIS_JOB_STOP_SHUTDOWN);
+	return TRUE;
+}
+
+void
+axis_job_queue_stop_begin(
+	AxisJobQueue *self,
+	guint         grace_ms
+){
+	g_return_if_fail(AXIS_IS_JOB_QUEUE(self));
+
+	(void)stop_begin(self, grace_ms);
+}
+
+gboolean
+axis_job_queue_stop(
+	AxisJobQueue *self,
+	guint         grace_ms
+){
+	Core *core;
+	g_autoptr(GPtrArray) finished = NULL;
+	g_autoptr(GPtrArray) left = NULL;
+	gint64 limit;
+	gint64 deadline;
+	gboolean begun;
+	gboolean clean;
+	guint i;
+
+	g_return_val_if_fail(AXIS_IS_JOB_QUEUE(self), TRUE);
+
+	core = self->core;
+	g_mutex_lock(&core->lock);
+	if (!core->started || core->stop_called) {
+		g_mutex_unlock(&core->lock);
+		return TRUE;
+	}
+	core->stop_called = TRUE;
+	begun = core->stopping;
+	g_mutex_unlock(&core->lock);
+	/* Begun already (axis_job_queue_stop_begin()): its grace period holds. */
+	if (!begun)
+		(void)stop_begin(self, grace_ms);
 
 	/* Until no worker has a job (the keeper ends the grace period), then
 	 * the other threads, each wait bounded. */

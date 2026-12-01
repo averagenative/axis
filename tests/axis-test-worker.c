@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "axis-test-jobs.h"
+#include "axis-test-sandbox.h"
 #include "axis-test-storage.h"
 #include "api/axis-worker-proto.h"
 #include "api/axis-worker-store.h"
@@ -434,6 +435,9 @@ axis_test_worker_start(const AxisTestWorkerOptions *options)
 		(ffmpeg != NULL ? ffmpeg : "/usr/bin/ffmpeg"));
 	g_string_append_printf(config, "ffprobe = %s\n", ffprobe != NULL ? ffprobe : "/usr/bin/ffprobe");
 	g_string_append(config, "log_level = debug\n");
+	/* Its ffmpeg and ffprobe sandboxed, enforced where this machine can. */
+	g_string_append_printf(config, "sandbox = %s\n", options->sandbox != NULL ? options->sandbox :
+		axis_test_sandbox_worker_mode());
 	if (options->extra_config != NULL)
 		g_string_append(config, options->extra_config);
 	g_assert_true(g_file_set_contents(self->config, config->str, -1, NULL));
@@ -689,6 +693,15 @@ axis_test_worker_seed_caps(gboolean no_x265)
 	json = axis_worker_tool_to_json(caps);
 	g_assert_true(g_file_set_contents(path, json, -1, NULL));
 	g_assert_cmpint(g_chmod(path, 0600), ==, 0);
+	/* A worker that runs without the sandbox keeps its measurement under a
+	 * name of its own (axis-worker-work.c): seeded for it too. */
+	{
+		g_autofree gchar *off_name = g_strdup_printf("capabilities-%u-off.json", skip);
+		g_autofree gchar *off_path = g_build_filename(axis_test_worker_state_dir(), off_name, NULL);
+
+		g_assert_true(g_file_set_contents(off_path, json, -1, NULL));
+		g_assert_cmpint(g_chmod(off_path, 0600), ==, 0);
+	}
 	return TRUE;
 }
 

@@ -95,6 +95,47 @@ axis_web_storage_state_block(const AxisVolumeInfo *volume)
 	return HTMX_NODE(block);
 }
 
+/* A volume at least this full has its bar in the warning colour. */
+#define FULL_PERCENT 90
+
+guint
+axis_web_storage_used_percent(const AxisVolumeInfo *volume)
+{
+	if (volume == NULL || !volume->has_space || volume->total_bytes == 0 ||
+	    volume->free_bytes > volume->total_bytes)
+		return 0;
+	return (guint)((volume->total_bytes - volume->free_bytes) * 100 / volume->total_bytes);
+}
+
+HtmxNode *
+axis_web_storage_fullness_bar(guint percent)
+{
+	HtmxNode *svg = htmx_node_new("svg");
+	HtmxNode *track = htmx_node_new("rect");
+	HtmxNode *used = htmx_node_new("rect");
+	g_autofree gchar *label = NULL;
+	g_autofree gchar *width = NULL;
+
+	percent = MIN(percent, 100);
+	label = g_strdup_printf("%u%% used", percent);
+	width = g_strdup_printf("%u", percent);
+	htmx_element_add_class(HTMX_ELEMENT(svg), "space-bar");
+	htmx_element_set_attribute(HTMX_ELEMENT(svg), "viewBox", "0 0 100 4");
+	htmx_element_set_attribute(HTMX_ELEMENT(svg), "preserveAspectRatio", "none");
+	htmx_element_set_attribute(HTMX_ELEMENT(svg), "role", "img");
+	htmx_element_set_attribute(HTMX_ELEMENT(svg), "aria-label", label);
+	htmx_element_add_class(HTMX_ELEMENT(track), "space-bar-track");
+	htmx_element_set_attribute(HTMX_ELEMENT(track), "width", "100");
+	htmx_element_set_attribute(HTMX_ELEMENT(track), "height", "4");
+	htmx_element_add_class(HTMX_ELEMENT(used), percent >= FULL_PERCENT ? "space-bar-full" : "space-bar-used");
+	htmx_element_set_attribute(HTMX_ELEMENT(used), "width", width);
+	htmx_element_set_attribute(HTMX_ELEMENT(used), "height", "4");
+	ADD(svg, track);
+	ADD(svg, used);
+
+	return svg;
+}
+
 HtmxNode *
 axis_web_storage_space_block(const AxisVolumeInfo *volume)
 {
@@ -113,9 +154,16 @@ axis_web_storage_space_block(const AxisVolumeInfo *volume)
 		g_autofree gchar *line = NULL;
 
 		if (axis_volume_state_is_usable(volume->state)) {
+			HtmxSpan *text = htmx_span_new();
+
+			/* The words, then the dashboard's bar of how full it is (its
+			 * label says the share used to a screen reader).  A disk that
+			 * is away keeps its words and has no bar. */
 			line = g_strdup_printf("%s free of %s (%s available to Axis)", free_text, total,
 				available);
-			htmx_node_set_text_content(HTMX_NODE(block), line);
+			htmx_node_set_text_content(HTMX_NODE(text), line);
+			ADD(block, text);
+			ADD(block, axis_web_storage_fullness_bar(axis_web_storage_used_percent(volume)));
 		} else {
 			g_autofree gchar *when = axis_web_storage_format_time(volume->space_checked_us, "never");
 
@@ -362,6 +410,17 @@ axis_web_storage_checkbox(
 	const gchar *name,
 	gboolean     required
 ){
+	return axis_web_storage_checkbox_full(id, label, name, required, FALSE);
+}
+
+HtmxNode *
+axis_web_storage_checkbox_full(
+	const gchar *id,
+	const gchar *label,
+	const gchar *name,
+	gboolean     required,
+	gboolean     checked
+){
 	HtmxDiv *field = htmx_div_new();
 	HtmxInput *box = htmx_input_new(HTMX_INPUT_CHECKBOX);
 	HtmxLabel *text = htmx_label_new_for(id);
@@ -372,6 +431,8 @@ axis_web_storage_checkbox(
 	htmx_input_set_value(box, "yes");
 	if (required)
 		htmx_input_set_required(box, TRUE);
+	if (checked)
+		htmx_element_set_attribute(HTMX_ELEMENT(box), "checked", "checked");
 	htmx_node_set_text_content(HTMX_NODE(text), label);
 
 	ADD(field, box);

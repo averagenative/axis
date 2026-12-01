@@ -239,7 +239,9 @@ interface and kept in the database.
 | `AXIS_TVDB_PIN` / `_FILE` | none | TheTVDB's subscriber PIN, only for a user-supported key. Use the `_FILE` form. |
 | `AXIS_LOG_LEVEL` | `info` | `debug`, `info`, `warning` or `error` |
 | `AXIS_LOG_FORMAT` | `text` | `json`: one JSON object per line ([Logs](#logs)) |
-| `AXIS_LISTEN_HOST`, `AXIS_LISTEN_PORT` | `0.0.0.0`, `7800` in the image | Where it listens |
+| `AXIS_CORE_DUMPS` | not set | `1`: `axisd` (and an `axis-worker` given it) stays dumpable, so that the kernel can write a core dump of it ([When a program crashes](#when-a-program-crashes)). Without it, no other process of its user can read its memory. |
+| `AXIS_LISTEN_HOST`, `AXIS_LISTEN_PORT` | `0.0.0.0`, `7800` in the image | Where it listens. This server's own worker reaches it over loopback, so it must listen on `0.0.0.0` or a loopback address ([This server's own worker](#this-servers-own-worker)) |
+| `AXIS_CONVERT_ON_THIS_SERVER` | not set | `off` or `on`: whether this server converts files itself, instead of the setting **Convert on this server** ([This server's own worker](#this-servers-own-worker)). Not set, the setting decides; it is on by default. |
 | `AXIS_DATA_DIR` | `/var/lib/axis` | Its data directory ([below](#the-data-directory)) |
 | `AXIS_OUTBOUND_BIND` | none | The interface (`tun0`, `wg0`) or local address Axis's outbound connections are tied to ([VPN](#sending-axiss-traffic-through-a-vpn)) |
 | `AXIS_OUTBOUND_BIND_SCOPE` | `internet` | `all` ties the download clients' and media servers' connections too |
@@ -582,7 +584,9 @@ it can be fetched or made again, so it needs no backup: without those two
 files, Axis makes a new key and every browser logs in once as a stranger
 before it is remembered again. Its size
 is capped (Settings, Movie and TV details, "Artwork kept, at most"). Axis creates the
-directory if it is missing (its parent must exist).
+directory if it is missing (its parent must exist). This server's own worker
+keeps its scratch and state folders in `this-server/` there (mode 0700): a
+conversion's short-lived files and the measurement of its encoders.
 
 ## Your disks
 
@@ -861,6 +865,136 @@ a VPN that comes up later is used from then on.
 converted file. It reads media, writes only its own output in a disk's work
 area (`.axis-work/`, never the library), and needs no database.
 
+### This server's own worker
+
+You do not need a second container to convert: by default, `axisd` starts
+the image's `axis-worker` itself, as its own child process, and watches it.
+The Conversion workers page lists it first, as **This server**. Nothing is
+converted until a person starts a conversion, a trial, a run or a sample
+measurement.
+
+After every start of Axis, conversion work waits until someone selects
+**Resume conversion work** on the Conversions page (**Conversion work waits
+after a restart**, on by default). Until then, Axis does not start its own
+worker at all, so it runs no ffmpeg, not even to measure its encoders. The
+first time it starts, and again when its ffmpeg changes or its sandbox is
+turned off or on, the worker measures its encoders with a few one-second test
+encodes of a generated picture before it takes work. It keeps the result in
+the data directory, so a restart of Axis does not measure again.
+
+What it does:
+
+- It reads the disks Axis has, at Axis's own paths, so it checks every file
+  as strictly as Axis does. Mount the disks read-write and switch
+  **Read-only storage** off before it can convert, as for any worker.
+- It runs at the lowest CPU and I/O priority, one file at a time, with each
+  of ffmpeg's decoder, filters and software encoder capped at about half the
+  processors Axis may use. A CPU limit on the container (its cgroup's
+  `cpu.max`) counts: with a limit of 2 processors, the cap is 1.
+  **Threads for conversions on this server**
+  (`convert.on_this_server_threads`) sets the cap.
+- When memory runs out, the kernel stops the worker or its ffmpeg before
+  `axisd`: Axis gives them the highest OOM score (`oom_score_adj` 1000).
+  An ffmpeg that the kernel kills pauses the worker as an encoder crash does,
+  and the reason says "killed: often for memory, such as a container's
+  limit". Raise the container's memory limit, then select **Resume this
+  worker**.
+- It leaves a file to a worker you attached: when a worker is connected that
+  has proved the file's disk and could take the file, this server takes the
+  file only if no such worker took it within 30 seconds.
+- It never assembles a DVD title. That keeps its own way, on a worker or on
+  this server when a person asks.
+- It uses a GPU the container was given, as any worker does: give the
+  `axis` service the render node, or the NVIDIA device with the NVIDIA
+  Container Toolkit, as the worker examples show. The worker's own variables
+  reach it from the `axis` service's environment:
+  `AXIS_WORKER_ENCODER_FAMILIES`, `AXIS_WORKER_DECODE_ON_GPU`,
+  `AXIS_WORKER_FFMPEG` and `AXIS_WORKER_FFPROBE`, and `PATH`. No other
+  variable of Axis's environment reaches it. If you give the container a GPU
+  after the worker measured its encoders, the kept measurement does not
+  know the GPU: select **Measure this worker's encoders again** on the
+  **This server** card.
+- Its token is made by Axis at each start and handed to it through a pipe.
+  It is never shown, logged or stored. Axis accepts it only from a process
+  on this machine that connects to Axis directly: from a loopback address,
+  and without a forwarding header (`X-Forwarded-For`, `Forwarded`), so a
+  proxy on the same machine, trusted or not, cannot pass it on. Loopback is
+  shared by every container in a Kubernetes pod, and by every process on the
+  host with host networking: do not give such a neighbour the `NET_RAW`
+  capability, with which it could read Axis's loopback traffic. The
+  examples drop every capability.
+- It needs nothing more of the container: no capability, no writable path
+  but the data directory, no tmpfs. Its scratch and state are in
+  `this-server/` in the data directory.
+- A new disk, a new thread cap or a new `sandbox.mode` starts it again, but
+  not in the middle of a file: it takes no new job, and Axis starts it again
+  once the job it holds ends. The **This server** card says so meanwhile.
+
+On a server that must do no heavy work, turn it off: set
+`AXIS_CONVERT_ON_THIS_SERVER` to `off` (or `[convert] on_this_server = off`),
+which the Settings page then shows and cannot change, or set **Convert on
+this server** to off in **Settings**. It is never started while **Where
+converted files are checked** is **Only on a worker: this server does no
+heavy work**. A worker that is still measuring its encoders when you turn it
+off is stopped at once.
+
+If it stops, Axis starts it again after 5 seconds, then after twice as long
+each time it stops again, at most 5 minutes. If `axis-worker` is not beside
+`axisd`, cannot be run, stops three times in a row before it registers, or
+has not registered 2 minutes after it started (it cannot reach Axis, for
+example), Axis carries on, the Conversion workers page says why, and a
+notice under **Needs attention** says so until the worker registers. If its
+encoder crashes, the worker is paused until you select **Resume this
+worker**: Axis's own restarts of it, a restart of Axis included, do not end
+the pause.
+
+When Axis stops, it answers only the worker API, tells its own jobs to
+stop, and stops its own worker, which gives its file back unspent. It waits
+10 seconds for the worker, then kills it. All this happens within the job
+queue's 30-second grace period, so the whole stop fits in the 45 seconds
+that the examples give the container.
+
+Only the daemon that holds the database's lock runs its own worker
+([One daemon per database](#one-daemon-per-database)); a standby starts one
+when it takes over. Both daemons use the one **This server** row: its disks
+and encoders are those of the daemon that serves, written again when its
+worker registers. If two daemons on different machines share one data
+directory, they share the kept measurement of encoders too: after a
+takeover onto a machine with other GPUs, select **Measure this worker's
+encoders again**.
+
+#### Processes in the container
+
+The worker and its ffmpeg are children of `axisd`. A worker that is killed
+(by Axis after the 10 seconds above, or by the kernel for memory) while
+ffmpeg runs leaves ffmpeg to end by its parent-death signal. Its parent is
+then the container's first process. When that is `axisd`, which reaps only
+the processes it started, the ended ffmpeg stays as a zombie entry, which
+holds no memory, until `axisd` exits. So the Compose example sets
+`init: true` on the `axis` service: a small init process is then the first
+process and reaps them. With `docker run` or `podman run`, add `--init`.
+
+Kubernetes has no such option for a container. There, such zombies stay
+until the pod's `axisd` exits; they are rare, as they need a worker to be
+killed during an encode. Do not set `shareProcessNamespace` for this: it
+would let the pod's other containers see and signal Axis's processes.
+
+#### Outside a container, under systemd
+
+No unit ships with Axis. In a unit of your own for `axisd`, set
+`KillMode=mixed` and a `TimeoutStopSec` of at least 45 seconds. With the
+default `KillMode=control-group`, systemd sends SIGTERM to every process of
+the unit at once, ffmpeg included. The worker may then take its ffmpeg's
+end for a failure and report the job failed, which spends one of the job's
+attempts, instead of giving the job back. With `mixed`, only `axisd` gets
+SIGTERM, and it stops its worker itself.
+
+### A worker beside Axis or on another machine
+
+A worker you start yourself converts on a machine with a better CPU or GPU,
+or with other limits than Axis's own container. When one is connected and
+can take a file, Axis's own worker leaves the file to it for 30 seconds.
+
 For a worker on another machine, or one you start with `docker run`,
 `podman run`, a `compose.yaml` of its own or a Quadlet unit, select
 **Attach a worker** on the **Conversion workers** page: the guide asks what
@@ -943,7 +1077,7 @@ checked** (`convert.checks_where`) in **Settings**:
   If none is connected, the server measures.
 - "Only on a worker: this server does no heavy work" (`worker_only`): only a
   worker measures. If none is connected, the
-  conversion waits.
+  conversion waits. This server's own worker does not run at all.
 
 In every mode, the server runs the light checks and decides every check
 from the figures. Before it uses a worker's figures, it confirms that they
@@ -959,6 +1093,149 @@ measurements, on the server and on workers) until an administrator clicks
 server that stopped under the load of a conversion from starting that load
 again by itself. Downloads, imports, and scans go on. To turn the hold off,
 set `convert.wait_after_start` to off.
+
+## The helper programs' sandbox
+
+Axis runs ffprobe on every file it finds, ffmpeg for checks and
+conversions, and yt-dlp for YouTube: programs that read files and addresses
+someone else made. Each runs in a sandbox that Axis sets up itself, between
+starting the program and running it, with no package, helper program,
+capability or user namespace:
+
+- no new privileges for the program;
+- file system rules (Landlock, a Linux security module): the program opens
+  the system's programs and libraries, a few files of `/etc` and `/dev`, and
+  what its kind needs, and nothing else. Media reach it as files Axis opened
+  (a DVD's VOB files too, which the DVD reader may open again, and nothing
+  beside them). ffprobe writes nothing; an encode writes its own scratch
+  folder; the assembly of a DVD title writes only the file Axis opened for
+  it; yt-dlp writes the video's folder and its cache;
+- a system-call filter (seccomp): no debugging of other processes, no mounts,
+  kernel modules, keys, BPF or io_uring, no new namespaces, no change to a
+  file's mode, owner, extended attributes, times or inode flags, no change to
+  the limits or priority of another process, no leaving its process group,
+  no signal to Axis (ffprobe and ffmpeg signal nothing but themselves), no
+  memory file that could be run, no system call newer than the filter, and
+  no socket at all except for yt-dlp, which makes only TCP and UDP sockets
+  over IP;
+- where the kernel's Landlock is new enough: yt-dlp connects only to ports
+  443 and 80, or to its proxy's port alone, and to DNS (Landlock 4 for TCP,
+  10 for UDP), device control calls only to the GPU (5), and no signal or
+  abstract socket outside the sandbox (6).
+
+The limits on time, memory, files and output that Axis always set stay.
+
+**The setting.** **Sandbox for helper programs** (`sandbox.mode`) in
+**Settings**:
+
+- **Best effort** (`best_effort`, the default): every layer the machine
+  offers, and the program runs whatever is missing. The one exception is
+  yt-dlp: it reaches the network and runs YouTube's JavaScript, so Axis does
+  not run it without the file system rules. YouTube is then held, with a
+  notice that says why, until the machine has them or the setting is off.
+- **Enforce** (`enforce`): a program is not run while a required layer (no
+  new privileges, the file system rules, the system-call filter) is
+  missing. Nothing is probed, converted or fetched from YouTube until the
+  machine has them; a notice under **Needs attention** says so.
+- **Off** (`off`): no sandbox, only the limits. yt-dlp runs too. The
+  **Helper programs** page shows this as a warning.
+
+A worker has its own: `AXIS_WORKER_SANDBOX` (`sandbox` in its file), with the
+same three values and the same default. The **Conversion workers** page
+shows what each worker applies.
+
+**What you need.** Linux 5.13 or later with Landlock switched on, which
+every current distribution's kernel is (`cat /sys/kernel/security/lsm` lists
+`landlock`), and a container runtime whose seccomp profile allows the three
+Landlock calls (`landlock_create_ruleset`, `landlock_add_rule`,
+`landlock_restrict_self`). Recent Docker, containerd and Podman profiles
+allow them. The filter itself needs nothing: every runtime's default profile
+lets a process add its own. Landlock needs no capability, so it works with
+`--cap-drop=ALL`, a read-only root, rootless Podman and Kubernetes'
+`RuntimeDefault` profile, provided that profile allows the three calls.
+
+**How to check.** At start, Axis and each worker log one line, a warning
+when a required layer is missing:
+
+```
+helper programs' sandbox: best effort (Landlock ABI 6); applied: no new privileges, the file system rules (Landlock), ...
+```
+
+**System > Helper programs** shows the same, layer by layer, with the
+reason for each one missing, and what each program may do.
+
+**When a layer is missing.** The page and the log say why:
+
+- "not in this kernel (ENOSYS ...)": the kernel is older than 5.13 or
+  built without Landlock. Upgrade the kernel, or run Axis on a machine that
+  has it.
+- "switched off when it started (EOPNOTSUPP ...)": add `landlock` to the
+  kernel's `lsm=` boot parameter (keep the others it lists).
+- "refused by the container's seccomp profile", with the error (ENOSYS or
+  EPERM): the container runtime's seccomp profile does not know the Landlock
+  calls. Some runtimes answer an unknown call ENOSYS, as a kernel without it
+  would, so when Axis cannot tell the two apart (it runs under a filter and
+  cannot read `/sys/kernel/security/lsm`), it says "refused by the
+  container's seccomp profile or not in this kernel". Run `cat
+  /sys/kernel/security/lsm` on the host: if it lists `landlock`, the
+  profile is the cause. Upgrade the runtime, or give the container a profile
+  that allows the calls (Docker and Podman: `--security-opt
+  seccomp=PROFILE.json`, the runtime's own default with the three calls
+  added; Kubernetes: a `Localhost` seccomp profile). Do not use
+  `seccomp=unconfined` for this: it removes the runtime's own filter.
+
+Until then, best effort runs ffprobe and ffmpeg with what there is, and
+says so, and holds YouTube. Enforce runs none of them.
+
+**A GPU.** An encode with NVENC or VA-API may also open the render nodes
+of `/dev/dri` (not the card nodes) and the NVIDIA device nodes, and read
+what the drivers read: the GPU's own folder of `/sys`, NVIDIA's entries of
+`/proc` and `/sys`, and the lists of devices, modules and PCI devices. It
+may make a local socket, which NVIDIA's library needs to look for its MPS
+server, but not connect it. Nothing else changes for it: not `/proc` or
+`/sys` whole, no network. A software encode never sees the GPU. If a
+hardware encoder stops working under the sandbox, the worker's capability
+check, which runs under the same sandbox, finds it not usable and the
+**Conversion workers** page says why; `AXIS_WORKER_SANDBOX=off` on that
+worker shows whether the sandbox is the cause. Report what the driver
+needed. NVIDIA's MPS server is not reachable from the sandbox, so a CUDA
+client cannot use it.
+
+**What the sandbox does not stop.** A program that a crafted file or page
+takes over can still do these things:
+
+- yt-dlp may connect to ports 443 and 80 (or the proxy's port) and to DNS
+  on any address: the internet, your own network, a reverse proxy, and in a
+  cloud Kubernetes cluster the metadata address 169.254.169.254. Set
+  **Proxy for YouTube**, and give Axis an egress NetworkPolicy that blocks
+  the metadata address. Where Landlock is older than version 4, yt-dlp may
+  connect to any TCP port, and older than 10, to any UDP port.
+- yt-dlp's cache is written by each run and read by the next, so a run that
+  was taken over can leave code there for the next one. The next run is
+  sandboxed the same way.
+- yt-dlp and a GPU encode read parts of `/proc`: yt-dlp sees the process
+  list, the command lines and the network tables. No helper reads another
+  process's memory or environment.
+- Where Landlock is older than version 6, yt-dlp may signal programs of
+  Axis's user other than Axis itself, and reach abstract sockets; older than
+  9, it is the filter alone that keeps it from local sockets.
+- A system call that a kernel adds later is refused as "not here" until the
+  filter knows it, which a program takes as an older kernel.
+- A program may still use as much processor time and memory as its limits
+  allow, and fill its own scratch folder.
+
+**Not dumpable.** `axisd` and `axis-worker` make themselves not dumpable
+when they start, as `axis-portal` does: no other process of their user,
+a helper program among them, can trace them or read their memory,
+environment or descriptors in `/proc`. That also means the kernel writes no
+core dump of them. To keep core dumps, see
+[When a program crashes](#when-a-program-crashes).
+
+What has run: the sandbox's own tests and every test that runs a helper,
+with the sandbox enforced, on Linux 7.2 (Landlock 10) outside a container,
+including NVENC and VA-API test encodes (`make check-hwenc`). Not run: a real
+YouTube fetch, Docker's and Kubernetes' default profiles, an older kernel
+and ARM64.
 
 ## The request portal
 
@@ -1498,6 +1775,11 @@ container. To keep core dumps of Axis:
    owned by the user Axis runs as.
 3. Leave the core size limit unlimited (`ulimits: core: -1` in Compose;
    Docker's default already is, Podman's may not be).
+4. Set `AXIS_CORE_DUMPS=1` in the environment of `axisd` and `axis-worker`.
+   Without it, each makes itself not dumpable when it starts, so that no
+   other process of its user can read its memory, and the kernel writes no
+   core dump of a process that is not dumpable. With it, the log says so at
+   start. `axis-portal` never writes one.
 
 A core dump holds everything the program had in memory: session secrets, API
 keys, the database password. Keep that directory as private as the secrets

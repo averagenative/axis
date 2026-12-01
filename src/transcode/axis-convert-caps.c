@@ -76,6 +76,7 @@ run(
 	gsize                     output_cap,
 	AxisProbeRunResult       *result
 ){
+	g_autoptr(GPtrArray) own = axis_sandbox_command_join(tool->ffmpeg, tool->ffprobe);
 	AxisProbeRunSpec spec;
 
 	if (tool->record != NULL) {
@@ -84,6 +85,12 @@ run(
 		g_string_append_printf(tool->record, "%s\n", line);
 	}
 	memset(&spec, 0, sizeof(spec));
+	/* A test encode is a conversion's (its scratch directory, the GPU for
+	 * a hardware encoder); the listings and the reading of a result are
+	 * probes. */
+	spec.sandbox.devices = hardware || axis_sandbox_argv_uses_gpu((const gchar *const *)argv);
+	spec.sandbox.profile = out_fd > 2 || spec.sandbox.devices ? AXIS_SANDBOX_CONVERT : AXIS_SANDBOX_PROBE;
+	spec.sandbox.command = (const gchar *const *)own->pdata;
 	spec.argv = (const gchar *const *)argv;
 	spec.fd = in_fd;
 	spec.output_fd = out_fd;

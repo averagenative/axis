@@ -205,6 +205,20 @@ static const AxisSettingInfo setting_table[] = {
 	  "on a worker: this server does no heavy work; with no such worker a conversion waits. This server decides every check in "
 	  "every mode, but a worker is trusted with the figures it measures.", 0, "server", 0, 0, 0, 0,
 	  checks_where_choices },
+	{ AXIS_CONVERSION_SETTING_ON_THIS_SERVER, AXIS_SETTING_BOOLEAN, "Convert on this server",
+	  "On: Axis runs its own worker on this server (axis-worker, started and watched by Axis), so that conversions, "
+	  "trials, runs and sample measurements are encoded here when you start them, at the lowest priority, one file "
+	  "at a time, on the disks this server has. A worker you attached that can reach the file's disk is preferred: "
+	  "this server takes a file only when no such worker took it within 30 seconds. Off: only the workers you "
+	  "attach convert. This server's own worker never runs while \"Where converted files are checked\" is \"Only on "
+	  "a worker\". AXIS_CONVERT_ON_THIS_SERVER in Axis's environment wins over this.", AXIS_SETTING_DEPLOYMENT,
+	  "true", 0, 0, 0, 0, NULL },
+	{ AXIS_CONVERSION_SETTING_ON_THIS_SERVER_THREADS, AXIS_SETTING_INTEGER, "Threads for conversions on this server",
+	  "How many threads each of ffmpeg's decoder, its filters and a software encoder may use in a conversion by "
+	  "this server's own worker (and in the checks it measures). 0: about half of the processors Axis may use (a "
+	  "container's CPU limit counts). An encode can still keep about three times this many threads busy. A change "
+	  "starts this server's worker again once the file it is converting is done; it takes no new one meanwhile.", 0,
+	  "0", 0, 64, 0, 0, NULL },
 	{ AXIS_CONVERSION_SETTING_WAIT_AFTER_START, AXIS_SETTING_BOOLEAN, "Conversion work waits after a restart",
 	  "On: when the daemon starts, nothing is encoded, checked or sample-measured for conversions, here or on a "
 	  "worker, until an administrator presses Resume conversion work on the Conversions page, so that a server "
@@ -368,6 +382,17 @@ gchar **
 axis_conversion_ffprobe(AxisConversions *self)
 {
 	return tool_command(self, self->ffprobe, AXIS_CONVERSION_SETTING_FFPROBE);
+}
+
+gchar **
+axis_conversion_sandbox_write(AxisConversions *self)
+{
+	gchar **write;
+
+	g_mutex_lock(&self->lock);
+	write = self->sandbox_write != NULL ? g_strdupv(self->sandbox_write) : NULL;
+	g_mutex_unlock(&self->lock);
+	return write;
 }
 
 void
@@ -534,6 +559,7 @@ axis_conversions_unref(AxisConversions *self)
 	axis_estimator_unref(self->estimator);
 	g_strfreev(self->ffmpeg);
 	g_strfreev(self->ffprobe);
+	g_strfreev(self->sandbox_write);
 	g_free(self->preset);
 	axis_job_hold_unref(self->hold);
 	g_mutex_clear(&self->lock);
@@ -544,6 +570,47 @@ AxisStorage *
 axis_conversions_get_storage(AxisConversions *self)
 {
 	return self->storage;
+}
+
+void
+axis_conversions_set_this_server(
+	AxisConversions               *self,
+	AxisConversionsThisServerFunc  func,
+	gpointer                       data
+){
+	g_return_if_fail(self != NULL);
+
+	g_mutex_lock(&self->lock);
+	self->this_server = func;
+	self->this_server_data = data;
+	g_mutex_unlock(&self->lock);
+}
+
+gchar *
+axis_conversions_this_server_why(AxisConversions *self)
+{
+	g_autoptr(AxisDbResult) paused = NULL;
+	AxisConversionsThisServerFunc func;
+	gpointer data;
+	gchar *why;
+
+	g_return_val_if_fail(self != NULL, NULL);
+
+	g_mutex_lock(&self->lock);
+	func = self->this_server;
+	data = self->this_server_data;
+	g_mutex_unlock(&self->lock);
+	if (func == NULL)
+		return NULL;
+	why = func(data);
+	if (why != NULL)
+		return why;
+	if (!axis_db_pool_exec(self->pool, "SELECT paused_job, paused_reason FROM worker WHERE built_in"
+	        " AND paused_at IS NOT NULL", 0, NULL, &paused, NULL) || axis_db_result_get_n_rows(paused) != 1)
+		return NULL;
+	return g_strdup_printf("This server's own worker is paused: its encoder crashed on job %s (%s). It takes no work "
+		"until it is resumed on the Conversion workers page.", axis_db_result_get_text(paused, 0, 0),
+		axis_db_result_get_text(paused, 0, 1));
 }
 
 AxisConversionChecksWhere
@@ -712,14 +779,17 @@ axis_conversions_set_tuning(
 	g_mutex_lock(&self->lock);
 	g_strfreev(self->ffmpeg);
 	g_strfreev(self->ffprobe);
+	g_strfreev(self->sandbox_write);
 	g_free(self->preset);
 	self->tuning = *tuning;
 	self->ffmpeg = tuning->ffmpeg != NULL ? g_strdupv((gchar **)tuning->ffmpeg) : NULL;
 	self->ffprobe = tuning->ffprobe != NULL ? g_strdupv((gchar **)tuning->ffprobe) : NULL;
+	self->sandbox_write = tuning->sandbox_write != NULL ? g_strdupv((gchar **)tuning->sandbox_write) : NULL;
 	self->preset = g_strdup(tuning->software_preset);
 	self->tuning.ffmpeg = NULL;
 	self->tuning.ffprobe = NULL;
 	self->tuning.software_preset = NULL;
+	self->tuning.sandbox_write = NULL;
 	g_mutex_unlock(&self->lock);
 }
 

@@ -585,6 +585,11 @@ typedef struct
 	GPtrArray *series;	/* AxisConversionRunSeries */
 	GPtrArray *revisions;	/* AxisProfileRevision */
 	AxisConversionRunKeptCounts kept;
+	/* Planned from a disk's page (disk-space-view): the disk whose movie, TV
+	 * and other library folders are ticked (0: none), and it as Axis knows
+	 * it (NULL when there is no such disk). */
+	gint64          volume_id;
+	AxisVolumeInfo *volume;
 	GError    *error;
 } PlanWork;
 
@@ -596,6 +601,7 @@ plan_work_free(gpointer data)
 	g_clear_pointer(&work->roots, g_ptr_array_unref);
 	g_clear_pointer(&work->series, g_ptr_array_unref);
 	g_clear_pointer(&work->revisions, g_ptr_array_unref);
+	g_clear_pointer(&work->volume, axis_volume_info_free);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -610,11 +616,21 @@ plan_run(
 
 	if (!axis_storage_list_roots(axis_conversions_get_storage(conversions), 0, &work->roots, &work->error))
 		return;
+	if (work->volume_id > 0)
+		work->volume = axis_storage_get_volume(axis_conversions_get_storage(conversions), work->volume_id);
 	if (!axis_conversion_runs_series_on_disk(self->runs, 5000, &work->series, &work->error))
 		return;
 	if (!axis_conversion_runs_kept_counts(self->runs, &work->kept, &work->error))
 		return;
 	axis_conversions_offer(conversions, &work->revisions, &work->error);
+}
+
+/* A library folder a run can look at: movies, TV or other videos. */
+static gboolean
+is_video_root(const AxisRootInfo *root)
+{
+	return root->media_type == AXIS_MEDIA_MOVIES || root->media_type == AXIS_MEDIA_TV ||
+		root->media_type == AXIS_MEDIA_OTHER;
 }
 
 static HtmxNode *
@@ -729,34 +745,61 @@ plan_done(
 	HtmxNode *form;
 	HtmxNode *set;
 	guint video_roots = 0;
+	guint on_disk = 0;
+	gboolean too_many = FALSE;
 	guint i;
 
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
+	/* From a disk's page: the disk's movie, TV and other library folders are
+	 * ticked, and "The library folders ticked below" is chosen. */
+	for (i = 0; work->volume != NULL && work->roots != NULL && i < work->roots->len; i++) {
+		const AxisRootInfo *root = g_ptr_array_index(work->roots, i);
+
+		if (root->volume_id == work->volume->id && is_video_root(root))
+			on_disk++;
+	}
+	/* A run takes at most 64 library folders: past that, nothing is ticked,
+	 * as a post of them all would be refused. */
+	too_many = on_disk > 64;
 	ADD(content, crumbs(0));
 	ADD(content, heading(1, "Plan a conversion run"));
 	ADD(content, axis_web_page_intro("Choose what to look at, the profile to convert with and the order. Axis then "
 		"makes the list: every file the profile would convert, in that order, a series kept together, and every file "
 		"left out with its reason. Nothing is converted until you have looked at the list and started the run."));
+	if (work->volume != NULL) {
+		g_autofree gchar *text = too_many ?
+			g_strdup_printf("Disk %s has %u movie, TV and other library folders, and a run takes at most 64, so "
+				"nothing is ticked. Tick the folders to look at below, or choose every movie or TV library folder.",
+				work->volume->name, on_disk) :
+			on_disk > 0 ?
+			g_strdup_printf("To save space on disk %s, its %s ticked below. Choose the profile and the order, then "
+				"select Make the list.", work->volume->name, on_disk == 1 ? "library folder is" :
+				"library folders are") :
+			g_strdup_printf("Disk %s has no movie, TV or other library folder, so nothing is ticked for it.",
+				work->volume->name);
+
+		ADD(content, axis_web_storage_text(on_disk > 0 && !too_many ? "notice notice-ok" : "notice notice-warning", text));
+	}
 	card = axis_web_storage_card("Files and conversion profile for the run");
 	form = axis_web_auth_post_form(request, "/conversions/runs");
 	htmx_element_add_class(HTMX_ELEMENT(form), "film-form");
 
 	set = fieldset("Which files");
-	ADD(set, radio("scope", "movies", "Every movie library folder", TRUE));
+	ADD(set, radio("scope", "movies", "Every movie library folder", on_disk == 0 || too_many));
 	ADD(set, radio("scope", "tv", "Every TV library folder", FALSE));
-	ADD(set, radio("scope", "roots", "The library folders ticked below", FALSE));
+	ADD(set, radio("scope", "roots", "The library folders ticked below", on_disk > 0 && !too_many));
 	for (i = 0; work->roots != NULL && i < work->roots->len; i++) {
 		const AxisRootInfo *root = g_ptr_array_index(work->roots, i);
 		g_autofree gchar *id = g_strdup_printf("run-root-%" G_GINT64_FORMAT, root->id);
 		g_autofree gchar *name = g_strdup_printf("root_%" G_GINT64_FORMAT, root->id);
 		g_autofree gchar *text = g_strdup_printf("%s (%s)", root->name, axis_media_type_label(root->media_type));
 
-		if (root->media_type != AXIS_MEDIA_MOVIES && root->media_type != AXIS_MEDIA_TV &&
-		    root->media_type != AXIS_MEDIA_OTHER)
+		if (!is_video_root(root))
 			continue;
 		video_roots++;
-		ADD(set, axis_web_storage_checkbox(id, text, name, FALSE));
+		ADD(set, axis_web_storage_checkbox_full(id, text, name, FALSE, on_disk > 0 && !too_many &&
+			root->volume_id == work->volume->id));
 	}
 	if (video_roots == 0)
 		ADD(set, axis_web_storage_text("help", "There is no movie, TV or other video library folder "
@@ -875,7 +918,15 @@ handle_new(
 	GHashTable  *params,
 	gpointer     user_data
 ){
-	return dispatch(user_data, request, plan_run, plan_done, g_new0(PlanWork, 1), plan_work_free);
+	PlanWork *work = g_new0(PlanWork, 1);
+	const gchar *volume = htmx_request_get_query_param(request, "volume");
+	guint64 id = 0;
+
+	/* ?volume=N from a disk's page; anything that is not a number is no
+	 * disk. */
+	if (volume != NULL && g_ascii_string_to_unsigned(volume, 10, 1, (guint64)G_MAXINT64, &id, NULL))
+		work->volume_id = (gint64)id;
+	return dispatch(user_data, request, plan_run, plan_done, work, plan_work_free);
 }
 
 typedef struct

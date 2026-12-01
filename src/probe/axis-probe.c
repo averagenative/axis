@@ -205,6 +205,7 @@ axis_probe_tool_version(
 	spec.output_cap = 64 * 1024;
 	spec.error_cap = 4096;
 	spec.memory_limit = AXIS_PROBE_MEMORY_LIMIT;
+	spec.sandbox.profile = AXIS_SANDBOX_PROBE;
 	axis_probe_run(&spec, &result);
 
 	if (result.status == AXIS_PROBE_RUN_OK && result.output->len > 0) {
@@ -265,6 +266,7 @@ axis_probe_run_tool(
 	AxisProbeRunResult *result
 ){
 	AxisProbeRunSpec spec;
+	g_auto(GStrv) prefix = NULL;
 	guint timeout;
 	gsize cap;
 	guint64 memory;
@@ -272,6 +274,7 @@ axis_probe_run_tool(
 	g_mutex_lock(&self->lock);
 	cap = self->tuning.output_cap > 0 ? self->tuning.output_cap : AXIS_PROBE_OUTPUT_CAP;
 	memory = self->tuning.memory_limit > 0 ? self->tuning.memory_limit : AXIS_PROBE_MEMORY_LIMIT;
+	prefix = self->tool_command != NULL ? g_strdupv(self->tool_command) : NULL;
 	g_mutex_unlock(&self->lock);
 	timeout = axis_probe_get_timeout_ms(self);
 
@@ -283,6 +286,10 @@ axis_probe_run_tool(
 	spec.error_cap = AXIS_PROBE_STDERR_CAP;
 	spec.cancellable = cancellable;
 	spec.memory_limit = memory;
+	/* The probe profile: the file is descriptor 3; a command set in place
+	 * of the program (tests) may read its own files. */
+	spec.sandbox.profile = AXIS_SANDBOX_PROBE;
+	spec.sandbox.command = (const gchar *const *)prefix;
 
 	g_atomic_int_inc(&self->runs);
 	axis_probe_run(&spec, result);

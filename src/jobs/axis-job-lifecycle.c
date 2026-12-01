@@ -242,6 +242,11 @@ static const gchar take_back_sql[] =
 	"  CASE WHEN s.id IS NOT NULL THEN " NOTIFY("state", "s", "s.last_error") " END"
 	" FROM f LEFT JOIN s ON true ORDER BY s.id";
 
+/* A worker heard from this recently counts as connected when this server's
+ * own worker defers to it (AxisJobRemoteFilter.defer_s); the Workers page
+ * and the conversion runs count the same minute. */
+#define REMOTE_CONNECTED_S 60
+
 /*
  * Remote workers.  The claim is claim_sql with what the worker has shown
  * it can do as conditions on the payload's "requires"; the rest hold a job
@@ -261,6 +266,28 @@ static const gchar claim_remote_sql[] =
 	"    AND (coalesce(j.payload->'requires'->>'ten_bit', 'false') <> 'true' OR c.ten_bit)))"
 	"  AND coalesce(j.payload->'requires'->'volumes', '[]'::jsonb) <@ $7::jsonb"
 	"  AND " FENCE("$8", "$9", "$10", "$11")
+	/* This server's own worker passes over a fresh job that another
+	 * connected worker could take (AxisJobRemoteFilter.defer_s). */
+	"  AND ($12::integer <= 0"
+	"   OR greatest(j.run_at, CASE WHEN $13::bigint >= 0 THEN now() - $13::bigint * interval '1 second' END)"
+	"    <= now() - $12::integer * interval '1 second'"
+	"   OR NOT EXISTS ("
+	"    SELECT 1 FROM worker o"
+	"    WHERE NOT o.built_in AND o.revoked_at IS NULL AND o.paused_at IS NULL AND o.refused_protocol IS NULL"
+	"     AND o.registered_at IS NOT NULL"
+	"     AND o.last_seen_at > now() - " G_STRINGIFY(REMOTE_CONNECTED_S) " * interval '1 second'"
+	"     AND (o.kinds IS NULL OR j.kind = ANY (o.kinds))"
+	"     AND (j.payload->'requires'->>'worker' IS NULL OR j.payload->'requires'->>'worker' = o.name)"
+	"     AND (j.payload->'requires'->>'prefer_not' IS NULL OR j.payload->'requires'->>'prefer_not' <> o.name"
+	"      OR CASE WHEN (j.payload->'requires'->>'prefer_not_until') ~ '^[0-9]{1,12}$'"
+	"       THEN (j.payload->'requires'->>'prefer_not_until')::bigint ELSE 0 END <= extract(epoch FROM now()))"
+	"     AND coalesce(j.payload->'requires'->'volumes', '[]'::jsonb) <@ coalesce(("
+	"      SELECT jsonb_agg(v.uuid::text) FROM worker_volume wv JOIN volume v ON v.id = wv.volume_id"
+	"      WHERE wv.worker_id = o.id AND v.identity = 'marker'), '[]'::jsonb)"
+	"     AND (j.payload->'requires'->>'encoder' IS NULL OR EXISTS ("
+	"      SELECT 1 FROM encoder_capability c"
+	"      WHERE c.machine = 'worker-' || o.name AND c.encoder = j.payload->'requires'->>'encoder' AND c.usable"
+	"       AND (coalesce(j.payload->'requires'->>'ten_bit', 'false') <> 'true' OR c.ten_bit)))))"
 	" ORDER BY j.priority DESC, j.run_at, j.id"
 	" LIMIT 1"
 	" FOR UPDATE OF j SKIP LOCKED"
@@ -1576,8 +1603,10 @@ axis_job_claim_remote_fenced(
 	g_autoptr(AxisJobClaim) out = NULL;
 	g_autofree gchar *kinds_array = NULL;
 	g_autofree gchar *lease = NULL;
+	g_autofree gchar *defer = NULL;
+	g_autofree gchar *floor = NULL;
 	gchar fence_text[3][24];
-	const gchar *params[11];
+	const gchar *params[13];
 	gint64 priority = 0;
 
 	g_return_val_if_fail(conn != NULL, FALSE);
@@ -1605,6 +1634,11 @@ axis_job_claim_remote_fenced(
 	params[5] = filter->machine;
 	params[6] = filter->volumes_json;
 	fence_params(fence, fence_text, &params[7]);
+	defer = g_strdup_printf("%u", MIN(filter->defer_s, 86400u));
+	floor = g_strdup_printf("%" G_GINT64_FORMAT, filter->defer_s > 0 ? MAX(filter->defer_floor_age_s, (gint64)-1) :
+		(gint64)-1);
+	params[11] = defer;
+	params[12] = floor;
 
 	if (!axis_db_conn_exec(conn, claim_remote_sql, G_N_ELEMENTS(params), params, &result, error))
 		return FALSE;

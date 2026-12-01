@@ -74,3 +74,14 @@ volumes = /media/disk1;/media/disk2
 # request_timeout = 30
 
 # log_level = info
+
+# The sandbox of ffmpeg and ffprobe: best_effort (every layer this machine's
+# kernel offers, and the work runs whatever is missing), enforce (no work
+# while a required layer is missing), or off (only the limits).  The log at
+# start and the Conversion workers page say what is applied.
+# sandbox = best_effort
+#
+# The worker makes itself not dumpable when it starts, so that no other
+# process of its user can read its memory or environment.  For core dumps,
+# set AXIS_CORE_DUMPS=1 in its environment (there is no key in this file;
+# deploy/README.md, "When a program crashes").

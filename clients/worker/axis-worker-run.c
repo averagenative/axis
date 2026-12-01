@@ -655,8 +655,8 @@ pause_after(Job *job)
 	w->paused_job = job->run->job->id;
 	g_free(w->paused_reason);
 	w->paused_reason = g_strdup_printf("signal %d, SIG%s", signal_number, axis_probe_run_signal_name(signal_number));
-	g_warning("job %" G_GINT64_FORMAT ": its encoder crashed (%s): this worker takes no more work until it is resumed "
-		"on the Workers page or restarted", w->paused_job, w->paused_reason);
+	g_warning("job %" G_GINT64_FORMAT ": its encoder crashed (%s): %s", w->paused_job, w->paused_reason,
+		axis_worker_work_until_resumed());
 }
 
 static void
@@ -1357,6 +1357,15 @@ start_register(Worker *w)
 	request->worker_version = g_strdup(AXIS_VERSION);
 	request->max_jobs = w->config->max_jobs;
 	request->caps = axis_encoder_capabilities_copy(w->caps);
+	/* Its sandbox, for the Workers page: what each ffmpeg it runs gets. */
+	{
+		AxisSandboxSupport support;
+
+		axis_sandbox_get_support(&support);
+		request->sandbox_mode = axis_sandbox_get_mode();
+		request->sandbox_landlock_abi = (guint)support.landlock_abi;
+		request->sandbox_layers = axis_sandbox_get_active();
+	}
 	json = axis_worker_register_to_json(request);
 	w->registering = TRUE;
 	w->in_flight++;
@@ -1986,6 +1995,7 @@ axis_worker_run(AxisWorkerConfig *config)
 
 	/* What a killed run left behind goes first. */
 	axis_worker_work_clean_scratch(config->scratch);
+	axis_worker_work_set_built_in(config->built_in);
 
 	sigterm = g_unix_signal_add(SIGTERM, on_signal, &w);
 	sigint = g_unix_signal_add(SIGINT, on_signal, &w);

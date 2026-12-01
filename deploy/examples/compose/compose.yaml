@@ -41,6 +41,10 @@ services:
       # or on a mounted disk.  Do it for every service, not just one.
       # - label=disable
     pids_limit: 512
+    # A small init process is the first process, not axisd: it reaps the
+    # ffmpeg that Axis's own worker leaves when it is killed during an encode
+    # (../../README.md, "Processes in the container").
+    init: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=64m,mode=1777
 
@@ -63,6 +67,12 @@ services:
       # over one set on the page; a new one takes a restart.
       # AXIS_TMDB_KEY_FILE: /run/secrets/axis_tmdb_key
       # AXIS_TVDB_KEY_FILE: /run/secrets/axis_tvdb_key
+      # Axis converts on this server itself when you start a conversion: it
+      # runs its own worker (axis-worker from this image) at the lowest
+      # priority, its files in axis-data, once conversion work is resumed
+      # after each start (../../README.md, "This server's own worker").  On a
+      # server that must do no heavy work, uncomment:
+      # AXIS_CONVERT_ON_THIS_SERVER: "off"
     secrets:
       - axis_database_url
       # - axis_admin_password
@@ -103,9 +113,12 @@ services:
       - private
 
   # axis-worker, from the same image, doing the encoding work axisd gives
-  # it.  It shares axis's network namespace, so it reaches axisd on
-  # 127.0.0.1, which is this container pair's own loopback: the token never
-  # crosses a network, and plain http is allowed only for that.
+  # it.  axis converts by itself already (its own worker, above); this one
+  # is for a worker with other limits or a GPU of its own, and axis's own
+  # worker leaves a file it can take to it for 30 seconds.  It shares axis's
+  # network namespace, so it reaches axisd
+  # on 127.0.0.1, which is this container pair's own loopback: the token
+  # never crosses a network, and plain http is allowed only for that.
   worker:
     image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:0.1.0-rc3}
     entrypoint: ["/usr/bin/axis-worker"]

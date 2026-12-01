@@ -14,6 +14,7 @@
 
 #include "api/axis-worker-tokens.h"
 #include "db/axis-db-pool.h"
+#include "probe/axis-sandbox.h"
 #include "transcode/axis-convert.h"
 
 G_BEGIN_DECLS
@@ -23,13 +24,20 @@ G_BEGIN_DECLS
 #define AXIS_WORKER_MACHINE_PREFIX "worker-"
 #define AXIS_WORKER_HOLDER_PREFIX  "worker:"
 
+/* This server's own worker (api/axis-worker-builtin.h): its row's name
+ * unless a person took it first (then the next free "-N"), and what the
+ * pages call it. */
+#define AXIS_WORKER_BUILT_IN_NAME  "this-server"
+#define AXIS_WORKER_BUILT_IN_LABEL "This server"
+
 #define AXIS_WORKER_STORE_ERROR (axis_worker_store_error_quark())
 
 typedef enum
 {
 	AXIS_WORKER_STORE_ERROR_INVALID,	/* the name is not one a worker may have */
 	AXIS_WORKER_STORE_ERROR_EXISTS,		/* a worker of that name exists (revoked ones too) */
-	AXIS_WORKER_STORE_ERROR_NOT_FOUND
+	AXIS_WORKER_STORE_ERROR_NOT_FOUND,
+	AXIS_WORKER_STORE_ERROR_BUILT_IN	/* this server's own worker: not revoked, turned off */
 } AxisWorkerStoreError;
 
 GQuark
@@ -71,7 +79,8 @@ axis_worker_store_create(
  * Revokes the worker's token in @tokens first, so that its very next
  * request is refused, then in the database.  Its jobs keep their leases
  * until they lapse (it can no longer renew them), and are then handed
- * back.
+ * back.  This server's own worker is refused
+ * (AXIS_WORKER_STORE_ERROR_BUILT_IN): its setting turns it off.
  */
 gboolean
 axis_worker_store_revoke(
@@ -163,6 +172,11 @@ typedef struct
 	gchar                   *paused_reason;
 	gint                     refused_protocol;	/* -1: none refused */
 	gint64                   refused_protocol_us;
+	gboolean                 sandbox_known;	/* its register said (protocol 4) */
+	AxisSandboxMode          sandbox_mode;
+	gint                     sandbox_landlock_abi;
+	guint                    sandbox_layers;	/* AXIS_SANDBOX_LAYER_* */
+	gboolean                 built_in;	/* this server's own worker */
 } AxisWorkerInfo;
 
 void
@@ -170,11 +184,29 @@ axis_worker_info_free(AxisWorkerInfo *info);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisWorkerInfo, axis_worker_info_free)
 
-/* Every worker, by name. */
+/* Every worker: this server's own first, then by name. */
 gboolean
 axis_worker_store_list(
 	AxisDbPool  *pool,
 	GPtrArray  **workers,
+	GError     **error
+);
+
+/**
+ * axis_worker_store_ensure_built_in:
+ * @id: (out): its row
+ * @name: (out) (transfer full): its name
+ *
+ * The row of this server's own worker, made when there is none
+ * (AXIS_WORKER_BUILT_IN_NAME, or the next free "-N" after it), with the
+ * hash of a token nobody keeps: the token its program uses is made at each
+ * start and kept in memory only (api/axis-worker-builtin.h).
+ */
+gboolean
+axis_worker_store_ensure_built_in(
+	AxisDbPool  *pool,
+	gint64      *id,
+	gchar      **name,
 	GError     **error
 );
 

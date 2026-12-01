@@ -95,9 +95,22 @@ axis_web_storage_format_time(
 HtmxNode *
 axis_web_storage_state_block(const AxisVolumeInfo *volume);
 
-/* Its space (id volume-N-space). */
+/* Its space (id volume-N-space): the words, and for a volume that is online
+ * or mounted read-only with a known size, the bar of how full it is. */
 HtmxNode *
 axis_web_storage_space_block(const AxisVolumeInfo *volume);
+
+/* How full a volume is, in percent of its size as its last check found it
+ * (0 when its space is not known). */
+guint
+axis_web_storage_used_percent(const AxisVolumeInfo *volume);
+
+/* A thin bar of how full a volume is, drawn as SVG (its length is an
+ * attribute, which the content security policy allows where a style would
+ * not be), in the warning colour from 90 percent, labelled "N% used" for a
+ * screen reader: the dashboard's, the volume list's and a volume's page's. */
+HtmxNode *
+axis_web_storage_fullness_bar(guint percent);
 
 /* When it was checked and last seen (id volume-N-checked). */
 HtmxNode *
@@ -155,6 +168,16 @@ axis_web_storage_checkbox(
 	gboolean     required
 );
 
+/* The same, ticked when the page opens with @checked. */
+HtmxNode *
+axis_web_storage_checkbox_full(
+	const gchar *id,
+	const gchar *label,
+	const gchar *name,
+	gboolean     required,
+	gboolean     checked
+);
+
 /* The media type choice. */
 HtmxNode *
 axis_web_storage_media_select(
@@ -196,6 +219,59 @@ axis_web_storage_audit(
 	const gchar *format,
 	...
 ) G_GNUC_PRINTF(2, 3);
+
+/* ── A disk's page, for a disk that is filling up (axis-web-storage-disk.c) ── */
+
+typedef struct _AxisWebStorageDisk AxisWebStorageDisk;
+
+/* What the cards of a volume's page read, for @admin or not: made on the
+ * main loop (the modules' switches are read there), read on the page's
+ * worker thread. */
+AxisWebStorageDisk *
+axis_web_storage_disk_new(
+	AxisWebStorage *self,
+	gboolean        admin
+);
+
+void
+axis_web_storage_disk_free(AxisWebStorageDisk *disk);
+
+/* The reads, in one transaction under a statement timeout, a fixed number
+ * of bounded statements; @roots: the volume's (AxisRootInfo).  A failure is
+ * kept in @disk, and the cards say so.  Worker thread. */
+void
+axis_web_storage_disk_read(
+	AxisWebStorage     *self,
+	gint64              volume_id,
+	GPtrArray          *roots,
+	AxisWebStorageDisk *disk
+);
+
+/* "Save space on this disk" (id volume-save), for an administrator while
+ * conversions are switched on; %NULL otherwise or for a %NULL @disk. */
+HtmxNode *
+axis_web_storage_disk_save_card(
+	const AxisWebStorageDisk *disk,
+	const AxisVolumeInfo     *volume,
+	GPtrArray                *roots,
+	gboolean                  read_only_storage
+);
+
+/* "What will add to this disk" (id volume-coming); %NULL for a %NULL
+ * @disk. */
+HtmxNode *
+axis_web_storage_disk_coming_card(
+	const AxisWebStorageDisk *disk,
+	const AxisVolumeInfo     *volume
+);
+
+/* "Largest files on this disk" (id volume-largest); %NULL for a %NULL
+ * @disk. */
+HtmxNode *
+axis_web_storage_disk_largest_card(
+	const AxisWebStorageDisk *disk,
+	const AxisVolumeInfo     *volume
+);
 
 /* ── Pages ──────────────────────────────────────────────────────── */
 

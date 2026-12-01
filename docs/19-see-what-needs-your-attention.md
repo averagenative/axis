@@ -92,7 +92,8 @@ table gives the words of that link.
 | Axis has not reached a media server | Worth a look | After 30 minutes without a good check, and at least two failed checks | **Open Player compatibility** |
 | Workers are paused after their encoders crashed | Waiting for you | At once | **Open Conversion workers** |
 | Workers were refused because they run another version of Axis | Worth a look | At once | **Open Conversion workers** |
-| Workers have not been heard from | Worth a look | After about 10 minutes of silence, and not before Axis has been running for 10 minutes. A worker that is silent for more than a day is no longer shown. | **Open Conversion workers** |
+| Workers have not been heard from | Worth a look | After about 10 minutes of silence, and not before Axis has been running for 10 minutes. A worker that is silent for more than a day is no longer shown. This server's own worker is never counted. | **Open Conversion workers** |
+| This server's own worker cannot run: its program is missing, Axis's address cannot be reached over loopback, it stopped three times in a row before it registered, or it has not registered 2 minutes after it started | Worth a look | At once. It stays while Axis starts it again, and ends when the worker registers, or when **Convert on this server** is turned off. | **Open Conversion workers** |
 | A conversion run paused itself | Waiting for you | At once | **Open the conversion run** |
 | A conversion run is paused by a person | Worth a look | At once | **Open the conversion run** |
 | A conversion run is ready and was not started | Worth a look | 10 minutes after Axis finished the run's list | **Open the conversion run** |
@@ -107,13 +108,16 @@ table gives the words of that link.
 | No TMDb key is set, and Axis has titles from TMDb | Not working | At once, when a movie or a series that Axis manages, a linked library folder or a request needs the key. Before that, the dashboard's **Still needed** card tells you. | **Open Settings, Movie and TV details** |
 | No TheTVDB key is set, and series follow TheTVDB's numbering | Worth a look | At once | **Open Settings, Movie and TV details** |
 | A release that you chose with **Grab this one** failed to download | Waiting for you | At once. No search follows such a release, so you choose the next one too. The notice goes when the title or the episode is grabbed again, or when Axis searches for it again. A manual search does not end it. | **Open the movie** or **Open the series**; for more than one, **Open Movies, History** or **Open TV, History** |
-| YouTube is switched on and cannot run | Not working | At once, while the outbound binding holds it back, yt-dlp is not installed where its setting says, or the folders Axis keeps for yt-dlp are not as Axis keeps them | **Open YouTube downloader** |
+| YouTube is switched on and cannot run | Not working | At once, while the outbound binding holds it back, the machine lacks the file system rules of the helper programs' sandbox (Axis never runs yt-dlp without them unless the sandbox is off), yt-dlp is not installed where its setting says, or the folders Axis keeps for yt-dlp are not as Axis keeps them | **Open YouTube downloader** |
 | Conversion work has been paused since Axis started | Waiting for you | At once, while a conversion job or a conversion run waits for it. Axis pauses conversion work at each start so that a server that stopped under the load of a conversion does not start it again by itself. See [Convert a whole library](10-convert-a-whole-library.md). | **Open Conversions** |
 | A conversion profile version waits for you to prove it | Waiting for you | At once, when enough of its trials on different files passed every check and none was rejected | **Open the proving page** |
 | A conversion profile version has a trial rejected by a check of the converted file | Waiting for you | At once, until you set the trial aside or change the profile | **Open the trial**, or **Open Conversions** for more than one |
 | The outbound interface is not up | Not working | After 10 minutes | **Open Outbound network and VPN** |
 | A reverse proxy should be trusted | Worth a look | When 10 requests with an X-Forwarded-For header have all come from one private address, and no proxy is trusted | **Open Reverse proxies** |
 | The last scan of a library folder ended incomplete | Worth a look | At once, after an earlier scan of the folder ended complete, when the scan ended because of read errors, a missing, replaced or empty folder, a filesystem that stopped answering, or a failure | **Open the library folder**, or **Open Library** for more than one |
+| No helper program is run: the sandbox is enforced, and this machine lacks a required layer | Not working | At once, while **Sandbox for helper programs** is **Enforce** and the kernel or the container runtime does not offer the layer. Nothing is probed, converted or fetched from YouTube. | **Open Helper programs** |
+| A helper program was not run in the last hour | Not working | At once, for an hour after the sandbox refused a run, with the reason | **Open Helper programs** |
+| The helper programs run without a required layer | Worth a look | At once, while the sandbox is **Best effort** and a required layer is missing on this machine | **Open Helper programs** |
 
 ### Releases that only you can take
 

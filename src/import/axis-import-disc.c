@@ -7,8 +7,8 @@
  *
  * The disc folder itself is never changed.  A title is assembled by a job:
  * on a worker that has proved the download's disk (disc.assemble, through
- * the worker API), or on this server when a person asked for it there and
- * convert.checks_where is not worker_only (import.disc, on the conversions'
+ * the worker API), or, with no such worker and convert.checks_where not
+ * worker_only, on this server with no click (import.disc, on the conversions'
  * queue).  Either way its output is made in the work area of the download's
  * disk (disc-<row>-<attempt>.tmp).  A worker's measurements are its word
  * only: the title waits (checking) for this server's check
@@ -1223,34 +1223,29 @@ conclude(
 	return row_reload(self, row, error);
 }
 
-/* Why no worker assembles a title, and the ways out. */
+/* Why no worker assembles a title, and the ways out (only where this server
+ * does no heavy work: otherwise it assembles the title itself). */
 static gchar *
 no_worker_text(
-	guint                     title,
-	const gchar              *disk,
-	AxisConversionChecksWhere where,
-	gboolean                  waited
+	guint        title,
+	const gchar *disk,
+	gboolean     waited
 ){
 	g_autofree gchar *why = waited ?
 		g_strdup_printf("no worker that can read the disk this download is on (%s) took it in the half hour it waited, "
 			"and none is connected now", disk) :
 		g_strdup_printf("no worker that can read the disk this download is on (%s) is connected", disk);
 
-	return where == AXIS_CONVERSION_CHECKS_WORKER_ONLY ?
-		g_strdup_printf("DVD title %u is to be assembled into one file, and %s. Mount that disk on a worker (it proves it "
-			"by its marker, as it proves library disks; a worker of an earlier release, or one held paused, does not "
-			"count) and retry the import. This server does no heavy work (Settings, \"Where converted files are "
-			"checked\").", title, why) :
-		g_strdup_printf("DVD title %u is to be assembled into one file, and %s. Mount that disk on a worker (it proves it "
-			"by its marker, as it proves library disks; a worker of an earlier release, or one held paused, does not "
-			"count) and retry the import, or assemble it on this server: about a minute of reading and writing for "
-			"each gigabyte, and a full decode of the title to check it.", title, why);
+	return g_strdup_printf("DVD title %u is to be assembled into one file, and %s. Mount that disk on a worker (it proves it "
+		"by its marker, as it proves library disks; a worker of an earlier release, or one held paused, does not "
+		"count) and retry the import. This server does no heavy work (Settings, \"Where converted files are "
+		"checked\").", title, why);
 }
 
 /* A title handed to the workers that none has taken for UNCLAIMED_S while
  * none that would is connected: its job is cancelled and it is wanted
- * again, so that the import is blocked saying so (and "Assemble on this
- * server" works).  *@gave_up when that was done. */
+ * again, so that the import is blocked saying so, or (where this server may
+ * assemble) goes on to assemble it here.  *@gave_up when that was done. */
 static gboolean
 give_up_unclaimed(
 	AxisImport         *self,
@@ -1343,14 +1338,16 @@ axis_import_disc_advance(
 		if (!checking && g_strcmp0(state, "queued") == 0 &&
 		    !give_up_unclaimed(self, row, source_volume_id, &gave_up, error))
 			return FALSE;
-		if (gave_up) {
+		if (gave_up && checks_where(self) == AXIS_CONVERSION_CHECKS_WORKER_ONLY) {
 			g_autofree gchar *name = volume_name(self, source_volume_id);
 
 			*code = "disc_no_worker";
-			*text = no_worker_text(row->title, name, checks_where(self), TRUE);
+			*text = no_worker_text(row->title, name, TRUE);
 			return TRUE;
 		}
-		if (g_strcmp0(state, "queued") == 0 || g_strcmp0(state, "running") == 0) {
+		/* Given up, and this server may assemble it: the title is wanted
+		 * again, and goes on below to be assembled here. */
+		if (!gave_up && (g_strcmp0(state, "queued") == 0 || g_strcmp0(state, "running") == 0)) {
 			*step = AXIS_IMPORT_DISC_WAIT;
 			if (checking) {
 				*code = "disc_checking";
@@ -1368,9 +1365,9 @@ axis_import_disc_advance(
 		}
 		/* Its job ended and left nothing (the result would have moved the
 		 * row on): a failure. */
-		if (!row_reload(self, row, error))
+		if (!gave_up && !row_reload(self, row, error))
 			return FALSE;
-		if (g_strcmp0(row->state, "queued") == 0 || g_strcmp0(row->state, "checking") == 0) {
+		if (!gave_up && (g_strcmp0(row->state, "queued") == 0 || g_strcmp0(row->state, "checking") == 0)) {
 			g_autofree gchar *reason = g_strdup_printf(checking ? "Checking the DVD title %u assembled on a worker "
 				"failed: %s" : "Assembling DVD title %u failed: %s", row->title, last_error != NULL ? last_error :
 				"its job ended without a result.");
@@ -1443,12 +1440,13 @@ axis_import_disc_advance(
 			close(work);
 			if (!dispatch(self, row, plan, source_volume_id, uuid, TRUE, error))
 				return FALSE;
-		} else if (row->here && where != AXIS_CONVERSION_CHECKS_WORKER_ONLY) {
+		} else if (where != AXIS_CONVERSION_CHECKS_WORKER_ONLY) {
+			/* No worker would take it: assembled here, with no click. */
 			if (!dispatch(self, row, plan, source_volume_id, uuid, FALSE, error))
 				return FALSE;
 		} else {
 			*code = "disc_no_worker";
-			*text = no_worker_text(row->title, name, where, FALSE);
+			*text = no_worker_text(row->title, name, FALSE);
 			return TRUE;
 		}
 		*step = AXIS_IMPORT_DISC_WAIT;
@@ -2198,12 +2196,6 @@ axis_import_disc_worker_hooks(void)
 
 /* ── What a person does ─────────────────────────────────────────── */
 
-gboolean
-axis_import_disc_here_allowed(AxisImport *self)
-{
-	return checks_where(self) != AXIS_CONVERSION_CHECKS_WORKER_ONLY;
-}
-
 /* The DVD folder @folder of the import's stored discs, as JSON. */
 static JsonObject *
 stored_disc(
@@ -2439,43 +2431,4 @@ axis_import_disc_drop_outputs(
 		row.output = (gchar *)axis_db_result_get_text(rows, i, 1);
 		drop_output(self, &row);
 	}
-}
-
-gboolean
-axis_import_disc_here(
-	AxisImport   *self,
-	gint64        import_id,
-	const gchar  *user,
-	GError      **error
-){
-	g_autoptr(AxisDbResult) set = NULL;
-	g_autofree gchar *id = axis_import_int_text(import_id);
-	const gchar *params[1];
-	AxisDbConn *conn;
-	gboolean ok;
-
-	g_return_val_if_fail(self != NULL && user != NULL, FALSE);
-
-	if (!axis_import_disc_here_allowed(self))
-		return refused(error, "This server does no heavy work (Settings, \"Where converted files are checked\" is "
-			"\"Only on a worker\"): mount the download's disk on a worker instead.");
-	conn = axis_db_pool_acquire(self->pool, error);
-	if (conn == NULL)
-		return FALSE;
-	params[0] = id;
-	ok = axis_db_conn_begin(conn, error) &&
-		axis_db_conn_exec(conn, "UPDATE import_disc_title SET here = true, updated_at = now() WHERE import_id = $1::bigint"
-		" AND state = 'wanted' RETURNING id", 1, params, &set, error);
-	if (ok && axis_db_result_get_n_rows(set) == 0)
-		ok = refused(error, "Nothing of this import waits to be assembled.");
-	ok = ok && axis_db_conn_exec(conn, "UPDATE import SET state = 'waiting', reason = NULL, reason_text = NULL,"
-		" blockers = '[]', attempts = 0, retry_after = NULL, updated_at = now() WHERE id = $1::bigint"
-		" AND state IN ('waiting', 'blocked')", 1, params, NULL, error) &&
-		axis_import_action_record(conn, import_id, "disc_here", user, "Asked for the DVD title to be assembled on this "
-		"server.", error) &&
-		axis_import_enqueue(conn, import_id, 10, error) &&
-		axis_db_conn_commit(conn, error);
-	axis_db_conn_rollback(conn, NULL);
-	axis_db_pool_release(self->pool, conn);
-	return ok;
 }

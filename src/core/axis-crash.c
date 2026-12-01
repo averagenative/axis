@@ -38,6 +38,7 @@
 #include <execinfo.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
@@ -568,4 +569,37 @@ axis_crash_report_install(
 	sigemptyset(&action.sa_mask);
 	for (i = 0; i < G_N_ELEMENTS(fatal_signals); i++)
 		(void)sigaction(fatal_signals[i], &action, NULL);
+}
+
+/* ── Not dumpable ───────────────────────────────────────────────── */
+
+#if defined(__SANITIZE_ADDRESS__)
+/* A build with the leak checker stops its own threads through ptrace when
+ * it ends, which a process that is not dumpable refuses: such a build (the
+ * tests', never a release) is made dumpable again as it exits, so that its
+ * leaks are still found.  Registered after the checker's own exit handler,
+ * so it runs before it (as axis-portal does). */
+static void
+dumpable_for_the_leak_check(void)
+{
+	(void)prctl(PR_SET_DUMPABLE, 1L, 0L, 0L, 0L);
+}
+#endif
+
+gchar *
+axis_crash_set_not_dumpable(void)
+{
+	const gchar *wanted = g_getenv(AXIS_CRASH_CORE_DUMPS_VARIABLE);
+
+	if (wanted != NULL && (g_ascii_strcasecmp(wanted, "1") == 0 || g_ascii_strcasecmp(wanted, "true") == 0 ||
+	    g_ascii_strcasecmp(wanted, "yes") == 0))
+		return g_strdup("core dumps are kept (" AXIS_CRASH_CORE_DUMPS_VARIABLE "): the process stays dumpable, so "
+			"another process of its user may trace it and read its memory and environment");
+	if (prctl(PR_SET_DUMPABLE, 0L, 0L, 0L, 0L) != 0)
+		return g_strdup_printf("the process could not be made not dumpable (%s): another process of its user may "
+			"trace it and read its memory and environment", g_strerror(errno));
+#if defined(__SANITIZE_ADDRESS__)
+	atexit(dumpable_for_the_leak_check);
+#endif
+	return NULL;
 }

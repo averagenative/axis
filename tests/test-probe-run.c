@@ -22,6 +22,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "axis-test-sandbox.h"
 #include "axis-test-storage.h"
 #include "probe/axis-probe-run.h"
 
@@ -81,6 +82,9 @@ run_tool(
 	spec.error_cap = 4096;
 	spec.cancellable = cancellable;
 	spec.memory_limit = G_GUINT64_CONSTANT(1073741824);
+	/* The probe profile, with the script as the command's own file: the
+	 * stand-in needs to be read by its shell. */
+	spec.sandbox.command = argv;
 	axis_probe_run(&spec, result);
 }
 
@@ -362,6 +366,7 @@ run_script(
 	spec.output_cap = 65536;
 	spec.error_cap = 4096;
 	spec.memory_limit = G_GUINT64_CONSTANT(1073741824);
+	spec.sandbox.command = argv;
 	axis_probe_run(&spec, result);
 }
 
@@ -387,7 +392,9 @@ test_descriptor_four(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(out_fd, >=, 0);
 
 	/* Read from 3, write to 4, under a limit of 1 MiB. */
-	run_script(fx, &result, "cat <&3 >&4 || exit 9\ncat /proc/self/limits\n", in_fd, out_fd, 1048576);
+	/* (The shell's limits, $$: in the sandbox a helper reads its own /proc
+	 * entry, not one of a process it starts.) */
+	run_script(fx, &result, "cat <&3 >&4 || exit 9\ncat /proc/$$/limits\n", in_fd, out_fd, 1048576);
 	g_assert_cmpint(result.status, ==, AXIS_PROBE_RUN_OK);
 	out = output_text(&result);
 	value = limit_of(out, "Max file size");
@@ -820,6 +827,7 @@ int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
+	axis_test_sandbox_enforce();
 
 #define ADD(path, func) g_test_add(path, Fixture, NULL, fixture_setup, func, fixture_teardown)
 	ADD("/probe/run/output-and-status", test_output_and_status);

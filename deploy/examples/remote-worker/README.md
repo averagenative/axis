@@ -452,7 +452,7 @@ are likely to meet:
 | `The measurements made on worker desk are not of this file: ...` | The converted file changed after Axis handed out its checks, or the worker read another file than Axis sees (a mount of another copy of the disk). Nothing was placed and the original is unchanged. Check the mount, then request the conversion again |
 | `The checks could not be measured on a worker: ...` | In `worker_only` mode, three attempts on workers ended without figures. The conversion fails and the original stays. The worker's log says why |
 | `Waiting: conversion work is paused since the daemon started` | Axis restarted and holds conversion work ("Resume conversion work after Axis restarts") |
-| `the daemon speaks worker protocol 3 and this axis-worker 2: ...` (worker log), or the Conversion workers page saying the worker speaks another protocol | The worker and Axis are of different versions. Run the worker's image of Axis's version |
+| `the daemon speaks worker protocol 4 and this axis-worker 3: ...` (worker log), or the Conversion workers page saying the worker speaks another protocol | The worker and Axis are of different versions. Run the worker's image of Axis's version |
 | `the daemon refused this worker's token (was it revoked?)` | The token is wrong or the worker was revoked; add it again |
 | A leftover named `.fuse_hidden...` or `.nfs...` on the Conversions page | A mount's own temporary name for a file removed while it was open, left when the mount went away at that moment. Axis lists it and never removes a name that is not its own: remove it on the server once no worker runs |
 

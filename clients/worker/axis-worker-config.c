@@ -33,6 +33,7 @@ static const struct
 	{ "url", "AXIS_WORKER_URL" },
 	{ "token", "AXIS_WORKER_TOKEN" },
 	{ "token_file", "AXIS_WORKER_TOKEN_FILE" },
+	{ "token_fd", "AXIS_WORKER_TOKEN_FD" },
 	{ "ca_file", "AXIS_WORKER_CA_FILE" },
 	{ "allow_insecure_http", "AXIS_WORKER_ALLOW_INSECURE_HTTP" },
 	{ "request_timeout", "AXIS_WORKER_REQUEST_TIMEOUT" },
@@ -48,6 +49,8 @@ static const struct
 	{ "ffprobe", "AXIS_WORKER_FFPROBE" },
 	{ "volume_check_interval", "AXIS_WORKER_VOLUME_CHECK_INTERVAL" },
 	{ "log_level", "AXIS_WORKER_LOG_LEVEL" },
+	{ "sandbox", "AXIS_WORKER_SANDBOX" },
+	{ "built_in", "AXIS_WORKER_BUILT_IN" },
 	{ NULL, NULL }
 };
 
@@ -369,6 +372,81 @@ parse_url(
 	return TRUE;
 }
 
+/* Reads what @fd holds, to its end or @size - 1 bytes, into @buffer (ended
+ * by a NUL), then drops trailing white space.  Returns: FALSE on a read
+ * error. */
+static gboolean
+read_all(
+	gint    fd,
+	gchar  *buffer,
+	gsize   size
+){
+	gsize length = 0;
+	gssize n;
+
+	for (;;) {
+		if (length >= size - 1)
+			break;
+		n = read(fd, buffer + length, size - 1 - length);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n < 0) {
+			buffer[0] = '\0';
+			return FALSE;
+		}
+		if (n == 0)
+			break;
+		length += (gsize)n;
+	}
+	buffer[length] = '\0';
+	while (length > 0 && (buffer[length - 1] == '\n' || buffer[length - 1] == '\r' || buffer[length - 1] == ' ' ||
+	       buffer[length - 1] == '\t'))
+		buffer[--length] = '\0';
+	return TRUE;
+}
+
+/*
+ * The token from a descriptor this process inherited (token_fd,
+ * AXIS_WORKER_TOKEN_FD): what axisd gives the worker it starts itself
+ * (api/axis-worker-builtin.h), a pipe it wrote the token into and closed.
+ * Read once, to its end, and closed, so that nothing this process starts
+ * can read it again; never 0, 1 or 2.
+ */
+static gboolean
+token_from_fd(
+	AxisWorkerConfig  *config,
+	Raw               *raw,
+	const gchar       *text,
+	GError           **error
+){
+	gchar buffer[TOKEN_FILE_MAX + 1];
+	struct stat st;
+	guint fd = 0;
+	gint saved;
+	gboolean read_ok;
+
+	if (!parse_uint(text, 3, 65535, &fd))
+		return fail(error, "%s is not a descriptor number of 3 or more", raw_from(raw, "token_fd"));
+	if (fcntl((gint)fd, F_GETFD) < 0)
+		return fail(error, "%s names descriptor %u, which is not open", raw_from(raw, "token_fd"), fd);
+	(void)fcntl((gint)fd, F_SETFD, FD_CLOEXEC);
+	if (fstat((gint)fd, &st) != 0 || S_ISDIR(st.st_mode) || S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode)) {
+		close((gint)fd);
+		return fail(error, "%s names descriptor %u, which is not a pipe or a file", raw_from(raw, "token_fd"), fd);
+	}
+	read_ok = read_all((gint)fd, buffer, sizeof(buffer));
+	saved = errno;
+	close((gint)fd);
+	if (!read_ok) {
+		memset(buffer, 0, sizeof(buffer));
+		return fail(error, "the token cannot be read from descriptor %u (%s): %s", fd, raw_from(raw, "token_fd"),
+			g_strerror(saved));
+	}
+	config->token = g_strdup(buffer);
+	memset(buffer, 0, sizeof(buffer));
+	return TRUE;
+}
+
 /* The token: from exactly one place, in the one form tokens have. */
 static gboolean
 load_token(
@@ -378,21 +456,30 @@ load_token(
 ){
 	const gchar *inline_token = raw_get(raw, "token");
 	const gchar *file = raw_get(raw, "token_file");
+	const gchar *descriptor = raw_get(raw, "token_fd");
+	const gchar *where = inline_token != NULL ? "token" : file != NULL ? "token_file" : "token_fd";
 	gchar buffer[TOKEN_FILE_MAX + 1];
-	gssize n;
-	gsize length;
 	struct stat st;
 	gint fd;
+	guint given = 0;
 	guint i;
 
-	if (inline_token != NULL && file != NULL)
-		return fail(error, "the token is given twice (%s and %s): give it once", raw_from(raw, "token"),
-			raw_from(raw, "token_file"));
-	if (inline_token == NULL && file == NULL)
+	given = (inline_token != NULL ? 1 : 0) + (file != NULL ? 1 : 0) + (descriptor != NULL ? 1 : 0);
+	if (given > 1) {
+		const gchar *first = inline_token != NULL ? "token" : "token_file";
+		const gchar *second = descriptor != NULL ? "token_fd" : "token_file";
+
+		return fail(error, "the token is given twice (%s and %s): give it once", raw_from(raw, first),
+			raw_from(raw, second));
+	}
+	if (given == 0)
 		return fail(error, "the worker's token is required: set token_file in the configuration file or "
 			"AXIS_WORKER_TOKEN_FILE (a file holding the token the Workers page showed)");
 	if (inline_token != NULL) {
 		config->token = g_strdup(inline_token);
+	} else if (descriptor != NULL) {
+		if (!token_from_fd(config, raw, descriptor, error))
+			return FALSE;
 	} else {
 		fd = open(file, O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK);
 		if (fd < 0)
@@ -403,26 +490,18 @@ load_token(
 		}
 		if ((st.st_mode & 077) != 0)
 			g_warning("the token file %s can be read by other users; it should be readable by this one only", file);
-		length = 0;
-		while (length < sizeof(buffer) - 1 && (n = read(fd, buffer + length, sizeof(buffer) - 1 - length)) > 0)
-			length += (gsize)n;
+		(void)read_all(fd, buffer, sizeof(buffer));
 		close(fd);
-		buffer[length] = '\0';
-		while (length > 0 && (buffer[length - 1] == '\n' || buffer[length - 1] == '\r' || buffer[length - 1] == ' ' ||
-		       buffer[length - 1] == '\t'))
-			buffer[--length] = '\0';
 		config->token = g_strdup(buffer);
 		memset(buffer, 0, sizeof(buffer));
 	}
 	if (strlen(config->token) != TOKEN_LEN)
-		return fail(error, "the token (%s) is not in the form the daemon gives", raw_from(raw,
-			inline_token != NULL ? "token" : "token_file"));
+		return fail(error, "the token (%s) is not in the form the daemon gives", raw_from(raw, where));
 	for (i = 0; i < TOKEN_LEN; i++) {
 		gchar c = config->token[i];
 
 		if (!(g_ascii_isalnum(c) || c == '-' || c == '_'))
-			return fail(error, "the token (%s) is not in the form the daemon gives", raw_from(raw,
-				inline_token != NULL ? "token" : "token_file"));
+			return fail(error, "the token (%s) is not in the form the daemon gives", raw_from(raw, where));
 	}
 	return TRUE;
 }
@@ -712,6 +791,10 @@ axis_worker_config_load(
 		fail(error, "%s is not true or false", raw_from(&raw, "allow_insecure_http"));
 		goto out;
 	}
+	if ((text = raw_get(&raw, "built_in")) != NULL && !parse_bool(text, &config->built_in)) {
+		fail(error, "%s is not true or false", raw_from(&raw, "built_in"));
+		goto out;
+	}
 	if ((text = raw_get(&raw, "request_timeout")) != NULL) {
 		guint seconds = 0;
 
@@ -733,6 +816,10 @@ axis_worker_config_load(
 	}
 	if ((text = raw_get(&raw, "decode_on_gpu")) != NULL && !parse_bool(text, &config->decode_on_gpu)) {
 		fail(error, "%s is not true or false", raw_from(&raw, "decode_on_gpu"));
+		goto out;
+	}
+	if ((text = raw_get(&raw, "sandbox")) != NULL && !axis_sandbox_mode_parse(text, &config->sandbox)) {
+		fail(error, "%s is not enforce, best_effort or off", raw_from(&raw, "sandbox"));
 		goto out;
 	}
 	if ((text = raw_get(&raw, "volume_check_interval")) != NULL) {
@@ -820,12 +907,12 @@ axis_worker_config_describe(const AxisWorkerConfig *self)
 		gchar *text = g_strdup_printf("url=%s ca_file=%s scratch=%s state=%s volumes=%s "
 			"volumes_without_file_identity=%s max_jobs=%u "
 			"encoder_families=%s ffmpeg_threads=%u decode_on_gpu=%s ffmpeg=%s ffprobe=%s request_timeout=%us "
-			"volume_check_interval=%ums log_level=%s",
+			"volume_check_interval=%ums log_level=%s sandbox=%s",
 			self->url, self->ca_file != NULL ? self->ca_file : "(system)", self->scratch, self->state, volumes,
 			no_identity, self->max_jobs, families->str, self->ffmpeg_threads, self->decode_on_gpu ? "true" : "false",
 			self->ffmpeg != NULL ? self->ffmpeg[0] : "?",
 			self->ffprobe != NULL ? self->ffprobe[0] : "?", self->request_timeout_ms / 1000, self->volume_check_ms,
-			axis_log_level_to_string(self->log_level));
+			axis_log_level_to_string(self->log_level), axis_sandbox_mode_to_string(self->sandbox));
 
 		g_string_free(families, TRUE);
 		return text;

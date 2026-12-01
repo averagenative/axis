@@ -367,7 +367,8 @@ in_flight(const gchar *state)
 static HtmxNode *
 progress_block(
 	const AxisConversionRecord *r,
-	gboolean                    polled
+	gboolean                    polled,
+	const gchar                *waiting_why
 ){
 	HtmxDiv *block = htmx_div_new();
 	AxisConversionProgress progress;
@@ -406,6 +407,8 @@ progress_block(
 	else if (g_strcmp0(progress.stage, "checking") == 0 && g_strcmp0(r->verify_state, "running") == 0 &&
 	    r->verify_message != NULL && r->verify_message[0] != '\0')
 		ADD(block, axis_web_storage_text("help", r->verify_message));
+	else if (g_strcmp0(progress.stage, "waiting") == 0 && waiting_why != NULL)
+		ADD(block, axis_web_storage_text("help", waiting_why));
 	return HTMX_NODE(block);
 }
 
@@ -868,6 +871,7 @@ typedef struct
 	AxisConversionRecord  *record;
 	GPtrArray             *checks;
 	AxisWebPreviewTrial   *play;	/* nullable: a kept trial to play */
+	gchar                 *waiting_why;	/* nullable: why this server's own worker does not take it */
 	GError                *error;
 } OneWork;
 
@@ -879,6 +883,7 @@ one_work_free(gpointer data)
 	axis_conversion_record_free(work->record);
 	g_clear_pointer(&work->checks, g_ptr_array_unref);
 	axis_web_preview_trial_free(work->play);
+	g_free(work->waiting_why);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -894,6 +899,15 @@ one_run(
 		&work->error);
 	if (!work->progress_only && work->error == NULL)
 		work->play = axis_web_preview_trial_collect(self->preview, work->id);
+	/* Waiting for a worker: why this server's own does not take it, when it
+	 * does not (built-in-worker). */
+	if (work->error == NULL && work->record != NULL) {
+		AxisConversionProgress progress;
+
+		record_progress(work->record, &progress);
+		if (g_strcmp0(progress.stage, "waiting") == 0)
+			work->waiting_why = axis_conversions_this_server_why(self->conversions);
+	}
 }
 
 static HtmxNode *
@@ -986,7 +1000,7 @@ one_done(
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
 	if (work->progress_only)
-		return fragment_response(progress_block(r, TRUE));
+		return fragment_response(progress_block(r, TRUE, work->waiting_why));
 	replace = g_strcmp0(r->outcome, "replace") == 0;
 	title = g_strdup_printf("Conversion %" G_GINT64_FORMAT, r->id);
 	profile = profile_label(r->profile_name, r->revision_number);
@@ -1105,7 +1119,7 @@ one_done(
 	}
 	ADD(card, facts);
 	/* How far it is, followed while it is in flight. */
-	ADD(card, progress_block(r, FALSE));
+	ADD(card, progress_block(r, FALSE, work->waiting_why));
 	if (g_strcmp0(r->state, "queued") == 0 || g_strcmp0(r->state, "encoding") == 0) {
 		g_autofree gchar *href = g_strdup_printf("/conversions/%" G_GINT64_FORMAT "/cancel", r->id);
 

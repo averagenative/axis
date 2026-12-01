@@ -82,7 +82,7 @@ some_description(void)
 static gchar *
 claimed_with(const gchar *description)
 {
-	return g_strdup_printf("{\"protocol\":3,\"job\":{\"id\":7,\"kind\":\"" AXIS_WORKER_KIND_SAMPLE "\","
+	return g_strdup_printf("{\"protocol\":4,\"job\":{\"id\":7,\"kind\":\"" AXIS_WORKER_KIND_SAMPLE "\","
 		"\"lease_token\":\"" TOKEN_A "\",\"lease_ms\":60000,\"heartbeat_ms\":15000,\"attempt\":1,"
 		"\"description\":%s},\"paused\":null}", description);
 }
@@ -151,7 +151,7 @@ test_register_round_trip(void)
 	seen->keeps_identity = FALSE;
 	g_ptr_array_add(request->volumes, seen);
 	json = axis_worker_register_to_json(request);
-	g_assert_nonnull(strstr(json, "\"protocol\":3"));
+	g_assert_nonnull(strstr(json, "\"protocol\":4"));
 	back = axis_worker_register_parse(json, strlen(json), &problem);
 	g_assert_null(problem);
 	g_assert_nonnull(back);
@@ -456,31 +456,32 @@ test_unknown_and_repeated_members(void)
 {
 	static const gchar *const refused[] = {
 		/* A member it does not know. */
-		"{\"protocol\":3,\"job\":5,\"lease_token\":\"" TOKEN_A "\",\"extra\":1}",
+		"{\"protocol\":4,\"job\":5,\"lease_token\":\"" TOKEN_A "\",\"extra\":1}",
 		/* A member twice. */
-		"{\"protocol\":3,\"job\":5,\"job\":6,\"lease_token\":\"" TOKEN_A "\"}",
+		"{\"protocol\":4,\"job\":5,\"job\":6,\"lease_token\":\"" TOKEN_A "\"}",
 		/* Another protocol: an older and a newer one. */
 		"{\"protocol\":1,\"job\":5,\"lease_token\":\"" TOKEN_A "\"}",
 		"{\"protocol\":" "2,\"job\":5,\"lease_token\":\"" TOKEN_A "\"}",
-		"{\"protocol\":4,\"job\":5,\"lease_token\":\"" TOKEN_A "\"}",
+		"{\"protocol\":" "3,\"job\":5,\"lease_token\":\"" TOKEN_A "\"}",
+		"{\"protocol\":5,\"job\":5,\"lease_token\":\"" TOKEN_A "\"}",
 		/* No protocol. */
 		"{\"job\":5,\"lease_token\":\"" TOKEN_A "\"}",
 		/* A number in a string is not a number. */
-		"{\"protocol\":3,\"job\":\"5\",\"lease_token\":\"" TOKEN_A "\"}",
+		"{\"protocol\":4,\"job\":\"5\",\"lease_token\":\"" TOKEN_A "\"}",
 		/* Out of range, fractional, negative. */
-		"{\"protocol\":3,\"job\":0,\"lease_token\":\"" TOKEN_A "\"}",
-		"{\"protocol\":3,\"job\":5.5,\"lease_token\":\"" TOKEN_A "\"}",
-		"{\"protocol\":3,\"job\":9007199254740992,\"lease_token\":\"" TOKEN_A "\"}",
-		"{\"protocol\":3,\"job\":5,\"lease_token\":\"" TOKEN_A "\",\"progress\":1.5}",
-		"{\"protocol\":3,\"job\":5,\"lease_token\":\"" TOKEN_A "\",\"progress\":\"0.5\"}",
+		"{\"protocol\":4,\"job\":0,\"lease_token\":\"" TOKEN_A "\"}",
+		"{\"protocol\":4,\"job\":5.5,\"lease_token\":\"" TOKEN_A "\"}",
+		"{\"protocol\":4,\"job\":9007199254740992,\"lease_token\":\"" TOKEN_A "\"}",
+		"{\"protocol\":4,\"job\":5,\"lease_token\":\"" TOKEN_A "\",\"progress\":1.5}",
+		"{\"protocol\":4,\"job\":5,\"lease_token\":\"" TOKEN_A "\",\"progress\":\"0.5\"}",
 		/* A token that is not one. */
-		"{\"protocol\":3,\"job\":5,\"lease_token\":\"3F2A5C1E-7B9D-4E2F-8A6B-1C3D5E7F9A0B\"}",
-		"{\"protocol\":3,\"job\":5,\"lease_token\":\"00000000-0000-0000-0000-000000000000\"}",
-		"{\"protocol\":3,\"job\":5,\"lease_token\":5}",
+		"{\"protocol\":4,\"job\":5,\"lease_token\":\"3F2A5C1E-7B9D-4E2F-8A6B-1C3D5E7F9A0B\"}",
+		"{\"protocol\":4,\"job\":5,\"lease_token\":\"00000000-0000-0000-0000-000000000000\"}",
+		"{\"protocol\":4,\"job\":5,\"lease_token\":5}",
 		/* Not an object, not JSON, trailing text, empty. */
 		"[1,2]",
-		"{\"protocol\":3,\"job\":5,\"lease_token\":\"" TOKEN_A "\"} x",
-		"{\"protocol\":3,",
+		"{\"protocol\":4,\"job\":5,\"lease_token\":\"" TOKEN_A "\"} x",
+		"{\"protocol\":4,",
 		"",
 		NULL
 	};
@@ -504,9 +505,9 @@ test_text_bounds(void)
 {
 	g_autofree gchar *long_message = g_strnfill(201, 'x');
 	g_autofree gchar *fits = g_strnfill(200, 'x');
-	g_autofree gchar *too_long = g_strdup_printf("{\"protocol\":3,\"job\":5,\"lease_token\":\"" TOKEN_A "\","
+	g_autofree gchar *too_long = g_strdup_printf("{\"protocol\":4,\"job\":5,\"lease_token\":\"" TOKEN_A "\","
 		"\"message\":\"%s\"}", long_message);
-	g_autofree gchar *ok = g_strdup_printf("{\"protocol\":3,\"job\":5,\"lease_token\":\"" TOKEN_A "\","
+	g_autofree gchar *ok = g_strdup_printf("{\"protocol\":4,\"job\":5,\"lease_token\":\"" TOKEN_A "\","
 		"\"message\":\"%s\"}", fits);
 	g_autofree gchar *huge = g_strnfill(AXIS_WORKER_MAX_REQUEST_BYTES + 1, ' ');
 	g_autoptr(AxisWorkerHeartbeat) accepted = NULL;
@@ -526,7 +527,8 @@ test_text_bounds(void)
 static void
 test_register_refusals(void)
 {
-	static const gchar *const head = "{\"protocol\":3,\"worker_version\":\"0.1.0\",\"max_jobs\":1,"
+	static const gchar *const head = "{\"protocol\":4,\"worker_version\":\"0.1.0\",\"max_jobs\":1,"
+		"\"sandbox\":{\"mode\":\"best_effort\",\"landlock_abi\":6,\"layers\":[\"files\",\"system_calls\"]},"
 		"\"ffmpeg_version\":\"8.1.3\",\"ffmpeg_digest\":\"" DIGEST "\",";
 	static const gchar *const caps = "\"capabilities\":{\"measured_at\":0,\"aac\":true,\"mov_text\":false,"
 		"\"subrip\":false,\"encoders\":[]},";
@@ -594,6 +596,71 @@ test_register_refusals(void)
 
 		if (r != NULL)
 			g_error("accepted capabilities: %s", bad_caps[i]);
+	}
+}
+
+/* Spec (worker-protocol): register says the worker's sandbox (protocol 4):
+ * written and read back exactly; a mode, a layer or a version that is not
+ * one is refused, as is a layer named twice, a layer while the sandbox is
+ * off, and a register without it. */
+static void
+test_register_sandbox(void)
+{
+	static const gchar *const head = "{\"protocol\":4,\"worker_version\":\"0.1.0\",\"max_jobs\":1,"
+		"\"ffmpeg_version\":\"8.1.3\",\"ffmpeg_digest\":\"" DIGEST "\",\"capabilities\":{\"measured_at\":0,"
+		"\"aac\":true,\"mov_text\":false,\"subrip\":false,\"encoders\":[]},\"volumes\":[]";
+	static const gchar *const refused[] = {
+		"",
+		",\"sandbox\":null",
+		",\"sandbox\":{\"mode\":\"strict\",\"landlock_abi\":6,\"layers\":[]}",
+		",\"sandbox\":{\"mode\":\"enforce\",\"landlock_abi\":256,\"layers\":[]}",
+		",\"sandbox\":{\"mode\":\"enforce\",\"landlock_abi\":-1,\"layers\":[]}",
+		",\"sandbox\":{\"mode\":\"enforce\",\"landlock_abi\":6,\"layers\":[\"everything\"]}",
+		",\"sandbox\":{\"mode\":\"enforce\",\"landlock_abi\":6,\"layers\":[\"files\",\"files\"]}",
+		",\"sandbox\":{\"mode\":\"enforce\",\"landlock_abi\":6,\"layers\":[1]}",
+		",\"sandbox\":{\"mode\":\"off\",\"landlock_abi\":6,\"layers\":[\"files\"]}",
+		",\"sandbox\":{\"mode\":\"enforce\",\"landlock_abi\":6}",
+		",\"sandbox\":{\"mode\":\"enforce\",\"landlock_abi\":6,\"layers\":[],\"extra\":1}",
+		NULL
+	};
+	g_autoptr(AxisWorkerRegister) written = axis_worker_register_new();
+	g_autoptr(AxisWorkerRegister) back = NULL;
+	g_autofree gchar *json = NULL;
+	g_autofree gchar *off_json = NULL;
+	guint i;
+
+	written->worker_version = g_strdup("0.1.0");
+	written->max_jobs = 1;
+	written->caps = some_caps();
+	written->sandbox_mode = AXIS_SANDBOX_ENFORCE;
+	written->sandbox_landlock_abi = 10;
+	written->sandbox_layers = AXIS_SANDBOX_REQUIRED | AXIS_SANDBOX_LAYER_TCP;
+	json = axis_worker_register_to_json(written);
+	g_assert_nonnull(strstr(json, "\"sandbox\":{\"mode\":\"enforce\",\"landlock_abi\":10,\"layers\":"
+		"[\"no_new_privs\",\"files\",\"system_calls\",\"tcp\"]}"));
+	back = axis_worker_register_parse(json, strlen(json), NULL);
+	g_assert_nonnull(back);
+	g_assert_cmpint(back->sandbox_mode, ==, AXIS_SANDBOX_ENFORCE);
+	g_assert_cmpuint(back->sandbox_landlock_abi, ==, 10);
+	g_assert_cmpuint(back->sandbox_layers, ==, AXIS_SANDBOX_REQUIRED | AXIS_SANDBOX_LAYER_TCP);
+
+	/* Off, with no layer: accepted. */
+	off_json = g_strconcat(head, ",\"sandbox\":{\"mode\":\"off\",\"landlock_abi\":0,\"layers\":[]}}", NULL);
+	{
+		g_autoptr(AxisWorkerRegister) off = axis_worker_register_parse(off_json, strlen(off_json), NULL);
+
+		g_assert_nonnull(off);
+		g_assert_cmpint(off->sandbox_mode, ==, AXIS_SANDBOX_OFF);
+		g_assert_cmpuint(off->sandbox_layers, ==, 0);
+	}
+	for (i = 0; refused[i] != NULL; i++) {
+		g_autofree gchar *bad = g_strconcat(head, refused[i], "}", NULL);
+		g_autofree gchar *problem = NULL;
+		AxisWorkerRegister *r = axis_worker_register_parse(bad, strlen(bad), &problem);
+
+		if (r != NULL)
+			g_error("accepted a sandbox: %s", refused[i]);
+		g_assert_nonnull(problem);
 	}
 }
 
@@ -715,18 +782,18 @@ test_answers_refused(void)
 {
 	static const gchar *const beats[] = {
 		/* Stop with a lease; continue with a reason; another action. */
-		"{\"protocol\":3,\"action\":\"stop\",\"reason\":\"cancelled\",\"lease_ms\":5000}",
-		"{\"protocol\":3,\"action\":\"continue\",\"lease_ms\":5000,\"reason\":\"lease\"}",
-		"{\"protocol\":3,\"action\":\"pause\"}",
-		"{\"protocol\":3,\"action\":\"continue\",\"lease_ms\":10}",
+		"{\"protocol\":4,\"action\":\"stop\",\"reason\":\"cancelled\",\"lease_ms\":5000}",
+		"{\"protocol\":4,\"action\":\"continue\",\"lease_ms\":5000,\"reason\":\"lease\"}",
+		"{\"protocol\":4,\"action\":\"pause\"}",
+		"{\"protocol\":4,\"action\":\"continue\",\"lease_ms\":10}",
 		/* An answer of protocol 1 (an older daemon), right otherwise. */
 		"{\"protocol\":1,\"action\":\"continue\",\"lease_ms\":5000}",
 		NULL
 	};
 	static const gchar *const registered[] = {
 		/* A heartbeat longer than a third of the lease, a name that is not one. */
-		"{\"protocol\":3,\"worker\":\"w\",\"lease_ms\":3000,\"heartbeat_ms\":1500,\"poll_ms\":1000,\"volumes\":[]}",
-		"{\"protocol\":3,\"worker\":\"W 1\",\"lease_ms\":3000,\"heartbeat_ms\":750,\"poll_ms\":1000,\"volumes\":[]}",
+		"{\"protocol\":4,\"worker\":\"w\",\"lease_ms\":3000,\"heartbeat_ms\":1500,\"poll_ms\":1000,\"volumes\":[]}",
+		"{\"protocol\":4,\"worker\":\"W 1\",\"lease_ms\":3000,\"heartbeat_ms\":750,\"poll_ms\":1000,\"volumes\":[]}",
 		/* Protocol 1's answer, right otherwise. */
 		"{\"protocol\":1,\"worker\":\"w\",\"lease_ms\":3000,\"heartbeat_ms\":750,\"poll_ms\":1000,\"volumes\":[]}",
 		NULL
@@ -752,21 +819,21 @@ test_results_refused(void)
 {
 	static const gchar *const refused[] = {
 		/* A file twice, a skip reason that is not one, both bytes and skipped. */
-		"{\"protocol\":3,\"job\":1,\"lease_token\":\"" TOKEN_A "\",\"kind\":\"" AXIS_WORKER_KIND_SAMPLE "\","
+		"{\"protocol\":4,\"job\":1,\"lease_token\":\"" TOKEN_A "\",\"kind\":\"" AXIS_WORKER_KIND_SAMPLE "\","
 		"\"result\":{\"files\":[{\"index\":0,\"bytes\":[1]},{\"index\":0,\"bytes\":[2]}]}}",
-		"{\"protocol\":3,\"job\":1,\"lease_token\":\"" TOKEN_A "\",\"kind\":\"" AXIS_WORKER_KIND_SAMPLE "\","
+		"{\"protocol\":4,\"job\":1,\"lease_token\":\"" TOKEN_A "\",\"kind\":\"" AXIS_WORKER_KIND_SAMPLE "\","
 		"\"result\":{\"files\":[{\"index\":0,\"skipped\":\"bored\"}]}}",
-		"{\"protocol\":3,\"job\":1,\"lease_token\":\"" TOKEN_A "\",\"kind\":\"" AXIS_WORKER_KIND_SAMPLE "\","
+		"{\"protocol\":4,\"job\":1,\"lease_token\":\"" TOKEN_A "\",\"kind\":\"" AXIS_WORKER_KIND_SAMPLE "\","
 		"\"result\":{\"files\":[{\"index\":0,\"bytes\":[1],\"skipped\":\"changed\"}]}}",
 		/* A count past the cap; a negative one; four excerpts. */
-		"{\"protocol\":3,\"job\":1,\"lease_token\":\"" TOKEN_A "\",\"kind\":\"" AXIS_WORKER_KIND_SAMPLE "\","
+		"{\"protocol\":4,\"job\":1,\"lease_token\":\"" TOKEN_A "\",\"kind\":\"" AXIS_WORKER_KIND_SAMPLE "\","
 		"\"result\":{\"files\":[{\"index\":0,\"bytes\":[68719476737]}]}}",
-		"{\"protocol\":3,\"job\":1,\"lease_token\":\"" TOKEN_A "\",\"kind\":\"" AXIS_WORKER_KIND_SAMPLE "\","
+		"{\"protocol\":4,\"job\":1,\"lease_token\":\"" TOKEN_A "\",\"kind\":\"" AXIS_WORKER_KIND_SAMPLE "\","
 		"\"result\":{\"files\":[{\"index\":0,\"bytes\":[-1]}]}}",
-		"{\"protocol\":3,\"job\":1,\"lease_token\":\"" TOKEN_A "\",\"kind\":\"" AXIS_WORKER_KIND_SAMPLE "\","
+		"{\"protocol\":4,\"job\":1,\"lease_token\":\"" TOKEN_A "\",\"kind\":\"" AXIS_WORKER_KIND_SAMPLE "\","
 		"\"result\":{\"files\":[{\"index\":0,\"bytes\":[1,2,3,4]}]}}",
 		/* A kind the protocol does not have. */
-		"{\"protocol\":3,\"job\":1,\"lease_token\":\"" TOKEN_A "\",\"kind\":\"transcode.file\",\"result\":{}}",
+		"{\"protocol\":4,\"job\":1,\"lease_token\":\"" TOKEN_A "\",\"kind\":\"transcode.file\",\"result\":{}}",
 		/* Protocol 1's report of a good result (an older worker). */
 		"{\"protocol\":1,\"job\":1,\"lease_token\":\"" TOKEN_A "\",\"kind\":\"" AXIS_WORKER_KIND_SAMPLE "\","
 		"\"result\":{\"files\":[{\"index\":0,\"bytes\":[1]}]}}",
@@ -793,18 +860,18 @@ test_claim_pause(void)
 	static const gchar *const kinds[] = { AXIS_WORKER_KIND_CONVERT, NULL };
 	static const gchar *const volumes[] = { UUID_A, NULL };
 	static const gchar *const refused[] = {
-		"{\"protocol\":3,\"kinds\":[\"convert.encode\"],\"volumes\":[],\"paused\":{\"job\":0,\"reason\":\"x\"}}",
-		"{\"protocol\":3,\"kinds\":[\"convert.encode\"],\"volumes\":[],\"paused\":{\"job\":7,\"reason\":\"\"}}",
-		"{\"protocol\":3,\"kinds\":[\"convert.encode\"],\"volumes\":[],\"paused\":{\"job\":7}}",
-		"{\"protocol\":3,\"kinds\":[\"convert.encode\"],\"volumes\":[],\"paused\":{\"job\":7,\"reason\":5}}",
-		"{\"protocol\":3,\"kinds\":[\"convert.encode\"],\"volumes\":[],\"paused\":{\"job\":7,\"reason\":\"x\","
+		"{\"protocol\":4,\"kinds\":[\"convert.encode\"],\"volumes\":[],\"paused\":{\"job\":0,\"reason\":\"x\"}}",
+		"{\"protocol\":4,\"kinds\":[\"convert.encode\"],\"volumes\":[],\"paused\":{\"job\":7,\"reason\":\"\"}}",
+		"{\"protocol\":4,\"kinds\":[\"convert.encode\"],\"volumes\":[],\"paused\":{\"job\":7}}",
+		"{\"protocol\":4,\"kinds\":[\"convert.encode\"],\"volumes\":[],\"paused\":{\"job\":7,\"reason\":5}}",
+		"{\"protocol\":4,\"kinds\":[\"convert.encode\"],\"volumes\":[],\"paused\":{\"job\":7,\"reason\":\"x\","
 		"\"more\":1}}",
-		"{\"protocol\":3,\"kinds\":[\"convert.encode\"],\"volumes\":[],\"paused\":true}",
-		"{\"protocol\":3,\"kinds\":[\"convert.encode\"],\"volumes\":[],\"paused\":null}",
+		"{\"protocol\":4,\"kinds\":[\"convert.encode\"],\"volumes\":[],\"paused\":true}",
+		"{\"protocol\":4,\"kinds\":[\"convert.encode\"],\"volumes\":[],\"paused\":null}",
 		NULL
 	};
 	g_autofree gchar *long_reason = g_strnfill(AXIS_WORKER_PAUSE_MAX_CHARS + 1, 'r');
-	g_autofree gchar *too_long = g_strdup_printf("{\"protocol\":3,\"kinds\":[\"convert.encode\"],\"volumes\":[],"
+	g_autofree gchar *too_long = g_strdup_printf("{\"protocol\":4,\"kinds\":[\"convert.encode\"],\"volumes\":[],"
 		"\"paused\":{\"job\":7,\"reason\":\"%s\"}}", long_reason);
 	AxisWorkerClaim request;
 	guint i;
@@ -875,15 +942,15 @@ test_claim_pause(void)
 	{
 		const gchar *const answers[] = {
 			/* Work given to a worker it says is paused. */
-			"{\"protocol\":3,\"job\":{\"id\":7,\"kind\":\"worker.capabilities\",\"lease_token\":\"" TOKEN_A "\","
+			"{\"protocol\":4,\"job\":{\"id\":7,\"kind\":\"worker.capabilities\",\"lease_token\":\"" TOKEN_A "\","
 			"\"lease_ms\":60000,\"heartbeat_ms\":15000,\"attempt\":1,\"description\":{}},\"paused\":\"held\"}",
 			/* No "paused" (protocol 1's answer, under protocol 2). */
-			"{\"protocol\":3,\"job\":null}",
+			"{\"protocol\":4,\"job\":null}",
 			/* Protocol 1's answer as it was. */
 			"{\"protocol\":1,\"job\":null}",
 			/* Not a sentence. */
-			"{\"protocol\":3,\"job\":null,\"paused\":true}",
-			"{\"protocol\":3,\"job\":null,\"paused\":\"\"}",
+			"{\"protocol\":4,\"job\":null,\"paused\":true}",
+			"{\"protocol\":4,\"job\":null,\"paused\":\"\"}",
 			NULL
 		};
 
@@ -902,20 +969,20 @@ test_versions(void)
 	g_autofree gchar *mine = axis_worker_error_to_json("lease", "the job is not held");
 	g_autofree gchar *for_old = axis_worker_error_to_json_version(1, "malformed", "old");
 	g_autofree gchar *for_two = axis_worker_error_to_json_version(2, "malformed", "two");
-	g_autofree gchar *for_new = axis_worker_error_to_json_version(4, "malformed", "new");
+	g_autofree gchar *for_new = axis_worker_error_to_json_version(5, "malformed", "new");
 	g_autofree gchar *older = axis_worker_protocol_refusal(1);
 	g_autofree gchar *two = axis_worker_protocol_refusal(2);
-	g_autofree gchar *newer = axis_worker_protocol_refusal(4);
+	g_autofree gchar *newer = axis_worker_protocol_refusal(5);
 	gchar *word = NULL;
 	gchar *message = NULL;
 	guint version = 0;
 
 	/* An error answer of this version, and of protocols 1 and 2 (an older
 	 * daemon's, whose message is shown); a newer one is not read. */
-	g_assert_nonnull(strstr(mine, "\"protocol\":3"));
+	g_assert_nonnull(strstr(mine, "\"protocol\":4"));
 	g_assert_true(axis_worker_error_parse(mine, strlen(mine), &word, &message, &version, NULL));
 	g_assert_cmpstr(word, ==, "lease");
-	g_assert_cmpuint(version, ==, 3);
+	g_assert_cmpuint(version, ==, 4);
 	g_clear_pointer(&word, g_free);
 	g_clear_pointer(&message, g_free);
 	g_assert_nonnull(strstr(for_old, "\"protocol\":1"));
@@ -933,7 +1000,7 @@ test_versions(void)
 	{
 		const gchar *old_daemon = "{\"protocol\":" "2,\"error\":\"malformed\",\"message\":\"the message is of another "
 			"protocol version\"}";
-		const gchar *newer_daemon = "{\"protocol\":4,\"error\":\"malformed\",\"message\":\"x\"}";
+		const gchar *newer_daemon = "{\"protocol\":5,\"error\":\"malformed\",\"message\":\"x\"}";
 
 		g_assert_true(axis_worker_error_parse(old_daemon, strlen(old_daemon), &word, &message, &version, NULL));
 		g_assert_cmpuint(version, ==, 2);
@@ -942,7 +1009,7 @@ test_versions(void)
 		g_assert_false(axis_worker_error_parse(newer_daemon, strlen(newer_daemon), &word, &message, &version, NULL));
 	}
 	/* A version this side cannot write is written in its own. */
-	g_assert_nonnull(strstr(for_new, "\"protocol\":3"));
+	g_assert_nonnull(strstr(for_new, "\"protocol\":4"));
 
 	/* The version a request says it is in, read before anything else. */
 #define PEEK(text) axis_worker_message_protocol(text, strlen(text), &version)
@@ -959,17 +1026,17 @@ test_versions(void)
 #undef PEEK
 
 	/* The refusals name both versions and what to do. */
-	g_assert_nonnull(strstr(older, "protocol 3 and this axis-worker 1"));
+	g_assert_nonnull(strstr(older, "protocol 4 and this axis-worker 1"));
 	g_assert_nonnull(strstr(older, "axis-worker of the daemon's version"));
-	g_assert_nonnull(strstr(two, "this daemon speaks worker protocol 3 and this axis-worker 2"));
+	g_assert_nonnull(strstr(two, "this daemon speaks worker protocol 4 and this axis-worker 2"));
 	g_assert_nonnull(strstr(two, "axis-worker of the daemon's version"));
-	g_assert_nonnull(strstr(newer, "protocol 3 and this axis-worker 4"));
+	g_assert_nonnull(strstr(newer, "protocol 4 and this axis-worker 5"));
 	g_assert_nonnull(strstr(newer, "daemon is older"));
 	g_assert_cmpint(g_utf8_strlen(older, -1), <=, AXIS_WORKER_ANSWER_MAX_CHARS);
 	g_assert_cmpint(g_utf8_strlen(newer, -1), <=, AXIS_WORKER_ANSWER_MAX_CHARS);
 
 	/* The kept measurement keeps its own format number: a worker of
-	 * protocol 3 reads what one of protocol 1 kept, and nothing else. */
+	 * protocol 4 reads what one of protocol 1 kept, and nothing else. */
 	{
 		g_autoptr(AxisEncoderCapabilities) caps = some_caps();
 		g_autofree gchar *kept = axis_worker_tool_to_json(caps);
@@ -1396,6 +1463,7 @@ main(int argc, char **argv)
 	g_test_add_func("/worker/proto/unknown-and-repeated", test_unknown_and_repeated_members);
 	g_test_add_func("/worker/proto/text-bounds", test_text_bounds);
 	g_test_add_func("/worker/proto/register-refusals", test_register_refusals);
+	g_test_add_func("/worker/proto/register-sandbox", test_register_sandbox);
 	g_test_add_func("/worker/proto/description-paths", test_description_paths);
 	g_test_add_func("/worker/proto/description-consistency", test_description_consistency);
 	g_test_add_func("/worker/proto/answers-refused", test_answers_refused);

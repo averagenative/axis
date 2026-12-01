@@ -102,6 +102,8 @@ G_BEGIN_DECLS
 #define AXIS_CONVERSION_SETTING_RUN_FAILURES     "convert.run_failures"
 #define AXIS_CONVERSION_SETTING_RUN_QUIET        "convert.run_quiet"
 #define AXIS_CONVERSION_SETTING_RUN_PICKUP_LIMIT "convert.run_pickup_limit"
+#define AXIS_CONVERSION_SETTING_ON_THIS_SERVER   "convert.on_this_server"
+#define AXIS_CONVERSION_SETTING_ON_THIS_SERVER_THREADS "convert.on_this_server_threads"
 
 /* convert.run_quiet and convert.run_pickup_limit when Settings have none:
  * two days (as long as the import's recycle folder keeps a replaced file,
@@ -432,6 +434,41 @@ axis_conversions_set_verdict(
 );
 
 /**
+ * AxisConversionsThisServerFunc:
+ * @data: (closure): as given
+ *
+ * Any thread.
+ *
+ * Returns: (transfer full) (nullable): why this server's own worker
+ *   (api/axis-worker-builtin.h) takes no work now, as a sentence ("This
+ *   server's own worker is off (Settings, ...)."), or %NULL while it runs
+ */
+typedef gchar *(*AxisConversionsThisServerFunc)(gpointer data);
+
+/* What the daemon says of its own worker, so that a run and a conversion that
+ * wait for a worker say the true reason.  Without it (tests) they say only
+ * that they wait. */
+void
+axis_conversions_set_this_server(
+	AxisConversions               *self,
+	AxisConversionsThisServerFunc  func,
+	gpointer                       data
+);
+
+/**
+ * axis_conversions_this_server_why:
+ *
+ * Blocks on the database (whether its row is paused after an encoder
+ * crash): call it from a worker thread.
+ *
+ * Returns: (transfer full) (nullable): why this server's own worker takes
+ *   no work now (the function above, then its pause), or %NULL: it runs and
+ *   is not paused, or there is none
+ */
+gchar *
+axis_conversions_this_server_why(AxisConversions *self);
+
+/**
  * AxisConversionTuning:
  * @ffmpeg, @ffprobe: (nullable): the tools' commands (tests); default the
  *   settings
@@ -443,6 +480,9 @@ axis_conversions_set_verdict(
  * @similarity_points: how many points check 7 compares (0: five)
  * @scan_wait_ms: how long a placement waits for a scan of its volume to
  *   end (0: ten minutes)
+ * @sandbox_write: (nullable): folders a stand-in for the checks' tools may
+ *   write besides what its sandbox gives it (where it notes its calls),
+ *   ended by %NULL
  */
 typedef struct
 {
@@ -453,6 +493,7 @@ typedef struct
 	guint               tool_timeout_ms;
 	guint               similarity_points;
 	guint               scan_wait_ms;
+	const gchar *const *sandbox_write;
 } AxisConversionTuning;
 
 /* Tests only, before use. */

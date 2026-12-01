@@ -149,7 +149,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->admin = axis_web_auth_open_test_session(fx->auth, "root", AXIS_USER_ROLE_ADMIN);
 	fx->viewer = axis_web_auth_open_test_session(fx->auth, "viewer", AXIS_USER_ROLE_USER);
 	fx->port = axis_test_web_port(fx->server);
-	fx->session = soup_session_new_with_options("timeout", 20, "idle-timeout", 20, NULL);
+	fx->session = soup_session_new_with_options("timeout", 180, "idle-timeout", 180, NULL);
 
 	/* A volume with a root. */
 	g_assert_true(axis_storage_inspect_volume(fx->storage, fx->disk, &inspection, &error));

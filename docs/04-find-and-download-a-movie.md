@@ -523,7 +523,7 @@ one. For example, take 2160p at once, 1080p after 14 days, and 720p after
 To add waits to a profile:
 
 1. Open **Library**, then **Quality profiles**, and open the profile closest
-   to what you want, for example **Best available**, which accepts every
+   to what you want, for example **Any quality**, which accepts every
    quality best first. A built-in profile cannot be changed, so give the
    copy a name, such as `4K, then less`, and select **Copy this profile**.
 2. On the copy's page, select **Edit this profile**. In **Qualities, best
@@ -583,7 +583,7 @@ If you don't want to wait, two built-in profiles settle at once:
 
 | Profile | What it takes |
 | --- | --- |
-| **Best available** | Every quality but cinema recordings, best first, then releases of unknown quality and disc images. For what is hard to find. Before 2026-11 it was called **Anything**. |
+| **Any quality** | Every quality but cinema recordings, best first, then releases of unknown quality and disc images. For what is hard to find. Before 2026-11 it was called **Anything**. |
 | **Small preferred** | Small 1080p releases from streaming services first, HEVC preferred, as **Small 1080p** takes. When there is none, any other 1080p or 720p release of a modest size, rather than nothing. Among releases of the same quality and score, the smaller one comes first, whatever its seeders or age. A release below the profile's minimum size for its quality is never taken. Not upgraded once a file is there. |
 
 **Small preferred** takes the smaller release first because its profile has
@@ -714,7 +714,7 @@ import changed. The Setup guide step **Media servers (Plex, Jellyfin)** connects
 - Searching and the release verdicts have run against real indexers, as
   [the previous page](03-connect-indexers-and-download-clients.md) says.
 - The waits of a quality profile, their search on the day a wait ends, and
-  the built-in profiles **Best available** and **Small preferred** have run
+  the built-in profiles **Any quality** and **Small preferred** have run
   in the tests only, with made-up movies and release names. The built-in
   profiles are reasoning, never compared with real indexer results.
 - **Retry job** on the **Jobs** page and the queue searches run on have run in

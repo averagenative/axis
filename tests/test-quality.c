@@ -447,7 +447,7 @@ test_profile_builtins(void)
 		g_assert_true(axis_quality_slug_valid(b[i].slug));
 		g_assert_true(axis_quality_slug_reserved(b[i].slug));
 		g_assert_true(axis_quality_builtin(b[i].slug) == &b[i]);
-		/* No built-in takes a recording, or a disc image (but Best available, last). */
+		/* No built-in takes a recording, or a disc image (but Any quality, last). */
 		g_assert_false(p.allow_unwanted);
 		g_assert_cmpint(p.players, ==, 0);
 		first = axis_quality_profile_canonical(&p);
@@ -2464,7 +2464,7 @@ test_builtin_small_preferred(void)
 	}
 }
 
-/* Best available (the slug "anything", once called Anything): every quality
+/* Any quality (the slug "anything", once called Anything): every quality
  * but recordings, best first, then unknown and disc images. */
 static void
 test_builtin_best_available(void)
@@ -2483,7 +2483,7 @@ test_builtin_best_available(void)
 	const AxisQualityBuiltin *b = axis_quality_builtin("anything");
 
 	g_assert_nonnull(b);
-	g_assert_cmpstr(b->name, ==, "Best available");
+	g_assert_cmpstr(b->name, ==, "Any quality");
 	g_assert_nonnull(strstr(b->summary, "For what is hard to find."));
 	check_table("anything", rows, G_N_ELEMENTS(rows), order, G_N_ELEMENTS(order));
 }

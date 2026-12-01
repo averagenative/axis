@@ -475,7 +475,6 @@ import_done_message(const gchar *key)
 		  "it again as soon as its turn comes." },
 		{ "manual", "The import is queued." },
 		{ "disc_title", "The DVD title was chosen: Axis assembles it into one file, checks it, and imports it." },
-		{ "disc_here", "The DVD title is assembled on this server; the import goes on when its checks have passed." },
 		/* "Delete this download": what became of it is in "About this
 		 * import", under "At the download client" and the line after it. */
 		{ "download_deleted", "The download was deleted, and the import is closed. What was deleted is said below." },
@@ -1016,17 +1015,6 @@ disc_card(
 		}
 	}
 
-	/* No worker reads the download's disk: here, when allowed. */
-	if (admin && open && g_strcmp0(info->reason, "disc_no_worker") == 0 && axis_import_disc_here_allowed(self->import)) {
-		g_autofree gchar *href = g_strdup_printf("/imports/%" G_GINT64_FORMAT "/disc", info->id);
-		HtmxNode *form = axis_web_auth_post_form(request, href);
-
-		htmx_element_add_class(HTMX_ELEMENT(form), "film-form");
-		ADD(form, axis_web_auth_hidden("action", "here"));
-		ADD(form, axis_web_auth_hidden("disc", "0"));
-		ADD(form, axis_web_auth_button("Assemble on this server", NULL));
-		ADD(card, form);
-	}
 	/* Imported: the file is the DVD's MPEG-2, and large. */
 	if (placed && g_strcmp0(info->state, "imported") == 0) {
 		HtmxNode *line = axis_web_storage_text("help", "The imported file was assembled from a DVD: it is the disc's "
@@ -1075,10 +1063,6 @@ disc_run(
 	JsonArray *discs;
 	JsonObject *d;
 
-	if (g_strcmp0(work->action, "here") == 0) {
-		axis_import_disc_here(self->import, work->id, work->user, &work->error);
-		return;
-	}
 	if (!axis_import_get(self->import, work->id, &info, &work->error))
 		return;
 	discs = discs_of(info, parser);
@@ -1110,7 +1094,7 @@ disc_done(
 			work->error->message);
 	}
 	axis_web_storage_audit(request, "import %" G_GINT64_FORMAT " disc %s", work->id, work->action);
-	return axis_web_place_redirect(request, location, g_strcmp0(work->action, "here") == 0 ? "disc_here" : "disc_title",
+	return axis_web_place_redirect(request, location, "disc_title",
 		"import-disc");
 }
 
@@ -1129,7 +1113,7 @@ handle_disc(
 
 	if (id <= 0)
 		return axis_web_error_respond(request, 404, "Not found", "There is no such import.");
-	if (g_strcmp0(action, "title") != 0 && g_strcmp0(action, "titles") != 0 && g_strcmp0(action, "here") != 0)
+	if (g_strcmp0(action, "title") != 0 && g_strcmp0(action, "titles") != 0)
 		return axis_web_error_respond(request, 400, "Not done", "Choose what to do.");
 	if (!axis_web_storage_form_u64(request, "disc", &disc) || disc >= AXIS_IMPORT_DISC_CAP)
 		return axis_web_error_respond(request, 400, "Not done", "Choose a disc.");

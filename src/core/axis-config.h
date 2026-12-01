@@ -28,6 +28,10 @@
  *               administrator, created at start while no account exists
  *   [metrics]   token (secret): turns on /metrics, answered only to a
  *               request that carries it as a bearer token
+ *   [convert]   on_this_server (on|off): whether this server runs its own
+ *               worker (api/axis-worker-builtin.h); given, it wins over the
+ *               Settings page (convert.on_this_server); empty or absent:
+ *               the page decides
  *   [outbound]  bind (an interface name or a local IP address, empty for
  *               none), bind_scope (internet|all, default internet): the
  *               interface outbound connections are tied to
@@ -87,7 +91,8 @@
  * AXIS_JOBS_GRACE_PERIOD, AXIS_WORKER_LEASE, AXIS_DATA_DIR,
  * AXIS_ADMIN_USERNAME, AXIS_ADMIN_PASSWORD, AXIS_METRICS_TOKEN,
  * AXIS_TMDB_KEY, AXIS_TVDB_KEY, AXIS_TVDB_PIN,
- * AXIS_OUTBOUND_BIND, AXIS_OUTBOUND_BIND_SCOPE, AXIS_HEAD_TIMEOUT,
+ * AXIS_CONVERT_ON_THIS_SERVER, AXIS_OUTBOUND_BIND, AXIS_OUTBOUND_BIND_SCOPE,
+ * AXIS_HEAD_TIMEOUT,
  * AXIS_BODY_TIMEOUT, AXIS_IDLE_TIMEOUT, AXIS_MAX_CONNECTIONS,
  * AXIS_MAX_CONNECTIONS_PER_ADDRESS, and the _FILE forms of the six
  * secrets.  A file is read once, at start: a new value takes a restart.
@@ -481,6 +486,22 @@ const gchar *
 axis_config_get_provider_key(
 	AxisConfig   *self,
 	const gchar  *provider,
+	const gchar **origin
+);
+
+/**
+ * axis_config_get_convert_on_this_server:
+ * @origin: (out) (optional) (transfer none): what gave it
+ *   ("AXIS_CONVERT_ON_THIS_SERVER", or "convert.on_this_server in the
+ *   configuration file")
+ *
+ * Returns: (transfer none) (nullable): "true" or "false", given to the
+ *   setting convert.on_this_server (axis_settings_give()), or %NULL when the
+ *   deployment leaves it to the Settings page
+ */
+const gchar *
+axis_config_get_convert_on_this_server(
+	AxisConfig   *self,
 	const gchar **origin
 );
 

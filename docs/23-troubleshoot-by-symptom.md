@@ -48,11 +48,11 @@ Open **Activity**, then **Imports**. An import that waits says why under
 | "Another import of the same title is open; this one waits for it." | Two downloads of one title arrived. | Let the first finish, or dismiss it on its page. |
 | **Needs attention** says "finished downloads at the download client NAME cannot be imported yet. The Downloads page says why for each." | The download finished, and no import could start. | **Activity**, then **Downloads** |
 | A finished download that Axis did not grab, in the client's folder for Axis | It is a leftover. Axis lists it and deletes nothing by itself. | [Clear the leftovers](05-imports-leftovers-and-cleanup-jobs.md#clear-the-leftovers) |
-| A download of VOB files (a `VIDEO_TS` folder) is blocked | It is a DVD disc folder. Axis makes one file of its title: it waits for a worker that has the download's disk mounted, or for you to choose a title or select **Assemble on this server**. The import's page says which. | [Import a download that is a DVD disc folder](05-imports-leftovers-and-cleanup-jobs.md#import-a-download-that-is-a-dvd-disc-folder) |
+| A download of VOB files (a `VIDEO_TS` folder) is blocked | It is a DVD disc folder. Axis makes one file of its title: it goes to a worker that has the download's disk mounted, or is assembled on this server by itself. It waits for you only to choose a title when more than one could be the movie, or when **Where converted files are checked** is **Only on a worker** and no worker has the disk. The import's page says which. | [Import a download that is a DVD disc folder](05-imports-leftovers-and-cleanup-jobs.md#import-a-download-that-is-a-dvd-disc-folder) |
 | A download of a `BDMV` folder or an `.iso` file is blocked | Axis recognises Blu-ray disc folders and disc images, and does not make files of them. | [What Axis does not do with discs](05-imports-leftovers-and-cleanup-jobs.md#what-axis-does-not-do-with-discs) |
 | A DVD's import says **Too many disc folders** | The download holds more than 16 DVD disc folders, and Axis reads at most 16 in one download. Split the download, or move the discs you do not want out of it, then retry. | [What Axis does not do with discs](05-imports-leftovers-and-cleanup-jobs.md#what-axis-does-not-do-with-discs) |
 | A DVD's import says **failed check 3**, with a decoded frame that has the same timestamp as the one before it more than 64 times, or a line that ends in two different numbers (`X >= Y`) | Where two pieces of the title are joined, the file Axis made has frames out of order, or too many frames on one timestamp. Axis does not import it, and a retry makes the same file. If the worker is of an earlier release than this server, update the worker and retry. Otherwise, report it with the check's sentence. | [The checks](05-imports-leftovers-and-cleanup-jobs.md#the-checks), [Report a problem](REPORTING.md) |
-| A DVD's import says no worker took the title in the half hour it waited | The worker that has the download's disk mounted went away, is paused, or is of an earlier release. Start or update the worker and retry, or select **Assemble on this server**. | [When Axis finds the title by itself](05-imports-leftovers-and-cleanup-jobs.md#when-axis-finds-the-title-by-itself) |
+| A DVD's import says no worker took the title in the half hour it waited | The worker that has the download's disk mounted went away, is paused, or is of an earlier release. Axis then assembles the title on this server by itself, unless **Where converted files are checked** is **Only on a worker**. In that case, start or update the worker and retry. | [When Axis finds the title by itself](05-imports-leftovers-and-cleanup-jobs.md#when-axis-finds-the-title-by-itself) |
 
 ## The page says Axis is not ready
 
@@ -72,7 +72,7 @@ Open **Activity**, then **Imports**. An import that waits says why under
 | The state **Rejected by a check** | A check of the converted file failed. Axis removed the file and left the original as it was. The conversion's page says which check and what it found. | [Prove a profile with trials](09-prove-a-profile-with-trials.md#what-can-go-wrong) |
 | The state **Refused: a condition did not hold** | A condition did not hold when the conversion was to start, often the playback verdict. | [Prove a profile with trials](09-prove-a-profile-with-trials.md#what-can-go-wrong) |
 | "Conversion work has been paused since Axis started" | After every start, Axis holds conversion work until you select **Resume conversion work**. | [Prove a profile with trials](09-prove-a-profile-with-trials.md) |
-| The state stays **Waiting for a worker** | No connected worker can make this conversion or reach its disk. | [Run conversions on a worker](11-run-conversions-on-a-worker.md#what-can-go-wrong) |
+| The state stays **Waiting for a worker** | No connected worker can make this conversion or reach its disk. The conversion's page says why this server's own worker does not take it, for example that **Convert on this server** is off. | [This server converts too](11-run-conversions-on-a-worker.md#this-server-converts-too) |
 | A conversion run's disk says it is too full to convert on | The disk has less free space than the next file needs and the free space that Axis keeps. The run converts the other disks' files. | [Convert a whole library](10-convert-a-whole-library.md) |
 | **No profile is safe yet** | No device has been seen playing what the profile makes. | [See what converting would save](08-see-what-converting-would-save.md) |
 
@@ -84,6 +84,8 @@ Open **Activity**, then **Imports**. An import that waits says why under
 | The worker has the badge **Never seen** | The worker has never called Axis with its token. | The worker's log on its machine |
 | The worker has the badge **Not heard from** | The worker called before, and has not been heard from recently. | [Run conversions on a worker](11-run-conversions-on-a-worker.md#what-can-go-wrong) |
 | The worker has the badge **Paused** | Its encoder crashed. It takes no more work until you select **Resume this worker**. | [Run conversions on a worker](11-run-conversions-on-a-worker.md#what-can-go-wrong) |
+| The **This server** card has the badge **Cannot start** or **Starting again** | Axis cannot start its own worker, or it keeps stopping. The card says why. | [Run conversions on a worker](11-run-conversions-on-a-worker.md#what-can-go-wrong) |
+| The **This server** card has the badge **Waiting** | Conversion work waits after a start; its worker starts when you select **Resume conversion work**. | [This server converts too](11-run-conversions-on-a-worker.md#this-server-converts-too) |
 | A disk of the worker is **Not proved** | The worker did not find the disk's `.axis-volume` marker where it was told the disk is. | [Run conversions on a worker](11-run-conversions-on-a-worker.md#what-can-go-wrong) |
 
 ## YouTube cannot run
@@ -95,6 +97,7 @@ Open **Activity**, then **Imports**. An import that waits says why under
 | "YouTube is switched on, but Axis does not run yt-dlp: Axis's connections are bound to a network interface (outbound.bind)" | yt-dlp makes its own connections, which the binding does not cover. | Set **Proxy for YouTube**, or switch on **All of Axis's network goes through the VPN** ([Download a video from YouTube](17-download-from-youtube.md)) |
 | "YouTube is switched on, but yt-dlp is not installed where the setting \"yt-dlp program\" (youtube.ytdlp_path) says" | yt-dlp is missing, or the setting names the wrong program. | [Download a video from YouTube](17-download-from-youtube.md) |
 | "YouTube is switched on, but Axis does not run yt-dlp: the folders Axis keeps for it are not as Axis keeps them." | Something is in the folder that Axis keeps empty for yt-dlp. The **YouTube downloader** page says which folder. | [Download a video from YouTube](17-download-from-youtube.md#if-something-goes-wrong) |
+| "YouTube is switched on, but Axis does not run yt-dlp: this machine lacks the file system rules (Landlock) of the helper programs' sandbox" | The kernel has no Landlock, or the container runtime's seccomp profile refuses its calls. yt-dlp reaches the network and runs YouTube's JavaScript, so Axis does not run it without those rules, even when the sandbox is best effort. | **System**, then **Helper programs** says why the rules are missing; [The helper programs' sandbox](../deploy/README.md#the-helper-programs-sandbox). Setting **Sandbox for helper programs** to **Off** runs yt-dlp with no sandbox at all. |
 
 ## Other symptoms
 
@@ -105,6 +108,9 @@ Open **Activity**, then **Imports**. An import that waits says why under
 | "The outbound interface has not been up for" a time | The VPN interface that Axis is tied to is down. Searches are refused, and nothing is sent another way. | [Send Axis's connections through a VPN](22-send-axis-traffic-through-a-vpn.md) |
 | Every session shows the proxy's address | Axis does not trust the reverse proxy. | [Run behind a reverse proxy](13-run-behind-a-reverse-proxy.md) |
 | The Identify page holds a folder as **Likely** or **Unknown** | Axis is not sure what the folder holds. It waits for you. | [Recognize movies and series on disk](06-identify-movies-and-series-on-disk.md) |
+| "No helper program is run: the sandbox is enforced, and this machine lacks" a layer | **Sandbox for helper programs** is **Enforce**, and the kernel or the container runtime does not offer a required layer. Nothing is probed, converted or fetched from YouTube. | **System**, then **Helper programs**; [The helper programs' sandbox](../deploy/README.md#the-helper-programs-sandbox) |
+| "The helper programs run without" a layer | The sandbox is best effort, and a required layer is missing on this machine. Axis works, with less protection. Without the file system rules, YouTube is held (see [YouTube cannot run](#youtube-cannot-run)). | **System**, then **Helper programs**; [The helper programs' sandbox](../deploy/README.md#the-helper-programs-sandbox) |
+| "could not be started: it was not run, because its sandbox could not be set up:" and a reason | A probe, a conversion or a YouTube download was refused by the sandbox. The reason says which layer or folder. | **System**, then **Helper programs** |
 
 ## Verified
 
@@ -113,6 +119,7 @@ Open **Activity**, then **Imports**. An import that waits says why under
   run against a real service.
 - The messages about the database were seen in the review's runs and in
   the test suite. The messages about imports, conversions, workers,
-  YouTube and the outbound interface are covered by the test suite, with
+  YouTube, the helper programs' sandbox and the outbound interface are
+  covered by the test suite, with
   stand-ins for the services. None of the rows was checked against every
   real service that can cause it.

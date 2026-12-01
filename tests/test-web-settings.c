@@ -52,7 +52,8 @@ static const AxisSettingInfo tv_settings[] = {
 	{ "tv.languages", AXIS_SETTING_STRING_LIST, "Languages", "One language code per line.",
 	  0, NULL, 0, 5, 0, 0, NULL },
 	{ "tv.quality", AXIS_SETTING_CHOICE, "Quality", NULL, 0, "hd", 0, 0, 0, 0, qualities },
-	{ "tv.strict", AXIS_SETTING_BOOLEAN, "Strict matching", NULL, 0, "false", 0, 0, 0, 0, NULL },
+	{ "tv.strict", AXIS_SETTING_BOOLEAN, "Strict matching", NULL, AXIS_SETTING_DEPLOYMENT, "false", 0, 0, 0, 0,
+	  NULL },
 	{ "tv.ratio", AXIS_SETTING_DECIMAL, "Minimum ratio", NULL, 0, "0.5", 0, 0, 0.0, 1.0, NULL },
 	{ "tv.threads", AXIS_SETTING_INTEGER, "Scan threads", NULL, 0, "2", 1, 16, 0, 0, NULL },
 	{ "tv.mode", AXIS_SETTING_CHOICE, "Scan mode", "How the library is scanned.",
@@ -814,6 +815,45 @@ test_secret_given(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(log_mentions("made-up-other-key"), ==, 0);
 }
 
+/*
+ * Spec (settings, built-in-worker): A setting the deployment gives.  One
+ * that is no secret is shown with its value and what gives it, has no
+ * field, and a submission of it is refused; a setting not declared so
+ * cannot be given at all.
+ */
+static void
+test_deployment_given(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *token = NULL;
+	g_autofree gchar *form = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisTestReply reply;
+	AxisTestReply page;
+
+	SKIP_WITHOUT_DB(fx);
+	token = csrf_for(fx, fx->admin);
+	g_assert_false(axis_settings_give(fx->settings, "tv.title", "Given", "AXIS_MADE_UP_TITLE", &error));
+	g_assert_nonnull(error);
+	assert_contains(error->message, "is not a setting that can be given");
+	g_clear_error(&error);
+	g_assert_true(axis_settings_give(fx->settings, "tv.strict", "on", "AXIS_MADE_UP_STRICT", &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_settings_get_boolean(fx->settings, "tv.strict"));
+
+	page = get_as(fx, fx->admin, "/admin/settings");
+	g_assert_cmpuint(page.status, ==, 200);
+	assert_contains(page.body, "Given by AXIS_MADE_UP_STRICT, outside Axis, and used (On): it cannot be changed here.");
+	assert_lacks(page.body, "name=\"tv.strict\"");
+	axis_test_reply_clear(&page);
+
+	form = form_of("tv.strict", "false", NULL);
+	reply = post_as(fx, fx->admin, "/admin/settings/tv", token, form);
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "is given by AXIS_MADE_UP_STRICT, so it cannot be changed here");
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_settings_get_boolean(fx->settings, "tv.strict"));
+}
+
 /* ── Who may use them ───────────────────────────────────────────── */
 
 /* Spec: Non-administrator refused (settings and modules) */
@@ -1158,6 +1198,78 @@ test_outbound_page(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 
 	axis_outbound_configure(NULL, AXIS_OUTBOUND_SCOPE_INTERNET);
+}
+
+static gboolean
+sandbox_mode_is(gpointer data)
+{
+	return axis_sandbox_get_mode() == (AxisSandboxMode)GPOINTER_TO_INT(data);
+}
+
+/* The settings tell their subscribers on the main loop. */
+static gboolean
+axis_test_pump_until_mode_is(AxisSandboxMode mode)
+{
+	return axis_test_pump_until(sandbox_mode_is, GINT_TO_POINTER((gint)mode), AXIS_TEST_WAIT_MS);
+}
+
+/* Spec (helper-sandbox): What the sandbox applies is said.  The page shows
+ * the mode, each layer applied or missing with its reason, and what each
+ * helper may do; the setting changes the mode; a viewer is refused. */
+static void
+test_helpers_page(Fixture *fx, gconstpointer data)
+{
+	AxisSandboxSupport support;
+	g_autoptr(GError) error = NULL;
+	AxisTestReply reply;
+
+	SKIP_WITHOUT_DB(fx);
+	axis_sandbox_get_support(&support);
+	reply = get_as(fx, fx->viewer, "/admin/helpers");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->admin, "/admin/helpers");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<h1>Helper programs</h1><p class=\"page-intro\">");
+	assert_contains(reply.body, ">Best effort</span>");
+	assert_contains(reply.body, "kind-sandbox-layers");
+	assert_contains(reply.body, "kind-sandbox-profiles");
+	assert_contains(reply.body, "ffmpeg when it converts");
+	assert_contains(reply.body, "GPU&#39;s render nodes (not its card nodes)");
+	assert_contains(reply.body, "Not /proc or /sys whole.");
+	if (support.landlock_abi > 0) {
+		g_autofree gchar *version = g_strdup_printf("Landlock version %d", support.landlock_abi);
+
+		assert_contains(reply.body, version);
+		assert_contains(reply.body, ">the file system rules (Landlock)</td><td class=\"col-state\" data-label=\"Now\">"
+			"<span class=\"badge badge-succeeded\">Applied</span>");
+	}
+	axis_test_reply_clear(&reply);
+
+	/* A machine without the file system rules: missing, required, and why;
+	 * never shown applied. */
+	axis_sandbox_test_hide(AXIS_SANDBOX_LAYER_FILES);
+	reply = get_as(fx, fx->admin, "/admin/helpers");
+	assert_contains(reply.body, "No Landlock: taken away by a test.");
+	assert_contains(reply.body, ">the file system rules (Landlock)</td><td class=\"col-state\" data-label=\"Now\">"
+		"<span class=\"badge badge-failed\">Missing (required)</span>");
+	assert_contains(reply.body, "Missing here: taken away by a test.");
+	assert_contains(reply.body, "but yt-dlp, which is not run without the file system rules");
+	assert_lacks(reply.body, ">the file system rules (Landlock)</td><td class=\"col-state\" data-label=\"Now\">"
+		"<span class=\"badge badge-succeeded\">");
+	axis_test_reply_clear(&reply);
+	axis_sandbox_test_hide(0);
+
+	/* The setting: enforce, applied at once and shown. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_WEB_SETTING_SANDBOX, "enforce", &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_test_pump_until_mode_is(AXIS_SANDBOX_ENFORCE));
+	reply = get_as(fx, fx->admin, "/admin/helpers");
+	assert_contains(reply.body, ">Enforce</span>");
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_WEB_SETTING_SANDBOX, "best_effort", &error));
+	g_assert_true(axis_test_pump_until_mode_is(AXIS_SANDBOX_BEST_EFFORT));
 }
 
 static void
@@ -1674,6 +1786,7 @@ main(int argc, char **argv)
 	ADD("settings/messages-are-fixed", test_messages_are_fixed_keys);
 	ADD("settings/secrets", test_secret_settings);
 	ADD("settings/secrets-given", test_secret_given);
+	ADD("settings/deployment-given", test_deployment_given);
 	ADD("settings/unknown-modules", test_unknown_and_unsettable_modules);
 	ADD("settings/session-idle", test_session_idle_setting);
 	ADD("settings/default-theme", test_default_theme_setting);
@@ -1692,6 +1805,7 @@ main(int argc, char **argv)
 	ADD("database/disk-full", test_database_disk_full);
 	ADD("database/refused", test_database_refused);
 	ADD("database/no-answer", test_database_no_answer);
+	ADD("helpers/page", test_helpers_page);
 
 	g_test_add("/web/settings/back-to-place", Fixture, NULL, fixture_setup, test_back_to_place, fixture_teardown);
 

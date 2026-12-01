@@ -6,8 +6,11 @@
  *   [worker]
  *   url                    the daemon, http[s]://host[:port][/prefix]   (required)
  *   token_file             a file holding the worker's token            (one of these
- *   token                  the token itself (discouraged)                 two, or the
- *                                                                         environment's)
+ *   token                  the token itself (discouraged)                 three, or the
+ *   token_fd               a descriptor this process inherited, read     environment's)
+ *                          once to its end and closed (3 or more): how
+ *                          axisd gives the worker it starts itself its
+ *                          token (api/axis-worker-builtin.h)
  *   ca_file                certificates to trust instead of the system's
  *   allow_insecure_http    true: plain http to an address that is not
  *                          loopback (the token then crosses the network
@@ -49,22 +52,34 @@
  *   volume_check_interval  seconds between proofs of the volumes, 0.05..3600
  *                          (default 60)
  *   log_level              debug, info, warning, error
+ *   sandbox                the sandbox of ffmpeg and ffprobe
+ *                          (probe/axis-sandbox.h): best_effort (the
+ *                          default: every layer this machine offers),
+ *                          enforce (no encode without the required
+ *                          layers), off
+ *   built_in               true: this is the worker axisd starts itself
+ *                          (api/axis-worker-builtin.h sets it), which
+ *                          axisd restarts by itself: its words say that
+ *                          only a Resume ends a pause after an encoder
+ *                          crash (default false)
  *
  * Environment overrides, applied after the file: AXIS_WORKER_URL,
- * AXIS_WORKER_TOKEN, AXIS_WORKER_TOKEN_FILE, AXIS_WORKER_CA_FILE,
- * AXIS_WORKER_ALLOW_INSECURE_HTTP, AXIS_WORKER_REQUEST_TIMEOUT,
+ * AXIS_WORKER_TOKEN, AXIS_WORKER_TOKEN_FILE, AXIS_WORKER_TOKEN_FD,
+ * AXIS_WORKER_CA_FILE, AXIS_WORKER_ALLOW_INSECURE_HTTP,
+ * AXIS_WORKER_REQUEST_TIMEOUT,
  * AXIS_WORKER_SCRATCH, AXIS_WORKER_STATE, AXIS_WORKER_VOLUMES
  * (','-separated), AXIS_WORKER_VOLUMES_WITHOUT_FILE_IDENTITY
  * (','-separated), AXIS_WORKER_MAX_JOBS, AXIS_WORKER_ENCODER_FAMILIES,
  * AXIS_WORKER_FFMPEG_THREADS, AXIS_WORKER_DECODE_ON_GPU,
  * AXIS_WORKER_FFMPEG, AXIS_WORKER_FFPROBE, AXIS_WORKER_VOLUME_CHECK_INTERVAL,
- * AXIS_WORKER_LOG_LEVEL.
+ * AXIS_WORKER_LOG_LEVEL, AXIS_WORKER_SANDBOX, AXIS_WORKER_BUILT_IN.
  *
  * The token comes from exactly one of AXIS_WORKER_TOKEN,
- * AXIS_WORKER_TOKEN_FILE, token and token_file (more than one is an
- * error, which names them).  It is never read from the command line, and
- * no message ever contains it, or anything of the configuration file's
- * text (a line the key-file reader cannot read is reported by number).
+ * AXIS_WORKER_TOKEN_FILE, AXIS_WORKER_TOKEN_FD, token, token_file and
+ * token_fd (more than one is an error, which names them).  It is never
+ * read from the command line, and no message ever contains it, or anything
+ * of the configuration file's text (a line the key-file reader cannot read
+ * is reported by number).
  *
  * The configuration is refused, and the worker does not start, when the
  * URL is plain http to an address that is not loopback (127.0.0.0/8, ::1,
@@ -77,6 +92,7 @@
 #include <glib.h>
 
 #include "core/axis-log.h"
+#include "probe/axis-sandbox.h"
 
 G_BEGIN_DECLS
 
@@ -103,8 +119,10 @@ typedef struct
 	gboolean      decode_on_gpu;
 	gchar       **ffmpeg;
 	gchar       **ffprobe;
-	guint         volume_check_ms;
-	AxisLogLevel  log_level;
+	guint            volume_check_ms;
+	AxisLogLevel     log_level;
+	AxisSandboxMode  sandbox;
+	gboolean         built_in;
 } AxisWorkerConfig;
 
 void

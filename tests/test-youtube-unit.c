@@ -197,13 +197,24 @@ test_command(void)
 	g_assert_true(has(env, "https_proxy=socks5h://user:secret@vpn:1080"));
 	g_assert_true(has(env, "HTTP_PROXY=socks5h://user:secret@vpn:1080"));
 	g_assert_true(has(env, "http_proxy=socks5h://user:secret@vpn:1080"));
-	g_assert_cmpuint(g_strv_length(env), ==, 9);
+	/* Its temporary files go to its cache, which its sandbox lets it
+	 * write. */
+	g_assert_true(has(env, "TMPDIR=/var/lib/axis/youtube/cache"));
+	/* The port its sandbox lets it reach through the proxy. */
+	g_assert_cmpuint(axis_youtube_proxy_port("socks5h://user:secret@vpn:1080"), ==, 1080);
+	g_assert_cmpuint(axis_youtube_proxy_port("socks5://vpn"), ==, 1080);
+	g_assert_cmpuint(axis_youtube_proxy_port("http://proxy.example:3128"), ==, 3128);
+	g_assert_cmpuint(axis_youtube_proxy_port("http://proxy.example"), ==, 80);
+	g_assert_cmpuint(axis_youtube_proxy_port("https://proxy.example"), ==, 443);
+	g_assert_cmpuint(axis_youtube_proxy_port("not an address"), ==, 0);
+	g_assert_cmpuint(g_strv_length(env), ==, 10);
 	/* Without a folder of Axis's: a place that is not there, never the
 	 * daemon user's own home; and no proxy of any spelling. */
-	g_assert_cmpuint(g_strv_length(bare), ==, 3);
+	g_assert_cmpuint(g_strv_length(bare), ==, 4);
 	g_assert_true(g_str_has_prefix(bare[0], "HOME=/nonexistent/"));
 	g_assert_true(g_str_has_prefix(bare[1], "XDG_CONFIG_HOME=/nonexistent/"));
 	g_assert_true(g_str_has_prefix(bare[2], "XDG_CACHE_HOME=/nonexistent/"));
+	g_assert_true(g_str_has_prefix(bare[3], "TMPDIR=/nonexistent/"));
 	g_assert_true(has(fetch, "bv*[height<=720][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=720]+ba/b[height<=720]"));
 	g_assert_false(has(fetch, "--dump-single-json"));
 	/* Never: a hook, cookies, a cut, a re-encode. */

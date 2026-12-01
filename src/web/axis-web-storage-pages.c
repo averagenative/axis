@@ -756,6 +756,7 @@ volume_page(
 	gint64           id,
 	GPtrArray       *roots,
 	const GPtrArray *live,
+	const AxisWebStorageDisk *disk,
 	guint            status,
 	gboolean         error,
 	const gchar     *notice
@@ -852,6 +853,23 @@ volume_page(
 			"disk is online. Mount the disk, then select Check this disk now."));
 	ADD(content, roots_card);
 
+	/* For a disk that is filling up (disk-space-view): saving space on it,
+	 * what will add to it, and its largest files.  None after a refused
+	 * change of path, which reads none of it. */
+	{
+		HtmxNode *save = axis_web_storage_disk_save_card(disk, volume, roots,
+			axis_storage_is_read_only_mode(self->storage));
+		HtmxNode *coming = axis_web_storage_disk_coming_card(disk, volume);
+		HtmxNode *largest = axis_web_storage_disk_largest_card(disk, volume);
+
+		if (save != NULL)
+			ADD(content, save);
+		if (coming != NULL)
+			ADD(content, coming);
+		if (largest != NULL)
+			ADD(content, largest);
+	}
+
 	if (admin) {
 		HtmxNode *actions = axis_web_storage_card("Actions for this disk");
 		g_autofree gchar *check = g_strconcat(base, "/check", NULL);
@@ -905,6 +923,7 @@ typedef struct
 	gboolean   flag;	/* relocate: not a mount point; remove: offline is fine */
 	GPtrArray *roots;
 	GPtrArray *live;	/* (nullable) AxisJobLive: its scan in hand */
+	AxisWebStorageDisk *disk;	/* (nullable) the page's cards for a disk filling up */
 	GError    *error;
 	GError    *roots_error;
 } VolumeWork;
@@ -918,6 +937,7 @@ volume_work_free(gpointer data)
 	if (work->roots != NULL)
 		g_ptr_array_unref(work->roots);
 	g_clear_pointer(&work->live, g_ptr_array_unref);
+	g_clear_pointer(&work->disk, axis_web_storage_disk_free);
 	g_clear_error(&work->error);
 	g_clear_error(&work->roots_error);
 	g_free(work);
@@ -934,8 +954,11 @@ volume_view_run(
 
 	keys[0] = key;
 	keys[1] = NULL;
-	if (axis_storage_list_roots(self->storage, work->id, &work->roots, &work->error))
-		axis_job_live_read_pool(axis_storage_get_pool(self->storage), keys, &work->live, NULL);
+	if (!axis_storage_list_roots(self->storage, work->id, &work->roots, &work->error))
+		return;
+	axis_job_live_read_pool(axis_storage_get_pool(self->storage), keys, &work->live, NULL);
+	if (work->disk != NULL)
+		axis_web_storage_disk_read(self, work->id, work->roots, work->disk);
 }
 
 static HtmxResponse *
@@ -949,7 +972,7 @@ volume_view_done(
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
 
-	return volume_page(self, request, work->id, work->roots, work->live, 200, FALSE,
+	return volume_page(self, request, work->id, work->roots, work->live, work->disk, 200, FALSE,
 		axis_web_storage_done_message(htmx_request_get_query_param(request, "done")));
 }
 
@@ -969,6 +992,7 @@ handle_volume(
 
 	work = g_new0(VolumeWork, 1);
 	work->id = id;
+	work->disk = axis_web_storage_disk_new(self, axis_web_request_is_admin(request));
 	return axis_web_storage_dispatch(self, request, volume_view_run, volume_view_done, work,
 		volume_work_free);
 }
@@ -1051,7 +1075,7 @@ relocate_done(
 			return not_found(request);
 		if (work->error->domain != AXIS_STORAGE_ERROR)
 			return axis_web_internal_error(request, work->error);
-		return volume_page(self, request, work->id, work->roots, NULL,
+		return volume_page(self, request, work->id, work->roots, NULL, NULL,
 			axis_web_storage_error_status(work->error), TRUE, work->error->message);
 	}
 

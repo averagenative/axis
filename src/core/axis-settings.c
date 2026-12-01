@@ -1205,8 +1205,9 @@ axis_settings_format(
 	if (entry == NULL || (entry->info->flags & AXIS_SETTING_SECRET))
 		return NULL;
 
+	/* A value the deployment gives is the one that will be in effect. */
 	g_rw_lock_reader_lock(&self->cache_lock);
-	result = value_format(entry->info, entry_current(entry));
+	result = value_format(entry->info, entry->given != NULL ? entry->given : entry_current(entry));
 	g_rw_lock_reader_unlock(&self->cache_lock);
 
 	return result;
@@ -1264,8 +1265,8 @@ axis_settings_give(
 	g_return_val_if_fail(self != NULL && text != NULL && origin != NULL, FALSE);
 
 	entry = key != NULL ? g_hash_table_lookup(self->entries, key) : NULL;
-	if (entry == NULL || !(entry->info->flags & AXIS_SETTING_SECRET)) {
-		g_set_error(error, AXIS_ERROR, AXIS_ERROR_SETTING, "%s: %s is not a secret setting that can be given",
+	if (entry == NULL || !(entry->info->flags & (AXIS_SETTING_SECRET | AXIS_SETTING_DEPLOYMENT))) {
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_SETTING, "%s: %s is not a setting that can be given",
 			origin, key != NULL ? key : "(null)");
 		return FALSE;
 	}

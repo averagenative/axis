@@ -777,16 +777,21 @@ blocked_now(
 	return NULL;
 }
 
-/* The words for no connected worker. */
-static const gchar *
+/* The words for no connected worker, with why this server's own worker is
+ * not one of them (built-in-worker) when the daemon says. */
+static gchar *
 no_worker_text(AxisConversionRuns *self)
 {
-	return axis_conversions_checks_where(self->conversions) == AXIS_CONVERSION_CHECKS_WORKER_ONLY ?
-		"No conversion worker is connected (heard from in the last minute, not paused, that can reach a disk). The "
-		"run waits and goes on by itself when one is: this server neither converts nor checks in a worker's place "
-		"(Settings, \"Where converted files are checked\" is \"Only on a worker\")." :
-		"No conversion worker is connected (heard from in the last minute, not paused, that can reach a disk). The "
-		"run waits and goes on by itself when one is; this server never converts in a worker's place.";
+	g_autofree gchar *why = axis_conversions_this_server_why(self->conversions);
+
+	if (axis_conversions_checks_where(self->conversions) == AXIS_CONVERSION_CHECKS_WORKER_ONLY)
+		return g_strdup("No conversion worker is connected (heard from in the last minute, not paused, that can reach "
+			"a disk). The run waits and goes on by itself when one is: this server neither converts nor checks in a "
+			"worker's place (Settings, \"Where converted files are checked\" is \"Only on a worker\"), and its own "
+			"worker does not run.");
+	return g_strdup_printf("No conversion worker is connected (heard from in the last minute, not paused, that can "
+		"reach a disk). The run waits and goes on by itself when one is.%s%s", why != NULL ? " " : "",
+		why != NULL ? why : "");
 }
 
 /*
@@ -822,7 +827,7 @@ can_convert_now(
 		return FALSE;
 	if (capacity <= 0) {
 		*code = "no_worker";
-		*text = g_strdup(no_worker_text(self));
+		*text = no_worker_text(self);
 		return TRUE;
 	}
 	/* The file each disk would be asked for first. */
@@ -1434,8 +1439,10 @@ step_running(
 	if (!worker_capacity(self, &capacity, &registered, error))
 		goto out;
 	if (capacity <= 0) {
-		ok = run.standing && run.in_flight <= 0 ? rest(self, run.id, "no_worker", no_worker_text(self), error) :
-			set_wait(self, run.id, "no_worker", no_worker_text(self), error);
+		g_autofree gchar *text = no_worker_text(self);
+
+		ok = run.standing && run.in_flight <= 0 ? rest(self, run.id, "no_worker", text, error) :
+			set_wait(self, run.id, "no_worker", text, error);
 		goto out;
 	}
 	/* The estimates, which the gates decide eligibility from. */

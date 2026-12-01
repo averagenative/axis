@@ -205,18 +205,18 @@ discs). When the file is ready, this server checks it: that it is the
 file the worker measured, and its length, streams, chapters and size.
 When the checks pass, the import goes on by itself.
 
-If no such worker has the download's disk mounted, the import is blocked
-and says which disk it is. The import is also blocked when no worker
-starts on the title within half an hour and no such worker is connected
-any more. Do one of these:
+If no such worker has the download's disk mounted, Axis makes the file on
+this server by itself, with nothing for you to select. The import's page
+says that the title is being assembled on this server. Axis reads and
+writes about a gigabyte a minute, then decodes the whole title to check
+it. The same happens when no worker starts on the title within half an
+hour and no such worker is connected any more.
 
-- Mount that disk on a worker, then select **Retry this import**. For how
-  a worker mounts a disk, see
-  [Run conversions on a worker](11-run-conversions-on-a-worker.md).
-- Select **Assemble on this server**. Axis reads and writes about a
-  gigabyte a minute, then decodes the whole title to check it. The button
-  is not shown when **Where converted files are checked** (Settings,
-  Conversions) is **Only on a worker**.
+If **Where converted files are checked** (Settings, Conversions) is **Only
+on a worker**, this server does no heavy work. Then the import is blocked
+and says which disk it is. Mount that disk on a worker, then select
+**Retry this import**. For how a worker mounts a disk, see
+[Run conversions on a worker](11-run-conversions-on-a-worker.md).
 
 ### Choose the title yourself
 
@@ -656,7 +656,7 @@ Here is what happens in each case:
 | What you see | What to do |
 | --- | --- |
 | The import is **Waiting** with "Storage is read-only" | Switch **Read-only storage** off in **Settings**. |
-| A download of VOB files is blocked, and says that no worker can read its disk | Mount the download's disk on a worker and retry, or select **Assemble on this server**. See [Import a download that is a DVD disc folder](#import-a-download-that-is-a-dvd-disc-folder). |
+| A download of VOB files is blocked, and says that no worker can read its disk | This happens only when **Where converted files are checked** is **Only on a worker**. Mount the download's disk on a worker and retry, or choose another value so that this server assembles the title. See [Import a download that is a DVD disc folder](#import-a-download-that-is-a-dvd-disc-folder). |
 | A DVD's import says "failed check" with a number | The file Axis made from the disc did not pass that check, and nothing was imported. Select **Retry this import** to make it again. If it fails the same way, the disc copy is damaged or unusual: dismiss the import. |
 | A DVD's import says the disc is encrypted (CSS) | Axis does not decrypt discs. Dismiss the import, or delete the download and search again. |
 | A DVD's import says the quality is not one of the profile's | The file made from a DVD is DVD quality. Change the movie's quality profile to one that includes DVD, or select **Import anyway**. |

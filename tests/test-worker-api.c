@@ -676,7 +676,7 @@ test_register(Fixture *fx, gconstpointer data)
 		"false");
 
 	/* Malformed: nothing changes. */
-	expect_refused(fx, "register", fx->token, "{\"protocol\":3}", 400, "malformed");
+	expect_refused(fx, "register", fx->token, "{\"protocol\":4}", 400, "malformed");
 	{
 		g_autofree gchar *upgraded = g_strdup(json);
 		gchar *at = strstr(upgraded, "\"0.1.0\"");
@@ -686,6 +686,60 @@ test_register(Fixture *fx, gconstpointer data)
 		expect_refused(fx, "register", fx->token, upgraded, 400, "malformed");
 	}
 	assert_q(fx, "SELECT worker_version FROM worker WHERE name = 'garage'", "0.1.0");
+}
+
+/* Spec (sandbox): A worker's sandbox on the Workers page.  Its register says
+ * its mode, its machine's Landlock version and its layers; they are kept and
+ * shown, with what is missing. */
+static void
+test_register_sandbox(Fixture *fx, gconstpointer data)
+{
+	const gchar *const at_a[] = { UUID_A, "/mnt/a", NULL };
+	g_autofree gchar *json = axis_test_register_json(FALSE, at_a);
+	g_autoptr(AxisWorkerRegister) request = NULL;
+	g_autofree gchar *enforced = NULL;
+	g_autofree gchar *missing = NULL;
+	AxisTestReply reply;
+
+	SKIP_WITHOUT_DB(fx);
+	/* Never registered: not reported. */
+	reply = page_get(fx, fx->admin, "/workers");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Not reported: it has not registered since this server was upgraded.");
+	axis_test_reply_clear(&reply);
+
+	request = axis_worker_register_parse(json, strlen(json), NULL);
+	g_assert_nonnull(request);
+	request->sandbox_mode = AXIS_SANDBOX_ENFORCE;
+	request->sandbox_landlock_abi = 5;
+	request->sandbox_layers = AXIS_SANDBOX_REQUIRED | AXIS_SANDBOX_LAYER_TCP | AXIS_SANDBOX_LAYER_DEVICE_CALLS;
+	enforced = axis_worker_register_to_json(request);
+	reply = api(fx, "register", fx->token, enforced);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	assert_q(fx, "SELECT sandbox_mode || ' ' || sandbox_landlock_abi || ' ' || sandbox_layers FROM worker"
+		" WHERE name = 'garage'", "enforce 5 no_new_privs,files,system_calls,tcp,device_calls");
+	reply = page_get(fx, fx->admin, "/workers");
+	assert_contains(reply.body, "Sandbox of its ffmpeg");
+	assert_contains(reply.body, "Enforce, on Landlock 5. Applied: no new privileges, the file system rules "
+		"(Landlock), the system-call filter (seccomp), the TCP port rules (Landlock 4), the device control rules "
+		"(Landlock 5). Missing: the signal and abstract socket rules (Landlock 6), the local socket rules "
+		"(Landlock 9), the UDP port rules (Landlock 10).");
+	axis_test_reply_clear(&reply);
+
+	/* Best effort on a machine without Landlock: the required layer it
+	 * lacks is said to be required. */
+	request->sandbox_mode = AXIS_SANDBOX_BEST_EFFORT;
+	request->sandbox_landlock_abi = 0;
+	request->sandbox_layers = AXIS_SANDBOX_LAYER_NO_NEW_PRIVS | AXIS_SANDBOX_LAYER_SYSCALLS;
+	missing = axis_worker_register_to_json(request);
+	reply = api(fx, "register", fx->token, missing);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	reply = page_get(fx, fx->admin, "/workers");
+	assert_contains(reply.body, "Best effort, without Landlock. Applied: no new privileges, the system-call filter "
+		"(seccomp). Missing, required among them: the file system rules (Landlock), ");
+	axis_test_reply_clear(&reply);
 }
 
 /* ── claim ──────────────────────────────────────────────────────── */
@@ -1352,7 +1406,7 @@ test_old_protocol(Fixture *fx, gconstpointer data)
 		"\"volumes\":[\"" UUID_A "\"]}";
 	static const gchar old_beat[] = "{\"protocol\":2,\"job\":1,\"lease_token\":\"0b8a7c1e-1d2e-4f3a-9b8c-7d6e5f4a3b2c\"}";
 	static const gchar oldest_claim[] = "{\"protocol\":1,\"kinds\":[\"convert.encode\"],\"volumes\":[]}";
-	static const gchar newer[] = "{\"protocol\":4,\"kinds\":[\"convert.encode\"],\"volumes\":[]}";
+	static const gchar newer[] = "{\"protocol\":5,\"kinds\":[\"convert.encode\"],\"volumes\":[]}";
 	const gchar *const at_a[] = { UUID_A, "/mnt/a", NULL };
 	const gchar *const proved_a[] = { UUID_A, NULL };
 	const gchar *const requests[][2] = {
@@ -1376,7 +1430,7 @@ test_old_protocol(Fixture *fx, gconstpointer data)
 		assert_contains(reply.body, "{\"protocol\":2,\"error\":\"malformed\"");
 		g_assert_true(axis_worker_error_parse(reply.body, reply.length, &word, &message, &version, NULL));
 		g_assert_cmpuint(version, ==, 2);
-		assert_contains(message, "this daemon speaks worker protocol 3 and this axis-worker 2");
+		assert_contains(message, "this daemon speaks worker protocol 4 and this axis-worker 2");
 		axis_test_reply_clear(&reply);
 	}
 	/* Protocol 1 likewise, in its own version. */
@@ -1390,7 +1444,7 @@ test_old_protocol(Fixture *fx, gconstpointer data)
 		assert_contains(reply.body, "{\"protocol\":1,\"error\":\"malformed\"");
 		g_assert_true(axis_worker_error_parse(reply.body, reply.length, &word, &message, &version, NULL));
 		g_assert_cmpuint(version, ==, 1);
-		assert_contains(message, "this daemon speaks worker protocol 3 and this axis-worker 1");
+		assert_contains(message, "this daemon speaks worker protocol 4 and this axis-worker 1");
 		axis_test_reply_clear(&reply);
 	}
 	/* Nothing it said was taken; no work was given. */
@@ -1400,13 +1454,13 @@ test_old_protocol(Fixture *fx, gconstpointer data)
 	assert_job(fx, job, "state", "queued");
 	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "*worker garage speaks worker protocol 2*"), ==, 1);
 	reply = page_get(fx, fx->admin, "/workers");
-	assert_contains(reply.body, "Its axis-worker speaks worker protocol 2 and this server 3");
+	assert_contains(reply.body, "Its axis-worker speaks worker protocol 2 and this server 4");
 	axis_test_reply_clear(&reply);
 
 	/* Newer than the daemon: answered in the daemon's own version. */
 	reply = api(fx, "claim", fx->token, newer);
 	g_assert_cmpuint(reply.status, ==, 400);
-	assert_contains(reply.body, "\"protocol\":3");
+	assert_contains(reply.body, "\"protocol\":4");
 	assert_contains(reply.body, "the daemon is older");
 	axis_test_reply_clear(&reply);
 
@@ -1831,6 +1885,7 @@ main(int argc, char **argv)
 	ADD("gate", test_gate);
 	ADD("throttle", test_throttle);
 	ADD("register", test_register);
+	ADD("register-sandbox", test_register_sandbox);
 	ADD("claim", test_claim);
 	ADD("volume-without-marker", test_volume_without_marker);
 	ADD("not-in-process", test_not_in_process);

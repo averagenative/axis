@@ -705,7 +705,9 @@ attention_source(
  * folders not as Axis keeps them; as axis_youtube_get_trouble() says it, from
  * one statement (the switch) and memory: the program and the folders are as
  * the last look at them found, and until the first since the start the notice
- * is not known.  Switched off, it is no notice: that is a person's choice.
+ * is not known.  Also the helpers' sandbox, when this machine lacks the file
+ * system rules, without which yt-dlp is not run unless the sandbox is off.
+ * Switched off, it is no notice: that is a person's choice.
  * Paused after YouTube refused this server, it is none either: the pause ends
  * by itself, and the YouTube pages say until when.  "newest" is 0.
  */
@@ -736,6 +738,12 @@ blocked_source(
 	case AXIS_YOUTUBE_FOLDERS:
 		text = "YouTube is switched on, but Axis does not run yt-dlp: the folders Axis keeps for it are not as Axis "
 			"keeps them. The YouTube downloader page says which, and what to do.";
+		break;
+	case AXIS_YOUTUBE_NO_SANDBOX:
+		text = "YouTube is switched on, but Axis does not run yt-dlp: this machine lacks the file system rules "
+			"(Landlock) of the helper programs' sandbox, and yt-dlp, which reaches the network and runs YouTube's "
+			"JavaScript, is never run without them. System, Helper programs says why they are missing; setting "
+			"sandbox.mode to off runs yt-dlp with no sandbox at all.";
 		break;
 	case AXIS_YOUTUBE_NOT_KNOWN:
 		axis_attention_not_known(items, "youtube.blocked", NULL);
