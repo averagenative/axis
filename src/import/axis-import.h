@@ -358,6 +358,13 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisImportTarget, axis_import_target_free)
  *   aside for this file
  * @note: (nullable): what its record says besides ("its name also says
  *   S01E06, which the series' data does not have")
+ * @beside: (nullable): its episodes whose files stay beside the new file,
+ *   in words ("S01E63"): files the grab recorded as staying (a one-click
+ *   grab of a release that also holds an episode with no file:
+ *   grab-fills-missing-episode).  The owner leaves them out of @existing, so
+ *   that nothing decides against them, retires them or records them as
+ *   replaced; once the file is placed, the import says that each of these
+ *   episodes has two files now, and that the Duplicates page lists them
  * @owner_data: (nullable): the owner's own (its episodes' ids)
  * @owner_free: (nullable): frees @owner_data
  */
@@ -373,6 +380,7 @@ typedef struct
 	GPtrArray      *existing;
 	gboolean        by_hand;
 	gchar          *note;
+	gchar          *beside;
 	gpointer        owner_data;
 	GDestroyNotify  owner_free;
 } AxisImportUnit;

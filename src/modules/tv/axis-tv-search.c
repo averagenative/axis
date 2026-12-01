@@ -1520,6 +1520,7 @@ hand_preview(
 	Want *w = want->data;
 	g_autoptr(AxisDbResult) row = NULL;
 	g_autoptr(GString) found = g_string_new(NULL);
+	g_autoptr(GPtrArray) held_episodes = g_ptr_array_new();
 	g_autofree gchar *id = axis_tv_int_text(candidate->id);
 	g_autofree gchar *held = NULL;
 	g_auto(GStrv) ids = NULL;
@@ -1554,6 +1555,7 @@ hand_preview(
 				preview->refused = g_strdup("An episode it holds is no longer in the series' data.");
 			continue;
 		}
+		g_ptr_array_add(held_episodes, (gpointer)e);
 		label = axis_tv_episode_label(e->season, e->number);
 		/* In flight: said apart from every other refusal, so that the layer can
 		 * tell which grabs stand in the way and whether the one can be replaced
@@ -1572,6 +1574,18 @@ hand_preview(
 	}
 	if (preview->fills->len == 0 && preview->refused == NULL)
 		preview->refused = g_strdup("It holds no episode of the series' data.");
+	/* What a one-click grab of it fills and keeps (grab-fills-missing-
+	 * episode): the episodes with no file, and the words for a grab that
+	 * leaves the files no release may replace by itself where they are.  The
+	 * releases page reads the same (axis_tv_keeps_read()). */
+	{
+		AxisTvKeeps keeps;
+
+		axis_tv_keeps_read(held_episodes, w->rules.upgrades_never, &keeps);
+		preview->n_holes = keeps.n_holes;
+		preview->keeps_text = axis_tv_keeps_text(&keeps);
+		axis_tv_keeps_clear(&keeps);
+	}
 	/* Numbered otherwise than the data: what its import will do, said
 	 * before it is taken, with a tick of its own. */
 	if (preview->missing != NULL && found->len > 0)

@@ -152,6 +152,13 @@ typedef struct
 	GHashTable            *placed_episodes;
 	GPtrArray             *deferred;
 	gboolean               retiring_deferred;
+	/* The episodes whose files stay beside a file this import placed, as its
+	 * grab recorded (AxisImportUnit.beside, grab-fills-missing-episode): each
+	 * has two files now, and the import says so once, at the end.  The first
+	 * BESIDE_NAMED by name, and how many in all. */
+	GPtrArray             *beside;
+	guint                  n_beside;
+	GHashTable            *placed_beside;
 
 	/* A move (import.take_files): a torrent's client has let go of it, as
 	 * recorded in client_removal ("done" or "gone"; NULL: not asked). */
@@ -271,6 +278,8 @@ run_clear(Run *run)
 	g_clear_pointer(&run->kept, g_hash_table_unref);
 	g_clear_pointer(&run->placed_episodes, g_hash_table_unref);
 	g_clear_pointer(&run->deferred, g_ptr_array_unref);
+	g_clear_pointer(&run->beside, g_ptr_array_unref);
+	g_clear_pointer(&run->placed_beside, g_hash_table_unref);
 	g_clear_pointer(&run->retired, g_hash_table_unref);
 	g_free(run->released);
 	g_free(run->release_ref);
@@ -3722,6 +3731,10 @@ defer(
 	g_ptr_array_add(run->deferred, (gpointer)e);
 }
 
+/* At most this many episodes are named in the note about the files that
+ * stay beside the new ones; the rest are counted. */
+#define BESIDE_NAMED 10
+
 /* The unit @unit's file is in the library (placed and linked). */
 static void
 placed_unit(
@@ -3729,6 +3742,25 @@ placed_unit(
 	const AxisImportUnit  *unit
 ){
 	guint i;
+
+	/* Its episodes whose files stay beside it, each counted once (a few
+	 * named: a pack of doubles may have many). */
+	if (unit != NULL && unit->beside != NULL) {
+		g_auto(GStrv) labels = g_strsplit(unit->beside, ", ", 0);
+
+		if (run->beside == NULL)
+			run->beside = g_ptr_array_new_with_free_func(g_free);
+		if (run->placed_beside == NULL)
+			run->placed_beside = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+		for (i = 0; labels[i] != NULL; i++) {
+			if (labels[i][0] == 0 || g_hash_table_contains(run->placed_beside, labels[i]))
+				continue;
+			g_hash_table_add(run->placed_beside, g_strdup(labels[i]));
+			run->n_beside++;
+			if (run->beside->len < BESIDE_NAMED)
+				g_ptr_array_add(run->beside, g_strdup(labels[i]));
+		}
+	}
 
 	if (run->placed_episodes == NULL)
 		run->placed_episodes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
@@ -6096,6 +6128,21 @@ run_units(
 	 * when every episode they hold has its new file. */
 	if (!retire_deferred(run, error))
 		return FALSE;
+	/* The files its grab left in place: said once, plainly. */
+	if (run->n_beside > 0) {
+		g_autoptr(GString) named = g_string_new(NULL);
+		guint b;
+
+		for (b = 0; b < run->beside->len; b++)
+			g_string_append_printf(named, "%s%s", b == 0 ? "" : run->n_beside <= BESIDE_NAMED && b + 1 ==
+				run->beside->len ? " and " : ", ", (const gchar *)g_ptr_array_index(run->beside, b));
+		if (run->n_beside > run->beside->len)
+			g_string_append_printf(named, " and %u more", run->n_beside - run->beside->len);
+		note(run, "%s %s beside the new %s, as the grab said when it took this release for the episodes that had "
+			"none: nothing was replaced, so %s two files now. The Duplicates page lists %s, to remove one by hand if "
+			"you want.", named->str, run->n_beside == 1 ? "keeps its file" : "keep their files", run->n_beside == 1 ?
+			"one" : "ones", run->n_beside == 1 ? "it has" : "each has", run->n_beside == 1 ? "both" : "them");
+	}
 	/* A file kept under its temporary name (it could be neither given its
 	 * name nor put back): a person looks, the import naming it; a retry
 	 * carries on from what is recorded. */

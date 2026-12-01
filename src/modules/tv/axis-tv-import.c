@@ -54,6 +54,13 @@ typedef struct
 	guint          lot_key;
 	gboolean       lot_judged;
 	gchar         *lot_reason;
+	/* (nullable) The library files the grab recorded as staying: a one-click
+	 * grab (Grab it anyway) of a release that holds an episode with no file
+	 * and episodes whose files no release may replace by itself
+	 * (grab-fills-missing-episode).  A file of the download that holds such
+	 * an episode is placed beside that file, never over it, and only when it
+	 * holds an episode with no file too (keep_beside()). */
+	GHashTable    *stays;
 } ImportData;
 
 static void
@@ -67,6 +74,7 @@ import_data_free(ImportData *d)
 	g_clear_pointer(&d->files, g_hash_table_unref);
 	g_clear_pointer(&d->holds, g_hash_table_unref);
 	g_clear_pointer(&d->grabbed, g_hash_table_unref);
+	g_clear_pointer(&d->stays, g_hash_table_unref);
 	axis_meta_title_free(d->title);
 	g_free(d);
 }
@@ -217,6 +225,7 @@ resolve(
 	g_autofree gchar *grabbed_under = NULL;
 	g_autofree gchar *grab_by = NULL;
 	g_autofree gchar *hold = NULL;
+	g_autofree gchar *stays = NULL;
 	ImportData *d;
 	guint i;
 
@@ -233,7 +242,10 @@ resolve(
 		        "  coalesce((SELECT coalesce(c.source_quality, '') FROM conversion c WHERE c.file_id = sf.file_id"
 		        "  AND c.state = 'done' AND c.outcome = 'replace' ORDER BY c.id DESC LIMIT 1), sf.quality, '')),"
 		        " g.source, g.bound, coalesce(g.bound_season, -1), g.grabbed_by,"
-		        " EXISTS (SELECT 1 FROM jsonb_array_elements(g.forced) x WHERE x->>'c' = 'one_file')"
+		        " EXISTS (SELECT 1 FROM jsonb_array_elements(g.forced) x WHERE x->>'c' = 'one_file'),"
+		        /* The files a one-click grab left in place ({"keep": id}). */
+		        " (SELECT string_agg(x->>'keep', ',') FROM jsonb_array_elements(g.replaces_files) x"
+		        "  WHERE jsonb_typeof(x) = 'object' AND x ? 'keep')"
 		        " FROM series_grab g WHERE g.download_id = $1::bigint ORDER BY g.closed_at IS NULL DESC, g.id DESC"
 		        " LIMIT 1", 1, params, &grab, error))
 			return FALSE;
@@ -254,6 +266,7 @@ resolve(
 				bound_season = (gint)row_int(grab, 0, 8, -1);
 				grab_by = row_text(grab, 0, 9);
 				axis_db_result_get_boolean(grab, 0, 10, &one_file);
+				stays = row_text(grab, 0, 11);
 			}
 		}
 	}
@@ -420,6 +433,19 @@ resolve(
 			}
 		}
 		g_ptr_array_add(list, existing);
+	}
+	/* What a one-click grab with the profile set aside left in place: only
+	 * such a grab records any (not a grab by hand or by force). */
+	if (set_aside && !bound && stays != NULL) {
+		g_autoptr(GArray) kept = axis_import_file_ids(stays);
+
+		d->stays = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
+		for (i = 0; i < kept->len; i++) {
+			gint64 *key = g_new(gint64, 1);
+
+			*key = g_array_index(kept, gint64, i);
+			g_hash_table_add(d->stays, key);
+		}
 	}
 	d->grabbed = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
 	for (i = 0; grabbed != NULL && i < axis_db_result_get_n_rows(grabbed); i++) {
@@ -1063,6 +1089,82 @@ lot_refusal(
 	return d->lot_reason;
 }
 
+/*
+ * A one-click grab took this download for the episodes that had no file, and
+ * recorded that the files of the others, which no release may replace by
+ * itself, stay (grab-fills-missing-episode; ImportData.stays).  For a file
+ * whose every episode that grab claimed: those files are taken out of
+ * @unit's existing ones, so that nothing decides against them, retires them
+ * or records them as replaced, whatever "import anyway" says, and @unit says
+ * which of its episodes keep theirs (AxisImportUnit.beside).  Such a file is
+ * placed only when it holds an episode that has no file now: one that holds
+ * only episodes that have files is left in the download (*@reason), since
+ * placing it would only make a second copy.  %TRUE when the file goes on to
+ * be decided as any other.
+ */
+static gboolean
+keep_beside(
+	const ImportData        *d,
+	const AxisImportTarget  *target,
+	AxisImportUnit          *unit,
+	const GArray            *ids,
+	const gchar             *label,
+	gchar                  **reason
+){
+	g_autoptr(GHashTable) seen = NULL;
+	g_autoptr(GString) beside = NULL;
+	gboolean hole = FALSE;
+	guint moved = 0;
+	guint i;
+	guint k;
+
+	if (d->stays == NULL || g_hash_table_size(d->stays) == 0 || !target->grab_set_aside || target->grab_bound ||
+	    !grabbed_ids(d, ids))
+		return TRUE;
+	seen = g_hash_table_new(g_int64_hash, g_int64_equal);
+	beside = g_string_new(NULL);
+	for (i = 0; unit->existing != NULL && i < unit->existing->len;) {
+		AxisImportExisting *existing = g_ptr_array_index(unit->existing, i);
+		GPtrArray *holds = g_hash_table_lookup(d->holds, &existing->library_file_id);
+
+		if (!g_hash_table_contains(d->stays, &existing->library_file_id)) {
+			i++;
+			continue;
+		}
+		/* Its episodes of this unit, each said once. */
+		for (k = 0; holds != NULL && k < holds->len; k++) {
+			const Holds *h = g_ptr_array_index(holds, k);
+			gboolean inside = FALSE;
+			guint m;
+
+			for (m = 0; m < ids->len && !inside; m++)
+				inside = g_array_index(ids, gint64, m) == h->episode;
+			if (!inside || g_hash_table_contains(seen, &h->episode))
+				continue;
+			g_hash_table_add(seen, (gpointer)&h->episode);
+			g_string_append_printf(beside, "%s%s", beside->len > 0 ? ", " : "", h->label != NULL ? h->label :
+				"an episode");
+		}
+		g_ptr_array_remove_index(unit->existing, i);
+		moved++;
+	}
+	if (moved == 0)
+		return TRUE;
+	for (i = 0; i < ids->len && !hole; i++) {
+		GPtrArray *files = g_hash_table_lookup(d->files, &g_array_index(ids, gint64, i));
+
+		hole = files == NULL || files->len == 0;
+	}
+	if (!hole) {
+		*reason = g_strdup_printf("it holds %s, and %s %s: this download was grabbed with one click for the episodes "
+			"that had no file, and replaces nothing, so a file that holds none of those is not placed", label,
+			beside->str, strchr(beside->str, ',') != NULL ? "keep their files" : "keeps its file");
+		return FALSE;
+	}
+	unit->beside = g_string_free(g_steal_pointer(&beside), FALSE);
+	return TRUE;
+}
+
 static gboolean
 match(
 	gpointer                 data,
@@ -1228,6 +1330,12 @@ match(
 	if (!wanted) {
 		*reason = g_strdup_printf("it holds %s, which is not wanted (in the library already, or not monitored)",
 			holds.label);
+		axis_import_unit_free(unit);
+		g_array_unref(ids);
+		axis_tv_holds_clear(&holds);
+		return FALSE;
+	}
+	if (!keep_beside(d, target, unit, ids, holds.label, reason)) {
 		axis_import_unit_free(unit);
 		g_array_unref(ids);
 		axis_tv_holds_clear(&holds);

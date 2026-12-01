@@ -669,7 +669,10 @@ typedef struct
 	const gchar                 *why;
 	gboolean                     manual;
 	const gchar                 *set_aside;	/* (nullable) "anyway", "hand": the profile set aside */
-	const gchar                 *replaces_files;	/* (nullable) JSON: the files ticked to be replaced */
+	/* (nullable) JSON: the files ticked to be replaced ({"f": id, "q": ...}), and
+	 * the files a one-click grab leaves in place ({"keep": id}: grab-fills-
+	 * missing-episode), which a reader of the ticks never takes for one */
+	const gchar                 *replaces_files;
 	gboolean                     numbering_ok;	/* the numbering ticked */
 	const gchar                 *forced;	/* (nullable) JSON: the fixed rules a person set aside */
 	gboolean                     bound;	/* its import does not judge the name again */
@@ -909,10 +912,17 @@ axis_acquire_standing_free(AxisAcquireStanding *standing);
  *   offer shows (the release chosen, the grab, its download, what it holds
  *   and what of that the release does not hold); a replace is made only
  *   while it is the same
+ * @n_holes: how many of the parts the release holds have no file now (a
+ *   series' episodes; a module whose owner is one part, a film, sets none)
+ * @keeps_text: (nullable): with @n_holes, the module's own sentence for a
+ *   one-click grab of the release while files of its other parts are files
+ *   no release may replace by itself (grab-fills-missing-episode): what it
+ *   is taken for, that those files stay, and what that leaves ("It is taken
+ *   for S01E62, and nothing is replaced: ...")
  *
  * What a grab by hand of a stored release would do, for its confirmation.
- * The module's hand_preview() fills @fills, @replaces, @missing, @numbering
- * and, for what only it knows, @refused and @flying.
+ * The module's hand_preview() fills @fills, @replaces, @missing, @numbering,
+ * @n_holes, @keeps_text and, for what only it knows, @refused and @flying.
  */
 typedef struct
 {
@@ -943,6 +953,8 @@ typedef struct
 	gboolean              standing_downloads;
 	gboolean              replaceable;
 	gchar                *replace_digest;
+	guint                 n_holes;
+	gchar                *keeps_text;
 } AxisAcquireHandPreview;
 
 void

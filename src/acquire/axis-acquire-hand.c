@@ -105,6 +105,7 @@ axis_acquire_hand_preview_free(AxisAcquireHandPreview *preview)
 	g_clear_pointer(&preview->standing, g_ptr_array_unref);
 	g_free(preview->standing_text);
 	g_free(preview->replace_digest);
+	g_free(preview->keeps_text);
 	g_free(preview);
 }
 
@@ -171,6 +172,36 @@ axis_acquire_candidate_group(const AxisAcquireCandidate *candidate)
 	if (has_reason(candidate, "wanted", NULL))
 		return AXIS_ACQUIRE_GROUP_NOT_ASKED;
 	return AXIS_ACQUIRE_GROUP_PROFILE;
+}
+
+gchar *
+axis_acquire_keeps_json(
+	const gchar     *replaces,
+	const GPtrArray *keeps
+){
+	GString *json = g_string_new(NULL);
+	gboolean any = FALSE;
+	guint i;
+
+	/* The ticks first, as they were written (an array of objects, or none). */
+	if (replaces != NULL && replaces[0] == '[' && strcmp(replaces, "[]") != 0) {
+		gsize n = strlen(replaces);
+
+		g_string_append_len(json, replaces, (gssize)(n > 0 && replaces[n - 1] == ']' ? n - 1 : n));
+		any = TRUE;
+	} else {
+		g_string_append_c(json, '[');
+	}
+	for (i = 0; keeps != NULL && i < keeps->len; i++) {
+		const AxisAcquireReplaced *r = g_ptr_array_index(keeps, i);
+
+		if (r->file_id <= 0)
+			continue;
+		g_string_append_printf(json, "%s{\"keep\": %" G_GINT64_FORMAT "}", any ? ", " : "", r->file_id);
+		any = TRUE;
+	}
+	g_string_append_c(json, ']');
+	return g_string_free(json, FALSE);
 }
 
 /* ── What a grab by hand would do ───────────────────────────────── */

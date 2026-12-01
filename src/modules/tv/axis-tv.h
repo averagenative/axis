@@ -1509,6 +1509,7 @@ typedef struct
 	GPtrArray             *candidates;	/* AxisAcquireCandidate */
 	GPtrArray             *holds;		/* gchar *, one per candidate (nullable entries) */
 	GArray                *mismatched;	/* gboolean, one per candidate */
+	GPtrArray             *episode_ids;	/* GArray of gint64: the episodes each candidate holds */
 	GPtrArray             *blocklist;	/* AxisAcquireBlock */
 } AxisTvReleases;
 

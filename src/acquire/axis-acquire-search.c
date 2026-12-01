@@ -2208,6 +2208,9 @@ axis_acquire_grab_stored(
 	g_autoptr(AxisVolumeInfo) volume = NULL;
 	g_autoptr(GError) local = NULL;
 	g_autoptr(AxisAcquireHandPreview) preview = NULL;
+	/* The files a one-click grab leaves in place (AxisAcquireReplaced,
+	 * borrowed from @preview). */
+	g_autoptr(GPtrArray) keeps = NULL;
 	g_autofree gchar *why = NULL;
 	g_autofree gchar *replaces = NULL;
 	g_autofree gchar *forced = NULL;
@@ -2258,18 +2261,31 @@ axis_acquire_grab_stored(
 	 * axis_library_release_may_replace()) is replaced only through a manual
 	 * search's confirmation that names it: never by one click (Grab, Grab it
 	 * anyway), whatever the profile says.  What the release would replace is
-	 * the module's: a film's files, an episode's under a pack. */
+	 * the module's: a film's files, an episode's under a pack.
+	 *
+	 * A release that also holds a part with no file at all (a series'
+	 * missing episode, beside one whose file is so) is taken by one click
+	 * for that part, and replaces none of those files: the grab records that
+	 * each stays ({"keep": id}), and its import places the new file beside
+	 * them (grab-fills-missing-episode).  One that fills nothing new is
+	 * refused as before; a film is one part, and never has a hole. */
 	if (!how->by_hand && how->force == NULL && preview != NULL && preview->replaces != NULL) {
 		gboolean never = axis_library_upgrades_never(self->settings);
 
 		for (i = 0; i < preview->replaces->len; i++) {
-			const AxisAcquireReplaced *r = g_ptr_array_index(preview->replaces, i);
+			AxisAcquireReplaced *r = g_ptr_array_index(preview->replaces, i);
 			AxisLibraryRelease refusal = axis_library_release_may_replace(never, r->kept_by != NULL,
 				r->kept_from != NULL);
 			g_autofree gchar *kept_words = NULL;
 
 			if (refusal == AXIS_LIBRARY_RELEASE_MAY)
 				continue;
+			if (preview->n_holes > 0) {
+				if (keeps == NULL)
+					keeps = g_ptr_array_new();
+				g_ptr_array_add(keeps, r);
+				continue;
+			}
 			refusal = axis_library_release_said(refusal, never);
 			kept_words = refusal == AXIS_LIBRARY_RELEASE_NEVER ? g_strdup(axis_library_release_words(refusal)) :
 				axis_acquire_replaced_kept_words(r);
@@ -2517,6 +2533,15 @@ axis_acquire_grab_stored(
 			"an administrator", candidate->rank) :
 			g_strdup_printf("Chosen by %s although the profile rejected it.", user != NULL ? user :
 			"an administrator");
+	/* One click, for the parts that have no file: the files that stay are
+	 * recorded, and the history says so in the module's words. */
+	if (keeps != NULL && keeps->len > 0) {
+		g_autofree gchar *said = g_steal_pointer(&why);
+
+		replaces = axis_acquire_keeps_json(NULL, keeps);
+		why = g_strdup_printf("%s %s", said, preview->keeps_text != NULL ? preview->keeps_text :
+			"Nothing is replaced: the files it would have replaced stay.");
+	}
 	memset(&g, 0, sizeof(g));
 	g.want = want;
 	g.spec.considered = NULL;
