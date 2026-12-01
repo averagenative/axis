@@ -34,7 +34,7 @@ With no file on disk and the start of the title's wait given, a release whose pl
 - **THEN** the profile is not saved, and the third place says that a lower quality is never accepted sooner than one above it
 
 ### Requirement: Built-in profiles for settling
-The built-in profile with the slug `anything` SHALL be called Best available, and SHALL keep accepting every quality but cinema recordings and pre-release copies, best first, then releases of unknown quality and disc images. A built-in profile Small preferred (`small_preferred`) SHALL accept WEB-DL and WEBRip 1080p first with HEVC preferred, then any other 1080p but a remux, then 720p, within size limits of its own, and SHALL NOT upgrade. What the other built-ins accept SHALL NOT change. No built-in SHALL wait.
+The built-in profile with the slug `anything` SHALL be called Any quality, and SHALL keep accepting every quality but cinema recordings and pre-release copies, best first, then releases of unknown quality and disc images. A built-in profile Small preferred (`small_preferred`) SHALL accept WEB-DL and WEBRip 1080p first with HEVC preferred, then any other 1080p but a remux, then 720p, within size limits of its own, and SHALL NOT upgrade. What the other built-ins accept SHALL NOT change. No built-in SHALL wait.
 
 #### Scenario: Small preferred takes the smaller first
 - **WHEN** a 97-minute film has two H.264 1080p WEB-DL torrents, 6.3 GiB with 150 seeders and 1.9 GiB with 30, and an HEVC one
@@ -46,7 +46,7 @@ The built-in profile with the slug `anything` SHALL be called Best available, an
 
 #### Scenario: The old name
 - **WHEN** a film's profile is the built-in once called Anything
-- **THEN** it is still its profile, called Best available
+- **THEN** it is still its profile, called Any quality
 
 ### Requirement: A profile may take the smaller release first within a place
 A quality profile SHALL have an option, stored as the member `small` only when set, that ranks the smaller of two releases of the same place, score, revision and protocol preference before the one with more seeders or a younger post, for releases of a known quality when the runtime is known. The option SHALL be a switch in the profile editor, with a sentence of help, and Small preferred SHALL have it set.

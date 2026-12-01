@@ -9,7 +9,7 @@
 
 ## 2. The built-ins
 
-- [x] 2.1 Anything is called Best available, its slug kept (`/quality/builtin/best-available`, `/quality-db/builtins`).
+- [x] 2.1 Anything is called Any quality, its slug kept (`/quality/builtin/best-available`, `/quality-db/builtins`).
 - [x] 2.2 Small preferred, against Small 1080p on the same names (`/quality/builtin/small-preferred`).
 
 ## 3. The database

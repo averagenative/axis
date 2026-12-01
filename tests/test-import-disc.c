@@ -287,7 +287,7 @@ add_film(
 	spec.monitored = TRUE;
 	spec.availability = AXIS_MOVIE_RELEASED;
 	spec.user = "root";
-	/* Best available: a DVD is one of its qualities (the default profile here
+	/* Any quality: a DVD is one of its qualities (the default profile here
 	 * takes HD only). */
 	{
 		const gchar *profile = q(fx, "SELECT id FROM quality_profile WHERE slug = 'anything'");

@@ -31,7 +31,7 @@ static const AxisQualityBuiltin builtins[AXIS_QUALITY_N_BUILTINS] = {
 	{ "uhd", "4K",
 	  "2160p from streaming services or a BluRay encode, HDR preferred and Dolby Vision without an HDR10 fallback "
 	  "avoided; upgraded until a 2160p WEB-DL is there." },
-	{ "anything", "Best available",
+	{ "anything", "Any quality",
 	  "Every quality but cinema recordings and pre-release copies, best first, then releases of unknown quality "
 	  "and disc images; upgraded until a 1080p WEB-DL is there. For what is hard to find." }
 };
