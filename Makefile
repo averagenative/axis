@@ -149,6 +149,7 @@ CORE_SOURCES := \
 	$(SRCDIR)/core/axis-crash.c \
 	$(SRCDIR)/core/axis-log.c \
 	$(SRCDIR)/disc/axis-disc.c \
+	$(SRCDIR)/disc/axis-disc-assemble.c \
 	$(SRCDIR)/disc/axis-disc-ifo.c \
 	$(SRCDIR)/disc/axis-disc-lang.c \
 	$(SRCDIR)/library/axis-library-name.c \
