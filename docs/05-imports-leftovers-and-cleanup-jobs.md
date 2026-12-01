@@ -180,6 +180,98 @@ files that you assigned, and ends as imported again. What it placed before
 stays. The files that you did not assign stay where they are, and Axis no
 longer removes the download from its client or deletes its folder.
 
+## Import a download that is a DVD disc folder
+
+Some downloads are a copy of a DVD: a `VIDEO_TS` folder with files such
+as `VIDEO_TS.IFO`, `VTS_01_0.IFO` and `VTS_01_1.VOB` to `VTS_01_3.VOB`.
+No single VOB file is the movie. Axis reads the disc's information files,
+finds the title that is the movie, and makes one Matroska file of it. It
+copies the picture, the sound and the subtitles without converting them,
+and keeps the disc's chapters and languages. Axis then imports that file.
+Axis never changes the disc folder.
+
+On the import's page, the **Files in the download** table shows the disc
+as one line, for example "DVD disc folder: 1 title set, main title 1 h 05
+min in 4 parts, English AC-3 5.1". The disc's own files are folded into
+that line. The card **The disc in this download** lists the disc's titles.
+
+### When Axis finds the title by itself
+
+When exactly one title runs as long as the movie, Axis takes that title.
+Axis makes the file on a worker that has the download's disk mounted, as
+it does for conversions. When the file is ready and its checks pass, the
+import goes on by itself.
+
+If no worker has the download's disk mounted, the import is blocked and
+says which disk it is. Do one of these:
+
+- Mount that disk on a worker, then select **Retry this import**. For how
+  a worker mounts a disk, see
+  [Run conversions on a worker](11-run-conversions-on-a-worker.md).
+- Select **Assemble on this server**. Axis reads and writes about a
+  gigabyte a minute, then decodes the whole title to check it. The button
+  is not shown when **Where converted files are checked** (Settings,
+  Conversions) is **Only on a worker**.
+
+### Choose the title yourself
+
+When two titles could each be the movie (two cuts of it, for example), or
+when none runs as long as the movie, the import is blocked. To choose a
+title:
+
+1. Open the import's page.
+1. Under **The disc in this download**, in **The title that is the film**,
+   select the title. Each title shows its length, its parts, its chapters,
+   and its audio and subtitle languages.
+1. Select **Assemble this title and import it**.
+
+### A series on a DVD
+
+A series' DVD holds several episodes as titles. Axis does not guess which
+title is which episode. To import the episodes:
+
+1. On the import's page, under **The disc in this download**, tick the
+   titles to assemble.
+1. Select **Assemble these titles**. Axis makes one file for each title,
+   one after the other.
+1. When the files are ready, the import is blocked again. Select **Assign
+   by hand** and say which episode each file is. For the steps, see
+   [Assign a download's files by hand](#assign-a-downloads-files-by-hand).
+
+### The checks
+
+Before Axis uses a file it made from a disc, the file must pass six
+checks. The card shows each check with its number:
+
+1. The file was made to its end.
+1. It runs as long as the title, within 2 seconds or 0.2 percent.
+1. It decodes from start to end without an error.
+1. It holds the title's picture, and its audio and subtitle streams with
+   their languages.
+1. It has the title's chapters.
+1. Its size is plausible for the title.
+
+If a check fails, Axis imports nothing and removes the file. The import
+is blocked and says which check failed. To make the file again, select
+**Retry this import**.
+
+### What Axis does not do with discs
+
+- Axis does not decrypt discs. An encrypted DVD (CSS) is refused.
+- Axis does not make a file of a Blu-ray disc folder (`BDMV`) or of a
+  disc image (`.iso`, `.img`). The import says so. Make the file with a
+  tool of your own, put it in the download's folder, and select **Retry
+  this import**.
+- Axis does not make a file of a title with several angles, or of a title
+  that branches. The title's line says why.
+- The file is a DVD's MPEG-2 picture, and large. A conversion profile can
+  make it smaller. Conversions do not deinterlace yet, so a file whose
+  picture is interlaced, as many DVDs' are, is listed as not eligible
+  (**Interlaced**).
+
+After the import, the download is removed with its disc folder, as any
+imported download is.
+
 ## Import a series by hand
 
 For a series' download that Axis could not place, or a folder of episodes
@@ -530,6 +622,10 @@ Here is what happens in each case:
 | What you see | What to do |
 | --- | --- |
 | The import is **Waiting** with "Storage is read-only" | Switch **Read-only storage** off in **Settings**. |
+| A download of VOB files is blocked, and says that no worker can read its disk | Mount the download's disk on a worker and retry, or select **Assemble on this server**. See [Import a download that is a DVD disc folder](#import-a-download-that-is-a-dvd-disc-folder). |
+| A DVD's import says "failed check" with a number | The file Axis made from the disc did not pass that check, and nothing was imported. Select **Retry this import** to make it again. If it fails the same way, the disc copy is damaged or unusual: dismiss the import. |
+| A DVD's import says the disc is encrypted (CSS) | Axis does not decrypt discs. Dismiss the import, or delete the download and search again. |
+| A DVD's import says the quality is not one of the profile's | The file made from a DVD is DVD quality. Change the movie's quality profile to one that includes DVD, or select **Import anyway**. |
 | **Retry job** on the **Jobs** page says "This job cannot be retried from the Jobs page. Retry the import on its page under Imports" | An import is tried again from its own page, which resets it and checks that no other import of its title is open. Open the import under **Imports** and select **Retry** there. Axis also takes up a waiting import by itself. |
 | The import is **Blocked** | Open it. The **What resolves it** card lists what you can do. Reasons Axis never lets you override: a volume that is away or read-only, a copy that does not verify, a path outside a volume. |
 | A torrent's import waits for its client | The client has not confirmed that it let go. Check that it answers, then **Import anyway** on the import's page if you know it is safe. |
@@ -568,6 +664,12 @@ Here is what happens in each case:
 - **Play** on an import's file has run in tests only, with an HTTP client, on
   a real database and a real directory. No browser, VLC or mpv has played a
   file this way.
+- Importing a DVD disc folder has run in tests only, on made-up discs
+  whose VOB files ffmpeg made, on a real database, with a real worker
+  process on the same machine. No real disc was used. ffmpeg's DVD reader
+  (in the image) read the made-up discs' information files but none of
+  their pictures, so the file was made from the title's cells.
+
 - **Import a series by hand**, **Assign by hand** on an import that ended
   imported, renaming a file to match its link, and putting a removed
   duplicate back have run in tests only, on a real database and a real

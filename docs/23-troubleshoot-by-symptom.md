@@ -48,6 +48,8 @@ Open **Activity**, then **Imports**. An import that waits says why under
 | "Another import of the same title is open; this one waits for it." | Two downloads of one title arrived. | Let the first finish, or dismiss it on its page. |
 | **Needs attention** says "finished downloads at the download client NAME cannot be imported yet. The Downloads page says why for each." | The download finished, and no import could start. | **Activity**, then **Downloads** |
 | A finished download that Axis did not grab, in the client's folder for Axis | It is a leftover. Axis lists it and deletes nothing by itself. | [Clear the leftovers](05-imports-leftovers-and-cleanup-jobs.md#clear-the-leftovers) |
+| A download of VOB files (a `VIDEO_TS` folder) is blocked | It is a DVD disc folder. Axis makes one file of its title: it waits for a worker that has the download's disk mounted, or for you to choose a title or select **Assemble on this server**. The import's page says which. | [Import a download that is a DVD disc folder](05-imports-leftovers-and-cleanup-jobs.md#import-a-download-that-is-a-dvd-disc-folder) |
+| A download of a `BDMV` folder or an `.iso` file is blocked | Axis recognises Blu-ray disc folders and disc images, and does not make files of them. | [What Axis does not do with discs](05-imports-leftovers-and-cleanup-jobs.md#what-axis-does-not-do-with-discs) |
 
 ## The page says Axis is not ready
 
