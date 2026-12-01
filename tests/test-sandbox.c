@@ -1143,7 +1143,7 @@ test_escapes(Fixture *fx, gconstpointer data)
 	const Attempt attempts[] = {
 		{ "memfd-exec", { NULL, NULL }, F, ENOSYS, FALSE },
 		{ "memfd-sealed", { NULL, NULL }, F, 0, TRUE },
-		{ "personality-set", { NULL, NULL }, F, EPERM, FALSE },
+		{ "personality-set", { NULL, NULL }, F, EPERM, TRUE },
 		{ "personality-query", { NULL, NULL }, F, 0, FALSE },
 		{ "setsid", { NULL, NULL }, F, EPERM, FALSE },
 		{ "open-trunc", { given, NULL }, F, EPERM, FALSE },
