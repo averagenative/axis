@@ -972,9 +972,11 @@ capability or user namespace:
 - no new privileges for the program;
 - file system rules (Landlock, a Linux security module): the program opens
   the system's programs and libraries, a few files of `/etc` and `/dev`, and
-  what its kind needs, and nothing else. Media reach it as files Axis opened.
-  ffprobe writes nothing; an encode writes its own scratch folder; yt-dlp
-  writes the video's folder and its cache;
+  what its kind needs, and nothing else. Media reach it as files Axis opened
+  (a DVD's VOB files too, which the DVD reader may open again, and nothing
+  beside them). ffprobe writes nothing; an encode writes its own scratch
+  folder; the assembly of a DVD title writes only the file Axis opened for
+  it; yt-dlp writes the video's folder and its cache;
 - a system-call filter (seccomp): no debugging of other processes, no mounts,
   kernel modules, keys, BPF or io_uring, no new namespaces, no change to a
   file's mode, owner, extended attributes, times or inode flags, no change to
