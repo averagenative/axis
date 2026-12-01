@@ -81,14 +81,22 @@ G_BEGIN_DECLS
 #define AXIS_DISC_DURATION_SLACK_MS    2000
 #define AXIS_DISC_DURATION_SLACK_PER_MILLE 2
 
-/* Check 3: the most lines of the null muxer's complaint about a decoded
- * frame whose timestamp equals the one before (where a title's pieces are
- * joined) that a file may make, its decode saying nothing else.  Each line
- * is one frame: 64 are about two seconds of a DVD's picture or sound (40 ms
- * a picture at 25 frames a second, 32 ms an AC-3 frame, less for DTS and
- * MPEG audio), check 2's smallest slack.  64 of the longest such line (160
- * bytes) take 10 KiB, inside the AXIS_VERIFY_ERROR_CAP a decode's standard
- * error is kept to, so a file within the bound is always read whole. */
+/* Check 3: the lines of the null muxer's complaint about a decoded frame
+ * whose timestamp equals the one before that a file may make, its decode
+ * saying nothing else (axis_disc_decode_equal_dts_bound()).  They come from
+ * ffmpeg's correction of a clock that starts again where the cells' way
+ * joins two cells, so they are allowed only in a file the cells' way made of
+ * a title of two cells or more: at most AXIS_DISC_DECODE_EQUAL_DTS_PER_JOIN
+ * for each join and each decoded stream (the picture and each sound track),
+ * and AXIS_DISC_DECODE_EQUAL_DTS_MAX in all.  Each line is one frame: 16 are
+ * about half a second of a stream (40 ms a picture at 25 frames a second,
+ * 32 ms an AC-3 frame), where the made-up joins made one or two and the
+ * first real disc's one join at least three for its two streams; 64 are
+ * about two seconds, check 2's smallest slack.  64 of the longest such line
+ * (AXIS_VERIFY_EQUAL_DTS_LINE_MAX, 160 bytes) take 10 KiB, inside the
+ * AXIS_VERIFY_ERROR_CAP a decode's standard error is kept to, so a file
+ * within the bound is always read whole. */
+#define AXIS_DISC_DECODE_EQUAL_DTS_PER_JOIN 16
 #define AXIS_DISC_DECODE_EQUAL_DTS_MAX 64
 
 typedef enum
@@ -343,6 +351,20 @@ typedef struct
 void
 axis_disc_check_free(AxisDiscCheck *check);
 
+/*
+ * How many lines about a frame with the timestamp of the one before check 3
+ * allows in @evidence's decode of a title of @plan: 0 unless the cells' way
+ * made the file and the title has two cells or more; else
+ * AXIS_DISC_DECODE_EQUAL_DTS_PER_JOIN for each join (a cell after the
+ * first) and each decoded stream (the picture and each of the plan's sound
+ * tracks), at most AXIS_DISC_DECODE_EQUAL_DTS_MAX.  Pure.
+ */
+guint
+axis_disc_decode_equal_dts_bound(
+	const AxisDiscPlan     *plan,
+	const AxisDiscEvidence *evidence
+);
+
 /**
  * axis_disc_judge:
  * @checks: (out) (element-type AxisDiscCheck): every check, in order
@@ -350,9 +372,9 @@ axis_disc_check_free(AxisDiscCheck *check);
  * The checks of an assembled title, on @evidence alone: 1 it was made to its
  * end, 2 its length is the title's within AXIS_DISC_DURATION_SLACK_MS or
  * AXIS_DISC_DURATION_SLACK_PER_MILLE, 3 it decodes whole (its decode saying
- * nothing, or nothing but at most AXIS_DISC_DECODE_EQUAL_DTS_MAX lines about
- * a frame with the timestamp of the one before, which its sentence counts:
- * axis_verify_judge_decode()), 4 its picture,
+ * nothing, or nothing but at most axis_disc_decode_equal_dts_bound() lines
+ * about a frame with the timestamp of the one before, which its sentence
+ * counts: axis_verify_judge_decode()), 4 its picture,
  * audio and subtitle streams are the title's with their languages, 5 its
  * chapters are the title's, 6 its size is plausible against its cells'.
  * Pure.

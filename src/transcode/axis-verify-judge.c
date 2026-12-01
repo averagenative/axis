@@ -366,9 +366,15 @@ axis_verify_status_from_string(
 #define EQUAL_DTS_START  "[null @ 0x"
 #define EQUAL_DTS_MIDDLE "] Application provided invalid, non monotonically increasing dts to muxer in stream "
 
-/* The shortest such line: one hex digit, stream 0, "0 >= 0", a newline. */
+/* The shortest such line: one hex digit, stream 0, "0 >= 0", a newline.
+ * The longest: sixteen hex digits, the highest stream there is, and two
+ * numbers of the most characters a 64-bit one is written in. */
 G_STATIC_ASSERT(AXIS_VERIFY_EQUAL_DTS_LINE_MIN ==
 	sizeof(EQUAL_DTS_START) - 1 + 1 + sizeof(EQUAL_DTS_MIDDLE) - 1 + sizeof("0: 0 >= 0\n") - 1);
+G_STATIC_ASSERT(AXIS_VERIFY_MAX_TRACKS <= 1000);
+G_STATIC_ASSERT(AXIS_VERIFY_EQUAL_DTS_LINE_MAX ==
+	sizeof(EQUAL_DTS_START) - 1 + 16 + sizeof(EQUAL_DTS_MIDDLE) - 1 +
+	sizeof("511: -9223372036854775808 >= -9223372036854775808\n") - 1);
 
 /* Takes @word at *@at. */
 static gboolean
@@ -451,6 +457,22 @@ axis_verify_equal_dts_line(
 	    !take_number(&at, end, TRUE, &current))
 		return FALSE;
 	return at == end && previous == current;
+}
+
+gboolean
+axis_verify_said_equal_dts(const gchar *said)
+{
+	const gchar *at = said;
+	guint hex = 0;
+
+	if (said == NULL || !g_str_has_prefix(said, EQUAL_DTS_START))
+		return FALSE;
+	at += strlen(EQUAL_DTS_START);
+	for (; g_ascii_isdigit(*at) || (*at >= 'a' && *at <= 'f'); at++) {
+		if (++hex > 16)
+			return FALSE;
+	}
+	return hex > 0 && g_str_has_prefix(at, EQUAL_DTS_MIDDLE);
 }
 
 void

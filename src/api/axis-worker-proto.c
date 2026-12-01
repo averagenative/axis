@@ -2876,10 +2876,14 @@ read_disc_run(
 	        problem) ||
 	    !get_int(node, "other_bytes", 0, bytes, TRUE, &other, problem))
 		return FALSE;
-	/* Counted only in standard error that was not cut, each line at least as
-	 * long as the shortest such line. */
+	/* Counted only in standard error that was not cut, each line as long as
+	 * such a line can be; and a decode that said nothing else said such a
+	 * line first.  (This server cannot read the lines again: it holds a
+	 * worker's count to what the bytes and the text can be.) */
 	if (bytes >= AXIS_VERIFY_ERROR_CAP ||
-	    (guint64)(bytes - other) < (guint64)equal * AXIS_VERIFY_EQUAL_DTS_LINE_MIN)
+	    (guint64)(bytes - other) < (guint64)equal * AXIS_VERIFY_EQUAL_DTS_LINE_MIN ||
+	    (guint64)(bytes - other) > (guint64)equal * AXIS_VERIFY_EQUAL_DTS_LINE_MAX ||
+	    (other == 0 && !axis_verify_said_equal_dts(run->said)))
 		return refuse(problem, "a decode's count of equal timestamps does not fit what it said");
 	run->equal_dts = (guint)equal;
 	run->other_bytes = (guint64)other;

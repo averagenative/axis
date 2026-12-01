@@ -213,8 +213,9 @@ fuzz_complete(
 	     !axis_worker_digest_is_valid(c->verify->evidence->source_sample)))
 		abort();
 	/* A disc title's decode: a count of the null muxer's lines about equal
-	 * timestamps only in standard error that was not cut, each line at
-	 * least as long as the shortest; without one, all of it unexplained. */
+	 * timestamps only in standard error that was not cut, each line as long
+	 * as such a line can be, and with nothing else said, said as such a
+	 * line; without one, all of it unexplained. */
 	if (c->disc != NULL) {
 		const AxisVerifyRun *d = &c->disc->evidence->decode;
 
@@ -222,7 +223,10 @@ fuzz_complete(
 		    (d->equal_dts == 0 && d->other_bytes != d->error_bytes) ||
 		    (d->equal_dts > 0 && (d->error_bytes >= AXIS_VERIFY_ERROR_CAP ||
 		                          d->error_bytes - d->other_bytes <
-		                          (guint64)d->equal_dts * AXIS_VERIFY_EQUAL_DTS_LINE_MIN)) ||
+		                          (guint64)d->equal_dts * AXIS_VERIFY_EQUAL_DTS_LINE_MIN ||
+		                          d->error_bytes - d->other_bytes >
+		                          (guint64)d->equal_dts * AXIS_VERIFY_EQUAL_DTS_LINE_MAX ||
+		                          (d->other_bytes == 0 && !axis_verify_said_equal_dts(d->said)))) ||
 		    c->disc->evidence->dvdvideo.equal_dts != 0 || c->disc->evidence->assemble.equal_dts != 0 ||
 		    c->disc->evidence->probe.equal_dts != 0)
 			abort();

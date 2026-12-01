@@ -1279,28 +1279,23 @@ typedef enum
 	WORKER_BAD_DECODE,	/* the title, its digests, a decode that failed */
 	WORKER_EQUAL_DTS,	/* the title, its digests, a decode that said three frames had the timestamp before */
 	WORKER_BACK_DTS,	/* the same, and that a timestamp went back */
-	WORKER_MANY_DTS		/* the title, its digests, 65 frames with the timestamp before */
+	WORKER_MANY_DTS		/* the title, its digests, one frame with the timestamp before more than check 3
+				 * allows */
 } WorkerWay;
 
 #define EQ_LINE(stream, ts) "[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically increasing dts " \
 	"to muxer in stream " #stream ": " #ts " >= " #ts "\n"
 
-/* @run, a decode that ended well, said @text: counted as the measurement
- * counts it. */
+/* @run, a decode that ended well, said @text: counted and kept as a
+ * worker's measurement keeps it (axis_verify_run_said()). */
 static void
 decode_said(
 	AxisVerifyRun *run,
 	const gchar   *text
 ){
-	g_autofree gchar *others = NULL;
-
 	axis_verify_run_clear(run);
 	run->status = AXIS_PROBE_RUN_OK;
-	run->error_bytes = strlen(text);
-	axis_verify_errors_classify((const guint8 *)text, strlen(text), AXIS_VERIFY_ERROR_CAP, &run->equal_dts,
-		&run->other_bytes, &others);
-	run->said = g_strdup(run->equal_dts > 0 && others != NULL ? others : text);
-	g_strstrip(run->said);
+	axis_verify_run_said(run, (const guint8 *)text, strlen(text), TRUE, TRUE);
 }
 
 /*
@@ -1339,6 +1334,23 @@ left_out(Fixture *fx)
 	axis_estimator_unref(estimator);
 	return q(fx, "SELECT coalesce((SELECT reason FROM conversion_run_excluded WHERE run_id = %" G_GINT64_FORMAT
 		" AND file_id = %s), '')", id, file);
+}
+
+/* How many frames with the timestamp of the one before check 3 allows in
+ * the file assembled for @row from its cells (its plan's joins and
+ * streams). */
+static guint
+bound_of(
+	Fixture *fx,
+	gint64   row
+){
+	const gchar *plan_json = q(fx, "SELECT plan::text FROM import_disc_title WHERE id = %" G_GINT64_FORMAT, row);
+	g_autoptr(AxisDiscPlan) plan = axis_disc_plan_parse(plan_json, strlen(plan_json), NULL);
+	g_autoptr(AxisDiscEvidence) cells = axis_disc_evidence_new();
+
+	g_assert_nonnull(plan);
+	cells->method = AXIS_DISC_METHOD_CELLS;
+	return axis_disc_decode_equal_dts_bound(plan, cells);
 }
 
 /* What a worker would do with the title handed out for @row: the title
@@ -1400,8 +1412,10 @@ stand_in_assembly(
 			"Application provided invalid, non monotonically increasing dts to muxer in stream 0: 39725 >= 39724\n");
 	if (way == WORKER_MANY_DTS) {
 		g_autoptr(GString) many = g_string_new(NULL);
+		guint bound = axis_disc_decode_equal_dts_bound(plan, result.evidence);
 
-		for (i = 0; i <= AXIS_DISC_DECODE_EQUAL_DTS_MAX; i++)
+		g_assert_cmpuint(bound, >, 0);
+		for (i = 0; i <= bound; i++)
 			g_string_append_printf(many, "[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically "
 				"increasing dts to muxer in stream %u: %u >= %u\n", i % 2, 4000 + i * 9, 4000 + i * 9);
 		decode_said(&result.evidence->decode, many->str);
@@ -1533,19 +1547,23 @@ test_decode_where_checks_are(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(run(fx, id), ==, "imported");
 }
 
-/* Where ffmpeg joined two pieces of the title, frames with the timestamp
+/* Where ffmpeg joined two of the title's cells, frames with the timestamp
  * of the one before make the decode's null output say so (the first real
  * DVD folder: the sound twice, the picture once).  A worker's decode that
- * said only that, up to 64 times, passes check 3 here, which keeps the
- * count with the title's checks, and the title is imported; one that also
- * said a timestamp went back, or said it 65 times, fails check 3 and the
- * file goes.  The worker's words come through the worker API's hook and
- * the database as a worker's report does. */
+ * said only that, up to the bound of the title's joins and streams, passes
+ * check 3 here, which keeps the count with the title's checks, and the
+ * title is imported; one that also said a timestamp went back, or said it
+ * once more than the bound, fails check 3 and the file goes.  The worker's
+ * words come through the worker API's hook and the database as a worker's
+ * report does. */
 static void
 test_decode_equal_timestamps(Fixture *fx, gconstpointer data)
 {
 	g_autoptr(GError) error = NULL;
+	g_autofree gchar *too_many = NULL;
+	g_autofree gchar *allowed = NULL;
 	const gchar *text;
+	guint bound;
 	gint64 id;
 	gint64 row = 0;
 
@@ -1554,6 +1572,14 @@ test_decode_equal_timestamps(Fixture *fx, gconstpointer data)
 	if (id == 0)
 		return;
 	g_assert_true(axis_settings_set(fx->settings, AXIS_CONVERSION_SETTING_CHECKS_WHERE, "worker", &error));
+	/* Two cells, one join; the picture and two sound tracks. */
+	bound = bound_of(fx, row);
+	g_assert_cmpuint(bound, ==, 3 * AXIS_DISC_DECODE_EQUAL_DTS_PER_JOIN);
+	too_many = g_strdup_printf("failed check 3: A complete decode of the picture and the sound did not end cleanly: it "
+		"said %u times that a decoded frame has the same timestamp as the one before it, more than the %u times "
+		"allowed", bound + 1, bound);
+	allowed = g_strdup_printf("ffmpeg said 3 times that a decoded frame has the same timestamp as the one before it, "
+		"which happens where two pieces of a title are joined; up to %u times are allowed.", bound);
 	stand_in_assembly(fx, row, WORKER_BACK_DTS);
 	g_assert_cmpstr(q(fx, "SELECT (worker_evidence->'decode'->>'equal_dts') || ' ' || (worker_evidence->'decode'->>"
 		"'other_bytes') FROM import_disc_title WHERE id = %" G_GINT64_FORMAT, row), ==, "2 124");
@@ -1571,9 +1597,7 @@ test_decode_equal_timestamps(Fixture *fx, gconstpointer data)
 	stand_in_assembly(fx, row, WORKER_MANY_DTS);
 	run_check(fx, row);
 	g_assert_cmpstr(run(fx, id), ==, "blocked");
-	assert_contains(reason_text(fx, id), "failed check 3: A complete decode of the picture and the sound did not end "
-		"cleanly: it said 65 times that a decoded frame has the same timestamp as the one before it, more than the 64 "
-		"times allowed");
+	assert_contains(reason_text(fx, id), too_many);
 	g_assert_cmpstr(q(fx, "SELECT count(*) FROM movie_file"), ==, "0");
 
 	q(fx, "UPDATE worker SET last_seen_at = now()");
@@ -1586,8 +1610,7 @@ test_decode_equal_timestamps(Fixture *fx, gconstpointer data)
 		" jsonb_array_elements(checks) c WHERE id = %" G_GINT64_FORMAT, row), ==,
 		"1:true,2:true,3:true,4:true,5:true,6:true");
 	assert_contains(q(fx, "SELECT c->>'t' FROM import_disc_title, jsonb_array_elements(checks) c WHERE id = %"
-		G_GINT64_FORMAT " AND c->>'n' = '3'", row), "ffmpeg said 3 times that a decoded frame has the same timestamp "
-		"as the one before it, which happens where two pieces of a title are joined; up to 64 times are allowed.");
+		G_GINT64_FORMAT " AND c->>'n' = '3'", row), allowed);
 	g_assert_cmpstr(q(fx, "SELECT count(*) FROM movie_file"), ==, "1");
 	/* The count goes with the library file the import placed, and a
 	 * conversion run leaves that file out with its reason: a conversion's

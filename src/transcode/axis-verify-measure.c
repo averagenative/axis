@@ -297,6 +297,25 @@ run_tool(
 	axis_probe_run(&spec, result);
 }
 
+/* What a run wrote on standard error, as evidence: its bytes, and the text,
+ * cleaned and cut. */
+static void
+keep_said(
+	AxisVerifyRun *run,
+	const guint8  *data,
+	gsize          length
+){
+	g_clear_pointer(&run->said, g_free);
+	run->error_bytes = length;
+	if (data != NULL && length > 0) {
+		g_autofree gchar *raw = g_strndup((const gchar *)data, length);
+
+		run->said = axis_library_text_clean(raw, AXIS_VERIFY_SAID_MAX_CHARS);
+		if (run->said != NULL && run->said[0] == '\0')
+			g_clear_pointer(&run->said, g_free);
+	}
+}
+
 /* How the run ended, as evidence. */
 static void
 keep_run(
@@ -306,14 +325,43 @@ keep_run(
 	axis_verify_run_clear(run);
 	run->status = result->status;
 	run->code = result->exit_status;
-	run->error_bytes = result->errors != NULL ? result->errors->len : 0;
-	if (result->errors != NULL && result->errors->len > 0) {
-		g_autofree gchar *raw = g_strndup((const gchar *)result->errors->data, result->errors->len);
+	if (result->errors != NULL)
+		keep_said(run, result->errors->data, result->errors->len);
+}
 
-		run->said = axis_library_text_clean(raw, AXIS_VERIFY_SAID_MAX_CHARS);
-		if (run->said != NULL && run->said[0] == '\0')
-			g_clear_pointer(&run->said, g_free);
+void
+axis_verify_run_said(
+	AxisVerifyRun *run,
+	const guint8  *data,
+	gsize          length,
+	gboolean       ended,
+	gboolean       said_others
+){
+	g_autofree gchar *others = NULL;
+
+	g_return_if_fail(run != NULL);
+
+	keep_said(run, data, length);
+	run->equal_dts = 0;
+	run->other_bytes = run->error_bytes;
+	if (data == NULL || length == 0)
+		return;
+	/* Standard error whose end was not read may have said more: counted as
+	 * cut, nothing explained. */
+	axis_verify_errors_classify(data, length, ended ? ERROR_CAP : 0, &run->equal_dts, &run->other_bytes, &others);
+	if (!said_others || run->said == NULL)
+		return;
+	g_strstrip(run->said);
+	if (run->equal_dts > 0 && others != NULL) {
+		g_autofree gchar *rest = axis_library_text_clean(others, AXIS_VERIFY_SAID_MAX_CHARS);
+
+		if (rest != NULL && g_strstrip(rest)[0] != '\0') {
+			g_free(run->said);
+			run->said = g_steal_pointer(&rest);
+		}
 	}
+	if (run->said[0] == '\0')
+		g_clear_pointer(&run->said, g_free);
 }
 
 /* What a tool wrote on standard output, as text ("" for nothing). */
@@ -381,20 +429,11 @@ axis_verify_measure_decode(
 	run_tool(tools, plan, argv, out_fd, -1, HASH_CAP, &result);
 	keep_run(&result, &evidence->decode);
 	/* Which of its lines are the null muxer's about a timestamp equal to the
-	 * one before; when it said more than those, the rest is what it said. */
-	if (result.errors != NULL && result.errors->len > 0) {
-		g_autofree gchar *others = NULL;
-		AxisVerifyRun *run = &evidence->decode;
-
-		axis_verify_errors_classify(result.errors->data, result.errors->len, ERROR_CAP, &run->equal_dts,
-			&run->other_bytes, &others);
-		if (run->equal_dts > 0 && others != NULL) {
-			g_free(run->said);
-			run->said = axis_library_text_clean(others, AXIS_VERIFY_SAID_MAX_CHARS);
-			if (run->said != NULL && run->said[0] == '\0')
-				g_clear_pointer(&run->said, g_free);
-		}
-	}
+	 * one before; for a DVD title's check 3, what it said besides them.  A
+	 * conversion's check 5 quotes all it said, as it always did. */
+	if (result.errors != NULL)
+		axis_verify_run_said(&evidence->decode, result.errors->data, result.errors->len, result.errors_ended,
+			tools->said_others);
 	g_clear_pointer(&evidence->output_hashes, g_strfreev);
 	if (plan->n_tracks > 0 && result.status == AXIS_PROBE_RUN_OK && result.errors->len == 0)
 		evidence->output_hashes = parse_hashes(result.output, plan->n_tracks);

@@ -2780,16 +2780,16 @@ linking_work(
 	{
 		g_autofree gchar *file = axis_import_int_text(l->library_id);
 		g_autofree gchar *disc = axis_import_int_text(l->disc_row);
-		const gchar *params[2];
+		const gchar *counted[2];
 
-		params[0] = file;
-		params[1] = disc;
+		counted[0] = file;
+		counted[1] = disc;
 		if (!axis_db_conn_exec(conn, "UPDATE library_file SET equal_dts = (SELECT"
 		        " CASE WHEN jsonb_typeof(t.evidence->'decode'->'equal_dts') = 'number'"
 		        "  AND (t.evidence->'decode'->>'equal_dts')::numeric BETWEEN 1 AND 2147483647"
 		        "  THEN (t.evidence->'decode'->>'equal_dts')::integer END"
 		        " FROM import_disc_title t WHERE t.id = $2::bigint AND t.state = 'placed')"
-		        " WHERE id = $1::bigint", 2, params, NULL, error))
+		        " WHERE id = $1::bigint", 2, counted, NULL, error))
 			return FALSE;
 	}
 	linked.library_file_id = l->library_id;

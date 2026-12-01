@@ -402,22 +402,16 @@ equal_line(const gchar *line)
 	return axis_verify_equal_dts_line(line, strlen(line));
 }
 
-/* A decode run that said @text (each line ended), counted as the
- * measurement counts it. */
+/* A decode run that ended well and said @text, counted and kept as a DVD
+ * title's measurement keeps it (axis_verify_run_said()). */
 static void
 said_run(
 	AxisVerifyRun *run,
 	const gchar   *text
 ){
-	g_autofree gchar *others = NULL;
-
 	axis_verify_run_clear(run);
 	run->status = AXIS_PROBE_RUN_OK;
-	run->error_bytes = strlen(text);
-	axis_verify_errors_classify((const guint8 *)text, strlen(text), AXIS_VERIFY_ERROR_CAP, &run->equal_dts,
-		&run->other_bytes, &others);
-	run->said = g_strdup(run->equal_dts > 0 && others != NULL ? others : text);
-	g_strstrip(run->said);
+	axis_verify_run_said(run, (const guint8 *)text, strlen(text), TRUE, TRUE);
 }
 
 /* Spec (import, dvd-disc-folders): only the null muxer's complaint about a
@@ -446,6 +440,24 @@ test_equal_dts(void)
 		"stream 0: 7 >= 7"));
 	g_assert_cmpuint(strlen("[null @ 0x0] Application provided invalid, non monotonically increasing dts to muxer in "
 		"stream 0: 0 >= 0\n"), ==, AXIS_VERIFY_EQUAL_DTS_LINE_MIN);
+	g_assert_true(equal_line("[null @ 0x55d0c0ffee000000] Application provided invalid, non monotonically increasing "
+		"dts to muxer in stream 511: -9223372036854775808 >= -9223372036854775808"));
+	g_assert_cmpuint(strlen("[null @ 0x55d0c0ffee000000] Application provided invalid, non monotonically increasing "
+		"dts to muxer in stream 511: -9223372036854775808 >= -9223372036854775808\n"), ==,
+		AXIS_VERIFY_EQUAL_DTS_LINE_MAX);
+	/* What a run that said only such lines keeps of them, cleaned. */
+	g_assert_true(axis_verify_said_equal_dts(EQ_HEAD "1: 5 >= 5 " EQ_HEAD "1: 6 >= 6"));
+	g_assert_true(axis_verify_said_equal_dts("[null @ 0x1] Application provided invalid, non monotonically "
+		"increasing dts to muxer in stream "));
+	g_assert_false(axis_verify_said_equal_dts(NULL));
+	g_assert_false(axis_verify_said_equal_dts(""));
+	g_assert_false(axis_verify_said_equal_dts("[h264 @ 0x55d0c0ffee00] error while decoding"));
+	g_assert_false(axis_verify_said_equal_dts("[null @ 0x] Application provided invalid, non monotonically "
+		"increasing dts to muxer in stream 1: 5 >= 5"));
+	g_assert_false(axis_verify_said_equal_dts("[null @ 0x55D0] Application provided invalid, non monotonically "
+		"increasing dts to muxer in stream 1: 5 >= 5"));
+	g_assert_false(axis_verify_said_equal_dts(" " EQ_HEAD "1: 5 >= 5"));
+	g_assert_false(axis_verify_said_equal_dts("[null @ 0x55d0c0ffee00] Application provided invalid"));
 	/* A timestamp that goes back, one that goes forward, none. */
 	g_assert_false(equal_line(EQ_HEAD "0: 119 >= 118"));
 	g_assert_false(equal_line(EQ_HEAD "0: 118 >= 119"));
@@ -977,6 +989,116 @@ test_measure(void)
 	g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+/* The full decode measured with a stand-in for ffmpeg that writes @text on
+ * its standard error and ends well, as a DVD title's check 3 measures it
+ * (@said_others) or a conversion's check 5. */
+static AxisVerifyEvidence *
+measured_saying(
+	const gchar *dir,
+	const gchar *text,
+	gboolean     said_others
+){
+	g_autofree gchar *path = g_build_filename(dir, "fake-ffmpeg", NULL);
+	g_autofree gchar *script = g_strdup_printf("#!/bin/sh\nprintf '%%s' '%s' >&2\nexit 0\n", text);
+	g_autoptr(AxisVerifyPlan) plan = axis_verify_plan_new();
+	AxisVerifyEvidence *e = axis_verify_evidence_new();
+	const gchar *programs[2];
+	AxisVerifyTools tools;
+	gint in;
+
+	g_assert_null(strchr(text, '\''));
+	g_assert_true(g_file_set_contents(path, script, -1, NULL));
+	g_assert_cmpint(g_chmod(path, 0700), ==, 0);
+	programs[0] = path;
+	programs[1] = NULL;
+	memset(&tools, 0, sizeof(tools));
+	tools.ffmpeg = programs;
+	tools.ffprobe = programs;
+	tools.scratch = dir;
+	tools.said_others = said_others;
+	plan->timeout_ms = 30000;
+	in = open(path, O_RDONLY | O_CLOEXEC);
+	g_assert_cmpint(in, >=, 0);
+	axis_verify_measure_decode(&tools, plan, in, e);
+	close(in);
+	g_assert_cmpint(g_unlink(path), ==, 0);
+	g_assert_cmpint(e->decode.status, ==, AXIS_PROBE_RUN_OK);
+	g_assert_cmpuint(e->decode.error_bytes, ==, strlen(text));
+	return e;
+}
+
+/*
+ * Spec (import, dvd-disc-folders; conversion-execution): what the full
+ * decode said, measured through the runner from a tool's real standard
+ * error.  A DVD title's check 3 quotes what it said besides the lines about
+ * a frame with the timestamp of the one before (counted in its sentence),
+ * and all of it when the rest is blank; a conversion's check 5 quotes all
+ * of it, so that its sentence is word for word what it always was.
+ */
+static void
+test_measure_said(void)
+{
+	g_autofree gchar *dir = g_dir_make_tmp("axis-verify-said-XXXXXX", NULL);
+	g_autofree gchar *detail = NULL;
+	const gchar *mixed = EQ_HEAD "1: 63621120 >= 63621120\n" EQ_HEAD "0: 39725 >= 39725\n"
+		"[ac3 @ 0x55d0c0ffee00] incomplete frame\n";
+	const gchar *blank = EQ_HEAD "1: 5 >= 5\n\n";
+	const gchar *only = EQ_HEAD "1: 5 >= 5\n" EQ_HEAD "1: 9 >= 9\n" EQ_HEAD "0: 7 >= 7\n";
+	AxisVerifyEvidence *e;
+
+	g_assert_nonnull(dir);
+
+	/* A conversion: all of it, as it was cleaned before. */
+	e = measured_saying(dir, mixed, FALSE);
+	g_assert_cmpuint(e->decode.equal_dts, ==, 2);
+	g_assert_cmpuint(e->decode.other_bytes, ==, strlen("[ac3 @ 0x55d0c0ffee00] incomplete frame\n"));
+	g_assert_true(g_str_has_prefix(e->decode.said, EQ_HEAD "1: 63621120 >= 63621120 " EQ_HEAD "0: 39725 >= 39725 "
+		"[ac3 @ 0x55d0c0ffee00] incomplete frame"));
+	g_assert_false(axis_verify_judge_whole(e, &detail));
+	{
+		g_autofree gchar *want = g_strdup_printf("A complete decode of the picture and the sound did not end cleanly: %s",
+			e->decode.said);
+
+		g_assert_cmpstr(detail, ==, want);
+	}
+	g_clear_pointer(&detail, g_free);
+	axis_verify_evidence_free(e);
+
+	/* A DVD title: the rest only, cleaned and trimmed. */
+	e = measured_saying(dir, mixed, TRUE);
+	g_assert_cmpuint(e->decode.equal_dts, ==, 2);
+	g_assert_cmpstr(e->decode.said, ==, "[ac3 @ 0x55d0c0ffee00] incomplete frame");
+	g_assert_false(axis_verify_judge_decode(e, 64, &detail));
+	g_assert_cmpstr(detail, ==, "A complete decode of the picture and the sound did not end cleanly: [ac3 @ "
+		"0x55d0c0ffee00] incomplete frame (It also said 2 times that a decoded frame has the same timestamp as the one "
+		"before it, which alone is allowed up to 64 times.)");
+	g_clear_pointer(&detail, g_free);
+	axis_verify_evidence_free(e);
+
+	/* The rest is a blank line: all of it is quoted, never "finished". */
+	e = measured_saying(dir, blank, TRUE);
+	g_assert_cmpuint(e->decode.equal_dts, ==, 1);
+	g_assert_cmpuint(e->decode.other_bytes, ==, 1);
+	g_assert_cmpstr(e->decode.said, ==, EQ_HEAD "1: 5 >= 5");
+	g_assert_false(axis_verify_judge_decode(e, 64, &detail));
+	g_assert_null(strstr(detail, "finished"));
+	g_assert_nonnull(strstr(detail, "did not end cleanly: " EQ_HEAD "1: 5 >= 5 (It also said once"));
+	g_clear_pointer(&detail, g_free);
+	axis_verify_evidence_free(e);
+
+	/* Nothing but such lines: counted, and what it said is them. */
+	e = measured_saying(dir, only, TRUE);
+	g_assert_cmpuint(e->decode.equal_dts, ==, 3);
+	g_assert_cmpuint(e->decode.other_bytes, ==, 0);
+	g_assert_true(axis_verify_said_equal_dts(e->decode.said));
+	g_assert_true(axis_verify_judge_decode(e, 64, &detail));
+	g_assert_nonnull(strstr(detail, "ffmpeg said 3 times"));
+	g_clear_pointer(&detail, g_free);
+	axis_verify_evidence_free(e);
+
+	g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -989,5 +1111,6 @@ main(int argc, char **argv)
 	g_test_add_func("/verify/protocol", test_protocol);
 	g_test_add_func("/verify/whole-digest", test_whole_digest);
 	g_test_add_func("/verify/measure", test_measure);
+	g_test_add_func("/verify/measure-said", test_measure_said);
 	return g_test_run();
 }

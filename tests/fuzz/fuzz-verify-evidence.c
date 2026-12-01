@@ -235,12 +235,31 @@ fuzz_errors(
 		abort();
 	if (length >= cap && (equal != 0 || other != length))
 		abort();
-	if (length < cap && (guint64)equal * AXIS_VERIFY_EQUAL_DTS_LINE_MIN > length - other)
+	if (length < cap && ((guint64)equal * AXIS_VERIFY_EQUAL_DTS_LINE_MIN > length - other ||
+	                     (guint64)equal * AXIS_VERIFY_EQUAL_DTS_LINE_MAX < length - other))
 		abort();
 	for (at = 0; at < length; at++)
 		lines += data[at] == '\n';
 	if (equal > lines)
 		abort();
+	/* Counted again here, line by line: the same lines, the same bytes. */
+	if (length < cap) {
+		guint again = 0;
+		gsize start = 0;
+		gsize excused = 0;
+
+		for (at = 0; at < length; at++) {
+			if (data[at] != '\n')
+				continue;
+			if (axis_verify_equal_dts_line((const gchar *)data + start, at - start)) {
+				again++;
+				excused += at - start + 1;
+			}
+			start = at + 1;
+		}
+		if (again != equal || excused != length - other)
+			abort();
+	}
 	g_free(others);
 }
 
