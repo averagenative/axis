@@ -136,6 +136,32 @@ mount_for(
 	return NULL;
 }
 
+/* Set once at start (axis-worker-run.c), read by any thread. */
+static gboolean is_built_in;
+
+void
+axis_worker_work_set_built_in(gboolean built_in)
+{
+	is_built_in = built_in;
+}
+
+const gchar *
+axis_worker_work_until_resumed(void)
+{
+	/* The worker axisd starts itself is restarted by axisd too, which does
+	 * not end its pause (built-in-worker). */
+	return is_built_in ? "this worker takes no more work until it is resumed on the Workers page" :
+		"this worker takes no more work until it is resumed on the Workers page or restarted";
+}
+
+/* What a signal may say of its cause: SIGKILL that nobody here sent is
+ * most often the kernel's, for memory (a container's limit). */
+static const gchar *
+signal_hint(gint signal_number)
+{
+	return signal_number == SIGKILL ? ", killed: often for memory, such as a container's limit" : "";
+}
+
 /* The encoder died of a signal nobody here sent it: the job says so, and
  * the worker pauses (axis-worker-run.c) once the job is over. */
 static gchar *
@@ -150,9 +176,9 @@ crashed(
 	g_mutex_lock(&job->lock);
 	job->crash_signal = run->exit_status;
 	g_mutex_unlock(&job->lock);
-	return g_strdup_printf("the encoder crashed (signal %d, SIG%s)%s%s; this worker takes no more work until it is "
-		"resumed on the Workers page or restarted", run->exit_status, axis_probe_run_signal_name(run->exit_status),
-		said != NULL ? ": " : "", said != NULL ? said : "");
+	return g_strdup_printf("the encoder crashed (signal %d, SIG%s%s)%s%s; %s", run->exit_status,
+		axis_probe_run_signal_name(run->exit_status), signal_hint(run->exit_status), said != NULL ? ": " : "",
+		said != NULL ? said : "", axis_worker_work_until_resumed());
 }
 
 /* ── worker.capabilities ────────────────────────────────────────── */
@@ -966,9 +992,9 @@ not_measured(
 	if (run->status == AXIS_PROBE_RUN_CANCELLED || cancelled(job))
 		return TRUE;
 	if (axis_verify_run_crashed(run)) {
-		g_autofree gchar *why = g_strdup_printf("ffmpeg crashed while it measured %s (signal %d, SIG%s)%s%s; this worker "
-			"takes no more work until it is resumed on the Workers page or restarted", what, run->code,
-			axis_probe_run_signal_name(run->code), run->said != NULL ? ": " : "", run->said != NULL ? run->said : "");
+		g_autofree gchar *why = g_strdup_printf("ffmpeg crashed while it measured %s (signal %d, SIG%s%s)%s%s; %s", what,
+			run->code, axis_probe_run_signal_name(run->code), signal_hint(run->code), run->said != NULL ? ": " : "",
+			run->said != NULL ? run->said : "", axis_worker_work_until_resumed());
 
 		g_mutex_lock(&job->lock);
 		job->crash_signal = run->code;
@@ -1552,15 +1578,23 @@ axis_worker_work_run(AxisWorkerRunJob *job)
 
 /* ── Start-up ───────────────────────────────────────────────────── */
 
+/* Kept by the families allowed and by whether ffmpeg runs in the sandbox:
+ * an encoder that works without it may not within it (a GPU's device, say).
+ * best_effort and enforce apply the same layers where the machine has them
+ * (where it lacks one, enforce encodes nothing at all), so they share the
+ * name the file always had; off has its own. */
 static gchar *
 cache_path(const AxisWorkerConfig *config)
 {
-	g_autofree gchar *name = g_strdup_printf("capabilities-%u.json", config->skip_families);
+	g_autofree gchar *name = config->sandbox == AXIS_SANDBOX_OFF ?
+		g_strdup_printf("capabilities-%u-%s.json", config->skip_families, axis_sandbox_mode_to_string(config->sandbox)) :
+		g_strdup_printf("capabilities-%u.json", config->skip_families);
 
 	return g_build_filename(config->state, name, NULL);
 }
 
-/* The measurement kept for this ffmpeg build and these families. */
+/* The measurement kept for this ffmpeg build, these families and the
+ * sandbox on or off. */
 static AxisEncoderCapabilities *
 cached_caps(
 	const AxisWorkerConfig *config,

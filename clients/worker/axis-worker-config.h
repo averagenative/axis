@@ -57,6 +57,11 @@
  *                          default: every layer this machine offers),
  *                          enforce (no encode without the required
  *                          layers), off
+ *   built_in               true: this is the worker axisd starts itself
+ *                          (api/axis-worker-builtin.h sets it), which
+ *                          axisd restarts by itself: its words say that
+ *                          only a Resume ends a pause after an encoder
+ *                          crash (default false)
  *
  * Environment overrides, applied after the file: AXIS_WORKER_URL,
  * AXIS_WORKER_TOKEN, AXIS_WORKER_TOKEN_FILE, AXIS_WORKER_TOKEN_FD,
@@ -67,7 +72,7 @@
  * (','-separated), AXIS_WORKER_MAX_JOBS, AXIS_WORKER_ENCODER_FAMILIES,
  * AXIS_WORKER_FFMPEG_THREADS, AXIS_WORKER_DECODE_ON_GPU,
  * AXIS_WORKER_FFMPEG, AXIS_WORKER_FFPROBE, AXIS_WORKER_VOLUME_CHECK_INTERVAL,
- * AXIS_WORKER_LOG_LEVEL, AXIS_WORKER_SANDBOX.
+ * AXIS_WORKER_LOG_LEVEL, AXIS_WORKER_SANDBOX, AXIS_WORKER_BUILT_IN.
  *
  * The token comes from exactly one of AXIS_WORKER_TOKEN,
  * AXIS_WORKER_TOKEN_FILE, AXIS_WORKER_TOKEN_FD, token, token_file and
@@ -117,6 +122,7 @@ typedef struct
 	guint            volume_check_ms;
 	AxisLogLevel     log_level;
 	AxisSandboxMode  sandbox;
+	gboolean         built_in;
 } AxisWorkerConfig;
 
 void

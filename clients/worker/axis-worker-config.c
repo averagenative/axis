@@ -50,6 +50,7 @@ static const struct
 	{ "volume_check_interval", "AXIS_WORKER_VOLUME_CHECK_INTERVAL" },
 	{ "log_level", "AXIS_WORKER_LOG_LEVEL" },
 	{ "sandbox", "AXIS_WORKER_SANDBOX" },
+	{ "built_in", "AXIS_WORKER_BUILT_IN" },
 	{ NULL, NULL }
 };
 
@@ -788,6 +789,10 @@ axis_worker_config_load(
 	}
 	if ((text = raw_get(&raw, "allow_insecure_http")) != NULL && !parse_bool(text, &config->allow_insecure_http)) {
 		fail(error, "%s is not true or false", raw_from(&raw, "allow_insecure_http"));
+		goto out;
+	}
+	if ((text = raw_get(&raw, "built_in")) != NULL && !parse_bool(text, &config->built_in)) {
+		fail(error, "%s is not true or false", raw_from(&raw, "built_in"));
 		goto out;
 	}
 	if ((text = raw_get(&raw, "request_timeout")) != NULL) {

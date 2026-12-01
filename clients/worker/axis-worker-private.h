@@ -163,6 +163,16 @@ axis_worker_work_touch_health(const gchar *state);
 gint
 axis_worker_work_healthcheck(const gchar *state);
 
+/* Whether this is the worker axisd starts itself (the configuration's
+ * built_in), set once at start. */
+void
+axis_worker_work_set_built_in(gboolean built_in);
+
+/* What ends a pause after an encoder crash, as the end of a sentence
+ * ("this worker takes no more work until ..."). */
+const gchar *
+axis_worker_work_until_resumed(void);
+
 /* ── axis-worker-output.c: the only changes on a volume ─────────── */
 
 /* The work area beneath a volume's proved directory @top, on the device
