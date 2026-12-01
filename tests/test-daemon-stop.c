@@ -335,10 +335,21 @@ world_new(void)
 		g_error("mount tmpfs: %s", g_strerror(errno));
 	world->port = free_port();
 
-	/* The fake ffprobe, with a version for the probe's check. */
+	/* The fake ffprobe, with a version for the probe's check: one file, the
+	 * fixture's text after the version's answer, since the daemon's probe
+	 * runs in its sandbox, which lets the program read itself and not
+	 * another script it would name. */
 	world->ffprobe = g_build_filename(world->dir, "ffprobe", NULL);
-	wrapper = g_strdup_printf("#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'ffprobe version 8.1.3 (a test)'; "
-		"exit 0; fi\nexec /bin/sh '%s' \"$@\"\n", tool);
+	{
+		g_autofree gchar *fixture = NULL;
+		const gchar *body;
+
+		g_assert_true(g_file_get_contents(tool, &fixture, NULL, NULL));
+		body = strchr(fixture, '\n');
+		g_assert_nonnull(body);
+		wrapper = g_strdup_printf("#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'ffprobe version 8.1.3 (a test)'; "
+			"exit 0; fi\n%s", body + 1);
+	}
 	g_assert_true(g_file_set_contents(world->ffprobe, wrapper, -1, NULL));
 	g_assert_cmpint(g_chmod(world->ffprobe, 0755), ==, 0);
 

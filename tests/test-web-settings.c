@@ -1160,6 +1160,78 @@ test_outbound_page(Fixture *fx, gconstpointer data)
 	axis_outbound_configure(NULL, AXIS_OUTBOUND_SCOPE_INTERNET);
 }
 
+static gboolean
+sandbox_mode_is(gpointer data)
+{
+	return axis_sandbox_get_mode() == (AxisSandboxMode)GPOINTER_TO_INT(data);
+}
+
+/* The settings tell their subscribers on the main loop. */
+static gboolean
+axis_test_pump_until_mode_is(AxisSandboxMode mode)
+{
+	return axis_test_pump_until(sandbox_mode_is, GINT_TO_POINTER((gint)mode), AXIS_TEST_WAIT_MS);
+}
+
+/* Spec (helper-sandbox): What the sandbox applies is said.  The page shows
+ * the mode, each layer applied or missing with its reason, and what each
+ * helper may do; the setting changes the mode; a viewer is refused. */
+static void
+test_helpers_page(Fixture *fx, gconstpointer data)
+{
+	AxisSandboxSupport support;
+	g_autoptr(GError) error = NULL;
+	AxisTestReply reply;
+
+	SKIP_WITHOUT_DB(fx);
+	axis_sandbox_get_support(&support);
+	reply = get_as(fx, fx->viewer, "/admin/helpers");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->admin, "/admin/helpers");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<h1>Helper programs</h1><p class=\"page-intro\">");
+	assert_contains(reply.body, ">Best effort</span>");
+	assert_contains(reply.body, "kind-sandbox-layers");
+	assert_contains(reply.body, "kind-sandbox-profiles");
+	assert_contains(reply.body, "ffmpeg when it converts");
+	assert_contains(reply.body, "GPU&#39;s render nodes (not its card nodes)");
+	assert_contains(reply.body, "Not /proc or /sys whole.");
+	if (support.landlock_abi > 0) {
+		g_autofree gchar *version = g_strdup_printf("Landlock version %d", support.landlock_abi);
+
+		assert_contains(reply.body, version);
+		assert_contains(reply.body, ">the file system rules (Landlock)</td><td class=\"col-state\" data-label=\"Now\">"
+			"<span class=\"badge badge-succeeded\">Applied</span>");
+	}
+	axis_test_reply_clear(&reply);
+
+	/* A machine without the file system rules: missing, required, and why;
+	 * never shown applied. */
+	axis_sandbox_test_hide(AXIS_SANDBOX_LAYER_FILES);
+	reply = get_as(fx, fx->admin, "/admin/helpers");
+	assert_contains(reply.body, "No Landlock: taken away by a test.");
+	assert_contains(reply.body, ">the file system rules (Landlock)</td><td class=\"col-state\" data-label=\"Now\">"
+		"<span class=\"badge badge-failed\">Missing (required)</span>");
+	assert_contains(reply.body, "Missing here: taken away by a test.");
+	assert_contains(reply.body, "but yt-dlp, which is not run without the file system rules");
+	assert_lacks(reply.body, ">the file system rules (Landlock)</td><td class=\"col-state\" data-label=\"Now\">"
+		"<span class=\"badge badge-succeeded\">");
+	axis_test_reply_clear(&reply);
+	axis_sandbox_test_hide(0);
+
+	/* The setting: enforce, applied at once and shown. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_WEB_SETTING_SANDBOX, "enforce", &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_test_pump_until_mode_is(AXIS_SANDBOX_ENFORCE));
+	reply = get_as(fx, fx->admin, "/admin/helpers");
+	assert_contains(reply.body, ">Enforce</span>");
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_WEB_SETTING_SANDBOX, "best_effort", &error));
+	g_assert_true(axis_test_pump_until_mode_is(AXIS_SANDBOX_BEST_EFFORT));
+}
+
 static void
 test_forged_requests_are_refused(Fixture *fx, gconstpointer data)
 {
@@ -1692,6 +1764,7 @@ main(int argc, char **argv)
 	ADD("database/disk-full", test_database_disk_full);
 	ADD("database/refused", test_database_refused);
 	ADD("database/no-answer", test_database_no_answer);
+	ADD("helpers/page", test_helpers_page);
 
 	g_test_add("/web/settings/back-to-place", Fixture, NULL, fixture_setup, test_back_to_place, fixture_teardown);
 

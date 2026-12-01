@@ -408,6 +408,12 @@ start_worker(
 	options.ffmpeg = fx->ffmpeg;
 	options.env = nvenc ? env : NULL;
 	options.extra_config = extra;
+	/* The stand-in encoder writes down each command in a file of the
+	 * test's, outside the job's folder, which an encode's sandbox does not
+	 * let it write: these workers run without the sandbox.  What is tested
+	 * here is the command they give the encoder; test-worker-process and
+	 * test-conversion run real encodes in it. */
+	options.sandbox = "off";
 	return axis_test_worker_start(&options);
 }
 

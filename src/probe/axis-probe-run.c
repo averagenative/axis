@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include "library/axis-library-name.h"
+#include "probe/axis-sandbox.h"
 
 /* The child's descriptors 3 (to read) and 4 (to write). */
 #define CHILD_FD 3
@@ -47,6 +48,7 @@ typedef struct
 	guint   cpu_seconds;
 	guint64 file_size_limit;
 	pid_t   parent;
+	const AxisSandboxRun *sandbox;	/* NULL: none (off) */
 } ChildLimits;
 
 /* ── The child, between fork and exec ───────────────────────────── */
@@ -96,6 +98,12 @@ child_setup(gpointer data)
 	if (limits->memory_limit > 0)
 		set_limit(RLIMIT_AS, limits->memory_limit);
 	set_limit(RLIMIT_CPU, limits->cpu_seconds);
+
+	/* Last, so that nothing above is refused by it: no new privileges, the
+	 * file system rules and the system-call filter (axis-sandbox.h).  When
+	 * one cannot be applied, the child says which on the run's status pipe
+	 * and exits without running the tool. */
+	axis_sandbox_run_enter(limits->sandbox);
 }
 
 /* ── Waiting ────────────────────────────────────────────────────── */
@@ -252,6 +260,9 @@ axis_probe_run(
 	int wstatus = 0;
 	gboolean reaped;
 	g_autofree const gchar **env = NULL;
+	g_autoptr(AxisSandboxRun) sandbox = NULL;
+	g_autofree gchar *refusal = NULL;
+	g_autofree gchar *sandbox_failure = NULL;
 	guint n_env = 0;
 	guint e;
 
@@ -267,6 +278,24 @@ axis_probe_run(
 	limits.file_size_limit = spec->file_size_limit;
 	limits.parent = getpid();
 
+	/* The sandbox is made here, before the fork; the child only applies it.
+	 * A run it refuses is not started, and reads as one that could not be
+	 * started: the tool cannot run, which is not the file's fault. */
+	if (spec->n_extra_fds > AXIS_PROBE_RUN_MAX_EXTRA_FDS) {
+		result->status = AXIS_PROBE_RUN_SPAWN_FAILED;
+		result->message = g_strdup("too many descriptors to pass");
+		return;
+	}
+	sandbox = axis_sandbox_run_prepare(&spec->sandbox, spec->argv, spec->working_directory, spec->extra_fds,
+		spec->n_extra_fds, &refusal);
+	if (sandbox == NULL && refusal != NULL) {
+		result->status = AXIS_PROBE_RUN_SPAWN_FAILED;
+		result->sandbox_refused = TRUE;
+		result->message = g_steal_pointer(&refusal);
+		return;
+	}
+	limits.sandbox = sandbox;
+
 	if (spec->fd >= 0) {
 		source_fds[n_fds] = spec->fd;
 		target_fds[n_fds] = CHILD_FD;
@@ -277,11 +306,6 @@ axis_probe_run(
 		source_fds[n_fds] = spec->output_fd;
 		target_fds[n_fds] = CHILD_OUTPUT_FD;
 		n_fds++;
-	}
-	if (spec->n_extra_fds > AXIS_PROBE_RUN_MAX_EXTRA_FDS) {
-		result->status = AXIS_PROBE_RUN_SPAWN_FAILED;
-		result->message = g_strdup("too many descriptors to pass");
-		return;
 	}
 	for (e = 0; e < spec->n_extra_fds; e++) {
 		source_fds[n_fds] = spec->extra_fds[e];
@@ -311,6 +335,7 @@ axis_probe_run(
 		g_error_free(error);
 		return;
 	}
+	axis_sandbox_run_started(sandbox);
 	result->pid = pid;
 	g_atomic_int_inc(&started_total);
 
@@ -418,6 +443,14 @@ axis_probe_run(
 	g_free(chunk);
 
 	result->elapsed_ms = (g_get_monotonic_time() - started) / 1000;
+	/* A child that could not apply its sandbox ran nothing. */
+	if (reaped && (sandbox_failure = axis_sandbox_run_failure(sandbox)) != NULL) {
+		result->status = AXIS_PROBE_RUN_SPAWN_FAILED;
+		result->sandbox_refused = TRUE;
+		result->exit_status = 0;
+		result->message = g_steal_pointer(&sandbox_failure);
+		return;
+	}
 	if (forced != AXIS_PROBE_RUN_OK) {
 		result->status = forced;
 		result->exit_status = reaped && WIFSIGNALED(wstatus) ? WTERMSIG(wstatus) : 0;

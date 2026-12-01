@@ -49,6 +49,7 @@ $(OBJDIR)/tests/%.o: $(TESTDIR)/%.c
 	$(Q)$(CC) $(CFLAGS) -I$(TESTDIR) -DAXISD_PATH=\"$(abspath $(AXISD))\" \
 		-DAXIS_WORKER_PATH=\"$(abspath $(AXIS_WORKER))\" \
 		-DAXIS_PORTAL_PATH=\"$(abspath $(AXIS_PORTAL))\" \
+		-DAXIS_SANDBOX_TRY_PATH=\"$(abspath $(OUTDIR))/tests/helpers/axis-sandbox-try\" \
 		-DAXIS_MIGRATION_DIR=\"$(abspath $(MIGRATION_DIR))\" \
 		-MMD -MP -c -o $@ $<
 

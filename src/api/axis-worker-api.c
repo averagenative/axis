@@ -394,8 +394,10 @@ op_register(Work *work)
 	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, work->worker);
 	g_autofree gchar *max_jobs = NULL;
 	g_autofree gchar *address = NULL;
+	g_autofree gchar *landlock = NULL;
+	g_autofree gchar *layers = NULL;
 	GString *uuids = g_string_new("{");
-	const gchar *params[5];
+	const gchar *params[8];
 	const gchar *data;
 	AxisDbConn *conn;
 	gint64 was_paused = 0;
@@ -438,11 +440,16 @@ op_register(Work *work)
 		ADDRESS_MAX);
 	if (!axis_db_conn_begin(conn, &error))
 		goto fail;
+	landlock = g_strdup_printf("%u", request->sandbox_landlock_abi);
+	layers = axis_sandbox_layers_to_words(request->sandbox_layers);
 	params[0] = id;
 	params[1] = request->worker_version;
 	params[2] = request->caps->tool_version;
 	params[3] = max_jobs;
 	params[4] = address;
+	params[5] = axis_sandbox_mode_to_string(request->sandbox_mode);
+	params[6] = landlock;
+	params[7] = layers;
 	if (!axis_db_conn_exec(conn, "SELECT coalesce(paused_job, 0) FROM worker WHERE id = $1::bigint FOR UPDATE", 1,
 	        params, &before, &error))
 		goto rollback;
@@ -454,8 +461,9 @@ op_register(Work *work)
 	if (!axis_db_conn_exec(conn, "UPDATE worker SET registered_at = now(), worker_version = $2::text,"
 	        " ffmpeg_version = $3::text, max_jobs = $4::integer, last_seen_at = now(), last_address = $5::text,"
 	        " paused_at = NULL, paused_job = NULL, paused_reason = NULL,"
-	        " refused_protocol = NULL, refused_protocol_at = NULL"
-	        " WHERE id = $1::bigint AND revoked_at IS NULL RETURNING id", 5, params, &updated, &error))
+	        " refused_protocol = NULL, refused_protocol_at = NULL,"
+	        " sandbox_mode = $6::text, sandbox_landlock_abi = $7::integer, sandbox_layers = $8::text"
+	        " WHERE id = $1::bigint AND revoked_at IS NULL RETURNING id", 8, params, &updated, &error))
 		goto rollback;
 	if (axis_db_result_get_n_rows(updated) != 1) {
 		/* Revoked while the request was on its way. */
@@ -504,9 +512,10 @@ op_register(Work *work)
 	g_mutex_unlock(&self->lock);
 
 	g_message("audit: worker %s registered from %s: axis-worker %s, ffmpeg %s, %u of %u volumes accepted "
-		"(%u through a mount that does not keep file identities), %u jobs at once", work->name, address,
-		request->worker_version, request->caps->tool_version, accepted, request->volumes->len, without_identity,
-		request->max_jobs);
+		"(%u through a mount that does not keep file identities), %u jobs at once, sandbox %s (Landlock %u: %s)",
+		work->name, address, request->worker_version, request->caps->tool_version, accepted, request->volumes->len,
+		without_identity, request->max_jobs, axis_sandbox_mode_to_string(request->sandbox_mode),
+		request->sandbox_landlock_abi, layers[0] != '\0' ? layers : "no layer");
 	if (was_paused > 0)
 		g_message("audit: worker %s registered again: the pause after its encoder crashed on job %" G_GINT64_FORMAT
 			" is lifted (a worker that still holds it says so at its next claim)", work->name, was_paused);

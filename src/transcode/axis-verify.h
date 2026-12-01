@@ -278,6 +278,8 @@ axis_verify_evidence_fits(
  * @threads: each input's decoder threads and the filters' (0: ffmpeg's own
  *   choice)
  * @cancellable: (nullable): kills a tool when cancelled
+ * @sandbox_write: (nullable): folders a stand-in for the tools may write
+ *   besides what its sandbox gives it (tests), ended by %NULL
  */
 typedef struct
 {
@@ -286,6 +288,7 @@ typedef struct
 	const gchar        *scratch;
 	guint               threads;
 	GCancellable       *cancellable;
+	const gchar *const *sandbox_write;
 } AxisVerifyTools;
 
 /* The commands, ended by %NULL (tests, and the measurements below). */

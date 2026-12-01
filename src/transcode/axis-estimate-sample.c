@@ -795,6 +795,11 @@ measure_file(
 		spec.working_directory = m->scratch;
 		/* Several encoder threads use CPU time faster than the clock. */
 		spec.cpu_seconds = m->timeout_ms / 1000 * 16 + 60;
+		/* An encode: its scratch directory, and the GPU when the arguments
+		 * name a hardware encoder. */
+		spec.sandbox.profile = AXIS_SANDBOX_CONVERT;
+		spec.sandbox.command = (const gchar *const *)m->prefix;
+		spec.sandbox.devices = axis_sandbox_argv_uses_gpu((const gchar *const *)argv);
 		axis_probe_run(&spec, &run);
 
 		g_mutex_lock(&m->self->lock);

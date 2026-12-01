@@ -49,6 +49,11 @@
  *   volume_check_interval  seconds between proofs of the volumes, 0.05..3600
  *                          (default 60)
  *   log_level              debug, info, warning, error
+ *   sandbox                the sandbox of ffmpeg and ffprobe
+ *                          (probe/axis-sandbox.h): best_effort (the
+ *                          default: every layer this machine offers),
+ *                          enforce (no encode without the required
+ *                          layers), off
  *
  * Environment overrides, applied after the file: AXIS_WORKER_URL,
  * AXIS_WORKER_TOKEN, AXIS_WORKER_TOKEN_FILE, AXIS_WORKER_CA_FILE,
@@ -58,7 +63,7 @@
  * (','-separated), AXIS_WORKER_MAX_JOBS, AXIS_WORKER_ENCODER_FAMILIES,
  * AXIS_WORKER_FFMPEG_THREADS, AXIS_WORKER_DECODE_ON_GPU,
  * AXIS_WORKER_FFMPEG, AXIS_WORKER_FFPROBE, AXIS_WORKER_VOLUME_CHECK_INTERVAL,
- * AXIS_WORKER_LOG_LEVEL.
+ * AXIS_WORKER_LOG_LEVEL, AXIS_WORKER_SANDBOX.
  *
  * The token comes from exactly one of AXIS_WORKER_TOKEN,
  * AXIS_WORKER_TOKEN_FILE, token and token_file (more than one is an
@@ -77,6 +82,7 @@
 #include <glib.h>
 
 #include "core/axis-log.h"
+#include "probe/axis-sandbox.h"
 
 G_BEGIN_DECLS
 
@@ -103,8 +109,9 @@ typedef struct
 	gboolean      decode_on_gpu;
 	gchar       **ffmpeg;
 	gchar       **ffprobe;
-	guint         volume_check_ms;
-	AxisLogLevel  log_level;
+	guint            volume_check_ms;
+	AxisLogLevel     log_level;
+	AxisSandboxMode  sandbox;
 } AxisWorkerConfig;
 
 void

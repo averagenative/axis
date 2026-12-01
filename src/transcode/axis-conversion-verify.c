@@ -63,6 +63,7 @@ typedef struct
 	AxisConversionFacts   facts;
 	gchar               **ffmpeg;
 	gchar               **ffprobe;
+	gchar               **sandbox_write;	/* the tuning's (tests), or NULL */
 	gchar                *scratch;
 	gint                  out_fd;
 	gint                  src_fd;
@@ -162,6 +163,8 @@ run_tool(
 	guint64             output_cap,
 	AxisProbeRunResult *result
 ){
+	g_autoptr(GPtrArray) own = axis_sandbox_command_join((const gchar *const *)v->ffmpeg,
+		(const gchar *const *)v->ffprobe);
 	AxisProbeRunSpec spec;
 
 	g_ptr_array_add(argv, NULL);
@@ -170,6 +173,13 @@ run_tool(
 	if (second >= 0)
 		(void)lseek(second, 0, SEEK_SET);
 	memset(&spec, 0, sizeof(spec));
+	/* A measurement: it reads its descriptors and prints; the GPU only
+	 * when its arguments decode there. */
+	spec.sandbox.profile = axis_sandbox_argv_uses_gpu((const gchar *const *)argv->pdata) ? AXIS_SANDBOX_CONVERT :
+		AXIS_SANDBOX_PROBE;
+	spec.sandbox.devices = spec.sandbox.profile == AXIS_SANDBOX_CONVERT;
+	spec.sandbox.command = (const gchar *const *)own->pdata;
+	spec.sandbox.write = (const gchar *const *)v->sandbox_write;
 	spec.argv = (const gchar *const *)argv->pdata;
 	spec.fd = in;
 	spec.output_fd = second >= 0 ? second : 0;
@@ -599,6 +609,7 @@ tools_of(
 	tools->scratch = v->scratch;
 	tools->threads = v->threads;
 	tools->cancellable = cancellable_of(v);
+	tools->sandbox_write = (const gchar *const *)v->sandbox_write;
 }
 
 /* ── 5: whole ───────────────────────────────────────────────────── */
@@ -1244,6 +1255,7 @@ verify_clear(Verify *v)
 	axis_conversion_facts_clear(&v->facts);
 	g_strfreev(v->ffmpeg);
 	g_strfreev(v->ffprobe);
+	g_strfreev(v->sandbox_write);
 	if (v->scratch != NULL) {
 		(void)g_rmdir(v->scratch);
 		g_free(v->scratch);
@@ -1424,6 +1436,7 @@ axis_conversion_verify(
 		AXIS_VERIFY_MAX_THREADS);
 	v.ffmpeg = axis_conversion_ffmpeg(self);
 	v.ffprobe = axis_conversion_ffprobe(self);
+	v.sandbox_write = axis_conversion_sandbox_write(self);
 	if (mode == AXIS_CONVERSION_CHECK_JUDGE && evidence == NULL) {
 		g_set_error_literal(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_FAILED,
 			"there are no measurements to judge");

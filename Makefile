@@ -159,6 +159,7 @@ CORE_SOURCES := \
 	$(SRCDIR)/probe/axis-probe-map.c \
 	$(SRCDIR)/probe/axis-probe-model.c \
 	$(SRCDIR)/probe/axis-probe-run.c \
+	$(SRCDIR)/probe/axis-sandbox.c \
 	$(SRCDIR)/storage/axis-file-check.c \
 	$(SRCDIR)/storage/axis-storage-fs.c \
 	$(SRCDIR)/storage/axis-storage-open.c \
@@ -274,6 +275,7 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/storage/axis-storage-open.c \
                     $(SRCDIR)/storage/axis-storage-fs.c $(SRCDIR)/transcode/axis-sample-args.c \
                     $(SRCDIR)/transcode/axis-verify-judge.c $(SRCDIR)/probe/axis-probe-run.c \
+                    $(SRCDIR)/probe/axis-sandbox.c \
                     $(SRCDIR)/meta/axis-meta-model.c $(SRCDIR)/meta/axis-meta-image.c \
                     $(SRCDIR)/meta/axis-meta-tmdb-parse.c $(TESTDIR)/axis-test-meta-fixture-parse.c \
                     $(SRCDIR)/meta/axis-meta-json.c $(SRCDIR)/meta/axis-meta-tvdb-parse.c \
@@ -484,9 +486,22 @@ $(OUTDIR)/tests/%: $(OBJDIR)/tests/%.o $(TEST_SUPPORT_OBJECTS) $(PORTAL_STATIC) 
 
 .PRECIOUS: $(OBJDIR)/tests/%.o
 
+# The program tests/test-sandbox.c runs inside the helper programs' sandbox,
+# to try what a helper must not do.  Built without the sanitizers (their
+# runtimes read /proc and trace the threads they stop, which the sandbox
+# refuses) and without GLib, so that what it is refused is the sandbox's
+# doing alone.
+SANDBOX_TRY := $(OUTDIR)/tests/helpers/axis-sandbox-try
+$(SANDBOX_TRY): $(TESTDIR)/helpers/axis-sandbox-try.c
+	@mkdir -p $(dir $@)
+	$(ECHO) "  CC      $< (plain)"
+	$(Q)$(CC) $(CSTD) $(WARNINGS) -O1 -g -o $@ $<
+
+$(OUTDIR)/tests/test-sandbox: | $(SANDBOX_TRY)
+
 # Everything `make test` runs, built and not run.
 .PHONY: test-build
-test-build: $(AXISD) $(AXIS_WORKER) $(AXIS_PORTAL) $(TEST_BINS) $(TOOL_BINS)
+test-build: $(AXISD) $(AXIS_WORKER) $(AXIS_PORTAL) $(TEST_BINS) $(TOOL_BINS) $(SANDBOX_TRY)
 
 # Test programs that run alone, one at a time, after all the others: a
 # program belongs here only when it cannot be made to hold on a machine

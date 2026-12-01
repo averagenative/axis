@@ -37,6 +37,7 @@
 #include "axis-test-download.h"
 #include "axis-test-jobs.h"
 #include "axis-test-library.h"
+#include "axis-test-sandbox.h"
 #include "axis-test-meta-fixture.h"
 #include "axis-test-prowlarr.h"
 #include "axis-test-web.h"
@@ -151,8 +152,10 @@ typedef struct
 	gchar                *viewer;
 	gchar                *tool[3];
 	gchar                *script;
+	gchar                *records;	/* where the stand-in writes its log: its sandbox lets it */
 	gchar                *log;
 	gchar                *state_dir;
+	const gchar          *sandbox_write[2];
 } Fixture;
 
 static void
@@ -229,7 +232,11 @@ fixture_setup(Fixture *fx, gconstpointer data)
 
 	/* The stand-in for yt-dlp. */
 	fx->script = g_build_filename(fx->t->dir, "yt-dlp-standin", NULL);
-	fx->log = g_build_filename(fx->t->dir, "standin-arguments", NULL);
+	fx->records = g_build_filename(fx->t->dir, "standin-records", NULL);
+	g_assert_cmpint(g_mkdir(fx->records, 0700), ==, 0);
+	fx->sandbox_write[0] = fx->records;
+	fx->sandbox_write[1] = NULL;
+	fx->log = g_build_filename(fx->records, "standin-arguments", NULL);
 	fx->state_dir = g_build_filename(fx->t->dir, "youtube-state", NULL);
 	parts = g_strsplit(standin, "@LOG@", 2);
 	text = g_strconcat(parts[0], fx->log, parts[1], NULL);
@@ -264,6 +271,13 @@ fixture_setup(Fixture *fx, gconstpointer data)
 		fx->state_dir, &error);
 	g_assert_no_error(error);
 	g_assert_nonnull(fx->youtube);
+	{
+		AxisYoutubeTuning youtube_tuning;
+
+		memset(&youtube_tuning, 0, sizeof(youtube_tuning));
+		youtube_tuning.sandbox_write = fx->sandbox_write;
+		axis_youtube_set_tuning(fx->youtube, &youtube_tuning);
+	}
 	fx->youtube_ui = axis_web_youtube_new(fx->youtube, fx->t->storage);
 	fx->quality = axis_quality_store_new(fx->t->pool, fx->settings);
 	fx->quality_ui = axis_web_quality_new(fx->quality);
@@ -410,6 +424,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	g_free(fx->disk);
 	g_free(fx->shows);
 	g_free(fx->script);
+	g_free(fx->records);
 	g_free(fx->log);
 	g_free(fx->state_dir);
 	g_free(fx->admin);
@@ -1354,6 +1369,7 @@ int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
+	axis_test_sandbox_enforce();
 
 #define ADD(path, func) AXIS_TEST_ADD_DB_CASE("/web-tv-youtube/" path, Fixture, NULL, func)
 	ADD("pick-to-import", test_pick_to_import);

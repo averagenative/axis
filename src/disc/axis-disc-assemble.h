@@ -39,8 +39,12 @@
  *
  * Every tool is run through the probe runner (probe/axis-probe-run.h): its
  * own process group, lowest priority, limits; the output is descriptor 4.
- * The sandbox for helper programs is not built yet: AxisDiscTools.sandbox
- * is where its profile goes, one field, unused today.
+ * Each runs in the helper programs' sandbox (probe/axis-sandbox.h) with the
+ * probe profile: no network, nothing written but its pipes and the output
+ * descriptor it is given; the assembly also reads the scratch directory
+ * (the DVD reader's private folder, the cells' chapters) and opens the
+ * parts again through /proc/self/fd, which the sandbox allows for the files
+ * of those descriptors only.
  *
  * Nothing measured here is a verdict: axis_disc_judge() decides, on the
  * figures alone, whoever measured them (the daemon or a worker), with
@@ -225,8 +229,6 @@ axis_disc_evidence_add_stream(
  * @threads: the decode's threads (0: ffmpeg's choice)
  * @cancellable: (nullable): kills a tool when cancelled
  * @progress: (nullable): told how far the assembly is (0 to 1) and in words
- * @sandbox: (nullable): the sandbox profile the tools run under; none is
- *   built yet, so this is always %NULL and ignored
  */
 typedef struct
 {
@@ -237,7 +239,6 @@ typedef struct
 	GCancellable       *cancellable;
 	void              (*progress)(gdouble fraction, const gchar *message, gpointer data);
 	gpointer            progress_data;
-	const gchar        *sandbox;
 } AxisDiscTools;
 
 /* Whether @ffmpeg has the DVD reader (runs it once, a second at most). */

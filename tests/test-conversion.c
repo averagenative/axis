@@ -947,10 +947,12 @@ requested_and_claimed(
 
 /* ── A real worker ──────────────────────────────────────────────── */
 
+/* @env (nullable): name and value pairs for the worker's environment. */
 static AxisTestWorker *
-start_worker_with(
-	Fixture     *fx,
-	const gchar *ffmpeg
+start_worker_env(
+	Fixture            *fx,
+	const gchar        *ffmpeg,
+	const gchar *const *env
 ){
 	const gchar *volumes[2];
 	AxisTestWorkerOptions options;
@@ -963,10 +965,19 @@ start_worker_with(
 	options.token = fx->token;
 	options.volumes = volumes;
 	options.ffmpeg = ffmpeg;
+	options.env = env;
 	w = axis_test_worker_start(&options);
 	if (!axis_test_worker_wait_log(w, "registered as garage", AXIS_TEST_WAIT_MS))
 		g_error("the worker did not register; its log:\n%s", axis_test_worker_get_log(w));
 	return w;
+}
+
+static AxisTestWorker *
+start_worker_with(
+	Fixture     *fx,
+	const gchar *ffmpeg
+){
+	return start_worker_env(fx, ffmpeg, NULL);
 }
 
 static AxisTestWorker *
@@ -3968,6 +3979,7 @@ closed_by(gpointer data)
 static void
 test_worker_cut_off(Fixture *fx, gconstpointer data)
 {
+	static const gchar *const dumpable[] = { "AXIS_CORE_DUMPS", "1", NULL };
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *slow = NULL;
 	g_autofree gchar *hold = NULL;
@@ -4002,7 +4014,10 @@ test_worker_cut_off(Fixture *fx, gconstpointer data)
 	original = file_checksum(path);
 	ino = inode_of(path);
 	prove_on_devices(fx, revision_of(fx, "space_saver"));
-	w = start_worker_with(fx, ffmpeg);
+	/* Dumpable, as with core dumps kept: the test reads the worker's
+	 * descriptors in /proc, which a worker that is not dumpable keeps to
+	 * itself. */
+	w = start_worker_env(fx, ffmpeg, dumpable);
 	id = request(fx, file, "space_saver", AXIS_CONVERSION_REPLACE);
 	wait_state(fx, w, id, "encoding");
 	first = g_strdup_printf("%" G_GINT64_FORMAT "-1.tmp", id);
@@ -5683,6 +5698,9 @@ test_checks_threads(Fixture *fx, gconstpointer data)
 	tuning.tool_timeout_ms = 120000;
 	tuning.similarity_points = 2;
 	tuning.scan_wait_ms = 300;
+	/* Its notes go to a folder of the test's, which its sandbox is told it
+	 * may write. */
+	tuning.sandbox_write = tool + 2;
 	axis_conversions_set_tuning(fx->conv, &tuning);
 	set(fx, AXIS_CONVERSION_SETTING_CHECK_THREADS, "3");
 	do_register(fx);
@@ -5860,6 +5878,9 @@ noting_encoded(
 	tuning.tool_timeout_ms = 120000;
 	tuning.similarity_points = 2;
 	tuning.scan_wait_ms = 300;
+	/* Its notes go to a folder of the test's, which its sandbox is told it
+	 * may write. */
+	tuning.sandbox_write = tool + 2;
 	axis_conversions_set_tuning(fx->conv, &tuning);
 	do_register(fx);
 	prove_on_devices(fx, revision_of(fx, "space_saver"));

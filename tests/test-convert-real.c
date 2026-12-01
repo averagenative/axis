@@ -33,6 +33,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "axis-test-sandbox.h"
 #include "axis-test-convert.h"
 #include "axis-test-storage.h"
 #include "probe/axis-probe-describe.h"
@@ -369,6 +370,9 @@ convert(
 	spec.memory_limit = plan->encoder->family == AXIS_ENCODER_SOFTWARE ? G_GUINT64_CONSTANT(8589934592) : 0;
 	spec.working_directory = media.dir;
 	spec.cpu_seconds = RUN_TIMEOUT_MS / 1000 * 16 + 60;
+	/* As the worker runs an encode. */
+	spec.sandbox.profile = AXIS_SANDBOX_CONVERT;
+	spec.sandbox.devices = axis_sandbox_argv_uses_gpu(spec.argv);
 	axis_probe_run(&spec, &result);
 	axis_convert_progress_init(&ran->progress, plan->duration_ms, plan->frame_rate);
 	axis_convert_progress_feed(&ran->progress, (const gchar *)result.output->data, result.output->len);
@@ -1156,6 +1160,7 @@ main(int argc, char **argv)
 	gint status;
 
 	g_test_init(&argc, &argv, NULL);
+	axis_test_sandbox_enforce();
 
 	g_test_add_func("/convert/real/multi-track", test_multi_track);
 	g_test_add_func("/convert/real/language-rule", test_language_rule);
