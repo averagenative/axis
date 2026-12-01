@@ -91,6 +91,16 @@ typedef struct
 	GPtrArray          *strings;
 } Fixture;
 
+/* The test of a disk's card to save space (disk-space-view) asks for this: a
+ * stand-in for the Space savings module, whose switch the card reads, on and
+ * with no pages of its own. */
+#define WITH_SAVINGS "savings"
+
+static const AxisModuleInfo stand_in_savings = {
+	.id = AXIS_ESTIMATE_MODULE_ID,
+	.name = "Space savings"
+};
+
 static AxisCompatVerdict
 always_safe(
 	gpointer     data,
@@ -220,6 +230,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_workers_get_module(), fx->workers_ui, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_conversions_get_module(), fx->conversions_ui,
 		&error));
+	if (g_strcmp0(data, WITH_SAVINGS) == 0)
+		g_assert_true(axis_module_registry_register(fx->registry, &stand_in_savings, NULL, &error));
 	g_assert_no_error(error);
 	g_assert_true(axis_settings_add_modules(fx->settings, fx->registry, &error));
 	g_assert_true(axis_settings_load(fx->settings, fx->pool, &error));
@@ -2674,6 +2686,353 @@ test_standing_held(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/* ── Planned from a disk's page (disk-space-view) ───────────────── */
+
+/* The <input> of @body with the id @id (transfer full). */
+static gchar *
+input_tag(
+	const gchar *body,
+	const gchar *id
+){
+	g_autofree gchar *attribute = g_strdup_printf("id=\"%s\"", id);
+	const gchar *at = strstr(body, attribute);
+	const gchar *start;
+	const gchar *end;
+
+	if (at == NULL)
+		g_error("no input %s in:\n%s", id, body);
+	for (start = at; start > body && strncmp(start, "<input", 6) != 0; start--)
+		;
+	end = strchr(at, '>');
+	g_assert_nonnull(end);
+	return g_strndup(start, (gsize)(end - start) + 1);
+}
+
+static void
+assert_ticked(
+	const gchar *body,
+	const gchar *id,
+	gboolean     ticked
+){
+	g_autofree gchar *tag = input_tag(body, id);
+
+	if (ticked != (strstr(tag, "checked") != NULL))
+		g_error("%s should %sbe ticked: %s", id, ticked ? "" : "not ", tag);
+}
+
+/* The card "Save space on this disk" of a disk's page (transfer full). */
+static gchar *
+save_card(const gchar *body)
+{
+	const gchar *start = strstr(body, "id=\"volume-save\"");
+	const gchar *end;
+
+	if (start == NULL)
+		g_error("no card to save space in:\n%s", body);
+	end = strstr(start, "</section>");
+	g_assert_nonnull(end);
+	return g_strndup(start, (gsize)(end - start));
+}
+
+/* Spec (conversion-runs): A run planned from a volume's page.
+ * Spec (storage-volumes): Saving space on a volume. */
+static void
+test_plan_from_disk(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *disk_page = g_strdup_printf("/storage/volumes/%" G_GINT64_FORMAT, fx->volume);
+	g_autofree gchar *plan_href = g_strdup_printf("/conversions/runs/new?volume=%" G_GINT64_FORMAT, fx->volume);
+	g_autofree gchar *movies_box = g_strdup_printf("run-root-%" G_GINT64_FORMAT, fx->movies);
+	g_autofree gchar *tv_box = g_strdup_printf("run-root-%" G_GINT64_FORMAT, fx->tv);
+	g_autofree gchar *card = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *run_href = NULL;
+	g_autofree gchar *other_disk = NULL;
+	g_autofree gchar *other_page = NULL;
+	g_autofree gchar *other_plan = NULL;
+	AxisTestReply reply;
+	gint64 other;
+	gint64 run;
+
+	/* The disk's page offers a plan of its two library folders. */
+	reply = get_as(fx, fx->admin, disk_page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_web_assert_tables(reply.body);
+	card = save_card(reply.body);
+	assert_contains(card, "Save space on this disk");
+	assert_contains(card, "A run for this disk looks at its library folders Movies and TV.");
+	{
+		g_autofree gchar *link = g_strdup_printf("href=\"%s\"", plan_href);
+
+		assert_contains(card, link);
+	}
+	assert_contains(card, "Plan a conversion run for this disk");
+	assert_lacks(card, "already looks at this disk");
+	axis_test_reply_clear(&reply);
+	/* A viewer has no such card (the plan is an administrator's). */
+	reply = get_as(fx, fx->viewer, disk_page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "volume-save");
+	axis_test_reply_clear(&reply);
+
+	/* The plan opens with both folders ticked and "The library folders ticked
+	 * below" chosen. */
+	reply = page(fx, plan_href, "plan-from-disk");
+	assert_contains(reply.body, "To save space on disk Disk one, its library folders are ticked below.");
+	assert_ticked(reply.body, "run-scope-roots", TRUE);
+	assert_ticked(reply.body, "run-scope-movies", FALSE);
+	assert_ticked(reply.body, movies_box, TRUE);
+	assert_ticked(reply.body, tv_box, TRUE);
+	axis_test_reply_clear(&reply);
+
+	/* Planned from it: the disk's page names the run, and offers another. */
+	form = g_strdup_printf("scope=roots&root_%" G_GINT64_FORMAT "=yes&root_%" G_GINT64_FORMAT "=yes&revision=%"
+		G_GINT64_FORMAT, fx->movies, fx->tv, fx->space_saver);
+	run = plan(fx, form);
+	run_href = g_strdup_printf("<a href=\"/conversions/runs/%" G_GINT64_FORMAT "\">Run %" G_GINT64_FORMAT "</a>", run,
+		run);
+	reply = get_as(fx, fx->admin, disk_page);
+	g_clear_pointer(&card, g_free);
+	card = save_card(reply.body);
+	assert_contains(card, "A conversion run that is not over already looks at this disk:");
+	assert_contains(card, run_href);
+	assert_contains(card, "Plan another conversion run for this disk");
+	axis_test_reply_clear(&reply);
+
+	/* A disk with no library folder: nothing to plan, and the plan, asked for
+	 * it all the same, ticks nothing. */
+	other_disk = axis_test_library_disk(&fx->view, "disk2");
+	other = axis_test_library_add_volume_beside(&fx->view, other_disk, "Disk two");
+	other_page = g_strdup_printf("/storage/volumes/%" G_GINT64_FORMAT, other);
+	other_plan = g_strdup_printf("/conversions/runs/new?volume=%" G_GINT64_FORMAT, other);
+	reply = get_as(fx, fx->admin, other_page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_clear_pointer(&card, g_free);
+	card = save_card(reply.body);
+	assert_contains(card, "There is no library folder on this disk yet, so there is nothing here to convert.");
+	assert_lacks(card, "/conversions/runs/new");
+	axis_test_reply_clear(&reply);
+	reply = page(fx, other_plan, NULL);
+	assert_contains(reply.body, "Disk two has no movie, TV or other library folder, so nothing is ticked for it.");
+	assert_ticked(reply.body, "run-scope-movies", TRUE);
+	assert_ticked(reply.body, "run-scope-roots", FALSE);
+	assert_ticked(reply.body, movies_box, FALSE);
+	assert_ticked(reply.body, tv_box, FALSE);
+	axis_test_reply_clear(&reply);
+
+	/* Anything else in the address is no disk: the plan as it always was. */
+	reply = page(fx, "/conversions/runs/new?volume=one", NULL);
+	assert_lacks(reply.body, "To save space on disk");
+	assert_ticked(reply.body, "run-scope-movies", TRUE);
+	assert_ticked(reply.body, movies_box, FALSE);
+	axis_test_reply_clear(&reply);
+	reply = page(fx, "/conversions/runs/new?volume=999", NULL);
+	assert_lacks(reply.body, "To save space on disk");
+	axis_test_reply_clear(&reply);
+}
+
+/* Spec (storage-volumes): Saving space on a volume (the figures, the disk away). */
+static void
+test_save_space_figures(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *disk_page = g_strdup_printf("/storage/volumes/%" G_GINT64_FORMAT, fx->volume);
+	g_autofree gchar *card = NULL;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *line = NULL;
+	g_autofree gchar *mid = axis_size_format(G_GINT64_CONSTANT(40) << 30);
+	g_autofree gchar *low = axis_size_format(G_GINT64_CONSTANT(30) << 30);
+	g_autofree gchar *high = axis_size_format(G_GINT64_CONSTANT(50) << 30);
+	g_autofree gchar *away = NULL;
+	AxisTestReply reply;
+
+	/* No figures yet. */
+	reply = get_as(fx, fx->admin, disk_page);
+	card = save_card(reply.body);
+	assert_contains(card, "Space savings has no figures for this disk yet");
+	axis_test_reply_clear(&reply);
+
+	/* The latest figures, as the Space savings page has them for this disk:
+	 * 100 GiB now, 60 GiB after (50 to 70). */
+	sql(fx, "INSERT INTO estimate_snapshot (taken_at, trigger, took_ms, coverage, config) VALUES"
+		" (now() - interval '1 day', 'schedule', 5, '{}', '{}'), (now(), 'schedule', 5, '{}', '{}')");
+	sql(fx, "INSERT INTO estimate_fact (snapshot_id, revision_id, report, dim, paths, bytes, low, mid, high)"
+		" SELECT max(id), %" G_GINT64_FORMAT ", 'volume', '%" G_GINT64_FORMAT "', 12, 100::bigint << 30,"
+		" 50::bigint << 30, 60::bigint << 30, 70::bigint << 30 FROM estimate_snapshot", fx->space_saver,
+		fx->volume);
+	/* An older snapshot's figure is not read. */
+	sql(fx, "INSERT INTO estimate_fact (snapshot_id, revision_id, report, dim, paths, bytes, low, mid, high)"
+		" SELECT min(id), %" G_GINT64_FORMAT ", 'volume', '%" G_GINT64_FORMAT "', 99, 900::bigint << 30,"
+		" 1, 2, 3 FROM estimate_snapshot", fx->space_saver, fx->volume);
+	name = g_strdup(Q(fx, "SELECT name || ', version ' || number FROM conversion_profile_revision WHERE id = %"
+		G_GINT64_FORMAT, fx->space_saver));
+	line = g_strdup_printf("%s</a><span>: about %s from 12 files (%s to %s).</span>", name, mid, low, high);
+	reply = get_as(fx, fx->admin, disk_page);
+	g_clear_pointer(&card, g_free);
+	card = save_card(reply.body);
+	assert_contains(card, "What converting would save on this disk, by the Space savings figures of");
+	assert_contains(card, "href=\"/savings/target/space_saver\"");
+	assert_contains(card, line);
+	assert_lacks(card, "99 files");
+	axis_test_reply_clear(&reply);
+
+	/* The disk goes away: no plan, and why. */
+	away = g_build_filename(fx->view.stash, "disk1", NULL);
+	g_assert_cmpint(g_rename(fx->disk, away), ==, 0);
+	axis_test_storage_mkdir(fx->disk);
+	{
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_storage_check_volume(fx->storage, fx->volume, NULL, &error));
+		g_assert_no_error(error);
+	}
+	reply = get_as(fx, fx->admin, disk_page);
+	g_clear_pointer(&card, g_free);
+	card = save_card(reply.body);
+	assert_contains(card, "This disk is offline. Axis converts nothing on a disk that is not online");
+	assert_lacks(card, "/conversions/runs/new");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(g_rmdir(fx->disk), ==, 0);
+	g_assert_cmpint(g_rename(away, fx->disk), ==, 0);
+}
+
+/* Spec (storage-volumes): Saving space on a volume (which runs reach the
+ * disk: a run of every movie folder covers a folder only when it was there
+ * when the run was planned, or a standing run reached it). */
+static void
+test_save_card_runs(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *disk_page = g_strdup_printf("/storage/volumes/%" G_GINT64_FORMAT, fx->volume);
+	g_autofree gchar *second_disk = axis_test_library_disk(&fx->view, "disk2");
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *card = NULL;
+	g_autofree gchar *second_page = NULL;
+	g_autofree gchar *run_link = NULL;
+	AxisTestReply reply;
+	gint64 second;
+	gint64 second_movies;
+	gint64 run;
+
+	/* A run of every movie folder, planned while only Disk one had one. */
+	form = g_strdup_printf("scope=movies&revision=%" G_GINT64_FORMAT, fx->space_saver);
+	run = plan(fx, form);
+	run_link = g_strdup_printf("<a href=\"/conversions/runs/%" G_GINT64_FORMAT "\">Run %" G_GINT64_FORMAT "</a>", run,
+		run);
+	/* A second disk with a movie folder added after it. */
+	second = axis_test_library_add_volume_beside(&fx->view, second_disk, "Disk two");
+	second_movies = axis_test_library_add_root(&fx->view, second, second_disk, "Films", AXIS_MEDIA_MOVIES);
+	second_page = g_strdup_printf("/storage/volumes/%" G_GINT64_FORMAT, second);
+
+	reply = get_as(fx, fx->admin, disk_page);
+	card = save_card(reply.body);
+	assert_contains(card, run_link);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, second_page);
+	g_clear_pointer(&card, g_free);
+	card = save_card(reply.body);
+	assert_lacks(card, "already looks at this disk");
+	assert_lacks(card, run_link);
+	axis_test_reply_clear(&reply);
+
+	/* Made standing, it takes the files of the folders it reached when it
+	 * was planned: Disk one's, and not the folder added since. */
+	sql(fx, "UPDATE conversion_run SET standing = true, standing_media = ARRAY['movies'],"
+		" standing_roots = ARRAY[%" G_GINT64_FORMAT "]::bigint[] WHERE id = %" G_GINT64_FORMAT, fx->movies, run);
+	reply = get_as(fx, fx->admin, disk_page);
+	g_clear_pointer(&card, g_free);
+	card = save_card(reply.body);
+	assert_contains(card, run_link);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, second_page);
+	g_clear_pointer(&card, g_free);
+	card = save_card(reply.body);
+	assert_lacks(card, run_link);
+	axis_test_reply_clear(&reply);
+
+	/* Once it has looked again and reached the folder, it covers it. */
+	sql(fx, "UPDATE conversion_run SET standing_roots = ARRAY[%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT "]::bigint[]"
+		" WHERE id = %" G_GINT64_FORMAT, fx->movies, second_movies, run);
+	reply = get_as(fx, fx->admin, second_page);
+	g_clear_pointer(&card, g_free);
+	card = save_card(reply.body);
+	assert_contains(card, run_link);
+	axis_test_reply_clear(&reply);
+}
+
+/* Spec (storage-volumes): Saving space on a volume (the disk's own state:
+ * read-only mount, no marker, read-only storage, more folders than a run
+ * takes). */
+static void
+test_save_card_states(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *disk_page = g_strdup_printf("/storage/volumes/%" G_GINT64_FORMAT, fx->volume);
+	g_autofree gchar *plan_href = g_strdup_printf("/conversions/runs/new?volume=%" G_GINT64_FORMAT, fx->volume);
+	g_autofree gchar *many_disk = NULL;
+	g_autofree gchar *many_page = NULL;
+	g_autofree gchar *many_plan = NULL;
+	g_autofree gchar *card = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisTestReply reply;
+	gint64 many;
+	guint i;
+
+	/* Read-only storage (the setting): the run can make its list. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_STORAGE_SETTING_READ_ONLY, "true", &error));
+	g_assert_no_error(error);
+	reply = get_as(fx, fx->admin, disk_page);
+	card = save_card(reply.body);
+	assert_contains(card, "Read-only storage is on: a run can make its list, and replaces nothing until you turn it off.");
+	assert_contains(card, plan_href);
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+	g_assert_no_error(error);
+
+	/* No marker: the run can make its list, and no worker converts here. */
+	sql(fx, "UPDATE volume SET identity = 'filesystem', marker_created_at = NULL, ident_magic = 1,"
+		" ident_fsid = '0000000100000001', ident_ino = 1, ident_bytes = 1 WHERE id = %" G_GINT64_FORMAT, fx->volume);
+	g_assert_true(axis_storage_load(fx->storage, &error));
+	g_assert_no_error(error);
+	reply = get_as(fx, fx->admin, disk_page);
+	g_clear_pointer(&card, g_free);
+	card = save_card(reply.body);
+	assert_contains(card, "This disk has no marker yet, so no conversion worker can work on it");
+	assert_contains(card, plan_href);
+	axis_test_reply_clear(&reply);
+
+	/* Mounted read-only: no plan, and why. */
+	sql(fx, "UPDATE volume SET state = 'read_only' WHERE id = %" G_GINT64_FORMAT, fx->volume);
+	g_assert_true(axis_storage_load(fx->storage, &error));
+	g_assert_no_error(error);
+	reply = get_as(fx, fx->admin, disk_page);
+	g_clear_pointer(&card, g_free);
+	card = save_card(reply.body);
+	assert_contains(card, "This disk is mounted read-only, so Axis cannot replace a file on it.");
+	assert_lacks(card, "/conversions/runs/new");
+	axis_test_reply_clear(&reply);
+
+	/* More video folders than a run takes: the card says so, and the plan
+	 * ticks none of them. */
+	many_disk = axis_test_library_disk(&fx->view, "disk3");
+	many = axis_test_library_add_volume_beside(&fx->view, many_disk, "Disk many");
+	for (i = 0; i < 65; i++) {
+		g_autofree gchar *name = g_strdup_printf("Films %02u", i);
+
+		axis_test_library_add_root(&fx->view, many, many_disk, name, AXIS_MEDIA_MOVIES);
+	}
+	many_page = g_strdup_printf("/storage/volumes/%" G_GINT64_FORMAT, many);
+	many_plan = g_strdup_printf("/conversions/runs/new?volume=%" G_GINT64_FORMAT, many);
+	reply = get_as(fx, fx->admin, many_page);
+	g_clear_pointer(&card, g_free);
+	card = save_card(reply.body);
+	assert_contains(card, "This disk has more than 64 movie, TV and other library folders, and a conversion run "
+		"takes at most 64.");
+	axis_test_reply_clear(&reply);
+	reply = page(fx, many_plan, NULL);
+	assert_contains(reply.body, "has 65 movie, TV and other library folders, and a run takes at most 64, so nothing "
+		"is ticked.");
+	assert_ticked(reply.body, "run-scope-roots", FALSE);
+	assert_ticked(reply.body, "run-scope-movies", TRUE);
+	axis_test_reply_clear(&reply);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2695,6 +3054,10 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/attention/versions-waiting", Fixture, NULL, test_versions_waiting);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/standing", Fixture, NULL, test_standing);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/standing-held", Fixture, NULL, test_standing_held);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/plan-from-disk", Fixture, NULL, test_plan_from_disk);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/save-space-figures", Fixture, WITH_SAVINGS, test_save_space_figures);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/save-card-runs", Fixture, NULL, test_save_card_runs);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/save-card-states", Fixture, NULL, test_save_card_states);
 	g_test_add_func("/web/conversion-runs/progress-figures", test_progress_figures);
 	return g_test_run();
 }

@@ -34,6 +34,8 @@
 #include "core/axis-size.h"
 #include "jobs/axis-job-queue.h"
 #include "jobs/axis-job-registry.h"
+#include "modules/movies/axis-movies.h"
+#include "modules/tv/axis-tv.h"
 #include "storage/axis-storage.h"
 #include "storage/axis-volume-marker.h"
 #include "web/axis-session-store.h"
@@ -69,6 +71,21 @@ typedef struct
 
 #define SKIP_WITHOUT_DB(fx) do { if ((fx)->db == NULL) return; } while (0)
 
+/* The tests of a disk's cards (disk-space-view) ask for these: stand-ins for
+ * the TV and Movies modules, whose switches the page reads, on and with no
+ * pages of their own. */
+#define WITH_MEDIA_MODULES "media-modules"
+
+static const AxisModuleInfo stand_in_tv = {
+	.id = AXIS_TV_MODULE_ID,
+	.name = "TV"
+};
+
+static const AxisModuleInfo stand_in_movies = {
+	.id = AXIS_MOVIES_MODULE_ID,
+	.name = "Movies"
+};
+
 static void
 fixture_setup(Fixture *fx, gconstpointer data)
 {
@@ -103,6 +120,10 @@ fixture_setup(Fixture *fx, gconstpointer data)
 		fx->web_settings, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_storage_get_module(),
 		fx->storage_ui, &error));
+	if (g_strcmp0(data, WITH_MEDIA_MODULES) == 0) {
+		g_assert_true(axis_module_registry_register(fx->registry, &stand_in_tv, NULL, &error));
+		g_assert_true(axis_module_registry_register(fx->registry, &stand_in_movies, NULL, &error));
+	}
 	g_assert_no_error(error);
 	g_assert_true(axis_settings_add_modules(fx->settings, fx->registry, &error));
 	g_assert_true(axis_settings_load(fx->settings, fx->pool, &error));
@@ -1185,6 +1206,719 @@ test_back_to_place(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/* ── A disk filling up (disk-space-view) ────────────────────────── */
+
+/* The element of @body from the one with id @id to the end of @until after
+ * it (transfer full; the test fails when there is none). */
+static gchar *
+piece_of(
+	const gchar *body,
+	const gchar *id,
+	const gchar *until
+){
+	g_autofree gchar *attribute = g_strdup_printf("id=\"%s\"", id);
+	const gchar *start = body != NULL ? strstr(body, attribute) : NULL;
+	const gchar *end;
+
+	if (start == NULL)
+		g_error("no element with %s in:\n%s", attribute, body != NULL ? body : "(null)");
+	end = strstr(start, until);
+	g_assert_nonnull(end);
+	return g_strndup(start, (gsize)(end - start) + strlen(until));
+}
+
+static void
+sqlf(
+	Fixture     *fx,
+	const gchar *format,
+	...
+) G_GNUC_PRINTF(2, 3);
+
+static void
+sqlf(
+	Fixture     *fx,
+	const gchar *format,
+	...
+){
+	g_autofree gchar *statement = NULL;
+	va_list args;
+
+	va_start(args, format);
+	statement = g_strdup_vprintf(format, args);
+	va_end(args);
+	axis_test_db_exec(fx->db, statement);
+}
+
+static gint64
+queryf(
+	Fixture     *fx,
+	const gchar *format,
+	...
+) G_GNUC_PRINTF(2, 3);
+
+static gint64
+queryf(
+	Fixture     *fx,
+	const gchar *format,
+	...
+){
+	g_autofree gchar *statement = NULL;
+	g_autofree gchar *value = NULL;
+	va_list args;
+
+	va_start(args, format);
+	statement = g_strdup_vprintf(format, args);
+	va_end(args);
+	value = axis_test_db_query(fx->db, statement);
+	g_assert_nonnull(value);
+	return g_ascii_strtoll(value, NULL, 10);
+}
+
+/* Makes @rel on the disk at @disk and adds it as a library folder. */
+static gint64
+add_root_at(
+	Fixture       *fx,
+	gint64         volume,
+	const gchar   *disk,
+	const gchar   *rel,
+	AxisMediaType  type
+){
+	g_autofree gchar *dir = g_build_filename(disk, rel, NULL);
+	g_autoptr(GError) error = NULL;
+	gint64 id = 0;
+
+	axis_test_storage_mkdir(dir);
+	g_assert_true(axis_storage_add_root(fx->storage, volume, rel, type, NULL, &id, &error));
+	g_assert_no_error(error);
+	return id;
+}
+
+/* A title (film or series) of the made-up provider; its id. */
+static gint64
+add_title(
+	Fixture     *fx,
+	const gchar *kind,
+	const gchar *title,
+	gint         year
+){
+	return queryf(fx, "INSERT INTO meta_title (kind, title, year, provider, provider_id) VALUES ('%s', '%s', %d,"
+		" 'fixture', md5('%s')) RETURNING id", kind, title, year, title);
+}
+
+/* A series set to the library folder @root; its id. */
+static gint64
+add_series(
+	Fixture     *fx,
+	const gchar *title,
+	gint         year,
+	gint64       root
+){
+	gint64 title_id = add_title(fx, "series", title, year);
+
+	return queryf(fx, "INSERT INTO series (title_id, quality_profile_id, root_id) SELECT %" G_GINT64_FORMAT
+		", min(id), %" G_GINT64_FORMAT " FROM quality_profile RETURNING id", title_id, root);
+}
+
+/* An episode; @air is SQL (a date, or NULL).  Its id. */
+static gint64
+add_episode(
+	Fixture     *fx,
+	gint64       series,
+	gint         season,
+	gint         number,
+	gboolean     monitored,
+	const gchar *air
+){
+	return queryf(fx, "INSERT INTO series_episode (series_id, season_number, number, monitored, air_date) VALUES"
+		" (%" G_GINT64_FORMAT ", %d, %d, %s, %s) RETURNING id", series, season, number, monitored ? "true" : "false",
+		air);
+}
+
+/* A movie set to the library folder @root; its id. */
+static gint64
+add_movie(
+	Fixture     *fx,
+	const gchar *title,
+	gint         year,
+	gint64       root,
+	gboolean     monitored
+){
+	gint64 title_id = add_title(fx, "film", title, year);
+
+	return queryf(fx, "INSERT INTO movie (title_id, quality_profile_id, root_id, monitored) SELECT %"
+		G_GINT64_FORMAT ", min(id), %" G_GINT64_FORMAT ", %s FROM quality_profile RETURNING id", title_id, root,
+		monitored ? "true" : "false");
+}
+
+/* A file in the index of @root on @volume, @links names on the disk; its
+ * id. */
+static gint64
+add_file(
+	Fixture     *fx,
+	gint64       volume,
+	gint64       root,
+	const gchar *rel,
+	gint64       size,
+	gint         links
+){
+	static gint64 inode = 7300000;
+
+	inode++;
+	return queryf(fx, "INSERT INTO library_file (root_id, volume_id, rel_path, kind, size, mtime_sec, mtime_nsec,"
+		" ctime_sec, ctime_nsec, inode, nlink, pinned, pinned_links, pinned_downloads, first_seen_generation,"
+		" last_seen_generation, changed_generation) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", '%s',"
+		" 'video', %" G_GINT64_FORMAT ", 1, 0, 1, 0, %" G_GINT64_FORMAT ", %d, %s, %s, false, 1, 1, 1) RETURNING id",
+		root, volume, rel, size, inode, links, links > 1 ? "true" : "false", links > 1 ? "true" : "false");
+}
+
+/* The file @file holds the episodes @first (and @second, when not 0) of
+ * @series. */
+static void
+link_episode_file(
+	Fixture *fx,
+	gint64   file,
+	gint64   series,
+	gint64   first,
+	gint64   second
+){
+	sqlf(fx, "INSERT INTO series_file (file_id, series_id) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ")",
+		file, series);
+	sqlf(fx, "INSERT INTO series_file_episode (file_id, episode_id) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT
+		")", file, first);
+	if (second > 0)
+		sqlf(fx, "INSERT INTO series_file_episode (file_id, episode_id) VALUES (%" G_GINT64_FORMAT ", %"
+			G_GINT64_FORMAT ")", file, second);
+}
+
+/* Spec (storage-volumes): How full a volume is, drawn */
+static void
+test_fullness_bars(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *usb = NULL;
+	g_autofree gchar *main_disk = NULL;
+	g_autofree gchar *block = NULL;
+	g_autofree gchar *main_free = NULL;
+	g_autofree gchar *label = NULL;
+	g_autoptr(AxisVolumeInfo) volume = NULL;
+	AxisTestReply reply;
+	gint64 usb_id;
+	gint64 main_id;
+
+	SKIP_WITHOUT_DB(fx);
+	/* One disk that went away, one that is there. */
+	usb = make_disk(fx, "usb");
+	usb_id = add_volume(fx, usb, "USB");
+	unmount_disk(fx, usb, "usb");
+	check_now(fx, usb_id);
+	main_disk = make_disk(fx, "main");
+	main_id = add_volume_beside(fx, main_disk, "Main");
+	main_free = free_of(fx, main_id);
+	volume = axis_storage_get_volume(fx->storage, main_id);
+	label = g_strdup_printf("aria-label=\"%u%% used\"", (guint)((volume->total_bytes - volume->free_bytes) * 100 /
+		volume->total_bytes));
+
+	/* The list: the disk that is there has the dashboard's bar under its
+	 * words, labelled for a screen reader; the one away keeps its words and
+	 * has none. */
+	reply = get_as(fx, fx->viewer, "/storage");
+	g_assert_cmpuint(reply.status, ==, 200);
+	block = piece_of(reply.body, "volume-2-space", "</div>");
+	assert_contains(block, main_free);
+	assert_contains(block, "class=\"space-bar\"");
+	assert_contains(block, "role=\"img\"");
+	assert_contains(block, label);
+	g_clear_pointer(&block, g_free);
+	block = piece_of(reply.body, "volume-1-space", "</div>");
+	assert_contains(block, "Last known:");
+	assert_lacks(block, "space-bar");
+	assert_no_inline_code(reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* The disk's own page: the bar beside "X free of Y (Z available to
+	 * Axis)" in State of this disk. */
+	reply = get_as(fx, fx->viewer, "/storage/volumes/2");
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_clear_pointer(&block, g_free);
+	block = piece_of(reply.body, "volume-2-space", "</div>");
+	assert_contains(block, "available to Axis");
+	assert_contains(block, "class=\"space-bar\"");
+	assert_contains(block, label);
+	assert_no_inline_code(reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* The page of the disk that is away: its last known words, no bar. */
+	reply = get_as(fx, fx->viewer, "/storage/volumes/1");
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_clear_pointer(&block, g_free);
+	block = piece_of(reply.body, "volume-1-space", "</div>");
+	assert_contains(block, "Last known:");
+	assert_lacks(block, "space-bar");
+	axis_test_reply_clear(&reply);
+}
+
+/* Spec (storage-volumes): What will add to a volume */
+static void
+test_disk_coming(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *alpha = NULL;
+	g_autofree gchar *beta = NULL;
+	g_autofree gchar *card = NULL;
+	g_autofree gchar *row = NULL;
+	g_autofree gchar *next_air = NULL;
+	g_autofree gchar *future = NULL;
+	g_autoptr(GDateTime) now = g_date_time_new_now_utc();
+	g_autoptr(GDateTime) later = g_date_time_add_days(now, 30);
+	AxisTestReply reply;
+	gint64 a;
+	gint64 b;
+	gint64 shows_a;
+	gint64 films_a;
+	gint64 shows_b;
+	gint64 lantern;
+	gint64 copper;
+	gint64 orchard;
+	gint64 future_only;
+	gint64 episode;
+	gint64 file;
+	gint64 glass;
+	const gchar *lantern_at;
+	const gchar *filler_at;
+
+	SKIP_WITHOUT_DB(fx);
+	next_air = g_date_time_format(later, "%Y-%m-%d");
+	future = g_strdup_printf("DATE '%s'", next_air);
+	alpha = make_disk(fx, "alpha");
+	a = add_volume(fx, alpha, "Alpha");
+	beta = make_disk(fx, "beta");
+	b = add_volume_beside(fx, beta, "Beta");
+	check_now(fx, a);
+	shows_a = add_root_at(fx, a, alpha, "Shows", AXIS_MEDIA_TV);
+	films_a = add_root_at(fx, a, alpha, "Films", AXIS_MEDIA_MOVIES);
+	shows_b = add_root_at(fx, b, beta, "Shows", AXIS_MEDIA_TV);
+
+	/* Set to a folder on Alpha: one aired episode with its file, one aired
+	 * without, one to air in a month and one with no air date yet. */
+	lantern = add_series(fx, "Lantern Bay", 2001, shows_a);
+	episode = add_episode(fx, lantern, 1, 1, TRUE, "DATE '2001-01-01'");
+	file = add_file(fx, a, shows_a, "Lantern Bay (2001)/Season 01/Lantern Bay (2001) - S01E01.mkv", 2000000000, 1);
+	link_episode_file(fx, file, lantern, episode, 0);
+	add_episode(fx, lantern, 1, 2, TRUE, "DATE '2001-01-08'");
+	add_episode(fx, lantern, 2, 1, TRUE, future);
+	add_episode(fx, lantern, 2, 2, TRUE, "NULL");
+	/* Set to a folder on Beta, though a file of it is on Alpha: its next
+	 * episodes go to Beta, as an import places them. */
+	copper = add_series(fx, "Copper Mile", 2003, shows_b);
+	episode = add_episode(fx, copper, 1, 1, TRUE, "DATE '2003-02-01'");
+	file = add_file(fx, a, shows_a, "Copper Mile (2003)/Season 01/Copper Mile (2003) - S01E01.mkv", 1000000000, 1);
+	link_episode_file(fx, file, copper, episode, 0);
+	add_episode(fx, copper, 1, 2, TRUE, "DATE '2003-02-08'");
+	/* On Alpha, but nothing monitored is missing. */
+	orchard = add_series(fx, "Quiet Orchard", 2005, shows_a);
+	add_episode(fx, orchard, 1, 1, FALSE, "DATE '2005-03-01'");
+	/* On Alpha, only an episode to air: after every series with an aired
+	 * episode missing. */
+	future_only = add_series(fx, "Future Only", 2026, shows_a);
+	add_episode(fx, future_only, 1, 1, TRUE, future);
+	/* Twenty-one more on Alpha, each missing one episode that aired before
+	 * Lantern Bay's: past the cap of twenty. */
+	sqlf(fx, "INSERT INTO meta_title (kind, title, year, provider, provider_id) SELECT 'series', 'Filler Show ' ||"
+		" lpad(i::text, 2, '0'), 2000, 'fixture', 'filler-' || i FROM generate_series(1, 21) i");
+	sqlf(fx, "INSERT INTO series (title_id, quality_profile_id, root_id) SELECT t.id, (SELECT min(id) FROM"
+		" quality_profile), %" G_GINT64_FORMAT " FROM meta_title t WHERE t.provider_id LIKE 'filler-%%'", shows_a);
+	sqlf(fx, "INSERT INTO series_episode (series_id, season_number, number, monitored, air_date) SELECT s.id, 1, 1,"
+		" true, DATE '2000-01-01' FROM series s JOIN meta_title t ON t.id = s.title_id"
+		" WHERE t.provider_id LIKE 'filler-%%'");
+	/* Movies on Alpha: one monitored without a file, one with its file, one
+	 * not monitored. */
+	add_movie(fx, "Paper Comet", 2019, films_a, TRUE);
+	glass = add_movie(fx, "Glass Harbor", 2018, films_a, TRUE);
+	file = add_file(fx, a, films_a, "Glass Harbor (2018)/Glass Harbor (2018).mkv", 3000000000, 1);
+	sqlf(fx, "INSERT INTO movie_file (file_id, movie_id) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ")", file,
+		glass);
+	add_movie(fx, "Salt Meadow", 2017, films_a, FALSE);
+
+	reply = get_as(fx, fx->viewer, "/storage/volumes/1");
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_web_assert_tables(reply.body);
+	assert_no_inline_code(reply.body);
+	card = piece_of(reply.body, "volume-coming", "</section>");
+	assert_contains(card, "What will add to this disk");
+	assert_contains(card, "whatever disk its other files are on");
+	assert_contains(card, "this is a count, not a size");
+	assert_contains(card, "23 series set to this disk can still get files: 22 episodes that have aired and have "
+		"no file, and 3 that have not aired yet.");
+	/* Lantern Bay: linked to its page, one aired without a file, two to
+	 * come, and its next air date. */
+	{
+		g_autofree gchar *href = g_strdup_printf("<a href=\"/series/%" G_GINT64_FORMAT "\"><bdi>Lantern Bay (2001)"
+			"</bdi></a>", lantern);
+		const gchar *start;
+		const gchar *end;
+
+		assert_contains(card, href);
+		start = strstr(card, href);
+		end = strstr(start, "</tr>");
+		row = g_strndup(start, (gsize)(end - start));
+		assert_contains(row, ">1<");
+		assert_contains(row, ">2<");
+		assert_contains(row, next_air);
+	}
+	/* Its latest missing episode aired after the fillers': first. */
+	lantern_at = strstr(card, "Lantern Bay");
+	filler_at = strstr(card, "Filler Show 01");
+	g_assert_nonnull(filler_at);
+	g_assert_true(lantern_at < filler_at);
+	assert_contains(card, "Filler Show 19");
+	/* The cap: twenty shown, the rest counted. */
+	assert_lacks(card, "Filler Show 20");
+	assert_lacks(card, "Future Only");
+	assert_contains(card, "And 3 more series.");
+	/* Not here: a series set to the other disk, whatever its files, and one
+	 * with nothing monitored missing. */
+	assert_lacks(card, "Copper Mile");
+	assert_lacks(card, "Quiet Orchard");
+	/* Movies: only the monitored one without a file counts. */
+	assert_contains(card, "1 monitored movie set to this disk has no file yet.");
+	assert_contains(card, "href=\"/films/wanted\"");
+	axis_test_reply_clear(&reply);
+
+	/* Beta's page has Copper Mile, whose next episode goes there. */
+	reply = get_as(fx, fx->viewer, "/storage/volumes/2");
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_clear_pointer(&card, g_free);
+	card = piece_of(reply.body, "volume-coming", "</section>");
+	assert_contains(card, "<bdi>Copper Mile (2003)</bdi>");
+	assert_contains(card, "1 series set to this disk can still get files: 1 episode that has aired and has no "
+		"file, and 0 that have not aired yet.");
+	assert_lacks(card, "Lantern Bay");
+	assert_contains(card, "No monitored movie set to this disk is waiting for a file.");
+	axis_test_reply_clear(&reply);
+}
+
+/* Spec (storage-volumes): What will add to a volume (the modules are off) */
+static void
+test_disk_coming_modules_off(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *disk = NULL;
+	g_autofree gchar *card = NULL;
+	AxisTestReply reply;
+
+	SKIP_WITHOUT_DB(fx);
+	disk = make_disk(fx, "disk");
+	add_volume(fx, disk, "Disk");
+	reply = get_as(fx, fx->admin, "/storage/volumes/1");
+	g_assert_cmpuint(reply.status, ==, 200);
+	card = piece_of(reply.body, "volume-coming", "</section>");
+	assert_contains(card, "Movies and TV are switched off under Modules, so Axis downloads no movie or episode to this disk.");
+	/* No conversions here: no card to save space. */
+	assert_lacks(reply.body, "volume-save");
+	axis_test_reply_clear(&reply);
+}
+
+/* Spec (storage-volumes): The largest files of a volume */
+static void
+test_disk_largest(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *alpha = NULL;
+	g_autofree gchar *beta = NULL;
+	g_autofree gchar *card = NULL;
+	AxisTestReply reply;
+	gint64 a;
+	gint64 b;
+	gint64 shows;
+	gint64 films;
+	gint64 incoming;
+	gint64 other;
+	gint64 lantern;
+	gint64 first;
+	gint64 second;
+	gint64 comet;
+	gint64 comet_title;
+	gint64 file;
+	const gchar *film_at;
+	const gchar *loose_at;
+	const gchar *episode_at;
+
+	SKIP_WITHOUT_DB(fx);
+	alpha = make_disk(fx, "alpha");
+	a = add_volume(fx, alpha, "Alpha");
+	beta = make_disk(fx, "beta");
+	b = add_volume_beside(fx, beta, "Beta");
+	check_now(fx, a);
+	shows = add_root_at(fx, a, alpha, "Shows", AXIS_MEDIA_TV);
+	films = add_root_at(fx, a, alpha, "Films", AXIS_MEDIA_MOVIES);
+	incoming = add_root_at(fx, a, alpha, "Incoming", AXIS_MEDIA_DOWNLOADS);
+	other = add_root_at(fx, b, beta, "Films", AXIS_MEDIA_MOVIES);
+
+	/* A film linked to its movie; a file of no title; a double episode with
+	 * a second link on the disk (pinned). */
+	comet = add_movie(fx, "Paper Comet", 2019, films, TRUE);
+	comet_title = queryf(fx, "SELECT title_id FROM movie WHERE id = %" G_GINT64_FORMAT, comet);
+	file = add_file(fx, a, films, "Paper Comet (2019)/Paper Comet (2019).mkv", G_GINT64_CONSTANT(9000000000), 1);
+	sqlf(fx, "INSERT INTO movie_file (file_id, movie_id) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ")", file,
+		comet);
+	add_file(fx, a, films, "loose/Unsorted Clip.mkv", G_GINT64_CONSTANT(5000000000), 1);
+	lantern = add_series(fx, "Lantern Bay", 2001, shows);
+	first = add_episode(fx, lantern, 1, 1, TRUE, "DATE '2001-01-01'");
+	second = add_episode(fx, lantern, 1, 2, TRUE, "DATE '2001-01-08'");
+	file = add_file(fx, a, shows, "Lantern Bay (2001)/Season 01/Lantern Bay (2001) - S01E01-E02.mkv",
+		G_GINT64_CONSTANT(3000000000), 2);
+	link_episode_file(fx, file, lantern, first, second);
+	/* Not the library: a download in the downloads folder; not this disk. */
+	add_file(fx, a, incoming, "big/Download Image.mkv", G_GINT64_CONSTANT(50000000000), 1);
+	add_file(fx, b, other, "Elsewhere (2010)/Elsewhere (2010).mkv", G_GINT64_CONSTANT(60000000000), 1);
+	/* Thirty small files: past the cap of twenty-five. */
+	sqlf(fx, "INSERT INTO library_file (root_id, volume_id, rel_path, kind, size, mtime_sec, mtime_nsec, ctime_sec,"
+		" ctime_nsec, inode, nlink, pinned, pinned_links, pinned_downloads, first_seen_generation,"
+		" last_seen_generation, changed_generation) SELECT %" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", 'small/clip-'"
+		" || lpad(i::text, 2, '0') || '.mkv', 'video', 1000 + i, 1, 0, 1, 0, 8100000 + i, 1, false, false, false,"
+		" 1, 1, 1 FROM generate_series(1, 30) i", films, a);
+
+	reply = get_as(fx, fx->viewer, "/storage/volumes/1");
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_web_assert_tables(reply.body);
+	card = piece_of(reply.body, "volume-largest", "</section>");
+	assert_contains(card, "Largest files on this disk");
+	assert_contains(card, "The 25 largest files in the library folders on this disk.");
+	assert_contains(card, "Axis cannot move files to another disk yet.");
+	{
+		g_autofree gchar *film = g_strdup_printf("<a href=\"/title/%" G_GINT64_FORMAT "\"><bdi>Paper Comet (2019)"
+			"</bdi></a>", comet_title);
+		g_autofree gchar *episode = g_strdup_printf("<a href=\"/series/%" G_GINT64_FORMAT "\"><bdi>Lantern Bay (2001),"
+			" S01E01 and 1 more episode</bdi></a>", lantern);
+
+		assert_contains(card, film);
+		assert_contains(card, episode);
+		film_at = strstr(card, film);
+		episode_at = strstr(card, episode);
+	}
+	/* Named by its title, its file's name beside it, never a path as the
+	 * label. */
+	assert_contains(card, "<bdi>Paper Comet (2019).mkv</bdi>");
+	assert_contains(card, "Not linked to a movie or series");
+	assert_contains(card, "<bdi>Unsorted Clip.mkv</bdi>");
+	assert_lacks(card, "loose/Unsorted Clip.mkv");
+	loose_at = strstr(card, "Unsorted Clip.mkv");
+	/* The largest first. */
+	g_assert_true(film_at < loose_at);
+	g_assert_true(loose_at < episode_at);
+	/* Pinned: more than one link. */
+	assert_contains(card, "Yes: more than one link");
+	/* Not listed: the download, the other disk's file, and the smallest five
+	 * of the thirty. */
+	assert_lacks(card, "Download Image");
+	assert_lacks(card, "Elsewhere");
+	assert_contains(card, "clip-30.mkv");
+	assert_contains(card, "clip-09.mkv");
+	assert_lacks(card, "clip-08.mkv");
+	assert_lacks(card, "clip-01.mkv");
+	axis_test_reply_clear(&reply);
+}
+
+/* Spec (storage-volumes): What will add to a volume (held titles are not
+ * counted: Axis does not search for them until a person starts searching). */
+static void
+test_disk_coming_held(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *alpha = NULL;
+	g_autofree gchar *card = NULL;
+	AxisTestReply reply;
+	gint64 a;
+	gint64 shows;
+	gint64 films;
+	gint64 brought;
+	gint64 unseen;
+	gint64 open;
+	gint64 episode;
+	gint64 movie;
+
+	SKIP_WITHOUT_DB(fx);
+	alpha = make_disk(fx, "alpha");
+	a = add_volume(fx, alpha, "Alpha");
+	shows = add_root_at(fx, a, alpha, "Shows", AXIS_MEDIA_TV);
+	films = add_root_at(fx, a, alpha, "Films", AXIS_MEDIA_MOVIES);
+
+	/* A series brought over and not started: held, with an episode missing. */
+	brought = add_series(fx, "Brought Bay", 2001, shows);
+	add_episode(fx, brought, 1, 1, TRUE, "DATE '2001-01-01'");
+	sqlf(fx, "UPDATE series SET search_hold = 'brought' WHERE id = %" G_GINT64_FORMAT, brought);
+	/* A series that is not held, with one held episode and one open. */
+	unseen = add_series(fx, "Unseen Row", 2002, shows);
+	episode = add_episode(fx, unseen, 1, 1, TRUE, "DATE '2002-01-01'");
+	sqlf(fx, "UPDATE series_episode SET search_hold = 'file_unseen' WHERE id = %" G_GINT64_FORMAT, episode);
+	add_episode(fx, unseen, 1, 2, TRUE, "DATE '2002-01-08'");
+	/* A series whose only missing episode is held: nothing for it to add. */
+	open = add_series(fx, "Only Held", 2003, shows);
+	episode = add_episode(fx, open, 1, 1, TRUE, "DATE '2003-01-01'");
+	sqlf(fx, "UPDATE series_episode SET search_hold = 'file_unseen' WHERE id = %" G_GINT64_FORMAT, episode);
+	/* Movies: one held, one not. */
+	movie = add_movie(fx, "Held Comet", 2019, films, TRUE);
+	sqlf(fx, "UPDATE movie SET search_hold = 'brought' WHERE id = %" G_GINT64_FORMAT, movie);
+	add_movie(fx, "Open Comet", 2020, films, TRUE);
+
+	reply = get_as(fx, fx->viewer, "/storage/volumes/1");
+	g_assert_cmpuint(reply.status, ==, 200);
+	card = piece_of(reply.body, "volume-coming", "</section>");
+	assert_contains(card, "1 series set to this disk can still get files: 1 episode that has aired and has no file, "
+		"and 0 that have not aired yet.");
+	assert_contains(card, "Unseen Row");
+	assert_lacks(card, "Brought Bay");
+	assert_lacks(card, "Only Held");
+	assert_contains(card, "1 monitored movie set to this disk has no file yet.");
+	assert_contains(card, "Not counted, because Axis does not search for them until you start searching");
+	assert_contains(card, "1 series, 2 episodes, 1 movie.");
+	axis_test_reply_clear(&reply);
+}
+
+/* Spec (storage-volumes): What will add to a volume (the air delay). */
+static void
+test_disk_coming_air_delay(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *alpha = NULL;
+	g_autofree gchar *card = NULL;
+	g_autofree gchar *last_aired = NULL;
+	g_autofree gchar *after = NULL;
+	g_autofree gchar *aired_sql = NULL;
+	g_autofree gchar *after_sql = NULL;
+	AxisTestReply reply;
+	gint64 a;
+	gint64 shows;
+	gint64 series;
+
+	SKIP_WITHOUT_DB(fx);
+	alpha = make_disk(fx, "alpha");
+	a = add_volume(fx, alpha, "Alpha");
+	shows = add_root_at(fx, a, alpha, "Shows", AXIS_MEDIA_TV);
+	/* The TV module is a stand-in with no air delay of its own: the day that
+	 * has aired is the UTC date of an hour ago.  An episode of that day has
+	 * aired; one of the day after, which may be today, has not. */
+	last_aired = axis_test_db_query(fx->db, "SELECT to_char((now() - interval '1 hour') AT TIME ZONE 'UTC',"
+		" 'YYYY-MM-DD')");
+	after = axis_test_db_query(fx->db, "SELECT to_char((now() - interval '1 hour') AT TIME ZONE 'UTC' +"
+		" interval '1 day', 'YYYY-MM-DD')");
+	aired_sql = g_strdup_printf("DATE '%s'", last_aired);
+	after_sql = g_strdup_printf("DATE '%s'", after);
+	series = add_series(fx, "Edge Bay", 2026, shows);
+	add_episode(fx, series, 1, 1, TRUE, aired_sql);
+	add_episode(fx, series, 1, 2, TRUE, after_sql);
+
+	reply = get_as(fx, fx->viewer, "/storage/volumes/1");
+	g_assert_cmpuint(reply.status, ==, 200);
+	card = piece_of(reply.body, "volume-coming", "</section>");
+	assert_contains(card, "1 series set to this disk can still get files: 1 episode that has aired and has no file, "
+		"and 1 that has not aired yet.");
+	axis_test_reply_clear(&reply);
+}
+
+/* Spec (storage-volumes): The largest files of a volume (the fallback name,
+ * a pinned download, a name shown safely). */
+static void
+test_disk_largest_names(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *alpha = NULL;
+	g_autofree gchar *card = NULL;
+	AxisTestReply reply;
+	gint64 a;
+	gint64 films;
+	gint64 file;
+	gint64 identity;
+	gint64 title;
+
+	SKIP_WITHOUT_DB(fx);
+	alpha = make_disk(fx, "alpha");
+	a = add_volume(fx, alpha, "Alpha");
+	films = add_root_at(fx, a, alpha, "Films", AXIS_MEDIA_MOVIES);
+
+	/* A file of no movie, its folder identified as a title: named by it. */
+	title = add_title(fx, "film", "Marsh Lantern", 2012);
+	file = add_file(fx, a, films, "Marsh Lantern (2012)/Marsh Lantern (2012).mkv", G_GINT64_CONSTANT(8000000000), 1);
+	identity = queryf(fx, "INSERT INTO library_identity (root_id, scope_hash, unit_kind, rel_path, state, title_id,"
+		" linked_how) VALUES (%" G_GINT64_FORMAT ", '\\x00', 'folder', 'Marsh Lantern (2012)', 'linked', %"
+		G_GINT64_FORMAT ", 'auto') RETURNING id", films, title);
+	sqlf(fx, "INSERT INTO library_identity_file (file_id, identity_id) VALUES (%" G_GINT64_FORMAT ", %"
+		G_GINT64_FORMAT ")", file, identity);
+	/* In a download client's folder: pinned for that. */
+	file = add_file(fx, a, films, "seeding/Pinned Clip.mkv", G_GINT64_CONSTANT(7000000000), 1);
+	sqlf(fx, "UPDATE library_file SET pinned = true, pinned_downloads = true WHERE id = %" G_GINT64_FORMAT, file);
+	/* A name with a right-to-left override: shown as an escape, never raw. */
+	file = add_file(fx, a, films, "loose/placeholder.mkv", G_GINT64_CONSTANT(6000000000), 1);
+	sqlf(fx, "UPDATE library_file SET rel_path = 'loose/Clip ' || chr(8238) || 'gpj.mkv' WHERE id = %"
+		G_GINT64_FORMAT, file);
+
+	reply = get_as(fx, fx->viewer, "/storage/volumes/1");
+	g_assert_cmpuint(reply.status, ==, 200);
+	card = piece_of(reply.body, "volume-largest", "</section>");
+	{
+		g_autofree gchar *link = g_strdup_printf("<a href=\"/title/%" G_GINT64_FORMAT "\"><bdi>Marsh Lantern (2012)"
+			"</bdi></a>", title);
+
+		assert_contains(card, link);
+	}
+	assert_contains(card, "Yes: in a download folder");
+	assert_lacks(card, "\xe2\x80\xae");
+	assert_contains(card, "Clip \\u{202E}gpj.mkv");
+	axis_test_reply_clear(&reply);
+}
+
+/* Spec (storage-volumes): The largest files of a volume (a disk with only a
+ * downloads folder reads no library file). */
+static void
+test_disk_largest_downloads_only(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *alpha = NULL;
+	g_autofree gchar *card = NULL;
+	AxisTestReply reply;
+	gint64 a;
+	gint64 incoming;
+
+	SKIP_WITHOUT_DB(fx);
+	alpha = make_disk(fx, "alpha");
+	a = add_volume(fx, alpha, "Alpha");
+	incoming = add_root_at(fx, a, alpha, "Incoming", AXIS_MEDIA_DOWNLOADS);
+	add_file(fx, a, incoming, "big/Download Image.mkv", G_GINT64_CONSTANT(50000000000), 1);
+
+	reply = get_as(fx, fx->viewer, "/storage/volumes/1");
+	g_assert_cmpuint(reply.status, ==, 200);
+	card = piece_of(reply.body, "volume-largest", "</section>");
+	assert_contains(card, "Axis has not indexed any file in a library folder on this disk.");
+	assert_lacks(card, "Download Image");
+	axis_test_reply_clear(&reply);
+}
+
+/* Spec (storage-volumes): a card that cannot be read does not blank the
+ * others, and the viewer is shown a plain sentence. */
+static void
+test_disk_card_failure_alone(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *alpha = NULL;
+	g_autofree gchar *card = NULL;
+	AxisTestReply reply;
+	gint64 a;
+	gint64 films;
+
+	SKIP_WITHOUT_DB(fx);
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*could not read its what will add card*");
+	alpha = make_disk(fx, "alpha");
+	a = add_volume(fx, alpha, "Alpha");
+	films = add_root_at(fx, a, alpha, "Films", AXIS_MEDIA_MOVIES);
+	add_file(fx, a, films, "Paper Comet (2019)/Paper Comet (2019).mkv", G_GINT64_CONSTANT(9000000000), 1);
+	/* The statements of "What will add" fail; the largest files do not. */
+	sqlf(fx, "ALTER TABLE movie RENAME COLUMN search_hold TO search_hold_gone");
+
+	reply = get_as(fx, fx->viewer, "/storage/volumes/1");
+	g_assert_cmpuint(reply.status, ==, 200);
+	card = piece_of(reply.body, "volume-coming", "</section>");
+	assert_contains(card, "This could not be read just now. Reload the page to try again.");
+	assert_lacks(card, "search_hold");
+	assert_lacks(card, "column");
+	g_clear_pointer(&card, g_free);
+	card = piece_of(reply.body, "volume-largest", "</section>");
+	assert_contains(card, "Paper Comet (2019).mkv");
+	assert_lacks(card, "could not be read");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_WARNING, "*could not read its what will add card*"), ==, 1);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1192,6 +1926,8 @@ main(int argc, char **argv)
 
 #define ADD_TEST(path, func) \
 	g_test_add(path, Fixture, NULL, fixture_setup, func, fixture_teardown)
+#define ADD_MEDIA_TEST(path, func) \
+	g_test_add(path, Fixture, WITH_MEDIA_MODULES, fixture_setup, func, fixture_teardown)
 
 	ADD_TEST("/web/storage/volumes-page", test_volumes_page);
 	ADD_TEST("/web/storage/dashboard-space", test_dashboard_space);
@@ -1207,6 +1943,15 @@ main(int argc, char **argv)
 	ADD_TEST("/web/storage/live-state", test_live_state);
 	ADD_TEST("/web/storage/check-job", test_check_job);
 	ADD_TEST("/web/storage/back-to-place", test_back_to_place);
+	ADD_TEST("/web/storage/fullness-bars", test_fullness_bars);
+	ADD_MEDIA_TEST("/web/storage/disk/coming", test_disk_coming);
+	ADD_TEST("/web/storage/disk/coming-modules-off", test_disk_coming_modules_off);
+	ADD_MEDIA_TEST("/web/storage/disk/largest", test_disk_largest);
+	ADD_MEDIA_TEST("/web/storage/disk/coming-held", test_disk_coming_held);
+	ADD_MEDIA_TEST("/web/storage/disk/coming-air-delay", test_disk_coming_air_delay);
+	ADD_MEDIA_TEST("/web/storage/disk/largest-names", test_disk_largest_names);
+	ADD_MEDIA_TEST("/web/storage/disk/largest-downloads-only", test_disk_largest_downloads_only);
+	ADD_MEDIA_TEST("/web/storage/disk/card-failure-alone", test_disk_card_failure_alone);
 
 	return g_test_run();
 }

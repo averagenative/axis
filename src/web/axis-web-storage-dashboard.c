@@ -13,38 +13,6 @@
 
 #define ADD axis_web_storage_add
 
-/* A volume at least this full has its bar in the warning colour. */
-#define FULL_PERCENT 90
-
-/* A thin bar of how full a volume is, drawn as SVG: its length is an
- * attribute, which the content security policy allows where a style
- * would not be. */
-static HtmxNode *
-fullness_bar(guint percent)
-{
-	HtmxNode *svg = htmx_node_new("svg");
-	HtmxNode *track = htmx_node_new("rect");
-	HtmxNode *used = htmx_node_new("rect");
-	g_autofree gchar *label = g_strdup_printf("%u%% used", percent);
-	g_autofree gchar *width = g_strdup_printf("%u", percent);
-
-	htmx_element_add_class(HTMX_ELEMENT(svg), "space-bar");
-	htmx_element_set_attribute(HTMX_ELEMENT(svg), "viewBox", "0 0 100 4");
-	htmx_element_set_attribute(HTMX_ELEMENT(svg), "preserveAspectRatio", "none");
-	htmx_element_set_attribute(HTMX_ELEMENT(svg), "role", "img");
-	htmx_element_set_attribute(HTMX_ELEMENT(svg), "aria-label", label);
-	htmx_element_add_class(HTMX_ELEMENT(track), "space-bar-track");
-	htmx_element_set_attribute(HTMX_ELEMENT(track), "width", "100");
-	htmx_element_set_attribute(HTMX_ELEMENT(track), "height", "4");
-	htmx_element_add_class(HTMX_ELEMENT(used), percent >= FULL_PERCENT ? "space-bar-full" : "space-bar-used");
-	htmx_element_set_attribute(HTMX_ELEMENT(used), "width", width);
-	htmx_element_set_attribute(HTMX_ELEMENT(used), "height", "4");
-	ADD(svg, track);
-	ADD(svg, used);
-
-	return svg;
-}
-
 static HtmxNode *
 volume_item(const AxisVolumeInfo *volume)
 {
@@ -82,12 +50,10 @@ volume_item(const AxisVolumeInfo *volume)
 		g_autofree gchar *free_text = axis_size_format(volume->free_bytes);
 		g_autofree gchar *text = g_strdup_printf("%s%s free of %s", usable ? "" : "Last known: ", free_text,
 			total);
-		guint percent = volume->total_bytes > 0 && volume->free_bytes <= volume->total_bytes ?
-			(guint)((volume->total_bytes - volume->free_bytes) * 100 / volume->total_bytes) : 0;
 
 		htmx_node_set_text_content(HTMX_NODE(figures), text);
 		ADD(item, figures);
-		ADD(item, fullness_bar(percent));
+		ADD(item, axis_web_storage_fullness_bar(axis_web_storage_used_percent(volume)));
 	}
 
 	return HTMX_NODE(item);

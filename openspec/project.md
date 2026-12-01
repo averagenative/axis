@@ -294,7 +294,7 @@ Replication, high availability and point-in-time recovery are not goals.
 
 ### Storage
 
-- **Placement.** A planner that proposes moves between volumes as a list you review: bring a split series together, relieve a disk that is nearly full, keep downloads and their library on one disk. Moves run as copy, verify and rename jobs.
+- **Placement.** A planner that proposes moves between volumes as a list you review: bring a split series together, relieve a disk that is nearly full, keep downloads and their library on one disk. Moves run as copy, verify and rename jobs. A disk's page already shows, read-only, its largest files and the titles that will add to it, and plans a conversion run of its library folders (`disk-space-view`); it moves nothing.
 - **Refetch a lost volume.** When a disk is declared gone for good, everything that was on it goes back on the wanted list and is fetched again onto the remaining disks, at the quality it had.
 
 ### New modules
@@ -424,6 +424,7 @@ Three phrases are used with a fixed meaning:
 - Inode reuse on ext4 and xfs, FUSE filesystems, and an I/O error in the middle of a directory are untested.
 - At most 200 findings are kept per scan; the counts stay exact.
 - A category folder inside a TV library folder (`TV/Children/<Series>`) is read as one series and is not supported.
+- **A disk's page for a disk that is filling up** (`disk-space-view`). "What will add to this disk" is a count, never a size: Axis does not know a release's size before it is chosen. A title is counted on the disk of the library folder it is set to, where an import places its new files, whatever disk its files are on. The order of the series (an aired episode missing first, the most recently aired first, then by the next air date) is reasoning about what arrives soonest, not measured. Movies are counted whole, without the movies module's availability rule (one not released yet counts). The saving shown is the latest Space savings snapshot's figures for the disk, as old as that snapshot; a run of one series is not listed as reaching the disk. The largest files are the index's, a downloads folder left out, chosen from the files of the disk's own library folders (the work is the disk's file count, not the library's; a disk with only a downloads folder reads none); a held series, episode or movie is not counted and the card says how many were left out; the page's reads run each card under its own savepoint, each statement under a 5-second timeout and stop starting cards after 6 seconds, and a card that fails says so while the others show. The bar also shows on the Files page. Tested on generated data only; not seen on a real server or library.
 
 ### Probe
 
