@@ -30,6 +30,19 @@
  * estimator's middle is kept beside it; the order follows the corrected
  * figures.  The results are read in the list's own transaction, so the list
  * describes one moment for them too.
+ *
+ * A standing run (standing-conversion-runs) takes the files that arrive in
+ * its scope later with the same code: the pick-up reads the files past the
+ * run's mark that are in neither its list nor its files left out, and
+ * decides each one that has settled exactly as the list decided its files
+ * (decide()), with the choice about kept files off (it covers the files kept
+ * when it was made).  A file that has not settled is not decided, only
+ * counted, and the mark stays below it: its import or a step by hand on it
+ * is open, a file its import replaced is still in the recycle folder, it is
+ * a TV file identification has not looked at, another conversion of it is in
+ * flight, its probe is missing or stale, or less than convert.run_quiet has
+ * passed since it was linked or found.  New entries take places after every
+ * entry there is (add_units()).
  */
 
 #include "transcode/axis-conversion-run-private.h"
@@ -38,7 +51,9 @@
 #include <string.h>
 
 #include "db/axis-db-error.h"
+#include "jobs/axis-job-builtin.h"
 #include "jobs/axis-job-error.h"
+#include "jobs/axis-job-lifecycle.h"
 #include "transcode/axis-estimator-load.h"
 
 #define BATCH "2000"
@@ -52,6 +67,12 @@
 #define COL_SEASON    60
 #define COL_EPISODE   61
 #define COL_KEPT      62
+/* The pick-up's own (standing-conversion-runs): what the file waits for
+ * besides its quiet period (a code, or NULL), when its quiet period ends
+ * (epoch seconds), and whether it is still in it. */
+#define COL_WAIT        63
+#define COL_QUIET_UNTIL 64
+#define COL_QUIET       65
 
 typedef struct
 {
@@ -87,6 +108,28 @@ typedef struct
 	AxisEstimateModel        *prior;
 	GHashTable               *results;
 	gint64                    corrected;
+	/* standing-conversion-runs: picking up the files that arrived since the
+	 * run's mark (@after); the quiet period; the files that wait (in their
+	 * quiet period, or for something else), the lowest id among them
+	 * (G_MAXINT64: none) and when the first quiet one ends (epoch seconds, 0:
+	 * none); the revision, for the results read when a file is decided. */
+	gboolean                  picking;
+	gint64                    after;
+	gint64                    quiet_s;
+	gint64                    quiet;
+	gint64                    held;
+	gint64                    first_wait;
+	gint64                    quiet_until;
+	gint64                    revision_id;
+	gboolean                  results_read;
+	/* standing-conversion-runs: the library folders the run covers (an
+	 * array as PostgreSQL writes it; NULL: every folder of its scope); the
+	 * pass that looks again at the files the run left out as pinned whose
+	 * links have dropped since, and the files it decided again. */
+	gchar                    *standing_roots;
+	gboolean                  relooking;
+	GArray                   *relooked;
+	gint64                    relook_decided;
 } List;
 
 static gchar *
@@ -157,7 +200,7 @@ flush(
 	GError **error
 ){
 	g_autofree gchar *run = int_text(l->run_id);
-	const gchar *params[2];
+	const gchar *params[3];
 
 	json_builder_end_array(l->entries);
 	json_builder_end_array(l->excluded);
@@ -170,14 +213,15 @@ flush(
 		json_generator_set_root(generator, root);
 		json = json_generator_to_data(generator, NULL);
 		params[1] = json;
+		params[2] = l->picking ? "true" : "false";
 		if (!axis_db_conn_exec(l->conn, "INSERT INTO conversion_run_entry (run_id, unit_key, unit_kind, unit_title_id,"
 		        " unit_path, file_id, volume_id, root_id, rel_path, season_number, episode_number, size, low, mid, high,"
-		        " convert_kept, kind, prior_mid, model_mid, corrected_from)"
+		        " convert_kept, kind, prior_mid, model_mid, corrected_from, added_at)"
 		        " SELECT $1::bigint, x.k, x.uk, x.t, x.up, x.f, x.v, x.r, x.p, x.s, x.e, x.z, x.l, x.m, x.h, x.kk,"
-		        "  x.kd, x.pm, x.mm, x.cf"
+		        "  x.kd, x.pm, x.mm, x.cf, CASE WHEN $3::boolean THEN now() END"
 		        " FROM jsonb_to_recordset($2::jsonb) AS x(k text, uk text, t bigint, up text, f bigint, v bigint,"
 		        "  r bigint, p text, s integer, e integer, z bigint, l bigint, m bigint, h bigint, kk boolean, kd text,"
-		        "  pm bigint, mm bigint, cf integer)", 2, params, NULL, error))
+		        "  pm bigint, mm bigint, cf integer)", 3, params, NULL, error))
 			return FALSE;
 	}
 	if (l->n_excluded > 0) {
@@ -188,9 +232,11 @@ flush(
 		json_generator_set_root(generator, root);
 		json = json_generator_to_data(generator, NULL);
 		params[1] = json;
-		if (!axis_db_conn_exec(l->conn, "INSERT INTO conversion_run_excluded (run_id, reason, file_id, size)"
-		        " SELECT $1::bigint, x.w, x.f, x.z FROM jsonb_to_recordset($2::jsonb) AS x(w text, f bigint, z bigint)"
-		        " ON CONFLICT DO NOTHING", 2, params, NULL, error))
+		params[2] = l->picking ? "true" : "false";
+		if (!axis_db_conn_exec(l->conn, "INSERT INTO conversion_run_excluded (run_id, reason, file_id, size, added_at)"
+		        " SELECT $1::bigint, x.w, x.f, x.z, CASE WHEN $3::boolean THEN now() END"
+		        " FROM jsonb_to_recordset($2::jsonb) AS x(w text, f bigint, z bigint)"
+		        " ON CONFLICT DO NOTHING", 3, params, NULL, error))
 			return FALSE;
 	}
 	begin_batches(l);
@@ -229,6 +275,28 @@ add_null_or_int(
 		json_builder_add_null_value(b);
 }
 
+/* A file the pick-up does not decide yet: counted, and the run's mark kept
+ * below it. */
+static void
+wait_for(
+	List                   *l,
+	const AxisEstimateFile *file,
+	gboolean                quiet,
+	gint64                  until
+){
+	if (quiet) {
+		l->quiet++;
+		if (until > 0 && (l->quiet_until == 0 || until < l->quiet_until))
+			l->quiet_until = until;
+	} else {
+		l->held++;
+	}
+	/* A file left out before and looked at again is below the mark, and is
+	 * found again by its exclusion. */
+	if (!l->relooking)
+		l->first_wait = MIN(l->first_wait, file->index.file_id);
+}
+
 /* One file of the scope, with the run's own columns of @result's @row. */
 static void
 decide(
@@ -258,6 +326,17 @@ decide(
 	const gchar *unit_path;
 	gint64 title = 0;
 
+	/* The pick-up: a file that has not settled is not decided now. */
+	if (l->picking) {
+		if (!axis_db_result_is_null(result, row, COL_WAIT) || bool_at(result, row, COL_IN_FLIGHT)) {
+			wait_for(l, file, FALSE, 0);
+			return;
+		}
+		if (bool_at(result, row, COL_QUIET)) {
+			wait_for(l, file, TRUE, int_at(result, row, COL_QUIET_UNTIL, 0));
+			return;
+		}
+	}
 	l->scope_files++;
 	/* A file a person keeps by hand: a run replaces files, and does not
 	 * replace this one (gate "kept"), until the keep is lifted, or unless an
@@ -284,6 +363,27 @@ decide(
 	}
 	memset(&estimate, 0, sizeof(estimate));
 	reason = axis_estimate_eligibility(file, &l->target, l->model, &estimate);
+	/* Not probed yet, or changed since its probe: the pick-up waits for the
+	 * probe rather than leave the file out for good.  A pinned file (other
+	 * hard links, a download still seeding) is judged once its probe is
+	 * there too: its links may drop by the next scan, and the run looks at a
+	 * file it left out as pinned again when they do. */
+	if (l->picking && reason == AXIS_ESTIMATE_PINNED) {
+		AxisEstimateFile unpinned = *file;
+		AxisEstimateResult ignored;
+
+		unpinned.index.pinned = FALSE;
+		unpinned.index.nlink = 1;
+		memset(&ignored, 0, sizeof(ignored));
+		if (axis_estimate_eligibility(&unpinned, &l->target, l->model, &ignored) == AXIS_ESTIMATE_NOT_PROBED ||
+		    axis_estimate_eligibility(&unpinned, &l->target, l->model, &ignored) == AXIS_ESTIMATE_PROBE_STALE)
+			reason = AXIS_ESTIMATE_NOT_PROBED;
+	}
+	if (l->picking && (reason == AXIS_ESTIMATE_NOT_PROBED || reason == AXIS_ESTIMATE_PROBE_STALE)) {
+		l->scope_files--;
+		wait_for(l, file, FALSE, 0);
+		return;
+	}
 	if (!axis_estimate_result_converts(&estimate) || !estimate.sized) {
 		exclude(l, file, axis_estimate_reason_to_string(reason == AXIS_ESTIMATE_ELIGIBLE ?
 			AXIS_ESTIMATE_FACTS_MISSING : reason));
@@ -378,31 +478,82 @@ decide(
 	l->listed++;
 }
 
-/* The scope as SQL over f and r (numbers only, from the run's row). */
+/* An array of ids as PostgreSQL wrote it, as a list for IN (): digits and
+ * commas only ("0" for none). */
+static gchar *
+id_list(const gchar *array)
+{
+	GString *ids = g_string_new(NULL);
+	const gchar *p;
+
+	for (p = array != NULL ? array : ""; *p != '\0'; p++) {
+		if (g_ascii_isdigit(*p) || *p == ',')
+			g_string_append_c(ids, *p);
+	}
+	if (ids->len == 0)
+		g_string_append(ids, "0");
+	return g_string_free(ids, FALSE);
+}
+
+/* The scope as SQL over f and r (numbers only, from the run's row).  A
+ * standing run covers the library folders of @standing_roots only: those
+ * its scope reached when it was planned. */
 static gchar *
 scope_sql(
 	const gchar *scope,
 	const gchar *root_ids,
-	gint64       title_id
+	gint64       title_id,
+	gboolean     picking,
+	const gchar *standing_roots
 ){
-	if (g_strcmp0(scope, "tv") == 0)
-		return g_strdup("r.media_type = 'tv'");
-	if (g_strcmp0(scope, "roots") == 0) {
-		g_autoptr(GString) ids = g_string_new(NULL);
-		const gchar *p;
+	g_autofree gchar *only = NULL;
+	g_autofree gchar *roots = NULL;
 
-		/* The array as PostgreSQL wrote it: digits and commas only. */
-		for (p = root_ids != NULL ? root_ids : ""; *p != '\0'; p++) {
-			if (g_ascii_isdigit(*p) || *p == ',')
-				g_string_append_c(ids, *p);
-		}
-		if (ids->len == 0)
-			g_string_append(ids, "0");
-		return g_strdup_printf("r.media_type IN ('movies', 'tv', 'other') AND r.id IN (%s)", ids->str);
+	if (standing_roots != NULL) {
+		g_autofree gchar *ids = id_list(standing_roots);
+
+		only = g_strdup_printf(" AND r.id IN (%s)", ids);
 	}
-	if (g_strcmp0(scope, "series") == 0)
-		return g_strdup_printf("r.media_type = 'tv' AND li.title_id = %" G_GINT64_FORMAT, title_id);
-	return g_strdup("r.media_type = 'movies'");
+	if (g_strcmp0(scope, "tv") == 0)
+		return g_strdup_printf("r.media_type = 'tv'%s", only != NULL ? only : "");
+	if (g_strcmp0(scope, "roots") == 0) {
+		roots = id_list(root_ids);
+		return g_strdup_printf("r.media_type IN ('movies', 'tv', 'other') AND r.id IN (%s)%s", roots,
+			only != NULL ? only : "");
+	}
+	/* The pick-up also reads a TV file identification has not looked at
+	 * that is in a folder of the series: it waits for that, rather than be
+	 * passed by.  One in another folder is another series' matter. */
+	if (g_strcmp0(scope, "series") == 0) {
+		g_autofree gchar *unidentified = picking ? g_strdup_printf(" OR (lif.file_id IS NULL AND EXISTS (SELECT 1"
+			" FROM library_identity si WHERE si.root_id = f.root_id AND si.title_id = %" G_GINT64_FORMAT
+			" AND si.state = 'linked' AND si.rel_path <> '' AND starts_with(f.rel_path, si.rel_path || '/')))",
+			title_id) : NULL;
+
+		return g_strdup_printf("r.media_type = 'tv' AND (li.title_id = %" G_GINT64_FORMAT "%s)%s", title_id,
+			unidentified != NULL ? unidentified : "", only != NULL ? only : "");
+	}
+	return g_strdup_printf("r.media_type = 'movies'%s", only != NULL ? only : "");
+}
+
+/* The results of the run's revision by kind, as the connection sees them. */
+static gboolean
+read_results(
+	List    *l,
+	GError **error
+){
+	g_autoptr(AxisDbResult) results = NULL;
+	g_autofree gchar *revision_text = int_text(l->revision_id);
+	const gchar *params[1];
+
+	params[0] = revision_text;
+	if (!axis_db_conn_exec(l->conn, AXIS_CONVERSION_RUN_RESULTS_SQL, 1, params, &results, error))
+		return FALSE;
+	if (l->results != NULL)
+		g_hash_table_unref(l->results);
+	l->results = axis_conversion_run_results_table(results);
+	l->results_read = TRUE;
+	return TRUE;
 }
 
 static gboolean
@@ -416,8 +567,9 @@ read_scope(
 ){
 	g_autofree gchar *where = NULL;
 	g_autofree gchar *sql = NULL;
+	g_autofree gchar *columns = NULL;
 
-	where = scope_sql(scope, root_ids, title_id);
+	where = scope_sql(scope, root_ids, title_id, l->picking, l->standing_roots);
 	/* Adding to a list there is: only the files it left out as kept. */
 	if (l->adding) {
 		g_autofree gchar *scope_only = g_steal_pointer(&where);
@@ -425,6 +577,32 @@ read_scope(
 		where = g_strdup_printf("%s AND f.id IN (SELECT x.file_id FROM conversion_run_excluded x WHERE x.run_id = %"
 			G_GINT64_FORMAT " AND x.reason = 'kept')", scope_only, l->run_id);
 	}
+	/* The pick-up: the files past the run's mark that it has neither
+	 * listed nor left out (a file is decided once), with what each waits
+	 * for.  Numbers only reach the statement. */
+	if (l->picking && !l->relooking) {
+		g_autofree gchar *scope_only = g_steal_pointer(&where);
+
+		where = g_strdup_printf("%s AND f.id > %" G_GINT64_FORMAT
+			" AND NOT EXISTS (SELECT 1 FROM conversion_run_entry pe WHERE pe.file_id = f.id AND pe.run_id = %" G_GINT64_FORMAT ")"
+			" AND NOT EXISTS (SELECT 1 FROM conversion_run_excluded px WHERE px.file_id = f.id AND px.run_id = %"
+			G_GINT64_FORMAT ")", scope_only, l->after, l->run_id, l->run_id);
+	}
+	/* Looked at again: the files the run left out as pinned after its
+	 * list was made whose links have dropped since (the download client
+	 * removed its copy, and a scan saw it). */
+	if (l->relooking) {
+		g_autofree gchar *scope_only = g_steal_pointer(&where);
+
+		where = g_strdup_printf("%s AND NOT f.pinned AND f.nlink = 1 AND f.id IN (SELECT px.file_id"
+			" FROM conversion_run_excluded px WHERE px.run_id = %" G_GINT64_FORMAT " AND px.reason = 'pinned'"
+			" AND px.added_at IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM conversion_run_entry pe WHERE pe.file_id = f.id"
+			" AND pe.run_id = %" G_GINT64_FORMAT ")", scope_only, l->run_id, l->run_id);
+	}
+	if (l->picking)
+		columns = g_strdup_printf(", " AXIS_CONVERSION_SETTLE_SQL ","
+			" extract(epoch FROM pst.settled)::bigint + %" G_GINT64_FORMAT ","
+			" pst.settled > now() - %" G_GINT64_FORMAT " * interval '1 second'", l->quiet_s, l->quiet_s);
 	sql = g_strdup_printf("DECLARE axis_run_files NO SCROLL CURSOR FOR"
 		" SELECT " AXIS_ESTIMATE_SQL_COLUMNS_BASE ", 0,"
 		" mem.reason,"
@@ -434,16 +612,17 @@ read_scope(
 		" CASE WHEN r.media_type = 'movies' AND mt.kind = 'film' THEN li.title_id END,"
 		" CASE WHEN r.media_type = 'tv' AND strpos(f.rel_path, '/') > 0 THEN split_part(f.rel_path, '/', 1) END,"
 		" ep.season_number, ep.number,"
-		" " AXIS_LIBRARY_SQL_FILE_KEPT_BY_HAND("f.id")
+		" " AXIS_LIBRARY_SQL_FILE_KEPT_BY_HAND("f.id") "%s"
 		" " AXIS_ESTIMATE_SQL_FROM
 		" LEFT JOIN conversion_memory mem ON mem.file_id = f.id AND mem.revision_id = %" G_GINT64_FORMAT
 		" LEFT JOIN library_identity_file lif ON lif.file_id = f.id"
 		" LEFT JOIN library_identity li ON li.id = lif.identity_id AND li.state = 'linked'"
 		" LEFT JOIN meta_title mt ON mt.id = li.title_id"
 		" LEFT JOIN library_identity_episode ep ON ep.file_id = lif.file_id AND ep.position = 0"
-		"  AND ep.air_date IS NULL"
+		"  AND ep.air_date IS NULL%s"
 		" WHERE f.kind = 'video' AND f.state = 'present' AND %s"
-		" ORDER BY f.id", revision_id, where);
+		" ORDER BY f.id", columns != NULL ? columns : "", revision_id, l->picking ? " LEFT JOIN LATERAL (SELECT "
+		AXIS_CONVERSION_SETTLED_AT_SQL " AS settled) pst ON true" : "", where);
 	if (!axis_db_conn_exec(l->conn, sql, 0, NULL, NULL, error))
 		return FALSE;
 	begin_batches(l);
@@ -467,8 +646,46 @@ read_scope(
 			g_ptr_array_add(batch->owned, axis_estimator_read_row(batch, result, i));
 		if (!axis_estimator_attach_streams(l->conn, batch, 0, error))
 			return FALSE;
-		for (i = 0; i < n; i++)
-			decide(l, &((AxisEstimateLoaded *)g_ptr_array_index(batch->owned, i))->file, result, i);
+		/* The pick-up reads the results the first time a file may be
+		 * decided. */
+		if (l->picking && !l->results_read) {
+			for (i = 0; i < n && !l->results_read; i++) {
+				if (axis_db_result_is_null(result, i, COL_WAIT) && !bool_at(result, i, COL_QUIET) &&
+				    !bool_at(result, i, COL_IN_FLIGHT) && !read_results(l, error))
+					return FALSE;
+			}
+		}
+		for (i = 0; i < n; i++) {
+			const AxisEstimateFile *file = &((AxisEstimateLoaded *)g_ptr_array_index(batch->owned, i))->file;
+			gint64 waiting = l->quiet + l->held;
+
+			decide(l, file, result, i);
+			/* Decided again: its exclusion as pinned goes, for what it is
+			 * now (written by flush(), or left out as pinned once more). */
+			if (l->relooking && l->quiet + l->held == waiting)
+				g_array_append_val(l->relooked, file->index.file_id);
+		}
+		if (l->relooking && l->relooked->len > 0) {
+			GString *ids = g_string_new("{");
+			g_autofree gchar *run = int_text(l->run_id);
+			const gchar *params[2];
+			guint k;
+			gboolean deleted;
+
+			for (k = 0; k < l->relooked->len; k++)
+				g_string_append_printf(ids, "%s%" G_GINT64_FORMAT, k > 0 ? "," : "",
+					g_array_index(l->relooked, gint64, k));
+			g_string_append_c(ids, '}');
+			params[0] = run;
+			params[1] = ids->str;
+			deleted = axis_db_conn_exec(l->conn, "DELETE FROM conversion_run_excluded WHERE run_id = $1::bigint"
+				" AND reason = 'pinned' AND file_id = ANY ($2::bigint[])", 2, params, NULL, error);
+			g_string_free(ids, TRUE);
+			if (!deleted)
+				return FALSE;
+			l->relook_decided += l->relooked->len;
+			g_array_set_size(l->relooked, 0);
+		}
 		if (!flush(l, error))
 			return FALSE;
 		if (l->context != NULL) {
@@ -598,9 +815,11 @@ write_reasons(
 	json = json_generator_to_data(generator, NULL);
 	params[0] = run;
 	params[1] = json;
+	/* Added to what is there: the pick-up counts its files to the list's. */
 	return axis_db_conn_exec(l->conn, "INSERT INTO conversion_run_reason (run_id, reason, files, bytes)"
-		" SELECT $1::bigint, x.w, x.n, x.b FROM jsonb_to_recordset($2::jsonb) AS x(w text, n bigint, b bigint)", 2,
-		params, NULL, error);
+		" SELECT $1::bigint, x.w, x.n, x.b FROM jsonb_to_recordset($2::jsonb) AS x(w text, n bigint, b bigint)"
+		" ON CONFLICT (run_id, reason) DO UPDATE SET files = conversion_run_reason.files + EXCLUDED.files,"
+		" bytes = conversion_run_reason.bytes + EXCLUDED.bytes", 2, params, NULL, error);
 }
 
 /*
@@ -609,7 +828,8 @@ write_reasons(
  * the others make new units after the ones there are, ranked among
  * themselves in the run's order.  Nothing of an entry or a unit that was
  * there is changed but a unit's totals.  A unit a person took out of the
- * list stays out: its new files are taken out with it.  (A run whose list
+ * list stays out: its new files are taken out with it, and so are the new
+ * files of a movie a file of which a person took out.  (A run whose list
  * grows, such as a standing run would, can take its new files the same way:
  * the places there are do not move.)
  */
@@ -629,6 +849,16 @@ add_units(
 	        " WHERE u.run_id = $1::bigint AND u.unit_key = n.unit_key", 1, params, NULL, error))
 		return FALSE;
 	if (!rank_units(l, TRUE, error))
+		return FALSE;
+	/* A movie a person took out (a file of it, or its unit) stays out: a
+	 * unit made now for another file of the same movie is taken out with
+	 * it.  (A series' unit is its title already.) */
+	if (!axis_db_conn_exec(l->conn, "UPDATE conversion_run_unit u SET removed = true WHERE u.run_id = $1::bigint"
+	        " AND NOT u.removed AND u.kind = 'movie' AND u.title_id IS NOT NULL"
+	        " AND EXISTS (SELECT 1 FROM conversion_run_entry rx WHERE rx.run_id = $1::bigint AND rx.unit_kind = 'movie'"
+	        "  AND rx.unit_title_id = u.title_id AND rx.state = 'removed' AND rx.position > 0)"
+	        " AND NOT EXISTS (SELECT 1 FROM conversion_run_entry x WHERE x.run_id = $1::bigint AND x.unit_key = u.unit_key"
+	        "  AND x.position > 0)", 1, params, NULL, error))
 		return FALSE;
 	return axis_db_conn_exec(l->conn, "UPDATE conversion_run_entry e SET unit_position = o.unit, position = o.n,"
 		" state = CASE WHEN o.removed THEN 'removed' ELSE e.state END,"
@@ -722,7 +952,7 @@ axis_conversion_runs_build_list(
 	if (!axis_db_pool_exec(self->conversions->pool, "SELECT state, scope, root_ids::text, coalesce(title_id, 0),"
 	        " revision_id, convert_kept, relist_state, coalesce(cap_files, 0), coalesce(cap_bytes, 0), convert_kept_by,"
 	        " outcome, coalesce(cap_seconds, 0), coalesce((extract(epoch FROM started_at) * 1000000)::bigint, 0),"
-	        " ordering FROM conversion_run WHERE id = $1::bigint", 1, params, &run, error))
+	        " ordering, standing_roots::text FROM conversion_run WHERE id = $1::bigint", 1, params, &run, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(run) != 1 || g_strcmp0(axis_db_result_get_text(run, 0, 0), "listing") != 0)
 		return TRUE;
@@ -744,6 +974,8 @@ axis_conversion_runs_build_list(
 	/* A value the row's check does not know is the default order. */
 	if (!axis_conversion_run_order_from_string(axis_db_result_get_text(run, 0, 13), &l.order))
 		l.order = AXIS_CONVERSION_RUN_BY_SAVING;
+	/* A standing run lists the library folders it covers only. */
+	l.standing_roots = axis_db_result_is_null(run, 0, 14) ? NULL : g_strdup(axis_db_result_get_text(run, 0, 14));
 
 	/* The revision's target, configured as every estimate's is, and the
 	 * model with its calibration. */
@@ -909,9 +1141,14 @@ axis_conversion_runs_build_list(
 		g_autofree gchar *files = int_text(l.scope_files);
 
 		params[1] = files;
+		/* A standing run's mark: every file older than the margin was in
+		 * this transaction's view, so the files after it that the list does
+		 * not hold are the pick-up's. */
 		if (!axis_db_conn_exec(l.conn, "UPDATE conversion_run SET state = 'ready', listed_at = now(),"
-		        " scope_files = $2::bigint, list_text = NULL, updated_at = now() WHERE id = $1::bigint"
-		        " AND state = 'listing' RETURNING id", 2, params, &updated, error))
+		        " scope_files = $2::bigint, list_text = NULL, updated_at = now(),"
+		        " standing_after = CASE WHEN standing THEN (SELECT coalesce(max(f.id), 0) FROM library_file f"
+		        "  WHERE f.created_at < now() - " G_STRINGIFY(AXIS_CONVERSION_RUN_STANDING_MARGIN_S) " * interval '1 second')"
+		        "  END WHERE id = $1::bigint AND state = 'listing' RETURNING id", 2, params, &updated, error))
 			goto rollback;
 	}
 	/* Cancelled while it was listed: nothing of it is kept. */
@@ -951,5 +1188,393 @@ out:
 		g_hash_table_unref(l.reasons);
 	g_clear_object(&l.entries);
 	g_clear_object(&l.excluded);
+	g_free(l.standing_roots);
 	return ok;
+}
+
+/* ── The pick-up of the standing runs ───────────────────────────── */
+
+/* A standing run that waits for new files ends or pauses by itself: @state
+ * is 'finished' (with @text as how it ended) or 'paused' (code 'revision',
+ * @text as why). */
+static gboolean
+standing_ends(
+	AxisConversionRuns  *self,
+	gint64               run_id,
+	const gchar         *state,
+	const gchar         *text,
+	GError             **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *id = int_text(run_id);
+	const gchar *params[3];
+
+	params[0] = id;
+	params[1] = state;
+	params[2] = text;
+	if (!axis_db_pool_exec(self->conversions->pool, "UPDATE conversion_run SET state = $2,"
+	        " finished_at = CASE WHEN $2 = 'finished' THEN now() ELSE finished_at END,"
+	        " finish_text = CASE WHEN $2 = 'finished' THEN left($3, 2000) ELSE finish_text END,"
+	        " pause_code = CASE WHEN $2 = 'paused' THEN 'revision' ELSE pause_code END,"
+	        " pause_text = CASE WHEN $2 = 'paused' THEN left($3, 2000) ELSE pause_text END,"
+	        " paused_at = CASE WHEN $2 = 'paused' THEN now() ELSE paused_at END,"
+	        " paused_by = CASE WHEN $2 = 'paused' THEN NULL ELSE paused_by END, looked_at = now(), updated_at = now()"
+	        " WHERE id = $1::bigint AND state = 'idle' AND standing RETURNING id", 3, params, &result, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(result) == 1)
+		g_message("conversion runs: standing run %" G_GINT64_FORMAT " %s: %s", run_id,
+			g_strcmp0(state, "paused") == 0 ? "paused itself" : "finished", text);
+	return TRUE;
+}
+
+/* The files that arrived in one standing run's scope since its mark, and the
+ * files it left out as pinned whose links have dropped: in one transaction,
+ * the run's row locked (a person's action on the run waits for it).  A look
+ * that adds more files at once than convert.run_pickup_limit holds the run
+ * for a person (paused, code 'added'): they are listed, and none is
+ * converted until an administrator confirms them or takes them out. */
+static gboolean
+pick_up_run(
+	AxisConversionRuns             *self,
+	gint64                          run_id,
+	AxisConversionRunPickupReport  *report,
+	GError                        **error
+){
+	g_autoptr(AxisDbResult) run = NULL;
+	g_autoptr(AxisProfileRevision) revision = NULL;
+	g_autoptr(AxisDbResult) updated = NULL;
+	g_autofree gchar *id = int_text(run_id);
+	g_autofree gchar *scope = NULL;
+	g_autofree gchar *roots = NULL;
+	g_autofree gchar *cap = NULL;
+	g_autofree gchar *first_wait = NULL;
+	g_autofree gchar *added = NULL;
+	g_autofree gchar *quiet = NULL;
+	g_autofree gchar *held = NULL;
+	g_autofree gchar *until = NULL;
+	g_autofree gchar *decided = NULL;
+	g_autofree gchar *hold_from = NULL;
+	g_autofree gchar *hold_text = NULL;
+	AxisEstimateTarget built;
+	const gchar *params[11];
+	gint64 title_id = 0;
+	gint64 cap_files = 0;
+	gint64 cap_bytes = 0;
+	gint64 last_position = 0;
+	gint64 limit;
+	gint64 waiting_added = 0;
+	gint cap_unit = -1;
+	List l;
+	gboolean ok = FALSE;
+
+	memset(&l, 0, sizeof(l));
+	l.self = self;
+	l.run_id = run_id;
+	l.picking = TRUE;
+	l.first_wait = G_MAXINT64;
+	l.relooked = g_array_new(FALSE, FALSE, sizeof(gint64));
+	l.quiet_s = MAX(axis_conversion_setting_integer(self->conversions, AXIS_CONVERSION_SETTING_RUN_QUIET,
+		AXIS_CONVERSION_RUN_QUIET_DEFAULT_S), 0);
+	limit = MAX(axis_conversion_setting_integer(self->conversions, AXIS_CONVERSION_SETTING_RUN_PICKUP_LIMIT,
+		AXIS_CONVERSION_RUN_PICKUP_LIMIT_DEFAULT), 0);
+	l.model = axis_estimator_get_model(self->conversions->estimator, error);
+	if (l.model == NULL)
+		goto out;
+	l.reasons = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	l.prior = axis_estimate_model_new();
+	axis_estimate_model_finish(l.prior);
+	l.conn = axis_db_pool_acquire(self->conversions->pool, error);
+	if (l.conn == NULL)
+		goto out;
+	if (!axis_db_conn_begin(l.conn, error))
+		goto out;
+	if (!axis_db_conn_exec(l.conn, "SET LOCAL statement_timeout = '" AXIS_ESTIMATE_STATEMENT_TIMEOUT "'", 0, NULL, NULL,
+	        error))
+		goto rollback;
+	params[0] = id;
+	/* A paused run takes no file: it looks again once it is resumed (a run
+	 * held for a person is paused too). */
+	if (!axis_db_conn_exec(l.conn, "SELECT r.scope, r.root_ids::text, coalesce(r.title_id, 0), r.revision_id,"
+	        " r.ordering, coalesce(r.standing_after, 0), coalesce(r.cap_files, 0), coalesce(r.cap_bytes, 0),"
+	        " r.standing_roots::text,"
+	        " (SELECT coalesce(max(e.position), 0) FROM conversion_run_entry e WHERE e.run_id = r.id)"
+	        " FROM conversion_run r WHERE r.id = $1::bigint AND r.standing AND r.state IN ('running', 'idle')"
+	        " FOR NO KEY UPDATE OF r", 1, params, &run, error))
+		goto rollback;
+	/* Switched off, paused, cancelled or finished meanwhile. */
+	if (axis_db_result_get_n_rows(run) != 1) {
+		axis_db_conn_rollback(l.conn, NULL);
+		ok = TRUE;
+		goto out;
+	}
+	scope = g_strdup(axis_db_result_get_text(run, 0, 0));
+	roots = axis_db_result_is_null(run, 0, 1) ? NULL : g_strdup(axis_db_result_get_text(run, 0, 1));
+	title_id = int_at(run, 0, 2, 0);
+	l.revision_id = int_at(run, 0, 3, 0);
+	if (!axis_conversion_run_order_from_string(axis_db_result_get_text(run, 0, 4), &l.order))
+		l.order = AXIS_CONVERSION_RUN_BY_SAVING;
+	l.after = int_at(run, 0, 5, 0);
+	cap_files = int_at(run, 0, 6, 0);
+	cap_bytes = int_at(run, 0, 7, 0);
+	l.standing_roots = axis_db_result_is_null(run, 0, 8) ? NULL : g_strdup(axis_db_result_get_text(run, 0, 8));
+	last_position = int_at(run, 0, 9, 0);
+	if (!axis_profile_store_revision_by_id(l.conn, l.revision_id, &revision, error))
+		goto rollback;
+	if (revision == NULL || !revision->usable || !axis_profile_revision_target(revision, &built)) {
+		axis_db_conn_rollback(l.conn, NULL);
+		ok = TRUE;
+		goto out;
+	}
+	axis_estimator_configure(self->conversions->estimator, &built, &l.target);
+
+	if (!read_scope(&l, scope, roots, title_id, l.revision_id, error))
+		goto rollback;
+	/* The files it left out as pinned whose links have dropped since. */
+	l.relooking = TRUE;
+	if (!read_scope(&l, scope, roots, title_id, l.revision_id, error))
+		goto rollback;
+	l.relooking = FALSE;
+	if (l.listed > 0 && (!add_units(&l, error) ||
+	    !axis_conversion_run_cap_unit(l.conn, run_id, cap_files, cap_bytes, &cap_unit, error)))
+		goto rollback;
+	/* The reasons' counts: added to, or (a file left out before decided
+	 * again) counted again from the files left out as they are now. */
+	if (l.relook_decided > 0 ? !recount_reasons(&l, error) :
+	    g_hash_table_size(l.reasons) > 0 && !write_reasons(&l, error))
+		goto rollback;
+	/* More files at once than a person would have read: held. */
+	if (l.listed > 0 && limit > 0) {
+		g_autoptr(AxisDbResult) counted = NULL;
+		g_autofree gchar *after = int_text(last_position);
+		const gchar *more[2];
+
+		more[0] = id;
+		more[1] = after;
+		if (!axis_db_conn_exec(l.conn, "SELECT count(*) FROM conversion_run_entry WHERE run_id = $1::bigint"
+		        " AND position > $2::integer AND state = 'waiting'", 2, more, &counted, error))
+			goto rollback;
+		waiting_added = int_at(counted, 0, 0, 0);
+		if (waiting_added > limit) {
+			hold_from = int_text(last_position + 1);
+			hold_text = g_strdup_printf("%" G_GINT64_FORMAT " new files were found at once; read the list before they "
+				"are converted. The run converts none of its files until an administrator confirms them on its page, "
+				"or takes out the ones not to convert (Settings, \"Hold new files for a person when more arrive at "
+				"once than\", is %" G_GINT64_FORMAT ").", waiting_added, limit);
+		}
+	}
+	/* Its mark: below the first file that waits, and never past a file
+	 * younger than the margin. */
+	cap = cap_unit >= 0 ? int_text(cap_unit) : NULL;
+	first_wait = l.first_wait < G_MAXINT64 ? int_text(l.first_wait - 1) : NULL;
+	added = int_text(l.listed);
+	quiet = int_text(l.quiet);
+	held = int_text(l.held);
+	until = l.quiet_until > 0 ? int_text(l.quiet_until) : NULL;
+	decided = int_text(l.scope_files - l.relook_decided);
+	params[1] = first_wait;
+	params[2] = added;
+	params[3] = quiet;
+	params[4] = held;
+	params[5] = until;
+	params[6] = cap;
+	params[7] = decided;
+	params[8] = l.listed > 0 ? "true" : "false";
+	params[9] = hold_from;
+	params[10] = hold_text;
+	if (!axis_db_conn_exec(l.conn, "UPDATE conversion_run SET standing_after = greatest(coalesce(standing_after, 0),"
+	        "  least(coalesce($2::bigint, 9223372036854775807), (SELECT coalesce(max(f.id), 0) FROM library_file f"
+	        "   WHERE f.created_at < now() - " G_STRINGIFY(AXIS_CONVERSION_RUN_STANDING_MARGIN_S) " * interval '1 second'))),"
+	        " looked_at = now(), looked_added = $3::integer, looked_quiet = $4::integer, looked_held = $5::integer,"
+	        " quiet_until = to_timestamp($6::bigint),"
+	        " cap_unit = CASE WHEN $9::boolean THEN $7::integer ELSE cap_unit END,"
+	        " scope_files = scope_files + $8::bigint,"
+	        " state = CASE WHEN $10::integer IS NOT NULL THEN 'paused' ELSE state END,"
+	        " pause_code = CASE WHEN $10::integer IS NOT NULL THEN 'added' ELSE pause_code END,"
+	        " pause_text = CASE WHEN $10::integer IS NOT NULL THEN left($11, 2000) ELSE pause_text END,"
+	        " paused_at = CASE WHEN $10::integer IS NOT NULL THEN now() ELSE paused_at END,"
+	        " paused_by = CASE WHEN $10::integer IS NOT NULL THEN NULL ELSE paused_by END,"
+	        " wait_code = CASE WHEN $10::integer IS NOT NULL THEN NULL ELSE wait_code END,"
+	        " wait_text = CASE WHEN $10::integer IS NOT NULL THEN NULL ELSE wait_text END,"
+	        " held_from = coalesce($10::integer, held_from), updated_at = now()"
+	        " WHERE id = $1::bigint RETURNING id", 11, params, &updated, error))
+		goto rollback;
+	if (!axis_db_conn_commit(l.conn, error))
+		goto rollback;
+	if (report != NULL) {
+		report->looked += (guint)(l.scope_files + l.quiet + l.held);
+		report->added += (guint)l.listed;
+		report->left_out += (guint)(l.scope_files - l.listed);
+		report->quiet += (guint)l.quiet;
+		report->held += (guint)l.held;
+		if (hold_from != NULL)
+			report->held_runs++;
+	}
+	if (l.scope_files > 0)
+		g_message("conversion runs: standing run %" G_GINT64_FORMAT " took %" G_GINT64_FORMAT " new file%s into its list "
+			"and left %" G_GINT64_FORMAT " out; %" G_GINT64_FORMAT " wait%s for their quiet period, %" G_GINT64_FORMAT
+			" for something else", run_id, l.listed, l.listed == 1 ? "" : "s", l.scope_files - l.listed, l.quiet,
+			l.quiet == 1 ? "s" : "", l.held);
+	if (hold_from != NULL)
+		g_message("conversion runs: standing run %" G_GINT64_FORMAT " is held for a person: %s", run_id, hold_text);
+	ok = TRUE;
+	goto out;
+
+rollback:
+	axis_db_conn_rollback(l.conn, NULL);
+out:
+	if (l.conn != NULL)
+		axis_db_pool_release(self->conversions->pool, l.conn);
+	if (l.model != NULL)
+		axis_estimator_model_unref(l.model);
+	if (l.prior != NULL)
+		axis_estimate_model_free(l.prior);
+	if (l.results != NULL)
+		g_hash_table_unref(l.results);
+	if (l.reasons != NULL)
+		g_hash_table_unref(l.reasons);
+	g_clear_object(&l.entries);
+	g_clear_object(&l.excluded);
+	g_free(l.standing_roots);
+	g_array_unref(l.relooked);
+	/* Files added: the step asks for them (and makes an idle run running
+	 * when it can convert them now and no other run is) now rather than at
+	 * its next minute. */
+	if (ok && l.listed > 0 && hold_from == NULL) {
+		g_autoptr(GError) local = NULL;
+
+		if (!axis_conversion_runs_request_step(self, &local))
+			g_message("conversion runs: the step could not be queued: %s", local->message);
+	}
+	return ok;
+}
+
+gboolean
+axis_conversion_runs_pick_up(
+	AxisConversionRuns             *self,
+	AxisConversionRunPickupReport  *report,
+	GError                        **error
+){
+	g_autoptr(AxisDbResult) runs = NULL;
+	guint i;
+
+	if (report != NULL)
+		memset(report, 0, sizeof(*report));
+	/*
+	 * One statement for every standing run that is not over: whether a
+	 * present video file is past its mark, or a file it left out as pinned
+	 * has lost its other links; whether its revision can still replace;
+	 * whether its time budget is used up, or its caps are reached with no
+	 * file waiting within them.  A run with no such file has looked, and its
+	 * mark moves past the files older than the margin (none of them is a
+	 * present video file past the mark): that is all an idle standing run
+	 * costs.
+	 */
+	if (!axis_db_pool_exec(self->conversions->pool, "WITH s AS (SELECT r.id, r.state,"
+	        "  EXISTS (SELECT 1 FROM library_file f WHERE f.id > coalesce(r.standing_after, 0) AND f.kind = 'video'"
+	        "   AND f.state = 'present')"
+	        "  OR EXISTS (SELECT 1 FROM conversion_run_excluded x JOIN library_file f ON f.id = x.file_id"
+	        "   WHERE x.run_id = r.id AND x.reason = 'pinned' AND x.added_at IS NOT NULL AND NOT f.pinned"
+	        "   AND f.nlink = 1 AND f.state = 'present') AS news,"
+	        "  EXISTS (SELECT 1 FROM conversion_profile_proof pf WHERE pf.revision_id = r.revision_id)"
+	        "   AND p.current_revision_id = r.revision_id AND NOT p.archived AS may,"
+	        "  r.cap_seconds IS NOT NULL AND r.started_at IS NOT NULL"
+	        "   AND r.started_at + r.cap_seconds * interval '1 second' <= now() AS spent,"
+	        "  r.cap_unit IS NOT NULL AND NOT EXISTS (SELECT 1 FROM conversion_run_entry e WHERE e.run_id = r.id"
+	        "   AND e.state IN ('waiting', 'asked') AND e.unit_position <= r.cap_unit) AS capped,"
+	        "  coalesce(r.cap_seconds, 0) AS budget"
+	        "  FROM conversion_run r JOIN conversion_profile_revision pr ON pr.id = r.revision_id"
+	        "  JOIN conversion_profile p ON p.id = pr.profile_id"
+	        "  WHERE r.standing AND r.state IN ('running', 'idle', 'paused')),"
+	        " looked AS (UPDATE conversion_run c SET looked_at = now(), looked_added = 0, looked_quiet = 0, looked_held = 0,"
+	        "  quiet_until = NULL, standing_after = greatest(coalesce(c.standing_after, 0), (SELECT coalesce(max(f.id), 0)"
+	        "   FROM library_file f WHERE f.created_at < now() - " G_STRINGIFY(AXIS_CONVERSION_RUN_STANDING_MARGIN_S)
+	        "   * interval '1 second'))"
+	        "  FROM s WHERE c.id = s.id AND NOT s.news AND s.may AND s.state <> 'paused' RETURNING c.id)"
+	        " SELECT s.id, s.state, s.news, s.may, s.spent, s.capped, s.budget, (SELECT count(*) FROM looked)"
+	        " FROM s ORDER BY s.id", 0, NULL, &runs, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(runs); i++) {
+		gint64 run = int_at(runs, i, 0, 0);
+		const gchar *state = axis_db_result_get_text(runs, i, 1);
+		gboolean idle = g_strcmp0(state, "idle") == 0;
+
+		if (report != NULL)
+			report->runs++;
+		/* A paused run takes no file until it is resumed. */
+		if (g_strcmp0(state, "paused") == 0)
+			continue;
+		/* Its revision cannot replace any more: an idle run pauses, and
+		 * says why (a running one is paused by the step); nothing is
+		 * added. */
+		if (!bool_at(runs, i, 3)) {
+			if (idle && !standing_ends(self, run, "paused", "The run's profile version cannot replace files any more: it "
+			        "is not proven, or no longer its profile's current version (a new version was made, or the profile "
+			        "was archived). A standing run replaces originals with a proven, current version only. Cancel this "
+			        "run (or switch its standing off), then make a new standing run with the current version.", error))
+				return FALSE;
+			continue;
+		}
+		if (idle && bool_at(runs, i, 4)) {
+			gint64 budget = int_at(runs, i, 6, 0);
+			g_autofree gchar *text = g_strdup_printf("Its time budget of %" G_GINT64_FORMAT " hour%s is used up.",
+				MAX(budget / 3600, 1), budget / 3600 == 1 ? "" : "s");
+
+			if (!standing_ends(self, run, "finished", text, error))
+				return FALSE;
+			continue;
+		}
+		/* Its caps reached, and nothing within them waits or is in
+		 * flight: a file added later would be beyond them. */
+		if (idle && bool_at(runs, i, 5)) {
+			if (!standing_ends(self, run, "finished", "Every file within its caps is done or was skipped. A standing run "
+			        "ends when its caps are reached: a file added later would be beyond them.", error))
+				return FALSE;
+			continue;
+		}
+		if (bool_at(runs, i, 2) && !pick_up_run(self, run, report, error))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+gboolean
+axis_conversion_runs_run_pickup_job(
+	AxisConversionRuns  *self,
+	AxisJobContext      *context,
+	GError             **error
+){
+	AxisConversionRunPickupReport report;
+
+	(void)context;
+	if (!axis_conversion_runs_pick_up(self, &report, error))
+		return FALSE;
+	if (report.added > 0 || report.left_out > 0)
+		g_message("conversion runs: the standing runs took %u new file%s and left %u out; %u wait for their quiet "
+			"period, %u for something else", report.added, report.added == 1 ? "" : "s", report.left_out, report.quiet,
+			report.held);
+	return TRUE;
+}
+
+void
+axis_conversion_runs_nudge(AxisConversions *conversions)
+{
+	g_autoptr(GError) local = NULL;
+	AxisJobSpec spec;
+	AxisDbConn *conn;
+
+	g_return_if_fail(conversions != NULL);
+
+	memset(&spec, 0, sizeof(spec));
+	spec.kind = AXIS_CONVERSION_RUN_PICKUP_KIND;
+	spec.queue = AXIS_JOB_MAINTENANCE_QUEUE;
+	spec.dedupe_key = "schedule:" AXIS_CONVERSION_RUN_PICKUP_SCHEDULE;
+	spec.max_attempts = 1;
+	conn = axis_db_pool_acquire(conversions->pool, &local);
+	if (conn != NULL) {
+		axis_job_enqueue(conn, &spec, NULL, NULL, &local);
+		axis_db_pool_release(conversions->pool, conn);
+	}
+	if (local != NULL)
+		g_message("conversion runs: the standing runs could not be told of a new import (they look by themselves "
+			"within %d minutes): %s", AXIS_CONVERSION_RUN_PICKUP_INTERVAL_S / 60, local->message);
 }

@@ -2428,6 +2428,252 @@ test_versions_waiting(Fixture *fx, gconstpointer data)
 	assert_lacks(proven, "rejected by a check");
 }
 
+/* ── Standing runs (standing-conversion-runs) ───────────────────── */
+
+/* The conversions of @run in flight, done as their finish jobs would end
+ * them, and the step after. */
+static void
+finish_asked(
+	Fixture *fx,
+	gint64   run
+){
+	sql(fx, "INSERT INTO conversion_check (conversion_id, number, result, detail) SELECT c.id, n, 'passed', 'as planned'"
+		" FROM conversion c, generate_series(1, 10) n WHERE c.run_id = %" G_GINT64_FORMAT " AND c.state = 'queued'", run);
+	sql(fx, "UPDATE conversion SET state = 'done', finished_at = now(), output_size = src_size / 2,"
+		" output_reported = src_size / 2 WHERE run_id = %" G_GINT64_FORMAT " AND state = 'queued'", run);
+	step(fx);
+}
+
+static void
+pick_up(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_conversion_runs_pick_up(fx->runs, NULL, &error));
+	g_assert_no_error(error);
+}
+
+/*
+ * Spec (conversion-runs): A standing run's pages.  Planning offers the tick,
+ * and a locked version cannot stand; a standing run ready to start offers
+ * replacing only, and says it stands; once its list is done it says it waits
+ * for new files, when it last looked, what was taken and what waits; a
+ * standing run whose version cannot replace any more is a notice that says
+ * so; switched off, it takes no new file and finishes.
+ */
+static void
+test_standing(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *action = NULL;
+	g_autofree gchar *notices = NULL;
+	AxisTestReply reply;
+	gint64 run;
+
+	movie(fx, "Lantern Hill (2001)", 12);
+	reply = page(fx, "/conversions/runs/new", NULL);
+	assert_contains(reply.body, "Keep this run standing: convert the files that arrive later too");
+	assert_contains(reply.body, "Before a standing run takes a new file, wait");
+	axis_test_reply_clear(&reply);
+	/* A locked version cannot stand. */
+	form = g_strdup_printf("scope=movies&revision=%" G_GINT64_FORMAT "&standing=yes", fx->space_saver);
+	reply = post_as(fx, fx->admin, "/conversions/runs", form);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "only a run with a proven version can stand");
+	axis_test_reply_clear(&reply);
+
+	sql(fx, "INSERT INTO conversion_profile_proof (revision_id, method) VALUES (%" G_GINT64_FORMAT ", 'canary')",
+		fx->space_saver);
+	run = plan(fx, form);
+	list(fx, run);
+	g_assert_cmpstr(Q(fx, "SELECT standing::text FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==, "true");
+	path = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT, run);
+	reply = page(fx, path, "run-standing-ready");
+	assert_contains(reply.body, "Files that arrive later");
+	assert_contains(reply.body, "Standing: it takes the movies and episodes that arrive in its library folders after its "
+		"list was made");
+	assert_contains(reply.body, "and has been in the library for 2 days");
+	assert_contains(reply.body, "A standing run replaces originals: the files that arrive later are converted with no one "
+		"looking at them first.");
+	assert_lacks(reply.body, "Start with trials");
+	assert_contains(reply.body, "Start replacing originals");
+	assert_contains(reply.body, "Switch standing off");
+	axis_test_reply_clear(&reply);
+	reply = page(fx, "/conversions/runs", NULL);
+	assert_contains(reply.body, "<small> Standing</small>");
+	axis_test_reply_clear(&reply);
+
+	action = g_strdup_printf("%s/start", path);
+	reply = post_as(fx, fx->admin, action, "outcome=trial");
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "A standing run replaces originals");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, action, "outcome=replace&confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	step(fx);
+	finish_asked(fx, run);
+	g_assert_cmpstr(Q(fx, "SELECT state FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==, "idle");
+	pick_up(fx);
+
+	/* Done with its list: it waits for new files. */
+	reply = page(fx, path, "run-standing-idle");
+	assert_contains(reply.body, "Waiting for new files");
+	assert_contains(reply.body, "Waiting for new files: every file of its list is done or was skipped.");
+	assert_contains(reply.body, "Last looked");
+	assert_contains(reply.body, "0 added to the list.");
+	assert_contains(reply.body, "0 files added since its list was made, 0 of them converted");
+	assert_contains(reply.body, "Pause the run");
+	assert_lacks(reply.body, "Resume the run");
+	axis_test_reply_clear(&reply);
+	/* Its facts come with the statements the page reads anyway. */
+	g_assert_cmpuint(statements_for(fx, path, "Last looked"), <=, 16);
+
+	/* A movie arrives: it waits for its quiet period, and the page says
+	 * until when. */
+	movie(fx, "Night Ferry (2005)", 20);
+	pick_up(fx);
+	reply = page(fx, path, "run-standing-waiting");
+	assert_contains(reply.body, "0 added to the list; 1 waits for the time a new file is left alone after it arrives "
+		"(the first can be taken from");
+	axis_test_reply_clear(&reply);
+	/* Over: taken, converted, and the page counts it. */
+	sql(fx, "UPDATE library_file SET created_at = now() - interval '3 days', content_changed_at = now() - interval"
+		" '3 days' WHERE rel_path LIKE 'Night Ferry%%'");
+	pick_up(fx);
+	step(fx);
+	g_assert_cmpstr(Q(fx, "SELECT state FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==, "running");
+	finish_asked(fx, run);
+	reply = page(fx, path, NULL);
+	assert_contains(reply.body, "1 file added since its list was made, 1 of them converted");
+	axis_test_reply_clear(&reply);
+	{
+		g_autofree gchar *unit = g_strdup_printf("%s/units/2", path);
+
+		reply = page(fx, unit, NULL);
+		assert_contains(reply.body, "<small> Added ");
+		axis_test_reply_clear(&reply);
+	}
+
+	/* Its version cannot replace any more: the notice says so. */
+	sql(fx, "DELETE FROM conversion_profile_proof WHERE revision_id = %" G_GINT64_FORMAT, fx->space_saver);
+	pick_up(fx);
+	notices = notices_now(fx);
+	assert_contains(notices, " paused itself: its profile version cannot replace files any more. Open it to see why; "
+		"resuming does not help: make a new run with the current version.");
+	sql(fx, "INSERT INTO conversion_profile_proof (revision_id, method) VALUES (%" G_GINT64_FORMAT ", 'canary')",
+		fx->space_saver);
+
+	/* Switched off: it takes no new file, and ends with its list. */
+	g_clear_pointer(&action, g_free);
+	action = g_strdup_printf("%s/stop-standing", path);
+	reply = post_as(fx, fx->admin, action, "");
+	{
+		g_autofree gchar *done = g_strdup_printf("%s?done=standing_off&at=run-controls#run-controls", path);
+
+		expect_redirect(&reply, done);
+	}
+	{
+		g_autofree gchar *done = g_strdup_printf("%s?done=standing_off", path);
+
+		reply = page(fx, done, "run-standing-off");
+	}
+	assert_contains(reply.body, "Standing is switched off: the run takes no new file from now on");
+	assert_contains(reply.body, "Not taken: standing was switched off by root");
+	assert_lacks(reply.body, "Switch standing off");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, action, "");
+	g_assert_cmpuint(reply.status, ==, 409);
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * Spec (conversion-runs): A standing run held for a person, on its pages.  A
+ * look that found more new files at once than Settings allow is a notice that
+ * says how many; the run's page lists them, each with Take out, offers no
+ * Resume, and one button confirms them: an administrator's, with the token.
+ * Confirmed, the run waits for its turn to convert them.  A movie library
+ * folder added after the run was planned is named as one it does not cover;
+ * the page stays within the statements it reads anyway.
+ */
+static void
+test_standing_held(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *action = NULL;
+	g_autofree gchar *notices = NULL;
+	AxisTestReply reply;
+	gint64 run;
+
+	movie(fx, "Lantern Hill (2001)", 12);
+	sql(fx, "INSERT INTO conversion_profile_proof (revision_id, method) VALUES (%" G_GINT64_FORMAT ", 'canary')",
+		fx->space_saver);
+	form = g_strdup_printf("scope=movies&revision=%" G_GINT64_FORMAT "&standing=yes", fx->space_saver);
+	run = plan(fx, form);
+	list(fx, run);
+	path = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT, run);
+	action = g_strdup_printf("%s/start", path);
+	reply = post_as(fx, fx->admin, action, "outcome=replace&confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	step(fx);
+	finish_asked(fx, run);
+	g_assert_cmpstr(Q(fx, "SELECT state FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==, "idle");
+
+	g_assert_true(axis_settings_set(fx->settings, AXIS_CONVERSION_SETTING_RUN_PICKUP_LIMIT, "1", &error));
+	g_assert_no_error(error);
+	movie(fx, "Copper Road (2002)", 24);
+	movie(fx, "Glass Orchard (2003)", 18);
+	sql(fx, "UPDATE library_file SET created_at = now() - interval '3 days', content_changed_at = now() - interval"
+		" '3 days' WHERE rel_path LIKE 'Copper Road%%' OR rel_path LIKE 'Glass Orchard%%'");
+	pick_up(fx);
+	g_assert_cmpstr(Q(fx, "SELECT state || '/' || pause_code FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==,
+		"paused/added");
+	notices = notices_now(fx);
+	assert_contains(notices, ": 2 new files were found at once; read the list before they are converted.");
+
+	reply = page(fx, path, "run-standing-held");
+	assert_contains(reply.body, "2 new files were found at once; read the list before they are converted.");
+	assert_contains(reply.body, "New files to read before they are converted");
+	assert_contains(reply.body, "Copper Road (2002)");
+	assert_contains(reply.body, "Glass Orchard (2003)");
+	assert_contains(reply.body, "Take out of the run");
+	assert_contains(reply.body, "Convert these files, replacing their originals");
+	assert_lacks(reply.body, "Resume the run");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(statements_for(fx, path, "New files to read"), <=, 16);
+
+	/* Not a viewer's, nor without the token. */
+	g_clear_pointer(&action, g_free);
+	action = g_strdup_printf("%s/confirm-added", path);
+	reply = post_as(fx, fx->viewer, action, "");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = axis_test_web_request(fx->session, fx->port, "POST", action, fx->admin, NULL, "");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpstr(Q(fx, "SELECT state FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==, "paused");
+	reply = post_as(fx, fx->admin, action, "");
+	{
+		g_autofree gchar *done = g_strdup_printf("%s?done=confirmed&at=run-controls#run-controls", path);
+
+		expect_redirect(&reply, done);
+	}
+	g_assert_cmpstr(Q(fx, "SELECT state FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==, "idle");
+	g_assert_cmpstr(Q(fx, "SELECT count(*)::text FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND confirmed_by = 'root'", run), ==, "2");
+
+	/* A movie folder added since: named as one it does not cover. */
+	axis_test_library_add_root(&fx->view, fx->volume, fx->disk, "Films", AXIS_MEDIA_MOVIES);
+	reply = page(fx, path, "run-standing-uncovered");
+	assert_contains(reply.body, "Library folders it does not cover");
+	assert_contains(reply.body, "Films: added after this run was planned, so it takes none of their files");
+	axis_test_reply_clear(&reply);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2447,6 +2693,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/scale", Fixture, NULL, test_scale);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/attention/held-work", Fixture, NULL, test_held_work);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/attention/versions-waiting", Fixture, NULL, test_versions_waiting);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/standing", Fixture, NULL, test_standing);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/standing-held", Fixture, NULL, test_standing_held);
 	g_test_add_func("/web/conversion-runs/progress-figures", test_progress_figures);
 	return g_test_run();
 }

@@ -224,6 +224,18 @@ static const AxisSettingInfo setting_table[] = {
 	  "they share (the conversion profile, a worker, a disk) is more likely than bad luck, and a person should look before it "
 	  "goes through the rest of the list. A file the checks found not worth it, or that changed, does not count.",
 	  0, "3", 1, 20, 0, 0, NULL },
+	{ AXIS_CONVERSION_SETTING_RUN_QUIET, AXIS_SETTING_DURATION, "Before a standing run takes a new file, wait",
+	  "A standing conversion run takes a file that arrived in its library folders only this long after the file was "
+	  "linked or found, and once its import, any step by hand on it, and the time a file it replaced can be put back "
+	  "are over; it checks again when the file's turn comes. Until then a person who regrets an import still has the "
+	  "file exactly as it was downloaded. Two days by default, as long as \"Keep files replaced by an upgrade for\": "
+	  "the two are meant to agree, so that a new file is not converted while the file it replaced can still be put "
+	  "back. 0: as soon as those are over.", 0, "2d", 0, 30 * 86400, 0, 0, NULL },
+	{ AXIS_CONVERSION_SETTING_RUN_PICKUP_LIMIT, AXIS_SETTING_INTEGER, "Hold new files for a person when more arrive at once than",
+	  "When one look of a standing conversion run would add more files than this to its list at once (a library "
+	  "folder brought over, a whole series imported), it adds them but converts none: the run is held, says so under "
+	  "Needs attention, and lists them, until an administrator reads the list and confirms it, or takes them out. "
+	  "0: never hold.", 0, "100", 0, 1000000, 0, 0, NULL },
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 };
 
@@ -618,7 +630,9 @@ axis_conversions_held_work(
 	for (i = 0; kinds[i] != NULL; i++)
 		g_string_append_printf(list, "%s'%s'", i > 0 ? ", " : "", kinds[i]);
 	sql = g_strdup_printf("SELECT (SELECT count(*) FROM job WHERE kind IN (%s) AND state = 'queued'),"
-		" (SELECT count(*) FROM conversion_run WHERE state = 'running')", list->str);
+		" (SELECT count(*) FROM conversion_run r WHERE r.state = 'running' OR (r.state = 'idle'"
+		"  AND EXISTS (SELECT 1 FROM conversion_run_entry e WHERE e.run_id = r.id AND e.state = 'waiting'"
+		"   AND (r.cap_unit IS NULL OR e.unit_position <= r.cap_unit))))", list->str);
 	g_string_free(list, TRUE);
 	if (!axis_db_pool_query_bounded(self->pool, sql, deadline_ms, &result, error))
 		return FALSE;

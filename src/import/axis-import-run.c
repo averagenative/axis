@@ -4219,6 +4219,22 @@ notify_servers(Run *run)
 			"it when they scan): %s", run->import_id, local != NULL ? local->message : "unknown");
 }
 
+/* Tells whoever asked (the standing conversion runs) that the import placed
+ * files and is recorded. */
+static void
+tell_imported(Run *run)
+{
+	AxisImportImported func;
+	gpointer data;
+
+	g_mutex_lock(&run->self->hook_lock);
+	func = run->self->on_imported;
+	data = run->self->on_imported_data;
+	g_mutex_unlock(&run->self->hook_lock);
+	if (func != NULL)
+		func(run->import_id, data);
+}
+
 /* The import's row was not 'running' when its end was to be recorded: its
  * state was changed while the run placed its files (it should not be: the
  * sweep and the run each end an import only in a statement that checks for
@@ -4361,6 +4377,7 @@ finish(
 	if (f.marked)
 		axis_downloads_notify_changed(run->self->downloads, run->download_id);
 	notify_servers(run);
+	tell_imported(run);
 	if (run->report != NULL) {
 		run->report->state = "imported";
 		run->report->reason = NULL;
@@ -5862,8 +5879,10 @@ finish_units(
 		return FALSE;
 	if (f.marked)
 		axis_downloads_notify_changed(run->self->downloads, run->download_id);
-	if (done > 0)
+	if (done > 0) {
 		notify_servers(run);
+		tell_imported(run);
+	}
 	if (run->report != NULL) {
 		run->report->state = complete ? "imported" : "partial";
 		run->report->reason = complete ? NULL : "partly_imported";

@@ -100,6 +100,14 @@ G_BEGIN_DECLS
 #define AXIS_CONVERSION_SETTING_CHECK_THREADS    "convert.check_threads"
 #define AXIS_CONVERSION_SETTING_CONFIRM_WHOLE    "convert.confirm_whole_file"
 #define AXIS_CONVERSION_SETTING_RUN_FAILURES     "convert.run_failures"
+#define AXIS_CONVERSION_SETTING_RUN_QUIET        "convert.run_quiet"
+#define AXIS_CONVERSION_SETTING_RUN_PICKUP_LIMIT "convert.run_pickup_limit"
+
+/* convert.run_quiet and convert.run_pickup_limit when Settings have none:
+ * two days (as long as the import's recycle folder keeps a replaced file,
+ * import.recycle_retention: the two are meant to agree), and 100 files. */
+#define AXIS_CONVERSION_RUN_QUIET_DEFAULT_S        (2 * 86400)
+#define AXIS_CONVERSION_RUN_PICKUP_LIMIT_DEFAULT   100
 
 /**
  * AxisConversionChecksWhere:
@@ -359,8 +367,10 @@ axis_conversions_is_held(
  * @deadline_ms: how long its one statement may take in all
  *   (axis_db_pool_query_bounded())
  * @jobs: (out): the jobs of axis_conversion_held_kinds() that wait to run
- * @runs: (out): the conversion runs that are started, which ask for nothing
- *   while the work is held
+ * @runs: (out): the conversion runs that are started and have files to
+ *   convert (running, or idle with files waiting: a standing run that waits
+ *   for new files with nothing to convert does not count), which ask for
+ *   nothing while the work is held
  *
  * What waits for conversion work to be resumed, for the notice under "Needs
  * attention" while it is held (axis_conversions_is_held()).

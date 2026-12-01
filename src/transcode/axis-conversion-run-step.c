@@ -21,12 +21,19 @@
  *  - anything about the file itself (not eligible any more, changed,
  *    remembered, in flight): the file is skipped with the gate's words, and
  *    the run goes on; AXIS_CONVERSION_RUN_REFUSALS of those in a row pause it.
+ *
+ * A standing run (standing-conversion-runs) done with its list is idle, not
+ * finished: the step asks it for nothing, and costs no statement more than
+ * with no run at all.  When files are added to its list and no other run is
+ * running, the step makes it running again (the one place a run becomes
+ * running by itself) and asks for them as for any run.
  */
 
 #include "transcode/axis-conversion-run-private.h"
 
 #include <string.h>
 
+#include "db/axis-db-error.h"
 #include "jobs/axis-job-error.h"
 #include "library/axis-library-name.h"
 
@@ -150,6 +157,59 @@ finish_run(
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) == 1)
 		g_message("conversion runs: run %" G_GINT64_FORMAT " finished: %s", run_id, text);
+	return TRUE;
+}
+
+/* A standing run done with its list waits for new files. */
+static gboolean
+go_idle(
+	AxisConversionRuns  *self,
+	gint64               run_id,
+	GError             **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *id = int_text(run_id);
+	const gchar *params[1];
+
+	params[0] = id;
+	if (!exec(self, "UPDATE conversion_run SET state = 'idle', wait_code = NULL, wait_text = NULL, wait_since = NULL,"
+	        " updated_at = now() WHERE id = $1::bigint AND state = 'running' AND standing RETURNING id", 1, params, &result,
+	        error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(result) == 1)
+		g_message("conversion runs: standing run %" G_GINT64_FORMAT " is done with its list and waits for new files",
+			run_id);
+	return TRUE;
+}
+
+/* A standing run that cannot convert now, with nothing in flight, waits
+ * idle rather than running: it holds no place (another run may start), and
+ * the step makes it running again when it can convert. */
+static gboolean
+rest(
+	AxisConversionRuns  *self,
+	gint64               run_id,
+	const gchar         *code,
+	const gchar         *text,
+	GError             **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *id = int_text(run_id);
+	g_autofree gchar *clean = axis_library_text_clean(text, 2000);
+	const gchar *params[3];
+
+	params[0] = id;
+	params[1] = code;
+	params[2] = clean;
+	if (!exec(self, "UPDATE conversion_run r SET state = 'idle', wait_code = $2, wait_text = $3,"
+	        " wait_since = CASE WHEN r.wait_code IS DISTINCT FROM $2::text THEN now() ELSE r.wait_since END,"
+	        " stepped_at = now(), updated_at = now() WHERE r.id = $1::bigint AND r.state = 'running' AND r.standing"
+	        " AND NOT EXISTS (SELECT 1 FROM conversion_run_entry e WHERE e.run_id = r.id AND e.state = 'asked')"
+	        " RETURNING r.id", 3, params, &result, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(result) == 1)
+		g_message("conversion runs: standing run %" G_GINT64_FORMAT " can convert nothing now, and waits without holding "
+			"the place: %s", run_id, clean);
 	return TRUE;
 }
 
@@ -457,6 +517,8 @@ typedef struct
 	gchar  *confirmed_by;
 	gint64  in_flight;
 	gint64  in_flight_trials;
+	gboolean standing;
+	gboolean stood;	/* standing, or switched off: its files settle first */
 } Running;
 
 static void
@@ -466,45 +528,6 @@ running_clear(Running *r)
 	g_free(r->started_by);
 	g_free(r->confirmed_by);
 	memset(r, 0, sizeof(*r));
-}
-
-static gboolean
-load_running(
-	AxisConversionRuns  *self,
-	Running             *r,
-	gboolean            *found,
-	GError             **error
-){
-	g_autoptr(AxisDbResult) result = NULL;
-
-	*found = FALSE;
-	memset(r, 0, sizeof(*r));
-	if (!exec(self, "SELECT r.id, r.revision_id, r.outcome, r.at_once, coalesce(r.cap_unit, -1),"
-	        " coalesce(r.cap_seconds, 0), coalesce(r.window_start, -1), coalesce(r.window_end, -1),"
-	        " coalesce((extract(epoch FROM r.started_at) * 1000000)::bigint, 0), r.started_by, r.confirmed_by,"
-	        " (SELECT count(*) FROM conversion_run_entry e WHERE e.run_id = r.id AND e.state = 'asked'),"
-	        " (SELECT count(*) FROM conversion_run_entry e WHERE e.run_id = r.id AND e.state = 'asked'"
-	        "  AND e.outcome = 'trial'), coalesce(r.current_unit, 0)"
-	        " FROM conversion_run r WHERE r.state = 'running' ORDER BY r.id LIMIT 1", 0, NULL, &result, error))
-		return FALSE;
-	if (axis_db_result_get_n_rows(result) != 1)
-		return TRUE;
-	*found = TRUE;
-	r->id = int_at(result, 0, 0);
-	r->revision_id = int_at(result, 0, 1);
-	r->outcome = g_strdup(text_at(result, 0, 2));
-	r->at_once = (gint)CLAMP(int_at(result, 0, 3), 1, AXIS_CONVERSION_RUN_MAX_AT_ONCE);
-	r->cap_unit = (gint)int_at(result, 0, 4);
-	r->cap_seconds = int_at(result, 0, 5);
-	r->window_start = (gint)int_at(result, 0, 6);
-	r->window_end = (gint)int_at(result, 0, 7);
-	r->started_us = int_at(result, 0, 8);
-	r->started_by = g_strdup(text_at(result, 0, 9));
-	r->confirmed_by = g_strdup(text_at(result, 0, 10));
-	r->in_flight = int_at(result, 0, 11);
-	r->in_flight_trials = int_at(result, 0, 12);
-	r->current_unit = (gint)int_at(result, 0, 13);
-	return TRUE;
 }
 
 /* How many files the connected workers can take at once (heard from in the
@@ -720,6 +743,239 @@ give_back_stranded(
 	return TRUE;
 }
 
+/* Why the run cannot ask for anything now, whatever its files: conversion
+ * work held after a restart, storage read-only, or outside its hours.  NULL
+ * when none; @text then too. */
+static const gchar *
+blocked_now(
+	AxisConversionRuns  *self,
+	const Running       *run,
+	gint64               now,
+	gchar              **text
+){
+	*text = NULL;
+	if (axis_conversions_is_held(self->conversions, NULL)) {
+		*text = g_strdup("Conversion work has been paused since Axis started (Settings, \"Conversion work waits after a "
+			"restart\"): the run asks for nothing until a person presses Resume conversion work on the Conversions "
+			"page. It goes on by itself then.");
+		return "held";
+	}
+	if (axis_storage_is_read_only_mode(self->conversions->storage)) {
+		*text = g_strdup("Storage is read-only (Settings, \"Read-only storage\"): nothing is converted until an "
+			"administrator switches it off in Settings. The run goes on by itself then.");
+		return "read_only";
+	}
+	if (!axis_conversion_run_in_window(run->window_start, run->window_end, axis_conversion_run_minute_of_day(now))) {
+		g_autofree gchar *from = axis_conversion_run_clock_text(run->window_start);
+		g_autofree gchar *to = axis_conversion_run_clock_text(run->window_end);
+		g_autofree gchar *at = axis_conversion_run_clock_text(axis_conversion_run_minute_of_day(now));
+
+		*text = g_strdup_printf("It asks for files between %s and %s only (it is %s now); what is in flight finishes.",
+			from, to, at);
+		return "window";
+	}
+	return NULL;
+}
+
+/* The words for no connected worker. */
+static const gchar *
+no_worker_text(AxisConversionRuns *self)
+{
+	return axis_conversions_checks_where(self->conversions) == AXIS_CONVERSION_CHECKS_WORKER_ONLY ?
+		"No conversion worker is connected (heard from in the last minute, not paused, that can reach a disk). The "
+		"run waits and goes on by itself when one is: this server neither converts nor checks in a worker's place "
+		"(Settings, \"Where converted files are checked\" is \"Only on a worker\")." :
+		"No conversion worker is connected (heard from in the last minute, not paused, that can reach a disk). The "
+		"run waits and goes on by itself when one is; this server never converts in a worker's place.";
+}
+
+/*
+ * Whether an idle run can convert a file now: nothing holds it (the held
+ * work, read-only storage, its hours), a worker is connected, and a file
+ * that waits within its caps, and is not waiting to settle, is on a disk
+ * that is online, proved by a connected worker, and has room for it above
+ * its free-space floor (the figures gate 12 reads, as the storage last
+ * found them).  When not, *@code and *@text say why.
+ */
+static gboolean
+can_convert_now(
+	AxisConversionRuns  *self,
+	const Running       *run,
+	gint64               now,
+	const gchar        **code,
+	gchar              **text,
+	GError             **error
+){
+	g_autoptr(GPtrArray) frozen = g_ptr_array_new_with_free_func(frozen_free);
+	g_autoptr(AxisDbResult) heads = NULL;
+	g_autofree gchar *id = int_text(run->id);
+	g_autofree gchar *cap = int_text(run->cap_unit);
+	const gchar *params[2];
+	gint64 capacity = 0;
+	gint64 registered = 0;
+	guint i;
+
+	*code = blocked_now(self, run, now, text);
+	if (*code != NULL)
+		return TRUE;
+	if (!worker_capacity(self, &capacity, &registered, error))
+		return FALSE;
+	if (capacity <= 0) {
+		*code = "no_worker";
+		*text = g_strdup(no_worker_text(self));
+		return TRUE;
+	}
+	/* The file each disk would be asked for first. */
+	params[0] = id;
+	params[1] = cap;
+	if (!exec(self, "SELECT DISTINCT ON (coalesce(e.volume_id, 0)) coalesce(e.volume_id, 0), coalesce(e.file_id, 0),"
+	        " e.high FROM conversion_run_entry e WHERE e.run_id = $1::bigint AND e.state = 'waiting'"
+	        " AND ($2::integer < 0 OR e.unit_position <= $2::integer) AND (e.waits_until IS NULL OR e.waits_until <= now())"
+	        " ORDER BY coalesce(e.volume_id, 0), e.position", 2, params, &heads, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(heads); i++) {
+		gint64 volume = int_at(heads, i, 0);
+		g_autoptr(AxisVolumeInfo) info = NULL;
+		gboolean usable = FALSE;
+
+		/* A file no longer in the library: the step skips it, which is
+		 * something to do. */
+		if (int_at(heads, i, 1) <= 0)
+			return TRUE;
+		if (!volume_usable(self, volume, frozen, &usable, error))
+			return FALSE;
+		if (!usable)
+			continue;
+		info = axis_storage_get_volume(self->conversions->storage, volume);
+		if (info != NULL && info->has_space && info->available_bytes < (guint64)MAX(int_at(heads, i, 2), 0) +
+		    axis_conversion_space_floor(self->conversions, info->total_bytes)) {
+			g_autofree gchar *free_text = axis_size_format(info->available_bytes);
+			g_autofree gchar *line = g_strdup_printf("%s has %s free: too little for the next file and the free-space "
+				"floor; its files wait.", info->name, free_text);
+
+			freeze(frozen, volume, "full", line);
+			continue;
+		}
+		return TRUE;
+	}
+	*code = "volumes";
+	*text = frozen->len > 0 ? g_strdup_printf("Every file it has to convert now waits for its disk: %s The run goes "
+		"on by itself when one is back or has room.", ((Frozen *)g_ptr_array_index(frozen, 0))->text) :
+		g_strdup("Every file it has to convert waits to settle (an import or a step by hand on it, a file it replaced "
+		"in the recycle folder, its probe, or the time a new file is left alone): the run goes on by itself then.");
+	return TRUE;
+}
+
+/*
+ * The running run; else, when no run is running, the oldest run that waits
+ * (idle: a standing run, or one whose standing was switched off with files
+ * left) with files waiting within its caps that it can convert now, made
+ * running here.  An idle run that cannot convert now (its hours, no worker,
+ * its disks, the held work) stays idle, holding no place, and says why.  One
+ * statement when there is neither: an idle standing run with nothing to do
+ * costs the step nothing more.
+ */
+static gboolean
+load_running(
+	AxisConversionRuns  *self,
+	Running             *r,
+	gboolean            *found,
+	GError             **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	gint64 now = axis_conversion_run_now(self);
+	guint n;
+	guint row;
+
+	*found = FALSE;
+	memset(r, 0, sizeof(*r));
+	if (!exec(self, "SELECT r.id, r.revision_id, r.outcome, r.at_once, coalesce(r.cap_unit, -1),"
+	        " coalesce(r.cap_seconds, 0), coalesce(r.window_start, -1), coalesce(r.window_end, -1),"
+	        " coalesce((extract(epoch FROM r.started_at) * 1000000)::bigint, 0), r.started_by, r.confirmed_by,"
+	        " (SELECT count(*) FROM conversion_run_entry e WHERE e.run_id = r.id AND e.state = 'asked'),"
+	        " (SELECT count(*) FROM conversion_run_entry e WHERE e.run_id = r.id AND e.state = 'asked'"
+	        "  AND e.outcome = 'trial'), coalesce(r.current_unit, 0), r.standing, r.state,"
+	        " r.standing OR r.standing_off_by IS NOT NULL"
+	        " FROM conversion_run r WHERE r.state = 'running'"
+	        "  OR (r.state = 'idle' AND NOT EXISTS (SELECT 1 FROM conversion_run x WHERE x.state = 'running')"
+	        "   AND EXISTS (SELECT 1 FROM conversion_run_entry e WHERE e.run_id = r.id AND e.state = 'waiting'"
+	        "    AND (r.cap_unit IS NULL OR e.unit_position <= r.cap_unit)"
+	        "    AND (e.waits_until IS NULL OR e.waits_until <= now())))"
+	        " ORDER BY (r.state = 'running') DESC, r.id LIMIT 8", 0, NULL, &result, error))
+		return FALSE;
+	n = axis_db_result_get_n_rows(result);
+	for (row = 0; row < n; row++) {
+		r->id = int_at(result, row, 0);
+		r->revision_id = int_at(result, row, 1);
+		g_clear_pointer(&r->outcome, g_free);
+		r->outcome = g_strdup(text_at(result, row, 2));
+		r->at_once = (gint)CLAMP(int_at(result, row, 3), 1, AXIS_CONVERSION_RUN_MAX_AT_ONCE);
+		r->cap_unit = (gint)int_at(result, row, 4);
+		r->cap_seconds = int_at(result, row, 5);
+		r->window_start = (gint)int_at(result, row, 6);
+		r->window_end = (gint)int_at(result, row, 7);
+		r->started_us = int_at(result, row, 8);
+		g_clear_pointer(&r->started_by, g_free);
+		r->started_by = g_strdup(text_at(result, row, 9));
+		g_clear_pointer(&r->confirmed_by, g_free);
+		r->confirmed_by = g_strdup(text_at(result, row, 10));
+		r->in_flight = int_at(result, row, 11);
+		r->in_flight_trials = int_at(result, row, 12);
+		r->current_unit = (gint)int_at(result, row, 13);
+		r->standing = FALSE;
+		axis_db_result_get_boolean(result, row, 14, &r->standing);
+		r->stood = FALSE;
+		axis_db_result_get_boolean(result, row, 16, &r->stood);
+		if (g_strcmp0(text_at(result, row, 15), "idle") == 0) {
+			g_autoptr(AxisDbResult) woken = NULL;
+			g_autoptr(GError) local = NULL;
+			g_autofree gchar *id = int_text(r->id);
+			g_autofree gchar *text = NULL;
+			const gchar *code = NULL;
+			const gchar *params[3];
+
+			/* Woken only to convert: one that would only wait stays idle,
+			 * and says why. */
+			if (!can_convert_now(self, r, now, &code, &text, error))
+				return FALSE;
+			if (code != NULL) {
+				g_autofree gchar *clean = axis_library_text_clean(text, 2000);
+
+				params[0] = id;
+				params[1] = code;
+				params[2] = clean;
+				if (!exec(self, "UPDATE conversion_run SET wait_code = $2, wait_text = $3,"
+				        " wait_since = CASE WHEN wait_code IS DISTINCT FROM $2::text THEN now() ELSE wait_since END"
+				        " WHERE id = $1::bigint AND state = 'idle' AND (wait_code IS DISTINCT FROM $2::text"
+				        "  OR wait_text IS DISTINCT FROM $3::text)", 3, params, NULL, error))
+					return FALSE;
+				continue;
+			}
+			/* Running again, unless another run started meanwhile (one
+			 * run runs at a time: the database's index says so too, and a
+			 * run that lost the race waits for the next step). */
+			params[0] = id;
+			if (!exec(self, "UPDATE conversion_run SET state = 'running', wait_code = NULL, wait_text = NULL,"
+			        " wait_since = NULL, updated_at = now() WHERE id = $1::bigint AND state = 'idle'"
+			        " AND NOT EXISTS (SELECT 1 FROM conversion_run x WHERE x.state = 'running') RETURNING id", 1, params,
+			        &woken, &local)) {
+				if (!g_error_matches(local, AXIS_DB_ERROR, AXIS_DB_ERROR_UNIQUE_VIOLATION)) {
+					g_propagate_error(error, g_steal_pointer(&local));
+					return FALSE;
+				}
+				break;
+			}
+			if (axis_db_result_get_n_rows(woken) != 1)
+				break;
+			g_message("conversion runs: run %s has files it can convert now in its list, and runs again", id);
+		}
+		*found = TRUE;
+		return TRUE;
+	}
+	running_clear(r);
+	return TRUE;
+}
+
 /* The volume waits as this step found them. */
 static gboolean
 write_waits(
@@ -783,6 +1039,7 @@ typedef enum
 	ASK_ASKED,	/* a conversion was asked for */
 	ASK_SKIPPED,	/* the file is skipped; go on */
 	ASK_FROZEN,	/* its volume's files wait; go on with others */
+	ASK_SETTLING,	/* the file waits to settle; go on with others */
 	ASK_STOP	/* the run waits or paused: no more this step */
 } AskOutcome;
 
@@ -829,7 +1086,8 @@ ask_one(
 	 * choice covers this file (it was kept when it was listed, or added),
 	 * and who confirmed that its original is replaced when it was added to
 	 * a run that replaces originals. */
-	if (!exec(self, "UPDATE conversion_run_entry e SET state = 'asked', outcome = $3, asked_at = now()"
+	if (!exec(self, "UPDATE conversion_run_entry e SET state = 'asked', outcome = $3, asked_at = now(),"
+	        " reason_code = NULL, reason_text = NULL, waits_until = NULL"
 	        " FROM conversion_run r WHERE e.id = $1::bigint AND e.run_id = $2::bigint AND e.state = 'waiting'"
 	        " AND r.id = e.run_id AND r.state = 'running'"
 	        " RETURNING e.id, CASE WHEN r.convert_kept AND e.convert_kept THEN r.convert_kept_by END, e.confirmed_by", 3,
@@ -877,6 +1135,28 @@ ask_one(
 			return ASK_STOP;
 		g_propagate_error(error, g_steal_pointer(&local));
 		return ASK_STOP;
+	}
+	/* A file of a run that stands (or stood) that has not settled, checked
+	 * again as it is handed out (its import or a step by hand open, a file
+	 * it replaced in the recycle folder, its probe, identification, another
+	 * conversion of it, its quiet period): it waits, saying why, and is
+	 * asked for again later; the run goes on with others. */
+	if (run->stood && (g_strcmp0(gate, "settling") == 0 || g_strcmp0(gate, "in_flight") == 0)) {
+		g_autofree gchar *clean = axis_library_text_clean(local->message, 2000);
+		g_autofree gchar *again = int_text(AXIS_CONVERSION_RUN_PICKUP_INTERVAL_S);
+		const gchar *more[4];
+
+		if (!unask(self, entry_id, NULL, NULL, error))
+			return ASK_STOP;
+		more[0] = id;
+		more[1] = g_strcmp0(gate, "in_flight") == 0 ? "settle_in_flight" : "settle";
+		more[2] = clean;
+		more[3] = again;
+		if (!exec(self, "UPDATE conversion_run_entry SET reason_code = $2, reason_text = $3,"
+		        " waits_until = now() + $4::integer * interval '1 second' WHERE id = $1::bigint AND state = 'waiting'", 4,
+		        more, NULL, error))
+			return ASK_STOP;
+		return ASK_SETTLING;
 	}
 	if (g_strcmp0(gate, "read_only") == 0) {
 		if (!unask(self, entry_id, NULL, NULL, error) ||
@@ -959,6 +1239,7 @@ ask(
 		        " AND ($2::integer < 0 OR e.unit_position <= $2::integer)"
 		        " AND NOT (coalesce(e.volume_id, 0) = ANY ($3::bigint[]))"
 		        " AND ($4::integer <= 0 OR e.unit_position = $4::integer)"
+		        " AND (e.waits_until IS NULL OR e.waits_until <= now())"
 		        " ORDER BY e.position LIMIT " G_STRINGIFY(CANDIDATES), 4, params, &rows, error))
 			return FALSE;
 		n = axis_db_result_get_n_rows(rows);
@@ -1017,6 +1298,7 @@ ask(
 					report->skipped++;
 				break;
 			case ASK_FROZEN:
+			case ASK_SETTLING:
 				break;
 			default:
 				*stopped = TRUE;
@@ -1091,27 +1373,17 @@ step_running(
 		}
 		goto out;
 	}
-	/* Conversion work held after a restart. */
-	if (axis_conversions_is_held(self->conversions, NULL)) {
-		ok = set_wait(self, run.id, "held", "Conversion work has been paused since Axis started (Settings, \"Conversion work waits after a restart\"): "
-			"the run asks for nothing until a person presses Resume conversion work on the Conversions page. It goes "
-			"on by itself then.", error);
-		goto out;
-	}
-	if (axis_storage_is_read_only_mode(self->conversions->storage)) {
-		ok = set_wait(self, run.id, "read_only", "Storage is read-only (Settings, \"Read-only storage\"): nothing is converted until "
-			"an administrator switches it off in Settings. The run goes on by itself then.", error);
-		goto out;
-	}
-	if (!axis_conversion_run_in_window(run.window_start, run.window_end, axis_conversion_run_minute_of_day(now))) {
-		g_autofree gchar *from = axis_conversion_run_clock_text(run.window_start);
-		g_autofree gchar *to = axis_conversion_run_clock_text(run.window_end);
-		g_autofree gchar *at = axis_conversion_run_clock_text(axis_conversion_run_minute_of_day(now));
-		g_autofree gchar *text = g_strdup_printf("It asks for files between %s and %s only (it is %s now); what is in "
-			"flight finishes.", from, to, at);
+	/* Conversion work held after a restart, storage read-only, outside its
+	 * hours: it waits (a standing run with nothing in flight, idle). */
+	{
+		g_autofree gchar *text = NULL;
+		const gchar *code = blocked_now(self, &run, now, &text);
 
-		ok = set_wait(self, run.id, "window", text, error);
-		goto out;
+		if (code != NULL) {
+			ok = run.standing && run.in_flight <= 0 ? rest(self, run.id, code, text, error) :
+				set_wait(self, run.id, code, text, error);
+			goto out;
+		}
 	}
 
 	/* What its version allows now. */
@@ -1162,14 +1434,8 @@ step_running(
 	if (!worker_capacity(self, &capacity, &registered, error))
 		goto out;
 	if (capacity <= 0) {
-		const gchar *text = axis_conversions_checks_where(self->conversions) == AXIS_CONVERSION_CHECKS_WORKER_ONLY ?
-			"No conversion worker is connected (heard from in the last minute, not paused, that can reach a disk). The "
-			"run waits and goes on by itself when one is: this server neither converts nor checks in a worker's place "
-			"(Settings, \"Where converted files are checked\" is \"Only on a worker\")." :
-			"No conversion worker is connected (heard from in the last minute, not paused, that can reach a disk). The "
-			"run waits and goes on by itself when one is; this server never converts in a worker's place.";
-
-		ok = set_wait(self, run.id, "no_worker", text, error);
+		ok = run.standing && run.in_flight <= 0 ? rest(self, run.id, "no_worker", no_worker_text(self), error) :
+			set_wait(self, run.id, "no_worker", no_worker_text(self), error);
 		goto out;
 	}
 	/* The estimates, which the gates decide eligibility from. */
@@ -1218,18 +1484,41 @@ step_running(
 		params[0] = id;
 		params[1] = cap;
 		if (!exec(self, "SELECT count(*) FILTER (WHERE e.state = 'waiting' AND ($2::integer < 0"
-		        "  OR e.unit_position <= $2::integer)), count(*) FILTER (WHERE e.state = 'asked')"
+		        "  OR e.unit_position <= $2::integer)), count(*) FILTER (WHERE e.state = 'asked'),"
+		        " count(*) FILTER (WHERE e.state = 'waiting' AND ($2::integer < 0 OR e.unit_position <= $2::integer)"
+		        "  AND e.waits_until > now())"
 		        " FROM conversion_run_entry e WHERE e.run_id = $1::bigint", 2, params, &left, error))
 			goto out;
 	}
 	if (int_at(left, 0, 0) == 0 && int_at(left, 0, 1) == 0) {
-		ok = finish_run(self, run.id, run.cap_unit >= 0 ? "Every file within its caps is done or was skipped." :
-			"Every file of the list is done or was skipped.", error);
+		/* A standing run waits for new files, until its caps are reached: a
+		 * file added later would be beyond them. */
+		if (run.standing && run.cap_unit < 0) {
+			ok = go_idle(self, run.id, error);
+			goto out;
+		}
+		ok = finish_run(self, run.id, run.cap_unit >= 0 ? (run.standing ? "Every file within its caps is done or was "
+			"skipped. A standing run ends when its caps are reached: a file added later would be beyond them." :
+			"Every file within its caps is done or was skipped.") : "Every file of the list is done or was skipped.",
+			error);
 		goto out;
 	}
-	if (frozen->len > 0 && int_at(left, 0, 1) == 0) {
-		ok = set_wait(self, run.id, "volumes", "Every file left waits for its disk (below): the run goes on by itself "
-			"when one is back or has room.", error);
+	/* Nothing in flight, and every file left waits for its disk or to
+	 * settle: the run waits (a standing run, idle). */
+	if ((frozen->len > 0 || int_at(left, 0, 2) > 0) && int_at(left, 0, 1) == 0) {
+		g_autofree gchar *text = NULL;
+		const gchar *code = frozen->len > 0 ? "volumes" : "settling";
+
+		if (frozen->len > 0)
+			text = g_strdup_printf("Every file left waits for its disk (below)%s: the run goes on by itself when one is "
+				"back or has room.", int_at(left, 0, 2) > 0 ? ", or to settle" : "");
+		else
+			text = g_strdup_printf("%" G_GINT64_FORMAT " file%s left wait%s to settle before %s converted (an import or "
+				"a step by hand on it, a file it replaced in the recycle folder, its probe, another conversion of it, or "
+				"the time a new file is left alone; each says which): the run goes on by itself then.",
+				int_at(left, 0, 2), int_at(left, 0, 2) == 1 ? "" : "s", int_at(left, 0, 2) == 1 ? "s" : "",
+				int_at(left, 0, 2) == 1 ? "it is" : "they are");
+		ok = run.standing ? rest(self, run.id, code, text, error) : set_wait(self, run.id, code, text, error);
 		goto out;
 	}
 	ok = set_wait(self, run.id, NULL, NULL, error);

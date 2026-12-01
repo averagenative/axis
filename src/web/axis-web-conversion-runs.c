@@ -32,6 +32,8 @@
 #define MAX_PENDING 32
 #define RUNS_LIMIT 50
 #define RECENT 20
+/* The files of a run held for a person shown on its page at most. */
+#define HELD_PAGE 500
 #define STATUS_POLL "every 15s"
 
 struct _AxisWebRuns
@@ -224,7 +226,8 @@ state_badge(const gchar *state)
 {
 	const gchar *css = g_strcmp0(state, "finished") == 0 ? "badge-succeeded" :
 		g_strcmp0(state, "failed") == 0 ? "badge-failed" : g_strcmp0(state, "cancelled") == 0 ? "badge-note" :
-		g_strcmp0(state, "paused") == 0 || g_strcmp0(state, "ready") == 0 ? "badge-warn" : "badge-running";
+		g_strcmp0(state, "paused") == 0 || g_strcmp0(state, "ready") == 0 ? "badge-warn" :
+		g_strcmp0(state, "idle") == 0 ? "badge-note" : "badge-running";
 
 	return axis_web_browser_badge(axis_conversion_run_state_label(state), css);
 }
@@ -363,6 +366,12 @@ done_text(const gchar *key)
 		return "The limits are saved.";
 	if (g_strcmp0(key, "removed") == 0)
 		return "Taken out of the list.";
+	if (g_strcmp0(key, "standing_off") == 0)
+		return "Standing is switched off: the run takes no new file from now on. It converts the files that wait in its "
+			"list, and ends when its list is done.";
+	if (g_strcmp0(key, "confirmed") == 0)
+		return "The new files are confirmed: the run converts them in turn, each replacing its original once every check "
+			"passes.";
 	if (g_strcmp0(key, "kept") == 0)
 		return "The files Axis keeps are being added to the list (this page follows it): each is listed, or left out "
 			"for another reason of its own. A file that is no longer in the library is not added, so fewer can be "
@@ -536,7 +545,15 @@ list_done(
 			HtmxTr *row = htmx_tr_new();
 
 			ADD(row, cell_node(link_text(href, name)));
-			ADD(row, cell_node(state_badge(r->state)));
+			if (r->standing) {
+				HtmxSpan *state = htmx_span_new();
+
+				ADD(state, state_badge(r->state));
+				ADD(state, htmx_small_new_with_text(" Standing"));
+				ADD(row, cell_node(HTMX_NODE(state)));
+			} else {
+				ADD(row, cell_node(state_badge(r->state)));
+			}
 			ADD(row, cell_text(profile));
 			ADD(row, cell_text(g_strcmp0(r->outcome, "replace") == 0 ? "Replaces originals" : "Trials"));
 			ADD(row, cell_text(done));
@@ -690,6 +707,16 @@ corrected_text(const AxisConversionRunInfo *info)
 		info->files, AXIS_CONVERSION_RUN_CORRECTION_FLOOR);
 }
 
+#define STANDING_LABEL "Keep this run standing: convert the files that arrive later too"
+#define STANDING_HELP "A standing run does not end when its list is done. It waits, and takes each movie or episode " \
+	"that arrives later in the library folders it looks at now (not in a folder added later), imported by Axis or " \
+	"found by a scan, decided by the same rules as its list: once its import and any step by hand on it are over, no " \
+	"file it replaced can still be put back, and it has been in the library for the time Settings give (\"Before a " \
+	"standing run takes a new file, wait\", two days by default). When many files arrive at once, it waits for you " \
+	"to read them. A standing run needs a proven profile version and replaces originals once you start it. One " \
+	"standing run takes the new files of each kind of library folder (movie, TV, other). You can switch standing " \
+	"off on the run's page at any time; you cannot switch it on later."
+
 static HtmxResponse *
 plan_done(
 	AxisWebRuns *self,
@@ -830,6 +857,12 @@ plan_done(
 		"made: a series is always converted whole, in episode order. To try another order, plan the run again."));
 	ADD(form, set);
 
+	/* Off unless ticked: the run ends when its list is done. */
+	set = fieldset("Files that arrive later");
+	ADD(set, axis_web_storage_checkbox("run-standing", STANDING_LABEL, "standing", FALSE));
+	ADD(set, axis_web_storage_text("help", STANDING_HELP));
+	ADD(form, set);
+
 	ADD(form, axis_web_auth_button("Make the list", "button-primary"));
 	ADD(card, form);
 	ADD(content, card);
@@ -853,6 +886,7 @@ typedef struct
 	gint64                  revision_id;
 	gboolean                convert_kept;	/* the tick "Also convert files Axis keeps" */
 	AxisConversionRunOrder  order;
+	gboolean                standing;	/* the tick "Keep this run standing" */
 	gchar                  *user;
 	gint64                  run_id;
 	gboolean                created;
@@ -878,9 +912,9 @@ create_run(
 ){
 	CreateWork *work = data;
 
-	axis_conversion_runs_create_full(self->runs, work->scope, (const gint64 *)work->roots->data, work->roots->len,
-		work->title_id, work->revision_id, work->convert_kept, work->order, work->user, &work->run_id, &work->created,
-		&work->error);
+	axis_conversion_runs_plan(self->runs, work->scope, (const gint64 *)work->roots->data, work->roots->len,
+		work->title_id, work->revision_id, work->convert_kept, work->order, work->standing, work->user, &work->run_id,
+		&work->created, &work->error);
 }
 
 static HtmxResponse *
@@ -899,9 +933,9 @@ create_done(
 		location = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT, work->run_id);
 		return axis_web_place_redirect(request, location, "exists", "run-controls");
 	}
-	axis_web_storage_audit(request, "conversion run %" G_GINT64_FORMAT " made, ordered: %s%s", work->run_id,
+	axis_web_storage_audit(request, "conversion run %" G_GINT64_FORMAT " made, ordered: %s%s%s", work->run_id,
 		axis_conversion_run_order_to_string(work->order),
-		work->convert_kept ? ", also converting the files Axis keeps" : "");
+		work->convert_kept ? ", also converting the files Axis keeps" : "", work->standing ? ", standing" : "");
 	location = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT "?done=created", work->run_id);
 	return axis_web_auth_redirect(request, location);
 }
@@ -963,6 +997,7 @@ handle_create(
 	}
 	/* Only an explicit tick: anything else is no choice. */
 	work->convert_kept = axis_web_storage_form_yes(request, "convert_kept");
+	work->standing = axis_web_storage_form_yes(request, "standing");
 	/* No order is the default; one that is none of the three is refused. */
 	{
 		const gchar *order = htmx_request_get_form_value(request, "order");
@@ -990,6 +1025,8 @@ typedef struct
 	GPtrArray             *reasons;
 	GPtrArray             *in_flight;
 	GPtrArray             *recent;
+	GPtrArray             *held;	/* the files a run held for a person waits for */
+	gboolean               held_more;
 	AxisConversionRunProjection *projection;
 	GError                *error;
 } RunWork;
@@ -1004,6 +1041,7 @@ run_work_free(gpointer data)
 	g_clear_pointer(&work->reasons, g_ptr_array_unref);
 	g_clear_pointer(&work->in_flight, g_ptr_array_unref);
 	g_clear_pointer(&work->recent, g_ptr_array_unref);
+	g_clear_pointer(&work->held, g_ptr_array_unref);
 	axis_conversion_run_projection_free(work->projection);
 	g_clear_error(&work->error);
 	g_free(work);
@@ -1028,6 +1066,10 @@ run_read(
 	if (!axis_conversion_runs_reasons(self->runs, work->id, &work->reasons, &work->error))
 		return;
 	if (!axis_conversion_runs_recent(self->runs, work->id, RECENT, &work->recent, &work->error))
+		return;
+	/* Held for the files one look found at once: they are read here. */
+	if (work->info->held_from > 0 && !axis_conversion_runs_held(self->runs, work->id, HELD_PAGE, &work->held,
+	        &work->held_more, &work->error))
 		return;
 	axis_conversion_runs_projection(self->runs, work->id, &work->projection, &work->error);
 }
@@ -1097,6 +1139,115 @@ saved_bar(const AxisConversionRunInfo *info)
 	return axis_web_conversions_bar((gdouble)percent, 100.0, text);
 }
 
+/* A standing run: what it waits for, its last look for new files, what it
+ * took since its list was made, and the library folders it does not cover.
+ * A run whose standing was switched off with files left, idle until it can
+ * convert them, says what it waits for too. */
+static void
+standing_facts(
+	HtmxNode                    *card,
+	HtmxNode                    *facts,
+	const AxisConversionRunInfo *info
+){
+	gboolean idle = g_strcmp0(info->state, "idle") == 0;
+	gboolean live = idle || g_strcmp0(info->state, "running") == 0 || g_strcmp0(info->state, "paused") == 0;
+
+	if (idle && info->waiting_in > 0) {
+		g_autofree gchar *files = g_strdup_printf("%" G_GINT64_FORMAT " file%s wait%s to be converted", info->waiting_in,
+			info->waiting_in == 1 ? "" : "s", info->waiting_in == 1 ? "s" : "");
+		g_autofree gchar *text = info->other_running > 0 ? g_strdup_printf("%s: conversion run %" G_GINT64_FORMAT " is "
+			"running, and this one goes on by itself when that one is done or paused.", files, info->other_running) :
+			info->wait_text != NULL ? g_strdup_printf("%s, and the run waits without holding the place of the one "
+			"run that converts: %s", files, info->wait_text) : g_strdup_printf("%s: the run goes on by itself within a "
+			"minute.", files);
+
+		ADD(card, axis_web_storage_text("notice", text));
+	} else if (idle && info->standing) {
+		ADD(card, axis_web_storage_text("notice", "Waiting for new files: every file of its list is done or was "
+			"skipped. The run takes the files that arrive in its library folders and converts them in turn; until then "
+			"it asks a worker for nothing."));
+	}
+	if (!info->standing || !live)
+		return;
+	if (info->looked_us <= 0) {
+		axis_web_browser_fact(facts, "New files", "Not looked for yet: the run looks every 15 minutes once it is started, "
+			"and after each import.");
+	} else {
+		g_autofree gchar *when = axis_web_format_time(info->looked_us, "");
+		g_autofree gchar *until = info->quiet_until_us > 0 ? axis_web_format_time(info->quiet_until_us, "") : NULL;
+		g_autofree gchar *quiet = info->looked_quiet > 0 ? g_strdup_printf("; %" G_GINT64_FORMAT " wait%s for the time a "
+			"new file is left alone after it arrives%s%s", info->looked_quiet, info->looked_quiet == 1 ? "s" : "",
+			until != NULL ? " (the first can be taken from " : "", until != NULL ? until : "") : g_strdup("");
+		g_autofree gchar *held = info->looked_held > 0 ? g_strdup_printf("; %" G_GINT64_FORMAT " wait%s for an import or "
+			"a step by hand to be over, for a file it replaced to leave the recycle folder, for another conversion of "
+			"%s to end, or to be probed or identified", info->looked_held, info->looked_held == 1 ? "s" : "",
+			info->looked_held == 1 ? "it" : "them") : g_strdup("");
+		g_autofree gchar *text = g_strdup_printf("Last looked %s: %" G_GINT64_FORMAT " added to the list%s%s%s.", when,
+			info->looked_added, quiet, until != NULL && info->looked_quiet > 0 ? ")" : "", held);
+
+		axis_web_browser_fact(facts, "New files", text);
+	}
+	{
+		g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT " file%s added since its list was made, %"
+			G_GINT64_FORMAT " of them converted", info->added, info->added == 1 ? "" : "s", info->added_done);
+
+		axis_web_browser_fact(facts, "Taken in later", text);
+	}
+	/* A library folder added after the run was planned is not taken whole,
+	 * unread. */
+	if (info->uncovered != NULL) {
+		g_autofree gchar *text = g_strdup_printf("%s: added after this run was planned, so it takes none of their files "
+			"(no one has read a list of them). A new run is planned for them: Plan a run, with the library folders "
+			"ticked.", info->uncovered);
+
+		axis_web_browser_fact(facts, "Library folders it does not cover", text);
+	}
+}
+
+static HtmxNode *
+entries_table(
+	HtmxRequest                 *request,
+	const AxisConversionRunInfo *info,
+	GPtrArray                   *entries,
+	const gchar                 *kind,
+	gboolean                     removable,
+	AxisWebNotice               *placed
+);
+
+/* The files one look found at once, which a run held for a person waits
+ * for: listed, each with Take out, and one button that confirms them. */
+static HtmxNode *
+held_card(
+	HtmxRequest                 *request,
+	const AxisConversionRunInfo *info,
+	GPtrArray                   *held,
+	gboolean                     more,
+	AxisWebNotice               *placed
+){
+	HtmxNode *card = axis_web_storage_card("New files to read before they are converted");
+	g_autofree gchar *action = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT "/confirm-added", info->id);
+	HtmxNode *form = axis_web_auth_post_form(request, action);
+	g_autofree gchar *label = g_strdup_printf("Convert %s, replacing %s", held->len == 1 ? "this file" : "these files",
+		held->len == 1 ? "its original" : "their originals");
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "run-held");
+	axis_web_notice_put(placed, card, "run-held");
+	ADD(card, axis_web_storage_text("help", "One look found these files at once, more than Settings let a standing run "
+		"take unread (\"Hold new files for a person when more arrive at once than\"). Nothing of the run is converted "
+		"until you confirm them: take out what you do not want converted, then confirm the rest. Each replaces its "
+		"original once every check passes."));
+	if (more) {
+		g_autofree gchar *text = g_strdup_printf("The first %u are shown; the others are in the list below, after every "
+			"file there was.", held->len);
+
+		ADD(card, axis_web_storage_text("notice", text));
+	}
+	ADD(card, entries_table(request, info, held, "conversion-run-held", TRUE, placed));
+	ADD(form, axis_web_auth_button(label, "button-danger"));
+	ADD(card, form);
+	return card;
+}
+
 /* Where the run is and why: the block the page polls. */
 static HtmxNode *
 status_block(
@@ -1122,7 +1273,8 @@ status_block(
 	/* A run that is on but asks for nothing now (conversion work is paused,
 	 * no worker, outside its hours) is waiting, not running: the reason is
 	 * in the notice above the bar. */
-	if (g_strcmp0(info->state, "running") == 0 && info->wait_text != NULL)
+	if ((g_strcmp0(info->state, "running") == 0 && info->wait_text != NULL) ||
+	    (g_strcmp0(info->state, "idle") == 0 && info->waiting_in > 0))
 		axis_web_browser_fact_node(facts, "State", axis_web_browser_badge("Waiting", "badge-warn"));
 	else
 		axis_web_browser_fact_node(facts, "State", state_badge(info->state));
@@ -1139,8 +1291,8 @@ status_block(
 	if (g_strcmp0(info->state, "failed") != 0 && g_strcmp0(info->state, "listing") != 0 && info->list_text != NULL)
 		ADD(card, axis_web_storage_text("notice notice-error", info->list_text));
 	if (g_strcmp0(info->state, "paused") == 0 && info->pause_text != NULL) {
-		g_autofree gchar *text = g_strcmp0(info->pause_code, "person") == 0 ? g_strdup(info->pause_text) :
-			g_strdup_printf("The run paused itself. %s", info->pause_text);
+		g_autofree gchar *text = g_strcmp0(info->pause_code, "person") == 0 || g_strcmp0(info->pause_code, "added") == 0 ?
+			g_strdup(info->pause_text) : g_strdup_printf("The run paused itself. %s", info->pause_text);
 
 		ADD(card, axis_web_storage_text("notice notice-warning", text));
 		/* Where the verdict, its devices and the acceptance of unknown are. */
@@ -1155,6 +1307,7 @@ status_block(
 	if ((g_strcmp0(info->state, "finished") == 0 || g_strcmp0(info->state, "cancelled") == 0) &&
 	    info->finish_text != NULL)
 		axis_web_browser_fact(facts, "How it ended", info->finish_text);
+	standing_facts(card, facts, info);
 	if (listed > 0 || info->done > 0) {
 		g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT " of %" G_GINT64_FORMAT " files done; %"
 			G_GINT64_FORMAT " skipped, %" G_GINT64_FORMAT " failed, %" G_GINT64_FORMAT " waiting%s", info->done, listed,
@@ -1265,6 +1418,22 @@ what_card(
 			"over from Radarr or Sonarr are not kept, and are listed like any other.");
 	}
 	axis_web_browser_fact(facts, "Order of the list", order_help(info->order));
+	if (info->standing) {
+		g_autofree gchar *wait = info->quiet_s > 0 ? duration_text(info->quiet_s) : NULL;
+		g_autofree gchar *text = g_strdup_printf("Standing: it takes the movies and episodes that arrive in its library "
+			"folders after its list was made, decided by the same rules, once each has settled%s%s%s; and when its list "
+			"is done it waits for them rather than finish. New files go after every file there is.",
+			wait != NULL ? " and has been in the library for " : "", wait != NULL ? wait : "",
+			wait != NULL ? " (Settings, \"Before a standing run takes a new file, wait\")" : "");
+
+		axis_web_browser_fact(facts, "Files that arrive later", text);
+	} else if (info->standing_off_by != NULL) {
+		g_autofree gchar *when = axis_web_format_time(info->standing_off_us, "");
+		g_autofree gchar *text = g_strdup_printf("Not taken: standing was switched off by %s, %s. The run ends when its "
+			"list is done.", info->standing_off_by, when);
+
+		axis_web_browser_fact(facts, "Files that arrive later", text);
+	}
 	axis_web_browser_fact(facts, "Made by", who);
 	if (info->started_by != NULL) {
 		g_autofree gchar *when = axis_web_format_time(info->started_us, "");
@@ -1381,21 +1550,29 @@ controls_card(
 	gboolean ready = g_strcmp0(info->state, "ready") == 0;
 	gboolean running = g_strcmp0(info->state, "running") == 0;
 	gboolean paused = g_strcmp0(info->state, "paused") == 0;
+	gboolean idle = g_strcmp0(info->state, "idle") == 0;
 	gboolean may_replace = info->proven && info->current;
 
 	htmx_element_set_id(HTMX_ELEMENT(card), "run-controls");
 	axis_web_notice_put(placed, card, "run-controls");
 	if (ready) {
 		g_autofree gchar *action = g_strdup_printf("%s/start", base);
-		HtmxNode *form = axis_web_auth_post_form(request, action);
 
 		ADD(card, axis_web_storage_text("help", "Look at the list below first: take out what you do not want converted, "
 			"or cap it. Then start the run."));
-		ADD(form, axis_web_auth_hidden("outcome", "trial"));
-		ADD(form, axis_web_storage_text("help", "Trials: each file is converted and checked, and the converted file is "
-			"kept aside in its disk's work area to be played. The library is not touched."));
-		ADD(form, axis_web_auth_button("Start with trials", "button-primary"));
-		ADD(card, form);
+		/* A standing run replaces originals, or does not start. */
+		if (!info->standing) {
+			HtmxNode *form = axis_web_auth_post_form(request, action);
+
+			ADD(form, axis_web_auth_hidden("outcome", "trial"));
+			ADD(form, axis_web_storage_text("help", "Trials: each file is converted and checked, and the converted file is "
+				"kept aside in its disk's work area to be played. The library is not touched."));
+			ADD(form, axis_web_auth_button("Start with trials", "button-primary"));
+			ADD(card, form);
+		} else {
+			ADD(card, axis_web_storage_text("help", "A standing run replaces originals: the files that arrive later are "
+				"converted with no one looking at them first. To make trials with this list, switch standing off below."));
+		}
 		if (may_replace) {
 			HtmxNode *replace = axis_web_auth_post_form(request, action);
 
@@ -1413,12 +1590,16 @@ controls_card(
 				"prove it."));
 		}
 	}
-	if (running || paused) {
+	if (running || paused || idle) {
 		g_autofree gchar *pause = g_strdup_printf("%s/pause", base);
 		g_autofree gchar *resume = g_strdup_printf("%s/resume", base);
 
-		if (running) {
+		if (running || idle) {
 			ADD(card, small_post(request, pause, "Pause the run", NULL));
+		} else if (g_strcmp0(info->pause_code, "added") == 0) {
+			/* Held for files found at once: confirmed above, not resumed. */
+			ADD(card, axis_web_storage_text("help", "The run goes on once you confirm the new files above, or take them "
+				"all out."));
 		} else if (g_strcmp0(info->outcome, "replace") == 0 && info->waiting_in > 0) {
 			/* What resuming does to the library, in numbers: the files that
 			 * wait within its caps, each replaced once every check passes. */
@@ -1452,12 +1633,20 @@ controls_card(
 		ADD(form, axis_web_auth_button("Replace originals from now on", "button-danger"));
 		ADD(card, form);
 	}
-	if (ready || running || paused || g_strcmp0(info->state, "listing") == 0) {
+	if (info->standing && (ready || running || paused || idle || g_strcmp0(info->state, "listing") == 0)) {
+		g_autofree gchar *off = g_strdup_printf("%s/stop-standing", base);
+
+		ADD(card, axis_web_storage_text("help", "Switch standing off: the run takes no new file from now on, and ends when "
+			"its list is done, as any run. The files that wait in its list now are still converted first (a run that "
+			"waits with files left goes on to convert them, then ends). It cannot be switched on again."));
+		ADD(card, small_post(request, off, "Switch standing off", NULL));
+	}
+	if (ready || running || paused || idle || g_strcmp0(info->state, "listing") == 0) {
 		g_autofree gchar *cancel = g_strdup_printf("%s/cancel", base);
 
 		ADD(card, small_post(request, cancel, "Cancel the run", "button-danger"));
 	}
-	if (ready || running || paused)
+	if (ready || running || paused || idle)
 		ADD(card, limits_form(request, info));
 	return card;
 }
@@ -1494,7 +1683,7 @@ units_card(
 	};
 	HtmxNode *card = axis_web_storage_card("Movies and series in this run");
 	gboolean changeable = g_strcmp0(info->state, "ready") == 0 || g_strcmp0(info->state, "running") == 0 ||
-		g_strcmp0(info->state, "paused") == 0;
+		g_strcmp0(info->state, "paused") == 0 || g_strcmp0(info->state, "idle") == 0;
 	guint i;
 
 	if (g_strcmp0(info->state, "listing") == 0) {
@@ -1805,8 +1994,12 @@ reasons_card(
 		} else if (g_strcmp0(r->reason, "kept") == 0 && !info->convert_kept && info->asked > 0) {
 			ADD(row, cell_text("You can add these files once nothing of the run is in flight."));
 		} else if (g_strcmp0(r->reason, "kept") == 0 && !info->convert_kept &&
-		    g_strcmp0(info->state, "running") == 0) {
+		    (g_strcmp0(info->state, "running") == 0 || g_strcmp0(info->state, "idle") == 0)) {
 			ADD(row, cell_text("Pause the run to add these files."));
+		} else if (g_strcmp0(r->reason, "kept") == 0 && info->convert_kept && info->standing) {
+			/* The choice covers the files kept when it was made. */
+			ADD(row, cell_text("A standing run leaves out the files kept by hand that arrive after its list was made: "
+				"the choice to convert kept files covers those kept when it was made."));
 		} else {
 			ADD(row, cell_text(""));
 		}
@@ -1866,6 +2059,20 @@ entries_table(
 			ADD(state, htmx_small_new_with_text(" "));
 			ADD(state, link_text(href, text));
 		}
+		/* Taken in by a standing run after its list was made. */
+		if (e->added_us > 0) {
+			g_autofree gchar *when = axis_web_format_time(e->added_us, "");
+			g_autofree gchar *text = g_strdup_printf(" Added %s", when);
+
+			ADD(state, htmx_small_new_with_text(text));
+		}
+		/* Not settled when its turn came: asked for again from then. */
+		if (e->waits_until_us > 0 && g_strcmp0(e->state, "waiting") == 0) {
+			g_autofree gchar *when = axis_web_format_time(e->waits_until_us, "");
+			g_autofree gchar *text = g_strdup_printf(" Asked for again from %s", when);
+
+			ADD(state, htmx_small_new_with_text(text));
+		}
 		ADD(row, cell_node(HTMX_NODE(state)));
 		ADD(row, cell_size(e->size));
 		if (e->corrected_from > 0) {
@@ -1885,7 +2092,10 @@ entries_table(
 			g_autofree gchar *unit = g_strdup_printf("%d", e->unit_position);
 			HtmxNode *form = small_post(request, remove, "Take out of the run", NULL);
 
-			ADD(form, axis_web_auth_hidden("unit", unit));
+			/* From the run's own page (the files held for a person), back
+			 * to it; else to the unit's page. */
+			if (g_strcmp0(kind, "conversion-run-held") != 0)
+				ADD(form, axis_web_auth_hidden("unit", unit));
 			ADD(row, cell_node(form));
 		} else {
 			ADD(row, cell_text(""));
@@ -1971,7 +2181,7 @@ space_card(
 	HtmxNode *card = axis_web_storage_card("Space on each disk");
 	gboolean started = info->started_by != NULL;
 	gboolean open = g_strcmp0(info->state, "ready") == 0 || g_strcmp0(info->state, "running") == 0 ||
-		g_strcmp0(info->state, "paused") == 0;
+		g_strcmp0(info->state, "paused") == 0 || g_strcmp0(info->state, "idle") == 0;
 	gboolean recycle;
 	guint n = 0;
 	guint i;
@@ -2181,6 +2391,9 @@ run_done(
 		if (kept != NULL)
 			ADD(content, kept);
 	}
+	if (work->held != NULL && work->held->len > 0 && g_strcmp0(info->state, "paused") == 0 &&
+	    g_strcmp0(info->pause_code, "added") == 0)
+		ADD(content, held_card(request, info, work->held, work->held_more, &placed));
 	ADD(content, what_card(self, info));
 	ADD(content, space_card(info, work->projection));
 	if (g_strcmp0(info->state, "finished") != 0 && g_strcmp0(info->state, "cancelled") != 0 &&
@@ -2309,7 +2522,7 @@ unit_done(
 	title = u->title != NULL ? (u->year > 0 ? g_strdup_printf("%s (%d)", u->title, u->year) : g_strdup(u->title)) :
 		axis_library_name_display(u->rel_path);
 	changeable = g_strcmp0(work->info->state, "ready") == 0 || g_strcmp0(work->info->state, "running") == 0 ||
-		g_strcmp0(work->info->state, "paused") == 0;
+		g_strcmp0(work->info->state, "paused") == 0 || g_strcmp0(work->info->state, "idle") == 0;
 	ADD(content, crumbs(work->id));
 	{
 		HtmxNode *h1 = HTMX_NODE(htmx_h1_new());
@@ -2568,7 +2781,9 @@ typedef enum
 	ACT_LIMITS,
 	ACT_REMOVE_UNIT,
 	ACT_REMOVE_ENTRY,
-	ACT_INCLUDE_KEPT
+	ACT_INCLUDE_KEPT,
+	ACT_STOP_STANDING,
+	ACT_CONFIRM_ADDED
 } Act;
 
 typedef struct
@@ -2628,6 +2843,12 @@ act_run(
 	case ACT_INCLUDE_KEPT:
 		axis_conversion_runs_include_kept(self->runs, work->id, work->confirmed, work->user, &work->error);
 		break;
+	case ACT_STOP_STANDING:
+		axis_conversion_runs_stop_standing(self->runs, work->id, work->user, &work->error);
+		break;
+	case ACT_CONFIRM_ADDED:
+		axis_conversion_runs_confirm_added(self->runs, work->id, work->user, &work->error);
+		break;
 	default:
 		axis_conversion_runs_remove_entry(self->runs, work->id, work->target, work->user, &work->error);
 		break;
@@ -2641,7 +2862,8 @@ act_done(
 	gpointer     data
 ){
 	static const gchar *const keys[] = {
-		"started", "paused", "resumed", "cancelled", "replacing", "limits", "removed", "removed", "kept"
+		"started", "paused", "resumed", "cancelled", "replacing", "limits", "removed", "removed", "kept", "standing_off",
+		"confirmed"
 	};
 	ActWork *work = data;
 	g_autofree gchar *location = NULL;
@@ -2654,6 +2876,10 @@ act_done(
 		/* The row it was taken out of, on the unit's page. */
 		location = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT "/units/%d", work->id, work->unit);
 		place = g_strdup_printf("run-entry-%" G_GINT64_FORMAT, work->target);
+	} else if (work->act == ACT_REMOVE_ENTRY) {
+		/* Taken out of the files held for a person, on the run's page. */
+		location = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT, work->id);
+		place = g_strdup("run-held");
 	} else if (work->act == ACT_REMOVE_UNIT) {
 		/* The row stays in its page of the list, marked taken out. */
 		location = work->after > 0 ? g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT "?after=%d", work->id,
@@ -2857,6 +3083,18 @@ handle_include_kept(HtmxRequest *request, GHashTable *params, gpointer user_data
 	return act(request, params, user_data, ACT_INCLUDE_KEPT);
 }
 
+static HtmxResponse *
+handle_stop_standing(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return act(request, params, user_data, ACT_STOP_STANDING);
+}
+
+static HtmxResponse *
+handle_confirm_added(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return act(request, params, user_data, ACT_CONFIRM_ADDED);
+}
+
 /* ── The dashboard ──────────────────────────────────────────────── */
 
 static gpointer
@@ -2994,10 +3232,27 @@ attention_source(
 		subject = g_strdup_printf("%" G_GINT64_FORMAT, id);
 		href = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT, id);
 		name = run_title(id);
+		/* Held for files found at once: a person has to read them. */
 		item = axis_attention_item_new(paused ? "conversion.paused" : "conversion.ready", subject,
-			paused && !by_person ? AXIS_ATTENTION_WAITING : AXIS_ATTENTION_LOOK, 1, since);
-		axis_attention_item_say(item, "", name, !paused ? " is ready and was not started." : by_person ?
-			" is paused: a person paused it." : " paused itself. Open it to see why, then resume it.");
+			paused && !by_person && g_strcmp0(code, "added") != 0 ? AXIS_ATTENTION_WAITING : AXIS_ATTENTION_LOOK, 1,
+			since);
+		/* A run whose profile version cannot replace any more (a standing
+		 * run's retired) is not resumed: it is planned again. */
+		if (paused && g_strcmp0(code, "added") == 0) {
+			gint64 held = 0;
+			g_autofree gchar *text = NULL;
+
+			axis_db_result_get_int64(result, i, 5, &held);
+			text = g_strdup_printf(": %" G_GINT64_FORMAT " new file%s %s found at once; read the list before they are "
+				"converted. Open the run to confirm them, or take out the ones not to convert.", held,
+				held == 1 ? "" : "s", held == 1 ? "was" : "were");
+			axis_attention_item_say(item, "", name, text);
+		} else {
+			axis_attention_item_say(item, "", name, !paused ? " is ready and was not started." : by_person ?
+				" is paused: a person paused it." : g_strcmp0(code, "revision") == 0 ? " paused itself: its profile "
+				"version cannot replace files any more. Open it to see why; resuming does not help: make a new run with "
+				"the current version." : " paused itself. Open it to see why, then resume it.");
+		}
 		axis_attention_item_link(item, href, "Open the conversion run");
 		item->since_us = since * G_USEC_PER_SEC;
 		g_ptr_array_add(items, item);
@@ -3058,6 +3313,10 @@ axis_web_runs_register(
 		handle_remove_entry, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/conversions/runs/:id/include-kept", AXIS_WEB_ROUTE_ADMIN,
 		handle_include_kept, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/conversions/runs/:id/stop-standing", AXIS_WEB_ROUTE_ADMIN,
+		handle_stop_standing, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/conversions/runs/:id/confirm-added", AXIS_WEB_ROUTE_ADMIN,
+		handle_confirm_added, self);
 }
 
 AxisWebRuns *
