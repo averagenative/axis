@@ -1655,6 +1655,7 @@ axis_import_info_free(AxisImportInfo *info)
 	g_clear_pointer(&info->files, g_ptr_array_unref);
 	g_clear_pointer(&info->actions, g_ptr_array_unref);
 	g_clear_pointer(&info->recycled, g_ptr_array_unref);
+	g_clear_pointer(&info->blockers, g_ptr_array_unref);
 	g_free(info);
 }
 
@@ -1674,7 +1675,7 @@ static const gchar import_select[] =
 	"  WHERE dd.id = i.download_id) ELSE i.folder_removal END,"
 	" CASE WHEN i.reason = 'download_deleted' THEN (SELECT dd.folder_removal_text FROM download dd"
 	"  WHERE dd.id = i.download_id) ELSE i.folder_removal_text END,"
-	" " AXIS_IMPORT_FILES_LEFT("i.")
+	" " AXIS_IMPORT_FILES_LEFT("i.") ", i.blockers::text"
 	" FROM import i LEFT JOIN volume sv ON sv.id = i.source_volume_id LEFT JOIN library_root r ON r.id = i.root_id"
 	" LEFT JOIN volume dv ON dv.id = i.dest_volume_id";
 
@@ -1727,6 +1728,7 @@ info_from_row(
 	info->folder_removal = row_text(result, row, 39);
 	info->folder_removal_text = row_text(result, row, 40);
 	info->files_left = row_bool(result, row, 41);
+	info->blockers = axis_import_reasons_from_json(axis_db_result_get_text(result, row, 42));
 	return info;
 }
 

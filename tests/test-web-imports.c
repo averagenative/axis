@@ -4209,6 +4209,34 @@ test_restore_double(Fixture *fx, gconstpointer data)
 }
 
 
+/*
+ * "Import anyway" is offered by what the import recorded as blocking it,
+ * for a series as for a movie: a series import's files carry no role
+ * "film", and its page once never showed the button, though the action
+ * would have worked.
+ */
+static void
+test_anyway_for_a_series(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
+{
+	static const gchar insert[] = "INSERT INTO import (module, title_label, source_volume_id, source_path,"
+		" release_name, protocol, state, reason, reason_text, blockers) VALUES ('tv', 'Harbour Lights (2024)',"
+		" %" G_GINT64_FORMAT ", 'downloads/axis/Harbour.Lights.S01E01.1080p.WEB-DL.x264-MADEUP',"
+		" 'Harbour.Lights.S01E01.1080p.WEB-DL.x264-MADEUP', 'usenet', 'blocked', '%s', 'The file runs 45 min;"
+		" S01E01 runs 1 h 00 min.', '[{\"c\": \"%s\", \"o\": %s, \"t\": \"The file runs 45 min; S01E01 runs"
+		" 1 h 00 min.\"}]') RETURNING id";
+	g_autofree gchar *may = NULL;
+	g_autofree gchar *may_not = NULL;
+
+	may = q(fx, insert, fx->volume_id, "runtime", "runtime", "true");
+	g_assert_nonnull(may);
+	assert_import_page(fx, g_ascii_strtoll(may, NULL, 10), "Import anyway", NULL);
+	/* A blocker that cannot be overridden: no button. */
+	may_not = q(fx, insert, fx->volume_id, "runtime", "runtime", "false");
+	g_assert_nonnull(may_not);
+	assert_import_page(fx, g_ascii_strtoll(may_not, NULL, 10), "Ways to resolve this import", "Import anyway");
+}
+
+
 int
 main(int argc, char **argv)
 {
@@ -4236,6 +4264,7 @@ main(int argc, char **argv)
 	ADD("/web/imports/by-hand/restore", test_restore);
 	ADD("/web/imports/by-hand/restore-double", test_restore_double);
 	ADD("/web/imports/by-hand/restore-standing", test_restore_standing);
+	ADD("/web/imports/anyway-for-a-series", test_anyway_for_a_series);
 #undef ADD
 	return g_test_run();
 }

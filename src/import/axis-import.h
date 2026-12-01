@@ -1401,6 +1401,10 @@ typedef struct
 	GPtrArray *files;	/* AxisImportFileInfo, by position; %NULL in lists */
 	GPtrArray *actions;	/* AxisImportActionInfo; %NULL in lists */
 	GPtrArray *recycled;	/* AxisImportRecycledInfo; %NULL in lists */
+	/* What blocks it, as the import recorded it (AxisImportReason; empty
+	 * when nothing does): what "Import anyway" is judged by, for a movie and
+	 * for a series alike. */
+	GPtrArray *blockers;
 } AxisImportInfo;
 
 void

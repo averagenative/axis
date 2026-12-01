@@ -600,28 +600,27 @@ files_card(const AxisImportInfo *info)
 	return card;
 }
 
-/* What blocks it, and whether "import anyway" may override all of it. */
+/* What blocks it, and whether "import anyway" may override all of it: the
+ * rule axis_import_act() applies (every blocker the import recorded can be
+ * overridden, and there is one), so that the button is offered exactly when
+ * it works.  Judged by the import's own blockers and not by its files'
+ * roles: a series import's files carry no role "film", and its button was
+ * never shown. */
 static gboolean
 overridable(const AxisImportInfo *info)
 {
-	gboolean any = FALSE;
 	guint i;
-	guint k;
 
-	for (i = 0; info->files != NULL && i < info->files->len; i++) {
-		const AxisImportFileInfo *file = g_ptr_array_index(info->files, i);
+	if (info->blockers == NULL || info->blockers->len == 0)
+		return FALSE;
+	for (i = 0; i < info->blockers->len; i++) {
+		const AxisImportReason *reason = g_ptr_array_index(info->blockers, i);
 
-		if (g_strcmp0(file->role, "film") != 0 || file->accepted)
-			continue;
-		for (k = 0; file->reasons != NULL && k < file->reasons->len; k++) {
-			const AxisImportReason *reason = g_ptr_array_index(file->reasons, k);
-
-			if (reason->overridable)
-				any = TRUE;
-		}
+		if (!reason->overridable)
+			return FALSE;
 	}
 	/* The reasons with no file (several films, no video) are never. */
-	return any && g_strcmp0(info->reason, "several") != 0 && g_strcmp0(info->reason, "no_video") != 0 &&
+	return g_strcmp0(info->reason, "several") != 0 && g_strcmp0(info->reason, "no_video") != 0 &&
 		g_strcmp0(info->reason, "archive") != 0 && g_strcmp0(info->reason, "multi_part") != 0 &&
 		g_strcmp0(info->reason, "hardlink_only") != 0 && g_strcmp0(info->reason, "name_taken") != 0 &&
 		g_strcmp0(info->reason, "place_failed") != 0 && g_strcmp0(info->reason, "inside_root") != 0;
