@@ -201,8 +201,8 @@ fuzz_complete(
 	check_problem(problem);
 	if (c == NULL)
 		return;
-	/* Exactly one result, of the kind's (a conversion's and a check's too). */
-	if ((c->sample != NULL) + (c->caps != NULL) + (c->convert != NULL) + (c->verify != NULL) != 1)
+	/* Exactly one result, of the kind's (a conversion's, a check's and a disc title's too). */
+	if ((c->sample != NULL) + (c->caps != NULL) + (c->convert != NULL) + (c->verify != NULL) + (c->disc != NULL) != 1)
 		abort();
 	if (c->convert != NULL && (!axis_convert_output_name_valid(c->convert->output) || c->convert->size < 1))
 		abort();
