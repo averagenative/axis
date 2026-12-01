@@ -13,6 +13,7 @@
 #include <htmx-glib.h>
 
 #include "web/axis-web.h"
+#include "web/axis-web-preview.h"
 #include "web/axis-web-imports.h"
 
 G_BEGIN_DECLS
@@ -23,6 +24,7 @@ struct _AxisWebImports
 {
 	AxisImport   *import;	/* owned reference */
 	AxisSettings *settings;	/* (nullable) not owned */
+	AxisWebPreview *preview;	/* (nullable) owned reference: playing a download's files */
 	guint         pending;	/* (main loop) */
 	gboolean      stopping;	/* (main loop) */
 };
@@ -57,6 +59,29 @@ void
 axis_web_imports_register_assign(
 	AxisWebImports *self,
 	AxisWeb        *web
+);
+
+/* The player page of a file of an import (axis-web-imports-play.c). */
+void
+axis_web_imports_register_play(
+	AxisWebImports *self,
+	AxisWeb        *web
+);
+
+/* The "Play" link of a file in a list of an import's files, or %NULL when
+ * none is offered: for an administrator only, with the preview set, an
+ * import whose files are where it recorded them, and a video file that
+ * plays alone.  No I/O.  @files_left: see AxisImportInfo. */
+HtmxNode *
+axis_web_imports_play_link(
+	AxisWebImports *self,
+	HtmxRequest    *request,
+	gint64          import_id,
+	gint            position,
+	const gchar    *state,
+	gboolean        files_left,
+	const gchar    *kind,
+	const gchar    *path
 );
 
 /* "Delete this download" for an import (axis-web-imports-delete.c). */

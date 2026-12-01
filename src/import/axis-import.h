@@ -65,6 +65,7 @@
 #define AXIS_IMPORT_H
 
 #include <glib.h>
+#include <sys/stat.h>
 
 #include "core/axis-setting.h"
 #include "core/axis-settings.h"
@@ -1407,6 +1408,127 @@ void
 axis_import_info_free(AxisImportInfo *info);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisImportInfo, axis_import_info_free)
+
+/* ── Playing a file of a download ───────────────────────────────── */
+
+/**
+ * AxisImportPlayStatus:
+ * @AXIS_IMPORT_PLAY_OK: the file is there as the import read it
+ * @AXIS_IMPORT_PLAY_NO_SUCH: no such import, or no such file of it
+ * @AXIS_IMPORT_PLAY_STATE: the import is in a state in which its files are
+ *   not left where it recorded them (running, or ended with them taken)
+ * @AXIS_IMPORT_PLAY_NOT_PLAYABLE: not one video file that plays alone (a
+ *   subtitle, an archive, a part of a disc)
+ * @AXIS_IMPORT_PLAY_GONE: nothing is at the recorded place any more
+ * @AXIS_IMPORT_PLAY_CHANGED: a file is there, not the one the import read
+ *   (its size or modification time differ)
+ * @AXIS_IMPORT_PLAY_NOT_CONTAINED: a symbolic link, another filesystem, or
+ *   something that is not a regular file is in the way
+ * @AXIS_IMPORT_PLAY_AWAY: the disk is offline or does not answer
+ */
+typedef enum
+{
+	AXIS_IMPORT_PLAY_OK,
+	AXIS_IMPORT_PLAY_NO_SUCH,
+	AXIS_IMPORT_PLAY_STATE,
+	AXIS_IMPORT_PLAY_NOT_PLAYABLE,
+	AXIS_IMPORT_PLAY_GONE,
+	AXIS_IMPORT_PLAY_CHANGED,
+	AXIS_IMPORT_PLAY_NOT_CONTAINED,
+	AXIS_IMPORT_PLAY_AWAY
+} AxisImportPlayStatus;
+
+/**
+ * AxisImportPlayInfo:
+ * @status: what opening the file found
+ * @message: (nullable): a sentence for a person when @status is not OK
+ * @title_label, @module, @state, @release_name: the import's
+ * @position, @path, @size, @duration_ms, @width, @height, @video_codec: the
+ *   file as the import read it (@path: its stored form, "" when the download
+ *   is the one file; @name: the stored form of its last part, which is the
+ *   download's own when it is the one file)
+ * @unit_label: (nullable): for a series' file, the episodes Axis reads from
+ *   its name ("S11E14")
+ * @expected_ms: what those episodes should run, 0 when not known
+ */
+typedef struct
+{
+	AxisImportPlayStatus  status;
+	gchar                *message;
+	gint64                import_id;
+	gchar                *title_label;
+	gchar                *module;
+	gchar                *state;
+	gchar                *release_name;
+	gint                  position;
+	gchar                *path;
+	gchar                *name;
+	gint64                size;
+	gint64                duration_ms;
+	gint                  width;
+	gint                  height;
+	gchar                *video_codec;
+	gchar                *unit_label;
+	gint64                expected_ms;
+} AxisImportPlayInfo;
+
+void
+axis_import_play_info_free(AxisImportPlayInfo *info);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisImportPlayInfo, axis_import_play_info_free)
+
+/* Whether the files of an import in @state are still where it recorded
+ * them, to be played: blocked, waiting, partly imported and dismissed, and
+ * imported only with @files_left. */
+gboolean
+axis_import_play_state_allows(
+	const gchar *state,
+	gboolean     files_left
+);
+
+/* Whether a file of kind @kind (as stored) at @path (stored form, relative
+ * to the source) is one video file that plays alone: not a part of a disc
+ * (a ".vob" or a file inside a "VIDEO_TS" or "BDMV" folder) or an image of
+ * one.  %FALSE with *@why (static) when it is not. */
+gboolean
+axis_import_play_file_ok(
+	const gchar  *kind,
+	const gchar  *path,
+	const gchar **why
+);
+
+/**
+ * axis_import_play_open:
+ * @import_id, @position: the import and the file, as stored: nothing of a
+ *   path comes from a request
+ * @want_fd: open the file and keep it
+ * @info: (out) (transfer full) (nullable): what is known of the file; set
+ *   whenever the import and the file exist
+ * @fd: (out) (optional): the file, open read-only, with @want_fd and a
+ *   status of %AXIS_IMPORT_PLAY_OK; else -1
+ * @st: (out) (optional): its status
+ *
+ * Opens a file the import lists, the way the import does: its volume
+ * through a read guard, the source and each folder beneath it with
+ * O_NOFOLLOW (no symbolic link is followed, nothing on another filesystem
+ * is entered), the file with O_RDONLY | O_NOFOLLOW | O_CLOEXEC and checked
+ * to be the regular file the import read (inode and size, and the
+ * modification time when the import recorded one).  Nothing is locked,
+ * written or changed.  Blocks on the database and the disk.
+ *
+ * Returns: %FALSE only for an error of the database or the system
+ */
+gboolean
+axis_import_play_open(
+	AxisImport           *self,
+	gint64                import_id,
+	gint                  position,
+	gboolean              want_fd,
+	AxisImportPlayInfo  **info,
+	gint                 *fd,
+	struct stat          *st,
+	GError              **error
+);
 
 /* Whether the import's page offers "Assign by hand": an import that is
  * blocked or partly imported, once a video file of it was read; and

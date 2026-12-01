@@ -1177,6 +1177,8 @@ serve(
 	 * them now, rather than at their next quarter of an hour. */
 	axis_import_set_on_imported(import, on_imported, conversions);
 	imports_ui = axis_web_imports_new(import, settings);
+	/* An import's page plays its files through the same streaming. */
+	axis_web_imports_set_preview(imports_ui, preview);
 	if (!axis_module_registry_register(registry, axis_web_imports_get_module(), imports_ui, error))
 		return 1;
 	/* Indexers: where releases are found.  Usenet indexers (Newznab) and

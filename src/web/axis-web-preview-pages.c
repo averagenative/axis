@@ -71,7 +71,8 @@ media_of_view(
 static HtmxNode *
 player(
 	const gchar *src,
-	gboolean     video
+	gboolean     video,
+	const gchar *none
 ){
 	HtmxNode *node;
 	HtmxP *fallback = htmx_p_new();
@@ -90,8 +91,7 @@ player(
 	/* Only the head and the index are fetched until play is pressed. */
 	htmx_element_set_attribute(HTMX_ELEMENT(node), "preload", "metadata");
 	htmx_element_add_class(HTMX_ELEMENT(node), "preview-player");
-	htmx_node_set_text_content(HTMX_NODE(fallback), "This browser shows no player here. " MAKE_A_LINK
-		" instead.");
+	htmx_node_set_text_content(HTMX_NODE(fallback), none);
 	ADD(node, fallback);
 	return node;
 }
@@ -122,7 +122,7 @@ add_player(
 
 	if (note != NULL)
 		ADD(parent, note_node(note));
-	ADD(parent, player(src, media->has_video));
+	ADD(parent, player(src, media->has_video, "This browser shows no player here. " MAKE_A_LINK " instead."));
 	htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
 	ADD(form, axis_web_auth_button(MAKE_A_LINK, "button-small"));
 	ADD(parent, form);
@@ -154,6 +154,37 @@ axis_web_preview_file_card(
 	add_player(card, request, src, action, &media);
 	ADD(card, axis_web_storage_text("help", LINK_HELP));
 	return card;
+}
+
+/* ── A file of an import ────────────────────────────────────────── */
+
+HtmxNode *
+axis_web_preview_import_player(const AxisImportPlayInfo *info)
+{
+	g_autofree gchar *src = NULL;
+	g_autofree gchar *note = NULL;
+	AxisPreviewMedia media;
+	HtmxDiv *block = htmx_div_new();
+
+	g_return_val_if_fail(info != NULL, NULL);
+
+	src = g_strdup_printf("/imports/%" G_GINT64_FORMAT "/files/%d/stream", info->import_id, info->position);
+	memset(&media, 0, sizeof(media));
+	media.name = info->name;
+	media.has_video = TRUE;
+	media.no_link = TRUE;
+	/* What the import read: its codec when it read one (its container is
+	 * the file's name's). */
+	media.known = info->video_codec != NULL && info->width > 0;
+	media.video_codec = info->video_codec;
+	note = axis_preview_playable_note(&media);
+	if (note != NULL)
+		ADD(block, note_node(note));
+	ADD(block, player(src, TRUE, "This browser shows no player here. Open the file in a media player, such as VLC or "
+		"mpv, from where it is on the disk."));
+	ADD(block, axis_web_storage_text("help", "Axis sends the file as it is, straight from where the download is, and "
+		"changes nothing. Whether it plays depends on this browser."));
+	return HTMX_NODE(block);
 }
 
 /* ── A conversion's page ────────────────────────────────────────── */

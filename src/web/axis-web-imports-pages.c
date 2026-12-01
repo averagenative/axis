@@ -513,8 +513,11 @@ static const AxisWebColumn file_columns[] = {
 };
 
 static HtmxNode *
-files_card(const AxisImportInfo *info)
-{
+files_card(
+	AxisWebImports       *self,
+	HtmxRequest          *request,
+	const AxisImportInfo *info
+){
 	HtmxNode *card = axis_web_storage_card("Files in the download");
 	HtmxNode *table;
 	HtmxTbody *body;
@@ -544,6 +547,13 @@ files_card(const AxisImportInfo *info)
 			ADD(name, axis_web_browser_name_node(file->path));
 		else
 			ADD(name, axis_web_browser_name_node(info->source_path));
+		{
+			HtmxNode *play = axis_web_imports_play_link(self, request, info->id, file->position, info->state,
+				info->files_left, file->kind, file->path);
+
+			if (play != NULL)
+				ADD(name, play);
+		}
 		if (file->probe_text != NULL || file->width > 0 || (file->reasons != NULL && file->reasons->len > 0) ||
 		    file->dest_name != NULL || file->note != NULL) {
 			HtmxUl *list = htmx_ul_new();
@@ -1020,7 +1030,7 @@ import_done(
 		ADD(card, delete_download_link(info));
 		ADD(content, card);
 	}
-	ADD(content, files_card(info));
+	ADD(content, files_card(self, request, info));
 	if (info->recycled != NULL && info->recycled->len > 0)
 		ADD(content, recycled_card(self, info));
 	if (info->actions != NULL && info->actions->len > 0)

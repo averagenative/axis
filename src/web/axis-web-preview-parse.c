@@ -345,6 +345,18 @@ axis_preview_content_type(
 
 #define USE_A_LINK "Use a link for a media player, such as VLC or mpv."
 
+/* @text with every @from replaced by @to. */
+static gchar *
+replace_all(
+	const gchar *text,
+	const gchar *from,
+	const gchar *to
+){
+	g_auto(GStrv) parts = g_strsplit(text, from, -1);
+
+	return g_strjoinv(to, parts);
+}
+
 static gboolean
 is_one_of(
 	const gchar        *codec,
@@ -467,5 +479,12 @@ axis_preview_playable_note(const AxisPreviewMedia *media)
 				told_link ? "" : " " USE_A_LINK);
 	}
 
+	if (note->len > 0 && media->no_link) {
+		g_autofree gchar *capital = replace_all(note->str, USE_A_LINK, "Open the file in a media player, such as "
+			"VLC or mpv, from where it is on the disk.");
+
+		return replace_all(capital, "use a link for a media player, such as VLC or mpv.", "open the file in a media "
+			"player, such as VLC or mpv, from where it is on the disk.");
+	}
 	return note->len > 0 ? g_strdup(note->str) : NULL;
 }

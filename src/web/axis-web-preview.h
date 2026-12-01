@@ -66,6 +66,7 @@
 #include <glib.h>
 #include <htmx-glib.h>
 
+#include "import/axis-import.h"
 #include "probe/axis-probe.h"
 #include "storage/axis-storage.h"
 #include "transcode/axis-conversion.h"
@@ -145,6 +146,33 @@ axis_web_preview_register_trials(
 	AxisWeb        *web
 );
 
+/* The files of imports: GET /imports/:id/files/:position/stream, an
+ * administrator's.  The file is the one the import lists at that position,
+ * opened as the import opens it (axis_import_play_open(): no link followed,
+ * the file as the import read it), and answered by the same code as the
+ * others, under the same cap.  No link for a media player is made for it.
+ * The page that holds the player is the imports module's.  The import is
+ * referenced. */
+void
+axis_web_preview_set_import(
+	AxisWebPreview *self,
+	AxisImport     *import
+);
+
+void
+axis_web_preview_register_imports(
+	AxisWebPreview *self,
+	AxisWeb        *web
+);
+
+/* The route's ":position" as a file's position in its import (digits only,
+ * no leading zero, at most 6 digits); %FALSE for anything else. */
+gboolean
+axis_web_preview_param_position(
+	GHashTable *params,
+	gint       *position
+);
+
 /**
  * axis_web_preview_file_card:
  * @view: the file as the file page read it
@@ -160,6 +188,21 @@ axis_web_preview_file_card(
 	HtmxRequest        *request,
 	const AxisFileView *view
 );
+
+/**
+ * axis_web_preview_import_player:
+ * @info: the file of an import, as axis_import_play_open() read it, with a
+ *   status of %AXIS_IMPORT_PLAY_OK
+ *
+ * What the import's player page shows for a file Axis can open: what a
+ * browser probably makes of it (from what the import read; a link for a
+ * media player is not offered, so the note says to open the file in a
+ * player), the player, and a line of help.  No I/O.
+ *
+ * Returns: (transfer full): the block
+ */
+HtmxNode *
+axis_web_preview_import_player(const AxisImportPlayInfo *info);
 
 typedef struct _AxisWebPreviewTrial AxisWebPreviewTrial;
 

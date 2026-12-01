@@ -413,6 +413,10 @@ register_routes(
 	axis_web_imports_register_pages(self, web);
 	axis_web_imports_register_leftovers(self, web);
 	axis_web_imports_register_duplicates(self, web);
+	if (self->preview != NULL) {
+		axis_web_imports_register_play(self, web);
+		axis_web_preview_register_imports(self->preview, web);
+	}
 }
 
 const AxisModuleInfo *
@@ -454,6 +458,22 @@ axis_web_imports_new(
 }
 
 void
+axis_web_imports_set_preview(
+	AxisWebImports *self,
+	AxisWebPreview *preview
+){
+	g_return_if_fail(self != NULL);
+
+	if (preview != NULL)
+		axis_web_preview_ref(preview);
+	if (self->preview != NULL)
+		axis_web_preview_unref(self->preview);
+	self->preview = preview;
+	if (preview != NULL)
+		axis_web_preview_set_import(preview, self->import);
+}
+
+void
 axis_web_imports_stop(AxisWebImports *self)
 {
 	g_return_if_fail(self != NULL);
@@ -469,6 +489,8 @@ axis_web_imports_free(AxisWebImports *self)
 	if (self == NULL)
 		return;
 	axis_web_imports_stop(self);
+	if (self->preview != NULL)
+		axis_web_preview_unref(self->preview);
 	axis_import_unref(self->import);
 	g_free(self);
 }

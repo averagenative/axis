@@ -384,20 +384,37 @@ axis_import_walk(
 /* ── Opening what was found ─────────────────────────────────────── */
 
 static gboolean
-changed(GError **error)
-{
+changed(
+	GError            **error,
+	AxisImportOpenWhy  *why,
+	AxisImportOpenWhy   code
+){
+	if (why != NULL)
+		*why = code;
 	g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED,
 		"The download's file is no longer the one that was found (it was changed, moved or replaced).");
 	return FALSE;
 }
 
+/* What an errno from opening a part of the path says about it. */
+static AxisImportOpenWhy
+why_of_errno(gint err)
+{
+	if (err == ENOENT)
+		return AXIS_IMPORT_OPEN_GONE;
+	if (err == ELOOP || err == ENOTDIR)
+		return AXIS_IMPORT_OPEN_LINK;
+	return AXIS_IMPORT_OPEN_CHANGED;
+}
+
 gboolean
-axis_import_open_found(
+axis_import_open_found_why(
 	AxisVolumeGuard        *guard,
 	const gchar            *source_path,
 	const AxisImportFound  *found,
 	gint                   *dir_out,
 	gint                   *fd_out,
+	AxisImportOpenWhy      *why,
 	GError                **error
 ){
 	g_autofree gchar *parent = NULL;
@@ -412,35 +429,42 @@ axis_import_open_found(
 	*dir_out = -1;
 	if (fd_out != NULL)
 		*fd_out = -1;
+	if (why != NULL)
+		*why = AXIS_IMPORT_OPEN_CHANGED;
 	split_path(source_path, &parent, &last);
 	current = axis_volume_guard_open_dir(guard, parent, error);
 	if (current < 0)
 		return FALSE;
 	if (found->path[0] != '\0') {
 		gint next = openat(current, last, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC);
+		gint err = errno;
 
 		close(current);
 		if (next < 0)
-			return changed(error);
+			return changed(error, why, why_of_errno(err));
 		current = next;
 		parts = found->dir[0] != '\0' ? g_strsplit(found->dir, "/", -1) : g_new0(gchar *, 1);
 		for (i = 0; parts[i] != NULL; i++) {
 			next = openat(current, parts[i], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC);
+			err = errno;
 			close(current);
 			if (next < 0)
-				return changed(error);
+				return changed(error, why, why_of_errno(err));
 			current = next;
 		}
 		if (fstat(current, &st) != 0 || (guint64)st.st_dev != dev) {
 			close(current);
-			return changed(error);
+			return changed(error, why, AXIS_IMPORT_OPEN_LINK);
 		}
 	}
 	if (fd_out == NULL) {
-		if (fstatat(current, found->name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode) ||
-		    (guint64)st.st_ino != found->inode || (guint64)st.st_dev != dev) {
+		gint rc = fstatat(current, found->name, &st, AT_SYMLINK_NOFOLLOW);
+		gint err = errno;
+
+		if (rc != 0 || !S_ISREG(st.st_mode) || (guint64)st.st_ino != found->inode || (guint64)st.st_dev != dev) {
 			close(current);
-			return changed(error);
+			return changed(error, why, rc != 0 ? why_of_errno(err) : S_ISREG(st.st_mode) &&
+				(guint64)st.st_dev == dev ? AXIS_IMPORT_OPEN_CHANGED : AXIS_IMPORT_OPEN_LINK);
 		}
 		*dir_out = current;
 		return TRUE;
@@ -449,14 +473,19 @@ axis_import_open_found(
 	if (fd < 0 && errno == EPERM)
 		fd = openat(current, found->name, O_RDONLY | O_NOFOLLOW | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
 	if (fd < 0) {
+		gint err = errno;
+
 		close(current);
-		return changed(error);
+		return changed(error, why, why_of_errno(err));
 	}
 	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (guint64)st.st_ino != found->inode ||
 	    (guint64)st.st_size != found->size || (guint64)st.st_dev != dev) {
+		AxisImportOpenWhy code = !S_ISREG(st.st_mode) || (guint64)st.st_dev != dev ? AXIS_IMPORT_OPEN_LINK :
+			AXIS_IMPORT_OPEN_CHANGED;
+
 		close(fd);
 		close(current);
-		return changed(error);
+		return changed(error, why, code);
 	}
 	{
 		gint flags = fcntl(fd, F_GETFL);
@@ -467,6 +496,18 @@ axis_import_open_found(
 	*dir_out = current;
 	*fd_out = fd;
 	return TRUE;
+}
+
+gboolean
+axis_import_open_found(
+	AxisVolumeGuard        *guard,
+	const gchar            *source_path,
+	const AxisImportFound  *found,
+	gint                   *dir_out,
+	gint                   *fd_out,
+	GError                **error
+){
+	return axis_import_open_found_why(guard, source_path, found, dir_out, fd_out, NULL, error);
 }
 
 /* ── Probing ────────────────────────────────────────────────────── */

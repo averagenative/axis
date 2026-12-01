@@ -65,6 +65,44 @@ administrator's link on that page) shows what names Axis gives the files.
 
 ![The Imports page with two blocked imports and their reasons, one waiting import, and three recent imports that were moved](images/05-imports.png)
 
+## Watch a download's file before you decide
+
+When an import is blocked, you can often settle it by watching the file. For
+example, an import says "the file runs 23 min; S11E14 runs 11 min". The file
+is probably a double episode. You need to be an administrator.
+
+1. Open **Activity**, then **Imports**, and open the import.
+2. In **Files in the download**, select **Play** next to a video file. The
+   same link is on the **Assign by hand** page.
+3. The page shows the file, what Axis read from it (how long it runs, its
+   picture size and its codec) and a player. For a series' file, it also shows
+   the episodes Axis reads from the file's name and how long those episodes
+   should run, beside the file's runtime.
+
+Axis sends the file as it is, straight from where the download is, and
+changes nothing. It does not convert the file, so whether it plays depends on
+your browser. When most browsers cannot play it, the page says why and tells
+you to open the file in a media player, such as VLC or mpv, from where it is on
+the disk.
+
+**Play** is there while the import's files are where Axis recorded them: when
+the import is blocked, waiting, partly imported or dismissed, and when it is
+imported but left files where they were. It is not there for a file that is
+not a video, or for one part of a disc (a `.vob` file, or a file in a
+`VIDEO_TS` or `BDMV` folder), which does not play alone.
+
+The page does not play a file when:
+
+- The file is gone. The page says the file is not where the import found it.
+- The file changed since the import read it, for example because the
+  download client is still writing it. The page says so. Retry the import to
+  read the file again.
+- A symbolic link is in the way. Axis never follows a link out of a
+  download's folder.
+
+Playing counts toward the same limit as every other player in Axis (8 at
+once). A player that you pause keeps its place until you close it.
+
 ## Assign a download's files by hand
 
 Sometimes Axis cannot tell what a finished download holds, or reads it
@@ -527,6 +565,9 @@ Here is what happens in each case:
 
 ## Verified
 
+- **Play** on an import's file has run in tests only, with an HTTP client, on
+  a real database and a real directory. No browser, VLC or mpv has played a
+  file this way.
 - **Import a series by hand**, **Assign by hand** on an import that ended
   imported, renaming a file to match its link, and putting a removed
   duplicate back have run in tests only, on a real database and a real

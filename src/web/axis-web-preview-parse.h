@@ -132,6 +132,9 @@ axis_preview_content_type(
  * @video_codec: ffprobe's name of the main picture's codec (nullable)
  * @bit_depth: the main picture's bits per sample, 0 when unknown
  * @audio_codec: ffprobe's name of the main sound's codec (nullable)
+ * @no_link: the page has no link for a media player to offer (an import's
+ *   file): the note says to open the file in a player from its place on the
+ *   disk instead
  */
 typedef struct
 {
@@ -142,6 +145,7 @@ typedef struct
 	const gchar *video_codec;
 	gint         bit_depth;
 	const gchar *audio_codec;
+	gboolean     no_link;
 } AxisPreviewMedia;
 
 /**
