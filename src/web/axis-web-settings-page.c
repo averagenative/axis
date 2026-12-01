@@ -154,7 +154,7 @@ setting_field(
 ){
 	HtmxDiv *field = htmx_div_new();
 	g_autofree gchar *id = field_id(info->key, "");
-	HtmxLabel *label = htmx_label_new_for(id);
+	HtmxLabel *label;
 	g_autofree gchar *help_id = field_id(info->key, "-help");
 	g_autofree gchar *error_id = field_id(info->key, "-error");
 	g_autofree gchar *described_by = reason != NULL ?
@@ -164,7 +164,33 @@ setting_field(
 	g_autofree gchar *fallback = NULL;
 	GString *meta = g_string_new(NULL);
 	gboolean secret = (info->flags & AXIS_SETTING_SECRET) != 0;
+	/* A secret the environment gives (axis_settings_give()) is named, never
+	 * offered to be changed here. */
+	g_autofree gchar *given = secret ? axis_settings_given_by(settings, info->key) : NULL;
 
+	if (given != NULL) {
+		HtmxNode *note;
+		g_autofree gchar *text = g_strdup_printf("Given by %s, outside Axis, and used: it cannot be changed here. "
+			"Change it there and restart Axis.%s", given, axis_settings_is_set(settings, info->key) ?
+			" The value stored here is not used while it is given." : "");
+
+		htmx_element_add_class(HTMX_ELEMENT(field), "field");
+		htmx_element_add_class(HTMX_ELEMENT(field), "setting");
+		htmx_element_add_class(HTMX_ELEMENT(field), "setting-given");
+		/* A submission of it (a forged form) was refused: why, here. */
+		if (reason != NULL)
+			htmx_element_add_class(HTMX_ELEMENT(field), "setting-invalid");
+		ADD(field, htmx_strong_new_with_text(info->label));
+		if (info->help != NULL)
+			ADD(field, text_paragraph("help", help_id, info->help));
+		note = text_paragraph("setting-meta", NULL, text);
+		ADD(field, note);
+		if (reason != NULL)
+			ADD(field, text_paragraph("field-error", error_id, reason));
+		g_string_free(meta, TRUE);
+		return HTMX_NODE(field);
+	}
+	label = htmx_label_new_for(id);
 	htmx_node_set_text_content(HTMX_NODE(label), info->label);
 	htmx_element_add_class(HTMX_ELEMENT(field), "field");
 	htmx_element_add_class(HTMX_ELEMENT(field), "setting");
@@ -366,7 +392,12 @@ clear_forms(
 		row = htmx_div_new();
 		name = htmx_span_new();
 		form = axis_web_auth_post_form(request, action);
-		text = g_strdup_printf("%s is stored.", table[i].label);
+		{
+			g_autofree gchar *given = axis_settings_given_by(self->settings, table[i].key);
+
+			text = given != NULL ? g_strdup_printf("%s is stored, and not used while %s gives one.", table[i].label,
+				given) : g_strdup_printf("%s is stored.", table[i].label);
+		}
 		erase_text = g_strdup_printf("Remove the stored %s", table[i].label);
 
 		htmx_element_add_class(HTMX_ELEMENT(row), "secret-row");

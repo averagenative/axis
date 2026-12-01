@@ -590,6 +590,8 @@ guide-images: $(OUTDIR)/tests/tools/axis-demo
 check-made-up:
 	$(ECHO) "  CHECK   made-up values"
 	$(Q)python3 -I $(TESTDIR)/tools/check-made-up.py --self-test
+	$(Q)python3 -I $(TESTDIR)/tools/scrub-fixture.py --self-test
+	$(Q)python3 -I $(TESTDIR)/tools/make-tvdb-recordings.py --check
 	$(Q)python3 -I $(TESTDIR)/tools/check-made-up.py
 
 # The documents and the program agree on whether the request portal has been

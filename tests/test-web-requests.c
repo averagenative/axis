@@ -24,6 +24,7 @@
 #include "axis-test-requests.h"
 #include "axis-test-web.h"
 #include "core/axis-module-state.h"
+#include "meta/axis-meta-tvdb.h"
 #include "web/axis-password.h"
 #include "web/axis-session-store.h"
 #include "web/axis-web.h"
@@ -67,6 +68,9 @@ typedef struct
  * have sessions made for the test and no database behind the accounts'
  * pages). */
 #define REAL_ACCOUNTS  1
+/* The fixture with TheTVDB beside the fixture provider (a stand-in, without
+ * its key until the test sets it). */
+#define WITH_TVDB      2
 #define ADMIN_PASSWORD "a made-up password of the tests"
 
 /* The cookies a reply sets, as a Cookie header's value, added to @have
@@ -158,6 +162,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->r = r = axis_test_requests_new();
 	if (r == NULL)
 		return;
+	if (GPOINTER_TO_UINT(data) == WITH_TVDB)
+		axis_test_requests_add_tvdb(r);
 	fx->web_settings = axis_web_settings_new(r->settings, r->t->pool);
 	fx->meta_ui = axis_web_meta_new(r->meta);
 	fx->indexers_ui = axis_web_indexers_new(r->indexers);
@@ -922,6 +928,153 @@ test_try_again(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* A made-up series of the fixture provider (@id) that names TheTVDB @tvdb:
+ * one season of two aired episodes at both; its stored title. */
+static gint64
+series_at_both(
+	Fixture     *fx,
+	const gchar *id,
+	const gchar *tvdb,
+	const gchar *name
+){
+	g_autofree gchar *path = g_strdup_printf("/title/series/%s", id);
+	g_autofree gchar *record = g_strdup_printf("{\"id\":\"%s\",\"kind\":\"series\",\"title\":\"%s\",\"year\":2022,"
+		"\"status\":\"ended\",\"runtime\":24,\"overview\":\"A made-up series.\",\"ids\":{\"tvdb\":\"%s\"},"
+		"\"seasons\":[{\"number\":1,\"name\":\"Season 1\",\"air_date\":\"2022-02-01\",\"episodes\":2}]}", id, name,
+		tvdb);
+	g_autofree gchar *season_path = g_strdup_printf("/title/series/%s/season/1", id);
+	g_autofree gchar *season = g_strdup_printf("{\"number\":1,\"name\":\"Season 1\",\"episodes\":["
+		"{\"number\":1,\"id\":\"%s01\",\"name\":\"Low Bollard\",\"air_date\":\"2022-02-01\",\"runtime\":24},"
+		"{\"number\":2,\"id\":\"%s02\",\"name\":\"High Bollard\",\"air_date\":\"2022-02-08\",\"runtime\":24}]}",
+		id, id);
+	g_autofree gchar *order_path = g_strdup_printf("/v4/series/%s/episodes/official/eng", tvdb);
+	g_autofree gchar *order = g_strdup_printf("{\"status\":\"success\",\"data\":{\"id\":%s,\"episodes\":["
+		"{\"id\":%s001,\"seriesId\":%s,\"name\":\"Low Bollard\",\"aired\":\"2022-02-01\",\"runtime\":24,"
+		"\"seasonNumber\":1,\"number\":1,\"absoluteNumber\":1},"
+		"{\"id\":%s002,\"seriesId\":%s,\"name\":\"High Bollard\",\"aired\":\"2022-02-08\",\"runtime\":24,"
+		"\"seasonNumber\":1,\"number\":2,\"absoluteNumber\":2}]},\"links\":{\"prev\":null,\"next\":null}}",
+		tvdb, tvdb, tvdb, tvdb, tvdb);
+
+	set_route(fx, path, record);
+	set_route(fx, season_path, season);
+	axis_test_tvdb_set_answer(fx->r->tvdb, order_path, "page=0", order);
+	return series(fx, id);
+}
+
+/* Robin asks for every season of @title through the page; the request's
+ * public identifier. */
+static gchar *
+ask_whole_series(
+	Fixture *fx,
+	gint64   title
+){
+	g_autofree gchar *form = g_strdup_printf("title=%" G_GINT64_FORMAT "&kind=series&seasons=all", title);
+	g_autofree gchar *page = title_path(title);
+	AxisTestReply reply = post_as(fx, fx->robin, page, "/requests", form);
+
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	return Q("SELECT public_id FROM request WHERE title_id = %" G_GINT64_FORMAT, title);
+}
+
+/*
+ * tvdb-keys-and-default-source: new series are to follow TheTVDB's aired
+ * order, and TheTVDB refuses every request when a series request is
+ * approved: the request is approved and its series not added, the Requests
+ * page says why and offers the two ways out the Add form offers (try again;
+ * add it with TMDb's numbering), and Needs attention counts it.  Tried again
+ * once TheTVDB answers, the series follows TheTVDB; added with TMDb's
+ * numbering, it follows TMDb's.
+ */
+static void
+test_tvdb_order_missing(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 quay = series_at_both(fx, "361", "81081", "Bellwether Quay");
+	gint64 reach = series_at_both(fx, "362", "81082", "Bellwether Reach");
+	g_autofree gchar *first = ask_whole_series(fx, quay);
+	g_autofree gchar *second = ask_whole_series(fx, reach);
+	g_autofree gchar *placement = g_strdup_printf("root=%" G_GINT64_FORMAT "&profile=%" G_GINT64_FORMAT,
+		fx->r->series_root, fx->r->profile_id);
+	g_autofree gchar *with_tmdb = g_strdup_printf("%s&numbering=tmdb", placement);
+	g_autofree gchar *with_other = g_strdup_printf("%s&numbering=other", placement);
+	const gchar *const ids[] = { first, second };
+	AxisTestReply reply;
+	guint i;
+
+	g_assert_true(axis_settings_set(fx->r->settings, AXIS_META_TVDB_SETTING_KEY, AXIS_TEST_TVDB_KEY, &error));
+	g_assert_true(axis_settings_set(fx->r->settings, AXIS_TV_SETTING_NEW_SOURCE, "tvdb", &error));
+	g_assert_no_error(error);
+	axis_test_tvdb_expire(fx->r->tvdb, 1000);
+	for (i = 0; i < G_N_ELEMENTS(ids); i++) {
+		g_autofree gchar *approve = g_strdup_printf("/requests/%s/approve", ids[i]);
+
+		reply = post_as(fx, fx->admin, "/requests", approve, placement);
+		g_assert_cmpuint(reply.status, ==, 303);
+		assert_contains(axis_test_reply_header(&reply, "Location"), "done=approved_not_added");
+		axis_test_reply_clear(&reply);
+		g_assert_cmpint(N("SELECT count(*) FROM request WHERE public_id = '%s' AND decision = 'approved' AND add_error"
+			" LIKE 'The series was not added: it was to follow TheTVDB''s aired order, and TheTVDB did not give its"
+			" episodes just now (%%'", ids[i]), ==, 1);
+	}
+	g_assert_cmpint(N("SELECT count(*) FROM series"), ==, 0);
+
+	/* Said, with both ways out, to an administrator. */
+	reply = get_as(fx, fx->admin, "/requests");
+	assert_contains(reply.body, "The series was not added: it was to follow TheTVDB&#39;s aired order");
+	assert_contains(reply.body, ">Try again</button>");
+	assert_contains(reply.body, "name=\"numbering\" value=\"tmdb\"");
+	assert_contains(reply.body, "Add it with TMDb");
+	assert_contains(reply.body, "s numbering</button>");
+	axis_test_reply_clear(&reply);
+	axis_requests_set_clock(fx->r->requests, 0);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "2 approved requests could not be added.");
+	axis_test_reply_clear(&reply);
+	axis_requests_set_clock(fx->r->requests, AXIS_TEST_REQUESTS_NOW_US);
+
+	/* A numbering the page does not offer is refused. */
+	{
+		g_autofree gchar *retry = g_strdup_printf("/requests/%s/retry", first);
+
+		reply = post_as(fx, fx->admin, "/requests", retry, with_other);
+		g_assert_cmpuint(reply.status, ==, 400);
+		axis_test_reply_clear(&reply);
+	}
+
+	/* TheTVDB answers again: "Try again" adds the first, under TheTVDB's
+	 * numbering. */
+	axis_test_tvdb_expire(fx->r->tvdb, 0);
+	{
+		g_autofree gchar *retry = g_strdup_printf("/requests/%s/retry", first);
+
+		reply = post_as(fx, fx->admin, "/requests", retry, placement);
+		g_assert_cmpuint(reply.status, ==, 303);
+		assert_contains(axis_test_reply_header(&reply, "Location"), "done=retried");
+		axis_test_reply_clear(&reply);
+	}
+	g_assert_cmpint(N("SELECT count(*) FROM series WHERE title_id = %" G_GINT64_FORMAT " AND episode_source = 'tvdb'",
+		quay), ==, 1);
+	g_assert_cmpint(N("SELECT count(*) FROM request WHERE public_id = '%s' AND add_error IS NULL AND series_id IS NOT"
+		" NULL", first), ==, 1);
+
+	/* "Add it with TMDb's numbering" adds the second under TMDb's. */
+	{
+		g_autofree gchar *retry = g_strdup_printf("/requests/%s/retry", second);
+
+		reply = post_as(fx, fx->admin, "/requests", retry, with_tmdb);
+		g_assert_cmpuint(reply.status, ==, 303);
+		assert_contains(axis_test_reply_header(&reply, "Location"), "done=retried");
+		axis_test_reply_clear(&reply);
+	}
+	g_assert_cmpint(N("SELECT count(*) FROM series WHERE title_id = %" G_GINT64_FORMAT " AND episode_source ="
+		" 'fixture'", reach), ==, 1);
+	reply = get_as(fx, fx->admin, "/requests");
+	assert_lacks(reply.body, "Add it with TMDb");
+	axis_test_reply_clear(&reply);
+}
+
 /* ── States and who is told what ────────────────────────────────── */
 
 /* Scenario: The states of a search, for an administrator and two users
@@ -1504,6 +1657,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/requests/mine", Fixture, NULL, test_mine);
 	AXIS_TEST_ADD_DB_CASE("/web/requests/decide", Fixture, NULL, test_decide);
 	AXIS_TEST_ADD_DB_CASE("/web/requests/try-again", Fixture, NULL, test_try_again);
+	AXIS_TEST_ADD_DB_CASE("/web/requests/tvdb-order-missing", Fixture, GUINT_TO_POINTER(WITH_TVDB),
+		test_tvdb_order_missing);
 	AXIS_TEST_ADD_DB_CASE("/web/requests/states-of-a-search", Fixture, NULL, test_states_of_a_search);
 	AXIS_TEST_ADD_DB_CASE("/web/requests/who-asked", Fixture, NULL, test_who_asked);
 	AXIS_TEST_ADD_DB_CASE("/web/requests/series-page", Fixture, NULL, test_series_page);

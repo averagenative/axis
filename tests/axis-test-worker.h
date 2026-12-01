@@ -153,7 +153,8 @@ AxisTestWorker *
 axis_test_worker_start(const AxisTestWorkerOptions *options);
 
 /* Any program (axisd), handled as a worker is: no AXIS_* variable of the
- * test's environment, then @env's (name and value pairs, ended by %NULL);
+ * test's environment, then the ones that keep a daemon off the network
+ * (axis-test-offline.h), then @env's (name and value pairs, ended by %NULL);
  * its standard error is its log. */
 AxisTestWorker *
 axis_test_process_spawn(

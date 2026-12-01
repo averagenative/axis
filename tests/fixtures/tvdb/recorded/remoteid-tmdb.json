@@ -1,0 +1,78 @@
+{
+ "status": "success",
+ "data": [
+  {
+   "series": {
+    "id": 81011,
+    "name": "Made-up Ended Series",
+    "slug": "made-up-ended-series",
+    "image": "https://artworks.thetvdb.com/banners/v4/series/81011/posters/made-up-poster.jpg",
+    "nameTranslations": [
+     "deu",
+     "eng",
+     "fra"
+    ],
+    "overviewTranslations": [
+     "deu",
+     "eng",
+     "fra"
+    ],
+    "aliases": [
+     {
+      "language": "deu",
+      "name": "Made-up Alias One"
+     },
+     {
+      "language": "eng",
+      "name": "Made-up Alias Two"
+     }
+    ],
+    "firstAired": "2010-02-17",
+    "lastAired": "2013-02-20",
+    "nextAired": "",
+    "score": 4821,
+    "status": {
+     "id": null,
+     "name": null,
+     "recordType": "",
+     "keepUpdated": false
+    },
+    "originalCountry": "usa",
+    "originalLanguage": "eng",
+    "defaultSeasonType": 1,
+    "isOrderRandomized": false,
+    "lastUpdated": "2026-07-02 18:07:58",
+    "averageRuntime": 44,
+    "episodes": null,
+    "overview": "A made-up overview of Made-up Ended Series.",
+    "year": "2010"
+   }
+  },
+  {
+   "movie": {
+    "id": 6061,
+    "name": "Made-up Film",
+    "slug": "made-up-film",
+    "image": "https://artworks.thetvdb.com/banners/v4/movie/6061/posters/made-up-poster.jpg",
+    "nameTranslations": [
+     "eng",
+     "fra"
+    ],
+    "overviewTranslations": [
+     "eng"
+    ],
+    "aliases": [],
+    "score": 211,
+    "runtime": 97,
+    "status": {
+     "id": 5,
+     "name": "Released",
+     "recordType": "movie",
+     "keepUpdated": true
+    },
+    "lastUpdated": "2026-07-05 23:25:09",
+    "year": "2004"
+   }
+  }
+ ]
+}

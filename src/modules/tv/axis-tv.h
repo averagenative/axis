@@ -90,6 +90,9 @@ G_BEGIN_DECLS
 #define AXIS_TV_SETTING_PROTOCOL       "tv.protocol"
 #define AXIS_TV_SETTING_RETENTION      "tv.usenet_retention"
 #define AXIS_TV_SETTING_LANGUAGES      "tv.languages"
+/* "tmdb" or "tvdb": whose numbering a new series takes
+ * (tvdb-keys-and-default-source, axis_tv_new_series_source()). */
+#define AXIS_TV_SETTING_NEW_SOURCE     "tv.new_series_source"
 
 /* An episode aired in the last this many days is "recent": searched before
  * the backlog. */
@@ -126,6 +129,11 @@ axis_tv_sync_batch(gint64 n_series);
 
 /* How long a page or a search waits for the metadata provider. */
 #define AXIS_TV_META_WAIT_MS           4000
+/* How long adding a series waits for TheTVDB's whole order
+ * (tvdb-keys-and-default-source): a login and every page, one after another
+ * at the limiter's rate, and a long series has several pages of 500.  What
+ * is not had by then is still fetched, for a "Try again". */
+#define AXIS_TV_TVDB_ORDER_WAIT_MS     30000
 
 #define AXIS_TV_ERROR (axis_tv_error_quark())
 
@@ -142,6 +150,11 @@ axis_tv_sync_batch(gint64 n_series);
  * @AXIS_TV_ERROR_UNUSABLE: nothing can be sent now (no client, the
  *   destination offline)
  * @AXIS_TV_ERROR_FAILED: the indexer or the client failed
+ * @AXIS_TV_ERROR_NO_ORDER: the series was not added: the numbering it was to
+ *   follow (TheTVDB's aired order) cannot be had now (a key that does not
+ *   work, no TheTVDB series named, an answer that did not come in time); it
+ *   can be tried again, or added with TMDb's (tvdb-keys-and-default-source).
+ *   Its message starts with %AXIS_TV_NO_ORDER_LEAD
  */
 typedef enum
 {
@@ -153,11 +166,16 @@ typedef enum
 	AXIS_TV_ERROR_EXPIRED,
 	AXIS_TV_ERROR_IN_FLIGHT,
 	AXIS_TV_ERROR_UNUSABLE,
-	AXIS_TV_ERROR_FAILED
+	AXIS_TV_ERROR_FAILED,
+	AXIS_TV_ERROR_NO_ORDER
 } AxisTvError;
 
 GQuark
 axis_tv_error_quark(void);
+
+/* How the message of %AXIS_TV_ERROR_NO_ORDER starts, so that a reason kept
+ * as text (a request's add_error) can be told for one. */
+#define AXIS_TV_NO_ORDER_LEAD "The series was not added: it was to follow TheTVDB's aired order"
 
 /* ── Monitoring ─────────────────────────────────────────────────── */
 
@@ -1247,6 +1265,14 @@ axis_tv_set_clock(
 	gint64  now_us
 );
 
+/* For tests: how long an add waits for TheTVDB's whole order (0:
+ * %AXIS_TV_TVDB_ORDER_WAIT_MS). */
+void
+axis_tv_set_order_wait(
+	AxisTv *self,
+	guint   wait_ms
+);
+
 /* ── Reading ────────────────────────────────────────────────────── */
 
 /**
@@ -1490,6 +1516,14 @@ axis_tv_get_releases(
  * @anime: the series is of the kind anime: an administrator ticked the box
  *   on the Add form, or the other app has it as anime.  Added by hand with no
  *   @source, it follows the numbering axis_tv_anime_source() gives
+ *
+ * axis_tv_add() with no @source and no @brought_from gives a new series the
+ * numbering of the setting tv.new_series_source (axis_tv_new_source()); one
+ * that is to follow TheTVDB's aired order, by that setting or by @source,
+ * and whose order cannot be had then is not added: %AXIS_TV_ERROR_NO_ORDER,
+ * never TMDb's instead.  A series whose files are on disk keeps the
+ * numbering they were read under: @source TheTVDB's is then refused
+ * (%AXIS_TV_ERROR_INVALID), pointing at "Change the episode numbering".
  */
 typedef struct
 {
@@ -1530,6 +1564,33 @@ axis_tv_anime_source(
  * all (Axis has a TheTVDB key): what the Add form says beside the box. */
 gboolean
 axis_tv_tvdb_offered(AxisTv *self);
+
+/* Axis has a TheTVDB key that TheTVDB has not refused. */
+gboolean
+axis_tv_tvdb_works(AxisTv *self);
+
+/**
+ * AxisTvNewSource:
+ * @tvdb_works: Axis has a TheTVDB key that TheTVDB has not refused
+ * @tvdb_setting: tv.new_series_source names TheTVDB
+ * @tvdb: a new series takes TheTVDB's aired order by default: both
+ *
+ * The numbering a new series takes (tvdb-keys-and-default-source): TMDb's
+ * unless the setting names TheTVDB and its key works.  A series whose files
+ * are on disk keeps the numbering they were read under whatever this says.
+ */
+typedef struct
+{
+	gboolean tvdb_works;
+	gboolean tvdb_setting;
+	gboolean tvdb;
+} AxisTvNewSource;
+
+void
+axis_tv_new_source(
+	AxisTv          *self,
+	AxisTvNewSource *out
+);
 
 /**
  * axis_tv_set_kind:

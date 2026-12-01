@@ -984,7 +984,8 @@ test_secret_files(void)
 static void
 test_secret_and_file_both_set(void)
 {
-	static const gchar *const variables[] = { "AXIS_DATABASE_URL", "AXIS_ADMIN_PASSWORD", "AXIS_METRICS_TOKEN" };
+	static const gchar *const variables[] = { "AXIS_DATABASE_URL", "AXIS_ADMIN_PASSWORD", "AXIS_METRICS_TOKEN",
+		"AXIS_TMDB_KEY", "AXIS_TVDB_KEY", "AXIS_TVDB_PIN" };
 	g_autofree gchar *path = write_temp(METRICS_SECRET "\n");
 	guint i;
 
@@ -1002,8 +1003,233 @@ test_secret_and_file_both_set(void)
 		assert_defaults(config);
 		g_assert_null(axis_config_get_admin_password(config));
 		g_assert_null(axis_config_get_metrics_token(config));
+		g_assert_null(axis_config_get_provider_key(config, "tmdb", NULL));
+		g_assert_null(axis_config_get_provider_key(config, "tvdb", NULL));
+		g_assert_null(axis_config_get_provider_key(config, "tvdb-pin", NULL));
 	}
 	g_unlink(path);
+}
+
+/* Made up, never a real key or PIN. */
+#define TVDB_SECRET "made-up-tvdb-key-config-0000"
+#define TMDB_SECRET "eyJmade-up.tmdb-token.config-0000"
+#define PIN_SECRET  "MADEUPPIN0000"
+
+/*
+ * tvdb-keys-and-default-source: the providers' keys from the environment, a
+ * file it names, or the configuration file, each with where it came from;
+ * the environment wins over the file; a key no header could carry is
+ * refused; no message and no description holds a key.
+ */
+static void
+test_provider_keys(void)
+{
+	g_autofree gchar *path = write_temp(TVDB_SECRET "\n");
+	g_autofree gchar *pin_path = write_temp(PIN_SECRET "\n");
+
+	{
+		g_autoptr(AxisConfig) config = axis_config_new();
+		g_autoptr(GError) error = NULL;
+		g_auto(GStrv) env = make_env("AXIS_TVDB_KEY_FILE", path, "AXIS_TMDB_KEY", TMDB_SECRET, "AXIS_TVDB_PIN_FILE",
+			pin_path, NULL);
+		g_autofree gchar *description = NULL;
+		const gchar *origin = NULL;
+
+		g_assert_true(axis_config_apply_environment(config, env, &error));
+		g_assert_no_error(error);
+		g_assert_cmpstr(axis_config_get_provider_key(config, "tvdb", &origin), ==, TVDB_SECRET);
+		g_assert_cmpstr(origin, ==, "AXIS_TVDB_KEY_FILE");
+		g_assert_cmpstr(axis_config_get_provider_key(config, "tmdb", &origin), ==, TMDB_SECRET);
+		g_assert_cmpstr(origin, ==, "AXIS_TMDB_KEY");
+		g_assert_cmpstr(axis_config_get_provider_key(config, "tvdb-pin", &origin), ==, PIN_SECRET);
+		g_assert_cmpstr(origin, ==, "AXIS_TVDB_PIN_FILE");
+		g_assert_null(axis_config_get_provider_key(config, "other", &origin));
+		g_assert_null(origin);
+		description = axis_config_describe(config);
+		g_assert_null(strstr(description, TVDB_SECRET));
+		g_assert_null(strstr(description, TMDB_SECRET));
+		g_assert_null(strstr(description, PIN_SECRET));
+		/* Given to the settings, they are wiped. */
+		axis_config_forget_provider_keys(config);
+		g_assert_null(axis_config_get_provider_key(config, "tvdb", &origin));
+		g_assert_null(axis_config_get_provider_key(config, "tmdb", NULL));
+		g_assert_null(axis_config_get_provider_key(config, "tvdb-pin", NULL));
+	}
+	{
+		/* The PIN as the keys: the file's, then the environment's over it. */
+		g_autoptr(AxisConfig) config = axis_config_new();
+		g_autoptr(GError) error = NULL;
+		g_auto(GStrv) env = make_env("AXIS_TVDB_PIN", PIN_SECRET, NULL);
+		const gchar *origin = NULL;
+
+		g_assert_true(axis_config_load_data(config, "[metadata]\ntvdb_pin = " PIN_SECRET "X\n", &error));
+		g_assert_no_error(error);
+		g_assert_cmpstr(axis_config_get_provider_key(config, "tvdb-pin", &origin), ==, PIN_SECRET "X");
+		g_assert_cmpstr(origin, ==, "metadata.tvdb_pin in the configuration file");
+		g_assert_true(axis_config_apply_environment(config, env, &error));
+		g_assert_cmpstr(axis_config_get_provider_key(config, "tvdb-pin", &origin), ==, PIN_SECRET);
+		g_assert_cmpstr(origin, ==, "AXIS_TVDB_PIN");
+	}
+	{
+		/* The file's key, then the environment's over it. */
+		g_autoptr(AxisConfig) config = axis_config_new();
+		g_autoptr(GError) error = NULL;
+		g_auto(GStrv) env = make_env("AXIS_TVDB_KEY", TVDB_SECRET, NULL);
+		const gchar *origin = NULL;
+
+		g_assert_true(axis_config_load_data(config, "[metadata]\ntvdb_key = " TVDB_SECRET "x\n", &error));
+		g_assert_no_error(error);
+		g_assert_cmpstr(axis_config_get_provider_key(config, "tvdb", &origin), ==, TVDB_SECRET "x");
+		g_assert_cmpstr(origin, ==, "metadata.tvdb_key in the configuration file");
+		g_assert_true(axis_config_apply_environment(config, env, &error));
+		g_assert_cmpstr(axis_config_get_provider_key(config, "tvdb", &origin), ==, TVDB_SECRET);
+		g_assert_cmpstr(origin, ==, "AXIS_TVDB_KEY");
+	}
+	{
+		/* A key with a space: refused, naming the variable, never the key. */
+		g_autoptr(AxisConfig) config = axis_config_new();
+		g_autoptr(GError) error = NULL;
+		g_auto(GStrv) env = make_env("AXIS_TMDB_KEY", "made-up spaced-key-0000", NULL);
+
+		g_assert_false(axis_config_apply_environment(config, env, &error));
+		assert_config_error(error, "AXIS_TMDB_KEY", "TMDb's key");
+		g_assert_null(strstr(error->message, "spaced-key"));
+		g_assert_null(axis_config_get_provider_key(config, "tmdb", NULL));
+	}
+	g_unlink(path);
+	g_unlink(pin_path);
+}
+
+/* A file of @length bytes, which may hold any byte. */
+static gchar *
+write_temp_bytes(
+	const gchar *contents,
+	gssize       length
+){
+	g_autoptr(GError) error = NULL;
+	gchar *path = NULL;
+	gint fd;
+
+	fd = g_file_open_tmp("axis-config-secret-XXXXXX", &path, &error);
+	g_assert_no_error(error);
+	g_close(fd, NULL);
+	g_file_set_contents(path, contents, length, &error);
+	g_assert_no_error(error);
+	return path;
+}
+
+/*
+ * A secret's file must be text: one with a NUL byte (a value saved as UTF-16
+ * without a byte-order mark would otherwise read as its first character) or
+ * with bytes that are not UTF-8 stops the start, for every secret, naming
+ * the variable and the reason, never what the file holds.
+ */
+static void
+test_secret_file_not_text(void)
+{
+	static const gchar *const variables[] = {
+		"AXIS_DATABASE_URL_FILE", "AXIS_ADMIN_PASSWORD_FILE", "AXIS_METRICS_TOKEN_FILE", "AXIS_TMDB_KEY_FILE",
+		"AXIS_TVDB_KEY_FILE", "AXIS_TVDB_PIN_FILE"
+	};
+	/* "madeup" in UTF-16 (little-endian, no byte-order mark), and in Latin-1
+	 * with a letter that is not ASCII. */
+	static const gchar utf16[] = "m\0a\0d\0e\0u\0p\0\n\0";
+	static const gchar latin1[] = "madeup-caf\xe9-0000\n";
+	g_autofree gchar *wide = write_temp_bytes(utf16, sizeof(utf16) - 1);
+	g_autofree gchar *narrow = write_temp_bytes(latin1, sizeof(latin1) - 1);
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(variables); i++) {
+		g_autoptr(AxisConfig) config = axis_config_new();
+		g_autoptr(GError) error = NULL;
+		g_auto(GStrv) env = make_env(variables[i], wide, NULL);
+		g_auto(GStrv) other = make_env(variables[i], narrow, NULL);
+
+		g_assert_false(axis_config_apply_environment(config, env, &error));
+		assert_config_error(error, variables[i], "holds a NUL byte");
+		g_clear_error(&error);
+		g_assert_false(axis_config_apply_environment(config, other, &error));
+		assert_config_error(error, variables[i], "is not UTF-8 text");
+		g_assert_null(strstr(error->message, "madeup"));
+		assert_defaults(config);
+		g_assert_null(axis_config_get_admin_password(config));
+		g_assert_null(axis_config_get_metrics_token(config));
+		g_assert_null(axis_config_get_provider_key(config, "tvdb", NULL));
+		g_assert_null(axis_config_get_provider_key(config, "tvdb-pin", NULL));
+	}
+	g_unlink(wide);
+	g_unlink(narrow);
+}
+
+/*
+ * GLib's messages about a configuration file quote the line or the value,
+ * which may hold a key: a message names the line, the group and the key
+ * and the reason only.  Made-up keys: one wrapped onto a second line, one
+ * wrapped where the second line reads as a key, one with a byte that is not
+ * UTF-8, one with a backslash, and one before any group.
+ */
+static void
+test_key_file_messages(void)
+{
+	static const struct
+	{
+		const gchar *data;
+		const gchar *said;
+	} cases[] = {
+		{ "[metadata]\ntvdb_key = madeupkeyfirsthalf\nmadeupkeysecondhalf\n",
+		  "line 3 (in [metadata]) is not a key = value pair" },
+		{ "[metadata]\ntvdb_key = madeupkeyfirsthalf\nMadeUpKeySecondHalf=0000\n",
+		  "an unknown key in group [metadata] on line 3" },
+		{ "[metadata]\ntvdb_key = madeup\xffkey\n", "metadata.tvdb_key on line 2: its value is not UTF-8 text" },
+		{ "[metadata]\ntvdb_key = madeup\\qkey\n", "metadata.tvdb_key on line 2: its value has a backslash" },
+		{ "tvdb_key = madeupkey\n[metadata]\n", "line 1 comes before any [group]" },
+		{ "[metadata\ntvdb_key = madeupkey\n", "line 1 starts a [group] that does not end with ]" },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autoptr(AxisConfig) config = axis_config_new();
+		g_autoptr(GError) error = NULL;
+
+		g_assert_false(axis_config_load_data(config, cases[i].data, &error));
+		assert_config_error(error, cases[i].said, NULL);
+		if (strstr(error->message, "madeup") != NULL || strstr(error->message, "MadeUp") != NULL)
+			g_error("case %u quotes the file: %s", i, error->message);
+		g_assert_null(axis_config_get_provider_key(config, "tvdb", NULL));
+	}
+}
+
+/*
+ * axisd --check-database uses no provider's key: told so, it neither reads
+ * their files nor checks them, from the environment or the configuration
+ * file, while the other secrets are read as ever.
+ */
+static void
+test_provider_secrets_ignored(void)
+{
+	g_autofree gchar *wide = write_temp_bytes("k\0e\0y\0", 6);
+	g_autoptr(AxisConfig) config = axis_config_new();
+	g_autoptr(AxisConfig) still = axis_config_new();
+	g_autoptr(GError) error = NULL;
+	g_auto(GStrv) env = make_env("AXIS_TVDB_KEY_FILE", "/nonexistent/axis/tvdb-key", "AXIS_TMDB_KEY",
+		"made up spaced key", "AXIS_TVDB_PIN_FILE", wide, "AXIS_DATABASE_URL", "postgres://u@h/db", NULL);
+	g_auto(GStrv) url = make_env("AXIS_DATABASE_URL_FILE", "/nonexistent/axis/url", NULL);
+
+	axis_config_ignore_provider_secrets(config);
+	g_assert_true(axis_config_load_data(config, "[metadata]\ntvdb_key = made up spaced key\n", &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_config_apply_environment(config, env, &error));
+	g_assert_no_error(error);
+	g_assert_null(axis_config_get_provider_key(config, "tvdb", NULL));
+	g_assert_null(axis_config_get_provider_key(config, "tmdb", NULL));
+	g_assert_null(axis_config_get_provider_key(config, "tvdb-pin", NULL));
+	g_assert_cmpstr(axis_config_get_database_url(config), ==, "postgres://u@h/db");
+	g_assert_false(axis_config_apply_environment(config, url, &error));
+	assert_config_error(error, "AXIS_DATABASE_URL_FILE", "/nonexistent/axis/url");
+	g_clear_error(&error);
+	/* Not told: the same environment stops the start. */
+	g_assert_false(axis_config_apply_environment(still, env, &error));
+	g_unlink(wide);
 }
 
 /* An unreadable or empty secret file names the variable and the path, never
@@ -1201,11 +1427,13 @@ test_environ_without_secrets(void)
 {
 	g_auto(GStrv) env = make_env("AXIS_DATABASE_URL", "postgres://u:p@h/db", "AXIS_DATABASE_URL_FILE", "/x",
 		"AXIS_ADMIN_PASSWORD", "p", "AXIS_ADMIN_PASSWORD_FILE", "/y", "AXIS_METRICS_TOKEN_FILE", "/z",
+		"AXIS_TMDB_KEY", "k", "AXIS_TVDB_KEY_FILE", "/w", "AXIS_TVDB_PIN_FILE", "/v",
 		"AXIS_LISTEN_PORT", "9100", "AXIS_ADMIN_USERNAME", "admin", NULL);
 	g_auto(GStrv) out = axis_config_environ_without_secrets(env);
 	static const gchar *const gone[] = {
 		"AXIS_DATABASE_URL", "AXIS_DATABASE_URL_FILE", "AXIS_ADMIN_PASSWORD", "AXIS_ADMIN_PASSWORD_FILE",
-		"AXIS_METRICS_TOKEN", "AXIS_METRICS_TOKEN_FILE", NULL
+		"AXIS_METRICS_TOKEN", "AXIS_METRICS_TOKEN_FILE", "AXIS_TMDB_KEY", "AXIS_TVDB_KEY_FILE", "AXIS_TVDB_PIN_FILE",
+		NULL
 	};
 	guint i;
 
@@ -1307,6 +1535,10 @@ main(int argc, char **argv)
 
 	g_test_add_func("/config/secrets/from-files", test_secret_files);
 	g_test_add_func("/config/secrets/both-set", test_secret_and_file_both_set);
+	g_test_add_func("/config/secrets/provider-keys", test_provider_keys);
+	g_test_add_func("/config/secrets/not-text", test_secret_file_not_text);
+	g_test_add_func("/config/secrets/provider-ignored", test_provider_secrets_ignored);
+	g_test_add_func("/config/file/messages-quote-nothing", test_key_file_messages);
 	g_test_add_func("/config/secrets/unreadable", test_secret_file_unreadable);
 	g_test_add_func("/config/secrets/environ-without", test_environ_without_secrets);
 	g_test_add_func("/config/setup/admin-needs-both", test_admin_needs_both);

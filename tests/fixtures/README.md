@@ -6,12 +6,26 @@ owner's or a contributor's own setup: no host or domain name of their
 machines, no home directory, no LAN address, no account, and no answer of a
 real service copied as it came.
 
-A recorded answer (`prowlarr/recorded/`, `compat/jellyfin/recorded/`, the
-pages under `builtin/`) is a **structurally faithful recording with invented
-content**: the members, their order and types, the nesting, the counts and
-the lengths that matter are what the service sent; every value that would
-identify a real release, title, indexer, account or machine is made up. Each
-directory's README says what was kept and what was replaced.
+A recording of a real service's answer **keeps the shape only**: the
+members, their order and types, the nesting, which members are null, empty
+or absent, the envelope and the paging members are what the service sent,
+and the lengths where a length is what a test is about. Every value is made
+up or generic, so that nothing the service answered can be recognised:
+titles, identifiers, dates, counts, numbers, names of networks and genres.
+Where a test needs a relation between values (an order, a date to come, a
+gap in a sequence), the values are generated to have it; they are never the
+real ones moved by an offset, which one known value would undo. Each
+directory's README says how its files were made and what they kept
+(`prowlarr/recorded/`, `tvdb/recorded/`, the pages under `builtin/`).
+`compat/jellyfin/recorded/` is different: it holds a test server's answers
+about the synthetic media the tests made, so nothing in it is real.
+
+The TheTVDB recordings are written whole by
+`tests/tools/make-tvdb-recordings.py` from made-up series, and `make
+check-made-up` checks that the files are exactly what it writes. A new
+answer of TheTVDB's goes through `tests/tools/scrub-fixture.py --tvdb`
+first, which keeps its shape and makes up every value, to show the shape
+to write into the generator.
 
 ## The check
 
@@ -26,9 +40,11 @@ directory's README says what was kept and what was replaced.
   row (`tt0000001`, `tt0600001`, `tt7000005`), one digit repeated, or a run of
   digits (`tt1234567`);
 - a TMDb or TheTVDB identifier, where a name or an address says what it is
-  (`{tmdb-6001}`, `[tvdbid-82001]`, `"tmdbId": 7101`, `/3/movie/6003`), that is
-  not under 100, a run, or one of the made-up numbers `tests/tools/made_up.py`
-  lists (6001 and on for films, 7001 and on for series);
+  (`{tmdb-6001}`, `[tvdbid-82001]`, `"tmdbId": 7101`, `/3/movie/6003`, and
+  TheTVDB's `/v4/series/81011`, `/banners/episodes/81011/`, `"series-81011"`),
+  that is not under 100, a run, or one of the made-up numbers
+  `tests/tools/made_up.py` lists (6001 and on for films, 7001 and on for
+  series, 81001 and on at TheTVDB);
 - a host name, in an address or bare, that is neither reserved for examples
   (`example.org`, `*.example`, `*.invalid`, `*.test`, `localhost`, and any name
   with an `example` label) nor one of the hosts the code and documents must
@@ -54,7 +70,8 @@ fixture (`"id": N`) from a made-up one.
 1. Save the answer (`axisd --check-definition ... --save DIR` for a site's
    pages) and run `python3 -I tests/tools/scrub-fixture.py SAVED OUT`: it makes
    up the hashes, identifiers, numbers, dates, uploaders and e-mail addresses,
-   and lists what it cannot know.
+   and lists what it cannot know. Keep the saved answer outside the
+   repository, and delete it once the fixture is made.
 2. Rewrite by hand what it lists: release names and titles to made-up ones of
    the same shape (keep what the test is about: an accent, a numeral, a year
    inside the title, a word that is also a quality or language word), and

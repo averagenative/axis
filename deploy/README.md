@@ -234,6 +234,9 @@ interface and kept in the database.
 | `AXIS_TRUSTED_PROXIES` | empty | Reverse proxies (addresses, CIDR ranges, host names) whose forwarded headers are believed ([Behind a proxy](#behind-a-proxy)) |
 | `AXIS_SECURE_COOKIES` | `auto` | `always` marks cookies Secure whatever the request says |
 | `AXIS_METRICS_TOKEN` / `_FILE` | none | Turns on `/metrics` ([Metrics](#metrics)) |
+| `AXIS_TMDB_KEY` / `_FILE` | none | TMDb's API Read Access Token, instead of setting it in the web interface. Use the `_FILE` form ([Provider keys](#provider-keys)). |
+| `AXIS_TVDB_KEY` / `_FILE` | none | TheTVDB's API key, instead of setting it in the web interface. Use the `_FILE` form. |
+| `AXIS_TVDB_PIN` / `_FILE` | none | TheTVDB's subscriber PIN, only for a user-supported key. Use the `_FILE` form. |
 | `AXIS_LOG_LEVEL` | `info` | `debug`, `info`, `warning` or `error` |
 | `AXIS_LOG_FORMAT` | `text` | `json`: one JSON object per line ([Logs](#logs)) |
 | `AXIS_LISTEN_HOST`, `AXIS_LISTEN_PORT` | `0.0.0.0`, `7800` in the image | Where it listens |
@@ -256,14 +259,46 @@ Axis also gives up on a statement whose server stops answering without closing t
 ### Secrets from files
 
 Each secret (`AXIS_DATABASE_URL`, `AXIS_ADMIN_PASSWORD`,
-`AXIS_METRICS_TOKEN`) can be given as a file instead: set the variable with
-`_FILE` added to the file's path. That is what Docker and Podman secrets and
+`AXIS_METRICS_TOKEN`, `AXIS_TMDB_KEY`, `AXIS_TVDB_KEY`, `AXIS_TVDB_PIN`) can
+be given as a file instead: set the variable with `_FILE` added to the
+file's path. That is what Docker and Podman secrets and
 Kubernetes Secrets mounted as files are for: the value is then not in the
 environment, so not in `docker inspect`, `podman inspect` or `kubectl
-describe`. The file holds the value; white space around it (the newline an
-editor adds) is removed. Setting both forms of one secret stops the daemon
-at start, naming both. No message ever contains a secret or what a file
-holds.
+describe`. The file holds the value as plain text (UTF-8 or ASCII); white
+space around it (the newline an editor adds) is removed. A file with a NUL
+byte, as a value saved as UTF-16 has, or with bytes that are not UTF-8, stops
+the daemon at start, naming the variable and the reason. Setting both forms
+of one secret stops the daemon at start, naming both. No message ever
+contains a secret or what a file holds, and a configuration file that cannot
+be read is named by its line and group, never quoted. Axis reads a file
+once, when it starts: after you replace a secret, restart Axis.
+
+### Provider keys
+
+TMDb's and TheTVDB's keys can be set in the web interface (Settings, Movie
+and TV details), which keeps them in the database, or given to the container
+like the other secrets: `AXIS_TMDB_KEY_FILE` and `AXIS_TVDB_KEY_FILE` (or
+`AXIS_TMDB_KEY` and `AXIS_TVDB_KEY`, or `tmdb_key` and `tvdb_key` in the
+`[metadata]` group of the configuration file). Both are optional. TheTVDB's
+subscriber PIN, which only a user-supported key needs, is given the same way
+(`AXIS_TVDB_PIN_FILE`, `AXIS_TVDB_PIN`, or `tvdb_pin`), with the same rules.
+
+A key given so wins over one stored in the web interface. The deployment
+then decides which key Axis uses: a person with the administrator's password
+cannot replace a key you manage as a secret, and a key you rotate in your
+secret store takes effect at the next restart, whatever the page held. The
+Settings page and the Movie and TV details page name the variable that gives
+the key, never the key, and offer no way to change it. A key stored on the
+page before stays stored, unused, until you remove it there or stop giving
+one. A key that the provider's own rule refuses (TMDb's short API key instead
+of its read access token, say) stops Axis at start, naming the variable and
+never the value. `axisd --check-database` uses no key: it neither reads their
+files nor checks them, so a key file it cannot read does not stop it.
+
+For Compose, create `secrets/axis_tmdb_key` and `secrets/axis_tvdb_key` as
+the other secret files, then uncomment the lines that name them in
+`compose.yaml`. For Kubernetes, add `tmdb-key` and `tvdb-key` to the
+`axis-secrets` Secret and uncomment their lines in `axisd.yaml`.
 
 ### The first administrator
 

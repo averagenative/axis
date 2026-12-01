@@ -18,7 +18,16 @@ You need:
   page of your account settings, and copy the **API Read Access Token**.
   This is the long one that starts with `eyJ`. Axis refuses the short API
   Key. Paste the token in the step and select **Save the token**, and then
-  **Check the token**.
+  **Check the token**. If you run Axis in containers, you can give the token
+  as a secret file instead, with `AXIS_TMDB_KEY_FILE`
+  ([Provider keys](../deploy/README.md#provider-keys)). The step then says
+  which variable gives the token, and you cannot change it in the page.
+- Optional: a TheTVDB API key, for series whose releases follow TheTVDB's
+  numbering. Register it in your own TheTVDB account, then set it in
+  **Settings**, **Movie and TV details**, or give it with
+  `AXIS_TVDB_KEY_FILE` (and a user-supported key's PIN with
+  `AXIS_TVDB_PIN_FILE`). See
+  [Add a series and follow its episodes](07-add-a-series.md#tmdbs-or-thetvdbs-numbering).
 - For Usenet: an indexer account and its API address and key, and a
   running SABnzbd with its API key.
 - For torrents: a running Deluge or qBittorrent with its web interface on,

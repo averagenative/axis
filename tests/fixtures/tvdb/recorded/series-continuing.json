@@ -1,0 +1,488 @@
+{
+ "status": "success",
+ "data": {
+  "id": 81012,
+  "name": "Made-up Running Series",
+  "slug": "made-up-running-series",
+  "image": "https://artworks.thetvdb.com/banners/v4/series/81012/posters/made-up-poster.jpg",
+  "nameTranslations": [
+   "eng",
+   "fra",
+   "jpn"
+  ],
+  "overviewTranslations": [
+   "eng",
+   "fra",
+   "jpn"
+  ],
+  "aliases": [
+   {
+    "language": "jpn",
+    "name": "Made-up Alias Three"
+   },
+   {
+    "language": "eng",
+    "name": "Made-up Alias Four"
+   }
+  ],
+  "firstAired": "2004-04-03",
+  "lastAired": "2024-11-30",
+  "nextAired": "",
+  "score": 3907,
+  "status": {
+   "id": 1,
+   "name": "Continuing",
+   "recordType": "series",
+   "keepUpdated": true
+  },
+  "originalCountry": "jpn",
+  "originalLanguage": "jpn",
+  "defaultSeasonType": 1,
+  "isOrderRandomized": false,
+  "lastUpdated": "2026-04-26 03:07:07",
+  "averageRuntime": 24,
+  "episodes": null,
+  "overview": "A made-up overview of Made-up Running Series.",
+  "year": "2004",
+  "artworks": null,
+  "companies": [
+   {
+    "id": 810121,
+    "name": "Made-up Network East",
+    "slug": "made-up-network-east",
+    "nameTranslations": [
+     "eng"
+    ],
+    "overviewTranslations": [],
+    "aliases": [],
+    "country": "jpn",
+    "primaryCompanyType": 1,
+    "activeDate": null,
+    "inactiveDate": null,
+    "companyType": {
+     "companyTypeId": 1,
+     "companyTypeName": "Network"
+    },
+    "parentCompany": {
+     "id": null,
+     "name": null,
+     "relation": {
+      "id": null,
+      "typeName": null
+     }
+    },
+    "tagOptions": null
+   }
+  ],
+  "originalNetwork": {
+   "id": 810122,
+   "name": "Made-up Network East",
+   "slug": "made-up-network-east",
+   "nameTranslations": [
+    "eng"
+   ],
+   "overviewTranslations": [],
+   "aliases": [],
+   "country": "jpn",
+   "primaryCompanyType": 1,
+   "activeDate": null,
+   "inactiveDate": null,
+   "companyType": {
+    "companyTypeId": 1,
+    "companyTypeName": "Network"
+   },
+   "parentCompany": {
+    "id": null,
+    "name": null,
+    "relation": {
+     "id": null,
+     "typeName": null
+    }
+   },
+   "tagOptions": [
+    {
+     "id": 9001,
+     "tag": 24,
+     "tagName": "Made-up Tag Group",
+     "name": "Made-up Tag 0",
+     "helpText": "A made-up help text."
+    }
+   ]
+  },
+  "latestNetwork": {
+   "id": 810123,
+   "name": "Made-up Network East",
+   "slug": "made-up-network-east",
+   "nameTranslations": [
+    "eng"
+   ],
+   "overviewTranslations": [],
+   "aliases": [],
+   "country": "jpn",
+   "primaryCompanyType": 1,
+   "activeDate": null,
+   "inactiveDate": null,
+   "companyType": {
+    "companyTypeId": 1,
+    "companyTypeName": "Network"
+   },
+   "parentCompany": {
+    "id": null,
+    "name": null,
+    "relation": {
+     "id": null,
+     "typeName": null
+    }
+   },
+   "tagOptions": [
+    {
+     "id": 9001,
+     "tag": 24,
+     "tagName": "Made-up Tag Group",
+     "name": "Made-up Tag 0",
+     "helpText": "A made-up help text."
+    }
+   ]
+  },
+  "genres": [
+   {
+    "id": 33,
+    "name": "Animation",
+    "slug": "animation"
+   },
+   {
+    "id": 34,
+    "name": "Science Fiction",
+    "slug": "science-fiction"
+   },
+   {
+    "id": 35,
+    "name": "Family",
+    "slug": "family"
+   }
+  ],
+  "trailers": [],
+  "lists": [
+   {
+    "id": 4101,
+    "name": "Made-up List",
+    "overview": "A made-up list.",
+    "url": "made-up-list",
+    "isOfficial": false,
+    "nameTranslations": [
+     "eng"
+    ],
+    "overviewTranslations": null,
+    "aliases": [],
+    "score": 17,
+    "image": "",
+    "imageIsFallback": false,
+    "remoteIds": null,
+    "tags": null
+   }
+  ],
+  "remoteIds": [
+   {
+    "id": "tt0000002",
+    "type": 2,
+    "sourceName": "IMDB"
+   },
+   {
+    "id": "https://www.example.invalid/made-up",
+    "type": 4,
+    "sourceName": "Official Website"
+   },
+   {
+    "id": "7062",
+    "type": 12,
+    "sourceName": "TheMovieDB.com"
+   },
+   {
+    "id": "made-up-eidr-81012",
+    "type": 13,
+    "sourceName": "EIDR"
+   },
+   {
+    "id": "81012",
+    "type": 19,
+    "sourceName": "TV Maze"
+   }
+  ],
+  "characters": null,
+  "airsDays": {
+   "sunday": false,
+   "monday": false,
+   "tuesday": false,
+   "wednesday": false,
+   "thursday": false,
+   "friday": false,
+   "saturday": true
+  },
+  "airsTime": "18:30",
+  "seasons": [
+   {
+    "id": 8101201,
+    "seriesId": 81012,
+    "type": {
+     "id": 1,
+     "name": "Aired Order",
+     "type": "official",
+     "alternateName": null
+    },
+    "number": 0,
+    "nameTranslations": [],
+    "overviewTranslations": [],
+    "image": "https://artworks.thetvdb.com/banners/v4/series/81012/seasons/made-up-1.jpg",
+    "imageType": 7,
+    "companies": {
+     "studio": null,
+     "network": null,
+     "production": null,
+     "distributor": null,
+     "special_effects": null
+    },
+    "lastUpdated": "2026-04-03 14:06:50"
+   },
+   {
+    "id": 8101202,
+    "seriesId": 81012,
+    "type": {
+     "id": 1,
+     "name": "Aired Order",
+     "type": "official",
+     "alternateName": null
+    },
+    "name": "Made-up Arc 1",
+    "number": 1,
+    "nameTranslations": [
+     "eng,fra,jpn"
+    ],
+    "overviewTranslations": [
+     "eng,fra,jpn"
+    ],
+    "image": "https://artworks.thetvdb.com/banners/v4/series/81012/seasons/made-up-2.jpg",
+    "imageType": 7,
+    "companies": {
+     "studio": null,
+     "network": null,
+     "production": null,
+     "distributor": null,
+     "special_effects": null
+    },
+    "lastUpdated": "2026-04-06 19:24:01"
+   },
+   {
+    "id": 8101203,
+    "seriesId": 81012,
+    "type": {
+     "id": 1,
+     "name": "Aired Order",
+     "type": "official",
+     "alternateName": null
+    },
+    "name": "Made-up Arc 2",
+    "number": 2,
+    "nameTranslations": [
+     "eng,jpn"
+    ],
+    "overviewTranslations": [
+     "eng,jpn"
+    ],
+    "image": "https://artworks.thetvdb.com/banners/v4/series/81012/seasons/made-up-3.jpg",
+    "imageType": 7,
+    "companies": {
+     "studio": null,
+     "network": null,
+     "production": null,
+     "distributor": null,
+     "special_effects": null
+    },
+    "lastUpdated": "2026-04-10 00:41:12"
+   },
+   {
+    "id": 8101204,
+    "seriesId": 81012,
+    "type": {
+     "id": 2,
+     "name": "DVD Order",
+     "type": "dvd",
+     "alternateName": null
+    },
+    "number": 0,
+    "nameTranslations": [],
+    "overviewTranslations": [],
+    "image": "https://artworks.thetvdb.com/banners/v4/series/81012/seasons/made-up-4.jpg",
+    "imageType": 7,
+    "companies": {
+     "studio": null,
+     "network": null,
+     "production": null,
+     "distributor": null,
+     "special_effects": null
+    },
+    "lastUpdated": "2026-04-13 05:58:23"
+   },
+   {
+    "id": 8101205,
+    "seriesId": 81012,
+    "type": {
+     "id": 3,
+     "name": "Absolute Order",
+     "type": "absolute",
+     "alternateName": null
+    },
+    "name": "Made-up Absolute Season",
+    "number": 1,
+    "nameTranslations": [
+     "eng"
+    ],
+    "overviewTranslations": [
+     "eng"
+    ],
+    "companies": {
+     "studio": null,
+     "network": null,
+     "production": null,
+     "distributor": null,
+     "special_effects": null
+    },
+    "lastUpdated": "2026-04-16 11:15:34"
+   },
+   {
+    "id": 8101206,
+    "seriesId": 81012,
+    "type": {
+     "id": 4,
+     "name": "Alternate Order",
+     "type": "alternate",
+     "alternateName": "Made-up Arc Order"
+    },
+    "name": "Made-up Alternate Season",
+    "number": 1,
+    "nameTranslations": [
+     "eng,jpn"
+    ],
+    "overviewTranslations": [
+     "eng,jpn"
+    ],
+    "companies": {
+     "studio": null,
+     "network": null,
+     "production": null,
+     "distributor": null,
+     "special_effects": null
+    },
+    "lastUpdated": "2026-04-19 16:32:45"
+   },
+   {
+    "id": 8101207,
+    "seriesId": 81012,
+    "type": {
+     "id": 7,
+     "name": "Alternate Order 2",
+     "type": "alttwo",
+     "alternateName": "Made-up Web Order"
+    },
+    "number": 0,
+    "nameTranslations": [],
+    "overviewTranslations": [],
+    "companies": {
+     "studio": null,
+     "network": null,
+     "production": null,
+     "distributor": null,
+     "special_effects": null
+    },
+    "lastUpdated": "2026-04-22 21:49:56"
+   }
+  ],
+  "translations": {
+   "nameTranslations": [
+    {
+     "name": "Made-up Running Series",
+     "language": "eng",
+     "isPrimary": true
+    },
+    {
+     "name": "Made-up Running Series",
+     "language": "fra"
+    },
+    {
+     "name": "Made-up Running Series",
+     "language": "jpn"
+    }
+   ],
+   "overviewTranslations": [
+    {
+     "overview": "A made-up overview of Made-up Running Series, in eng.",
+     "language": "eng",
+     "isPrimary": true
+    },
+    {
+     "overview": "A made-up overview of Made-up Running Series, in fra.",
+     "language": "fra"
+    },
+    {
+     "overview": "A made-up overview of Made-up Running Series, in jpn.",
+     "language": "jpn"
+    }
+   ],
+   "aliases": [
+    "Made-up Alias Three",
+    "Made-up Alias Four"
+   ]
+  },
+  "tags": [
+   {
+    "id": 9101,
+    "tag": 7,
+    "tagName": "Made-up Tag Group",
+    "name": "Made-up Tag",
+    "helpText": null
+   }
+  ],
+  "contentRatings": [
+   {
+    "id": 9201,
+    "name": "7",
+    "country": "fra",
+    "description": "A made-up rating.",
+    "contentType": "",
+    "order": 0,
+    "fullname": null
+   }
+  ],
+  "seasonTypes": [
+   {
+    "id": 1,
+    "name": "Aired Order",
+    "type": "official",
+    "alternateName": null
+   },
+   {
+    "id": 2,
+    "name": "DVD Order",
+    "type": "dvd",
+    "alternateName": null
+   },
+   {
+    "id": 3,
+    "name": "Absolute Order",
+    "type": "absolute",
+    "alternateName": null
+   },
+   {
+    "id": 4,
+    "name": "Alternate Order",
+    "type": "alternate",
+    "alternateName": "Made-up Arc Order"
+   },
+   {
+    "id": 7,
+    "name": "Alternate Order 2",
+    "type": "alttwo",
+    "alternateName": "Made-up Web Order"
+   }
+  ]
+ }
+}

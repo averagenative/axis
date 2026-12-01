@@ -1,7 +1,7 @@
 {
   "status": "success",
   "data": {
-    "series": {"id": 81001, "name": "Wobbly Lighthouse"},
+    "id": 81001, "name": "Wobbly Lighthouse", "slug": "wobbly-lighthouse", "defaultSeasonType": 1,
     "episodes": [
       {"id": 8100100, "seriesId": 81001, "name": "Behind the Lamp", "aired": "2023-12-20", "runtime": 11,
        "overview": "How the lamp is made.", "seasonNumber": 0, "number": 1, "absoluteNumber": null},

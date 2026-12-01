@@ -852,6 +852,78 @@ test_secret_in_the_store(Db *fx, gconstpointer data)
 	g_assert_cmpuint(log_mentions(SECRET_VALUE), ==, 0);
 }
 
+#define GIVEN_VALUE "made-up-given-key-0000"
+
+/*
+ * tvdb-keys-and-default-source: a secret given from outside the database
+ * (the environment, or a file it names) is the value in effect, wins over a
+ * stored one, which stays stored but unused, cannot be changed by a write,
+ * and is named by what gave it; a value its rule refuses is not given; no
+ * message and no log line holds a value.
+ */
+static void
+test_secret_given(Db *fx, gconstpointer data)
+{
+	g_autoptr(AxisSettings) settings = NULL;
+	g_autoptr(AxisSettings) again = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *value = NULL;
+	g_autofree gchar *by = NULL;
+	g_autofree gchar *stored = NULL;
+	AxisSettingProblem *problem = NULL;
+
+	NEEDS_DB(fx);
+	settings = new_store(fx->pool);
+	g_assert_true(axis_settings_set(settings, "t.token", SECRET_VALUE, &error));
+	g_assert_null(axis_settings_given_by(settings, "t.token"));
+
+	g_assert_true(axis_settings_give(settings, "t.token", GIVEN_VALUE, "AXIS_MADE_UP_KEY_FILE", &error));
+	g_assert_no_error(error);
+	value = axis_settings_get_string(settings, "t.token");
+	g_assert_cmpstr(value, ==, GIVEN_VALUE);
+	by = axis_settings_given_by(settings, "t.token");
+	g_assert_cmpstr(by, ==, "AXIS_MADE_UP_KEY_FILE");
+	/* The stored one stays, unused. */
+	g_assert_true(axis_settings_is_set(settings, "t.token"));
+	stored = axis_test_db_query(fx->db, "SELECT value #>> '{}' FROM setting WHERE key = 't.token'");
+	g_assert_cmpstr(stored, ==, SECRET_VALUE);
+
+	/* A write of it is refused, naming what gives it; nothing changes. */
+	g_assert_false(axis_settings_set(settings, "t.token", "made-up-other-0000", &error));
+	g_assert_error(error, AXIS_ERROR, AXIS_ERROR_SETTING);
+	g_assert_nonnull(strstr(error->message, "AXIS_MADE_UP_KEY_FILE"));
+	g_assert_null(strstr(error->message, GIVEN_VALUE));
+	g_clear_error(&error);
+	g_assert_false(axis_settings_check(settings, "t.token", "made-up-other-0000", &problem));
+	g_assert_nonnull(strstr(problem->reason, "AXIS_MADE_UP_KEY_FILE"));
+	axis_setting_problem_free(problem);
+	g_free(value);
+	value = axis_settings_get_string(settings, "t.token");
+	g_assert_cmpstr(value, ==, GIVEN_VALUE);
+	g_free(stored);
+	stored = axis_test_db_query(fx->db, "SELECT value #>> '{}' FROM setting WHERE key = 't.token'");
+	g_assert_cmpstr(stored, ==, SECRET_VALUE);
+	/* The stored one can still be removed; the given one stays in effect. */
+	g_assert_true(axis_settings_clear(settings, "t.token", &error));
+	g_assert_false(axis_settings_is_set(settings, "t.token"));
+	g_free(value);
+	value = axis_settings_get_string(settings, "t.token");
+	g_assert_cmpstr(value, ==, GIVEN_VALUE);
+
+	/* Not a secret, or a value its rule refuses: not given, and the message
+	 * names the origin, not the value. */
+	again = new_store(fx->pool);
+	g_assert_false(axis_settings_give(again, "t.count", "5", "AXIS_MADE_UP", &error));
+	g_assert_error(error, AXIS_ERROR, AXIS_ERROR_SETTING);
+	g_clear_error(&error);
+	g_assert_false(axis_settings_give(again, "t.token", GIVEN_VALUE "\x01", "AXIS_MADE_UP_KEY", &error));
+	g_assert_nonnull(strstr(error->message, "AXIS_MADE_UP_KEY"));
+	g_assert_null(strstr(error->message, GIVEN_VALUE));
+	g_assert_null(axis_settings_given_by(again, "t.token"));
+	g_assert_cmpuint(log_mentions(GIVEN_VALUE), ==, 0);
+	g_assert_cmpuint(log_mentions(SECRET_VALUE), ==, 0);
+}
+
 /* A write that fails in the database reports and logs no value */
 static void
 test_failed_write_leaks_nothing(Db *fx, gconstpointer data)
@@ -1115,6 +1187,7 @@ main(int argc, char **argv)
 	DB_TEST("table/set-many-all-or-nothing", test_set_many_is_all_or_nothing);
 	DB_TEST("secrets/store", test_secret_in_the_store);
 	DB_TEST("secrets/failed-write", test_failed_write_leaks_nothing);
+	DB_TEST("secrets/given", test_secret_given);
 	DB_TEST("restart/setting", test_restart_setting);
 
 	g_test_add_func("/settings/notify/changes", test_change_notification);

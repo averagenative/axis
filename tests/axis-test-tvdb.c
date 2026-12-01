@@ -32,7 +32,18 @@ struct _AxisTestTvdb
 	gboolean             empty;	/* (lock) */
 	GHashTable          *answers;	/* (lock) "path?query" or "path" -> JSON */
 	guint                gets;	/* (lock) */
+	guint                delay_ms;	/* (lock) before a page of an order */
 };
+
+void
+axis_test_tvdb_set_delay(
+	AxisTestTvdb *self,
+	guint         delay_ms
+){
+	g_mutex_lock(&self->lock);
+	self->delay_ms = delay_ms;
+	g_mutex_unlock(&self->lock);
+}
 
 static gchar *
 answer_key(
@@ -135,7 +146,14 @@ handle(
 	AxisTestTvdb *self = user_data;
 	const gchar *name;
 	gchar *text;
+	guint delay_ms;
 
+	/* Slow pages of an order, on the server's own thread. */
+	g_mutex_lock(&self->lock);
+	delay_ms = strstr(request->path, "/episodes/") != NULL ? self->delay_ms : 0;
+	g_mutex_unlock(&self->lock);
+	if (delay_ms > 0)
+		g_usleep((gulong)delay_ms * 1000);
 	answer->content_type = g_strdup("application/json");
 	g_mutex_lock(&self->lock);
 	if (strcmp(request->method, "POST") == 0 && strcmp(request->path, "/v4/login") == 0) {
@@ -191,7 +209,7 @@ handle(
 	if (name != NULL && self->empty && g_str_has_prefix(name, "episodes-")) {
 		g_mutex_unlock(&self->lock);
 		answer->status = 200;
-		answer->body = json_bytes(g_strdup("{\"status\": \"success\", \"data\": {\"series\": {\"id\": 81001},"
+		answer->body = json_bytes(g_strdup("{\"status\": \"success\", \"data\": {\"id\": 81001,"
 			" \"episodes\": []}, \"links\": {\"next\": null}}"));
 		return;
 	}

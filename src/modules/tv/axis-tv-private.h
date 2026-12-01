@@ -43,6 +43,7 @@ struct _AxisTv
 	AxisYoutube       *youtube;	/* (nullable) borrowed: outlives the module */
 	AxisAcquire       *acquire;	/* owned */
 	gint64             clock_us;	/* tests: the time (0: real) */
+	guint              order_wait_ms;	/* tests: AXIS_TV_TVDB_ORDER_WAIT_MS when 0 */
 	/* The scheduler's page (axis_tv_set_schedule_page()), atomic. */
 	gint               schedule_page;
 

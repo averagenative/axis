@@ -41,6 +41,7 @@
 #include "../clients/portal/axis-portal-app.h"
 #include "api/axis-portal-proto.h"
 #include "axis-test-db.h"
+#include "axis-test-offline.h"
 #include "axis-test-storage.h"
 #include "axis-test-web.h"
 #include "db/axis-db-migrate.h"
@@ -332,7 +333,9 @@ static const gchar *const clean[] = {
 	"AXIS_WORKER_LEASE", "AXIS_DATA_DIR", "AXIS_ADMIN_USERNAME", "AXIS_ADMIN_PASSWORD",
 	"AXIS_ADMIN_PASSWORD_FILE", "AXIS_METRICS_TOKEN", "AXIS_METRICS_TOKEN_FILE", "AXIS_HEAD_TIMEOUT",
 	"AXIS_BODY_TIMEOUT", "AXIS_IDLE_TIMEOUT", "AXIS_MAX_CONNECTIONS", "AXIS_MAX_CONNECTIONS_PER_ADDRESS",
-	"AXIS_PORTAL_LISTEN_PORT", "AXIS_PORTAL_LISTEN_HOST", "AXIS_PORTAL_PEERS", NULL
+	"AXIS_PORTAL_LISTEN_PORT", "AXIS_PORTAL_LISTEN_HOST", "AXIS_PORTAL_PEERS", "AXIS_TMDB_KEY", "AXIS_TMDB_KEY_FILE",
+	"AXIS_TVDB_KEY", "AXIS_TVDB_KEY_FILE", "AXIS_TVDB_PIN", "AXIS_TVDB_PIN_FILE", "AXIS_OUTBOUND_BIND",
+	"AXIS_OUTBOUND_BIND_SCOPE", NULL
 };
 
 static gchar *
@@ -367,6 +370,7 @@ start_daemon(Fixture *fx)
 	 * directly (admin_change()). */
 	g_subprocess_launcher_setenv(launcher, "AXIS_PORTAL_PEERS", "127.0.0.1", TRUE);
 	g_subprocess_launcher_setenv(launcher, "AXIS_DATABASE_URL", axis_test_db_get_url(fx->db), TRUE);
+	axis_test_offline_launcher(launcher, NULL);
 	g_subprocess_launcher_set_child_setup(launcher, child_setup, NULL, NULL);
 	fx->daemon = g_subprocess_launcher_spawn(launcher, &error, AXISD_PATH, NULL);
 	g_assert_no_error(error);

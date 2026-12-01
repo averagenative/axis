@@ -275,6 +275,7 @@ place_series(
 	gint64         profile_id,
 	const GArray  *seasons,
 	const gchar   *user,
+	const gchar   *numbering,
 	gint64        *series_id,
 	gchar        **problem,
 	GError       **error
@@ -295,6 +296,9 @@ place_series(
 		spec.profile_id = profile_id;
 		spec.monitor = AXIS_TV_MONITOR_NONE;
 		spec.user = user;
+		/* The numbering named for it ("Add it with TMDb's numbering" after
+		 * TheTVDB's order could not be had); else the default. */
+		spec.source = numbering;
 		if (axis_tv_add(self->tv, &spec, series_id, &local)) {
 			/* Added: its seasons next. */
 		} else if (g_error_matches(local, AXIS_TV_ERROR, AXIS_TV_ERROR_EXISTS)) {
@@ -345,6 +349,7 @@ static gboolean
 place_locked(
 	AxisRequests  *self,
 	gint64         request_id,
+	const gchar   *numbering,
 	gboolean      *added,
 	GError       **error
 ){
@@ -390,7 +395,8 @@ place_locked(
 			problem = g_strdup("The quality profile chosen for it no longer exists.");
 		} else {
 			placed = kind == AXIS_REQUEST_SERIES ?
-				place_series(self, title_id, root_id, profile_id, seasons, user, &managed_id, &problem, error) :
+				place_series(self, title_id, root_id, profile_id, seasons, user, numbering, &managed_id, &problem,
+					error) :
 				place_movie(self, title_id, root_id, profile_id, user, &managed_id, &problem, error);
 			if (!placed) {
 				/* The database failed in the middle: said at once, for "Try
@@ -412,6 +418,17 @@ gboolean
 axis_requests_place(
 	AxisRequests  *self,
 	gint64         request_id,
+	gboolean      *added,
+	GError       **error
+){
+	return axis_requests_place_numbered(self, request_id, NULL, added, error);
+}
+
+gboolean
+axis_requests_place_numbered(
+	AxisRequests  *self,
+	gint64         request_id,
+	const gchar   *numbering,
 	gboolean      *added,
 	GError       **error
 ){
@@ -437,7 +454,7 @@ axis_requests_place(
 	lock = axis_requests_lock_placing(self, title_id, error);
 	if (lock == NULL)
 		return FALSE;
-	ok = place_locked(self, request_id, added, error);
+	ok = place_locked(self, request_id, numbering, added, error);
 	axis_requests_unlock_placing(self, lock, title_id);
 	return ok;
 }
@@ -477,6 +494,7 @@ typedef struct
 	gint64       profile_id;
 	gboolean     again;
 	Ref          ref;
+	const gchar *numbering;	/* a series': "tmdb", or NULL for the default */
 } Approval;
 
 static gboolean
@@ -583,7 +601,9 @@ approve(
 		return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "there is no such folder or profile");
 	if (!in_transaction(self, "approving a request", approve_body, approval, error))
 		return FALSE;
-	return axis_requests_place(self, approval->ref.id, added, error);
+	if (approval->numbering != NULL && approval->ref.kind != AXIS_REQUEST_SERIES)
+		return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "a movie has no numbering");
+	return axis_requests_place_numbered(self, approval->ref.id, approval->numbering, added, error);
 }
 
 gboolean
@@ -596,7 +616,7 @@ axis_requests_approve(
 	gboolean      *added,
 	GError       **error
 ){
-	Approval approval = { public_id, admin, root_id, profile_id, FALSE, { 0, 0, AXIS_REQUEST_MOVIE } };
+	Approval approval = { public_id, admin, root_id, profile_id, FALSE, { 0, 0, AXIS_REQUEST_MOVIE }, NULL };
 
 	return approve(self, &approval, added, error);
 }
@@ -611,8 +631,25 @@ axis_requests_try_again(
 	gboolean      *added,
 	GError       **error
 ){
-	Approval approval = { public_id, admin, root_id, profile_id, TRUE, { 0, 0, AXIS_REQUEST_MOVIE } };
+	return axis_requests_try_again_numbered(self, public_id, admin, root_id, profile_id, NULL, added, error);
+}
 
+gboolean
+axis_requests_try_again_numbered(
+	AxisRequests  *self,
+	const gchar   *public_id,
+	const gchar   *admin,
+	gint64         root_id,
+	gint64         profile_id,
+	const gchar   *numbering,
+	gboolean      *added,
+	GError       **error
+){
+	Approval approval = { public_id, admin, root_id, profile_id, TRUE, { 0, 0, AXIS_REQUEST_MOVIE }, NULL };
+
+	if (numbering != NULL && g_strcmp0(numbering, "tmdb") != 0)
+		return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "there is no such numbering");
+	approval.numbering = numbering != NULL ? "tmdb" : NULL;
 	return approve(self, &approval, added, error);
 }
 

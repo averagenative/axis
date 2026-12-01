@@ -854,14 +854,51 @@ add_options(
 	return HTMX_NODE(details);
 }
 
+/*
+ * The Add form's numbering (tvdb-keys-and-default-source): the default for
+ * new series, said, and the other for this one series when TheTVDB's key
+ * works.  Posted as "numbering": empty for the default, "tmdb" or "tvdb".
+ */
+static HtmxNode *
+numbering_field(const AxisTvNewSource *source)
+{
+	HtmxDiv *box = htmx_div_new();
+	HtmxSelect *select;
+	HtmxOption *option;
+
+	htmx_element_add_class(HTMX_ELEMENT(box), "field-numbering");
+	if (!source->tvdb_works) {
+		ADD(box, axis_web_storage_text("help numbering", source->tvdb_setting ?
+			"Seasons and numbering: TMDb's. The default for new series is TheTVDB's aired order, but Axis has no "
+			"TheTVDB key that TheTVDB accepts, so this series follows TMDb." :
+			"Seasons and numbering: TMDb's, as every new series."));
+		return HTMX_NODE(box);
+	}
+	select = htmx_select_new_with_name("numbering");
+	option = htmx_option_new_with_value("", source->tvdb ? "TheTVDB's aired order (the default for new series)" :
+		"TMDb's (the default for new series)");
+	htmx_option_set_selected(option, TRUE);
+	ADD(select, option);
+	option = htmx_option_new_with_value(source->tvdb ? "tmdb" : "tvdb", source->tvdb ?
+		"TMDb's, for this series only" : "TheTVDB's aired order, for this series only");
+	ADD(select, option);
+	ADD(box, select_field("series-add-numbering", "Seasons and numbering", "field-wide", HTMX_NODE(select)));
+	ADD(box, axis_web_storage_text("help numbering", "Whose seasons and episode numbers the series follows, and so "
+		"which episodes are wanted, what is searched for and how files are named. Release names follow TheTVDB's "
+		"aired order more often. It is chosen once: a series keeps it."));
+	return HTMX_NODE(box);
+}
+
 HtmxNode *
 axis_tv_web_add_form(
-	HtmxRequest          *request,
-	gint64                title_id,
-	const AxisTvChoices  *choices,
-	gboolean              anime_hint,
-	gboolean              tvdb_key
+	HtmxRequest            *request,
+	gint64                  title_id,
+	const AxisTvChoices    *choices,
+	gboolean                anime_hint,
+	const AxisTvNewSource  *source
 ){
+	gboolean tvdb_key = source->tvdb_works;
+
 	HtmxDiv *box = htmx_div_new();
 	HtmxNode *form;
 	HtmxNode *options;
@@ -911,10 +948,12 @@ axis_tv_web_add_form(
 	}
 	ADD(options, check_field("series-add-specials", "Monitor the specials too", "specials", FALSE));
 	ADD(options, check_field("series-add-search", "Search now", "search", TRUE));
+	/* Its numbering: the default, said, and the other for this one. */
+	ADD(options, numbering_field(source));
 	/* Its kind: a person's to say, and what numbering that gives it. */
 	ADD(options, anime_field("series-add-anime", anime_hint, tvdb_key ?
 		"Ticked, the series follows TheTVDB's aired order from the start, which carries absolute numbers, when TheTVDB "
-		"lists it; else the numbering of any new series." :
+		"lists it and no other numbering is chosen above; else the numbering of any new series." :
 		"Axis has no TheTVDB key, so ticked or not the series follows the numbering of any new series, which has no "
 		"absolute numbers. Set a TheTVDB key on the Movie and TV details page first to have them."));
 	ADD(form, options);
@@ -1504,11 +1543,13 @@ actions_render(
 		HtmxNode *note = figures->ready_read ? axis_web_ready_note_new(&figures->ready, AXIS_READY_SERIES, "series") :
 			NULL;
 
-		/* (What the details say of the title is a hint beside the box, never
-		 * a tick.) */
+		AxisTvNewSource source;
+
+		/* The numbering a new series takes, said on the form.  (What the
+		 * details say of the title is a hint beside the box, never a tick.) */
+		axis_tv_new_source((AxisTv *)user_data, &source);
 		ADD(piece, axis_tv_web_add_form(request, title->id, &figures->choices,
-			axis_tv_title_hints_anime(title->genres, title->original_language),
-			axis_tv_tvdb_offered((AxisTv *)user_data)));
+			axis_tv_title_hints_anime(title->genres, title->original_language), &source));
 		/* Adding is still possible, but not surprising. */
 		if (note != NULL)
 			ADD(piece, note);
@@ -1844,6 +1885,79 @@ act_name(Act act)
 	return (guint)act < G_N_ELEMENTS(names) ? names[act] : "acted on";
 }
 
+/* The add of @work again, with @numbering ("tmdb", "tvdb" or %NULL for the
+ * default for new series), as a button. */
+static HtmxNode *
+add_again_form(
+	HtmxRequest   *request,
+	const ActWork *work,
+	const gchar   *numbering,
+	const gchar   *label,
+	const gchar   *classes
+){
+	HtmxNode *form = axis_web_auth_post_form(request, "/series");
+	g_autofree gchar *title_id = axis_tv_int_text(work->spec.title_id);
+	g_autofree gchar *profile = axis_tv_int_text(work->spec.profile_id);
+	g_autofree gchar *root = axis_tv_int_text(work->spec.root_id);
+
+	htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
+	ADD(form, axis_web_auth_hidden("title", title_id));
+	if (work->spec.profile_id > 0)
+		ADD(form, axis_web_auth_hidden("profile", profile));
+	ADD(form, axis_web_auth_hidden("root", root));
+	ADD(form, axis_web_auth_hidden("monitor", axis_tv_monitor_name(work->spec.monitor)));
+	if (work->spec.specials)
+		ADD(form, axis_web_auth_hidden("specials", "yes"));
+	if (work->spec.search_now)
+		ADD(form, axis_web_auth_hidden("search", "yes"));
+	if (work->spec.anime)
+		ADD(form, axis_web_auth_hidden("anime", "yes"));
+	if (numbering != NULL)
+		ADD(form, axis_web_auth_hidden("numbering", numbering));
+	if (work->back != NULL)
+		ADD(form, axis_web_auth_hidden(AXIS_WEB_BACK_FIELD, work->back));
+	if (work->at != NULL)
+		ADD(form, axis_web_auth_hidden(AXIS_WEB_PLACE_AT, work->at));
+	ADD(form, axis_web_auth_button(label, classes));
+	return form;
+}
+
+/*
+ * A series that was to follow TheTVDB's aired order, whose order could not be
+ * had (tvdb-keys-and-default-source): not added, said so, with the same add
+ * offered again as it was asked (an answer that was slow, or a key set since,
+ * may do now) and under TMDb's numbering; neither is made by itself, so one
+ * slow answer never settles a series' numbering.
+ */
+static HtmxResponse *
+not_added_offer_tmdb(
+	HtmxRequest   *request,
+	const ActWork *work
+){
+	HtmxDiv *content = htmx_div_new();
+	HtmxHeading *title = htmx_h1_new();
+	HtmxDiv *ways = htmx_div_new();
+	g_autofree gchar *message = g_strdup_printf("%c%s.", g_ascii_toupper(work->error->message[0]),
+		work->error->message + 1);
+	g_autofree gchar *title_id = axis_tv_int_text(work->spec.title_id);
+	g_autofree gchar *page = g_strdup_printf("/title/%s", title_id);
+	HtmxResponse *response;
+
+	htmx_element_add_class(HTMX_ELEMENT(content), "error-page");
+	htmx_node_set_text_content(HTMX_NODE(title), "Not added");
+	ADD(content, title);
+	ADD(content, axis_web_storage_text("notice notice-warning", message));
+	htmx_element_add_class(HTMX_ELEMENT(ways), "actions");
+	ADD(ways, add_again_form(request, work, work->spec.source, "Try again", "button-primary"));
+	ADD(ways, add_again_form(request, work, "tmdb", "Add it with TMDb's numbering", NULL));
+	ADD(content, ways);
+	ADD(content, axis_web_browser_link(work->back != NULL ? work->back : page, "Back, without adding it"));
+	response = axis_web_page_respond(request, "Not added", HTMX_NODE(content));
+	g_object_unref(content);
+	htmx_response_set_status(response, 409);
+	return response;
+}
+
 static HtmxResponse *
 act_done(
 	AxisTv      *self,
@@ -1862,6 +1976,8 @@ act_done(
 
 		if (work->error->domain != AXIS_TV_ERROR)
 			return axis_web_internal_error(request, work->error);
+		if (work->act == ACT_ADD && work->error->code == AXIS_TV_ERROR_NO_ORDER)
+			return not_added_offer_tmdb(request, work);
 		switch (work->error->code) {
 		case AXIS_TV_ERROR_NOT_FOUND:
 			status = 404;
@@ -2031,6 +2147,17 @@ start_act(
 		work->spec.search_now = axis_web_storage_form_yes(request, "search");
 		/* Anime only when the form's box was ticked: nothing else sets it. */
 		work->spec.anime = axis_web_storage_form_yes(request, "anime");
+		/* The numbering chosen for this one: empty is the default. */
+		{
+			const gchar *numbering = htmx_request_get_form_value(request, "numbering");
+
+			if (g_strcmp0(numbering, "tmdb") == 0 || g_strcmp0(numbering, "tvdb") == 0)
+				work->spec.source = g_intern_string(numbering);
+			else if (numbering != NULL && numbering[0] != '\0') {
+				act_work_free(work);
+				return axis_web_error_respond(request, 400, "Not added", "The form is not complete.");
+			}
+		}
 		/* Managing a series on disk searches for nothing. */
 		work->manage = axis_web_storage_form_yes(request, "manage");
 		if (work->manage)
@@ -2994,6 +3121,36 @@ attention_batch(
 	return TRUE;
 }
 
+/*
+ * New series are to follow TheTVDB's aired order (tv.new_series_source) and
+ * Axis has no TheTVDB key that TheTVDB accepts (tvdb-keys-and-default-source):
+ * they follow TMDb until one is, which the Add form says too.  Only a person
+ * sets a key, or the setting back; "worth a look".  In memory: no statement.
+ * The series that follow TheTVDB already are the details providers' keys'
+ * notice (axis-web-meta.c, keys_source).
+ */
+static gboolean
+new_source_attention(
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	gpointer                     user_data,
+	GError                     **error
+){
+	AxisTv *self = user_data;
+	AxisTvNewSource source;
+	AxisAttentionItem *item;
+
+	axis_tv_new_source(self, &source);
+	if (!source.tvdb_setting || source.tvdb_works)
+		return TRUE;
+	item = axis_attention_item_new("tv.new_source", "", AXIS_ATTENTION_LOOK, 1, 0);
+	axis_attention_item_say(item, "New series are to follow TheTVDB's aired order, but Axis has no TheTVDB key that "
+		"TheTVDB accepts: they follow TMDb until one is set.", NULL, NULL);
+	axis_attention_item_link(item, "/metadata", "Open Movie and TV details");
+	g_ptr_array_add(items, item);
+	return TRUE;
+}
+
 static gboolean
 attention_source(
 	const AxisAttentionReading  *reading,
@@ -3182,6 +3339,7 @@ axis_tv_web_register(
 	axis_web_set_dashboard_part_card(web, AXIS_WEB_DASHBOARD_COMING_IN);
 	axis_web_add_attention_source(web, "the series", attention_source, self);
 	axis_web_add_attention_source(web, "the series' grabs by hand", hand_source, self);
+	axis_web_add_attention_source(web, "the numbering of new series", new_source_attention, self);
 	/* Before "/series/:id": the first route that matches answers. */
 	axis_web_block_register(web, &block_info, self);
 	axis_tv_web_register_pages(self, web);

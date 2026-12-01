@@ -96,15 +96,17 @@ axis_tv_web_completeness(const AxisTvSummary *summary);
 
 /* The add form of a series not managed yet (administrators).  @anime_hint:
  * the title's stored details say animation from Japan, said beside the
- * "Anime" box (which is never ticked by Axis); @tvdb_key: Axis has a TheTVDB
- * key, so a series ticked as anime can follow TheTVDB's aired order. */
+ * "Anime" box (which is never ticked by Axis); @source: the numbering a new
+ * series takes (axis_tv_new_source()), said, with the other offered for this
+ * one series when TheTVDB's key works, and then a series ticked as anime can
+ * follow TheTVDB's aired order. */
 HtmxNode *
 axis_tv_web_add_form(
-	HtmxRequest          *request,
-	gint64                title_id,
-	const AxisTvChoices  *choices,
-	gboolean              anime_hint,
-	gboolean              tvdb_key
+	HtmxRequest            *request,
+	gint64                  title_id,
+	const AxisTvChoices    *choices,
+	gboolean                anime_hint,
+	const AxisTvNewSource  *source
 );
 
 /* A Discover card's one-step add (administrators): a button that adds the

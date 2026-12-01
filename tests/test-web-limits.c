@@ -24,6 +24,7 @@
 
 #include "axis-test-db.h"
 #include "axis-test-jobs.h"
+#include "axis-test-offline.h"
 #include "axis-test-storage.h"
 #include "axis-test-web.h"
 #include "api/axis-worker-proto.h"
@@ -904,7 +905,9 @@ daemon_setup(Daemon *fx, gconstpointer data)
 		"AXIS_JOBS_CONCURRENCY", "AXIS_JOBS_GRACE_PERIOD", "AXIS_TRUSTED_PROXIES", "AXIS_SECURE_COOKIES",
 		"AXIS_WORKER_LEASE", "AXIS_DATA_DIR", "AXIS_ADMIN_USERNAME", "AXIS_ADMIN_PASSWORD",
 		"AXIS_ADMIN_PASSWORD_FILE", "AXIS_METRICS_TOKEN", "AXIS_METRICS_TOKEN_FILE", "AXIS_HEAD_TIMEOUT",
-		"AXIS_BODY_TIMEOUT", "AXIS_IDLE_TIMEOUT", "AXIS_MAX_CONNECTIONS", "AXIS_MAX_CONNECTIONS_PER_ADDRESS", NULL
+		"AXIS_BODY_TIMEOUT", "AXIS_IDLE_TIMEOUT", "AXIS_MAX_CONNECTIONS", "AXIS_MAX_CONNECTIONS_PER_ADDRESS",
+		"AXIS_TMDB_KEY", "AXIS_TMDB_KEY_FILE", "AXIS_TVDB_KEY", "AXIS_TVDB_KEY_FILE", "AXIS_TVDB_PIN",
+		"AXIS_TVDB_PIN_FILE", "AXIS_OUTBOUND_BIND", "AXIS_OUTBOUND_BIND_SCOPE", NULL
 	};
 	g_autoptr(GSubprocessLauncher) launcher = NULL;
 	g_autoptr(GError) error = NULL;
@@ -930,6 +933,7 @@ daemon_setup(Daemon *fx, gconstpointer data)
 	g_subprocess_launcher_setenv(launcher, "AXIS_DATABASE_URL", url, TRUE);
 	/* The shortest head deadline, so that the case below is quick. */
 	g_subprocess_launcher_setenv(launcher, "AXIS_HEAD_TIMEOUT", "1", TRUE);
+	axis_test_offline_launcher(launcher, NULL);
 	g_subprocess_launcher_set_child_setup(launcher, child_setup, NULL, NULL);
 	fx->proc = g_subprocess_launcher_spawnv(launcher, argv, &error);
 	g_assert_no_error(error);

@@ -701,6 +701,7 @@ typedef struct
 	gint64    profile_id;
 	gchar    *reason;
 	gboolean  close_title;
+	const gchar *numbering;	/* a retry's: "tmdb", or NULL */
 	gboolean  flag;		/* handed over; added */
 	GError   *error;
 } ActWork;
@@ -739,8 +740,8 @@ act_run(
 		axis_requests_decline(self, work->public_id, work->user, work->reason, work->close_title, &work->error);
 		break;
 	case ACT_RETRY:
-		axis_requests_try_again(self, work->public_id, work->user, work->root_id, work->profile_id, &work->flag,
-			&work->error);
+		axis_requests_try_again_numbered(self, work->public_id, work->user, work->root_id, work->profile_id,
+			work->numbering, &work->flag, &work->error);
 		break;
 	default:
 		axis_requests_set_title_closed(self, work->title_id, work->act == ACT_CLOSE, work->user, &work->error);
@@ -824,6 +825,18 @@ start_act(
 	work->profile_id = form_id(request, "profile");
 	work->reason = g_strdup(htmx_request_get_form_value(request, "reason"));
 	work->close_title = axis_web_storage_form_yes(request, "close");
+	/* A retry may name TMDb's numbering (a series that could not follow
+	 * TheTVDB's); nothing else. */
+	if (act == ACT_RETRY) {
+		const gchar *numbering = htmx_request_get_form_value(request, "numbering");
+
+		if (g_strcmp0(numbering, "tmdb") == 0)
+			work->numbering = "tmdb";
+		else if (numbering != NULL && numbering[0] != '\0') {
+			act_work_free(work);
+			return axis_web_error_respond(request, 400, "Not added", "The form is not complete.");
+		}
+	}
 	return dispatch(self, request, act_run, act_done, work, act_work_free);
 }
 
@@ -1117,6 +1130,16 @@ admin_controls(
 		htmx_element_add_class(HTMX_ELEMENT(retry_form), "form");
 		add_placement(retry_form, work, info);
 		ADD(retry_form, axis_web_auth_button("Try again", "button-primary button-small"));
+		/* A series that could not follow TheTVDB's aired order: the other way
+		 * out the Add form offers too (tvdb-keys-and-default-source), with the
+		 * same folder and profile; only this button sends "numbering". */
+		if (info->no_tvdb_order) {
+			HtmxNode *tmdb = axis_web_auth_button("Add it with TMDb's numbering", "button-small");
+
+			htmx_element_set_attribute(HTMX_ELEMENT(tmdb), "name", "numbering");
+			htmx_element_set_attribute(HTMX_ELEMENT(tmdb), "value", "tmdb");
+			ADD(retry_form, tmdb);
+		}
 		ADD(box, retry_form);
 	}
 	if (info->decision == AXIS_REQUEST_DECLINED || info->decision == AXIS_REQUEST_WAITING) {

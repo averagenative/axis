@@ -1,0 +1,142 @@
+{
+ "status": "success",
+ "data": {
+  "id": 81012,
+  "name": "Made-up Running Series",
+  "slug": "made-up-running-series",
+  "image": "https://artworks.thetvdb.com/banners/v4/series/81012/posters/made-up-poster.jpg",
+  "nameTranslations": [
+   "eng",
+   "fra",
+   "jpn"
+  ],
+  "overviewTranslations": [
+   "eng",
+   "fra",
+   "jpn"
+  ],
+  "aliases": [
+   {
+    "language": "jpn",
+    "name": "Made-up Alias Three"
+   },
+   {
+    "language": "eng",
+    "name": "Made-up Alias Four"
+   }
+  ],
+  "firstAired": "2004-04-03",
+  "lastAired": "2024-11-30",
+  "nextAired": "",
+  "score": 3907,
+  "status": {
+   "id": 1,
+   "name": "Continuing",
+   "recordType": "series",
+   "keepUpdated": true
+  },
+  "originalCountry": "jpn",
+  "originalLanguage": "jpn",
+  "defaultSeasonType": 1,
+  "isOrderRandomized": false,
+  "lastUpdated": "2026-05-12 05:33:02",
+  "averageRuntime": 24,
+  "episodes": [
+   {
+    "id": 81012001,
+    "seriesId": 81012,
+    "name": "Made-up Episode 81012001",
+    "aired": "2004-08-24",
+    "runtime": 97,
+    "nameTranslations": null,
+    "overview": "A made-up overview of episode 81012001.",
+    "overviewTranslations": null,
+    "image": "/banners/episodes/81012/81012001.jpg",
+    "imageType": 11,
+    "isMovie": 1,
+    "seasons": null,
+    "number": 2,
+    "absoluteNumber": 0,
+    "seasonNumber": 0,
+    "lastUpdated": "2026-04-29 08:24:18",
+    "finaleType": null,
+    "airsBeforeSeason": 1,
+    "airsBeforeEpisode": 22,
+    "year": "2004",
+    "linkedMovie": 6061
+   },
+   {
+    "id": 81012002,
+    "seriesId": 81012,
+    "name": "Made-up Episode 81012002",
+    "aired": "2004-04-03",
+    "runtime": 24,
+    "nameTranslations": null,
+    "overview": "A made-up overview of episode 81012002.",
+    "overviewTranslations": null,
+    "image": "/banners/episodes/81012/81012002.jpg",
+    "imageType": 11,
+    "isMovie": 0,
+    "seasons": null,
+    "number": 1,
+    "absoluteNumber": 1,
+    "seasonNumber": 1,
+    "seasonName": "Made-up Arc 1",
+    "lastUpdated": "2026-05-02 13:41:29",
+    "finaleType": null,
+    "year": "2004"
+   },
+   {
+    "id": 81012003,
+    "seriesId": 81012,
+    "name": "Made-up Episode 81012003",
+    "aired": "2004-04-10",
+    "runtime": 24,
+    "nameTranslations": null,
+    "overview": "A made-up overview of episode 81012003.",
+    "overviewTranslations": null,
+    "image": "/banners/episodes/81012/81012003.jpg",
+    "imageType": 11,
+    "isMovie": 0,
+    "seasons": null,
+    "number": 2,
+    "absoluteNumber": 2,
+    "seasonNumber": 1,
+    "seasonName": "Made-up Arc 1",
+    "lastUpdated": "2026-05-05 18:58:40",
+    "finaleType": null,
+    "year": "2004"
+   },
+   {
+    "id": 81012004,
+    "seriesId": 81012,
+    "name": "Made-up Episode 81012004",
+    "aired": "2004-04-17",
+    "runtime": 24,
+    "nameTranslations": null,
+    "overview": "A made-up overview of episode 81012004.",
+    "overviewTranslations": null,
+    "image": "/banners/episodes/81012/81012004.jpg",
+    "imageType": 11,
+    "isMovie": 0,
+    "seasons": null,
+    "number": 3,
+    "absoluteNumber": 3,
+    "seasonNumber": 1,
+    "seasonName": "Made-up Arc 1",
+    "lastUpdated": "2026-05-09 00:15:51",
+    "finaleType": null,
+    "year": "2004"
+   }
+  ],
+  "overview": "A made-up overview of Made-up Running Series.",
+  "year": "2004"
+ },
+ "links": {
+  "prev": null,
+  "self": "https://api4.thetvdb.com/v4/series/81012/episodes/official/eng?page=0",
+  "next": "https://api4.thetvdb.com/v4/series/81012/episodes/official/eng?page=1",
+  "total_items": 1069,
+  "page_size": 500
+ }
+}

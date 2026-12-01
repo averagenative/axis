@@ -1,0 +1,132 @@
+{
+ "status": "success",
+ "data": [
+  {
+   "objectID": "series-81011",
+   "aliases": [
+    "Made-up Alias One",
+    "Made-up Alias Two"
+   ],
+   "country": "usa",
+   "id": "series-81011",
+   "image_url": "https://artworks.thetvdb.com/banners/posters/81011-1.jpg",
+   "name": "Made-up Ended Series",
+   "first_air_time": "2010-02-17",
+   "overview": "A made-up overview of Made-up Ended Series.",
+   "primary_language": "eng",
+   "primary_type": "series",
+   "status": "Ended",
+   "type": "series",
+   "tvdb_id": "81011",
+   "year": "2010",
+   "slug": "made-up-ended-series",
+   "overviews": {
+    "eng": "A made-up overview of Made-up Ended Series, in eng.",
+    "fra": "A made-up overview of Made-up Ended Series, in fra.",
+    "deu": "A made-up overview of Made-up Ended Series, in deu."
+   },
+   "translations": {
+    "eng": "Made-up Ended Series",
+    "fra": "Made-up Ended Series (fra)",
+    "deu": "Made-up Ended Series (deu)"
+   },
+   "network": "Made-up Network North",
+   "remote_ids": [
+    {
+     "id": "tt0000001",
+     "type": 2,
+     "sourceName": "IMDB"
+    },
+    {
+     "id": "https://www.example.invalid/made-up",
+     "type": 4,
+     "sourceName": "Official Website"
+    },
+    {
+     "id": "7061",
+     "type": 12,
+     "sourceName": "TheMovieDB.com"
+    }
+   ],
+   "thumbnail": "https://artworks.thetvdb.com/banners/posters/81011-1_t.jpg"
+  },
+  {
+   "objectID": "series-81013",
+   "country": "can",
+   "id": "series-81013",
+   "image_url": "https://artworks.thetvdb.com/banners/images/missing/series.jpg",
+   "name": "Made-up Placeholder Series",
+   "first_air_time": "2012-05-08",
+   "overview": "A made-up overview of Made-up Placeholder Series.",
+   "primary_language": "eng",
+   "primary_type": "series",
+   "status": "Ended",
+   "type": "series",
+   "tvdb_id": "81013",
+   "year": "2012",
+   "slug": "made-up-placeholder-series",
+   "overviews": {
+    "eng": "A made-up overview of Made-up Placeholder Series, in eng."
+   },
+   "translations": {
+    "eng": "Made-up Placeholder Series"
+   },
+   "network": "Made-up Network West",
+   "remote_ids": [
+    {
+     "id": "tt0000003",
+     "type": 2,
+     "sourceName": "IMDB"
+    },
+    {
+     "id": "made-up-tms-81013",
+     "type": 3,
+     "sourceName": "TMS (Zap2It)"
+    }
+   ]
+  },
+  {
+   "objectID": "series-81014",
+   "aliases": [
+    "Made-up Alias Five"
+   ],
+   "country": "gbr",
+   "id": "series-81014",
+   "image_url": "https://artworks.thetvdb.com/banners/v4/series/81014/posters/made-up-poster.jpg",
+   "name": "Made-up Newer Series",
+   "first_air_time": "2016-10-02",
+   "overview": "A made-up overview of Made-up Newer Series.",
+   "primary_language": "eng",
+   "primary_type": "series",
+   "status": "Continuing",
+   "type": "series",
+   "tvdb_id": "81014",
+   "year": "2016",
+   "slug": "made-up-newer-series",
+   "overviews": {
+    "eng": "A made-up overview of Made-up Newer Series, in eng.",
+    "fra": "A made-up overview of Made-up Newer Series, in fra."
+   },
+   "translations": {
+    "eng": "Made-up Newer Series",
+    "fra": "Made-up Newer Series (fra)"
+   },
+   "network": "Made-up Network South",
+   "remote_ids": [
+    {
+     "id": "tt0000004",
+     "type": 2,
+     "sourceName": "IMDB"
+    }
+   ],
+   "thumbnail": "https://artworks.thetvdb.com/banners/v4/series/81014/posters/made-up-poster_t.jpg"
+  }
+ ],
+ "links": {
+  "prev": null,
+  "self": "https://api4.thetvdb.com/v4/search?query=made-up series&type=series&limit=50&page=0",
+  "next": null,
+  "total_items": 3,
+  "page_size": 50
+ }
+}

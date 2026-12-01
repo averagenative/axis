@@ -25,6 +25,10 @@ static const gchar *const monitor_labels[] = {
 	"Every episode", "Future episodes only", "The latest season", "The first season", "Nothing yet", NULL
 };
 static const gchar *const protocol_labels[] = { "Either", "Usenet", "Torrent", NULL };
+/* tvdb-keys-and-default-source: whose seasons and numbering a new series
+ * takes. */
+static const gchar *const source_choices[] = { "tmdb", "tvdb", NULL };
+static const gchar *const source_labels[] = { "TMDb", "TheTVDB's aired order", NULL };
 
 static const AxisSettingInfo settings_table[] = {
 	{ AXIS_TV_SETTING_AIR_DELAY, AXIS_SETTING_DURATION, "Search for an episode this long after its air date",
@@ -55,6 +59,12 @@ static const AxisSettingInfo settings_table[] = {
 	{ AXIS_TV_SETTING_RETENTION, AXIS_SETTING_INTEGER, "Usenet retention for TV searches, in days",
 	  "How long your Usenet provider keeps articles; an older Usenet release is rejected. 0: not known.", 0, "0", 0,
 	  100000, 0, 0, NULL },
+	{ AXIS_TV_SETTING_NEW_SOURCE, AXIS_SETTING_CHOICE, "Seasons and numbering of a new series",
+	  "Whose seasons, episodes and numbering a series takes when it is added: TMDb's, or TheTVDB's aired order, "
+	  "which release names follow more often. TheTVDB's is used only while Axis has a TheTVDB key that TheTVDB "
+	  "accepts; without one, a new series follows TMDb and the Add form says so. The Add form can choose the "
+	  "other for one series. A series already added keeps its numbering, and a series managed where its files "
+	  "are keeps the numbering they were read under.", 0, "tmdb", 0, 0, 0, 0, source_choices },
 	{ AXIS_TV_SETTING_LANGUAGES, AXIS_SETTING_STRING_LIST, "Languages wanted in TV releases",
 	  "Two-letter codes (en, de, fr), one per line. A release that names its languages, none of them wanted and "
 	  "with no multi-language mark, is rejected. Empty: no check.", 0, NULL, 0, 16, 0, 0, NULL },
@@ -113,6 +123,14 @@ axis_tv_set_clock(
 	gint64  now_us
 ){
 	self->clock_us = now_us;
+}
+
+void
+axis_tv_set_order_wait(
+	AxisTv *self,
+	guint   wait_ms
+){
+	self->order_wait_ms = wait_ms;
 }
 
 /* ── Lifetime ───────────────────────────────────────────────────── */
@@ -351,6 +369,7 @@ axis_tv_get_module(void)
 		info.settings = settings_table;
 		axis_setting_set_choice_labels(AXIS_TV_SETTING_MONITOR, monitor_labels);
 		axis_setting_set_choice_labels(AXIS_TV_SETTING_PROTOCOL, protocol_labels);
+		axis_setting_set_choice_labels(AXIS_TV_SETTING_NEW_SOURCE, source_labels);
 		info.depends_on = depends;
 	}
 	return &info;
@@ -462,6 +481,175 @@ check_spec(
 		return FALSE;
 	}
 	return TRUE;
+}
+
+/* ── The numbering of a new series (tvdb-keys-and-default-source) ── */
+
+gboolean
+axis_tv_tvdb_works(AxisTv *self)
+{
+	gboolean works = FALSE;
+	guint i;
+
+	for (i = 0; self->meta != NULL && i < axis_meta_n_providers(self->meta); i++) {
+		AxisMetaProviderStatus status;
+
+		if (strcmp(axis_meta_provider_at(self->meta, i)->name, "tvdb") != 0)
+			continue;
+		axis_meta_provider_status(self->meta, i, &status);
+		works = status.key_set && !status.key_refused;
+		axis_meta_provider_status_clear(&status);
+		break;
+	}
+	return works;
+}
+
+void
+axis_tv_new_source(
+	AxisTv          *self,
+	AxisTvNewSource *out
+){
+	g_autofree gchar *setting = axis_tv_setting_string(self, AXIS_TV_SETTING_NEW_SOURCE, "tmdb");
+
+	memset(out, 0, sizeof(*out));
+	out->tvdb_works = axis_tv_tvdb_works(self);
+	out->tvdb_setting = g_strcmp0(setting, "tvdb") == 0;
+	out->tvdb = out->tvdb_works && out->tvdb_setting;
+}
+
+/* The title's episodes on disk (identified): it keeps the numbering they
+ * were read under.  Unknown counts as on disk. */
+static gboolean
+title_on_disk(
+	AxisTv *self,
+	gint64  title_id
+){
+	AxisDbConn *conn = axis_db_pool_acquire(self->pool, NULL);
+	gboolean on_disk = TRUE;
+
+	if (conn == NULL)
+		return TRUE;
+	if (!axis_tv_store_is_on_disk(conn, title_id, &on_disk, NULL))
+		on_disk = TRUE;
+	axis_db_pool_release(self->pool, conn);
+	return on_disk;
+}
+
+/* @why follows AXIS_TV_NO_ORDER_LEAD: ", and ...". */
+static gboolean
+no_order(
+	GError      **error,
+	const gchar  *why
+){
+	g_set_error(error, AXIS_TV_ERROR, AXIS_TV_ERROR_NO_ORDER, AXIS_TV_NO_ORDER_LEAD "%s. Try again, or add it with "
+		"TMDb's numbering instead", why);
+	return FALSE;
+}
+
+/*
+ * TheTVDB's aired order of @title_id in the metadata store, asked for now
+ * when it is not fresh, with a wait of its own: a whole order is a login
+ * and every page, one after another.  Whatever stops it is said (no key
+ * that works; TMDb's record, which names the TheTVDB series, not had just
+ * now (@record_problem); no TheTVDB series named; TheTVDB not answering in
+ * time): the series is then not added, and is never added under TMDb's
+ * numbering instead.
+ */
+static gboolean
+tvdb_order_held(
+	AxisTv       *self,
+	gint64        title_id,
+	const gchar  *record_problem,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) named = NULL;
+	g_autoptr(AxisDbResult) held = NULL;
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *title = axis_tv_int_text(title_id);
+	g_autofree gchar *why = NULL;
+	g_autofree gchar *problem = NULL;
+	AxisMetaSeasonAnswer answer;
+	const gchar *params[1];
+
+	if (!axis_tv_tvdb_works(self))
+		return no_order(error, ", and Axis has no TheTVDB key that TheTVDB accepts");
+	params[0] = title;
+	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM meta_external_id WHERE title_id = $1::bigint AND scheme ="
+	        " 'tvdb' LIMIT 1", 1, params, &named, error))
+		return FALSE;
+	/* A record that could not be read says nothing of its TheTVDB series. */
+	if (axis_db_result_get_n_rows(named) == 0 && record_problem != NULL) {
+		why = g_strdup_printf(", and TMDb's record of it, which names its TheTVDB series, could not be read just now "
+			"(%s)", record_problem);
+		return no_order(error, why);
+	}
+	if (axis_db_result_get_n_rows(named) == 0)
+		return no_order(error, ", and TMDb names no TheTVDB series for it");
+	memset(&answer, 0, sizeof(answer));
+	if (!axis_meta_get_source_season(self->meta, title_id, "tvdb", 1, self->order_wait_ms > 0 ? self->order_wait_ms :
+	        AXIS_TV_TVDB_ORDER_WAIT_MS, &answer, &local))
+		problem = g_strdup(local->message);
+	else if (answer.problem != NULL)
+		problem = g_strdup(answer.problem);
+	axis_meta_season_answer_clear(&answer);
+	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM meta_episode WHERE title_id = $1::bigint AND source = 'tvdb'"
+	        " LIMIT 1", 1, params, &held, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(held) > 0)
+		return TRUE;
+	/* The layer's messages are safe to show: they hold no key; one that did
+	 * not answer in time says so ("did not answer within 30 s"). */
+	why = problem != NULL ? g_strdup_printf(", and TheTVDB did not give its episodes just now (%s)", problem) :
+		g_strdup(", and TheTVDB lists no episode of it");
+	return no_order(error, why);
+}
+
+/*
+ * The numbering a series added by hand or by a request takes (not one
+ * brought over): @spec's own when it names one; with none named, the
+ * default for new series (axis_tv_new_source()): TMDb's unless the setting
+ * says TheTVDB's and its key works, and a series whose files are on disk
+ * keeps the numbering they were read under; marked as anime with TMDb's the
+ * default, TheTVDB's when it can be had (axis_tv_anime_source()).  When it
+ * is TheTVDB's, its order must be had now.
+ */
+static gboolean
+numbering(
+	AxisTv            *self,
+	const AxisTvSpec  *spec,
+	const gchar       *record_problem,
+	const gchar      **source,
+	GError           **error
+){
+	AxisTvNewSource choice;
+
+	*source = spec->source;
+	/* TMDb's named (the Add form's choice): the record provider's own. */
+	if (g_strcmp0(spec->source, "tmdb") == 0) {
+		*source = NULL;
+		return TRUE;
+	}
+	if (spec->source == NULL) {
+		axis_tv_new_source(self, &choice);
+		if (!choice.tvdb) {
+			*source = spec->anime ? axis_tv_anime_source(self, spec->title_id) : NULL;
+			return TRUE;
+		}
+		if (title_on_disk(self, spec->title_id))
+			return TRUE;
+		*source = "tvdb";
+	} else if (axis_tv_source_is_tvdb(spec->source) && title_on_disk(self, spec->title_id)) {
+		/* Named, as by a form drawn before Identify linked the files: the
+		 * same rule. */
+		g_set_error_literal(error, AXIS_TV_ERROR, AXIS_TV_ERROR_INVALID, "The series was not added: its episodes on "
+			"disk were read under TMDb's numbering, and a series keeps the numbering its files were read under. Add "
+			"it with TMDb's numbering, then use \"Change the episode numbering\" on its page, which shows how each "
+			"file would map first");
+		return FALSE;
+	}
+	if (!axis_tv_source_is_tvdb(*source))
+		return TRUE;
+	return tvdb_order_held(self, spec->title_id, record_problem, error);
 }
 
 /*
@@ -614,10 +802,14 @@ axis_tv_add_in_transaction(
 				g_strcmp0(series->episode_source, "tvdb") == 0 ? "" : ", which has no absolute numbers",
 				on_disk != NULL ? on_disk : "");
 		else
+			/* TheTVDB's numbering is said; TMDb's, as ever, is not. */
 			ok = ok && axis_tv_store_eventf(conn, series, 0, "added", spec->user, error, "Added%s%s, with the quality "
-				"profile %s, the destination %s, monitoring %s%s.%s", spec->user != NULL ? " by " : "",
+				"profile %s, the destination %s, monitoring %s%s.%s%s%s%s", spec->user != NULL ? " by " : "",
 				spec->user != NULL ? spec->user : "", checked.profile_name, checked.root_name, monitor,
-				spec->specials ? " and the specials" : "", on_disk != NULL ? on_disk : "");
+				spec->specials ? " and the specials" : "", axis_tv_source_is_tvdb(series->episode_source) ?
+				" Numbered as " : "", axis_tv_source_is_tvdb(series->episode_source) ?
+				axis_tv_source_label(series->episode_source) : "", axis_tv_source_is_tvdb(series->episode_source) ?
+				" numbers it." : "", on_disk != NULL ? on_disk : "");
 	}
 	if (ok && spec->search_now && spec->brought_from == NULL) {
 		guint queued = 0;
@@ -626,6 +818,21 @@ axis_tv_add_in_transaction(
 	}
 	checked_clear(&checked);
 	return ok;
+}
+
+/* Whether the store holds @title_id as a series (its record not had now). */
+static gboolean
+stored_series(
+	AxisTv *self,
+	gint64  title_id
+){
+	g_autoptr(AxisDbResult) kind = NULL;
+	g_autofree gchar *title = axis_tv_int_text(title_id);
+	const gchar *params[1];
+
+	params[0] = title;
+	return axis_db_pool_exec(self->pool, "SELECT 1 FROM meta_title WHERE id = $1::bigint AND kind = 'series'", 1,
+		params, &kind, NULL) && axis_db_result_get_n_rows(kind) > 0;
 }
 
 gboolean
@@ -638,22 +845,31 @@ axis_tv_add(
 	AxisMetaTitleAnswer answer;
 	AxisTvSpec numbered = *spec;
 	AxisDbConn *conn;
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *record_problem = NULL;
 	gint64 id = 0;
 	gboolean ok;
 	gboolean series;
 
 	/* Its record and its seasons' episodes first, outside the transaction:
-	 * the provider may be slow. */
+	 * the provider may be slow.  A record not had in time (or only as kept
+	 * from before) is said, never taken for one that names nothing; and the
+	 * store says whether it is a series then. */
 	memset(&answer, 0, sizeof(answer));
-	series = axis_meta_get_title(self->meta, spec->title_id, AXIS_TV_META_WAIT_MS, &answer, NULL) &&
-		answer.title != NULL && answer.title->kind == AXIS_META_KIND_SERIES;
+	if (!axis_meta_get_title(self->meta, spec->title_id, AXIS_TV_META_WAIT_MS, &answer, &local))
+		record_problem = g_strdup(local->message);
+	else if (answer.problem != NULL)
+		record_problem = g_strdup(answer.problem);
+	series = answer.title != NULL ? answer.title->kind == AXIS_META_KIND_SERIES : stored_series(self, spec->title_id);
 	if (series)
 		axis_tv_fetch_seasons(self, spec->title_id, NULL, AXIS_TV_META_WAIT_MS);
 	axis_meta_title_answer_clear(&answer);
-	/* Marked as anime by the person adding it, and no numbering named: the
-	 * one that carries absolute numbers, when it can be had (question 1). */
-	if (series && spec->anime && spec->source == NULL && spec->brought_from == NULL)
-		numbered.source = axis_tv_anime_source(self, spec->title_id);
+	/* Its numbering, from the start: the one named, the default for new
+	 * series, or (marked as anime, no numbering named, TMDb's the default)
+	 * the one that carries absolute numbers when it can be had (question
+	 * 1).  TheTVDB's order that cannot be had now adds nothing. */
+	if (series && spec->brought_from == NULL && !numbering(self, spec, record_problem, &numbered.source, error))
+		return FALSE;
 	spec = &numbered;
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
@@ -664,6 +880,9 @@ axis_tv_add(
 	axis_db_pool_release(self->pool, conn);
 	if (ok && series_id != NULL)
 		*series_id = id;
+	/* A series that follows TheTVDB now: its notice and its key's at once. */
+	if (ok && axis_tv_source_is_tvdb(spec->source))
+		axis_tv_note_followed(self);
 	return ok;
 }
 

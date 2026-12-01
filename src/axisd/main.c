@@ -956,6 +956,8 @@ static const AxisDaemonLockHooks lock_hooks = {
 	on_lock_taken
 };
 
+static gboolean give_provider_keys(AxisConfig *config, AxisSettings *settings, GError **error);
+
 /*
  * Serves until SIGINT or SIGTERM, or until another session takes the
  * database lock this daemon lost (then status 1).  The database is ready
@@ -1317,6 +1319,7 @@ serve(
 	 * Declarations are checked first: a duplicate key stops the daemon. */
 	if (!axis_settings_add_modules(settings, registry, error) ||
 	    !axis_settings_load(settings, pool, error) ||
+	    !give_provider_keys(config, settings, error) ||
 	    !axis_module_state_load(registry, pool, error) ||
 	    !axis_storage_load(storage, error))
 		return 1;
@@ -1863,6 +1866,48 @@ healthcheck(AxisConfig *config)
 }
 
 /*
+ * The details providers' keys, and TheTVDB's PIN, that the environment, a
+ * file it names or the configuration file gives (AXIS_TMDB_KEY_FILE,
+ * AXIS_TVDB_KEY, AXIS_TVDB_PIN_FILE, ...): they win over a value stored on
+ * the Settings page, which then cannot change them
+ * (tvdb-keys-and-default-source).  A value the provider's own rule refuses
+ * stops the start, naming where it came from and never what it is.  The
+ * configuration's copies are wiped once given.
+ */
+static gboolean
+give_provider_keys(
+	AxisConfig    *config,
+	AxisSettings  *settings,
+	GError       **error
+){
+	static const struct
+	{
+		const gchar *provider;
+		const gchar *setting;
+		const gchar *label;
+	} keys[] = {
+		{ "tmdb", AXIS_META_TMDB_SETTING_KEY, "TMDb's key" },
+		{ "tvdb", AXIS_META_TVDB_SETTING_KEY, "TheTVDB's key" },
+		{ "tvdb-pin", AXIS_META_TVDB_SETTING_PIN, "TheTVDB's PIN" }
+	};
+	gboolean ok = TRUE;
+	guint i;
+
+	for (i = 0; ok && i < G_N_ELEMENTS(keys); i++) {
+		const gchar *origin = NULL;
+		const gchar *key = axis_config_get_provider_key(config, keys[i].provider, &origin);
+
+		if (key == NULL)
+			continue;
+		ok = axis_settings_give(settings, keys[i].setting, key, origin, error);
+		if (ok)
+			g_message("%s is given by %s; one stored in Settings is not used", keys[i].label, origin);
+	}
+	axis_config_forget_provider_keys(config);
+	return ok;
+}
+
+/*
  * --check-database: the read-only check of axis-database-check.h, against
  * the database the configuration names, while a daemon serves or not.  It
  * takes no lock, migrates nothing, listens on nothing and writes nothing;
@@ -1880,6 +1925,9 @@ check_database(
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *text = NULL;
 
+	/* The details providers' keys are not used here: a key file it cannot
+	 * read, or a key that is not good, does not stop the check. */
+	axis_config_ignore_provider_secrets(config);
 	if ((config_path != NULL && !axis_config_load_file(config, config_path, &error)) ||
 	    !axis_config_apply_environment(config, envp, &error) ||
 	    !axis_config_check_required(config, &error)) {

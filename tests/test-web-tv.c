@@ -6838,6 +6838,363 @@ test_anime_add(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/*
+ * tvdb-keys-and-default-source: the numbering a new series takes.  TMDb's
+ * (here the fixture provider's) by default; TheTVDB's aired order when the
+ * setting says so and its key works, said on the Add form, which offers the
+ * other for one series; TheTVDB's that cannot be had adds nothing and offers
+ * TMDb's, never taking it by itself; a series already added keeps its
+ * numbering whatever the setting becomes.
+ */
+static void
+test_default_source(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *rows = NULL;
+	AxisTestReply reply;
+	gint64 title;
+	gint64 kumo;
+	gint64 earlier;
+	gint64 series;
+
+	set_tenkuu(fx);
+	set_gullwing(fx);
+	/* Paper Kite Fair (made up): TMDb's record names no TheTVDB series. */
+	set_route(fx, "/title/series/7073", "{\"id\":\"7073\",\"kind\":\"series\",\"title\":\"Paper Kite Fair\",\"year\":2022,"
+		"\"status\":\"ended\",\"runtime\":24,\"seasons\":[{\"number\":1,\"name\":\"Season 1\",\"episodes\":1}]}");
+	set_route(fx, "/title/series/7073/season/1", "{\"number\":1,\"name\":\"Season 1\",\"episodes\":[{\"number\":1,"
+		"\"id\":\"98101\",\"name\":\"Bunting\",\"air_date\":\"2022-05-01\",\"runtime\":24}]}");
+	title = title_of(fx, "7071");
+	page = g_strdup_printf("/title/%" G_GINT64_FORMAT, title);
+
+	/* No key, the default: TMDb's, said, and nothing to choose. */
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "Seasons and numbering: TMDb");
+	assert_contains(reply.body, "as every new series.");
+	assert_lacks(reply.body, "name=\"numbering\"");
+	axis_test_reply_clear(&reply);
+	earlier = add_from_page(fx, "202", "");
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series WHERE id = %" G_GINT64_FORMAT " AND episode_source ="
+		" 'fixture'", earlier), ==, 1);
+
+	/* The setting says TheTVDB, without a key: TMDb's, and the form says why. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_TV_SETTING_NEW_SOURCE, "tvdb", &error));
+	g_assert_no_error(error);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "but Axis has no TheTVDB key that TheTVDB accepts, so this series follows TMDb.");
+	assert_lacks(reply.body, "name=\"numbering\"");
+	axis_test_reply_clear(&reply);
+
+	/* With the key: TheTVDB's aired order, the default said, TMDb's offered
+	 * for this one. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_META_TVDB_SETTING_KEY, AXIS_TEST_TVDB_KEY, &error));
+	g_assert_no_error(error);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "name=\"numbering\"");
+	assert_contains(reply.body, "aired order (the default for new series)</option>");
+	assert_contains(reply.body, "<option value=\"tmdb\">");
+	axis_test_reply_clear(&reply);
+	series = add_from_page(fx, "7071", "");
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series WHERE id = %" G_GINT64_FORMAT " AND episode_source = 'tvdb'"
+		" AND kind = 'standard'", series), ==, 1);
+	rows = q(fx, "SELECT string_agg(season_number || 'x' || number || ':' || source, ' ' ORDER BY season_number, number)"
+		" FROM series_episode WHERE series_id = %" G_GINT64_FORMAT, series);
+	g_assert_cmpstr(rows, ==, "0x1:tvdb 1x1:tvdb 1x2:tvdb 1x3:tvdb 2x1:tvdb 2x2:tvdb 2x3:tvdb");
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series_event WHERE series_id = %" G_GINT64_FORMAT " AND kind = 'added'"
+		" AND text LIKE 'Added by root%%Numbered as TheTVDB''s aired order numbers it.%%'", series), ==, 1);
+	/* The series added before keeps its numbering. */
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series WHERE id = %" G_GINT64_FORMAT " AND episode_source ="
+		" 'fixture'", earlier), ==, 1);
+
+	/* TheTVDB lists nothing for it: not added, said so, TMDb's offered. */
+	kumo = title_of(fx, "7072");
+	g_free(form);
+	form = g_strdup_printf("title=%" G_GINT64_FORMAT "&root=%" G_GINT64_FORMAT "&monitor=all", kumo, fx->root_id);
+	reply = post_as(fx, fx->admin, page, "/series", form);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "Not added");
+	assert_contains(reply.body, "The series was not added: it was to follow TheTVDB");
+	assert_contains(reply.body, "and TheTVDB lists no episode of it");
+	assert_contains(reply.body, "value=\"tmdb\"");
+	assert_contains(reply.body, "numbering</button>");
+	assert_contains(reply.body, ">Try again</button>");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series WHERE title_id = %" G_GINT64_FORMAT, kumo), ==, 0);
+	/* The offered add: TMDb's numbering for this one. */
+	g_free(form);
+	form = g_strdup_printf("title=%" G_GINT64_FORMAT "&root=%" G_GINT64_FORMAT "&monitor=all&numbering=tmdb", kumo,
+		fx->root_id);
+	reply = post_as(fx, fx->admin, page, "/series", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series WHERE title_id = %" G_GINT64_FORMAT " AND episode_source ="
+		" 'fixture'", kumo), ==, 1);
+
+	/* TheTVDB refusing every request: not added, and what it said. */
+	set_route(fx, "/title/series/7074", "{\"id\":\"7074\",\"kind\":\"series\",\"title\":\"Tin Whistle Quay\",\"year\":2021,"
+		"\"status\":\"ended\",\"runtime\":24,\"ids\":{\"tvdb\":\"81074\"},"
+		"\"seasons\":[{\"number\":1,\"name\":\"Season 1\",\"episodes\":1}]}");
+	set_route(fx, "/title/series/7074/season/1", "{\"number\":1,\"name\":\"Season 1\",\"episodes\":[{\"number\":1,"
+		"\"id\":\"98201\",\"name\":\"Pennywhistle\",\"air_date\":\"2021-05-01\",\"runtime\":24}]}");
+	g_free(form);
+	form = g_strdup_printf("title=%" G_GINT64_FORMAT "&root=%" G_GINT64_FORMAT "&monitor=all", title_of(fx, "7074"),
+		fx->root_id);
+	axis_test_tvdb_expire(fx->tvdb, 100);
+	reply = post_as(fx, fx->admin, page, "/series", form);
+	axis_test_tvdb_expire(fx->tvdb, 0);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "and TheTVDB did not give its episodes just now (");
+	assert_contains(reply.body, "value=\"tmdb\"");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series s JOIN meta_title t ON t.id = s.title_id WHERE"
+		" t.provider_id = '7074'"), ==, 0);
+
+	/* No TheTVDB series named: not added either, and why. */
+	g_free(form);
+	form = g_strdup_printf("title=%" G_GINT64_FORMAT "&root=%" G_GINT64_FORMAT "&monitor=all", title_of(fx, "7073"),
+		fx->root_id);
+	reply = post_as(fx, fx->admin, page, "/series", form);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "and TMDb names no TheTVDB series for it");
+	axis_test_reply_clear(&reply);
+
+	/* A choice the form does not offer is refused. */
+	g_free(form);
+	form = g_strdup_printf("title=%" G_GINT64_FORMAT "&root=%" G_GINT64_FORMAT "&monitor=all&numbering=other",
+		title_of(fx, "7073"), fx->root_id);
+	reply = post_as(fx, fx->admin, page, "/series", form);
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+
+	/* Back to TMDb's by default: TheTVDB's is offered for one series, and
+	 * the series that follow TheTVDB keep it. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_TV_SETTING_NEW_SOURCE, "tmdb", &error));
+	g_free(page);
+	page = g_strdup_printf("/title/%" G_GINT64_FORMAT, title_of(fx, "7073"));
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "(the default for new series)</option>");
+	assert_contains(reply.body, "<option value=\"tvdb\">");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series WHERE id = %" G_GINT64_FORMAT " AND episode_source = 'tvdb'",
+		series), ==, 1);
+}
+
+/* A made-up series of TMDb's (@tmdb) that names TheTVDB @tvdb, one season of
+ * two episodes at both. */
+static void
+set_both(
+	Fixture     *fx,
+	const gchar *tmdb,
+	const gchar *tvdb,
+	const gchar *name
+){
+	g_autofree gchar *path = g_strdup_printf("/title/series/%s", tmdb);
+	g_autofree gchar *record = g_strdup_printf("{\"id\":\"%s\",\"kind\":\"series\",\"title\":\"%s\",\"year\":2020,"
+		"\"status\":\"ended\",\"runtime\":24,\"ids\":{\"tvdb\":\"%s\"},"
+		"\"seasons\":[{\"number\":1,\"name\":\"Season 1\",\"episodes\":2}]}", tmdb, name, tvdb);
+	g_autofree gchar *season_path = g_strdup_printf("/title/series/%s/season/1", tmdb);
+	g_autofree gchar *season = g_strdup_printf("{\"number\":1,\"name\":\"Season 1\",\"episodes\":["
+		"{\"number\":1,\"id\":\"%s01\",\"name\":\"Mooring\",\"air_date\":\"2020-03-01\",\"runtime\":24},"
+		"{\"number\":2,\"id\":\"%s02\",\"name\":\"Slack Water\",\"air_date\":\"2020-03-08\",\"runtime\":24}]}",
+		tmdb, tmdb);
+	g_autofree gchar *order_path = g_strdup_printf("/v4/series/%s/episodes/official/eng", tvdb);
+	g_autofree gchar *order = g_strdup_printf("{\"status\":\"success\",\"data\":{\"id\":%s,\"episodes\":["
+		"{\"id\":%s001,\"seriesId\":%s,\"name\":\"Mooring\",\"aired\":\"2020-03-01\",\"runtime\":24,"
+		"\"seasonNumber\":1,\"number\":1,\"absoluteNumber\":1},"
+		"{\"id\":%s002,\"seriesId\":%s,\"name\":\"Slack Water\",\"aired\":\"2020-03-08\",\"runtime\":24,"
+		"\"seasonNumber\":1,\"number\":2,\"absoluteNumber\":2}]},\"links\":{\"prev\":null,\"next\":null}}",
+		tvdb, tvdb, tvdb, tvdb, tvdb);
+
+	set_route(fx, path, record);
+	set_route(fx, season_path, season);
+	axis_test_tvdb_set_answer(fx->tvdb, order_path, "page=0", order);
+}
+
+/* Whether the store holds TheTVDB's order of @title, waiting up to 10 s. */
+static gboolean
+order_arrives(
+	Fixture *fx,
+	gint64   title
+){
+	guint i;
+
+	for (i = 0; i < 100; i++) {
+		if (qi(fx, "SELECT count(*) FROM meta_episode WHERE title_id = %" G_GINT64_FORMAT " AND source = 'tvdb'",
+		        title) > 0)
+			return TRUE;
+		g_usleep(100000);
+	}
+	return FALSE;
+}
+
+/*
+ * tvdb-keys-and-default-source: TheTVDB's whole order has a wait of its own,
+ * and when it does not come in time the add says so, as a wait that ended,
+ * and offers "Try again" beside TMDb's numbering: the order arrives
+ * meanwhile and the add then follows TheTVDB.  A TMDb record that could not
+ * be read in time is said as such, never as "names no TheTVDB series".
+ */
+static void
+test_default_source_waits(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *page = NULL;
+	AxisTestReply reply;
+	gint64 title;
+	gint64 hung;
+
+	g_assert_true(axis_settings_set(fx->settings, AXIS_META_TVDB_SETTING_KEY, AXIS_TEST_TVDB_KEY, &error));
+	g_assert_true(axis_settings_set(fx->settings, AXIS_TV_SETTING_NEW_SOURCE, "tvdb", &error));
+	g_assert_no_error(error);
+	/* Copper Kettle Pier (made up): TheTVDB's pages come after the add's
+	 * wait for them. */
+	set_both(fx, "7075", "81075", "Copper Kettle Pier");
+	title = title_of(fx, "7075");
+	page = g_strdup_printf("/title/%" G_GINT64_FORMAT, title);
+	form = g_strdup_printf("title=%" G_GINT64_FORMAT "&root=%" G_GINT64_FORMAT "&monitor=all", title, fx->root_id);
+	axis_tv_set_order_wait(fx->tv, 1000);
+	axis_test_tvdb_set_delay(fx->tvdb, 2500);
+	reply = post_as(fx, fx->admin, page, "/series", form);
+	axis_test_tvdb_set_delay(fx->tvdb, 0);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "and TheTVDB did not give its episodes just now (TheTVDB did not answer within 1 s)");
+	assert_lacks(reply.body, "names no TheTVDB series");
+	assert_contains(reply.body, ">Try again</button>");
+	assert_contains(reply.body, "Add it with TMDb's numbering</button>");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series WHERE title_id = %" G_GINT64_FORMAT, title), ==, 0);
+	/* The fetch went on; "Try again" posts the same add, and it follows
+	 * TheTVDB now. */
+	g_assert_true(order_arrives(fx, title));
+	reply = post_as(fx, fx->admin, page, "/series", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series WHERE title_id = %" G_GINT64_FORMAT " AND episode_source ="
+		" 'tvdb'", title), ==, 1);
+	axis_tv_set_order_wait(fx->tv, 0);
+
+	/* Salt Shed Lights (made up): a longer series, its order in three pages
+	 * that each take 2 s, 6 s in all, more than a page of Axis waits for
+	 * TMDb: the order's own wait takes them, and the add follows TheTVDB at
+	 * once. */
+	set_both(fx, "7078", "81078", "Salt Shed Lights");
+	{
+		guint p;
+
+		for (p = 0; p < 3; p++) {
+			g_autofree gchar *query = g_strdup_printf("page=%u", p);
+			g_autofree gchar *order = g_strdup_printf("{\"status\":\"success\",\"data\":{\"id\":81078,\"episodes\":["
+				"{\"id\":8107800%u,\"seriesId\":81078,\"name\":\"Lamp %u\",\"aired\":\"2020-0%u-01\",\"runtime\":24,"
+				"\"seasonNumber\":1,\"number\":%u,\"absoluteNumber\":%u}]},\"links\":{\"prev\":null,\"next\":%s}}",
+				p + 1, p + 1, p + 1, p + 1, p + 1, p < 2 ? "\"https://api4.thetvdb.com/v4/next\"" : "null");
+
+			axis_test_tvdb_set_answer(fx->tvdb, "/v4/series/81078/episodes/official/eng", query, order);
+		}
+	}
+	g_free(page);
+	g_free(form);
+	title = title_of(fx, "7078");
+	page = g_strdup_printf("/title/%" G_GINT64_FORMAT, title);
+	form = g_strdup_printf("title=%" G_GINT64_FORMAT "&root=%" G_GINT64_FORMAT "&monitor=all", title, fx->root_id);
+	axis_test_tvdb_set_delay(fx->tvdb, 2000);
+	reply = post_as(fx, fx->admin, page, "/series", form);
+	axis_test_tvdb_set_delay(fx->tvdb, 0);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series WHERE title_id = %" G_GINT64_FORMAT " AND episode_source ="
+		" 'tvdb'", title), ==, 1);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series_episode e JOIN series s ON s.id = e.series_id WHERE"
+		" s.title_id = %" G_GINT64_FORMAT " AND e.source = 'tvdb'", title), ==, 3);
+
+	/* Rope Walk Lantern (made up), known from a search only, and TMDb not
+	 * answering for its record, which would name its TheTVDB series. */
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_title (kind, title, year, provider, provider_id) VALUES"
+		" ('series', 'Rope Walk Lantern', 2021, 'fixture', '7076')");
+	axis_test_plex_route(fx->fa->api, "/title/series/7076", -1, AXIS_TEST_PLEX_HANG, 200, NULL, 0);
+	hung = qi(fx, "SELECT id FROM meta_title WHERE provider_id = '7076'");
+	g_free(form);
+	form = g_strdup_printf("title=%" G_GINT64_FORMAT "&root=%" G_GINT64_FORMAT "&monitor=all", hung, fx->root_id);
+	reply = post_as(fx, fx->admin, page, "/series", form);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "TMDb's record of it, which names its TheTVDB series, could not be read just now (");
+	assert_lacks(reply.body, "names no TheTVDB series for it");
+	assert_contains(reply.body, ">Try again</button>");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series WHERE title_id = %" G_GINT64_FORMAT, hung), ==, 0);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_TV_SETTING_NEW_SOURCE, "tmdb", &error));
+}
+
+/* @title on disk as identification leaves it: its folder linked to it, with
+ * one file. */
+static void
+put_on_disk(
+	Fixture     *fx,
+	gint64       title,
+	const gchar *folder
+){
+	g_free(q(fx, "WITH i AS (INSERT INTO library_identity (root_id, scope_hash, unit_kind, rel_path, state, confidence,"
+		" title_id, linked_how, created_at) VALUES (%" G_GINT64_FORMAT ", library_path_hash('%s'), 'folder', '%s',"
+		" 'linked', 'sure', %" G_GINT64_FORMAT ", 'auto', now()) RETURNING id),"
+		" f AS (INSERT INTO library_file (root_id, volume_id, rel_path, kind, size, mtime_sec, mtime_nsec, ctime_sec,"
+		"  ctime_nsec, inode, nlink, pinned, pinned_links, pinned_downloads, first_seen_generation,"
+		"  last_seen_generation, changed_generation) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ","
+		"  '%s/Season 01/%s - S01E01.mkv', 'video', 1024, 1, 0, 1, 0, 6100001, 1, false, false, false, 1, 1, 1)"
+		"  RETURNING id)"
+		" INSERT INTO library_identity_file (file_id, identity_id, best, quality) SELECT f.id, i.id, false,"
+		" 'webdl_1080p' FROM f, i RETURNING 1", fx->root_id, folder, folder, title, fx->root_id, fx->volume_id, folder,
+		folder));
+}
+
+/*
+ * tvdb-keys-and-default-source: a series whose files are on disk keeps the
+ * numbering they were read under, TMDb's: under TheTVDB as the default it
+ * is added with TMDb's, and a POST that names TheTVDB's (a form drawn
+ * before Identify linked the files, or made by hand) is refused, pointing at
+ * "Change the episode numbering".
+ */
+static void
+test_default_source_on_disk(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *page = NULL;
+	AxisTestReply reply;
+	gint64 title;
+
+	g_assert_true(axis_settings_set(fx->settings, AXIS_META_TVDB_SETTING_KEY, AXIS_TEST_TVDB_KEY, &error));
+	g_assert_true(axis_settings_set(fx->settings, AXIS_TV_SETTING_NEW_SOURCE, "tvdb", &error));
+	g_assert_no_error(error);
+	/* Gull Rock Ferry (made up), its folder on disk. */
+	set_both(fx, "7077", "81077", "Gull Rock Ferry");
+	title = title_of(fx, "7077");
+	put_on_disk(fx, title, "Gull Rock Ferry");
+	page = g_strdup_printf("/title/%" G_GINT64_FORMAT, title);
+
+	/* TheTVDB's named by hand: refused, and why. */
+	form = g_strdup_printf("title=%" G_GINT64_FORMAT "&root=%" G_GINT64_FORMAT "&monitor=all&manage=yes&numbering=tvdb",
+		title, fx->root_id);
+	reply = post_as(fx, fx->admin, page, "/series", form);
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "its episodes on disk were read under TMDb's numbering");
+	assert_contains(reply.body, "Change the episode numbering");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series WHERE title_id = %" G_GINT64_FORMAT, title), ==, 0);
+
+	/* The default, TheTVDB's: TMDb's, as its files were read. */
+	g_free(form);
+	form = g_strdup_printf("title=%" G_GINT64_FORMAT "&root=%" G_GINT64_FORMAT "&monitor=all&manage=yes", title,
+		fx->root_id);
+	reply = post_as(fx, fx->admin, page, "/series", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series WHERE title_id = %" G_GINT64_FORMAT " AND episode_source ="
+		" 'fixture'", title), ==, 1);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_TV_SETTING_NEW_SOURCE, "tmdb", &error));
+}
+
 /* ── Replace the download in flight (add-replace-grab-and-delete-download, A) ── */
 
 /* Marsh Lantern (2026), a made-up series, and made-up releases of it. */
@@ -7470,6 +7827,9 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/tv/replace-grab", Fixture, NULL, test_replace_grab);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/anime-kind", Fixture, NULL, test_anime_kind);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/anime-add", Fixture, NULL, test_anime_add);
+	AXIS_TEST_ADD_DB_CASE("/web/tv/default-source", Fixture, NULL, test_default_source);
+	AXIS_TEST_ADD_DB_CASE("/web/tv/default-source-waits", Fixture, NULL, test_default_source_waits);
+	AXIS_TEST_ADD_DB_CASE("/web/tv/default-source-on-disk", Fixture, NULL, test_default_source_on_disk);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/block-release", Fixture, NULL, test_block_release);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/block-release-faults", Fixture, NULL, test_block_release_faults);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/brought-hold", Fixture, NULL, test_brought_hold);

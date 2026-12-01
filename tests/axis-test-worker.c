@@ -4,6 +4,7 @@
  */
 
 #include "axis-test-worker.h"
+#include "axis-test-offline.h"
 
 #include <errno.h>
 #include <glib/gstdio.h>
@@ -355,12 +356,15 @@ on_exited(
 }
 
 /* Starts @argv with no AXIS_* variable of the test's environment, then
- * @env's, reading its standard error into its log. */
+ * (@offline: a daemon) the ones that keep it off the network
+ * (axis-test-offline.h), then @env's, reading its standard error into its
+ * log. */
 static void
 spawn(
 	AxisTestWorker     *self,
 	const gchar *const *argv,
-	const gchar *const *env
+	const gchar *const *env,
+	gboolean            offline
 ){
 	g_autoptr(GSubprocessLauncher) launcher = NULL;
 	g_autoptr(GError) error = NULL;
@@ -373,6 +377,8 @@ spawn(
 			g_subprocess_launcher_unsetenv(launcher, names[i]);
 	}
 	g_strfreev(names);
+	if (offline)
+		axis_test_offline_launcher(launcher, env);
 	for (i = 0; env != NULL && env[i] != NULL; i += 2)
 		g_subprocess_launcher_setenv(launcher, env[i], env[i + 1], TRUE);
 	g_subprocess_launcher_set_child_setup(launcher, child_setup, NULL, NULL);
@@ -438,7 +444,7 @@ axis_test_worker_start(const AxisTestWorkerOptions *options)
 	for (i = 0; options->args != NULL && options->args[i] != NULL; i++)
 		g_ptr_array_add(argv, (gpointer)options->args[i]);
 	g_ptr_array_add(argv, NULL);
-	spawn(self, (const gchar *const *)argv->pdata, options->env);
+	spawn(self, (const gchar *const *)argv->pdata, options->env, FALSE);
 	return self;
 }
 
@@ -454,7 +460,7 @@ axis_test_process_spawn(
 	self->dir = axis_test_storage_dir_new();
 	self->scratch = g_build_filename(self->dir, "scratch", NULL);
 	self->config = g_build_filename(self->dir, "none", NULL);
-	spawn(self, argv, env);
+	spawn(self, argv, env, TRUE);
 	return self;
 }
 

@@ -12,9 +12,12 @@
  * episode of an order, that every page is read (the rest, stored apart from
  * TMDb's seasons, is V2's: tests/test-meta-sources.c).
  *
- * No request ever goes to TheTVDB: the fixtures are written by hand, not
- * recorded, and prove that Axis reads that shape, not that TheTVDB answers
- * in it today.
+ * No request ever goes to TheTVDB.  The fixtures of tests/fixtures/tvdb are
+ * written by hand; those of tests/fixtures/tvdb/recorded have the shape of
+ * TheTVDB's answers of the live session of 2026-11-30
+ * (tvdb-keys-and-default-source) and made-up series in it, written by
+ * tests/tools/make-tvdb-recordings.py: the /meta/tvdb/recorded/ cases prove
+ * that Axis reads the shapes TheTVDB gave that day.
  */
 
 #include <glib.h>
@@ -343,6 +346,232 @@ test_parse_refused(void)
 	assert_unreadable(ok, error);
 }
 
+/* ── TheTVDB's own answers (recorded, made up) ───────────────────── */
+
+static void
+test_recorded_search(void)
+{
+	g_autofree gchar *text = read_fixture("recorded/search-series.json");
+	g_autoptr(GPtrArray) titles = NULL;
+	g_autoptr(GError) error = NULL;
+	const AxisMetaTitle *one;
+	const AxisMetaTitle *two;
+	const AxisMetaTitle *three;
+
+	g_assert_true(axis_meta_tvdb_parse_search(text, strlen(text), "eng", &titles, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(titles->len, ==, 3);
+	assert_checked(titles);
+	one = g_ptr_array_index(titles, 0);
+	g_assert_cmpstr(one->provider_id, ==, "81011");
+	g_assert_cmpstr(one->title, ==, "Made-up Ended Series");
+	g_assert_cmpint(one->year, ==, 2010);
+	g_assert_cmpstr(one->first_air_date, ==, "2010-02-17");
+	g_assert_cmpstr(one->original_language, ==, "eng");
+	g_assert_nonnull(one->overview);
+	/* The older of TheTVDB's image paths; the third result has the newer. */
+	g_assert_cmpstr(one->poster_ref, ==, "/banners/posters/81011-1.jpg");
+	/* The placeholder TheTVDB names for no poster is none (assumed 1). */
+	two = g_ptr_array_index(titles, 1);
+	g_assert_cmpstr(two->provider_id, ==, "81013");
+	g_assert_null(two->poster_ref);
+	three = g_ptr_array_index(titles, 2);
+	g_assert_cmpstr(three->provider_id, ==, "81014");
+	g_assert_cmpstr(three->poster_ref, ==, "/banners/v4/series/81014/posters/made-up-poster.jpg");
+}
+
+static void
+test_recorded_series(void)
+{
+	g_autofree gchar *ended_text = read_fixture("recorded/series-ended.json");
+	g_autofree gchar *running_text = read_fixture("recorded/series-continuing.json");
+	g_autoptr(AxisMetaTitle) ended = NULL;
+	g_autoptr(AxisMetaTitle) running = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *problem = NULL;
+	guint i;
+
+	g_assert_true(axis_meta_tvdb_parse_series(ended_text, strlen(ended_text), "eng", &ended, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_meta_title_check(ended, "tvdb", &problem));
+	g_assert_cmpstr(ended->provider_id, ==, "81011");
+	g_assert_cmpint(ended->status, ==, AXIS_META_STATUS_ENDED);
+	g_assert_cmpint(ended->year, ==, 2010);
+	g_assert_cmpstr(ended->first_air_date, ==, "2010-02-17");
+	g_assert_cmpstr(ended->last_air_date, ==, "2013-02-20");
+	g_assert_cmpint(ended->runtime, ==, 44);
+	g_assert_cmpstr(axis_meta_title_get_id(ended, "imdb"), ==, "tt0000001");
+	g_assert_cmpstr(axis_meta_title_get_id(ended, "tmdb"), ==, "7061");
+	/* Its orders: aired and DVD; the absolute order is no source. */
+	g_assert_cmpuint(ended->sources->len, ==, 2);
+	g_assert_cmpstr(g_ptr_array_index(ended->sources, 0), ==, "tvdb");
+	g_assert_cmpstr(g_ptr_array_index(ended->sources, 1), ==, "tvdb-dvd");
+	/* The aired order's seasons, the specials among them; a season of the
+	 * record has no name (assumed 6). */
+	g_assert_cmpuint(ended->seasons->len, ==, 5);
+	for (i = 0; i < ended->seasons->len; i++) {
+		const AxisMetaSeason *season = g_ptr_array_index(ended->seasons, i);
+
+		g_assert_cmpint(season->number, ==, (gint)i);
+		g_assert_null(season->name);
+	}
+	g_assert_nonnull(ended->alt_titles);
+
+	g_assert_true(axis_meta_tvdb_parse_series(running_text, strlen(running_text), "eng", &running, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_meta_title_check(running, "tvdb", NULL));
+	g_assert_cmpstr(running->provider_id, ==, "81012");
+	g_assert_cmpint(running->status, ==, AXIS_META_STATUS_CONTINUING);
+	g_assert_cmpstr(running->original_language, ==, "jpn");
+	g_assert_cmpstr(axis_meta_title_get_id(running, "tmdb"), ==, "7062");
+	g_assert_cmpuint(running->sources->len, ==, 4);
+	g_assert_cmpstr(g_ptr_array_index(running->sources, 0), ==, "tvdb");
+	g_assert_cmpstr(g_ptr_array_index(running->sources, 1), ==, "tvdb-dvd");
+	g_assert_cmpstr(g_ptr_array_index(running->sources, 2), ==, "tvdb-alternate");
+	g_assert_cmpstr(g_ptr_array_index(running->sources, 3), ==, "tvdb-alttwo");
+	g_assert_cmpuint(running->seasons->len, ==, 3);
+}
+
+static const AxisMetaEpisode *
+episode_at(
+	GPtrArray *seasons,
+	gint       season_number,
+	gint       number
+){
+	guint i;
+	guint j;
+
+	for (i = 0; i < seasons->len; i++) {
+		const AxisMetaSeason *season = g_ptr_array_index(seasons, i);
+
+		for (j = 0; season->number == season_number && j < season->episodes->len; j++) {
+			const AxisMetaEpisode *episode = g_ptr_array_index(season->episodes, j);
+
+			if (episode->number == number)
+				return episode;
+		}
+	}
+	g_error("no S%02dE%02d", season_number, number);
+	return NULL;
+}
+
+/* The long series' aired order of tests/fixtures/tvdb/recorded, its three
+ * pages read: what tests/tools/make-tvdb-recordings.py made up. */
+static void
+assert_recorded_order(GPtrArray *seasons)
+{
+	const AxisMetaEpisode *episode;
+	guint i;
+
+	/* The specials, season 1's first, season 13's around the special's
+	 * number and season 19's last two. */
+	g_assert_cmpuint(seasons->len, ==, 4);
+	for (i = 0; i < seasons->len; i++)
+		g_assert_true(axis_meta_season_check(g_ptr_array_index(seasons, i), NULL));
+	episode = episode_at(seasons, 1, 1);
+	g_assert_cmpint(episode->absolute_number, ==, 1);
+	g_assert_cmpint(episode->runtime, ==, 24);
+	g_assert_cmpstr(episode->air_date, ==, "2004-04-03");
+	g_assert_cmpstr(episode->provider_id, ==, "81012002");
+	g_assert_nonnull(episode->name);
+	/* A special with 0 (a film), and a special with a number of the series'
+	 * sequence, which the regular episodes skip (assumed 15): read as
+	 * given. */
+	g_assert_cmpint(episode_at(seasons, 0, 2)->absolute_number, ==, 0);
+	g_assert_cmpint(episode_at(seasons, 0, 2)->runtime, ==, 97);
+	g_assert_cmpint(episode_at(seasons, 0, 18)->absolute_number, ==, 642);
+	g_assert_cmpint(episode_at(seasons, 13, 17)->absolute_number, ==, 641);
+	g_assert_cmpint(episode_at(seasons, 13, 18)->absolute_number, ==, 643);
+	/* The last page's. */
+	g_assert_cmpint(episode_at(seasons, 19, 43)->absolute_number, ==, 1039);
+	g_assert_cmpint(episode_at(seasons, 19, 43)->runtime, ==, 23);
+}
+
+/* Spec: Every episode of an order, as TheTVDB pages it: the episodes in
+ * data.episodes beside the series' own record, links.next a full address
+ * until the last page's null (assumed 5). */
+static void
+test_recorded_episodes(void)
+{
+	g_autoptr(GPtrArray) seasons = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_season_free);
+	g_autoptr(GPtrArray) dvd = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_season_free);
+	g_autofree gchar *dvd_text = read_fixture("recorded/episodes-dvd-0.json");
+	g_autoptr(GError) error = NULL;
+	gboolean more = FALSE;
+	guint page;
+
+	for (page = 0; page < 3; page++) {
+		g_autofree gchar *name = g_strdup_printf("recorded/episodes-official-%u.json", page);
+		g_autofree gchar *text = read_fixture(name);
+
+		g_assert_true(axis_meta_tvdb_parse_episodes(text, strlen(text), seasons, &more, &error));
+		g_assert_no_error(error);
+		g_assert_true(more == (page < 2));
+	}
+	assert_recorded_order(seasons);
+
+	/* Another order. */
+	g_assert_true(axis_meta_tvdb_parse_episodes(dvd_text, strlen(dvd_text), dvd, &more, &error));
+	g_assert_no_error(error);
+	g_assert_false(more);
+	g_assert_cmpuint(dvd->len, ==, 2);
+	g_assert_cmpuint(((AxisMetaSeason *)g_ptr_array_index(dvd, 0))->episodes->len, ==, 1);
+	g_assert_cmpuint(((AxisMetaSeason *)g_ptr_array_index(dvd, 1))->episodes->len, ==, 3);
+}
+
+static void
+test_recorded_remote_and_errors(void)
+{
+	static const gchar *const errors[] = {
+		"recorded/not-found.json", "recorded/refused-login.json", "recorded/unauthorized.json"
+	};
+	g_autofree gchar *imdb = read_fixture("recorded/remoteid-imdb.json");
+	g_autofree gchar *tmdb = read_fixture("recorded/remoteid-tmdb.json");
+	g_autofree gchar *types = read_fixture("recorded/seasons-types.json");
+	g_autofree gchar *login = read_fixture("recorded/login.json");
+	g_autoptr(GPtrArray) titles = NULL;
+	g_autoptr(GPtrArray) by_tmdb = NULL;
+	g_autoptr(GPtrArray) names = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *token = NULL;
+	guint i;
+
+	g_assert_true(axis_meta_tvdb_parse_remote(imdb, strlen(imdb), "imdb", "tt0000001", "eng", &titles, &error));
+	g_assert_cmpuint(titles->len, ==, 1);
+	assert_checked(titles);
+	g_assert_cmpstr(((AxisMetaTitle *)g_ptr_array_index(titles, 0))->provider_id, ==, "81011");
+	g_assert_cmpstr(axis_meta_title_get_id(g_ptr_array_index(titles, 0), "imdb"), ==, "tt0000001");
+	/* By a TMDb number, a film answers beside the series: only the series
+	 * counts (assumed 4). */
+	g_assert_true(axis_meta_tvdb_parse_remote(tmdb, strlen(tmdb), "tmdb", "7061", "eng", &by_tmdb, &error));
+	g_assert_cmpuint(by_tmdb->len, ==, 1);
+	g_assert_cmpstr(((AxisMetaTitle *)g_ptr_array_index(by_tmdb, 0))->provider_id, ==, "81011");
+	g_assert_cmpstr(axis_meta_title_get_id(g_ptr_array_index(by_tmdb, 0), "tmdb"), ==, "7061");
+
+	g_assert_true(axis_meta_tvdb_parse_orders(types, strlen(types), &names, &error));
+	g_assert_cmpuint(names->len, ==, 7);
+	g_assert_cmpstr(g_ptr_array_index(names, 6), ==, "Alternate Order 2");
+	g_assert_true(axis_meta_tvdb_parse_login(login, strlen(login), &token, &error));
+	g_assert_cmpstr(token, ==, "fake.tvdb-token-recorded.not-real");
+
+	/* TheTVDB's errors (assumed 8): nothing in them is used. */
+	for (i = 0; i < G_N_ELEMENTS(errors); i++) {
+		g_autofree gchar *text = read_fixture(errors[i]);
+		AxisMetaTitle *title = NULL;
+		gchar *none = NULL;
+		GError *local = NULL;
+		gboolean ok;
+
+		ok = axis_meta_tvdb_parse_series(text, strlen(text), "eng", &title, &local);
+		assert_unreadable(ok, local);
+		g_assert_null(title);
+		local = NULL;
+		ok = axis_meta_tvdb_parse_login(text, strlen(text), &none, &local);
+		assert_unreadable(ok, local);
+		g_assert_null(none);
+	}
+}
+
 /* Lists far beyond any real answer are cut, and what remains is checked. */
 static void
 test_parse_huge(void)
@@ -385,7 +614,9 @@ test_image_refs(void)
 		"https://artworks.thetvdb.com/banners/../x.jpg", "https://artworks.thetvdb.com//x.jpg",
 		"https://artworks.thetvdb.com/banners/x.gif", "https://artworks.thetvdb.com/banners/.jpg",
 		"https://artworks.thetvdb.com/banners/x y.jpg", "https://artworks.thetvdb.com/",
-		"https://ARTWORKS.thetvdb.com/banners/x.jpg"
+		"https://ARTWORKS.thetvdb.com/banners/x.jpg",
+		/* TheTVDB's placeholder for a series with no poster. */
+		"https://artworks.thetvdb.com/banners/images/missing/series.jpg"
 	};
 	g_autofree gchar *good = axis_meta_tvdb_image_ref("https://artworks.thetvdb.com/banners/posters/81001-1.jpg");
 	g_autofree gchar *path = NULL;
@@ -970,6 +1201,61 @@ test_every_page(Fixture *fx, gconstpointer data)
 	assert_requests_plain(fx->api, NULL);
 }
 
+/* Spec: Every episode of an order, through the client's own page loop on
+ * the recorded pages: page 0, 1 and 2 asked by number, each once, the last
+ * one's links.next null ending it; every season of the order is had from
+ * the one fetch. */
+static void
+test_recorded_page_loop(Fixture *fx, gconstpointer data)
+{
+	static const gint numbers[] = { 0, 1, 13, 19 };
+	static const guint lengths[] = { 2, 3, 4, 2 };
+	g_autofree gchar *record = read_fixture("recorded/series-continuing.json");
+	g_autofree gchar *transcript = NULL;
+	g_autoptr(GPtrArray) seasons = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_season_free);
+	g_autoptr(GError) error = NULL;
+	AxisMetaTitleAnswer title;
+	guint page;
+	guint i;
+
+	/* Held as TMDb's record made it, naming the series at TheTVDB. */
+	axis_test_db_exec(fx->db, "INSERT INTO meta_title (kind, title, provider, provider_id, year) VALUES"
+		" ('series', 'Made-up Running Series', 'tmdb', '7062', 2004)");
+	axis_test_db_exec(fx->db, "INSERT INTO meta_external_id (title_id, kind, scheme, value) SELECT id, 'series',"
+		" s, v FROM meta_title, (VALUES ('tmdb', '7062'), ('tvdb', '81012')) AS u (s, v) WHERE provider_id = '7062'");
+	axis_test_tvdb_set_answer(fx->tvdb, "/v4/series/81012/extended", NULL, record);
+	for (page = 0; page < 3; page++) {
+		g_autofree gchar *name = g_strdup_printf("recorded/episodes-official-%u.json", page);
+		g_autofree gchar *text = read_fixture(name);
+		g_autofree gchar *query = g_strdup_printf("page=%u", page);
+
+		axis_test_tvdb_set_answer(fx->tvdb, "/v4/series/81012/episodes/official/eng", query, text);
+	}
+	g_assert_true(axis_meta_lookup(fx->meta, "tvdb", AXIS_META_KIND_SERIES, "81012", WAIT, &title, &error));
+	g_assert_no_error(error);
+	if (title.title == NULL)
+		g_error("no record: %s%s", title.problem != NULL ? title.problem : "", title.not_found ? " (not found)" : "");
+	for (i = 0; i < G_N_ELEMENTS(numbers); i++) {
+		AxisMetaSeasonAnswer season;
+
+		g_assert_true(axis_meta_get_source_season(fx->meta, title.title->id, "tvdb", numbers[i], WAIT, &season,
+			&error));
+		g_assert_no_error(error);
+		g_assert_nonnull(season.season);
+		g_assert_cmpuint(season.season->episodes->len, ==, lengths[i]);
+		g_ptr_array_add(seasons, g_steal_pointer(&season.season));
+		axis_meta_season_answer_clear(&season);
+	}
+	axis_meta_title_answer_clear(&title);
+	assert_recorded_order(seasons);
+	transcript = axis_test_plex_transcript(fx->api);
+	g_assert_nonnull(strstr(transcript, "GET /v4/series/81012/episodes/official/eng?page=0\n"));
+	g_assert_nonnull(strstr(transcript, "GET /v4/series/81012/episodes/official/eng?page=1\n"));
+	g_assert_nonnull(strstr(transcript, "GET /v4/series/81012/episodes/official/eng?page=2\n"));
+	g_assert_cmpuint(axis_test_plex_count(fx->api, "/v4/series/81012/episodes/official/eng"), ==, 3);
+	assert_requests_plain(fx->api, NULL);
+}
+
 /* Spec: An image on another host: not kept, and nothing is fetched there;
  * the image origin gets no credential of any kind. */
 static void
@@ -1213,6 +1499,10 @@ main(int argc, char **argv)
 	g_test_add_func("/meta/tvdb/parse/remote-and-orders", test_parse_remote_and_orders);
 	g_test_add_func("/meta/tvdb/parse/refused", test_parse_refused);
 	g_test_add_func("/meta/tvdb/parse/huge", test_parse_huge);
+	g_test_add_func("/meta/tvdb/recorded/search", test_recorded_search);
+	g_test_add_func("/meta/tvdb/recorded/series", test_recorded_series);
+	g_test_add_func("/meta/tvdb/recorded/episodes", test_recorded_episodes);
+	g_test_add_func("/meta/tvdb/recorded/remote-and-errors", test_recorded_remote_and_errors);
 	g_test_add_func("/meta/tvdb/forms/image-refs", test_image_refs);
 	g_test_add_func("/meta/tvdb/forms/secrets-languages-orders", test_forms);
 	g_test_add_func("/meta/tvdb/declaration", test_declaration);
@@ -1226,6 +1516,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/meta/tvdb/a-film", Fixture, NULL, test_a_film);
 	AXIS_TEST_ADD_DB_CASE("/meta/tvdb/series/record", Fixture, NULL, test_series_record);
 	AXIS_TEST_ADD_DB_CASE("/meta/tvdb/order/every-page", Fixture, NULL, test_every_page);
+	AXIS_TEST_ADD_DB_CASE("/meta/tvdb/recorded/page-loop", Fixture, NULL, test_recorded_page_loop);
 	AXIS_TEST_ADD_DB_CASE("/meta/tvdb/images/one-origin", Fixture, NULL, test_images);
 	AXIS_TEST_ADD_DB_CASE("/meta/tvdb/test-key", Fixture, NULL, test_testing_the_key);
 	AXIS_TEST_ADD_DB_CASE("/meta/tvdb/nothing-kept", Fixture, NULL, test_nothing_kept);

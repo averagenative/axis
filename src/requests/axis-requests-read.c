@@ -487,6 +487,8 @@ info_from_row(
 	axis_db_result_get_int64(result, row, 22, &info->series_id);
 	axis_db_result_get_int64(result, row, 23, &info->added_us);
 	info->add_error = g_strdup(axis_db_result_get_text(result, row, 24));
+	info->no_tvdb_order = info->kind == AXIS_REQUEST_SERIES && info->add_error != NULL &&
+		g_str_has_prefix(info->add_error, AXIS_TV_NO_ORDER_LEAD);
 	axis_db_result_get_int64(result, row, 25, &info->followed_us);
 	return info;
 }

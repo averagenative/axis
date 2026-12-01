@@ -1,0 +1,483 @@
+{
+ "status": "success",
+ "data": {
+  "id": 81011,
+  "name": "Made-up Ended Series",
+  "slug": "made-up-ended-series",
+  "image": "https://artworks.thetvdb.com/banners/v4/series/81011/posters/made-up-poster.jpg",
+  "nameTranslations": [
+   "deu",
+   "eng",
+   "fra"
+  ],
+  "overviewTranslations": [
+   "deu",
+   "eng",
+   "fra"
+  ],
+  "aliases": [
+   {
+    "language": "deu",
+    "name": "Made-up Alias One"
+   },
+   {
+    "language": "eng",
+    "name": "Made-up Alias Two"
+   }
+  ],
+  "firstAired": "2010-02-17",
+  "lastAired": "2013-02-20",
+  "nextAired": "",
+  "score": 4821,
+  "status": {
+   "id": 2,
+   "name": "Ended",
+   "recordType": "series",
+   "keepUpdated": false
+  },
+  "originalCountry": "usa",
+  "originalLanguage": "eng",
+  "defaultSeasonType": 1,
+  "isOrderRandomized": false,
+  "lastUpdated": "2026-03-31 08:49:39",
+  "averageRuntime": 44,
+  "episodes": null,
+  "overview": "A made-up overview of Made-up Ended Series.",
+  "year": "2010",
+  "artworks": null,
+  "companies": [
+   {
+    "id": 810111,
+    "name": "Made-up Network North",
+    "slug": "made-up-network-north",
+    "nameTranslations": [
+     "eng"
+    ],
+    "overviewTranslations": [],
+    "aliases": [],
+    "country": "usa",
+    "primaryCompanyType": 1,
+    "activeDate": null,
+    "inactiveDate": null,
+    "companyType": {
+     "companyTypeId": 1,
+     "companyTypeName": "Network"
+    },
+    "parentCompany": {
+     "id": null,
+     "name": null,
+     "relation": {
+      "id": null,
+      "typeName": null
+     }
+    },
+    "tagOptions": null
+   }
+  ],
+  "originalNetwork": {
+   "id": 810112,
+   "name": "Made-up Network North",
+   "slug": "made-up-network-north",
+   "nameTranslations": [
+    "eng"
+   ],
+   "overviewTranslations": [],
+   "aliases": [],
+   "country": "usa",
+   "primaryCompanyType": 1,
+   "activeDate": null,
+   "inactiveDate": null,
+   "companyType": {
+    "companyTypeId": 1,
+    "companyTypeName": "Network"
+   },
+   "parentCompany": {
+    "id": null,
+    "name": null,
+    "relation": {
+     "id": null,
+     "typeName": null
+    }
+   },
+   "tagOptions": [
+    {
+     "id": 9001,
+     "tag": 24,
+     "tagName": "Made-up Tag Group",
+     "name": "Made-up Tag 0",
+     "helpText": "A made-up help text."
+    }
+   ]
+  },
+  "latestNetwork": {
+   "id": 810113,
+   "name": "Made-up Network North",
+   "slug": "made-up-network-north",
+   "nameTranslations": [
+    "eng"
+   ],
+   "overviewTranslations": [],
+   "aliases": [],
+   "country": "usa",
+   "primaryCompanyType": 1,
+   "activeDate": null,
+   "inactiveDate": null,
+   "companyType": {
+    "companyTypeId": 1,
+    "companyTypeName": "Network"
+   },
+   "parentCompany": {
+    "id": null,
+    "name": null,
+    "relation": {
+     "id": null,
+     "typeName": null
+    }
+   },
+   "tagOptions": [
+    {
+     "id": 9001,
+     "tag": 24,
+     "tagName": "Made-up Tag Group",
+     "name": "Made-up Tag 0",
+     "helpText": "A made-up help text."
+    }
+   ]
+  },
+  "genres": [
+   {
+    "id": 31,
+    "name": "Comedy",
+    "slug": "comedy"
+   },
+   {
+    "id": 32,
+    "name": "Mystery",
+    "slug": "mystery"
+   }
+  ],
+  "trailers": [],
+  "lists": [
+   {
+    "id": 4101,
+    "name": "Made-up List",
+    "overview": "A made-up list.",
+    "url": "made-up-list",
+    "isOfficial": false,
+    "nameTranslations": [
+     "eng"
+    ],
+    "overviewTranslations": null,
+    "aliases": [],
+    "score": 17,
+    "image": "",
+    "imageIsFallback": false,
+    "remoteIds": null,
+    "tags": null
+   }
+  ],
+  "remoteIds": [
+   {
+    "id": "tt0000001",
+    "type": 2,
+    "sourceName": "IMDB"
+   },
+   {
+    "id": "https://www.example.invalid/made-up",
+    "type": 4,
+    "sourceName": "Official Website"
+   },
+   {
+    "id": "7061",
+    "type": 12,
+    "sourceName": "TheMovieDB.com"
+   },
+   {
+    "id": "made-up-tms-81011",
+    "type": 3,
+    "sourceName": "TMS (Zap2It)"
+   }
+  ],
+  "characters": null,
+  "airsDays": {
+   "sunday": false,
+   "monday": false,
+   "tuesday": false,
+   "wednesday": true,
+   "thursday": false,
+   "friday": false,
+   "saturday": false
+  },
+  "airsTime": "20:30",
+  "seasons": [
+   {
+    "id": 8101101,
+    "seriesId": 81011,
+    "type": {
+     "id": 1,
+     "name": "Aired Order",
+     "type": "official",
+     "alternateName": null
+    },
+    "number": 0,
+    "nameTranslations": [],
+    "overviewTranslations": [],
+    "image": "https://artworks.thetvdb.com/banners/v4/series/81011/seasons/made-up-1.jpg",
+    "imageType": 7,
+    "companies": {
+     "studio": null,
+     "network": null,
+     "production": null,
+     "distributor": null,
+     "special_effects": null
+    },
+    "lastUpdated": "2026-03-05 14:32:11"
+   },
+   {
+    "id": 8101102,
+    "seriesId": 81011,
+    "type": {
+     "id": 1,
+     "name": "Aired Order",
+     "type": "official",
+     "alternateName": null
+    },
+    "number": 1,
+    "nameTranslations": [],
+    "overviewTranslations": [
+     "eng,deu,fra"
+    ],
+    "image": "https://artworks.thetvdb.com/banners/v4/series/81011/seasons/made-up-2.jpg",
+    "imageType": 7,
+    "companies": {
+     "studio": null,
+     "network": null,
+     "production": null,
+     "distributor": null,
+     "special_effects": null
+    },
+    "lastUpdated": "2026-03-08 19:49:22"
+   },
+   {
+    "id": 8101103,
+    "seriesId": 81011,
+    "type": {
+     "id": 1,
+     "name": "Aired Order",
+     "type": "official",
+     "alternateName": null
+    },
+    "number": 2,
+    "nameTranslations": [],
+    "overviewTranslations": [
+     "eng,deu,fra"
+    ],
+    "image": "https://artworks.thetvdb.com/banners/v4/series/81011/seasons/made-up-3.jpg",
+    "imageType": 7,
+    "companies": {
+     "studio": null,
+     "network": null,
+     "production": null,
+     "distributor": null,
+     "special_effects": null
+    },
+    "lastUpdated": "2026-03-12 01:06:33"
+   },
+   {
+    "id": 8101104,
+    "seriesId": 81011,
+    "type": {
+     "id": 1,
+     "name": "Aired Order",
+     "type": "official",
+     "alternateName": null
+    },
+    "number": 3,
+    "nameTranslations": [],
+    "overviewTranslations": [
+     "eng,deu,fra"
+    ],
+    "image": "https://artworks.thetvdb.com/banners/v4/series/81011/seasons/made-up-4.jpg",
+    "imageType": 7,
+    "companies": {
+     "studio": null,
+     "network": null,
+     "production": null,
+     "distributor": null,
+     "special_effects": null
+    },
+    "lastUpdated": "2026-03-15 06:23:44"
+   },
+   {
+    "id": 8101105,
+    "seriesId": 81011,
+    "type": {
+     "id": 1,
+     "name": "Aired Order",
+     "type": "official",
+     "alternateName": null
+    },
+    "number": 4,
+    "nameTranslations": [],
+    "overviewTranslations": [
+     "eng,deu,fra"
+    ],
+    "image": "https://artworks.thetvdb.com/banners/v4/series/81011/seasons/made-up-5.jpg",
+    "imageType": 7,
+    "companies": {
+     "studio": null,
+     "network": null,
+     "production": null,
+     "distributor": null,
+     "special_effects": null
+    },
+    "lastUpdated": "2026-03-18 11:40:55"
+   },
+   {
+    "id": 8101106,
+    "seriesId": 81011,
+    "type": {
+     "id": 2,
+     "name": "DVD Order",
+     "type": "dvd",
+     "alternateName": null
+    },
+    "number": 0,
+    "nameTranslations": [],
+    "overviewTranslations": [],
+    "image": "https://artworks.thetvdb.com/banners/v4/series/81011/seasons/made-up-6.jpg",
+    "imageType": 7,
+    "companies": {
+     "studio": null,
+     "network": null,
+     "production": null,
+     "distributor": null,
+     "special_effects": null
+    },
+    "lastUpdated": "2026-03-21 16:58:06"
+   },
+   {
+    "id": 8101107,
+    "seriesId": 81011,
+    "type": {
+     "id": 2,
+     "name": "DVD Order",
+     "type": "dvd",
+     "alternateName": null
+    },
+    "number": 1,
+    "nameTranslations": [],
+    "overviewTranslations": [
+     "eng"
+    ],
+    "image": "https://artworks.thetvdb.com/banners/v4/series/81011/seasons/made-up-7.jpg",
+    "imageType": 6,
+    "companies": {
+     "studio": null,
+     "network": null,
+     "production": null,
+     "distributor": null,
+     "special_effects": null
+    },
+    "lastUpdated": "2026-03-24 22:15:17"
+   },
+   {
+    "id": 8101108,
+    "seriesId": 81011,
+    "type": {
+     "id": 3,
+     "name": "Absolute Order",
+     "type": "absolute",
+     "alternateName": null
+    },
+    "number": 1,
+    "nameTranslations": [],
+    "overviewTranslations": [],
+    "companies": {
+     "studio": null,
+     "network": null,
+     "production": null,
+     "distributor": null,
+     "special_effects": null
+    },
+    "lastUpdated": "2026-03-28 03:32:28"
+   }
+  ],
+  "translations": {
+   "nameTranslations": [
+    {
+     "name": "Made-up Ended Series",
+     "language": "deu"
+    },
+    {
+     "name": "Made-up Ended Series",
+     "language": "eng",
+     "isPrimary": true
+    },
+    {
+     "name": "Made-up Ended Series",
+     "language": "fra"
+    }
+   ],
+   "overviewTranslations": [
+    {
+     "overview": "A made-up overview of Made-up Ended Series, in deu.",
+     "language": "deu"
+    },
+    {
+     "overview": "A made-up overview of Made-up Ended Series, in eng.",
+     "language": "eng",
+     "isPrimary": true
+    },
+    {
+     "overview": "A made-up overview of Made-up Ended Series, in fra.",
+     "language": "fra"
+    }
+   ],
+   "aliases": [
+    "Made-up Alias One",
+    "Made-up Alias Two"
+   ]
+  },
+  "tags": [
+   {
+    "id": 9101,
+    "tag": 7,
+    "tagName": "Made-up Tag Group",
+    "name": "Made-up Tag",
+    "helpText": null
+   }
+  ],
+  "contentRatings": [
+   {
+    "id": 9201,
+    "name": "12",
+    "country": "deu",
+    "description": "A made-up rating.",
+    "contentType": "",
+    "order": 0,
+    "fullname": null
+   }
+  ],
+  "seasonTypes": [
+   {
+    "id": 1,
+    "name": "Aired Order",
+    "type": "official",
+    "alternateName": null
+   },
+   {
+    "id": 2,
+    "name": "DVD Order",
+    "type": "dvd",
+    "alternateName": null
+   },
+   {
+    "id": 3,
+    "name": "Absolute Order",
+    "type": "absolute",
+    "alternateName": null
+   }
+  ]
+ }
+}

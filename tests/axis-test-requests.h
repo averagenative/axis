@@ -15,6 +15,7 @@
 
 #include "axis-test-library.h"
 #include "axis-test-meta-fixture.h"
+#include "axis-test-tvdb.h"
 #include "core/axis-data-dir.h"
 #include "requests/axis-requests.h"
 
@@ -52,6 +53,7 @@ typedef struct
 	AxisDataDir         *data;
 	AxisSettings        *settings;
 	AxisTestMetaFixture *fa;
+	AxisTestTvdb        *tvdb;	/* (nullable) axis_test_requests_add_tvdb() */
 	AxisMeta            *meta;
 	AxisIndexers        *indexers;
 	AxisDownloads       *downloads;
@@ -75,6 +77,12 @@ typedef struct
  */
 AxisTestRequests *
 axis_test_requests_new(void);
+
+/* Adds TheTVDB to the metadata layer, as a stand-in on loopback
+ * (tests/axis-test-tvdb.h) without its key: before the settings are
+ * declared. */
+void
+axis_test_requests_add_tvdb(AxisTestRequests *r);
 
 /* Declares every layer's settings as tables (a test without a module
  * registry). */

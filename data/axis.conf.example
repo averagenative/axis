@@ -13,12 +13,17 @@
 #   AXIS_ADMIN_USERNAME  AXIS_ADMIN_PASSWORD  AXIS_METRICS_TOKEN
 #   AXIS_OUTBOUND_BIND  AXIS_OUTBOUND_BIND_SCOPE  AXIS_HEAD_TIMEOUT
 #   AXIS_BODY_TIMEOUT  AXIS_IDLE_TIMEOUT  AXIS_MAX_CONNECTIONS
-#   AXIS_MAX_CONNECTIONS_PER_ADDRESS
-# The three secrets (database URL, administrator's password, metrics token)
-# can each come from a file instead: AXIS_DATABASE_URL_FILE,
-# AXIS_ADMIN_PASSWORD_FILE and AXIS_METRICS_TOKEN_FILE name it (a container
-# secret, so the value is not in the environment); setting a secret and its
-# _FILE form together is an error.
+#   AXIS_MAX_CONNECTIONS_PER_ADDRESS  AXIS_TMDB_KEY  AXIS_TVDB_KEY
+#   AXIS_TVDB_PIN
+# The six secrets (database URL, administrator's password, metrics token,
+# TMDb's and TheTVDB's keys, TheTVDB's PIN) can each come from a file
+# instead: AXIS_DATABASE_URL_FILE, AXIS_ADMIN_PASSWORD_FILE,
+# AXIS_METRICS_TOKEN_FILE, AXIS_TMDB_KEY_FILE, AXIS_TVDB_KEY_FILE and
+# AXIS_TVDB_PIN_FILE name it (a container secret, so the value is not in the
+# environment); setting a secret and its _FILE form together is an error.
+# The file holds the value as plain text: a NUL byte, or bytes that are not
+# UTF-8, stop axisd at start.  A file is read once, when axisd starts: after
+# you change one, restart axisd.
 #
 # `axisd --healthcheck` asks a running daemon, found by this same
 # configuration, whether it is healthy and exits 0 if it is.
@@ -170,6 +175,23 @@ level = info
 # text format), answered only to "Authorization: Bearer <token>".  Without
 # one there is no /metrics.  Prefer AXIS_METRICS_TOKEN_FILE.
 # token =
+
+[metadata]
+# The details providers' keys, optional.  Without them, set the keys on the
+# page Settings, Movie and TV details, which keeps them in the database.  A
+# key given here or in the environment wins over one stored there: the page
+# then names where it comes from and offers no way to change it (change it
+# here and restart axisd).  TMDb's is the "API Read Access Token" of your
+# TMDb account; TheTVDB's is the API key of your own TheTVDB account.  Prefer
+# AXIS_TMDB_KEY_FILE and AXIS_TVDB_KEY_FILE to writing them here.  A key that
+# the provider's own rule refuses stops axisd at start, naming where it came
+# from and never what it is.  TheTVDB's subscriber PIN is needed only with a
+# user-supported key, and is given the same way (AXIS_TVDB_PIN_FILE).  A
+# line of this file that cannot be read is named by its number and group,
+# never quoted, so a key that wrapped onto a second line is not printed.
+# tmdb_key =
+# tvdb_key =
+# tvdb_pin =
 
 [jobs]
 # How many jobs of each queue run in the daemon at once, as queue:count

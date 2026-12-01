@@ -40,12 +40,20 @@
  * waits the daemon answers /livez (alive) and /readyz (not ready) and
  * nothing else.
  *
- * Every secret (database.url, setup.admin_password, metrics.token) can also
- * be read from a file named by its variable with _FILE added
- * (AXIS_DATABASE_URL_FILE, AXIS_ADMIN_PASSWORD_FILE,
- * AXIS_METRICS_TOKEN_FILE): a Docker or Kubernetes secret, so that the value
- * is not in the environment.  The file holds the value, with or without a
- * trailing newline (surrounding white space is removed); setting both the
+ *   [metadata]  tmdb_key, tvdb_key, tvdb_pin: the details providers' keys
+ *               and TheTVDB's subscriber PIN, given to the settings store
+ *               (axis_settings_give()), where they win over a value stored
+ *               on the Settings page
+ *
+ * Every secret (database.url, setup.admin_password, metrics.token,
+ * metadata.tmdb_key, metadata.tvdb_key, metadata.tvdb_pin) can also be read
+ * from a file named by its variable with _FILE added
+ * (AXIS_DATABASE_URL_FILE, AXIS_ADMIN_PASSWORD_FILE, AXIS_METRICS_TOKEN_FILE,
+ * AXIS_TMDB_KEY_FILE, AXIS_TVDB_KEY_FILE, AXIS_TVDB_PIN_FILE): a Docker or
+ * Kubernetes secret, so that the value is not in the environment.  The file
+ * holds the value as plain text (a NUL byte, or bytes that are not UTF-8,
+ * stop the start), with or without a trailing newline (surrounding white
+ * space is removed); setting both the
  * variable and its _FILE form is an error, and no message ever contains a
  * secret or what a file holds.
  *
@@ -78,10 +86,11 @@
  * AXIS_LOG_FORMAT, AXIS_JOBS_CONCURRENCY,
  * AXIS_JOBS_GRACE_PERIOD, AXIS_WORKER_LEASE, AXIS_DATA_DIR,
  * AXIS_ADMIN_USERNAME, AXIS_ADMIN_PASSWORD, AXIS_METRICS_TOKEN,
+ * AXIS_TMDB_KEY, AXIS_TVDB_KEY, AXIS_TVDB_PIN,
  * AXIS_OUTBOUND_BIND, AXIS_OUTBOUND_BIND_SCOPE, AXIS_HEAD_TIMEOUT,
  * AXIS_BODY_TIMEOUT, AXIS_IDLE_TIMEOUT, AXIS_MAX_CONNECTIONS,
- * AXIS_MAX_CONNECTIONS_PER_ADDRESS, and the _FILE forms of the three
- * secrets.
+ * AXIS_MAX_CONNECTIONS_PER_ADDRESS, and the _FILE forms of the six
+ * secrets.  A file is read once, at start: a new value takes a restart.
  *
  * The database URL has no default; axis_config_check_required() reports
  * it missing once the file and the environment have both been applied.
@@ -456,6 +465,37 @@ axis_config_forget_admin_password(AxisConfig *self);
  */
 const gchar *
 axis_config_get_metrics_token(AxisConfig *self);
+
+/**
+ * axis_config_get_provider_key:
+ * @provider: "tmdb" or "tvdb" for a key, "tvdb-pin" for TheTVDB's PIN
+ * @origin: (out) (optional) (transfer none): what gave it: the variable
+ *   ("AXIS_TVDB_KEY_FILE", "AXIS_TVDB_KEY") or "metadata.tvdb_key in the
+ *   configuration file"; never the value
+ *
+ * Returns: (transfer none) (nullable): metadata.<provider>_key (or
+ *   metadata.tvdb_pin), or %NULL (also after
+ *   axis_config_forget_provider_keys())
+ */
+const gchar *
+axis_config_get_provider_key(
+	AxisConfig   *self,
+	const gchar  *provider,
+	const gchar **origin
+);
+
+/* Wipes the providers' keys and PIN from @self once they are given to the
+ * settings. */
+void
+axis_config_forget_provider_keys(AxisConfig *self);
+
+/* For a run that does not use them (axisd --check-database): from now on
+ * the providers' keys and PIN are not read (their _FILE variables are not
+ * opened) or checked, whether the configuration file or the environment
+ * gives them, so a file that cannot be read or a value that is not good
+ * does not stop it. */
+void
+axis_config_ignore_provider_secrets(AxisConfig *self);
 
 /**
  * axis_config_get_outbound_bind:

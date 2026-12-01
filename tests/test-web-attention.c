@@ -3278,6 +3278,17 @@ test_provider_key_missing(Fixture *fx, gconstpointer data)
 	assert_contains(followed, "id=\"attention-look\"");
 	assert_contains(followed, "No TheTVDB key is set, and series follow TheTVDB&#39;s episode numbering: they are not "
 		"refreshed until a key is set.");
+	assert_lacks(followed, "New series are to follow");
+
+	/* tvdb-keys-and-default-source: new series are to follow TheTVDB, and
+	 * its key is not set: they follow TMDb until it is, which is said. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_TV_SETTING_NEW_SOURCE, "tvdb", &error));
+	g_assert_no_error(error);
+	read_board(fx);
+	g_free(followed);
+	followed = page_of(fx, fx->admin);
+	assert_contains(followed, "New series are to follow TheTVDB&#39;s aired order, but Axis has no TheTVDB key that "
+		"TheTVDB accepts: they follow TMDb until one is set.");
 
 	g_assert_true(axis_settings_set(fx->settings, AXIS_META_TVDB_SETTING_KEY, AXIS_TEST_TVDB_KEY, &error));
 	g_assert_no_error(error);
@@ -3288,6 +3299,7 @@ test_provider_key_missing(Fixture *fx, gconstpointer data)
 	set = page_of(fx, fx->admin);
 	assert_contains(set, "Nothing needs attention.");
 	axis_meta_set_followed(fx->meta, NULL);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_TV_SETTING_NEW_SOURCE, "tmdb", &error));
 }
 
 /* A movie's grab, closed for @reason @minutes ago, or open for a %NULL
