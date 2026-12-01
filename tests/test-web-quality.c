@@ -309,6 +309,8 @@ edit_body(
 		g_string_append(out, "&revisions=yes");
 	if (p->upgrade_score)
 		g_string_append_printf(out, "&score=yes&min_score_gain=%d", p->min_score_gain);
+	for (i = 1; i < axis_quality_profile_n_tiers(p); i++)
+		g_string_append_printf(out, "&wait_%u=%d", i + 1, p->wait_days[i]);
 	g_string_append_printf(out, "&n_rules=%u", p->n_rules);
 	for (i = 0; i < p->n_rules; i++) {
 		const AxisQualityRule *r = &p->rules[i];
@@ -686,6 +688,122 @@ test_copy_and_edit(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* The waits in the form: a place's "accepted after N days", checked like
+ * every other field, kept with its place when qualities move, a place added
+ * waiting as the last one did; saved, and said on the profile's page. */
+static void
+test_waits(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *slug = copy_balanced(fx, "Waiting");
+	g_autofree gchar *page = g_strdup_printf("/quality/%s", slug);
+	g_autofree gchar *edit = g_strdup_printf("/quality/%s/edit", slug);
+	g_autoptr(AxisQualityStored) before = stored(fx, slug);
+	AxisQualityProfile p = before->profile;
+	AxisTestReply reply;
+
+	/* As it opens: the first place at once, the others 0 days. */
+	reply = get_as(fx, fx->admin, edit);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "accepted at once");
+	assert_element(reply.body, "input", "name=\"wait_2\"", "value=\"0\"");
+	assert_element(reply.body, "input", "name=\"wait_3\"", "value=\"0\"");
+	assert_lacks(reply.body, "name=\"wait_1\"");
+	assert_lacks(reply.body, "name=\"wait_4\"");
+	assert_contains(reply.body, "Accepted after: how many days a title waits for the qualities above");
+	/* Better releases is never by default: what is taken first stays. */
+	assert_contains(reply.body, "once a title has taken a lower quality, it keeps it");
+	assert_contains(reply.body, "WEB-DL 1080p and its equals: accepted after how many days");
+	assert_csp_clean(reply.body);
+	save_page("quality-edit-waits.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* Refused: a wait that goes down the list, one that is not a number,
+	 * and one beyond a year; each beside its place, the others kept. */
+	{
+		g_autofree gchar *body = edit_body(&p, "Waiting", 1, "save", "wait_2=14&wait_3=7");
+
+		reply = post_as(fx, fx->admin, edit, body);
+		g_assert_cmpuint(reply.status, ==, 422);
+		assert_contains(reply.body, "A quality lower in the order is never accepted sooner than one above it");
+		assert_element(reply.body, "input", "name=\"wait_3\"", "value=\"7\"", "aria-invalid=\"true\"");
+		axis_test_reply_clear(&reply);
+		g_free(body);
+		body = edit_body(&p, "Waiting", 1, "save", "wait_2=soon");
+		reply = post_as(fx, fx->admin, edit, body);
+		g_assert_cmpuint(reply.status, ==, 422);
+		assert_contains(reply.body, "A wait is a whole number of days, 0 (at once) to 365.");
+		assert_element(reply.body, "input", "name=\"wait_2\"", "value=\"soon\"");
+		axis_test_reply_clear(&reply);
+		g_free(body);
+		body = edit_body(&p, "Waiting", 1, "save", "wait_2=366&wait_3=366");
+		reply = post_as(fx, fx->admin, edit, body);
+		g_assert_cmpuint(reply.status, ==, 422);
+		axis_test_reply_clear(&reply);
+		g_free(body);
+		body = edit_body(&p, "Waiting", 1, "save", "wait_2=-1");
+		reply = post_as(fx, fx->admin, edit, body);
+		g_assert_cmpuint(reply.status, ==, 422);
+		axis_test_reply_clear(&reply);
+	}
+	{
+		g_autoptr(AxisQualityStored) s = stored(fx, slug);
+
+		g_assert_cmpint(s->revision, ==, 1);
+	}
+
+	/* A place added waits as the last one; a place removed has no wait. */
+	{
+		g_autofree gchar *body = edit_body(&p, "Waiting", 1, "allow%3Aremux_1080p", "wait_2=14&wait_3=45");
+
+		reply = post_as(fx, fx->admin, edit, body);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_element(reply.body, "input", "name=\"wait_3\"", "value=\"45\"");
+		assert_element(reply.body, "input", "name=\"wait_4\"", "value=\"45\"");
+		axis_test_reply_clear(&reply);
+		g_free(body);
+		body = edit_body(&p, "Waiting", 1, "remove%3Ahdtv_1080p", "wait_2=14&wait_3=45");
+		reply = post_as(fx, fx->admin, edit, body);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_element(reply.body, "input", "name=\"wait_2\"", "value=\"14\"");
+		assert_lacks(reply.body, "name=\"wait_3\"");
+		axis_test_reply_clear(&reply);
+	}
+
+	/* Saved: BluRay 1080p at once, web 1080p after 14 days, HDTV after 45. */
+	{
+		g_autofree gchar *body = edit_body(&p, "Waiting", 1, "save", "wait_2=14&wait_3=45");
+		g_autoptr(AxisQualityStored) s = NULL;
+
+		reply = post_as(fx, fx->admin, edit, body);
+		g_assert_cmpuint(reply.status, ==, 303);
+		axis_test_reply_clear(&reply);
+		s = stored(fx, slug);
+		g_assert_cmpint(s->revision, ==, 2);
+		g_assert_cmpint(s->profile.wait_days[0], ==, 0);
+		g_assert_cmpint(s->profile.wait_days[1], ==, 14);
+		g_assert_cmpint(s->profile.wait_days[2], ==, 45);
+		reply = get_as(fx, fx->admin, page);
+		assert_contains(reply.body, "Waits for a better quality");
+		assert_contains(reply.body, "BluRay 1080p at once; WEB-DL 1080p or WEBRip 1080p after 14 days; HDTV 1080p "
+			"after 45 days");
+		axis_test_reply_clear(&reply);
+		reply = get_as(fx, fx->admin, edit);
+		assert_element(reply.body, "input", "name=\"wait_2\"", "value=\"14\"");
+		assert_element(reply.body, "input", "name=\"wait_3\"", "value=\"45\"");
+		axis_test_reply_clear(&reply);
+		/* Back to no wait: all 0 is none, and stored as none. */
+		g_free(body);
+		body = edit_body(&p, "Waiting", 2, "save", "wait_2=0&wait_3=0");
+		reply = post_as(fx, fx->admin, edit, body);
+		g_assert_cmpuint(reply.status, ==, 303);
+		axis_test_reply_clear(&reply);
+		g_clear_pointer(&s, axis_quality_stored_free);
+		s = stored(fx, slug);
+		g_assert_cmpint(s->profile.wait_days[1], ==, 0);
+		g_assert_null(strstr(s->text, "wait"));
+	}
+}
+
 /* A profile in use cannot be deleted; one that nothing uses can. */
 static void
 test_delete(Fixture *fx, gconstpointer data)
@@ -866,6 +984,7 @@ main(int argc, char **argv)
 	ADD("roles", test_roles);
 	ADD("built-in", test_builtin_refused);
 	ADD("copy-edit", test_copy_and_edit);
+	ADD("waits", test_waits);
 	ADD("delete", test_delete);
 	ADD("try", test_try);
 #undef ADD

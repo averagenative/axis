@@ -2034,7 +2034,7 @@ li > .conversion-progress {
 
 .quality-row {
 	display: grid;
-	grid-template-columns: 2rem minmax(8rem, 1fr) 8.5rem 8.5rem auto;
+	grid-template-columns: 2rem minmax(8rem, 1fr) 8.5rem 8.5rem minmax(9rem, auto) auto;
 	align-items: center;
 	gap: 0.375rem 0.75rem;
 	padding: 0.375rem 0;
@@ -5127,6 +5127,11 @@ a.folder-mark:hover {
 
 	.quality-row > .quality-size:first-of-type {
 		grid-column: 2;
+	}
+
+	/* Its wait under its sizes. */
+	.quality-row > .quality-wait {
+		grid-column: 2 / -1;
 	}
 
 	.quality-moves {

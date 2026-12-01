@@ -325,6 +325,9 @@ typedef struct
 	/* A file of an unknown source whose resolution is known may be
 	 * upgraded (the profile's upgrade_unknown), as for films. */
 	gboolean        profile_upgrade_unknown;
+	/* The profile's waits for a better quality (none when it is not
+	 * usable). */
+	AxisQualityWaits profile_waits;
 
 	gint64          root_id;
 	gchar          *root_name;
@@ -720,6 +723,10 @@ typedef struct
 	/* (nullable) Why no automatic search runs for this episode alone
 	 * (series_episode.search_hold, AXIS_TV_HOLD_FILE_UNSEEN). */
 	gchar                 *search_hold;
+	/* When it became wanted: its row written, or its monitoring switched on
+	 * since (series_episode.wanted_at; when it was added, for an episode
+	 * from before that was kept). */
+	gint64                 wanted_us;
 } AxisTvEpisode;
 
 void
@@ -732,6 +739,33 @@ axis_tv_episode_aired(
 	const AxisTvEpisode *episode,
 	const AxisTvRules   *rules,
 	gint64              *from
+);
+
+/**
+ * axis_tv_episode_wait_since:
+ *
+ * The start of the episode's wait for its series' profile's waits: the
+ * later of when it became wanted (@episode->wanted_us) and when it aired by
+ * @rules (axis_tv_episode_aired(): its air date, plus tv.air_delay); with no
+ * air date, when it became wanted.  An air date that moves moves the start
+ * with it.  0 for an episode that does not wait: one with a file (the wait
+ * governs the first grab only), or whose profile has no waits.
+ */
+gint64
+axis_tv_episode_wait_since(
+	const AxisTvEpisode *episode,
+	const AxisTvSeries  *series,
+	const AxisTvRules   *rules
+);
+
+/* While the episode waits for a better quality (monitored, aired, no file, a
+ * step of the profile's waits still ahead): "Waiting for 2160p: 1080p is
+ * accepted from 2026-12-14."; %NULL otherwise. */
+gchar *
+axis_tv_episode_waiting(
+	const AxisTvEpisode *episode,
+	const AxisTvSeries  *series,
+	const AxisTvRules   *rules
 );
 
 /* Whether an episode with a file is below its profile's cutoff and another

@@ -118,8 +118,9 @@ test_builtins(Fixture *fx, gconstpointer data)
 
 	/* The migration wrote the size limits of the built-ins as decimal
 	 * megabytes and is never edited; the code has them in mebibytes, so the
-	 * first sync brings all five up to date (as after an upgrade of Axis),
-	 * and a second writes nothing. */
+	 * first sync brings its five up to date (as after an upgrade of Axis;
+	 * "anything" is renamed Best available), writes the one added since
+	 * (Small preferred), and a second writes nothing. */
 	g_assert_true(axis_quality_store_sync_builtins(fx->pool, &changed, &error));
 	g_assert_no_error(error);
 	g_assert_cmpuint(changed, ==, AXIS_QUALITY_N_BUILTINS);
@@ -164,7 +165,12 @@ test_builtins(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_quality_store_sync_builtins(fx->pool, &changed, &error));
 	g_assert_cmpuint(changed, ==, 1);
 	count = axis_test_db_query(fx->db, "SELECT count(*) FROM quality_profile WHERE built_in");
-	g_assert_cmpstr(count, ==, "5");
+	g_assert_cmpint(g_ascii_strtoll(count, NULL, 10), ==, AXIS_QUALITY_N_BUILTINS);
+	{
+		g_autoptr(AxisQualityStored) s = get(fx, "anything");
+
+		g_assert_cmpstr(s->name, ==, "Best available");
+	}
 	g_assert_true(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "quality profiles: 1 built-in profile written*") >= 1);
 }
 
@@ -208,6 +214,10 @@ test_copy_save(Fixture *fx, gconstpointer data)
 
 	SKIP_WITHOUT_DB(fx);
 
+	/* The built-ins as the daemon writes them at start (a built-in added
+	 * since migration 0022 is written by this alone). */
+	g_assert_true(axis_quality_store_sync_builtins(fx->pool, NULL, &error));
+	g_assert_no_error(error);
 	slug = copy(fx, "balanced", "My balanced");
 	g_assert_true(g_str_has_prefix(slug, "custom_"));
 	mine = get(fx, slug);

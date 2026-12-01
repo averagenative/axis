@@ -10,7 +10,8 @@
  * adds:
  *
  *  - load(): the film's facts (the one facts query); nothing is asked while
- *    a grab of it is in flight or before its minimum availability.
+ *    a grab of it is in flight or before its minimum availability.  The
+ *    start of its wait for its profile's waits (axis_movie_wait_since()).
  *  - read_disk(): its best file present in the library (imported or
  *    identified), which a release must be an upgrade over, by the rules its
  *    import would apply.
@@ -106,6 +107,11 @@ load(
 	want->volume_name = g_strdup(facts->volume_name);
 	want->runtime_minutes = facts->runtime;
 	g_array_append_val(want->pace_ids, facts->id);
+	/* Its profile's wait, for a film with no file: from the later of when it
+	 * became wanted and when it is out.  Its next search is then no later
+	 * than the next step of the wait. */
+	want->wait_since_us = axis_movie_wait_since(facts, &rules);
+	axis_acquire_want_add_wait(want, facts->id, want->wait_since_us);
 	/* A person's own look or grab: whatever the automatic rules say now (a
 	 * grab by hand is still refused while one is in flight). */
 	if (!target->by_hand && axis_movie_grab_open(facts))

@@ -480,7 +480,24 @@ axis_acquire_want_new(void)
 	AxisAcquireWant *want = g_new0(AxisAcquireWant, 1);
 
 	want->pace_ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	want->waits = g_array_new(FALSE, FALSE, sizeof(AxisAcquireWait));
 	return want;
+}
+
+void
+axis_acquire_want_add_wait(
+	AxisAcquireWant *want,
+	gint64           id,
+	gint64           since_us
+){
+	AxisAcquireWait wait;
+
+	g_return_if_fail(want != NULL);
+	if (since_us <= 0)
+		return;
+	wait.id = id;
+	wait.since_us = since_us;
+	g_array_append_val(want->waits, wait);
 }
 
 void
@@ -493,6 +510,7 @@ axis_acquire_want_free(AxisAcquireWant *want)
 	g_free(want->root_name);
 	g_free(want->volume_name);
 	g_clear_pointer(&want->pace_ids, g_array_unref);
+	g_clear_pointer(&want->waits, g_array_unref);
 	axis_release_free(want->disk_fields);
 	g_free(want->disk_name);
 	g_clear_pointer(&want->asks, g_ptr_array_unref);
@@ -1157,17 +1175,62 @@ axis_acquire_pace(
 	const gchar  *outcome,
 	GError      **error
 ){
+	return axis_acquire_pace_steps(self, conn, ids, NULL, outcome, error);
+}
+
+/* The steps as two arrays for unnest(): the rows, and the moments. */
+static void
+step_arrays(
+	GArray  *steps,
+	gchar  **rows,
+	gchar  **times
+){
+	GString *a = g_string_new("{");
+	GString *b = g_string_new("{");
+	guint i;
+
+	for (i = 0; steps != NULL && i < steps->len; i++) {
+		const AxisAcquireWait *step = &g_array_index(steps, AxisAcquireWait, i);
+
+		g_string_append_printf(a, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", step->id);
+		g_string_append_printf(b, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", step->since_us);
+	}
+	g_string_append_c(a, '}');
+	g_string_append_c(b, '}');
+	*rows = g_string_free(a, FALSE);
+	*times = g_string_free(b, FALSE);
+}
+
+/* The next search of a row: no later than the next step of its profile's
+ * wait, when one is ahead ($4 the rows, $5 the moments). */
+#define STEP_CAP(next) "least(" next ", coalesce((SELECT to_timestamp(w.at_us / 1000000.0) FROM" \
+	" unnest($4::bigint[], $5::bigint[]) AS w(id, at_us) WHERE w.id = %P.id LIMIT 1), 'infinity'::timestamptz))"
+
+gboolean
+axis_acquire_pace_steps(
+	AxisAcquire  *self,
+	AxisDbConn   *conn,
+	GArray       *ids,
+	GArray       *steps,
+	const gchar  *outcome,
+	GError      **error
+){
 	g_autofree gchar *rows = id_array(ids);
 	g_autofree gchar *base = axis_acquire_int_text(axis_acquire_setting_duration(self, self->info->setting_floor,
 		6 * 3600));
 	g_autofree gchar *most = axis_acquire_int_text(axis_acquire_setting_duration(self, self->info->setting_floor_max,
 		7 * 86400));
+	g_autofree gchar *step_rows = NULL;
+	g_autofree gchar *step_times = NULL;
 	g_autofree gchar *sql = NULL;
-	const gchar *params[3];
+	const gchar *params[5];
 
+	step_arrays(steps, &step_rows, &step_times);
 	params[0] = rows;
 	params[1] = base;
 	params[2] = most;
+	params[3] = step_rows;
+	params[4] = step_times;
 	if (ids == NULL || ids->len == 0 || g_strcmp0(outcome, "failed") == 0)
 		return TRUE;
 	if (g_strcmp0(outcome, "grabbed") == 0) {
@@ -1176,23 +1239,26 @@ axis_acquire_pace(
 		return axis_db_conn_exec(conn, sql, 2, params, NULL, error);
 	}
 	/* Nothing grabbed: wait the floor, and double it while nothing is found
-	 * or nothing is acceptable. */
+	 * or nothing is acceptable (or not yet: "waiting"), but no later than
+	 * the next step of a wait. */
 	if (g_strcmp0(outcome, "nothing_found") == 0 || g_strcmp0(outcome, "none_acceptable") == 0 ||
-	    g_strcmp0(outcome, "exhausted") == 0) {
+	    g_strcmp0(outcome, "waiting") == 0 || g_strcmp0(outcome, "exhausted") == 0) {
 		sql = axis_acquire_sql(self, "UPDATE %P SET last_search_at = now(),"
-			" next_search_at = now() + least(greatest(search_floor_s, $2::integer), $3::integer) * interval '1 second',"
+			" next_search_at = " STEP_CAP("now() + least(greatest(search_floor_s, $2::integer), $3::integer)"
+			" * interval '1 second'") ","
 			" search_floor_s = least(greatest(search_floor_s, $2::integer) * 2, $3::integer)"
 			" WHERE id = ANY ($1::bigint[])");
-		return axis_db_conn_exec(conn, sql, 3, params, NULL, error);
+		return axis_db_conn_exec(conn, sql, 5, params, NULL, error);
 	}
 	/* Nothing could be asked (no client, no indexer, ...), or the claim was
 	 * refused because a grab or a download of it is in flight, or the search
 	 * was skipped ("skipped"): wait the floor, without doubling it, so that a
 	 * refused item never comes due again at once and sorts first. */
 	sql = axis_acquire_sql(self, "UPDATE %P SET last_search_at = now(),"
-		" next_search_at = now() + least(greatest(search_floor_s, $2::integer), $3::integer) * interval '1 second'"
+		" next_search_at = " STEP_CAP("now() + least(greatest(search_floor_s, $2::integer), $3::integer)"
+		" * interval '1 second'")
 		" WHERE id = ANY ($1::bigint[])");
-	return axis_db_conn_exec(conn, sql, 3, params, NULL, error);
+	return axis_db_conn_exec(conn, sql, 5, params, NULL, error);
 }
 
 /* ── Clients ────────────────────────────────────────────────────── */

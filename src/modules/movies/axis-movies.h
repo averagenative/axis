@@ -268,6 +268,9 @@ typedef struct
 	AxisQuality            profile_cutoff;
 	gboolean               profile_upgrades;
 	gboolean               profile_upgrade_unknown;
+	/* The profile's waits for a better quality (none when it is not
+	 * usable). */
+	AxisQualityWaits       profile_waits;
 
 	gint64                 root_id;		/* 0: none */
 	gchar                 *root_name;
@@ -279,6 +282,9 @@ typedef struct
 	AxisMovieAvailability  availability;
 	gchar                 *added_by;
 	gint64                 added_us;
+	/* When it became wanted: added, or monitoring switched on since
+	 * (movie.wanted_at; added_us for a film from before it was kept). */
+	gint64                 wanted_us;
 	gint64                 last_search_us;
 	gint64                 next_search_us;
 	gint64                 floor_s;
@@ -421,6 +427,41 @@ axis_movie_available(
 	const AxisMovieFacts *facts,
 	const AxisMovieRules *rules,
 	gchar               **from
+);
+
+/**
+ * axis_movie_wait_since:
+ *
+ * The start of the film's wait for its profile's waits: the later of when it
+ * became wanted (@facts->wanted_us) and when it is out, which is the day
+ * axis_movie_available() searches it from (its release date, plus
+ * movies.released_after for "released"; for "announced", which searches
+ * before, its release date all the same).  With no release date known, when
+ * it became wanted.  A date that moves moves the start with it: it is worked
+ * out each time, never kept.  0 for a film that does not wait: one with a
+ * file (the wait governs the first grab only), a movie on disk Axis does not
+ * manage, or one whose profile has no waits.
+ */
+gint64
+axis_movie_wait_since(
+	const AxisMovieFacts *facts,
+	const AxisMovieRules *rules
+);
+
+/**
+ * axis_movie_waiting:
+ *
+ * While the film waits for a better quality (monitored, no file, available,
+ * a step of its profile's waits still ahead): what it waits for and from
+ * when each lower quality is accepted, "Waiting for 2160p: 1080p is accepted
+ * from 2026-12-14, 720p from 2027-01-13."; %NULL otherwise.
+ *
+ * Returns: (transfer full) (nullable): the sentence
+ */
+gchar *
+axis_movie_waiting(
+	const AxisMovieFacts *facts,
+	const AxisMovieRules *rules
 );
 
 /**

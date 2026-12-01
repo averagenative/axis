@@ -215,6 +215,55 @@ axis_movie_available(
 	return FALSE;
 }
 
+/* The first moment of a day ("YYYY-MM-DD"), UTC; 0 for no day. */
+static gint64
+day_us(const gchar *date)
+{
+	guint year = 0;
+	guint month = 0;
+	guint day = 0;
+	g_autoptr(GDateTime) when = NULL;
+
+	if (date == NULL || strlen(date) != 10 || sscanf(date, "%4u-%2u-%2u", &year, &month, &day) != 3)
+		return 0;
+	when = g_date_time_new_utc((gint)year, (gint)month, (gint)day, 0, 0, 0);
+	return when != NULL ? g_date_time_to_unix(when) * G_USEC_PER_SEC : 0;
+}
+
+gint64
+axis_movie_wait_since(
+	const AxisMovieFacts *facts,
+	const AxisMovieRules *rules
+){
+	g_autofree gchar *out = NULL;
+	gint64 wanted;
+
+	if (facts->id == 0 || facts->library_only || facts->n_files > 0 || !facts->profile_usable ||
+	    !axis_quality_waits_any(&facts->profile_waits))
+		return 0;
+	wanted = facts->wanted_us > 0 ? facts->wanted_us : facts->added_us;
+	/* Out: the day it is searched from (for "announced", which is searched
+	 * before it, its release date all the same: a film added a year before
+	 * its release has not waited on its release day). */
+	out = date_plus(facts->release_date, facts->availability == AXIS_MOVIE_RELEASED ? rules->released_after_days : 0);
+	return MAX(wanted, day_us(out));
+}
+
+gchar *
+axis_movie_waiting(
+	const AxisMovieFacts *facts,
+	const AxisMovieRules *rules
+){
+	gint64 since;
+
+	if (!facts->monitored || !axis_movie_available(facts, rules, NULL))
+		return NULL;
+	since = axis_movie_wait_since(facts, rules);
+	if (since <= 0)
+		return NULL;
+	return axis_quality_waits_text(&facts->profile_waits, since, rules->now_us);
+}
+
 gboolean
 axis_movie_in_flight(const AxisMovieFacts *facts)
 {
@@ -318,11 +367,16 @@ wanted_reason(
 	const AxisMovieRules *rules
 ){
 	g_autoptr(GString) text = g_string_new(NULL);
+	g_autofree gchar *waiting = NULL;
 
 	if (!facts->monitored) {
 		g_string_append(text, "Not monitored: Axis looks for it only when asked.");
 		return g_string_free(g_steal_pointer(&text), FALSE);
 	}
+	/* What its profile waits for first, and from when it takes less. */
+	waiting = axis_movie_waiting(facts, rules);
+	if (waiting != NULL)
+		g_string_append_printf(text, "%s ", waiting);
 	if (facts->search_us == 0) {
 		g_string_append(text, "Not searched for yet: the next automatic search takes it.");
 	} else {

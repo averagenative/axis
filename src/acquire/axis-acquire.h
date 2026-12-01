@@ -162,7 +162,8 @@ axis_acquire_cause_valid(const gchar *cause);
  * @AXIS_ACQUIRE_ATTENTION_ROOT_OFFLINE: its destination is not online
  * @AXIS_ACQUIRE_ATTENTION_PROFILE_UNUSABLE: its quality profile cannot be used
  * @AXIS_ACQUIRE_ATTENTION_REJECTED: the last search found releases and the
- *   profile rejected them all ("none_acceptable")
+ *   profile rejected them all ("none_acceptable"; never "waiting", whose
+ *   releases are taken when the profile's wait is over)
  * @AXIS_ACQUIRE_ATTENTION_EXHAUSTED: every acceptable release failed before or
  *   could not be had ("exhausted")
  * @AXIS_ACQUIRE_ATTENTION_NO_INDEXER, @AXIS_ACQUIRE_ATTENTION_INDEXER_ERROR:
@@ -472,6 +473,14 @@ typedef struct
  * @ask_label: (nullable): what prepare()'s own request is called in the
  *   search's record ("by season 6 episode 12, in TV and Anime"); %NULL: the
  *   record names the indexers and how each was searched, and no more
+ * @wait_since_us: the start of the title's wait for its quality profile's
+ *   waits (AxisQualityContext.wait_since_us): the later of when it became
+ *   wanted and its release, 0 when it does not wait (it has a file); unused
+ *   with decide_each, where judge() sets each release's
+ * @waits: (element-type AxisAcquireWait): the rows of the pace table that
+ *   wait for the profile, each with the start of its wait
+ *   (axis_acquire_want_add_wait()): after a search, the next search of each
+ *   is no later than the next step of the profile's waits
  */
 typedef struct
 {
@@ -497,7 +506,25 @@ typedef struct
 	gchar             *refusal;
 	gpointer           data;
 	GDestroyNotify     data_free;
+	gint64             wait_since_us;
+	GArray            *waits;
 } AxisAcquireWant;
+
+/* A row of the pace table and the start of its wait. */
+typedef struct
+{
+	gint64 id;
+	gint64 since_us;
+} AxisAcquireWait;
+
+/* For load(): row @id of the pace table waits for the profile from
+ * @since_us (nothing for 0). */
+void
+axis_acquire_want_add_wait(
+	AxisAcquireWant *want,
+	gint64           id,
+	gint64           since_us
+);
 
 /* Requests a search makes besides its own, at most. */
 #define AXIS_ACQUIRE_MAX_ASKS 3
@@ -582,8 +609,9 @@ axis_acquire_disk_set(
  * which an administrator may override by grabbing it), @reject_phrase (the
  * summary's words for either), @data (what the release holds, for
  * claim_check(), claimed() and candidates_stored()) and, with decide_each,
- * @disk, @runtime_minutes and @noun (what the release is decided against).
- * The rest is the shared code's.
+ * @disk, @runtime_minutes, @noun and @wait_since_us (what the release is
+ * decided against: the start of the wait of what it would fill, 0 for no
+ * wait).  The rest is the shared code's.
  */
 typedef struct
 {
@@ -613,6 +641,7 @@ typedef struct
 	gint                      runtime_minutes;	/* decide_each: 0 not known */
 	const gchar              *noun;		/* decide_each: (nullable) static */
 	AxisQualityVerdict       *own_verdict;	/* decide_each: the shared code's */
+	gint64                    wait_since_us;	/* decide_each: 0 no wait */
 } AxisAcquireConsidered;
 
 /**
@@ -1839,16 +1868,37 @@ axis_acquire_schedule_clock(
  * @outcome: the search's outcome
  *
  * After a search: "grabbed" sets the floor back to its base and waits it;
- * "nothing_found", "none_acceptable" and "exhausted" wait the floor and
- * double it (up to its maximum); "failed" changes nothing; anything else
- * (nothing could be asked, a claim refused as "in_flight", a search skipped)
- * waits the floor without doubling.
+ * "nothing_found", "none_acceptable", "waiting" and "exhausted" wait the
+ * floor and double it (up to its maximum); "failed" changes nothing;
+ * anything else (nothing could be asked, a claim refused as "in_flight", a
+ * search skipped) waits the floor without doubling.
  */
 gboolean
 axis_acquire_pace(
 	AxisAcquire  *self,
 	AxisDbConn   *conn,
 	GArray       *ids,
+	const gchar  *outcome,
+	GError      **error
+);
+
+/**
+ * axis_acquire_pace_steps:
+ * @steps: (element-type AxisAcquireWait) (nullable): rows of @ids whose
+ *   profile's wait has a step still ahead, each with the moment it is over
+ *   (in since_us)
+ *
+ * As axis_acquire_pace(), and the next search of each row of @steps is no
+ * later than its step: a title whose wait lifts is searched again when it
+ * does, however far the floor had grown.  Never sooner than the floor
+ * otherwise.  "grabbed" and "failed" are as axis_acquire_pace() makes them.
+ */
+gboolean
+axis_acquire_pace_steps(
+	AxisAcquire  *self,
+	AxisDbConn   *conn,
+	GArray       *ids,
+	GArray       *steps,
 	const gchar  *outcome,
 	GError      **error
 );
