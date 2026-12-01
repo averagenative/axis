@@ -175,23 +175,12 @@ axis_acquire_candidate_group(const AxisAcquireCandidate *candidate)
 }
 
 gchar *
-axis_acquire_keeps_json(
-	const gchar     *replaces,
-	const GPtrArray *keeps
-){
-	GString *json = g_string_new(NULL);
+axis_acquire_keeps_json(const GPtrArray *keeps)
+{
+	GString *json = g_string_new("[");
 	gboolean any = FALSE;
 	guint i;
 
-	/* The ticks first, as they were written (an array of objects, or none). */
-	if (replaces != NULL && replaces[0] == '[' && strcmp(replaces, "[]") != 0) {
-		gsize n = strlen(replaces);
-
-		g_string_append_len(json, replaces, (gssize)(n > 0 && replaces[n - 1] == ']' ? n - 1 : n));
-		any = TRUE;
-	} else {
-		g_string_append_c(json, '[');
-	}
 	for (i = 0; keeps != NULL && i < keeps->len; i++) {
 		const AxisAcquireReplaced *r = g_ptr_array_index(keeps, i);
 

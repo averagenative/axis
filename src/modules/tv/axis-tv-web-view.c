@@ -3114,19 +3114,13 @@ releases_keeps(ReleasesWork *work)
 	}
 }
 
-/* The keeps of @c (ReleasesWork.keeps), or %NULL. */
+/* The keeps of the candidate at @i (ReleasesWork.keeps), or %NULL. */
 static const AxisTvKeeps *
-keeps_of(
-	const ReleasesWork         *work,
-	const AxisAcquireCandidate *c
+keeps_at(
+	const ReleasesWork *work,
+	guint               i
 ){
-	guint i;
-
-	for (i = 0; work->keeps != NULL && i < work->releases->candidates->len && i < work->keeps->len; i++) {
-		if (g_ptr_array_index(work->releases->candidates, i) == c)
-			return &g_array_index(work->keeps, AxisTvKeeps, i);
-	}
-	return NULL;
+	return work->keeps != NULL && i < work->keeps->len ? &g_array_index(work->keeps, AxisTvKeeps, i) : NULL;
 }
 
 /* Whether no single click can take @keeps' release: it holds episodes whose
@@ -3164,22 +3158,23 @@ manual_href(const ReleasesWork *work)
 }
 
 /* Why no single click takes @keeps' release (keeps_refused()), and where to
- * go instead, as a line of words with the link in it. */
+ * go instead, as a line of words with the link in it: an item of a release's
+ * reasons (@item), or a line of help. */
 static HtmxNode *
 keeps_refusal(
 	const ReleasesWork *work,
 	const AxisTvKeeps  *keeps,
-	const gchar        *css
+	gboolean            item
 ){
 	g_autofree gchar *href = manual_href(work);
 	g_autofree gchar *before = g_strdup_printf("No single click takes it: %s %s that only Grab this one replaces, and "
 		"it holds no episode without a file. To replace %s, use ", keeps->kept, keeps->n_kept == 1 ? "has a file" :
 		"have files", keeps->n_kept == 1 ? "it" : "one");
-	HtmxNode *line = css != NULL && strcmp(css, "li") == 0 ? HTMX_NODE(htmx_li_new()) : HTMX_NODE(htmx_p_new());
+	HtmxNode *line = item ? HTMX_NODE(htmx_li_new()) : HTMX_NODE(htmx_p_new());
 	HtmxSpan *first = htmx_span_new();
 	HtmxSpan *last = htmx_span_new();
 
-	htmx_element_add_class(HTMX_ELEMENT(line), css != NULL && strcmp(css, "li") == 0 ? "reason-note" : css);
+	htmx_element_add_class(HTMX_ELEMENT(line), item ? "reason-note" : "help");
 	htmx_node_set_text_content(HTMX_NODE(first), before);
 	htmx_node_set_text_content(HTMX_NODE(last), ", then Grab this one with the tick that names the file.");
 	ADD(line, first);
@@ -3299,10 +3294,10 @@ release_row(
 	const AxisAcquireCandidate *c,
 	const gchar                *holds,
 	gboolean                    mismatched,
+	const AxisTvKeeps          *keeps,
 	gboolean                    admin,
 	AxisWebNotice              *notice
 ){
-	const AxisTvKeeps *keeps = keeps_of(work, c);
 	g_autofree gchar *said = NULL;
 	gboolean refused = FALSE;
 	HtmxTr *row = htmx_tr_new();
@@ -3368,7 +3363,7 @@ release_row(
 			ADD(list, item);
 		}
 		if (refused)
-			ADD(list, keeps_refusal(work, keeps, "li"));
+			ADD(list, keeps_refusal(work, keeps, TRUE));
 		ADD(name, list);
 	}
 	ADD(row, name);
@@ -3686,6 +3681,7 @@ resolve_box(
 		guint n_refused = 0;
 		guint i;
 		const AxisAcquireCandidate *only = NULL;
+		const AxisTvKeeps *only_keeps = NULL;
 		const AxisTvKeeps *refused = NULL;
 
 		/* Those one click takes; not one that fills nothing new and holds an
@@ -3696,13 +3692,14 @@ resolve_box(
 
 			if (!rejected_by_profile(c))
 				continue;
-			if (keeps_refused(keeps_of(work, c))) {
+			if (keeps_refused(keeps_at(work, i))) {
 				n_refused++;
-				refused = keeps_of(work, c);
+				refused = keeps_at(work, i);
 				continue;
 			}
 			n++;
 			only = c;
+			only_keeps = keeps_at(work, i);
 		}
 		if (!admin) {
 			ADD(box, axis_web_storage_text("help", "An administrator can grab a release anyway, or use another quality "
@@ -3714,8 +3711,7 @@ resolve_box(
 			g_autofree gchar *action = g_strdup_printf("/series/%" G_GINT64_FORMAT "/grab", work->series_id);
 			g_autofree gchar *id = axis_tv_int_text(only->id);
 			HtmxDiv *line = htmx_div_new();
-
-			g_autofree gchar *said = keeps_sentence(keeps_of(work, only), "Grab it anyway");
+			g_autofree gchar *said = keeps_sentence(only_keeps, "Grab it anyway");
 
 			htmx_element_add_class(HTMX_ELEMENT(line), "film-actions");
 			ADD(line, button_form(request, action, "Grab it anyway", "button-small", "candidate", id, "back", back,
@@ -3728,7 +3724,7 @@ resolve_box(
 			ADD(box, axis_web_storage_text("help", "Take one of the releases below with Grab it anyway: it is sent as a "
 				"grab by hand, whatever the profile says."));
 		} else if (n_refused == 1) {
-			ADD(box, keeps_refusal(work, refused, "help"));
+			ADD(box, keeps_refusal(work, refused, FALSE));
 		} else if (n_refused > 1) {
 			g_autofree gchar *href = manual_href(work);
 			HtmxP *line = htmx_p_new();
@@ -3935,6 +3931,7 @@ releases_done(
 
 			for (i = 0; i < order->len && i < AXIS_TV_WEB_RELEASES_SHOWN; i++) {
 				const AxisAcquireCandidate *c = g_ptr_array_index(order, i);
+				const AxisTvKeeps *keeps = NULL;
 				const gchar *holds = NULL;
 				gboolean mismatched = FALSE;
 				guint k;
@@ -3944,8 +3941,9 @@ releases_done(
 						continue;
 					holds = g_ptr_array_index(work->releases->holds, k);
 					mismatched = g_array_index(work->releases->mismatched, gboolean, k);
+					keeps = keeps_at(work, k);
 				}
-				ADD(body, release_row(request, work, c, holds, mismatched, admin, &notice));
+				ADD(body, release_row(request, work, c, holds, mismatched, keeps, admin, &notice));
 			}
 			ADD(table, body);
 			ADD(card, table);

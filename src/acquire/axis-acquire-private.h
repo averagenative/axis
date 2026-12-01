@@ -143,14 +143,11 @@ axis_acquire_replaces_json(
 );
 
 /* The files of @keeps (AxisAcquireReplaced, borrowed) as a one-click grab
- * records that they stay (grab-fills-missing-episode), each {"keep": id},
- * after the entries of @replaces (a JSON array, nullable): one array for
- * replaces_files.  The ticks' readers take only entries with "f". */
+ * records that they stay (grab-fills-missing-episode), each {"keep": id}, for
+ * replaces_files (a one-click grab ticks nothing).  The ticks' readers take
+ * only entries with "f". */
 gchar *
-axis_acquire_keeps_json(
-	const gchar     *replaces,
-	const GPtrArray *keeps
-);
+axis_acquire_keeps_json(const GPtrArray *keeps);
 
 /* The fixed rules of @candidate as a grab by force records them
  * ([{"c": code, "t": text}]); *@n how many.  With @one_file, the person's

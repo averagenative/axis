@@ -2538,7 +2538,7 @@ axis_acquire_grab_stored(
 	if (keeps != NULL && keeps->len > 0) {
 		g_autofree gchar *said = g_steal_pointer(&why);
 
-		replaces = axis_acquire_keeps_json(NULL, keeps);
+		replaces = axis_acquire_keeps_json(keeps);
 		why = g_strdup_printf("%s %s", said, preview->keeps_text != NULL ? preview->keeps_text :
 			"Nothing is replaced: the files it would have replaced stay.");
 	}

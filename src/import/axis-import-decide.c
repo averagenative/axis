@@ -1888,7 +1888,6 @@ axis_import_decide_units(
 	if (!verdict->blocked && !verdict->retry_probe) {
 		for (i = 0; i < verdict->plans->len; i++) {
 			AxisImportPlan *plan = g_ptr_array_index(verdict->plans, i);
-
 			g_autofree gchar *beside = NULL;
 
 			plan->found->role = "episode";
