@@ -237,6 +237,18 @@ level = info
 # (ffprobe is killed with its whole process group).
 # grace_period = 30
 
+[convert]
+# Whether this server converts files itself: Axis starts its own worker
+# (axis-worker, from the same installation) on this server and watches it,
+# at the lowest priority, one file at a time.  Nothing is converted until a
+# person starts a conversion, a trial, a run or a sample measurement.
+# Given here (on or off), it wins over the Settings page ("Convert on this
+# server"), which then shows it and cannot change it; absent, the page
+# decides (on by default).  A server that must do no heavy work sets it off,
+# or sets "Where converted files are checked" to "Only on a worker".  Also
+# AXIS_CONVERT_ON_THIS_SERVER.
+# on_this_server = off
+
 [outbound]
 # The network interface Axis's own outbound connections are tied to, such
 # as a VPN's: its name (tun0, wg0) or an address it holds (10.8.0.2).  Each

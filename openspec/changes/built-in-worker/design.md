@@ -107,7 +107,7 @@ The child's standard error is a pipe the supervisor reads on the main loop, a li
 
 It runs only in the daemon that serves: `axisd` makes the supervisor once its database is ready and holds the lock, and a standby daemon starts none until it takes over. While the daemon has lost its lock for a moment, the child keeps running and its requests are refused (503) as any worker's are.
 
-**Back-off.** A child that exits by itself (any status, any signal) is started again after 5 seconds, then 10, 20 and so on to 5 minutes; one that ran for 10 minutes since its last start resets the delay. A start that fails at once (the spawn itself) counts the same. Each restart is logged with the status and the delay.
+**Back-off.** A child that exits by itself (any status, any signal) is started again after 5 seconds, then 10, 20 and so on to 5 minutes; one that ran for 10 minutes since its last start resets the delay. A start that fails before a child exists (no program, the address, its folder, the spawn itself) is "Cannot start", said once in the log and tried again when a setting or a disk changes, not on a timer. Each restart is logged with the status and the delay.
 
 **The notice.** "This server's own worker cannot run" (`worker.built_in`, Worth a look), at once when it cannot start at all (no program, the address), and after 3 exits in a row without a registration in between (it starts and dies, as a broken ffmpeg or a scratch folder it may not write make it do). It names the reason the Workers page gives, and links there. It ends when the child registers, or when a setting turns it off. It is a source of its own in the workers' notices, read from the supervisor's state under a lock (the notices are read on a thread).
 
@@ -120,7 +120,7 @@ It runs only in the daemon that serves: `axisd` makes the supervisor once its da
 `axis_worker_api_set_built_in(api, id)` names the built-in worker's row once it is known. For that worker:
 
 - **Loopback only.** A request from an address that is not loopback is refused (403) before it is read.
-- **No DVD assembly.** `disc.assemble` is removed from its claim's kinds (decision 6).
+- **No DVD assembly.** `disc.assemble` is removed from its claim's kinds (decision 6), and from the kinds it is written down as taking (`worker.kinds`), which an import of a DVD counts to know whether a worker would assemble its title: an import never waits for this server's own worker.
 - **Preference** (below).
 
 Everything else is as for any worker: it registers, its capabilities are stored under `worker-<name>`, its claims are filtered by its encoders and proved disks, its leases are renewed by heartbeats, a crash pauses it, and its results go through the same checks.
@@ -130,7 +130,7 @@ Everything else is as for any worker: it registers, its capabilities are stored 
 The built-in worker does not take a job while a connected worker of a person could take it, until the job has been ready for `AXIS_WORKER_BUILT_IN_DEFER_S` (30) seconds. In the claim's SQL, for the built-in worker only (`AxisJobRemoteFilter.defer_s > 0`), a job is passed over when both hold:
 
 - it has been ready for less than 30 seconds: `greatest(run_at, floor) > now() - 30 s`, where `floor` is the moment conversion work was last resumed after a restart (the hold), passed in by the API, since jobs held since the start become ready all at once then though their `run_at` is old;
-- some other worker could take it: not the built-in one, not revoked, not paused, of the daemon's protocol, registered, heard from in the last 60 seconds, has registered every disk the job needs, is not excluded by the job's `requires.worker`, and has the encoder the job needs usable (with 10 bits where needed).
+- some other worker could take it: not the built-in one, not revoked, not paused, of the daemon's protocol, registered, heard from in the last 60 seconds, listed the job's kind in its last claim (or has not claimed yet), has registered every disk the job needs, is not turned away by the job's `requires.worker` or a current `requires.prefer_not`, and has the encoder the job needs usable (with 10 bits where needed).
 
 A worker of a person polls every 5 seconds, so a free one takes the job within the 30 seconds; a busy one leaves it to the built-in worker after them. Preference, not exclusion: with a run of two files at once on one remote worker and the built-in one, each takes a file.
 
@@ -191,10 +191,14 @@ The image already holds `axis-worker` beside `axisd`, and ffmpeg. With the built
 | `/worker/builtin/worker-only` | with `worker_only` the child is never started, the setting on; turned back to `server`, it starts |
 | `/worker/builtin/restart-backoff` | the child killed with SIGKILL is started again after the back-off, the delay doubles, and three exits without a registration raise the notice, which ends when it registers |
 | `/worker/builtin/missing` | no `axis-worker` beside the program: not started, the reason on the Workers page and in the notice |
-| `/worker/builtin/token-hidden` | the real `axisd` with the built-in worker on: no token-shaped string in the child's `cmdline` or `environ`, in either log, or in the data directory works as a token; descriptor 3 is closed in the child; the database holds no hash of a working token |
+| `/worker/builtin/token-hidden` | the real `axisd` with the built-in worker on: no token-shaped string in the child's `cmdline` or `environ`, in either log, or in the data directory works as a token (the search itself shown to find a token); the command line is the program alone and the environment holds a descriptor's number and none of axisd's secrets; stopped, axisd stops its worker first |
 | `/worker/builtin/loopback-only` | the built-in worker's token from an address that is not loopback (a trusted proxy's forwarded address) is refused |
 | `/worker/builtin/preference` | with a connected worker of a person that proved the disk, the built-in worker's claim passes a fresh job over and takes it once the job has waited; with that worker busy or gone, the built-in one takes it; never `disc.assemble` |
-| `/worker/builtin/token-fd` | the worker reads its token from a descriptor, refuses it given twice, and refuses a descriptor that holds no token |
+| `/worker/builtin/token-fd` | the worker reads its token from a descriptor and closes it (its peer sees the end), refuses it given twice, a descriptor that is not open, and one that holds no token |
 | `/worker/builtin/page` | the Workers page shows "This server" first with its state and no Revoke button, and revoking it by its route is refused |
+| `/worker/builtin/url` | the loopback address for each listen address, and none for another address |
+| `/worker/builtin/given` | `AXIS_CONVERT_ON_THIS_SERVER` read and refused, and given to the setting, which then cannot be set |
 
-Every other test's `axisd` gets `AXIS_CONVERT_ON_THIS_SERVER=false` from `axis-test-offline.c` unless the test sets it, so that no test daemon starts a worker it did not ask for. The test's waits (the back-off, the deferral) are shortened through the supervisor's and the API's timing, as the leases are.
+Beside it: `/conversion-runs/wait/no-worker-says-why` (`test-conversion-runs`), a run waiting for a worker that says this server's own is off, and then that it is paused; `/settings/deployment-given` (`test-web-settings`), a setting the deployment gives shown with its value, without a field, a submission refused.
+
+Every other test's `axisd` gets `AXIS_CONVERT_ON_THIS_SERVER=off` from `axis-test-offline.c` unless the test sets it, so that no test daemon starts a worker it did not ask for. The test's waits (the back-off, the deferral) are shortened through the supervisor's and the API's timing, as the leases are.

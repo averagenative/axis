@@ -117,9 +117,17 @@ trying again with back-off, and answers `/livez` meanwhile; it does not exit.
 
 ## A worker
 
-See [A worker](../../README.md#a-worker) in the main deployment notes: add a
+You don't need one to convert: the `axis` service runs its own worker when
+you start a conversion, at the lowest priority. To keep this server from
+heavy work, set `AXIS_CONVERT_ON_THIS_SERVER: "off"` on the `axis` service
+(the commented line in `compose.yaml`). See
+[This server's own worker](../../README.md#this-servers-own-worker).
+
+For a worker with other limits, or a GPU of its own, see
+[A worker](../../README.md#a-worker) in the main deployment notes: add a
 worker on the Conversion workers page, put its token in `secrets/axis_worker_token`,
-and run `docker compose --profile worker up -d`.
+and run `docker compose --profile worker up -d`. When it is free, Axis
+prefers it to its own worker.
 
 ## Back up and restore
 

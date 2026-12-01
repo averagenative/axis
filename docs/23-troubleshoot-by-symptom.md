@@ -71,7 +71,7 @@ Open **Activity**, then **Imports**. An import that waits says why under
 | The state **Rejected by a check** | A check of the converted file failed. Axis removed the file and left the original as it was. The conversion's page says which check and what it found. | [Prove a profile with trials](09-prove-a-profile-with-trials.md#what-can-go-wrong) |
 | The state **Refused: a condition did not hold** | A condition did not hold when the conversion was to start, often the playback verdict. | [Prove a profile with trials](09-prove-a-profile-with-trials.md#what-can-go-wrong) |
 | "Conversion work has been paused since Axis started" | After every start, Axis holds conversion work until you select **Resume conversion work**. | [Prove a profile with trials](09-prove-a-profile-with-trials.md) |
-| The state stays **Waiting for a worker** | No connected worker can make this conversion or reach its disk. | [Run conversions on a worker](11-run-conversions-on-a-worker.md#what-can-go-wrong) |
+| The state stays **Waiting for a worker** | No connected worker can make this conversion or reach its disk. The conversion's page says why this server's own worker does not take it, for example that **Convert on this server** is off. | [This server converts too](11-run-conversions-on-a-worker.md#this-server-converts-too) |
 | A conversion run's disk says it is too full to convert on | The disk has less free space than the next file needs and the free space that Axis keeps. The run converts the other disks' files. | [Convert a whole library](10-convert-a-whole-library.md) |
 | **No profile is safe yet** | No device has been seen playing what the profile makes. | [See what converting would save](08-see-what-converting-would-save.md) |
 
@@ -83,6 +83,7 @@ Open **Activity**, then **Imports**. An import that waits says why under
 | The worker has the badge **Never seen** | The worker has never called Axis with its token. | The worker's log on its machine |
 | The worker has the badge **Not heard from** | The worker called before, and has not been heard from recently. | [Run conversions on a worker](11-run-conversions-on-a-worker.md#what-can-go-wrong) |
 | The worker has the badge **Paused** | Its encoder crashed. It takes no more work until you select **Resume this worker**. | [Run conversions on a worker](11-run-conversions-on-a-worker.md#what-can-go-wrong) |
+| The **This server** card has the badge **Cannot start** or **Starting again** | Axis cannot start its own worker, or it keeps stopping. The card says why. | [Run conversions on a worker](11-run-conversions-on-a-worker.md#what-can-go-wrong) |
 | A disk of the worker is **Not proved** | The worker did not find the disk's `.axis-volume` marker where it was told the disk is. | [Run conversions on a worker](11-run-conversions-on-a-worker.md#what-can-go-wrong) |
 
 ## YouTube cannot run
