@@ -4600,8 +4600,10 @@ test_standing_overlap(Fixture *fx, gconstpointer data)
 /*
  * Spec (conversion-runs): A standing run replaces originals with a proven
  * version.  It is refused with a locked version, cannot start with trials,
- * pauses itself when its version cannot replace any more (and says so), and
- * switched off while it waits for new files it finishes.
+ * pauses itself when its version cannot replace any more (and says so):
+ * not proven any more, not its profile's current version (a new one was
+ * made), or its profile archived; and switched off while it waits for new
+ * files with nothing left to convert, it finishes.
  */
 static void
 test_standing_rules(Fixture *fx, gconstpointer data)
@@ -4649,14 +4651,53 @@ test_standing_rules(Fixture *fx, gconstpointer data)
 	g_assert_no_error(error);
 	step(fx);
 	assert_state(fx, run, "idle");
-
-	/* Switched off while it waits: finished. */
+	/* Switched off while it waits, with nothing left: finished. */
 	g_assert_true(axis_conversion_runs_stop_standing(fx->runs, run, "bob", &error));
 	g_assert_no_error(error);
 	assert_state(fx, run, "finished");
 	g_assert_nonnull(strstr(Q(fx, "SELECT finish_text FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run),
 		"Standing was switched off by bob"));
 	g_assert_cmpuint(pick_up(fx).runs, ==, 0);
+
+	/* Its profile archived: the same (a copy of the built-in profile, which
+	 * cannot be archived, proven). */
+	{
+		g_autofree gchar *slug = NULL;
+		gint64 copy;
+		gboolean created = FALSE;
+
+		g_assert_true(axis_profile_store_copy(fx->t->pool, "space_saver", "Space saver copy", "alice", &slug, &error));
+		g_assert_no_error(error);
+		copy = N(fx, "SELECT current_revision_id FROM conversion_profile WHERE slug = '%s'", slug);
+		sql(fx, "INSERT INTO conversion_profile_proof (revision_id, method) VALUES (%" G_GINT64_FORMAT ", 'canary')", copy);
+		g_assert_true(axis_conversion_runs_plan(fx->runs, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, copy, FALSE,
+			AXIS_CONVERSION_RUN_BY_SAVING, TRUE, "alice", &run, &created, &error));
+		g_assert_no_error(error);
+		g_assert_true(axis_conversion_runs_build_list(fx->runs, run, NULL, &error));
+		g_assert_no_error(error);
+		start(fx, run, AXIS_CONVERSION_REPLACE);
+		work_through(fx, run);
+		g_assert_true(axis_profile_store_set_archived(fx->t->pool, slug, TRUE, &error));
+		g_assert_no_error(error);
+		pick_up(fx);
+		assert_state(fx, run, "paused/revision");
+		g_assert_true(axis_conversion_runs_cancel(fx->runs, run, "bob", &error));
+		g_assert_no_error(error);
+	}
+
+	/* A new version of its profile is made: its own is not the current one
+	 * any more, and it pauses the same way. */
+	run = make_standing(fx, AXIS_CONVERSION_RUN_MOVIES, 0, FALSE);
+	start(fx, run, AXIS_CONVERSION_REPLACE);
+	work_through(fx, run);
+	sql(fx, "INSERT INTO conversion_profile_revision (profile_id, number, name, definition, hash, origin)"
+		" SELECT r.profile_id, (SELECT max(x.number) FROM conversion_profile_revision x WHERE x.profile_id = r.profile_id)"
+		" + 1, r.name, '{\"newer\": true}', encode(sha256(convert_to('{\"newer\": true}', 'UTF8')), 'hex'), 'code'"
+		" FROM conversion_profile_revision r WHERE r.id = %" G_GINT64_FORMAT, fx->space_saver);
+	sql(fx, "UPDATE conversion_profile p SET current_revision_id = (SELECT max(r.id) FROM conversion_profile_revision r"
+		" WHERE r.profile_id = p.id) WHERE p.current_revision_id = %" G_GINT64_FORMAT, fx->space_saver);
+	pick_up(fx);
+	assert_state(fx, run, "paused/revision");
 }
 
 /*
@@ -5146,9 +5187,13 @@ test_standing_wake(Fixture *fx, gconstpointer data)
 	arrived_movie(fx, "Copper Road (2002)", 24);
 	g_assert_cmpuint(pick_up(fx).added, ==, 1);
 
-	/* Outside its hours: idle, saying why. */
+	/* Outside its hours: idle, saying why, and never made running (it is
+	 * not woken only to wait). */
+	sql(fx, "UPDATE conversion_run SET updated_at = now() - interval '1 hour' WHERE id = %" G_GINT64_FORMAT, run);
 	g_assert_cmpuint(step(fx).asked, ==, 0);
 	assert_state(fx, run, "idle+window");
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run WHERE id = %" G_GINT64_FORMAT
+		" AND updated_at < now() - interval '30 minutes'", run), ==, 1);
 	/* A person's run starts meanwhile. */
 	episode(fx, "Harbor Lights", 1, 1, 14);
 	settle(fx);
@@ -5164,15 +5209,21 @@ test_standing_wake(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_conversion_runs_set_limits(fx->runs, run, &limits, "alice", &error));
 	g_assert_no_error(error);
 	sql(fx, "UPDATE worker SET last_seen_at = now() - interval '1 hour'");
+	sql(fx, "UPDATE conversion_run SET updated_at = now() - interval '1 hour' WHERE id = %" G_GINT64_FORMAT, run);
 	g_assert_cmpuint(step(fx).asked, ==, 0);
 	assert_state(fx, run, "idle+no_worker");
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run WHERE id = %" G_GINT64_FORMAT
+		" AND updated_at < now() - interval '30 minutes'", run), ==, 1);
 	sql(fx, "UPDATE worker SET last_seen_at = now()");
 	/* Its disk away: idle. */
 	axis_test_library_unplug(fx->t, fx->disk, "away");
 	g_assert_true(axis_storage_check_volume(fx->t->storage, fx->volume, NULL, &error));
 	g_assert_no_error(error);
+	sql(fx, "UPDATE conversion_run SET updated_at = now() - interval '1 hour' WHERE id = %" G_GINT64_FORMAT, run);
 	g_assert_cmpuint(step(fx).asked, ==, 0);
 	assert_state(fx, run, "idle+volumes");
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run WHERE id = %" G_GINT64_FORMAT
+		" AND updated_at < now() - interval '30 minutes'", run), ==, 1);
 	axis_test_library_plug(fx->t, fx->disk, "away");
 	g_assert_true(axis_storage_check_volume(fx->t->storage, fx->volume, NULL, &error));
 	g_assert_no_error(error);

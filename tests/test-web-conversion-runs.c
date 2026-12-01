@@ -2588,6 +2588,92 @@ test_standing(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/*
+ * Spec (conversion-runs): A standing run held for a person, on its pages.  A
+ * look that found more new files at once than Settings allow is a notice that
+ * says how many; the run's page lists them, each with Take out, offers no
+ * Resume, and one button confirms them: an administrator's, with the token.
+ * Confirmed, the run waits for its turn to convert them.  A movie library
+ * folder added after the run was planned is named as one it does not cover;
+ * the page stays within the statements it reads anyway.
+ */
+static void
+test_standing_held(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *action = NULL;
+	g_autofree gchar *notices = NULL;
+	AxisTestReply reply;
+	gint64 run;
+
+	movie(fx, "Lantern Hill (2001)", 12);
+	sql(fx, "INSERT INTO conversion_profile_proof (revision_id, method) VALUES (%" G_GINT64_FORMAT ", 'canary')",
+		fx->space_saver);
+	form = g_strdup_printf("scope=movies&revision=%" G_GINT64_FORMAT "&standing=yes", fx->space_saver);
+	run = plan(fx, form);
+	list(fx, run);
+	path = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT, run);
+	action = g_strdup_printf("%s/start", path);
+	reply = post_as(fx, fx->admin, action, "outcome=replace&confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	step(fx);
+	finish_asked(fx, run);
+	g_assert_cmpstr(Q(fx, "SELECT state FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==, "idle");
+
+	g_assert_true(axis_settings_set(fx->settings, AXIS_CONVERSION_SETTING_RUN_PICKUP_LIMIT, "1", &error));
+	g_assert_no_error(error);
+	movie(fx, "Copper Road (2002)", 24);
+	movie(fx, "Glass Orchard (2003)", 18);
+	sql(fx, "UPDATE library_file SET created_at = now() - interval '3 days', content_changed_at = now() - interval"
+		" '3 days' WHERE rel_path LIKE 'Copper Road%%' OR rel_path LIKE 'Glass Orchard%%'");
+	pick_up(fx);
+	g_assert_cmpstr(Q(fx, "SELECT state || '/' || pause_code FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==,
+		"paused/added");
+	notices = notices_now(fx);
+	assert_contains(notices, ": 2 new files were found at once; read the list before they are converted.");
+
+	reply = page(fx, path, "run-standing-held");
+	assert_contains(reply.body, "2 new files were found at once; read the list before they are converted.");
+	assert_contains(reply.body, "New files to read before they are converted");
+	assert_contains(reply.body, "Copper Road (2002)");
+	assert_contains(reply.body, "Glass Orchard (2003)");
+	assert_contains(reply.body, "Take out of the run");
+	assert_contains(reply.body, "Convert these files, replacing their originals");
+	assert_lacks(reply.body, "Resume the run");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(statements_for(fx, path, "New files to read"), <=, 16);
+
+	/* Not a viewer's, nor without the token. */
+	g_clear_pointer(&action, g_free);
+	action = g_strdup_printf("%s/confirm-added", path);
+	reply = post_as(fx, fx->viewer, action, "");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = axis_test_web_request(fx->session, fx->port, "POST", action, fx->admin, NULL, "");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpstr(Q(fx, "SELECT state FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==, "paused");
+	reply = post_as(fx, fx->admin, action, "");
+	{
+		g_autofree gchar *done = g_strdup_printf("%s?done=confirmed&at=run-controls#run-controls", path);
+
+		expect_redirect(&reply, done);
+	}
+	g_assert_cmpstr(Q(fx, "SELECT state FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==, "idle");
+	g_assert_cmpstr(Q(fx, "SELECT count(*)::text FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND confirmed_by = 'root'", run), ==, "2");
+
+	/* A movie folder added since: named as one it does not cover. */
+	axis_test_library_add_root(&fx->view, fx->volume, fx->disk, "Films", AXIS_MEDIA_MOVIES);
+	reply = page(fx, path, "run-standing-uncovered");
+	assert_contains(reply.body, "Library folders it does not cover");
+	assert_contains(reply.body, "Films: added after this run was planned, so it takes none of their files");
+	axis_test_reply_clear(&reply);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2608,6 +2694,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/attention/held-work", Fixture, NULL, test_held_work);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/attention/versions-waiting", Fixture, NULL, test_versions_waiting);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/standing", Fixture, NULL, test_standing);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/standing-held", Fixture, NULL, test_standing_held);
 	g_test_add_func("/web/conversion-runs/progress-figures", test_progress_figures);
 	return g_test_run();
 }
