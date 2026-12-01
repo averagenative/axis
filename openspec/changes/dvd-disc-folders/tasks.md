@@ -21,7 +21,7 @@
 - [x] 3.2 The walk's entries grouped into discs before the probe; no VOB probed; the discs kept for the page.
 - [x] 3.3 The decision: a disc's files folded; the assembled file recognised (DVD, its name not judged); a title by the runtime rule or a person's choice; encrypted, unreadable and refused titles blocked; a VOB chosen as the film refused; Blu-ray folders and images; a series' disc.
 - [x] 3.4 A title advanced: to a worker (the work area made first), to this server when asked and allowed, or blocked saying what to mount; a job that failed; the checks judged; a passed file moved beside the disc folder with its names recorded first, and found again by a run taken up again; two rounds in one run.
-- [x] 3.5 The job on this server (`import.disc`), and the actions: choose a title, choose a series' titles, assemble on this server; Retry assembles a failed title again.
+- [x] 3.5 The job on this server (`import.disc`), and the actions: choose a title, choose a series' titles, (assemble on this server: no longer a click, see 9.1); Retry assembles a failed title again.
 - [x] 3.6 `tests/test-import-disc.c`: one title with no worker, several then chosen, none, one of several by the runtime, a multi-angle title, a VOB chosen, a Blu-ray folder and an image, a series' decision, this server's way end to end (the disc folder byte for byte as it was), a failed check that holds the import and passes with the check switched off, an encrypted disc, a real axis-worker end to end.
 
 ## 4. The worker
@@ -33,7 +33,7 @@
 ## 5. The page
 
 - [x] 5.1 The disc as one line of the files table, its files folded under it; a disc's VOB never offered as the file to import.
-- [x] 5.2 The disc's card: its titles (length, parts, chapters, audio and subtitles, why one cannot be assembled), the choice (one title for a movie, ticks for a series), where each title is, its numbered checks, "Assemble on this server" when no worker reads the disk and it is allowed, and after the import the sentence about conversion profiles and interlaced pictures.
+- [x] 5.2 The disc's card: its titles (length, parts, chapters, audio and subtitles, why one cannot be assembled), the choice (one title for a movie, ticks for a series), where each title is, its numbered checks, and after the import the sentence about conversion profiles and interlaced pictures.
 
 ## 6. Documents
 
@@ -59,3 +59,7 @@
 
 - [ ] 8.1 Library folders: a `VIDEO_TS` folder in a library folder shown as one item on the title's page and in Identify.
 - [ ] 8.2 Assembling it into one file that replaces the folder after the same checks, through the recorded disk steps, the folder to the recycle area.
+
+## 9. Owner's decision of 2026-12-01
+
+- [x] 9.1 Owner's decision of 2026-12-01: with no capable worker, this server assembles by itself unless `convert.checks_where` is `worker_only` (blocked then); the half-hour give-up follows the same rule; the button, its action and `axis_import_disc_here()` removed; tests and guide pages changed. No migration.

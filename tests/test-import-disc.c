@@ -335,6 +335,16 @@ open_import(
 	return import_id;
 }
 
+/* This server does no heavy work: a title no worker takes is blocked. */
+static void
+only_on_workers(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_settings_set(fx->settings, AXIS_CONVERSION_SETTING_CHECKS_WHERE, "worker_only", &error));
+	g_assert_no_error(error);
+}
+
 static const gchar *
 run(
 	Fixture *fx,
@@ -526,6 +536,7 @@ test_one_title_no_worker(Fixture *fx, gconstpointer data)
 	gint64 id;
 
 	(void)data;
+	only_on_workers(fx);
 	axis_test_dvd_spec_one(&spec);
 	folder = fake_disc(fx, RELEASE, &spec);
 	movie = add_film(fx, "107");
@@ -534,7 +545,6 @@ test_one_title_no_worker(Fixture *fx, gconstpointer data)
 	assert_state(fx, id, "blocked/disc_no_worker");
 	text = reason_text(fx, id);
 	assert_contains(text, "no worker that can read the disk this download is on (Disk one) is connected");
-	assert_contains(text, "assemble it on this server");
 	g_assert_cmpstr(q(fx, "SELECT title || ' ' || state || ' ' || (chosen_by IS NULL) FROM import_disc_title"
 		" WHERE import_id = %" G_GINT64_FORMAT, id), ==, "1 wanted true");
 	vob = q(fx, "SELECT kind || ' ' || (duration_ms IS NULL) || ' ' || (reasons->0->>'c') FROM import_file"
@@ -561,6 +571,7 @@ test_several_then_chosen(Fixture *fx, gconstpointer data)
 	guint n;
 
 	(void)data;
+	only_on_workers(fx);
 	axis_test_dvd_spec_one(&spec);
 	n = axis_test_dvd_vobus(spec.seconds);
 	spec.n_titles = 2;
@@ -624,6 +635,7 @@ test_one_of_several_fits(Fixture *fx, gconstpointer data)
 	gint64 id;
 
 	(void)data;
+	only_on_workers(fx);
 	axis_test_dvd_spec_one(&spec);
 	spec.n_titles = 3;
 	spec.titles[0].claimed_ms = 3 * 60 * 1000;
@@ -847,8 +859,8 @@ real_disc(
 	return axis_test_dvd_write(dir, spec);
 }
 
-/* The daemon-allowed way, whole: no worker; a person asks for this server;
- * the title is assembled, measured, judged by its six checks and moved
+/* The daemon-allowed way, whole: no worker; this server assembles the title
+ * by itself, with no click (and says so on the import's page); the title is assembled, measured, judged by its six checks and moved
  * beside the disc folder; the import takes that file as DVD.  The disc
  * folder is exactly as it was; the work area holds nothing of it. */
 static void
@@ -872,12 +884,9 @@ test_assemble_here(Fixture *fx, gconstpointer data)
 		return;
 	before = tree(folder);
 	id = open_import(fx, add_film(fx, "107"), RELEASE);
-	g_assert_cmpstr(run(fx, id), ==, "blocked");
-	assert_state(fx, id, "blocked/disc_no_worker");
-	g_assert_true(axis_import_disc_here(fx->import, id, "root", &error));
-	g_assert_no_error(error);
 	g_assert_cmpstr(run(fx, id), ==, "waiting");
 	assert_state(fx, id, "waiting/disc_assembling");
+	assert_contains(reason_text(fx, id), "being assembled into one file on this server");
 	row = disc_row(fx, id);
 	{
 		g_autofree gchar *want = g_strdup_printf("queued server disc-%" G_GINT64_FORMAT "-1.tmp", row);
@@ -952,8 +961,6 @@ test_assemble_failed_check(Fixture *fx, gconstpointer data)
 		return;
 	before = tree(folder);
 	id = open_import(fx, add_film(fx, "107"), RELEASE);
-	g_assert_cmpstr(run(fx, id), ==, "blocked");
-	g_assert_true(axis_import_disc_here(fx->import, id, "root", &error));
 	g_assert_cmpstr(run(fx, id), ==, "waiting");
 	row = disc_row(fx, id);
 	g_assert_true(axis_import_disc_run_here(fx->import, row, NULL, &error));
@@ -1161,6 +1168,7 @@ test_no_capable_worker(Fixture *fx, gconstpointer data)
 	(void)data;
 	axis_test_dvd_spec_one(&spec);
 	folder = fake_disc(fx, RELEASE, &spec);
+	only_on_workers(fx);
 	(void)stand_in_worker(fx, "older", "{worker.capabilities,convert.encode,convert.verify}", FALSE, 5);
 	(void)stand_in_worker(fx, "paused", CAPABLE, TRUE, 5);
 	(void)stand_in_worker(fx, "away", CAPABLE, FALSE, 3600);
@@ -1190,14 +1198,50 @@ test_no_capable_worker(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(run(fx, id), ==, "blocked");
 	assert_state(fx, id, "blocked/disc_no_worker");
 	assert_contains(reason_text(fx, id), "took it in the half hour it waited");
-	assert_contains(reason_text(fx, id), "assemble it on this server");
+	assert_contains(reason_text(fx, id), "Mount that disk on a worker");
 	g_assert_cmpstr(q(fx, "SELECT state::text FROM job WHERE id = %s", job), ==, "cancelled");
 	g_assert_cmpstr(q(fx, "SELECT state || ' ' || (job_id IS NULL) FROM import_disc_title WHERE id = %" G_GINT64_FORMAT,
 		row), ==, "wanted true");
-	g_assert_true(axis_import_disc_here(fx->import, id, "root", &error));
+	/* Where this server may assemble, a retry does it here with no click. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_CONVERSION_SETTING_CHECKS_WHERE, "worker", &error));
+	g_assert_true(axis_import_act(fx->import, id, AXIS_IMPORT_ACT_RETRY, -1, 0, "root", NULL, &error));
 	g_assert_no_error(error);
 	g_assert_cmpstr(run(fx, id), ==, "waiting");
 	g_assert_cmpstr(q(fx, "SELECT where_run FROM import_disc_title WHERE id = %" G_GINT64_FORMAT, row), ==, "server");
+}
+
+/* With a capable worker connected, the title is the worker's though this
+ * server may assemble; when that worker goes away and none claimed the title
+ * in the half hour, this server takes it with no click (where the setting
+ * allows; the other way is the test above). */
+static void
+test_worker_first_then_here(Fixture *fx, gconstpointer data)
+{
+	AxisTestDvdSpec spec;
+	g_autofree gchar *folder = NULL;
+	gint64 id;
+	gint64 row;
+
+	(void)data;
+	axis_test_dvd_spec_one(&spec);
+	folder = fake_disc(fx, RELEASE, &spec);
+	(void)stand_in_worker(fx, "garage", CAPABLE, FALSE, 5);
+	id = open_import(fx, add_film(fx, "107"), RELEASE);
+	g_assert_cmpstr(run(fx, id), ==, "waiting");
+	assert_state(fx, id, "waiting/disc_assembling");
+	row = disc_row(fx, id);
+	g_assert_cmpstr(q(fx, "SELECT where_run FROM import_disc_title WHERE id = %" G_GINT64_FORMAT, row), ==, "worker");
+	g_assert_cmpstr(q(fx, "SELECT count(*) FROM job WHERE kind = 'import.disc'"), ==, "0");
+	g_assert_cmpstr(q(fx, "SELECT count(*) FROM job WHERE kind = 'disc.assemble'"), ==, "1");
+
+	q(fx, "UPDATE import_disc_title SET queued_at = now() - interval '2 hours' WHERE id = %" G_GINT64_FORMAT, row);
+	q(fx, "UPDATE worker SET last_seen_at = now() - interval '1 hour' WHERE name = 'garage'");
+	g_assert_cmpstr(run(fx, id), ==, "waiting");
+	assert_state(fx, id, "waiting/disc_assembling");
+	assert_contains(reason_text(fx, id), "on this server");
+	g_assert_cmpstr(q(fx, "SELECT state || ' ' || where_run FROM import_disc_title WHERE id = %" G_GINT64_FORMAT, row), ==,
+		"queued server");
+	g_assert_cmpstr(q(fx, "SELECT count(*) FROM job WHERE kind = 'import.disc' AND state = 'queued'"), ==, "1");
 }
 
 /* The tools by their paths, for the stand-in worker. */
@@ -1559,13 +1603,11 @@ test_names(Fixture *fx, gconstpointer data)
 	assert_state(fx, id, "blocked/disc_choose");
 	g_assert_true(axis_import_disc_choose(fx->import, id, "Box/Disc 2", one, 1, "root", &error));
 	g_assert_no_error(error);
-	g_assert_cmpstr(run(fx, id), ==, "blocked");
+	g_assert_cmpstr(run(fx, id), ==, "waiting");
 	row = disc_row(fx, id);
 	taken = axis_import_disc_file_name(id, 1, row, 0);
 	taken_path = g_build_filename(fx->downloads, RELEASE, "Box", taken, NULL);
 	g_assert_true(g_file_set_contents(taken_path, "someone else's", -1, NULL));
-	g_assert_true(axis_import_disc_here(fx->import, id, "root", &error));
-	g_assert_cmpstr(run(fx, id), ==, "waiting");
 	g_assert_true(axis_import_disc_run_here(fx->import, row, NULL, &error));
 	g_assert_no_error(error);
 	g_assert_cmpstr(run(fx, id), ==, "imported");
@@ -1611,8 +1653,6 @@ test_place_fails_keeps(Fixture *fx, gconstpointer data)
 	if (folder == NULL)
 		return;
 	id = open_import(fx, add_film(fx, "107"), RELEASE);
-	g_assert_cmpstr(run(fx, id), ==, "blocked");
-	g_assert_true(axis_import_disc_here(fx->import, id, "root", &error));
 	g_assert_cmpstr(run(fx, id), ==, "waiting");
 	row = disc_row(fx, id);
 	for (other = 0; other <= 9; other = other == 0 ? 2 : other + 1) {
@@ -1676,6 +1716,7 @@ test_new_choice_after_placed(Fixture *fx, gconstpointer data)
 	gint64 first;
 
 	(void)data;
+	only_on_workers(fx);
 	{
 		g_autofree gchar *ffmpeg = g_find_program_in_path("ffmpeg");
 
@@ -1759,6 +1800,7 @@ test_backup_only(Fixture *fx, gconstpointer data)
 	gint64 id;
 
 	(void)data;
+	only_on_workers(fx);
 	axis_test_dvd_spec_one(&spec);
 	folder = fake_disc(fx, RELEASE, &spec);
 	ifo = g_build_filename(folder, "VIDEO_TS.IFO", NULL);
@@ -1810,6 +1852,7 @@ main(
 	ADD("/import-disc/decide/bluray-and-image", test_bluray_and_image);
 	g_test_add_func("/import-disc/decide/series", test_series_decision);
 	ADD("/import-disc/assemble/here", test_assemble_here);
+	ADD("/import-disc/assemble/worker-first-then-here", test_worker_first_then_here);
 	ADD("/import-disc/assemble/failed-check", test_assemble_failed_check);
 	ADD("/import-disc/assemble/protected", test_protected);
 	ADD("/import-disc/assemble/on-worker", test_assemble_on_worker);
