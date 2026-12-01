@@ -289,7 +289,8 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/release/axis-release-episodes.c $(SRCDIR)/release/axis-release-after.c \
                     $(SRCDIR)/quality/axis-quality-ladder.c $(SRCDIR)/quality/axis-quality-rule.c \
                     $(SRCDIR)/quality/axis-quality-profile.c $(SRCDIR)/quality/axis-quality-builtin.c \
-                    $(SRCDIR)/quality/axis-quality-decide.c $(SRCDIR)/import/axis-import-name.c \
+                    $(SRCDIR)/quality/axis-quality-decide.c $(SRCDIR)/quality/axis-quality-wait.c \
+                    $(SRCDIR)/import/axis-import-name.c \
                     $(SRCDIR)/identify/axis-identify-ids.c $(SRCDIR)/identify/axis-identify-rules.c \
                     $(SRCDIR)/arr/axis-arr-parse.c \
                     $(SRCDIR)/youtube/axis-youtube-address.c $(SRCDIR)/youtube/axis-youtube-output.c \

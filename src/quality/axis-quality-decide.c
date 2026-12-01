@@ -7,8 +7,8 @@
  * Pure: everything it needs is in its arguments, the time included.  Every
  * check is made for every release, so that a rejection lists all its
  * reasons, in a fixed order: the fixed rules, then the quality, the size,
- * the profile's rules, the language, the availability, and last the file
- * on disk.
+ * the profile's rules, the language, the availability, the profile's wait
+ * (with no file on disk), and last the file on disk.
  */
 
 #include "quality/axis-quality-private.h"
@@ -650,6 +650,45 @@ check_availability(
 			"provider keeps", age, ctx->retention_days);
 }
 
+/* The profile's wait for the release's quality: with no file on disk, a
+ * quality that waits is rejected until its days have passed since the start
+ * of the title's wait, with the day it is accepted from. */
+static void
+check_wait(
+	const AxisQualityContext *ctx,
+	AxisQualityVerdict       *v
+){
+	AxisQualityWaits waits;
+	g_autofree gchar *words = NULL;
+	g_autofree gchar *day = NULL;
+	gint days;
+	gint64 until;
+	guint first = 0;
+
+	axis_quality_waits_of(ctx->profile, &waits);
+	days = axis_quality_waits_days(&waits, v->quality);
+	if (days <= 0)
+		return;
+	if (ctx->wait_since_us <= 0 || ctx->no_title) {
+		note(v, "This profile waits %d days before it takes %s, counted for a title's searches; the wait was not "
+			"applied here.", days, v->quality == AXIS_QUALITY_UNKNOWN ? "a release of unknown quality" :
+			axis_quality_label(v->quality));
+		return;
+	}
+	until = axis_quality_wait_lift(ctx->wait_since_us, days);
+	if (ctx->now_us >= until)
+		return;
+	/* What it waits for: every tier that waits fewer days (the first does
+	 * not wait at all). */
+	while (first < AXIS_QUALITY_N_LADDER && waits.days[first] < days)
+		first++;
+	words = axis_quality_waits_words(&waits, 0, first > 0 ? first - 1 : 0, FALSE);
+	day = axis_quality_day_text(until);
+	v->wait_until_us = until;
+	reason(v, AXIS_QUALITY_REASON_PROFILE, "wait", "accepted from %s: this profile waits %d day%s for %s first", day,
+		days, days == 1 ? "" : "s", words);
+}
+
 /* ── The keys ───────────────────────────────────────────────────── */
 
 static gint
@@ -688,6 +727,9 @@ fill_keys(
 		(ctx->protocol == AXIS_QUALITY_PROTOCOL_TORRENT && c->protocol == AXIS_DOWNLOAD_TORRENT);
 	v->keys.availability = c->protocol == AXIS_DOWNLOAD_TORRENT ? seeders_band(c->seeders) : age_days(ctx, c);
 	v->keys.size = c->size_bytes >= 0 ? c->size_bytes : -1;
+	/* Only where the profile's minimum per minute can hold a too small release
+	 * out: a known quality and a known runtime. */
+	v->keys.size_first = p->small_first && v->quality != AXIS_QUALITY_UNKNOWN && runtime_of(ctx) > 0;
 	v->keys.index = index;
 }
 
@@ -712,6 +754,12 @@ axis_quality_keys_compare(
 	} else if (a->preferred != b->preferred) {
 		key = AXIS_QUALITY_KEY_PROTOCOL;
 		result = a->preferred ? -1 : 1;
+	} else if (a->size_first && b->size_first && a->size != b->size) {
+		key = AXIS_QUALITY_KEY_SIZE;
+		if (a->size < 0 || b->size < 0)
+			result = a->size >= 0 ? -1 : 1;
+		else
+			result = a->size < b->size ? -1 : 1;
 	} else if (a->protocol == b->protocol && a->availability != b->availability) {
 		key = AXIS_QUALITY_KEY_AVAILABILITY;
 		if (a->protocol == AXIS_DOWNLOAD_TORRENT)
@@ -798,6 +846,14 @@ axis_quality_explain_rank(
 		g_autofree gchar *x = NULL;
 		g_autofree gchar *y = NULL;
 
+		if (a->keys.size_first && b->keys.size_first) {
+			if (b->keys.size < 0)
+				return g_strdup("the same quality, score and protocol, and its size is known (this profile takes "
+					"the smaller release first)");
+			format_pair(a->keys.size, b->keys.size, &x, &y);
+			return g_strdup_printf("the same quality, score and protocol, and smaller: %s against %s (this profile "
+				"takes the smaller release first)", x, y);
+		}
 		if (b->keys.size < 0)
 			return g_strdup("otherwise equal, and its size is known");
 		format_pair(a->keys.size, b->keys.size, &x, &y);
@@ -1032,6 +1088,10 @@ evaluate(
 		check_rules(ctx, c, v);
 		check_language(ctx, c, v);
 		check_availability(ctx, c, v);
+		/* The wait governs the first grab only: with a file on disk the
+		 * upgrade rules decide. */
+		if (!disk->present)
+			check_wait(ctx, v);
 		v->score = score_of(ctx, c->release, c->name, v);
 	} else {
 		/* Fail closed: an invalid profile accepts nothing. */

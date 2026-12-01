@@ -44,7 +44,14 @@
  *    quality counts and by how much;
  *  - the players preference: avoid, by a stated weight, what the household's
  *    players would need transcoded (the client compatibility verdicts);
- *    0 is off.
+ *    0 is off;
+ *  - the waits: for each tier, how many days a title waits before a release
+ *    of that tier is accepted (0, at once), so that a profile can take
+ *    2160p at once, 1080p after 14 days and 720p after 45.  The first tier
+ *    is taken at once, and a tier never waits less than the one above it.
+ *    The days count from the start of the title's wait, which the module
+ *    gives (the later of when it became wanted and its release), and govern
+ *    the first grab only: with a file on disk the upgrade rules decide.
  *
  * THE DECISION is pure: no database, no I/O, no clock (the time is an
  * input).  For each release it says accepted or rejected with EVERY reason
@@ -94,6 +101,13 @@
  *                only when true): a file on disk of an unknown source at a
  *                known resolution may be upgraded
  *   players      integer, 0 (off) to %AXIS_QUALITY_MAX_WEIGHT
+ *   wait         optional: an array of one whole number of days for each tier
+ *                of the qualities, in their order, 0 to
+ *                %AXIS_QUALITY_MAX_WAIT_DAYS; the first is 0, none is below
+ *                the one before it, and at least one is above 0 (absent is
+ *                no wait at all, and the canonical form writes it only then).
+ *                A release of unknown quality, when allowed, waits as the
+ *                last tier.
  *
  * The canonical form: members in byte order of their names, no white space,
  * a tier's qualities best first, a rule's values sorted (ignoring case, then
@@ -125,6 +139,7 @@ G_BEGIN_DECLS
 #define AXIS_QUALITY_MAX_SCORE_GAIN   10000
 #define AXIS_QUALITY_MAX_MB_PER_MIN   2000
 #define AXIS_QUALITY_MAX_SIZE_MB      1024000	/* 1000 GiB */
+#define AXIS_QUALITY_MAX_WAIT_DAYS    365
 
 /* ── The ladder ─────────────────────────────────────────────────── */
 
@@ -433,6 +448,12 @@ typedef struct
  *   (an equal of the one before) or 1
  * @sizes: by AxisQuality (index 0, unknown, is unused: a release of unknown
  *   quality has only the absolute limit)
+ * @wait_days: by tier: the days a title waits before a release of that
+ *   tier is accepted (0: at once; all 0: no wait); those past the last tier
+ *   are 0
+ * @small_first: within a place, the smaller release (of a quality whose
+ *   size has a floor per minute) ranks before more seeders or a younger
+ *   post; the profile's minimums keep a release too small to be real out
  *
  * A profile, as parsed.  A plain value: copy it with =.
  */
@@ -454,6 +475,8 @@ typedef struct
 	gint             min_score_gain;	/* with upgrade_score, else 0 */
 	gint             players;	/* weight; 0: off */
 	gboolean         upgrade_unknown;	/* an unknown source on disk may be upgraded */
+	gint             wait_days[AXIS_QUALITY_N_LADDER];
+	gboolean         small_first;
 } AxisQualityProfile;
 
 /* An empty profile: nothing allowed, no rules, sizes the defaults, upgrades
@@ -476,6 +499,87 @@ axis_quality_profile_tier(
 /* How many tiers the profile has. */
 guint
 axis_quality_profile_n_tiers(const AxisQualityProfile *profile);
+
+/* ── Waiting for a better quality ───────────────────────────────── */
+
+/**
+ * AxisQualityWaits:
+ *
+ * What of a profile its waits need, small enough to keep with a title's
+ * facts (axis_quality_waits_of()): the order and the days of each tier.
+ */
+typedef struct
+{
+	guint       n_allowed;
+	AxisQuality allowed[AXIS_QUALITY_N_LADDER];
+	guint       tier[AXIS_QUALITY_N_LADDER];
+	gint        days[AXIS_QUALITY_N_LADDER];
+	gboolean    allow_unknown;
+} AxisQualityWaits;
+
+void
+axis_quality_waits_of(
+	const AxisQualityProfile *profile,
+	AxisQualityWaits         *waits
+);
+
+/* Whether any quality waits. */
+gboolean
+axis_quality_waits_any(const AxisQualityWaits *waits);
+
+/* The days a release of @quality waits: its tier's; unknown, when the
+ * profile allows it, the last tier's; 0 for a quality not allowed. */
+gint
+axis_quality_waits_days(
+	const AxisQualityWaits *waits,
+	AxisQuality             quality
+);
+
+/* The moment a wait of @days from @since_us is over: @since_us plus the days,
+ * rounded up to 00:00 UTC, so that "accepted from D" holds for all of day D
+ * and not before it. */
+gint64
+axis_quality_wait_lift(
+	gint64 since_us,
+	gint   days
+);
+
+/**
+ * axis_quality_waits_next:
+ * @since_us: the start of the title's wait (0: not known)
+ *
+ * The first moment after @now_us at which another step of the waits is
+ * over (@since_us plus a tier's days, to the start of the next UTC day: see
+ * axis_quality_wait_lift()), 0 when none is ahead: no wait, no
+ * start, or every step already over.  A search is due again then.
+ */
+gint64
+axis_quality_waits_next(
+	const AxisQualityWaits *waits,
+	gint64                  since_us,
+	gint64                  now_us
+);
+
+/**
+ * axis_quality_waits_text:
+ *
+ * While some quality still waits at @now_us: what is taken now and when each
+ * step after it is, "Waiting for 2160p: 1080p is accepted from 2026-12-14,
+ * 720p from 2027-01-13." (dates in UTC, as the pages write a day); %NULL when
+ * nothing waits (no wait, no start, or every step over).
+ *
+ * Returns: (transfer full) (nullable): the sentence
+ */
+gchar *
+axis_quality_waits_text(
+	const AxisQualityWaits *waits,
+	gint64                  since_us,
+	gint64                  now_us
+);
+
+/* "2026-12-14": the day of @us in UTC, as the pages write a day. */
+gchar *
+axis_quality_day_text(gint64 us);
 
 /**
  * AxisQualityProblem:
@@ -581,12 +685,13 @@ typedef struct
 	const gchar *summary;
 } AxisQualityBuiltin;
 
-#define AXIS_QUALITY_N_BUILTINS 5
+#define AXIS_QUALITY_N_BUILTINS 6
 
 /* The default profile for a new title, until a setting says another. */
 #define AXIS_QUALITY_DEFAULT_SLUG "balanced"
 
-/* Space saver, Balanced, Best 1080p, 4K, Anything: in page order. */
+/* Small 1080p, Small preferred, Balanced 1080p, Best 1080p, 4K, Best
+ * available: in page order. */
 const AxisQualityBuiltin *
 axis_quality_builtins(void);
 
@@ -737,6 +842,12 @@ typedef AxisCompatVerdict (*AxisQualityPlayersFunc)(
  *   upgrade, whatever the profile says (a proper or a repack included); the
  *   reason is the upgrade's "upgrades_never", which a person's own grab sets
  *   aside as it sets aside the profile's "upgrades_off"
+ * @wait_since_us: the start of the title's wait (the later of when it became
+ *   wanted and its release, as the module says), for the profile's waits:
+ *   with no file on disk, a release of a quality that waits is rejected
+ *   ("wait") until that many days after it.  0 when not known: the waits are
+ *   not applied, and a note says so.  With a file on disk they do not apply
+ *   (they govern the first grab only).
  */
 typedef struct
 {
@@ -750,6 +861,7 @@ typedef struct
 	gpointer                       players_data;
 	gboolean                       no_title;
 	gboolean                       upgrades_never;
+	gint64                         wait_since_us;
 } AxisQualityContext;
 
 /**
@@ -773,8 +885,8 @@ typedef enum
  *   "executable", "post_subject", "no_title", "no_match", "ambiguous", "unwanted",
  *   "not_allowed", "unknown_quality", "too_large", "too_small",
  *   "over_limit", "rule_require", "rule_reject", "language",
- *   "retention", "profile_invalid", "upgrades_off", "upgrades_never",
- *   "cutoff", "not_better"
+ *   "retention", "wait", "profile_invalid", "upgrades_off",
+ *   "upgrades_never", "cutoff", "not_better"
  * @text: the sentence
  */
 typedef struct
@@ -820,6 +932,9 @@ typedef enum
  *   19, 3: 20 to 99, 4: 100 or more; -1 not known), higher first; Usenet:
  *   the age in whole days (-1 not known), younger first
  * @size: bytes, -1 not known; smaller first, the unknown last
+ * @size_first: both sizes are compared before availability (the profile's
+ *   small_first, for a quality with a known runtime): the key is decided
+ *   by size when both releases have it set
  * @index: the position in the input: equals keep their order
  */
 typedef struct
@@ -831,6 +946,7 @@ typedef struct
 	AxisDownloadProtocol protocol;
 	gint                 availability;
 	gint64               size;
+	gboolean             size_first;
 	guint                index;
 } AxisQualityKeys;
 
@@ -844,10 +960,12 @@ typedef struct
  * @upgrade_text: (nullable): why it is an upgrade
  * @reasons: (element-type AxisQualityReason): every reason it is rejected,
  *   in a fixed order (fixed rules, then quality, size, rules, language,
- *   availability, the file on disk); empty when accepted
+ *   availability, the wait, the file on disk); empty when accepted
  * @lines: (element-type AxisQualityScoreLine): how @score was made
  * @notes: (element-type utf8): what was not checked, and why
  * @rank: 1 for the best of the accepted; 0 when rejected
+ * @wait_until_us: rejected by the profile's wait ("wait"): when the wait for
+ *   its quality is over; 0 otherwise
  */
 typedef struct
 {
@@ -863,6 +981,7 @@ typedef struct
 	GPtrArray       *notes;
 	AxisQualityKeys  keys;
 	guint            rank;
+	gint64           wait_until_us;
 } AxisQualityVerdict;
 
 void

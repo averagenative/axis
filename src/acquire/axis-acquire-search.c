@@ -835,6 +835,7 @@ around_context(
 	const AxisQualityProfile *profile,
 	AxisQualityTitle         *title,
 	const AxisQualityOnDisk  *disk,
+	gint64                    wait_since_us,
 	AxisQualityContext       *context
 ){
 	title->languages = (const gchar *const *)a->languages;
@@ -842,6 +843,9 @@ around_context(
 	context->profile = profile;
 	context->title = title;
 	context->disk = disk;
+	/* The start of the title's wait, for the profile's waits (the module's:
+	 * 0 when it does not wait). */
+	context->wait_since_us = wait_since_us;
 	context->protocol = a->protocol;
 	context->retention_days = a->retention_days;
 	context->upgrades_never = a->upgrades_never;
@@ -876,7 +880,8 @@ decide(Search *s)
 	title.runtime_minutes = s->want->runtime_minutes;
 	/* With a file in the library a release must be an upgrade over it, by
 	 * the same rules its import applies. */
-	around_context(&around, s->self, &s->profile, &title, s->want->on_disk ? &s->want->disk : NULL, &context);
+	around_context(&around, s->self, &s->profile, &title, s->want->on_disk ? &s->want->disk : NULL,
+		s->want->wait_since_us, &context);
 	if (!s->self->info->decide_each) {
 		s->decision = axis_quality_decide(&context, input, s->considered->len);
 		s->n_accepted = s->decision->n_accepted;
@@ -905,6 +910,7 @@ decide(Search *s)
 				own_title.noun = c->noun;
 			own.title = &own_title;
 			own.disk = c->disk;
+			own.wait_since_us = c->wait_since_us;
 			c->own_verdict = axis_quality_decide_one(&own, &input[i]);
 			c->own_verdict->keys.index = i;
 			c->verdict = c->own_verdict;
@@ -1177,6 +1183,32 @@ store_candidates(
 	return TRUE;
 }
 
+/* The rows of the want that wait for the profile, each with the next step of
+ * its wait still ahead (AxisAcquireWait, since_us the step's moment). */
+static GArray *
+wait_steps(const Search *s)
+{
+	GArray *steps = g_array_new(FALSE, FALSE, sizeof(AxisAcquireWait));
+	AxisQualityWaits waits;
+	guint i;
+
+	if (s->want == NULL || s->want->waits == NULL || !s->want->profile_usable)
+		return steps;
+	axis_quality_waits_of(&s->profile, &waits);
+	if (!axis_quality_waits_any(&waits))
+		return steps;
+	for (i = 0; i < s->want->waits->len; i++) {
+		const AxisAcquireWait *wait = &g_array_index(s->want->waits, AxisAcquireWait, i);
+		AxisAcquireWait step;
+
+		step.id = wait->id;
+		step.since_us = axis_quality_waits_next(&waits, wait->since_us, s->now_us);
+		if (step.since_us > 0)
+			g_array_append_val(steps, step);
+	}
+	return steps;
+}
+
 /* The search's end: its outcome, the notes of its candidates, the pacing
  * and the history, in one transaction. */
 static gboolean
@@ -1221,9 +1253,13 @@ finish_search(
 		params[1] = note;
 		ok = axis_db_conn_exec(conn, note_sql, 2, params, NULL, error);
 	}
-	/* A person's look moves no schedule. */
-	if (g_strcmp0(s->cause, "list") != 0)
-		ok = ok && axis_acquire_pace(s->self, conn, s->want->pace_ids, outcome, error);
+	/* A person's look moves no schedule.  A row that waits for the
+	 * profile is searched again no later than the next step of its wait. */
+	if (g_strcmp0(s->cause, "list") != 0) {
+		g_autoptr(GArray) steps = wait_steps(s);
+
+		ok = ok && axis_acquire_pace_steps(s->self, conn, s->want->pace_ids, steps, outcome, error);
+	}
 	ok = ok && axis_acquire_eventf(s->self, conn, s->want->owner_id, s->want, "searched", s->user, s->search_id, grab_id,
 		error, "%s%s%s%s", g_strcmp0(s->cause, "scheduled") == 0 ? "Scheduled search. " :
 		g_strcmp0(s->cause, "retry") == 0 ? "Search for the next best. " : g_strcmp0(s->cause, "added") == 0 ?
@@ -1271,6 +1307,7 @@ code_phrase(
 		{ "rule_reject", "with what the profile rejects" },
 		{ "language", "not in a wanted language" },
 		{ "retention", "older than the Usenet retention" },
+		{ "wait", "taken only after the profile's wait" },
 		{ "profile_invalid", "an unusable profile" },
 		{ "upgrades_off", "not wanted over the file on disk" },
 		{ "upgrades_never", "not wanted over the file on disk" },
@@ -1327,6 +1364,39 @@ rejection_summary(const Search *s)
 		g_string_append_printf(text, "%s%s (%u)", i > 0 ? ", " : "", (const gchar *)g_ptr_array_index(order, i),
 			GPOINTER_TO_UINT(g_hash_table_lookup(counts, g_ptr_array_index(order, i))));
 	return g_string_free(g_steal_pointer(&text), FALSE);
+}
+
+/* Whether some release was rejected for the profile's wait and nothing
+ * else (not on the blocklist, nor left by the module): how many, and the
+ * earliest moment one of them is accepted from. */
+static gboolean
+waiting_only(
+	const Search *s,
+	guint        *n,
+	gint64       *until
+){
+	guint i;
+	guint k;
+
+	*n = 0;
+	*until = 0;
+	for (i = 0; i < s->considered->len; i++) {
+		const AxisAcquireConsidered *c = g_ptr_array_index(s->considered, i);
+		gboolean only = c->verdict != NULL && !c->accepted && !c->blocklisted && !c->rejected &&
+			c->verdict->wait_until_us > 0 && c->verdict->reasons->len > 0;
+
+		for (k = 0; only && k < c->verdict->reasons->len; k++) {
+			const AxisQualityReason *r = g_ptr_array_index(c->verdict->reasons, k);
+
+			only = g_strcmp0(r->code, "wait") == 0;
+		}
+		if (!only)
+			continue;
+		(*n)++;
+		if (*until == 0 || c->verdict->wait_until_us < *until)
+			*until = c->verdict->wait_until_us;
+	}
+	return *n > 0;
 }
 
 /* ── The search ─────────────────────────────────────────────────── */
@@ -1686,9 +1756,24 @@ try_grabs(
 		}
 	}
 	if (*tries > 0) {
-		*outcome = "exhausted";
-		*text = g_strdup_printf("Every acceptable release that was tried could not be had (%s).%s", failures->str,
-			no_client ? " The others are of a kind no usable download client takes." : "");
+		guint held = 0;
+		gint64 until = 0;
+
+		if (waiting_only(s, &held, &until)) {
+			/* A later step of the wait will accept a release it holds
+			 * back: the title waits, whatever failed above it. */
+			g_autofree gchar *day = axis_quality_day_text(until);
+
+			*outcome = "waiting";
+			*text = g_strdup_printf("Every acceptable release that was tried could not be had (%s). %u %s held "
+				"back by the profile %s, which waits for a better quality first: from %s %s accepted, if nothing "
+				"better comes.", failures->str, held, held == 1 ? "release is" : "releases are", s->want->profile_name,
+				day, held == 1 ? "it is" : "the first of them is");
+		} else {
+			*outcome = "exhausted";
+			*text = g_strdup_printf("Every acceptable release that was tried could not be had (%s).%s", failures->str,
+				no_client ? " The others are of a kind no usable download client takes." : "");
+		}
 	} else {
 		gboolean torrents = FALSE;
 		gboolean usenet = FALSE;
@@ -1735,6 +1820,8 @@ axis_acquire_run_search(
 	gboolean ok = TRUE;
 	gboolean list = g_strcmp0(cause, "list") == 0;
 	guint blocked_accepted = 0;
+	guint waiting = 0;
+	gint64 until = 0;
 	guint i;
 
 	/* A manual search is a person's look: whatever is wanted now. */
@@ -1765,6 +1852,19 @@ axis_acquire_run_search(
 	if (ok && s.want != NULL && s.want->profile_usable && !axis_quality_store_load(conn, s.want->profile_id,
 	        &s.profile, &local))
 		s.want->profile_usable = FALSE;
+	/* The decision and the steps of a wait are read on the database's clock,
+	 * the one the schedules are written by (see axis_acquire_schedule_clock()):
+	 * a daemon's clock that differs would hold a release the database counts as
+	 * released, or lift a step the database has not reached.  When it cannot be
+	 * read, the daemon's stands. */
+	if (ok) {
+		g_autoptr(AxisDbResult) clock = NULL;
+		g_autoptr(GError) clock_error = NULL;
+
+		if (axis_db_conn_exec(conn, "SELECT (extract(epoch FROM now()) * 1000000)::bigint", 0, NULL, &clock,
+		        &clock_error) && axis_db_result_get_n_rows(clock) > 0)
+			s.now_us = g_ascii_strtoll(axis_db_result_get_text(clock, 0, 0), NULL, 10);
+	}
 	axis_db_pool_release(self->pool, conn);
 	if (!ok)
 		goto out;
@@ -1898,7 +1998,23 @@ axis_acquire_run_search(
 			}
 		}
 		summary = rejection_summary(&s);
-		if (blocked > 0 && by_person > 0) {
+		if (waiting_only(&s, &waiting, &until)) {
+			/* A release the profile takes once its wait is over, and none it
+			 * takes now: the title waits, and nothing needs a person.  This
+			 * outranks the blocklist: a later step settles a title whatever
+			 * failed above it. */
+			g_autofree gchar *day = axis_quality_day_text(until);
+			g_autofree gchar *held = waiting == 1 ? g_strdup("the release it holds back is") :
+				g_strdup_printf("the first of the %u releases it holds back is", waiting);
+			g_autofree gchar *failed = blocked > 0 ? g_strdup_printf(" %u acceptable %s on its blocklist.", blocked,
+				blocked == 1 ? "release is" : "releases are") : g_strdup("");
+
+			outcome = "waiting";
+			text = g_strdup_printf("%u %s found, and none is taken yet: the profile %s waits for a better quality "
+				"first. From %s %s accepted, if nothing better comes.%s Of the %u found: %s.", s.considered->len,
+				s.considered->len == 1 ? "release was" : "releases were", s.want->profile_name, day, held, failed,
+				s.considered->len, summary);
+		} else if (blocked > 0 && by_person > 0) {
 			/* Not all of them failed: a person put some there. */
 			outcome = "exhausted";
 			text = g_strdup_printf("Every acceptable release is on its blocklist: %u %s, %u of them put there by a "
@@ -2671,7 +2787,8 @@ axis_acquire_try_profiles(
 			title.noun = self->info->decide_each && c->noun != NULL ? c->noun : noun(self);
 			title.runtime_minutes = self->info->decide_each ? c->runtime_minutes : want->runtime_minutes;
 			around_context(&around, self, &profiles[k], &title, self->info->decide_each ? c->disk :
-				want->on_disk ? &want->disk : NULL, &context);
+				want->on_disk ? &want->disk : NULL,
+				self->info->decide_each ? c->wait_since_us : want->wait_since_us, &context);
 			candidate_input(c, &input);
 			verdict = axis_quality_decide_one(&context, &input);
 			accepted = verdict != NULL && verdict->accepted && !c->blocklisted && !c->rejected;

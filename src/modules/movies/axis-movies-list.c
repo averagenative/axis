@@ -320,7 +320,7 @@ cursor_parse(
 /* Every outcome a search can end with (0023_movies.sql). */
 static const gchar *const outcomes[] = {
 	"grabbed", "nothing_found", "none_acceptable", "exhausted", "no_indexer", "indexer_error", "no_client",
-	"client_error", "root_offline", "profile_unusable", "metadata_missing", "in_flight", "failed", NULL
+	"client_error", "root_offline", "profile_unusable", "metadata_missing", "in_flight", "failed", "waiting", NULL
 };
 
 typedef struct

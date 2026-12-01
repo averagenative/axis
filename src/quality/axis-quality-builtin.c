@@ -5,9 +5,11 @@
  * The built-ins are read-only (copy one to change it) and good enough that
  * most users never edit one.  Axis is built to save space, and
  * originals are not kept after conversion, so the defaults lean small: only
- * Best 1080p takes a remux, only 4K takes 2160p, and nothing but Anything
- * takes a disc image or a release of unknown quality.  Every one rejects
- * 3D and avoids hard-coded subtitles.
+ * Best 1080p takes a remux, only 4K takes 2160p, and nothing but Best
+ * available (slug "anything", its name until 2026-11) takes a disc image or a
+ * release of unknown quality.  Every one rejects 3D and avoids hard-coded
+ * subtitles.  None waits for a better quality (a copy can: the guide shows
+ * how).
  */
 
 #include "quality/axis-quality-private.h"
@@ -18,6 +20,9 @@ static const AxisQualityBuiltin builtins[AXIS_QUALITY_N_BUILTINS] = {
 	{ "space_saver", "Small 1080p",
 	  "1080p from streaming services only, HEVC preferred, at most about 1.5 GiB an hour of video; not upgraded "
 	  "once one is there." },
+	{ "small_preferred", "Small preferred",
+	  "Small 1080p from streaming services first, HEVC preferred, and when there is none any other 1080p or 720p "
+	  "of a modest size rather than nothing; not upgraded once one is there." },
 	{ "balanced", "Balanced 1080p",
 	  "1080p from TV, streaming services or a BluRay encode; upgraded until a BluRay encode is there. The default "
 	  "for a new title." },
@@ -26,7 +31,7 @@ static const AxisQualityBuiltin builtins[AXIS_QUALITY_N_BUILTINS] = {
 	{ "uhd", "4K",
 	  "2160p from streaming services or a BluRay encode, HDR preferred and Dolby Vision without an HDR10 fallback "
 	  "avoided; upgraded until a 2160p WEB-DL is there." },
-	{ "anything", "Anything",
+	{ "anything", "Best available",
 	  "Every quality but cinema recordings and pre-release copies, best first, then releases of unknown quality "
 	  "and disc images; upgraded until a 1080p WEB-DL is there. For what is hard to find." }
 };
@@ -130,6 +135,48 @@ build_space_saver(AxisQualityProfile *p)
 	common_rules(p);
 }
 
+/* Small 1080p's first choice, then rather than nothing any other 1080p and
+ * then 720p, within sizes that stay modest.  Not upgraded. */
+static void
+build_small_preferred(AxisQualityProfile *p)
+{
+	allow(p, AXIS_QUALITY_WEBDL_1080P, FALSE);
+	allow(p, AXIS_QUALITY_WEBRIP_1080P, TRUE);
+	allow(p, AXIS_QUALITY_BLURAY_1080P, FALSE);
+	allow(p, AXIS_QUALITY_HDTV_1080P, FALSE);
+	allow(p, AXIS_QUALITY_WEBDL_720P, FALSE);
+	allow(p, AXIS_QUALITY_WEBRIP_720P, TRUE);
+	allow(p, AXIS_QUALITY_BLURAY_720P, FALSE);
+	allow(p, AXIS_QUALITY_HDTV_720P, FALSE);
+	p->cutoff = AXIS_QUALITY_WEBDL_1080P;
+	p->upgrades = FALSE;
+	p->upgrade_revisions = FALSE;
+	/* MiB a minute: 70 is 6.6 GiB for a 97-minute film (an H.264 WEB-DL),
+	 * 110 is 10.4 GiB (a BluRay encode); 720p at most 4.6 GiB. */
+	p->sizes[AXIS_QUALITY_WEBDL_1080P].min = 3;
+	p->sizes[AXIS_QUALITY_WEBDL_1080P].max = 70;
+	p->sizes[AXIS_QUALITY_WEBRIP_1080P].min = 3;
+	p->sizes[AXIS_QUALITY_WEBRIP_1080P].max = 70;
+	p->sizes[AXIS_QUALITY_BLURAY_1080P].min = 6;
+	p->sizes[AXIS_QUALITY_BLURAY_1080P].max = 110;
+	p->sizes[AXIS_QUALITY_HDTV_1080P].min = 4;
+	p->sizes[AXIS_QUALITY_HDTV_1080P].max = 70;
+	p->sizes[AXIS_QUALITY_WEBDL_720P].min = 2;
+	p->sizes[AXIS_QUALITY_WEBDL_720P].max = 40;
+	p->sizes[AXIS_QUALITY_WEBRIP_720P].min = 2;
+	p->sizes[AXIS_QUALITY_WEBRIP_720P].max = 40;
+	p->sizes[AXIS_QUALITY_BLURAY_720P].min = 3;
+	p->sizes[AXIS_QUALITY_BLURAY_720P].max = 50;
+	p->sizes[AXIS_QUALITY_HDTV_720P].min = 2;
+	p->sizes[AXIS_QUALITY_HDTV_720P].max = 40;
+	p->max_size_mb = 12288;	/* 12 GiB */
+	/* Within a place the smaller release first, after the HEVC preference:
+	 * the minimums above keep a release too small to be real out. */
+	p->small_first = TRUE;
+	rule(p, AXIS_QUALITY_IF_CODEC, AXIS_QUALITY_PREFER, 100, "h265");
+	common_rules(p);
+}
+
 static void
 build_balanced(AxisQualityProfile *p)
 {
@@ -202,6 +249,7 @@ axis_quality_builtin_profile(
 		void       (*build)(AxisQualityProfile *p);
 	} table[] = {
 		{ "space_saver", build_space_saver },
+		{ "small_preferred", build_small_preferred },
 		{ "balanced", build_balanced },
 		{ "best_1080p", build_best_1080p },
 		{ "uhd", build_uhd },

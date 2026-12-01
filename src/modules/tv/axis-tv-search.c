@@ -23,7 +23,9 @@
  *    holding several seasons only fits a series search.  Every monitored
  *    episode it holds must be wanted or an upgrade, and none in flight.  It
  *    is decided against the worst file of the episodes it would replace
- *    (decide_each), or against nothing when one of them has no file.
+ *    (decide_each), or against nothing when one of them has no file; then
+ *    the profile's wait counts from the latest start of the waits of the
+ *    episodes it fills (axis_tv_episode_wait_since()).
  *  - claim_check()/claimed(): the episodes it holds locked (by id, in
  *    order), none of them in an open grab or a download Axis gave up on that
  *    is still at its client; then the grab's episode rows, which the unique
@@ -333,6 +335,7 @@ load(
 			if (e->id != w->target)
 				continue;
 			g_array_append_val(want->pace_ids, e->id);
+			axis_acquire_want_add_wait(want, e->id, axis_tv_episode_wait_since(e, w->series, &w->rules));
 			if (axis_tv_episode_in_flight(e) && !target->by_hand)
 				*skip = "a grab of it is in flight";
 			/* (A person's look at what there is for it, or their grab of
@@ -347,6 +350,9 @@ load(
 		if (axis_tv_episode_in_flight(e) || !episode_wanted(w, e))
 			continue;
 		g_array_append_val(want->pace_ids, e->id);
+		/* Its profile's wait, for an episode with no file: searched again no
+		 * later than the next step of it. */
+		axis_acquire_want_add_wait(want, e->id, axis_tv_episode_wait_since(e, w->series, &w->rules));
 	}
 	/* A person's own look or grab: whatever the automatic rules want now;
 	 * only an episode gone from the data stops it. */
@@ -731,8 +737,15 @@ judge(
 			wanted++;
 			if (e->season == w->season)
 				wanted_of_season++;
-			if (e->n_files == 0)
+			if (e->n_files == 0) {
+				/* What it fills waits as long as the latest of them: a
+				 * pack below a step is taken only once every episode it
+				 * fills has waited that step. */
+				gint64 since = axis_tv_episode_wait_since(e, w->series, &w->rules);
+
 				hole = TRUE;
+				c->wait_since_us = MAX(c->wait_since_us, since);
+			}
 			else if (worst == NULL || axis_quality_compare_on_disk(e->worst_quality, e->worst_resolution,
 			         worst->worst_quality, worst->worst_resolution) < 0)
 				worst = e;
@@ -2066,7 +2079,8 @@ axis_tv_run_search(
 	/* No whole season (or several) to be had: the narrower searches.  (A
 	 * manual search lists, and a person chooses: nothing follows it.) */
 	fall_back = scope != AXIS_TV_SCOPE_EPISODE && report.searched && (g_strcmp0(report.outcome, "nothing_found") == 0 ||
-		g_strcmp0(report.outcome, "none_acceptable") == 0 || g_strcmp0(report.outcome, "exhausted") == 0);
+		g_strcmp0(report.outcome, "none_acceptable") == 0 || g_strcmp0(report.outcome, "waiting") == 0 ||
+		g_strcmp0(report.outcome, "exhausted") == 0);
 	if (fall_back) {
 		AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
 		guint queued = 0;

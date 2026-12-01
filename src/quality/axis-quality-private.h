@@ -63,6 +63,17 @@ axis_quality_join(
 	const gchar     *last
 );
 
+/* The qualities of the tiers [@first, @last] in words, "2160p" or "WEB-DL
+ * 1080p or BluRay 1080p" (a class that no other tier has is said as the
+ * class), with "a release of unknown quality" after them when @unknown. */
+gchar *
+axis_quality_waits_words(
+	const AxisQualityWaits *waits,
+	guint                   first,
+	guint                   last,
+	gboolean                unknown
+);
+
 G_END_DECLS
 
 #endif /* AXIS_QUALITY_PRIVATE_H */

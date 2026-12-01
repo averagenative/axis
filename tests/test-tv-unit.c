@@ -1560,6 +1560,59 @@ assert_derived(
 		assert_contains(reason, in_reason);
 }
 
+/* Spec: When the wait starts, for an episode: the later of when it became
+ * wanted and when it aired (its air date and the delay); with no air date,
+ * when it became wanted; none for an episode with a file or a profile with
+ * no waits.  Its reason says what it waits for while it does. */
+static void
+test_wait_since(void)
+{
+	g_autoptr(AxisTvSeries) s = series_new();
+	AxisTvEpisode *e = episode_new("2026-11-13");
+	AxisTvRules rules = profile_rules();
+	AxisQualityProfile p;
+	gint64 aired = 0;
+	g_autofree gchar *waiting = NULL;
+
+	g_assert_true(axis_tv_episode_aired(e, &rules, &aired));
+	e->wanted_us = NOW_US - 30 * 86400 * (gint64)G_USEC_PER_SEC;
+	/* The series' profile waits nowhere: the start is given all the same, for
+	 * another profile tried on the episode. */
+	g_assert_cmpint(axis_tv_episode_wait_since(e, s, &rules), ==, MAX(e->wanted_us, aired));
+	g_assert_null(axis_tv_episode_waiting(e, s, &rules));
+	axis_quality_profile_init(&p);
+	p.allowed[0] = AXIS_QUALITY_WEBDL_2160P;
+	p.allowed[1] = AXIS_QUALITY_WEBDL_1080P;
+	p.tier[1] = 1;
+	p.n_allowed = 2;
+	p.cutoff = AXIS_QUALITY_WEBDL_2160P;
+	p.wait_days[1] = 14;
+	g_assert_true(axis_quality_profile_check(&p, NULL));
+	axis_quality_waits_of(&p, &s->profile_waits);
+	/* Wanted a month before it aired: from when it aired. */
+	g_assert_cmpint(axis_tv_episode_wait_since(e, s, &rules), ==, aired);
+	waiting = axis_tv_episode_waiting(e, s, &rules);
+	g_assert_cmpstr(waiting, ==, "Waiting for 2160p: 1080p is accepted from 2026-11-28.");
+	assert_derived(e, s, AXIS_TV_WANTED, "Waiting for 2160p: 1080p is accepted from 2026-11-28.");
+	/* Monitored only an hour ago: from then. */
+	e->wanted_us = NOW_US - 3600 * (gint64)G_USEC_PER_SEC;
+	g_assert_cmpint(axis_tv_episode_wait_since(e, s, &rules), ==, e->wanted_us);
+	assert_derived(e, s, AXIS_TV_WANTED, "1080p is accepted from 2026-11-29.");
+	/* No air date: from when it became wanted (never searched by itself). */
+	g_clear_pointer(&e->air_date, g_free);
+	g_assert_cmpint(axis_tv_episode_wait_since(e, s, &rules), ==, e->wanted_us);
+	e->air_date = g_strdup("2026-11-13");
+	/* Not monitored: nothing said; a file: no wait. */
+	e->monitored = FALSE;
+	g_clear_pointer(&waiting, g_free);
+	waiting = axis_tv_episode_waiting(e, s, &rules);
+	g_assert_null(waiting);
+	e->monitored = TRUE;
+	e->n_files = 1;
+	g_assert_cmpint(axis_tv_episode_wait_since(e, s, &rules), ==, 0);
+	axis_tv_episode_free(e);
+}
+
 static void
 test_aired(void)
 {
@@ -1972,6 +2025,7 @@ main(int argc, char **argv)
 	g_test_add_func("/tv/unit/absolute-compare", test_absolute_compare);
 	g_test_add_func("/tv/unit/anime-hint", test_anime_hint);
 	g_test_add_func("/tv/unit/names", test_names);
+	g_test_add_func("/tv/unit/wait-since", test_wait_since);
 	g_test_add_func("/tv/unit/match", test_match);
 	g_test_add_func("/tv/unit/match-partial", test_match_partial);
 	g_test_add_func("/tv/unit/match-anime", test_match_anime);

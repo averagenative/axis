@@ -13,7 +13,10 @@
  * joins the tier above, Remove and Allow take a quality out of the order and
  * put one back at its end, and rules are added and removed.  The order
  * travels in a hidden field ("a,b;c": tiers separated by ";", equals by
- * ","), checked like everything else.
+ * ","), checked like everything else.  Each place in the order after the
+ * first has its wait ("wait_2", "wait_3": accepted after so many days),
+ * which stays with the place when qualities move; a place added takes the
+ * wait of the last one.
  *
  * Reflected text: the name is the text content of a textarea; every other
  * submitted value reaches an attribute only after being cut to the
@@ -38,6 +41,7 @@ typedef struct
 	GHashTable         *texts;	/* field -> submitted text (reflected), shown again */
 	GHashTable         *errors;	/* field -> message */
 	gchar              *general;
+	gchar              *note;	/* what a button did besides what was asked (not an error) */
 	gboolean            upgrades_never;	/* Settings, Better releases: never (the upgrade rules are off) */
 } Form;
 
@@ -55,6 +59,7 @@ form_clear(Form *form)
 {
 	g_free(form->name);
 	g_free(form->general);
+	g_free(form->note);
 	g_clear_pointer(&form->texts, g_hash_table_unref);
 	g_clear_pointer(&form->errors, g_hash_table_unref);
 	memset(form, 0, sizeof(*form));
@@ -196,6 +201,13 @@ rule_field(
 	return g_strdup_printf("rule%u_%s", n, member);
 }
 
+/* The field of the wait of the tier @tier (0 the first): its place, "wait_2". */
+static gchar *
+wait_field(guint tier)
+{
+	return g_strdup_printf("wait_%u", tier + 1);
+}
+
 /* A rule's values as typed: split at commas and spaces; the fixed sets and
  * codes in lower case. */
 static void
@@ -249,6 +261,14 @@ form_read(
 	form->revision = text != NULL ? (gint)g_ascii_strtoll(text, NULL, 10) : 0;
 
 	read_order(fields != NULL ? g_hash_table_lookup(fields, "qualities") : NULL, p);
+	/* The waits of the places after the first (the first is taken at once);
+	 * empty is 0. */
+	for (i = 1; i < axis_quality_profile_n_tiers(p); i++) {
+		g_autofree gchar *field = wait_field(i);
+
+		p->wait_days[i] = read_int(fields, form, field, 0, AXIS_QUALITY_MAX_WAIT_DAYS, "A wait is a whole number of "
+			"days, 0 (at once) to 365.");
+	}
 	for (q = 1; q <= AXIS_QUALITY_N_LADDER; q++) {
 		g_autofree gchar *min = size_field("min", (AxisQuality)q);
 		g_autofree gchar *max = size_field("max", (AxisQuality)q);
@@ -284,6 +304,7 @@ form_read(
 	p->upgrade_revisions = field_yes(fields, "revisions");
 	p->upgrade_score = field_yes(fields, "score");
 	p->upgrade_unknown = field_yes(fields, "upgrade_unknown");
+	p->small_first = field_yes(fields, "small");
 	{
 		gint gain = read_int(fields, form, "min_score_gain", 0, AXIS_QUALITY_MAX_SCORE_GAIN,
 			"The score gain is a whole number from 1 to 10000.");
@@ -347,6 +368,11 @@ form_from(
 	set_text(form, "max_size_gb", axis_size_number_as((guint64)MAX(p->max_size_mb, 0) * 1048576, 3, 4));
 	set_text(form, "min_score_gain", p->upgrade_score ? g_strdup_printf("%d", p->min_score_gain) : g_strdup(""));
 	set_text(form, "players", g_strdup_printf("%d", p->players));
+	for (i = 1; i < axis_quality_profile_n_tiers(p); i++) {
+		g_autofree gchar *field = wait_field(i);
+
+		set_text(form, field, g_strdup_printf("%d", p->wait_days[i]));
+	}
 	for (i = 0; i < p->n_rules; i++) {
 		const AxisQualityRule *rule = &p->rules[i];
 		g_autofree gchar *if_field = rule_field(i + 1, "if");
@@ -383,6 +409,10 @@ field_of(const gchar *member)
 		return rule_field(n, part);
 	if (sscanf(member, "rules.%u", &n) == 1 && n >= 1 && n <= AXIS_QUALITY_MAX_RULES)
 		return rule_field(n, "if");
+	if (sscanf(member, "wait.%u", &n) == 1 && n >= 1 && n <= AXIS_QUALITY_N_LADDER)
+		return wait_field(n - 1);
+	if (strcmp(member, "wait") == 0)
+		return g_strdup("qualities");
 	return member[0] != '\0' ? g_strdup(member) : NULL;
 }
 
@@ -414,6 +444,7 @@ typedef struct
 {
 	guint       n;
 	AxisQuality q[AXIS_QUALITY_N_LADDER];
+	gint        wait;	/* the days its place waits: it goes where the place goes */
 } Tier;
 
 typedef struct
@@ -434,6 +465,7 @@ tiers_of(
 		if (i == 0 || p->tier[i] != p->tier[i - 1])
 			tiers->n++;
 		tiers->t[tiers->n - 1].q[tiers->t[tiers->n - 1].n++] = p->allowed[i];
+		tiers->t[tiers->n - 1].wait = p->wait_days[tiers->n - 1];
 	}
 }
 
@@ -455,9 +487,13 @@ tiers_to(
 			p->tier[out] = tier;
 			out++;
 		}
+		if (tier < AXIS_QUALITY_N_LADDER)
+			p->wait_days[tier] = tiers->t[t].wait;
 		tier++;
 	}
 	p->n_allowed = out;
+	for (; tier < AXIS_QUALITY_N_LADDER; tier++)
+		p->wait_days[tier] = 0;
 }
 
 /* Where @q is: its tier and its place in it; FALSE when it is not there. */
@@ -486,17 +522,19 @@ tier_take(
 	tier->n--;
 }
 
-/* A tier of @q alone inserted at @at. */
+/* A tier of @q alone inserted at @at, waiting @wait days. */
 static void
 tiers_insert(
 	Tiers       *tiers,
 	guint        at,
-	AxisQuality  q
+	AxisQuality  q,
+	gint         wait
 ){
 	memmove(&tiers->t[at + 1], &tiers->t[at], (tiers->n - at) * sizeof(tiers->t[0]));
 	memset(&tiers->t[at], 0, sizeof(tiers->t[0]));
 	tiers->t[at].q[0] = q;
 	tiers->t[at].n = 1;
+	tiers->t[at].wait = wait;
 	tiers->n++;
 }
 
@@ -512,6 +550,54 @@ tiers_drop_empty(Tiers *tiers)
 		} else {
 			t++;
 		}
+	}
+}
+
+/* The places' waits after an order changed (each went with its place): the
+ * first place waits 0 and none waits less than the one above it.  A wait that
+ * breaks the rule is raised in the obvious direction (a place takes the
+ * larger of its own and the one above's; the first takes 0), and the form
+ * says so; nothing is ever reordered to make it fit. */
+static void
+tiers_commit(
+	Form  *form,
+	Tiers *tiers
+){
+	AxisQualityProfile *p = &form->profile;
+	g_autoptr(GString) note = g_string_new(NULL);
+	guint t;
+
+	for (t = 0; t < tiers->n; t++) {
+		Tier *tier = &tiers->t[t];
+		gint least = t > 0 ? tiers->t[t - 1].wait : 0;
+
+		if (tier->n == 0)
+			continue;
+		if (t == 0 && tier->wait != 0) {
+			g_string_append_printf(note, "%s%s is the first place, which is accepted at once: its wait of %d day%s "
+				"was set to 0.", note->len > 0 ? " " : "", axis_quality_label(tier->q[0]), tier->wait,
+				tier->wait == 1 ? "" : "s");
+			tier->wait = 0;
+		} else if (tier->wait < least) {
+			g_string_append_printf(note, "%s%s waited %d day%s, less than the place above it: it now waits %d.",
+				note->len > 0 ? " " : "", axis_quality_label(tier->q[0]), tier->wait, tier->wait == 1 ? "" : "s",
+				least);
+			tier->wait = least;
+		}
+	}
+	tiers_to(tiers, p);
+	/* The wait fields show what each place waits now. */
+	for (t = 1; t < AXIS_QUALITY_N_LADDER; t++) {
+		g_autofree gchar *field = wait_field(t);
+
+		if (t < axis_quality_profile_n_tiers(p))
+			set_text(form, field, g_strdup_printf("%d", p->wait_days[t]));
+		else
+			g_hash_table_remove(form->texts, field);
+	}
+	if (note->len > 0) {
+		g_free(form->note);
+		form->note = g_strdup(note->str);
 	}
 }
 
@@ -581,8 +667,10 @@ apply_op(
 	if (strcmp(verb, "allow") == 0) {
 		if (tiers_find(&tiers, q, &t, &i))
 			return TRUE;
-		tiers_insert(&tiers, tiers.n, q);
-		tiers_to(&tiers, p);
+		/* A place added waits as the last one does (none waits less than the
+		 * one above it). */
+		tiers_insert(&tiers, tiers.n, q, tiers.n > 0 ? tiers.t[tiers.n - 1].wait : 0);
+		tiers_commit(form, &tiers);
 		return TRUE;
 	}
 	if (!tiers_find(&tiers, q, &t, &i))
@@ -598,7 +686,8 @@ apply_op(
 	} else if (strcmp(verb, "up") == 0) {
 		if (tiers.t[t].n > 1) {
 			tier_take(&tiers.t[t], i);
-			tiers_insert(&tiers, t, q);
+			/* A split: the new place waits as the one it came from. */
+			tiers_insert(&tiers, t, q, tiers.t[t].wait);
 		} else if (t > 0) {
 			Tier swap = tiers.t[t - 1];
 
@@ -608,7 +697,7 @@ apply_op(
 	} else if (strcmp(verb, "down") == 0) {
 		if (tiers.t[t].n > 1) {
 			tier_take(&tiers.t[t], i);
-			tiers_insert(&tiers, t + 1, q);
+			tiers_insert(&tiers, t + 1, q, tiers.t[t].wait);
 		} else if (t + 1 < tiers.n) {
 			Tier swap = tiers.t[t + 1];
 
@@ -619,7 +708,7 @@ apply_op(
 		return FALSE;
 	}
 	tiers_drop_empty(&tiers);
-	tiers_to(&tiers, p);
+	tiers_commit(form, &tiers);
 	/* A cutoff taken out of the order is chosen again. */
 	if (axis_quality_profile_tier(p, p->cutoff) < 0)
 		set_text(form, "cutoff", g_strdup(""));
@@ -820,6 +909,58 @@ size_input(
 	return HTMX_NODE(div);
 }
 
+/* The wait of a tier, beside its first quality: "accepted after N days"
+ * (the first tier: "at once"; an equal of the one above: "as above"). */
+static HtmxNode *
+wait_input(
+	Form        *form,
+	guint        tier,
+	AxisQuality  q,
+	gboolean     equal,
+	gboolean     grouped
+){
+	HtmxDiv *div = htmx_div_new();
+	HtmxSpan *visible = htmx_span_new();
+
+	htmx_element_add_class(HTMX_ELEMENT(div), "quality-size");
+	htmx_element_add_class(HTMX_ELEMENT(div), "quality-wait");
+	htmx_element_add_class(HTMX_ELEMENT(visible), "quality-size-word");
+	if (equal || tier == 0) {
+		htmx_node_set_text_content(HTMX_NODE(visible), equal ? "accepted as the one above" : "accepted at once");
+		BROWSER_ADD(div, visible);
+		return HTMX_NODE(div);
+	}
+	{
+		g_autofree gchar *field = wait_field(tier);
+		g_autofree gchar *id = g_strdup_printf("quality-%s", field);
+		g_autofree gchar *text = g_strdup_printf("%s%s: accepted after how many days (0: at once)",
+			axis_quality_label(q), grouped ? " and its equals" : "");
+		HtmxLabel *label = htmx_label_new_for(id);
+		HtmxNode *input = text_input(form, field);
+		HtmxSpan *days = htmx_span_new();
+
+		if (g_hash_table_contains(form->errors, field)) {
+			htmx_element_add_class(HTMX_ELEMENT(div), "setting-invalid");
+			htmx_element_set_attribute(HTMX_ELEMENT(input), "aria-invalid", "true");
+		}
+		htmx_element_add_class(HTMX_ELEMENT(label), "visually-hidden");
+		htmx_node_set_text_content(HTMX_NODE(label), text);
+		htmx_element_set_id(HTMX_ELEMENT(input), id);
+		htmx_element_set_attribute(HTMX_ELEMENT(input), "inputmode", "numeric");
+		htmx_element_set_attribute(HTMX_ELEMENT(input), "maxlength", "3");
+		htmx_element_set_attribute(HTMX_ELEMENT(visible), "aria-hidden", "true");
+		htmx_node_set_text_content(HTMX_NODE(visible), "accepted after");
+		htmx_element_add_class(HTMX_ELEMENT(days), "quality-size-word");
+		htmx_element_set_attribute(HTMX_ELEMENT(days), "aria-hidden", "true");
+		htmx_node_set_text_content(HTMX_NODE(days), "days");
+		BROWSER_ADD(div, label);
+		BROWSER_ADD(div, visible);
+		BROWSER_ADD(div, input);
+		BROWSER_ADD(div, days);
+	}
+	return HTMX_NODE(div);
+}
+
 static HtmxNode *
 order_fieldset(Form *form)
 {
@@ -836,6 +977,17 @@ order_fieldset(Form *form)
 	BROWSER_ADD(set, axis_web_storage_text("help", "A release of a quality higher in the list ranks first; qualities "
 		"on one line are equals. The sizes are MiB (mebibytes) per minute of the runtime, 0 for no limit: a "
 		"release outside them is rejected."));
+	BROWSER_ADD(set, axis_web_storage_text("help", "Accepted after: how many days a title waits for the qualities "
+		"above before it takes this one, counted from when the title is wanted and out (a movie's release, an "
+		"episode's air date). 0 is at once, as without a wait. For example, 2160p at once, 1080p after 14 days and "
+		"720p after 45: a movie takes 2160p as soon as there is one, and settles for less only when none came. "
+		"Days are counted in UTC: a wait that ends during a day lifts at the start of the next one. "
+		"Waiting gives a better release time to appear; the cost is that the title arrives later when none does. "
+		"Axis searches again when each wait ends. A wait never goes down the list: each is at least the one above."));
+	BROWSER_ADD(set, axis_web_storage_text("help", form->upgrades_never ? "Settings say Axis never replaces a file it "
+		"has (Better releases): once a title has taken a lower quality, it keeps it, even when a better release "
+		"comes later. That is what the waits are for." : "Once a title has taken a lower quality, the upgrade rules "
+		"below decide whether a better release replaces it; the waits apply to the first release only."));
 	if (error != NULL)
 		BROWSER_ADD(set, error);
 	htmx_element_add_class(HTMX_ELEMENT(list), "quality-order");
@@ -860,6 +1012,8 @@ order_fieldset(Form *form)
 		HtmxSpan *what = htmx_span_new();
 		HtmxDiv *moves = htmx_div_new();
 		HtmxNode *row_error = error_text(form, size_error);
+		g_autofree gchar *wait_error_field = wait_field(p->tier[i]);
+		HtmxNode *wait_error = !equal ? error_text(form, wait_error_field) : NULL;
 
 		htmx_element_add_class(HTMX_ELEMENT(row), "quality-row");
 		if (equal)
@@ -873,6 +1027,7 @@ order_fieldset(Form *form)
 		BROWSER_ADD(row, what);
 		BROWSER_ADD(row, size_input(form, "min", qa, "at least"));
 		BROWSER_ADD(row, size_input(form, "max", qa, "at most"));
+		BROWSER_ADD(row, wait_input(form, p->tier[i], qa, equal, grouped));
 		htmx_element_add_class(HTMX_ELEMENT(moves), "quality-moves");
 		BROWSER_ADD(moves, op_button(up, "Up", up_label, i > 0, NULL));
 		BROWSER_ADD(moves, op_button(down, "Down", down_label, i + 1 < p->n_allowed || grouped, NULL));
@@ -881,6 +1036,8 @@ order_fieldset(Form *form)
 		BROWSER_ADD(row, moves);
 		if (row_error != NULL)
 			BROWSER_ADD(row, row_error);
+		if (wait_error != NULL)
+			BROWSER_ADD(row, wait_error);
 		BROWSER_ADD(list, row);
 	}
 	BROWSER_ADD(set, list);
@@ -959,6 +1116,11 @@ limits_fieldset(Form *form)
 		"screener, workprint) where the list above has them", p->allow_unwanted));
 	add_field(&r, "max_size_gb", "Largest release (GiB)", text_input(form, "max_size_gb"), "No release above it, "
 		"whatever its runtime; 0 for no limit. Without a runtime this is the only size limit.");
+	BROWSER_ADD(set, checkbox("small", "Within a place, take the smaller release first", p->small_first));
+	BROWSER_ADD(set, axis_web_storage_text("help", "Among releases of equal quality and score, the smaller one ranks "
+		"before the one with more seeders or a younger post. A release below the minimum size per minute above is "
+		"rejected whatever this says, and a release of unknown quality or with no runtime known is ranked as before. "
+		"Without it, seeders or age decide first and size only at the end."));
 	return set;
 }
 
@@ -1141,6 +1303,8 @@ edit_form(
 	axis_web_auth_add(html, axis_web_auth_hidden("n_rules", n_rules));
 	if (form->general != NULL)
 		axis_web_auth_add(html, axis_web_auth_notice(TRUE, form->general));
+	if (form->note != NULL)
+		axis_web_auth_add(html, axis_web_auth_notice(FALSE, form->note));
 
 	set = fieldset("What it is called", NULL);
 	r.container = set;

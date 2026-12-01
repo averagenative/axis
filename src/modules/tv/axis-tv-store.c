@@ -140,10 +140,11 @@ static const gchar series_select_list[] = SERIES_SELECT_OF(" NULL::text, NULL::t
 /* What a series takes from its quality profile. */
 typedef struct
 {
-	gboolean    usable;
-	AxisQuality cutoff;
-	gboolean    upgrades;
-	gboolean    upgrade_unknown;
+	gboolean         usable;
+	AxisQuality      cutoff;
+	gboolean         upgrades;
+	gboolean         upgrade_unknown;
+	AxisQualityWaits waits;
 } ProfileFacts;
 
 /* A stored profile (its format and definition) as the series that have it
@@ -162,6 +163,10 @@ profile_facts_read(
 	facts->cutoff = facts->usable ? parsed.cutoff : AXIS_QUALITY_UNKNOWN;
 	facts->upgrades = facts->usable && parsed.upgrades;
 	facts->upgrade_unknown = facts->usable && parsed.upgrade_unknown;
+	if (facts->usable)
+		axis_quality_waits_of(&parsed, &facts->waits);
+	else
+		memset(&facts->waits, 0, sizeof(facts->waits));
 }
 
 /* @profiles: profile id (gint64) -> ProfileFacts: a profile's definition is
@@ -208,6 +213,7 @@ series_from_row(
 	s->profile_cutoff = facts->cutoff;
 	s->profile_upgrades = facts->upgrades;
 	s->profile_upgrade_unknown = facts->upgrade_unknown;
+	s->profile_waits = facts->waits;
 	s->root_id = get_int(result, row, S_ROOT_ID, 0);
 	s->root_name = get_text(result, row, S_ROOT_NAME);
 	s->volume_id = get_int(result, row, S_VOLUME_ID, 0);
@@ -337,7 +343,7 @@ enum
 	E_GRAB_ID, E_GRAB_RELEASE, E_GRAB_HOLDS, E_GRAB_COMPLETED, E_DOWNLOAD_ID, E_D_STATE, E_D_SIZE, E_D_DONE,
 	E_D_CLIENT, E_REMOVAL_PENDING, E_IMPORT_ID, E_IMPORT_STATE, E_IMPORT_TEXT, E_FILES, E_FILE_QUALITIES,
 	E_FILE_PATH, E_SEARCH_ID, E_SEARCH_OUTCOME, E_SEARCH_TEXT, E_FILES_SIZE, E_SOURCE, E_KEPT_BY, E_HAND_HOW,
-	E_HAND_FILE, E_HOLD, E_KEPT_BROUGHT, E_FROM_YOUTUBE
+	E_HAND_FILE, E_HOLD, E_KEPT_BROUGHT, E_FROM_YOUTUBE, E_WANTED
 };
 
 /*
@@ -389,7 +395,10 @@ static const gchar episodes_select[] =
 	 * says the same in SQL). */
 	" coalesce(f.size, 0), e.source, f.kept_by, f.hand_how, f.hand_file,"
 	" CASE WHEN NOT coalesce(f.settled, false) THEN e.search_hold END, coalesce(f.kept_brought, false),"
-	" coalesce(f.from_youtube, false)"
+	" coalesce(f.from_youtube, false),"
+	/* When it became wanted, for its profile's wait (0096_profile_wait.sql:
+	 * an episode from before has only when it was added). */
+	" " US("coalesce(e.wanted_at, e.added_at)")
 	" FROM series_episode e"
 	" LEFT JOIN series_season ss ON ss.series_id = e.series_id AND ss.number = e.season_number"
 	JOBS_JOINS("e")
@@ -576,6 +585,7 @@ episode_from_row(
 	e->hand_how = get_text(result, row, E_HAND_HOW);
 	e->hand_files = get_text(result, row, E_HAND_FILE);
 	e->from_youtube = e->hand_how != NULL && get_bool(result, row, E_FROM_YOUTUBE);
+	e->wanted_us = get_int(result, row, E_WANTED, 0);
 	e->search_id = get_int(result, row, E_SEARCH_ID, 0);
 	e->search_outcome = get_text(result, row, E_SEARCH_OUTCOME);
 	e->search_text = get_text(result, row, E_SEARCH_TEXT);

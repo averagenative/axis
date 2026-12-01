@@ -1302,6 +1302,7 @@ column	movie.seen_available	type=boolean	null=yes	default=	identity=	generated=
 column	movie.seen_release_date	type=date	null=yes	default=	identity=	generated=
 column	movie.title_id	type=bigint	null=no	default=	identity=	generated=
 column	movie.updated_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	movie.wanted_at	type=timestamp with time zone	null=yes	default=now()	identity=	generated=
 column	movie_blocklist.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	movie_blocklist.created_by	type=text	null=yes	default=	identity=	generated=
 column	movie_blocklist.grab_id	type=bigint	null=yes	default=	identity=	generated=
@@ -1533,6 +1534,7 @@ column	series_episode.season_number	type=integer	null=no	default=	identity=	gene
 column	series_episode.series_id	type=bigint	null=no	default=	identity=	generated=
 column	series_episode.source	type=text	null=no	default=	identity=	generated=
 column	series_episode.title	type=text	null=yes	default=	identity=	generated=
+column	series_episode.wanted_at	type=timestamp with time zone	null=yes	default=now()	identity=	generated=
 column	series_episode_identity.episode_id	type=bigint	null=no	default=	identity=	generated=
 column	series_episode_identity.held_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	series_episode_identity.number	type=integer	null=no	default=	identity=	generated=
@@ -2371,7 +2373,7 @@ constraint	movie_search.movie_search_cause	type=check	definition=CHECK cause = A
 constraint	movie_search.movie_search_counts	type=check	definition=CHECK n_sources >= 0 AND n_found >= 0 AND n_accepted >= 0 AND n_compared >= 0	deferrable=no	valid=yes
 constraint	movie_search.movie_search_finished	type=check	definition=CHECK finished_at IS NULL = outcome IS NULL	deferrable=no	valid=yes
 constraint	movie_search.movie_search_movie_id_fkey	type=foreign key	columns=movie_id	references=movie (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
-constraint	movie_search.movie_search_outcome	type=check	definition=CHECK outcome IS NULL OR outcome = ANY ARRAY['grabbed'::text, 'nothing_found'::text, 'none_acceptable'::text, 'exhausted'::text, 'no_indexer'::text, 'indexer_error'::text, 'no_client'::text, 'client_error'::text, 'root_offline'::text, 'profile_unusable'::text, 'metadata_missing'::text, 'in_flight'::text, 'failed'::text, 'listed'::text]	deferrable=no	valid=yes
+constraint	movie_search.movie_search_outcome	type=check	definition=CHECK outcome IS NULL OR outcome = ANY ARRAY['grabbed'::text, 'nothing_found'::text, 'none_acceptable'::text, 'exhausted'::text, 'no_indexer'::text, 'indexer_error'::text, 'no_client'::text, 'client_error'::text, 'root_offline'::text, 'profile_unusable'::text, 'metadata_missing'::text, 'in_flight'::text, 'failed'::text, 'listed'::text, 'waiting'::text]	deferrable=no	valid=yes
 constraint	movie_search.movie_search_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	movie_search.movie_search_texts	type=check	definition=CHECK requested_by IS NULL OR char_lengthrequested_by >= 1 AND char_lengthrequested_by <= 200 AND outcome_text IS NULL OR char_lengthoutcome_text <= 2000 AND how IS NULL OR char_lengthhow <= 1000	deferrable=no	valid=yes
 constraint	portal_token.portal_token_address_form	type=check	definition=CHECK last_address IS NULL OR char_lengthlast_address >= 1 AND char_lengthlast_address <= 64 AND last_address !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
@@ -2490,7 +2492,7 @@ constraint	series_search.series_search_cause	type=check	definition=CHECK cause =
 constraint	series_search.series_search_counts	type=check	definition=CHECK n_sources >= 0 AND n_found >= 0 AND n_accepted >= 0 AND n_compared >= 0 AND n_mismatched >= 0	deferrable=no	valid=yes
 constraint	series_search.series_search_episode_id_fkey	type=foreign key	columns=episode_id	references=series_episode (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	series_search.series_search_finished	type=check	definition=CHECK finished_at IS NULL = outcome IS NULL	deferrable=no	valid=yes
-constraint	series_search.series_search_outcome	type=check	definition=CHECK outcome IS NULL OR outcome = ANY ARRAY['grabbed'::text, 'nothing_found'::text, 'none_acceptable'::text, 'exhausted'::text, 'no_indexer'::text, 'indexer_error'::text, 'no_client'::text, 'client_error'::text, 'root_offline'::text, 'profile_unusable'::text, 'metadata_missing'::text, 'in_flight'::text, 'failed'::text, 'listed'::text]	deferrable=no	valid=yes
+constraint	series_search.series_search_outcome	type=check	definition=CHECK outcome IS NULL OR outcome = ANY ARRAY['grabbed'::text, 'nothing_found'::text, 'none_acceptable'::text, 'exhausted'::text, 'no_indexer'::text, 'indexer_error'::text, 'no_client'::text, 'client_error'::text, 'root_offline'::text, 'profile_unusable'::text, 'metadata_missing'::text, 'in_flight'::text, 'failed'::text, 'listed'::text, 'waiting'::text]	deferrable=no	valid=yes
 constraint	series_search.series_search_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	series_search.series_search_scope	type=check	definition=CHECK scope = ANY ARRAY['episode'::text, 'season'::text, 'series'::text]	deferrable=no	valid=yes
 constraint	series_search.series_search_series_id_fkey	type=foreign key	columns=series_id	references=series (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
@@ -2586,6 +2588,7 @@ function	series_file_stamp_source()	returns=trigger	language=plpgsql	volatility=
 function	series_follow_title_merge()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=a35c9073da6e7e916e31e9c05b0f6afd25cf79c9672c63d847771c33b6f6b957
 function	series_grab_closed()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=ef87206531113654e2daad379841acc2f39b1b66cd927e0b36c2d9d34ac6e13d
 function	series_stamp_source()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=c6e6ebeb54331abefb96ee439e3e5f1b0616355d752347514af80c9c102747f0
+function	stamp_wanted_at()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=5f5be8b3a7f505564ff6da4d805f35435d1a63fb2cff3bb80da1bf8395b8b673
 index	analysis_snapshot.analysis_snapshot_taken_idx	unique=no	definition=USING btree (taken_at DESC)	valid=yes
 index	app_user.app_user_one_setup_admin_idx	unique=yes	definition=USING btree (setup_admin) WHERE setup_admin	valid=yes
 index	arr_brought.arr_brought_movie	unique=no	definition=USING btree (movie_id) WHERE (movie_id IS NOT NULL)	valid=yes
@@ -3002,12 +3005,14 @@ trigger	meta_external_id.movie_follows_title_merge	timing=after	events=update	co
 trigger	meta_external_id.request_follows_title_merge	timing=after	events=update	columns=title_id	level=row	function=request_follow_title_merge	arguments=	when=	enabled=yes
 trigger	meta_external_id.series_follows_title_merge	timing=after	events=update	columns=title_id	level=row	function=series_follow_title_merge	arguments=	when=	enabled=yes
 trigger	meta_season.meta_season_takes_default_source	timing=before	events=insert	columns=	level=row	function=meta_default_source	arguments=	when=	enabled=yes
+trigger	movie.movie_stamps_wanted_at	timing=before	events=update	columns=monitored	level=row	function=stamp_wanted_at	arguments=	when=(new.monitored AND (NOT old.monitored))	enabled=yes
 trigger	quality_profile.quality_profile_guarded	timing=before	events=update, delete	columns=	level=row	function=quality_profile_guard	arguments=	when=	enabled=yes
 trigger	quality_profile.quality_profile_kept	timing=before	events=truncate	columns=	level=statement	function=quality_profile_no_truncate	arguments=	when=	enabled=yes
 trigger	request.request_closes_when_removed	timing=before	events=update	columns=	level=row	function=request_title_removed	arguments=	when=((old.decision = 'approved'::text) AND (new.decision = 'approved'::text) AND (old.added_at IS NOT NULL) AND (((old.movie_id IS NOT NULL) AND (new.movie_id IS NULL)) OR ((old.series_id IS NOT NULL) AND (new.series_id IS NULL))))	enabled=yes
 trigger	request.request_decision_closes_seasons	timing=after	events=update	columns=	level=row	function=request_decided	arguments=	when=(new.decision IS DISTINCT FROM old.decision)	enabled=yes
 trigger	series.series_takes_default_source	timing=before	events=insert	columns=	level=row	function=series_default_source	arguments=	when=	enabled=yes
 trigger	series_episode.series_episode_remembers	timing=after	events=insert, update	columns=source, provider_id, season_number, number, gone_at	level=row	function=series_episode_remember	arguments=	when=	enabled=yes
+trigger	series_episode.series_episode_stamps_wanted_at	timing=before	events=update	columns=monitored	level=row	function=stamp_wanted_at	arguments=	when=(new.monitored AND (NOT old.monitored))	enabled=yes
 trigger	series_episode.series_episode_takes_default_source	timing=before	events=insert	columns=	level=row	function=series_episode_default_source	arguments=	when=	enabled=yes
 trigger	series_file.series_file_stamps_source	timing=before	events=insert, update	columns=series_id	level=row	function=series_file_stamp_source	arguments=	when=	enabled=yes
 trigger	series_grab.series_grab_closes	timing=after	events=update	columns=closed_at	level=row	function=series_grab_closed	arguments=	when=((new.closed_at IS NOT NULL) AND (old.closed_at IS NULL))	enabled=yes

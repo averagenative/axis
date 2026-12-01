@@ -161,6 +161,13 @@ axis_movies_new(
 	/* The films are kept fresh, and the profiles they use are kept. */
 	axis_meta_add_reference(meta, "movies", "SELECT title_id FROM movie");
 	axis_quality_store_add_user(quality, "movie", "movies", "SELECT quality_profile_id FROM movie");
+	/* A profile saved with other waits: the films whose last search ended
+	 * "waiting" are searched again now, and then paced by the new waits (a
+	 * person's own look, "listed", is not a search that paced them). */
+	axis_quality_store_add_repacer(quality, "UPDATE movie m SET next_search_at = NULL WHERE m.quality_profile_id = "
+		"$1::bigint AND m.monitored AND m.next_search_at > now() AND (SELECT s.outcome FROM movie_search s WHERE "
+		"s.movie_id = m.id AND s.outcome IS NOT NULL AND s.outcome <> 'listed' ORDER BY s.id DESC LIMIT 1) = "
+		"'waiting'");
 	return self;
 }
 

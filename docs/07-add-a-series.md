@@ -908,6 +908,29 @@ episode or a season. A release that is numbered for an episode the
 provider does not list is never grabbed or imported for a guessed episode.
 The series page says how many releases it passed over for that reason.
 
+### Wait for a better quality, then settle
+
+A series' quality profile can wait before it takes a lower quality, for
+example 2160p at once, 1080p after 14 days and 720p after 45 days. Each
+episode waits by itself. Its days count from the later of when it became
+wanted (the series was added, or the episode's monitoring was switched on
+again) and when it aired. A season pack waits for the latest of the
+episodes it fills.
+
+While an episode waits, its row and **Wanted** say what it waits for and
+from which day each lower quality is accepted, for example "Waiting for
+2160p: 1080p is accepted from 2026-12-14." A search that found only
+releases that still wait ends **waiting**, and the episode stays wanted,
+even when a release that the profile takes now has failed. Days are counted
+in UTC, and a wait lifts at 00:00 UTC of the next day. Axis searches for the
+episode again on each of those days, and again soon when you save the
+profile with other waits or the episode's air date changes. To take a
+waiting release now, use **Grab this one** from **Manual search**.
+
+To add waits to a profile, and for what they cost while **Better
+releases** is **Never**, see
+[Wait for a better quality, then settle](04-find-and-download-a-movie.md#wait-for-a-better-quality-then-settle).
+
 ### The calendar
 
 Open **Media**, **TV**, **Calendar**. The page is titled **TV calendar**. It lists the episodes of the series
@@ -980,3 +1003,6 @@ happened to every series.
   That the lines change by themselves while the page is open is checked as
   far as the hub's event and the page's fragment; it has not been seen in a
   browser yet.
+- The waits of a quality profile for an episode, and its search on the day a
+  wait ends, have run in the tests only, with a made-up series and release
+  names.

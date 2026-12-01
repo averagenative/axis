@@ -90,7 +90,7 @@ enum
 	F_SEARCH_ID, F_SEARCH_AT, F_SEARCH_OUTCOME, F_SEARCH_TEXT, F_SEARCH_FOUND, F_SEARCH_ACCEPTED,
 	F_IMPORT_ID, F_IMPORT_STATE, F_IMPORT_REASON, F_IMPORT_TEXT,
 	F_OWN_IMPORT_ID, F_OWN_IMPORT_STATE, F_OWN_IMPORT_REASON, F_OWN_IMPORT_TEXT,
-	F_SIZE, F_COPIES, F_KEPT_BY, F_HELD, F_SEARCH_HOLD, F_KEPT_BROUGHT
+	F_SIZE, F_COPIES, F_KEPT_BY, F_HELD, F_SEARCH_HOLD, F_KEPT_BROUGHT, F_WANTED
 };
 
 /* The downloads layer's states of a download still at its client. */
@@ -140,7 +140,10 @@ static const gchar facts_select[] =
 	" (SELECT coalesce(bool_and(f.kept_how IS NOT DISTINCT FROM '" AXIS_MOVIE_KEPT_HOW_BROUGHT "'"
 	"   AND f.hand_how IS NOT DISTINCT FROM 'brought'), false)"
 	"   FROM movie_file f JOIN library_file lf ON lf.id = f.file_id"
-	"   WHERE f.movie_id = m.id AND lf.state = 'present' AND f.kept)"
+	"   WHERE f.movie_id = m.id AND lf.state = 'present' AND f.kept),"
+	/* When it became wanted, for its profile's wait (0096_profile_wait.sql:
+	 * a film from before has only when it was added). */
+	" " US("coalesce(m.wanted_at, m.added_at)")
 	" FROM movie m"
 	" JOIN meta_title t ON t.id = m.title_id"
 	" JOIN quality_profile qp ON qp.id = m.quality_profile_id"
@@ -174,10 +177,11 @@ static const gchar facts_order[] = " ORDER BY lower(t.title), t.year, m.id";
 
 typedef struct
 {
-	gboolean    usable;
-	AxisQuality cutoff;
-	gboolean    upgrades;
-	gboolean    upgrade_unknown;
+	gboolean         usable;
+	AxisQuality      cutoff;
+	gboolean         upgrades;
+	gboolean         upgrade_unknown;
+	AxisQualityWaits waits;
 } ProfileFacts;
 
 gchar *
@@ -268,12 +272,15 @@ facts_from_row(
 		profile->cutoff = profile->usable ? parsed.cutoff : AXIS_QUALITY_UNKNOWN;
 		profile->upgrades = profile->usable && parsed.upgrades;
 		profile->upgrade_unknown = profile->usable && parsed.upgrade_unknown;
+		if (profile->usable)
+			axis_quality_waits_of(&parsed, &profile->waits);
 		g_hash_table_insert(profiles, key, profile);
 	}
 	f->profile_usable = profile->usable;
 	f->profile_cutoff = profile->cutoff;
 	f->profile_upgrades = profile->upgrades;
 	f->profile_upgrade_unknown = profile->upgrade_unknown;
+	f->profile_waits = profile->waits;
 
 	f->root_id = get_int(result, row, F_ROOT_ID, 0);
 	f->root_name = get_text(result, row, F_ROOT_NAME);
@@ -289,6 +296,7 @@ facts_from_row(
 	axis_movie_availability_from_name(axis_db_result_get_text(result, row, F_AVAILABILITY), &f->availability);
 	f->added_by = get_text(result, row, F_ADDED_BY);
 	f->added_us = get_int(result, row, F_ADDED, 0);
+	f->wanted_us = get_int(result, row, F_WANTED, f->added_us);
 	f->last_search_us = get_int(result, row, F_LAST_SEARCH, 0);
 	f->next_search_us = get_int(result, row, F_NEXT_SEARCH, 0);
 	f->floor_s = get_int(result, row, F_FLOOR, 21600);

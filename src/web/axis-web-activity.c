@@ -149,6 +149,8 @@ axis_web_activity_outcome(
 		return g_strdup_printf("found %s, none acceptable under the quality profile", found);
 	if (g_strcmp0(outcome, "exhausted") == 0)
 		return g_strdup_printf("found %s, none that has not failed before", found);
+	if (g_strcmp0(outcome, "waiting") == 0)
+		return g_strdup_printf("found %s, waiting for a better quality before taking one", found);
 	if (g_strcmp0(outcome, "in_flight") == 0)
 		return g_strdup("took nothing: a grab of it is in flight");
 	*tone = AXIS_WEB_ACTIVITY_FAILED;

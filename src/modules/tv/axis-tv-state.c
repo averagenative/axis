@@ -334,6 +334,38 @@ axis_tv_episode_aired(
 	return start > 0 && start + rules->air_delay_s * G_USEC_PER_SEC <= rules->now_us;
 }
 
+gint64
+axis_tv_episode_wait_since(
+	const AxisTvEpisode *episode,
+	const AxisTvSeries  *series,
+	const AxisTvRules   *rules
+){
+	gint64 aired = 0;
+
+	/* Whatever the series' own profile waits: another profile tried on the
+	 * episode counts its own days from this. */
+	if (episode->n_files > 0 || episode->gone || !series->profile_usable)
+		return 0;
+	axis_tv_episode_aired(episode, rules, &aired);
+	return MAX(episode->wanted_us, aired);
+}
+
+gchar *
+axis_tv_episode_waiting(
+	const AxisTvEpisode *episode,
+	const AxisTvSeries  *series,
+	const AxisTvRules   *rules
+){
+	gint64 since;
+
+	if (!episode->monitored || !axis_tv_episode_aired(episode, rules, NULL))
+		return NULL;
+	since = axis_tv_episode_wait_since(episode, series, rules);
+	if (since <= 0)
+		return NULL;
+	return axis_quality_waits_text(&series->profile_waits, since, rules->now_us);
+}
+
 gboolean
 axis_tv_episode_upgradable(
 	const AxisTvEpisode *episode,
@@ -541,16 +573,20 @@ axis_tv_episode_derive_attention(
 		why = g_strdup(e->search_text != NULL ? e->search_text : "The last search failed: see Releases found by the last search.");
 	} else if (e->last_search_us > 0 && e->next_search_us > rules->now_us) {
 		g_autofree gchar *next = time_text(e->next_search_us);
+		g_autofree gchar *waiting = axis_tv_episode_waiting(e, s, rules);
 
 		state = AXIS_TV_WANTED;
-		why = g_strdup_printf("Aired on %s and not in the library.%s The next automatic search is after %s.",
-			e->air_date, g_strcmp0(e->search_outcome, "nothing_found") == 0 ? " The last search found no release." :
-			"", next);
+		why = g_strdup_printf("Aired on %s and not in the library.%s%s%s The next automatic search is after %s.",
+			e->air_date, waiting != NULL ? " " : "", waiting != NULL ? waiting : "",
+			g_strcmp0(e->search_outcome, "nothing_found") == 0 ? " The last search found no release." : "", next);
 	} else {
+		g_autofree gchar *waiting = axis_tv_episode_waiting(e, s, rules);
+
 		state = AXIS_TV_WANTED;
-		why = g_strdup_printf("Aired on %s and not in the library: %s.", e->air_date,
+		why = g_strdup_printf("Aired on %s and not in the library: %s.%s%s", e->air_date,
 			e->last_search_us > 0 ? "the next automatic search after its wait takes it again" :
-			"it is searched for by the next automatic search");
+			"it is searched for by the next automatic search", waiting != NULL ? " " : "",
+			waiting != NULL ? waiting : "");
 	}
 	/* Brought over and held: the state is what it is, and the reason says
 	 * that Axis does not search for it by itself yet (and never that a search

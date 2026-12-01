@@ -114,6 +114,23 @@ axis_quality_store_add_user(
 	const gchar      *sql
 );
 
+/**
+ * axis_quality_store_add_repacer:
+ * @sql: one UPDATE statement (no ';'), a constant of the module's own code,
+ *   whose only parameter $1 is the id of a quality_profile
+ *
+ * What a module does when a profile's definition is saved changed: it
+ * brings forward the next search of the titles that wait under the profile
+ * (its waits may be shorter now), by one set-based statement.  Run in the
+ * save's transaction.  On the main thread, before the store is used.
+ * Returns: %FALSE (and a critical) for a statement that is not of that form.
+ */
+gboolean
+axis_quality_store_add_repacer(
+	AxisQualityStore *self,
+	const gchar      *sql
+);
+
 /* The slug of the default profile for a new title: the setting, or
  * %AXIS_QUALITY_DEFAULT_SLUG while none is declared.  Any thread. */
 gchar *
