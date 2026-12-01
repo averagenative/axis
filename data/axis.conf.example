@@ -241,7 +241,9 @@ level = info
 # Whether this server converts files itself: Axis starts its own worker
 # (axis-worker, from the same installation) on this server and watches it,
 # at the lowest priority, one file at a time.  Nothing is converted until a
-# person starts a conversion, a trial, a run or a sample measurement.
+# person starts a conversion, a trial, a run or a sample measurement, and
+# the worker is not even started while conversion work waits after a start
+# (until Resume conversion work).
 # Given here (on or off), it wins over the Settings page ("Convert on this
 # server"), which then shows it and cannot change it; absent, the page
 # decides (on by default).  A server that must do no heavy work sets it off,

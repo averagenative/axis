@@ -26,16 +26,25 @@ workers** page lists it first, as **This server**.
 
 - It converts only what you start: a conversion, a trial, a conversion run
   or a sample measurement. After every restart, conversion work waits until
-  you select **Resume conversion work**.
+  you select **Resume conversion work**, and Axis starts its own worker only
+  then. At its first start, the worker tests its encoders with a few
+  one-second encodes before it takes work.
 - It runs at the lowest priority, one file at a time, with ffmpeg's threads
   capped at about half the server's processors. **Threads for conversions
   on this server** in **Settings**, in the **Conversions** card, sets the
   cap.
 - When a worker you attached is connected, has proved the file's disk and
-  is free, that worker gets the file. This server takes a file only when no
-  such worker took it within 30 seconds.
+  could take the file, this server leaves the file to it: it takes a file
+  only when no such worker took it within 30 seconds.
 - When the container was given a GPU, it uses the GPU, as a worker does.
-  See [This server's own worker](../deploy/README.md#this-servers-own-worker).
+  If you give the container a GPU later, select **Measure this worker's
+  encoders again** on the **This server** card. See
+  [This server's own worker](../deploy/README.md#this-servers-own-worker).
+- A new disk, or a new **Threads for conversions on this server**, starts it
+  again once the file it is converting is done. The card says so meanwhile.
+- If its encoder crashes, it is paused until you select **Resume this
+  worker** on its card. Axis restarts its own worker by itself at times, and
+  those restarts do not end the pause.
 
 To keep the server from heavy work, do one of these:
 
@@ -47,9 +56,10 @@ To keep the server from heavy work, do one of these:
   server does no heavy work**. This server then neither converts nor checks.
 
 The **This server** card shows its state: **Connected** while it runs,
-**Starting**, **Off** (the card says which setting turned it off),
-**Starting again** after it stopped by itself, or **Cannot start** (the card
-says why). The card has no **Revoke** button: turn the worker off with the
+**Waiting** until conversion work is resumed after a start, **Starting**,
+**Off** (the card says which setting turned it off), **Starting again** after
+it stopped by itself, **Paused** after its encoder crashed, or **Cannot
+start** (the card says why). The card has no **Revoke** button: turn the worker off with the
 setting instead.
 
 The rest of this page is about a worker on another machine.
@@ -362,6 +372,9 @@ The ones you meet most:
 | The **This server** card says **Cannot start**: "axis-worker is not installed beside axisd" | Axis looks for `axis-worker` in the folder that holds `axisd`. The image has both. In an installation of your own, install them side by side. |
 | The **This server** card says **Cannot start**: "Axis listens on ... only" | Its own worker reaches Axis over loopback. Set `AXIS_LISTEN_HOST` to `0.0.0.0` or `127.0.0.1`. |
 | The **This server** card says "Stopped by itself" and **Needs attention** says it cannot run | It stopped three times before it registered. The lines that start with "this server's worker:" in Axis's log say why, for example a data directory it cannot write. Axis keeps starting it again, at most every 5 minutes. |
+| **Needs attention** says "This server's own worker has not registered 2 minutes after Axis started it" | It runs but cannot reach Axis at the address the notice names, and keeps trying. The lines that start with "this server's worker:" in Axis's log say why. |
+| The **This server** card says **Waiting** | Conversion work waits after a start. Select **Resume conversion work** on the Conversions page. |
+| The **This server** card is **Paused**: "killed: often for memory" | The kernel killed its ffmpeg, most often at the container's memory limit. Raise the limit, then select **Resume this worker**. |
 | A conversion waits, and its page says "This server's own worker is off" | Turn **Convert on this server** on, or attach a worker. |
 | A worker speaks another protocol | Run the worker image of the same version as Axis. The guide's text names that image. |
 | **Sandbox of its ffmpeg** says a required layer is missing | The worker's kernel has no Landlock, or its container runtime refuses the Landlock calls. The card and the worker's log say which. See [The helper programs' sandbox](../deploy/README.md#the-helper-programs-sandbox). With `enforce`, the worker converts nothing until it is fixed. |
@@ -412,7 +425,9 @@ The ones you meet most:
   an Intel one), enforced. No worker in a container has run it.
 - This server's own worker is tested with the real `axis-worker` on a
   generated clip: a trial with no other worker, the settings that turn it
-  off, starting again after it is killed, a missing program, the
+  off, the hold after a start, starting again after it is killed or once its
+  job ends, a pause that its restarts keep, a missing program, the
   preference for a worker you attached, and its token kept out of its
-  command line, its environment and the logs, with the real `axisd`. It has
-  not run in a container, with a GPU, or on a real library.
+  command line, its environment, the logs and every proxy. With the real
+  `axisd`: stopped during a job, and killed. It has not run in a container,
+  with a GPU, or on a real library.

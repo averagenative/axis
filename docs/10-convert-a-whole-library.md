@@ -494,9 +494,9 @@ Axis stops a run by itself in a few cases and says why on the run page:
 - When no worker is connected, the run waits and goes on by itself when one
   is. The run page also says why this server's own worker is not taking
   the files: it is off (**Convert on this server**), this server does no
-  heavy work (**Where converted files are checked**), it is paused after its
-  encoder crashed, it is starting or starting again, or it cannot start and
-  why.
+  heavy work (**Where converted files are checked**), it waits until
+  conversion work is resumed after a start, it is paused after its encoder
+  crashed, it is starting or starting again, or it cannot start and why.
 - When a conversion ends "Not judged" (Axis changed between the encode and
   the checks), the run asks for that file again. This does not count as a
   failure.

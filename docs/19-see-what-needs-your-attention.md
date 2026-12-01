@@ -93,7 +93,7 @@ table gives the words of that link.
 | Workers are paused after their encoders crashed | Waiting for you | At once | **Open Conversion workers** |
 | Workers were refused because they run another version of Axis | Worth a look | At once | **Open Conversion workers** |
 | Workers have not been heard from | Worth a look | After about 10 minutes of silence, and not before Axis has been running for 10 minutes. A worker that is silent for more than a day is no longer shown. This server's own worker is never counted. | **Open Conversion workers** |
-| This server's own worker cannot run: its program is missing, Axis's address cannot be reached over loopback, or it stopped three times in a row before it registered | Worth a look | At once. It ends when the worker registers, or when **Convert on this server** is turned off. | **Open Conversion workers** |
+| This server's own worker cannot run: its program is missing, Axis's address cannot be reached over loopback, it stopped three times in a row before it registered, or it has not registered 2 minutes after it started | Worth a look | At once. It stays while Axis starts it again, and ends when the worker registers, or when **Convert on this server** is turned off. | **Open Conversion workers** |
 | A conversion run paused itself | Waiting for you | At once | **Open the conversion run** |
 | A conversion run is paused by a person | Worth a look | At once | **Open the conversion run** |
 | A conversion run is ready and was not started | Worth a look | 10 minutes after Axis finished the run's list | **Open the conversion run** |

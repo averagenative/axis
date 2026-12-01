@@ -135,10 +135,13 @@ already on disk** (optional). You do not need any of them to look at your librar
 
 ## Conversions on this server
 
-Axis converts nothing by itself. When you later start a conversion, a
+Axis converts no file by itself. When you later start a conversion, a
 trial or a conversion run, Axis does the encoding on this server by default,
 with a worker program of its own, at the lowest priority
 ([This server converts too](11-run-conversions-on-a-worker.md#this-server-converts-too)).
+After each start of Axis, that worker starts only when you select **Resume
+conversion work** on the Conversions page. The first time it starts, it
+tests its encoders with a few one-second encodes of a generated picture.
 While **Read-only storage** is on, nothing is converted. If this machine
 must never do heavy work, add `AXIS_CONVERT_ON_THIS_SERVER: "off"` to the
 `axis` service's environment in `compose.yaml` (the line is there, commented

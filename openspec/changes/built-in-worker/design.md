@@ -37,7 +37,8 @@ From the main loop with `g_spawn_async_with_pipes_and_fds()`, no shell, `argv` o
 
 - its own process group (a signal to `axisd`'s group, a terminal's Ctrl-C for one, does not reach it; the supervisor signals it alone);
 - `PR_SET_PDEATHSIG` with `SIGTERM`, and a check that its parent is still `axisd`: a child whose daemon was killed gives its work back and exits rather than run on;
-- the lowest CPU priority (nice 19) and the idle I/O class. Every program it starts inherits both, and the probe runner sets them again for each helper.
+- the lowest CPU priority (nice 19) and the idle I/O class. Every program it starts inherits both, and the probe runner sets them again for each helper;
+- `oom_score_adj` 1000, written to `/proc/self/oom_score_adj` (raising it needs no privilege), which its ffmpeg inherits: when a container's memory runs out, the kernel takes the child or its ffmpeg before `axisd`, which is the container's first process and holds downloads, imports and the job queue. An ffmpeg killed so pauses the worker as an encoder crash does; the worker's reason for a SIGKILL adds "killed: often for memory, such as a container's limit".
 
 GLib closes every descriptor in the child but 0, 1, 2 and the ones it is given: none of the daemon's sockets, database connections or files reach it. Standard input is `/dev/null`, standard output is discarded, and standard error is a pipe the supervisor reads.
 
@@ -47,19 +48,20 @@ Built from nothing, not inherited: the daemon's environment can hold the databas
 
 | Variable | Value |
 | --- | --- |
-| `PATH` | `/usr/local/bin:/usr/bin:/bin` |
+| `PATH` | `axisd`'s own (no secret; where it found ffmpeg), else `/usr/local/bin:/usr/bin:/bin` |
 | `HOME`, `LC_ALL` | its state folder, `C` |
 | `AXIS_WORKER_URL` | `http://127.0.0.1:PORT` (or `[::1]`), see below |
 | `AXIS_WORKER_TOKEN_FD` | `3` |
 | `AXIS_WORKER_VOLUMES` | the daemon's disks, see below |
 | `AXIS_WORKER_SCRATCH`, `AXIS_WORKER_STATE` | `<data>/this-server/scratch`, `<data>/this-server/state` |
 | `AXIS_WORKER_MAX_JOBS` | `1` |
+| `AXIS_WORKER_BUILT_IN` | `true`: its words say that only a Resume ends a pause after an encoder crash |
 | `AXIS_WORKER_FFMPEG_THREADS` | the setting, or half the processors (at least 1) |
 | `AXIS_WORKER_SANDBOX` | the daemon's `sandbox.mode` |
 | `AXIS_WORKER_LOG_LEVEL` | the daemon's log level |
 | passed on when `axisd` has them | `AXIS_WORKER_ENCODER_FAMILIES`, `AXIS_WORKER_DECODE_ON_GPU`, `AXIS_WORKER_FFMPEG`, `AXIS_WORKER_FFPROBE`, `AXIS_CORE_DUMPS`, and the sanitizers' `ASAN_OPTIONS`, `UBSAN_OPTIONS`, `LSAN_OPTIONS` |
 
-The four worker options passed on are what decision 4 means by "what workers already read": the GPU reaches the child as it reaches `axisd` (the container's devices), the worker measures its encoders at start and uses what works, and a person who wants it on the GPU only, or decoding there too, says so with the worker's own variables on the `axis` service. The worker's ffmpeg gets its own minimal environment from the probe runner, as on any worker.
+The four worker options passed on are what decision 4 means by "what workers already read": the GPU reaches the child as it reaches `axisd` (the container's devices), the worker measures its encoders and uses what works, and a person who wants it on the GPU only, or decoding there too, says so with the worker's own variables on the `axis` service. The measurement is kept in the state folder by ffmpeg build, families and whether the sandbox is off (best effort and enforce apply the same layers where the machine has them, and keep the file name it always had), so it is made at the first start and again only when one of those changes: a GPU given to the container later is used once a person selects **Measure this worker's encoders again**. The worker's ffmpeg gets its own minimal environment from the probe runner, as on any worker.
 
 ### The token
 
@@ -69,21 +71,21 @@ At each start the supervisor makes a new token (`axis_random_token()`, 32 random
 - the descriptor is closed once read, and every other helper (`axisd`'s ffprobe and yt-dlp, the worker's ffmpeg) is started with descriptors closed anyway; the pipe is close-on-exec in `axisd` from the moment it is made, so a helper `axisd` starts on another thread at that moment does not get it;
 - the database never holds it: the built-in row's `token_hash` is the hash of random bytes nobody knows, made once, and the store's entry is replaced in memory at each start;
 - while the child does not run (off, stopped, between restarts) its entry is marked revoked in memory, so a token of a child that ended is refused at once;
-- the worker API refuses a request with it from an address that is not loopback (`403`, "this server's own worker answers on this machine only"): the client address is the one the auth middleware works out, so a request forwarded by a trusted proxy is judged by the address it was forwarded for.
+- the worker API refuses a request with it (`403`, "this server's own worker answers on this machine only") unless the connection's own address (the peer, not the client address the auth works out through trusted proxies) is loopback and the request carries no `X-Forwarded-For` or `Forwarded` header. The child sends neither; a proxy on this machine, trusted or not, adds one, so what it forwards from elsewhere is never taken for this machine's own worker. Loopback is shared by a pod's containers and, with host networking, by the host's processes: one of them holding `NET_RAW` could read the token on the wire (plain http over loopback). The examples drop every capability.
 
-Both programs are not dumpable unless `AXIS_CORE_DUMPS=1`, so another process of the same user (a helper without Landlock among them) cannot read the token from either one's memory.
+Both programs are not dumpable unless `AXIS_CORE_DUMPS=1`, so another process of the same user (a helper without Landlock among them) cannot read the token from either one's memory. The worker makes itself so first in `main()`, before its configuration (and so its token) is read.
 
 Considered and not taken: a file in the data directory (it would exist on disk, however briefly, and a crash between write and unlink would leave it); `argv` or the environment (readable by the user's other processes, and copied into crash reports and `ps`); a socket pair carrying the whole API (the worker's HTTP client would need a transport of its own, a second code path for one worker).
 
 ### The address
 
-The child reaches the daemon's own listener: `127.0.0.1` when `axisd` listens on `0.0.0.0` or a loopback address, `[::1]` for `::` or `::1`, `localhost` as given. When `axisd` listens only on another address (`AXIS_LISTEN_HOST=192.0.2.10`), loopback does not reach it, and the child would need plain http to an address that is not loopback: it is not started, and the state says to listen on `0.0.0.0` or a loopback address too. The image listens on `0.0.0.0`.
+The child reaches the daemon's own listener: `127.0.0.1` when `axisd` listens on `0.0.0.0`, `[::1]` for `::`, a loopback address itself (`127.0.0.5` is not reached at `127.0.0.1`), `localhost` as given. When `axisd` listens only on another address (`AXIS_LISTEN_HOST=192.0.2.10`), loopback does not reach it, and the child would need plain http to an address that is not loopback: it is not started, and the state says to listen on `0.0.0.0` or a loopback address too. The image listens on `0.0.0.0`.
 
 ### The disks
 
 `AXIS_WORKER_VOLUMES` is the path of every disk the daemon knows that has a marker, whatever its state now: a disk that is offline is not proved, and the worker proves it again at each check (every minute), so one that comes back is used without a restart. A disk without a marker yet is left out (no worker can prove it). A path with a comma in it (the variable's separator) is left out and logged. The worker proves each path by its marker as any worker does, so the built-in one is offered only the disks it proved, at the daemon's paths, with the daemon's file identities.
 
-When a disk is added, removed or moved, or gets its marker, the set of paths changes, and the supervisor restarts the child: it gives back what it was converting (unspent) and registers again with the new list.
+When a disk is added, removed or moved, or gets its marker, the set of paths changes (compared as a sorted set: a disk renamed changes nothing), and the supervisor restarts the child to register again with the new list, but not in the middle of a job: see "Starting again for what changed" below.
 
 ### Scratch and state
 
@@ -99,27 +101,36 @@ The child's standard error is a pipe the supervisor reads on the main loop, a li
 | --- | --- | --- |
 | Off by the setting | `convert.on_this_server` is off (or given off) | none |
 | Off: no heavy work | `convert.checks_where` is `worker_only` | none |
-| Cannot start | no program beside `axisd`, it cannot be run, the listen address is not reachable, or its folders cannot be made | none; tried again when a setting changes |
+| Waiting | conversion work is held since the daemon started (`convert.wait_after_start`), until a person resumes it | none: not even its measurement |
+| Cannot start | no program beside `axisd`, it cannot be run, the listen address is not reachable, or its folders cannot be made | none; tried again when a setting changes and at each check of the disks |
 | Starting | spawned, not registered yet | runs |
 | Running | registered | runs |
-| Stopping | asked to stop (a setting, a new disk list, a new thread cap or sandbox mode, the daemon's stop) | SIGTERM sent; it gives its jobs back and exits |
+| Stopping | asked to stop (a setting, a new disk list, a new thread cap or sandbox mode once it holds no job, the daemon's stop) | SIGTERM sent, it gives its jobs back and exits; SIGKILL for one that has not registered (it holds no job, and a measurement would run on) |
 | Waiting to start again | it exited by itself | none; started again after the back-off |
 
-It runs only in the daemon that serves: `axisd` makes the supervisor once its database is ready and holds the lock, and a standby daemon starts none until it takes over. While the daemon has lost its lock for a moment, the child keeps running and its requests are refused (503) as any worker's are.
+It runs only in the daemon that serves: `axisd` makes the supervisor once its database is ready and holds the lock, and a standby daemon starts none until it takes over. While the daemon has lost its lock for a moment, the child keeps running and its requests are refused (503) as any worker's are. So the one built-in row belongs to the lock holder: its disks and capabilities are written again when the holder's child registers. Two daemons on different machines that share a data directory share the kept measurement too (it is keyed by ffmpeg build, families and sandbox, not by machine); a known limit, said in the deployment notes.
 
-**Back-off.** A child that exits by itself (any status, any signal) is started again after 5 seconds, then 10, 20 and so on to 5 minutes; one that ran for 10 minutes since its last start resets the delay. A start that fails before a child exists (no program, the address, its folder, the spawn itself) is "Cannot start", said once in the log and tried again when a setting or a disk changes, not on a timer. Each restart is logged with the status and the delay.
+**The hold after a start.** While conversion work is held since the daemon started (`axis_conversions_is_held()`, the hold `convert.wait_after_start` puts on), the supervisor starts no child, so no test encode runs either: the hold's promise ("nothing is encoded, checked or sample-measured for conversions, here or on a worker, until an administrator presses Resume conversion work") holds for the start measurement, and a machine whose GPU test encode hangs the host does not loop through it at every boot. The resume reaches the supervisor (`axis_worker_builtin_note_resumed()`, from the page's thread to the main loop) and the child starts. A person's **Measure this worker's encoders again** is a job like any other.
 
-**The notice.** "This server's own worker cannot run" (`worker.built_in`, Worth a look), at once when it cannot start at all (no program, the address), and after 3 exits in a row without a registration in between (it starts and dies, as a broken ffmpeg or a scratch folder it may not write make it do). It names the reason the Workers page gives, and links there. It ends when the child registers, or when a setting turns it off. It is a source of its own in the workers' notices, read from the supervisor's state under a lock (the notices are read on a thread).
+**Back-off.** A child that exits by itself (any status, any signal) is started again after 5 seconds, then 10, 20 and so on to 5 minutes; one that ran for 10 minutes since its last start resets the delay. A start that fails before a child exists (no program, the address, its folder, the spawn itself) is "Cannot start", said once in the log and tried again when a setting changes and at each check of the disks (the storage's listener fires after every check, about every minute), and when the daemon restarts. Each restart is logged with the status and the delay.
 
-**Stopping.** A setting that turns it off sends SIGTERM and does not wait: the worker kills its encoder, gives its job back unspent (a `fail` with "stopping") and exits. When the daemon stops, the supervisor stops the child first, while the listener and the worker API still answer, so that the give-back is heard, and waits for it for at most 20 seconds, then kills it (its lease then lapses and the job is taken back by the sweep). The examples give `axisd` 45 seconds to stop, of which the job queue's grace takes 30.
+**Starting again for what changed.** A new set of disk paths, thread cap or `sandbox.mode` needs a new child (the worker reads them at start). A child that has not registered holds no job and is started again at once. One that has registered is started again only once it holds no job: the supervisor asks the worker API (`axis_worker_api_holds_work()`: a lease of this daemon, or a claim on its way) and, while it holds one, has the API give it no new job (`axis_worker_api_set_built_in_drain()`) and looks again every second. So an encode that takes hours at nice 19 is not thrown away for a disk being added; the card says "It is started again for the new list of disks once the job it holds ends". A change back to what it was started with ends the wait. An off switch stops it at once.
 
-**An encoder crash.** The worker pauses itself as any worker does, and the daemon holds it paused; the card says so and offers **Resume this worker**. A restart of the child also ends the pause (the pause lives in the worker's process), as it does for any worker restarted by a person: turning the setting off and on is such a restart.
+**The notice.** "This server's own worker cannot run" (`worker.built_in`, Worth a look), at once when it cannot start at all (no program, the address), and from 3 exits in a row without a registration in between (it starts and dies, as a broken ffmpeg or a scratch folder it may not write make it do): this one stays, with its time, through the starts after them (Starting again, Starting), until a child registers. Also when a child has not registered 2 minutes after its start (it retries for ever when it cannot reach the daemon: a firewall rule on `lo`, a refusal): that one names the address and points at the relayed log lines. It names the reason the Workers page gives, and links there. It ends when the child registers, or when a setting turns it off. It is a source of its own in the workers' notices, read from the supervisor's state under a lock (the notices are read on a thread).
+
+**Stopping.** A setting that turns it off sends SIGTERM and does not wait: the worker kills its encoder, gives its job back unspent (a `fail` with "stopping") and exits. A child that has not registered gets SIGKILL instead: it holds no job, and one that is measuring its encoders would otherwise finish a test encode (the worker waits up to 60 seconds for that thread); its ffmpeg dies with it by its own parent-death signal.
+
+When the daemon stops, the gate first lets only the worker API through (a phase "stopping": pages, the portal and `/readyz` answer 503, `/livez` 200), the job queue starts its stop (`axis_job_queue_stop_begin()`: no claim, its jobs told to stop, its grace period counted from now), and then the supervisor stops the child while the listener and the worker API still answer, so that the give-back is heard. It waits for it at most 10 seconds, then kills it and waits at most 5 more (its lease then lapses and the job is taken back by the sweep). The job queue's stop then waits for what is left of its 30 seconds. So the child's stop runs within the job queue's grace instead of before it, and the whole stop takes about what it took before the child existed, within the examples' 45 seconds. A lost lock during that time does not reopen the gate, and a lock regained does not resume the job queue.
+
+**An encoder crash.** The worker pauses itself as any worker does, and the daemon holds it paused; the card says so and offers **Resume this worker**. For a worker of a person, a restart also ends the pause, since a person restarted it. This server's own worker is restarted by the daemon itself (a disk, a setting, an exit, the daemon's own start), which no person decided, so its registration does not clear the row's pause: only **Resume this worker** does. A new child takes no work meanwhile, since the daemon answers its every claim with the pause. Its words say so (`AXIS_WORKER_BUILT_IN`), on the card and in the job's error.
 
 ## The worker API
 
 `axis_worker_api_set_built_in(api, id)` names the built-in worker's row once it is known. For that worker:
 
-- **Loopback only.** A request from an address that is not loopback is refused (403) before it is read.
+- **Loopback only.** A request whose connection does not come from loopback, or that carries a forwarding header, is refused (403) before it is read.
+- **Its pause kept.** Its registration leaves `paused_at`, `paused_job` and `paused_reason` as they were.
+- **Its claims held** while a restart waits for it to be idle (above).
 - **No DVD assembly.** `disc.assemble` is removed from its claim's kinds (decision 6), and from the kinds it is written down as taking (`worker.kinds`), which an import of a DVD counts to know whether a worker would assemble its title: an import never waits for this server's own worker.
 - **Preference** (below).
 
@@ -129,7 +140,7 @@ Everything else is as for any worker: it registers, its capabilities are stored 
 
 The built-in worker does not take a job while a connected worker of a person could take it, until the job has been ready for `AXIS_WORKER_BUILT_IN_DEFER_S` (30) seconds. In the claim's SQL, for the built-in worker only (`AxisJobRemoteFilter.defer_s > 0`), a job is passed over when both hold:
 
-- it has been ready for less than 30 seconds: `greatest(run_at, floor) > now() - 30 s`, where `floor` is the moment conversion work was last resumed after a restart (the hold), passed in by the API, since jobs held since the start become ready all at once then though their `run_at` is old;
+- it has been ready for less than 30 seconds: `greatest(run_at, floor) > now() - 30 s`, where `floor` is the moment conversion work was last resumed after a restart (the hold), since jobs held since the start become ready all at once then though their `run_at` is old. The API keeps the resume as a monotonic time and passes its age (`AxisJobRemoteFilter.defer_floor_age_s`), so the floor is `now() - age` by the database's clock alone, and a daemon whose clock is off does not change the wait;
 - some other worker could take it: not the built-in one, not revoked, not paused, of the daemon's protocol, registered, heard from in the last 60 seconds, listed the job's kind in its last claim (or has not claimed yet), has registered every disk the job needs, is not turned away by the job's `requires.worker` or a current `requires.prefer_not`, and has the encoder the job needs usable (with 10 bits where needed).
 
 A worker of a person polls every 5 seconds, so a free one takes the job within the 30 seconds; a busy one leaves it to the built-in worker after them. Preference, not exclusion: with a run of two files at once on one remote worker and the built-in one, each takes a file.
@@ -141,15 +152,17 @@ True preference, considered: the daemon would offer the job to the built-in work
 | Setting | Default | |
 | --- | --- | --- |
 | **Convert on this server** (`convert.on_this_server`) | on | Off: the built-in worker is not started (and is stopped). `AXIS_CONVERT_ON_THIS_SERVER` or `[convert] on_this_server` in the configuration file give it from the deployment, and the page then shows it as given and does not change it. |
-| **Threads for conversions on this server** (`convert.on_this_server_threads`) | 0 | Each of ffmpeg's decoder, filters and software encoder uses at most this many threads in the built-in worker's conversions and checks; 0 is about half the processors. A change restarts the child. |
+| **Threads for conversions on this server** (`convert.on_this_server_threads`) | 0 | Each of ffmpeg's decoder, filters and software encoder uses at most this many threads in the built-in worker's conversions and checks; 0 is half the processors this process may use: its affinity (`g_get_num_processors()`), and the tightest cgroup v2 CPU quota (`cpu.max`) on the way from its cgroup to the root, so a container limited to 2 processors on a 32-core host gets 1, not 16 (each thread costs memory). A change restarts the child once it holds no job. |
 
 `axis_settings_give()` gave secrets only (the providers' keys). A setting may now be flagged `AXIS_SETTING_DEPLOYMENT` to be given too; the Settings page shows such a given value (On or Off) and that it cannot be changed there, as it does a given secret. `convert.on_this_server` is the only such setting so far. A deployment that must never convert on the server sets `AXIS_CONVERT_ON_THIS_SERVER=false`, or `convert.checks_where` to `worker_only`, which also keeps the checks off it.
 
-`sandbox.mode` changing restarts the child too (the worker takes its mode at start).
+`sandbox.mode` changing restarts the child too (the worker takes its mode at start), once it holds no job; a change to or from `off` has the new child measure its encoders again, as the kept measurement is keyed by it.
 
 ## The table
 
 Migration 0099 adds `worker.built_in boolean NOT NULL DEFAULT false` and a unique index on it where it is true: at most one built-in row. A column with a constant default is a change of the catalogue only, safe on a live database. At each start `axisd` makes the row if there is none, named `this-server`, or `this-server-2` and so on when a person named a worker so before this change, with a `token_hash` of random bytes and `created_by` "Axis". The row is never revoked (`axis_worker_store_revoke()` refuses it) and is shown as **This server**; its name appears as a detail and in job holders (`worker:this-server`) and capabilities (`worker-this-server`), as any worker's.
+
+Going back to a release before 0099 means restoring a backup taken before it: an older daemon refuses a database that a newer one migrated (`src/db/axis-db-migrate.c`), as for every migration. Were that refusal ever relaxed, the column would be harmless to an older daemon, which would only show a worker it cannot start.
 
 ## The pages
 
@@ -169,10 +182,13 @@ The image already holds `axis-worker` beside `axisd`, and ffmpeg. With the built
 - **Processes.** The child and its ffmpeg are within the service's `pids_limit` (512 in the examples).
 - **CPU.** The child runs at the lowest priority with half the processors' threads; a CPU limit on the container caps the whole, as for a worker container.
 - **GPU.** Give the `axis` service the render node or the NVIDIA device as the worker examples do; the child measures and uses it.
-- **Stop.** `stop_grace_period: 45s` covers the child's give-back (it is told first) and the job queue's 30 seconds.
+- **Stop.** `stop_grace_period: 45s` covers the child's give-back (at most 15 seconds, within the job queue's 30) and the job queue's 30 seconds.
+- **Memory.** The child and its ffmpeg have `oom_score_adj` 1000, so at the container's limit the kernel takes them, not `axisd`.
 - **The separate worker service** in the Compose example stays (a profile): it is still the way to convert on the same machine as another user, with other limits, or with a GPU given to the worker alone. With both, the separate one is preferred.
 
-`axisd` is the container's first process (exec form). A worker that is killed (by the supervisor after 20 seconds at stop, or by the kernel) while ffmpeg runs leaves ffmpeg to die by its parent-death signal, and its exit is then reported to `axisd` as the first process, which reaps only the processes it started: the ended ffmpeg stays as a zombie entry until `axisd` exits. Known limit; `init: true` in Compose (or `--init`) adds a process that reaps them.
+`axisd` is the container's first process (exec form) unless an init runs first. A worker that is killed (by the supervisor 10 seconds into a stop, or by the kernel) while ffmpeg runs leaves ffmpeg to die by its parent-death signal, and its exit is then reported to the container's first process. `axisd` as that process reaps only the processes it started, so the ended ffmpeg would stay as a zombie entry until `axisd` exits. The Compose example sets `init: true` on the `axis` service, so that the runtime's init is the first process and reaps them (`--init` for `docker run` and `podman run`). Kubernetes has no such option for a container, and `shareProcessNamespace` is not wanted (it shows `axisd`'s processes, and their environment, to the pod's other containers): there the zombies stay until `axisd` exits. They need a worker killed during an encode, and hold no memory.
+
+Considered and not taken: `PR_SET_CHILD_SUBREAPER` in `axisd`, with `axisd` reaping the orphans it is given. When `axisd` is the first process it is their reaper already; the subreaper only matters under an init, which reaps them anyway, and would take that work from it. And `axisd` cannot reap a child it did not start without `waitpid(-1)` or a scan of `/proc`, either of which can take the status of a child GLib waits for (a child watch, `g_spawn_sync()`, a probe's own `waitpid()`), which a GLib program must not do.
 
 ## Not changed
 
@@ -189,14 +205,22 @@ The image already holds `axis-worker` beside `axisd`, and ffmpeg. With the built
 | `/worker/builtin/converts` | a conversion completes with no worker of a person: the supervisor starts the child, it registers as `this-server` with the disk proved, encodes, and the daemon checks and places the result |
 | `/worker/builtin/off-by-setting` | off: no child; turned on: it starts and registers; turned off during a job: the job is given back unspent and the child exits |
 | `/worker/builtin/worker-only` | with `worker_only` the child is never started, the setting on; turned back to `server`, it starts |
-| `/worker/builtin/restart-backoff` | the child killed with SIGKILL is started again after the back-off, the delay doubles, and three exits without a registration raise the notice, which ends when it registers |
+| `/worker/builtin/restart-backoff` | the child killed with SIGKILL is started again after the back-off, the delay doubles, and three exits without a registration raise the notice, which stays with its time while it is started again and ends when it registers |
+| `/worker/builtin/held` | with conversion work held after a start and no kept measurement, no child and no ffmpeg; resumed, it starts and measures; `worker_only` then kills it at once, its ffmpeg with it |
+| `/worker/builtin/paused-kept` | paused, a restart for a new thread cap keeps the pause: it registers and takes nothing until **Resume this worker** |
+| `/worker/builtin/disk-added` | a disk added while it holds a job: not started again until the job ends (the card says so), then started again with the disk; the job done once |
+| `/worker/builtin/register-overdue` | a child that never registers raises the notice naming the address; turned off, it is killed at once |
+| `/worker/builtin/kill-after-wait` | a registered child that ignores SIGTERM is killed after the stop's wait |
+| `/worker/builtin/cgroup-cpus` | the default thread cap's CPU quota from a cgroup tree |
+| `/worker/builtin/daemon-stops-mid-job` | the real `axisd` stopped while its worker holds a job: the job is given back unspent, the child and its ffmpeg are gone, and the stop takes less than 40 seconds |
+| `/worker/builtin/parent-death` | the real `axisd`'s worker runs in its own process group with `oom_score_adj` 1000 and nice 19; `axisd` killed with SIGKILL, the worker exits |
 | `/worker/builtin/missing` | no `axis-worker` beside the program: not started, the reason on the Workers page and in the notice |
 | `/worker/builtin/token-hidden` | the real `axisd` with the built-in worker on: no token-shaped string in the child's `cmdline` or `environ`, in either log, or in the data directory works as a token (the search itself shown to find a token); the command line is the program alone and the environment holds a descriptor's number and none of axisd's secrets; stopped, axisd stops its worker first |
-| `/worker/builtin/loopback-only` | the built-in worker's token from an address that is not loopback (a trusted proxy's forwarded address) is refused |
-| `/worker/builtin/preference` | with a connected worker of a person that proved the disk, the built-in worker's claim passes a fresh job over and takes it once the job has waited; with that worker busy or gone, the built-in one takes it; never `disc.assemble` |
+| `/worker/builtin/loopback-only` | the built-in worker's token from an address that is not loopback (a trusted proxy's forwarded address), through a trusted proxy on this machine (`X-Forwarded-For` or `Forwarded`), or through a proxy on this machine that is not trusted, is refused; straight from loopback it is accepted; never `disc.assemble` |
+| `/worker/builtin/preference` | with a connected worker of a person that proved the disk, the built-in worker's claim passes a fresh job over and takes it once the job has waited, or once the floor (an age by the database's clock) has passed; with that worker paused, gone, of other kinds, turned away or without the encoder or the disk, the built-in one takes it; through the API, the built-in worker's claim gets nothing and the person's takes the job |
 | `/worker/builtin/token-fd` | the worker reads its token from a descriptor and closes it (its peer sees the end), refuses it given twice, a descriptor that is not open, and one that holds no token |
 | `/worker/builtin/page` | the Workers page shows "This server" first with its state and no Revoke button, and revoking it by its route is refused |
-| `/worker/builtin/url` | the loopback address for each listen address, and none for another address |
+| `/worker/builtin/url` | the loopback address for each listen address (a loopback address itself), and none for another address |
 | `/worker/builtin/given` | `AXIS_CONVERT_ON_THIS_SERVER` read and refused, and given to the setting, which then cannot be set |
 
 Beside it: `/conversion-runs/wait/no-worker-says-why` (`test-conversion-runs`), a run waiting for a worker that says this server's own is off, and then that it is paused; `/settings/deployment-given` (`test-web-settings`), a setting the deployment gives shown with its value, without a field, a submission refused.

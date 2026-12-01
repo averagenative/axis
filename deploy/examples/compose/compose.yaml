@@ -41,6 +41,10 @@ services:
       # or on a mounted disk.  Do it for every service, not just one.
       # - label=disable
     pids_limit: 512
+    # A small init process is the first process, not axisd: it reaps the
+    # ffmpeg that Axis's own worker leaves when it is killed during an encode
+    # (../../README.md, "Processes in the container").
+    init: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=64m,mode=1777
 
@@ -65,8 +69,9 @@ services:
       # AXIS_TVDB_KEY_FILE: /run/secrets/axis_tvdb_key
       # Axis converts on this server itself when you start a conversion: it
       # runs its own worker (axis-worker from this image) at the lowest
-      # priority, its files in axis-data (../../README.md, "This server's own
-      # worker").  On a server that must do no heavy work, uncomment:
+      # priority, its files in axis-data, once conversion work is resumed
+      # after each start (../../README.md, "This server's own worker").  On a
+      # server that must do no heavy work, uncomment:
       # AXIS_CONVERT_ON_THIS_SERVER: "off"
     secrets:
       - axis_database_url
@@ -109,8 +114,9 @@ services:
 
   # axis-worker, from the same image, doing the encoding work axisd gives
   # it.  axis converts by itself already (its own worker, above); this one
-  # is for a worker with other limits or a GPU of its own, and is preferred
-  # when it is free.  It shares axis's network namespace, so it reaches axisd
+  # is for a worker with other limits or a GPU of its own, and axis's own
+  # worker leaves a file it can take to it for 30 seconds.  It shares axis's
+  # network namespace, so it reaches axisd
   # on 127.0.0.1, which is this container pair's own loopback: the token
   # never crosses a network, and plain http is allowed only for that.
   worker:

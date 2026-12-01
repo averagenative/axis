@@ -47,3 +47,23 @@
 - [x] 8.1 `docs/10-convert-a-whole-library.md`, `docs/11-run-conversions-on-a-worker.md`, `docs/01-install-and-look-read-only.md`
 - [x] 8.2 `deploy/README.md`, the Compose and Kubernetes examples' notes, `data/axis.conf.example`
 - [x] 8.3 `openspec/project.md`: the decision, the binaries, the capability, the known limits
+
+## 9. Put right from the review (2026-12-01)
+
+- [x] 9.1 Its registration keeps the row's pause; only a person's Resume ends it; its words (`AXIS_WORKER_BUILT_IN`) and the card's say so
+- [x] 9.2 No child while conversion work is held after a start, not even to measure; a resume starts it; a child that has not registered is killed at once when turned off or when the daemon stops
+- [x] 9.3 The daemon's stop: the gate serves only the worker API, the job queue's stop begins (`axis_job_queue_stop_begin()`), then the child (10 s, then SIGKILL), all within the job queue's grace
+- [x] 9.4 The token only from a loopback peer with no forwarding header
+- [x] 9.5 A restart for a new disk, thread cap or sandbox mode waits until it holds no job (the API's leases, its claims held meanwhile); the disks compared as a set
+- [x] 9.6 A loopback listen address used as it is; the notice when a child has not registered in 2 minutes
+- [x] 9.7 The notice for exits in a row kept, with its time, until a registration
+- [x] 9.8 The worker not dumpable before it reads its token
+- [x] 9.9 `oom_score_adj` 1000 for the child and its ffmpeg; a SIGKILL's reason names memory
+- [x] 9.10 systemd's `KillMode=mixed` in the deployment notes
+- [x] 9.11 The default thread cap from the cgroup's CPU quota
+- [x] 9.12 The deferral's floor as an age, by the database's clock
+- [x] 9.13 The standby pair: only the lock holder runs one; written down
+- [x] 9.14 `on_resume` cleared at stop; the daemon's `PATH` passed on; the kept measurement keyed by the sandbox on or off
+- [x] 9.15 `init: true` on the Compose example's `axis` service; Kubernetes' zombies written down (no `shareProcessNamespace`)
+- [x] 9.16 Tests: held, paused-kept, disk-added, register-overdue, kill-after-wait, cgroup-cpus, daemon-stops-mid-job, parent-death; local proxies in loopback-only; the API's deferral in preference; the notice through restarts; the URL of a loopback address
+- [x] 9.17 The untrue sentences of the documents and this design

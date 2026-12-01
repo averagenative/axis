@@ -84,6 +84,7 @@ Open **Activity**, then **Imports**. An import that waits says why under
 | The worker has the badge **Not heard from** | The worker called before, and has not been heard from recently. | [Run conversions on a worker](11-run-conversions-on-a-worker.md#what-can-go-wrong) |
 | The worker has the badge **Paused** | Its encoder crashed. It takes no more work until you select **Resume this worker**. | [Run conversions on a worker](11-run-conversions-on-a-worker.md#what-can-go-wrong) |
 | The **This server** card has the badge **Cannot start** or **Starting again** | Axis cannot start its own worker, or it keeps stopping. The card says why. | [Run conversions on a worker](11-run-conversions-on-a-worker.md#what-can-go-wrong) |
+| The **This server** card has the badge **Waiting** | Conversion work waits after a start; its worker starts when you select **Resume conversion work**. | [This server converts too](11-run-conversions-on-a-worker.md#this-server-converts-too) |
 | A disk of the worker is **Not proved** | The worker did not find the disk's `.axis-volume` marker where it was told the disk is. | [Run conversions on a worker](11-run-conversions-on-a-worker.md#what-can-go-wrong) |
 
 ## YouTube cannot run
