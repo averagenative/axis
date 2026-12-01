@@ -122,26 +122,6 @@ axis_import_disc_choose(
 	GError      **error
 );
 
-/**
- * axis_import_disc_here:
- *
- * A person asks for the import's titles that wait to be assembled on this
- * server.  Refused (AXIS_IMPORT_ERROR_REFUSED) when convert.checks_where is
- * worker_only, or when nothing waits.  The import's job is queued.
- */
-gboolean
-axis_import_disc_here(
-	AxisImport   *self,
-	gint64        import_id,
-	const gchar  *user,
-	GError      **error
-);
-
-/* Whether a person may ask for an assembly on this server
- * (convert.checks_where is not worker_only). */
-gboolean
-axis_import_disc_here_allowed(AxisImport *self);
-
 G_END_DECLS
 
 #endif /* AXIS_IMPORT_DISC_H */
