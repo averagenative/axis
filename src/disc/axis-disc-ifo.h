@@ -192,18 +192,27 @@ typedef struct
  * @mpeg: 1 or 2
  * @pal: 625 lines (else 525)
  * @wide: 16:9 (else 4:3)
+ * @aspect: the display aspect ratio as written (0 4:3, 3 16:9; 1 and 2 are
+ *   reserved, and ffmpeg's DVD reader takes anything but 0 for 16:9)
+ * @permitted_df: the display formats a 16:9 picture permits (0 pan-and-scan
+ *   and letterbox, 1 pan-and-scan, 2 letterbox, 3 neither)
  * @width, @height: the picture's size by the attributes
  * @n_audio, @audio, @n_subp, @subp: the set's streams' attributes
  * @pgcs: (element-type AxisDiscPgc*): the set's program chains, in order (the
  *   chain numbered 1 is @pgcs[0]); a chain that could not be read is %NULL
  * @ptts: (element-type GArray*): for each title of the set, in order, its
  *   parts (an array of AxisDiscPtt)
+ * @ptt_open_end: the parts' table gave no end (its last byte 0, as some
+ *   releases leave it): it was read to the end of the file, so its last
+ *   title's parts are counted by the disc's list of titles
  */
 typedef struct
 {
 	guint             mpeg;
 	gboolean          pal;
 	gboolean          wide;
+	guint             aspect;
+	guint             permitted_df;
 	guint             width;
 	guint             height;
 	guint             n_audio;
@@ -212,6 +221,7 @@ typedef struct
 	AxisDiscSubpAttr  subp[AXIS_DISC_MAX_SUBPICTURES];
 	GPtrArray        *pgcs;
 	GPtrArray        *ptts;
+	gboolean          ptt_open_end;
 } AxisDiscVts;
 
 void

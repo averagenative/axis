@@ -171,14 +171,37 @@ axis_test_dvd_spec_one(AxisTestDvdSpec *spec)
 /* PAL, MPEG-2, 4:3, 720 wide. */
 #define VIDEO_ATTR 0x5000
 
+guint
+axis_test_dvd_video_attr(
+	gboolean pal,
+	gboolean wide,
+	guint    size,
+	guint    df,
+	gboolean bit_rate
+){
+	/* mpeg_version 1 (MPEG-2), video_format, display_aspect_ratio (0 4:3,
+	 * 3 16:9), permitted_df; then cc1, cc2, unknown1, bit_rate,
+	 * picture_size, letterboxed, film_mode. */
+	return (1u << 14) | ((pal ? 1u : 0u) << 12) | ((wide ? 3u : 0u) << 10) | ((df & 3) << 8) |
+		((bit_rate ? 1u : 0u) << 4) | ((size & 3) << 2);
+}
+
+static guint
+video_attr(const AxisTestDvdSpec *spec)
+{
+	return spec->video_attr != 0 ? spec->video_attr : VIDEO_ATTR;
+}
+
 static void
 put_audio_attr(
 	GByteArray  *b,
 	gsize        at,
-	const gchar *language
+	const gchar *language,
+	gboolean     lpcm
 ){
-	/* AC-3, a language when there is one; 48 kHz, two channels. */
-	put8(b, at, language != NULL ? 0x04 : 0x00);
+	/* AC-3 (or LPCM, 16 bits), a language when there is one; 48 kHz, two
+	 * channels. */
+	put8(b, at, (lpcm ? 0x80 : 0x00) | (language != NULL ? 0x04 : 0x00));
 	put8(b, at + 1, 0x01);
 	if (language != NULL)
 		put_text(b, at + 2, language);
@@ -223,6 +246,22 @@ put_menus(
 	return pgc + 0xEC;
 }
 
+/* How many programs (chapters) a title has, and the cell each starts at (from
+ * 1). */
+static guint
+programs_of(const AxisTestDvdTitle *t)
+{
+	return t->programs > 0 && t->programs <= t->n_cells ? t->programs : t->n_cells;
+}
+
+static guint
+program_entry(
+	const AxisTestDvdTitle *t,
+	guint                   k
+){
+	return k * t->n_cells / programs_of(t) + 1;
+}
+
 /* ── VIDEO_TS.IFO ───────────────────────────────────────────────── */
 
 GBytes *
@@ -251,18 +290,18 @@ axis_test_dvd_vmg_bytes(const AxisTestDvdSpec *spec)
 	put32(b, 0xC4, 1);
 	put32(b, 0xC8, 3);
 	put32(b, 0xD0, 2);
-	put16(b, 0x100, VIDEO_ATTR);
+	put16(b, 0x100, video_attr(spec));
 
 	/* The titles. */
 	put16(b, tt, spec->n_titles);
-	put32(b, tt + 4, 8 + 12 * spec->n_titles - 1);
+	put32(b, tt + 4, spec->tt_last_byte_zero ? 0 : 8 + 12 * spec->n_titles - 1);
 	for (i = 0; i < spec->n_titles; i++) {
 		const AxisTestDvdTitle *t = &spec->titles[i];
 		gsize at = tt + 8 + (gsize)i * 12;
 
 		put8(b, at, t->several_pgcs ? 0x40 : 0x00);
 		put8(b, at + 1, MAX(t->angles, 1u));
-		put16(b, at + 2, t->n_cells);
+		put16(b, at + 2, programs_of(t));
 		put8(b, at + 6, 1);
 		put8(b, at + 7, i + 1);
 		put32(b, at + 8, 7);
@@ -273,10 +312,10 @@ axis_test_dvd_vmg_bytes(const AxisTestDvdSpec *spec)
 	put32(b, atrt + 4, 12 + 542 - 1);
 	put32(b, atrt + 8, 12);
 	put32(b, attributes, 541);
-	put16(b, attributes + 264, VIDEO_ATTR);
+	put16(b, attributes + 264, video_attr(spec));
 	put8(b, attributes + 267, spec->n_audio);
 	for (i = 0; i < spec->n_audio; i++)
-		put_audio_attr(b, attributes + 268 + (gsize)i * 8, spec->languages[i]);
+		put_audio_attr(b, attributes + 268 + (gsize)i * 8, spec->languages[i], spec->lpcm);
 	put8(b, attributes + 349, spec->n_subp_declared);
 	for (i = 0; i < spec->n_subp_declared; i++)
 		put_subp_attr(b, attributes + 350 + (gsize)i * 6, i);
@@ -319,10 +358,10 @@ axis_test_dvd_vts_bytes(
 	put_text(b, 0, "DVDVIDEO-VTS");
 	put8(b, 33, 0x11);
 	put32(b, 128, 1023);
-	put16(b, 0x200, VIDEO_ATTR);
+	put16(b, 0x200, video_attr(spec));
 	put8(b, 0x203, spec->n_audio);
 	for (i = 0; i < spec->n_audio; i++)
-		put_audio_attr(b, 0x204 + (gsize)i * 8, spec->languages[i]);
+		put_audio_attr(b, 0x204 + (gsize)i * 8, spec->languages[i], spec->lpcm);
 	put8(b, 0x255, spec->n_subp_declared);
 	for (i = 0; i < spec->n_subp_declared; i++)
 		put_subp_attr(b, 0x256 + (gsize)i * 6, i);
@@ -337,7 +376,7 @@ axis_test_dvd_vts_bytes(
 		const AxisTestDvdTitle *t = &spec->titles[i];
 
 		put32(b, ptt + 8 + (gsize)i * 4, (guint32)(at - ptt));
-		for (k = 0; k < t->n_cells; k++) {
+		for (k = 0; k < programs_of(t); k++) {
 			guint pgc = i + 1;
 
 			if (t->several_pgcs && k == 1)
@@ -347,7 +386,7 @@ axis_test_dvd_vts_bytes(
 			at += 4;
 		}
 	}
-	put32(b, ptt + 4, (guint32)(at - ptt - 1));
+	put32(b, ptt + 4, spec->ptt_last_byte_zero ? 0 : (guint32)(at - ptt - 1));
 
 	/* The program chains, one per title. */
 	pgcit = next_sector(at);
@@ -362,11 +401,13 @@ axis_test_dvd_vts_bytes(
 
 		put32(b, pgcit + 8 + (gsize)i * 8, (0x80u | (i + 1)) << 24);
 		put32(b, pgcit + 8 + (gsize)i * 8 + 4, (guint32)(pgc - pgcit));
-		put8(b, pgc + 2, t->n_cells);
+		put8(b, pgc + 2, programs_of(t));
 		put8(b, pgc + 3, t->n_cells);
 		put_time(b, pgc + 4, title_ms(spec, t));
 		for (k = 0; k < spec->n_audio; k++)
 			put16(b, pgc + 0x0C + (gsize)k * 2, 0x8000 | (k << 8));
+		for (k = 0; k < G_N_ELEMENTS(spec->subp_control) && k < spec->n_subp_declared; k++)
+			put32(b, pgc + 0x1C + (gsize)k * 4, spec->subp_control[k]);
 		for (k = 0; k < 16; k++)
 			put32(b, pgc + 0xA4 + (gsize)k * 4, 0x00108080 + k * 0x00100000);
 		put16(b, pgc + 0xE6, (guint)map);
@@ -376,7 +417,8 @@ axis_test_dvd_vts_bytes(
 			const AxisTestDvdCell *c = &t->cells[k];
 			gsize cp = pgc + playback + (gsize)k * 24;
 
-			put8(b, pgc + map + k, k + 1);
+			if (k < programs_of(t))
+				put8(b, pgc + map + k, program_entry(t, k));
 			put8(b, cp, t->interleaved ? 0x04 : 0x00);
 			put_time(b, cp + 4, axis_test_dvd_vobus_ms(spec->seconds, c->first_vobu, c->last_vobu));
 			put32(b, cp + 8, vobus[c->first_vobu]);
@@ -465,14 +507,18 @@ run_ffmpeg(
 	return TRUE;
 }
 
-/* The MPEG program stream of @seconds with @audio AC-3 streams. */
+/* The MPEG program stream of @seconds with @audio AC-3 (or LPCM) streams,
+ * its picture @width x @height. */
 static gchar *
 content(
-	guint  seconds,
-	guint  audio,
-	gchar **why
+	guint     seconds,
+	guint     audio,
+	gboolean  lpcm,
+	guint     width,
+	guint     height,
+	gchar   **why
 ){
-	g_autofree gchar *key = g_strdup_printf("%u-%u", seconds, audio);
+	g_autofree gchar *key = g_strdup_printf("%u-%u-%s-%ux%u", seconds, audio, lpcm ? "lpcm" : "ac3", width, height);
 	g_autofree gchar *path = NULL;
 	g_autofree gchar *video = NULL;
 	g_autofree gchar *tone1 = NULL;
@@ -491,7 +537,7 @@ content(
 	if (have != NULL)
 		return g_strdup(have);
 	path = g_strdup_printf("%s/content-%s.vob", cache_dir, key);
-	video = g_strdup_printf("testsrc2=size=720x576:rate=25:duration=%u", seconds);
+	video = g_strdup_printf("testsrc2=size=%ux%u:rate=25:duration=%u", width, height, seconds);
 	tone1 = g_strdup_printf("sine=frequency=440:duration=%u", seconds);
 	tone2 = g_strdup_printf("sine=frequency=660:duration=%u", seconds);
 	argv = g_ptr_array_new();
@@ -525,18 +571,23 @@ content(
 	g_ptr_array_add(argv, length);
 	g_ptr_array_add(argv, "-c:v");
 	g_ptr_array_add(argv, "mpeg2video");
+	/* (LPCM takes 1.5 Mb/s a stream of the 10 Mb/s a DVD carries.) */
 	g_ptr_array_add(argv, "-b:v");
-	g_ptr_array_add(argv, "4M");
+	g_ptr_array_add(argv, lpcm ? "3M" : "4M");
 	g_ptr_array_add(argv, "-maxrate");
-	g_ptr_array_add(argv, "8M");
+	g_ptr_array_add(argv, lpcm ? "5M" : "8M");
 	g_ptr_array_add(argv, "-bufsize");
 	g_ptr_array_add(argv, "1835k");
 	g_ptr_array_add(argv, "-g");
 	g_ptr_array_add(argv, "12");
 	g_ptr_array_add(argv, "-c:a");
-	g_ptr_array_add(argv, "ac3");
-	g_ptr_array_add(argv, "-b:a");
-	g_ptr_array_add(argv, "192k");
+	if (lpcm) {
+		g_ptr_array_add(argv, "pcm_s16be");
+	} else {
+		g_ptr_array_add(argv, "ac3");
+		g_ptr_array_add(argv, "-b:a");
+		g_ptr_array_add(argv, "192k");
+	}
 	g_ptr_array_add(argv, "-ar");
 	g_ptr_array_add(argv, "48000");
 	g_ptr_array_add(argv, "-ac");
@@ -573,7 +624,7 @@ axis_test_dvd_available(void)
 		available_state = -1;
 		return FALSE;
 	}
-	made = content(6, 2, &why);
+	made = content(6, 2, FALSE, 720, 576, &why);
 	if (made == NULL)
 		g_message("ffmpeg cannot make a DVD's VOB here: %s", why);
 	available_state = made != NULL ? 1 : -1;
@@ -653,7 +704,8 @@ axis_test_dvd_write(
 	guint i;
 
 	g_assert_true(axis_test_dvd_available());
-	source = content(spec->seconds, CLAMP(spec->n_audio, 1u, 2u), &why);
+	source = content(spec->seconds, CLAMP(spec->n_audio, 1u, 2u), spec->lpcm, spec->width != 0 ? spec->width : 720,
+		spec->height != 0 ? spec->height : 576, &why);
 	if (source == NULL)
 		g_error("ffmpeg could not make the VOBs: %s", why);
 	g_assert_true(g_file_get_contents(source, &data, &length, NULL));

@@ -295,6 +295,87 @@ test_ifo_variants(void)
 	}
 }
 
+/* The picture's size is the attributes' picture_size bits (libdvdread's
+ * read_video_attr(): ... bit_rate, picture_size (2), letterboxed,
+ * film_mode), whatever the bits beside them say: 720, 704, 352 and 352 at
+ * half the lines, for PAL and NTSC, 4:3 and 16:9, the bit-rate bit set or
+ * not. */
+static void
+test_ifo_picture(void)
+{
+	static const guint widths[4] = { 720, 704, 352, 352 };
+	AxisTestDvdSpec spec;
+	guint pal;
+	guint wide;
+	guint size;
+	guint rate;
+	guint df;
+
+	axis_test_dvd_spec_one(&spec);
+	for (pal = 0; pal < 2; pal++) {
+		for (wide = 0; wide < 2; wide++) {
+			for (size = 0; size < 4; size++) {
+				for (rate = 0; rate < 2; rate++) {
+					for (df = 0; df < 4; df += 3) {
+						g_autoptr(AxisDisc) disc = NULL;
+						const AxisDiscTitle *t;
+						guint lines = pal ? 576 : 480;
+
+						spec.video_attr = axis_test_dvd_video_attr(pal, wide, size, df, rate);
+						disc = read_back(&spec, NULL);
+						g_assert_cmpuint(disc->titles->len, ==, 1);
+						t = g_ptr_array_index(disc->titles, 0);
+						g_assert_cmpuint(t->pal, ==, pal);
+						g_assert_cmpuint(t->wide, ==, wide);
+						g_assert_cmpuint(t->mpeg, ==, 2);
+						g_assert_cmpuint(t->width, ==, widths[size]);
+						g_assert_cmpuint(t->height, ==, size == 3 ? lines / 2 : lines);
+					}
+				}
+			}
+		}
+	}
+}
+
+/* Title tables whose "last byte" is 0, as some releases leave it: read as
+ * libdvdread reads them (the end worked out from the number of entries),
+ * not refused as listing no title; the title's parts stop at the number of
+ * chapters the disc's list of titles gives it. */
+static void
+test_ifo_last_byte_zero(void)
+{
+	AxisTestDvdSpec spec;
+	guint n;
+	guint which;
+
+	axis_test_dvd_spec_one(&spec);
+	n = axis_test_dvd_vobus(spec.seconds);
+	spec.n_titles = 3;
+	spec.titles[1].n_cells = 1;
+	spec.titles[1].cells[0].first_vobu = 0;
+	spec.titles[1].cells[0].last_vobu = n / 2 - 1;
+	spec.titles[2] = spec.titles[0];
+	for (which = 0; which < 3; which++) {
+		g_autoptr(AxisDisc) disc = NULL;
+		const AxisDiscTitle *t;
+
+		spec.tt_last_byte_zero = which != 1;
+		spec.ptt_last_byte_zero = which != 0;
+		disc = read_back(&spec, NULL);
+		g_assert_cmpuint(disc->titles->len, ==, 3);
+		t = g_ptr_array_index(disc->titles, 0);
+		g_assert_null(t->refusal);
+		g_assert_cmpuint(t->chapters->len, ==, 2);
+		t = g_ptr_array_index(disc->titles, 1);
+		g_assert_cmpuint(t->chapters->len, ==, 1);
+		/* The last title of the table, whose parts run to its end. */
+		t = g_ptr_array_index(disc->titles, 2);
+		g_assert_null(t->refusal);
+		g_assert_cmpuint(t->chapters->len, ==, 2);
+		g_assert_cmpint(t->duration_ms, ==, 6000);
+	}
+}
+
 /* A part shorter than the disc says: the title cannot be assembled. */
 static void
 test_ifo_short_part(void)
@@ -586,8 +667,8 @@ test_folder_scrambled(void)
 }
 
 /* A damaged information file is read from its backup; with both damaged,
- * the folder says why; a missing part refuses the title; a link is not
- * used. */
+ * the folder says why; a missing part refuses the title; a link refuses the
+ * disc. */
 static void
 test_folder_damaged(void)
 {
@@ -615,8 +696,7 @@ test_folder_damaged(void)
 		g_assert_cmpuint(disc->titles->len, ==, 1);
 		g_assert_null(((AxisDiscTitle *)g_ptr_array_index(disc->titles, 0))->refusal);
 	}
-	g_assert_cmpint(g_unlink(bup), ==, 0);
-	g_assert_cmpint(symlink("VTS_01_0.IFO", bup), ==, 0);
+	g_assert_true(g_file_set_contents(bup, "DVDVIDEO-VTS damaged too", -1, NULL));
 	{
 		g_autoptr(AxisDisc) disc = read_folder(folder);
 		const AxisDiscSet *set = g_ptr_array_index(disc->sets, 0);
@@ -624,6 +704,16 @@ test_folder_damaged(void)
 		g_assert_cmpuint(disc->titles->len, ==, 0);
 		g_assert_nonnull(disc->problem);
 		g_assert_nonnull(set->problem);
+	}
+	/* The backup a link: the disc is not read at all. */
+	g_assert_cmpint(g_unlink(bup), ==, 0);
+	g_assert_cmpint(symlink("VTS_01_0.IFO", bup), ==, 0);
+	{
+		g_autoptr(AxisDisc) disc = read_folder(folder);
+
+		g_assert_cmpuint(disc->titles->len, ==, 0);
+		g_assert_cmpuint(disc->sets->len, ==, 0);
+		g_assert_nonnull(strstr(disc->problem, "VTS_01_0.BUP is a symbolic link"));
 	}
 	axis_test_storage_dir_free(scratch);
 	g_steal_pointer(&scratch);
@@ -645,6 +735,40 @@ test_folder_damaged(void)
 	g_steal_pointer(&scratch);
 }
 
+/* A file of the disc that is a symbolic link (to a part kept elsewhere, or
+ * to another of its files): the disc is refused whole, saying which, since
+ * Axis follows no link and ffmpeg's DVD reader would. */
+static void
+test_folder_link(void)
+{
+	g_autofree gchar *scratch = NULL;
+	g_autofree gchar *folder = NULL;
+	g_autofree gchar *part = NULL;
+	g_autofree gchar *elsewhere = NULL;
+	AxisTestDvdSpec spec;
+
+	if (!axis_test_dvd_available()) {
+		g_test_skip("ffmpeg cannot make a DVD's VOBs here");
+		return;
+	}
+	scratch = axis_test_storage_dir_new();
+	axis_test_dvd_spec_one(&spec);
+	folder = axis_test_dvd_write(scratch, &spec);
+	part = g_build_filename(folder, "VTS_01_2.VOB", NULL);
+	elsewhere = g_build_filename(scratch, "kept-elsewhere.vob", NULL);
+	g_assert_cmpint(g_rename(part, elsewhere), ==, 0);
+	g_assert_cmpint(symlink(elsewhere, part), ==, 0);
+	{
+		g_autoptr(AxisDisc) disc = read_folder(folder);
+
+		g_assert_cmpuint(disc->titles->len, ==, 0);
+		g_assert_nonnull(disc->problem);
+		g_assert_nonnull(strstr(disc->problem, "VTS_01_2.VOB is a symbolic link"));
+	}
+	axis_test_storage_dir_free(scratch);
+	g_steal_pointer(&scratch);
+}
+
 int
 main(
 	int    argc,
@@ -657,11 +781,14 @@ main(
 	g_test_add_func("/disc/ifo/one-title", test_ifo_one_title);
 	g_test_add_func("/disc/ifo/variants", test_ifo_variants);
 	g_test_add_func("/disc/ifo/short-part", test_ifo_short_part);
+	g_test_add_func("/disc/ifo/picture", test_ifo_picture);
+	g_test_add_func("/disc/ifo/last-byte-zero", test_ifo_last_byte_zero);
 	g_test_add_func("/disc/ifo/truncated-and-hostile", test_ifo_truncated_and_hostile);
 	g_test_add_func("/disc/ifo/lying-counts", test_ifo_lying_counts);
 	g_test_add_func("/disc/scrambled-packs", test_scrambled_packs);
 	g_test_add_func("/disc/folder", test_folder);
 	g_test_add_func("/disc/folder/scrambled", test_folder_scrambled);
 	g_test_add_func("/disc/folder/damaged", test_folder_damaged);
+	g_test_add_func("/disc/folder/link", test_folder_link);
 	return g_test_run();
 }

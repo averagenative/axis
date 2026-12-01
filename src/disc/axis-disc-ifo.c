@@ -88,16 +88,22 @@ u32_at(
 }
 
 /* The end of a table at @start whose last byte (relative) is stored at
- * @start + @at: never past the bytes given. */
+ * @start + @at: never past the bytes given.  A table that says 0 (some
+ * releases leave the field empty, and libdvdread reads them all the same)
+ * ends where @fallback says, from its start; *@open_end says so. */
 static guint64
 table_end(
 	const Bytes *b,
 	guint64      start,
-	guint64      at
+	guint64      at,
+	guint64      fallback,
+	gboolean    *open_end
 ){
 	guint64 last = u32_at(b, start + at);
-	guint64 end = start + last + 1;
+	guint64 end = last == 0 ? start + fallback : start + last + 1;
 
+	if (open_end != NULL)
+		*open_end = last == 0;
 	return MIN(end, (guint64)b->length);
 }
 
@@ -199,8 +205,10 @@ axis_disc_vmg_parse(
 		*problem = g_strdup("The disc's list of titles is not in its video manager.");
 		return FALSE;
 	}
-	end = table_end(&b, start, 4);
+	/* (libdvdread: "E-One releases don't fill this field"; the end then is
+	 * the entries'.) */
 	count = u16_at(&b, start);
+	end = table_end(&b, start, 4, 8 + (guint64)count * 12, NULL);
 	for (i = 0; i < count && vmg->n_titles < AXIS_DISC_MAX_TITLES; i++) {
 		guint64 at = start + 8 + (guint64)i * 12;
 		AxisDiscVmgTitle *t;
@@ -355,13 +363,19 @@ axis_disc_vts_parse(
 	vts->pgcs = g_ptr_array_new_with_free_func(pgc_free);
 	vts->ptts = g_ptr_array_new_with_free_func(ptts_free);
 
-	/* The picture: MPEG-1 or -2, 525 or 625 lines, 4:3 or 16:9, the size. */
+	/* The picture: MPEG-1 or -2, 525 or 625 lines, 4:3 or 16:9, the display
+	 * formats, the size (libdvdread's read_video_attr(): mpeg_version 2 bits,
+	 * video_format 2, display_aspect_ratio 2, permitted_df 2, line21_cc_1,
+	 * line21_cc_2, unknown1, bit_rate, picture_size 2, letterboxed,
+	 * film_mode). */
 	video = u16_at(&b, 0x200);
 	vts->mpeg = ((video >> 14) & 3) == 0 ? 1 : 2;
 	vts->pal = ((video >> 12) & 3) == 1;
-	vts->wide = ((video >> 10) & 3) == 3;
+	vts->aspect = (video >> 10) & 3;
+	vts->wide = vts->aspect == 3;
+	vts->permitted_df = (video >> 8) & 3;
 	vts->height = vts->pal ? 576 : 480;
-	switch ((video >> 3) & 7) {
+	switch ((video >> 2) & 3) {
 	case 0:
 		vts->width = 720;
 		break;
@@ -406,7 +420,10 @@ axis_disc_vts_parse(
 		guint64 offsets[AXIS_DISC_MAX_TITLES + 1];
 		guint n = 0;
 
-		end = table_end(&b, start, 4);
+		/* An empty last byte: read to the end of what was given (each title's
+		 * parts are bounded below, and the last one's by the disc's list of
+		 * titles, axis_disc_build()). */
+		end = table_end(&b, start, 4, (guint64)b.length, &vts->ptt_open_end);
 		count = MIN(u16_at(&b, start), (guint)AXIS_DISC_MAX_TITLES);
 		for (i = 0; i < count; i++) {
 			guint64 at = start + 8 + (guint64)i * 4;
@@ -437,7 +454,7 @@ axis_disc_vts_parse(
 	/* The program chains. */
 	start = (guint64)u32_at(&b, 0xCC) * AXIS_DISC_SECTOR;
 	if (start != 0 && inside(&b, start, 8)) {
-		end = table_end(&b, start, 4);
+		end = table_end(&b, start, 4, 0, NULL);
 		count = MIN(u16_at(&b, start), (guint)AXIS_DISC_MAX_PGCS);
 		for (i = 0; i < count; i++) {
 			guint64 at = start + 8 + (guint64)i * 8;

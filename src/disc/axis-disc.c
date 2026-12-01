@@ -290,6 +290,15 @@ title_build(
 	if (t->vts_title == 0 || t->vts_title > vts->ptts->len)
 		return NULL;
 	ptts = g_array_ref(g_ptr_array_index(vts->ptts, t->vts_title - 1));
+	/* A table of parts that gave no end was read to the end of the file: the
+	 * title has the parts the disc's list of titles gives it. */
+	if (vts->ptt_open_end && t->chapters > 0 && ptts->len > t->chapters) {
+		GArray *cut = g_array_sized_new(FALSE, TRUE, sizeof(AxisDiscPtt), t->chapters);
+
+		g_array_append_vals(cut, ptts->data, t->chapters);
+		g_array_unref(ptts);
+		ptts = cut;
+	}
 	if (ptts->len == 0)
 		return NULL;
 	first = &g_array_index(ptts, AxisDiscPtt, 0);
@@ -732,6 +741,7 @@ axis_disc_read(gint dir)
 	g_autoptr(GPtrArray) entries = g_ptr_array_new_with_free_func(entry_free);
 	g_autoptr(GPtrArray) sets = g_ptr_array_new_with_free_func(set_free);
 	g_autofree gchar *problem = NULL;
+	g_autofree gchar *odd = NULL;
 	AxisDiscVts *vts[AXIS_DISC_MAX_TITLE_SETS];
 	AxisDiscVmg vmg;
 	AxisDisc *disc;
@@ -764,8 +774,20 @@ axis_disc_read(gint dir)
 		if (kind == AXIS_DISC_FILE_NONE)
 			continue;
 		e = g_new0(Entry, 1);
-		if (fstatat(dirfd(listing), d->d_name, &e->st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(e->st.st_mode) ||
-		    entry_find(entries, kind, set, part) != NULL) {
+		if (fstatat(dirfd(listing), d->d_name, &e->st, AT_SYMLINK_NOFOLLOW) != 0) {
+			g_free(e);
+			continue;
+		}
+		/* A file of the disc that is a link (or not a file at all) could
+		 * stand for anything anywhere: such a disc is not read. */
+		if (!S_ISREG(e->st.st_mode)) {
+			if (odd == NULL)
+				odd = g_strdup_printf("%s is %s", d->d_name, S_ISLNK(e->st.st_mode) ? "a symbolic link" :
+					"not a plain file");
+			g_free(e);
+			continue;
+		}
+		if (entry_find(entries, kind, set, part) != NULL) {
 			g_free(e);
 			continue;
 		}
@@ -776,6 +798,12 @@ axis_disc_read(gint dir)
 		g_ptr_array_add(entries, e);
 	}
 	closedir(listing);
+	if (odd != NULL) {
+		disc = axis_disc_new(AXIS_DISC_KIND_DVD);
+		disc->problem = g_strdup_printf("%s: Axis follows no link in a disc folder and reads only plain files, so it "
+			"does not read this disc. Put the file itself in the folder and retry the import.", odd);
+		return disc;
+	}
 
 	if (!read_vmg(dir, entries, &vmg, &problem)) {
 		disc = axis_disc_new(AXIS_DISC_KIND_DVD);

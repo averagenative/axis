@@ -645,8 +645,10 @@ typedef struct
 	guint               cut_waiting;	/* bit per audio stream of the plan */
 } Feed;
 
-/* How far after a cut its audio streams' first packets are looked for. */
+/* How far after a cut its audio streams' first packets are looked for, and
+ * how far before one their last packets (no more than FEED_SECTORS). */
 #define CUT_PACKS 256
+#define TAIL_SECTORS 256
 
 /* The audio stream a pack's PES packet belongs to, as the plan numbers
  * them, or -1; *@pes where the packet starts. */
@@ -686,70 +688,253 @@ pack_audio(
 	return -1;
 }
 
-/*
- * Takes the start of an audio frame cut off by a jump out of one DVD audio
- * packet (private stream 1: AC-3, DTS or LPCM) at @pes in @pack.  The
- * packet's own header says where its first whole frame starts (the "first
- * access unit pointer", 1 for the byte right after the header); the bytes
- * before it are the end of a frame the jump cut, which no decoder takes.
- * They are taken out, the packet made that much shorter, and the room filled
- * with a padding packet (or, under six bytes, with stuffing in the PES
- * header), so that the pack stays 2048 bytes.  Returns 1 when the packet now
- * starts with a whole frame, 0 when no frame starts in it (the caller makes
- * it padding), -1 when it cannot be read as such a packet (left alone).
- */
-static gint
-trim_fragment(
-	guint8 *pack,
-	gsize   pes,
-	gboolean lpcm
+/* The packet's private stream 1 header: where its PES header ends, where
+ * the packet ends, and where the stream's own bytes start (after the
+ * substream id, the number of frame headers and the first access unit
+ * pointer: 4 bytes; LPCM has 3 more, its own header).  FALSE when it is not
+ * such a packet in this pack. */
+static gboolean
+private_packet(
+	const guint8 *pack,
+	gsize         pes,
+	gboolean      lpcm,
+	gsize        *header_end,
+	gsize        *end,
+	gsize        *data
 ){
 	guint length = ((guint)pack[pes + 4] << 8) | pack[pes + 5];
-	gsize end = pes + 6 + length;
-	gsize header_end = pes + 9 + pack[pes + 8];
-	gsize extra = lpcm ? 7 : 4;
-	gsize payload = header_end + extra;
-	guint pointer;
-	gsize fragment;
 
-	if (end > AXIS_DISC_SECTOR || payload > end || (pack[pes + 6] & 0xC0) != 0x80)
-		return -1;
-	pointer = ((guint)pack[header_end + 2] << 8) | pack[header_end + 3];
+	if (pack[pes + 3] != 0xBD || (pack[pes + 6] & 0xC0) != 0x80)
+		return FALSE;
+	*end = pes + 6 + length;
+	*header_end = pes + 9 + pack[pes + 8];
+	*data = *header_end + (lpcm ? 7 : 4);
+	return *end <= AXIS_DISC_SECTOR && *data <= *end;
+}
+
+/* The first access unit pointer, as the bytes of the stream's data before
+ * its first frame (or -1 when the packet says no frame starts in it, -2 when
+ * the pointer cannot be: an LPCM pointer counts the three header bytes after
+ * it, so 4 is a frame at the first sample byte). */
+static gint
+leading_bytes(
+	const guint8 *pack,
+	gsize         header_end,
+	gboolean      lpcm
+){
+	guint pointer = ((guint)pack[header_end + 2] << 8) | pack[header_end + 3];
+
 	if (pointer == 0)
-		return 0;
-	if (pointer == 1)
-		return 1;
-	fragment = pointer - 1;
-	if (payload + fragment >= end)
-		return 0;
-	if (fragment >= 6) {
+		return -1;
+	if (lpcm)
+		return pointer >= 4 ? (gint)(pointer - 4) : -2;
+	return (gint)(pointer - 1);
+}
+
+/* Makes the packet at @pes @cut bytes shorter at @at (its bytes from @at to
+ * @at + @cut taken out), filling the room so that the pack stays 2048 bytes:
+ * a padding packet after it, or, under six bytes, stuffing in its PES header
+ * (which moves the bytes before @at along).  FALSE when neither fits. */
+static gboolean
+shorten(
+	guint8 *pack,
+	gsize   pes,
+	gsize   at,
+	gsize   cut,
+	gsize   end
+){
+	guint length = ((guint)pack[pes + 4] << 8) | pack[pes + 5];
+	gsize header_end = pes + 9 + pack[pes + 8];
+
+	if (cut == 0)
+		return TRUE;
+	if (cut >= 6) {
 		gsize pad;
 
-		memmove(pack + payload, pack + payload + fragment, end - payload - fragment);
-		length -= (guint)fragment;
+		memmove(pack + at, pack + at + cut, end - at - cut);
+		length -= (guint)cut;
 		pack[pes + 4] = (guint8)(length >> 8);
 		pack[pes + 5] = (guint8)length;
-		pad = end - fragment;
+		pad = end - cut;
 		pack[pad] = 0x00;
 		pack[pad + 1] = 0x00;
 		pack[pad + 2] = 0x01;
 		pack[pad + 3] = 0xBE;
-		pack[pad + 4] = (guint8)((fragment - 6) >> 8);
-		pack[pad + 5] = (guint8)(fragment - 6);
-		memset(pack + pad + 6, 0xFF, fragment - 6);
-	} else {
-		if ((gsize)pack[pes + 8] + fragment > 255)
-			return -1;
-		/* The private header moves over the fragment; stuffing takes its
-		 * place at the end of the PES header. */
-		memmove(pack + header_end + fragment, pack + header_end, extra);
-		memset(pack + header_end, 0xFF, fragment);
-		pack[pes + 8] = (guint8)(pack[pes + 8] + fragment);
-		header_end += fragment;
+		pack[pad + 4] = (guint8)((cut - 6) >> 8);
+		pack[pad + 5] = (guint8)(cut - 6);
+		memset(pack + pad + 6, 0xFF, cut - 6);
+		return TRUE;
 	}
+	if ((gsize)pack[pes + 8] + cut > 255 || at < header_end)
+		return FALSE;
+	/* What lies between the PES header and @at moves over the bytes taken
+	 * out; stuffing takes its place at the end of the PES header. */
+	memmove(pack + header_end + cut, pack + header_end, at - header_end);
+	memset(pack + header_end, 0xFF, cut);
+	pack[pes + 8] = (guint8)(pack[pes + 8] + cut);
+	return TRUE;
+}
+
+/*
+ * Takes the start of an audio frame cut off by a jump out of one DVD audio
+ * packet (private stream 1: AC-3, DTS or LPCM) at @pes in @pack.  The
+ * packet's own header says where its first whole frame starts (the "first
+ * access unit pointer", counted from the byte after it: 1 for AC-3's first
+ * data byte, 4 for LPCM's, after its three header bytes); the bytes before
+ * it are the end of a frame the jump cut, which no decoder takes (and which
+ * would put LPCM's sample groups out of step for the rest of the title).
+ * They are taken out (shorten()).  Returns 1 when the packet now starts
+ * with a whole frame, 0 when no frame starts in it (the caller makes it
+ * padding), -1 when it cannot be read as such a packet (left alone).
+ */
+static gint
+trim_fragment(
+	guint8  *pack,
+	gsize    pes,
+	gboolean lpcm
+){
+	gsize header_end;
+	gsize end;
+	gsize data;
+	gint lead;
+
+	if (!private_packet(pack, pes, lpcm, &header_end, &end, &data))
+		return -1;
+	lead = leading_bytes(pack, header_end, lpcm);
+	if (lead == -1)
+		return 0;
+	if (lead < 0)
+		return -1;
+	if (data + (gsize)lead >= end)
+		return 0;
+	if (!shorten(pack, pes, data, (gsize)lead, end))
+		return -1;
+	/* The frame is at the first data byte now. */
+	header_end = pes + 9 + pack[pes + 8];
 	pack[header_end + 2] = 0x00;
-	pack[header_end + 3] = 0x01;
+	pack[header_end + 3] = lpcm ? 0x04 : 0x01;
 	return 1;
+}
+
+/* The AC-3 bit rates by frmsizecod / 2 (kb/s); a frame at 48 kHz takes
+ * four bytes a kb/s. */
+static const guint ac3_rates[19] = {
+	32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 576, 640
+};
+
+/* The size of the AC-3 or DTS frame that starts at @p (with @have bytes of
+ * it in reach), or 0 when no frame of a size Axis knows starts there. */
+static gsize
+frame_size(
+	const guint8 *p,
+	gsize         have,
+	guint         coding
+){
+	if (coding == AXIS_DISC_AUDIO_AC3) {
+		guint code;
+
+		if (have < 5 || p[0] != 0x0B || p[1] != 0x77 || (p[4] >> 6) != 0)
+			return 0;
+		code = p[4] & 0x3F;
+		return code < 38 ? (gsize)ac3_rates[code >> 1] * 4 : 0;
+	}
+	if (coding == AXIS_DISC_AUDIO_DTS) {
+		gsize size;
+
+		if (have < 8 || p[0] != 0x7F || p[1] != 0xFE || p[2] != 0x80 || p[3] != 0x01)
+			return 0;
+		size = (((gsize)p[5] & 0x03) << 12 | (gsize)p[6] << 4 | p[7] >> 4) + 1;
+		return size >= 96 ? size : 0;
+	}
+	return 0;
+}
+
+/* The bytes of one LPCM block as ffmpeg's decoder groups them
+ * (libavcodec/pcm-dvd.c), from the packet's own header: what is left over
+ * at a packet's end is carried to the next. */
+static gsize
+lpcm_block(const guint8 *header)
+{
+	guint bits = 16 + ((header[1] >> 6) & 3) * 4;
+	guint channels = 1 + (header[1] & 7);
+
+	if (bits == 28)
+		return 0;
+	if (bits == 16)
+		return channels * 2;
+	if (channels == 1 || channels == 2 || channels == 4)
+		return 4 * bits / 8;
+	if (channels == 8)
+		return 8 * bits / 8;
+	return 4 * channels * bits / 8;
+}
+
+/*
+ * The other side of a jump: the last packet of an audio stream before it
+ * ends inside a frame (or, for LPCM, inside a sample block), whose rest is
+ * not played; a decoder would join that start to whatever follows.  The
+ * frame begun last is taken out (AC-3 and DTS frames are walked from the
+ * packet's first one by their own sizes); LPCM is cut after its last whole
+ * block, counted from its first frame (frames start on blocks).  Returns 1
+ * when done (cut, or the packet ends on a frame), 0 when no frame starts in
+ * the packet (the caller makes it padding and looks at the stream's packet
+ * before), -1 when it cannot be read (left alone).
+ */
+static gint
+trim_last(
+	guint8  *pack,
+	gsize    pes,
+	guint    coding
+){
+	gboolean lpcm = coding == AXIS_DISC_AUDIO_LPCM;
+	gsize header_end;
+	gsize end;
+	gsize data;
+	gsize first;
+	gsize keep;
+	gint lead;
+
+	if (!private_packet(pack, pes, lpcm, &header_end, &end, &data))
+		return -1;
+	lead = leading_bytes(pack, header_end, lpcm);
+	if (lead == -1)
+		return 0;
+	if (lead < 0 || data + (gsize)lead > end)
+		return -1;
+	first = data + (gsize)lead;
+	if (first == end)
+		return 1;
+	if (lpcm) {
+		gsize block = lpcm_block(pack + header_end + 4);
+
+		if (block == 0)
+			return -1;
+		keep = first + (end - first) / block * block;
+	} else {
+		gsize at = first;
+
+		for (;;) {
+			gsize size = frame_size(pack + at, end - at, coding);
+
+			/* A frame whose header is cut too: from it. */
+			if (size == 0 && end - at < 8)
+				break;
+			if (size == 0)
+				return -1;
+			if (at + size >= end) {
+				if (at + size == end)
+					at = end;
+				break;
+			}
+			at += size;
+		}
+		keep = at;
+		if (keep < end && pack[header_end + 1] > 0)
+			pack[header_end + 1] = (guint8)(pack[header_end + 1] - 1);
+	}
+	if (keep == end)
+		return 1;
+	return shorten(pack, pes, keep, end - keep, end) ? 1 : -1;
 }
 
 /*
@@ -790,6 +975,86 @@ trim_cut(
 	}
 }
 
+/*
+ * The last sectors before a jump (or before the title ends inside the
+ * VOBs): each audio stream's last packet there is cut at the frame it ends
+ * inside (trim_last()); a packet in which no frame starts becomes padding,
+ * and the one before it is cut.  A stream with no packet in these sectors
+ * is left as it is.
+ */
+static void
+trim_tail(
+	const Feed *feed,
+	guint8     *data,
+	gsize       length
+){
+	guint stream;
+
+	for (stream = 0; stream < feed->plan->audio->len && stream < 32; stream++) {
+		const AxisDiscStream *s = &g_array_index(feed->plan->audio, AxisDiscStream, stream);
+		gsize at = length - length % AXIS_DISC_SECTOR;
+
+		if (s->coding == AXIS_DISC_AUDIO_MPEG1 || s->coding == AXIS_DISC_AUDIO_MPEG2)
+			continue;
+		while (at >= AXIS_DISC_SECTOR) {
+			gsize pes = 0;
+			gint done;
+
+			at -= AXIS_DISC_SECTOR;
+			if (pack_audio(feed->plan, data + at, &pes) != (gint)stream)
+				continue;
+			done = trim_last(data + at, pes, s->coding);
+			if (done != 0)
+				break;
+			data[at + pes + 3] = 0xBE;
+		}
+	}
+}
+
+/* Reads @count sectors of the set's run from @sector into @buffer, across
+ * the parts. */
+static gboolean
+read_sectors(
+	Feed    *feed,
+	guint64  sector,
+	guint64  count,
+	guint8  *buffer
+){
+	const AxisDiscPlan *plan = feed->plan;
+
+	while (count > 0) {
+		gint p = part_at(plan, sector);
+		const AxisDiscPart *part;
+		guint64 n;
+		gsize want;
+		gsize have = 0;
+
+		if (p < 0 || (guint)p >= feed->n_parts) {
+			feed->short_part = TRUE;
+			return FALSE;
+		}
+		part = g_ptr_array_index(plan->parts, p);
+		n = MIN(count, part->first_sector + part->size / AXIS_DISC_SECTOR - sector);
+		want = (gsize)n * AXIS_DISC_SECTOR;
+		while (have < want) {
+			gssize got = pread(feed->parts[p], buffer + have, want - have,
+				(off_t)((sector - part->first_sector) * AXIS_DISC_SECTOR + have));
+
+			if (got < 0 && errno == EINTR)
+				continue;
+			if (got <= 0) {
+				feed->err = got < 0 ? errno : EIO;
+				return FALSE;
+			}
+			have += (gsize)got;
+		}
+		buffer += want;
+		sector += n;
+		count -= n;
+	}
+	return TRUE;
+}
+
 /* Writes the title's cells, in order, to the socket ffmpeg reads. */
 static gpointer
 feed_thread(gpointer data)
@@ -797,11 +1062,18 @@ feed_thread(gpointer data)
 	Feed *feed = data;
 	const AxisDiscPlan *plan = feed->plan;
 	g_autofree guint8 *buffer = g_malloc((gsize)FEED_SECTORS * AXIS_DISC_SECTOR);
+	guint64 total = 0;
 	guint i;
 
+	for (i = 0; i < plan->parts->len; i++)
+		total += ((const AxisDiscPart *)g_ptr_array_index(plan->parts, i))->size / AXIS_DISC_SECTOR;
 	for (i = 0; i < plan->ranges->len && !g_atomic_int_get(&feed->stop); i++) {
 		const AxisDiscRange *r = &g_array_index(plan->ranges, AxisDiscRange, i);
 		guint64 sector = r->first;
+		guint64 tail = (guint64)r->last + 1;
+		gboolean follows = i + 1 < plan->ranges->len ?
+			g_array_index(plan->ranges, AxisDiscRange, i + 1).first == (guint64)r->last + 1 :
+			(guint64)r->last + 1 >= total;
 
 		/* A cut: the title starts inside the VOBs, or this cell does not
 		 * follow the one before. */
@@ -809,38 +1081,24 @@ feed_thread(gpointer data)
 			feed->cut_packs = CUT_PACKS;
 			feed->cut_waiting = plan->audio->len >= 32 ? G_MAXUINT : (1u << plan->audio->len) - 1;
 		}
+		/* And one after: what follows is not played (the next cell is
+		 * elsewhere, or the title ends inside the VOBs): its last sectors
+		 * are read as one piece. */
+		if (!follows)
+			tail = (guint64)r->last + 1 - r->first > TAIL_SECTORS ? (guint64)r->last + 1 - TAIL_SECTORS : r->first;
 
 		while (sector <= r->last && !g_atomic_int_get(&feed->stop)) {
-			gint p = part_at(plan, sector);
-			const AxisDiscPart *part;
-			guint64 end;
-			guint64 count;
-			gsize want;
-			gsize have = 0;
+			gboolean in_tail = sector >= tail;
+			guint64 count = in_tail ? (guint64)r->last + 1 - sector : MIN(tail - sector, (guint64)FEED_SECTORS);
+			gsize want = (gsize)count * AXIS_DISC_SECTOR;
 			gsize sent = 0;
 
-			if (p < 0 || (guint)p >= feed->n_parts) {
-				feed->short_part = TRUE;
+			if (!read_sectors(feed, sector, count, buffer))
 				goto done;
-			}
-			part = g_ptr_array_index(plan->parts, p);
-			end = part->first_sector + part->size / AXIS_DISC_SECTOR;
-			count = MIN(MIN((guint64)r->last - sector + 1, end - sector), (guint64)FEED_SECTORS);
-			want = (gsize)count * AXIS_DISC_SECTOR;
-			while (have < want) {
-				gssize got = pread(feed->parts[p], buffer + have, want - have,
-					(off_t)((sector - part->first_sector) * AXIS_DISC_SECTOR + have));
-
-				if (got < 0 && errno == EINTR)
-					continue;
-				if (got <= 0) {
-					feed->err = got < 0 ? errno : EIO;
-					goto done;
-				}
-				have += (gsize)got;
-			}
 			if (feed->cut_packs > 0 && feed->cut_waiting != 0)
 				trim_cut(feed, buffer, want);
+			if (in_tail)
+				trim_tail(feed, buffer, want);
 			while (sent < want) {
 				gssize put = send(feed->sock, buffer + sent, want - sent, MSG_NOSIGNAL);
 

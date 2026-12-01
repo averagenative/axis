@@ -44,6 +44,7 @@ typedef struct
  * @angles: 0 or 1 for one angle
  * @several_pgcs: its second chapter is in another program chain
  * @interleaved: its cells are marked interleaved
+ * @programs: its programs (chapters), each of whole cells; 0: one per cell
  */
 typedef struct
 {
@@ -53,6 +54,7 @@ typedef struct
 	guint            angles;
 	gboolean         several_pgcs;
 	gboolean         interleaved;
+	guint            programs;
 } AxisTestDvdTitle;
 
 /**
@@ -65,6 +67,16 @@ typedef struct
  * @parts: how many title VOBs it is split into (1 to 3)
  * @scrambled: every video and audio pack of the title VOBs is marked
  *   scrambled
+ * @lpcm: the audio streams are LPCM (16 bits, 48 kHz, two channels), not
+ *   AC-3
+ * @width, @height: the picture the VOBs carry; 0: 720x576
+ * @video_attr: the title set's video attributes as the information files
+ *   write them; 0: PAL, MPEG-2, 4:3, 720x576 (0x5000)
+ * @subp_control: the chain's control word of each subpicture stream it
+ *   plays (0: not played; the declared streams' languages are "en", "de",
+ *   "es", "it" in turn)
+ * @tt_last_byte_zero, @ptt_last_byte_zero: the title tables say 0 for their
+ *   last byte, as some releases leave it
  */
 typedef struct
 {
@@ -76,6 +88,13 @@ typedef struct
 	guint             seconds;
 	guint             parts;
 	gboolean          scrambled;
+	gboolean          lpcm;
+	guint             width;
+	guint             height;
+	guint             video_attr;
+	guint32           subp_control[4];
+	gboolean          tt_last_byte_zero;
+	gboolean          ptt_last_byte_zero;
 } AxisTestDvdSpec;
 
 /* One title over the whole content, two cells (chapters), two parts, English
@@ -90,6 +109,21 @@ axis_test_dvd_available(void);
 /* How many VOBUs the content of @seconds has. */
 guint
 axis_test_dvd_vobus(guint seconds);
+
+/* The video attributes of a title set (the word libdvdread reads as
+ * mpeg_version, video_format, display_aspect_ratio, permitted_df, the line
+ * 21 bits, bit_rate, picture_size, letterboxed, film_mode): @size is the
+ * picture size code (0: 720, 1: 704, 2: 352, 3: 352 at half the lines),
+ * @df the permitted display formats (0: pan-and-scan and letterbox, 1:
+ * pan-and-scan only, 2: letterbox only, 3: neither). */
+guint
+axis_test_dvd_video_attr(
+	gboolean pal,
+	gboolean wide,
+	guint    size,
+	guint    df,
+	gboolean bit_rate
+);
 
 /* The playing time of VOBUs @first to @last of content of @seconds. */
 gint64

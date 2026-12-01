@@ -13,8 +13,11 @@
 #define _GNU_SOURCE
 #endif
 
+#include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <glib.h>
@@ -581,6 +584,169 @@ test_cells_second_title(void)
 	fixture_clear(&f);
 }
 
+/* The share of the decoded samples of audio stream @stream of @path (its
+ * first channel) that are not the made-up disc's 440 Hz tone, and how many
+ * were decoded.  A clean sine meets x[n+1] + x[n-1] = 2 cos(w) x[n] to the
+ * sample's rounding; a join where cells meet breaks it for a sample or two;
+ * audio read a byte or three out of step is noise everywhere after. */
+static gdouble
+not_the_tone(
+	const gchar *path,
+	guint        stream,
+	gsize       *samples
+){
+	g_autofree gchar *map = g_strdup_printf("0:a:%u", stream);
+	const gchar *argv[] = { ffmpeg[0], "-nostdin", "-v", "error", "-i", path, "-map", map, "-ac", "2", "-ar", "48000",
+		"-f", "s16le", "-acodec", "pcm_s16le", "pipe:1", NULL };
+	g_autofree gchar *out = NULL;
+	g_autoptr(GError) error = NULL;
+	GByteArray *all = g_byte_array_new();
+	gdouble k = 2.0 * cos(2.0 * G_PI * 440.0 / 48000.0);
+	guint8 chunk[65536];
+	gssize got;
+	gsize length = 0;
+	gsize bad = 0;
+	gsize n;
+	gint status = 0;
+	gint fd_out = -1;
+	GPid pid;
+	const gint16 *x;
+	gsize count;
+
+	if (!g_spawn_async_with_pipes(NULL, (gchar **)argv, NULL, G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDERR_TO_DEV_NULL,
+	        NULL, NULL, &pid, NULL, &fd_out, NULL, &error))
+		g_error("ffmpeg could not decode the audio: %s", error->message);
+	while ((got = read(fd_out, chunk, sizeof(chunk))) > 0 || (got < 0 && errno == EINTR)) {
+		if (got > 0)
+			g_byte_array_append(all, chunk, (guint)got);
+	}
+	close(fd_out);
+	(void)waitpid(pid, &status, 0);
+	g_spawn_close_pid(pid);
+	length = all->len;
+	out = (gchar *)g_byte_array_free(all, FALSE);
+	x = (const gint16 *)out;
+	count = length / 4;
+	*samples = count;
+	for (n = 1; n + 1 < count; n++) {
+		gdouble r = (gdouble)x[2 * (n + 1)] + (gdouble)x[2 * (n - 1)] - k * (gdouble)x[2 * n];
+
+		if (fabs(r) > 200.0)
+			bad++;
+	}
+	return count > 2 ? (gdouble)bad / (gdouble)(count - 2) : 1.0;
+}
+
+/* Pictures 704 wide and 352x288 (half the lines), with the bit-rate bit set
+ * beside the size bits: the title's size is read from the right bits, and
+ * check 4 compares the file's picture with it. */
+static void
+test_cells_picture(void)
+{
+	static const guint sizes[2][3] = { { 704, 576, 1 }, { 352, 288, 3 } };
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(sizes); i++) {
+		AxisTestDvdSpec spec;
+		Fixture f;
+		g_autoptr(AxisDiscEvidence) evidence = NULL;
+		g_autoptr(GPtrArray) checks = NULL;
+
+		axis_test_dvd_spec_one(&spec);
+		spec.width = sizes[i][0];
+		spec.height = sizes[i][1];
+		spec.video_attr = axis_test_dvd_video_attr(TRUE, FALSE, sizes[i][2], 3, TRUE);
+		if (!fixture_make(&f, &spec))
+			return;
+		g_assert_cmpuint(f.plan->width, ==, sizes[i][0]);
+		g_assert_cmpuint(f.plan->height, ==, sizes[i][1]);
+		evidence = assemble(&f, f.plan, FALSE, NULL);
+		g_assert_true(axis_disc_judge(f.plan, evidence, &checks) || (print_checks(checks), FALSE));
+		fixture_clear(&f);
+	}
+}
+
+/* LPCM audio (stored as FLAC) across a cut: a title that starts inside the
+ * VOBs, and one with a jump in the middle (a VOBU skipped).  The pointer of
+ * an LPCM packet counts its three header bytes: the samples must come out
+ * as the source's tone, not out of step (which every check would pass:
+ * FLAC keeps noise losslessly, and noise decodes without an error). */
+static void
+test_cells_lpcm(void)
+{
+	AxisTestDvdSpec spec;
+	Fixture f;
+	guint n;
+	guint which;
+
+	axis_test_dvd_spec_one(&spec);
+	spec.lpcm = TRUE;
+	spec.n_audio = 1;
+	n = axis_test_dvd_vobus(spec.seconds);
+	spec.n_titles = 3;
+	spec.titles[1].n_cells = 1;
+	spec.titles[1].cells[0].first_vobu = n / 2;
+	spec.titles[1].cells[0].last_vobu = n - 1;
+	spec.titles[2].n_cells = 2;
+	spec.titles[2].cells[0].first_vobu = 0;
+	spec.titles[2].cells[0].last_vobu = n / 2 - 1;
+	spec.titles[2].cells[1].first_vobu = n / 2 + 1;
+	spec.titles[2].cells[1].last_vobu = n - 1;
+	if (!fixture_make(&f, &spec))
+		return;
+	for (which = 0; which < 3; which++) {
+		g_autoptr(AxisDiscPlan) plan = axis_disc_plan_for(f.disc, g_ptr_array_index(f.disc->titles, which), 0);
+		g_autoptr(AxisDiscEvidence) evidence = NULL;
+		g_autoptr(GPtrArray) checks = NULL;
+		g_autofree gchar *out = g_build_filename(f.work, "out.mkv", NULL);
+		gsize samples = 0;
+		gdouble bad;
+
+		g_assert_nonnull(plan);
+		g_assert_cmpuint(plan->audio->len, ==, 1);
+		g_assert_cmpuint(g_array_index(plan->audio, AxisDiscStream, 0).coding, ==, AXIS_DISC_AUDIO_LPCM);
+		evidence = assemble(&f, plan, FALSE, NULL);
+		g_assert_true(axis_disc_judge(plan, evidence, &checks) || (print_checks(checks), FALSE));
+		bad = not_the_tone(out, 0, &samples);
+		g_test_message("title %u: %" G_GSIZE_FORMAT " samples, %.2f%% not the tone", which + 1, samples, bad * 100);
+		g_assert_cmpuint(samples, >, 48000 * 2);
+		g_assert_cmpfloat(bad, <, 0.01);
+	}
+	fixture_clear(&f);
+}
+
+/* A title with a jump in the middle (its second cell does not follow its
+ * first): the last audio frame begun before the jump is cut off, and is
+ * taken out with it, so that the whole file decodes (check 3) and nothing
+ * joins the start of one frame to the next. */
+static void
+test_cells_jump(void)
+{
+	AxisTestDvdSpec spec;
+	Fixture f;
+	g_autoptr(AxisDiscPlan) plan = NULL;
+	g_autoptr(AxisDiscEvidence) evidence = NULL;
+	g_autoptr(GPtrArray) checks = NULL;
+	guint n;
+
+	axis_test_dvd_spec_one(&spec);
+	n = axis_test_dvd_vobus(spec.seconds);
+	spec.n_titles = 2;
+	spec.titles[1].n_cells = 2;
+	spec.titles[1].cells[0].first_vobu = 0;
+	spec.titles[1].cells[0].last_vobu = n / 2 - 1;
+	spec.titles[1].cells[1].first_vobu = n / 2 + 1;
+	spec.titles[1].cells[1].last_vobu = n - 1;
+	if (!fixture_make(&f, &spec))
+		return;
+	plan = axis_disc_plan_for(f.disc, g_ptr_array_index(f.disc->titles, 1), 0);
+	g_assert_nonnull(plan);
+	evidence = assemble(&f, plan, FALSE, NULL);
+	g_assert_true(axis_disc_judge(plan, evidence, &checks) || (print_checks(checks), FALSE));
+	print_checks(checks);
+	fixture_clear(&f);
+}
+
 /* An information file that claims a length the VOBs do not have: check 2
  * fails, and with it switched off the same file would pass. */
 static void
@@ -736,6 +902,9 @@ main(
 	g_test_add_func("/disc-assemble/proto", test_proto);
 	g_test_add_func("/disc-assemble/cells", test_cells);
 	g_test_add_func("/disc-assemble/cells/second-title", test_cells_second_title);
+	g_test_add_func("/disc-assemble/cells/lpcm", test_cells_lpcm);
+	g_test_add_func("/disc-assemble/cells/picture", test_cells_picture);
+	g_test_add_func("/disc-assemble/cells/jump", test_cells_jump);
 	g_test_add_func("/disc-assemble/cells/wrong-length", test_cells_wrong_length);
 	g_test_add_func("/disc-assemble/cells/missing-stream", test_cells_missing_stream);
 	g_test_add_func("/disc-assemble/dvdvideo/falls-back", test_dvdvideo_falls_back);
