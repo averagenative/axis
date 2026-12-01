@@ -17,31 +17,39 @@
  *    file and in no log line.  While no child runs, the store refuses it
  *    (revoked in memory), and the worker API refuses it from an address
  *    that is not loopback (axis_worker_api_set_built_in()).
- *  - Its environment is built from nothing (PATH, HOME, LC_ALL and its
- *    AXIS_WORKER_* variables, with the four worker options and the
- *    sanitizers' passed on from @environ), so that the database URL and
- *    the keys in axisd's environment do not reach it.  Every other
+ *  - Its environment is built from nothing (PATH, from @environ, HOME,
+ *    LC_ALL and its AXIS_WORKER_* variables, with the four worker options
+ *    and the sanitizers' passed on from @environ), so that the database
+ *    URL and the keys in axisd's environment do not reach it.  Every other
  *    descriptor is closed in it.
  *  - It reads the daemon's disks that have a marker at the daemon's own
  *    paths, one job at a time, with ffmpeg's threads capped
  *    (convert.on_this_server_threads, 0: half the processors), the
  *    daemon's sandbox mode, its scratch and state folders in the data
  *    directory (<data>/this-server/), in a process group of its own, at
- *    the lowest CPU and I/O priority, and with SIGTERM as its parent-death
- *    signal.
+ *    the lowest CPU and I/O priority, first in line for the kernel when
+ *    memory runs out (oom_score_adj 1000, which its ffmpeg inherits), and
+ *    with SIGTERM as its parent-death signal.
  *  - Its standard error is read here, a line at a time (cut at 4096
  *    bytes), and logged as "this server's worker: ..." at the level the
  *    line had.
  *
- * It runs while convert.on_this_server is on and convert.checks_where is
- * not worker_only; a change of either starts or stops it (a stop is
- * SIGTERM: the worker gives its jobs back and exits).  A change of the
- * thread cap, of sandbox.mode or of the disks' paths starts it again.  A
- * child that exits by itself is started again after a delay that doubles
- * from @backoff_first_ms to @backoff_cap_ms and starts over once a child
- * ran @reset_after_ms.  The notice (axis_worker_builtin_get_status()'s
- * @notice) is due while it cannot start at all, and after
- * @failures_for_notice exits in a row without a registration.
+ * It runs while convert.on_this_server is on, convert.checks_where is not
+ * worker_only and conversion work is not held since the start
+ * (axis_worker_builtin_set_conversions(): not even to measure its
+ * encoders); a change of either setting starts or stops it, and a resume
+ * starts it (axis_worker_builtin_reconsider()).  A stop is SIGTERM (the
+ * worker gives its jobs back and exits), or SIGKILL for a child that has not
+ * registered yet: it holds no job, and its measurement would run on.  A
+ * change of the thread cap, of sandbox.mode or of the set of the disks'
+ * paths starts it again, once it holds no job (axis_worker_builtin_set_api():
+ * meanwhile it is given none).  A child that exits by itself is started
+ * again after a delay that doubles from @backoff_first_ms to
+ * @backoff_cap_ms and starts over once a child ran @reset_after_ms.  The
+ * notice (axis_worker_builtin_get_status()'s @notice) is due while it
+ * cannot start at all, from @failures_for_notice exits in a row without a
+ * registration until one registers, and while a child has not registered
+ * @register_wait_ms after its start.
  *
  * Main loop thread, but for the status functions, which any thread may
  * call.
@@ -52,10 +60,12 @@
 
 #include <glib.h>
 
+#include "api/axis-worker-api.h"
 #include "api/axis-worker-tokens.h"
 #include "core/axis-log.h"
 #include "core/axis-settings.h"
 #include "storage/axis-storage.h"
+#include "transcode/axis-conversion.h"
 
 G_BEGIN_DECLS
 
@@ -69,6 +79,8 @@ typedef struct _AxisWorkerBuiltIn AxisWorkerBuiltIn;
  * @AXIS_WORKER_BUILT_IN_OFF: convert.on_this_server is off
  * @AXIS_WORKER_BUILT_IN_OFF_WORKER_ONLY: convert.checks_where is
  *   worker_only: this server does no heavy work
+ * @AXIS_WORKER_BUILT_IN_HELD: conversion work is held since the start
+ *   (convert.wait_after_start) until a person resumes it
  * @AXIS_WORKER_BUILT_IN_CANNOT_START: it should run and cannot (the reason
  *   says why); tried again when something changes
  * @AXIS_WORKER_BUILT_IN_STARTING: started, not registered yet
@@ -80,6 +92,7 @@ typedef enum
 {
 	AXIS_WORKER_BUILT_IN_OFF,
 	AXIS_WORKER_BUILT_IN_OFF_WORKER_ONLY,
+	AXIS_WORKER_BUILT_IN_HELD,
 	AXIS_WORKER_BUILT_IN_CANNOT_START,
 	AXIS_WORKER_BUILT_IN_STARTING,
 	AXIS_WORKER_BUILT_IN_RUNNING,
@@ -100,9 +113,11 @@ typedef enum
  *   (default the process's)
  * @backoff_first_ms, @backoff_cap_ms, @reset_after_ms: the restart delay
  *   (0: 5 s, 5 min, 10 min)
- * @stop_wait_ms: how long axis_worker_builtin_stop() waits for it (0: 20 s)
+ * @stop_wait_ms: how long axis_worker_builtin_stop() waits for it (0: 10 s)
  * @failures_for_notice: exits in a row without a registration before the
  *   notice (0: 3)
+ * @register_wait_ms: how long a child may take to register before the
+ *   notice (0: 2 min)
  */
 typedef struct
 {
@@ -117,6 +132,7 @@ typedef struct
 	guint               reset_after_ms;
 	guint               stop_wait_ms;
 	guint               failures_for_notice;
+	guint               register_wait_ms;
 } AxisWorkerBuiltInOptions;
 
 /**
@@ -154,8 +170,9 @@ axis_worker_builtin_status_clear(AxisWorkerBuiltInStatus *status);
  * @problem: (out) (transfer full): why there is none
  *
  * Returns: (transfer full) (nullable): the address its own worker reaches
- *   it at over loopback: 127.0.0.1 for 0.0.0.0 and the loopback addresses,
- *   [::1] for :: and ::1, localhost as given; %NULL for another address
+ *   it at over loopback: 127.0.0.1 for 0.0.0.0, [::1] for ::, a loopback
+ *   address itself (127.0.0.5, ::1), localhost as given; %NULL for another
+ *   address
  */
 gchar *
 axis_worker_builtin_url(
@@ -185,15 +202,35 @@ axis_worker_builtin_new(
 	AxisStorage                    *storage
 );
 
+/* Before start: no child while conversion work is held since the start
+ * (axis_conversions_is_held()); call axis_worker_builtin_reconsider() on
+ * the main loop after a resume. */
+void
+axis_worker_builtin_set_conversions(
+	AxisWorkerBuiltIn *self,
+	AxisConversions   *conversions
+);
+
+/* Before start: the worker API its child talks to (borrowed until
+ * axis_worker_builtin_stop()), asked whether the child holds a job before a
+ * restart for what changed, and told to give it none while that restart
+ * waits.  Without it, such a restart is made at once. */
+void
+axis_worker_builtin_set_api(
+	AxisWorkerBuiltIn *self,
+	AxisWorkerApi     *api
+);
+
 /* Follows the settings and the disks from now on, and starts the child when
  * it should run. */
 void
 axis_worker_builtin_start(AxisWorkerBuiltIn *self);
 
-/* Starts nothing more, tells the child to stop (SIGTERM) and runs the
- * default main context until it has exited, at most @stop_wait_ms; then
- * kills it (SIGKILL).  Call it while the worker API still answers, so that
- * the child's give-back is heard. */
+/* Starts nothing more, tells the child to stop (SIGTERM; SIGKILL when it has
+ * not registered) and runs the default main context until it has exited, at
+ * most @stop_wait_ms; then kills it (SIGKILL) and waits at most 5 s more.
+ * Call it while the worker API still answers, so that the child's give-back
+ * is heard. */
 void
 axis_worker_builtin_stop(AxisWorkerBuiltIn *self);
 
@@ -210,6 +247,11 @@ axis_worker_builtin_note_registered(
 void
 axis_worker_builtin_reconsider(AxisWorkerBuiltIn *self);
 
+/* Conversion work was resumed (any thread, a page's): it is looked at again
+ * on the main loop, so that the child starts.  Nothing after stop. */
+void
+axis_worker_builtin_note_resumed(AxisWorkerBuiltIn *self);
+
 /* A copy of its state.  Any thread. */
 void
 axis_worker_builtin_get_status(
@@ -221,6 +263,26 @@ axis_worker_builtin_get_status(
  * AxisConversionsThisServerFunc. */
 gchar *
 axis_worker_builtin_why_not(gpointer self);
+
+/**
+ * axis_worker_builtin_cgroup_cpus:
+ * @root: where the cgroup v2 hierarchy is mounted (/sys/fs/cgroup)
+ * @self_cgroup: (nullable): the text of /proc/self/cgroup
+ *
+ * Returns: the tightest CPU quota (cpu.max) of the process's cgroup and its
+ *   parents, in processors (1.5 for "150000 100000"), or 0 for none
+ */
+gdouble
+axis_worker_builtin_cgroup_cpus(
+	const gchar *root,
+	const gchar *self_cgroup
+);
+
+/* The thread cap when convert.on_this_server_threads is 0: half the
+ * processors this process may use (its affinity, and its cgroup's CPU
+ * quota), at least 1. */
+guint
+axis_worker_builtin_default_threads(void);
 
 /* Its row and name. */
 gint64

@@ -187,6 +187,9 @@ state_badge(
 		case AXIS_WORKER_BUILT_IN_OFF_WORKER_ONLY:
 			badge = axis_web_browser_badge("Off", "badge-note");
 			break;
+		case AXIS_WORKER_BUILT_IN_HELD:
+			badge = axis_web_browser_badge("Waiting", "badge-note");
+			break;
 		case AXIS_WORKER_BUILT_IN_CANNOT_START:
 			badge = axis_web_browser_badge("Cannot start", "badge-failed");
 			break;
@@ -446,9 +449,10 @@ worker_card(
 
 		memset(&status, 0, sizeof(status));
 		ADD(card, axis_web_storage_text(NULL, "Axis's own worker: axis-worker, which Axis starts on this server and "
-			"watches. It converts files on this server's disks, at the lowest priority, one at a time, and leaves a "
-			"file to a worker you attached when one that can reach its disk is free. It cannot be revoked: to turn "
-			"it off, set \"Convert on this server\" to off (Settings, Conversions)."));
+			"watches. It converts files on this server's disks, at the lowest priority, one at a time. A worker you "
+			"attached that can reach a file's disk is preferred: this server takes the file only when no such worker "
+			"took it within 30 seconds. It cannot be revoked: to turn it off, set \"Convert on this server\" to off "
+			"(Settings, Conversions)."));
 		axis_web_browser_fact_node(facts, "State", state_badge(self, worker));
 		if (self->built_in != NULL) {
 			axis_worker_builtin_get_status(self->built_in, &status);
@@ -481,11 +485,15 @@ worker_card(
 
 	if (worker->revoked_us == 0 && worker->paused_us > 0) {
 		g_autofree gchar *since = axis_web_storage_format_time(worker->paused_us, "?");
+		/* This server's own worker is restarted by Axis itself, so only a
+		 * resume ends its pause. */
 		g_autofree gchar *text = g_strdup_printf("Paused since %s: its encoder crashed on job %" G_GINT64_FORMAT
 			" (%s). The conversion it was making is reported failed; this worker takes no more work until it is "
-			"resumed here or restarted, so that an encoder or a GPU in a bad state is not given the next file. Other "
-			"workers are not affected. Look at the worker's machine (its log, the GPU's driver) before resuming it.",
-			since, worker->paused_job, worker->paused_reason != NULL ? worker->paused_reason : "?");
+			"%s, so that an encoder or a GPU in a bad state is not given the next file. Other workers are not "
+			"affected. Look at %s (%s, the GPU's driver) before resuming it.", since, worker->paused_job,
+			worker->paused_reason != NULL ? worker->paused_reason : "?", worker->built_in ? "resumed here, which "
+			"Axis's own restarts of it do not do" : "resumed here or restarted", worker->built_in ? "this server" :
+			"the worker's machine", worker->built_in ? "Axis's log" : "its log");
 		g_autofree gchar *resume = g_strdup_printf("/workers/%s/resume", worker->name);
 		g_autofree gchar *job = g_strdup_printf("/jobs/%" G_GINT64_FORMAT, worker->paused_job);
 

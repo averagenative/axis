@@ -215,9 +215,10 @@ static const AxisSettingInfo setting_table[] = {
 	  "true", 0, 0, 0, 0, NULL },
 	{ AXIS_CONVERSION_SETTING_ON_THIS_SERVER_THREADS, AXIS_SETTING_INTEGER, "Threads for conversions on this server",
 	  "How many threads each of ffmpeg's decoder, its filters and a software encoder may use in a conversion by "
-	  "this server's own worker (and in the checks it measures). 0: about half of this server's processors. An "
-	  "encode can still keep about three times this many threads busy. A change starts this server's worker again: "
-	  "what it is converting is given back and started again.", 0, "0", 0, 64, 0, 0, NULL },
+	  "this server's own worker (and in the checks it measures). 0: about half of the processors Axis may use (a "
+	  "container's CPU limit counts). An encode can still keep about three times this many threads busy. A change "
+	  "starts this server's worker again once the file it is converting is done; it takes no new one meanwhile.", 0,
+	  "0", 0, 64, 0, 0, NULL },
 	{ AXIS_CONVERSION_SETTING_WAIT_AFTER_START, AXIS_SETTING_BOOLEAN, "Conversion work waits after a restart",
 	  "On: when the daemon starts, nothing is encoded, checked or sample-measured for conversions, here or on a "
 	  "worker, until an administrator presses Resume conversion work on the Conversions page, so that a server "

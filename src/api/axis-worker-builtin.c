@@ -18,6 +18,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "api/axis-worker-api.h"
+#include "core/axis-proxy.h"
 #include "probe/axis-sandbox.h"
 #include "transcode/axis-conversion.h"
 #include "web/axis-secret.h"
@@ -30,9 +32,13 @@
 #define DEFAULT_BACKOFF_FIRST_MS 5000
 #define DEFAULT_BACKOFF_CAP_MS   (5 * 60 * 1000)
 #define DEFAULT_RESET_AFTER_MS   (10 * 60 * 1000)
-#define DEFAULT_STOP_WAIT_MS     20000
+#define DEFAULT_STOP_WAIT_MS     10000
 #define DEFAULT_FAILURES         3
+#define DEFAULT_REGISTER_WAIT_MS (2 * 60 * 1000)
 #define KILL_WAIT_MS             5000
+#define IDLE_CHECK_MS            1000
+#define DEFAULT_PATH             "/usr/local/bin:/usr/bin:/bin"
+#define OOM_SCORE_ADJ            "1000"
 #define LINE_MAX_BYTES           4096
 #define TOKEN_FD                 3
 #define SANDBOX_SETTING          "sandbox.mode"
@@ -59,11 +65,14 @@ struct _AxisWorkerBuiltIn
 	guint             reset_after_ms;
 	guint             stop_wait_ms;
 	guint             failures_for_notice;
+	guint             register_wait_ms;
 	AxisWorkerTokens *tokens;
 	gint64            worker;
 	gchar            *name;
 	AxisSettings     *settings;		/* nullable, owned reference */
 	AxisStorage      *storage;		/* nullable, owned reference */
+	AxisConversions  *conversions;	/* nullable, owned reference: the hold after a start */
+	AxisWorkerApi    *api;		/* nullable, borrowed until stop: its leases, its claims held */
 	guint             subscription;
 	guint             storage_listener;
 	gboolean          started;		/* axis_worker_builtin_start() */
@@ -75,10 +84,18 @@ struct _AxisWorkerBuiltIn
 	guint             err_source;
 	GString          *line;		/* what came of the line being read */
 	gboolean          line_cut;		/* the rest of a long line is dropped */
-	gboolean          stopping;		/* SIGTERM sent */
+	gboolean          stopping;		/* told to stop (SIGTERM, or SIGKILL before it registered) */
 	gboolean          restart;		/* start again as soon as it has exited */
 	gboolean          registered;		/* since its last start */
-	gchar            *spawned_with;	/* what it was started with: threads, sandbox, disks */
+	guint             spawned_threads;	/* what it was started with */
+	const gchar      *spawned_sandbox;	/* static */
+	gchar            *spawned_volumes;	/* sorted, ','-joined */
+	gboolean          pending;		/* to be started again once it holds no job */
+	gchar            *pending_what;	/* what changed, in words */
+	guint             idle_source;	/* while @pending: looks whether it is idle */
+	guint             register_source;	/* from its start until it registers */
+	gboolean          register_overdue;	/* it did not register in @register_wait_ms */
+	gchar            *last_exit;		/* how it last stopped by itself */
 	gint64            started_us;		/* monotonic */
 	guint             delay_ms;		/* the next restart's delay */
 	guint             restart_source;
@@ -88,6 +105,8 @@ struct _AxisWorkerBuiltIn
 	/* Any thread. */
 	GMutex            lock;
 	AxisWorkerBuiltInStatus status;	/* (lock) */
+	guint             resume_source;	/* (lock) a resume to look at, on the main loop */
+	gboolean          closed;		/* (lock) stopped: no more */
 };
 
 void
@@ -109,16 +128,25 @@ axis_worker_builtin_url(
 	guint16       port,
 	gchar       **problem
 ){
+	AxisIpAddress ip;
+
 	*problem = NULL;
 	if (host == NULL || port == 0) {
 		*problem = g_strdup("Axis's listen address is not known");
 		return NULL;
 	}
-	if (strcmp(host, "0.0.0.0") == 0 || g_str_has_prefix(host, "127."))
+	if (strcmp(host, "0.0.0.0") == 0)
 		return g_strdup_printf("http://127.0.0.1:%u", (guint)port);
-	if (strcmp(host, "::") == 0 || strcmp(host, "::1") == 0 || strcmp(host, "[::]") == 0 ||
-	    strcmp(host, "[::1]") == 0)
+	if (strcmp(host, "::") == 0 || strcmp(host, "[::]") == 0)
 		return g_strdup_printf("http://[::1]:%u", (guint)port);
+	/* A loopback address: that one, which is where it listens (127.0.0.5
+	 * is not reached at 127.0.0.1). */
+	if (axis_ip_address_parse(host, &ip) && axis_ip_address_is_loopback(&ip)) {
+		g_autofree gchar *text = axis_ip_address_to_string(&ip);
+
+		return ip.family == 6 ? g_strdup_printf("http://[%s]:%u", text, (guint)port) :
+			g_strdup_printf("http://%s:%u", text, (guint)port);
+	}
 	if (g_ascii_strcasecmp(host, "localhost") == 0)
 		return g_strdup_printf("http://localhost:%u", (guint)port);
 	*problem = g_strdup_printf("Axis listens on %s only, which its own worker cannot reach over loopback. Set "
@@ -139,6 +167,17 @@ off_by(AxisWorkerBuiltIn *self)
 	if (given != NULL)
 		return g_strdup_printf("%s turns it off", given);
 	return g_strdup("the setting \"Convert on this server\" is off (Settings, Conversions)");
+}
+
+/* Seconds or minutes, in words. */
+static gchar *
+duration_words(guint ms)
+{
+	guint seconds = (ms + 999) / 1000;
+
+	if (seconds >= 120 && seconds % 60 == 0)
+		return g_strdup_printf("%u minutes", seconds / 60);
+	return g_strdup_printf("%u %s", seconds, seconds == 1 ? "second" : "seconds");
 }
 
 static void
@@ -167,18 +206,31 @@ set_state(
 		why_not = g_strdup("This server's own worker does not run: this server does no heavy work (Settings, "
 			"\"Where converted files are checked\").");
 		break;
+	case AXIS_WORKER_BUILT_IN_HELD:
+		sentence = g_strdup("Waiting: conversion work is paused since Axis started (\"Conversion work waits after a "
+			"restart\"). Axis starts its own worker when you select Resume conversion work on the Conversions page; "
+			"until then it runs nothing, not even the measurement of its encoders.");
+		why_not = g_strdup("This server's own worker waits until conversion work is resumed (Resume conversion work, "
+			"on the Conversions page).");
+		break;
 	case AXIS_WORKER_BUILT_IN_CANNOT_START:
-		sentence = g_strdup_printf("Cannot start: %s. Axis tries again when a setting or a disk changes, and when it "
-			"restarts.", reason != NULL ? reason : "unknown");
+		sentence = g_strdup_printf("Cannot start: %s. Axis tries again when a setting changes, at each check of the "
+			"disks (about every minute), and when it restarts.", reason != NULL ? reason : "unknown");
 		why_not = g_strdup_printf("This server's own worker cannot start: %s.", reason != NULL ? reason : "unknown");
 		notice = g_strdup_printf("This server's own worker cannot run: %s.", reason != NULL ? reason : "unknown");
 		break;
 	case AXIS_WORKER_BUILT_IN_STARTING:
-		sentence = g_strdup("Starting: Axis started it and waits for it to register.");
+		sentence = g_strdup("Starting: Axis started it and waits for it to register (it measures its encoders first "
+			"when its ffmpeg or its sandbox is new to it).");
 		why_not = g_strdup("This server's own worker is starting.");
 		break;
 	case AXIS_WORKER_BUILT_IN_RUNNING:
-		sentence = g_strdup("On: Axis runs it on this server and starts it again if it stops.");
+		if (self->pending)
+			sentence = g_strdup_printf("On: Axis runs it on this server and starts it again if it stops. It is "
+				"started again for %s once the job it holds ends; it takes no new job until then.",
+				self->pending_what != NULL ? self->pending_what : "what changed");
+		else
+			sentence = g_strdup("On: Axis runs it on this server and starts it again if it stops.");
 		break;
 	case AXIS_WORKER_BUILT_IN_STOPPING:
 		sentence = g_strdup("Stopping: it gives its work back and exits.");
@@ -186,22 +238,41 @@ set_state(
 		break;
 	case AXIS_WORKER_BUILT_IN_WAITING:
 	{
-		guint seconds = (self->delay_ms + 999) / 1000;
+		g_autofree gchar *in = duration_words(self->delay_ms);
 
-		sentence = g_strdup_printf("Stopped by itself (%s); Axis starts it again in %u seconds.",
-			reason != NULL ? reason : "unknown", seconds);
-		why_not = g_strdup_printf("This server's own worker stopped (%s) and is started again in %u seconds.",
-			reason != NULL ? reason : "unknown", seconds);
+		sentence = g_strdup_printf("Stopped by itself (%s); Axis starts it again in %s.",
+			reason != NULL ? reason : "unknown", in);
+		why_not = g_strdup_printf("This server's own worker stopped (%s) and is started again in %s.",
+			reason != NULL ? reason : "unknown", in);
 		break;
 	}
 	}
 
 	g_mutex_lock(&self->lock);
 	failures = self->status.failures;
-	if (state == AXIS_WORKER_BUILT_IN_WAITING && failures >= self->failures_for_notice)
-		notice = g_strdup_printf("This server's own worker cannot run: it stopped %u times in a row before it "
-			"registered, the last time %s. Axis starts it again in %u seconds.", failures,
-			reason != NULL ? reason : "for an unknown reason", (self->delay_ms + 999) / 1000);
+	/* Exits in a row before a registration: the notice stays, with its
+	 * time, through the restarts after them until one registers. */
+	if ((state == AXIS_WORKER_BUILT_IN_WAITING || state == AXIS_WORKER_BUILT_IN_STARTING) &&
+	    failures >= self->failures_for_notice) {
+		g_autofree gchar *in = duration_words(self->delay_ms);
+
+		notice = state == AXIS_WORKER_BUILT_IN_WAITING ?
+			g_strdup_printf("This server's own worker cannot run: it stopped %u times in a row before it "
+				"registered, the last time %s. Axis starts it again in %s.", failures,
+				self->last_exit != NULL ? self->last_exit : "for an unknown reason", in) :
+			g_strdup_printf("This server's own worker cannot run: it stopped %u times in a row before it "
+				"registered, the last time %s. Axis started it again and waits for it to register.", failures,
+				self->last_exit != NULL ? self->last_exit : "for an unknown reason");
+	}
+	/* Started and silent: it may not reach the daemon (it retries for
+	 * ever); its own lines say why. */
+	if (notice == NULL && state == AXIS_WORKER_BUILT_IN_STARTING && self->register_overdue) {
+		g_autofree gchar *after = duration_words(self->register_wait_ms);
+
+		notice = g_strdup_printf("This server's own worker has not registered %s after Axis started it: it may not "
+			"reach Axis at %s, where it keeps trying. Look at the lines \"this server's worker: ...\" in Axis's log "
+			"for what it says.", after, self->url != NULL ? self->url : "?");
+	}
 	self->status.state = state;
 	if (notice == NULL)
 		self->status.notice_since_s = 0;
@@ -288,6 +359,89 @@ worker_only(AxisWorkerBuiltIn *self)
 	return g_strcmp0(where, "worker_only") == 0;
 }
 
+/* The CPU quota of a cgroup v2 folder (its cpu.max, "QUOTA PERIOD" or
+ * "max PERIOD") in processors, or 0 for none. */
+static gdouble
+cpu_max_of(const gchar *folder)
+{
+	g_autofree gchar *path = g_build_filename(folder, "cpu.max", NULL);
+	g_autofree gchar *text = NULL;
+	gchar *end = NULL;
+	gdouble quota;
+	gdouble period;
+
+	if (!g_file_get_contents(path, &text, NULL, NULL) || g_str_has_prefix(text, "max"))
+		return 0;
+	quota = g_ascii_strtod(text, &end);
+	if (end == text || quota <= 0)
+		return 0;
+	period = g_ascii_strtod(end, NULL);
+	if (period <= 0)
+		return 0;
+	return quota / period;
+}
+
+gdouble
+axis_worker_builtin_cgroup_cpus(
+	const gchar *root,
+	const gchar *self_cgroup
+){
+	g_auto(GStrv) lines = NULL;
+	g_autofree gchar *folder = NULL;
+	gdouble cpus = 0;
+	guint i;
+
+	g_return_val_if_fail(root != NULL, 0);
+
+	if (self_cgroup == NULL)
+		return 0;
+	/* cgroup v2: the line "0::/its/path". */
+	lines = g_strsplit(self_cgroup, "\n", -1);
+	for (i = 0; lines[i] != NULL; i++) {
+		if (g_str_has_prefix(lines[i], "0::/")) {
+			const gchar *path = lines[i] + strlen("0::");
+
+			folder = strcmp(path, "/") == 0 ? g_strdup(root) : g_build_filename(root, path, NULL);
+			while (strlen(folder) > strlen(root) && g_str_has_suffix(folder, "/"))
+				folder[strlen(folder) - 1] = '\0';
+			break;
+		}
+	}
+	if (folder == NULL || strstr(folder, "/../") != NULL || g_str_has_suffix(folder, "/.."))
+		return 0;
+	/* The tightest quota on the way up to the root. */
+	for (;;) {
+		gdouble here = cpu_max_of(folder);
+		gchar *up;
+
+		if (here > 0 && (cpus == 0 || here < cpus))
+			cpus = here;
+		if (strcmp(folder, root) == 0 || strlen(folder) <= strlen(root))
+			break;
+		up = g_path_get_dirname(folder);
+		g_free(folder);
+		folder = up;
+	}
+	return cpus;
+}
+
+guint
+axis_worker_builtin_default_threads(void)
+{
+	g_autofree gchar *self_cgroup = NULL;
+	guint processors = MAX(g_get_num_processors(), 1u);
+	gdouble quota;
+
+	/* A container limited to 2 processors on a large machine: 1, not half
+	 * the machine's (each thread of ffmpeg's costs memory). */
+	if (g_file_get_contents("/proc/self/cgroup", &self_cgroup, NULL, NULL)) {
+		quota = axis_worker_builtin_cgroup_cpus("/sys/fs/cgroup", self_cgroup);
+		if (quota > 0 && quota < processors)
+			processors = MAX((guint)quota, 1u);
+	}
+	return MAX(1u, processors / 2);
+}
+
 static guint
 thread_cap(AxisWorkerBuiltIn *self)
 {
@@ -295,7 +449,7 @@ thread_cap(AxisWorkerBuiltIn *self)
 		axis_settings_get_integer(self->settings, AXIS_CONVERSION_SETTING_ON_THIS_SERVER_THREADS) : 0;
 
 	if (threads <= 0)
-		threads = MAX(1, g_get_num_processors() / 2);
+		threads = axis_worker_builtin_default_threads();
 	return (guint)MIN(threads, 64);
 }
 
@@ -314,15 +468,25 @@ sandbox_mode(AxisWorkerBuiltIn *self)
 	return axis_sandbox_mode_to_string(mode);
 }
 
-/* The paths of the disks that have a marker, ','-separated, as the worker's
- * AXIS_WORKER_VOLUMES takes them; a path with a ',' cannot be one (said
- * when @say: at a start, not at every look). */
+static gint
+compare_paths(
+	gconstpointer a,
+	gconstpointer b
+){
+	return strcmp(*(const gchar *const *)a, *(const gchar *const *)b);
+}
+
+/* The paths of the disks that have a marker, sorted (a set: a disk renamed
+ * changes nothing) and ','-separated, as the worker's AXIS_WORKER_VOLUMES
+ * takes them; a path with a ',' cannot be one (said when @say: at a start,
+ * not at every look). */
 static gchar *
 volume_paths(
 	AxisWorkerBuiltIn *self,
 	gboolean           say
 ){
 	g_autoptr(GPtrArray) volumes = NULL;
+	g_autoptr(GPtrArray) paths = g_ptr_array_new();
 	GString *out = g_string_new(NULL);
 	guint i;
 
@@ -340,18 +504,40 @@ volume_paths(
 				"of disks cannot carry", v->name);
 			continue;
 		}
-		g_string_append_printf(out, "%s%s", out->len > 0 ? "," : "", v->path);
+		g_ptr_array_add(paths, v->path);
+	}
+	g_ptr_array_sort(paths, compare_paths);
+	for (i = 0; i < paths->len; i++) {
+		const gchar *path = g_ptr_array_index(paths, i);
+
+		/* The same path twice (it cannot be, but the list is a set). */
+		if (i > 0 && strcmp(path, g_ptr_array_index(paths, i - 1)) == 0)
+			continue;
+		g_string_append_printf(out, "%s%s", out->len > 0 ? "," : "", path);
 	}
 	return g_string_free(out, FALSE);
 }
 
-/* What it is started with, to compare: a change of any starts it again. */
+/* What changed since it was started, in words (NULL: nothing). */
 static gchar *
-start_signature(AxisWorkerBuiltIn *self)
+what_changed(AxisWorkerBuiltIn *self)
 {
 	g_autofree gchar *volumes = volume_paths(self, FALSE);
+	g_autoptr(GPtrArray) parts = g_ptr_array_new();
+	g_autofree gchar *threads = NULL;
 
-	return g_strdup_printf("threads=%u sandbox=%s volumes=%s", thread_cap(self), sandbox_mode(self), volumes);
+	if (g_strcmp0(volumes, self->spawned_volumes) != 0)
+		g_ptr_array_add(parts, "the new list of disks");
+	if (thread_cap(self) != self->spawned_threads) {
+		threads = g_strdup_printf("the new thread cap (%u)", thread_cap(self));
+		g_ptr_array_add(parts, threads);
+	}
+	if (g_strcmp0(sandbox_mode(self), self->spawned_sandbox) != 0)
+		g_ptr_array_add(parts, "the new sandbox mode");
+	if (parts->len == 0)
+		return NULL;
+	g_ptr_array_add(parts, NULL);
+	return g_strjoinv(" and ", (gchar **)parts->pdata);
 }
 
 /* Whether the program can be started: NULL, or why not. */
@@ -513,6 +699,7 @@ static void
 child_setup(gpointer data)
 {
 	const ChildSetup *setup = data;
+	gint fd;
 
 	/* A group of its own: a signal to axisd's group does not reach it. */
 	(void)setpgid(0, 0);
@@ -522,6 +709,16 @@ child_setup(gpointer data)
 		_exit(127);
 	(void)setpriority(PRIO_PROCESS, 0, 19);
 	(void)syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, IOPRIO_CLASS_IDLE_VALUE);
+	/* Out of memory (a container's limit), the kernel takes it and its
+	 * ffmpeg, which inherits this, before axisd (raising it needs no
+	 * privilege). */
+	fd = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
+	if (fd >= 0) {
+		gssize written = write(fd, OOM_SCORE_ADJ, sizeof(OOM_SCORE_ADJ) - 1);
+
+		(void)written;
+		close(fd);
+	}
 }
 
 /* The token's hash in the store, refused (no child runs) or not. */
@@ -550,7 +747,12 @@ child_environment(
 	GPtrArray *env = g_ptr_array_new();
 	guint i;
 
-	g_ptr_array_add(env, g_strdup("PATH=/usr/local/bin:/usr/bin:/bin"));
+	/* The daemon's PATH, where it found ffmpeg (no secret). */
+	{
+		const gchar *path = g_environ_getenv(self->environ, "PATH");
+
+		g_ptr_array_add(env, g_strdup_printf("PATH=%s", path != NULL && path[0] != '\0' ? path : DEFAULT_PATH));
+	}
 	g_ptr_array_add(env, g_strdup("LC_ALL=C"));
 	g_ptr_array_add(env, g_strdup_printf("HOME=%s", state));
 	g_ptr_array_add(env, g_strdup_printf("AXIS_WORKER_URL=%s", self->url));
@@ -559,6 +761,7 @@ child_environment(
 	g_ptr_array_add(env, g_strdup_printf("AXIS_WORKER_SCRATCH=%s", scratch));
 	g_ptr_array_add(env, g_strdup_printf("AXIS_WORKER_STATE=%s", state));
 	g_ptr_array_add(env, g_strdup("AXIS_WORKER_MAX_JOBS=1"));
+	g_ptr_array_add(env, g_strdup("AXIS_WORKER_BUILT_IN=true"));
 	g_ptr_array_add(env, g_strdup_printf("AXIS_WORKER_FFMPEG_THREADS=%u", threads));
 	g_ptr_array_add(env, g_strdup_printf("AXIS_WORKER_SANDBOX=%s", sandbox));
 	g_ptr_array_add(env, g_strdup_printf("AXIS_WORKER_LOG_LEVEL=%s", axis_log_level_to_string(self->log_level)));
@@ -573,6 +776,25 @@ child_environment(
 }
 
 static void on_exited(GPid pid, gint wait_status, gpointer user_data);
+static void set_drain(AxisWorkerBuiltIn *self, gboolean drain);
+
+/* Started and not registered in time: the notice says so (the child goes
+ * on trying). */
+static gboolean
+on_register_overdue(gpointer user_data)
+{
+	AxisWorkerBuiltIn *self = user_data;
+	g_autofree gchar *after = duration_words(self->register_wait_ms);
+
+	self->register_source = 0;
+	if (self->pid == 0 || self->registered || self->stopping)
+		return G_SOURCE_REMOVE;
+	self->register_overdue = TRUE;
+	g_warning("this server's worker has not registered %s after it was started (process %d): it may not reach Axis "
+		"at %s; its own lines above say why", after, (gint)self->pid, self->url != NULL ? self->url : "?");
+	set_state(self, AXIS_WORKER_BUILT_IN_STARTING, NULL);
+	return G_SOURCE_REMOVE;
+}
 
 /* Starts the child: TRUE, or FALSE with *@problem when it could not be. */
 static gboolean
@@ -651,10 +873,14 @@ spawn(
 	self->pid = pid;
 	self->started_us = g_get_monotonic_time();
 	self->registered = FALSE;
+	self->register_overdue = FALSE;
 	self->stopping = FALSE;
 	self->restart = FALSE;
-	g_free(self->spawned_with);
-	self->spawned_with = g_strdup_printf("threads=%u sandbox=%s volumes=%s", threads, sandbox, volumes);
+	self->spawned_threads = threads;
+	self->spawned_sandbox = sandbox;
+	g_free(self->spawned_volumes);
+	self->spawned_volumes = g_strdup(volumes);
+	self->register_source = g_timeout_add(self->register_wait_ms, on_register_overdue, self);
 	self->child_watch = g_child_watch_add(pid, on_exited, self);
 	self->err_fd = err_fd;
 	(void)g_unix_set_fd_nonblocking(err_fd, TRUE, NULL);
@@ -687,6 +913,69 @@ signal_child(
 		(void)kill(self->pid, signal_number);
 }
 
+/* Conversion work held since the start (convert.wait_after_start): no
+ * child, not even for its measurement, until a person resumes it. */
+static gboolean
+held(AxisWorkerBuiltIn *self)
+{
+	return self->conversions != NULL && axis_conversions_is_held(self->conversions, NULL);
+}
+
+/* Whether the child holds a job (a lease of the worker API, or a claim on
+ * its way).  Without the API (a test's) it holds none. */
+static gboolean
+holds_work(AxisWorkerBuiltIn *self)
+{
+	return self->api != NULL && axis_worker_api_holds_work(self->api, self->worker);
+}
+
+static void
+set_drain(
+	AxisWorkerBuiltIn *self,
+	gboolean           drain
+){
+	if (self->api != NULL)
+		axis_worker_api_set_built_in_drain(self->api, drain);
+}
+
+static void
+cancel_pending(AxisWorkerBuiltIn *self)
+{
+	if (self->idle_source != 0) {
+		g_source_remove(self->idle_source);
+		self->idle_source = 0;
+	}
+	if (self->pending)
+		set_drain(self, FALSE);
+	self->pending = FALSE;
+	g_clear_pointer(&self->pending_what, g_free);
+}
+
+/* Tells the child to stop: SIGTERM, so that it gives its job back; but a
+ * child that has not registered holds no job, and one that is measuring its
+ * encoders would finish a test encode first: SIGKILL (its ffmpeg dies with
+ * it, by its own parent-death signal). */
+static void
+tell_to_stop(AxisWorkerBuiltIn *self)
+{
+	self->stopping = TRUE;
+	signal_child(self, self->registered ? SIGTERM : SIGKILL);
+	set_state(self, AXIS_WORKER_BUILT_IN_STOPPING, NULL);
+}
+
+static gboolean
+on_idle_check(gpointer user_data)
+{
+	AxisWorkerBuiltIn *self = user_data;
+
+	/* reconsider() starts it again once it holds no job, or ends the wait. */
+	reconsider(self);
+	if (self->pending && self->pid > 0 && !self->stopping)
+		return G_SOURCE_CONTINUE;
+	self->idle_source = 0;
+	return G_SOURCE_REMOVE;
+}
+
 /* What should be, made so: start, stop or start again. */
 static void
 reconsider(AxisWorkerBuiltIn *self)
@@ -705,32 +994,55 @@ reconsider(AxisWorkerBuiltIn *self)
 	}
 
 	if (self->pid > 0) {
+		g_autofree gchar *changed = NULL;
+
 		if (self->stopping)
 			return;
 		if (!run) {
-			g_message("this server's worker: told to stop (%s)", off == AXIS_WORKER_BUILT_IN_OFF ?
-				"\"Convert on this server\" is off" : "this server does no heavy work");
-			self->stopping = TRUE;
-			signal_child(self, SIGTERM);
-			set_state(self, AXIS_WORKER_BUILT_IN_STOPPING, NULL);
+			g_message("this server's worker: told to stop (%s)%s", off == AXIS_WORKER_BUILT_IN_OFF ?
+				"\"Convert on this server\" is off" : "this server does no heavy work",
+				self->registered ? "" : "; killed at once, as it holds no job yet");
+			cancel_pending(self);
+			tell_to_stop(self);
 			return;
 		}
-		{
-			g_autofree gchar *now = start_signature(self);
-
-			if (g_strcmp0(now, self->spawned_with) != 0) {
-				g_message("this server's worker: started again for what changed (%s, was %s)", now,
-					self->spawned_with);
-				self->stopping = TRUE;
-				self->restart = TRUE;
-				signal_child(self, SIGTERM);
-				set_state(self, AXIS_WORKER_BUILT_IN_STOPPING, NULL);
+		changed = what_changed(self);
+		if (changed == NULL) {
+			/* Back as it was started with: nothing to wait for. */
+			if (self->pending) {
+				g_message("this server's worker: no longer started again (what changed is as it was)");
+				cancel_pending(self);
+				set_state(self, AXIS_WORKER_BUILT_IN_RUNNING, NULL);
 			}
+			return;
+		}
+		/* Started again for what changed: at once when it holds no job; else
+		 * once the job it holds ends, taking no new one meanwhile, so that
+		 * the encode under way is not thrown away. */
+		if (!self->registered || !holds_work(self)) {
+			g_message("this server's worker: started again for %s", changed);
+			cancel_pending(self);
+			/* No new job between now and its exit (cleared then). */
+			set_drain(self, TRUE);
+			self->restart = TRUE;
+			tell_to_stop(self);
+			return;
+		}
+		if (!self->pending || g_strcmp0(changed, self->pending_what) != 0) {
+			if (!self->pending)
+				g_message("this server's worker: to be started again for %s once the job it holds ends", changed);
+			self->pending = TRUE;
+			g_free(self->pending_what);
+			self->pending_what = g_steal_pointer(&changed);
+			set_drain(self, TRUE);
+			if (self->idle_source == 0)
+				self->idle_source = g_timeout_add(IDLE_CHECK_MS, on_idle_check, self);
+			set_state(self, self->registered ? AXIS_WORKER_BUILT_IN_RUNNING : AXIS_WORKER_BUILT_IN_STARTING, NULL);
 		}
 		return;
 	}
 
-	if (!run) {
+	if (!run || held(self)) {
 		if (self->restart_source != 0) {
 			g_source_remove(self->restart_source);
 			self->restart_source = 0;
@@ -739,7 +1051,7 @@ reconsider(AxisWorkerBuiltIn *self)
 		self->status.failures = 0;
 		g_mutex_unlock(&self->lock);
 		self->delay_ms = 0;
-		set_state(self, off, NULL);
+		set_state(self, run ? AXIS_WORKER_BUILT_IN_HELD : off, NULL);
 		return;
 	}
 	/* Waiting for its delay to pass. */
@@ -777,6 +1089,13 @@ on_exited(
 	self->restart = FALSE;
 	/* Its token is refused from now on. */
 	put_token(self, NULL, TRUE);
+	cancel_pending(self);
+	set_drain(self, FALSE);
+	if (self->register_source != 0) {
+		g_source_remove(self->register_source);
+		self->register_source = 0;
+	}
+	self->register_overdue = FALSE;
 	/* What it wrote last; then the pipe is closed (a program it started could
 	 * still hold the other side). */
 	if (self->err_fd >= 0) {
@@ -824,6 +1143,8 @@ on_exited(
 		self->status.failures = 0;
 	self->status.restarts++;
 	g_mutex_unlock(&self->lock);
+	g_free(self->last_exit);
+	self->last_exit = g_strdup(how);
 	self->restart_at_us = g_get_real_time() + (gint64)self->delay_ms * 1000;
 	g_warning("this server's worker stopped by itself (%s) after %" G_GINT64_FORMAT " s%s; started again in %u ms",
 		how, ran_ms / 1000, self->registered ? "" : ", before it registered", self->delay_ms);
@@ -900,6 +1221,7 @@ axis_worker_builtin_new(
 	self->reset_after_ms = options->reset_after_ms != 0 ? options->reset_after_ms : DEFAULT_RESET_AFTER_MS;
 	self->stop_wait_ms = options->stop_wait_ms != 0 ? options->stop_wait_ms : DEFAULT_STOP_WAIT_MS;
 	self->failures_for_notice = options->failures_for_notice != 0 ? options->failures_for_notice : DEFAULT_FAILURES;
+	self->register_wait_ms = options->register_wait_ms != 0 ? options->register_wait_ms : DEFAULT_REGISTER_WAIT_MS;
 	self->tokens = tokens;
 	self->worker = worker;
 	self->name = g_strdup(name);
@@ -911,6 +1233,30 @@ axis_worker_builtin_new(
 	put_token(self, NULL, TRUE);
 	set_state(self, AXIS_WORKER_BUILT_IN_OFF, NULL);
 	return self;
+}
+
+void
+axis_worker_builtin_set_conversions(
+	AxisWorkerBuiltIn *self,
+	AxisConversions   *conversions
+){
+	g_return_if_fail(self != NULL && !self->started);
+
+	if (conversions != NULL)
+		axis_conversions_ref(conversions);
+	if (self->conversions != NULL)
+		axis_conversions_unref(self->conversions);
+	self->conversions = conversions;
+}
+
+void
+axis_worker_builtin_set_api(
+	AxisWorkerBuiltIn *self,
+	AxisWorkerApi     *api
+){
+	g_return_if_fail(self != NULL && !self->started);
+
+	self->api = api;
 }
 
 void
@@ -936,6 +1282,29 @@ axis_worker_builtin_reconsider(AxisWorkerBuiltIn *self)
 	reconsider(self);
 }
 
+static gboolean
+on_resumed(gpointer user_data)
+{
+	AxisWorkerBuiltIn *self = user_data;
+
+	g_mutex_lock(&self->lock);
+	self->resume_source = 0;
+	g_mutex_unlock(&self->lock);
+	reconsider(self);
+	return G_SOURCE_REMOVE;
+}
+
+void
+axis_worker_builtin_note_resumed(AxisWorkerBuiltIn *self)
+{
+	g_return_if_fail(self != NULL);
+
+	g_mutex_lock(&self->lock);
+	if (self->resume_source == 0 && !self->closed)
+		self->resume_source = g_idle_add(on_resumed, self);
+	g_mutex_unlock(&self->lock);
+}
+
 void
 axis_worker_builtin_note_registered(
 	AxisWorkerBuiltIn *self,
@@ -946,10 +1315,17 @@ axis_worker_builtin_note_registered(
 	if (g_strcmp0(name, self->name) != 0 || self->pid == 0 || self->stopping)
 		return;
 	self->registered = TRUE;
+	self->register_overdue = FALSE;
+	if (self->register_source != 0) {
+		g_source_remove(self->register_source);
+		self->register_source = 0;
+	}
 	g_mutex_lock(&self->lock);
 	self->status.failures = 0;
 	g_mutex_unlock(&self->lock);
 	set_state(self, AXIS_WORKER_BUILT_IN_RUNNING, NULL);
+	/* What changed while it started (it took nothing yet: at once). */
+	reconsider(self);
 }
 
 static gboolean
@@ -993,6 +1369,13 @@ axis_worker_builtin_stop(AxisWorkerBuiltIn *self)
 	if (self->stopped)
 		return;
 	self->stopped = TRUE;
+	g_mutex_lock(&self->lock);
+	self->closed = TRUE;
+	if (self->resume_source != 0) {
+		g_source_remove(self->resume_source);
+		self->resume_source = 0;
+	}
+	g_mutex_unlock(&self->lock);
 	if (self->subscription != 0) {
 		axis_settings_unsubscribe(self->settings, self->subscription);
 		self->subscription = 0;
@@ -1005,11 +1388,15 @@ axis_worker_builtin_stop(AxisWorkerBuiltIn *self)
 		g_source_remove(self->restart_source);
 		self->restart_source = 0;
 	}
+	if (self->register_source != 0) {
+		g_source_remove(self->register_source);
+		self->register_source = 0;
+	}
+	cancel_pending(self);
 	if (self->pid > 0) {
-		g_message("this server's worker: told to stop (Axis stops)");
-		self->stopping = TRUE;
-		signal_child(self, SIGTERM);
-		set_state(self, AXIS_WORKER_BUILT_IN_STOPPING, NULL);
+		g_message("this server's worker: told to stop (Axis stops)%s", self->registered ? "" :
+			"; killed at once, as it holds no job yet");
+		tell_to_stop(self);
 		if (!pump_until(child_gone, self, self->stop_wait_ms)) {
 			g_warning("this server's worker did not stop within %u ms: killed (its job is taken back when its lease "
 				"runs out)", self->stop_wait_ms);
@@ -1019,6 +1406,8 @@ axis_worker_builtin_stop(AxisWorkerBuiltIn *self)
 	}
 	close_err(self);
 	put_token(self, NULL, TRUE);
+	/* Nothing more is asked of the worker API, which may go now. */
+	self->api = NULL;
 	set_state(self, AXIS_WORKER_BUILT_IN_OFF, NULL);
 }
 
@@ -1039,8 +1428,12 @@ axis_worker_builtin_free(AxisWorkerBuiltIn *self)
 	g_free(self->data_dir);
 	g_strfreev(self->environ);
 	g_free(self->name);
-	g_free(self->spawned_with);
+	g_free(self->spawned_volumes);
+	g_free(self->pending_what);
+	g_free(self->last_exit);
 	g_free(self->last_problem);
+	if (self->conversions != NULL)
+		axis_conversions_unref(self->conversions);
 	if (self->settings != NULL)
 		axis_settings_unref(self->settings);
 	if (self->storage != NULL)

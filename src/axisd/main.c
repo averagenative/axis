@@ -254,7 +254,8 @@ typedef enum
 	START_WAITING,	/* for the database, or for the migrations */
 	START_STANDBY,	/* another daemon holds the database */
 	START_SERVING,
-	START_SUSPENDED	/* serving, but the database lock was lost */
+	START_SUSPENDED,	/* serving, but the database lock was lost */
+	START_STOPPING	/* stopping: only the worker API, for this server's own worker's give-back */
 } StartPhase;
 
 typedef struct
@@ -281,6 +282,8 @@ gate_refusal(const gchar *text)
 static const gchar *
 gate_words(gint phase)
 {
+	if (phase == START_STOPPING)
+		return "Axis is stopping.\n";
 	if (phase == START_SUSPENDED)
 		return "Axis has lost its hold on its database and is taking it back; it serves nothing meanwhile. "
 			"Try again in a few seconds.\n";
@@ -319,7 +322,23 @@ start_gate(
 
 	request = htmx_context_get_request(context);
 	path = htmx_request_get_path(request);
-	if (phase == START_SUSPENDED) {
+	if (phase == START_STOPPING) {
+		/* Only this server's own worker's last requests (its job given back)
+		 * get through, and any other worker's while they last. */
+		if (path != NULL && g_str_has_prefix(path, AXIS_WORKER_API_PREFIX)) {
+			next(context, next_data);
+			return;
+		}
+		if (g_strcmp0(path, "/livez") == 0) {
+			response = axis_web_health_probe_response(200, "stopping");
+			axis_web_health_mark(request, response);
+		} else if (g_strcmp0(path, "/readyz") == 0 || g_strcmp0(path, "/healthz") == 0) {
+			response = axis_web_health_probe_response(503, "stopping");
+			axis_web_health_mark(request, response);
+		} else {
+			response = gate_refusal(gate_words(phase));
+		}
+	} else if (phase == START_SUSPENDED) {
 		/* The probes and the metrics answer from their own handlers:
 		 * they change nothing, and /readyz says why it is not ready. */
 		if (g_strcmp0(path, "/livez") == 0 || g_strcmp0(path, "/readyz") == 0 ||
@@ -859,7 +878,8 @@ wake_jobs(gpointer user_data)
 
 /* Conversion work held since the start is resumed (on a page's thread): the
  * jobs held start at once, from the main loop, and count as ready from now
- * for this server's own worker's deferral (built-in-worker). */
+ * for this server's own worker's deferral, and this server's own worker,
+ * which waited for it, starts (built-in-worker). */
 static void
 on_conversions_resumed(gpointer user_data)
 {
@@ -867,6 +887,8 @@ on_conversions_resumed(gpointer user_data)
 
 	if (listeners->worker_api != NULL)
 		axis_worker_api_note_resumed(listeners->worker_api);
+	if (listeners->built_in != NULL)
+		axis_worker_builtin_note_resumed(listeners->built_in);
 	g_idle_add(wake_jobs, listeners->jobs);
 }
 
@@ -945,9 +967,10 @@ on_lock_lost(gpointer data)
 	Serving *serving = data;
 
 	/* No new request (nor any body: what still answers needs none), then
-	 * no new job, and every running one told to stop. */
-	g_atomic_int_set(&serving->gate->phase, START_SUSPENDED);
-	axis_web_limits_set_bodies(serving->limits, FALSE);
+	 * no new job, and every running one told to stop.  A daemon that is
+	 * stopping stays so (its gate lets the worker API through). */
+	if (g_atomic_int_compare_and_exchange(&serving->gate->phase, START_SERVING, START_SUSPENDED))
+		axis_web_limits_set_bodies(serving->limits, FALSE);
 	axis_job_queue_suspend(serving->jobs);
 	g_idle_add(serving_pause_workers, serving);
 }
@@ -976,7 +999,8 @@ on_lock_regained(
 	axis_job_queue_resume(serving->jobs);
 	g_idle_add(serving_pause_workers, serving);
 	axis_web_limits_set_bodies(serving->limits, TRUE);
-	g_atomic_int_set(&serving->gate->phase, START_SERVING);
+	/* Not while it stops (the job queue does not resume then either). */
+	(void)g_atomic_int_compare_and_exchange(&serving->gate->phase, START_SUSPENDED, START_SERVING);
 }
 
 static void
@@ -1616,6 +1640,11 @@ serve(
 		options.data_dir = axis_data_dir_get_path(data);
 		options.log_level = axis_config_get_log_level(config);
 		built_in = axis_worker_builtin_new(&options, worker_tokens, built_in_id, built_in_name, settings, storage);
+		/* Not while conversion work is held since the start, not even to
+		 * measure its encoders; a restart for a new disk or setting waits
+		 * until it holds no job. */
+		axis_worker_builtin_set_conversions(built_in, conversions);
+		axis_worker_builtin_set_api(built_in, worker_api);
 		listeners.built_in = built_in;
 		axis_web_workers_set_built_in(workers_ui, built_in);
 		axis_conversions_set_this_server(conversions, axis_worker_builtin_why_not, built_in);
@@ -1656,9 +1685,15 @@ serve(
 	axis_worker_builtin_start(built_in);
 	g_main_loop_run(loop);
 
-	/* This server's own worker first, while the listener and the worker API
-	 * still answer: it gives its job back and exits (at most its stop's
-	 * wait), and nothing starts it again. */
+	/* Stopping.  The gate lets only the worker API through (this server's
+	 * own worker's give-back), the job queue starts nothing more and tells
+	 * its jobs to stop, its grace period running from now; then this
+	 * server's own worker stops, while the worker API still answers: it gives
+	 * its job back and exits, within its stop's wait (10 s, then SIGKILL and
+	 * at most 5 s), which the job queue's grace covers.  So the whole stop
+	 * takes about the grace period, as before there was a worker here. */
+	g_atomic_int_set(&gate->phase, START_STOPPING);
+	axis_job_queue_stop_begin(jobs, axis_config_get_jobs_grace_period(config) * 1000);
 	axis_worker_builtin_stop(built_in);
 
 	/* Stop taking requests first.  A health check still running holds the
@@ -1677,6 +1712,8 @@ serve(
 	axis_web_metrics_drain(metrics);
 	/* A dashboard being built reads through the modules' parts. */
 	axis_web_stop(web);
+	/* No page asks for a resume any more (@listeners is this function's). */
+	axis_conversions_set_on_resume(conversions, NULL, NULL);
 	while (g_main_context_iteration(NULL, FALSE))
 		;
 	/* Worker requests in flight are answered; leases are left to the
@@ -1728,6 +1765,8 @@ serve(
 	axis_requests_stop(requests);
 	axis_movies_stop(movies);
 	axis_tv_stop(tv);
+	/* What is left of the grace period that began when the daemon began to
+	 * stop (axis_job_queue_stop_begin() above). */
 	*pool_in_use =!axis_job_queue_stop(jobs, axis_config_get_jobs_grace_period(config) * 1000);
 	while (g_main_context_iteration(NULL, FALSE))
 		;
