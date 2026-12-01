@@ -443,6 +443,9 @@ axis_conversions_set_verdict(
  * @similarity_points: how many points check 7 compares (0: five)
  * @scan_wait_ms: how long a placement waits for a scan of its volume to
  *   end (0: ten minutes)
+ * @sandbox_write: (nullable): folders a stand-in for the checks' tools may
+ *   write besides what its sandbox gives it (where it notes its calls),
+ *   ended by %NULL
  */
 typedef struct
 {
@@ -453,6 +456,7 @@ typedef struct
 	guint               tool_timeout_ms;
 	guint               similarity_points;
 	guint               scan_wait_ms;
+	const gchar *const *sandbox_write;
 } AxisConversionTuning;
 
 /* Tests only, before use. */

@@ -370,6 +370,17 @@ axis_conversion_ffprobe(AxisConversions *self)
 	return tool_command(self, self->ffprobe, AXIS_CONVERSION_SETTING_FFPROBE);
 }
 
+gchar **
+axis_conversion_sandbox_write(AxisConversions *self)
+{
+	gchar **write;
+
+	g_mutex_lock(&self->lock);
+	write = self->sandbox_write != NULL ? g_strdupv(self->sandbox_write) : NULL;
+	g_mutex_unlock(&self->lock);
+	return write;
+}
+
 void
 axis_conversion_options(
 	AxisConversions    *self,
@@ -534,6 +545,7 @@ axis_conversions_unref(AxisConversions *self)
 	axis_estimator_unref(self->estimator);
 	g_strfreev(self->ffmpeg);
 	g_strfreev(self->ffprobe);
+	g_strfreev(self->sandbox_write);
 	g_free(self->preset);
 	axis_job_hold_unref(self->hold);
 	g_mutex_clear(&self->lock);
@@ -712,14 +724,17 @@ axis_conversions_set_tuning(
 	g_mutex_lock(&self->lock);
 	g_strfreev(self->ffmpeg);
 	g_strfreev(self->ffprobe);
+	g_strfreev(self->sandbox_write);
 	g_free(self->preset);
 	self->tuning = *tuning;
 	self->ffmpeg = tuning->ffmpeg != NULL ? g_strdupv((gchar **)tuning->ffmpeg) : NULL;
 	self->ffprobe = tuning->ffprobe != NULL ? g_strdupv((gchar **)tuning->ffprobe) : NULL;
+	self->sandbox_write = tuning->sandbox_write != NULL ? g_strdupv((gchar **)tuning->sandbox_write) : NULL;
 	self->preset = g_strdup(tuning->software_preset);
 	self->tuning.ffmpeg = NULL;
 	self->tuning.ffprobe = NULL;
 	self->tuning.software_preset = NULL;
+	self->tuning.sandbox_write = NULL;
 	g_mutex_unlock(&self->lock);
 }
 

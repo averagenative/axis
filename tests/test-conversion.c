@@ -5667,11 +5667,6 @@ test_checks_threads(Fixture *fx, gconstpointer data)
 	gint64 id;
 
 	SKIP_UNLESS_READY(fx);
-	/* The stand-in makes its notes in a folder of the test's, and a
-	 * measurement's sandbox lets it make no file anywhere: this test, about
-	 * the checks' threads and priority, runs its checks without the
-	 * sandbox.  The others run them in it. */
-	axis_sandbox_set_mode(AXIS_SANDBOX_OFF);
 	script = g_build_filename(fx->t->dir, "recording-ffmpeg.sh", NULL);
 	calls = g_build_filename(fx->t->dir, "ffmpeg-calls", NULL);
 	g_assert_true(g_file_set_contents(script, script_text, -1, NULL));
@@ -5688,6 +5683,9 @@ test_checks_threads(Fixture *fx, gconstpointer data)
 	tuning.tool_timeout_ms = 120000;
 	tuning.similarity_points = 2;
 	tuning.scan_wait_ms = 300;
+	/* Its notes go to a folder of the test's, which its sandbox is told it
+	 * may write. */
+	tuning.sandbox_write = tool + 2;
 	axis_conversions_set_tuning(fx->conv, &tuning);
 	set(fx, AXIS_CONVERSION_SETTING_CHECK_THREADS, "3");
 	do_register(fx);
@@ -5716,7 +5714,6 @@ test_checks_threads(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(decodes, ==, 1);
 	g_assert_cmpuint(points, ==, 2);
 	g_assert_cmpuint(tracks, ==, 1);
-	axis_sandbox_set_mode(AXIS_SANDBOX_BEST_EFFORT);
 }
 
 /* ── fix-conversion-hunt-findings ───────────────────────────────── */
@@ -5866,6 +5863,9 @@ noting_encoded(
 	tuning.tool_timeout_ms = 120000;
 	tuning.similarity_points = 2;
 	tuning.scan_wait_ms = 300;
+	/* Its notes go to a folder of the test's, which its sandbox is told it
+	 * may write. */
+	tuning.sandbox_write = tool + 2;
 	axis_conversions_set_tuning(fx->conv, &tuning);
 	do_register(fx);
 	prove_on_devices(fx, revision_of(fx, "space_saver"));

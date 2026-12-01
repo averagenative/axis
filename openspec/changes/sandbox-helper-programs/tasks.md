@@ -32,7 +32,7 @@
 
 - [x] 5.1 `tests/helpers/axis-sandbox-try.c`, a plain program, built without the sanitizers and GLib
 - [x] 5.2 `tests/test-sandbox.c`: each profile's refusals and permissions by layer, the limits, the command's files, enforce refusing a run with a layer taken away, best effort and off
-- [x] 5.3 `tests/axis-test-sandbox.c`: the tests that run helpers enforce the sandbox where the machine allows, and so do the workers they start; the stand-ins' needs made explicit
+- [x] 5.3 `tests/axis-test-sandbox.c`: the tests that run helpers enforce the sandbox where the machine allows, and so do the workers they start; the stand-ins' needs made explicit (the command's files, `AxisYoutubeTuning.sandbox_write`, `AxisConversionTuning.sandbox_write`); `test-worker-load`'s workers run without the sandbox, and say why
 - [x] 5.4 `test-worker-proto`: register's sandbox, and its refusals; the protocol's version in the hand-written messages
 - [x] 5.5 `test-worker-api`: a worker's sandbox kept and on the Workers page
 - [x] 5.6 `test-web-attention`: the notices; `test-web-settings`: the page and the setting

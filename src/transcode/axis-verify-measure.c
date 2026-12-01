@@ -275,6 +275,7 @@ run_tool(
 		AXIS_SANDBOX_PROBE;
 	spec.sandbox.devices = spec.sandbox.profile == AXIS_SANDBOX_CONVERT;
 	spec.sandbox.command = (const gchar *const *)own->pdata;
+	spec.sandbox.write = tools->sandbox_write;
 	spec.argv = (const gchar *const *)argv;
 	spec.fd = in;
 	spec.output_fd = second >= 0 ? second : 0;
