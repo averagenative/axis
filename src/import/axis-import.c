@@ -173,6 +173,7 @@ axis_import_unit_free(AxisImportUnit *unit)
 	g_free(unit->episode_title);
 	g_free(unit->air_date);
 	g_free(unit->note);
+	g_free(unit->beside);
 	g_clear_pointer(&unit->existing, g_ptr_array_unref);
 	if (unit->owner_free != NULL && unit->owner_data != NULL)
 		unit->owner_free(unit->owner_data);

@@ -54,6 +54,14 @@ typedef struct
 	guint          lot_key;
 	gboolean       lot_judged;
 	gchar         *lot_reason;
+	/* The grab recorded files that stay ({"keep": id}): a one-click grab
+	 * (Grab, Grab it anyway) of a release that holds an episode with no file
+	 * and episodes whose files no release may replace by itself
+	 * (grab-fills-missing-episode).  Such a grab replaces nothing at all:
+	 * every file of the download is placed beside the files its episodes
+	 * have, never over them, and only when it holds an episode with no file
+	 * (keep_beside()). */
+	gboolean       replaces_nothing;
 } ImportData;
 
 static void
@@ -217,6 +225,7 @@ resolve(
 	g_autofree gchar *grabbed_under = NULL;
 	g_autofree gchar *grab_by = NULL;
 	g_autofree gchar *hold = NULL;
+	gboolean replaces_nothing = FALSE;
 	ImportData *d;
 	guint i;
 
@@ -233,7 +242,10 @@ resolve(
 		        "  coalesce((SELECT coalesce(c.source_quality, '') FROM conversion c WHERE c.file_id = sf.file_id"
 		        "  AND c.state = 'done' AND c.outcome = 'replace' ORDER BY c.id DESC LIMIT 1), sf.quality, '')),"
 		        " g.source, g.bound, coalesce(g.bound_season, -1), g.grabbed_by,"
-		        " EXISTS (SELECT 1 FROM jsonb_array_elements(g.forced) x WHERE x->>'c' = 'one_file')"
+		        " EXISTS (SELECT 1 FROM jsonb_array_elements(g.forced) x WHERE x->>'c' = 'one_file'),"
+		        /* A one-click grab that left files in place ({"keep": id}). */
+		        " EXISTS (SELECT 1 FROM jsonb_array_elements(g.replaces_files) x"
+		        "  WHERE jsonb_typeof(x) = 'object' AND x ? 'keep')"
 		        " FROM series_grab g WHERE g.download_id = $1::bigint ORDER BY g.closed_at IS NULL DESC, g.id DESC"
 		        " LIMIT 1", 1, params, &grab, error))
 			return FALSE;
@@ -254,6 +266,7 @@ resolve(
 				bound_season = (gint)row_int(grab, 0, 8, -1);
 				grab_by = row_text(grab, 0, 9);
 				axis_db_result_get_boolean(grab, 0, 10, &one_file);
+				axis_db_result_get_boolean(grab, 0, 11, &replaces_nothing);
 			}
 		}
 	}
@@ -421,6 +434,10 @@ resolve(
 		}
 		g_ptr_array_add(list, existing);
 	}
+	/* A person's one-click grab (Grab, Grab it anyway) that left files in
+	 * place: only such a grab records any (not a search's, nor a grab by hand
+	 * or by force). */
+	d->replaces_nothing = !bound && replaces_nothing;
 	d->grabbed = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
 	for (i = 0; grabbed != NULL && i < axis_db_result_get_n_rows(grabbed); i++) {
 		gint64 *key = g_new(gint64, 1);
@@ -1063,6 +1080,64 @@ lot_refusal(
 	return d->lot_reason;
 }
 
+/*
+ * A one-click grab took this download for the episodes that had no file, and
+ * recorded files that stay: such a grab replaces nothing at all
+ * (grab-fills-missing-episode; ImportData.replaces_nothing).  For every file
+ * of the download, whatever episodes the grab claimed: each file its
+ * episodes (@indices, into the known ones) have now, recorded or not,
+ * protected or not, linked since the grab or not, is taken out of @unit's
+ * existing ones, so that nothing decides against it, retires it or records
+ * it as replaced, whatever "import anyway" says; @unit says which of its
+ * episodes keep theirs (AxisImportUnit.beside).  The file is placed only
+ * when it holds an episode that has no file now: one that holds only
+ * episodes that have files is left in the download (*@reason), since placing
+ * it would only make a second copy.  %TRUE when the file goes on to be
+ * decided as any other.
+ */
+static gboolean
+keep_beside(
+	const ImportData        *d,
+	const AxisImportTarget  *target,
+	AxisImportUnit          *unit,
+	const GArray            *indices,
+	const gchar             *label,
+	gchar                  **reason
+){
+	g_autoptr(GString) beside = NULL;
+	gboolean hole = FALSE;
+	guint n_beside = 0;
+	guint i;
+
+	if (!d->replaces_nothing || target->grab_bound || target->assigned)
+		return TRUE;
+	beside = g_string_new(NULL);
+	for (i = 0; i < indices->len; i++) {
+		const AxisTvEpisode *e = g_ptr_array_index(d->episodes, g_array_index(indices, guint, i));
+		GPtrArray *files = g_hash_table_lookup(d->files, &e->id);
+		g_autofree gchar *code = NULL;
+
+		if (files == NULL || files->len == 0) {
+			hole = TRUE;
+			continue;
+		}
+		code = axis_tv_episode_label(e->season, e->number);
+		g_string_append_printf(beside, "%s%s", beside->len > 0 ? ", " : "", code);
+		n_beside++;
+	}
+	if (unit->existing != NULL)
+		g_ptr_array_set_size(unit->existing, 0);
+	if (!hole) {
+		*reason = g_strdup_printf("it holds %s, and %s a file already: this download was grabbed with one click for "
+			"the episodes that had no file, and it replaces nothing, so a file that holds only episodes that have "
+			"files is not placed", label, n_beside == 1 ? "that episode has" : "each of those episodes has");
+		return FALSE;
+	}
+	if (n_beside > 0)
+		unit->beside = g_string_free(g_steal_pointer(&beside), FALSE);
+	return TRUE;
+}
+
 static gboolean
 match(
 	gpointer                 data,
@@ -1228,6 +1303,12 @@ match(
 	if (!wanted) {
 		*reason = g_strdup_printf("it holds %s, which is not wanted (in the library already, or not monitored)",
 			holds.label);
+		axis_import_unit_free(unit);
+		g_array_unref(ids);
+		axis_tv_holds_clear(&holds);
+		return FALSE;
+	}
+	if (!keep_beside(d, target, unit, holds.indices, holds.label, reason)) {
 		axis_import_unit_free(unit);
 		g_array_unref(ids);
 		axis_tv_holds_clear(&holds);

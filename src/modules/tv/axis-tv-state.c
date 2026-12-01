@@ -394,6 +394,114 @@ axis_tv_episode_upgradable(
 	return axis_quality_compare(episode->worst_quality, series->profile_cutoff) < 0;
 }
 
+/* ── What a one-click grab fills and keeps (grab-fills-missing-episode) ─ */
+
+static gint
+compare_held(
+	gconstpointer a,
+	gconstpointer b
+){
+	const AxisTvEpisode *x = *(const AxisTvEpisode *const *)a;
+	const AxisTvEpisode *y = *(const AxisTvEpisode *const *)b;
+
+	if (x->season != y->season)
+		return x->season < y->season ? -1 : 1;
+	return x->number < y->number ? -1 : x->number > y->number;
+}
+
+/* The first AXIS_TV_KEEPS_NAMED of @labels (of @n in all) in words: "S01E01,
+ * S01E02 and S01E03", "S01E01, ... S01E06 and 3 more"; %NULL for none. */
+static gchar *
+keeps_words(
+	const GPtrArray *labels,
+	guint            n
+){
+	GString *out;
+	guint i;
+
+	if (n == 0 || labels->len == 0)
+		return NULL;
+	out = g_string_new(NULL);
+	for (i = 0; i < labels->len; i++) {
+		if (i > 0)
+			g_string_append(out, n <= AXIS_TV_KEEPS_NAMED && i + 1 == labels->len ? " and " : ", ");
+		g_string_append(out, g_ptr_array_index(labels, i));
+	}
+	if (n > labels->len)
+		g_string_append_printf(out, " and %u more", n - labels->len);
+	return g_string_free(out, FALSE);
+}
+
+void
+axis_tv_keeps_read(
+	const GPtrArray *held,
+	gboolean         upgrades_never,
+	AxisTvKeeps     *keeps
+){
+	g_autoptr(GPtrArray) sorted = g_ptr_array_new();
+	g_autoptr(GPtrArray) holes = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) kept = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) files = g_ptr_array_new_with_free_func(g_free);
+	guint i;
+
+	memset(keeps, 0, sizeof(*keeps));
+	for (i = 0; held != NULL && i < held->len; i++) {
+		if (g_ptr_array_index(held, i) != NULL)
+			g_ptr_array_add(sorted, g_ptr_array_index(held, i));
+	}
+	g_ptr_array_sort(sorted, compare_held);
+	for (i = 0; i < sorted->len; i++) {
+		const AxisTvEpisode *e = g_ptr_array_index(sorted, i);
+
+		if (e->n_files == 0) {
+			if (holes->len < AXIS_TV_KEEPS_NAMED)
+				g_ptr_array_add(holes, axis_tv_episode_label(e->season, e->number));
+			keeps->n_holes++;
+			continue;
+		}
+		if (files->len < AXIS_TV_KEEPS_NAMED)
+			g_ptr_array_add(files, axis_tv_episode_label(e->season, e->number));
+		keeps->n_files++;
+		if (axis_library_release_may_replace(upgrades_never, e->kept_by != NULL, e->kept_brought) ==
+		    AXIS_LIBRARY_RELEASE_MAY)
+			continue;
+		if (kept->len < AXIS_TV_KEEPS_NAMED)
+			g_ptr_array_add(kept, axis_tv_episode_label(e->season, e->number));
+		keeps->n_kept++;
+	}
+	keeps->holes = keeps_words(holes, keeps->n_holes);
+	keeps->kept = keeps_words(kept, keeps->n_kept);
+	keeps->files = keeps_words(files, keeps->n_files);
+}
+
+void
+axis_tv_keeps_clear(AxisTvKeeps *keeps)
+{
+	g_clear_pointer(&keeps->holes, g_free);
+	g_clear_pointer(&keeps->kept, g_free);
+	g_clear_pointer(&keeps->files, g_free);
+	keeps->n_holes = 0;
+	keeps->n_kept = 0;
+	keeps->n_files = 0;
+}
+
+/* Every episode that has a file keeps it, protected or not: such a grab
+ * replaces nothing at all, and its import places only the files that fill
+ * an episode without one. */
+gchar *
+axis_tv_keeps_text(const AxisTvKeeps *keeps)
+{
+	if (keeps->n_holes == 0 || keeps->n_kept == 0)
+		return NULL;
+	if (keeps->n_files == 1)
+		return g_strdup_printf("It is taken for %s, and nothing is replaced: %s keeps its file, and will then have two "
+			"files if one file of the release holds %s.", keeps->holes, keeps->files, keeps->n_holes == 1 ? "both" :
+			"it with an episode that has none");
+	return g_strdup_printf("It is taken for %s, and nothing is replaced: %s keep their files. Each will then have two "
+		"files where one file of the release holds it with an episode that has none; a file of the release that holds "
+		"only such episodes is left in the download.", keeps->holes, keeps->files);
+}
+
 gboolean
 axis_tv_episode_in_flight(const AxisTvEpisode *episode)
 {

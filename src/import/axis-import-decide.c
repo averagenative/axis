@@ -1888,13 +1888,20 @@ axis_import_decide_units(
 	if (!verdict->blocked && !verdict->retry_probe) {
 		for (i = 0; i < verdict->plans->len; i++) {
 			AxisImportPlan *plan = g_ptr_array_index(verdict->plans, i);
+			g_autofree gchar *beside = NULL;
 
 			plan->found->role = "episode";
 			plan->found->accepted = TRUE;
-			axis_import_found_reason(plan->found, "episode", FALSE, "Holds %s%s%s%s: imported.%s%s", plan->unit->label,
+			/* The files its grab left in place (grab-fills-missing-episode). */
+			if (plan->unit->beside != NULL)
+				beside = g_strdup_printf(" %s %s too, which this file does not replace: %s then.", plan->unit->beside,
+					strchr(plan->unit->beside, ',') != NULL ? "keep their files" : "keeps its file",
+					strchr(plan->unit->beside, ',') != NULL ? "each has two files" : "it has two files");
+			axis_import_found_reason(plan->found, "episode", FALSE, "Holds %s%s%s%s: imported.%s%s%s", plan->unit->label,
 				plan->unit->episode_title != NULL ? " (" : "", plan->unit->episode_title != NULL ?
 				plan->unit->episode_title : "", plan->unit->episode_title != NULL ? ")" : "",
-				plan->unit->note != NULL ? " " : "", plan->unit->note != NULL ? plan->unit->note : "");
+				plan->unit->note != NULL ? " " : "", plan->unit->note != NULL ? plan->unit->note : "",
+				beside != NULL ? beside : "");
 		}
 	}
 }

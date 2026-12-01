@@ -2031,6 +2031,7 @@ axis_tv_releases_free(AxisTvReleases *releases)
 	g_clear_pointer(&releases->candidates, g_ptr_array_unref);
 	g_clear_pointer(&releases->holds, g_ptr_array_unref);
 	g_clear_pointer(&releases->mismatched, g_array_unref);
+	g_clear_pointer(&releases->episode_ids, g_ptr_array_unref);
 	g_clear_pointer(&releases->blocklist, g_ptr_array_unref);
 	g_free(releases);
 }
@@ -2061,18 +2062,20 @@ releases_read(
 			const gchar *more[1];
 
 			more[0] = search;
-			ok = axis_db_conn_exec(conn, "SELECT id, holds, mismatched FROM series_candidate WHERE search_id = $1::bigint"
-				" ORDER BY position", 1, more, &extra, error);
+			ok = axis_db_conn_exec(conn, "SELECT id, holds, mismatched, array_to_string(episode_ids, ',')"
+				" FROM series_candidate WHERE search_id = $1::bigint ORDER BY position", 1, more, &extra, error);
 		}
 	}
 	if (releases->candidates == NULL)
 		releases->candidates = g_ptr_array_new_with_free_func((GDestroyNotify)axis_acquire_candidate_free);
 	releases->holds = g_ptr_array_new_with_free_func(g_free);
 	releases->mismatched = g_array_new(FALSE, TRUE, sizeof(gboolean));
+	releases->episode_ids = g_ptr_array_new_with_free_func((GDestroyNotify)g_array_unref);
 	for (i = 0; ok && i < releases->candidates->len; i++) {
 		const AxisAcquireCandidate *c = g_ptr_array_index(releases->candidates, i);
 		gboolean mismatched = FALSE;
 		gchar *holds = NULL;
+		GArray *ids = NULL;
 		guint r;
 
 		for (r = 0; extra != NULL && r < axis_db_result_get_n_rows(extra); r++) {
@@ -2083,9 +2086,12 @@ releases_read(
 				continue;
 			holds = g_strdup(axis_db_result_get_text(extra, r, 1));
 			axis_db_result_get_boolean(extra, r, 2, &mismatched);
+			if (ids == NULL)
+				ids = axis_import_file_ids(axis_db_result_get_text(extra, r, 3));
 		}
 		g_ptr_array_add(releases->holds, holds);
 		g_array_append_val(releases->mismatched, mismatched);
+		g_ptr_array_add(releases->episode_ids, ids != NULL ? ids : g_array_new(FALSE, FALSE, sizeof(gint64)));
 	}
 	return ok && axis_acquire_store_blocklist(self->acquire, conn, series_id, &releases->blocklist, error);
 }

@@ -2081,7 +2081,12 @@ test_kept_grab_anyway(Fixture *fx, gconstpointer data)
 
 	form = g_strdup_printf("candidate=%" G_GINT64_FORMAT, candidate);
 	reply = post_as(fx, fx->admin, page, action, form);
-	g_assert_cmpuint(reply.status, !=, 500);
+	g_assert_cmpuint(reply.status, ==, 409);
+	/* (grab-fills-missing-episode) A film is one part: what a series' one
+	 * click takes for a missing episode does not apply, and the post is
+	 * refused with its sentence, as before. */
+	assert_contains(reply.body, "kept by hand by root, so no single click replaces it. Use Manual search: it asks you "
+		"to confirm replacing that file. Nothing was sent");
 	axis_test_reply_clear(&reply);
 	n = q(fx, "SELECT count(*) FROM movie_grab WHERE movie_id = %" G_GINT64_FORMAT, film);
 	g_assert_cmpstr(n, ==, "0");

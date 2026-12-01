@@ -66,6 +66,7 @@
 #include "jobs/axis-job-registry.h"
 #include "meta/axis-meta.h"
 #include "modules/tv/axis-tv.h"
+#include "modules/tv/axis-tv-private.h"
 #include "probe/axis-probe.h"
 #include "quality/axis-quality-store.h"
 
@@ -7190,6 +7191,773 @@ test_import_double_waits_for_all(Fixture *fx, gconstpointer data)
 	g_assert_null(strstr(text, "stays"));
 }
 
+/* ── One click for a missing episode (grab-fills-missing-episode) ─── */
+
+#define FILL_DOUBLE "Harbour.Lights.S01E03E04.720p.WEB-DL.DDP5.1.H.264-FILL"
+#define FILL_KEPT   "Harbour Lights - S01E04 - High Water (2) WEBDL-1080p.mkv"
+#define FILL_KEPT_3 "Harbour Lights - S01E03 - High Water (1) WEBDL-1080p.mkv"
+#define FILL_PACK   "Harbour.Lights.S01.1080p.BluRay.x264-FILL"
+
+/* The link of @file as bringing a series over from Sonarr makes it: kept, as
+ * a run records it since 2026-11-21. */
+static void
+mark_brought_kept(
+	Fixture *fx,
+	gint64   file
+){
+	exec(fx, "UPDATE series_file sf SET hand_how = 'brought', hand_by = 'root', hand_at = now(), kept = true,"
+		" kept_how = 'brought', read_source = (SELECT s.episode_source FROM series s WHERE s.id = sf.series_id)"
+		" WHERE sf.file_id = %" G_GINT64_FORMAT, file);
+}
+
+/* The download of the grab @grab completes at its client holding @files,
+ * and the follow-up opens its import; the import's id. */
+static gint64
+complete_grab(
+	Fixture            *fx,
+	gint64              grab,
+	const gchar        *release,
+	const gchar *const *files
+){
+	g_autofree gchar *ref = q(fx, "SELECT client_ref FROM download d JOIN series_grab g ON g.download_id = d.id"
+		" WHERE g.id = %" G_GINT64_FORMAT, grab);
+	g_autofree gchar *path = g_strdup_printf("/data/downloads/%s", release);
+
+	write_download(fx, release, files);
+	axis_test_download_fake_set(fx->fake, ref, "completed", 1500000000, path, NULL);
+	poll(fx);
+	g_assert_cmpuint(follow(fx).imports, ==, 1);
+	return qi(fx, "SELECT i.id FROM import i JOIN series_grab g ON g.download_id = i.download_id WHERE g.id = %"
+		G_GINT64_FORMAT, grab);
+}
+
+/*
+ * The owner's case (grab-fills-missing-episode).  Better releases is
+ * "Never", S01E04's file was brought over from Sonarr, S01E03 has no file,
+ * and the only release is the double episode S01E03E04.
+ *  - No search takes it by itself, a scheduled one included: only a person.
+ *  - Grab it anyway takes it for S01E03 and replaces nothing: the grab
+ *    records that S01E04's file stays, and says so in the history.
+ *  - Its import places the new file on both episodes and keeps the old one:
+ *    the very file, where it was, linked to S01E04 and brought over still,
+ *    nothing in the recycle folder; the import ends imported and says that
+ *    S01E04 has two files now and where they are dealt with.
+ *  - The Duplicates page lists S01E04 with both, and holds the new file, the
+ *    only file of S01E03: it is not offered, and a post to remove it is
+ *    refused.
+ */
+static void
+test_anyway_fills_missing(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { FILL_DOUBLE, 1500000000 } };
+	static const gchar *const files[] = { FILL_DOUBLE ".mkv", NULL };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = season_dir(fx, 1);
+	g_autofree gchar *kept_path = g_build_filename(dir, FILL_KEPT, NULL);
+	g_autofree gchar *four = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *expected = NULL;
+	gint64 series = add_series(fx);
+	gint64 e3 = episode_id(fx, series, 1, 3);
+	gint64 e4 = episode_id(fx, series, 1, 4);
+	gint64 kept;
+	gint64 placed;
+	gint64 candidate;
+	gint64 grab = 0;
+	gint64 import_id;
+	guint64 kept_inode;
+	AxisAcquireSearchReport report;
+
+	g_assert_true(axis_settings_set(fx->settings, "quality.upgrades", "never", &error));
+	g_assert_no_error(error);
+	four = g_strdup_printf("{%" G_GINT64_FORMAT "}", e4);
+	kept = linked_file(fx, series, FILL_KEPT, 64 * 1024, 21, "webdl_1080p", four);
+	mark_brought_kept(fx, kept);
+	kept_inode = inode_at(kept_path);
+
+	/* Scenario: No search takes it by itself. */
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_tv_run_search(fx->tv, series, AXIS_TV_SCOPE_EPISODE, e3, "scheduled", NULL, NULL, &report,
+		&error));
+	g_assert_no_error(error);
+	g_assert_true(report.searched);
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_reason(fx, FILL_DOUBLE, "upgrades_never");
+	report = search(fx, series, AXIS_TV_SCOPE_EPISODE, e3);
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_qf(fx, "0", "SELECT count(*) FROM series_grab");
+
+	/* Scenario: Grab it anyway takes it for the missing episode. */
+	candidate = qi(fx, "SELECT id FROM series_candidate WHERE name = '" FILL_DOUBLE "' ORDER BY id DESC LIMIT 1");
+	g_assert_true(axis_tv_grab(fx->tv, series, candidate, "root", &grab, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(grab, >, 0);
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+	expected = g_strdup_printf("anyway|[{\"keep\": %" G_GINT64_FORMAT "}]", kept);
+	assert_qf(fx, expected, "SELECT set_aside || '|' || replaces_files::text FROM series_grab WHERE id = %"
+		G_GINT64_FORMAT, grab);
+	text = q(fx, "SELECT why FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	assert_contains(text, "It is taken for S01E03, and nothing is replaced: S01E04 keeps its file, and will then have "
+		"two files if one file of the release holds both.");
+	g_clear_pointer(&text, g_free);
+	text = q(fx, "SELECT text FROM series_event WHERE kind = 'grabbed' AND grab_id = %" G_GINT64_FORMAT, grab);
+	assert_contains(text, "S01E04 keeps its file");
+	g_clear_pointer(&text, g_free);
+	assert_ep(fx, series, 1, 3, AXIS_TV_DOWNLOADING, FILL_DOUBLE);
+
+	/* Scenario: The import places the file and keeps the old one. */
+	import_id = complete_grab(fx, grab, FILL_DOUBLE, files);
+	assert_import(fx, import_id, "imported");
+	placed = qi(fx, "SELECT file_id FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e3);
+	g_assert_cmpint(placed, !=, kept);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE file_id = %" G_GINT64_FORMAT
+		" AND episode_id = %" G_GINT64_FORMAT, placed, e4);
+	/* The old file: the very file, where it was, linked as it was. */
+	g_assert_cmpuint(inode_at(kept_path), ==, kept_inode);
+	assert_qf(fx, "present|true|brought", "SELECT lf.state || '|' || sf.kept::text || '|' || sf.kept_how"
+		" FROM library_file lf JOIN series_file sf ON sf.file_id = lf.id WHERE lf.id = %" G_GINT64_FORMAT, kept);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE file_id = %" G_GINT64_FORMAT
+		" AND episode_id = %" G_GINT64_FORMAT, kept, e4);
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT, import_id);
+	g_assert_cmpuint(count_hidden(fx->shows), ==, 0);
+	assert_qf(fx, "2", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e4);
+	assert_qf(fx, "false", "SELECT upgrade::text FROM import WHERE id = %" G_GINT64_FORMAT, import_id);
+	assert_ep(fx, series, 1, 3, AXIS_TV_IN_LIBRARY, NULL);
+	assert_ep(fx, series, 1, 4, AXIS_TV_IN_LIBRARY, NULL);
+	/* Said: on the file, in the import and in the series' history. */
+	text = q(fx, "SELECT reasons::text FROM import_file WHERE import_id = %" G_GINT64_FORMAT " AND accepted",
+		import_id);
+	assert_contains(text, "S01E04 keeps its file too, which this file does not replace: it has two files then.");
+	g_clear_pointer(&text, g_free);
+	text = q(fx, "SELECT coalesce(reason_text, '') FROM import WHERE id = %" G_GINT64_FORMAT, import_id);
+	assert_contains(text, "S01E04 keeps its file beside the new one, as the grab said when it took this release for "
+		"the episodes that had none: its file was not replaced, so it has two files now. The Duplicates page lists "
+		"both");
+	g_clear_pointer(&text, g_free);
+	text = q(fx, "SELECT text FROM series_event WHERE kind = 'imported' AND series_id = %" G_GINT64_FORMAT
+		" ORDER BY id DESC LIMIT 1", series);
+	assert_contains(text, "S01E04 keeps its file beside the new one");
+	g_clear_pointer(&text, g_free);
+
+	/* Scenario: The Duplicates page cannot remove the new file while it is
+	 * S01E03's only one. */
+	{
+		g_autoptr(AxisImportDupGroup) group = NULL;
+		g_autofree gchar *refusal = NULL;
+		g_autofree gchar *listed = dup_groups(fx);
+		gint64 remove[2] = { 0, 0 };
+
+		g_assert_cmpstr(listed, ==, "Harbour Lights (2024) S01E04:2");
+		g_assert_true(axis_import_duplicates_review(fx->import, AXIS_TV_MODULE_ID, series, e4, &group, &error));
+		g_assert_no_error(error);
+		g_assert_nonnull(group);
+		g_assert_null(group->busy);
+		g_assert_cmpstr(dup_file_of(group, placed)->held, ==, "it is the only file of S01E03 that is on a disk Axis "
+			"can read now");
+		g_assert_cmpint(dup_file_of(group, placed)->advice, ==, AXIS_IMPORT_DUP_STAYS);
+		g_assert_false(dup_file_of(group, placed)->ticked);
+		g_assert_nonnull(strstr(dup_file_of(group, placed)->also, "It also holds S01E03"));
+		g_assert_false(dup_file_of(group, kept)->ticked);
+		remove[0] = placed;
+		g_assert_cmpint(dup_remove(fx, series, e4, remove, &refusal), ==, AXIS_IMPORT_DUP_REFUSED);
+		g_assert_nonnull(strstr(refusal, "cannot be removed here: it is the only file of S01E03"));
+		assert_qf(fx, "present", "SELECT state FROM library_file WHERE id = %" G_GINT64_FORMAT, placed);
+		assert_qf(fx, "0", "SELECT count(*) FROM import_recycle");
+	}
+}
+
+/*
+ * A release that fills nothing new (grab-fills-missing-episode): S01E03 and
+ * S01E04 both have a file brought over.  Grab it anyway is refused with its
+ * sentence, sends nothing and records no grab.
+ */
+static void
+test_anyway_fills_nothing(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { FILL_DOUBLE, 1500000000 } };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *three = NULL;
+	g_autofree gchar *four = NULL;
+	gint64 series = add_series(fx);
+	gint64 e3 = episode_id(fx, series, 1, 3);
+	gint64 e4 = episode_id(fx, series, 1, 4);
+	gint64 candidate;
+	gint64 grab = 0;
+
+	three = g_strdup_printf("{%" G_GINT64_FORMAT "}", e3);
+	four = g_strdup_printf("{%" G_GINT64_FORMAT "}", e4);
+	mark_brought_kept(fx, linked_file(fx, series, FILL_KEPT_3, 64 * 1024, 22, "webdl_1080p", three));
+	mark_brought_kept(fx, linked_file(fx, series, FILL_KEPT, 64 * 1024, 23, "webdl_1080p", four));
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	search(fx, series, AXIS_TV_SCOPE_EPISODE, e3);
+	assert_reason(fx, FILL_DOUBLE, "kept_by_hand");
+	candidate = qi(fx, "SELECT id FROM series_candidate WHERE name = '" FILL_DOUBLE "' ORDER BY id DESC LIMIT 1");
+	g_assert_false(axis_tv_grab(fx->tv, series, candidate, "root", &grab, &error));
+	g_assert_nonnull(error);
+	assert_contains(error->message, "brought over from Sonarr");
+	assert_contains(error->message, "so no single click replaces it. Use Manual search: it asks you to confirm "
+		"replacing that file. Nothing was sent");
+	g_clear_error(&error);
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_qf(fx, "0", "SELECT count(*) FROM series_grab");
+}
+
+/*
+ * A season pack that fills some missing episodes and holds others whose
+ * files are brought over (grab-fills-missing-episode): S01E01 and S01E02
+ * brought over, S01E03 and S01E04 missing.  Grab it anyway takes it for the
+ * missing ones and records that both files stay.  Its download holds S01E01
+ * alone, S01E02E03 and S01E04: S01E01's file is left in the download (it
+ * would only be a second copy), S01E02E03 is placed beside S01E02's file,
+ * and S01E04 is placed; nothing is retired and the import ends imported,
+ * though "import anyway" was chosen.
+ */
+static void
+test_anyway_pack(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { FILL_PACK, 12000000000 } };
+	static const gchar *const files[] = {
+		"Harbour.Lights.S01E01.1080p.BluRay.x264-FILL.mkv", "Harbour.Lights.S01E02E03.1080p.BluRay.x264-FILL.mkv",
+		"Harbour.Lights.S01E04.1080p.BluRay.x264-FILL.mkv", NULL
+	};
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = season_dir(fx, 1);
+	g_autofree gchar *one = NULL;
+	g_autofree gchar *two = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *expected = NULL;
+	gint64 series = add_series(fx);
+	gint64 e1 = episode_id(fx, series, 1, 1);
+	gint64 e2 = episode_id(fx, series, 1, 2);
+	gint64 e3 = episode_id(fx, series, 1, 3);
+	gint64 e4 = episode_id(fx, series, 1, 4);
+	gint64 old1;
+	gint64 old2;
+	gint64 candidate;
+	gint64 grab = 0;
+	gint64 import_id;
+
+	one = g_strdup_printf("{%" G_GINT64_FORMAT "}", e1);
+	two = g_strdup_printf("{%" G_GINT64_FORMAT "}", e2);
+	old1 = linked_file(fx, series, SONARR_E01, 64 * 1024, 31, "webdl_1080p", one);
+	old2 = linked_file(fx, series, SONARR_E02, 64 * 1024, 32, "webdl_1080p", two);
+	mark_brought_kept(fx, old1);
+	mark_brought_kept(fx, old2);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	search(fx, series, AXIS_TV_SCOPE_SEASON, 1);
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_reason(fx, FILL_PACK, "kept_by_hand");
+	candidate = qi(fx, "SELECT id FROM series_candidate WHERE name = '" FILL_PACK "' ORDER BY id DESC LIMIT 1");
+	g_assert_true(axis_tv_grab(fx->tv, series, candidate, "root", &grab, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+	expected = g_strdup_printf("[{\"keep\": %" G_GINT64_FORMAT "}, {\"keep\": %" G_GINT64_FORMAT "}]", MIN(old1, old2),
+		MAX(old1, old2));
+	assert_qf(fx, expected, "SELECT jsonb_agg(x ORDER BY (x->>'keep')::bigint)::text FROM series_grab g,"
+		" jsonb_array_elements(g.replaces_files) x WHERE g.id = %" G_GINT64_FORMAT, grab);
+	text = q(fx, "SELECT why FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	assert_contains(text, "It is taken for S01E03 and S01E04, and nothing is replaced: S01E01 and S01E02 keep their "
+		"files.");
+	g_clear_pointer(&text, g_free);
+
+	import_id = complete_grab(fx, grab, FILL_PACK, files);
+	/* As if a person had chosen "import anyway", every objection it may
+	 * override: it reaches no file the grab recorded as staying. */
+	exec(fx, "UPDATE import SET override_codes = '{kept_by_hand,not_upgrade,quality,runtime}' WHERE id = %"
+		G_GINT64_FORMAT, import_id);
+	assert_import(fx, import_id, "imported");
+	/* S01E01's file of the pack stays in the download, with its reason. */
+	text = q(fx, "SELECT coalesce(accepted::text, '-') || ' ' || reasons::text FROM import_file WHERE import_id = %"
+		G_GINT64_FORMAT " AND path LIKE '%%S01E01.%%'", import_id);
+	g_assert_true(g_str_has_prefix(text, "false "));
+	assert_contains(text, "it holds S01E01, and that episode has a file already: this download was grabbed with one "
+		"click for the episodes that had no file, and it replaces nothing, so a file that holds only episodes that "
+		"have files is not placed");
+	g_clear_pointer(&text, g_free);
+	/* The new files: S01E02E03 on both, S01E04 on its own; the old ones where
+	 * they were, linked, kept; nothing retired. */
+	assert_qf(fx, "2", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e2);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e1);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e3);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e4);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode a JOIN series_file_episode b ON b.file_id = a.file_id"
+		" WHERE a.episode_id = %" G_GINT64_FORMAT " AND b.episode_id = %" G_GINT64_FORMAT, e2, e3);
+	assert_qf(fx, "2", "SELECT count(*) FROM series_file sf JOIN library_file lf ON lf.id = sf.file_id"
+		" WHERE lf.state = 'present' AND sf.kept AND sf.kept_how = 'brought'");
+	{
+		g_autofree gchar *p1 = g_build_filename(dir, SONARR_E01, NULL);
+		g_autofree gchar *p2 = g_build_filename(dir, SONARR_E02, NULL);
+
+		g_assert_true(g_file_test(p1, G_FILE_TEST_IS_REGULAR));
+		g_assert_true(g_file_test(p2, G_FILE_TEST_IS_REGULAR));
+	}
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT, import_id);
+	g_assert_cmpuint(count_hidden(fx->shows), ==, 0);
+	text = q(fx, "SELECT coalesce(reason_text, '') FROM import WHERE id = %" G_GINT64_FORMAT, import_id);
+	assert_contains(text, "S01E02 keeps its file beside the new one");
+	g_assert_null(strstr(text, "S01E01 keeps its file beside"));
+	g_clear_pointer(&text, g_free);
+	assert_qf(fx, "imported", "SELECT close_reason FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+}
+
+/*
+ * Better releases at "As each quality profile says", and a file that no
+ * mark protects (grab-fills-missing-episode): nothing changes.  The double
+ * episode over S01E04's WEB-DL 720p file and the missing S01E03, a remux the
+ * series' profile does not allow, is left by the search; Grab it anyway
+ * takes it with nothing recorded to stay, and its import replaces the old
+ * file through the recycle folder, as before.
+ */
+#define FILL_REMUX "Harbour.Lights.S01E03E04.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1-FILL"
+
+static void
+test_anyway_profile_unchanged(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { FILL_REMUX, 6000000000 } };
+	static const gchar *const files[] = { FILL_REMUX ".mkv", NULL };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = season_dir(fx, 1);
+	g_autofree gchar *old_path = g_build_filename(dir, "Harbour Lights (2024) - S01E04 [WEB-DL 720p].mkv", NULL);
+	g_autofree gchar *four = NULL;
+	gint64 series = add_series(fx);
+	gint64 e3 = episode_id(fx, series, 1, 3);
+	gint64 e4 = episode_id(fx, series, 1, 4);
+	gint64 old;
+	gint64 candidate;
+	gint64 grab = 0;
+	gint64 import_id;
+
+	four = g_strdup_printf("{%" G_GINT64_FORMAT "}", e4);
+	old = linked_file(fx, series, "Harbour Lights (2024) - S01E04 [WEB-DL 720p].mkv", 64 * 1024, 41, "webdl_720p",
+		four);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	search(fx, series, AXIS_TV_SCOPE_EPISODE, e3);
+	/* The search leaves it: only the click takes it. */
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_reason(fx, FILL_REMUX, "not_allowed");
+	candidate = qi(fx, "SELECT id FROM series_candidate WHERE name = '" FILL_REMUX "' ORDER BY id DESC LIMIT 1");
+	g_assert_true(axis_tv_grab(fx->tv, series, candidate, "root", &grab, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+	assert_qf(fx, "anyway|[]", "SELECT set_aside || '|' || replaces_files::text FROM series_grab WHERE id = %"
+		G_GINT64_FORMAT, grab);
+	assert_qf(fx, "0", "SELECT count(*) FROM series_grab WHERE id = %" G_GINT64_FORMAT " AND why LIKE '%%nothing is"
+		" replaced%%'", grab);
+	import_id = complete_grab(fx, grab, FILL_REMUX, files);
+	assert_import(fx, import_id, "imported");
+	g_assert_false(g_file_test(old_path, G_FILE_TEST_EXISTS));
+	assert_qf(fx, "1", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT " AND state = 'kept'",
+		import_id);
+	assert_qf(fx, "0", "SELECT count(*) FROM series_file WHERE file_id = %" G_GINT64_FORMAT, old);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e4);
+}
+
+/*
+ * A release a search accepted, taken with Grab after a file it holds became
+ * kept by hand (grab-fills-missing-episode): the click takes it for the
+ * missing S01E03 with the profile kept, records that S01E04's file stays,
+ * and its import places the new file beside that file.
+ */
+static void
+test_anyway_accepted_then_kept(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { "Harbour.Lights.S01E03E04.1080p.WEB-DL.DDP5.1.H.264-FILL", 3000000000 } };
+	static const gchar *const files[] = { "Harbour.Lights.S01E03E04.1080p.WEB-DL.DDP5.1.H.264-FILL.mkv", NULL };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = season_dir(fx, 1);
+	g_autofree gchar *old_path = g_build_filename(dir, "Harbour Lights (2024) - S01E04 [WEB-DL 720p].mkv", NULL);
+	g_autofree gchar *four = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *text = NULL;
+	gint64 series = add_series(fx);
+	gint64 e3 = episode_id(fx, series, 1, 3);
+	gint64 e4 = episode_id(fx, series, 1, 4);
+	gint64 old;
+	gint64 candidate;
+	gint64 grab = 0;
+	gint64 import_id;
+	AxisAcquireSearchReport report;
+
+	four = g_strdup_printf("{%" G_GINT64_FORMAT "}", e4);
+	old = linked_file(fx, series, "Harbour Lights (2024) - S01E04 [WEB-DL 720p].mkv", 64 * 1024, 51, "webdl_720p",
+		four);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_tv_run_search(fx->tv, series, AXIS_TV_SCOPE_EPISODE, e3, "list", "root", NULL, &report,
+		&error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	candidate = qi(fx, "SELECT id FROM series_candidate WHERE name LIKE '%%-FILL' AND accepted ORDER BY id DESC"
+		" LIMIT 1");
+	g_assert_cmpint(candidate, >, 0);
+	exec(fx, "UPDATE series_file SET hand_how = 'linked', hand_by = 'root', hand_at = now(), kept = true"
+		" WHERE file_id = %" G_GINT64_FORMAT, old);
+	g_assert_true(axis_tv_grab(fx->tv, series, candidate, "root", &grab, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+	expected = g_strdup_printf("-|[{\"keep\": %" G_GINT64_FORMAT "}]", old);
+	assert_qf(fx, expected, "SELECT coalesce(set_aside, '-') || '|' || replaces_files::text FROM series_grab"
+		" WHERE id = %" G_GINT64_FORMAT, grab);
+	import_id = complete_grab(fx, grab, "Harbour.Lights.S01E03E04.1080p.WEB-DL.DDP5.1.H.264-FILL", files);
+	assert_import(fx, import_id, "imported");
+	g_assert_true(g_file_test(old_path, G_FILE_TEST_IS_REGULAR));
+	/* The old file: by its id, still S01E04's, still kept by hand. */
+	assert_qf(fx, "present|true|linked", "SELECT lf.state || '|' || sf.kept::text || '|' || sf.hand_how"
+		" FROM library_file lf JOIN series_file sf ON sf.file_id = lf.id WHERE lf.id = %" G_GINT64_FORMAT, old);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE file_id = %" G_GINT64_FORMAT
+		" AND episode_id = %" G_GINT64_FORMAT, old, e4);
+	assert_qf(fx, "2", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e4);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e3);
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT, import_id);
+	text = q(fx, "SELECT coalesce(reason_text, '') FROM import WHERE id = %" G_GINT64_FORMAT, import_id);
+	assert_contains(text, "S01E04 keeps its file beside the new one");
+}
+
+/*
+ * More files than one click looks at (grab-fills-missing-episode): Better
+ * releases is "Never", S01E03 has no file and S01E04 has 201.  The grab
+ * reads 200 of them and cannot record the rest as staying, so Grab it anyway
+ * is refused with its sentence, sends nothing and records no grab.  With
+ * 200, every one is read: taken, each recorded as staying.
+ */
+static void
+test_anyway_more_files(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { FILL_DOUBLE, 1500000000 } };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *four = NULL;
+	gint64 series = add_series(fx);
+	gint64 e3 = episode_id(fx, series, 1, 3);
+	gint64 e4 = episode_id(fx, series, 1, 4);
+	gint64 first;
+	gint64 candidate;
+	gint64 grab = 0;
+
+	g_assert_true(axis_settings_set(fx->settings, "quality.upgrades", "never", &error));
+	g_assert_no_error(error);
+	four = g_strdup_printf("{%" G_GINT64_FORMAT "}", e4);
+	first = linked_file(fx, series, FILL_KEPT, 64 * 1024, 61, "webdl_1080p", four);
+	/* 200 more of S01E04's files, as rows only: a grab reads no disk. */
+	exec(fx, "WITH f AS (INSERT INTO library_file (root_id, volume_id, rel_path, kind, size, mtime_sec, mtime_nsec,"
+		" ctime_sec, ctime_nsec, inode, nlink, pinned, pinned_links, pinned_downloads, first_seen_generation,"
+		" last_seen_generation, changed_generation) SELECT root_id, volume_id, 'made-up/' || n || '.mkv', 'video',"
+		" 1000, 1, 0, 1, 0, 800000 + n, 1, false, false, false, 1, 1, 1 FROM library_file, generate_series(1, 200) n"
+		" WHERE id = %" G_GINT64_FORMAT " RETURNING id),"
+		" s AS (INSERT INTO series_file (file_id, series_id, quality) SELECT id, %" G_GINT64_FORMAT ", 'webdl_1080p'"
+		" FROM f RETURNING file_id)"
+		" INSERT INTO series_file_episode (file_id, episode_id) SELECT file_id, %" G_GINT64_FORMAT " FROM s", first,
+		series, e4);
+	assert_qf(fx, "201", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e4);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	search(fx, series, AXIS_TV_SCOPE_EPISODE, e3);
+	assert_reason(fx, FILL_DOUBLE, "upgrades_never");
+	candidate = qi(fx, "SELECT id FROM series_candidate WHERE name = '" FILL_DOUBLE "' ORDER BY id DESC LIMIT 1");
+	g_assert_false(axis_tv_grab(fx->tv, series, candidate, "root", &grab, &error));
+	g_assert_nonnull(error);
+	assert_contains(error->message, "What it holds has more than 200 files in the library, more than one click looks "
+		"at, so no single click takes it. Use Manual search: Grab this one shows what it replaces. Nothing was sent");
+	g_clear_error(&error);
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_qf(fx, "0", "SELECT count(*) FROM series_grab");
+
+	/* One fewer: all read, and taken. */
+	exec(fx, "DELETE FROM series_file WHERE file_id = (SELECT max(file_id) FROM series_file_episode"
+		" WHERE episode_id = %" G_GINT64_FORMAT ")", e4);
+	g_assert_true(axis_tv_grab(fx->tv, series, candidate, "root", &grab, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+	assert_qf(fx, "200|200", "SELECT jsonb_array_length(replaces_files) || '|' || (SELECT count(*) FROM"
+		" jsonb_array_elements(replaces_files) x WHERE x ? 'keep') FROM series_grab WHERE id = %" G_GINT64_FORMAT,
+		grab);
+}
+
+/*
+ * A file that arrives between the grab and its import
+ * (grab-fills-missing-episode): Better releases is "Never", S01E01's file
+ * was brought over, S01E02 to S01E04 are missing, and Grab it anyway takes
+ * the season pack, recording that S01E01's file stays.  Before the download
+ * completes, S01E02 gets a file no mark protects (a scan, or an import by
+ * hand).  The grab replaces nothing at all: that file stays too, the pack's
+ * S01E02 is left in the download like its S01E01, and only S01E03 and S01E04
+ * are placed.
+ */
+static void
+test_anyway_file_arrives(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { FILL_PACK, 12000000000 } };
+	static const gchar *const files[] = {
+		"Harbour.Lights.S01E01.1080p.BluRay.x264-FILL.mkv", "Harbour.Lights.S01E02.1080p.BluRay.x264-FILL.mkv",
+		"Harbour.Lights.S01E03.1080p.BluRay.x264-FILL.mkv", "Harbour.Lights.S01E04.1080p.BluRay.x264-FILL.mkv", NULL
+	};
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = season_dir(fx, 1);
+	g_autofree gchar *arrived_path = g_build_filename(dir, SONARR_E02, NULL);
+	g_autofree gchar *one = NULL;
+	g_autofree gchar *two = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *expected = NULL;
+	gint64 series = add_series(fx);
+	gint64 e1 = episode_id(fx, series, 1, 1);
+	gint64 e2 = episode_id(fx, series, 1, 2);
+	gint64 e3 = episode_id(fx, series, 1, 3);
+	gint64 e4 = episode_id(fx, series, 1, 4);
+	gint64 old1;
+	gint64 arrived;
+	gint64 candidate;
+	gint64 grab = 0;
+	gint64 import_id;
+
+	g_assert_true(axis_settings_set(fx->settings, "quality.upgrades", "never", &error));
+	g_assert_no_error(error);
+	one = g_strdup_printf("{%" G_GINT64_FORMAT "}", e1);
+	two = g_strdup_printf("{%" G_GINT64_FORMAT "}", e2);
+	old1 = linked_file(fx, series, SONARR_E01, 64 * 1024, 71, "webdl_1080p", one);
+	mark_brought_kept(fx, old1);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	search(fx, series, AXIS_TV_SCOPE_SEASON, 1);
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	candidate = qi(fx, "SELECT id FROM series_candidate WHERE name = '" FILL_PACK "' ORDER BY id DESC LIMIT 1");
+	g_assert_true(axis_tv_grab(fx->tv, series, candidate, "root", &grab, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+	expected = g_strdup_printf("[{\"keep\": %" G_GINT64_FORMAT "}]", old1);
+	assert_qf(fx, expected, "SELECT replaces_files::text FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+
+	/* S01E02 gets a file after the grab: no mark, not recorded. */
+	arrived = linked_file(fx, series, SONARR_E02, 64 * 1024, 72, "webdl_720p", two);
+	import_id = complete_grab(fx, grab, FILL_PACK, files);
+	exec(fx, "UPDATE import SET override_codes = '{kept_by_hand,not_upgrade,quality,runtime}' WHERE id = %"
+		G_GINT64_FORMAT, import_id);
+	assert_import(fx, import_id, "imported");
+	/* The file that arrived: the very one, where it was, S01E02's alone. */
+	g_assert_true(g_file_test(arrived_path, G_FILE_TEST_IS_REGULAR));
+	assert_qf(fx, "present", "SELECT state FROM library_file WHERE id = %" G_GINT64_FORMAT, arrived);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE file_id = %" G_GINT64_FORMAT
+		" AND episode_id = %" G_GINT64_FORMAT, arrived, e2);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e2);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e1);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e3);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e4);
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT, import_id);
+	g_assert_cmpuint(count_hidden(fx->shows), ==, 0);
+	text = q(fx, "SELECT coalesce(accepted::text, '-') || ' ' || reasons::text FROM import_file WHERE import_id = %"
+		G_GINT64_FORMAT " AND path LIKE '%%S01E02.%%'", import_id);
+	g_assert_true(g_str_has_prefix(text, "false "));
+	assert_contains(text, "it holds S01E02, and that episode has a file already");
+}
+
+/*
+ * Better releases at "As each quality profile says", and a season pack over
+ * S01E01's file brought over, S01E02's ordinary WEB-DL 720p file and the
+ * missing S01E03 and S01E04 (grab-fills-missing-episode).  A one-click grab
+ * that keeps a file replaces nothing at all, so its words name S01E02 too,
+ * and its import keeps S01E02's file, though the profile would have replaced
+ * it: the pack's S01E01 and S01E02 are left in the download.
+ */
+static void
+test_anyway_profile_keeps_all(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { FILL_PACK, 12000000000 } };
+	static const gchar *const files[] = {
+		"Harbour.Lights.S01E01.1080p.BluRay.x264-FILL.mkv", "Harbour.Lights.S01E02.1080p.BluRay.x264-FILL.mkv",
+		"Harbour.Lights.S01E03.1080p.BluRay.x264-FILL.mkv", "Harbour.Lights.S01E04.1080p.BluRay.x264-FILL.mkv", NULL
+	};
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = season_dir(fx, 1);
+	g_autofree gchar *old2_path = g_build_filename(dir, SONARR_E02, NULL);
+	g_autofree gchar *one = NULL;
+	g_autofree gchar *two = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *expected = NULL;
+	gint64 series = add_series(fx);
+	gint64 e1 = episode_id(fx, series, 1, 1);
+	gint64 e2 = episode_id(fx, series, 1, 2);
+	gint64 e3 = episode_id(fx, series, 1, 3);
+	gint64 old1;
+	gint64 old2;
+	gint64 candidate;
+	gint64 grab = 0;
+	gint64 import_id;
+
+	one = g_strdup_printf("{%" G_GINT64_FORMAT "}", e1);
+	two = g_strdup_printf("{%" G_GINT64_FORMAT "}", e2);
+	old1 = linked_file(fx, series, SONARR_E01, 64 * 1024, 81, "webdl_1080p", one);
+	old2 = linked_file(fx, series, SONARR_E02, 64 * 1024, 82, "webdl_720p", two);
+	mark_brought_kept(fx, old1);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	search(fx, series, AXIS_TV_SCOPE_SEASON, 1);
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_reason(fx, FILL_PACK, "kept_by_hand");
+	candidate = qi(fx, "SELECT id FROM series_candidate WHERE name = '" FILL_PACK "' ORDER BY id DESC LIMIT 1");
+	g_assert_true(axis_tv_grab(fx->tv, series, candidate, "root", &grab, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+	/* Recorded: the kept file.  Said: every file stays. */
+	expected = g_strdup_printf("[{\"keep\": %" G_GINT64_FORMAT "}]", old1);
+	assert_qf(fx, expected, "SELECT replaces_files::text FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	text = q(fx, "SELECT why FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	assert_contains(text, "It is taken for S01E03 and S01E04, and nothing is replaced: S01E01 and S01E02 keep their "
+		"files.");
+	g_clear_pointer(&text, g_free);
+
+	import_id = complete_grab(fx, grab, FILL_PACK, files);
+	assert_import(fx, import_id, "imported");
+	/* S01E02's ordinary file: the very one, where it was, linked. */
+	g_assert_true(g_file_test(old2_path, G_FILE_TEST_IS_REGULAR));
+	assert_qf(fx, "present", "SELECT state FROM library_file WHERE id = %" G_GINT64_FORMAT, old2);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE file_id = %" G_GINT64_FORMAT
+		" AND episode_id = %" G_GINT64_FORMAT, old2, e2);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e2);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e3);
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT, import_id);
+	assert_qf(fx, "false", "SELECT upgrade::text FROM import WHERE id = %" G_GINT64_FORMAT, import_id);
+	text = q(fx, "SELECT coalesce(accepted::text, '-') || ' ' || reasons::text FROM import_file WHERE import_id = %"
+		G_GINT64_FORMAT " AND path LIKE '%%S01E02.%%'", import_id);
+	g_assert_true(g_str_has_prefix(text, "false "));
+	assert_contains(text, "it holds S01E02, and that episode has a file already");
+}
+
+/*
+ * A file of the download that holds an episode the grab did not claim
+ * (grab-fills-missing-episode): Better releases is "Never", S01E04's file
+ * was brought over, S01E02 and S01E03 are missing, and Grab it anyway takes
+ * the double episode S01E03E04, recording that S01E04's file stays.  The
+ * download's file is named S01E02E03E04.  Even with "import anyway" chosen
+ * for every objection, S01E04's file stays: the new file is placed beside
+ * it, on all three episodes.
+ */
+static void
+test_anyway_unclaimed_episode(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { FILL_DOUBLE, 1500000000 } };
+	static const gchar *const files[] = { "Harbour.Lights.S01E02E03E04.720p.WEB-DL.DDP5.1.H.264-FILL.mkv", NULL };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = season_dir(fx, 1);
+	g_autofree gchar *kept_path = g_build_filename(dir, FILL_KEPT, NULL);
+	g_autofree gchar *four = NULL;
+	g_autofree gchar *expected = NULL;
+	gint64 series = add_series(fx);
+	gint64 e2 = episode_id(fx, series, 1, 2);
+	gint64 e3 = episode_id(fx, series, 1, 3);
+	gint64 e4 = episode_id(fx, series, 1, 4);
+	gint64 kept;
+	gint64 placed;
+	gint64 candidate;
+	gint64 grab = 0;
+	gint64 import_id;
+
+	g_assert_true(axis_settings_set(fx->settings, "quality.upgrades", "never", &error));
+	g_assert_no_error(error);
+	four = g_strdup_printf("{%" G_GINT64_FORMAT "}", e4);
+	kept = linked_file(fx, series, FILL_KEPT, 64 * 1024, 91, "webdl_1080p", four);
+	mark_brought_kept(fx, kept);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	search(fx, series, AXIS_TV_SCOPE_EPISODE, e3);
+	candidate = qi(fx, "SELECT id FROM series_candidate WHERE name = '" FILL_DOUBLE "' ORDER BY id DESC LIMIT 1");
+	g_assert_true(axis_tv_grab(fx->tv, series, candidate, "root", &grab, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+	expected = g_strdup_printf("[{\"keep\": %" G_GINT64_FORMAT "}]", kept);
+	assert_qf(fx, expected, "SELECT replaces_files::text FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	assert_qf(fx, "0", "SELECT count(*) FROM series_grab_episode WHERE grab_id = %" G_GINT64_FORMAT
+		" AND episode_id = %" G_GINT64_FORMAT, grab, e2);
+
+	import_id = complete_grab(fx, grab, FILL_DOUBLE, files);
+	exec(fx, "UPDATE import SET override_codes = '{kept_by_hand,not_upgrade,quality,runtime}' WHERE id = %"
+		G_GINT64_FORMAT, import_id);
+	assert_import(fx, import_id, "imported");
+	/* The kept file: the very one, where it was, linked and kept as it was. */
+	g_assert_true(g_file_test(kept_path, G_FILE_TEST_IS_REGULAR));
+	assert_qf(fx, "present|true|brought", "SELECT lf.state || '|' || sf.kept::text || '|' || sf.kept_how"
+		" FROM library_file lf JOIN series_file sf ON sf.file_id = lf.id WHERE lf.id = %" G_GINT64_FORMAT, kept);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE file_id = %" G_GINT64_FORMAT
+		" AND episode_id = %" G_GINT64_FORMAT, kept, e4);
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT, import_id);
+	g_assert_cmpuint(count_hidden(fx->shows), ==, 0);
+	/* The new file: on all three. */
+	placed = qi(fx, "SELECT file_id FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e3);
+	g_assert_cmpint(placed, !=, kept);
+	assert_qf(fx, "3", "SELECT count(*) FROM series_file_episode WHERE file_id = %" G_GINT64_FORMAT, placed);
+	assert_qf(fx, "2", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e4);
+}
+
+/* What a one-click grab fills and keeps, in words: by season and number,
+ * the first six named and the rest counted, under either setting.  Every
+ * episode that has a file keeps it, protected or not: such a grab replaces
+ * nothing at all. */
+static void
+test_keeps_words(void)
+{
+	g_autoptr(GPtrArray) held = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) pair = g_ptr_array_new();
+	g_autofree gchar *text = NULL;
+	AxisTvKeeps keeps;
+	gint i;
+
+	/* Twenty episodes, out of order: S01E01 to S01E08 kept by hand, S01E09
+	 * with a file no mark protects, the rest without a file. */
+	for (i = 20; i >= 1; i--) {
+		AxisTvEpisode *e = g_new0(AxisTvEpisode, 1);
+
+		e->season = 1;
+		e->number = i;
+		if (i <= 9)
+			e->n_files = 1;
+		if (i <= 8)
+			e->kept_by = (gchar *)"root";
+		g_ptr_array_add(held, e);
+	}
+	axis_tv_keeps_read(held, FALSE, &keeps);
+	g_assert_cmpuint(keeps.n_kept, ==, 8);
+	g_assert_cmpuint(keeps.n_files, ==, 9);
+	g_assert_cmpuint(keeps.n_holes, ==, 11);
+	g_assert_cmpstr(keeps.kept, ==, "S01E01, S01E02, S01E03, S01E04, S01E05, S01E06 and 2 more");
+	g_assert_cmpstr(keeps.files, ==, "S01E01, S01E02, S01E03, S01E04, S01E05, S01E06 and 3 more");
+	g_assert_cmpstr(keeps.holes, ==, "S01E10, S01E11, S01E12, S01E13, S01E14, S01E15 and 5 more");
+	text = axis_tv_keeps_text(&keeps);
+	assert_contains(text, "It is taken for S01E10, S01E11, S01E12, S01E13, S01E14, S01E15 and 5 more, and nothing is "
+		"replaced: S01E01, S01E02, S01E03, S01E04, S01E05, S01E06 and 3 more keep their files.");
+	g_clear_pointer(&text, g_free);
+	axis_tv_keeps_clear(&keeps);
+	/* Under never, the file no mark protects is kept too. */
+	axis_tv_keeps_read(held, TRUE, &keeps);
+	g_assert_cmpuint(keeps.n_kept, ==, 9);
+	axis_tv_keeps_clear(&keeps);
+	/* One of each: the double episode. */
+	g_ptr_array_add(pair, g_ptr_array_index(held, 17));
+	g_ptr_array_add(pair, g_ptr_array_index(held, 10));
+	axis_tv_keeps_read(pair, FALSE, &keeps);
+	text = axis_tv_keeps_text(&keeps);
+	g_assert_cmpstr(text, ==, "It is taken for S01E10, and nothing is replaced: S01E03 keeps its file, and will then "
+		"have two files if one file of the release holds both.");
+	g_clear_pointer(&text, g_free);
+	axis_tv_keeps_clear(&keeps);
+	/* A file no mark protects beside a kept one: named too, since it stays. */
+	g_ptr_array_add(pair, g_ptr_array_index(held, 11));
+	axis_tv_keeps_read(pair, FALSE, &keeps);
+	text = axis_tv_keeps_text(&keeps);
+	g_assert_cmpstr(text, ==, "It is taken for S01E10, and nothing is replaced: S01E03 and S01E09 keep their files. "
+		"Each will then have two files where one file of the release holds it with an episode that has none; a file "
+		"of the release that holds only such episodes is left in the download.");
+	g_clear_pointer(&text, g_free);
+	axis_tv_keeps_clear(&keeps);
+	/* Without the kept one, the profile decides: no sentence. */
+	g_ptr_array_remove_index(pair, 0);
+	axis_tv_keeps_read(pair, FALSE, &keeps);
+	g_assert_null(axis_tv_keeps_text(&keeps));
+	g_assert_cmpuint(keeps.n_files, ==, 1);
+	axis_tv_keeps_clear(&keeps);
+	/* Nothing kept: no sentence. */
+	g_ptr_array_set_size(pair, 0);
+	g_ptr_array_add(pair, g_ptr_array_index(held, 0));
+	axis_tv_keeps_read(pair, FALSE, &keeps);
+	g_assert_null(axis_tv_keeps_text(&keeps));
+	g_assert_null(keeps.kept);
+	axis_tv_keeps_clear(&keeps);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -7264,6 +8032,16 @@ main(int argc, char **argv)
 	ADD("/tv/replace-stray-download", test_replace_stray);
 	ADD("/tv/stray-download-not-searched", test_stray_download_not_searched);
 	ADD("/tv/file-arrives-during-search", test_file_arrives_during_search);
+	ADD("/tv/anyway/fills-missing-episode", test_anyway_fills_missing);
+	ADD("/tv/anyway/fills-nothing-new", test_anyway_fills_nothing);
+	ADD("/tv/anyway/pack", test_anyway_pack);
+	ADD("/tv/anyway/profile-unchanged", test_anyway_profile_unchanged);
+	ADD("/tv/anyway/accepted-then-kept", test_anyway_accepted_then_kept);
+	ADD("/tv/anyway/more-files-than-read", test_anyway_more_files);
+	ADD("/tv/anyway/file-arrives-after-grab", test_anyway_file_arrives);
+	ADD("/tv/anyway/profile-keeps-every-file", test_anyway_profile_keeps_all);
+	ADD("/tv/anyway/unclaimed-episode", test_anyway_unclaimed_episode);
+	g_test_add_func("/tv/unit/keeps-words", test_keeps_words);
 #undef ADD
 	return g_test_run();
 }

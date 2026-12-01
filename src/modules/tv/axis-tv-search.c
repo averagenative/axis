@@ -1520,6 +1520,7 @@ hand_preview(
 	Want *w = want->data;
 	g_autoptr(AxisDbResult) row = NULL;
 	g_autoptr(GString) found = g_string_new(NULL);
+	g_autoptr(GPtrArray) held_episodes = g_ptr_array_new();
 	g_autofree gchar *id = axis_tv_int_text(candidate->id);
 	g_autofree gchar *held = NULL;
 	g_auto(GStrv) ids = NULL;
@@ -1554,6 +1555,7 @@ hand_preview(
 				preview->refused = g_strdup("An episode it holds is no longer in the series' data.");
 			continue;
 		}
+		g_ptr_array_add(held_episodes, (gpointer)e);
 		label = axis_tv_episode_label(e->season, e->number);
 		/* In flight: said apart from every other refusal, so that the layer can
 		 * tell which grabs stand in the way and whether the one can be replaced
@@ -1572,6 +1574,18 @@ hand_preview(
 	}
 	if (preview->fills->len == 0 && preview->refused == NULL)
 		preview->refused = g_strdup("It holds no episode of the series' data.");
+	/* What a one-click grab of it fills and keeps (grab-fills-missing-
+	 * episode): the episodes with no file, and the words for a grab that
+	 * leaves the files no release may replace by itself where they are.  The
+	 * releases page reads the same (axis_tv_keeps_read()). */
+	{
+		AxisTvKeeps keeps;
+
+		axis_tv_keeps_read(held_episodes, w->rules.upgrades_never, &keeps);
+		preview->n_holes = keeps.n_holes;
+		preview->keeps_text = axis_tv_keeps_text(&keeps);
+		axis_tv_keeps_clear(&keeps);
+	}
 	/* Numbered otherwise than the data: what its import will do, said
 	 * before it is taken, with a tick of its own. */
 	if (preview->missing != NULL && found->len > 0)
@@ -1583,9 +1597,14 @@ hand_preview(
 	return TRUE;
 }
 
+/* At most this many files of the episodes a release holds are read for
+ * what a grab of it would replace (replaced_files()). */
+#define REPLACED_READ 200
+
 /* The files in the library of the episodes @held ("{1,2}"), each once, by the
  * quality the series' page shows (a converted file's: its source's), and
- * whether a person keeps it by hand. */
+ * whether a person keeps it by hand: the first REPLACED_READ, and whether
+ * there are more (AxisAcquireHandPreview.replaces_more). */
 static gboolean
 replaced_files(
 	AxisDbConn              *conn,
@@ -1608,9 +1627,11 @@ replaced_files(
 	        " LEFT JOIN LATERAL (SELECT true AS converted, x.source_quality FROM conversion x WHERE x.file_id = lf.id"
 	        "  AND x.state = 'done' AND x.outcome = 'replace' ORDER BY x.id DESC LIMIT 1) cv ON true"
 	        " WHERE sfe.episode_id = ANY ($1::bigint[]) AND lf.state = 'present' AND lf.kind = 'video'"
-	        " ORDER BY lf.id, e.season_number, e.number LIMIT 200", 1, params, &files, error))
+	        " ORDER BY lf.id, e.season_number, e.number LIMIT " G_STRINGIFY(REPLACED_READ) " + 1", 1, params, &files,
+	        error))
 		return FALSE;
-	for (i = 0; i < axis_db_result_get_n_rows(files); i++) {
+	preview->replaces_more = axis_db_result_get_n_rows(files) > REPLACED_READ;
+	for (i = 0; i < axis_db_result_get_n_rows(files) && i < REPLACED_READ; i++) {
 		const gchar *quality_name = axis_db_result_get_text(files, i, 3);
 		AxisQuality quality = AXIS_QUALITY_UNKNOWN;
 		AxisReleaseResolution resolution = AXIS_RELEASE_RESOLUTION_NONE;

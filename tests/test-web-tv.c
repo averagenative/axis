@@ -7819,6 +7819,120 @@ test_series_monitoring(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(logged("monitoring changed"), >=, 5);
 }
 
+/* ── One click for a missing episode (grab-fills-missing-episode) ─── */
+
+#define FILL_DOUBLE "Harbour.Lights.S01E03E04.720p.WEB-DL.DDP5.1.H.264-FILL"
+
+/*
+ * The releases page of S01E03, missing, while S01E04's file was brought
+ * over from Sonarr and Better releases is "Never", and the only release is
+ * the double episode S01E03E04.
+ *  - The page offers Grab it anyway on the row and beside what the search
+ *    ended in, and says beside each what the click does: taken for S01E03,
+ *    S01E04 keeps its file, and S01E04 will then have two files.
+ *  - With S01E03's file brought over too the release fills nothing new: no
+ *    button, a link to the manual search with what to do there instead, and
+ *    a forged post is refused with the grab's sentence and sends nothing.
+ *  - With S01E03 missing again, the post takes it, recorded as the page said.
+ *  - A viewer reads the reasons, and gets neither the button nor the words
+ *    about it.
+ */
+static void
+test_anyway_fills_missing(Fixture *fx, gconstpointer data)
+{
+	static const Rel found[] = { { FILL_DOUBLE, 1500000000 } };
+	static const gchar said[] = "With Grab it anyway, it is taken for S01E03, and nothing is replaced: S01E04 keeps its "
+		"file, and will then have two files if one file of the release holds both.";
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *action = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *manual = NULL;
+	g_autofree gchar *n = NULL;
+	g_autofree gchar *expected = NULL;
+	gint64 series = add_series(fx, "202", AXIS_TV_MONITOR_ALL);
+	gint64 e3 = episode_id(fx, series, 1, 3);
+	gint64 e4 = episode_id(fx, series, 1, 4);
+	gint64 kept;
+	gint64 candidate;
+	AxisTestReply reply;
+
+	g_assert_true(axis_settings_set(fx->settings, "quality.upgrades", "never", &error));
+	g_assert_no_error(error);
+	in_library(fx, series, e4, "Harbour Lights/Season 01/Harbour Lights - S01E04 - High Water (2) WEBDL-1080p.mkv",
+		"webdl_1080p");
+	kept = qi(fx, "SELECT file_id FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e4);
+	axis_test_db_exec(fx->t->db, "UPDATE series_file SET hand_how = 'brought', hand_by = 'root', hand_at = now(),"
+		" kept = true, kept_how = 'brought'");
+	set_releases(fx, found, G_N_ELEMENTS(found));
+	search(fx, series, AXIS_TV_SCOPE_EPISODE, e3);
+	candidate = qi(fx, "SELECT id FROM series_candidate WHERE name = '" FILL_DOUBLE "' ORDER BY id DESC LIMIT 1");
+	page = g_strdup_printf("/series/%" G_GINT64_FORMAT "/releases?episode=%" G_GINT64_FORMAT, series, e3);
+	action = g_strdup_printf("/series/%" G_GINT64_FORMAT "/grab", series);
+	manual = g_strdup_printf("href=\"/series/%" G_GINT64_FORMAT "/manual?level=episode&item=%" G_GINT64_FORMAT "\"",
+		series, e3);
+	form = g_strdup_printf("candidate=%" G_GINT64_FORMAT, candidate);
+
+	/* Scenario: The page says what the click does, before it. */
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(count_of(reply.body, ">Grab it anyway</button>"), ==, 2);
+	g_assert_cmpuint(count_of(reply.body, said), ==, 2);
+	assert_lacks(reply.body, "Only by a manual search");
+	assert_csp_clean(reply.body);
+	save_page("releases-fills-missing.html", reply.body);
+	axis_test_reply_clear(&reply);
+	/* A viewer: the reasons, and nothing to press. */
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, FILL_DOUBLE);
+	assert_lacks(reply.body, ">Grab it anyway<");
+	assert_lacks(reply.body, "With Grab it anyway");
+	axis_test_reply_clear(&reply);
+
+	/* Scenario: A release that fills nothing new is not offered. */
+	in_library(fx, series, e3, "Harbour Lights/Season 01/Harbour Lights - S01E03 - High Water (1) WEBDL-1080p.mkv",
+		"webdl_1080p");
+	axis_test_db_exec(fx->t->db, "UPDATE series_file SET hand_how = 'brought', hand_by = 'root', hand_at = now(),"
+		" kept = true, kept_how = 'brought'");
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, ">Grab it anyway</button>");
+	assert_lacks(reply.body, ">Grab</button>");
+	assert_lacks(reply.body, said);
+	assert_contains(reply.body, "No single click takes it: S01E03 and S01E04 have files that only Grab this one "
+		"replaces, and it holds no episode without a file. To replace one, use ");
+	assert_contains(reply.body, ", then Grab this one, which shows what it replaces.");
+	assert_contains(reply.body, manual);
+	assert_contains(reply.body, "Only by a manual search");
+	assert_csp_clean(reply.body);
+	save_page("releases-fills-nothing.html", reply.body);
+	axis_test_reply_clear(&reply);
+	/* A forged post: refused with the grab's sentence; nothing sent. */
+	reply = post_as(fx, fx->admin, page, action, form);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "so no single click replaces it. Use Manual search: it asks you to confirm replacing "
+		"that file. Nothing was sent");
+	axis_test_reply_clear(&reply);
+	n = q(fx, "SELECT count(*) FROM series_grab");
+	g_assert_cmpstr(n, ==, "0");
+	g_clear_pointer(&n, g_free);
+
+	/* Scenario: With S01E03 missing again, the click takes it. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM series_file_episode WHERE file_id IN (SELECT file_id FROM"
+		" series_file_episode x JOIN series_episode e ON e.id = x.episode_id WHERE e.number = 3);"
+		" DELETE FROM series_file WHERE file_id NOT IN (SELECT file_id FROM series_file_episode)");
+	reply = post_as(fx, fx->admin, page, action, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	expected = g_strdup_printf("anyway|%" G_GINT64_FORMAT, kept);
+	n = q(fx, "SELECT set_aside || '|' || (replaces_files->0->>'keep') FROM series_grab");
+	g_assert_cmpstr(n, ==, expected);
+	g_clear_pointer(&n, g_free);
+	n = q(fx, "SELECT why FROM series_grab");
+	assert_contains(n, "It is taken for S01E03, and nothing is replaced: S01E04 keeps its file");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -7877,5 +7991,6 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/tv/hand-files-controls", Fixture, NULL, test_hand_files_controls);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/module-off", Fixture, NULL, test_module_off);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/empty-list", Fixture, NULL, test_empty_list);
+	AXIS_TEST_ADD_DB_CASE("/web/tv/anyway-fills-missing", Fixture, NULL, test_anyway_fills_missing);
 	return g_test_run();
 }
