@@ -138,11 +138,80 @@ Library folders on one disk never contain one another.
 Repeat for each folder. A typical setup has one **Movies** library folder and
 one **TV** library folder on each disk that holds them.
 
+## Act on a disk that is filling up
+
+Open the disk from **Disks and library folders**. Under **State of this
+disk**, a bar beside the free space shows how full the disk is. Three cards
+below **Library folders on this disk** help you decide what to do.
+
+### Save space on this disk
+
+This card is for administrators, and appears when the **Conversions** module
+is switched on. It names the disk's movie, TV and other library folders, and
+shows:
+
+- The conversion runs that are not over and already look at this disk, each
+  with a link to its page.
+- What converting would save on this disk, for each profile, from the latest
+  **Space savings** figures, and when those figures were made. Axis does not
+  make a new estimate here.
+
+To plan a run for this disk:
+
+1. Select **Plan a conversion run for this disk**. When a run already looks
+   at the disk, the button is **Plan another conversion run for this disk**.
+2. The plan opens with this disk's library folders ticked and **The library
+   folders ticked below** chosen. Choose the profile and the order.
+3. Select **Make the list**, and continue as in
+   [Convert a whole library with a conversion run](10-convert-a-whole-library.md).
+
+Nothing is converted until you read the list and start the run. The card
+offers no plan when the disk has no movie, TV or other library folder, is not
+online, or is mounted read-only, and it says why.
+
+### What will add to this disk
+
+This card lists the monitored series and movies that can still get a file
+on this disk. Axis puts a new episode or movie in the library folder that
+its series or movie is set to, whatever disk its other files are on. A
+series whose older seasons are on another disk is listed here when it is set
+to a library folder on this disk, and its new episodes come here.
+
+For each series, the table shows:
+
+| Column | What it means |
+| --- | --- |
+| **Aired, no file** | Monitored episodes that have aired and have no file. Axis searches for these now. |
+| **Still to air** | Monitored episodes that have not aired yet, including those with no air date. |
+| **Next air date** | The first air date still to come, **Not known** when no date is given yet, or **None**. |
+
+The series with an aired episode missing come first, the most recently aired
+first. The others follow by their next air date. The card lists 20 series
+and counts the rest. Under the table, the card says how many monitored
+movies set to this disk have no file yet, with a link to **Wanted**.
+
+The card shows a count, not a size: Axis does not know how big a file is
+until it downloads it. When the **Movies** or **TV** module is switched
+off, its titles are not listed.
+
+### Largest files on this disk
+
+This card lists the 25 largest files in the disk's library folders, without
+the files of a **Downloads** library folder. Each row shows the size, the
+movie or series the file belongs to with a link to its page, the file name,
+and whether the file is pinned. A pinned file has more than one link on the
+disk, or is in a download client's folder. Axis does not convert a pinned
+file in place, and deleting one of its names frees no space.
+
+The card is read-only. Axis cannot move files to another disk yet.
+
 ## What the screen shows
 
 - On **Disks and library folders**, each disk has a **Checked** time and a
-  **Space** figure. A disk that is offline shows "Last known: ..." with the
-  figures from when it was last online.
+  **Space** figure. A disk that is online also has a bar of how full it is,
+  the same bar as on the dashboard, in the warning color from 90% used. A
+  disk that is offline shows "Last known: ..." with the figures from when
+  it was last online, and no bar.
 - On **Files** (under **Library**), a library folder shows
   "Scanning: ..." until its first scan completes. Select **Scan now** on a
   library folder to scan it again. Axis also rescans on a schedule.
@@ -185,3 +254,6 @@ recognizes the disk.
   its UUID after a reboot are tested on generated data and on small test
   filesystems. They have not been seen on a real server, and no ZFS dataset
   has been tried.
+- The bar of how full a disk is, and the cards **Save space on this disk**,
+  **What will add to this disk** and **Largest files on this disk**, are
+  tested on generated data only. They have not been seen on a real server.

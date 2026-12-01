@@ -33,7 +33,9 @@ You need:
 ## Steps
 
 1. Open **Library**, then **Conversion runs**, and select **Plan
-   a conversion run**.
+   a conversion run**. To save space on one disk, you can start from that
+   disk's page instead: see
+   [Start from a disk that is filling up](#start-from-a-disk-that-is-filling-up).
 2. In **Files and conversion profile for the run**, choose **Which files**:
 
    - **Every movie library folder**
@@ -149,6 +151,25 @@ You need:
     added as trials. If someone adds kept files after you load the page,
     Axis refuses your tick and changes nothing, so reload the page and
     confirm again.
+
+## Start from a disk that is filling up
+
+To convert only the files of one disk:
+
+1. Open **Disks and library folders**, and open the disk.
+2. In **Save space on this disk**, read the runs that already look at the
+   disk, if any, and what the latest **Space savings** figures say
+   converting would save there.
+3. Select **Plan a conversion run for this disk**. The plan opens with the
+   disk's movie, TV and other library folders ticked, **The library folders
+   ticked below** chosen, and a notice that says so.
+4. Continue from step 3 of [Steps](#steps).
+
+The run is an ordinary run of those library folders. It does not follow the
+disk: a library folder that you add to the disk later is not in it. The card
+offers no plan for a disk that is not online or is mounted read-only. See
+[Add disks and library folders](02-add-disks-and-library-folders.md#act-on-a-disk-that-is-filling-up)
+for the other cards on a disk's page.
 
 ## Free space on the fullest disk first
 

@@ -761,8 +761,9 @@ axis_web_storage_disk_save_card(
 		ADD(card, help("This disk is mounted read-only, so Axis cannot replace a file on it. Mount it read-write to "
 			"save space here."));
 	} else if (!online) {
+		g_autofree gchar *state = g_ascii_strdown(axis_volume_state_label(volume->state), -1);
 		g_autofree gchar *text = g_strdup_printf("This disk is %s. Axis converts nothing on a disk that is not "
-			"online: plan a run once it is back.", axis_volume_state_label(volume->state));
+			"online: plan a run once it is back.", state);
 
 		ADD(card, help(text));
 	}
