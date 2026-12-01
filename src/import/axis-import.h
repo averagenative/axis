@@ -88,6 +88,9 @@ G_BEGIN_DECLS
 #define AXIS_IMPORT_KIND                "import.run"
 #define AXIS_IMPORT_KEY_PREFIX          "import:"
 #define AXIS_IMPORT_CLEANUP_KIND        "import.cleanup"
+/* A DVD title assembled on this server (dvd-disc-folders), on the
+ * conversions' queue; payload {"disc_title": row}. */
+#define AXIS_IMPORT_DISC_KIND           "import.disc"
 #define AXIS_IMPORT_CLEANUP_SCHEDULE    "import.cleanup"
 #define AXIS_IMPORT_CLEANUP_INTERVAL_S  3600
 
@@ -1406,7 +1409,37 @@ typedef struct
 	 * when nothing does): what "Import anyway" is judged by, for a movie and
 	 * for a series alike. */
 	GPtrArray *blockers;
+	/* (dvd-disc-folders) What the last run read of the download's disc
+	 * folders (import.discs, JSON; %NULL for none), and its DVD titles to
+	 * assemble (AxisImportDiscTitleInfo; %NULL in lists). */
+	gchar     *discs;
+	GPtrArray *disc_titles;
 } AxisImportInfo;
+
+/**
+ * AxisImportDiscTitleInfo:
+ * A DVD title of an import to assemble, for its page: the disc folder (as
+ * import.discs names it), the title, how far it got (wanted, queued,
+ * assembled, placed, failed), where, why it failed, its checks (JSON:
+ * [{"n": number, "ok": passed, "t": sentence}]), its name in the download
+ * once placed, and who chose it (%NULL: the import, by the runtime).
+ */
+typedef struct
+{
+	gchar   *folder;
+	guint    title;
+	gchar   *state;
+	gchar   *where_run;
+	gchar   *worker;
+	gchar   *reason;
+	gchar   *checks;
+	gchar   *placed_name;
+	gchar   *chosen_by;
+	gboolean here;
+} AxisImportDiscTitleInfo;
+
+void
+axis_import_disc_title_info_free(AxisImportDiscTitleInfo *info);
 
 void
 axis_import_info_free(AxisImportInfo *info);

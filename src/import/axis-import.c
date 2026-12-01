@@ -861,6 +861,18 @@ record_action(
 		" VALUES ($1::bigint, $2, $3, $4)", 4, params, NULL, error);
 }
 
+gboolean
+axis_import_action_record(
+	AxisDbConn   *conn,
+	gint64        import_id,
+	const gchar  *action,
+	const gchar  *user,
+	const gchar  *text,
+	GError      **error
+){
+	return record_action(conn, import_id, action, user, text, error);
+}
+
 /* The owner's target of an import, for its history (NULL when it cannot be
  * resolved, as for a title that was removed). */
 static AxisImportTarget *
@@ -1181,7 +1193,12 @@ axis_import_act(
 			}
 		}
 		/* (A partly imported one is open again: its placed files stay, and
-		 * the run takes up the others.) */
+		 * the run takes up the others.)  A DVD title whose assembly failed is
+		 * assembled again (dvd-disc-folders). */
+		ok = axis_db_conn_exec(conn, "UPDATE import_disc_title SET state = 'wanted', reason = NULL, checks = NULL,"
+			" updated_at = now() WHERE import_id = $1::bigint AND state = 'failed'", 1, params, NULL, error);
+		if (!ok)
+			goto out;
 		ok = axis_db_conn_exec(conn, "UPDATE import SET state = 'waiting', reason = NULL, reason_text = NULL,"
 			" blockers = '[]', attempts = 0, retry_after = NULL, finished_at = NULL, updated_at = now()"
 			" WHERE id = $1::bigint", 1, params, NULL, &local);
@@ -1656,6 +1673,8 @@ axis_import_info_free(AxisImportInfo *info)
 	g_clear_pointer(&info->actions, g_ptr_array_unref);
 	g_clear_pointer(&info->recycled, g_ptr_array_unref);
 	g_clear_pointer(&info->blockers, g_ptr_array_unref);
+	g_free(info->discs);
+	g_clear_pointer(&info->disc_titles, g_ptr_array_unref);
 	g_free(info);
 }
 
@@ -1858,8 +1877,58 @@ axis_import_get(
 		item->note = row_text(recycled, i, 7);
 		g_ptr_array_add(info->recycled, item);
 	}
+	/* (dvd-disc-folders) */
+	{
+		g_autoptr(AxisDbResult) discs = NULL;
+		g_autoptr(AxisDbResult) titles = NULL;
+		const gchar *disc_params[1];
+
+		disc_params[0] = id;
+		if (!axis_db_pool_exec(self->pool, "SELECT discs::text FROM import WHERE id = $1::bigint", 1, disc_params, &discs,
+		        error) ||
+		    !axis_db_pool_exec(self->pool, "SELECT folder, title, state, where_run, worker, reason, checks::text,"
+		        " placed_name, chosen_by, here FROM import_disc_title WHERE import_id = $1::bigint ORDER BY id", 1, disc_params,
+		        &titles, error)) {
+			axis_import_info_free(info);
+			return FALSE;
+		}
+		if (axis_db_result_get_n_rows(discs) > 0)
+			info->discs = row_text(discs, 0, 0);
+		info->disc_titles = g_ptr_array_new_with_free_func((GDestroyNotify)axis_import_disc_title_info_free);
+		for (i = 0; i < axis_db_result_get_n_rows(titles); i++) {
+			AxisImportDiscTitleInfo *t = g_new0(AxisImportDiscTitleInfo, 1);
+
+			t->folder = row_text(titles, i, 0);
+			t->title = (guint)row_int(titles, i, 1, 0);
+			t->state = row_text(titles, i, 2);
+			t->where_run = row_text(titles, i, 3);
+			t->worker = row_text(titles, i, 4);
+			t->reason = row_text(titles, i, 5);
+			t->checks = row_text(titles, i, 6);
+			t->placed_name = row_text(titles, i, 7);
+			t->chosen_by = row_text(titles, i, 8);
+			t->here = g_strcmp0(axis_db_result_get_text(titles, i, 9), "t") == 0;
+			g_ptr_array_add(info->disc_titles, t);
+		}
+	}
 	*info_out = info;
 	return TRUE;
+}
+
+void
+axis_import_disc_title_info_free(AxisImportDiscTitleInfo *info)
+{
+	if (info == NULL)
+		return;
+	g_free(info->folder);
+	g_free(info->state);
+	g_free(info->where_run);
+	g_free(info->worker);
+	g_free(info->reason);
+	g_free(info->checks);
+	g_free(info->placed_name);
+	g_free(info->chosen_by);
+	g_free(info);
 }
 
 gboolean

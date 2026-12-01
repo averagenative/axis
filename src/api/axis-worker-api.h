@@ -88,7 +88,7 @@ typedef struct
 } AxisWorkerApiTiming;
 
 /* Registers the remote kinds (worker.capabilities, estimate.sample.remote,
- * convert.encode, convert.verify) in @registry, following the modules'
+ * convert.encode, convert.verify, disc.assemble) in @registry, following the modules'
  * switches when @modules is given. */
 gboolean
 axis_worker_api_register_kinds(
@@ -150,6 +150,36 @@ axis_worker_api_set_convert(
 	AxisWorkerApi                *self,
 	const AxisWorkerConvertHooks *hooks,
 	gpointer                      data
+);
+
+/**
+ * AxisWorkerDiscHooks:
+ * @describe: at claim, for a disc.assemble job the worker now holds: the
+ *   work, or why not (@permanent: the job fails for good), as the
+ *   conversions' @describe
+ * @assembled: at complete, inside the transaction that ends the job under
+ *   its lease: keep the result (the import judges it); FALSE with
+ *   AXIS_JOB_ERROR_INVALID for a result that does not fit the job (refused
+ *   as malformed, nothing kept)
+ *
+ * What the imports do for DVD titles assembled on a worker
+ * (dvd-disc-folders).
+ */
+typedef struct
+{
+	gboolean (*describe)(gpointer data, AxisDbConn *conn, const AxisJobClaim *claim, const gchar *worker,
+	                     AxisDiscWork **work, gchar **why_not, gboolean *permanent, GError **error);
+	gboolean (*assembled)(gpointer data, AxisDbConn *conn, gint64 job, const AxisDiscResult *result,
+	                      const gchar *worker, GError **error);
+} AxisWorkerDiscHooks;
+
+/* Before start.  Without hooks a disc.assemble job that is claimed fails
+ * for good. */
+void
+axis_worker_api_set_disc(
+	AxisWorkerApi             *self,
+	const AxisWorkerDiscHooks *hooks,
+	gpointer                   data
 );
 
 /**

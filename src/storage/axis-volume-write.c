@@ -1837,6 +1837,9 @@ axis_volume_write_work_name_valid(const gchar *name)
 			return FALSE;
 		return strcmp(p, ".mkv") == 0 || strcmp(p, ".mp4") == 0;
 	}
+	/* A DVD title being assembled (dvd-disc-folders): disc-<row>-<attempt>. */
+	if (g_str_has_prefix(name, "disc-"))
+		name += 5;
 	if (!number_of(name, 19, &p) || *p != '-' || !number_of(p + 1, 3, &p))
 		return FALSE;
 	return strcmp(p, ".tmp") == 0;
@@ -1873,6 +1876,25 @@ may_write_work(
 	if (!axis_volume_write_work_name_valid(name))
 		return invalid(error, "Only a name of Axis's in the work area can be used.");
 	return TRUE;
+}
+
+gint
+axis_volume_write_work_create(
+	AxisVolumeGuard  *guard,
+	gint              work,
+	const gchar      *name,
+	GError          **error
+){
+	gint fd;
+
+	if (!may_write_work(guard, work, name, error))
+		return -1;
+	fd = openat(work, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC, 0600);
+	if (fd < 0) {
+		system_error(error, errno, "Cannot make the output in the work area");
+		return -1;
+	}
+	return fd;
 }
 
 gboolean

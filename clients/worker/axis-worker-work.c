@@ -32,6 +32,7 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
+#include "disc/axis-disc-assemble.h"
 #include "library/axis-library-name.h"
 #include "probe/axis-probe-run.h"
 #include "storage/axis-file-check.h"
@@ -73,6 +74,7 @@ axis_worker_run_job_unref(AxisWorkerRunJob *job)
 	axis_encoder_capabilities_free(job->caps_result);
 	axis_convert_result_free(job->convert_result);
 	axis_verify_result_free(job->verify_result);
+	axis_disc_result_free(job->disc_result);
 	if (job->output_area >= 0)
 		close(job->output_area);
 	if (job->output_anchor >= 0)
@@ -1212,6 +1214,230 @@ done:
 	close(area);
 }
 
+/* ── disc.assemble ──────────────────────────────────────────────── */
+
+/*
+ * A DVD title assembled into one file, for the daemon to judge
+ * (dvd-disc-folders).  The same rules as a conversion's: the volume proved
+ * again and mounted read-write; the disc's folder opened beneath it, never
+ * through a link; each VOB part opened in that folder by its own name (one
+ * that the protocol reader allows only as a title VOB's) and taken only with
+ * the stamp the daemon recorded (all of it where the mount keeps file
+ * identities); the output made in the work area under the daemon's name,
+ * exclusively, and kept by a read-only descriptor once written.  What is
+ * measured (transcode's decode, ffprobe's reading) is read through that
+ * descriptor.  A failure of ffmpeg to assemble the title is a result, not a
+ * failure of the job (the daemon's check 1 says why); a tool that crashes
+ * does not pause the worker, since a malformed disc can crash the DVD
+ * reader.  Whatever ends the job without a result removes the output.
+ */
+
+static void
+disc_progress(
+	gdouble      fraction,
+	const gchar *message,
+	gpointer     data
+){
+	say(data, fraction, message);
+}
+
+static void
+run_disc(AxisWorkerRunJob *job)
+{
+	const AxisDiscWork *work = job->job->disc;
+	const AxisDiscPlan *plan = work->plan;
+	g_autoptr(AxisVolumeProof) proof = NULL;
+	g_autoptr(AxisDiscEvidence) evidence = NULL;
+	const AxisWorkerMount *mount = NULL;
+	AxisVolumeProofStatus status = AXIS_VOLUME_PROOF_MISSING;
+	AxisStorageOpenStatus opened;
+	gint parts[AXIS_DISC_MAX_PARTS];
+	AxisDiscTools tools;
+	struct statvfs vfs;
+	struct stat st;
+	gint folder = -1;
+	gint area = -1;
+	gint out = -1;
+	gint anchor = -1;
+	gint err = 0;
+	guint n_parts = 0;
+	guint i;
+
+	for (i = 0; i < AXIS_DISC_MAX_PARTS; i++)
+		parts[i] = -1;
+	say(job, 0.0, "proving the volume");
+	mount = mount_for(job, work->volume);
+	if (mount == NULL) {
+		g_autofree gchar *why = g_strdup_printf("the volume %s is not one this worker has proved", work->volume);
+
+		axis_worker_work_fail(job, why, TRUE, TRUE);
+		return;
+	}
+	proof = axis_volume_proof_make(mount->path, &status);
+	if (proof == NULL || strcmp(axis_volume_proof_get_uuid(proof), work->volume) != 0) {
+		g_autofree gchar *why = g_strdup_printf("volume unavailable: %s at %s: %s", work->volume, mount->path,
+			proof == NULL ? axis_volume_proof_status_describe(status) : "another volume's marker is there");
+
+		axis_worker_work_fail(job, why, TRUE, TRUE);
+		return;
+	}
+	{
+		AxisVolumeProof *copy = axis_volume_proof_dup(proof);
+
+		if (copy != NULL) {
+			g_mutex_lock(&job->lock);
+			g_ptr_array_add(job->check, copy);
+			g_mutex_unlock(&job->lock);
+		}
+	}
+	if (fstatvfs(axis_volume_proof_get_fd(proof), &vfs) != 0 || (vfs.f_flag & ST_RDONLY) != 0) {
+		axis_worker_work_fail(job, "the volume is mounted read-only on this worker: nothing is written", TRUE, FALSE);
+		return;
+	}
+
+	/* The disc's folder, and its parts as the daemon recorded them. */
+	opened = axis_storage_open_dir_beneath(axis_volume_proof_get_fd(proof), work->root, work->folder, &folder, &err);
+	if (opened != AXIS_STORAGE_OPEN_OK) {
+		g_autofree gchar *why = g_strdup_printf("the disc's folder cannot be opened: %s",
+			axis_storage_open_status_describe(opened));
+
+		axis_worker_work_fail(job, why, FALSE, FALSE);
+		return;
+	}
+	for (i = 0; i < plan->parts->len; i++) {
+		const AxisDiscPart *part = g_ptr_array_index(plan->parts, i);
+		AxisFileStamp want;
+		AxisFileStampResult same;
+
+		parts[i] = openat(folder, part->name, O_RDONLY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC | O_NONBLOCK);
+		n_parts = i + 1;
+		if (parts[i] < 0 || fstat(parts[i], &st) != 0 || !S_ISREG(st.st_mode)) {
+			g_autofree gchar *why = g_strdup_printf("the disc's part %s cannot be opened as a file: %s", part->name,
+				g_strerror(parts[i] < 0 ? errno : EINVAL));
+
+			axis_worker_work_fail(job, why, FALSE, FALSE);
+			goto done;
+		}
+		memset(&want, 0, sizeof(want));
+		want.size = (gint64)part->size;
+		want.mtime_sec = part->mtime_sec;
+		want.mtime_nsec = part->mtime_nsec;
+		want.inode = (gint64)part->inode;
+		same = axis_file_stamp_compare(&st, &want, mount->keeps_identity);
+		if (same != AXIS_FILE_STAMP_SAME) {
+			g_autofree gchar *why = g_strdup_printf("source changed: the disc's part %s is not the one the daemon read "
+				"(%s)", part->name, axis_file_stamp_describe(same));
+
+			axis_worker_work_fail(job, why, FALSE, FALSE);
+			goto done;
+		}
+		(void)fcntl(parts[i], F_SETFL, fcntl(parts[i], F_GETFL) & ~O_NONBLOCK);
+	}
+
+	/* The output, in the work area, never over anything. */
+	area = axis_worker_output_area(axis_volume_proof_get_fd(proof), axis_volume_proof_get_dev(proof), &err);
+	if (area < 0) {
+		g_autofree gchar *why = g_strdup_printf("the volume's work area cannot be opened: %s", g_strerror(err));
+
+		axis_worker_work_fail(job, why, TRUE, FALSE);
+		goto done;
+	}
+	if (fstatvfs(area, &vfs) != 0 || (guint64)vfs.f_bavail * (guint64)vfs.f_frsize < plan->bytes + plan->bytes / 20) {
+		axis_worker_work_fail(job, "there is not room on the volume for the assembled title", TRUE, FALSE);
+		goto done;
+	}
+	if (cancelled(job))
+		goto done;
+	out = axis_worker_output_create(area, work->output, &err);
+	if (out < 0) {
+		g_autofree gchar *why = err == EEXIST ?
+			g_strdup("the output's name exists already in the work area: it is not overwritten") :
+			g_strdup_printf("the output cannot be made in the work area: %s", g_strerror(err));
+
+		axis_worker_work_fail(job, why, err != EEXIST, FALSE);
+		goto done;
+	}
+
+	memset(&tools, 0, sizeof(tools));
+	tools.ffmpeg = (const gchar *const *)job->ffmpeg;
+	tools.ffprobe = (const gchar *const *)job->ffprobe;
+	tools.scratch = job->scratch;
+	tools.threads = job->ffmpeg_threads;
+	tools.cancellable = job->cancel;
+	tools.progress = disc_progress;
+	tools.progress_data = job;
+	evidence = axis_disc_evidence_new();
+	say(job, 0.0, "assembling the title");
+	axis_disc_assemble(&tools, plan, folder, parts, n_parts, out, axis_disc_tool_has_dvdvideo(tools.ffmpeg), evidence);
+	if (cancelled(job) || evidence->assemble.status == AXIS_PROBE_RUN_CANCELLED)
+		goto drop;
+	if (!axis_worker_output_sync(out, &err)) {
+		g_autofree gchar *why = g_strdup_printf("the output cannot be flushed to the disk: %s", g_strerror(err));
+
+		axis_worker_work_fail(job, why, TRUE, FALSE);
+		goto drop;
+	}
+	status = axis_volume_proof_check(proof);
+	if (status != AXIS_VOLUME_PROOF_OK) {
+		g_autofree gchar *why = g_strdup_printf("volume unavailable: %s: %s", work->volume,
+			axis_volume_proof_status_describe(status));
+
+		axis_worker_work_fail(job, why, TRUE, TRUE);
+		goto drop;
+	}
+	anchor = axis_worker_output_anchor(area, work->output, out, &err);
+	if (anchor < 0) {
+		g_autofree gchar *why = g_strdup_printf("the output cannot be opened again in the work area: %s",
+			g_strerror(err != 0 ? err : EIO));
+
+		axis_worker_work_fail(job, why, TRUE, FALSE);
+		goto drop;
+	}
+	close(out);
+	out = -1;
+	/* Measured through the read-only descriptor, unless it was never
+	 * made. */
+	if (evidence->assemble.status == AXIS_PROBE_RUN_OK)
+		axis_disc_measure(&tools, plan, anchor, evidence);
+	else if (fstat(anchor, &st) == 0)
+		evidence->output_size = (gint64)st.st_size;
+	if (cancelled(job))
+		goto drop;
+	g_mutex_lock(&job->lock);
+	job->disc_result = g_new0(AxisDiscResult, 1);
+	job->disc_result->output = g_strdup(work->output);
+	job->disc_result->output_size = evidence->output_size;
+	job->disc_result->evidence = g_steal_pointer(&evidence);
+	job->output_area = area;
+	job->output_anchor = anchor;
+	g_mutex_unlock(&job->lock);
+	area = -1;
+	anchor = -1;
+	say(job, 1.0, "assembled and measured");
+	goto done;
+
+drop:
+	if (anchor >= 0) {
+		if (!axis_worker_output_remove_held(area, work->output, &anchor))
+			g_warning("job %" G_GINT64_FORMAT ": its output could not be removed from the work area", job->job->id);
+	} else if (out >= 0 && !axis_worker_output_remove_held(area, work->output, &out)) {
+		g_warning("job %" G_GINT64_FORMAT ": its output could not be removed from the work area", job->job->id);
+	}
+done:
+	if (out >= 0)
+		close(out);
+	if (anchor >= 0)
+		close(anchor);
+	if (area >= 0)
+		close(area);
+	for (i = 0; i < n_parts; i++) {
+		if (parts[i] >= 0)
+			close(parts[i]);
+	}
+	if (folder >= 0)
+		close(folder);
+}
+
 void
 axis_worker_work_drop_output(AxisWorkerRunJob *job)
 {
@@ -1282,6 +1508,8 @@ axis_worker_work_run(AxisWorkerRunJob *job)
 		run_convert(job);
 	else if (g_strcmp0(job->job->kind, AXIS_WORKER_KIND_VERIFY) == 0 && job->job->verify != NULL)
 		run_verify(job);
+	else if (g_strcmp0(job->job->kind, AXIS_WORKER_KIND_DISC) == 0 && job->job->disc != NULL)
+		run_disc(job);
 	else
 		axis_worker_work_fail(job, "this worker does not run that kind of job", TRUE, FALSE);
 #ifdef AXIS_DEBUG

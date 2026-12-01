@@ -53,6 +53,8 @@ struct _AxisWorkerApi
 	AxisWorkerApiTiming  timing;
 	AxisWorkerConvertHooks convert;
 	gpointer             convert_data;
+	AxisWorkerDiscHooks  disc;
+	gpointer             disc_data;
 	AxisWorkerRegisteredFunc registered;	/* (nullable) main loop */
 	gpointer             registered_data;
 
@@ -712,6 +714,29 @@ op_claim(Work *work)
 					NULL, NULL);
 				g_clear_pointer(&claim, axis_job_claim_free);
 			}
+		} else if (strcmp(claim->kind, AXIS_WORKER_KIND_DISC) == 0) {
+			g_autoptr(GError) local = NULL;
+			g_autofree gchar *why = NULL;
+			gboolean permanent = TRUE;
+
+			if (self->disc.describe == NULL) {
+				why = g_strdup("this daemon does not assemble DVD titles");
+			} else if (!self->disc.describe(self->disc_data, conn, claim, work->name, &job.disc, &why, &permanent,
+			                                &local)) {
+				g_warning("worker API: job %" G_GINT64_FORMAT " cannot be described to worker %s now: %s", claim->id,
+					work->name, local != NULL ? local->message : "?");
+				(void)axis_job_hand_back(conn, claim->id, claim->lease_token, NULL, NULL);
+				g_clear_pointer(&claim, axis_job_claim_free);
+			}
+			if (claim != NULL && job.disc == NULL) {
+				g_message("worker API: job %" G_GINT64_FORMAT " is not given to worker %s: %s", claim->id, work->name,
+					why != NULL ? why : "?");
+				(void)axis_job_fail(conn, claim->id, claim->lease_token, why != NULL ? why : "it cannot be done", permanent,
+					self->timing.backoff_base_ms != 0 ? self->timing.backoff_base_ms : AXIS_JOB_DEFAULT_BACKOFF_BASE_MS,
+					self->timing.backoff_cap_ms != 0 ? self->timing.backoff_cap_ms : AXIS_JOB_DEFAULT_BACKOFF_CAP_MS,
+					NULL, NULL);
+				g_clear_pointer(&claim, axis_job_claim_free);
+			}
 		} else if (strcmp(claim->kind, AXIS_WORKER_KIND_VERIFY) == 0) {
 			g_autoptr(GError) local = NULL;
 			g_autofree gchar *why = NULL;
@@ -753,6 +778,7 @@ op_claim(Work *work)
 	axis_sample_description_free(job.sample);
 	axis_convert_work_free(job.convert);
 	axis_verify_work_free(job.verify);
+	axis_disc_work_free(job.disc);
 	return;
 
 release:
@@ -983,6 +1009,17 @@ complete_work(
 		}
 		if (!self->convert.verified(self->convert_data, conn, request->job, request->verify, work->name, error)) {
 			if (error != NULL && g_error_matches(*error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_REFUSED))
+				complete->end = COMPLETE_REFUSED;
+			return FALSE;
+		}
+	} else if (request->disc != NULL) {
+		if (self->disc.assembled == NULL) {
+			g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_INVALID, "this daemon does not assemble DVD "
+				"titles");
+			return FALSE;
+		}
+		if (!self->disc.assembled(self->disc_data, conn, request->job, request->disc, work->name, error)) {
+			if (error != NULL && g_error_matches(*error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_INVALID))
 				complete->end = COMPLETE_REFUSED;
 			return FALSE;
 		}
@@ -1509,6 +1546,10 @@ axis_worker_api_register_kinds(
 	        AXIS_CONVERSION_VERIFY_ATTEMPTS, "Checking a converted file on a worker", AXIS_JOB_CLASS_WORK,
 	        modules != NULL ? axis_module_registry_ref_switch(modules, AXIS_CONVERSION_MODULE_ID) : NULL, error))
 		return FALSE;
+	if (!axis_job_registry_add_remote(registry, AXIS_WORKER_KIND_DISC, AXIS_WORKER_QUEUE, 2,
+	        "Assembling a DVD title into one file on a worker", AXIS_JOB_CLASS_WORK,
+	        modules != NULL ? axis_module_registry_ref_switch(modules, AXIS_WORKERS_MODULE_ID) : NULL, error))
+		return FALSE;
 
 	/* Each of these is made from its owner's state when it is asked for (a
 	 * plan, a conversion's stage, a worker's name): its owner asks again,
@@ -1523,7 +1564,24 @@ axis_worker_api_register_kinds(
 		"Axis starts this encode from its conversion: ask for the conversion again on the Conversions page.", error) &&
 		axis_job_registry_set_retry_elsewhere(registry, AXIS_WORKER_KIND_VERIFY,
 		"Axis starts these checks from their conversion: the conversion's page under Conversions says what it "
-		"is waiting for.", error);
+		"is waiting for.", error) &&
+		axis_job_registry_set_retry_elsewhere(registry, AXIS_WORKER_KIND_DISC,
+		"Axis asks for this assembly from its import: retry the import on its page under Imports.", error);
+}
+
+void
+axis_worker_api_set_disc(
+	AxisWorkerApi             *self,
+	const AxisWorkerDiscHooks *hooks,
+	gpointer                   data
+){
+	g_return_if_fail(self != NULL);
+
+	if (hooks != NULL)
+		self->disc = *hooks;
+	else
+		memset(&self->disc, 0, sizeof(self->disc));
+	self->disc_data = data;
 }
 
 void

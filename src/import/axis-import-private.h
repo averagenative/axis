@@ -40,6 +40,7 @@
 #include "db/axis-db-conn.h"
 #include "library/axis-library-keep.h"
 #include "probe/axis-probe-model.h"
+#include "disc/axis-disc.h"
 #include "storage/axis-volume-guard.h"
 
 G_BEGIN_DECLS
@@ -202,6 +203,18 @@ axis_import_index_file(
 	"(coalesce(" t "folder_removal = 'left', false) OR ((" t "client_removal IS NULL OR " t "client_removal = 'kept')" \
 	" AND " t "folder_removal IS NULL))"
 
+/* Records what a person did on the import (import_action), in @conn's
+ * transaction.  (axis-import.c) */
+gboolean
+axis_import_action_record(
+	AxisDbConn   *conn,
+	gint64        import_id,
+	const gchar  *action,
+	const gchar  *user,
+	const gchar  *text,
+	GError      **error
+);
+
 /* Queues the import's job on @conn. */
 gboolean
 axis_import_enqueue(
@@ -265,6 +278,13 @@ typedef struct
 	gchar               *dest_name;	/* a subtitle's or an extra's name */
 	gint64               row_id;	/* its import_file row, once stored */
 	gint                 unit_of;	/* file by file: a subtitle's video (its position), -1 */
+
+	/* Disc folders (dvd-disc-folders): the disc it is part of, as its index
+	 * in the run's discs plus one (0: none); and whether it is a DVD title
+	 * Axis assembled into one file (@disc_row its import_disc_title row). */
+	gint                 disc;
+	gboolean             assembled;
+	gint64               disc_row;
 } AxisImportFound;
 
 void
@@ -372,6 +392,157 @@ axis_import_resolution_of(
 	gint height
 );
 
+/* ── Disc folders (axis-import-disc.c; dvd-disc-folders) ────────── */
+
+/**
+ * AxisImportDisc:
+ * One disc in a download: a DVD folder, a Blu-ray folder, or a disc image.
+ * @dir: its folder (raw bytes, relative to the source, "" for its top); an
+ *   image's own path
+ * @stored: the same in the stored form
+ * @disc: a DVD's titles as its information files give them (never %NULL
+ *   for a DVD; @disc->problem when it could not be read)
+ */
+typedef struct
+{
+	AxisDiscKind  kind;
+	gchar        *dir;
+	gchar        *stored;
+	AxisDisc     *disc;
+} AxisImportDisc;
+
+void
+axis_import_disc_free(AxisImportDisc *disc);
+
+/**
+ * AxisImportDiscRow:
+ * An import_disc_title row: a DVD title to be assembled, and how far it
+ * got.  @folder is a disc's @stored.
+ */
+typedef struct
+{
+	gint64    id;
+	gchar    *folder;
+	guint     title;
+	gchar    *chosen_by;
+	gchar    *state;
+	gboolean  here;
+	gint64    job_id;
+	gchar    *where_run;
+	gchar    *worker;
+	gint      attempt;
+	gint64    volume_id;
+	gchar    *output;
+	gint64    output_inode;
+	gint64    output_size;
+	gchar    *plan;
+	gchar    *evidence;
+	gchar    *checks;
+	gchar    *reason;
+	gchar    *placing_name;
+	gchar    *placing_temp;
+	gchar    *placed_name;
+	gint64    placed_inode;
+} AxisImportDiscRow;
+
+void
+axis_import_disc_row_free(AxisImportDiscRow *row);
+
+/* What the walk found that is part of a disc: the discs (each DVD's
+ * information files read through the source's guard), every entry of one
+ * marked with its index plus one (AxisImportFound.disc).  Never fails: a folder that
+ * cannot be read is a disc whose @disc says why. */
+GPtrArray *
+axis_import_discs_find(
+	AxisVolumeGuard *source,
+	const gchar     *source_path,
+	GPtrArray       *found
+);
+
+/* The import's DVD titles to assemble, in the order they were asked for. */
+gboolean
+axis_import_disc_rows_load(
+	AxisImport  *self,
+	gint64       import_id,
+	GPtrArray  **rows,
+	GError     **error
+);
+
+/* What the run read of the download's discs, for its page (import.discs;
+ * NULL when there are none). */
+gboolean
+axis_import_discs_store(
+	AxisImport  *self,
+	gint64       import_id,
+	GPtrArray   *discs,
+	GError     **error
+);
+
+/* The disc of @discs whose folder is @stored, or -1. */
+gint
+axis_import_disc_index(
+	const GPtrArray *discs,
+	const gchar     *stored
+);
+
+/* Its title numbered @number, or %NULL. */
+const AxisDiscTitle *
+axis_import_disc_title(
+	const AxisImportDisc *disc,
+	guint                 number
+);
+
+/* The name an assembled title gets in the download, beside its disc folder:
+ * "DVD title 03 (assembled by Axis).mkv". */
+gchar *
+axis_import_disc_file_name(guint title);
+
+/**
+ * AxisImportDiscStep:
+ * What dispatching or concluding a title came to:
+ * @AXIS_IMPORT_DISC_WAIT: it is being assembled (@text says where)
+ * @AXIS_IMPORT_DISC_PLACED: its file passed its checks and is in the
+ *   download's folder: the import looks again
+ * @AXIS_IMPORT_DISC_BLOCKED: a person must act (@code, @text): no worker
+ *   can read the download, a check failed, the job failed
+ */
+typedef enum
+{
+	AXIS_IMPORT_DISC_WAIT,
+	AXIS_IMPORT_DISC_PLACED,
+	AXIS_IMPORT_DISC_BLOCKED
+} AxisImportDiscStep;
+
+/**
+ * axis_import_disc_advance:
+ * @disc: the disc the title is of
+ * @row: the title's row (its state is read and changed)
+ * @source_volume_id, @source_path: the import's download
+ * @code, @text: (out): for WAIT and BLOCKED, the import's reason
+ *
+ * Takes one title one step on: a wanted one is handed to a worker that has
+ * proved the download's disk, or to this server when a person asked for it
+ * there and "Where converted files are checked" allows it, or blocked
+ * saying what to mount; a queued one waits for its job (failed when its job
+ * did); an assembled one is judged by its checks, and moved into the
+ * download's folder beside the disc when every check passed (its names
+ * recorded first), or failed with the check that did not.  FALSE only for a
+ * database failure.
+ */
+gboolean
+axis_import_disc_advance(
+	AxisImport           *self,
+	gint64                import_id,
+	const AxisImportDisc *disc,
+	AxisImportDiscRow    *row,
+	gint64                source_volume_id,
+	const gchar          *source_path,
+	AxisImportDiscStep   *step,
+	const gchar         **code,
+	gchar               **text,
+	GError              **error
+);
+
 /* ── Deciding (axis-import-decide.c) ────────────────────────────── */
 
 /**
@@ -454,6 +625,11 @@ typedef struct
 	 * hand: those files are taken as assigned, their names not judged, and
 	 * every other file is left alone. */
 	const GPtrArray           *assigned;
+	/* (element-type AxisImportDisc) (nullable) the download's discs, and
+	 * (element-type AxisImportDiscRow) (nullable) its DVD titles to assemble
+	 * (dvd-disc-folders). */
+	const GPtrArray           *discs;
+	const GPtrArray           *disc_rows;
 } AxisImportExpect;
 
 /**
@@ -483,6 +659,11 @@ typedef struct
 	gboolean         proper;
 	GPtrArray       *replace;
 	AxisRelease     *file_release;	/* the film file's own name, parsed */
+	/* A DVD title the film is to be assembled from (dvd-disc-folders): the
+	 * disc's index and the title's number; -1 and 0 for none.  Not blocked:
+	 * the run assembles it, and the import waits. */
+	gint             disc_index;
+	guint            disc_title;
 } AxisImportVerdict;
 
 void

@@ -20,6 +20,7 @@
 #include "api/axis-portal-api.h"
 #include "api/axis-portal-tokens.h"
 #include "api/axis-worker-api.h"
+#include "import/axis-import-disc.h"
 #include "api/axis-worker-tokens.h"
 #include "arr/axis-arr.h"
 #include "core/axis-config.h"
@@ -1375,6 +1376,7 @@ serve(
 	axis_module_registry_add_listener(registry, on_module_switched, jobs);
 	worker_api = axis_worker_api_new(pool, job_registry, worker_tokens, estimator);
 	axis_worker_api_set_convert(worker_api, axis_web_conversions_worker_hooks(), conversions);
+	axis_worker_api_set_disc(worker_api, axis_import_disc_worker_hooks(), import);
 	axis_worker_api_set_registered(worker_api, on_worker_registered, workers_ui);
 	/* Its claims and expiries need the daemon's lock, as the queue's do. */
 	axis_worker_api_set_fence(worker_api, jobs);

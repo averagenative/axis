@@ -73,6 +73,7 @@ struct _AxisWorkerRunJob
 	AxisEncoderCapabilities *caps_result;	/* (lock) */
 	AxisConvertResult *convert_result;	/* (lock) */
 	AxisVerifyResult *verify_result;	/* (lock) a converted file's checks measured */
+	AxisDiscResult  *disc_result;		/* (lock) a DVD title assembled and measured */
 	gint             output_area;		/* (lock) the work area of a kept output, or -1 */
 	gint             output_anchor;		/* (lock) that output, open read-only (its identity), or -1 */
 	gchar           *failure;		/* (lock) why it failed */
@@ -173,7 +174,8 @@ axis_worker_output_area(
 	gint    *err
 );
 
-/* Makes the output @name (axis_convert_output_name_valid()) in @area,
+/* Makes the output @name (axis_convert_output_name_valid(), or a DVD
+ * title's, axis_disc_output_name_valid()) in @area,
  * exclusively, mode 0600; its descriptor (open for writing), or -1 with
  * *@err (EEXIST: the name is taken, and nothing was touched). */
 gint

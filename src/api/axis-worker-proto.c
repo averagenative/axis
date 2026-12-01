@@ -2421,6 +2421,650 @@ axis_verify_result_parse(
 
 /* ── claimed ────────────────────────────────────────────────────── */
 
+/* ── A DVD title assembled (disc.assemble, dvd-disc-folders) ───── */
+
+/* A codec's name as ffprobe gives it ([a-z0-9_]{1,32}) and a language
+ * code ([a-z]{2,8}): what the disc evidence may carry. */
+static gboolean
+disc_codec_valid(const gchar *codec)
+{
+	gsize i;
+
+	if (codec == NULL || codec[0] == '\0' || strlen(codec) > 32)
+		return FALSE;
+	for (i = 0; codec[i] != '\0'; i++) {
+		if (!g_ascii_islower(codec[i]) && !g_ascii_isdigit(codec[i]) && codec[i] != '_')
+			return FALSE;
+	}
+	return TRUE;
+}
+
+static gboolean
+disc_language_valid(const gchar *language)
+{
+	gsize i;
+
+	if (language == NULL || strlen(language) < 2 || strlen(language) > 8)
+		return FALSE;
+	for (i = 0; language[i] != '\0'; i++) {
+		if (!g_ascii_islower(language[i]))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+
+gboolean
+axis_disc_output_name_valid(const gchar *name)
+{
+	return name != NULL && g_str_has_prefix(name, "disc-") && axis_convert_output_name_valid(name + 5);
+}
+
+static void
+write_disc_streams(
+	Writer       *w,
+	const GArray *streams,
+	gboolean      audio
+){
+	guint i;
+
+	w_open(w, '[');
+	for (i = 0; i < streams->len; i++) {
+		const AxisDiscStream *s = &g_array_index(streams, AxisDiscStream, i);
+
+		w_open(w, '{');
+		w_key(w, "id");
+		w_uint(w, s->ps_id);
+		if (audio) {
+			w_key(w, "coding");
+			w_uint(w, s->coding);
+			w_key(w, "channels");
+			w_uint(w, s->channels);
+		}
+		w_key(w, "language");
+		w_string(w, s->language);
+		w_key(w, "purpose");
+		w_uint(w, s->purpose);
+		w_close(w, '}');
+	}
+	w_close(w, ']');
+}
+
+static void
+write_disc_plan(
+	Writer             *w,
+	const AxisDiscPlan *plan
+){
+	guint i;
+
+	w_open(w, '{');
+	w_key(w, "title");
+	w_uint(w, plan->title);
+	w_key(w, "duration_ms");
+	w_int(w, plan->duration_ms);
+	w_key(w, "bytes");
+	w_uint(w, plan->bytes);
+	w_key(w, "width");
+	w_uint(w, plan->width);
+	w_key(w, "height");
+	w_uint(w, plan->height);
+	w_key(w, "timeout_ms");
+	w_uint(w, plan->timeout_ms);
+	w_key(w, "ranges");
+	w_open(w, '[');
+	for (i = 0; i < plan->ranges->len; i++) {
+		const AxisDiscRange *r = &g_array_index(plan->ranges, AxisDiscRange, i);
+
+		w_open(w, '{');
+		w_key(w, "first");
+		w_uint(w, r->first);
+		w_key(w, "last");
+		w_uint(w, r->last);
+		w_close(w, '}');
+	}
+	w_close(w, ']');
+	w_key(w, "parts");
+	w_open(w, '[');
+	for (i = 0; i < plan->parts->len; i++) {
+		const AxisDiscPart *p = g_ptr_array_index(plan->parts, i);
+
+		w_open(w, '{');
+		w_key(w, "number");
+		w_uint(w, p->number);
+		w_key(w, "name");
+		w_string(w, p->name);
+		w_key(w, "size");
+		w_uint(w, p->size);
+		w_key(w, "inode");
+		w_uint(w, p->inode);
+		w_key(w, "mtime_sec");
+		w_int(w, p->mtime_sec);
+		w_key(w, "mtime_nsec");
+		w_int(w, p->mtime_nsec);
+		w_key(w, "first_sector");
+		w_uint(w, p->first_sector);
+		w_close(w, '}');
+	}
+	w_close(w, ']');
+	w_key(w, "audio");
+	write_disc_streams(w, plan->audio, TRUE);
+	w_key(w, "subtitles");
+	write_disc_streams(w, plan->subtitles, FALSE);
+	w_key(w, "chapters");
+	w_open(w, '[');
+	for (i = 0; i < plan->chapters->len; i++)
+		w_int(w, g_array_index(plan->chapters, gint64, i));
+	w_close(w, ']');
+	w_close(w, '}');
+}
+
+gchar *
+axis_disc_plan_to_json(const AxisDiscPlan *plan)
+{
+	Writer w;
+
+	w_init(&w);
+	write_disc_plan(&w, plan);
+	return w_finish(&w);
+}
+
+static gboolean
+read_disc_streams(
+	const AxisJsonNode  *node,
+	const gchar         *name,
+	guint                max,
+	gboolean             audio,
+	GArray              *streams,
+	gchar              **problem
+){
+	static const gchar *const audio_members[] = { "id", "coding", "channels", "language", "purpose", NULL };
+	static const gchar *const sub_members[] = { "id", "language", "purpose", NULL };
+	const AxisJsonNode *list = NULL;
+	guint i;
+
+	if (!get_array(node, name, 0, max, &list, problem))
+		return FALSE;
+	for (i = 0; i < axis_json_length(list); i++) {
+		const AxisJsonNode *entry = axis_json_element(list, i);
+		const gchar *language = NULL;
+		AxisDiscStream s;
+
+		memset(&s, 0, sizeof(s));
+		if (!only_members(entry, "a stream", audio ? audio_members : sub_members, problem) ||
+		    !get_uint(entry, "id", 0x20, 0x1C7, TRUE, &s.ps_id, problem) ||
+		    (audio && !get_uint(entry, "coding", 0, 7, TRUE, &s.coding, problem)) ||
+		    (audio && !get_uint(entry, "channels", 1, 8, TRUE, &s.channels, problem)) ||
+		    !get_string(entry, "language", 3, TRUE, FALSE, &language, problem) ||
+		    !get_uint(entry, "purpose", 0, 255, TRUE, &s.purpose, problem))
+			return FALSE;
+		g_strlcpy(s.language, language, sizeof(s.language));
+		g_array_append_val(streams, s);
+	}
+	return TRUE;
+}
+
+static AxisDiscPlan *
+read_disc_plan(
+	const AxisJsonNode  *node,
+	gchar              **problem
+){
+	static const gchar *const members[] = {
+		"title", "duration_ms", "bytes", "width", "height", "timeout_ms", "ranges", "parts", "audio", "subtitles",
+		"chapters", NULL
+	};
+	static const gchar *const range_members[] = { "first", "last", NULL };
+	static const gchar *const part_members[] = {
+		"number", "name", "size", "inode", "mtime_sec", "mtime_nsec", "first_sector", NULL
+	};
+	g_autoptr(AxisDiscPlan) plan = axis_disc_plan_new();
+	const AxisJsonNode *list = NULL;
+	gint64 bytes = 0;
+	guint i;
+
+	if (!only_members(node, "the plan", members, problem) ||
+	    !get_uint(node, "title", 1, AXIS_DISC_MAX_TITLES, TRUE, &plan->title, problem) ||
+	    !get_int(node, "duration_ms", 1, G_GINT64_CONSTANT(86400000), TRUE, &plan->duration_ms, problem) ||
+	    !get_int(node, "bytes", 1, AXIS_SAMPLE_MAX_FILE_BYTES, TRUE, &bytes, problem) ||
+	    !get_uint(node, "width", 0, 4096, TRUE, &plan->width, problem) ||
+	    !get_uint(node, "height", 0, 4096, TRUE, &plan->height, problem) ||
+	    !get_uint(node, "timeout_ms", AXIS_DISC_MIN_TIMEOUT_MS, AXIS_DISC_MAX_TIMEOUT_MS, TRUE, &plan->timeout_ms,
+	              problem))
+		return NULL;
+	plan->bytes = (guint64)bytes;
+	if (!get_array(node, "ranges", 1, AXIS_DISC_PLAN_MAX_RANGES, &list, problem))
+		return NULL;
+	for (i = 0; i < axis_json_length(list); i++) {
+		const AxisJsonNode *entry = axis_json_element(list, i);
+		gint64 first = 0;
+		gint64 last = 0;
+		AxisDiscRange r;
+
+		if (!only_members(entry, "a cell", range_members, problem) ||
+		    !get_int(entry, "first", 0, G_MAXUINT32, TRUE, &first, problem) ||
+		    !get_int(entry, "last", 0, G_MAXUINT32, TRUE, &last, problem))
+			return NULL;
+		r.first = (guint32)first;
+		r.last = (guint32)last;
+		g_array_append_val(plan->ranges, r);
+	}
+	if (!get_array(node, "parts", 1, AXIS_DISC_MAX_PARTS, &list, problem))
+		return NULL;
+	for (i = 0; i < axis_json_length(list); i++) {
+		const AxisJsonNode *entry = axis_json_element(list, i);
+		const gchar *name = NULL;
+		gint64 size = 0;
+		gint64 inode = 0;
+		gint64 first = 0;
+		AxisDiscPart *p;
+		guint set = 0;
+		guint part = 0;
+
+		p = g_new0(AxisDiscPart, 1);
+		g_ptr_array_add(plan->parts, p);
+		if (!only_members(entry, "a part", part_members, problem) ||
+		    !get_uint(entry, "number", 1, AXIS_DISC_MAX_PARTS, TRUE, &p->number, problem) ||
+		    !get_string(entry, "name", 12, TRUE, FALSE, &name, problem) ||
+		    !get_int(entry, "size", 1, (gint64)AXIS_DISC_MAX_PART_BYTES, TRUE, &size, problem) ||
+		    !get_int(entry, "inode", 0, AXIS_CONVERT_MAX_INODE, TRUE, &inode, problem) ||
+		    !get_int(entry, "mtime_sec", -AXIS_WORKER_MAX_TIME_S, AXIS_WORKER_MAX_TIME_S, TRUE, &p->mtime_sec, problem) ||
+		    !read_int_field(entry, "mtime_nsec", 0, 999999999, &p->mtime_nsec, problem) ||
+		    !get_int(entry, "first_sector", 0, G_MAXUINT32, TRUE, &first, problem))
+			return NULL;
+		/* Only a title VOB's own name: one component, nothing to climb. */
+		if (axis_disc_file_name(name, &set, &part) != AXIS_DISC_FILE_VTS_PART || part != p->number) {
+			refuse_member(problem, "name", "is not a title VOB's name");
+			return NULL;
+		}
+		p->name = g_strdup(name);
+		p->size = (guint64)size;
+		p->inode = (guint64)inode;
+		p->first_sector = (guint64)first;
+	}
+	if (!read_disc_streams(node, "audio", AXIS_DISC_MAX_AUDIO, TRUE, plan->audio, problem) ||
+	    !read_disc_streams(node, "subtitles", AXIS_DISC_MAX_SUBPICTURES, FALSE, plan->subtitles, problem))
+		return NULL;
+	if (!get_array(node, "chapters", 0, AXIS_DISC_PLAN_MAX_CHAPTERS, &list, problem))
+		return NULL;
+	for (i = 0; i < axis_json_length(list); i++) {
+		gint64 at = 0;
+
+		if (axis_json_type(axis_json_element(list, i)) != AXIS_JSON_NUMBER ||
+		    !axis_json_get_integer(axis_json_element(list, i), 0, G_GINT64_CONSTANT(86400000), &at)) {
+			refuse_member(problem, "chapters", "holds something that is not a time");
+			return NULL;
+		}
+		g_array_append_val(plan->chapters, at);
+	}
+	{
+		g_autofree gchar *why = NULL;
+
+		if (!axis_disc_plan_check(plan, &why)) {
+			refuse(problem, why);
+			return NULL;
+		}
+	}
+	return g_steal_pointer(&plan);
+}
+
+AxisDiscPlan *
+axis_disc_plan_parse(
+	const gchar  *data,
+	gsize         length,
+	gchar       **problem
+){
+	g_autoptr(AxisJsonDoc) doc = read_doc(data, length, AXIS_WORKER_MAX_REQUEST_BYTES, problem);
+
+	if (doc == NULL)
+		return NULL;
+	return read_disc_plan(axis_json_doc_get_root(doc), problem);
+}
+
+/* A run of the evidence: as the checks' runs are written, any way it ended
+ * but a cancellation (a failure to assemble is a result). */
+static gboolean
+read_disc_run(
+	const AxisJsonNode  *object,
+	const gchar         *name,
+	gboolean             nullable,
+	AxisVerifyRun       *run,
+	gchar              **problem
+){
+	static const gchar *const members[] = { "status", "code", "error_bytes", "said", NULL };
+	const AxisJsonNode *node = axis_json_member(object, name);
+	const gchar *status = NULL;
+	gint64 code = 0;
+	gint64 bytes = 0;
+
+	axis_verify_run_clear(run);
+	if (node == NULL)
+		return refuse_member(problem, name, "is missing");
+	if (nullable && axis_json_type(node) == AXIS_JSON_NULL)
+		return TRUE;
+	if (!only_members(node, "a tool's run", members, problem) ||
+	    !get_string(node, "status", 16, TRUE, FALSE, &status, problem) ||
+	    !get_int(node, "code", -255, 255, TRUE, &code, problem) ||
+	    !get_int(node, "error_bytes", 0, 1024 * 1024, TRUE, &bytes, problem) ||
+	    !get_text(node, "said", AXIS_VERIFY_SAID_MAX_CHARS, TRUE, TRUE, &run->said, problem))
+		return FALSE;
+	if (!axis_verify_status_from_string(status, &run->status) || run->status == AXIS_PROBE_RUN_CANCELLED)
+		return refuse(problem, "a tool's run ended in a way this protocol does not have");
+	run->code = (gint)code;
+	run->error_bytes = (guint64)bytes;
+	return TRUE;
+}
+
+static void
+write_disc_run(
+	Writer              *w,
+	const AxisVerifyRun *run,
+	gboolean             present
+){
+	AxisVerifyRun copy;
+
+	if (!present) {
+		w_null(w);
+		return;
+	}
+	copy = *run;
+	copy.code = CLAMP(run->code, -255, 255);
+	write_run(w, &copy);
+}
+
+static void
+write_disc_evidence(
+	Writer                 *w,
+	const AxisDiscEvidence *e
+){
+	guint i;
+
+	w_open(w, '{');
+	w_key(w, "method");
+	w_string(w, axis_disc_method_name(e->method));
+	w_key(w, "fell_back");
+	w_bool(w, e->fell_back);
+	w_key(w, "dvdvideo");
+	write_disc_run(w, &e->dvdvideo, e->fell_back);
+	w_key(w, "assemble");
+	write_disc_run(w, &e->assemble, TRUE);
+	w_key(w, "output_size");
+	w_int(w, MAX(e->output_size, 0));
+	w_key(w, "probed");
+	w_bool(w, e->probed);
+	w_key(w, "probe");
+	write_disc_run(w, &e->probe, e->probed);
+	w_key(w, "duration_ms");
+	w_int(w, MAX(e->duration_ms, -1));
+	w_key(w, "streams");
+	w_open(w, '[');
+	for (i = 0; i < e->streams->len && i < AXIS_PROBE_MAX_STREAMS; i++) {
+		const AxisDiscSeen *s = g_ptr_array_index(e->streams, i);
+		gchar kind[2] = { s->kind, '\0' };
+
+		w_open(w, '{');
+		w_key(w, "kind");
+		w_string(w, kind);
+		w_key(w, "codec");
+		w_string(w, s->codec);
+		w_key(w, "language");
+		w_string(w, s->language);
+		w_key(w, "width");
+		w_int(w, CLAMP(s->width, -1, 65535));
+		w_key(w, "height");
+		w_int(w, CLAMP(s->height, -1, 65535));
+		w_close(w, '}');
+	}
+	w_close(w, ']');
+	w_key(w, "chapters");
+	w_uint(w, MIN(e->chapters, 100000u));
+	w_key(w, "decoded");
+	w_bool(w, e->decoded);
+	w_key(w, "decode");
+	write_disc_run(w, &e->decode, e->decoded);
+	w_close(w, '}');
+}
+
+gchar *
+axis_disc_evidence_to_json(const AxisDiscEvidence *evidence)
+{
+	Writer w;
+
+	w_init(&w);
+	write_disc_evidence(&w, evidence);
+	return w_finish(&w);
+}
+
+static AxisDiscEvidence *
+read_disc_evidence(
+	const AxisJsonNode  *node,
+	gchar              **problem
+){
+	static const gchar *const members[] = {
+		"method", "fell_back", "dvdvideo", "assemble", "output_size", "probed", "probe", "duration_ms", "streams",
+		"chapters", "decoded", "decode", NULL
+	};
+	static const gchar *const stream_members[] = { "kind", "codec", "language", "width", "height", NULL };
+	g_autoptr(AxisDiscEvidence) e = axis_disc_evidence_new();
+	const AxisJsonNode *list = NULL;
+	const gchar *method = NULL;
+	guint i;
+
+	if (!only_members(node, "the evidence", members, problem) ||
+	    !get_string(node, "method", 16, TRUE, FALSE, &method, problem) ||
+	    !get_bool(node, "fell_back", TRUE, &e->fell_back, problem) ||
+	    !read_disc_run(node, "dvdvideo", !e->fell_back, &e->dvdvideo, problem) ||
+	    !read_disc_run(node, "assemble", FALSE, &e->assemble, problem) ||
+	    !get_int(node, "output_size", 0, AXIS_SAMPLE_MAX_FILE_BYTES, TRUE, &e->output_size, problem) ||
+	    !get_bool(node, "probed", TRUE, &e->probed, problem) ||
+	    !read_disc_run(node, "probe", !e->probed, &e->probe, problem) ||
+	    !get_int(node, "duration_ms", -1, G_GINT64_CONSTANT(86400000) * 2, TRUE, &e->duration_ms, problem) ||
+	    !get_uint(node, "chapters", 0, 100000, TRUE, &e->chapters, problem) ||
+	    !get_bool(node, "decoded", TRUE, &e->decoded, problem) ||
+	    !read_disc_run(node, "decode", !e->decoded, &e->decode, problem))
+		return NULL;
+	if (!axis_disc_method_from_name(method, &e->method)) {
+		refuse_member(problem, "method", "is not a way this protocol has");
+		return NULL;
+	}
+	if ((e->fell_back && e->method != AXIS_DISC_METHOD_CELLS) || (!e->probed && e->decoded)) {
+		refuse(problem, "the evidence does not agree with itself");
+		return NULL;
+	}
+	if (!get_array(node, "streams", 0, AXIS_PROBE_MAX_STREAMS, &list, problem))
+		return NULL;
+	for (i = 0; i < axis_json_length(list); i++) {
+		const AxisJsonNode *entry = axis_json_element(list, i);
+		const gchar *kind = NULL;
+		const gchar *codec = NULL;
+		const gchar *language = NULL;
+		gint64 width = 0;
+		gint64 height = 0;
+
+		if (!only_members(entry, "a stream", stream_members, problem) ||
+		    !get_string(entry, "kind", 1, TRUE, FALSE, &kind, problem) ||
+		    !get_string(entry, "codec", 32, TRUE, FALSE, &codec, problem) ||
+		    !get_string(entry, "language", 8, TRUE, TRUE, &language, problem) ||
+		    !get_int(entry, "width", -1, 65535, TRUE, &width, problem) ||
+		    !get_int(entry, "height", -1, 65535, TRUE, &height, problem))
+			return NULL;
+		if (strlen(kind) != 1 || strchr("vas", kind[0]) == NULL) {
+			refuse_member(problem, "kind", "is not a kind of stream");
+			return NULL;
+		}
+		if (!disc_codec_valid(codec) || (language != NULL && !disc_language_valid(language))) {
+			refuse(problem, "a stream's codec or language is not a name");
+			return NULL;
+		}
+		axis_disc_evidence_add_stream(e, kind[0], codec, language, (gint)width, (gint)height);
+	}
+	return g_steal_pointer(&e);
+}
+
+AxisDiscEvidence *
+axis_disc_evidence_parse(
+	const gchar  *data,
+	gsize         length,
+	gchar       **problem
+){
+	g_autoptr(AxisJsonDoc) doc = read_doc(data, length, AXIS_WORKER_MAX_REQUEST_BYTES, problem);
+
+	if (doc == NULL)
+		return NULL;
+	return read_disc_evidence(axis_json_doc_get_root(doc), problem);
+}
+
+void
+axis_disc_work_free(AxisDiscWork *self)
+{
+	if (self == NULL)
+		return;
+	g_free(self->volume);
+	g_free(self->root);
+	g_free(self->folder);
+	g_free(self->output);
+	axis_disc_plan_free(self->plan);
+	g_free(self);
+}
+
+gboolean
+axis_disc_work_check(
+	const AxisDiscWork  *self,
+	gchar              **problem
+){
+	const gchar *why = NULL;
+
+	if (!axis_worker_uuid_is_valid(self->volume))
+		return refuse(problem, "the volume is not a UUID");
+	if (!axis_disc_output_name_valid(self->output))
+		return refuse(problem, "the output's name is not one Axis gives");
+	/* The folder is checked as a stored path below the root (a part's name
+	 * stands in for a file in it). */
+	if (self->folder[0] != '\0') {
+		g_autofree gchar *path = g_strconcat(self->folder, "/VIDEO_TS.IFO", NULL);
+
+		if (!axis_storage_file_path_valid(self->root, path, &why))
+			return refuse(problem, why != NULL ? why : "the disc's folder is not a stored path");
+	} else if (!axis_storage_file_path_valid(self->root, "VIDEO_TS.IFO", &why)) {
+		return refuse(problem, why != NULL ? why : "the download's place is not a stored path");
+	}
+	if (self->plan == NULL || !axis_disc_plan_check(self->plan, NULL))
+		return refuse(problem, "the plan is not one Axis makes");
+	return TRUE;
+}
+
+static void
+write_disc_work(
+	Writer             *w,
+	const AxisDiscWork *self
+){
+	w_open(w, '{');
+	w_key(w, "volume");
+	w_string(w, self->volume);
+	w_key(w, "root");
+	w_string(w, self->root);
+	w_key(w, "folder");
+	w_string(w, self->folder);
+	w_key(w, "output");
+	w_string(w, self->output);
+	w_key(w, "plan");
+	write_disc_plan(w, self->plan);
+	w_close(w, '}');
+}
+
+static AxisDiscWork *
+read_disc_work(
+	const AxisJsonNode  *node,
+	gchar              **problem
+){
+	static const gchar *const members[] = { "volume", "root", "folder", "output", "plan", NULL };
+	g_autoptr(AxisDiscWork) self = g_new0(AxisDiscWork, 1);
+	const AxisJsonNode *plan;
+	const gchar *volume = NULL;
+	const gchar *root = NULL;
+	const gchar *folder = NULL;
+	const gchar *output = NULL;
+
+	if (!only_members(node, "the description", members, problem) ||
+	    !get_string(node, "volume", AXIS_VOLUME_UUID_LEN, TRUE, FALSE, &volume, problem) ||
+	    !get_string(node, "root", AXIS_STORAGE_PATH_MAX, TRUE, FALSE, &root, problem) ||
+	    !get_string(node, "folder", 4 * AXIS_LIBRARY_PATH_MAX, TRUE, FALSE, &folder, problem) ||
+	    !get_string(node, "output", 32, TRUE, FALSE, &output, problem))
+		return NULL;
+	plan = axis_json_member(node, "plan");
+	if (plan == NULL) {
+		refuse_member(problem, "plan", "is missing");
+		return NULL;
+	}
+	self->plan = read_disc_plan(plan, problem);
+	if (self->plan == NULL)
+		return NULL;
+	self->volume = g_strdup(volume);
+	self->root = g_strdup(root);
+	self->folder = g_strdup(folder);
+	self->output = g_strdup(output);
+	if (!axis_disc_work_check(self, problem))
+		return NULL;
+	return g_steal_pointer(&self);
+}
+
+void
+axis_disc_result_free(AxisDiscResult *self)
+{
+	if (self == NULL)
+		return;
+	g_free(self->output);
+	axis_disc_evidence_free(self->evidence);
+	g_free(self);
+}
+
+static void
+write_disc_result(
+	Writer               *w,
+	const AxisDiscResult *self
+){
+	w_open(w, '{');
+	w_key(w, "output");
+	w_string(w, self->output);
+	w_key(w, "output_size");
+	w_int(w, self->output_size);
+	w_key(w, "evidence");
+	write_disc_evidence(w, self->evidence);
+	w_close(w, '}');
+}
+
+static AxisDiscResult *
+read_disc_result(
+	const AxisJsonNode  *node,
+	gchar              **problem
+){
+	static const gchar *const members[] = { "output", "output_size", "evidence", NULL };
+	g_autoptr(AxisDiscResult) self = g_new0(AxisDiscResult, 1);
+	const AxisJsonNode *evidence;
+	const gchar *output = NULL;
+
+	if (!only_members(node, "the result", members, problem) ||
+	    !get_string(node, "output", 32, TRUE, FALSE, &output, problem) ||
+	    !get_int(node, "output_size", 0, AXIS_SAMPLE_MAX_FILE_BYTES, TRUE, &self->output_size, problem))
+		return NULL;
+	if (!axis_disc_output_name_valid(output)) {
+		refuse_member(problem, "output", "is not a name Axis gives");
+		return NULL;
+	}
+	evidence = axis_json_member(node, "evidence");
+	if (evidence == NULL) {
+		refuse_member(problem, "evidence", "is missing");
+		return NULL;
+	}
+	self->evidence = read_disc_evidence(evidence, problem);
+	if (self->evidence == NULL)
+		return NULL;
+	if (self->evidence->output_size != self->output_size) {
+		refuse(problem, "the evidence measured another size than the result says");
+		return NULL;
+	}
+	self->output = g_strdup(output);
+	return g_steal_pointer(&self);
+}
+
 void
 axis_worker_job_free(AxisWorkerJob *self)
 {
@@ -2431,6 +3075,7 @@ axis_worker_job_free(AxisWorkerJob *self)
 	axis_sample_description_free(self->sample);
 	axis_convert_work_free(self->convert);
 	axis_verify_work_free(self->verify);
+	axis_disc_work_free(self->disc);
 	g_free(self);
 }
 
@@ -2471,6 +3116,8 @@ axis_worker_claimed_to_json(
 			write_convert(&w, job->convert);
 		} else if (job->verify != NULL) {
 			write_verify(&w, job->verify);
+		} else if (job->disc != NULL) {
+			write_disc_work(&w, job->disc);
 		} else {
 			w_open(&w, '{');
 			w_close(&w, '}');
@@ -2560,6 +3207,10 @@ axis_worker_claimed_parse(
 	} else if (g_strcmp0(kind, AXIS_WORKER_KIND_VERIFY) == 0) {
 		job->verify = read_verify(description, problem);
 		if (job->verify == NULL)
+			return FALSE;
+	} else if (g_strcmp0(kind, AXIS_WORKER_KIND_DISC) == 0) {
+		job->disc = read_disc_work(description, problem);
+		if (job->disc == NULL)
 			return FALSE;
 	} else if (g_strcmp0(kind, AXIS_WORKER_KIND_CAPABILITIES) == 0) {
 		static const gchar *const none[] = { NULL };
@@ -2773,6 +3424,7 @@ axis_worker_complete_free(AxisWorkerComplete *self)
 	axis_encoder_capabilities_free(self->caps);
 	axis_convert_result_free(self->convert);
 	axis_verify_result_free(self->verify);
+	axis_disc_result_free(self->disc);
 	g_free(self);
 }
 
@@ -2796,6 +3448,11 @@ axis_worker_complete_to_json(const AxisWorkerComplete *self)
 	w_key(&w, "result");
 	if (self->verify != NULL) {
 		write_result(&w, self->verify);
+		w_close(&w, '}');
+		return w_finish(&w);
+	}
+	if (self->disc != NULL) {
+		write_disc_result(&w, self->disc);
 		w_close(&w, '}');
 		return w_finish(&w);
 	}
@@ -2948,6 +3605,10 @@ axis_worker_complete_parse(
 	} else if (strcmp(kind, AXIS_WORKER_KIND_VERIFY) == 0) {
 		self->verify = read_result(result, problem);
 		if (self->verify == NULL)
+			return NULL;
+	} else if (strcmp(kind, AXIS_WORKER_KIND_DISC) == 0) {
+		self->disc = read_disc_result(result, problem);
+		if (self->disc == NULL)
 			return NULL;
 	} else {
 		refuse_member(problem, "kind", "is not a kind of work this protocol has");
