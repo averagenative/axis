@@ -62,4 +62,4 @@
 - [x] 8.7 ENOSYS above the highest call the filter knows; personality; memory files that could be run; `O_TRUNC` to read and `openat2` below ABI 3
 - [x] 8.8 The GPU's devices and files by trace: render nodes, NVIDIA nodes, the GPUs' own folders of `/sys`, the drivers' entries of `/proc` and `/sys`; NVENC and VA-API test encodes run enforced
 - [x] 8.9 `setsid` tried in a child; an attempt for each rule, run without the sandbox first; the filter's program run on calls no test makes; each attempt seen to go through with its rule taken out
-- [x] 8.10 Migration 0096's header says it comes after 0095 of standing-conversion-runs
+- [x] 8.10 Migration 0098's header says it comes after 0097 of dvd-disc-folders (renumbered at the rebase onto main)

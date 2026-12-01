@@ -1735,6 +1735,9 @@ column	worker.registered_at	type=timestamp with time zone	null=yes	default=	iden
 column	worker.resumed_job	type=bigint	null=yes	default=	identity=	generated=
 column	worker.revoked_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	worker.revoked_by	type=text	null=yes	default=	identity=	generated=
+column	worker.sandbox_landlock_abi	type=integer	null=yes	default=	identity=	generated=
+column	worker.sandbox_layers	type=text	null=yes	default=	identity=	generated=
+column	worker.sandbox_mode	type=text	null=yes	default=	identity=	generated=
 column	worker.token_hash	type=text	null=no	default=	identity=	generated=
 column	worker.worker_version	type=text	null=yes	default=	identity=	generated=
 column	worker_volume.keeps_identity	type=boolean	null=no	default=true	identity=	generated=
@@ -2590,6 +2593,10 @@ constraint	worker.worker_refused_protocol_complete	type=check	definition=CHECK r
 constraint	worker.worker_refused_protocol_range	type=check	definition=CHECK refused_protocol IS NULL OR refused_protocol >= 0 AND refused_protocol <= 1000	deferrable=no	valid=yes
 constraint	worker.worker_resumed_job_range	type=check	definition=CHECK resumed_job IS NULL OR resumed_job > 0	deferrable=no	valid=yes
 constraint	worker.worker_revoked_complete	type=check	definition=CHECK revoked_at IS NULL = revoked_by IS NULL	deferrable=no	valid=yes
+constraint	worker.worker_sandbox_complete	type=check	definition=CHECK sandbox_mode IS NULL = sandbox_landlock_abi IS NULL AND sandbox_mode IS NULL = sandbox_layers IS NULL	deferrable=no	valid=yes
+constraint	worker.worker_sandbox_landlock_range	type=check	definition=CHECK sandbox_landlock_abi IS NULL OR sandbox_landlock_abi >= 0 AND sandbox_landlock_abi <= 255	deferrable=no	valid=yes
+constraint	worker.worker_sandbox_layers_form	type=check	definition=CHECK sandbox_layers IS NULL OR sandbox_layers ~ '^[a-z_]{1,32},[a-z_]{1,32}{0,15}?$'::text	deferrable=no	valid=yes
+constraint	worker.worker_sandbox_mode_known	type=check	definition=CHECK sandbox_mode IS NULL OR sandbox_mode = ANY ARRAY['enforce'::text, 'best_effort'::text, 'off'::text]	deferrable=no	valid=yes
 constraint	worker.worker_token_hash_form	type=check	definition=CHECK token_hash ~ '^[0-9a-f]{64}$'::text	deferrable=no	valid=yes
 constraint	worker.worker_token_hash_unique	type=unique	columns=token_hash	nulls=distinct	deferrable=no	valid=yes
 constraint	worker.worker_version_form	type=check	definition=CHECK worker_version IS NULL OR worker_version ~ '^[0-9A-Za-z.+~_-]{1,32}$'::text	deferrable=no	valid=yes
