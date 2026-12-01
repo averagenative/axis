@@ -197,23 +197,27 @@ axis_tv_store_schedule_series(
  * @n_kept: those whose file no release may replace by itself (kept by hand,
  *   brought over, or any file while Better releases is "Never": the one
  *   test, axis_library_release_may_replace())
- * @holes, @kept: (nullable): each in words, by season and number, the first
- *   AXIS_TV_KEEPS_NAMED named and the rest counted ("S01E01, S01E02 and 3
- *   more")
+ * @n_files: those that have a file, @n_kept among them
+ * @holes, @kept, @files: (nullable): each in words, by season and number,
+ *   the first AXIS_TV_KEEPS_NAMED named and the rest counted ("S01E01,
+ *   S01E02 and 3 more")
  *
  * What a one-click grab of a release (Grab, Grab it anyway) does with the
  * files of the episodes it holds (grab-fills-missing-episode): with @n_kept
  * and @n_holes it is taken for the episodes without a file and replaces
- * none of those files; with @n_kept and no hole it is refused, and only
- * Grab this one, from a manual search, with the tick that names a file,
- * replaces one.  The releases page and the grab read it alike.
+ * nothing at all, so each of the @n_files keeps its file; with @n_kept and
+ * no hole it is refused, and only Grab this one, from a manual search, which
+ * shows what it replaces, replaces one.  The releases page and the grab read
+ * it alike.
  */
 typedef struct
 {
 	guint  n_holes;
 	guint  n_kept;
+	guint  n_files;
 	gchar *holes;
 	gchar *kept;
+	gchar *files;
 } AxisTvKeeps;
 
 /* What the episodes @held (AxisTvEpisode, borrowed, in any order) make of a
@@ -229,8 +233,8 @@ void
 axis_tv_keeps_clear(AxisTvKeeps *keeps);
 
 /* The sentence beside the button, and in the grab's history: what it is taken
- * for, that the kept files stay, and what that leaves.  %NULL unless it holds
- * episodes of both kinds. */
+ * for, that every file stays, and what that leaves.  %NULL unless it holds
+ * an episode without a file and one whose file is kept. */
 gchar *
 axis_tv_keeps_text(const AxisTvKeeps *keeps);
 

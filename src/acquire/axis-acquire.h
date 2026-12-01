@@ -863,6 +863,10 @@ axis_acquire_standing_free(AxisAcquireStanding *standing);
  *   ("S01E03 (no air date, not monitored)", "the movie")
  * @replaces: (element-type AxisAcquireReplaced): the files in the library
  *   it would replace
+ * @replaces_more: the parts it holds have more files than the module reads
+ *   into @replaces (a few hundred): those beyond were not looked at, so no
+ *   single click that would leave files in place takes it
+ *   (grab-fills-missing-episode)
  * @missing: (nullable): what it names that the owner's data does not have
  *   ("S01E06")
  * @numbering: (nullable): with @missing, the warning that the release
@@ -917,12 +921,14 @@ axis_acquire_standing_free(AxisAcquireStanding *standing);
  * @keeps_text: (nullable): with @n_holes, the module's own sentence for a
  *   one-click grab of the release while files of its other parts are files
  *   no release may replace by itself (grab-fills-missing-episode): what it
- *   is taken for, that those files stay, and what that leaves ("It is taken
- *   for S01E62, and nothing is replaced: ...")
+ *   is taken for, that every file of its parts stays (such a grab replaces
+ *   nothing at all), and what that leaves ("It is taken for S01E62, and
+ *   nothing is replaced: ...")
  *
  * What a grab by hand of a stored release would do, for its confirmation.
- * The module's hand_preview() fills @fills, @replaces, @missing, @numbering,
- * @n_holes, @keeps_text and, for what only it knows, @refused and @flying.
+ * The module's hand_preview() fills @fills, @replaces, @replaces_more,
+ * @missing, @numbering, @n_holes, @keeps_text and, for what only it knows,
+ * @refused and @flying.
  */
 typedef struct
 {
@@ -930,6 +936,7 @@ typedef struct
 	gchar                *refused;
 	GPtrArray            *fills;
 	GPtrArray            *replaces;
+	gboolean              replaces_more;
 	gchar                *missing;
 	gchar                *numbering;
 	gboolean              needs_tick;

@@ -7902,7 +7902,7 @@ test_anyway_fills_missing(Fixture *fx, gconstpointer data)
 	assert_lacks(reply.body, said);
 	assert_contains(reply.body, "No single click takes it: S01E03 and S01E04 have files that only Grab this one "
 		"replaces, and it holds no episode without a file. To replace one, use ");
-	assert_contains(reply.body, ", then Grab this one with the tick that names the file.");
+	assert_contains(reply.body, ", then Grab this one, which shows what it replaces.");
 	assert_contains(reply.body, manual);
 	assert_contains(reply.body, "Only by a manual search");
 	assert_csp_clean(reply.body);

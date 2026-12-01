@@ -2265,9 +2265,10 @@ axis_acquire_grab_stored(
 	 *
 	 * A release that also holds a part with no file at all (a series'
 	 * missing episode, beside one whose file is so) is taken by one click
-	 * for that part, and replaces none of those files: the grab records that
-	 * each stays ({"keep": id}), and its import places the new file beside
-	 * them (grab-fills-missing-episode).  One that fills nothing new is
+	 * for that part, and replaces nothing at all: the grab records that each
+	 * of those files stays ({"keep": id}), and its import, seeing any, keeps
+	 * every file the parts have and places only files that fill a part with
+	 * no file (grab-fills-missing-episode).  One that fills nothing new is
 	 * refused as before; a film is one part, and never has a hole. */
 	if (!how->by_hand && how->force == NULL && preview != NULL && preview->replaces != NULL) {
 		gboolean never = axis_library_upgrades_never(self->settings);
@@ -2293,6 +2294,16 @@ axis_acquire_grab_stored(
 			*problem = g_strdup_printf("%s%s is %s, so no single click replaces it. Use "
 				"Manual search: it asks you to confirm replacing that file. Nothing was sent", r->label != NULL ?
 				r->label : "a file", refusal == AXIS_LIBRARY_RELEASE_NEVER ? "" : " in the library", kept_words);
+			goto out;
+		}
+		/* More files than the module read: those beyond were not looked at,
+		 * so the files that stay cannot be recorded whole, nor the click's
+		 * words be trusted.  Taken by hand instead. */
+		if (preview->replaces_more && (keeps != NULL || preview->keeps_text != NULL)) {
+			*result = AXIS_ACQUIRE_GRAB_NEEDS_TICK;
+			*problem = g_strdup_printf("What it holds has more than %u files in the library, more than one click "
+				"looks at, so no single click takes it. Use Manual search: Grab this one shows what it replaces. "
+				"Nothing was sent", preview->replaces->len);
 			goto out;
 		}
 	}

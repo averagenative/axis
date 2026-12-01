@@ -1597,9 +1597,14 @@ hand_preview(
 	return TRUE;
 }
 
+/* At most this many files of the episodes a release holds are read for
+ * what a grab of it would replace (replaced_files()). */
+#define REPLACED_READ 200
+
 /* The files in the library of the episodes @held ("{1,2}"), each once, by the
  * quality the series' page shows (a converted file's: its source's), and
- * whether a person keeps it by hand. */
+ * whether a person keeps it by hand: the first REPLACED_READ, and whether
+ * there are more (AxisAcquireHandPreview.replaces_more). */
 static gboolean
 replaced_files(
 	AxisDbConn              *conn,
@@ -1622,9 +1627,11 @@ replaced_files(
 	        " LEFT JOIN LATERAL (SELECT true AS converted, x.source_quality FROM conversion x WHERE x.file_id = lf.id"
 	        "  AND x.state = 'done' AND x.outcome = 'replace' ORDER BY x.id DESC LIMIT 1) cv ON true"
 	        " WHERE sfe.episode_id = ANY ($1::bigint[]) AND lf.state = 'present' AND lf.kind = 'video'"
-	        " ORDER BY lf.id, e.season_number, e.number LIMIT 200", 1, params, &files, error))
+	        " ORDER BY lf.id, e.season_number, e.number LIMIT " G_STRINGIFY(REPLACED_READ) " + 1", 1, params, &files,
+	        error))
 		return FALSE;
-	for (i = 0; i < axis_db_result_get_n_rows(files); i++) {
+	preview->replaces_more = axis_db_result_get_n_rows(files) > REPLACED_READ;
+	for (i = 0; i < axis_db_result_get_n_rows(files) && i < REPLACED_READ; i++) {
 		const gchar *quality_name = axis_db_result_get_text(files, i, 3);
 		AxisQuality quality = AXIS_QUALITY_UNKNOWN;
 		AxisReleaseResolution resolution = AXIS_RELEASE_RESOLUTION_NONE;

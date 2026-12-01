@@ -152,10 +152,10 @@ typedef struct
 	GHashTable            *placed_episodes;
 	GPtrArray             *deferred;
 	gboolean               retiring_deferred;
-	/* The episodes whose files stay beside a file this import placed, as its
-	 * grab recorded (AxisImportUnit.beside, grab-fills-missing-episode): each
-	 * has two files now, and the import says so once, at the end.  The first
-	 * BESIDE_NAMED by name, and how many in all. */
+	/* The episodes whose files stay beside a file this import placed, its
+	 * grab replacing nothing (AxisImportUnit.beside, grab-fills-missing-
+	 * episode): each has two files now, and the import says so once, at the
+	 * end.  The first BESIDE_NAMED by name, and how many in all. */
 	GPtrArray             *beside;
 	guint                  n_beside;
 	GHashTable            *placed_beside;
@@ -6139,9 +6139,10 @@ run_units(
 		if (run->n_beside > run->beside->len)
 			g_string_append_printf(named, " and %u more", run->n_beside - run->beside->len);
 		note(run, "%s %s beside the new %s, as the grab said when it took this release for the episodes that had "
-			"none: nothing was replaced, so %s two files now. The Duplicates page lists %s, to remove one by hand if "
-			"you want.", named->str, run->n_beside == 1 ? "keeps its file" : "keep their files", run->n_beside == 1 ?
-			"one" : "ones", run->n_beside == 1 ? "it has" : "each has", run->n_beside == 1 ? "both" : "them");
+			"none: %s not replaced, so %s two files now. The Duplicates page lists %s, to remove one by hand if you "
+			"want.", named->str, run->n_beside == 1 ? "keeps its file" : "keep their files", run->n_beside == 1 ?
+			"one" : "ones", run->n_beside == 1 ? "its file was" : "their files were", run->n_beside == 1 ? "it has" :
+			"each has", run->n_beside == 1 ? "both" : "them");
 	}
 	/* A file kept under its temporary name (it could be neither given its
 	 * name nor put back): a person looks, the import naming it; a retry

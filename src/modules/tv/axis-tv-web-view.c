@@ -3176,7 +3176,7 @@ keeps_refusal(
 
 	htmx_element_add_class(HTMX_ELEMENT(line), item ? "reason-note" : "help");
 	htmx_node_set_text_content(HTMX_NODE(first), before);
-	htmx_node_set_text_content(HTMX_NODE(last), ", then Grab this one with the tick that names the file.");
+	htmx_node_set_text_content(HTMX_NODE(last), ", then Grab this one, which shows what it replaces.");
 	ADD(line, first);
 	ADD(line, link_text(href, "Manual search"));
 	ADD(line, last);
@@ -3735,7 +3735,7 @@ resolve_box(
 			htmx_node_set_text_content(HTMX_NODE(first), "No single click takes the releases the profile rejected: "
 				"each holds episodes with files that only Grab this one replaces, and no episode without a file. To "
 				"replace one, use ");
-			htmx_node_set_text_content(HTMX_NODE(last), ", then Grab this one with the tick that names the file.");
+			htmx_node_set_text_content(HTMX_NODE(last), ", then Grab this one, which shows what it replaces.");
 			ADD(line, first);
 			ADD(line, link_text(href, "Manual search"));
 			ADD(line, last);
