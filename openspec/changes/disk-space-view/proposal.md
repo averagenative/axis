@@ -25,6 +25,6 @@ Nothing is written by any of it. No migration: the plan's preselection is a quer
 - Capabilities: `storage-volumes`, `conversion-runs`.
 - Code: `src/web/axis-web-storage-disk.c` (new), `axis-web-storage-pages.c`, `axis-web-storage-view.c`, `axis-web-storage-dashboard.c`, `axis-web-storage-private.h`, `axis-web-conversion-runs.c`; `src/storage/axis-storage.c`, `axis-storage.h` (`axis_storage_get_settings()`, to read `tv.air_delay`); `data/web/axis.css`.
 - Database: none.
-- Tests: `tests/test-web-storage.c` (`/web/storage/fullness-bars`, `/web/storage/disk/coming`, `/web/storage/disk/coming-modules-off`, `/web/storage/disk/largest`), `tests/test-web-conversion-runs.c` (`/web/conversion-runs/plan-from-disk`, `/web/conversion-runs/save-space-figures`).
+- Tests: `tests/test-web-storage.c` (`/web/storage/fullness-bars`, `/web/storage/disk/coming`, `/web/storage/disk/coming-modules-off`, `/web/storage/disk/largest`, `/web/storage/disk/coming-held`, `/web/storage/disk/coming-air-delay`, `/web/storage/disk/largest-names`, `/web/storage/disk/largest-downloads-only`, `/web/storage/disk/card-failure-alone`), `tests/test-web-conversion-runs.c` (`/web/conversion-runs/plan-from-disk`, `/web/conversion-runs/save-space-figures`).
 - Documents: `docs/02-add-disks-and-library-folders.md`, `docs/10-convert-a-whole-library.md`, `openspec/project.md`.
 - Not run: none of it has been seen on a real server or against a real library.

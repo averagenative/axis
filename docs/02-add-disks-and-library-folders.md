@@ -165,9 +165,21 @@ To plan a run for this disk:
 3. Select **Make the list**, and continue as in
    [Convert a whole library with a conversion run](10-convert-a-whole-library.md).
 
+A run that looks at every movie or TV library folder counts as looking at
+this disk only when the disk had such a folder when the run was planned, or,
+for a standing run, when the run has reached the folder. A folder that you
+add later is not covered until the standing run looks again.
+
 Nothing is converted until you read the list and start the run. The card
 offers no plan when the disk has no movie, TV or other library folder, is not
-online, or is mounted read-only, and it says why.
+online, or is mounted read-only, and it says why. A run takes at most 64
+library folders. When the disk has more, the card says so, and the plan opens
+with none of them ticked.
+
+If Axis cannot read one of the cards, for example because the database is
+busy, that card says "This could not be read just now" and the other cards
+and the rest of the page still show. Reload the page to try again. The
+cause is in the server log.
 
 ### What will add to this disk
 
@@ -181,7 +193,7 @@ For each series, the table shows:
 
 | Column | What it means |
 | --- | --- |
-| **Aired, no file** | Monitored episodes that have aired and have no file. Axis searches for these now. |
+| **Aired, no file** | Monitored episodes that have aired and have no file, not counting held ones (see below). Axis searches for these. |
 | **Still to air** | Monitored episodes that have not aired yet, including those with no air date. |
 | **Next air date** | The first air date still to come, **Not known** when no date is given yet, or **None**. |
 
@@ -190,9 +202,17 @@ first. The others follow by their next air date. The card lists 20 series
 and counts the rest. Under the table, the card says how many monitored
 movies set to this disk have no file yet, with a link to **Wanted**.
 
+A series or movie that you brought over from Radarr or Sonarr and have not
+started searching for is held, and so is an episode for which the other app
+has a file that Axis does not see. Axis does not search for a held title
+until you start searching, so the card does not count it. A line under the
+list says how many series, episodes and movies are held and left out.
+
 The card shows a count, not a size: Axis does not know how big a file is
 until it downloads it. When the **Movies** or **TV** module is switched
-off, its titles are not listed.
+off, its titles are not listed. When both are off, the card says that Axis
+downloads no movie or episode to this disk. The **YouTube** module can
+still save videos to a **YouTube** library folder on the disk.
 
 ### Largest files on this disk
 
@@ -211,7 +231,9 @@ The card is read-only. Axis cannot move files to another disk yet.
   **Space** figure. A disk that is online also has a bar of how full it is,
   the same bar as on the dashboard, in the warning color from 90% used. A
   disk that is offline shows "Last known: ..." with the figures from when
-  it was last online, and no bar.
+  it was last online, and no bar. The **Files** page (under **Library**)
+  shows the same words and bar under each disk's name. On a phone, the
+  **Space** figure of the disk list keeps its heading and its place in the row.
 - On **Files** (under **Library**), a library folder shows
   "Scanning: ..." until its first scan completes. Select **Scan now** on a
   library folder to scan it again. Axis also rescans on a schedule.

@@ -10,7 +10,7 @@
 ## 2. The reads
 
 - [x] 2.1 `axis_storage_get_settings()`, for `tv.air_delay`
-- [x] 2.2 `axis-web-storage-disk.c`: the modules' switches read on the main loop; on the page's worker thread, one transaction under a 5-second statement timeout: the series that can still add (LIMIT 20, totals by window), the movies (one row), the largest files (LIMIT 25, named after the limit), the runs not over that reach the disk (LIMIT 4), the latest Space savings figures for it (LIMIT 6); a failure kept for the cards
+- [x] 2.2 `axis-web-storage-disk.c`: the modules' switches read on the main loop; on the page's worker thread, one transaction, each statement under a 5-second statement timeout and each card's reads under its own savepoint, with a 6-second budget in all: the series that can still add (LIMIT 20, totals by window, held ones left out), the movies (one row), what is held (one row), the largest files (the disk's own folders first, LIMIT 25, named after the limit; none for a disk with only a downloads folder), the runs not over that reach the disk (LIMIT 4), the latest Space savings figures for it (LIMIT 6); a failure logged and kept for its card, which shows a plain sentence
 - [x] 2.3 The placement rule written down (design.md): a title's new files go to the volume of the library folder it is set to
 
 ## 3. The cards
@@ -19,6 +19,7 @@
 - [x] 3.2 **What will add to this disk**: the series' table in order, the cap and the rest counted, the totals, the movies with a link to Wanted, the limits in words, the modules off, the disk offline
 - [x] 3.3 **Largest files on this disk**: size, title linked, file name, pinned and why; read-only, the sentence on moving
 - [x] 3.4 The volume page shows the three cards after its library folders; a refused change of path shows none
+- [x] 3.5 The review's fixes: held titles left out and counted apart, file names through `axis_library_name_display()`, runs that reach the disk by `standing_roots` or by the folder's age, the failed read's plain sentence and its log line, the bar on the Files page written down and the disk list's phone layout, the YouTube wording, more than 64 video folders
 
 ## 4. The plan from a disk
 
@@ -31,6 +32,8 @@
 - [x] 5.1 A series on this disk (with a file, aired without, to air, no date), one set to the other disk with a file on this one, one with nothing monitored missing, twenty-one more past the cap, one with only an episode to air; movies monitored with and without a file and not monitored; the other disk's page (`/web/storage/disk/coming`)
 - [x] 5.2 The modules off (`/web/storage/disk/coming-modules-off`)
 - [x] 5.3 The largest files: a movie's, an unlinked one, a pinned double episode, thirty small files past the cap, a download and another disk's file left out (`/web/storage/disk/largest`)
+- [x] 5.4 Held series, episodes and movies not counted (`/web/storage/disk/coming-held`); the air delay boundary (`/web/storage/disk/coming-air-delay`); the identity fallback, a pinned download and a name with a direction mark (`/web/storage/disk/largest-names`); a disk with only a downloads folder (`/web/storage/disk/largest-downloads-only`); one card failing alone, with its log line (`/web/storage/disk/card-failure-alone`)
+- [x] 5.5 The save card: a run of every movie folder, planned, standing and reaching a folder added later (`/web/conversion-runs/save-card-runs`); read-only storage, no marker, a read-only mount, 65 video folders (`/web/conversion-runs/save-card-states`)
 
 ## 6. Documents
 

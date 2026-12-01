@@ -5782,8 +5782,9 @@ a.folder-mark:hover {
 		grid-column: 3;
 	}
 
-	/* How far it has got, straight after. */
-	.data-table td:has(progress, .download-progress, .space-bar) {
+	/* How far it has got, straight after.  Not the disk list: its Space cell
+	 * keeps its place and its heading at a phone's width. */
+	.data-table:not(.volume-table) td:has(progress, .download-progress, .space-bar) {
 		order: -1;
 	}
 
@@ -5815,7 +5816,7 @@ a.folder-mark:hover {
 	.data-table tr > td.col-links[data-label],
 	.data-table tr > td.col-actions[data-label],
 	.data-table tr > td.col-controls[data-label],
-	.data-table tr > td[data-label]:has(progress, .download-progress, .space-bar) {
+	.data-table:not(.volume-table) tr > td[data-label]:has(progress, .download-progress, .space-bar) {
 		padding-left: 0;
 	}
 
@@ -5825,7 +5826,7 @@ a.folder-mark:hover {
 	.data-table tr > td.col-links[data-label]::before,
 	.data-table tr > td.col-actions[data-label]::before,
 	.data-table tr > td.col-controls[data-label]::before,
-	.data-table tr > td[data-label]:has(progress, .download-progress, .space-bar)::before {
+	.data-table:not(.volume-table) tr > td[data-label]:has(progress, .download-progress, .space-bar)::before {
 		content: none;
 	}
 

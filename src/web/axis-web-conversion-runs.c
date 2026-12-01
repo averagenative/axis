@@ -746,6 +746,7 @@ plan_done(
 	HtmxNode *set;
 	guint video_roots = 0;
 	guint on_disk = 0;
+	gboolean too_many = FALSE;
 	guint i;
 
 	if (work->error != NULL)
@@ -758,29 +759,36 @@ plan_done(
 		if (root->volume_id == work->volume->id && is_video_root(root))
 			on_disk++;
 	}
+	/* A run takes at most 64 library folders: past that, nothing is ticked,
+	 * as a post of them all would be refused. */
+	too_many = on_disk > 64;
 	ADD(content, crumbs(0));
 	ADD(content, heading(1, "Plan a conversion run"));
 	ADD(content, axis_web_page_intro("Choose what to look at, the profile to convert with and the order. Axis then "
 		"makes the list: every file the profile would convert, in that order, a series kept together, and every file "
 		"left out with its reason. Nothing is converted until you have looked at the list and started the run."));
 	if (work->volume != NULL) {
-		g_autofree gchar *text = on_disk > 0 ?
+		g_autofree gchar *text = too_many ?
+			g_strdup_printf("Disk %s has %u movie, TV and other library folders, and a run takes at most 64, so "
+				"nothing is ticked. Tick the folders to look at below, or choose every movie or TV library folder.",
+				work->volume->name, on_disk) :
+			on_disk > 0 ?
 			g_strdup_printf("To save space on disk %s, its %s ticked below. Choose the profile and the order, then "
 				"select Make the list.", work->volume->name, on_disk == 1 ? "library folder is" :
 				"library folders are") :
 			g_strdup_printf("Disk %s has no movie, TV or other library folder, so nothing is ticked for it.",
 				work->volume->name);
 
-		ADD(content, axis_web_storage_text(on_disk > 0 ? "notice notice-ok" : "notice notice-warning", text));
+		ADD(content, axis_web_storage_text(on_disk > 0 && !too_many ? "notice notice-ok" : "notice notice-warning", text));
 	}
 	card = axis_web_storage_card("Files and conversion profile for the run");
 	form = axis_web_auth_post_form(request, "/conversions/runs");
 	htmx_element_add_class(HTMX_ELEMENT(form), "film-form");
 
 	set = fieldset("Which files");
-	ADD(set, radio("scope", "movies", "Every movie library folder", on_disk == 0));
+	ADD(set, radio("scope", "movies", "Every movie library folder", on_disk == 0 || too_many));
 	ADD(set, radio("scope", "tv", "Every TV library folder", FALSE));
-	ADD(set, radio("scope", "roots", "The library folders ticked below", on_disk > 0));
+	ADD(set, radio("scope", "roots", "The library folders ticked below", on_disk > 0 && !too_many));
 	for (i = 0; work->roots != NULL && i < work->roots->len; i++) {
 		const AxisRootInfo *root = g_ptr_array_index(work->roots, i);
 		g_autofree gchar *id = g_strdup_printf("run-root-%" G_GINT64_FORMAT, root->id);
@@ -790,7 +798,7 @@ plan_done(
 		if (!is_video_root(root))
 			continue;
 		video_roots++;
-		ADD(set, axis_web_storage_checkbox_full(id, text, name, FALSE, on_disk > 0 &&
+		ADD(set, axis_web_storage_checkbox_full(id, text, name, FALSE, on_disk > 0 && !too_many &&
 			root->volume_id == work->volume->id));
 	}
 	if (video_roots == 0)

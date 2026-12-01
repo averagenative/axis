@@ -21,10 +21,13 @@
  *  - Largest files on this disk: read-only, each named by its movie or
  *    series where it has one, and whether it is pinned.
  *
- * Everything is read on the page's worker thread in one transaction under
- * a statement timeout, in a fixed number of statements, each with a LIMIT
- * (or one row): nothing is read a row at a time.  A read that fails leaves
- * the cards saying so; the rest of the page is shown.
+ * Everything is read on the page's worker thread in one transaction, in a
+ * fixed number of statements, each with a LIMIT (or one row): nothing is
+ * read a row at a time.  Each statement runs under a statement timeout and
+ * each card's reads under their own savepoint, so a read that fails or
+ * runs out of time costs that card only; it says so, the failure is logged
+ * and the rest of the page is shown.  Once the reads have taken longer than
+ * DISK_BUDGET_US in all, the cards not yet read are left unread.
  */
 
 #include "web/axis-web-storage-private.h"
@@ -32,6 +35,7 @@
 #include <string.h>
 
 #include "db/axis-db-conn.h"
+#include "library/axis-library-name.h"
 #include "modules/movies/axis-movies.h"
 #include "modules/tv/axis-tv.h"
 #include "transcode/axis-conversion.h"
@@ -41,8 +45,15 @@
 
 #define ADD axis_web_storage_add
 
-/* How long the reads of a disk's page may take in all. */
-#define DISK_TIMEOUT "5s"
+/* How long each statement of a disk's page may take (statement_timeout is
+ * per statement), and how long its reads may take in all: a card is not
+ * started after that, so the page holds a pool connection and a task slot
+ * for about the budget and one statement. */
+#define DISK_TIMEOUT    "5s"
+#define DISK_BUDGET_US  (6 * G_USEC_PER_SEC)
+
+/* A conversion run takes at most this many library folders. */
+#define RUN_MAX_ROOTS 64
 
 /* The series of "What will add to this disk" shown at most, and the largest
  * files. */
@@ -106,7 +117,13 @@ struct _AxisWebStorageDisk
 	gboolean   movies;
 	gboolean   save;
 	gboolean   estimate;
-	GError    *error;	/* the reads failed: the cards say so */
+	gboolean   coming_failed;	/* a card's reads failed: it says so */
+	gboolean   largest_failed;
+	gboolean   save_failed;
+	gboolean   too_many_roots;	/* more video folders than a run takes */
+	gint64     series_held;		/* series, and their episodes, left out because they are held */
+	gint64     episodes_held;
+	gint64     movies_held;
 	gchar     *aired;	/* the last day whose episodes have aired */
 	GPtrArray *series;	/* DiskSeries, at most SERIES_CAP */
 	gint64     series_total;
@@ -164,7 +181,6 @@ axis_web_storage_disk_free(AxisWebStorageDisk *disk)
 {
 	if (disk == NULL)
 		return;
-	g_clear_error(&disk->error);
 	g_free(disk->aired);
 	g_clear_pointer(&disk->series, g_ptr_array_unref);
 	g_clear_pointer(&disk->largest, g_ptr_array_unref);
@@ -248,7 +264,7 @@ aired_day(AxisWebStorage *self)
 
 /*
  * The series whose library folder is on the volume ($1) with monitored
- * episodes that are not gone and have no file in the library: how many
+ * episodes that are not gone, not held and have no file in the library: how many
  * aired (by $2, the last aired day; a date on or before 1970-01-01 is a
  * placeholder, not an air date) and how many have not, the first air date
  * after $2, and over every such series their number and sums.  The order:
@@ -257,15 +273,19 @@ aired_day(AxisWebStorage *self)
  * now, and a new release is found sooner than an old one), then the others
  * by their next air date, the soonest first, those with no date last.  The
  * episodes are read once for the series on the volume (series_root,
- * series_episode_number) and their files joined; at most $3 rows.
+ * series_episode_number) and their files joined; at most $3 rows.  A held
+ * series or episode (search_hold set: brought over from an arr app, and
+ * Axis does not search for it until a person starts searching) is left out,
+ * as the TV module's searches leave it out (axis_tv_hold_stops()); held_select
+ * counts it.
  */
 static const gchar series_select[] =
 	"WITH s AS MATERIALIZED (SELECT se.id FROM series se JOIN library_root r ON r.id = se.root_id"
-	"   WHERE r.volume_id = $1::bigint),"
+	"   WHERE r.volume_id = $1::bigint AND coalesce(se.search_hold, '') = ''),"
 	" e AS (SELECT e.series_id, e.air_date,"
 	"   coalesce(e.air_date > DATE '1970-01-01' AND e.air_date <= $2::date, false) AS aired"
 	"   FROM series_episode e WHERE e.series_id IN (SELECT s.id FROM s) AND e.gone_at IS NULL AND e.monitored"
-	"   AND NOT EXISTS (SELECT 1 FROM series_file_episode sfe JOIN series_file sf ON sf.file_id = sfe.file_id"
+	"   AND coalesce(e.search_hold, '') = '' AND NOT EXISTS (SELECT 1 FROM series_file_episode sfe JOIN series_file sf ON sf.file_id = sfe.file_id"
 	"    JOIN library_file lf ON lf.id = sf.file_id AND lf.state = 'present' WHERE sfe.episode_id = e.id)),"
 	" g AS (SELECT e.series_id, count(*) FILTER (WHERE e.aired) AS missing,"
 	"   count(*) FILTER (WHERE NOT e.aired) AS to_air, max(e.air_date) FILTER (WHERE e.aired) AS last_missing,"
@@ -277,24 +297,49 @@ static const gchar series_select[] =
 	" LIMIT $3::integer";
 
 /* The monitored movies set to a library folder on the volume with no file
- * in the library: one row. */
+ * in the library and not held (axis_movie_hold_stops()): one row. */
 static const gchar movies_select[] =
 	"SELECT count(*) FROM movie m JOIN library_root r ON r.id = m.root_id"
-	" WHERE r.volume_id = $1::bigint AND m.monitored"
+	" WHERE r.volume_id = $1::bigint AND m.monitored AND coalesce(m.search_hold, '') = ''"
 	" AND NOT EXISTS (SELECT 1 FROM movie_file mf JOIN library_file lf ON lf.id = mf.file_id"
 	"  AND lf.state = 'present' WHERE mf.movie_id = m.id)";
 
+/* What is held and so not counted: the volume's ($1) series that are held
+ * and still miss a monitored episode, the monitored episodes with no file
+ * that are held on their own in a series that is not, and the monitored
+ * movies with no file that are held: one row. */
+static const gchar held_select[] =
+	"SELECT"
+	" (SELECT count(*) FROM series se JOIN library_root r ON r.id = se.root_id"
+	"  WHERE r.volume_id = $1::bigint AND coalesce(se.search_hold, '') <> '' AND EXISTS (SELECT 1 FROM series_episode e"
+	"   WHERE e.series_id = se.id AND e.gone_at IS NULL AND e.monitored AND NOT EXISTS (SELECT 1 FROM"
+	"    series_file_episode sfe JOIN series_file sf ON sf.file_id = sfe.file_id JOIN library_file lf ON lf.id = sf.file_id"
+	"    AND lf.state = 'present' WHERE sfe.episode_id = e.id))),"
+	" (SELECT count(*) FROM series_episode e JOIN series se ON se.id = e.series_id JOIN library_root r ON r.id = se.root_id"
+	"  WHERE r.volume_id = $1::bigint AND coalesce(se.search_hold, '') = '' AND coalesce(e.search_hold, '') <> ''"
+	"  AND e.gone_at IS NULL AND e.monitored AND NOT EXISTS (SELECT 1 FROM series_file_episode sfe JOIN series_file sf"
+	"   ON sf.file_id = sfe.file_id JOIN library_file lf ON lf.id = sf.file_id AND lf.state = 'present'"
+	"   WHERE sfe.episode_id = e.id)),"
+	" (SELECT count(*) FROM movie m JOIN library_root r ON r.id = m.root_id"
+	"  WHERE r.volume_id = $1::bigint AND m.monitored AND coalesce(m.search_hold, '') <> '' AND NOT EXISTS"
+	"   (SELECT 1 FROM movie_file mf JOIN library_file lf ON lf.id = mf.file_id AND lf.state = 'present'"
+	"    WHERE mf.movie_id = m.id))";
+
 /*
- * The largest files of the volume's library folders (a downloads folder
- * holds downloads, not the library), first chosen alone, at most $2, then
- * named: by the movie or series it is linked to, else by the title its
- * folder was identified as; with the first episode it holds and how many.
+ * The largest files of the volume's library folders ($1, their ids: a
+ * downloads folder holds downloads, not the library), first chosen alone,
+ * at most $2, then named: by the movie or series it is linked to, else by
+ * the title its folder was identified as; with the first episode it holds
+ * and how many.  The files of the folders are read first, unordered and
+ * materialized (the root_id prefix of library_file_path_idx), and the top
+ * is taken from them: the work is the disk's own files, never the library's
+ * (library_file_size_idx covers every disk, and a scan of it down from the
+ * largest reads every larger file of the other disks first).
  */
 static const gchar largest_select[] =
-	"WITH top AS MATERIALIZED (SELECT lf.id, lf.size, lf.rel_path, lf.pinned_links, lf.pinned_downloads"
-	"   FROM library_file lf JOIN library_root r ON r.id = lf.root_id"
-	"   WHERE lf.volume_id = $1::bigint AND lf.state = 'present' AND r.media_type <> 'downloads'"
-	"   ORDER BY lf.size DESC, lf.id DESC LIMIT $2::integer)"
+	"WITH f AS MATERIALIZED (SELECT lf.id, lf.size, lf.rel_path, lf.pinned_links, lf.pinned_downloads"
+	"   FROM library_file lf WHERE lf.root_id = ANY ($1::bigint[]) AND lf.state = 'present'),"
+	" top AS MATERIALIZED (SELECT * FROM f ORDER BY f.size DESC, f.id DESC LIMIT $2::integer)"
 	" SELECT top.id, top.size, top.rel_path, top.pinned_links, top.pinned_downloads,"
 	"  mt.id, mt.title, coalesce(mt.year, 0), se.id, st.id, st.title, coalesce(st.year, 0),"
 	"  (SELECT 'S' || lpad(e.season_number::text, 2, '0') || 'E' || lpad(e.number::text, 2, '0')"
@@ -313,15 +358,21 @@ static const gchar largest_select[] =
 	" ORDER BY top.size DESC, top.id DESC";
 
 /* The runs not over that reach a library folder of the volume: a run of
- * chosen folders sharing one ($1, the volume's video folders), a run of
- * every movie folder when the volume has one ($2), of every TV folder when
- * it has one ($3); the newest first, at most $4. */
+ * chosen folders sharing one ($1, the volume's video folders); a standing
+ * run of every movie or TV folder that has one of them among the folders it
+ * reached when it was planned (standing_roots: a folder added after is
+ * not in it until the run looks again); a run of every movie or TV folder
+ * that is not standing, which made its list when it was planned, when the
+ * volume had a folder of that kind then ($2, the volume); the newest first,
+ * at most $3. */
 static const gchar runs_select[] =
 	"SELECT cr.id, cr.state, cr.scope_text FROM conversion_run cr"
 	" WHERE cr.state IN ('listing', 'ready', 'running', 'idle', 'paused')"
-	" AND ((cr.scope = 'roots' AND cr.root_ids && $1::bigint[]) OR (cr.scope = 'movies' AND $2::boolean)"
-	"  OR (cr.scope = 'tv' AND $3::boolean))"
-	" ORDER BY cr.id DESC LIMIT $4::integer";
+	" AND ((cr.scope = 'roots' AND cr.root_ids && $1::bigint[])"
+	"  OR (cr.scope IN ('movies', 'tv') AND CASE WHEN cr.standing THEN cr.standing_roots && $1::bigint[]"
+	"   ELSE EXISTS (SELECT 1 FROM library_root lr WHERE lr.volume_id = $2::bigint AND lr.media_type = cr.scope"
+	"    AND lr.created_at <= cr.created_at) END))"
+	" ORDER BY cr.id DESC LIMIT $3::integer";
 
 /* What the latest Space savings figures project for the volume ($1, as the
  * figures' dimension), by profile, the largest saving first, at most $2. */
@@ -340,7 +391,8 @@ is_video_root(const AxisRootInfo *root)
 		root->media_type == AXIS_MEDIA_OTHER;
 }
 
-/* The last segment of a stored path. */
+/* The last segment of a stored path, as it is shown: through
+ * axis_library_name_display(), as every page shows a file's name. */
 static gchar *
 file_name(const gchar *rel_path)
 {
@@ -348,7 +400,7 @@ file_name(const gchar *rel_path)
 
 	if (rel_path == NULL)
 		return g_strdup("");
-	return g_strdup(slash != NULL ? slash + 1 : rel_path);
+	return axis_library_name_display(slash != NULL ? slash + 1 : rel_path);
 }
 
 static gchar *
@@ -401,19 +453,34 @@ read_largest(
 	}
 }
 
-static gboolean
-read_all(
-	AxisWebStorage     *self,
-	AxisDbConn         *conn,
-	gint64              volume_id,
-	GPtrArray          *roots,
-	AxisWebStorageDisk *disk,
-	GError            **error
+typedef struct
+{
+	AxisDbConn         *conn;
+	gint64              volume_id;
+	const gchar        *id;	/* volume_id as text */
+	GPtrArray          *roots;
+	AxisWebStorageDisk *disk;
+} ReadCtx;
+
+/* ids as a PostgreSQL array literal: "{1,2}". */
+static void
+ids_add(
+	GString *ids,
+	gint64   id
 ){
-	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, volume_id);
+	g_string_append_printf(ids, "%s%" G_GINT64_FORMAT, ids->len > 1 ? "," : "", id);
+}
+
+static gboolean
+read_coming(
+	ReadCtx *ctx,
+	GError **error
+){
+	AxisDbConn *conn = ctx->conn;
+	const gchar *id = ctx->id;
+	AxisWebStorageDisk *disk = ctx->disk;
 	g_autofree gchar *series_cap = g_strdup_printf("%d", SERIES_CAP);
-	g_autofree gchar *largest_cap = g_strdup_printf("%d", LARGEST_CAP);
-	const gchar *params[4];
+	const gchar *params[3];
 	guint i;
 
 	if (disk->tv) {
@@ -453,33 +520,78 @@ read_all(
 		g_autoptr(AxisDbResult) result = NULL;
 
 		params[0] = id;
-		params[1] = largest_cap;
-		if (!axis_db_conn_exec(conn, largest_select, 2, params, &result, error))
+		if (!axis_db_conn_exec(conn, held_select, 1, params, &result, error))
 			return FALSE;
-		read_largest(disk, result);
+		disk->series_held = disk->tv ? int_at(result, 0, 0) : 0;
+		disk->episodes_held = disk->tv ? int_at(result, 0, 1) : 0;
+		disk->movies_held = disk->movies ? int_at(result, 0, 2) : 0;
 	}
-	if (disk->save) {
+	return TRUE;
+}
+
+static gboolean
+read_largest_files(
+	ReadCtx *ctx,
+	GError **error
+){
+	GPtrArray *roots = ctx->roots;
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(GString) ids = g_string_new("{");
+	g_autofree gchar *largest_cap = g_strdup_printf("%d", LARGEST_CAP);
+	const gchar *params[2];
+	guint i;
+
+	/* A disk with no library folder but a downloads folder has no library
+	 * file: nothing to read. */
+	for (i = 0; roots != NULL && i < roots->len; i++) {
+		const AxisRootInfo *root = g_ptr_array_index(roots, i);
+
+		if (root->media_type != AXIS_MEDIA_DOWNLOADS)
+			ids_add(ids, root->id);
+	}
+	if (ids->len == 1)
+		return TRUE;
+	g_string_append_c(ids, '}');
+	params[0] = ids->str;
+	params[1] = largest_cap;
+	if (!axis_db_conn_exec(ctx->conn, largest_select, 2, params, &result, error))
+		return FALSE;
+	read_largest(ctx->disk, result);
+	return TRUE;
+}
+
+static gboolean
+read_save(
+	ReadCtx *ctx,
+	GError **error
+){
+	AxisDbConn *conn = ctx->conn;
+	const gchar *id = ctx->id;
+	GPtrArray *roots = ctx->roots;
+	AxisWebStorageDisk *disk = ctx->disk;
+	const gchar *params[3];
+	guint i;
+
+	{
 		g_autoptr(AxisDbResult) result = NULL;
 		g_autoptr(GString) ids = g_string_new("{");
 		g_autofree gchar *cap = g_strdup_printf("%d", RUNS_CAP);
-		gboolean movies = FALSE;
-		gboolean tv = FALSE;
+		guint video = 0;
 
 		for (i = 0; roots != NULL && i < roots->len; i++) {
 			const AxisRootInfo *root = g_ptr_array_index(roots, i);
 
 			if (!is_video_root(root))
 				continue;
-			g_string_append_printf(ids, "%s%" G_GINT64_FORMAT, ids->len > 1 ? "," : "", root->id);
-			movies = movies || root->media_type == AXIS_MEDIA_MOVIES;
-			tv = tv || root->media_type == AXIS_MEDIA_TV;
+			ids_add(ids, root->id);
+			video++;
 		}
 		g_string_append_c(ids, '}');
+		disk->too_many_roots = video > RUN_MAX_ROOTS;
 		params[0] = ids->str;
-		params[1] = movies ? "true" : "false";
-		params[2] = tv ? "true" : "false";
-		params[3] = cap;
-		if (!axis_db_conn_exec(conn, runs_select, 4, params, &result, error))
+		params[1] = id;
+		params[2] = cap;
+		if (!axis_db_conn_exec(conn, runs_select, 3, params, &result, error))
 			return FALSE;
 		for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
 			DiskRun *r = g_new0(DiskRun, 1);
@@ -516,6 +628,36 @@ read_all(
 	return TRUE;
 }
 
+/* One card's reads under their own savepoint: a failure (a statement that
+ * ran out of time included) rolls back to it and costs that card only.  The
+ * failure is logged, with the volume; the viewer is shown a fixed sentence. */
+static void
+guarded(
+	ReadCtx     *ctx,
+	const gchar *card,
+	gint64       started,
+	gboolean    *failed,
+	gboolean   (*read)(ReadCtx *, GError **)
+){
+	AxisDbConn *conn = ctx->conn;
+	gint64 volume_id = ctx->volume_id;
+	GError *error = NULL;
+
+	if (g_get_monotonic_time() - started > DISK_BUDGET_US) {
+		g_warning("The page of volume %" G_GINT64_FORMAT " left its %s card unread: the reads took longer than %d "
+			"seconds", volume_id, card, (gint)(DISK_BUDGET_US / G_USEC_PER_SEC));
+		*failed = TRUE;
+		return;
+	}
+	if (axis_db_conn_exec(conn, "SAVEPOINT disk_card", 0, NULL, NULL, &error) && read(ctx, &error) && axis_db_conn_exec(conn, "RELEASE SAVEPOINT disk_card", 0, NULL, NULL, &error))
+		return;
+	g_warning("The page of volume %" G_GINT64_FORMAT " could not read its %s card: %s", volume_id, card,
+		error != NULL ? error->message : "a read failed");
+	g_clear_error(&error);
+	*failed = TRUE;
+	axis_db_conn_exec(conn, "ROLLBACK TO SAVEPOINT disk_card", 0, NULL, NULL, NULL);
+}
+
 void
 axis_web_storage_disk_read(
 	AxisWebStorage     *self,
@@ -526,6 +668,9 @@ axis_web_storage_disk_read(
 	AxisDbPool *pool = axis_storage_get_pool(self->storage);
 	AxisDbConn *conn;
 	GError *local = NULL;
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, volume_id);
+	gint64 started = g_get_monotonic_time();
+	ReadCtx ctx = { NULL, volume_id, id, roots, disk };
 
 	disk->aired = aired_day(self);
 	disk->series = g_ptr_array_new_with_free_func(disk_series_free);
@@ -534,23 +679,47 @@ axis_web_storage_disk_read(
 	disk->estimates = g_ptr_array_new_with_free_func(disk_estimate_free);
 	conn = pool != NULL ? axis_db_pool_acquire(pool, &local) : NULL;
 	if (conn == NULL) {
-		if (local == NULL)
-			g_set_error_literal(&local, G_IO_ERROR, G_IO_ERROR_NOT_INITIALIZED, "there is no database");
-		disk->error = local;
+		g_warning("The page of volume %" G_GINT64_FORMAT " has no database: %s", volume_id,
+			local != NULL ? local->message : "there is none");
+		g_clear_error(&local);
+		disk->coming_failed = disk->largest_failed = disk->save_failed = TRUE;
 		return;
 	}
-	/* One transaction, cancelled by the server when it runs out of time. */
+	ctx.conn = conn;
+	/* One transaction; each statement is cancelled by the server when it
+	 * runs out of time, and costs the card it belongs to only. */
 	if (!axis_db_conn_begin(conn, &local) ||
-	    !axis_db_conn_exec(conn, "SET LOCAL statement_timeout = '" DISK_TIMEOUT "'", 0, NULL, NULL, &local) ||
-	    !read_all(self, conn, volume_id, roots, disk, &local) ||
-	    !axis_db_conn_commit(conn, &local)) {
+	    !axis_db_conn_exec(conn, "SET LOCAL statement_timeout = '" DISK_TIMEOUT "'", 0, NULL, NULL, &local)) {
+		g_warning("The page of volume %" G_GINT64_FORMAT " could not start its reads: %s", volume_id,
+			local != NULL ? local->message : "a read failed");
+		g_clear_error(&local);
 		axis_db_conn_rollback(conn, NULL);
+		disk->coming_failed = disk->largest_failed = disk->save_failed = TRUE;
+		axis_db_pool_release(pool, conn);
+		return;
+	}
+	if (disk->tv || disk->movies)
+		guarded(&ctx, "what will add", started, &disk->coming_failed, read_coming);
+	guarded(&ctx, "largest files", started, &disk->largest_failed, read_largest_files);
+	if (disk->save)
+		guarded(&ctx, "save space", started, &disk->save_failed, read_save);
+	if (!axis_db_conn_commit(conn, &local)) {
+		g_warning("The page of volume %" G_GINT64_FORMAT " could not end its reads: %s", volume_id,
+			local != NULL ? local->message : "a read failed");
+		g_clear_error(&local);
+		axis_db_conn_rollback(conn, NULL);
+		disk->coming_failed = disk->largest_failed = disk->save_failed = TRUE;
+	}
+	if (disk->coming_failed) {
 		g_ptr_array_set_size(disk->series, 0);
+		disk->series_total = disk->missing_total = disk->to_air_total = disk->movies_wanted = 0;
+		disk->series_held = disk->episodes_held = disk->movies_held = 0;
+	}
+	if (disk->largest_failed)
 		g_ptr_array_set_size(disk->largest, 0);
+	if (disk->save_failed) {
 		g_ptr_array_set_size(disk->runs, 0);
 		g_ptr_array_set_size(disk->estimates, 0);
-		disk->series_total = disk->missing_total = disk->to_air_total = disk->movies_wanted = 0;
-		disk->error = local;
 	}
 	axis_db_pool_release(pool, conn);
 }
@@ -607,13 +776,12 @@ cell_count(gint64 n)
 	return cell_text(text);
 }
 
+/* The failure itself is logged where it happens; the viewer is shown this. */
 static HtmxNode *
-not_read(const AxisWebStorageDisk *disk)
+not_read(void)
 {
-	g_autofree gchar *text = g_strdup_printf("This could not be read just now: %s. Reload the page to try again.",
-		disk->error->message);
-
-	return axis_web_storage_text("notice notice-warning", text);
+	return axis_web_storage_text("notice notice-warning", "This could not be read just now. Reload the page to try "
+		"again.");
 }
 
 static gchar *
@@ -720,8 +888,8 @@ axis_web_storage_disk_save_card(
 
 		ADD(card, help(text));
 	}
-	if (disk->error != NULL) {
-		ADD(card, not_read(disk));
+	if (disk->save_failed) {
+		ADD(card, not_read());
 	} else {
 		if (disk->runs->len > 0) {
 			HtmxUl *list = htmx_ul_new();
@@ -777,15 +945,24 @@ axis_web_storage_disk_save_card(
 			"off."));
 	plan = g_strdup_printf("/conversions/runs/new?volume=%" G_GINT64_FORMAT, volume->id);
 	{
-		HtmxNode *link = link_to(plan, disk->error == NULL && disk->runs->len > 0 ?
+		HtmxNode *link = link_to(plan, !disk->save_failed && disk->runs->len > 0 ?
 			"Plan another conversion run for this disk" : "Plan a conversion run for this disk");
 
 		htmx_element_add_class(HTMX_ELEMENT(link), "button");
-		if (disk->error != NULL || disk->runs->len == 0)
+		if (disk->save_failed || disk->runs->len == 0)
 			htmx_element_add_class(HTMX_ELEMENT(link), "button-primary");
 		ADD(card, link);
 	}
-	ADD(card, help(disk->error == NULL && disk->runs->len > 0 ? "The plan opens with this disk's library folders "
+	if (disk->too_many_roots) {
+		g_autofree gchar *text = g_strdup_printf("This disk has more than %d movie, TV and other library folders, "
+			"and a conversion run takes at most %d. The plan opens with none of them ticked: choose the folders "
+			"to look at yourself, or plan one run for every movie or TV library folder. Nothing is converted until "
+			"you have read its list and started it.", RUN_MAX_ROOTS, RUN_MAX_ROOTS);
+
+		ADD(card, help(text));
+		return card;
+	}
+	ADD(card, help(!disk->save_failed && disk->runs->len > 0 ? "The plan opens with this disk's library folders "
 		"ticked. A new run skips the files a run that has started holds. Nothing is converted until you have read "
 		"its list and started it." : "The plan opens with this disk's library folders ticked. Nothing is converted "
 		"until you have read its list and started it."));
@@ -841,15 +1018,15 @@ axis_web_storage_disk_coming_card(
 	card = axis_web_storage_card("What will add to this disk");
 	htmx_element_set_id(HTMX_ELEMENT(card), "volume-coming");
 	if (!disk->tv && !disk->movies) {
-		ADD(card, help("Movies and TV are switched off under Modules, so Axis downloads nothing to this disk."));
+		ADD(card, help("Movies and TV are switched off under Modules, so Axis downloads no movie or episode to this disk."));
 		return card;
 	}
 	ADD(card, help("Axis puts a new episode or movie in the library folder its series or movie is set to, whatever "
 		"disk its other files are on. These are the monitored titles set to a library folder on this disk that can "
 		"still get a file. Axis does not know how big a file will be until it is downloaded, so this is a count, "
 		"not a size."));
-	if (disk->error != NULL) {
-		ADD(card, not_read(disk));
+	if (disk->coming_failed) {
+		ADD(card, not_read());
 		return card;
 	}
 	if (!axis_volume_state_is_usable(volume->state))
@@ -893,6 +1070,23 @@ axis_web_storage_disk_coming_card(
 			ADD(card, p);
 		}
 	}
+	if (disk->series_held > 0 || disk->episodes_held > 0 || disk->movies_held > 0) {
+		g_autoptr(GPtrArray) parts = g_ptr_array_new_with_free_func(g_free);
+		g_autofree gchar *list = NULL;
+		g_autofree gchar *text = NULL;
+
+		if (disk->series_held > 0)
+			g_ptr_array_add(parts, plural(disk->series_held, "series", "series"));
+		if (disk->episodes_held > 0)
+			g_ptr_array_add(parts, plural(disk->episodes_held, "episode", "episodes"));
+		if (disk->movies_held > 0)
+			g_ptr_array_add(parts, plural(disk->movies_held, "movie", "movies"));
+		g_ptr_array_add(parts, NULL);
+		list = g_strjoinv(", ", (gchar **)parts->pdata);
+		text = g_strdup_printf("Not counted, because Axis does not search for them until you start searching (they "
+			"were brought over from another app): %s.", list);
+		ADD(card, help(text));
+	}
 	return card;
 }
 
@@ -931,8 +1125,8 @@ axis_web_storage_disk_largest_card(
 		return NULL;
 	card = axis_web_storage_card("Largest files on this disk");
 	htmx_element_set_id(HTMX_ELEMENT(card), "volume-largest");
-	if (disk->error != NULL) {
-		ADD(card, not_read(disk));
+	if (disk->largest_failed) {
+		ADD(card, not_read());
 		return card;
 	}
 	if (disk->largest->len == 0) {
