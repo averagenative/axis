@@ -3170,9 +3170,9 @@ keeps_refusal(
 	const gchar        *css
 ){
 	g_autofree gchar *href = manual_href(work);
-	g_autofree gchar *before = g_strdup_printf("No single click takes it: %s %s, which only a person's own grab "
-		"replaces, and it holds no episode without a file. To replace %s, use ", keeps->kept, keeps->n_kept == 1 ?
-		"keeps its file" : "keep their files", keeps->n_kept == 1 ? "that file" : "one of those files");
+	g_autofree gchar *before = g_strdup_printf("No single click takes it: %s %s that only Grab this one replaces, and "
+		"it holds no episode without a file. To replace %s, use ", keeps->kept, keeps->n_kept == 1 ? "has a file" :
+		"have files", keeps->n_kept == 1 ? "it" : "one");
 	HtmxNode *line = css != NULL && strcmp(css, "li") == 0 ? HTMX_NODE(htmx_li_new()) : HTMX_NODE(htmx_p_new());
 	HtmxSpan *first = htmx_span_new();
 	HtmxSpan *last = htmx_span_new();
@@ -3735,8 +3735,8 @@ resolve_box(
 
 			htmx_element_add_class(HTMX_ELEMENT(line), "help");
 			htmx_node_set_text_content(HTMX_NODE(first), "No single click takes the releases the profile rejected: "
-				"each holds episodes whose files only a person's own grab replaces, and no episode without a file. To "
-				"replace one of those files, use ");
+				"each holds episodes with files that only Grab this one replaces, and no episode without a file. To "
+				"replace one, use ");
 			htmx_node_set_text_content(HTMX_NODE(last), ", then Grab this one with the tick that names the file.");
 			ADD(line, first);
 			ADD(line, link_text(href, "Manual search"));
