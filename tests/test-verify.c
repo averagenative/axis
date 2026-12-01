@@ -202,6 +202,9 @@ test_commands(void)
 	g_assert_cmpint(at, >, 0);
 	g_assert_cmpstr(decode[at + 1], ==, "2");
 	g_assert_cmpint(index_of(decode, "-xerror", 0), >, 0);
+	/* Every line said, none folded into "Last message repeated". */
+	g_assert_cmpint(index_of(decode, "repeat+error", 0), >, 0);
+	g_assert_cmpint(index_of(point, "repeat+error", 0), <, 0);
 	g_assert_cmpint(index_of(decode, "streamhash", 0), >, 0);
 	g_assert_cmpint(index_of(decode, "aac_adtstoasc", 0), >, 0);
 	/* The comparison: two inputs of two threads each, and the graph's. */
@@ -387,6 +390,217 @@ test_judges(void)
 	g_assert_cmpstr(detail, ==, "The movie's length is not known: no points to compare at.");
 	g_clear_pointer(&detail, g_free);
 	plan_clear(&p);
+}
+
+/* ── The null muxer's equal timestamps ──────────────────────────── */
+
+#define EQ_HEAD "[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically increasing dts to muxer in stream "
+
+static gboolean
+equal_line(const gchar *line)
+{
+	return axis_verify_equal_dts_line(line, strlen(line));
+}
+
+/* A decode run that said @text (each line ended), counted as the
+ * measurement counts it. */
+static void
+said_run(
+	AxisVerifyRun *run,
+	const gchar   *text
+){
+	g_autofree gchar *others = NULL;
+
+	axis_verify_run_clear(run);
+	run->status = AXIS_PROBE_RUN_OK;
+	run->error_bytes = strlen(text);
+	axis_verify_errors_classify((const guint8 *)text, strlen(text), AXIS_VERIFY_ERROR_CAP, &run->equal_dts,
+		&run->other_bytes, &others);
+	run->said = g_strdup(run->equal_dts > 0 && others != NULL ? others : text);
+	g_strstrip(run->said);
+}
+
+/* Spec (import, dvd-disc-folders): only the null muxer's complaint about a
+ * timestamp equal to the one before, read whole and strictly, is a line the
+ * DVD title's decode check may excuse; a timestamp that goes back, any other
+ * line, a line cut short, or standard error that was cut is not. */
+static void
+test_equal_dts(void)
+{
+	g_autoptr(AxisVerifyEvidence) e = axis_verify_evidence_new();
+	g_autofree gchar *detail = NULL;
+	g_autofree gchar *others = NULL;
+	g_autoptr(GString) many = g_string_new(NULL);
+	guint64 other = 0;
+	guint equal = 0;
+	guint i;
+
+	/* The lines a decode of a joined title made (made-up addresses). */
+	g_assert_true(equal_line(EQ_HEAD "1: 63621120 >= 63621120"));
+	g_assert_true(equal_line(EQ_HEAD "0: 39725 >= 39725"));
+	g_assert_true(equal_line(EQ_HEAD "0: 0 >= 0"));
+	g_assert_true(equal_line(EQ_HEAD "3: -3003 >= -3003"));
+	g_assert_true(equal_line(EQ_HEAD "511: 9223372036854775807 >= 9223372036854775807"));
+	g_assert_true(equal_line(EQ_HEAD "2: -9223372036854775808 >= -9223372036854775808"));
+	g_assert_true(equal_line("[null @ 0x1] Application provided invalid, non monotonically increasing dts to muxer in "
+		"stream 0: 7 >= 7"));
+	g_assert_cmpuint(strlen("[null @ 0x0] Application provided invalid, non monotonically increasing dts to muxer in "
+		"stream 0: 0 >= 0\n"), ==, AXIS_VERIFY_EQUAL_DTS_LINE_MIN);
+	/* A timestamp that goes back, one that goes forward, none. */
+	g_assert_false(equal_line(EQ_HEAD "0: 119 >= 118"));
+	g_assert_false(equal_line(EQ_HEAD "0: 118 >= 119"));
+	g_assert_false(equal_line(EQ_HEAD "1: 5 >= NOPTS"));
+	g_assert_false(equal_line(EQ_HEAD "1: NOPTS >= NOPTS"));
+	/* Numbers not as ffmpeg writes them, or past 64 bits. */
+	g_assert_false(equal_line(EQ_HEAD "1: 05 >= 05"));
+	g_assert_false(equal_line(EQ_HEAD "1: 05 >= 5"));
+	g_assert_false(equal_line(EQ_HEAD "1: +5 >= +5"));
+	g_assert_false(equal_line(EQ_HEAD "1: -0 >= -0"));
+	g_assert_false(equal_line(EQ_HEAD "1: 9223372036854775808 >= 9223372036854775808"));
+	g_assert_false(equal_line(EQ_HEAD "1: 18446744073709551621 >= 5"));
+	g_assert_false(equal_line(EQ_HEAD "1: 99999999999999999999 >= 99999999999999999999"));
+	g_assert_false(equal_line(EQ_HEAD "01: 5 >= 5"));
+	g_assert_false(equal_line(EQ_HEAD "512: 5 >= 5"));
+	g_assert_false(equal_line(EQ_HEAD ": 5 >= 5"));
+	/* Anything around it, another muxer, another sentence. */
+	g_assert_false(equal_line(EQ_HEAD "1: 5 >= 5 "));
+	g_assert_false(equal_line(EQ_HEAD "1: 5 >= 5\r"));
+	g_assert_false(equal_line(" " EQ_HEAD "1: 5 >= 5"));
+	g_assert_false(equal_line("[error] " EQ_HEAD "1: 5 >= 5"));
+	g_assert_false(equal_line(EQ_HEAD "1: 5 >= 5" EQ_HEAD "1: 5 >= 5"));
+	g_assert_false(equal_line("[matroska @ 0x55d0c0ffee00] Application provided invalid, non monotonically increasing "
+		"dts to muxer in stream 1: 5 >= 5"));
+	g_assert_false(equal_line("[out#0/null @ 0x55d0c0ffee00] Application provided invalid, non monotonically "
+		"increasing dts to muxer in stream 1: 5 >= 5"));
+	g_assert_false(equal_line("[null @ 0x55D0C0FFEE00] Application provided invalid, non monotonically increasing dts "
+		"to muxer in stream 1: 5 >= 5"));
+	g_assert_false(equal_line("[null @ 0x] Application provided invalid, non monotonically increasing dts to muxer in "
+		"stream 1: 5 >= 5"));
+	g_assert_false(equal_line("[null @ 0x55d0c0ffee000000a] Application provided invalid, non monotonically increasing "
+		"dts to muxer in stream 1: 5 >= 5"));
+	g_assert_false(equal_line("[null @ (nil)] Application provided invalid, non monotonically increasing dts to muxer "
+		"in stream 1: 5 >= 5"));
+	g_assert_false(equal_line("    Last message repeated 1 times"));
+	g_assert_false(equal_line("[mpeg2video @ 0x55d0c0ffee00] ac-tex damaged at 12 20"));
+	g_assert_false(equal_line(""));
+	g_assert_false(axis_verify_equal_dts_line(EQ_HEAD "1: 5 >= 5", strlen(EQ_HEAD "1: 5 >= 5") - 1));
+	{
+		/* A NUL inside the line. */
+		gchar line[] = EQ_HEAD "1: 5 >= 5";
+
+		line[3] = '\0';
+		g_assert_false(axis_verify_equal_dts_line(line, sizeof(line) - 1));
+	}
+
+#define CLASSIFY(text, cap) do { \
+		g_clear_pointer(&others, g_free); \
+		axis_verify_errors_classify((const guint8 *)(text), strlen(text), (cap), &equal, &other, &others); \
+	} while (0)
+	CLASSIFY(EQ_HEAD "1: 5 >= 5\n" EQ_HEAD "0: 7 >= 7\n", AXIS_VERIFY_ERROR_CAP);
+	g_assert_cmpuint(equal, ==, 2);
+	g_assert_cmpuint(other, ==, 0);
+	g_assert_null(others);
+	/* A timestamp that goes back is the rest, and only the rest is said. */
+	CLASSIFY(EQ_HEAD "1: 5 >= 5\n" EQ_HEAD "0: 119 >= 118\n", AXIS_VERIFY_ERROR_CAP);
+	g_assert_cmpuint(equal, ==, 1);
+	g_assert_cmpuint(other, ==, strlen(EQ_HEAD "0: 119 >= 118\n"));
+	g_assert_cmpstr(others, ==, EQ_HEAD "0: 119 >= 118\n");
+	/* ffmpeg's folding of a repeated line is not taken (the decode asks for
+	 * every line). */
+	CLASSIFY(EQ_HEAD "1: 5 >= 5\n    Last message repeated 1 times\n", AXIS_VERIFY_ERROR_CAP);
+	g_assert_cmpuint(equal, ==, 1);
+	g_assert_cmpuint(other, ==, strlen("    Last message repeated 1 times\n"));
+	/* A last line without its newline was cut short. */
+	CLASSIFY(EQ_HEAD "1: 5 >= 5\n" EQ_HEAD "1: 6 >= 6", AXIS_VERIFY_ERROR_CAP);
+	g_assert_cmpuint(equal, ==, 1);
+	g_assert_cmpuint(other, ==, strlen(EQ_HEAD "1: 6 >= 6"));
+	/* Standard error as long as the cap: cut, nothing explained. */
+	CLASSIFY(EQ_HEAD "1: 5 >= 5\n" EQ_HEAD "0: 7 >= 7\n", strlen(EQ_HEAD "1: 5 >= 5\n" EQ_HEAD "0: 7 >= 7\n"));
+	g_assert_cmpuint(equal, ==, 0);
+	g_assert_cmpuint(other, ==, strlen(EQ_HEAD "1: 5 >= 5\n" EQ_HEAD "0: 7 >= 7\n"));
+	g_assert_null(others);
+	CLASSIFY("", AXIS_VERIFY_ERROR_CAP);
+	g_assert_cmpuint(equal, ==, 0);
+	g_assert_cmpuint(other, ==, 0);
+	CLASSIFY("\n", AXIS_VERIFY_ERROR_CAP);
+	g_assert_cmpuint(equal, ==, 0);
+	g_assert_cmpuint(other, ==, 1);
+#undef CLASSIFY
+
+	/* The judge: such lines alone, up to the bound, pass and are counted. */
+	e->decoded = TRUE;
+	said_run(&e->decode, EQ_HEAD "1: 63621120 >= 63621120\n" EQ_HEAD "1: 63621120 >= 63621120\n"
+		EQ_HEAD "0: 39725 >= 39725\n");
+	g_assert_cmpuint(e->decode.equal_dts, ==, 3);
+	g_assert_true(axis_verify_judge_decode(e, 64, &detail));
+	g_assert_cmpstr(detail, ==, "The picture and every sound track decode from start to end without an error. ffmpeg "
+		"said 3 times that a decoded frame has the same timestamp as the one before it, which happens where two pieces "
+		"of a title are joined; up to 64 times are allowed.");
+	g_clear_pointer(&detail, g_free);
+	/* A conversion's check 5 allows none, with the sentence it always wrote. */
+	g_assert_false(axis_verify_judge_whole(e, &detail));
+	g_assert_true(g_str_has_prefix(detail, "A complete decode of the picture and the sound did not end cleanly: "
+		"[null @ 0x55d0c0ffee00] Application provided invalid"));
+	g_clear_pointer(&detail, g_free);
+	g_assert_false(axis_verify_judge_decode(e, 0, &detail));
+	g_clear_pointer(&detail, g_free);
+	said_run(&e->decode, EQ_HEAD "1: 5 >= 5\n");
+	g_assert_true(axis_verify_judge_decode(e, 64, &detail));
+	g_assert_nonnull(strstr(detail, "said once that"));
+	g_clear_pointer(&detail, g_free);
+
+	/* A timestamp that goes back fails, and is what the sentence says. */
+	said_run(&e->decode, EQ_HEAD "1: 5 >= 5\n" EQ_HEAD "1: 5 >= 5\n" EQ_HEAD "0: 119 >= 118\n");
+	g_assert_false(axis_verify_judge_decode(e, 64, &detail));
+	g_assert_cmpstr(detail, ==, "A complete decode of the picture and the sound did not end cleanly: " EQ_HEAD "0: 119 "
+		">= 118 (It also said 2 times that a decoded frame has the same timestamp as the one before it, which alone is "
+		"allowed up to 64 times.)");
+	g_clear_pointer(&detail, g_free);
+	/* So does any other line. */
+	said_run(&e->decode, EQ_HEAD "1: 5 >= 5\n[mpeg2video @ 0x55d0c0ffee00] ac-tex damaged at 12 20\n");
+	g_assert_false(axis_verify_judge_decode(e, 64, &detail));
+	g_assert_nonnull(strstr(detail, "ac-tex damaged"));
+	g_clear_pointer(&detail, g_free);
+	said_run(&e->decode, "[mpeg2video @ 0x55d0c0ffee00] ac-tex damaged at 12 20\n");
+	g_assert_false(axis_verify_judge_decode(e, 64, &detail));
+	g_assert_cmpstr(detail, ==, "A complete decode of the picture and the sound did not end cleanly: [mpeg2video @ "
+		"0x55d0c0ffee00] ac-tex damaged at 12 20");
+	g_clear_pointer(&detail, g_free);
+
+	/* More than the bound fails; the bound itself passes. */
+	for (i = 0; i < 65; i++)
+		g_string_append_printf(many, EQ_HEAD "%u: %u >= %u\n", i % 2, 1000 + i, 1000 + i);
+	said_run(&e->decode, many->str);
+	g_assert_cmpuint(e->decode.equal_dts, ==, 65);
+	g_assert_cmpuint(e->decode.other_bytes, ==, 0);
+	g_assert_false(axis_verify_judge_decode(e, 64, &detail));
+	g_assert_true(g_str_has_prefix(detail, "A complete decode of the picture and the sound did not end cleanly: it said "
+		"65 times that a decoded frame has the same timestamp as the one before it, more than the 64 times allowed ("));
+	g_clear_pointer(&detail, g_free);
+	g_assert_true(axis_verify_judge_decode(e, 65, &detail));
+	g_clear_pointer(&detail, g_free);
+
+	/* Standard error that was cut fails, whatever count came with it. */
+	e->decode.error_bytes = AXIS_VERIFY_ERROR_CAP;
+	g_assert_false(axis_verify_judge_decode(e, 100, &detail));
+	g_assert_nonnull(strstr(detail, "more on its standard error than the 16 KiB Axis keeps"));
+	g_clear_pointer(&detail, g_free);
+	/* So does a run that did not end well, and a count that leaves bytes
+	 * unexplained (one made before the decode counted them). */
+	said_run(&e->decode, EQ_HEAD "1: 5 >= 5\n");
+	e->decode.status = AXIS_PROBE_RUN_EXITED;
+	e->decode.code = 1;
+	g_assert_false(axis_verify_judge_decode(e, 64, &detail));
+	g_clear_pointer(&detail, g_free);
+	said_run(&e->decode, EQ_HEAD "1: 5 >= 5\n");
+	e->decode.equal_dts = 0;
+	e->decode.other_bytes = e->decode.error_bytes;
+	g_assert_false(axis_verify_judge_decode(e, 64, &detail));
+	g_clear_pointer(&detail, g_free);
+	/* Nothing said passes as always. */
+	axis_verify_run_clear(&e->decode);
+	g_assert_true(axis_verify_judge_decode(e, 64, &detail));
+	g_assert_cmpstr(detail, ==, "The picture and every sound track decode from start to end without an error.");
 }
 
 /* Spec (worker-protocol): a worker's measurements must fit the plan it was
@@ -770,6 +984,7 @@ main(int argc, char **argv)
 	g_test_add_func("/verify/plan", test_plan);
 	g_test_add_func("/verify/commands", test_commands);
 	g_test_add_func("/verify/judges", test_judges);
+	g_test_add_func("/verify/equal-dts", test_equal_dts);
 	g_test_add_func("/verify/fits", test_fits);
 	g_test_add_func("/verify/protocol", test_protocol);
 	g_test_add_func("/verify/whole-digest", test_whole_digest);
