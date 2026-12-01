@@ -1094,6 +1094,19 @@ server that stopped under the load of a conversion from starting that load
 again by itself. Downloads, imports, and scans go on. To turn the hold off,
 set `convert.wait_after_start` to off.
 
+### Upgrade order
+
+When you update Axis, update the server first, then its workers. A server
+reads what a worker of an earlier release reports. A worker of a later
+release can report what an earlier server does not read, and that server
+refuses the whole result. For example, a worker that counts the frames of
+a DVD title that have the same timestamp as the frame before sends a
+result that an earlier server refuses. The worker removes the file it made,
+and the title fails when the job's lease runs out, not with the check
+that would explain it. The worker's log says that the server may be of an
+earlier release. This server's own worker is always of the server's
+release.
+
 ## The helper programs' sandbox
 
 Axis runs ffprobe on every file it finds, ffmpeg for checks and
