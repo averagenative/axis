@@ -1076,6 +1076,97 @@ test_standing_on_runs(Fixture *fx, gconstpointer data)
 #define ADD(path, func) \
 	g_test_add(path, Fixture, NULL, fixture_setup, func, fixture_teardown)
 
+/*
+ * profile-wait-then-settle: 0096 (a provisional number) on a database with a
+ * film, monitored and not.  Neither row is written: their wanted_at is NULL,
+ * which reads as when they were added.  From then on a row written has it,
+ * switching monitoring on stamps it and switching it on again when it is on
+ * does not, and a search may end "waiting" and nothing that is not an
+ * outcome.
+ */
+static void
+test_profile_wait_on_rows(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GDir) dir = NULL;
+	g_autoptr(GPtrArray) files = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) keep = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GArray) before = g_array_new(FALSE, TRUE, sizeof(AxisDbMigration));
+	const gchar *entry;
+	gboolean found = FALSE;
+	guint i;
+
+	if (fx->db == NULL)
+		return;
+
+	dir = g_dir_open(AXIS_MIGRATION_DIR, 0, &error);
+	g_assert_no_error(error);
+	while ((entry = g_dir_read_name(dir)) != NULL)
+		g_ptr_array_add(files, g_strdup(entry));
+	g_ptr_array_sort_values(files, (GCompareFunc)strcmp);
+	/* Every migration before it, as an older daemon applied them. */
+	for (i = 0; i < files->len; i++) {
+		const gchar *file = g_ptr_array_index(files, i);
+		g_autofree gchar *path = g_build_filename(AXIS_MIGRATION_DIR, file, NULL);
+		AxisDbMigration migration;
+		gchar *contents = NULL;
+		gchar *name = NULL;
+		guint version = 0;
+
+		g_assert_true(axis_db_migration_parse_filename(file, &version, &name));
+		g_ptr_array_add(keep, name);
+		if (g_strcmp0(name, "profile_wait") == 0) {
+			found = TRUE;
+			break;
+		}
+		g_assert_true(g_file_get_contents(path, &contents, NULL, &error));
+		g_ptr_array_add(keep, contents);
+		memset(&migration, 0, sizeof(migration));
+		migration.version = version;
+		migration.name = name;
+		migration.sql = contents;
+		migration.no_transaction = axis_db_migration_has_no_transaction_marker(contents);
+		g_array_append_val(before, migration);
+	}
+	g_assert_true(found);
+	g_assert_true(axis_db_migrate_with(fx->pool, (const AxisDbMigration *)before->data, before->len, &error));
+	g_assert_no_error(error);
+	axis_test_db_exec(fx->db, "INSERT INTO meta_title (kind, provider, provider_id, title) VALUES"
+		" ('film', 'tmdb', '7001', 'Paper Lantern'), ('film', 'tmdb', '7002', 'The Long Lantern')");
+	axis_test_db_exec(fx->db, "INSERT INTO movie (title_id, quality_profile_id, monitored, added_at)"
+		" SELECT t.id, (SELECT id FROM quality_profile WHERE slug = 'balanced'), t.provider_id = '7001',"
+		" now() - interval '30 days' FROM meta_title t");
+
+	g_assert_true(axis_db_migrate(fx->pool, &error));
+	g_assert_no_error(error);
+	assert_query(fx, "SELECT count(*) FROM movie WHERE wanted_at IS NULL", "2");
+	assert_query(fx, "SELECT count(*) FROM movie WHERE coalesce(wanted_at, added_at) < now() - interval '29 days'", "2");
+	/* Switched on: stamped; on again when on: as it was. */
+	axis_test_db_exec(fx->db, "UPDATE movie SET monitored = true");
+	assert_query(fx, "SELECT string_agg(t.provider_id || ' ' || (m.wanted_at IS NOT NULL AND m.wanted_at > now() -"
+		" interval '1 minute'), ', ' ORDER BY t.provider_id) FROM movie m JOIN meta_title t ON t.id = m.title_id",
+		"7001 false, 7002 true");
+	/* A row written from now on has it. */
+	axis_test_db_exec(fx->db, "INSERT INTO meta_title (kind, provider, provider_id, title) VALUES"
+		" ('film', 'tmdb', '7003', 'Lantern Three')");
+	axis_test_db_exec(fx->db, "INSERT INTO movie (title_id, quality_profile_id) SELECT id, (SELECT id FROM"
+		" quality_profile WHERE slug = 'balanced') FROM meta_title WHERE provider_id = '7003'");
+	assert_query(fx, "SELECT count(*) FROM movie WHERE wanted_at IS NOT NULL", "2");
+	/* The outcome "waiting", and still nothing else. */
+	axis_test_db_exec(fx->db, "INSERT INTO movie_search (movie_id, cause, finished_at, outcome) SELECT min(id),"
+		" 'scheduled', now(), 'waiting' FROM movie");
+	{
+		g_autoptr(GError) local = NULL;
+
+		g_assert_false(axis_db_pool_exec(fx->pool, "INSERT INTO movie_search (movie_id, cause, finished_at, outcome)"
+			" SELECT min(id), 'scheduled', now(), 'patient' FROM movie", 0, NULL, NULL, &local));
+		g_assert_nonnull(local);
+		g_assert_nonnull(strstr(local->message, "movie_search_outcome"));
+	}
+	assert_lock_free(fx);
+	g_assert_cmpuint(axis_db_pool_get_n_in_use(fx->pool), ==, 0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1099,6 +1190,7 @@ main(int argc, char **argv)
 	ADD("/db/migrate/requests-on-accounts", test_requests_on_accounts);
 	ADD("/db/migrate/run-orders-on-runs", test_run_orders_on_runs);
 	ADD("/db/migrate/standing-on-runs", test_standing_on_runs);
+	ADD("/db/migrate/profile-wait-on-rows", test_profile_wait_on_rows);
 
 	return g_test_run();
 }

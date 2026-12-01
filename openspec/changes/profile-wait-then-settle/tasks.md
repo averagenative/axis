@@ -14,7 +14,7 @@
 
 ## 3. The database
 
-- [x] 3.1 Migration 0096 (provisional number): `movie.wanted_at`, `series_episode.wanted_at`, the trigger that stamps them when monitoring is switched on, and the outcome "waiting"; the schema manifest.
+- [x] 3.1 Migration 0096 (provisional number): `movie.wanted_at`, `series_episode.wanted_at`, the trigger that stamps them when monitoring is switched on, and the outcome "waiting"; the schema manifest (`/db/migrate/profile-wait-on-rows`: rows from before keep NULL and read as added; a row written after has it; on again when on stamps nothing).
 
 ## 4. The search
 
