@@ -2613,6 +2613,92 @@ test_air_delay(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* ── Waiting for a better quality, then settling ──────────────── */
+
+/*
+ * Spec: Wait for a better quality, then settle, for an episode.  A profile
+ * of 2160p at once, 1080p after 14 days, 720p after 45: ten days after the
+ * episode became wanted (long after it aired), its 1080p and 720p releases
+ * are rejected with the day each is accepted from, nothing is grabbed, the
+ * episode is wanted and says what it waits for, and its next search is the
+ * first step's moment rather than the week its floor says; fifteen days in,
+ * the 1080p is grabbed and the 720p still waits.  Its monitoring switched
+ * off and on starts the wait over.
+ */
+static void
+test_wait_episode(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = {
+		{ STORM_HDTV, 900000000 },
+		{ STORM_WEBDL, 1500000000 }
+	};
+	g_autoptr(GError) error = NULL;
+	gint64 series = add_series(fx);
+	gint64 storm = episode_id(fx, series, 2, 2);
+	gint64 other = episode_id(fx, series, 2, 1);
+	AxisAcquireSearchReport report;
+	AxisQualityProfile p;
+	g_autofree gchar *text = NULL;
+
+	/* The module's clock is the database's here: the waits count from rows
+	 * written by now(). */
+	axis_tv_set_clock(fx->tv, g_get_real_time());
+	axis_quality_profile_init(&p);
+	p.allowed[0] = AXIS_QUALITY_WEBDL_2160P;
+	p.allowed[1] = AXIS_QUALITY_WEBDL_1080P;
+	p.tier[1] = 1;
+	p.allowed[2] = AXIS_QUALITY_HDTV_720P;
+	p.tier[2] = 2;
+	p.n_allowed = 3;
+	p.cutoff = AXIS_QUALITY_WEBDL_2160P;
+	p.wait_days[1] = 14;
+	p.wait_days[2] = 45;
+	g_assert_true(axis_quality_profile_check(&p, NULL));
+	text = axis_quality_profile_canonical(&p);
+	/* (A profile of a person's own is custom_ and its id.) */
+	exec(fx, "WITH n AS (SELECT nextval(pg_get_serial_sequence('quality_profile', 'id')) AS id)"
+		" INSERT INTO quality_profile (id, slug, name, built_in, format, definition) OVERRIDING SYSTEM VALUE"
+		" SELECT id, 'custom_' || id, 'Wait for 4K', false, 1, '%s' FROM n", text);
+	exec(fx, "UPDATE series SET quality_profile_id = (SELECT id FROM quality_profile WHERE name = 'Wait for 4K')"
+		" WHERE id = %" G_GINT64_FORMAT, series);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	exec(fx, "UPDATE series_episode SET wanted_at = now() - interval '10 days', search_floor_s = 604800 WHERE id = %"
+		G_GINT64_FORMAT, storm);
+
+	g_assert_true(axis_tv_run_search(fx->tv, series, AXIS_TV_SCOPE_EPISODE, storm, "scheduled", "root", NULL, &report,
+		&error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(report.outcome, ==, "waiting");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_reason(fx, STORM_WEBDL, "wait");
+	assert_reason(fx, STORM_HDTV, "wait");
+	assert_qf(fx, "1", "SELECT count(*) FROM series_candidate WHERE name = '" STORM_WEBDL "' AND reasons::text LIKE"
+		" '%%this profile waits 14 days for 2160p first%%'");
+	assert_qf(fx, "t", "SELECT abs(extract(epoch FROM next_search_at - (wanted_at + interval '14 days'))) < 1"
+		" FROM series_episode WHERE id = %" G_GINT64_FORMAT, storm);
+	assert_qf(fx, "604800", "SELECT search_floor_s FROM series_episode WHERE id = %" G_GINT64_FORMAT, storm);
+	assert_ep(fx, series, 2, 2, AXIS_TV_WANTED, "Waiting for 2160p: 1080p is accepted from ");
+
+	/* Fifteen days in: the 1080p, and not the 720p that still waits. */
+	exec(fx, "UPDATE series_episode SET wanted_at = now() - interval '15 days' WHERE id = %" G_GINT64_FORMAT, storm);
+	g_assert_true(axis_tv_run_search(fx->tv, series, AXIS_TV_SCOPE_EPISODE, storm, "scheduled", "root", NULL, &report,
+		&error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	assert_qf(fx, STORM_WEBDL, "SELECT release_name FROM series_grab");
+	assert_reason(fx, STORM_HDTV, "wait");
+
+	/* Switched off and on: wanted from now; on when already on: as it was. */
+	exec(fx, "UPDATE series_episode SET wanted_at = now() - interval '20 days' WHERE id = %" G_GINT64_FORMAT, other);
+	exec(fx, "UPDATE series_episode SET monitored = true WHERE id = %" G_GINT64_FORMAT, other);
+	assert_qf(fx, "t", "SELECT wanted_at < now() - interval '19 days' FROM series_episode WHERE id = %" G_GINT64_FORMAT,
+		other);
+	exec(fx, "UPDATE series_episode SET monitored = false WHERE id = %" G_GINT64_FORMAT, other);
+	exec(fx, "UPDATE series_episode SET monitored = true WHERE id = %" G_GINT64_FORMAT, other);
+	assert_qf(fx, "t", "SELECT wanted_at > now() - interval '1 minute' FROM series_episode WHERE id = %" G_GINT64_FORMAT,
+		other);
+}
+
 /* ── 3.4 A failed grab ──────────────────────────────────────────── */
 
 static void
@@ -7043,6 +7129,7 @@ main(int argc, char **argv)
 	ADD("/tv/same-name", test_same_name);
 	ADD("/tv/same-name-identifier", test_same_name_identifier);
 	ADD("/tv/air-delay", test_air_delay);
+	ADD("/tv/wait/episode", test_wait_episode);
 	ADD("/tv/failure", test_failure);
 	ADD("/tv/import/extra", test_import_extra);
 	ADD("/tv/import/blocked", test_import_blocked);

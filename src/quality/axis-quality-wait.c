@@ -178,7 +178,8 @@ axis_quality_waits_text(
 	if (waits == NULL || since_us <= 0 || !axis_quality_waits_any(waits))
 		return NULL;
 	tiers = n_tiers(waits);
-	while (open < tiers && since_us + (gint64)waits->days[open] * DAY_US <= now_us)
+	/* What waits no days is taken at once, whenever the wait started. */
+	while (open < tiers && (waits->days[open] <= 0 || since_us + (gint64)waits->days[open] * DAY_US <= now_us))
 		open++;
 	if (open >= tiers)
 		return NULL;

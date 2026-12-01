@@ -2090,6 +2090,13 @@ test_wait_steps(void)
 	done = axis_quality_waits_text(&waits, WAIT_SINCE, WAIT_SINCE + 45 * DAY_US);
 	g_assert_null(done);
 	g_assert_null(axis_quality_waits_text(&waits, 0, WAIT_SINCE));
+	/* A start ahead of now (a clock behind): the first step is taken at
+	 * once all the same, as the decision takes it. */
+	{
+		g_autofree gchar *ahead = axis_quality_waits_text(&waits, WAIT_SINCE, WAIT_SINCE - DAY_US);
+
+		g_assert_cmpstr(ahead, ==, "Waiting for 2160p: 1080p is accepted from 2027-01-15, 720p from 2027-02-15.");
+	}
 	g_assert_null(axis_quality_waits_text(&nothing, WAIT_SINCE, WAIT_SINCE));
 
 	/* The profile in words. */

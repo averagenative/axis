@@ -3023,11 +3023,177 @@ test_replace_stray(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(n_adds(fx), ==, 2);
 }
 
+/* ── Waiting for a better quality, then settling ──────────────── */
+
+/* A profile of the film's own that takes BluRay 2160p at once, BluRay 1080p
+ * after 14 days and WEB-DL 1080p after 45, set as @movie's. */
+static void
+set_waiting_profile(
+	Fixture *fx,
+	gint64   movie
+){
+	AxisQualityProfile p;
+	g_autofree gchar *text = NULL;
+
+	axis_quality_profile_init(&p);
+	p.allowed[0] = AXIS_QUALITY_BLURAY_2160P;
+	p.allowed[1] = AXIS_QUALITY_BLURAY_1080P;
+	p.tier[1] = 1;
+	p.allowed[2] = AXIS_QUALITY_WEBDL_1080P;
+	p.tier[2] = 2;
+	p.n_allowed = 3;
+	p.cutoff = AXIS_QUALITY_BLURAY_2160P;
+	p.wait_days[1] = 14;
+	p.wait_days[2] = 45;
+	g_assert_true(axis_quality_profile_check(&p, NULL));
+	text = axis_quality_profile_canonical(&p);
+	/* (A profile of a person's own is custom_ and its id.) */
+	exec(fx, "WITH n AS (SELECT nextval(pg_get_serial_sequence('quality_profile', 'id')) AS id)"
+		" INSERT INTO quality_profile (id, slug, name, built_in, format, definition) OVERRIDING SYSTEM VALUE"
+		" SELECT id, 'custom_' || id, 'Wait for 4K', false, 1, '%s' FROM n", text);
+	exec(fx, "UPDATE movie SET quality_profile_id = (SELECT id FROM quality_profile WHERE name = 'Wait for 4K')"
+		" WHERE id = %" G_GINT64_FORMAT, movie);
+}
+
+/*
+ * Spec: Wait for a better quality, then settle.  Before a step is over, its
+ * releases are rejected with the day they are accepted from, nothing is
+ * grabbed, and the film is wanted (not one that needs attention); its next
+ * search is the step's moment however far the floor had grown, and never
+ * sooner than the floor otherwise; once the step is over, the next search
+ * takes what it accepts, and only that.
+ */
+static void
+test_wait_then_settle(Fixture *fx, gconstpointer data)
+{
+	static const Rel hd[] = {
+		{ WEBDL, "usenet", 6000000000, MAZEWORK_IMDB, NULL },
+		{ BLURAY, "usenet", 12000000000, MAZEWORK_IMDB, NULL }
+	};
+	gint64 movie = add_film(fx, "101");
+	AxisMovieSearchReport report;
+	g_autofree gchar *reasons = NULL;
+	g_autofree gchar *outcome_text = NULL;
+
+	set_waiting_profile(fx, movie);
+	set_releases(fx, hd, G_N_ELEMENTS(hd));
+	/* Wanted ten days ago (released long before); the floor at its
+	 * maximum, as after weeks of searches that found nothing. */
+	exec(fx, "UPDATE movie SET wanted_at = now() - interval '10 days', search_floor_s = 604800 WHERE id = %"
+		G_GINT64_FORMAT, movie);
+	report = search(fx, movie, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "waiting");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_q(fx, "0", "SELECT count(*) FROM movie_grab");
+	reasons = q(fx, "SELECT reasons::text FROM movie_candidate WHERE name = '%s'", BLURAY);
+	assert_contains(reasons, "\"wait\"");
+	assert_contains(reasons, "this profile waits 14 days for 2160p first");
+	g_free(reasons);
+	reasons = q(fx, "SELECT reasons::text FROM movie_candidate WHERE name = '%s'", WEBDL);
+	assert_contains(reasons, "this profile waits 45 days for 2160p or BluRay 1080p first");
+	outcome_text = q(fx, "SELECT outcome_text FROM movie_search ORDER BY id DESC LIMIT 1");
+	assert_contains(outcome_text, "waits for a better quality before it takes the others: 2 are accepted from");
+	/* Searched again when the first step is over, four days on, not after
+	 * the week the floor says; the floor kept at its maximum. */
+	assert_qf(fx, "t", "SELECT abs(extract(epoch FROM next_search_at - (wanted_at + interval '14 days'))) < 1"
+		" FROM movie WHERE id = %" G_GINT64_FORMAT, movie);
+	assert_qf(fx, "604800", "SELECT search_floor_s FROM movie WHERE id = %" G_GINT64_FORMAT, movie);
+	/* Wanted, and says what it waits for and from when. */
+	assert_state(fx, movie, AXIS_MOVIE_WANTED, "Waiting for 2160p: BluRay 1080p is accepted from ");
+	assert_state(fx, movie, AXIS_MOVIE_WANTED, ", WEB-DL 1080p from ");
+
+	/* Never sooner than the floor: with a floor of 6 hours, 6 hours. */
+	exec(fx, "UPDATE movie SET search_floor_s = 21600 WHERE id = %" G_GINT64_FORMAT, movie);
+	g_assert_cmpstr(search(fx, movie, "scheduled").outcome, ==, "waiting");
+	assert_qf(fx, "t", "SELECT next_search_at BETWEEN now() + interval '5 hours 59 minutes' AND"
+		" now() + interval '6 hours 1 minute' FROM movie WHERE id = %" G_GINT64_FORMAT, movie);
+	assert_qf(fx, "43200", "SELECT search_floor_s FROM movie WHERE id = %" G_GINT64_FORMAT, movie);
+
+	/* A person's look moves no schedule, and lists them with the reason. */
+	exec(fx, "UPDATE movie SET next_search_at = now() + interval '2 days' WHERE id = %" G_GINT64_FORMAT, movie);
+	g_assert_cmpstr(search(fx, movie, "list").outcome, ==, "listed");
+	assert_qf(fx, "t", "SELECT next_search_at > now() + interval '1 day' FROM movie WHERE id = %" G_GINT64_FORMAT,
+		movie);
+	g_free(reasons);
+	reasons = q(fx, "SELECT reasons::text FROM movie_candidate WHERE name = '%s' ORDER BY id DESC LIMIT 1", BLURAY);
+	assert_contains(reasons, "this profile waits 14 days for 2160p first");
+
+	/* Fifteen days in: the first step is over, and BluRay 1080p is taken;
+	 * the WEB-DL still waits. */
+	exec(fx, "UPDATE movie SET wanted_at = now() - interval '15 days' WHERE id = %" G_GINT64_FORMAT, movie);
+	report = search(fx, movie, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	{
+		g_autofree gchar *name = grabbed_name(fx, movie);
+
+		g_assert_cmpstr(name, ==, BLURAY);
+	}
+	g_free(reasons);
+	reasons = q(fx, "SELECT reasons::text FROM movie_candidate WHERE name = '%s' ORDER BY id DESC LIMIT 1", WEBDL);
+	assert_contains(reasons, "this profile waits 45 days");
+}
+
+/*
+ * The wait counts from the later of when the film became wanted and when it
+ * is out: switched off and on again, it starts over.
+ */
+static void
+test_wait_start(Fixture *fx, gconstpointer data)
+{
+	static const Rel hd[] = {
+		{ BLURAY, "usenet", 12000000000, MAZEWORK_IMDB, NULL }
+	};
+	gint64 movie = add_film(fx, "101");
+
+	set_waiting_profile(fx, movie);
+	set_releases(fx, hd, G_N_ELEMENTS(hd));
+	/* Wanted 20 days ago, then switched off and on: wanted from now. */
+	exec(fx, "UPDATE movie SET wanted_at = now() - interval '20 days' WHERE id = %" G_GINT64_FORMAT, movie);
+	exec(fx, "UPDATE movie SET monitored = false WHERE id = %" G_GINT64_FORMAT, movie);
+	assert_qf(fx, "t", "SELECT wanted_at < now() - interval '19 days' FROM movie WHERE id = %" G_GINT64_FORMAT, movie);
+	exec(fx, "UPDATE movie SET monitored = true WHERE id = %" G_GINT64_FORMAT, movie);
+	assert_qf(fx, "t", "SELECT wanted_at > now() - interval '1 minute' FROM movie WHERE id = %" G_GINT64_FORMAT, movie);
+	g_assert_cmpstr(search(fx, movie, "scheduled").outcome, ==, "waiting");
+	assert_state(fx, movie, AXIS_MOVIE_WANTED, "Waiting for 2160p");
+	/* Monitored again when it already was: nothing restarts. */
+	exec(fx, "UPDATE movie SET wanted_at = now() - interval '20 days' WHERE id = %" G_GINT64_FORMAT, movie);
+	exec(fx, "UPDATE movie SET monitored = true WHERE id = %" G_GINT64_FORMAT, movie);
+	assert_qf(fx, "t", "SELECT wanted_at < now() - interval '19 days' FROM movie WHERE id = %" G_GINT64_FORMAT, movie);
+	g_assert_cmpstr(search(fx, movie, "scheduled").outcome, ==, "grabbed");
+}
+
+/* A release held only by the wait is the profile's rejection: an
+ * administrator may grab it by hand, as any other the profile rejects. */
+static void
+test_wait_by_hand(Fixture *fx, gconstpointer data)
+{
+	static const Rel hd[] = {
+		{ WEBDL, "usenet", 6000000000, MAZEWORK_IMDB, NULL }
+	};
+	g_autoptr(GError) error = NULL;
+	gint64 movie = add_film(fx, "101");
+	gint64 grab = 0;
+
+	set_waiting_profile(fx, movie);
+	set_releases(fx, hd, G_N_ELEMENTS(hd));
+	g_assert_cmpstr(search(fx, movie, "list").outcome, ==, "listed");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	g_assert_true(axis_movies_grab(fx->movies, movie, candidate_id(fx, WEBDL), "root", &grab, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(grab, >, 0);
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+	assert_q(fx, "anyway", "SELECT set_aside FROM movie_grab");
+	assert_q_has(fx, "although the profile rejected it", "SELECT text FROM movie_event WHERE kind = 'grabbed'");
+}
+
 int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
 #define ADD(path, func) AXIS_TEST_ADD_DB_CASE(path, Fixture, NULL, func)
+	ADD("/movies/wait/then-settle", test_wait_then_settle);
+	ADD("/movies/wait/start", test_wait_start);
+	ADD("/movies/wait/by-hand", test_wait_by_hand);
 	AXIS_TEST_ADD_DB_CASE("/movies/replace-grab/torrent-place", Fixture, GUINT_TO_POINTER(NO_CLIENT),
 		test_replace_torrent_place);
 	ADD("/movies/replace-grab/stray-download", test_replace_stray);
