@@ -510,6 +510,68 @@ the reasons under each release. Typical reasons are a quality the profile
 does not accept, a size outside the allowed range, a release too old for
 your Usenet provider's retention, or a name that does not match the movie.
 
+## Wait for a better quality, then settle
+
+By default Axis keeps the first file it gets for a movie (see
+[Choose whether Axis replaces a file with a better release](#choose-whether-axis-replaces-a-file-with-a-better-release)).
+A profile that accepts both 2160p and 1080p takes 1080p on the first day if
+no 2160p release is up yet, and the movie stays 1080p. To give the better
+quality time to appear, a quality profile can wait before it takes a lower
+one. For example, take 2160p at once, 1080p after 14 days, and 720p after
+45 days.
+
+To add waits to a profile:
+
+1. Open **Library**, then **Quality profiles**, and open the profile closest
+   to what you want, for example **Best available**, which accepts every
+   quality best first. A built-in profile cannot be changed, so give the
+   copy a name, such as `4K, then less`, and select **Copy this profile**.
+2. On the copy's page, select **Edit this profile**. In **Qualities, best
+   first**, each place in the order after the first has **accepted after**
+   a number of **days**. The first place is taken at once.
+3. Type the days: `0` for the 2160p places, `14` for the 1080p places, and
+   `45` for 720p and everything below it. A place lower in the order can't
+   wait fewer days than the place above it; the editor says so beside the
+   place if one does.
+4. Select **Save this quality profile**, then choose the profile for the
+   movie in **Settings for this movie**.
+
+The days count from the later of two moments: when the movie became wanted
+(you added it, or switched **Monitored** on again), and when it is out (the
+day **Search from** lets Axis search it). A movie that you add a year
+before its release starts to wait on its release day. A movie with no
+release date waits from when it became wanted.
+
+While a movie waits:
+
+- Its state line says what it waits for, and from which day it takes each
+  lower quality, for example "Waiting for 2160p: 1080p is accepted from
+  2026-12-14, 720p from 2027-01-13." **Wanted movies** says the same.
+- A search takes a release of a quality that it no longer waits for.
+  Releases of the qualities that still wait are rejected with a reason
+  such as "accepted from 2026-12-14: this profile waits 14 days for 2160p
+  first". When those are all it found, the search ends **waiting**, and the
+  movie stays **Wanted**: it is not one that needs attention.
+- Axis searches for the movie again on each of those days, even if its
+  searches had been spaced out to once a week.
+- **Manual search** lists the waiting releases under **Rejected by the
+  profile**, with that reason. To take one now, select **Grab this one**,
+  as for any release that the profile rejects.
+
+Waiting has a cost: when no better release comes, the movie arrives later.
+While **Better releases** is **Never replace a file Axis has with another
+release** (the default), the release that a movie settles for stays, even
+when a 2160p release appears the next day. With **As each quality profile
+says**, the profile's upgrade rules decide what happens after that; the
+waits apply to the first release only.
+
+If you don't want to wait, two built-in profiles settle at once:
+
+| Profile | What it takes |
+| --- | --- |
+| **Best available** | Every quality but cinema recordings, best first, then releases of unknown quality and disc images. For what is hard to find. Before 2026-11 it was called **Anything**. |
+| **Small preferred** | Small 1080p releases from streaming services first, HEVC preferred, as **Small 1080p** takes. When there is none, any other 1080p or 720p release of a modest size, rather than nothing. Not upgraded once a file is there. |
+
 ## Choose whether Axis replaces a file with a better release
 
 The setting **Better releases** decides whether Axis ever replaces a file it
@@ -612,6 +674,7 @@ import changed. The Setup guide step **Media servers (Plex, Jellyfin)** connects
 | **Grab this one** shows **A download is in flight** | Another release of the movie is downloading. To take the release you chose instead, see [Replace a download in flight](#replace-a-download-in-flight). |
 | A movie with a file is never searched for a better release, and no movie says **Upgrade wanted** | **Better releases** is **Never replace a file Axis has with another release**, the default. Set it to **As each quality profile says**, or replace the file from **Manual search**. See [Choose whether Axis replaces a file with a better release](#choose-whether-axis-replaces-a-file-with-a-better-release). |
 | **Wanted** forever, last search found nothing | Check that an indexer is **Working** and that it covers movies. |
+| **Wanted** with "Waiting for 2160p: ...", and releases rejected with "accepted from ..." | The quality profile waits for a better quality. Wait for the day it names, grab a release now with **Grab this one** from **Manual search**, or shorten the waits in the profile. See [Wait for a better quality, then settle](#wait-for-a-better-quality-then-settle). |
 | Every release is under **Ruled out** with "it could be more than one title (2 titles fit ...)" | Another movie of the same name and year is known to Axis, and the indexers state no identifier of your movie on those releases. Use an indexer that states the IMDb or TMDb identifier, or check a release and use **Grab it by force**. See [How Axis tells two movies of the same name apart](#how-axis-tells-two-movies-of-the-same-name-apart). |
 | A release is under **Ruled out** with "its indexer says it is ..., another movie than this one" | The indexer states another movie's identifier on it. If you have checked that the release is your movie, use **Grab it by force**. |
 | A search job is **Failed** on the **Jobs** page | Open the job and select **Retry job**. Axis runs that same job again, with its attempts counted from the start, and lists how the earlier run ended under **Earlier runs of this job**. If another job is already searching for the movie, **Retry job** names that job and runs nothing; follow that job instead. |
@@ -629,6 +692,10 @@ import changed. The Setup guide step **Media servers (Plex, Jellyfin)** connects
   against test doubles only.
 - Searching and the release verdicts have run against real indexers, as
   [the previous page](03-connect-indexers-and-download-clients.md) says.
+- The waits of a quality profile, their search on the day a wait ends, and
+  the built-in profiles **Best available** and **Small preferred** have run
+  in the tests only, with made-up movies and release names. The built-in
+  profiles are reasoning, never compared with real indexer results.
 - **Retry job** on the **Jobs** page and the queue searches run on have run in
   the tests only, with test jobs, not on a real server.
 - The **What you can do** box, the profiles marked by what they accept, and
