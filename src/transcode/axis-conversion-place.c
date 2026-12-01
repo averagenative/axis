@@ -629,7 +629,7 @@ bookkeeping_work(
 	    !axis_db_conn_exec(conn, "UPDATE library_file SET rel_path = $3, kind = $11, size = $4::bigint,"
 	        " mtime_sec = $5::bigint, mtime_nsec = $6::integer, ctime_sec = $7::bigint, ctime_nsec = $8::integer,"
 	        " inode = $9::bigint, nlink = 1, pinned = false, pinned_links = false, stat_racy = true, changed = true,"
-	        " changed_generation = last_seen_generation, content_changed_at = now(),"
+	        " changed_generation = last_seen_generation, content_changed_at = now(), equal_dts = NULL,"
 	        " moved_at = CASE WHEN rel_path <> $3 THEN now() ELSE moved_at END"
 	        " WHERE id = $1::bigint AND root_id = $2::bigint AND (inode = $10::bigint OR inode = $9::bigint)"
 	        " AND NOT pinned_downloads RETURNING id", 11, b->index, &updated, error))

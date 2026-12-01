@@ -16,7 +16,8 @@
  * video and audio pack (as an encrypted disc has them), a time the
  * information file claims that the VOBs do not have, other picture sizes and
  * video attributes, subpicture streams played (without packets), title
- * tables that give no last byte.
+ * tables that give no last byte, a clock that starts again between two
+ * VOBUs.
  *
  * Nothing in it comes from a real disc.  Without ffmpeg (or without its
  * MPEG-2, AC-3 or DVD muxer) axis_test_dvd_available() says no and a test
@@ -80,6 +81,10 @@ typedef struct
  *   "es", "it" in turn)
  * @tt_last_byte_zero, @ptt_last_byte_zero: the title tables say 0 for their
  *   last byte, as some releases leave it
+ * @restart: the content's clock starts again at the VOBU boundary nearest
+ *   its middle (the frames before it and after it muxed apart, each from
+ *   its own clock, as two pieces of a disc can be): the VOBUs and their
+ *   times are the same as without it
  */
 typedef struct
 {
@@ -98,6 +103,7 @@ typedef struct
 	guint32           subp_control[4];
 	gboolean          tt_last_byte_zero;
 	gboolean          ptt_last_byte_zero;
+	gboolean          restart;
 } AxisTestDvdSpec;
 
 /* One title over the whole content, two cells (chapters), two parts, English

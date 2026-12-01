@@ -2082,12 +2082,12 @@ axis_verify_result_free(AxisVerifyResult *self)
 	g_free(self);
 }
 
+/* A run's four members, in an object the caller opens and closes. */
 static void
-write_run(
+write_run_members(
 	Writer              *w,
 	const AxisVerifyRun *run
 ){
-	w_open(w, '{');
 	w_key(w, "status");
 	w_string(w, axis_verify_status_to_string(run->status));
 	w_key(w, "code");
@@ -2105,6 +2105,15 @@ write_run(
 	} else {
 		w_null(w);
 	}
+}
+
+static void
+write_run(
+	Writer              *w,
+	const AxisVerifyRun *run
+){
+	w_open(w, '{');
+	write_run_members(w, run);
 	w_close(w, '}');
 }
 
@@ -2814,27 +2823,40 @@ axis_disc_plan_parse(
 }
 
 /* A run of the evidence: as the checks' runs are written, any way it ended
- * but a cancellation (a failure to assemble is a result). */
+ * but a cancellation (a failure to assemble is a result).  The full decode's
+ * (@decode) may also say how many lines of its standard error were the null
+ * muxer's about a timestamp equal to the one before, and how many bytes the
+ * rest took ("equal_dts" and "other_bytes", both or neither: written only
+ * when there were such lines, so that a title without them reads as before
+ * and a daemon of an earlier release takes it).  Without them all of what a
+ * decode said is unexplained. */
 static gboolean
 read_disc_run(
 	const AxisJsonNode  *object,
 	const gchar         *name,
 	gboolean             nullable,
+	gboolean             decode,
 	AxisVerifyRun       *run,
 	gchar              **problem
 ){
 	static const gchar *const members[] = { "status", "code", "error_bytes", "said", NULL };
+	static const gchar *const decode_members[] = {
+		"status", "code", "error_bytes", "said", "equal_dts", "other_bytes", NULL
+	};
 	const AxisJsonNode *node = axis_json_member(object, name);
 	const gchar *status = NULL;
 	gint64 code = 0;
 	gint64 bytes = 0;
+	gint64 equal = 0;
+	gint64 other = 0;
+	gboolean has_equal;
 
 	axis_verify_run_clear(run);
 	if (node == NULL)
 		return refuse_member(problem, name, "is missing");
 	if (nullable && axis_json_type(node) == AXIS_JSON_NULL)
 		return TRUE;
-	if (!only_members(node, "a tool's run", members, problem) ||
+	if (!only_members(node, "a tool's run", decode ? decode_members : members, problem) ||
 	    !get_string(node, "status", 16, TRUE, FALSE, &status, problem) ||
 	    !get_int(node, "code", -255, 255, TRUE, &code, problem) ||
 	    !get_int(node, "error_bytes", 0, 1024 * 1024, TRUE, &bytes, problem) ||
@@ -2844,6 +2866,27 @@ read_disc_run(
 		return refuse(problem, "a tool's run ended in a way this protocol does not have");
 	run->code = (gint)code;
 	run->error_bytes = (guint64)bytes;
+	run->other_bytes = run->error_bytes;
+	has_equal = axis_json_member(node, "equal_dts") != NULL;
+	if (has_equal != (axis_json_member(node, "other_bytes") != NULL))
+		return refuse(problem, "a decode's count of equal timestamps comes without the bytes it leaves unexplained");
+	if (!has_equal)
+		return TRUE;
+	if (!get_int(node, "equal_dts", 1, AXIS_VERIFY_ERROR_CAP / AXIS_VERIFY_EQUAL_DTS_LINE_MIN, TRUE, &equal,
+	        problem) ||
+	    !get_int(node, "other_bytes", 0, bytes, TRUE, &other, problem))
+		return FALSE;
+	/* Counted only in standard error that was not cut, each line as long as
+	 * such a line can be; and a decode that said nothing else said such a
+	 * line first.  (This server cannot read the lines again: it holds a
+	 * worker's count to what the bytes and the text can be.) */
+	if (bytes >= AXIS_VERIFY_ERROR_CAP ||
+	    (guint64)(bytes - other) < (guint64)equal * AXIS_VERIFY_EQUAL_DTS_LINE_MIN ||
+	    (guint64)(bytes - other) > (guint64)equal * AXIS_VERIFY_EQUAL_DTS_LINE_MAX ||
+	    (other == 0 && !axis_verify_said_equal_dts(run->said)))
+		return refuse(problem, "a decode's count of equal timestamps does not fit what it said");
+	run->equal_dts = (guint)equal;
+	run->other_bytes = (guint64)other;
 	return TRUE;
 }
 
@@ -2851,7 +2894,8 @@ static void
 write_disc_run(
 	Writer              *w,
 	const AxisVerifyRun *run,
-	gboolean             present
+	gboolean             present,
+	gboolean             decode
 ){
 	AxisVerifyRun copy;
 
@@ -2861,7 +2905,15 @@ write_disc_run(
 	}
 	copy = *run;
 	copy.code = CLAMP(run->code, -255, 255);
-	write_run(w, &copy);
+	w_open(w, '{');
+	write_run_members(w, &copy);
+	if (decode && run->equal_dts > 0) {
+		w_key(w, "equal_dts");
+		w_uint(w, run->equal_dts);
+		w_key(w, "other_bytes");
+		w_uint(w, MIN(run->other_bytes, run->error_bytes));
+	}
+	w_close(w, '}');
 }
 
 static void
@@ -2877,15 +2929,15 @@ write_disc_evidence(
 	w_key(w, "fell_back");
 	w_bool(w, e->fell_back);
 	w_key(w, "dvdvideo");
-	write_disc_run(w, &e->dvdvideo, e->fell_back);
+	write_disc_run(w, &e->dvdvideo, e->fell_back, FALSE);
 	w_key(w, "assemble");
-	write_disc_run(w, &e->assemble, TRUE);
+	write_disc_run(w, &e->assemble, TRUE, FALSE);
 	w_key(w, "output_size");
 	w_int(w, MAX(e->output_size, 0));
 	w_key(w, "probed");
 	w_bool(w, e->probed);
 	w_key(w, "probe");
-	write_disc_run(w, &e->probe, e->probed);
+	write_disc_run(w, &e->probe, e->probed, FALSE);
 	w_key(w, "duration_ms");
 	w_int(w, MAX(e->duration_ms, -1));
 	w_key(w, "streams");
@@ -2913,7 +2965,7 @@ write_disc_evidence(
 	w_key(w, "decoded");
 	w_bool(w, e->decoded);
 	w_key(w, "decode");
-	write_disc_run(w, &e->decode, e->decoded);
+	write_disc_run(w, &e->decode, e->decoded, TRUE);
 	w_close(w, '}');
 }
 
@@ -2945,15 +2997,15 @@ read_disc_evidence(
 	if (!only_members(node, "the evidence", members, problem) ||
 	    !get_string(node, "method", 16, TRUE, FALSE, &method, problem) ||
 	    !get_bool(node, "fell_back", TRUE, &e->fell_back, problem) ||
-	    !read_disc_run(node, "dvdvideo", !e->fell_back, &e->dvdvideo, problem) ||
-	    !read_disc_run(node, "assemble", FALSE, &e->assemble, problem) ||
+	    !read_disc_run(node, "dvdvideo", !e->fell_back, FALSE, &e->dvdvideo, problem) ||
+	    !read_disc_run(node, "assemble", FALSE, FALSE, &e->assemble, problem) ||
 	    !get_int(node, "output_size", 0, AXIS_SAMPLE_MAX_FILE_BYTES, TRUE, &e->output_size, problem) ||
 	    !get_bool(node, "probed", TRUE, &e->probed, problem) ||
-	    !read_disc_run(node, "probe", !e->probed, &e->probe, problem) ||
+	    !read_disc_run(node, "probe", !e->probed, FALSE, &e->probe, problem) ||
 	    !get_int(node, "duration_ms", -1, G_GINT64_CONSTANT(86400000) * 2, TRUE, &e->duration_ms, problem) ||
 	    !get_uint(node, "chapters", 0, 100000, TRUE, &e->chapters, problem) ||
 	    !get_bool(node, "decoded", TRUE, &e->decoded, problem) ||
-	    !read_disc_run(node, "decode", !e->decoded, &e->decode, problem))
+	    !read_disc_run(node, "decode", !e->decoded, TRUE, &e->decode, problem))
 		return NULL;
 	if (!axis_disc_method_from_name(method, &e->method)) {
 		refuse_member(problem, "method", "is not a way this protocol has");

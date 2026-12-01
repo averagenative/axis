@@ -5469,6 +5469,112 @@ test_standing_pinned(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * Spec (space-estimate, dvd-disc-folders): A DVD title whose frames repeat a
+ * timestamp at a join is not converted.  Its import keeps the count with its
+ * library file (library_file.equal_dts, written here as the import writes
+ * it); a run's list leaves it out with the reason "Repeated timestamps from
+ * a DVD", and one conversion asked for by hand, a trial or a replacement, is
+ * refused at its eligibility gate with the same words: no encode is spent on
+ * a file a conversion's check 5 would refuse.  A scan that finds it again,
+ * at its path or moved, keeps the count; one that finds other content at
+ * its path forgets it.
+ */
+static void
+test_repeated_timestamps(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *from = g_build_filename(fx->disk, "Movies", "Lantern Hill (2001)", "Lantern Hill (2001).mkv",
+		NULL);
+	g_autofree gchar *to = g_build_filename(fx->disk, "Movies", "Lantern Hill (2001)", "Lantern Hill (2001) DVD.mkv",
+		NULL);
+	AxisConversionOutcome outcomes[2] = { AXIS_CONVERSION_TRIAL, AXIS_CONVERSION_REPLACE };
+	gint64 lantern;
+	gint64 copper;
+	gint64 run;
+	guint k;
+
+	movie(fx, "Lantern Hill (2001)", 14);
+	movie(fx, "Copper Road (2002)", 24);
+	settle(fx);
+	lantern = file_of(fx, fx->movies, "Lantern Hill (2001)/Lantern Hill (2001).mkv");
+	copper = file_of(fx, fx->movies, "Copper Road (2002)/Copper Road (2002).mkv");
+	sql(fx, "UPDATE library_file SET equal_dts = 3 WHERE id = %" G_GINT64_FORMAT, lantern);
+
+	run = make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
+	g_assert_cmpstr(Q(fx, "SELECT reason FROM conversion_run_excluded WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT, run, lantern), ==, "repeated_timestamps");
+	g_assert_cmpint(reason_count(fx, run, "repeated_timestamps"), ==, 1);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT, run, lantern), ==, 0);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT, run, copper), ==, 1);
+	g_assert_cmpstr(axis_conversion_run_reason_label("repeated_timestamps"), ==, "Repeated timestamps from a DVD");
+	g_assert_nonnull(strstr(axis_conversion_run_reason_help("repeated_timestamps"), "Axis cannot convert it yet"));
+
+	for (k = 0; k < G_N_ELEMENTS(outcomes); k++) {
+		g_autoptr(AxisConversionPreview) preview = NULL;
+		const AxisConversionGate *eligible = NULL;
+		guint i;
+
+		g_assert_true(axis_conversions_preview(fx->conv, lantern, fx->space_saver, outcomes[k], &preview, &error));
+		g_assert_no_error(error);
+		g_assert_false(preview->ok);
+		for (i = 0; i < preview->gates->len; i++) {
+			const AxisConversionGate *gate = g_ptr_array_index(preview->gates, i);
+
+			if (g_strcmp0(gate->id, "eligible") == 0)
+				eligible = gate;
+		}
+		g_assert_nonnull(eligible);
+		g_assert_false(eligible->passed);
+		g_assert_true(g_str_has_prefix(eligible->detail, "Repeated timestamps from a DVD: Axis assembled it from a "
+			"DVD title"));
+	}
+
+	/* Found again unchanged, then moved within its folder: the same row
+	 * and its count. */
+	axis_scan_result_free(axis_test_library_scan_expect(fx->t, fx->movies, AXIS_SCAN_COMPLETE, AXIS_SCAN_REASON_NONE));
+	g_assert_cmpint(N(fx, "SELECT equal_dts FROM library_file WHERE id = %" G_GINT64_FORMAT, lantern), ==, 3);
+	g_assert_cmpint(g_rename(from, to), ==, 0);
+	axis_scan_result_free(axis_test_library_scan_expect(fx->t, fx->movies, AXIS_SCAN_COMPLETE, AXIS_SCAN_REASON_NONE));
+	g_assert_cmpint(file_of(fx, fx->movies, "Lantern Hill (2001)/Lantern Hill (2001) DVD.mkv"), ==, lantern);
+	g_assert_cmpint(N(fx, "SELECT equal_dts FROM library_file WHERE id = %" G_GINT64_FORMAT, lantern), ==, 3);
+	/* Other content at its path: forgotten. */
+	axis_test_scenario_put(fx->disk, "Movies", "Lantern Hill (2001)/Lantern Hill (2001) DVD.mkv", 4096);
+	axis_scan_result_free(axis_test_library_scan_expect(fx->t, fx->movies, AXIS_SCAN_COMPLETE, AXIS_SCAN_REASON_NONE));
+	g_assert_cmpint(file_of(fx, fx->movies, "Lantern Hill (2001)/Lantern Hill (2001) DVD.mkv"), ==, lantern);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM library_file WHERE id = %" G_GINT64_FORMAT " AND equal_dts IS NULL",
+		lantern), ==, 1);
+}
+
+/*
+ * Spec (conversion-runs, dvd-disc-folders): A standing run leaves out a DVD
+ * title whose frames repeat a timestamp, with that reason, when it arrives:
+ * it is decided once, and not handed out.
+ */
+static void
+test_standing_repeated_timestamps(Fixture *fx, gconstpointer data)
+{
+	AxisConversionRunPickupReport report;
+	gint64 copper;
+	gint64 run;
+
+	run = standing_idle(fx);
+	copper = arrived_movie(fx, "Copper Road (2002)", 24);
+	sql(fx, "UPDATE library_file SET equal_dts = 2 WHERE id = %" G_GINT64_FORMAT, copper);
+	report = pick_up(fx);
+	g_assert_cmpuint(report.added, ==, 0);
+	g_assert_cmpuint(report.left_out, ==, 1);
+	g_assert_cmpstr(Q(fx, "SELECT reason FROM conversion_run_excluded WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT, run, copper), ==, "repeated_timestamps");
+	g_assert_cmpint(reason_count(fx, run, "repeated_timestamps"), ==, 1);
+	report = pick_up(fx);
+	g_assert_cmpuint(report.added, ==, 0);
+	g_assert_cmpuint(report.left_out, ==, 0);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE file_id = %" G_GINT64_FORMAT, copper), ==, 0);
+}
+
+/*
  * Spec (conversion-runs): A series' run waits for its own files only.  A
  * standing run of one series counts an episode identification has not looked
  * at in that series' folder as waiting, but not one in another series' folder,
@@ -5660,6 +5766,9 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/handout", Fixture, NULL, test_standing_handout);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/movie-out", Fixture, NULL, test_standing_movie_out);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/pinned", Fixture, NULL, test_standing_pinned);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/list/repeated-timestamps", Fixture, NULL, test_repeated_timestamps);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/repeated-timestamps", Fixture, NULL,
+		test_standing_repeated_timestamps);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/series-waits", Fixture, NULL, test_standing_series_waits);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/ended", Fixture, NULL, test_standing_ended);
 	return g_test_run();

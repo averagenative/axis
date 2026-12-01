@@ -151,6 +151,11 @@ typedef struct
 	GPid                pid;	/* 0 when none was started */
 	gchar              *message;	/* spawn failures */
 	gboolean            sandbox_refused;	/* the spawn failure is the sandbox's */
+	/* The end of standard error was read: FALSE when the run stopped reading
+	 * it first (a time limit, too much output, a cancellation, or its pipe
+	 * still open two seconds after the child ended), so that it may have
+	 * said more than @errors. */
+	gboolean            errors_ended;
 } AxisProbeRunResult;
 
 /* Runs the command to its end; fills @result (always). */

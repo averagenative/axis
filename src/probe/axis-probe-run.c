@@ -172,7 +172,8 @@ reap(
 
 /* Reads what is there, at most a few chunks (a child writing without end
  * must not keep the loop from looking at the clock); returns FALSE at the
- * end of the stream or on an error that ends it. */
+ * end of the stream (*@ended TRUE, when given) or on an error that ends
+ * it. */
 static gboolean
 drain(
 	gint        *fd,
@@ -184,7 +185,8 @@ drain(
 	gboolean    *too_much,
 	guint8      *chunk,
 	void       (*piece)(const guint8 *data, gsize length, gpointer user_data),
-	gpointer     piece_data
+	gpointer     piece_data,
+	gboolean    *ended
 ){
 	guint turns;
 
@@ -215,6 +217,8 @@ drain(
 		if (n == 0) {
 			close(*fd);
 			*fd = -1;
+			if (ended != NULL)
+				*ended = TRUE;
 			return FALSE;
 		}
 		if (errno == EINTR)
@@ -413,9 +417,10 @@ axis_probe_run(
 
 		if (out_fd >= 0 && (out_slot < n) && fds[out_slot].revents != 0)
 			drain(&out_fd, result->output, &result->output_bytes, spec->output_cap, TRUE, spec->discard_output,
-				&too_much, chunk, spec->output_func, spec->output_data);
+				&too_much, chunk, spec->output_func, spec->output_data, NULL);
 		if (err_fd >= 0 && (err_slot < n) && fds[err_slot].revents != 0)
-			drain(&err_fd, result->errors, NULL, spec->error_cap, FALSE, FALSE, &too_much, chunk, NULL, NULL);
+			drain(&err_fd, result->errors, NULL, spec->error_cap, FALSE, FALSE, &too_much, chunk, NULL, NULL,
+				&result->errors_ended);
 		(void)cancel_slot;
 	}
 

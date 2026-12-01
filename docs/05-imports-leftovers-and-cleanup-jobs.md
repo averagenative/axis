@@ -255,7 +255,13 @@ its number:
 
 1. The file was made to its end.
 1. It runs as long as the title, within 2 seconds or 0.2 percent.
-1. It decodes from start to end without an error.
+1. It decodes from start to end without an error. Where Axis joins two
+   cells (pieces) of the title, ffmpeg can say that a decoded frame has the
+   same timestamp as the one before it. Such lines are allowed only in a
+   file Axis made from a title of two cells or more: up to 16 for each join
+   and each stream (the picture and each sound track), and up to 64 in
+   all. The check says how many there were and how many were allowed. A
+   frame whose timestamp goes back, or any other error, fails the check.
 1. It holds the title's picture, and its audio and subtitle streams with
    their languages.
 1. It has the title's chapters.
@@ -264,6 +270,11 @@ its number:
 If a check fails, Axis imports nothing and removes the file. The import
 is blocked and says which check failed. To make the file again, select
 **Retry this import**.
+
+If check 3 fails where two pieces of the title are joined, a retry fails
+the same way, because Axis makes the same file from the same disc. A
+worker's decode is counted this way only when the worker and this server
+are both of this release. Update this server first, then its workers.
 
 A file that passed its checks is put in the download, beside the disc
 folder, with a name such as `DVD title 01 from import 12 (assembled by
@@ -293,6 +304,12 @@ removes the file it was making.
   make it smaller. Conversions do not deinterlace yet, so a file whose
   picture is interlaced, as many DVDs' are, is listed as not eligible
   (**Interlaced**).
+- If check 3 counted frames with the same timestamp as the one before, the
+  file is not converted at all: a conversion's own decode check allows no
+  such frame, so the encode would be wasted. Conversion runs leave the
+  file out with **Repeated timestamps from a DVD**, and the import's page
+  says so instead of suggesting a conversion. Axis keeps the count with
+  the file in the library, also when the file is renamed or moved.
 
 After the import, the download is removed with its disc folder, as any
 imported download is.

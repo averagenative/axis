@@ -46,6 +46,15 @@ G_BEGIN_DECLS
 #define AXIS_VERIFY_MAX_COUNT       G_GINT64_CONSTANT(4503599627370496)
 #define AXIS_VERIFY_MAX_START_MS    G_GINT64_CONSTANT(31536000000)	/* a year */
 #define AXIS_VERIFY_MAX_THREADS     64
+/* The most standard error a measurement keeps of a run: what it wrote past
+ * this is dropped, so a run that wrote this much may have said more. */
+#define AXIS_VERIFY_ERROR_CAP       (16 * 1024)
+/* The shortest and the longest line the null muxer writes about a
+ * timestamp equal to the one before (axis_verify_equal_dts_line()), with its
+ * newline: one hex digit of address, stream 0 and "0 >= 0"; sixteen, stream
+ * 511 and two numbers of twenty characters. */
+#define AXIS_VERIFY_EQUAL_DTS_LINE_MIN 105
+#define AXIS_VERIFY_EQUAL_DTS_LINE_MAX 160
 
 /* ── The plan ───────────────────────────────────────────────────── */
 
@@ -154,7 +163,18 @@ axis_verify_plan_check(
  * @code: its exit status, or the signal it died of
  * @error_bytes: how much it wrote on standard error (up to the runner's cap)
  * @said: (nullable): that, cleaned, at most AXIS_VERIFY_SAID_MAX_CHARS
- *   characters
+ *   characters; for a DVD title's full decode (AxisVerifyTools.said_others),
+ *   when it said more than the lines counted in @equal_dts, only the other
+ *   lines (all of it when those are blank)
+ * @equal_dts: the full decode's only: how many lines of its standard error
+ *   were the null muxer's complaint of a timestamp equal to the one before
+ *   (axis_verify_errors_classify()); 0 when its standard error was cut at
+ *   AXIS_VERIFY_ERROR_CAP or not read to its end, and for every other run
+ * @other_bytes: the full decode's only, with @equal_dts: the bytes of its
+ *   standard error that are not such lines (all of them when it was cut)
+ *
+ * A run made before the decode counted those lines, or reported without
+ * them, has @equal_dts 0: its standard error is all unexplained.
  */
 typedef struct
 {
@@ -162,6 +182,8 @@ typedef struct
 	gint               code;
 	guint64            error_bytes;
 	gchar             *said;
+	guint              equal_dts;
+	guint64            other_bytes;
 } AxisVerifyRun;
 
 /**
@@ -280,6 +302,10 @@ axis_verify_evidence_fits(
  * @cancellable: (nullable): kills a tool when cancelled
  * @sandbox_write: (nullable): folders a stand-in for the tools may write
  *   besides what its sandbox gives it (tests), ended by %NULL
+ * @said_others: the full decode's @said quotes only what it said besides
+ *   the lines counted in AxisVerifyRun.equal_dts, when it said both (a DVD
+ *   title's check 3, which counts those lines in its sentence); FALSE, as
+ *   for a conversion's check 5, it quotes all of it
  */
 typedef struct
 {
@@ -289,6 +315,7 @@ typedef struct
 	guint               threads;
 	GCancellable       *cancellable;
 	const gchar *const *sandbox_write;
+	gboolean            said_others;
 } AxisVerifyTools;
 
 /* The commands, ended by %NULL (tests, and the measurements below). */
@@ -358,6 +385,76 @@ axis_verify_measure_point(
 	AxisVerifyEvidence    *evidence
 );
 
+/*
+ * Whether @line (@length bytes, without its newline) is, whole, the null
+ * muxer's complaint about a timestamp equal to the one before:
+ *
+ *   [null @ 0xHEX] Application provided invalid, non monotonically
+ *   increasing dts to muxer in stream N: X >= X
+ *
+ * (one line), N a stream below AXIS_VERIFY_MAX_TRACKS and both X the same
+ * whole number, written as ffmpeg writes one (no sign but a minus, no
+ * leading zero).  The full decode writes its frames to that muxer, and two
+ * decoded frames of one stream with the same timestamp make it say so: the
+ * frames were decoded.  A timestamp that goes back (X > Y), "NOPTS", or any
+ * other text is not such a line.  Pure.
+ */
+gboolean
+axis_verify_equal_dts_line(
+	const gchar *line,
+	gsize        length
+);
+
+/*
+ * Whether @said (a run's text as AxisVerifyRun.said keeps it: cleaned, its
+ * newlines spaces, cut) begins as the null muxer's line about a timestamp
+ * equal to the one before does: "[null @ 0x", then hexadecimal digits and
+ * the line's fixed text.  What a decode whose standard error was nothing
+ * but such lines said.  Pure.
+ */
+gboolean
+axis_verify_said_equal_dts(const gchar *said);
+
+/*
+ * The full decode's standard error (@length bytes of @data, kept up to
+ * @cap): *@equal_dts its lines that are axis_verify_equal_dts_line()'s,
+ * *@other_bytes the bytes of the rest (a last line without its newline
+ * among them), and *@others (optional; %NULL when there are none) the
+ * rest's text.  Standard error of @cap bytes or more was cut, may have said
+ * anything after, and is counted as unexplained: *@equal_dts 0,
+ * *@other_bytes @length.  Pure.
+ */
+void
+axis_verify_errors_classify(
+	const guint8  *data,
+	gsize          length,
+	gsize          cap,
+	guint         *equal_dts,
+	guint64       *other_bytes,
+	gchar        **others
+);
+
+/*
+ * A full decode's standard error (@length bytes of @data; @ended FALSE when
+ * the runner stopped reading it before its end) into @run, whose status and
+ * code are left as they are: its bytes and what it said as @run keeps them
+ * (cleaned, at most AXIS_VERIFY_SAID_MAX_CHARS characters), its lines about
+ * a timestamp equal to the one before counted (axis_verify_errors_classify();
+ * nothing counted when @ended is FALSE, as it may have said more).  With
+ * @said_others (AxisVerifyTools.said_others: a DVD title's check 3) what it
+ * said is trimmed and, when it said other lines too, only those (all of it
+ * when they are blank); without, all of it, as a conversion's check 5
+ * always quoted it.  What axis_verify_measure_decode() keeps.
+ */
+void
+axis_verify_run_said(
+	AxisVerifyRun *run,
+	const guint8  *data,
+	gsize          length,
+	gboolean       ended,
+	gboolean       said_others
+);
+
 /* ── Judging (the daemon) ───────────────────────────────────────── */
 
 /* Check 5: a decode that ran to its end without an error.  *@detail is the
@@ -365,6 +462,22 @@ axis_verify_measure_point(
 gboolean
 axis_verify_judge_whole(
 	const AxisVerifyEvidence  *evidence,
+	gchar                    **detail
+);
+
+/*
+ * The same, but a decode whose standard error was nothing but at most
+ * @equal_dts_max lines of the null muxer's complaint of a timestamp equal to
+ * the one before (AxisVerifyRun.equal_dts, its standard error not cut)
+ * passes, and its sentence says how many there were.  More of them, any
+ * other line, standard error that was cut, or a run that did not end well
+ * fails.  With @equal_dts_max 0 it is axis_verify_judge_whole(), word for
+ * word (a conversion's check 5 allows none).
+ */
+gboolean
+axis_verify_judge_decode(
+	const AxisVerifyEvidence  *evidence,
+	guint                      equal_dts_max,
 	gchar                    **detail
 );
 

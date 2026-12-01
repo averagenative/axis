@@ -361,6 +361,163 @@ axis_verify_status_from_string(
 	return FALSE;
 }
 
+/* ── The null muxer's equal timestamps ──────────────────────────── */
+
+#define EQUAL_DTS_START  "[null @ 0x"
+#define EQUAL_DTS_MIDDLE "] Application provided invalid, non monotonically increasing dts to muxer in stream "
+
+/* The shortest such line: one hex digit, stream 0, "0 >= 0", a newline.
+ * The longest: sixteen hex digits, the highest stream there is, and two
+ * numbers of the most characters a 64-bit one is written in. */
+G_STATIC_ASSERT(AXIS_VERIFY_EQUAL_DTS_LINE_MIN ==
+	sizeof(EQUAL_DTS_START) - 1 + 1 + sizeof(EQUAL_DTS_MIDDLE) - 1 + sizeof("0: 0 >= 0\n") - 1);
+G_STATIC_ASSERT(AXIS_VERIFY_MAX_TRACKS <= 1000);
+G_STATIC_ASSERT(AXIS_VERIFY_EQUAL_DTS_LINE_MAX ==
+	sizeof(EQUAL_DTS_START) - 1 + 16 + sizeof(EQUAL_DTS_MIDDLE) - 1 +
+	sizeof("511: -9223372036854775808 >= -9223372036854775808\n") - 1);
+
+/* Takes @word at *@at. */
+static gboolean
+take(
+	const gchar **at,
+	const gchar  *end,
+	const gchar  *word
+){
+	gsize n = strlen(word);
+
+	if ((gsize)(end - *at) < n || memcmp(*at, word, n) != 0)
+		return FALSE;
+	*at += n;
+	return TRUE;
+}
+
+/* Takes a whole number as ffmpeg writes one ("%" PRId64): an optional minus,
+ * then 0 alone or digits that do not start with 0, within 64 bits. */
+static gboolean
+take_number(
+	const gchar **at,
+	const gchar  *end,
+	gboolean      sign,
+	gint64       *value
+){
+	const gchar *p = *at;
+	gboolean minus = FALSE;
+	guint64 v = 0;
+	guint digits = 0;
+
+	if (sign && p < end && *p == '-') {
+		minus = TRUE;
+		p++;
+	}
+	if (p >= end || !g_ascii_isdigit(*p))
+		return FALSE;
+	if (*p == '0') {
+		/* 0 alone, and never "-0". */
+		p++;
+		if (minus || (p < end && g_ascii_isdigit(*p)))
+			return FALSE;
+		*at = p;
+		*value = 0;
+		return TRUE;
+	}
+	for (; p < end && g_ascii_isdigit(*p); p++) {
+		if (++digits > 19)
+			return FALSE;
+		v = v * 10 + (guint64)(*p - '0');
+	}
+	if (v > (guint64)G_MAXINT64 + (minus ? 1u : 0u))
+		return FALSE;
+	*value = minus ? (gint64)(0 - v) : (gint64)v;
+	*at = p;
+	return TRUE;
+}
+
+gboolean
+axis_verify_equal_dts_line(
+	const gchar *line,
+	gsize        length
+){
+	const gchar *at = line;
+	const gchar *end = line + length;
+	gint64 stream = 0;
+	gint64 previous = 0;
+	gint64 current = 0;
+	guint hex = 0;
+
+	if (line == NULL || !take(&at, end, EQUAL_DTS_START))
+		return FALSE;
+	/* The context's address, as glibc writes %p. */
+	for (; at < end && (g_ascii_isdigit(*at) || (*at >= 'a' && *at <= 'f')); at++) {
+		if (++hex > 16)
+			return FALSE;
+	}
+	if (hex == 0 || !take(&at, end, EQUAL_DTS_MIDDLE) ||
+	    !take_number(&at, end, FALSE, &stream) || stream >= AXIS_VERIFY_MAX_TRACKS || !take(&at, end, ": ") ||
+	    !take_number(&at, end, TRUE, &previous) || !take(&at, end, " >= ") ||
+	    !take_number(&at, end, TRUE, &current))
+		return FALSE;
+	return at == end && previous == current;
+}
+
+gboolean
+axis_verify_said_equal_dts(const gchar *said)
+{
+	const gchar *at = said;
+	guint hex = 0;
+
+	if (said == NULL || !g_str_has_prefix(said, EQUAL_DTS_START))
+		return FALSE;
+	at += strlen(EQUAL_DTS_START);
+	for (; g_ascii_isdigit(*at) || (*at >= 'a' && *at <= 'f'); at++) {
+		if (++hex > 16)
+			return FALSE;
+	}
+	return hex > 0 && g_str_has_prefix(at, EQUAL_DTS_MIDDLE);
+}
+
+void
+axis_verify_errors_classify(
+	const guint8  *data,
+	gsize          length,
+	gsize          cap,
+	guint         *equal_dts,
+	guint64       *other_bytes,
+	gchar        **others
+){
+	GString *rest = NULL;
+	gsize at = 0;
+
+	g_return_if_fail(equal_dts != NULL && other_bytes != NULL);
+
+	*equal_dts = 0;
+	*other_bytes = data != NULL ? length : 0;
+	if (others != NULL)
+		*others = NULL;
+	if (data == NULL || length == 0 || length >= cap)
+		return;
+	*other_bytes = 0;
+	while (at < length) {
+		const guint8 *newline = memchr(data + at, '\n', length - at);
+		gsize line = newline != NULL ? (gsize)(newline - (data + at)) : length - at;
+		gsize taken = newline != NULL ? line + 1 : line;
+
+		/* A last line without its newline was not finished. */
+		if (newline != NULL && axis_verify_equal_dts_line((const gchar *)data + at, line)) {
+			(*equal_dts)++;
+		} else {
+			*other_bytes += taken;
+			if (others != NULL) {
+				if (rest == NULL)
+					rest = g_string_new(NULL);
+				g_string_append_len(rest, (const gchar *)data + at, (gssize)taken);
+			}
+		}
+		at += taken;
+	}
+	if (others != NULL && rest != NULL)
+		*others = g_string_free(rest, FALSE);
+}
+
 /* ── Judging ────────────────────────────────────────────────────── */
 
 /* What a run said: its standard error, cleaned, or how it ended. */
@@ -376,24 +533,75 @@ clean(const AxisVerifyRun *run)
 	return run->status == AXIS_PROBE_RUN_OK && run->error_bytes == 0;
 }
 
+/* "once", "3 times". */
+static gchar *
+times_text(guint n)
+{
+	return n == 1 ? g_strdup("once") : g_strdup_printf("%u times", n);
+}
+
 /* 5 */
 gboolean
 axis_verify_judge_whole(
 	const AxisVerifyEvidence  *evidence,
 	gchar                    **detail
 ){
+	return axis_verify_judge_decode(evidence, 0, detail);
+}
+
+gboolean
+axis_verify_judge_decode(
+	const AxisVerifyEvidence  *evidence,
+	guint                      equal_dts_max,
+	gchar                    **detail
+){
+	const AxisVerifyRun *run;
+	g_autofree gchar *times = NULL;
+
 	g_return_val_if_fail(evidence != NULL && detail != NULL, FALSE);
 
+	run = &evidence->decode;
 	if (!evidence->decoded) {
 		*detail = g_strdup("A complete decode of the picture and the sound did not end cleanly: it was not made.");
 		return FALSE;
 	}
-	if (!clean(&evidence->decode)) {
-		*detail = g_strdup_printf("A complete decode of the picture and the sound did not end cleanly: %s",
-			said(&evidence->decode));
+	if (clean(run)) {
+		*detail = g_strdup("The picture and every sound track decode from start to end without an error.");
+		return TRUE;
+	}
+	/* A conversion allows nothing; a run that did not end well is not
+	 * excused by anything it said. */
+	if (equal_dts_max == 0 || run->status != AXIS_PROBE_RUN_OK) {
+		*detail = g_strdup_printf("A complete decode of the picture and the sound did not end cleanly: %s", said(run));
 		return FALSE;
 	}
-	*detail = g_strdup("The picture and every sound track decode from start to end without an error.");
+	times = times_text(run->equal_dts);
+	/* Cut: what came after the cap could have been anything. */
+	if (run->error_bytes >= AXIS_VERIFY_ERROR_CAP) {
+		*detail = g_strdup_printf("A complete decode of the picture and the sound did not end cleanly: ffmpeg wrote "
+			"more on its standard error than the %u KiB Axis keeps, so not all of what it said could be read: %s",
+			AXIS_VERIFY_ERROR_CAP / 1024, said(run));
+		return FALSE;
+	}
+	if (run->equal_dts == 0 || run->other_bytes > 0) {
+		if (run->equal_dts == 0)
+			*detail = g_strdup_printf("A complete decode of the picture and the sound did not end cleanly: %s",
+				said(run));
+		else
+			*detail = g_strdup_printf("A complete decode of the picture and the sound did not end cleanly: %s (It "
+				"also said %s that a decoded frame has the same timestamp as the one before it, which alone is "
+				"allowed up to %u times.)", said(run), times, equal_dts_max);
+		return FALSE;
+	}
+	if (run->equal_dts > equal_dts_max) {
+		*detail = g_strdup_printf("A complete decode of the picture and the sound did not end cleanly: it said %s that "
+			"a decoded frame has the same timestamp as the one before it, more than the %u times allowed (%s)", times,
+			equal_dts_max, said(run));
+		return FALSE;
+	}
+	*detail = g_strdup_printf("The picture and every sound track decode from start to end without an error. ffmpeg "
+		"said %s that a decoded frame has the same timestamp as the one before it, which happens where two pieces of "
+		"a title are joined; up to %u times are allowed.", times, equal_dts_max);
 	return TRUE;
 }
 

@@ -39,6 +39,7 @@
 "outcome=eligible"
 "outcome=skipped"
 "outcome=pinned"
+"outcome=repeated_timestamps"
 "outcome=hdr_uncertain"
 "outcome=would_not_shrink"
 "outcome=offline"

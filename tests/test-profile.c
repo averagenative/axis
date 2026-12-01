@@ -921,6 +921,7 @@ typedef enum
 	DEFECT_NONE,
 	DEFECT_PINNED,
 	DEFECT_LINKED,
+	DEFECT_REPEATED_TIMESTAMPS,
 	DEFECT_NOT_PROBED,
 	DEFECT_PROBE_FAILED,
 	DEFECT_CHANGED,
@@ -950,6 +951,8 @@ expected_reason(Defect defect)
 	case DEFECT_PINNED:
 	case DEFECT_LINKED:
 		return AXIS_ESTIMATE_PINNED;
+	case DEFECT_REPEATED_TIMESTAMPS:
+		return AXIS_ESTIMATE_REPEATED_TIMESTAMPS;
 	case DEFECT_NOT_PROBED:
 		return AXIS_ESTIMATE_NOT_PROBED;
 	case DEFECT_PROBE_FAILED:
@@ -1043,6 +1046,9 @@ make_file(
 		break;
 	case DEFECT_LINKED:
 		file->index.nlink = 2;
+		break;
+	case DEFECT_REPEATED_TIMESTAMPS:
+		file->index.equal_dts = (guint)g_rand_int_range(rand, 1, 65);
 		break;
 	case DEFECT_NOT_PROBED:
 		file->info = NULL;

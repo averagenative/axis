@@ -61,6 +61,7 @@ typedef enum
 	AXIS_ESTIMATE_NOT_APPLICABLE,	/* not the kind of file or library the target is for */
 	AXIS_ESTIMATE_NOT_PRESENT,	/* the last complete scan did not find it */
 	AXIS_ESTIMATE_PINNED,		/* hard-linked, or under a downloads root */
+	AXIS_ESTIMATE_REPEATED_TIMESTAMPS,	/* a DVD title whose frames repeat a timestamp at a join */
 	AXIS_ESTIMATE_NOT_PROBED,
 	AXIS_ESTIMATE_PROBE_FAILED,	/* failed or timed out */
 	AXIS_ESTIMATE_PROBE_STALE,	/* changed since, or an older probe version */
@@ -115,6 +116,9 @@ axis_estimate_reason_ids(void);
  * @root_type: what its root holds
  * @state: "present", "suspected" or "missing"
  * @pinned: library_file.pinned
+ * @equal_dts: library_file.equal_dts (0 for NULL): a DVD title Axis
+ *   assembled whose decode said that many times that a frame has the
+ *   timestamp of the one before it, which a conversion's check 5 refuses
  * @changed: the scanner saw new content since the probe
  * @volume_usable: its volume is online (or read-only) now
  * @counted: the path that counts the bytes of a hard-linked file (as in the
@@ -134,6 +138,7 @@ typedef struct
 	gint64         size;
 	gint64         nlink;
 	gboolean       pinned;
+	guint          equal_dts;
 	gboolean       changed;
 	gint64         mtime_sec;
 	gint           mtime_nsec;

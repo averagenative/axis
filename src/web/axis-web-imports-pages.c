@@ -855,6 +855,7 @@ disc_card(
 	gboolean series = g_strcmp0(info->module, "tv") == 0;
 	gboolean busy = FALSE;
 	gboolean placed = FALSE;
+	guint repeated = 0;
 	guint i;
 	guint k;
 
@@ -867,6 +868,8 @@ disc_card(
 
 		busy = busy || g_strcmp0(t->state, "queued") == 0 || g_strcmp0(t->state, "assembled") == 0;
 		placed = placed || g_strcmp0(t->state, "placed") == 0;
+		if (g_strcmp0(t->state, "placed") == 0 && t->equal_dts > 0)
+			repeated++;
 	}
 	ADD(card, axis_web_storage_text("help", series ?
 		"A series' DVD holds its episodes as titles. Axis assembles the titles you choose into one file each, without "
@@ -1015,8 +1018,19 @@ disc_card(
 		}
 	}
 
-	/* Imported: the file is the DVD's MPEG-2, and large. */
-	if (placed && g_strcmp0(info->state, "imported") == 0) {
+	/* Imported: the file is the DVD's MPEG-2, and large.  A title whose
+	 * frames repeat a timestamp at a join is not one a conversion takes: it
+	 * is not offered. */
+	if (placed && g_strcmp0(info->state, "imported") == 0 && repeated > 0) {
+		ADD(card, axis_web_storage_text("help", repeated == 1 && !series ? "The imported file was assembled from a "
+			"DVD: it is the disc's MPEG-2 picture, copied, and large. Where the disc's pieces were joined, some of its "
+			"frames have the same timestamp as the frame before (check 3 above counts them). A conversion's check "
+			"refuses such a file, so Axis does not convert it yet: it is listed as not eligible (Repeated timestamps "
+			"from a DVD)." : "The imported files were assembled from a DVD: each is the disc's MPEG-2 picture, "
+			"copied, and large. In a file whose check 3 above counts frames with the same timestamp as the frame "
+			"before, where the disc's pieces were joined, a conversion's check refuses it, so Axis does not convert "
+			"that file yet: it is listed as not eligible (Repeated timestamps from a DVD)."));
+	} else if (placed && g_strcmp0(info->state, "imported") == 0) {
 		HtmxNode *line = axis_web_storage_text("help", "The imported file was assembled from a DVD: it is the disc's "
 			"MPEG-2 picture, copied, and large. A conversion profile can make it smaller, as for any file of the "
 			"library, unless its picture is interlaced, as many DVDs' are: conversions do not deinterlace yet, so such "

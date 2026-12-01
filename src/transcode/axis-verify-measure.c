@@ -24,7 +24,7 @@
 #include "library/axis-library-name.h"
 #include "probe/axis-probe-model.h"
 
-#define ERROR_CAP        (16 * 1024)
+#define ERROR_CAP        AXIS_VERIFY_ERROR_CAP
 #define PACKETS_CAP      (G_GUINT64_CONSTANT(64) * 1024 * 1024)
 #define SIMILARITY_CAP   (1024 * 1024)
 #define HASH_CAP         (1024 * 1024)
@@ -98,13 +98,18 @@ add_filter_threads(
 	g_ptr_array_add(argv, g_strdup_printf("%u", MIN(tools->threads, (guint)AXIS_VERIFY_MAX_THREADS)));
 }
 
+/* Errors only.  @repeat: every line said, none folded into "Last message
+ * repeated N times" (which ffmpeg writes only when another line follows, so
+ * that a run of the same line at the end would go uncounted). */
 static void
-add_quiet(GPtrArray *argv)
-{
+add_quiet(
+	GPtrArray *argv,
+	gboolean   repeat
+){
 	g_ptr_array_add(argv, g_strdup("-nostdin"));
 	g_ptr_array_add(argv, g_strdup("-hide_banner"));
 	g_ptr_array_add(argv, g_strdup("-v"));
-	g_ptr_array_add(argv, g_strdup("error"));
+	g_ptr_array_add(argv, g_strdup(repeat ? "repeat+error" : "error"));
 	g_ptr_array_add(argv, g_strdup("-nostats"));
 }
 
@@ -154,7 +159,9 @@ axis_verify_decode_argv(
 ){
 	GPtrArray *argv = command(tools->ffmpeg);
 
-	add_quiet(argv);
+	/* Each line on its own: the judge counts the null muxer's lines about
+	 * equal timestamps (axis_verify_errors_classify()). */
+	add_quiet(argv, TRUE);
 	g_ptr_array_add(argv, g_strdup("-xerror"));
 	add_filter_threads(argv, tools, "-filter_threads");
 	add_input(argv, tools, "3", NULL, NULL);
@@ -206,7 +213,7 @@ axis_verify_tracks_argv(
 ){
 	GPtrArray *argv = command(tools->ffmpeg);
 
-	add_quiet(argv);
+	add_quiet(argv, FALSE);
 	add_input(argv, tools, "3", NULL, NULL);
 	add_hash_output(argv, plan, TRUE);
 	return finish_argv(argv);
@@ -227,7 +234,7 @@ axis_verify_point_argv(
 	argv = command(tools->ffmpeg);
 	g_ascii_formatd(at, sizeof(at), "%.3f", (gdouble)plan->points[k].start_ms / 1000.0);
 	g_ascii_formatd(span, sizeof(span), "%.3f", (gdouble)plan->points[k].length_ms / 1000.0);
-	add_quiet(argv);
+	add_quiet(argv, FALSE);
 	add_filter_threads(argv, tools, "-filter_complex_threads");
 	add_input(argv, tools, "3", at, span);
 	add_input(argv, tools, "4", at, span);
@@ -290,6 +297,25 @@ run_tool(
 	axis_probe_run(&spec, result);
 }
 
+/* What a run wrote on standard error, as evidence: its bytes, and the text,
+ * cleaned and cut. */
+static void
+keep_said(
+	AxisVerifyRun *run,
+	const guint8  *data,
+	gsize          length
+){
+	g_clear_pointer(&run->said, g_free);
+	run->error_bytes = length;
+	if (data != NULL && length > 0) {
+		g_autofree gchar *raw = g_strndup((const gchar *)data, length);
+
+		run->said = axis_library_text_clean(raw, AXIS_VERIFY_SAID_MAX_CHARS);
+		if (run->said != NULL && run->said[0] == '\0')
+			g_clear_pointer(&run->said, g_free);
+	}
+}
+
 /* How the run ended, as evidence. */
 static void
 keep_run(
@@ -299,14 +325,43 @@ keep_run(
 	axis_verify_run_clear(run);
 	run->status = result->status;
 	run->code = result->exit_status;
-	run->error_bytes = result->errors != NULL ? result->errors->len : 0;
-	if (result->errors != NULL && result->errors->len > 0) {
-		g_autofree gchar *raw = g_strndup((const gchar *)result->errors->data, result->errors->len);
+	if (result->errors != NULL)
+		keep_said(run, result->errors->data, result->errors->len);
+}
 
-		run->said = axis_library_text_clean(raw, AXIS_VERIFY_SAID_MAX_CHARS);
-		if (run->said != NULL && run->said[0] == '\0')
-			g_clear_pointer(&run->said, g_free);
+void
+axis_verify_run_said(
+	AxisVerifyRun *run,
+	const guint8  *data,
+	gsize          length,
+	gboolean       ended,
+	gboolean       said_others
+){
+	g_autofree gchar *others = NULL;
+
+	g_return_if_fail(run != NULL);
+
+	keep_said(run, data, length);
+	run->equal_dts = 0;
+	run->other_bytes = run->error_bytes;
+	if (data == NULL || length == 0)
+		return;
+	/* Standard error whose end was not read may have said more: counted as
+	 * cut, nothing explained. */
+	axis_verify_errors_classify(data, length, ended ? ERROR_CAP : 0, &run->equal_dts, &run->other_bytes, &others);
+	if (!said_others || run->said == NULL)
+		return;
+	g_strstrip(run->said);
+	if (run->equal_dts > 0 && others != NULL) {
+		g_autofree gchar *rest = axis_library_text_clean(others, AXIS_VERIFY_SAID_MAX_CHARS);
+
+		if (rest != NULL && g_strstrip(rest)[0] != '\0') {
+			g_free(run->said);
+			run->said = g_steal_pointer(&rest);
+		}
 	}
+	if (run->said[0] == '\0')
+		g_clear_pointer(&run->said, g_free);
 }
 
 /* What a tool wrote on standard output, as text ("" for nothing). */
@@ -373,6 +428,12 @@ axis_verify_measure_decode(
 
 	run_tool(tools, plan, argv, out_fd, -1, HASH_CAP, &result);
 	keep_run(&result, &evidence->decode);
+	/* Which of its lines are the null muxer's about a timestamp equal to the
+	 * one before; for a DVD title's check 3, what it said besides them.  A
+	 * conversion's check 5 quotes all it said, as it always did. */
+	if (result.errors != NULL)
+		axis_verify_run_said(&evidence->decode, result.errors->data, result.errors->len, result.errors_ended,
+			tools->said_others);
 	g_clear_pointer(&evidence->output_hashes, g_strfreev);
 	if (plan->n_tracks > 0 && result.status == AXIS_PROBE_RUN_OK && result.errors->len == 0)
 		evidence->output_hashes = parse_hashes(result.output, plan->n_tracks);

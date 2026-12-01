@@ -17,6 +17,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <glib/gstdio.h>
+
 #include "axis-test-storage.h"
 
 #define SECTOR 2048
@@ -507,40 +509,26 @@ run_ffmpeg(
 	return TRUE;
 }
 
-/* The MPEG program stream of @seconds with @audio AC-3 (or LPCM) streams,
- * its picture @width x @height. */
-static gchar *
-content(
-	guint     seconds,
-	guint     audio,
-	gboolean  lpcm,
-	guint     width,
-	guint     height,
-	gchar   **why
+/* Muxes @length (seconds, as ffmpeg reads a time) of the content, its
+ * sources @sources seconds long, into @path: MPEG-2, @audio AC-3 (or LPCM)
+ * streams, the DVD muxer, its clock from its own start. */
+static gboolean
+mux(
+	const gchar  *path,
+	const gchar  *length,
+	guint         sources,
+	guint         audio,
+	gboolean      lpcm,
+	guint         width,
+	guint         height,
+	gchar       **why
 ){
-	g_autofree gchar *key = g_strdup_printf("%u-%u-%s-%ux%u", seconds, audio, lpcm ? "lpcm" : "ac3", width, height);
-	g_autofree gchar *path = NULL;
-	g_autofree gchar *video = NULL;
-	g_autofree gchar *tone1 = NULL;
-	g_autofree gchar *tone2 = NULL;
-	g_autofree gchar *length = g_strdup_printf("%u", seconds);
-	GPtrArray *argv;
+	g_autofree gchar *video = g_strdup_printf("testsrc2=size=%ux%u:rate=25:duration=%u", width, height, sources);
+	g_autofree gchar *tone1 = g_strdup_printf("sine=frequency=440:duration=%u", sources);
+	g_autofree gchar *tone2 = g_strdup_printf("sine=frequency=660:duration=%u", sources);
+	GPtrArray *argv = g_ptr_array_new();
 	gboolean ok;
-	const gchar *have;
 
-	if (cache_dir == NULL) {
-		cache_dir = axis_test_storage_dir_new();
-		contents = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
-		atexit(cleanup);
-	}
-	have = g_hash_table_lookup(contents, key);
-	if (have != NULL)
-		return g_strdup(have);
-	path = g_strdup_printf("%s/content-%s.vob", cache_dir, key);
-	video = g_strdup_printf("testsrc2=size=%ux%u:rate=25:duration=%u", width, height, seconds);
-	tone1 = g_strdup_printf("sine=frequency=440:duration=%u", seconds);
-	tone2 = g_strdup_printf("sine=frequency=660:duration=%u", seconds);
-	argv = g_ptr_array_new();
 	g_ptr_array_add(argv, "ffmpeg");
 	g_ptr_array_add(argv, "-v");
 	g_ptr_array_add(argv, "error");
@@ -568,7 +556,7 @@ content(
 		g_ptr_array_add(argv, "2:a");
 	}
 	g_ptr_array_add(argv, "-t");
-	g_ptr_array_add(argv, length);
+	g_ptr_array_add(argv, (gpointer)length);
 	g_ptr_array_add(argv, "-c:v");
 	g_ptr_array_add(argv, "mpeg2video");
 	/* (LPCM takes 1.5 Mb/s a stream of the 10 Mb/s a DVD carries.) */
@@ -598,12 +586,81 @@ content(
 	g_ptr_array_add(argv, "10080k");
 	g_ptr_array_add(argv, "-packetsize");
 	g_ptr_array_add(argv, "2048");
-	g_ptr_array_add(argv, path);
+	g_ptr_array_add(argv, (gpointer)path);
 	g_ptr_array_add(argv, NULL);
 	ok = run_ffmpeg((const gchar *const *)argv->pdata, why);
 	g_ptr_array_free(argv, TRUE);
-	if (!ok)
-		return NULL;
+	return ok;
+}
+
+/* The MPEG program stream of @seconds with @audio AC-3 (or LPCM) streams,
+ * its picture @width x @height.  @restart: its clock starts again at the
+ * group of pictures nearest its middle (the frames before and after muxed
+ * apart, the sound of each as long as its picture), so that its groups,
+ * and the VOBUs, are where they are without it. */
+static gchar *
+content(
+	guint     seconds,
+	guint     audio,
+	gboolean  lpcm,
+	guint     width,
+	guint     height,
+	gboolean  restart,
+	gchar   **why
+){
+	g_autofree gchar *key = g_strdup_printf("%u-%u-%s-%ux%u%s", seconds, audio, lpcm ? "lpcm" : "ac3", width, height,
+		restart ? "-restart" : "");
+	g_autofree gchar *path = NULL;
+	const gchar *have;
+
+	if (cache_dir == NULL) {
+		cache_dir = axis_test_storage_dir_new();
+		contents = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+		atexit(cleanup);
+	}
+	have = g_hash_table_lookup(contents, key);
+	if (have != NULL)
+		return g_strdup(have);
+	path = g_strdup_printf("%s/content-%s.vob", cache_dir, key);
+	if (!restart) {
+		g_autofree gchar *length = g_strdup_printf("%u", seconds);
+
+		if (!mux(path, length, seconds, audio, lpcm, width, height, why))
+			return NULL;
+	} else {
+		guint frames = seconds * AXIS_TEST_DVD_FPS;
+		guint first = frames / 2 / AXIS_TEST_DVD_GOP_FRAMES * AXIS_TEST_DVD_GOP_FRAMES;
+		g_autofree gchar *one = g_strdup_printf("%s/content-%s-1.vob", cache_dir, key);
+		g_autofree gchar *two = g_strdup_printf("%s/content-%s-2.vob", cache_dir, key);
+		g_autofree gchar *length_one = g_strdup_printf("%u.%02u", first / AXIS_TEST_DVD_FPS,
+			first % AXIS_TEST_DVD_FPS * 100 / AXIS_TEST_DVD_FPS);
+		g_autofree gchar *length_two = g_strdup_printf("%u.%02u", (frames - first) / AXIS_TEST_DVD_FPS,
+			(frames - first) % AXIS_TEST_DVD_FPS * 100 / AXIS_TEST_DVD_FPS);
+		g_autofree gchar *a = NULL;
+		g_autofree gchar *b = NULL;
+		g_autoptr(GError) error = NULL;
+		gsize a_length = 0;
+		gsize b_length = 0;
+		GString *both;
+		gboolean written;
+
+		g_assert_cmpuint(first, >, 0);
+		if (!mux(one, length_one, seconds, audio, lpcm, width, height, why) ||
+		    !mux(two, length_two, seconds, audio, lpcm, width, height, why))
+			return NULL;
+		g_assert_true(g_file_get_contents(one, &a, &a_length, NULL));
+		g_assert_true(g_file_get_contents(two, &b, &b_length, NULL));
+		both = g_string_new_len(a, (gssize)a_length);
+		g_string_append_len(both, b, (gssize)b_length);
+		written = g_file_set_contents(path, both->str, (gssize)both->len, &error);
+		g_string_free(both, TRUE);
+		(void)g_unlink(one);
+		(void)g_unlink(two);
+		if (!written) {
+			*why = g_strdup(error->message);
+			return NULL;
+		}
+	}
 	g_hash_table_insert(contents, g_strdup(key), g_strdup(path));
 	return g_steal_pointer(&path);
 }
@@ -624,7 +681,7 @@ axis_test_dvd_available(void)
 		available_state = -1;
 		return FALSE;
 	}
-	made = content(6, 2, FALSE, 720, 576, &why);
+	made = content(6, 2, FALSE, 720, 576, FALSE, &why);
 	if (made == NULL)
 		g_message("ffmpeg cannot make a DVD's VOB here: %s", why);
 	available_state = made != NULL ? 1 : -1;
@@ -705,7 +762,7 @@ axis_test_dvd_write(
 
 	g_assert_true(axis_test_dvd_available());
 	source = content(spec->seconds, CLAMP(spec->n_audio, 1u, 2u), spec->lpcm, spec->width != 0 ? spec->width : 720,
-		spec->height != 0 ? spec->height : 576, &why);
+		spec->height != 0 ? spec->height : 576, spec->restart, &why);
 	if (source == NULL)
 		g_error("ffmpeg could not make the VOBs: %s", why);
 	g_assert_true(g_file_get_contents(source, &data, &length, NULL));

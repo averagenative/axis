@@ -1,0 +1,5 @@
+2[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically increasing dts to muxer in stream 1: 63621120 >= 63621120
+[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 119 >= 118
+[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 39725 >= 39725
+    Last message repeated 1 times
+[ac3 @ 0x55d0c0ffee00] incomplete frame
