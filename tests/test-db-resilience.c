@@ -562,7 +562,10 @@ test_retry_statement(Fixture *fx, gconstpointer data)
 	memset(&let, 0, sizeof(let));
 	let.pool = axis_db_pool_new_full(axis_test_db_get_url(fx->db), 2, 10000, 200, &error);
 	g_assert_no_error(error);
-	let.after_ms = 250;
+	/* Held past the lock timeout (200 ms) by enough that the delete, sent a
+	 * moment late on a busy machine, still waits its timeout out; let go
+	 * before the third and last attempt ends (600 ms and the waits). */
+	let.after_ms = 450;
 	g_mutex_init(&let.lock);
 	g_cond_init(&let.cond);
 	thread = g_thread_new("review-let-go", let_go, &let);
