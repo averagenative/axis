@@ -24,6 +24,7 @@
 #include <glib/gstdio.h>
 
 #include "axis-test-dvd.h"
+#include "axis-test-sandbox.h"
 #include "axis-test-storage.h"
 #include "api/axis-worker-proto.h"
 #include "disc/axis-disc-assemble.h"
@@ -551,6 +552,10 @@ fixture_make(
 	return TRUE;
 }
 
+/* What a stand-in for the tools may write, besides what its sandbox gives
+ * it (assemble_with()); NULL-ended, empty for the real tools. */
+static const gchar *stand_in_write[2];
+
 /* Assembles @plan of @f's folder into work/out.mkv and measures it; the
  * evidence. */
 static AxisDiscEvidence *
@@ -574,6 +579,7 @@ assemble(
 	tools.ffprobe = ffprobe;
 	tools.scratch = f->work;
 	tools.threads = 2;
+	tools.sandbox_write = stand_in_write[0] != NULL ? stand_in_write : NULL;
 	dir = open(folder != NULL ? folder : f->folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	g_assert_cmpint(dir, >=, 0);
 	for (i = 0; i < plan->parts->len; i++) {
@@ -1024,7 +1030,10 @@ fake_reader(
 	return g_steal_pointer(&path);
 }
 
-/* Assembles @f's title with @fake as ffmpeg, the DVD reader asked for. */
+/* Assembles @f's title with @fake as ffmpeg, the DVD reader asked for.  The
+ * stand-in writes its notes, its chapters and the file (by its
+ * /proc/self/fd/4, where the real reader writes descriptor 4 as it is) in
+ * the scratch directory, which its sandbox is told: the sandbox stays on. */
 static AxisDiscEvidence *
 assemble_with(
 	Fixture     *f,
@@ -1034,7 +1043,9 @@ assemble_with(
 	AxisDiscEvidence *evidence;
 
 	ffmpeg[0] = fake;
+	stand_in_write[0] = f->work;
 	evidence = assemble(f, f->plan, TRUE, NULL);
+	stand_in_write[0] = NULL;
 	ffmpeg[0] = real;
 	return evidence;
 }
@@ -1278,6 +1289,9 @@ main(
 	char **argv
 ){
 	g_test_init(&argc, &argv, NULL);
+	/* The tools sandboxed, enforced where this machine can, as the
+	 * daemon's and the workers' are. */
+	axis_test_sandbox_enforce();
 	ffmpeg[0] = g_find_program_in_path("ffmpeg");
 	ffprobe[0] = g_find_program_in_path("ffprobe");
 	g_test_add_func("/disc-assemble/argv", test_argv);

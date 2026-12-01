@@ -229,6 +229,9 @@ axis_disc_evidence_add_stream(
  * @threads: the decode's threads (0: ffmpeg's choice)
  * @cancellable: (nullable): kills a tool when cancelled
  * @progress: (nullable): told how far the assembly is (0 to 1) and in words
+ * @sandbox_write: (nullable): folders a stand-in for the tools may write
+ *   besides what its sandbox gives it (tests), ended by %NULL; the real
+ *   tools write nothing by name
  */
 typedef struct
 {
@@ -239,6 +242,7 @@ typedef struct
 	GCancellable       *cancellable;
 	void              (*progress)(gdouble fraction, const gchar *message, gpointer data);
 	gpointer            progress_data;
+	const gchar *const *sandbox_write;
 } AxisDiscTools;
 
 /* Whether @ffmpeg has the DVD reader (runs it once, a second at most). */

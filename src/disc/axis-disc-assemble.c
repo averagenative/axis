@@ -692,6 +692,7 @@ run_ffmpeg(
 	spec.sandbox.profile = AXIS_SANDBOX_PROBE;
 	spec.sandbox.command = tools->ffmpeg;
 	spec.sandbox.read = read;
+	spec.sandbox.write = tools->sandbox_write;
 	spec.argv = (const gchar *const *)argv;
 	spec.fd = in;
 	spec.output_fd = out;
@@ -1550,6 +1551,7 @@ probe_into(
 	memset(&spec, 0, sizeof(spec));
 	spec.sandbox.profile = AXIS_SANDBOX_PROBE;
 	spec.sandbox.command = tools->ffprobe;
+	spec.sandbox.write = tools->sandbox_write;
 	spec.argv = (const gchar *const *)argv;
 	spec.fd = fd;
 	spec.timeout_ms = MIN(plan->timeout_ms, 600000u);
@@ -1618,6 +1620,7 @@ axis_disc_measure_decode(
 	vtools.scratch = tools->scratch;
 	vtools.threads = tools->threads;
 	vtools.cancellable = tools->cancellable;
+	vtools.sandbox_write = tools->sandbox_write;
 	axis_verify_measure_decode(&vtools, vplan, fd, vevidence);
 	axis_verify_run_clear(&evidence->decode);
 	evidence->decode = vevidence->decode;
