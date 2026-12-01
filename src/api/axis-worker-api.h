@@ -215,12 +215,14 @@ axis_worker_api_set_registered(
  * @worker: the row of this server's own worker (api/axis-worker-builtin.h),
  *   0 for none
  *
- * For that worker: a request from an address that is not loopback is
- * refused (403) before it is read; its claims never take a DVD title's
- * assembly (disc.assemble); and a job that another connected worker could
- * take is left to that one until it has been ready for
- * built_in_defer_s of the timing (AxisJobRemoteFilter's defer_s).  Any
- * thread.
+ * For that worker: a request is refused (403) before it is read unless the
+ * connection's own address is loopback and it carries no forwarding header
+ * (X-Forwarded-For, Forwarded), so that a proxy on this machine, trusted or
+ * not, cannot pass it on; its claims never take a DVD title's assembly
+ * (disc.assemble); a job that another connected worker could take is left
+ * to that one until it has been ready for built_in_defer_s of the timing
+ * (AxisJobRemoteFilter's defer_s); and its registration does not end a
+ * pause after an encoder crash (only a person's Resume does).  Any thread.
  */
 void
 axis_worker_api_set_built_in(
@@ -240,6 +242,22 @@ axis_worker_api_is_built_in(
  * long ago.  Any thread. */
 void
 axis_worker_api_note_resumed(AxisWorkerApi *self);
+
+/* While @drain, this server's own worker's claims get no job (it is to be
+ * started again once it holds none).  Any thread. */
+void
+axis_worker_api_set_built_in_drain(
+	AxisWorkerApi *self,
+	gboolean       drain
+);
+
+/* Whether @worker holds a lease of this daemon, or has a claim on its way.
+ * Any thread. */
+gboolean
+axis_worker_api_holds_work(
+	AxisWorkerApi *self,
+	gint64         worker
+);
 
 /* Before start. */
 void

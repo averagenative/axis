@@ -269,7 +269,8 @@ static const gchar claim_remote_sql[] =
 	/* This server's own worker passes over a fresh job that another
 	 * connected worker could take (AxisJobRemoteFilter.defer_s). */
 	"  AND ($12::integer <= 0"
-	"   OR greatest(j.run_at, to_timestamp($13::bigint)) <= now() - $12::integer * interval '1 second'"
+	"   OR greatest(j.run_at, CASE WHEN $13::bigint >= 0 THEN now() - $13::bigint * interval '1 second' END)"
+	"    <= now() - $12::integer * interval '1 second'"
 	"   OR NOT EXISTS ("
 	"    SELECT 1 FROM worker o"
 	"    WHERE NOT o.built_in AND o.revoked_at IS NULL AND o.paused_at IS NULL AND o.refused_protocol IS NULL"
@@ -1634,7 +1635,8 @@ axis_job_claim_remote_fenced(
 	params[6] = filter->volumes_json;
 	fence_params(fence, fence_text, &params[7]);
 	defer = g_strdup_printf("%u", MIN(filter->defer_s, 86400u));
-	floor = g_strdup_printf("%" G_GINT64_FORMAT, MAX(filter->defer_floor_s, (gint64)0));
+	floor = g_strdup_printf("%" G_GINT64_FORMAT, filter->defer_s > 0 ? MAX(filter->defer_floor_age_s, (gint64)-1) :
+		(gint64)-1);
 	params[11] = defer;
 	params[12] = floor;
 

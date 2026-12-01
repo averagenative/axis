@@ -769,9 +769,10 @@ axis_job_take_back_from_daemons(
  *   a current "requires"."prefer_not" turns away, has registered every
  *   volume of "requires"."volumes" (with a marker) and has
  *   "requires"."encoder" usable (10-bit capable where needed)
- * @defer_floor_s: with @defer_s, seconds since the epoch: a job is ready
- *   from the later of its run_at and this (0: its run_at), so that jobs that
- *   were held and are let go at once count from then
+ * @defer_floor_age_s: with @defer_s, how many seconds ago (by the
+ *   database's clock: now() minus this) jobs that were held were let go:
+ *   a job is ready from the later of its run_at and then, so that they
+ *   count from then; -1: from its run_at (set it with @defer_s)
  */
 typedef struct
 {
@@ -779,7 +780,7 @@ typedef struct
 	const gchar *machine;
 	const gchar *volumes_json;
 	guint        defer_s;
-	gint64       defer_floor_s;
+	gint64       defer_floor_age_s;
 } AxisJobRemoteFilter;
 
 /**
