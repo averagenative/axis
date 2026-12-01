@@ -447,7 +447,7 @@ test_profile_builtins(void)
 		g_assert_true(axis_quality_slug_valid(b[i].slug));
 		g_assert_true(axis_quality_slug_reserved(b[i].slug));
 		g_assert_true(axis_quality_builtin(b[i].slug) == &b[i]);
-		/* No built-in takes a recording, or a disc image (but Anything, last). */
+		/* No built-in takes a recording, or a disc image (but Best available, last). */
 		g_assert_false(p.allow_unwanted);
 		g_assert_cmpint(p.players, ==, 0);
 		first = axis_quality_profile_canonical(&p);
@@ -1827,6 +1827,512 @@ test_players(void)
 	}
 }
 
+/* ── Waiting for a better quality ───────────────────────────────── */
+
+#define DAY_US (G_GINT64_CONSTANT(86400) * G_USEC_PER_SEC)
+/* 2027-01-01 12:00 UTC: the start of the title's wait in these tests. */
+#define WAIT_SINCE (G_GINT64_CONSTANT(1798804800) * G_USEC_PER_SEC)
+
+/* 2160p at once, 1080p after 14 days, 720p after 45. */
+static AxisQualityProfile
+stepped(void)
+{
+	AxisQualityProfile p;
+
+	axis_quality_profile_init(&p);
+	p.allowed[0] = AXIS_QUALITY_WEBDL_2160P;
+	p.tier[0] = 0;
+	p.allowed[1] = AXIS_QUALITY_WEBDL_1080P;
+	p.tier[1] = 1;
+	p.allowed[2] = AXIS_QUALITY_WEBRIP_1080P;
+	p.tier[2] = 1;
+	p.allowed[3] = AXIS_QUALITY_WEBDL_720P;
+	p.tier[3] = 2;
+	p.n_allowed = 4;
+	p.cutoff = AXIS_QUALITY_WEBDL_2160P;
+	p.wait_days[1] = 14;
+	p.wait_days[2] = 45;
+	g_assert_true(axis_quality_profile_check(&p, NULL));
+	return p;
+}
+
+#define NAME_2160P "Some.Film.2020.2160p.WEB-DL.DDP5.1.H.265-GRP"
+#define NAME_1080P "Some.Film.2020.1080p.WEB-DL.DDP5.1.H.264-GRP"
+#define NAME_720P  "Some.Film.2020.720p.WEB-DL.DDP5.1.H.264-GRP"
+
+/* Scenario: Wait for a better quality.  The first step is taken at once; a
+ * release below it is rejected with the day it is accepted from until that
+ * many days have passed since the start of the wait, and then accepted. */
+static void
+test_wait_decision(void)
+{
+	AxisQualityProfile p = stepped();
+	AxisQualityContext ctx;
+	AxisQualityTitle title;
+	guint i;
+
+	context_init(&ctx, &title, &p, 0);
+	ctx.wait_since_us = WAIT_SINCE;
+	/* 3 days in: 2160p at once, the others wait. */
+	ctx.now_us = WAIT_SINCE + 3 * DAY_US;
+	{
+		g_autoptr(AxisQualityVerdict) uhd = decide_name(&ctx, NAME_2160P, 9000000000);
+		g_autoptr(AxisQualityVerdict) hd = decide_name(&ctx, NAME_1080P, 4000000000);
+		g_autoptr(AxisQualityVerdict) rip = decide_name(&ctx, "Some.Film.2020.1080p.WEBRip.x264-GRP", 4000000000);
+		g_autoptr(AxisQualityVerdict) sd = decide_name(&ctx, NAME_720P, 2000000000);
+		const AxisQualityReason *r;
+
+		g_assert_true(uhd->accepted);
+		g_assert_cmpint(uhd->wait_until_us, ==, 0);
+		g_assert_false(hd->accepted);
+		g_assert_false(hd->acceptable);
+		g_assert_false(hd->safety);
+		g_assert_cmpuint(hd->reasons->len, ==, 1);
+		r = g_ptr_array_index(hd->reasons, 0);
+		g_assert_cmpint(r->kind, ==, AXIS_QUALITY_REASON_PROFILE);
+		g_assert_cmpstr(r->code, ==, "wait");
+		g_assert_cmpstr(r->text, ==, "accepted from 2027-01-15: this profile waits 14 days for 2160p first");
+		g_assert_cmpint(hd->wait_until_us, ==, WAIT_SINCE + 14 * DAY_US);
+		/* An equal of its tier waits as long. */
+		g_assert_cmpstr(reason_text(rip, "wait"), ==, "accepted from 2027-01-15: this profile waits 14 days for "
+			"2160p first");
+		g_assert_cmpstr(reason_text(sd, "wait"), ==, "accepted from 2027-02-15: this profile waits 45 days for 2160p "
+			"or 1080p first");
+		g_assert_cmpint(sd->wait_until_us, ==, WAIT_SINCE + 45 * DAY_US);
+	}
+	/* A second before the step, still waiting; at it, accepted. */
+	ctx.now_us = WAIT_SINCE + 14 * DAY_US - G_USEC_PER_SEC;
+	{
+		g_autoptr(AxisQualityVerdict) hd = decide_name(&ctx, NAME_1080P, 4000000000);
+
+		g_assert_true(has_reason(hd, "wait"));
+	}
+	ctx.now_us = WAIT_SINCE + 14 * DAY_US;
+	{
+		g_autoptr(AxisQualityVerdict) hd = decide_name(&ctx, NAME_1080P, 4000000000);
+		g_autoptr(AxisQualityVerdict) sd = decide_name(&ctx, NAME_720P, 2000000000);
+
+		g_assert_true(hd->accepted);
+		g_assert_false(sd->accepted);
+		g_assert_true(has_reason(sd, "wait"));
+	}
+	/* Every step over: all taken, the best ranked first. */
+	ctx.now_us = WAIT_SINCE + 45 * DAY_US;
+	{
+		Cand cands[3];
+		AxisQualityCandidate input[3];
+		g_autoptr(AxisQualityDecision) d = NULL;
+
+		cand_init(&cands[0], NAME_720P, 2000000000, AXIS_DOWNLOAD_USENET, -1);
+		cand_init(&cands[1], NAME_1080P, 4000000000, AXIS_DOWNLOAD_USENET, -1);
+		cand_init(&cands[2], NAME_2160P, 9000000000, AXIS_DOWNLOAD_USENET, -1);
+		for (i = 0; i < 3; i++)
+			input[i] = cands[i].c;
+		d = axis_quality_decide(&ctx, input, 3);
+		g_assert_cmpuint(d->n_accepted, ==, 3);
+		g_assert_cmpuint(d->order[0], ==, 2);
+		g_assert_cmpuint(d->order[1], ==, 1);
+		g_assert_cmpuint(d->order[2], ==, 0);
+		for (i = 0; i < 3; i++)
+			cand_clear(&cands[i]);
+	}
+
+	/* The wait is one more reason: every other is still given, and it comes
+	 * last of the profile's. */
+	ctx.now_us = WAIT_SINCE + 3 * DAY_US;
+	title.runtime_minutes = 100;
+	{
+		g_autoptr(AxisQualityVerdict) big = decide_name(&ctx, NAME_1080P, 40000000000);
+		const AxisQualityReason *last;
+
+		g_assert_true(has_reason(big, "too_large"));
+		g_assert_true(has_reason(big, "wait"));
+		last = g_ptr_array_index(big->reasons, big->reasons->len - 1);
+		g_assert_cmpstr(last->code, ==, "wait");
+	}
+	title.runtime_minutes = 0;
+
+	/* With a file on disk the wait does not apply: the upgrade rules decide
+	 * (the wait governs the first grab only). */
+	{
+		AxisQualityOnDisk disk;
+		g_autoptr(AxisQualityVerdict) v = NULL;
+
+		memset(&disk, 0, sizeof(disk));
+		disk.quality = AXIS_QUALITY_WEBDL_720P;
+		ctx.disk = &disk;
+		v = decide_name(&ctx, NAME_1080P, 4000000000);
+		g_assert_true(v->accepted);
+		g_assert_true(v->upgrade);
+		g_assert_false(has_reason(v, "wait"));
+		ctx.disk = NULL;
+	}
+
+	/* No start known, or no title (Try a name): not applied, and a note
+	 * says so. */
+	ctx.wait_since_us = 0;
+	{
+		g_autoptr(AxisQualityVerdict) v = decide_name(&ctx, NAME_1080P, 4000000000);
+		gboolean noted = FALSE;
+
+		g_assert_true(v->accepted);
+		for (i = 0; i < v->notes->len; i++)
+			noted = noted || strstr(g_ptr_array_index(v->notes, i), "waits 14 days before it takes WEB-DL 1080p") !=
+				NULL;
+		g_assert_true(noted);
+	}
+	ctx.wait_since_us = WAIT_SINCE;
+	ctx.no_title = TRUE;
+	{
+		g_autoptr(AxisQualityVerdict) v = decide_name(&ctx, NAME_1080P, 4000000000);
+
+		g_assert_false(has_reason(v, "wait"));
+		g_assert_cmpuint(v->notes->len, >, 0);
+	}
+	ctx.no_title = FALSE;
+
+	/* A release of unknown quality waits as the last tier. */
+	p.allow_unknown = TRUE;
+	g_assert_true(axis_quality_profile_check(&p, NULL));
+	{
+		g_autoptr(AxisQualityVerdict) v = decide_name(&ctx, "Some.Film.2020.WEB-DL.x264-GRP", 2000000000);
+
+		g_assert_cmpint(v->quality, ==, AXIS_QUALITY_UNKNOWN);
+		g_assert_cmpstr(reason_text(v, "wait"), ==, "accepted from 2027-02-15: this profile waits 45 days for 2160p "
+			"or 1080p first");
+	}
+
+	/* Without waits, nothing of this: the same release is accepted at once,
+	 * with no note (every test above sets none, and keeps today's
+	 * expectations). */
+	{
+		AxisQualityProfile plain = stepped();
+		g_autoptr(AxisQualityVerdict) v = NULL;
+
+		memset(plain.wait_days, 0, sizeof(plain.wait_days));
+		ctx.profile = &plain;
+		v = decide_name(&ctx, NAME_720P, 2000000000);
+		g_assert_true(v->accepted);
+		for (i = 0; i < v->notes->len; i++)
+			g_assert_null(strstr(g_ptr_array_index(v->notes, i), "wait"));
+		ctx.profile = &p;
+	}
+}
+
+/* A class shared across the steps is said quality by quality. */
+static void
+test_wait_words(void)
+{
+	AxisQualityProfile p;
+	AxisQualityContext ctx;
+	AxisQualityTitle title;
+	AxisQualityWaits waits;
+	g_autoptr(AxisQualityVerdict) v = NULL;
+	g_autofree gchar *text = NULL;
+
+	axis_quality_profile_init(&p);
+	p.allowed[0] = AXIS_QUALITY_WEBDL_1080P;
+	p.allowed[1] = AXIS_QUALITY_BLURAY_1080P;
+	p.tier[1] = 1;
+	p.n_allowed = 2;
+	p.cutoff = AXIS_QUALITY_WEBDL_1080P;
+	p.wait_days[1] = 1;
+	g_assert_true(axis_quality_profile_check(&p, NULL));
+	context_init(&ctx, &title, &p, 0);
+	ctx.wait_since_us = WAIT_SINCE;
+	ctx.now_us = WAIT_SINCE;
+	v = decide_name(&ctx, "Some.Film.2020.1080p.BluRay.x264-GRP", 8000000000);
+	g_assert_cmpstr(reason_text(v, "wait"), ==, "accepted from 2027-01-02: this profile waits 1 day for WEB-DL 1080p "
+		"first");
+	axis_quality_waits_of(&p, &waits);
+	text = axis_quality_waits_text(&waits, WAIT_SINCE, WAIT_SINCE);
+	g_assert_cmpstr(text, ==, "Waiting for WEB-DL 1080p: BluRay 1080p is accepted from 2027-01-02.");
+}
+
+/* When the next step is over, and the waits in words for the pages. */
+static void
+test_wait_steps(void)
+{
+	AxisQualityProfile p = stepped();
+	AxisQualityProfile none = builtin("balanced");
+	AxisQualityWaits waits;
+	AxisQualityWaits nothing;
+	g_autofree gchar *early = NULL;
+	g_autofree gchar *later = NULL;
+	g_autofree gchar *done = NULL;
+	g_autoptr(GPtrArray) facts = NULL;
+	gboolean said = FALSE;
+	guint i;
+
+	axis_quality_waits_of(&p, &waits);
+	axis_quality_waits_of(&none, &nothing);
+	g_assert_true(axis_quality_waits_any(&waits));
+	g_assert_false(axis_quality_waits_any(&nothing));
+	g_assert_cmpint(axis_quality_waits_days(&waits, AXIS_QUALITY_WEBDL_2160P), ==, 0);
+	g_assert_cmpint(axis_quality_waits_days(&waits, AXIS_QUALITY_WEBRIP_1080P), ==, 14);
+	g_assert_cmpint(axis_quality_waits_days(&waits, AXIS_QUALITY_WEBDL_720P), ==, 45);
+	g_assert_cmpint(axis_quality_waits_days(&waits, AXIS_QUALITY_BLURAY_720P), ==, 0);
+	g_assert_cmpint(axis_quality_waits_days(&waits, AXIS_QUALITY_UNKNOWN), ==, 0);
+
+	/* Each step brings the title back: the next one ahead, then none. */
+	g_assert_cmpint(axis_quality_waits_next(&waits, WAIT_SINCE, WAIT_SINCE + 3 * DAY_US), ==,
+		WAIT_SINCE + 14 * DAY_US);
+	g_assert_cmpint(axis_quality_waits_next(&waits, WAIT_SINCE, WAIT_SINCE + 14 * DAY_US), ==,
+		WAIT_SINCE + 45 * DAY_US);
+	g_assert_cmpint(axis_quality_waits_next(&waits, WAIT_SINCE, WAIT_SINCE + 45 * DAY_US), ==, 0);
+	g_assert_cmpint(axis_quality_waits_next(&waits, 0, WAIT_SINCE), ==, 0);
+	g_assert_cmpint(axis_quality_waits_next(&nothing, WAIT_SINCE, WAIT_SINCE), ==, 0);
+
+	early = axis_quality_waits_text(&waits, WAIT_SINCE, WAIT_SINCE + 3 * DAY_US);
+	g_assert_cmpstr(early, ==, "Waiting for 2160p: 1080p is accepted from 2027-01-15, 720p from 2027-02-15.");
+	later = axis_quality_waits_text(&waits, WAIT_SINCE, WAIT_SINCE + 20 * DAY_US);
+	g_assert_cmpstr(later, ==, "Waiting for 2160p or 1080p: 720p is accepted from 2027-02-15.");
+	done = axis_quality_waits_text(&waits, WAIT_SINCE, WAIT_SINCE + 45 * DAY_US);
+	g_assert_null(done);
+	g_assert_null(axis_quality_waits_text(&waits, 0, WAIT_SINCE));
+	g_assert_null(axis_quality_waits_text(&nothing, WAIT_SINCE, WAIT_SINCE));
+
+	/* The profile in words. */
+	facts = axis_quality_profile_describe(&p);
+	for (i = 0; i < facts->len; i++) {
+		const AxisQualityFact *f = g_ptr_array_index(facts, i);
+
+		if (strcmp(f->label, "Waits for a better quality") == 0) {
+			g_assert_true(g_str_has_prefix(f->text, "2160p at once; 1080p after 14 days; 720p after 45 days"));
+			said = TRUE;
+		}
+	}
+	g_assert_true(said);
+}
+
+/* The waits in the stored format, and their checks. */
+static void
+test_wait_format(void)
+{
+	AxisQualityProfile p = stepped();
+	AxisQualityProfile q;
+	g_autofree gchar *text = axis_quality_profile_canonical(&p);
+	g_autofree gchar *again = NULL;
+	static const struct
+	{
+		const gchar *from;
+		const gchar *to;
+		const gchar *field;
+	} edits[] = {
+		{ "\"wait\":[0,14,45]", "\"wait\":[0,0,0]", "wait" },
+		{ "\"wait\":[0,14,45]", "\"wait\":[0,14]", "wait" },
+		{ "\"wait\":[0,14,45]", "\"wait\":[0,14,45,60]", "wait" },
+		{ "\"wait\":[0,14,45]", "\"wait\":[1,14,45]", "wait.1" },
+		{ "\"wait\":[0,14,45]", "\"wait\":[0,45,14]", "wait.3" },
+		{ "\"wait\":[0,14,45]", "\"wait\":[0,14,366]", "wait.3" },
+		{ "\"wait\":[0,14,45]", "\"wait\":[0,-1,45]", "wait.2" },
+		{ "\"wait\":[0,14,45]", "\"wait\":[0,14.5,45]", "wait" },
+		{ "\"wait\":[0,14,45]", "\"wait\":[0,\"14\",45]", "wait" },
+		{ "\"wait\":[0,14,45]", "\"wait\":{}", "wait" },
+		{ "\"wait\":[0,14,45]", "\"wait\":[0,14,45],\"wait\":[0,14,45]", "wait" }
+	};
+	guint i;
+
+	g_assert_true(g_str_has_suffix(text, ",\"wait\":[0,14,45]}"));
+	g_assert_true(axis_quality_profile_parse(text, -1, &q, NULL));
+	g_assert_true(memcmp(&p, &q, sizeof(p)) == 0);
+	again = axis_quality_profile_canonical(&q);
+	g_assert_cmpstr(text, ==, again);
+	for (i = 0; i < G_N_ELEMENTS(edits); i++) {
+		g_autoptr(GPtrArray) problems = axis_quality_problems_new();
+		gchar *at = strstr(text, edits[i].from);
+		g_autofree gchar *edited = NULL;
+
+		g_assert_nonnull(at);
+		edited = g_strdup_printf("%.*s%s%s", (gint)(at - text), text, edits[i].to, at + strlen(edits[i].from));
+		if (axis_quality_profile_parse(edited, -1, NULL, problems))
+			g_error("wait edit %u was accepted: %s", i, edited);
+		if (axis_quality_problems_find(problems, edits[i].field) == NULL)
+			g_error("wait edit %u: no problem about '%s'", i, edits[i].field);
+	}
+	/* A profile without waits writes none: every definition stored before
+	 * waits existed is still in canonical form, and reads as no wait. */
+	for (i = 0; i < AXIS_QUALITY_N_BUILTINS; i++) {
+		AxisQualityProfile b = builtin(axis_quality_builtins()[i].slug);
+		g_autofree gchar *canonical = axis_quality_profile_canonical(&b);
+		guint t;
+
+		g_assert_null(strstr(canonical, "wait"));
+		for (t = 0; t < AXIS_QUALITY_N_LADDER; t++)
+			g_assert_cmpint(b.wait_days[t], ==, 0);
+	}
+
+	/* The checks a form's profile passes, each about its place. */
+	{
+		AxisQualityProfile bad = stepped();
+		g_autoptr(GPtrArray) problems = axis_quality_problems_new();
+
+		bad.wait_days[0] = 3;
+		g_assert_false(axis_quality_profile_check(&bad, problems));
+		g_assert_nonnull(axis_quality_problems_find(problems, "wait.1"));
+	}
+	{
+		AxisQualityProfile bad = stepped();
+		g_autoptr(GPtrArray) problems = axis_quality_problems_new();
+
+		bad.wait_days[2] = 7;
+		g_assert_false(axis_quality_profile_check(&bad, problems));
+		g_assert_cmpstr(axis_quality_problems_find(problems, "wait.3"), ==, "A quality lower in the order is never "
+			"accepted sooner than one above it: wait at least as many days as the line above.");
+	}
+	{
+		AxisQualityProfile bad = stepped();
+		g_autoptr(GPtrArray) problems = axis_quality_problems_new();
+		g_autofree gchar *written = NULL;
+
+		/* Past the last tier: refused, and written as refused. */
+		bad.wait_days[5] = 9;
+		g_assert_false(axis_quality_profile_check(&bad, problems));
+		g_assert_nonnull(axis_quality_problems_find(problems, "wait"));
+		written = axis_quality_profile_canonical(&bad);
+		g_assert_false(axis_quality_profile_parse(written, -1, NULL, NULL));
+	}
+	{
+		AxisQualityProfile bad = stepped();
+
+		bad.wait_days[1] = AXIS_QUALITY_MAX_WAIT_DAYS + 1;
+		bad.wait_days[2] = AXIS_QUALITY_MAX_WAIT_DAYS + 1;
+		g_assert_false(axis_quality_profile_check(&bad, NULL));
+		bad.wait_days[1] = AXIS_QUALITY_MAX_WAIT_DAYS;
+		bad.wait_days[2] = AXIS_QUALITY_MAX_WAIT_DAYS;
+		g_assert_true(axis_quality_profile_check(&bad, NULL));
+	}
+}
+
+/* ── The built-ins for settling ─────────────────────────────────── */
+
+typedef struct
+{
+	const gchar *name;
+	gint64       size;
+	gboolean     accepted;
+	const gchar *code;	/* a reason it has when rejected */
+} Row;
+
+/* Each row's verdict under @slug for a 97-minute film, and the accepted in
+ * the order @order gives (indices into @rows, best first). */
+static void
+check_table(
+	const gchar *slug,
+	const Row   *rows,
+	guint        n,
+	const guint *order,
+	guint        n_order
+){
+	AxisQualityProfile p = builtin(slug);
+	AxisQualityContext ctx;
+	AxisQualityTitle title;
+	g_autofree Cand *cands = g_new0(Cand, n);
+	g_autofree AxisQualityCandidate *input = g_new0(AxisQualityCandidate, n);
+	g_autoptr(AxisQualityDecision) d = NULL;
+	guint i;
+
+	context_init(&ctx, &title, &p, 97);
+	for (i = 0; i < n; i++) {
+		cand_init(&cands[i], rows[i].name, rows[i].size, AXIS_DOWNLOAD_USENET, -1);
+		input[i] = cands[i].c;
+	}
+	d = axis_quality_decide(&ctx, input, n);
+	for (i = 0; i < n; i++) {
+		const AxisQualityVerdict *v = g_ptr_array_index(d->verdicts, i);
+		g_autofree gchar *why = reasons_of(v);
+
+		if (v->accepted != rows[i].accepted)
+			g_error("%s: %s: accepted %d, expected %d: %s", slug, rows[i].name, v->accepted, rows[i].accepted, why);
+		if (rows[i].code != NULL && !has_reason(v, rows[i].code))
+			g_error("%s: %s: no reason %s: %s", slug, rows[i].name, rows[i].code, why);
+	}
+	g_assert_cmpuint(d->n_accepted, ==, n_order);
+	for (i = 0; i < n_order; i++) {
+		if (d->order[i] != order[i])
+			g_error("%s: place %u is %s, expected %s", slug, i + 1, rows[d->order[i]].name, rows[order[i]].name);
+	}
+	for (i = 0; i < n; i++)
+		cand_clear(&cands[i]);
+}
+
+#define GIB G_GINT64_CONSTANT(1073741824)
+
+/* Small preferred: Small 1080p's choice first, then any other 1080p, then
+ * 720p, rather than nothing; Small 1080p rejects what it takes after. */
+static void
+test_builtin_small_preferred(void)
+{
+	static const Row rows[] = {
+		/* 0 */ { "Some.Film.2020.1080p.WEB-DL.DDP5.1.H.264-GRP", 5 * GIB, TRUE, NULL },
+		/* 1 */ { "Some.Film.2020.1080p.AMZN.WEB-DL.DDP5.1.H.265-GRP", 2 * GIB, TRUE, NULL },
+		/* 2 */ { "Some.Film.2020.1080p.BluRay.x264-GRP", 9 * GIB, TRUE, NULL },
+		/* 3 */ { "Some.Film.2020.720p.WEB-DL.DDP5.1.H.264-GRP", 3 * GIB, TRUE, NULL },
+		/* 4 */ { "Some.Film.2020.1080p.HDTV.x264-GRP", 4 * GIB, TRUE, NULL },
+		/* 5 */ { "Some.Film.2020.720p.BluRay.x264-GRP", 4 * GIB, TRUE, NULL },
+		/* 6 */ { "Some.Film.2020.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1-GRP", 30 * GIB, FALSE, "not_allowed" },
+		/* 7 */ { "Some.Film.2020.2160p.WEB-DL.DDP5.1.H.265-GRP", 12 * GIB, FALSE, "not_allowed" },
+		/* 8 */ { "Some.Film.2020.1080p.WEB-DL.DDP5.1.H.264-OTHER", 8 * GIB, FALSE, "too_large" },
+		/* 9 */ { "Some.Film.2020.480p.WEB-DL.x264-GRP", 1 * GIB, FALSE, "not_allowed" },
+		/* 10 */ { "Some.Film.2020.1080p.WEB-DL.DDP5.1.H.265.3D-GRP", 3 * GIB, FALSE, "rule_reject" },
+		/* 11 */ { "Some.Film.2020.HDCAM.x264-GRP", 1 * GIB, FALSE, "unwanted" }
+	};
+	static const guint order[] = { 1, 0, 2, 4, 3, 5 };
+	static const Row small[] = {
+		{ "Some.Film.2020.1080p.WEB-DL.DDP5.1.H.264-GRP", 5 * GIB, FALSE, "too_large" },
+		{ "Some.Film.2020.1080p.AMZN.WEB-DL.DDP5.1.H.265-GRP", 2 * GIB, TRUE, NULL },
+		{ "Some.Film.2020.1080p.BluRay.x264-GRP", 9 * GIB, FALSE, "not_allowed" },
+		{ "Some.Film.2020.720p.WEB-DL.DDP5.1.H.264-GRP", 3 * GIB, FALSE, "not_allowed" }
+	};
+	static const guint small_order[] = { 1 };
+	const AxisQualityBuiltin *b = axis_quality_builtin("small_preferred");
+	AxisQualityProfile p = builtin("small_preferred");
+
+	g_assert_nonnull(b);
+	g_assert_cmpstr(b->name, ==, "Small preferred");
+	g_assert_nonnull(strstr(b->summary, "not upgraded once one is there"));
+	g_assert_false(p.upgrades);
+	g_assert_false(p.allow_unknown);
+	check_table("small_preferred", rows, G_N_ELEMENTS(rows), order, G_N_ELEMENTS(order));
+	/* What Small 1080p does with the same: it rejects them instead. */
+	check_table("space_saver", small, G_N_ELEMENTS(small), small_order, G_N_ELEMENTS(small_order));
+	/* Not upgraded once a file is there. */
+	{
+		AxisQualityOnDisk disk;
+		g_autoptr(AxisQualityVerdict) v = NULL;
+
+		memset(&disk, 0, sizeof(disk));
+		disk.quality = AXIS_QUALITY_WEBDL_720P;
+		v = against_disk(&p, &disk, "Some.Film.2020.1080p.AMZN.WEB-DL.DDP5.1.H.265-GRP");
+		g_assert_false(v->accepted);
+		g_assert_true(has_reason(v, "upgrades_off"));
+	}
+}
+
+/* Best available (the slug "anything", once called Anything): every quality
+ * but recordings, best first, then unknown and disc images. */
+static void
+test_builtin_best_available(void)
+{
+	static const Row rows[] = {
+		/* 0 */ { "Some.Film.2020.720p.HDTV.x264-GRP", 2 * GIB, TRUE, NULL },
+		/* 1 */ { "Some.Film.2020.2160p.BluRay.REMUX.HEVC.TrueHD.7.1-GRP", 60 * GIB, TRUE, NULL },
+		/* 2 */ { "Some.Film.2020.1080p.WEB-DL.DDP5.1.H.264-GRP", 5 * GIB, TRUE, NULL },
+		/* 3 */ { "Some.Film.2020.DVDRip.x264-GRP", 1 * GIB, TRUE, NULL },
+		/* 4 */ { "Some.Film.2020.x264-GRP", 2 * GIB, TRUE, NULL },
+		/* 5 */ { "Some.Film.2020.COMPLETE.BLURAY-GRP", 45 * GIB, TRUE, NULL },
+		/* 6 */ { "Some.Film.2020.HDCAM.x264-GRP", 1 * GIB, FALSE, "unwanted" },
+		/* 7 */ { "Some.Film.2020.1080p.WEB-DL.H.264.3D-GRP", 5 * GIB, FALSE, "rule_reject" }
+	};
+	static const guint order[] = { 1, 2, 0, 3, 5, 4 };
+	const AxisQualityBuiltin *b = axis_quality_builtin("anything");
+
+	g_assert_nonnull(b);
+	g_assert_cmpstr(b->name, ==, "Best available");
+	g_assert_nonnull(strstr(b->summary, "For what is hard to find."));
+	check_table("anything", rows, G_N_ELEMENTS(rows), order, G_N_ELEMENTS(order));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1849,6 +2355,12 @@ main(int argc, char **argv)
 	g_test_add_func("/quality/rules/conditions", test_rules_conditions);
 	g_test_add_func("/quality/rules/score", test_rules_score);
 	g_test_add_func("/quality/players", test_players);
+	g_test_add_func("/quality/wait/decision", test_wait_decision);
+	g_test_add_func("/quality/wait/words", test_wait_words);
+	g_test_add_func("/quality/wait/steps", test_wait_steps);
+	g_test_add_func("/quality/wait/format", test_wait_format);
+	g_test_add_func("/quality/builtin/small-preferred", test_builtin_small_preferred);
+	g_test_add_func("/quality/builtin/best-available", test_builtin_best_available);
 
 	return g_test_run();
 }

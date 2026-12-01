@@ -201,6 +201,47 @@ check_rule(
 	return ok;
 }
 
+/* The waits: by tier, 0 to 365 days, the first 0 and none below the one
+ * above it; none past the last tier.  A problem is about "wait.N", the
+ * tier's place (1 the first). */
+static gboolean
+check_waits(
+	const AxisQualityProfile *profile,
+	GPtrArray                *problems
+){
+	guint n = MIN(profile->n_allowed, AXIS_QUALITY_N_LADDER);
+	guint tiers = n > 0 && profile->tier[n - 1] < AXIS_QUALITY_N_LADDER ? profile->tier[n - 1] + 1 : 0;
+	gboolean ok = TRUE;
+	guint t;
+
+	for (t = 0; t < AXIS_QUALITY_N_LADDER; t++) {
+		g_autofree gchar *field = g_strdup_printf("wait.%u", t + 1);
+		gint days = profile->wait_days[t];
+
+		if (t >= tiers) {
+			if (days != 0) {
+				axis_quality_problem_add(problems, "wait", "A wait is given for a place in the order that has no "
+					"quality.");
+				ok = FALSE;
+			}
+			continue;
+		}
+		if (!in_range(days, 0, AXIS_QUALITY_MAX_WAIT_DAYS)) {
+			axis_quality_problem_add(problems, field, "A wait is a whole number of days, 0 (at once) to 365.");
+			ok = FALSE;
+		} else if (t == 0 && days != 0) {
+			axis_quality_problem_add(problems, field, "The first qualities are taken at once: their wait is 0 days.");
+			ok = FALSE;
+		} else if (t > 0 && in_range(profile->wait_days[t - 1], 0, AXIS_QUALITY_MAX_WAIT_DAYS) &&
+		           days < profile->wait_days[t - 1]) {
+			axis_quality_problem_add(problems, field, "A quality lower in the order is never accepted sooner than one "
+				"above it: wait at least as many days as the line above.");
+			ok = FALSE;
+		}
+	}
+	return ok;
+}
+
 gboolean
 axis_quality_profile_check(
 	const AxisQualityProfile *profile,
@@ -295,6 +336,8 @@ axis_quality_profile_check(
 		axis_quality_problem_add(problems, "players", "The players preference weighs 0 (off) to 1000.");
 		ok = FALSE;
 	}
+	if (!check_waits(profile, problems))
+		ok = FALSE;
 	if (!in_range(profile->allow_unknown, 0, 1) || !in_range(profile->allow_unwanted, 0, 1) ||
 	    !in_range(profile->upgrades, 0, 1) || !in_range(profile->upgrade_revisions, 0, 1) ||
 	    !in_range(profile->upgrade_score, 0, 1) || !in_range(profile->upgrade_unknown, 0, 1)) {
@@ -706,6 +749,46 @@ read_upgrades(
 		r->ok = FALSE;
 }
 
+/* The optional waits: one whole number of days for each tier, read after
+ * the qualities (absent: no wait).  An array that waits nowhere is not the
+ * canonical form of anything, and is refused. */
+static void
+read_wait(
+	Reader             *r,
+	AxisQualityProfile *profile
+){
+	const AxisJsonNode *node = member(r, "wait");
+	guint tiers = axis_quality_profile_n_tiers(profile);
+	gboolean any = FALSE;
+	guint t;
+
+	if (node == NULL)
+		return;
+	if (axis_json_type(node) != AXIS_JSON_ARRAY || axis_json_length(node) < 1 ||
+	    axis_json_length(node) > AXIS_QUALITY_N_LADDER) {
+		fail(r, "wait", "This is a list of days, one for each place in the order of the qualities.");
+		return;
+	}
+	if (tiers > 0 && axis_json_length(node) != tiers) {
+		fail(r, "wait", "The waits are one for each place in the order of the qualities.");
+		return;
+	}
+	for (t = 0; t < axis_json_length(node); t++) {
+		const AxisJsonNode *item = axis_json_element(node, t);
+		gint64 days = 0;
+
+		if (axis_json_type(item) != AXIS_JSON_NUMBER || !axis_json_get_integer(item, G_MININT64, G_MAXINT64, &days)) {
+			fail(r, "wait", "A wait is a whole number of days.");
+			return;
+		}
+		profile->wait_days[t] = narrow(days);
+		if (days != 0)
+			any = TRUE;
+	}
+	if (!any)
+		fail(r, "wait", "A wait of 0 days everywhere is no wait: leave it out.");
+}
+
 gint
 axis_quality_profile_format_of(
 	const gchar *text,
@@ -739,7 +822,7 @@ axis_quality_profile_parse(
 ){
 	static const gchar *const known[] = {
 		"format", "qualities", "cutoff", "unknown", "unwanted", "sizes", "max_size_mb", "rules", "upgrades",
-		"players", NULL
+		"players", "wait", NULL
 	};
 	g_autoptr(AxisJsonDoc) doc = NULL;
 	AxisQualityProfile local;
@@ -790,6 +873,7 @@ axis_quality_profile_parse(
 	read_upgrades(&r, out);
 	if (read_int(&r, "players", &value))
 		out->players = narrow(value);
+	read_wait(&r, out);
 	if (!r.ok || !axis_quality_profile_check(out, problems)) {
 		memset(out, 0, sizeof(*out));
 		return FALSE;
@@ -925,7 +1009,30 @@ axis_quality_profile_canonical(const AxisQualityProfile *profile)
 	 * before it existed is still in canonical form. */
 	if (copy.upgrade_unknown)
 		g_string_append(out, ",\"unknown\":true");
-	g_string_append(out, "}}");
+	g_string_append_c(out, '}');
+	/* The waits, only when one is above 0 (absent is none: every definition
+	 * stored before they existed is still in canonical form): one for each
+	 * tier, and as many more as reach the last one set, so that a wait past
+	 * the order is written as one parse() refuses. */
+	{
+		guint tiers = n > 0 ? MIN(copy.tier[n - 1] + 1, AXIS_QUALITY_N_LADDER) : 0;
+		guint written = tiers;
+		gboolean any = FALSE;
+
+		for (i = 0; i < AXIS_QUALITY_N_LADDER; i++) {
+			if (copy.wait_days[i] != 0) {
+				any = TRUE;
+				written = MAX(written, i + 1);
+			}
+		}
+		if (any) {
+			g_string_append(out, ",\"wait\":[");
+			for (i = 0; i < written; i++)
+				g_string_append_printf(out, "%s%d", i > 0 ? "," : "", copy.wait_days[i]);
+			g_string_append_c(out, ']');
+		}
+	}
+	g_string_append_c(out, '}');
 	return g_string_free(out, FALSE);
 }
 
@@ -960,6 +1067,42 @@ fact_free(AxisQualityFact *f)
 {
 	g_free(f->text);
 	g_free(f);
+}
+
+/* "2160p at once; 1080p after 14 days; 720p after 45 days, counted from ...",
+ * or that it waits for nothing. */
+static gchar *
+waits_words(const AxisQualityProfile *profile)
+{
+	AxisQualityWaits waits;
+	g_autoptr(GPtrArray) steps = g_ptr_array_new_with_free_func(g_free);
+	guint tiers = axis_quality_profile_n_tiers(profile);
+	guint t = 0;
+
+	axis_quality_waits_of(profile, &waits);
+	if (!axis_quality_waits_any(&waits))
+		return g_strdup("no: the best acceptable release found is taken at once");
+	while (t < tiers) {
+		guint end = t;
+		g_autofree gchar *words = NULL;
+
+		while (end + 1 < tiers && waits.days[end + 1] == waits.days[t])
+			end++;
+		words = axis_quality_waits_words(&waits, t, end, end + 1 == tiers && waits.allow_unknown);
+		if (waits.days[t] == 0)
+			g_ptr_array_add(steps, g_strdup_printf("%s at once", words));
+		else
+			g_ptr_array_add(steps, g_strdup_printf("%s after %d day%s", words, waits.days[t],
+				waits.days[t] == 1 ? "" : "s"));
+		t = end + 1;
+	}
+	g_ptr_array_add(steps, NULL);
+	{
+		g_autofree gchar *joined = g_strjoinv("; ", (gchar **)steps->pdata);
+
+		return g_strdup_printf("%s (counted from when the title is wanted and out; a release taken stays unless "
+			"the profile upgrades)", joined);
+	}
 }
 
 GPtrArray *
@@ -1019,6 +1162,7 @@ axis_quality_profile_describe(const AxisQualityProfile *profile)
 		"never upgraded (a file found in the library whose name states no source stays)"));
 	fact(facts, "The household's players", profile->players > 0 ? g_strdup_printf("avoid what they would need "
 		"transcoded, by %d (from the compatibility report)", profile->players) : g_strdup("not considered"));
+	fact(facts, "Waits for a better quality", waits_words(profile));
 	return facts;
 }
 

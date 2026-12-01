@@ -182,7 +182,7 @@ axis_quality_store_default_slug(AxisQualityStore *self)
 
 /* The built-ins first, in their order, then the others by age. */
 #define ORDER \
-	" ORDER BY p.built_in DESC, array_position(ARRAY['space_saver', 'balanced', 'best_1080p', 'uhd', 'anything']," \
+	" ORDER BY p.built_in DESC, array_position(ARRAY['space_saver', 'small_preferred', 'balanced', 'best_1080p', 'uhd', 'anything']," \
 	" p.slug), p.id"
 
 void

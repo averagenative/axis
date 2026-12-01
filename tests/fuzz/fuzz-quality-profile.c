@@ -20,7 +20,10 @@
  * sample, a password, an archive or a program, no title, or a match that is
  * not "match" is never accepted, whatever the profile; nor an unwanted
  * quality without its switch, an unknown one without its, or one the
- * profile does not allow; with a file at or above the cutoff nothing is.
+ * profile does not allow; with a file at or above the cutoff nothing is;
+ * with no file on disk and the start of the title's wait given, a quality
+ * the profile waits for is not accepted before its days have passed, and
+ * one rejected for that says until when.
  * A broken property is printed before the abort.
  */
 
@@ -66,6 +69,37 @@ never_acceptable(
 	if (axis_quality_is_unwanted(q) && !p->allow_unwanted)
 		return TRUE;
 	return axis_quality_profile_tier(p, q) < 0;
+}
+
+/* Whether a release of @quality is within the profile's wait for it: no
+ * file on disk, a start given, a title, and its days not yet passed. */
+static gboolean
+before_wait(
+	const AxisQualityContext *ctx,
+	AxisQuality               quality
+){
+	AxisQualityWaits waits;
+	gint days;
+
+	if (ctx->disk != NULL || ctx->no_title || ctx->wait_since_us <= 0)
+		return FALSE;
+	axis_quality_waits_of(ctx->profile, &waits);
+	days = axis_quality_waits_days(&waits, quality);
+	return days > 0 && ctx->now_us < ctx->wait_since_us + (gint64)days * 86400 * G_USEC_PER_SEC;
+}
+
+static gboolean
+has_code(
+	const AxisQualityVerdict *v,
+	const gchar              *code
+){
+	guint i;
+
+	for (i = 0; i < v->reasons->len; i++) {
+		if (strcmp(((const AxisQualityReason *)g_ptr_array_index(v->reasons, i))->code, code) == 0)
+			return TRUE;
+	}
+	return FALSE;
 }
 
 static void
@@ -117,6 +151,11 @@ check_decision(
 			broken("accepted although the file on disk is at the cutoff", cands[i].name);
 		if (v->accepted && ctx->disk != NULL && !v->upgrade)
 			broken("accepted over a file on disk without being an upgrade", cands[i].name);
+		if (v->accepted && before_wait(ctx, v->quality))
+			broken("accepted before the profile's wait for its quality is over", cands[i].name);
+		if ((v->wait_until_us != 0) != has_code(v, "wait") ||
+		    (v->wait_until_us != 0 && (v->wait_until_us <= ctx->now_us || !before_wait(ctx, v->quality))))
+			broken("a wait without its day, or a day without its wait", cands[i].name);
 		for (k = 0; k < v->reasons->len; k++) {
 			const AxisQualityReason *r = g_ptr_array_index(v->reasons, k);
 
@@ -248,6 +287,16 @@ generate_profile(
 	p->upgrade_score = pick(in, 2);
 	p->min_score_gain = p->upgrade_score ? 1 + (gint)pick(in, 300) : 0;
 	p->players = pick(in, 2) == 0 ? 0 : 1 + (gint)pick(in, AXIS_QUALITY_MAX_WEIGHT);
+	/* The waits: none, or steps that never go down, the first at once. */
+	if (pick(in, 2) == 0) {
+		guint tiers = p->tier[n - 1] + 1;
+
+		for (i = 1; i < tiers; i++) {
+			gint more = pick(in, 2) == 0 ? 0 : (gint)pick(in, 90);
+
+			p->wait_days[i] = MIN(p->wait_days[i - 1] + more, AXIS_QUALITY_MAX_WAIT_DAYS);
+		}
+	}
 	/* Two rules that came out the same: keep the first few that check. */
 	while (!axis_quality_profile_check(p, NULL) && p->n_rules > 0)
 		p->n_rules--;
@@ -328,6 +377,9 @@ as_generated(
 	ctx.retention_days = (gint)pick(&in, 4000);
 	ctx.now_us = G_GINT64_CONSTANT(1800000000000000);
 	ctx.no_title = pick(&in, 4) == 0;
+	/* The start of the title's wait: none, or up to a year before now (or
+	 * a little after it, for a release date ahead). */
+	ctx.wait_since_us = pick(&in, 3) == 0 ? 0 : ctx.now_us - ((gint64)pick(&in, 400) - 10) * 86400 * G_USEC_PER_SEC;
 	if (pick(&in, 2) == 0) {
 		ctx.players = players;
 		ctx.players_data = GUINT_TO_POINTER(pick(&in, 3));
