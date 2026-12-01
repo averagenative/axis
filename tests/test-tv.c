@@ -7410,7 +7410,8 @@ test_anyway_fills_nothing(Fixture *fx, gconstpointer data)
  * missing ones and records that both files stay.  Its download holds S01E01
  * alone, S01E02E03 and S01E04: S01E01's file is left in the download (it
  * would only be a second copy), S01E02E03 is placed beside S01E02's file,
- * and S01E04 is placed; nothing is retired and the import ends imported.
+ * and S01E04 is placed; nothing is retired and the import ends imported,
+ * though "import anyway" was chosen.
  */
 static void
 test_anyway_pack(Fixture *fx, gconstpointer data)
@@ -7461,6 +7462,10 @@ test_anyway_pack(Fixture *fx, gconstpointer data)
 	g_clear_pointer(&text, g_free);
 
 	import_id = complete_grab(fx, grab, FILL_PACK, files);
+	/* As if a person had chosen "import anyway", every objection it may
+	 * override: it reaches no file the grab recorded as staying. */
+	exec(fx, "UPDATE import SET override_codes = '{kept_by_hand,not_upgrade,quality,runtime}' WHERE id = %"
+		G_GINT64_FORMAT, import_id);
 	assert_import(fx, import_id, "imported");
 	/* S01E01's file of the pack stays in the download, with its reason. */
 	text = q(fx, "SELECT coalesce(accepted::text, '-') || ' ' || reasons::text FROM import_file WHERE import_id = %"

@@ -526,7 +526,9 @@ search's result offers what fits the reason:
   Select **Use this profile and search again**. Axis saves the profile for
   the whole series, searches again, and brings you back to the releases
   with a notice that names the new profile. To change the limits of the
-  profile itself, follow the link to its page.
+  profile itself, follow the link to its page. When a release also holds an
+  episode whose file Axis does not replace by itself, see
+  [A double episode when one half is already there](#a-double-episode-when-one-half-is-already-there).
 - Nothing was found: the box says when Axis searches again by itself. Select
   **Search again now** to search now.
 - Every acceptable release failed before: select **Clear the blocklist**,
@@ -783,6 +785,42 @@ names it. Without that tick, Axis sends nothing. The one-click **Grab** and
 **Grab it anyway** never replace a kept file. The same applies to a movie's
 kept file.
 
+### A double episode when one half is already there
+
+Sometimes the only release of a missing episode is a double episode, for
+example `S01E62-63`, and the other episode already has a file that Axis does
+not replace by itself: a file kept by hand, a file brought over from Sonarr,
+or any file while **Better releases** is **Never replace a file Axis has with
+another release**.
+
+On the missing episode's releases, **Grab it anyway** takes such a release
+for the episode that has no file, and replaces nothing. The sentence beside
+the button says what happens, for example: "With Grab it anyway, it is taken
+for S01E62, and nothing is replaced: S01E63 keeps its file, and will then
+have two files if one file of the release holds both."
+
+When the download is imported:
+
+- The new file is linked to both episodes.
+- The other episode's file stays where it is, linked as before. Axis does not
+  move it to the recycle folder.
+- The import and the series' history say that the other episode now has two
+  files.
+
+To keep one copy, open **Duplicates**. The episode is listed with both files.
+The new file can't be removed there while it is the only file of the episode
+that was missing. You can remove the old file once Axis has analysed the new
+one.
+
+A season pack works the same way: it is taken for the episodes that have no
+file. A file of the pack that holds only episodes that already have files is
+left in the download.
+
+When a release holds no episode without a file, no button is offered. The
+row says **Only by a manual search** and links to the manual search, where
+**Grab this one** replaces a file once you tick the box that names it. No
+scheduled search takes such a release by itself.
+
 ### Use a YouTube video for an episode
 
 When your indexers don't have an episode and it is on YouTube, select **Pick
@@ -979,6 +1017,10 @@ happened to every series.
 - What needs attention, the **What you can do** box, **Search anyway** and
   the search after a new quality profile are checked by the tests with a
   made-up series; they have not been seen in a browser yet.
+- **Grab it anyway** for a missing episode beside a file that Axis does not
+  replace by itself, and its import, have run in the tests only, with a
+  made-up series and test doubles for the indexer and the download client.
+  They have not been seen in a browser yet.
 - **Manual search** of a series, a season and an episode, its groups,
   sorting and filtering, **Grab this one** with its confirmation, and the
   import of a release grabbed by hand have run in the tests only, with a
