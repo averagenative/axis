@@ -302,6 +302,23 @@ code {
 	font-size: 0.875rem;
 }
 
+/* Wider than a phone, a row with more pages than fit on one line (System
+ * has the most) goes on to a second line; nothing runs off the edge.  On
+ * a phone the row is a strip that scrolls sideways (below). */
+@media (min-width: 40.01rem) {
+	.page-list {
+		flex-wrap: wrap;
+	}
+
+	.page-list li {
+		min-height: 2.5rem;
+	}
+
+	.type-nav .page-list li {
+		min-height: 2.25rem;
+	}
+}
+
 /* Where a row's pages change from one run to the next (in Media
  * management: looking after what is there, then converting it), a thin
  * line between them. */
