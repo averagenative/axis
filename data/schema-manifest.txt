@@ -391,6 +391,7 @@ column	conversion_run.current_unit	type=integer	null=yes	default=	identity=	gene
 column	conversion_run.failed_in_row	type=integer	null=no	default=0	identity=	generated=
 column	conversion_run.finish_text	type=text	null=yes	default=	identity=	generated=
 column	conversion_run.finished_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	conversion_run.held_from	type=integer	null=yes	default=	identity=	generated=
 column	conversion_run.id	type=bigint	null=no	default=	identity=always	generated=
 column	conversion_run.list_job_id	type=bigint	null=yes	default=	identity=	generated=
 column	conversion_run.list_text	type=text	null=yes	default=	identity=	generated=
@@ -418,6 +419,7 @@ column	conversion_run.standing_after	type=bigint	null=yes	default=	identity=	gen
 column	conversion_run.standing_media	type=text[]	null=yes	default=	identity=	generated=
 column	conversion_run.standing_off_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	conversion_run.standing_off_by	type=text	null=yes	default=	identity=	generated=
+column	conversion_run.standing_roots	type=bigint[]	null=yes	default=	identity=	generated=
 column	conversion_run.started_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	conversion_run.started_by	type=text	null=yes	default=	identity=	generated=
 column	conversion_run.state	type=text	null=no	default='listing'::text	identity=	generated=
@@ -466,6 +468,8 @@ column	conversion_run_entry.unit_path	type=text	null=no	default=	identity=	gener
 column	conversion_run_entry.unit_position	type=integer	null=no	default=0	identity=	generated=
 column	conversion_run_entry.unit_title_id	type=bigint	null=yes	default=	identity=	generated=
 column	conversion_run_entry.volume_id	type=bigint	null=yes	default=	identity=	generated=
+column	conversion_run_entry.waits_until	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	conversion_run_excluded.added_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	conversion_run_excluded.file_id	type=bigint	null=no	default=	identity=	generated=
 column	conversion_run_excluded.reason	type=text	null=no	default=	identity=	generated=
 column	conversion_run_excluded.run_id	type=bigint	null=no	default=	identity=	generated=
@@ -1929,7 +1933,7 @@ constraint	conversion_run.conversion_run_pkey	type=primary key	columns=id	nulls=
 constraint	conversion_run.conversion_run_relist	type=check	definition=CHECK relist_state IS NULL OR relist_state = ANY ARRAY['ready'::text, 'paused'::text, 'finished'::text] AND state = 'listing'::text AND convert_kept	deferrable=no	valid=yes
 constraint	conversion_run.conversion_run_revision_id_fkey	type=foreign key	columns=revision_id	references=conversion_profile_revision (id)	on update=no action	on delete=restrict	match=simple	deferrable=no	valid=yes
 constraint	conversion_run.conversion_run_scope	type=check	definition=CHECK scope = ANY ARRAY['movies'::text, 'tv'::text, 'roots'::text, 'series'::text] AND scope <> 'roots'::text OR cardinalityroot_ids >= 1 AND cardinalityroot_ids <= 64	deferrable=no	valid=yes
-constraint	conversion_run.conversion_run_standing	type=check	definition=CHECK NOT standing OR standing_media IS NOT NULL AND cardinalitystanding_media >= 1 AND cardinalitystanding_media <= 3 AND standing_media <@ ARRAY['movies'::text, 'tv'::text, 'other'::text] AND NOT standing OR outcome = 'replace'::text OR state = ANY ARRAY['listing'::text, 'ready'::text, 'cancelled'::text, 'failed'::text] AND state <> 'idle'::text OR standing AND standing_off_by IS NULL = standing_off_at IS NULL AND standing_off_by IS NULL OR NOT standing AND char_lengthstanding_off_by >= 1 AND char_lengthstanding_off_by <= 200 AND standing_after IS NULL OR standing_after >= 0 AND looked_added >= 0 AND looked_quiet >= 0 AND looked_held >= 0	deferrable=no	valid=yes
+constraint	conversion_run.conversion_run_standing	type=check	definition=CHECK NOT standing OR standing_media IS NOT NULL AND cardinalitystanding_media >= 1 AND cardinalitystanding_media <= 3 AND standing_media <@ ARRAY['movies'::text, 'tv'::text, 'other'::text] AND standing_roots IS NOT NULL AND NOT standing OR outcome = 'replace'::text OR state = ANY ARRAY['listing'::text, 'ready'::text, 'cancelled'::text, 'failed'::text] AND state <> 'idle'::text OR standing OR standing_off_by IS NOT NULL AND held_from IS NULL OR held_from >= 1 AND standing_off_by IS NULL = standing_off_at IS NULL AND standing_off_by IS NULL OR NOT standing AND char_lengthstanding_off_by >= 1 AND char_lengthstanding_off_by <= 200 AND standing_after IS NULL OR standing_after >= 0 AND looked_added >= 0 AND looked_quiet >= 0 AND looked_held >= 0	deferrable=no	valid=yes
 constraint	conversion_run.conversion_run_state	type=check	definition=CHECK state = ANY ARRAY['listing'::text, 'ready'::text, 'running'::text, 'idle'::text, 'paused'::text, 'finished'::text, 'cancelled'::text, 'failed'::text]	deferrable=no	valid=yes
 constraint	conversion_run.conversion_run_texts	type=check	definition=CHECK char_lengthscope_text >= 1 AND char_lengthscope_text <= 500 AND char_lengthcreated_by >= 1 AND char_lengthcreated_by <= 200 AND started_by IS NULL OR char_lengthstarted_by >= 1 AND char_lengthstarted_by <= 200 AND confirmed_by IS NULL OR char_lengthconfirmed_by >= 1 AND char_lengthconfirmed_by <= 200 AND paused_by IS NULL OR char_lengthpaused_by >= 1 AND char_lengthpaused_by <= 200 AND list_text IS NULL OR char_lengthlist_text <= 2000 AND finish_text IS NULL OR char_lengthfinish_text <= 2000 AND pause_text IS NULL OR char_lengthpause_text <= 2000 AND wait_text IS NULL OR char_lengthwait_text <= 2000	deferrable=no	valid=yes
 constraint	conversion_run.conversion_run_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes

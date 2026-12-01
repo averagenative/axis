@@ -666,10 +666,18 @@ axis_conversion_runs_plan(
 	 * at the same moment (a unique violation, refused the same way). */
 	if (standing && !standing_free(conn, media, error))
 		goto rollback;
+	/* A standing run covers the library folders its scope reaches now:
+	 * one added later is not taken whole with no one having read a list of
+	 * it (the run's page names it). */
 	if (!axis_db_conn_exec(conn, "INSERT INTO conversion_run (revision_id, scope, root_ids, title_id, scope_text,"
-	        " created_by, convert_kept, convert_kept_by, convert_kept_at, ordering, standing, standing_media)"
+	        " created_by, convert_kept, convert_kept_by, convert_kept_at, ordering, standing, standing_media,"
+	        " standing_roots)"
 	        " VALUES ($1::bigint, $2, $3::bigint[], $4::bigint, left($5, 500), $6, $7::boolean,"
-	        " CASE WHEN $7::boolean THEN $6 END, CASE WHEN $7::boolean THEN now() END, $8, $9::boolean, $10::text[])"
+	        " CASE WHEN $7::boolean THEN $6 END, CASE WHEN $7::boolean THEN now() END, $8, $9::boolean, $10::text[],"
+	        " CASE WHEN $9::boolean THEN coalesce((SELECT array_agg(lr.id ORDER BY lr.id) FROM library_root lr"
+	        "  WHERE CASE $2 WHEN 'movies' THEN lr.media_type = 'movies'"
+	        "   WHEN 'roots' THEN lr.id = ANY ($3::bigint[]) AND lr.media_type IN ('movies', 'tv', 'other')"
+	        "   ELSE lr.media_type = 'tv' END), '{}'::bigint[]) END)"
 	        " RETURNING id", 10, params, &inserted, error)) {
 		if (error != NULL && *error != NULL && g_error_matches(*error, AXIS_DB_ERROR, AXIS_DB_ERROR_UNIQUE_VIOLATION)) {
 			g_clear_error(error);
@@ -840,17 +848,44 @@ other_running(
 	GError     **error
 ){
 	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(AxisDbResult) yielded = NULL;
 	g_autofree gchar *id = int_text(run_id);
 	const gchar *params[1];
 
 	*other = 0;
 	params[0] = id;
+	/* A person's start or resume takes the place of a standing run that
+	 * converts nothing now (it waits for its hours, a worker, a disk or the
+	 * held work, or has nothing in flight): that run waits again, idle, and
+	 * goes on by itself once this one is done or paused. */
+	if (!axis_db_conn_exec(conn, "UPDATE conversion_run r SET state = 'idle', wait_code = NULL, wait_text = NULL,"
+	        " wait_since = NULL, updated_at = now() WHERE r.state = 'running' AND r.standing AND r.id <> $1::bigint"
+	        " AND NOT EXISTS (SELECT 1 FROM conversion_run_entry e WHERE e.run_id = r.id AND e.state = 'asked')"
+	        " RETURNING r.id", 1, params, &yielded, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(yielded) == 1)
+		g_message("conversion runs: standing run %s converted nothing, and waits again: a person's run takes its place",
+			axis_db_result_get_text(yielded, 0, 0));
 	if (!axis_db_conn_exec(conn, "SELECT id FROM conversion_run WHERE state = 'running' AND id <> $1::bigint LIMIT 1", 1,
 	        params, &result, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) == 1)
 		*other = int_at(result, 0, 0);
 	return TRUE;
+}
+
+/* The one running run is held by the database's index: a standing run that
+ * the step made running at the same moment wins it.  Said plainly. */
+static void
+lost_the_place(GError **error)
+{
+	if (error == NULL || *error == NULL || !g_error_matches(*error, AXIS_DB_ERROR, AXIS_DB_ERROR_UNIQUE_VIOLATION) ||
+	    strstr((*error)->message, "conversion_run_one_running") == NULL)
+		return;
+	g_clear_error(error);
+	g_set_error_literal(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_REFUSED, "Another conversion run started "
+		"at the same moment (a standing run with files to convert): one run works at a time. Try again: a standing "
+		"run that converts nothing yet gives way.");
 }
 
 /* Whether @revision may replace files now: proven and its profile's
@@ -953,8 +988,10 @@ axis_conversion_runs_start(
 		        " outcome = $3, confirmed_by = CASE WHEN $3 = 'replace' THEN $2 END,"
 		        " confirmed_at = CASE WHEN $3 = 'replace' THEN now() END, cap_unit = $4::integer, pause_code = NULL,"
 		        " pause_text = NULL, wait_code = NULL, wait_text = NULL, updated_at = now() WHERE id = $1::bigint", 4, params,
-		        NULL, error))
+		        NULL, error)) {
+			lost_the_place(error);
 			goto rollback;
+		}
 	}
 	if (!axis_db_conn_commit(conn, error))
 		goto rollback;
@@ -1032,6 +1069,12 @@ axis_conversion_runs_resume(
 		wrong_state(error, &row, "resumed");
 		goto rollback;
 	}
+	/* Held for new files a person has to read: confirmed, not resumed. */
+	if (g_strcmp0(row.pause_code, "added") == 0) {
+		refuse(error, "The run waits for an administrator to read the new files it found at once: confirm them on its "
+			"page (Convert the new files), or take out the ones not to convert.");
+		goto rollback;
+	}
 	if (!other_running(conn, run_id, &other, error))
 		goto rollback;
 	if (other > 0) {
@@ -1068,8 +1111,10 @@ axis_conversion_runs_resume(
 		params[0] = id;
 		if (!axis_db_conn_exec(conn, "UPDATE conversion_run SET state = 'running', pause_code = NULL, pause_text = NULL,"
 		        " paused_at = NULL, paused_by = NULL, failed_in_row = 0, refused_in_row = 0, updated_at = now()"
-		        " WHERE id = $1::bigint", 1, params, NULL, error))
+		        " WHERE id = $1::bigint", 1, params, NULL, error)) {
+			lost_the_place(error);
 			goto rollback;
+		}
 	}
 	if (!axis_db_conn_commit(conn, error))
 		goto rollback;
@@ -1356,6 +1401,14 @@ axis_conversion_runs_include_kept(
 		wrong_state(error, &row, "given the files Axis keeps");
 		goto rollback;
 	}
+	/* A standing run that ended (its caps, its time budget) is over for
+	 * good: adding to it would make it a live standing run again, unseen,
+	 * beside one planned since.  A new run takes the kept files. */
+	if (row.standing && state_is(&row, "finished", NULL, NULL)) {
+		refuse(error, "This standing run has ended: the files Axis keeps are not added to it, as that would make it "
+			"stand again. Plan a new run for them (with \"Also convert files Axis keeps\").");
+		goto rollback;
+	}
 	params[0] = id;
 	if (!axis_db_conn_exec(conn, "SELECT r.convert_kept,"
 	        " (SELECT count(*) FROM conversion_run_entry e WHERE e.run_id = r.id AND e.state = 'asked'),"
@@ -1526,6 +1579,7 @@ axis_conversion_runs_stop_standing(
 	g_autofree gchar *text = NULL;
 	RunRow row;
 	AxisDbConn *conn;
+	gint64 left = 0;
 	gboolean ok = FALSE;
 
 	if (user == NULL || user[0] == '\0') {
@@ -1548,26 +1602,42 @@ axis_conversion_runs_stop_standing(
 		wrong_state(error, &row, "changed");
 		goto rollback;
 	}
-	/* It takes no new file from now on; one that waits for new files is
-	 * done with its list, and finishes. */
-	text = g_strdup_printf("Standing was switched off by %s; every file of its list was done or skipped by then.", user);
+	/* It takes no new file from now on.  One that waits with nothing left
+	 * within its caps is done with its list, and finishes; one with files
+	 * left within its caps (added while another run ran, or waiting for its
+	 * hours, a worker or a disk) goes on to convert them as any run, and
+	 * ends then: it stays idle until it can. */
 	{
-		const gchar *params[3];
+		g_autoptr(AxisDbResult) result = NULL;
+		const gchar *params[4];
+		gboolean capped = FALSE;
 
 		params[0] = id;
 		params[1] = user;
+		if (!axis_db_conn_exec(conn, "SELECT r.cap_unit IS NOT NULL, (SELECT count(*) FROM conversion_run_entry e"
+		        " WHERE e.run_id = r.id AND e.state IN ('waiting', 'asked')"
+		        " AND (r.cap_unit IS NULL OR e.unit_position <= r.cap_unit)) FROM conversion_run r WHERE r.id = $1::bigint",
+		        1, params, &result, error))
+			goto rollback;
+		left = int_at(result, 0, 1);
+		axis_db_result_get_boolean(result, 0, 0, &capped);
+		text = g_strdup_printf("Standing was switched off by %s; every file of its list%s was done or skipped by then.",
+			user, capped ? " within its caps" : "");
 		params[2] = text;
+		params[3] = left > 0 ? "1" : "0";
 		if (!axis_db_conn_exec(conn, "UPDATE conversion_run SET standing = false, standing_off_by = $2,"
-		        " standing_off_at = now(), finished_at = CASE WHEN state = 'idle' THEN now() ELSE finished_at END,"
-		        " finish_text = CASE WHEN state = 'idle' THEN left($3, 2000) ELSE finish_text END,"
-		        " state = CASE WHEN state = 'idle' THEN 'finished' ELSE state END, updated_at = now()"
-		        " WHERE id = $1::bigint", 3, params, NULL, error))
+		        " standing_off_at = now(),"
+		        " finished_at = CASE WHEN state = 'idle' AND $4::bigint = 0 THEN now() ELSE finished_at END,"
+		        " finish_text = CASE WHEN state = 'idle' AND $4::bigint = 0 THEN left($3, 2000) ELSE finish_text END,"
+		        " state = CASE WHEN state = 'idle' AND $4::bigint = 0 THEN 'finished' ELSE state END, updated_at = now()"
+		        " WHERE id = $1::bigint", 4, params, NULL, error))
 			goto rollback;
 	}
 	if (!axis_db_conn_commit(conn, error))
 		goto rollback;
-	g_message("audit: %s switched standing off on conversion run %" G_GINT64_FORMAT " (it was %s)", user, run_id,
-		row.state);
+	g_message("audit: %s switched standing off on conversion run %" G_GINT64_FORMAT " (it was %s%s)", user, run_id,
+		row.state, g_strcmp0(row.state, "idle") == 0 && left > 0 ? ", with files left to convert: it converts them and "
+		"ends then" : "");
 	ok = TRUE;
 	goto out;
 
@@ -1576,6 +1646,88 @@ rollback:
 out:
 	run_row_clear(&row);
 	axis_db_pool_release(self->conversions->pool, conn);
+	if (ok && left > 0 && g_strcmp0(row.state, "idle") == 0) {
+		g_autoptr(GError) local = NULL;
+
+		if (!axis_conversion_runs_request_step(self, &local))
+			g_message("conversion runs: the step could not be queued: %s", local->message);
+	}
+	return ok;
+}
+
+/* A run held for the files one look added at once goes on: it waits
+ * (idle) until it can convert them, and the step makes it running then.
+ * In the caller's transaction, the run's row locked. */
+static gboolean
+release_added(
+	AxisDbConn  *conn,
+	const gchar *id,
+	GError     **error
+){
+	const gchar *params[1];
+
+	params[0] = id;
+	return axis_db_conn_exec(conn, "UPDATE conversion_run SET state = 'idle', pause_code = NULL, pause_text = NULL,"
+		" paused_at = NULL, paused_by = NULL, held_from = NULL, failed_in_row = 0, refused_in_row = 0,"
+		" updated_at = now() WHERE id = $1::bigint AND state = 'paused' AND pause_code = 'added'", 1, params, NULL, error);
+}
+
+gboolean
+axis_conversion_runs_confirm_added(
+	AxisConversionRuns  *self,
+	gint64               run_id,
+	const gchar         *user,
+	GError             **error
+){
+	g_autoptr(AxisDbResult) confirmed = NULL;
+	g_autofree gchar *id = int_text(run_id);
+	const gchar *params[2];
+	RunRow row;
+	AxisDbConn *conn;
+	gboolean ok = FALSE;
+
+	if (user == NULL || user[0] == '\0') {
+		refuse(error, "A conversion run needs a person.");
+		return FALSE;
+	}
+	conn = axis_db_pool_acquire(self->conversions->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	memset(&row, 0, sizeof(row));
+	if (!axis_db_conn_begin(conn, error))
+		goto out;
+	if (!lock_run(conn, run_id, &row, error))
+		goto rollback;
+	if (!state_is(&row, "paused", NULL, NULL) || g_strcmp0(row.pause_code, "added") != 0) {
+		g_set_error_literal(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_STATE,
+			"The run does not wait for new files to be read.");
+		goto rollback;
+	}
+	/* Each file is replaced on this confirmation, by the person who gave
+	 * it, as a file added to a replacing run is. */
+	params[0] = id;
+	params[1] = user;
+	if (!axis_db_conn_exec(conn, "UPDATE conversion_run_entry e SET confirmed_by = $2, confirmed_at = now()"
+	        " FROM conversion_run r WHERE r.id = $1::bigint AND e.run_id = r.id AND e.state = 'waiting'"
+	        " AND e.position >= r.held_from RETURNING e.id", 2, params, &confirmed, error) ||
+	    !release_added(conn, id, error) || !axis_db_conn_commit(conn, error))
+		goto rollback;
+	g_message("audit: %s read and confirmed the %u new file%s conversion run %" G_GINT64_FORMAT " found at once; it goes "
+		"on", user, axis_db_result_get_n_rows(confirmed), axis_db_result_get_n_rows(confirmed) == 1 ? "" : "s", run_id);
+	ok = TRUE;
+	goto out;
+
+rollback:
+	axis_db_conn_rollback(conn, NULL);
+out:
+	run_row_clear(&row);
+	axis_db_pool_release(self->conversions->pool, conn);
+	if (ok) {
+		g_autoptr(GError) local = NULL;
+
+		if (!axis_conversion_runs_request_step(self, &local))
+			g_message("conversion runs: the step could not be queued: %s", local->message);
+	}
 	return ok;
 }
 
@@ -1652,6 +1804,19 @@ remove_from_list(
 		params[1] = cap;
 		if (!axis_db_conn_exec(conn, "UPDATE conversion_run SET cap_unit = $2::integer, updated_at = now()"
 		        " WHERE id = $1::bigint", 2, params, NULL, error))
+			goto rollback;
+	}
+	/* Held for new files a person reads: once none of them waits (every one
+	 * taken out), there is nothing left to confirm, and the run goes on. */
+	if (state_is(&row, "paused", NULL, NULL) && g_strcmp0(row.pause_code, "added") == 0) {
+		g_autoptr(AxisDbResult) left = NULL;
+		const gchar *more[1];
+
+		more[0] = id;
+		if (!axis_db_conn_exec(conn, "SELECT count(*) FROM conversion_run_entry e JOIN conversion_run r ON r.id = e.run_id"
+		        " WHERE e.run_id = $1::bigint AND e.state = 'waiting' AND e.position >= r.held_from", 1, more, &left, error))
+			goto rollback;
+		if (int_at(left, 0, 0) == 0 && !release_added(conn, id, error))
 			goto rollback;
 	}
 	if (!axis_db_conn_commit(conn, error))

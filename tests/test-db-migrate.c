@@ -920,8 +920,10 @@ test_run_orders_on_runs(Fixture *fx, gconstpointer data)
  * progress (a file done, a file waiting) and one finished.  Neither stands,
  * each keeps its state, and no entry was added later.  The checks and the
  * indexes hold for the rows written from then on: a standing run needs the
- * kinds of library folder it claims, replaces once it runs, only a standing
- * run is idle, and two live standing runs never claim one kind.
+ * kinds of library folder it claims and the folders it covers, replaces once
+ * it is started, only a run that stands (or stood) is idle, and two live
+ * standing runs never claim one kind.  Each refusal is the check it is meant
+ * to be, not another constraint the row happens to break.
  */
 static void
 test_standing_on_runs(Fixture *fx, gconstpointer data)
@@ -995,27 +997,36 @@ test_standing_on_runs(Fixture *fx, gconstpointer data)
 	assert_query(fx, "SELECT string_agg(scope || ' ' || state || ' ' || standing || ' ' || coalesce(standing_after::text,"
 		" '-') || ' ' || looked_added || ' ' || coalesce(looked_at::text, '-'), ', ' ORDER BY id) FROM conversion_run",
 		"movies running false - 0 -, tv finished false - 0 -");
-	assert_query(fx, "SELECT count(*) FROM conversion_run_entry WHERE added_at IS NOT NULL", "0");
+	assert_query(fx, "SELECT count(*) FROM conversion_run_entry WHERE added_at IS NOT NULL OR waits_until IS NOT NULL", "0");
+	assert_query(fx, "SELECT count(*) FROM conversion_run WHERE standing_roots IS NOT NULL OR held_from IS NOT NULL", "0");
 	assert_query(fx, "SELECT string_agg(position || ' ' || state, ', ' ORDER BY position) FROM conversion_run_entry",
 		"1 done, 2 waiting");
 
-	/* What the checks and the indexes refuse from now on. */
+	/* What the checks and the indexes refuse from now on: each by the check
+	 * conversion_run_standing (the tv run is finished, so no statement here
+	 * meets the one running run's index first). */
 	{
 		static const gchar *const refused[] = {
 			/* Standing, claiming no kind, or a kind that is none. */
-			"UPDATE conversion_run SET standing = true WHERE scope = 'movies'",
-			"UPDATE conversion_run SET standing = true, standing_media = '{}' WHERE scope = 'movies'",
-			"UPDATE conversion_run SET standing = true, standing_media = '{music}' WHERE scope = 'movies'",
-			/* Idle without standing. */
+			"UPDATE conversion_run SET standing = true, standing_roots = '{}' WHERE scope = 'movies'",
+			"UPDATE conversion_run SET standing = true, standing_media = '{}', standing_roots = '{}' WHERE scope = 'movies'",
+			"UPDATE conversion_run SET standing = true, standing_media = '{music}', standing_roots = '{}'"
+			" WHERE scope = 'movies'",
+			/* Standing, with no record of the folders it covers. */
+			"UPDATE conversion_run SET standing = true, standing_media = '{movies}' WHERE scope = 'movies'",
+			/* Idle, never standing. */
 			"UPDATE conversion_run SET state = 'idle' WHERE scope = 'movies'",
-			/* Running standing, making trials. */
-			"UPDATE conversion_run SET standing = true, standing_media = '{tv}', state = 'running', outcome = 'trial'"
-			" WHERE scope = 'tv'",
+			/* Standing and started making trials (paused, so that the one
+			 * running run's index is not what refuses it). */
+			"UPDATE conversion_run SET standing = true, standing_media = '{tv}', standing_roots = '{}', state = 'paused',"
+			" outcome = 'trial', pause_code = 'person', pause_text = 'Paused by bob.' WHERE scope = 'tv'",
 			/* Switched off, and standing still. */
-			"UPDATE conversion_run SET standing = true, standing_media = '{movies}', standing_off_by = 'bob',"
-			" standing_off_at = now() WHERE scope = 'movies'",
+			"UPDATE conversion_run SET standing = true, standing_media = '{movies}', standing_roots = '{}',"
+			" standing_off_by = 'bob', standing_off_at = now() WHERE scope = 'movies'",
 			"UPDATE conversion_run SET standing_off_by = 'bob' WHERE scope = 'movies'",
 			"UPDATE conversion_run SET looked_added = -1 WHERE scope = 'movies'",
+			/* Held from no place of the list. */
+			"UPDATE conversion_run SET held_from = 0 WHERE scope = 'movies'",
 			NULL
 		};
 
@@ -1024,29 +1035,39 @@ test_standing_on_runs(Fixture *fx, gconstpointer data)
 
 			if (axis_db_pool_exec(fx->pool, refused[i], 0, NULL, NULL, &local))
 				g_error("not refused: %s", refused[i]);
-			g_assert_nonnull(local);
+			g_assert_error(local, AXIS_DB_ERROR, AXIS_DB_ERROR_QUERY);
+			if (strstr(local->message, "\"conversion_run_standing\"") == NULL)
+				g_error("refused by another constraint than conversion_run_standing: %s: %s", refused[i], local->message);
 		}
 	}
-	/* A standing run that runs and replaces; then idle. */
-	axis_test_db_exec(fx->db, "UPDATE conversion_run SET standing = true, standing_media = '{movies}' WHERE scope = 'movies'");
+	/* A standing run that runs and replaces; then idle.  Switched off with
+	 * files left, it may wait idle too, until it has converted them. */
+	axis_test_db_exec(fx->db, "UPDATE conversion_run SET standing = true, standing_media = '{movies}',"
+		" standing_roots = '{}' WHERE scope = 'movies'");
 	axis_test_db_exec(fx->db, "UPDATE conversion_run SET state = 'idle' WHERE scope = 'movies'");
+	axis_test_db_exec(fx->db, "UPDATE conversion_run SET standing = false, standing_off_by = 'bob', standing_off_at = now()"
+		" WHERE scope = 'movies'");
+	assert_query(fx, "SELECT state || ' ' || standing FROM conversion_run WHERE scope = 'movies'", "idle false");
+	axis_test_db_exec(fx->db, "UPDATE conversion_run SET standing = true, standing_off_by = NULL, standing_off_at = NULL"
+		" WHERE scope = 'movies'");
 	/* A second live standing run claiming movies: refused by the index. */
 	{
 		g_autoptr(GError) local = NULL;
 
 		g_assert_false(axis_db_pool_exec(fx->pool, "INSERT INTO conversion_run (revision_id, scope, root_ids, scope_text,"
-			" created_by, standing, standing_media) SELECT revision_id, 'roots', '{1,2}', 'The library folders Films, Clips',"
-			" 'bob', true, '{movies,other}' FROM conversion_run WHERE scope = 'movies'", 0, NULL, NULL, &local));
+			" created_by, standing, standing_media, standing_roots) SELECT revision_id, 'roots', '{1,2}', 'The library"
+			" folders Films, Clips', 'bob', true, '{movies,other}', '{1,2}' FROM conversion_run WHERE scope = 'movies'", 0,
+			NULL, NULL, &local));
 		g_assert_error(local, AXIS_DB_ERROR, AXIS_DB_ERROR_UNIQUE_VIOLATION);
 	}
 	/* Of another kind, or once the first is over: made. */
 	axis_test_db_exec(fx->db, "INSERT INTO conversion_run (revision_id, scope, root_ids, scope_text, created_by, standing,"
-		" standing_media) SELECT revision_id, 'roots', '{2}', 'The library folder Clips', 'bob', true, '{other}'"
-		" FROM conversion_run WHERE scope = 'movies'");
+		" standing_media, standing_roots) SELECT revision_id, 'roots', '{2}', 'The library folder Clips', 'bob', true,"
+		" '{other}', '{2}' FROM conversion_run WHERE scope = 'movies'");
 	axis_test_db_exec(fx->db, "UPDATE conversion_run SET state = 'finished', finished_at = now() WHERE scope = 'movies'");
 	axis_test_db_exec(fx->db, "INSERT INTO conversion_run (revision_id, scope, scope_text, created_by, standing,"
-		" standing_media) SELECT revision_id, 'movies', 'Every movie library folder', 'bob', true, '{movies}'"
-		" FROM conversion_run WHERE scope = 'movies'");
+		" standing_media, standing_roots) SELECT revision_id, 'movies', 'Every movie library folder', 'bob', true,"
+		" '{movies}', '{}' FROM conversion_run WHERE scope = 'movies'");
 	assert_query(fx, "SELECT count(*) FROM conversion_run WHERE standing", "3");
 	assert_lock_free(fx);
 	g_assert_cmpuint(axis_db_pool_get_n_in_use(fx->pool), ==, 0);

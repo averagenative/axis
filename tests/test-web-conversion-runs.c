@@ -2493,7 +2493,7 @@ test_standing(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Files that arrive later");
 	assert_contains(reply.body, "Standing: it takes the movies and episodes that arrive in its library folders after its "
 		"list was made");
-	assert_contains(reply.body, "and has been in the library for 1 day");
+	assert_contains(reply.body, "and has been in the library for 2 days");
 	assert_contains(reply.body, "A standing run replaces originals: the files that arrive later are converted with no one "
 		"looking at them first.");
 	assert_lacks(reply.body, "Start with trials");
@@ -2539,8 +2539,8 @@ test_standing(Fixture *fx, gconstpointer data)
 		"(the first can be taken from");
 	axis_test_reply_clear(&reply);
 	/* Over: taken, converted, and the page counts it. */
-	sql(fx, "UPDATE library_file SET created_at = now() - interval '2 days', content_changed_at = now() - interval"
-		" '2 days' WHERE rel_path LIKE 'Night Ferry%%'");
+	sql(fx, "UPDATE library_file SET created_at = now() - interval '3 days', content_changed_at = now() - interval"
+		" '3 days' WHERE rel_path LIKE 'Night Ferry%%'");
 	pick_up(fx);
 	step(fx);
 	g_assert_cmpstr(Q(fx, "SELECT state FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==, "running");
@@ -2560,8 +2560,8 @@ test_standing(Fixture *fx, gconstpointer data)
 	sql(fx, "DELETE FROM conversion_profile_proof WHERE revision_id = %" G_GINT64_FORMAT, fx->space_saver);
 	pick_up(fx);
 	notices = notices_now(fx);
-	assert_contains(notices, " paused itself: its profile version cannot replace files any more. Open it to see why; a "
-		"new run with the current version takes over.");
+	assert_contains(notices, " paused itself: its profile version cannot replace files any more. Open it to see why; "
+		"resuming does not help: make a new run with the current version.");
 	sql(fx, "INSERT INTO conversion_profile_proof (revision_id, method) VALUES (%" G_GINT64_FORMAT ", 'canary')",
 		fx->space_saver);
 

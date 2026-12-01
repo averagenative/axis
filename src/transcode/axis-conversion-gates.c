@@ -812,6 +812,94 @@ source_hdr_class(const AxisEstimateFile *file)
  * read the gate "kept" with that, so a file that becomes kept after the
  * request is refused there as without the choice.
  */
+const gchar *
+axis_conversion_settle_words(const gchar *code)
+{
+	if (g_strcmp0(code, "import") == 0)
+		return "its import, or another import that would replace it, is not over";
+	if (g_strcmp0(code, "recycle") == 0)
+		return "a file its import replaced is still in the recycle folder, where a person can put it back";
+	if (g_strcmp0(code, "hand") == 0)
+		return "a rename of it by hand is not recorded yet";
+	if (g_strcmp0(code, "identify") == 0)
+		return "identification has not looked at it yet";
+	if (g_strcmp0(code, "in_flight") == 0)
+		return "another conversion of it is in flight";
+	if (g_strcmp0(code, "probe") == 0)
+		return "it is not probed as it is now";
+	if (g_strcmp0(code, "quiet") == 0)
+		return "it arrived, changed or was linked to its movie or series too recently (Settings, \"Before a standing "
+			"run takes a new file, wait\")";
+	return "it has not settled";
+}
+
+/*
+ * A file of a conversion run that stands, or stood (standing-conversion-runs),
+ * is handed out only while it is settled, checked again now: the rules the
+ * pick-up decided it by (AXIS_CONVERSION_SETTLE_SQL), no other conversion of
+ * it in flight, its probe current, and its quiet period over.  A file of the
+ * first list, which a person read before the start, waits for what happened
+ * to it since the list was made only (an import or a step by hand open, a
+ * replaced file in the recycle folder, a change, a link); identification is
+ * asked of the files added later only, as the first list did not need it.
+ * For any other run, or a file that has settled, *@code is NULL.  In @conn,
+ * in the caller's transaction when it has one.
+ */
+static gboolean
+settle_check(
+	AxisConversions  *self,
+	AxisDbConn       *conn,
+	gint64            file_id,
+	gint64            entry_id,
+	gchar           **code,
+	GError          **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *file = axis_conversion_int_text(file_id);
+	g_autofree gchar *entry = axis_conversion_int_text(entry_id);
+	g_autofree gchar *quiet = axis_conversion_int_text(MAX(axis_conversion_setting_integer(self,
+		AXIS_CONVERSION_SETTING_RUN_QUIET, AXIS_CONVERSION_RUN_QUIET_DEFAULT_S), 0));
+	const gchar *params[3];
+
+	*code = NULL;
+	params[0] = file;
+	params[1] = entry;
+	params[2] = quiet;
+	if (!axis_db_conn_exec(conn, "SELECT CASE WHEN s.code IS NOT NULL AND (s.code <> 'identify' OR ce.added_at IS NOT NULL)"
+	        "  THEN s.code"
+	        " WHEN EXISTS (SELECT 1 FROM conversion c WHERE c.file_id = f.id"
+	        "  AND c.state IN ('queued', 'encoding', 'verifying', 'placing')) THEN 'in_flight'"
+	        " WHEN NOT EXISTS (SELECT 1 FROM media_info m WHERE m.file_id = f.id AND NOT f.changed"
+	        "  AND m.probe_version >= " G_STRINGIFY(AXIS_PROBE_VERSION) " AND m.file_size = f.size"
+	        "  AND m.mtime_sec = f.mtime_sec AND m.mtime_nsec = f.mtime_nsec AND m.ctime_sec = f.ctime_sec"
+	        "  AND m.ctime_nsec = f.ctime_nsec AND m.inode = f.inode) THEN 'probe'"
+	        " WHEN st.settled > now() - $3::bigint * interval '1 second'"
+	        "  AND (ce.added_at IS NOT NULL OR st.settled > cr.listed_at) THEN 'quiet' END"
+	        " FROM conversion_run_entry ce JOIN conversion_run cr ON cr.id = ce.run_id"
+	        " JOIN library_file f ON f.id = ce.file_id JOIN library_root r ON r.id = f.root_id"
+	        " CROSS JOIN LATERAL (SELECT " AXIS_CONVERSION_SETTLE_SQL " AS code) s"
+	        " CROSS JOIN LATERAL (SELECT " AXIS_CONVERSION_SETTLED_AT_SQL " AS settled) st"
+	        " WHERE f.id = $1::bigint AND ce.id = $2::bigint AND (cr.standing OR cr.standing_off_by IS NOT NULL)", 3, params,
+	        &result, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(result) == 1 && !axis_db_result_is_null(result, 0, 0))
+		*code = g_strdup(axis_db_result_get_text(result, 0, 0));
+	return TRUE;
+}
+
+/* Refused as not settled: the gate "settling", saying what it waits for. */
+static void
+refuse_settling(
+	const gchar  *code,
+	gchar       **refused_gate,
+	GError      **error
+){
+	if (refused_gate != NULL)
+		*refused_gate = g_strdup(g_strcmp0(code, "in_flight") == 0 ? "in_flight" : "settling");
+	g_set_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_REFUSED, "It waits to settle: %s.",
+		axis_conversion_settle_words(code));
+}
+
 static gboolean
 request(
 	AxisConversions        *self,
@@ -871,6 +959,19 @@ request(
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
 		goto out;
+	/* A standing run's file that has not settled waits, before any gate
+	 * could skip it for what is only passing (and again below, as it is
+	 * handed out). */
+	if (run_id > 0) {
+		g_autofree gchar *code = NULL;
+
+		if (!settle_check(self, conn, file_id, entry_id, &code, error))
+			goto out;
+		if (code != NULL) {
+			refuse_settling(code, refused_gate, error);
+			goto out;
+		}
+	}
 	if (!build_preview(self, conn, &facts, &inputs, outcome, convert_kept, &preview, error))
 		goto out;
 	refusal = axis_conversion_preview_refusal(preview);
@@ -923,6 +1024,18 @@ request(
 	covered = convert_kept && facts.kept;
 	if (!axis_db_conn_begin(conn, error))
 		goto out;
+	/* Settled still, in the transaction that hands the file out. */
+	if (run_id > 0) {
+		g_autofree gchar *code = NULL;
+
+		if (!settle_check(self, conn, file_id, entry_id, &code, error))
+			goto rollback;
+		if (code != NULL) {
+			axis_db_conn_rollback(conn, NULL);
+			refuse_settling(code, refused_gate, error);
+			goto out;
+		}
+	}
 	{
 		g_autofree gchar *file_text = axis_conversion_int_text(file->index.file_id);
 		g_autofree gchar *volume = axis_conversion_int_text(file->index.volume_id);
@@ -1050,6 +1163,8 @@ rollback:
 		g_clear_error(error);
 		g_set_error_literal(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_REFUSED,
 			"Another conversion of the file is in flight.");
+		if (refused_gate != NULL && *refused_gate == NULL)
+			*refused_gate = g_strdup("in_flight");
 	}
 	*conversion_id = 0;
 	ok = FALSE;

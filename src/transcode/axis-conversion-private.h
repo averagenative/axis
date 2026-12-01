@@ -43,6 +43,50 @@ struct _AxisConversions
 	gpointer                   on_resume_data;
 };
 
+/* ── Standing conversion runs: a file settles first ─────────────── */
+
+/* The imports that are not over: a file of theirs, or a file they replace,
+ * has not settled.  An import that ended partly imported is over for the
+ * files it placed. */
+#define AXIS_CONVERSION_OPEN_IMPORT "('waiting', 'running', 'blocked')"
+
+/*
+ * What a library file f (its root r) waits for before a standing conversion
+ * run takes it or hands it to a worker (standing-conversion-runs), besides
+ * its probe, another conversion of it and its quiet period: 'import' (its
+ * import, or an open import that would replace it, is not over), 'recycle' (a
+ * file its import replaced is still in the recycle folder, and a person can
+ * put it back), 'hand' (a rename of it by hand is not recorded yet),
+ * 'identify' (a TV file identification has not looked at), or NULL.  The
+ * pick-up reads it when it decides a file, and the request for a run's file
+ * reads it again in the transaction that hands the file out.
+ */
+#define AXIS_CONVERSION_SETTLE_SQL \
+	"CASE WHEN EXISTS (SELECT 1 FROM movie_file pm JOIN import pi ON pi.id = pm.import_id WHERE pm.file_id = f.id" \
+	"   AND pi.state IN " AXIS_CONVERSION_OPEN_IMPORT ")" \
+	"  OR EXISTS (SELECT 1 FROM series_file ps JOIN import pi ON pi.id = ps.import_id WHERE ps.file_id = f.id" \
+	"   AND pi.state IN " AXIS_CONVERSION_OPEN_IMPORT ")" \
+	"  OR EXISTS (SELECT 1 FROM import pi JOIN import_file px ON px.import_id = pi.id WHERE pi.state IN " \
+	AXIS_CONVERSION_OPEN_IMPORT " AND f.id = ANY (px.replaces)) THEN 'import'" \
+	" WHEN EXISTS (SELECT 1 FROM import_recycle py WHERE py.state IN ('moving', 'kept', 'restoring')" \
+	"   AND py.import_id IN (SELECT pm.import_id FROM movie_file pm WHERE pm.file_id = f.id" \
+	"   UNION ALL SELECT ps.import_id FROM series_file ps WHERE ps.file_id = f.id)) THEN 'recycle'" \
+	" WHEN EXISTS (SELECT 1 FROM library_rename pn WHERE pn.file_id = f.id) THEN 'hand'" \
+	" WHEN r.media_type = 'tv' AND NOT EXISTS (SELECT 1 FROM library_identity_file pl WHERE pl.file_id = f.id)" \
+	"  THEN 'identify' END"
+
+/* When a library file f last changed for a standing run's quiet period: the
+ * latest of when it was indexed, when its content changed, and when it was
+ * linked to a movie or a series. */
+#define AXIS_CONVERSION_SETTLED_AT_SQL \
+	"greatest(f.created_at, f.content_changed_at, (SELECT max(pm.linked_at) FROM movie_file pm WHERE pm.file_id = f.id)," \
+	" (SELECT max(ps.linked_at) FROM series_file ps WHERE ps.file_id = f.id))"
+
+/* The words for a code of AXIS_CONVERSION_SETTLE_SQL, of the hand-out's own
+ * ('in_flight', 'probe', 'quiet'), for a sentence "It waits for ...". */
+const gchar *
+axis_conversion_settle_words(const gchar *code);
+
 /* ── axis-conversion-gates.c ────────────────────────────────────── */
 
 /* The free space gate 12 keeps on a disk of @total bytes: the larger of

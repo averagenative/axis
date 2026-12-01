@@ -117,6 +117,7 @@ axis_conversion_run_info_free(AxisConversionRunInfo *info)
 	g_free(info->relist_state);
 	g_free(info->root_ids);
 	g_free(info->standing_off_by);
+	g_free(info->uncovered);
 	if (info->waits != NULL)
 		g_ptr_array_unref(info->waits);
 	g_free(info);
@@ -174,7 +175,7 @@ axis_conversion_run_excluded_free(AxisConversionRunExcluded *file)
 
 /* ── A run ──────────────────────────────────────────────────────── */
 
-/* The run's row (0..56), then for a list the counts of its files by state
+/* The run's row (0..59), then for a list the counts of its files by state
  * (RUN_N_COLUMNS..). */
 #define RUN_COLUMNS \
 	"r.id, r.revision_id, pr.name, p.slug, pr.number," \
@@ -189,8 +190,12 @@ axis_conversion_run_excluded_free(AxisConversionRunExcluded *file)
 	" r.convert_kept, r.convert_kept_by, " US("r.convert_kept_at") ", r.relist_state, r.ordering," \
 	" coalesce(r.title_id, 0), array_to_string(r.root_ids, ','), r.standing, r.standing_off_by," \
 	" " US("r.standing_off_at") ", " US("r.looked_at") ", r.looked_added, r.looked_quiet, r.looked_held," \
-	" " US("r.quiet_until")
-#define RUN_N_COLUMNS 57
+	" " US("r.quiet_until") ", coalesce(r.held_from, 0)," \
+	" CASE WHEN r.standing THEN (SELECT string_agg(lr.name, ', ' ORDER BY lr.name) FROM library_root lr" \
+	"  WHERE lr.media_type = ANY (r.standing_media) AND NOT (lr.id = ANY (coalesce(r.standing_roots, '{}')))) END," \
+	" CASE WHEN r.state IN ('idle', 'paused', 'ready') THEN (SELECT min(x.id) FROM conversion_run x" \
+	"  WHERE x.state = 'running' AND x.id <> r.id) END"
+#define RUN_N_COLUMNS 60
 
 #define RUN_FROM \
 	" FROM conversion_run r JOIN conversion_profile_revision pr ON pr.id = r.revision_id" \
@@ -263,6 +268,9 @@ info_from(
 	info->looked_quiet = int_at(result, i, 54);
 	info->looked_held = int_at(result, i, 55);
 	info->quiet_until_us = int_at(result, i, 56);
+	info->held_from = int_at(result, i, 57);
+	info->uncovered = text_at(result, i, 58);
+	info->other_running = int_at(result, i, 59);
 	return info;
 }
 
@@ -439,7 +447,8 @@ axis_conversion_runs_get(
 	info->seen_estimated = int_at(trials, 0, 3);
 	info->seen_actual = int_at(trials, 0, 4);
 	info->needed_trials = axis_conversion_setting_integer(self->conversions, AXIS_CONVERSION_SETTING_PROVE_TRIALS, 3);
-	info->quiet_s = axis_conversion_setting_integer(self->conversions, AXIS_CONVERSION_SETTING_RUN_QUIET, 86400);
+	info->quiet_s = axis_conversion_setting_integer(self->conversions, AXIS_CONVERSION_SETTING_RUN_QUIET,
+		AXIS_CONVERSION_RUN_QUIET_DEFAULT_S);
 	*out = g_steal_pointer(&info);
 	return TRUE;
 }
@@ -471,9 +480,12 @@ axis_conversion_runs_waiting(
 	g_return_val_if_fail(self != NULL && result != NULL, FALSE);
 
 	return axis_db_pool_query_bounded(self->conversions->pool,
-		"SELECT id, state, coalesce(pause_code, ''), coalesce(floor(extract(epoch FROM paused_at))::bigint, 0),"
-		" floor(extract(epoch FROM coalesce(listed_at, created_at)))::bigint"
-		" FROM conversion_run WHERE state IN ('paused', 'ready') ORDER BY id DESC LIMIT 6", timeout_ms, result, error);
+		"SELECT r.id, r.state, coalesce(r.pause_code, ''), coalesce(floor(extract(epoch FROM r.paused_at))::bigint, 0),"
+		" floor(extract(epoch FROM coalesce(r.listed_at, r.created_at)))::bigint,"
+		" CASE WHEN r.pause_code = 'added' THEN (SELECT count(*) FROM conversion_run_entry e WHERE e.run_id = r.id"
+		"  AND e.state = 'waiting' AND e.position >= r.held_from) ELSE 0 END"
+		" FROM conversion_run r WHERE r.state IN ('paused', 'ready') ORDER BY r.id DESC LIMIT 6", timeout_ms, result,
+		error);
 }
 
 /* ── Units ──────────────────────────────────────────────────────── */
@@ -649,7 +661,7 @@ axis_conversion_runs_unit(
 	"  THEN greatest(extract(epoch FROM now() - vj.started_at), 0)::bigint ELSE -1 END," \
 	" CASE WHEN e.state = 'asked' THEN coalesce((SELECT mi.duration_ms FROM media_info mi" \
 	"  WHERE mi.file_id = e.file_id), 0) ELSE 0 END," \
-	" coalesce(e.corrected_from, 0), coalesce(e.model_mid, -1), " US("e.added_at")
+	" coalesce(e.corrected_from, 0), coalesce(e.model_mid, -1), " US("e.added_at") ", " US("e.waits_until")
 
 /* The jobs are those of a file in flight only: a settled entry's row joins
  * none (its page of the list reads no job). */
@@ -698,6 +710,7 @@ entry_from(
 	e->corrected_from = int_at(result, i, 29);
 	e->model_mid = int_at(result, i, 30);
 	e->added_us = int_at(result, i, 31);
+	e->waits_until_us = int_at(result, i, 32);
 	return e;
 }
 
@@ -759,6 +772,26 @@ axis_conversion_runs_entries(
 	return entries_where(self, "WHERE e.run_id = $1::bigint AND e.unit_position = $2::integer"
 		" AND e.position > $3::integer ORDER BY e.position LIMIT $4::integer", 4, params, CLAMP(limit, 1, 1000), entries,
 		more, error);
+}
+
+gboolean
+axis_conversion_runs_held(
+	AxisConversionRuns  *self,
+	gint64               run_id,
+	guint                limit,
+	GPtrArray          **entries,
+	gboolean            *more,
+	GError             **error
+){
+	g_autofree gchar *id = int_text(run_id);
+	g_autofree gchar *n = int_text((gint64)CLAMP(limit, 1, 1000) + 1);
+	const gchar *params[2];
+
+	params[0] = id;
+	params[1] = n;
+	return entries_where(self, "WHERE e.run_id = $1::bigint AND e.state = 'waiting'"
+		" AND e.position >= (SELECT r.held_from FROM conversion_run r WHERE r.id = $1::bigint)"
+		" ORDER BY e.position LIMIT $2::integer", 2, params, CLAMP(limit, 1, 1000), entries, more, error);
 }
 
 gboolean
