@@ -107,7 +107,8 @@ typedef enum
  *   daemon inherited.  Unlike the command, it is not in the process list
  * @extra_fds: (array length=n_extra_fds) (nullable): more open descriptors
  *   for the child to read, as its descriptors 5, 6 and on (the caller keeps
- *   ownership); at most AXIS_PROBE_RUN_MAX_EXTRA_FDS
+ *   ownership); at most AXIS_PROBE_RUN_MAX_EXTRA_FDS.  The sandbox lets the
+ *   child open each again by /proc/self/fd/N, to read only
  * @sandbox: what the tool may touch (axis-sandbox.h).  Zeroed, it is the
  *   probe profile: the tool reads the descriptors it is given and the
  *   system's own files, writes its pipes, and has no network

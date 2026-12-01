@@ -1743,12 +1743,48 @@ static const gchar *const network_files[] = { "/etc/resolv.conf", "/etc/hosts", 
 	"/etc/mime.types", "/etc/os-release", "/etc/timezone", "/etc/ssl", "/etc/ca-certificates", "/etc/pki",
 	"/etc/crypto-policies", "/etc/alternatives" };
 
+/*
+ * Allows reading the file behind @fd, which the helper is given: it opens it
+ * again by /proc/self/fd/N (a DVD's VOB parts, which libdvdread opens by
+ * name), and Landlock judges that opening by where the file itself is.  The
+ * rule is made from the descriptor, so it is the file the caller opened and
+ * checked, whatever its name now leads to; a pipe or a socket needs none
+ * (Landlock does not rule the kernel's internal file systems, and refuses a
+ * rule on them).
+ */
+static gboolean
+allow_given(
+	Rules *r,
+	gint   fd
+){
+	struct ll_path_beneath rule;
+	struct stat st;
+
+	if (fstat(fd, &st) != 0) {
+		r->problem = g_strdup_printf("its descriptor %d cannot be given to it (%s)", fd, g_strerror(errno));
+		return FALSE;
+	}
+	if (!S_ISREG(st.st_mode))
+		return TRUE;
+	memset(&rule, 0, sizeof(rule));
+	rule.allowed_access = LL_FS_READ_FILE;
+	rule.parent_fd = fd;
+	if (syscall(SYS_landlock_add_rule, r->ruleset, LL_RULE_PATH_BENEATH, &rule, 0) != 0) {
+		r->problem = g_strdup_printf("the file of its descriptor %d cannot be given to it (%s)", fd,
+			g_strerror(errno));
+		return FALSE;
+	}
+	return TRUE;
+}
+
 static gboolean
 build_ruleset(
 	AxisSandboxRun        *run,
 	const AxisSandboxSpec *spec,
 	const gchar *const    *argv,
 	const gchar           *working_directory,
+	const gint            *given,
+	guint                  n_given,
 	gint                   abi,
 	guint                  layers,
 	gchar                **problem
@@ -1812,6 +1848,10 @@ build_ruleset(
 	}
 	for (i = 0; spec->write != NULL && spec->write[i] != NULL; i++) {
 		if (!allow_path(&r, spec->write[i], READ_WRITE, FALSE))
+			goto failed;
+	}
+	for (i = 0; given != NULL && i < n_given; i++) {
+		if (!allow_given(&r, given[i]))
 			goto failed;
 	}
 
@@ -1890,6 +1930,8 @@ axis_sandbox_run_prepare(
 	const AxisSandboxSpec *spec,
 	const gchar *const    *argv,
 	const gchar           *working_directory,
+	const gint            *given,
+	guint                  n_given,
 	gchar                **refusal
 ){
 	static const AxisSandboxSpec none = { AXIS_SANDBOX_PROBE, NULL, NULL, NULL, FALSE, { 0 }, 0 };
@@ -1942,7 +1984,7 @@ axis_sandbox_run_prepare(
 	run->layers = s.layers;
 	run->no_new_privs = (s.layers & AXIS_SANDBOX_LAYER_NO_NEW_PRIVS) != 0;
 	if ((s.layers & AXIS_SANDBOX_LAYER_FILES) != 0 &&
-	    !build_ruleset(run, spec, argv, working_directory, s.landlock_abi, s.layers, &problem))
+	    !build_ruleset(run, spec, argv, working_directory, given, n_given, s.landlock_abi, s.layers, &problem))
 		return refuse(run, refusal, problem);
 	if ((s.layers & AXIS_SANDBOX_LAYER_SYSCALLS) != 0) {
 		run->filter = get_filter(sockets_of(spec->profile, spec->devices),

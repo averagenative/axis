@@ -281,7 +281,13 @@ axis_probe_run(
 	/* The sandbox is made here, before the fork; the child only applies it.
 	 * A run it refuses is not started, and reads as one that could not be
 	 * started: the tool cannot run, which is not the file's fault. */
-	sandbox = axis_sandbox_run_prepare(&spec->sandbox, spec->argv, spec->working_directory, &refusal);
+	if (spec->n_extra_fds > AXIS_PROBE_RUN_MAX_EXTRA_FDS) {
+		result->status = AXIS_PROBE_RUN_SPAWN_FAILED;
+		result->message = g_strdup("too many descriptors to pass");
+		return;
+	}
+	sandbox = axis_sandbox_run_prepare(&spec->sandbox, spec->argv, spec->working_directory, spec->extra_fds,
+		spec->n_extra_fds, &refusal);
 	if (sandbox == NULL && refusal != NULL) {
 		result->status = AXIS_PROBE_RUN_SPAWN_FAILED;
 		result->sandbox_refused = TRUE;
@@ -300,11 +306,6 @@ axis_probe_run(
 		source_fds[n_fds] = spec->output_fd;
 		target_fds[n_fds] = CHILD_OUTPUT_FD;
 		n_fds++;
-	}
-	if (spec->n_extra_fds > AXIS_PROBE_RUN_MAX_EXTRA_FDS) {
-		result->status = AXIS_PROBE_RUN_SPAWN_FAILED;
-		result->message = g_strdup("too many descriptors to pass");
-		return;
 	}
 	for (e = 0; e < spec->n_extra_fds; e++) {
 		source_fds[n_fds] = spec->extra_fds[e];

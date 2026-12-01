@@ -130,14 +130,18 @@ has(guint layer)
 /*
  * Runs the helper with @words (attempts separated by "--") under @spec
  * (NULL: the probe profile), in @work (NULL: "/"), with the limits given (0:
- * none); returns its lines.  It must have run.
+ * none), @fd as its descriptor 3 (-1: none) and @extra as 5 onwards;
+ * returns its lines.  It must have run.
  */
 static gchar **
-run_try_words(
+run_try_given(
 	const AxisSandboxSpec *spec,
 	const gchar           *work,
 	guint64                memory_limit,
 	guint64                file_size_limit,
+	gint                   fd,
+	const gint            *extra,
+	guint                  n_extra,
 	const gchar *const    *words
 ){
 	GPtrArray *argv = g_ptr_array_new();
@@ -153,7 +157,9 @@ run_try_words(
 	g_ptr_array_add(argv, NULL);
 	memset(&run, 0, sizeof(run));
 	run.argv = (const gchar *const *)argv->pdata;
-	run.fd = -1;
+	run.fd = fd;
+	run.extra_fds = extra;
+	run.n_extra_fds = n_extra;
 	run.timeout_ms = 20000;
 	run.output_cap = 64 * 1024;
 	run.error_cap = 4096;
@@ -176,6 +182,17 @@ run_try_words(
 	g_free(text);
 	axis_probe_run_result_clear(&result);
 	return lines;
+}
+
+static gchar **
+run_try_words(
+	const AxisSandboxSpec *spec,
+	const gchar           *work,
+	guint64                memory_limit,
+	guint64                file_size_limit,
+	const gchar *const    *words
+){
+	return run_try_given(spec, work, memory_limit, file_size_limit, -1, NULL, 0, words);
 }
 
 static gchar **
@@ -499,6 +516,62 @@ test_probe_profile(Fixture *fx, gconstpointer data)
 		g_assert_cmpstr(lines[17], ==, "no-new-privs ok 1");
 	if (has(AXIS_SANDBOX_LAYER_SYSCALLS))
 		g_assert_cmpstr(lines[18], ==, "seccomp ok 2");
+}
+
+/* Spec (sandbox): The descriptors a helper is given beyond 3 and 4.  It
+ * opens each again by /proc/self/fd/N to read, directly or through a link
+ * (as ffmpeg's DVD reader opens a disc's parts through the links of its
+ * private folder), not to write; Landlock judges such an opening by where
+ * the file is, so descriptor 3, which is not one of them, cannot be opened
+ * again, and the file beside the given one stays unreadable. */
+static void
+test_given_files(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *given = g_build_filename(fx->dir, "VTS_01_1.VOB", NULL);
+	g_autofree gchar *beside = g_build_filename(fx->dir, "VTS_01_2.VOB", NULL);
+	g_autofree gchar *folder = g_build_filename(fx->work, "dvd", NULL);
+	g_autofree gchar *link = g_build_filename(folder, "VTS_01_1.VOB", NULL);
+	g_autofree gchar *fifth = g_strdup_printf("/proc/self/fd/%d", AXIS_PROBE_RUN_FIRST_EXTRA_FD);
+	const gchar *words[] = { "read", fifth, "--", "read", "dvd/VTS_01_1.VOB", "--", "write", fifth, "--",
+		"read", "/proc/self/fd/3", "--", "read", beside, NULL };
+	const gchar *read[] = { fx->work, NULL };
+	g_auto(GStrv) lines = NULL;
+	AxisSandboxSpec spec;
+	gint extra[1];
+	gint in;
+
+	g_assert_true(g_file_set_contents(given, "a part\n", -1, NULL));
+	g_assert_true(g_file_set_contents(beside, "another part\n", -1, NULL));
+	g_assert_cmpint(g_mkdir(folder, 0700), ==, 0);
+	g_assert_cmpint(symlink(fifth, link), ==, 0);
+	extra[0] = open(given, O_RDONLY | O_CLOEXEC);
+	in = open(fx->outside, O_RDONLY | O_CLOEXEC);
+	g_assert_cmpint(extra[0], >=, 0);
+	g_assert_cmpint(in, >=, 0);
+	/* The probe profile with its working directory to read, as the disc's
+	 * assembly runs. */
+	memset(&spec, 0, sizeof(spec));
+	spec.read = read;
+
+	/* Without the sandbox, each works. */
+	axis_sandbox_set_mode(AXIS_SANDBOX_OFF);
+	lines = run_try_given(&spec, fx->work, 0, 1048576, in, extra, 1, words);
+	expect_ok(lines, 0, "read");
+	expect_ok(lines, 1, "read");
+	expect_ok(lines, 2, "write");
+	expect_ok(lines, 3, "read");
+	expect_ok(lines, 4, "read");
+	g_clear_pointer(&lines, g_strfreev);
+	axis_sandbox_set_mode(AXIS_SANDBOX_BEST_EFFORT);
+
+	lines = run_try_given(&spec, fx->work, 0, 1048576, in, extra, 1, words);
+	expect_ok(lines, 0, "read");
+	expect_ok(lines, 1, "read");
+	expect_by_layer(lines, 2, "write", AXIS_SANDBOX_LAYER_FILES, EACCES);
+	expect_by_layer(lines, 3, "read", AXIS_SANDBOX_LAYER_FILES, EACCES);
+	expect_by_layer(lines, 4, "read", AXIS_SANDBOX_LAYER_FILES, EACCES);
+	close(extra[0]);
+	close(in);
 }
 
 /* Spec (sandbox): The resource limits.  Memory, descriptors and file size
@@ -1503,6 +1576,7 @@ main(int argc, char **argv)
 	ADD("/sandbox/support", test_support);
 	ADD("/sandbox/probe-profile", test_probe_profile);
 	ADD("/sandbox/probe-does-not-write-its-folder", test_probe_does_not_write_its_folder);
+	ADD("/sandbox/given-files", test_given_files);
 	ADD("/sandbox/limits", test_limits);
 	ADD("/sandbox/convert-profile", test_convert_profile);
 	ADD("/sandbox/gpu-profile", test_gpu_profile);

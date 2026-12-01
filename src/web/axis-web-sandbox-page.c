@@ -271,9 +271,10 @@ profiles_card(void)
 	HtmxNode *table = axis_web_table_new("sandbox-profiles", columns);
 	HtmxTbody *body = htmx_tbody_new();
 
-	profile_row(body, "ffprobe, and ffmpeg when it measures or lists",
-		"The file it is given, open; the system's programs and libraries.",
-		"Nothing: it prints what it finds.",
+	profile_row(body, "ffprobe, and ffmpeg when it measures, lists or assembles a DVD title",
+		"The file it is given, open (a DVD's parts, which it may open again, and nothing beside them); the system's "
+		"programs and libraries. To assemble a DVD title, also its own scratch folder.",
+		"Nothing by name: it prints what it finds, or writes the assembled title into the file it is given, open.",
 		"None.");
 	profile_row(body, "ffmpeg when it converts (on a worker, and in the checks)",
 		"The source, open; the system's programs and libraries. With a hardware encoder or decoder, also the "

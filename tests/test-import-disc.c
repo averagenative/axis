@@ -40,6 +40,7 @@
 #include "axis-test-jobs.h"
 #include "axis-test-library.h"
 #include "axis-test-meta-fixture.h"
+#include "axis-test-sandbox.h"
 #include "axis-test-storage.h"
 #include "axis-test-worker.h"
 #include "compat/axis-compat.h"
@@ -1800,6 +1801,9 @@ main(
 	gint status;
 
 	g_test_init(&argc, &argv, NULL);
+	/* The assemblies' ffmpeg and ffprobe sandboxed, enforced where this
+	 * machine can, as its workers' are. */
+	axis_test_sandbox_enforce();
 #define ADD(path, func) AXIS_TEST_ADD_DB_CASE(path, Fixture, NULL, func)
 	ADD("/import-disc/decide/one-title-no-worker", test_one_title_no_worker);
 	ADD("/import-disc/decide/several-then-chosen", test_several_then_chosen);

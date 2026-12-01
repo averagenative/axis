@@ -16,7 +16,8 @@
  *  - The file system rules (Landlock): the helper opens nothing but the
  *    system's programs and libraries (read and run), a few files of /etc and
  *    /dev, its own /proc entry, and what its profile adds.  Media reach it
- *    as descriptors that Axis opened, never by name.  Where the kernel's
+ *    as descriptors that Axis opened, never by name (those beyond 3 and 4 it
+ *    may open again through /proc/self/fd, to read: a DVD's VOB parts).  Where the kernel's
  *    Landlock has them, also: TCP ports (ABI 4), UDP ports (ABI 10), device
  *    control calls (ABI 5), signals and abstract sockets outside the sandbox
  *    (ABI 6), and pathname sockets outside it (ABI 9).
@@ -269,13 +270,19 @@ typedef struct _AxisSandboxRun AxisSandboxRun;
  * @spec: what the helper may touch
  * @argv: the command
  * @working_directory: (nullable): the run's working directory; %NULL is "/"
+ * @given: (array length=n_given) (nullable): the descriptors the helper is
+ *   given beyond 3 and 4 (AxisProbeRunSpec's extra ones), which it may open
+ *   again by /proc/self/fd/N to read (Landlock judges such an opening by
+ *   the file's own path, wherever it is): a rule on each file itself, made
+ *   from the descriptor, never from a name or for its folder
+ * @n_given: how many
  * @refusal: (out) (transfer full): why the helper must not run, or %NULL
  *
  * Builds what the child applies: the Landlock ruleset (opening each path it
  * names, here, before the fork) and the filter.  Under enforce, a missing
  * required layer refuses the run; in any mode, a path the profile needs (the
- * working directory it writes) that cannot be given refuses it.  A refusal
- * is counted (axis_sandbox_get_refusals()).
+ * working directory it writes) or a given file that cannot be given refuses
+ * it.  A refusal is counted (axis_sandbox_get_refusals()).
  *
  * Returns: (transfer full) (nullable): the run, or %NULL: with *@refusal set,
  *   the helper is not to run; without, it runs with no sandbox (off)
@@ -285,6 +292,8 @@ axis_sandbox_run_prepare(
 	const AxisSandboxSpec *spec,
 	const gchar *const    *argv,
 	const gchar           *working_directory,
+	const gint            *given,
+	guint                  n_given,
 	gchar                **refusal
 );
 
