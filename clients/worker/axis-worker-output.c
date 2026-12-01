@@ -38,6 +38,14 @@
 
 #include "axis-worker-private.h"
 
+
+/* A conversion's output, or a DVD title being assembled. */
+static gboolean
+output_name_valid(const gchar *name)
+{
+	return axis_convert_output_name_valid(name) || axis_disc_output_name_valid(name);
+}
+
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
@@ -90,7 +98,7 @@ axis_worker_output_create(
 	gint fd;
 
 	*err = 0;
-	if (!axis_convert_output_name_valid(name)) {
+	if (!output_name_valid(name)) {
 		*err = EINVAL;
 		return -1;
 	}
@@ -133,7 +141,7 @@ axis_worker_output_anchor(
 	gint fd;
 
 	*err = 0;
-	if (area < 0 || out < 0 || !axis_convert_output_name_valid(name)) {
+	if (area < 0 || out < 0 || !output_name_valid(name)) {
 		*err = EINVAL;
 		return -1;
 	}
@@ -163,7 +171,7 @@ axis_worker_output_remove_held(
 
 	if (*held < 0)
 		return FALSE;
-	if (area < 0 || !axis_convert_output_name_valid(name)) {
+	if (area < 0 || !output_name_valid(name)) {
 		close(*held);
 		*held = -1;
 		return FALSE;

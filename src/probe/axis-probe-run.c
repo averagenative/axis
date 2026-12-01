@@ -234,8 +234,8 @@ axis_probe_run(
 ){
 	ChildLimits limits;
 	GError *error = NULL;
-	gint source_fds[2];
-	gint target_fds[2];
+	gint source_fds[2 + AXIS_PROBE_RUN_MAX_EXTRA_FDS];
+	gint target_fds[2 + AXIS_PROBE_RUN_MAX_EXTRA_FDS];
 	guint n_fds = 0;
 	gint out_fd = -1;
 	gint err_fd = -1;
@@ -276,6 +276,16 @@ axis_probe_run(
 	if (spec->output_fd > 2) {
 		source_fds[n_fds] = spec->output_fd;
 		target_fds[n_fds] = CHILD_OUTPUT_FD;
+		n_fds++;
+	}
+	if (spec->n_extra_fds > AXIS_PROBE_RUN_MAX_EXTRA_FDS) {
+		result->status = AXIS_PROBE_RUN_SPAWN_FAILED;
+		result->message = g_strdup("too many descriptors to pass");
+		return;
+	}
+	for (e = 0; e < spec->n_extra_fds; e++) {
+		source_fds[n_fds] = spec->extra_fds[e];
+		target_fds[n_fds] = AXIS_PROBE_RUN_FIRST_EXTRA_FD + (gint)e;
 		n_fds++;
 	}
 	/* The minimal environment, then what the caller names. */

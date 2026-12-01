@@ -9,6 +9,7 @@
 #include <json-glib/json-glib.h>
 #include <string.h>
 
+#include "import/axis-import-disc.h"
 #include "jobs/axis-job-builtin.h"
 #include "jobs/axis-job-error.h"
 #include "jobs/axis-job-registry.h"
@@ -342,6 +343,54 @@ run_handler(
 	return axis_import_run(self->import, id, context, &report, error);
 }
 
+/* A DVD title assembled on this server (dvd-disc-folders). */
+static gboolean
+disc_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisWebImports *self = user_data;
+	JsonObject *payload = axis_job_context_get_payload(context);
+	gint64 id = 0;
+
+	if (payload != NULL && json_object_has_member(payload, "disc_title")) {
+		JsonNode *node = json_object_get_member(payload, "disc_title");
+
+		if (JSON_NODE_HOLDS_VALUE(node) && json_node_get_value_type(node) == G_TYPE_INT64)
+			id = json_node_get_int(node);
+	}
+	if (id <= 0) {
+		g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_PERMANENT, "The job names no DVD title.");
+		return FALSE;
+	}
+	return axis_import_disc_run_here(self->import, id, context, error);
+}
+
+/* A DVD title assembled on a worker, checked by this server. */
+static gboolean
+disc_check_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisWebImports *self = user_data;
+	JsonObject *payload = axis_job_context_get_payload(context);
+	gint64 id = 0;
+
+	if (payload != NULL && json_object_has_member(payload, "disc_title")) {
+		JsonNode *node = json_object_get_member(payload, "disc_title");
+
+		if (JSON_NODE_HOLDS_VALUE(node) && json_node_get_value_type(node) == G_TYPE_INT64)
+			id = json_node_get_int(node);
+	}
+	if (id <= 0) {
+		g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_PERMANENT, "The job names no DVD title.");
+		return FALSE;
+	}
+	return axis_import_disc_check(self->import, id, context, error);
+}
+
 static gboolean
 cleanup_handler(
 	AxisJobContext  *context,
@@ -373,6 +422,10 @@ static const AxisJobHandlerInfo handlers[] = {
 	  "Importing a download into the library", AXIS_JOB_CLASS_WORK },
 	{ AXIS_IMPORT_CLEANUP_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, cleanup_handler,
 	  "Removing old replaced files and download leftovers after imports", AXIS_JOB_CLASS_UPKEEP },
+	{ AXIS_IMPORT_DISC_KIND, "convert", 1, disc_handler,
+	  "Assembling a DVD title into one file on this server", AXIS_JOB_CLASS_WORK },
+	{ AXIS_IMPORT_DISC_CHECK_KIND, "convert", 3, disc_check_handler,
+	  "Checking a DVD title a worker assembled", AXIS_JOB_CLASS_WORK },
 	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
 };
 
@@ -397,6 +450,8 @@ static const gchar *const depends_on[] = { "storage", "downloads", NULL };
 static const gchar *const retry_elsewhere[] = {
 	AXIS_IMPORT_KIND, "Retry the import on its page under Imports, which also checks that no other import of its "
 		"title is open. Axis takes up a waiting import by itself.",
+	AXIS_IMPORT_DISC_KIND, "Axis asks for this assembly from its import: retry the import on its page under Imports.",
+	AXIS_IMPORT_DISC_CHECK_KIND, "Axis asks for this check from its import: retry the import on its page under Imports.",
 	NULL
 };
 

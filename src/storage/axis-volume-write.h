@@ -82,7 +82,8 @@ gboolean
 axis_volume_write_temp_name_valid(const gchar *name);
 
 /* Whether @name is a name of Axis's in a work area: an attempt's output
- * ("<1-19 digits>-<1-3 digits>.tmp") or a kept trial
+ * ("<1-19 digits>-<1-3 digits>.tmp"), a DVD title being assembled
+ * ("disc-<1-19 digits>-<1-3 digits>.tmp") or a kept trial
  * ("trial-<1-19 digits>.mkv" or ".mp4"), numbers without a leading zero. */
 gboolean
 axis_volume_write_work_name_valid(const gchar *name);
@@ -788,6 +789,24 @@ axis_volume_write_remove_moved(
  * of it into the library under a temporary name, and removes its own files
  * from it.
  */
+
+/**
+ * axis_volume_write_work_create:
+ * @work: the work area
+ * @name: a name of Axis's (axis_volume_write_work_name_valid())
+ *
+ * Makes a new, empty file in the work area for the daemon to write (a DVD
+ * title it assembles itself), never over an existing name.
+ *
+ * Returns: the file, open for writing, or -1 with @error
+ */
+gint
+axis_volume_write_work_create(
+	AxisVolumeGuard  *guard,
+	gint              work,
+	const gchar      *name,
+	GError          **error
+);
 
 /**
  * axis_volume_write_settle:

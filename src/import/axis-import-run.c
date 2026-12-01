@@ -195,6 +195,10 @@ typedef struct
 	 * recover_recycled() finished ("<volume>:<inode>"): retired already, so
 	 * that retire_list() does not try them again. */
 	GHashTable            *retired;
+	/* The download's disc folders, and its DVD titles to assemble
+	 * (dvd-disc-folders). */
+	GPtrArray             *discs;
+	GPtrArray             *disc_rows;
 } Run;
 
 /* The block of a run stranded (Run.stranded). */
@@ -244,6 +248,8 @@ run_clear(Run *run)
 		axis_volume_guard_release(run->source);
 	axis_volume_guard_release(run->dest);
 	g_clear_pointer(&run->found, g_ptr_array_unref);
+	g_clear_pointer(&run->discs, g_ptr_array_unref);
+	g_clear_pointer(&run->disc_rows, g_ptr_array_unref);
 	axis_import_verdict_clear(&run->verdict);
 	axis_release_free(run->grab);
 	g_free(run->mode);
@@ -5366,19 +5372,34 @@ note_row(
 
 /* What the files are decided to be; %TRUE with *@go %FALSE when the import
  * waits or is blocked (recorded). */
+static gboolean disc_go(Run *run, gint disc_index, guint title, gboolean *placed, GError **error);
+static gboolean disc_next_unplaced(Run *run, gint *disc_index, guint *title, gboolean *gone);
+
 static gboolean
 decide_units(
 	Run       *run,
 	gboolean  *go,
 	GError   **error
 ){
+	guint round;
+
+	*go = FALSE;
+	/* Twice at most, as a film's (a DVD title placed by the first round is
+	 * looked at by the second). */
+	for (round = 0; round < 2; round++) {
 	g_autoptr(GPtrArray) placed = NULL;
 	AxisImportExpect expect;
 	gboolean tool_missing = FALSE;
 	gboolean resume = FALSE;
+	gboolean disc_placed = FALSE;
+	gboolean gone = FALSE;
+	gint disc_index = -1;
+	guint disc_title = 0;
 	guint i;
 
 	*go = FALSE;
+	axis_import_units_verdict_clear(&run->units);
+	g_clear_pointer(&run->kept, g_hash_table_unref);
 	if (!read_source(run, go, &tool_missing, error))
 		return FALSE;
 	if (!*go)
@@ -5419,6 +5440,8 @@ decide_units(
 	expect.now_us = g_get_real_time();
 	expect.kept = resume ? run->kept : NULL;
 	expect.assigned = run->assigned;
+	expect.discs = run->discs;
+	expect.disc_rows = run->disc_rows;
 	axis_import_decide_units(&expect, run->found, resume ? AXIS_IMPORT_PROBE_ATTEMPTS : run->attempts, &run->units);
 	if (!resume) {
 		if (waits_for_assignment(run))
@@ -5466,6 +5489,21 @@ decide_units(
 	}
 	if (!step(run, "decided", 0, error))
 		return FALSE;
+	/* The titles a person chose from a series' DVD, one after another, before
+	 * anything else of the import (dvd-disc-folders). */
+	if (!resume && disc_next_unplaced(run, &disc_index, &disc_title, &gone)) {
+		if (gone)
+			return block_one(run, "disc_choose", FALSE, "A DVD title was chosen from a disc folder that is not in the "
+				"download any more: choose again, or dismiss the import.", error);
+		if (!disc_go(run, disc_index, disc_title, &disc_placed, error))
+			return FALSE;
+		if (disc_placed && round == 0)
+			continue;
+		if (disc_placed)
+			return wait_for(run, "disc_assembled", "A DVD title is assembled and in the download; the import looks "
+				"again.", 0, FALSE, error);
+		return TRUE;
+	}
 	if (waits_for_assignment(run))
 		return block_waiting(run, error);
 	if (run->units.blocked)
@@ -5474,6 +5512,8 @@ decide_units(
 		return wait_for(run, run->units.code, run->units.summary, (gint64)PROBE_RETRY_S * (run->attempts + 1), TRUE,
 			error);
 	*go = TRUE;
+	return TRUE;
+	}
 	return TRUE;
 }
 
@@ -6157,6 +6197,9 @@ read_source(
 
 	*go = FALSE;
 	*tool_missing = FALSE;
+	g_clear_pointer(&run->found, g_ptr_array_unref);
+	g_clear_pointer(&run->discs, g_ptr_array_unref);
+	g_clear_pointer(&run->disc_rows, g_ptr_array_unref);
 	if (!axis_import_walk(run->source, run->source_path, &run->found, &is_file, &problem, &local)) {
 		if (local->domain == AXIS_STORAGE_ERROR) {
 			g_autofree gchar *text = g_strdup_printf("The download's disk went away while it was read: %s",
@@ -6212,6 +6255,12 @@ read_source(
 				return FALSE;
 		}
 	}
+	/* Disc folders first: their files are the disc's, and no VOB is probed
+	 * as a film of its own. */
+	run->discs = axis_import_discs_find(run->source, run->source_path, run->found);
+	if (!axis_import_disc_rows_load(run->self, run->import_id, &run->disc_rows, error) ||
+	    !axis_import_discs_store(run->self, run->import_id, run->discs, error))
+		return FALSE;
 	if (!axis_import_probe_found(run->self->probe, run->source, run->source_path, run->found, &local)) {
 		if (g_error_matches(local, AXIS_PROBE_ERROR, AXIS_PROBE_ERROR_TOOL)) {
 			*tool_missing = TRUE;
@@ -6231,16 +6280,119 @@ read_source(
 	return TRUE;
 }
 
+/*
+ * A DVD title to assemble (dvd-disc-folders): the one the decision picked,
+ * or the next one a person chose for a series.  Its row is made when it has
+ * none, then it is taken one step on (axis_import_disc_advance()): the
+ * import waits for its job, or is blocked saying why, or (*@placed) the
+ * title's checked file is in the download now and the run looks again.
+ */
+static gboolean
+disc_go(
+	Run      *run,
+	gint      disc_index,
+	guint     title,
+	gboolean *placed,
+	GError  **error
+){
+	const AxisImportDisc *disc = g_ptr_array_index(run->discs, disc_index);
+	g_autofree gchar *text = NULL;
+	AxisImportDiscRow *row = NULL;
+	AxisImportDiscStep stepped = AXIS_IMPORT_DISC_BLOCKED;
+	const gchar *code = NULL;
+	guint i;
+
+	*placed = FALSE;
+	for (i = 0; run->disc_rows != NULL && i < run->disc_rows->len && row == NULL; i++) {
+		AxisImportDiscRow *r = g_ptr_array_index(run->disc_rows, i);
+
+		if (r->title == title && g_strcmp0(r->folder, disc->stored) == 0)
+			row = r;
+	}
+	if (row == NULL) {
+		g_autofree gchar *id = axis_import_int_text(run->import_id);
+		g_autofree gchar *number = axis_import_int_text(title);
+		const gchar *params[3];
+
+		params[0] = id;
+		params[1] = disc->stored;
+		params[2] = number;
+		g_clear_pointer(&run->disc_rows, g_ptr_array_unref);
+		if (!axis_db_pool_exec(run->self->pool, "INSERT INTO import_disc_title (import_id, folder, title)"
+		        " VALUES ($1::bigint, $2, $3::integer) ON CONFLICT (import_id, folder, title) DO NOTHING", 3, params,
+		        NULL, error) ||
+		    !axis_import_disc_rows_load(run->self, run->import_id, &run->disc_rows, error))
+			return FALSE;
+		for (i = 0; i < run->disc_rows->len && row == NULL; i++) {
+			AxisImportDiscRow *r = g_ptr_array_index(run->disc_rows, i);
+
+			if (r->title == title && g_strcmp0(r->folder, disc->stored) == 0)
+				row = r;
+		}
+		if (row == NULL) {
+			g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_NOT_FOUND, "the DVD title's row is gone");
+			return FALSE;
+		}
+	}
+	if (!axis_import_disc_advance(run->self, run->import_id, disc, row, run->source_volume_id, run->source_path,
+	        &stepped, &code, &text, error))
+		return FALSE;
+	switch (stepped) {
+	case AXIS_IMPORT_DISC_PLACED:
+		g_debug("import %" G_GINT64_FORMAT ": %s", run->import_id, text);
+		*placed = TRUE;
+		return TRUE;
+	case AXIS_IMPORT_DISC_WAIT:
+		return wait_for(run, code, text, 600, FALSE, error);
+	default:
+		return block_one(run, code, FALSE, text, error);
+	}
+}
+
+/* For a series: the first title a person chose that is not placed yet, as
+ * the disc's index and its number; FALSE when every one is placed.  One
+ * whose disc is not in the download any more blocks (*@gone). */
+static gboolean
+disc_next_unplaced(
+	Run      *run,
+	gint     *disc_index,
+	guint    *title,
+	gboolean *gone
+){
+	guint i;
+
+	*gone = FALSE;
+	for (i = 0; run->disc_rows != NULL && i < run->disc_rows->len; i++) {
+		const AxisImportDiscRow *r = g_ptr_array_index(run->disc_rows, i);
+
+		if (g_strcmp0(r->state, "placed") == 0)
+			continue;
+		*disc_index = axis_import_disc_index(run->discs, r->folder);
+		*title = r->title;
+		*gone = *disc_index < 0;
+		return TRUE;
+	}
+	return FALSE;
+}
+
 static gboolean
 decide(
 	Run       *run,
 	gboolean  *go,
 	GError   **error
 ){
-	AxisImportExpect expect;
-	gboolean tool_missing = FALSE;
+	guint round;
 
 	*go = FALSE;
+	/* Twice at most: a DVD title placed in the download by the first round
+	 * is imported by the second. */
+	for (round = 0; round < 2; round++) {
+	AxisImportExpect expect;
+	gboolean tool_missing = FALSE;
+	gboolean placed = FALSE;
+
+	*go = FALSE;
+	axis_import_verdict_clear(&run->verdict);
 	if (!read_source(run, go, &tool_missing, error))
 		return FALSE;
 	if (!*go)
@@ -6259,6 +6411,8 @@ decide(
 	expect.probe_tool_missing = tool_missing;
 	expect.now_us = g_get_real_time();
 	expect.assigned = run->assigned;
+	expect.discs = run->discs;
+	expect.disc_rows = run->disc_rows;
 	axis_import_decide(&expect, run->found, run->attempts, &run->verdict);
 	if (waits_for_assignment(run))
 		nothing_accepted(run);
@@ -6273,7 +6427,19 @@ decide(
 	if (run->verdict.retry_probe)
 		return wait_for(run, run->verdict.code, run->verdict.summary, (gint64)PROBE_RETRY_S * (run->attempts + 1), TRUE,
 			error);
+	if (run->verdict.disc_index >= 0) {
+		if (!disc_go(run, run->verdict.disc_index, run->verdict.disc_title, &placed, error))
+			return FALSE;
+		if (placed && round == 0)
+			continue;
+		if (placed)
+			return wait_for(run, "disc_assembled", "The DVD's title is assembled and in the download; the import "
+				"looks again.", 0, FALSE, error);
+		return TRUE;
+	}
 	*go = TRUE;
+	return TRUE;
+	}
 	return TRUE;
 }
 

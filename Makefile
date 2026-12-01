@@ -148,6 +148,10 @@ CORE_SOURCES := \
 	$(SRCDIR)/api/axis-worker-proto.c \
 	$(SRCDIR)/core/axis-crash.c \
 	$(SRCDIR)/core/axis-log.c \
+	$(SRCDIR)/disc/axis-disc.c \
+	$(SRCDIR)/disc/axis-disc-assemble.c \
+	$(SRCDIR)/disc/axis-disc-ifo.c \
+	$(SRCDIR)/disc/axis-disc-lang.c \
 	$(SRCDIR)/library/axis-library-name.c \
 	$(SRCDIR)/probe/axis-probe-describe.c \
 	$(SRCDIR)/probe/axis-probe-hdr.c \
@@ -252,6 +256,8 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/library/axis-library-filter.c $(SRCDIR)/library/axis-analysis-name.c \
                     $(SRCDIR)/library/axis-analysis-rules.c $(SRCDIR)/library/axis-analysis-rank.c \
                     $(SRCDIR)/core/axis-size.c \
+                    $(SRCDIR)/disc/axis-disc.c $(SRCDIR)/disc/axis-disc-ifo.c $(SRCDIR)/disc/axis-disc-lang.c \
+                    $(SRCDIR)/disc/axis-disc-assemble.c $(SRCDIR)/transcode/axis-verify-measure.c \
                     $(SRCDIR)/probe/axis-probe-json.c $(SRCDIR)/probe/axis-probe-map.c \
                     $(SRCDIR)/probe/axis-probe-hdr.c $(SRCDIR)/probe/axis-probe-model.c \
                     $(SRCDIR)/transcode/axis-estimate-target.c $(SRCDIR)/transcode/axis-estimate-eligibility.c \

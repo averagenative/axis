@@ -265,6 +265,78 @@ axis_storage_open_file_beneath(
 	return AXIS_STORAGE_OPEN_OK;
 }
 
+AxisStorageOpenStatus
+axis_storage_open_dir_beneath(
+	gint          dirfd,
+	const gchar  *root,
+	const gchar  *stored,
+	gint         *fd_out,
+	gint         *saved_errno
+){
+	AxisStorageFsIdentity top;
+	gchar **parts = NULL;
+	guint n = 0;
+	guint i;
+	gint current;
+	gint err = 0;
+
+	*fd_out = -1;
+	if (saved_errno != NULL)
+		*saved_errno = 0;
+	if (dirfd < 0 || stored == NULL || (stored[0] != '\0' ? !axis_storage_file_path_valid(root, stored, NULL) :
+	    !axis_storage_file_path_valid(root, "x", NULL)))
+		return AXIS_STORAGE_OPEN_INVALID;
+	if (!axis_storage_fs_identify(dirfd, &top, &err)) {
+		if (saved_errno != NULL)
+			*saved_errno = err;
+		return AXIS_STORAGE_OPEN_FAILED;
+	}
+	current = axis_storage_fs_open_beneath(dirfd, root, &err);
+	if (current < 0) {
+		if (saved_errno != NULL)
+			*saved_errno = err;
+		return status_of(err);
+	}
+	if (stored[0] != '\0') {
+		parts = file_parts(stored, NULL);
+		if (parts == NULL) {
+			close(current);
+			return AXIS_STORAGE_OPEN_INVALID;
+		}
+		n = g_strv_length(parts);
+	}
+	for (i = 0; i < n; i++) {
+		gint next = openat(current, parts[i], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NOCTTY);
+
+		if (next < 0) {
+			err = errno;
+			if (err == ENOTDIR || err == ELOOP) {
+				struct stat link_st;
+
+				if (fstatat(current, parts[i], &link_st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(link_st.st_mode))
+					err = ELOOP;
+			}
+			close(current);
+			g_strfreev(parts);
+			if (saved_errno != NULL)
+				*saved_errno = err;
+			return status_of(err);
+		}
+		close(current);
+		current = next;
+		if (!same_mount(current, &top, &err)) {
+			close(current);
+			g_strfreev(parts);
+			if (saved_errno != NULL)
+				*saved_errno = err;
+			return status_of(err);
+		}
+	}
+	g_strfreev(parts);
+	*fd_out = current;
+	return AXIS_STORAGE_OPEN_OK;
+}
+
 const gchar *
 axis_storage_open_status_describe(AxisStorageOpenStatus status)
 {

@@ -93,6 +93,29 @@ axis_storage_open_file_beneath(
 	gint         *saved_errno
 );
 
+/**
+ * axis_storage_open_dir_beneath:
+ * @dirfd: the volume's top directory
+ * @root: the root's directory, as for axis_storage_file_path_valid()
+ * @stored: a folder's path below the root in the stored form, or "" for the
+ *   root itself
+ * @fd: (out): the folder, open (close-on-exec), or -1
+ *
+ * Opens a folder the way axis_storage_open_file_beneath() opens a file: one
+ * component at a time, never through a link or onto another mount.  A DVD
+ * disc folder that a worker hands to ffmpeg's DVD reader (dvd-disc-folders).
+ *
+ * Returns: what happened
+ */
+AxisStorageOpenStatus
+axis_storage_open_dir_beneath(
+	gint          dirfd,
+	const gchar  *root,
+	const gchar  *stored,
+	gint         *fd,
+	gint         *saved_errno
+);
+
 /* A sentence for a status ("a symbolic link or another filesystem is on the
  * way", ...). */
 const gchar *

@@ -13,6 +13,11 @@
 
 #include "web/axis-web-imports-private.h"
 
+#include <json-glib/json-glib.h>
+
+#include "disc/axis-disc.h"
+#include "import/axis-import-disc.h"
+
 #include <string.h>
 
 #include "core/axis-error.h"
@@ -469,6 +474,8 @@ import_done_message(const gchar *key)
 		{ "already_queued", "Nothing new was asked for: the import is waiting for its turn already, and Axis looks at "
 		  "it again as soon as its turn comes." },
 		{ "manual", "The import is queued." },
+		{ "disc_title", "The DVD title was chosen: Axis assembles it into one file, checks it, and imports it." },
+		{ "disc_here", "The DVD title is assembled on this server; the import goes on when its checks have passed." },
 		/* "Delete this download": what became of it is in "About this
 		 * import", under "At the download client" and the line after it. */
 		{ "download_deleted", "The download was deleted, and the import is closed. What was deleted is said below." },
@@ -512,6 +519,9 @@ static const AxisWebColumn file_columns[] = {
 	{ NULL, 0 }
 };
 
+static gboolean file_is_disc(const AxisImportFileInfo *file);
+static void disc_rows(const AxisImportInfo *info, HtmxTbody *body);
+
 static HtmxNode *
 files_card(
 	AxisWebImports       *self,
@@ -530,9 +540,15 @@ files_card(
 	}
 	table = axis_web_table_new("import-files", file_columns);
 	body = htmx_tbody_new();
+	/* A disc is one line, its files folded under it (dvd-disc-folders). */
+	disc_rows(info, body);
 	for (i = 0; i < info->files->len; i++) {
 		const AxisImportFileInfo *file = g_ptr_array_index(info->files, i);
-		HtmxTr *row = htmx_tr_new();
+		HtmxTr *row;
+
+		if (file_is_disc(file))
+			continue;
+		row = htmx_tr_new();
 		HtmxTd *name = htmx_td_new();
 		g_autofree gchar *size = file->size >= 0 && g_strcmp0(file->kind, "special") != 0 ?
 			axis_size_format((guint64)file->size) : g_strdup("");
@@ -608,6 +624,541 @@ files_card(
 	ADD(table, body);
 	ADD(card, table);
 	return card;
+}
+
+/* ── Disc folders (dvd-disc-folders) ────────────────────────────── */
+
+/* Whether a file of the import is part of a disc folder (its first reason
+ * says so). */
+static gboolean
+file_is_disc(const AxisImportFileInfo *file)
+{
+	const AxisImportReason *first;
+
+	if (file->reasons == NULL || file->reasons->len == 0)
+		return FALSE;
+	first = g_ptr_array_index(file->reasons, 0);
+	return g_strcmp0(first->code, "disc") == 0;
+}
+
+/* The import's discs as the last run read them (a JSON array), or %NULL. */
+static JsonArray *
+discs_of(
+	const AxisImportInfo *info,
+	JsonParser           *parser
+){
+	JsonNode *root;
+
+	if (info->discs == NULL || !json_parser_load_from_data(parser, info->discs, -1, NULL))
+		return NULL;
+	root = json_parser_get_root(parser);
+	return root != NULL && JSON_NODE_HOLDS_ARRAY(root) ? json_node_get_array(root) : NULL;
+}
+
+static const gchar *
+disc_kind_words(const gchar *kind)
+{
+	if (g_strcmp0(kind, "dvd") == 0)
+		return "DVD disc folder";
+	if (g_strcmp0(kind, "bluray") == 0)
+		return "Blu-ray disc folder";
+	return "Disc image";
+}
+
+/* The title of a disc that the import works on, or failing that the
+ * longest: what its line in the files table names. */
+static JsonObject *
+main_title(
+	const AxisImportInfo *info,
+	JsonObject           *disc
+){
+	JsonArray *titles = json_object_has_member(disc, "titles") ? json_object_get_array_member(disc, "titles") : NULL;
+	JsonObject *best = NULL;
+	guint i;
+	guint k;
+
+	for (i = 0; titles != NULL && i < json_array_get_length(titles); i++) {
+		JsonObject *t = json_array_get_object_element(titles, i);
+
+		for (k = 0; info->disc_titles != NULL && k < info->disc_titles->len; k++) {
+			const AxisImportDiscTitleInfo *row = g_ptr_array_index(info->disc_titles, k);
+
+			if (row->title == (guint)json_object_get_int_member_with_default(t, "number", 0) &&
+			    g_strcmp0(row->folder, json_object_get_string_member_with_default(disc, "folder", "")) == 0)
+				return t;
+		}
+		if (best == NULL || json_object_get_int_member_with_default(t, "duration_ms", 0) >
+		    json_object_get_int_member_with_default(best, "duration_ms", 0))
+			best = t;
+	}
+	return best;
+}
+
+/* One line for a title: "1 h 05 min in 4 parts, 12 chapters, English AC-3
+ * 5.1". */
+static gchar *
+title_line(JsonObject *t)
+{
+	g_autofree gchar *runs = minutes_text(json_object_get_int_member_with_default(t, "duration_ms", 0));
+	gint64 parts = json_object_get_int_member_with_default(t, "parts", 0);
+	gint64 chapters = json_object_get_int_member_with_default(t, "chapters", 0);
+	g_autofree gchar *in_parts = parts > 0 ? g_strdup_printf(" in %" G_GINT64_FORMAT " part%s", parts,
+		parts == 1 ? "" : "s") : g_strdup("");
+
+	return g_strdup_printf("%s%s, %" G_GINT64_FORMAT " chapter%s, %s", runs != NULL && runs[0] != '\0' ? runs :
+		"length not known", in_parts, chapters, chapters == 1 ? "" : "s",
+		json_object_get_string_member_with_default(t, "streams", ""));
+}
+
+/* The rows of the files table that stand for the discs: one for each, with
+ * its files folded under it. */
+static void
+disc_rows(
+	const AxisImportInfo *info,
+	HtmxTbody            *body
+){
+	g_autoptr(JsonParser) parser = json_parser_new();
+	JsonArray *discs = discs_of(info, parser);
+	guint i;
+	guint k;
+
+	for (i = 0; discs != NULL && i < json_array_get_length(discs); i++) {
+		JsonObject *d = json_array_get_object_element(discs, i);
+		const gchar *kind = json_object_get_string_member_with_default(d, "kind", "image");
+		const gchar *folder = json_object_get_string_member_with_default(d, "folder", "");
+		JsonObject *main = g_strcmp0(kind, "dvd") == 0 ? main_title(info, d) : NULL;
+		g_autoptr(GString) text = g_string_new(disc_kind_words(kind));
+		HtmxTr *row = htmx_tr_new();
+		HtmxTd *name = htmx_td_new();
+		HtmxUl *list = htmx_ul_new();
+		HtmxLi *item = htmx_li_new();
+		guint folded = 0;
+		guint64 bytes = 0;
+		g_autofree gchar *size = NULL;
+
+		if (g_strcmp0(kind, "dvd") == 0) {
+			gint64 sets = json_object_get_int_member_with_default(d, "sets", 0);
+
+			g_string_append_printf(text, ": %" G_GINT64_FORMAT " title set%s", sets, sets == 1 ? "" : "s");
+			if (main != NULL) {
+				g_autofree gchar *line = title_line(main);
+
+				g_string_append_printf(text, ", main title %" G_GINT64_FORMAT ": %s",
+					json_object_get_int_member_with_default(main, "number", 0), line);
+			}
+		}
+		for (k = 0; info->files != NULL && k < info->files->len; k++) {
+			const AxisImportFileInfo *file = g_ptr_array_index(info->files, k);
+
+			if (!file_is_disc(file))
+				continue;
+			if (g_strcmp0(kind, "image") == 0 ? g_strcmp0(file->path, folder) != 0 :
+			    !(folder[0] == '\0' || (g_str_has_prefix(file->path, folder) && file->path[strlen(folder)] == '/')))
+				continue;
+			folded++;
+			bytes += file->size > 0 ? (guint64)file->size : 0;
+		}
+		size = axis_size_format(bytes);
+		htmx_element_add_class(HTMX_ELEMENT(row), "release-accepted");
+		ADD(name, axis_web_browser_name_node(folder[0] != '\0' ? folder : info->source_path));
+		htmx_element_add_class(HTMX_ELEMENT(list), "release-reasons");
+		htmx_node_set_text_content(HTMX_NODE(item), text->str);
+		ADD(list, item);
+		if (folded > 0) {
+			HtmxLi *more = htmx_li_new();
+			g_autofree gchar *note = g_strdup_printf("%u files of the disc (its titles' VOB parts, menus, information "
+				"files and their backups) are folded into this line: none is a film of its own.", folded);
+
+			htmx_element_add_class(HTMX_ELEMENT(more), "reason-note");
+			htmx_node_set_text_content(HTMX_NODE(more), note);
+			ADD(list, more);
+		}
+		ADD(name, list);
+		ADD(row, name);
+		ADD(row, cell_text(size));
+		{
+			g_autofree gchar *runs = main != NULL ?
+				minutes_text(json_object_get_int_member_with_default(main, "duration_ms", 0)) : NULL;
+
+			ADD(row, cell_text(runs));
+		}
+		ADD(row, cell_node(axis_web_browser_badge(g_strcmp0(kind, "dvd") == 0 ? "The disc" : "Not imported",
+			"badge-note")));
+		ADD(body, row);
+	}
+}
+
+static const gchar *
+disc_state_words(const AxisImportDiscTitleInfo *t)
+{
+	if (g_strcmp0(t->state, "queued") == 0)
+		return g_strcmp0(t->where_run, "server") == 0 ? "Being assembled on this server" : "Being assembled on a worker";
+	if (g_strcmp0(t->state, "checking") == 0)
+		return "Assembled on a worker, being checked by this server";
+	if (g_strcmp0(t->state, "assembled") == 0)
+		return "Assembled and measured, being judged";
+	if (g_strcmp0(t->state, "placed") == 0)
+		return "Assembled and checked";
+	if (g_strcmp0(t->state, "failed") == 0)
+		return "Failed";
+	return "To be assembled";
+}
+
+/* The checks an assembled title passed or failed, numbered. */
+static HtmxNode *
+checks_list(const gchar *checks)
+{
+	g_autoptr(JsonParser) parser = json_parser_new();
+	HtmxUl *list = htmx_ul_new();
+	JsonNode *root;
+	guint i;
+
+	htmx_element_add_class(HTMX_ELEMENT(list), "release-reasons");
+	if (checks == NULL || !json_parser_load_from_data(parser, checks, -1, NULL) ||
+	    (root = json_parser_get_root(parser)) == NULL || !JSON_NODE_HOLDS_ARRAY(root))
+		return HTMX_NODE(list);
+	for (i = 0; i < json_array_get_length(json_node_get_array(root)); i++) {
+		JsonObject *c = json_array_get_object_element(json_node_get_array(root), i);
+		gboolean ok = c != NULL && json_object_get_boolean_member_with_default(c, "ok", FALSE);
+		g_autofree gchar *text = c != NULL ? g_strdup_printf("Check %" G_GINT64_FORMAT " %s: %s",
+			json_object_get_int_member_with_default(c, "n", 0), ok ? "passed" : "failed",
+			json_object_get_string_member_with_default(c, "t", "")) : NULL;
+		HtmxLi *item = htmx_li_new();
+
+		if (text == NULL)
+			continue;
+		if (!ok)
+			htmx_element_add_class(HTMX_ELEMENT(item), "reason-note");
+		htmx_node_set_text_content(HTMX_NODE(item), text);
+		ADD(list, item);
+	}
+	return HTMX_NODE(list);
+}
+
+static HtmxNode *
+disc_card(
+	AxisWebImports       *self,
+	HtmxRequest          *request,
+	const AxisImportInfo *info
+){
+	static const AxisWebColumn columns[] = {
+		{ "Title", AXIS_WEB_COL_NAME },
+		{ "Runs", AXIS_WEB_COL_NUMBER },
+		{ "Audio and subtitles", AXIS_WEB_COL_NAME },
+		{ "State", AXIS_WEB_COL_STATE },
+		{ NULL, 0 }
+	};
+	g_autoptr(JsonParser) parser = json_parser_new();
+	JsonArray *discs = discs_of(info, parser);
+	HtmxNode *card;
+	gboolean admin = axis_web_request_is_admin(request);
+	gboolean open = g_strcmp0(info->state, "blocked") == 0 || g_strcmp0(info->state, "waiting") == 0;
+	gboolean series = g_strcmp0(info->module, "tv") == 0;
+	gboolean busy = FALSE;
+	gboolean placed = FALSE;
+	guint i;
+	guint k;
+
+	if (discs == NULL || json_array_get_length(discs) == 0)
+		return NULL;
+	card = axis_web_storage_card("The disc in this download");
+	htmx_element_set_id(HTMX_ELEMENT(card), "import-disc");
+	for (k = 0; info->disc_titles != NULL && k < info->disc_titles->len; k++) {
+		const AxisImportDiscTitleInfo *t = g_ptr_array_index(info->disc_titles, k);
+
+		busy = busy || g_strcmp0(t->state, "queued") == 0 || g_strcmp0(t->state, "assembled") == 0;
+		placed = placed || g_strcmp0(t->state, "placed") == 0;
+	}
+	ADD(card, axis_web_storage_text("help", series ?
+		"A series' DVD holds its episodes as titles. Axis assembles the titles you choose into one file each, without "
+		"converting anything (the picture, sound and subtitles are copied), checks each file, and puts it beside the disc "
+		"folder in the download; then you say which episode each file is with Assign by hand." :
+		"Axis makes the film's file from the disc's title: it assembles the title's parts into one Matroska file "
+		"without converting anything (the picture, sound and subtitles are copied, with the disc's chapters and "
+		"languages), checks it, and imports that file. The disc folder itself is not changed. After the import, the "
+		"download, with its disc folder, is removed as any imported download is (Settings, Imports)."));
+	for (i = 0; i < json_array_get_length(discs); i++) {
+		JsonObject *d = json_array_get_object_element(discs, i);
+		const gchar *kind = json_object_get_string_member_with_default(d, "kind", "image");
+		const gchar *folder = json_object_get_string_member_with_default(d, "folder", "");
+		const gchar *shown = json_object_get_string_member_with_default(d, "shown", "");
+		JsonArray *titles = json_object_has_member(d, "titles") ? json_object_get_array_member(d, "titles") : NULL;
+		g_autofree gchar *head = g_strdup_printf("%s %s", disc_kind_words(kind), shown[0] != '\0' ? shown :
+			"(the download itself)");
+		HtmxNode *table;
+		HtmxTbody *body;
+
+		ADD(card, heading(3, head));
+		if (g_strcmp0(kind, "dvd") != 0) {
+			ADD(card, axis_web_storage_text("help", g_strcmp0(kind, "bluray") == 0 ?
+				axis_disc_kind_refusal(AXIS_DISC_KIND_BLURAY) : axis_disc_kind_refusal(AXIS_DISC_KIND_IMAGE)));
+			continue;
+		}
+		if (json_object_has_member(d, "problem") && !json_object_get_null_member(d, "problem"))
+			ADD(card, axis_web_storage_text("help", json_object_get_string_member_with_default(d, "problem", "")));
+		if (json_object_get_boolean_member_with_default(d, "scrambled", FALSE))
+			ADD(card, axis_web_storage_text("help", "Its VOB files are encrypted (CSS): Axis does not decrypt discs."));
+		if (titles == NULL || json_array_get_length(titles) == 0)
+			continue;
+		table = axis_web_table_new("import-disc-titles", columns);
+		body = htmx_tbody_new();
+		for (k = 0; k < json_array_get_length(titles); k++) {
+			JsonObject *t = json_array_get_object_element(titles, k);
+			guint number = (guint)json_object_get_int_member_with_default(t, "number", 0);
+			const AxisImportDiscTitleInfo *row = NULL;
+			g_autofree gchar *label = g_strdup_printf("Title %u", number);
+			g_autofree gchar *runs = minutes_text(json_object_get_int_member_with_default(t, "duration_ms", 0));
+			gint64 parts = json_object_get_int_member_with_default(t, "parts", 0);
+			gint64 chapters = json_object_get_int_member_with_default(t, "chapters", 0);
+			g_autofree gchar *detail = g_strdup_printf("%" G_GINT64_FORMAT " part%s, %" G_GINT64_FORMAT " chapter%s",
+				parts, parts == 1 ? "" : "s", chapters, chapters == 1 ? "" : "s");
+			HtmxTr *tr = htmx_tr_new();
+			HtmxTd *name = htmx_td_new();
+			HtmxTd *state = htmx_td_new();
+			HtmxSpan *small = htmx_span_new();
+			guint r;
+
+			for (r = 0; info->disc_titles != NULL && r < info->disc_titles->len; r++) {
+				const AxisImportDiscTitleInfo *candidate = g_ptr_array_index(info->disc_titles, r);
+
+				if (candidate->title == number && g_strcmp0(candidate->folder, folder) == 0)
+					row = candidate;
+			}
+			htmx_node_set_text_content(HTMX_NODE(name), label);
+			htmx_element_add_class(HTMX_ELEMENT(small), "range-detail");
+			htmx_node_set_text_content(HTMX_NODE(small), detail);
+			ADD(name, small);
+			ADD(tr, name);
+			ADD(tr, cell_text(runs));
+			ADD(tr, cell_text(json_object_get_string_member_with_default(t, "streams", "")));
+			if (json_object_has_member(t, "refusal") && !json_object_get_null_member(t, "refusal")) {
+				ADD(state, axis_web_browser_badge("Cannot be assembled", "badge-warn"));
+				ADD(state, axis_web_storage_text("range-detail", json_object_get_string_member_with_default(t, "refusal",
+					"")));
+			} else if (row != NULL) {
+				ADD(state, axis_web_browser_badge(disc_state_words(row), g_strcmp0(row->state, "failed") == 0 ?
+					"badge-failed" : g_strcmp0(row->state, "placed") == 0 ? "badge-succeeded" : "badge-note"));
+				if (row->worker != NULL && g_strcmp0(row->state, "queued") == 0) {
+					g_autofree gchar *where = g_strdup_printf("Worker %s", row->worker);
+
+					ADD(state, axis_web_storage_text("range-detail", where));
+				}
+				if (row->reason != NULL)
+					ADD(state, axis_web_storage_text("range-detail", row->reason));
+				if (row->checks != NULL)
+					ADD(state, checks_list(row->checks));
+				if (row->placed_name != NULL) {
+					g_autofree gchar *as = axis_library_name_display(row->placed_name);
+					g_autofree gchar *line = g_strdup_printf("In the download as %s.", as);
+
+					ADD(state, axis_web_storage_text("range-detail", line));
+				}
+			}
+			ADD(tr, state);
+			ADD(body, tr);
+		}
+		ADD(table, body);
+		ADD(card, table);
+
+		/* Choosing: one title for a movie, several for a series. */
+		if (admin && open && !busy && !json_object_get_boolean_member_with_default(d, "scrambled", FALSE)) {
+			g_autofree gchar *href = g_strdup_printf("/imports/%" G_GINT64_FORMAT "/disc", info->id);
+			HtmxNode *form = axis_web_auth_post_form(request, href);
+
+			htmx_element_add_class(HTMX_ELEMENT(form), "film-form");
+			{
+				g_autofree gchar *index = g_strdup_printf("%u", i);
+
+				ADD(form, axis_web_auth_hidden("disc", index));
+			}
+			if (series) {
+				ADD(form, axis_web_auth_hidden("action", "titles"));
+				for (k = 0; k < json_array_get_length(titles); k++) {
+					JsonObject *t = json_array_get_object_element(titles, k);
+					guint number = (guint)json_object_get_int_member_with_default(t, "number", 0);
+					g_autofree gchar *field = g_strdup_printf("title-%u", number);
+					g_autofree gchar *id = g_strdup_printf("import-disc-%u-%u", i, number);
+					g_autofree gchar *line = title_line(t);
+					g_autofree gchar *label = g_strdup_printf("Title %u: %s", number, line);
+
+					if (json_object_has_member(t, "refusal") && !json_object_get_null_member(t, "refusal"))
+						continue;
+					ADD(form, axis_web_storage_checkbox(id, label, field, FALSE));
+				}
+				ADD(form, axis_web_auth_button("Assemble these titles", "button-primary"));
+			} else {
+				HtmxDiv *field = htmx_div_new();
+				HtmxLabel *label = htmx_label_new_for("import-disc-title");
+				HtmxSelect *select = htmx_select_new_with_name("title");
+
+				htmx_element_add_class(HTMX_ELEMENT(field), "field");
+				htmx_element_add_class(HTMX_ELEMENT(field), "field-wide");
+				htmx_node_set_text_content(HTMX_NODE(label), "The title that is the film");
+				htmx_element_set_id(HTMX_ELEMENT(select), "import-disc-title");
+				for (k = 0; k < json_array_get_length(titles); k++) {
+					JsonObject *t = json_array_get_object_element(titles, k);
+					guint number = (guint)json_object_get_int_member_with_default(t, "number", 0);
+					g_autofree gchar *value = g_strdup_printf("%u", number);
+					g_autofree gchar *line = title_line(t);
+					g_autofree gchar *shown_title = g_strdup_printf("Title %u: %s", number, line);
+
+					if (json_object_has_member(t, "refusal") && !json_object_get_null_member(t, "refusal"))
+						continue;
+					ADD(select, htmx_option_new_with_value(value, shown_title));
+				}
+				ADD(field, label);
+				ADD(field, select);
+				ADD(form, axis_web_auth_hidden("action", "title"));
+				ADD(form, field);
+				ADD(form, axis_web_auth_button("Assemble this title and import it", "button-primary"));
+			}
+			ADD(card, form);
+		}
+	}
+
+	/* No worker reads the download's disk: here, when allowed. */
+	if (admin && open && g_strcmp0(info->reason, "disc_no_worker") == 0 && axis_import_disc_here_allowed(self->import)) {
+		g_autofree gchar *href = g_strdup_printf("/imports/%" G_GINT64_FORMAT "/disc", info->id);
+		HtmxNode *form = axis_web_auth_post_form(request, href);
+
+		htmx_element_add_class(HTMX_ELEMENT(form), "film-form");
+		ADD(form, axis_web_auth_hidden("action", "here"));
+		ADD(form, axis_web_auth_hidden("disc", "0"));
+		ADD(form, axis_web_auth_button("Assemble on this server", NULL));
+		ADD(card, form);
+	}
+	/* Imported: the file is the DVD's MPEG-2, and large. */
+	if (placed && g_strcmp0(info->state, "imported") == 0) {
+		HtmxNode *line = axis_web_storage_text("help", "The imported file was assembled from a DVD: it is the disc's "
+			"MPEG-2 picture, copied, and large. A conversion profile can make it smaller, as for any file of the "
+			"library, unless its picture is interlaced, as many DVDs' are: conversions do not deinterlace yet, so such "
+			"a file is listed as not eligible (Interlaced). ");
+
+		ADD(line, text_link("/conversions", "Conversions"));
+		ADD(card, line);
+	}
+	return card;
+}
+
+/* "Assemble this title", "Assemble these titles", "Assemble on this
+ * server". */
+typedef struct
+{
+	gint64   id;
+	gchar   *action;
+	guint    disc;
+	GArray  *titles;
+	gchar   *user;
+	GError  *error;
+} DiscWork;
+
+static void
+disc_work_free(gpointer data)
+{
+	DiscWork *work = data;
+
+	g_free(work->action);
+	g_array_unref(work->titles);
+	g_free(work->user);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+disc_run(
+	AxisWebImports *self,
+	gpointer        data
+){
+	DiscWork *work = data;
+	g_autoptr(AxisImportInfo) info = NULL;
+	g_autoptr(JsonParser) parser = json_parser_new();
+	JsonArray *discs;
+	JsonObject *d;
+
+	if (g_strcmp0(work->action, "here") == 0) {
+		axis_import_disc_here(self->import, work->id, work->user, &work->error);
+		return;
+	}
+	if (!axis_import_get(self->import, work->id, &info, &work->error))
+		return;
+	discs = discs_of(info, parser);
+	d = discs != NULL && work->disc < json_array_get_length(discs) ? json_array_get_object_element(discs, work->disc) :
+		NULL;
+	if (d == NULL) {
+		g_set_error_literal(&work->error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_REFUSED, "That disc is not in this "
+			"import's download any more.");
+		return;
+	}
+	axis_import_disc_choose(self->import, work->id, json_object_get_string_member_with_default(d, "folder", ""),
+		(const guint *)work->titles->data, work->titles->len, work->user, &work->error);
+}
+
+static HtmxResponse *
+disc_done(
+	AxisWebImports *self,
+	HtmxRequest    *request,
+	gpointer        data
+){
+	DiscWork *work = data;
+	g_autofree gchar *location = g_strdup_printf("/imports/%" G_GINT64_FORMAT, work->id);
+
+	(void)self;
+	if (work->error != NULL) {
+		if (work->error->domain != AXIS_IMPORT_ERROR)
+			return axis_web_internal_error(request, work->error);
+		return axis_web_error_respond(request, work->error->code == AXIS_IMPORT_ERROR_NOT_FOUND ? 404 : 409, "Not done",
+			work->error->message);
+	}
+	axis_web_storage_audit(request, "import %" G_GINT64_FORMAT " disc %s", work->id, work->action);
+	return axis_web_place_redirect(request, location, g_strcmp0(work->action, "here") == 0 ? "disc_here" : "disc_title",
+		"import-disc");
+}
+
+static HtmxResponse *
+handle_disc(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	DiscWork *work;
+	gint64 id = axis_web_storage_param_id(params);
+	const gchar *action = htmx_request_get_form_value(request, "action");
+	guint64 disc = 0;
+	guint64 value = 0;
+	guint n;
+
+	if (id <= 0)
+		return axis_web_error_respond(request, 404, "Not found", "There is no such import.");
+	if (g_strcmp0(action, "title") != 0 && g_strcmp0(action, "titles") != 0 && g_strcmp0(action, "here") != 0)
+		return axis_web_error_respond(request, 400, "Not done", "Choose what to do.");
+	if (!axis_web_storage_form_u64(request, "disc", &disc) || disc >= AXIS_IMPORT_DISC_CAP)
+		return axis_web_error_respond(request, 400, "Not done", "Choose a disc.");
+	work = g_new0(DiscWork, 1);
+	work->id = id;
+	work->action = g_strdup(action);
+	work->disc = (guint)disc;
+	work->titles = g_array_new(FALSE, FALSE, sizeof(guint));
+	work->user = g_strdup(axis_web_request_get_username(request));
+	if (g_strcmp0(action, "title") == 0) {
+		if (!axis_web_storage_form_u64(request, "title", &value) || value < 1 || value > 99) {
+			disc_work_free(work);
+			return axis_web_error_respond(request, 400, "Not done", "Choose a title.");
+		}
+		n = (guint)value;
+		g_array_append_val(work->titles, n);
+	} else if (g_strcmp0(action, "titles") == 0) {
+		for (n = 1; n <= 99; n++) {
+			g_autofree gchar *field = g_strdup_printf("title-%u", n);
+
+			if (axis_web_storage_form_yes(request, field))
+				g_array_append_val(work->titles, n);
+		}
+		if (work->titles->len == 0) {
+			disc_work_free(work);
+			return axis_web_error_respond(request, 400, "Not done", "Tick the titles to assemble.");
+		}
+	}
+	return axis_web_imports_dispatch(user_data, request, disc_run, disc_done, work, disc_work_free);
 }
 
 /* What blocks it, and whether "import anyway" may override all of it: the
@@ -700,7 +1251,8 @@ actions_card(
 	for (i = 0; info->files != NULL && i < info->files->len; i++) {
 		const AxisImportFileInfo *file = g_ptr_array_index(info->files, i);
 
-		if (g_strcmp0(file->kind, "video") == 0)
+		/* (A disc's VOB is never offered as the film: its titles are.) */
+		if (g_strcmp0(file->kind, "video") == 0 && !file_is_disc(file))
 			videos++;
 	}
 	if (blocked && videos > 0) {
@@ -720,7 +1272,7 @@ actions_card(
 			g_autofree gchar *shown = NULL;
 			HtmxOption *option;
 
-			if (g_strcmp0(file->kind, "video") != 0)
+			if (g_strcmp0(file->kind, "video") != 0 || file_is_disc(file))
 				continue;
 			value = g_strdup_printf("%d", file->position);
 			shown = axis_library_name_display(file->path[0] != '\0' ? file->path : info->source_path);
@@ -1028,6 +1580,14 @@ import_done(
 			"what would go before anything is deleted."));
 		ADD(card, delete_download_link(info));
 		ADD(content, card);
+	}
+	{
+		HtmxNode *disc = disc_card(self, request, info);
+
+		if (disc != NULL) {
+			axis_web_notice_put(&placed, disc, "import-disc");
+			ADD(content, disc);
+		}
 	}
 	ADD(content, files_card(self, request, info));
 	if (info->recycled != NULL && info->recycled->len > 0)
@@ -2002,4 +2562,5 @@ axis_web_imports_register_pages(
 	axis_web_imports_register_assign(self, web);
 	axis_web_imports_register_delete(self, web);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/imports/:id/act", AXIS_WEB_ROUTE_ADMIN, handle_act, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/imports/:id/disc", AXIS_WEB_ROUTE_ADMIN, handle_disc, self);
 }

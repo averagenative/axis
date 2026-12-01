@@ -1302,8 +1302,8 @@ expire(
 }
 
 /* Whether a conversion accounts for @name in its volume's work area: the
- * output of the attempt being encoded, checked or placed, or a kept
- * trial. */
+ * output of the attempt being encoded, checked or placed, a kept trial, or
+ * a DVD title an import is assembling. */
 static gboolean
 accounted(
 	AxisDbConn   *conn,
@@ -1319,9 +1319,15 @@ accounted(
 	*yes = FALSE;
 	params[0] = volume_text;
 	params[1] = name;
+	/* (A DVD title being assembled for an import, checked, or waiting to be
+	 * moved into its download, is the import's while the import is open:
+	 * dvd-disc-folders.  One of an import dismissed is not.) */
 	if (!axis_db_conn_exec(conn, "SELECT 1 FROM conversion WHERE volume_id = $1::bigint AND"
 	        " ((output_name = $2 AND state IN ('encoding', 'verifying', 'placing')) OR"
-	        "  (trial_name = $2 AND (trial_state = 'kept' OR state = 'placing'))) LIMIT 1", 2, params, &result, error))
+	        "  (trial_name = $2 AND (trial_state = 'kept' OR state = 'placing')))"
+	        " UNION ALL SELECT 1 FROM import_disc_title t JOIN import i ON i.id = t.import_id"
+	        " WHERE t.volume_id = $1::bigint AND t.output = $2 AND t.state IN ('queued', 'checking', 'assembled')"
+	        " AND i.state IN ('waiting', 'running', 'blocked') LIMIT 1", 2, params, &result, error))
 		return FALSE;
 	*yes = axis_db_result_get_n_rows(result) > 0;
 	return TRUE;

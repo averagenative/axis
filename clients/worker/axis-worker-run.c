@@ -88,7 +88,8 @@
 #define DIGEST_INTERVAL_US  (G_GINT64_CONSTANT(60) * G_USEC_PER_SEC)
 
 static const gchar *const kinds[] = {
-	AXIS_WORKER_KIND_CAPABILITIES, AXIS_WORKER_KIND_SAMPLE, AXIS_WORKER_KIND_CONVERT, AXIS_WORKER_KIND_VERIFY, NULL
+	AXIS_WORKER_KIND_CAPABILITIES, AXIS_WORKER_KIND_SAMPLE, AXIS_WORKER_KIND_CONVERT, AXIS_WORKER_KIND_VERIFY,
+	AXIS_WORKER_KIND_DISC, NULL
 };
 
 typedef struct
@@ -308,7 +309,7 @@ job_free(Job *job)
 
 	axis_worker_work_remove_dir(job->run->scratch);
 	g_mutex_lock(&job->run->lock);
-	kept = job->run->convert_result != NULL && job->run->output_area >= 0;
+	kept = (job->run->convert_result != NULL || job->run->disc_result != NULL) && job->run->output_area >= 0;
 	g_mutex_unlock(&job->run->lock);
 	if (kept && (job->abandoned || !job->delivered)) {
 		GTask *task = g_task_new(NULL, NULL, on_output_dropped, w);
@@ -557,7 +558,8 @@ report(Job *job)
 	 * stop interrupted is given back.  A job given up is reported failed
 	 * whatever its thread has made: that thread is still running. */
 	if (job->abandoned || run->failure != NULL || (run->sample_result == NULL && run->caps_result == NULL &&
-	                                               run->convert_result == NULL && run->verify_result == NULL)) {
+	                                               run->convert_result == NULL && run->verify_result == NULL &&
+	                                               run->disc_result == NULL)) {
 		AxisWorkerFail fail;
 
 		memset(&fail, 0, sizeof(fail));
@@ -602,6 +604,7 @@ report(Job *job)
 		complete.caps = run->caps_result;
 		complete.convert = run->convert_result;
 		complete.verify = run->verify_result;
+		complete.disc = run->disc_result;
 		json = axis_worker_complete_to_json(&complete);
 		request = "complete";
 		if (json == NULL) {
@@ -868,6 +871,13 @@ cannot_run(
 	if (strcmp(job->kind, AXIS_WORKER_KIND_CONVERT) == 0 && job->convert != NULL) {
 		for (j = 0; j < w->proofs->len; j++) {
 			if (strcmp(axis_volume_proof_get_uuid(g_ptr_array_index(w->proofs, j)), job->convert->volume) == 0)
+				return NULL;
+		}
+		return "the job needs a volume this worker has not proved";
+	}
+	if (strcmp(job->kind, AXIS_WORKER_KIND_DISC) == 0 && job->disc != NULL) {
+		for (j = 0; j < w->proofs->len; j++) {
+			if (strcmp(axis_volume_proof_get_uuid(g_ptr_array_index(w->proofs, j)), job->disc->volume) == 0)
 				return NULL;
 		}
 		return "the job needs a volume this worker has not proved";
@@ -1762,7 +1772,7 @@ time_out_probes(Worker *w)
 			AxisWorkerRunJob *run = g_ptr_array_index(probe->jobs, j);
 
 			if (g_strcmp0(run->job->kind, AXIS_WORKER_KIND_SAMPLE) == 0 || g_strcmp0(run->job->kind,
-			    AXIS_WORKER_KIND_VERIFY) == 0)
+			    AXIS_WORKER_KIND_VERIFY) == 0 || g_strcmp0(run->job->kind, AXIS_WORKER_KIND_DISC) == 0)
 				stop_for_volume(w, run, "does not answer");
 		}
 	}

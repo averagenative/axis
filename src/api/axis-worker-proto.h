@@ -54,6 +54,7 @@
 
 #include <glib.h>
 
+#include "disc/axis-disc-assemble.h"
 #include "transcode/axis-convert.h"
 #include "transcode/axis-estimate-target.h"
 #include "transcode/axis-verify.h"
@@ -81,6 +82,12 @@ G_BEGIN_DECLS
 #define AXIS_WORKER_KIND_SAMPLE         "estimate.sample.remote"
 #define AXIS_WORKER_KIND_CONVERT        "convert.encode"
 #define AXIS_WORKER_KIND_VERIFY         "convert.verify"
+/* A DVD title assembled into one file for an import (dvd-disc-folders).
+ * Added without a new protocol version: a worker that does not list the
+ * kind in its register is never given one, and a daemon that does not know
+ * it never hands one out, so neither side reads a message of it that it
+ * cannot. */
+#define AXIS_WORKER_KIND_DISC           "disc.assemble"
 #define AXIS_WORKER_QUEUE               "remote"
 
 /* Names and texts. */
@@ -665,6 +672,96 @@ axis_verify_result_parse(
 	gchar       **problem
 );
 
+/* ── disc.assemble ──────────────────────────────────────────────── */
+
+/* Whether @name is "disc-" and an attempt's output name: what an assembled
+ * title is called in a work area. */
+gboolean
+axis_disc_output_name_valid(const gchar *name);
+
+/* A DVD title's plan and its evidence as JSON (the import keeps both with
+ * the title), and back, strictly: the readers take what the writers write
+ * and refuse anything else, as every message here. */
+gchar *
+axis_disc_plan_to_json(const AxisDiscPlan *plan);
+
+AxisDiscPlan *
+axis_disc_plan_parse(
+	const gchar  *data,
+	gsize         length,
+	gchar       **problem
+);
+
+gchar *
+axis_disc_evidence_to_json(const AxisDiscEvidence *evidence);
+
+AxisDiscEvidence *
+axis_disc_evidence_parse(
+	const gchar  *data,
+	gsize         length,
+	gchar       **problem
+);
+
+/**
+ * AxisDiscWork:
+ * @volume: the download's volume, a UUID
+ * @root: the download's place on it (axis-storage-path.h's relative form)
+ * @folder: the disc folder below it, in the stored form ("" when the
+ *   download is that folder)
+ * @output: its name in the volume's work area (axis_disc_output_name_valid())
+ * @plan: what to assemble (axis_disc_plan_check())
+ *
+ * The description of a disc.assemble job:
+ * {"volume": uuid, "root": ..., "folder": ..., "output": name, "plan": {...}}
+ */
+typedef struct _AxisDiscWork
+{
+	gchar        *volume;
+	gchar        *root;
+	gchar        *folder;
+	gchar        *output;
+	AxisDiscPlan *plan;
+} AxisDiscWork;
+
+void
+axis_disc_work_free(AxisDiscWork *self);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisDiscWork, axis_disc_work_free)
+
+gboolean
+axis_disc_work_check(
+	const AxisDiscWork  *self,
+	gchar              **problem
+);
+
+/**
+ * AxisDiscResult:
+ * @output, @output_size: the assembled file, in the work area
+ * @output_sample: the worker's digest of samples of it
+ *   (axis_file_sample_digest())
+ * @output_digest: the worker's SHA-256 of all of it
+ * @evidence: what was measured of it (its @output_size the same); no
+ *   verdict: the daemon binds the file it has to these digests, measures
+ *   what it can itself, and judges
+ *
+ * A disc.assemble job's result:
+ * {"output": name, "output_size": n, "output_sample": hex,
+ *  "output_digest": hex, "evidence": {...}}
+ */
+typedef struct _AxisDiscResult
+{
+	gchar            *output;
+	gint64            output_size;
+	gchar            *output_sample;
+	gchar            *output_digest;
+	AxisDiscEvidence *evidence;
+} AxisDiscResult;
+
+void
+axis_disc_result_free(AxisDiscResult *self);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisDiscResult, axis_disc_result_free)
+
 /**
  * AxisWorkerJob:
  * @id: the job, 1 to AXIS_WORKER_MAX_ID
@@ -676,6 +773,7 @@ axis_verify_result_parse(
  * @convert: (nullable): for AXIS_WORKER_KIND_CONVERT, its description; the
  *   capabilities kind's description is {}
  * @verify: (nullable): for AXIS_WORKER_KIND_VERIFY, its description
+ * @disc: (nullable): for AXIS_WORKER_KIND_DISC, its description
  *
  * The answer to claim: {"protocol": 2, "job": null, "paused": null} or
  * {"protocol": 2, "job": {"id": n, "kind": ..., "lease_token": ...,
@@ -694,6 +792,7 @@ typedef struct
 	AxisSampleDescription *sample;
 	AxisConvertWork       *convert;
 	AxisVerifyWork        *verify;
+	struct _AxisDiscWork  *disc;
 } AxisWorkerJob;
 
 void
@@ -862,6 +961,7 @@ axis_sample_result_add(
  *   tool_digest set)
  * @convert: (nullable): for AXIS_WORKER_KIND_CONVERT
  * @verify: (nullable): for AXIS_WORKER_KIND_VERIFY
+ * @disc: (nullable): for AXIS_WORKER_KIND_DISC
  *
  * {"protocol": 3, "job": n, "lease_token": ..., "kind": ...,
  *  "result": {...}}, where the capabilities result is
@@ -876,6 +976,7 @@ typedef struct
 	AxisEncoderCapabilities *caps;
 	AxisConvertResult       *convert;
 	AxisVerifyResult        *verify;
+	struct _AxisDiscResult  *disc;
 } AxisWorkerComplete;
 
 void

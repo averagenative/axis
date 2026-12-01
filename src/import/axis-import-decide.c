@@ -19,6 +19,8 @@
 
 #include <string.h>
 
+#include "library/axis-library-name.h"
+
 /* A file shorter than this and a quarter of the longest is clearly not the
  * film. */
 #define SHORT_MS            (20 * 60 * 1000)
@@ -149,7 +151,13 @@ derive_quality(
 	AxisRelease *fields;
 	AxisQuality quality;
 
-	if (file != NULL && file->source != AXIS_RELEASE_SOURCE_NONE) {
+	/* A file Axis assembled from a DVD's title is the DVD's picture, copied:
+	 * DVD, whatever the release called the disc (Disc is a disc image, which
+	 * it no longer is). */
+	if (film->assembled) {
+		source = AXIS_RELEASE_SOURCE_DVD;
+		source_from = "the DVD it was assembled from";
+	} else if (file != NULL && file->source != AXIS_RELEASE_SOURCE_NONE) {
 		source = file->source;
 		source_from = "the file's own name";
 	} else if (grab != NULL && grab->source != AXIS_RELEASE_SOURCE_NONE) {
@@ -537,6 +545,286 @@ check_quality(
 		verdict->upgrade = TRUE;
 }
 
+/* ── Disc folders (dvd-disc-folders) ────────────────────────────── */
+
+static const AxisImportDisc *
+disc_of(
+	const AxisImportExpect *expect,
+	const AxisImportFound  *f
+){
+	if (f->disc <= 0 || expect->discs == NULL || (guint)f->disc > expect->discs->len)
+		return NULL;
+	return g_ptr_array_index(expect->discs, f->disc - 1);
+}
+
+/* Whether a file Axis assembled from a DVD is among @candidates. */
+static gboolean
+assembled_among(GPtrArray *candidates)
+{
+	guint i;
+
+	for (i = 0; i < candidates->len; i++) {
+		if (((const AxisImportFound *)g_ptr_array_index(candidates, i))->assembled)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* The reason a disc's own file carries. */
+static void
+disc_member_reason(
+	const AxisImportDisc *d,
+	AxisImportFound      *f
+){
+	g_autofree gchar *shown = axis_library_name_display(d->stored);
+	const gchar *where = shown[0] != '\0' ? shown : "the download";
+
+	switch (d->kind) {
+	case AXIS_DISC_KIND_DVD:
+		axis_import_found_reason(f, "disc", FALSE, "Part of the DVD disc folder %s: the film's file is assembled from "
+			"the disc's title, not taken from this file.", where);
+		break;
+	case AXIS_DISC_KIND_BLURAY:
+		axis_import_found_reason(f, "disc", FALSE, "Part of the Blu-ray disc folder %s: %s", where,
+			axis_disc_kind_refusal(d->kind));
+		break;
+	default:
+		axis_import_found_reason(f, "disc", FALSE, "%s", axis_disc_kind_refusal(d->kind));
+		break;
+	}
+}
+
+/* Whether @f is a title Axis assembled and placed in the download: the row
+ * of a placed title names it and its inode. */
+static void
+mark_assembled(
+	const AxisImportExpect *expect,
+	GPtrArray              *found
+){
+	guint i;
+	guint k;
+
+	for (i = 0; i < found->len; i++) {
+		AxisImportFound *f = g_ptr_array_index(found, i);
+
+		f->assembled = FALSE;
+		f->assembled_other = FALSE;
+		f->disc_row = 0;
+		if (f->type != AXIS_IMPORT_FOUND_FILE || f->disc > 0)
+			continue;
+		for (k = 0; expect->disc_rows != NULL && k < expect->disc_rows->len; k++) {
+			const AxisImportDiscRow *row = g_ptr_array_index(expect->disc_rows, k);
+
+			if (g_strcmp0(row->state, "placed") == 0 && g_strcmp0(row->placed_name, f->path) == 0 &&
+			    row->placed_inode == (gint64)f->inode) {
+				f->assembled = TRUE;
+				f->disc_row = row->id;
+			}
+		}
+		if (!f->assembled && axis_import_disc_file_name_parse(f->name, NULL))
+			f->assembled_other = TRUE;
+	}
+}
+
+/* Whether a title fits the film: by the runtime rule when the film's runtime
+ * is known, else not short beside the disc's longest. */
+static gboolean
+title_fits(
+	const AxisImportExpect *expect,
+	const AxisDiscTitle    *t,
+	gint64                  longest
+){
+	if (expect->target->runtime_minutes > 0)
+		return !axis_import_runtime_off(expect->settings, t->duration_ms, expect->target->runtime_minutes);
+	return t->duration_ms >= SHORT_MS || t->duration_ms * 4 >= longest;
+}
+
+/* For a download with more DVD folders than are read (a whole series' set,
+ * say): the sentence that blocks it; %NULL when there are not so many. */
+static gchar *
+too_many_text(const AxisImportExpect *expect)
+{
+	guint dvds = 0;
+	guint over = 0;
+	guint i;
+
+	for (i = 0; expect->discs != NULL && i < expect->discs->len; i++) {
+		const AxisImportDisc *d = g_ptr_array_index(expect->discs, i);
+
+		if (d->kind != AXIS_DISC_KIND_DVD)
+			continue;
+		dvds++;
+		over += d->over ? 1 : 0;
+	}
+	if (over == 0)
+		return NULL;
+	return g_strdup_printf("Too many disc folders: the download holds %u DVD disc folders, and Axis reads at most %u in "
+		"one download. None of their VOB files is taken as a film of its own. Split the download into downloads of "
+		"at most %u discs (or move the discs Axis should not read out of it) and retry the import.", dvds,
+		(guint)AXIS_IMPORT_DISC_CAP, (guint)AXIS_IMPORT_DISC_CAP);
+}
+
+/*
+ * A download with a DVD folder and no file assembled from it yet: which of
+ * its titles is the film.  A person's choice first; else the title that
+ * fits the film's runtime, when exactly one does.  Several (two cuts, a disc
+ * of episodes) or none: a person chooses, from the titles, never a VOB.  An
+ * encrypted disc, one that cannot be read, and a title that cannot be
+ * assembled are blocked with what is wrong.  Sets the verdict's disc title,
+ * or a blocker.
+ */
+static void
+disc_pick(
+	const AxisImportExpect *expect,
+	AxisImportVerdict      *verdict
+){
+	g_autoptr(GPtrArray) fit_discs = g_ptr_array_new();
+	g_autoptr(GPtrArray) fits = g_ptr_array_new();
+	const AxisImportDisc *readable = NULL;
+	const AxisImportDisc *unreadable = NULL;
+	gint64 longest = 0;
+	guint titles = 0;
+	guint i;
+	guint k;
+
+	{
+		g_autofree gchar *many = too_many_text(expect);
+
+		if (many != NULL) {
+			block(verdict, NULL, "disc_too_many", FALSE, many);
+			return;
+		}
+	}
+	for (i = 0; expect->discs != NULL && i < expect->discs->len; i++) {
+		const AxisImportDisc *d = g_ptr_array_index(expect->discs, i);
+
+		if (d->kind != AXIS_DISC_KIND_DVD)
+			continue;
+		if (d->disc == NULL || d->disc->titles->len == 0) {
+			if (unreadable == NULL)
+				unreadable = d;
+			continue;
+		}
+		if (d->disc->scrambled) {
+			block(verdict, NULL, "disc_protected", FALSE, "The DVD's VOB files are encrypted (CSS): Axis does not "
+				"decrypt discs, and ships nothing that does. A copy of the disc made without its encryption imports; "
+				"this one cannot. Dismiss the import, or delete the download and search again.");
+			return;
+		}
+		if (readable == NULL)
+			readable = d;
+		for (k = 0; k < d->disc->titles->len; k++)
+			longest = MAX(longest, ((const AxisDiscTitle *)g_ptr_array_index(d->disc->titles, k))->duration_ms);
+	}
+	if (readable == NULL) {
+		g_autofree gchar *text = g_strdup_printf("The download is a DVD disc folder that cannot be read: %s",
+			unreadable != NULL && unreadable->disc != NULL && unreadable->disc->problem != NULL ?
+			unreadable->disc->problem : "its information files say nothing usable.");
+
+		block(verdict, NULL, "disc_unreadable", FALSE, text);
+		return;
+	}
+
+	/* A person's choice. */
+	for (i = 0; expect->disc_rows != NULL && i < expect->disc_rows->len; i++) {
+		const AxisImportDiscRow *row = g_ptr_array_index(expect->disc_rows, i);
+		gint index;
+		const AxisDiscTitle *t;
+
+		if (row->chosen_by == NULL)
+			continue;
+		index = axis_import_disc_index(expect->discs, row->folder);
+		t = index >= 0 ? axis_import_disc_title(g_ptr_array_index(expect->discs, index), row->title) : NULL;
+		if (t == NULL) {
+			block(verdict, NULL, "disc_choose", FALSE, "The DVD title a person chose is not on the disc any more: "
+				"choose again.");
+			return;
+		}
+		if (t->refusal != NULL) {
+			g_autofree gchar *text = g_strdup_printf("DVD title %u cannot be assembled: %s", t->number, t->refusal);
+
+			block(verdict, NULL, "disc_title_refused", FALSE, text);
+			return;
+		}
+		verdict->disc_index = index;
+		verdict->disc_title = t->number;
+		return;
+	}
+
+	/* By the runtime. */
+	for (i = 0; i < expect->discs->len; i++) {
+		const AxisImportDisc *d = g_ptr_array_index(expect->discs, i);
+
+		if (d->kind != AXIS_DISC_KIND_DVD || d->disc == NULL)
+			continue;
+		for (k = 0; k < d->disc->titles->len; k++) {
+			const AxisDiscTitle *t = g_ptr_array_index(d->disc->titles, k);
+
+			titles++;
+			if (title_fits(expect, t, longest)) {
+				g_ptr_array_add(fits, (gpointer)t);
+				g_ptr_array_add(fit_discs, GINT_TO_POINTER((gint)i));
+			}
+		}
+	}
+	if (fits->len == 1) {
+		const AxisDiscTitle *t = g_ptr_array_index(fits, 0);
+
+		if (t->refusal != NULL) {
+			g_autofree gchar *text = g_strdup_printf("DVD title %u is the one that runs as long as the %s, and it cannot "
+				"be assembled: %s", t->number, expect->owner->noun != NULL ? expect->owner->noun : "title", t->refusal);
+
+			block(verdict, NULL, "disc_title_refused", FALSE, text);
+			return;
+		}
+		verdict->disc_index = GPOINTER_TO_INT(g_ptr_array_index(fit_discs, 0));
+		verdict->disc_title = t->number;
+		return;
+	}
+	{
+		g_autofree gchar *runs = expect->target->runtime_minutes > 0 ?
+			minutes_text((gint64)expect->target->runtime_minutes * 60000) : NULL;
+		g_autofree gchar *text = fits->len == 0 ?
+			g_strdup_printf("None of the DVD's %u title%s runs as long as the %s (%s): choose the title that is the %s.",
+				titles, titles == 1 ? "" : "s", expect->owner->noun != NULL ? expect->owner->noun : "title",
+				runs != NULL ? runs : "its runtime is not known", expect->owner->noun != NULL ? expect->owner->noun :
+				"title") :
+			g_strdup_printf("%u of the DVD's titles could each be the %s (two cuts, or a disc of episodes): choose the "
+				"one that is.", fits->len, expect->owner->noun != NULL ? expect->owner->noun : "title");
+
+		block(verdict, NULL, "disc_choose", FALSE, text);
+	}
+}
+
+/* Whether the download holds a DVD folder. */
+static gboolean
+has_dvd(const AxisImportExpect *expect)
+{
+	guint i;
+
+	for (i = 0; expect->discs != NULL && i < expect->discs->len; i++) {
+		if (((const AxisImportDisc *)g_ptr_array_index(expect->discs, i))->kind == AXIS_DISC_KIND_DVD)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* The first disc Axis cannot assemble (a Blu-ray folder, an image), or
+ * %NULL. */
+static const AxisImportDisc *
+unsupported_disc(const AxisImportExpect *expect)
+{
+	guint i;
+
+	for (i = 0; expect->discs != NULL && i < expect->discs->len; i++) {
+		const AxisImportDisc *d = g_ptr_array_index(expect->discs, i);
+
+		if (d->kind != AXIS_DISC_KIND_DVD)
+			return d;
+	}
+	return NULL;
+}
+
 /* ── The decision ───────────────────────────────────────────────── */
 
 static AxisImportFound *
@@ -591,6 +879,19 @@ classify(
 		AxisImportFound *f = g_ptr_array_index(found, i);
 		const gchar *type = NULL;
 
+		/* A disc's files are the disc's: none is a film of its own. */
+		if (disc_of(expect, f) != NULL) {
+			disc_member_reason(disc_of(expect, f), f);
+			continue;
+		}
+		/* A file Axis assembled that is not a title this import placed (one
+		 * chosen before, another import's): never a film of this import. */
+		if (f->assembled_other) {
+			axis_import_found_reason(f, "disc_assembled_other", FALSE, "A file Axis assembled from a DVD title that is "
+				"not the title this import takes now (a title chosen before, or another import's): left alone, and "
+				"removed with the download.");
+			continue;
+		}
 		switch (f->type) {
 		case AXIS_IMPORT_FOUND_LINK:
 			axis_import_found_reason(f, "link", FALSE, "A symbolic link: Axis does not follow it, and does not "
@@ -713,6 +1014,9 @@ check_name(
 	AxisRelease *parsed = axis_release_parse(stem);
 
 	verdict->file_release = parsed;
+	/* A title Axis assembled has Axis's name: nothing of the release's. */
+	if (film->assembled)
+		return;
 	/* Nothing to compare: no title and year read, or an obfuscated name. */
 	if (parsed->title == NULL || parsed->year == 0 || (parsed->stop & AXIS_RELEASE_STOP_OBFUSCATED) != 0)
 		return;
@@ -822,6 +1126,8 @@ axis_import_decide(
 	memset(verdict, 0, sizeof(*verdict));
 	verdict->blockers = g_ptr_array_new_with_free_func((GDestroyNotify)axis_import_reason_free);
 	verdict->replace = g_ptr_array_new();
+	verdict->disc_index = -1;
+	mark_assembled(expect, found);
 	if (hand != NULL) {
 		hand_ticks = assigned_ticks(hand, target->existing);
 		hand_overrides = assigned_overrides(expect, hand);
@@ -902,6 +1208,10 @@ axis_import_decide(
 			block(verdict, NULL, "chosen_missing", FALSE, "The file that was chosen is not a video of this "
 				"download any more: choose again.");
 			film = NULL;
+		} else if (film->disc > 0) {
+			block(verdict, NULL, "chosen_disc", FALSE, "The file that was chosen is part of a disc folder, not a film "
+				"of its own: choose one of the disc's titles instead.");
+			film = NULL;
 		} else {
 			g_free(film->dest_name);
 			film->dest_name = NULL;
@@ -914,13 +1224,38 @@ axis_import_decide(
 						expect->owner->noun != NULL ? expect->owner->noun : "title");
 			}
 		}
+	} else if (has_dvd(expect) && !assembled_among(candidates)) {
+		/* A DVD folder, not assembled yet: its titles decide, and the other
+		 * videos are left alone. */
+		for (i = 0; i < candidates->len; i++)
+			axis_import_found_reason(g_ptr_array_index(candidates, i), "left_alone", FALSE, "Left alone: the "
+				"download's DVD disc folder is taken as the %s.", expect->owner->noun != NULL ? expect->owner->noun :
+				"title");
+		disc_pick(expect, verdict);
 	} else if (candidates->len == 0) {
-		if (archives)
+		const AxisImportDisc *other = unsupported_disc(expect);
+
+		if (other != NULL)
+			block(verdict, NULL, "disc_unsupported", FALSE, axis_disc_kind_refusal(other->kind));
+		else if (archives)
 			block(verdict, NULL, "archive", FALSE, "The download holds an archive that its client did not unpack, "
 				"and no video: Axis does not unpack archives. Unpack it, then choose the file.");
 		else
 			block(verdict, NULL, "no_video", FALSE, "No video file was found in the download.");
 	} else {
+		/* Once a title is assembled, the film is among what was assembled:
+		 * the other videos are left. */
+		if (assembled_among(candidates)) {
+			for (i = candidates->len; i > 0; i--) {
+				AxisImportFound *c = g_ptr_array_index(candidates, i - 1);
+
+				if (c->assembled)
+					continue;
+				axis_import_found_reason(c, "left_alone", FALSE, "Left alone: the %s's file was assembled from the "
+					"download's DVD.", expect->owner->noun != NULL ? expect->owner->noun : "title");
+				g_ptr_array_remove_index(candidates, i - 1);
+			}
+		}
 		guint parts = 0;
 
 		for (i = 0; i < candidates->len; i++) {
@@ -1329,6 +1664,7 @@ axis_import_decide_units(
 	verdict->blockers = g_ptr_array_new_with_free_func((GDestroyNotify)axis_import_reason_free);
 	for (i = 0; i < found->len; i++)
 		((AxisImportFound *)g_ptr_array_index(found, i))->unit_of = -1;
+	mark_assembled(expect, found);
 	classify(expect, found, candidates, &archives, FALSE);
 
 	/* Samples: marked as one (not by the title's own words) and small. */
@@ -1508,6 +1844,18 @@ axis_import_decide_units(
 			g_ptr_array_add(verdict->blockers, axis_import_reason_new(objection.code, objection.text, TRUE));
 		} else if (verdict->retry_probe) {
 			/* The probe is tried again first. */
+		} else if (has_dvd(expect) && too_many_text(expect) != NULL) {
+			g_autofree gchar *many = too_many_text(expect);
+
+			g_ptr_array_add(verdict->blockers, axis_import_reason_new("disc_too_many", many, FALSE));
+		} else if (has_dvd(expect) && !assembled_among(candidates)) {
+			g_ptr_array_add(verdict->blockers, axis_import_reason_new("disc_series", "The download is a DVD disc "
+				"folder. A series' disc holds its episodes as titles, and Axis does not guess which title is which "
+				"episode: choose the titles to assemble into files below; once they are assembled, say which episode "
+				"each file is with Assign by hand.", FALSE));
+		} else if (videos == 0 && unsupported_disc(expect) != NULL) {
+			g_ptr_array_add(verdict->blockers, axis_import_reason_new("disc_unsupported",
+				axis_disc_kind_refusal(unsupported_disc(expect)->kind), FALSE));
 		} else if (videos == 0) {
 			g_ptr_array_add(verdict->blockers, axis_import_reason_new(archives ? "archive" : "no_video", archives ?
 				"The download holds an archive that its client did not unpack, and no video: Axis does not unpack "

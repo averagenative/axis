@@ -597,7 +597,9 @@ axis_import_probe_found(
 		gint fd = -1;
 		gboolean ok;
 
-		if (item->type != AXIS_IMPORT_FOUND_FILE || item->kind != AXIS_IMPORT_FILE_VIDEO)
+		/* (A disc's VOB is no film of its own: its timestamps do not start
+		 * at zero, and what it holds is the disc's to say.) */
+		if (item->type != AXIS_IMPORT_FOUND_FILE || item->kind != AXIS_IMPORT_FILE_VIDEO || item->disc > 0)
 			continue;
 		probed++;
 		if (!axis_import_open_found(guard, source_path, item, &dir, &fd, &local)) {
