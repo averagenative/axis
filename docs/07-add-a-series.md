@@ -794,16 +794,17 @@ or any file while **Better releases** is **Never replace a file Axis has with
 another release**.
 
 On the missing episode's releases, **Grab it anyway** takes such a release
-for the episode that has no file, and replaces nothing. The sentence beside
-the button says what happens, for example: "With Grab it anyway, it is taken
-for S01E62, and nothing is replaced: S01E63 keeps its file, and will then
-have two files if one file of the release holds both."
+for the episode that has no file, and replaces nothing at all: no file of
+any episode it holds, whether Axis protects that file or not. The sentence
+beside the button says what happens, for example: "With Grab it anyway, it is
+taken for S01E62, and nothing is replaced: S01E63 keeps its file, and will
+then have two files if one file of the release holds both."
 
 When the download is imported:
 
 - The new file is linked to both episodes.
 - The other episode's file stays where it is, linked as before. Axis does not
-  move it to the recycle folder.
+  move it to the recycle folder, even if you select **Import anyway**.
 - The import and the series' history say that the other episode now has two
   files.
 
@@ -813,13 +814,18 @@ that was missing. You can remove the old file once Axis has analysed the new
 one.
 
 A season pack works the same way: it is taken for the episodes that have no
-file. A file of the pack that holds only episodes that already have files is
-left in the download.
+file, and every episode that has a file keeps it, including a file that Axis
+would otherwise upgrade. A file of the pack that holds only episodes that
+already have files is left in the download. To upgrade those episodes too,
+use **Grab this one** from a manual search instead.
 
 When a release holds no episode without a file, no button is offered. The
 row says **Only by a manual search** and links to the manual search, where
-**Grab this one** replaces a file once you tick the box that names it. No
-scheduled search takes such a release by itself.
+**Grab this one** shows what it replaces. No scheduled search takes such a
+release by itself.
+
+When the episodes of such a release have more than 200 files in your library,
+**Grab it anyway** sends nothing and tells you to use the manual search.
 
 ### Use a YouTube video for an episode
 
