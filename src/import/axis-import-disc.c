@@ -883,8 +883,11 @@ place(
 			"retry the import.", shown);
 		goto out;
 	}
-	if (fstatat(work, row->output, &st, AT_SYMLINK_NOFOLLOW) != 0)
+	if (fstatat(work, row->output, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode)) {
+		*why = g_strdup("The assembled file went from the work area while it was being moved: it is assembled again "
+			"when the import is retried.");
 		goto out;
+	}
 	ino = (guint64)st.st_ino;
 	ino_text = axis_import_int_text((gint64)ino);
 	params[0] = id;
@@ -1025,6 +1028,8 @@ conclude(
 	}
 	if (!place(self, row, disc, source_volume_id, source_path, &placed, &why, error))
 		return FALSE;
+	if (!placed && why == NULL)
+		why = g_strdup("The assembled file could not be moved into the download's folder.");
 	if (!placed) {
 		if (!row_fail(self, row, why, NULL, error))
 			return FALSE;
