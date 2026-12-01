@@ -1,10 +1,14 @@
 /*
  * test-worker-builtin.c - this server's own worker (built-in-worker): a
  * conversion with no worker of a person; off by its setting and under
- * worker_only; started again with a growing delay and a notice; a program
- * that is missing; its token kept from the command line, the environment,
- * the logs and every other address; a worker of a person preferred; the
- * worker's token from a descriptor; the Workers page
+ * worker_only; nothing while conversion work is held, not even its
+ * measurement; started again with a growing delay and a notice, and once
+ * idle for a new disk; a pause that its restarts keep; a child that does
+ * not register, or does not stop; a program that is missing; its token kept
+ * from the command line, the environment, the logs, every other address
+ * and every proxy; a worker of a person preferred; the worker's token from
+ * a descriptor; the Workers page; the real axisd stopped during a job, and
+ * killed
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * The supervisor runs in this process against the worker API of
@@ -28,6 +32,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include "axis-test-analysis.h"
@@ -188,6 +193,17 @@ on_registered(
 		axis_worker_builtin_note_registered(fx->b, worker);
 }
 
+/* Conversion work resumed: this server's own worker looks again (as
+ * axisd's on_conversions_resumed() has it). */
+static void
+on_resumed(gpointer user_data)
+{
+	Fixture *fx = user_data;
+
+	if (fx->b != NULL)
+		axis_worker_builtin_note_resumed(fx->b);
+}
+
 static void
 set(
 	Fixture     *fx,
@@ -263,6 +279,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->d = axis_test_daemon_new(fx->t->pool, fx->estimator, &timing, NULL);
 	axis_worker_api_set_convert(fx->d->api, axis_web_conversions_worker_hooks(), fx->conv);
 	axis_worker_api_set_registered(fx->d->api, on_registered, fx);
+	axis_conversions_set_on_resume(fx->conv, on_resumed, fx);
 	axis_web_workers_set_conversions(fx->d->workers_ui, fx->conv);
 	fx->admin = axis_web_auth_open_test_session(fx->d->auth, "root", AXIS_USER_ROLE_ADMIN);
 
@@ -301,14 +318,24 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_test_log_reset();
 }
 
-/* This server's own worker for the fixture's daemon: the real axis-worker
- * unless @program, software encoders only, quick back-off; @extra: further
- * environment entries ("NAME=value"), ended by NULL. */
+/* What a case changes of builtin_new()'s options (0: as there). */
+typedef struct
+{
+	guint backoff_first_ms;
+	guint stop_wait_ms;
+	guint register_wait_ms;
+} Tweak;
+
+/* This server's own worker for the fixture's daemon, held by its conversions'
+ * hold and its API's leases: the real axis-worker unless @program, software
+ * encoders only, quick back-off unless @tweak; @extra: further environment
+ * entries ("NAME=value"), ended by NULL. */
 static AxisWorkerBuiltIn *
-builtin_new(
+builtin_new_full(
 	Fixture            *fx,
 	const gchar        *program,
-	const gchar *const *extra
+	const gchar *const *extra,
+	const Tweak        *tweak
 ){
 	AxisWorkerBuiltInOptions options;
 	GPtrArray *environ = g_ptr_array_new_with_free_func(g_free);
@@ -330,14 +357,26 @@ builtin_new(
 	options.data_dir = fx->data;
 	options.log_level = AXIS_LOG_LEVEL_INFO;
 	options.environ = (const gchar *const *)environ->pdata;
-	options.backoff_first_ms = 200;
-	options.backoff_cap_ms = 800;
-	options.stop_wait_ms = 20000;
+	options.backoff_first_ms = tweak != NULL && tweak->backoff_first_ms != 0 ? tweak->backoff_first_ms : 200;
+	options.backoff_cap_ms = MAX(800, options.backoff_first_ms);
+	options.stop_wait_ms = tweak != NULL && tweak->stop_wait_ms != 0 ? tweak->stop_wait_ms : 20000;
+	options.register_wait_ms = tweak != NULL ? tweak->register_wait_ms : 0;
 	b = axis_worker_builtin_new(&options, fx->d->tokens, fx->worker, fx->name, fx->settings, fx->t->storage);
 	g_ptr_array_unref(environ);
+	axis_worker_builtin_set_conversions(b, fx->conv);
+	axis_worker_builtin_set_api(b, fx->d->api);
 	axis_web_workers_set_built_in(fx->d->workers_ui, b);
 	axis_conversions_set_this_server(fx->conv, axis_worker_builtin_why_not, b);
 	return b;
+}
+
+static AxisWorkerBuiltIn *
+builtin_new(
+	Fixture            *fx,
+	const gchar        *program,
+	const gchar *const *extra
+){
+	return builtin_new_full(fx, program, extra, NULL);
 }
 
 static AxisWorkerBuiltInState
@@ -514,6 +553,60 @@ nice_of(GPid pid)
 	return atoi(fields[16]);
 }
 
+/* The process group of @pid (its stat's 5th field). */
+static gint
+pgid_of(GPid pid)
+{
+	g_autofree gchar *path = g_strdup_printf("/proc/%d/stat", (gint)pid);
+	g_autofree gchar *text = NULL;
+	g_auto(GStrv) fields = NULL;
+	const gchar *after;
+
+	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+	after = strrchr(text, ')');
+	g_assert_nonnull(after);
+	fields = g_strsplit(after + 2, " ", -1);
+	g_assert_cmpuint(g_strv_length(fields), >, 3);
+	return atoi(fields[2]);
+}
+
+/* The oom_score_adj of @pid. */
+static gint
+oom_adj_of(GPid pid)
+{
+	g_autofree gchar *path = g_strdup_printf("/proc/%d/oom_score_adj", (gint)pid);
+	g_autofree gchar *text = NULL;
+
+	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+	return atoi(text);
+}
+
+/* The I/O priority class of @pid (3: idle). */
+static gint
+ioprio_class_of(GPid pid)
+{
+	glong prio = syscall(SYS_ioprio_get, 1 /* IOPRIO_WHO_PROCESS */, (gint)pid);
+
+	g_assert_cmpint(prio, >=, 0);
+	return (gint)(prio >> 13);
+}
+
+/* A worker program that stands for axis-worker: a shell script, @body after
+ * its first line. */
+static gchar *
+fake_program(
+	Fixture     *fx,
+	const gchar *name,
+	const gchar *body
+){
+	g_autofree gchar *path = g_build_filename(fx->t->dir, name, NULL);
+	g_autofree gchar *script = g_strconcat("#!/bin/sh\n", body, NULL);
+
+	g_assert_true(g_file_set_contents(path, script, -1, NULL));
+	g_assert_cmpint(g_chmod(path, 0700), ==, 0);
+	return g_steal_pointer(&path);
+}
+
 /* ── A conversion with no worker of a person ────────────────────── */
 
 /* Spec (worker-protocol): this server's own worker converts a trial when no
@@ -534,9 +627,15 @@ test_converts(Fixture *fx, gconstpointer data)
 	wait_state(fx, AXIS_WORKER_BUILT_IN_RUNNING, LONG_WAIT_MS);
 	pid = pid_of(fx);
 	g_assert_cmpint(pid, >, 0);
-	/* At the lowest priority, with about half the processors' threads. */
+	/* At the lowest priority, in a group of its own, first for the kernel
+	 * when memory runs out, with about half the processors' threads. */
 	g_assert_cmpint(nice_of(pid), ==, 19);
-	threads = g_strdup_printf("*this server's worker: *ffmpeg_threads=%u *", MAX(1u, g_get_num_processors() / 2));
+	g_assert_cmpint(ioprio_class_of(pid), ==, 3);
+	g_assert_cmpint(pgid_of(pid), ==, pid);
+	g_assert_cmpint(oom_adj_of(pid), ==, 1000);
+	g_assert_cmpuint(axis_worker_builtin_default_threads(), >=, 1);
+	g_assert_cmpuint(axis_worker_builtin_default_threads(), <=, MAX(1u, g_get_num_processors() / 2));
+	threads = g_strdup_printf("*this server's worker: *ffmpeg_threads=%u *", axis_worker_builtin_default_threads());
 	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, threads), >=, 1);
 	/* It proved the disk at the daemon's own path. */
 	{
@@ -690,16 +789,18 @@ test_off_by_setting(Fixture *fx, gconstpointer data)
 
 /* Spec (worker-protocol): never started while convert.checks_where is
  * worker_only, whatever convert.on_this_server says; started once it is
- * not. */
+ * not; worker_only while a restart waits for its delay: none is made. */
 static void
 test_worker_only(Fixture *fx, gconstpointer data)
 {
 	g_autofree gchar *text = NULL;
+	Tweak tweak = { 2000, 0, 0 };
+	GPid pid;
 
 	SKIP_UNLESS_READY(fx);
 	set(fx, AXIS_CONVERSION_SETTING_CHECKS_WHERE, "worker_only");
 	set(fx, AXIS_CONVERSION_SETTING_ON_THIS_SERVER, "true");
-	fx->b = builtin_new(fx, NULL, NULL);
+	fx->b = builtin_new_full(fx, NULL, NULL, &tweak);
 	axis_worker_builtin_start(fx->b);
 	axis_test_pump_for(500);
 	g_assert_cmpint(state_of(fx), ==, AXIS_WORKER_BUILT_IN_OFF_WORKER_ONLY);
@@ -716,6 +817,19 @@ test_worker_only(Fixture *fx, gconstpointer data)
 		axis_test_reply_clear(&page);
 	}
 
+	set(fx, AXIS_CONVERSION_SETTING_CHECKS_WHERE, "server");
+	wait_state(fx, AXIS_WORKER_BUILT_IN_RUNNING, LONG_WAIT_MS);
+	/* Killed, and waiting the 2 seconds before it is started again: then
+	 * worker_only, and it is not started again at all. */
+	pid = pid_of(fx);
+	g_assert_cmpint(kill(pid, SIGKILL), ==, 0);
+	wait_state(fx, AXIS_WORKER_BUILT_IN_WAITING, AXIS_TEST_WAIT_MS);
+	set(fx, AXIS_CONVERSION_SETTING_CHECKS_WHERE, "worker_only");
+	wait_state(fx, AXIS_WORKER_BUILT_IN_OFF_WORKER_ONLY, 1000);
+	axis_test_pump_for(2500);
+	g_assert_cmpint(state_of(fx), ==, AXIS_WORKER_BUILT_IN_OFF_WORKER_ONLY);
+	g_assert_cmpint(pid_of(fx), ==, 0);
+	/* Back to "server": started again. */
 	set(fx, AXIS_CONVERSION_SETTING_CHECKS_WHERE, "server");
 	wait_state(fx, AXIS_WORKER_BUILT_IN_RUNNING, LONG_WAIT_MS);
 	/* And back: stopped. */
@@ -755,15 +869,46 @@ notice_due(gpointer data)
 	return due;
 }
 
+static gint64
+notice_since(Fixture *fx)
+{
+	AxisWorkerBuiltInStatus status;
+	gint64 since;
+
+	memset(&status, 0, sizeof(status));
+	axis_worker_builtin_get_status(fx->b, &status);
+	since = status.notice_since_s;
+	axis_worker_builtin_status_clear(&status);
+	return since;
+}
+
+/* Started again (not registered yet) with the notice still due: read
+ * together, under the supervisor's lock. */
+static gboolean
+starting_with_notice(gpointer data)
+{
+	Fixture *fx = data;
+	AxisWorkerBuiltInStatus status;
+	gboolean both;
+
+	memset(&status, 0, sizeof(status));
+	axis_worker_builtin_get_status(fx->b, &status);
+	both = status.state == AXIS_WORKER_BUILT_IN_STARTING && status.notice != NULL;
+	axis_worker_builtin_status_clear(&status);
+	return both;
+}
+
 /* Spec (worker-protocol): a program killed is started again after the
  * delay and registers; exits before a registration double the delay up to
- * its cap and raise the notice after three; a registration ends it. */
+ * its cap and raise the notice after three, which stays, with its time,
+ * through the starts after them; a registration ends it. */
 static void
 test_restart_backoff(Fixture *fx, gconstpointer data)
 {
 	g_autofree gchar *scratch = NULL;
 	g_autofree gchar *text = NULL;
 	NewPid wait;
+	gint64 since;
 	GPid first;
 
 	SKIP_UNLESS_READY(fx);
@@ -804,6 +949,15 @@ test_restart_backoff(Fixture *fx, gconstpointer data)
 		assert_contains(page.body, "This server&#39;s own worker cannot run");
 		axis_test_reply_clear(&page);
 	}
+	/* Started again, before it registers: still due, since the same time. */
+	since = notice_since(fx);
+	g_assert_cmpint(since, >, 0);
+	axis_test_pump_for(1200);
+	g_assert_true(axis_test_pump_until(starting_with_notice, fx, LONG_WAIT_MS));
+	g_assert_cmpint(notice_since(fx), ==, since);
+	g_clear_pointer(&text, g_free);
+	text = status_text(fx);
+	assert_contains(text, "Axis started it again and waits for it to register");
 
 	/* Put right: it registers at its next start, and the notice ends. */
 	g_assert_cmpint(g_unlink(scratch), ==, 0);
@@ -911,6 +1065,399 @@ test_page(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&page);
 }
 
+/* ── Held, paused, a new disk, silent, deaf ─────────────────────── */
+
+static gboolean
+gone(gpointer data)
+{
+	return !axis_test_process_alive(GPOINTER_TO_INT(data));
+}
+
+/* No capability measurement kept in its state folder: its next start
+ * measures. */
+static void
+forget_measurement(Fixture *fx)
+{
+	g_autofree gchar *state = g_build_filename(fx->data, AXIS_WORKER_BUILT_IN_DIR, "state", NULL);
+	g_autoptr(GDir) dir = g_dir_open(state, 0, NULL);
+	const gchar *entry;
+
+	g_assert_nonnull(dir);
+	while ((entry = g_dir_read_name(dir)) != NULL) {
+		g_autofree gchar *path = g_build_filename(state, entry, NULL);
+
+		if (g_str_has_prefix(entry, "capabilities-"))
+			g_assert_cmpint(g_unlink(path), ==, 0);
+	}
+}
+
+/* Spec (worker-protocol): while conversion work is held since the start, no
+ * child runs, not even to measure its encoders (none is kept here); resumed,
+ * it starts and measures; worker_only during that measurement stops it at
+ * once, its ffmpeg with it, rather than after the measurement. */
+static void
+test_held(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *flag = NULL;
+	g_autofree gchar *ffmpeg = NULL;
+	g_autofree gchar *env_ffmpeg = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *why = NULL;
+	const gchar *extra[2];
+	gboolean was_held = FALSE;
+	ChildWait wait;
+	gint64 since;
+	GPid pid;
+
+	SKIP_UNLESS_READY(fx);
+	flag = g_build_filename(fx->t->dir, "stand-still", NULL);
+	ffmpeg = slow_ffmpeg(fx->t->dir, flag);
+	env_ffmpeg = g_strdup_printf("AXIS_WORKER_FFMPEG=%s", ffmpeg);
+	extra[0] = env_ffmpeg;
+	extra[1] = NULL;
+	forget_measurement(fx);
+	axis_test_storage_write(flag, "");
+	/* The daemon started with convert.wait_after_start on (the default). */
+	axis_conversions_hold_after_start(fx->conv);
+	g_assert_true(axis_conversions_is_held(fx->conv, NULL));
+	fx->b = builtin_new(fx, NULL, extra);
+	axis_worker_builtin_start(fx->b);
+	g_assert_cmpint(state_of(fx), ==, AXIS_WORKER_BUILT_IN_HELD);
+	axis_test_pump_for(1000);
+	g_assert_cmpint(state_of(fx), ==, AXIS_WORKER_BUILT_IN_HELD);
+	g_assert_cmpint(pid_of(fx), ==, 0);
+	g_assert_false(notice_due(fx));
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "*this server's worker: started*"), ==, 0);
+	text = status_text(fx);
+	assert_contains(text, "conversion work is paused since Axis started");
+	assert_contains(text, "not even the measurement of its encoders");
+	why = axis_conversions_this_server_why(fx->conv);
+	assert_contains(why, "waits until conversion work is resumed");
+	{
+		AxisTestReply page = page_get(fx, "/workers");
+
+		g_assert_cmpuint(page.status, ==, 200);
+		assert_contains(page.body, "Waiting");
+		axis_test_reply_clear(&page);
+	}
+
+	/* Resumed by a person: started, and measuring (its ffmpeg stands still). */
+	g_assert_true(axis_conversions_resume(fx->conv, "root", &was_held, &error));
+	g_assert_no_error(error);
+	g_assert_true(was_held);
+	wait_state(fx, AXIS_WORKER_BUILT_IN_STARTING, AXIS_TEST_WAIT_MS);
+	pid = pid_of(fx);
+	wait.parent = pid;
+	wait.found = 0;
+	g_assert_true(axis_test_pump_until(child_there, &wait, LONG_WAIT_MS));
+	g_assert_cmpint(state_of(fx), ==, AXIS_WORKER_BUILT_IN_STARTING);
+
+	/* worker_only: killed at once (it holds no job), its ffmpeg with it. */
+	since = g_get_monotonic_time();
+	set(fx, AXIS_CONVERSION_SETTING_CHECKS_WHERE, "worker_only");
+	wait_state(fx, AXIS_WORKER_BUILT_IN_OFF_WORKER_ONLY, AXIS_TEST_WAIT_MS);
+	g_assert_cmpint((g_get_monotonic_time() - since) / 1000, <, 5000);
+	g_assert_false(axis_test_process_alive(pid));
+	g_assert_true(axis_test_pump_until(gone, GINT_TO_POINTER(wait.found), AXIS_TEST_WAIT_MS));
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "*this server's worker: told to stop (this server does no "
+		"heavy work); killed at once, as it holds no job yet*"), ==, 1);
+	(void)g_unlink(flag);
+}
+
+/* Spec (worker-protocol): paused after an encoder crash, this server's own
+ * worker stays paused through a restart Axis makes by itself (here for a new
+ * thread cap): it registers and takes nothing until a person resumes it. */
+static void
+test_paused_kept(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *resume = NULL;
+	g_autofree gchar *sql = NULL;
+	AxisTestReply page;
+	NewPid wait;
+	gint64 job = 0;
+	GPid first;
+
+	SKIP_UNLESS_READY(fx);
+	fx->b = builtin_new(fx, NULL, NULL);
+	axis_worker_builtin_start(fx->b);
+	wait_state(fx, AXIS_WORKER_BUILT_IN_RUNNING, LONG_WAIT_MS);
+	first = pid_of(fx);
+
+	/* Paused, as the daemon records an encoder crash. */
+	axis_test_db_exec(fx->t->db, "UPDATE worker SET paused_at = now(), paused_job = 4242,"
+		" paused_reason = 'signal 11, SIGSEGV' WHERE built_in");
+	/* A new thread cap: it holds no job, so it is started again at once, and
+	 * registers. */
+	set(fx, AXIS_CONVERSION_SETTING_ON_THIS_SERVER_THREADS, "1");
+	wait.fx = fx;
+	wait.not = first;
+	g_assert_true(axis_test_pump_until(running_again, &wait, LONG_WAIT_MS));
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "*this server's worker: started again for the new thread "
+		"cap (1)*"), ==, 1);
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM worker WHERE built_in AND paused_at IS NOT NULL"
+		" AND paused_job = 4242 AND registered_at > now() - interval '5 minutes'"), ==, 1);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "*audit: worker this-server registered again and stays "
+		"paused*"), >=, 1);
+
+	/* It asks, and is given nothing. */
+	g_assert_true(axis_worker_store_request_measure(fx->t->pool, fx->name, &job, NULL, &error));
+	g_assert_no_error(error);
+	axis_test_pump_for(1500);
+	sql = g_strdup_printf("SELECT state || ' ' || attempts FROM job WHERE id = %" G_GINT64_FORMAT, job);
+	{
+		g_autofree gchar *state = axis_test_library_q(fx->t, "%s", sql);
+
+		g_assert_cmpstr(state, ==, "queued 0");
+	}
+	page = page_get(fx, "/workers");
+	assert_contains(page.body, "Paused");
+	assert_contains(page.body, "which Axis&#39;s own restarts of it do not do");
+	axis_test_reply_clear(&page);
+
+	/* Resumed by a person: it takes the job. */
+	resume = g_strdup_printf("/workers/%s/resume", fx->name);
+	page = page_post(fx, resume, "x=1");
+	g_assert_cmpuint(page.status, ==, 303);
+	axis_test_reply_clear(&page);
+	g_clear_pointer(&sql, g_free);
+	sql = g_strdup_printf("SELECT state <> 'queued' FROM job WHERE id = %" G_GINT64_FORMAT, job);
+	if (!axis_test_wait_query(fx->t->db, sql, "t", LONG_WAIT_MS))
+		g_error("the resumed worker did not take the job");
+}
+
+/* A stand-in for ffmpeg that waits while @flag exists (a shell, its child
+ * "sleep" a moment at a time), then is the real one. */
+static gchar *
+waiting_ffmpeg(
+	const gchar *dir,
+	const gchar *flag
+){
+	g_autofree gchar *path = g_build_filename(dir, "waiting-ffmpeg.sh", NULL);
+	g_autofree gchar *script = g_strdup_printf(
+		"#!/bin/sh\n"
+		"for a in \"$@\"; do\n"
+		"\tif [ \"$a\" = -version ]; then exec ffmpeg \"$@\"; fi\n"
+		"done\n"
+		"while [ -e '%s' ]; do sleep 0.1; done\n"
+		"exec ffmpeg \"$@\"\n", flag);
+
+	g_assert_true(g_file_set_contents(path, script, -1, NULL));
+	g_assert_cmpint(g_chmod(path, 0700), ==, 0);
+	return g_steal_pointer(&path);
+}
+
+static gboolean
+sentence_says(gpointer data)
+{
+	gpointer *pair = data;
+	g_autofree gchar *text = status_text(pair[0]);
+
+	return strstr(text, pair[1]) != NULL;
+}
+
+/* Spec (worker-protocol): a disk added while the child holds a job (here a
+ * measurement, standing still) does not throw the job away: it takes no new
+ * one, and is started again with the disk once the job ends. */
+static void
+test_disk_added(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *flag = NULL;
+	g_autofree gchar *ffmpeg = NULL;
+	g_autofree gchar *env_ffmpeg = NULL;
+	g_autofree gchar *needle = NULL;
+	g_autofree gchar *disk = NULL;
+	g_autofree gchar *sql = NULL;
+	const gchar *extra[2];
+	gpointer says[2];
+	NewPid wait;
+	gint64 job = 0;
+	GPid first;
+
+	SKIP_UNLESS_READY(fx);
+	flag = g_build_filename(fx->t->dir, "wait-a-moment", NULL);
+	ffmpeg = waiting_ffmpeg(fx->t->dir, flag);
+	env_ffmpeg = g_strdup_printf("AXIS_WORKER_FFMPEG=%s", ffmpeg);
+	extra[0] = env_ffmpeg;
+	extra[1] = NULL;
+	fx->b = builtin_new(fx, NULL, extra);
+	axis_worker_builtin_start(fx->b);
+	wait_state(fx, AXIS_WORKER_BUILT_IN_RUNNING, LONG_WAIT_MS);
+	first = pid_of(fx);
+
+	/* A job running, its encoder waiting. */
+	axis_test_storage_write(flag, "");
+	g_assert_true(axis_worker_store_request_measure(fx->t->pool, fx->name, &job, NULL, &error));
+	g_assert_no_error(error);
+	needle = g_strdup_printf("*this server's worker: job %" G_GINT64_FORMAT " (worker.capabilities), attempt 1: "
+		"started*", job);
+	g_assert_true(axis_test_pump_until(job_started_logged, needle, LONG_WAIT_MS));
+
+	/* A disk added: not started again while the job runs. */
+	disk = axis_test_library_disk(fx->t, "disk2");
+	(void)axis_test_library_add_volume_beside(fx->t, disk, "Second disk");
+	says[0] = fx;
+	says[1] = "started again for the new list of disks once the job it holds ends";
+	g_assert_true(axis_test_pump_until(sentence_says, says, AXIS_TEST_WAIT_MS));
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "*this server's worker: to be started again for the new "
+		"list of disks once the job it holds ends*"), ==, 1);
+	{
+		AxisTestReply page = page_get(fx, "/workers");
+
+		assert_contains(page.body, "started again for the new list of disks once the job it holds ends");
+		axis_test_reply_clear(&page);
+	}
+	axis_test_pump_for(1500);
+	g_assert_cmpint(pid_of(fx), ==, first);
+	g_assert_cmpint(state_of(fx), ==, AXIS_WORKER_BUILT_IN_RUNNING);
+	sql = g_strdup_printf("SELECT state || ' ' || attempts FROM job WHERE id = %" G_GINT64_FORMAT, job);
+	{
+		g_autofree gchar *state = axis_test_library_q(fx->t, "%s", sql);
+
+		g_assert_cmpstr(state, ==, "running 1");
+	}
+
+	/* The job ends, once: then it is started again, with the disk. */
+	g_assert_cmpint(g_unlink(flag), ==, 0);
+	if (!axis_test_wait_query(fx->t->db, sql, "succeeded 1", LONG_WAIT_MS))
+		g_error("the measurement did not finish");
+	wait.fx = fx;
+	wait.not = first;
+	g_assert_true(axis_test_pump_until(running_again, &wait, LONG_WAIT_MS));
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "*this server's worker: started again for the new list "
+		"of disks*"), ==, 1);
+	{
+		g_autofree gchar *count = g_strdup_printf("SELECT count(*) FROM worker_volume WHERE worker_id = %"
+			G_GINT64_FORMAT, fx->worker);
+
+		if (!axis_test_wait_query(fx->t->db, count, "2", AXIS_TEST_WAIT_MS))
+			g_error("the second disk was not proved");
+	}
+}
+
+/* Spec (worker-protocol, attention): a child that runs and does not
+ * register raises the notice, naming the address it should reach; turned
+ * off, it is killed at once (it holds no job). */
+static void
+test_register_overdue(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *program = NULL;
+	g_autofree gchar *text = NULL;
+	Tweak tweak = { 0, 0, 300 };
+	gint64 since;
+	GPid pid;
+
+	SKIP_UNLESS_READY(fx);
+	program = fake_program(fx, "silent-worker", "exec sleep 600\n");
+	fx->b = builtin_new_full(fx, program, NULL, &tweak);
+	axis_worker_builtin_start(fx->b);
+	g_assert_cmpint(state_of(fx), ==, AXIS_WORKER_BUILT_IN_STARTING);
+	g_assert_false(notice_due(fx));
+	g_assert_true(axis_test_pump_until(notice_due, fx, AXIS_TEST_WAIT_MS));
+	g_assert_cmpint(state_of(fx), ==, AXIS_WORKER_BUILT_IN_STARTING);
+	text = status_text(fx);
+	assert_contains(text, "has not registered 1 second after Axis started it");
+	assert_contains(text, fx->d->url);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_WARNING, "*this server's worker has not registered*"), ==, 1);
+	axis_test_web_read_attention(fx->d->web);
+	{
+		AxisTestReply page = page_get(fx, "/attention");
+
+		assert_contains(page.body, "This server&#39;s own worker has not registered");
+		axis_test_reply_clear(&page);
+	}
+
+	pid = pid_of(fx);
+	since = g_get_monotonic_time();
+	set(fx, AXIS_CONVERSION_SETTING_ON_THIS_SERVER, "false");
+	wait_state(fx, AXIS_WORKER_BUILT_IN_OFF, AXIS_TEST_WAIT_MS);
+	g_assert_cmpint((g_get_monotonic_time() - since) / 1000, <, 3000);
+	g_assert_false(axis_test_process_alive(pid));
+	g_assert_false(notice_due(fx));
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "*told to stop (\"Convert on this server\" is off); "
+		"killed at once, as it holds no job yet*"), ==, 1);
+}
+
+static gboolean
+comm_is(gpointer data)
+{
+	gpointer *pair = data;
+	g_autofree gchar *path = g_strdup_printf("/proc/%d/comm", GPOINTER_TO_INT(pair[0]));
+	g_autofree gchar *comm = NULL;
+
+	return g_file_get_contents(path, &comm, NULL, NULL) && strcmp(g_strstrip(comm), pair[1]) == 0;
+}
+
+/* Spec (worker-protocol): a child that does not stop within the stop's
+ * wait is killed. */
+static void
+test_kill_after_wait(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *program = NULL;
+	Tweak tweak = { 0, 500, 0 };
+	gpointer pair[2];
+	gint64 since;
+	gint64 took_ms;
+	GPid pid;
+
+	SKIP_UNLESS_READY(fx);
+	/* SIGTERM ignored, in the shell and in what it becomes. */
+	program = fake_program(fx, "deaf-worker", "trap '' TERM\nexec sleep 600\n");
+	fx->b = builtin_new_full(fx, program, NULL, &tweak);
+	axis_worker_builtin_start(fx->b);
+	pid = pid_of(fx);
+	g_assert_cmpint(pid, >, 0);
+	pair[0] = GINT_TO_POINTER(pid);
+	pair[1] = "sleep";
+	g_assert_true(axis_test_pump_until(comm_is, pair, AXIS_TEST_WAIT_MS));
+	/* As if it had registered: it may hold a job, so it is asked to stop
+	 * (SIGTERM), not killed at once. */
+	axis_worker_builtin_note_registered(fx->b, fx->name);
+	g_assert_cmpint(state_of(fx), ==, AXIS_WORKER_BUILT_IN_RUNNING);
+
+	since = g_get_monotonic_time();
+	axis_worker_builtin_stop(fx->b);
+	took_ms = (g_get_monotonic_time() - since) / 1000;
+	g_assert_cmpint(took_ms, >=, 500);
+	g_assert_cmpint(took_ms, <, 5500);
+	g_assert_false(axis_test_process_alive(pid));
+	g_assert_cmpint(state_of(fx), ==, AXIS_WORKER_BUILT_IN_OFF);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_WARNING, "*this server's worker did not stop within 500 ms: "
+		"killed*"), ==, 1);
+}
+
+/* The thread cap's default: the tightest cpu.max on the way up from the
+ * process's cgroup. */
+static void
+test_cgroup_cpus(void)
+{
+	g_autofree gchar *root = axis_test_storage_dir_new();
+	g_autofree gchar *a = g_build_filename(root, "a", NULL);
+	g_autofree gchar *b = g_build_filename(a, "b", NULL);
+	g_autofree gchar *a_max = g_build_filename(a, "cpu.max", NULL);
+	g_autofree gchar *b_max = g_build_filename(b, "cpu.max", NULL);
+	g_autofree gchar *root_max = g_build_filename(root, "cpu.max", NULL);
+
+	axis_test_storage_mkdir(b);
+	g_assert_cmpfloat(axis_worker_builtin_cgroup_cpus(root, "0::/a/b\n"), ==, 0);
+	axis_test_storage_write(b_max, "max 100000\n");
+	g_assert_cmpfloat(axis_worker_builtin_cgroup_cpus(root, "0::/a/b\n"), ==, 0);
+	axis_test_storage_write(a_max, "300000 100000\n");
+	g_assert_cmpfloat(axis_worker_builtin_cgroup_cpus(root, "0::/a/b\n"), ==, 3.0);
+	axis_test_storage_write(b_max, "150000 100000\n");
+	g_assert_cmpfloat(axis_worker_builtin_cgroup_cpus(root, "12:cpu:/x\n0::/a/b\n"), ==, 1.5);
+	/* A container's namespace: its own root. */
+	axis_test_storage_write(root_max, "200000 100000\n");
+	g_assert_cmpfloat(axis_worker_builtin_cgroup_cpus(root, "0::/\n"), ==, 2.0);
+	/* cgroup v1 only, or nothing: none. */
+	g_assert_cmpfloat(axis_worker_builtin_cgroup_cpus(root, "4:cpu,cpuacct:/a\n"), ==, 0);
+	g_assert_cmpfloat(axis_worker_builtin_cgroup_cpus(root, NULL), ==, 0);
+	g_assert_cmpfloat(axis_worker_builtin_cgroup_cpus(root, "0::/../x\n"), ==, 0);
+	axis_test_storage_dir_free(g_steal_pointer(&root));
+}
+
 /* ── The API: loopback only, no DVD title, the preference ───────── */
 
 typedef struct
@@ -957,12 +1504,15 @@ api_teardown(ApiFixture *fx, gconstpointer data)
 }
 
 /* Spec (worker-protocol): its token from an address that is not loopback
- * is refused, a trusted proxy's forwarded address included; it never takes
- * the assembly of a DVD title. */
+ * is refused, a trusted proxy's forwarded address included, and so is
+ * anything a proxy on this machine forwards, trusted or not, whatever
+ * address it names; it never takes the assembly of a DVD title. */
 static void
 test_loopback_only(ApiFixture *fx, gconstpointer data)
 {
 	const gchar *const forwarded[] = { "X-Forwarded-For", "192.0.2.7", NULL };
+	const gchar *const forwarded_local[] = { "X-Forwarded-For", "127.0.0.1", NULL };
+	const gchar *const forwarded_rfc[] = { "Forwarded", "for=127.0.0.1", NULL };
 	const gchar *const volumes[] = { UUID_A, "/srv/a", NULL };
 	const gchar *const kinds[] = { AXIS_WORKER_KIND_DISC, NULL };
 	const gchar *const proved[] = { UUID_A, NULL };
@@ -984,6 +1534,38 @@ test_loopback_only(ApiFixture *fx, gconstpointer data)
 			" FROM worker WHERE name = 'this-server'");
 
 		g_assert_cmpstr(registered, ==, "never");
+	}
+	/* A trusted proxy on this machine forwarding a client of this machine,
+	 * in either header: refused all the same. */
+	reply = axis_test_daemon_post(fx->d, "POST", "register", fx->token, NULL, body, forwarded_local);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = axis_test_daemon_post(fx->d, "POST", "register", fx->token, NULL, body, forwarded_rfc);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(axis_test_log_count(G_LOG_LEVEL_WARNING, "*from 127.0.0.1 carried the token of this server's own "
+		"worker through a proxy (a forwarding header)*"), ==, 2);
+
+	/* A proxy on this machine that is not trusted (its forwarding header is
+	 * not believed, so the client address is its own, loopback): refused. */
+	{
+		AxisTestDaemon *untrusting = axis_test_daemon_new(fx->pool, NULL, NULL, NULL);
+		gchar *token;
+		gint64 id = 0;
+
+		token = axis_test_daemon_add_worker(untrusting, "proxied", &id);
+		axis_worker_api_set_built_in(untrusting->api, id);
+		reply = axis_test_daemon_post(untrusting, "POST", "register", token, NULL, body, forwarded);
+		g_assert_cmpuint(reply.status, ==, 403);
+		axis_test_reply_clear(&reply);
+		g_assert_cmpint(axis_test_log_count(G_LOG_LEVEL_WARNING, "*from 127.0.0.1 carried the token of this server's "
+			"own worker through a proxy*"), ==, 3);
+		/* Straight from this machine: accepted. */
+		reply = axis_test_daemon_post(untrusting, "POST", "register", token, NULL, body, NULL);
+		g_assert_cmpuint(reply.status, ==, 200);
+		axis_test_reply_clear(&reply);
+		axis_secret_free(token);
+		axis_test_daemon_free(untrusting);
 	}
 
 	/* From this machine: accepted. */
@@ -1019,13 +1601,14 @@ test_loopback_only(ApiFixture *fx, gconstpointer data)
 }
 
 /* The claim of @worker (the built-in one when @defer_s), on the job queue
- * "remote", of the kind "review.remote": the job's id, or 0. */
+ * "remote", of the kind "review.remote", held jobs let go @floor_age_s ago
+ * (-1: none): the job's id, or 0. */
 static gint64
 claim_as(
 	ApiFixture  *fx,
 	const gchar *worker,
 	guint        defer_s,
-	gint64       floor_s
+	gint64       floor_age_s
 ){
 	g_autoptr(GError) error = NULL;
 	g_autoptr(AxisJobClaim) claim = NULL;
@@ -1041,7 +1624,7 @@ claim_as(
 	filter.machine = machine;
 	filter.volumes_json = "[\"" UUID_A "\"]";
 	filter.defer_s = defer_s;
-	filter.defer_floor_s = floor_s;
+	filter.defer_floor_age_s = floor_age_s;
 	conn = axis_db_pool_acquire(fx->pool, &error);
 	g_assert_no_error(error);
 	g_assert_true(axis_job_claim_remote(conn, "remote", kinds, holder, &filter, 60000, &claim, &error));
@@ -1077,7 +1660,6 @@ static void
 test_preference(ApiFixture *fx, gconstpointer data)
 {
 	gint64 job;
-	gint64 now_s = g_get_real_time() / G_USEC_PER_SEC;
 
 	if (fx->db == NULL)
 		return;
@@ -1089,31 +1671,32 @@ test_preference(ApiFixture *fx, gconstpointer data)
 
 	/* Fresh: passed over by this server's own worker, not by the other. */
 	job = one_job(fx, "", 0);
-	g_assert_cmpint(claim_as(fx, "this-server", 30, 0), ==, 0);
-	g_assert_cmpint(claim_as(fx, "garage", 0, 0), ==, job);
+	g_assert_cmpint(claim_as(fx, "this-server", 30, -1), ==, 0);
+	g_assert_cmpint(claim_as(fx, "garage", 0, -1), ==, job);
 	/* Ready for longer than the wait: taken. */
 	job = one_job(fx, "", 31);
-	g_assert_cmpint(claim_as(fx, "this-server", 30, 0), ==, job);
-	/* Queued long ago but let go a moment ago (a resume): passed over. */
+	g_assert_cmpint(claim_as(fx, "this-server", 30, -1), ==, job);
+	/* Queued long ago but let go a moment ago (a resume, 0 seconds ago by the
+	 * database's clock): passed over; let go a minute ago: taken. */
 	job = one_job(fx, "", 3600);
-	g_assert_cmpint(claim_as(fx, "this-server", 30, now_s), ==, 0);
-	g_assert_cmpint(claim_as(fx, "this-server", 30, now_s - 60), ==, job);
+	g_assert_cmpint(claim_as(fx, "this-server", 30, 0), ==, 0);
+	g_assert_cmpint(claim_as(fx, "this-server", 30, 60), ==, job);
 
 	/* No such worker to wait for: taken at once. */
 	axis_test_db_exec(fx->db, "UPDATE worker SET paused_at = now(), paused_job = 1, paused_reason = 'crashed'"
 		" WHERE name = 'garage'");
 	job = one_job(fx, "", 0);
-	g_assert_cmpint(claim_as(fx, "this-server", 30, 0), ==, job);
+	g_assert_cmpint(claim_as(fx, "this-server", 30, -1), ==, job);
 	axis_test_db_exec(fx->db, "UPDATE worker SET paused_at = NULL, paused_job = NULL, paused_reason = NULL,"
 		" last_seen_at = now() - interval '2 minutes' WHERE name = 'garage'");
 	job = one_job(fx, "", 0);
-	g_assert_cmpint(claim_as(fx, "this-server", 30, 0), ==, job);
+	g_assert_cmpint(claim_as(fx, "this-server", 30, -1), ==, job);
 	axis_test_db_exec(fx->db, "UPDATE worker SET last_seen_at = now(), kinds = '{convert.encode}' WHERE name = 'garage'");
 	job = one_job(fx, "", 0);
-	g_assert_cmpint(claim_as(fx, "this-server", 30, 0), ==, job);
+	g_assert_cmpint(claim_as(fx, "this-server", 30, -1), ==, job);
 	axis_test_db_exec(fx->db, "UPDATE worker SET kinds = NULL WHERE name = 'garage'");
 	job = one_job(fx, ", \"worker\": \"this-server\"", 0);
-	g_assert_cmpint(claim_as(fx, "this-server", 30, 0), ==, job);
+	g_assert_cmpint(claim_as(fx, "this-server", 30, -1), ==, job);
 	/* A job for an encoder this server's own worker has and the other has
 	 * not: taken at once; once the other has it usable too, it waits. */
 	axis_test_db_exec(fx->db, "INSERT INTO encoder_tool (machine, tool_version, tool_digest, measured_at, aac,"
@@ -1122,16 +1705,61 @@ test_preference(ApiFixture *fx, gconstpointer data)
 		" INSERT INTO encoder_capability (machine, encoder, usable, ten_bit, hdr10)"
 		" VALUES ('worker-this-server', 'libx265', true, true, false)");
 	job = one_job(fx, ", \"encoder\": \"libx265\"", 0);
-	g_assert_cmpint(claim_as(fx, "this-server", 30, 0), ==, job);
+	g_assert_cmpint(claim_as(fx, "this-server", 30, -1), ==, job);
 	axis_test_db_exec(fx->db, "INSERT INTO encoder_capability (machine, encoder, usable, ten_bit, hdr10) VALUES"
 		" ('worker-garage', 'libx265', true, true, false)");
 	job = one_job(fx, ", \"encoder\": \"libx265\"", 0);
-	g_assert_cmpint(claim_as(fx, "this-server", 30, 0), ==, 0);
+	g_assert_cmpint(claim_as(fx, "this-server", 30, -1), ==, 0);
 	/* Without the disk there: taken at once. */
 	axis_test_db_exec(fx->db, "DELETE FROM worker_volume WHERE worker_id = (SELECT id FROM worker WHERE name ="
 		" 'garage')");
 	job = one_job(fx, "", 0);
-	g_assert_cmpint(claim_as(fx, "this-server", 30, 0), ==, job);
+	g_assert_cmpint(claim_as(fx, "this-server", 30, -1), ==, job);
+
+	/* Through the worker API: the deferral is this server's own worker's
+	 * alone.  A worker of a person registered with the disk; a fresh sample
+	 * measurement on it. */
+	{
+		const gchar *const volumes[] = { UUID_A, "/srv/a", NULL };
+		const gchar *const proved[] = { UUID_A, NULL };
+		g_autofree gchar *body = axis_test_register_json(FALSE, volumes);
+		g_autofree gchar *claim = axis_test_claim_json(proved);
+		g_autofree gchar *sql = NULL;
+		g_autofree gchar *state = NULL;
+		g_autofree gchar *id = NULL;
+		AxisTestReply reply;
+		gchar *attic;
+
+		attic = axis_test_daemon_add_worker(fx->d, "attic", NULL);
+		reply = axis_test_daemon_post(fx->d, "POST", "register", attic, NULL, body, NULL);
+		g_assert_cmpuint(reply.status, ==, 200);
+		axis_test_reply_clear(&reply);
+		reply = axis_test_daemon_post(fx->d, "POST", "register", fx->token, NULL, body, NULL);
+		g_assert_cmpuint(reply.status, ==, 200);
+		axis_test_reply_clear(&reply);
+		axis_test_db_exec(fx->db, "DELETE FROM job");
+		id = axis_test_db_query(fx->db, "INSERT INTO job (kind, queue, max_attempts, payload) VALUES ('"
+			AXIS_WORKER_KIND_SAMPLE "', '" AXIS_WORKER_QUEUE "', 3, '{\"requires\": {\"volumes\": [\"" UUID_A "\"]}}')"
+			" RETURNING id::text");
+		sql = g_strdup_printf("SELECT state || ' ' || attempts FROM job WHERE id = %s", id);
+		/* This server's own: nothing, the job untouched. */
+		reply = axis_test_daemon_post(fx->d, "POST", "claim", fx->token, NULL, claim, NULL);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_lacks(reply.body, "\"job\":{");
+		axis_test_reply_clear(&reply);
+		state = axis_test_db_query(fx->db, sql);
+		g_assert_cmpstr(state, ==, "queued 0");
+		/* The person's: taken (its payload is no real measurement and this
+		 * daemon has no estimator, so it ends there, but it was claimed). */
+		axis_test_log_allow(G_LOG_LEVEL_WARNING, "worker API: job * cannot be described to worker attic*");
+		reply = axis_test_daemon_post(fx->d, "POST", "claim", attic, NULL, claim, NULL);
+		g_assert_cmpuint(reply.status, ==, 200);
+		axis_test_reply_clear(&reply);
+		g_free(state);
+		state = axis_test_db_query(fx->db, sql);
+		g_assert_cmpstr(state, !=, "queued 0");
+		axis_secret_free(attic);
+	}
 }
 
 /* ── The worker's token from a descriptor ───────────────────────── */
@@ -1347,6 +1975,86 @@ claim_status(
 	return soup_message_get_status(message);
 }
 
+/* The real axisd, its own worker on, on a database migrated here with
+ * conversion work not held after its start (so that its worker starts), its
+ * data directory's state seeded; @extra: name and value pairs for its
+ * environment.  Waits until its worker registered and returns its pid in
+ * *@child. */
+typedef struct
+{
+	AxisTestDb     *db;
+	AxisDbPool     *pool;
+	gchar          *dir;
+	gchar          *data_dir;
+	gchar          *port;
+	gchar          *url;
+	AxisTestWorker *axisd;
+	GPid            child;
+} RealDaemon;
+
+static gboolean
+real_daemon_start(
+	RealDaemon         *rd,
+	const gchar *const *extra
+){
+	g_autoptr(GPtrArray) env = g_ptr_array_new();
+	g_autofree gchar *line = NULL;
+	const gchar *argv[] = { AXISD_PATH, NULL };
+	const gchar *started;
+	guint i;
+
+	memset(rd, 0, sizeof(*rd));
+	rd->db = axis_test_db_new();
+	if (rd->db == NULL)
+		return FALSE;
+	rd->pool = axis_test_jobs_pool(rd->db, 2);
+	axis_test_db_exec(rd->db, "INSERT INTO setting (key, value) VALUES ('" AXIS_CONVERSION_SETTING_WAIT_AFTER_START
+		"', 'false')");
+	rd->dir = axis_test_storage_dir_new();
+	rd->data_dir = g_build_filename(rd->dir, "data", NULL);
+	seed_state(rd->data_dir);
+	rd->port = g_strdup_printf("%u", (guint)axis_test_free_port());
+	rd->url = g_strdup_printf("http://127.0.0.1:%s", rd->port);
+	{
+		const gchar *const base[] = {
+			"AXIS_LISTEN_HOST", "0.0.0.0", "AXIS_LISTEN_PORT", rd->port, "AXIS_DATABASE_URL",
+			axis_test_db_get_url(rd->db), "AXIS_DATA_DIR", rd->data_dir, "AXIS_CONVERT_ON_THIS_SERVER", "on",
+			"AXIS_CORE_DUMPS", "1", "AXIS_WORKER_ENCODER_FAMILIES", "software", "AXIS_ADMIN_USERNAME", "root",
+			"AXIS_ADMIN_PASSWORD", "made-up-password-for-tests", NULL
+		};
+
+		for (i = 0; base[i] != NULL; i++)
+			g_ptr_array_add(env, (gpointer)base[i]);
+	}
+	for (i = 0; extra != NULL && extra[i] != NULL; i++)
+		g_ptr_array_add(env, (gpointer)extra[i]);
+	g_ptr_array_add(env, NULL);
+	rd->axisd = axis_test_process_spawn(argv, (const gchar *const *)env->pdata);
+	line = g_strdup_printf("listening on 0.0.0.0:%s", rd->port);
+	if (!axis_test_worker_wait_log(rd->axisd, line, LONG_WAIT_MS) ||
+	    !axis_test_worker_wait_log(rd->axisd, "audit: worker " AXIS_WORKER_BUILT_IN_NAME " registered from 127.0.0.1",
+	                               LONG_WAIT_MS))
+		g_error("axisd's own worker did not register; its log:\n%s", axis_test_worker_get_log(rd->axisd));
+	started = strstr(axis_test_worker_get_log(rd->axisd), "this server's worker: started (process ");
+	g_assert_nonnull(started);
+	rd->child = (GPid)atoi(started + strlen("this server's worker: started (process "));
+	g_assert_cmpint(rd->child, >, 0);
+	g_assert_true(axis_test_process_alive(rd->child));
+	return TRUE;
+}
+
+static void
+real_daemon_free(RealDaemon *rd)
+{
+	axis_test_worker_free(rd->axisd);
+	axis_db_pool_free(rd->pool);
+	axis_test_db_free(rd->db);
+	axis_test_storage_dir_free(g_steal_pointer(&rd->dir));
+	g_free(rd->data_dir);
+	g_free(rd->port);
+	g_free(rd->url);
+}
+
 /* Spec (worker-protocol): the real axisd starts its own worker with the
  * token in a pipe: the child's command line is the program alone, its
  * environment holds no token and none of axisd's secrets, and no
@@ -1358,11 +2066,6 @@ test_token_hidden(void)
 {
 	g_autoptr(SoupSession) session = NULL;
 	g_autoptr(GHashTable) found = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-	g_autofree gchar *dir = NULL;
-	g_autofree gchar *data_dir = NULL;
-	g_autofree gchar *port = NULL;
-	g_autofree gchar *url = NULL;
-	g_autofree gchar *line = NULL;
 	g_autofree gchar *cmdline = NULL;
 	g_autofree gchar *environ = NULL;
 	g_autofree gchar *path = NULL;
@@ -1370,44 +2073,16 @@ test_token_hidden(void)
 	gsize environ_length = 0;
 	GHashTableIter iter;
 	gpointer word;
-	AxisTestWorker *axisd;
-	AxisTestDb *db;
-	const gchar *started;
+	RealDaemon rd;
 	GPid child;
 
 	if (!have_ffmpeg) {
 		g_test_skip("ffmpeg is not installed");
 		return;
 	}
-	db = axis_test_db_new();
-	if (db == NULL)
+	if (!real_daemon_start(&rd, NULL))
 		return;
-	dir = axis_test_storage_dir_new();
-	data_dir = g_build_filename(dir, "data", NULL);
-	seed_state(data_dir);
-	port = g_strdup_printf("%u", (guint)axis_test_free_port());
-	url = g_strdup_printf("http://127.0.0.1:%s", port);
-	{
-		const gchar *const argv[] = { AXISD_PATH, NULL };
-		const gchar *const env[] = {
-			"AXIS_LISTEN_HOST", "0.0.0.0", "AXIS_LISTEN_PORT", port, "AXIS_DATABASE_URL", axis_test_db_get_url(db),
-			"AXIS_DATA_DIR", data_dir, "AXIS_CONVERT_ON_THIS_SERVER", "on", "AXIS_CORE_DUMPS", "1",
-			"AXIS_WORKER_ENCODER_FAMILIES", "software", "AXIS_ADMIN_USERNAME", "root",
-			"AXIS_ADMIN_PASSWORD", "made-up-password-for-tests", NULL
-		};
-
-		axisd = axis_test_process_spawn(argv, env);
-	}
-	line = g_strdup_printf("listening on 0.0.0.0:%s", port);
-	if (!axis_test_worker_wait_log(axisd, line, LONG_WAIT_MS) ||
-	    !axis_test_worker_wait_log(axisd, "audit: worker " AXIS_WORKER_BUILT_IN_NAME " registered from 127.0.0.1",
-	                               LONG_WAIT_MS))
-		g_error("axisd's own worker did not register; its log:\n%s", axis_test_worker_get_log(axisd));
-	started = strstr(axis_test_worker_get_log(axisd), "this server's worker: started (process ");
-	g_assert_nonnull(started);
-	child = (GPid)atoi(started + strlen("this server's worker: started (process "));
-	g_assert_cmpint(child, >, 0);
-	g_assert_true(axis_test_process_alive(child));
+	child = rd.child;
 
 	/* The command line: the program alone. */
 	path = g_strdup_printf("/proc/%d/cmdline", (gint)child);
@@ -1447,24 +2122,112 @@ test_token_hidden(void)
 	/* Every token-shaped word anywhere works as nothing. */
 	collect_tokens(cmdline, cmdline_length, found);
 	collect_tokens(environ, environ_length, found);
-	collect_tokens(axis_test_worker_get_log(axisd), strlen(axis_test_worker_get_log(axisd)), found);
-	collect_tree(data_dir, found);
+	collect_tokens(axis_test_worker_get_log(rd.axisd), strlen(axis_test_worker_get_log(rd.axisd)), found);
+	collect_tree(rd.data_dir, found);
 	session = soup_session_new_with_options("timeout", 10u, NULL);
 	g_test_message("%u token-shaped words to try", g_hash_table_size(found));
 	g_assert_cmpuint(g_hash_table_size(found), <, 8);
 	g_hash_table_iter_init(&iter, found);
 	while (g_hash_table_iter_next(&iter, &word, NULL))
-		g_assert_cmpuint(claim_status(session, url, word), ==, 401);
+		g_assert_cmpuint(claim_status(session, rd.url, word), ==, 401);
 
 	/* Stopped: its worker first, and gone. */
-	axis_test_worker_signal(axisd, SIGTERM);
-	g_assert_true(axis_test_worker_wait_exit(axisd, LONG_WAIT_MS));
-	g_assert_cmpint(axis_test_worker_get_status(axisd), ==, 0);
+	axis_test_worker_signal(rd.axisd, SIGTERM);
+	g_assert_true(axis_test_worker_wait_exit(rd.axisd, LONG_WAIT_MS));
+	g_assert_cmpint(axis_test_worker_get_status(rd.axisd), ==, 0);
 	g_assert_false(axis_test_process_alive(child));
-	assert_contains(axis_test_worker_get_log(axisd), "this server's worker: told to stop (Axis stops)");
-	axis_test_worker_free(axisd);
-	axis_test_db_free(db);
-	axis_test_storage_dir_free(g_steal_pointer(&dir));
+	assert_contains(axis_test_worker_get_log(rd.axisd), "this server's worker: told to stop (Axis stops)");
+	real_daemon_free(&rd);
+}
+
+/* Spec (worker-protocol, deployment): the real axisd stopped while its own
+ * worker holds a job: the worker gives it back unspent while the daemon
+ * still answers it, and the whole stop fits the examples' 45 seconds; pages
+ * are refused while it stops. */
+static void
+test_daemon_stops_mid_job(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *flag = NULL;
+	g_autofree gchar *ffmpeg = NULL;
+	g_autofree gchar *needle = NULL;
+	g_autofree gchar *sql = NULL;
+	g_autofree gchar *state = NULL;
+	const gchar *extra[3];
+	ChildWait wait;
+	RealDaemon rd;
+	gint64 job = 0;
+	gint64 since;
+	gint64 took_ms;
+
+	if (!have_ffmpeg) {
+		g_test_skip("ffmpeg is not installed");
+		return;
+	}
+	flag = g_build_filename(clips, "stand-still-daemon", NULL);
+	ffmpeg = slow_ffmpeg(clips, flag);
+	extra[0] = "AXIS_WORKER_FFMPEG";
+	extra[1] = ffmpeg;
+	extra[2] = NULL;
+	if (!real_daemon_start(&rd, extra))
+		return;
+
+	/* A job held by its own worker, its encoder standing still. */
+	axis_test_storage_write(flag, "");
+	g_assert_true(axis_worker_store_request_measure(rd.pool, AXIS_WORKER_BUILT_IN_NAME, &job, NULL, &error));
+	g_assert_no_error(error);
+	needle = g_strdup_printf("this server's worker: job %" G_GINT64_FORMAT " (worker.capabilities), attempt 1: started",
+		job);
+	if (!axis_test_worker_wait_log(rd.axisd, needle, LONG_WAIT_MS))
+		g_error("its worker did not start the job; the log:\n%s", axis_test_worker_get_log(rd.axisd));
+	wait.parent = rd.child;
+	wait.found = 0;
+	g_assert_true(axis_test_pump_until(child_there, &wait, AXIS_TEST_WAIT_MS));
+
+	since = g_get_monotonic_time();
+	axis_test_worker_signal(rd.axisd, SIGTERM);
+	g_assert_true(axis_test_worker_wait_exit(rd.axisd, LONG_WAIT_MS));
+	took_ms = (g_get_monotonic_time() - since) / 1000;
+	g_test_message("axisd stopped in %" G_GINT64_FORMAT " ms", took_ms);
+	g_assert_cmpint(axis_test_worker_get_status(rd.axisd), ==, 0);
+	g_assert_cmpint(took_ms, <, 40000);
+	/* Given back unspent: heard by the daemon before it stopped. */
+	sql = g_strdup_printf("SELECT state || ' ' || attempts FROM job WHERE id = %" G_GINT64_FORMAT, job);
+	state = axis_test_db_query(rd.db, sql);
+	g_assert_cmpstr(state, ==, "queued 0");
+	g_assert_false(axis_test_process_alive(rd.child));
+	g_assert_true(axis_test_pump_until(gone, GINT_TO_POINTER(wait.found), AXIS_TEST_WAIT_MS));
+	assert_contains(axis_test_worker_get_log(rd.axisd), "this server's worker: told to stop (Axis stops)");
+	(void)g_unlink(flag);
+	real_daemon_free(&rd);
+}
+
+/* Spec (worker-protocol): its own worker runs in a group of its own, first
+ * for the kernel when memory runs out, and does not outlive axisd: axisd
+ * killed (SIGKILL, no say), the worker gets its parent-death signal and
+ * exits. */
+static void
+test_parent_death(void)
+{
+	RealDaemon rd;
+
+	if (!have_ffmpeg) {
+		g_test_skip("ffmpeg is not installed");
+		return;
+	}
+	if (!real_daemon_start(&rd, NULL))
+		return;
+	g_assert_cmpint(pgid_of(rd.child), ==, rd.child);
+	g_assert_cmpint(pgid_of(rd.child), !=, pgid_of(axis_test_worker_get_pid(rd.axisd)));
+	g_assert_cmpint(oom_adj_of(rd.child), ==, 1000);
+	g_assert_cmpint(oom_adj_of(axis_test_worker_get_pid(rd.axisd)), <, 1000);
+	g_assert_cmpint(nice_of(rd.child), ==, 19);
+
+	axis_test_worker_signal(rd.axisd, SIGKILL);
+	g_assert_true(axis_test_worker_wait_exit(rd.axisd, LONG_WAIT_MS));
+	if (!axis_test_pump_until(gone, GINT_TO_POINTER(rd.child), LONG_WAIT_MS))
+		g_error("this server's worker outlived axisd");
+	real_daemon_free(&rd);
 }
 
 /* ── The deployment gives it ────────────────────────────────────── */
@@ -1522,9 +2285,10 @@ test_url(void)
 	} cases[] = {
 		{ "0.0.0.0", "http://127.0.0.1:7800" },
 		{ "127.0.0.1", "http://127.0.0.1:7800" },
-		{ "127.0.0.5", "http://127.0.0.1:7800" },
+		{ "127.0.0.5", "http://127.0.0.5:7800" },
 		{ "::", "http://[::1]:7800" },
 		{ "::1", "http://[::1]:7800" },
+		{ "[::1]", "http://[::1]:7800" },
 		{ "localhost", "http://localhost:7800" },
 		{ "192.0.2.10", NULL },
 	};
@@ -1557,16 +2321,24 @@ main(int argc, char **argv)
 #define ADD_API(name, func) g_test_add("/worker/builtin/" name, ApiFixture, NULL, api_setup, func, api_teardown)
 	g_test_add_func("/worker/builtin/url", test_url);
 	g_test_add_func("/worker/builtin/given", test_given);
+	g_test_add_func("/worker/builtin/cgroup-cpus", test_cgroup_cpus);
 	ADD("converts", test_converts);
 	ADD("off-by-setting", test_off_by_setting);
 	ADD("worker-only", test_worker_only);
+	ADD("held", test_held);
 	ADD("restart-backoff", test_restart_backoff);
+	ADD("paused-kept", test_paused_kept);
+	ADD("disk-added", test_disk_added);
+	ADD("register-overdue", test_register_overdue);
+	ADD("kill-after-wait", test_kill_after_wait);
 	ADD("missing", test_missing);
 	ADD("page", test_page);
 	ADD_API("loopback-only", test_loopback_only);
 	ADD_API("preference", test_preference);
 	ADD_API("token-fd", test_token_fd);
 	g_test_add_func("/worker/builtin/token-hidden", test_token_hidden);
+	g_test_add_func("/worker/builtin/daemon-stops-mid-job", test_daemon_stops_mid_job);
+	g_test_add_func("/worker/builtin/parent-death", test_parent_death);
 	status = g_test_run();
 	axis_test_worker_cleanup();
 	if (clips != NULL)
