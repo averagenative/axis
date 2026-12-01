@@ -522,6 +522,14 @@ axis_storage_get_pool(AxisStorage *self)
 	return self->pool;
 }
 
+AxisSettings *
+axis_storage_get_settings(AxisStorage *self)
+{
+	g_return_val_if_fail(self != NULL, NULL);
+
+	return self->settings;
+}
+
 AxisStorage *
 axis_storage_new(
 	AxisDbPool   *pool,

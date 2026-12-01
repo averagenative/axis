@@ -1926,6 +1926,13 @@ li > .conversion-progress {
 	color: var(--text-muted);
 }
 
+/* A disk's space in the list and on its page: the words over the
+ * dashboard's bar of how full it is. */
+.volume-space .space-bar {
+	margin-top: 0.25rem;
+	max-width: 24rem;
+}
+
 .volume-table code {
 	overflow-wrap: anywhere;
 }
