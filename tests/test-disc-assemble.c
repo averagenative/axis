@@ -22,6 +22,7 @@
 
 #include "axis-test-dvd.h"
 #include "axis-test-storage.h"
+#include "api/axis-worker-proto.h"
 #include "disc/axis-disc-assemble.h"
 
 /* The tools by their paths (the runner searches for nothing). */
@@ -271,6 +272,147 @@ test_judge_figures(void)
 	g_assert_false(axis_disc_judge(plan, evidence, &checks));
 	g_assert_nonnull(strstr(((AxisDiscCheck *)g_ptr_array_index(checks, 0))->text, "was not found"));
 }
+
+/* ── The worker protocol's disc.assemble ────────────────────────── */
+
+static gchar *
+replace_once(
+	const gchar *text,
+	const gchar *from,
+	const gchar *to
+){
+	const gchar *at = strstr(text, from);
+
+	g_assert_nonnull(at);
+	return g_strdup_printf("%.*s%s%s", (gint)(at - text), text, to, at + strlen(from));
+}
+
+/* A description and a result written, read back the same, and what the
+ * readers refuse: a part named to climb out, an output not Axis's, a plan
+ * whose cells are outside its parts, evidence that does not agree with
+ * itself. */
+static void
+test_proto(void)
+{
+	g_autoptr(AxisDiscWork) work = g_new0(AxisDiscWork, 1);
+	g_autoptr(AxisWorkerJob) parsed = NULL;
+	g_autoptr(AxisWorkerComplete) back = NULL;
+	g_autofree gchar *claimed = NULL;
+	g_autofree gchar *completed = NULL;
+	g_autofree gchar *problem = NULL;
+	g_autofree gchar *bad = NULL;
+	AxisWorkerJob job;
+	AxisWorkerComplete complete;
+	AxisDiscResult result;
+	AxisDiscEvidence *evidence;
+
+	work->volume = g_strdup("7a3c9a1e-5b2d-4c8e-9f10-2b3c4d5e6f70");
+	work->root = g_strdup("downloads/Hearth.1995.PAL.DVDR-GRP");
+	work->folder = g_strdup("VIDEO_TS");
+	work->output = g_strdup("disc-12-1.tmp");
+	work->plan = plan_by_hand();
+	g_assert_true(axis_disc_work_check(work, &problem));
+	memset(&job, 0, sizeof(job));
+	job.id = 41;
+	job.kind = (gchar *)AXIS_WORKER_KIND_DISC;
+	job.lease_token = (gchar *)"5f0c6a7e-1d2b-4c3d-8e9f-0a1b2c3d4e5f";
+	job.lease_ms = 2000;
+	job.heartbeat_ms = 500;
+	job.attempt = 1;
+	job.disc = work;
+	claimed = axis_worker_claimed_to_json(&job, NULL);
+	g_test_message("claimed: %s", claimed);
+	g_assert_true(axis_worker_claimed_parse(claimed, strlen(claimed), &parsed, NULL, &problem));
+	g_assert_nonnull(parsed->disc);
+	g_assert_cmpstr(parsed->disc->folder, ==, "VIDEO_TS");
+	g_assert_cmpuint(parsed->disc->plan->title, ==, 2);
+	g_assert_cmpuint(parsed->disc->plan->ranges->len, ==, 1);
+	g_assert_cmpuint(parsed->disc->plan->audio->len, ==, 2);
+	g_assert_cmpstr(g_array_index(parsed->disc->plan->subtitles, AxisDiscStream, 0).language, ==, "ger");
+	g_assert_cmpstr(((AxisDiscPart *)g_ptr_array_index(parsed->disc->plan->parts, 1))->name, ==, "VTS_01_2.VOB");
+
+#define REFUSED_CLAIM(from, to) do { \
+		g_autofree gchar *text = replace_once(claimed, from, to); \
+		AxisWorkerJob *refused_job = NULL; \
+		gchar *why = NULL; \
+		g_assert_false(axis_worker_claimed_parse(text, strlen(text), &refused_job, NULL, &why)); \
+		g_assert_null(refused_job); \
+		g_assert_nonnull(why); \
+		g_free(why); \
+	} while (0)
+	REFUSED_CLAIM("\"VTS_01_2.VOB\"", "\"../../etc/x\"");
+	REFUSED_CLAIM("\"VTS_01_2.VOB\"", "\"VTS_01_1.VOB\"");
+	REFUSED_CLAIM("\"disc-12-1.tmp\"", "\"12-1.tmp\"");
+	REFUSED_CLAIM("\"folder\":\"VIDEO_TS\"", "\"folder\":\"../VIDEO_TS\"");
+	REFUSED_CLAIM("\"last\":149", "\"last\":400");
+	REFUSED_CLAIM("\"language\":\"ger\"", "\"language\":\"germany\"");
+	REFUSED_CLAIM("\"title\":2", "\"title\":0");
+#undef REFUSED_CLAIM
+
+	evidence = axis_disc_evidence_new();
+	evidence->method = AXIS_DISC_METHOD_CELLS;
+	evidence->fell_back = TRUE;
+	evidence->dvdvideo.status = AXIS_PROBE_RUN_SIGNALLED;
+	evidence->dvdvideo.code = 11;
+	evidence->assemble.status = AXIS_PROBE_RUN_OK;
+	evidence->output_size = 300000;
+	evidence->probed = TRUE;
+	evidence->probe.status = AXIS_PROBE_RUN_OK;
+	evidence->duration_ms = 6040;
+	evidence->chapters = 2;
+	evidence->decoded = TRUE;
+	evidence->decode.status = AXIS_PROBE_RUN_OK;
+	axis_disc_evidence_add_stream(evidence, 'v', "mpeg2video", NULL, 720, 576);
+	axis_disc_evidence_add_stream(evidence, 'a', "ac3", "eng", 0, 0);
+	memset(&result, 0, sizeof(result));
+	result.output = (gchar *)"disc-12-1.tmp";
+	result.output_size = 300000;
+	result.evidence = evidence;
+	memset(&complete, 0, sizeof(complete));
+	complete.job = 41;
+	complete.lease_token = (gchar *)"5f0c6a7e-1d2b-4c3d-8e9f-0a1b2c3d4e5f";
+	complete.kind = (gchar *)AXIS_WORKER_KIND_DISC;
+	complete.disc = &result;
+	completed = axis_worker_complete_to_json(&complete);
+	g_test_message("complete: %s", completed);
+	back = axis_worker_complete_parse(completed, strlen(completed), &problem);
+	g_assert_nonnull(back);
+	g_assert_nonnull(back->disc);
+	g_assert_true(back->disc->evidence->fell_back);
+	g_assert_cmpint(back->disc->evidence->dvdvideo.status, ==, AXIS_PROBE_RUN_SIGNALLED);
+	g_assert_cmpuint(back->disc->evidence->streams->len, ==, 2);
+	g_assert_cmpint(back->disc->evidence->duration_ms, ==, 6040);
+
+#define REFUSED_COMPLETE(from, to) do { \
+		g_autofree gchar *text = replace_once(completed, from, to); \
+		gchar *why = NULL; \
+		AxisWorkerComplete *refused_complete = axis_worker_complete_parse(text, strlen(text), &why); \
+		g_assert_null(refused_complete); \
+		g_assert_nonnull(why); \
+		g_free(why); \
+	} while (0)
+	REFUSED_COMPLETE("\"method\":\"cells\"", "\"method\":\"dvdvideo\"");
+	REFUSED_COMPLETE("\"output_size\":300000,\"evidence\"", "\"output_size\":300001,\"evidence\"");
+	REFUSED_COMPLETE("\"codec\":\"ac3\"", "\"codec\":\"AC-3 <b>\"");
+	REFUSED_COMPLETE("\"kind\":\"a\"", "\"kind\":\"x\"");
+	REFUSED_COMPLETE("\"status\":\"ok\"", "\"status\":\"cancelled\"");
+	REFUSED_COMPLETE("\"output\":\"disc-12-1.tmp\"", "\"output\":\"trial-1.mkv\"");
+#undef REFUSED_COMPLETE
+	axis_disc_evidence_free(evidence);
+
+	/* What the import keeps with a title reads back strictly too. */
+	{
+		g_autoptr(AxisDiscPlan) plan = plan_by_hand();
+		g_autofree gchar *json = axis_disc_plan_to_json(plan);
+		g_autoptr(AxisDiscPlan) again = axis_disc_plan_parse(json, strlen(json), &problem);
+
+		g_assert_nonnull(again);
+		g_assert_cmpuint(again->bytes, ==, plan->bytes);
+		bad = replace_once(json, "\"bytes\":307200", "\"bytes\":307201");
+		g_assert_null(axis_disc_plan_parse(bad, strlen(bad), NULL));
+	}
+}
+
 
 /* ── With ffmpeg ────────────────────────────────────────────────── */
 
@@ -591,6 +733,7 @@ main(
 	g_test_add_func("/disc-assemble/argv", test_argv);
 	g_test_add_func("/disc-assemble/plan-check", test_plan_check);
 	g_test_add_func("/disc-assemble/judge-figures", test_judge_figures);
+	g_test_add_func("/disc-assemble/proto", test_proto);
 	g_test_add_func("/disc-assemble/cells", test_cells);
 	g_test_add_func("/disc-assemble/cells/second-title", test_cells_second_title);
 	g_test_add_func("/disc-assemble/cells/wrong-length", test_cells_wrong_length);
