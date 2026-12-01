@@ -143,11 +143,22 @@ movie_choice(const AxisImportAssignFile *file)
 }
 
 static HtmxNode *
-file_cell(const AxisImportAssignFile *file)
-{
+file_cell(
+	AxisWebImports             *self,
+	HtmxRequest                *request,
+	const AxisImportAssignment *a,
+	const AxisImportAssignFile *file
+){
 	HtmxTd *cell = htmx_td_new();
+	/* The review is refused for an imported import whose files are not left
+	 * where they were, and then lists no file: a file listed here is one the
+	 * import left. */
+	HtmxNode *play = axis_web_imports_play_link(self, request, a->import_id, file->position, a->state, TRUE,
+		"video", file->path);
 
 	ADD(cell, axis_web_browser_name_node(file->path));
+	if (play != NULL)
+		ADD(cell, play);
 	if (file->read != NULL) {
 		g_autofree gchar *says = g_strdup_printf("Axis reads its name as %s.", file->read);
 
@@ -167,6 +178,7 @@ file_cell(const AxisImportAssignFile *file)
 /* The form: every video file, and what the person says it is. */
 static HtmxNode *
 choose_card(
+	AxisWebImports             *self,
 	HtmxRequest                *request,
 	const AxisImportAssignment *a
 ){
@@ -198,7 +210,7 @@ choose_card(
 		HtmxTr *row = htmx_tr_new();
 		HtmxTd *what = htmx_td_new();
 
-		ADD(row, file_cell(file));
+		ADD(row, file_cell(self, request, a, file));
 		ADD(row, htmx_td_new_with_text(size));
 		ADD(row, htmx_td_new_with_text(runs));
 		if (file->imported) {
@@ -379,7 +391,7 @@ assign_done(
 	if (confirm)
 		ADD(content, confirm_card(request, a));
 	else
-		ADD(content, choose_card(request, a));
+		ADD(content, choose_card(self, request, a));
 	ADD(content, axis_web_browser_link(back, "Back to the import"));
 	response = axis_web_page_respond(request, title, HTMX_NODE(content));
 	if (status != 200)

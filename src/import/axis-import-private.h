@@ -324,6 +324,35 @@ axis_import_open_found(
 	GError                **error
 );
 
+/**
+ * AxisImportOpenWhy:
+ * @AXIS_IMPORT_OPEN_CHANGED: something is there, but not the file found
+ * @AXIS_IMPORT_OPEN_GONE: nothing is there
+ * @AXIS_IMPORT_OPEN_LINK: a symbolic link, another filesystem, or something
+ *   that is not a regular file or a folder is in the way
+ */
+typedef enum
+{
+	AXIS_IMPORT_OPEN_CHANGED,
+	AXIS_IMPORT_OPEN_GONE,
+	AXIS_IMPORT_OPEN_LINK
+} AxisImportOpenWhy;
+
+/* As axis_import_open_found(), saying in *@why (nullable) which it was when
+ * it fails with %AXIS_STORAGE_ERROR_NOT_CONTAINED.  The file is opened with
+ * O_RDONLY | O_NOFOLLOW | O_CLOEXEC (and O_NOATIME when the process may),
+ * every folder of its path with O_NOFOLLOW | O_DIRECTORY. */
+gboolean
+axis_import_open_found_why(
+	AxisVolumeGuard        *guard,
+	const gchar            *source_path,
+	const AxisImportFound  *found,
+	gint                   *dir,
+	gint                   *fd,
+	AxisImportOpenWhy      *why,
+	GError                **error
+);
+
 /* Probes every video file found (at most AXIS_IMPORT_MAX_PROBES) that is
  * not in a folder left out.  %FALSE with %AXIS_PROBE_ERROR_TOOL when ffprobe
  * is not there; a file the tool cannot read is a result. */

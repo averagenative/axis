@@ -295,6 +295,33 @@ assert_note(
 	g_free(note);
 }
 
+/* An import's file has no link for a media player: the note says to open
+ * the file in a player instead, and never mentions a link. */
+static void
+test_playable_note_no_link(void)
+{
+	AxisPreviewMedia media;
+	g_autofree gchar *note = NULL;
+
+	memset(&media, 0, sizeof(media));
+	media.known = TRUE;
+	media.name = "Some.Show.S01E01.1080p.x265.mkv";
+	media.has_video = TRUE;
+	media.video_codec = "hevc";
+	media.no_link = TRUE;
+	note = axis_preview_playable_note(&media);
+	g_assert_nonnull(note);
+	g_assert_nonnull(strstr(note, "Most browsers cannot play HEVC in Matroska."));
+	g_assert_nonnull(strstr(note, "Open the file in a media player, such as VLC or mpv, from where it is on the disk."));
+	g_assert_null(strstr(note, "link"));
+	g_free(note);
+	media.video_codec = "h264";
+	note = axis_preview_playable_note(&media);
+	g_assert_nonnull(note);
+	g_assert_nonnull(strstr(note, "open the file in a media player"));
+	g_assert_null(strstr(note, "link"));
+}
+
 static void
 test_playable_note(void)
 {
@@ -356,6 +383,7 @@ main(int argc, char **argv)
 	g_test_add_func("/web/preview/link-text", test_link_text);
 	g_test_add_func("/web/preview/content-type", test_content_type);
 	g_test_add_func("/web/preview/playable-note", test_playable_note);
+	g_test_add_func("/web/preview/playable-note-no-link", test_playable_note_no_link);
 
 	return g_test_run();
 }

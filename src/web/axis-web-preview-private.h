@@ -18,6 +18,7 @@ struct _AxisWebPreview
 	AxisStorage     *storage;
 	AxisProbe       *probe;
 	AxisConversions *conversions;	/* nullable */
+	AxisImport      *import;	/* nullable: the files of imports */
 	guint8           key[AXIS_WEB_PREVIEW_KEY_BYTES];	/* signs the links; this process's only */
 	guint            max_streams;
 	gsize            chunk_bytes;

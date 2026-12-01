@@ -107,9 +107,25 @@ axis_web_preview_unref(AxisWebPreview *self)
 	sodium_memzero(self->key, sizeof(self->key));
 	if (self->conversions != NULL)
 		axis_conversions_unref(self->conversions);
+	if (self->import != NULL)
+		axis_import_unref(self->import);
 	axis_probe_unref(self->probe);
 	axis_storage_unref(self->storage);
 	g_free(self);
+}
+
+void
+axis_web_preview_set_import(
+	AxisWebPreview *self,
+	AxisImport     *import
+){
+	g_return_if_fail(self != NULL);
+
+	if (import != NULL)
+		axis_import_ref(import);
+	if (self->import != NULL)
+		axis_import_unref(self->import);
+	self->import = import;
 }
 
 gint64
@@ -482,6 +498,7 @@ typedef struct
 	HtmxResponse   *deferred;	/* owned reference */
 	gboolean        trial;
 	gint64          id;
+	gint            position;	/* >= 0: the file at this position of the import @id */
 	gint64          until;		/* a link's end; 0 when asked for by an administrator */
 	/* What the thread found. */
 	gint            fd;
@@ -490,6 +507,7 @@ typedef struct
 	guint           status;		/* a refusal's, when fd < 0 */
 	const gchar    *heading;
 	const gchar    *message;
+	gchar          *message_owned;	/* what @message points at, when it is not static */
 	gboolean        retry;
 	GError         *error;		/* an unexpected failure */
 } Open;
@@ -500,6 +518,7 @@ open_free(Open *open)
 	if (open->fd >= 0)
 		close(open->fd);
 	g_clear_error(&open->error);
+	g_free(open->message_owned);
 	g_object_unref(open->deferred);
 	g_object_unref(open->request);
 	axis_web_preview_unref(open->owner);
@@ -640,6 +659,49 @@ open_trial(Open *open)
 		"mov,mp4,m4a,3gp,3g2,mj2" : "matroska,webm", trial->trial_name, g_strcmp0(trial->kind, "video") == 0);
 }
 
+/* A file an import lists: opened by the import module, as the import opens
+ * it, and answered like any other. */
+static void
+open_import_file(Open *open)
+{
+	AxisWebPreview *self = open->owner;
+	g_autoptr(AxisImportPlayInfo) info = NULL;
+	g_autoptr(GError) error = NULL;
+	gint fd = -1;
+
+	if (self->import == NULL) {
+		refuse(open, 404, "Not found", "There is nothing at this address.");
+		return;
+	}
+	if (!axis_import_play_open(self->import, open->id, open->position, TRUE, &info, &fd, &open->st, &error)) {
+		open->error = g_steal_pointer(&error);
+		return;
+	}
+	switch (info->status) {
+	case AXIS_IMPORT_PLAY_OK:
+		open->fd = fd;
+		open->content_type = axis_preview_content_type(NULL, info->name, TRUE);
+		return;
+	case AXIS_IMPORT_PLAY_NO_SUCH:
+		refuse(open, 404, "Not found", "There is no such file in this import.");
+		return;
+	case AXIS_IMPORT_PLAY_GONE:
+		refuse(open, 404, GONE_HEADING, "");
+		break;
+	case AXIS_IMPORT_PLAY_CHANGED:
+		refuse(open, 409, "The file has changed", "");
+		break;
+	case AXIS_IMPORT_PLAY_AWAY:
+		refuse(open, 503, AWAY_HEADING, "");
+		break;
+	default:
+		refuse(open, 403, NOT_PLAYED, "");
+		break;
+	}
+	open->message_owned = g_strdup(info->message != NULL ? info->message : "Axis does not play this file.");
+	open->message = open->message_owned;
+}
+
 gboolean
 axis_web_preview_qualifies(
 	AxisWebPreview *self,
@@ -680,7 +742,9 @@ open_thread(
 ){
 	Open *open = task_data;
 
-	if (open->trial)
+	if (open->position >= 0)
+		open_import_file(open);
+	else if (open->trial)
 		open_trial(open);
 	else
 		open_file(open);
@@ -796,8 +860,8 @@ open_done(
 			"Axis could not complete the request. Try again; if it fails again, the reason is in the Axis log.");
 
 		give_back(self, open->until != 0);
-		g_warning("preview: %s %" G_GINT64_FORMAT " could not be played: %s", open->trial ? "trial" : "file",
-			open->id, open->error->message);
+		g_warning("preview: %s %" G_GINT64_FORMAT " could not be played: %s", open->position >= 0 ? "import" :
+			open->trial ? "trial" : "file", open->id, open->error->message);
 		htmx_response_complete(open->deferred, failed);
 	} else if (open->fd < 0) {
 		g_autoptr(HtmxResponse) refused = refusal(open->request, open->status, open->heading, open->message,
@@ -831,11 +895,12 @@ link_places(AxisWebPreview *self)
 /* Takes a place under the cap and opens the file on a thread; @until is a
  * link's end, or 0 when an administrator asked. */
 static HtmxResponse *
-serve(
+serve_at(
 	AxisWebPreview *self,
 	HtmxRequest    *request,
 	gboolean        trial,
 	gint64          id,
+	gint            position,
 	gint64          until
 ){
 	g_autoptr(GTask) task = NULL;
@@ -854,6 +919,7 @@ serve(
 	open->deferred = htmx_response_new_deferred();
 	open->trial = trial;
 	open->id = id;
+	open->position = position;
 	open->until = until;
 	open->fd = -1;
 	self->busy++;
@@ -865,6 +931,18 @@ serve(
 	g_task_set_task_data(task, open, NULL);
 	g_task_run_in_thread(task, open_thread);
 	return g_object_ref(open->deferred);
+}
+
+/* A library file or a trial: no position. */
+static HtmxResponse *
+serve(
+	AxisWebPreview *self,
+	HtmxRequest    *request,
+	gboolean        trial,
+	gint64          id,
+	gint64          until
+){
+	return serve_at(self, request, trial, id, -1, until);
 }
 
 /* ── Routes ─────────────────────────────────────────────────────── */
@@ -893,6 +971,41 @@ handle_trial(
 	if (id <= 0)
 		return not_found(request);
 	return serve(user_data, request, TRUE, id, 0);
+}
+
+gboolean
+axis_web_preview_param_position(
+	GHashTable *params,
+	gint       *position
+){
+	const gchar *text = params != NULL ? g_hash_table_lookup(params, "position") : NULL;
+	gint value = 0;
+	const gchar *p;
+
+	if (text == NULL || text[0] == '\0' || strlen(text) > 6 || (text[0] == '0' && text[1] != '\0'))
+		return FALSE;
+	for (p = text; *p != '\0'; p++) {
+		if (*p < '0' || *p > '9')
+			return FALSE;
+		value = value * 10 + (*p - '0');
+	}
+	*position = value;
+	return TRUE;
+}
+
+/* A file an import lists, by the import's number and the file's position. */
+static HtmxResponse *
+handle_import_file(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	gint64 id = axis_web_storage_param_id(params);
+	gint position = 0;
+
+	if (id <= 0 || !axis_web_preview_param_position(params, &position))
+		return not_found(request);
+	return serve_at(user_data, request, FALSE, id, position, 0);
 }
 
 /* A link for a media player: its signature first, then its end, then the
@@ -991,6 +1104,17 @@ axis_web_preview_register_files(
 		handle_make_file_link, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, AXIS_WEB_PREVIEW_LINK_PREFIX "file/:token", AXIS_WEB_ROUTE_PUBLIC,
 		handle_file_link, self);
+}
+
+void
+axis_web_preview_register_imports(
+	AxisWebPreview *self,
+	AxisWeb        *web
+){
+	g_return_if_fail(self != NULL);
+
+	axis_web_route_full(web, HTMX_METHOD_GET, "/imports/:id/files/:position/stream", AXIS_WEB_ROUTE_ADMIN,
+		handle_import_file, self);
 }
 
 void

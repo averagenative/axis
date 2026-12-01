@@ -25,11 +25,14 @@
 #include <htmx-glib.h>
 #include <libsoup/soup.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 #include <unistd.h>
 
 #include "axis-test-case.h"
 #include "axis-test-db.h"
 #include "axis-test-download.h"
+#include "axis-test-jobs.h"
 #include "axis-test-library.h"
 #include "axis-test-meta-fixture.h"
 #include "axis-test-storage.h"
@@ -54,6 +57,7 @@
 #include "web/axis-web-downloads.h"
 #include "web/axis-web-hub.h"
 #include "web/axis-web-imports.h"
+#include "web/axis-web-preview.h"
 #include "web/axis-web-storage.h"
 #include "web/axis-web-indexers.h"
 #include "web/axis-web-meta.h"
@@ -66,6 +70,7 @@
 /* (by-hand) An episode of Harbour Lights (45 minutes), and two of them. */
 #define EPISODE_LINE "AXISFAKE duration=2700 width=1920 height=1080 vcodec=h264 acodec=eac3 channels=6"
 #define DOUBLE_LINE  "AXISFAKE duration=5400 width=1920 height=1080 vcodec=h264 acodec=eac3 channels=6"
+#define PLAY_MAX_STREAMS 3
 /* 2026-11-14 12:00:00 UTC: the TV module's clock. */
 #define NOW_US       ((gint64)1794657600 * G_USEC_PER_SEC)
 
@@ -99,6 +104,7 @@ typedef struct
 	AxisProbe            *probe;
 	AxisImport           *import;
 	AxisWebImports       *imports_ui;
+	AxisWebPreview       *preview;	/* (play) plays the files of imports, and the library's */
 	gchar                *tool[3];
 	AxisWebHub           *hub;
 	AxisWebStorage       *storage_ui;
@@ -195,6 +201,16 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	axis_tv_set_import(fx->tv, fx->import);
 	axis_tv_set_clock(fx->tv, NOW_US);
 	fx->imports_ui = axis_web_imports_new(fx->import, fx->settings);
+	{
+		AxisWebPreviewOptions options;
+
+		memset(&options, 0, sizeof(options));
+		options.max_streams = PLAY_MAX_STREAMS;
+		options.chunk_bytes = 16 * 1024;
+		options.stall_ms = 60000;
+		fx->preview = axis_web_preview_new(fx->t->storage, fx->probe, NULL, &options);
+		axis_web_imports_set_preview(fx->imports_ui, fx->preview);
+	}
 	fx->hub = axis_web_hub_new(NULL);
 	fx->storage_ui = axis_web_storage_new(fx->t->storage, fx->hub);
 
@@ -231,6 +247,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_no_error(error);
 	fx->web = axis_web_new(fx->server, fx->registry, fx->auth);
 	axis_web_hub_install(fx->hub, fx->web, fx->auth);
+	/* The library's own players, for the test that they share the cap. */
+	axis_web_preview_register_files(fx->preview, fx->web);
 	g_assert_true(htmx_server_start(fx->server, &error));
 	g_assert_true(axis_module_registry_start_all(fx->registry, &error));
 	g_assert_no_error(error);
@@ -285,6 +303,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_web_indexers_stop(fx->indexers_ui);
 	axis_web_quality_stop(fx->quality_ui);
 	axis_web_imports_stop(fx->imports_ui);
+	axis_web_preview_stop(fx->preview);
 	axis_module_registry_stop_all(fx->registry);
 	axis_web_storage_stop(fx->storage_ui);
 	axis_web_settings_stop(fx->web_settings);
@@ -300,6 +319,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	g_object_unref(fx->server);
 	axis_module_registry_free(fx->registry);
 	axis_web_imports_free(fx->imports_ui);
+	axis_web_preview_unref(fx->preview);
 	axis_movies_unref(fx->movies);
 	axis_tv_unref(fx->tv);
 	axis_import_unref(fx->import);
@@ -4236,6 +4256,543 @@ test_anyway_for_a_series(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 	assert_import_page(fx, g_ascii_strtoll(may_not, NULL, 10), "Ways to resolve this import", "Import anyway");
 }
 
+/* ── Playing a file of a download ───────────────────────────────── */
+
+#define ROKAN_RELEASE "Rokan.1998.1080p.BluRay.x264-GRP"
+#define ROKAN_FILE    "Rokan.1998.1080p.BluRay.x264-GRP.mkv"
+
+/* The position of the file of @import whose name starts with @prefix. */
+static gint
+position_of(
+	Fixture     *fx,
+	gint64       import_id,
+	const gchar *prefix
+){
+	return (gint)qi(fx, "SELECT position FROM import_file WHERE import_id = %" G_GINT64_FORMAT " AND path LIKE '%s%%'",
+		import_id, prefix);
+}
+
+static gchar *
+play_page(
+	gint64 import_id,
+	gint   position
+){
+	return g_strdup_printf("/imports/%" G_GINT64_FORMAT "/files/%d/play", import_id, position);
+}
+
+static gchar *
+play_stream(
+	gint64 import_id,
+	gint   position
+){
+	return g_strdup_printf("/imports/%" G_GINT64_FORMAT "/files/%d/stream", import_id, position);
+}
+
+static gchar *
+rokan_path(Fixture *fx)
+{
+	return g_build_filename(fx->downloads, ROKAN_RELEASE, ROKAN_FILE, NULL);
+}
+
+/* Scenarios (preview-import-files): the Play link on a blocked import's
+ * video files and not on its other files; not for a viewer; not for an
+ * import whose files are gone from where they were. */
+static void
+test_play_link(Fixture *fx, gconstpointer data)
+{
+	Scene s = scene(fx);
+	g_autofree gchar *page = g_strdup_printf("/imports/%" G_GINT64_FORMAT, s.rokan_import);
+	g_autofree gchar *hearth = g_strdup_printf("/imports/%" G_GINT64_FORMAT, s.hearth_import);
+	g_autofree gchar *colliery = g_strdup_printf("/imports/%" G_GINT64_FORMAT, s.colliery_import);
+	g_autofree gchar *first = play_page(s.rokan_import, position_of(fx, s.rokan_import, ROKAN_FILE));
+	g_autofree gchar *second = play_page(s.rokan_import, position_of(fx, s.rokan_import, "Rokan.1998.Directors"));
+	g_autofree gchar *subtitle = play_page(s.hearth_import, position_of(fx, s.hearth_import,
+		"Hearth.1995.1080p.BluRay.x264-GRP.en.srt"));
+	gint sample_position = position_of(fx, s.hearth_import, "Hearth.1995.1080p.BluRay.x264-GRP-sample");
+	g_autofree gchar *sample = play_page(s.hearth_import, sample_position);
+	AxisTestReply reply;
+
+	/* Blocked: both films, a link each. */
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	assert_contains(reply.body, first);
+	assert_contains(reply.body, second);
+	save_page("import-play-link.html", reply.body);
+	axis_test_reply_clear(&reply);
+	/* Waiting (its probe is to be tried again): the file is there. */
+	reply = get_as(fx, fx->admin, colliery);
+	assert_contains(reply.body, "/files/0/play");
+	axis_test_reply_clear(&reply);
+	/* Not for someone who may not play. */
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "/files/");
+	axis_test_reply_clear(&reply);
+
+	/* Imported: its files are left where they were (a torrent left seeding),
+	 * so its video files, but not its subtitle, have the link; once the
+	 * download is removed with its files, none does. */
+	reply = get_as(fx, fx->admin, hearth);
+	assert_contains(reply.body, sample);
+	assert_lacks(reply.body, subtitle);
+	axis_test_reply_clear(&reply);
+	exec(fx, "UPDATE import SET client_removal = 'done', folder_removal = 'done' WHERE id = %" G_GINT64_FORMAT,
+		s.hearth_import);
+	reply = get_as(fx, fx->admin, hearth);
+	assert_lacks(reply.body, sample);
+	axis_test_reply_clear(&reply);
+	/* The player page refuses it too, and its stream. */
+	reply = get_as(fx, fx->admin, sample);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "not left where they were");
+	assert_lacks(reply.body, "<video");
+	axis_test_reply_clear(&reply);
+	{
+		g_autofree gchar *stream = play_stream(s.hearth_import, sample_position);
+
+		reply = get_as(fx, fx->admin, stream);
+		g_assert_cmpuint(reply.status, ==, 403);
+		axis_test_reply_clear(&reply);
+	}
+	/* A file that is not a video is not played, whatever the address says. */
+	{
+		g_autofree gchar *stream = play_stream(s.hearth_import, position_of(fx, s.hearth_import,
+			"Hearth.1995.1080p.BluRay.x264-GRP.en.srt"));
+
+		exec(fx, "UPDATE import SET client_removal = NULL, folder_removal = NULL WHERE id = %" G_GINT64_FORMAT,
+			s.hearth_import);
+		reply = get_as(fx, fx->admin, stream);
+		g_assert_cmpuint(reply.status, ==, 403);
+		assert_contains(reply.body, "not a video file");
+		axis_test_reply_clear(&reply);
+	}
+}
+
+/* A part of a disc has no link, and says why. */
+static void
+test_play_disc(Fixture *fx, gconstpointer data)
+{
+	Scene s = scene(fx);
+	g_autofree gchar *page = g_strdup_printf("/imports/%" G_GINT64_FORMAT, s.rokan_import);
+	gint position = position_of(fx, s.rokan_import, ROKAN_FILE);
+	g_autofree gchar *first = play_page(s.rokan_import, position);
+	AxisTestReply reply;
+
+	exec(fx, "UPDATE import_file SET path = 'VIDEO_TS/VTS_01_1.VOB' WHERE import_id = %" G_GINT64_FORMAT
+		" AND position = %d", s.rokan_import, position);
+	reply = get_as(fx, fx->admin, page);
+	assert_lacks(reply.body, first);
+	assert_contains(reply.body, "part of a disc, which does not play alone");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, first);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "part of a disc");
+	assert_lacks(reply.body, "<video");
+	axis_test_reply_clear(&reply);
+}
+
+/* Scenarios: the stream returns the file's bytes, whole and by range, with
+ * the headers of the library's players; the page names the import, the file
+ * and what was read from it, and links back. */
+static void
+test_play_stream(Fixture *fx, gconstpointer data)
+{
+	Scene s = scene(fx);
+	g_autofree gchar *file = rokan_path(fx);
+	g_autofree gchar *contents = NULL;
+	gsize length = 0;
+	gint position = position_of(fx, s.rokan_import, ROKAN_FILE);
+	g_autofree gchar *stream = play_stream(s.rokan_import, position);
+	g_autofree gchar *page = play_page(s.rokan_import, position);
+	g_autofree gchar *back = g_strdup_printf("/imports/%" G_GINT64_FORMAT, s.rokan_import);
+	const gchar *const range[] = { "Range", "bytes=10-99", NULL };
+	const gchar *const tail[] = { "Range", "bytes=-100", NULL };
+	AxisTestReply reply;
+
+	g_assert_true(g_file_get_contents(file, &contents, &length, NULL));
+
+	/* The page. */
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	save_page("import-play.html", reply.body);
+	assert_contains(reply.body, "Rokan");
+	assert_contains(reply.body, ROKAN_FILE);
+	assert_contains(reply.body, "<video");
+	assert_contains(reply.body, stream);
+	assert_contains(reply.body, "2 h 50 min");
+	assert_contains(reply.body, "1920x800, h264");
+	assert_contains(reply.body, back);
+	assert_contains(reply.body, "Back to the import");
+	axis_test_reply_clear(&reply);
+
+	/* The whole file. */
+	reply = get_as(fx, fx->admin, stream);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(reply.length, ==, length);
+	g_assert_cmpmem(reply.body, reply.length, contents, length);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Accept-Ranges"), ==, "bytes");
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Content-Type"), ==, "video/x-matroska");
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Cache-Control"), ==, "no-store");
+	g_assert_cmpstr(axis_test_reply_header(&reply, "X-Content-Type-Options"), ==, "nosniff");
+	axis_test_reply_clear(&reply);
+	/* A range: exactly those bytes. */
+	reply = axis_test_web_request(fx->session, fx->port, "GET", stream, fx->admin, range, NULL);
+	g_assert_cmpuint(reply.status, ==, 206);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Content-Range"), ==, "bytes 10-99/98304");
+	g_assert_cmpuint(reply.length, ==, 90);
+	g_assert_cmpmem(reply.body, 90, contents + 10, 90);
+	axis_test_reply_clear(&reply);
+	reply = axis_test_web_request(fx->session, fx->port, "GET", stream, fx->admin, tail, NULL);
+	g_assert_cmpuint(reply.status, ==, 206);
+	g_assert_cmpuint(reply.length, ==, 100);
+	g_assert_cmpmem(reply.body, 100, contents + length - 100, 100);
+	axis_test_reply_clear(&reply);
+	/* A head asks for no body and writes nothing. */
+	reply = axis_test_web_request(fx->session, fx->port, "HEAD", stream, fx->admin, NULL, NULL);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	assert_qf(fx, "blocked", "SELECT state FROM import WHERE id = %" G_GINT64_FORMAT, s.rokan_import);
+}
+
+/* Scenarios: who may play; a file of another import, or none. */
+static void
+test_play_who(Fixture *fx, gconstpointer data)
+{
+	Scene s = scene(fx);
+	gint position = position_of(fx, s.rokan_import, ROKAN_FILE);
+	gint second = position_of(fx, s.rokan_import, "Rokan.1998.Directors");
+	g_autofree gchar *stream = play_stream(s.rokan_import, position);
+	g_autofree gchar *page = play_page(s.rokan_import, position);
+	g_autofree gchar *other = play_stream(s.thistle_import, second);
+	g_autofree gchar *none = play_stream(s.rokan_import, 57);
+	g_autofree gchar *nobody = play_stream(s.rokan_import + 1000, 0);
+	g_autofree gchar *own = play_stream(s.thistle_import, 0);
+	AxisTestReply reply;
+
+	/* A viewer: neither the page nor the bytes. */
+	reply = get_as(fx, fx->viewer, stream);
+	g_assert_cmpuint(reply.status, ==, 403);
+	assert_lacks(reply.body, "AXISFAKE");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	/* Nobody logged in: nothing. */
+	reply = get_as(fx, NULL, stream);
+	g_assert_cmpuint(reply.status, !=, 200);
+	assert_lacks(reply.body, "AXISFAKE");
+	axis_test_reply_clear(&reply);
+	/* A post is no way to ask for it. */
+	reply = post_as(fx, fx->admin, page, stream, NULL);
+	g_assert_cmpuint(reply.status, !=, 200);
+	axis_test_reply_clear(&reply);
+
+	/* Thistle's import has one file, at position 0: the Rokan import's
+	 * second file's position is not its, and an import that is not there has
+	 * none. */
+	g_assert_cmpint(second, !=, 0);
+	reply = get_as(fx, fx->admin, other);
+	g_assert_cmpuint(reply.status, ==, 404);
+	assert_lacks(reply.body, "AXISFAKE");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, none);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, nobody);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	/* A path is no address. */
+	reply = get_as(fx, fx->admin, "/imports/1/files/..%2F..%2Fetc%2Fshadow/stream");
+	g_assert_true(reply.status == 400 || reply.status == 404);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/imports/1/files/00/stream");
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	/* Thistle's own file plays, from Thistle's folder. */
+	reply = get_as(fx, fx->admin, own);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(reply.length, >, 0);
+	axis_test_reply_clear(&reply);
+}
+
+/* Scenarios: a file changed since the import read it is refused, and says
+ * so (its size, the time recorded, the file replaced). */
+static void
+test_play_changed(Fixture *fx, gconstpointer data)
+{
+	Scene s = scene(fx);
+	gint position = position_of(fx, s.rokan_import, ROKAN_FILE);
+	g_autofree gchar *stream = play_stream(s.rokan_import, position);
+	g_autofree gchar *page = play_page(s.rokan_import, position);
+	g_autofree gchar *file = rokan_path(fx);
+	g_autofree gchar *contents = NULL;
+	gsize length = 0;
+	AxisTestReply reply;
+	struct stat st;
+	FILE *out;
+
+	g_assert_true(g_file_get_contents(file, &contents, &length, NULL));
+	/* Still being written: bigger than the import read. */
+	out = fopen(file, "ab");
+	g_assert_nonnull(out);
+	fputs("more", out);
+	fclose(out);
+	reply = get_as(fx, fx->admin, stream);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "changed since the import read it");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "changed since the import read it");
+	assert_lacks(reply.body, "<video");
+	axis_test_reply_clear(&reply);
+	/* Put back with the same size, it plays again... */
+	g_assert_true(g_file_set_contents(file, contents, (gssize)length, NULL));
+	g_assert_cmpint(stat(file, &st), ==, 0);
+	/* ... unless it is another file than the one read (another inode). */
+	exec(fx, "UPDATE import_file SET inode = inode + 1 WHERE import_id = %" G_GINT64_FORMAT " AND position = %d",
+		s.rokan_import, position);
+	reply = get_as(fx, fx->admin, stream);
+	g_assert_cmpuint(reply.status, ==, 409);
+	axis_test_reply_clear(&reply);
+	exec(fx, "UPDATE import_file SET inode = %" G_GINT64_FORMAT " WHERE import_id = %" G_GINT64_FORMAT
+		" AND position = %d", (gint64)st.st_ino, s.rokan_import, position);
+	reply = get_as(fx, fx->admin, stream);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	/* The time the import recorded for it (when it did) is not its. */
+	exec(fx, "UPDATE import_file SET source_mtime_ns = 1000 WHERE import_id = %" G_GINT64_FORMAT " AND position = %d",
+		s.rokan_import, position);
+	reply = get_as(fx, fx->admin, stream);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "changed since the import read it");
+	axis_test_reply_clear(&reply);
+	exec(fx, "UPDATE import_file SET source_mtime_ns = %" G_GINT64_FORMAT " WHERE import_id = %" G_GINT64_FORMAT
+		" AND position = %d", (gint64)st.st_mtim.tv_sec * G_GINT64_CONSTANT(1000000000) + st.st_mtim.tv_nsec,
+		s.rokan_import, position);
+	reply = get_as(fx, fx->admin, stream);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+}
+
+/* Scenarios: a symbolic link in the download is never followed (the file's,
+ * or its folder's, or a folder of it), and what is not a regular file is not
+ * played. */
+static void
+test_play_symlink(Fixture *fx, gconstpointer data)
+{
+	Scene s = scene(fx);
+	gint position = position_of(fx, s.rokan_import, ROKAN_FILE);
+	g_autofree gchar *stream = play_stream(s.rokan_import, position);
+	g_autofree gchar *page = play_page(s.rokan_import, position);
+	g_autofree gchar *file = rokan_path(fx);
+	g_autofree gchar *folder = g_build_filename(fx->downloads, ROKAN_RELEASE, NULL);
+	g_autofree gchar *outside = g_build_filename(fx->t->dir, "outside", NULL);
+	g_autofree gchar *secret = g_build_filename(outside, "secret.mkv", NULL);
+	g_autofree gchar *moved = g_strdup_printf("%s.moved", folder);
+	g_autofree gchar *contents = NULL;
+	AxisTestReply reply;
+
+	g_assert_true(g_file_get_contents(file, &contents, NULL, NULL));
+	g_assert_cmpint(g_mkdir_with_parents(outside, 0755), ==, 0);
+	/* The same bytes, size and all, outside the source folder. */
+	g_assert_true(g_file_set_contents(secret, contents, -1, NULL));
+
+	/* The file is a link to it. */
+	g_assert_cmpint(g_unlink(file), ==, 0);
+	g_assert_cmpint(symlink(secret, file), ==, 0);
+	reply = get_as(fx, fx->admin, stream);
+	g_assert_cmpuint(reply.status, ==, 403);
+	assert_contains(reply.body, "symbolic link");
+	assert_lacks(reply.body, "AXISFAKE");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "symbolic link");
+	assert_lacks(reply.body, "<video");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(g_unlink(file), ==, 0);
+	g_assert_true(g_file_set_contents(file, contents, -1, NULL));
+
+	/* The download's own folder is a link to a folder outside. */
+	g_assert_cmpint(g_rename(folder, moved), ==, 0);
+	{
+		g_autofree gchar *inside = g_build_filename(outside, ROKAN_FILE, NULL);
+
+		g_assert_true(g_file_set_contents(inside, contents, -1, NULL));
+		g_assert_cmpint(symlink(outside, folder), ==, 0);
+		reply = get_as(fx, fx->admin, stream);
+		g_assert_cmpuint(reply.status, ==, 403);
+		assert_lacks(reply.body, "AXISFAKE");
+		axis_test_reply_clear(&reply);
+		g_assert_cmpint(g_unlink(folder), ==, 0);
+	}
+	g_assert_cmpint(g_rename(moved, folder), ==, 0);
+
+	/* A folder inside the download that is a link. */
+	{
+		g_autofree gchar *sub = g_build_filename(folder, "Extras", NULL);
+		g_autofree gchar *in_outside = g_build_filename(outside, "Behind.the.Scenes.mkv", NULL);
+		g_autofree gchar *deep = NULL;
+
+		g_assert_true(g_file_set_contents(in_outside, contents, -1, NULL));
+		g_assert_cmpint(symlink(outside, sub), ==, 0);
+		exec(fx, "INSERT INTO import_file (import_id, position, path, kind, size, inode, role, accepted) VALUES"
+			" (%" G_GINT64_FORMAT ", 40, 'Extras/Behind.the.Scenes.mkv', 'video', %" G_GSIZE_FORMAT ", 1, NULL, false)",
+			s.rokan_import, strlen(contents));
+		deep = play_stream(s.rokan_import, 40);
+		reply = get_as(fx, fx->admin, deep);
+		g_assert_cmpuint(reply.status, ==, 403);
+		assert_lacks(reply.body, "AXISFAKE");
+		axis_test_reply_clear(&reply);
+		g_assert_cmpint(g_unlink(sub), ==, 0);
+	}
+
+	/* A fifo where the file was: not a regular file. */
+	g_assert_cmpint(g_unlink(file), ==, 0);
+	g_assert_cmpint(mkfifo(file, 0600), ==, 0);
+	reply = get_as(fx, fx->admin, stream);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(g_unlink(file), ==, 0);
+	g_assert_true(g_file_set_contents(file, contents, -1, NULL));
+}
+
+/* Scenario: a file that is gone gives a page that says so, not an error. */
+static void
+test_play_gone(Fixture *fx, gconstpointer data)
+{
+	Scene s = scene(fx);
+	gint position = position_of(fx, s.rokan_import, ROKAN_FILE);
+	g_autofree gchar *stream = play_stream(s.rokan_import, position);
+	g_autofree gchar *page = play_page(s.rokan_import, position);
+	g_autofree gchar *file = rokan_path(fx);
+	AxisTestReply reply;
+
+	g_assert_cmpint(g_unlink(file), ==, 0);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "not where the import found it any more");
+	assert_lacks(reply.body, "<video");
+	assert_contains(reply.body, "Back to the import");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, stream);
+	g_assert_cmpuint(reply.status, ==, 404);
+	assert_contains(reply.body, "The file is gone");
+	axis_test_reply_clear(&reply);
+}
+
+/* Scenario: the cap on answers at once is the library players' too. */
+static void
+test_play_cap(Fixture *fx, gconstpointer data)
+{
+	Scene s = scene(fx);
+	gint position = position_of(fx, s.rokan_import, ROKAN_FILE);
+	g_autofree gchar *stream = play_stream(s.rokan_import, position);
+	g_autofree gchar *file = rokan_path(fx);
+	g_autofree gchar *library_path = g_build_filename(fx->films, "Thistle (1981) {tmdb-6005}",
+		"Thistle (1981) {tmdb-6005} [WEB-DL 1080p]-LIB.mkv", NULL);
+	g_autofree gchar *library_id = NULL;
+	g_autofree gchar *library_file = NULL;
+	g_autofree gchar *bytes = g_strnfill(32 * 1024 * 1024, 'T');
+	AxisTestStream *streams[PLAY_MAX_STREAMS];
+	struct stat st;
+	AxisTestReply reply;
+	guint i;
+
+	/* A file of the library, to be played by the library's own players. */
+	write_media(library_path, FILM_LINE, 64 * 1024, 5);
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->root_id));
+	library_id = q(fx, "SELECT id FROM library_file WHERE rel_path LIKE '%%-LIB.mkv' AND kind = 'video'");
+	g_assert_nonnull(library_id);
+	library_file = g_strdup_printf("/library/file/%s/play", library_id);
+	/* The file is big, and is the file the import read. */
+	g_assert_true(g_file_set_contents(file, bytes, 32 * 1024 * 1024, NULL));
+	g_assert_cmpint(stat(file, &st), ==, 0);
+	exec(fx, "UPDATE import_file SET size = %" G_GINT64_FORMAT ", inode = %" G_GINT64_FORMAT " WHERE import_id = %"
+		G_GINT64_FORMAT " AND position = %d", (gint64)st.st_size, (gint64)st.st_ino, s.rokan_import, position);
+
+	for (i = 0; i < PLAY_MAX_STREAMS; i++) {
+		streams[i] = axis_test_stream_open(fx->port, stream, fx->admin, 4096);
+		g_assert_true(axis_test_stream_wait_for(streams[i], "HTTP/1.1 200", 10000));
+		axis_test_stream_set_paused(streams[i], TRUE);
+	}
+	axis_test_pump_for(200);
+	g_assert_cmpuint(axis_web_preview_get_n_busy(fx->preview), ==, PLAY_MAX_STREAMS);
+	/* Another of the import's, and a library file: the same cap. */
+	reply = get_as(fx, fx->admin, stream);
+	g_assert_cmpuint(reply.status, ==, 503);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Retry-After"), ==, "5");
+	assert_contains(reply.body, "Too many files playing");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, library_file);
+	g_assert_cmpuint(reply.status, ==, 503);
+	assert_contains(reply.body, "Too many files playing");
+	axis_test_reply_clear(&reply);
+	for (i = 0; i < PLAY_MAX_STREAMS; i++)
+		axis_test_stream_free(streams[i]);
+	for (i = 0; i < 200 && axis_web_preview_get_n_busy(fx->preview) > 0; i++)
+		axis_test_pump_for(50);
+	g_assert_cmpuint(axis_web_preview_get_n_busy(fx->preview), ==, 0);
+}
+
+/* Scenario: an import that ended imported with files left, a series' double
+ * episode: its link, and the page with the episode it is read as and the
+ * runtime that episode should have, beside the file's. */
+static void
+test_play_series(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_harbour(fx);
+	g_autofree gchar *pack = g_build_filename(fx->downloads, "Harbour.Lights.S01.Part", NULL);
+	g_autofree gchar *two = g_build_filename(pack, "Harbour.Lights.S01E01E02.1080p.WEB-DL.x264-GRP.mkv", NULL);
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *inspect = g_strdup_printf("/imports/manual/inspect?root=%" G_GINT64_FORMAT
+		"&path=Harbour.Lights.S01.Part&for=series", fx->downloads_root);
+	AxisTestReply reply;
+	gint64 id;
+	gint position;
+
+	g_autofree gchar *plain = g_build_filename(pack, "harbour lights night one.mkv", NULL);
+
+	write_media(two, DOUBLE_LINE, 96 * 1024, 11);
+	write_media(plain, EPISODE_LINE, 64 * 1024, 12);
+	form = g_strdup_printf("for=series&owner=%" G_GINT64_FORMAT "&root=%" G_GINT64_FORMAT
+		"&path=Harbour.Lights.S01.Part", series, fx->downloads_root);
+	reply = post_as(fx, fx->admin, inspect, "/imports/manual", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	id = qi(fx, "SELECT id FROM import WHERE module = 'tv' AND owner_id = %" G_GINT64_FORMAT, series);
+	run_again(fx, id);
+	assert_qf(fx, "imported", "SELECT state FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	position = position_of(fx, id, "Harbour.Lights.S01E01E02");
+	{
+		g_autofree gchar *page = g_strdup_printf("/imports/%" G_GINT64_FORMAT, id);
+		g_autofree gchar *play = play_page(id, position);
+		g_autofree gchar *assign = g_strdup_printf("/imports/%" G_GINT64_FORMAT "/assign", id);
+		g_autofree gchar *night = play_page(id, position_of(fx, id, "harbour lights night one"));
+
+		reply = get_as(fx, fx->admin, page);
+		assert_contains(reply.body, play);
+		assert_contains(reply.body, night);
+		axis_test_reply_clear(&reply);
+		/* The page of "Assign by hand" lists the file it left, with the link. */
+		reply = get_as(fx, fx->admin, assign);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, night);
+		axis_test_reply_clear(&reply);
+		reply = get_as(fx, fx->admin, play);
+		g_assert_cmpuint(reply.status, ==, 200);
+		save_page("import-play-series.html", reply.body);
+		assert_contains(reply.body, "Axis reads its name as");
+		assert_contains(reply.body, "S01E01");
+		assert_contains(reply.body, "That episode should run");
+		assert_contains(reply.body, "1 h 30 min");
+		axis_test_reply_clear(&reply);
+	}
+}
+
 
 int
 main(int argc, char **argv)
@@ -4265,6 +4822,15 @@ main(int argc, char **argv)
 	ADD("/web/imports/by-hand/restore-double", test_restore_double);
 	ADD("/web/imports/by-hand/restore-standing", test_restore_standing);
 	ADD("/web/imports/anyway-for-a-series", test_anyway_for_a_series);
+	ADD("/web/imports/play/link", test_play_link);
+	ADD("/web/imports/play/disc", test_play_disc);
+	ADD("/web/imports/play/stream", test_play_stream);
+	ADD("/web/imports/play/who", test_play_who);
+	ADD("/web/imports/play/changed", test_play_changed);
+	ADD("/web/imports/play/symlink", test_play_symlink);
+	ADD("/web/imports/play/gone", test_play_gone);
+	ADD("/web/imports/play/cap", test_play_cap);
+	ADD("/web/imports/play/series", test_play_series);
 #undef ADD
 	return g_test_run();
 }

@@ -19,6 +19,10 @@
  *                                   (?download=N or ?root=N&path=P; admin)
  *   POST /imports/manual            import it for the film or the series
  *                                   chosen (for=series; admin)
+ *   GET  /imports/:id/files/:position/play
+ *                                   a file of the import, to watch before
+ *                                   deciding (admin); its bytes are
+ *                                   .../stream (axis-web-preview.h)
  *   GET  /imports/rename            what renaming a file linked by hand to
  *                                   match its link would do (?module=&owner=
  *                                   &file=; admin; by-hand)
@@ -42,6 +46,7 @@
 #include "core/axis-module.h"
 #include "import/axis-import.h"
 #include "web/axis-web.h"
+#include "web/axis-web-preview.h"
 
 G_BEGIN_DECLS
 
@@ -52,6 +57,14 @@ AxisWebImports *
 axis_web_imports_new(
 	AxisImport   *import,
 	AxisSettings *settings
+);
+
+/* Lets an import's page play its files, through @preview's streaming and
+ * limits (referenced; %NULL for none).  Call before the module starts. */
+void
+axis_web_imports_set_preview(
+	AxisWebImports *self,
+	AxisWebPreview *preview
 );
 
 /* Waits for the page work in flight (main loop). */
