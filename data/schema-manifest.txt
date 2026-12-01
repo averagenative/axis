@@ -1717,6 +1717,7 @@ column	web_session.token_hash	type=text	null=no	default=	identity=	generated=
 column	web_session.user_agent	type=text	null=no	default=''::text	identity=	generated=
 column	web_session.user_epoch	type=integer	null=no	default=	identity=	generated=
 column	web_session.user_id	type=bigint	null=no	default=	identity=	generated=
+column	worker.built_in	type=boolean	null=no	default=false	identity=	generated=
 column	worker.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	worker.created_by	type=text	null=yes	default=	identity=	generated=
 column	worker.ffmpeg_version	type=text	null=yes	default=	identity=	generated=
@@ -2581,6 +2582,7 @@ constraint	web_session.web_session_public_id_unique	type=unique	columns=public_i
 constraint	web_session.web_session_token_hash_form	type=check	definition=CHECK token_hash ~ '^[0-9a-f]{64}$'::text	deferrable=no	valid=yes
 constraint	web_session.web_session_user_id_fkey	type=foreign key	columns=user_id	references=app_user (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	worker.worker_address_sane	type=check	definition=CHECK last_address IS NULL OR char_lengthlast_address >= 1 AND char_lengthlast_address <= 64 AND last_address !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
+constraint	worker.worker_built_in_not_revoked	type=check	definition=CHECK NOT built_in OR revoked_at IS NULL	deferrable=no	valid=yes
 constraint	worker.worker_ffmpeg_version_form	type=check	definition=CHECK ffmpeg_version IS NULL OR ffmpeg_version ~ '^[0-9A-Za-z.+~_-]{1,63}$'::text	deferrable=no	valid=yes
 constraint	worker.worker_max_jobs_range	type=check	definition=CHECK max_jobs IS NULL OR max_jobs >= 1 AND max_jobs <= 16	deferrable=no	valid=yes
 constraint	worker.worker_name_form	type=check	definition=CHECK name ~ '^[a-z][a-z0-9-]{0,47}$'::text	deferrable=no	valid=yes
@@ -2862,6 +2864,7 @@ index	series_search.series_search_episode	unique=no	definition=USING btree (epis
 index	series_search.series_search_series	unique=no	definition=USING btree (series_id, id DESC)	valid=yes
 index	series_search.series_search_unfinished	unique=no	definition=USING btree (started_at) WHERE (finished_at IS NULL)	valid=yes
 index	web_session.web_session_user_idx	unique=no	definition=USING btree (user_id)	valid=yes
+index	worker.worker_one_built_in	unique=yes	definition=USING btree (built_in) WHERE built_in	valid=yes
 index	youtube_video.youtube_video_failed	unique=no	definition=USING btree (finished_at) WHERE (state = 'failed'::text)	valid=yes
 index	youtube_video.youtube_video_recent	unique=no	definition=USING btree (updated_at DESC)	valid=yes
 index	youtube_video.youtube_video_root	unique=no	definition=USING btree (root_id) WHERE (root_id IS NOT NULL)	valid=yes

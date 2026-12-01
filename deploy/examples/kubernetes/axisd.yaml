@@ -125,6 +125,20 @@ spec:
             #   value: /run/secrets/axis/tmdb-key
             # - name: AXIS_TVDB_KEY_FILE
             #   value: /run/secrets/axis/tvdb-key
+            # This pod converts files itself when a person starts a
+            # conversion: Axis runs its own worker (axis-worker from this
+            # image) at the lowest priority, its files in the data volume,
+            # once conversion work is resumed after each start.  An encode
+            # takes more memory than the limit below allows for a 4K film:
+            # raise it, attach a worker (worker.yaml), or, where this node
+            # must do no heavy work, uncomment the two lines below.  axisd is
+            # this container's first process, so an ffmpeg left by a worker
+            # killed during an encode stays a zombie entry until axisd exits;
+            # shareProcessNamespace is not the answer (it would show Axis's
+            # processes to the pod's other containers): see
+            # deploy/README.md, "Processes in the container".
+            # - name: AXIS_CONVERT_ON_THIS_SERVER
+            #   value: "off"
           # Alive: the process answers.  Ready: the database answers and is
           # at this build's schema.  Before its database is up, the daemon is
           # alive, not ready, and keeps trying; it does not exit.

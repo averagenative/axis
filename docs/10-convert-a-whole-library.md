@@ -17,7 +17,10 @@ has settled.
 
 You need:
 
-- A conversion worker that is connected and can reach your disks
+- A conversion worker that can reach your disks. By default, Axis runs one
+  on the server itself, on the server's disks, at the lowest priority
+  ([This server converts too](11-run-conversions-on-a-worker.md#this-server-converts-too)).
+  For a faster machine, attach a worker
   ([Run conversions on a worker on another machine](11-run-conversions-on-a-worker.md)).
 - A conversion profile you have proven by trials, if you want the run to
   replace originals
@@ -489,7 +492,11 @@ Axis stops a run by itself in a few cases and says why on the run page:
   and why, and the file waits in the list again. The run names the disk
   among those whose files wait and goes on with the other disks' files.
 - When no worker is connected, the run waits and goes on by itself when one
-  is.
+  is. The run page also says why this server's own worker is not taking
+  the files: it is off (**Convert on this server**), this server does no
+  heavy work (**Where converted files are checked**), it waits until
+  conversion work is resumed after a start, it is paused after its encoder
+  crashed, it is starting or starting again, or it cannot start and why.
 - When a conversion ends "Not judged" (Axis changed between the encode and
   the checks), the run asks for that file again. This does not count as a
   failure.
@@ -524,6 +531,8 @@ is done or paused.
 | "A standing run replaces originals: start it replacing originals, or switch standing off to make trials with it." | Select **Start replacing originals** with the box ticked, or switch standing off first. |
 | A standing run says **Waiting for new files** and a file you added is not in the list | The file has not settled yet. **New files** says how many wait and for what. A file waits two days by default after it arrives. If the file is in a library folder that you added after you planned the run, the run does not cover it: see **Library folders it does not cover**, and plan a new run for it. |
 | A standing run's state is **Waiting** with files to convert | The run page says why: another run is running, it is outside its hours, no worker is connected, or the files' disk is away or full. The run goes on by itself when that changes. |
+| "No conversion worker is connected" and "This server's own worker is off" | Turn **Convert on this server** on in **Settings**, or attach a worker. If `AXIS_CONVERT_ON_THIS_SERVER` turns it off, change it where Axis is deployed. |
+| "This server's own worker is paused: its encoder crashed on job N" | Look at the server (Axis's log, the GPU's driver), then select **Resume this worker** on the **This server** card under **Conversion workers**. |
 | A file of a standing run says "It waits to settle" | Something happened to the file after the run added it, such as an import that replaced it. The run asks for it again later, once it has settled. |
 | A standing run paused itself: "its profile version cannot replace files any more" | Resuming does not help. Cancel this run, or switch its standing off, and then make a new standing run with the profile's current version. |
 | "N new files were found at once; read the list before they are converted." | Open the run, read **New files to read before they are converted**, take out what you do not want converted, and select **Convert these files, replacing their originals**. |

@@ -52,7 +52,8 @@ static const AxisSettingInfo tv_settings[] = {
 	{ "tv.languages", AXIS_SETTING_STRING_LIST, "Languages", "One language code per line.",
 	  0, NULL, 0, 5, 0, 0, NULL },
 	{ "tv.quality", AXIS_SETTING_CHOICE, "Quality", NULL, 0, "hd", 0, 0, 0, 0, qualities },
-	{ "tv.strict", AXIS_SETTING_BOOLEAN, "Strict matching", NULL, 0, "false", 0, 0, 0, 0, NULL },
+	{ "tv.strict", AXIS_SETTING_BOOLEAN, "Strict matching", NULL, AXIS_SETTING_DEPLOYMENT, "false", 0, 0, 0, 0,
+	  NULL },
 	{ "tv.ratio", AXIS_SETTING_DECIMAL, "Minimum ratio", NULL, 0, "0.5", 0, 0, 0.0, 1.0, NULL },
 	{ "tv.threads", AXIS_SETTING_INTEGER, "Scan threads", NULL, 0, "2", 1, 16, 0, 0, NULL },
 	{ "tv.mode", AXIS_SETTING_CHOICE, "Scan mode", "How the library is scanned.",
@@ -812,6 +813,45 @@ test_secret_given(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(log_mentions(GIVEN), ==, 0);
 	g_assert_cmpuint(log_mentions(SECRET), ==, 0);
 	g_assert_cmpuint(log_mentions("made-up-other-key"), ==, 0);
+}
+
+/*
+ * Spec (settings, built-in-worker): A setting the deployment gives.  One
+ * that is no secret is shown with its value and what gives it, has no
+ * field, and a submission of it is refused; a setting not declared so
+ * cannot be given at all.
+ */
+static void
+test_deployment_given(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *token = NULL;
+	g_autofree gchar *form = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisTestReply reply;
+	AxisTestReply page;
+
+	SKIP_WITHOUT_DB(fx);
+	token = csrf_for(fx, fx->admin);
+	g_assert_false(axis_settings_give(fx->settings, "tv.title", "Given", "AXIS_MADE_UP_TITLE", &error));
+	g_assert_nonnull(error);
+	assert_contains(error->message, "is not a setting that can be given");
+	g_clear_error(&error);
+	g_assert_true(axis_settings_give(fx->settings, "tv.strict", "on", "AXIS_MADE_UP_STRICT", &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_settings_get_boolean(fx->settings, "tv.strict"));
+
+	page = get_as(fx, fx->admin, "/admin/settings");
+	g_assert_cmpuint(page.status, ==, 200);
+	assert_contains(page.body, "Given by AXIS_MADE_UP_STRICT, outside Axis, and used (On): it cannot be changed here.");
+	assert_lacks(page.body, "name=\"tv.strict\"");
+	axis_test_reply_clear(&page);
+
+	form = form_of("tv.strict", "false", NULL);
+	reply = post_as(fx, fx->admin, "/admin/settings/tv", token, form);
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "is given by AXIS_MADE_UP_STRICT, so it cannot be changed here");
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_settings_get_boolean(fx->settings, "tv.strict"));
 }
 
 /* ── Who may use them ───────────────────────────────────────────── */
@@ -1746,6 +1786,7 @@ main(int argc, char **argv)
 	ADD("settings/messages-are-fixed", test_messages_are_fixed_keys);
 	ADD("settings/secrets", test_secret_settings);
 	ADD("settings/secrets-given", test_secret_given);
+	ADD("settings/deployment-given", test_deployment_given);
 	ADD("settings/unknown-modules", test_unknown_and_unsettable_modules);
 	ADD("settings/session-idle", test_session_idle_setting);
 	ADD("settings/default-theme", test_default_theme_setting);

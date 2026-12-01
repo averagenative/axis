@@ -1248,6 +1248,56 @@ test_no_worker_waits(Fixture *fx, gconstpointer data)
 	assert_state(fx, run, "running");
 }
 
+static gchar *
+own_worker_off(gpointer data)
+{
+	return g_strdup("This server's own worker is off: the setting \"Convert on this server\" is off (Settings, "
+		"Conversions).");
+}
+
+static gchar *
+own_worker_runs(gpointer data)
+{
+	return NULL;
+}
+
+/*
+ * Spec (conversion-runs): This server's own worker is off; this server's
+ * own worker is paused.  Waiting for a worker, the run says why this
+ * server's own worker is not one: what the daemon says of it, and its row
+ * paused after an encoder crash.
+ */
+static void
+test_no_worker_says_why(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *text = NULL;
+	gint64 run;
+
+	four_movies(fx);
+	run = make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
+	start(fx, run, AXIS_CONVERSION_TRIAL);
+	sql(fx, "UPDATE worker SET last_seen_at = now() - interval '10 minutes' WHERE id = %" G_GINT64_FORMAT, fx->worker);
+	axis_conversions_set_this_server(fx->conv, own_worker_off, NULL);
+	g_assert_cmpuint(step(fx).asked, ==, 0);
+	assert_state(fx, run, "running+no_worker");
+	text = QA(fx, "SELECT wait_text FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run);
+	g_assert_nonnull(strstr(text, "No conversion worker is connected"));
+	g_assert_nonnull(strstr(text, "This server's own worker is off: the setting \"Convert on this server\" is off"));
+	g_assert_null(strstr(text, "never converts in a worker's place"));
+
+	/* It runs, but is paused after its encoder crashed. */
+	axis_conversions_set_this_server(fx->conv, own_worker_runs, NULL);
+	sql(fx, "INSERT INTO worker (name, token_hash, created_by, built_in, registered_at, last_seen_at, max_jobs,"
+		" paused_at, paused_job, paused_reason) VALUES ('this-server', repeat('c', 64), 'Axis', true, now(), now(), 1,"
+		" now(), 4321, 'killed by signal 11')");
+	g_assert_cmpuint(step(fx).asked, ==, 0);
+	g_clear_pointer(&text, g_free);
+	text = QA(fx, "SELECT wait_text FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run);
+	g_assert_nonnull(strstr(text, "This server's own worker is paused: its encoder crashed on job 4321 (killed by "
+		"signal 11). It takes no work until it is resumed on the Conversion workers page."));
+	axis_conversions_set_this_server(fx->conv, NULL, NULL);
+}
+
 /* Spec (conversion-runs): Read-only storage holds the run, by itself. */
 static void
 test_read_only_waits(Fixture *fx, gconstpointer data)
@@ -5576,6 +5626,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/pause/verdict-accepted", Fixture, NULL, test_verdict_accepted_then_withdrawn);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/pause/bad-trial", Fixture, NULL, test_bad_trial);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/wait/no-worker", Fixture, NULL, test_no_worker_waits);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/wait/no-worker-says-why", Fixture, NULL, test_no_worker_says_why);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/wait/read-only", Fixture, NULL, test_read_only_waits);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/wait/offline", Fixture, NULL, test_offline_volume);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/wait/full", Fixture, NULL, test_full_volume);

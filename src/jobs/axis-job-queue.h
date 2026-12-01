@@ -457,9 +457,29 @@ axis_job_queue_start(
 );
 
 /**
+ * axis_job_queue_stop_begin:
+ * @self: an #AxisJobQueue
+ * @grace_ms: how long running handlers get to finish, from now
+ *
+ * The first part of axis_job_queue_stop(), which returns at once: no more
+ * claims, schedules or take-overs, every running handler told to stop
+ * (%AXIS_JOB_STOP_SHUTDOWN), and the grace period counted from now, so that
+ * the caller can stop other things meanwhile.  axis_job_queue_stop() then
+ * waits for what is left of that grace period (its own @grace_ms is not
+ * used).  A suspended queue cannot be resumed once stopping.  Does nothing
+ * on a queue that is not running or is stopping.  Any thread.
+ */
+void
+axis_job_queue_stop_begin(
+	AxisJobQueue *self,
+	guint         grace_ms
+);
+
+/**
  * axis_job_queue_stop:
  * @self: an #AxisJobQueue
- * @grace_ms: how long running handlers get to finish
+ * @grace_ms: how long running handlers get to finish (unless
+ *   axis_job_queue_stop_begin() set the grace period already)
  *
  * Stops claiming, tells every running handler to stop
  * (%AXIS_JOB_STOP_SHUTDOWN) and waits up to @grace_ms for them.  A handler

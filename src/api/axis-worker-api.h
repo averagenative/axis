@@ -62,6 +62,10 @@ G_BEGIN_DECLS
 #define AXIS_WORKER_API_DEFAULT_POLL_MS  5000
 #define AXIS_WORKER_API_MAX_PENDING      64
 
+/* How long a job that a worker of a person could take waits for one before
+ * this server's own worker takes it (built-in-worker). */
+#define AXIS_WORKER_BUILT_IN_DEFER_S     30
+
 /* The module whose switch worker.capabilities follows. */
 #define AXIS_WORKERS_MODULE_ID           "workers"
 
@@ -76,6 +80,8 @@ typedef struct _AxisWorkerApi AxisWorkerApi;
  * @reap_ms: how often expired leases are looked for (0: 250 ms)
  * @backoff_base_ms, @backoff_cap_ms: the retry delay after a worker's
  *   failure (0: the job queue's defaults)
+ * @built_in_defer_s: how long this server's own worker leaves a job that
+ *   another connected worker could take (0: AXIS_WORKER_BUILT_IN_DEFER_S)
  */
 typedef struct
 {
@@ -85,6 +91,7 @@ typedef struct
 	guint reap_ms;
 	guint backoff_base_ms;
 	guint backoff_cap_ms;
+	guint built_in_defer_s;
 } AxisWorkerApiTiming;
 
 /* Registers the remote kinds (worker.capabilities, estimate.sample.remote,
@@ -201,6 +208,55 @@ axis_worker_api_set_registered(
 	AxisWorkerApi            *self,
 	AxisWorkerRegisteredFunc  func,
 	gpointer                  user_data
+);
+
+/**
+ * axis_worker_api_set_built_in:
+ * @worker: the row of this server's own worker (api/axis-worker-builtin.h),
+ *   0 for none
+ *
+ * For that worker: a request is refused (403) before it is read unless the
+ * connection's own address is loopback and it carries no forwarding header
+ * (X-Forwarded-For, Forwarded), so that a proxy on this machine, trusted or
+ * not, cannot pass it on; its claims never take a DVD title's assembly
+ * (disc.assemble); a job that another connected worker could take is left
+ * to that one until it has been ready for built_in_defer_s of the timing
+ * (AxisJobRemoteFilter's defer_s); and its registration does not end a
+ * pause after an encoder crash (only a person's Resume does).  Any thread.
+ */
+void
+axis_worker_api_set_built_in(
+	AxisWorkerApi *self,
+	gint64         worker
+);
+
+/* Whether @worker is this server's own.  Any thread. */
+gboolean
+axis_worker_api_is_built_in(
+	AxisWorkerApi *self,
+	gint64         worker
+);
+
+/* Conversion work held since the start was resumed: the jobs it let go
+ * count as ready from now for the deferral above, though they were queued
+ * long ago.  Any thread. */
+void
+axis_worker_api_note_resumed(AxisWorkerApi *self);
+
+/* While @drain, this server's own worker's claims get no job (it is to be
+ * started again once it holds none).  Any thread. */
+void
+axis_worker_api_set_built_in_drain(
+	AxisWorkerApi *self,
+	gboolean       drain
+);
+
+/* Whether @worker holds a lease of this daemon, or has a claim on its way.
+ * Any thread. */
+gboolean
+axis_worker_api_holds_work(
+	AxisWorkerApi *self,
+	gint64         worker
 );
 
 /* Before start. */

@@ -9,6 +9,7 @@
 
 #include "api/axis-worker-proto.h"
 #include "api/axis-worker-store.h"
+#include "core/axis-proxy.h"
 #include "db/axis-db-error.h"
 #include "jobs/axis-job-error.h"
 #include "jobs/axis-job-lifecycle.h"
@@ -69,6 +70,9 @@ struct _AxisWorkerApi
 	gboolean             reaping;	/* main loop */
 	gboolean             paused;	/* main loop: no lease is handed back */
 	AxisJobQueue        *fence_source;	/* (nullable) set before serving */
+	gint64               built_in;	/* (lock) this server's own worker, 0: none */
+	gboolean             built_in_drain;	/* (lock) its claims get nothing (a restart waits for it to be idle) */
+	gint64               defer_floor_us;	/* (lock) monotonic: its deferral counts from no earlier than this, 0: none */
 };
 
 /* The daemon's lock, as its job queue has it now; NULL without one. */
@@ -401,6 +405,7 @@ op_register(Work *work)
 	const gchar *data;
 	AxisDbConn *conn;
 	gint64 was_paused = 0;
+	gboolean built_in = FALSE;
 	guint accepted = 0;
 	guint without_identity = 0;
 	gsize length;
@@ -450,17 +455,23 @@ op_register(Work *work)
 	params[5] = axis_sandbox_mode_to_string(request->sandbox_mode);
 	params[6] = landlock;
 	params[7] = layers;
-	if (!axis_db_conn_exec(conn, "SELECT coalesce(paused_job, 0) FROM worker WHERE id = $1::bigint FOR UPDATE", 1,
-	        params, &before, &error))
+	if (!axis_db_conn_exec(conn, "SELECT coalesce(paused_job, 0), built_in FROM worker WHERE id = $1::bigint FOR UPDATE",
+	        1, params, &before, &error))
 		goto rollback;
-	if (axis_db_result_get_n_rows(before) == 1)
+	if (axis_db_result_get_n_rows(before) == 1) {
 		axis_db_result_get_int64(before, 0, 0, &was_paused);
+		built_in = g_strcmp0(axis_db_result_get_text(before, 0, 1), "t") == 0;
+	}
 	/* Registering clears a pause: a worker that was restarted has forgotten
 	 * its crash; one that only registered again (its volumes changed, the
-	 * daemon restarted) says so again at its next claim. */
+	 * daemon restarted) says so again at its next claim.  Not this server's
+	 * own worker's: the daemon restarts it by itself (a new disk, a setting,
+	 * an exit, its own start), which no person decided, so only a person's
+	 * Resume ends its pause (built-in-worker). */
 	if (!axis_db_conn_exec(conn, "UPDATE worker SET registered_at = now(), worker_version = $2::text,"
 	        " ffmpeg_version = $3::text, max_jobs = $4::integer, last_seen_at = now(), last_address = $5::text,"
-	        " paused_at = NULL, paused_job = NULL, paused_reason = NULL,"
+	        " paused_at = CASE WHEN built_in THEN paused_at END, paused_job = CASE WHEN built_in THEN paused_job END,"
+	        " paused_reason = CASE WHEN built_in THEN paused_reason END,"
 	        " refused_protocol = NULL, refused_protocol_at = NULL,"
 	        " sandbox_mode = $6::text, sandbox_landlock_abi = $7::integer, sandbox_layers = $8::text"
 	        " WHERE id = $1::bigint AND revoked_at IS NULL RETURNING id", 8, params, &updated, &error))
@@ -516,7 +527,11 @@ op_register(Work *work)
 		work->name, address, request->worker_version, request->caps->tool_version, accepted, request->volumes->len,
 		without_identity, request->max_jobs, axis_sandbox_mode_to_string(request->sandbox_mode),
 		request->sandbox_landlock_abi, layers[0] != '\0' ? layers : "no layer");
-	if (was_paused > 0)
+	if (was_paused > 0 && built_in)
+		g_message("audit: worker %s registered again and stays paused after its encoder crashed on job %"
+			G_GINT64_FORMAT ": this server's own worker takes no work until a person resumes it on the Workers page",
+			work->name, was_paused);
+	else if (was_paused > 0)
 		g_message("audit: worker %s registered again: the pause after its encoder crashed on job %" G_GINT64_FORMAT
 			" is lifted (a worker that still holds it says so at its next claim)", work->name, was_paused);
 	answer->worker = g_strdup(work->name);
@@ -593,6 +608,10 @@ claim_pause(
 ){
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, work->worker);
+	/* What ends the pause: a restart too, but not of this server's own
+	 * worker, which the daemon restarts by itself. */
+	const gchar *until = axis_worker_api_is_built_in(work->api, work->worker) ? "resumed on the Workers page" :
+		"resumed on the Workers page, or restarted";
 	const gchar *params[3];
 
 	*paused = NULL;
@@ -609,8 +628,7 @@ claim_pause(
 			return FALSE;
 		if (axis_db_result_get_n_rows(recorded) == 1) {
 			g_message("audit: worker %s paused: its encoder crashed on job %" G_GINT64_FORMAT " (%s); it takes no work "
-				"until it is resumed on the Workers page or restarted", work->name, request->paused_job,
-				request->paused_reason);
+				"until it is %s", work->name, request->paused_job, request->paused_reason, until);
 		} else {
 			/* The claim that reports the crash a person resumed it from is
 			 * answered "not paused" once, which the worker takes for the
@@ -628,9 +646,8 @@ claim_pause(
 	        " AND paused_at IS NOT NULL", 1, params, &result, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) == 1)
-		*paused = g_strdup_printf("Its encoder crashed on job %s (%s). It takes no work until it is resumed on the "
-			"Workers page, or restarted.", axis_db_result_get_text(result, 0, 0),
-			axis_db_result_get_text(result, 0, 1));
+		*paused = g_strdup_printf("Its encoder crashed on job %s (%s). It takes no work until it is %s.",
+			axis_db_result_get_text(result, 0, 0), axis_db_result_get_text(result, 0, 1), until);
 	return TRUE;
 }
 
@@ -656,6 +673,8 @@ op_claim(Work *work)
 	guint held = 0;
 	guint max_jobs = 0;
 	gboolean busy;
+	gboolean built_in;
+	gint64 defer_floor_us;
 	guint i;
 
 	data = body_data(work, &length);
@@ -664,8 +683,15 @@ op_claim(Work *work)
 		reply_malformed(&work->reply, problem);
 		return;
 	}
-	/* Only remote kinds, of modules that are on. */
+	g_mutex_lock(&self->lock);
+	built_in = self->built_in != 0 && self->built_in == work->worker;
+	defer_floor_us = self->defer_floor_us;
+	g_mutex_unlock(&self->lock);
+	/* Only remote kinds, of modules that are on; never the assembly of a DVD
+	 * title on this server's own worker (built-in-worker: later). */
 	for (i = 0; request->kinds[i] != NULL; i++) {
+		if (built_in && strcmp(request->kinds[i], AXIS_WORKER_KIND_DISC) == 0)
+			continue;
 		if (axis_job_registry_is_remote(self->registry, request->kinds[i]) &&
 		    axis_job_registry_kind_claimable(self->registry, request->kinds[i]))
 			g_ptr_array_add(kinds, request->kinds[i]);
@@ -685,7 +711,21 @@ op_claim(Work *work)
 		return;
 	}
 	touch(work, conn);
-	note_kinds(work, conn, (const gchar *const *)request->kinds);
+	/* What it would take, as written down (an import of a DVD counts the
+	 * workers that would assemble it): this server's own worker never
+	 * assembles one, whatever its program lists. */
+	if (built_in) {
+		g_autoptr(GPtrArray) taken = g_ptr_array_new();
+
+		for (i = 0; request->kinds[i] != NULL; i++) {
+			if (strcmp(request->kinds[i], AXIS_WORKER_KIND_DISC) != 0)
+				g_ptr_array_add(taken, request->kinds[i]);
+		}
+		g_ptr_array_add(taken, NULL);
+		note_kinds(work, conn, (const gchar *const *)taken->pdata);
+	} else {
+		note_kinds(work, conn, (const gchar *const *)request->kinds);
+	}
 	/* Every answer says whether the worker is held paused, busy or not: the
 	 * worker takes "not paused" for a resume. */
 	if (!claim_pause(work, conn, request, &paused, &error)) {
@@ -709,7 +749,10 @@ op_claim(Work *work)
 		if (lease->worker == work->worker)
 			held++;
 	}
-	busy = max_jobs == 0 || held + known_locked(self, work->worker)->claiming >= max_jobs || kinds->len == 1;
+	/* This server's own worker gets nothing while it is to be restarted
+	 * once idle (axis_worker_api_set_built_in_drain()). */
+	busy = max_jobs == 0 || held + known_locked(self, work->worker)->claiming >= max_jobs || kinds->len == 1 ||
+		(built_in && self->built_in_drain);
 	if (!busy)
 		known_locked(self, work->worker)->claiming++;
 	g_mutex_unlock(&self->lock);
@@ -721,9 +764,18 @@ op_claim(Work *work)
 
 	if (!claim_volumes(work, conn, request, &volumes, &error))
 		goto release;
+	memset(&filter, 0, sizeof(filter));
 	filter.worker = work->name;
 	filter.machine = work->machine;
 	filter.volumes_json = volumes;
+	/* This server's own worker leaves a fresh job to a worker of a person
+	 * that could take it (built-in-worker, design.md: the cheap rule). */
+	if (built_in) {
+		filter.defer_s = self->timing.built_in_defer_s;
+		/* As an age, so that the database's clock alone decides. */
+		filter.defer_floor_age_s = defer_floor_us > 0 ?
+			MAX((g_get_monotonic_time() - defer_floor_us) / G_USEC_PER_SEC, (gint64)0) : -1;
+	}
 	/* Fenced by the daemon's lock: a daemon that lost it hands out nothing
 	 * (its settings, read once, may be stale beside the holder's). */
 	if (!axis_job_claim_remote_fenced(conn, AXIS_WORKER_QUEUE, (const gchar *const *)kinds->pdata, work->holder,
@@ -1387,6 +1439,33 @@ work_finished(
 	work_free(work);
 }
 
+static gboolean
+address_is_loopback(const gchar *address)
+{
+	AxisIpAddress ip;
+
+	return address != NULL && axis_ip_address_parse(address, &ip) && axis_ip_address_is_loopback(&ip);
+}
+
+/* Whether a request came straight from a process on this machine: its
+ * connection's own address (not one a proxy reports, trusted or not) is
+ * loopback, and it carries no forwarding header.  This server's own worker
+ * sends none; a proxy on this machine (trusted or not) adds one, so what it
+ * forwards from elsewhere is not taken for a local request. */
+static gboolean
+request_is_local(
+	HtmxRequest         *request,
+	const AxisAuthState *state
+){
+	SoupServerMessage *message = htmx_request_get_message(request);
+	SoupMessageHeaders *headers = message != NULL ? soup_server_message_get_request_headers(message) : NULL;
+
+	if (!address_is_loopback(state->peer_address) || state->forwarded_for != NULL)
+		return FALSE;
+	return headers != NULL && soup_message_headers_get_one(headers, "X-Forwarded-For") == NULL &&
+		soup_message_headers_get_one(headers, "Forwarded") == NULL;
+}
+
 static HtmxResponse *
 dispatch(
 	AxisWorkerApi *self,
@@ -1401,6 +1480,15 @@ dispatch(
 
 	if (state == NULL || state->worker_id == 0 || state->worker_name == NULL)
 		return axis_web_auth_worker_error(401, "unauthorized", "a worker's token is required");
+	/* This server's own worker's token works only from a process on this
+	 * machine that connects itself, not through a proxy (request_is_local()). */
+	if (axis_worker_api_is_built_in(self, state->worker_id) && !request_is_local(request, state)) {
+		g_warning("worker API: a request from %s carried the token of this server's own worker%s, which answers "
+			"only to a process on this machine that connects itself: refused",
+			state->client_address != NULL ? state->client_address : "?",
+			address_is_loopback(state->peer_address) ? " through a proxy (a forwarding header)" : "");
+		return axis_web_auth_worker_error(403, "forbidden", "this server's own worker answers on this machine only");
+	}
 	if (self->stopping || self->pending >= AXIS_WORKER_API_MAX_PENDING) {
 		HtmxResponse *busy = axis_web_auth_worker_error(503, "busy", "the daemon is busy; try again");
 
@@ -1671,6 +1759,8 @@ fix_timing(AxisWorkerApiTiming *timing)
 		AXIS_WORKER_MIN_POLL_MS, AXIS_WORKER_MAX_POLL_MS);
 	if (timing->reap_ms == 0)
 		timing->reap_ms = DEFAULT_REAP_MS;
+	if (timing->built_in_defer_s == 0)
+		timing->built_in_defer_s = AXIS_WORKER_BUILT_IN_DEFER_S;
 }
 
 AxisWorkerApi *
@@ -1694,6 +1784,82 @@ axis_worker_api_new(
 	self->known = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
 	fix_timing(&self->timing);
 	return self;
+}
+
+void
+axis_worker_api_set_built_in(
+	AxisWorkerApi *self,
+	gint64         worker
+){
+	g_return_if_fail(self != NULL);
+
+	g_mutex_lock(&self->lock);
+	self->built_in = worker;
+	g_mutex_unlock(&self->lock);
+}
+
+gboolean
+axis_worker_api_is_built_in(
+	AxisWorkerApi *self,
+	gint64         worker
+){
+	gboolean is;
+
+	g_return_val_if_fail(self != NULL, FALSE);
+
+	g_mutex_lock(&self->lock);
+	is = worker != 0 && self->built_in == worker;
+	g_mutex_unlock(&self->lock);
+	return is;
+}
+
+void
+axis_worker_api_note_resumed(AxisWorkerApi *self)
+{
+	g_return_if_fail(self != NULL);
+
+	g_mutex_lock(&self->lock);
+	self->defer_floor_us = g_get_monotonic_time();
+	g_mutex_unlock(&self->lock);
+}
+
+void
+axis_worker_api_set_built_in_drain(
+	AxisWorkerApi *self,
+	gboolean       drain
+){
+	g_return_if_fail(self != NULL);
+
+	g_mutex_lock(&self->lock);
+	self->built_in_drain = drain;
+	g_mutex_unlock(&self->lock);
+}
+
+gboolean
+axis_worker_api_holds_work(
+	AxisWorkerApi *self,
+	gint64         worker
+){
+	GHashTableIter iter;
+	gpointer value;
+	gboolean holds = FALSE;
+	Known *known;
+
+	g_return_val_if_fail(self != NULL, FALSE);
+
+	g_mutex_lock(&self->lock);
+	known = g_hash_table_lookup(self->known, &worker);
+	if (known != NULL && known->claiming > 0)
+		holds = TRUE;
+	g_hash_table_iter_init(&iter, self->leases);
+	while (!holds && g_hash_table_iter_next(&iter, NULL, &value)) {
+		const Lease *lease = value;
+
+		if (lease->worker == worker)
+			holds = TRUE;
+	}
+	g_mutex_unlock(&self->lock);
+	return holds;
 }
 
 void

@@ -32,7 +32,7 @@ Axis is designed to run in a container, with Compose or Kubernetes, beside the i
 | Details providers | Axis talks to the providers directly, with each administrator's own key. TMDb is required for movies and series. TheTVDB is optional, for series whose releases follow its numbering. No key is shipped. |
 | Indexers | Newznab and Torznab indexers are asked by Axis itself. Prowlarr is an optional source. Some public sites are built in, and other sites run through installed definition files in the community format. |
 | Modules | Compiled in and registered in a static table (id, migrations, routes, job handlers, navigation, settings). Switched on and off in the database from the web interface. No loadable plugins. |
-| Conversions run elsewhere | The daemon never encodes. `axis-worker` is a separate process, on the same machine or another, that talks to the daemon over the worker API only and never to the database. |
+| Conversions run elsewhere | The daemon never encodes in its own process. `axis-worker` is a separate process that talks to the daemon over the worker API only and never to the database: this server's own, which `axisd` starts and watches itself (on by default, off by `convert.on_this_server` or under `convert.checks_where` `worker_only`, not started while conversion work is held after a start; decided 2026-12-01, `built-in-worker`), or one a person starts on the same machine or another, to which this server's own leaves a job it could take for 30 seconds. |
 | One daemon per database | A second daemon on the same database waits as a standby and takes over when the first stops. |
 | Kind of source | The preference between Usenet and torrents is a tie-break between two releases the quality profile ranks equal. Axis never takes a lesser copy, or waits, because of where a release comes from. |
 | After import | Imports move a download's files by default. A torrent is removed from its client after import unless `import.torrents_after` is `seed`. A replaced file goes to a recycle folder on its own volume and is kept two days by default. |
@@ -45,7 +45,7 @@ Axis is designed to run in a container, with Compose or Kubernetes, beside the i
 ### Binaries
 
 - `axisd`: the daemon. It has one GLib main loop, and all shared state lives on that loop. Blocking work (disk, database, subprocesses) goes to tasks, thread pools, or htmx-glib's deferred responses. `axisd --healthcheck`, `axisd --check-definition` and `axisd --check-database` are modes of the same binary.
-- `axis-worker`: the conversion worker. It claims a job, runs ffmpeg, reports progress and sends heartbeats over the worker API. It reaches media through a local path or a network mount, with a path map for each worker.
+- `axis-worker`: the conversion worker. It claims a job, runs ffmpeg, reports progress and sends heartbeats over the worker API. It reaches media through a local path or a network mount, with a path map for each worker. `axisd` starts one itself, this server's own worker (`src/api/axis-worker-builtin.c`): the `axis-worker` beside it, over loopback, on the daemon's disks at the daemon's paths, with a token it makes at each start and hands over by a pipe, at the lowest priority, started again with a growing delay when it stops.
 - `axis-portal`: the request portal (`clients/portal/`). It serves its own few pages to people who only ask for titles, and talks to the daemon through the portal API only. It is linked without the database client and holds no database connection, no media and no provider's key. It is in the image, run with another entry point as the worker is, and it is an optional service of the Traefik, Kubernetes and Quadlet examples. It had a security review on 2026-11-28, by automated reviewers and not by a person (see "The request portal" and "The request portal in containers" under "Known limits").
 
 There is no command-line client.
@@ -76,7 +76,7 @@ src/arr/        migration from Radarr and Sonarr
 src/youtube/    the YouTube downloader
 src/compat/     media servers: devices, sessions, verdicts, rescan requests
 src/transcode/  conversion profiles, ffmpeg arguments, estimates, checks, runs
-src/api/        the worker API: tokens, claim, heartbeat, report
+src/api/        the worker API: tokens, claim, heartbeat, report; this server's own worker
 src/web/        pages, the event hub, accounts and sessions, the attention notices
 clients/worker/ axis-worker
 clients/portal/ axis-portal: the request portal's pages; no database, the portal API only
@@ -210,7 +210,7 @@ The table lists each capability in `openspec/specs/` and what is planned beyond 
 | Media | `youtube` | Partly built: one video at a time, into a YouTube library folder or for one episode of a series |
 | Migration | `arr-migration` (from Radarr and Sonarr) | Built; without a TheTVDB key a series comes over only through the strict check |
 | Players | `client-compatibility` | Built for Plex and Jellyfin |
-| Conversion | `space-estimate`, `conversion-profiles`, `conversion-arguments`, `conversion-execution`, `conversion-runs`, `worker-protocol` | Built for video; see the roadmap for what a run does not do yet |
+| Conversion | `space-estimate`, `conversion-profiles`, `conversion-arguments`, `conversion-execution`, `conversion-runs`, `worker-protocol` | Built for video, with this server's own worker (`built-in-worker`); see the roadmap for what a run does not do yet |
 | Operations | `deployment`, `user-documentation` | Built; the guide has 23 pages and 21 images |
 | Safety | `helper-sandbox` (ffprobe, ffmpeg and yt-dlp in a sandbox) | Built; NVENC and VA-API test encodes run in it; not run in a container or with a real yt-dlp |
 | Planned | Music, books, audiobooks, games, a request portal, placement between disks, audio conversion, file preview | Not built |
@@ -289,6 +289,7 @@ Replication, high availability and point-in-time recovery are not goals.
 - **Audio conversion.** Music and audiobooks through the same profiles, runs and checks. An album converts as a unit. Tags, cover art and gapless information are carried over and compared. Lossy to lossy is never the default. Built-in families: keep lossless, space saver (Opus), maximum compatibility (MP3 or AAC), and audiobooks.
 - **File preview.** A file handler with byte ranges, to play a file or a trial in the browser. It needs no script. A playback module could grow from it; replacing a media server is not a goal.
 - **Other space levers.** Dropping audio tracks and subtitles in languages you do not want, and converting lossless surround to a lossy codec that your players support. Off by default, because it cannot be undone.
+- **This server's own worker.** Built by the change `built-in-worker` (2026-12-01): `axisd` starts `axis-worker` itself so that one container converts, on by default, never under `worker_only` and not while conversion work is held after a start; a worker of a person is preferred by a deferral of 30 seconds; a restart for a new disk or setting waits until it holds no job; its pause after an encoder crash ends only by a person's Resume. Put right from its review (2026-12-01). Next: route the DVD assembly "on this server" (`dvd-disc-folders`) through it, which would drop the daemon's own assembly path; left out while another change works in that area.
 - **Sandboxing.** Built by the change `sandbox-helper-programs`: every helper runs with no new privileges, Landlock file system, port and scope rules, and a seccomp filter written by hand, in a profile for its kind (probe, convert, YouTube); `sandbox.mode` is best effort, enforce or off (yt-dlp never runs without the file system rules, in best effort too), and the page Helper programs and the Workers page say what is applied; `axisd` and `axis-worker` are not dumpable unless `AXIS_CORE_DUMPS=1`. Put right from its security review (2026-11-30): file metadata calls, other processes' limits and scheduling, signals outside the helper's own process, socket types, memory files that could run, personalities and calls newer than the filter are refused; yt-dlp's DNS over UDP works on Landlock 10; a GPU encode reads only what NVENC and VA-API were traced reading. Next: run it in the image, on the owner's GPU worker and with a real yt-dlp.
 
 ### Storage
@@ -688,6 +689,22 @@ Three phrases are used with a fixed meaning:
 - When ffmpeg fails while the GPU decodes, the file is converted again with the processor decoding, with the encode's whole time limit, so a file whose GPU decode fails late takes up to twice as long. Only an exit with an error status is run again: a crash pauses the worker as before.
 - The daemon is not told a worker's load limits (that would be a new member of the protocol): the Workers page does not show them, the attach guide does not offer them, and a conversion records the vector the daemon gave, not the load options the worker added. The worker writes them in its log at start.
 - The Compose example's worker service has not been started by a Compose front end.
+
+### This server's own worker
+
+- Run only by the test suite, outside a container, with the real `axis-worker` and software encoders on a generated clip, in this process and from the real `axisd`. Not run: in the image, under Compose or Kubernetes, with a GPU, on a real library, as an arbitrary user id.
+- The preference for a worker of a person is a deferral, not a placement: this server's own worker passes over a job that another connected worker could take (by the disks it registered, its encoders, the kinds it last claimed) for 30 seconds from when the job became ready, or from the last resume of conversion work. A worker of a person that is busy, or whose own claim turns the job down for a reason the daemon does not see (a disk it stopped proving since it registered), costs the job those 30 seconds and no more.
+- A worker of a person that measures checks on `worker` is offered them as before; this server's own worker counts as a worker there too, so on one machine `worker` measures on the same machine, and confirming the whole file (`convert.confirm_whole_file`) reads it once more.
+- Its scratch and state are in the data directory (`this-server/`). A sample measurement writes its excerpts there; on a data volume that is slow or small, that is where the room is taken.
+- When `axisd` is a container's first process, a worker of its own that is killed while ffmpeg runs leaves ffmpeg's ended process as a zombie until `axisd` exits: `axisd` reaps only what it started. The Compose example sets `init: true`, which adds a process that reaps them; Kubernetes has no such option for a container, and `shareProcessNamespace` is not wanted (it shows Axis's processes to the pod's other containers), so there they stay until `axisd` exits. They need a worker killed during an encode, and hold no memory.
+- Its log lines are relayed into `axisd`'s log a line at a time, cut at 4096 bytes; a crash report of the worker reads as warnings there.
+- It needs `axisd` to listen on `0.0.0.0` or a loopback address: listening on another address only, it is not started and says why. Its token is accepted only from a loopback peer address with no forwarding header; any process that shares the loopback (a pod's other containers, the host's with host networking) and holds `NET_RAW` could read it on the wire.
+- A change of its thread cap, of `sandbox.mode`, or of the set of the disks' paths starts it again once it holds no job (it is given none meanwhile); a job that never ends keeps the old settings until it does.
+- Only the daemon that holds the database's lock runs one; a standby starts one when it takes over. The one row of `worker` is shared, so "This server" is whichever daemon serves, with that daemon's disks and encoders once its worker registered. The measurement of its encoders is kept in the data directory by ffmpeg build, families and sandbox (off or not), not by machine: two daemons on different machines that share a data directory share it, and after a takeover onto other GPUs a person selects **Measure this worker's encoders again**.
+- It never assembles a DVD title (`disc.assemble` is left out of its claims and of the kinds it is written down as taking).
+- Under systemd, a unit of a person's own needs `KillMode=mixed`: with the default, systemd's SIGTERM reaches ffmpeg too, and the worker may report its job failed (an attempt spent) instead of giving it back. No unit ships.
+- The deferral's SQL is evaluated for each candidate job, with a subquery per connected worker: nothing with a few workers and tens of jobs, a scan every 5 seconds with thousands of fresh ones.
+- Going back to a release before migration 0099 means restoring a backup: an older daemon refuses a database a newer one migrated.
 
 ### The helper programs' sandbox
 

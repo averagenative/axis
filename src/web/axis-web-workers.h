@@ -13,6 +13,7 @@
 
 #include <glib.h>
 
+#include "api/axis-worker-builtin.h"
 #include "api/axis-worker-tokens.h"
 #include "core/axis-module.h"
 #include "db/axis-db-pool.h"
@@ -70,6 +71,20 @@ void
 axis_web_workers_set_conversions(
 	AxisWebWorkers  *self,
 	AxisConversions *conversions
+);
+
+/**
+ * axis_web_workers_set_built_in:
+ * @built_in: (nullable): this server's own worker (borrowed: it must
+ *   outlive the pages), so that its card says what it is doing and the
+ *   notices say when it cannot run
+ *
+ * Main thread, before serving.
+ */
+void
+axis_web_workers_set_built_in(
+	AxisWebWorkers    *self,
+	AxisWorkerBuiltIn *built_in
 );
 
 /**

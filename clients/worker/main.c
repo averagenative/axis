@@ -30,6 +30,7 @@ main(int argc, char **argv)
 	g_autoptr(AxisWorkerConfig) config = NULL;
 	g_auto(GStrv) envp = NULL;
 	g_autofree gchar *config_path = NULL;
+	g_autofree gchar *dumpable = NULL;
 	gboolean show_version = FALSE;
 	gboolean check_health = FALSE;
 	GOptionEntry entries[] = {
@@ -56,6 +57,11 @@ main(int argc, char **argv)
 		return 0;
 	}
 
+	/* No other process of its user (a helper among them) may read its
+	 * memory or environment, unless core dumps are kept: before the token is
+	 * read (from a file, or the descriptor axisd hands its own worker), not
+	 * after.  It reads only AXIS_CORE_DUMPS; said once the log is set up. */
+	dumpable = axis_crash_set_not_dumpable();
 	envp = g_get_environ();
 	config = axis_worker_config_load(config_path, envp, !check_health, &error);
 	if (config == NULL) {
@@ -68,14 +74,8 @@ main(int argc, char **argv)
 	axis_log_init(config->log_level);
 	/* A fatal signal leaves its stack in the log (axis-crash.h). */
 	axis_crash_report_install("axis-worker", "axis-worker " AXIS_VERSION " (" AXIS_GIT_SHA ")");
-	/* No other process of its user (a helper among them) may read its
-	 * memory or environment, unless core dumps are kept. */
-	{
-		g_autofree gchar *dumpable = axis_crash_set_not_dumpable();
-
-		if (dumpable != NULL)
-			g_message("%s", dumpable);
-	}
+	if (dumpable != NULL)
+		g_message("%s", dumpable);
 	/* The sandbox of ffmpeg and ffprobe: what this machine offers is read
 	 * once, now, and said, with what is missing. */
 	axis_sandbox_set_mode(config->sandbox);

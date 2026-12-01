@@ -240,7 +240,8 @@ interface and kept in the database.
 | `AXIS_LOG_LEVEL` | `info` | `debug`, `info`, `warning` or `error` |
 | `AXIS_LOG_FORMAT` | `text` | `json`: one JSON object per line ([Logs](#logs)) |
 | `AXIS_CORE_DUMPS` | not set | `1`: `axisd` (and an `axis-worker` given it) stays dumpable, so that the kernel can write a core dump of it ([When a program crashes](#when-a-program-crashes)). Without it, no other process of its user can read its memory. |
-| `AXIS_LISTEN_HOST`, `AXIS_LISTEN_PORT` | `0.0.0.0`, `7800` in the image | Where it listens |
+| `AXIS_LISTEN_HOST`, `AXIS_LISTEN_PORT` | `0.0.0.0`, `7800` in the image | Where it listens. This server's own worker reaches it over loopback, so it must listen on `0.0.0.0` or a loopback address ([This server's own worker](#this-servers-own-worker)) |
+| `AXIS_CONVERT_ON_THIS_SERVER` | not set | `off` or `on`: whether this server converts files itself, instead of the setting **Convert on this server** ([This server's own worker](#this-servers-own-worker)). Not set, the setting decides; it is on by default. |
 | `AXIS_DATA_DIR` | `/var/lib/axis` | Its data directory ([below](#the-data-directory)) |
 | `AXIS_OUTBOUND_BIND` | none | The interface (`tun0`, `wg0`) or local address Axis's outbound connections are tied to ([VPN](#sending-axiss-traffic-through-a-vpn)) |
 | `AXIS_OUTBOUND_BIND_SCOPE` | `internet` | `all` ties the download clients' and media servers' connections too |
@@ -583,7 +584,9 @@ it can be fetched or made again, so it needs no backup: without those two
 files, Axis makes a new key and every browser logs in once as a stranger
 before it is remembered again. Its size
 is capped (Settings, Movie and TV details, "Artwork kept, at most"). Axis creates the
-directory if it is missing (its parent must exist).
+directory if it is missing (its parent must exist). This server's own worker
+keeps its scratch and state folders in `this-server/` there (mode 0700): a
+conversion's short-lived files and the measurement of its encoders.
 
 ## Your disks
 
@@ -862,6 +865,136 @@ a VPN that comes up later is used from then on.
 converted file. It reads media, writes only its own output in a disk's work
 area (`.axis-work/`, never the library), and needs no database.
 
+### This server's own worker
+
+You do not need a second container to convert: by default, `axisd` starts
+the image's `axis-worker` itself, as its own child process, and watches it.
+The Conversion workers page lists it first, as **This server**. Nothing is
+converted until a person starts a conversion, a trial, a run or a sample
+measurement.
+
+After every start of Axis, conversion work waits until someone selects
+**Resume conversion work** on the Conversions page (**Conversion work waits
+after a restart**, on by default). Until then, Axis does not start its own
+worker at all, so it runs no ffmpeg, not even to measure its encoders. The
+first time it starts, and again when its ffmpeg changes or its sandbox is
+turned off or on, the worker measures its encoders with a few one-second test
+encodes of a generated picture before it takes work. It keeps the result in
+the data directory, so a restart of Axis does not measure again.
+
+What it does:
+
+- It reads the disks Axis has, at Axis's own paths, so it checks every file
+  as strictly as Axis does. Mount the disks read-write and switch
+  **Read-only storage** off before it can convert, as for any worker.
+- It runs at the lowest CPU and I/O priority, one file at a time, with each
+  of ffmpeg's decoder, filters and software encoder capped at about half the
+  processors Axis may use. A CPU limit on the container (its cgroup's
+  `cpu.max`) counts: with a limit of 2 processors, the cap is 1.
+  **Threads for conversions on this server**
+  (`convert.on_this_server_threads`) sets the cap.
+- When memory runs out, the kernel stops the worker or its ffmpeg before
+  `axisd`: Axis gives them the highest OOM score (`oom_score_adj` 1000).
+  An ffmpeg that the kernel kills pauses the worker as an encoder crash does,
+  and the reason says "killed: often for memory, such as a container's
+  limit". Raise the container's memory limit, then select **Resume this
+  worker**.
+- It leaves a file to a worker you attached: when a worker is connected that
+  has proved the file's disk and could take the file, this server takes the
+  file only if no such worker took it within 30 seconds.
+- It never assembles a DVD title. That keeps its own way, on a worker or on
+  this server when a person asks.
+- It uses a GPU the container was given, as any worker does: give the
+  `axis` service the render node, or the NVIDIA device with the NVIDIA
+  Container Toolkit, as the worker examples show. The worker's own variables
+  reach it from the `axis` service's environment:
+  `AXIS_WORKER_ENCODER_FAMILIES`, `AXIS_WORKER_DECODE_ON_GPU`,
+  `AXIS_WORKER_FFMPEG` and `AXIS_WORKER_FFPROBE`, and `PATH`. No other
+  variable of Axis's environment reaches it. If you give the container a GPU
+  after the worker measured its encoders, the kept measurement does not
+  know the GPU: select **Measure this worker's encoders again** on the
+  **This server** card.
+- Its token is made by Axis at each start and handed to it through a pipe.
+  It is never shown, logged or stored. Axis accepts it only from a process
+  on this machine that connects to Axis directly: from a loopback address,
+  and without a forwarding header (`X-Forwarded-For`, `Forwarded`), so a
+  proxy on the same machine, trusted or not, cannot pass it on. Loopback is
+  shared by every container in a Kubernetes pod, and by every process on the
+  host with host networking: do not give such a neighbour the `NET_RAW`
+  capability, with which it could read Axis's loopback traffic. The
+  examples drop every capability.
+- It needs nothing more of the container: no capability, no writable path
+  but the data directory, no tmpfs. Its scratch and state are in
+  `this-server/` in the data directory.
+- A new disk, a new thread cap or a new `sandbox.mode` starts it again, but
+  not in the middle of a file: it takes no new job, and Axis starts it again
+  once the job it holds ends. The **This server** card says so meanwhile.
+
+On a server that must do no heavy work, turn it off: set
+`AXIS_CONVERT_ON_THIS_SERVER` to `off` (or `[convert] on_this_server = off`),
+which the Settings page then shows and cannot change, or set **Convert on
+this server** to off in **Settings**. It is never started while **Where
+converted files are checked** is **Only on a worker: this server does no
+heavy work**. A worker that is still measuring its encoders when you turn it
+off is stopped at once.
+
+If it stops, Axis starts it again after 5 seconds, then after twice as long
+each time it stops again, at most 5 minutes. If `axis-worker` is not beside
+`axisd`, cannot be run, stops three times in a row before it registers, or
+has not registered 2 minutes after it started (it cannot reach Axis, for
+example), Axis carries on, the Conversion workers page says why, and a
+notice under **Needs attention** says so until the worker registers. If its
+encoder crashes, the worker is paused until you select **Resume this
+worker**: Axis's own restarts of it, a restart of Axis included, do not end
+the pause.
+
+When Axis stops, it answers only the worker API, tells its own jobs to
+stop, and stops its own worker, which gives its file back unspent. It waits
+10 seconds for the worker, then kills it. All this happens within the job
+queue's 30-second grace period, so the whole stop fits in the 45 seconds
+that the examples give the container.
+
+Only the daemon that holds the database's lock runs its own worker
+([One daemon per database](#one-daemon-per-database)); a standby starts one
+when it takes over. Both daemons use the one **This server** row: its disks
+and encoders are those of the daemon that serves, written again when its
+worker registers. If two daemons on different machines share one data
+directory, they share the kept measurement of encoders too: after a
+takeover onto a machine with other GPUs, select **Measure this worker's
+encoders again**.
+
+#### Processes in the container
+
+The worker and its ffmpeg are children of `axisd`. A worker that is killed
+(by Axis after the 10 seconds above, or by the kernel for memory) while
+ffmpeg runs leaves ffmpeg to end by its parent-death signal. Its parent is
+then the container's first process. When that is `axisd`, which reaps only
+the processes it started, the ended ffmpeg stays as a zombie entry, which
+holds no memory, until `axisd` exits. So the Compose example sets
+`init: true` on the `axis` service: a small init process is then the first
+process and reaps them. With `docker run` or `podman run`, add `--init`.
+
+Kubernetes has no such option for a container. There, such zombies stay
+until the pod's `axisd` exits; they are rare, as they need a worker to be
+killed during an encode. Do not set `shareProcessNamespace` for this: it
+would let the pod's other containers see and signal Axis's processes.
+
+#### Outside a container, under systemd
+
+No unit ships with Axis. In a unit of your own for `axisd`, set
+`KillMode=mixed` and a `TimeoutStopSec` of at least 45 seconds. With the
+default `KillMode=control-group`, systemd sends SIGTERM to every process of
+the unit at once, ffmpeg included. The worker may then take its ffmpeg's
+end for a failure and report the job failed, which spends one of the job's
+attempts, instead of giving the job back. With `mixed`, only `axisd` gets
+SIGTERM, and it stops its worker itself.
+
+### A worker beside Axis or on another machine
+
+A worker you start yourself converts on a machine with a better CPU or GPU,
+or with other limits than Axis's own container. When one is connected and
+can take a file, Axis's own worker leaves the file to it for 30 seconds.
+
 For a worker on another machine, or one you start with `docker run`,
 `podman run`, a `compose.yaml` of its own or a Quadlet unit, select
 **Attach a worker** on the **Conversion workers** page: the guide asks what
@@ -944,7 +1077,7 @@ checked** (`convert.checks_where`) in **Settings**:
   If none is connected, the server measures.
 - "Only on a worker: this server does no heavy work" (`worker_only`): only a
   worker measures. If none is connected, the
-  conversion waits.
+  conversion waits. This server's own worker does not run at all.
 
 In every mode, the server runs the light checks and decides every check
 from the figures. Before it uses a worker's figures, it confirms that they

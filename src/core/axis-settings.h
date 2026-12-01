@@ -245,7 +245,8 @@ axis_settings_is_set(AxisSettings *self, const gchar *key);
 
 /**
  * axis_settings_give:
- * @key: a declared secret (%AXIS_SETTING_SECRET)
+ * @key: a declared secret (%AXIS_SETTING_SECRET), or a setting the
+ *   deployment may give (%AXIS_SETTING_DEPLOYMENT)
  * @text: its value from outside the database: an environment variable, or
  *   a file one names (a container's secret)
  * @origin: what gave it, as a person would look for it

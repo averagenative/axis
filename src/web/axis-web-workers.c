@@ -174,6 +174,41 @@ state_badge(
 
 	if (worker->revoked_us > 0)
 		return axis_web_browser_badge("Revoked", "badge-failed");
+	/* This server's own worker: what its supervisor says, but while it
+	 * runs, when the table says more (paused, connected). */
+	if (worker->built_in && self->built_in != NULL) {
+		AxisWorkerBuiltInStatus status;
+		HtmxNode *badge = NULL;
+
+		memset(&status, 0, sizeof(status));
+		axis_worker_builtin_get_status(self->built_in, &status);
+		switch (status.state) {
+		case AXIS_WORKER_BUILT_IN_OFF:
+		case AXIS_WORKER_BUILT_IN_OFF_WORKER_ONLY:
+			badge = axis_web_browser_badge("Off", "badge-note");
+			break;
+		case AXIS_WORKER_BUILT_IN_HELD:
+			badge = axis_web_browser_badge("Waiting", "badge-note");
+			break;
+		case AXIS_WORKER_BUILT_IN_CANNOT_START:
+			badge = axis_web_browser_badge("Cannot start", "badge-failed");
+			break;
+		case AXIS_WORKER_BUILT_IN_STARTING:
+			badge = axis_web_browser_badge("Starting", "badge-note");
+			break;
+		case AXIS_WORKER_BUILT_IN_STOPPING:
+			badge = axis_web_browser_badge("Stopping", "badge-note");
+			break;
+		case AXIS_WORKER_BUILT_IN_WAITING:
+			badge = axis_web_browser_badge("Starting again", "badge-warn");
+			break;
+		default:
+			break;
+		}
+		axis_worker_builtin_status_clear(&status);
+		if (badge != NULL)
+			return badge;
+	}
 	if (worker->paused_us > 0)
 		return axis_web_browser_badge("Paused", "badge-failed");
 	if (worker->seen_ago_ms < 0)
@@ -394,7 +429,7 @@ worker_card(
 	const AxisWorkerInfo *worker,
 	AxisWebNotice        *placed
 ){
-	HtmxNode *card = axis_web_storage_card(worker->name);
+	HtmxNode *card = axis_web_storage_card(worker->built_in ? AXIS_WORKER_BUILT_IN_LABEL : worker->name);
 	HtmxNode *facts = axis_web_browser_facts_new();
 	g_autofree gchar *card_id = g_strdup_printf("worker-%s", worker->name);
 	g_autofree gchar *created = axis_web_storage_format_time(worker->created_us, "?");
@@ -409,8 +444,26 @@ worker_card(
 
 	htmx_element_set_id(HTMX_ELEMENT(card), card_id);
 	axis_web_notice_put(placed, card, card_id);
-	axis_web_browser_fact_node(facts, "State", state_badge(self, worker));
-	axis_web_browser_fact(facts, "Created", created_line);
+	if (worker->built_in) {
+		AxisWorkerBuiltInStatus status;
+
+		memset(&status, 0, sizeof(status));
+		ADD(card, axis_web_storage_text(NULL, "Axis's own worker: axis-worker, which Axis starts on this server and "
+			"watches. It converts files on this server's disks, at the lowest priority, one at a time. A worker you "
+			"attached that can reach a file's disk is preferred: this server takes the file only when no such worker "
+			"took it within 30 seconds. It cannot be revoked: to turn it off, set \"Convert on this server\" to off "
+			"(Settings, Conversions)."));
+		axis_web_browser_fact_node(facts, "State", state_badge(self, worker));
+		if (self->built_in != NULL) {
+			axis_worker_builtin_get_status(self->built_in, &status);
+			axis_web_browser_fact(facts, "This server's own worker", status.sentence != NULL ? status.sentence : "");
+			axis_worker_builtin_status_clear(&status);
+		}
+		axis_web_browser_fact(facts, "Name", worker->name);
+	} else {
+		axis_web_browser_fact_node(facts, "State", state_badge(self, worker));
+		axis_web_browser_fact(facts, "Created", created_line);
+	}
 	if (worker->revoked_us > 0) {
 		g_autofree gchar *revoked = axis_web_storage_format_time(worker->revoked_us, "?");
 		g_autofree gchar *revoked_line = g_strdup_printf("%s by %s", revoked,
@@ -432,11 +485,15 @@ worker_card(
 
 	if (worker->revoked_us == 0 && worker->paused_us > 0) {
 		g_autofree gchar *since = axis_web_storage_format_time(worker->paused_us, "?");
+		/* This server's own worker is restarted by Axis itself, so only a
+		 * resume ends its pause. */
 		g_autofree gchar *text = g_strdup_printf("Paused since %s: its encoder crashed on job %" G_GINT64_FORMAT
 			" (%s). The conversion it was making is reported failed; this worker takes no more work until it is "
-			"resumed here or restarted, so that an encoder or a GPU in a bad state is not given the next file. Other "
-			"workers are not affected. Look at the worker's machine (its log, the GPU's driver) before resuming it.",
-			since, worker->paused_job, worker->paused_reason != NULL ? worker->paused_reason : "?");
+			"%s, so that an encoder or a GPU in a bad state is not given the next file. Other workers are not "
+			"affected. Look at %s (%s, the GPU's driver) before resuming it.", since, worker->paused_job,
+			worker->paused_reason != NULL ? worker->paused_reason : "?", worker->built_in ? "resumed here, which "
+			"Axis's own restarts of it do not do" : "resumed here or restarted", worker->built_in ? "this server" :
+			"the worker's machine", worker->built_in ? "Axis's log" : "its log");
 		g_autofree gchar *resume = g_strdup_printf("/workers/%s/resume", worker->name);
 		g_autofree gchar *job = g_strdup_printf("/jobs/%" G_GINT64_FORMAT, worker->paused_job);
 
@@ -478,8 +535,10 @@ worker_card(
 		g_autofree gchar *confirm_id = g_strdup_printf("revoke-%s", worker->name);
 
 		ADD(card, action_form(request, measure, "Measure this worker's encoders again", NULL));
-		ADD(card, action_form(request, revoke, "Revoke this worker",
-			axis_web_storage_checkbox(confirm_id, "Revoke its token for good", "confirm", TRUE)));
+		/* This server's own worker is turned off, not revoked. */
+		if (!worker->built_in)
+			ADD(card, action_form(request, revoke, "Revoke this worker",
+				axis_web_storage_checkbox(confirm_id, "Revoke its token for good", "confirm", TRUE)));
 	}
 	return card;
 }
@@ -566,6 +625,8 @@ done_message(
 		  "letter." },
 		{ "exists", TRUE, "There is a worker of that name already (a revoked worker keeps its name)." },
 		{ "no-worker", TRUE, "There is no such worker, or it is revoked." },
+		{ "built-in", TRUE, "This server's own worker cannot be revoked: to turn it off, set \"Convert on this "
+		  "server\" to off (Settings, Conversions)." },
 		{ "nothing-to-measure", TRUE, "No file of the disks that are online would be converted by that profile, "
 		  "so there is nothing to measure." },
 		{ "not-usable", TRUE, "That profile's definition is not usable, so it cannot be measured." },
@@ -703,10 +764,11 @@ page_done(
 	{
 		AxisConversionChecksWhere where = self->conversions != NULL ?
 			axis_conversions_checks_where(self->conversions) : AXIS_CONVERSION_CHECKS_SERVER;
-		g_autofree gchar *intro = g_strdup_printf("A worker is a separate program, on this machine or on another one "
-			"with a better CPU or GPU. %s None is needed until conversions are used. Here you add a worker (and get "
-			"the token it logs in with), see what each can encode and what it is doing, have it measure again, or "
-			"revoke it.", axis_conversion_checks_where_sentence(where));
+		g_autofree gchar *intro = g_strdup_printf("A worker is a separate program that encodes: this server's own, "
+			"which Axis starts itself, or one you attach on this machine or another with a better CPU or GPU. %s "
+			"None is needed until conversions are used. Here you add a worker (and get the token it logs in with), "
+			"see what each can encode and what it is doing, have it measure again, or revoke it.",
+			axis_conversion_checks_where_sentence(where));
 		g_autofree gchar *mode = g_strdup_printf("Where converted files are checked: %s (Settings, \"Where converted "
 			"files are checked\"). Choosing a worker trusts it with the figures it measures; this server still "
 			"decides every check.", axis_conversion_checks_where_label(where));
@@ -727,6 +789,9 @@ page_done(
 	axis_web_notice_begin(&placed, request, is_error, g_strdup(message), HTMX_NODE(content));
 	if (work->workers->len == 0)
 		ADD(content, axis_web_storage_text("help", "No worker has been added yet. Attach one with the guide below."));
+	else if (work->workers->len == 1 && ((const AxisWorkerInfo *)g_ptr_array_index(work->workers, 0))->built_in)
+		ADD(content, axis_web_storage_text("help", "No worker has been attached: this server's own worker is the only "
+			"one. Attach one with the guide below to convert on a machine with a better CPU or GPU."));
 	for (i = 0; i < work->workers->len; i++)
 		ADD(content, worker_card(self, request, g_ptr_array_index(work->workers, i), &placed));
 	ADD(content, attach_card());
@@ -919,6 +984,8 @@ action_done(
 
 	if (g_error_matches(work->error, AXIS_WORKER_STORE_ERROR, AXIS_WORKER_STORE_ERROR_NOT_FOUND))
 		return axis_web_place_redirect(request, "/workers", "no-worker", place);
+	if (g_error_matches(work->error, AXIS_WORKER_STORE_ERROR, AXIS_WORKER_STORE_ERROR_BUILT_IN))
+		return axis_web_place_redirect(request, "/workers", "built-in", place);
 	if (work->action == ACTION_SAMPLE && g_error_matches(work->error, AXIS_ESTIMATE_ERROR,
 	        AXIS_ESTIMATE_ERROR_NOT_FOUND))
 		return axis_web_place_redirect(request, "/workers", "nothing-to-measure", place);
@@ -1086,7 +1153,7 @@ attention_source(
 	gint64 silent_at = 0;
 	const gchar *silent_name;
 
-#define SILENT "paused_at IS NULL AND refused_protocol IS NULL AND last_seen_at IS NOT NULL" \
+#define SILENT "NOT built_in AND paused_at IS NULL AND refused_protocol IS NULL AND last_seen_at IS NOT NULL" \
 	" AND last_seen_at < to_timestamp(%" G_GINT64_FORMAT ") AND last_seen_at >= to_timestamp(%" G_GINT64_FORMAT ")"
 #define SECOND(of) "coalesce(floor(extract(epoch FROM " of "))::bigint, 0)"
 	sql = g_strdup_printf("SELECT count(*) FILTER (WHERE paused_at IS NOT NULL),"
@@ -1095,6 +1162,7 @@ attention_source(
 		" " SECOND("max(last_seen_at) FILTER (WHERE " SILENT ")") ", min(name) FILTER (WHERE " SILENT ")"
 		" FROM worker WHERE revoked_at IS NULL", silent_before, gone_before, silent_before, gone_before, silent_before,
 		gone_before);
+	/* (This server's own worker is never "silent": its notice is below.) */
 #undef SILENT
 #undef SECOND
 	if (!axis_db_pool_query_bounded(self->pool, sql, reading->deadline_ms, &result, error))
@@ -1111,6 +1179,18 @@ attention_source(
 		g_strdup("1 worker is paused after its encoder crashed: it converts nothing until you resume it.") :
 		g_strdup_printf("%" G_GINT64_FORMAT " workers are paused after their encoders crashed: they convert nothing "
 			"until you resume them.", paused));
+	/* This server's own worker cannot run (built-in-worker): what its
+	 * supervisor says, at once. */
+	if (self->built_in != NULL) {
+		AxisWorkerBuiltInStatus status;
+
+		memset(&status, 0, sizeof(status));
+		axis_worker_builtin_get_status(self->built_in, &status);
+		if (status.notice != NULL)
+			worker_item(items, "worker.built_in", AXIS_ATTENTION_LOOK, 1, status.notice_since_s,
+				g_strdup(status.notice));
+		axis_worker_builtin_status_clear(&status);
+	}
 	worker_item(items, "worker.refused", AXIS_ATTENTION_LOOK, refused, refused_at, refused == 1 ?
 		g_strdup("1 worker was refused: it runs another version of Axis than this server. Update it to the same "
 			"release.") :
@@ -1263,6 +1343,16 @@ axis_web_workers_set_conversions(
 	if (self->conversions != NULL)
 		axis_conversions_unref(self->conversions);
 	self->conversions = conversions;
+}
+
+void
+axis_web_workers_set_built_in(
+	AxisWebWorkers    *self,
+	AxisWorkerBuiltIn *built_in
+){
+	g_return_if_fail(self != NULL);
+
+	self->built_in = built_in;
 }
 
 void

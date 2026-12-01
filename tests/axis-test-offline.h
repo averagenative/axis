@@ -13,6 +13,9 @@
  * ever.  It does not stop a name being looked up first: a test that gives a
  * provider's key also keeps the jobs that would ask it from running.  A
  * test that sets AXIS_OUTBOUND_BIND itself (the outbound tests) has its own.
+ *
+ * Nor does it start a worker program of its own (built-in-worker):
+ * AXIS_CONVERT_ON_THIS_SERVER=off, unless the test sets that variable.
  */
 
 #ifndef AXIS_TEST_OFFLINE_H
@@ -26,7 +29,8 @@ G_BEGIN_DECLS
 
 /* Sets on @launcher the variables that keep the daemon off the network,
  * unless @env (name and value pairs ended by %NULL, nullable: what the test
- * sets after) names AXIS_OUTBOUND_BIND. */
+ * sets after) names AXIS_OUTBOUND_BIND, and the one that keeps its own
+ * worker off, unless @env names AXIS_CONVERT_ON_THIS_SERVER. */
 void
 axis_test_offline_launcher(
 	GSubprocessLauncher *launcher,

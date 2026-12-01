@@ -164,14 +164,21 @@ setting_field(
 	g_autofree gchar *fallback = NULL;
 	GString *meta = g_string_new(NULL);
 	gboolean secret = (info->flags & AXIS_SETTING_SECRET) != 0;
-	/* A secret the environment gives (axis_settings_give()) is named, never
-	 * offered to be changed here. */
-	g_autofree gchar *given = secret ? axis_settings_given_by(settings, info->key) : NULL;
+	gboolean deployment = (info->flags & AXIS_SETTING_DEPLOYMENT) != 0;
+	/* A secret, or a setting the deployment may give, that the environment
+	 * gives (axis_settings_give()) is named, never offered to be changed
+	 * here; a setting that is no secret shows its value. */
+	g_autofree gchar *given = secret || deployment ? axis_settings_given_by(settings, info->key) : NULL;
 
 	if (given != NULL) {
 		HtmxNode *note;
-		g_autofree gchar *text = g_strdup_printf("Given by %s, outside Axis, and used: it cannot be changed here. "
-			"Change it there and restart Axis.%s", given, axis_settings_is_set(settings, info->key) ?
+		g_autofree gchar *value = secret ? NULL : axis_settings_format(settings, info->key);
+		g_autofree gchar *shown = value == NULL ? g_strdup("") :
+			info->type == AXIS_SETTING_BOOLEAN ? g_strdup_printf(" (%s)", strcmp(value, "true") == 0 ? "On" : "Off") :
+			info->type == AXIS_SETTING_CHOICE ? g_strdup_printf(" (%s)", axis_setting_choice_label(info, value)) :
+			g_strdup_printf(" (%s)", value);
+		g_autofree gchar *text = g_strdup_printf("Given by %s, outside Axis, and used%s: it cannot be changed here. "
+			"Change it there and restart Axis.%s", given, shown, axis_settings_is_set(settings, info->key) ?
 			" The value stored here is not used while it is given." : "");
 
 		htmx_element_add_class(HTMX_ELEMENT(field), "field");
