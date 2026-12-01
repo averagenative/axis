@@ -68,5 +68,16 @@ main(int argc, char **argv)
 	axis_log_init(config->log_level);
 	/* A fatal signal leaves its stack in the log (axis-crash.h). */
 	axis_crash_report_install("axis-worker", "axis-worker " AXIS_VERSION " (" AXIS_GIT_SHA ")");
+	/* The sandbox of ffmpeg and ffprobe: what this machine offers is read
+	 * once, now, and said, with what is missing. */
+	axis_sandbox_set_mode(config->sandbox);
+	{
+		g_autofree gchar *line = axis_sandbox_describe();
+
+		if (config->sandbox != AXIS_SANDBOX_OFF && axis_sandbox_get_missing_required() != 0)
+			g_warning("%s", line);
+		else
+			g_message("%s", line);
+	}
 	return axis_worker_run(config);
 }

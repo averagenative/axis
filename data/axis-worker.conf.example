@@ -74,3 +74,9 @@ volumes = /media/disk1;/media/disk2
 # request_timeout = 30
 
 # log_level = info
+
+# The sandbox of ffmpeg and ffprobe: best_effort (every layer this machine's
+# kernel offers, and the work runs whatever is missing), enforce (no work
+# while a required layer is missing), or off (only the limits).  The log at
+# start and the Conversion workers page say what is applied.
+# sandbox = best_effort

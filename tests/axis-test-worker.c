@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "axis-test-jobs.h"
+#include "axis-test-sandbox.h"
 #include "axis-test-storage.h"
 #include "api/axis-worker-proto.h"
 #include "api/axis-worker-store.h"
@@ -434,6 +435,9 @@ axis_test_worker_start(const AxisTestWorkerOptions *options)
 		(ffmpeg != NULL ? ffmpeg : "/usr/bin/ffmpeg"));
 	g_string_append_printf(config, "ffprobe = %s\n", ffprobe != NULL ? ffprobe : "/usr/bin/ffprobe");
 	g_string_append(config, "log_level = debug\n");
+	/* Its ffmpeg and ffprobe sandboxed, enforced where this machine can. */
+	g_string_append_printf(config, "sandbox = %s\n", options->sandbox != NULL ? options->sandbox :
+		axis_test_sandbox_worker_mode());
 	if (options->extra_config != NULL)
 		g_string_append(config, options->extra_config);
 	g_assert_true(g_file_set_contents(self->config, config->str, -1, NULL));

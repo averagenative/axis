@@ -277,6 +277,31 @@ restarts), Axis puts it in place later without measuring or checking it
 again, as long as it is still the same file. A file that changed in the
 meantime is checked from the start.
 
+## See how the worker contains ffmpeg
+
+A worker runs ffmpeg and ffprobe on your media in a sandbox: they open only
+the system's files and the files the worker gives them, write only their
+own scratch folder and the converted file, make no network connection, and
+cannot reach other processes. An encode on the GPU may also open the GPU's
+devices and read `/proc` and `/sys`, which its driver needs.
+
+On the **Conversion workers** page, each worker's card shows **Sandbox of
+its ffmpeg**: the mode, the machine's Landlock version, the layers applied,
+and those missing. The worker's log says the same when it starts.
+
+The mode is the worker's own: `AXIS_WORKER_SANDBOX` (`sandbox` in its
+file).
+
+| Value | What it does |
+| --- | --- |
+| `best_effort` | The default. Applies every layer the worker's machine offers, and converts whatever is missing. |
+| `enforce` | Converts nothing while a required layer is missing. Choose it when you would rather have a stopped worker than an unsandboxed ffmpeg. |
+| `off` | No sandbox, only the limits on time, memory and files. |
+
+What the machine needs, and what to do when a layer is missing, is in the
+deployment guide, under
+[The helper programs' sandbox](../deploy/README.md#the-helper-programs-sandbox).
+
 ## What can go wrong
 
 The last page of the guide, the worker's log and the conversion's page say
@@ -296,6 +321,8 @@ The ones you meet most:
 | "source changed: ..." on a conversion | The disk is mounted with sshfs or SMB and is not listed as one without file identities. List it in `AXIS_WORKER_VOLUMES_WITHOUT_FILE_IDENTITY`, restart the worker, and request the conversion again. The guide lists it for you when you choose sshfs or SMB for the disk. |
 | "Waiting for a worker to check it: no connected worker has proved its volume" | You chose **Only on a worker: this server does no heavy work** and no worker is ready. Start the worker, or choose another value. |
 | A worker speaks another protocol | Run the worker image of the same version as Axis. The guide's text names that image. |
+| **Sandbox of its ffmpeg** says a required layer is missing | The worker's kernel has no Landlock, or its container runtime refuses the Landlock calls. The card and the worker's log say which. See [The helper programs' sandbox](../deploy/README.md#the-helper-programs-sandbox). With `enforce`, the worker converts nothing until it is fixed. |
+| A GPU encoder that worked is now not usable, and the reason names a file or device | The sandbox may keep the driver from something it needs. Set `AXIS_WORKER_SANDBOX=off` on that worker and restart it: if the encoder is usable again, the sandbox was the cause. Report what the driver needed, and set the worker back. |
 | The worker stops after "the threads of 2 jobs ... do not end" | A mount hangs. Mount it again on the worker's machine and restart the worker. The jobs it gave up are tried again under new file names, so the files they left in the work area do not block them. Axis removes those leftovers after the time **Remove work-area leftovers after** sets. |
 
 ## Verified
@@ -336,3 +363,6 @@ The ones you meet most:
 - **Order of encoder families** is tested on the plans and on the checks'
   plan made again. A conversion run with it has not run on real hardware.
 - The queue records no real run with NFS or SMB. Only sshfs ran.
+- The sandbox of ffmpeg and ffprobe is tested on Linux 7.2 (Landlock 10),
+  outside a container, with every test that encodes in software. No NVENC
+  or VA-API encode has run in it, and no worker in a container has run it.

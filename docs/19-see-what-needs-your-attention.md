@@ -114,6 +114,9 @@ table gives the words of that link.
 | The outbound interface is not up | Not working | After 10 minutes | **Open Outbound network and VPN** |
 | A reverse proxy should be trusted | Worth a look | When 10 requests with an X-Forwarded-For header have all come from one private address, and no proxy is trusted | **Open Reverse proxies** |
 | The last scan of a library folder ended incomplete | Worth a look | At once, after an earlier scan of the folder ended complete, when the scan ended because of read errors, a missing, replaced or empty folder, a filesystem that stopped answering, or a failure | **Open the library folder**, or **Open Library** for more than one |
+| No helper program is run: the sandbox is enforced, and this machine lacks a required layer | Not working | At once, while **Sandbox for helper programs** is **Enforce** and the kernel or the container runtime does not offer the layer. Nothing is probed, converted or fetched from YouTube. | **Open Helper programs** |
+| A helper program was not run in the last hour | Not working | At once, for an hour after the sandbox refused a run, with the reason | **Open Helper programs** |
+| The helper programs run without a required layer | Worth a look | At once, while the sandbox is **Best effort** and a required layer is missing on this machine | **Open Helper programs** |
 
 ### Releases that only you can take
 

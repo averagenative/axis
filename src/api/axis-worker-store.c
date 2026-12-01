@@ -326,7 +326,7 @@ axis_worker_store_list(
 	        MICROS("last_seen_at") ", coalesce((extract(epoch FROM now() - last_seen_at) * 1000)::bigint, -1),"
 	        " last_address, " MICROS("registered_at") ", worker_version, ffmpeg_version, coalesce(max_jobs, 0),"
 	        " " MICROS("paused_at") ", coalesce(paused_job, 0), paused_reason, coalesce(refused_protocol, -1),"
-	        " " MICROS("refused_protocol_at")
+	        " " MICROS("refused_protocol_at") ", sandbox_mode, coalesce(sandbox_landlock_abi, 0), sandbox_layers"
 	        " FROM worker ORDER BY name", 0, NULL, &rows, error) ||
 	    !axis_db_conn_exec(conn,
 	        "SELECT wv.worker_id, v.name, v.uuid::text, wv.path, " MICROS("wv.proved_at") ", wv.keeps_identity"
@@ -359,6 +359,16 @@ axis_worker_store_list(
 		info->paused_reason = get_text(rows, i, 15);
 		info->refused_protocol = (gint)get_int(rows, i, 16);
 		info->refused_protocol_us = get_int(rows, i, 17);
+		{
+			g_autofree gchar *mode = get_text(rows, i, 18);
+			g_autofree gchar *words = get_text(rows, i, 20);
+
+			/* What the table's checks let in reads back; anything else
+			 * is taken as not reported. */
+			info->sandbox_known = mode != NULL && axis_sandbox_mode_parse(mode, &info->sandbox_mode) &&
+				axis_sandbox_layers_from_words(words, &info->sandbox_layers);
+			info->sandbox_landlock_abi = (gint)get_int(rows, i, 19);
+		}
 		info->volumes = g_ptr_array_new_with_free_func(volume_row_free);
 		info->jobs = g_ptr_array_new_with_free_func(job_row_free);
 		for (j = 0; j < axis_db_result_get_n_rows(volumes); j++) {

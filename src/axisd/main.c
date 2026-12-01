@@ -39,6 +39,7 @@
 #include "download/axis-download-deluge.h"
 #include "download/axis-download-qbittorrent.h"
 #include "download/axis-download-sabnzbd.h"
+#include "probe/axis-sandbox.h"
 #include "indexer/axis-indexer.h"
 #include "indexer/axis-indexer-cardigann.h"
 #include "indexer/axis-indexer-def-check.h"
@@ -2085,6 +2086,17 @@ main(int argc, char **argv)
 	}
 	description = axis_config_describe(config);
 	g_info("axisd %s (%s) starting: %s", AXIS_VERSION, AXIS_GIT_SHA, description);
+	/* The sandbox of ffprobe, ffmpeg and yt-dlp: what this machine offers is
+	 * read once, now, and said with what is missing.  The mode is the
+	 * setting sandbox.mode, best effort until the settings are read. */
+	{
+		g_autofree gchar *line = axis_sandbox_describe();
+
+		if (axis_sandbox_get_missing_required() != 0)
+			g_warning("%s", line);
+		else
+			g_message("%s", line);
+	}
 
 	/* The interface outbound connections are tied to: its state is logged
 	 * now and whenever it changes.  Start-up does not wait for it (a VPN

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 "\"protocol\":1"
 "\"protocol\":2"
-"\"protocol\":3"
+"\"protocol\":4"
 "\"paused\""
 "\"source_sample\""
 "\"inode\""

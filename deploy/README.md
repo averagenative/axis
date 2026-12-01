@@ -960,6 +960,95 @@ server that stopped under the load of a conversion from starting that load
 again by itself. Downloads, imports, and scans go on. To turn the hold off,
 set `convert.wait_after_start` to off.
 
+## The helper programs' sandbox
+
+Axis runs ffprobe on every file it finds, ffmpeg for checks and
+conversions, and yt-dlp for YouTube: programs that read files and addresses
+someone else made. Each runs in a sandbox that Axis sets up itself, between
+starting the program and running it, with no package, helper program,
+capability or user namespace:
+
+- no new privileges for the program;
+- file system rules (Landlock, a Linux security module): the program opens
+  the system's programs and libraries, a few files of `/etc` and `/dev`, and
+  what its kind needs, and nothing else. Media reach it as files Axis opened.
+  ffprobe writes nothing; an encode writes its own scratch folder; yt-dlp
+  writes the video's folder and its cache;
+- a system-call filter (seccomp): no debugging of other processes, no mounts,
+  kernel modules, keys, BPF or io_uring, no new namespaces, no leaving its
+  process group, no signal to Axis, and no socket at all except for yt-dlp;
+- where the kernel's Landlock is new enough: yt-dlp connects only to ports
+  443 and 80, or to its proxy's port alone, and to DNS (Landlock 4 for TCP,
+  10 for UDP), device control calls only to the GPU (5), and no signal or
+  abstract socket outside the sandbox (6).
+
+The limits on time, memory, files and output that Axis always set stay.
+
+**The setting.** **Sandbox for helper programs** (`sandbox.mode`) in
+**Settings**:
+
+- **Best effort** (`best_effort`, the default): every layer the machine
+  offers, and the program runs whatever is missing.
+- **Enforce** (`enforce`): a program is not run while a required layer (no
+  new privileges, the file system rules, the system-call filter) is
+  missing. Nothing is probed, converted or fetched from YouTube until the
+  machine has them; a notice under **Needs attention** says so.
+- **Off** (`off`): no sandbox, only the limits.
+
+A worker has its own: `AXIS_WORKER_SANDBOX` (`sandbox` in its file), with the
+same three values and the same default. The **Conversion workers** page
+shows what each worker applies.
+
+**What you need.** Linux 5.13 or later with Landlock switched on, which
+every current distribution's kernel is (`cat /sys/kernel/security/lsm` lists
+`landlock`), and a container runtime whose seccomp profile allows the three
+Landlock calls (`landlock_create_ruleset`, `landlock_add_rule`,
+`landlock_restrict_self`). Recent Docker, containerd and Podman profiles
+allow them. The filter itself needs nothing: every runtime's default profile
+lets a process add its own. Landlock needs no capability, so it works with
+`--cap-drop=ALL`, a read-only root, rootless Podman and Kubernetes'
+`RuntimeDefault` profile, provided that profile allows the three calls.
+
+**How to check.** At start, Axis and each worker log one line, a warning
+when a required layer is missing:
+
+```
+helper programs' sandbox: best effort (Landlock ABI 6); applied: no new privileges, the file system rules (Landlock), ...
+```
+
+**System > Helper programs** shows the same, layer by layer, with the
+reason for each one missing, and what each program may do.
+
+**When a layer is missing.** The page and the log say why:
+
+- "not in this kernel": the kernel is older than 5.13 or built without
+  Landlock. Upgrade the kernel, or run Axis on a machine that has it.
+- "switched off when it started": add `landlock` to the kernel's `lsm=`
+  boot parameter (keep the others it lists).
+- "refused by a system-call filter around Axis": the container runtime's
+  seccomp profile does not know the Landlock calls. Upgrade the runtime, or
+  give the container a profile that allows them (Docker and Podman:
+  `--security-opt seccomp=PROFILE.json`, the runtime's own default with the
+  three calls added; Kubernetes: a `Localhost` seccomp profile). Do not use
+  `seccomp=unconfined` for this: it removes the runtime's own filter.
+
+Until then, best effort runs the programs with what there is, and says so.
+Enforce does not run them.
+
+**A GPU.** An encode with NVENC or VA-API may also open `/dev/dri` and the
+NVIDIA device nodes, and reads `/proc` and `/sys` whole, which the drivers
+need. Nothing else changes for it. A software encode never sees the GPU. If
+a hardware encoder stops working under the sandbox, the worker's capability
+check, which runs under the same sandbox, finds it not usable and the
+**Conversion workers** page says why; `AXIS_WORKER_SANDBOX=off` on that
+worker shows whether the sandbox is the cause. Please report what the
+driver needed.
+
+What has run: the sandbox's own tests and every test that runs a helper,
+with the sandbox enforced, on Linux 7.2 (Landlock 10) outside a container.
+Not run: an NVENC or VA-API encode, a real YouTube fetch, Docker's and
+Kubernetes' default profiles, an older kernel and ARM64.
+
 ## The request portal
 
 The request portal (`axis-portal`) is a separate program for people who are

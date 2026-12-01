@@ -1,0 +1,52 @@
+# Tasks
+
+## 1. The sandbox
+
+- [x] 1.1 `src/probe/axis-sandbox.c` and `.h`: the modes, the profiles, what the machine offers (the Landlock ABI, and a trial of each layer in a child that exits at once), the log line, the layers' names and words, the refusals counted, a test hook that takes layers away
+- [x] 1.2 The Landlock ruleset, made in the parent: every right of the kernel's ABI handled; the system's folders, a few files of `/etc`, `/dev` and `/proc`, the command's own files; each profile's folders, devices, `/etc` files and ports; the child's own `/proc` entry added in the child
+- [x] 1.3 The seccomp filter, written as BPF: the architecture, x32, the refused calls, `clone3` and `clone`'s namespaces, `TIOCSTI` and `TIOCLINUX`, signals to the process that started the helper, and sockets by profile
+- [x] 1.4 `axis_probe_run()`: the sandbox made before the fork, applied last in `child_setup`, a refusal or a failure in the child read as a spawn failure with `sandbox_refused` and the reason
+- [x] 1.5 Every caller gives its profile: ffprobe and its version (probe), the sample measurement and the worker's encodes and samples (convert, the GPU by the arguments), the checks' measurements (probe, or convert with the GPU when they decode there), the capability check (convert for a test encode, probe for the rest), yt-dlp's version, look and fetch (YouTube)
+
+## 2. Settings, pages and notices
+
+- [x] 2.1 The setting `sandbox.mode` (web module), applied as it changes, a log line when it does; a value never set leaves the process's mode
+- [x] 2.2 The log line at start in `axisd` and `axis-worker`, a warning when a required layer is missing
+- [x] 2.3 The page Helper programs under System: the mode, the machine, each layer, what each helper may do, the refused runs
+- [x] 2.4 The notices `sandbox.refused` ("Not working") and `sandbox.partial` ("Worth a look")
+
+## 3. yt-dlp
+
+- [x] 3.1 Its home and settings folder read, its cache written, a test's records written (`AxisYoutubeTuning.sandbox_write`)
+- [x] 3.2 `TMPDIR` is its cache
+- [x] 3.3 The proxy's port, from its address or its scheme, the only TCP port besides DNS
+
+## 4. The worker
+
+- [x] 4.1 `sandbox` / `AXIS_WORKER_SANDBOX`, refused when it is not a mode, in the configuration's log line
+- [x] 4.2 Worker protocol 4: register's `sandbox`, written and read strictly
+- [x] 4.3 Migration 0098: the worker's sandbox mode, Landlock version and layers; kept at register; `make schema-manifest`
+- [x] 4.4 The Workers page: "Sandbox of its ffmpeg"
+
+## 5. Tests
+
+- [x] 5.1 `tests/helpers/axis-sandbox-try.c`, a plain program, built without the sanitizers and GLib
+- [x] 5.2 `tests/test-sandbox.c`: each profile's refusals and permissions by layer, the limits, the command's files, enforce refusing a run with a layer taken away, best effort and off
+- [x] 5.3 `tests/axis-test-sandbox.c`: the tests that run helpers enforce the sandbox where the machine allows, and so do the workers they start; the stand-ins' needs made explicit
+- [x] 5.4 `test-worker-proto`: register's sandbox, and its refusals; the protocol's version in the hand-written messages
+- [x] 5.5 `test-worker-api`: a worker's sandbox kept and on the Workers page
+- [x] 5.6 `test-web-attention`: the notices; `test-web-settings`: the page and the setting
+- [x] 5.7 `test-youtube-unit`: `TMPDIR` and the proxy's port
+- [x] 5.8 The fuzz targets that read the worker protocol: the dictionary's words and a protocol 4 register in the corpus
+
+## 6. Documents
+
+- [x] 6.1 `deploy/README.md`: the sandbox, the setting, the kernel and the container runtime's filter, how to read the page and what to do
+- [x] 6.2 `docs/11-run-conversions-on-a-worker.md`, `docs/19-see-what-needs-your-attention.md`, `docs/23-troubleshoot-by-symptom.md`, `data/axis-worker.conf.example`, the Kubernetes manifests' note beside `RuntimeDefault`
+- [x] 6.3 `openspec/project.md`: the roadmap, the 1.0 table's "Later", the layout, the known limits
+
+## 7. Verification
+
+- [x] 7.1 Under the sanitizers on Linux 7.2 (Landlock ABI 10, seccomp): `test-sandbox`, `test-probe-run`, `test-worker-proto`, `test-youtube-unit`, and against the database `test-db-schema`, `test-worker-api`, `test-web-attention`, `test-web-settings`, `test-probe-job`, `test-import`, `test-import-mounts`, `test-tv`, `test-tv-numbering`, `test-web-imports`, `test-estimate-sample`, `test-convert-caps`, `test-convert-real`, `test-web-youtube`, `test-web-tv-youtube`, `test-worker-process`, `test-worker-sample`, `test-worker-stuck`, `test-worker-hung`, `test-worker-daemon`, `test-worker-load`, `test-daemon-stop`, `test-conversion`; `fuzz-worker-request` and `fuzz-worker-response` built with clang, the first run for 20 seconds; with the Landlock step and then the filter switched off in the child, `test-sandbox` fails; `make check-made-up check-portal-review`
+- [ ] 7.2 Not done here: the four gates, the image build (`make test` inside it runs the tests under the build's own seccomp profile), `make check-container`, `make check-examples`
+- [ ] 7.3 Not done: an NVENC or VA-API encode under the sandbox (`make check-hwenc` on a machine whose GPU is free); a real yt-dlp fetch from YouTube under the sandbox (only the stand-in ran); Docker's and Kubernetes' default seccomp profiles; a kernel without Landlock or older than ABI 4, 5 or 6; ARM64

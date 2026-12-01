@@ -1357,6 +1357,15 @@ start_register(Worker *w)
 	request->worker_version = g_strdup(AXIS_VERSION);
 	request->max_jobs = w->config->max_jobs;
 	request->caps = axis_encoder_capabilities_copy(w->caps);
+	/* Its sandbox, for the Workers page: what each ffmpeg it runs gets. */
+	{
+		AxisSandboxSupport support;
+
+		axis_sandbox_get_support(&support);
+		request->sandbox_mode = axis_sandbox_get_mode();
+		request->sandbox_landlock_abi = (guint)support.landlock_abi;
+		request->sandbox_layers = axis_sandbox_get_active();
+	}
 	json = axis_worker_register_to_json(request);
 	w->registering = TRUE;
 	w->in_flight++;

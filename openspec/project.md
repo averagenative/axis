@@ -27,7 +27,7 @@ Axis is designed to run in a container, with Compose or Kubernetes, beside the i
 | Licence | AGPL-3.0-or-later. Every source file carries the SPDX identifier. |
 | arr API compatibility | None. Axis does not serve the Radarr or Sonarr APIs and does not read their database files. To move from them, Axis reads their own HTTP APIs with an address and a key, read-only (see the `arr-migration` capability). |
 | Downloads | Driven through existing clients: SABnzbd, Deluge and qBittorrent. Axis has no Usenet or BitTorrent client of its own. The one built-in client runs yt-dlp as a contained subprocess. |
-| Outside tools | ffmpeg, ffprobe and yt-dlp run as subprocesses and are never linked. A crash in one cannot take the daemon down, and a worker can use whichever ffmpeg build has the right hardware encoders. |
+| Outside tools | ffmpeg, ffprobe and yt-dlp run as subprocesses and are never linked. A crash in one cannot take the daemon down, and a worker can use whichever ffmpeg build has the right hardware encoders. Each runs in a sandbox that Axis applies itself between fork and exec (no new privileges, Landlock, a seccomp filter written by hand), best effort by default (`sandbox.mode`). |
 | Media servers | Plex and Jellyfin through one server-neutral interface. Axis reads devices and sessions for compatibility evidence, and makes one kind of write: a request to rescan the folder an import changed. More than one server can be connected. |
 | Details providers | Axis talks to the providers directly, with each administrator's own key. TMDb is required for movies and series. TheTVDB is optional, for series whose releases follow its numbering. No key is shipped. |
 | Indexers | Newznab and Torznab indexers are asked by Axis itself. Prowlarr is an optional source. Some public sites are built in, and other sites run through installed definition files in the community format. |
@@ -60,7 +60,7 @@ src/check/      axisd --check-database: the records against each other and the d
 src/jobs/       PostgreSQL-backed job queue, schedules, retries, leases
 src/storage/    volumes, library folders, guards, the volume write layer
 src/library/    scanner, file index, browser queries, analysis, links made by hand
-src/probe/      ffprobe output read into a stream model
+src/probe/      ffprobe output read into a stream model; the runner of every helper program and its sandbox
 src/identify/   matching movies and series on disk to titles
 src/meta/       details providers (TMDb, TheTVDB), the title store, artwork
 src/release/    release-name parser
@@ -84,7 +84,7 @@ data/migrations/NNNN_name.sql
 data/web/       htmx, the stylesheet, icons
 data/definitions/  the built-in site definitions
 deps/htmx-glib  git submodule
-tests/          GLib test programs, fixtures/, fuzz/, tools/
+tests/          GLib test programs, fixtures/, fuzz/, tools/, helpers/ (plain programs the tests run)
 deploy/         Containerfile, images.sh, examples/
 docs/           the user guide; docs/REPORTING.md is how a person or an agent reports a problem
 .github/        workflows/, and ISSUE_TEMPLATE/ (the agent and bug report forms, whose headings docs/REPORTING.md repeats)
@@ -212,6 +212,7 @@ The table lists each capability in `openspec/specs/` and what is planned beyond 
 | Players | `client-compatibility` | Built for Plex and Jellyfin |
 | Conversion | `space-estimate`, `conversion-profiles`, `conversion-arguments`, `conversion-execution`, `conversion-runs`, `worker-protocol` | Built for video; see the roadmap for what a run does not do yet |
 | Operations | `deployment`, `user-documentation` | Built; the guide has 23 pages and 21 images |
+| Safety | `helper-sandbox` (ffprobe, ffmpeg and yt-dlp in a sandbox) | Built; not run in a container, on a GPU or with a real yt-dlp |
 | Planned | Music, books, audiobooks, games, a request portal, placement between disks, audio conversion, file preview | Not built |
 
 ## The 1.0 release
@@ -249,7 +250,7 @@ What 1.0 holds, decided with the owner on 2026-11-28. "In" is built before the r
 
 ### Later
 
-Not in 1.0: an API with tokens for agents and power users, with its reference documentation and a browsable page of the operations (asked for by the owner on 2026-11-28; the first item of 1.1; proposed in `add-automation-api`); TheTVDB's other episode orders, identification under both sources and the suggestion to change a series' numbering; the three anime rules (low numbers under another name, mixed forms, a corrected number); a whole series from a YouTube channel or playlist, followed playlists and channels, subtitles and thumbnails (wanted by the owner, after 1.0); logins for site definitions and the browser-challenge helper; a read limit for each physical disk; canary sets and the watch on the media server; audio conversion; the other space levers (dropping tracks, lossless surround to lossy); sandboxing of ffprobe, ffmpeg and yt-dlp (the first item after 1.0); placement between disks; refetching a lost volume; music, books, audiobooks and games; the smaller items (more of Discover, subtitles); notices sent outside Axis; replication and high availability, which are not goals at all.
+Not in 1.0: an API with tokens for agents and power users, with its reference documentation and a browsable page of the operations (asked for by the owner on 2026-11-28; the first item of 1.1; proposed in `add-automation-api`); TheTVDB's other episode orders, identification under both sources and the suggestion to change a series' numbering; the three anime rules (low numbers under another name, mixed forms, a corrected number); a whole series from a YouTube channel or playlist, followed playlists and channels, subtitles and thumbnails (wanted by the owner, after 1.0); logins for site definitions and the browser-challenge helper; a read limit for each physical disk; canary sets and the watch on the media server; audio conversion; the other space levers (dropping tracks, lossless surround to lossy); sandboxing of ffprobe, ffmpeg and yt-dlp (the first item after 1.0; built 2026-11-30 by `sandbox-helper-programs`, not run in a container or on a GPU yet); placement between disks; refetching a lost volume; music, books, audiobooks and games; the smaller items (more of Discover, subtitles); notices sent outside Axis; replication and high availability, which are not goals at all.
 
 ## Roadmap
 
@@ -288,7 +289,7 @@ Replication, high availability and point-in-time recovery are not goals.
 - **Audio conversion.** Music and audiobooks through the same profiles, runs and checks. An album converts as a unit. Tags, cover art and gapless information are carried over and compared. Lossy to lossy is never the default. Built-in families: keep lossless, space saver (Opus), maximum compatibility (MP3 or AAC), and audiobooks.
 - **File preview.** A file handler with byte ranges, to play a file or a trial in the browser. It needs no script. A playback module could grow from it; replacing a media server is not a goal.
 - **Other space levers.** Dropping audio tracks and subtitles in languages you do not want, and converting lossless surround to a lossy codec that your players support. Off by default, because it cannot be undone.
-- **Sandboxing.** Landlock, seccomp or a network namespace around ffprobe, ffmpeg and yt-dlp.
+- **Sandboxing.** Built by the change `sandbox-helper-programs`: every helper runs with no new privileges, Landlock file system, port and scope rules, and a seccomp filter written by hand, in a profile for its kind (probe, convert, YouTube); `sandbox.mode` is best effort, enforce or off, and the page Helper programs and the Workers page say what is applied. Next: run it in the image, on the owner's GPU worker and with a real yt-dlp; an exact list of what the GPU drivers read, so that a GPU encode need not read `/proc` and `/sys` whole.
 
 ### Storage
 
@@ -428,7 +429,7 @@ Three phrases are used with a fixed meaning:
 - Dolby Vision and HDR10+ classification is tested only against constructed fixtures, never real files. Check it against real samples before you let a conversion act on it.
 - A Dolby Vision profile 8.2 file whose record ffprobe does not report cannot be told from 10-bit SDR HEVC and is classed SDR. Converting it would keep a valid picture and lose the Dolby Vision layer.
 - HDR10+ is read from the first frame only.
-- ffprobe is constrained by its arguments (the file passed as a descriptor, the `fd` protocol only, a list of allowed demuxers) and by resource limits, but it is not sandboxed. A memory-safety bug in an allowed demuxer runs with the daemon user's access to files and the network. The same is true of ffmpeg in the sample measurement.
+- ffprobe, ffmpeg and yt-dlp run in a sandbox (`sandbox-helper-programs`; see "The helper programs' sandbox" below for what it does not cover).
 - The fixtures were recorded with ffprobe 8.1. The image ships ffmpeg 7.1, whose JSON output has not been run through the mapper.
 - Raw streams that need a file extension to be recognised are recorded as failed.
 
@@ -686,6 +687,18 @@ Three phrases are used with a fixed meaning:
 - When ffmpeg fails while the GPU decodes, the file is converted again with the processor decoding, with the encode's whole time limit, so a file whose GPU decode fails late takes up to twice as long. Only an exit with an error status is run again: a crash pauses the worker as before.
 - The daemon is not told a worker's load limits (that would be a new member of the protocol): the Workers page does not show them, the attach guide does not offer them, and a conversion records the vector the daemon gave, not the load options the worker added. The worker writes them in its log at start.
 - The Compose example's worker service has not been started by a Compose front end.
+
+### The helper programs' sandbox
+
+- Run only on Linux 7.2 (Landlock ABI 10, seccomp), outside a container, by the test suite under the sanitizers, with the sandbox enforced. Not run: inside the image (the image build's `make test` runs under the build's seccomp profile, the first time there), Docker's, containerd's and Kubernetes' default seccomp profiles (whether each allows the three Landlock calls), Podman's on the owner's worker, a kernel without Landlock or with an ABI below 4, 5 or 6, and ARM64.
+- No NVENC or VA-API encode has run in it. The convert profile with the GPU reads `/proc` and `/sys` whole and opens `/dev/dri` and `/dev/nvidia*`, from what the drivers are known to read; a driver that needs more fails its capability check, and `AXIS_WORKER_SANDBOX=off` on that worker tells whether the sandbox is the cause.
+- No real yt-dlp has run in it: only the stand-in. What Python, Node and yt-dlp's challenge solver read and write was worked out, not watched; the YouTube profile reads `/proc` and the name lookup and certificate files of `/etc`, and writes the fetch's folder and its cache (also `TMPDIR`).
+- Ports, not addresses: with ABI 4 yt-dlp connects only to its ports, to any address. UDP is ruled from ABI 10; before it, yt-dlp may send UDP anywhere. The other profiles make no socket at all (the filter).
+- Without the scope rules (ABI 6) a helper can still signal a process outside its sandbox of the same user, other than the daemon and its group (the filter refuses those).
+- Landlock rules opening files, not looking at them: a helper can still `stat` a path and read a symbolic link anywhere. `/proc` entries that every user may read (another process's command line and status) stay visible to yt-dlp and to a GPU encode; another process's environment, memory and descriptors do not.
+- The filter is a list of what is refused, not of what is allowed, written for x86-64 and ARM64 only; on another architecture the filter is missing and best effort says so.
+- A child-side failure (rare: the trial at start applies the same layers) is reported as a run that could not be started, and the helper does not run.
+- A worker's sandbox is reported at register. A worker of an older protocol is refused as before; the Workers page says "Not reported" until a worker of protocol 4 registers.
 
 ### Deployment
 

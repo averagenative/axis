@@ -332,6 +332,61 @@ action_form(
 	return form;
 }
 
+/* The layers named in a list ("the file system rules (Landlock), ..."). */
+static void
+append_layers(
+	GString *out,
+	guint    layers
+){
+	gboolean first = TRUE;
+	guint i;
+
+	for (i = 0; i < AXIS_SANDBOX_N_LAYERS; i++) {
+		if ((layers & (1u << i)) == 0)
+			continue;
+		g_string_append_printf(out, "%s%s", first ? "" : ", ", axis_sandbox_layer_describe(1u << i));
+		first = FALSE;
+	}
+}
+
+/* What the worker's sandbox of ffmpeg and ffprobe applies, as its register
+ * said. */
+static gchar *
+sandbox_line(const AxisWorkerInfo *worker)
+{
+	GString *out;
+	guint missing;
+
+	if (!worker->sandbox_known)
+		return g_strdup("Not reported: it has not registered since this server was upgraded.");
+	if (worker->sandbox_mode == AXIS_SANDBOX_OFF)
+		return g_strdup("Off (AXIS_WORKER_SANDBOX=off): its ffmpeg and ffprobe run without a sandbox, with the "
+			"limits only.");
+	out = g_string_new(worker->sandbox_mode == AXIS_SANDBOX_ENFORCE ? "Enforce" : "Best effort");
+	if (worker->sandbox_landlock_abi > 0)
+		g_string_append_printf(out, ", on Landlock %d", worker->sandbox_landlock_abi);
+	else
+		g_string_append(out, ", without Landlock");
+	missing = AXIS_SANDBOX_REQUIRED & ~worker->sandbox_layers;
+	if (worker->sandbox_mode == AXIS_SANDBOX_ENFORCE && missing != 0) {
+		g_string_append(out, ". A required layer is missing, so it runs no encode: ");
+		append_layers(out, missing);
+		g_string_append_c(out, '.');
+		return g_string_free(out, FALSE);
+	}
+	g_string_append(out, ". Applied: ");
+	if (worker->sandbox_layers != 0)
+		append_layers(out, worker->sandbox_layers);
+	else
+		g_string_append(out, "nothing");
+	if ((AXIS_SANDBOX_LAYERS_ALL & ~worker->sandbox_layers) != 0) {
+		g_string_append(out, missing != 0 ? ". Missing, required among them: " : ". Missing: ");
+		append_layers(out, AXIS_SANDBOX_LAYERS_ALL & ~worker->sandbox_layers);
+	}
+	g_string_append_c(out, '.');
+	return g_string_free(out, FALSE);
+}
+
 static HtmxNode *
 worker_card(
 	AxisWebWorkers       *self,
@@ -368,6 +423,11 @@ worker_card(
 	axis_web_browser_fact(facts, "axis-worker version", worker->worker_version != NULL ? worker->worker_version : "");
 	axis_web_browser_fact(facts, "ffmpeg version", worker->ffmpeg_version != NULL ? worker->ffmpeg_version : "");
 	axis_web_browser_fact(facts, "Jobs at once", jobs_at_once);
+	{
+		g_autofree gchar *sandbox = sandbox_line(worker);
+
+		axis_web_browser_fact(facts, "Sandbox of its ffmpeg", sandbox);
+	}
 	ADD(card, facts);
 
 	if (worker->revoked_us == 0 && worker->paused_us > 0) {

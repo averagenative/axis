@@ -32,6 +32,11 @@ spec:
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000
+        # The runtime's own filter.  ffmpeg and ffprobe get a sandbox of
+        # Axis's inside it (Landlock and a filter of their own); a runtime
+        # whose profile refuses the Landlock calls leaves them without the
+        # file system rules, which the worker's log and the Conversion
+        # workers page say (deploy/README.md, "The helper programs' sandbox").
         seccompProfile:
           type: RuntimeDefault
       containers:

@@ -849,8 +849,59 @@ axis_worker_register_to_json(const AxisWorkerRegister *self)
 		w_close(&w, '}');
 	}
 	w_close(&w, ']');
+	w_key(&w, "sandbox");
+	w_open(&w, '{');
+	w_key(&w, "mode");
+	w_string(&w, axis_sandbox_mode_to_string(self->sandbox_mode));
+	w_key(&w, "landlock_abi");
+	w_uint(&w, self->sandbox_landlock_abi);
+	w_key(&w, "layers");
+	w_open(&w, '[');
+	for (i = 0; i < AXIS_SANDBOX_N_LAYERS; i++) {
+		if ((self->sandbox_layers & (1u << i)) != 0)
+			w_string(&w, axis_sandbox_layer_word(1u << i));
+	}
+	w_close(&w, ']');
+	w_close(&w, '}');
 	w_close(&w, '}');
 	return w_finish(&w);
+}
+
+/* Register's "sandbox": the mode, the Landlock version, the layers. */
+static gboolean
+read_sandbox(
+	const AxisJsonNode  *root,
+	AxisWorkerRegister  *self,
+	gchar              **problem
+){
+	static const gchar *const members[] = { "mode", "landlock_abi", "layers", NULL };
+	const AxisJsonNode *sandbox = axis_json_member(root, "sandbox");
+	const AxisJsonNode *layers = NULL;
+	const gchar *mode = NULL;
+	guint i;
+
+	if (sandbox == NULL)
+		return refuse_member(problem, "sandbox", "is missing");
+	if (!only_members(sandbox, "the sandbox", members, problem) ||
+	    !get_string(sandbox, "mode", 16, TRUE, FALSE, &mode, problem) ||
+	    !get_uint(sandbox, "landlock_abi", 0, 255, TRUE, &self->sandbox_landlock_abi, problem) ||
+	    !get_array(sandbox, "layers", 0, AXIS_SANDBOX_N_LAYERS, &layers, problem))
+		return FALSE;
+	if (!axis_sandbox_mode_parse(mode, &self->sandbox_mode))
+		return refuse_member(problem, "mode", "is not enforce, best_effort or off");
+	for (i = 0; i < axis_json_length(layers); i++) {
+		const gchar *word = axis_json_string(axis_json_element(layers, i));
+		guint layer = axis_sandbox_layer_from_word(word);
+
+		if (layer == 0)
+			return refuse_member(problem, "layers", "names a layer that is not known");
+		if ((self->sandbox_layers & layer) != 0)
+			return refuse_member(problem, "layers", "names a layer twice");
+		self->sandbox_layers |= layer;
+	}
+	if (self->sandbox_mode == AXIS_SANDBOX_OFF && self->sandbox_layers != 0)
+		return refuse_member(problem, "layers", "names a layer while the sandbox is off");
+	return TRUE;
 }
 
 AxisWorkerRegister *
@@ -861,7 +912,7 @@ axis_worker_register_parse(
 ){
 	static const gchar *const members[] = {
 		"protocol", "worker_version", "max_jobs", "ffmpeg_version", "ffmpeg_digest", "capabilities", "volumes",
-		NULL
+		"sandbox", NULL
 	};
 	static const gchar *const volume_members[] = { "uuid", "path", "keeps_file_identity", NULL };
 	g_autoptr(AxisJsonDoc) doc = read_doc(data, length, AXIS_WORKER_MAX_REQUEST_BYTES, problem);
@@ -887,7 +938,7 @@ axis_worker_register_parse(
 	}
 	self->worker_version = g_strdup(version);
 	self->caps = read_tool(root, problem);
-	if (self->caps == NULL)
+	if (self->caps == NULL || !read_sandbox(root, self, problem))
 		return NULL;
 	for (i = 0; i < axis_json_length(volumes); i++) {
 		const AxisJsonNode *entry = axis_json_element(volumes, i);

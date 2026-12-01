@@ -135,6 +135,9 @@ typedef struct _AxisTestWorker AxisTestWorker;
  * @scratch: (nullable): its scratch directory (kept); default a new one,
  *   removed with it
  * @args: (nullable): arguments after `--config FILE`, ended by %NULL
+ * @sandbox: (nullable): its sandbox of ffmpeg and ffprobe (`sandbox` in
+ *   its file); default enforce where this machine has the required layers,
+ *   else best effort (axis_test_sandbox_worker_mode())
  */
 typedef struct
 {
@@ -147,6 +150,7 @@ typedef struct
 	const gchar        *extra_config;
 	const gchar        *scratch;
 	const gchar *const *args;
+	const gchar        *sandbox;
 } AxisTestWorkerOptions;
 
 AxisTestWorker *

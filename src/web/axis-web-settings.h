@@ -13,6 +13,11 @@
  *   web.default_theme the colour theme of logged-out pages and of users who
  *                     chose none (a choice among the built-in themes,
  *                     default "midnight"), applied as it changes
+ *   sandbox.mode      the sandbox of ffprobe, ffmpeg and yt-dlp
+ *                     (probe/axis-sandbox.h): best_effort (the default),
+ *                     enforce or off, applied to every helper started from
+ *                     then on; the page "Helper programs" shows what it
+ *                     applies
  *
  * Pages (administrators only; every POST needs the CSRF token):
  *
@@ -49,8 +54,12 @@
 #include "core/axis-module.h"
 #include "core/axis-settings.h"
 #include "db/axis-db-pool.h"
+#include "probe/axis-sandbox.h"
 
 G_BEGIN_DECLS
+
+/* The sandbox of the helper programs: enforce, best_effort or off. */
+#define AXIS_WEB_SETTING_SANDBOX "sandbox.mode"
 
 typedef struct _AxisWebSettings AxisWebSettings;
 

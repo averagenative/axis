@@ -14,6 +14,7 @@
 
 #include "api/axis-worker-tokens.h"
 #include "db/axis-db-pool.h"
+#include "probe/axis-sandbox.h"
 #include "transcode/axis-convert.h"
 
 G_BEGIN_DECLS
@@ -163,6 +164,10 @@ typedef struct
 	gchar                   *paused_reason;
 	gint                     refused_protocol;	/* -1: none refused */
 	gint64                   refused_protocol_us;
+	gboolean                 sandbox_known;	/* its register said (protocol 4) */
+	AxisSandboxMode          sandbox_mode;
+	gint                     sandbox_landlock_abi;
+	guint                    sandbox_layers;	/* AXIS_SANDBOX_LAYER_* */
 } AxisWorkerInfo;
 
 void

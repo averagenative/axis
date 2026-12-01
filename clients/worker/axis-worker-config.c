@@ -48,6 +48,7 @@ static const struct
 	{ "ffprobe", "AXIS_WORKER_FFPROBE" },
 	{ "volume_check_interval", "AXIS_WORKER_VOLUME_CHECK_INTERVAL" },
 	{ "log_level", "AXIS_WORKER_LOG_LEVEL" },
+	{ "sandbox", "AXIS_WORKER_SANDBOX" },
 	{ NULL, NULL }
 };
 
@@ -735,6 +736,10 @@ axis_worker_config_load(
 		fail(error, "%s is not true or false", raw_from(&raw, "decode_on_gpu"));
 		goto out;
 	}
+	if ((text = raw_get(&raw, "sandbox")) != NULL && !axis_sandbox_mode_parse(text, &config->sandbox)) {
+		fail(error, "%s is not enforce, best_effort or off", raw_from(&raw, "sandbox"));
+		goto out;
+	}
 	if ((text = raw_get(&raw, "volume_check_interval")) != NULL) {
 		gchar *end = NULL;
 		gdouble seconds = g_ascii_strtod(text, &end);
@@ -820,12 +825,12 @@ axis_worker_config_describe(const AxisWorkerConfig *self)
 		gchar *text = g_strdup_printf("url=%s ca_file=%s scratch=%s state=%s volumes=%s "
 			"volumes_without_file_identity=%s max_jobs=%u "
 			"encoder_families=%s ffmpeg_threads=%u decode_on_gpu=%s ffmpeg=%s ffprobe=%s request_timeout=%us "
-			"volume_check_interval=%ums log_level=%s",
+			"volume_check_interval=%ums log_level=%s sandbox=%s",
 			self->url, self->ca_file != NULL ? self->ca_file : "(system)", self->scratch, self->state, volumes,
 			no_identity, self->max_jobs, families->str, self->ffmpeg_threads, self->decode_on_gpu ? "true" : "false",
 			self->ffmpeg != NULL ? self->ffmpeg[0] : "?",
 			self->ffprobe != NULL ? self->ffprobe[0] : "?", self->request_timeout_ms / 1000, self->volume_check_ms,
-			axis_log_level_to_string(self->log_level));
+			axis_log_level_to_string(self->log_level), axis_sandbox_mode_to_string(self->sandbox));
 
 		g_string_free(families, TRUE);
 		return text;

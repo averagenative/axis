@@ -104,6 +104,9 @@ Open **Activity**, then **Imports**. An import that waits says why under
 | "The outbound interface has not been up for" a time | The VPN interface that Axis is tied to is down. Searches are refused, and nothing is sent another way. | [Send Axis's connections through a VPN](22-send-axis-traffic-through-a-vpn.md) |
 | Every session shows the proxy's address | Axis does not trust the reverse proxy. | [Run behind a reverse proxy](13-run-behind-a-reverse-proxy.md) |
 | The Identify page holds a folder as **Likely** or **Unknown** | Axis is not sure what the folder holds. It waits for you. | [Recognize movies and series on disk](06-identify-movies-and-series-on-disk.md) |
+| "No helper program is run: the sandbox is enforced, and this machine lacks" a layer | **Sandbox for helper programs** is **Enforce**, and the kernel or the container runtime does not offer a required layer. Nothing is probed, converted or fetched from YouTube. | **System**, then **Helper programs**; [The helper programs' sandbox](../deploy/README.md#the-helper-programs-sandbox) |
+| "The helper programs run without" a layer | The sandbox is best effort, and a required layer is missing on this machine. Axis works, with less protection. | **System**, then **Helper programs**; [The helper programs' sandbox](../deploy/README.md#the-helper-programs-sandbox) |
+| "could not be started: it was not run, because its sandbox could not be set up:" and a reason | A probe, a conversion or a YouTube download was refused by the sandbox. The reason says which layer or folder. | **System**, then **Helper programs** |
 
 ## Verified
 
@@ -112,6 +115,7 @@ Open **Activity**, then **Imports**. An import that waits says why under
   run against a real service.
 - The messages about the database were seen in the review's runs and in
   the test suite. The messages about imports, conversions, workers,
-  YouTube and the outbound interface are covered by the test suite, with
+  YouTube, the helper programs' sandbox and the outbound interface are
+  covered by the test suite, with
   stand-ins for the services. None of the rows was checked against every
   real service that can cause it.

@@ -12,6 +12,7 @@
 #define SESSION_IDLE_KEY   "web.session_idle"
 #define DEFAULT_THEME_KEY  "web.default_theme"
 #define LOG_LEVEL_KEY      "web.log_level"
+#define SANDBOX_KEY        AXIS_WEB_SETTING_SANDBOX
 
 /* ── Tasks off the main loop ────────────────────────────────────── */
 
@@ -175,6 +176,31 @@ apply_log_level(AxisSettings *settings)
 		axis_log_set_level(wanted);
 }
 
+/* Applies sandbox.mode to the helpers started from now on, and says so in
+ * the log when it changes.  Never set, it leaves the process's mode as it is
+ * (best effort, the setting's default, unless a test chose another). */
+static void
+apply_sandbox_mode(AxisWebSettings *self)
+{
+	g_autofree gchar *value = NULL;
+	AxisSandboxMode wanted = AXIS_SANDBOX_BEST_EFFORT;
+	g_autofree gchar *line = NULL;
+	gboolean set = axis_settings_is_set(self->settings, SANDBOX_KEY);
+
+	if (!set && !self->sandbox_from_settings)
+		return;
+	self->sandbox_from_settings = set;
+	value = axis_settings_get_string(self->settings, SANDBOX_KEY);
+	if (!axis_sandbox_mode_parse(value, &wanted) || wanted == axis_sandbox_get_mode())
+		return;
+	axis_sandbox_set_mode(wanted);
+	line = axis_sandbox_describe();
+	if (wanted != AXIS_SANDBOX_OFF && axis_sandbox_get_missing_required() != 0)
+		g_warning("%s (set in Settings)", line);
+	else
+		g_message("%s (set in Settings)", line);
+}
+
 void
 axis_web_settings_sync(AxisWebSettings *self)
 {
@@ -191,6 +217,7 @@ axis_web_settings_sync(AxisWebSettings *self)
 	g_free(theme);
 
 	apply_log_level(self->settings);
+	apply_sandbox_mode(self);
 }
 
 static void
@@ -222,6 +249,7 @@ axis_web_settings_new(
 		on_setting_changed, self);
 	self->log_level_subscription = axis_settings_subscribe(settings, LOG_LEVEL_KEY,
 		on_setting_changed, self);
+	self->sandbox_subscription = axis_settings_subscribe(settings, SANDBOX_KEY, on_setting_changed, self);
 
 	return self;
 }
@@ -246,6 +274,7 @@ axis_web_settings_free(AxisWebSettings *self)
 	axis_settings_unsubscribe(self->settings, self->subscription);
 	axis_settings_unsubscribe(self->settings, self->theme_subscription);
 	axis_settings_unsubscribe(self->settings, self->log_level_subscription);
+	axis_settings_unsubscribe(self->settings, self->sandbox_subscription);
 	g_free(self);
 }
 
@@ -262,11 +291,20 @@ register_routes(
 	axis_web_settings_register_settings_page(self, web);
 	axis_web_modules_register_page(self, web);
 	axis_web_outbound_register_page(self, web);
+	axis_web_sandbox_register_page(self, web);
 }
 
 static const gchar *const log_level_choices[] = { "config", "debug", "info", "warning", "error", NULL };
 static const gchar *const log_level_labels[] = {
 	"As the configuration says", "Debug", "Info", "Warning", "Error", NULL
+};
+
+static const gchar *const sandbox_choices[] = { "best_effort", "enforce", "off", NULL };
+static const gchar *const sandbox_labels[] = {
+	"Best effort: every layer this machine offers, and run the program whatever is missing",
+	"Enforce: do not run a program without the required layers",
+	"Off: no sandbox, only the limits",
+	NULL
 };
 
 static const AxisSettingInfo setting_table[] = {
@@ -299,6 +337,19 @@ static const AxisSettingInfo setting_table[] = {
 		0, "config",
 		0, 0, 0, 0, log_level_choices
 	},
+	{
+		SANDBOX_KEY, AXIS_SETTING_CHOICE,
+		"Sandbox for helper programs",
+		"How ffprobe, ffmpeg and yt-dlp are contained when Axis runs them on files and addresses that "
+		"someone else made: which files they may open, which system calls they may make, and whether they "
+		"may use the network. Best effort applies every layer this machine's kernel offers and runs the "
+		"program whatever is missing; Enforce does not run a program while a required layer is missing, "
+		"and says so under Needs attention. System, Helper programs shows what is applied. This applies to "
+		"the daemon only: each worker takes its own (AXIS_WORKER_SANDBOX). A change applies to the next "
+		"program started and needs no restart.",
+		0, "best_effort",
+		0, 0, 0, 0, sandbox_choices
+	},
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 };
 
@@ -307,6 +358,7 @@ static const AxisNavEntry nav_entries[] = {
 	{ "Settings", "/admin/settings", 10, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
 	{ "Modules", "/admin/modules", 30, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
 	{ "Outbound network", "/admin/network", 31, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
+	{ "Helper programs", "/admin/helpers", 33, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
 
@@ -319,7 +371,8 @@ static const AxisModuleInfo module = {
 	NULL,
 	register_routes,
 	nav_entries,
-	"The pages you are looking at: accounts, sessions, settings, modules and the outbound network.",
+	"The pages you are looking at: accounts, sessions, settings, modules, the outbound network and the "
+	"helper programs' sandbox.",
 	setting_table,
 	AXIS_MODULE_REQUIRED,
 	NULL,
@@ -331,5 +384,6 @@ axis_web_settings_get_module(void)
 {
 	axis_setting_set_choice_labels(DEFAULT_THEME_KEY, axis_web_theme_labels);
 	axis_setting_set_choice_labels(LOG_LEVEL_KEY, log_level_labels);
+	axis_setting_set_choice_labels(SANDBOX_KEY, sandbox_labels);
 	return &module;
 }

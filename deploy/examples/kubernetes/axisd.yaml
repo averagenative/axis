@@ -66,6 +66,11 @@ spec:
         runAsGroup: 1000
         fsGroup: 1000
         fsGroupChangePolicy: OnRootMismatch
+        # The runtime's own filter.  ffprobe, ffmpeg and yt-dlp get a sandbox
+        # of Axis's inside it (Landlock and a filter of their own); a runtime
+        # whose profile refuses the Landlock calls leaves them without the
+        # file system rules, which System > Helper programs says
+        # (deploy/README.md, "The helper programs' sandbox").
         seccompProfile:
           type: RuntimeDefault
       containers:
