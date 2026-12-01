@@ -7545,6 +7545,62 @@ test_anyway_profile_unchanged(Fixture *fx, gconstpointer data)
 	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e4);
 }
 
+/*
+ * A release a search accepted, taken with Grab after a file it holds became
+ * kept by hand (grab-fills-missing-episode): the click takes it for the
+ * missing S01E03 with the profile kept, records that S01E04's file stays,
+ * and its import places the new file beside that file.
+ */
+static void
+test_anyway_accepted_then_kept(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { "Harbour.Lights.S01E03E04.1080p.WEB-DL.DDP5.1.H.264-FILL", 3000000000 } };
+	static const gchar *const files[] = { "Harbour.Lights.S01E03E04.1080p.WEB-DL.DDP5.1.H.264-FILL.mkv", NULL };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = season_dir(fx, 1);
+	g_autofree gchar *old_path = g_build_filename(dir, "Harbour Lights (2024) - S01E04 [WEB-DL 720p].mkv", NULL);
+	g_autofree gchar *four = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *text = NULL;
+	gint64 series = add_series(fx);
+	gint64 e3 = episode_id(fx, series, 1, 3);
+	gint64 e4 = episode_id(fx, series, 1, 4);
+	gint64 old;
+	gint64 candidate;
+	gint64 grab = 0;
+	gint64 import_id;
+	AxisAcquireSearchReport report;
+
+	four = g_strdup_printf("{%" G_GINT64_FORMAT "}", e4);
+	old = linked_file(fx, series, "Harbour Lights (2024) - S01E04 [WEB-DL 720p].mkv", 64 * 1024, 51, "webdl_720p",
+		four);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_tv_run_search(fx->tv, series, AXIS_TV_SCOPE_EPISODE, e3, "list", "root", NULL, &report,
+		&error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	candidate = qi(fx, "SELECT id FROM series_candidate WHERE name LIKE '%%-FILL' AND accepted ORDER BY id DESC"
+		" LIMIT 1");
+	g_assert_cmpint(candidate, >, 0);
+	exec(fx, "UPDATE series_file SET hand_how = 'linked', hand_by = 'root', hand_at = now(), kept = true"
+		" WHERE file_id = %" G_GINT64_FORMAT, old);
+	g_assert_true(axis_tv_grab(fx->tv, series, candidate, "root", &grab, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+	expected = g_strdup_printf("-|[{\"keep\": %" G_GINT64_FORMAT "}]", old);
+	assert_qf(fx, expected, "SELECT coalesce(set_aside, '-') || '|' || replaces_files::text FROM series_grab"
+		" WHERE id = %" G_GINT64_FORMAT, grab);
+	import_id = complete_grab(fx, grab, "Harbour.Lights.S01E03E04.1080p.WEB-DL.DDP5.1.H.264-FILL", files);
+	assert_import(fx, import_id, "imported");
+	g_assert_true(g_file_test(old_path, G_FILE_TEST_IS_REGULAR));
+	assert_qf(fx, "2", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e4);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, e3);
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT, import_id);
+	text = q(fx, "SELECT coalesce(reason_text, '') FROM import WHERE id = %" G_GINT64_FORMAT, import_id);
+	assert_contains(text, "S01E04 keeps its file beside the new one");
+}
+
 /* What a one-click grab fills and keeps, in words: by season and number,
  * the first six named and the rest counted, under either setting. */
 static void
@@ -7679,6 +7735,7 @@ main(int argc, char **argv)
 	ADD("/tv/anyway/fills-nothing-new", test_anyway_fills_nothing);
 	ADD("/tv/anyway/pack", test_anyway_pack);
 	ADD("/tv/anyway/profile-unchanged", test_anyway_profile_unchanged);
+	ADD("/tv/anyway/accepted-then-kept", test_anyway_accepted_then_kept);
 	g_test_add_func("/tv/unit/keeps-words", test_keeps_words);
 #undef ADD
 	return g_test_run();

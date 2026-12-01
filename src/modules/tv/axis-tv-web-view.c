@@ -3138,18 +3138,20 @@ keeps_refused(const AxisTvKeeps *keeps)
 	return keeps != NULL && keeps->n_kept > 0 && keeps->n_holes == 0;
 }
 
-/* Beside Grab it anyway (or Grab) of a release that fills an episode without
- * a file and holds episodes whose files stay: what the click does.  %NULL
- * otherwise. */
+/* Beside the button @button (Grab it anyway, or Grab) of a release that
+ * fills an episode without a file and holds episodes whose files stay: what
+ * the click does.  %NULL otherwise. */
 static gchar *
-keeps_sentence(const AxisTvKeeps *keeps)
-{
+keeps_sentence(
+	const AxisTvKeeps *keeps,
+	const gchar       *button
+){
 	g_autofree gchar *text = keeps != NULL ? axis_tv_keeps_text(keeps) : NULL;
 
 	if (text == NULL)
 		return NULL;
 	/* "It is taken for ..." */
-	return g_strdup_printf("With Grab it anyway, %c%s", g_ascii_tolower(text[0]), text + 1);
+	return g_strdup_printf("With %s, %c%s", button, g_ascii_tolower(text[0]), text + 1);
 }
 
 /* Where a release no single click takes is taken, instead: the manual
@@ -3328,7 +3330,7 @@ release_row(
 		refused = TRUE;
 	} else if (admin && (c->accepted || rejected_by_profile(c))) {
 		/* What the click does, before it is made. */
-		said = keeps_sentence(keeps);
+		said = keeps_sentence(keeps, c->accepted ? "Grab" : "Grab it anyway");
 	}
 	if (c->reasons->len > 0 || c->note != NULL || c->match_text != NULL || said != NULL || refused) {
 		HtmxUl *list = htmx_ul_new();
@@ -3713,7 +3715,7 @@ resolve_box(
 			g_autofree gchar *id = axis_tv_int_text(only->id);
 			HtmxDiv *line = htmx_div_new();
 
-			g_autofree gchar *said = keeps_sentence(keeps_of(work, only));
+			g_autofree gchar *said = keeps_sentence(keeps_of(work, only), "Grab it anyway");
 
 			htmx_element_add_class(HTMX_ELEMENT(line), "film-actions");
 			ADD(line, button_form(request, action, "Grab it anyway", "button-small", "candidate", id, "back", back,

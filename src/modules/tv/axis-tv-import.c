@@ -434,9 +434,10 @@ resolve(
 		}
 		g_ptr_array_add(list, existing);
 	}
-	/* What a one-click grab with the profile set aside left in place: only
-	 * such a grab records any (not a grab by hand or by force). */
-	if (set_aside && !bound && stays != NULL) {
+	/* What a person's one-click grab (Grab, Grab it anyway) left in place:
+	 * only such a grab records any (not a search's, nor a grab by hand or by
+	 * force). */
+	if (!bound && stays != NULL) {
 		g_autoptr(GArray) kept = axis_import_file_ids(stays);
 
 		d->stays = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
@@ -1118,7 +1119,7 @@ keep_beside(
 	guint i;
 	guint k;
 
-	if (d->stays == NULL || g_hash_table_size(d->stays) == 0 || !target->grab_set_aside || target->grab_bound ||
+	if (d->stays == NULL || g_hash_table_size(d->stays) == 0 || target->grab_bound || target->assigned ||
 	    !grabbed_ids(d, ids))
 		return TRUE;
 	seen = g_hash_table_new(g_int64_hash, g_int64_equal);
