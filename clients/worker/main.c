@@ -68,6 +68,14 @@ main(int argc, char **argv)
 	axis_log_init(config->log_level);
 	/* A fatal signal leaves its stack in the log (axis-crash.h). */
 	axis_crash_report_install("axis-worker", "axis-worker " AXIS_VERSION " (" AXIS_GIT_SHA ")");
+	/* No other process of its user (a helper among them) may read its
+	 * memory or environment, unless core dumps are kept. */
+	{
+		g_autofree gchar *dumpable = axis_crash_set_not_dumpable();
+
+		if (dumpable != NULL)
+			g_message("%s", dumpable);
+	}
 	/* The sandbox of ffmpeg and ffprobe: what this machine offers is read
 	 * once, now, and said, with what is missing. */
 	axis_sandbox_set_mode(config->sandbox);

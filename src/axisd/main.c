@@ -2077,6 +2077,14 @@ main(int argc, char **argv)
 	axis_log_set_format(axis_config_get_log_format(config));
 	/* A fatal signal leaves its stack in the log (axis-crash.h). */
 	axis_crash_report_install("axis", "axisd " AXIS_VERSION " (" AXIS_GIT_SHA ")");
+	/* No other process of its user (a helper among them) may read its
+	 * memory or environment, unless core dumps are kept. */
+	{
+		g_autofree gchar *dumpable = axis_crash_set_not_dumpable();
+
+		if (dumpable != NULL)
+			g_message("%s", dumpable);
+	}
 	/* The line shows the pool size in use; a size that cannot be used is refused later, with its reason. */
 	{
 		guint used = 0;

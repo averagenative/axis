@@ -12,6 +12,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 
 #include "core/axis-crash.h"
 #include "core/axis-log.h"
@@ -110,6 +111,58 @@ test_json(void)
 	g_test_trap_assert_stderr_unmatched("*ERROR axis-test:*");
 }
 
+/* Not dumpable, as axisd and axis-worker make themselves at start: the
+ * report still finds its frames in the process's own maps (the files are
+ * root's then, and readable by all).  (GLib makes a test's subprocess not
+ * dumpable, against core files: each case starts by undoing that, as a
+ * program starts.) */
+static void
+test_not_dumpable(void)
+{
+	if (g_test_subprocess()) {
+		gchar *line;
+
+		axis_log_init(AXIS_LOG_LEVEL_INFO);
+		g_assert_cmpint(prctl(PR_SET_DUMPABLE, 1L, 0L, 0L, 0L), ==, 0);
+		g_unsetenv(AXIS_CRASH_CORE_DUMPS_VARIABLE);
+		line = axis_crash_set_not_dumpable();
+		g_assert_null(line);
+		g_assert_cmpint(prctl(PR_GET_DUMPABLE, 0L, 0L, 0L, 0L), ==, 0);
+		axis_crash_report_install("axis-test", "test 0.0.0 (made-up)");
+		abort();
+	}
+	g_test_trap_subprocess(NULL, 0, G_TEST_SUBPROCESS_DEFAULT);
+	g_test_trap_assert_failed();
+	g_test_trap_assert_stderr("*ERROR axis-test: crashed: signal 6 (SIGABRT)*");
+	g_test_trap_assert_stderr("*crash: frame *: */test-crash+0x*");
+	g_test_trap_assert_stderr_unmatched("*(in nothing mapped)*");
+}
+
+/* With AXIS_CORE_DUMPS=1 (core dumps kept) the process stays dumpable and
+ * says so; with another value it does not. */
+static void
+test_core_dumps_kept(void)
+{
+	if (g_test_subprocess()) {
+		gchar *line;
+
+		g_assert_cmpint(prctl(PR_SET_DUMPABLE, 1L, 0L, 0L, 0L), ==, 0);
+		g_setenv(AXIS_CRASH_CORE_DUMPS_VARIABLE, "1", TRUE);
+		line = axis_crash_set_not_dumpable();
+		g_assert_nonnull(line);
+		g_assert_true(g_str_has_prefix(line, "core dumps are kept (AXIS_CORE_DUMPS): the process stays dumpable"));
+		g_assert_cmpint(prctl(PR_GET_DUMPABLE, 0L, 0L, 0L, 0L), ==, 1);
+		g_free(line);
+		g_setenv(AXIS_CRASH_CORE_DUMPS_VARIABLE, "0", TRUE);
+		line = axis_crash_set_not_dumpable();
+		g_assert_null(line);
+		g_assert_cmpint(prctl(PR_GET_DUMPABLE, 0L, 0L, 0L, 0L), ==, 0);
+		return;
+	}
+	g_test_trap_subprocess(NULL, 0, G_TEST_SUBPROCESS_DEFAULT);
+	g_test_trap_assert_passed();
+}
+
 int
 main(int argc, char **argv)
 {
@@ -118,6 +171,8 @@ main(int argc, char **argv)
 	g_test_add_func("/crash/fault", test_fault);
 	g_test_add_func("/crash/abort", test_abort);
 	g_test_add_func("/crash/json", test_json);
+	g_test_add_func("/crash/not-dumpable", test_not_dumpable);
+	g_test_add_func("/crash/core-dumps-kept", test_core_dumps_kept);
 
 	return g_test_run();
 }

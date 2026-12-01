@@ -461,6 +461,39 @@ test_register_measure(Fixture *fx, gconstpointer data)
 	finish(fx, w, 0);
 }
 
+/* Spec (sandbox): The worker is not dumpable.  Another process of its user
+ * (here, the test) cannot read its environment; with AXIS_CORE_DUMPS=1,
+ * for core dumps, it can, and the log says so. */
+static void
+test_not_dumpable(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const dumps[] = { "AXIS_CORE_DUMPS", "1", NULL };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *environ_path = NULL;
+	g_autofree gchar *text = NULL;
+	AxisTestWorker *w;
+
+	SKIP_WITHOUT_DB(fx);
+	SKIP_WITHOUT_FFMPEG();
+	w = start_worker(fx, NULL, NULL, NULL);
+	wait_registered(w);
+	environ_path = g_strdup_printf("/proc/%d/environ", (gint)axis_test_worker_get_pid(w));
+	g_assert_false(g_file_get_contents(environ_path, &text, NULL, &error));
+	g_assert_error(error, G_FILE_ERROR, G_FILE_ERROR_ACCES);
+	g_assert_null(strstr(axis_test_worker_get_log(w), "core dumps are kept"));
+	finish(fx, w, 0);
+
+	g_clear_error(&error);
+	g_clear_pointer(&environ_path, g_free);
+	w = start_worker(fx, NULL, dumps, NULL);
+	wait_registered(w);
+	wait_log(w, "core dumps are kept (AXIS_CORE_DUMPS): the process stays dumpable", AXIS_TEST_WAIT_MS);
+	environ_path = g_strdup_printf("/proc/%d/environ", (gint)axis_test_worker_get_pid(w));
+	g_assert_true(g_file_get_contents(environ_path, &text, NULL, &error));
+	g_assert_no_error(error);
+	finish(fx, w, 0);
+}
+
 /* Answers the first @limit of the worker's reports of a job's end (or its
  * heartbeats, with @heartbeats) 503, 429, 503 ..., as a proxy or the
  * daemon's connection limits would: plain text, not the worker API's own
@@ -1153,6 +1186,7 @@ main(int argc, char **argv)
 	have_ffmpeg = axis_test_worker_seed_caps(FALSE);
 	ADD("config", test_config);
 	ADD("register-measure", test_register_measure);
+	ADD("not-dumpable", test_not_dumpable);
 	ADD("report-tried-again", test_report_tried_again);
 	ADD("heartbeat-tried-again", test_heartbeat_tried_again);
 	ADD("fence-stopped", test_fence_stopped);
