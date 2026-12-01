@@ -1304,6 +1304,95 @@ group_open(
  * out group is a disclosure, open when short, anchored into or just sorted,
  * and its rows that can be grabbed by force come first.
  */
+/*
+ * A film whose profile waits for a better quality: its page and Wanted
+ * movies say what it waits for and from when, it is wanted (not one that
+ * needs attention), and its manual search lists what waits under "Rejected
+ * by the profile" with the day it is accepted from, for a person to grab.
+ */
+static void
+test_wait(Fixture *fx, gconstpointer data)
+{
+	static const Rel found[] = {
+		{ LANTERN_LARGE, 4294967296, 9100001 },
+		{ LANTERN_OTHER, 9000000000, 9100001 }
+	};
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *manual = NULL;
+	g_autofree gchar *text = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisMovieSearchReport report;
+	AxisQualityProfile p;
+	AxisTestReply reply;
+	gint64 film;
+
+	set_route(fx, "/title/film/151", "{\"id\":\"151\",\"kind\":\"film\",\"title\":\"Paper Lantern\",\"year\":2019,"
+		"\"runtime\":100,\"status\":\"released\",\"release_date\":\"2019-04-05\",\"ids\":{\"imdb\":\"tt9100001\"}}");
+	film = add_film_as(fx, "151", "balanced", TRUE);
+	/* 2160p at once, BluRay 1080p after 14 days, WEB-DL 1080p after 45. */
+	axis_quality_profile_init(&p);
+	p.allowed[0] = AXIS_QUALITY_BLURAY_2160P;
+	p.allowed[1] = AXIS_QUALITY_BLURAY_1080P;
+	p.tier[1] = 1;
+	p.allowed[2] = AXIS_QUALITY_WEBDL_1080P;
+	p.tier[2] = 2;
+	p.n_allowed = 3;
+	p.cutoff = AXIS_QUALITY_BLURAY_2160P;
+	p.wait_days[1] = 14;
+	p.wait_days[2] = 45;
+	g_assert_true(axis_quality_profile_check(&p, NULL));
+	text = axis_quality_profile_canonical(&p);
+	{
+		g_autofree gchar *sql = g_strdup_printf("WITH n AS (SELECT nextval(pg_get_serial_sequence('quality_profile',"
+			" 'id')) AS id) INSERT INTO quality_profile (id, slug, name, built_in, format, definition)"
+			" OVERRIDING SYSTEM VALUE SELECT id, 'custom_' || id, 'Wait for 4K', false, 1, '%s' FROM n", text);
+		g_autofree gchar *set = g_strdup_printf("UPDATE movie SET quality_profile_id = (SELECT id FROM quality_profile"
+			" WHERE name = 'Wait for 4K'), wanted_at = now() - interval '3 days' WHERE id = %" G_GINT64_FORMAT, film);
+
+		axis_test_db_exec(fx->t->db, sql);
+		axis_test_db_exec(fx->t->db, set);
+	}
+	set_releases(fx, found, G_N_ELEMENTS(found));
+	page = g_strdup_printf("/title/%" G_GINT64_FORMAT, title_id_of(fx, film));
+	manual = g_strdup_printf("/films/%" G_GINT64_FORMAT "/manual?level=movie", film);
+
+	/* Before any search: it says what it waits for. */
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "Waiting for 2160p: BluRay 1080p is accepted from ");
+	assert_contains(reply.body, ", WEB-DL 1080p from ");
+	axis_test_reply_clear(&reply);
+
+	/* Searched: nothing taken, wanted and not needing attention. */
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_movies_run_search(fx->movies, film, "scheduled", "root", NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(report.outcome, ==, "waiting");
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "film-mark-wanted");
+	assert_lacks(reply.body, "film-mark-attention");
+	assert_contains(reply.body, "Waiting for 2160p: BluRay 1080p is accepted from ");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/films/wanted");
+	assert_contains(reply.body, "Waiting for 2160p: BluRay 1080p is accepted from ");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/films/wanted?state=attention");
+	assert_lacks(reply.body, "Paper Lantern");
+	axis_test_reply_clear(&reply);
+
+	/* A manual search: each under Rejected by the profile, with its day. */
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_movies_run_search(fx->movies, film, "list", "root", NULL, &report, &error));
+	g_assert_no_error(error);
+	reply = get_as(fx, fx->admin, manual);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Rejected by the profile (2)");
+	assert_contains(reply.body, "a quality it waits for a better one before it takes");
+	assert_contains(reply.body, ": this profile waits 14 days for 2160p first");
+	assert_contains(reply.body, ": this profile waits 45 days for 2160p or BluRay 1080p first");
+	assert_contains(reply.body, "/manual/grab");
+	axis_test_reply_clear(&reply);
+}
+
 static void
 test_manual_sort(Fixture *fx, gconstpointer data)
 {
@@ -6054,6 +6143,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/movies/attention", Fixture, NULL, test_attention);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/manual-search", Fixture, NULL, test_manual_search);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/manual-sort", Fixture, NULL, test_manual_sort);
+	AXIS_TEST_ADD_DB_CASE("/web/movies/wait", Fixture, NULL, test_wait);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/force-grab", Fixture, NULL, test_force_grab);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/kept-by-hand", Fixture, NULL, test_kept_by_hand);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/upgrades-never", Fixture, NULL, test_upgrades_never);

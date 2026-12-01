@@ -669,8 +669,9 @@ static const struct
 	const gchar *help;
 } groups[AXIS_ACQUIRE_N_GROUPS] = {
 	{ "Acceptable under the profile", "The profile accepts these, best first by its own order." },
-	{ "Rejected by the profile", "The profile rejects these (a quality it does not allow, a size, a rule, or not "
-	  "wanted over the file in the library). Grabbed by hand, the profile is set aside." },
+	{ "Rejected by the profile", "The profile rejects these (a quality it does not allow, a size, a rule, a quality "
+	  "it waits for a better one before it takes, or not wanted over the file in the library). Grabbed by hand, the "
+	  "profile is set aside." },
 	{ "Not what this search asked for", "These are releases of this title that the automatic rules do not take "
 	  "here: single episodes on a season search, a pack on an episode search, episodes not wanted now (no air date, "
 	  "not monitored, in the library). Grabbed by hand, those rules are set aside." },
