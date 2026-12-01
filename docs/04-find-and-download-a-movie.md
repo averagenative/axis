@@ -532,7 +532,11 @@ To add waits to a profile:
 3. Type the days: `0` for the 2160p places, `14` for the 1080p places, and
    `45` for 720p and everything below it. A place lower in the order can't
    wait fewer days than the place above it; the editor says so beside the
-   place if one does.
+   place if one does. A wait goes with its place: if you move, join,
+   split or remove places, each keeps its own days. When a move would put a
+   place before one that waits longer, the editor raises that place to the
+   longer wait and says so at the top of the form. It never reorders the
+   places for you.
 4. Select **Save this quality profile**, then choose the profile for the
    movie in **Settings for this movie**.
 
@@ -541,6 +545,13 @@ The days count from the later of two moments: when the movie became wanted
 day **Search from** lets Axis search it). A movie that you add a year
 before its release starts to wait on its release day. A movie with no
 release date waits from when it became wanted.
+
+Days are counted in UTC. A wait that ends during a day lifts at 00:00 UTC
+of the next day, so the day that Axis names ("accepted from 2026-12-14")
+is the first day the quality is taken, for all of that day.
+
+When you save a profile with other waits, the movies that are waiting
+under it are searched again soon, and then by the new waits.
 
 While a movie waits:
 
@@ -551,7 +562,10 @@ While a movie waits:
   Releases of the qualities that still wait are rejected with a reason
   such as "accepted from 2026-12-14: this profile waits 14 days for 2160p
   first". When those are all it found, the search ends **waiting**, and the
-  movie stays **Wanted**: it is not one that needs attention.
+  movie stays **Wanted**: it is not one that needs attention. That holds
+  even when a release that the profile takes now has failed or is on the
+  blocklist: the movie takes a release from a later step, if nothing better
+  comes, and no one needs to clear the blocklist.
 - Axis searches for the movie again on each of those days, even if its
   searches had been spaced out to once a week.
 - **Manual search** lists the waiting releases under **Rejected by the
@@ -570,7 +584,14 @@ If you don't want to wait, two built-in profiles settle at once:
 | Profile | What it takes |
 | --- | --- |
 | **Best available** | Every quality but cinema recordings, best first, then releases of unknown quality and disc images. For what is hard to find. Before 2026-11 it was called **Anything**. |
-| **Small preferred** | Small 1080p releases from streaming services first, HEVC preferred, as **Small 1080p** takes. When there is none, any other 1080p or 720p release of a modest size, rather than nothing. Not upgraded once a file is there. |
+| **Small preferred** | Small 1080p releases from streaming services first, HEVC preferred, as **Small 1080p** takes. When there is none, any other 1080p or 720p release of a modest size, rather than nothing. Among releases of the same quality and score, the smaller one comes first, whatever its seeders or age. A release below the profile's minimum size for its quality is never taken. Not upgraded once a file is there. |
+
+**Small preferred** takes the smaller release first because its profile has
+the option **Within a place, take the smaller release first**, in **Cutoff
+and limits** on the profile's edit page. You can switch it on for a copy of
+any profile. It needs the movie's runtime, so that the minimum size per
+minute can keep out a release too small to be real. Without a runtime, or
+for a release of unknown quality, seeders or age decide first, as usual.
 
 ## Choose whether Axis replaces a file with a better release
 

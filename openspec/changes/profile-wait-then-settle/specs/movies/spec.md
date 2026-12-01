@@ -22,3 +22,11 @@ A film with no file SHALL wait as its profile's waits say, counted from the late
 #### Scenario: By hand
 - **WHEN** an administrator grabs a release the wait holds, from a manual search
 - **THEN** it is grabbed with the profile set aside
+
+#### Scenario: Waiting outranks a failed release
+- **WHEN** a film's only release that the profile takes now is on its blocklist, and another that a later step accepts is held back
+- **THEN** its search ends "waiting", the film is wanted and not one that needs attention, and its text names the blocklisted release and does not advise to clear the blocklist
+
+#### Scenario: A profile saved with shorter waits
+- **WHEN** an administrator saves a profile with shorter waits, and a film whose last search ended "waiting" has that profile
+- **THEN** that film is searched again soon, and then paced by the new waits; a film of another profile, or one that does not wait, is not touched

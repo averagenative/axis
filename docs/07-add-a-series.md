@@ -920,8 +920,11 @@ episodes it fills.
 While an episode waits, its row and **Wanted** say what it waits for and
 from which day each lower quality is accepted, for example "Waiting for
 2160p: 1080p is accepted from 2026-12-14." A search that found only
-releases that still wait ends **waiting**, and the episode stays wanted.
-Axis searches for the episode again on each of those days. To take a
+releases that still wait ends **waiting**, and the episode stays wanted,
+even when a release that the profile takes now has failed. Days are counted
+in UTC, and a wait lifts at 00:00 UTC of the next day. Axis searches for the
+episode again on each of those days, and again soon when you save the
+profile with other waits or the episode's air date changes. To take a
 waiting release now, use **Grab this one** from **Manual search**.
 
 To add waits to a profile, and for what they cost while **Better

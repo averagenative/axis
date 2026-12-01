@@ -30,7 +30,18 @@
 - [x] 5.2 The editor: "accepted after N days" for each place, its checks beside the place, a place added or removed, the help on the trade-off and on Better releases (`/web/quality/waits`).
 - [x] 5.3 The activity's words for "waiting".
 
-## 6. Records
+## 6. After the review
 
-- [x] 6.1 The guide: "Wait for a better quality, then settle" on the movie and series pages.
-- [x] 6.2 `openspec/project.md`: the decision, the built-ins, the limits.
+- [x] 6.1 Small preferred takes the smaller release first within a place: the profile option `small` (`/quality/builtin/small-first`, seen failing with the key off; `/web/quality/small-first`; the fuzz invariants).
+- [x] 6.2 "Waiting" outranks "exhausted", in the cascade and in `try_grabs()` (`/movies/wait/outranks-exhausted`, seen failing).
+- [x] 6.3 A step lifts at 00:00 UTC of the next day (`/quality/wait/lift-is-a-day-start`, seen failing; the existing waits' expectations moved by the rounding).
+- [x] 6.4 The editor keeps each place's wait with the place and repairs a wait that would break the rules, with a note (`/web/quality/wait-places`, seen failing).
+- [x] 6.5 "Which profile would take them" counts the tried profile's waits (`/movies/wait/tried-profile`, `/movies/unit/wait-since`, `/tv/unit/wait-since`, seen failing).
+- [x] 6.6 A profile saved with other waits, and an air date that moves, bring the next search of what waits forward (`/movies/wait/repaced`, `/tv/wait/repaced`, seen failing).
+- [x] 6.7 One clock: the search reads the database's; a step's next search is at least an hour on (not tested: the database's clock cannot be moved in a test).
+- [x] 6.8 The profile page says what Better releases means for a release taken (`/web/quality/small-first` reads the page; the wording is in `waits_words()`).
+
+## 7. Records
+
+- [x] 7.1 The guide: "Wait for a better quality, then settle" on the movie and series pages.
+- [x] 7.2 `openspec/project.md`: the decision, the built-ins, the limits.

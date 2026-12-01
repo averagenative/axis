@@ -712,6 +712,7 @@ test_waits(Fixture *fx, gconstpointer data)
 	assert_lacks(reply.body, "name=\"wait_1\"");
 	assert_lacks(reply.body, "name=\"wait_4\"");
 	assert_contains(reply.body, "Accepted after: how many days a title waits for the qualities above");
+	assert_contains(reply.body, "Days are counted in UTC");
 	/* Better releases is never by default: what is taken first stays. */
 	assert_contains(reply.body, "once a title has taken a lower quality, it keeps it");
 	assert_contains(reply.body, "WEB-DL 1080p and its equals: accepted after how many days");
@@ -788,6 +789,10 @@ test_waits(Fixture *fx, gconstpointer data)
 		assert_contains(reply.body, "Waits for a better quality");
 		assert_contains(reply.body, "BluRay 1080p at once; WEB-DL 1080p or WEBRip 1080p after 14 days; HDTV 1080p "
 			"after 45 days");
+		/* What a release taken does, under each value of Better releases. */
+		assert_contains(reply.body, "counted in UTC days");
+		assert_contains(reply.body, "a release taken stays while Settings, Better releases, is");
+		assert_contains(reply.body, "this profile upgrades it by its upgrade rules");
 		axis_test_reply_clear(&reply);
 		reply = get_as(fx, fx->admin, edit);
 		assert_element(reply.body, "input", "name=\"wait_2\"", "value=\"14\"");
@@ -941,8 +946,9 @@ test_small_first_option(Fixture *fx, gconstpointer data)
 	assert_no_element(reply.body, "input", "name=\"small\"", "checked=\"checked\"");
 	axis_test_reply_clear(&reply);
 	p.small_first = TRUE;
+	p.upgrades = FALSE;
 	{
-		g_autofree gchar *body = edit_body(&p, "Smaller first", 1, "save", NULL);
+		g_autofree gchar *body = edit_body(&p, "Smaller first", 1, "save", "wait_2=14&wait_3=45");
 		g_autoptr(AxisQualityStored) s = NULL;
 
 		reply = post_as(fx, fx->admin, edit, body);
@@ -957,11 +963,13 @@ test_small_first_option(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, page);
 	assert_contains(reply.body, "the smaller release first, whatever its seeders or age");
+	/* A profile that never upgrades says a release taken stays. */
+	assert_contains(reply.body, "this profile never upgrades, so a release taken stays");
 	axis_test_reply_clear(&reply);
 	/* Off again: not stored. */
 	p.small_first = FALSE;
 	{
-		g_autofree gchar *body = edit_body(&p, "Smaller first", 2, "save", NULL);
+		g_autofree gchar *body = edit_body(&p, "Smaller first", 2, "save", "wait_2=0&wait_3=0");
 		g_autoptr(AxisQualityStored) s = NULL;
 
 		reply = post_as(fx, fx->admin, edit, body);

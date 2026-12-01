@@ -1576,7 +1576,10 @@ test_wait_since(void)
 
 	g_assert_true(axis_tv_episode_aired(e, &rules, &aired));
 	e->wanted_us = NOW_US - 30 * 86400 * (gint64)G_USEC_PER_SEC;
-	g_assert_cmpint(axis_tv_episode_wait_since(e, s, &rules), ==, 0);
+	/* The series' profile waits nowhere: the start is given all the same, for
+	 * another profile tried on the episode. */
+	g_assert_cmpint(axis_tv_episode_wait_since(e, s, &rules), ==, MAX(e->wanted_us, aired));
+	g_assert_null(axis_tv_episode_waiting(e, s, &rules));
 	axis_quality_profile_init(&p);
 	p.allowed[0] = AXIS_QUALITY_WEBDL_2160P;
 	p.allowed[1] = AXIS_QUALITY_WEBDL_1080P;
@@ -1589,12 +1592,12 @@ test_wait_since(void)
 	/* Wanted a month before it aired: from when it aired. */
 	g_assert_cmpint(axis_tv_episode_wait_since(e, s, &rules), ==, aired);
 	waiting = axis_tv_episode_waiting(e, s, &rules);
-	g_assert_cmpstr(waiting, ==, "Waiting for 2160p: 1080p is accepted from 2026-11-27.");
-	assert_derived(e, s, AXIS_TV_WANTED, "Waiting for 2160p: 1080p is accepted from 2026-11-27.");
+	g_assert_cmpstr(waiting, ==, "Waiting for 2160p: 1080p is accepted from 2026-11-28.");
+	assert_derived(e, s, AXIS_TV_WANTED, "Waiting for 2160p: 1080p is accepted from 2026-11-28.");
 	/* Monitored only an hour ago: from then. */
 	e->wanted_us = NOW_US - 3600 * (gint64)G_USEC_PER_SEC;
 	g_assert_cmpint(axis_tv_episode_wait_since(e, s, &rules), ==, e->wanted_us);
-	assert_derived(e, s, AXIS_TV_WANTED, "1080p is accepted from 2026-11-28.");
+	assert_derived(e, s, AXIS_TV_WANTED, "1080p is accepted from 2026-11-29.");
 	/* No air date: from when it became wanted (never searched by itself). */
 	g_clear_pointer(&e->air_date, g_free);
 	g_assert_cmpint(axis_tv_episode_wait_since(e, s, &rules), ==, e->wanted_us);

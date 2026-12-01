@@ -981,6 +981,7 @@ order_fieldset(Form *form)
 		"above before it takes this one, counted from when the title is wanted and out (a movie's release, an "
 		"episode's air date). 0 is at once, as without a wait. For example, 2160p at once, 1080p after 14 days and "
 		"720p after 45: a movie takes 2160p as soon as there is one, and settles for less only when none came. "
+		"Days are counted in UTC: a wait that ends during a day lifts at the start of the next one. "
 		"Waiting gives a better release time to appear; the cost is that the title arrives later when none does. "
 		"Axis searches again when each wait ends. A wait never goes down the list: each is at least the one above."));
 	BROWSER_ADD(set, axis_web_storage_text("help", form->upgrades_never ? "Settings say Axis never replaces a file it "

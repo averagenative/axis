@@ -90,7 +90,7 @@ before_wait(
 	/* The wait is over at the first moment of the UTC day after its days
 	 * have passed (a moment that is a day's start is its own). */
 	{
-		gint64 day = 86400 * G_USEC_PER_SEC;
+		gint64 day = (gint64)86400 * G_USEC_PER_SEC;
 		gint64 lift = ctx->wait_since_us + (gint64)days * day;
 
 		lift = (lift + day - 1) / day * day;

@@ -10,3 +10,7 @@ An episode with no file SHALL wait as its series' profile's waits say, counted f
 #### Scenario: Aired later than wanted
 - **WHEN** an episode became wanted a month before it aired
 - **THEN** its wait counts from when it aired
+
+#### Scenario: An air date that moves
+- **WHEN** the metadata sync moves the air date of an episode that waits
+- **THEN** that episode is searched again soon, and paced by its new start; the other episodes are not touched

@@ -843,16 +843,17 @@ test_wait_since(void)
 	AxisMovieRules rules = rules_now();
 	g_autofree gchar *waiting = NULL;
 
-	/* No waits: none. */
+	/* No waits: nothing to say, but the start is given all the same, for
+	 * another profile tried on the film ("Which profile would take them"). */
 	f->wanted_us = NOW_US - 3 * DAY_US;
-	g_assert_cmpint(axis_movie_wait_since(f, &rules), ==, 0);
+	g_assert_cmpint(axis_movie_wait_since(f, &rules), ==, NOW_US - 3 * DAY_US);
 	g_assert_null(axis_movie_waiting(f, &rules));
 	set_waits(f);
 	/* Released long before it was wanted: from when it was wanted. */
 	g_assert_cmpint(axis_movie_wait_since(f, &rules), ==, NOW_US - 3 * DAY_US);
 	waiting = axis_movie_waiting(f, &rules);
-	g_assert_cmpstr(waiting, ==, "Waiting for 2160p: 1080p is accepted from 2026-11-25.");
-	assert_state(f, AXIS_MOVIE_WANTED, "Waiting for 2160p: 1080p is accepted from 2026-11-25.");
+	g_assert_cmpstr(waiting, ==, "Waiting for 2160p: 1080p is accepted from 2026-11-26.");
+	assert_state(f, AXIS_MOVIE_WANTED, "Waiting for 2160p: 1080p is accepted from 2026-11-26.");
 	/* Wanted for a year, out on 2026-11-01: from that day in cinemas, and
 	 * from 90 days after it for "released"; not 400 days ago. */
 	f->wanted_us = NOW_US - 400 * DAY_US;
