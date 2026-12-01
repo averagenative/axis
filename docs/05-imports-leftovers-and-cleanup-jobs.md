@@ -255,7 +255,11 @@ its number:
 
 1. The file was made to its end.
 1. It runs as long as the title, within 2 seconds or 0.2 percent.
-1. It decodes from start to end without an error.
+1. It decodes from start to end without an error. Where two pieces of the
+   title are joined, ffmpeg can say that a decoded frame has the same
+   timestamp as the one before it. Up to 64 such lines are allowed, and
+   the check says how many there were. A frame whose timestamp goes back,
+   or any other error, fails the check.
 1. It holds the title's picture, and its audio and subtitle streams with
    their languages.
 1. It has the title's chapters.
@@ -264,6 +268,11 @@ its number:
 If a check fails, Axis imports nothing and removes the file. The import
 is blocked and says which check failed. To make the file again, select
 **Retry this import**.
+
+If check 3 fails where two pieces of the title are joined, a retry fails
+the same way, because Axis makes the same file from the same disc. A
+worker's decode is counted this way only when the worker and this server
+are both of this release, so update this server first.
 
 A file that passed its checks is put in the download, beside the disc
 folder, with a name such as `DVD title 01 from import 12 (assembled by

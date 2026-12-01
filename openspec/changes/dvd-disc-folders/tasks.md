@@ -59,3 +59,14 @@
 
 - [ ] 8.1 Library folders: a `VIDEO_TS` folder in a library folder shown as one item on the title's page and in Identify.
 - [ ] 8.2 Assembling it into one file that replaces the folder after the same checks, through the recorded disk steps, the folder to the recycle area.
+- [ ] 8.3 The cells' way: the clock made continuous at a cell where it starts again (every SCR, PTS and DTS after it moved by the navigation packs' VOBU_E_PTM and VOBU_S_PTM, as libdvdnav joins cells), so that ffmpeg corrects nothing: no frame on the timestamp before it, no gap left by a title with two sound streams. Wants a real disc to prove it.
+
+## 9. The first real disc (2026-12-01; design, "Equal timestamps at a join")
+
+- [x] 9.1 `axis_verify_equal_dts_line()` and `axis_verify_errors_classify()`: the null muxer's line about a timestamp equal to the one before, read whole and strictly; the decode's standard error counted, the rest's bytes and text kept, standard error that was cut counting nothing.
+- [x] 9.2 The decode with `-v repeat+error`, every line on its own; `AxisVerifyRun.equal_dts` and `.other_bytes`; the rest is what the decode said.
+- [x] 9.3 `axis_verify_judge_decode()`; check 3 with `AXIS_DISC_DECODE_EQUAL_DTS_MAX` (64), its sentence counting them; a conversion's check 5 allows none, word for word.
+- [x] 9.4 The disc evidence's decode run with `equal_dts` and `other_bytes`, both or neither, only when there were such lines; the reader refuses a count that does not fit.
+- [x] 9.5 Tests: the line and the count (`/verify/equal-dts`), check 3 on figures and the protocol (`/disc-assemble/judge-figures`, `/disc-assemble/proto`), a made-up disc whose clock starts again (`spec.restart`; `/disc-assemble/cells/clock-restart`, failing with check 3 judged strictly; `/import-disc/assemble/here-clock-restart`), a worker's decode judged here (`/import-disc/worker/decode-equal-timestamps`).
+- [x] 9.6 `fuzz-verify-evidence` counts a decode's standard error, `fuzz-worker-request` holds a disc result's count to what it can be; 60 seconds each (2,828,391 and 2,740,645 runs, no crash).
+- [x] 9.7 The design, the import and worker-protocol specs, `openspec/project.md`, `docs/05-imports-leftovers-and-cleanup-jobs.md` and `docs/23-troubleshoot-by-symptom.md`.
