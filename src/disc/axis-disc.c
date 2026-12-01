@@ -146,6 +146,28 @@ axis_disc_bluray_index(
 
 /* ── The model ──────────────────────────────────────────────────── */
 
+AxisDiscIfo *
+axis_disc_ifo_copy(const AxisDiscIfo *ifo)
+{
+	AxisDiscIfo *copy;
+
+	if (ifo == NULL)
+		return NULL;
+	copy = g_new0(AxisDiscIfo, 1);
+	*copy = *ifo;
+	copy->name = g_strdup(ifo->name);
+	return copy;
+}
+
+void
+axis_disc_ifo_free(AxisDiscIfo *ifo)
+{
+	if (ifo == NULL)
+		return;
+	g_free(ifo->name);
+	g_free(ifo);
+}
+
 void
 axis_disc_title_free(AxisDiscTitle *title)
 {
@@ -155,6 +177,7 @@ axis_disc_title_free(AxisDiscTitle *title)
 	g_clear_pointer(&title->ranges, g_array_unref);
 	g_clear_pointer(&title->audio, g_array_unref);
 	g_clear_pointer(&title->subtitles, g_array_unref);
+	g_clear_pointer(&title->dvd_subtitles, g_array_unref);
 	g_free(title);
 }
 
@@ -176,6 +199,7 @@ set_free(gpointer data)
 		return;
 	g_clear_pointer(&set->parts, g_ptr_array_unref);
 	g_free(set->problem);
+	axis_disc_ifo_free(set->ifo);
 	g_free(set);
 }
 
@@ -198,6 +222,7 @@ axis_disc_free(AxisDisc *disc)
 	g_clear_pointer(&disc->titles, g_ptr_array_unref);
 	g_clear_pointer(&disc->sets, g_ptr_array_unref);
 	g_free(disc->problem);
+	axis_disc_ifo_free(disc->vmg);
 	g_free(disc);
 }
 
@@ -430,6 +455,67 @@ title_build(
 		add_stream(title->subtitles, 0x20 + n, 0, 0, vts->subp[i].language, vts->subp[i].purpose);
 	}
 
+	/* What ffmpeg's DVD reader makes of the same files (dvdvideodec.c of
+	 * ffmpeg 7.1, dvdvideo_subp_stream_add_all()): each subpicture stream in
+	 * every presentation the picture has, an id once. */
+	title->dvd_subtitles = g_array_new(FALSE, TRUE, sizeof(AxisDiscStream));
+	for (i = 0; i < AXIS_DISC_MAX_SUBPICTURES && i < vts->n_subp; i++) {
+		guint32 control = pgc->subp_control[i];
+		guint ids[3];
+		guint n = 0;
+		guint k;
+
+		if ((control & 0x80000000u) == 0)
+			continue;
+		if (vts->aspect == 0) {
+			ids[n++] = (control >> 24) & 0x1F;
+		} else {
+			ids[n++] = (control >> 16) & 0x1F;
+			if (vts->permitted_df == 0 || vts->permitted_df == 2)
+				ids[n++] = (control >> 8) & 0x1F;
+			if (vts->permitted_df == 0 || vts->permitted_df == 1)
+				ids[n++] = control & 0x1F;
+		}
+		for (k = 0; k < n; k++) {
+			gboolean seen = FALSE;
+			guint j;
+
+			for (j = 0; j < title->dvd_subtitles->len; j++)
+				seen |= g_array_index(title->dvd_subtitles, AxisDiscStream, j).ps_id == 0x20 + ids[k];
+			if (!seen)
+				add_stream(title->dvd_subtitles, 0x20 + ids[k], 0, 0, vts->subp[i].language, vts->subp[i].purpose);
+		}
+	}
+	/* And its chapters (dvdvideo_chapters_setup_simple() over libdvdnav's
+	 * dvdnav_describe_title_chapters()): the parts of title the disc's list
+	 * gives, each adding its program's cells (the last program only its
+	 * first), a chapter for each that adds time, none for a single part. */
+	{
+		guint parts = MIN(t->chapters, ptts->len);
+		guint programs = pgc->programs->len;
+
+		for (i = 0; parts > 1 && i < parts; i++) {
+			const AxisDiscPtt *ptt = &g_array_index(ptts, AxisDiscPtt, i);
+			guint cell;
+			guint end;
+			gint64 added = 0;
+
+			if (ptt->program == 0 || ptt->program > programs) {
+				title->dvd_chapters = 0;
+				break;
+			}
+			cell = g_array_index(pgc->programs, guint8, ptt->program - 1);
+			end = ptt->program < programs ? g_array_index(pgc->programs, guint8, ptt->program) : 0;
+			do {
+				if (cell >= 1 && cell <= pgc->cells->len)
+					added += g_array_index(pgc->cells, AxisDiscCell, cell - 1).duration_ms;
+				cell++;
+			} while (cell < end);
+			if (added != 0)
+				title->dvd_chapters++;
+		}
+	}
+
 	if (title->angles > 1 || angle_cells)
 		title->refusal = "It has several angles (a multi-angle title): Axis does not assemble such a title, because "
 			"one file would mix them.";
@@ -598,26 +684,47 @@ read_small(
 	return g_steal_pointer(&data);
 }
 
+/* What was read of an information file, for the DVD reader to be given the
+ * same bytes. */
+static AxisDiscIfo *
+ifo_of(
+	const Entry  *entry,
+	const guint8 *data,
+	gsize         length
+){
+	AxisDiscIfo *ifo = g_new0(AxisDiscIfo, 1);
+	g_autofree gchar *digest = g_compute_checksum_for_data(G_CHECKSUM_SHA256, data, length);
+
+	ifo->name = g_strdup(entry->name);
+	ifo->size = length;
+	g_strlcpy(ifo->digest, digest, sizeof(ifo->digest));
+	return ifo;
+}
+
 static gboolean
 read_vmg(
-	gint         dir,
-	GPtrArray   *entries,
-	AxisDiscVmg *vmg,
-	gchar      **problem
+	gint          dir,
+	GPtrArray    *entries,
+	AxisDiscVmg  *vmg,
+	AxisDiscIfo **ifo,
+	gchar       **problem
 ){
 	static const AxisDiscFileName order[] = { AXIS_DISC_FILE_VMG_IFO, AXIS_DISC_FILE_VMG_BUP };
 	guint i;
 
 	for (i = 0; i < G_N_ELEMENTS(order); i++) {
+		const Entry *entry = entry_find(entries, order[i], 0, 0);
 		g_autofree guint8 *data = NULL;
 		g_autofree gchar *why = NULL;
 		gsize length = 0;
 
-		data = read_small(dir, entry_find(entries, order[i], 0, 0), &length);
+		data = read_small(dir, entry, &length);
 		if (data == NULL)
 			continue;
-		if (axis_disc_vmg_parse(data, length, vmg, &why))
+		if (axis_disc_vmg_parse(data, length, vmg, &why)) {
+			*ifo = ifo_of(entry, data, length);
 			return TRUE;
+		}
 		if (*problem == NULL)
 			*problem = g_steal_pointer(&why);
 	}
@@ -628,26 +735,30 @@ read_vmg(
 
 static AxisDiscVts *
 read_vts(
-	gint       dir,
-	GPtrArray *entries,
-	guint      set,
-	gchar    **problem
+	gint          dir,
+	GPtrArray    *entries,
+	guint         set,
+	AxisDiscIfo **ifo,
+	gchar       **problem
 ){
 	static const AxisDiscFileName order[] = { AXIS_DISC_FILE_VTS_IFO, AXIS_DISC_FILE_VTS_BUP };
 	guint i;
 
 	for (i = 0; i < G_N_ELEMENTS(order); i++) {
+		const Entry *entry = entry_find(entries, order[i], set, 0);
 		g_autofree guint8 *data = NULL;
 		g_autofree gchar *why = NULL;
 		AxisDiscVts *vts;
 		gsize length = 0;
 
-		data = read_small(dir, entry_find(entries, order[i], set, 0), &length);
+		data = read_small(dir, entry, &length);
 		if (data == NULL)
 			continue;
 		vts = axis_disc_vts_parse(data, length, &why);
-		if (vts != NULL)
+		if (vts != NULL) {
+			*ifo = ifo_of(entry, data, length);
 			return vts;
+		}
 		if (*problem == NULL)
 			*problem = g_steal_pointer(&why);
 	}
@@ -742,6 +853,7 @@ axis_disc_read(gint dir)
 	g_autoptr(GPtrArray) sets = g_ptr_array_new_with_free_func(set_free);
 	g_autofree gchar *problem = NULL;
 	g_autofree gchar *odd = NULL;
+	AxisDiscIfo *vmg_ifo = NULL;
 	AxisDiscVts *vts[AXIS_DISC_MAX_TITLE_SETS];
 	AxisDiscVmg vmg;
 	AxisDisc *disc;
@@ -805,7 +917,7 @@ axis_disc_read(gint dir)
 		return disc;
 	}
 
-	if (!read_vmg(dir, entries, &vmg, &problem)) {
+	if (!read_vmg(dir, entries, &vmg, &vmg_ifo, &problem)) {
 		disc = axis_disc_new(AXIS_DISC_KIND_DVD);
 		disc->problem = g_steal_pointer(&problem);
 		return disc;
@@ -813,10 +925,11 @@ axis_disc_read(gint dir)
 	for (i = 1; i <= vmg.title_sets && i <= AXIS_DISC_MAX_TITLE_SETS; i++) {
 		AxisDiscSet *set = read_set(entries, i);
 
-		vts[i - 1] = read_vts(dir, entries, i, &set->problem);
+		vts[i - 1] = read_vts(dir, entries, i, &set->ifo, &set->problem);
 		g_ptr_array_add(sets, set);
 	}
 	disc = axis_disc_build(&vmg, vts, MIN(vmg.title_sets, (guint)AXIS_DISC_MAX_TITLE_SETS), sets);
+	disc->vmg = g_steal_pointer(&vmg_ifo);
 	for (i = 0; i < AXIS_DISC_MAX_TITLE_SETS; i++)
 		axis_disc_vts_free(vts[i]);
 	for (i = 0; i < sets->len; i++) {

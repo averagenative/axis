@@ -91,6 +91,14 @@ G_BEGIN_DECLS
 /* A DVD title assembled on this server (dvd-disc-folders), on the
  * conversions' queue; payload {"disc_title": row}. */
 #define AXIS_IMPORT_DISC_KIND           "import.disc"
+/* A DVD title assembled on a worker, checked by this server (its file bound
+ * to the worker's digests, and measured here), on the conversions' queue;
+ * payload {"disc_title": row}. */
+#define AXIS_IMPORT_DISC_CHECK_KIND     "import.disc.check"
+/* The most DVD folders of one download that are read; a download with more
+ * is blocked ("too many disc folders"), and none of their VOBs is a film of
+ * its own. */
+#define AXIS_IMPORT_DISC_CAP            16
 #define AXIS_IMPORT_CLEANUP_SCHEDULE    "import.cleanup"
 #define AXIS_IMPORT_CLEANUP_INTERVAL_S  3600
 

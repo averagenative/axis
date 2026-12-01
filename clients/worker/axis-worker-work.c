@@ -1248,6 +1248,8 @@ run_disc(AxisWorkerRunJob *job)
 	const AxisDiscPlan *plan = work->plan;
 	g_autoptr(AxisVolumeProof) proof = NULL;
 	g_autoptr(AxisDiscEvidence) evidence = NULL;
+	g_autofree gchar *sample = NULL;
+	g_autofree gchar *digest = NULL;
 	const AxisWorkerMount *mount = NULL;
 	AxisVolumeProofStatus status = AXIS_VOLUME_PROOF_MISSING;
 	AxisStorageOpenStatus opened;
@@ -1403,10 +1405,32 @@ run_disc(AxisWorkerRunJob *job)
 		evidence->output_size = (gint64)st.st_size;
 	if (cancelled(job))
 		goto drop;
+	/* The file's digests: the daemon takes nothing measured here until the
+	 * file it has is this one (its samples, and by default every byte). */
+	{
+		gint stop = 0;
+		gulong handler = g_cancellable_connect(job->cancel, G_CALLBACK(whole_read_cancelled), &stop, NULL);
+		gboolean whole;
+
+		say(job, 0.95, "checking: reading the assembled file whole for its digest");
+		whole = axis_file_whole_digest(anchor, evidence->output_size, &stop, &digest, &err);
+		g_cancellable_disconnect(job->cancel, handler);
+		if (cancelled(job))
+			goto drop;
+		if (!whole || !axis_file_sample_digest(anchor, evidence->output_size, &sample, &err)) {
+			g_autofree gchar *why = g_strdup_printf("the assembled file cannot be read for its digest: %s",
+				g_strerror(err != 0 ? err : EIO));
+
+			axis_worker_work_fail(job, why, TRUE, FALSE);
+			goto drop;
+		}
+	}
 	g_mutex_lock(&job->lock);
 	job->disc_result = g_new0(AxisDiscResult, 1);
 	job->disc_result->output = g_strdup(work->output);
 	job->disc_result->output_size = evidence->output_size;
+	job->disc_result->output_sample = g_steal_pointer(&sample);
+	job->disc_result->output_digest = g_steal_pointer(&digest);
 	job->disc_result->evidence = g_steal_pointer(&evidence);
 	job->output_area = area;
 	job->output_anchor = anchor;

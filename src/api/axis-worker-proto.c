@@ -2555,6 +2555,25 @@ write_disc_plan(
 	for (i = 0; i < plan->chapters->len; i++)
 		w_int(w, g_array_index(plan->chapters, gint64, i));
 	w_close(w, ']');
+	w_key(w, "ifos");
+	w_open(w, '[');
+	for (i = 0; i < plan->ifos->len; i++) {
+		const AxisDiscIfo *ifo = g_ptr_array_index(plan->ifos, i);
+
+		w_open(w, '{');
+		w_key(w, "name");
+		w_string(w, ifo->name);
+		w_key(w, "size");
+		w_uint(w, ifo->size);
+		w_key(w, "sha256");
+		w_string(w, ifo->digest);
+		w_close(w, '}');
+	}
+	w_close(w, ']');
+	w_key(w, "dvd_subtitles");
+	write_disc_streams(w, plan->dvd_subtitles, FALSE);
+	w_key(w, "dvd_chapters");
+	w_uint(w, plan->dvd_chapters);
 	w_close(w, '}');
 }
 
@@ -2610,8 +2629,9 @@ read_disc_plan(
 ){
 	static const gchar *const members[] = {
 		"title", "duration_ms", "bytes", "width", "height", "timeout_ms", "ranges", "parts", "audio", "subtitles",
-		"chapters", NULL
+		"chapters", "ifos", "dvd_subtitles", "dvd_chapters", NULL
 	};
+	static const gchar *const ifo_members[] = { "name", "size", "sha256", NULL };
 	static const gchar *const range_members[] = { "first", "last", NULL };
 	static const gchar *const part_members[] = {
 		"number", "name", "size", "inode", "mtime_sec", "mtime_nsec", "first_sector", NULL
@@ -2695,6 +2715,29 @@ read_disc_plan(
 		}
 		g_array_append_val(plan->chapters, at);
 	}
+	if (!get_array(node, "ifos", 0, 2, &list, problem))
+		return NULL;
+	for (i = 0; i < axis_json_length(list); i++) {
+		const AxisJsonNode *entry = axis_json_element(list, i);
+		const gchar *name = NULL;
+		const gchar *digest = NULL;
+		gint64 size = 0;
+		AxisDiscIfo *ifo;
+
+		if (!only_members(entry, "an information file", ifo_members, problem) ||
+		    !get_string(entry, "name", 12, TRUE, FALSE, &name, problem) ||
+		    !get_int(entry, "size", 1, AXIS_DISC_IFO_MAX_BYTES, TRUE, &size, problem) ||
+		    !get_string(entry, "sha256", 64, TRUE, FALSE, &digest, problem))
+			return NULL;
+		ifo = g_new0(AxisDiscIfo, 1);
+		ifo->name = g_strdup(name);
+		ifo->size = (guint64)size;
+		g_strlcpy(ifo->digest, digest, sizeof(ifo->digest));
+		g_ptr_array_add(plan->ifos, ifo);
+	}
+	if (!read_disc_streams(node, "dvd_subtitles", AXIS_DISC_MAX_SUBPICTURES, FALSE, plan->dvd_subtitles, problem) ||
+	    !get_uint(node, "dvd_chapters", 0, AXIS_DISC_PLAN_MAX_CHAPTERS, TRUE, &plan->dvd_chapters, problem))
+		return NULL;
 	{
 		g_autofree gchar *why = NULL;
 
@@ -3012,6 +3055,8 @@ axis_disc_result_free(AxisDiscResult *self)
 	if (self == NULL)
 		return;
 	g_free(self->output);
+	g_free(self->output_sample);
+	g_free(self->output_digest);
 	axis_disc_evidence_free(self->evidence);
 	g_free(self);
 }
@@ -3026,6 +3071,10 @@ write_disc_result(
 	w_string(w, self->output);
 	w_key(w, "output_size");
 	w_int(w, self->output_size);
+	w_key(w, "output_sample");
+	w_string(w, self->output_sample);
+	w_key(w, "output_digest");
+	w_string(w, self->output_digest);
 	w_key(w, "evidence");
 	write_disc_evidence(w, self->evidence);
 	w_close(w, '}');
@@ -3036,19 +3085,29 @@ read_disc_result(
 	const AxisJsonNode  *node,
 	gchar              **problem
 ){
-	static const gchar *const members[] = { "output", "output_size", "evidence", NULL };
+	static const gchar *const members[] = { "output", "output_size", "output_sample", "output_digest", "evidence", NULL };
 	g_autoptr(AxisDiscResult) self = g_new0(AxisDiscResult, 1);
 	const AxisJsonNode *evidence;
 	const gchar *output = NULL;
+	const gchar *sample = NULL;
+	const gchar *digest = NULL;
 
 	if (!only_members(node, "the result", members, problem) ||
 	    !get_string(node, "output", 32, TRUE, FALSE, &output, problem) ||
-	    !get_int(node, "output_size", 0, AXIS_SAMPLE_MAX_FILE_BYTES, TRUE, &self->output_size, problem))
+	    !get_int(node, "output_size", 0, AXIS_SAMPLE_MAX_FILE_BYTES, TRUE, &self->output_size, problem) ||
+	    !get_string(node, "output_sample", 64, TRUE, FALSE, &sample, problem) ||
+	    !get_string(node, "output_digest", 64, TRUE, FALSE, &digest, problem))
 		return NULL;
 	if (!axis_disc_output_name_valid(output)) {
 		refuse_member(problem, "output", "is not a name Axis gives");
 		return NULL;
 	}
+	if (!axis_worker_digest_is_valid(sample) || !axis_worker_digest_is_valid(digest)) {
+		refuse(problem, "a digest of the output is not a SHA-256 in hexadecimal");
+		return NULL;
+	}
+	self->output_sample = g_strdup(sample);
+	self->output_digest = g_strdup(digest);
 	evidence = axis_json_member(node, "evidence");
 	if (evidence == NULL) {
 		refuse_member(problem, "evidence", "is missing");

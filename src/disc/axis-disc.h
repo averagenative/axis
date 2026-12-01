@@ -172,6 +172,25 @@ typedef struct
 } AxisDiscPart;
 
 /**
+ * AxisDiscIfo:
+ * An information file as Axis read it: the name it has in the folder (bytes;
+ * the .BUP when that is what could be read), the bytes read, and their
+ * SHA-256 (hexadecimal).  ffmpeg's DVD reader is given exactly these bytes.
+ */
+typedef struct
+{
+	gchar   *name;
+	guint64  size;
+	gchar    digest[65];
+} AxisDiscIfo;
+
+AxisDiscIfo *
+axis_disc_ifo_copy(const AxisDiscIfo *ifo);
+
+void
+axis_disc_ifo_free(AxisDiscIfo *ifo);
+
+/**
  * AxisDiscTitle:
  * @number: the disc's title number (1 to 99)
  * @title_set, @vts_title: where it is
@@ -188,6 +207,15 @@ typedef struct
  * @mpeg, @pal, @wide, @width, @height: the picture, by the attributes
  * @palette: the subpictures' colours (0, Y, Cr, Cb each)
  * @stc_breaks: cells after the first whose clock starts again
+ * @dvd_subtitles: (element-type AxisDiscStream): the subtitle streams
+ *   ffmpeg's DVD reader makes of the title (libavformat/dvdvideodec.c 7.1):
+ *   for a 16:9 picture each stream's wide-screen presentation and, as the
+ *   display formats permit, its letterbox and pan-and-scan ones, each id
+ *   once; for 4:3 the one presentation
+ * @dvd_chapters: the chapters ffmpeg's DVD reader gives the title: one for
+ *   each part of title whose cells add playing time, counted as libdvdnav's
+ *   dvdnav_describe_title_chapters() counts them (the last program only by
+ *   its first cell), none when there is only one part
  * @refusal: (nullable): why it is not assembled, a fixed sentence
  */
 typedef struct
@@ -211,6 +239,8 @@ typedef struct
 	guint    height;
 	guint32  palette[16];
 	guint    stc_breaks;
+	GArray  *dvd_subtitles;
+	guint    dvd_chapters;
 	const gchar *refusal;
 } AxisDiscTitle;
 
@@ -223,12 +253,14 @@ axis_disc_title_free(AxisDiscTitle *title);
  * @parts: (element-type AxisDiscPart): its title VOBs in order, as long as
  *   they follow each other from 1 (a gap ends the list)
  * @problem: (nullable): why its information file could not be read
+ * @ifo: (nullable): its information file as it was read
  */
 typedef struct
 {
-	guint      number;
-	GPtrArray *parts;
-	gchar     *problem;
+	guint        number;
+	GPtrArray   *parts;
+	gchar       *problem;
+	AxisDiscIfo *ifo;
 } AxisDiscSet;
 
 /**
@@ -240,6 +272,7 @@ typedef struct
  * @sets: (element-type AxisDiscSet): its title sets, by number
  * @scrambled: packs of its title VOBs are marked scrambled (CSS)
  * @problem: (nullable): why it could not be read as a DVD at all
+ * @vmg: (nullable): its video manager (VIDEO_TS.IFO) as it was read
  */
 typedef struct
 {
@@ -248,6 +281,7 @@ typedef struct
 	GPtrArray    *sets;
 	gboolean      scrambled;
 	gchar        *problem;
+	AxisDiscIfo  *vmg;
 } AxisDisc;
 
 AxisDisc *

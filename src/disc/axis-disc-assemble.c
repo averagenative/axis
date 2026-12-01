@@ -4,9 +4,10 @@
  *
  * The two ways' vectors (after the command):
  *
- *   the DVD reader:
+ *   the DVD reader (its working directory the scratch directory, which
+ *   holds the private folder "dvd"; the parts as descriptors 5 onwards):
  *     -nostdin -hide_banner -loglevel error -nostats -progress pipe:1
- *     -format_whitelist dvdvideo,mpeg -f dvdvideo -title N -i /proc/self/fd/3
+ *     -format_whitelist dvdvideo,mpeg -f dvdvideo -title N -i dvd
  *     -map 0:v:0 -map 0:a? -map 0:s? -map_metadata -1 -map_chapters 0
  *     -c copy [-c:a:K flac] -disposition:a 0 -disposition:a:0 default
  *     -disposition:s 0 -avoid_negative_ts make_zero
@@ -32,7 +33,9 @@
 
 #include "disc/axis-disc-assemble.h"
 
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -48,6 +51,10 @@
 #define ERROR_CAP         (64 * 1024)
 #define MEMORY_LIMIT      (G_GUINT64_CONSTANT(4) * 1024 * 1024 * 1024)
 #define CHAPTERS_NAME     "chapters.txt"
+/* The folder in the scratch directory that the DVD reader is given: copies
+ * of the information files Axis read, and links to the parts the caller
+ * opened (/proc/self/fd/N in the tool's own process). */
+#define DVD_DIR           "dvd"
 
 static guint skipped_checks;
 
@@ -98,6 +105,8 @@ axis_disc_plan_new(void)
 	plan->audio = g_array_new(FALSE, TRUE, sizeof(AxisDiscStream));
 	plan->subtitles = g_array_new(FALSE, TRUE, sizeof(AxisDiscStream));
 	plan->chapters = g_array_new(FALSE, TRUE, sizeof(gint64));
+	plan->ifos = g_ptr_array_new_with_free_func((GDestroyNotify)axis_disc_ifo_free);
+	plan->dvd_subtitles = g_array_new(FALSE, TRUE, sizeof(AxisDiscStream));
 	return plan;
 }
 
@@ -111,6 +120,8 @@ axis_disc_plan_free(AxisDiscPlan *plan)
 	g_array_unref(plan->audio);
 	g_array_unref(plan->subtitles);
 	g_array_unref(plan->chapters);
+	g_ptr_array_unref(plan->ifos);
+	g_array_unref(plan->dvd_subtitles);
 	g_free(plan);
 }
 
@@ -144,6 +155,14 @@ axis_disc_plan_for(
 	g_array_append_vals(plan->audio, title->audio->data, title->audio->len);
 	g_array_append_vals(plan->subtitles, title->subtitles->data, title->subtitles->len);
 	g_array_append_vals(plan->chapters, title->chapters->data, title->chapters->len);
+	if (title->dvd_subtitles != NULL)
+		g_array_append_vals(plan->dvd_subtitles, title->dvd_subtitles->data, title->dvd_subtitles->len);
+	plan->dvd_chapters = title->dvd_chapters;
+	/* The DVD reader gets what Axis read, or nothing. */
+	if (disc->vmg != NULL && set->ifo != NULL) {
+		g_ptr_array_add(plan->ifos, axis_disc_ifo_copy(disc->vmg));
+		g_ptr_array_add(plan->ifos, axis_disc_ifo_copy(set->ifo));
+	}
 	for (i = 0; i < set->parts->len; i++) {
 		const AxisDiscPart *from = g_ptr_array_index(set->parts, i);
 		AxisDiscPart *part = g_new0(AxisDiscPart, 1);
@@ -192,6 +211,7 @@ axis_disc_plan_check(
 	guint64 sector = 0;
 	guint64 bytes = 0;
 	gint64 last = -1;
+	guint sets_seen = 0;
 	guint i;
 
 	if (problem != NULL)
@@ -208,10 +228,17 @@ axis_disc_plan_check(
 		return refuse(problem, "the plan has no parts, or too many");
 	for (i = 0; i < plan->parts->len; i++) {
 		const AxisDiscPart *part = g_ptr_array_index(plan->parts, i);
+		guint set = 0;
+		guint number = 0;
 
 		if (part->number != i + 1 || part->size == 0 || part->size > AXIS_DISC_MAX_PART_BYTES ||
-		    part->first_sector != sector || part->name == NULL)
+		    part->first_sector != sector || part->name == NULL ||
+		    axis_disc_file_name(part->name, &set, &number) != AXIS_DISC_FILE_VTS_PART || number != part->number)
 			return refuse(problem, "a part is out of order or out of range");
+		if (i == 0)
+			sets_seen = set;
+		else if (set != sets_seen)
+			return refuse(problem, "the parts are not of one title set");
 		sector += part->size / AXIS_DISC_SECTOR;
 	}
 	if (plan->ranges->len == 0 || plan->ranges->len > AXIS_DISC_PLAN_MAX_RANGES)
@@ -254,6 +281,43 @@ axis_disc_plan_check(
 		for (k = 0; s->language[k] != '\0'; k++) {
 			if (s->language[k] < 'a' || s->language[k] > 'z')
 				return refuse(problem, "a language is not a three-letter code");
+		}
+	}
+	if (plan->dvd_subtitles->len > AXIS_DISC_MAX_SUBPICTURES || plan->dvd_chapters > AXIS_DISC_PLAN_MAX_CHAPTERS)
+		return refuse(problem, "the DVD reader's streams or chapters are out of range");
+	for (i = 0; i < plan->dvd_subtitles->len; i++) {
+		const AxisDiscStream *s = &g_array_index(plan->dvd_subtitles, AxisDiscStream, i);
+		guint k;
+
+		if (s->ps_id < 0x20 || s->ps_id > 0x3F || (strlen(s->language) != 0 && strlen(s->language) != 3))
+			return refuse(problem, "a subtitle stream of the DVD reader is out of range");
+		for (k = 0; s->language[k] != '\0'; k++) {
+			if (s->language[k] < 'a' || s->language[k] > 'z')
+				return refuse(problem, "a language is not a three-letter code");
+		}
+	}
+	/* The information files: none, or the manager's and the set's own. */
+	if (plan->ifos->len != 0 && plan->ifos->len != 2)
+		return refuse(problem, "the information files are not the manager's and the set's");
+	for (i = 0; i < plan->ifos->len; i++) {
+		const AxisDiscIfo *ifo = g_ptr_array_index(plan->ifos, i);
+		guint set = 0;
+		guint part = 0;
+		guint set_of_parts = 0;
+		AxisDiscFileName kind = ifo->name != NULL ? axis_disc_file_name(ifo->name, &set, &part) :
+			AXIS_DISC_FILE_NONE;
+		guint k;
+
+		(void)axis_disc_file_name(((const AxisDiscPart *)g_ptr_array_index(plan->parts, 0))->name, &set_of_parts,
+			&part);
+		if (i == 0 ? (kind != AXIS_DISC_FILE_VMG_IFO && kind != AXIS_DISC_FILE_VMG_BUP) :
+		    ((kind != AXIS_DISC_FILE_VTS_IFO && kind != AXIS_DISC_FILE_VTS_BUP) || set != set_of_parts))
+			return refuse(problem, "an information file's name is not the manager's or the set's");
+		if (ifo->size == 0 || ifo->size > AXIS_DISC_IFO_MAX_BYTES || strlen(ifo->digest) != 64)
+			return refuse(problem, "an information file's size or digest is out of range");
+		for (k = 0; k < 64; k++) {
+			if (!g_ascii_isxdigit(ifo->digest[k]) || g_ascii_isupper(ifo->digest[k]))
+				return refuse(problem, "an information file's digest is not a SHA-256");
 		}
 	}
 	if (plan->chapters->len > AXIS_DISC_PLAN_MAX_CHAPTERS)
@@ -405,8 +469,10 @@ axis_disc_assemble_argv(
 		arg(args, "dvdvideo");
 		arg(args, "-title");
 		arg_take(args, g_strdup_printf("%u", plan->title));
+		/* The private folder in the tool's working directory (a name that
+		 * cannot be read as an option or a protocol). */
 		arg(args, "-i");
-		arg(args, "/proc/self/fd/3");
+		arg(args, DVD_DIR);
 		arg(args, "-map");
 		arg(args, "0:v:0");
 		arg(args, "-map");
@@ -600,6 +666,8 @@ run_ffmpeg(
 	const AxisDiscPlan  *plan,
 	gchar              **args,
 	gint                 in,
+	const gint          *extra,
+	guint                n_extra,
 	gint                 out,
 	AxisProbeRunResult  *result
 ){
@@ -625,6 +693,8 @@ run_ffmpeg(
 	spec.cpu_seconds = plan->timeout_ms / 1000 * 4 + 60;
 	spec.output_func = progress_output;
 	spec.output_data = &progress;
+	spec.extra_fds = extra;
+	spec.n_extra_fds = n_extra;
 	axis_probe_run(&spec, result);
 	g_string_free(progress.line, TRUE);
 }
@@ -1169,7 +1239,7 @@ assemble_cells(
 	feed.n_parts = n_parts;
 	feed.sock = sv[1];
 	feeder = g_thread_new("axis-disc-feed", feed_thread, &feed);
-	run_ffmpeg(tools, plan, args, sv[0], out, &result);
+	run_ffmpeg(tools, plan, args, sv[0], NULL, 0, out, &result);
 	/* ffmpeg is gone: a feeder still writing gets an error now. */
 	close(sv[0]);
 	g_atomic_int_set(&feed.stop, 1);
@@ -1193,6 +1263,184 @@ assemble_cells(
 		(void)g_unlink(chapters_path);
 }
 
+/* Removes the DVD reader's private folder, if there is one. */
+static void
+dvd_folder_remove(const AxisDiscTools *tools)
+{
+	g_autofree gchar *path = g_build_filename(tools->scratch, DVD_DIR, NULL);
+	gint dir = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	gint copy;
+	DIR *listing;
+	struct dirent *d;
+
+	if (dir < 0)
+		return;
+	copy = dup(dir);
+	listing = copy >= 0 ? fdopendir(copy) : NULL;
+	while (listing != NULL && (d = readdir(listing)) != NULL) {
+		if (strcmp(d->d_name, ".") != 0 && strcmp(d->d_name, "..") != 0)
+			(void)unlinkat(dir, d->d_name, 0);
+	}
+	if (listing != NULL)
+		closedir(listing);
+	else if (copy >= 0)
+		close(copy);
+	close(dir);
+	(void)g_rmdir(path);
+}
+
+/*
+ * The folder the DVD reader is given, in the scratch directory: the
+ * manager's and the set's information files, each read from the disc folder
+ * (one name, no link followed, a plain file) and taken only when its bytes
+ * are the ones the daemon read (their SHA-256), written under their usual
+ * names; and for each part a link to /proc/self/fd/N, which in the tool's
+ * own process is the part the caller opened and checked against its stamp.
+ * libdvdread finds nothing else there: not a file beside the disc folder (it
+ * looks first in the parent of a folder named VIDEO_TS), not a link the
+ * download holds, not a disc of another folder.  FALSE with *@why when the
+ * information files are not the ones read (the cells' way runs then).
+ */
+static gboolean
+dvd_folder_make(
+	const AxisDiscTools *tools,
+	const AxisDiscPlan  *plan,
+	gint                 folder,
+	guint                n_parts,
+	gchar              **why
+){
+	g_autofree gchar *path = g_build_filename(tools->scratch, DVD_DIR, NULL);
+	guint set = 0;
+	guint number = 0;
+	gint dir;
+	guint i;
+
+	*why = NULL;
+	if (plan->ifos->len != 2 || n_parts == 0 || n_parts > AXIS_PROBE_RUN_MAX_EXTRA_FDS) {
+		*why = g_strdup("the disc's information files were not recorded with the title");
+		return FALSE;
+	}
+	(void)axis_disc_file_name(((const AxisDiscPart *)g_ptr_array_index(plan->parts, 0))->name, &set, &number);
+	dvd_folder_remove(tools);
+	if (g_mkdir(path, 0700) != 0) {
+		*why = g_strdup_printf("its folder could not be made in the scratch directory: %s", g_strerror(errno));
+		return FALSE;
+	}
+	dir = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (dir < 0) {
+		*why = g_strdup_printf("its folder could not be opened: %s", g_strerror(errno));
+		return FALSE;
+	}
+	for (i = 0; i < plan->ifos->len && *why == NULL; i++) {
+		const AxisDiscIfo *ifo = g_ptr_array_index(plan->ifos, i);
+		g_autofree gchar *name = i == 0 ? g_strdup("VIDEO_TS.IFO") : g_strdup_printf("VTS_%02u_0.IFO", set);
+		g_autofree guint8 *data = NULL;
+		g_autofree gchar *digest = NULL;
+		gsize have = 0;
+		struct stat st;
+		gint fd = openat(folder, ifo->name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+		gint copy;
+
+		if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (guint64)st.st_size != ifo->size ||
+		    ifo->size > AXIS_DISC_IFO_MAX_BYTES) {
+			*why = g_strdup_printf("%s is not the file Axis read (gone, changed, or not a plain file)", ifo->name);
+			if (fd >= 0)
+				close(fd);
+			break;
+		}
+		data = g_malloc((gsize)ifo->size);
+		while (have < ifo->size) {
+			gssize got = pread(fd, data + have, (gsize)ifo->size - have, (off_t)have);
+
+			if (got < 0 && errno == EINTR)
+				continue;
+			if (got <= 0)
+				break;
+			have += (gsize)got;
+		}
+		close(fd);
+		digest = g_compute_checksum_for_data(G_CHECKSUM_SHA256, data, have);
+		if (have != ifo->size || strcmp(digest, ifo->digest) != 0) {
+			*why = g_strdup_printf("%s is not the file Axis read (its content changed)", ifo->name);
+			break;
+		}
+		copy = openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+		have = 0;
+		while (copy >= 0 && have < ifo->size) {
+			gssize put = write(copy, data + have, (gsize)ifo->size - have);
+
+			if (put < 0 && errno == EINTR)
+				continue;
+			if (put <= 0)
+				break;
+			have += (gsize)put;
+		}
+		if (copy < 0 || have != ifo->size)
+			*why = g_strdup_printf("%s could not be copied into the scratch directory: %s", ifo->name,
+				g_strerror(errno != 0 ? errno : EIO));
+		if (copy >= 0)
+			close(copy);
+	}
+	for (i = 0; i < n_parts && *why == NULL; i++) {
+		const AxisDiscPart *part = g_ptr_array_index(plan->parts, i);
+		g_autofree gchar *name = g_strdup_printf("VTS_%02u_%u.VOB", set, part->number);
+		g_autofree gchar *target = g_strdup_printf("/proc/self/fd/%d", AXIS_PROBE_RUN_FIRST_EXTRA_FD + (gint)i);
+
+		if (symlinkat(target, dir, name) != 0)
+			*why = g_strdup_printf("the link to %s could not be made: %s", part->name, g_strerror(errno));
+	}
+	close(dir);
+	if (*why != NULL) {
+		dvd_folder_remove(tools);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+static void probe_into(const AxisDiscTools *tools, const AxisDiscPlan *plan, gint fd, AxisDiscEvidence *evidence);
+
+/*
+ * Whether a file the DVD reader made agrees with what its model of the
+ * title says (checks 2, 4 and 5 against the plan's DVD reader streams and
+ * chapters): read through a read-only descriptor of @out.  FALSE with
+ * *@why naming the first check that did not pass.
+ */
+static gboolean
+dvd_agrees(
+	const AxisDiscTools *tools,
+	const AxisDiscPlan  *plan,
+	gint                 out,
+	gchar              **why
+){
+	g_autoptr(AxisDiscEvidence) e = axis_disc_evidence_new();
+	g_autoptr(GPtrArray) checks = NULL;
+	g_autofree gchar *self = g_strdup_printf("/proc/self/fd/%d", out);
+	gint fd = open(self, O_RDONLY | O_CLOEXEC | O_NOCTTY);
+	guint i;
+
+	*why = NULL;
+	if (fd < 0) {
+		*why = g_strdup_printf("its file could not be read back: %s", g_strerror(errno));
+		return FALSE;
+	}
+	e->method = AXIS_DISC_METHOD_DVDVIDEO;
+	e->assemble.status = AXIS_PROBE_RUN_OK;
+	probe_into(tools, plan, fd, e);
+	close(fd);
+	(void)axis_disc_judge(plan, e, &checks);
+	for (i = 0; i < checks->len; i++) {
+		const AxisDiscCheck *c = g_ptr_array_index(checks, i);
+
+		if ((c->number == AXIS_DISC_CHECK_DURATION || c->number == AXIS_DISC_CHECK_STREAMS ||
+		     c->number == AXIS_DISC_CHECK_CHAPTERS) && !c->passed) {
+			*why = g_strdup_printf("its file did not agree with the disc's information files (check %u: %s)",
+				c->number, c->text);
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
 void
 axis_disc_assemble(
 	const AxisDiscTools *tools,
@@ -1205,33 +1453,49 @@ axis_disc_assemble(
 	AxisDiscEvidence    *evidence
 ){
 	if (dvdvideo && folder >= 0) {
-		g_auto(GStrv) args = axis_disc_assemble_argv(plan, AXIS_DISC_METHOD_DVDVIDEO, NULL);
+		g_autofree gchar *why = NULL;
 		AxisProbeRunResult result;
-
+		gboolean ran = FALSE;
 		struct stat st;
 
+		memset(&result, 0, sizeof(result));
 		evidence->method = AXIS_DISC_METHOD_DVDVIDEO;
-		run_ffmpeg(tools, plan, args, folder, out, &result);
-		/* A reader that could not follow the disc's navigation packs ends
-		 * well having read nothing of the title (seen with ffmpeg 7.1): that
-		 * is a failure too. */
-		if (result.status == AXIS_PROBE_RUN_OK && fstat(out, &st) == 0 &&
-		    (guint64)st.st_size >= MAX((guint64)65536, plan->bytes / 100)) {
-			keep_run(&result, &evidence->assemble);
-			axis_probe_run_result_clear(&result);
-			return;
+		if (dvd_folder_make(tools, plan, folder, n_parts, &why)) {
+			g_auto(GStrv) args = axis_disc_assemble_argv(plan, AXIS_DISC_METHOD_DVDVIDEO, NULL);
+
+			run_ffmpeg(tools, plan, args, -1, parts, n_parts, out, &result);
+			dvd_folder_remove(tools);
+			ran = TRUE;
+			/* A reader that could not follow the disc's navigation packs ends
+			 * well having read nothing of the title (seen with ffmpeg 7.1):
+			 * that is a failure too.  A file that does not agree with the
+			 * disc's information files (the reader's model and Axis's of it
+			 * are compared on what both say) is not taken either. */
+			if (result.status == AXIS_PROBE_RUN_OK && fstat(out, &st) == 0 &&
+			    (guint64)st.st_size >= MAX((guint64)65536, plan->bytes / 100)) {
+				if (dvd_agrees(tools, plan, out, &why)) {
+					keep_run(&result, &evidence->assemble);
+					axis_probe_run_result_clear(&result);
+					return;
+				}
+			} else if (result.status == AXIS_PROBE_RUN_OK) {
+				why = g_strdup("it read nothing of the title: the disc's navigation packs could not be followed");
+			}
 		}
-		/* The DVD reader failed or crashed on this folder: the cells
-		 * then, into the same output emptied. */
-		keep_run(&result, &evidence->dvdvideo);
-		if (result.status == AXIS_PROBE_RUN_OK) {
+		/* The DVD reader failed, crashed, or disagreed on this folder (or
+		 * was not given it): the cells then, into the same output emptied. */
+		if (ran)
+			keep_run(&result, &evidence->dvdvideo);
+		else
+			fail_run(&evidence->dvdvideo, why);
+		if (why != NULL) {
 			evidence->dvdvideo.status = AXIS_PROBE_RUN_EXITED;
 			g_free(evidence->dvdvideo.said);
-			evidence->dvdvideo.said = g_strdup("it read nothing of the title: the disc's navigation packs could not "
-				"be followed");
+			evidence->dvdvideo.said = g_steal_pointer(&why);
 		}
 		axis_probe_run_result_clear(&result);
 		evidence->fell_back = TRUE;
+		evidence->method = AXIS_DISC_METHOD_CELLS;
 		if (result.status == AXIS_PROBE_RUN_CANCELLED ||
 		    (tools->cancellable != NULL && g_cancellable_is_cancelled(tools->cancellable))) {
 			fail_run(&evidence->assemble, "cancelled");
@@ -1239,10 +1503,10 @@ axis_disc_assemble(
 			return;
 		}
 		if (ftruncate(out, 0) != 0 || lseek(out, 0, SEEK_SET) != 0) {
-			g_autofree gchar *why = g_strdup_printf("the output could not be emptied after the DVD reader failed: %s",
+			g_autofree gchar *failed = g_strdup_printf("the output could not be emptied after the DVD reader failed: %s",
 				g_strerror(errno));
 
-			fail_run(&evidence->assemble, why);
+			fail_run(&evidence->assemble, failed);
 			return;
 		}
 	}
@@ -1251,8 +1515,10 @@ axis_disc_assemble(
 
 /* ── Measuring ──────────────────────────────────────────────────── */
 
-void
-axis_disc_measure(
+/* ffprobe's reading of the assembled file through @fd: its size, length,
+ * streams and chapters. */
+static void
+probe_into(
 	const AxisDiscTools *tools,
 	const AxisDiscPlan  *plan,
 	gint                 fd,
@@ -1268,8 +1534,6 @@ axis_disc_measure(
 
 	if (fstat(fd, &st) == 0)
 		evidence->output_size = (gint64)st.st_size;
-	if (tools->progress != NULL)
-		tools->progress(0.6, "checking: reading the assembled file", tools->progress_data);
 	(void)lseek(fd, 0, SEEK_SET);
 	memset(&spec, 0, sizeof(spec));
 	spec.argv = (const gchar *const *)argv;
@@ -1283,6 +1547,9 @@ axis_disc_measure(
 	axis_probe_run(&spec, &result);
 	keep_run(&result, &evidence->probe);
 	evidence->probed = TRUE;
+	evidence->duration_ms = -1;
+	g_ptr_array_set_size(evidence->streams, 0);
+	evidence->chapters = 0;
 	if (result.status == AXIS_PROBE_RUN_OK && result.output != NULL &&
 	    axis_probe_map((const gchar *)result.output->data, result.output->len, NULL, 0, evidence->output_size, &info,
 	                   &problem)) {
@@ -1301,30 +1568,60 @@ axis_disc_measure(
 		fail_run(&evidence->probe, problem != NULL ? problem : "ffprobe's reading of it could not be used");
 	}
 	axis_probe_run_result_clear(&result);
+}
+
+void
+axis_disc_measure_probe(
+	const AxisDiscTools *tools,
+	const AxisDiscPlan  *plan,
+	gint                 fd,
+	AxisDiscEvidence    *evidence
+){
+	if (tools->progress != NULL)
+		tools->progress(0.6, "checking: reading the assembled file", tools->progress_data);
+	probe_into(tools, plan, fd, evidence);
+}
+
+void
+axis_disc_measure_decode(
+	const AxisDiscTools *tools,
+	const AxisDiscPlan  *plan,
+	gint                 fd,
+	AxisDiscEvidence    *evidence
+){
+	g_autoptr(AxisVerifyPlan) vplan = axis_verify_plan_new();
+	g_autoptr(AxisVerifyEvidence) vevidence = axis_verify_evidence_new();
+	AxisVerifyTools vtools;
 
 	/* The full decode, as a conversion's check 5 makes it. */
 	if (tools->progress != NULL)
 		tools->progress(0.65, "checking: decoding the whole assembled file", tools->progress_data);
-	{
-		g_autoptr(AxisVerifyPlan) vplan = axis_verify_plan_new();
-		g_autoptr(AxisVerifyEvidence) vevidence = axis_verify_evidence_new();
-		AxisVerifyTools vtools;
-
-		vplan->timeout_ms = plan->timeout_ms;
-		memset(&vtools, 0, sizeof(vtools));
-		vtools.ffmpeg = tools->ffmpeg;
-		vtools.ffprobe = tools->ffprobe;
-		vtools.scratch = tools->scratch;
-		vtools.threads = tools->threads;
-		vtools.cancellable = tools->cancellable;
-		axis_verify_measure_decode(&vtools, vplan, fd, vevidence);
-		axis_verify_run_clear(&evidence->decode);
-		evidence->decode = vevidence->decode;
-		memset(&vevidence->decode, 0, sizeof(vevidence->decode));
-		evidence->decoded = vevidence->decoded;
-	}
+	(void)lseek(fd, 0, SEEK_SET);
+	vplan->timeout_ms = plan->timeout_ms;
+	memset(&vtools, 0, sizeof(vtools));
+	vtools.ffmpeg = tools->ffmpeg;
+	vtools.ffprobe = tools->ffprobe;
+	vtools.scratch = tools->scratch;
+	vtools.threads = tools->threads;
+	vtools.cancellable = tools->cancellable;
+	axis_verify_measure_decode(&vtools, vplan, fd, vevidence);
+	axis_verify_run_clear(&evidence->decode);
+	evidence->decode = vevidence->decode;
+	memset(&vevidence->decode, 0, sizeof(vevidence->decode));
+	evidence->decoded = vevidence->decoded;
 	if (tools->progress != NULL)
 		tools->progress(1.0, "checked", tools->progress_data);
+}
+
+void
+axis_disc_measure(
+	const AxisDiscTools *tools,
+	const AxisDiscPlan  *plan,
+	gint                 fd,
+	AxisDiscEvidence    *evidence
+){
+	axis_disc_measure_probe(tools, plan, fd, evidence);
+	axis_disc_measure_decode(tools, plan, fd, evidence);
 }
 
 /* ── Judging ────────────────────────────────────────────────────── */
@@ -1404,6 +1701,23 @@ language_words(const gchar *code)
 	return name != NULL ? name : code != NULL && code[0] != '\0' ? code : "no language";
 }
 
+/* Whether a stream's language is the title's.  The DVD reader names the
+ * languages itself, from the same information files: its file and Axis's
+ * model are compared where both give one (it gives none for the old codes
+ * "iw", "ji" and "in", and gives one where the attributes say there is
+ * none). */
+static gboolean
+language_fits(
+	const AxisDiscEvidence *evidence,
+	const gchar            *seen,
+	const gchar            *want
+){
+	if (evidence->method == AXIS_DISC_METHOD_DVDVIDEO &&
+	    (axis_disc_language_same(seen, "") || axis_disc_language_same(want, "")))
+		return TRUE;
+	return axis_disc_language_same(seen, want);
+}
+
 /* Check 4: the streams, kind by kind, in order. */
 static gboolean
 judge_streams(
@@ -1413,6 +1727,9 @@ judge_streams(
 ){
 	g_autoptr(GPtrArray) audio = g_ptr_array_new();
 	g_autoptr(GPtrArray) subs = g_ptr_array_new();
+	/* The DVD reader adds each subtitle stream in every presentation the
+	 * picture has. */
+	const GArray *subtitles = evidence->method == AXIS_DISC_METHOD_DVDVIDEO ? plan->dvd_subtitles : plan->subtitles;
 	const AxisDiscSeen *video = NULL;
 	guint videos = 0;
 	guint i;
@@ -1454,26 +1771,27 @@ judge_streams(
 				i + 1, s->codec);
 			return FALSE;
 		}
-		if (!axis_disc_language_same(s->language, want->language)) {
+		if (!language_fits(evidence, s->language, want->language)) {
 			*text = g_strdup_printf("Audio stream %u is labelled %s; the title says %s.", i + 1,
 				language_words(s->language), language_words(want->language));
 			return FALSE;
 		}
 	}
-	if (subs->len != plan->subtitles->len) {
-		*text = g_strdup_printf("The title has %u subtitle stream%s; the assembled file holds %u.", plan->subtitles->len,
-			plan->subtitles->len == 1 ? "" : "s", subs->len);
+	if (subs->len != subtitles->len) {
+		*text = g_strdup_printf("The title has %u subtitle stream%s%s; the assembled file holds %u.", subtitles->len,
+			subtitles->len == 1 ? "" : "s", evidence->method == AXIS_DISC_METHOD_DVDVIDEO ?
+			" as ffmpeg's DVD reader presents them" : "", subs->len);
 		return FALSE;
 	}
 	for (i = 0; i < subs->len; i++) {
 		const AxisDiscSeen *s = g_ptr_array_index(subs, i);
-		const AxisDiscStream *want = &g_array_index(plan->subtitles, AxisDiscStream, i);
+		const AxisDiscStream *want = &g_array_index(subtitles, AxisDiscStream, i);
 
 		if (g_strcmp0(s->codec, "dvd_subtitle") != 0) {
 			*text = g_strdup_printf("Subtitle stream %u is %s, not the disc's own subtitles.", i + 1, s->codec);
 			return FALSE;
 		}
-		if (!axis_disc_language_same(s->language, want->language)) {
+		if (!language_fits(evidence, s->language, want->language)) {
 			*text = g_strdup_printf("Subtitle stream %u is labelled %s; the title says %s.", i + 1,
 				language_words(s->language), language_words(want->language));
 			return FALSE;
@@ -1568,14 +1886,18 @@ axis_disc_judge(
 		all &= add_check(checks, AXIS_DISC_CHECK_STREAMS, passed, text);
 	}
 
-	/* 5: its chapters. */
+	/* 5: its chapters (as the DVD reader makes them, for its file: one for
+	 * each part of title that adds time). */
 	{
-		guint want = plan->chapters->len >= 2 ? plan->chapters->len : 0;
+		gboolean reader = evidence->method == AXIS_DISC_METHOD_DVDVIDEO;
+		guint want = reader ? (plan->dvd_chapters >= 2 ? plan->dvd_chapters : 0) :
+			(plan->chapters->len >= 2 ? plan->chapters->len : 0);
 		gboolean passed = made && evidence->probed && (want == 0 ? evidence->chapters <= 1 : evidence->chapters == want);
 
 		all &= add_check(checks, AXIS_DISC_CHECK_CHAPTERS, passed, want == 0 ?
 			g_strdup_printf("The title has no chapters to carry; the file has %u.", evidence->chapters) :
-			g_strdup_printf("The title has %u chapters; the assembled file has %u.", want, evidence->chapters));
+			g_strdup_printf("The title has %u chapters%s; the assembled file has %u.", want, reader ?
+				" as ffmpeg's DVD reader counts them" : "", evidence->chapters));
 	}
 
 	/* 6: its size, against the cells' (a remux drops the navigation packs

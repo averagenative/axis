@@ -83,6 +83,27 @@ plan_by_hand(void)
 	g_array_append_val(plan->chapters, at);
 	at = 2500;
 	g_array_append_val(plan->chapters, at);
+	/* What the DVD reader is given and makes of it. */
+	{
+		AxisDiscIfo *ifo = g_new0(AxisDiscIfo, 1);
+
+		ifo->name = g_strdup("VIDEO_TS.IFO");
+		ifo->size = 8192;
+		g_strlcpy(ifo->digest, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", sizeof(ifo->digest));
+		g_ptr_array_add(plan->ifos, ifo);
+		ifo = axis_disc_ifo_copy(ifo);
+		g_free(ifo->name);
+		ifo->name = g_strdup("vts_01_0.bup");
+		ifo->size = 12288;
+		g_ptr_array_add(plan->ifos, ifo);
+	}
+	memset(&stream, 0, sizeof(stream));
+	stream.ps_id = 0x22;
+	g_strlcpy(stream.language, "ger", sizeof(stream.language));
+	g_array_append_val(plan->dvd_subtitles, stream);
+	stream.ps_id = 0x23;
+	g_array_append_val(plan->dvd_subtitles, stream);
+	plan->dvd_chapters = 2;
 	return plan;
 }
 
@@ -111,11 +132,14 @@ test_argv(void)
 	g_autofree gchar *chapters = NULL;
 	guint n;
 
-	/* The DVD reader: the folder as descriptor 3, the title, the disc's own
-	 * chapters, the output as descriptor 4, nothing re-encoded but LPCM. */
+	/* The DVD reader: the private folder by a name that is neither an option
+	 * nor a protocol (the tool's working directory holds it), the title, the
+	 * disc's own chapters, the output as descriptor 4, nothing re-encoded
+	 * but LPCM. */
 	g_assert_true(has_args(dvd, "-f", "dvdvideo"));
 	g_assert_true(has_args(dvd, "-title", "2"));
-	g_assert_true(has_args(dvd, "-i", "/proc/self/fd/3"));
+	g_assert_true(has_args(dvd, "-i", "dvd"));
+	g_assert_false(has_args(dvd, "-i", "/proc/self/fd/3"));
 	g_assert_true(has_args(dvd, "-map_chapters", "0"));
 	g_assert_true(has_args(dvd, "-c", "copy"));
 	g_assert_true(has_args(dvd, "-c:a:1", "flac"));
@@ -187,8 +211,30 @@ test_plan_check(void)
 	REFUSED(g_array_index(p->chapters, gint64, 1) = 6000);
 	REFUSED(g_array_index(p->chapters, gint64, 0) = 5);
 	REFUSED(g_array_set_size(p->ranges, 0));
+	/* A part of another title set; the information files not the manager's
+	 * and the set's, one of them only, a digest that is not one. */
+	REFUSED(g_free(((AxisDiscPart *)g_ptr_array_index(p->parts, 1))->name);
+		((AxisDiscPart *)g_ptr_array_index(p->parts, 1))->name = g_strdup("VTS_02_2.VOB"));
+	REFUSED(g_ptr_array_remove_index(p->ifos, 1));
+	REFUSED(g_free(((AxisDiscIfo *)g_ptr_array_index(p->ifos, 1))->name);
+		((AxisDiscIfo *)g_ptr_array_index(p->ifos, 1))->name = g_strdup("VTS_02_0.IFO"));
+	REFUSED(g_free(((AxisDiscIfo *)g_ptr_array_index(p->ifos, 0))->name);
+		((AxisDiscIfo *)g_ptr_array_index(p->ifos, 0))->name = g_strdup("VTS_01_1.VOB"));
+	REFUSED(((AxisDiscIfo *)g_ptr_array_index(p->ifos, 0))->digest[3] = 'G');
+	REFUSED(((AxisDiscIfo *)g_ptr_array_index(p->ifos, 0))->size = 9 * 1024 * 1024);
+	REFUSED(g_array_index(p->dvd_subtitles, AxisDiscStream, 1).ps_id = 0x80);
+	/* No information files: allowed (the DVD reader is not tried). */
+	{
+		AxisDiscPlan *p = plan_by_hand();
+
+		g_ptr_array_set_size(p->ifos, 0);
+		g_assert_true(axis_disc_plan_check(p, NULL));
+		axis_disc_plan_free(p);
+	}
 #undef REFUSED
 }
+
+static void print_checks(GPtrArray *checks);
 
 /* The judge on figures made by hand: every check says its sentence, and a
  * check that is switched off passes (to see a test fail without it). */
@@ -274,6 +320,30 @@ test_judge_figures(void)
 	evidence->assemble.said = g_strdup("Stream map '0:i:0x22' matches no streams.");
 	g_assert_false(axis_disc_judge(plan, evidence, &checks));
 	g_assert_nonnull(strstr(((AxisDiscCheck *)g_ptr_array_index(checks, 0))->text, "was not found"));
+	g_clear_pointer(&checks, g_ptr_array_unref);
+	g_clear_pointer(&evidence->assemble.said, g_free);
+	evidence->assemble.status = AXIS_PROBE_RUN_OK;
+
+	/* A file the DVD reader made is judged by what the reader makes of the
+	 * title: each subtitle stream in every presentation (here two), its
+	 * chapters as it counts them, and a language only where it gives one;
+	 * the same streams from the cells hold one subtitle stream too many. */
+	axis_disc_evidence_add_stream(evidence, 's', "dvd_subtitle", "ger", 0, 0);
+	g_assert_false(axis_disc_judge(plan, evidence, NULL));
+	evidence->method = AXIS_DISC_METHOD_DVDVIDEO;
+	g_assert_true(axis_disc_judge(plan, evidence, &checks) || (print_checks(checks), FALSE));
+	g_clear_pointer(&checks, g_ptr_array_unref);
+	g_free(((AxisDiscSeen *)g_ptr_array_index(evidence->streams, 4))->language);
+	((AxisDiscSeen *)g_ptr_array_index(evidence->streams, 4))->language = NULL;
+	g_assert_true(axis_disc_judge(plan, evidence, NULL));
+	plan->dvd_chapters = 3;
+	g_assert_false(axis_disc_judge(plan, evidence, &checks));
+	g_assert_nonnull(strstr(((AxisDiscCheck *)g_ptr_array_index(checks, AXIS_DISC_CHECK_CHAPTERS - 1))->text,
+		"as ffmpeg's DVD reader counts them"));
+	g_clear_pointer(&checks, g_ptr_array_unref);
+	plan->dvd_chapters = 2;
+	g_ptr_array_remove_index(evidence->streams, 4);
+	g_assert_false(axis_disc_judge(plan, evidence, NULL));
 }
 
 /* ── The worker protocol's disc.assemble ────────────────────────── */
@@ -350,6 +420,15 @@ test_proto(void)
 	REFUSED_CLAIM("\"last\":149", "\"last\":400");
 	REFUSED_CLAIM("\"language\":\"ger\"", "\"language\":\"germany\"");
 	REFUSED_CLAIM("\"title\":2", "\"title\":0");
+	/* The information files the DVD reader may be given: the manager's and
+	 * the set's own, each a SHA-256. */
+	REFUSED_CLAIM("\"name\":\"vts_01_0.bup\"", "\"name\":\"VTS_01_1.VOB\"");
+	REFUSED_CLAIM("\"name\":\"vts_01_0.bup\"", "\"name\":\"../VTS_01_0.IFO\"");
+	REFUSED_CLAIM("\"sha256\":\"0123", "\"sha256\":\"X123");
+	REFUSED_CLAIM("\"dvd_chapters\":2", "\"dvd_chapters\":-1");
+	g_assert_cmpuint(parsed->disc->plan->ifos->len, ==, 2);
+	g_assert_cmpuint(parsed->disc->plan->dvd_subtitles->len, ==, 2);
+	g_assert_cmpuint(parsed->disc->plan->dvd_chapters, ==, 2);
 #undef REFUSED_CLAIM
 
 	evidence = axis_disc_evidence_new();
@@ -370,6 +449,8 @@ test_proto(void)
 	memset(&result, 0, sizeof(result));
 	result.output = (gchar *)"disc-12-1.tmp";
 	result.output_size = 300000;
+	result.output_sample = (gchar *)"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+	result.output_digest = (gchar *)"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 	result.evidence = evidence;
 	memset(&complete, 0, sizeof(complete));
 	complete.job = 41;
@@ -385,6 +466,8 @@ test_proto(void)
 	g_assert_cmpint(back->disc->evidence->dvdvideo.status, ==, AXIS_PROBE_RUN_SIGNALLED);
 	g_assert_cmpuint(back->disc->evidence->streams->len, ==, 2);
 	g_assert_cmpint(back->disc->evidence->duration_ms, ==, 6040);
+	g_assert_cmpstr(back->disc->output_sample, ==, result.output_sample);
+	g_assert_cmpstr(back->disc->output_digest, ==, result.output_digest);
 
 #define REFUSED_COMPLETE(from, to) do { \
 		g_autofree gchar *text = replace_once(completed, from, to); \
@@ -395,11 +478,14 @@ test_proto(void)
 		g_free(why); \
 	} while (0)
 	REFUSED_COMPLETE("\"method\":\"cells\"", "\"method\":\"dvdvideo\"");
-	REFUSED_COMPLETE("\"output_size\":300000,\"evidence\"", "\"output_size\":300001,\"evidence\"");
+	REFUSED_COMPLETE("\"output_size\":300000,\"output_sample\"", "\"output_size\":300001,\"output_sample\"");
 	REFUSED_COMPLETE("\"codec\":\"ac3\"", "\"codec\":\"AC-3 <b>\"");
 	REFUSED_COMPLETE("\"kind\":\"a\"", "\"kind\":\"x\"");
 	REFUSED_COMPLETE("\"status\":\"ok\"", "\"status\":\"cancelled\"");
 	REFUSED_COMPLETE("\"output\":\"disc-12-1.tmp\"", "\"output\":\"trial-1.mkv\"");
+	/* The worker's digests of the file: required, and SHA-256s. */
+	REFUSED_COMPLETE("\"output_digest\":\"bbbb", "\"output_digest\":\"Gbbb");
+	REFUSED_COMPLETE("\"output_sample\":", "\"output_samples\":");
 #undef REFUSED_COMPLETE
 	axis_disc_evidence_free(evidence);
 
@@ -888,6 +974,304 @@ test_dvdvideo(void)
 	fixture_clear(&f);
 }
 
+/* ── The DVD reader, stood in for ───────────────────────────────── */
+
+/*
+ * A stand-in for an ffmpeg with the DVD reader, written into @f's scratch
+ * directory: it says it has the reader; asked for anything but the reader,
+ * it is the real ffmpeg.  Asked for the reader, it finds the title's first
+ * part as libdvdread does (dvd_reader.c: realpath() of the input, a last
+ * "video_ts" taken off, then the part looked for in that folder, in its
+ * VIDEO_TS, in its video_ts) and writes what it found into its working
+ * directory (read-by-the-reader.txt); then, by @mode, it writes nothing (as
+ * ffmpeg 7.1 does on the made-up discs), a file without chapters, or the
+ * title as the reader would make it (its parts remuxed, with its two
+ * chapters and languages).
+ */
+static gchar *
+fake_reader(
+	Fixture     *f,
+	const gchar *mode
+){
+	g_autofree gchar *path = g_build_filename(f->scratch, "fake-ffmpeg", NULL);
+	g_autofree gchar *script = g_strdup_printf(
+		"#!/bin/sh\n"
+		"real='%s'\n"
+		"case \" $* \" in *\" demuxer=dvdvideo \"*) echo 'Demuxer dvdvideo [DVD-Video]:'; exit 0;; esac\n"
+		"case \" $* \" in *\" -f dvdvideo \"*) ;; *) exec \"$real\" \"$@\";; esac\n"
+		"input=; prev=\n"
+		"for a in \"$@\"; do [ \"$prev\" = -i ] && input=$a; prev=$a; done\n"
+		"root=$(realpath \"$input\")\n"
+		"case \"$(printf %%s \"$root\" | tr A-Z a-z)\" in */video_ts) root=${root%%/*};; esac\n"
+		"found=\n"
+		"for d in \"$root\" \"$root/VIDEO_TS\" \"$root/video_ts\"; do\n"
+		"  if [ -e \"$d/VTS_01_1.VOB\" ]; then found=$d/VTS_01_1.VOB; break; fi\n"
+		"done\n"
+		"{ echo \"input=$input\"; echo \"found=$found\"; sha256sum < \"$found\" | cut -c1-64;\n"
+		"  ls \"$root\" | sort | tr '\\n' ' '; echo; } > read-by-the-reader.txt\n"
+		"mode='%s'\n"
+		"[ \"$mode\" = nothing ] && exit 0\n"
+		"printf ';FFMETADATA1\\n[CHAPTER]\\nTIMEBASE=1/1000\\nSTART=0\\nEND=2880\\n"
+		"[CHAPTER]\\nTIMEBASE=1/1000\\nSTART=2880\\nEND=6000\\n' > reader-chapters.txt\n"
+		"chapters=1; [ \"$mode\" = wrong ] && chapters=-1\n"
+		"cat \"$root\"/VTS_01_*.VOB | \"$real\" -nostdin -v error -fflags +genpts -f mpeg -i pipe:0 "
+		"-f ffmetadata -i reader-chapters.txt -map 0:v -map 0:a -map_chapters $chapters "
+		"-metadata:s:a:0 language=eng -metadata:s:a:1 language=fre -c copy -avoid_negative_ts make_zero "
+		"-f matroska -y /proc/self/fd/4\n", ffmpeg[0], mode);
+
+	g_assert_true(g_file_set_contents(path, script, -1, NULL));
+	g_assert_cmpint(g_chmod(path, 0700), ==, 0);
+	return g_steal_pointer(&path);
+}
+
+/* Assembles @f's title with @fake as ffmpeg, the DVD reader asked for. */
+static AxisDiscEvidence *
+assemble_with(
+	Fixture     *f,
+	const gchar *fake
+){
+	const gchar *real = ffmpeg[0];
+	AxisDiscEvidence *evidence;
+
+	ffmpeg[0] = fake;
+	evidence = assemble(f, f->plan, TRUE, NULL);
+	ffmpeg[0] = real;
+	return evidence;
+}
+
+/* What the stand-in found, or "" when it was not run. */
+static gchar *
+what_the_reader_read(Fixture *f)
+{
+	g_autofree gchar *path = g_build_filename(f->work, "read-by-the-reader.txt", NULL);
+	gchar *text = NULL;
+
+	if (!g_file_get_contents(path, &text, NULL, NULL))
+		return g_strdup("");
+	(void)g_unlink(path);
+	return text;
+}
+
+static gchar *
+file_digest(const gchar *path)
+{
+	g_autofree gchar *data = NULL;
+	gsize length = 0;
+
+	g_assert_true(g_file_get_contents(path, &data, &length, NULL));
+	return g_compute_checksum_for_data(G_CHECKSUM_SHA256, (const guchar *)data, length);
+}
+
+/* The DVD reader reads the disc Axis read and nothing else: a part planted
+ * beside the disc folder (where libdvdread looks first when it is given a
+ * folder named VIDEO_TS), and a link, are not seen; its folder holds the
+ * information files and the parts, the parts by links to the descriptors
+ * the caller opened.  The reader read nothing (as on these discs ffmpeg 7.1
+ * does), so the cells made the file. */
+static void
+test_dvdvideo_private_folder(void)
+{
+	AxisTestDvdSpec spec;
+	Fixture f;
+	g_autoptr(AxisDiscEvidence) evidence = NULL;
+	g_autoptr(GPtrArray) checks = NULL;
+	g_autofree gchar *fake = NULL;
+	g_autofree gchar *decoy = NULL;
+	g_autofree gchar *real_part = NULL;
+	g_autofree gchar *want = NULL;
+	g_autofree gchar *read = NULL;
+	g_autofree gchar *expect = NULL;
+
+	axis_test_dvd_spec_one(&spec);
+	if (!fixture_make(&f, &spec))
+		return;
+	fake = fake_reader(&f, "nothing");
+	decoy = g_build_filename(f.scratch, "VTS_01_1.VOB", NULL);
+	g_assert_true(g_file_set_contents(decoy, "not the disc's part", -1, NULL));
+	real_part = g_build_filename(f.folder, "VTS_01_1.VOB", NULL);
+	want = file_digest(real_part);
+	evidence = assemble_with(&f, fake);
+	read = what_the_reader_read(&f);
+	g_test_message("%s", read);
+	expect = g_strdup_printf("%s\nVIDEO_TS.IFO VTS_01_0.IFO VTS_01_1.VOB VTS_01_2.VOB \n", want);
+	g_assert_true(g_str_has_prefix(read, "input=dvd\n"));
+	g_assert_nonnull(strstr(read, expect));
+	/* Nothing of it is left in the scratch directory. */
+	{
+		g_autofree gchar *dvd = g_build_filename(f.work, "dvd", NULL);
+
+		g_assert_false(g_file_test(dvd, G_FILE_TEST_EXISTS));
+	}
+	g_assert_true(evidence->fell_back);
+	g_assert_nonnull(strstr(evidence->dvdvideo.said, "read nothing of the title"));
+	g_assert_true(axis_disc_judge(f.plan, evidence, &checks) || (print_checks(checks), FALSE));
+	fixture_clear(&f);
+}
+
+/* An information file changed since Axis read it: the DVD reader is not
+ * run on it; the cells make the file, and the evidence says why. */
+static void
+test_dvdvideo_ifo_changed(void)
+{
+	AxisTestDvdSpec spec;
+	Fixture f;
+	g_autoptr(AxisDiscEvidence) evidence = NULL;
+	g_autofree gchar *fake = NULL;
+	g_autofree gchar *vts = NULL;
+	g_autofree gchar *data = NULL;
+	g_autofree gchar *read = NULL;
+	gsize length = 0;
+
+	axis_test_dvd_spec_one(&spec);
+	if (!fixture_make(&f, &spec))
+		return;
+	fake = fake_reader(&f, "right");
+	vts = g_build_filename(f.folder, "VTS_01_0.IFO", NULL);
+	g_assert_true(g_file_get_contents(vts, &data, &length, NULL));
+	data[length - 1] ^= 1;
+	g_assert_true(g_file_set_contents(vts, data, (gssize)length, NULL));
+	evidence = assemble_with(&f, fake);
+	read = what_the_reader_read(&f);
+	g_assert_cmpstr(read, ==, "");
+	g_assert_true(evidence->fell_back);
+	g_assert_cmpint(evidence->method, ==, AXIS_DISC_METHOD_CELLS);
+	g_assert_nonnull(strstr(evidence->dvdvideo.said, "VTS_01_0.IFO is not the file Axis read"));
+	fixture_clear(&f);
+}
+
+/* The DVD reader's file is taken when it agrees with what the reader makes
+ * of the information files (here its streams and its two chapters); one
+ * that does not (no chapters) is not, and the cells make the file. */
+static void
+test_dvdvideo_agrees_or_not(void)
+{
+	AxisTestDvdSpec spec;
+	Fixture f;
+
+	axis_test_dvd_spec_one(&spec);
+	if (!fixture_make(&f, &spec))
+		return;
+	g_assert_cmpuint(f.plan->dvd_chapters, ==, 2);
+	g_assert_cmpuint(f.plan->dvd_subtitles->len, ==, 0);
+	{
+		g_autofree gchar *fake = fake_reader(&f, "right");
+		g_autoptr(AxisDiscEvidence) evidence = assemble_with(&f, fake);
+		g_autoptr(GPtrArray) checks = NULL;
+
+		g_assert_cmpint(evidence->method, ==, AXIS_DISC_METHOD_DVDVIDEO);
+		g_assert_false(evidence->fell_back);
+		g_assert_true(axis_disc_judge(f.plan, evidence, &checks) || (print_checks(checks), FALSE));
+		g_assert_nonnull(strstr(((AxisDiscCheck *)g_ptr_array_index(checks, 0))->text, "DVD reader"));
+	}
+	{
+		g_autofree gchar *fake = fake_reader(&f, "wrong");
+		g_autoptr(AxisDiscEvidence) evidence = assemble_with(&f, fake);
+		g_autoptr(GPtrArray) checks = NULL;
+
+		g_assert_cmpint(evidence->method, ==, AXIS_DISC_METHOD_CELLS);
+		g_assert_true(evidence->fell_back);
+		g_assert_nonnull(strstr(evidence->dvdvideo.said, "did not agree with the disc's information files (check 5"));
+		g_assert_true(axis_disc_judge(f.plan, evidence, &checks) || (print_checks(checks), FALSE));
+	}
+	fixture_clear(&f);
+}
+
+/* A 16:9 title whose subpicture streams have letterbox and pan-and-scan
+ * presentations, and whose last program is two cells: Axis's model of what
+ * the DVD reader makes of it is what ffmpeg 7.1.5's reader made of the same
+ * information files (checked on 2026-12-01 with the image's ffprobe: six
+ * subtitle streams, 0x20 to 0x25, English and German; two chapters). */
+static void
+test_dvdvideo_model(void)
+{
+	AxisTestDvdSpec spec;
+	g_autoptr(AxisDisc) disc = NULL;
+	const AxisDiscTitle *t;
+	guint32 vobus[64];
+	guint n;
+	guint i;
+	g_autoptr(GBytes) vmg_bytes = NULL;
+	g_autoptr(GBytes) vts_bytes = NULL;
+	g_autoptr(AxisDiscVts) vts = NULL;
+	g_autofree gchar *problem = NULL;
+	AxisDiscVts *list[1];
+	AxisDiscVmg vmg;
+	static const gchar *const languages[6] = { "eng", "eng", "eng", "ger", "ger", "ger" };
+
+	axis_test_dvd_spec_one(&spec);
+	n = axis_test_dvd_vobus(spec.seconds);
+	spec.video_attr = axis_test_dvd_video_attr(TRUE, TRUE, 0, 0, FALSE);
+	spec.n_subp_declared = 2;
+	spec.subp_control[0] = 0x80000000u | (0u << 24) | (0u << 16) | (1u << 8) | 2u;
+	spec.subp_control[1] = 0x80000000u | (3u << 24) | (3u << 16) | (4u << 8) | 5u;
+	spec.titles[0].n_cells = 3;
+	spec.titles[0].cells[0].first_vobu = 0;
+	spec.titles[0].cells[0].last_vobu = n / 3 - 1;
+	spec.titles[0].cells[1].first_vobu = n / 3;
+	spec.titles[0].cells[1].last_vobu = 2 * n / 3 - 1;
+	spec.titles[0].cells[2].first_vobu = 2 * n / 3;
+	spec.titles[0].cells[2].last_vobu = n - 1;
+	spec.titles[0].programs = 2;
+	for (i = 0; i < n; i++)
+		vobus[i] = i * 10;
+	vmg_bytes = axis_test_dvd_vmg_bytes(&spec);
+	vts_bytes = axis_test_dvd_vts_bytes(&spec, vobus, n, n * 10);
+	g_assert_true(axis_disc_vmg_parse(g_bytes_get_data(vmg_bytes, NULL), g_bytes_get_size(vmg_bytes), &vmg, &problem));
+	vts = axis_disc_vts_parse(g_bytes_get_data(vts_bytes, NULL), g_bytes_get_size(vts_bytes), &problem);
+	g_assert_nonnull(vts);
+	list[0] = vts;
+	disc = axis_disc_build(&vmg, list, 1, NULL);
+	t = g_ptr_array_index(disc->titles, 0);
+	/* The cells' way maps each stream's wide-screen presentation. */
+	g_assert_cmpuint(t->subtitles->len, ==, 2);
+	g_assert_cmpuint(g_array_index(t->subtitles, AxisDiscStream, 1).ps_id, ==, 0x23);
+	g_assert_cmpuint(t->dvd_subtitles->len, ==, 6);
+	for (i = 0; i < 6; i++) {
+		g_assert_cmpuint(g_array_index(t->dvd_subtitles, AxisDiscStream, i).ps_id, ==, 0x20 + i);
+		g_assert_cmpstr(g_array_index(t->dvd_subtitles, AxisDiscStream, i).language, ==, languages[i]);
+	}
+	g_assert_cmpuint(t->chapters->len, ==, 2);
+	g_assert_cmpuint(t->dvd_chapters, ==, 2);
+	/* Letterbox only, then 4:3: one presentation fewer, then one each. */
+	spec.video_attr = axis_test_dvd_video_attr(TRUE, TRUE, 0, 2, FALSE);
+	{
+		g_autoptr(GBytes) b = axis_test_dvd_vts_bytes(&spec, vobus, n, n * 10);
+		g_autoptr(AxisDiscVts) v = axis_disc_vts_parse(g_bytes_get_data(b, NULL), g_bytes_get_size(b), &problem);
+		AxisDiscVts *l[1] = { v };
+		g_autoptr(AxisDisc) d = axis_disc_build(&vmg, l, 1, NULL);
+
+		g_assert_cmpuint(((AxisDiscTitle *)g_ptr_array_index(d->titles, 0))->dvd_subtitles->len, ==, 4);
+	}
+	spec.video_attr = axis_test_dvd_video_attr(TRUE, FALSE, 0, 0, FALSE);
+	{
+		g_autoptr(GBytes) b = axis_test_dvd_vts_bytes(&spec, vobus, n, n * 10);
+		g_autoptr(AxisDiscVts) v = axis_disc_vts_parse(g_bytes_get_data(b, NULL), g_bytes_get_size(b), &problem);
+		AxisDiscVts *l[1] = { v };
+		g_autoptr(AxisDisc) d = axis_disc_build(&vmg, l, 1, NULL);
+		const AxisDiscTitle *four = g_ptr_array_index(d->titles, 0);
+
+		g_assert_cmpuint(four->dvd_subtitles->len, ==, 2);
+		g_assert_cmpuint(g_array_index(four->dvd_subtitles, AxisDiscStream, 1).ps_id, ==, 0x23);
+	}
+	/* One part of title: no chapters, by either count. */
+	spec.titles[0].programs = 1;
+	{
+		g_autoptr(GBytes) a = axis_test_dvd_vmg_bytes(&spec);
+		g_autoptr(GBytes) b = axis_test_dvd_vts_bytes(&spec, vobus, n, n * 10);
+		AxisDiscVmg m;
+		g_autoptr(AxisDiscVts) v = NULL;
+		AxisDiscVts *l[1];
+		g_autoptr(AxisDisc) d = NULL;
+
+		g_assert_true(axis_disc_vmg_parse(g_bytes_get_data(a, NULL), g_bytes_get_size(a), &m, &problem));
+		v = axis_disc_vts_parse(g_bytes_get_data(b, NULL), g_bytes_get_size(b), &problem);
+		l[0] = v;
+		d = axis_disc_build(&m, l, 1, NULL);
+		g_assert_cmpuint(((AxisDiscTitle *)g_ptr_array_index(d->titles, 0))->dvd_chapters, ==, 0);
+		g_assert_cmpuint(((AxisDiscTitle *)g_ptr_array_index(d->titles, 0))->chapters->len, ==, 1);
+	}
+}
+
 int
 main(
 	int    argc,
@@ -909,6 +1293,10 @@ main(
 	g_test_add_func("/disc-assemble/cells/missing-stream", test_cells_missing_stream);
 	g_test_add_func("/disc-assemble/dvdvideo/falls-back", test_dvdvideo_falls_back);
 	g_test_add_func("/disc-assemble/dvdvideo", test_dvdvideo);
+	g_test_add_func("/disc-assemble/dvdvideo/private-folder", test_dvdvideo_private_folder);
+	g_test_add_func("/disc-assemble/dvdvideo/ifo-changed", test_dvdvideo_ifo_changed);
+	g_test_add_func("/disc-assemble/dvdvideo/agrees-or-not", test_dvdvideo_agrees_or_not);
+	g_test_add_func("/disc-assemble/dvdvideo/model", test_dvdvideo_model);
 	{
 		gint status = g_test_run();
 

@@ -737,16 +737,23 @@ axis_disc_work_check(
 /**
  * AxisDiscResult:
  * @output, @output_size: the assembled file, in the work area
+ * @output_sample: the worker's digest of samples of it
+ *   (axis_file_sample_digest())
+ * @output_digest: the worker's SHA-256 of all of it
  * @evidence: what was measured of it (its @output_size the same); no
- *   verdict, the daemon judges
+ *   verdict: the daemon binds the file it has to these digests, measures
+ *   what it can itself, and judges
  *
  * A disc.assemble job's result:
- * {"output": name, "output_size": n, "evidence": {...}}
+ * {"output": name, "output_size": n, "output_sample": hex,
+ *  "output_digest": hex, "evidence": {...}}
  */
 typedef struct _AxisDiscResult
 {
 	gchar            *output;
 	gint64            output_size;
+	gchar            *output_sample;
+	gchar            *output_digest;
 	AxisDiscEvidence *evidence;
 } AxisDiscResult;
 

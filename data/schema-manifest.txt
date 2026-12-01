@@ -708,6 +708,10 @@ column	import_assignment.replaces	type=bigint[]	null=no	default='{}'::bigint[]	i
 column	import_assignment.replaces_quality	type=text[]	null=no	default='{}'::text[]	identity=	generated=
 column	import_assignment.runtime_ok	type=boolean	null=no	default=false	identity=	generated=
 column	import_disc_title.attempt	type=integer	null=no	default=0	identity=	generated=
+column	import_disc_title.checked_ctime_nsec	type=integer	null=yes	default=	identity=	generated=
+column	import_disc_title.checked_ctime_sec	type=bigint	null=yes	default=	identity=	generated=
+column	import_disc_title.checked_mtime_nsec	type=integer	null=yes	default=	identity=	generated=
+column	import_disc_title.checked_mtime_sec	type=bigint	null=yes	default=	identity=	generated=
 column	import_disc_title.checks	type=jsonb	null=yes	default=	identity=	generated=
 column	import_disc_title.chosen_by	type=text	null=yes	default=	identity=	generated=
 column	import_disc_title.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
@@ -718,13 +722,16 @@ column	import_disc_title.id	type=bigint	null=no	default=	identity=always	generat
 column	import_disc_title.import_id	type=bigint	null=no	default=	identity=	generated=
 column	import_disc_title.job_id	type=bigint	null=yes	default=	identity=	generated=
 column	import_disc_title.output	type=text	null=yes	default=	identity=	generated=
+column	import_disc_title.output_digest	type=text	null=yes	default=	identity=	generated=
 column	import_disc_title.output_inode	type=bigint	null=yes	default=	identity=	generated=
+column	import_disc_title.output_sample	type=text	null=yes	default=	identity=	generated=
 column	import_disc_title.output_size	type=bigint	null=yes	default=	identity=	generated=
 column	import_disc_title.placed_inode	type=bigint	null=yes	default=	identity=	generated=
 column	import_disc_title.placed_name	type=text	null=yes	default=	identity=	generated=	collation=C
 column	import_disc_title.placing_name	type=text	null=yes	default=	identity=	generated=	collation=C
 column	import_disc_title.placing_temp	type=text	null=yes	default=	identity=	generated=
 column	import_disc_title.plan	type=jsonb	null=yes	default=	identity=	generated=
+column	import_disc_title.queued_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	import_disc_title.reason	type=text	null=yes	default=	identity=	generated=
 column	import_disc_title.state	type=text	null=no	default='wanted'::text	identity=	generated=
 column	import_disc_title.title	type=integer	null=no	default=	identity=	generated=
@@ -732,6 +739,7 @@ column	import_disc_title.updated_at	type=timestamp with time zone	null=no	defaul
 column	import_disc_title.volume_id	type=bigint	null=yes	default=	identity=	generated=
 column	import_disc_title.where_run	type=text	null=yes	default=	identity=	generated=
 column	import_disc_title.worker	type=text	null=yes	default=	identity=	generated=
+column	import_disc_title.worker_evidence	type=jsonb	null=yes	default=	identity=	generated=
 column	import_file.accepted	type=boolean	null=no	default=false	identity=	generated=
 column	import_file.checksum	type=text	null=yes	default=	identity=	generated=
 column	import_file.dest_dir	type=text	null=yes	default=	identity=	generated=	collation=C
@@ -1713,6 +1721,7 @@ column	worker.created_at	type=timestamp with time zone	null=no	default=now()	ide
 column	worker.created_by	type=text	null=yes	default=	identity=	generated=
 column	worker.ffmpeg_version	type=text	null=yes	default=	identity=	generated=
 column	worker.id	type=bigint	null=no	default=	identity=always	generated=
+column	worker.kinds	type=text[]	null=yes	default=	identity=	generated=
 column	worker.last_address	type=text	null=yes	default=	identity=	generated=
 column	worker.last_seen_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	worker.max_jobs	type=integer	null=yes	default=	identity=	generated=
@@ -2115,11 +2124,12 @@ constraint	import_action.import_action_texts	type=check	definition=CHECK char_le
 constraint	import_assignment.import_assignment_form	type=check	definition=CHECK "position" >= 0 AND char_lengthpath <= 4096 AND cardinalityepisode_ids <= 64 AND cardinalityreplaces <= 256 AND cardinalityreplaces = cardinalityreplaces_quality AND char_lengthby_user >= 1 AND char_lengthby_user <= 200	deferrable=no	valid=yes
 constraint	import_assignment.import_assignment_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	import_assignment.import_assignment_pkey	type=primary key	columns=import_id, position	nulls=distinct	deferrable=no	valid=yes
+constraint	import_disc_title.import_disc_title_digests	type=check	definition=CHECK output_sample IS NULL OR output_sample ~ '^[0-9a-f]{64}$'::text AND output_digest IS NULL OR output_digest ~ '^[0-9a-f]{64}$'::text	deferrable=no	valid=yes
 constraint	import_disc_title.import_disc_title_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	import_disc_title.import_disc_title_number	type=check	definition=CHECK title >= 1 AND title <= 99	deferrable=no	valid=yes
 constraint	import_disc_title.import_disc_title_output_form	type=check	definition=CHECK output IS NULL OR output ~ '^disc-[1-9][0-9]{0,18}-[1-9][0-9]{0,2}\.tmp$'::text	deferrable=no	valid=yes
 constraint	import_disc_title.import_disc_title_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
-constraint	import_disc_title.import_disc_title_state	type=check	definition=CHECK state = ANY ARRAY['wanted'::text, 'queued'::text, 'assembled'::text, 'placed'::text, 'failed'::text]	deferrable=no	valid=yes
+constraint	import_disc_title.import_disc_title_state	type=check	definition=CHECK state = ANY ARRAY['wanted'::text, 'queued'::text, 'checking'::text, 'assembled'::text, 'placed'::text, 'failed'::text]	deferrable=no	valid=yes
 constraint	import_disc_title.import_disc_title_temp_form	type=check	definition=CHECK placing_temp IS NULL OR placing_temp ~ '^\.axis-partial-[0-9]{1,20}$'::text	deferrable=no	valid=yes
 constraint	import_disc_title.import_disc_title_texts	type=check	definition=CHECK char_lengthfolder <= 4096 AND char_lengthCOALESCEreason, ''::text <= 4000 AND char_lengthCOALESCEchosen_by, ''::text <= 200 AND char_lengthCOALESCEworker, ''::text <= 64	deferrable=no	valid=yes
 constraint	import_disc_title.import_disc_title_unique	type=unique	columns=import_id, folder, title	nulls=distinct	deferrable=no	valid=yes

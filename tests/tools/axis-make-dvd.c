@@ -2,10 +2,14 @@
  * axis-make-dvd.c - writes a tiny, made-up DVD disc folder (developer tool)
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- *   build/<cc>-<type>/tests/tools/axis-make-dvd DIR [one|two|scrambled]
+ *   build/<cc>-<type>/tests/tools/axis-make-dvd DIR [one|two|scrambled|wide|lpcm]
  *       writes DIR/VIDEO_TS with tests/axis-test-dvd.c (ffmpeg makes the
  *       VOBs): one title, or two titles (the film and its first half), or
- *       one title whose packs are marked scrambled
+ *       one title whose packs are marked scrambled, or a 16:9 title of three
+ *       cells in two programs whose two subpicture streams have a
+ *       letterbox and a pan-and-scan presentation each (what ffmpeg's DVD
+ *       reader makes of the information files can be compared with Axis's
+ *       model of it), or one title with LPCM audio
  *   build/<cc>-<type>/tests/tools/axis-make-dvd --seeds DIR
  *       writes the information files of a few made-up discs into DIR (the
  *       seed corpus of tests/fuzz/fuzz-disc-ifo.c: a byte saying which file,
@@ -83,7 +87,7 @@ main(
 	const gchar *kind = argc > 2 ? argv[2] : "one";
 
 	if (argc < 2) {
-		g_printerr("usage: %s DIR [one|two|scrambled] | --seeds DIR\n", argv[0]);
+		g_printerr("usage: %s DIR [one|two|scrambled|wide|lpcm] | --seeds DIR\n", argv[0]);
 		return 2;
 	}
 	if (strcmp(argv[1], "--seeds") == 0 && argc > 2) {
@@ -102,6 +106,24 @@ main(
 		spec.titles[1].cells[0].last_vobu = axis_test_dvd_vobus(spec.seconds) / 2 - 1;
 	} else if (strcmp(kind, "scrambled") == 0) {
 		spec.scrambled = TRUE;
+	} else if (strcmp(kind, "wide") == 0) {
+		guint n = axis_test_dvd_vobus(spec.seconds);
+
+		spec.video_attr = axis_test_dvd_video_attr(TRUE, TRUE, 0, 0, FALSE);
+		spec.n_subp_declared = 2;
+		spec.subp_control[0] = 0x80000000u | (0u << 24) | (0u << 16) | (1u << 8) | 2u;
+		spec.subp_control[1] = 0x80000000u | (3u << 24) | (3u << 16) | (4u << 8) | 5u;
+		spec.titles[0].n_cells = 3;
+		spec.titles[0].cells[0].first_vobu = 0;
+		spec.titles[0].cells[0].last_vobu = n / 3 - 1;
+		spec.titles[0].cells[1].first_vobu = n / 3;
+		spec.titles[0].cells[1].last_vobu = 2 * n / 3 - 1;
+		spec.titles[0].cells[2].first_vobu = 2 * n / 3;
+		spec.titles[0].cells[2].last_vobu = n - 1;
+		spec.titles[0].programs = 2;
+	} else if (strcmp(kind, "lpcm") == 0) {
+		spec.lpcm = TRUE;
+		spec.n_audio = 1;
 	}
 	folder = axis_test_dvd_write(argv[1], &spec);
 	printf("%s\n", folder);

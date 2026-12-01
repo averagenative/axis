@@ -608,6 +608,7 @@ mark_assembled(
 		AxisImportFound *f = g_ptr_array_index(found, i);
 
 		f->assembled = FALSE;
+		f->assembled_other = FALSE;
 		f->disc_row = 0;
 		if (f->type != AXIS_IMPORT_FOUND_FILE || f->disc > 0)
 			continue;
@@ -620,6 +621,8 @@ mark_assembled(
 				f->disc_row = row->id;
 			}
 		}
+		if (!f->assembled && axis_import_disc_file_name_parse(f->name, NULL))
+			f->assembled_other = TRUE;
 	}
 }
 
@@ -634,6 +637,31 @@ title_fits(
 	if (expect->target->runtime_minutes > 0)
 		return !axis_import_runtime_off(expect->settings, t->duration_ms, expect->target->runtime_minutes);
 	return t->duration_ms >= SHORT_MS || t->duration_ms * 4 >= longest;
+}
+
+/* For a download with more DVD folders than are read (a whole series' set,
+ * say): the sentence that blocks it; %NULL when there are not so many. */
+static gchar *
+too_many_text(const AxisImportExpect *expect)
+{
+	guint dvds = 0;
+	guint over = 0;
+	guint i;
+
+	for (i = 0; expect->discs != NULL && i < expect->discs->len; i++) {
+		const AxisImportDisc *d = g_ptr_array_index(expect->discs, i);
+
+		if (d->kind != AXIS_DISC_KIND_DVD)
+			continue;
+		dvds++;
+		over += d->over ? 1 : 0;
+	}
+	if (over == 0)
+		return NULL;
+	return g_strdup_printf("Too many disc folders: the download holds %u DVD disc folders, and Axis reads at most %u in "
+		"one download. None of their VOB files is taken as a film of its own. Split the download into downloads of "
+		"at most %u discs (or move the discs Axis should not read out of it) and retry the import.", dvds,
+		(guint)AXIS_IMPORT_DISC_CAP, (guint)AXIS_IMPORT_DISC_CAP);
 }
 
 /*
@@ -659,6 +687,14 @@ disc_pick(
 	guint i;
 	guint k;
 
+	{
+		g_autofree gchar *many = too_many_text(expect);
+
+		if (many != NULL) {
+			block(verdict, NULL, "disc_too_many", FALSE, many);
+			return;
+		}
+	}
 	for (i = 0; expect->discs != NULL && i < expect->discs->len; i++) {
 		const AxisImportDisc *d = g_ptr_array_index(expect->discs, i);
 
@@ -846,6 +882,14 @@ classify(
 		/* A disc's files are the disc's: none is a film of its own. */
 		if (disc_of(expect, f) != NULL) {
 			disc_member_reason(disc_of(expect, f), f);
+			continue;
+		}
+		/* A file Axis assembled that is not a title this import placed (one
+		 * chosen before, another import's): never a film of this import. */
+		if (f->assembled_other) {
+			axis_import_found_reason(f, "disc_assembled_other", FALSE, "A file Axis assembled from a DVD title that is "
+				"not the title this import takes now (a title chosen before, or another import's): left alone, and "
+				"removed with the download.");
 			continue;
 		}
 		switch (f->type) {
@@ -1800,6 +1844,10 @@ axis_import_decide_units(
 			g_ptr_array_add(verdict->blockers, axis_import_reason_new(objection.code, objection.text, TRUE));
 		} else if (verdict->retry_probe) {
 			/* The probe is tried again first. */
+		} else if (has_dvd(expect) && too_many_text(expect) != NULL) {
+			g_autofree gchar *many = too_many_text(expect);
+
+			g_ptr_array_add(verdict->blockers, axis_import_reason_new("disc_too_many", many, FALSE));
 		} else if (has_dvd(expect) && !assembled_among(candidates)) {
 			g_ptr_array_add(verdict->blockers, axis_import_reason_new("disc_series", "The download is a DVD disc "
 				"folder. A series' disc holds its episodes as titles, and Axis does not guess which title is which "

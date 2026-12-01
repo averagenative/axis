@@ -7,13 +7,16 @@
  * (VTS_01_0.IFO, .BUP, a one-pack menu VOB) and its title VOBs (VTS_01_1.VOB
  * onwards).  The title VOBs are a few seconds of MPEG-2 video at 720x576 and
  * 25 frames a second, a group of pictures every 12 frames (so a VOBU every
- * 0.48 seconds), with one or two AC-3 streams, made by ffmpeg's DVD muxer at
- * test time and split at sector boundaries.  The information files are
- * written here, from the spec: titles of cells that are runs of whole VOBUs,
- * one chapter per cell, the streams' languages.  Variants: several angles,
- * a title of several program chains, interleaved cells, scrambling bits set
- * on every video and audio pack (as an encrypted disc has them), a time the
- * information file claims that the VOBs do not have.
+ * 0.48 seconds), with one or two AC-3 streams (or LPCM ones), made by
+ * ffmpeg's DVD muxer at test time and split at sector boundaries.  The
+ * information files are written here, from the spec: titles of cells that
+ * are runs of whole VOBUs, one chapter per cell (or programs of several
+ * cells), the streams' languages.  Variants: several angles, a title of
+ * several program chains, interleaved cells, scrambling bits set on every
+ * video and audio pack (as an encrypted disc has them), a time the
+ * information file claims that the VOBs do not have, other picture sizes and
+ * video attributes, subpicture streams played (without packets), title
+ * tables that give no last byte.
  *
  * Nothing in it comes from a real disc.  Without ffmpeg (or without its
  * MPEG-2, AC-3 or DVD muxer) axis_test_dvd_available() says no and a test

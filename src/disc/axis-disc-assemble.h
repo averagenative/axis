@@ -6,11 +6,20 @@
  * A title is assembled by ffmpeg, one of two ways:
  *
  *  - With ffmpeg's DVD reader (the dvdvideo demuxer, built with libdvdnav
- *    and libdvdread) where the ffmpeg has it: `-f dvdvideo -title N` on the
- *    disc's folder, given as /proc/self/fd/3 for a descriptor opened beneath
- *    the proved volume.  It follows the disc's navigation, so the timestamps
- *    are continuous across cells, the chapters and languages come from the
- *    disc, and the subtitles keep their palette.
+ *    and libdvdread) where the ffmpeg has it: `-f dvdvideo -title N -i dvd`,
+ *    "dvd" a private folder in the scratch directory that holds copies of
+ *    the information files Axis read (taken only when their SHA-256 is the
+ *    daemon's) and, for each part, a link to /proc/self/fd/N, the part the
+ *    caller opened and checked, passed to the tool as its descriptor N.
+ *    libdvdread finds no other file there (given the disc folder itself, it
+ *    looks first in the parent of a folder named VIDEO_TS, and follows
+ *    links).  It follows the disc's navigation, so the timestamps are
+ *    continuous across cells, the chapters and languages come from the
+ *    disc, and the subtitles keep their palette.  Its file is taken only
+ *    when it agrees with Axis's model of what the reader makes of the
+ *    information files (its streams, with every subtitle presentation, and
+ *    its chapters, one per part of title: AxisDiscTitle's dvd_ fields); on
+ *    any disagreement the cells' way runs instead.
  *  - Otherwise from the title's cells: the sectors the information file
  *    lists, read from the VOB parts in the order they play and fed to
  *    ffmpeg's MPEG program stream reader through a socket, with timestamps
@@ -98,6 +107,12 @@ axis_disc_method_from_name(
  * @chapters: (element-type gint64): where each starts
  * @width, @height: the picture by the information file
  * @timeout_ms: the wall-clock limit of each tool's run
+ * @ifos: (element-type AxisDiscIfo): the video manager and the title's set's
+ *   information file, as the daemon read them (name, size, SHA-256): the DVD
+ *   reader is given these bytes and no others; empty, it is not tried
+ * @dvd_subtitles: (element-type AxisDiscStream), @dvd_chapters: what the
+ *   DVD reader makes of the title (AxisDiscTitle), against which a file it
+ *   made is judged
  */
 typedef struct
 {
@@ -112,6 +127,9 @@ typedef struct
 	guint      width;
 	guint      height;
 	guint      timeout_ms;
+	GPtrArray *ifos;
+	GArray    *dvd_subtitles;
+	guint      dvd_chapters;
 } AxisDiscPlan;
 
 AxisDiscPlan *
@@ -264,9 +282,28 @@ axis_disc_assemble(
 	AxisDiscEvidence    *evidence
 );
 
-/* The measurements of the assembled file, read through @fd (read-only):
- * ffprobe's reading, then the full decode.  Fills @evidence's @output_size,
- * probe and decode parts. */
+/* ffprobe's reading of the assembled file through @fd (read-only): fills
+ * @evidence's @output_size and probe parts (cheap: the daemon makes it of
+ * any file a worker assembled). */
+void
+axis_disc_measure_probe(
+	const AxisDiscTools *tools,
+	const AxisDiscPlan  *plan,
+	gint                 fd,
+	AxisDiscEvidence    *evidence
+);
+
+/* The full decode of the assembled file through @fd (the conversions'
+ * check 5): fills @evidence's decode part. */
+void
+axis_disc_measure_decode(
+	const AxisDiscTools *tools,
+	const AxisDiscPlan  *plan,
+	gint                 fd,
+	AxisDiscEvidence    *evidence
+);
+
+/* Both: ffprobe's reading, then the full decode. */
 void
 axis_disc_measure(
 	const AxisDiscTools *tools,

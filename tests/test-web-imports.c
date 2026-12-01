@@ -4392,6 +4392,31 @@ test_play_disc(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/* Two disc folders whose names begin alike ("Disc 1" and "Disc 10"): each
+ * line of the files table folds the files of its own folder only. */
+static void
+test_disc_folds_by_folder(Fixture *fx, gconstpointer data)
+{
+	Scene s = scene(fx);
+	g_autofree gchar *page = g_strdup_printf("/imports/%" G_GINT64_FORMAT, s.rokan_import);
+	AxisTestReply reply;
+	guint i;
+
+	exec(fx, "UPDATE import SET discs = '[{\"kind\": \"dvd\", \"folder\": \"Disc 1\", \"shown\": \"Disc 1\", \"sets\": 1,"
+		" \"titles\": []}, {\"kind\": \"dvd\", \"folder\": \"Disc 10\", \"shown\": \"Disc 10\", \"sets\": 1, \"titles\": []}]'"
+		" WHERE id = %" G_GINT64_FORMAT, s.rokan_import);
+	for (i = 0; i < 3; i++)
+		exec(fx, "INSERT INTO import_file (import_id, position, path, kind, size, reasons) VALUES (%" G_GINT64_FORMAT
+			", %u, '%s/VTS_01_%u.VOB', 'video', 2048, '[{\"c\": \"disc\", \"o\": false, \"t\": \"Part of the DVD disc"
+			" folder.\"}]')", s.rokan_import, 900 + i, i == 0 ? "Disc 1" : "Disc 10", i + 1);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "1 files of the disc");
+	assert_contains(reply.body, "2 files of the disc");
+	assert_lacks(reply.body, "3 files of the disc");
+	axis_test_reply_clear(&reply);
+}
+
 /* Scenarios: the stream returns the file's bytes, whole and by range, with
  * the headers of the library's players; the page names the import, the file
  * and what was read from it, and links back. */
@@ -4824,6 +4849,7 @@ main(int argc, char **argv)
 	ADD("/web/imports/anyway-for-a-series", test_anyway_for_a_series);
 	ADD("/web/imports/play/link", test_play_link);
 	ADD("/web/imports/play/disc", test_play_disc);
+	ADD("/web/imports/disc/folds-by-folder", test_disc_folds_by_folder);
 	ADD("/web/imports/play/stream", test_play_stream);
 	ADD("/web/imports/play/who", test_play_who);
 	ADD("/web/imports/play/changed", test_play_changed);

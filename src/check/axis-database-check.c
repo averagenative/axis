@@ -89,6 +89,7 @@ static const struct
 	{ AXIS_WORKER_KIND_CONVERT, "conversion", "conversion", "id", FALSE, "conversion" },
 	{ AXIS_WORKER_KIND_DISC, "disc_title", "import_disc_title", "id", FALSE, "DVD title of an import" },
 	{ AXIS_IMPORT_DISC_KIND, "disc_title", "import_disc_title", "id", FALSE, "DVD title of an import" },
+	{ AXIS_IMPORT_DISC_CHECK_KIND, "disc_title", "import_disc_title", "id", FALSE, "DVD title of an import" },
 	{ AXIS_CONVERSION_FINISH_KIND, "conversion", "conversion", "id", FALSE, "conversion" },
 	{ AXIS_CONVERSION_RUN_LIST_KIND, "run", "conversion_run", "id", FALSE, "conversion run" },
 	{ AXIS_MOVIES_SEARCH_KIND, "movie", "movie", "id", FALSE, "movie" },

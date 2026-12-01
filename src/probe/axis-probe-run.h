@@ -14,9 +14,11 @@
  *    read here, with caps: output beyond the cap kills the child and the
  *    run reports it (memory is bounded by the caps).  Every other
  *    descriptor is closed in the child except the ones the caller gives:
- *    one to read, which the child sees as descriptor 3, and optionally one
- *    to write (an encoder's output file, opened by the caller), which it
- *    sees as descriptor 4.
+ *    one to read, which the child sees as descriptor 3, optionally one to
+ *    write (an encoder's output file, opened by the caller), which it sees
+ *    as descriptor 4, and optionally more to read, which it sees as 5
+ *    onwards (a DVD's VOB parts, reached by the child through
+ *    /proc/self/fd/N).
  *  - The child is in a process group of its own, at the lowest CPU
  *    priority and idle I/O priority (the latter takes effect only under
  *    some I/O schedulers), with limits on address space, descriptors,
@@ -96,6 +98,9 @@ typedef enum
  *   entries ended by %NULL, after the minimal one (a home directory of the
  *   caller's making, a proxy): the caller's own words, never something the
  *   daemon inherited.  Unlike the command, it is not in the process list
+ * @extra_fds: (array length=n_extra_fds) (nullable): more open descriptors
+ *   for the child to read, as its descriptors 5, 6 and on (the caller keeps
+ *   ownership); at most AXIS_PROBE_RUN_MAX_EXTRA_FDS
  */
 typedef struct
 {
@@ -114,7 +119,14 @@ typedef struct
 	void              (*output_func)(const guint8 *data, gsize length, gpointer user_data);
 	gpointer            output_data;
 	const gchar *const *environment;
+	const gint         *extra_fds;
+	guint               n_extra_fds;
 } AxisProbeRunSpec;
+
+/* The most descriptors a run passes beyond 3 and 4, and the first of them
+ * as the child sees it. */
+#define AXIS_PROBE_RUN_MAX_EXTRA_FDS 16
+#define AXIS_PROBE_RUN_FIRST_EXTRA_FD 5
 
 typedef struct
 {

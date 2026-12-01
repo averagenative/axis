@@ -10,14 +10,20 @@
  * the worker API), or on this server when a person asked for it there and
  * convert.checks_where is not worker_only (import.disc, on the conversions'
  * queue).  Either way its output is made in the work area of the download's
- * disk (disc-<row>-<attempt>.tmp) with what was measured of it; this server
- * judges the measurements (disc/axis-disc-assemble.h, axis_disc_judge()),
- * and only a file that passed every check is moved, by the volume write
- * layer, into the folder that holds the disc folder, as "DVD title NN
- * (assembled by Axis).mkv": from there the import takes it as it takes any
- * video of a download, and removes it with the download as it removes any
- * imported download's files.  Its names are recorded before the move, so a
- * run that dies in the middle finds the file again (placing_*).
+ * disk (disc-<row>-<attempt>.tmp).  A worker's measurements are its word
+ * only: the title waits (checking) for this server's check
+ * (import.disc.check), which binds the file it reads there to the worker's
+ * digests and measures it itself (ffprobe; the decode where
+ * convert.checks_where says).  This server judges its measurements
+ * (disc/axis-disc-assemble.h, axis_disc_judge()), and only a file that
+ * passed every check, as it was checked, is moved, by the volume write
+ * layer, into the folder that holds the disc folder, as "DVD title NN from
+ * import I (assembled by Axis, R).mkv" (never over a file): from there the
+ * import takes it as it takes any video of a download, and removes it with
+ * the download as it removes any imported download's files.  Its names are
+ * recorded before the move, so a run that dies in the middle finds the file
+ * again (placing_*).  An import dismissed, assigned elsewhere or whose
+ * download is deleted stops its titles (axis_import_disc_stop()).
  */
 
 #ifndef _GNU_SOURCE
@@ -31,6 +37,7 @@
 #include <fcntl.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #include <glib/gstdio.h>
@@ -41,13 +48,18 @@
 #include "jobs/axis-job-error.h"
 #include "jobs/axis-job-lifecycle.h"
 #include "library/axis-library-name.h"
+#include "storage/axis-file-check.h"
 #include "storage/axis-storage-error.h"
 #include "storage/axis-volume-write.h"
 #include "transcode/axis-conversion.h"
 
-/* A worker counts for a download's disk when it proved it and was heard
- * from within a day. */
-#define WORKER_SEEN_S        86400
+/* A worker counts for a download's disk when it proved it, is connected
+ * now (heard from within this, as the conversions count one), is not held
+ * paused, and listed disc.assemble in its last claim. */
+#define WORKER_SEEN_S        AXIS_CONVERSION_WORKER_SEEN_S
+/* How long a title handed to the workers may wait unclaimed while no such
+ * worker is connected, before the import is blocked saying so. */
+#define UNCLAIMED_S          (30 * 60)
 /* How often a waiting import looks at its title's job again (the job's end
  * queues the import at once; this is the backstop). */
 #define WAIT_S               600
@@ -78,6 +90,9 @@ axis_import_disc_row_free(AxisImportDiscRow *row)
 	g_free(row->output);
 	g_free(row->plan);
 	g_free(row->evidence);
+	g_free(row->worker_evidence);
+	g_free(row->output_sample);
+	g_free(row->output_digest);
 	g_free(row->checks);
 	g_free(row->reason);
 	g_free(row->placing_name);
@@ -119,9 +134,78 @@ axis_import_disc_title(
 }
 
 gchar *
-axis_import_disc_file_name(guint title)
-{
-	return g_strdup_printf("DVD title %02u (assembled by Axis).mkv", title);
+axis_import_disc_file_name(
+	gint64 import_id,
+	guint  title,
+	gint64 row_id,
+	guint  other
+){
+	g_autofree gchar *again = other >= 2 ? g_strdup_printf(" %u", other) : g_strdup("");
+
+	return g_strdup_printf("DVD title %02u from import %" G_GINT64_FORMAT " (assembled by Axis, %" G_GINT64_FORMAT
+		")%s.mkv", title, import_id, row_id, again);
+}
+
+/* Takes @word off the front of *@at. */
+static gboolean
+eat(
+	const gchar **at,
+	const gchar  *word
+){
+	gsize n = strlen(word);
+
+	if (strncmp(*at, word, n) != 0)
+		return FALSE;
+	*at += n;
+	return TRUE;
+}
+
+/* Takes a number (no leading zero unless @digits fixes its length) off the
+ * front of *@at. */
+static gboolean
+eat_number(
+	const gchar **at,
+	guint         digits,
+	gint64       *value
+){
+	const gchar *p = *at;
+	gint64 v = 0;
+	guint n = 0;
+
+	while (g_ascii_isdigit(*p) && n < 19) {
+		v = v * 10 + (*p - '0');
+		p++;
+		n++;
+	}
+	if (n == 0 || g_ascii_isdigit(*p) || (digits != 0 && n != digits) || (digits == 0 && **at == '0'))
+		return FALSE;
+	*at = p;
+	if (value != NULL)
+		*value = v;
+	return TRUE;
+}
+
+gboolean
+axis_import_disc_file_name_parse(
+	const gchar *name,
+	gint64      *row_id
+){
+	const gchar *at = name;
+	gint64 row = 0;
+
+	if (row_id != NULL)
+		*row_id = 0;
+	if (name == NULL || !eat(&at, "DVD title ") || !eat_number(&at, 2, NULL) || !eat(&at, " from import ") ||
+	    !eat_number(&at, 0, NULL) || !eat(&at, " (assembled by Axis, ") || !eat_number(&at, 0, &row) ||
+	    !eat(&at, ")"))
+		return FALSE;
+	if (at[0] == ' ' && at[1] >= '2' && at[1] <= '9')
+		at += 2;
+	if (strcmp(at, ".mkv") != 0)
+		return FALSE;
+	if (row_id != NULL)
+		*row_id = row;
+	return TRUE;
 }
 
 /* The parent of a stored path ("" for a name at the top). */
@@ -190,6 +274,28 @@ inside(
 	return root[0] == '\0' || strcmp(dir, root) == 0 || (strncmp(dir, root, n) == 0 && dir[n] == '/');
 }
 
+/* A DVD title whose plan the reader of a job would refuse (a length of
+ * nothing or more than a day, a chapter at or past its end, too many
+ * chapters, cells outside the parts) cannot be assembled: it says so here,
+ * before it can be picked and handed to a job that would fail for good. */
+static void
+refuse_unplannable(AxisDisc *disc)
+{
+	guint i;
+
+	for (i = 0; disc != NULL && i < disc->titles->len; i++) {
+		AxisDiscTitle *t = g_ptr_array_index(disc->titles, i);
+		g_autoptr(AxisDiscPlan) plan = NULL;
+
+		if (t->refusal != NULL || t->first_part == 0)
+			continue;
+		plan = axis_disc_plan_for(disc, t, 0);
+		if (plan == NULL || !axis_disc_plan_check(plan, NULL))
+			t->refusal = "Its information files describe it in a way Axis cannot assemble from: its length, chapters "
+				"or cells are out of range (a chapter at or past its end, a length of nothing or more than a day).";
+	}
+}
+
 GPtrArray *
 axis_import_discs_find(
 	AxisVolumeGuard *source,
@@ -197,30 +303,40 @@ axis_import_discs_find(
 	GPtrArray       *found
 ){
 	GPtrArray *discs = g_ptr_array_new_with_free_func((GDestroyNotify)axis_import_disc_free);
+	guint read = 0;
 	guint i;
 	guint k;
 
-	/* What each disc is, by the names that make one. */
+	/* What each disc is, by the names that make one.  Every DVD folder is
+	 * recognised (its VOBs are never a film of their own); only the first
+	 * AXIS_IMPORT_DISC_CAP are read. */
 	for (i = 0; i < found->len; i++) {
 		AxisImportFound *f = g_ptr_array_index(found, i);
+		AxisDiscFileName name;
 
 		if (f->type != AXIS_IMPORT_FOUND_FILE)
 			continue;
-		if (axis_disc_file_name(f->name, NULL, NULL) == AXIS_DISC_FILE_VMG_IFO &&
+		name = axis_disc_file_name(f->name, NULL, NULL);
+		if ((name == AXIS_DISC_FILE_VMG_IFO || name == AXIS_DISC_FILE_VMG_BUP) &&
 		    disc_at(discs, AXIS_DISC_KIND_DVD, f->dir) < 0) {
 			g_autofree gchar *stored = stored_parent(f->path);
 			AxisImportDisc *d = disc_new(AXIS_DISC_KIND_DVD, f->dir, stored);
 			GError *local = NULL;
 			gint dir = -1;
 
-			if (axis_import_open_found(source, source_path, f, &dir, NULL, &local)) {
+			if (read >= AXIS_IMPORT_DISC_CAP) {
+				d->over = TRUE;
+			} else if (axis_import_open_found(source, source_path, f, &dir, NULL, &local)) {
 				d->disc = axis_disc_read(dir);
 				close(dir);
+				refuse_unplannable(d->disc);
 			} else {
 				d->disc = axis_disc_new(AXIS_DISC_KIND_DVD);
 				d->disc->problem = g_strdup_printf("The disc's folder cannot be read: %s", local->message);
 				g_error_free(local);
 			}
+			if (!d->over)
+				read++;
 			g_ptr_array_add(discs, d);
 		} else if (axis_disc_bluray_index(f->dir, f->name)) {
 			const gchar *slash = strrchr(f->dir, '/');
@@ -235,8 +351,6 @@ axis_import_discs_find(
 
 			g_ptr_array_add(discs, disc_new(AXIS_DISC_KIND_IMAGE, path, f->path));
 		}
-		if (discs->len >= 16)
-			break;
 	}
 
 	/* Every entry of a disc is the disc's. */
@@ -315,6 +429,10 @@ axis_import_discs_store(
 			json_builder_add_string_value(b, d->stored);
 			json_builder_set_member_name(b, "shown");
 			json_builder_add_string_value(b, shown);
+			if (d->over) {
+				json_builder_set_member_name(b, "over");
+				json_builder_add_boolean_value(b, TRUE);
+			}
 			if (d->disc != NULL) {
 				json_builder_set_member_name(b, "problem");
 				if (d->disc->problem != NULL)
@@ -368,7 +486,8 @@ axis_import_discs_store(
 
 #define ROW_COLUMNS "id, folder, title, chosen_by, state, here, job_id, where_run, worker, attempt, volume_id, output," \
 	" output_inode, output_size, plan::text, evidence::text, checks::text, reason, placing_name, placing_temp," \
-	" placed_name, placed_inode"
+	" placed_name, placed_inode, worker_evidence::text, output_sample, output_digest, checked_mtime_sec," \
+	" checked_mtime_nsec, checked_ctime_sec, checked_ctime_nsec"
 
 static gint64
 int_at(
@@ -422,6 +541,13 @@ row_from(
 	row->placing_temp = text_at(r, i, 19);
 	row->placed_name = text_at(r, i, 20);
 	row->placed_inode = int_at(r, i, 21);
+	row->worker_evidence = text_at(r, i, 22);
+	row->output_sample = text_at(r, i, 23);
+	row->output_digest = text_at(r, i, 24);
+	row->checked_mtime_sec = int_at(r, i, 25);
+	row->checked_mtime_nsec = (gint)int_at(r, i, 26);
+	row->checked_ctime_sec = int_at(r, i, 27);
+	row->checked_ctime_nsec = (gint)int_at(r, i, 28);
 	return row;
 }
 
@@ -479,6 +605,9 @@ row_reload(
 	g_free(row->output);
 	g_free(row->plan);
 	g_free(row->evidence);
+	g_free(row->worker_evidence);
+	g_free(row->output_sample);
+	g_free(row->output_digest);
 	g_free(row->checks);
 	g_free(row->reason);
 	g_free(row->placing_name);
@@ -587,8 +716,10 @@ volume_name(
 	return g_strdup(info != NULL && info->name != NULL ? info->name : "the download's disk");
 }
 
-/* Workers that could assemble on @volume_id: they proved it, are not
- * revoked, and were heard from within WORKER_SEEN_S. */
+/* Workers that would assemble on @volume_id now: they proved it, are not
+ * revoked or held paused, are connected (heard from within WORKER_SEEN_S),
+ * and listed disc.assemble in their last claim (a worker of an earlier
+ * release never takes the kind). */
 static gboolean
 able_workers(
 	AxisImport  *self,
@@ -599,15 +730,17 @@ able_workers(
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autofree gchar *volume = axis_import_int_text(volume_id);
 	g_autofree gchar *seen = axis_import_int_text(WORKER_SEEN_S);
-	const gchar *params[2];
+	const gchar *params[3];
 
 	*count = 0;
 	params[0] = volume;
 	params[1] = seen;
+	params[2] = AXIS_WORKER_KIND_DISC;
 	if (!axis_db_pool_exec(self->pool, "SELECT count(DISTINCT w.id) FROM worker w JOIN worker_volume wv"
 	        " ON wv.worker_id = w.id WHERE wv.volume_id = $1::bigint AND w.revoked_at IS NULL"
-	        " AND w.refused_protocol IS NULL AND w.registered_at IS NOT NULL"
-	        " AND w.last_seen_at > now() - $2::bigint * interval '1 second'", 2, params, &result, error))
+	        " AND w.paused_at IS NULL AND w.refused_protocol IS NULL AND w.registered_at IS NOT NULL"
+	        " AND w.last_seen_at > now() - $2::bigint * interval '1 second' AND $3::text = ANY (w.kinds)", 3, params,
+	        &result, error))
 		return FALSE;
 	axis_db_result_get_int64(result, 0, 0, count);
 	return TRUE;
@@ -671,7 +804,9 @@ dispatch(
 	params[6] = attempt;
 	if (!axis_db_conn_exec(conn, "UPDATE import_disc_title SET state = 'queued', job_id = $2::bigint, where_run = $3,"
 	        " worker = NULL, volume_id = $4::bigint, output = $5, output_inode = NULL, output_size = NULL, plan = $6::jsonb,"
-	        " evidence = NULL, checks = NULL, reason = NULL, attempt = $7::integer, updated_at = now()"
+	        " evidence = NULL, worker_evidence = NULL, output_sample = NULL, output_digest = NULL,"
+	        " checked_mtime_sec = NULL, checked_mtime_nsec = NULL, checked_ctime_sec = NULL, checked_ctime_nsec = NULL,"
+	        " checks = NULL, reason = NULL, attempt = $7::integer, queued_at = now(), updated_at = now()"
 	        " WHERE id = $1::bigint", 7, params, NULL, error))
 		goto rollback;
 	if (!axis_db_conn_commit(conn, error))
@@ -810,12 +945,32 @@ open_work(
 	}
 }
 
+/* Whether the work area's file is still the one checked: a plain file of
+ * one name, its size, inode and times as they were when it was measured. */
+static gboolean
+still_checked(
+	const AxisImportDiscRow *row,
+	const struct stat       *st
+){
+	if (!S_ISREG(st->st_mode) || st->st_nlink != 1 || (gint64)st->st_size != row->output_size ||
+	    (gint64)st->st_ino != row->output_inode)
+		return FALSE;
+	/* (Recorded since the check; a row from before has none.) */
+	if (row->checked_ctime_sec == 0 && row->checked_mtime_sec == 0)
+		return TRUE;
+	return (gint64)st->st_mtim.tv_sec == row->checked_mtime_sec && (gint)st->st_mtim.tv_nsec == row->checked_mtime_nsec &&
+		(gint64)st->st_ctim.tv_sec == row->checked_ctime_sec && (gint)st->st_ctim.tv_nsec == row->checked_ctime_nsec;
+}
+
 /* An assembled file that passed its checks, moved from the work area into
- * the download's folder beside its disc folder: its names are recorded
+ * the download's folder beside its disc folder, under a name of its own
+ * (its import, title and row: axis_import_disc_file_name()), never over a
+ * file (the next name is tried when one is taken); its names are recorded
  * first, and a run taken up again finds it at whichever it has. */
 static gboolean
 place(
 	AxisImport          *self,
+	gint64               import_id,
 	AxisImportDiscRow   *row,
 	const AxisImportDisc *disc,
 	gint64               source_volume_id,
@@ -825,7 +980,7 @@ place(
 	GError             **error
 ){
 	g_autoptr(AxisVolumeGuard) guard = NULL;
-	g_autofree gchar *final = axis_import_disc_file_name(row->title);
+	g_autofree gchar *final = NULL;
 	g_autofree gchar *temp = g_strdup_printf(AXIS_VOLUME_TEMP_PREFIX "%" G_GINT64_FORMAT, row->id);
 	g_autofree gchar *beside = NULL;
 	g_autofree gchar *final_stored = NULL;
@@ -838,6 +993,7 @@ place(
 	gint work = -1;
 	gboolean ok = FALSE;
 	const gchar *params[4];
+	guint other;
 
 	*placed = FALSE;
 	*why = NULL;
@@ -853,41 +1009,49 @@ place(
 		g_error_free(local);
 		return TRUE;
 	}
-	final_stored = stored_join(beside, final);
 
 	/* Taken up again: where is it now? */
-	if (row->placing_temp != NULL && row->output_inode > 0) {
-		if (fstatat(dir, final, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode) &&
+	if (row->placing_temp != NULL && row->placing_name != NULL && row->output_inode > 0) {
+		const gchar *slash = strrchr(row->placing_name, '/');
+		g_autoptr(GString) bytes = NULL;
+
+		final_stored = g_strdup(row->placing_name);
+		if (axis_library_name_decode(slash != NULL ? slash + 1 : row->placing_name, &bytes) && bytes != NULL)
+			final = g_strdup(bytes->str);
+		if (final != NULL && fstatat(dir, final, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode) &&
 		    (gint64)st.st_ino == row->output_inode) {
 			ino = (guint64)st.st_ino;
 			goto recorded;
 		}
-		if (fstatat(dir, row->placing_temp, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode) &&
+		if (final != NULL && fstatat(dir, row->placing_temp, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode) &&
 		    (gint64)st.st_ino == row->output_inode) {
 			ino = (guint64)st.st_ino;
 			goto publish;
 		}
+		g_clear_pointer(&final, g_free);
+		g_clear_pointer(&final_stored, g_free);
 	}
 	work = open_work(guard, FALSE, &local);
-	if (work < 0 || fstatat(work, row->output, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode) ||
-	    st.st_nlink != 1 || (gint64)st.st_size != row->output_size) {
-		*why = g_strdup("The assembled file is not in the work area of the download's disk as its job left it (gone, "
+	if (work < 0 || fstatat(work, row->output, &st, AT_SYMLINK_NOFOLLOW) != 0 || !still_checked(row, &st)) {
+		*why = g_strdup("The assembled file is not in the work area of the download's disk as it was checked (gone, "
 			"changed, or not a plain file): it is assembled again when the import is retried.");
 		g_clear_error(&local);
 		goto out;
 	}
-	if (fstatat(dir, final, &st, AT_SYMLINK_NOFOLLOW) == 0) {
-		g_autofree gchar *shown = axis_library_name_display(final_stored);
+	/* A name of its own, never one that is taken. */
+	for (other = 0; other <= 9 && final == NULL; other = other == 0 ? 2 : other + 1) {
+		g_autofree gchar *name = axis_import_disc_file_name(import_id, row->title, row->id, other);
+		struct stat taken;
 
-		*why = g_strdup_printf("%s is taken in the download already, by a file Axis did not put there: move it and "
-			"retry the import.", shown);
+		if (fstatat(dir, name, &taken, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT)
+			final = g_steal_pointer(&name);
+	}
+	if (final == NULL) {
+		*why = g_strdup("Every name Axis would give the assembled file is taken in the download's folder by a file "
+			"Axis did not put there: move those files and retry the import.");
 		goto out;
 	}
-	if (fstatat(work, row->output, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode)) {
-		*why = g_strdup("The assembled file went from the work area while it was being moved: it is assembled again "
-			"when the import is retried.");
-		goto out;
-	}
+	final_stored = stored_join(beside, final);
 	ino = (guint64)st.st_ino;
 	ino_text = axis_import_int_text((gint64)ino);
 	params[0] = id;
@@ -916,8 +1080,8 @@ recorded:
 	params[1] = final_stored;
 	params[2] = ino_text;
 	if (!axis_db_pool_exec(self->pool, "UPDATE import_disc_title SET state = 'placed', placed_name = $2,"
-	        " placed_inode = $3::bigint, placing_name = NULL, placing_temp = NULL, updated_at = now() WHERE id = $1::bigint",
-	        3, params, NULL, error))
+	        " placed_inode = $3::bigint, placing_name = NULL, placing_temp = NULL, reason = NULL, updated_at = now()"
+	        " WHERE id = $1::bigint", 3, params, NULL, error))
 		goto fail;
 	*placed = TRUE;
 out:
@@ -964,6 +1128,7 @@ drop_output(
 static gboolean
 conclude(
 	AxisImport           *self,
+	gint64                import_id,
 	const AxisImportDisc *disc,
 	AxisImportDiscRow    *row,
 	gint64                source_volume_id,
@@ -1026,22 +1191,119 @@ conclude(
 		*text = g_steal_pointer(&reason);
 		return TRUE;
 	}
-	if (!place(self, row, disc, source_volume_id, source_path, &placed, &why, error))
+	if (!place(self, import_id, row, disc, source_volume_id, source_path, &placed, &why, error))
 		return FALSE;
 	if (!placed && why == NULL)
 		why = g_strdup("The assembled file could not be moved into the download's folder.");
 	if (!placed) {
-		if (!row_fail(self, row, why, NULL, error))
+		/* The file passed its checks: it stays in the work area, and a retry
+		 * moves it then (unless it is gone or changed: assembled again). */
+		params[0] = id;
+		params[1] = why;
+		if (g_str_has_suffix(why, "assembled again when the import is retried.")) {
+			drop_output(self, row);
+			if (!row_fail(self, row, why, NULL, error))
+				return FALSE;
+		} else if (!axis_db_pool_exec(self->pool, "UPDATE import_disc_title SET reason = left($2, 3900),"
+		               " updated_at = now() WHERE id = $1::bigint", 2, params, NULL, error)) {
 			return FALSE;
+		}
 		*step = AXIS_IMPORT_DISC_BLOCKED;
 		*code = "disc_place";
-		*text = g_steal_pointer(&why);
+		*text = g_strdup_printf("%s The checked file waits in the work area; retry the import to move it.", why);
+		if (g_str_has_suffix(why, "assembled again when the import is retried.")) {
+			g_free(*text);
+			*text = g_steal_pointer(&why);
+		}
 		return TRUE;
 	}
 	*step = AXIS_IMPORT_DISC_PLACED;
 	*text = g_strdup_printf("DVD title %u was assembled into one file, passed its %u checks, and is in the download's "
 		"folder: the import goes on with it.", row->title, checks->len);
 	return row_reload(self, row, error);
+}
+
+/* Why no worker assembles a title, and the ways out. */
+static gchar *
+no_worker_text(
+	guint                     title,
+	const gchar              *disk,
+	AxisConversionChecksWhere where,
+	gboolean                  waited
+){
+	g_autofree gchar *why = waited ?
+		g_strdup_printf("no worker that can read the disk this download is on (%s) took it in the half hour it waited, "
+			"and none is connected now", disk) :
+		g_strdup_printf("no worker that can read the disk this download is on (%s) is connected", disk);
+
+	return where == AXIS_CONVERSION_CHECKS_WORKER_ONLY ?
+		g_strdup_printf("DVD title %u is to be assembled into one file, and %s. Mount that disk on a worker (it proves it "
+			"by its marker, as it proves library disks; a worker of an earlier release, or one held paused, does not "
+			"count) and retry the import. This server does no heavy work (Settings, \"Where converted files are "
+			"checked\").", title, why) :
+		g_strdup_printf("DVD title %u is to be assembled into one file, and %s. Mount that disk on a worker (it proves it "
+			"by its marker, as it proves library disks; a worker of an earlier release, or one held paused, does not "
+			"count) and retry the import, or assemble it on this server: about a minute of reading and writing for "
+			"each gigabyte, and a full decode of the title to check it.", title, why);
+}
+
+/* A title handed to the workers that none has taken for UNCLAIMED_S while
+ * none that would is connected: its job is cancelled and it is wanted
+ * again, so that the import is blocked saying so (and "Assemble on this
+ * server" works).  *@gave_up when that was done. */
+static gboolean
+give_up_unclaimed(
+	AxisImport         *self,
+	AxisImportDiscRow  *row,
+	gint64              source_volume_id,
+	gboolean           *gave_up,
+	GError            **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *id = axis_import_int_text(row->id);
+	g_autofree gchar *wait = axis_import_int_text(UNCLAIMED_S);
+	const gchar *params[2];
+	gint64 workers = 0;
+	AxisDbConn *conn;
+	GError *local = NULL;
+	gboolean ok;
+
+	*gave_up = FALSE;
+	if (g_strcmp0(row->where_run, "worker") != 0)
+		return TRUE;
+	if (!able_workers(self, source_volume_id, &workers, error))
+		return FALSE;
+	if (workers > 0)
+		return TRUE;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	params[0] = id;
+	params[1] = wait;
+	/* The job's row first, then the title's (the lock order). */
+	ok = axis_db_conn_begin(conn, error) && axis_job_lock(conn, row->job_id, NULL, error) &&
+		axis_db_conn_exec(conn, "SELECT t.job_id FROM import_disc_title t JOIN job j ON j.id = t.job_id"
+		" WHERE t.id = $1::bigint AND t.state = 'queued' AND j.state = 'queued' AND t.job_id = j.id"
+		" AND t.queued_at < now() - $2::bigint * interval '1 second' FOR UPDATE OF t", 2, params, &result, error);
+	if (ok && axis_db_result_get_n_rows(result) == 1) {
+		if (!axis_job_cancel(conn, row->job_id, NULL, &local) &&
+		    !g_error_matches(local, AXIS_JOB_ERROR, AXIS_JOB_ERROR_NOT_FOUND)) {
+			g_propagate_error(error, local);
+			local = NULL;
+			ok = FALSE;
+		}
+		g_clear_error(&local);
+		ok = ok && axis_db_conn_exec(conn, "UPDATE import_disc_title SET state = 'wanted', job_id = NULL,"
+			" where_run = NULL, here = false, queued_at = NULL, updated_at = now() WHERE id = $1::bigint", 1, params,
+			NULL, error);
+		*gave_up = ok;
+	}
+	ok = ok && axis_db_conn_commit(conn, error);
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok)
+		*gave_up = FALSE;
+	return ok && (!*gave_up || row_reload(self, row, error));
 }
 
 gboolean
@@ -1057,6 +1319,8 @@ axis_import_disc_advance(
 	gchar               **text,
 	GError              **error
 ){
+	gboolean gave_up = FALSE;
+
 	*step = AXIS_IMPORT_DISC_BLOCKED;
 	*code = NULL;
 	*text = NULL;
@@ -1068,27 +1332,48 @@ axis_import_disc_advance(
 			"Assembling the DVD title failed.");
 		return TRUE;
 	}
-	if (g_strcmp0(row->state, "queued") == 0) {
+	if (g_strcmp0(row->state, "queued") == 0 || g_strcmp0(row->state, "checking") == 0) {
+		gboolean checking = g_strcmp0(row->state, "checking") == 0;
 		g_autofree gchar *state = NULL;
 		g_autofree gchar *last_error = NULL;
 
 		if (!job_state(self, row->job_id, &state, &last_error, error))
 			return FALSE;
-		if (g_strcmp0(state, "queued") == 0 || g_strcmp0(state, "running") == 0) {
-			*step = AXIS_IMPORT_DISC_WAIT;
-			*code = "disc_assembling";
-			*text = g_strdup_printf("DVD title %u is being assembled into one file %s; the import goes on when its "
-				"checks have passed.", row->title, g_strcmp0(row->where_run, "server") == 0 ? "on this server" :
-				"on a worker");
+		/* Unclaimed for long, with no worker that would take it: given up. */
+		if (!checking && g_strcmp0(state, "queued") == 0 &&
+		    !give_up_unclaimed(self, row, source_volume_id, &gave_up, error))
+			return FALSE;
+		if (gave_up) {
+			g_autofree gchar *name = volume_name(self, source_volume_id);
+
+			*code = "disc_no_worker";
+			*text = no_worker_text(row->title, name, checks_where(self), TRUE);
 			return TRUE;
 		}
-		/* Its job ended and left nothing (the result would have made the row
-		 * assembled): a failure. */
+		if (g_strcmp0(state, "queued") == 0 || g_strcmp0(state, "running") == 0) {
+			*step = AXIS_IMPORT_DISC_WAIT;
+			if (checking) {
+				*code = "disc_checking";
+				*text = g_strdup_printf("DVD title %u was assembled on a worker, and this server is checking the file "
+					"it made (that it is the file the worker measured, its length, streams, chapters and size%s); the "
+					"import goes on when its checks have passed.", row->title, checks_where(self) ==
+					AXIS_CONVERSION_CHECKS_SERVER ? ", and a full decode" : "");
+			} else {
+				*code = "disc_assembling";
+				*text = g_strdup_printf("DVD title %u is being assembled into one file %s; the import goes on when its "
+					"checks have passed.", row->title, g_strcmp0(row->where_run, "server") == 0 ? "on this server" :
+					"on a worker");
+			}
+			return TRUE;
+		}
+		/* Its job ended and left nothing (the result would have moved the
+		 * row on): a failure. */
 		if (!row_reload(self, row, error))
 			return FALSE;
-		if (g_strcmp0(row->state, "queued") == 0) {
-			g_autofree gchar *reason = g_strdup_printf("Assembling DVD title %u failed: %s", row->title,
-				last_error != NULL ? last_error : "its job ended without a result.");
+		if (g_strcmp0(row->state, "queued") == 0 || g_strcmp0(row->state, "checking") == 0) {
+			g_autofree gchar *reason = g_strdup_printf(checking ? "Checking the DVD title %u assembled on a worker "
+				"failed: %s" : "Assembling DVD title %u failed: %s", row->title, last_error != NULL ? last_error :
+				"its job ended without a result.");
 
 			drop_output(self, row);
 			if (!row_fail(self, row, reason, NULL, error))
@@ -1099,7 +1384,7 @@ axis_import_disc_advance(
 		}
 	}
 	if (g_strcmp0(row->state, "assembled") == 0)
-		return conclude(self, disc, row, source_volume_id, source_path, step, code, text, error);
+		return conclude(self, import_id, disc, row, source_volume_id, source_path, step, code, text, error);
 	if (g_strcmp0(row->state, "placed") == 0) {
 		/* Placed, but the import did not find it in the download (it was
 		 * moved or deleted since): assembled again. */
@@ -1119,6 +1404,7 @@ axis_import_disc_advance(
 		g_autoptr(AxisDiscPlan) plan = NULL;
 		g_autofree gchar *uuid = NULL;
 		g_autofree gchar *name = NULL;
+		g_autofree gchar *problem = NULL;
 		AxisConversionChecksWhere where = checks_where(self);
 		gint64 workers = 0;
 
@@ -1128,10 +1414,10 @@ axis_import_disc_advance(
 			return TRUE;
 		}
 		plan = axis_disc_plan_for(disc->disc, title, 0);
-		if (plan == NULL) {
+		if (plan == NULL || !axis_disc_plan_check(plan, &problem)) {
 			*code = "disc_title_refused";
 			*text = g_strdup_printf("DVD title %u cannot be assembled: %s", row->title, title->refusal != NULL ?
-				title->refusal : "its title set's VOB files are not in the folder.");
+				title->refusal : problem != NULL ? problem : "its title set's VOB files are not in the folder.");
 			return TRUE;
 		}
 		if (!volume_uuid(self, source_volume_id, &uuid, error) || !able_workers(self, source_volume_id, &workers, error))
@@ -1162,15 +1448,7 @@ axis_import_disc_advance(
 				return FALSE;
 		} else {
 			*code = "disc_no_worker";
-			*text = where == AXIS_CONVERSION_CHECKS_WORKER_ONLY ?
-				g_strdup_printf("DVD title %u is to be assembled into one file, and no worker can read the disk this "
-					"download is on (%s). Mount that disk on a worker (it proves it by its marker, as it proves library "
-					"disks) and retry the import. This server does no heavy work (Settings, \"Where converted files "
-					"are checked\").", row->title, name) :
-				g_strdup_printf("DVD title %u is to be assembled into one file, and no worker can read the disk this "
-					"download is on (%s). Mount that disk on a worker (it proves it by its marker, as it proves library "
-					"disks) and retry the import, or assemble it on this server: about a minute of reading and writing "
-					"for each gigabyte, and a full decode of the title to check it.", row->title, name);
+			*text = no_worker_text(row->title, name, where, FALSE);
 			return TRUE;
 		}
 		*step = AXIS_IMPORT_DISC_WAIT;
@@ -1184,7 +1462,7 @@ axis_import_disc_advance(
 /* ── The job on this server (import.disc) ───────────────────────── */
 
 static void
-disc_progress(
+disc_progress_shared(
 	gdouble      fraction,
 	const gchar *message,
 	gpointer     data
@@ -1300,6 +1578,17 @@ axis_import_disc_run_here(
 		failure = g_strdup_printf("the work area cannot be made: %s", local->message);
 		goto done;
 	}
+	/* Room for the title (an information file can list cells over and over:
+	 * the output is bounded by the cells' bytes, as on a worker). */
+	{
+		struct statvfs vfs;
+
+		if (fstatvfs(work, &vfs) != 0 ||
+		    (guint64)vfs.f_bavail * (guint64)vfs.f_frsize < plan->bytes + plan->bytes / 20) {
+			failure = g_strdup("there is not room on the download's disk for the assembled title");
+			goto done;
+		}
+	}
 	out = axis_volume_write_work_create(guard, work, output, &local);
 	if (out < 0) {
 		failure = g_strdup_printf("the output cannot be made in the work area: %s", local->message);
@@ -1322,7 +1611,7 @@ axis_import_disc_run_here(
 			AXIS_CONVERSION_SETTING_CHECK_THREADS, NULL) != NULL ?
 			(guint)axis_settings_get_integer(self->settings, AXIS_CONVERSION_SETTING_CHECK_THREADS) : 2;
 		tools.cancellable = context != NULL ? axis_job_context_get_cancellable(context) : NULL;
-		tools.progress = disc_progress;
+		tools.progress = disc_progress_shared;
 		tools.progress_data = context;
 		evidence = axis_disc_evidence_new();
 		axis_disc_assemble(&tools, plan, dir, parts, n_parts, out, axis_disc_tool_has_dvdvideo(tools.ffmpeg), evidence);
@@ -1353,20 +1642,44 @@ axis_import_disc_run_here(
 	{
 		g_autofree gchar *json = axis_disc_evidence_to_json(evidence);
 		g_autofree gchar *size = axis_import_int_text(evidence->output_size);
-		AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
+		const gchar *more[8];
+		struct stat st;
+		AxisDbConn *conn;
 		gboolean ok;
 
+		/* Measured here, by this server: its own evidence, and the file's
+		 * stamp as it was measured (the move into the download takes only
+		 * that file). */
+		if (fstat(in, &st) != 0) {
+			failure = g_strdup_printf("the output cannot be looked at: %s", g_strerror(errno));
+			goto done;
+		}
+		conn = axis_db_pool_acquire(self->pool, error);
 		if (conn == NULL)
 			goto fail;
-		params[0] = id;
-		params[1] = json;
-		params[2] = size;
-		ok = axis_db_conn_begin(conn, error) &&
-			axis_db_conn_exec(conn, "UPDATE import_disc_title SET state = 'assembled', evidence = $2::jsonb,"
-			" output_size = $3::bigint, worker = NULL, updated_at = now() WHERE id = $1::bigint AND state = 'queued'", 3,
-			params, NULL, error) &&
-			axis_import_enqueue(conn, import_id, 10, error) &&
-			axis_db_conn_commit(conn, error);
+		{
+			g_autofree gchar *ino = axis_import_int_text((gint64)st.st_ino);
+			g_autofree gchar *m_sec = axis_import_int_text((gint64)st.st_mtim.tv_sec);
+			g_autofree gchar *m_nsec = axis_import_int_text((gint64)st.st_mtim.tv_nsec);
+			g_autofree gchar *c_sec = axis_import_int_text((gint64)st.st_ctim.tv_sec);
+			g_autofree gchar *c_nsec = axis_import_int_text((gint64)st.st_ctim.tv_nsec);
+
+			more[0] = id;
+			more[1] = json;
+			more[2] = size;
+			more[3] = ino;
+			more[4] = m_sec;
+			more[5] = m_nsec;
+			more[6] = c_sec;
+			more[7] = c_nsec;
+			ok = axis_db_conn_begin(conn, error) &&
+				axis_db_conn_exec(conn, "UPDATE import_disc_title SET state = 'assembled', evidence = $2::jsonb,"
+				" output_size = $3::bigint, output_inode = $4::bigint, checked_mtime_sec = $5::bigint,"
+				" checked_mtime_nsec = $6::integer, checked_ctime_sec = $7::bigint, checked_ctime_nsec = $8::integer,"
+				" worker = NULL, updated_at = now() WHERE id = $1::bigint AND state = 'queued'", 8, more, NULL, error) &&
+				axis_import_enqueue(conn, import_id, 10, error) &&
+				axis_db_conn_commit(conn, error);
+		}
 		axis_db_conn_rollback(conn, NULL);
 		axis_db_pool_release(self->pool, conn);
 		if (!ok)
@@ -1452,6 +1765,272 @@ fail:
 	return FALSE;
 }
 
+/* ── This server's check of a title a worker assembled ──────────── */
+
+static void
+stop_flag(
+	GCancellable *cancellable,
+	gpointer      data
+){
+	(void)cancellable;
+	g_atomic_int_set((gint *)data, 1);
+}
+
+/* Records the end of a check: the title assembled, with this server's
+ * evidence and the file's stamp as it was checked, or failed with
+ * @failure; the import is queued either way. */
+static gboolean
+check_record(
+	AxisImport         *self,
+	gint64              row_id,
+	gint64              import_id,
+	const gchar        *failure,
+	AxisDiscEvidence   *evidence,
+	const struct stat  *st,
+	GError            **error
+){
+	g_autofree gchar *id = axis_import_int_text(row_id);
+	g_autofree gchar *json = evidence != NULL ? axis_disc_evidence_to_json(evidence) : NULL;
+	g_autofree gchar *ino = st != NULL ? axis_import_int_text((gint64)st->st_ino) : NULL;
+	g_autofree gchar *m_sec = st != NULL ? axis_import_int_text((gint64)st->st_mtim.tv_sec) : NULL;
+	g_autofree gchar *m_nsec = st != NULL ? axis_import_int_text((gint64)st->st_mtim.tv_nsec) : NULL;
+	g_autofree gchar *c_sec = st != NULL ? axis_import_int_text((gint64)st->st_ctim.tv_sec) : NULL;
+	g_autofree gchar *c_nsec = st != NULL ? axis_import_int_text((gint64)st->st_ctim.tv_nsec) : NULL;
+	g_autofree gchar *reason = failure != NULL ? axis_import_text_cut(failure, 3900) : NULL;
+	const gchar *params[7];
+	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
+	gboolean ok;
+
+	if (conn == NULL)
+		return FALSE;
+	params[0] = id;
+	if (failure != NULL) {
+		params[1] = reason;
+		ok = axis_db_conn_begin(conn, error) &&
+			axis_db_conn_exec(conn, "UPDATE import_disc_title SET state = 'failed', reason = $2, updated_at = now()"
+			" WHERE id = $1::bigint AND state = 'checking'", 2, params, NULL, error);
+	} else {
+		params[1] = json;
+		params[2] = ino;
+		params[3] = m_sec;
+		params[4] = m_nsec;
+		params[5] = c_sec;
+		params[6] = c_nsec;
+		ok = axis_db_conn_begin(conn, error) &&
+			axis_db_conn_exec(conn, "UPDATE import_disc_title SET state = 'assembled', evidence = $2::jsonb,"
+			" output_inode = $3::bigint, checked_mtime_sec = $4::bigint, checked_mtime_nsec = $5::integer,"
+			" checked_ctime_sec = $6::bigint, checked_ctime_nsec = $7::integer, reason = NULL, updated_at = now()"
+			" WHERE id = $1::bigint AND state = 'checking'", 7, params, NULL, error);
+	}
+	ok = ok && axis_import_enqueue(conn, import_id, 10, error) && axis_db_conn_commit(conn, error);
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	return ok;
+}
+
+gboolean
+axis_import_disc_check(
+	AxisImport      *self,
+	gint64           row_id,
+	AxisJobContext  *context,
+	GError         **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(AxisVolumeGuard) guard = NULL;
+	g_autoptr(AxisDiscPlan) plan = NULL;
+	g_autoptr(AxisDiscEvidence) reported = NULL;
+	g_autoptr(AxisDiscEvidence) evidence = NULL;
+	g_autofree gchar *id = axis_import_int_text(row_id);
+	g_autofree gchar *problem = NULL;
+	g_autofree gchar *failure = NULL;
+	g_autofree gchar *output = NULL;
+	g_autofree gchar *sample = NULL;
+	g_autofree gchar *whole = NULL;
+	g_autofree gchar *ffmpeg = NULL;
+	g_autofree gchar *ffprobe = NULL;
+	g_autofree gchar *scratch = NULL;
+	GCancellable *cancellable = context != NULL ? axis_job_context_get_cancellable(context) : NULL;
+	AxisImportDiscRow drop;
+	const gchar *params[1];
+	GError *local = NULL;
+	struct stat st;
+	struct stat after;
+	gint64 import_id = 0;
+	gint64 volume_id = 0;
+	gint64 size = 0;
+	gint work = -1;
+	gint fd = -1;
+	gint err = 0;
+	gboolean ok;
+
+	params[0] = id;
+	if (!axis_db_pool_exec(self->pool, "SELECT import_id, volume_id, output, output_size, plan::text,"
+	        " worker_evidence::text, output_sample, output_digest, state FROM import_disc_title WHERE id = $1::bigint", 1,
+	        params, &result, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(result) == 0 || g_strcmp0(axis_db_result_get_text(result, 0, 8), "checking") != 0)
+		return TRUE;
+	import_id = int_at(result, 0, 0);
+	volume_id = int_at(result, 0, 1);
+	output = text_at(result, 0, 2);
+	size = int_at(result, 0, 3);
+	if (!axis_db_result_is_null(result, 0, 4))
+		plan = axis_disc_plan_parse(axis_db_result_get_text(result, 0, 4), strlen(axis_db_result_get_text(result, 0, 4)),
+			&problem);
+	if (plan != NULL && !axis_db_result_is_null(result, 0, 5))
+		reported = axis_disc_evidence_parse(axis_db_result_get_text(result, 0, 5),
+			strlen(axis_db_result_get_text(result, 0, 5)), &problem);
+	if (plan == NULL || reported == NULL || output == NULL || !axis_disc_output_name_valid(output) ||
+	    axis_db_result_is_null(result, 0, 6) || axis_db_result_is_null(result, 0, 7)) {
+		failure = g_strdup_printf("What the worker reported of the assembled title cannot be read (%s): it is assembled "
+			"again when the import is retried.", problem != NULL ? problem : "nothing kept");
+		goto done;
+	}
+	ffmpeg = tool_path(self, AXIS_CONVERSION_SETTING_FFMPEG, "ffmpeg");
+	ffprobe = tool_path(self, AXIS_CONVERSION_SETTING_FFPROBE, "ffprobe");
+	if (ffmpeg == NULL || ffprobe == NULL) {
+		failure = g_strdup("ffmpeg or ffprobe is not installed on this server (Settings, \"ffmpeg for checking converted "
+			"files\"), so the file a worker assembled cannot be checked here.");
+		goto done;
+	}
+	/* The disk may be away for a while: the job is tried again. */
+	guard = axis_volume_guard_acquire(self->storage, volume_id, AXIS_VOLUME_INTENT_READ, error);
+	if (guard == NULL)
+		return FALSE;
+
+	/* The file the job was told to write, by the name this server gave it:
+	 * a plain file, one name, the size the worker reported. */
+	work = openat(axis_volume_guard_get_fd(guard), AXIS_VOLUME_WORK_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+		O_NOCTTY | O_CLOEXEC);
+	fd = work >= 0 ? openat(work, output, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC) : -1;
+	if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1 || (gint64)st.st_size != size) {
+		failure = g_strdup_printf("The file in the work area of the download's disk is not the one the worker was to "
+			"write (%s): nothing the worker measured is taken. It is assembled again when the import is retried.",
+			fd < 0 ? "it is not there" : "not a plain file of one name and the size the worker reported");
+		goto done;
+	}
+	(void)fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+
+	/* Bound to what the worker read: its samples, and by default every
+	 * byte (convert.confirm_whole_file, as for a converted file). */
+	if (context != NULL)
+		axis_job_context_set_progress(context, 0.05, "checking: comparing the assembled file with the worker's digests");
+	if (!axis_file_sample_digest(fd, size, &sample, &err)) {
+		g_set_error(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "the assembled file cannot be read now: %s",
+			g_strerror(err != 0 ? err : EIO));
+		goto fail;
+	}
+	if (g_strcmp0(sample, axis_db_result_get_text(result, 0, 6)) != 0) {
+		failure = g_strdup_printf("The samples of the assembled file the worker read (%.12s...) are not the ones this "
+			"server reads (%.12s...): nothing the worker measured is taken. It is assembled again when the import is "
+			"retried.", axis_db_result_get_text(result, 0, 6), sample);
+		goto done;
+	}
+	if (self->settings == NULL || axis_settings_lookup(self->settings, AXIS_CONVERSION_SETTING_CONFIRM_WHOLE, NULL) == NULL ||
+	    axis_settings_get_boolean(self->settings, AXIS_CONVERSION_SETTING_CONFIRM_WHOLE)) {
+		gint stop = 0;
+		gulong handler = cancellable != NULL ? g_cancellable_connect(cancellable, G_CALLBACK(stop_flag), &stop, NULL) : 0;
+		gboolean read_whole = axis_file_whole_digest(fd, size, &stop, &whole, &err);
+
+		if (cancellable != NULL)
+			g_cancellable_disconnect(cancellable, handler);
+		if (!read_whole) {
+			g_set_error(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "the assembled file cannot be read whole "
+				"now: %s", g_strerror(err != 0 ? err : EIO));
+			goto fail;
+		}
+		if (g_strcmp0(whole, axis_db_result_get_text(result, 0, 7)) != 0) {
+			failure = g_strdup_printf("The assembled file read whole here (SHA-256 %.12s...) is not the one the worker "
+				"read (%.12s...): nothing the worker measured is taken. It is assembled again when the import is "
+				"retried.", whole, axis_db_result_get_text(result, 0, 7));
+			goto done;
+		}
+	}
+
+	/* This server's own measurements: ffprobe's reading always (cheap),
+	 * the whole decode here when convert.checks_where keeps checks on this
+	 * server, else the worker's, bound above. */
+	scratch = g_dir_make_tmp("axis-disc-XXXXXX", &local);
+	if (scratch == NULL) {
+		g_propagate_error(error, local);
+		local = NULL;
+		goto fail;
+	}
+	{
+		const gchar *ffmpeg_argv[2] = { ffmpeg, NULL };
+		const gchar *ffprobe_argv[2] = { ffprobe, NULL };
+		AxisDiscTools tools;
+
+		memset(&tools, 0, sizeof(tools));
+		tools.ffmpeg = ffmpeg_argv;
+		tools.ffprobe = ffprobe_argv;
+		tools.scratch = scratch;
+		tools.threads = self->settings != NULL && axis_settings_lookup(self->settings,
+			AXIS_CONVERSION_SETTING_CHECK_THREADS, NULL) != NULL ?
+			(guint)axis_settings_get_integer(self->settings, AXIS_CONVERSION_SETTING_CHECK_THREADS) : 2;
+		tools.cancellable = cancellable;
+		tools.progress = disc_progress_shared;
+		tools.progress_data = context;
+		evidence = axis_disc_evidence_new();
+		evidence->method = reported->method;
+		evidence->fell_back = reported->fell_back;
+		evidence->dvdvideo = reported->dvdvideo;
+		memset(&reported->dvdvideo, 0, sizeof(reported->dvdvideo));
+		evidence->assemble = reported->assemble;
+		memset(&reported->assemble, 0, sizeof(reported->assemble));
+		axis_disc_measure_probe(&tools, plan, fd, evidence);
+		if (checks_where(self) == AXIS_CONVERSION_CHECKS_SERVER) {
+			axis_disc_measure_decode(&tools, plan, fd, evidence);
+		} else {
+			evidence->decoded = reported->decoded;
+			evidence->decode = reported->decode;
+			memset(&reported->decode, 0, sizeof(reported->decode));
+		}
+		(void)g_rmdir(scratch);
+	}
+	if (cancellable != NULL && g_cancellable_is_cancelled(cancellable)) {
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_CANCELLED, "The check was stopped.");
+		goto fail;
+	}
+	/* The file did not change while it was read. */
+	if (fstat(fd, &after) != 0 || after.st_ino != st.st_ino || after.st_size != st.st_size ||
+	    after.st_mtim.tv_sec != st.st_mtim.tv_sec || after.st_mtim.tv_nsec != st.st_mtim.tv_nsec ||
+	    after.st_ctim.tv_sec != st.st_ctim.tv_sec || after.st_ctim.tv_nsec != st.st_ctim.tv_nsec) {
+		failure = g_strdup("The assembled file changed while this server checked it: nothing of it is taken. It is "
+			"assembled again when the import is retried.");
+		goto done;
+	}
+	close(fd);
+	close(work);
+	axis_volume_guard_release(g_steal_pointer(&guard));
+	return check_record(self, row_id, import_id, NULL, evidence, &st, error);
+
+done:
+	if (fd >= 0)
+		close(fd);
+	if (work >= 0)
+		close(work);
+	if (guard != NULL)
+		axis_volume_guard_release(g_steal_pointer(&guard));
+	memset(&drop, 0, sizeof(drop));
+	drop.output = output;
+	drop.volume_id = volume_id;
+	drop_output(self, &drop);
+	ok = check_record(self, row_id, import_id, failure, NULL, NULL, error);
+	g_clear_error(&local);
+	return ok;
+
+fail:
+	if (fd >= 0)
+		close(fd);
+	if (work >= 0)
+		close(work);
+	if (scratch != NULL)
+		(void)g_rmdir(scratch);
+	g_clear_error(&local);
+	return FALSE;
+}
+
 /* ── On a worker (disc.assemble, through the worker API) ────────── */
 
 static gboolean
@@ -1488,10 +2067,10 @@ worker_describe(
 	id = axis_import_int_text(row);
 	params[0] = id;
 	params[1] = job;
-	if (!axis_db_conn_exec(conn, "SELECT v.uuid::text, i.source_path, t.folder, t.output, t.plan::text"
+	if (!axis_db_conn_exec(conn, "SELECT v.uuid::text, i.source_path, t.folder, t.output, t.plan::text, t.attempt"
 	        " FROM import_disc_title t JOIN import i ON i.id = t.import_id JOIN volume v ON v.id = t.volume_id"
-	        " WHERE t.id = $1::bigint AND t.state = 'queued' AND t.where_run = 'worker' AND t.job_id = $2::bigint", 2,
-	        params, &result, error))
+	        " WHERE t.id = $1::bigint AND t.state = 'queued' AND t.where_run = 'worker' AND t.job_id = $2::bigint"
+	        " AND i.state IN ('waiting', 'running', 'blocked') FOR UPDATE OF t", 2, params, &result, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) == 0) {
 		*why_not = g_strdup("the DVD title is no longer waiting for this job");
@@ -1508,6 +2087,29 @@ worker_describe(
 		*why_not = g_strdup_printf("the DVD title's work cannot be described: %s", problem != NULL ? problem : "?");
 		return TRUE;
 	}
+	/* Claimed again (a worker died with it, or its lease ran out): the
+	 * output gets a name of its own, since the one before may be in the
+	 * work area still (a leftover, which the tidy job removes). */
+	if (claim->attempt > 1) {
+		gint64 attempt = int_at(result, 0, 5) + 1;
+		g_autofree gchar *count = NULL;
+
+		if (attempt > 999) {
+			*why_not = g_strdup("the DVD title was handed out too many times");
+			return TRUE;
+		}
+		g_free(out->output);
+		out->output = g_strdup_printf("disc-%" G_GINT64_FORMAT "-%" G_GINT64_FORMAT ".tmp", row, attempt);
+		count = axis_import_int_text(attempt);
+		params[1] = count;
+		{
+			const gchar *more[3] = { id, count, out->output };
+
+			if (!axis_db_conn_exec(conn, "UPDATE import_disc_title SET attempt = $2::integer, output = $3,"
+			        " updated_at = now() WHERE id = $1::bigint", 3, more, NULL, error))
+				return FALSE;
+		}
+	}
 	params[1] = worker;
 	if (!axis_db_conn_exec(conn, "UPDATE import_disc_title SET worker = $2, updated_at = now() WHERE id = $1::bigint", 2,
 	        params, NULL, error))
@@ -1516,6 +2118,13 @@ worker_describe(
 	return TRUE;
 }
 
+/*
+ * A worker's result: nothing of it is taken yet.  The title waits for this
+ * server's check (import.disc.check), which binds the file in the work area
+ * (by the name this server gave the job) to the worker's digests and
+ * measures what it can itself; the worker's report is kept beside, as its
+ * word only.  A result that names another output than the job's is refused.
+ */
 static gboolean
 worker_assembled(
 	gpointer               data,
@@ -1526,37 +2135,57 @@ worker_assembled(
 	GError               **error
 ){
 	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(JsonObject) payload = json_object_new();
 	g_autofree gchar *job_text = axis_import_int_text(job);
 	g_autofree gchar *json = NULL;
 	g_autofree gchar *size = NULL;
-	const gchar *params[5];
-	gint64 import_id = 0;
+	g_autofree gchar *key = NULL;
+	g_autofree gchar *check_text = NULL;
+	const gchar *params[7];
+	AxisJobSpec spec;
+	gint64 row = 0;
+	gint64 check = 0;
 
 	(void)data;
 	params[0] = job_text;
-	if (!axis_db_conn_exec(conn, "SELECT id, import_id, output FROM import_disc_title WHERE job_id = $1::bigint"
-	        " AND state = 'queued' AND where_run = 'worker' FOR UPDATE", 1, params, &rows, error))
+	if (!axis_db_conn_exec(conn, "SELECT t.id, t.output FROM import_disc_title t JOIN import i ON i.id = t.import_id"
+	        " WHERE t.job_id = $1::bigint AND t.state = 'queued' AND t.where_run = 'worker'"
+	        " AND i.state IN ('waiting', 'running', 'blocked') FOR UPDATE OF t", 1, params, &rows, error))
 		return FALSE;
-	/* Nothing waits for it any more: the result is let go (the output is a
-	 * leftover the tidy job removes). */
+	/* Nothing waits for it any more (the import was dismissed, or the title
+	 * given up): the result is let go, and its output is a leftover the tidy
+	 * job removes. */
 	if (axis_db_result_get_n_rows(rows) == 0)
 		return TRUE;
-	if (g_strcmp0(axis_db_result_get_text(rows, 0, 2), result->output) != 0) {
+	if (g_strcmp0(axis_db_result_get_text(rows, 0, 1), result->output) != 0) {
 		g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_INVALID, "the result names another output than the "
 			"job's");
 		return FALSE;
 	}
-	axis_db_result_get_int64(rows, 0, 1, &import_id);
+	axis_db_result_get_int64(rows, 0, 0, &row);
+	json_object_set_int_member(payload, "disc_title", row);
+	key = g_strdup_printf("%s:%" G_GINT64_FORMAT, AXIS_IMPORT_DISC_CHECK_KIND, row);
+	memset(&spec, 0, sizeof(spec));
+	spec.kind = AXIS_IMPORT_DISC_CHECK_KIND;
+	spec.queue = AXIS_CONVERSION_QUEUE;
+	spec.payload = payload;
+	spec.dedupe_key = key;
+	spec.max_attempts = 3;
+	if (!axis_job_enqueue(conn, &spec, &check, NULL, error))
+		return FALSE;
 	json = axis_disc_evidence_to_json(result->evidence);
 	size = axis_import_int_text(result->output_size);
+	check_text = axis_import_int_text(check);
 	params[0] = axis_db_result_get_text(rows, 0, 0);
 	params[1] = json;
 	params[2] = size;
 	params[3] = worker;
-	if (!axis_db_conn_exec(conn, "UPDATE import_disc_title SET state = 'assembled', evidence = $2::jsonb,"
-	        " output_size = $3::bigint, worker = $4, updated_at = now() WHERE id = $1::bigint", 4, params, NULL, error))
-		return FALSE;
-	return axis_import_enqueue(conn, import_id, 10, error);
+	params[4] = result->output_sample;
+	params[5] = result->output_digest;
+	params[6] = check_text;
+	return axis_db_conn_exec(conn, "UPDATE import_disc_title SET state = 'checking', worker_evidence = $2::jsonb,"
+		" evidence = NULL, output_size = $3::bigint, worker = $4, output_sample = $5, output_digest = $6,"
+		" job_id = $7::bigint, updated_at = now() WHERE id = $1::bigint", 7, params, NULL, error);
 }
 
 const AxisWorkerDiscHooks *
@@ -1701,18 +2330,25 @@ axis_import_disc_choose(
 		}
 	}
 	ok = axis_db_conn_exec(conn, "SELECT 1 FROM import_disc_title WHERE import_id = $1::bigint"
-		" AND state IN ('queued', 'assembled')", 1, params, &busy, error);
+		" AND state IN ('queued', 'checking', 'assembled')", 1, params, &busy, error);
 	if (!ok)
 		goto out;
 	if (axis_db_result_get_n_rows(busy) > 0) {
 		ok = refused(error, "A title of this disc is being assembled now: wait for it, or dismiss the import.");
 		goto out;
 	}
-	/* A movie's choice replaces the earlier one (what was placed stays in
-	 * the download, and is a video of it like any other). */
-	if (owner == NULL || owner->info->match == NULL)
+	/* A movie's choice replaces the earlier one, a title already placed
+	 * included: its file stays in the download (removed with it), where the
+	 * import knows it by its name as one Axis assembled and leaves it
+	 * alone, and the title chosen now is the film. */
+	if (owner == NULL || owner->info->match == NULL) {
+		g_autofree gchar *chosen = axis_import_int_text(titles[0]);
+		const gchar *keep[3] = { id, folder, chosen };
+
 		ok = axis_db_conn_exec(conn, "DELETE FROM import_disc_title WHERE import_id = $1::bigint"
-			" AND state IN ('wanted', 'failed')", 1, params, NULL, error);
+			" AND state IN ('wanted', 'failed', 'placed') AND NOT (folder = $2 AND title = $3::integer)", 3, keep, NULL,
+			error);
+	}
 	for (i = 0; ok && i < n_titles; i++) {
 		g_autofree gchar *title = axis_import_int_text(titles[i]);
 
@@ -1740,6 +2376,69 @@ out:
 	axis_db_conn_rollback(conn, NULL);
 	axis_db_pool_release(self->pool, conn);
 	return ok;
+}
+
+gboolean
+axis_import_disc_stop(
+	AxisDbConn   *conn,
+	gint64        import_id,
+	const gchar  *why,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) live = NULL;
+	g_autofree gchar *id = axis_import_int_text(import_id);
+	const gchar *params[2];
+	guint i;
+
+	params[0] = id;
+	params[1] = why;
+	if (!axis_db_conn_exec(conn, "SELECT job_id FROM import_disc_title WHERE import_id = $1::bigint"
+	        " AND state IN ('queued', 'checking') AND job_id IS NOT NULL", 1, params, &live, error))
+		return FALSE;
+	/* Each job first (the lock order), then the titles. */
+	for (i = 0; i < axis_db_result_get_n_rows(live); i++) {
+		GError *local = NULL;
+		gint64 job = int_at(live, i, 0);
+
+		if (!axis_job_lock(conn, job, NULL, error))
+			return FALSE;
+		if (!axis_job_cancel(conn, job, NULL, &local) && !g_error_matches(local, AXIS_JOB_ERROR, AXIS_JOB_ERROR_NOT_FOUND)) {
+			g_propagate_error(error, local);
+			return FALSE;
+		}
+		g_clear_error(&local);
+	}
+	return axis_db_conn_exec(conn, "UPDATE import_disc_title SET state = 'failed', reason = left($2, 3900),"
+		" placing_name = NULL, placing_temp = NULL, updated_at = now() WHERE import_id = $1::bigint"
+		" AND state IN ('wanted', 'queued', 'checking', 'assembled')", 2, params, NULL, error);
+}
+
+void
+axis_import_disc_drop_outputs(
+	AxisImport *self,
+	gint64      import_id
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *id = axis_import_int_text(import_id);
+	const gchar *params[1];
+	guint i;
+
+	params[0] = id;
+	/* (A job still running writes its own file: it removes it when it
+	 * learns it was stopped, and the tidy job what is left.) */
+	if (!axis_db_pool_exec(self->pool, "SELECT t.volume_id, t.output FROM import_disc_title t"
+	        " LEFT JOIN job j ON j.id = t.job_id WHERE t.import_id = $1::bigint AND t.state = 'failed'"
+	        " AND t.output IS NOT NULL AND t.volume_id IS NOT NULL AND (j.id IS NULL OR j.state <> 'running')", 1, params,
+	        &rows, NULL))
+		return;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		AxisImportDiscRow row;
+
+		memset(&row, 0, sizeof(row));
+		row.volume_id = int_at(rows, i, 0);
+		row.output = (gchar *)axis_db_result_get_text(rows, i, 1);
+		drop_output(self, &row);
+	}
 }
 
 gboolean

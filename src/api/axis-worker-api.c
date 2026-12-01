@@ -42,6 +42,7 @@ typedef struct
 	guint  claiming;
 	gint64 seen_written_us;
 	gint64 refused_noted_us;	/* a request of another version written down */
+	gchar  kinds_written[512];	/* the kinds of its last claim, as written down ("" none yet) */
 } Known;
 
 struct _AxisWorkerApi
@@ -325,6 +326,55 @@ touch(
 	params[1] = address;
 	(void)axis_db_conn_exec(conn, "UPDATE worker SET last_seen_at = now(), last_address = $2::text"
 		" WHERE id = $1::bigint", 2, params, NULL, NULL);
+}
+
+/* Writes down the kinds a worker listed in its claim when they are not the
+ * ones written last (worker.kinds: an import counts only workers that would
+ * take its kind, and a worker of an earlier release lists fewer). */
+static void
+note_kinds(
+	Work               *work,
+	AxisDbConn         *conn,
+	const gchar *const *kinds
+){
+	AxisWorkerApi *self = work->api;
+	g_autoptr(GString) literal = g_string_new("{");
+	g_autofree gchar *id = NULL;
+	const gchar *params[2];
+	gboolean due;
+	Known *known;
+	guint i;
+
+	for (i = 0; kinds != NULL && kinds[i] != NULL; i++) {
+		const gchar *k;
+
+		/* (Kinds the reader took are names: letters, digits, dots,
+		 * underscores; anything else is left out.) */
+		for (k = kinds[i]; *k != '\0' && (g_ascii_isalnum(*k) || *k == '.' || *k == '_' || *k == '-'); k++)
+			;
+		if (*k != '\0' || k == kinds[i])
+			continue;
+		g_string_append_printf(literal, "%s\"%s\"", literal->len > 1 ? "," : "", kinds[i]);
+	}
+	g_string_append_c(literal, '}');
+	if (literal->len >= sizeof(known->kinds_written))
+		return;
+	g_mutex_lock(&self->lock);
+	known = known_locked(self, work->worker);
+	due = strcmp(known->kinds_written, literal->str) != 0;
+	if (due)
+		g_strlcpy(known->kinds_written, literal->str, sizeof(known->kinds_written));
+	g_mutex_unlock(&self->lock);
+	if (!due)
+		return;
+	id = g_strdup_printf("%" G_GINT64_FORMAT, work->worker);
+	params[0] = id;
+	params[1] = literal->str;
+	if (!axis_db_conn_exec(conn, "UPDATE worker SET kinds = $2::text[] WHERE id = $1::bigint", 2, params, NULL, NULL)) {
+		g_mutex_lock(&self->lock);
+		known_locked(self, work->worker)->kinds_written[0] = '\0';
+		g_mutex_unlock(&self->lock);
+	}
 }
 
 /* ── register ───────────────────────────────────────────────────── */
@@ -626,6 +676,7 @@ op_claim(Work *work)
 		return;
 	}
 	touch(work, conn);
+	note_kinds(work, conn, (const gchar *const *)request->kinds);
 	/* Every answer says whether the worker is held paused, busy or not: the
 	 * worker takes "not paused" for a resume. */
 	if (!claim_pause(work, conn, request, &paused, &error)) {

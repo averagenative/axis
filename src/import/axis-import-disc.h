@@ -17,6 +17,7 @@
 #include <glib.h>
 
 #include "api/axis-worker-api.h"
+#include "db/axis-db-conn.h"
 #include "import/axis-import.h"
 #include "jobs/axis-job-context.h"
 
@@ -39,6 +40,58 @@ axis_import_disc_run_here(
 	gint64           row_id,
 	AxisJobContext  *context,
 	GError         **error
+);
+
+/**
+ * axis_import_disc_check:
+ * @row_id: the title's import_disc_title row (an import.disc.check job's
+ *   "disc_title")
+ *
+ * This server's check of a title a worker assembled: the file in the work
+ * area, by the name this server gave the job (a plain file of one name, the
+ * size the worker reported), bound to the worker's digests (its samples,
+ * and every byte unless convert.confirm_whole_file is off); then measured
+ * here: ffprobe's reading always (length, streams and languages, chapters,
+ * size), the whole decode here when convert.checks_where keeps checks on
+ * this server (else the worker's, bound by the digests).  The title is then
+ * assembled with this server's evidence, or failed (its output removed); the
+ * import is queued.  FALSE for a database failure, or when the file cannot
+ * be read now (the job is tried again).
+ */
+gboolean
+axis_import_disc_check(
+	AxisImport      *self,
+	gint64           row_id,
+	AxisJobContext  *context,
+	GError         **error
+);
+
+/**
+ * axis_import_disc_stop:
+ * @conn: in the transaction that ends the import (dismissed, assigned to
+ *   another title, its download deleted)
+ * @why: the titles' reason
+ *
+ * Stops the import's titles: their jobs cancelled (a worker learns at its
+ * next heartbeat and removes its output; a job of this server is cancelled
+ * as any job is), and every title not placed failed with @why, so that
+ * nothing of them is taken later and their outputs are no longer accounted
+ * for.  Call axis_import_disc_drop_outputs() after the commit.
+ */
+gboolean
+axis_import_disc_stop(
+	AxisDbConn   *conn,
+	gint64        import_id,
+	const gchar  *why,
+	GError      **error
+);
+
+/* Removes the work-area outputs of the import's failed titles that no job
+ * still writes (what cannot be removed now is the tidy job's). */
+void
+axis_import_disc_drop_outputs(
+	AxisImport *self,
+	gint64      import_id
 );
 
 /* The worker API's hooks for disc.assemble (axis_worker_api_set_disc()). */

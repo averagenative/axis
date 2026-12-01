@@ -280,11 +280,14 @@ typedef struct
 	gint                 unit_of;	/* file by file: a subtitle's video (its position), -1 */
 
 	/* Disc folders (dvd-disc-folders): the disc it is part of, as its index
-	 * in the run's discs plus one (0: none); and whether it is a DVD title
-	 * Axis assembled into one file (@disc_row its import_disc_title row). */
+	 * in the run's discs plus one (0: none); whether it is a DVD title Axis
+	 * assembled into one file (@disc_row its import_disc_title row); and
+	 * whether it has the name of one that is no placed title of this import
+	 * (another import's, or a title chosen before: left alone). */
 	gint                 disc;
 	gboolean             assembled;
 	gint64               disc_row;
+	gboolean             assembled_other;
 } AxisImportFound;
 
 void
@@ -401,7 +404,9 @@ axis_import_resolution_of(
  *   image's own path
  * @stored: the same in the stored form
  * @disc: a DVD's titles as its information files give them (never %NULL
- *   for a DVD; @disc->problem when it could not be read)
+ *   for a DVD that was read; @disc->problem when it could not be read)
+ * @over: a DVD folder beyond the first AXIS_IMPORT_DISC_CAP of the download:
+ *   not read (@disc %NULL), its files the disc's all the same
  */
 typedef struct
 {
@@ -409,7 +414,9 @@ typedef struct
 	gchar        *dir;
 	gchar        *stored;
 	AxisDisc     *disc;
+	gboolean      over;
 } AxisImportDisc;
+
 
 void
 axis_import_disc_free(AxisImportDisc *disc);
@@ -437,6 +444,13 @@ typedef struct
 	gint64    output_size;
 	gchar    *plan;
 	gchar    *evidence;
+	gchar    *worker_evidence;
+	gchar    *output_sample;
+	gchar    *output_digest;
+	gint64    checked_mtime_sec;
+	gint      checked_mtime_nsec;
+	gint64    checked_ctime_sec;
+	gint      checked_ctime_nsec;
 	gchar    *checks;
 	gchar    *reason;
 	gchar    *placing_name;
@@ -492,10 +506,26 @@ axis_import_disc_title(
 	guint                 number
 );
 
-/* The name an assembled title gets in the download, beside its disc folder:
- * "DVD title 03 (assembled by Axis).mkv". */
+/* The name an assembled title gets in the download, beside its disc folder,
+ * from its import, its title and its row (unique wherever it is put):
+ * "DVD title 03 from import 12 (assembled by Axis, 34).mkv"; @other 0, or
+ * 2 to 9 for the next name to try when that one is taken by a file Axis did
+ * not put there. */
 gchar *
-axis_import_disc_file_name(guint title);
+axis_import_disc_file_name(
+	gint64 import_id,
+	guint  title,
+	gint64 row_id,
+	guint  other
+);
+
+/* Whether @name (a file's last component, raw bytes) is one Axis gives an
+ * assembled title (axis_import_disc_file_name()); its row in *@row_id. */
+gboolean
+axis_import_disc_file_name_parse(
+	const gchar *name,
+	gint64      *row_id
+);
 
 /**
  * AxisImportDiscStep:

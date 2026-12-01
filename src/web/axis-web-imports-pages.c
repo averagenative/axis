@@ -753,7 +753,7 @@ disc_rows(
 			if (!file_is_disc(file))
 				continue;
 			if (g_strcmp0(kind, "image") == 0 ? g_strcmp0(file->path, folder) != 0 :
-			    !(folder[0] == '\0' || g_str_has_prefix(file->path, folder)))
+			    !(folder[0] == '\0' || (g_str_has_prefix(file->path, folder) && file->path[strlen(folder)] == '/')))
 				continue;
 			folded++;
 			bytes += file->size > 0 ? (guint64)file->size : 0;
@@ -793,8 +793,10 @@ disc_state_words(const AxisImportDiscTitleInfo *t)
 {
 	if (g_strcmp0(t->state, "queued") == 0)
 		return g_strcmp0(t->where_run, "server") == 0 ? "Being assembled on this server" : "Being assembled on a worker";
+	if (g_strcmp0(t->state, "checking") == 0)
+		return "Assembled on a worker, being checked by this server";
 	if (g_strcmp0(t->state, "assembled") == 0)
-		return "Assembled, being checked";
+		return "Assembled and measured, being judged";
 	if (g_strcmp0(t->state, "placed") == 0)
 		return "Assembled and checked";
 	if (g_strcmp0(t->state, "failed") == 0)
@@ -1129,7 +1131,7 @@ handle_disc(
 		return axis_web_error_respond(request, 404, "Not found", "There is no such import.");
 	if (g_strcmp0(action, "title") != 0 && g_strcmp0(action, "titles") != 0 && g_strcmp0(action, "here") != 0)
 		return axis_web_error_respond(request, 400, "Not done", "Choose what to do.");
-	if (!axis_web_storage_form_u64(request, "disc", &disc) || disc > 16)
+	if (!axis_web_storage_form_u64(request, "disc", &disc) || disc >= AXIS_IMPORT_DISC_CAP)
 		return axis_web_error_respond(request, 400, "Not done", "Choose a disc.");
 	work = g_new0(DiscWork, 1);
 	work->id = id;

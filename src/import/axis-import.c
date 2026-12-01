@@ -5,6 +5,7 @@
  */
 
 #include "import/axis-import-private.h"
+#include "import/axis-import-disc.h"
 
 #include <json-glib/json-glib.h>
 #include <string.h>
@@ -1142,7 +1143,8 @@ axis_import_act(
 		}
 		ok = axis_db_conn_exec(conn, "UPDATE import SET state = 'dismissed', finished_at = now(), updated_at = now(),"
 			" reason = 'assigned', reason_text = 'Assigned to another title by a person.' WHERE id = $1::bigint", 1,
-			params, NULL, error);
+			params, NULL, error) &&
+			axis_import_disc_stop(conn, import_id, "Stopped: the import was assigned to another title.", error);
 		if (ok && target != NULL && owner->info->dismissed != NULL)
 			ok = owner->info->dismissed(owner->data, conn, target, user, error);
 		memset(&spec, 0, sizeof(spec));
@@ -1161,7 +1163,8 @@ axis_import_act(
 	case AXIS_IMPORT_ACT_DISMISS:
 		ok = axis_db_conn_exec(conn, "UPDATE import SET state = 'dismissed', finished_at = now(), updated_at = now(),"
 			" reason = 'dismissed', reason_text = 'Dismissed by a person; the download was left where it is.'"
-			" WHERE id = $1::bigint", 1, params, NULL, error);
+			" WHERE id = $1::bigint", 1, params, NULL, error) &&
+			axis_import_disc_stop(conn, import_id, "Stopped: the import was dismissed.", error);
 		if (ok && target != NULL && owner != NULL && owner->info->dismissed != NULL)
 			ok = owner->info->dismissed(owner->data, conn, target, user, error);
 		text = put_back > 0 ? g_strdup_printf("Dismissed; %u %s that an interrupted run had moved into the library %s "
@@ -1227,6 +1230,9 @@ axis_import_act(
 out:
 	axis_db_conn_rollback(conn, NULL);
 	axis_db_pool_release(self->pool, conn);
+	/* A DVD title it stopped: its checked output goes now. */
+	if (ok && (action == AXIS_IMPORT_ACT_DISMISS || action == AXIS_IMPORT_ACT_ASSIGN))
+		axis_import_disc_drop_outputs(self, import_id);
 	return ok;
 }
 
@@ -1418,7 +1424,8 @@ axis_import_close_deleted(
 	ok = axis_db_conn_exec(conn, "UPDATE import SET state = 'dismissed', finished_at = now(), updated_at = now(),"
 		" reason = 'download_deleted', reason_text = left($2, 2000), blockers = '[]', retry_after = NULL,"
 		" client_removal = 'pending', client_removal_text = NULL, folder_removal = NULL, folder_removal_text = NULL"
-		" WHERE id = $1::bigint", 2, params, NULL, error);
+		" WHERE id = $1::bigint", 2, params, NULL, error) &&
+		axis_import_disc_stop(conn, import_id, "Stopped: the download was deleted.", error);
 	if (ok && target != NULL && owner != NULL && owner->info->download_deleted != NULL)
 		ok = owner->info->download_deleted(owner->data, conn, target, user, block, error);
 	else if (ok && target != NULL && owner != NULL && owner->info->dismissed != NULL)
@@ -1434,6 +1441,8 @@ axis_import_close_deleted(
 out:
 	axis_db_conn_rollback(conn, NULL);
 	axis_db_pool_release(self->pool, conn);
+	if (ok)
+		axis_import_disc_drop_outputs(self, import_id);
 	return ok;
 }
 
