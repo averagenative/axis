@@ -38,6 +38,9 @@ struct _AxisConversions
 	AxisConversionHook         hook;	/* (lock) */
 	gpointer                   hook_data;
 
+	AxisConversionsThisServerFunc this_server;	/* (lock) nullable: why its own worker takes no work */
+	gpointer                   this_server_data;
+
 	AxisJobHold               *hold;	/* conversion work after a restart */
 	gint64                     held_since_us;	/* (lock) real time, 0 when not held */
 	void                     (*on_resume)(gpointer data);	/* (lock) */

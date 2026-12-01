@@ -53,12 +53,17 @@ typedef enum
  *   means that what the setting limits is switched off ("0: kept
  *   forever"); its help says so.  Only for %AXIS_SETTING_INTEGER,
  *   %AXIS_SETTING_DURATION and %AXIS_SETTING_BYTE_SIZE.
+ * @AXIS_SETTING_DEPLOYMENT: the deployment may give it (an environment
+ *   variable or the configuration file, axis_settings_give()), as it may a
+ *   secret; the Settings page then shows the value given and does not change
+ *   it.
  */
 typedef enum
 {
-	AXIS_SETTING_SECRET   = 1 << 0,
-	AXIS_SETTING_RESTART  = 1 << 1,
-	AXIS_SETTING_ZERO_OFF = 1 << 2
+	AXIS_SETTING_SECRET     = 1 << 0,
+	AXIS_SETTING_RESTART    = 1 << 1,
+	AXIS_SETTING_ZERO_OFF   = 1 << 2,
+	AXIS_SETTING_DEPLOYMENT = 1 << 3
 } AxisSettingFlags;
 
 #define AXIS_SETTING_DEFAULT_MAX_STRING 4096

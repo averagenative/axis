@@ -10,6 +10,7 @@
 
 #include <htmx-glib.h>
 
+#include "api/axis-worker-builtin.h"
 #include "api/axis-worker-store.h"
 #include "web/axis-web.h"
 #include "web/axis-web-workers.h"
@@ -28,6 +29,7 @@ struct _AxisWebWorkers
 	AxisEstimator    *estimator;	/* owned reference, or NULL */
 	AxisJobRegistry  *kinds;	/* owned reference, or NULL */
 	AxisConversions  *conversions;	/* owned reference, or NULL: where checks run, the pause */
+	AxisWorkerBuiltIn *built_in;	/* borrowed, or NULL: this server's own worker */
 	AxisWeb          *web;		/* borrowed, from register_routes: its hub */
 	guint             heartbeat_ms;
 	guint             pending;

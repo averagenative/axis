@@ -122,17 +122,30 @@ axis_worker_store_revoke(
 	}
 	params[0] = name;
 	params[1] = by;
-	if (!axis_db_pool_exec(pool, "SELECT id FROM worker WHERE name = $1::text", 1, params, &found, error))
+	if (!axis_db_pool_exec(pool, "SELECT id, built_in FROM worker WHERE name = $1::text", 1, params, &found, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(found) != 1 || !axis_db_result_get_int64(found, 0, 0, &id)) {
 		g_set_error_literal(error, AXIS_WORKER_STORE_ERROR, AXIS_WORKER_STORE_ERROR_NOT_FOUND, "There is no such worker.");
 		return FALSE;
 	}
+	/* This server's own worker is turned off by its setting, not revoked:
+	 * its token is the daemon's, made anew at each start. */
+	{
+		gboolean built_in = FALSE;
+
+		axis_db_result_get_boolean(found, 0, 1, &built_in);
+		if (built_in) {
+			g_set_error_literal(error, AXIS_WORKER_STORE_ERROR, AXIS_WORKER_STORE_ERROR_BUILT_IN,
+				"This server's own worker cannot be revoked: turn it off with the setting \"Convert on this "
+				"server\".");
+			return FALSE;
+		}
+	}
 	/* In memory first: the next request with the token is refused even if
 	 * writing it down fails. */
 	axis_worker_tokens_revoke(tokens, id);
 	if (!axis_db_pool_exec(pool, "UPDATE worker SET revoked_at = now(), revoked_by = coalesce($2::text, '?')"
-	        " WHERE name = $1::text AND revoked_at IS NULL RETURNING id", 2, params, &result, error))
+	        " WHERE name = $1::text AND revoked_at IS NULL AND NOT built_in RETURNING id", 2, params, &result, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) == 1) {
 		g_message("audit: worker %s revoked by %s", name, by != NULL ? by : "?");
@@ -326,8 +339,8 @@ axis_worker_store_list(
 	        MICROS("last_seen_at") ", coalesce((extract(epoch FROM now() - last_seen_at) * 1000)::bigint, -1),"
 	        " last_address, " MICROS("registered_at") ", worker_version, ffmpeg_version, coalesce(max_jobs, 0),"
 	        " " MICROS("paused_at") ", coalesce(paused_job, 0), paused_reason, coalesce(refused_protocol, -1),"
-	        " " MICROS("refused_protocol_at") ", sandbox_mode, coalesce(sandbox_landlock_abi, 0), sandbox_layers"
-	        " FROM worker ORDER BY name", 0, NULL, &rows, error) ||
+	        " " MICROS("refused_protocol_at") ", sandbox_mode, coalesce(sandbox_landlock_abi, 0), sandbox_layers,"
+	        " built_in FROM worker ORDER BY built_in DESC, name", 0, NULL, &rows, error) ||
 	    !axis_db_conn_exec(conn,
 	        "SELECT wv.worker_id, v.name, v.uuid::text, wv.path, " MICROS("wv.proved_at") ", wv.keeps_identity"
 	        " FROM worker_volume wv JOIN volume v ON v.id = wv.volume_id ORDER BY v.name", 0, NULL, &volumes, error) ||
@@ -369,6 +382,7 @@ axis_worker_store_list(
 				axis_sandbox_layers_from_words(words, &info->sandbox_layers);
 			info->sandbox_landlock_abi = (gint)get_int(rows, i, 19);
 		}
+		axis_db_result_get_boolean(rows, i, 21, &info->built_in);
 		info->volumes = g_ptr_array_new_with_free_func(volume_row_free);
 		info->jobs = g_ptr_array_new_with_free_func(job_row_free);
 		for (j = 0; j < axis_db_result_get_n_rows(volumes); j++) {
@@ -411,4 +425,59 @@ axis_worker_store_list(
 out:
 	axis_db_pool_release(pool, conn);
 	return ok;
+}
+
+/* ── This server's own worker ───────────────────────────────────── */
+
+gboolean
+axis_worker_store_ensure_built_in(
+	AxisDbPool  *pool,
+	gint64      *id_out,
+	gchar      **name_out,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) found = NULL;
+	guint n;
+
+	*id_out = 0;
+	*name_out = NULL;
+	if (!axis_db_pool_exec(pool, "SELECT id, name FROM worker WHERE built_in", 0, NULL, &found, error))
+		return FALSE;
+	/* A person may have named a worker this-server before this change: the
+	 * next free this-server-N then. */
+	for (n = 1; axis_db_result_get_n_rows(found) == 0 && n <= 100; n++) {
+		g_autoptr(AxisDbResult) made = NULL;
+		g_autofree gchar *name = n == 1 ? g_strdup(AXIS_WORKER_BUILT_IN_NAME) :
+			g_strdup_printf(AXIS_WORKER_BUILT_IN_NAME "-%u", n);
+		g_autofree gchar *nobody = axis_random_token();
+		g_autofree gchar *hash = axis_token_hash(nobody);
+		const gchar *params[2];
+
+		/* The hash of a token nobody keeps: the one the child uses is made
+		 * at each start and lives in memory only. */
+		memset(nobody, 0, strlen(nobody));
+		params[0] = name;
+		params[1] = hash;
+		if (!axis_db_pool_exec(pool, "INSERT INTO worker (name, token_hash, created_by, built_in)"
+		        " SELECT $1::text, $2::text, 'Axis', true WHERE NOT EXISTS (SELECT 1 FROM worker WHERE built_in)"
+		        " ON CONFLICT DO NOTHING RETURNING id, name", 2, params, &made, error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(made) == 1) {
+			g_message("audit: this server's own worker is the worker %s", name);
+			g_clear_pointer(&found, axis_db_result_free);
+			found = g_steal_pointer(&made);
+			break;
+		}
+		g_clear_pointer(&found, axis_db_result_free);
+		if (!axis_db_pool_exec(pool, "SELECT id, name FROM worker WHERE built_in", 0, NULL, &found, error))
+			return FALSE;
+	}
+	if (axis_db_result_get_n_rows(found) != 1 || !axis_db_result_get_int64(found, 0, 0, id_out)) {
+		g_set_error_literal(error, AXIS_WORKER_STORE_ERROR, AXIS_WORKER_STORE_ERROR_NOT_FOUND,
+			"this server's own worker could not be made: every name from " AXIS_WORKER_BUILT_IN_NAME " to "
+			AXIS_WORKER_BUILT_IN_NAME "-100 is taken");
+		return FALSE;
+	}
+	*name_out = g_strdup(axis_db_result_get_text(found, 0, 1));
+	return TRUE;
 }

@@ -9,6 +9,7 @@
 
 #include "api/axis-worker-proto.h"
 #include "api/axis-worker-store.h"
+#include "core/axis-proxy.h"
 #include "db/axis-db-error.h"
 #include "jobs/axis-job-error.h"
 #include "jobs/axis-job-lifecycle.h"
@@ -69,6 +70,8 @@ struct _AxisWorkerApi
 	gboolean             reaping;	/* main loop */
 	gboolean             paused;	/* main loop: no lease is handed back */
 	AxisJobQueue        *fence_source;	/* (nullable) set before serving */
+	gint64               built_in;	/* (lock) this server's own worker, 0: none */
+	gint64               defer_floor_s;	/* (lock) its deferral counts from no earlier than this */
 };
 
 /* The daemon's lock, as its job queue has it now; NULL without one. */
@@ -656,6 +659,8 @@ op_claim(Work *work)
 	guint held = 0;
 	guint max_jobs = 0;
 	gboolean busy;
+	gboolean built_in;
+	gint64 defer_floor_s;
 	guint i;
 
 	data = body_data(work, &length);
@@ -664,8 +669,15 @@ op_claim(Work *work)
 		reply_malformed(&work->reply, problem);
 		return;
 	}
-	/* Only remote kinds, of modules that are on. */
+	g_mutex_lock(&self->lock);
+	built_in = self->built_in != 0 && self->built_in == work->worker;
+	defer_floor_s = self->defer_floor_s;
+	g_mutex_unlock(&self->lock);
+	/* Only remote kinds, of modules that are on; never the assembly of a DVD
+	 * title on this server's own worker (built-in-worker: later). */
 	for (i = 0; request->kinds[i] != NULL; i++) {
+		if (built_in && strcmp(request->kinds[i], AXIS_WORKER_KIND_DISC) == 0)
+			continue;
 		if (axis_job_registry_is_remote(self->registry, request->kinds[i]) &&
 		    axis_job_registry_kind_claimable(self->registry, request->kinds[i]))
 			g_ptr_array_add(kinds, request->kinds[i]);
@@ -685,7 +697,21 @@ op_claim(Work *work)
 		return;
 	}
 	touch(work, conn);
-	note_kinds(work, conn, (const gchar *const *)request->kinds);
+	/* What it would take, as written down (an import of a DVD counts the
+	 * workers that would assemble it): this server's own worker never
+	 * assembles one, whatever its program lists. */
+	if (built_in) {
+		g_autoptr(GPtrArray) taken = g_ptr_array_new();
+
+		for (i = 0; request->kinds[i] != NULL; i++) {
+			if (strcmp(request->kinds[i], AXIS_WORKER_KIND_DISC) != 0)
+				g_ptr_array_add(taken, request->kinds[i]);
+		}
+		g_ptr_array_add(taken, NULL);
+		note_kinds(work, conn, (const gchar *const *)taken->pdata);
+	} else {
+		note_kinds(work, conn, (const gchar *const *)request->kinds);
+	}
 	/* Every answer says whether the worker is held paused, busy or not: the
 	 * worker takes "not paused" for a resume. */
 	if (!claim_pause(work, conn, request, &paused, &error)) {
@@ -721,9 +747,16 @@ op_claim(Work *work)
 
 	if (!claim_volumes(work, conn, request, &volumes, &error))
 		goto release;
+	memset(&filter, 0, sizeof(filter));
 	filter.worker = work->name;
 	filter.machine = work->machine;
 	filter.volumes_json = volumes;
+	/* This server's own worker leaves a fresh job to a worker of a person
+	 * that could take it (built-in-worker, design.md: the cheap rule). */
+	if (built_in) {
+		filter.defer_s = self->timing.built_in_defer_s;
+		filter.defer_floor_s = defer_floor_s;
+	}
 	/* Fenced by the daemon's lock: a daemon that lost it hands out nothing
 	 * (its settings, read once, may be stale beside the holder's). */
 	if (!axis_job_claim_remote_fenced(conn, AXIS_WORKER_QUEUE, (const gchar *const *)kinds->pdata, work->holder,
@@ -1387,6 +1420,16 @@ work_finished(
 	work_free(work);
 }
 
+/* Whether the client address (as the auth worked it out, after any
+ * trusted proxy) is this machine's loopback. */
+static gboolean
+address_is_loopback(const gchar *address)
+{
+	AxisIpAddress ip;
+
+	return address != NULL && axis_ip_address_parse(address, &ip) && axis_ip_address_is_loopback(&ip);
+}
+
 static HtmxResponse *
 dispatch(
 	AxisWorkerApi *self,
@@ -1401,6 +1444,13 @@ dispatch(
 
 	if (state == NULL || state->worker_id == 0 || state->worker_name == NULL)
 		return axis_web_auth_worker_error(401, "unauthorized", "a worker's token is required");
+	/* This server's own worker's token works on this machine only: a copy
+	 * of it would be refused from anywhere else. */
+	if (axis_worker_api_is_built_in(self, state->worker_id) && !address_is_loopback(state->client_address)) {
+		g_warning("worker API: a request from %s carried the token of this server's own worker, which answers on "
+			"this machine only: refused", state->client_address != NULL ? state->client_address : "?");
+		return axis_web_auth_worker_error(403, "forbidden", "this server's own worker answers on this machine only");
+	}
 	if (self->stopping || self->pending >= AXIS_WORKER_API_MAX_PENDING) {
 		HtmxResponse *busy = axis_web_auth_worker_error(503, "busy", "the daemon is busy; try again");
 
@@ -1671,6 +1721,8 @@ fix_timing(AxisWorkerApiTiming *timing)
 		AXIS_WORKER_MIN_POLL_MS, AXIS_WORKER_MAX_POLL_MS);
 	if (timing->reap_ms == 0)
 		timing->reap_ms = DEFAULT_REAP_MS;
+	if (timing->built_in_defer_s == 0)
+		timing->built_in_defer_s = AXIS_WORKER_BUILT_IN_DEFER_S;
 }
 
 AxisWorkerApi *
@@ -1694,6 +1746,43 @@ axis_worker_api_new(
 	self->known = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
 	fix_timing(&self->timing);
 	return self;
+}
+
+void
+axis_worker_api_set_built_in(
+	AxisWorkerApi *self,
+	gint64         worker
+){
+	g_return_if_fail(self != NULL);
+
+	g_mutex_lock(&self->lock);
+	self->built_in = worker;
+	g_mutex_unlock(&self->lock);
+}
+
+gboolean
+axis_worker_api_is_built_in(
+	AxisWorkerApi *self,
+	gint64         worker
+){
+	gboolean is;
+
+	g_return_val_if_fail(self != NULL, FALSE);
+
+	g_mutex_lock(&self->lock);
+	is = worker != 0 && self->built_in == worker;
+	g_mutex_unlock(&self->lock);
+	return is;
+}
+
+void
+axis_worker_api_note_resumed(AxisWorkerApi *self)
+{
+	g_return_if_fail(self != NULL);
+
+	g_mutex_lock(&self->lock);
+	self->defer_floor_s = g_get_real_time() / G_USEC_PER_SEC;
+	g_mutex_unlock(&self->lock);
 }
 
 void
