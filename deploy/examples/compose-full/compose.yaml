@@ -41,9 +41,17 @@ services:
       # token in the log (remove both lines once it exists, if you like).
       AXIS_ADMIN_USERNAME: admin
       AXIS_ADMIN_PASSWORD_FILE: /run/secrets/axis_admin_password
+      # The details providers' keys, optional (without them, set them on the
+      # page Settings, Movie and TV details): add the secrets below and their
+      # files (deploy/README.md, "Secrets from files").  A key given so wins
+      # over one set on the page; a new one takes a restart.
+      # AXIS_TMDB_KEY_FILE: /run/secrets/axis_tmdb_key
+      # AXIS_TVDB_KEY_FILE: /run/secrets/axis_tvdb_key
     secrets:
       - axis_database_url
       - axis_admin_password
+      # - axis_tmdb_key
+      # - axis_tvdb_key
     ports:
       - "127.0.0.1:${AXIS_PORT:-7800}:7800"
     volumes:
@@ -220,3 +228,7 @@ secrets:
     file: ./secrets/axis_database_url
   axis_admin_password:
     file: ./secrets/axis_admin_password
+  # axis_tmdb_key:
+  #   file: ./secrets/axis_tmdb_key
+  # axis_tvdb_key:
+  #   file: ./secrets/axis_tvdb_key

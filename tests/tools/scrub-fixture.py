@@ -3,7 +3,19 @@
 # axisd --check-definition ... --save DIR) into the start of a test fixture
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-#   python3 -I tests/tools/scrub-fixture.py SAVED OUT
+#   python3 -I tests/tools/scrub-fixture.py [--tvdb] SAVED OUT
+#   python3 -I tests/tools/scrub-fixture.py --self-test   the --tvdb mode on a
+#                                                          made-up sample
+#
+# --tvdb is for an answer of TheTVDB's API version 4 (tests/tools/scrub_tvdb.py
+# says what it does): it keeps the answer's shape and TheTVDB's own vocabulary
+# only, and makes up every other value, known member or not: names, dates
+# (generated, their order kept), ids (mapped the same everywhere), season and
+# absolute numbers (their order kept), counts, links and images.  It lists
+# the members it did not know, and the vocabulary it kept, for a person to
+# look over.  The recordings of tests/fixtures/tvdb/recorded are not made
+# with it: tests/tools/make-tvdb-recordings.py writes them from made-up
+# series in the shape its output shows.
 #
 # The repository is public and holds made-up values only, so a saved page is
 # never committed as it came: a real info-hash, or even most of one,
@@ -59,6 +71,7 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import made_up  # noqa: E402
+import scrub_tvdb  # noqa: E402
 
 HASH = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{40}(?![0-9A-Fa-f])")
 BASE32_MAGNET = re.compile(r"btih:[A-Z2-7]{32}(?![A-Z2-7])", re.I)
@@ -206,8 +219,16 @@ def scrub_addresses(text, made):
 
 
 def main(argv):
+    if len(argv) == 2 and argv[1] == "--self-test":
+        failures = scrub_tvdb.self_test()
+        for failure in failures:
+            sys.stderr.write("self-test (--tvdb): %s\n" % failure)
+        return 1 if failures else 0
+    tvdb = len(argv) > 1 and argv[1] == "--tvdb"
+    if tvdb:
+        argv = argv[:1] + argv[2:]
     if len(argv) != 3:
-        sys.stderr.write("usage: scrub-fixture.py SAVED OUT\n")
+        sys.stderr.write("usage: scrub-fixture.py [--tvdb] SAVED OUT | --self-test\n")
         return 2
     with open(argv[1], "r", encoding="utf-8", errors="replace") as source:
         text = source.read()
@@ -218,6 +239,20 @@ def main(argv):
         document = json.loads(text)
     except ValueError:
         document = None
+    if tvdb:
+        if document is None:
+            sys.stderr.write("%s: not JSON, so not an answer of TheTVDB's API\n" % argv[1])
+            return 1
+        unknown, kept = scrub_tvdb.scrub(document)
+        text = json.dumps(document, ensure_ascii=False, indent=1) + "\n"
+        text = HASH.sub(lambda m: made.hash(m.group(0)), EMAIL.sub("someone@example.invalid", text))
+        with open(argv[2], "w", encoding="utf-8") as out:
+            out.write(text)
+        sys.stderr.write("written: %s\n" % argv[2])
+        sys.stderr.write("members it did not know, their text made up (add them to tests/tools/scrub_tvdb.py): %s\n" %
+                         (", ".join(unknown) if unknown else "none"))
+        sys.stderr.write("kept as TheTVDB's vocabulary (look them over): %s\n" % (", ".join(kept) if kept else "none"))
+        return 0
     if document is not None:
         scrub_json(document, made, users, names)
         text = json.dumps(document, ensure_ascii=False)

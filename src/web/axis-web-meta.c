@@ -334,8 +334,19 @@ key_test(
 		ADD(block, axis_web_storage_text(status->test_ok ? "notice notice-success" : "notice notice-warning", line));
 	}
 	if (status->key_refused) {
-		g_autofree gchar *line = g_strdup_printf("%s refused this key, so nothing is sent to it. Change the key or "
-			"the PIN in Settings to try again.", status->info->label);
+		g_autofree gchar *line = status->key_given_by != NULL && status->pin_given_by != NULL ?
+			g_strdup_printf("%s refused the key %s gives with the PIN %s gives, so nothing is sent to it. Give "
+				"another there and restart Axis to try again.", status->info->label, status->key_given_by,
+				status->pin_given_by) :
+			status->key_given_by != NULL ?
+			g_strdup_printf("%s refused the key %s gives, so nothing is sent to it. Give another key there and "
+				"restart Axis, or change the PIN in Settings, to try again.", status->info->label,
+				status->key_given_by) :
+			status->pin_given_by != NULL ?
+			g_strdup_printf("%s refused this key, so nothing is sent to it. Change the key in Settings, or give "
+				"another PIN by %s and restart Axis, to try again.", status->info->label, status->pin_given_by) :
+			g_strdup_printf("%s refused this key, so nothing is sent to it. Change the key or the PIN in Settings to "
+				"try again.", status->info->label);
 
 		ADD(block, axis_web_storage_text("notice notice-warning", line));
 		return HTMX_NODE(block);
@@ -410,6 +421,28 @@ providers_card(
 	}
 	ADD(table, body);
 	ADD(card, table);
+	/* Where a key in use comes from, when the environment gives it: never
+	 * what it is. */
+	for (i = 0; i < work->statuses->len; i++) {
+		const AxisMetaProviderStatus *status = &g_array_index(work->statuses, AxisMetaProviderStatus, i);
+		g_autofree gchar *line = NULL;
+
+		if (status->key_given_by == NULL)
+			continue;
+		line = g_strdup_printf("%s's key is given by %s, outside Axis, and wins over one stored in Settings. Change "
+			"it there and restart Axis.", status->info->label, status->key_given_by);
+		ADD(card, axis_web_storage_text("help key-given", line));
+	}
+	for (i = 0; i < work->statuses->len; i++) {
+		const AxisMetaProviderStatus *status = &g_array_index(work->statuses, AxisMetaProviderStatus, i);
+		g_autofree gchar *line = NULL;
+
+		if (status->pin_given_by == NULL)
+			continue;
+		line = g_strdup_printf("%s's PIN is given by %s, outside Axis, and wins over one stored in Settings. Change "
+			"it there and restart Axis.", status->info->label, status->pin_given_by);
+		ADD(card, axis_web_storage_text("help key-given", line));
+	}
 	for (i = 0; i < work->statuses->len; i++) {
 		const AxisMetaProviderStatus *status = &g_array_index(work->statuses, AxisMetaProviderStatus, i);
 

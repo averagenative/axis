@@ -1,0 +1,98 @@
+{
+ "status": "success",
+ "data": {
+  "id": 81012,
+  "name": "Made-up Running Series",
+  "slug": "made-up-running-series",
+  "image": "https://artworks.thetvdb.com/banners/v4/series/81012/posters/made-up-poster.jpg",
+  "nameTranslations": [
+   "eng",
+   "fra",
+   "jpn"
+  ],
+  "overviewTranslations": [
+   "eng",
+   "fra",
+   "jpn"
+  ],
+  "aliases": [
+   {
+    "language": "jpn",
+    "name": "Made-up Alias Three"
+   },
+   {
+    "language": "eng",
+    "name": "Made-up Alias Four"
+   }
+  ],
+  "firstAired": "2004-04-03",
+  "lastAired": "2024-11-30",
+  "nextAired": "",
+  "score": 3907,
+  "status": {
+   "id": 1,
+   "name": "Continuing",
+   "recordType": "series",
+   "keepUpdated": true
+  },
+  "originalCountry": "jpn",
+  "originalLanguage": "jpn",
+  "defaultSeasonType": 1,
+  "isOrderRandomized": false,
+  "lastUpdated": "2026-06-10 05:07:41",
+  "averageRuntime": 24,
+  "episodes": [
+   {
+    "id": 81012010,
+    "seriesId": 81012,
+    "name": "Made-up Episode 81012010",
+    "aired": "2024-11-23",
+    "runtime": 23,
+    "nameTranslations": null,
+    "overview": "A made-up overview of episode 81012010.",
+    "overviewTranslations": null,
+    "image": "/banners/episodes/81012/81012010.jpg",
+    "imageType": 11,
+    "isMovie": 0,
+    "seasons": null,
+    "number": 42,
+    "absoluteNumber": 1038,
+    "seasonNumber": 19,
+    "seasonName": "Made-up Arc 19",
+    "lastUpdated": "2026-06-03 18:33:19",
+    "finaleType": null,
+    "year": "2024"
+   },
+   {
+    "id": 81012011,
+    "seriesId": 81012,
+    "name": "Made-up Episode 81012011",
+    "aired": "2024-11-30",
+    "runtime": 23,
+    "nameTranslations": null,
+    "overview": "A made-up overview of episode 81012011.",
+    "overviewTranslations": null,
+    "image": "/banners/episodes/81012/81012011.jpg",
+    "imageType": 11,
+    "isMovie": 0,
+    "seasons": null,
+    "number": 43,
+    "absoluteNumber": 1039,
+    "seasonNumber": 19,
+    "seasonName": "Made-up Arc 19",
+    "lastUpdated": "2026-06-06 23:50:30",
+    "finaleType": null,
+    "year": "2024"
+   }
+  ],
+  "overview": "A made-up overview of Made-up Running Series.",
+  "year": "2004"
+ },
+ "links": {
+  "prev": "https://api4.thetvdb.com/v4/series/81012/episodes/official/eng?page=1",
+  "self": "https://api4.thetvdb.com/v4/series/81012/episodes/official/eng?page=2",
+  "next": null,
+  "total_items": 1069,
+  "page_size": 500
+ }
+}

@@ -1,7 +1,7 @@
 {
   "status": "success",
   "data": {
-    "series": {"id": 81001, "name": "Wobbly Lighthouse"},
+    "id": 81001, "name": "Wobbly Lighthouse", "slug": "wobbly-lighthouse", "defaultSeasonType": 1,
     "episodes": [
       {"id": 8100108, "seriesId": 81001, "name": "Storm Glass", "aired": "2024-05-18", "runtime": 24,
        "seasonNumber": 2, "number": 3, "absoluteNumber": 8},

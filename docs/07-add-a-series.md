@@ -30,6 +30,11 @@ off. You also need a **TV** library folder on an online disk
      the default.
    - **Specials too**: tick it to include season 0.
    - **Search now**: search as soon as you add the series.
+   - **Seasons and numbering**: whose seasons and episode numbers the
+     series follows, TMDb's or TheTVDB's aired order. The form shows the
+     default and, when Axis has a TheTVDB key that works, offers the other
+     one for this series. See
+     [TMDb's or TheTVDB's numbering](#tmdbs-or-thetvdbs-numbering).
    - **Anime**: tick it for an anime series. Axis never ticks it for you.
      See [Anime series](#anime-series).
 
@@ -53,6 +58,61 @@ comes back to the card. The first time you open the card, Axis asks TMDb and
 the series appear a moment later; Axis keeps them for a week. If TMDb
 recommends nothing, the card says so. A series that Axis has no TMDb ID for
 has no card.
+
+### TMDb's or TheTVDB's numbering
+
+A series follows one numbering: TMDb's, or TheTVDB's aired order. The
+numbering decides which episodes exist, which are wanted, what Axis searches
+for, how it reads release names and how it names files. Release names follow
+TheTVDB's aired order more often, so for a series whose seasons TMDb splits
+differently, TheTVDB's order finds more releases.
+
+To have new series follow TheTVDB's aired order:
+
+1. Get a TheTVDB API key from your own TheTVDB account. Set it in
+   **Settings**, **Movie and TV details**, or give it to the container with
+   `AXIS_TVDB_KEY_FILE`
+   ([Provider keys](../deploy/README.md#provider-keys)).
+2. On **Movie and TV details**, select **Test TheTVDB key**, and check that
+   TheTVDB accepted it.
+3. In **Settings**, on the **TV** card, set **Seasons and numbering of a new
+   series** to **TheTVDB's aired order**.
+
+From then on the add form shows "TheTVDB's aired order (the default for new
+series)", and offers "TMDb's, for this series only". With the default set to
+TMDb, the form offers TheTVDB's aired order for one series in the same way.
+The series' history says "Numbered as TheTVDB's aired order numbers it."
+
+The setting changes only series that you add later. A series that you added
+before keeps its numbering, and a series that you manage where its files are
+keeps the numbering that its files were read under, even when you choose
+TheTVDB's aired order on the add form: Axis then does not add it, and says to
+add it with TMDb's numbering first. To change the numbering of one series,
+use **Change the episode numbering** on its page, which shows how each file
+would map before anything changes.
+
+When a series is to follow TheTVDB's aired order, Axis gets TheTVDB's whole
+order before it adds the series. A long series has several pages, so Axis
+waits up to 30 seconds for them. If TheTVDB cannot give the series' episodes
+in that time, Axis does not add the series and does not switch to TMDb by
+itself. The page says "Not added", says why (for example, TheTVDB did not
+answer within 30 seconds, TMDb's record of the series could not be read just
+now, TMDb names no TheTVDB series for it, or TheTVDB lists no episode of it),
+and offers two buttons:
+
+- **Try again** adds the series with the same choices. Axis keeps fetching
+  TheTVDB's order after the page answers, so a second try a minute later
+  usually works.
+- **Add it with TMDb's numbering** adds the series under TMDb's numbering.
+  Choose this only if TheTVDB does not list the series.
+
+An approved request for such a series is not added either. The **Requests**
+page shows the reason and the same two buttons beside the request, and
+**Needs attention** counts it until it is added.
+
+If the default says TheTVDB but Axis has no TheTVDB key that TheTVDB
+accepts, new series follow TMDb, the add form says so, and **Needs
+attention** shows a notice until you set a key or change the setting.
 
 ## What the screen shows
 
@@ -157,8 +217,10 @@ What the mark does today:
 - **Numbering of a series that you add.** If Axis has a TheTVDB key and
   TheTVDB lists the series, the series follows TheTVDB's aired order from the
   start. That order carries absolute numbers. Otherwise the series follows
-  the numbering of any new series, which has none. A series that you manage
-  where its files are keeps the numbering that its files were read under.
+  the numbering of any new series, which has none. A numbering that you
+  choose in **Seasons and numbering** wins over this. A series that you
+  manage where its files are keeps the numbering that its files were read
+  under.
 - **The Anime numbering card.** The **Episodes and downloads** page shows
   this card for an anime series. The card says which state the series'
   absolute numbers are in.
@@ -876,6 +938,9 @@ happened to every series.
 | "Nothing new was queued: a search of season 1 ended a moment ago" | That search ran less than a minute ago. Read what it found on the season's line, or ask again at the time the notice gives. |
 | A season search found no pack, and its episodes are searched one by one | This is expected: when no whole-season pack is acceptable, Axis searches for each wanted episode of the season by itself. |
 | Releases are under **Ruled out** with "its indexer says it is TheTVDB ..., another series than this one" | The indexer states another series' identifier on them. If you have checked that a release is your series, use **Grab it by force**. |
+| **Not added**: "The series was not added: it was to follow TheTVDB's aired order, and ..." | Read the reason. If TheTVDB or TMDb did not answer in time, select **Try again** a minute later. If TheTVDB does not list the series, select **Add it with TMDb's numbering**. The **Requests** page offers the same two buttons for an approved request. |
+| **Not added**: "its episodes on disk were read under TMDb's numbering" | Add the series with TMDb's numbering. Then use **Change the episode numbering** on its page to move it to TheTVDB's aired order. |
+| The add form says "The default for new series is TheTVDB's aired order, but Axis has no TheTVDB key that TheTVDB accepts" | Set a TheTVDB key and test it on **Movie and TV details**, or set the default back to TMDb. |
 
 ## Verified
 
@@ -899,6 +964,12 @@ happened to every series.
 - The identifier that an indexer states, used to tell two series of the same
   name apart, has run in the tests only, with made-up series and a test
   double of Prowlarr.
+- TheTVDB's client ran against the real TheTVDB API on 2026-11-30: the key
+  test, a search, five series, the aired order of three series (one over
+  three pages), a DVD order and the lookup by IMDb identifier. Adding a series
+  under TheTVDB's aired order, the default for new series and the **Not
+  added** page have run in the tests only, with made-up series and a test
+  double of TheTVDB.
 - **Replace the download in flight with this one** has run in the tests
   only, with a made-up series and test doubles for the indexer and the
   download client. It has not run against a real download client or been

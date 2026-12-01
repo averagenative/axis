@@ -699,6 +699,28 @@ axis_requests_try_again(
 );
 
 /**
+ * axis_requests_try_again_numbered:
+ * @numbering: (nullable): for a series, the numbering it is added with
+ *   ("tmdb": TMDb's, the way out of a request whose approval failed for lack
+ *   of TheTVDB's aired order, AxisRequestInfo.no_tvdb_order); %NULL: the
+ *   default for new series, as axis_requests_try_again()
+ *
+ * As axis_requests_try_again(); INVALID for any other @numbering, or one
+ * given for a movie.
+ */
+gboolean
+axis_requests_try_again_numbered(
+	AxisRequests  *self,
+	const gchar   *public_id,
+	const gchar   *admin,
+	gint64         root_id,
+	gint64         profile_id,
+	const gchar   *numbering,
+	gboolean      *added,
+	GError       **error
+);
+
+/**
  * axis_requests_decline:
  * @reason: the administrator's, 1 to %AXIS_REQUESTS_MAX_REASON characters,
  *   one line
@@ -800,6 +822,10 @@ typedef struct
 	gint64               series_id;
 	gint64               added_us;
 	gchar               *add_error;		/* (nullable) the engine's own reason */
+	/* @add_error says the series was not added for lack of TheTVDB's aired
+	 * order (AXIS_TV_ERROR_NO_ORDER): it can be tried again, or added with
+	 * TMDb's numbering (axis_requests_try_again_numbered()). */
+	gboolean             no_tvdb_order;
 
 	AxisRequestState     state;
 	AxisRequestCause     cause;

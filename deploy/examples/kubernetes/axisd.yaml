@@ -110,6 +110,15 @@ spec:
             # metrics-token, add it to the items below, and uncomment.
             # - name: AXIS_METRICS_TOKEN_FILE
             #   value: /run/secrets/axis/metrics-token
+            # The details providers' keys (optional; without them, set them on
+            # the page Settings, Movie and TV details): put each in the secret
+            # as tmdb-key and tvdb-key, add them to the items below, and
+            # uncomment.  A key given so wins over one set on the page; a new
+            # one takes a restart of the pod.
+            # - name: AXIS_TMDB_KEY_FILE
+            #   value: /run/secrets/axis/tmdb-key
+            # - name: AXIS_TVDB_KEY_FILE
+            #   value: /run/secrets/axis/tvdb-key
           # Alive: the process answers.  Ready: the database answers and is
           # at this build's schema.  Before its database is up, the daemon is
           # alive, not ready, and keeps trying; it does not exit.
@@ -176,6 +185,10 @@ spec:
                 path: database-url
               - key: admin-password
                 path: admin-password
+              # - key: tmdb-key
+              #   path: tmdb-key
+              # - key: tvdb-key
+              #   path: tvdb-key
         - name: tmp
           emptyDir:
             medium: Memory

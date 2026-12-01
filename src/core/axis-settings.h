@@ -20,6 +20,9 @@
  *  - A setting declared %AXIS_SETTING_RESTART is stored at once, but its
  *    getter keeps returning the value the daemon loaded until the next
  *    start, and no notification is sent.
+ *  - A secret may instead be given from outside the database (the
+ *    environment, or a file it names: axis_settings_give()): that value is
+ *    in effect and cannot be changed here.
  *  - A setting declared %AXIS_SETTING_SECRET is write-only as far as the
  *    outside is concerned: no function here puts its value in a message or
  *    a notification.  Code that needs it (an API client) reads it with the
@@ -241,6 +244,47 @@ gboolean
 axis_settings_is_set(AxisSettings *self, const gchar *key);
 
 /**
+ * axis_settings_give:
+ * @key: a declared secret (%AXIS_SETTING_SECRET)
+ * @text: its value from outside the database: an environment variable, or
+ *   a file one names (a container's secret)
+ * @origin: what gave it, as a person would look for it
+ *   ("AXIS_TVDB_KEY_FILE"); shown on the Settings page, never the value
+ * @error: (nullable): return location for an error
+ *
+ * Gives a secret its value from outside the database, after
+ * axis_settings_load() and before the main loop serves.  The value is
+ * checked as a write is, held in memory only, and wins over a stored value,
+ * which stays stored but is not used while it is given (the deployment
+ * decides, not the page).  While it is given, axis_settings_set_many() of
+ * @key is refused, naming @origin; axis_settings_clear() still removes the
+ * stored value.  Fails with %AXIS_ERROR_SETTING, naming @origin and the
+ * reason, never the value.
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+axis_settings_give(
+	AxisSettings  *self,
+	const gchar   *key,
+	const gchar   *text,
+	const gchar   *origin,
+	GError       **error
+);
+
+/**
+ * axis_settings_given_by:
+ *
+ * Returns: (transfer full) (nullable): what gave @key its value
+ *   (axis_settings_give()), or %NULL when it is not given
+ */
+gchar *
+axis_settings_given_by(
+	AxisSettings *self,
+	const gchar  *key
+);
+
+/**
  * axis_settings_restart_pending:
  *
  * Returns: %TRUE if @key is a restart setting whose stored value differs
@@ -258,7 +302,8 @@ axis_settings_restart_pending(AxisSettings *self, const gchar *key);
  * @text: a value as typed
  * @problem: (out) (optional) (transfer full): why not, when it fails
  *
- * Whether @text would be accepted, changing nothing.
+ * Whether @text would be accepted, changing nothing (a secret given from
+ * outside the database is not, axis_settings_give()).
  *
  * Returns: %TRUE if it satisfies the declaration
  */

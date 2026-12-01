@@ -337,11 +337,32 @@ provider_pin(
 
 static void
 set_refused_error(
-	const AxisMetaProviderInfo *info,
-	GError                    **error
+	AxisMetaFetch  *fetch,
+	GError        **error
 ){
-	g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE,
-		"%s refused the key: nothing is sent to it until the key or the PIN is changed in Settings", info->label);
+	const AxisMetaProviderInfo *info = fetch->provider->info;
+	g_autofree gchar *given = fetch->meta->settings != NULL && fetch->provider->key_setting != NULL ?
+		axis_settings_given_by(fetch->meta->settings, fetch->provider->key_setting) : NULL;
+	g_autofree gchar *pin_given = fetch->meta->settings != NULL && fetch->provider->pin_setting != NULL ?
+		axis_settings_given_by(fetch->meta->settings, fetch->provider->pin_setting) : NULL;
+
+	/* A key or a PIN the environment gives changes there, with a restart. */
+	if (given != NULL && pin_given != NULL)
+		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE,
+			"%s refused the key given by %s and the PIN given by %s: nothing is sent to it until another is given "
+			"there and Axis is restarted", info->label, given, pin_given);
+	else if (given != NULL)
+		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE,
+			"%s refused the key given by %s: nothing is sent to it until another key is given there and Axis is "
+			"restarted, or the PIN is changed in Settings", info->label, given);
+	else if (pin_given != NULL)
+		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE,
+			"%s refused the key: nothing is sent to it until the key is changed in Settings, or another PIN is "
+			"given by %s and Axis is restarted", info->label, pin_given);
+	else
+		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE,
+			"%s refused the key: nothing is sent to it until the key or the PIN is changed in Settings",
+			info->label);
 }
 
 /* A token that may be sent: printable ASCII, no space, within its limit. */
@@ -521,7 +542,7 @@ current_token(
 		g_mutex_unlock(&provider->token_lock);
 		axis_meta_secret_free(pin);
 		axis_meta_secret_free(key);
-		set_refused_error(info, error);
+		set_refused_error(fetch, error);
 		return FALSE;
 	}
 	/* The key or the PIN changed since a refusal: they are tried again. */
@@ -544,7 +565,7 @@ current_token(
 		if (*token != NULL)
 			return TRUE;
 		if (refused)
-			set_refused_error(info, error);
+			set_refused_error(fetch, error);
 		else
 			g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE,
 				"%s's login did not succeed just now; it is tried again later", info->label);
@@ -625,14 +646,14 @@ axis_meta_fetch_login(
 		/* It answered: the key (or the PIN) is not one it takes. */
 		axis_meta_limiter_answered(fetch->provider->limiter);
 		fetch->login_refused = TRUE;
-		set_refused_error(info, error);
+		set_refused_error(fetch, error);
 		axis_http_response_clear(&response);
 		return FALSE;
 	}
 	if (g_error_matches(local, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_CONFIG)) {
 		/* A key that no login can carry: refused here, nothing sent. */
 		fetch->login_refused = TRUE;
-		set_refused_error(info, error);
+		set_refused_error(fetch, error);
 		axis_http_response_clear(&response);
 		return FALSE;
 	}

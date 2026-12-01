@@ -751,6 +751,69 @@ test_secret_settings(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(log_mentions("second-key"), ==, 0);
 }
 
+#define GIVEN "made-up-given-provider-key-0000"
+
+/*
+ * tvdb-keys-and-default-source: a key the environment gives is named on the
+ * page by what gives it, never shown, and not offered to be changed: no
+ * field for it, a submission of it is refused, and a value stored before
+ * stays, said to be unused, with the way to remove it.
+ */
+static void
+test_secret_given(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *token = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *stored = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	g_autofree gchar *same = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisTestReply reply;
+	AxisTestReply page;
+
+	SKIP_WITHOUT_DB(fx);
+	token = csrf_for(fx, fx->admin);
+	g_assert_true(axis_settings_set(fx->settings, "tv.api_key", SECRET, &error));
+	g_assert_true(axis_settings_give(fx->settings, "tv.api_key", GIVEN, "AXIS_MADE_UP_KEY_FILE", &error));
+	g_assert_no_error(error);
+
+	page = get_as(fx, fx->admin, "/admin/settings");
+	g_assert_cmpuint(page.status, ==, 200);
+	assert_contains(page.body, "Given by AXIS_MADE_UP_KEY_FILE, outside Axis, and used: it cannot be changed here.");
+	assert_contains(page.body, "The value stored here is not used while it is given.");
+	assert_lacks(page.body, "name=\"tv.api_key\"");
+	assert_contains(page.body, "not used while AXIS_MADE_UP_KEY_FILE gives one.");
+	assert_lacks(page.body, GIVEN);
+	assert_lacks(page.body, SECRET);
+	axis_test_reply_clear(&page);
+
+	/* A forged submission of it: refused beside the field, with why, nothing
+	 * echoed; the value stored before is still the one stored, and the
+	 * given one is still the one used. */
+	before = axis_test_db_query(fx->db, "SELECT value::text || ' ' || updated_at::text FROM setting WHERE key ="
+		" 'tv.api_key'");
+	form = form_of("tv.api_key", "made-up-other-key-0000", NULL);
+	reply = post_as(fx, fx->admin, "/admin/settings/tv", token, form);
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "class=\"field-error\"");
+	assert_contains(reply.body, "is given by AXIS_MADE_UP_KEY_FILE, so it cannot be changed here");
+	assert_lacks(reply.body, "made-up-other-key");
+	assert_lacks(reply.body, GIVEN);
+	axis_test_reply_clear(&reply);
+	after = axis_test_db_query(fx->db, "SELECT value::text || ' ' || updated_at::text FROM setting WHERE key ="
+		" 'tv.api_key'");
+	g_assert_cmpstr(after, ==, before);
+	same = axis_test_db_query(fx->db, "SELECT (value #>> '{}' = '" SECRET "')::text FROM setting WHERE key ="
+		" 'tv.api_key'");
+	g_assert_cmpstr(same, ==, "true");
+	stored = axis_settings_get_string(fx->settings, "tv.api_key");
+	g_assert_cmpstr(stored, ==, GIVEN);
+	g_assert_cmpuint(log_mentions(GIVEN), ==, 0);
+	g_assert_cmpuint(log_mentions(SECRET), ==, 0);
+	g_assert_cmpuint(log_mentions("made-up-other-key"), ==, 0);
+}
+
 /* ── Who may use them ───────────────────────────────────────────── */
 
 /* Spec: Non-administrator refused (settings and modules) */
@@ -1610,6 +1673,7 @@ main(int argc, char **argv)
 	ADD("settings/restart-setting", test_restart_setting_says_so);
 	ADD("settings/messages-are-fixed", test_messages_are_fixed_keys);
 	ADD("settings/secrets", test_secret_settings);
+	ADD("settings/secrets-given", test_secret_given);
 	ADD("settings/unknown-modules", test_unknown_and_unsettable_modules);
 	ADD("settings/session-idle", test_session_idle_setting);
 	ADD("settings/default-theme", test_default_theme_setting);

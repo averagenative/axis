@@ -210,6 +210,17 @@ axis_requests_place(
 	GError       **error
 );
 
+/* As axis_requests_place(), a series added with @numbering ("tmdb"; %NULL:
+ * the default for new series). */
+gboolean
+axis_requests_place_numbered(
+	AxisRequests  *self,
+	gint64         request_id,
+	const gchar   *numbering,
+	gboolean      *added,
+	GError       **error
+);
+
 /* Withdraws the waiting request @request_id of @title_id, or hands it to its
  * earliest follower, inside the caller's transaction with the title locked
  * and the request's row locked. */

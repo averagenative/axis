@@ -97,6 +97,15 @@ axis_test_tvdb_set_answer(
 guint
 axis_test_tvdb_gets(AxisTestTvdb *self);
 
+/* From now on every page of an order is answered @delay_ms late (0: at
+ * once): TheTVDB slow, as a long series' pages one after another can be.
+ * The stand-in answers nothing else meanwhile. */
+void
+axis_test_tvdb_set_delay(
+	AxisTestTvdb *self,
+	guint         delay_ms
+);
+
 G_END_DECLS
 
 #endif /* AXIS_TEST_TVDB_H */

@@ -303,7 +303,13 @@ axis_meta_provider_find(
  * AxisMetaProviderStatus:
  * @info: the provider
  * @needs_key: it takes a key
- * @key_set: one is set (never what it is)
+ * @key_set: one is set (never what it is): stored on the Settings page, or
+ *   given by the environment
+ * @key_given_by: (nullable): what gave it when the environment did
+ *   ("AXIS_TVDB_KEY_FILE"; axis_settings_give()): the page then names it and
+ *   offers no way to change the key
+ * @pin_given_by: (nullable): the same for the PIN its login sends beside the
+ *   key (TheTVDB's, "AXIS_TVDB_PIN_FILE")
  * @limit: its budget and its state
  * @logs_in: its key is exchanged for a token (AxisMetaProviderInfo.login)
  * @key_refused: its login refused the key and PIN set now: nothing is sent
@@ -325,6 +331,8 @@ typedef struct
 	gchar                      *test_text;
 	gboolean                    test_ok;
 	gint64                      test_us;
+	gchar                      *key_given_by;
+	gchar                      *pin_given_by;
 } AxisMetaProviderStatus;
 
 void

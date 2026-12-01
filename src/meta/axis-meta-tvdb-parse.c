@@ -812,7 +812,8 @@ axis_meta_tvdb_image_ref(const gchar *url)
 	if (url == NULL || !g_str_has_prefix(url, AXIS_META_TVDB_IMAGE_ORIGIN "/"))
 		return NULL;
 	path = url + strlen(AXIS_META_TVDB_IMAGE_ORIGIN);
-	if (!axis_meta_image_ref_valid(path))
+	/* TheTVDB's picture for "no poster" is none (assumed 1). */
+	if (!axis_meta_image_ref_valid(path) || g_str_has_prefix(path, AXIS_META_TVDB_MISSING_IMAGE))
 		return NULL;
 	for (i = 0; extensions[i] != NULL; i++) {
 		if (g_str_has_suffix(path, extensions[i]) && strlen(path) > strlen(extensions[i]) + 1 &&

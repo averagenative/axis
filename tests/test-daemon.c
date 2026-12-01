@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include "axis-test-db.h"
+#include "axis-test-offline.h"
 #include "axis-test-storage.h"
 #include "axis-version.h"
 #include "db/axis-db-migrate.h"
@@ -160,7 +161,9 @@ static const gchar *const clean[] = {
 	"AXIS_WORKER_LEASE", "AXIS_DATA_DIR", "AXIS_ADMIN_USERNAME", "AXIS_ADMIN_PASSWORD",
 	"AXIS_ADMIN_PASSWORD_FILE", "AXIS_METRICS_TOKEN", "AXIS_METRICS_TOKEN_FILE", "AXIS_HEAD_TIMEOUT",
 	"AXIS_BODY_TIMEOUT", "AXIS_IDLE_TIMEOUT", "AXIS_MAX_CONNECTIONS", "AXIS_MAX_CONNECTIONS_PER_ADDRESS",
-	"AXIS_PORTAL_LISTEN_PORT", "AXIS_PORTAL_LISTEN_HOST", "AXIS_PORTAL_PEERS", "AXIS_DATABASE_SCHEMA_CHECK", NULL
+	"AXIS_PORTAL_LISTEN_PORT", "AXIS_PORTAL_LISTEN_HOST", "AXIS_PORTAL_PEERS", "AXIS_DATABASE_SCHEMA_CHECK",
+	"AXIS_TMDB_KEY", "AXIS_TMDB_KEY_FILE", "AXIS_TVDB_KEY", "AXIS_TVDB_KEY_FILE", "AXIS_TVDB_PIN",
+	"AXIS_TVDB_PIN_FILE", "AXIS_OUTBOUND_BIND", "AXIS_OUTBOUND_BIND_SCOPE", NULL
 };
 
 /* The process id of the daemon the test started last: what answers a
@@ -209,6 +212,8 @@ spawn_axisd_env(
 	}
 	if (database_url != NULL)
 		g_subprocess_launcher_setenv(launcher, "AXIS_DATABASE_URL", database_url, TRUE);
+	/* Off the network, whatever the test gives it (axis-test-offline.h). */
+	axis_test_offline_launcher(launcher, env);
 	for (i = 0; env != NULL && env[i] != NULL; i += 2)
 		g_subprocess_launcher_setenv(launcher, env[i], env[i + 1], TRUE);
 	g_subprocess_launcher_set_child_setup(launcher, child_setup, NULL, NULL);
@@ -1966,6 +1971,156 @@ test_first_admin_from_secret(Fixture *fx, gconstpointer data)
 	g_assert_null(strstr(fx->stderr_text, ADMIN_PASSWORD));
 }
 
+/* Made up, never real keys or PIN. */
+#define TVDB_GIVEN "made-up-tvdb-key-daemon-0000"
+#define TMDB_GIVEN "eyJmade-up.tmdb-token.daemon-0000"
+#define PIN_GIVEN  "MADEUPPINDAEMON0"
+
+static gint run_check_database(Fixture *fx, const gchar *url, const gchar *const *env, gchar **out, gchar **err);
+
+/* The count @sql gives in the test's database. */
+static gint64
+count_of(
+	Fixture     *fx,
+	const gchar *sql
+){
+	g_autofree gchar *text = axis_test_db_query(fx->db, sql);
+
+	return g_ascii_strtoll(text, NULL, 10);
+}
+
+/*
+ * tvdb-keys-and-default-source: the providers' keys and TheTVDB's PIN from
+ * a file the environment names and from the environment are used, the
+ * pages name what gives each and never the value, and no log line (at
+ * debug) and no output of `axisd --check-database` holds one; the check
+ * succeeds, and needs no key file it does not use; a key the provider's
+ * rule refuses stops the start, naming the variable, never the value.
+ *
+ * And no request leaves the machine.  A TMDb key makes Discover ready, and
+ * its schedule is due at start: the daemon is kept off the network as
+ * every test's is (axis-test-offline.h), and Discover's schedule is
+ * switched off before the keys are given, so that the daemon does not even
+ * look up TMDb's name.
+ */
+static void
+test_provider_keys_given(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *key_file = g_build_filename(fx->scratch, "tvdb-key", NULL);
+	g_autofree gchar *pin_file = g_build_filename(fx->scratch, "tvdb-pin", NULL);
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *session = NULL;
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *err = NULL;
+	g_autoptr(AxisDbPool) pool = NULL;
+	g_autoptr(GError) error = NULL;
+	const gchar *env[13];
+	static const gchar *const short_key[] = {
+		"AXIS_TMDB_KEY", "0123456789abcdef0123456789abcdef", NULL
+	};
+	/* Keys --check-database does not use: a file it cannot read, a key with
+	 * a space, a PIN "file" that is a directory. */
+	const gchar *unused[] = {
+		"AXIS_TVDB_KEY_FILE", "/nonexistent/axis/tvdb-key", "AXIS_TMDB_KEY", "made up spaced key",
+		"AXIS_TVDB_PIN_FILE", NULL, NULL
+	};
+	guint16 port = pick_free_port();
+	HttpReply reply;
+	guint http_status;
+	gint status;
+
+	fx->db = axis_test_db_new();
+	if (fx->db == NULL)
+		return;
+	/* The schema, and Discover's schedule switched off by a person. */
+	pool = axis_db_pool_new(axis_test_db_get_url(fx->db), 1, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_db_migrate(pool, &error));
+	g_assert_no_error(error);
+	g_clear_pointer(&pool, axis_db_pool_free);
+	axis_test_db_exec(fx->db, "INSERT INTO job_schedule (name, kind, run_interval, enabled, declared)"
+		" VALUES ('discover.refresh', 'discover.refresh', interval '1 hour', false, false)");
+	g_assert_true(g_file_set_contents(key_file, TVDB_GIVEN "\n", -1, NULL));
+	g_assert_true(g_file_set_contents(pin_file, PIN_GIVEN "\n", -1, NULL));
+	env[0] = "AXIS_TVDB_KEY_FILE";
+	env[1] = key_file;
+	env[2] = "AXIS_TMDB_KEY";
+	env[3] = TMDB_GIVEN;
+	env[4] = "AXIS_TVDB_PIN_FILE";
+	env[5] = pin_file;
+	env[6] = "AXIS_LOG_LEVEL";
+	env[7] = "debug";
+	env[8] = "AXIS_ADMIN_USERNAME";
+	env[9] = "Boss";
+	env[10] = "AXIS_ADMIN_PASSWORD";
+	env[11] = ADMIN_PASSWORD;
+	env[12] = NULL;
+
+	spawn_axisd_env(fx, port, axis_test_db_get_url(fx->db), env, NULL, NULL);
+	body = http_get(port, "/healthz", &http_status, NULL);
+	g_assert_cmpuint(http_status, ==, SOUP_STATUS_OK);
+	session = log_in(port, "boss", ADMIN_PASSWORD);
+	g_assert_nonnull(session);
+	reply = http_send(port, "GET", "/admin/settings", session, NULL);
+	g_assert_cmpuint(reply.status, ==, SOUP_STATUS_OK);
+	g_assert_nonnull(strstr(reply.body, "Given by AXIS_TVDB_KEY_FILE"));
+	g_assert_nonnull(strstr(reply.body, "Given by AXIS_TMDB_KEY,"));
+	g_assert_nonnull(strstr(reply.body, "Given by AXIS_TVDB_PIN_FILE"));
+	g_assert_null(strstr(reply.body, TVDB_GIVEN));
+	g_assert_null(strstr(reply.body, TMDB_GIVEN));
+	g_assert_null(strstr(reply.body, PIN_GIVEN));
+	http_reply_clear(&reply);
+	reply = http_send(port, "GET", "/metadata", session, NULL);
+	g_assert_cmpuint(reply.status, ==, SOUP_STATUS_OK);
+	g_assert_nonnull(strstr(reply.body, "key is given by AXIS_TVDB_KEY_FILE"));
+	g_assert_nonnull(strstr(reply.body, "key is given by AXIS_TMDB_KEY,"));
+	g_assert_nonnull(strstr(reply.body, "PIN is given by AXIS_TVDB_PIN_FILE"));
+	g_assert_null(strstr(reply.body, TVDB_GIVEN));
+	g_assert_null(strstr(reply.body, TMDB_GIVEN));
+	g_assert_null(strstr(reply.body, PIN_GIVEN));
+	http_reply_clear(&reply);
+
+	/* The check of the database, with the same environment: it succeeds and
+	 * says nothing of them. */
+	status = run_check_database(fx, axis_test_db_get_url(fx->db), env, &out, &err);
+	g_assert_cmpint(status, ==, 0);
+	g_assert_nonnull(strstr(out, "axisd --check-database: read only; nothing was changed"));
+	g_assert_null(strstr(out, TVDB_GIVEN));
+	g_assert_null(strstr(out, TMDB_GIVEN));
+	g_assert_null(strstr(out, PIN_GIVEN));
+	g_assert_null(strstr(err, TVDB_GIVEN));
+	g_assert_null(strstr(err, TMDB_GIVEN));
+	g_assert_null(strstr(err, PIN_GIVEN));
+	g_clear_pointer(&out, g_free);
+	g_clear_pointer(&err, g_free);
+	/* Nor does it need a key's file or a good key: it uses none. */
+	unused[5] = fx->scratch;
+	status = run_check_database(fx, axis_test_db_get_url(fx->db), unused, &out, &err);
+	if (status != 0)
+		g_error("--check-database stopped over a key it does not use (%d): %s", status, err);
+	g_assert_null(strstr(err, "AXIS_TVDB_KEY_FILE"));
+
+	stop_and_expect_zero(fx);
+	g_assert_nonnull(strstr(fx->stderr_text, "TheTVDB's key is given by AXIS_TVDB_KEY_FILE"));
+	g_assert_nonnull(strstr(fx->stderr_text, "TMDb's key is given by AXIS_TMDB_KEY"));
+	g_assert_nonnull(strstr(fx->stderr_text, "TheTVDB's PIN is given by AXIS_TVDB_PIN_FILE"));
+	g_assert_null(strstr(fx->stderr_text, TVDB_GIVEN));
+	g_assert_null(strstr(fx->stderr_text, TMDB_GIVEN));
+	g_assert_null(strstr(fx->stderr_text, PIN_GIVEN));
+	/* Off the network all along, and Discover never asked. */
+	g_assert_nonnull(strstr(fx->stderr_text, "outbound_bind=" AXIS_TEST_OFFLINE_INTERFACE " outbound_bind_scope=all"));
+	g_assert_cmpint(count_of(fx, "SELECT count(*) FROM discover_list"), ==, 0);
+	g_assert_cmpint(count_of(fx, "SELECT count(*) FROM job WHERE kind = 'discover.refresh'"), ==, 0);
+	g_clear_object(&fx->proc);
+
+	/* TMDb's short API key, which its rule refuses: the start stops. */
+	spawn_axisd_env(fx, pick_free_port(), axis_test_db_get_url(fx->db), short_key, NULL, NULL);
+	wait_for_exit(fx);
+	g_assert_cmpint(g_subprocess_get_exit_status(fx->proc), !=, 0);
+	g_assert_nonnull(strstr(fx->stderr_text, "AXIS_TMDB_KEY: the TMDb token it gives"));
+	g_assert_null(strstr(fx->stderr_text, "0123456789abcdef"));
+}
+
 /* The same rules as the setup page: refused at start, saying which rule,
  * never quoting the password; nothing is created. */
 static void
@@ -2277,10 +2432,11 @@ test_schema_check(Fixture *fx, gconstpointer data)
  * its exit status, and what it printed on standard output and error. */
 static gint
 run_check_database(
-	Fixture      *fx,
-	const gchar  *url,
-	gchar       **out,
-	gchar       **err
+	Fixture             *fx,
+	const gchar         *url,
+	const gchar * const *env,
+	gchar              **out,
+	gchar              **err
 ){
 	g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
 		G_SUBPROCESS_FLAGS_STDERR_PIPE);
@@ -2294,6 +2450,9 @@ run_check_database(
 	g_subprocess_launcher_setenv(launcher, "AXIS_DATA_DIR", fx->data_dir, TRUE);
 	if (url != NULL)
 		g_subprocess_launcher_setenv(launcher, "AXIS_DATABASE_URL", url, TRUE);
+	axis_test_offline_launcher(launcher, env);
+	for (i = 0; env != NULL && env[i] != NULL; i += 2)
+		g_subprocess_launcher_setenv(launcher, env[i], env[i + 1], TRUE);
 	g_subprocess_launcher_set_child_setup(launcher, child_setup, NULL, NULL);
 	proc = g_subprocess_launcher_spawnv(launcher, argv, &error);
 	g_assert_no_error(error);
@@ -2326,7 +2485,7 @@ test_check_database(Fixture *fx, gconstpointer data)
 	gint status;
 
 	/* No database named: it cannot check. */
-	status = run_check_database(fx, NULL, &out, &err);
+	status = run_check_database(fx, NULL, NULL, &out, &err);
 	g_assert_cmpint(status, ==, 2);
 	g_assert_nonnull(strstr(err, "a database URL is required"));
 	g_clear_pointer(&out, g_free);
@@ -2337,7 +2496,7 @@ test_check_database(Fixture *fx, gconstpointer data)
 		return;
 	/* A database no build migrated: not judged. */
 	empty = axis_test_db_new();
-	status = run_check_database(fx, axis_test_db_get_url(empty), &out, &err);
+	status = run_check_database(fx, axis_test_db_get_url(empty), NULL, &out, &err);
 	g_assert_cmpint(status, ==, 2);
 	g_assert_nonnull(strstr(out, "The check could not be made: the database's schema is not the one this build "
 		"expects"));
@@ -2349,7 +2508,7 @@ test_check_database(Fixture *fx, gconstpointer data)
 	spawn_axisd_env(fx, port, axis_test_db_get_url(fx->db), NULL, NULL, NULL);
 	g_assert_true(wait_status(port, "/readyz", 200, 30));
 	before = axis_test_db_query(fx->db, "SELECT count(*) FROM job WHERE state IN ('queued', 'running')");
-	status = run_check_database(fx, axis_test_db_get_url(fx->db), &out, &err);
+	status = run_check_database(fx, axis_test_db_get_url(fx->db), NULL, &out, &err);
 	g_assert_cmpint(status, ==, 0);
 	g_assert_nonnull(strstr(out, "axisd --check-database: read only; nothing was changed"));
 	g_assert_nonnull(strstr(out, "Orphaned jobs: none"));
@@ -2368,7 +2527,7 @@ test_check_database(Fixture *fx, gconstpointer data)
 		" direct_bytes, total_files, total_bytes, subdirs) SELECT r.id, 987654, 'Lost', 'Lost', 0, 0, 0, 0, 0 FROM r"
 		" RETURNING 1");
 	g_assert_cmpstr(after, ==, "1");
-	status = run_check_database(fx, axis_test_db_get_url(fx->db), &out, &err);
+	status = run_check_database(fx, axis_test_db_get_url(fx->db), NULL, &out, &err);
 	g_assert_cmpint(status, ==, 1);
 	g_assert_nonnull(strstr(out, "Rows that point at nothing: 1 finding\n  folder-without-parent: the folder \"Lost\""));
 	g_assert_nonnull(strstr(out, "Volume \"disk-away\": there is no directory at /nonexistent/made-up"));
@@ -2814,6 +2973,8 @@ main(int argc, char **argv)
 		fixture_setup, test_database_wait_stopped, fixture_teardown);
 	g_test_add("/daemon/setup/first-admin-from-secret", Fixture, NULL,
 		fixture_setup, test_first_admin_from_secret, fixture_teardown);
+	g_test_add("/daemon/setup/provider-keys-given", Fixture, NULL,
+		fixture_setup, test_provider_keys_given, fixture_teardown);
 	g_test_add("/daemon/setup/first-admin-refused", Fixture, NULL,
 		fixture_setup, test_first_admin_refused, fixture_teardown);
 	g_test_add("/daemon/probes-and-metrics", Fixture, NULL,

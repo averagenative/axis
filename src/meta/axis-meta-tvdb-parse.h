@@ -169,7 +169,8 @@ axis_meta_tvdb_parse_orders(
  * Returns: (transfer full) (nullable): its path, when it is a plain https
  *   address on %AXIS_META_TVDB_IMAGE_ORIGIN (no user, port, query or
  *   fragment) whose path passes axis_meta_image_ref_valid() and ends in
- *   ".jpg", ".jpeg", ".png" or ".webp"; %NULL for any other
+ *   ".jpg", ".jpeg", ".png" or ".webp"; %NULL for any other, and for
+ *   TheTVDB's placeholder of a missing image
  */
 gchar *
 axis_meta_tvdb_image_ref(const gchar *url);

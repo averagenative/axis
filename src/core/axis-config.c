@@ -37,6 +37,13 @@ struct _AxisConfig
 	gchar        *admin_username;	/* as given; checked when it is used */
 	gchar        *admin_password;	/* secret */
 	gchar        *metrics_token;	/* secret */
+	gchar        *tmdb_key;		/* secret, nullable */
+	gchar        *tmdb_key_origin;	/* what gave it ("AXIS_TMDB_KEY_FILE") */
+	gchar        *tvdb_key;		/* secret, nullable */
+	gchar        *tvdb_key_origin;
+	gchar        *tvdb_pin;		/* secret, nullable */
+	gchar        *tvdb_pin_origin;
+	gboolean      provider_secrets_ignored;	/* axis_config_ignore_provider_secrets() */
 	gchar        *outbound_bind;	/* canonical (an interface or an address), "" for none */
 	AxisOutboundScope outbound_scope;
 	guint         head_timeout;	/* seconds */
@@ -65,6 +72,7 @@ typedef struct
 	const gchar *env;
 	SetFunc      set;
 	gboolean     secret;	/* also read from the file <env>_FILE names */
+	gboolean     provider;	/* a details provider's key or PIN (axis_config_ignore_provider_secrets()) */
 } Setting;
 
 static gboolean set_host(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
@@ -89,6 +97,9 @@ static gboolean set_log_format(AxisConfig *cfg, const gchar *value, const gchar 
 static gboolean set_admin_username(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_admin_password(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_metrics_token(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
+static gboolean set_tmdb_key(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
+static gboolean set_tvdb_key(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
+static gboolean set_tvdb_pin(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_outbound_bind(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_outbound_scope(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_head_timeout(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
@@ -101,35 +112,38 @@ static gboolean set_max_per_address(AxisConfig *cfg, const gchar *value, const g
  * from here.  A secret may also come from the file that its variable's
  * _FILE form names. */
 static const Setting settings[] = {
-	{ "server",   "host",         "AXIS_LISTEN_HOST",        set_host,         FALSE },
-	{ "server",   "port",         "AXIS_LISTEN_PORT",        set_port,         FALSE },
-	{ "server",   "portal_listen_host", "AXIS_PORTAL_LISTEN_HOST", set_portal_host, FALSE },
-	{ "server",   "portal_listen_port", "AXIS_PORTAL_LISTEN_PORT", set_portal_port, FALSE },
-	{ "server",   "portal_peers", "AXIS_PORTAL_PEERS", set_portal_peers, FALSE },
-	{ "server",   "trusted_proxies", "AXIS_TRUSTED_PROXIES", set_trusted_proxies, FALSE },
-	{ "server",   "secure_cookies", "AXIS_SECURE_COOKIES",   set_secure_cookies, FALSE },
-	{ "server",   "head_timeout", "AXIS_HEAD_TIMEOUT",       set_head_timeout, FALSE },
-	{ "server",   "body_timeout", "AXIS_BODY_TIMEOUT",       set_body_timeout, FALSE },
-	{ "server",   "idle_timeout", "AXIS_IDLE_TIMEOUT",       set_idle_timeout, FALSE },
-	{ "server",   "max_connections", "AXIS_MAX_CONNECTIONS", set_max_connections, FALSE },
-	{ "server",   "max_connections_per_address", "AXIS_MAX_CONNECTIONS_PER_ADDRESS", set_max_per_address, FALSE },
-	{ "database", "url",         "AXIS_DATABASE_URL",       set_url,          TRUE  },
-	{ "database", "pool_size",    "AXIS_DATABASE_POOL_SIZE", set_pool_size,    FALSE },
-	{ "database", "wait",         "AXIS_DATABASE_WAIT",      set_database_wait, FALSE },
-	{ "database", "statement_timeout", "AXIS_DATABASE_STATEMENT_TIMEOUT", set_statement_timeout, FALSE },
-	{ "database", "lock_timeout", "AXIS_DATABASE_LOCK_TIMEOUT", set_lock_timeout, FALSE },
-	{ "database", "schema_check", "AXIS_DATABASE_SCHEMA_CHECK", set_schema_check, FALSE },
-	{ "log",      "level",        "AXIS_LOG_LEVEL",          set_level,        FALSE },
-	{ "log",      "format",       "AXIS_LOG_FORMAT",         set_log_format,   FALSE },
-	{ "jobs",     "concurrency",  "AXIS_JOBS_CONCURRENCY",   set_concurrency,  FALSE },
-	{ "jobs",     "grace_period", "AXIS_JOBS_GRACE_PERIOD",  set_grace_period, FALSE },
-	{ "workers",  "lease",        "AXIS_WORKER_LEASE",       set_worker_lease, FALSE },
-	{ "data",     "dir",          "AXIS_DATA_DIR",           set_data_dir,     FALSE },
-	{ "setup",    "admin_username", "AXIS_ADMIN_USERNAME",   set_admin_username, FALSE },
-	{ "setup",    "admin_password", "AXIS_ADMIN_PASSWORD",   set_admin_password, TRUE  },
-	{ "metrics",  "token",        "AXIS_METRICS_TOKEN",      set_metrics_token, TRUE  },
-	{ "outbound", "bind",         "AXIS_OUTBOUND_BIND",      set_outbound_bind, FALSE },
-	{ "outbound", "bind_scope",   "AXIS_OUTBOUND_BIND_SCOPE", set_outbound_scope, FALSE }
+	{ "server",   "host",         "AXIS_LISTEN_HOST",        set_host,         FALSE, FALSE },
+	{ "server",   "port",         "AXIS_LISTEN_PORT",        set_port,         FALSE, FALSE },
+	{ "server",   "portal_listen_host", "AXIS_PORTAL_LISTEN_HOST", set_portal_host, FALSE, FALSE },
+	{ "server",   "portal_listen_port", "AXIS_PORTAL_LISTEN_PORT", set_portal_port, FALSE, FALSE },
+	{ "server",   "portal_peers", "AXIS_PORTAL_PEERS", set_portal_peers, FALSE, FALSE },
+	{ "server",   "trusted_proxies", "AXIS_TRUSTED_PROXIES", set_trusted_proxies, FALSE, FALSE },
+	{ "server",   "secure_cookies", "AXIS_SECURE_COOKIES",   set_secure_cookies, FALSE, FALSE },
+	{ "server",   "head_timeout", "AXIS_HEAD_TIMEOUT",       set_head_timeout, FALSE, FALSE },
+	{ "server",   "body_timeout", "AXIS_BODY_TIMEOUT",       set_body_timeout, FALSE, FALSE },
+	{ "server",   "idle_timeout", "AXIS_IDLE_TIMEOUT",       set_idle_timeout, FALSE, FALSE },
+	{ "server",   "max_connections", "AXIS_MAX_CONNECTIONS", set_max_connections, FALSE, FALSE },
+	{ "server",   "max_connections_per_address", "AXIS_MAX_CONNECTIONS_PER_ADDRESS", set_max_per_address, FALSE, FALSE },
+	{ "database", "url",         "AXIS_DATABASE_URL",       set_url,          TRUE, FALSE },
+	{ "database", "pool_size",    "AXIS_DATABASE_POOL_SIZE", set_pool_size,    FALSE, FALSE },
+	{ "database", "wait",         "AXIS_DATABASE_WAIT",      set_database_wait, FALSE, FALSE },
+	{ "database", "statement_timeout", "AXIS_DATABASE_STATEMENT_TIMEOUT", set_statement_timeout, FALSE, FALSE },
+	{ "database", "lock_timeout", "AXIS_DATABASE_LOCK_TIMEOUT", set_lock_timeout, FALSE, FALSE },
+	{ "database", "schema_check", "AXIS_DATABASE_SCHEMA_CHECK", set_schema_check, FALSE, FALSE },
+	{ "log",      "level",        "AXIS_LOG_LEVEL",          set_level,        FALSE, FALSE },
+	{ "log",      "format",       "AXIS_LOG_FORMAT",         set_log_format,   FALSE, FALSE },
+	{ "jobs",     "concurrency",  "AXIS_JOBS_CONCURRENCY",   set_concurrency,  FALSE, FALSE },
+	{ "jobs",     "grace_period", "AXIS_JOBS_GRACE_PERIOD",  set_grace_period, FALSE, FALSE },
+	{ "workers",  "lease",        "AXIS_WORKER_LEASE",       set_worker_lease, FALSE, FALSE },
+	{ "data",     "dir",          "AXIS_DATA_DIR",           set_data_dir,     FALSE, FALSE },
+	{ "setup",    "admin_username", "AXIS_ADMIN_USERNAME",   set_admin_username, FALSE, FALSE },
+	{ "setup",    "admin_password", "AXIS_ADMIN_PASSWORD",   set_admin_password, TRUE, FALSE },
+	{ "metrics",  "token",        "AXIS_METRICS_TOKEN",      set_metrics_token, TRUE, FALSE },
+	{ "metadata", "tmdb_key",     "AXIS_TMDB_KEY",           set_tmdb_key,     TRUE, TRUE },
+	{ "metadata", "tvdb_key",     "AXIS_TVDB_KEY",           set_tvdb_key,     TRUE, TRUE },
+	{ "metadata", "tvdb_pin",     "AXIS_TVDB_PIN",           set_tvdb_pin,     TRUE, TRUE },
+	{ "outbound", "bind",         "AXIS_OUTBOUND_BIND",      set_outbound_bind, FALSE, FALSE },
+	{ "outbound", "bind_scope",   "AXIS_OUTBOUND_BIND_SCOPE", set_outbound_scope, FALSE, FALSE }
 };
 
 /* Frees a string that may hold a secret, wiping it first. */
@@ -188,6 +202,12 @@ config_clear(AxisConfig *self)
 	g_free(self->admin_username);
 	secret_free(self->admin_password);
 	secret_free(self->metrics_token);
+	secret_free(self->tmdb_key);
+	g_free(self->tmdb_key_origin);
+	secret_free(self->tvdb_key);
+	g_free(self->tvdb_key_origin);
+	secret_free(self->tvdb_pin);
+	g_free(self->tvdb_pin_origin);
 	g_free(self->outbound_bind);
 }
 
@@ -217,6 +237,12 @@ config_copy(const AxisConfig *self)
 	copy->admin_username = g_strdup(self->admin_username);
 	copy->admin_password = g_strdup(self->admin_password);
 	copy->metrics_token = g_strdup(self->metrics_token);
+	copy->tmdb_key = g_strdup(self->tmdb_key);
+	copy->tmdb_key_origin = g_strdup(self->tmdb_key_origin);
+	copy->tvdb_key = g_strdup(self->tvdb_key);
+	copy->tvdb_key_origin = g_strdup(self->tvdb_key_origin);
+	copy->tvdb_pin = g_strdup(self->tvdb_pin);
+	copy->tvdb_pin_origin = g_strdup(self->tvdb_pin_origin);
 	copy->outbound_bind = g_strdup(self->outbound_bind);
 
 	return copy;
@@ -861,6 +887,81 @@ set_metrics_token(
 	return TRUE;
 }
 
+/* A details provider's key or PIN (metadata.tmdb_key, metadata.tvdb_key,
+ * metadata.tvdb_pin): 1 to 255 printable ASCII characters with no space,
+ * which is what any of their keys is; the provider's own rule is applied
+ * when it is given to the settings (axis_settings_give()).  @label is where
+ * it came from, kept to say so on the pages.  The message states the rule,
+ * never the value.  Ignored, and not checked, by a configuration that does
+ * not use them (axis_config_ignore_provider_secrets()). */
+static gboolean
+set_provider_key(
+	AxisConfig   *cfg,
+	gchar       **key,
+	gchar       **origin,
+	const gchar  *what,
+	const gchar  *value,
+	const gchar  *label,
+	GError      **error
+){
+	const gchar *p;
+
+	if (cfg->provider_secrets_ignored)
+		return TRUE;
+	if (value == NULL || *value == '\0') {
+		secret_free(*key);
+		*key = NULL;
+		g_clear_pointer(origin, g_free);
+		return TRUE;
+	}
+	for (p = value; *p != '\0'; p++) {
+		if (*p <= ' ' || *p > '~')
+			break;
+	}
+	if (*p != '\0' || strlen(value) > 255) {
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG,
+			"%s: %s must be 1 to 255 printable ASCII characters with no space, as it is given", label, what);
+		return FALSE;
+	}
+	secret_free(*key);
+	*key = g_strdup(value);
+	g_free(*origin);
+	/* A key from the configuration file is named by its group and key. */
+	*origin = g_str_has_prefix(label, "AXIS_") ? g_strdup(label) :
+		g_strdup_printf("%s in the configuration file", label);
+	return TRUE;
+}
+
+static gboolean
+set_tmdb_key(
+	AxisConfig  *cfg,
+	const gchar *value,
+	const gchar *label,
+	GError     **error
+){
+	return set_provider_key(cfg, &cfg->tmdb_key, &cfg->tmdb_key_origin, "TMDb's key", value, label, error);
+}
+
+static gboolean
+set_tvdb_key(
+	AxisConfig  *cfg,
+	const gchar *value,
+	const gchar *label,
+	GError     **error
+){
+	return set_provider_key(cfg, &cfg->tvdb_key, &cfg->tvdb_key_origin, "TheTVDB's key", value, label, error);
+}
+
+static gboolean
+set_tvdb_pin(
+	AxisConfig  *cfg,
+	const gchar *value,
+	const gchar *label,
+	GError     **error
+){
+	return set_provider_key(cfg, &cfg->tvdb_pin, &cfg->tvdb_pin_origin, "TheTVDB's PIN", value, label, error);
+}
+
 /* An interface name or a local address (core/axis-outbound-parse.h); empty
  * for none.  Only the form is checked here: the interface may well not
  * exist yet (a VPN that comes up later), which is no reason not to start. */
@@ -932,6 +1033,119 @@ is_known_group(const gchar *group)
 	return FALSE;
 }
 
+/* Whether @name looks like one of Axis's group or key names (lower-case
+ * letters, digits and underscores, at most 40): only such a name is quoted
+ * in a message, since a piece of a value wrapped onto a line of its own can
+ * read as a key or a group. */
+static gboolean
+name_like(const gchar *name)
+{
+	const gchar *p;
+
+	if (name == NULL || !g_ascii_islower(*name) || strlen(name) > 40)
+		return FALSE;
+	for (p = name; *p != '\0'; p++) {
+		if (!g_ascii_islower(*p) && !g_ascii_isdigit(*p) && *p != '_')
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* " (in [group])" when @group is one of Axis's, else "". */
+static gchar *
+in_group(const gchar *group)
+{
+	return group != NULL && is_known_group(group) ? g_strdup_printf(" (in [%s])", group) : g_strdup("");
+}
+
+/*
+ * Why @data is not a key file as GLib reads one, in words that hold nothing
+ * of the file's lines: a line may be a piece of a key or a password, and
+ * GLib's own message quotes it.  The first line that cannot be read is named
+ * by its number, with its group when that is one of Axis's; failing that,
+ * the reason GLib's error code gives.
+ */
+static gchar *
+key_file_problem(
+	const gchar  *data,
+	const GError *local
+){
+	g_auto(GStrv) lines = g_strsplit(data, "\n", -1);
+	g_autofree gchar *group = NULL;
+	guint i;
+
+	for (i = 0; lines[i] != NULL; i++) {
+		const gchar *line = lines[i];
+		const gchar *why = NULL;
+		gsize n;
+
+		while (g_ascii_isspace(*line))
+			line++;
+		n = strlen(line);
+		while (n > 0 && g_ascii_isspace(line[n - 1]))
+			n--;
+		if (n == 0 || line[0] == '#')
+			continue;
+		if (line[0] == '[') {
+			if (line[n - 1] == ']') {
+				g_free(group);
+				group = g_strndup(line + 1, n - 2);
+				continue;
+			}
+			why = "starts a [group] that does not end with ]";
+		} else if (memchr(line, '=', n) == NULL) {
+			why = "is not a key = value pair, a [group] or a comment (is a value wrapped onto a line of its own?)";
+		} else if (line[0] == '=') {
+			why = "has no key before its =";
+		} else if (group == NULL) {
+			why = "comes before any [group]";
+		} else {
+			continue;
+		}
+		{
+			g_autofree gchar *where = in_group(group);
+
+			return g_strdup_printf("line %u%s %s", i + 1, where, why);
+		}
+	}
+	if (g_error_matches(local, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_UNKNOWN_ENCODING))
+		return g_strdup("it is not UTF-8 text");
+	if (g_error_matches(local, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_GROUP_NOT_FOUND))
+		return g_strdup("it does not start with a [group]");
+	return g_strdup("a line is not a key = value pair, a [group] or a comment, or a group's or a key's name holds a "
+		"character a name cannot");
+}
+
+/* The line of @data where @key of @group is, or 0. */
+static guint
+line_of_key(
+	const gchar *data,
+	const gchar *group,
+	const gchar *key
+){
+	g_auto(GStrv) lines = g_strsplit(data, "\n", -1);
+	g_autofree gchar *current = NULL;
+	guint i;
+
+	for (i = 0; lines[i] != NULL; i++) {
+		g_autofree gchar *line = g_strstrip(g_strdup(lines[i]));
+		gchar *equals;
+
+		if (line[0] == '[') {
+			g_free(current);
+			current = g_strndup(line + 1, strlen(line) > 1 ? strlen(line) - 2 : 0);
+			continue;
+		}
+		equals = strchr(line, '=');
+		if (equals == NULL || g_strcmp0(current, group) != 0)
+			continue;
+		*equals = '\0';
+		if (strcmp(g_strstrip(line), key) == 0)
+			return i + 1;
+	}
+	return 0;
+}
+
 gboolean
 axis_config_load_data(
 	AxisConfig   *self,
@@ -949,9 +1163,12 @@ axis_config_load_data(
 	g_return_val_if_fail(self != NULL, FALSE);
 	g_return_val_if_fail(data != NULL, FALSE);
 
+	/* GLib's messages quote the line or the value, which may be a secret:
+	 * they are never passed on (key_file_problem()). */
 	if (!g_key_file_load_from_data(keyfile, data, (gsize)-1, G_KEY_FILE_NONE, &local)) {
-		g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG,
-			"invalid configuration syntax: %s", local->message);
+		g_autofree gchar *problem = key_file_problem(data, local);
+
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG, "invalid configuration syntax: %s", problem);
 		return FALSE;
 	}
 
@@ -963,16 +1180,24 @@ axis_config_load_data(
 		gsize k;
 
 		if (!is_known_group(groups[g])) {
-			g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG,
-				"unknown group [%s]", groups[g]);
+			if (name_like(groups[g]))
+				g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG, "unknown group [%s]", groups[g]);
+			else
+				g_set_error_literal(error, AXIS_ERROR, AXIS_ERROR_CONFIG, "an unknown group, whose name is not "
+					"shown since it does not look like a group's name");
 			return FALSE;
 		}
 
 		keys = g_key_file_get_keys(keyfile, groups[g], &n_keys, NULL);
 		for (k = 0; k < n_keys; k++) {
 			if (!is_known_key(groups[g], keys[k])) {
-				g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG,
-					"unknown key '%s' in group [%s]", keys[k], groups[g]);
+				if (name_like(keys[k]))
+					g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG,
+						"unknown key '%s' in group [%s]", keys[k], groups[g]);
+				else
+					g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG, "an unknown key in group [%s] on line %u, whose "
+						"name is not shown since it does not look like a key's name (is a value wrapped onto a line "
+						"of its own?)", groups[g], line_of_key(data, groups[g], keys[k]));
 				return FALSE;
 			}
 		}
@@ -989,8 +1214,14 @@ axis_config_load_data(
 
 		value = g_key_file_get_string(keyfile, settings[i].group, settings[i].key, &local);
 		if (value == NULL) {
-			g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG,
-				"%s.%s: %s", settings[i].group, settings[i].key, local->message);
+			/* GLib's message quotes the value: the reason only. */
+			g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG, "%s.%s on line %u: %s", settings[i].group,
+				settings[i].key, line_of_key(data, settings[i].group, settings[i].key),
+				g_error_matches(local, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_UNKNOWN_ENCODING) ?
+				"its value is not UTF-8 text" :
+				g_error_matches(local, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_INVALID_VALUE) ?
+				"its value has a backslash that starts none of the escapes \\s, \\n, \\t, \\r and \\\\" :
+				"its value cannot be read");
 			return FALSE;
 		}
 
@@ -1062,6 +1293,17 @@ read_secret_file(
 		g_free(contents);
 		return NULL;
 	}
+	/* Text only: what follows a NUL would be cut off unseen (a value saved
+	 * as UTF-16 reads as its first character), and a value that is not
+	 * UTF-8 is not the one that was meant. */
+	if (memchr(contents, '\0', length) != NULL || !g_utf8_validate(contents, (gssize)length, NULL)) {
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG, "%s '%s' %s: it should hold the value as plain text "
+			"(UTF-8 or ASCII)", variable, path, memchr(contents, '\0', length) != NULL ? "holds a NUL byte" :
+			"is not UTF-8 text");
+		memset(contents, 0, length);
+		g_free(contents);
+		return NULL;
+	}
 
 	g_strstrip(contents);
 	if (*contents == '\0') {
@@ -1104,7 +1346,7 @@ axis_config_apply_environment(
 		gchar *contents;
 		gboolean ok;
 
-		if (!settings[i].secret)
+		if (!settings[i].secret || (settings[i].provider && staged->provider_secrets_ignored))
 			continue;
 		file_variable = g_strconcat(settings[i].env, "_FILE", NULL);
 		path = g_environ_getenv(envp, file_variable);
@@ -1333,6 +1575,54 @@ axis_config_get_outbound_scope(AxisConfig *self)
 {
 	g_return_val_if_fail(self != NULL, AXIS_OUTBOUND_SCOPE_INTERNET);
 	return self->outbound_scope;
+}
+
+const gchar *
+axis_config_get_provider_key(
+	AxisConfig   *self,
+	const gchar  *provider,
+	const gchar **origin
+){
+	const gchar *key = NULL;
+	const gchar *from = NULL;
+
+	g_return_val_if_fail(self != NULL && provider != NULL, NULL);
+
+	if (strcmp(provider, "tmdb") == 0) {
+		key = self->tmdb_key;
+		from = self->tmdb_key_origin;
+	} else if (strcmp(provider, "tvdb") == 0) {
+		key = self->tvdb_key;
+		from = self->tvdb_key_origin;
+	} else if (strcmp(provider, "tvdb-pin") == 0) {
+		key = self->tvdb_pin;
+		from = self->tvdb_pin_origin;
+	}
+	if (origin != NULL)
+		*origin = key != NULL ? from : NULL;
+	return key;
+}
+
+void
+axis_config_forget_provider_keys(AxisConfig *self)
+{
+	g_return_if_fail(self != NULL);
+
+	secret_free(self->tmdb_key);
+	self->tmdb_key = NULL;
+	secret_free(self->tvdb_key);
+	self->tvdb_key = NULL;
+	secret_free(self->tvdb_pin);
+	self->tvdb_pin = NULL;
+}
+
+void
+axis_config_ignore_provider_secrets(AxisConfig *self)
+{
+	g_return_if_fail(self != NULL);
+
+	self->provider_secrets_ignored = TRUE;
+	axis_config_forget_provider_keys(self);
 }
 
 void

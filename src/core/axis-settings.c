@@ -31,6 +31,10 @@ typedef struct
 	Value                 *stored;		/* (cache lock) %NULL: not stored */
 	Value                 *effective;	/* (cache lock) restart settings */
 	gboolean               stored_invalid;	/* (cache lock) a row exists we cannot use */
+	/* A secret given from outside the database (axis_settings_give()): it
+	 * wins over @stored, which stays stored but unused. */
+	Value                 *given;		/* (cache lock) %NULL: none */
+	gchar                 *given_by;	/* (cache lock) what gave it, never the value */
 } Entry;
 
 typedef struct
@@ -726,6 +730,10 @@ entry_free(gpointer data)
 	value_free(entry->def);
 	value_free(entry->stored);
 	value_free(entry->effective);
+	if (entry->given != NULL && entry->given->s != NULL)
+		memset(entry->given->s, 0, strlen(entry->given->s));
+	value_free(entry->given);
+	g_free(entry->given_by);
 	g_free(entry);
 }
 
@@ -978,6 +986,8 @@ entry_current(const Entry *entry)
 static const Value *
 entry_in_effect(const Entry *entry)
 {
+	if (entry->given != NULL)
+		return entry->given;
 	if (entry->info->flags & AXIS_SETTING_RESTART)
 		return entry->effective;
 
@@ -1240,6 +1250,65 @@ axis_settings_is_set(
 }
 
 gboolean
+axis_settings_give(
+	AxisSettings  *self,
+	const gchar   *key,
+	const gchar   *text,
+	const gchar   *origin,
+	GError       **error
+){
+	g_autofree gchar *reason = NULL;
+	Entry *entry;
+	Value *value;
+
+	g_return_val_if_fail(self != NULL && text != NULL && origin != NULL, FALSE);
+
+	entry = key != NULL ? g_hash_table_lookup(self->entries, key) : NULL;
+	if (entry == NULL || !(entry->info->flags & AXIS_SETTING_SECRET)) {
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_SETTING, "%s: %s is not a secret setting that can be given",
+			origin, key != NULL ? key : "(null)");
+		return FALSE;
+	}
+	/* Checked as a write is; the reason never holds the value. */
+	value = value_parse(entry->info, text, &reason);
+	if (value == NULL) {
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_SETTING, "%s: the %s it gives %s", origin, entry->info->label,
+			reason);
+		return FALSE;
+	}
+	g_mutex_lock(&self->write_lock);
+	g_rw_lock_writer_lock(&self->cache_lock);
+	if (entry->given != NULL && entry->given->s != NULL)
+		memset(entry->given->s, 0, strlen(entry->given->s));
+	value_free(entry->given);
+	entry->given = value;
+	g_free(entry->given_by);
+	entry->given_by = g_strdup(origin);
+	g_rw_lock_writer_unlock(&self->cache_lock);
+	g_mutex_unlock(&self->write_lock);
+	return TRUE;
+}
+
+gchar *
+axis_settings_given_by(
+	AxisSettings *self,
+	const gchar  *key
+){
+	Entry *entry;
+	gchar *result;
+
+	g_return_val_if_fail(self != NULL, NULL);
+
+	entry = key != NULL ? g_hash_table_lookup(self->entries, key) : NULL;
+	if (entry == NULL)
+		return NULL;
+	g_rw_lock_reader_lock(&self->cache_lock);
+	result = g_strdup(entry->given_by);
+	g_rw_lock_reader_unlock(&self->cache_lock);
+	return result;
+}
+
+gboolean
 axis_settings_restart_pending(
 	AxisSettings *self,
 	const gchar  *key
@@ -1437,6 +1506,16 @@ axis_settings_check(
 		return FALSE;
 	}
 
+	g_rw_lock_reader_lock(&self->cache_lock);
+	if (entry->given_by != NULL)
+		reason = g_strdup_printf("is given by %s, so it cannot be changed here: change it there and restart Axis",
+			entry->given_by);
+	g_rw_lock_reader_unlock(&self->cache_lock);
+	if (reason != NULL) {
+		if (problem != NULL)
+			*problem = problem_new(key, entry->info->label, reason);
+		return FALSE;
+	}
 	value = value_parse(entry->info, text, &reason);
 	if (value == NULL) {
 		if (problem != NULL)
@@ -1527,6 +1606,16 @@ axis_settings_set_many(
 			continue;
 		}
 
+		/* A value given from outside is changed where it was given. */
+		g_rw_lock_reader_lock(&self->cache_lock);
+		if (entries[i]->given_by != NULL)
+			reason = g_strdup_printf("is given by %s, so it cannot be changed here: change it there and restart "
+				"Axis", entries[i]->given_by);
+		g_rw_lock_reader_unlock(&self->cache_lock);
+		if (reason != NULL) {
+			g_ptr_array_add(found, problem_new(changes[i].key, entries[i]->info->label, reason));
+			continue;
+		}
 		values[i] = value_parse(entries[i]->info, changes[i].text, &reason);
 		if (values[i] == NULL)
 			g_ptr_array_add(found, problem_new(changes[i].key, entries[i]->info->label, reason));

@@ -20,7 +20,8 @@
 #    those;
 #  - an IMDb identifier (tt and seven or eight digits), or a TMDb or TheTVDB
 #    identifier where a name or an address says what it is ({tmdb-N},
-#    [tvdbid-N], "tmdbId": N, /3/movie/N, ...), that is not made up
+#    [tvdbid-N], "tmdbId": N, /3/movie/N, TheTVDB's /v4/series/N, its image
+#    paths /banners/episodes/N/ and the like, "series-N"), that is not made up
 #    (made_up.made_up_imdb(), made_up.made_up_provider_id());
 #  - a host name, in an address or bare, that is neither reserved for
 #    examples (example.org, .example, .invalid, .test, ...) nor one of the
@@ -273,6 +274,11 @@ def self_test():
         ("https://www.imdb.com/title/tt0600001/", False),
         ("https://www.imdb.com/title/tt" + "0118" + "276/", True),
         ("Hearth (1995) {tmdb-6001}", False),
+        ("\"image\": \"/banners/episodes/81012/81012001.jpg\", \"id\": \"series-81011\"", False),
+        ("\"image\": \"/banners/episodes/" + "73" + "244/1.jpg\"", True),
+        ("\"objectID\": \"series-" + "73" + "244\"", True),
+        ("GET /v4/series/" + "73" + "244/extended", True),
+        ("/banners/posters/" + "73" + "244-1.jpg", True),
         ("Something (1995) {tmdb-" + "94" + "9}", True),
         ("https://api.newsowl.example/api", False),
         ("https://" + dotted("api", "someindexer", "ws") + "/api", True),

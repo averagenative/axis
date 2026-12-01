@@ -476,6 +476,24 @@ axis_meta_provider_find(
 	return entry != NULL ? entry->info : NULL;
 }
 
+/* Whether @entry's key is set: stored on the Settings page, or given by the
+ * environment (axis_settings_give()). */
+static gboolean
+key_in_use(
+	AxisMeta                    *self,
+	const AxisMetaProviderEntry *entry
+){
+	g_autofree gchar *given = NULL;
+
+	if (self->settings == NULL || entry->key_setting == NULL ||
+	    axis_settings_lookup(self->settings, entry->key_setting, NULL) == NULL)
+		return FALSE;
+	if (axis_settings_is_set(self->settings, entry->key_setting))
+		return TRUE;
+	given = axis_settings_given_by(self->settings, entry->key_setting);
+	return given != NULL;
+}
+
 void
 axis_meta_provider_status(
 	AxisMeta               *self,
@@ -490,9 +508,12 @@ axis_meta_provider_status(
 	entry = g_ptr_array_index(self->providers, index);
 	status->info = entry->info;
 	status->needs_key = entry->key_setting != NULL;
-	status->key_set = status->needs_key && self->settings != NULL &&
-		axis_settings_lookup(self->settings, entry->key_setting, NULL) != NULL &&
-		axis_settings_is_set(self->settings, entry->key_setting);
+	status->key_set = status->needs_key && key_in_use(self, entry);
+	if (status->key_set)
+		status->key_given_by = axis_settings_given_by(self->settings, entry->key_setting);
+	if (self->settings != NULL && entry->pin_setting != NULL &&
+	    axis_settings_lookup(self->settings, entry->pin_setting, NULL) != NULL)
+		status->pin_given_by = axis_settings_given_by(self->settings, entry->pin_setting);
 	if (self->settings != NULL && axis_settings_lookup(self->settings, entry->rate_setting, NULL) != NULL)
 		axis_meta_limiter_set_rate(entry->limiter, axis_settings_get_decimal(self->settings, entry->rate_setting),
 			entry->info->burst);
@@ -507,6 +528,8 @@ axis_meta_provider_status_clear(AxisMetaProviderStatus *status)
 		return;
 	axis_meta_limit_status_clear(&status->limit);
 	g_clear_pointer(&status->test_text, g_free);
+	g_clear_pointer(&status->key_given_by, g_free);
+	g_clear_pointer(&status->pin_given_by, g_free);
 }
 
 gboolean
@@ -522,8 +545,7 @@ axis_meta_provider_offered(
 		return FALSE;
 	if (!info->secondary || entry->key_setting == NULL)
 		return TRUE;
-	return self->settings != NULL && axis_settings_lookup(self->settings, entry->key_setting, NULL) != NULL &&
-		axis_settings_is_set(self->settings, entry->key_setting);
+	return key_in_use(self, entry);
 }
 
 void

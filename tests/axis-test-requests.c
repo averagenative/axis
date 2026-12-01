@@ -157,6 +157,17 @@ axis_test_requests_new(void)
 }
 
 void
+axis_test_requests_add_tvdb(AxisTestRequests *r)
+{
+	g_autoptr(GError) error = NULL;
+
+	g_assert_null(r->tvdb);
+	r->tvdb = axis_test_tvdb_new();
+	g_assert_true(axis_meta_add_provider(r->meta, axis_test_tvdb_info(r->tvdb), &error));
+	g_assert_no_error(error);
+}
+
+void
 axis_test_requests_declare(AxisTestRequests *r)
 {
 	g_autoptr(GError) error = NULL;
@@ -223,6 +234,7 @@ axis_test_requests_free(AxisTestRequests *r)
 	axis_meta_unref(r->meta);
 	axis_quality_store_unref(r->quality);
 	axis_test_meta_fixture_free(r->fa);
+	axis_test_tvdb_free(r->tvdb);
 	axis_settings_unref(r->settings);
 	axis_data_dir_unref(r->data);
 	g_free(r->disk);

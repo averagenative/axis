@@ -686,6 +686,108 @@ test_tvdb_key_refused(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_test_plex_n_requests(fx->tvdb), ==, 1);
 }
 
+/*
+ * tvdb-keys-and-default-source: a key the environment gives is used, the
+ * page names what gives it and never the key, and a refusal of it says to
+ * give another there; no page, log line or request line holds it.
+ */
+static void
+test_tvdb_key_given(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisTestReply page;
+	AxisTestReply reply;
+
+	g_assert_true(axis_settings_give(fx->settings, AXIS_META_TVDB_SETTING_KEY, TVDB_KEY, "AXIS_TVDB_KEY_FILE",
+		&error));
+	g_assert_no_error(error);
+	page = get_as(fx, fx->admin, "/metadata");
+	assert_contains(page.body, "TheTVDB&#39;s key is given by AXIS_TVDB_KEY_FILE, outside Axis, and wins over one stored "
+		"in Settings.");
+	assert_contains(page.body, "Test TheTVDB key");
+	assert_lacks(page.body, TVDB_KEY);
+	axis_test_reply_clear(&page);
+	page = get_as(fx, fx->admin, "/admin/settings");
+	assert_contains(page.body, "Given by AXIS_TVDB_KEY_FILE");
+	assert_lacks(page.body, "name=\"" AXIS_META_TVDB_SETTING_KEY "\"");
+	assert_lacks(page.body, TVDB_KEY);
+	axis_test_reply_clear(&page);
+
+	/* The test uses it. */
+	reply = post_test_key(fx);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	page = get_as(fx, fx->admin, "/metadata");
+	assert_contains(page.body, "TheTVDB accepted the key");
+	axis_test_reply_clear(&page);
+
+	/* Refused, the page says where to give another. */
+	axis_test_tvdb_refuse(fx->tvdb_stand, TRUE);
+	reply = post_test_key(fx);
+	axis_test_reply_clear(&reply);
+	page = get_as(fx, fx->admin, "/metadata");
+	assert_contains(page.body, "TheTVDB refused the key AXIS_TVDB_KEY_FILE gives, so nothing is sent to it. Give "
+		"another key there and restart Axis");
+	assert_lacks(page.body, TVDB_KEY);
+	axis_test_reply_clear(&page);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_DEBUG | G_LOG_LEVEL_INFO | G_LOG_LEVEL_MESSAGE |
+		G_LOG_LEVEL_WARNING | G_LOG_LEVEL_CRITICAL, "*" TVDB_KEY "*"), ==, 0);
+	{
+		g_autoptr(GPtrArray) requests = axis_test_plex_requests(fx->tvdb);
+		guint i;
+
+		for (i = 0; i < requests->len; i++) {
+			const gchar *text = g_ptr_array_index(requests, i);
+			const gchar *end = strchr(text, '\n');
+			g_autofree gchar *line = g_strndup(text, end != NULL ? (gsize)(end - text) : strlen(text));
+
+			g_assert_null(strstr(line, TVDB_KEY));
+		}
+	}
+}
+
+#define TVDB_PIN_GIVEN "MADEUPPINWEBMETA0"
+
+/*
+ * tvdb-keys-and-default-source: TheTVDB's PIN given by the environment, as
+ * a key is: the page names what gives it, never the PIN, and a refusal says
+ * to give another there; the Settings page has no field for it.
+ */
+static void
+test_tvdb_pin_given(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisTestReply page;
+	AxisTestReply reply;
+
+	g_assert_true(axis_settings_set(fx->settings, AXIS_META_TVDB_SETTING_KEY, TVDB_KEY, &error));
+	g_assert_true(axis_settings_give(fx->settings, AXIS_META_TVDB_SETTING_PIN, TVDB_PIN_GIVEN, "AXIS_TVDB_PIN_FILE",
+		&error));
+	g_assert_no_error(error);
+	page = get_as(fx, fx->admin, "/metadata");
+	assert_contains(page.body, "TheTVDB&#39;s PIN is given by AXIS_TVDB_PIN_FILE, outside Axis, and wins over one stored "
+		"in Settings.");
+	assert_lacks(page.body, TVDB_PIN_GIVEN);
+	axis_test_reply_clear(&page);
+	page = get_as(fx, fx->admin, "/admin/settings");
+	assert_contains(page.body, "Given by AXIS_TVDB_PIN_FILE");
+	assert_lacks(page.body, "name=\"" AXIS_META_TVDB_SETTING_PIN "\"");
+	assert_lacks(page.body, TVDB_PIN_GIVEN);
+	axis_test_reply_clear(&page);
+
+	/* Refused: the key is changed in Settings, the PIN where it is given. */
+	axis_test_tvdb_refuse(fx->tvdb_stand, TRUE);
+	reply = post_test_key(fx);
+	axis_test_reply_clear(&reply);
+	page = get_as(fx, fx->admin, "/metadata");
+	assert_contains(page.body, "TheTVDB refused this key, so nothing is sent to it. Change the key in Settings, or "
+		"give another PIN by AXIS_TVDB_PIN_FILE and restart Axis, to try again.");
+	assert_lacks(page.body, TVDB_PIN_GIVEN);
+	axis_test_reply_clear(&page);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_DEBUG | G_LOG_LEVEL_INFO | G_LOG_LEVEL_MESSAGE |
+		G_LOG_LEVEL_WARNING | G_LOG_LEVEL_CRITICAL, "*" TVDB_PIN_GIVEN "*"), ==, 0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -702,5 +804,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web-meta/tvdb/without-key", Fixture, with_tvdb, test_tvdb_without_key);
 	AXIS_TEST_ADD_DB_CASE("/web-meta/tvdb/test-key", Fixture, with_tvdb, test_tvdb_test_key);
 	AXIS_TEST_ADD_DB_CASE("/web-meta/tvdb/key-refused", Fixture, with_tvdb, test_tvdb_key_refused);
+	AXIS_TEST_ADD_DB_CASE("/web-meta/tvdb/key-given", Fixture, with_tvdb, test_tvdb_key_given);
+	AXIS_TEST_ADD_DB_CASE("/web-meta/tvdb/pin-given", Fixture, with_tvdb, test_tvdb_pin_given);
 	return g_test_run();
 }

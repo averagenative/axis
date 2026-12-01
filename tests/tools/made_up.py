@@ -72,14 +72,21 @@ def made_up_imdb(digits):
 
 # TMDb and TheTVDB identifiers where a name or an address says what they
 # are: {tmdb-12345}, [tvdbid-77], tmdbid=42, "tmdbId": 4321, tvdb_id = 7,
-# TvdbId:56789, themoviedb.org/movie/12345, /3/tv/4321, thetvdb.com/...id=.
+# TvdbId:56789, themoviedb.org/movie/12345, /3/tv/4321, thetvdb.com/...id=;
+# and TheTVDB's own forms without its host: an API path (/v4/series/81011),
+# an image path (/banners/episodes/81011/..., /banners/v4/series/81011/...,
+# /banners/posters/81011-1.jpg) and a search result's "series-81011".
 PROVIDER_ID = re.compile(
     r"(?:\{(?:tmdb|tvdb)-0*(\d+)\}"
     r"|\[(?:tmdb|tvdb)id-0*(\d+)\]"
     r"|\b(?:tmdb|tvdb)[_ ]?id\b[\"']?\s*(?:[:=]|==)\s*\"?(\d+)"
     r"|themoviedb\.org/(?:movie|tv)/(\d+)"
     r"|/3/(?:movie|tv)/(\d+)"
-    r"|thetvdb\.com/\S*?(?:id=|series/)(\d+))", re.I)
+    r"|thetvdb\.com/\S*?(?:id=|series/)(\d+)"
+    r"|/v4/series/(\d+)"
+    r"|/banners/(?:v4/)?(?:series|episodes)/(\d+)"
+    r"|/banners/(?:posters|graphical|fanart|seasons)/(\d+)-"
+    r"|\"series-(\d+)\")", re.I)
 
 # The made-up TMDb and TheTVDB identifiers the tests use beside their
 # made-up titles (each number is some real title's identifier too: what
