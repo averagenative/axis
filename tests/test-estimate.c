@@ -206,6 +206,18 @@ test_each_reason(void)
 	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_PINNED);
 	case_clear(&c);
 
+	/* A DVD title whose frames repeat a timestamp at a join: after pinned,
+	 * before anything the probe says (dvd-disc-folders). */
+	case_film(&c);
+	c.file.index.equal_dts = 3;
+	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_REPEATED_TIMESTAMPS);
+	c.file.index.pinned = TRUE;
+	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_PINNED);
+	c.file.index.pinned = FALSE;
+	c.file.info = NULL;
+	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_REPEATED_TIMESTAMPS);
+	case_clear(&c);
+
 	case_film(&c);
 	c.file.info = NULL;
 	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_NOT_PROBED);

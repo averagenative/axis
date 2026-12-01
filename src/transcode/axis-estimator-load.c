@@ -182,7 +182,8 @@ axis_estimator_read_row(
 	idx->counted = bool_at(result, row, 16);
 	idx->rel_path = chunk(rows, axis_db_result_get_text(result, row, 17));
 	idx->unit = chunk(rows, axis_db_result_get_text(result, row, 18));
-	idx->unit_files = (guint)CLAMP(int_at(result, row, 54, 0), 0, G_MAXINT32);
+	idx->equal_dts = (guint)CLAMP(int_at(result, row, 54, 0), 0, G_MAXINT32);
+	idx->unit_files = (guint)CLAMP(int_at(result, row, 55, 0), 0, G_MAXINT32);
 
 	if (bool_at(result, row, 19)) {
 		AxisMediaInfo *info = axis_media_info_new();

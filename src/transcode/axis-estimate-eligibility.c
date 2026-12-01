@@ -30,6 +30,10 @@ static const struct
 	{ "pinned", "Pinned",
 	  "It has more than one hard link, or is under a downloads folder: converting it would change what the other "
 	  "link, or the download, sees." },
+	{ "repeated_timestamps", "Repeated timestamps from a DVD",
+	  "Axis assembled it from a DVD title, and where the disc's pieces were joined some of its frames have the "
+	  "same timestamp as the frame before. A conversion's check refuses such a file, so Axis cannot convert it "
+	  "yet." },
 	{ "not_probed", "File not read yet",
 	  "Nothing is known yet of what is inside it. It is probed by itself; until then it is not converted." },
 	{ "probe_failed", "File could not be read",
@@ -77,10 +81,10 @@ static const struct
 };
 
 static const gchar *const reason_ids[AXIS_ESTIMATE_N_REASONS] = {
-	"not_applicable", "not_present", "pinned", "not_probed", "probe_failed", "probe_stale", "hdr_uncertain",
-	"dolby_vision", "hdr10plus", "hdr_to_sdr", "interlaced", "field_order_unknown", "layout", "codec_unknown",
-	"lossy_source", "facts_missing", "facts_inconsistent", "better_codec", "already_efficient", "album",
-	"would_not_shrink", "offline", NULL
+	"not_applicable", "not_present", "pinned", "repeated_timestamps", "not_probed", "probe_failed", "probe_stale",
+	"hdr_uncertain", "dolby_vision", "hdr10plus", "hdr_to_sdr", "interlaced", "field_order_unknown", "layout",
+	"codec_unknown", "lossy_source", "facts_missing", "facts_inconsistent", "better_codec", "already_efficient",
+	"album", "would_not_shrink", "offline", NULL
 };
 
 const gchar *
@@ -261,6 +265,11 @@ index_reason(
 		return AXIS_ESTIMATE_NOT_PRESENT;
 	if (idx->pinned || idx->nlink != 1)
 		return AXIS_ESTIMATE_PINNED;
+	/* A DVD title whose decode at its import said that frames repeat a
+	 * timestamp: a conversion's check 5 allows none, so the encode would be
+	 * spent on a file that fails it (dvd-disc-folders). */
+	if (idx->equal_dts > 0)
+		return AXIS_ESTIMATE_REPEATED_TIMESTAMPS;
 	if (info == NULL)
 		return AXIS_ESTIMATE_NOT_PROBED;
 	if (g_strcmp0(info->status, "ok") != 0)

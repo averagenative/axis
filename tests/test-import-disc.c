@@ -51,6 +51,7 @@
 #include "import/axis-import-disc.h"
 #include "import/axis-import-private.h"
 #include "indexer/axis-indexer.h"
+#include "library/axis-analysis.h"
 #include "library/axis-library-kind.h"
 #include "meta/axis-meta.h"
 #include "modules/movies/axis-movies.h"
@@ -58,6 +59,9 @@
 #include "quality/axis-quality-store.h"
 #include "storage/axis-file-check.h"
 #include "transcode/axis-conversion.h"
+#include "transcode/axis-conversion-run.h"
+#include "transcode/axis-estimator.h"
+#include "transcode/axis-profile-store.h"
 #include "web/axis-secret.h"
 
 #define PASSWORD AXIS_TEST_DOWNLOAD_PASSWORD
@@ -164,6 +168,11 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	/* (Where the checks of an assembled title are made: on this server by
 	 * default.) */
 	g_assert_true(axis_settings_add_table(fx->settings, AXIS_CONVERSION_MODULE_ID, axis_conversions_get_setting_table(),
+		&error));
+	/* (A conversion run of the films, made by a test: left_out().) */
+	g_assert_true(axis_settings_add_table(fx->settings, AXIS_ESTIMATE_MODULE_ID, axis_estimator_get_setting_table(),
+		&error));
+	g_assert_true(axis_settings_add_table(fx->settings, AXIS_ANALYSIS_MODULE_ID, axis_analysis_get_setting_table(),
 		&error));
 	g_assert_true(axis_settings_load(fx->settings, fx->t->pool, &error));
 	g_assert_true(axis_settings_set(fx->settings, "metadata.fixture_key", AXIS_TEST_META_KEY, &error));
@@ -1294,6 +1303,44 @@ decode_said(
 	g_strstrip(run->said);
 }
 
+/*
+ * The imported film's library file, once its download is gone (a scan would
+ * find it alone, not pinned by the download's link), and why a conversion
+ * run of the films, its list made as its job makes it, leaves it out (""
+ * when it lists it).
+ */
+static const gchar *
+left_out(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+	AxisEstimator *estimator;
+	AxisConversions *conv;
+	AxisConversionRuns *runs;
+	const gchar *file = q(fx, "SELECT file_id FROM movie_file");
+	gint64 revision;
+	gint64 id = 0;
+
+	g_assert_nonnull(file);
+	q(fx, "UPDATE library_file SET nlink = 1, pinned = false, pinned_links = false WHERE id = %s", file);
+	g_assert_true(axis_profile_store_sync_builtins(fx->t->pool, NULL, &error));
+	g_assert_no_error(error);
+	revision = g_ascii_strtoll(q(fx, "SELECT current_revision_id FROM conversion_profile WHERE slug = 'space_saver'"),
+		NULL, 10);
+	estimator = axis_estimator_new(fx->t->pool, fx->t->storage, fx->settings);
+	conv = axis_conversions_new(fx->t->pool, fx->settings, fx->t->storage, fx->probe, estimator);
+	runs = axis_conversion_runs_new(conv);
+	g_assert_true(axis_conversion_runs_create(runs, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, revision, "root", &id,
+		&error));
+	g_assert_no_error(error);
+	g_assert_true(axis_conversion_runs_build_list(runs, id, NULL, &error));
+	g_assert_no_error(error);
+	axis_conversion_runs_unref(runs);
+	axis_conversions_unref(conv);
+	axis_estimator_unref(estimator);
+	return q(fx, "SELECT coalesce((SELECT reason FROM conversion_run_excluded WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %s), '')", id, file);
+}
+
 /* What a worker would do with the title handed out for @row: the title
  * assembled into the work area under the job's name, measured, and the
  * result reported through the worker API's hook; dishonestly, by @way. */
@@ -1542,6 +1589,11 @@ test_decode_equal_timestamps(Fixture *fx, gconstpointer data)
 		G_GINT64_FORMAT " AND c->>'n' = '3'", row), "ffmpeg said 3 times that a decoded frame has the same timestamp "
 		"as the one before it, which happens where two pieces of a title are joined; up to 64 times are allowed.");
 	g_assert_cmpstr(q(fx, "SELECT count(*) FROM movie_file"), ==, "1");
+	/* The count goes with the library file the import placed, and a
+	 * conversion run leaves that file out with its reason: a conversion's
+	 * check 5 allows no such frame. */
+	g_assert_cmpstr(q(fx, "SELECT equal_dts FROM library_file f JOIN movie_file m ON m.file_id = f.id"), ==, "3");
+	g_assert_cmpstr(left_out(fx), ==, "repeated_timestamps");
 }
 
 /* A made-up disc whose clock starts again between its two cells, assembled
@@ -1576,6 +1628,17 @@ test_assemble_here_clock_restart(Fixture *fx, gconstpointer data)
 	g_test_message("check 3: %s", three);
 	assert_contains(three, "decode from start to end without an error");
 	g_assert_cmpstr(q(fx, "SELECT count(*) FROM movie_file"), ==, "1");
+	/* The image's ffmpeg and Fedora's (7.1 and 8.1) say so at this join:
+	 * an ffmpeg that does not has changed how it joins clocks, and the
+	 * allowance is to be looked at again. */
+	assert_contains(three, "that a decoded frame has the same timestamp as the one before it");
+	/* End to end: the count is the library file's, and a conversion run
+	 * leaves the file out with its reason. */
+	g_assert_cmpstr(q(fx, "SELECT (equal_dts > 0)::text FROM library_file f JOIN movie_file m ON m.file_id = f.id"), ==,
+		"true");
+	g_assert_cmpstr(q(fx, "SELECT equal_dts::text FROM library_file f JOIN movie_file m ON m.file_id = f.id"), ==,
+		q(fx, "SELECT evidence->'decode'->>'equal_dts' FROM import_disc_title WHERE id = %" G_GINT64_FORMAT, row));
+	g_assert_cmpstr(left_out(fx), ==, "repeated_timestamps");
 }
 
 /* Dismissing an import stops its title: the job is cancelled, the title

@@ -285,6 +285,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		idx->size = MAX(number(&in), 0);
 		idx->nlink = byte(&in) % 8 == 0 ? 2 : 1;
 		idx->pinned = byte(&in) % 8 == 0;
+		idx->equal_dts = byte(&in) % 16 == 0 ? 1 + byte(&in) % 64 : 0;
 		idx->changed = byte(&in) % 8 == 0;
 		idx->volume_usable = byte(&in) % 4 != 0;
 		idx->unit = byte(&in) % 4 == 0 ? NULL : "Artist/Album";

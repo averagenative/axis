@@ -26,8 +26,9 @@ axis_estimate_rows_new(void);
  * and media_info m (AXIS_ESTIMATE_SQL_FROM).  "counted" is the Analysis'
  * hard-link rule (axis-analysis-refresh.c): of the present paths of one
  * volume and inode with more than one link, the lowest id outside a
- * downloads root counts the bytes, else the lowest.  The last column is how
- * many present audio files the file's album unit has (AXIS_ESTIMATE_SQL_UNIT).
+ * downloads root counts the bytes, else the lowest.  The last column of the
+ * base (54) is library_file.equal_dts; the one after it (55) is how many
+ * present audio files the file's album unit has (AXIS_ESTIMATE_SQL_UNIT).
  */
 #define AXIS_ESTIMATE_SQL_COLUMNS AXIS_ESTIMATE_SQL_COLUMNS_BASE ", " AXIS_ESTIMATE_SQL_UNIT_FILES
 
@@ -44,7 +45,7 @@ axis_estimate_rows_new(void);
 	" m.video_streams, m.audio_streams, m.subtitle_streams, m.video_codec, m.width, m.height, m.resolution_class," \
 	" m.bit_depth, m.frame_rate, m.hdr_format, m.hdr_uncertain, m.bits_per_pixel, m.interlaced, m.audio_codec," \
 	" m.audio_channels, m.audio_sample_rate, m.audio_bit_depth, m.audio_lossless, m.has_embedded_art," \
-	" m.art_width, m.art_height"
+	" m.art_width, m.art_height, f.equal_dts"
 
 /*
  * How many present audio files the file's album unit has (0 for a file

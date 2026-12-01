@@ -966,6 +966,7 @@ column	library_file.created_at	type=timestamp with time zone	null=no	default=now
 column	library_file.ctime_nsec	type=integer	null=no	default=	identity=	generated=
 column	library_file.ctime_sec	type=bigint	null=no	default=	identity=	generated=
 column	library_file.dir_hash	type=bytea	null=yes	default=	identity=	generated=library_path_hash(library_dir_of(rel_path))
+column	library_file.equal_dts	type=integer	null=yes	default=	identity=	generated=
 column	library_file.first_seen_generation	type=bigint	null=no	default=	identity=	generated=
 column	library_file.id	type=bigint	null=no	default=	identity=always	generated=
 column	library_file.inode	type=bigint	null=no	default=	identity=	generated=
@@ -2214,6 +2215,7 @@ constraint	library_dir.library_dir_counts	type=check	definition=CHECK direct_fil
 constraint	library_dir.library_dir_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	library_dir.library_dir_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	library_dir.library_dir_top	type=check	definition=CHECK path = ''::text = name = ''::text	deferrable=no	valid=yes
+constraint	library_file.library_file_equal_dts	type=check	definition=CHECK equal_dts IS NULL OR equal_dts > 0	deferrable=no	valid=yes
 constraint	library_file.library_file_generations	type=check	definition=CHECK first_seen_generation >= 1 AND first_seen_generation <= last_seen_generation AND changed_generation >= first_seen_generation AND changed_generation <= last_seen_generation	deferrable=no	valid=yes
 constraint	library_file.library_file_kind_known	type=check	definition=CHECK kind = ANY ARRAY['video'::text, 'audio'::text, 'subtitle'::text, 'image'::text, 'text'::text, 'other'::text, 'symlink'::text]	deferrable=no	valid=yes
 constraint	library_file.library_file_path_form	type=check	definition=CHECK rel_path <> ''::text AND rel_path !~ '^/|/$|//'::text AND rel_path !~ '^|/\.\.?/|$'::text	deferrable=no	valid=yes

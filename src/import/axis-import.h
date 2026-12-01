@@ -1440,6 +1440,9 @@ typedef struct
  * assembled, placed, failed), where, why it failed, its checks (JSON:
  * [{"n": number, "ok": passed, "t": sentence}]), its name in the download
  * once placed, and who chose it (%NULL: the import, by the runtime).
+ * @equal_dts: how many times its decode said that a frame has the
+ * timestamp of the one before it (its check 3 allowed them), 0 for none:
+ * a file with such frames is not converted (library_file.equal_dts).
  */
 typedef struct
 {
@@ -1453,6 +1456,7 @@ typedef struct
 	gchar   *placed_name;
 	gchar   *chosen_by;
 	gboolean here;
+	guint    equal_dts;
 } AxisImportDiscTitleInfo;
 
 void

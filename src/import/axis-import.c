@@ -1897,7 +1897,10 @@ axis_import_get(
 		if (!axis_db_pool_exec(self->pool, "SELECT discs::text FROM import WHERE id = $1::bigint", 1, disc_params, &discs,
 		        error) ||
 		    !axis_db_pool_exec(self->pool, "SELECT folder, title, state, where_run, worker, reason, checks::text,"
-		        " placed_name, chosen_by, here FROM import_disc_title WHERE import_id = $1::bigint ORDER BY id", 1, disc_params,
+		        " placed_name, chosen_by, here, CASE WHEN jsonb_typeof(evidence->'decode'->'equal_dts') = 'number'"
+		        " AND (evidence->'decode'->>'equal_dts')::numeric BETWEEN 1 AND 100000"
+		        " THEN (evidence->'decode'->>'equal_dts')::integer ELSE 0 END"
+		        " FROM import_disc_title WHERE import_id = $1::bigint ORDER BY id", 1, disc_params,
 		        &titles, error)) {
 			axis_import_info_free(info);
 			return FALSE;
@@ -1918,6 +1921,7 @@ axis_import_get(
 			t->placed_name = row_text(titles, i, 7);
 			t->chosen_by = row_text(titles, i, 8);
 			t->here = g_strcmp0(axis_db_result_get_text(titles, i, 9), "t") == 0;
+			t->equal_dts = (guint)CLAMP(row_int(titles, i, 10, 0), 0, 100000);
 			g_ptr_array_add(info->disc_titles, t);
 		}
 	}

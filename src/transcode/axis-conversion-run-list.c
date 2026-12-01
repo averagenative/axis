@@ -58,21 +58,21 @@
 
 #define BATCH "2000"
 
-/* The extra columns, after AXIS_ESTIMATE_SQL_COLUMNS_BASE and its 0 (54). */
-#define COL_MEMORY    55
-#define COL_IN_FLIGHT 56
-#define COL_SERIES    57
-#define COL_MOVIE     58
-#define COL_FOLDER    59
-#define COL_SEASON    60
-#define COL_EPISODE   61
-#define COL_KEPT      62
+/* The extra columns, after AXIS_ESTIMATE_SQL_COLUMNS_BASE and its 0 (55). */
+#define COL_MEMORY    56
+#define COL_IN_FLIGHT 57
+#define COL_SERIES    58
+#define COL_MOVIE     59
+#define COL_FOLDER    60
+#define COL_SEASON    61
+#define COL_EPISODE   62
+#define COL_KEPT      63
 /* The pick-up's own (standing-conversion-runs): what the file waits for
  * besides its quiet period (a code, or NULL), when its quiet period ends
  * (epoch seconds), and whether it is still in it. */
-#define COL_WAIT        63
-#define COL_QUIET_UNTIL 64
-#define COL_QUIET       65
+#define COL_WAIT        64
+#define COL_QUIET_UNTIL 65
+#define COL_QUIET       66
 
 typedef struct
 {

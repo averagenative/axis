@@ -2338,7 +2338,12 @@ axis_import_index_file(
 	        " VALUES ($1::bigint, $2::bigint, $3, $4::boolean, $5, $6::bigint, $7::bigint, $8::integer, $9::bigint,"
 	        "  $10::integer, $11::bigint, $12::bigint, NULL, $13::boolean, $13::boolean, false, $14::boolean,"
 	        "  $15::bigint, $16::bigint, true, $15::bigint)"
-	        " ON CONFLICT (root_id, path_hash) DO UPDATE SET kind = EXCLUDED.kind, size = EXCLUDED.size,"
+	        " ON CONFLICT (root_id, path_hash) DO UPDATE SET"
+	        /* (A DVD title's count describes its own content only: the
+	         * linking of a film or an episode sets it again.) */
+	        "  equal_dts = CASE WHEN f.size <> EXCLUDED.size OR f.mtime_sec <> EXCLUDED.mtime_sec"
+	        "   OR f.mtime_nsec <> EXCLUDED.mtime_nsec OR f.inode <> EXCLUDED.inode THEN NULL ELSE f.equal_dts END,"
+	        "  kind = EXCLUDED.kind, size = EXCLUDED.size,"
 	        "  mtime_sec = EXCLUDED.mtime_sec, mtime_nsec = EXCLUDED.mtime_nsec, ctime_sec = EXCLUDED.ctime_sec,"
 	        "  ctime_nsec = EXCLUDED.ctime_nsec, inode = EXCLUDED.inode, nlink = EXCLUDED.nlink, link_target = NULL,"
 	        "  pinned = EXCLUDED.pinned OR f.pinned_downloads, pinned_links = EXCLUDED.pinned_links,"
@@ -2749,6 +2754,9 @@ typedef struct
 	const gchar *const *import_params;
 	const gchar        *row;	/* the import_file row */
 	gint64              library_id;	/* set afresh by each attempt */
+	/* The import_disc_title row of a DVD title Axis assembled that is this
+	 * file, or 0 (AxisImportFound.disc_row). */
+	gint64              disc_row;
 } Linking;
 
 static gboolean
@@ -2765,6 +2773,25 @@ linking_work(
 	l->library_id = 0;
 	if (!index_file(l->run, conn, l->dir, l->name, l->rel, &l->library_id, error))
 		return FALSE;
+	/* A DVD title Axis assembled keeps, with its library file, how many of
+	 * its frames repeat a timestamp at a join (its check 3's count): a
+	 * conversion's check 5 allows none, so it is not converted.  Any other
+	 * file linked at this path has none. */
+	{
+		g_autofree gchar *file = axis_import_int_text(l->library_id);
+		g_autofree gchar *disc = axis_import_int_text(l->disc_row);
+		const gchar *params[2];
+
+		params[0] = file;
+		params[1] = disc;
+		if (!axis_db_conn_exec(conn, "UPDATE library_file SET equal_dts = (SELECT"
+		        " CASE WHEN jsonb_typeof(t.evidence->'decode'->'equal_dts') = 'number'"
+		        "  AND (t.evidence->'decode'->>'equal_dts')::numeric BETWEEN 1 AND 2147483647"
+		        "  THEN (t.evidence->'decode'->>'equal_dts')::integer END"
+		        " FROM import_disc_title t WHERE t.id = $2::bigint AND t.state = 'placed')"
+		        " WHERE id = $1::bigint", 2, params, NULL, error))
+			return FALSE;
+	}
 	linked.library_file_id = l->library_id;
 	if (!l->run->owner->info->link(l->run->owner->data, conn, l->run->target, &linked, error))
 		return FALSE;
@@ -2823,6 +2850,7 @@ link_film(
 	l.name = run->film_name;
 	l.rel = rel;
 	l.row = row;
+	l.disc_row = run->verdict.film != NULL && run->verdict.film->assembled ? run->verdict.film->disc_row : 0;
 	l.linked.import_id = run->import_id;
 	l.linked.quality = run->verdict.quality;
 	l.linked.quality_text = run->verdict.quality_text;
@@ -5749,6 +5777,7 @@ link_unit(
 	l.name = file_name;
 	l.rel = rel;
 	l.row = row;
+	l.disc_row = plan->found != NULL && plan->found->assembled ? plan->found->disc_row : 0;
 	l.linked.import_id = run->import_id;
 	l.linked.quality = plan->quality;
 	l.linked.quality_text = plan->quality_text;

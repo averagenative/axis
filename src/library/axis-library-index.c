@@ -317,6 +317,11 @@ static const gchar upsert_sql[] =
 	"    changed_generation = CASE WHEN " DIFFERS " THEN EXCLUDED.last_seen_generation"
 	"      ELSE f.changed_generation END,"
 	"    content_changed_at = CASE WHEN " DIFFERS " THEN now() ELSE f.content_changed_at END,"
+	/* What the import knew of a DVD title it placed describes that content
+	 * only: another size, time or inode is another file (not a racy look
+	 * or a new ctime, which a rename or a link makes). */
+	"    equal_dts = CASE WHEN f.size <> EXCLUDED.size OR f.mtime_sec <> EXCLUDED.mtime_sec"
+	"      OR f.mtime_nsec <> EXCLUDED.mtime_nsec OR f.inode <> EXCLUDED.inode THEN NULL ELSE f.equal_dts END,"
 	"    name_invalid_utf8 = EXCLUDED.name_invalid_utf8,"
 	"    kind = EXCLUDED.kind,"
 	"    size = EXCLUDED.size,"

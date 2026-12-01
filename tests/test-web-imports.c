@@ -4418,6 +4418,42 @@ test_disc_folds_by_folder(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/*
+ * An imported film made from a DVD title: the page says a conversion
+ * profile can make it smaller; but when the title's check 3 allowed frames
+ * with the timestamp of the one before (where the disc's pieces were
+ * joined), it says instead that Axis does not convert it yet
+ * (dvd-disc-folders).
+ */
+static void
+test_disc_conversion_hint(Fixture *fx, gconstpointer data)
+{
+	Scene s = scene(fx);
+	g_autofree gchar *page = g_strdup_printf("/imports/%" G_GINT64_FORMAT, s.hearth_import);
+	AxisTestReply reply;
+
+	exec(fx, "UPDATE import SET discs = '[{\"kind\": \"dvd\", \"folder\": \"\", \"shown\": \"VIDEO_TS\", \"sets\": 1,"
+		" \"titles\": []}]' WHERE id = %" G_GINT64_FORMAT, s.hearth_import);
+	exec(fx, "INSERT INTO import_disc_title (import_id, folder, title, state, evidence) VALUES (%" G_GINT64_FORMAT
+		", '', 1, 'placed', '{\"decode\": {\"status\": \"ok\", \"code\": 0, \"error_bytes\": 0, \"said\": null}}')",
+		s.hearth_import);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "A conversion profile can make it smaller");
+	assert_lacks(reply.body, "Repeated timestamps from a DVD");
+	axis_test_reply_clear(&reply);
+
+	exec(fx, "UPDATE import_disc_title SET evidence = '{\"decode\": {\"status\": \"ok\", \"code\": 0, \"error_bytes\": 390,"
+		" \"said\": \"[null @ 0x55d0c0ffee00] Application provided invalid\", \"equal_dts\": 3, \"other_bytes\": 0}}'"
+		" WHERE import_id = %" G_GINT64_FORMAT, s.hearth_import);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "A conversion profile can make it smaller");
+	assert_contains(reply.body, "Axis does not convert it yet");
+	assert_contains(reply.body, "Repeated timestamps from a DVD");
+	axis_test_reply_clear(&reply);
+}
+
 /* Scenarios: the stream returns the file's bytes, whole and by range, with
  * the headers of the library's players; the page names the import, the file
  * and what was read from it, and links back. */
@@ -4852,6 +4888,7 @@ main(int argc, char **argv)
 	ADD("/web/imports/play/link", test_play_link);
 	ADD("/web/imports/play/disc", test_play_disc);
 	ADD("/web/imports/disc/folds-by-folder", test_disc_folds_by_folder);
+	ADD("/web/imports/disc/conversion-hint", test_disc_conversion_hint);
 	ADD("/web/imports/play/stream", test_play_stream);
 	ADD("/web/imports/play/who", test_play_who);
 	ADD("/web/imports/play/changed", test_play_changed);

@@ -384,6 +384,9 @@ axis_gen_fixed_rule(
 	/* Pinned: hard-linked or under a downloads root. */
 	if (idx->pinned || idx->nlink != 1)
 		return AXIS_ESTIMATE_PINNED;
+	/* A DVD title whose frames repeat a timestamp at a join. */
+	if (idx->equal_dts > 0)
+		return AXIS_ESTIMATE_REPEATED_TIMESTAMPS;
 	/* Facts missing: never probed, failed, or describing other content. */
 	if (info == NULL)
 		return AXIS_ESTIMATE_NOT_PROBED;
@@ -471,6 +474,8 @@ axis_gen_check_decision(
 			axis_gen_broken("a file a fixed rule covers would be converted", target, r);
 		if (r->reason != rule)
 			axis_gen_broken(rule == AXIS_ESTIMATE_PINNED ? "a pinned file did not get its reason" :
+				rule == AXIS_ESTIMATE_REPEATED_TIMESTAMPS ? "a DVD title with repeated timestamps did not get its "
+				"reason" :
 				rule == AXIS_ESTIMATE_DOLBY_VISION ? "Dolby Vision did not get its reason" :
 				rule == AXIS_ESTIMATE_HDR_UNCERTAIN ? "uncertain HDR did not get its reason" :
 				rule == AXIS_ESTIMATE_HDR10PLUS ? "HDR10+ did not get its reason" :
