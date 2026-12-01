@@ -170,6 +170,9 @@ build_small_preferred(AxisQualityProfile *p)
 	p->sizes[AXIS_QUALITY_HDTV_720P].min = 2;
 	p->sizes[AXIS_QUALITY_HDTV_720P].max = 40;
 	p->max_size_mb = 12288;	/* 12 GiB */
+	/* Within a place the smaller release first, after the HEVC preference:
+	 * the minimums above keep a release too small to be real out. */
+	p->small_first = TRUE;
 	rule(p, AXIS_QUALITY_IF_CODEC, AXIS_QUALITY_PREFER, 100, "h265");
 	common_rules(p);
 }

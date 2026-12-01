@@ -37,7 +37,9 @@
 #define AXIS_TV_SYNC_SQL_EPISODE \
 	"UPDATE series_episode SET provider_id = coalesce($2, provider_id)," \
 	" season_number = $3::integer, number = $4::integer, absolute_number = $5::integer," \
-	" title = left($6, 500), air_date = $7::date, runtime_minutes = $8::integer, gone_at = NULL" \
+	" title = left($6, 500), air_date = $7::date, runtime_minutes = $8::integer, gone_at = NULL," \
+	" next_search_at = CASE WHEN air_date IS DISTINCT FROM $7::date AND monitored AND next_search_at > now()" \
+	"  AND " AXIS_TV_EPISODE_WAITING_SQL("series_episode") " THEN NULL ELSE next_search_at END" \
 	" WHERE id = $9::bigint AND series_id = $1::bigint" \
 	" AND (provider_id IS DISTINCT FROM coalesce($2, provider_id)" \
 	"  OR season_number IS DISTINCT FROM $3::integer OR number IS DISTINCT FROM $4::integer" \

@@ -164,6 +164,11 @@ axis_tv_new(
 	 * use are kept. */
 	axis_meta_add_reference(meta, "series", "SELECT title_id FROM series");
 	axis_quality_store_add_user(quality, "series", "series", "SELECT quality_profile_id FROM series");
+	/* A profile saved with other waits: the episodes that wait are searched
+	 * again now, and then paced by the new waits. */
+	axis_quality_store_add_repacer(quality, "UPDATE series_episode e SET next_search_at = NULL FROM series sr WHERE "
+		"sr.id = e.series_id AND sr.quality_profile_id = $1::bigint AND e.monitored AND e.next_search_at > now() "
+		"AND " AXIS_TV_EPISODE_WAITING_SQL("e"));
 	/* Whose numbering the series follow: a provider followed has its notice
 	 * on every page (add-metadata-tvdb). */
 	axis_tv_note_followed(self);

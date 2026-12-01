@@ -440,7 +440,9 @@ axis_movie_available(
  * it became wanted.  A date that moves moves the start with it: it is worked
  * out each time, never kept.  0 for a film that does not wait: one with a
  * file (the wait governs the first grab only), a movie on disk Axis does not
- * manage, or one whose profile has no waits.
+ * manage.  Whether the film's own profile waits does not matter: another
+ * profile tried on it ("Which profile would take them") counts its own days
+ * from this start, and a profile without waits ignores it.
  */
 gint64
 axis_movie_wait_since(

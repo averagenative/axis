@@ -307,6 +307,8 @@ edit_body(
 		g_string_append(out, "&upgrades=yes");
 	if (p->upgrade_revisions)
 		g_string_append(out, "&revisions=yes");
+	if (p->small_first)
+		g_string_append(out, "&small=yes");
 	if (p->upgrade_score)
 		g_string_append_printf(out, "&score=yes&min_score_gain=%d", p->min_score_gain);
 	for (i = 1; i < axis_quality_profile_n_tiers(p); i++)
@@ -804,6 +806,173 @@ test_waits(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* Four places of one quality each (BluRay 1080p, WEB-DL 1080p, HDTV 1080p,
+ * WEB-DL 720p) waiting 0, 14, 45 and 90 days: a button in the editor keeps
+ * each wait with its place (removed, joined, split or moved), the waits are
+ * made right again when a place moves to where it would break the rule, with
+ * a note on the page, and never are the places reordered to fit. */
+static void
+test_wait_places(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *slug = copy_balanced(fx, "Waiting places");
+	g_autofree gchar *edit = g_strdup_printf("/quality/%s/edit", slug);
+	g_autoptr(AxisQualityStored) before = stored(fx, slug);
+	AxisQualityProfile four = before->profile;
+	AxisQualityProfile three = before->profile;
+	AxisTestReply reply;
+	g_autofree gchar *body = NULL;
+
+	four.allowed[0] = AXIS_QUALITY_BLURAY_1080P;
+	four.allowed[1] = AXIS_QUALITY_WEBDL_1080P;
+	four.allowed[2] = AXIS_QUALITY_HDTV_1080P;
+	four.allowed[3] = AXIS_QUALITY_WEBDL_720P;
+	four.n_allowed = 4;
+	four.tier[0] = 0;
+	four.tier[1] = 1;
+	four.tier[2] = 2;
+	four.tier[3] = 3;
+	four.cutoff = AXIS_QUALITY_BLURAY_1080P;
+
+	/* Removed: the place below takes its own wait, not the removed one's. */
+	body = edit_body(&four, "Waiting places", 1, "remove%3Awebdl_1080p", "wait_2=14&wait_3=45&wait_4=90");
+	reply = post_as(fx, fx->admin, edit, body);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_element(reply.body, "input", "name=\"qualities\"", "value=\"bluray_1080p;hdtv_1080p;webdl_720p\"");
+	assert_element(reply.body, "input", "name=\"wait_2\"", "value=\"45\"");
+	assert_element(reply.body, "input", "name=\"wait_3\"", "value=\"90\"");
+	assert_lacks(reply.body, "name=\"wait_4\"");
+	axis_test_reply_clear(&reply);
+
+	/* Joined: HDTV becomes an equal of the WEB-DL place and takes its wait;
+	 * the place that was below keeps its own. */
+	g_free(body);
+	body = edit_body(&four, "Waiting places", 1, "join%3Ahdtv_1080p", "wait_2=14&wait_3=45&wait_4=90");
+	reply = post_as(fx, fx->admin, edit, body);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_element(reply.body, "input", "name=\"qualities\"", "value=\"bluray_1080p;webdl_1080p,hdtv_1080p;webdl_720p\"");
+	assert_element(reply.body, "input", "name=\"wait_2\"", "value=\"14\"");
+	assert_element(reply.body, "input", "name=\"wait_3\"", "value=\"90\"");
+	assert_lacks(reply.body, "name=\"wait_4\"");
+	axis_test_reply_clear(&reply);
+
+	/* Split: WEBRip leaves its equal and goes above it; both wait as the
+	 * place they were, and HDTV below keeps its wait. */
+	g_free(body);
+	body = edit_body(&three, "Waiting places", 1, "up%3Awebrip_1080p", "wait_2=14&wait_3=45");
+	reply = post_as(fx, fx->admin, edit, body);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_element(reply.body, "input", "name=\"qualities\"", "value=\"bluray_1080p;webrip_1080p;webdl_1080p;hdtv_1080p\"");
+	assert_element(reply.body, "input", "name=\"wait_2\"", "value=\"14\"");
+	assert_element(reply.body, "input", "name=\"wait_3\"", "value=\"14\"");
+	assert_element(reply.body, "input", "name=\"wait_4\"", "value=\"45\"");
+	axis_test_reply_clear(&reply);
+
+	/* Moved up: the place goes with its wait, and the one it passed waits
+	 * as long as the one above it now (a note says so); the places are
+	 * not put back in the order the waits would like. */
+	g_free(body);
+	body = edit_body(&four, "Waiting places", 1, "up%3Ahdtv_1080p", "wait_2=14&wait_3=45&wait_4=90");
+	reply = post_as(fx, fx->admin, edit, body);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_element(reply.body, "input", "name=\"qualities\"", "value=\"bluray_1080p;hdtv_1080p;webdl_1080p;webdl_720p\"");
+	assert_element(reply.body, "input", "name=\"wait_2\"", "value=\"45\"");
+	assert_element(reply.body, "input", "name=\"wait_3\"", "value=\"45\"");
+	assert_element(reply.body, "input", "name=\"wait_4\"", "value=\"90\"");
+	assert_contains(reply.body, "WEB-DL 1080p waited 14 days, less than the place above it: it now waits 45.");
+	axis_test_reply_clear(&reply);
+
+	/* Moved down: the same. */
+	g_free(body);
+	body = edit_body(&four, "Waiting places", 1, "down%3Awebdl_1080p", "wait_2=14&wait_3=45&wait_4=90");
+	reply = post_as(fx, fx->admin, edit, body);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_element(reply.body, "input", "name=\"qualities\"", "value=\"bluray_1080p;hdtv_1080p;webdl_1080p;webdl_720p\"");
+	assert_element(reply.body, "input", "name=\"wait_2\"", "value=\"45\"");
+	assert_element(reply.body, "input", "name=\"wait_3\"", "value=\"45\"");
+	assert_contains(reply.body, "it now waits 45.");
+	axis_test_reply_clear(&reply);
+
+	/* To the first place: it is accepted at once, and says so. */
+	g_free(body);
+	body = edit_body(&four, "Waiting places", 1, "up%3Awebdl_1080p", "wait_2=14&wait_3=45&wait_4=90");
+	reply = post_as(fx, fx->admin, edit, body);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_element(reply.body, "input", "name=\"qualities\"", "value=\"webdl_1080p;bluray_1080p;hdtv_1080p;webdl_720p\"");
+	assert_element(reply.body, "input", "name=\"wait_2\"", "value=\"0\"");
+	assert_element(reply.body, "input", "name=\"wait_3\"", "value=\"45\"");
+	assert_contains(reply.body, "WEB-DL 1080p is the first place, which is accepted at once: its wait of 14 days was "
+		"set to 0.");
+	axis_test_reply_clear(&reply);
+
+	/* The first place removed: the next is the first, and waits 0. */
+	g_free(body);
+	body = edit_body(&four, "Waiting places", 1, "remove%3Abluray_1080p", "wait_2=14&wait_3=45&wait_4=90");
+	reply = post_as(fx, fx->admin, edit, body);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_element(reply.body, "input", "name=\"wait_2\"", "value=\"45\"");
+	assert_element(reply.body, "input", "name=\"wait_3\"", "value=\"90\"");
+	assert_contains(reply.body, "WEB-DL 1080p is the first place");
+	axis_test_reply_clear(&reply);
+
+	/* A button that moves nothing leaves no note. */
+	g_free(body);
+	body = edit_body(&four, "Waiting places", 1, "add_rule", "wait_2=14&wait_3=45&wait_4=90");
+	reply = post_as(fx, fx->admin, edit, body);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_element(reply.body, "input", "name=\"wait_2\"", "value=\"14\"");
+	assert_lacks(reply.body, "less than the place above it");
+	axis_test_reply_clear(&reply);
+}
+
+/* "Within a place, take the smaller release first": a checkbox in the
+ * editor, saved with the profile, shown again, and said on its page. */
+static void
+test_small_first_option(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *slug = copy_balanced(fx, "Smaller first");
+	g_autofree gchar *page = g_strdup_printf("/quality/%s", slug);
+	g_autofree gchar *edit = g_strdup_printf("/quality/%s/edit", slug);
+	g_autoptr(AxisQualityStored) before = stored(fx, slug);
+	AxisQualityProfile p = before->profile;
+	AxisTestReply reply;
+
+	reply = get_as(fx, fx->admin, edit);
+	assert_contains(reply.body, "Within a place, take the smaller release first");
+	assert_no_element(reply.body, "input", "name=\"small\"", "checked=\"checked\"");
+	axis_test_reply_clear(&reply);
+	p.small_first = TRUE;
+	{
+		g_autofree gchar *body = edit_body(&p, "Smaller first", 1, "save", NULL);
+		g_autoptr(AxisQualityStored) s = NULL;
+
+		reply = post_as(fx, fx->admin, edit, body);
+		g_assert_cmpuint(reply.status, ==, 303);
+		axis_test_reply_clear(&reply);
+		s = stored(fx, slug);
+		g_assert_true(s->profile.small_first);
+		g_assert_nonnull(strstr(s->text, "\"small\":true"));
+	}
+	reply = get_as(fx, fx->admin, edit);
+	assert_element(reply.body, "input", "name=\"small\"", "checked=\"checked\"");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "the smaller release first, whatever its seeders or age");
+	axis_test_reply_clear(&reply);
+	/* Off again: not stored. */
+	p.small_first = FALSE;
+	{
+		g_autofree gchar *body = edit_body(&p, "Smaller first", 2, "save", NULL);
+		g_autoptr(AxisQualityStored) s = NULL;
+
+		reply = post_as(fx, fx->admin, edit, body);
+		g_assert_cmpuint(reply.status, ==, 303);
+		axis_test_reply_clear(&reply);
+		s = stored(fx, slug);
+		g_assert_false(s->profile.small_first);
+		g_assert_null(strstr(s->text, "small"));
+	}
+}
+
 /* A profile in use cannot be deleted; one that nothing uses can. */
 static void
 test_delete(Fixture *fx, gconstpointer data)
@@ -985,6 +1154,8 @@ main(int argc, char **argv)
 	ADD("built-in", test_builtin_refused);
 	ADD("copy-edit", test_copy_and_edit);
 	ADD("waits", test_waits);
+	ADD("wait-places", test_wait_places);
+	ADD("small-first", test_small_first_option);
 	ADD("delete", test_delete);
 	ADD("try", test_try);
 #undef ADD

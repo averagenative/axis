@@ -451,6 +451,9 @@ typedef struct
  * @wait_days: by tier: the days a title waits before a release of that
  *   tier is accepted (0: at once; all 0: no wait); those past the last tier
  *   are 0
+ * @small_first: within a place, the smaller release (of a quality whose
+ *   size has a floor per minute) ranks before more seeders or a younger
+ *   post; the profile's minimums keep a release too small to be real out
  *
  * A profile, as parsed.  A plain value: copy it with =.
  */
@@ -473,6 +476,7 @@ typedef struct
 	gint             players;	/* weight; 0: off */
 	gboolean         upgrade_unknown;	/* an unknown source on disk may be upgraded */
 	gint             wait_days[AXIS_QUALITY_N_LADDER];
+	gboolean         small_first;
 } AxisQualityProfile;
 
 /* An empty profile: nothing allowed, no rules, sizes the defaults, upgrades
@@ -531,12 +535,22 @@ axis_quality_waits_days(
 	AxisQuality             quality
 );
 
+/* The moment a wait of @days from @since_us is over: @since_us plus the days,
+ * rounded up to 00:00 UTC, so that "accepted from D" holds for all of day D
+ * and not before it. */
+gint64
+axis_quality_wait_lift(
+	gint64 since_us,
+	gint   days
+);
+
 /**
  * axis_quality_waits_next:
  * @since_us: the start of the title's wait (0: not known)
  *
  * The first moment after @now_us at which another step of the waits is
- * over (@since_us plus a tier's days), 0 when none is ahead: no wait, no
+ * over (@since_us plus a tier's days, to the start of the next UTC day: see
+ * axis_quality_wait_lift()), 0 when none is ahead: no wait, no
  * start, or every step already over.  A search is due again then.
  */
 gint64
@@ -918,6 +932,9 @@ typedef enum
  *   19, 3: 20 to 99, 4: 100 or more; -1 not known), higher first; Usenet:
  *   the age in whole days (-1 not known), younger first
  * @size: bytes, -1 not known; smaller first, the unknown last
+ * @size_first: both sizes are compared before availability (the profile's
+ *   small_first, for a quality with a known runtime): the key is decided
+ *   by size when both releases have it set
  * @index: the position in the input: equals keep their order
  */
 typedef struct
@@ -929,6 +946,7 @@ typedef struct
 	AxisDownloadProtocol protocol;
 	gint                 availability;
 	gint64               size;
+	gboolean             size_first;
 	guint                index;
 } AxisQualityKeys;
 

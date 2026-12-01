@@ -1756,9 +1756,24 @@ try_grabs(
 		}
 	}
 	if (*tries > 0) {
-		*outcome = "exhausted";
-		*text = g_strdup_printf("Every acceptable release that was tried could not be had (%s).%s", failures->str,
-			no_client ? " The others are of a kind no usable download client takes." : "");
+		guint held = 0;
+		gint64 until = 0;
+
+		if (waiting_only(s, &held, &until)) {
+			/* A later step of the wait will accept a release it holds
+			 * back: the title waits, whatever failed above it. */
+			g_autofree gchar *day = axis_quality_day_text(until);
+
+			*outcome = "waiting";
+			*text = g_strdup_printf("Every acceptable release that was tried could not be had (%s). %u %s held "
+				"back by the profile %s, which waits for a better quality first: from %s %s accepted, if nothing "
+				"better comes.", failures->str, held, held == 1 ? "release is" : "releases are", s->want->profile_name,
+				day, held == 1 ? "it is" : "the first of them is");
+		} else {
+			*outcome = "exhausted";
+			*text = g_strdup_printf("Every acceptable release that was tried could not be had (%s).%s", failures->str,
+				no_client ? " The others are of a kind no usable download client takes." : "");
+		}
 	} else {
 		gboolean torrents = FALSE;
 		gboolean usenet = FALSE;
@@ -1837,6 +1852,19 @@ axis_acquire_run_search(
 	if (ok && s.want != NULL && s.want->profile_usable && !axis_quality_store_load(conn, s.want->profile_id,
 	        &s.profile, &local))
 		s.want->profile_usable = FALSE;
+	/* The decision and the steps of a wait are read on the database's clock,
+	 * the one the schedules are written by (see axis_acquire_schedule_clock()):
+	 * a daemon's clock that differs would hold a release the database counts as
+	 * released, or lift a step the database has not reached.  When it cannot be
+	 * read, the daemon's stands. */
+	if (ok) {
+		g_autoptr(AxisDbResult) clock = NULL;
+		g_autoptr(GError) clock_error = NULL;
+
+		if (axis_db_conn_exec(conn, "SELECT (extract(epoch FROM now()) * 1000000)::bigint", 0, NULL, &clock,
+		        &clock_error) && axis_db_result_get_n_rows(clock) > 0)
+			s.now_us = g_ascii_strtoll(axis_db_result_get_text(clock, 0, 0), NULL, 10);
+	}
 	axis_db_pool_release(self->pool, conn);
 	if (!ok)
 		goto out;
@@ -1970,7 +1998,23 @@ axis_acquire_run_search(
 			}
 		}
 		summary = rejection_summary(&s);
-		if (blocked > 0 && by_person > 0) {
+		if (waiting_only(&s, &waiting, &until)) {
+			/* A release the profile takes once its wait is over, and none it
+			 * takes now: the title waits, and nothing needs a person.  This
+			 * outranks the blocklist: a later step settles a title whatever
+			 * failed above it. */
+			g_autofree gchar *day = axis_quality_day_text(until);
+			g_autofree gchar *held = waiting == 1 ? g_strdup("the release it holds back is") :
+				g_strdup_printf("the first of the %u releases it holds back is", waiting);
+			g_autofree gchar *failed = blocked > 0 ? g_strdup_printf(" %u acceptable %s on its blocklist.", blocked,
+				blocked == 1 ? "release is" : "releases are") : g_strdup("");
+
+			outcome = "waiting";
+			text = g_strdup_printf("%u %s found, and none is taken yet: the profile %s waits for a better quality "
+				"first. From %s %s accepted, if nothing better comes.%s Of the %u found: %s.", s.considered->len,
+				s.considered->len == 1 ? "release was" : "releases were", s.want->profile_name, day, held, failed,
+				s.considered->len, summary);
+		} else if (blocked > 0 && by_person > 0) {
 			/* Not all of them failed: a person put some there. */
 			outcome = "exhausted";
 			text = g_strdup_printf("Every acceptable release is on its blocklist: %u %s, %u of them put there by a "
@@ -1980,19 +2024,6 @@ axis_acquire_run_search(
 			outcome = "exhausted";
 			text = g_strdup_printf("Every acceptable release has failed before: %u %s on its blocklist. Of the %u "
 				"found: %s. Clear the blocklist, or wait for new releases.", blocked, blocked == 1 ? "is" : "are",
-				s.considered->len, summary);
-		} else if (waiting_only(&s, &waiting, &until)) {
-			/* Releases the profile takes once its wait is over, and none it
-			 * takes now: the title waits, and nothing needs a person. */
-			g_autofree gchar *day = axis_quality_day_text(until);
-
-			g_autofree gchar *held = waiting == 1 ? g_strdup("the release it holds back is") :
-				g_strdup_printf("the first of the %u releases it holds back is", waiting);
-
-			outcome = "waiting";
-			text = g_strdup_printf("%u %s found, and none is taken yet: the profile %s waits for a better quality "
-				"first. From %s %s accepted, if nothing better comes. Of the %u found: %s.", s.considered->len,
-				s.considered->len == 1 ? "release was" : "releases were", s.want->profile_name, day, held,
 				s.considered->len, summary);
 		} else if (s.want->on_disk && s.decision != NULL) {
 			/* In the library already: nothing found is wanted over it. */

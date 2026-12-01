@@ -76,6 +76,17 @@ axis_quality_waits_days(
 }
 
 gint64
+axis_quality_wait_lift(
+	gint64 since_us,
+	gint   days
+){
+	gint64 lift = since_us + (gint64)days * DAY_US;
+
+	/* Up to the start of a UTC day (the epoch is a day's start). */
+	return lift % DAY_US == 0 ? lift : lift - lift % DAY_US + DAY_US;
+}
+
+gint64
 axis_quality_waits_next(
 	const AxisQualityWaits *waits,
 	gint64                  since_us,
@@ -91,7 +102,7 @@ axis_quality_waits_next(
 
 		if (waits->days[t] <= 0)
 			continue;
-		lift = since_us + (gint64)waits->days[t] * DAY_US;
+		lift = axis_quality_wait_lift(since_us, waits->days[t]);
 		if (lift > now_us && (next == 0 || lift < next))
 			next = lift;
 	}
@@ -179,7 +190,7 @@ axis_quality_waits_text(
 		return NULL;
 	tiers = n_tiers(waits);
 	/* What waits no days is taken at once, whenever the wait started. */
-	while (open < tiers && (waits->days[open] <= 0 || since_us + (gint64)waits->days[open] * DAY_US <= now_us))
+	while (open < tiers && (waits->days[open] <= 0 || axis_quality_wait_lift(since_us, waits->days[open]) <= now_us))
 		open++;
 	if (open >= tiers)
 		return NULL;
@@ -193,7 +204,7 @@ axis_quality_waits_text(
 		while (end + 1 < tiers && waits->days[end + 1] == waits->days[t])
 			end++;
 		words = axis_quality_waits_words(waits, t, end, end + 1 == tiers && waits->allow_unknown);
-		day = axis_quality_day_text(since_us + (gint64)waits->days[t] * DAY_US);
+		day = axis_quality_day_text(axis_quality_wait_lift(since_us, waits->days[t]));
 		g_string_append_printf(later, "%s%s%s from %s", any_later ? ", " : "", words, any_later ? "" : " is accepted",
 			day);
 		any_later = TRUE;

@@ -238,8 +238,9 @@ axis_movie_wait_since(
 	g_autofree gchar *out = NULL;
 	gint64 wanted;
 
-	if (facts->id == 0 || facts->library_only || facts->n_files > 0 || !facts->profile_usable ||
-	    !axis_quality_waits_any(&facts->profile_waits))
+	/* Whatever the film's own profile waits: another profile tried on it
+	 * ("Which profile would take them") counts its own days from this. */
+	if (facts->id == 0 || facts->library_only || facts->n_files > 0 || !facts->profile_usable)
 		return 0;
 	wanted = facts->wanted_us > 0 ? facts->wanted_us : facts->added_us;
 	/* Out: the day it is searched from (for "announced", which is searched

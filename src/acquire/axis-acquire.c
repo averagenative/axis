@@ -1203,8 +1203,9 @@ step_arrays(
 
 /* The next search of a row: no later than the next step of its profile's
  * wait, when one is ahead ($4 the rows, $5 the moments). */
-#define STEP_CAP(next) "least(" next ", coalesce((SELECT to_timestamp(w.at_us / 1000000.0) FROM" \
-	" unnest($4::bigint[], $5::bigint[]) AS w(id, at_us) WHERE w.id = %P.id LIMIT 1), 'infinity'::timestamptz))"
+#define STEP_CAP(next) "least(" next ", coalesce((SELECT greatest(to_timestamp(w.at_us / 1000000.0)," \
+	" now() + interval '1 hour') FROM unnest($4::bigint[], $5::bigint[]) AS w(id, at_us) WHERE w.id = %P.id" \
+	" LIMIT 1), 'infinity'::timestamptz))"
 
 gboolean
 axis_acquire_pace_steps(

@@ -749,7 +749,9 @@ axis_tv_episode_aired(
  * @rules (axis_tv_episode_aired(): its air date, plus tv.air_delay); with no
  * air date, when it became wanted.  An air date that moves moves the start
  * with it.  0 for an episode that does not wait: one with a file (the wait
- * governs the first grab only), or whose profile has no waits.
+ * governs the first grab only).  Whether the series' own profile waits does
+ * not matter: another profile tried on the episode counts its own days from
+ * this start, and a profile without waits ignores it.
  */
 gint64
 axis_tv_episode_wait_since(
@@ -3258,6 +3260,18 @@ axis_tv_set_identify(
 	" ON held_lf.id = held_sfe.file_id AND held_lf.state = 'present'" \
 	" JOIN series_file held_sf ON held_sf.file_id = held_sfe.file_id" \
 	" WHERE held_sfe.episode_id = " e ".id AND (held_sf.kept OR held_sf.hand_at IS NOT NULL OR held_sf.import_id IS NOT NULL)))"
+
+/*
+ * Whether the episode row @e waits for its profile (SQL): the last search
+ * that paced it (not a person's listing) ended "waiting": its own, or its
+ * season's or the series' that may have held it.  A profile saved with other
+ * waits, and an air date that moves, bring the next search of such an episode
+ * forward, so that it is paced by the waits as they are now.
+ */
+#define AXIS_TV_EPISODE_WAITING_SQL(e) \
+	"((SELECT ws.outcome FROM series_search ws WHERE ws.series_id = " e ".series_id AND ws.outcome IS NOT NULL" \
+	" AND ws.outcome <> 'listed' AND (ws.episode_id = " e ".id OR ws.scope = 'series'" \
+	" OR (ws.scope = 'season' AND ws.season_number = " e ".season_number)) ORDER BY ws.id DESC LIMIT 1) = 'waiting')"
 
 /* Whether @hold (a series' or an episode's search_hold, nullable) stops
  * automatic searches. */

@@ -85,7 +85,17 @@ before_wait(
 		return FALSE;
 	axis_quality_waits_of(ctx->profile, &waits);
 	days = axis_quality_waits_days(&waits, quality);
-	return days > 0 && ctx->now_us < ctx->wait_since_us + (gint64)days * 86400 * G_USEC_PER_SEC;
+	if (days <= 0)
+		return FALSE;
+	/* The wait is over at the first moment of the UTC day after its days
+	 * have passed (a moment that is a day's start is its own). */
+	{
+		gint64 day = 86400 * G_USEC_PER_SEC;
+		gint64 lift = ctx->wait_since_us + (gint64)days * day;
+
+		lift = (lift + day - 1) / day * day;
+		return ctx->now_us < lift;
+	}
 }
 
 static gboolean
@@ -133,6 +143,14 @@ check_decision(
 					broken("the accepted are not in key order", cands[d->order[i]].name);
 				if (why == NULL || why[0] == '\0')
 					broken("a rank without a reason", NULL);
+				/* Within a place, a profile that takes the smaller first
+				 * puts the smaller before seeders or age. */
+				if (above->keys.size_first && v->keys.size_first && above->keys.tier == v->keys.tier &&
+				    above->keys.score == v->keys.score && above->keys.revision == v->keys.revision &&
+				    above->keys.preferred == v->keys.preferred && above->keys.size >= 0 && v->keys.size >= 0 &&
+				    above->keys.size > v->keys.size)
+					broken("a larger release ranks above a smaller one in a profile that takes the smaller first",
+						cands[d->order[i]].name);
 			}
 		} else if (v->accepted || v->rank != 0) {
 			broken("a rejected release has a rank", cands[d->order[i]].name);
@@ -151,6 +169,9 @@ check_decision(
 			broken("accepted although the file on disk is at the cutoff", cands[i].name);
 		if (v->accepted && ctx->disk != NULL && !v->upgrade)
 			broken("accepted over a file on disk without being an upgrade", cands[i].name);
+		if (v->keys.size_first != (ctx->profile->small_first && v->quality != AXIS_QUALITY_UNKNOWN &&
+		    ctx->title != NULL && ctx->title->runtime_minutes > 0))
+			broken("the smaller-first key is on where its floor cannot hold, or off where it can", cands[i].name);
 		if (v->accepted && before_wait(ctx, v->quality))
 			broken("accepted before the profile's wait for its quality is over", cands[i].name);
 		if ((v->wait_until_us != 0) != has_code(v, "wait") ||
@@ -287,6 +308,7 @@ generate_profile(
 	p->upgrade_score = pick(in, 2);
 	p->min_score_gain = p->upgrade_score ? 1 + (gint)pick(in, 300) : 0;
 	p->players = pick(in, 2) == 0 ? 0 : 1 + (gint)pick(in, AXIS_QUALITY_MAX_WEIGHT);
+	p->small_first = pick(in, 3) == 0;
 	/* The waits: none, or steps that never go down, the first at once. */
 	if (pick(in, 2) == 0) {
 		guint tiers = p->tier[n - 1] + 1;

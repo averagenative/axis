@@ -342,8 +342,9 @@ axis_tv_episode_wait_since(
 ){
 	gint64 aired = 0;
 
-	if (episode->n_files > 0 || episode->gone || !series->profile_usable ||
-	    !axis_quality_waits_any(&series->profile_waits))
+	/* Whatever the series' own profile waits: another profile tried on the
+	 * episode counts its own days from this. */
+	if (episode->n_files > 0 || episode->gone || !series->profile_usable)
 		return 0;
 	axis_tv_episode_aired(episode, rules, &aired);
 	return MAX(episode->wanted_us, aired);

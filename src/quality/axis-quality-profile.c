@@ -340,7 +340,8 @@ axis_quality_profile_check(
 		ok = FALSE;
 	if (!in_range(profile->allow_unknown, 0, 1) || !in_range(profile->allow_unwanted, 0, 1) ||
 	    !in_range(profile->upgrades, 0, 1) || !in_range(profile->upgrade_revisions, 0, 1) ||
-	    !in_range(profile->upgrade_score, 0, 1) || !in_range(profile->upgrade_unknown, 0, 1)) {
+	    !in_range(profile->upgrade_score, 0, 1) || !in_range(profile->upgrade_unknown, 0, 1) ||
+	    !in_range(profile->small_first, 0, 1)) {
 		axis_quality_problem_add(problems, "", "A switch is on or off.");
 		ok = FALSE;
 	}
@@ -822,7 +823,7 @@ axis_quality_profile_parse(
 ){
 	static const gchar *const known[] = {
 		"format", "qualities", "cutoff", "unknown", "unwanted", "sizes", "max_size_mb", "rules", "upgrades",
-		"players", "wait", NULL
+		"players", "wait", "small", NULL
 	};
 	g_autoptr(AxisJsonDoc) doc = NULL;
 	AxisQualityProfile local;
@@ -874,6 +875,9 @@ axis_quality_profile_parse(
 	if (read_int(&r, "players", &value))
 		out->players = narrow(value);
 	read_wait(&r, out);
+	/* The optional preference for a small release: absent is off. */
+	if (member(&r, "small") != NULL)
+		read_boolean(&r, "small", &out->small_first);
 	if (!r.ok || !axis_quality_profile_check(out, problems)) {
 		memset(out, 0, sizeof(*out));
 		return FALSE;
@@ -1032,6 +1036,9 @@ axis_quality_profile_canonical(const AxisQualityProfile *profile)
 			g_string_append_c(out, ']');
 		}
 	}
+	/* After the waits, and only when it is on. */
+	if (copy.small_first)
+		g_string_append(out, ",\"small\":true");
 	g_string_append_c(out, '}');
 	return g_string_free(out, FALSE);
 }
@@ -1100,8 +1107,10 @@ waits_words(const AxisQualityProfile *profile)
 	{
 		g_autofree gchar *joined = g_strjoinv("; ", (gchar **)steps->pdata);
 
-		return g_strdup_printf("%s (counted from when the title is wanted and out; a release taken stays unless "
-			"the profile upgrades)", joined);
+		return g_strdup_printf("%s (counted in UTC days from when the title is wanted and out; %s)", joined,
+			!profile->upgrades ? "this profile never upgrades, so a release taken stays" :
+			"a release taken stays while Settings, Better releases, is \"Never replace a file Axis has with another "
+			"release\"; under \"As each quality profile says\" this profile upgrades it by its upgrade rules");
 	}
 }
 
@@ -1162,6 +1171,9 @@ axis_quality_profile_describe(const AxisQualityProfile *profile)
 		"never upgraded (a file found in the library whose name states no source stays)"));
 	fact(facts, "The household's players", profile->players > 0 ? g_strdup_printf("avoid what they would need "
 		"transcoded, by %d (from the compatibility report)", profile->players) : g_strdup("not considered"));
+	if (profile->small_first)
+		fact(facts, "Within a place", g_strdup("the smaller release first, whatever its seeders or age (a release "
+			"below the minimum for its quality is never taken)"));
 	fact(facts, "Waits for a better quality", waits_words(profile));
 	return facts;
 }

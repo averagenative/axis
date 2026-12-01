@@ -26,6 +26,7 @@ struct _AxisQualityStore
 	AxisDbPool   *pool;
 	AxisSettings *settings;	/* owned reference, nullable */
 	GPtrArray    *users;	/* User; fixed once the store is used */
+	GPtrArray    *repacers;	/* gchar *: UPDATE statements run when a profile's definition is saved */
 };
 
 static void
@@ -51,6 +52,7 @@ axis_quality_store_new(
 	self->pool = pool;
 	self->settings = settings != NULL ? axis_settings_ref(settings) : NULL;
 	self->users = g_ptr_array_new_with_free_func((GDestroyNotify)user_free);
+	self->repacers = g_ptr_array_new_with_free_func(g_free);
 	return self;
 }
 
@@ -71,6 +73,7 @@ axis_quality_store_unref(AxisQualityStore *self)
 	if (self->settings != NULL)
 		axis_settings_unref(self->settings);
 	g_ptr_array_unref(self->users);
+	g_ptr_array_unref(self->repacers);
 	g_free(self);
 }
 
@@ -102,6 +105,21 @@ axis_quality_store_add_user(
 	user->many = g_strdup(many);
 	user->sql = g_strdup(sql);
 	g_ptr_array_add(self->users, user);
+	return TRUE;
+}
+
+gboolean
+axis_quality_store_add_repacer(
+	AxisQualityStore *self,
+	const gchar      *sql
+){
+	g_return_val_if_fail(self != NULL, FALSE);
+
+	if (sql == NULL || !g_str_has_prefix(sql, "UPDATE ") || strchr(sql, ';') != NULL || strlen(sql) > 2000) {
+		g_critical("the quality profile re-pacing statement is not one UPDATE statement");
+		return FALSE;
+	}
+	g_ptr_array_add(self->repacers, g_strdup(sql));
 	return TRUE;
 }
 
@@ -692,6 +710,14 @@ axis_quality_store_save(
 			"UPDATE quality_profile SET name = $2, format = $3::integer, definition = $4, revision = revision + 1,"
 			" updated_at = now(), updated_by = $5 WHERE id = $1::bigint AND NOT built_in",
 			5, params, NULL, error);
+		/* The titles that wait under it are searched again no later than the
+		 * next step of its new waits, in the same transaction. */
+		if (ok && g_strcmp0(current->text, text) != 0) {
+			guint i;
+
+			for (i = 0; ok && i < self->repacers->len; i++)
+				ok = axis_db_conn_exec(conn, g_ptr_array_index(self->repacers, i), 1, params, NULL, error);
+		}
 		if (ok && changed != NULL)
 			*changed = TRUE;
 	}

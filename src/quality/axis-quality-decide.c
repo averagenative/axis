@@ -675,7 +675,7 @@ check_wait(
 			axis_quality_label(v->quality));
 		return;
 	}
-	until = ctx->wait_since_us + (gint64)days * DAY_US;
+	until = axis_quality_wait_lift(ctx->wait_since_us, days);
 	if (ctx->now_us >= until)
 		return;
 	/* What it waits for: every tier that waits fewer days (the first does
@@ -727,6 +727,9 @@ fill_keys(
 		(ctx->protocol == AXIS_QUALITY_PROTOCOL_TORRENT && c->protocol == AXIS_DOWNLOAD_TORRENT);
 	v->keys.availability = c->protocol == AXIS_DOWNLOAD_TORRENT ? seeders_band(c->seeders) : age_days(ctx, c);
 	v->keys.size = c->size_bytes >= 0 ? c->size_bytes : -1;
+	/* Only where the profile's minimum per minute can hold a too small release
+	 * out: a known quality and a known runtime. */
+	v->keys.size_first = p->small_first && v->quality != AXIS_QUALITY_UNKNOWN && runtime_of(ctx) > 0;
 	v->keys.index = index;
 }
 
@@ -751,6 +754,12 @@ axis_quality_keys_compare(
 	} else if (a->preferred != b->preferred) {
 		key = AXIS_QUALITY_KEY_PROTOCOL;
 		result = a->preferred ? -1 : 1;
+	} else if (a->size_first && b->size_first && a->size != b->size) {
+		key = AXIS_QUALITY_KEY_SIZE;
+		if (a->size < 0 || b->size < 0)
+			result = a->size >= 0 ? -1 : 1;
+		else
+			result = a->size < b->size ? -1 : 1;
 	} else if (a->protocol == b->protocol && a->availability != b->availability) {
 		key = AXIS_QUALITY_KEY_AVAILABILITY;
 		if (a->protocol == AXIS_DOWNLOAD_TORRENT)
@@ -837,6 +846,14 @@ axis_quality_explain_rank(
 		g_autofree gchar *x = NULL;
 		g_autofree gchar *y = NULL;
 
+		if (a->keys.size_first && b->keys.size_first) {
+			if (b->keys.size < 0)
+				return g_strdup("the same quality, score and protocol, and its size is known (this profile takes "
+					"the smaller release first)");
+			format_pair(a->keys.size, b->keys.size, &x, &y);
+			return g_strdup_printf("the same quality, score and protocol, and smaller: %s against %s (this profile "
+				"takes the smaller release first)", x, y);
+		}
 		if (b->keys.size < 0)
 			return g_strdup("otherwise equal, and its size is known");
 		format_pair(a->keys.size, b->keys.size, &x, &y);

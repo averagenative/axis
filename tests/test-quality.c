@@ -1833,6 +1833,10 @@ test_players(void)
 /* 2027-01-01 12:00 UTC: the start of the title's wait in these tests. */
 #define WAIT_SINCE (G_GINT64_CONSTANT(1798804800) * G_USEC_PER_SEC)
 
+/* The moment a wait of @d days from WAIT_SINCE lifts: that moment's day is
+ * over, so the first moment of the next UTC day (WAIT_SINCE is at noon). */
+#define LIFT(d) ((WAIT_SINCE / DAY_US + (d) + 1) * DAY_US)
+
 /* 2160p at once, 1080p after 14 days, 720p after 45. */
 static AxisQualityProfile
 stepped(void)
@@ -1891,23 +1895,23 @@ test_wait_decision(void)
 		r = g_ptr_array_index(hd->reasons, 0);
 		g_assert_cmpint(r->kind, ==, AXIS_QUALITY_REASON_PROFILE);
 		g_assert_cmpstr(r->code, ==, "wait");
-		g_assert_cmpstr(r->text, ==, "accepted from 2027-01-15: this profile waits 14 days for 2160p first");
-		g_assert_cmpint(hd->wait_until_us, ==, WAIT_SINCE + 14 * DAY_US);
+		g_assert_cmpstr(r->text, ==, "accepted from 2027-01-16: this profile waits 14 days for 2160p first");
+		g_assert_cmpint(hd->wait_until_us, ==, LIFT(14));
 		/* An equal of its tier waits as long. */
-		g_assert_cmpstr(reason_text(rip, "wait"), ==, "accepted from 2027-01-15: this profile waits 14 days for "
+		g_assert_cmpstr(reason_text(rip, "wait"), ==, "accepted from 2027-01-16: this profile waits 14 days for "
 			"2160p first");
-		g_assert_cmpstr(reason_text(sd, "wait"), ==, "accepted from 2027-02-15: this profile waits 45 days for 2160p "
+		g_assert_cmpstr(reason_text(sd, "wait"), ==, "accepted from 2027-02-16: this profile waits 45 days for 2160p "
 			"or 1080p first");
-		g_assert_cmpint(sd->wait_until_us, ==, WAIT_SINCE + 45 * DAY_US);
+		g_assert_cmpint(sd->wait_until_us, ==, LIFT(45));
 	}
 	/* A second before the step, still waiting; at it, accepted. */
-	ctx.now_us = WAIT_SINCE + 14 * DAY_US - G_USEC_PER_SEC;
+	ctx.now_us = LIFT(14) - G_USEC_PER_SEC;
 	{
 		g_autoptr(AxisQualityVerdict) hd = decide_name(&ctx, NAME_1080P, 4000000000);
 
 		g_assert_true(has_reason(hd, "wait"));
 	}
-	ctx.now_us = WAIT_SINCE + 14 * DAY_US;
+	ctx.now_us = LIFT(14);
 	{
 		g_autoptr(AxisQualityVerdict) hd = decide_name(&ctx, NAME_1080P, 4000000000);
 		g_autoptr(AxisQualityVerdict) sd = decide_name(&ctx, NAME_720P, 2000000000);
@@ -1917,7 +1921,7 @@ test_wait_decision(void)
 		g_assert_true(has_reason(sd, "wait"));
 	}
 	/* Every step over: all taken, the best ranked first. */
-	ctx.now_us = WAIT_SINCE + 45 * DAY_US;
+	ctx.now_us = LIFT(45);
 	{
 		Cand cands[3];
 		AxisQualityCandidate input[3];
@@ -1998,7 +2002,7 @@ test_wait_decision(void)
 		g_autoptr(AxisQualityVerdict) v = decide_name(&ctx, "Some.Film.2020.WEB-DL.x264-GRP", 2000000000);
 
 		g_assert_cmpint(v->quality, ==, AXIS_QUALITY_UNKNOWN);
-		g_assert_cmpstr(reason_text(v, "wait"), ==, "accepted from 2027-02-15: this profile waits 45 days for 2160p "
+		g_assert_cmpstr(reason_text(v, "wait"), ==, "accepted from 2027-02-16: this profile waits 45 days for 2160p "
 			"or 1080p first");
 	}
 
@@ -2017,6 +2021,54 @@ test_wait_decision(void)
 			g_assert_null(strstr(g_ptr_array_index(v->notes, i), "wait"));
 		ctx.profile = &p;
 	}
+}
+
+/* A step lifts at 00:00 UTC of the day after the wait is complete, so that
+ * "accepted from D" is true for all of day D and not for any of the day
+ * before: a title wanted at 23:59 on 2026-11-30 with a wait of 14 days is
+ * still held at 10:00 on 2026-12-14 (the day it would have been named
+ * before), and takes the release from 2026-12-15 00:00. */
+static void
+test_wait_lift_is_a_day_start(void)
+{
+	AxisQualityProfile p = stepped();
+	AxisQualityContext ctx;
+	AxisQualityTitle title;
+	g_autoptr(GDateTime) since = g_date_time_new_utc(2026, 11, 30, 23, 59, 0);
+	g_autoptr(GDateTime) morning = g_date_time_new_utc(2026, 12, 14, 10, 0, 0);
+	g_autoptr(GDateTime) midnight = g_date_time_new_utc(2026, 12, 15, 0, 0, 0);
+	AxisQualityWaits waits;
+	g_autofree gchar *text = NULL;
+
+	context_init(&ctx, &title, &p, 0);
+	ctx.wait_since_us = g_date_time_to_unix(since) * G_USEC_PER_SEC;
+	ctx.now_us = g_date_time_to_unix(morning) * G_USEC_PER_SEC;
+	{
+		g_autoptr(AxisQualityVerdict) hd = decide_name(&ctx, NAME_1080P, 4000000000);
+
+		g_assert_cmpstr(reason_text(hd, "wait"), ==, "accepted from 2026-12-15: this profile waits 14 days for 2160p "
+			"first");
+		g_assert_cmpint(hd->wait_until_us, ==, g_date_time_to_unix(midnight) * G_USEC_PER_SEC);
+	}
+	ctx.now_us = g_date_time_to_unix(midnight) * G_USEC_PER_SEC - 1;
+	{
+		g_autoptr(AxisQualityVerdict) hd = decide_name(&ctx, NAME_1080P, 4000000000);
+
+		g_assert_true(has_reason(hd, "wait"));
+	}
+	ctx.now_us = g_date_time_to_unix(midnight) * G_USEC_PER_SEC;
+	{
+		g_autoptr(AxisQualityVerdict) hd = decide_name(&ctx, NAME_1080P, 4000000000);
+
+		g_assert_true(hd->accepted);
+	}
+	/* The step the scheduler is given, and the page's sentence, say the same
+	 * day. */
+	axis_quality_waits_of(&p, &waits);
+	g_assert_cmpint(axis_quality_waits_next(&waits, ctx.wait_since_us, g_date_time_to_unix(morning) * G_USEC_PER_SEC),
+		==, g_date_time_to_unix(midnight) * G_USEC_PER_SEC);
+	text = axis_quality_waits_text(&waits, ctx.wait_since_us, g_date_time_to_unix(morning) * G_USEC_PER_SEC);
+	g_assert_cmpstr(text, ==, "Waiting for 2160p: 1080p is accepted from 2026-12-15, 720p from 2027-01-15.");
 }
 
 /* A class shared across the steps is said quality by quality. */
@@ -2042,11 +2094,11 @@ test_wait_words(void)
 	ctx.wait_since_us = WAIT_SINCE;
 	ctx.now_us = WAIT_SINCE;
 	v = decide_name(&ctx, "Some.Film.2020.1080p.BluRay.x264-GRP", 8000000000);
-	g_assert_cmpstr(reason_text(v, "wait"), ==, "accepted from 2027-01-02: this profile waits 1 day for WEB-DL 1080p "
+	g_assert_cmpstr(reason_text(v, "wait"), ==, "accepted from 2027-01-03: this profile waits 1 day for WEB-DL 1080p "
 		"first");
 	axis_quality_waits_of(&p, &waits);
 	text = axis_quality_waits_text(&waits, WAIT_SINCE, WAIT_SINCE);
-	g_assert_cmpstr(text, ==, "Waiting for WEB-DL 1080p: BluRay 1080p is accepted from 2027-01-02.");
+	g_assert_cmpstr(text, ==, "Waiting for WEB-DL 1080p: BluRay 1080p is accepted from 2027-01-03.");
 }
 
 /* When the next step is over, and the waits in words for the pages. */
@@ -2075,19 +2127,18 @@ test_wait_steps(void)
 	g_assert_cmpint(axis_quality_waits_days(&waits, AXIS_QUALITY_UNKNOWN), ==, 0);
 
 	/* Each step brings the title back: the next one ahead, then none. */
-	g_assert_cmpint(axis_quality_waits_next(&waits, WAIT_SINCE, WAIT_SINCE + 3 * DAY_US), ==,
-		WAIT_SINCE + 14 * DAY_US);
-	g_assert_cmpint(axis_quality_waits_next(&waits, WAIT_SINCE, WAIT_SINCE + 14 * DAY_US), ==,
-		WAIT_SINCE + 45 * DAY_US);
-	g_assert_cmpint(axis_quality_waits_next(&waits, WAIT_SINCE, WAIT_SINCE + 45 * DAY_US), ==, 0);
+	g_assert_cmpint(axis_quality_waits_next(&waits, WAIT_SINCE, WAIT_SINCE + 3 * DAY_US), ==, LIFT(14));
+	g_assert_cmpint(axis_quality_waits_next(&waits, WAIT_SINCE, LIFT(14) - 1), ==, LIFT(14));
+	g_assert_cmpint(axis_quality_waits_next(&waits, WAIT_SINCE, LIFT(14)), ==, LIFT(45));
+	g_assert_cmpint(axis_quality_waits_next(&waits, WAIT_SINCE, LIFT(45)), ==, 0);
 	g_assert_cmpint(axis_quality_waits_next(&waits, 0, WAIT_SINCE), ==, 0);
 	g_assert_cmpint(axis_quality_waits_next(&nothing, WAIT_SINCE, WAIT_SINCE), ==, 0);
 
 	early = axis_quality_waits_text(&waits, WAIT_SINCE, WAIT_SINCE + 3 * DAY_US);
-	g_assert_cmpstr(early, ==, "Waiting for 2160p: 1080p is accepted from 2027-01-15, 720p from 2027-02-15.");
+	g_assert_cmpstr(early, ==, "Waiting for 2160p: 1080p is accepted from 2027-01-16, 720p from 2027-02-16.");
 	later = axis_quality_waits_text(&waits, WAIT_SINCE, WAIT_SINCE + 20 * DAY_US);
-	g_assert_cmpstr(later, ==, "Waiting for 2160p or 1080p: 720p is accepted from 2027-02-15.");
-	done = axis_quality_waits_text(&waits, WAIT_SINCE, WAIT_SINCE + 45 * DAY_US);
+	g_assert_cmpstr(later, ==, "Waiting for 2160p or 1080p: 720p is accepted from 2027-02-16.");
+	done = axis_quality_waits_text(&waits, WAIT_SINCE, LIFT(45));
 	g_assert_null(done);
 	g_assert_null(axis_quality_waits_text(&waits, 0, WAIT_SINCE));
 	/* A start ahead of now (a clock behind): the first step is taken at
@@ -2095,7 +2146,7 @@ test_wait_steps(void)
 	{
 		g_autofree gchar *ahead = axis_quality_waits_text(&waits, WAIT_SINCE, WAIT_SINCE - DAY_US);
 
-		g_assert_cmpstr(ahead, ==, "Waiting for 2160p: 1080p is accepted from 2027-01-15, 720p from 2027-02-15.");
+		g_assert_cmpstr(ahead, ==, "Waiting for 2160p: 1080p is accepted from 2027-01-16, 720p from 2027-02-16.");
 	}
 	g_assert_null(axis_quality_waits_text(&nothing, WAIT_SINCE, WAIT_SINCE));
 
@@ -2265,6 +2316,103 @@ check_table(
 
 #define GIB G_GINT64_CONSTANT(1073741824)
 
+/* Small preferred ranks the smaller release first within a place, after the
+ * HEVC preference: a 6.3 GiB H.264 release with many seeders (66 MiB a
+ * minute, inside the profile's 70) is not taken over a 1.9 GiB one with few,
+ * on torrents or on Usenet; HEVC still comes first; a release too small to be
+ * real is still rejected, not preferred; Small 1080p, which has no such
+ * option, still goes by seeders. */
+static void
+test_small_first(void)
+{
+	const gchar *big = "Some.Film.2020.1080p.WEB-DL.DDP5.1.H.264-BIG";
+	const gchar *little = "Some.Film.2020.1080p.WEB-DL.DDP5.1.H.264-LITTLE";
+	const gchar *hevc = "Some.Film.2020.1080p.WEB-DL.DDP5.1.H.265-HEVC";
+	const gchar *tiny = "Some.Film.2020.1080p.WEB-DL.DDP5.1.H.264-TINY";
+	AxisQualityProfile p = builtin("small_preferred");
+	AxisQualityProfile plain = builtin("space_saver");
+	AxisQualityProfile parsed;
+	AxisQualityContext ctx;
+	AxisQualityTitle title;
+	g_autofree gchar *canonical = NULL;
+	Cand cands[4];
+	AxisQualityCandidate input[4];
+	g_autoptr(AxisQualityDecision) d = NULL;
+	g_autofree gchar *why = NULL;
+	guint i;
+
+	g_assert_true(p.small_first);
+	g_assert_false(plain.small_first);
+	g_assert_false(builtin("balanced").small_first);
+	context_init(&ctx, &title, &p, 97);
+	ctx.protocol = AXIS_QUALITY_PROTOCOL_ANY;
+
+	/* Torrents: 150 seeders against 30. */
+	cand_init(&cands[0], big, (gint64)(6.3 * (double)GIB), AXIS_DOWNLOAD_TORRENT, 150);
+	cand_init(&cands[1], little, (gint64)(1.9 * (double)GIB), AXIS_DOWNLOAD_TORRENT, 30);
+	cand_init(&cands[2], tiny, 20 * 1024 * 1024, AXIS_DOWNLOAD_TORRENT, 900);
+	cand_init(&cands[3], hevc, 3 * GIB, AXIS_DOWNLOAD_TORRENT, 5);
+	for (i = 0; i < 4; i++)
+		input[i] = cands[i].c;
+	d = axis_quality_decide(&ctx, input, 4);
+	/* The tiny one is rejected by the minimum, never preferred. */
+	g_assert_false(((const AxisQualityVerdict *)g_ptr_array_index(d->verdicts, 2))->accepted);
+	g_assert_true(has_reason(g_ptr_array_index(d->verdicts, 2), "too_small"));
+	g_assert_cmpuint(d->n_accepted, ==, 3);
+	g_assert_cmpuint(d->order[0], ==, 3);	/* HEVC: the score comes first */
+	g_assert_cmpuint(d->order[1], ==, 1);	/* then the smaller H.264, whatever its seeders */
+	g_assert_cmpuint(d->order[2], ==, 0);
+	why = axis_quality_explain_rank(&p, g_ptr_array_index(d->verdicts, 1), g_ptr_array_index(d->verdicts, 0));
+	g_assert_nonnull(strstr(why, "smaller"));
+	g_assert_nonnull(strstr(why, "takes the smaller release first"));
+	g_clear_pointer(&d, axis_quality_decision_free);
+
+	/* Without the option (Small 1080p, whose limit is 25 MiB a minute: both
+	 * fit there at 1.9 and 2.3 GiB), the seeders decide as they always did. */
+	context_init(&ctx, &title, &plain, 97);
+	cands[0].c.size_bytes = (gint64)(2.3 * (double)GIB);
+	input[0] = cands[0].c;
+	d = axis_quality_decide(&ctx, input, 2);
+	g_assert_cmpuint(d->n_accepted, ==, 2);
+	g_assert_cmpuint(d->order[0], ==, 0);
+	g_clear_pointer(&d, axis_quality_decision_free);
+
+	/* Usenet: the younger one by default; the smaller first with the option. */
+	context_init(&ctx, &title, &p, 97);
+	cands[0].c.size_bytes = (gint64)(6.3 * (double)GIB);
+	cands[0].c.protocol = AXIS_DOWNLOAD_USENET;
+	cands[0].c.published_us = ctx.now_us - 2 * DAY_US;
+	cands[1].c.protocol = AXIS_DOWNLOAD_USENET;
+	cands[1].c.published_us = ctx.now_us - 400 * DAY_US;
+	input[0] = cands[0].c;
+	input[1] = cands[1].c;
+	d = axis_quality_decide(&ctx, input, 2);
+	g_assert_cmpuint(d->order[0], ==, 1);
+	g_clear_pointer(&d, axis_quality_decision_free);
+
+	/* A runtime that is not known: the minimum cannot hold a too small
+	 * release out, so nothing is preferred for its size. */
+	context_init(&ctx, &title, &p, 0);
+	cands[0].c.protocol = AXIS_DOWNLOAD_TORRENT;
+	cands[1].c.protocol = AXIS_DOWNLOAD_TORRENT;
+	input[0] = cands[0].c;
+	input[1] = cands[1].c;
+	d = axis_quality_decide(&ctx, input, 2);
+	g_assert_cmpuint(d->order[0], ==, 0);
+	g_clear_pointer(&d, axis_quality_decision_free);
+
+	/* Stored only when set, and read back. */
+	canonical = axis_quality_profile_canonical(&p);
+	g_assert_nonnull(strstr(canonical, ",\"small\":true"));
+	g_assert_true(axis_quality_profile_parse(canonical, -1, &parsed, NULL));
+	g_assert_true(parsed.small_first);
+	g_clear_pointer(&canonical, g_free);
+	canonical = axis_quality_profile_canonical(&plain);
+	g_assert_null(strstr(canonical, "small"));
+	for (i = 0; i < 4; i++)
+		cand_clear(&cands[i]);
+}
+
 /* Small preferred: Small 1080p's choice first, then any other 1080p, then
  * 720p, rather than nothing; Small 1080p rejects what it takes after. */
 static void
@@ -2363,10 +2511,12 @@ main(int argc, char **argv)
 	g_test_add_func("/quality/rules/score", test_rules_score);
 	g_test_add_func("/quality/players", test_players);
 	g_test_add_func("/quality/wait/decision", test_wait_decision);
+	g_test_add_func("/quality/wait/lift-is-a-day-start", test_wait_lift_is_a_day_start);
 	g_test_add_func("/quality/wait/words", test_wait_words);
 	g_test_add_func("/quality/wait/steps", test_wait_steps);
 	g_test_add_func("/quality/wait/format", test_wait_format);
 	g_test_add_func("/quality/builtin/small-preferred", test_builtin_small_preferred);
+	g_test_add_func("/quality/builtin/small-first", test_small_first);
 	g_test_add_func("/quality/builtin/best-available", test_builtin_best_available);
 
 	return g_test_run();
