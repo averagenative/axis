@@ -40,7 +40,22 @@
 - [x] 6.1 `openspec/project.md`: capabilities, the import's limits, the roadmap.
 - [x] 6.2 `docs/05-imports-leftovers-and-cleanup-jobs.md` and `docs/23-troubleshoot-by-symptom.md`.
 
-## 7. Next slice (not built)
+## 7. The review's fixes (2026-12-01; `axis-worker/reviews/disc-folders-review.md`)
 
-- [ ] 7.1 Library folders: a `VIDEO_TS` folder in a library folder shown as one item on the title's page and in Identify.
-- [ ] 7.2 Assembling it into one file that replaces the folder after the same checks, through the recorded disk steps, the folder to the recycle area.
+- [x] 7.1 A worker's word is not taken: its result carries its digests of the file; the title waits in `checking` for `import.disc.check` on this server, which binds the file it reads in the work area (by the name it gave the job) to them and measures it itself (ffprobe always; the decode where `convert.checks_where` says); the move into the download takes only the file as it was checked.
+- [x] 7.2 LPCM's first access unit pointer counts its three header bytes; the frame an audio stream begins before a jump (or before a title ends inside the VOBs) is taken out too.
+- [x] 7.3 The picture size from the attributes' picture size bits.
+- [x] 7.4 ffmpeg's DVD reader is given a private folder of the information files' bytes the daemon read (by SHA-256) and links to the parts' descriptors, never the disc folder; a link among a disc's files refuses the disc; the probe runner passes more descriptors.
+- [x] 7.5 The DVD reader's model of a title's subtitles and chapters (`dvd_subtitles`, `dvd_chapters`), checked against ffmpeg 7.1.5's reader on made-up discs; its file judged by it, and on any disagreement the cells' way runs instead.
+- [x] 7.6 Dismissing an import, assigning it elsewhere or deleting its download stops its titles (jobs cancelled, titles failed, outputs removed); the tidy job counts a title's output only while its import is open.
+- [x] 7.7 Only workers that would take the title now are counted (connected, not paused, `disc.assemble` in their last claim: `worker.kinds`); a title unclaimed for half an hour with none connected is given up.
+- [x] 7.8 Names of the import, title and row, never over a file; a file with such a name that is no placed title of the import is left alone.
+- [x] 7.9 Beyond 16 DVD folders the import is blocked as "too many disc folders", and no VOB of any is a candidate.
+- [x] 7.10 A title table whose last byte is 0 read as libdvdread reads it; a folder with only `VIDEO_TS.BUP` is a disc.
+- [x] 7.11 A film's choice made again after a title was placed; the plan checked when the disc is read; this server's assembly checks there is room; a job claimed again gets an output name of its own; a failed move keeps the checked file; the page folds a disc's files by whole folder names.
+- [x] 7.12 Tests: each of the above, each seen to fail without its fix; LPCM, 704 and 352x288 pictures, a jump in a title; the DVD reader through a stand-in that finds files as libdvdread does; the fuzz target drives plans; the worker fuzz seeds written again. Fuzz target run for 60 seconds (252,153 runs, no crash).
+
+## 8. Next slice (not built)
+
+- [ ] 8.1 Library folders: a `VIDEO_TS` folder in a library folder shown as one item on the title's page and in Identify.
+- [ ] 8.2 Assembling it into one file that replaces the folder after the same checks, through the recorded disk steps, the folder to the recycle area.

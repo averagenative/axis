@@ -199,11 +199,16 @@ that line. The card **The disc in this download** lists the disc's titles.
 
 When exactly one title runs as long as the movie, Axis takes that title.
 Axis makes the file on a worker that has the download's disk mounted, as
-it does for conversions. When the file is ready and its checks pass, the
-import goes on by itself.
+it does for conversions. The worker must be connected and not paused, and
+of this release or later (an older worker does not make files from
+discs). When the file is ready, this server checks it: that it is the
+file the worker measured, and its length, streams, chapters and size.
+When the checks pass, the import goes on by itself.
 
-If no worker has the download's disk mounted, the import is blocked and
-says which disk it is. Do one of these:
+If no such worker has the download's disk mounted, the import is blocked
+and says which disk it is. The import is also blocked when no worker
+starts on the title within half an hour and no such worker is connected
+any more. Do one of these:
 
 - Mount that disk on a worker, then select **Retry this import**. For how
   a worker mounts a disk, see
@@ -241,7 +246,12 @@ title is which episode. To import the episodes:
 ### The checks
 
 Before Axis uses a file it made from a disc, the file must pass six
-checks. The card shows each check with its number:
+checks. For a file a worker made, this server first makes sure the file
+in the work area is the one the worker measured (by its digests, as for
+a converted file), then reads it itself. The whole decode (check 3) runs
+on this server when **Where converted files are checked** is **On this
+server**, and is the worker's otherwise. The card shows each check with
+its number:
 
 1. The file was made to its end.
 1. It runs as long as the title, within 2 seconds or 0.2 percent.
@@ -255,6 +265,16 @@ If a check fails, Axis imports nothing and removes the file. The import
 is blocked and says which check failed. To make the file again, select
 **Retry this import**.
 
+A file that passed its checks is put in the download, beside the disc
+folder, with a name such as `DVD title 01 from import 12 (assembled by
+Axis, 34).mkv`. Axis never writes over a file there. If the file cannot be
+put there, it waits in the disk's work area, and **Retry this import**
+puts it there without making it again.
+
+If you dismiss the import, assign it to another title, or delete its
+download while a title is being made or checked, Axis stops that work and
+removes the file it was making.
+
 ### What Axis does not do with discs
 
 - Axis does not decrypt discs. An encrypted DVD (CSS) is refused.
@@ -264,6 +284,11 @@ is blocked and says which check failed. To make the file again, select
   this import**.
 - Axis does not make a file of a title with several angles, or of a title
   that branches. The title's line says why.
+- Axis reads at most 16 disc folders in one download. A download with more
+  is blocked with **Too many disc folders**. Split it, or move the discs
+  that you do not want imported out of it, and retry.
+- Axis does not read a disc folder in which one of the disc's files is a
+  symbolic link. Put the file itself there and retry.
 - The file is a DVD's MPEG-2 picture, and large. A conversion profile can
   make it smaller. Conversions do not deinterlace yet, so a file whose
   picture is interlaced, as many DVDs' are, is listed as not eligible
@@ -664,11 +689,14 @@ Here is what happens in each case:
 - **Play** on an import's file has run in tests only, with an HTTP client, on
   a real database and a real directory. No browser, VLC or mpv has played a
   file this way.
+
 - Importing a DVD disc folder has run in tests only, on made-up discs
   whose VOB files ffmpeg made, on a real database, with a real worker
   process on the same machine. No real disc was used. ffmpeg's DVD reader
   (in the image) read the made-up discs' information files but none of
-  their pictures, so the file was made from the title's cells.
+  their pictures, so the file was made from the title's cells. ffmpeg's
+  DVD reader has made no file in a test: a stand-in that finds files as
+  the reader does was used to test what Axis gives it.
 
 - **Import a series by hand**, **Assign by hand** on an import that ended
   imported, renaming a file to match its link, and putting a removed
