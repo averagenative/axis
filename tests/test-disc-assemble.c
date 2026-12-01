@@ -236,6 +236,104 @@ test_plan_check(void)
 
 static void print_checks(GPtrArray *checks);
 
+#define EQ_LINE(stream, ts) "[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically increasing dts " \
+	"to muxer in stream " #stream ": " #ts " >= " #ts "\n"
+
+/* @evidence's decode said @text, counted as the measurement counts it. */
+static void
+decode_said(
+	AxisDiscEvidence *evidence,
+	const gchar      *text
+){
+	g_autofree gchar *others = NULL;
+	AxisVerifyRun *run = &evidence->decode;
+
+	axis_verify_run_clear(run);
+	run->status = AXIS_PROBE_RUN_OK;
+	run->error_bytes = strlen(text);
+	axis_verify_errors_classify((const guint8 *)text, strlen(text), AXIS_VERIFY_ERROR_CAP, &run->equal_dts,
+		&run->other_bytes, &others);
+	run->said = g_strdup(run->equal_dts > 0 && others != NULL ? others : text);
+	g_strstrip(run->said);
+}
+
+static const AxisDiscCheck *
+check_of(
+	GPtrArray *checks,
+	guint      number
+){
+	return g_ptr_array_index(checks, number - 1);
+}
+
+/* Check 3 on a decode whose null output said that frames have the
+ * timestamp of the one before (as where ffmpeg joined two pieces of the
+ * title): those lines alone, up to AXIS_DISC_DECODE_EQUAL_DTS_MAX, pass, and
+ * the check's sentence counts them; a timestamp that goes back, any other
+ * line, more of them than the bound, or standard error that was cut fails.
+ * @evidence passes every other check, and is left so. */
+static void
+judge_equal_dts(
+	const AxisDiscPlan *plan,
+	AxisDiscEvidence   *evidence
+){
+	g_autoptr(GPtrArray) checks = NULL;
+	g_autoptr(GString) many = g_string_new(NULL);
+	guint i;
+
+	/* The first real disc's: the sound twice, the picture once. */
+	decode_said(evidence, EQ_LINE(1, 63621120) EQ_LINE(1, 63621120) EQ_LINE(0, 39725));
+	g_assert_true(axis_disc_judge(plan, evidence, &checks) || (print_checks(checks), FALSE));
+	g_assert_true(check_of(checks, AXIS_DISC_CHECK_DECODE)->passed);
+	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "ffmpeg said 3 times that a decoded "
+		"frame has the same timestamp as the one before it"));
+	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "up to 64 times are allowed"));
+	g_clear_pointer(&checks, g_ptr_array_unref);
+	/* Without the allowance (as a conversion judges it) it would fail. */
+	{
+		AxisVerifyEvidence whole;
+		g_autofree gchar *detail = NULL;
+
+		memset(&whole, 0, sizeof(whole));
+		whole.decoded = TRUE;
+		whole.decode = evidence->decode;
+		g_assert_false(axis_verify_judge_whole(&whole, &detail));
+	}
+
+	/* A timestamp that goes back. */
+	decode_said(evidence, EQ_LINE(1, 63621120) "[null @ 0x55d0c0ffee00] Application provided invalid, non "
+		"monotonically increasing dts to muxer in stream 0: 119 >= 118\n");
+	g_assert_false(axis_disc_judge(plan, evidence, &checks));
+	g_assert_false(check_of(checks, AXIS_DISC_CHECK_DECODE)->passed);
+	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "stream 0: 119 >= 118"));
+	g_assert_true(check_of(checks, AXIS_DISC_CHECK_DURATION)->passed);
+	g_clear_pointer(&checks, g_ptr_array_unref);
+	/* Another line. */
+	decode_said(evidence, EQ_LINE(1, 63621120) "[ac3 @ 0x55d0c0ffee00] incomplete frame\n");
+	g_assert_false(axis_disc_judge(plan, evidence, &checks));
+	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "incomplete frame"));
+	g_clear_pointer(&checks, g_ptr_array_unref);
+	/* The bound, then one more. */
+	for (i = 0; i < AXIS_DISC_DECODE_EQUAL_DTS_MAX; i++)
+		g_string_append_printf(many, "[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically "
+			"increasing dts to muxer in stream %u: %u >= %u\n", i % 2, 5000 + i * 7, 5000 + i * 7);
+	decode_said(evidence, many->str);
+	g_assert_cmpuint(evidence->decode.equal_dts, ==, AXIS_DISC_DECODE_EQUAL_DTS_MAX);
+	g_assert_true(axis_disc_judge(plan, evidence, NULL));
+	g_string_append(many, EQ_LINE(1, 999999));
+	decode_said(evidence, many->str);
+	g_assert_false(axis_disc_judge(plan, evidence, &checks));
+	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "it said 65 times"));
+	g_clear_pointer(&checks, g_ptr_array_unref);
+	/* Standard error that was cut. */
+	decode_said(evidence, EQ_LINE(1, 63621120));
+	evidence->decode.error_bytes = AXIS_VERIFY_ERROR_CAP;
+	g_assert_false(axis_disc_judge(plan, evidence, &checks));
+	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "than the 16 KiB Axis keeps"));
+	g_clear_pointer(&checks, g_ptr_array_unref);
+	axis_verify_run_clear(&evidence->decode);
+	evidence->decode.status = AXIS_PROBE_RUN_OK;
+}
+
 /* The judge on figures made by hand: every check says its sentence, and a
  * check that is switched off passes (to see a test fail without it). */
 static void
@@ -315,6 +413,7 @@ test_judge_figures(void)
 	g_assert_false(((AxisDiscCheck *)g_ptr_array_index(checks, AXIS_DISC_CHECK_DECODE - 1))->passed);
 	g_clear_pointer(&checks, g_ptr_array_unref);
 	evidence->decode.status = AXIS_PROBE_RUN_OK;
+	judge_equal_dts(plan, evidence);
 	/* Not made at all. */
 	evidence->assemble.status = AXIS_PROBE_RUN_EXITED;
 	evidence->assemble.said = g_strdup("Stream map '0:i:0x22' matches no streams.");
@@ -486,6 +585,47 @@ test_proto(void)
 	/* The worker's digests of the file: required, and SHA-256s. */
 	REFUSED_COMPLETE("\"output_digest\":\"bbbb", "\"output_digest\":\"Gbbb");
 	REFUSED_COMPLETE("\"output_sample\":", "\"output_samples\":");
+	/* A decode that said nothing carries no count: the result is as an
+	 * earlier release wrote it. */
+	g_assert_null(strstr(completed, "equal_dts"));
+	g_assert_cmpuint(back->disc->evidence->decode.equal_dts, ==, 0);
+
+	/* A decode whose null output said that frames have the timestamp of the
+	 * one before: the count and the bytes it leaves unexplained, both, only
+	 * in the decode's run, and only as they can be. */
+	decode_said(evidence, EQ_LINE(1, 63621120) EQ_LINE(1, 63621120) EQ_LINE(0, 39725));
+	g_clear_pointer(&completed, g_free);
+	g_clear_pointer(&back, axis_worker_complete_free);
+	completed = axis_worker_complete_to_json(&complete);
+	g_test_message("complete: %s", completed);
+	g_assert_nonnull(strstr(completed, "\"error_bytes\":384,\"said\":"));
+	g_assert_nonnull(strstr(completed, "\"equal_dts\":3,\"other_bytes\":0}"));
+	back = axis_worker_complete_parse(completed, strlen(completed), &problem);
+	g_assert_nonnull(back);
+	g_assert_cmpuint(back->disc->evidence->decode.equal_dts, ==, 3);
+	g_assert_cmpuint(back->disc->evidence->decode.other_bytes, ==, 0);
+	g_assert_cmpuint(back->disc->evidence->decode.error_bytes, ==, 384);
+	/* What the import keeps reads back the same. */
+	{
+		g_autofree gchar *kept = axis_disc_evidence_to_json(evidence);
+		g_autoptr(AxisDiscEvidence) again = axis_disc_evidence_parse(kept, strlen(kept), &problem);
+
+		g_assert_nonnull(again);
+		g_assert_cmpuint(again->decode.equal_dts, ==, 3);
+		g_assert_cmpuint(again->decode.other_bytes, ==, 0);
+	}
+	REFUSED_COMPLETE("\"equal_dts\":3,", "");
+	REFUSED_COMPLETE(",\"other_bytes\":0", "");
+	REFUSED_COMPLETE("\"equal_dts\":3", "\"equal_dts\":0");
+	REFUSED_COMPLETE("\"equal_dts\":3", "\"equal_dts\":-3");
+	REFUSED_COMPLETE("\"equal_dts\":3", "\"equal_dts\":\"3\"");
+	REFUSED_COMPLETE("\"equal_dts\":3", "\"equal_dts\":4");	/* 4 lines do not fit in 384 bytes */
+	REFUSED_COMPLETE("\"other_bytes\":0", "\"other_bytes\":385");
+	REFUSED_COMPLETE("\"other_bytes\":0", "\"other_bytes\":100");	/* 284 bytes left for 3 lines */
+	REFUSED_COMPLETE("\"error_bytes\":384", "\"error_bytes\":16384");	/* cut: nothing counted */
+	/* Only the decode's run carries one. */
+	REFUSED_COMPLETE("\"error_bytes\":0,\"said\":null}", "\"error_bytes\":0,\"said\":null,\"equal_dts\":1,"
+		"\"other_bytes\":0}");
 #undef REFUSED_COMPLETE
 	axis_disc_evidence_free(evidence);
 
@@ -639,6 +779,61 @@ test_cells(void)
 	g_assert_cmpstr(s->language, ==, "eng");
 	s = g_ptr_array_index(evidence->streams, 2);
 	g_assert_cmpstr(s->language, ==, "fre");
+	fixture_clear(&f);
+}
+
+/*
+ * A title whose clock starts again between its two cells, as two pieces of
+ * a disc can: ffmpeg's timestamp correction joins them, and puts a frame on
+ * the timestamp of the one before it (ffmpeg 7.1 and 8.1: the first sound
+ * frame after the join on the last one before it).  The decode's null
+ * output says so; check 3 takes those lines alone, up to the bound, and its
+ * sentence counts them, so the title passes every check.  Judged as a
+ * conversion's check 5 (nothing allowed), the same decode fails: that is
+ * what the first real disc did.  One sound stream: with two, ffmpeg corrects
+ * the join once for each and leaves a gap that check 2 refuses.
+ */
+static void
+test_cells_clock_restart(void)
+{
+	AxisTestDvdSpec spec;
+	Fixture f;
+	g_autoptr(AxisDiscEvidence) evidence = NULL;
+	g_autoptr(GPtrArray) checks = NULL;
+	const AxisDiscCheck *decode;
+
+	axis_test_dvd_spec_one(&spec);
+	spec.n_audio = 1;
+	spec.languages[1] = NULL;
+	spec.restart = TRUE;
+	if (!fixture_make(&f, &spec))
+		return;
+	evidence = assemble(&f, f.plan, FALSE, NULL);
+	g_assert_cmpint(evidence->method, ==, AXIS_DISC_METHOD_CELLS);
+	g_assert_true(axis_disc_judge(f.plan, evidence, &checks) || (print_checks(checks), FALSE));
+	print_checks(checks);
+	g_assert_cmpint(ABS(evidence->duration_ms - 6000), <=, 500);
+	decode = check_of(checks, AXIS_DISC_CHECK_DECODE);
+	g_test_message("the decode said %" G_GUINT64_FORMAT " bytes, %u lines about equal timestamps: %s",
+		evidence->decode.error_bytes, evidence->decode.equal_dts, evidence->decode.said);
+	if (evidence->decode.error_bytes == 0) {
+		/* An ffmpeg that joins the two clocks without a frame on another's
+		 * timestamp: nothing to excuse. */
+		g_test_message("this ffmpeg joined the two clocks without equal timestamps");
+	} else {
+		AxisVerifyEvidence whole;
+		g_autofree gchar *detail = NULL;
+
+		g_assert_cmpuint(evidence->decode.equal_dts, >=, 1);
+		g_assert_cmpuint(evidence->decode.equal_dts, <=, AXIS_DISC_DECODE_EQUAL_DTS_MAX);
+		g_assert_cmpuint(evidence->decode.other_bytes, ==, 0);
+		g_assert_nonnull(strstr(decode->text, "that a decoded frame has the same timestamp as the one before it"));
+		memset(&whole, 0, sizeof(whole));
+		whole.decoded = TRUE;
+		whole.decode = evidence->decode;
+		g_assert_false(axis_verify_judge_whole(&whole, &detail));
+		g_assert_nonnull(strstr(detail, "Application provided invalid, non monotonically increasing dts"));
+	}
 	fixture_clear(&f);
 }
 
@@ -1289,6 +1484,7 @@ main(
 	g_test_add_func("/disc-assemble/cells/lpcm", test_cells_lpcm);
 	g_test_add_func("/disc-assemble/cells/picture", test_cells_picture);
 	g_test_add_func("/disc-assemble/cells/jump", test_cells_jump);
+	g_test_add_func("/disc-assemble/cells/clock-restart", test_cells_clock_restart);
 	g_test_add_func("/disc-assemble/cells/wrong-length", test_cells_wrong_length);
 	g_test_add_func("/disc-assemble/cells/missing-stream", test_cells_missing_stream);
 	g_test_add_func("/disc-assemble/dvdvideo/falls-back", test_dvdvideo_falls_back);

@@ -1868,10 +1868,13 @@ axis_disc_judge(
 		gchar *detail = NULL;
 		gboolean passed;
 
+		/* As a conversion's check 5, but frames with the timestamp of the
+		 * one before, where ffmpeg joined two pieces of the title, are
+		 * allowed up to the bound, and counted in the sentence. */
 		memset(&whole, 0, sizeof(whole));
 		whole.decoded = evidence->decoded;
 		whole.decode = evidence->decode;
-		passed = axis_verify_judge_whole(&whole, &detail);
+		passed = axis_verify_judge_decode(&whole, AXIS_DISC_DECODE_EQUAL_DTS_MAX, &detail);
 		all &= add_check(checks, AXIS_DISC_CHECK_DECODE, passed, detail);
 	}
 
