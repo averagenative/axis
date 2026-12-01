@@ -11,7 +11,7 @@
 - [x] 2.2 `axis_conversion_runs_start()`: a standing run starts replacing only
 - [x] 2.3 `axis_conversion_runs_stop_standing()`: any live standing run; an idle one finishes, saying who switched it off; never switched on
 - [x] 2.4 Pause from idle, cancel, the limits and taking files out allowed while idle
-- [x] 2.5 Setting `convert.run_quiet`, **Before a standing run takes a new file, wait**, a day
+- [x] 2.5 Setting `convert.run_quiet`, **Before a standing run takes a new file, wait**, a day (two days since the review, 7.12)
 - [x] 2.6 Tests: refused with a locked version, no trials (and the database's check), paused and resumed, its version unproven pauses it with its words, switched off while idle finishes (`/conversion-runs/standing/rules`); overlapping runs refused, another kind and an ordinary run made, the database's index, switched off or cancelled claims nothing (`/conversion-runs/standing/overlap`)
 
 ## 3. The step
@@ -43,8 +43,23 @@
 - [x] 6.2 `openspec/project.md`: row 20 of the 1.0 table, the roadmap's conversion runs, the known limits of conversion runs
 - [x] 6.3 The spec delta for `conversion-runs`
 
-## 7. Verification
+## 7. From the review (`standing-runs-review.md`)
 
-- [x] 7.1 `test-conversion-runs`, `test-web-conversion-runs`, `test-db-migrate` and `test-db-schema` against the database, under the sanitizers; `make check-made-up check-portal-review`
-- [ ] 7.2 Not done here: the four gates (the main session runs them)
-- [ ] 7.3 Not done: a standing run taking a real import on a real library, its page looked at in a browser
+- [x] 7.1 The library folders a standing run covers, stored when it is planned (`standing_roots`); its list and its later files from those only; the page names the folders of its kinds it does not cover (`/conversion-runs/standing/folders`, `/web/conversion-runs/standing-held`)
+- [x] 7.2 `convert.run_pickup_limit` (100): a look that adds more holds the run (paused, `added`, `held_from`); Needs attention and the page say so; the page lists the files with Take out; `axis_conversion_runs_confirm_added()` (an administrator's route, with the token); Resume refused; every held file taken out ends the hold; a paused run takes no new file (`/conversion-runs/standing/held-bulk`, `/web/conversion-runs/standing-held`)
+- [x] 7.3 An idle run with a file waiting within its caps is not finished by the pick-up's cap test (`/conversion-runs/standing/caps-added`), nor by switching standing off: it converts its files, idle until it can, and ends then (`/conversion-runs/standing/off-with-files`)
+- [x] 7.4 The wake only when the run can convert now (`can_convert_now()`), a standing run with nothing in flight that cannot convert rests idle (`rest()`), a person's start or resume takes its place, and a start that meets the wake is answered plainly (`/conversion-runs/standing/wake`, `/conversion-runs/standing/held`)
+- [x] 7.5 The settling rules checked again before the gates and in the hand-out's transaction (`settle_check()`); a file that no longer passes waits with its reason and `waits_until` (`/conversion-runs/standing/handout`)
+- [x] 7.6 A later file of a movie taken out is taken out (`/conversion-runs/standing/movie-out`)
+- [x] 7.7 A pinned file judged after its probe, and looked at again when its links drop (`/conversion-runs/standing/pinned`)
+- [x] 7.8 A series' run waits for its own folders' unidentified files only; a TV run takes identified files beside those that wait (`/conversion-runs/standing/series-waits`)
+- [x] 7.9 Adding kept files to a standing run that ended is refused plainly; a plan that meets another at the same moment is refused plainly (`/conversion-runs/standing/ended`)
+- [x] 7.10 Wording: Needs attention for a version that cannot replace, the pick-up's pause text and the guide (cancel first), the held files' text (another conversion in flight), held work counts a standing run only with files to convert
+- [x] 7.11 Tests: the migration's refusals each by `conversion_run_standing` (`/db/migrate/standing-on-runs`); a new current version and an archived profile pause the run (`/conversion-runs/standing/rules`)
+- [x] 7.12 `convert.run_quiet` two days by default, as the import's recycle window
+
+## 8. Verification
+
+- [x] 8.1 `test-conversion-runs`, `test-web-conversion-runs`, `test-db-migrate`, `test-db-schema` and `test-web-attention` against the database, under the sanitizers; `make check-made-up check-portal-review`
+- [ ] 8.2 Not done here: the four gates (the main session runs them)
+- [ ] 8.3 Not done: a standing run taking a real import on a real library, its page looked at in a browser

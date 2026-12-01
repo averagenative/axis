@@ -377,7 +377,10 @@ replace this file."
 
 A standing run does not end when its list is done. It waits, and takes each
 movie or episode that arrives later in the library folders it looks at,
-whether Axis imported it or a scan found it. Each new file is decided by
+whether Axis imported it or a scan found it. It looks at the library folders
+that its scope reached when you planned it. A library folder that you add
+later is not taken: the run page names it under **Library folders it does
+not cover**, and you plan a new run for it. Each new file is decided by
 the same rules as the list: a file that is already efficient, of an HDR
 kind Axis skips, pinned or hard-linked, kept by hand, or that would not
 save the minimum is left out with its reason.
@@ -402,17 +405,27 @@ settled:
 - Its import is over, and so is any step by hand on it, such as a rename.
 - No file that its import replaced is still in the recycle folder, where you
   could put it back.
-- Axis has probed it, and, for a TV file, identified it.
+- Axis has probed it, and, for a TV file, identified it. A run of one series
+  waits only for the files in that series' folders.
 - It has been in the library for the time that **Before a standing run
-  takes a new file, wait** sets (a day by default) since it was linked or
+  takes a new file, wait** sets (two days by default) since it was linked or
   found. Until then, you still have the file exactly as it was downloaded if
-  you change your mind about the import.
+  you change your mind about the import. Two days is also how long Axis
+  keeps a file that an import replaced (**Keep files replaced by an upgrade
+  for**). Keep the two settings the same.
+
+Axis checks these again when the file's turn comes. If an import replaced
+the file in the meantime, for example, the file waits again, its row says
+why, and the run goes on with other files.
 
 A file that is taken goes after every file of the list. An episode of a
 series in the list joins that series. The run then goes on by itself,
 unless another run is running: one run runs at a time, so it waits for that
-one. A file is decided once: a file you take out of the list stays out, and
-a file converted with this version, or left out, is not looked at again.
+one. A file is decided once: a file you take out of the list stays out, and so
+does a later file of a movie you took out. A file converted with this
+version, or left out, is not looked at again. The one exception is a file
+left out as pinned because it had another hard link: when a scan finds that
+link gone, the run looks at the file again.
 Files kept by hand are left out of a standing run's new files, even when you
 ticked **Also convert files Axis keeps**: that choice covers the files kept
 when you made it.
@@ -424,6 +437,15 @@ something else. **Taken in later** says how many files the run added since
 its list was made, and how many of them it converted. On a file's row, the
 state says when it was added.
 
+When one look finds more new files than **Hold new files for a person when
+more arrive at once than** allows (100 by default), the run adds them but
+converts nothing: it pauses, and **Needs attention** says "N new files were
+found at once; read the list before they are converted." The run page lists
+the files under **New files to read before they are converted**. Take out
+any file that you do not want converted, and then select **Convert these
+files, replacing their originals**. If you take every file out, the run goes
+on by itself. **Resume the run** is not offered for this pause.
+
 One standing run takes the new files of each kind of library folder:
 movie, TV or other. Axis refuses a second standing run for a kind that a
 standing run already takes, so two runs never take the same file. A run
@@ -431,21 +453,24 @@ that is cancelled or finished, or whose standing you switched off, takes no
 kind any more.
 
 Pausing, resuming, cancelling, the limits and **Take out of the run** work
-as for any run. A cap on files or on the saving counts the files added
-later too. When a cap is reached, or the time budget is used up, the run
-finishes. When conversion work is paused after a restart, the run asks for
-nothing until you select **Resume conversion work**.
+as for any run. A paused standing run takes no new file until you resume it.
+A cap on files or on the saving counts the files added later too. When a cap
+is reached and every file within it is done, or the time budget is used up,
+the run finishes. When conversion work is paused after a restart, the run
+asks for nothing until you select **Resume conversion work**.
 
-To stop taking new files, select **Switch standing off**. The run then ends
-when its list is done, as any run. You cannot switch standing on again, or
+To stop taking new files, select **Switch standing off**. The run then takes
+no new file, converts the files that wait in its list, and ends when its
+list is done, as any run. You cannot switch standing on again, or
 on a run planned without it: plan a new standing run instead. Its list
 leaves out the files already converted with the version as **Converted with
 this version already**.
 
 If the run's profile version cannot replace files any more, for example
 because you made a new version of the profile, the run pauses itself and
-**Needs attention** says so. Make a new standing run with the current
-version, and cancel the old one.
+**Needs attention** says so. Resuming does not help. Cancel the old run, or
+switch its standing off, and then make a new standing run with the current
+version.
 
 ## What the screen shows
 
@@ -469,9 +494,13 @@ Axis stops a run by itself in a few cases and says why on the run page:
   the checks), the run asks for that file again. This does not count as a
   failure.
 
-Only one run runs at a time. A standing run that waits for new files is not
-running: you can start another run, and the standing run goes on with its
-new files when no other run is running.
+Only one run runs at a time. A standing run that waits is not running: you
+can start another run. A standing run runs only when it can convert a file
+now: within its hours, with a worker connected, and with a file on a disk
+that can take it. Until then it waits without blocking other runs, and the
+run page says why. If a standing run is running but converts nothing, a run
+that you start takes its place, and the standing run waits until your run
+is done or paused.
 
 ## What can go wrong
 
@@ -493,8 +522,13 @@ new files when no other run is running.
 | "only a run with a proven version can stand" | Prove the profile ([Prove a conversion profile with trials](09-prove-a-profile-with-trials.md)), or plan the run without standing. |
 | "Conversion run N stands for the movie library folders already" (or TV, or other video) | One standing run takes the new files of each kind of library folder. Switch standing off on that run, or plan this one without standing. |
 | "A standing run replaces originals: start it replacing originals, or switch standing off to make trials with it." | Select **Start replacing originals** with the box ticked, or switch standing off first. |
-| A standing run says **Waiting for new files** and a file you added is not in the list | The file has not settled yet. **New files** says how many wait and for what. A file waits a day by default after it arrives. |
-| A standing run paused itself: "its profile version cannot replace files any more" | Make a new standing run with the profile's current version, and cancel this one. |
+| A standing run says **Waiting for new files** and a file you added is not in the list | The file has not settled yet. **New files** says how many wait and for what. A file waits two days by default after it arrives. If the file is in a library folder that you added after you planned the run, the run does not cover it: see **Library folders it does not cover**, and plan a new run for it. |
+| A standing run's state is **Waiting** with files to convert | The run page says why: another run is running, it is outside its hours, no worker is connected, or the files' disk is away or full. The run goes on by itself when that changes. |
+| A file of a standing run says "It waits to settle" | Something happened to the file after the run added it, such as an import that replaced it. The run asks for it again later, once it has settled. |
+| A standing run paused itself: "its profile version cannot replace files any more" | Resuming does not help. Cancel this run, or switch its standing off, and then make a new standing run with the profile's current version. |
+| "N new files were found at once; read the list before they are converted." | Open the run, read **New files to read before they are converted**, take out what you do not want converted, and select **Convert these files, replacing their originals**. |
+| "Another conversion run started at the same moment" | A standing run began converting just as you selected **Start**. Select **Start** again. |
+| "This standing run has ended: the files Axis keeps are not added to it" | Plan a new run for the kept files, with **Also convert files Axis keeps** ticked. |
 | "The run paused itself." with "The verdict is unknown" or "The verdict is risky" | The playback verdict of a library folder no longer lets a replacement through. Follow the link to **Playback verdicts** to see which devices. When the verdict is safe again, or you accepted the unknown verdict ([Accept an unknown verdict](08-see-what-converting-would-save.md#accept-an-unknown-verdict)), resume the run. A risky verdict cannot be accepted. |
 
 ## Verified
@@ -525,6 +559,7 @@ new files when no other run is running.
 - Standing runs have run in the tests only, on generated libraries, with
   imports, recycled duplicates and renames by hand written as the
   database records them, and the tests standing in for the worker's
-  results. No standing run has taken a real import, and the run page has
-  not been looked at in a browser.
+  results. No standing run has taken a real import, and the run page
+  (with its list of files held for you) has not been looked at in a
+  browser.
 - Planned and not built yet: a per-disk read limit.

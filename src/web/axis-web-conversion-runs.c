@@ -709,10 +709,11 @@ corrected_text(const AxisConversionRunInfo *info)
 
 #define STANDING_LABEL "Keep this run standing: convert the files that arrive later too"
 #define STANDING_HELP "A standing run does not end when its list is done. It waits, and takes each movie or episode " \
-	"that arrives later in the folders it looks at, imported by Axis or found by a scan, decided by the same rules " \
-	"as its list: once its import and any step by hand on it are over, no file it replaced can still be put back, " \
-	"and it has been in the library for the time Settings give (\"Before a standing run takes a new file, wait\", a " \
-	"day by default). A standing run needs a proven profile version and replaces originals once you start it. One " \
+	"that arrives later in the library folders it looks at now (not in a folder added later), imported by Axis or " \
+	"found by a scan, decided by the same rules as its list: once its import and any step by hand on it are over, no " \
+	"file it replaced can still be put back, and it has been in the library for the time Settings give (\"Before a " \
+	"standing run takes a new file, wait\", two days by default). When many files arrive at once, it waits for you " \
+	"to read them. A standing run needs a proven profile version and replaces originals once you start it. One " \
 	"standing run takes the new files of each kind of library folder (movie, TV, other). You can switch standing " \
 	"off on the run's page at any time; you cannot switch it on later."
 
