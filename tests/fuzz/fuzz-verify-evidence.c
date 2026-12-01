@@ -4,7 +4,8 @@
  * plan of them, as the daemon reads, keeps and judges them
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * The first byte chooses ('0' a result, '1' a plan); the rest is the JSON.
+ * The first byte chooses ('0' a result, '1' a plan, '2' a full decode's
+ * standard error); the rest is the JSON, or the bytes ffmpeg wrote.
  * Whatever it is, the reader must return without crashing or allocating
  * without bound, and what it accepts must keep the promises of
  * api/axis-worker-proto.h and transcode/axis-verify.h:
@@ -16,7 +17,11 @@
  *  - a plan passes axis_verify_plan_check();
  *  - what is accepted, written out again, is accepted again, the same;
  *  - the daemon's checks of it (its fit to a plan, the four judges) return
- *    without crashing, with a sentence for every refusal and every verdict.
+ *    without crashing, with a sentence for every refusal and every verdict;
+ *  - a decode's standard error, counted (axis_verify_errors_classify()),
+ *    accounts for every byte: the null muxer's lines about equal timestamps
+ *    each a whole line axis_verify_equal_dts_line() takes, the rest's bytes
+ *    and text the others, nothing counted in standard error that was cut.
  */
 
 #include <glib.h>
@@ -210,6 +215,35 @@ fuzz_plan(
 		abort();
 }
 
+static void
+fuzz_errors(
+	const guint8 *data,
+	gsize         length
+){
+	gchar *others = NULL;
+	guint64 other = 0;
+	guint equal = 0;
+	gsize cap = AXIS_VERIFY_ERROR_CAP;
+	gsize lines = 0;
+	gsize at;
+
+	/* Small caps too, so that a cut is reached. */
+	if (length > 0 && data[0] < 8)
+		cap = (gsize)data[0] * 256 + 1;
+	axis_verify_errors_classify(data, length, cap, &equal, &other, &others);
+	if (other > length || (others != NULL && strlen(others) > other) || (others == NULL && other > 0 && length < cap))
+		abort();
+	if (length >= cap && (equal != 0 || other != length))
+		abort();
+	if (length < cap && (guint64)equal * AXIS_VERIFY_EQUAL_DTS_LINE_MIN > length - other)
+		abort();
+	for (at = 0; at < length; at++)
+		lines += data[at] == '\n';
+	if (equal > lines)
+		abort();
+	g_free(others);
+}
+
 int
 LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
@@ -224,5 +258,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		fuzz_result(text, length);
 	else if (data[0] == '1')
 		fuzz_plan(text, length);
+	else if (data[0] == '2')
+		fuzz_errors((const guint8 *)text, length);
 	return 0;
 }
