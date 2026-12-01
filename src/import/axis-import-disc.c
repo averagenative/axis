@@ -1133,6 +1133,23 @@ axis_import_disc_advance(
 			return FALSE;
 		name = volume_name(self, source_volume_id);
 		if (uuid != NULL && workers > 0) {
+			g_autoptr(AxisVolumeGuard) guard = NULL;
+			GError *local = NULL;
+			gint work = -1;
+
+			/* A worker opens the work area and never makes it (as for a
+			 * conversion): it is made here first. */
+			guard = axis_volume_guard_acquire(self->storage, source_volume_id, AXIS_VOLUME_INTENT_WRITE, &local);
+			if (guard != NULL)
+				work = open_work(guard, TRUE, &local);
+			if (work < 0) {
+				*code = "disc_place";
+				*text = g_strdup_printf("DVD title %u is to be assembled on a worker, and the work area of the "
+					"download's disk (%s) cannot be made: %s", row->title, name, local != NULL ? local->message : "?");
+				g_clear_error(&local);
+				return TRUE;
+			}
+			close(work);
 			if (!dispatch(self, row, plan, source_volume_id, uuid, TRUE, error))
 				return FALSE;
 		} else if (row->here && where != AXIS_CONVERSION_CHECKS_WORKER_ONLY) {

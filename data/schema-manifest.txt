@@ -656,6 +656,7 @@ column	import.client_removal_text	type=text	null=yes	default=	identity=	generate
 column	import.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	import.dest_dir	type=text	null=yes	default=	identity=	generated=	collation=C
 column	import.dest_volume_id	type=bigint	null=yes	default=	identity=	generated=
+column	import.discs	type=jsonb	null=yes	default=	identity=	generated=
 column	import.download_id	type=bigint	null=yes	default=	identity=	generated=
 column	import.finished_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	import.folder_removal	type=text	null=yes	default=	identity=	generated=
@@ -706,6 +707,31 @@ column	import_assignment.position	type=integer	null=no	default=	identity=	genera
 column	import_assignment.replaces	type=bigint[]	null=no	default='{}'::bigint[]	identity=	generated=
 column	import_assignment.replaces_quality	type=text[]	null=no	default='{}'::text[]	identity=	generated=
 column	import_assignment.runtime_ok	type=boolean	null=no	default=false	identity=	generated=
+column	import_disc_title.attempt	type=integer	null=no	default=0	identity=	generated=
+column	import_disc_title.checks	type=jsonb	null=yes	default=	identity=	generated=
+column	import_disc_title.chosen_by	type=text	null=yes	default=	identity=	generated=
+column	import_disc_title.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	import_disc_title.evidence	type=jsonb	null=yes	default=	identity=	generated=
+column	import_disc_title.folder	type=text	null=no	default=	identity=	generated=	collation=C
+column	import_disc_title.here	type=boolean	null=no	default=false	identity=	generated=
+column	import_disc_title.id	type=bigint	null=no	default=	identity=always	generated=
+column	import_disc_title.import_id	type=bigint	null=no	default=	identity=	generated=
+column	import_disc_title.job_id	type=bigint	null=yes	default=	identity=	generated=
+column	import_disc_title.output	type=text	null=yes	default=	identity=	generated=
+column	import_disc_title.output_inode	type=bigint	null=yes	default=	identity=	generated=
+column	import_disc_title.output_size	type=bigint	null=yes	default=	identity=	generated=
+column	import_disc_title.placed_inode	type=bigint	null=yes	default=	identity=	generated=
+column	import_disc_title.placed_name	type=text	null=yes	default=	identity=	generated=	collation=C
+column	import_disc_title.placing_name	type=text	null=yes	default=	identity=	generated=	collation=C
+column	import_disc_title.placing_temp	type=text	null=yes	default=	identity=	generated=
+column	import_disc_title.plan	type=jsonb	null=yes	default=	identity=	generated=
+column	import_disc_title.reason	type=text	null=yes	default=	identity=	generated=
+column	import_disc_title.state	type=text	null=no	default='wanted'::text	identity=	generated=
+column	import_disc_title.title	type=integer	null=no	default=	identity=	generated=
+column	import_disc_title.updated_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	import_disc_title.volume_id	type=bigint	null=yes	default=	identity=	generated=
+column	import_disc_title.where_run	type=text	null=yes	default=	identity=	generated=
+column	import_disc_title.worker	type=text	null=yes	default=	identity=	generated=
 column	import_file.accepted	type=boolean	null=no	default=false	identity=	generated=
 column	import_file.checksum	type=text	null=yes	default=	identity=	generated=
 column	import_file.dest_dir	type=text	null=yes	default=	identity=	generated=	collation=C
@@ -2083,12 +2109,22 @@ constraint	import.import_state	type=check	definition=CHECK state = ANY ARRAY['wa
 constraint	import.import_texts	type=check	definition=CHECK char_lengthtitle_label >= 1 AND char_lengthtitle_label <= 600 AND char_lengthsource_path <= 1024 AND source_path !~ '^/'::text AND source_path !~ '[\x01-\x1f\x7f]'::text AND release_name IS NULL OR char_lengthrelease_name >= 1 AND char_lengthrelease_name <= 300 AND reason IS NULL OR reason ~ '^[a-z_]{1,40}$'::text AND reason_text IS NULL OR char_lengthreason_text <= 2000 AND dest_dir IS NULL OR char_lengthdest_dir <= 4096 AND dest_dir !~ '^/|/$|//'::text AND mode_text IS NULL OR char_lengthmode_text <= 1000 AND quality IS NULL OR quality ~ '^[a-z0-9_]{1,32}$'::text AND quality_text IS NULL OR char_lengthquality_text <= 1000 AND override_by IS NULL OR char_lengthoverride_by >= 1 AND char_lengthoverride_by <= 200 AND requested_by IS NULL OR char_lengthrequested_by >= 1 AND char_lengthrequested_by <= 200 AND client_removal_text IS NULL OR char_lengthclient_removal_text <= 1000 AND cardinalityoverride_codes <= 16 AND jsonb_typeofblockers = 'array'::text	deferrable=no	valid=yes
 constraint	import.import_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	import_action.import_action_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
-constraint	import_action.import_action_kind	type=check	definition=CHECK action = ANY ARRAY['import_anyway'::text, 'choose_file'::text, 'assign'::text, 'dismiss'::text, 'retry'::text, 'manual'::text, 'assign_files'::text, 'delete_download'::text]	deferrable=no	valid=yes
+constraint	import_action.import_action_kind	type=check	definition=CHECK action = ANY ARRAY['import_anyway'::text, 'choose_file'::text, 'assign'::text, 'dismiss'::text, 'retry'::text, 'manual'::text, 'assign_files'::text, 'delete_download'::text, 'disc_title'::text, 'disc_here'::text]	deferrable=no	valid=yes
 constraint	import_action.import_action_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	import_action.import_action_texts	type=check	definition=CHECK char_lengthby_user >= 1 AND char_lengthby_user <= 200 AND text IS NULL OR char_lengthtext <= 2000	deferrable=no	valid=yes
 constraint	import_assignment.import_assignment_form	type=check	definition=CHECK "position" >= 0 AND char_lengthpath <= 4096 AND cardinalityepisode_ids <= 64 AND cardinalityreplaces <= 256 AND cardinalityreplaces = cardinalityreplaces_quality AND char_lengthby_user >= 1 AND char_lengthby_user <= 200	deferrable=no	valid=yes
 constraint	import_assignment.import_assignment_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	import_assignment.import_assignment_pkey	type=primary key	columns=import_id, position	nulls=distinct	deferrable=no	valid=yes
+constraint	import_disc_title.import_disc_title_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	import_disc_title.import_disc_title_number	type=check	definition=CHECK title >= 1 AND title <= 99	deferrable=no	valid=yes
+constraint	import_disc_title.import_disc_title_output_form	type=check	definition=CHECK output IS NULL OR output ~ '^disc-[1-9][0-9]{0,18}-[1-9][0-9]{0,2}\.tmp$'::text	deferrable=no	valid=yes
+constraint	import_disc_title.import_disc_title_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	import_disc_title.import_disc_title_state	type=check	definition=CHECK state = ANY ARRAY['wanted'::text, 'queued'::text, 'assembled'::text, 'placed'::text, 'failed'::text]	deferrable=no	valid=yes
+constraint	import_disc_title.import_disc_title_temp_form	type=check	definition=CHECK placing_temp IS NULL OR placing_temp ~ '^\.axis-partial-[0-9]{1,20}$'::text	deferrable=no	valid=yes
+constraint	import_disc_title.import_disc_title_texts	type=check	definition=CHECK char_lengthfolder <= 4096 AND char_lengthCOALESCEreason, ''::text <= 4000 AND char_lengthCOALESCEchosen_by, ''::text <= 200 AND char_lengthCOALESCEworker, ''::text <= 64	deferrable=no	valid=yes
+constraint	import_disc_title.import_disc_title_unique	type=unique	columns=import_id, folder, title	nulls=distinct	deferrable=no	valid=yes
+constraint	import_disc_title.import_disc_title_volume_id_fkey	type=foreign key	columns=volume_id	references=volume (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	import_disc_title.import_disc_title_where	type=check	definition=CHECK where_run IS NULL OR where_run = ANY ARRAY['worker'::text, 'server'::text]	deferrable=no	valid=yes
 constraint	import_file.import_file_form	type=check	definition=CHECK char_lengthpath <= 4096 AND path !~ '^/|/$|//'::text AND jsonb_typeofreasons = 'array'::text AND temp_name IS NULL OR temp_name ~ '^\.axis-partial-[0-9]{1,20}$'::text AND dest_name IS NULL OR dest_name <> ''::text AND dest_name !~ '/'::text AND checksum IS NULL OR checksum ~ '^[0-9a-f]{64}$'::text AND probe_text IS NULL OR char_lengthprobe_text <= 1000 AND note IS NULL OR char_lengthnote <= 1000 AND size IS NULL OR size >= 0	deferrable=no	valid=yes
 constraint	import_file.import_file_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	import_file.import_file_kind	type=check	definition=CHECK kind = ANY ARRAY['video'::text, 'subtitle'::text, 'archive'::text, 'other'::text, 'link'::text, 'special'::text]	deferrable=no	valid=yes
@@ -2670,6 +2706,7 @@ index	import.import_source_volume	unique=no	definition=USING btree (source_volum
 index	import.import_title	unique=no	definition=USING btree (title_id) WHERE (title_id IS NOT NULL)	valid=yes
 index	import.import_waiting	unique=no	definition=USING btree (id) WHERE (state = 'waiting'::text)	valid=yes
 index	import_action.import_action_import	unique=no	definition=USING btree (import_id, id)	valid=yes
+index	import_disc_title.import_disc_title_volume	unique=no	definition=USING btree (volume_id)	valid=yes
 index	import_file.import_file_library_file	unique=no	definition=USING btree (library_file_id) WHERE (library_file_id IS NOT NULL)	valid=yes
 index	import_file.import_file_source_due	unique=no	definition=USING btree (import_id) WHERE (source_state = 'pending'::text)	valid=yes
 index	import_file.import_file_temp	unique=no	definition=USING btree (import_id) WHERE ((temp_name IS NOT NULL) AND (step IS NOT NULL))	valid=yes
@@ -2832,6 +2869,7 @@ sequence	estimate_sample.id	type=bigint	increment=1	minimum=1	maximum=9223372036
 sequence	estimate_snapshot.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	import.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	import_action.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	import_disc_title.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	import_file.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	import_recycle.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	indexer_definition.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
@@ -2921,6 +2959,7 @@ table	estimate_snapshot
 table	import
 table	import_action
 table	import_assignment
+table	import_disc_title
 table	import_file
 table	import_recycle
 table	indexer_definition

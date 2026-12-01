@@ -1029,7 +1029,8 @@ disc_card(
 	if (placed && g_strcmp0(info->state, "imported") == 0) {
 		HtmxNode *line = axis_web_storage_text("help", "The imported file was assembled from a DVD: it is the disc's "
 			"MPEG-2 picture, copied, and large. A conversion profile can make it smaller, as for any file of the "
-			"library: ");
+			"library, unless its picture is interlaced, as many DVDs' are: conversions do not deinterlace yet, so such "
+			"a file is listed as not eligible (Interlaced). ");
 
 		ADD(line, text_link("/conversions", "Conversions"));
 		ADD(card, line);
