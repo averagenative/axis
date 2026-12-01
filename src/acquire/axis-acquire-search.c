@@ -1385,8 +1385,11 @@ waiting_only(
 		gboolean only = c->verdict != NULL && !c->accepted && !c->blocklisted && !c->rejected &&
 			c->verdict->wait_until_us > 0 && c->verdict->reasons->len > 0;
 
-		for (k = 0; only && k < c->verdict->reasons->len; k++)
-			only = g_strcmp0(((const AxisQualityReason *)g_ptr_array_index(c->verdict->reasons, k))->code, "wait") == 0;
+		for (k = 0; only && k < c->verdict->reasons->len; k++) {
+			const AxisQualityReason *r = g_ptr_array_index(c->verdict->reasons, k);
+
+			only = g_strcmp0(r->code, "wait") == 0;
+		}
 		if (!only)
 			continue;
 		(*n)++;
@@ -1983,11 +1986,14 @@ axis_acquire_run_search(
 			 * takes now: the title waits, and nothing needs a person. */
 			g_autofree gchar *day = axis_quality_day_text(until);
 
+			g_autofree gchar *held = waiting == 1 ? g_strdup("the release it holds back is") :
+				g_strdup_printf("the first of the %u releases it holds back is", waiting);
+
 			outcome = "waiting";
-			text = g_strdup_printf("%u %s found, and the profile %s waits for a better quality before it takes the "
-				"others: %u %s accepted from %s if nothing better comes. Of the %u found: %s.", s.considered->len,
-				s.considered->len == 1 ? "release was" : "releases were", s.want->profile_name, waiting,
-				waiting == 1 ? "is" : "are", day, s.considered->len, summary);
+			text = g_strdup_printf("%u %s found, and none is taken yet: the profile %s waits for a better quality "
+				"first. From %s %s accepted, if nothing better comes. Of the %u found: %s.", s.considered->len,
+				s.considered->len == 1 ? "release was" : "releases were", s.want->profile_name, day, held,
+				s.considered->len, summary);
 		} else if (s.want->on_disk && s.decision != NULL) {
 			/* In the library already: nothing found is wanted over it. */
 			outcome = "none_acceptable";
@@ -2750,8 +2756,8 @@ axis_acquire_try_profiles(
 			title.noun = self->info->decide_each && c->noun != NULL ? c->noun : noun(self);
 			title.runtime_minutes = self->info->decide_each ? c->runtime_minutes : want->runtime_minutes;
 			around_context(&around, self, &profiles[k], &title, self->info->decide_each ? c->disk :
-				want->on_disk ? &want->disk : NULL, self->info->decide_each ? c->wait_since_us : want->wait_since_us,
-				&context);
+				want->on_disk ? &want->disk : NULL,
+				self->info->decide_each ? c->wait_since_us : want->wait_since_us, &context);
 			candidate_input(c, &input);
 			verdict = axis_quality_decide_one(&context, &input);
 			accepted = verdict != NULL && verdict->accepted && !c->blocklisted && !c->rejected;

@@ -670,8 +670,8 @@ check_wait(
 	if (days <= 0)
 		return;
 	if (ctx->wait_since_us <= 0 || ctx->no_title) {
-		note(v, "This profile waits %d days before it takes %s; that was not checked here, as there is no title "
-			"whose wait it counts from.", days, v->quality == AXIS_QUALITY_UNKNOWN ? "a release of unknown quality" :
+		note(v, "This profile waits %d days before it takes %s, counted for a title's searches; the wait was not "
+			"applied here.", days, v->quality == AXIS_QUALITY_UNKNOWN ? "a release of unknown quality" :
 			axis_quality_label(v->quality));
 		return;
 	}

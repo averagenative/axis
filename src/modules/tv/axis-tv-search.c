@@ -741,8 +741,10 @@ judge(
 				/* What it fills waits as long as the latest of them: a
 				 * pack below a step is taken only once every episode it
 				 * fills has waited that step. */
+				gint64 since = axis_tv_episode_wait_since(e, w->series, &w->rules);
+
 				hole = TRUE;
-				c->wait_since_us = MAX(c->wait_since_us, axis_tv_episode_wait_since(e, w->series, &w->rules));
+				c->wait_since_us = MAX(c->wait_since_us, since);
 			}
 			else if (worst == NULL || axis_quality_compare_on_disk(e->worst_quality, e->worst_resolution,
 			         worst->worst_quality, worst->worst_resolution) < 0)

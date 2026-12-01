@@ -3092,7 +3092,8 @@ test_wait_then_settle(Fixture *fx, gconstpointer data)
 	reasons = q(fx, "SELECT reasons::text FROM movie_candidate WHERE name = '%s'", WEBDL);
 	assert_contains(reasons, "this profile waits 45 days for 2160p or BluRay 1080p first");
 	outcome_text = q(fx, "SELECT outcome_text FROM movie_search ORDER BY id DESC LIMIT 1");
-	assert_contains(outcome_text, "waits for a better quality before it takes the others: 2 are accepted from");
+	assert_contains(outcome_text, "none is taken yet: the profile Wait for 4K waits for a better quality first. From ");
+	assert_contains(outcome_text, " the first of the 2 releases it holds back is accepted, if nothing better comes.");
 	/* Searched again when the first step is over, four days on, not after
 	 * the week the floor says; the floor kept at its maximum. */
 	assert_qf(fx, "t", "SELECT abs(extract(epoch FROM next_search_at - (wanted_at + interval '14 days'))) < 1"
