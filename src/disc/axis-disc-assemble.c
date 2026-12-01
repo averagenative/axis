@@ -1903,7 +1903,6 @@ axis_disc_judge(
 		AxisVerifyEvidence whole;
 		gchar *detail = NULL;
 		gboolean passed;
-
 		guint bound = axis_disc_decode_equal_dts_bound(plan, evidence);
 
 		/* As a conversion's check 5, but frames with the timestamp of the
@@ -1917,6 +1916,16 @@ axis_disc_judge(
 			gchar *more = g_strdup_printf("%s (Axis allows a frame with the timestamp of the one before only where it "
 				"joined two of a title's cells itself; %s.)", detail, evidence->method != AXIS_DISC_METHOD_CELLS ?
 				"this file was made by ffmpeg's DVD reader" : "this title has one cell");
+
+			g_free(detail);
+			detail = more;
+		} else if (!passed && bound > 0 && evidence->decode.equal_dts == 0 &&
+		           evidence->decode.status == AXIS_PROBE_RUN_OK && evidence->decode.error_bytes < AXIS_VERIFY_ERROR_CAP &&
+		           axis_verify_said_equal_dts(evidence->decode.said)) {
+			/* Such lines, not counted: what a worker of an earlier release
+			 * reports (it counts nothing). */
+			gchar *more = g_strdup_printf("%s (These lines were not counted, as a worker of an earlier release than "
+				"this server measures a decode: update the worker, then retry.)", detail);
 
 			g_free(detail);
 			detail = more;

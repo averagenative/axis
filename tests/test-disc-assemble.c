@@ -332,6 +332,15 @@ judge_equal_dts(
 		whole.decode = evidence->decode;
 		g_assert_false(axis_verify_judge_whole(&whole, &detail));
 	}
+	/* The same lines from a worker of an earlier release, which counts
+	 * nothing: all of it unexplained, and the sentence says why. */
+	evidence->decode.equal_dts = 0;
+	evidence->decode.other_bytes = evidence->decode.error_bytes;
+	g_assert_false(axis_disc_judge(plan, evidence, &checks));
+	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "did not end cleanly: [null @ "));
+	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "a worker of an earlier release"));
+	g_clear_pointer(&checks, g_ptr_array_unref);
+	decode_said(evidence, EQ_LINE(1, 63621120) EQ_LINE(1, 63621120) EQ_LINE(0, 39725));
 	/* A file ffmpeg's DVD reader made: libdvdnav joined the cells, and
 	 * nothing is excused. */
 	evidence->method = AXIS_DISC_METHOD_DVDVIDEO;
