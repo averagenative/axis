@@ -53,7 +53,8 @@ axis_web_meta_free(AxisWebMeta *self);
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisWebMeta, axis_web_meta_free)
 
 /* The module, with the settings of @self's providers.  Register it after
- * every provider has been added to the layer. */
+ * every provider has been added to the layer.  With @self %NULL, the module
+ * without settings (for a test of the navigation: it is not registered). */
 const AxisModuleInfo *
 axis_web_meta_get_module(AxisWebMeta *self);
 

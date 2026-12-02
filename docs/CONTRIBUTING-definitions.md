@@ -86,9 +86,10 @@ dashboard lists it under **Needs attention**.
 
 Use one of the following:
 
-- Open the definition's page (**System**, **Indexers**, the definition's
-  name under **Other torrent sites, through site definitions**). In **Repairing
-  it: your own version**, paste the file and select **Use this version**.
+- Open the definition's page (**System**, **Sources**, **Indexers**, the
+  definition's name under **Other torrent sites, through site definitions**).
+  In **Repairing it: your own version**, paste the file and select **Use this
+  version**.
 - Put the file in the data directory as `definitions/<id>.yml`, for example
   `definitions/axis-limetorrents.yml`, and restart Axis. Axis takes the file
   only when its version is also later than the one you pasted on the page,

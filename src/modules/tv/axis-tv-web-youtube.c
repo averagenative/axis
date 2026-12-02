@@ -280,7 +280,7 @@ module_off(HtmxRequest *request)
 	if (registry == NULL || axis_module_registry_is_enabled(registry, AXIS_YOUTUBE_MODULE_ID))
 		return NULL;
 	return axis_web_error_respond(request, 409, "YouTube is switched off", "The YouTube module is switched off, so "
-		"nothing is downloaded from YouTube. An administrator switches it on under System, Modules.");
+		"nothing is downloaded from YouTube. An administrator switches it on under System, General, Modules.");
 }
 
 static gboolean

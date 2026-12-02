@@ -321,6 +321,14 @@ axis_web_logo_new(
 HtmxNode *
 axis_web_lockup_new(void);
 
+/* ── The navigation (axis-web-page.c) ─────────────────────────────── */
+
+/* Warns of each System page of @registry's modules that names no group of
+ * System (AXIS_NAV_SYSTEM_ in core/axis-module.h): run once, by
+ * axis_web_new(). */
+void
+axis_web_page_check_nav(AxisModuleRegistry *registry);
+
 /* ── Themes ───────────────────────────────────────────────────── */
 
 /* The theme id written on the page of @request: the account's own, or

@@ -838,7 +838,7 @@ roots_done(
 	ADD(content, axis_web_page_intro(intro));
 	if (!provider_known(self))
 		ADD(content, axis_web_storage_text("notice notice-warning", "No details provider serves movies and series yet: "
-			"identification waits until TMDb has its token (System, Movie and TV details)."));
+			"identification waits until TMDb has its token (System, Sources, Movie and TV details)."));
 	if (!provider_known(self))
 		ADD(content, axis_web_browser_link("/metadata", "Movie and TV details"));
 	if (work->roots->len == 0) {

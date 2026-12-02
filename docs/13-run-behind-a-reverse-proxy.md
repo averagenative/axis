@@ -42,8 +42,8 @@ You need:
    `X-Forwarded-Host`. Traefik does. Set HSTS at the proxy: Axis sends
    none.
 4. Open `https://axis.example.com/login` and log in.
-5. Check what Axis believes. Open **System**, then **Reverse proxies**.
-   The **Trusted proxies** card lists each entry:
+5. Check what Axis believes. Open **System**, then **Access and network**,
+   then **Reverse proxies**. The **Trusted proxies** card lists each entry:
 
    | Column | What it shows |
    | --- | --- |

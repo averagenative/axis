@@ -65,7 +65,12 @@ typedef enum
  * @section: (nullable): in %AXIS_NAV_GROUP_MEDIA, the media type the page
  *   is of ("Movies", "TV"): the tab's second row lists the types, in the
  *   order of their first page, and a third row the open type's pages.  An
- *   entry with none is a type of its own, named by @label.
+ *   entry with none is a type of its own, named by @label.  In
+ *   %AXIS_NAV_GROUP_SYSTEM, the group the page is in, one of the
+ *   AXIS_NAV_SYSTEM_ names below: the second row lists the groups in that
+ *   order, and a third row the open group's pages.  Every System page names
+ *   one; the shell warns of one that does not (it is then a group of its
+ *   own, after the others).
  * @run: entries that belong together share a run; where the run changes
  *   along a row, a thin divider separates them (0 for all, normally)
  *
@@ -83,6 +88,20 @@ typedef struct
 	const gchar  *section;
 	gint          run;
 } AxisNavEntry;
+
+/*
+ * The groups of the System tab (AxisNavEntry.section), in the order of its
+ * second row; within a group, its pages by @order, then @label.
+ *
+ *   General             how this Axis behaves: settings, modules, names
+ *   Sources             where titles, details and files come from
+ *   Access and network  who and what reaches Axis, and what Axis reaches
+ *   Health              whether the parts underneath are well
+ */
+#define AXIS_NAV_SYSTEM_GENERAL "General"
+#define AXIS_NAV_SYSTEM_SOURCES "Sources"
+#define AXIS_NAV_SYSTEM_ACCESS  "Access and network"
+#define AXIS_NAV_SYSTEM_HEALTH  "Health"
 
 /**
  * AxisModuleInfo:

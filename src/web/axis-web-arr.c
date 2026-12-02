@@ -1512,7 +1512,7 @@ static const AxisJobScheduleInfo schedules[] = {
 };
 
 static const AxisNavEntry nav_entries[] = {
-	{ "Migrate", "/migrate", 37, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
+	{ "Migrate", "/migrate", 50, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_SOURCES, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
 

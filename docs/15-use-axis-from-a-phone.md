@@ -24,7 +24,9 @@ You need:
   Tap one to open it.
 - Under the top line, the pages of the open section are one strip. Swipe it
   sideways to see them all. In **Media** it starts with **Movies**, **TV**
-  and **Discover**, then the pages of the one that is open.
+  and **Discover**, then the pages of the one that is open. In **System** it
+  starts with **General**, **Sources**, **Access and network** and
+  **Health**, then the pages of the group that is open.
 - The search box stays at the top of the screen when you scroll down, so
   you can start a search from anywhere.
 - A table on a phone shows each row as a block: the name and its state

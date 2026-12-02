@@ -62,8 +62,9 @@ You need:
 
 ## Check what Axis uses
 
-1. Open **System**, then **Outbound network and VPN**. The page is read
-   when you open it. To read it again, reload it.
+1. Open **System**, then **Access and network**, then **Outbound network**.
+   The page, **Outbound network and VPN**, is read when you open it. To read
+   it again, reload it.
 2. Read the **Interface Axis is bound to** card:
 
    | Fact | What it shows |

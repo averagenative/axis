@@ -43,7 +43,7 @@ rename and not a copy. See
 
 ## Add an indexer
 
-1. Open **System**, then **Indexers**.
+1. Open **System**, then **Sources**, then **Indexers**.
 2. In the **Add an indexer** card, pick the kind that fits:
 
    | Card | Use it for |
@@ -79,7 +79,7 @@ Axis comes with a site definition for four public torrent sites. It
 maintains and tests these definitions itself, so you install nothing. Axis
 asks a site nothing until you add it.
 
-1. Open **System**, then **Indexers**.
+1. Open **System**, then **Sources**, then **Indexers**.
 2. In **Add an indexer**, open the card of the site, for example
    **LimeTorrents, for movies and TV**. The card says in one sentence what
    the site is and how Axis searches it.
@@ -173,7 +173,7 @@ with its indexer, size and age, and what each indexer answered.
 
 ## Add a download client
 
-1. Open **System**, then **Download clients**.
+1. Open **System**, then **Sources**, then **Download clients**.
 2. In **Add a download client**, fill in the form:
 
    - **Name**: for example `Torrents`.

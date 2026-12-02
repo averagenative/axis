@@ -743,8 +743,9 @@ register_routes(
 /* Media: a page of its own beside the media types. */
 static const AxisNavEntry nav_entries[] = {
 	{ "Requests", "/requests", 90, AXIS_NAV_GROUP_MEDIA, FALSE, NULL, 0 },
-	/* System: the tokens of the request portal, and its listener. */
-	{ "Request portal", "/admin/portal", 22, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
+	/* System, Access and network: the tokens of the request portal, and its
+	 * listener. */
+	{ "Request portal", "/admin/portal", 30, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_ACCESS, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
 

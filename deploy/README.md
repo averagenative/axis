@@ -745,9 +745,9 @@ How Axis keeps the addresses current:
 - **A cap.** A name is trusted for at most 16 addresses (the lowest, IPv4
   first). If a name has more, Axis logs and shows it.
 
-The **Reverse proxies** page (System, `/admin/proxies`, administrators)
-lists each entry with the addresses it stands for now, when they were last
-looked up, or why a name does not resolve.
+The **Reverse proxies** page (System, Access and network, `/admin/proxies`,
+administrators) lists each entry with the addresses it stands for now, when
+they were last looked up, or why a name does not resolve.
 
 #### When to use a name, an address or a range
 
@@ -853,7 +853,7 @@ Axis looks up (an indexer's, TMDb's). The setting cannot change that; the
 first way can. Neither way covers the download clients' own traffic, or a
 Prowlarr's: put those behind the VPN where they run.
 
-The state is on **System, Outbound network and VPN**, read when the page is opened,
+The state is on **System, Access and network, Outbound network**, read when the page is opened,
 with the table above for the scope in effect. The log has one line at start
 and one at each change (checked every ten seconds), never one per request.
 Start-up does not wait for the interface and `/readyz` does not look at it:
@@ -1174,8 +1174,8 @@ when a required layer is missing:
 helper programs' sandbox: best effort (Landlock ABI 6); applied: no new privileges, the file system rules (Landlock), ...
 ```
 
-**System > Helper programs** shows the same, layer by layer, with the
-reason for each one missing, and what each program may do.
+**System, Health, Helper programs** shows the same, layer by layer, with
+the reason for each one missing, and what each program may do.
 
 **When a layer is missing.** The page and the log say why:
 
@@ -1422,8 +1422,8 @@ portal that has no route to Axis.
 
 ### The token
 
-1. In Axis, open **System**, then **Request portal**, and select **Make a
-   token**. Axis shows the token once.
+1. In Axis, open **System**, then **Access and network**, then **Request
+   portal**, and select **Make a token**. Axis shows the token once.
 2. Put the token in a file that only the portal's user can read, and give
    the file to the portal as a container secret. Each example says where.
    Never put the token in a command line, a compose file or an address.
@@ -1908,7 +1908,7 @@ read only when its marker shows it is the volume, and never through a
 symbolic link or into another filesystem. [Check the
 database](../docs/14-back-up-restore-and-repair-the-database.md#check-the-database)
 lists each kind of finding and what to do about it. The **Database** page
-under **System** shows the database's health, its server, Axis's
+under **System**, **Health** shows the database's health, its server, Axis's
 connections and its longest open transaction.
 
 ## SELinux

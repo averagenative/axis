@@ -302,7 +302,7 @@ code {
 	font-size: 0.875rem;
 }
 
-/* Wider than a phone, a row with more pages than fit on one line (System
+/* Wider than a phone, a row with more pages than fit on one line (Library
  * has the most) goes on to a second line; nothing runs off the edge.  On
  * a phone the row is a strip that scrolls sideways (below). */
 @media (min-width: 40.01rem) {
@@ -332,7 +332,8 @@ code {
 	background: var(--control-border);
 }
 
-/* Inside Media, the open type's pages: a third row as thin as the second. */
+/* Inside Media, the open type's pages, and inside System, the open group's:
+ * a third row as thin as the second. */
 .type-nav .page-list {
 	min-height: 2.25rem;
 }
@@ -5334,8 +5335,9 @@ a.folder-mark:hover {
  * above, which it builds on; nothing here applies to a wider screen.
  *
  *  - The header: the brand, the running jobs and the account on a top line;
- *    under it the open tab's pages (in Media also the open type's), each a
- *    strip that scrolls sideways; then the search box.  The header sticks
+ *    under it the open tab's pages (in Media and System, its sections and
+ *    the open one's pages), each a strip that scrolls sideways; then the
+ *    search box.  The header sticks
  *    once the lines above the search box have scrolled away, so the box is
  *    always one tap away.  The five tabs leave the header for a bar at the
  *    foot of the screen, one tap each.  Room is kept on the top line for
@@ -5460,7 +5462,8 @@ a.folder-mark:hover {
 	}
 
 	/* The rows under the tabs: one strip, swiped sideways (in Media the
-	 * media types, a thin line, then the open type's pages). */
+	 * media types, a thin line, then the open type's pages; in System its
+	 * groups, a thin line, then the open group's pages). */
 	#nav-rows {
 		order: 3;
 		display: flex;

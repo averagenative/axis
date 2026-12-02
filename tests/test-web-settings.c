@@ -67,11 +67,11 @@ static const AxisSettingInfo subs_settings[] = {
 };
 
 static const AxisNavEntry tv_nav[] = {
-	{ "TVShows", "/tv", 60, 0, FALSE, NULL, 0 },
+	{ "TVShows", "/tv", 60, 0, FALSE, AXIS_NAV_SYSTEM_GENERAL, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
 static const AxisNavEntry subs_nav[] = {
-	{ "Subtitles", "/subs", 61, 0, FALSE, NULL, 0 },
+	{ "Subtitles", "/subs", 61, 0, FALSE, AXIS_NAV_SYSTEM_GENERAL, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
 static const gchar *const subs_needs[] = { "tv", NULL };
@@ -894,7 +894,8 @@ test_non_administrator_is_refused(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_module_registry_is_enabled(fx->registry, "tv"));
 
 	/* Not in the navigation of an ordinary user, but in an administrator's:
-	 * the System tab leads to Settings, and its row has both. */
+	 * the System tab leads to Settings, and System, General has both;
+	 * Outbound network is in System, Access and network. */
 	reply = get_as(fx, fx->viewer, "/");
 	assert_lacks(reply.body, "/admin/settings");
 	assert_lacks(reply.body, "/admin/modules");
@@ -903,8 +904,13 @@ test_non_administrator_is_refused(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "href=\"/admin/settings\"");
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, "/admin/settings");
-	assert_contains(reply.body, "href=\"/admin/settings\"");
+	assert_contains(reply.body, "<a class=\"current\" aria-current=\"true\" href=\"/admin/settings\">General</a>");
+	assert_contains(reply.body, "<a class=\"current\" aria-current=\"page\" href=\"/admin/settings\">Settings</a>");
 	assert_contains(reply.body, "href=\"/admin/modules\"");
+	assert_lacks(reply.body, "href=\"/admin/network\"");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/admin/network");
+	assert_contains(reply.body, "aria-current=\"true\" href=\"/admin/users\">Access and network</a>");
 	assert_contains(reply.body, "href=\"/admin/network\"");
 	axis_test_reply_clear(&reply);
 }
@@ -1380,7 +1386,7 @@ test_modules_page(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
-/* The System tab's row (the entries of these modules state no group). */
+/* System, General's row (the entries of these modules state no tab). */
 static void
 assert_nav(Fixture *fx, gboolean tv, gboolean subs)
 {

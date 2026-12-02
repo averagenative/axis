@@ -53,7 +53,7 @@ The data directory, `/var/lib/axis`, holds only artwork that Axis can fetch agai
    docker compose exec -T postgres psql --username axis --dbname axis --tuples-only --command "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'"
    ```
 
-   The two numbers match. The schema version that the backup holds is the one that the **Database** page shows under **System**. The listing starts with `; Archive created at` and the time of the backup. With Podman, use `podman compose` in place of `docker compose`.
+   The two numbers match. The schema version that the backup holds is the one that the **Database** page shows under **System**, **Health**. The listing starts with `; Archive created at` and the time of the backup. With Podman, use `podman compose` in place of `docker compose`.
 
 3. Copy the file off the machine. A named volume is not a backup: `docker compose down -v` deletes it.
 4. Take a backup before every upgrade, and keep it until the upgrade has proved itself. An older Axis refuses a database that a newer one has migrated, so going back means restoring that backup with the older image. Migration 0057, which keeps seasons and episodes per source of numbering, is one-way: to go back past it, restore the backup you took before the upgrade.
@@ -151,7 +151,7 @@ Axis records what happens to each movie and series, each release it grabs, each 
 
 To choose how long Axis keeps history:
 
-1. Open **System**, then **Settings**, and find the **History settings** card.
+1. Open **System**, then **General**, then **Settings**, and find the **History settings** card.
 2. To use the same time for every kind of record, select one of the buttons in the **Keep history for** row: **1 month**, **3 months**, **6 months**, **1 year**, or **Forever**. Axis saves all four settings at once, and the button that matches them is marked. If the four times differ, the row says **Custom**.
 3. To use a different time for each kind of record, change the durations, then select **Save History settings**.
 
@@ -209,7 +209,7 @@ If you lost the database and have no backup, Axis starts on an empty one and bui
 
 ## Find out what is wrong
 
-Start with **System**, then **Database** ([See how the database is doing](#see-how-the-database-is-doing)): its **Health** card says in one word whether the database answers, refuses, does not answer, or has a full disk. The following table lists what you see when the database is the problem, what it means, and what to do:
+Start with **System**, then **Health**, then **Database** ([See how the database is doing](#see-how-the-database-is-doing)): its **Health** card says in one word whether the database answers, refuses, does not answer, or has a full disk. The following table lists what you see when the database is the problem, what it means, and what to do:
 
 | What you see | What it means | What to do |
 | --- | --- | --- |
@@ -255,7 +255,7 @@ docker compose exec postgres psql --username axis --dbname axis --command "SELEC
 
 The **Database** page shows how Axis's PostgreSQL database is doing when you open it. It needs no change to your setup, and it answers within about 5 seconds whatever the database does.
 
-1. Open **System**, then **Database**. Only an administrator can open it.
+1. Open **System**, then **Health**, then **Database**. Only an administrator can open it.
 2. Read the **Health** card. It shows one of five words:
 
    | Word | What it means |
