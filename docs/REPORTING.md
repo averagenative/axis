@@ -46,7 +46,7 @@ Run each command where Axis runs. The examples use the names in the deployment e
    kubectl -n axis exec deploy/axisd -- axisd --version  # Kubernetes
    ```
 
-   The output looks like `axisd 0.1.0 (abc1234)`. The footer of every page and the **System** page show the same version.
+   The output looks like `axisd 0.1.0 (abc1234)`. The footer of every page shows the same version.
 
 2. Get the image tag, the architecture and the PostgreSQL version:
 
@@ -56,7 +56,7 @@ Run each command where Axis runs. The examples use the names in the deployment e
    docker compose exec postgres psql -U axis -d axis -c "SHOW server_version;"
    ```
 
-   On Kubernetes, use `kubectl -n axis get deploy axisd -o jsonpath='{.spec.template.spec.containers[0].image}'`. The **System** page, then **Database**, also shows the database's version.
+   On Kubernetes, use `kubectl -n axis get deploy axisd -o jsonpath='{.spec.template.spec.containers[0].image}'`. The **Database** page, under **System**, **Health**, also shows the database's version.
 
 ### Get the log of the relevant window
 

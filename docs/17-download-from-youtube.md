@@ -20,9 +20,9 @@ You need:
   a video up, or download it.
 - An online disk that Axis can write to
   ([Add disks and library folders](02-add-disks-and-library-folders.md)).
-- **Read-only storage** switched off. Open **System**, then **Settings**, and
-  find **Read-only storage** in the **Disks** card. While it is on, Axis
-  refuses the download and says "Storage is read-only".
+- **Read-only storage** switched off. Open **System**, then **General**, then
+  **Settings**, and find **Read-only storage** in the **Disks** card. While it
+  is on, Axis refuses the download and says "Storage is read-only".
 - The Axis container image, which includes `yt-dlp`, the program that does
   the downloading. If you run Axis another way, install yt-dlp yourself and
   set **yt-dlp program** in **Settings**.
@@ -48,7 +48,7 @@ metadata sources switched off in Jellyfin.
 
 ## Switch YouTube on
 
-1. Open **System**, then **YouTube downloader**.
+1. Open **System**, then **Sources**, then **YouTube downloader**.
 2. Read the notice, tick **I have read this, and what I download is mine to
    answer for**, and select **Switch YouTube on**.
 
@@ -203,7 +203,8 @@ folder.
 
 ## Change what is taken
 
-Open **System**, then **Settings**, and find the **YouTube** card:
+Open **System**, then **General**, then **Settings**, and find the
+**YouTube** card:
 
 | Setting | What it does |
 | --- | --- |

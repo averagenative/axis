@@ -40,7 +40,7 @@ Know the following before you fetch anything:
 
 ## See what Jackett has
 
-1. Open **System**, then **Indexers**.
+1. Open **System**, then **Sources**, then **Indexers**.
 2. In the card **Other torrent sites, through site definitions**, find
    **Fetch definitions from Jackett**.
 3. Select **See what Jackett has**.
@@ -114,8 +114,8 @@ A fetched definition searches nothing until you add an indexer from it:
 
 ## Update the definitions that you fetched
 
-1. Open **System**, then **Indexers**, and find **Fetch definitions from
-   Jackett**.
+1. Open **System**, then **Sources**, then **Indexers**, and find **Fetch
+   definitions from Jackett**.
 2. Select **Check Jackett for newer versions**. Axis reads the list again, and
    marks each definition whose file changed there **Newer at Jackett**.
    Nothing is updated yet.
@@ -139,8 +139,8 @@ next search.
 
 Axis keeps the version that an update replaced, one version back.
 
-1. Open the definition's page: **System**, **Indexers**, then the
-   definition's name.
+1. Open the definition's page: **System**, **Sources**, **Indexers**, then
+   the definition's name.
 2. Select **Put the earlier version back**.
 
 The earlier version is in use again. The version that it replaced is not

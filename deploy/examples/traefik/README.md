@@ -197,8 +197,9 @@ in it: the addresses and the `gateway` under `networks`,
    docker compose -f compose.yaml -f compose.portal.yaml up -d axis
    ```
 
-3. In Axis, open **System**, then **Request portal**. The page says "On: the
-   portal API is answered on port 7801", and lists the portal's addresses,
+3. In Axis, open **System**, then **Access and network**, then **Request
+   portal**. The page says "On: the portal API is answered on port 7801", and
+   lists the portal's addresses,
    `172.30.1.3, 172.30.2.3, 172.30.1.1, 172.30.2.1`. Select **Make a token**, and copy the token
    that Axis shows once.
 4. Put the token in the secret file. The command reads the token from your
@@ -219,8 +220,9 @@ in it: the addresses and the `gateway` under `networks`,
    podman unshare chown 1000:1000 secrets/axis_portal_token # rootless Podman
    ```
 
-5. Create a requester account: open **System**, then **Users**, and set
-   **Role** to **Requester (the request portal only)**.
+5. Create a requester account: open **System**, then **Access and network**,
+   then **Users**, and set **Role** to **Requester (the request portal
+   only)**.
 6. Point the DNS name of the portal at this machine, and start everything:
 
    ```sh

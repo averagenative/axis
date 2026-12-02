@@ -9,7 +9,8 @@ Start with three places that see the most:
 - **Needs attention**: the bell in the header. It gathers what is broken
   and what waits for a person, and links to where you deal with it
   ([See what needs your attention](19-see-what-needs-your-attention.md)).
-- **System**, then **Database**: whether the database answers, and how
+- **System**, then **Health**, then **Database**: whether the database
+  answers, and how
   ([See how the database is doing](14-back-up-restore-and-repair-the-database.md#see-how-the-database-is-doing)).
 - `axisd --check-database`: whether the database and your disks agree. It
   changes nothing
@@ -100,7 +101,7 @@ Open **Activity**, then **Imports**. An import that waits says why under
 | "YouTube is switched on, but Axis does not run yt-dlp: Axis's connections are bound to a network interface (outbound.bind)" | yt-dlp makes its own connections, which the binding does not cover. | Set **Proxy for YouTube**, or switch on **All of Axis's network goes through the VPN** ([Download a video from YouTube](17-download-from-youtube.md)) |
 | "YouTube is switched on, but yt-dlp is not installed where the setting \"yt-dlp program\" (youtube.ytdlp_path) says" | yt-dlp is missing, or the setting names the wrong program. | [Download a video from YouTube](17-download-from-youtube.md) |
 | "YouTube is switched on, but Axis does not run yt-dlp: the folders Axis keeps for it are not as Axis keeps them." | Something is in the folder that Axis keeps empty for yt-dlp. The **YouTube downloader** page says which folder. | [Download a video from YouTube](17-download-from-youtube.md#if-something-goes-wrong) |
-| "YouTube is switched on, but Axis does not run yt-dlp: this machine lacks the file system rules (Landlock) of the helper programs' sandbox" | The kernel has no Landlock, or the container runtime's seccomp profile refuses its calls. yt-dlp reaches the network and runs YouTube's JavaScript, so Axis does not run it without those rules, even when the sandbox is best effort. | **System**, then **Helper programs** says why the rules are missing; [The helper programs' sandbox](../deploy/README.md#the-helper-programs-sandbox). Setting **Sandbox for helper programs** to **Off** runs yt-dlp with no sandbox at all. |
+| "YouTube is switched on, but Axis does not run yt-dlp: this machine lacks the file system rules (Landlock) of the helper programs' sandbox" | The kernel has no Landlock, or the container runtime's seccomp profile refuses its calls. yt-dlp reaches the network and runs YouTube's JavaScript, so Axis does not run it without those rules, even when the sandbox is best effort. | **System**, then **Health**, then **Helper programs** says why the rules are missing; [The helper programs' sandbox](../deploy/README.md#the-helper-programs-sandbox). Setting **Sandbox for helper programs** to **Off** runs yt-dlp with no sandbox at all. |
 
 ## Other symptoms
 
@@ -111,9 +112,9 @@ Open **Activity**, then **Imports**. An import that waits says why under
 | "The outbound interface has not been up for" a time | The VPN interface that Axis is tied to is down. Searches are refused, and nothing is sent another way. | [Send Axis's connections through a VPN](22-send-axis-traffic-through-a-vpn.md) |
 | Every session shows the proxy's address | Axis does not trust the reverse proxy. | [Run behind a reverse proxy](13-run-behind-a-reverse-proxy.md) |
 | The Identify page holds a folder as **Likely** or **Unknown** | Axis is not sure what the folder holds. It waits for you. | [Recognize movies and series on disk](06-identify-movies-and-series-on-disk.md) |
-| "No helper program is run: the sandbox is enforced, and this machine lacks" a layer | **Sandbox for helper programs** is **Enforce**, and the kernel or the container runtime does not offer a required layer. Nothing is probed, converted or fetched from YouTube. | **System**, then **Helper programs**; [The helper programs' sandbox](../deploy/README.md#the-helper-programs-sandbox) |
-| "The helper programs run without" a layer | The sandbox is best effort, and a required layer is missing on this machine. Axis works, with less protection. Without the file system rules, YouTube is held (see [YouTube cannot run](#youtube-cannot-run)). | **System**, then **Helper programs**; [The helper programs' sandbox](../deploy/README.md#the-helper-programs-sandbox) |
-| "could not be started: it was not run, because its sandbox could not be set up:" and a reason | A probe, a conversion or a YouTube download was refused by the sandbox. The reason says which layer or folder. | **System**, then **Helper programs** |
+| "No helper program is run: the sandbox is enforced, and this machine lacks" a layer | **Sandbox for helper programs** is **Enforce**, and the kernel or the container runtime does not offer a required layer. Nothing is probed, converted or fetched from YouTube. | **System**, then **Health**, then **Helper programs**; [The helper programs' sandbox](../deploy/README.md#the-helper-programs-sandbox) |
+| "The helper programs run without" a layer | The sandbox is best effort, and a required layer is missing on this machine. Axis works, with less protection. Without the file system rules, YouTube is held (see [YouTube cannot run](#youtube-cannot-run)). | **System**, then **Health**, then **Helper programs**; [The helper programs' sandbox](../deploy/README.md#the-helper-programs-sandbox) |
+| "could not be started: it was not run, because its sandbox could not be set up:" and a reason | A probe, a conversion or a YouTube download was refused by the sandbox. The reason says which layer or folder. | **System**, then **Health**, then **Helper programs** |
 
 ## Verified
 

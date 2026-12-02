@@ -63,13 +63,13 @@ The number changes while the page is open. You do not need to reload.
 | Imports are blocked or partly done | At once | **Activity**, **Imports** |
 | Movies need attention | At once | **Media**, **Movies**, **Wanted** |
 | Series need attention | At once | **Media**, **TV**, **Wanted** |
-| A download client refused the password or key | At once | The client's page under **System**, **Download clients** |
+| A download client refused the password or key | At once | The client's page under **System**, **Sources**, **Download clients** |
 | A download client does not answer, or fails | After 30 minutes | The client's page |
-| An indexer refused its API key | At once | The indexer's page under **System**, **Indexers** |
+| An indexer refused its API key | At once | The indexer's page under **System**, **Sources**, **Indexers** |
 | An indexer does not answer, or fails | After 30 minutes, and only when Axis has contacted it at least twice | The indexer's page |
-| A details provider refused its key | At once | **System**, **Movie and TV details** |
-| Monitored movies migrated from Radarr have no file, or series migrated from Sonarr have monitored episodes without a file, and Axis does not search for them until you select **Start searching**. Migrated movies and series that have their files give no notice. | At once | The migration's page under **System**, **Migrate** |
-| The same, for titles migrated through a connection that you have forgotten since. | At once | **Start the held titles**, under **System**, **Migrate** |
+| A details provider refused its key | At once | **System**, **Sources**, **Movie and TV details** |
+| Monitored movies migrated from Radarr have no file, or series migrated from Sonarr have monitored episodes without a file, and Axis does not search for them until you select **Start searching**. Migrated movies and series that have their files give no notice. | At once | The migration's page under **System**, **Sources**, **Migrate** |
+| The same, for titles migrated through a connection that you have forgotten since. | At once | **Start the held titles**, under **System**, **Sources**, **Migrate** |
 
 Axis also tells you about the following. Each notice ends with a link that
 names the page where you deal with it, for example **Open Identify**. The

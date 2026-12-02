@@ -83,9 +83,9 @@ username does not stop you from changing your password.
 
 ## Add and manage accounts (administrators)
 
-1. Open **System**, then **Users**. The **User accounts** page and its **All
-   accounts** card list each person
-   with **Username**, **Role** and **Status**.
+1. Open **System**, then **Access and network**, then **Users**. The **User
+   accounts** page and its **All accounts** card list each person with
+   **Username**, **Role** and **Status**.
 2. In **New account**, enter a **Username**, a **Password (at least 10
    characters)** and a **Role**, and select **Create account**.
 3. For an existing account, use the actions on its row:
@@ -103,7 +103,8 @@ username does not stop you from changing your password.
 
 ## Set the default theme and session length (administrators)
 
-1. Open **System**, then **Settings**, and find the **Web interface** card.
+1. Open **System**, then **General**, then **Settings**, and find the **Web
+   interface** card.
 2. **Default theme** sets the theme of the login and setup pages, and of
    every user who has not chosen one. Users who chose a theme keep it. Pick
    a theme and save.

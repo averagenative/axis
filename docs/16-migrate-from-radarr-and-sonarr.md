@@ -34,8 +34,9 @@ You need:
 
 ## Steps
 
-1. Open **System**, then **Migrate**. Under **Add a connection**, select
-   **Radarr** as the app, then enter a name, Radarr's address (for example
+1. Open **System**, then **Sources**, then **Migrate**. Under **Add a
+   connection**, select **Radarr** as the app, then enter a name, Radarr's
+   address (for example
    `http://radarr:7878`) and the API key. Select **Add the connection**.
 
    The setup guide's step **Identifying the movies already on disk**, and
@@ -298,15 +299,16 @@ You need:
   Sonarr's API key. In Sonarr, open **Settings**, then **General**, then
   **Security**.
 - A TMDb token. A TheTVDB key is recommended, so that every series can be
-  migrated. To enter it, open **System**, then **Movie and TV details**.
+  migrated. To enter it, open **System**, then **Sources**, then **Movie and
+  TV details**.
 - Your series folder added to Axis as a **TV** library folder, and scanned at
   least once.
 
 To read, preview and migrate:
 
-1. Open **System**, then **Migrate**. Under **Add a connection**, select
-   **Sonarr** as the app, then enter a name, the address and the API key.
-   Select **Add the connection**.
+1. Open **System**, then **Sources**, then **Migrate**. Under **Add a
+   connection**, select **Sonarr** as the app, then enter a name, the address
+   and the API key. Select **Add the connection**.
 2. Select **Test the connection**.
 3. Select **Read what Sonarr has**. Axis asks Sonarr for its series, and then
    for the episodes and the episode files of each series, at most four

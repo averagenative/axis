@@ -324,9 +324,9 @@ What to edit (marked `EDIT`):
 1. In `kustomization.yaml`, uncomment the `patches` block. Leave
    `- portal.yaml` commented for now. Apply: `kubectl apply -k .`. The
    daemon restarts with its portal listener.
-2. In Axis, open **System**, then **Request portal**. The page lists the
-   portal's addresses. Select **Make a token**, and copy the token that
-   Axis shows once.
+2. In Axis, open **System**, then **Access and network**, then **Request
+   portal**. The page lists the portal's addresses. Select **Make a token**,
+   and copy the token that Axis shows once.
 3. Make the secret from a file that only you can read. The second command
    reads the token from your keyboard, so that it is in no command line and
    not in your shell's history: paste the token, press Enter, and then press
@@ -342,8 +342,9 @@ What to edit (marked `EDIT`):
    rm portal-token
    ```
 
-4. Create a requester account: open **System**, then **Users**, and set
-   **Role** to **Requester (the request portal only)**.
+4. Create a requester account: open **System**, then **Access and network**,
+   then **Users**, and set **Role** to **Requester (the request portal
+   only)**.
 5. In `kustomization.yaml`, uncomment `- portal.yaml`, and apply again:
    `kubectl apply -k .`
 6. Open `https://requests.example.com/login`, with your host name, and log

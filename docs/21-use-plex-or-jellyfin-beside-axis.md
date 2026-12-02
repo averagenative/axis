@@ -61,10 +61,10 @@ look in the same folders.
 
 ## Connect the server to Axis
 
-1. Open **System**, then **Setup guide**, and open the step **Media servers
-   (Plex, Jellyfin)**. If the step says to switch Player compatibility on,
-   open **System**, then **Modules**, and switch on **Player
-   compatibility**.
+1. Open **System**, then **Health**, then **Setup guide**, and open the step
+   **Media servers (Plex, Jellyfin)**. If the step says to switch Player
+   compatibility on, open **System**, then **General**, then **Modules**, and
+   switch on **Player compatibility**.
 2. In the **Plex** card, enter the address that Axis can reach the server
    at, with its port, such as `http://plex.example.com:32400`. Enter the
    token. The card says where Plex shows it. Select **Save the Plex
@@ -76,8 +76,8 @@ look in the same folders.
 4. Select **Test the Plex connection** or **Test the Jellyfin connection**.
    The step shows whether the server answered.
 
-You can set the same values under **System**, **Settings**, in the
-**Player compatibility** card: **Media server address (Plex)**, **Media
+You can set the same values under **System**, **General**, **Settings**, in
+the **Player compatibility** card: **Media server address (Plex)**, **Media
 server token (Plex)**, **Media server address (Jellyfin)** and **Media
 server API key (Jellyfin)**. Axis never shows a token or a key again, and
 never writes one to a log. Over plain `http`, the token crosses the network
@@ -168,8 +168,8 @@ otherwise. Axis hides its own work files from the servers by their names,
 which start with a dot: `.axis-partial-` for a file that is not placed yet,
 and the `.axis-recycle` folder at the top of each disk.
 
-To change the names, open **System**, then **Settings**, and find the
-**Imports** card:
+To change the names, open **System**, then **General**, then **Settings**,
+and find the **Imports** card:
 
 | Setting | What it does |
 | --- | --- |

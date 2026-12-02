@@ -89,8 +89,9 @@ port = 7800
 # network, not part of Axis yet) is answered on a port of its own, and only
 # there: that port answers nothing else, and the port above answers none of
 # it.  0, the default, is no such listener.  It needs a token made on the
-# page System, Request portal.  Allow only the portal to reach it, and do not
-# make it reachable from the internet: only the portal needs it.
+# page System, Access and network, Request portal.  Allow only the portal to
+# reach it, and do not make it reachable from the internet: only the portal
+# needs it.
 # portal_listen_port = 0
 #
 # The address that listener binds (AXIS_PORTAL_LISTEN_HOST); without it, the
@@ -259,10 +260,10 @@ level = info
 # the routes say); while the interface is missing, down or has no address,
 # those connections are refused at once and nothing is sent another way.
 # Start-up does not wait for it.  Needs Linux 5.7 or later (or CAP_NET_RAW).
-# Name lookups (DNS) and the database are never covered.  System, Outbound
-# network shows the state; deploy/README.md has the details and the other
-# way, running Axis in a VPN container's network.  Empty (the default) ties
-# nothing.
+# Name lookups (DNS) and the database are never covered.  System, Access and
+# network, Outbound network shows the state; deploy/README.md has the details
+# and the other way, running Axis in a VPN container's network.  Empty (the
+# default) ties nothing.
 # bind = tun0
 
 # What the binding covers: "internet" (the default), the indexers' and the

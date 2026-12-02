@@ -23,7 +23,7 @@ by a person (the deployment guide, "The security review"). See
 - Each person who asks needs an account with the role **User**. See
   [Add and manage accounts](12-themes-and-accounts.md#add-and-manage-accounts-administrators).
 - The **Requests** module must be on. It is on by default. To check, open
-  **System**, then **Modules**.
+  **System**, then **General**, then **Modules**.
 - To approve a movie request, Axis needs a library folder for movies and a
   quality profile. To approve a series request, it needs a library folder
   for TV. See [Add disks and library folders](02-add-disks-and-library-folders.md).
@@ -191,8 +191,8 @@ The bounds above apply as before: a default folder and quality profile are
 required, the person's limit applies, and a series request of more than the
 most seasons approved automatically in one request still waits for you.
 
-To change the limits for everyone, open **System**, then **Settings**, and
-find the **Requests** card:
+To change the limits for everyone, open **System**, then **General**, then
+**Settings**, and find the **Requests** card:
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -257,8 +257,9 @@ the same in all of them:
 
 1. Switch on the daemon's portal listener, tell Axis the portal's addresses,
    and start Axis again. The example says which lines to add. On the
-   **Request portal** page (**System**, then **Request portal**), **The
-   portal's listener** then says "On: the portal API is answered on port
+   **Request portal** page (**System**, then **Access and network**, then
+   **Request portal**), **The portal's listener** then says "On: the portal
+   API is answered on port
    7801", and lists the portal's addresses. If the page says "The portal's
    addresses are not set", Axis answers no portal: set `AXIS_PORTAL_PEERS`
    as the page says.
@@ -354,7 +355,7 @@ A **Requester** is an account for the request portal only. A requester cannot
 log in to Axis's own pages at all, so a requester sees no file names, no
 release names and no downloads.
 
-1. Open **System**, then **Users**.
+1. Open **System**, then **Access and network**, then **Users**.
 2. In the **New account** card, enter a **Username** and a **Password**, and
    set **Role** to **Requester (the request portal only)**.
 3. Select **Create account**.
@@ -386,7 +387,8 @@ person](#set-limits-and-automatic-approval-for-a-person-administrators).
 
 ### The Request portal page
 
-Open **System**, then **Request portal**. The page shows three things.
+Open **System**, then **Access and network**, then **Request portal**. The
+page shows three things.
 
 - **The portal's listener** says whether Axis answers the portal's interface.
   It is off by default. To switch it on, set `portal_listen_port` in the
@@ -422,7 +424,8 @@ that it derives from its token, so a new token makes the old cookies
 invalid. A restart with the same token logs nobody out.
 
 The setting **Requests through the request portal in one day** (30 by
-default, under **System**, then **Settings**, in the **Requests** card)
+default, under **System**, then **General**, then **Settings**, in the
+**Requests** card)
 limits what all requests made through a portal count in one calendar day: a
 movie counts one and each season counts one. It bounds what a portal in the
 wrong hands can ask for. One person's requests can count at most a third of
@@ -466,7 +469,7 @@ ask for the title either.
 | "That library folder is not one for movies." | You chose a folder for TV to approve a movie, or the other way round. Choose a folder of the request's kind. |
 | "Its title was added and is still in Axis." | **Try again** applies only to a title that was never added. |
 | "The title is closed to requests." | An administrator closed the title. Only an administrator can open it again. |
-| "Series cannot be requested here." | The TV module is off. An administrator can switch it on under **System**, then **Modules**. |
+| "Series cannot be requested here." | The TV module is off. An administrator can switch it on under **System**, then **General**, then **Modules**. |
 | "Choose a library folder and a quality profile for it." | No default is set, and the approval named none. Choose both and approve again. |
 | "The request is no longer waiting." | An administrator decided it before you withdrew it. |
 | A request stays **Requested** although automatic approval is on | The row on the **Requests** page says why: no defaults are set, a default is missing, or the request lists too many seasons. |

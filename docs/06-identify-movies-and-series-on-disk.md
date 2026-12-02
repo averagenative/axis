@@ -18,7 +18,7 @@ You need:
 - A **Movies** or **TV** library folder, scanned at least once
   ([Add disks and library folders](02-add-disks-and-library-folders.md)).
 - The **Identify** module switched on. If it is off, **System**, then
-  **Modules**, lets an administrator switch it on.
+  **General**, then **Modules**, lets an administrator switch it on.
 
 ## Steps
 
@@ -199,7 +199,7 @@ are placed then."
 | A movie waits under **Likely** because "the year is two off" | The folder's year differs from the provider's by two years, often the year of a festival showing. If the reasons name the right movie, select **Confirm**. |
 | A file of a managed series is not linked again after a run, or stays on an episode its name does not say | A person linked or unlinked it by hand on the series' **Files and links** page. A run never changes that. To hand the file back, select **Let Axis manage this file again** there. The next page shows which episodes Axis then places the file on. |
 | A file of a managed movie is not linked again after a run, or stays linked to a movie its folder does not say | A person linked or unlinked it by hand on the movie's **Files and links** page. A run never changes that. To hand the file back, select **Let Axis manage this file again** there. The next page says what follows. |
-| **Identify** is missing from the menu | An administrator switches it on under **System**, **Modules**. |
+| **Identify** is missing from the menu | An administrator switches it on under **System**, **General**, **Modules**. |
 
 ## Verified
 

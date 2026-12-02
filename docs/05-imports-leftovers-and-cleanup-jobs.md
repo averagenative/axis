@@ -16,8 +16,8 @@ exists ([Find and download a movie](04-find-and-download-a-movie.md)), and
 
 ## How an import moves files
 
-Open **System**, then **Settings**, and find the **Imports** card. Four
-settings decide what an import does:
+Open **System**, then **General**, then **Settings**, and find the
+**Imports** card. Four settings decide what an import does:
 
 | Setting | Values | What it does |
 | --- | --- | --- |

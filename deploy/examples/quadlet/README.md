@@ -130,8 +130,9 @@ lists. The portal serves no login without it.
    systemctl --user restart axis.service
    ```
 
-2. In Axis, open **System**, then **Request portal**. The page says "On: the
-   portal API is answered on port 7801", and lists the portal's address,
+2. In Axis, open **System**, then **Access and network**, then **Request
+   portal**. The page says "On: the portal API is answered on port 7801", and
+   lists the portal's address,
    `172.31.78.3`. Select **Make a token**, and copy the token that Axis
    shows once.
 3. Make the Podman secret. The command reads the token from your keyboard,
@@ -142,8 +143,9 @@ lists. The portal serves no login without it.
    podman secret create axis_portal_token -
    ```
 
-4. Create a requester account: open **System**, then **Users**, and set
-   **Role** to **Requester (the request portal only)**.
+4. Create a requester account: open **System**, then **Access and network**,
+   then **Users**, and set **Role** to **Requester (the request portal
+   only)**.
 5. Install the portal and start it:
 
    ```sh

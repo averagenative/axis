@@ -87,9 +87,9 @@ you start the stack.
    has a **Still needed before Axis can download** card, which lists what is
    still needed before Axis can find, download and import a movie.
 
-6. Confirm that storage is read-only. Open **System**, then **Settings**,
-   and find the **Disks settings** card. **Read-only storage** is on. While it is
-   on, Axis changes nothing on any disk.
+6. Confirm that storage is read-only. Open **System**, then **General**,
+   then **Settings**, and find the **Disks settings** card. **Read-only
+   storage** is on. While it is on, Axis changes nothing on any disk.
 
    There is one exception. Axis recognizes a disk by a small marker file,
    `.axis-volume`, at its top. The file holds a random identifier, the date
@@ -127,7 +127,8 @@ example "Scanning: 1,240 files in 96 folders". A large disk takes a while.
 The numbers on **Disk usage** fill in after the scan finishes and the file
 details have been read.
 
-The Setup guide (**System**, then **Setup guide**) lists eight steps:
+The Setup guide (**System**, then **Health**, then **Setup guide**) lists
+eight steps:
 **Details from TMDb**, **Disks and library folders**, **Indexers**,
 **Download clients**, **What to download**, **Media servers (Plex,
 Jellyfin)** (optional), **Letting Axis write** and **Identifying the movies

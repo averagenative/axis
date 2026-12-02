@@ -14,8 +14,9 @@ You need:
   online disk
   ([Connect indexers and download clients](03-connect-indexers-and-download-clients.md),
   [Add disks and library folders](02-add-disks-and-library-folders.md)).
-- **Read-only storage** switched off. Open **System**, then **Settings**, and
-  find **Read-only storage** in the **Disks** card. While it is on, the
+- **Read-only storage** switched off. Open **System**, then **General**, then
+  **Settings**, and find **Read-only storage** in the **Disks** card. While it
+  is on, the
   download arrives at the client but Axis imports nothing, and the import's
   page says "Read-only storage is on (Settings, Storage; storage.read_only)".
   The Setup guide step **Letting Axis write** explains what changes when you
