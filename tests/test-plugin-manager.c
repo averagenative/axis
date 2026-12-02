@@ -1034,14 +1034,50 @@ test_database_stall(Fixture *fx, gconstpointer data)
 	{
 		GThread *thread = g_thread_new("purge", purge_thread, NULL);
 
-		g_assert_cmpint(GPOINTER_TO_INT(g_thread_join(thread)), ==, AXIS_PLUGIN_GUARD_HELD);
+		/* Past the call's own two seconds, within what the database is
+		 * given: the call is waited for, and answers. */
+		g_usleep(4 * G_USEC_PER_SEC);
+		g_assert_true(axis_db_conn_exec(conn, "ROLLBACK", 0, NULL, NULL, &error));
+		g_assert_cmpint(GPOINTER_TO_INT(g_thread_join(thread)), ==, AXIS_PLUGIN_GUARD_PASS);
 	}
-	g_assert_true(axis_db_conn_exec(conn, "ROLLBACK", 0, NULL, NULL, &error));
 	axis_db_pool_release(fx->pool, conn);
 	g_assert_cmpint(axis_test_plugins_state(fx, ID), ==, AXIS_PLUGIN_ACTIVE);
 	query_is(fx, "SELECT quarantined FROM plugin", "f");
 	g_usleep(500000);
 	g_assert_cmpint(purge(), ==, AXIS_PLUGIN_GUARD_PASS);
+}
+
+/* One that keeps asking the database is not excused for ever: past its time
+ * and the database's, it is taken out of service, and asks no more. */
+static void
+test_database_loop(Fixture *fx, gconstpointer data)
+{
+	gint64 start;
+
+	start_with(fx, ID);
+	axis_test_plugins_set(fx, ID, "do", "db-loop");
+	start = g_get_monotonic_time();
+	g_assert_cmpint(purge(), ==, AXIS_PLUGIN_GUARD_HELD);
+	g_assert_cmpint(g_get_monotonic_time() - start, >=, AXIS_PLUGIN_DECIDE_MS * 1000);
+	g_assert_cmpint(g_get_monotonic_time() - start, <, (AXIS_PLUGIN_DECIDE_MS + AXIS_PLUGIN_DATABASE_MS + 3000) * 1000);
+	g_assert_cmpint(axis_test_plugins_state(fx, ID), ==, AXIS_PLUGIN_FAULTED);
+	query_is(fx, "SELECT quarantined FROM plugin", "t");
+	g_usleep(300000);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "*data_get was refused*"), ==, 1);
+}
+
+/* A call that was given up acts no more: what it asks of Axis afterwards is
+ * refused, and said once. */
+static void
+test_abandoned_acts_not(Fixture *fx, gconstpointer data)
+{
+	start_with(fx, ID);
+	axis_test_plugins_set(fx, ID, "do", "late-write");
+	g_assert_cmpint(purge(), ==, AXIS_PLUGIN_GUARD_HELD);
+	g_assert_cmpint(axis_test_plugins_state(fx, ID), ==, AXIS_PLUGIN_FAULTED);
+	g_usleep(3500000);
+	query_is(fx, "SELECT count(*) FROM plugin_data WHERE key = 'late'", "0");
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "*data_set was refused: Axis stopped waiting*"), ==, 1);
 }
 
 /* A NULL where none may be is refused, and ends nothing. */
@@ -1914,6 +1950,8 @@ main(
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/no-threads", Fixture, NULL, test_no_threads);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/one-hangs", Fixture, NULL, test_one_hangs);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/old-version", Fixture, NULL, test_old_version);
+	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/database-loop", Fixture, NULL, test_database_loop);
+	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/abandoned-acts-not", Fixture, NULL, test_abandoned_acts_not);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/other-epoch", Fixture, NULL, test_other_epoch);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/database-stall", Fixture, NULL, test_database_stall);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/nulls", Fixture, NULL, test_nulls);

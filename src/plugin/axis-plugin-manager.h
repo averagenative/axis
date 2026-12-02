@@ -37,6 +37,8 @@ axis_plugin_installed(
 #define AXIS_PLUGIN_ACTIVATE_MS 10000
 #define AXIS_PLUGIN_EVENT_S     30
 #define AXIS_PLUGIN_PROVIDE_MS  60000
+/* What a call may take beyond its own time while it waits for the database. */
+#define AXIS_PLUGIN_DATABASE_MS 10000
 
 /* Deliveries of an event before it is parked, and how long what is done is
  * kept. */

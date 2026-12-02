@@ -324,6 +324,25 @@ give(Call *call)
 	return TRUE;
 }
 
+AxisPluginCallWatch *
+axis_plugin_call_watch_new(void)
+{
+	return g_atomic_rc_box_new0(AxisPluginCallWatch);
+}
+
+AxisPluginCallWatch *
+axis_plugin_call_watch_ref(AxisPluginCallWatch *watch)
+{
+	return g_atomic_rc_box_acquire(watch);
+}
+
+void
+axis_plugin_call_watch_unref(AxisPluginCallWatch *watch)
+{
+	if (watch != NULL)
+		g_atomic_rc_box_release(watch);
+}
+
 AxisPluginCallStatus
 axis_plugin_thread_call(
 	const gchar        *id,
@@ -336,8 +355,27 @@ axis_plugin_thread_call(
 	gpointer           *keep,
 	AxisFault          *fault
 ){
+	return axis_plugin_thread_call_watched(id, func, data, free_data, code, code_length, timeout_ms, NULL, 0, keep,
+		fault);
+}
+
+AxisPluginCallStatus
+axis_plugin_thread_call_watched(
+	const gchar          *id,
+	AxisFaultGuardFunc    func,
+	gpointer              data,
+	GDestroyNotify        free_data,
+	gconstpointer         code,
+	gsize                 code_length,
+	guint                 timeout_ms,
+	AxisPluginCallWatch  *watch,
+	guint                 database_ms,
+	gpointer             *keep,
+	AxisFault            *fault
+){
 	AxisPluginCallStatus status = AXIS_PLUGIN_CALL_OK;
 	gint64 until = g_get_monotonic_time() + (gint64)timeout_ms * 1000;
+	gint64 last = until + (gint64)database_ms * 1000;
 	Call *call = g_new0(Call, 1);
 
 	if (keep != NULL)
@@ -372,12 +410,20 @@ axis_plugin_thread_call(
 			continue;
 		if (call->state == CALL_ENDED || call->state == CALL_FAULTED)
 			break;
+		/* In the database when its time is up: it waits for that, a little
+		 * at a time, up to the call's own allowance and no further. */
+		if (watch != NULL && g_atomic_int_get(&watch->inside) > 0 && until < last) {
+			until = MIN(until + 250 * 1000, last);
+			continue;
+		}
 		/* Lock order: the pool's, then the call's. */
 		g_mutex_unlock(&call->lock);
 		g_mutex_lock(&pool_lock);
 		g_mutex_lock(&call->lock);
 		if (call->state != CALL_ENDED && call->state != CALL_FAULTED) {
 			call->abandoned = TRUE;
+			if (watch != NULL)
+				g_atomic_int_set(&watch->abandoned, 1);
 			lost_running++;
 			status = AXIS_PLUGIN_CALL_TIMEOUT;
 		}

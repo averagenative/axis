@@ -72,7 +72,6 @@ struct _Plugin
 	guint                  event_timeout_s;
 	guint                  decide_timeout_s;
 	guint                  parallel;
-	gint                   in_database; /* atomic: its calls that wait for the database */
 	gint                   running;    /* atomic: calls in flight, abandoned ones too */
 	guint                  epoch;      /* (manager->lock) grows at each start and stop: a call's of an earlier one is not this one's */
 	GCancellable          *cancellable; /* (manager->lock) its scripts end when it is stopped */
@@ -158,6 +157,8 @@ typedef struct
 	AxisPluginVerdict      verdict;
 	gboolean               ok;
 	gboolean               cut;     /* a script of it was ended by a stop */
+	AxisPluginCallWatch   *watch;   /* the caller's too: its time in the database, abandoned */
+	gboolean               refused; /* a host function refused it once, and said so */
 	gchar                 *reason;  /* the plugin's own, copied */
 } Invocation;
 
@@ -234,6 +235,21 @@ axis_plugin_is_refused(
 /* A script of the call that this thread runs was ended by a stop. */
 void
 axis_plugin_mark_cut(void);
+
+/* On a plugin thread, in a host function: the call's requests to the
+ * database begin and end (their time is the database's, up to a point). */
+void
+axis_plugin_database_begin(void);
+
+void
+axis_plugin_database_end(void);
+
+/* On a plugin thread, in a host function: whether the call may still act
+ * on Axis.  Not once it was abandoned, nor once its plugin was switched off
+ * or on again, nor while plugins are paused.  The first refusal
+ * of a call is logged with @what. */
+gboolean
+axis_plugin_may_act(const gchar *what);
 
 extern gint axis_plugin_stopped_bits;
 

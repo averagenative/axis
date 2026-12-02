@@ -70,6 +70,59 @@ axis_plugin_thread_call(
 );
 
 /**
+ * AxisPluginCallWatch:
+ * @inside: (atomic) how many of the call's requests to the database are
+ *   under way now; set by the host functions it calls
+ * @abandoned: (atomic) the caller gave up waiting for it: what it asks of
+ *   Axis from then on is refused
+ *
+ * Shared by the caller, the call and its host functions; reference counted
+ * (g_atomic_rc_box).
+ */
+typedef struct
+{
+	gint inside;
+	gint abandoned;
+} AxisPluginCallWatch;
+
+AxisPluginCallWatch *
+axis_plugin_call_watch_new(void);
+
+AxisPluginCallWatch *
+axis_plugin_call_watch_ref(AxisPluginCallWatch *watch);
+
+void
+axis_plugin_call_watch_unref(AxisPluginCallWatch *watch);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisPluginCallWatch, axis_plugin_call_watch_unref)
+
+/**
+ * axis_plugin_thread_call_watched:
+ * @watch: (nullable): the call's watch
+ * @database_ms: how much longer than @timeout_ms it may take in all, as long
+ *   as it is inside a request to the database each time its time is up: a
+ *   database that is slow is not the plugin's doing, up to that much
+ *
+ * As axis_plugin_thread_call(); past @timeout_ms and @database_ms, or past
+ * @timeout_ms while it is not in the database, it is abandoned, and
+ * @watch's abandoned is set.
+ */
+AxisPluginCallStatus
+axis_plugin_thread_call_watched(
+	const gchar          *id,
+	AxisFaultGuardFunc    func,
+	gpointer              data,
+	GDestroyNotify        free_data,
+	gconstpointer         code,
+	gsize                 code_length,
+	guint                 timeout_ms,
+	AxisPluginCallWatch  *watch,
+	guint                 database_ms,
+	gpointer             *keep,
+	AxisFault            *fault
+);
+
+/**
  * axis_plugin_thread_is_current:
  *
  * Returns: whether the calling thread is a plugin thread

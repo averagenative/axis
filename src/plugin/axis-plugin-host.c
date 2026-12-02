@@ -31,8 +31,8 @@
 #include "probe/axis-probe-run.h"
 
 /* Time that the database takes is not the plugin's: see axis_plugin_invoke(). */
-#define DB_BEGIN(host) g_atomic_int_inc(&plugin_of(host)->in_database)
-#define DB_END(host) (void)g_atomic_int_add(&plugin_of(host)->in_database, -1)
+#define DB_BEGIN(host) axis_plugin_database_begin()
+#define DB_END(host) axis_plugin_database_end()
 
 #define ENTER axis_fault_guard_host_enter()
 #define LEAVE axis_fault_guard_host_leave()
@@ -221,7 +221,7 @@ host_data_get(
 	g_autofree gchar *copy = g_strdup(key);
 	g_autofree gchar *value = NULL;
 
-	if (copy == NULL || host == NULL)
+	if (copy == NULL || host == NULL || !axis_plugin_may_act("data_get"))
 		return NULL;
 	ENTER;
 	DB_BEGIN(host);
@@ -251,7 +251,7 @@ host_data_set(
 	g_autofree gchar *v = g_strdup(value);
 	gboolean ok = FALSE;
 
-	if (k == NULL || host == NULL)
+	if (k == NULL || host == NULL || !axis_plugin_may_act("data_set"))
 		return FALSE;
 	ENTER;
 	DB_BEGIN(host);
@@ -428,6 +428,14 @@ host_http(
 	g_autofree gchar *trouble = NULL;
 	guint status = 0;
 
+	if (!axis_plugin_may_act("http")) {
+		if (problem != NULL)
+			*problem = g_strdup("This call of the plugin may no longer act: it was given up, or the plugin was "
+				"switched off.");
+		if (reply != NULL)
+			*reply = NULL;
+		return 0;
+	}
 	ENTER;
 	if (method == NULL || url == NULL || (strcmp(method, "GET") != 0 && strcmp(method, "POST") != 0))
 		trouble = g_strdup("The method is not GET or POST.");
@@ -791,6 +799,13 @@ host_run_script(
 			"The script was given no event.");
 		goto give;
 	}
+	if (!axis_plugin_may_act("run_script")) {
+		result->output = g_strdup("");
+		result->first_line = g_strdup("");
+		result->problem = g_strdup("This call of the plugin may no longer act: it was given up, or the plugin was "
+			"switched off.");
+		goto give;
+	}
 	ENTER;
 	{
 		Plugin *plugin = plugin_of(host);
@@ -839,6 +854,8 @@ host_request(
 	AxisPluginManager *manager = plugin_of(host)->manager;
 	gboolean ok = FALSE;
 
+	if (!axis_plugin_may_act("request"))
+		return FALSE;
 	ENTER;
 	if (w != NULL && s != NULL && g_utf8_validate(s, -1, NULL) && manager->request != NULL)
 		ok = manager->request(w, s, manager->request_data);
@@ -873,6 +890,8 @@ host_query(
 	g_autofree gchar *text = NULL;
 	guint i;
 
+	if (!axis_plugin_may_act("query"))
+		return NULL;
 	ENTER;
 	DB_BEGIN(host);
 	for (i = 0; i < G_N_ELEMENTS(queries); i++) {

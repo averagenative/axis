@@ -100,9 +100,16 @@ misbehave(const AxisPluginHost *host, const gchar *what)
 		host->answer_row(NULL);
 		host->answer_delay(NULL, 1);
 		host->answer_block(NULL, NULL, NULL, NULL);
-	} else if (strcmp(what, "data") == 0)
+	} else if (strcmp(what, "data") == 0) {
 		g_free(host->data_get(host, "x"));
-	else if (strcmp(what, "exit") == 0)
+	} else if (strcmp(what, "db-loop") == 0) {
+		for (;;)
+			g_free(host->data_get(host, "x"));
+	} else if (strcmp(what, "late-write") == 0) {
+		/* Past its deadline, then tries to act. */
+		sleep(4);
+		(void)host->data_set(host, "late", "yes");
+	} else if (strcmp(what, "exit") == 0)
 		_exit(0);
 	else if (strcmp(what, "late-segv") == 0) {
 		sleep(8);

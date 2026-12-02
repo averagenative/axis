@@ -597,6 +597,7 @@ axis_plugin_invocation_new(
 	self->info = plugin->info;
 	self->epoch = plugin->epoch;
 	g_mutex_unlock(&plugin->manager->lock);
+	self->watch = axis_plugin_call_watch_new();
 	self->operation = operation;
 	self->name = g_strdup(name);
 	self->event_id = g_strdup("0");
@@ -656,6 +657,7 @@ axis_plugin_invocation_free(gpointer data)
 	g_free(self->name);
 	g_free(self->event_id);
 	g_free(self->reason);
+	axis_plugin_call_watch_unref(self->watch);
 	g_free(self);
 }
 
@@ -667,6 +669,51 @@ axis_plugin_mark_cut(void)
 {
 	if (running_here != NULL)
 		running_here->cut = TRUE;
+}
+
+void
+axis_plugin_database_begin(void)
+{
+	if (running_here != NULL && running_here->watch != NULL)
+		g_atomic_int_inc(&running_here->watch->inside);
+}
+
+void
+axis_plugin_database_end(void)
+{
+	if (running_here != NULL && running_here->watch != NULL)
+		(void)g_atomic_int_add(&running_here->watch->inside, -1);
+}
+
+gboolean
+axis_plugin_may_act(const gchar *what)
+{
+	Invocation *self = running_here;
+	Plugin *plugin;
+	const gchar *why = NULL;
+
+	/* (Not on a plugin thread: a test, or Axis itself.) */
+	if (self == NULL)
+		return TRUE;
+	plugin = self->plugin;
+	if (self->watch != NULL && g_atomic_int_get(&self->watch->abandoned))
+		why = "Axis stopped waiting for this call";
+	g_mutex_lock(&plugin->manager->lock);
+	if (why == NULL && plugin->epoch != self->epoch && self->operation != OP_ACTIVATE &&
+	    self->operation != OP_DEACTIVATE)
+		why = "the plugin was switched off or on again since this call began";
+	/* (While Axis stops, the calls of the stop itself, system.stopping
+	 * among them, still act; one that was given up does not, above.) */
+	if (why == NULL && plugin->manager->paused)
+		why = "plugins are paused: this daemon lost its lock on the database";
+	g_mutex_unlock(&plugin->manager->lock);
+	if (why == NULL)
+		return TRUE;
+	if (!self->refused) {
+		self->refused = TRUE;
+		g_message("plugin %s: %s was refused: %s", plugin->id, what, why);
+	}
+	return FALSE;
 }
 
 /* On a plugin thread, guarded. */
@@ -739,6 +786,7 @@ axis_plugin_invoke(
 	gboolean activating = invocation->operation == OP_ACTIVATE;
 	AxisPluginCallStatus status;
 	g_autoptr(Invocation) owned = invocation;
+	g_autoptr(AxisPluginCallWatch) watch = NULL;
 	gpointer keep = NULL;
 	AxisFault fault;
 
@@ -776,8 +824,12 @@ axis_plugin_invoke(
 			*problem = g_strdup("It is not on.");
 		return NULL;
 	}
-	status = axis_plugin_thread_call(plugin->id, invoke_body, g_steal_pointer(&owned), axis_plugin_invocation_free, code, code_length,
-		timeout_ms, &keep, &fault);
+	/* Time in the database is given on top of its own, up to a point: past
+	 * that, a plugin that keeps asking the database (a loop) is taken out of
+	 * service like any other that does not come back. */
+	watch = axis_plugin_call_watch_ref(owned->watch);
+	status = axis_plugin_thread_call_watched(plugin->id, invoke_body, g_steal_pointer(&owned), axis_plugin_invocation_free,
+		code, code_length, timeout_ms, watch, AXIS_PLUGIN_DATABASE_MS, &keep, &fault);
 	switch (status) {
 	case AXIS_PLUGIN_CALL_OK:
 		owned = g_steal_pointer(&keep);
@@ -789,11 +841,6 @@ axis_plugin_invoke(
 			axis_fault_signal_name(fault.signo), fault.pc, what);
 		break;
 	case AXIS_PLUGIN_CALL_TIMEOUT:
-		if (!activating && !deactivating && g_atomic_int_get(&plugin->in_database) > 0) {
-			*problem = g_strdup("The database did not answer it in time.");
-			g_warning("plugin %s: the database did not answer it in time: %s", plugin->id, what);
-			return NULL;
-		}
 		text = g_strdup_printf("It did not answer in %u ms: %s.", timeout_ms, what);
 		break;
 	case AXIS_PLUGIN_CALL_HANDLERS:
