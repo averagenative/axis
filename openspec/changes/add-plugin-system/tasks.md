@@ -3,7 +3,7 @@
 - [x] 1.1 The fault guard and its tests, in debug, hardened release, AddressSanitizer and ThreadSanitizer builds; each safety rule broken on purpose and seen to fail a test
 - [x] 1.2 Plugin threads: deadline, abandoned calls, the lock probe's deadline
 - [x] 1.3 The journal of calls, kept when the process dies
-- [x] 2.1 Trust, loading, compiling (crispy), the manager, migration 0095
+- [x] 2.1 Trust, loading, compiling (crispy), the manager, migration 0101
 - [x] 2.2 The public header, the Plugins pages
 - [x] 3.1 Events and their delivery
 - [x] 3.2 Run scripts, Webhook notifier

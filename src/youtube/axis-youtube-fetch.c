@@ -669,8 +669,7 @@ ask_placement(Fetch *f)
 	if (!axis_plugin_guards("import.decide"))
 		return NULL;
 	guard = axis_plugin_guard("import.decide", entity, f->video->title, &reason, "title", f->video->title, "title_kind",
-		"youtube", "release", f->video->title, "protocol", "youtube", "library", f->root != NULL ? f->root->name : NULL,
-		NULL);
+		"youtube", "release", f->video->title, "library", f->root != NULL ? f->root->name : NULL, NULL);
 	if (guard == AXIS_PLUGIN_GUARD_PASS)
 		return NULL;
 	return reason_printf("Not placed in the library: %s", reason != NULL ? reason : "a plugin has a say in it.");

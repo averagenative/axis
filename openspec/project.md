@@ -1006,9 +1006,12 @@ Anime support is for a well-known series that is found, downloaded and numbered 
 
 ### Plugins
 
-- The security review was made by automated reviewers; what they found is fixed but for what is left on purpose, and two of the fixes have no test of their own (the change's design.md). No person has reviewed it, and the fixes have been reviewed by nobody. Plugins run code of other people inside the daemon.
-- A crash below a function of a library that a plugin called ends the daemon, which is then started again without the plugin.
-- A plugin is not confined. It has the daemon's media, database, keys and network. Damage that it does to memory may be noticed by nothing.
+- Two rounds of automated review (five reviewers, then three for the owner) read the change; what they found is fixed but for what the change's design.md lists as left. No person has reviewed it, and nobody but their author has reviewed the fixes. Plugins run code of other people inside the daemon.
+- A crash below a function of a library that a plugin called, or of the host's table, ends the daemon, which is then started again without the plugin (a crash in the host's code is recorded as the daemon's).
+- A plugin is not confined. It has the daemon's media, database, keys and network. Damage that it does to memory may be noticed by nothing. What it starts is: a script, a compile and a trial load run in the helper programs' sandbox, unless an administrator sets scripts unconfined.
+- The fault guard runs only where the unwinder takes no lock (glibc 2.35 or later, `_dl_find_object()`), on x86-64 and aarch64; aarch64 was never run.
+- Process-wide state that a call changes (the locale, the environment, the working directory, the umask, limits) is not put back; signal handlers of SIGTERM, SIGINT, SIGHUP, SIGPIPE, SIGCHLD and the fault signals are.
+- A thread that a hung call holds is never given back: twelve a plugin, 32 in all, until a restart.
 - What a call that crashed had allocated, and a lock of the plugin's own that it held, are lost until a restart.
 - A fault on a thread that a plugin started itself ends the daemon.
 - `replace.before` of an import is asked for while the volume guard is held: a slow plugin delays other writes to that volume by up to its deadline.
@@ -1017,3 +1020,5 @@ Anime support is for a well-known series that is found, downloaded and numbered 
 - An event of a failed login is kept in memory until it is written, and can be lost when the daemon is killed.
 - Page blocks are on the dashboard and on a plugin's own page, and on no title's page.
 - The guard was run on x86-64 with glibc 2.41 and 2.42 only. Where glibc's `__abort_msg` is missing, every abort ends the daemon.
+- A plugin's search request is refused for a title that is not due for a search, and is a scheduled search otherwise: it ends no hold. It has no test of its own.
+- Kubernetes: links inside the plugin folder and the pod's group are taken (a ConfigMap with `fsGroup`), tried in the tests and not in a cluster.

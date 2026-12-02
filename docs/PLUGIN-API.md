@@ -11,9 +11,22 @@ A plugin is a shared object with one symbol, `axis_plugin`, made by
 the size of the description; `AXIS_PLUGIN_HEAD` writes both.
 
 The interface's version is 1. It is raised when anything changes other than
-by appending. A plugin of another version is refused. Functions are appended
-to the host table: a plugin that uses one that came later compares
-`host->size` first.
+by appending. A plugin of another version is refused.
+
+The interface grows by appending, both ways:
+
+- A description longer than this Axis knows (a plugin built against a later
+  header) is loaded, and what this Axis does not know of it is not read. A
+  shorter one than the first version had is refused.
+- Functions are appended to the host table: a plugin that uses one that came
+  later checks `AXIS_PLUGIN_HOST_HAS(host, name)` first.
+- `AxisPluginScript`, `AxisPluginScriptResult` and `AxisPluginRequest` begin
+  with their `size`. Make each with `AXIS_PLUGIN_INIT()`, which zeroes it and
+  sets the size: a field the other side does not know is not read, and one it
+  lacks counts as zero. A result is written only as far as its size goes.
+- An object that loads a library by a path, or names folders to look for them
+  in (`RPATH`, `RUNPATH`), is refused: that library is not a part of what was
+  approved.
 
 | Member | What it is |
 | --- | --- |
@@ -42,8 +55,15 @@ they were. A changed file that was approved is loaded beside the old one.
 time, and a call that was left behind because it took too long can still be
 running when the next begins.
 
-`*reason` is allocated with `g_malloc()` or `g_strdup()`. Axis copies and
-frees it.
+Why `activate()` or `event()` returns `FALSE` is given with `host->reason()`,
+which copies it. `*reason` works too: it is allocated with `g_malloc()` or
+`g_strdup()`, and Axis copies and frees it; anything else (a literal, a
+buffer of the plugin's) must not be given there.
+
+Nothing of a plugin may run on Axis's main loop: not `g_idle_add()`,
+`g_timeout_add()` or `g_child_watch_add()`. GIO's asynchronous calls of a
+plugin attach to a context of the call's own thread that nobody runs, and
+never finish.
 
 ## Settings
 
@@ -69,10 +89,20 @@ thread that it was called on. None may be called from a thread of the
 plugin's own, and none after the plugin's function returned.
 
 The host's functions are Axis's code. A crash there, for example because of a
-pointer that is none, is Axis's crash, and ends Axis. A NULL where none may be
-is refused instead: the function does nothing, or returns an empty text.
+pointer that is none, is Axis's crash, and ends Axis; it is recorded as
+Axis's, and the plugin is not put in quarantine for it. A NULL where none may
+be is refused instead: the function does nothing, or returns an empty text.
 
 Of one plugin, ten calls run at a time at most; further ones are refused.
+
+A call that was left behind (it took too long) may go on running, but
+`data_get`, `data_set`, `http`, `run_script`, `request` and `query` refuse it
+from then on, and so they do for a call that began before its plugin was
+switched off or on again, and while plugins are paused (a daemon that lost its
+lock on the database). The first refusal of a call is in the log. The time a
+call waits for the database in `data_get`, `data_set` and `query` is given on
+top of its deadline, up to 10 seconds; past that it is taken out of service
+like any other.
 
 | Function | What it does |
 | --- | --- |
@@ -84,14 +114,15 @@ Of one plugin, ten calls run at a time at most; further ones are refused.
 | `data_get` | a value the plugin kept, or `NULL`. Free it |
 | `data_set` | keeps a value (at most 64 KiB, under a key of at most 200 characters), or with `NULL` removes it. In the database |
 | `http` | a `GET` or a `POST`. The status, or 0 with `*problem`. Certificates are checked, redirects are not followed to another host, and Axis's outbound binding holds. The address, the header's value and the reply are in no log |
-| `run_script` | runs a script of the scripts folder with the call's fields as its environment, and records the run. `FALSE` when it did not run to its end. Free the result's texts |
-| `request` | asks for work that is done later: `scan` with a library folder's name, `search` with `movie:ID` or `series:ID` |
+| `run_script` | runs a script of the scripts folder with the call's fields as its environment, and records the run. `FALSE` when it did not run to its end. Free the result's texts. In the helper programs' sandbox: its home and the `folders` given, the network; `unconfined` none, which the plugin must let an administrator choose and show ([Run scripts on events](25-run-scripts-on-events.md#what-a-script-can-reach)) |
+| `request` | asks for work that is done later: `scan` with a library folder's name, `search` with `movie:ID` or `series:ID`. A search is a scheduled one: it ends no hold, and a title that is not due for a search yet is refused (`FALSE`) |
 | `query` | reads a `title`, `download`, `conversion` or `file` by its id. JSON, or `NULL`. Free it |
 | `answer_reason` | why |
 | `answer_set` | a field of the answer. A value of more than 64 KiB is left out |
 | `answer_row` | the next row of a list; `answer_set` then sets its fields. At most 2000 rows |
 | `answer_delay` | for `AXIS_PLUGIN_DELAY`: in how many seconds, from 60 to a week |
 | `answer_block` | for `page.block`: at most 20 |
+| `reason` | why `activate()` or `event()` returns `FALSE`, copied (added after the first version) |
 
 There are no timers. A plugin that must do something at intervals does it
 when it hears an event.
@@ -101,7 +132,8 @@ when it hears an event.
 | Verdict | Meaning |
 | --- | --- |
 | `AXIS_PLUGIN_ABSTAIN` | nothing to say |
-| `AXIS_PLUGIN_ALLOW` | yes. It matters for `request.decide` only |
+| `AXIS_PLUGIN_ALLOW` | no objection: the same as `AXIS_PLUGIN_ABSTAIN` |
+| `AXIS_PLUGIN_APPROVE` | for `request.decide` only: approve, where **Let plugins approve requests** is on |
 | `AXIS_PLUGIN_DENY` | no. The other plugins are not asked any more |
 | `AXIS_PLUGIN_DELAY` | later. For `convert.before` and `grab.before` |
 | `AXIS_PLUGIN_CANNOT_SAY` | as if the plugin were not there. Where a file could be lost, it is held |

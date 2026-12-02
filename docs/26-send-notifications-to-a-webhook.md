@@ -26,7 +26,8 @@ refused while the VPN is down
    The address is kept like a password, because a Discord address is one: it
    is not shown again, and it is in no log.
    **Seconds it may take** is 15 unless you change it, and at most 25.
-3. Under **Events**, choose what you want to hear of. Save.
+3. Under **Events**, choose what you want to hear of. Save. Axis writes down
+   only those for the plugin: the others cost nothing.
 4. Choose **Send a test event**, and look at your phone.
 
 ## What is sent

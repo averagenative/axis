@@ -889,6 +889,20 @@ typedef struct
 	AxisTv      *tv;
 } PluginRequests;
 
+/* Whether @sql finds the title @id due for a search. */
+static gboolean
+plugin_search_due(
+	PluginRequests *to,
+	const gchar    *sql,
+	gint64          id
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT, id);
+	const gchar *params[1] = { text };
+
+	return axis_db_pool_exec(to->pool, sql, 1, params, &rows, NULL) && axis_db_result_get_n_rows(rows) > 0;
+}
+
 /* The kinds that plugins bring.  One that a layer does not take (its name is
  * taken) is left out. */
 typedef struct
@@ -967,14 +981,20 @@ on_plugin_request(
 			to->library != NULL && axis_library_request_scan(to->library, id, NULL, NULL);
 	}
 	/* As one of Axis's own, scheduled searches, and not a person's Search
-	 * now: it ends no hold, and is paced as those are. */
+	 * now: it ends no hold, it is paced as those are, and a title that is
+	 * not due yet is not searched (a plugin that asks again and again does
+	 * not make Axis ask the indexers again and again). */
 	if (strcmp(what, "search") != 0)
 		return FALSE;
 	if (g_str_has_prefix(subject, "movie:"))
 		return (id = g_ascii_strtoll(subject + 6, NULL, 10)) > 0 && to->movies != NULL &&
+			plugin_search_due(to, "SELECT 1 FROM movie WHERE id = $1::bigint AND monitored AND (next_search_at IS NULL OR"
+				" next_search_at <= now())", id) &&
 			axis_movies_request_search(to->movies, id, "scheduled", NULL, NULL, NULL);
 	if (g_str_has_prefix(subject, "series:"))
 		return (id = g_ascii_strtoll(subject + 7, NULL, 10)) > 0 && to->tv != NULL &&
+			plugin_search_due(to, "SELECT 1 FROM series_episode WHERE series_id = $1::bigint AND monitored AND"
+				" (next_search_at IS NULL OR next_search_at <= now()) LIMIT 1", id) &&
 			axis_tv_request_search(to->tv, id, AXIS_TV_SCOPE_SERIES, 0, "scheduled", NULL, NULL, NULL);
 	return FALSE;
 }

@@ -17,16 +17,36 @@ of functions that it is given, and links nothing of Axis.
 - What it is given is valid until it returns, and is not to be freed. What it
   gets from a function that says so is freed with `g_free()`.
 - It has a deadline: 2 seconds to decide, 30 seconds for an event, unless its
-  description asks for more. A call that takes longer is left behind, the
-  plugin is taken out of service, and nothing the call returns is used.
+  description asks for more. Time it spends waiting for the database (in
+  `data_get()`, `data_set()`, `query()`) is given on top, up to 10 seconds. A
+  call that takes longer is left behind, the plugin is taken out of service,
+  nothing the call returns is used, and what it asks of Axis from then on is
+  refused: it cannot store, send, run a script or ask for work any more.
 - If it crashes in its own code, Axis takes it out of service and goes on. What
-  it had allocated is lost. A crash below a function of GLib or another library
-  that it called, an `abort()`, a failed assertion and `g_error()` end Axis: the
-  library may hold a lock that nobody would let go. Reading a bad pointer with
-  `strlen()`, `memcpy()` and the like counts as its own code.
+  it had allocated, and a lock of its own that it held, are lost until Axis is
+  restarted. Its own code is its functions; a call through a NULL or wild
+  function pointer from them; and the C library's string and memory
+  functions it calls directly (`strlen()`, `memcpy()`, `strcpy()` and the like,
+  their checked forms that `_FORTIFY_SOURCE` makes among them). A crash in any
+  other function of GLib, of another library or of Axis's table, an `abort()`,
+  a failed assertion, `g_error()`, and a damaged heap end Axis: the library may
+  hold a lock that nobody would let go. Axis is then started again without the
+  plugin.
 - It may include the system's headers and `axis-plugin.h`. Another file is not
   a part of what is approved, and is refused.
 - A thread that it starts itself is not guarded. A crash there ends Axis.
+- Nothing of it may run on Axis's main loop. `g_idle_add()`, `g_timeout_add()`
+  and `g_child_watch_add()` put it there, unguarded and with no deadline: do not
+  use them. GIO's asynchronous calls attach to a context of the call's own
+  thread that nobody runs, so they never finish: use the synchronous ones, or
+  `host->http()`.
+- It loads the system's libraries by their names. One named by a path, or
+  folders to find them in (`-rpath`), are not a part of what is approved, and
+  the plugin is refused.
+- A structure that it hands to Axis and that has a `size` field
+  (`AxisPluginScript`, `AxisPluginScriptResult`, `AxisPluginRequest`) is made
+  with `AXIS_PLUGIN_INIT()`. A function of the table that a later Axis added is
+  called only when `AXIS_PLUGIN_HOST_HAS()` says it is there.
 
 Do not change signal handlers, do not `fork()`, and do not call `exit()`.
 
@@ -93,7 +113,9 @@ Put `hello.so` in the plugin folder, choose **Read the folders again** under
 ### Let Axis compile it
 
 Where Axis finds `/usr/bin/gcc` and `/usr/bin/pkg-config`, a `.c` file in the
-plugin folder is a plugin too. The usual image has no compiler. Build the one
+plugin folder is a plugin too. The compiler runs in the helper programs'
+sandbox: it writes only a private folder of its own, reads the system's files
+and `axis-plugin.h`, and has no network. The usual image has no compiler. Build the one
 that has:
 
 ```sh
@@ -188,10 +210,17 @@ AXIS_PLUGIN_DEFINE({
 });
 ```
 
-Return `AXIS_PLUGIN_ABSTAIN` when you have nothing to say. Return
-`AXIS_PLUGIN_CANNOT_SAY` when you should have something to say and cannot
-(your server does not answer): what could lose a file is then held for a
-person.
+Return `AXIS_PLUGIN_ABSTAIN` when you have nothing to say; `AXIS_PLUGIN_ALLOW`
+means the same. Return `AXIS_PLUGIN_CANNOT_SAY` when you should have something
+to say and cannot (your server does not answer): what could lose a file is
+then held for a person. For `request.decide` only, `AXIS_PLUGIN_APPROVE`
+approves the request, and only where an administrator switched on **Let
+plugins approve requests**.
+
+An event or `activate()` that cannot go on returns `FALSE` and says why with
+`host->reason()`, which copies the text. (The `reason` argument works too, and
+Axis frees it with `g_free()`: give it nothing but a string from `g_malloc()`
+or `g_strdup()`.)
 
 ## Find out what is wrong
 

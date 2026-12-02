@@ -27,14 +27,30 @@ the handler. These things were added, and each has a test that fails without
 it:
 
 - It recovers only when every frame from the fault to the call is the plugin's
-  own code. The innermost may be a function of the C library that only reads or
-  writes memory. The handler walks the stack to find out. A frame of any other
-  library may hold that library's lock, and no list of locks to try afterwards
-  would be whole: GLib's table of quarks, its types, and the time zone each
-  froze Axis after a crash that had been "contained".
-- Everything else ends the process with the crash report, and the journal names
-  the plugin: `abort()`, what the C library reports as damaged memory, a fault
-  in the host's functions, one that another process sent.
+  own code, and one of them is. The innermost one or two may be functions of the
+  C library that only read or write memory (the string functions and their
+  `_FORTIFY_SOURCE` forms, which call those). The handler walks the stack to
+  find out, bounded by the thread's stack and going up it only. A frame of any
+  other library may hold that library's lock, and no list of locks to try
+  afterwards would be whole: GLib's table of quarks, its types, and the time
+  zone each froze Axis after a crash that had been "contained".
+- A fault where no function is (a call through a NULL or wild function
+  pointer) is taken as the calling function's, at the return address the call
+  left (`[rsp]` on x86-64, the link register on aarch64), when that is in the
+  plugin's code; the context is put back for the crash report otherwise.
+- The walk must take no lock: libgcc finds unwind data through
+  `_dl_find_object()` (glibc 2.35 and later). Where that is missing, the guard
+  is not set up and no plugin is loaded. Only x86-64 and aarch64; aarch64 was
+  never run.
+- The function that calls the plugin (`invoke_body()`) copies what it returned
+  under `axis_fault_guard_set_copying()`: a bad pointer there is the plugin's,
+  though no frame of its is on the stack. It must not tail-call the plugin.
+- Everything else ends the process with the crash report: `abort()`, what the
+  C library reports as damaged memory, a fault in the host's functions, one
+  that another process sent. The journal names the plugin for a fault in its
+  call (1), and records a fault in a host function as Axis's own (2), which
+  quarantines nobody. A call that was given up is marked, and does not count
+  against its plugin if the process dies while it runs.
 - It runs on a stack of its own, so that a stack overflow is recovered.
 - Nothing is allocated or logged in the handler, and the guard is disarmed
   before the crash report, which may fault itself.
@@ -42,6 +58,16 @@ it:
   and the floating-point state are put back.
 - After a crash, another thread proves that the C library's locks and the
   loader's can still be had, while the one that crashed waits, with a deadline.
+  A standard stream's lock is waited for only when the thread that crashed
+  holds it (glibc's lock says who does): a healthy thread that writes to a
+  full pipe is not the crash's. What cannot be proved free in time ends the
+  process.
+- SIGTERM, SIGINT, SIGHUP and SIGPIPE are put back whatever a call did to them;
+  SIGCHLD when its handler was taken away or it was ignored (GLib sets one of
+  its own the first time it watches a child).
+- A call runs with a `GMainContext` of its thread's own as the thread's
+  default, which nobody runs: GIO's asynchronous calls of a plugin never reach
+  Axis's main loop.
 - Who of several running plugins replaced a signal handler is not known. The
   handler is put back, and nobody is blamed.
 
@@ -54,8 +80,12 @@ again until a person says so.
 The caller waits until the deadline, and then leaves the thread behind. It is
 never interrupted: a thread that is stopped at an arbitrary place may hold
 `malloc`'s lock. What the abandoned call uses (its fields, its answer, the
-plugin's tables, the database pool) is never freed. At 32 lost threads no
-plugin is called any more until a restart.
+plugin's tables, the database pool) is never freed. A call that is in the
+database when its time is up (`AxisPluginCallWatch`, set by the host's
+functions) is waited for a quarter of a second at a time, up to
+`AXIS_PLUGIN_DATABASE_MS` in all. An abandoned call's host functions refuse
+it (`axis_plugin_may_act()`). At 12 lost threads a plugin's calls are refused;
+at 32 every plugin's, until a restart.
 
 ## What must hold
 
@@ -83,7 +113,7 @@ plugin is called any more until a restart.
 
 ## Events
 
-Triggers write events (`data/migrations/0095_plugins.sql`). The plan for this
+Triggers write events (`data/migrations/0101_plugins.sql`). The plan for this
 change had calls at about forty places in the code. Triggers were chosen
 instead, because much of what changes a state does so with a set-based
 statement that no such call would see, and because a transaction that is tried
@@ -94,7 +124,11 @@ To add an event:
 1. Add it to `axis-plugin-catalogue.c`.
 2. Write a migration with the trigger, or add to one. Put the body in a block
    that ends with `EXCEPTION WHEN OTHERS THEN RAISE WARNING`, and begin with
-   `plugin_wants()`, so that it costs nothing while nobody listens.
+   `plugin_wants()`, so that it costs nothing while nobody listens and during
+   a migration (`axis.migrating`). On a table that statements change many rows
+   of at once, write it for each statement, with transition tables, and pass
+   the rows to `plugin_emit_rows()`: one block and one insert for all of them.
+   The outbox has no foreign keys, so that nothing is checked for each event.
 3. Add its case to `tests/test-plugin-events.c`: it must be told once, with
    its fields, and not when the change is rolled back or changes nothing.
 4. Describe it in [Plugin events and decisions](PLUGIN-EVENTS.md). The test
@@ -127,10 +161,16 @@ same.
 ## The compiler
 
 crispy is a submodule (`deps/crispy`). Only its compiler interface and its
-cache are built in. `axis-plugin-compile.c` implements the interface itself:
-crispy's own runs the compiler through a shell, with no limit of time and with
-the daemon's environment. The compiler is run with `axis_probe_run()`: no
-shell, a deadline, limits, and an environment of its own. The header's hash is
+cache are built in, with Axis's warnings. `axis-plugin-compile.c` implements
+the interface itself: crispy's own runs the compiler through a shell, with no
+limit of time and with the daemon's environment. The compiler is run with
+`axis_probe_run()`: no shell, a deadline, limits, an environment of its own,
+and the helper programs' sandbox with the profile `AXIS_SANDBOX_COMPILE` (it
+writes its private folder, and `TMPDIR` is that folder). Scripts run with
+`AXIS_SANDBOX_SCRIPT`, or none when an administrator chose unconfined; the
+trial load with the probe profile. The supervisor of a script is started
+before the sandbox is entered, so that it may reap and end what the script
+leaves behind. The header's hash is
 part of the cache's key, so a new interface makes every object anew.
 
 ## What was tried and given up

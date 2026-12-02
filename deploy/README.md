@@ -1140,6 +1140,15 @@ capability or user namespace:
 
 The limits on time, memory, files and output that Axis always set stay.
 
+What plugins start runs in the same sandbox, with profiles of their own: a
+plugin's trial load as ffprobe does; the C compiler of the image for plugin
+authors writing only a private folder, with no network; and a script of **Run
+scripts** writing its home and the folders an administrator lists, reading
+the system's files, and making TCP and UDP sockets to any address and port.
+A script can be set **unconfined** on the plugin's page: then it has no
+sandbox at all, whatever the setting below, and its runs say so
+([Run scripts on events](../docs/25-run-scripts-on-events.md#what-a-script-can-reach)).
+
 **The setting.** **Sandbox for helper programs** (`sandbox.mode`) in
 **Settings**:
 

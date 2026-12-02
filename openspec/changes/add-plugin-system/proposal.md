@@ -25,5 +25,5 @@ With plugins off, which is the default, no plugin code is loaded and no signal h
 
 - Capabilities: `plugins` (new); `module-management`, `settings`, `deployment`, `web-shell`, `user-documentation` (changed).
 - Code: `src/plugin/`, `src/web/axis-web-plugins*.c`, `deps/crispy`, and the places that emit events or ask hooks.
-- Migrations: 0095.
+- Migrations: 0101 (one, after main's 0100).
 - Not run: the independent security review that a change to security needs. It is outstanding.

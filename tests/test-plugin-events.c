@@ -408,6 +408,34 @@ test_same(Fixture *fx, gconstpointer data)
 	events_are(fx, "settings.changed");
 }
 
+/* A statement over many rows, with a plugin listening, takes seconds and not
+ * minutes (it took 106 s for 50,000 films with a foreign key checked for each
+ * event); and during a migration nothing is written. */
+static void
+test_many_rows(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *events = NULL;
+	gint64 start;
+
+	run(fx, "INSERT INTO meta_title (id, kind, title, provider, provider_id) OVERRIDING SYSTEM VALUE SELECT 1000 + g, 'film',"
+		" 'Film ' || g, 'tmdb', (1000 + g)::text FROM generate_series(1, 50000) g;"
+		"INSERT INTO movie (id, title_id, root_id, quality_profile_id) OVERRIDING SYSTEM VALUE SELECT 1000 + g, 1000 + g, 1, 1"
+		" FROM generate_series(1, 50000) g;"
+		"ANALYZE plugin_event; ANALYZE plugin_delivery");
+	run(fx, "INSERT INTO plugin_subscription (event, plugin_id) VALUES ('title.edited', 'listener')");
+	start = g_get_monotonic_time();
+	run(fx, "UPDATE movie SET monitored = NOT monitored WHERE id > 1000");
+	g_assert_cmpint(g_get_monotonic_time() - start, <, 20 * G_USEC_PER_SEC);
+	events = axis_test_db_query(fx->db, "SELECT (SELECT count(*) FROM plugin_event) || ' ' ||"
+		" (SELECT count(*) FROM plugin_delivery)");
+	g_assert_cmpstr(events, ==, "50000 50000");
+	run(fx, "DELETE FROM plugin_delivery; DELETE FROM plugin_event");
+	run(fx, "SET axis.migrating = 'on'; UPDATE movie SET monitored = NOT monitored WHERE id > 1000; RESET axis.migrating");
+	g_free(events);
+	events = axis_test_db_query(fx->db, "SELECT count(*) FROM plugin_event");
+	g_assert_cmpstr(events, ==, "0");
+}
+
 /* Each event of the catalogue is written by the migration, or by the daemon
  * itself; and the migration writes none that is not in it. */
 static void
@@ -548,5 +576,6 @@ main(
 	g_test_add_func("/plugin-events/document", test_document);
 	AXIS_TEST_ADD_DB_CASE("/plugin-events/search-path", Fixture, NULL, test_search_path);
 	AXIS_TEST_ADD_DB_CASE("/plugin-events/same", Fixture, NULL, test_same);
+	AXIS_TEST_ADD_DB_CASE("/plugin-events/many-rows", Fixture, NULL, test_many_rows);
 	return g_test_run();
 }

@@ -40,8 +40,11 @@ reason, beside the reasons of the quality profile.
 4. Choose what to hold back: **Hold back automatic grabs**, **Hold back
    conversions**. Save.
 
-- A release that is held back is not reserved. The next search after the
-  hours may choose it again, or a better one.
+- A release that is held back is not reserved, and nothing below it is taken
+  instead. The title waits, without needing you, and is searched again when
+  the hours end (an hour from then at the soonest): that search may choose it
+  again, or a better one.
+- A YouTube fetch that is held back is queued for when the hours end.
 - What you grab by hand is never held back.
 - A conversion run waits. Conversions that are running go on. One that you
   ask for by hand is refused, with the reason.

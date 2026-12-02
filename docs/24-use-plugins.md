@@ -26,11 +26,18 @@ Read what a plugin can reach, because it is everything:
 
 - A plugin runs inside Axis **with all that Axis has**: your media, the
   database, the passwords and keys stored in it, and the network.
-- When a plugin crashes in its own code, Axis goes on without it. When it
-  crashes in a library it called, or calls `abort()`, Axis ends, is started
-  again by your container or service, and leaves the plugin out. Neither is a wall
-  around it. A plugin that means harm can do harm, and a plugin with a bug can
-  damage Axis's memory in a way that nothing notices.
+- When a plugin crashes in its own code (a bad pointer, a call through a bad
+  function pointer, a string function of the C library given a bad string),
+  Axis takes it out of service and goes on. When it crashes anywhere else (in
+  GLib or another library, in one of Axis's functions it called, in a thread
+  of its own), calls `abort()`, or damages the heap, Axis ends, is started
+  again by your container or service, and leaves the plugin out. Neither is a
+  wall around it. A plugin that means harm can do harm, and a plugin with a
+  bug can damage Axis's memory in a way that nothing notices.
+- A plugin that does not answer in time is taken out of service too, and
+  what it asks of Axis afterwards is refused. Its thread cannot be ended:
+  each plugin may tie up at most twelve of Axis's threads this way, and its
+  page says how many it holds.
 - Switch on only what you trust, as you would a program you install.
 
 You need access to Axis's environment or its configuration file, a way to
@@ -53,7 +60,9 @@ restart it, and an administrator's account.
 
    The folder, everything in it, and every folder on the way to it must
    belong to root or to the user Axis runs as, and must not be writable by
-   anybody else. Axis refuses what is not so, and says why.
+   anybody else: by its group only when Axis's user is in that group. A
+   symbolic link is followed only when it stays inside the folder. Axis
+   refuses what is not so, and says why.
 3. In a container, mount the folder read-only:
 
    ```yaml
@@ -62,6 +71,19 @@ restart it, and an administrator's account.
      AXIS_PLUGINS_DIR: /plugins
    volumes:
      - /path/to/plugins:/plugins:ro
+   ```
+
+   In Kubernetes a ConfigMap does: its files are links into a folder of the
+   ConfigMap's own, and with `fsGroup` they belong to the pod's group.
+
+   ```yaml
+   securityContext:
+     fsGroup: 1000
+   volumes:
+     - name: plugins
+       configMap:
+         name: axis-plugins
+         defaultMode: 0644
    ```
 
 4. Restart Axis.
@@ -104,7 +126,7 @@ them, unless it looks at `AXIS_IS_TEST`.
 | **Not started** | It did not accept its settings, or another plugin it needs is not on. | Read the reason on its page. |
 | **Faulted** | It crashed or did not return, and was taken out of service. | Read **Last fault**. Tell its author. **Try it again**. |
 | **In quarantine** | It crashed, or Axis ended while it was being called, and it is not loaded at a start. | The same. |
-| **File changed** | Its file is not the one you approved. | If you changed it, **Approve the changed file**. If you did not, find out who did. |
+| **File changed** | Its file is not the one you approved. | If you changed it, **Approve the changed file**. If you did not, find out who did. Its page shows the name, events and decisions of the file approved before: Axis runs none of the new file's code until you approve it. |
 | **Cannot be loaded** | It is not a plugin, or for another version of Axis. | Read the reason on its page. |
 | **File gone** | It is switched on and its file is not there. | Put it back, or switch it off. |
 
@@ -125,8 +147,10 @@ guess: it does nothing, and lists it under **Plugins**, **Held for you**.
   switch that plugin off.
 - A plugin that was switched on and could never be loaded guards nothing: Axis
   does not know yet what it would guard.
-- Axis's own plugins can be another file after an update of Axis. They are then
-  **File changed**, and what they guard is held, until you approve them.
+- Axis's own plugins are another file after an update of Axis. One you had
+  switched on is approved again by itself when its file is the one that
+  version of Axis brought (Axis knows their SHA-256); **Approved by** says so.
+  Any other file of the same name is **File changed** until you approve it.
 
 ## Start Axis without plugins
 
@@ -143,9 +167,11 @@ quarantine at the next start.
 | --- | --- |
 | **Plugins are off** | `AXIS_PLUGINS_ENABLED` is not `true` where Axis was started. |
 | The plugin you put there is not listed | Its name must end in `.so`, begin with a letter, and have only lower-case letters, digits and `-`. Choose **Read the folders again**. A `.c` file can be switched on only where there is a compiler ([Write a plugin](28-write-a-plugin.md)). |
-| "writable by others", or a wrong owner | See [Turn plugins on](#turn-plugins-on), step 2. A folder that is a symbolic link is refused as well. |
+| "writable by others", "a group that Axis's user is not in", or a wrong owner | See [Turn plugins on](#turn-plugins-on), step 2. A folder that is a symbolic link is refused as well, and so is a link that leads out of the folder. |
+| "loads the library ... by its path", or "RPATH or RUNPATH" | The plugin would load a file that is not part of what you approved. Build it against libraries by their names (`-lname`), without `-rpath`. |
+| "Plugins cannot run on this machine" | The C library has no `_dl_find_object()` (glibc older than 2.35), or the processor is neither x86-64 nor aarch64. Axis then loads no plugin. |
 | Axis ended and started again by itself | A plugin damaged Axis's memory, called `abort()`, or crashed inside a library, where a lock may be held for ever. Axis does not go on after that: it ends, your container or service starts it again, and the plugin is in quarantine. |
-| "plugins rest until Axis is restarted" | Too many calls of plugins crashed or did not return. Each leaves a little behind that only a restart gives back. |
+| "plugins rest until Axis is restarted" | Too many calls of plugins crashed or did not return (32 of Axis's threads), or this plugin's did (12). Each leaves a thread behind that only a restart gives back. |
 | A plugin's indexer or client is not offered | Axis takes these when it starts. Restart it after you switch the plugin on. |
 
 ## Verified
@@ -158,5 +184,9 @@ quarantine at the next start.
   (`tests/test-fault-guard.c`, `tests/test-plugin-quarantine.c`).
 - The whole daemon was started with plugins off, on, crashing, hanging and
   with `--no-plugins` (`tests/test-daemon.c`).
-- Not run on a real server, and not looked at in a browser on a phone. The
-  independent security review that Axis asks for has not been done.
+- Links inside the folder and files of the daemon's own group were tried as
+  Kubernetes lays them out, in the tests (`tests/test-plugin-trust.c`); not
+  in a cluster.
+- An earlier version ran on one home server for some hours, with no plugin
+  switched on; not looked at in a browser on a phone. Three automated
+  reviewers read the change; no person has.

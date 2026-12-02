@@ -53,7 +53,7 @@ No plugin SHALL be loaded unless `AXIS_PLUGINS_ENABLED` (or `plugins.enabled` in
 - **THEN** each of Axis's own is off
 
 ### Requirement: What is approved is an exact file
-A plugin SHALL be loaded only when the SHA-256 of its file is the one an administrator approved. The bytes that were hashed SHALL be the bytes that are loaded or compiled, and an object made of them SHALL be loaded only when it is the one that was made. A source SHALL NOT include what is neither the system's nor Axis's. A folder or a file that another user could change, or that is a link, SHALL be refused. The web interface SHALL accept no code.
+A plugin SHALL be loaded only when the SHA-256 of its file is the one an administrator approved. The bytes that were hashed SHALL be the bytes that are loaded or compiled, and an object made of them SHALL be loaded only when it is the one that was made. A source SHALL NOT include what is neither the system's nor Axis's. A folder or a file that another user could change, or a link that leads out of the plugin folder, SHALL be refused; one that only the daemon's own user or group can change SHALL be taken. An object that loads a library by a path, or names folders of its own to find them in, SHALL be refused. The web interface SHALL accept no code. Axis's own plugins in the file this build of Axis brought SHALL be approved again when the one before was.
 
 #### Scenario: The file changes
 - **WHEN** an approved plugin's file is another one at the next start
@@ -66,6 +66,18 @@ A plugin SHALL be loaded only when the SHA-256 of its file is the one an adminis
 #### Scenario: An old page
 - **WHEN** an administrator approves from a page that shows another SHA-256 than the file now has
 - **THEN** nothing is approved
+
+#### Scenario: A library by its path
+- **WHEN** a plugin's object names a library by a path, or has RPATH or RUNPATH
+- **THEN** it is not loaded, and its page says why
+
+#### Scenario: An update of Axis
+- **WHEN** one of Axis's own plugins was approved, and Axis is updated with a new file of it
+- **THEN** it runs, approved as Axis's own; any other file of that name waits for approval
+
+#### Scenario: Kubernetes
+- **WHEN** the plugin folder is a ConfigMap, with its links and the pod's group
+- **THEN** its files are read; a link that leads out of the folder is refused
 
 #### Scenario: Who may
 - **WHEN** a user who is not an administrator, or a request without the form's token, asks for any plugin page or action
@@ -105,7 +117,15 @@ An event SHALL be recorded in the transaction that made it true, only while an a
 - **THEN** it is parked, shown, and can be delivered again
 
 ### Requirement: A plugin makes Axis more careful, never less
-A decision SHALL be asked for after Axis's own checks, with no database connection held. No answer of a plugin SHALL make Axis take what its own rules refused.
+A decision SHALL be asked for after Axis's own checks, with no database connection held. No answer of a plugin SHALL make Axis take what its own rules refused. A plugin's "yes" SHALL be no opinion: only an approval of `request.decide`, where an administrator lets plugins approve (off by default), SHALL approve a request. "Later" for a grab SHALL take no release below the one held back.
+
+#### Scenario: A plugin that says yes to a request
+- **WHEN** a plugin says yes, or approves while plugins may not approve
+- **THEN** the request waits for a person as the account's switch says
+
+#### Scenario: Later
+- **WHEN** a plugin says later to the best release
+- **THEN** nothing is grabbed, the title waits and needs no person, and it is searched again then
 
 #### Scenario: A plugin that allows everything
 - **WHEN** a quality profile rejects a release and a plugin says yes to every release
@@ -177,3 +197,32 @@ What a plugin sends through the daemon SHALL have a purpose and a traffic of its
 #### Scenario: A webhook that redirects
 - **WHEN** a webhook's server redirects to another host
 - **THEN** nothing is sent there
+
+### Requirement: What plugins start is confined
+A script, a compile and a trial load that plugins start SHALL run in the helper programs' sandbox with a profile of their own. A script SHALL write only its home and the folders an administrator listed, and SHALL run with none only where an administrator chose it, which its runs SHALL say.
+
+#### Scenario: A confined script
+- **WHEN** a script reads a file outside what it is given, writes there, or changes a file's times
+- **THEN** it is refused, and it can reach the network
+
+#### Scenario: An unconfined script
+- **WHEN** an administrator chose unconfined
+- **THEN** the script does what Axis's user may, and its run says unconfined
+
+### Requirement: A call that is given up acts no more
+A call that passed its deadline, whose plugin was switched off or on since it began, or that runs while plugins are paused, SHALL be refused what it asks of Axis. Time a call waits for the database SHALL be given on top of its deadline, up to a limit, past which it SHALL be taken out of service.
+
+#### Scenario: A call that writes late
+- **WHEN** a call writes to its store after its deadline passed
+- **THEN** nothing is written, and the log says so once
+
+#### Scenario: A plugin that loops on the database
+- **WHEN** a plugin asks the database again and again
+- **THEN** it is taken out of service after its deadline and the database's allowance
+
+### Requirement: A statement over many rows stays cheap
+While a plugin listens, a statement that changes many rows SHALL write its events once for the statement, with no check of a key for each event, and nothing SHALL be written while a migration runs. A plugin SHALL be told only the events its settings name, where it has such settings.
+
+#### Scenario: Fifty thousand films
+- **WHEN** one plugin listens for title.edited and fifty thousand films are changed in one statement
+- **THEN** it takes seconds, not minutes

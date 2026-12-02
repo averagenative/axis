@@ -26,6 +26,12 @@ exists is here.
   what they wrote, are kept for 7 days. At most 100,000 events wait for one
   plugin; the oldest go first.
 - Nothing is told of what a migration changes when Axis is upgraded.
+- A plugin is told the events it declares; one with settings that name events
+  (`EVENTS`) is told only those its settings name now, so that one which
+  declares every event and picks a few is not sent the rest.
+- A statement that changes many films, series, requests, settings, imports,
+  conversions, files of a run or identities writes all their events at once,
+  in the order of the rows' ids.
 - If writing an event fails, the change it tells of goes on, and the database's
   log has a warning. Plugins never stop Axis from doing its work this way.
 
@@ -337,7 +343,7 @@ Fields: `run_id`, `state`, `old_state`, `outcome`, `reason`, `error`, `user`, `p
 
 ### `conversion.run-started`
 
-A conversion run started.
+A conversion run started. A standing run that waits for new files (idle) and wakes, and one resumed after a pause, is not started again. A DVD title's assembly is a part of its import, told by the import's events.
 
 Fields: `run_id`, `state`, `old_state`, `outcome`, `reason`, `error`, `user`, `profile`
 
@@ -575,7 +581,7 @@ Fields: `file_id`, `file_path`, `library`, `title`, `profile`, `outcome`, `size_
 
 ### `grab.before`
 
-A release was chosen. **No** and **later** both pass it over: it is neither claimed nor blocklisted, and the next search may choose it again. A release that a person chose from a list, or gave by its address, is asked about too, with `manual` `true`.
+A release was chosen. **No** passes it over: it is neither claimed nor blocklisted, the next release in rank is tried, and the next search may choose this one again. **Later** passes over it and every release below it, since Axis never upgrades and a worse one taken now would stay: the title waits (not one that needs attention) and is searched again when the plugin said, an hour from now at the soonest. A release that a person chose from a list, or gave by its address, is asked about too, with `manual` `true`, and there **later** is **no**. A YouTube video is asked about when its fetch is queued, with `title_kind` `youtube` (or `series` for an episode's) and `protocol` `youtube`; **later** queues the fetch for then.
 
 When a plugin cannot answer: as if it said yes.
 
@@ -583,7 +589,7 @@ Fields: `title`, `title_kind`, `item_id`, `release`, `quality`, `size_bytes`, `i
 
 ### `import.decide`
 
-An import is about to begin. **No** puts it before a person, who may import it anyway. An import that has begun to place files is not asked about again.
+An import is about to begin. **No** puts it before a person, who may import it anyway. An import that has begun to place files is not asked about again. A video of the YouTube library is asked about before its file is placed (`title_kind` `youtube`): **no**, or no answer, leaves it out of the library, and it is listed as failed with the reason. A YouTube episode is imported as any download is.
 
 When a plugin cannot answer: held.
 
@@ -639,7 +645,7 @@ Fields: `file_id`, `file_path`, `library`, `title`, `size_bytes`, `by`
 
 ### `request.decide`
 
-A person asks for a title. **Yes** approves it, **no** refuses it; nothing said leaves it to the rules. The person's limits hold whatever is said, and adult titles are not asked about.
+A person asks for a title. **No** refuses it; nothing said, and **yes**, leave it to the rules. **Approve** (`AXIS_PLUGIN_APPROVE`) approves it, but only where an administrator switched on **Let plugins approve requests** (**System**, then **General**, then **Settings**, Requests; off by default). The person's limits hold whatever is said, and adult titles are not asked about.
 
 When a plugin cannot answer: left to the rules and to a person.
 
