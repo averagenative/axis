@@ -737,13 +737,22 @@ test_tabs_follow_the_page(Fixture *fx, gconstpointer data)
 		g_assert_cmpstr(marked, ==, "System");
 	}
 	g_assert_false(rows_are_empty(reply.body, TRUE));
-	assert_contains(reply.body, "aria-label=\"System pages\"");
+	assert_contains(reply.body, "aria-label=\"System groups\"");
+	assert_contains(reply.body, "aria-label=\"General pages\"");
 	{
 		const gchar *rows = strstr(reply.body, "id=\"nav-rows\"");
+		const gchar *pages;
+		g_autofree gchar *group = NULL;
 		g_autofree gchar *settings = NULL;
 
 		g_assert_nonnull(rows);
-		settings = link_current(rows, "/admin/settings");
+		/* Its group is marked as the one the page is in, and the page in
+		 * the group's own row (system-menu-groups). */
+		group = link_current(rows, "/admin/settings");
+		g_assert_cmpstr(group, ==, "true");
+		pages = strstr(rows, "aria-label=\"General pages\"");
+		g_assert_nonnull(pages);
+		settings = link_current(pages, "/admin/settings");
 		g_assert_cmpstr(settings, ==, "page");
 	}
 	axis_test_reply_clear(&reply);

@@ -60,7 +60,8 @@ check_page_intro(
 	const gchar *html
 ){
 	static const gchar *const rows[] = {
-		"aria-label=\"Library pages\"", "aria-label=\"System pages\"", NULL
+		"aria-label=\"Library pages\"", "aria-label=\"General pages\"", "aria-label=\"Sources pages\"",
+		"aria-label=\"Access and network pages\"", "aria-label=\"Health pages\"", NULL
 	};
 	guint i;
 
