@@ -25,8 +25,10 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 			AxisPluginVerdict verdict = decide(&host, &call, NULL);
 			gint64 status = g_ascii_strtoll(fuzz_value("~status"), NULL, 10) % 256;
 
-			if (verdict != (status == 0 ? AXIS_PLUGIN_ALLOW : status == 10 ? AXIS_PLUGIN_DENY : status == 11 ?
-			    AXIS_PLUGIN_DELAY : AXIS_PLUGIN_CANNOT_SAY))
+			/* 0: no objection; 20: approve, for request.decide alone. */
+			if (verdict != (status == 0 ? AXIS_PLUGIN_ABSTAIN : status == 10 ? AXIS_PLUGIN_DENY : status == 11 ?
+			    AXIS_PLUGIN_DELAY : status == 20 ? (strcmp(call.name, "request.decide") == 0 ? AXIS_PLUGIN_APPROVE :
+			    AXIS_PLUGIN_ABSTAIN) : AXIS_PLUGIN_CANNOT_SAY))
 				FAIL("another answer than the script's");
 		}
 	}

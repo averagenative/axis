@@ -136,6 +136,17 @@ fuzz_reason(AxisPluginAnswer *answer, const gchar *text)
 {
 }
 
+/* host->reason(): what a refusal says. */
+static gboolean fuzz_said;
+
+static void
+fuzz_host_reason(const AxisPluginHost *host, const gchar *text)
+{
+	if (text == NULL)
+		FAIL("a reason that is NULL");
+	fuzz_said = TRUE;
+}
+
 static void
 fuzz_set(AxisPluginAnswer *answer, const gchar *field, const gchar *value)
 {
@@ -171,6 +182,8 @@ fuzz_begin(const uint8_t *data, size_t size, AxisPluginCall *call)
 	host.answer_reason = fuzz_reason;
 	host.answer_set = fuzz_set;
 	host.answer_delay = fuzz_set_delay;
+	host.reason = fuzz_host_reason;
+	fuzz_said = FALSE;
 	fuzz_values = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	fuzz_sent = g_string_new(NULL);
 	fuzz_delay = 0;
@@ -213,7 +226,7 @@ fuzz_activate(const AxisPluginHost *host)
 	gchar *reason = NULL;
 	gboolean ok = axis_plugin.activate == NULL || axis_plugin.activate(host, &reason);
 
-	if (!ok && reason == NULL)
+	if (!ok && reason == NULL && !fuzz_said)
 		FAIL("settings refused without a reason");
 	g_free(reason);
 	return ok;

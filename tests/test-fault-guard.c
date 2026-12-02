@@ -154,6 +154,8 @@ body_exec(gpointer d)
 
 	memcpy(&jump, &page, sizeof(jump));
 	jump();
+	/* A call, not a jump: its return address is on the stack. */
+	sink++;
 }
 
 static void PLAIN
@@ -269,6 +271,9 @@ static const Case cases[] = {
 	{ "leaf", body_leaf, SIGSEGV },
 	{ "callee", body_callee, SIGSEGV },
 	{ "overflow", body_overflow, SIGSEGV },
+	/* A call into memory that cannot be run: as a wild function pointer,
+	 * taken at the return address in the code that called it. */
+	{ "exec", body_exec, SIGSEGV },
 	{ "host-balanced", body_host_balanced, SIGSEGV }
 };
 
@@ -548,7 +553,7 @@ typedef struct
 /* Each was "contained" once, with a lock held for ever. */
 static const Fatal fatals[] = {
 	{ "quark", body_quark }, { "localtime", body_localtime }, { "callback", body_callback }, { "class", body_class },
-	{ "destroy", body_destroy }, { "exec", body_exec }, { "ill", body_ill }, { "fpe", body_fpe }, { "sys", body_sys },
+	{ "destroy", body_destroy }, { "ill", body_ill }, { "fpe", body_fpe }, { "sys", body_sys },
 	{ "abort", body_abort }, { "g assert", body_assert }, { "g error", body_error }
 };
 
