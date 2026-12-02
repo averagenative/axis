@@ -1,0 +1,116 @@
+/*
+ * axis-plugin-thread.h - the threads that plugins' code runs on
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * A plugin's code runs on these threads and on no other.  They hold no lock
+ * and no database connection of Axis when they enter it.  The caller waits
+ * with a deadline: a call that passes it is abandoned (its thread goes on,
+ * what it returns is thrown away) and never interrupted, because a signal
+ * would land on any instruction.  A thread that faulted is never used again,
+ * and never ends: ending would run the plugin's thread-local destructors.
+ */
+
+#ifndef AXIS_PLUGIN_THREAD_H
+#define AXIS_PLUGIN_THREAD_H
+
+#include <glib.h>
+
+#include "plugin/axis-fault-guard.h"
+
+G_BEGIN_DECLS
+
+/* Faulted and abandoned threads the process may have before every further
+ * call is refused. */
+#define AXIS_PLUGIN_MAX_LOST 32
+
+/* How long the probe of the C library's locks may take after a fault. */
+#define AXIS_PLUGIN_PROBE_MS 5000
+
+typedef enum
+{
+	AXIS_PLUGIN_CALL_OK,
+	AXIS_PLUGIN_CALL_FAULT,    /* see the AxisFault */
+	AXIS_PLUGIN_CALL_TIMEOUT,  /* abandoned, still running */
+	AXIS_PLUGIN_CALL_HANDLERS, /* returned, having replaced signal handlers (put back) */
+	AXIS_PLUGIN_CALL_REFUSED   /* not run: too many lost threads, or no guard */
+} AxisPluginCallStatus;
+
+/**
+ * axis_plugin_thread_call:
+ * @id: the plugin, for the journal
+ * @func: what to run
+ * @data: (transfer full): for @func.  The call owns it: when the call is
+ *   abandoned, the caller must not touch it again
+ * @free_data: (nullable): frees @data
+ * @code: (nullable): the plugin's code, see axis_fault_guard_set_code()
+ * @code_length: its length
+ * @timeout_ms: how long to wait
+ * @keep: (out) (optional) (transfer full) (nullable): set to @data when @func
+ *   returned in time, and then the caller's to free; %NULL otherwise
+ * @fault: (out caller-allocates) (optional): what ended it
+ *
+ * Runs @func on a plugin thread and waits for it.  Never call it with a lock
+ * or a database connection held.  A fault frees @data with @free_data in the
+ * caller's thread, so @free_data must be Axis's own function and @data must
+ * be valid to free however far @func came.
+ *
+ * Returns: how it ended
+ */
+AxisPluginCallStatus
+axis_plugin_thread_call(
+	const gchar        *id,
+	AxisFaultGuardFunc  func,
+	gpointer            data,
+	GDestroyNotify      free_data,
+	gconstpointer       code,
+	gsize               code_length,
+	guint               timeout_ms,
+	gpointer           *keep,
+	AxisFault          *fault
+);
+
+/**
+ * axis_plugin_thread_is_current:
+ *
+ * Returns: whether the calling thread is a plugin thread
+ */
+gboolean
+axis_plugin_thread_is_current(void);
+
+/**
+ * axis_plugin_thread_get_lost:
+ * @running: (out) (optional): those abandoned and still running
+ *
+ * Returns: the threads lost: faulted, or abandoned and still running
+ */
+guint
+axis_plugin_thread_get_lost(guint *running);
+
+/**
+ * axis_plugin_thread_end_process:
+ * @id: the plugin to blame
+ *
+ * A plugin's code left the C library in a state no thread can go on with.
+ */
+void
+axis_plugin_thread_end_process(const gchar *id);
+
+/* How many may be lost. */
+guint
+axis_plugin_thread_get_max_lost(void);
+
+/* For tests: another limit than AXIS_PLUGIN_MAX_LOST. */
+void
+axis_plugin_thread_set_max_lost(guint max);
+
+/* For tests: the probe, and what is done when it does not return. */
+void
+axis_plugin_thread_set_hooks(
+	void (*probe)(void),
+	guint  probe_ms,
+	void (*die)(void)
+);
+
+G_END_DECLS
+
+#endif /* AXIS_PLUGIN_THREAD_H */

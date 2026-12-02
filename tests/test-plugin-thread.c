@@ -1,0 +1,470 @@
+/*
+ * test-plugin-thread.c - deadlines, faults and the probe
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "plugin/axis-plugin-thread.h"
+
+#define PLAIN __attribute__((noinline, no_sanitize_address, no_sanitize_undefined))
+
+#if defined(__SANITIZE_ADDRESS__)
+extern const char *__asan_default_options(void);
+
+const char *
+__asan_default_options(void)
+{
+	return "handle_segv=0:handle_abort=0:handle_sigbus=0:handle_sigfpe=0:handle_sigill=0:handle_sigtrap=0";
+}
+#endif
+
+typedef struct
+{
+	gint value;
+	gint release; /* what body_wait() waits for */
+} Data;
+
+static gint * volatile null_pointer;
+static gint freed;
+static gint entered;
+static gint probe_go;
+static gint died;
+static GMutex never;
+static gconstpointer code;
+static gsize code_length;
+
+static void
+data_free(gpointer d)
+{
+	g_atomic_int_inc(&freed);
+	g_free(d);
+}
+
+static Data *
+data_new(void)
+{
+	return g_new0(Data, 1);
+}
+
+static void body_ok(gpointer d) { ((Data *)d)->value = axis_plugin_thread_is_current() ? 7 : 8; }
+static GThread *faulted_thread;
+static GThread *last_thread;
+
+static void PLAIN
+body_fault(gpointer d)
+{
+	faulted_thread = g_thread_self();
+	*null_pointer = 1;
+}
+
+static void body_self(gpointer d) { last_thread = g_thread_self(); }
+static void body_steal(gpointer d) { signal(SIGSEGV, SIG_DFL); }
+
+static gint let_go;
+
+static void
+body_wait(gpointer d)
+{
+	g_atomic_int_inc(&entered);
+	while (!g_atomic_int_get(&let_go))
+		g_usleep(1000);
+	((Data *)d)->value = 9;
+}
+
+static void
+body_spin(gpointer d)
+{
+	g_atomic_int_inc(&entered);
+	while (!g_atomic_int_get(&let_go))
+		;
+}
+
+static void
+body_lock(gpointer d)
+{
+	g_atomic_int_inc(&entered);
+	g_mutex_lock(&never);
+	g_mutex_unlock(&never);
+}
+
+static void
+body_nested(gpointer d)
+{
+	((Data *)d)->value = axis_plugin_thread_call("inner", body_ok, data_new(), data_free, NULL, 0, 1000, NULL, NULL);
+}
+
+static AxisPluginCallStatus
+call(AxisFaultGuardFunc func, guint ms, gint *value)
+{
+	gpointer keep = NULL;
+	AxisPluginCallStatus status;
+
+	status = axis_plugin_thread_call("example", func, data_new(), data_free, code, code_length, ms, &keep, NULL);
+	if (value != NULL)
+		*value = keep != NULL ? ((Data *)keep)->value : -1;
+	g_assert_cmpint(keep != NULL, ==, status == AXIS_PLUGIN_CALL_OK || status == AXIS_PLUGIN_CALL_HANDLERS);
+	g_free(keep);
+	return status;
+}
+
+static void
+wait_lost(guint want)
+{
+	guint i;
+
+	for (i = 0; i < 20000 && axis_plugin_thread_get_lost(NULL) != want; i++)
+		g_usleep(1000);
+	g_assert_cmpuint(axis_plugin_thread_get_lost(NULL), ==, want);
+}
+
+static void
+test_ok(void)
+{
+	gint value = 0;
+	guint i;
+
+	for (i = 0; i < 2000; i++) {
+		g_assert_cmpint(call(body_ok, 10000, &value), ==, AXIS_PLUGIN_CALL_OK);
+		g_assert_cmpint(value, ==, 7);
+	}
+	g_assert_cmpuint(axis_plugin_thread_get_lost(NULL), ==, 0);
+}
+
+static void
+test_fault(void)
+{
+	AxisFault fault;
+	guint lost = axis_plugin_thread_get_lost(NULL);
+	gint before = freed;
+
+	g_assert_cmpint(axis_plugin_thread_call("example", body_fault, data_new(), data_free, code, code_length, 10000, NULL, &fault), ==,
+		AXIS_PLUGIN_CALL_FAULT);
+	g_assert_cmpint(fault.signo, ==, SIGSEGV);
+	wait_lost(lost + 1);
+	while (g_atomic_int_get(&freed) != before + 1)
+		g_usleep(1000);
+	/* The thread that faulted is never used again. */
+	g_usleep(50000);
+	g_assert_cmpint(call(body_self, 10000, NULL), ==, AXIS_PLUGIN_CALL_OK);
+	g_assert_true(last_thread != faulted_thread);
+}
+
+static void
+test_handlers(void)
+{
+	g_assert_cmpint(call(body_steal, 10000, NULL), ==, AXIS_PLUGIN_CALL_HANDLERS);
+	g_assert_cmpint(call(body_fault, 10000, NULL), ==, AXIS_PLUGIN_CALL_FAULT);
+}
+
+static void
+test_nested(void)
+{
+	gint value = 0;
+
+	g_assert_cmpint(call(body_nested, 10000, &value), ==, AXIS_PLUGIN_CALL_OK);
+	g_assert_cmpint(value, ==, AXIS_PLUGIN_CALL_REFUSED);
+}
+
+/* Abandoned: the caller is let go at the deadline, what the call owns stays
+ * until it returns, and the thread is used again afterwards. */
+static void
+abandon(AxisFaultGuardFunc func)
+{
+	guint lost = axis_plugin_thread_get_lost(NULL);
+	guint running = 0;
+	gint before;
+	gint64 start = g_get_monotonic_time();
+
+	g_atomic_int_set(&let_go, 0);
+	g_atomic_int_set(&entered, 0);
+	g_mutex_lock(&never);
+	before = g_atomic_int_get(&freed);
+	g_assert_cmpint(call(func, 100, NULL), ==, AXIS_PLUGIN_CALL_TIMEOUT);
+	g_assert_cmpint(g_get_monotonic_time() - start, >=, 100000);
+	g_assert_cmpuint(axis_plugin_thread_get_lost(&running), ==, lost + 1);
+	g_assert_cmpuint(running, ==, 1);
+	g_usleep(50000);
+	g_assert_cmpint(g_atomic_int_get(&freed), ==, before);
+	g_assert_cmpint(call(body_ok, 10000, NULL), ==, AXIS_PLUGIN_CALL_OK);
+	g_atomic_int_set(&let_go, 1);
+	g_mutex_unlock(&never);
+	wait_lost(lost);
+	while (g_atomic_int_get(&freed) != before + 1)
+		g_usleep(1000);
+}
+
+static void test_sleep(void) { abandon(body_wait); }
+static void test_spin(void) { abandon(body_spin); }
+static void test_lock(void) { abandon(body_lock); }
+
+static void
+body_wait_fault(gpointer d)
+{
+	body_wait(d);
+	body_fault(d);
+	g_atomic_int_inc(&entered);
+}
+
+/* A call that was abandoned and faults later is one lost thread, not two. */
+static void
+test_late_fault(void)
+{
+	guint lost = axis_plugin_thread_get_lost(NULL);
+	guint running = 0;
+
+	g_atomic_int_set(&let_go, 0);
+	g_assert_cmpint(call(body_wait_fault, 50, NULL), ==, AXIS_PLUGIN_CALL_TIMEOUT);
+	g_atomic_int_set(&let_go, 1);
+	do {
+		g_usleep(1000);
+		(void)axis_plugin_thread_get_lost(&running);
+	} while (running != 0);
+	g_assert_cmpuint(axis_plugin_thread_get_lost(NULL), ==, lost + 1);
+}
+
+/* The deadline and the return race: whichever wins, nothing is leaked or
+ * freed twice (the sanitizer says so) and the counts come back. */
+static void
+body_race(gpointer d)
+{
+	g_usleep(1000);
+}
+
+static gpointer
+racer(gpointer data)
+{
+	guint i;
+
+	for (i = 0; i < 300; i++) {
+		AxisPluginCallStatus status = call(body_race, 1, NULL);
+
+		g_assert_true(status == AXIS_PLUGIN_CALL_OK || status == AXIS_PLUGIN_CALL_TIMEOUT ||
+			status == AXIS_PLUGIN_CALL_REFUSED);
+	}
+	return NULL;
+}
+
+static void
+test_race(void)
+{
+	GThread *threads[16];
+	guint lost = axis_plugin_thread_get_lost(NULL);
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(threads); i++)
+		threads[i] = g_thread_new("racer", racer, NULL);
+	for (i = 0; i < G_N_ELEMENTS(threads); i++)
+		g_thread_join(threads[i]);
+	wait_lost(lost);
+}
+
+static void
+test_cap(void)
+{
+	guint lost = axis_plugin_thread_get_lost(NULL);
+	guint i;
+
+	g_atomic_int_set(&let_go, 0);
+	for (i = lost; i < AXIS_PLUGIN_MAX_LOST; i++)
+		g_assert_cmpint(call(body_wait, 5, NULL), ==, AXIS_PLUGIN_CALL_TIMEOUT);
+	g_assert_cmpint(call(body_ok, 10000, NULL), ==, AXIS_PLUGIN_CALL_REFUSED);
+	g_atomic_int_set(&let_go, 1);
+	wait_lost(lost);
+	g_assert_cmpint(call(body_ok, 10000, NULL), ==, AXIS_PLUGIN_CALL_OK);
+}
+
+static void
+stuck_probe(void)
+{
+	while (!g_atomic_int_get(&probe_go))
+		g_usleep(1000);
+}
+
+static void
+note_death(void)
+{
+	g_atomic_int_set(&died, 1);
+	g_atomic_int_set(&probe_go, 1);
+}
+
+static void
+test_probe_stuck(void)
+{
+	axis_plugin_thread_set_hooks(stuck_probe, 100, note_death);
+	g_assert_cmpint(call(body_fault, 10000, NULL), ==, AXIS_PLUGIN_CALL_FAULT);
+	axis_plugin_thread_set_hooks(NULL, 0, NULL);
+	g_assert_cmpint(died, ==, 1);
+}
+
+/* The same, of a call that nobody waits for any more. */
+static void
+test_probe_stuck_late(void)
+{
+	guint i;
+
+	g_atomic_int_set(&died, 0);
+	g_atomic_int_set(&probe_go, 0);
+	g_atomic_int_set(&let_go, 0);
+	axis_plugin_thread_set_hooks(stuck_probe, 100, note_death);
+	g_assert_cmpint(call(body_wait_fault, 50, NULL), ==, AXIS_PLUGIN_CALL_TIMEOUT);
+	g_atomic_int_set(&let_go, 1);
+	for (i = 0; i < 5000 && g_atomic_int_get(&died) == 0; i++)
+		g_usleep(1000);
+	g_assert_cmpint(g_atomic_int_get(&died), ==, 1);
+	axis_plugin_thread_set_hooks(NULL, 0, NULL);
+}
+
+static void
+body_block(gpointer d)
+{
+	sigset_t all;
+
+	last_thread = g_thread_self();
+	sigfillset(&all);
+	pthread_sigmask(SIG_BLOCK, &all, NULL);
+}
+
+/* One plugin blocks the signals and returns; the next one's fault, on the
+ * same thread, is still caught. */
+static void
+test_mask(void)
+{
+	g_assert_cmpint(call(body_block, 10000, NULL), ==, AXIS_PLUGIN_CALL_HANDLERS);
+	g_assert_cmpint(call(body_fault, 10000, NULL), ==, AXIS_PLUGIN_CALL_FAULT);
+	g_assert_true(last_thread == faulted_thread);
+}
+
+static gint stolen;
+
+static void
+body_steal_and_wait(gpointer d)
+{
+	signal(SIGSEGV, SIG_DFL);
+	g_atomic_int_set(&stolen, 1);
+	body_wait(d);
+}
+
+static gpointer
+steal_thread(gpointer data)
+{
+	return GINT_TO_POINTER(call(body_steal_and_wait, 20000, NULL));
+}
+
+static gint other_go;
+
+static void
+body_other(gpointer d)
+{
+	g_atomic_int_set(&stolen, 2);
+	while (!g_atomic_int_get(&other_go))
+		g_usleep(1000);
+}
+
+static gpointer
+other_thread(gpointer data)
+{
+	return GINT_TO_POINTER(axis_plugin_thread_call("other", body_other, data_new(), data_free, code, code_length, 20000, NULL,
+		NULL));
+}
+
+/* One that runs while another replaces them, and returns first, is not
+ * blamed for it; and from then on faults are caught again. */
+static void
+test_handlers_other(void)
+{
+	GThread *other;
+	GThread *thread;
+
+	g_atomic_int_set(&let_go, 0);
+	g_atomic_int_set(&other_go, 0);
+	g_atomic_int_set(&stolen, 0);
+	other = g_thread_new("other", other_thread, NULL);
+	while (g_atomic_int_get(&stolen) != 2)
+		g_usleep(1000);
+	thread = g_thread_new("steal", steal_thread, NULL);
+	while (g_atomic_int_get(&stolen) != 1)
+		g_usleep(1000);
+	g_atomic_int_set(&other_go, 1);
+	g_assert_cmpint(GPOINTER_TO_INT(g_thread_join(other)), ==, AXIS_PLUGIN_CALL_OK);
+	g_assert_cmpint(call(body_fault, 10000, NULL), ==, AXIS_PLUGIN_CALL_FAULT);
+	g_atomic_int_set(&let_go, 1);
+	(void)g_thread_join(thread);
+}
+
+static void
+body_ignore(gpointer d)
+{
+	signal(SIGCHLD, SIG_IGN);
+	signal(SIGTERM, SIG_IGN);
+}
+
+/* Ignored, Axis could be neither stopped nor told of a child's end. */
+static void
+test_ignored(void)
+{
+	struct sigaction now;
+
+	g_assert_cmpint(call(body_ignore, 10000, NULL), ==, AXIS_PLUGIN_CALL_HANDLERS);
+	g_assert_cmpint(sigaction(SIGCHLD, NULL, &now), ==, 0);
+	g_assert_true(now.sa_handler != SIG_IGN);
+	g_assert_cmpint(sigaction(SIGTERM, NULL, &now), ==, 0);
+	g_assert_true(now.sa_handler != SIG_IGN);
+}
+
+static gint forked;
+
+static void
+body_fork_returns(gpointer d)
+{
+	pid_t pid = fork();
+
+	if (pid != 0)
+		g_atomic_int_set(&forked, pid);
+}
+
+/* The child of a plugin that forgot to end it does not live on as a second
+ * daemon. */
+static void
+test_fork_returns(void)
+{
+	gint status = -1;
+	guint i;
+
+	g_assert_cmpint(call(body_fork_returns, 10000, NULL), ==, AXIS_PLUGIN_CALL_OK);
+	for (i = 0; i < 5000 && waitpid(forked, &status, WNOHANG) == 0; i++)
+		g_usleep(1000);
+	g_assert_true(WIFEXITED(status));
+}
+
+int
+main(
+	int    argc,
+	char **argv
+){
+	g_test_init(&argc, &argv, NULL);
+	g_assert_true(axis_fault_guard_find_code(&freed, &code, &code_length));
+	g_test_add_func("/plugin-thread/ok", test_ok);
+	g_test_add_func("/plugin-thread/nested", test_nested);
+	g_test_add_func("/plugin-thread/fault", test_fault);
+	g_test_add_func("/plugin-thread/handlers", test_handlers);
+	g_test_add_func("/plugin-thread/timeout/sleep", test_sleep);
+	g_test_add_func("/plugin-thread/timeout/spin", test_spin);
+	g_test_add_func("/plugin-thread/timeout/lock", test_lock);
+	g_test_add_func("/plugin-thread/timeout/late-fault", test_late_fault);
+	g_test_add_func("/plugin-thread/timeout/race", test_race);
+	g_test_add_func("/plugin-thread/probe-stuck", test_probe_stuck);
+	g_test_add_func("/plugin-thread/probe-stuck-late", test_probe_stuck_late);
+	g_test_add_func("/plugin-thread/mask", test_mask);
+	g_test_add_func("/plugin-thread/handlers-other", test_handlers_other);
+	g_test_add_func("/plugin-thread/ignored", test_ignored);
+	g_test_add_func("/plugin-thread/fork-returns", test_fork_returns);
+	g_test_add_func("/plugin-thread/cap", test_cap);
+	return g_test_run();
+}

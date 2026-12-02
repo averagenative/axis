@@ -892,7 +892,8 @@ on_sent(
 	}
 	note_response(run, status, status >= 200 && status <= 299);
 	if (status == 403 && !run->offsite && run->response != NULL &&
-	    ((run->session != NULL && run->session->purpose == AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT) ||
+	    ((run->session != NULL && (run->session->purpose == AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT ||
+	      run->session->purpose == AXIS_HTTP_PURPOSE_PLUGIN)) ||
 	     (run->session == NULL && run->config->traffic == AXIS_OUTBOUND_TRAFFIC_INDEXER))) {
 		/* A download client's 403 may say why in its body, and an indexer's
 		 * may be a browser challenge's page: read the first bytes. */
@@ -1225,7 +1226,8 @@ request(
 		/* Only a download client's connection, and the two pinned requests
 		 * (made by axis_http_post_rescan() and axis_http_post_login() alone,
 		 * with no session), send anything but GET. */
-		gboolean download_post = session != NULL && session->purpose == AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT &&
+		gboolean download_post = session != NULL && (session->purpose == AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT ||
+			session->purpose == AXIS_HTTP_PURPOSE_PLUGIN) &&
 			strcmp(method, SOUP_METHOD_POST) == 0;
 		gboolean is_pinned = session == NULL && pinned_permitted(pinned, method, path);
 
@@ -1378,7 +1380,7 @@ axis_http_session_new(
 	g_return_val_if_fail(config != NULL && config->origin != NULL, NULL);
 
 	self = g_new0(AxisHttpSession, 1);
-	self->purpose = purpose == AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT ? AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT :
+	self->purpose = purpose == AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT || purpose == AXIS_HTTP_PURPOSE_PLUGIN ? purpose :
 		AXIS_HTTP_PURPOSE_READ;
 	self->origin.https = config->origin->https;
 	self->origin.host = g_strdup(config->origin->host);

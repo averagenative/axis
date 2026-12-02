@@ -78,6 +78,9 @@ table gives the words of that link.
 | Notice | Group | When it appears | Link on the notice |
 | --- | --- | --- | --- |
 | A disk is almost full | Worth a look | At once, when its free space is under the share that you set. See [Choose when a disk counts as almost full](#choose-when-a-disk-counts-as-almost-full). | **Open the disk** |
+| A plugin that is switched on does not run | Not working | At once | **Open Plugins** |
+| Actions are held, because a plugin that has a say in them could not answer | Not working | At once | **Open Plugins** |
+| Events could not be delivered to a plugin | Worth a look | When the last of six tries failed, for seven days | **Open Plugins** |
 | A disk is mounted read-only | Worth a look | At once, while **Read-only storage** is off | **Open the disk** |
 | Axis could not write its marker file on a disk | Worth a look | At once | **Open the disk** |
 | Imports wait because **Read-only storage** is on | Waiting for you | At once | **Open Settings, Storage** |
@@ -292,6 +295,8 @@ Only administrators see this card.
   `tests/test-web-browser.c`).
 - A dismissal that is kept across a restart, during the first count of the
   series, and while a disk is offline is covered by the test suite.
+- The three notices of plugins are covered by the test suite
+  (`tests/test-web-plugins.c`).
 - Not covered by a test: a disk mounted read-only, a marker file that
   cannot be written, and a conversion run that paused itself.
 - The card on the dashboard is covered by the test suite. It was not looked

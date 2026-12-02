@@ -441,6 +441,10 @@ static const AxisSettingInfo settings_table[] = {
 	{ AXIS_REQUESTS_SETTING_SHOW_WHO, AXIS_SETTING_BOOLEAN, "Show people who asked for a title",
 	  "On: beside a requested title, everyone who can ask sees the name of the person who asked. Off: only "
 	  "administrators and that person do.", 0, "true", 0, 0, 0, 0, NULL },
+	{ AXIS_REQUESTS_SETTING_PLUGINS_APPROVE, AXIS_SETTING_BOOLEAN, "Let plugins approve requests",
+	  "Off: a plugin may decline a request or leave it to an administrator, and never approves one. On: a plugin's "
+	  "approval approves it as the person's own switch would, within the same limits and defaults. A plugin's "
+	  "\"no opinion\" never approves.", 0, "false", 0, 0, 0, 0, NULL },
 	{ AXIS_REQUESTS_SETTING_MOVIES_ROOT, AXIS_SETTING_INTEGER, "Library folder for requested movies (its number)",
 	  "Set on the Requests page, under Defaults, where the folders are listed by name. 0: none, so every movie "
 	  "request asks the approving administrator.", 0, "0", 0, 0, 0, 0, NULL },
@@ -494,6 +498,13 @@ axis_requests_show_who(AxisRequests *self)
 {
 	return declared(self, AXIS_REQUESTS_SETTING_SHOW_WHO) ?
 		axis_settings_get_boolean(self->settings, AXIS_REQUESTS_SETTING_SHOW_WHO) : TRUE;
+}
+
+gboolean
+axis_requests_plugins_may_approve(AxisRequests *self)
+{
+	return declared(self, AXIS_REQUESTS_SETTING_PLUGINS_APPROVE) &&
+		axis_settings_get_boolean(self->settings, AXIS_REQUESTS_SETTING_PLUGINS_APPROVE);
 }
 
 /* ── The layer ──────────────────────────────────────────────────── */

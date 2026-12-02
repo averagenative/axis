@@ -18,6 +18,7 @@
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "library/axis-library-name.h"
@@ -49,6 +50,7 @@ typedef struct
 	guint64 file_size_limit;
 	pid_t   parent;
 	const AxisSandboxRun *sandbox;	/* NULL: none (off) */
+	gboolean supervised;
 } ChildLimits;
 
 /* ── The child, between fork and exec ───────────────────────────── */
@@ -63,6 +65,137 @@ set_limit(
 	limit.rlim_cur = (rlim_t)value;
 	limit.rlim_max = (rlim_t)value;
 	(void)setrlimit(resource, &limit);
+}
+
+/* ── The supervisor ─────────────────────────────────────────────── */
+
+/* The children of this process, ended; their children become this one's, so
+ * that asked often enough, all are.  %FALSE when there is none. */
+static gboolean
+end_children(void)
+{
+	gchar text[4096];
+	gssize n;
+	gssize i;
+	pid_t pid = 0;
+	gboolean any = FALSE;
+	/* A process with one thread: its children are its first thread's. */
+	gint fd = open("/proc/thread-self/children", O_RDONLY | O_CLOEXEC);
+
+	if (fd < 0)
+		return FALSE;
+	while ((n = read(fd, text, sizeof(text))) > 0) {
+		for (i = 0; i < n; i++) {
+			if (text[i] >= '0' && text[i] <= '9') {
+				pid = pid * 10 + (text[i] - '0');
+			} else {
+				if (pid > 1) {
+					(void)kill(pid, SIGKILL);
+					any = TRUE;
+				}
+				pid = 0;
+			}
+		}
+	}
+	if (pid > 1) {
+		(void)kill(pid, SIGKILL);
+		any = TRUE;
+	}
+	close(fd);
+	return any;
+}
+
+/* Waits for @child, then ends whatever it left.  Never returns; calls only
+ * what is safe in a child of a program with threads. */
+static void
+supervise(pid_t child)
+{
+	struct timespec pause_for = { 0, 5 * 1000 * 1000 };
+	sigset_t set;
+	int status = 0;
+	int other;
+	gboolean over = FALSE;
+	guint i;
+
+	/* Nothing of the daemon's, and not the pipes: their end must be seen
+	 * when the script's own copies are closed. */
+	if (syscall(SYS_close_range, 0U, ~0U, 0U) != 0) {
+		for (i = 0; i < 4096; i++)
+			(void)close((int)i);
+	}
+	sigemptyset(&set);
+	sigaddset(&set, SIGCHLD);
+	sigaddset(&set, SIGTERM);
+	while (!over) {
+		siginfo_t info;
+		pid_t pid;
+
+		if (sigwaitinfo(&set, &info) < 0 && errno != EINTR)
+			break;
+		if (info.si_signo == SIGTERM)
+			break;
+		while ((pid = waitpid(-1, &other, WNOHANG)) > 0) {
+			if (pid == child) {
+				status = other;
+				over = TRUE;
+			}
+		}
+	}
+	(void)kill(child, SIGKILL);
+	/* A fork bomb is outrun for a while, not for ever. */
+	for (i = 0; i < 400; i++) {
+		pid_t pid;
+
+		(void)end_children();
+		while ((pid = waitpid(-1, &other, WNOHANG)) > 0) {
+			if (pid == child && !over)
+				status = other;
+		}
+		if (pid < 0 && errno == ECHILD)
+			break;
+		(void)nanosleep(&pause_for, NULL);
+	}
+	if (WIFSIGNALED(status)) {
+		struct sigaction dfl;
+
+		memset(&dfl, 0, sizeof(dfl));
+		dfl.sa_handler = SIG_DFL;
+		(void)sigaction(WTERMSIG(status), &dfl, NULL);
+		sigemptyset(&set);
+		(void)sigprocmask(SIG_SETMASK, &set, NULL);
+		(void)kill(getpid(), WTERMSIG(status));
+		_exit(128 + WTERMSIG(status));
+	}
+	_exit(WIFEXITED(status) ? WEXITSTATUS(status) : 1);
+}
+
+/* In the child, before it becomes the program: it becomes the supervisor, and
+ * a child of its own the program. */
+static void
+begin_supervision(void)
+{
+	sigset_t set;
+	sigset_t before;
+	pid_t supervisor = getpid();
+	pid_t child;
+
+	(void)prctl(PR_SET_CHILD_SUBREAPER, 1);
+	/* Told when the daemon ends, and not ended itself: there is something
+	 * to do then. */
+	(void)prctl(PR_SET_PDEATHSIG, SIGTERM);
+	sigemptyset(&set);
+	sigaddset(&set, SIGCHLD);
+	sigaddset(&set, SIGTERM);
+	(void)sigprocmask(SIG_BLOCK, &set, &before);
+	child = fork();
+	if (child < 0)
+		_exit(127);
+	if (child > 0)
+		supervise(child);
+	(void)sigprocmask(SIG_SETMASK, &before, NULL);
+	(void)prctl(PR_SET_PDEATHSIG, SIGKILL);
+	if (getppid() != supervisor)
+		_exit(127);
 }
 
 /* Only calls that are safe between fork and exec. */
@@ -98,6 +231,10 @@ child_setup(gpointer data)
 	if (limits->memory_limit > 0)
 		set_limit(RLIMIT_AS, limits->memory_limit);
 	set_limit(RLIMIT_CPU, limits->cpu_seconds);
+	/* The supervisor first, outside the sandbox: it must fork, signal and
+	 * reap what the program leaves behind (axis-plugin-host.c). */
+	if (limits->supervised)
+		begin_supervision();
 
 	/* Last, so that nothing above is refused by it: no new privileges, the
 	 * file system rules and the system-call filter (axis-sandbox.h).  When
@@ -145,6 +282,21 @@ has_exited(GPid pid)
 	return info.si_pid != 0;
 }
 
+/* A supervisor is told to end everything first; ended at once, it could not. */
+static void
+kill_run(
+	GPid     pid,
+	gboolean supervised
+){
+	gint64 until = g_get_monotonic_time() + 3 * G_USEC_PER_SEC;
+
+	if (supervised)
+		(void)kill(pid, SIGTERM);
+	while (supervised && !has_exited(pid) && g_get_monotonic_time() < until)
+		g_usleep(2000);
+	kill_group(pid);
+}
+
 /* Reaps the child, waiting up to REAP_WAIT_MS; FALSE if it would not die. */
 static gboolean
 reap(
@@ -182,6 +334,7 @@ drain(
 	gsize        cap,
 	gboolean     is_output,
 	gboolean     discard,
+	gboolean     keep_start,
 	gboolean    *too_much,
 	guint8      *chunk,
 	void       (*piece)(const guint8 *data, gsize length, gpointer user_data),
@@ -200,7 +353,7 @@ drain(
 			if ((gsize)n > room) {
 				/* Beyond the cap: standard output is a breach, standard
 				 * error is simply dropped. */
-				if (is_output)
+				if (is_output && !keep_start)
 					*too_much = TRUE;
 				n = (gssize)room;
 			}
@@ -281,6 +434,12 @@ axis_probe_run(
 	limits.cpu_seconds = spec->cpu_seconds > 0 ? spec->cpu_seconds : spec->timeout_ms / 1000 + 10;
 	limits.file_size_limit = spec->file_size_limit;
 	limits.parent = getpid();
+	limits.supervised = spec->supervised;
+	/* Not begun to be ended at once. */
+	if (spec->cancellable != NULL && g_cancellable_is_cancelled(spec->cancellable)) {
+		result->status = AXIS_PROBE_RUN_CANCELLED;
+		return;
+	}
 
 	/* The sandbox is made here, before the fork; the child only applies it.
 	 * A run it refuses is not started, and reads as one that could not be
@@ -417,9 +576,9 @@ axis_probe_run(
 
 		if (out_fd >= 0 && (out_slot < n) && fds[out_slot].revents != 0)
 			drain(&out_fd, result->output, &result->output_bytes, spec->output_cap, TRUE, spec->discard_output,
-				&too_much, chunk, spec->output_func, spec->output_data, NULL);
+				spec->keep_start, &too_much, chunk, spec->output_func, spec->output_data, NULL);
 		if (err_fd >= 0 && (err_slot < n) && fds[err_slot].revents != 0)
-			drain(&err_fd, result->errors, NULL, spec->error_cap, FALSE, FALSE, &too_much, chunk, NULL, NULL,
+			drain(&err_fd, result->errors, NULL, spec->error_cap, FALSE, FALSE, FALSE, &too_much, chunk, NULL, NULL,
 				&result->errors_ended);
 		(void)cancel_slot;
 	}
@@ -427,7 +586,7 @@ axis_probe_run(
 	/* Whatever way out of the loop: the group goes, once more, while the
 	 * leader is still unreaped (so its process group id cannot have been
 	 * handed to anything else), then the leader is reaped. */
-	kill_group(pid);
+	kill_run(pid, spec->supervised);
 	if (out_fd >= 0)
 		close(out_fd);
 	if (err_fd >= 0)

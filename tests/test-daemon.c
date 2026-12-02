@@ -163,7 +163,8 @@ static const gchar *const clean[] = {
 	"AXIS_BODY_TIMEOUT", "AXIS_IDLE_TIMEOUT", "AXIS_MAX_CONNECTIONS", "AXIS_MAX_CONNECTIONS_PER_ADDRESS",
 	"AXIS_PORTAL_LISTEN_PORT", "AXIS_PORTAL_LISTEN_HOST", "AXIS_PORTAL_PEERS", "AXIS_DATABASE_SCHEMA_CHECK",
 	"AXIS_TMDB_KEY", "AXIS_TMDB_KEY_FILE", "AXIS_TVDB_KEY", "AXIS_TVDB_KEY_FILE", "AXIS_TVDB_PIN",
-	"AXIS_TVDB_PIN_FILE", "AXIS_OUTBOUND_BIND", "AXIS_OUTBOUND_BIND_SCOPE", NULL
+	"AXIS_TVDB_PIN_FILE", "AXIS_OUTBOUND_BIND", "AXIS_OUTBOUND_BIND_SCOPE", "AXIS_PLUGINS_ENABLED",
+	"AXIS_PLUGINS_DIR", NULL
 };
 
 /* The process id of the daemon the test started last: what answers a
@@ -2925,6 +2926,488 @@ test_healthcheck_bad_configuration(Fixture *fx, gconstpointer data)
 	g_free(result.stderr_text);
 }
 
+/* ── Plugins ────────────────────────────────────────────────────── */
+
+/* A folder of plugins with @name in it, approved and on, doing @what: as if
+ * an administrator had, before this start. */
+static gchar *
+plugins_ready(
+	Fixture     *fx,
+	const gchar *name,
+	const gchar *what
+){
+	g_autofree gchar *dir = g_build_filename(fx->scratch, "my-plugins", NULL);
+	g_autofree gchar *file = g_strconcat(name, ".so", NULL);
+	g_autofree gchar *from = g_build_filename(AXIS_TEST_PLUGINS, file, NULL);
+	g_autofree gchar *to = g_build_filename(dir, file, NULL);
+	g_autofree gchar *contents = NULL;
+	g_autofree gchar *sum = NULL;
+	g_autofree gchar *sql = NULL;
+	gsize length = 0;
+
+	g_assert_cmpint(g_mkdir_with_parents(dir, 0755), ==, 0);
+	g_assert_true(g_file_get_contents(from, &contents, &length, NULL));
+	g_assert_true(g_file_set_contents(to, contents, (gssize)length, NULL));
+	g_assert_cmpint(g_chmod(to, 0644), ==, 0);
+	sum = g_compute_checksum_for_data(G_CHECKSUM_SHA256, (const guchar *)contents, length);
+	sql = g_strdup_printf("INSERT INTO plugin (id, enabled, sha256, approved_by, approved_at, settings) VALUES ('%s', true,"
+		" '%s', 'root', now(), jsonb_build_object('do', '%s'))", name, sum, what);
+	axis_test_db_exec(fx->db, sql);
+	return g_steal_pointer(&dir);
+}
+
+static void
+plugins_spawn(
+	Fixture     *fx,
+	guint16      port,
+	const gchar *enabled,
+	const gchar *dir,
+	const gchar *argument
+){
+	const gchar *env[9] = { NULL };
+	guint n = 0;
+
+	/* Dumpable, so that the test can read what the daemon has mapped. */
+	env[n++] = "AXIS_CORE_DUMPS";
+	env[n++] = "1";
+	if (enabled != NULL) {
+		env[n++] = "AXIS_PLUGINS_ENABLED";
+		env[n++] = enabled;
+	}
+	env[n++] = "AXIS_PLUGINS_DIR";
+	env[n++] = dir;
+	/* The sanitizer's handlers would be there before the guard's, and what a
+	 * call that faults had allocated is lost. */
+	env[n++] = "ASAN_OPTIONS";
+	env[n++] = "handle_segv=0:handle_abort=0:handle_sigbus=0:handle_sigfpe=0:handle_sigill=0:detect_leaks=0";
+	g_clear_object(&fx->proc);
+	spawn_axisd_env(fx, port, axis_test_db_get_url(fx->db), env, argument, NULL);
+}
+
+/* The database as this version makes it, with no daemon on it. */
+static gboolean
+plugins_db(Fixture *fx)
+{
+	AxisDbPool *pool;
+
+	fx->db = axis_test_db_new();
+	if (fx->db == NULL)
+		return FALSE;
+	pool = axis_db_pool_new(axis_test_db_get_url(fx->db), 2, NULL);
+	g_assert_true(axis_db_migrate(pool, NULL));
+	axis_db_pool_free(pool);
+	return TRUE;
+}
+
+/* Whether the daemon has a plugin's object in it: each is loaded from memory
+ * that holds the bytes that were approved. */
+static gboolean
+plugin_is_mapped(Fixture *fx)
+{
+	g_autofree gchar *path = g_strdup_printf("/proc/%s/maps", expected_process);
+	g_autofree gchar *maps = NULL;
+	g_auto(GStrv) lines = NULL;
+	gboolean found = FALSE;
+	guint i;
+
+	g_assert_true(g_file_get_contents(path, &maps, NULL, NULL));
+	lines = g_strsplit(maps, "\n", -1);
+	for (i = 0; lines[i] != NULL; i++)
+		found = found || (strstr(lines[i], "memfd:axis-plugin-") != NULL && strstr(lines[i], " r-xp ") != NULL);
+	return found;
+}
+
+static gboolean
+wait_sql(
+	Fixture     *fx,
+	const gchar *expected,
+	const gchar *sql
+){
+	guint i;
+
+	for (i = 0; i < 150; i++) {
+		g_autofree gchar *value = axis_test_db_query(fx->db, sql);
+
+		if (g_strcmp0(value, expected) == 0)
+			return TRUE;
+		g_usleep(100 * 1000);
+	}
+	return FALSE;
+}
+
+/* Approved and on, with its folder named: nothing of it is loaded until
+ * plugins are turned on in the configuration, and with --no-plugins not then. */
+static void
+test_plugins_off(Fixture *fx, gconstpointer data)
+{
+	const gchar *argument = data;
+	guint16 port = pick_free_port();
+	g_autofree gchar *dir = NULL;
+
+	if (!plugins_db(fx))
+		return;
+	dir = plugins_ready(fx, "test-plain", "");
+	plugins_spawn(fx, port, argument != NULL ? "true" : NULL, dir, argument);
+	g_assert_true(wait_status(port, "/readyz", 200, 20));
+	g_assert_false(plugin_is_mapped(fx));
+	stop_and_expect_zero(fx);
+	g_assert_null(strstr(fx->stderr_text, "plugin test-plain 1.0 started"));
+}
+
+static void
+test_plugins_on(Fixture *fx, gconstpointer data)
+{
+	guint16 port = pick_free_port();
+	g_autofree gchar *dir = NULL;
+
+	if (!plugins_db(fx))
+		return;
+	dir = plugins_ready(fx, "test-plain", "");
+	plugins_spawn(fx, port, "true", dir, NULL);
+	g_assert_true(wait_status(port, "/readyz", 200, 20));
+	g_assert_true(plugin_is_mapped(fx));
+	g_assert_true(wait_sql(fx, "t", "SELECT value LIKE '%system.started%' FROM plugin_data WHERE key = 'seen'"));
+	stop_and_expect_zero(fx);
+	/* "stopping" was told, before it was. */
+	g_assert_true(wait_sql(fx, "t", "SELECT value LIKE '%system.stopping%' FROM plugin_data WHERE key = 'seen'"));
+	/* Turned off again, no row says that anything listens. */
+	plugins_spawn(fx, port, NULL, dir, NULL);
+	g_assert_true(wait_status(port, "/readyz", 200, 20));
+	stop_and_expect_zero(fx);
+	g_assert_true(wait_sql(fx, "0", "SELECT count(*) FROM plugin_subscription"));
+}
+
+/* Neither of the two that only look loads anything. */
+static void
+test_plugins_checks(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const arguments[] = { "--healthcheck", "--check-database", "--version" };
+	g_autofree gchar *dir = NULL;
+	guint i;
+
+	if (!plugins_db(fx))
+		return;
+	dir = plugins_ready(fx, "test-ctor-hang", "");
+	for (i = 0; i < G_N_ELEMENTS(arguments); i++) {
+		plugins_spawn(fx, pick_free_port(), "true", dir, arguments[i]);
+		wait_for_exit(fx);
+		g_assert_null(strstr(fx->stderr_text, "test-ctor-hang"));
+		g_clear_object(&fx->proc);
+	}
+	g_assert_true(wait_sql(fx, "f", "SELECT quarantined FROM plugin"));
+}
+
+/* A plugin that does not return holds neither the start nor the stop up. */
+static void
+test_plugins_hang(Fixture *fx, gconstpointer data)
+{
+	guint16 port = pick_free_port();
+	g_autofree gchar *dir = NULL;
+	gint64 began;
+
+	if (!plugins_db(fx))
+		return;
+	dir = plugins_ready(fx, "test-plain", "hang");
+	plugins_spawn(fx, port, "true", dir, NULL);
+	g_assert_true(wait_status(port, "/readyz", 200, 20));
+	g_assert_true(wait_sql(fx, "t", "SELECT count(*) > 0 FROM plugin_data WHERE key = 'seen'"));
+	began = g_get_monotonic_time();
+	stop_and_expect_zero(fx);
+	g_assert_cmpint(g_get_monotonic_time() - began, <, 8 * G_USEC_PER_SEC);
+}
+
+static void
+test_plugins_crash(Fixture *fx, gconstpointer data)
+{
+	guint16 port = pick_free_port();
+	g_autofree gchar *dir = NULL;
+	guint i;
+
+	if (!plugins_db(fx))
+		return;
+	dir = plugins_ready(fx, "test-plain", data);
+	plugins_spawn(fx, port, "true", dir, NULL);
+	g_assert_true(wait_status(port, "/readyz", 200, 20));
+	g_assert_true(wait_sql(fx, "t", "SELECT quarantined AND fault_text IS NOT NULL FROM plugin"));
+	for (i = 0; i < 20; i++)
+		g_assert_cmpuint(status_now(port, "/readyz", NULL), ==, 200);
+	stop_and_expect_zero(fx);
+	/* Nor is it loaded the next time. */
+	plugins_spawn(fx, port, "true", dir, NULL);
+	g_assert_true(wait_status(port, "/readyz", 200, 20));
+	g_assert_false(plugin_is_mapped(fx));
+	stop_and_expect_zero(fx);
+}
+
+/* What a plugin's object would do when it is unloaded, it does not do to the
+ * end of the process. */
+static void
+test_plugins_destructor(Fixture *fx, gconstpointer data)
+{
+	guint16 port = pick_free_port();
+	g_autofree gchar *dir = NULL;
+	gint64 began;
+
+	if (!plugins_db(fx))
+		return;
+	dir = plugins_ready(fx, "test-dtor-hang", "");
+	plugins_spawn(fx, port, "true", dir, NULL);
+	g_assert_true(wait_status(port, "/readyz", 200, 20));
+	g_assert_true(plugin_is_mapped(fx));
+	began = g_get_monotonic_time();
+	stop_and_expect_zero(fx);
+	g_assert_cmpint(g_get_monotonic_time() - began, <, 8 * G_USEC_PER_SEC);
+}
+
+/* A plugin that takes its time to load: meanwhile Axis says that it is alive,
+ * and can be stopped. */
+static void
+test_plugins_slow_start(Fixture *fx, gconstpointer data)
+{
+	guint16 port = pick_free_port();
+	g_autofree gchar *dir = NULL;
+	gint64 began;
+	guint i;
+
+	if (!plugins_db(fx))
+		return;
+	dir = plugins_ready(fx, "test-ctor-hang", "");
+	plugins_spawn(fx, port, "true", dir, NULL);
+	g_assert_true(wait_status(port, "/livez", 200, 5));
+	g_usleep(1500000);
+	for (i = 0; i < 10; i++) {
+		g_assert_cmpuint(status_now(port, "/livez", NULL), ==, 200);
+		g_assert_cmpuint(status_now(port, "/readyz", NULL), !=, 200);
+	}
+	if (data != NULL) {
+		began = g_get_monotonic_time();
+		stop_and_expect_zero(fx);
+		g_assert_cmpint(g_get_monotonic_time() - began, <, 5 * G_USEC_PER_SEC);
+	} else {
+		g_assert_true(wait_status(port, "/readyz", 200, 25));
+		stop_and_expect_zero(fx);
+	}
+}
+
+/* An end in order is no plugin's fault, whatever ran then: not once, and not
+ * three times. */
+static void
+test_plugins_clean_stops(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *dir = NULL;
+	guint i;
+
+	if (!plugins_db(fx))
+		return;
+	dir = plugins_ready(fx, "test-plain", "event-hang");
+	for (i = 0; i < 4; i++) {
+		guint16 port = pick_free_port();
+
+		plugins_spawn(fx, port, "true", dir, NULL);
+		g_assert_true(wait_status(port, "/readyz", 200, 20));
+		g_assert_true(wait_sql(fx, "t", "SELECT count(*) > 0 FROM plugin_data WHERE key = 'seen'"));
+		stop_and_expect_zero(fx);
+		axis_test_db_exec(fx->db, "DELETE FROM plugin_data");
+		{
+			g_autofree gchar *now = axis_test_db_query(fx->db, "SELECT unclean || ' ' || quarantined || ' ' ||"
+				" coalesce(fault_text, '') FROM plugin");
+
+			g_test_message("after stop %u: %s", i, now);
+		}
+		g_assert_true(wait_sql(fx, "0f", "SELECT unclean::text || CASE WHEN quarantined THEN 't' ELSE 'f' END FROM plugin"));
+	}
+}
+
+/* With plugins not allowed at all, one that is switched on and guards files is
+ * not forgotten: nothing of it is loaded, and what it guards is held. */
+static void
+test_plugins_not_allowed(Fixture *fx, gconstpointer data)
+{
+	guint16 port = pick_free_port();
+	g_autofree gchar *dir = NULL;
+
+	if (!plugins_db(fx))
+		return;
+	dir = plugins_ready(fx, "test-plain", "");
+	axis_test_db_exec(fx->db, "UPDATE plugin SET hooks = '{purge.before}'");
+	plugins_spawn(fx, port, NULL, dir, NULL);
+	g_assert_true(wait_status(port, "/readyz", 200, 20));
+	g_assert_false(plugin_is_mapped(fx));
+	stop_and_expect_zero(fx);
+}
+
+/* What it broke cannot be trusted any more: the process ends, and the next
+ * one starts without the plugin. */
+static void
+test_plugins_heap(Fixture *fx, gconstpointer data)
+{
+	guint16 port = pick_free_port();
+	g_autofree gchar *dir = NULL;
+
+#if defined(__SANITIZE_ADDRESS__)
+	if (data == NULL) {
+		g_test_skip("the sanitizer ends the process by itself");
+		return;
+	}
+#endif
+	if (!plugins_db(fx))
+		return;
+	dir = plugins_ready(fx, "test-plain", data != NULL ? data : "double-free");
+	plugins_spawn(fx, port, "true", dir, NULL);
+	wait_for_exit(fx);
+	g_assert_true(!g_subprocess_get_if_exited(fx->proc) || g_subprocess_get_exit_status(fx->proc) != 0);
+	g_clear_object(&fx->proc);
+	plugins_spawn(fx, port, "true", dir, NULL);
+	g_assert_true(wait_status(port, "/readyz", 200, 20));
+	g_assert_false(plugin_is_mapped(fx));
+	g_assert_true(wait_sql(fx, "t", "SELECT quarantined FROM plugin"));
+	stop_and_expect_zero(fx);
+}
+
+/* A folder that is not there, or that anybody may write to, stops nothing. */
+static void
+test_plugins_bad_dir(Fixture *fx, gconstpointer data)
+{
+	guint16 port = pick_free_port();
+	g_autofree gchar *dir = NULL;
+
+	if (!plugins_db(fx))
+		return;
+	dir = plugins_ready(fx, "test-plain", "");
+	if (strcmp(data, "missing") == 0) {
+		g_free(dir);
+		dir = g_build_filename(fx->scratch, "nowhere", NULL);
+	} else {
+		g_assert_cmpint(g_chmod(dir, 0777), ==, 0);
+	}
+	plugins_spawn(fx, port, "true", dir, NULL);
+	g_assert_true(wait_status(port, "/readyz", 200, 20));
+	g_assert_false(plugin_is_mapped(fx));
+	stop_and_expect_zero(fx);
+}
+
+static void
+test_plugins_bad_value(Fixture *fx, gconstpointer data)
+{
+	if (!plugins_db(fx))
+		return;
+	plugins_spawn(fx, pick_free_port(), data, fx->scratch, NULL);
+	wait_for_exit(fx);
+	g_assert_cmpint(g_subprocess_get_exit_status(fx->proc), ==, 1);
+	g_assert_nonnull(strstr(fx->stderr_text, "AXIS_PLUGINS_ENABLED"));
+}
+
+static gint
+compare_names(
+	gconstpointer a,
+	gconstpointer b
+){
+	return strcmp(*(const gchar *const *)a, *(const gchar *const *)b);
+}
+
+static GPtrArray *
+migrations_up_to(guint last)
+{
+	g_autoptr(GDir) dir = g_dir_open(AXIS_MIGRATION_DIR, 0, NULL);
+	g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
+	GPtrArray *out = g_ptr_array_new_with_free_func(g_free);
+	const gchar *entry;
+	guint i;
+
+	g_assert_nonnull(dir);
+	while ((entry = g_dir_read_name(dir)) != NULL) {
+		guint version = 0;
+
+		if (axis_db_migration_parse_filename(entry, &version, NULL) && version <= last)
+			g_ptr_array_add(names, g_strdup(entry));
+	}
+	g_ptr_array_sort(names, compare_names);
+	for (i = 0; i < names->len; i++) {
+		const gchar *name = g_ptr_array_index(names, i);
+		g_autofree gchar *path = g_build_filename(AXIS_MIGRATION_DIR, name, NULL);
+		AxisDbMigration *m = g_new0(AxisDbMigration, 1);
+		gchar *sql = NULL;
+		gchar *base = NULL;
+
+		g_assert_true(g_file_get_contents(path, &sql, NULL, NULL));
+		g_assert_true(axis_db_migration_parse_filename(name, &m->version, &base));
+		m->name = base;
+		m->sql = sql;
+		m->no_transaction = axis_db_migration_has_no_transaction_marker(sql);
+		g_ptr_array_add(out, m);
+	}
+	return out;
+}
+
+static void
+migrations_free(GPtrArray *list)
+{
+	guint i;
+
+	for (i = 0; i < list->len; i++) {
+		AxisDbMigration *m = g_ptr_array_index(list, i);
+
+		g_free((gchar *)m->name);
+		g_free((gchar *)m->sql);
+	}
+	g_ptr_array_unref(list);
+}
+
+static void
+migrate_to(
+	AxisDbPool *pool,
+	guint       last
+){
+	GPtrArray *list = migrations_up_to(last);
+	g_autoptr(GArray) flat = g_array_new(FALSE, FALSE, sizeof(AxisDbMigration));
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	for (i = 0; i < list->len; i++)
+		g_array_append_vals(flat, g_ptr_array_index(list, i), 1);
+	g_assert_cmpuint(flat->len, ==, last);
+	g_assert_true(axis_db_migrate_with(pool, (const AxisDbMigration *)flat->data, flat->len, &error));
+	g_assert_no_error(error);
+	migrations_free(list);
+}
+
+/* A database of the version before plugins, with something in it: after the
+ * upgrade what was there is there, changes of it are told, and it is not
+ * refused by the schema check. */
+static void
+test_plugins_upgrade(Fixture *fx, gconstpointer data)
+{
+	guint16 port = pick_free_port();
+	g_autofree gchar *dir = NULL;
+	gint from = GPOINTER_TO_INT(data);
+	AxisDbPool *pool;
+
+	fx->db = axis_test_db_new();
+	if (fx->db == NULL)
+		return;
+	pool = axis_db_pool_new(axis_test_db_get_url(fx->db), 2, NULL);
+	migrate_to(pool, (guint)from);
+	axis_db_pool_free(pool);
+	axis_test_db_exec(fx->db, "INSERT INTO app_user (username, password_hash, role) VALUES ('root', '$argon2id$none',"
+		" 'admin')");
+	g_assert_true(wait_sql(fx, "t", "SELECT to_regclass('plugin') IS NULL"));
+	dir = g_build_filename(fx->scratch, "no-plugins-yet", NULL);
+	plugins_spawn(fx, port, NULL, dir, NULL);
+	g_assert_true(wait_status(port, "/readyz", 200, 20));
+	stop_and_expect_zero(fx);
+	if (strstr(fx->stderr_text, "schema check: the database has every object the migrations make") == NULL)
+		g_error("%.1500s", strstr(fx->stderr_text, "schema check:"));
+	g_assert_true(wait_sql(fx, "root", "SELECT username FROM app_user"));
+	g_assert_true(wait_sql(fx, "101", "SELECT max(version) FROM axis_schema_migration"));
+	g_clear_pointer(&dir, g_free);
+	dir = plugins_ready(fx, "test-plain", "");
+	plugins_spawn(fx, port, "true", dir, NULL);
+	g_assert_true(wait_status(port, "/readyz", 200, 20));
+	g_assert_true(wait_sql(fx, "t", "SELECT count(*) > 0 FROM plugin_subscription WHERE event = 'title.removed'"));
+	g_assert_true(wait_sql(fx, "t", "SELECT value LIKE '%system.started%' FROM plugin_data WHERE key = 'seen'"));
+	stop_and_expect_zero(fx);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2932,7 +3415,7 @@ main(int argc, char **argv)
 
 	/* Backstop against a hang anywhere: SIGALRM kills this process and
 	 * the death signal takes any axisd with it. */
-	alarm(240);
+	alarm(420);
 
 	g_test_add("/daemon/auth/setup-and-restart", Fixture, NULL,
 		fixture_setup, test_auth_setup_and_restart, fixture_teardown);
@@ -3025,5 +3508,42 @@ main(int argc, char **argv)
 	g_test_add("/daemon/healthcheck/bad-configuration", Fixture, NULL,
 		fixture_setup, test_healthcheck_bad_configuration, fixture_teardown);
 
+	g_test_add("/daemon/plugins/off", Fixture, NULL,
+		fixture_setup, test_plugins_off, fixture_teardown);
+	g_test_add("/daemon/plugins/no-plugins", Fixture, "--no-plugins",
+		fixture_setup, test_plugins_off, fixture_teardown);
+	g_test_add("/daemon/plugins/on", Fixture, NULL,
+		fixture_setup, test_plugins_on, fixture_teardown);
+	g_test_add("/daemon/plugins/checks", Fixture, NULL,
+		fixture_setup, test_plugins_checks, fixture_teardown);
+	g_test_add("/daemon/plugins/destructor", Fixture, NULL,
+	           fixture_setup, test_plugins_destructor, fixture_teardown);
+	g_test_add("/daemon/plugins/slow-start", Fixture, NULL,
+	           fixture_setup, test_plugins_slow_start, fixture_teardown);
+	g_test_add("/daemon/plugins/slow-start-stopped", Fixture, "stop",
+	           fixture_setup, test_plugins_slow_start, fixture_teardown);
+	g_test_add("/daemon/plugins/clean-stops", Fixture, NULL,
+	           fixture_setup, test_plugins_clean_stops, fixture_teardown);
+	g_test_add("/daemon/plugins/not-allowed", Fixture, NULL,
+	           fixture_setup, test_plugins_not_allowed, fixture_teardown);
+	g_test_add("/daemon/plugins/hang", Fixture, NULL,
+		fixture_setup, test_plugins_hang, fixture_teardown);
+	g_test_add("/daemon/plugins/crash", Fixture, "segv",
+		fixture_setup, test_plugins_crash, fixture_teardown);
+	g_test_add("/daemon/plugins/abort", Fixture, "abort",
+		fixture_setup, test_plugins_heap, fixture_teardown);
+	g_test_add("/daemon/plugins/error", Fixture, "error",
+		fixture_setup, test_plugins_heap, fixture_teardown);
+	g_test_add("/daemon/plugins/heap", Fixture, NULL,
+		fixture_setup, test_plugins_heap, fixture_teardown);
+	g_test_add("/daemon/plugins/dir-missing", Fixture, "missing",
+		fixture_setup, test_plugins_bad_dir, fixture_teardown);
+	g_test_add("/daemon/plugins/dir-open", Fixture, "open",
+		fixture_setup, test_plugins_bad_dir, fixture_teardown);
+	g_test_add("/daemon/plugins/bad-value", Fixture, "perhaps",
+		fixture_setup, test_plugins_bad_value, fixture_teardown);
+
+	g_test_add("/daemon/plugins/upgrade", Fixture, GINT_TO_POINTER(100),
+		fixture_setup, test_plugins_upgrade, fixture_teardown);
 	return g_test_run();
 }

@@ -58,7 +58,7 @@ fi
 # are nobody's API.
 names=$(printf '%s\n' "$symbols" | awk '$(NF-1) ~ /^[TDBRUVWi]$/ { print $NF }')
 bad=$(printf '%s\n' "$names" | grep -E \
-	'^(PQ[a-zA-Z]|axis_db_|axis_job_|axis_jobs_|axis_volume_|axis_storage_|axis_library_|axis_probe_|axis_convert_|axis_estimat|axis_profile_|axis_verify_|axis_meta_|axis_discover_|axis_indexer_|axis_download_|axis_import_|axis_identify_|axis_movies_|axis_tv_|axis_requests_|axis_request_|axis_settings_|axis_config_|axis_module_|axis_outbound_|axis_youtube_|axis_arr_|axis_compat_|axis_session_store_|axis_user_|axis_password_|crypto_pwhash|axis_worker_|axis_portal_api_|axis_portal_tokens_|axis_portal_writer_|axis_portal_write_|axis_portal_op_|axis_portal_error_|axis_portal_request_parse$|axis_portal_request_free$|axis_web_)' \
+	'^(PQ[a-zA-Z]|axis_plugin_|axis_fault_guard_|crispy_|axis_db_|axis_job_|axis_jobs_|axis_volume_|axis_storage_|axis_library_|axis_probe_|axis_convert_|axis_estimat|axis_profile_|axis_verify_|axis_meta_|axis_discover_|axis_indexer_|axis_download_|axis_import_|axis_identify_|axis_movies_|axis_tv_|axis_requests_|axis_request_|axis_settings_|axis_config_|axis_module_|axis_outbound_|axis_youtube_|axis_arr_|axis_compat_|axis_session_store_|axis_user_|axis_password_|crypto_pwhash|axis_worker_|axis_portal_api_|axis_portal_tokens_|axis_portal_writer_|axis_portal_write_|axis_portal_op_|axis_portal_error_|axis_portal_request_parse$|axis_portal_request_free$|axis_web_)' \
 	| grep -Ev '^(axis_web_limits_|axis_web_add_security_headers$|axis_web_replace_security_headers$|axis_web_security_header_names$|axis_library_(name|text|utf8|json)_)' \
 	| sort -u)
 if [ -n "$bad" ]; then

@@ -188,6 +188,12 @@ axis_download_conn_get_label(AxisDownloadConn *conn)
 }
 
 void
+axis_download_conn_set_sent(AxisDownloadConn *conn)
+{
+	conn->sent = TRUE;
+}
+
+void
 axis_download_conn_set_list_partial(AxisDownloadConn *conn)
 {
 	conn->list_partial = TRUE;

@@ -801,8 +801,19 @@ pool_acquire(
 	return conn;
 }
 
-AxisDbConn *
-axis_db_pool_acquire(
+/* Connections this thread took and did not give back.  (One given back by
+ * another thread leaves the count off: it is a check for mistakes, not a
+ * record.) */
+static __thread gint held_here;
+
+gboolean
+axis_db_pool_held_here(void)
+{
+	return held_here > 0;
+}
+
+static AxisDbConn *
+acquire(
 	AxisDbPool  *self,
 	GError     **error
 ){
@@ -825,7 +836,25 @@ axis_db_pool_acquire_until(
 ){
 	g_return_val_if_fail(self != NULL, NULL);
 
-	return pool_acquire(self, deadline, deadline, error);
+	{
+		AxisDbConn *conn = pool_acquire(self, deadline, deadline, error);
+
+		if (conn != NULL)
+			held_here++;
+		return conn;
+	}
+}
+
+AxisDbConn *
+axis_db_pool_acquire(
+	AxisDbPool  *self,
+	GError     **error
+){
+	AxisDbConn *conn = acquire(self, error);
+
+	if (conn != NULL)
+		held_here++;
+	return conn;
 }
 
 void
@@ -835,6 +864,9 @@ axis_db_pool_release(
 ){
 	g_autoptr(GError) local = NULL;
 	PGTransactionStatusType status;
+
+	if (conn != NULL && held_here > 0)
+		held_here--;
 
 	g_return_if_fail(self != NULL);
 	g_return_if_fail(conn != NULL);

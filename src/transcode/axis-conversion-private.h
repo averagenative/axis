@@ -7,6 +7,7 @@
 #define AXIS_CONVERSION_PRIVATE_H
 
 #include "transcode/axis-conversion.h"
+#include "plugin/axis-plugin-manager.h"
 
 #include <sys/stat.h>
 
@@ -662,6 +663,14 @@ axis_conversion_work_area(
 	AxisVolumeGuard  *guard,
 	gboolean          make,
 	GError          **error
+);
+
+AxisPluginGuard
+axis_conversion_ask_plugins(
+	AxisConversions          *self,
+	const AxisConversionRow  *row,
+	const gchar              *hook_name,
+	gchar                   **reason
 );
 
 G_END_DECLS

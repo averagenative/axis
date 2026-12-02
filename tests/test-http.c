@@ -1778,7 +1778,8 @@ scan_sources(
 }
 
 /* No media-server or metadata code can POST: only download/ (and the
- * client itself) names the download purpose or the POST function, and
+ * client itself) names the download purpose, only the one file that sends for
+ * plugins names theirs, nobody else names the POST function, and
  * compat/ and meta/ use no session at all. */
 static void
 test_only_download_code_may_post(void)
@@ -1794,10 +1795,16 @@ test_only_download_code_may_post(void)
 		g_autofree gchar *text = read_source(path);
 		gboolean own = g_str_has_prefix(path, "src/download/") || strcmp(path, "src/core/axis-http.c") == 0 ||
 			strcmp(path, "src/core/axis-http.h") == 0;
+		gboolean plugin = strcmp(path, "src/plugin/axis-plugin-host.c") == 0;
+
+		if (strstr(text, "AXIS_HTTP_PURPOSE_PLUGIN") != NULL && !plugin && !g_str_has_prefix(path, "src/core/axis-http."))
+			g_error("%s names the plugins' POST; only src/plugin/axis-plugin-host.c may", path);
+		if (plugin && strstr(text, "AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT") != NULL)
+			g_error("%s sends as a download client", path);
 
 		if (strstr(text, "AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT") != NULL ||
 		    strstr(text, "axis_http_session_post") != NULL) {
-			if (!own)
+			if (!own && !plugin)
 				g_error("%s names the download clients' POST; only src/download/ may", path);
 			named++;
 		}

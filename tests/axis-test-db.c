@@ -93,6 +93,15 @@ build_url(
 		user, password, self->host, self->port, db);
 }
 
+static gchar *template_name;
+
+void
+axis_test_db_set_template(const gchar *name)
+{
+	g_free(template_name);
+	template_name = g_strdup(name);
+}
+
 AxisTestDb *
 axis_test_db_new(void)
 {
@@ -144,7 +153,8 @@ axis_test_db_new(void)
 	self->url = build_url(self, self->name);
 
 	self->admin = connect_or_fail(base);
-	create = g_strdup_printf("CREATE DATABASE %s", self->name);
+	create = g_strdup_printf("CREATE DATABASE %s%s%s", self->name, template_name != NULL ? " TEMPLATE " : "",
+		template_name != NULL ? template_name : "");
 	drop = query(self->admin, create);
 	g_free(drop);
 
@@ -413,7 +423,9 @@ axis_test_log_count(
 	for (i = 0; i < log_records->len; i++) {
 		Record *record = g_ptr_array_index(log_records, i);
 
-		if (record->level == level && g_pattern_spec_match_string(spec, record->message))
+		/* (All levels, asked for as the mask of them.) */
+		if ((level == (GLogLevelFlags)G_LOG_LEVEL_MASK || record->level == level) &&
+		    g_pattern_spec_match_string(spec, record->message))
 			count++;
 	}
 	g_mutex_unlock(&log_lock);

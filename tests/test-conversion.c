@@ -35,6 +35,7 @@
 #include "axis-test-db.h"
 #include "axis-test-jobs.h"
 #include "axis-test-library.h"
+#include "axis-test-plugin.h"
 #include "axis-test-storage.h"
 #include "axis-test-worker.h"
 #include "api/axis-worker-proto.h"
@@ -55,6 +56,8 @@
 #include "transcode/axis-profile-store.h"
 #include "web/axis-password.h"
 #include "web/axis-web-conversions.h"
+
+AXIS_TEST_PLUGIN_MAIN;
 
 #define LONG_WAIT_MS 180000
 
@@ -2454,6 +2457,219 @@ test_gate_kept(Fixture *fx, gconstpointer data)
  * time it is checked, is rejected by check 10 as before.
  */
 static void
+test_plugin_convert(Fixture *fx, gconstpointer data)
+{
+	const gchar *what = data;
+	AxisTestPlugins plugins;
+	g_autoptr(GError) error = NULL;
+	gint64 space_saver;
+	gint64 file;
+	gint64 id = 0;
+	guint number;
+	AxisTestWorker *w;
+
+	SKIP_UNLESS_READY(fx);
+	space_saver = revision_of(fx, "space_saver");
+	file = add_movie(fx, "movie.mkv", &number);
+	prove_on_devices(fx, space_saver);
+	w = start_worker(fx);
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, what);
+	g_assert_false(axis_conversions_request(fx->conv, file, space_saver, AXIS_CONVERSION_REPLACE, TRUE, "root", &id, &error));
+	g_assert_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_REFUSED);
+	g_assert_nonnull(strstr(error->message, "The plugin "));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM conversion"), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM plugin_hold"), ==, strstr(what, "deny") != NULL || strstr(what, "delay") != NULL ?
+		0 : 1);
+	axis_test_plugins_detach(&plugins);
+	/* And by nothing else. */
+	g_clear_error(&error);
+	g_assert_true(axis_conversions_request(fx->conv, file, space_saver, AXIS_CONVERSION_REPLACE, TRUE, "root", &id, &error));
+	g_assert_no_error(error);
+	stop_worker(fx, w);
+}
+
+/* Converted, checked, and about to take the original's place. */
+static void
+test_plugin_replace(Fixture *fx, gconstpointer data)
+{
+	const gchar *what = data;
+	gboolean denies = strstr(what, "deny") != NULL;
+	AxisTestPlugins plugins;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *before = NULL;
+	AxisTestWorker *w;
+	gint64 space_saver;
+	gint64 file;
+	gint64 ino;
+	gint64 id = 0;
+	guint number;
+
+	SKIP_UNLESS_READY(fx);
+	space_saver = revision_of(fx, "space_saver");
+	file = add_movie(fx, "movie.mkv", &number);
+	path = movie_path(fx, number, "mkv");
+	before = axis_test_storage_digest(path);
+	ino = inode_of(path);
+	prove_on_devices(fx, space_saver);
+	w = start_worker(fx);
+	g_assert_true(axis_conversions_request(fx->conv, file, space_saver, AXIS_CONVERSION_REPLACE, TRUE, "root", &id, &error));
+	wait_state(fx, w, id, "verifying");
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, what);
+	if (denies) {
+		g_assert_true(axis_conversions_finish(fx->conv, id, NULL, &error));
+		assert_state(fx, id, "rejected");
+	} else {
+		g_assert_false(axis_conversions_finish(fx->conv, id, NULL, &error));
+		g_assert_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_BUSY);
+		assert_state(fx, id, "verifying");
+	}
+	{
+		g_autofree gchar *after = axis_test_storage_digest(path);
+
+		g_assert_cmpstr(after, ==, before);
+		g_assert_cmpint(inode_of(path), ==, ino);
+	}
+	if (!denies) {
+		sql(fx, "UPDATE plugin_hold SET released_at = now()");
+		finish_ok(fx, id);
+		assert_state(fx, id, "done");
+	}
+	axis_test_plugins_detach(&plugins);
+}
+
+static AxisTestPlugins *stop_plugins;
+
+static void
+deny_at_stop(Fixture *fx)
+{
+	axis_test_plugins_do(stop_plugins, "replace.before=deny");
+}
+
+static void
+fault_at_stop(Fixture *fx)
+{
+	axis_test_plugins_do(stop_plugins, "replace.before=segv");
+}
+
+/* The checks take hours: what a plugin says when they are over counts. */
+static void
+test_plugin_after_checks(Fixture *fx, gconstpointer data)
+{
+	gboolean faults = g_str_equal(data, "segv");
+	AxisTestPlugins plugins;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+	AxisTestWorker *w;
+	gint64 space_saver;
+	gint64 file;
+	gint64 ino;
+	gint64 id = 0;
+	guint number;
+
+	SKIP_UNLESS_READY(fx);
+	space_saver = revision_of(fx, "space_saver");
+	file = add_movie(fx, "movie.mkv", &number);
+	path = movie_path(fx, number, "mkv");
+	ino = inode_of(path);
+	prove_on_devices(fx, space_saver);
+	w = start_worker(fx);
+	g_assert_true(axis_conversions_request(fx->conv, file, space_saver, AXIS_CONVERSION_REPLACE, TRUE, "root", &id, &error));
+	wait_state(fx, w, id, "verifying");
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, "");
+	stop_plugins = &plugins;
+	fx->stop_at = "settle";
+	fx->stop_how = AXIS_CONVERSION_HOOK_CONTINUE;
+	fx->at_stop = faults ? fault_at_stop : deny_at_stop;
+	if (faults) {
+		g_assert_false(axis_conversions_finish(fx->conv, id, NULL, &error));
+		g_assert_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_BUSY);
+		assert_state(fx, id, "verifying");
+	} else {
+		g_assert_true(axis_conversions_finish(fx->conv, id, NULL, &error));
+		assert_state(fx, id, "rejected");
+	}
+	g_assert_cmpint(inode_of(path), ==, ino);
+	fx->stop_at = NULL;
+	fx->at_stop = NULL;
+	if (faults) {
+		axis_test_plugins_do(&plugins, "");
+		finish_ok(fx, id);
+		assert_state(fx, id, "done");
+	}
+	axis_test_plugins_detach(&plugins);
+	stop_worker(fx, w);
+}
+
+/* The original has been replaced, and its time in the recycle folder is
+ * over: at once, and again at each tidying. */
+static void
+test_plugin_purge(Fixture *fx, gconstpointer data)
+{
+	AxisTestPlugins plugins;
+	AxisConversionTidyReport report;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *recycle = g_build_filename(fx->disk, AXIS_VOLUME_RECYCLE_DIR, NULL);
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *kept = NULL;
+	AxisTestWorker *w;
+	gint64 space_saver;
+	gint64 file;
+	gint64 id = 0;
+	guint number;
+
+	SKIP_UNLESS_READY(fx);
+	space_saver = revision_of(fx, "space_saver");
+	file = add_movie(fx, "movie.mkv", &number);
+	path = movie_path(fx, number, "mkv");
+	before = axis_test_storage_digest(path);
+	prove_on_devices(fx, space_saver);
+	w = start_worker(fx);
+	g_assert_true(axis_conversions_request(fx->conv, file, space_saver, AXIS_CONVERSION_REPLACE, TRUE, "root", &id, &error));
+	wait_state(fx, w, id, "verifying");
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, data);
+	finish_ok(fx, id);
+	assert_state(fx, id, "done");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM conversion WHERE recycle_state = 'kept'"), ==, 1);
+	sql(fx, "UPDATE conversion SET recycle_remove_after = now() - interval '1 minute' WHERE recycle_state = 'kept'");
+	g_assert_true(axis_conversions_tidy(fx->conv, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM conversion WHERE recycle_state = 'kept'"), ==, 1);
+	g_assert_cmpuint(count_files(recycle), ==, 1);
+	{
+		g_autofree gchar *rel = axis_test_db_query(fx->t->db,
+			"SELECT recycle_path FROM conversion WHERE recycle_state = 'kept'");
+
+		kept = g_build_filename(fx->disk, rel, NULL);
+	}
+	{
+		g_autofree gchar *after = axis_test_storage_digest(kept);
+
+		g_assert_cmpstr(after, ==, before);
+	}
+	if (strstr(data, "segv") != NULL) {
+		/* Each of five hundred more has its turn at one tidying: none is
+		 * behind the others. */
+		sql(fx, "INSERT INTO conversion OVERRIDING SYSTEM VALUE SELECT (jsonb_populate_record(c, jsonb_build_object('id',"
+			" c.id + 1000 + n, 'job_id', NULL, 'finish_job_id', NULL))).* FROM conversion c, generate_series(1, 500) n"
+			" WHERE c.recycle_state = 'kept'");
+		g_assert_true(axis_conversions_tidy(fx->conv, &report, &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(n(fx, "SELECT count(*) FROM plugin_hold WHERE hook = 'purge.before'"), ==, 501);
+		sql(fx, "DELETE FROM conversion WHERE id > 1000");
+	}
+	axis_test_plugins_detach(&plugins);
+	g_assert_true(axis_conversions_tidy(fx->conv, &report, &error));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM conversion WHERE recycle_state = 'kept'"), ==, 0);
+	g_assert_cmpuint(count_files(recycle), ==, 0);
+	stop_worker(fx, w);
+}
+
+static void case_after_deny(Fixture *fx, gconstpointer data) { test_plugin_after_checks(fx, "deny"); }
+static void case_after_fault(Fixture *fx, gconstpointer data) { test_plugin_after_checks(fx, "segv"); }
+
+static void
 test_replace_kept_by_choice(Fixture *fx, gconstpointer data)
 {
 	static const gchar *const kept_text = "Kept by hand: Axis does not replace this file.";
@@ -2832,6 +3048,111 @@ stop_and_recover(
 	left = listing(work);
 	g_assert_cmpstr(left, ==, "");
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM conversion WHERE recycle_state = 'kept'"), ==, 0);
+}
+
+/* Stopped at a step, and taken up when the file is protected: the original is
+ * the same file while it was not replaced yet, and what can be undone is. */
+static void
+stop_and_protect(Fixture *fx, const gchar *slug, const gchar *step, const gchar *extension, const gchar *what)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *original = NULL;
+	g_autofree gchar *final = NULL;
+	g_autofree gchar *checksum = NULL;
+	AxisTestPlugins plugins;
+	AxisWorkerJob *job = NULL;
+	gint64 src;
+	gint64 id;
+	guint number;
+	gboolean whole;
+	gboolean beside;
+
+	g_test_message("protected (%s) after %s at %s", what, slug, step);
+	id = requested_and_claimed(fx, "movie.mkv", slug, AXIS_CONVERSION_REPLACE, &number, &job);
+	original = movie_path(fx, number, "mkv");
+	final = movie_path(fx, number, extension);
+	checksum = file_checksum(original);
+	encode_and_report(fx, job, NULL);
+	axis_worker_job_free(job);
+	g_string_truncate(fx->steps, 0);
+	fx->stop_at = step;
+	fx->stop_how = AXIS_CONVERSION_HOOK_CRASH;
+	g_assert_false(finish(fx, id, &error));
+	g_clear_error(&error);
+	g_assert_null(fx->stop_at);
+	src = axis_test_library_n(fx->t, "SELECT src_inode FROM conversion WHERE id = %" G_GINT64_FORMAT, id);
+	whole = exists(original) && inode_of(original) == src;
+	beside = whole && strcmp(original, final) != 0 && exists(final);
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, what);
+	if (strstr(what, "segv") != NULL && whole) {
+		g_assert_false(finish(fx, id, &error));
+		g_assert_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_BUSY);
+		g_clear_error(&error);
+	} else {
+		g_assert_true(finish(fx, id, &error));
+		g_assert_no_error(error);
+		if (whole && !beside)
+			assert_state(fx, id, "rejected");
+	}
+	if (whole) {
+		g_autofree gchar *now = file_checksum(original);
+
+		g_assert_cmpstr(now, ==, checksum);
+		g_assert_cmpint(inode_of(original), ==, src);
+	}
+	/* Let go, what was held is finished. */
+	if (strstr(what, "segv") != NULL && whole) {
+		axis_test_plugins_do(&plugins, "");
+		finish_ok(fx, id);
+		assert_state(fx, id, "done");
+	}
+	axis_test_plugins_detach(&plugins);
+}
+
+static void
+test_plugin_recover(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const same[] = { "adopt", "adopt-done", "link", "link-done", "swap", "swap-done", "unlink", NULL };
+	static const gchar *const other[] = { "adopt", "adopt-done", "publish", "publish-done", "retire", "retire-done", NULL };
+	guint i;
+
+	SKIP_UNLESS_READY(fx);
+	do_register(fx);
+	prove_on_devices(fx, revision_of(fx, "space_saver"));
+	prove_on_devices(fx, revision_of(fx, "max_compat"));
+	for (i = 0; same[i] != NULL; i++) {
+		stop_and_protect(fx, "space_saver", same[i], "mkv", "replace.before=deny");
+		stop_and_protect(fx, "space_saver", same[i], "mkv", "replace.before=segv");
+	}
+	for (i = 0; other[i] != NULL; i++) {
+		stop_and_protect(fx, "max_compat", other[i], "mp4", "replace.before=deny");
+		stop_and_protect(fx, "max_compat", other[i], "mp4", "replace.before=segv");
+	}
+}
+
+/* What Axis itself would not convert, no plugin is asked about, and nothing of
+ * it is held. */
+static void
+test_plugin_after_gates(Fixture *fx, gconstpointer data)
+{
+	AxisTestPlugins plugins;
+	g_autoptr(GError) error = NULL;
+	gint64 space_saver;
+	gint64 file;
+	gint64 id = 0;
+	guint number;
+
+	SKIP_UNLESS_READY(fx);
+	do_register(fx);
+	space_saver = revision_of(fx, "space_saver");
+	file = add_movie(fx, "movie.mkv", &number);
+	/* Not proved on this machine: a gate refuses it. */
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, "convert.before=segv");
+	g_assert_false(axis_conversions_request(fx->conv, file, space_saver, AXIS_CONVERSION_REPLACE, TRUE, "root", &id, &error));
+	g_assert_null(strstr(error->message, "plugin"));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM plugin_hold"), ==, 0);
+	g_assert_cmpint(axis_test_plugins_state(&plugins, "test-plain"), ==, AXIS_PLUGIN_ACTIVE);
+	axis_test_plugins_detach(&plugins);
 }
 
 /* Spec: a daemon that stops before or after any step of a replacement that
@@ -6850,6 +7171,25 @@ test_lock_order(Fixture *fx, gconstpointer data)
 #define ADD_LEASE(name, func, lease_ms) g_test_add("/conversion/" name, Fixture, GUINT_TO_POINTER(lease_ms), \
 	fixture_setup, func, fixture_teardown)
 
+/* What the plugin does is not the case's data: the fixture reads that as a
+ * number of its own. */
+#define PLUGIN_CASE(name, func, what) \
+	static void \
+	name(Fixture *fx, gconstpointer data) \
+	{ \
+		(void)data; \
+		func(fx, what); \
+	}
+
+PLUGIN_CASE(case_convert_deny, test_plugin_convert, "convert.before=deny")
+PLUGIN_CASE(case_convert_delay, test_plugin_convert, "convert.before=delay")
+PLUGIN_CASE(case_convert_fault, test_plugin_convert, "convert.before=segv")
+PLUGIN_CASE(case_convert_hang, test_plugin_convert, "convert.before=hang")
+PLUGIN_CASE(case_purge_deny, test_plugin_purge, "purge.before=deny")
+PLUGIN_CASE(case_purge_fault, test_plugin_purge, "purge.before=segv")
+PLUGIN_CASE(case_replace_deny, test_plugin_replace, "replace.before=deny")
+PLUGIN_CASE(case_replace_fault, test_plugin_replace, "replace.before=segv")
+
 int
 main(int argc, char **argv)
 {
@@ -6877,6 +7217,18 @@ main(int argc, char **argv)
 	ADD("lock-order", test_lock_order);
 	ADD("gate-kept", test_gate_kept);
 	ADD("gate-verdict-accepted", test_gate_verdict_accepted);
+	g_test_add("/conversion/plugin/convert/deny", Fixture, NULL, fixture_setup, case_convert_deny, fixture_teardown);
+	g_test_add("/conversion/plugin/convert/delay", Fixture, NULL, fixture_setup, case_convert_delay, fixture_teardown);
+	g_test_add("/conversion/plugin/convert/fault", Fixture, NULL, fixture_setup, case_convert_fault, fixture_teardown);
+	g_test_add("/conversion/plugin/convert/hang", Fixture, NULL, fixture_setup, case_convert_hang, fixture_teardown);
+	g_test_add("/conversion/plugin/purge/deny", Fixture, NULL, fixture_setup, case_purge_deny, fixture_teardown);
+	g_test_add("/conversion/plugin/purge/fault", Fixture, NULL, fixture_setup, case_purge_fault, fixture_teardown);
+	g_test_add("/conversion/plugin/replace/deny", Fixture, NULL, fixture_setup, case_replace_deny, fixture_teardown);
+	g_test_add("/conversion/plugin/replace/fault", Fixture, NULL, fixture_setup, case_replace_fault, fixture_teardown);
+	g_test_add("/conversion/plugin/recover", Fixture, NULL, fixture_setup, test_plugin_recover, fixture_teardown);
+	g_test_add("/conversion/plugin/after-gates", Fixture, NULL, fixture_setup, test_plugin_after_gates, fixture_teardown);
+	g_test_add("/conversion/plugin/after-checks/deny", Fixture, NULL, fixture_setup, case_after_deny, fixture_teardown);
+	g_test_add("/conversion/plugin/after-checks/fault", Fixture, NULL, fixture_setup, case_after_fault, fixture_teardown);
 	ADD("replace-kept-by-choice", test_replace_kept_by_choice);
 	ADD("gates-at-claim", test_gates_at_claim);
 	ADD("recover-same-name", test_recover_same_name);

@@ -33,6 +33,8 @@ struct _AxisConfig
 	guint         jobs_grace_period;
 	gchar        *jobs_concurrency;	/* normalised "queue:n,queue:n", or NULL */
 	guint         worker_lease;
+	gboolean      plugins_enabled;
+	gchar        *plugins_dir;	/* "": none; else absolute, normalised */
 	gchar        *data_dir;		/* absolute, normalised */
 	gchar        *admin_username;	/* as given; checked when it is used */
 	gchar        *admin_password;	/* secret */
@@ -91,6 +93,8 @@ static gboolean set_concurrency(AxisConfig *cfg, const gchar *value, const gchar
 static gboolean set_grace_period(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_worker_lease(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_data_dir(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
+static gboolean set_plugins_enabled(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
+static gboolean set_plugins_dir(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_database_wait(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_statement_timeout(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_lock_timeout(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
@@ -139,6 +143,8 @@ static const Setting settings[] = {
 	{ "jobs",     "grace_period", "AXIS_JOBS_GRACE_PERIOD",  set_grace_period, FALSE, FALSE },
 	{ "workers",  "lease",        "AXIS_WORKER_LEASE",       set_worker_lease, FALSE, FALSE },
 	{ "data",     "dir",          "AXIS_DATA_DIR",           set_data_dir,     FALSE, FALSE },
+	{ "plugins",  "enabled",      "AXIS_PLUGINS_ENABLED",    set_plugins_enabled, FALSE, FALSE },
+	{ "plugins",  "dir",          "AXIS_PLUGINS_DIR",        set_plugins_dir,  FALSE, FALSE },
 	{ "setup",    "admin_username", "AXIS_ADMIN_USERNAME",   set_admin_username, FALSE, FALSE },
 	{ "setup",    "admin_password", "AXIS_ADMIN_PASSWORD",   set_admin_password, TRUE, FALSE },
 	{ "metrics",  "token",        "AXIS_METRICS_TOKEN",      set_metrics_token, TRUE, FALSE },
@@ -181,6 +187,7 @@ axis_config_new(void)
 	self->jobs_concurrency = NULL;
 	self->worker_lease = AXIS_CONFIG_DEFAULT_WORKER_LEASE;
 	self->data_dir = g_strdup(AXIS_CONFIG_DEFAULT_DATA_DIR);
+	self->plugins_dir = g_strdup("");
 	self->outbound_bind = g_strdup("");
 	self->outbound_scope = AXIS_OUTBOUND_SCOPE_INTERNET;
 	self->head_timeout = AXIS_CONFIG_DEFAULT_HEAD_TIMEOUT;
@@ -203,6 +210,7 @@ config_clear(AxisConfig *self)
 	secret_free(self->database_url);
 	g_free(self->jobs_concurrency);
 	g_free(self->data_dir);
+	g_free(self->plugins_dir);
 	g_free(self->admin_username);
 	secret_free(self->admin_password);
 	secret_free(self->metrics_token);
@@ -240,6 +248,7 @@ config_copy(const AxisConfig *self)
 	copy->database_url = g_strdup(self->database_url);
 	copy->jobs_concurrency = g_strdup(self->jobs_concurrency);
 	copy->data_dir = g_strdup(self->data_dir);
+	copy->plugins_dir = g_strdup(self->plugins_dir);
 	copy->admin_username = g_strdup(self->admin_username);
 	copy->admin_password = g_strdup(self->admin_password);
 	copy->metrics_token = g_strdup(self->metrics_token);
@@ -748,6 +757,43 @@ set_data_dir(
 
 	g_free(cfg->data_dir);
 	cfg->data_dir = g_steal_pointer(&normalised);
+	return TRUE;
+}
+
+/* "true" or "false", and nothing that merely looks like one of them. */
+static gboolean
+set_plugins_enabled(
+	AxisConfig  *cfg,
+	const gchar *value,
+	const gchar *label,
+	GError     **error
+){
+	if (g_strcmp0(value, "true") != 0 && g_strcmp0(value, "false") != 0) {
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG, "%s: expected true or false", label);
+		return FALSE;
+	}
+	cfg->plugins_enabled = strcmp(value, "true") == 0;
+	return TRUE;
+}
+
+/* Empty, or an absolute path as the data directory's is. */
+static gboolean
+set_plugins_dir(
+	AxisConfig  *cfg,
+	const gchar *value,
+	const gchar *label,
+	GError     **error
+){
+	g_autofree gchar *normalised = NULL;
+	const gchar *problem = NULL;
+
+	if (value == NULL || (*value != '\0' && !axis_storage_path_normalize(value, TRUE, &normalised, &problem))) {
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG, "%s: the plugin folder %s (expected an absolute path such as "
+			"/etc/axis/plugins, or nothing)", label, problem != NULL ? problem : "is not a path");
+		return FALSE;
+	}
+	g_free(cfg->plugins_dir);
+	cfg->plugins_dir = normalised != NULL ? g_steal_pointer(&normalised) : g_strdup("");
 	return TRUE;
 }
 
@@ -1757,6 +1803,20 @@ axis_config_get_data_dir(AxisConfig *self)
 {
 	g_return_val_if_fail(self != NULL, NULL);
 	return self->data_dir;
+}
+
+gboolean
+axis_config_get_plugins_enabled(AxisConfig *self)
+{
+	g_return_val_if_fail(self != NULL, FALSE);
+	return self->plugins_enabled;
+}
+
+const gchar *
+axis_config_get_plugins_dir(AxisConfig *self)
+{
+	g_return_val_if_fail(self != NULL, NULL);
+	return self->plugins_dir;
 }
 
 gchar **

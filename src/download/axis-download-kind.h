@@ -191,6 +191,12 @@ axis_download_conn_get_label(AxisDownloadConn *conn);
 void
 axis_download_conn_set_list_partial(AxisDownloadConn *conn);
 
+/* A kind that reaches its client by other means than this connection (a
+ * plugin's) says, by this, that what follows may reach it: a failure from here
+ * on does not prove that nothing was sent. */
+void
+axis_download_conn_set_sent(AxisDownloadConn *conn);
+
 /* Axis's category (or label) at the client, as configured: what a torrent of
  * Axis's carries there.  A removal acts only on a torrent that still carries
  * it (%AXIS_DOWNLOAD_ERROR_NOT_OURS otherwise). */

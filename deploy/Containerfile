@@ -20,7 +20,7 @@
 #            checks it; nothing else of this stage reaches the image
 #   runtime  the image: run-time libraries, ffmpeg, axisd and axis-worker,
 #            and yt-dlp with the Python and Node.js it needs; nothing else.
-#            This is the last stage, so it is what a plain build produces.
+#            The last stage is this one, so it is what a plain build produces.
 #            axisd is the entrypoint; the same image runs a worker with
 #            `--entrypoint /usr/bin/axis-worker` and the request portal with
 #            `--entrypoint /usr/bin/axis-portal` (see deploy/README.md).
@@ -28,6 +28,11 @@
 #            published and kept current, and the portal's container is
 #            bounded by how it is run (read-only, no capability, no new
 #            privileges, no volume), not by what its file system leaves out.
+#   runtime-plugins
+#            runtime with a C compiler, so that a plugin's source in the
+#            plugins folder is compiled by Axis (docs/28-write-a-plugin.md):
+#            `make container-plugins`.  Not published, and not for an Axis
+#            that other people can reach.
 #
 # The network access is to this base image, to Debian's package archive,
 # and, in the ytdlp stage alone, to yt-dlp's own release location on GitHub.
@@ -216,6 +221,9 @@ COPY --from=build /stage/usr/bin/axisd /usr/bin/axisd
 COPY --from=build /stage/usr/bin/axis-worker /usr/bin/axis-worker
 COPY --from=build /stage/usr/share/axis/axis.conf.example /usr/share/axis/axis.conf.example
 COPY --from=build /stage/usr/share/axis/axis-worker.conf.example /usr/share/axis/axis-worker.conf.example
+# Axis's own plugins.  Each is off until an administrator switches it on, and
+# none can be while AXIS_PLUGINS_ENABLED is unset.
+COPY --from=build /stage/usr/lib/axis/plugins /usr/lib/axis/plugins
 # axis-portal, the request portal (add-request-portal): the same image with
 # another entrypoint, as the worker is.  It is linked with nothing of the
 # database, needs none of the variables set below and no volume, and writes
@@ -270,3 +278,26 @@ STOPSIGNAL SIGTERM
 # script declare it, so that it works whatever image format is built.
 # Kubernetes probes /livez and /readyz instead.
 ENTRYPOINT ["/usr/bin/axisd"]
+
+
+# The compiler, and what a plugin may be compiled against
+# (src/plugin/axis-plugin-compile.c: /usr/bin/gcc and /usr/bin/pkg-config, the
+# packages of axis-plugin-text.c).
+FROM runtime AS runtime-plugins
+
+USER 0:0
+RUN apt-get update \
+	&& apt-get install -y --no-install-recommends \
+		gcc \
+		libc6-dev \
+		libglib2.0-dev \
+		libjson-glib-dev \
+		libsoup-3.0-dev \
+		pkg-config \
+	&& rm -rf /var/lib/apt/lists/*
+COPY --from=build /stage/usr/include/axis /usr/include/axis
+USER 1000:1000
+
+
+# The last stage, and so the image: runtime, with nothing added.
+FROM runtime

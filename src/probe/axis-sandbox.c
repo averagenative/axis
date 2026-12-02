@@ -863,7 +863,7 @@ sockets_of(
 	AxisSandboxProfile profile,
 	gboolean           devices
 ){
-	if (profile == AXIS_SANDBOX_YOUTUBE)
+	if (profile == AXIS_SANDBOX_YOUTUBE || profile == AXIS_SANDBOX_SCRIPT)
 		return SOCKETS_NETWORK;
 	if (profile == AXIS_SANDBOX_CONVERT && devices)
 		return SOCKETS_GPU;
@@ -1805,11 +1805,12 @@ build_ruleset(
 		attr.handled_access_fs |= LL_FS_IOCTL_DEV;
 	if ((layers & AXIS_SANDBOX_LAYER_UNIX_SOCKETS) != 0)
 		attr.handled_access_fs |= LL_FS_RESOLVE_UNIX;
-	if ((layers & AXIS_SANDBOX_LAYER_TCP) != 0) {
+	/* A script may connect to any port: its ports are not ruled. */
+	if ((layers & AXIS_SANDBOX_LAYER_TCP) != 0 && spec->profile != AXIS_SANDBOX_SCRIPT) {
 		attr.handled_access_net |= LL_NET_BIND_TCP | LL_NET_CONNECT_TCP;
 		size = 2 * sizeof(guint64);
 	}
-	if ((layers & AXIS_SANDBOX_LAYER_UDP) != 0) {
+	if ((layers & AXIS_SANDBOX_LAYER_UDP) != 0 && spec->profile != AXIS_SANDBOX_SCRIPT) {
 		attr.handled_access_net |= LL_NET_BIND_UDP | LL_NET_CONNECT_SEND_UDP;
 		size = 2 * sizeof(guint64);
 	}
@@ -1855,7 +1856,7 @@ build_ruleset(
 			goto failed;
 	}
 
-	writes = spec->profile == AXIS_SANDBOX_CONVERT || spec->profile == AXIS_SANDBOX_YOUTUBE;
+	writes = spec->profile != AXIS_SANDBOX_PROBE;
 	if (writes && working_directory != NULL && strcmp(working_directory, "/") != 0 &&
 	    !allow_path(&r, working_directory, READ_WRITE, TRUE))
 		goto failed;
@@ -1871,6 +1872,16 @@ build_ruleset(
 			(void)allow_path(&r, driver_files[i], READ_ONLY, FALSE);
 		allow_named(&r, "/sys/module", "nvidia", READ_ONLY);
 		allow_gpu_devices(&r);
+	}
+
+	if (spec->profile == AXIS_SANDBOX_SCRIPT) {
+		for (i = 0; i < G_N_ELEMENTS(network_files); i++)
+			(void)allow_path(&r, network_files[i], READ_ONLY, FALSE);
+		/* What it starts (curl, jq, its own children) has /proc entries
+		 * of its own; what another process keeps there stays behind
+		 * Landlock's rule, as for yt-dlp. */
+		(void)allow_path(&r, "/proc", READ_ONLY, FALSE);
+		(void)allow_path(&r, "/dev/tty", LL_FS_READ_FILE | LL_FS_WRITE_FILE, FALSE);
 	}
 
 	if (spec->profile == AXIS_SANDBOX_YOUTUBE) {
@@ -1934,7 +1945,7 @@ axis_sandbox_run_prepare(
 	guint                  n_given,
 	gchar                **refusal
 ){
-	static const AxisSandboxSpec none = { AXIS_SANDBOX_PROBE, NULL, NULL, NULL, FALSE, { 0 }, 0 };
+	static const AxisSandboxSpec none = { AXIS_SANDBOX_PROBE, NULL, NULL, NULL, FALSE, { 0 }, 0, FALSE };
 	AxisSandboxMode m = axis_sandbox_get_mode();
 	AxisSandboxSupport s;
 	AxisSandboxRun *run;
@@ -1945,6 +1956,9 @@ axis_sandbox_run_prepare(
 
 	*refusal = NULL;
 	if (m == AXIS_SANDBOX_OFF)
+		return NULL;
+	/* An administrator's choice for that script, never a default. */
+	if (spec != NULL && spec->unconfined && spec->profile == AXIS_SANDBOX_SCRIPT)
 		return NULL;
 	if (spec == NULL)
 		spec = &none;

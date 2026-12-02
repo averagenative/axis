@@ -353,7 +353,7 @@ test_applies(void)
 	AxisOutboundTarget on = target_of("tun0");
 	static const AxisOutboundTraffic internet[] = {
 		AXIS_OUTBOUND_TRAFFIC_UNNAMED, AXIS_OUTBOUND_TRAFFIC_INDEXER, AXIS_OUTBOUND_TRAFFIC_METADATA,
-		AXIS_OUTBOUND_TRAFFIC_DEFINITIONS
+		AXIS_OUTBOUND_TRAFFIC_DEFINITIONS, AXIS_OUTBOUND_TRAFFIC_PLUGIN
 	};
 	static const AxisOutboundTraffic local[] = {
 		AXIS_OUTBOUND_TRAFFIC_DOWNLOAD_CLIENT, AXIS_OUTBOUND_TRAFFIC_MEDIA_SERVER, AXIS_OUTBOUND_TRAFFIC_ARR
@@ -666,9 +666,9 @@ test_sources(void)
 		}
 	}
 	/* Indexers, metadata, download clients, the media servers' reads,
-	 * Jellyfin's rescan, the reading of a Radarr or Sonarr, and the fetch of
-	 * indexer definitions from Jackett's repository. */
-	g_assert_cmpuint(configs, ==, 7);
+	 * Jellyfin's rescan, the reading of a Radarr or Sonarr, the fetch of
+	 * indexer definitions from Jackett's repository, and what plugins send. */
+	g_assert_cmpuint(configs, ==, 8);
 }
 
 /* ── In a private network namespace ─────────────────────────────── */

@@ -154,6 +154,11 @@ axis_db_pool_acquire(
  * replaced on a later acquire.  Releasing a connection twice, or one the
  * calling thread does not hold, logs a critical and does nothing.
  */
+/* Whether the calling thread holds a connection of any pool: for a check that
+ * what must not be called then is not. */
+gboolean
+axis_db_pool_held_here(void);
+
 void
 axis_db_pool_release(
 	AxisDbPool *self,

@@ -525,7 +525,8 @@ axis_http_post_login(
 typedef enum
 {
 	AXIS_HTTP_PURPOSE_READ = 0,
-	AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT
+	AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT,
+	AXIS_HTTP_PURPOSE_PLUGIN	/* what a plugin sends (plugin/axis-plugin-host.c alone): GET, and POST to its own origin */
 } AxisHttpPurpose;
 
 typedef struct _AxisHttpSession AxisHttpSession;

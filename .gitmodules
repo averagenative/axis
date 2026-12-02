@@ -1,3 +1,6 @@
 [submodule "deps/htmx-glib"]
 	path = deps/htmx-glib
 	url = https://git.podbielniak.com/zachpodbielniak/htmx-glib.git
+[submodule "deps/crispy"]
+	path = deps/crispy
+	url = https://git.podbielniak.com/zachpodbielniak/crispy.git

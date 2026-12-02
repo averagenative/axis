@@ -4975,6 +4975,15 @@ a.folder-mark:hover {
 	opacity: 1;
 }
 
+/* System's row, the longest: a little wider than the narrowest window the
+ * wide layout is for.  It scrolls by itself, and the page does not. */
+@media (max-width: 82rem) {
+	.page-nav .bar {
+		overflow-x: auto;
+		scrollbar-width: thin;
+	}
+}
+
 /* ── Narrow widths ──────────────────────────────────────────── */
 
 /*

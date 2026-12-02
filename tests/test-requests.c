@@ -18,9 +18,12 @@
 #include "axis-test-case.h"
 #include "axis-test-db.h"
 #include "axis-test-jobs.h"
+#include "axis-test-plugin.h"
 #include "axis-test-requests.h"
 #include "requests/axis-requests-private.h"
 #include "web/axis-user-store.h"
+
+AXIS_TEST_PLUGIN_MAIN;
 
 typedef struct
 {
@@ -887,6 +890,64 @@ test_new_account_switches(Fixture *fx, gconstpointer data)
 
 /* Scenario: Too many seasons for automatic approval; and a series within
  * the cap is approved automatically, with its seasons monitored. */
+static void
+test_plugin(Fixture *fx, gconstpointer data)
+{
+	const gchar *what = data;
+	gint64 orchard = film(fx, AXIS_TEST_REQUESTS_ORCHARD);
+	g_autoptr(GError) error = NULL;
+	AxisTestPlugins plugins;
+	AxisRequestMade made;
+	gboolean ok;
+	gboolean approves;
+
+	axis_test_requests_set_defaults(fx->r);
+	set_person(fx, fx->r->robin, FALSE, FALSE, -1, -1);
+
+	/* Only an approval approves, and only while the setting lets plugins
+	 * approve ("approve-on"); a yes is no opinion. */
+	if (g_str_has_suffix(what, "-on")) {
+		g_assert_true(axis_settings_set(fx->r->settings, AXIS_REQUESTS_SETTING_PLUGINS_APPROVE, "true", &error));
+		g_assert_no_error(error);
+	}
+	approves = g_str_has_suffix(what, "approve-on");
+	axis_test_plugins_attach(&plugins, fx->r->t->db, fx->r->t->pool, strcmp(what, "approve-on") == 0 ?
+		"request.decide=approve" : strcmp(what, "allow-on") == 0 ? "request.decide=allow" : what);
+	ok = ask_movie(fx, fx->r->robin, orchard, &made, &error);
+	if (strstr(what, "deny") != NULL) {
+		g_assert_false(ok);
+		g_assert_error(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_INVALID);
+		g_assert_cmpint(N("SELECT count(*) FROM request"), ==, 0);
+	} else {
+		g_assert_no_error(error);
+		/* An allowed approval approves; a yes, nothing said, an approval
+		 * that is not let, or a plugin that fails, leaves it to a person. */
+		g_assert_cmpint(made.decision, ==, approves ? AXIS_REQUEST_APPROVED : AXIS_REQUEST_WAITING);
+		g_assert_cmpint(N("SELECT count(*) FROM movie"), ==, approves ? 1 : 0);
+	}
+	axis_request_made_clear(&made);
+	axis_test_plugins_detach(&plugins);
+}
+
+/* What a plugin approves still keeps to the person's limit. */
+static void
+test_plugin_quota(Fixture *fx, gconstpointer data)
+{
+	gint64 orchard = film(fx, AXIS_TEST_REQUESTS_ORCHARD);
+	g_autoptr(GError) error = NULL;
+	AxisTestPlugins plugins;
+	AxisRequestMade made;
+
+	axis_test_requests_set_defaults(fx->r);
+	set_person(fx, fx->r->robin, FALSE, FALSE, 0, 0);
+	g_assert_true(axis_settings_set(fx->r->settings, AXIS_REQUESTS_SETTING_PLUGINS_APPROVE, "true", &error));
+	axis_test_plugins_attach(&plugins, fx->r->t->db, fx->r->t->pool, "request.decide=approve");
+	g_assert_false(ask_movie(fx, fx->r->robin, orchard, &made, &error));
+	g_assert_error(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_QUOTA);
+	axis_request_made_clear(&made);
+	axis_test_plugins_detach(&plugins);
+}
+
 static void
 test_auto_seasons(Fixture *fx, gconstpointer data)
 {
@@ -2746,6 +2807,15 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/requests/decide/stopped-before-placing", Fixture, NULL, test_stopped_before_placing);
 	AXIS_TEST_ADD_DB_CASE("/requests/auto/movie", Fixture, NULL, test_auto);
 	AXIS_TEST_ADD_DB_CASE("/requests/auto/new-account-switches", Fixture, NULL, test_new_account_switches);
+	AXIS_TEST_ADD_DB_CASE("/requests/plugin/allow", Fixture, "request.decide=allow", test_plugin);
+	AXIS_TEST_ADD_DB_CASE("/requests/plugin/approve-not-let", Fixture, "request.decide=approve", test_plugin);
+	AXIS_TEST_ADD_DB_CASE("/requests/plugin/approve-on", Fixture, "approve-on", test_plugin);
+	AXIS_TEST_ADD_DB_CASE("/requests/plugin/allow-on", Fixture, "allow-on", test_plugin);
+	AXIS_TEST_ADD_DB_CASE("/requests/plugin/deny", Fixture, "request.decide=deny", test_plugin);
+	AXIS_TEST_ADD_DB_CASE("/requests/plugin/nothing", Fixture, "", test_plugin);
+	AXIS_TEST_ADD_DB_CASE("/requests/plugin/fault", Fixture, "request.decide=segv", test_plugin);
+	AXIS_TEST_ADD_DB_CASE("/requests/plugin/hang", Fixture, "request.decide=hang", test_plugin);
+	AXIS_TEST_ADD_DB_CASE("/requests/plugin/quota", Fixture, NULL, test_plugin_quota);
 	AXIS_TEST_ADD_DB_CASE("/requests/auto/too-many-seasons", Fixture, NULL, test_auto_seasons);
 	AXIS_TEST_ADD_DB_CASE("/requests/auto/defaults-gone", Fixture, NULL, test_auto_defaults_gone);
 	AXIS_TEST_ADD_DB_CASE("/requests/quota/limit-reached", Fixture, NULL, test_quota_movies);

@@ -41,7 +41,9 @@ namespace of their own, so that the pages show the disks at `/media/disk1`,
 `/media/disk2` and `/media/disk3`, an empty mount point at `/media/disk4`
 for the **Add a disk** page, and a reverse proxy named `traefik` that
 resolves. Nothing outside that namespace sees these. Without it the demo runs
-as before, and its pages show scratch paths.
+as before, and its pages show scratch paths. The images of plugins are taken
+without it: inside it, the folders on the way to a plugin belong to nobody,
+and Axis reads no plugin from such a place.
 
 To look at every page of the demo, not only the guide's, run
 `tests/tools/axis-demo-shots.sh OUTDIR [full|empty|setup]`: it captures
@@ -78,6 +80,9 @@ header, one card by its heading, or one element.
 | `12-account.png` | [12](12-themes-and-accounts.md) | full | The **Theme** card with **Use the default** selected, currently **Midnight** | Any account. |
 | `13-proxies.png` | [13](13-run-behind-a-reverse-proxy.md) | full | **Reverse proxies** with `traefik` **Resolved** | The demo trusts `traefik`, which its namespace resolves to a made-up address. |
 | `19-attention.png` | [19](19-see-what-needs-your-attention.md) | empty | **Needs attention** with one notice in each group, and the bell showing 3 | Three made-up notices (the demo's `--attention 3`). |
+| `24-plugins.png` | [24](24-use-plugins.md) | full, without the namespace | The **Plugins** page with the five plugins that Axis brings, **Keep list** and **Run scripts** on | The tool switches the two on. |
+| `24-plugin.png` | [24](24-use-plugins.md) | full, without the namespace | The card **This plugin** of **Release rules**, which is off, with the notice and the button | Nothing is done to it. |
+| `25-script-ran.png` | [25](25-run-scripts-on-events.md) | full, without the namespace | The card **Scripts that ran** with one run of `on-finished.sh` | The tool writes the script and sends a test event. |
 
 ## Not taken
 

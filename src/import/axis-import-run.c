@@ -45,6 +45,7 @@
 #endif
 
 #include "import/axis-import-private.h"
+#include "plugin/axis-plugin-manager.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -206,7 +207,17 @@ typedef struct
 	 * (dvd-disc-folders). */
 	GPtrArray             *discs;
 	GPtrArray             *disc_rows;
+	/* What is asked about again before the file gets its name (borrowed),
+	 * and what a plugin said then. */
+	GPtrArray       *asking;
+	AxisPluginGuard  refused;
+	gchar           *refused_scope;
+	gchar           *refused_who;
+	gchar           *refused_reason;
 } Run;
+
+static gboolean ask_again(Run *run, GError **error);
+static AxisPluginGuard ask_replace(Run *run, const AxisImportExisting *e, gchar **scope, gchar **who, gchar **reason);
 
 /* The block of a run stranded (Run.stranded). */
 #define STRANDED_CODE(run) ((run)->stranded_code != NULL ? (run)->stranded_code : "moved_file_kept")
@@ -245,6 +256,9 @@ run_clear(Run *run)
 	g_free(run->source_path);
 	g_free(run->release_name);
 	g_strfreev(run->overrides);
+	g_free(run->refused_scope);
+	g_free(run->refused_who);
+	g_free(run->refused_reason);
 	g_free(run->override_by);
 	g_free(run->requested_by);
 	g_clear_pointer(&run->assigned, g_ptr_array_unref);
@@ -1036,11 +1050,25 @@ publish_forward(
 	guint64 ino = (guint64)p->temp_inode;
 	GError *local = NULL;
 	gboolean forward;
+	guint i;
 
 	*published = FALSE;
 	*why = NULL;
 	if (!axis_library_name_decode(p->dest_name, &final) || memchr(final->str, '\0', final->len) != NULL) {
 		*why = g_strdup("its recorded name in the library is not valid");
+		return TRUE;
+	}
+	/* The file it would take the name of, as the title has it now. */
+	for (i = 0; p->replaced_inode > 0 && run->target->existing != NULL && i < run->target->existing->len; i++) {
+		const AxisImportExisting *e = g_ptr_array_index(run->target->existing, i);
+		g_autofree gchar *scope = NULL;
+		g_autofree gchar *who = NULL;
+		g_autofree gchar *reason = NULL;
+
+		if (e->inode != p->replaced_inode || e->volume_id != run->root->volume_id ||
+		    ask_replace(run, e, &scope, &who, &reason) == AXIS_PLUGIN_GUARD_PASS)
+			continue;
+		*why = g_steal_pointer(&reason);
 		return TRUE;
 	}
 	if (p->replaced_inode > 0) {
@@ -2020,6 +2048,8 @@ place_one(
 	made = TRUE;
 	/* (The file is under its temporary name, however it got there.) */
 	if (!step(run, "copied", row, &local))
+		goto fail;
+	if (!ask_again(run, &local))
 		goto fail;
 	if (replaced_inode > 0) {
 		/* The old file has its name in the recycle folder already: the two
@@ -3839,6 +3869,17 @@ retire_deferred(
 	return ok;
 }
 
+/* Moved by an earlier run, which died before its record. */
+static gboolean
+was_retired(
+	Run                      *run,
+	const AxisImportExisting *e
+){
+	g_autofree gchar *key = g_strdup_printf("%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT, e->volume_id, e->inode);
+
+	return g_hash_table_contains(run->retired, key);
+}
+
 /* The files of @replace (AxisImportExisting) retired, but not the one that
  * is @new_library_id (an upgrade to the same name: swapped already). */
 static gboolean
@@ -3887,6 +3928,20 @@ retire_list(
 				"by hand if you no longer want it.", shown, e->also);
 			continue;
 		}
+		/* Once more: a run taken up again may be days later.  What is not let
+		 * go stays beside the new file, and is said. */
+		if (!same && !(run->retired != NULL && was_retired(run, e))) {
+			g_autofree gchar *scope = NULL;
+			g_autofree gchar *who = NULL;
+			g_autofree gchar *reason = NULL;
+
+			if (ask_replace(run, e, &scope, &who, &reason) != AXIS_PLUGIN_GUARD_PASS) {
+				g_autofree gchar *shown = axis_library_name_display(e->rel_path);
+
+				note(run, "The old file %s stays in the library beside the new one: %s", shown, reason);
+				continue;
+			}
+		}
 		last = parts[n - 1];
 		{
 			const gchar *slash = strrchr(e->rel_path, '/');
@@ -3924,11 +3979,8 @@ retire_list(
 		}
 		/* Moved by an earlier run, which died before its record: that run's
 		 * record is finished already (recover_recycled()). */
-		if (!same && run->retired != NULL) {
-			g_autofree gchar *key = g_strdup_printf("%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT, e->volume_id, e->inode);
-
-			same = g_hash_table_contains(run->retired, key);
-		}
+		if (!same && run->retired != NULL)
+			same = was_retired(run, e);
 		if (!same && !retire_file(run, guard, dir, e->root_path, e->root_id, e->volume_id, e->rel_path, last, e->inode,
 		        e->size, e->library_file_id, &moved, &local)) {
 			if (moved || run->crashed) {
@@ -5210,6 +5262,32 @@ choose_mode(
 	return TRUE;
 }
 
+/* A plugin's name for the film's file, asked for once for each import and
+ * kept, so that a run taken up again gives the same.  One that is no name is
+ * left out. */
+static void
+name_by_plugin(
+	Run            *run,
+	AxisImportName *name,
+	const gchar    *ext
+){
+	g_autofree gchar *stem = axis_plugin_import_name(run->import_id, name->folder, name->stem, run->target->title,
+		run->release_name, axis_quality_name(run->verdict.quality));
+	g_autofree gchar *file = NULL;
+
+	if (stem == NULL || strcmp(stem, name->stem) == 0)
+		return;
+	file = g_strconcat(stem, ext != NULL && *ext != '\0' && *ext != '.' ? "." : "", ext != NULL ? ext : "", NULL);
+	if (!axis_import_name_valid(stem) || !axis_import_name_valid(file) || strlen(file) > 240) {
+		g_message("import %" G_GINT64_FORMAT ": a plugin's name for the file is not one, and was left out", run->import_id);
+		return;
+	}
+	g_free(name->stem);
+	name->stem = g_steal_pointer(&stem);
+	g_free(name->file);
+	name->file = g_steal_pointer(&file);
+}
+
 static gboolean
 name_film(
 	Run             *run,
@@ -5245,6 +5323,7 @@ name_film(
 			problem != NULL ? problem : "no reason");
 		return FALSE;
 	}
+	name_by_plugin(run, name, ext);
 	return TRUE;
 }
 
@@ -5991,6 +6070,181 @@ finish_units(
 	return step(run, "recorded", 0, error);
 }
 
+/* ── Plugins ────────────────────────────────────────────────────── */
+
+/* What plugins said of an import or a replacement, and what becomes of it.
+ * @scope: what a person who says "Import anyway" says it of (see lets()). */
+static gboolean
+guarded(
+	Run              *run,
+	AxisPluginGuard   guard,
+	const gchar      *scope,
+	const gchar      *who,
+	const gchar      *reason,
+	gboolean         *go,
+	GError          **error
+){
+	*go = guard == AXIS_PLUGIN_GUARD_PASS;
+	if (guard == AXIS_PLUGIN_GUARD_DENIED) {
+		g_autoptr(GPtrArray) blockers = g_ptr_array_new_with_free_func((GDestroyNotify)axis_import_reason_free);
+		g_autofree gchar *code = g_strconcat("plugin:", scope, ":", who, NULL);
+
+		g_ptr_array_add(blockers, axis_import_reason_new(code, reason, TRUE));
+		return block_with(run, "plugin", reason, blockers, error);
+	}
+	/* Held: looked at again from time to time, for a person's release. */
+	if (guard == AXIS_PLUGIN_GUARD_HELD)
+		return wait_for(run, "plugin_held", reason, 300, FALSE, error);
+	return TRUE;
+}
+
+/* The plugins whose no, of this very @scope, a person has seen and decided
+ * otherwise about.  Nothing else of theirs, and no other plugin's. */
+static GPtrArray *
+lets(
+	Run         *run,
+	const gchar *scope
+){
+	g_autoptr(GPtrArray) ids = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *prefix = g_strconcat("plugin:", scope, ":", NULL);
+	guint i;
+
+	for (i = 0; run->overrides != NULL && run->overrides[i] != NULL; i++) {
+		if (g_str_has_prefix(run->overrides[i], prefix))
+			g_ptr_array_add(ids, g_strdup(run->overrides[i] + strlen(prefix)));
+	}
+	g_ptr_array_add(ids, NULL);
+	return g_steal_pointer(&ids);
+}
+
+static gboolean
+ask_plugins(
+	Run       *run,
+	gboolean  *go,
+	GError   **error
+){
+	g_autoptr(GPtrArray) let = lets(run, "import");
+	g_autofree gchar *id = axis_import_int_text(run->import_id);
+	g_autofree gchar *title = axis_import_int_text(run->target->title_id);
+	g_autofree gchar *download = axis_import_int_text(run->download_id);
+	g_autofree gchar *entity = g_strdup_printf("import:%" G_GINT64_FORMAT, run->import_id);
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *who = NULL;
+	AxisPluginGuard guard;
+
+	guard = axis_plugin_guard_let("import.decide", entity, run->target->label, (const gchar *const *)let->pdata, &who, &reason,
+		"title", run->target->title, "title_id", title, "title_kind", run->owner->info->match != NULL ? "series" : "movie",
+		"import_id", id, "download_id", download, "release", run->release_name, "quality", run->target->grab_release,
+		"download_path", run->source_path, "library", run->root->name, NULL);
+	return guarded(run, guard, "import", who, reason, go, error);
+}
+
+/* Whether an earlier run of this import placed anything, or began to. */
+static gboolean
+has_begun(
+	Run       *run,
+	gboolean  *begun,
+	GError   **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *id = axis_import_int_text(run->import_id);
+	const gchar *params[1];
+
+	params[0] = id;
+	if (!axis_db_pool_exec(run->self->pool, "SELECT 1 FROM import_file WHERE import_id = $1::bigint AND step IS NOT NULL"
+	        " LIMIT 1", 1, params, &rows, error))
+		return FALSE;
+	*begun = axis_db_result_get_n_rows(rows) > 0;
+	return TRUE;
+}
+
+/* What plugins say of the file @e being replaced.  No connection is held. */
+static AxisPluginGuard
+ask_replace(
+	Run                       *run,
+	const AxisImportExisting  *e,
+	gchar                    **scope,
+	gchar                    **who,
+	gchar                    **reason
+){
+	g_autoptr(AxisVolumeInfo) volume = axis_storage_get_volume(run->self->storage, e->volume_id);
+	g_autoptr(GString) rel = NULL;
+	g_autoptr(GPtrArray) let = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *size = axis_import_int_text(e->size);
+	g_autofree gchar *file = axis_import_int_text(e->library_file_id);
+	/* Of this import and this very file: what is let go is nothing else. */
+	g_autofree gchar *entity = g_strdup_printf("import:%" G_GINT64_FORMAT ":file:%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT,
+		run->import_id, e->library_file_id, e->inode);
+
+	*scope = g_strdup_printf("replace:%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT, e->library_file_id, e->inode);
+	let = lets(run, *scope);
+	if (e->rel_path == NULL || !axis_library_name_decode(e->rel_path, &rel)) {
+		if (rel != NULL)
+			g_string_free(g_steal_pointer(&rel), TRUE);
+		rel = g_string_new("");
+	}
+	path = g_build_filename(volume != NULL ? volume->path : "/", e->root_path != NULL ? e->root_path : "", rel->str, NULL);
+	return axis_plugin_guard_let("replace.before", entity, path, (const gchar *const *)let->pdata, who, reason, "file_id", file,
+		"file_path", path, "library", run->root->name, "title", run->target->title, "size_bytes", size, "by", "import", NULL);
+}
+
+/* What the decision replaces (AxisImportExisting), before anything is placed:
+ * no connection is held, and nothing was moved yet. */
+static gboolean
+ask_replaces(
+	Run        *run,
+	GPtrArray  *existing,
+	gboolean   *go,
+	GError    **error
+){
+	guint i;
+
+	*go = TRUE;
+	for (i = 0; existing != NULL && i < existing->len && *go; i++) {
+		g_autofree gchar *scope = NULL;
+		g_autofree gchar *who = NULL;
+		g_autofree gchar *reason = NULL;
+		AxisPluginGuard guard = ask_replace(run, g_ptr_array_index(existing, i), &scope, &who, &reason);
+
+		if (!guarded(run, guard, scope, who, reason, go, error))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* The same once more, when the new file is ready under its temporary name and
+ * is about to get its own: the copy may have taken hours.  An error when one
+ * says no now or cannot say; run->refused_* is what it said. */
+static gboolean
+ask_again(
+	Run     *run,
+	GError **error
+){
+	guint i;
+
+	for (i = 0; run->asking != NULL && i < run->asking->len; i++) {
+		g_autofree gchar *scope = NULL;
+		g_autofree gchar *who = NULL;
+		g_autofree gchar *reason = NULL;
+		AxisPluginGuard guard = ask_replace(run, g_ptr_array_index(run->asking, i), &scope, &who, &reason);
+
+		if (guard == AXIS_PLUGIN_GUARD_PASS)
+			continue;
+		run->refused = guard;
+		g_free(run->refused_scope);
+		g_free(run->refused_who);
+		g_free(run->refused_reason);
+		run->refused_scope = g_steal_pointer(&scope);
+		run->refused_who = g_steal_pointer(&who);
+		run->refused_reason = g_steal_pointer(&reason);
+		g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_REFUSED, run->refused_reason != NULL ?
+			run->refused_reason : "A plugin is against it.");
+		return FALSE;
+	}
+	return TRUE;
+}
+
 /* The file-by-file import, from the decision on (the gate passed, the
  * guards taken, recover() done). */
 static gboolean
@@ -6010,6 +6264,17 @@ run_units(
 		return FALSE;
 	if (!go)
 		return TRUE;
+	for (i = 0; i < run->units.plans->len; i++) {
+		const AxisImportPlan *plan = g_ptr_array_index(run->units.plans, i);
+
+		/* (A file an earlier run placed was asked about then.) */
+		if (run->kept != NULL && plan->found->path != NULL && g_hash_table_contains(run->kept, plan->found->path))
+			continue;
+		if (!ask_replaces(run, plan->upgrade ? plan->unit->existing : NULL, &go, error))
+			return FALSE;
+		if (!go)
+			return TRUE;
+	}
 	if (!choose_mode(run, &go, error))
 		return FALSE;
 	if (!go)
@@ -6101,7 +6366,10 @@ run_units(
 				axis_import_name_clear(&name);
 				return FALSE;
 			}
-			if (!place_unit(run, plan, &name, &dir, &dest_dir, &inode, &local)) {
+			run->asking = plan->upgrade ? plan->unit->existing : NULL;
+			go = place_unit(run, plan, &name, &dir, &dest_dir, &inode, &local);
+			run->asking = NULL;
+			if (!go) {
 				axis_import_name_clear(&name);
 				if (run->crashed || stopped_by_job(run, local)) {
 					g_propagate_error(error, local);
@@ -6620,6 +6888,22 @@ axis_import_run(
 			"Axis does not import a folder of the library into itself.", error);
 		goto out;
 	}
+	/* Asked once, before the import begins: one that has begun goes on, in
+	 * whatever state it waits. */
+	if (g_strcmp0(run.state, "waiting") == 0) {
+		gboolean begun = FALSE;
+
+		if (!has_begun(&run, &begun, error))
+			goto out;
+		go = TRUE;
+		if (!begun && !ask_plugins(&run, &go, error))
+			goto out;
+		if (!go) {
+			ok = TRUE;
+			goto out;
+		}
+		go = FALSE;
+	}
 	if (!set_owner(&run, &go, error))
 		goto out;
 	if (!go) {
@@ -6805,6 +7089,12 @@ axis_import_run(
 			ok = TRUE;
 			goto out;
 		}
+		if (!ask_replaces(&run, run.verdict.upgrade ? run.verdict.replace : NULL, &go, error))
+			goto out;
+		if (!go) {
+			ok = TRUE;
+			goto out;
+		}
 		/* What this decision replaces, recorded before the film is placed:
 		 * a run taken up after that retires these alone. */
 		if (!record_replaces(&run, run.film_row, run.verdict.upgrade ? run.verdict.replace : NULL, error))
@@ -6834,8 +7124,16 @@ axis_import_run(
 		}
 		close(run.root_fd);
 		run.root_fd = -1;
-		if (!place_film(&run, &name, &local)) {
+		run.asking = run.verdict.upgrade ? run.verdict.replace : NULL;
+		go = place_film(&run, &name, &local);
+		run.asking = NULL;
+		if (!go) {
 			axis_import_name_clear(&name);
+			if (run.refused != AXIS_PLUGIN_GUARD_PASS && !run.crashed) {
+				g_clear_error(&local);
+				ok = guarded(&run, run.refused, run.refused_scope, run.refused_who, run.refused_reason, &go, error);
+				goto out;
+			}
 			if (run.crashed || stopped_by_job(&run, local)) {
 				g_propagate_error(error, local);
 				goto out;

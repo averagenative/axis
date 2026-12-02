@@ -421,6 +421,7 @@ override_codes_text(gchar **codes)
 		{ "probe_tool", "the file reading check" },
 		{ "unreadable", "the file reading check" },
 		{ "runtime", "the runtime check" },
+		{ "plugin:", "a plugin's no" },
 		{ NULL, NULL }
 	};
 	g_autoptr(GPtrArray) parts = g_ptr_array_new();

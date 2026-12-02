@@ -61,6 +61,7 @@
 #include <unistd.h>
 
 #include "axis-test-sandbox.h"
+#include "axis-test-plugin.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
 #include "axis-test-download.h"
@@ -79,6 +80,8 @@
 #include "modules/movies/axis-movies.h"
 #include "probe/axis-probe.h"
 #include "quality/axis-quality-store.h"
+
+AXIS_TEST_PLUGIN_MAIN;
 
 #define PASSWORD AXIS_TEST_DOWNLOAD_PASSWORD
 #define TOOL     "tests/fixtures/import/fake-ffprobe.sh"
@@ -2821,6 +2824,506 @@ test_upgrade_no_retention(Fixture *fx, gconstpointer data)
 	g_assert_false(g_file_test(recycled, G_FILE_TEST_EXISTS));
 	assert_qf(fx, "2", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT
 		" AND state = 'removed'", id);
+}
+
+/* ── Plugins ────────────────────────────────────────────────────── */
+
+static gchar *
+digest_of(const gchar *path)
+{
+	g_autofree gchar *contents = NULL;
+	gsize length = 0;
+
+	g_assert_true(g_file_get_contents(path, &contents, &length, NULL));
+	return g_compute_checksum_for_data(G_CHECKSUM_SHA256, (const guchar *)contents, length);
+}
+
+/* A plugin that says no to a replacement, or cannot say: the file in the
+ * library is the same file, with the same bytes, and nothing was placed. */
+static void
+test_plugin_replace(Fixture *fx, gconstpointer data)
+{
+	const gchar *what = data;
+	gboolean denies = strstr(what, "deny") != NULL;
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *old_path = hearth_path(fx, OLD_FILE);
+	g_autofree gchar *folder = g_build_filename(fx->films, HEARTH_FOLDER, NULL);
+	g_autofree gchar *before = NULL;
+	AxisTestPlugins plugins;
+	GStatBuf st;
+	gint64 id;
+	guint i;
+
+	old_hearth(fx, movie);
+	st = stat_of(old_path);
+	before = digest_of(old_path);
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-plug", NULL);
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, what);
+	if (denies) {
+		g_assert_cmpstr(run(fx, id, NULL), ==, "blocked");
+		assert_qf(fx, "plugin", "SELECT reason FROM import WHERE id = %" G_GINT64_FORMAT, id);
+		assert_qf(fx, "0", "SELECT count(*) FROM plugin_hold");
+	} else {
+		g_assert_cmpstr(run(fx, id, NULL), ==, "waiting");
+		assert_qf(fx, "plugin_held", "SELECT reason FROM import WHERE id = %" G_GINT64_FORMAT, id);
+		assert_qf(fx, "1", "SELECT count(*) FROM plugin_hold WHERE released_at IS NULL");
+		/* Run again, it is held again. */
+		g_assert_cmpstr(run(fx, id, NULL), ==, "waiting");
+	}
+	{
+		g_autofree gchar *after = digest_of(old_path);
+
+		g_assert_cmpstr(after, ==, before);
+		g_assert_cmpuint((guint64)stat_of(old_path).st_ino, ==, (guint64)st.st_ino);
+		g_assert_cmpuint(count_videos(folder), ==, 1);
+		g_assert_cmpuint(count_names(fx->films, ".axis-"), ==, 0);
+	}
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT, id);
+	assert_qf(fx, "1", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, movie);
+	/* A person lets it go on. */
+	for (i = 0; denies && i < 2; i++) {
+		/* (It says no to the import, and then to the replacement: each is
+		 * shown, and set aside by itself.) */
+		g_autofree gchar *blockers = NULL;
+
+		if (i == 1 && strcmp(run(fx, id, NULL), "imported") == 0)
+			break;
+		blockers = q(fx, "SELECT blockers::text || override_codes::text FROM import WHERE id = %" G_GINT64_FORMAT, id);
+		g_test_message("%s", blockers);
+		exec(fx, "UPDATE import SET state = 'waiting', reason = NULL, reason_text = NULL, override_codes = override_codes ||"
+			" ARRAY[blockers->0->>'c'], blockers = '[]', override_by = 'root', override_at = now() WHERE id = %" G_GINT64_FORMAT, id);
+	}
+	if (!denies)
+		exec(fx, "UPDATE plugin_hold SET released_at = now(), released_by = 'root'");
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_false(g_file_test(old_path, G_FILE_TEST_EXISTS));
+	axis_test_plugins_detach(&plugins);
+}
+
+/* Asked before it begins: nothing is walked, placed or removed. */
+static void
+test_plugin_decide(Fixture *fx, gconstpointer data)
+{
+	const gchar *what = data;
+	gboolean denies = strstr(what, "deny") != NULL;
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *placed = hearth_path(fx, HEARTH_FILE);
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *before = NULL;
+	AxisTestPlugins plugins;
+	gint64 id;
+
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-dec", NULL);
+	dir = g_build_filename(fx->downloads, HEARTH_RELEASE, NULL);
+	before = axis_test_storage_digest(dir);
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, what);
+	g_assert_cmpstr(run(fx, id, NULL), ==, denies ? "blocked" : "waiting");
+	g_assert_false(g_file_test(placed, G_FILE_TEST_EXISTS));
+	{
+		g_autofree gchar *after = axis_test_storage_digest(dir);
+
+		g_assert_cmpstr(after, ==, before);
+	}
+	axis_test_plugins_detach(&plugins);
+	/* Without plugins it goes on. */
+	if (!denies) {
+		g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+		g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	}
+}
+
+/* An import that began is not stopped halfway by a plugin that came since. */
+static void
+test_plugin_resumed(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *placed = hearth_path(fx, HEARTH_FILE);
+	g_autofree gchar *message = NULL;
+	AxisTestPlugins plugins;
+	gint64 id;
+
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-res", NULL);
+	hook_at(fx, "published", AXIS_IMPORT_HOOK_CRASH);
+	message = run_failing(fx, id);
+	hook_reset(fx);
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, "deny");
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	axis_test_plugins_detach(&plugins);
+}
+
+static void
+test_plugin_name(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *placed = hearth_path(fx, "Another Name (1995).mkv");
+	g_autofree gchar *message = NULL;
+	AxisTestPlugins plugins;
+	gint64 id;
+
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-name", NULL);
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, "import.name=name-Another Name (1995)");
+	hook_at(fx, "copied", AXIS_IMPORT_HOOK_FAIL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "waiting");
+	hook_reset(fx);
+	/* Another answer since: the first one stands. */
+	axis_test_plugins_do(&plugins, "import.name=name-A Third Name (1995)");
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	axis_test_plugins_detach(&plugins);
+}
+
+/* What is no name is left out, whatever it would do to a path. */
+static void
+test_plugin_bad_name(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *placed = hearth_path(fx, HEARTH_FILE);
+	g_autofree gchar *what = g_strconcat("import.name=name-", data, NULL);
+	AxisTestPlugins plugins;
+	gint64 id;
+
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-bad", NULL);
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, what);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	axis_test_plugins_detach(&plugins);
+}
+
+/* What is due in the recycle folder and a plugin is against, or cannot say:
+ * it stays, with its bytes; and it holds up nothing that is behind it. */
+static void
+test_plugin_purge(Fixture *fx, gconstpointer data)
+{
+	const gchar *what = data;
+	g_autofree gchar *recycle = g_build_filename(fx->disk, ".axis-recycle", "films", NULL);
+	AxisImportCleanupReport cleanup;
+	AxisTestPlugins plugins;
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	g_assert_cmpint(g_mkdir_with_parents(recycle, 0755), ==, 0);
+	for (i = 0; i < 3; i++) {
+		g_autofree gchar *name = g_strdup_printf("Due %u.mkv", i);
+		g_autofree gchar *path = g_build_filename(recycle, name, NULL);
+		GStatBuf st;
+
+		write_text(path, "an old copy\n");
+		st = stat_of(path);
+		exec(fx, "INSERT INTO import_recycle (volume_id, original_path, recycle_path, inode, size, how, state, remove_after)"
+			" VALUES (%" G_GINT64_FORMAT ", 'films/Due %u.mkv', '.axis-recycle/films/Due %u.mkv', %" G_GUINT64_FORMAT ", %"
+			G_GINT64_FORMAT ", 'moved', 'kept', now() - interval '1 minute')", fx->volume_id, i, i, (guint64)st.st_ino,
+			(gint64)st.st_size);
+	}
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, what);
+	for (i = 0; i < 2; i++) {
+		memset(&cleanup, 0, sizeof(cleanup));
+		g_assert_true(axis_import_run_cleanup(fx->import, 0, &cleanup, &error));
+		g_assert_cmpuint(cleanup.removed, ==, 0);
+	}
+	for (i = 0; i < 3; i++) {
+		g_autofree gchar *name = g_strdup_printf("Due %u.mkv", i);
+		g_autofree gchar *path = g_build_filename(recycle, name, NULL);
+		g_autofree gchar *text = NULL;
+
+		g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+		g_assert_cmpstr(text, ==, "an old copy\n");
+	}
+	assert_qf(fx, "3", "SELECT count(*) FROM import_recycle WHERE state = 'kept'");
+	if (strstr(what, "deny") == NULL) {
+		assert_qf(fx, "3", "SELECT count(*) FROM plugin_hold WHERE hook = 'purge.before' AND released_at IS NULL");
+		/* Released long ago is not released: it is held anew. */
+		exec(fx, "UPDATE plugin_hold SET released_at = now() - interval '8 days', released_by = 'root'");
+		memset(&cleanup, 0, sizeof(cleanup));
+		g_assert_true(axis_import_run_cleanup(fx->import, 0, &cleanup, &error));
+		g_assert_cmpuint(cleanup.removed, ==, 0);
+		assert_qf(fx, "3", "SELECT count(*) FROM plugin_hold WHERE released_at IS NULL AND released_by IS NULL");
+		/* One is released: that one goes, and no other. */
+		exec(fx, "UPDATE plugin_hold SET released_at = now() WHERE label LIKE '%%Due 1.mkv'");
+		memset(&cleanup, 0, sizeof(cleanup));
+		g_assert_true(axis_import_run_cleanup(fx->import, 0, &cleanup, &error));
+		g_assert_cmpuint(cleanup.removed, ==, 1);
+		assert_qf(fx, "films/Due 1.mkv", "SELECT original_path FROM import_recycle WHERE state = 'removed'");
+	}
+	axis_test_plugins_detach(&plugins);
+	memset(&cleanup, 0, sizeof(cleanup));
+	g_assert_true(axis_import_run_cleanup(fx->import, 0, &cleanup, &error));
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE state = 'kept'");
+}
+
+static void
+test_plugin_override_is_one(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *old_path = hearth_path(fx, OLD_FILE);
+	AxisTestPlugins plugins;
+	g_autoptr(GError) error = NULL;
+	gint64 id;
+
+	old_hearth(fx, movie);
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-ov", NULL);
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, "deny");
+	g_assert_cmpstr(run(fx, id, NULL), ==, "blocked");
+	g_assert_true(axis_import_act(fx->import, id, AXIS_IMPORT_ACT_ANYWAY, -1, 0, "root", NULL, &error));
+	/* the same plugin would now also say no at replace.before */
+	g_assert_cmpstr(run(fx, id, NULL), ==, "blocked");
+	g_assert_true(g_file_test(old_path, G_FILE_TEST_EXISTS));
+	/* And that no, shown, can be set aside too. */
+	g_assert_true(axis_import_act(fx->import, id, AXIS_IMPORT_ACT_ANYWAY, -1, 0, "root", NULL, &error));
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	axis_test_plugins_detach(&plugins);
+}
+
+static void
+test_plugin_override_and_hold(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *old_path = hearth_path(fx, OLD_FILE);
+	AxisTestPlugins plugins;
+	g_autoptr(GError) error = NULL;
+	gint64 id;
+
+	old_hearth(fx, movie);
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-ov", NULL);
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, "import.decide=deny");
+	g_assert_cmpstr(run(fx, id, NULL), ==, "blocked");
+	g_assert_true(axis_import_act(fx->import, id, AXIS_IMPORT_ACT_ANYWAY, -1, 0, "root", NULL, &error));
+	axis_test_plugins_do(&plugins, "replace.before=segv");
+	g_assert_cmpstr(run(fx, id, NULL), ==, "waiting");
+	g_assert_true(g_file_test(old_path, G_FILE_TEST_EXISTS));
+	axis_test_plugins_detach(&plugins);
+}
+
+static AxisTestPlugins *hook_plugins;
+
+static void
+deny_now(Fixture *fx, gint64 import_id, gint64 file_id)
+{
+	axis_test_plugins_do(hook_plugins, "replace.before=deny");
+}
+
+static void
+fault_now(Fixture *fx, gint64 import_id, gint64 file_id)
+{
+	axis_test_plugins_do(hook_plugins, "replace.before=segv");
+}
+
+static void
+test_plugin_during_copy(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *old_path = hearth_path(fx, OLD_FILE);
+	AxisTestPlugins plugins;
+	gint64 id;
+
+	old_hearth(fx, movie);
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-ov", NULL);
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, "");
+	hook_plugins = &plugins;
+	fx->hook.act_fn = data != NULL ? fault_now : deny_now;
+	fx->hook.act_fn_at = "temp";
+	g_assert_cmpstr(run(fx, id, NULL), ==, data != NULL ? "waiting" : "blocked");
+	hook_reset(fx);
+	g_assert_true(g_file_test(old_path, G_FILE_TEST_EXISTS));
+	g_assert_cmpuint(count_names(fx->films, ".axis-"), ==, 0);
+	assert_qf(fx, "0", "SELECT count(*) FROM movie_file f JOIN library_file l ON l.id = f.file_id WHERE l.rel_path LIKE"
+		" '%%WEB-DL%%2160%%'");
+	/* Let go, it is imported. */
+	axis_test_plugins_do(&plugins, "");
+	if (data == NULL)
+		exec(fx, "UPDATE import SET state = 'waiting', reason = NULL, reason_text = NULL, blockers = '[]' WHERE id = %"
+			G_GINT64_FORMAT, id);
+	else
+		exec(fx, "UPDATE import SET retry_after = NULL WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	axis_test_plugins_detach(&plugins);
+}
+
+static void
+test_plugin_keep_list_title(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *old_path = g_build_filename(fx->films, "Feu 95", "f95.mkv", NULL);
+	g_autofree gchar *fid = NULL;
+	AxisImportCleanupReport cleanup;
+	AxisTestPlugins plugins;
+	g_autoptr(GError) error = NULL;
+	gint64 id;
+
+	write_media(old_path, FILM_LINE, 128 * 1024, 9);
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->root_id));
+	fid = q(fx, "SELECT id FROM library_file WHERE rel_path LIKE '%%f95.mkv'");
+	exec(fx, "INSERT INTO movie_file (file_id, movie_id, quality, release_name) VALUES (%s, %" G_GINT64_FORMAT ","
+		" 'webdl_1080p', 'Hearth.1995.1080p.WEB-DL.x264-OLD')", fid, movie);
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-kl", NULL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	memset(&plugins, 0, sizeof(plugins));
+	plugins.db = fx->t->db;
+	plugins.pool = fx->t->pool;
+	plugins.own = TRUE;
+	plugins.dir = g_dir_make_tmp("axis-plugins-XXXXXX", NULL);
+	plugins.data = g_dir_make_tmp("axis-plugdata-XXXXXX", NULL);
+	plugins.data_fd = open(plugins.data, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	axis_test_plugins_start(&plugins);
+	axis_test_plugins_enable(&plugins, "keep-list");
+	axis_test_plugins_set(&plugins, "keep-list", "titles", "Hearth");
+	exec(fx, "UPDATE import_recycle SET remove_after = now() - interval '1 minute' WHERE original_path LIKE '%%f95%%'");
+	memset(&cleanup, 0, sizeof(cleanup));
+	g_assert_true(axis_import_run_cleanup(fx->import, 0, &cleanup, &error));
+	{
+		g_autofree gchar *after = q(fx, "SELECT state FROM import_recycle WHERE original_path LIKE '%%f95%%'");
+
+		g_assert_cmpstr(after, ==, "kept");
+	}
+	axis_test_plugins_detach(&plugins);
+}
+
+static void
+test_plugin_decide_once(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *message = NULL;
+	AxisTestPlugins plugins;
+	gint64 id;
+
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-da", NULL);
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, "");
+	hook_at(fx, "published", AXIS_IMPORT_HOOK_CRASH);
+	message = run_failing(fx, id);
+	hook_reset(fx);
+	/* As a disk that went away leaves it. */
+	exec(fx, "UPDATE import SET state = 'waiting' WHERE id = %" G_GINT64_FORMAT, id);
+	axis_test_plugins_do(&plugins, "import.decide=deny");
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	axis_test_plugins_detach(&plugins);
+}
+
+static void
+test_plugin_purge_behind_thousands(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *recycle = g_build_filename(fx->disk, ".axis-recycle", "films", NULL);
+	g_autofree gchar *last = g_build_filename(recycle, "Last.mkv", NULL);
+	AxisImportCleanupReport cleanup;
+	AxisTestPlugins plugins;
+	g_autoptr(GError) error = NULL;
+	GStatBuf st;
+	guint i;
+
+	g_assert_cmpint(g_mkdir_with_parents(recycle, 0755), ==, 0);
+	exec(fx, "INSERT INTO import_recycle (volume_id, original_path, recycle_path, inode, size, how, state, remove_after)"
+		" SELECT %" G_GINT64_FORMAT ", 'films/Held ' || n || '.mkv', '.axis-recycle/films/Held ' || n || '.mkv', 1000 + n, 10,"
+		" 'moved', 'kept', now() - interval '30 days' + n * interval '1 second' FROM generate_series(1, 4100) n", fx->volume_id);
+	write_text(last, "x");
+	st = stat_of(last);
+	exec(fx, "INSERT INTO import_recycle (volume_id, original_path, recycle_path, inode, size, how, state, remove_after)"
+		" VALUES (%" G_GINT64_FORMAT ", 'films/Last.mkv', '.axis-recycle/films/Last.mkv', %" G_GUINT64_FORMAT ", %"
+		G_GINT64_FORMAT ", 'moved', 'kept', now() - interval '1 minute')", fx->volume_id, (guint64)st.st_ino,
+		(gint64)st.st_size);
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, "deny-path-Held");
+	for (i = 0; i < 1; i++) {
+		memset(&cleanup, 0, sizeof(cleanup));
+		g_assert_true(axis_import_run_cleanup(fx->import, 0, &cleanup, &error));
+
+	}
+	g_assert_false(g_file_test(last, G_FILE_TEST_EXISTS));
+	axis_test_plugins_detach(&plugins);
+}
+
+static gpointer
+keep_longer(gpointer data)
+{
+	Fixture *fx = data;
+
+	g_usleep(700000);
+	exec(fx, "UPDATE import_recycle SET remove_after = now() + interval '1 day'");
+	return NULL;
+}
+
+/* While a plugin thinks about it, a person keeps the file longer. */
+static void
+test_plugin_purge_meanwhile(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *recycle = g_build_filename(fx->disk, ".axis-recycle", "films", NULL);
+	g_autofree gchar *path = g_build_filename(recycle, "Due.mkv", NULL);
+	AxisImportCleanupReport cleanup;
+	AxisTestPlugins plugins;
+	g_autoptr(GError) error = NULL;
+	GThread *thread;
+	GStatBuf st;
+
+	g_assert_cmpint(g_mkdir_with_parents(recycle, 0755), ==, 0);
+	write_text(path, "x");
+	st = stat_of(path);
+	exec(fx, "INSERT INTO import_recycle (volume_id, original_path, recycle_path, inode, size, how, state, remove_after)"
+		" VALUES (%" G_GINT64_FORMAT ", 'films/Due.mkv', '.axis-recycle/films/Due.mkv', %" G_GUINT64_FORMAT ", %"
+		G_GINT64_FORMAT ", 'moved', 'kept', now() - interval '1 minute')", fx->volume_id, (guint64)st.st_ino,
+		(gint64)st.st_size);
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, "purge.before=slow-ok");
+	thread = g_thread_new("keep", keep_longer, fx);
+	memset(&cleanup, 0, sizeof(cleanup));
+	g_assert_true(axis_import_run_cleanup(fx->import, 0, &cleanup, &error));
+	g_thread_join(thread);
+	g_assert_true(g_file_test(path, G_FILE_TEST_EXISTS));
+	axis_test_plugins_detach(&plugins);
+}
+
+/* An upgrade that died after its file was published, taken up when the old one
+ * is protected: both stay. */
+static void
+test_plugin_resumed_upgrade(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *old_path = hearth_path(fx, OLD_FILE);
+	g_autofree gchar *new_path = hearth_path(fx, HEARTH_FILE);
+	g_autofree gchar *message = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	AxisTestPlugins plugins;
+	gint64 id;
+
+	old_hearth(fx, movie);
+	before = digest_of(old_path);
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-rup", NULL);
+	hook_at(fx, "published", AXIS_IMPORT_HOOK_CRASH);
+	message = run_failing(fx, id);
+	hook_reset(fx);
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, data);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(new_path, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(g_file_test(old_path, G_FILE_TEST_IS_REGULAR));
+	after = digest_of(old_path);
+	g_assert_cmpstr(after, ==, before);
+	axis_test_plugins_detach(&plugins);
+}
+
+/* Hundreds that are held do not keep the one behind them from its turn. */
+static void
+test_plugin_purge_many(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *recycle = g_build_filename(fx->disk, ".axis-recycle", "films", NULL);
+	g_autofree gchar *last = g_build_filename(recycle, "Last.mkv", NULL);
+	AxisImportCleanupReport cleanup;
+	AxisTestPlugins plugins;
+	g_autoptr(GError) error = NULL;
+	GStatBuf st;
+
+	g_assert_cmpint(g_mkdir_with_parents(recycle, 0755), ==, 0);
+	exec(fx, "INSERT INTO import_recycle (volume_id, original_path, recycle_path, inode, size, how, state, remove_after)"
+		" SELECT %" G_GINT64_FORMAT ", 'films/Held ' || n || '.mkv', '.axis-recycle/films/Held ' || n || '.mkv', 1000 + n, 10,"
+		" 'moved', 'kept', now() - interval '30 days' + n * interval '1 second' FROM generate_series(1, 600) n", fx->volume_id);
+	write_text(last, "x");
+	st = stat_of(last);
+	exec(fx, "INSERT INTO import_recycle (volume_id, original_path, recycle_path, inode, size, how, state, remove_after)"
+		" VALUES (%" G_GINT64_FORMAT ", 'films/Last.mkv', '.axis-recycle/films/Last.mkv', %" G_GUINT64_FORMAT ", %"
+		G_GINT64_FORMAT ", 'moved', 'kept', now() - interval '1 minute')", fx->volume_id, (guint64)st.st_ino,
+		(gint64)st.st_size);
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, "deny-path-Held");
+	memset(&cleanup, 0, sizeof(cleanup));
+	g_assert_true(axis_import_run_cleanup(fx->import, 0, &cleanup, &error));
+	g_assert_cmpuint(cleanup.removed, ==, 1);
+	g_assert_false(g_file_test(last, G_FILE_TEST_EXISTS));
+	assert_qf(fx, "600", "SELECT count(*) FROM import_recycle WHERE state = 'kept'");
+	axis_test_plugins_detach(&plugins);
 }
 
 /* An upgrade whose new file has the old one's name: linked into the
@@ -7846,6 +8349,40 @@ main(int argc, char **argv)
 	ADD("/import/delete-download/block-and-dismiss", test_delete_download_block_and_dismiss);
 	ADD("/import/linked-file-at-name", test_linked_file_at_name);
 	ADD("/import/foreign-file-at-name", test_foreign_file_at_name);
+	/* (ADD() keeps one case for each place it is written.) */
+#define ADD_PLUGIN(path, what, func) AXIS_TEST_ADD_DB_CASE("/import/plugin/" path, Fixture, what, func)
+	ADD_PLUGIN("replace/deny", "replace.before=deny", test_plugin_replace);
+	ADD_PLUGIN("replace/fault", "replace.before=segv", test_plugin_replace);
+	ADD_PLUGIN("replace/hang", "replace.before=hang", test_plugin_replace);
+	ADD_PLUGIN("replace/nonsense", "replace.before=nonsense", test_plugin_replace);
+	ADD_PLUGIN("decide/deny", "import.decide=deny", test_plugin_decide);
+	ADD_PLUGIN("decide/fault", "import.decide=segv", test_plugin_decide);
+	ADD_PLUGIN("decide/hang", "import.decide=hang", test_plugin_decide);
+	ADD_PLUGIN("decide/missing", "missing", test_plugin_decide);
+	ADD_PLUGIN("resumed", NULL, test_plugin_resumed);
+	ADD_PLUGIN("name/kept", NULL, test_plugin_name);
+	ADD_PLUGIN("name/up", "../../escaped", test_plugin_bad_name);
+	ADD_PLUGIN("name/slash", "a/b", test_plugin_bad_name);
+	ADD_PLUGIN("name/dot", ".hidden", test_plugin_bad_name);
+	ADD_PLUGIN("name/dots", "..", test_plugin_bad_name);
+	ADD_PLUGIN("name/end", "name.", test_plugin_bad_name);
+	ADD_PLUGIN("name/empty", "", test_plugin_bad_name);
+	ADD_PLUGIN("name/direction", "a\xe2\x80\xae" "b", test_plugin_bad_name);
+	ADD_PLUGIN("purge/deny", "purge.before=deny", test_plugin_purge);
+	ADD_PLUGIN("purge/fault", "purge.before=segv", test_plugin_purge);
+	ADD_PLUGIN("purge/hang", "purge.before=hang", test_plugin_purge);
+	ADD_PLUGIN("purge/missing", "missing", test_plugin_purge);
+	ADD_PLUGIN("purge/many", NULL, test_plugin_purge_many);
+	ADD_PLUGIN("review/purge-meanwhile", NULL, test_plugin_purge_meanwhile);
+	ADD_PLUGIN("review/resumed-upgrade/deny", "replace.before=deny", test_plugin_resumed_upgrade);
+	ADD_PLUGIN("review/resumed-upgrade/fault", "replace.before=segv", test_plugin_resumed_upgrade);
+	ADD_PLUGIN("review/override-is-one", NULL, test_plugin_override_is_one);
+	ADD_PLUGIN("review/override-and-hold", NULL, test_plugin_override_and_hold);
+	ADD_PLUGIN("review/during-copy/denied", NULL, test_plugin_during_copy);
+	ADD_PLUGIN("review/during-copy/faults", "x", test_plugin_during_copy);
+	ADD_PLUGIN("review/keep-list-title", NULL, test_plugin_keep_list_title);
+	ADD_PLUGIN("review/decide-once", NULL, test_plugin_decide_once);
+	ADD_PLUGIN("review/purge-behind-thousands", NULL, test_plugin_purge_behind_thousands);
 	ADD("/import/hardlink", test_hardlink);
 	ADD("/import/usenet", test_usenet);
 	ADD("/import/torrent-removed", test_torrent_removed);

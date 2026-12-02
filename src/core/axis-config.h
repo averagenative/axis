@@ -363,6 +363,14 @@ axis_config_get_max_connections(AxisConfig *self);
 guint
 axis_config_get_max_connections_per_address(AxisConfig *self);
 
+/* Whether plugins may be loaded at all ([plugins] enabled): off unless set. */
+gboolean
+axis_config_get_plugins_enabled(AxisConfig *self);
+
+/* The folder of an administrator's plugins and scripts; "" for none. */
+const gchar *
+axis_config_get_plugins_dir(AxisConfig *self);
+
 /**
  * axis_config_get_data_dir:
  *

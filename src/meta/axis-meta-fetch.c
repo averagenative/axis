@@ -5,6 +5,7 @@
  */
 
 #include "meta/axis-meta-private.h"
+#include "plugin/axis-plugin-manager.h"
 
 #include <string.h>
 
@@ -890,6 +891,25 @@ run_title(
 			g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE, "the answer cannot be used: %s",
 				problem != NULL ? problem : "it is about another title");
 			return FALSE;
+		}
+	}
+	/* Its details as a person reads them; never what is matched by. */
+	if (ok && axis_plugin_has_hook("metadata.title")) {
+		g_auto(AxisPluginDecision) decision = { 0 };
+		g_autofree gchar *year = g_strdup_printf("%d", title->year);
+		const gchar *overview;
+
+		axis_plugin_ask("metadata.title", &decision, "title", title->title, "title_kind", pending->kind == AXIS_META_KIND_SERIES ?
+			"series" : "movie", "year", year, "overview", title->overview, "provider", info->name, NULL);
+		overview = decision.set != NULL ? g_hash_table_lookup(decision.set, "overview") : NULL;
+		if (overview != NULL) {
+			g_autofree gchar *before = title->overview;
+
+			title->overview = g_strdup(overview);
+			if (!axis_meta_title_check(title, info->name, NULL)) {
+				g_free(title->overview);
+				title->overview = g_steal_pointer(&before);
+			}
 		}
 	}
 	conn = axis_db_pool_acquire(self->pool, &local);

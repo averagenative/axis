@@ -1,0 +1,1 @@
+rule1-events=download.finishedrule1-script=a.shrule1-arguments=one "two three"~call=download.finished~status=0

@@ -14,5 +14,8 @@ The full text of the license is in the file LICENSE.
 
 SPDX-License-Identifier: AGPL-3.0-or-later
 
+src/plugin/axis-fault-guard.c follows the fault guard of gowl, by Zach
+Podbielniak, which is under the AGPL-3.0-or-later.
+
 Files that come from other projects keep their own notices: see deps/ and
 data/web/vendor/README.md.

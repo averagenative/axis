@@ -49,6 +49,9 @@ services:
       - /tmp:rw,noexec,nosuid,size=64m,mode=1777
 
     environment:
+      # Plugins (docs/24-use-plugins.md), with their folder among the volumes:
+      # AXIS_PLUGINS_ENABLED: "true"
+      # AXIS_PLUGINS_DIR: /plugins
       # The database URL, with its password, comes from a file (a secret),
       # never from the environment.
       AXIS_DATABASE_URL_FILE: /run/secrets/axis_database_url
@@ -94,6 +97,10 @@ services:
       - /path/to/disk1:/media/disk1:ro
       - /path/to/disk2:/media/disk2:ro
       - axis-data:/var/lib/axis
+      # Plugins of your own, and scripts to run (docs/24-use-plugins.md):
+      # read-only, and off until the two
+      # variables above are set.
+      # - /path/to/plugins:/plugins:ro
 
     depends_on:
       postgres:

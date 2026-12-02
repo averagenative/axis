@@ -59,6 +59,9 @@
 #include "meta/axis-meta-tvdb.h"
 #include "modules/movies/axis-movies.h"
 #include "modules/tv/axis-tv.h"
+#include "plugin/axis-plugin-manager.h"
+#include "plugin/axis-plugin-provider.h"
+#include "plugin/axis-plugin-thread.h"
 #include "probe/axis-probe.h"
 #include "quality/axis-quality-store.h"
 #include "storage/axis-storage.h"
@@ -67,6 +70,7 @@
 #include "transcode/axis-conversion-run.h"
 #include "transcode/axis-estimator.h"
 #include "web/axis-web.h"
+#include "web/axis-web-plugins.h"
 #include "web/axis-web-analysis.h"
 #include "web/axis-web-arr.h"
 #include "web/axis-web-attention.h"
@@ -869,6 +873,193 @@ on_worker_registered(
 		axis_worker_builtin_note_registered(listeners->built_in, worker);
 }
 
+/* --no-plugins. */
+static gboolean no_plugins;
+
+/* What a plugin asks for (its host's request()): on a plugin thread. */
+typedef struct
+{
+	GMutex        lock; /* (zero: ready) */
+	AxisDbPool  *pool;
+	AxisLibrary *library;
+	AxisMovies  *movies;
+	AxisTv      *tv;
+} PluginRequests;
+
+/* The kinds that plugins bring.  One that a layer does not take (its name is
+ * taken) is left out. */
+typedef struct
+{
+	AxisDownloads *downloads;
+	AxisIndexers  *indexers;
+	AxisMeta      *meta;
+} PluginKinds;
+
+static void
+add_plugin_download(
+	const AxisDownloadKindInfo *info,
+	gpointer                    data
+){
+	g_autoptr(GError) error = NULL;
+
+	if (((PluginKinds *)data)->downloads != NULL && !axis_downloads_add_kind(((PluginKinds *)data)->downloads, info, &error))
+		g_message("plugins: %s", error->message);
+}
+
+static void
+add_plugin_indexer(
+	const AxisIndexerKindInfo *info,
+	gpointer                   data
+){
+	g_autoptr(GError) error = NULL;
+
+	if (((PluginKinds *)data)->indexers != NULL && !axis_indexers_add_kind(((PluginKinds *)data)->indexers, info, &error))
+		g_message("plugins: %s", error->message);
+}
+
+static void
+add_plugin_meta(
+	const AxisMetaProviderInfo *info,
+	gpointer                    data
+){
+	g_autoptr(GError) error = NULL;
+
+	if (((PluginKinds *)data)->meta != NULL && !axis_meta_add_provider(((PluginKinds *)data)->meta, info, &error))
+		g_message("plugins: %s", error->message);
+}
+
+static void
+add_plugin_kinds(
+	AxisPluginManager *plugins,
+	AxisDownloads     *downloads,
+	AxisIndexers      *indexers,
+	AxisMeta          *meta
+){
+	PluginKinds kinds;
+
+	kinds.downloads = downloads;
+	kinds.indexers = indexers;
+	kinds.meta = meta;
+	if (plugins != NULL)
+		axis_plugin_providers_add(plugins, add_plugin_download, add_plugin_indexer, add_plugin_meta, &kinds);
+}
+
+static gboolean
+on_plugin_request(
+	const gchar *what,
+	const gchar *subject,
+	gpointer     data
+){
+	PluginRequests *to = data;
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new(&to->lock);
+	gint64 id;
+
+	if (strcmp(what, "scan") == 0) {
+		g_autoptr(AxisDbResult) rows = NULL;
+		const gchar *params[1];
+
+		params[0] = subject;
+		return axis_db_pool_exec(to->pool, "SELECT id FROM library_root WHERE name = $1", 1, params, &rows, NULL) &&
+			axis_db_result_get_n_rows(rows) == 1 && axis_db_result_get_int64(rows, 0, 0, &id) &&
+			to->library != NULL && axis_library_request_scan(to->library, id, NULL, NULL);
+	}
+	if (strcmp(what, "search") != 0)
+		return FALSE;
+	if (g_str_has_prefix(subject, "movie:"))
+		return (id = g_ascii_strtoll(subject + 6, NULL, 10)) > 0 && to->movies != NULL &&
+			axis_movies_request_search(to->movies, id, "manual", NULL, NULL, NULL);
+	if (g_str_has_prefix(subject, "series:"))
+		return (id = g_ascii_strtoll(subject + 7, NULL, 10)) > 0 && to->tv != NULL &&
+			axis_tv_request_search(to->tv, id, AXIS_TV_SCOPE_SERIES, 0, "manual", NULL, NULL, NULL);
+	return FALSE;
+}
+
+/* What a plugin may ask for is taken away; a request under way is waited for. */
+static void
+plugin_requests_end(PluginRequests *to)
+{
+	g_mutex_lock(&to->lock);
+	to->library = NULL;
+	to->movies = NULL;
+	to->tv = NULL;
+	g_mutex_unlock(&to->lock);
+}
+
+/* Whichever way serve() ends: what an abandoned call may still use is kept. */
+typedef struct
+{
+	gboolean          *pool_in_use;
+	PluginRequests    *requests;
+	AxisPluginManager *manager; /* never freed */
+} PluginsEnd;
+
+static void
+plugins_end_clear(PluginsEnd *end)
+{
+	guint running = 0;
+
+	if (end->manager == NULL)
+		return;
+	plugin_requests_end(end->requests);
+	(void)axis_plugin_thread_get_lost(&running);
+	if (running > 0 || axis_plugin_manager_is_busy(end->manager))
+		*end->pool_in_use = TRUE;
+}
+
+G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(PluginsEnd, plugins_end_clear)
+
+typedef struct
+{
+	const AxisPluginConfig  *config;
+	AxisPluginManager       *manager;
+	GError                  *error;
+	gint                     done; /* atomic */
+	gboolean                 stopped;
+} PluginsMaking;
+
+static gpointer
+make_plugins_thread(gpointer data)
+{
+	PluginsMaking *making = data;
+
+	making->manager = axis_plugin_manager_new(making->config, &making->error);
+	g_atomic_int_set(&making->done, 1);
+	g_main_context_wakeup(NULL);
+	return NULL;
+}
+
+static gboolean
+on_making_signal(gpointer data)
+{
+	((PluginsMaking *)data)->stopped = TRUE;
+	axis_plugin_manager_cancel(NULL);
+	return G_SOURCE_CONTINUE;
+}
+
+/* Loading and compiling takes as long as it takes: meanwhile the gate answers
+ * (/livez), and a signal ends it. */
+static AxisPluginManager *
+make_plugins(
+	const AxisPluginConfig  *config,
+	gboolean                *stopped,
+	GError                 **error
+){
+	PluginsMaking making = { config, NULL, NULL, 0, FALSE };
+	guint sigint_id = g_unix_signal_add(SIGINT, on_making_signal, &making);
+	guint sigterm_id = g_unix_signal_add(SIGTERM, on_making_signal, &making);
+	GThread *thread = g_thread_new("axis-plugins", make_plugins_thread, &making);
+
+	while (!g_atomic_int_get(&making.done))
+		g_main_context_iteration(NULL, TRUE);
+	g_thread_join(thread);
+	g_source_remove(sigint_id);
+	g_source_remove(sigterm_id);
+	*stopped = making.stopped;
+	if (making.error != NULL)
+		g_propagate_error(error, making.error);
+	return making.manager;
+}
+
 static gboolean
 wake_jobs(gpointer user_data)
 {
@@ -936,6 +1127,7 @@ typedef struct
 	StartGate      *gate;
 	AxisWebLimits  *limits;	/* bodies follow the gate */
 	GMainLoop      *loop;
+	AxisPluginManager *plugins;	/* nullable */
 	gboolean        taken;	/* main loop: another session took the lock */
 } Serving;
 
@@ -972,6 +1164,8 @@ on_lock_lost(gpointer data)
 	if (g_atomic_int_compare_and_exchange(&serving->gate->phase, START_SERVING, START_SUSPENDED))
 		axis_web_limits_set_bodies(serving->limits, FALSE);
 	axis_job_queue_suspend(serving->jobs);
+	if (serving->plugins != NULL)
+		axis_plugin_manager_set_paused(serving->plugins, TRUE);
 	g_idle_add(serving_pause_workers, serving);
 }
 
@@ -997,6 +1191,8 @@ on_lock_regained(
 	axis_job_queue_set_lock(serving->jobs, axis_daemon_lock_get_key(serving->daemon_lock), backend_pid,
 		backend_start);
 	axis_job_queue_resume(serving->jobs);
+	if (serving->plugins != NULL)
+		axis_plugin_manager_set_paused(serving->plugins, FALSE);
 	g_idle_add(serving_pause_workers, serving);
 	axis_web_limits_set_bodies(serving->limits, TRUE);
 	/* Not while it stops (the job queue does not resume then either). */
@@ -1112,6 +1308,13 @@ serve(
 	g_autoptr(AxisLibrary) library = NULL;
 	g_autoptr(AxisStorage) storage = NULL;
 	AxisWebHealth *health = NULL;
+	g_autoptr(AxisWebPlugins) plugins_ui = NULL;
+	static PluginRequests plugin_requests;	/* a plugin thread may be in it when serve() ends */
+	gboolean guards_left = FALSE;
+	gboolean plugins_busy = FALSE;
+	gboolean stopped = FALSE;
+	g_auto(PluginsEnd) plugins_end = { pool_in_use, &plugin_requests, NULL };	/* after @plugins was stopped */
+	g_autoptr(AxisPluginManager) plugins = NULL;	/* declared last: stopped before what it uses goes */
 	AxisWebDatabase *database_ui = NULL;	/* the shell's: freed with @web */
 	AxisWorkerBuiltIn *built_in = NULL;	/* made once the daemon serves; stopped first */
 	g_autofree gchar *built_in_name = NULL;
@@ -1184,6 +1387,59 @@ serve(
 	axis_web_profiles_set_compat(profiles_ui, compat);
 	if (!axis_module_registry_register(registry, axis_web_profiles_get_module(), profiles_ui, error))
 		return 1;
+	/* Plugins, when they are allowed: loaded here, before the layers below
+	 * take the kinds they bring. */
+	if (!axis_config_get_plugins_enabled(config) && !axis_plugin_any_guards(pool, &guards_left, error))
+		return 1;
+	if (axis_config_get_plugins_enabled(config) || guards_left) {
+		g_autofree gchar *path = g_build_filename(axis_data_dir_get_path(data), "plugins", NULL);
+		g_autofree gchar *self_path = g_file_read_link("/proc/self/exe", NULL);
+		g_autofree gchar *built_in_path = axis_plugin_installed(self_path, AXIS_PLUGIN_BUILT_IN_DIR);
+		g_autofree gchar *include_path = axis_plugin_installed(self_path, AXIS_PLUGIN_INCLUDE_DIR);
+		AxisPluginConfig plugin_config;
+
+		memset(&plugin_config, 0, sizeof(plugin_config));
+		plugin_requests.pool = pool;
+		plugin_requests.library = library;
+		plugin_config.pool = pool;
+		plugin_config.built_in_dir = built_in_path;
+		plugin_config.plugin_dir = axis_config_get_plugins_dir(config);
+		plugin_config.include_dir = include_path;
+		if (self_path == NULL) {
+			g_set_error_literal(error, AXIS_ERROR, AXIS_ERROR_CONFIG, "the daemon's own program cannot be found "
+				"(/proc/self/exe), and plugins are tried in it before they are loaded");
+			return 1;
+		}
+		plugin_config.checker = self_path;
+		plugin_config.data_dir = path;
+		/* Open for as long as the process: an abandoned call may use it. */
+		plugin_config.data_dir_fd = axis_data_dir_subdir(data, "plugins", error);
+		if (plugin_config.data_dir_fd < 0)
+			return 1;
+		plugin_config.safe = no_plugins || !axis_config_get_plugins_enabled(config);
+		if (!axis_config_get_plugins_enabled(config)) {
+			plugin_config.safe_text = "Plugins are off (AXIS_PLUGINS_ENABLED), and this one is switched on and has a say in "
+				"what is replaced, deleted or converted: that is held until you switch it off here, or plugins on.";
+			g_warning("plugins are off, and one that is switched on has a say in what is replaced, deleted or converted: "
+				"that is held (System, General, Plugins)");
+		}
+		plugin_config.request = on_plugin_request;
+		plugin_config.request_data = &plugin_requests;
+		plugins = make_plugins(&plugin_config, &stopped, error);
+		plugins_end.manager = plugins;
+		if (stopped) {
+			g_message("shutting down while the plugins were loaded");
+			htmx_server_stop(server);
+			return 0;
+		}
+		if (plugins == NULL)
+			return 1;
+	} else {
+		axis_plugin_forget_subscriptions(pool);
+	}
+	plugins_ui = axis_web_plugins_new(plugins, pool);
+	if (!axis_module_registry_register(registry, axis_web_plugins_get_module(), plugins_ui, error))
+		return 1;
 	/* Remote workers: their tokens (by hash), their page, and (below) the
 	 * worker API they call. */
 	{
@@ -1233,6 +1489,7 @@ serve(
 	if (meta == NULL || !axis_meta_add_provider(meta, axis_meta_tmdb_get_info(), error) ||
 	    !axis_meta_add_provider(meta, axis_meta_tvdb_get_info(), error))
 		return 1;
+	add_plugin_kinds(plugins, NULL, NULL, meta);
 	meta_ui = axis_web_meta_new(meta);
 	if (!axis_module_registry_register(registry, axis_web_meta_get_module(meta_ui), meta_ui, error))
 		return 1;
@@ -1245,6 +1502,7 @@ serve(
 	    !axis_downloads_add_kind(downloads, axis_download_deluge_kind(), error) ||
 	    !axis_downloads_add_kind(downloads, axis_download_qbittorrent_kind(), error))
 		return 1;
+	add_plugin_kinds(plugins, downloads, NULL, NULL);
 	downloads_ui = axis_web_downloads_new(downloads, storage, hub);
 	if (!axis_module_registry_register(registry, axis_web_downloads_get_module(), downloads_ui, error))
 		return 1;
@@ -1279,6 +1537,7 @@ serve(
 	    !axis_indexers_add_kind(indexers, axis_indexer_cardigann_kind(), error) ||
 	    !axis_indexers_add_kind(indexers, axis_indexer_prowlarr_kind(), error))
 		return 1;
+	add_plugin_kinds(plugins, NULL, indexers, NULL);
 	indexers_ui = axis_web_indexers_new(indexers);
 	{
 		g_autofree gchar *overrides = g_build_filename(axis_data_dir_get_path(data), "definitions", NULL);
@@ -1369,6 +1628,10 @@ serve(
 	/* An episode of a series may be given a YouTube video, which the
 	 * series' import takes into its folder (youtube-episode). */
 	axis_tv_set_youtube(tv, youtube);
+	g_mutex_lock(&plugin_requests.lock);
+	plugin_requests.movies = movies;
+	plugin_requests.tv = tv;
+	g_mutex_unlock(&plugin_requests.lock);
 	youtube_ui = axis_web_youtube_new(youtube, storage);
 	if (!axis_module_registry_register(registry, axis_web_youtube_get_module(), youtube_ui, error))
 		return 1;
@@ -1664,6 +1927,8 @@ serve(
 	/* The dashboard's figures likewise: read in the background from here on,
 	 * and a page view draws what was last read. */
 	axis_web_dashboard_start(web);
+	if (plugins != NULL)
+		axis_plugin_manager_start(plugins);
 
 	sigint_id = g_unix_signal_add(SIGINT, on_signal, loop);
 	sigterm_id = g_unix_signal_add(SIGTERM, on_signal, loop);
@@ -1676,6 +1941,7 @@ serve(
 	g_atomic_int_set(&gate->phase, START_SERVING);
 	serving.daemon_lock = daemon_lock;
 	serving.jobs = jobs;
+	serving.plugins = plugins;
 	serving.worker_api = worker_api;
 	serving.gate = gate;
 	serving.loop = loop;
@@ -1759,6 +2025,7 @@ serve(
 	 * cancelled (yt-dlp is killed); the download's video says that Axis
 	 * stopped. */
 	axis_web_youtube_stop(youtube_ui);
+	plugins_busy = !axis_web_plugins_stop(plugins_ui);
 	/* A request to a Radarr in flight is cancelled. */
 	axis_arr_stop(arr);
 	/* A decision in flight is awaited: it ends with the database's answer. */
@@ -1767,7 +2034,20 @@ serve(
 	axis_tv_stop(tv);
 	/* What is left of the grace period that began when the daemon began to
 	 * stop (axis_job_queue_stop_begin() above). */
-	*pool_in_use =!axis_job_queue_stop(jobs, axis_config_get_jobs_grace_period(config) * 1000);
+	*pool_in_use = !axis_job_queue_stop(jobs, axis_config_get_jobs_grace_period(config) * 1000);
+	/* Nothing asks plugins any more.  A call that was abandoned may still use
+	 * the pool; what it could ask for is taken away from it. */
+	plugin_requests_end(&plugin_requests);
+	{
+		AxisPluginManager *ended = plugins;	/* never freed */
+		guint running = 0;
+
+		g_clear_pointer(&plugins, axis_plugin_manager_stop);
+		*pool_in_use = *pool_in_use || (ended != NULL && axis_plugin_manager_is_busy(ended));
+
+		(void)axis_plugin_thread_get_lost(&running);
+		*pool_in_use = *pool_in_use || plugins_busy || running > 0;
+	}
 	while (g_main_context_iteration(NULL, FALSE))
 		;
 	axis_module_registry_stop_all(registry);
@@ -2100,6 +2380,7 @@ main(int argc, char **argv)
 	g_autoptr(GError) error = NULL;
 	g_auto(GStrv) envp = NULL;
 	g_autofree gchar *config_path = NULL;
+	g_autofree gchar *check_plugin = NULL;
 	g_autofree gchar *description = NULL;
 	gboolean show_version = FALSE;
 	gboolean check_health = FALSE;
@@ -2119,6 +2400,10 @@ main(int argc, char **argv)
 		  "Print the version and exit", NULL },
 		{ "healthcheck", 0, 0, G_OPTION_ARG_NONE, &check_health,
 		  "Ask the running daemon whether it is healthy; exit 0 if it is", NULL },
+		{ "no-plugins", 0, 0, G_OPTION_ARG_NONE, &no_plugins,
+		  "Load no plugin, whatever is set; what they guard is held", NULL },
+		{ "check-plugin", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &check_plugin,
+		  "Load a plugin in this process, and say whether that worked", "FILE" },
 		{ "check-definition", 0, 0, G_OPTION_ARG_STRING, &check_definition,
 		  "Run an indexer definition (a FILE, or a built-in one's id) step by step and print what it read; no "
 		  "daemon or database is needed", "FILE" },
@@ -2147,6 +2432,9 @@ main(int argc, char **argv)
 		g_printerr("axisd: %s\n", error->message);
 		return 1;
 	}
+
+	if (check_plugin != NULL)
+		return axis_plugin_check_object(check_plugin, argc > 1 ? argv[1] : "");
 
 	if (show_version) {
 		g_print("axisd %s (%s)\n", AXIS_VERSION, AXIS_GIT_SHA);
@@ -2269,5 +2557,12 @@ main(int argc, char **argv)
 	}
 
 	g_info("stopped");
+	/* Not by way of exit(): the destructors of the plugins' objects would run
+	 * in this thread, unguarded and for as long as they like. */
+	if (axis_plugin_any_loaded()) {
+		(void)fflush(stdout);
+		(void)fflush(stderr);
+		_exit(0);
+	}
 	return 0;
 }
