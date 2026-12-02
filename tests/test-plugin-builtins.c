@@ -984,6 +984,19 @@ test_own_updated(Fixture *fx, gconstpointer data)
 	fx->own_sha256 = NULL;
 }
 
+/* A reason given with host->reason() is what the page shows. */
+static void
+test_reason_shown(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *text = NULL;
+
+	on(fx, "quiet-hours");
+	axis_test_plugins_set(fx, "quiet-hours", "from", "25:99");
+	g_assert_cmpint(axis_test_plugins_state(fx, "quiet-hours"), ==, AXIS_PLUGIN_NOT_STARTED);
+	text = axis_test_plugins_text(fx, "quiet-hours");
+	g_assert_nonnull(strstr(text, "A time is written as 22:30."));
+}
+
 /* ── Webhook ────────────────────────────────────────────────────── */
 
 /* What a plugin is told is what its settings choose, and not every event that
@@ -1796,6 +1809,7 @@ main(
 	ADD("scripts/sandbox", test_sandbox);
 	ADD("subscribed-as-chosen", test_subscribed_as_chosen);
 	ADD("own-updated", test_own_updated);
+	ADD("reason-shown", test_reason_shown);
 	ADD("scripts/rules-share", test_rules_share);
 	ADD("scripts/done-rules", test_done_rules);
 	ADD("webhook/host-and-header", test_webhook_host_and_header);

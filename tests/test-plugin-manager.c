@@ -1074,6 +1074,43 @@ test_database_stall(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(purge(), ==, AXIS_PLUGIN_GUARD_PASS);
 }
 
+/* A database that does not answer for longer than the call's allowance: the
+ * call is given up then, not waited for as long as the database stalls. */
+static void
+test_database_stall_long(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *conn;
+	gint64 start;
+
+	start_with(fx, ID);
+	axis_test_plugins_set(fx, ID, "do", "data");
+	conn = axis_db_pool_acquire(fx->pool, &error);
+	g_assert_true(axis_db_conn_exec(conn, "BEGIN", 0, NULL, NULL, &error));
+	g_assert_true(axis_db_conn_exec(conn, "LOCK TABLE plugin_data IN ACCESS EXCLUSIVE MODE", 0, NULL, NULL, &error));
+	start = g_get_monotonic_time();
+	{
+		GThread *thread = g_thread_new("purge", purge_thread, NULL);
+
+		g_assert_cmpint(GPOINTER_TO_INT(g_thread_join(thread)), ==, AXIS_PLUGIN_GUARD_HELD);
+	}
+	g_assert_cmpint(g_get_monotonic_time() - start, <, (AXIS_PLUGIN_DECIDE_MS + AXIS_PLUGIN_DATABASE_MS + 3000) * 1000);
+	g_assert_true(axis_db_conn_exec(conn, "ROLLBACK", 0, NULL, NULL, &error));
+	axis_db_pool_release(fx->pool, conn);
+	g_assert_cmpint(axis_test_plugins_state(fx, ID), ==, AXIS_PLUGIN_FAULTED);
+	/* The call that was given up ends once the database answers. */
+	{
+		guint running = 1;
+		guint i;
+
+		for (i = 0; i < 500 && running > 0; i++) {
+			(void)axis_plugin_thread_get_lost(&running);
+			g_usleep(10000);
+		}
+		g_assert_cmpuint(running, ==, 0);
+	}
+}
+
 /* One that keeps asking the database is not excused for ever: past its time
  * and the database's, it is taken out of service, and asks no more. */
 static void
@@ -1996,6 +2033,7 @@ main(
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/one-hangs", Fixture, NULL, test_one_hangs);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/old-version", Fixture, NULL, test_old_version);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/database-loop", Fixture, NULL, test_database_loop);
+	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/database-stall-long", Fixture, NULL, test_database_stall_long);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/abandoned-acts-not", Fixture, NULL, test_abandoned_acts_not);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/own-context", Fixture, NULL, test_own_context);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/other-epoch", Fixture, NULL, test_other_epoch);
