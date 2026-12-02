@@ -268,7 +268,20 @@ axis_plugin_compiler_set_timeout(
 	AxisPluginCompiler *self,
 	guint               timeout_ms
 ){
+	g_mutex_lock(&self->lock);
 	self->cc->timeout_ms = timeout_ms;
+	g_mutex_unlock(&self->lock);
+}
+
+guint
+axis_plugin_compiler_get_timeout(AxisPluginCompiler *self)
+{
+	guint timeout_ms;
+
+	g_mutex_lock(&self->lock);
+	timeout_ms = self->cc->timeout_ms;
+	g_mutex_unlock(&self->lock);
+	return timeout_ms;
 }
 
 static gboolean
@@ -419,7 +432,7 @@ axis_plugin_compiler_build(
 	g_autofree gchar *object = NULL;
 	g_autofree gchar *deps = NULL;
 	g_autoptr(GBytes) done = NULL;
-	guint usual = self->cc->timeout_ms;
+	guint usual;
 	gsize length = 0;
 	const gchar *text = g_bytes_get_data(source, &length);
 
@@ -435,6 +448,8 @@ axis_plugin_compiler_build(
 	object = g_build_filename(dir, "plugin.so", NULL);
 	deps = g_build_filename(dir, "plugin.d", NULL);
 	g_mutex_lock(&self->lock);
+	/* Read under the lock: another build lowers it while it runs. */
+	usual = self->cc->timeout_ms;
 	self->cc->cancellable = cancellable;
 	if (timeout_ms != 0)
 		self->cc->timeout_ms = MIN(timeout_ms, usual);

@@ -2648,6 +2648,29 @@ test_plugin_purge(Fixture *fx, gconstpointer data)
 
 		g_assert_cmpstr(after, ==, before);
 	}
+	if (strstr(data, "deny") != NULL) {
+		/* A trial of the same conversion that is due as well goes: a plugin
+		 * that keeps the original keeps that alone. */
+		g_autofree gchar *trial = work_path(fx, "trial-900.mkv");
+		g_autofree gchar *statement = NULL;
+		struct stat st;
+
+		g_assert_true(g_file_set_contents(trial, "a trial", -1, NULL));
+		g_assert_cmpint(g_stat(trial, &st), ==, 0);
+		statement = g_strdup_printf("UPDATE conversion SET trial_state = 'kept', trial_name = 'trial-900.mkv',"
+			" output_inode = %" G_GUINT64_FORMAT ", trial_remove_after = now() - interval '1 minute'"
+			" WHERE recycle_state = 'kept'", (guint64)st.st_ino);
+		sql(fx, statement);
+		memset(&report, 0, sizeof(report));
+		g_assert_true(axis_conversions_tidy(fx->conv, &report, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(report.trials, ==, 1);
+		g_assert_cmpuint(report.originals, ==, 0);
+		g_assert_false(exists(trial));
+		g_assert_cmpint(n(fx, "SELECT count(*) FROM conversion WHERE recycle_state = 'kept' AND trial_state ="
+			" 'removed'"), ==, 1);
+		g_assert_true(exists(kept));
+	}
 	if (strstr(data, "segv") != NULL) {
 		/* Each of five hundred more has its turn at one tidying: none is
 		 * behind the others. */

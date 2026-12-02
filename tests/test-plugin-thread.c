@@ -71,6 +71,27 @@ body_fault(gpointer d)
 static void body_self(gpointer d) { last_thread = g_thread_self(); }
 static void body_steal(gpointer d) { signal(SIGSEGV, SIG_DFL); }
 
+/* The context that GIO's asynchronous calls of a plugin attach to: the
+ * thread's own, and nothing of an earlier call beneath it. */
+static GMainContext *first_context;
+
+static void
+body_context(gpointer d)
+{
+	GMainContext *now = g_main_context_get_thread_default();
+
+	last_thread = g_thread_self();
+	((Data *)d)->value = now != NULL && now != g_main_context_default() ? 1 : 0;
+	if (first_context == NULL) {
+		first_context = now;
+		return;
+	}
+	((Data *)d)->value += now == first_context ? 10 : 0;
+	g_main_context_pop_thread_default(now);
+	((Data *)d)->value += g_main_context_get_thread_default() == NULL ? 100 : 0;
+	g_main_context_push_thread_default(now);
+}
+
 static gint let_go;
 
 static void
@@ -165,6 +186,25 @@ test_handlers(void)
 {
 	g_assert_cmpint(call(body_steal, 10000, NULL), ==, AXIS_PLUGIN_CALL_HANDLERS);
 	g_assert_cmpint(call(body_fault, 10000, NULL), ==, AXIS_PLUGIN_CALL_FAULT);
+}
+
+/* Each call runs with the thread's own context as its default, pushed for
+ * the call and taken off after it: the second call on the thread finds the
+ * same one, and only one. */
+static void
+test_own_context(void)
+{
+	GThread *first;
+	gint value = 0;
+
+	first_context = NULL;
+	g_assert_cmpint(call(body_context, 2000, &value), ==, AXIS_PLUGIN_CALL_OK);
+	g_assert_cmpint(value, ==, 1);
+	first = last_thread;
+	g_assert_cmpint(call(body_context, 2000, &value), ==, AXIS_PLUGIN_CALL_OK);
+	g_assert_true(last_thread == first);
+	g_assert_cmpint(value, ==, 111);
+	g_assert_true(g_main_context_get_thread_default() == NULL);
 }
 
 static void
@@ -594,6 +634,7 @@ main(
 	g_assert_true(axis_fault_guard_find_code(&freed, &code, &code_length));
 	g_test_add_func("/plugin-thread/ok", test_ok);
 	g_test_add_func("/plugin-thread/nested", test_nested);
+	g_test_add_func("/plugin-thread/own-context", test_own_context);
 	g_test_add_func("/plugin-thread/fault", test_fault);
 	g_test_add_func("/plugin-thread/handlers", test_handlers);
 	g_test_add_func("/plugin-thread/timeout/sleep", test_sleep);

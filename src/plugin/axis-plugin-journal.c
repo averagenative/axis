@@ -179,13 +179,18 @@ axis_plugin_journal_owe(
 	const gchar *id,
 	gboolean     owed
 ){
+	static GMutex owing;
+	g_autoptr(GMutexLocker) locker = g_mutex_locker_new(&owing);
 	gint free_slot = -1;
 	guint i;
 
+	/* One at a time: a slot that is owed is written here alone.  A call's
+	 * slot (axis_plugin_journal_enter()) is never owed: a slot is free only
+	 * with nothing owed in it, and a call does not write that. */
 	for (i = 0; journal != NULL && i < AXIS_PLUGIN_JOURNAL_SLOTS; i++) {
 		Slot *slot = &journal->slots[i];
 
-		if (slot->used == 0 || slot->owed == 0 || strncmp(slot->id, id, sizeof(slot->id)) != 0)
+		if (g_atomic_int_get(&slot->used) == 0 || slot->owed == 0 || strncmp(slot->id, id, sizeof(slot->id)) != 0)
 			continue;
 		if (owed)
 			return;
@@ -215,7 +220,6 @@ axis_plugin_journal_enter(const gchar *id)
 		if (!g_atomic_int_compare_and_exchange(&slot->used, 0, 1))
 			continue;
 		slot->fatal = 0;
-		slot->owed = 0;
 		slot->abandoned = 0;
 		g_strlcpy(slot->id, id, sizeof(slot->id));
 		return generation * AXIS_PLUGIN_JOURNAL_SLOTS + i;

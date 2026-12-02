@@ -1082,8 +1082,11 @@ test_database_stall_long(Fixture *fx, gconstpointer data)
 	g_autoptr(GError) error = NULL;
 	AxisDbConn *conn;
 	gint64 start;
+	guint before = 0;
 
 	start_with(fx, ID);
+	/* (Calls that earlier tests gave up may still be ending.) */
+	(void)axis_plugin_thread_get_lost(&before);
 	axis_test_plugins_set(fx, ID, "do", "data");
 	conn = axis_db_pool_acquire(fx->pool, &error);
 	g_assert_true(axis_db_conn_exec(conn, "BEGIN", 0, NULL, NULL, &error));
@@ -1100,14 +1103,14 @@ test_database_stall_long(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(axis_test_plugins_state(fx, ID), ==, AXIS_PLUGIN_FAULTED);
 	/* The call that was given up ends once the database answers. */
 	{
-		guint running = 1;
+		guint running = before + 1;
 		guint i;
 
-		for (i = 0; i < 500 && running > 0; i++) {
+		for (i = 0; i < 500 && running > before; i++) {
 			(void)axis_plugin_thread_get_lost(&running);
 			g_usleep(10000);
 		}
-		g_assert_cmpuint(running, ==, 0);
+		g_assert_cmpuint(running, <=, before);
 	}
 }
 

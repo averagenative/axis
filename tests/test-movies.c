@@ -56,6 +56,7 @@
 #include "meta/axis-meta.h"
 #include "meta/axis-meta-tmdb.h"
 #include "modules/movies/axis-movies.h"
+#include "plugin/axis-plugin-requests.h"
 #include "quality/axis-quality-store.h"
 
 AXIS_TEST_PLUGIN_MAIN;
@@ -927,6 +928,56 @@ test_end_to_end_native(Fixture *fx, gconstpointer data)
 	assert_q(fx, "0", "SELECT count(*) FROM movie_event WHERE coalesce(text, '') LIKE '%" NZB_KEY "%'"
 		" OR coalesce(text, '') LIKE '%apikey%'");
 	assert_state(fx, movie, AXIS_MOVIE_DOWNLOADING, "Usenet");
+}
+
+/* A plugin's search (host->request("search", "movie:ID")) is one of Axis's
+ * own, scheduled searches: a title that is not due is not searched, one that
+ * is gets the scheduled kind of job (paced, never merged with a person's),
+ * asking again adds nothing, and it ends no hold and records no person's
+ * search.  Once the daemon takes it away, nothing is asked. */
+static void
+test_plugin_search(Fixture *fx, gconstpointer data)
+{
+	AxisPluginRequests to;
+	gint64 film = add_film(fx, "101");
+	g_autofree gchar *subject = g_strdup_printf("movie:%" G_GINT64_FORMAT, film);
+
+	memset(&to, 0, sizeof(to));
+	to.pool = fx->t->pool;
+	to.movies = fx->movies;
+	axis_test_db_exec(fx->t->db, "DELETE FROM job WHERE kind = 'movies.search'");
+
+	/* Not due: its next search is tomorrow, then it is not monitored. */
+	exec(fx, "UPDATE movie SET next_search_at = now() + interval '1 day' WHERE id = %" G_GINT64_FORMAT, film);
+	g_assert_false(axis_plugin_requests_ask("search", subject, &to));
+	exec(fx, "UPDATE movie SET next_search_at = NULL, monitored = false WHERE id = %" G_GINT64_FORMAT, film);
+	g_assert_false(axis_plugin_requests_ask("search", subject, &to));
+	assert_q(fx, "0", "SELECT count(*) FROM job WHERE kind = 'movies.search'");
+
+	/* Due, and held as a migrated film: searched as scheduled, the hold kept. */
+	exec(fx, "UPDATE movie SET monitored = true, next_search_at = now() - interval '1 minute', search_hold = 'brought'"
+		" WHERE id = %" G_GINT64_FORMAT, film);
+	g_assert_true(axis_plugin_requests_ask("search", subject, &to));
+	g_assert_true(axis_plugin_requests_ask("search", subject, &to));
+	assert_q(fx, "1", "SELECT count(*) FROM job WHERE kind = 'movies.search'");
+	assert_q(fx, "scheduled|0", "SELECT (payload->>'cause') || '|' || priority FROM job WHERE kind = 'movies.search'");
+	assert_qf(fx, "brought", "SELECT search_hold FROM movie WHERE id = %" G_GINT64_FORMAT, film);
+	assert_q(fx, "0", "SELECT count(*) FROM movie_event WHERE kind IN ('searched', 'changed')");
+
+	/* What it cannot be. */
+	g_assert_false(axis_plugin_requests_ask("search", "movie:0", &to));
+	g_assert_false(axis_plugin_requests_ask("search", "movie:x", &to));
+	g_assert_false(axis_plugin_requests_ask("search", "film:1", &to));
+	g_assert_false(axis_plugin_requests_ask("delete", subject, &to));
+	g_assert_false(axis_plugin_requests_ask("scan", "no-such-folder", &to));
+	g_assert_false(axis_plugin_requests_ask(NULL, subject, &to));
+	g_assert_false(axis_plugin_requests_ask("search", NULL, &to));
+
+	/* Taken away. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM job WHERE kind = 'movies.search'");
+	axis_plugin_requests_end(&to);
+	g_assert_false(axis_plugin_requests_ask("search", subject, &to));
+	assert_q(fx, "0", "SELECT count(*) FROM job WHERE kind = 'movies.search'");
 }
 
 /* ── 4.2 States from real rows ──────────────────────────────────── */
@@ -3491,6 +3542,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/movies/end-to-end-native", Fixture, GUINT_TO_POINTER(NATIVE_ONLY),
 		test_end_to_end_native);
 	ADD("/movies/states", test_states);
+	ADD("/movies/plugin-search", test_plugin_search);
 	ADD("/movies/never-grabbed", test_never_grabbed);
 	ADD("/movies/same-name", test_same_name);
 	AXIS_TEST_ADD_DB_CASE("/movies/same-name-searched", Fixture, GUINT_TO_POINTER(WITH_TMDB), test_same_name_searched);

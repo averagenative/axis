@@ -85,8 +85,6 @@ On 2026-12-01, at 9a9294d, three more automated reviewers, working for the owner
 The branch was squashed onto main (c06f675) and the two migrations folded into one, 0101. What they found is fixed but for what is listed here:
 
 - The guard's recovery is wider (calls through NULL and wild function pointers, the checked string functions, recursion bounded by the stack) and still narrow: a bad pointer given to GLib or to the host's functions, `abort()`, a damaged heap, a plugin's own threads end the daemon. It runs only where `_dl_find_object()` is (glibc 2.35 and later), on x86-64 and aarch64; aarch64 was never run.
-- That a thread's default main context is popped after a call has no test that can see it.
-- A plugin's search request (refused for a title that is not due) and a kept original that no longer keeps its conversion's trial have no test of their own.
 - Process-wide state a call changes (locale, environment, working directory, umask, limits) is not put back.
 - A thread a hung call holds is never given back (twelve a plugin, 32 in all).
 - crispy stays: it is compiled with Axis's warnings, for its compiler interface, its cache and a hash.
@@ -103,4 +101,19 @@ On the same machine and container as above, at fe29405 (5baf6be adds two tests a
 - A statement that changes 50,000 films with one plugin listening: 1.5 s (106 s before), in a test now; removing a library folder of 20,000 films: 0.7 s (18 s before), by hand.
 - An Axis database at the branch's old numbering (0095 and 0096 of the plugins) was moved to main's 0095 to 0100 and this 0101 by hand, on a copy, and kept what plugins had stored.
 
-Not run again after the second review: ThreadSanitizer, `make check-examples`, the suite with a plugin listening for every event.
+Not run again after the second review: `make check-examples`, the suite with a plugin listening for every event.
+
+### ThreadSanitizer, and tests for the fixes that had none
+
+On 2026-12-02, the whole suite was built with ThreadSanitizer (gcc, GLib's mutexes and conditions told to it by a header that the build includes; GLib itself is not instrumented) and run:
+
+- 102 of 174 programs report races, across all of Axis and not only the plugins: nearly all of them have one side inside GLib (a GTask handing its data to its thread, the thread pool, logging, GCancellable's file descriptor), whose own locking ThreadSanitizer cannot see. Each report that names the plugins' code was read.
+- Two were real, in the plugins' code, and are fixed. A build of a plugin's source read the compiler's usual deadline before it took the lock, so that one begun while a build with a shorter deadline ran kept that shorter deadline for every build after it (a test now shows it, and fails without the fix). The journal's record of what could not be stored was written by two threads at once with plain reads of slots that the calls' threads take; it is written by one at a time now, and a call's slot is never written as owed.
+- One was a test's: the probe's hooks set while the probe's thread ran. They are set under its lock.
+- Afterwards the guard, the threads, the journal, the compiler, events, providers and trust report nothing, and every case of the manager, Axis's own plugins and the plugins' pages passes; what they still report has one side in GLib or the C library. Under ThreadSanitizer two tests that want a process killed by a signal see it end otherwise (a double free that ThreadSanitizer reports itself, a fault inside GLib); they pass in the other builds. One test counted the calls that earlier tests had given up as its own when the run was slow; it counts its own now.
+
+The fixes that had no test have one, and each fails when its fix is undone:
+
+- A plugin's search (`host->request()`), moved out of `axisd` into `src/plugin/axis-plugin-requests.c` so that it can be tested: a film or series that is not due, or not monitored, is not searched; one that is gets the scheduled kind of job and no person's search event; asking again adds nothing; a held film keeps its hold and a held series is left alone, as the scheduler leaves it; nothing is asked once the daemon has taken it away.
+- A conversion's kept trial goes when it is due though a plugin keeps the original.
+- Each call on a plugin's thread has the thread's own context as its default, and only one: the second call on the thread finds the first's and nothing beneath it.

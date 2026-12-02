@@ -316,6 +316,67 @@ test_at_once(Fixture *fx, gconstpointer data)
 		g_free(racers[i].path);
 }
 
+/* A build given a shorter deadline lowers it for itself alone: a build that
+ * begins while it runs, and those after, have the usual one. */
+typedef struct
+{
+	Fixture *fx;
+	guint    timeout_ms;
+	gboolean slow;
+	gboolean built;
+} Hurried;
+
+static gpointer
+hurried(gpointer data)
+{
+	Hurried *h = data;
+	g_autoptr(GString) text = g_string_new(GOOD);
+	g_autoptr(GBytes) source = NULL;
+	g_autoptr(GBytes) object = NULL;
+	guint i;
+
+	/* Each its own, so that none is in the cache; the slow one long enough
+	 * for the other to begin while it runs. */
+	g_string_append_printf(text, "\nint axis_hurried_%p;\n", (gpointer)h);
+	for (i = 0; h->slow && i < 6000; i++)
+		g_string_append_printf(text, "int axis_slow_%u(int x) { return x * %u + (x >> (%u %% 7)); }\n", i, i, i);
+	source = g_bytes_new(text->str, text->len);
+	object = axis_plugin_compiler_build(h->fx->compiler, "example", source, h->timeout_ms, NULL, NULL);
+	h->built = object != NULL;
+	return NULL;
+}
+
+static void
+test_short_deadline(Fixture *fx, gconstpointer data)
+{
+	Hurried slow = { fx, 60000, TRUE, FALSE };
+	Hurried usual_one = { fx, 0, FALSE, FALSE };
+	GThread *first;
+	GThread *second;
+	gint64 began;
+	gint64 took;
+	guint usual;
+
+	if (fx->compiler == NULL)
+		return;
+	usual = axis_plugin_compiler_get_timeout(fx->compiler);
+	g_assert_cmpuint(usual, >, 60000);
+	began = g_get_monotonic_time();
+	first = g_thread_new("slow", hurried, &slow);
+	g_usleep(150000);
+	second = g_thread_new("usual", hurried, &usual_one);
+	g_thread_join(first);
+	took = g_get_monotonic_time() - began;
+	g_thread_join(second);
+	g_assert_true(slow.built);
+	g_assert_true(usual_one.built);
+	/* (The second must have begun while the first ran, or this proves
+	 * nothing.) */
+	if (took < 300000)
+		g_test_skip("the slow build was not slow");
+	g_assert_cmpuint(axis_plugin_compiler_get_timeout(fx->compiler), ==, usual);
+}
+
 /* What it is compiled against is part of the key. */
 static void
 test_interface_changed(Fixture *fx, gconstpointer data)
@@ -358,6 +419,7 @@ main(
 	g_test_add("/plugin-compile/bad-compiler", Fixture, NULL, setup, test_bad_compiler, teardown);
 	g_test_add("/plugin-compile/environment", Fixture, NULL, setup, test_environment, teardown);
 	g_test_add("/plugin-compile/at-once", Fixture, NULL, setup, test_at_once, teardown);
+	g_test_add("/plugin-compile/short-deadline", Fixture, NULL, setup, test_short_deadline, teardown);
 	g_test_add("/plugin-compile/interface-changed", Fixture, NULL, setup, test_interface_changed, teardown);
 	return g_test_run();
 }

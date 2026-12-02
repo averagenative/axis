@@ -127,14 +127,16 @@ static gpointer
 probe_main(gpointer data)
 {
 	for (;;) {
+		void (*probe)(void);
 		guint n;
 
 		g_mutex_lock(&probe_lock);
 		while (probe_done == probe_asked)
 			g_cond_wait(&probe_changed, &probe_lock);
 		n = probe_asked;
+		probe = probe_func;
 		g_mutex_unlock(&probe_lock);
-		probe_func();
+		probe();
 		g_mutex_lock(&probe_lock);
 		probe_done = n;
 		g_cond_broadcast(&probe_changed);
@@ -149,10 +151,11 @@ probe_main(gpointer data)
 static void
 probe_wait(const gchar *id)
 {
-	gint64 until = g_get_monotonic_time() + (gint64)probe_ms * 1000;
+	gint64 until;
 	guint n;
 
 	g_mutex_lock(&probe_lock);
+	until = g_get_monotonic_time() + (gint64)probe_ms * 1000;
 	/* Two faults at once: either's hold counts. */
 	probe_waiting++;
 	axis_fault_guard_probe_set_parked(probe_waiting == 1 ? (gpointer)pthread_self() : NULL);
@@ -587,7 +590,10 @@ axis_plugin_thread_set_hooks(
 	guint  ms,
 	void (*die_)(void)
 ){
+	/* (A test's: the probe's thread may be running.) */
+	g_mutex_lock(&probe_lock);
 	probe_func = probe != NULL ? probe : axis_fault_guard_probe;
 	probe_ms = ms != 0 ? ms : AXIS_PLUGIN_PROBE_MS;
 	die_func = die_;
+	g_mutex_unlock(&probe_lock);
 }

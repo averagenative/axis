@@ -62,6 +62,10 @@ axis_plugin_compiler_set_timeout(
 	guint               timeout_ms
 );
 
+/* For tests: the usual deadline, as it is when no build runs. */
+guint
+axis_plugin_compiler_get_timeout(AxisPluginCompiler *self);
+
 G_END_DECLS
 
 #endif /* AXIS_PLUGIN_COMPILE_H */

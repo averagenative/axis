@@ -61,6 +61,7 @@
 #include "modules/tv/axis-tv.h"
 #include "plugin/axis-plugin-manager.h"
 #include "plugin/axis-plugin-provider.h"
+#include "plugin/axis-plugin-requests.h"
 #include "plugin/axis-plugin-thread.h"
 #include "probe/axis-probe.h"
 #include "quality/axis-quality-store.h"
@@ -879,30 +880,6 @@ on_worker_registered(
 /* --no-plugins. */
 static gboolean no_plugins;
 
-/* What a plugin asks for (its host's request()): on a plugin thread. */
-typedef struct
-{
-	GMutex        lock; /* (zero: ready) */
-	AxisDbPool  *pool;
-	AxisLibrary *library;
-	AxisMovies  *movies;
-	AxisTv      *tv;
-} PluginRequests;
-
-/* Whether @sql finds the title @id due for a search. */
-static gboolean
-plugin_search_due(
-	PluginRequests *to,
-	const gchar    *sql,
-	gint64          id
-){
-	g_autoptr(AxisDbResult) rows = NULL;
-	g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT, id);
-	const gchar *params[1] = { text };
-
-	return axis_db_pool_exec(to->pool, sql, 1, params, &rows, NULL) && axis_db_result_get_n_rows(rows) > 0;
-}
-
 /* The kinds that plugins bring.  One that a layer does not take (its name is
  * taken) is left out. */
 typedef struct
@@ -961,61 +938,12 @@ add_plugin_kinds(
 		axis_plugin_providers_add(plugins, add_plugin_download, add_plugin_indexer, add_plugin_meta, &kinds);
 }
 
-static gboolean
-on_plugin_request(
-	const gchar *what,
-	const gchar *subject,
-	gpointer     data
-){
-	PluginRequests *to = data;
-	g_autoptr(GMutexLocker) locker = g_mutex_locker_new(&to->lock);
-	gint64 id;
-
-	if (strcmp(what, "scan") == 0) {
-		g_autoptr(AxisDbResult) rows = NULL;
-		const gchar *params[1];
-
-		params[0] = subject;
-		return axis_db_pool_exec(to->pool, "SELECT id FROM library_root WHERE name = $1", 1, params, &rows, NULL) &&
-			axis_db_result_get_n_rows(rows) == 1 && axis_db_result_get_int64(rows, 0, 0, &id) &&
-			to->library != NULL && axis_library_request_scan(to->library, id, NULL, NULL);
-	}
-	/* As one of Axis's own, scheduled searches, and not a person's Search
-	 * now: it ends no hold, it is paced as those are, and a title that is
-	 * not due yet is not searched (a plugin that asks again and again does
-	 * not make Axis ask the indexers again and again). */
-	if (strcmp(what, "search") != 0)
-		return FALSE;
-	if (g_str_has_prefix(subject, "movie:"))
-		return (id = g_ascii_strtoll(subject + 6, NULL, 10)) > 0 && to->movies != NULL &&
-			plugin_search_due(to, "SELECT 1 FROM movie WHERE id = $1::bigint AND monitored AND (next_search_at IS NULL OR"
-				" next_search_at <= now())", id) &&
-			axis_movies_request_search(to->movies, id, "scheduled", NULL, NULL, NULL);
-	if (g_str_has_prefix(subject, "series:"))
-		return (id = g_ascii_strtoll(subject + 7, NULL, 10)) > 0 && to->tv != NULL &&
-			plugin_search_due(to, "SELECT 1 FROM series_episode WHERE series_id = $1::bigint AND monitored AND"
-				" (next_search_at IS NULL OR next_search_at <= now()) LIMIT 1", id) &&
-			axis_tv_request_search(to->tv, id, AXIS_TV_SCOPE_SERIES, 0, "scheduled", NULL, NULL, NULL);
-	return FALSE;
-}
-
-/* What a plugin may ask for is taken away; a request under way is waited for. */
-static void
-plugin_requests_end(PluginRequests *to)
-{
-	g_mutex_lock(&to->lock);
-	to->library = NULL;
-	to->movies = NULL;
-	to->tv = NULL;
-	g_mutex_unlock(&to->lock);
-}
-
 /* Whichever way serve() ends: what an abandoned call may still use is kept. */
 typedef struct
 {
-	gboolean          *pool_in_use;
-	PluginRequests    *requests;
-	AxisPluginManager *manager; /* never freed */
+	gboolean           *pool_in_use;
+	AxisPluginRequests *requests;
+	AxisPluginManager  *manager; /* never freed */
 } PluginsEnd;
 
 static void
@@ -1025,7 +953,7 @@ plugins_end_clear(PluginsEnd *end)
 
 	if (end->manager == NULL)
 		return;
-	plugin_requests_end(end->requests);
+	axis_plugin_requests_end(end->requests);
 	(void)axis_plugin_thread_get_lost(&running);
 	if (running > 0 || axis_plugin_manager_is_busy(end->manager))
 		*end->pool_in_use = TRUE;
@@ -1334,7 +1262,7 @@ serve(
 	g_autoptr(AxisStorage) storage = NULL;
 	AxisWebHealth *health = NULL;
 	g_autoptr(AxisWebPlugins) plugins_ui = NULL;
-	static PluginRequests plugin_requests;	/* a plugin thread may be in it when serve() ends */
+	static AxisPluginRequests plugin_requests;	/* a plugin thread may be in it when serve() ends */
 	gboolean guards_left = FALSE;
 	gboolean plugins_busy = FALSE;
 	gboolean stopped = FALSE;
@@ -1449,7 +1377,7 @@ serve(
 			g_warning("plugins are off, and one that is switched on has a say in what is replaced, deleted or converted: "
 				"that is held (System, General, Plugins)");
 		}
-		plugin_config.request = on_plugin_request;
+		plugin_config.request = axis_plugin_requests_ask;
 		plugin_config.request_data = &plugin_requests;
 		plugins = make_plugins(&plugin_config, &stopped, error);
 		plugins_end.manager = plugins;
@@ -2063,7 +1991,7 @@ serve(
 	*pool_in_use = !axis_job_queue_stop(jobs, axis_config_get_jobs_grace_period(config) * 1000);
 	/* Nothing asks plugins any more.  A call that was abandoned may still use
 	 * the pool; what it could ask for is taken away from it. */
-	plugin_requests_end(&plugin_requests);
+	axis_plugin_requests_end(&plugin_requests);
 	{
 		AxisPluginManager *ended = plugins;	/* never freed */
 		guint running = 0;
