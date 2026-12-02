@@ -307,6 +307,12 @@ axis_plugin_has_hook(const gchar *hook);
 gboolean
 axis_plugin_guards(const gchar *hook);
 
+/* Until called again with %FALSE, the guards of this thread record no hold
+ * for a plugin that cannot answer: for a question whose "no" is final, where
+ * a person's release could not make it go on (what stays is said otherwise). */
+void
+axis_plugin_guard_quietly(gboolean yes);
+
 /* Asks every plugin with @hook, by priority, until one says no.  Fields are
  * pairs of name and value (a NULL value is left out), ended by NULL.  The
  * decision is ALLOW when none has an opinion. */

@@ -291,6 +291,29 @@ decide(const AxisPluginHost *host, const AxisPluginCall *call, AxisPluginAnswer 
 	} else if (strcmp(what, "deny") == 0) {
 		host->answer_reason(answer, "Because\n it can\x01.");
 		verdict = AXIS_PLUGIN_DENY;
+	} else if (strncmp(what, "deny-from-", 10) == 0) {
+		/* Yes the first N - 1 times it is asked, no from the Nth on. */
+		gchar *asked = host->data_get(host, "asked-count");
+		gint64 n = asked != NULL ? g_ascii_strtoll(asked, NULL, 10) + 1 : 1;
+		gchar *now = g_strdup_printf("%" G_GINT64_FORMAT, n);
+
+		if (n >= g_ascii_strtoll(what + 10, NULL, 10)) {
+			host->answer_reason(answer, "Not any more.");
+			verdict = AXIS_PLUGIN_DENY;
+		}
+		(void)host->data_set(host, "asked-count", now);
+		g_free(asked);
+		g_free(now);
+	} else if (strcmp(what, "deny-again") == 0) {
+		/* Yes when first asked, no from then on: a "no" that comes late. */
+		gchar *asked = host->data_get(host, "asked");
+
+		if (asked != NULL) {
+			host->answer_reason(answer, "Not now that it is ready.");
+			verdict = AXIS_PLUGIN_DENY;
+		}
+		g_free(asked);
+		(void)host->data_set(host, "asked", "yes");
 	} else if (strcmp(what, "delay") == 0) {
 		host->answer_delay(answer, 120);
 		verdict = AXIS_PLUGIN_DELAY;

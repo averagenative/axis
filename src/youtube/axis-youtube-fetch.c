@@ -72,6 +72,7 @@
 #include "import/axis-import-name.h"
 #include "jobs/axis-job-error.h"
 #include "jobs/axis-job-lifecycle.h"
+#include "plugin/axis-plugin-manager.h"
 #include "storage/axis-storage-error.h"
 #include "storage/axis-volume-guard.h"
 #include "storage/axis-volume-write.h"
@@ -656,6 +657,25 @@ hand_over(Fetch *f)
 	return NULL;
 }
 
+/* Plugins that have a say in an import, before the video is placed; %NULL
+ * when it may be.  A plugin that cannot say holds it, as an import. */
+static gchar *
+ask_placement(Fetch *f)
+{
+	g_autofree gchar *entity = g_strdup_printf("youtube:%s", f->video_id);
+	g_autofree gchar *reason = NULL;
+	AxisPluginGuard guard;
+
+	if (!axis_plugin_guards("import.decide"))
+		return NULL;
+	guard = axis_plugin_guard("import.decide", entity, f->video->title, &reason, "title", f->video->title, "title_kind",
+		"youtube", "release", f->video->title, "protocol", "youtube", "library", f->root != NULL ? f->root->name : NULL,
+		NULL);
+	if (guard == AXIS_PLUGIN_GUARD_PASS)
+		return NULL;
+	return reason_printf("Not placed in the library: %s", reason != NULL ? reason : "a plugin has a say in it.");
+}
+
 /* Step 5: the one file into the library.  %NULL when it is there. */
 static gchar *
 place(Fetch *f)
@@ -920,7 +940,13 @@ axis_youtube_run_fetch(
 			/* Stopped for the disk's sake, whatever yt-dlp did meanwhile. */
 			reason = g_steal_pointer(&progress.space_problem);
 		} else if (result.status == AXIS_PROBE_RUN_OK) {
-			reason = f.video->for_episode ? hand_over(&f) : place(&f);
+			/* A video of the YouTube library is placed by this module, not
+			 * imported: what an import is asked, it is asked here.  An
+			 * episode's goes through the import, which asks. */
+			if (!f.video->for_episode)
+				reason = ask_placement(&f);
+			if (reason == NULL)
+				reason = f.video->for_episode ? hand_over(&f) : place(&f);
 		} else if (result.status == AXIS_PROBE_RUN_EXITED) {
 			refused = axis_youtube_failure_read((const gchar *)result.errors->data, result.errors->len, &reason) ==
 				AXIS_YOUTUBE_FAILURE_REFUSED;

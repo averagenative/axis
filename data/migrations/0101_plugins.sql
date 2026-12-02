@@ -105,7 +105,9 @@ CREATE TABLE plugin_delivery (
 );
 
 CREATE INDEX plugin_delivery_waiting ON plugin_delivery (plugin_id, entity, id) WHERE state = 'waiting';
-CREATE INDEX plugin_delivery_next ON plugin_delivery (plugin_id, id) WHERE state = 'waiting';
+-- What is due now, by when: those that wait out a back-off are not walked
+-- over at each look.
+CREATE INDEX plugin_delivery_next ON plugin_delivery (plugin_id, run_at, id) WHERE state = 'waiting';
 CREATE INDEX plugin_delivery_parked ON plugin_delivery (finished_at) WHERE state = 'parked';
 CREATE INDEX plugin_delivery_plugin ON plugin_delivery (plugin_id, id);
 CREATE INDEX plugin_delivery_event ON plugin_delivery (event_id);

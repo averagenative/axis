@@ -35,6 +35,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "axis-test-plugin.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
 #include "axis-test-jobs.h"
@@ -1910,6 +1911,40 @@ test_address_and_protocol(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(standin_runs(fx), ==, 0);
 }
 
+/* A fetch is a grab, and a video placed in the library an import: plugins
+ * are asked of both. */
+static void
+test_plugins(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *address = g_strconcat(WATCH, "okvideo0001", NULL);
+	AxisTestPlugins plugins;
+	AxisTestReply reply;
+
+	switch_on(fx);
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, "grab.before=deny");
+	reply = look(fx, address);
+	axis_test_reply_clear(&reply);
+	reply = download(fx, "okvideo0001");
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), !=, "/youtube?done=queued");
+	axis_test_reply_clear(&reply);
+	g_assert_true(wait_video(fx, "okvideo0001", "listed"));
+	/* Later: queued, and not fetched now. */
+	axis_test_plugins_do(&plugins, "grab.before=delay");
+	look_and_download(fx, "okvideo0001");
+	g_usleep(2 * G_USEC_PER_SEC);
+	g_assert_true(wait_video(fx, "okvideo0001", "wanted"));
+	axis_test_db_exec(fx->t->db, "UPDATE job SET run_at = now() WHERE kind = '" AXIS_YOUTUBE_FETCH_KIND "'");
+	/* Fetched, and a plugin that has a say in imports says no: not placed. */
+	axis_test_plugins_do(&plugins, "import.decide=deny");
+	g_assert_true(wait_video(fx, "okvideo0001", "failed"));
+	{
+		g_autofree gchar *message = video_field(fx, "okvideo0001", "message");
+
+		g_assert_nonnull(strstr(message, "Not placed in the library"));
+	}
+	axis_test_plugins_detach(&plugins);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1917,6 +1952,7 @@ main(int argc, char **argv)
 	axis_test_sandbox_enforce();
 
 #define ADD(path, func) AXIS_TEST_ADD_DB_CASE("/web-youtube/" path, Fixture, NULL, func)
+	ADD("plugins", test_plugins);
 	ADD("off-until-switched-on", test_off_until_switched_on);
 	ADD("administrators-only", test_administrators_only);
 	ADD("addresses-refused", test_addresses_refused_on_the_page);

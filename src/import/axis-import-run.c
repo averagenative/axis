@@ -3935,10 +3935,19 @@ retire_list(
 			g_autofree gchar *who = NULL;
 			g_autofree gchar *reason = NULL;
 
-			if (ask_replace(run, e, &scope, &who, &reason) != AXIS_PLUGIN_GUARD_PASS) {
+			AxisPluginGuard said;
+
+			/* The new file is in its place already: a "no" here is final, and
+			 * a hold that a person released would retire nothing.  None is
+			 * recorded; the note and the Duplicates page say what stays. */
+			axis_plugin_guard_quietly(TRUE);
+			said = ask_replace(run, e, &scope, &who, &reason);
+			axis_plugin_guard_quietly(FALSE);
+			if (said != AXIS_PLUGIN_GUARD_PASS) {
 				g_autofree gchar *shown = axis_library_name_display(e->rel_path);
 
-				note(run, "The old file %s stays in the library beside the new one: %s", shown, reason);
+				note(run, "The old file %s stays in the library beside the new one: %s The Duplicates page lists it, "
+					"to remove by hand if you no longer want it.", shown, reason);
 				continue;
 			}
 		}
@@ -6378,6 +6387,17 @@ run_units(
 			run->asking = NULL;
 			if (!go) {
 				axis_import_name_clear(&name);
+				/* A plugin said no, or could not say, right before the swap:
+				 * as for a film, the import waits for it (what is placed
+				 * stays, and the next run carries on and asks again), and a
+				 * person who lets it go lets the import go on. */
+				if (run->refused != AXIS_PLUGIN_GUARD_PASS && !run->crashed) {
+					gboolean waits = FALSE;
+
+					g_clear_error(&local);
+					return guarded(run, run->refused, run->refused_scope, run->refused_who, run->refused_reason, &waits,
+						error);
+				}
 				if (run->crashed || stopped_by_job(run, local)) {
 					g_propagate_error(error, local);
 					return FALSE;

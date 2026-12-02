@@ -1134,9 +1134,36 @@ advance(
 	p.conn = axis_db_pool_acquire(self->pool, error);
 	if (p.conn == NULL)
 		return FALSE;
-	if (!scan_lock(self, p.conn, row->volume_id, error))
-		goto out;
-	locked = TRUE;
+	{
+		gint64 waiting = g_get_monotonic_time();
+
+		if (!scan_lock(self, p.conn, row->volume_id, error))
+			goto out;
+		locked = TRUE;
+		/* A scan that was waited for may have taken long: plugins that have a
+		 * say are asked once more, with no lock or connection held, and one
+		 * that does not let it go now is dealt with as at a placement taken
+		 * up again (ask_again()), at the next turn. */
+		if (g_get_monotonic_time() - waiting > G_USEC_PER_SEC && axis_plugin_guards("replace.before")) {
+			g_autofree gchar *reason = NULL;
+			AxisPluginGuard said;
+
+			scan_unlock(p.conn, row->volume_id);
+			locked = FALSE;
+			axis_db_pool_release(self->pool, p.conn);
+			p.conn = NULL;
+			said = axis_conversion_ask_plugins(self, row, "replace.before", &reason);
+			if (said != AXIS_PLUGIN_GUARD_PASS) {
+				g_set_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_BUSY, "Nothing concluded; tried again "
+					"later: %s", reason);
+				goto out;
+			}
+			p.conn = axis_db_pool_acquire(self->pool, error);
+			if (p.conn == NULL || !scan_lock(self, p.conn, row->volume_id, error))
+				goto out;
+			locked = TRUE;
+		}
+	}
 	if (!place_open(&p, error))
 		goto out;
 	if (g_strcmp0(row->state, "placing") != 0) {
@@ -1178,7 +1205,8 @@ advance(
 out:
 	if (locked)
 		scan_unlock(p.conn, row->volume_id);
-	axis_db_pool_release(self->pool, p.conn);
+	if (p.conn != NULL)
+		axis_db_pool_release(self->pool, p.conn);
 	place_clear(&p);
 	return ok;
 }

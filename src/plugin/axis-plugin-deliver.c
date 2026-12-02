@@ -254,13 +254,16 @@ take_one(
 	params[0] = plugin->id;
 	params[1] = busy;
 	params[2] = last ? "system.stopping" : NULL;
-	/* Written so that it stays a walk along the index: as a join over a large
-	 * backlog, planned without statistics, it did not end in a minute. */
+	/* Written so that it stays a walk along the index of what is due, by
+	 * when it is due: as a join over a large backlog, planned without
+	 * statistics, it did not end in a minute; and the deliveries that wait
+	 * out a back-off are not walked over at each look.  Of each thing, the
+	 * earliest alone. */
 	if (n < plugin->parallel && !axis_db_pool_exec(self->pool, "SELECT d.id, e.id, e.event, e.fields::text, d.attempts,"
 	        " floor(extract(epoch FROM e.created_at))::bigint, d.entity FROM (SELECT w.id, w.event_id, w.attempts, w.entity"
 	        " FROM plugin_delivery w WHERE w.plugin_id = $1 AND w.state = 'waiting' AND w.run_at <= now()"
 	        " AND NOT (w.entity = ANY ($2::text[])) AND ($3::text IS NULL OR w.entity = $3) AND w.id = (SELECT min(o.id) FROM plugin_delivery o"
-	        " WHERE o.plugin_id = $1 AND o.state = 'waiting' AND o.entity = w.entity) ORDER BY w.id LIMIT 1) d,"
+	        " WHERE o.plugin_id = $1 AND o.state = 'waiting' AND o.entity = w.entity) ORDER BY w.run_at, w.id LIMIT 1) d,"
 	        " LATERAL (SELECT * FROM plugin_event WHERE id = d.event_id LIMIT 1) e", 3, params, &rows, &error))
 		g_message("plugins: the events could not be read: %s", error->message);
 	if (rows != NULL && axis_db_result_get_n_rows(rows) > 0 &&

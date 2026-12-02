@@ -32,6 +32,15 @@ axis_plugin_has_hook(const gchar *hook)
 	return self != NULL && (g_atomic_int_get(&self->hook_bits) & axis_plugin_hook_bit(hook)) != 0;
 }
 
+/* This thread's guards record no hold (axis_plugin_guard_quietly()). */
+static __thread gboolean quietly;
+
+void
+axis_plugin_guard_quietly(gboolean yes)
+{
+	quietly = yes;
+}
+
 gboolean
 axis_plugin_guards(const gchar *hook)
 {
@@ -381,8 +390,10 @@ guard(
 		if (is_released(self, hook, entity, id))
 			continue;
 		why = g_strdup_printf("The plugin %s has a say in this and cannot answer.", id);
-		hold(self, hook, entity, id, label, why);
-		g_atomic_int_set(&self->n_holds, 1);
+		if (!quietly) {
+			hold(self, hook, entity, id, label, why);
+			g_atomic_int_set(&self->n_holds, 1);
+		}
 		if (holding == NULL) {
 			holding = id;
 			text = g_steal_pointer(&why);

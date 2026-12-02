@@ -3600,6 +3600,83 @@ test_scan_lock(Fixture *fx, gconstpointer data)
 	g_assert_true(scan_lock_free(fx));
 }
 
+typedef struct
+{
+	AxisTestLibrary *t;
+	gchar           *volume;
+	gint             holding;
+} Scanner;
+
+/* A scan of its own thread (a connection is the thread's): holds the
+ * volume's lock for a second and a half. */
+static gpointer
+scan_a_while(gpointer data)
+{
+	Scanner *scan = data;
+	const gchar *params[1] = { scan->volume };
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *conn = axis_db_pool_acquire(scan->t->pool, &error);
+
+	g_assert_true(axis_db_conn_exec(conn, "SELECT pg_advisory_lock(" AXIS_LIBRARY_VOLUME_LOCK_KEY ")", 1, params, NULL,
+		&error));
+	g_atomic_int_set(&scan->holding, 1);
+	g_usleep(1500 * 1000);
+	g_assert_true(axis_db_conn_exec(conn, "SELECT pg_advisory_unlock(" AXIS_LIBRARY_VOLUME_LOCK_KEY ")", 1, params, NULL,
+		&error));
+	axis_db_pool_release(scan->t->pool, conn);
+	return NULL;
+}
+
+/* A scan that a placement waited for long: the plugins that have a say are
+ * asked once more after it, and one that says no now keeps the original. */
+static void
+test_scan_then_asked(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	AxisConversionTuning tuning;
+	AxisTestPlugins plugins;
+	AxisWorkerJob *job;
+	GThread *thread;
+	Scanner scan;
+	guint number;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	memset(&tuning, 0, sizeof(tuning));
+	tuning.software_preset = "fast";
+	tuning.threads = 2;
+	tuning.tool_timeout_ms = 120000;
+	tuning.similarity_points = 2;
+	tuning.scan_wait_ms = 10000;
+	axis_conversions_set_tuning(fx->conv, &tuning);
+	do_register(fx);
+	prove_on_devices(fx, revision_of(fx, "space_saver"));
+	id = requested_and_claimed(fx, "movie.mkv", "space_saver", AXIS_CONVERSION_REPLACE, &number, &job);
+	encode_and_report(fx, job, NULL);
+	axis_worker_job_free(job);
+	path = movie_path(fx, number, "mkv");
+	before = axis_test_storage_digest(path);
+	/* Yes at the two asks before the placement, no at the one after the scan. */
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, "replace.before=deny-from-3");
+	scan.t = fx->t;
+	scan.volume = g_strdup_printf("%" G_GINT64_FORMAT, fx->volume);
+	scan.holding = 0;
+	thread = g_thread_new("scan", scan_a_while, &scan);
+	while (!g_atomic_int_get(&scan.holding))
+		g_usleep(1000);
+	g_assert_false(finish(fx, id, &error));
+	g_assert_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_BUSY);
+	g_assert_nonnull(strstr(error->message, "Not any more"));
+	g_thread_join(thread);
+	g_free(scan.volume);
+	after = axis_test_storage_digest(path);
+	g_assert_cmpstr(after, ==, before);
+	axis_test_plugins_detach(&plugins);
+}
+
 /* ── Tidying ────────────────────────────────────────────────────── */
 
 /* Spec: what the work area holds that no conversion accounts for is listed,
@@ -7239,6 +7316,7 @@ main(int argc, char **argv)
 	ADD("stuck-output-in-work-area", test_stuck_output_in_work_area);
 	ADD("volume-away", test_volume_away);
 	ADD("scan-lock", test_scan_lock);
+	ADD("scan-then-asked", test_scan_then_asked);
 	ADD("leftovers", test_leftovers);
 	ADD("tidy-after-time", test_tidy_after_time);
 	ADD_LEASE("worker-killed", test_worker_killed, SHORT_LEASE_MS);

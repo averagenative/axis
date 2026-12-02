@@ -2934,7 +2934,7 @@ index	movie_grab.movie_grab_search	unique=no	definition=USING btree (search_id) 
 index	movie_search.movie_search_movie	unique=no	definition=USING btree (movie_id, id DESC)	valid=yes
 index	movie_search.movie_search_unfinished	unique=no	definition=USING btree (started_at) WHERE (finished_at IS NULL)	valid=yes
 index	plugin_delivery.plugin_delivery_event	unique=no	definition=USING btree (event_id)	valid=yes
-index	plugin_delivery.plugin_delivery_next	unique=no	definition=USING btree (plugin_id, id) WHERE (state = 'waiting'::text)	valid=yes
+index	plugin_delivery.plugin_delivery_next	unique=no	definition=USING btree (plugin_id, run_at, id) WHERE (state = 'waiting'::text)	valid=yes
 index	plugin_delivery.plugin_delivery_parked	unique=no	definition=USING btree (finished_at) WHERE (state = 'parked'::text)	valid=yes
 index	plugin_delivery.plugin_delivery_plugin	unique=no	definition=USING btree (plugin_id, id)	valid=yes
 index	plugin_delivery.plugin_delivery_waiting	unique=no	definition=USING btree (plugin_id, entity, id) WHERE (state = 'waiting'::text)	valid=yes
