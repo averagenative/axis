@@ -566,7 +566,7 @@ static const AxisJobScheduleInfo schedules[] = {
 };
 
 static const AxisNavEntry nav_entries[] = {
-	{ "Indexers", "/indexers", 36, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
+	{ "Indexers", "/indexers", 10, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_SOURCES, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
 

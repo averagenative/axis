@@ -739,7 +739,7 @@ static const AxisJobScheduleInfo schedules[] = {
 
 static const AxisNavEntry nav_entries[] = {
 	{ "Downloads", "/downloads", 5, AXIS_NAV_GROUP_ACTIVITY, FALSE, NULL, 0 },
-	{ "Download clients", "/downloads/clients", 35, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
+	{ "Download clients", "/downloads/clients", 20, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_SOURCES, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
 

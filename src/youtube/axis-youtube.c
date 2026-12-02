@@ -684,7 +684,8 @@ blocked_from(
 	g_autofree gchar *problem = NULL;
 
 	if (!state->enabled)
-		return g_strdup("YouTube is switched off. An administrator switches it on under System, YouTube downloader.");
+		return g_strdup("YouTube is switched off. An administrator switches it on under System, Sources, YouTube "
+			"downloader.");
 	/* yt-dlp's program and its folders are looked at whatever else holds
 	 * the work back, so that what axis_youtube_get_trouble() gives is never
 	 * older than the latest look: its home and its settings folder hold
@@ -719,8 +720,8 @@ blocked_from(
 		g_autofree gchar *sandbox = axis_sandbox_youtube_problem();
 
 		if (sandbox != NULL)
-			return g_strdup_printf("Axis does not run yt-dlp: %s. System, Helper programs says what is missing and "
-				"why; setting sandbox.mode to off runs yt-dlp with no sandbox at all.", sandbox);
+			return g_strdup_printf("Axis does not run yt-dlp: %s. System, Health, Helper programs says what is "
+				"missing and why; setting sandbox.mode to off runs yt-dlp with no sandbox at all.", sandbox);
 	}
 	if (program == NULL)
 		return g_strdup("yt-dlp is not installed where the setting \"yt-dlp program\" says (youtube.ytdlp_path).");

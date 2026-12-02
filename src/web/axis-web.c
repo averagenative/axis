@@ -880,6 +880,8 @@ axis_web_new(
 	axis_web_get(self, "/", axis_web_dashboard_handle, self);
 	axis_web_attention_register(self->attention, self);
 
+	/* Every System page in a group of System (a test fails on the warning). */
+	axis_web_page_check_nav(registry);
 	for (i = 0; i < axis_module_registry_get_count(registry); i++) {
 		self->current_module = axis_module_registry_get_id(registry, i);
 		axis_module_registry_register_routes(registry, i, self);

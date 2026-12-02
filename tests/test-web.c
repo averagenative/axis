@@ -23,10 +23,38 @@
 #include "axis-test-web.h"
 #include "axis-version.h"
 #include "core/axis-module.h"
+#include "jobs/axis-history.h"
+#include "jobs/axis-job-builtin.h"
+#include "modules/movies/axis-movies.h"
+#include "modules/tv/axis-tv.h"
+#include "requests/axis-requests.h"
 #include "web/axis-web.h"
+#include "web/axis-web-analysis.h"
+#include "web/axis-web-arr.h"
 #include "web/axis-web-attention.h"
 #include "web/axis-web-auth.h"
+#include "web/axis-web-browser.h"
+#include "web/axis-web-compat.h"
+#include "web/axis-web-conversions.h"
+#include "web/axis-web-discover.h"
+#include "web/axis-web-downloads.h"
+#include "web/axis-web-identify.h"
+#include "web/axis-web-imports.h"
+#include "web/axis-web-indexers.h"
+#include "web/axis-web-jobs.h"
+#include "web/axis-web-library.h"
+#include "web/axis-web-meta.h"
 #include "web/axis-web-path.h"
+#include "web/axis-web-probe.h"
+#include "web/axis-web-profiles.h"
+#include "web/axis-web-quality.h"
+#include "web/axis-web-ready.h"
+#include "web/axis-web-savings.h"
+#include "web/axis-web-settings.h"
+#include "web/axis-web-setup.h"
+#include "web/axis-web-storage.h"
+#include "web/axis-web-workers.h"
+#include "web/axis-web-youtube.h"
 
 #define SCRIPT_TEXT "<script>alert(\"x\")</script> 'q' & \"d\""
 
@@ -37,7 +65,10 @@ enum
 	AS_USER     = 1 << 2,	/* the session is not an administrator's */
 	WITH_ALL    = 1 << 3,	/* a module with a page in every tab */
 	WITH_EXTRA  = 1 << 4,	/* one more management page */
-	WITH_BOARD  = 1 << 5	/* a dashboard part */
+	WITH_BOARD  = 1 << 5,	/* a dashboard part */
+	WITH_SYSTEM = 1 << 6,	/* two modules with pages in System's groups */
+	WITH_LOOSE  = 1 << 7,	/* a System page in no group of System */
+	WITH_REAL   = 1 << 8	/* the daemon's modules' navigation, alone */
 };
 
 typedef struct
@@ -151,8 +182,9 @@ static const AxisNavEntry series_nav[] = {
 };
 
 /* A page in every tab and of every media type; the system one is for
- * administrators, and the one without a group lands in System.  Tidy
- * starts a second run of Media management's pages. */
+ * administrators, and the one without a tab lands in System (in the group
+ * of System it names).  Tidy starts a second run of Media management's
+ * pages. */
 static const AxisNavEntry all_nav[] = {
 	{ "Wanted films", "/wanted-films", 10, AXIS_NAV_GROUP_MEDIA, FALSE, "Movies", 0 },
 	{ "Wanted series", "/wanted-series", 110, AXIS_NAV_GROUP_MEDIA, FALSE, "TV", 0 },
@@ -161,10 +193,79 @@ static const AxisNavEntry all_nav[] = {
 	{ "Downloads", "/downloads", 10, AXIS_NAV_GROUP_ACTIVITY, FALSE, NULL, 0 },
 	{ "Disks", "/disks", 10, AXIS_NAV_GROUP_MANAGEMENT, FALSE, NULL, 0 },
 	{ "Tidy", "/tidy", 20, AXIS_NAV_GROUP_MANAGEMENT, FALSE, NULL, 1 },
-	{ "Machine", "/machine", 10, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
-	/* States no group (zero): it is a System page. */
-	{ "Ungrouped", "/ungrouped", 50, 0, FALSE, NULL, 0 },
+	{ "Machine", "/machine", 10, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_SOURCES, 0 },
+	/* States no tab (zero): it is a System page. */
+	{ "Ungrouped", "/ungrouped", 50, 0, FALSE, AXIS_NAV_SYSTEM_GENERAL, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
+};
+
+/*
+ * System's groups (system-menu-groups).  General's pages are declared out
+ * of order and come after Sources' by their orders, which do not move the
+ * groups; Status is for everyone, every other page for administrators.
+ * With the shell's own: General has Options, Plugins, Naming; Sources
+ * (all of the second module) Catalogs, Feeds, Archive; Access and network
+ * Users, Reverse proxies, Tunnels; Health Database, Status.
+ */
+static const AxisNavEntry system_a_nav[] = {
+	{ "Naming", "/sys/naming", 300, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_GENERAL, 0 },
+	{ "Options", "/sys/options", 100, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_GENERAL, 0 },
+	{ "Plugins", "/sys/plugins", 200, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_GENERAL, 0 },
+	{ "Status", "/sys/status", 50, AXIS_NAV_GROUP_SYSTEM, FALSE, AXIS_NAV_SYSTEM_HEALTH, 0 },
+	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
+};
+
+static const AxisNavEntry system_b_nav[] = {
+	{ "Feeds", "/sys/feeds", 20, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_SOURCES, 0 },
+	{ "Catalogs", "/sys/catalogs", 10, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_SOURCES, 0 },
+	{ "Archive", "/sys/archive", 30, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_SOURCES, 0 },
+	{ "Tunnels", "/sys/tunnels", 50, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_ACCESS, 0 },
+	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
+};
+
+/* A System page that names no group of System (the shell warns). */
+static const AxisNavEntry loose_nav[] = {
+	{ "Loose", "/loose", 1, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
+	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
+};
+
+static void
+system_routes(AxisWeb *web, gpointer user_data)
+{
+	static const gchar *const paths[] = {
+		"/sys/naming", "/sys/options", "/sys/plugins", "/sys/feeds", "/sys/feeds/one", "/sys/catalogs",
+		"/sys/archive", "/sys/tunnels", NULL
+	};
+	guint i;
+
+	for (i = 0; paths[i] != NULL; i++)
+		axis_web_route_full(web, HTMX_METHOD_GET, paths[i], AXIS_WEB_ROUTE_ADMIN, page_admin, NULL);
+	axis_web_get(web, "/sys/status", page_movies, NULL);
+}
+
+/*
+ * The modules the daemon registers (src/axisd/main.c), for their
+ * navigation alone: no routes, no jobs, no settings.  Their System pages
+ * and the shell's own are the table of system-menu-groups.
+ */
+typedef const AxisModuleInfo *(*ModuleGetter)(void);
+
+static const AxisModuleInfo *
+meta_module(void)
+{
+	return axis_web_meta_get_module(NULL);
+}
+
+static const ModuleGetter real_modules[] = {
+	axis_job_builtin_get_module, axis_history_get_module, axis_web_settings_get_module,
+	axis_web_jobs_get_module, axis_web_storage_get_module, axis_web_library_get_module,
+	axis_web_probe_get_module, axis_web_browser_get_module, axis_web_analysis_get_module,
+	axis_web_savings_get_module, axis_web_compat_get_module, axis_web_profiles_get_module,
+	axis_web_workers_get_module, axis_web_conversions_get_module, meta_module,
+	axis_web_downloads_get_module, axis_web_imports_get_module, axis_web_indexers_get_module,
+	axis_web_quality_get_module, axis_web_identify_get_module, axis_movies_get_module, axis_tv_get_module,
+	axis_requests_get_module, axis_web_discover_get_module, axis_web_arr_get_module,
+	axis_web_youtube_get_module, axis_web_ready_get_module, axis_web_setup_get_module
 };
 
 static const AxisNavEntry extra_nav[] = {
@@ -368,6 +469,43 @@ register_modules(AxisModuleRegistry *registry, guint flags)
 		g_assert_true(axis_module_registry_register(registry, &info, NULL, &error));
 		g_assert_no_error(error);
 	}
+	if (flags & WITH_SYSTEM) {
+		memset(&info, 0, sizeof(info));
+		info.id = "system-a";
+		info.name = "System A";
+		info.nav_entries = system_a_nav;
+		info.register_routes = system_routes;
+		g_assert_true(axis_module_registry_register(registry, &info, NULL, &error));
+		g_assert_no_error(error);
+		memset(&info, 0, sizeof(info));
+		info.id = "system-b";
+		info.name = "System B";
+		info.nav_entries = system_b_nav;
+		g_assert_true(axis_module_registry_register(registry, &info, NULL, &error));
+		g_assert_no_error(error);
+	}
+	if (flags & WITH_LOOSE) {
+		memset(&info, 0, sizeof(info));
+		info.id = "loose";
+		info.name = "Loose";
+		info.nav_entries = loose_nav;
+		g_assert_true(axis_module_registry_register(registry, &info, NULL, &error));
+		g_assert_no_error(error);
+	}
+	if (flags & WITH_REAL) {
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(real_modules); i++) {
+			const AxisModuleInfo *real = real_modules[i]();
+
+			memset(&info, 0, sizeof(info));
+			info.id = real->id;
+			info.name = real->name;
+			info.nav_entries = real->nav_entries;
+			g_assert_true(axis_module_registry_register(registry, &info, NULL, &error));
+			g_assert_no_error(error);
+		}
+	}
 }
 
 /* ── Fixture ────────────────────────────────────────────────────── */
@@ -388,7 +526,12 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_no_error(error);
 	fx->auth = axis_web_auth_new(NULL, "", AXIS_SECURE_COOKIES_AUTO, &error);
 	g_assert_no_error(error);
+	/* Spec (system-menu-groups): A System page in no group warns. */
+	if (GPOINTER_TO_UINT(data) & WITH_LOOSE)
+		g_test_expect_message("axis", G_LOG_LEVEL_WARNING,
+			"the System page 'Loose' (/loose) of the module 'loose' is in no group of System*");
 	fx->web = axis_web_new(fx->server, fx->registry, fx->auth);
+	g_test_assert_expected_messages();
 	g_assert_true(htmx_server_start(fx->server, &error));
 	g_assert_no_error(error);
 	fx->cookie = axis_web_auth_open_test_session(fx->auth, "tester",
@@ -690,15 +833,14 @@ anchor_in(const gchar *part, const gchar *href)
 	return g_strndup(start, end - start + 1);
 }
 
-/* The labels of the tabs, in order, "|"-separated. */
+/* The labels of the links in @part, in order, "|"-separated ("" for none). */
 static gchar *
-tab_labels(const gchar *html)
+link_labels(const gchar *part)
 {
-	g_autofree gchar *row = tab_row(html);
 	GString *labels = g_string_new(NULL);
-	const gchar *p = row;
+	const gchar *p = part;
 
-	while ((p = strstr(p, "<a ")) != NULL) {
+	while (p != NULL && (p = strstr(p, "<a ")) != NULL) {
 		const gchar *open = strchr(p, '>');
 		const gchar *close;
 
@@ -709,6 +851,37 @@ tab_labels(const gchar *html)
 		p = close;
 	}
 	return g_string_free(labels, FALSE);
+}
+
+/* The labels of the tabs, in order, "|"-separated. */
+static gchar *
+tab_labels(const gchar *html)
+{
+	g_autofree gchar *row = tab_row(html);
+
+	return link_labels(row);
+}
+
+/* The path the link labelled @label in @part goes to; NULL if none. */
+static gchar *
+href_of(
+	const gchar *part,
+	const gchar *label
+){
+	g_autofree gchar *needle = g_strdup_printf(">%s</a>", label);
+	const gchar *at = part != NULL ? strstr(part, needle) : NULL;
+	const gchar *start;
+	const gchar *end;
+
+	if (at == NULL)
+		return NULL;
+	for (start = at; start > part && !g_str_has_prefix(start, "href=\""); start--)
+		;
+	g_assert_true(g_str_has_prefix(start, "href=\""));
+	start += strlen("href=\"");
+	end = strchr(start, '"');
+	g_assert_nonnull(end);
+	return g_strndup(start, end - start);
 }
 
 /* ── Layout ─────────────────────────────────────────────────────── */
@@ -1034,14 +1207,15 @@ test_nav_phone_markup(Fixture *fx, gconstpointer data)
 	reply_clear(&reply);
 }
 
-/* Spec: Order of tabs; a page that states no group is under System. */
+/* Spec: Order of tabs; a page that states no tab is under System. */
 static void
 test_nav_tab_order(Fixture *fx, gconstpointer data)
 {
 	Reply reply = get(fx, "/");
 	g_autofree gchar *labels = tab_labels(reply.body);
 	Reply system = get(fx, "/ungrouped");
-	g_autofree gchar *pages = page_row(system.body);
+	g_autofree gchar *groups = section_row(system.body);
+	g_autofree gchar *pages = type_row(system.body);
 	Reply albums = get(fx, "/albums");
 	g_autofree gchar *types = section_row(albums.body);
 	g_autofree gchar *album_pages = type_row(albums.body);
@@ -1050,10 +1224,14 @@ test_nav_tab_order(Fixture *fx, gconstpointer data)
 	guint i;
 
 	g_assert_cmpstr(labels, ==, "Dashboard|Media|Activity|Library|System");
+	/* In System, in the group it names; the other groups lead to theirs. */
+	g_assert_null(page_row(system.body));
+	g_assert_nonnull(groups);
+	assert_contains(groups, "href=\"/ungrouped\"");
+	assert_contains(groups, "href=\"/machine\"");
+	assert_contains(groups, "href=\"/admin/users\"");
 	g_assert_nonnull(pages);
 	assert_contains(pages, "href=\"/ungrouped\"");
-	assert_contains(pages, "href=\"/machine\"");
-	assert_contains(pages, "href=\"/admin/users\"");
 
 	/* Every media type is in Media's second row, in the order of its first
 	 * page; a type of one page has no third row and is that page. */
@@ -1196,6 +1374,321 @@ test_nav_more_pages(Fixture *fx, gconstpointer data)
 	pages = page_row(after.body);
 	assert_contains(pages, ">Later</a>");
 	reply_clear(&after);
+}
+
+/* ── System's groups (system-menu-groups) ───────────────────────── */
+
+/* The labels of System's second row and of its third on @path, as the
+ * test's user sees them; the third NULL when there is none. */
+static void
+system_rows(
+	Fixture      *fx,
+	const gchar  *path,
+	gchar       **groups_out,
+	gchar       **pages_out
+){
+	Reply reply = get(fx, path);
+	g_autofree gchar *groups = section_row(reply.body);
+	g_autofree gchar *pages = type_row(reply.body);
+
+	g_assert_nonnull(groups);
+	/* The rows are the tab's sections, not a plain row of its pages. */
+	g_assert_null(page_row(reply.body));
+	assert_contains(reply.body, "aria-label=\"System groups\"");
+	*groups_out = link_labels(groups);
+	*pages_out = pages != NULL ? link_labels(pages) : NULL;
+	reply_clear(&reply);
+}
+
+/* Spec: The groups and their pages.  The second row reads the groups in
+ * their fixed order, each leading to its first page; the third row the open
+ * group's pages, in their order. */
+static void
+test_nav_system_groups(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *path;
+		const gchar *pages;
+	} opened[] = {
+		{ "/sys/options", "Options|Plugins|Naming" },
+		{ "/sys/catalogs", "Catalogs|Feeds|Archive" },
+		{ "/admin/users", "Users|Reverse proxies|Tunnels" },
+		{ "/admin/database", "Database|Status" },
+	};
+	Reply reply = get(fx, "/sys/feeds");
+	g_autofree gchar *tabs = tab_row(reply.body);
+	g_autofree gchar *row = section_row(reply.body);
+	g_autofree gchar *labels = tab_labels(reply.body);
+	guint i;
+
+	/* System leads to General's first page. */
+	g_assert_cmpstr(labels, ==, "Dashboard|System");
+	{
+		g_autofree gchar *system = href_of(tabs, "System");
+
+		g_assert_cmpstr(system, ==, "/sys/options");
+	}
+	/* Each group leads to its first page: its orders do not move it. */
+	g_assert_nonnull(row);
+	{
+		g_autofree gchar *general = href_of(row, "General");
+		g_autofree gchar *sources = href_of(row, "Sources");
+		g_autofree gchar *access = href_of(row, "Access and network");
+		g_autofree gchar *health = href_of(row, "Health");
+
+		g_assert_cmpstr(general, ==, "/sys/options");
+		g_assert_cmpstr(sources, ==, "/sys/catalogs");
+		g_assert_cmpstr(access, ==, "/admin/users");
+		g_assert_cmpstr(health, ==, "/admin/database");
+	}
+	assert_contains(reply.body, "aria-label=\"Sources pages\"");
+	reply_clear(&reply);
+
+	for (i = 0; i < G_N_ELEMENTS(opened); i++) {
+		g_autofree gchar *groups = NULL;
+		g_autofree gchar *pages = NULL;
+
+		system_rows(fx, opened[i].path, &groups, &pages);
+		g_assert_cmpstr(groups, ==, "General|Sources|Access and network|Health");
+		g_assert_cmpstr(pages, ==, opened[i].pages);
+	}
+}
+
+/* Spec: The open group and page are marked. */
+static void
+test_nav_system_current(Fixture *fx, gconstpointer data)
+{
+	Reply reply = get(fx, "/sys/feeds");
+	Reply below = get(fx, "/sys/feeds/one");
+	Reply home = get(fx, "/");
+	g_autofree gchar *tabs = tab_row(reply.body);
+	g_autofree gchar *groups = section_row(reply.body);
+	g_autofree gchar *pages = type_row(reply.body);
+	g_autofree gchar *below_pages = type_row(below.body);
+	g_autofree gchar *below_groups = section_row(below.body);
+	g_autofree gchar *system_tab = anchor_in(tabs, "/sys/options");
+	g_autofree gchar *sources = anchor_in(groups, "/sys/catalogs");
+	g_autofree gchar *general = anchor_in(groups, "/sys/options");
+	g_autofree gchar *access = anchor_in(groups, "/admin/users");
+	g_autofree gchar *feeds = anchor_in(pages, "/sys/feeds");
+	g_autofree gchar *catalogs = anchor_in(pages, "/sys/catalogs");
+	g_autofree gchar *feeds_below = anchor_in(below_pages, "/sys/feeds");
+	g_autofree gchar *sources_below = anchor_in(below_groups, "/sys/catalogs");
+
+	/* The tab and the group the page is in, and the page itself. */
+	assert_contains(system_tab, "aria-current=\"true\"");
+	assert_contains(sources, "aria-current=\"true\"");
+	assert_contains(sources, "current");
+	assert_lacks(general, "aria-current");
+	assert_lacks(access, "aria-current");
+	assert_contains(feeds, "aria-current=\"page\"");
+	assert_contains(feeds, "current");
+	assert_lacks(catalogs, "aria-current");
+	g_assert_cmpuint(count_of(groups, "aria-current"), ==, 1);
+	g_assert_cmpuint(count_of(pages, "aria-current"), ==, 1);
+
+	/* A page below another: the page above it is marked as the section. */
+	assert_contains(feeds_below, "aria-current=\"true\"");
+	assert_contains(sources_below, "aria-current=\"true\"");
+
+	/* Elsewhere, no row of System. */
+	g_assert_null(section_row(home.body));
+	g_assert_null(type_row(home.body));
+
+	reply_clear(&reply);
+	reply_clear(&below);
+	reply_clear(&home);
+}
+
+/* Spec: A user who is not an administrator.  Only the pages they may see;
+ * a group whose pages are all hidden from them is not shown; a group of one
+ * page keeps its third row, and is the group the page is in, not the page. */
+static void
+test_nav_system_not_admin(Fixture *fx, gconstpointer data)
+{
+	Reply home = get(fx, "/");
+	Reply status = get(fx, "/sys/status");
+	Reply options = get(fx, "/sys/options");
+	g_autofree gchar *labels = tab_labels(home.body);
+	g_autofree gchar *tabs = tab_row(home.body);
+	g_autofree gchar *groups = section_row(status.body);
+	g_autofree gchar *pages = type_row(status.body);
+	g_autofree gchar *health = anchor_in(groups, "/sys/status");
+	g_autofree gchar *page = anchor_in(pages, "/sys/status");
+	g_autofree gchar *group_labels = link_labels(groups);
+	g_autofree gchar *page_labels = link_labels(pages);
+	g_autofree gchar *system = href_of(tabs, "System");
+	const gchar *hidden[] = {
+		"/sys/options", "/sys/plugins", "/sys/naming", "/sys/catalogs", "/sys/feeds", "/sys/archive",
+		"/sys/tunnels", "/admin/users", "/admin/proxies", "/admin/database", NULL
+	};
+	guint i;
+
+	g_assert_cmpstr(labels, ==, "Dashboard|System");
+	g_assert_cmpstr(system, ==, "/sys/status");
+	g_assert_cmpstr(group_labels, ==, "Health");
+	g_assert_cmpstr(page_labels, ==, "Status");
+	assert_contains(health, "aria-current=\"true\"");
+	assert_contains(page, "aria-current=\"page\"");
+	for (i = 0; hidden[i] != NULL; i++) {
+		g_autofree gchar *needle = g_strdup_printf("href=\"%s\"", hidden[i]);
+
+		assert_lacks(home.body, needle);
+		assert_lacks(status.body, needle);
+	}
+	/* Hiding is not the protection: the route still refuses. */
+	g_assert_cmpuint(options.status, ==, 403);
+
+	reply_clear(&home);
+	reply_clear(&status);
+	reply_clear(&options);
+}
+
+/* Spec: A module switched off.  Its pages leave their groups, and a group
+ * that had only its pages leaves the row; it comes back when switched on. */
+static void
+test_nav_system_module_off(Fixture *fx, gconstpointer data)
+{
+	GError *error = NULL;
+	g_autofree gchar *groups = NULL;
+	g_autofree gchar *pages = NULL;
+	g_autofree gchar *access_groups = NULL;
+	g_autofree gchar *access_pages = NULL;
+	g_autofree gchar *again = NULL;
+	g_autofree gchar *again_pages = NULL;
+	Reply reply;
+
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, "system-b", FALSE, &error));
+	g_assert_no_error(error);
+	system_rows(fx, "/sys/options", &groups, &pages);
+	g_assert_cmpstr(groups, ==, "General|Access and network|Health");
+	g_assert_cmpstr(pages, ==, "Options|Plugins|Naming");
+	system_rows(fx, "/admin/users", &access_groups, &access_pages);
+	g_assert_cmpstr(access_pages, ==, "Users|Reverse proxies");
+	reply = get(fx, "/sys/options");
+	assert_lacks(reply.body, ">Sources</a>");
+	assert_lacks(reply.body, "href=\"/sys/catalogs\"");
+	assert_lacks(reply.body, "href=\"/sys/tunnels\"");
+	reply_clear(&reply);
+
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, "system-b", TRUE, &error));
+	g_assert_no_error(error);
+	system_rows(fx, "/sys/options", &again, &again_pages);
+	g_assert_cmpstr(again, ==, "General|Sources|Access and network|Health");
+}
+
+/* Spec: A System page in no group warns (the fixture expects the warning),
+ * and the page is still reachable: a group of its own, after the others. */
+static void
+test_nav_system_loose(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *groups = NULL;
+	g_autofree gchar *pages = NULL;
+
+	system_rows(fx, "/loose", &groups, &pages);
+	g_assert_cmpstr(groups, ==, "Access and network|Health|Loose");
+	g_assert_cmpstr(pages, ==, "Loose");
+}
+
+/*
+ * The table of system-menu-groups: every System page of the daemon's
+ * modules and of the shell, in its group, in order.  A page added to System
+ * without a group fails at the fixture's start (the warning); one added
+ * with a group, or a group changed, fails here until the table says so.
+ */
+static const struct
+{
+	const gchar *group;
+	const gchar *pages;
+} system_table[] = {
+	{ AXIS_NAV_SYSTEM_GENERAL, "Settings|Modules|File naming" },
+	{ AXIS_NAV_SYSTEM_SOURCES, "Indexers|Download clients|Movie and TV details|YouTube downloader|Migrate" },
+	{ AXIS_NAV_SYSTEM_ACCESS, "Users|Reverse proxies|Request portal|Outbound network" },
+	{ AXIS_NAV_SYSTEM_HEALTH, "Database|Helper programs|Setup guide" },
+};
+
+/* Spec: Every System page is in exactly one group. */
+static void
+test_nav_system_every_page(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GArray) entries = axis_module_registry_collect_nav(fx->registry, AXIS_NAV_GROUP_SYSTEM, TRUE);
+	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	g_autoptr(GString) order = g_string_new(NULL);
+	Reply home = get(fx, "/");
+	Reply first = get(fx, "/admin/settings");
+	g_autofree gchar *tabs = tab_row(home.body);
+	g_autofree gchar *row = section_row(first.body);
+	g_autofree gchar *system = href_of(tabs, "System");
+	g_autofree gchar *row_labels = link_labels(row);
+	guint expected = 0;
+	guint i;
+
+	/* Every module's System page names a group of System. */
+	for (i = 0; i < entries->len; i++) {
+		const AxisNavEntry *entry = &g_array_index(entries, AxisNavEntry, i);
+		gboolean known = FALSE;
+		guint g;
+
+		for (g = 0; g < G_N_ELEMENTS(system_table); g++)
+			known = known || g_strcmp0(entry->section, system_table[g].group) == 0;
+		if (!known)
+			g_error("the System page '%s' (%s) is in no group of System", entry->label, entry->path);
+	}
+
+	/* System leads to Settings; the groups in their order. */
+	g_assert_cmpstr(system, ==, "/admin/settings");
+	for (i = 0; i < G_N_ELEMENTS(system_table); i++)
+		g_string_append_printf(order, "%s%s", i > 0 ? "|" : "", system_table[i].group);
+	g_assert_cmpstr(row_labels, ==, order->str);
+
+	/* Each group, opened from its link: its pages in the table's order, and
+	 * none of them in another group. */
+	for (i = 0; i < G_N_ELEMENTS(system_table); i++) {
+		g_autofree gchar *path = href_of(row, system_table[i].group);
+		Reply reply;
+		g_autofree gchar *groups = NULL;
+		g_autofree gchar *pages = NULL;
+		g_autofree gchar *group = NULL;
+		g_autofree gchar *list = NULL;
+		g_auto(GStrv) labels = g_strsplit(system_table[i].pages, "|", -1);
+		guint p;
+
+		g_assert_nonnull(path);
+		reply = get(fx, path);
+		groups = section_row(reply.body);
+		pages = type_row(reply.body);
+		group = anchor_in(groups, path);
+		list = link_labels(pages);
+		if (g_strcmp0(list, system_table[i].pages) != 0)
+			g_error("System, %s lists %s; the table of system-menu-groups says %s", system_table[i].group, list,
+				system_table[i].pages);
+		assert_contains(group, "aria-current=\"true\"");
+		for (p = 0; labels[p] != NULL; p++) {
+			g_autofree gchar *href = href_of(pages, labels[p]);
+
+			g_assert_nonnull(href);
+			if (g_hash_table_contains(seen, href))
+				g_error("%s is in %s and in %s", href, (const gchar *)g_hash_table_lookup(seen, href),
+					system_table[i].group);
+			g_hash_table_insert(seen, g_steal_pointer(&href), g_strdup(system_table[i].group));
+			expected++;
+		}
+		reply_clear(&reply);
+	}
+
+	/* No System page outside the table: the modules' pages are all in it,
+	 * and so are the shell's (it holds the rest). */
+	for (i = 0; i < entries->len; i++) {
+		const AxisNavEntry *entry = &g_array_index(entries, AxisNavEntry, i);
+
+		if (!g_hash_table_contains(seen, entry->path))
+			g_error("the System page '%s' (%s) is in no row of System", entry->label, entry->path);
+	}
+	g_assert_cmpuint(g_hash_table_size(seen), ==, expected);
+
+	reply_clear(&home);
+	reply_clear(&first);
 }
 
 /* ── Static assets ──────────────────────────────────────────────── */
@@ -2487,6 +2980,12 @@ main(int argc, char **argv)
 	ADD("/web/nav/not-admin", test_nav_not_admin, WITH_MOVIES | WITH_SERIES | AS_USER);
 	ADD("/web/nav/admin", test_nav_admin, WITH_MOVIES | WITH_SERIES);
 	ADD("/web/nav/more-pages", test_nav_more_pages, WITH_ALL | WITH_EXTRA);
+	ADD("/web/nav/system/groups", test_nav_system_groups, WITH_SYSTEM);
+	ADD("/web/nav/system/current", test_nav_system_current, WITH_SYSTEM);
+	ADD("/web/nav/system/not-admin", test_nav_system_not_admin, WITH_SYSTEM | AS_USER);
+	ADD("/web/nav/system/module-off", test_nav_system_module_off, WITH_SYSTEM);
+	ADD("/web/nav/system/loose-page", test_nav_system_loose, WITH_LOOSE);
+	ADD("/web/nav/system/every-page", test_nav_system_every_page, WITH_REAL);
 
 	ADD("/web/tables/line-up", test_tables_line_up, WITH_MOVIES);
 	g_test_add_func("/web/tables/roles-once", test_table_roles_once);

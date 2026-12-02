@@ -742,8 +742,8 @@ blocked_source(
 	case AXIS_YOUTUBE_NO_SANDBOX:
 		text = "YouTube is switched on, but Axis does not run yt-dlp: this machine lacks the file system rules "
 			"(Landlock) of the helper programs' sandbox, and yt-dlp, which reaches the network and runs YouTube's "
-			"JavaScript, is never run without them. System, Helper programs says why they are missing; setting "
-			"sandbox.mode to off runs yt-dlp with no sandbox at all.";
+			"JavaScript, is never run without them. System, Health, Helper programs says why they are missing; "
+			"setting sandbox.mode to off runs yt-dlp with no sandbox at all.";
 		break;
 	case AXIS_YOUTUBE_NOT_KNOWN:
 		axis_attention_not_known(items, "youtube.blocked", NULL);
@@ -796,7 +796,7 @@ static const AxisJobHandlerInfo handlers[] = {
 
 static const AxisNavEntry nav_entries[] = {
 	{ "YouTube", PAGE_PATH, 40, AXIS_NAV_GROUP_MEDIA, FALSE, NULL, 0 },
-	{ "YouTube downloader", ADMIN_PATH, 37, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
+	{ "YouTube downloader", ADMIN_PATH, 40, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_SOURCES, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
 
@@ -819,8 +819,8 @@ axis_web_youtube_get_module(void)
 		info.register_routes = register_routes;
 		info.nav_entries = nav_entries;
 		info.description = "Downloads one YouTube video at a time with yt-dlp, a separate program, into a YouTube "
-			"library folder, as YouTube serves it. Off until an administrator switches it on under System, YouTube "
-			"downloader.";
+			"library folder, as YouTube serves it. Off until an administrator switches it on under System, Sources, "
+			"YouTube downloader.";
 		info.settings = axis_youtube_get_setting_table();
 		info.depends_on = depends_on;
 		info.job_retry_elsewhere = retry_elsewhere;

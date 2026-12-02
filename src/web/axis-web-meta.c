@@ -1192,7 +1192,7 @@ static const AxisJobScheduleInfo schedules[] = {
 };
 
 static const AxisNavEntry nav_entries[] = {
-	{ "Movie and TV details", "/metadata", 40, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
+	{ "Movie and TV details", "/metadata", 30, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_SOURCES, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
 
@@ -1216,7 +1216,7 @@ axis_web_meta_get_module(AxisWebMeta *self)
 			"only the search text or a title's identifier, never anything about you or your library.";
 	}
 	/* The providers' keys and rates are settings of the module. */
-	info.settings = axis_meta_get_setting_table(self->meta);
+	info.settings = self != NULL ? axis_meta_get_setting_table(self->meta) : NULL;
 	return &info;
 }
 

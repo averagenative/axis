@@ -1303,8 +1303,8 @@ register_routes(
 }
 
 static const AxisNavEntry nav_entries[] = {
-	/* Last in System: once everything is set up it is rarely needed. */
-	{ "Setup guide", AXIS_WEB_SETUP_PATH, 90, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
+	/* Last in System, Health: once everything is set up it is rarely needed. */
+	{ "Setup guide", AXIS_WEB_SETUP_PATH, 90, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_HEALTH, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
 

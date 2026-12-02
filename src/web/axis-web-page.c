@@ -81,27 +81,93 @@ nav_is_current(
  * the installation.  A tab is a group of pages, not a page: there are five
  * whatever the number of modules (every media type is a section of Media),
  * so the top row stays one line.
+ *
+ * Two tabs have their pages in sections (AxisNavEntry.section): Media's
+ * media types and System's groups.  Their second row lists the sections,
+ * named @sections for a screen reader, and a third row the open section's
+ * pages.  A media type of one page is that page and has no third row; a
+ * group of System is never a page (@named_sections), so it keeps its third
+ * row whatever the number of its pages.
  */
 static const struct
 {
 	AxisNavGroup  group;
 	const gchar  *label;
+	const gchar  *sections;
+	gboolean      named_sections;
 } primary_tabs[] = {
-	{ AXIS_NAV_GROUP_MEDIA, "Media" },
-	{ AXIS_NAV_GROUP_ACTIVITY, "Activity" },
-	{ AXIS_NAV_GROUP_MANAGEMENT, "Library" },
-	{ AXIS_NAV_GROUP_SYSTEM, "System" }
+	{ AXIS_NAV_GROUP_MEDIA, "Media", "Media sections", FALSE },
+	{ AXIS_NAV_GROUP_ACTIVITY, "Activity", NULL, FALSE },
+	{ AXIS_NAV_GROUP_MANAGEMENT, "Library", NULL, FALSE },
+	{ AXIS_NAV_GROUP_SYSTEM, "System", "System groups", TRUE }
+};
+
+/* System's groups, in the order of its second row (axis-module.h). */
+static const gchar *const system_groups[] = {
+	AXIS_NAV_SYSTEM_GENERAL,
+	AXIS_NAV_SYSTEM_SOURCES,
+	AXIS_NAV_SYSTEM_ACCESS,
+	AXIS_NAV_SYSTEM_HEALTH
 };
 
 /* The shell's own pages: the users page comes with the accounts; the
  * Database page with the daemon's pool (axis-web-database.h), and from it
- * Database schema. */
+ * Database schema (which is in no row: its notice leads to it). */
 static const AxisNavEntry shell_entries[] = {
-	{ "Users", "/admin/users", 20, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
-	{ "Reverse proxies", "/admin/proxies", 21, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
-	{ "Database", "/admin/database", 32, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
+	{ "Users", "/admin/users", 10, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_ACCESS, 0 },
+	{ "Reverse proxies", "/admin/proxies", 20, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_ACCESS, 0 },
+	{ "Database", "/admin/database", 10, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_HEALTH, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
+
+/* Where @section comes among System's groups: one past the last for a name
+ * that is none of them. */
+static guint
+system_group_rank(const gchar *section)
+{
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(system_groups); i++) {
+		if (g_strcmp0(section, system_groups[i]) == 0)
+			return i;
+	}
+	return G_N_ELEMENTS(system_groups);
+}
+
+/* System's pages: by group, then as in any tab.  A page that names no group
+ * is a group of its own, after the others. */
+static gint
+system_entry_compare(
+	gconstpointer a,
+	gconstpointer b
+){
+	const AxisNavEntry *x = a;
+	const AxisNavEntry *y = b;
+	guint rank_x = system_group_rank(x->section);
+	guint rank_y = system_group_rank(y->section);
+
+	if (rank_x != rank_y)
+		return rank_x < rank_y ? -1 : 1;
+	return axis_nav_entry_compare(a, b);
+}
+
+void
+axis_web_page_check_nav(AxisModuleRegistry *registry)
+{
+	guint i;
+
+	for (i = 0; i < axis_module_registry_get_count(registry); i++) {
+		const AxisNavEntry *entry = axis_module_registry_get_nav_entries(registry, i);
+
+		for (; entry != NULL && entry->label != NULL; entry++) {
+			if (entry->group == AXIS_NAV_GROUP_SYSTEM &&
+			    system_group_rank(entry->section) == G_N_ELEMENTS(system_groups))
+				g_warning("the System page '%s' (%s) of the module '%s' is in no group of System: it is shown "
+					"as a group of its own", entry->label, entry->path != NULL ? entry->path : "(null)",
+					axis_module_registry_get_id(registry, i));
+		}
+	}
+}
 
 /*
  * The pages of @group that the user may see: every enabled module's and
@@ -134,7 +200,7 @@ collect_group(
 		}
 	}
 
-	g_array_sort(entries, axis_nav_entry_compare);
+	g_array_sort(entries, group == AXIS_NAV_GROUP_SYSTEM ? system_entry_compare : axis_nav_entry_compare);
 	return entries;
 }
 
@@ -276,13 +342,18 @@ build_page_row(
 }
 
 /*
- * Media's second row: its media types, in the order of their first pages,
- * each linking to its first page; the open one marked.  Returns the open
- * type's name in @open_section (%NULL when none is open) and how many pages
- * it has in @open_pages.
+ * The second row of a tab whose pages come in sections (Media's types,
+ * System's groups), named @row_label: the sections, in the order of their
+ * first pages, each linking to its first page; the open one marked.  When
+ * @named is FALSE a section of one page is that page, marked as the page;
+ * otherwise a section is always marked as the one the page is in.  Returns
+ * the open section's name in @open_section (%NULL when none is open) and
+ * how many pages it has in @open_pages.
  */
 static HtmxNode *
 build_section_row(
+	const gchar  *row_label,
+	gboolean      named,
 	GArray       *entries,
 	const gchar  *open_path,
 	const gchar  *request_path,
@@ -290,7 +361,7 @@ build_section_row(
 	guint        *open_pages
 ){
 	HtmxNode *list;
-	HtmxNode *nav = row_new("Media sections","section-nav", &list);
+	HtmxNode *nav = row_new(row_label, "section-nav", &list);
 	g_autoptr(GPtrArray) seen = g_ptr_array_new();
 	guint i;
 	guint k;
@@ -316,8 +387,8 @@ build_section_row(
 			pages += strcmp(entry_section(&g_array_index(entries, AxisNavEntry, k)), section) == 0;
 		if (g_strcmp0(section, *open_section) == 0) {
 			*open_pages = pages;
-			/* A type of one page is that page. */
-			current = pages == 1 ? page_current(open_path, request_path) : "true";
+			/* A type of one page is that page; a group never is. */
+			current = pages == 1 && !named ? page_current(open_path, request_path) : "true";
 		}
 		add_owned(list, nav_item(section, entry->path, current));
 	}
@@ -389,21 +460,23 @@ build_nav(
 		first = &g_array_index(groups[t], AxisNavEntry, 0);
 		if ((gint)t == open_tab)
 			current = request_path != NULL && strcmp(first->path, request_path) == 0 &&
-				groups[t]->len == 1 ? "page" : "true";
+				groups[t]->len == 1 && !primary_tabs[t].named_sections ? "page" : "true";
 		add_owned(HTMX_NODE(list), nav_item(primary_tabs[t].label, first->path, current));
 	}
 	add_owned(HTMX_NODE(nav), list);
 
 	/* Media: its types, then the open type's pages when it has more than
-	 * one.  Any other tab: its pages, when it has more than one. */
+	 * one.  System: its groups, then the open group's pages.  Any other
+	 * tab: its pages, when it has more than one. */
 	htmx_element_set_id(HTMX_ELEMENT(rows), ROWS_ID);
-	if (open_tab >= 0 && primary_tabs[open_tab].group == AXIS_NAV_GROUP_MEDIA) {
+	if (open_tab >= 0 && primary_tabs[open_tab].sections != NULL) {
+		gboolean named = primary_tabs[open_tab].named_sections;
 		const gchar *section = NULL;
 		guint pages = 0;
 
-		add_owned(HTMX_NODE(rows), build_section_row(groups[open_tab], open_path, request_path, &section,
-			&pages));
-		if (section != NULL && pages > 1)
+		add_owned(HTMX_NODE(rows), build_section_row(primary_tabs[open_tab].sections, named, groups[open_tab],
+			open_path, request_path, &section, &pages));
+		if (section != NULL && (pages > 1 || named))
 			add_owned(HTMX_NODE(rows), build_page_row(section, groups[open_tab], section, "type-nav",
 				open_path, request_path));
 	} else if (open_tab >= 0 && groups[open_tab]->len > 1) {
@@ -418,14 +491,15 @@ build_nav(
 }
 
 /*
- * The header has two rows, three inside Media.  The top row: the brand, the
- * primary tabs, a place kept for the title search, the bell of what needs
- * attention, the running-jobs indicator and the user's corner; it is one
- * line at desktop widths.  The
- * second row, only when the open tab has more than one page: that tab's
- * pages; in Media, the media types (Movies, TV), and a third row with the
- * open type's pages.  All are rendered here for the page that is open;
- * nothing opens or closes, so no script is involved.
+ * The header has two rows, three inside Media and System.  The top row: the
+ * brand, the primary tabs, a place kept for the title search, the bell of
+ * what needs attention, the running-jobs indicator and the user's corner;
+ * it is one line at desktop widths.  The second row, only when the open tab
+ * has more than one page: that tab's pages; in Media, the media types
+ * (Movies, TV), and a third row with the open type's pages; in System, its
+ * groups (General, Sources, Access and network, Health), and a third row
+ * with the open group's pages.  All are rendered here for the page that is
+ * open; nothing opens or closes, so no script is involved.
  */
 static HtmxNode *
 build_header(

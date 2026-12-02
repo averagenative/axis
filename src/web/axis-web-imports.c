@@ -436,7 +436,7 @@ static const AxisJobScheduleInfo schedules[] = {
 
 static const AxisNavEntry nav_entries[] = {
 	{ "Imports", "/imports", 6, AXIS_NAV_GROUP_ACTIVITY, FALSE, NULL, 0 },
-	{ "File naming", "/imports/naming", 36, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
+	{ "File naming", "/imports/naming", 30, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_GENERAL, 0 },
 	/* Movies and episodes with more than one file: a page of the media, of
 	 * every type, after the types' own. */
 	{ "Duplicates", "/duplicates", 300, AXIS_NAV_GROUP_MEDIA, FALSE, NULL, 0 },

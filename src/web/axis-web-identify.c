@@ -273,9 +273,9 @@ title_render(
 		htmx_element_add_class(HTMX_ELEMENT(note), "help");
 		htmx_element_add_class(HTMX_ELEMENT(note), "identify-note");
 		htmx_node_set_text_content(HTMX_NODE(text), title->kind == AXIS_META_KIND_SERIES ? "Its episodes are already "
-			"on disk (found by Identify). To manage this series, turn on the TV module under System, " :
+			"on disk (found by Identify). To manage this series, turn on the TV module under System, General, " :
 			"Its file is already on disk (found by Identify). To manage this movie, turn on the Movies module under "
-			"System, ");
+			"System, General, ");
 		ADD(note, text);
 		ADD(note, axis_web_browser_link("/admin/modules", "Modules"));
 		return HTMX_NODE(note);

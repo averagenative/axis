@@ -485,7 +485,7 @@ axis_indexer_search_all(
 	}
 	if (enabled->len == 0) {
 		g_set_error_literal(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_NO_SOURCE,
-			"No indexer is switched on: add one, or connect Prowlarr, under System, Indexers.");
+			"No indexer is switched on: add one, or connect Prowlarr, under System, Sources, Indexers.");
 		return FALSE;
 	}
 	g_ptr_array_sort(enabled, by_priority);

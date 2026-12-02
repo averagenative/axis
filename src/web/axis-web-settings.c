@@ -346,8 +346,8 @@ static const AxisSettingInfo setting_table[] = {
 		"may use the network. Best effort applies every layer this machine's kernel offers and runs the "
 		"program whatever is missing, except yt-dlp, which is never run without the file system rules; "
 		"Enforce does not run a program while a required layer is missing, and says so under Needs "
-		"attention; Off runs every program, yt-dlp too, without a sandbox. System, Helper programs shows "
-		"what is applied. This applies to "
+		"attention; Off runs every program, yt-dlp too, without a sandbox. System, Health, Helper programs "
+		"shows what is applied. This applies to "
 		"the daemon only: each worker takes its own (AXIS_WORKER_SANDBOX). A change applies to the next "
 		"program started and needs no restart.",
 		0, "best_effort",
@@ -358,10 +358,10 @@ static const AxisSettingInfo setting_table[] = {
 
 /* The Users page is the shell's own (it comes with the accounts). */
 static const AxisNavEntry nav_entries[] = {
-	{ "Settings", "/admin/settings", 10, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
-	{ "Modules", "/admin/modules", 30, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
-	{ "Outbound network", "/admin/network", 31, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
-	{ "Helper programs", "/admin/helpers", 33, AXIS_NAV_GROUP_SYSTEM, TRUE, NULL, 0 },
+	{ "Settings", "/admin/settings", 10, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_GENERAL, 0 },
+	{ "Modules", "/admin/modules", 20, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_GENERAL, 0 },
+	{ "Outbound network", "/admin/network", 40, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_ACCESS, 0 },
+	{ "Helper programs", "/admin/helpers", 20, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_HEALTH, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
 

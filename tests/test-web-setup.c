@@ -1270,7 +1270,9 @@ test_admin_only(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->viewer, "/");
 	assert_lacks(reply.body, "href=\"/setup-guide\"");
 	axis_test_reply_clear(&reply);
-	reply = get_as(fx, fx->admin, "/admin/settings");
+	/* An administrator's: in System, Health, after Helper programs. */
+	reply = get_as(fx, fx->admin, "/admin/helpers");
+	assert_contains(reply.body, "<a class=\"current\" aria-current=\"true\" href=\"/admin/database\">Health</a>");
 	assert_contains(reply.body, "<a href=\"/setup-guide\">Setup guide</a>");
 	axis_test_reply_clear(&reply);
 
