@@ -7,7 +7,9 @@
 #define _GNU_SOURCE
 #endif
 
+#include <dlfcn.h>
 #include <signal.h>
+#include <stdio.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -29,6 +31,7 @@ typedef struct
 {
 	gint value;
 	gint release; /* what body_wait() waits for */
+	gpointer value_function; /* invoke_object(): the object's function */
 } Data;
 
 static gint * volatile null_pointer;
@@ -443,6 +446,82 @@ test_fork_returns(void)
 	g_assert_true(WIFEXITED(status));
 }
 
+/* ── In an object of its own, with the real probe ────────────────── */
+
+/* As Axis's invoke_body(): not a tail call, or its frame would be gone. */
+static void __attribute__((noinline))
+invoke_object(gpointer data)
+{
+	((void (*)(void))((Data *)data)->value_function)();
+	g_atomic_int_inc(&((Data *)data)->value);
+}
+
+static AxisPluginCallStatus
+object_run(const gchar *name)
+{
+	g_autofree gchar *symbol = g_strconcat("faults_", name, NULL);
+	void *object = dlopen(AXIS_TEST_PLUGINS "/test-faults.so", RTLD_NOW | RTLD_LOCAL);
+	gconstpointer start = NULL;
+	gsize length = 0;
+	Data *data = data_new();
+
+	g_assert_nonnull(object);
+	data->value_function = dlsym(object, symbol);
+	g_assert_nonnull(data->value_function);
+	g_assert_true(axis_fault_guard_find_code(data->value_function, &start, &length));
+	return axis_plugin_thread_call("object", invoke_object, data, data_free, start, length, 10000, NULL, NULL);
+}
+
+/* A plugin that faults with a stream locked: the probe finds the lock held by
+ * the thread that faulted, and the process ends. */
+static void
+test_object_stream_held(void)
+{
+	if (g_test_subprocess()) {
+		(void)object_run("flock_then_fault");
+		return;
+	}
+	g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC, G_TEST_SUBPROCESS_DEFAULT);
+	g_test_trap_assert_failed();
+	g_test_trap_assert_stderr("*could not be proved free*");
+}
+
+static void
+test_object_plain(void)
+{
+	g_assert_cmpint(object_run("null_write"), ==, AXIS_PLUGIN_CALL_FAULT);
+	g_assert_cmpint(object_run("null_call"), ==, AXIS_PLUGIN_CALL_FAULT);
+}
+
+/* A healthy thread that holds a stream a long time (one writing to a full
+ * pipe) is not the fault's: the call is recovered and the process goes on. */
+static gpointer
+hold_stdout(gpointer data)
+{
+	flockfile(stdout);
+	g_atomic_int_set((gint *)data, 1);
+	g_usleep(8 * G_USEC_PER_SEC);
+	funlockfile(stdout);
+	return NULL;
+}
+
+static void
+test_object_stream_other(void)
+{
+	if (g_test_subprocess()) {
+		gint held = 0;
+		GThread *holder = g_thread_new("holder", hold_stdout, &held);
+
+		while (!g_atomic_int_get(&held))
+			g_usleep(1000);
+		g_assert_cmpint(object_run("null_write"), ==, AXIS_PLUGIN_CALL_FAULT);
+		g_thread_join(holder);
+		return;
+	}
+	g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC, G_TEST_SUBPROCESS_DEFAULT);
+	g_test_trap_assert_passed();
+}
+
 int
 main(
 	int    argc,
@@ -466,5 +545,8 @@ main(
 	g_test_add_func("/plugin-thread/ignored", test_ignored);
 	g_test_add_func("/plugin-thread/fork-returns", test_fork_returns);
 	g_test_add_func("/plugin-thread/cap", test_cap);
+	g_test_add_func("/plugin-thread/object/stream-held", test_object_stream_held);
+	g_test_add_func("/plugin-thread/object/plain", test_object_plain);
+	g_test_add_func("/plugin-thread/object/stream-other", test_object_stream_other);
 	return g_test_run();
 }

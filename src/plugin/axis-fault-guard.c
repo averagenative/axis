@@ -69,6 +69,21 @@ static __thread volatile sig_atomic_t walking;
  * the unwinder knows of a frame. */
 static guintptr leaves[24];
 
+/* What _FORTIFY_SOURCE makes of those (strcpy into a buffer of known size
+ * becomes __strcpy_chk): they check a size, call one of the leaves, and take
+ * no lock; a size that is wrong ends in abort(), which is never unwound. */
+static guintptr checked[16];
+
+/* The thread's stack: a walk that leaves it, or goes back down it, is not a
+ * walk of this thread's frames. */
+static __thread guintptr stack_low;
+static __thread guintptr stack_high;
+
+/* Why plugins cannot be guarded on this machine, or NULL. */
+static const gchar *init_problem;
+
+extern const void *_Unwind_Find_FDE(void *pc, void *bases);
+
 static void alt_stack_free(gpointer data);
 static GPrivate alt_stack_key = G_PRIVATE_INIT(alt_stack_free);
 
@@ -124,23 +139,34 @@ typedef struct
 {
 	guintptr pc;
 	gboolean begun;
-	gboolean first;
+	guint    top;    /* frames of the C library's leaves above the plugin's, at most two */
+	gboolean below;  /* a frame of the plugin's or Axis's was seen: no leaf may follow */
 	gboolean plugin; /* a frame of the plugin's was seen */
 	gboolean out;    /* and then one of Axis's caller: only it may follow */
 	gboolean safe;
+	guintptr cfa;
 	guint    n;
 } Walk;
 
 static gboolean
-is_leaf(guintptr start)
-{
+is_in(
+	const guintptr *list,
+	guint           n,
+	guintptr        start
+){
 	guint i;
 
-	for (i = 0; i < G_N_ELEMENTS(leaves) && leaves[i] != 0; i++) {
-		if (leaves[i] == start)
+	for (i = 0; i < n && list[i] != 0; i++) {
+		if (list[i] == start)
 			return TRUE;
 	}
 	return FALSE;
+}
+
+static gboolean
+is_leaf(guintptr start)
+{
+	return is_in(leaves, G_N_ELEMENTS(leaves), start) || is_in(checked, G_N_ELEMENTS(checked), start);
 }
 
 static _Unwind_Reason_Code
@@ -158,7 +184,18 @@ walk_frame(
 		if (ip != walk->pc)
 			return ++walk->n < 16 ? _URC_NO_REASON : _URC_END_OF_STACK;
 		walk->begun = TRUE;
-		walk->first = TRUE;
+		walk->n = 0;
+	}
+	/* Up this thread's stack, and only up: by the stack's bounds, not by a
+	 * count of frames (deep recursion with small frames is many). */
+	{
+		guintptr cfa = (guintptr)_Unwind_GetCFA(context);
+
+		/* (Not below the stack's low end: where an overflow ends is not
+		 * where the thread's attributes say the stack begins.) */
+		if (stack_high != 0 && (cfa > stack_high || cfa < walk->cfa))
+			return _URC_END_OF_STACK;
+		walk->cfa = cfa;
 	}
 	/* The frame before this one was the function that was called: this is
 	 * the guard's own, which called it. */
@@ -171,18 +208,18 @@ walk_frame(
 	start = (guintptr)_Unwind_GetRegionStart(context);
 	if (start == call_func && call_func != 0) {
 		walk->out = TRUE;
+		walk->below = TRUE;
 	} else if (ip >= code_start && ip < code_end) {
 		walk->plugin = TRUE;
-	} else if (!(walk->first && is_leaf(start))) {
+		walk->below = TRUE;
+	} else if (!walk->below && walk->top < 2 && is_leaf(start)) {
+		/* A leaf, or a checked one and the leaf it called, on top: their
+		 * caller is the one that named them, which must be the plugin. */
+		walk->top++;
+	} else {
 		return _URC_END_OF_STACK;
 	}
-	/* After a leaf, the plugin: its caller is the one that named it. */
-	if (walk->first && is_leaf(start)) {
-		walk->first = FALSE;
-		return _URC_NO_REASON;
-	}
-	walk->first = FALSE;
-	return ++walk->n < 400000 ? _URC_NO_REASON : _URC_END_OF_STACK;
+	return ++walk->n < (stack_high != 0 ? G_MAXUINT : 400000u) ? _URC_NO_REASON : _URC_END_OF_STACK;
 }
 
 static _Unwind_Reason_Code
@@ -194,24 +231,105 @@ walk_nothing(
 	return _URC_NO_REASON;
 }
 
+/*
+ * A call through a NULL or wild function pointer faults where nothing is: no
+ * function, so no frame the unwinder knows.  The call pushed its return
+ * address (x86-64) or left it in the link register (aarch64): the fault is
+ * taken as the calling function's, at that address, when that is in the
+ * plugin's code.  The context is changed for the walk, and put back when the
+ * fault is not unwound, for the report.
+ */
+typedef struct
+{
+	gboolean changed;
+	greg_t   pc;
+	greg_t   sp;
+} Saved;
+
+static gboolean
+nowhere(guintptr pc)
+{
+	guint8 bases[64];
+
+	return pc == 0 || ((pc < code_start || pc >= code_end) && _Unwind_Find_FDE((void *)(pc - 1), bases) == NULL);
+}
+
+static void
+step_back(
+	void  *context,
+	Saved *saved
+){
+#if defined(__x86_64__)
+	ucontext_t *uc = context;
+	guintptr sp = (guintptr)uc->uc_mcontext.gregs[REG_RSP];
+	guintptr back;
+
+	if (sp < stack_low || sp + sizeof(guintptr) > stack_high)
+		return;
+	back = *(volatile guintptr *)sp;
+	if (back < code_start || back >= code_end)
+		return;
+	saved->changed = TRUE;
+	saved->pc = uc->uc_mcontext.gregs[REG_RIP];
+	saved->sp = uc->uc_mcontext.gregs[REG_RSP];
+	uc->uc_mcontext.gregs[REG_RIP] = (greg_t)back;
+	uc->uc_mcontext.gregs[REG_RSP] = (greg_t)(sp + sizeof(guintptr));
+#elif defined(__aarch64__)
+	ucontext_t *uc = context;
+	guintptr back = (guintptr)uc->uc_mcontext.regs[30];
+
+	if (back < code_start || back >= code_end)
+		return;
+	saved->changed = TRUE;
+	saved->pc = (greg_t)uc->uc_mcontext.pc;
+	uc->uc_mcontext.pc = back;
+#else
+	(void)context;
+	(void)saved;
+#endif
+}
+
+static void
+put_back(
+	void        *context,
+	const Saved *saved
+){
+	if (!saved->changed)
+		return;
+#if defined(__x86_64__)
+	((ucontext_t *)context)->uc_mcontext.gregs[REG_RIP] = saved->pc;
+	((ucontext_t *)context)->uc_mcontext.gregs[REG_RSP] = saved->sp;
+#elif defined(__aarch64__)
+	((ucontext_t *)context)->uc_mcontext.pc = (guintptr)saved->pc;
+#endif
+}
+
 /* Whether every frame from the fault to the call is the plugin's own. */
 static gboolean
-may_unwind(void *context)
-{
+may_unwind(
+	void  *context,
+	Saved *saved
+){
 	Walk walk;
+	gboolean ok;
 
 	if (code_end == 0)
 		return FALSE;
 	memset(&walk, 0, sizeof(walk));
-	walk.pc = context_pc(context);
-	if (walk.pc == 0)
-		return FALSE;
 	/* A stack that is damaged may fault the walk: on_signal() then ends
 	 * the process. */
 	walking = 1;
+	if (nowhere(context_pc(context)))
+		step_back(context, saved);
+	walk.pc = context_pc(context);
+	if (walk.pc == 0 || nowhere(walk.pc)) {
+		walking = 0;
+		return FALSE;
+	}
 	(void)_Unwind_Backtrace(walk_frame, &walk);
 	walking = 0;
-	return walk.begun && walk.safe;
+	ok = walk.begun && walk.safe;
+	return ok;
 }
 
 static void
@@ -223,17 +341,19 @@ on_signal(
 	/* A signal another process sent is not this call's fault: kill -SEGV
 	 * ends the daemon as it always did.  SI_TKILL is raise() and abort(). */
 	gboolean own = info != NULL && (info->si_code > 0 || (info->si_code == SI_TKILL && info->si_pid == getpid()));
+	Saved saved = { FALSE, 0, 0 };
 
 	/* abort(), assert() and g_error() are the C library's and GLib's frames,
 	 * and abort() holds a lock of its own: never unwound. */
 	if (armed && !walking && host_depth == 0 && own && info->si_code > 0 && armed_pid == getpid() &&
-	    signo != SIGABRT && may_unwind(context)) {
+	    signo != SIGABRT && may_unwind(context, &saved)) {
 		armed = 0;
 		fault_signo = signo;
 		fault_address = info->si_code > 0 ? (guintptr)info->si_addr : 0;
-		fault_pc = context_pc(context);
+		fault_pc = saved.changed ? (guintptr)saved.pc : context_pc(context);
 		siglongjmp(landing, 1);
 	}
+	put_back(context, &saved);
 	/* Not a forked child's fault: the mapping is shared with it. */
 	if (armed && own && fatal_note != NULL && armed_pid == getpid())
 		*fatal_note = 1;
@@ -261,8 +381,11 @@ find_leaves(void)
 	static const gchar *const names[] = { "strlen", "strnlen", "strcmp", "strncmp", "strchr", "strrchr", "strcpy",
 		"strncpy", "stpcpy", "strcat", "strstr", "memcpy", "memmove", "memset", "memcmp", "memchr", "rawmemchr",
 		"strcasecmp", "strncasecmp", "strchrnul" };
+	static const gchar *const checks[] = { "__strcpy_chk", "__strncpy_chk", "__stpcpy_chk", "__stpncpy_chk",
+		"__strcat_chk", "__strncat_chk", "__memcpy_chk", "__memmove_chk", "__mempcpy_chk", "__memset_chk" };
 	_Unwind_Reason_Code code = _URC_NO_REASON;
 	void *libc = dlopen("libc.so.6", RTLD_LAZY | RTLD_NOLOAD);
+	guint8 bases[64];
 	guint n = 0;
 	guint i;
 
@@ -273,8 +396,15 @@ find_leaves(void)
 		if (symbol != NULL)
 			leaves[n++] = (guintptr)symbol;
 	}
+	for (i = 0, n = 0; libc != NULL && i < G_N_ELEMENTS(checks) && n < G_N_ELEMENTS(checked); i++) {
+		void *symbol = dlsym(libc, checks[i]);
+
+		if (symbol != NULL)
+			checked[n++] = (guintptr)symbol;
+	}
 	/* The unwinder's first use loads and allocates: now, not in a handler. */
 	(void)_Unwind_Backtrace(walk_nothing, &code);
+	(void)_Unwind_Find_FDE((void *)(guintptr)find_leaves, bases);
 }
 
 gboolean
@@ -288,6 +418,21 @@ axis_fault_guard_init(void)
 	if (g_atomic_int_get(&installed))
 		return TRUE;
 	g_mutex_lock(&lock);
+	/* The walk in the handler takes no lock only where the unwinder finds a
+	 * function's unwind data through _dl_find_object() (glibc 2.35 and
+	 * later, with a libgcc built against it); elsewhere it takes the
+	 * loader's lock, and a fault while that is held would hang the process
+	 * instead of ending it.  Not x86-64 or aarch64: no way to read the
+	 * context. */
+#if !defined(__x86_64__) && !defined(__aarch64__)
+	init_problem = "this processor is neither x86-64 nor aarch64";
+#endif
+	if (init_problem == NULL && dlsym(RTLD_DEFAULT, "_dl_find_object") == NULL)
+		init_problem = "this C library has no _dl_find_object() (glibc 2.35 or later has it)";
+	if (init_problem != NULL) {
+		g_mutex_unlock(&lock);
+		return FALSE;
+	}
 	if (!g_atomic_int_get(&installed)) {
 		find_leaves();
 		/* All are read before the first is replaced: from then on a fault
@@ -439,6 +584,19 @@ axis_fault_guard_call(
 	if (!g_atomic_int_get(&installed) || armed)
 		return FALSE;
 	thread_init();
+	if (stack_high == 0) {
+		pthread_attr_t attr;
+		void *low = NULL;
+		size_t size = 0;
+
+		if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+			if (pthread_attr_getstack(&attr, &low, &size) == 0) {
+				stack_low = (guintptr)low;
+				stack_high = (guintptr)low + size;
+			}
+			(void)pthread_attr_destroy(&attr);
+		}
+	}
 	depth = host_depth;
 	host_depth = 0;
 	if (run_to_end(func, user_data)) {
@@ -533,6 +691,38 @@ each_object(
 	return 0;
 }
 
+/* The thread whose fault is probed for, as pthread_self() named it; 0 for
+ * any. */
+static gpointer probe_parked;
+
+void
+axis_fault_guard_probe_set_parked(gpointer thread)
+{
+	g_atomic_pointer_set(&probe_parked, thread);
+}
+
+/* A stream's lock is waited for only when the thread that faulted holds it:
+ * a healthy thread may hold it a long time (one that writes to a full pipe),
+ * and that is not the fault's.  glibc's FILE lock says who holds it. */
+static void
+probe_stream(FILE *stream)
+{
+#if defined(__GLIBC__)
+	typedef struct
+	{
+		int   lock;
+		int   cnt;
+		void *owner;
+	} StreamLock;
+	gpointer parked = g_atomic_pointer_get(&probe_parked);
+	const StreamLock *held = stream->_lock;
+
+	if (parked != NULL && held != NULL && __atomic_load_n(&held->owner, __ATOMIC_ACQUIRE) != parked)
+		return;
+#endif
+	(void)fflush(stream);
+}
+
 void
 axis_fault_guard_probe(void)
 {
@@ -547,8 +737,8 @@ axis_fault_guard_probe(void)
 		if (self != NULL)
 			(void)dlclose(self);
 	}
-	(void)fflush(stdout);
-	(void)fflush(stderr);
+	probe_stream(stdout);
+	probe_stream(stderr);
 }
 
 void
@@ -562,6 +752,12 @@ axis_fault_guard_host_leave(void)
 {
 	if (host_depth > 0)
 		host_depth--;
+}
+
+const gchar *
+axis_fault_guard_get_problem(void)
+{
+	return init_problem;
 }
 
 gboolean

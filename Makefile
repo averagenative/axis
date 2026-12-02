@@ -360,6 +360,15 @@ $(OUTDIR)/test-plugins/test-$(1).so: $(TESTDIR)/plugins/test-all.c $(SRCDIR)/plu
 endef
 $(foreach s,$(TEST_PLUGIN_SHAPES),$(eval $(call TEST_PLUGIN_RULE,$(word 1,$(subst =, ,$(s))),$(word 2,$(subst =, ,$(s))))))
 
+# Faults as a plugin makes them, built as Axis compiles a plugin's source
+# (axis-plugin-compile.c): the fault guard's tests in the daemon's layout.
+TEST_PLUGINS += $(OUTDIR)/test-plugins/test-faults.so
+$(OUTDIR)/test-plugins/test-faults.so: $(TESTDIR)/plugins/test-faults.c
+	@mkdir -p $(dir $@)
+	$(ECHO) "  PLUGIN  $@"
+	$(Q)$(CC) -std=gnu99 -shared -fPIC -O2 -g -fstack-protector-strong -fstack-clash-protection -fno-omit-frame-pointer \
+		-D_FORTIFY_SOURCE=2 $(shell pkg-config --cflags glib-2.0) -o $@ $< $(shell pkg-config --libs glib-2.0) -lm
+
 # Run scripts with a few seconds for an hour.
 TEST_PLUGINS += $(OUTDIR)/test-plugins/short/run-scripts.so
 $(OUTDIR)/test-plugins/short/run-scripts.so: $(PLUGIN_DIR)/run-scripts.c $(SRCDIR)/plugin/include/axis-plugin.h

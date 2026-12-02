@@ -849,8 +849,11 @@ axis_plugin_invoke(
 		break;
 	case AXIS_PLUGIN_CALL_REFUSED:
 	default:
-		/* Not this plugin's doing: too many threads were lost. */
-		*problem = g_strdup("Too many calls of plugins faulted or hung; plugins rest until Axis is restarted.");
+		/* Not this plugin's doing: too many threads were lost, or the guard
+		 * cannot be set up here. */
+		*problem = axis_fault_guard_get_problem() != NULL ?
+			g_strdup_printf("Plugins cannot run on this machine: %s.", axis_fault_guard_get_problem()) :
+			g_strdup("Too many calls of plugins faulted or hung; plugins rest until Axis is restarted.");
 		return NULL;
 	}
 	*problem = g_strdup(text);

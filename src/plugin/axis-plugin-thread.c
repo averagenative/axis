@@ -74,6 +74,7 @@ static GMutex probe_lock;
 static GCond probe_changed;
 static guint probe_asked;
 static guint probe_done;
+static guint probe_waiting;
 static gsize probe_once;
 
 static gpointer
@@ -106,6 +107,9 @@ probe_wait(const gchar *id)
 	guint n;
 
 	g_mutex_lock(&probe_lock);
+	/* Two faults at once: either's hold counts. */
+	probe_waiting++;
+	axis_fault_guard_probe_set_parked(probe_waiting == 1 ? (gpointer)pthread_self() : NULL);
 	n = ++probe_asked;
 	g_cond_broadcast(&probe_changed);
 	while ((gint)(probe_done - n) < 0) {
@@ -115,6 +119,7 @@ probe_wait(const gchar *id)
 		/* (Only a test's gets here.) */
 		until = G_MAXINT64;
 	}
+	probe_waiting--;
 	g_mutex_unlock(&probe_lock);
 }
 
@@ -135,7 +140,8 @@ call_unref(Call *call)
 static void
 die(void)
 {
-	static const char text[] = "axis: a plugin's fault left a lock of the C library held; the process ends\n";
+	static const char text[] = "axis: after a plugin's fault, a lock of the C library could not be proved free in time "
+		"(the plugin's fault may have left it held); the process ends\n";
 	struct sigaction dfl;
 
 	if (die_func != NULL) {

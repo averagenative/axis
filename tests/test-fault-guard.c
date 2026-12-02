@@ -12,6 +12,8 @@
 
 #include <dirent.h>
 #include <dlfcn.h>
+#include <fenv.h>
+#include <link.h>
 #include <glib-object.h>
 #include <pthread.h>
 #include <signal.h>
@@ -696,6 +698,144 @@ test_probe(void)
 	g_assert_cmpint(done, ==, 1);
 }
 
+/* ── In an object of its own, as a plugin is ──────────────────────── */
+
+typedef struct
+{
+	const gchar *name;
+	gboolean     recovered;  /* else the process ends */
+	gboolean     intercepted; /* a sanitizer puts its own function where the C library's was */
+} ObjectCase;
+
+static const ObjectCase object_cases[] = {
+	{ "null_write", TRUE, FALSE },
+	{ "strlen", TRUE, TRUE },
+	{ "null_call", TRUE, FALSE },
+	{ "wild_call", TRUE, FALSE },
+	{ "strcpy_checked", TRUE, TRUE },
+	{ "tiny_recursion", TRUE, FALSE },
+	{ "round_then_fault", TRUE, FALSE },
+	{ "g_strdup", FALSE, FALSE }
+};
+
+/* As Axis's invoke_body(): a function of the daemon that calls the plugin. */
+static void __attribute__((noinline))
+invoke_object(gpointer data)
+{
+	((void (*)(void))data)();
+	sink++;
+}
+
+static gpointer
+object_function(const gchar *name)
+{
+	g_autofree gchar *symbol = g_strconcat("faults_", name, NULL);
+	void *object = dlopen(AXIS_TEST_PLUGINS "/test-faults.so", RTLD_NOW | RTLD_LOCAL);
+	gpointer function;
+
+	g_assert_nonnull(object);
+	function = dlsym(object, symbol);
+	g_assert_nonnull(function);
+	return function;
+}
+
+static gboolean
+object_call(gpointer function, AxisFault *fault)
+{
+	gconstpointer start = NULL;
+	gsize length = 0;
+
+	g_assert_true(axis_fault_guard_find_code(function, &start, &length));
+	axis_fault_guard_set_code(start, length);
+	return axis_fault_guard_call(invoke_object, function, fault);
+}
+
+static void
+test_object(gconstpointer data)
+{
+	const ObjectCase *c = data;
+
+	if (SANITIZED && c->intercepted) {
+		g_test_skip("the sanitizer's own string functions are not the C library's leaves");
+		return;
+	}
+	if (g_test_subprocess()) {
+		AxisFault fault;
+		gpointer function = object_function(c->name);
+		gint rounding = fegetround();
+
+		g_assert_false(object_call(function, &fault));
+		g_assert_cmpint(fault.signo, ==, SIGSEGV);
+		/* What the call changed of this thread is put back. */
+		g_assert_cmpint(fegetround(), ==, rounding);
+		/* And the next call runs. */
+		g_assert_true(object_call(object_function("ok"), NULL));
+		return;
+	}
+	g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC, G_TEST_SUBPROCESS_DEFAULT);
+	if (c->recovered)
+		g_test_trap_assert_passed();
+	else
+		g_test_trap_assert_failed();
+}
+
+static gpointer
+object_in_thread(gpointer data)
+{
+	return GINT_TO_POINTER(object_call(object_function(data), NULL));
+}
+
+static void
+test_object_thread(void)
+{
+	GThread *thread = g_thread_new("object", object_in_thread, (gpointer)"null_write");
+
+	g_assert_false(GPOINTER_TO_INT(g_thread_join(thread)));
+}
+
+/* The walk takes no lock of the loader: a fault is unwound at once while
+ * another thread holds it (the premise of the handler). */
+static gint loader_held;
+
+static int
+hold_loader(struct dl_phdr_info *info, size_t size, void *data)
+{
+	if (g_atomic_int_get(&loader_held) == 0) {
+		g_atomic_int_set(&loader_held, 1);
+		g_usleep(3 * G_USEC_PER_SEC);
+	}
+	return 1;
+}
+
+static gpointer
+loader_thread(gpointer data)
+{
+	(void)dl_iterate_phdr(hold_loader, NULL);
+	return NULL;
+}
+
+static void
+test_loader_held(gconstpointer data)
+{
+	gpointer function = object_function(data);
+	gconstpointer code_of = NULL;
+	gsize length = 0;
+	GThread *thread;
+	gint64 start;
+
+	/* (Finding the code takes the loader's lock: before it is held.) */
+	g_assert_true(axis_fault_guard_find_code(function, &code_of, &length));
+	axis_fault_guard_set_code(code_of, length);
+	g_atomic_int_set(&loader_held, 0);
+	thread = g_thread_new("loader", loader_thread, NULL);
+	while (g_atomic_int_get(&loader_held) == 0)
+		g_usleep(1000);
+	start = g_get_monotonic_time();
+	g_assert_false(axis_fault_guard_call(invoke_object, function, NULL));
+	g_assert_cmpint(g_get_monotonic_time() - start, <, G_USEC_PER_SEC);
+	g_thread_join(thread);
+}
+
 int
 main(
 	int    argc,
@@ -742,5 +882,13 @@ main(
 		g_test_add_data_func(path, others[i], test_ends);
 	}
 	g_test_add_func("/fault-guard/probe", test_probe);
+	for (i = 0; i < G_N_ELEMENTS(object_cases); i++) {
+		g_autofree gchar *path = g_strdup_printf("/fault-guard/object/%s", object_cases[i].name);
+
+		g_test_add_data_func(path, &object_cases[i], test_object);
+	}
+	g_test_add_func("/fault-guard/object-thread", test_object_thread);
+	g_test_add_data_func("/fault-guard/loader-held/null-write", "null_write", test_loader_held);
+	g_test_add_data_func("/fault-guard/loader-held/wild-call", "wild_call", test_loader_held);
 	return g_test_run();
 }

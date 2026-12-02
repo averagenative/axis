@@ -152,6 +152,11 @@ axis_fault_guard_host_leave(void);
 void
 axis_fault_guard_probe(void);
 
+/* The thread that faulted (its pthread_self()), whose hold on a stream is
+ * the one the probe looks for; %NULL for any. */
+void
+axis_fault_guard_probe_set_parked(gpointer thread);
+
 /**
  * axis_fault_guard_is_armed:
  *
@@ -159,6 +164,11 @@ axis_fault_guard_probe(void);
  */
 gboolean
 axis_fault_guard_is_armed(void);
+
+/* Why the guard cannot be set up on this machine (axis_fault_guard_init()
+ * returned %FALSE for it), or %NULL. */
+const gchar *
+axis_fault_guard_get_problem(void);
 
 /**
  * axis_fault_guard_restore:
