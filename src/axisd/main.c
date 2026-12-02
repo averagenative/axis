@@ -107,6 +107,9 @@
 #include "youtube/axis-youtube.h"
 #include "web/axis-web-conversions.h"
 
+/* Generated at build time (the Makefile, OWN_PLUGINS_SOURCE). */
+extern const gchar *const axis_own_plugins_sha256[];
+
 /* A health check gives the database this long to answer. */
 #define HEALTH_PING_TIMEOUT_MS 2000
 
@@ -963,14 +966,16 @@ on_plugin_request(
 			axis_db_result_get_n_rows(rows) == 1 && axis_db_result_get_int64(rows, 0, 0, &id) &&
 			to->library != NULL && axis_library_request_scan(to->library, id, NULL, NULL);
 	}
+	/* As one of Axis's own, scheduled searches, and not a person's Search
+	 * now: it ends no hold, and is paced as those are. */
 	if (strcmp(what, "search") != 0)
 		return FALSE;
 	if (g_str_has_prefix(subject, "movie:"))
 		return (id = g_ascii_strtoll(subject + 6, NULL, 10)) > 0 && to->movies != NULL &&
-			axis_movies_request_search(to->movies, id, "manual", NULL, NULL, NULL);
+			axis_movies_request_search(to->movies, id, "scheduled", NULL, NULL, NULL);
 	if (g_str_has_prefix(subject, "series:"))
 		return (id = g_ascii_strtoll(subject + 7, NULL, 10)) > 0 && to->tv != NULL &&
-			axis_tv_request_search(to->tv, id, AXIS_TV_SCOPE_SERIES, 0, "manual", NULL, NULL, NULL);
+			axis_tv_request_search(to->tv, id, AXIS_TV_SCOPE_SERIES, 0, "scheduled", NULL, NULL, NULL);
 	return FALSE;
 }
 
@@ -1403,6 +1408,7 @@ serve(
 		plugin_requests.library = library;
 		plugin_config.pool = pool;
 		plugin_config.built_in_dir = built_in_path;
+		plugin_config.own_sha256 = axis_own_plugins_sha256;
 		plugin_config.plugin_dir = axis_config_get_plugins_dir(config);
 		plugin_config.include_dir = include_path;
 		if (self_path == NULL) {

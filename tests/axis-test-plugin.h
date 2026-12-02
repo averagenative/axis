@@ -45,6 +45,7 @@ typedef struct
 	AxisPluginManager *manager;
 	gboolean           safe;
 	gboolean           own;     /* Axis's own plugins as the built-in folder */
+	const gchar *const *own_sha256; /* as AxisPluginConfig's; nullable */
 } AxisTestPlugins;
 
 /* Run once over the database that each case gets a copy of; set before the

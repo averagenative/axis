@@ -1309,17 +1309,19 @@ expire_batch(
 		AxisDbConn *conn;
 		gint64 id = 0;
 		gboolean ok;
+		gboolean keep_original = FALSE;
 
 		axis_db_result_get_int64(rows, i, 0, &id);
 		conn = axis_db_pool_acquire(self->pool, error);
 		if (conn == NULL)
 			return FALSE;
 		ok = axis_conversion_row_load(conn, id, FALSE, &row, error);
-		/* Plugins are asked with no connection held. */
-		if (ok && row != NULL && g_strcmp0(row->recycle_state, "kept") == 0) {
+		/* Plugins are asked with no connection held.  One that keeps the
+		 * original keeps that alone: the trial, which is Axis's own work
+		 * file, goes when it is due. */
+		if (ok && row != NULL && g_strcmp0(row->recycle_state, "kept") == 0 && axis_plugin_guards("purge.before")) {
 			axis_db_pool_release(self->pool, conn);
-			if (axis_conversion_ask_plugins(self, row, "purge.before", NULL) != AXIS_PLUGIN_GUARD_PASS)
-				continue;
+			keep_original = axis_conversion_ask_plugins(self, row, "purge.before", NULL) != AXIS_PLUGIN_GUARD_PASS;
 			conn = axis_db_pool_acquire(self->pool, error);
 			if (conn == NULL)
 				return FALSE;
@@ -1334,7 +1336,7 @@ expire_batch(
 		if (ok && row != NULL && (guard = guard_for(guards, row->volume_id)) != NULL) {
 			GError *local = NULL;
 
-			if (g_strcmp0(row->recycle_state, "kept") == 0) {
+			if (g_strcmp0(row->recycle_state, "kept") == 0 && !keep_original) {
 				gboolean removed = FALSE;
 
 				if (!axis_conversion_remove_original(self, conn, row, guard, &removed, &local)) {
@@ -1393,10 +1395,12 @@ expire(
 ){
 	gint64 after = 0;
 
+	/* Further batches only when a plugin may keep some: nothing else is in
+	 * the way of what comes after, and the next run takes the rest. */
 	do {
 		if (!expire_batch(self, guards, &after, report, error))
 			return FALSE;
-	} while (after > 0);
+	} while (after > 0 && axis_plugin_guards("purge.before"));
 	return TRUE;
 }
 

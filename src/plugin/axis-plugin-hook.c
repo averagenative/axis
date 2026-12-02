@@ -32,6 +32,16 @@ axis_plugin_has_hook(const gchar *hook)
 	return self != NULL && (g_atomic_int_get(&self->hook_bits) & axis_plugin_hook_bit(hook)) != 0;
 }
 
+gboolean
+axis_plugin_guards(const gchar *hook)
+{
+	AxisPluginManager *self = g_atomic_pointer_get(&axis_plugin_current);
+	gint bit = axis_plugin_hook_bit(hook);
+	gint bits = self != NULL ? g_atomic_int_get(&self->hook_bits) : g_atomic_int_get(&axis_plugin_stopped_bits);
+
+	return ((bits | (gint)((guint)bits >> AXIS_PLUGIN_HELD_SHIFT)) & bit) != 0;
+}
+
 static guint
 collect(
 	const gchar **pairs,

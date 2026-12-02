@@ -957,6 +957,33 @@ test_sandbox(Fixture *fx, gconstpointer data)
 	(void)g_rmdir(secret_dir);
 }
 
+/* After an update of Axis, its own plugin's new file is approved as the one
+ * before was: only when it is the file this build brought. */
+static void
+test_own_updated(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *sha = NULL;
+	g_autofree gchar *by = NULL;
+	const gchar *own[2] = { NULL, NULL };
+
+	on(fx, "keep-list");
+	sha = axis_test_db_query(fx->db, "SELECT sha256 FROM plugin WHERE id = 'keep-list'");
+	/* As an earlier version left it: approved, in a file of other bytes. */
+	axis_test_plugins_stop(fx);
+	axis_test_db_exec(fx->db, "UPDATE plugin SET sha256 = repeat('a', 64), approved_by = 'root' WHERE id = 'keep-list'");
+	axis_test_plugins_start(fx);
+	g_assert_cmpint(axis_test_plugins_state(fx, "keep-list"), ==, AXIS_PLUGIN_CHANGED);
+	/* This build's file. */
+	axis_test_plugins_stop(fx);
+	own[0] = sha;
+	fx->own_sha256 = own;
+	axis_test_plugins_start(fx);
+	g_assert_cmpint(axis_test_plugins_state(fx, "keep-list"), ==, AXIS_PLUGIN_ACTIVE);
+	by = axis_test_db_query(fx->db, "SELECT approved_by FROM plugin WHERE id = 'keep-list'");
+	g_assert_nonnull(strstr(by, "its own plugin"));
+	fx->own_sha256 = NULL;
+}
+
 /* ── Webhook ────────────────────────────────────────────────────── */
 
 /* What a plugin is told is what its settings choose, and not every event that
@@ -1768,6 +1795,7 @@ main(
 	ADD("scripts/too-much", test_too_much);
 	ADD("scripts/sandbox", test_sandbox);
 	ADD("subscribed-as-chosen", test_subscribed_as_chosen);
+	ADD("own-updated", test_own_updated);
 	ADD("scripts/rules-share", test_rules_share);
 	ADD("scripts/done-rules", test_done_rules);
 	ADD("webhook/host-and-header", test_webhook_host_and_header);

@@ -136,7 +136,7 @@ remove_due(
 		g_autoptr(GString) skip = g_string_new("{");
 		GHashTableIter iter;
 		gpointer key;
-		const gchar *params[3];
+		const gchar *params[4];
 		guint before = g_hash_table_size(away);
 		guint held_before = held->len;
 		guint n;
@@ -151,14 +151,16 @@ remove_due(
 			g_autofree gchar *all = g_strdup_printf("%s}", held->str);
 
 			params[2] = all;
+			/* The title only for plugins that are asked. */
+			params[3] = axis_plugin_guards("purge.before") ? "true" : "false";
 			g_clear_pointer(&rows, axis_db_result_free);
 			if (!axis_db_pool_exec(self->pool, "SELECT c.id, c.volume_id, c.recycle_path, c.inode, c.size,"
-			        " coalesce(plugin_title_of_import(c.import_id), c.label), c.original_path,"
+			        " CASE WHEN $4::boolean THEN coalesce(plugin_title_of_import(c.import_id), c.label) END, c.original_path,"
 			        " v.path FROM import_recycle c LEFT JOIN volume v ON v.id = c.volume_id"
 			        " WHERE c.state = 'kept' AND c.remove_after IS NOT NULL AND c.remove_after <= now()"
 			        " AND ($1::bigint = 0 OR c.import_id = $1::bigint) AND NOT (c.volume_id = ANY ($2::bigint[]))"
 			        " AND NOT (c.id = ANY ($3::bigint[]))"
-			        " ORDER BY v.state IS DISTINCT FROM 'online', c.remove_after LIMIT " G_STRINGIFY(BATCH), 3, params, &rows,
+			        " ORDER BY v.state IS DISTINCT FROM 'online', c.remove_after LIMIT " G_STRINGIFY(BATCH), 4, params, &rows,
 			        error))
 				return FALSE;
 		}
@@ -209,15 +211,17 @@ remove_rows(
 		axis_db_result_get_int64(rows, i, 4, &size);
 		if (g_hash_table_contains(away, &volume))
 			continue;
-		if (!may_purge(rows, i)) {
-			g_string_append_printf(held, "%s%" G_GINT64_FORMAT, held->len > 1 ? "," : "", row);
-			continue;
+		if (axis_plugin_guards("purge.before")) {
+			if (!may_purge(rows, i)) {
+				g_string_append_printf(held, "%s%" G_GINT64_FORMAT, held->len > 1 ? "," : "", row);
+				continue;
+			}
+			/* Asking may have taken long: whether it is still due. */
+			if (!still_due(self, axis_db_result_get_text(rows, i, 0), &due, error))
+				return FALSE;
+			if (!due)
+				continue;
 		}
-		/* Asking may have taken long: whether it is still due. */
-		if (!still_due(self, axis_db_result_get_text(rows, i, 0), &due, error))
-			return FALSE;
-		if (!due)
-			continue;
 		guard = g_hash_table_lookup(guards, &volume);
 		if (guard == NULL) {
 			gint64 *key = g_new(gint64, 1);

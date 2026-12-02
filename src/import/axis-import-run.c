@@ -6167,17 +6167,24 @@ ask_replace(
 	gchar                    **who,
 	gchar                    **reason
 ){
-	g_autoptr(AxisVolumeInfo) volume = axis_storage_get_volume(run->self->storage, e->volume_id);
+	g_autoptr(AxisVolumeInfo) volume = NULL;
 	g_autoptr(GString) rel = NULL;
 	g_autoptr(GPtrArray) let = NULL;
 	g_autofree gchar *path = NULL;
-	g_autofree gchar *size = axis_import_int_text(e->size);
-	g_autofree gchar *file = axis_import_int_text(e->library_file_id);
-	/* Of this import and this very file: what is let go is nothing else. */
-	g_autofree gchar *entity = g_strdup_printf("import:%" G_GINT64_FORMAT ":file:%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT,
-		run->import_id, e->library_file_id, e->inode);
+	g_autofree gchar *size = NULL;
+	g_autofree gchar *file = NULL;
+	g_autofree gchar *entity = NULL;
 
 	*scope = g_strdup_printf("replace:%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT, e->library_file_id, e->inode);
+	/* Nothing is asked: nothing is made for asking. */
+	if (!axis_plugin_guards("replace.before"))
+		return AXIS_PLUGIN_GUARD_PASS;
+	volume = axis_storage_get_volume(run->self->storage, e->volume_id);
+	size = axis_import_int_text(e->size);
+	file = axis_import_int_text(e->library_file_id);
+	/* Of this import and this very file: what is let go is nothing else. */
+	entity = g_strdup_printf("import:%" G_GINT64_FORMAT ":file:%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT,
+		run->import_id, e->library_file_id, e->inode);
 	let = lets(run, *scope);
 	if (e->rel_path == NULL || !axis_library_name_decode(e->rel_path, &rel)) {
 		if (rel != NULL)
@@ -6893,7 +6900,8 @@ axis_import_run(
 	if (g_strcmp0(run.state, "waiting") == 0) {
 		gboolean begun = FALSE;
 
-		if (!has_begun(&run, &begun, error))
+		/* (Not looked for when no plugin takes part: nothing is asked.) */
+		if (axis_plugin_guards("import.decide") && !has_begun(&run, &begun, error))
 			goto out;
 		go = TRUE;
 		if (!begun && !ask_plugins(&run, &go, error))

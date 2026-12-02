@@ -91,7 +91,9 @@ static const Shape shapes[] = {
 	{ "test-undefined", AXIS_PLUGIN_BROKEN, "axis_no_such_function" },
 	{ "test-depends", AXIS_PLUGIN_NOT_STARTED, "needs the plugin" },
 	{ "test-cycle", AXIS_PLUGIN_NOT_STARTED, "needs the plugin" },
-	{ "test-conflicts", AXIS_PLUGIN_ACTIVE, "" }
+	{ "test-conflicts", AXIS_PLUGIN_ACTIVE, "" },
+	{ "test-longer", AXIS_PLUGIN_ACTIVE, "" },
+	{ "test-rpath", AXIS_PLUGIN_BROKEN, "RPATH" }
 };
 
 static void
@@ -113,6 +115,31 @@ test_shape(Fixture *fx, gconstpointer data)
 	restart(fx);
 	g_assert_cmpint(axis_test_plugins_state(fx, shape->name), ==, shape->state == AXIS_PLUGIN_FAULTED ?
 		AXIS_PLUGIN_QUARANTINED : shape->state);
+}
+
+/* One that loads a library by its path: what is there is not what was
+ * approved. */
+static void
+test_needed_path(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *from = g_strdup_printf("%s/test-plain.so", AXIS_TEST_PLUGINS);
+	g_autofree gchar *to = g_build_filename(fx->dir, "test-plain.so", NULL);
+	g_autofree gchar *bytes = NULL;
+	g_autofree gchar *text = NULL;
+	gsize length = 0;
+	gchar *at;
+
+	g_assert_true(g_file_get_contents(from, &bytes, &length, NULL));
+	/* The same length: the table of names is not moved. */
+	at = memmem(bytes, length, "libglib-2.0.so.0", 16);
+	g_assert_nonnull(at);
+	memcpy(at, "/tmp/glib.so.0\0\0", 16);
+	g_assert_true(g_file_set_contents(to, bytes, (gssize)length, NULL));
+	g_assert_cmpint(g_chmod(to, 0644), ==, 0);
+	axis_test_plugins_start(fx);
+	g_assert_cmpint(axis_test_plugins_enable(fx, "test-plain"), ==, AXIS_PLUGIN_BROKEN);
+	text = axis_test_plugins_text(fx, "test-plain");
+	g_assert_nonnull(strstr(text, "by its path"));
 }
 
 static void
@@ -1909,6 +1936,7 @@ main(
 		ADD_FOR(name, &shapes[i], test_shape)
 	}
 	ADD("load/text-cleaned", test_text_cleaned);
+	ADD("load/needed-path", test_needed_path);
 	ADD("load/not-objects", test_not_objects);
 	ADD("load/none", test_none);
 	ADD("load/no-folder", test_no_folder);

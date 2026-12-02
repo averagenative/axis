@@ -1020,7 +1020,7 @@ request(
 	refusal = axis_conversion_preview_refusal(preview);
 	/* Plugins are asked of what Axis would do, and then Axis looks again:
 	 * they may have taken long. */
-	if (refusal == NULL) {
+	if (refusal == NULL && axis_plugin_guards("convert.before")) {
 		axis_db_pool_release(self->pool, conn);
 		conn = NULL;
 		if (!ask_plugins(self, &facts, outcome, user, refused_gate, error))

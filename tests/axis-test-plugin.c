@@ -217,6 +217,7 @@ axis_test_plugins_start(AxisTestPlugins *fx)
 	memset(&config, 0, sizeof(config));
 	config.pool = fx->pool;
 	config.built_in_dir = fx->own ? AXIS_BUILT_PLUGINS : NULL;
+	config.own_sha256 = fx->own_sha256;
 	config.plugin_dir = fx->dir;
 	config.include_dir = AXIS_SOURCE_DIR "/src/plugin/include";
 	config.data_dir = fx->data;

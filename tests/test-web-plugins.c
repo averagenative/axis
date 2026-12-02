@@ -629,6 +629,26 @@ test_not_locked_out(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(refused, >, 0);
 }
 
+/* A changed file's page says that what it shows is the file approved before:
+ * the new one's code has not run. */
+static void
+test_changed_says_old(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *from = g_strdup_printf("%s/test-second.so", AXIS_TEST_PLUGINS);
+	g_autofree gchar *to = g_build_filename(fx->p.dir, ID ".so", NULL);
+	g_autofree gchar *bytes = NULL;
+	gsize length = 0;
+
+	enable(fx, ID);
+	g_assert_true(g_file_get_contents(from, &bytes, &length, NULL));
+	g_assert_true(g_file_set_contents(to, bytes, (gssize)length, NULL));
+	axis_plugin_manager_rescan(fx->p.manager);
+	page = get(fx, fx->admin, "/admin/plugins/" ID, 200);
+	g_assert_nonnull(strstr(page, "those of the file approved before"));
+	g_assert_nonnull(strstr(page, "Approve the changed file"));
+}
+
 /* A plugin's page has what that plugin shows, and asks no other. */
 static void
 test_own_page(Fixture *fx, gconstpointer data)
@@ -732,6 +752,7 @@ main(int argc, char **argv)
 	ADD("folder", NULL, test_folder);
 	ADD("off", "off", test_off);
 	ADD("review/not-locked-out", NULL, test_not_locked_out);
+	ADD("review/changed-says-old", NULL, test_changed_says_old);
 	ADD("review/own-page", NULL, test_own_page);
 	ADD("review/audit", NULL, test_audit);
 	ADD("review/stale-form", NULL, test_stale_form);

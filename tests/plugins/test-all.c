@@ -41,6 +41,7 @@
 #define SHAPE_CYCLE       18
 #define SHAPE_CTOR_EXIT   20
 #define SHAPE_DTOR_HANG   21
+#define SHAPE_LONGER      22
 
 static gboolean
 crash_later(gpointer data)
@@ -479,6 +480,9 @@ AXIS_PLUGIN_DEFINE({
 	AXIS_PLUGIN_ABI + 1, sizeof(AxisPluginInfo),
 #elif SHAPE == SHAPE_SIZE
 	AXIS_PLUGIN_ABI, sizeof(AxisPluginInfo) - 8,
+#elif SHAPE == SHAPE_LONGER
+	/* As one built against a later header, with fields this Axis lacks. */
+	AXIS_PLUGIN_ABI, sizeof(AxisPluginInfo) + 64,
 #else
 	AXIS_PLUGIN_HEAD,
 #endif

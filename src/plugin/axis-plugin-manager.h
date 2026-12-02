@@ -70,6 +70,10 @@ typedef struct
 {
 	AxisDbPool   *pool;
 	const gchar  *built_in_dir; /* nullable */
+	/* The SHA-256 of each of Axis's own plugins as this build made them
+	 * (nullable, NULL-terminated): one that was approved is approved again in
+	 * the file of a newer Axis. */
+	const gchar *const *own_sha256;
 	const gchar  *plugin_dir;   /* nullable: an administrator's */
 	const gchar  *include_dir;
 	const gchar  *cc;           /* nullable: the default */
@@ -296,6 +300,12 @@ axis_plugin_any_loaded(void);
 /* Whether any plugin that is on has @hook. */
 gboolean
 axis_plugin_has_hook(const gchar *hook);
+
+/* Whether axis_plugin_guard() of @hook would ask anything or hold anything
+ * now: %FALSE when it would pass at once.  For the work done only to ask,
+ * which is not done then. */
+gboolean
+axis_plugin_guards(const gchar *hook);
 
 /* Asks every plugin with @hook, by priority, until one says no.  Fields are
  * pairs of name and value (a NULL value is left out), ended by NULL.  The

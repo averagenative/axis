@@ -337,7 +337,7 @@ PLUGIN_CFLAGS    = -std=gnu99 $(WARNINGS) $(CFLAGS_OPT) -g -fPIC -fno-omit-frame
 PLUGIN_LDFLAGS   = -shared -Wl,-z,defs,-z,relro,-z,now,-z,noexecstack $(shell pkg-config --libs gmodule-no-export-2.0)
 # The shapes of tests/plugins/test-all.c: name=number.
 TEST_PLUGIN_SHAPES := plain=0 second=0 ctor-crash=1 ctor-hang=2 abi=3 size=4 nulls=5 no-symbol=6 twice=7 bad-event=8 \
-	bad-default=9 depends=10 conflicts=11 wild=12 handlers=13 bad-hook=14 utf8=15 many=16 undefined=17 cycle=18 provides=0 markup=19 ctor-exit=20 dtor-hang=21
+	bad-default=9 depends=10 conflicts=11 wild=12 handlers=13 bad-hook=14 utf8=15 many=16 undefined=17 cycle=18 provides=0 markup=19 ctor-exit=20 dtor-hang=21 longer=22
 TEST_PLUGINS := $(foreach s,$(TEST_PLUGIN_SHAPES),$(OUTDIR)/test-plugins/test-$(word 1,$(subst =, ,$(s))).so)
 
 $(OUTDIR)/plugins/%.so: $(PLUGIN_DIR)/%.c $(SRCDIR)/plugin/include/axis-plugin.h
@@ -359,6 +359,14 @@ $(OUTDIR)/test-plugins/test-$(1).so: $(TESTDIR)/plugins/test-all.c $(SRCDIR)/plu
 		-shared $$(shell pkg-config --libs gmodule-no-export-2.0)
 endef
 $(foreach s,$(TEST_PLUGIN_SHAPES),$(eval $(call TEST_PLUGIN_RULE,$(word 1,$(subst =, ,$(s))),$(word 2,$(subst =, ,$(s))))))
+
+# One that names a folder of its own to find libraries in.
+TEST_PLUGINS += $(OUTDIR)/test-plugins/test-rpath.so
+$(OUTDIR)/test-plugins/test-rpath.so: $(TESTDIR)/plugins/test-all.c $(SRCDIR)/plugin/include/axis-plugin.h
+	@mkdir -p $(dir $@)
+	$(ECHO) "  PLUGIN  $@"
+	$(Q)$(CC) $(PLUGIN_CFLAGS) -w -O0 -DID='"test-rpath"' -DSHAPE=0 -o $@ $< -shared -Wl,-rpath,/opt/nowhere \
+		$(shell pkg-config --libs gmodule-no-export-2.0)
 
 # Faults as a plugin makes them, built as Axis compiles a plugin's source
 # (axis-plugin-compile.c): the fault guard's tests in the daemon's layout.
@@ -402,7 +410,7 @@ $(CRISPY_H): $(CRISPY_DIR)/src/crispy-version.h.in
 $(CRISPY_OBJECTS): $(OBJDIR)/crispy/%.o: $(CRISPY_DIR)/src/%.c $(CRISPY_H)
 	@mkdir -p $(dir $@)
 	$(ECHO) "  CC      $<"
-	$(Q)$(CC) $(CFLAGS) -DCRISPY_COMPILATION -w -c -o $@ $<
+	$(Q)$(CC) $(CFLAGS) -DCRISPY_COMPILATION -c -o $@ $<
 
 $(CRISPY_DIR)/src/crispy-version.h.in:
 	@echo "deps/crispy is empty: run 'git submodule update --init'"; exit 1
@@ -417,9 +425,21 @@ $(CORE_STATIC): $(CORE_OBJECTS)
 	$(Q)rm -f $@
 	$(Q)$(AR) rcs $@ $(CORE_OBJECTS)
 
-$(AXISD): $(AXISD_OBJECTS) $(LIB_STATIC) $(CORE_STATIC) $(HTMX_LIB)
+# The SHA-256 of each of Axis's own plugins as this build makes them: axisd
+# approves again, in its own file, one that an administrator approved in an
+# earlier version (an update of the image changes their bytes).
+OWN_PLUGINS_SOURCE := $(OBJDIR)/gen/axis-own-plugins.c
+OWN_PLUGINS_OBJECT := $(OBJDIR)/gen/axis-own-plugins.o
+$(OWN_PLUGINS_SOURCE): $(PLUGIN_BINS) plugins/own-plugins.sh
+	@mkdir -p $(dir $@)
+	$(ECHO) "  GEN     $@"
+	$(Q)sh plugins/own-plugins.sh $(PLUGIN_BINS) > $@
+$(OWN_PLUGINS_OBJECT): $(OWN_PLUGINS_SOURCE)
+	$(Q)$(CC) $(CFLAGS) -c -o $@ $<
+
+$(AXISD): $(AXISD_OBJECTS) $(OWN_PLUGINS_OBJECT) $(LIB_STATIC) $(CORE_STATIC) $(HTMX_LIB)
 	$(ECHO) "  LD      $@"
-	$(Q)$(CC) -o $@ $(AXISD_OBJECTS) $(LIB_STATIC) $(CORE_STATIC) $(HTMX_LIB) $(LDFLAGS)
+	$(Q)$(CC) -o $@ $(AXISD_OBJECTS) $(OWN_PLUGINS_OBJECT) $(LIB_STATIC) $(CORE_STATIC) $(HTMX_LIB) $(LDFLAGS)
 
 $(AXIS_WORKER): $(WORKER_OBJECTS) $(CORE_STATIC)
 	$(ECHO) "  LD      $@"

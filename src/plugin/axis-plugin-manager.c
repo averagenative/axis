@@ -1428,6 +1428,19 @@ read_approved(
 	g_mutex_lock(&self->lock);
 	g_free(plugin->sha256);
 	plugin->sha256 = g_strdup(sha256);
+	/* One of Axis's own, approved before, in the very file this build of
+	 * Axis brought: trusted as Axis itself is, as an update of Axis. */
+	if (plugin->built_in && plugin->approved != NULL && g_strcmp0(plugin->approved, sha256) != 0 &&
+	    self->own_sha256 != NULL && g_strv_contains((const gchar *const *)self->own_sha256, sha256)) {
+		g_free(plugin->approved);
+		plugin->approved = g_strdup(sha256);
+		g_free(plugin->approved_by);
+		plugin->approved_by = g_strdup("Axis: its own plugin, as this version of Axis brought it");
+		g_mutex_unlock(&self->lock);
+		g_message("plugin %s: the file of this version of Axis is approved, as the one before was", plugin->id);
+		store_or_warn(plugin);
+		g_mutex_lock(&self->lock);
+	}
 	g_mutex_unlock(&self->lock);
 	if (g_strcmp0(plugin->approved, sha256) != 0) {
 		*state = AXIS_PLUGIN_CHANGED;
@@ -1468,6 +1481,93 @@ is_whole(GBytes *bytes)
 			return FALSE;
 	}
 	return TRUE;
+}
+
+/* The file offset of @address, by the segments that load it; -1 when none
+ * does. */
+static gint64
+offset_of(
+	const guint8 *data,
+	gsize         length,
+	const ElfW(Ehdr) *header,
+	guint64       address
+){
+	guint i;
+
+	for (i = 0; i < header->e_phnum; i++) {
+		ElfW(Phdr) part;
+
+		memcpy(&part, data + header->e_phoff + i * sizeof(part), sizeof(part));
+		if (part.p_type == PT_LOAD && address >= part.p_vaddr && address - part.p_vaddr < part.p_filesz)
+			return (gint64)(part.p_offset + (address - part.p_vaddr));
+	}
+	return -1;
+}
+
+/*
+ * What the object makes the loader load besides itself is not in what was
+ * approved: a library that it names by a path (DT_NEEDED with a "/"), or that
+ * it looks for in folders of its own (DT_RPATH, DT_RUNPATH), could be any
+ * file there, changed at any time.  A library by its name alone is the
+ * system's, found where Axis's own are.  (After is_whole().)
+ */
+static gchar *
+dynamic_problem(GBytes *bytes)
+{
+	gsize length = 0;
+	const guint8 *data = g_bytes_get_data(bytes, &length);
+	ElfW(Ehdr) header;
+	ElfW(Phdr) dynamic;
+	gint64 strings = -1;
+	guint64 strings_size = 0;
+	gboolean found = FALSE;
+	guint i;
+
+	memcpy(&header, data, sizeof(header));
+	for (i = 0; i < header.e_phnum && !found; i++) {
+		memcpy(&dynamic, data + header.e_phoff + i * sizeof(dynamic), sizeof(dynamic));
+		found = dynamic.p_type == PT_DYNAMIC;
+	}
+	if (!found)
+		return NULL;
+	if (dynamic.p_filesz > length || dynamic.p_offset > length - dynamic.p_filesz)
+		return g_strdup("Its table of what it loads is cut short.");
+	for (i = 0; (i + 1) * sizeof(ElfW(Dyn)) <= dynamic.p_filesz; i++) {
+		ElfW(Dyn) entry;
+
+		memcpy(&entry, data + dynamic.p_offset + i * sizeof(entry), sizeof(entry));
+		if (entry.d_tag == DT_NULL)
+			break;
+		if (entry.d_tag == DT_RPATH || entry.d_tag == DT_RUNPATH)
+			return g_strdup("It names folders of its own to look for libraries in (RPATH or RUNPATH). What it loads "
+				"from there is not a part of what was approved. Build it without -rpath.");
+		if (entry.d_tag == DT_STRTAB)
+			strings = offset_of(data, length, &header, entry.d_un.d_ptr);
+		if (entry.d_tag == DT_STRSZ)
+			strings_size = entry.d_un.d_val;
+	}
+	if (strings < 0 || (guint64)strings > length || strings_size > length - (guint64)strings)
+		return NULL;
+	for (i = 0; (i + 1) * sizeof(ElfW(Dyn)) <= dynamic.p_filesz; i++) {
+		ElfW(Dyn) entry;
+		const gchar *name;
+		gsize left;
+
+		memcpy(&entry, data + dynamic.p_offset + i * sizeof(entry), sizeof(entry));
+		if (entry.d_tag == DT_NULL)
+			break;
+		if (entry.d_tag != DT_NEEDED || entry.d_un.d_val >= strings_size)
+			continue;
+		name = (const gchar *)data + strings + entry.d_un.d_val;
+		left = strings_size - entry.d_un.d_val;
+		if (memchr(name, '\0', left) == NULL || strchr(name, '/') != NULL) {
+			g_autofree gchar *shown = axis_plugin_clean(memchr(name, '\0', left) != NULL ? name : "?", 200, FALSE);
+
+			return g_strdup_printf("It loads the library %s by its path, which is not a part of what was approved. Link "
+				"it by name (-lname), from the system's folders.", shown);
+		}
+	}
+	return NULL;
 }
 
 /* The bytes that were checked, in memory that nobody can change: they are
@@ -1643,6 +1743,8 @@ load(
 		*problem = g_strdup("It is not an object this machine can load, or it was cut short.");
 		return FALSE;
 	}
+	if ((*problem = dynamic_problem(object)) != NULL)
+		return FALSE;
 	fd = keep_bytes(plugin, object, &error);
 	if (fd < 0) {
 		*problem = axis_plugin_clean(error->message, 400, FALSE);
@@ -2142,6 +2244,7 @@ axis_plugin_manager_new(
 	self->plugins = g_ptr_array_new();
 	self->pool = config->pool;
 	self->built_in_dir = g_strdup(config->built_in_dir);
+	self->own_sha256 = g_strdupv((gchar **)config->own_sha256);
 	self->plugin_dir = g_strdup(config->plugin_dir != NULL && *config->plugin_dir != '\0' ? config->plugin_dir : NULL);
 	self->data_dir = g_strdup(config->data_dir);
 	self->data_dir_fd = config->data_dir_fd;

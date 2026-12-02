@@ -86,6 +86,7 @@ struct _AxisPluginManager
 	GPtrArray          *plugins; /* Plugin, sorted by id */
 	AxisDbPool         *pool;
 	gchar              *built_in_dir;
+	gchar             **own_sha256;   /* of Axis's own plugins, as this build made them */
 	gchar              *plugin_dir;
 	gchar              *dir_problem;
 	gchar              *data_dir;

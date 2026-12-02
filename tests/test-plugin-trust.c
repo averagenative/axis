@@ -90,19 +90,58 @@ test_files(Fixture *fx, gconstpointer data)
 	check(fx, "private.so", NULL);
 	put(fx, "empty.so", "", 0644);
 	check(fx, "empty.so", NULL);
+	/* By a group of Axis's own user (Kubernetes' fsGroup): only it writes. */
 	put(fx, "group.so", "bytes", 0664);
-	check(fx, "group.so", "written by other users");
+	check(fx, "group.so", NULL);
+	if (geteuid() == 0) {
+		g_autofree gchar *foreign = in(fx, "foreign.so");
+
+		put(fx, "foreign.so", "bytes", 0664);
+		g_assert_cmpint(chown(foreign, (uid_t)-1, 54321), ==, 0);
+		check(fx, "foreign.so", "a group that Axis's user is not in");
+	}
 	put(fx, "world.so", "bytes", 0646);
 	check(fx, "world.so", "written by other users");
 	check(fx, "absent.so", "is not there");
-	/* A link, whatever it leads to. */
+	/* A link to a file of the same folder, as a ConfigMap's are, is that
+	 * file; one that leads out of the folder is refused. */
 	path = in(fx, "link.so");
 	g_assert_cmpint(symlink("good.so", path), ==, 0);
-	check(fx, "link.so", "is a link");
+	check(fx, "link.so", NULL);
 	g_free(path);
 	path = in(fx, "dangling.so");
 	g_assert_cmpint(symlink("absent.so", path), ==, 0);
-	check(fx, "dangling.so", "is a link");
+	check(fx, "dangling.so", "is not there");
+	g_free(path);
+	path = in(fx, "out.so");
+	g_assert_cmpint(symlink("../good.so", path), ==, 0);
+	check(fx, "out.so", "leads out of the folder");
+	g_free(path);
+	path = in(fx, "absolute.so");
+	g_assert_cmpint(symlink("/etc/hostname", path), ==, 0);
+	check(fx, "absolute.so", "leads out of the folder");
+	g_free(path);
+	path = in(fx, "loop.so");
+	g_assert_cmpint(symlink("loop.so", path), ==, 0);
+	check(fx, "loop.so", "leads out of the folder");
+	/* Kubernetes' ConfigMap: NAME -> ..data/NAME, ..data -> ..VERSION. */
+	{
+		g_autofree gchar *version = in(fx, "..2026_12_02_01_02_03.123");
+		g_autofree gchar *data_link = in(fx, "..data");
+		g_autofree gchar *inside = g_build_filename(version, "cm.so", NULL);
+		g_autofree gchar *name = in(fx, "cm.so");
+
+		g_assert_cmpint(g_mkdir(version, 0755), ==, 0);
+		g_assert_true(g_file_set_contents(inside, "bytes", -1, NULL));
+		g_assert_cmpint(chmod(inside, 0644), ==, 0);
+		g_assert_cmpint(symlink("..2026_12_02_01_02_03.123", data_link), ==, 0);
+		g_assert_cmpint(symlink("..data/cm.so", name), ==, 0);
+		check(fx, "cm.so", NULL);
+		/* A folder on the way that others can write is not trusted. */
+		g_assert_cmpint(chmod(version, 0777), ==, 0);
+		check(fx, "cm.so", "cannot be trusted");
+		g_assert_cmpint(chmod(version, 0755), ==, 0);
+	}
 	/* A second name: whoever may write it under that one could change it. */
 	put(fx, "twice.so", "bytes", 0644);
 	g_free(path);
@@ -233,7 +272,7 @@ test_dirs(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(chmod(inner, 0777), ==, 0);
 	check_dir(inner, "written by other users");
 	g_assert_cmpint(chmod(inner, 0775), ==, 0);
-	check_dir(inner, "written by other users");
+	check_dir(inner, NULL);
 	/* Sticky helps on the way, and not for the folder. */
 	g_assert_cmpint(chmod(inner, 01777), ==, 0);
 	check_dir(inner, "written by other users");

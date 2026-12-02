@@ -799,6 +799,13 @@ show_page(
 			"passwords and keys stored in it, and the network. Axis catches its crashes; it does not confine it. Switch on "
 			"only what you trust. What you approve is this exact file: if it changes, it is off until you approve it "
 			"again."));
+		/* What it says of itself is known only once its code ran, and none
+		 * of it runs before it is approved. */
+		if (view->approved != NULL && g_strcmp0(view->sha256, view->approved) != 0)
+			ADD(card, paragraph("notice", "The name, version, events and decisions shown are those of the file approved "
+				"before. Axis runs none of the new file's code until you approve it, so it cannot show what the new file "
+				"says of itself: compare the SHA-256 with the one its author gives, and read what changed. After you "
+				"approve it, this page shows the new file's."));
 		axis_web_auth_add(form, axis_web_auth_hidden("sha256", view->sha256));
 		axis_web_auth_add(form, axis_web_auth_button(view->enabled ? "Approve the changed file" :
 			"Approve this file and switch it on", NULL));
