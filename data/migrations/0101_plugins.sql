@@ -12,10 +12,18 @@
 -- an event that is missing: that a film is imported matters more than that a
 -- plugin hears of it.
 --
+-- What a statement over many rows of a busy table changes (films, series,
+-- requests, settings, imports, conversions, the files of a run, the
+-- identities of the library's files) is told by a trigger for each
+-- statement, which writes the events of all its rows in one go: one block,
+-- and no foreign key for the outbox to check row by row.
+--
+-- Nothing is told while a migration runs (axis.migrating, set by the
+-- migrator): what an upgrade changes is not news, and a data migration over
+-- many rows would otherwise flood the plugins.
+--
 -- Safe on a live database: new tables only, and triggers, whose creation
--- takes a SHARE ROW EXCLUSIVE lock on each table for a moment.  An older
--- daemon neither reads nor writes the tables; its changes are recorded for
--- the plugins subscribed, so switch plugins off before going back to one.
+-- takes a SHARE ROW EXCLUSIVE lock on each table for a moment.
 
 CREATE TABLE plugin (
 	id            text        PRIMARY KEY,
@@ -76,8 +84,13 @@ CREATE INDEX plugin_event_created ON plugin_event (created_at);
 
 CREATE TABLE plugin_delivery (
 	id          bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-	event_id    bigint      NOT NULL REFERENCES plugin_event (id) ON DELETE CASCADE,
-	plugin_id   text        NOT NULL REFERENCES plugin (id) ON DELETE CASCADE,
+	-- No foreign keys: each would be checked for every event a statement
+	-- writes, and with the outbox's statistics those of an empty table (as
+	-- after each prune) by reading all that the statement wrote before.  The
+	-- prune removes an event only when no delivery is left of it, and a
+	-- plugin's row is never removed.
+	event_id    bigint      NOT NULL,
+	plugin_id   text        NOT NULL,
 	entity      text        NOT NULL,
 	state       text        NOT NULL DEFAULT 'waiting',
 	attempts    integer     NOT NULL DEFAULT 0,
@@ -95,6 +108,7 @@ CREATE INDEX plugin_delivery_waiting ON plugin_delivery (plugin_id, entity, id) 
 CREATE INDEX plugin_delivery_next ON plugin_delivery (plugin_id, id) WHERE state = 'waiting';
 CREATE INDEX plugin_delivery_parked ON plugin_delivery (finished_at) WHERE state = 'parked';
 CREATE INDEX plugin_delivery_plugin ON plugin_delivery (plugin_id, id);
+CREATE INDEX plugin_delivery_event ON plugin_delivery (event_id);
 
 CREATE TABLE plugin_run (
 	id          bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -127,8 +141,11 @@ CREATE TABLE plugin_hold (
 	created_at  timestamptz NOT NULL DEFAULT now(),
 	released_at timestamptz,
 	released_by text,
+	-- When it was last held again: what is not asked about for a month goes.
+	seen_at     timestamptz NOT NULL DEFAULT now(),
 
-	UNIQUE (hook, entity),
+	-- What is held is held by one plugin, and let go for that plugin.
+	CONSTRAINT plugin_hold_once UNIQUE (hook, entity, plugin_id),
 	CONSTRAINT plugin_hold_texts CHECK (char_length(label) <= 1000 AND char_length(reason) <= 500
 		AND char_length(entity) <= 200)
 );
@@ -146,7 +163,37 @@ CREATE TABLE plugin_name (
 
 CREATE FUNCTION plugin_wants(p_events text[]) RETURNS boolean
 	LANGUAGE sql STABLE AS $$
-	SELECT EXISTS (SELECT 1 FROM plugin_subscription WHERE event = ANY (p_events))
+	SELECT coalesce(current_setting('axis.migrating', true), '') <> 'on'
+		AND EXISTS (SELECT 1 FROM plugin_subscription WHERE event = ANY (p_events))
+$$;
+
+-- What every event of a title carries.
+CREATE FUNCTION plugin_title_fields(p_title bigint) RETURNS jsonb
+	LANGUAGE sql STABLE AS $$
+	SELECT coalesce((SELECT jsonb_build_object('title', t.title, 'title_id', t.id,
+		'title_kind', CASE t.kind WHEN 'film' THEN 'movie' ELSE t.kind END, 'year', t.year,
+		'tmdb_id', (SELECT min(value) FROM meta_external_id x WHERE x.title_id = t.id AND x.scheme = 'tmdb'),
+		'tvdb_id', (SELECT min(value) FROM meta_external_id x WHERE x.title_id = t.id AND x.scheme = 'tvdb'),
+		'imdb_id', (SELECT min(value) FROM meta_external_id x WHERE x.title_id = t.id AND x.scheme = 'imdb'))
+		FROM meta_title t WHERE t.id = p_title), '{}')
+$$;
+
+-- The events of a statement, in their order: each element {"n": event,
+-- "e": entity, "t": title id or null, "f": fields}.  Those no plugin asked
+-- for are left out.  Its caller's block catches what fails.
+CREATE FUNCTION plugin_emit_rows(p_rows jsonb) RETURNS void
+	LANGUAGE sql AS $$
+	WITH r AS (
+		SELECT x.value AS v, x.ordinality AS o FROM jsonb_array_elements(p_rows) WITH ORDINALITY x
+		WHERE EXISTS (SELECT 1 FROM plugin_subscription s WHERE s.event = x.value ->> 'n')
+	), ev AS (
+		INSERT INTO plugin_event (event, entity, fields)
+		SELECT v ->> 'n', v ->> 'e', jsonb_strip_nulls(plugin_title_fields((v ->> 't')::bigint) || coalesce(v -> 'f', '{}'))
+		FROM r ORDER BY o
+		RETURNING id, event, entity
+	)
+	INSERT INTO plugin_delivery (event_id, plugin_id, entity)
+	SELECT ev.id, s.plugin_id, ev.entity FROM ev JOIN plugin_subscription s ON s.event = ev.event ORDER BY ev.id, s.plugin_id
 $$;
 
 CREATE FUNCTION plugin_emit(p_event text, p_entity text, p_title bigint, p_fields jsonb) RETURNS void
@@ -155,25 +202,18 @@ DECLARE
 	v_id     bigint;
 	v_fields jsonb := p_fields;
 BEGIN
+	-- (No block of its own: each caller has one, and a second would be a
+	-- second subtransaction for every event.)
 	IF NOT EXISTS (SELECT 1 FROM plugin_subscription WHERE event = p_event) THEN
 		RETURN;
 	END IF;
-	BEGIN
-		IF p_title IS NOT NULL THEN
-			v_fields := coalesce((SELECT jsonb_build_object('title', t.title, 'title_id', t.id,
-				'title_kind', CASE t.kind WHEN 'film' THEN 'movie' ELSE t.kind END, 'year', t.year,
-				'tmdb_id', (SELECT min(value) FROM meta_external_id x WHERE x.title_id = t.id AND x.scheme = 'tmdb'),
-				'tvdb_id', (SELECT min(value) FROM meta_external_id x WHERE x.title_id = t.id AND x.scheme = 'tvdb'),
-				'imdb_id', (SELECT min(value) FROM meta_external_id x WHERE x.title_id = t.id AND x.scheme = 'imdb'))
-				FROM meta_title t WHERE t.id = p_title), '{}') || v_fields;
-		END IF;
-		INSERT INTO plugin_event (event, entity, fields) VALUES (p_event, p_entity, jsonb_strip_nulls(v_fields))
-			RETURNING id INTO v_id;
-		INSERT INTO plugin_delivery (event_id, plugin_id, entity)
-			SELECT v_id, plugin_id, p_entity FROM plugin_subscription WHERE event = p_event;
-	EXCEPTION WHEN OTHERS THEN
-		RAISE WARNING 'axis: the event % was not recorded for the plugins: %', p_event, SQLERRM;
-	END;
+	IF p_title IS NOT NULL THEN
+		v_fields := plugin_title_fields(p_title) || v_fields;
+	END IF;
+	INSERT INTO plugin_event (event, entity, fields) VALUES (p_event, p_entity, jsonb_strip_nulls(v_fields))
+		RETURNING id INTO v_id;
+	INSERT INTO plugin_delivery (event_id, plugin_id, entity)
+		SELECT v_id, plugin_id, p_entity FROM plugin_subscription WHERE event = p_event;
 END $$;
 
 -- The full path of a place on a volume, or NULL.
@@ -289,44 +329,60 @@ CREATE TRIGGER plugin_download_changed AFTER UPDATE ON download
 
 -- ── Imports and files ───────────────────────────────────────────────
 
+-- Once for each statement (see the top of this file).
 CREATE FUNCTION plugin_on_import() RETURNS trigger
 	LANGUAGE plpgsql AS $$
 DECLARE
-	v_old text;
-	v_fields jsonb;
-	v_event  text;
+	v jsonb;
 BEGIN
 	IF NOT plugin_wants('{import.started,import.finished,import.upgraded,import.partial,import.waiting,import.needs-review,import.dismissed}') THEN
 		RETURN NULL;
 	END IF;
 	BEGIN
-		v_old := '';
-		IF TG_OP = 'UPDATE' THEN v_old := OLD.state; END IF;
-		v_event := CASE WHEN NEW.state <> v_old THEN CASE NEW.state WHEN 'running' THEN 'import.started'
-				WHEN 'imported' THEN 'import.finished' WHEN 'partial' THEN 'import.partial'
-				WHEN 'blocked' THEN 'import.needs-review' WHEN 'dismissed' THEN 'import.dismissed' END END;
-		-- A wait is told when it has a reason, and again when the reason changes.
-		IF NEW.state = 'waiting' AND NEW.reason IS NOT NULL AND (TG_OP = 'INSERT' OR NEW.reason IS DISTINCT FROM OLD.reason) THEN
-			v_event := 'import.waiting';
+		IF TG_OP = 'INSERT' THEN
+			SELECT jsonb_agg(x.r ORDER BY x.o1, x.o2) INTO v FROM (
+				SELECT jsonb_build_object('n', ev.name, 'e', 'import:' || n.id, 't', n.title_id, 'f', jsonb_build_object('import_id', n.id, 'download_id', n.download_id, 'release', n.release_name,
+					'quality', n.quality, 'protocol', n.protocol, 'library', (SELECT name FROM library_root WHERE id = n.root_id),
+					'download_path', plugin_path(n.source_volume_id, n.source_path),
+					'file_path', plugin_path(n.dest_volume_id, n.dest_dir), 'mode', n.mode, 'state', n.state,
+					'old_state', o.state, 'reason', n.reason, 'error', n.reason_text, 'user', n.requested_by)) AS r,
+					coalesce(n.id, o.id) AS o1, ev.k AS o2
+				FROM new_rows n LEFT JOIN import o ON false
+				CROSS JOIN LATERAL (VALUES (CASE WHEN n.state = 'waiting' AND n.reason IS NOT NULL AND (TG_OP = 'INSERT' OR n.reason IS DISTINCT FROM o.reason) THEN 'import.waiting'
+					WHEN n.state IS DISTINCT FROM o.state THEN CASE n.state WHEN 'running' THEN 'import.started'
+					WHEN 'imported' THEN 'import.finished' WHEN 'partial' THEN 'import.partial'
+					WHEN 'blocked' THEN 'import.needs-review' WHEN 'dismissed' THEN 'import.dismissed' END END, 0), (CASE WHEN n.state = 'imported' AND n.state IS DISTINCT FROM o.state AND n.upgrade THEN 'import.upgraded' END, 1)) ev(name, k)
+				WHERE ev.name IS NOT NULL AND (true)
+			) x;
+		ELSIF TG_OP = 'UPDATE' THEN
+			SELECT jsonb_agg(x.r ORDER BY x.o1, x.o2) INTO v FROM (
+				SELECT jsonb_build_object('n', ev.name, 'e', 'import:' || n.id, 't', n.title_id, 'f', jsonb_build_object('import_id', n.id, 'download_id', n.download_id, 'release', n.release_name,
+					'quality', n.quality, 'protocol', n.protocol, 'library', (SELECT name FROM library_root WHERE id = n.root_id),
+					'download_path', plugin_path(n.source_volume_id, n.source_path),
+					'file_path', plugin_path(n.dest_volume_id, n.dest_dir), 'mode', n.mode, 'state', n.state,
+					'old_state', o.state, 'reason', n.reason, 'error', n.reason_text, 'user', n.requested_by)) AS r,
+					coalesce(n.id, o.id) AS o1, ev.k AS o2
+				FROM new_rows n JOIN old_rows o ON o.id = n.id
+				CROSS JOIN LATERAL (VALUES (CASE WHEN n.state = 'waiting' AND n.reason IS NOT NULL AND (TG_OP = 'INSERT' OR n.reason IS DISTINCT FROM o.reason) THEN 'import.waiting'
+					WHEN n.state IS DISTINCT FROM o.state THEN CASE n.state WHEN 'running' THEN 'import.started'
+					WHEN 'imported' THEN 'import.finished' WHEN 'partial' THEN 'import.partial'
+					WHEN 'blocked' THEN 'import.needs-review' WHEN 'dismissed' THEN 'import.dismissed' END END, 0), (CASE WHEN n.state = 'imported' AND n.state IS DISTINCT FROM o.state AND n.upgrade THEN 'import.upgraded' END, 1)) ev(name, k)
+				WHERE ev.name IS NOT NULL AND (true)
+			) x;
 		END IF;
-		IF v_event IS NULL THEN RETURN NULL; END IF;
-		v_fields := jsonb_build_object('import_id', NEW.id, 'download_id', NEW.download_id, 'release', NEW.release_name,
-			'quality', NEW.quality, 'protocol', NEW.protocol, 'library', (SELECT name FROM library_root WHERE id = NEW.root_id),
-			'download_path', plugin_path(NEW.source_volume_id, NEW.source_path),
-			'file_path', plugin_path(NEW.dest_volume_id, NEW.dest_dir), 'mode', NEW.mode, 'state', NEW.state,
-			'old_state', nullif(v_old, ''), 'reason', NEW.reason, 'error', NEW.reason_text, 'user', NEW.requested_by);
-		PERFORM plugin_emit(v_event, 'import:' || NEW.id, NEW.title_id, v_fields);
-		IF v_event = 'import.finished' AND NEW.upgrade THEN
-			PERFORM plugin_emit('import.upgraded', 'import:' || NEW.id, NEW.title_id, v_fields);
+		IF v IS NOT NULL THEN
+			PERFORM plugin_emit_rows(v);
 		END IF;
 	EXCEPTION WHEN OTHERS THEN
-		RAISE WARNING 'axis: an event of import was not recorded for the plugins: %', SQLERRM;
+		RAISE WARNING 'axis: events of imports were not recorded for the plugins: %', SQLERRM;
 	END;
 	RETURN NULL;
 END $$;
 
-CREATE TRIGGER plugin_import AFTER INSERT OR UPDATE OF state, reason ON import
-	FOR EACH ROW EXECUTE FUNCTION plugin_on_import();
+CREATE TRIGGER plugin_import_insert AFTER INSERT ON import REFERENCING NEW TABLE AS new_rows
+	FOR EACH STATEMENT EXECUTE FUNCTION plugin_on_import();
+CREATE TRIGGER plugin_import_update AFTER UPDATE ON import REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+	FOR EACH STATEMENT EXECUTE FUNCTION plugin_on_import();
 
 CREATE FUNCTION plugin_on_import_file() RETURNS trigger
 	LANGUAGE plpgsql AS $$
@@ -406,42 +462,70 @@ CREATE TRIGGER plugin_rename AFTER INSERT ON library_rename
 
 -- ── Conversions ─────────────────────────────────────────────────────
 
+-- Once for each statement (see the top of this file).
 CREATE FUNCTION plugin_on_conversion() RETURNS trigger
 	LANGUAGE plpgsql AS $$
 DECLARE
-	v_event text;
-	v_old   text;
+	v jsonb;
 BEGIN
 	IF NOT plugin_wants('{conversion.queued,conversion.started,conversion.encoded,conversion.finished,conversion.failed,conversion.rejected}') THEN
 		RETURN NULL;
 	END IF;
 	BEGIN
-		v_event := CASE NEW.state WHEN 'queued' THEN 'conversion.queued' WHEN 'encoding' THEN 'conversion.started'
-			WHEN 'verifying' THEN 'conversion.encoded' WHEN 'done' THEN 'conversion.finished'
-			WHEN 'failed' THEN 'conversion.failed' WHEN 'cancelled' THEN 'conversion.failed'
-			WHEN 'rejected' THEN 'conversion.rejected' WHEN 'refused' THEN 'conversion.rejected' END;
-		IF v_event IS NULL OR NOT plugin_wants(ARRAY[v_event]) THEN RETURN NULL; END IF;
-		IF TG_OP = 'UPDATE' THEN v_old := OLD.state; END IF;
-		PERFORM plugin_emit(v_event, 'conversion:' || NEW.id, NULL, jsonb_build_object('conversion_id', NEW.id,
-			'run_id', NEW.run_id, 'file_id', NEW.file_id,
-			'file_path', plugin_path(NEW.volume_id, concat_ws('/', nullif(NEW.root_path, ''), coalesce(NEW.new_rel_path, NEW.rel_path))),
-			'old_path', plugin_path(NEW.volume_id, concat_ws('/', nullif(NEW.root_path, ''), NEW.rel_path)),
-			'library', (SELECT name FROM library_root WHERE id = NEW.root_id),
-			'profile', (SELECT name FROM conversion_profile_revision WHERE id = NEW.revision_id),
-			'encoder', NEW.encoder, 'worker', NEW.worker, 'outcome', NEW.outcome, 'size_before', NEW.src_size,
-			'size_after', NEW.output_size,
-			'duration_s', floor(extract(epoch FROM coalesce(NEW.finished_at, clock_timestamp()) - NEW.requested_at))::bigint,
-			'state', NEW.state, 'old_state', v_old, 'error', NEW.result_text, 'user', NEW.requested_by));
+		IF TG_OP = 'INSERT' THEN
+			SELECT jsonb_agg(x.r ORDER BY x.o1, x.o2) INTO v FROM (
+				SELECT jsonb_build_object('n', ev.name, 'e', 'conversion:' || n.id, 't', NULL::bigint, 'f', jsonb_build_object('conversion_id', n.id,
+					'run_id', n.run_id, 'file_id', n.file_id,
+					'file_path', plugin_path(n.volume_id, concat_ws('/', nullif(n.root_path, ''), coalesce(n.new_rel_path, n.rel_path))),
+					'old_path', plugin_path(n.volume_id, concat_ws('/', nullif(n.root_path, ''), n.rel_path)),
+					'library', (SELECT name FROM library_root WHERE id = n.root_id),
+					'profile', (SELECT name FROM conversion_profile_revision WHERE id = n.revision_id),
+					'encoder', n.encoder, 'worker', n.worker, 'outcome', n.outcome, 'size_before', n.src_size,
+					'size_after', n.output_size,
+					'duration_s', floor(extract(epoch FROM coalesce(n.finished_at, clock_timestamp()) - n.requested_at))::bigint,
+					'state', n.state, 'old_state', o.state, 'error', n.result_text, 'user', n.requested_by)) AS r,
+					coalesce(n.id, o.id) AS o1, ev.k AS o2
+				FROM new_rows n LEFT JOIN conversion o ON false
+				CROSS JOIN LATERAL (VALUES (CASE WHEN TG_OP = 'INSERT' OR n.state IS DISTINCT FROM o.state THEN CASE n.state WHEN 'queued' THEN 'conversion.queued' WHEN 'encoding' THEN 'conversion.started'
+					WHEN 'verifying' THEN 'conversion.encoded' WHEN 'done' THEN 'conversion.finished'
+					WHEN 'failed' THEN 'conversion.failed' WHEN 'cancelled' THEN 'conversion.failed'
+					WHEN 'rejected' THEN 'conversion.rejected' WHEN 'refused' THEN 'conversion.rejected' END END, 0)) ev(name, k)
+				WHERE ev.name IS NOT NULL AND (true)
+			) x;
+		ELSIF TG_OP = 'UPDATE' THEN
+			SELECT jsonb_agg(x.r ORDER BY x.o1, x.o2) INTO v FROM (
+				SELECT jsonb_build_object('n', ev.name, 'e', 'conversion:' || n.id, 't', NULL::bigint, 'f', jsonb_build_object('conversion_id', n.id,
+					'run_id', n.run_id, 'file_id', n.file_id,
+					'file_path', plugin_path(n.volume_id, concat_ws('/', nullif(n.root_path, ''), coalesce(n.new_rel_path, n.rel_path))),
+					'old_path', plugin_path(n.volume_id, concat_ws('/', nullif(n.root_path, ''), n.rel_path)),
+					'library', (SELECT name FROM library_root WHERE id = n.root_id),
+					'profile', (SELECT name FROM conversion_profile_revision WHERE id = n.revision_id),
+					'encoder', n.encoder, 'worker', n.worker, 'outcome', n.outcome, 'size_before', n.src_size,
+					'size_after', n.output_size,
+					'duration_s', floor(extract(epoch FROM coalesce(n.finished_at, clock_timestamp()) - n.requested_at))::bigint,
+					'state', n.state, 'old_state', o.state, 'error', n.result_text, 'user', n.requested_by)) AS r,
+					coalesce(n.id, o.id) AS o1, ev.k AS o2
+				FROM new_rows n JOIN old_rows o ON o.id = n.id
+				CROSS JOIN LATERAL (VALUES (CASE WHEN TG_OP = 'INSERT' OR n.state IS DISTINCT FROM o.state THEN CASE n.state WHEN 'queued' THEN 'conversion.queued' WHEN 'encoding' THEN 'conversion.started'
+					WHEN 'verifying' THEN 'conversion.encoded' WHEN 'done' THEN 'conversion.finished'
+					WHEN 'failed' THEN 'conversion.failed' WHEN 'cancelled' THEN 'conversion.failed'
+					WHEN 'rejected' THEN 'conversion.rejected' WHEN 'refused' THEN 'conversion.rejected' END END, 0)) ev(name, k)
+				WHERE ev.name IS NOT NULL AND (true)
+			) x;
+		END IF;
+		IF v IS NOT NULL THEN
+			PERFORM plugin_emit_rows(v);
+		END IF;
 	EXCEPTION WHEN OTHERS THEN
-		RAISE WARNING 'axis: an event of conversion was not recorded for the plugins: %', SQLERRM;
+		RAISE WARNING 'axis: events of conversions were not recorded for the plugins: %', SQLERRM;
 	END;
 	RETURN NULL;
 END $$;
 
-CREATE TRIGGER plugin_conversion_made AFTER INSERT ON conversion
-	FOR EACH ROW EXECUTE FUNCTION plugin_on_conversion();
-CREATE TRIGGER plugin_conversion_changed AFTER UPDATE OF state ON conversion
-	FOR EACH ROW WHEN (OLD.state IS DISTINCT FROM NEW.state) EXECUTE FUNCTION plugin_on_conversion();
+CREATE TRIGGER plugin_conversion_insert AFTER INSERT ON conversion REFERENCING NEW TABLE AS new_rows
+	FOR EACH STATEMENT EXECUTE FUNCTION plugin_on_conversion();
+CREATE TRIGGER plugin_conversion_update AFTER UPDATE ON conversion REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+	FOR EACH STATEMENT EXECUTE FUNCTION plugin_on_conversion();
 
 CREATE FUNCTION plugin_on_conversion_run() RETURNS trigger
 	LANGUAGE plpgsql AS $$
@@ -452,7 +536,9 @@ BEGIN
 		RETURN NULL;
 	END IF;
 	BEGIN
-		v_event := CASE WHEN NEW.state = 'running' AND OLD.state <> 'paused' THEN 'conversion.run-started'
+		-- A standing run that waits for new files (idle) and wakes is not started
+		-- again: it is told once, as one that is resumed after a pause.
+		v_event := CASE WHEN NEW.state = 'running' AND OLD.state NOT IN ('paused', 'idle') THEN 'conversion.run-started'
 			WHEN NEW.state = 'paused' THEN 'conversion.run-paused'
 			WHEN NEW.state IN ('finished', 'cancelled', 'failed') THEN 'conversion.run-finished' END;
 		IF v_event IS NOT NULL THEN
@@ -470,57 +556,142 @@ END $$;
 CREATE TRIGGER plugin_conversion_run AFTER UPDATE OF state ON conversion_run
 	FOR EACH ROW WHEN (OLD.state IS DISTINCT FROM NEW.state) EXECUTE FUNCTION plugin_on_conversion_run();
 
+-- Once for each statement (see the top of this file).
 CREATE FUNCTION plugin_on_run_entry() RETURNS trigger
 	LANGUAGE plpgsql AS $$
+DECLARE
+	v jsonb;
 BEGIN
 	IF NOT plugin_wants('{conversion.skipped}') THEN
 		RETURN NULL;
 	END IF;
 	BEGIN
-		PERFORM plugin_emit('conversion.skipped', 'run:' || NEW.run_id, NULL, jsonb_build_object('run_id', NEW.run_id,
-			'file_path', plugin_root_path(NEW.root_id, NEW.rel_path), 'size_bytes', NEW.size,
-			'library', (SELECT name FROM library_root WHERE id = NEW.root_id),
-			'reason', NEW.reason_code, 'error', NEW.reason_text));
+		IF TG_OP = 'UPDATE' THEN
+			SELECT jsonb_agg(x.r ORDER BY x.o1, x.o2) INTO v FROM (
+				SELECT jsonb_build_object('n', ev.name, 'e', 'run:' || n.run_id, 't', NULL::bigint, 'f', jsonb_build_object('run_id', n.run_id,
+					'file_path', plugin_root_path(n.root_id, n.rel_path), 'size_bytes', n.size,
+					'library', (SELECT name FROM library_root WHERE id = n.root_id),
+					'reason', n.reason_code, 'error', n.reason_text)) AS r,
+					coalesce(n.id, o.id) AS o1, ev.k AS o2
+				FROM new_rows n JOIN old_rows o ON o.id = n.id
+				CROSS JOIN LATERAL (VALUES (CASE WHEN n.state = 'skipped' AND o.state IS DISTINCT FROM n.state THEN 'conversion.skipped' END, 0)) ev(name, k)
+				WHERE ev.name IS NOT NULL AND (true)
+			) x;
+		END IF;
+		IF v IS NOT NULL THEN
+			PERFORM plugin_emit_rows(v);
+		END IF;
 	EXCEPTION WHEN OTHERS THEN
-		RAISE WARNING 'axis: an event of run entry was not recorded for the plugins: %', SQLERRM;
+		RAISE WARNING 'axis: events of the files of a run were not recorded for the plugins: %', SQLERRM;
 	END;
 	RETURN NULL;
 END $$;
 
-CREATE TRIGGER plugin_run_entry AFTER UPDATE OF state ON conversion_run_entry
-	FOR EACH ROW WHEN (OLD.state IS DISTINCT FROM NEW.state AND NEW.state = 'skipped')
-	EXECUTE FUNCTION plugin_on_run_entry();
+CREATE TRIGGER plugin_run_entry_update AFTER UPDATE ON conversion_run_entry REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+	FOR EACH STATEMENT EXECUTE FUNCTION plugin_on_run_entry();
 
 -- ── Titles ──────────────────────────────────────────────────────────
 
-CREATE FUNCTION plugin_on_title() RETURNS trigger
+-- Once for each statement (see the top of this file).
+CREATE FUNCTION plugin_on_movies() RETURNS trigger
 	LANGUAGE plpgsql AS $$
 DECLARE
-	r       record;
-	j       jsonb;
-	v_event text;
+	v jsonb;
 BEGIN
 	IF NOT plugin_wants('{title.added,title.removed,title.edited}') THEN
 		RETURN NULL;
 	END IF;
 	BEGIN
-		v_event := CASE TG_OP WHEN 'INSERT' THEN 'title.added' WHEN 'DELETE' THEN 'title.removed' ELSE 'title.edited' END;
-		IF NOT plugin_wants(ARRAY[v_event]) THEN RETURN NULL; END IF;
-		IF TG_OP = 'DELETE' THEN r := OLD; ELSE r := NEW; END IF;
-		j := to_jsonb(r);
-		PERFORM plugin_emit(v_event, TG_TABLE_NAME || ':' || r.id, r.title_id, jsonb_build_object(
-			'item_id', r.id, 'library', (SELECT name FROM library_root WHERE id = r.root_id),
-			'monitored', j->'monitored', 'user', r.added_by));
+		IF TG_OP = 'INSERT' THEN
+			SELECT jsonb_agg(x.r ORDER BY x.o1, x.o2) INTO v FROM (
+				SELECT jsonb_build_object('n', ev.name, 'e', 'movie:' || coalesce(n.id, o.id), 't', coalesce(n.title_id, o.title_id), 'f', jsonb_build_object('item_id', coalesce(n.id, o.id), 'library', (SELECT name FROM library_root WHERE id = coalesce(n.root_id, o.root_id)), 'monitored', coalesce(n.monitored, o.monitored), 'user', coalesce(n.added_by, o.added_by))) AS r,
+					coalesce(n.id, o.id) AS o1, ev.k AS o2
+				FROM new_rows n LEFT JOIN movie o ON false
+				CROSS JOIN LATERAL (VALUES (CASE TG_OP WHEN 'INSERT' THEN 'title.added' WHEN 'DELETE' THEN 'title.removed' ELSE 'title.edited' END, 0)) ev(name, k)
+				WHERE ev.name IS NOT NULL AND (TG_OP <> 'UPDATE' OR n.monitored IS DISTINCT FROM o.monitored OR n.quality_profile_id IS DISTINCT FROM o.quality_profile_id OR n.root_id IS DISTINCT FROM o.root_id OR n.min_availability IS DISTINCT FROM o.min_availability)
+			) x;
+		ELSIF TG_OP = 'UPDATE' THEN
+			SELECT jsonb_agg(x.r ORDER BY x.o1, x.o2) INTO v FROM (
+				SELECT jsonb_build_object('n', ev.name, 'e', 'movie:' || coalesce(n.id, o.id), 't', coalesce(n.title_id, o.title_id), 'f', jsonb_build_object('item_id', coalesce(n.id, o.id), 'library', (SELECT name FROM library_root WHERE id = coalesce(n.root_id, o.root_id)), 'monitored', coalesce(n.monitored, o.monitored), 'user', coalesce(n.added_by, o.added_by))) AS r,
+					coalesce(n.id, o.id) AS o1, ev.k AS o2
+				FROM new_rows n JOIN old_rows o ON o.id = n.id
+				CROSS JOIN LATERAL (VALUES (CASE TG_OP WHEN 'INSERT' THEN 'title.added' WHEN 'DELETE' THEN 'title.removed' ELSE 'title.edited' END, 0)) ev(name, k)
+				WHERE ev.name IS NOT NULL AND (TG_OP <> 'UPDATE' OR n.monitored IS DISTINCT FROM o.monitored OR n.quality_profile_id IS DISTINCT FROM o.quality_profile_id OR n.root_id IS DISTINCT FROM o.root_id OR n.min_availability IS DISTINCT FROM o.min_availability)
+			) x;
+		ELSIF TG_OP = 'DELETE' THEN
+			SELECT jsonb_agg(x.r ORDER BY x.o1, x.o2) INTO v FROM (
+				SELECT jsonb_build_object('n', ev.name, 'e', 'movie:' || coalesce(n.id, o.id), 't', coalesce(n.title_id, o.title_id), 'f', jsonb_build_object('item_id', coalesce(n.id, o.id), 'library', (SELECT name FROM library_root WHERE id = coalesce(n.root_id, o.root_id)), 'monitored', coalesce(n.monitored, o.monitored), 'user', coalesce(n.added_by, o.added_by))) AS r,
+					coalesce(n.id, o.id) AS o1, ev.k AS o2
+				FROM old_rows o LEFT JOIN movie n ON false
+				CROSS JOIN LATERAL (VALUES (CASE TG_OP WHEN 'INSERT' THEN 'title.added' WHEN 'DELETE' THEN 'title.removed' ELSE 'title.edited' END, 0)) ev(name, k)
+				WHERE ev.name IS NOT NULL AND (TG_OP <> 'UPDATE' OR n.monitored IS DISTINCT FROM o.monitored OR n.quality_profile_id IS DISTINCT FROM o.quality_profile_id OR n.root_id IS DISTINCT FROM o.root_id OR n.min_availability IS DISTINCT FROM o.min_availability)
+			) x;
+		END IF;
+		IF v IS NOT NULL THEN
+			PERFORM plugin_emit_rows(v);
+		END IF;
 	EXCEPTION WHEN OTHERS THEN
-		RAISE WARNING 'axis: an event of title was not recorded for the plugins: %', SQLERRM;
+		RAISE WARNING 'axis: events of films were not recorded for the plugins: %', SQLERRM;
 	END;
 	RETURN NULL;
 END $$;
 
-CREATE TRIGGER plugin_movie AFTER INSERT OR DELETE OR UPDATE OF monitored, quality_profile_id, root_id, min_availability ON movie
-	FOR EACH ROW EXECUTE FUNCTION plugin_on_title();
-CREATE TRIGGER plugin_series AFTER INSERT OR DELETE OR UPDATE OF monitor_new, quality_profile_id, root_id, season_folders ON series
-	FOR EACH ROW EXECUTE FUNCTION plugin_on_title();
+CREATE TRIGGER plugin_movies_insert AFTER INSERT ON movie REFERENCING NEW TABLE AS new_rows
+	FOR EACH STATEMENT EXECUTE FUNCTION plugin_on_movies();
+CREATE TRIGGER plugin_movies_update AFTER UPDATE ON movie REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+	FOR EACH STATEMENT EXECUTE FUNCTION plugin_on_movies();
+CREATE TRIGGER plugin_movies_delete AFTER DELETE ON movie REFERENCING OLD TABLE AS old_rows
+	FOR EACH STATEMENT EXECUTE FUNCTION plugin_on_movies();
+
+CREATE FUNCTION plugin_on_series() RETURNS trigger
+	LANGUAGE plpgsql AS $$
+DECLARE
+	v jsonb;
+BEGIN
+	IF NOT plugin_wants('{title.added,title.removed,title.edited}') THEN
+		RETURN NULL;
+	END IF;
+	BEGIN
+		IF TG_OP = 'INSERT' THEN
+			SELECT jsonb_agg(x.r ORDER BY x.o1, x.o2) INTO v FROM (
+				SELECT jsonb_build_object('n', ev.name, 'e', 'series:' || coalesce(n.id, o.id), 't', coalesce(n.title_id, o.title_id), 'f', jsonb_build_object('item_id', coalesce(n.id, o.id), 'library', (SELECT name FROM library_root WHERE id = coalesce(n.root_id, o.root_id)), 'user', coalesce(n.added_by, o.added_by))) AS r,
+					coalesce(n.id, o.id) AS o1, ev.k AS o2
+				FROM new_rows n LEFT JOIN series o ON false
+				CROSS JOIN LATERAL (VALUES (CASE TG_OP WHEN 'INSERT' THEN 'title.added' WHEN 'DELETE' THEN 'title.removed' ELSE 'title.edited' END, 0)) ev(name, k)
+				WHERE ev.name IS NOT NULL AND (TG_OP <> 'UPDATE' OR n.monitor_new IS DISTINCT FROM o.monitor_new OR n.quality_profile_id IS DISTINCT FROM o.quality_profile_id OR n.root_id IS DISTINCT FROM o.root_id OR n.season_folders IS DISTINCT FROM o.season_folders)
+			) x;
+		ELSIF TG_OP = 'UPDATE' THEN
+			SELECT jsonb_agg(x.r ORDER BY x.o1, x.o2) INTO v FROM (
+				SELECT jsonb_build_object('n', ev.name, 'e', 'series:' || coalesce(n.id, o.id), 't', coalesce(n.title_id, o.title_id), 'f', jsonb_build_object('item_id', coalesce(n.id, o.id), 'library', (SELECT name FROM library_root WHERE id = coalesce(n.root_id, o.root_id)), 'user', coalesce(n.added_by, o.added_by))) AS r,
+					coalesce(n.id, o.id) AS o1, ev.k AS o2
+				FROM new_rows n JOIN old_rows o ON o.id = n.id
+				CROSS JOIN LATERAL (VALUES (CASE TG_OP WHEN 'INSERT' THEN 'title.added' WHEN 'DELETE' THEN 'title.removed' ELSE 'title.edited' END, 0)) ev(name, k)
+				WHERE ev.name IS NOT NULL AND (TG_OP <> 'UPDATE' OR n.monitor_new IS DISTINCT FROM o.monitor_new OR n.quality_profile_id IS DISTINCT FROM o.quality_profile_id OR n.root_id IS DISTINCT FROM o.root_id OR n.season_folders IS DISTINCT FROM o.season_folders)
+			) x;
+		ELSIF TG_OP = 'DELETE' THEN
+			SELECT jsonb_agg(x.r ORDER BY x.o1, x.o2) INTO v FROM (
+				SELECT jsonb_build_object('n', ev.name, 'e', 'series:' || coalesce(n.id, o.id), 't', coalesce(n.title_id, o.title_id), 'f', jsonb_build_object('item_id', coalesce(n.id, o.id), 'library', (SELECT name FROM library_root WHERE id = coalesce(n.root_id, o.root_id)), 'user', coalesce(n.added_by, o.added_by))) AS r,
+					coalesce(n.id, o.id) AS o1, ev.k AS o2
+				FROM old_rows o LEFT JOIN series n ON false
+				CROSS JOIN LATERAL (VALUES (CASE TG_OP WHEN 'INSERT' THEN 'title.added' WHEN 'DELETE' THEN 'title.removed' ELSE 'title.edited' END, 0)) ev(name, k)
+				WHERE ev.name IS NOT NULL AND (TG_OP <> 'UPDATE' OR n.monitor_new IS DISTINCT FROM o.monitor_new OR n.quality_profile_id IS DISTINCT FROM o.quality_profile_id OR n.root_id IS DISTINCT FROM o.root_id OR n.season_folders IS DISTINCT FROM o.season_folders)
+			) x;
+		END IF;
+		IF v IS NOT NULL THEN
+			PERFORM plugin_emit_rows(v);
+		END IF;
+	EXCEPTION WHEN OTHERS THEN
+		RAISE WARNING 'axis: events of series were not recorded for the plugins: %', SQLERRM;
+	END;
+	RETURN NULL;
+END $$;
+
+CREATE TRIGGER plugin_series_insert AFTER INSERT ON series REFERENCING NEW TABLE AS new_rows
+	FOR EACH STATEMENT EXECUTE FUNCTION plugin_on_series();
+CREATE TRIGGER plugin_series_update AFTER UPDATE ON series REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+	FOR EACH STATEMENT EXECUTE FUNCTION plugin_on_series();
+CREATE TRIGGER plugin_series_delete AFTER DELETE ON series REFERENCING OLD TABLE AS old_rows
+	FOR EACH STATEMENT EXECUTE FUNCTION plugin_on_series();
 
 CREATE FUNCTION plugin_on_season() RETURNS trigger
 	LANGUAGE plpgsql AS $$
@@ -591,37 +762,46 @@ CREATE TRIGGER plugin_episodes_changed AFTER UPDATE ON series_episode
 
 -- ── Requests ────────────────────────────────────────────────────────
 
+-- Once for each statement (see the top of this file).
 CREATE FUNCTION plugin_on_request() RETURNS trigger
 	LANGUAGE plpgsql AS $$
 DECLARE
-	v_events text[] := '{}';
-	v_event  text;
+	v jsonb;
 BEGIN
 	IF NOT plugin_wants('{request.made,request.approved,request.declined,request.withdrawn,request.placed,request.removed}') THEN
 		RETURN NULL;
 	END IF;
 	BEGIN
-		IF TG_OP = 'INSERT' THEN v_events := v_events || 'request.made'::text; END IF;
-		IF (TG_OP = 'INSERT' OR NEW.decision IS DISTINCT FROM OLD.decision)
-				AND NEW.decision IN ('approved', 'declined', 'withdrawn', 'removed') THEN
-			v_events := v_events || ('request.' || NEW.decision);
+		IF TG_OP = 'INSERT' THEN
+			SELECT jsonb_agg(x.r ORDER BY x.o1, x.o2) INTO v FROM (
+				SELECT jsonb_build_object('n', ev.name, 'e', 'request:' || n.id, 't', n.title_id, 'f', jsonb_build_object('request_id', n.public_id, 'user', n.requested_name, 'decided_by', n.decided_by, 'state', n.decision, 'reason', n.decline_reason, 'error', n.add_error)) AS r,
+					coalesce(n.id, o.id) AS o1, ev.k AS o2
+				FROM new_rows n LEFT JOIN request o ON false
+				CROSS JOIN LATERAL (VALUES (CASE WHEN TG_OP = 'INSERT' THEN 'request.made' END, 0), (CASE WHEN (TG_OP = 'INSERT' OR n.decision IS DISTINCT FROM o.decision) AND n.decision IN ('approved', 'declined', 'withdrawn', 'removed') THEN 'request.' || n.decision END, 1), (CASE WHEN n.added_at IS NOT NULL AND (TG_OP = 'INSERT' OR o.added_at IS NULL) THEN 'request.placed' END, 2)) ev(name, k)
+				WHERE ev.name IS NOT NULL AND (true)
+			) x;
+		ELSIF TG_OP = 'UPDATE' THEN
+			SELECT jsonb_agg(x.r ORDER BY x.o1, x.o2) INTO v FROM (
+				SELECT jsonb_build_object('n', ev.name, 'e', 'request:' || n.id, 't', n.title_id, 'f', jsonb_build_object('request_id', n.public_id, 'user', n.requested_name, 'decided_by', n.decided_by, 'state', n.decision, 'reason', n.decline_reason, 'error', n.add_error)) AS r,
+					coalesce(n.id, o.id) AS o1, ev.k AS o2
+				FROM new_rows n JOIN old_rows o ON o.id = n.id
+				CROSS JOIN LATERAL (VALUES (CASE WHEN TG_OP = 'INSERT' THEN 'request.made' END, 0), (CASE WHEN (TG_OP = 'INSERT' OR n.decision IS DISTINCT FROM o.decision) AND n.decision IN ('approved', 'declined', 'withdrawn', 'removed') THEN 'request.' || n.decision END, 1), (CASE WHEN n.added_at IS NOT NULL AND (TG_OP = 'INSERT' OR o.added_at IS NULL) THEN 'request.placed' END, 2)) ev(name, k)
+				WHERE ev.name IS NOT NULL AND (true)
+			) x;
 		END IF;
-		IF NEW.added_at IS NOT NULL AND (TG_OP = 'INSERT' OR OLD.added_at IS NULL) THEN
-			v_events := v_events || 'request.placed'::text;
+		IF v IS NOT NULL THEN
+			PERFORM plugin_emit_rows(v);
 		END IF;
-		FOREACH v_event IN ARRAY v_events LOOP
-			PERFORM plugin_emit(v_event, 'request:' || NEW.id, NEW.title_id, jsonb_build_object('request_id', NEW.public_id,
-				'user', NEW.requested_name, 'decided_by', NEW.decided_by, 'state', NEW.decision,
-				'reason', NEW.decline_reason, 'error', NEW.add_error));
-		END LOOP;
 	EXCEPTION WHEN OTHERS THEN
-		RAISE WARNING 'axis: an event of request was not recorded for the plugins: %', SQLERRM;
+		RAISE WARNING 'axis: events of requests were not recorded for the plugins: %', SQLERRM;
 	END;
 	RETURN NULL;
 END $$;
 
-CREATE TRIGGER plugin_request AFTER INSERT OR UPDATE ON request
-	FOR EACH ROW EXECUTE FUNCTION plugin_on_request();
+CREATE TRIGGER plugin_request_insert AFTER INSERT ON request REFERENCING NEW TABLE AS new_rows
+	FOR EACH STATEMENT EXECUTE FUNCTION plugin_on_request();
+CREATE TRIGGER plugin_request_update AFTER UPDATE ON request REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+	FOR EACH STATEMENT EXECUTE FUNCTION plugin_on_request();
 
 -- ── The library ─────────────────────────────────────────────────────
 
@@ -652,31 +832,52 @@ CREATE TRIGGER plugin_scan_made AFTER INSERT ON library_scan
 CREATE TRIGGER plugin_scan_changed AFTER UPDATE OF status ON library_scan
 	FOR EACH ROW WHEN (OLD.status IS DISTINCT FROM NEW.status) EXECUTE FUNCTION plugin_on_scan();
 
+-- Once for each statement (see the top of this file).
 CREATE FUNCTION plugin_on_identity() RETURNS trigger
 	LANGUAGE plpgsql AS $$
 DECLARE
-	v_event text;
+	v jsonb;
 BEGIN
 	IF NOT plugin_wants('{library.identified,library.needs-review}') THEN
 		RETURN NULL;
 	END IF;
 	BEGIN
-		v_event := CASE NEW.state WHEN 'linked' THEN 'library.identified' ELSE 'library.needs-review' END;
-		IF plugin_wants(ARRAY[v_event]) AND (TG_OP = 'INSERT' OR OLD.state IS DISTINCT FROM NEW.state
-				OR OLD.title_id IS DISTINCT FROM NEW.title_id) THEN
-			PERFORM plugin_emit(v_event, 'identity:' || NEW.id, NEW.title_id, jsonb_build_object(
-				'library', (SELECT name FROM library_root WHERE id = NEW.root_id),
-				'file_path', plugin_root_path(NEW.root_id, NEW.rel_path), 'state', NEW.state, 'reason', NEW.doubt,
-				'user', NEW.decided_by));
+		IF TG_OP = 'INSERT' THEN
+			SELECT jsonb_agg(x.r ORDER BY x.o1, x.o2) INTO v FROM (
+				SELECT jsonb_build_object('n', ev.name, 'e', 'identity:' || n.id, 't', n.title_id, 'f', jsonb_build_object('library', (SELECT name FROM library_root WHERE id = n.root_id),
+					'file_path', plugin_root_path(n.root_id, n.rel_path), 'state', n.state, 'reason', n.doubt,
+					'user', n.decided_by)) AS r,
+					coalesce(n.id, o.id) AS o1, ev.k AS o2
+				FROM new_rows n LEFT JOIN library_identity o ON false
+				CROSS JOIN LATERAL (VALUES (CASE WHEN n.state IN ('linked', 'review') AND (TG_OP = 'INSERT' OR o.state IS DISTINCT FROM n.state
+					OR o.title_id IS DISTINCT FROM n.title_id) THEN CASE n.state WHEN 'linked' THEN 'library.identified' ELSE 'library.needs-review' END END, 0)) ev(name, k)
+				WHERE ev.name IS NOT NULL AND (true)
+			) x;
+		ELSIF TG_OP = 'UPDATE' THEN
+			SELECT jsonb_agg(x.r ORDER BY x.o1, x.o2) INTO v FROM (
+				SELECT jsonb_build_object('n', ev.name, 'e', 'identity:' || n.id, 't', n.title_id, 'f', jsonb_build_object('library', (SELECT name FROM library_root WHERE id = n.root_id),
+					'file_path', plugin_root_path(n.root_id, n.rel_path), 'state', n.state, 'reason', n.doubt,
+					'user', n.decided_by)) AS r,
+					coalesce(n.id, o.id) AS o1, ev.k AS o2
+				FROM new_rows n JOIN old_rows o ON o.id = n.id
+				CROSS JOIN LATERAL (VALUES (CASE WHEN n.state IN ('linked', 'review') AND (TG_OP = 'INSERT' OR o.state IS DISTINCT FROM n.state
+					OR o.title_id IS DISTINCT FROM n.title_id) THEN CASE n.state WHEN 'linked' THEN 'library.identified' ELSE 'library.needs-review' END END, 0)) ev(name, k)
+				WHERE ev.name IS NOT NULL AND (true)
+			) x;
+		END IF;
+		IF v IS NOT NULL THEN
+			PERFORM plugin_emit_rows(v);
 		END IF;
 	EXCEPTION WHEN OTHERS THEN
-		RAISE WARNING 'axis: an event of identity was not recorded for the plugins: %', SQLERRM;
+		RAISE WARNING 'axis: events of identities were not recorded for the plugins: %', SQLERRM;
 	END;
 	RETURN NULL;
 END $$;
 
-CREATE TRIGGER plugin_identity AFTER INSERT OR UPDATE OF state, title_id ON library_identity
-	FOR EACH ROW WHEN (NEW.state IN ('linked', 'review')) EXECUTE FUNCTION plugin_on_identity();
+CREATE TRIGGER plugin_identity_insert AFTER INSERT ON library_identity REFERENCING NEW TABLE AS new_rows
+	FOR EACH STATEMENT EXECUTE FUNCTION plugin_on_identity();
+CREATE TRIGGER plugin_identity_update AFTER UPDATE ON library_identity REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+	FOR EACH STATEMENT EXECUTE FUNCTION plugin_on_identity();
 
 -- ── What works and what does not ────────────────────────────────────
 
@@ -792,23 +993,44 @@ CREATE TRIGGER plugin_youtube AFTER UPDATE OF state ON youtube_video
 	EXECUTE FUNCTION plugin_on_youtube();
 
 -- The key alone: a setting may be a secret.
+-- The key alone: a setting may be a secret.  A setting that is written as it
+-- was has not changed.
 CREATE FUNCTION plugin_on_setting() RETURNS trigger
 	LANGUAGE plpgsql AS $$
+DECLARE
+	v jsonb;
 BEGIN
 	IF NOT plugin_wants('{settings.changed}') THEN
 		RETURN NULL;
 	END IF;
 	BEGIN
-		PERFORM plugin_emit('settings.changed', 'settings', NULL, jsonb_build_object('setting',
-			CASE TG_OP WHEN 'DELETE' THEN OLD.key ELSE NEW.key END));
+		IF TG_OP = 'INSERT' THEN
+			SELECT jsonb_agg(jsonb_build_object('n', 'settings.changed', 'e', 'settings', 'f',
+				jsonb_build_object('setting', n.key)) ORDER BY n.key) INTO v FROM new_rows n;
+		ELSIF TG_OP = 'DELETE' THEN
+			SELECT jsonb_agg(jsonb_build_object('n', 'settings.changed', 'e', 'settings', 'f',
+				jsonb_build_object('setting', o.key)) ORDER BY o.key) INTO v FROM old_rows o;
+		ELSE
+			SELECT jsonb_agg(jsonb_build_object('n', 'settings.changed', 'e', 'settings', 'f',
+				jsonb_build_object('setting', n.key)) ORDER BY n.key) INTO v
+				FROM new_rows n JOIN old_rows o ON o.key = n.key
+				WHERE to_jsonb(o) -> 'value' IS DISTINCT FROM to_jsonb(n) -> 'value';
+		END IF;
+		IF v IS NOT NULL THEN
+			PERFORM plugin_emit_rows(v);
+		END IF;
 	EXCEPTION WHEN OTHERS THEN
-		RAISE WARNING 'axis: an event of setting was not recorded for the plugins: %', SQLERRM;
+		RAISE WARNING 'axis: events of settings were not recorded for the plugins: %', SQLERRM;
 	END;
 	RETURN NULL;
 END $$;
 
-CREATE TRIGGER plugin_setting AFTER INSERT OR UPDATE OR DELETE ON setting
-	FOR EACH ROW EXECUTE FUNCTION plugin_on_setting();
+CREATE TRIGGER plugin_setting_insert AFTER INSERT ON setting REFERENCING NEW TABLE AS new_rows
+	FOR EACH STATEMENT EXECUTE FUNCTION plugin_on_setting();
+CREATE TRIGGER plugin_setting_update AFTER UPDATE ON setting REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+	FOR EACH STATEMENT EXECUTE FUNCTION plugin_on_setting();
+CREATE TRIGGER plugin_setting_delete AFTER DELETE ON setting REFERENCING OLD TABLE AS old_rows
+	FOR EACH STATEMENT EXECUTE FUNCTION plugin_on_setting();
 
 CREATE FUNCTION plugin_on_session() RETURNS trigger
 	LANGUAGE plpgsql AS $$
@@ -828,11 +1050,6 @@ END $$;
 CREATE TRIGGER plugin_session AFTER INSERT ON web_session
 	FOR EACH ROW EXECUTE FUNCTION plugin_on_session();
 
--- What is held is held by one plugin, and let go for that plugin.
-ALTER TABLE plugin_hold DROP CONSTRAINT plugin_hold_hook_entity_key;
-ALTER TABLE plugin_hold ADD CONSTRAINT plugin_hold_once UNIQUE (hook, entity, plugin_id);
-ALTER TABLE plugin_hold ADD COLUMN seen_at timestamptz NOT NULL DEFAULT now();
-
 CREATE INDEX plugin_hold_seen ON plugin_hold (seen_at);
 CREATE INDEX plugin_hold_plugin ON plugin_hold (plugin_id);
 
@@ -849,55 +1066,6 @@ CREATE FUNCTION plugin_title_of_import(p_import bigint) RETURNS text
 	LANGUAGE sql STABLE AS $$
 	SELECT coalesce(t.title, i.title_label) FROM import i LEFT JOIN meta_title t ON t.id = i.title_id WHERE i.id = p_import
 $$;
-
--- A setting that is written as it was has not changed.
-CREATE OR REPLACE FUNCTION plugin_on_setting() RETURNS trigger
-	LANGUAGE plpgsql AS $$
-BEGIN
-	IF NOT plugin_wants('{settings.changed}') THEN
-		RETURN NULL;
-	END IF;
-	BEGIN
-		IF TG_OP = 'UPDATE' AND to_jsonb(OLD) -> 'value' IS NOT DISTINCT FROM to_jsonb(NEW) -> 'value' THEN
-			RETURN NULL;
-		END IF;
-		PERFORM plugin_emit('settings.changed', 'settings', NULL, jsonb_build_object('setting',
-			CASE TG_OP WHEN 'DELETE' THEN OLD.key ELSE NEW.key END));
-	EXCEPTION WHEN OTHERS THEN
-		RAISE WARNING 'axis: an event of setting was not recorded for the plugins: %', SQLERRM;
-	END;
-	RETURN NULL;
-END $$;
-
--- Nor has a title.
-CREATE OR REPLACE FUNCTION plugin_on_title() RETURNS trigger
-	LANGUAGE plpgsql AS $$
-DECLARE
-	r       record;
-	j       jsonb;
-	v_event text;
-BEGIN
-	IF NOT plugin_wants('{title.added,title.removed,title.edited}') THEN
-		RETURN NULL;
-	END IF;
-	BEGIN
-		v_event := CASE TG_OP WHEN 'INSERT' THEN 'title.added' WHEN 'DELETE' THEN 'title.removed' ELSE 'title.edited' END;
-		IF NOT plugin_wants(ARRAY[v_event]) THEN RETURN NULL; END IF;
-		IF TG_OP = 'UPDATE' AND (SELECT bool_and(to_jsonb(OLD) -> k IS NOT DISTINCT FROM to_jsonb(NEW) -> k) FROM
-			unnest(ARRAY['monitored', 'monitor_new', 'quality_profile_id', 'root_id', 'min_availability',
-			'season_folders']) k) THEN
-			RETURN NULL;
-		END IF;
-		IF TG_OP = 'DELETE' THEN r := OLD; ELSE r := NEW; END IF;
-		j := to_jsonb(r);
-		PERFORM plugin_emit(v_event, TG_TABLE_NAME || ':' || r.id, r.title_id, jsonb_build_object(
-			'item_id', r.id, 'library', (SELECT name FROM library_root WHERE id = r.root_id),
-			'monitored', j->'monitored', 'user', r.added_by));
-	EXCEPTION WHEN OTHERS THEN
-		RAISE WARNING 'axis: an event of title was not recorded for the plugins: %', SQLERRM;
-	END;
-	RETURN NULL;
-END $$;
 
 -- Found whatever the search path of who makes the change is.
 DO $$

@@ -959,6 +959,31 @@ test_sandbox(Fixture *fx, gconstpointer data)
 
 /* ── Webhook ────────────────────────────────────────────────────── */
 
+/* What a plugin is told is what its settings choose, and not every event that
+ * "*" would give it: every watched table would write an event for each row. */
+static void
+test_subscribed_as_chosen(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *some = NULL;
+
+	on(fx, "webhook");
+	some = axis_test_db_query(fx->db, "SELECT count(*) FROM plugin_subscription WHERE plugin_id = 'webhook'");
+	g_assert_cmpstr(some, ==, "0");
+	g_free(some);
+	axis_test_plugins_set(fx, "webhook", "events", "download.finished\nimport.finished");
+	some = axis_test_db_query(fx->db, "SELECT string_agg(event, ' ' ORDER BY event) FROM plugin_subscription"
+		" WHERE plugin_id = 'webhook'");
+	g_assert_cmpstr(some, ==, "download.finished import.finished");
+	g_free(some);
+	/* Run scripts: what its rules are for. */
+	on(fx, "run-scripts");
+	axis_test_plugins_set(fx, "run-scripts", "rule2-events", "title.added");
+	some = axis_test_db_query(fx->db, "SELECT string_agg(event, ' ' ORDER BY event) FROM plugin_subscription"
+		" WHERE plugin_id = 'run-scripts'");
+	g_assert_cmpstr(some, ==, "title.added");
+}
+
+
 typedef struct
 {
 	SoupServer   *server;
@@ -1742,6 +1767,7 @@ main(
 	ADD("scripts/private-folder", test_private_folder);
 	ADD("scripts/too-much", test_too_much);
 	ADD("scripts/sandbox", test_sandbox);
+	ADD("subscribed-as-chosen", test_subscribed_as_chosen);
 	ADD("scripts/rules-share", test_rules_share);
 	ADD("scripts/done-rules", test_done_rules);
 	ADD("webhook/host-and-header", test_webhook_host_and_header);

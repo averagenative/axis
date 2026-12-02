@@ -21,8 +21,11 @@ exists is here.
   seconds, 40 seconds, and so on, six times in about an hour. After that the
   event is given up and shown under **Plugins**, with a button to deliver it
   again. Later events of the same thing wait until then.
-- What was delivered is kept for 14 days. At most 100,000 events wait for one
+- What was delivered is kept for 24 hours, and with it what the event
+  carried (titles, paths, names, the address of a login). Scripts' runs, with
+  what they wrote, are kept for 7 days. At most 100,000 events wait for one
   plugin; the oldest go first.
+- Nothing is told of what a migration changes when Axis is upgraded.
 - If writing an event fails, the change it tells of goes on, and the database's
   log has a warning. Plugins never stop Axis from doing its work this way.
 

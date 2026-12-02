@@ -240,6 +240,10 @@ extern gint axis_plugin_stopped_bits;
 gpointer
 axis_plugin_deliver_main(gpointer data);
 
+/* Removes what is kept no longer (the deliverer does it each hour). */
+void
+axis_plugin_deliver_prune(AxisPluginManager *self);
+
 /* Writes the notes that wait. */
 void
 axis_plugin_write_notes(AxisPluginManager *self);

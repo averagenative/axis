@@ -389,7 +389,7 @@ static const AxisPluginSetting settings[] = {
 	{ "on", AXIS_PLUGIN_SETTING_BOOLEAN, "A switch", NULL, "true", 0, 0, NULL },
 	{ "timeout", AXIS_PLUGIN_SETTING_INTEGER, "Seconds", NULL, "5", 1, 60, NULL },
 	{ "choice", AXIS_PLUGIN_SETTING_CHOICE, "A choice", NULL, "a", 0, 0, "a|b|c" },
-	{ "events", AXIS_PLUGIN_SETTING_EVENTS, "Events", NULL, "", 0, 0, NULL },
+	{ "events", AXIS_PLUGIN_SETTING_EVENTS, "Events", NULL, "*", 0, 0, NULL },
 	{ "script", AXIS_PLUGIN_SETTING_SCRIPT, "Script", NULL, "", 0, 0, NULL },
 	{ "argument", AXIS_PLUGIN_SETTING_TEXT, "Argument", NULL, "", 0, 0, NULL },
 #if SHAPE == SHAPE_MARKUP

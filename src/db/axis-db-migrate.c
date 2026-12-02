@@ -381,6 +381,11 @@ apply(
 	g_autoptr(GError) local = NULL;
 	gint64 start = g_get_monotonic_time();
 
+	/* What a migration changes is not news: the plugins' triggers write no
+	 * event for it (0101_plugins.sql, plugin_wants()).  Set for the session,
+	 * so that it holds outside a transaction too, and reset after. */
+	if (!axis_db_conn_run(conn, "SET axis.migrating = 'on'", 0, NULL, FALSE, -1, NULL, &local))
+		goto fail;
 	if (m->no_transaction) {
 		/* One statement, outside any transaction (the extended protocol
 		 * refuses more than one); recorded only once it has worked. */
@@ -405,12 +410,14 @@ apply(
 			goto fail;
 	}
 
+	(void)axis_db_conn_run(conn, "RESET axis.migrating", 0, NULL, FALSE, -1, NULL, NULL);
 	g_info("applied migration %04u_%s in %" G_GINT64_FORMAT " ms",
 		m->version, m->name, (g_get_monotonic_time() - start) / 1000);
 	return TRUE;
 
 fail:
 	axis_db_conn_rollback(conn, NULL);
+	(void)axis_db_conn_run(conn, "RESET axis.migrating", 0, NULL, FALSE, -1, NULL, NULL);
 	g_set_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_MIGRATION,
 		"migration %04u_%s failed: %s", m->version, m->name, local->message);
 	return FALSE;

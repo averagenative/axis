@@ -423,12 +423,15 @@ axis_plugin_manager_deliver(AxisPluginManager *self)
 
 /* What is old goes: what was delivered, the runs, and the events that nobody
  * waits for any more. */
-static void
-prune(AxisPluginManager *self)
+void
+axis_plugin_deliver_prune(AxisPluginManager *self)
 {
 	static const gchar *const statements[] = {
 		"DELETE FROM plugin_delivery WHERE state <> 'waiting' AND finished_at < now() - interval '"
-			G_STRINGIFY(AXIS_PLUGIN_KEEP_DAYS) " days'",
+			G_STRINGIFY(AXIS_PLUGIN_KEEP_HOURS) " hours'",
+		/* A plugin's row that a person removed by hand: its deliveries
+		 * (there is no foreign key, 0101_plugins.sql). */
+		"DELETE FROM plugin_delivery d WHERE NOT EXISTS (SELECT 1 FROM plugin p WHERE p.id = d.plugin_id)",
 		"DELETE FROM plugin_event e WHERE created_at < now() - interval '1 hour'"
 			" AND NOT EXISTS (SELECT 1 FROM plugin_delivery d WHERE d.event_id = e.id)",
 		"DELETE FROM plugin_run WHERE started_at < now() - interval '" G_STRINGIFY(AXIS_PLUGIN_KEEP_DAYS) " days'",
@@ -497,7 +500,7 @@ axis_plugin_deliver_main(gpointer data)
 		until = g_get_monotonic_time() + POLL_MS * 1000;
 		if (!halted(self)) {
 			if (g_get_monotonic_time() >= prune_at) {
-				prune(self);
+				axis_plugin_deliver_prune(self);
 				prune_at = g_get_monotonic_time() + PRUNE_S * G_USEC_PER_SEC;
 			}
 			axis_plugin_write_notes(self);

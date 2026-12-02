@@ -242,7 +242,8 @@ check_value(
 
 		for (i = 0; names[i] != NULL; i++) {
 			g_strstrip(names[i]);
-			if (*names[i] != '\0' && axis_plugin_catalogue_event(names[i]) == NULL)
+			/* "*": all that the plugin declares. */
+			if (*names[i] != '\0' && strcmp(names[i], "*") != 0 && axis_plugin_catalogue_event(names[i]) == NULL)
 				why = "names an event there is not";
 		}
 		break;
@@ -535,9 +536,36 @@ subscribe(Plugin *plugin)
 	guint n;
 	guint i;
 
+	g_autoptr(GHashTable) chosen = NULL;
+
 	all = axis_plugin_catalogue_events(&n);
 	g_mutex_lock(&plugin->manager->lock);
+	/* A plugin with settings that name events (AXIS_PLUGIN_SETTING_EVENTS)
+	 * is told those and no other, whatever it declared: one that declares
+	 * "*" and filters for itself would have every watched table write an
+	 * event for each row it changes. */
+	for (i = 0; i < plugin->n_settings; i++) {
+		const AxisPluginSetting *setting = &plugin->settings[i];
+		const gchar *value;
+		g_auto(GStrv) lines = NULL;
+		guint k;
+
+		if (setting->type != AXIS_PLUGIN_SETTING_EVENTS)
+			continue;
+		if (chosen == NULL)
+			chosen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+		value = g_hash_table_lookup(plugin->values, setting->key);
+		if (value == NULL)
+			value = setting->default_value;
+		lines = g_strsplit(value != NULL ? value : "", "\n", -1);
+		for (k = 0; lines[k] != NULL; k++)
+			g_hash_table_add(chosen, g_strdup(g_strstrip(lines[k])));
+	}
+	if (chosen != NULL && g_hash_table_contains(chosen, "*"))
+		g_clear_pointer(&chosen, g_hash_table_unref);
 	for (i = 0; plugin->state == AXIS_PLUGIN_ACTIVE && i < n; i++) {
+		if (chosen != NULL && !g_hash_table_contains(chosen, all[i].name))
+			continue;
 		if (g_strv_contains((const gchar *const *)plugin->events, all[i].name) ||
 		    (g_strv_contains((const gchar *const *)plugin->events, "*") &&
 		     strcmp(all[i].name, "download.progress") != 0))

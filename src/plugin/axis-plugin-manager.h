@@ -41,7 +41,10 @@ axis_plugin_installed(
 /* Deliveries of an event before it is parked, and how long what is done is
  * kept. */
 #define AXIS_PLUGIN_ATTEMPTS  6
-#define AXIS_PLUGIN_KEEP_DAYS 14
+/* How long what was delivered is kept, events and what they carry (titles,
+ * paths, names, a login's address) with it, and how long scripts' runs are. */
+#define AXIS_PLUGIN_KEEP_HOURS 24
+#define AXIS_PLUGIN_KEEP_DAYS 7
 
 /* Starts that ended unclean during a plugin's call, with no fault of it seen,
  * before it is put in quarantine all the same. */

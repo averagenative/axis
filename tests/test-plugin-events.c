@@ -124,7 +124,7 @@ events_are(Fixture *fx, const gchar *want)
 				g_error("%s carries %s, which the catalogue does not have", pair[0], pair[1]);
 		}
 	}
-	run(fx, "DELETE FROM plugin_event");
+	run(fx, "DELETE FROM plugin_delivery; DELETE FROM plugin_event");
 }
 
 static void
@@ -457,7 +457,8 @@ test_catalogue(void)
 		while (g_match_info_matches(match)) {
 			g_autofree gchar *name = g_match_info_fetch(match, 1);
 
-			if (axis_plugin_catalogue_event(name) == NULL)
+			/* (axis.migrating is a setting of the session, not an event.) */
+			if (!g_str_has_prefix(name, "axis.") && axis_plugin_catalogue_event(name) == NULL)
 				g_error("the migration has %s, which is not in the catalogue", name);
 			(void)g_match_info_next(match, NULL);
 		}

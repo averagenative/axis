@@ -14,6 +14,7 @@
 #include "axis-test-case.h"
 #include "axis-test-plugin.h"
 #include "plugin/axis-plugin-thread.h"
+#include "plugin/axis-plugin-private.h"
 
 AXIS_TEST_PLUGIN_MAIN;
 
@@ -1499,6 +1500,8 @@ test_two(Fixture *fx, gconstpointer data)
 static void
 test_disabled_with_events(Fixture *fx, gconstpointer data)
 {
+	AxisPluginManager *was;
+
 	start_with(fx, ID);
 	emit(fx, "download.finished", "download:1", "{}");
 	g_assert_true(axis_plugin_manager_disable(fx->manager, ID, NULL));
@@ -1508,10 +1511,13 @@ test_disabled_with_events(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_test_plugins_deliver(fx), ==, 1);
 	/* Gone from the database, with all that was its. */
 	emit(fx, "download.finished", "download:2", "{}");
+	was = fx->manager;	/* stopped, never freed */
 	axis_test_plugins_stop(fx);
 	axis_test_db_exec(fx->db, "DELETE FROM plugin");
-	query_is(fx, "SELECT (SELECT count(*) FROM plugin_delivery) + (SELECT count(*) FROM plugin_data)"
-		" + (SELECT count(*) FROM plugin_subscription)", "0");
+	query_is(fx, "SELECT (SELECT count(*) FROM plugin_data) + (SELECT count(*) FROM plugin_subscription)", "0");
+	/* Its deliveries at the next prune. */
+	axis_plugin_deliver_prune(was);
+	query_is(fx, "SELECT count(*) FROM plugin_delivery", "0");
 }
 
 /* What happens while Axis is down is told when it is up again. */
