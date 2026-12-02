@@ -9,6 +9,22 @@
 
 /* Whether @path is @folder or lies in it: /media/film does not hold
  * /media/films. */
+/* Why it cannot go on, for Axis to show (host->reason() copies it). */
+static void G_GNUC_PRINTF(2, 3)
+say(
+	const AxisPluginHost *host,
+	const gchar          *format,
+	...
+){
+	g_autofree gchar *text = NULL;
+	va_list args;
+
+	va_start(args, format);
+	text = g_strdup_vprintf(format, args);
+	va_end(args);
+	host->reason(host, text);
+}
+
 static gboolean
 lies_in(
 	const gchar *path,
@@ -78,12 +94,14 @@ activate(
 	g_auto(GStrv) lines = g_strsplit(paths, "\n", -1);
 	guint i;
 
-	for (i = 0; lines[i] != NULL && *reason == NULL; i++) {
+	for (i = 0; lines[i] != NULL; i++) {
 		g_strstrip(lines[i]);
-		if (*lines[i] != '\0' && lines[i][0] != '/')
-			*reason = g_strdup_printf("Line %u of the folders is not a path that begins with /.", i + 1);
+		if (*lines[i] != '\0' && lines[i][0] != '/') {
+			say(host, "Line %u of the folders is not a path that begins with /.", i + 1);
+			return FALSE;
+		}
 	}
-	return *reason == NULL;
+	return TRUE;
 }
 
 static AxisPluginVerdict

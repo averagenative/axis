@@ -120,6 +120,25 @@ child_killed(gint dir)
 	call(body_kill);
 }
 
+static void PLAIN
+body_sleep(gpointer d)
+{
+	g_usleep(10 * G_USEC_PER_SEC);
+}
+
+static void
+child_abandoned(gint dir)
+{
+	gconstpointer code = NULL;
+	gsize length = 0;
+
+	open_journal(dir);
+	(void)axis_fault_guard_find_code((gconstpointer)&null_pointer, &code, &length);
+	g_assert_cmpint(axis_plugin_thread_call("example", body_sleep, g_new0(gint, 1), g_free, code, length, 100, NULL, NULL),
+		==, AXIS_PLUGIN_CALL_TIMEOUT);
+	kill(getpid(), SIGKILL);
+}
+
 static void
 child_fine(gint dir)
 {
@@ -151,7 +170,7 @@ child_fork(gint dir)
 }
 
 static void
-check_left(gint dir, gint n, gboolean fatal)
+check_left_as(gint dir, gint n, gboolean fatal, gboolean host, gboolean abandoned)
 {
 	GError *error = NULL;
 	GArray *left = NULL;
@@ -162,10 +181,18 @@ check_left(gint dir, gint n, gboolean fatal)
 	if (n > 0) {
 		g_assert_cmpstr(g_array_index(left, AxisPluginJournalEntry, 0).id, ==, "example");
 		g_assert_cmpint(g_array_index(left, AxisPluginJournalEntry, 0).fatal, ==, fatal);
+		g_assert_cmpint(g_array_index(left, AxisPluginJournalEntry, 0).host, ==, host);
+		g_assert_cmpint(g_array_index(left, AxisPluginJournalEntry, 0).abandoned, ==, abandoned);
 	}
 	g_array_free(left, TRUE);
 	axis_plugin_journal_begin();
 	axis_plugin_journal_clean();
+}
+
+static void
+check_left(gint dir, gint n, gboolean fatal)
+{
+	check_left_as(dir, n, fatal, FALSE, FALSE);
 }
 
 static void
@@ -187,8 +214,13 @@ journal_deaths(const gchar *file, gint dir)
 	g_assert_cmpint(WTERMSIG(run_child(child_stuck, dir)), ==, SIGABRT);
 	check_left(dir, 1, TRUE);
 	check_left(dir, 0, FALSE);
+	/* Axis's own code faulted, in a host function: named as Axis's. */
 	g_assert_cmpint(WTERMSIG(run_child(child_host, dir)), ==, SIGSEGV);
-	check_left(dir, 1, TRUE);
+	check_left_as(dir, 1, FALSE, TRUE, FALSE);
+	/* A call that was given up, and then the process was killed: it says
+	 * nothing against the plugin. */
+	g_assert_cmpint(WTERMSIG(run_child(child_abandoned, dir)), ==, SIGKILL);
+	check_left_as(dir, 1, FALSE, FALSE, TRUE);
 	/* Killed from outside: named, not accused. */
 	g_assert_cmpint(WTERMSIG(run_child(child_killed, dir)), ==, SIGKILL);
 	check_left(dir, 1, FALSE);

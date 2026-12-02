@@ -170,6 +170,12 @@ axis_fault_guard_is_armed(void);
 const gchar *
 axis_fault_guard_get_problem(void);
 
+/* In the function that calls the plugin (the one given to
+ * axis_fault_guard_call()), around a copy of what the plugin returned: a
+ * fault there is the plugin's, though no frame of its is on the stack. */
+void
+axis_fault_guard_set_copying(gboolean yes);
+
 /**
  * axis_fault_guard_restore:
  *

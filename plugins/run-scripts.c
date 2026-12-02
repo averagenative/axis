@@ -20,6 +20,22 @@
 
 /* Whether @text is one of the lines of @list, without regard to case; an
  * empty list is everything. */
+/* Why it cannot go on, for Axis to show (host->reason() copies it). */
+static void G_GNUC_PRINTF(2, 3)
+say(
+	const AxisPluginHost *host,
+	const gchar          *format,
+	...
+){
+	g_autofree gchar *text = NULL;
+	va_list args;
+
+	va_start(args, format);
+	text = g_strdup_vprintf(format, args);
+	va_end(args);
+	host->reason(host, text);
+}
+
 static gboolean
 listed(
 	const gchar *list,
@@ -165,7 +181,7 @@ activate(
 			g_strlcpy(prefix, "gate", sizeof(prefix));
 		words = get(host, prefix, "arguments");
 		if (*words != '\0' && !g_shell_parse_argv(words, NULL, &arguments, &error)) {
-			*reason = g_strdup_printf("The arguments of %s are not complete: a quotation mark is open.",
+			say(host, "The arguments of %s are not complete: a quotation mark is open.",
 				i <= RULES ? prefix : "the decision script");
 			return FALSE;
 		}
@@ -235,7 +251,7 @@ event(
 	if (ran == 0 && call->test)
 		g_string_append(said, "No rule is for this event, or the rule has no script.");
 	if (said->len > 0)
-		*reason = g_string_free(g_steal_pointer(&said), FALSE);
+		host->reason(host, said->str);
 	return ok;
 }
 

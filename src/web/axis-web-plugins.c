@@ -20,6 +20,7 @@
 #include "web/axis-web-place.h"
 #include "web/axis-web-settings-private.h"
 #include "web/axis-web-table.h"
+#include "plugin/axis-plugin-thread.h"
 
 #define ADD axis_web_settings_add
 
@@ -781,6 +782,12 @@ show_page(
 	fact(facts, "Events it hears", events);
 	fact(facts, "Decisions it takes part in", hooks);
 	fact(facts, "Last fault", view->fault);
+	if (view->lost_threads > 0) {
+		g_autofree gchar *lost = g_strdup_printf("%u; at %u its calls are refused until Axis is restarted",
+			view->lost_threads, axis_plugin_thread_get_max_lost_each());
+
+		fact(facts, "Threads its faults and hangs hold", lost);
+	}
 	ADD(card, facts);
 	if (view->provides)
 		ADD(card, paragraph("help", "It brings a kind of indexer, download client or details provider. Axis takes these when "

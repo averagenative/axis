@@ -27,7 +27,7 @@ event(
 
 		ok = host->data_set(host, "count", next);
 		if (!ok)
-			*reason = g_strdup("the count could not be kept");
+			host->reason(host, "the count could not be kept");
 	}
 	return ok;
 }

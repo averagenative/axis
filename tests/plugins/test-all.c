@@ -42,6 +42,13 @@
 #define SHAPE_CTOR_EXIT   20
 #define SHAPE_DTOR_HANG   21
 
+static gboolean
+crash_later(gpointer data)
+{
+	*(volatile gint *)NULL = 1;
+	return G_SOURCE_REMOVE;
+}
+
 static int * volatile null_pointer;
 
 #if SHAPE == SHAPE_DTOR_HANG
@@ -102,6 +109,14 @@ misbehave(const AxisPluginHost *host, const gchar *what)
 		host->answer_block(NULL, NULL, NULL, NULL);
 	} else if (strcmp(what, "data") == 0) {
 		g_free(host->data_get(host, "x"));
+	} else if (strcmp(what, "async-source") == 0) {
+		/* As a GIO asynchronous call attaches its callback: to the thread's
+		 * default context.  Run on Axis's main loop, it would end Axis. */
+		GSource *source = g_timeout_source_new(0);
+
+		g_source_set_callback(source, crash_later, NULL, NULL);
+		g_source_attach(source, g_main_context_get_thread_default());
+		g_source_unref(source);
 	} else if (strcmp(what, "db-loop") == 0) {
 		for (;;)
 			g_free(host->data_get(host, "x"));

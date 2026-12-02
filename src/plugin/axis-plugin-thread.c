@@ -27,6 +27,7 @@ typedef enum
 typedef struct _Call Call;
 struct _Call
 {
+	gint                slot;   /* atomic: its journal slot while it runs, else -1 */
 	gint                refs;
 	GMutex              lock;
 	GCond               changed;
@@ -58,6 +59,32 @@ static Worker *idle;
 static guint lost_faulted;
 static guint lost_running;
 static guint max_lost = AXIS_PLUGIN_MAX_LOST;
+static guint max_lost_each = AXIS_PLUGIN_MAX_LOST_EACH;
+/* (pool_lock) Each plugin's share of them: one plugin does not use up what
+ * all have.  id -> count. */
+static GHashTable *lost_by;
+
+/* (pool_lock) */
+static void
+count_lost(
+	const gchar *id,
+	gint         by
+){
+	guint now;
+
+	if (lost_by == NULL)
+		lost_by = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	now = GPOINTER_TO_UINT(g_hash_table_lookup(lost_by, id));
+	now = by < 0 && now == 0 ? 0 : (guint)((gint)now + by);
+	g_hash_table_replace(lost_by, g_strdup(id), GUINT_TO_POINTER(now));
+}
+
+/* (pool_lock) */
+static guint
+lost_of(const gchar *id)
+{
+	return lost_by != NULL ? GPOINTER_TO_UINT(g_hash_table_lookup(lost_by, id)) : 0;
+}
 static void (*probe_func)(void) = axis_fault_guard_probe;
 static guint probe_ms = AXIS_PLUGIN_PROBE_MS;
 static void (*die_func)(void);
@@ -65,7 +92,26 @@ static __thread gboolean is_plugin_thread;
 static Call *in_flight;     /* (pool_lock) calls that run */
 static guint handlers_lost; /* times the handlers were found replaced */
 
-static const gint kept_signals[] = { SIGCHLD, SIGTERM, SIGINT };
+/* Of these, any change a call makes is put back (Axis sets them at start,
+ * and nothing changes them afterwards), but a handler set for SIGCHLD where
+ * there was none: GLib sets one itself, the first time it watches a child. */
+static const gint kept_signals[] = { SIGCHLD, SIGTERM, SIGINT, SIGHUP, SIGPIPE };
+
+static gboolean
+same_action(
+	const struct sigaction *a,
+	const struct sigaction *b
+){
+	if (((a->sa_flags ^ b->sa_flags) & SA_SIGINFO) != 0)
+		return FALSE;
+	return (a->sa_flags & SA_SIGINFO) != 0 ? a->sa_sigaction == b->sa_sigaction : a->sa_handler == b->sa_handler;
+}
+
+static gboolean
+has_handler(const struct sigaction *a)
+{
+	return (a->sa_flags & SA_SIGINFO) != 0 || (a->sa_handler != SIG_DFL && a->sa_handler != SIG_IGN);
+}
 static const gint fatal_signals[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGTRAP, SIGSYS };
 
 /* The thread that probes: made before the first call, for after a fault
@@ -176,11 +222,16 @@ set_state(
 	g_mutex_unlock(&call->lock);
 }
 
+/* (A worker's own; never freed, as the worker.) */
+static __thread GMainContext *own_context;
+
 /* Runs @call; %FALSE when this thread must not be used again. */
 static gboolean
 run_call(Call *call)
 {
 	gint slot = axis_plugin_journal_enter(call->id);
+
+	g_atomic_int_set(&call->slot, slot);
 	gboolean ok;
 	gboolean was_abandoned;
 	gboolean alone;
@@ -207,7 +258,16 @@ run_call(Call *call)
 	(void)fegetenv(&floats);
 	axis_fault_guard_set_code(call->code, call->code_length);
 	axis_fault_guard_set_note(axis_plugin_journal_note(slot));
+	/* GIO's asynchronous calls attach to the thread's default context:
+	 * one of the thread's own, which nobody runs, so that a plugin's never
+	 * reaches Axis's main loop, unguarded and with no deadline.  (g_idle_add()
+	 * and g_timeout_add() always take the global one: docs/PLUGIN-API.md
+	 * forbids them.) */
+	if (own_context == NULL)
+		own_context = g_main_context_new();
+	g_main_context_push_thread_default(own_context);
 	ok = axis_fault_guard_call(call->func, call->data, &call->fault);
+	g_main_context_pop_thread_default(own_context);
 	axis_fault_guard_set_note(NULL);
 	axis_fault_guard_set_code(NULL, 0);
 	if (!ok) {
@@ -223,10 +283,13 @@ run_call(Call *call)
 		if (sigismember(&after, fatal_signals[i]) != sigismember(&before, fatal_signals[i]))
 			call->handlers++;
 	}
-	/* Ignored, Axis could not be stopped, or learned of no child's end. */
+	/* Changed, Axis could not be stopped in order, would end on a closed
+	 * pipe, or would learn of no child's end. */
 	for (i = 0; i < (gint)G_N_ELEMENTS(kept_signals); i++) {
-		if (sigaction(kept_signals[i], NULL, &now) != 0 || (now.sa_flags & SA_SIGINFO) != 0 || now.sa_handler != SIG_IGN ||
-		    ((kept[i].sa_flags & SA_SIGINFO) == 0 && kept[i].sa_handler == SIG_IGN))
+		if (sigaction(kept_signals[i], NULL, &now) != 0 || same_action(&now, &kept[i]))
+			continue;
+		/* (A handler where there was none: GLib's own, likely.) */
+		if (kept_signals[i] == SIGCHLD && !has_handler(&kept[i]) && has_handler(&now))
 			continue;
 		(void)sigaction(kept_signals[i], &kept[i], NULL);
 		if (ok)
@@ -247,15 +310,20 @@ run_call(Call *call)
 		if (alone)
 			call->handlers++;
 	}
+	g_atomic_int_set(&call->slot, -1);
 	axis_plugin_journal_leave(slot);
 	g_mutex_lock(&call->lock);
 	call->returned = ok;
 	call->state = CALL_ENDED;
 	was_abandoned = call->abandoned;
-	if (was_abandoned)
+	if (was_abandoned) {
 		lost_running--;
-	if (!ok)
+		count_lost(call->id, -1);
+	}
+	if (!ok) {
 		lost_faulted++;
+		count_lost(call->id, 1);
+	}
 	g_cond_broadcast(&call->changed);
 	g_mutex_unlock(&call->lock);
 	g_mutex_unlock(&pool_lock);
@@ -301,7 +369,7 @@ give(Call *call)
 	GThread *thread;
 
 	g_mutex_lock(&pool_lock);
-	if (lost_faulted + lost_running >= max_lost) {
+	if (lost_faulted + lost_running >= max_lost || lost_of(call->id) >= max_lost_each) {
 		g_mutex_unlock(&pool_lock);
 		return FALSE;
 	}
@@ -389,6 +457,7 @@ axis_plugin_thread_call_watched(
 	if (fault != NULL)
 		memset(fault, 0, sizeof(*fault));
 	call->refs = 1;
+	call->slot = -1;
 	call->func = func;
 	call->data = data;
 	call->free_data = free_data;
@@ -430,7 +499,9 @@ axis_plugin_thread_call_watched(
 			call->abandoned = TRUE;
 			if (watch != NULL)
 				g_atomic_int_set(&watch->abandoned, 1);
+			axis_plugin_journal_abandon(g_atomic_int_get(&call->slot));
 			lost_running++;
+			count_lost(call->id, 1);
 			status = AXIS_PLUGIN_CALL_TIMEOUT;
 		}
 		g_mutex_unlock(&pool_lock);
@@ -473,6 +544,29 @@ axis_plugin_thread_get_lost(guint *running)
 		*running = lost_running;
 	g_mutex_unlock(&pool_lock);
 	return lost;
+}
+
+guint
+axis_plugin_thread_get_lost_of(const gchar *id)
+{
+	guint lost;
+
+	g_mutex_lock(&pool_lock);
+	lost = lost_of(id);
+	g_mutex_unlock(&pool_lock);
+	return lost;
+}
+
+guint
+axis_plugin_thread_get_max_lost_each(void)
+{
+	return max_lost_each;
+}
+
+void
+axis_plugin_thread_set_max_lost_each(guint max)
+{
+	max_lost_each = max;
 }
 
 guint

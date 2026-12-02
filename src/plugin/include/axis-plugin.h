@@ -12,6 +12,11 @@
  *   - What it is given is valid until it returns, and not to be freed.
  *   - It has a deadline.  One that passes it, or faults, is disabled.
  *   - A thread it starts itself is not guarded: a fault there ends Axis.
+ *   - Nothing of it may run on Axis's main loop: not g_idle_add(),
+ *     g_timeout_add() or g_child_watch_add(), which always use it.  GIO's
+ *     asynchronous calls attach to a context of the call's thread that
+ *     nobody runs, so they never finish: use the synchronous ones, or
+ *     host->http().
  */
 
 #ifndef AXIS_PLUGIN_H
@@ -179,6 +184,14 @@ struct _AxisPluginHost
 	void         (*answer_delay)    (AxisPluginAnswer *answer, guint seconds);
 	/* For page.block: "text", "fact" (a, b), "link" (a: words, b: a path of Axis). */
 	void         (*answer_block)    (AxisPluginAnswer *answer, const gchar *kind, const gchar *a, const gchar *b);
+
+	/* Added after the first version: check with AXIS_PLUGIN_HOST_HAS(). */
+
+	/* Why activate() or event() returns %FALSE, copied: the way to give a
+	 * reason that is made at run time.  (The reason argument of those also
+	 * works, and Axis frees it with g_free(): it must come from g_malloc() or
+	 * g_strdup(), or be left NULL.) */
+	void         (*reason)          (const AxisPluginHost *host, const gchar *text);
 };
 
 typedef struct

@@ -657,6 +657,7 @@ axis_plugin_invocation_free(gpointer data)
 	g_free(self->name);
 	g_free(self->event_id);
 	g_free(self->reason);
+	g_free(self->said);
 	axis_plugin_call_watch_unref(self->watch);
 	g_free(self);
 }
@@ -669,6 +670,15 @@ axis_plugin_mark_cut(void)
 {
 	if (running_here != NULL)
 		running_here->cut = TRUE;
+}
+
+void
+axis_plugin_set_reason(const gchar *text)
+{
+	if (running_here == NULL)
+		return;
+	g_free(running_here->said);
+	running_here->said = axis_plugin_clean(text, AXIS_PLUGIN_MAX_REASON, FALSE);
 }
 
 void
@@ -750,16 +760,24 @@ invoke_body(gpointer data)
 	}
 	running_here = NULL;
 	/* Its reason is read here, in this very function, while a bad one is
-	 * still its own fault. */
+	 * still its own fault: the guard is told, as no frame of the plugin's
+	 * is on the stack now (axis_fault_guard_set_copying()). */
 	if (reason != NULL) {
 		copy = g_malloc0(2001);
+		axis_fault_guard_set_copying(TRUE);
 		for (n = 0; n < 2000 && ((volatile gchar *)reason)[n] != '\0'; n++)
 			copy[n] = reason[n];
+		axis_fault_guard_set_copying(FALSE);
 		g_free(reason);
 		axis_fault_guard_host_enter();
 		self->reason = axis_plugin_clean(copy, AXIS_PLUGIN_MAX_REASON, FALSE);
 		g_free(copy);
 		axis_fault_guard_host_leave();
+	}
+	/* What it gave through host->reason() goes before. */
+	if (self->said != NULL) {
+		g_free(self->reason);
+		self->reason = g_steal_pointer(&self->said);
 	}
 }
 
@@ -853,6 +871,9 @@ axis_plugin_invoke(
 		 * cannot be set up here. */
 		*problem = axis_fault_guard_get_problem() != NULL ?
 			g_strdup_printf("Plugins cannot run on this machine: %s.", axis_fault_guard_get_problem()) :
+			axis_plugin_thread_get_lost_of(plugin->id) >= axis_plugin_thread_get_max_lost_each() ?
+			g_strdup_printf("Calls of this plugin that faulted or hung hold %u of Axis's threads; it rests until "
+				"Axis is restarted.", axis_plugin_thread_get_lost_of(plugin->id)) :
 			g_strdup("Too many calls of plugins faulted or hung; plugins rest until Axis is restarted.");
 		return NULL;
 	}
@@ -2030,6 +2051,15 @@ read_journal(
 			store_or_warn(plugin);
 			continue;
 		}
+		if (entry->host && !entry->fatal) {
+			/* Axis's own code faulted in a call of it: Axis's crash, which
+			 * its report shows; not the plugin's. */
+			g_warning("plugin %s: Axis ended by a fault of its own code during a call of this plugin; the plugin is not "
+				"blamed (see the crash report)", plugin->id);
+			continue;
+		}
+		if (entry->abandoned && !entry->fatal)
+			continue;
 		plugin->unclean++;
 		if (!entry->fatal && plugin->unclean < AXIS_PLUGIN_MAX_UNCLEAN) {
 			g_message("plugin %s: its code ran when Axis last ended, %d time%s in a row", plugin->id, plugin->unclean,
@@ -2095,8 +2125,11 @@ axis_plugin_manager_new(
 
 	g_return_val_if_fail(g_atomic_pointer_get(&axis_plugin_current) == NULL, NULL);
 
-	if (!axis_fault_guard_init()) {
-		g_set_error_literal(error, AXIS_ERROR, AXIS_ERROR_CONFIG, "the fault guard could not be installed");
+	/* Safe mode loads no plugin's code: nothing to guard, and no handler is
+	 * added. */
+	if (!config->safe && !axis_fault_guard_init()) {
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG, "the fault guard could not be installed: %s",
+			axis_fault_guard_get_problem() != NULL ? axis_fault_guard_get_problem() : "a signal handler was refused");
 		return NULL;
 	}
 	self = g_new0(AxisPluginManager, 1);
@@ -2348,6 +2381,7 @@ view_of(Plugin *plugin)
 	view->approved = g_strdup(plugin->approved);
 	view->approved_by = g_strdup(plugin->approved_by);
 	view->fault = g_strdup(plugin->fault);
+	view->lost_threads = axis_plugin_thread_get_lost_of(plugin->id);
 	view->events = plugin->events != NULL ? g_strdupv(plugin->events) : g_new0(gchar *, 1);
 	view->hooks = plugin->hooks != NULL ? g_strdupv(plugin->hooks) : g_new0(gchar *, 1);
 	view->provides = plugin->providers != NULL && plugin->providers->len > 0;

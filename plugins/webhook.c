@@ -10,6 +10,22 @@
 
 #include "axis-plugin.h"
 
+/* Why it cannot go on, for Axis to show (host->reason() copies it). */
+static void G_GNUC_PRINTF(2, 3)
+say(
+	const AxisPluginHost *host,
+	const gchar          *format,
+	...
+){
+	g_autofree gchar *text = NULL;
+	va_list args;
+
+	va_start(args, format);
+	text = g_strdup_vprintf(format, args);
+	va_end(args);
+	host->reason(host, text);
+}
+
 static gboolean
 has_line(
 	const gchar *list,
@@ -153,7 +169,7 @@ activate(
 	gboolean ok = g_str_has_prefix(url, "https://") || g_str_has_prefix(url, "http://") || *url == '\0';
 
 	if (!ok)
-		*reason = g_strdup("The address must begin with https:// or http://.");
+		host->reason(host, "The address must begin with https:// or http://.");
 	return ok;
 }
 
@@ -172,7 +188,7 @@ event(
 
 	if (*url == '\0') {
 		if (call->test)
-			*reason = g_strdup("No address is set.");
+			host->reason(host, "No address is set.");
 	} else if (call->test || has_line(events, call->name)) {
 		g_autofree gchar *body = body_for(host, call, kind);
 		g_autofree gchar *problem = NULL;
@@ -192,9 +208,9 @@ event(
 		status = host->http(host, &request, NULL, &problem);
 		ok = status >= 200 && status < 300;
 		if (problem != NULL)
-			*reason = g_steal_pointer(&problem);
+			host->reason(host, problem);
 		else
-			*reason = g_strdup_printf("The server answered %u.", status);
+			say(host, "The server answered %u.", status);
 		/* It will not take it later either: not worth an hour of trying. */
 		if (!ok && (status == 400 || status == 401 || status == 403 || status == 404 || status == 410))
 			ok = !call->test;

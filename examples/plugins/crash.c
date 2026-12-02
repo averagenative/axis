@@ -28,7 +28,7 @@ event(
 	else if (strcmp(how, "Endless") == 0)
 		for (;;)
 			sleep(1);
-	*reason = g_strdup("it was told to fail");
+	host->reason(host, "it was told to fail");
 	return FALSE;
 }
 

@@ -1066,6 +1066,23 @@ test_database_loop(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "*data_get was refused*"), ==, 1);
 }
 
+/* What a plugin attaches to its thread's default context never runs on
+ * Axis's main loop. */
+static void
+test_own_context(Fixture *fx, gconstpointer data)
+{
+	guint i;
+
+	start_with(fx, ID);
+	axis_test_plugins_set(fx, ID, "do", "async-source");
+	g_assert_cmpint(purge(), ==, AXIS_PLUGIN_GUARD_PASS);
+	for (i = 0; i < 50; i++) {
+		(void)g_main_context_iteration(NULL, FALSE);
+		g_usleep(2000);
+	}
+	g_assert_cmpint(axis_test_plugins_state(fx, ID), ==, AXIS_PLUGIN_ACTIVE);
+}
+
 /* A call that was given up acts no more: what it asks of Axis afterwards is
  * refused, and said once. */
 static void
@@ -1952,6 +1969,7 @@ main(
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/old-version", Fixture, NULL, test_old_version);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/database-loop", Fixture, NULL, test_database_loop);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/abandoned-acts-not", Fixture, NULL, test_abandoned_acts_not);
+	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/own-context", Fixture, NULL, test_own_context);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/other-epoch", Fixture, NULL, test_other_epoch);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/database-stall", Fixture, NULL, test_database_stall);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/nulls", Fixture, NULL, test_nulls);

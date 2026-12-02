@@ -102,6 +102,7 @@ typedef struct
 	gchar            *approved;   /* of the one approved */
 	gchar            *approved_by;
 	gchar            *fault;      /* the last one */
+	guint             lost_threads; /* Axis's threads its calls that faulted or hung still hold */
 	gchar           **events;
 	gchar           **hooks;
 	gchar           **scripts;    /* that a script setting may name */

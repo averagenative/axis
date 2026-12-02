@@ -11,6 +11,22 @@
  * (a+)+$ would otherwise never end. */
 #define MATCH_LIMIT "(*LIMIT_MATCH=20000)"
 
+/* Why it cannot go on, for Axis to show (host->reason() copies it). */
+static void G_GNUC_PRINTF(2, 3)
+say(
+	const AxisPluginHost *host,
+	const gchar          *format,
+	...
+){
+	g_autofree gchar *text = NULL;
+	va_list args;
+
+	va_start(args, format);
+	text = g_strdup_vprintf(format, args);
+	va_end(args);
+	host->reason(host, text);
+}
+
 static gboolean
 matches(
 	const gchar *pattern,
@@ -58,17 +74,19 @@ activate(
 		g_autofree gchar *list = host->setting(host, keys[k]);
 		g_auto(GStrv) lines = g_strsplit(list, "\n", -1);
 
-		for (i = 0; lines[i] != NULL && *reason == NULL; i++) {
+		for (i = 0; lines[i] != NULL; i++) {
 			g_autoptr(GError) error = NULL;
 			g_autoptr(GRegex) regex = NULL;
 
 			g_strstrip(lines[i]);
 			regex = g_regex_new(lines[i], G_REGEX_CASELESS, 0, &error);
-			if (regex == NULL)
-				*reason = g_strdup_printf("\"%s\", line %u, is not a pattern: %s", keys[k], i + 1, error->message);
+			if (regex == NULL) {
+				say(host, "\"%s\", line %u, is not a pattern: %s", keys[k], i + 1, error->message);
+				return FALSE;
+			}
 		}
 	}
-	return *reason == NULL;
+	return TRUE;
 }
 
 static AxisPluginVerdict

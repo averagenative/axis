@@ -22,6 +22,9 @@ G_BEGIN_DECLS
 /* Faulted and abandoned threads the process may have before every further
  * call is refused. */
 #define AXIS_PLUGIN_MAX_LOST 32
+/* Of them, what one plugin's calls may hold: past it that plugin's calls are
+ * refused, and the others' are not. */
+#define AXIS_PLUGIN_MAX_LOST_EACH 12
 
 /* How long the probe of the C library's locks may take after a fault. */
 #define AXIS_PLUGIN_PROBE_MS 5000
@@ -151,6 +154,19 @@ axis_plugin_thread_end_process(const gchar *id);
 /* How many may be lost. */
 guint
 axis_plugin_thread_get_max_lost(void);
+
+/* The threads lost to one plugin's calls (faulted, or abandoned and still
+ * running).  Past AXIS_PLUGIN_MAX_LOST_EACH, that plugin's calls are refused
+ * and the others' are not. */
+guint
+axis_plugin_thread_get_lost_of(const gchar *id);
+
+guint
+axis_plugin_thread_get_max_lost_each(void);
+
+/* For tests: another limit than AXIS_PLUGIN_MAX_LOST_EACH. */
+void
+axis_plugin_thread_set_max_lost_each(guint max);
 
 /* For tests: another limit than AXIS_PLUGIN_MAX_LOST. */
 void

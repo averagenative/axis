@@ -42,11 +42,15 @@ activate(
 	g_autofree gchar *to = host->setting(host, "to");
 	g_autoptr(GTimeZone) zone = zone_of(host);
 
-	if (minutes_of(from) < 0 || minutes_of(to) < 0)
-		*reason = g_strdup("A time is written as 22:30.");
-	else if (zone == NULL)
-		*reason = g_strdup("The time zone is not one this system knows. Write it as Europe/London.");
-	return *reason == NULL;
+	if (minutes_of(from) < 0 || minutes_of(to) < 0) {
+		host->reason(host, "A time is written as 22:30.");
+		return FALSE;
+	}
+	if (zone == NULL) {
+		host->reason(host, "The time zone is not one this system knows. Write it as Europe/London.");
+		return FALSE;
+	}
+	return TRUE;
 }
 
 /* Seconds until the quiet hours end, 0 outside them.  @now is injected for

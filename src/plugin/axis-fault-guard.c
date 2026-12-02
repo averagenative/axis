@@ -63,6 +63,9 @@ static __thread guintptr code_end;
 static __thread guintptr call_func;
 static __thread gboolean call_is_code; /* (a test's: the function is a part of the code) */
 static __thread volatile sig_atomic_t walking;
+/* Axis's caller copies what the plugin returned (its reason): no frame of the
+ * plugin's is on the stack, and a bad pointer is still the plugin's fault. */
+static __thread volatile sig_atomic_t copying;
 
 /* Where a plugin's NULL or wild string is usually read: functions of the C
  * library that take no lock and call nothing.  By their first address, which
@@ -199,8 +202,10 @@ walk_frame(
 	}
 	/* The frame before this one was the function that was called: this is
 	 * the guard's own, which called it. */
+	/* And a frame of the plugin's was among them: a fault in that function
+	 * itself, on memory of Axis's, is not the plugin's. */
 	if (walk->out) {
-		walk->safe = ip < code_start || ip >= code_end || call_is_code;
+		walk->safe = (walk->plugin || copying) && (ip < code_start || ip >= code_end || call_is_code);
 		return _URC_END_OF_STACK;
 	}
 	if (!before)
@@ -209,6 +214,8 @@ walk_frame(
 	if (start == call_func && call_func != 0) {
 		walk->out = TRUE;
 		walk->below = TRUE;
+		/* (A test's: the function called is itself the code.) */
+		walk->plugin = walk->plugin || call_is_code;
 	} else if (ip >= code_start && ip < code_end) {
 		walk->plugin = TRUE;
 		walk->below = TRUE;
@@ -355,12 +362,18 @@ on_signal(
 	}
 	put_back(context, &saved);
 	/* Not a forked child's fault: the mapping is shared with it. */
+	/* In a host function it is Axis's own code that faulted (2), and the
+	 * crash report says so; not the plugin's (1). */
 	if (armed && own && fatal_note != NULL && armed_pid == getpid())
-		*fatal_note = 1;
+		*fatal_note = host_depth > 0 ? 2 : 1;
 	/* The report that follows may fault itself, on a stack that is damaged:
-	 * that must not be taken for the call's, and land there. */
-	armed = 0;
-	fatal_note = NULL;
+	 * that must not be taken for the call's, and land there.  Not in a child
+	 * of vfork(), which shares this thread's memory with its parent: the
+	 * parent's call is still armed. */
+	if (armed_pid == getpid()) {
+		armed = 0;
+		fatal_note = NULL;
+	}
 	pass_on(signo, info, context);
 }
 
@@ -584,6 +597,7 @@ axis_fault_guard_call(
 	if (!g_atomic_int_get(&installed) || armed)
 		return FALSE;
 	thread_init();
+	copying = 0;
 	if (stack_high == 0) {
 		pthread_attr_t attr;
 		void *low = NULL;
@@ -752,6 +766,12 @@ axis_fault_guard_host_leave(void)
 {
 	if (host_depth > 0)
 		host_depth--;
+}
+
+void
+axis_fault_guard_set_copying(gboolean yes)
+{
+	copying = yes ? 1 : 0;
 }
 
 const gchar *

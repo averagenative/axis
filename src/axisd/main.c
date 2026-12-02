@@ -2551,18 +2551,17 @@ main(int argc, char **argv)
 
 	status = run(config, data, &error);
 	axis_outbound_watch_stop();
-	if (status != 0) {
+	if (status != 0)
 		g_critical("%s", error->message);
-		return status;
-	}
-
-	g_info("stopped");
-	/* Not by way of exit(): the destructors of the plugins' objects would run
-	 * in this thread, unguarded and for as long as they like. */
+	else
+		g_info("stopped");
+	/* Not by way of exit(), whatever the status: the destructors of the
+	 * plugins' objects would run in this thread, unguarded and for as long as
+	 * they like, while calls that were given up may still run. */
 	if (axis_plugin_any_loaded()) {
 		(void)fflush(stdout);
 		(void)fflush(stderr);
-		_exit(0);
+		_exit(status);
 	}
-	return 0;
+	return status;
 }

@@ -2,12 +2,13 @@
  * axis-plugin-host.c - what a plugin can ask of Axis
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * Each function has three parts.  What the plugin gave is copied first, while
- * a bad pointer is still the plugin's fault and unwound.  Then, between
- * host_enter and host_leave, Axis works on the copies alone; a fault there is
- * Axis's and ends the process.  What goes back is written last, again as the
- * plugin's own.  The copies of a call that faults in its first part are lost,
- * which is what a fault costs.
+ * Each function has three parts.  What the plugin gave is copied first; then,
+ * between host_enter and host_leave, Axis works on the copies alone; what goes
+ * back is written last.  A fault in any of them ends the process: the copy is
+ * made in GLib's frames (g_strdup()) or this file's, and the walk unwinds only
+ * through the plugin's own (axis-fault-guard.c), so a bad pointer given to a
+ * host function is not recovered.  A fault between host_enter and host_leave
+ * is recorded as Axis's own, not the plugin's (axis-plugin-journal.h).
  */
 
 #ifndef _GNU_SOURCE
@@ -111,6 +112,20 @@ host_log(
 		else
 			g_debug("plugin %s: %s", plugin_of(host)->id, clean);
 	}
+	LEAVE;
+}
+
+static void
+host_reason(
+	const AxisPluginHost *host,
+	const gchar          *text
+){
+	g_autofree gchar *copy = g_strndup(text, 4000);
+
+	if (copy == NULL || host == NULL)
+		return;
+	ENTER;
+	axis_plugin_set_reason(copy);
 	LEAVE;
 }
 
@@ -1020,4 +1035,5 @@ axis_plugin_host_fill(AxisPluginHost *host)
 	host->answer_row = answer_row;
 	host->answer_delay = answer_delay;
 	host->answer_block = answer_block;
+	host->reason = host_reason;
 }

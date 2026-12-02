@@ -24,6 +24,8 @@ typedef struct
 	gchar    id[AXIS_PLUGIN_JOURNAL_ID];
 	gboolean fatal; /* its fault ended the process */
 	gboolean owed;  /* a quarantine that could not be stored */
+	gboolean host;  /* a fault in Axis's own code, during one of its calls, ended the process */
+	gboolean abandoned; /* each of its calls that ran had been given up: they say nothing */
 } AxisPluginJournalEntry;
 
 /**
@@ -69,7 +71,13 @@ axis_plugin_journal_enter(const gchar *id);
 void
 axis_plugin_journal_leave(gint slot);
 
-/* What the signal handler sets to 1; %NULL for slot -1. */
+/* Axis stopped waiting for the call: if the process ends while it still
+ * runs, that is not counted against the plugin. */
+void
+axis_plugin_journal_abandon(gint slot);
+
+/* What the signal handler sets to 1 (the plugin's fault) or 2 (a fault in
+ * Axis's own code, in a host function); %NULL for slot -1. */
 volatile guint8 *
 axis_plugin_journal_note(gint slot);
 

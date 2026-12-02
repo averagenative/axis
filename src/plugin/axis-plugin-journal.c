@@ -25,7 +25,8 @@ typedef struct
 	volatile guint8 fatal;
 	gchar           id[AXIS_PLUGIN_JOURNAL_ID];
 	guint8          owed; /* not a call: a quarantine that could not be stored */
-	guint8          pad[10];
+	guint8          abandoned; /* Axis stopped waiting for it: it says nothing of the end */
+	guint8          pad[9];
 } Slot;
 
 typedef struct
@@ -67,8 +68,10 @@ read_left(GArray *left)
 			AxisPluginJournalEntry *there = &g_array_index(left, AxisPluginJournalEntry, k);
 
 			if (strcmp(there->id, slot->id) == 0) {
-				there->fatal = there->fatal || slot->fatal != 0;
+				there->fatal = there->fatal || slot->fatal == 1;
+				there->host = there->host || slot->fatal == 2;
 				there->owed = there->owed || slot->owed != 0;
+				there->abandoned = there->abandoned && slot->abandoned != 0 && slot->fatal == 0;
 				break;
 			}
 		}
@@ -76,8 +79,10 @@ read_left(GArray *left)
 			continue;
 		memset(&entry, 0, sizeof(entry));
 		g_strlcpy(entry.id, slot->id, sizeof(entry.id));
-		entry.fatal = slot->fatal != 0;
+		entry.fatal = slot->fatal == 1;
+		entry.host = slot->fatal == 2;
 		entry.owed = slot->owed != 0;
+		entry.abandoned = slot->abandoned != 0 && slot->fatal == 0;
 		g_array_append_val(left, entry);
 	}
 }
@@ -211,6 +216,7 @@ axis_plugin_journal_enter(const gchar *id)
 			continue;
 		slot->fatal = 0;
 		slot->owed = 0;
+		slot->abandoned = 0;
 		g_strlcpy(slot->id, id, sizeof(slot->id));
 		return generation * AXIS_PLUGIN_JOURNAL_SLOTS + i;
 	}
@@ -225,7 +231,16 @@ axis_plugin_journal_leave(gint slot)
 	slot %= AXIS_PLUGIN_JOURNAL_SLOTS;
 	memset(journal->slots[slot].id, 0, sizeof(journal->slots[slot].id));
 	journal->slots[slot].fatal = 0;
+	journal->slots[slot].abandoned = 0;
 	g_atomic_int_set(&journal->slots[slot].used, 0);
+}
+
+void
+axis_plugin_journal_abandon(gint slot)
+{
+	if (journal == NULL || slot < 0 || slot / AXIS_PLUGIN_JOURNAL_SLOTS != generation)
+		return;
+	journal->slots[slot % AXIS_PLUGIN_JOURNAL_SLOTS].abandoned = 1;
 }
 
 volatile guint8 *

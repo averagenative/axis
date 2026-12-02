@@ -9,6 +9,7 @@
 
 #include <dlfcn.h>
 #include <signal.h>
+#include <string.h>
 #include <stdio.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -275,12 +276,37 @@ test_cap(void)
 	guint i;
 
 	g_atomic_int_set(&let_go, 0);
+	axis_plugin_thread_set_max_lost_each(G_MAXUINT);
 	for (i = lost; i < AXIS_PLUGIN_MAX_LOST; i++)
 		g_assert_cmpint(call(body_wait, 5, NULL), ==, AXIS_PLUGIN_CALL_TIMEOUT);
 	g_assert_cmpint(call(body_ok, 10000, NULL), ==, AXIS_PLUGIN_CALL_REFUSED);
 	g_atomic_int_set(&let_go, 1);
 	wait_lost(lost);
+	axis_plugin_thread_set_max_lost_each(AXIS_PLUGIN_MAX_LOST_EACH);
 	g_assert_cmpint(call(body_ok, 10000, NULL), ==, AXIS_PLUGIN_CALL_OK);
+}
+
+/* One plugin that hangs uses up its own share, and not the others'. */
+static void
+test_cap_each(void)
+{
+	guint lost = axis_plugin_thread_get_lost(NULL);
+	guint i;
+
+	g_atomic_int_set(&let_go, 0);
+	for (i = 0; i < AXIS_PLUGIN_MAX_LOST_EACH; i++) {
+		Data *data = data_new();
+
+		g_assert_cmpint(axis_plugin_thread_call("greedy", body_wait, data, data_free, code, code_length, 5, NULL, NULL),
+			==, AXIS_PLUGIN_CALL_TIMEOUT);
+	}
+	g_assert_cmpuint(axis_plugin_thread_get_lost_of("greedy"), ==, AXIS_PLUGIN_MAX_LOST_EACH);
+	g_assert_cmpint(axis_plugin_thread_call("greedy", body_ok, data_new(), data_free, code, code_length, 10000, NULL,
+		NULL), ==, AXIS_PLUGIN_CALL_REFUSED);
+	g_assert_cmpint(call(body_ok, 10000, NULL), ==, AXIS_PLUGIN_CALL_OK);
+	g_atomic_int_set(&let_go, 1);
+	wait_lost(lost);
+	g_assert_cmpuint(axis_plugin_thread_get_lost_of("greedy"), ==, 0);
 }
 
 static void
@@ -421,6 +447,43 @@ test_ignored(void)
 	g_assert_true(now.sa_handler != SIG_IGN);
 }
 
+static void
+on_term(int signo)
+{
+}
+
+static void PLAIN
+body_own_handlers(gpointer d)
+{
+	struct sigaction mine;
+
+	memset(&mine, 0, sizeof(mine));
+	mine.sa_handler = on_term;
+	(void)sigaction(SIGTERM, &mine, NULL);
+	(void)signal(SIGPIPE, SIG_DFL);
+	(void)signal(SIGHUP, on_term);
+}
+
+/* Handlers of its own, or Axis's taken away: put back, and it is told. */
+static void
+test_own_handlers(void)
+{
+	struct sigaction term_before;
+	struct sigaction pipe_before;
+	struct sigaction now;
+
+	(void)signal(SIGPIPE, SIG_IGN);
+	g_assert_cmpint(sigaction(SIGTERM, NULL, &term_before), ==, 0);
+	g_assert_cmpint(sigaction(SIGPIPE, NULL, &pipe_before), ==, 0);
+	g_assert_cmpint(call(body_own_handlers, 10000, NULL), ==, AXIS_PLUGIN_CALL_HANDLERS);
+	g_assert_cmpint(sigaction(SIGTERM, NULL, &now), ==, 0);
+	g_assert_true(now.sa_handler == term_before.sa_handler);
+	g_assert_cmpint(sigaction(SIGPIPE, NULL, &now), ==, 0);
+	g_assert_true(now.sa_handler == SIG_IGN);
+	g_assert_cmpint(sigaction(SIGHUP, NULL, &now), ==, 0);
+	g_assert_true(now.sa_handler != on_term);
+}
+
 static gint forked;
 
 static void
@@ -543,8 +606,10 @@ main(
 	g_test_add_func("/plugin-thread/mask", test_mask);
 	g_test_add_func("/plugin-thread/handlers-other", test_handlers_other);
 	g_test_add_func("/plugin-thread/ignored", test_ignored);
+	g_test_add_func("/plugin-thread/own-handlers", test_own_handlers);
 	g_test_add_func("/plugin-thread/fork-returns", test_fork_returns);
 	g_test_add_func("/plugin-thread/cap", test_cap);
+	g_test_add_func("/plugin-thread/cap-each", test_cap_each);
 	g_test_add_func("/plugin-thread/object/stream-held", test_object_stream_held);
 	g_test_add_func("/plugin-thread/object/plain", test_object_plain);
 	g_test_add_func("/plugin-thread/object/stream-other", test_object_stream_other);

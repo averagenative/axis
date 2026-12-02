@@ -159,6 +159,7 @@ typedef struct
 	gboolean               cut;     /* a script of it was ended by a stop */
 	AxisPluginCallWatch   *watch;   /* the caller's too: its time in the database, abandoned */
 	gboolean               refused; /* a host function refused it once, and said so */
+	gchar                 *said;    /* host->reason(): its reason, copied and cleaned */
 	gchar                 *reason;  /* the plugin's own, copied */
 } Invocation;
 
@@ -240,6 +241,10 @@ axis_plugin_mark_cut(void);
  * database begin and end (their time is the database's, up to a point). */
 void
 axis_plugin_database_begin(void);
+
+/* On a plugin thread, in host->reason(): the call's reason. */
+void
+axis_plugin_set_reason(const gchar *text);
 
 void
 axis_plugin_database_end(void);
