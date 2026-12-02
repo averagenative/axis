@@ -15,4 +15,5 @@
 - [x] 6.1.2 The gates (`make check`, `make fuzz`, `make check-container`, `make check-examples`, `make check-release`): see design.md, "What was run"
 - [x] 6.2 Security review by automated reviewers (design.md)
 - [x] 6.3 The findings that were open or had no test; what has none still, and what is left as it is on purpose, is in design.md
-- [ ] 6.4 A review of the fixes by somebody who did not write them
+- [x] 6.4 A second review by automated reviewers for the owner, and its fixes (design.md, "Second review")
+- [ ] 6.5 A review of the fixes by somebody who did not write them, a person among them

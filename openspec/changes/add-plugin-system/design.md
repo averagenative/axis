@@ -75,5 +75,32 @@ Not changed, on purpose:
 - A plugin that was switched on and never loaded guards nothing (the guide says so).
 - `.incbin` in a source is not refused: it is in what was approved, and what it names may change.
 - A trigger is cancelled with its statement when the database's own timeout cancels that.
-- A script can read what Axis's user can, its environment included (the guide says so now).
+- A script that an administrator set unconfined can read what Axis's user can, its environment included (the guide says so). A confined one cannot (the second review).
 - A plugin that closes Axis's descriptors stops it serving: no promise covers it.
+
+## Second review, and the move onto main
+
+On 2026-12-01, at 9a9294d, three more automated reviewers, working for the owner and not seeing each other's work, read the branch against main at c06f675: the guard and the threads (with a stand-in daemon and a plugin built as Axis builds them), trust, loading and the pages (read only), and the database, the hooks in Axis's code and the merge (with main's migrations and timings on made-up data). No person has read it. They found one blocker (main's helper sandbox confined what plugins start, so that scripts had no network and sources did not compile), five high (a plugin's yes approved requests; a statement over many rows became quadratic once one plugin listened; Webhook notifier and Run scripts subscribed to every event, and subscriptions lived through migrations; a plugin that loops on the database was never taken out of service; a call that was given up kept acting), and many lesser things. Their recommendation was to drop the recovery of faults inside the daemon; the owner of this branch chose to keep it and harden it.
+
+The branch was squashed onto main (c06f675) and the two migrations folded into one, 0101. What they found is fixed but for what is listed here:
+
+- The guard's recovery is wider (calls through NULL and wild function pointers, the checked string functions, recursion bounded by the stack) and still narrow: a bad pointer given to GLib or to the host's functions, `abort()`, a damaged heap, a plugin's own threads end the daemon. It runs only where `_dl_find_object()` is (glibc 2.35 and later), on x86-64 and aarch64; aarch64 was never run.
+- That a thread's default main context is popped after a call has no test that can see it.
+- A plugin's search request (refused for a title that is not due) and a kept original that no longer keeps its conversion's trial have no test of their own.
+- Process-wide state a call changes (locale, environment, working directory, umask, limits) is not put back.
+- A thread a hung call holds is never given back (twelve a plugin, 32 in all).
+- crispy stays: it is compiled with Axis's warnings, for its compiler interface, its cache and a hash.
+- The DVD assembly that main added is told by the events of its import; it has none of its own.
+
+### What was run after it
+
+On the same machine and container as above, at fe29405 (5baf6be adds two tests and no code):
+
+- `make check` (AddressSanitizer and UndefinedBehaviorSanitizer): 172 of 174 programs passed; `test-db-scale` and `test-disc` failed. The release build's tests: 172 of 174; `test-db-scale` and `test-web-arr` failed. `test-db-scale` and `test-web-arr` fail on main too, as before. `test-disc` is main's: under AddressSanitizer it copies one byte past its own buffer (tests/test-disc.c:429), a file this change does not touch.
+- `make fuzz`: 68 targets, nothing found. `make check-release`: passed.
+- Every test program of the plugins, with the helper programs' sandbox enforced where the machine has its layers (this one has Landlock and seccomp): passed.
+- 34 changes that undo one fix of the second review each, made one at a time in the release build: 31 made a test fail at first; tests were added for two, and they fail now. The one left is that the main context is popped.
+- A statement that changes 50,000 films with one plugin listening: 1.5 s (106 s before), in a test now; removing a library folder of 20,000 films: 0.7 s (18 s before), by hand.
+- An Axis database at the branch's old numbering (0095 and 0096 of the plugins) was moved to main's 0095 to 0100 and this 0101 by hand, on a copy, and kept what plugins had stored.
+
+Not run again after the second review: ThreadSanitizer, `make check-examples`, the suite with a plugin listening for every event.
