@@ -1443,6 +1443,23 @@ test_nav_system_groups(Fixture *fx, gconstpointer data)
 		g_assert_cmpstr(health, ==, "/admin/database");
 	}
 	assert_contains(reply.body, "aria-label=\"Sources pages\"");
+	/* What the phone's strip is drawn from, as in Media: the rows are one
+	 * element after the top bar, the groups before the open group's pages. */
+	{
+		const gchar *rows = strstr(reply.body, "<div id=\"nav-rows\">");
+		const gchar *sections = strstr(reply.body, "class=\"page-nav section-nav\"");
+		const gchar *pages = strstr(reply.body, "class=\"page-nav type-nav\"");
+		const gchar *main_start = strstr(reply.body, "<main");
+
+		g_assert_nonnull(rows);
+		g_assert_nonnull(sections);
+		g_assert_nonnull(pages);
+		g_assert_nonnull(main_start);
+		g_assert_true(rows < sections);
+		g_assert_true(sections < pages);
+		g_assert_true(pages < main_start);
+		g_assert_cmpuint(count_of(reply.body, "class=\"page-nav "), ==, 2);
+	}
 	reply_clear(&reply);
 
 	for (i = 0; i < G_N_ELEMENTS(opened); i++) {
