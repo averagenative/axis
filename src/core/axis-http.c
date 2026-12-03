@@ -1229,6 +1229,9 @@ request(
 		gboolean download_post = session != NULL && (session->purpose == AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT ||
 			session->purpose == AXIS_HTTP_PURPOSE_PLUGIN) &&
 			strcmp(method, SOUP_METHOD_POST) == 0;
+		/* A PUT is a plugin's alone (a notice sent to Matrix). */
+		if (session != NULL && session->purpose == AXIS_HTTP_PURPOSE_PLUGIN && strcmp(method, SOUP_METHOD_PUT) == 0)
+			download_post = TRUE;
 		gboolean is_pinned = session == NULL && pinned_permitted(pinned, method, path);
 
 		if (!download_post && !is_pinned) {
@@ -1494,6 +1497,23 @@ axis_http_session_post(
 	g_return_val_if_fail(self != NULL && body != NULL, FALSE);
 
 	return request(&self->config, self, SOUP_METHOD_POST, path, content_type, request_body, headers, FALSE,
+		PINNED_NONE, NULL, body, response, error);
+}
+
+gboolean
+axis_http_session_put(
+	AxisHttpSession     *self,
+	const gchar         *path,
+	const gchar         *content_type,
+	GBytes              *request_body,
+	const gchar *const  *headers,
+	GBytes             **body,
+	AxisHttpResponse    *response,
+	GError             **error
+){
+	g_return_val_if_fail(self != NULL && body != NULL, FALSE);
+
+	return request(&self->config, self, SOUP_METHOD_PUT, path, content_type, request_body, headers, FALSE,
 		PINNED_NONE, NULL, body, response, error);
 }
 

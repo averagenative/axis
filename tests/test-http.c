@@ -1125,6 +1125,102 @@ test_post_is_never_followed_on_a_redirect(Fixture *fx, gconstpointer data)
 	axis_test_plex_free(other);
 }
 
+/* ── PUT (plugins) ──────────────────────────────────────────────── */
+
+/* A plugin's PUT reaches the server with its body, its content type and its
+ * header, and is a PUT. */
+static void
+test_put_from_a_plugin_session(Fixture *fx, gconstpointer data)
+{
+	AxisHttpConfig config = download_config_for(fx);
+	g_autoptr(AxisHttpSession) session = axis_http_session_new(&config, AXIS_HTTP_PURPOSE_PLUGIN);
+	g_autoptr(GBytes) payload = text_bytes("{\"body\":\"The Lantern Keepers (2031)\"}");
+	g_autoptr(GBytes) answer = text_bytes("{\"event_id\":\"one\"}");
+	g_autoptr(GBytes) body = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) requests = NULL;
+	g_autofree gchar *type = NULL;
+	g_autofree gchar *key = NULL;
+	AxisHttpResponse response;
+
+	axis_test_plex_route_full(fx->plex, "/send/1", 200, "application/json", answer, NULL);
+	g_assert_true(axis_http_session_put(session, "/send/1", "application/json", payload, NULL, &body, &response,
+		&error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(response.status, ==, 200);
+	g_assert_true(response.sent);
+	axis_http_response_clear(&response);
+	g_assert_cmpmem(g_bytes_get_data(body, NULL), g_bytes_get_size(body), "{\"event_id\":\"one\"}", 18);
+	requests = axis_test_plex_requests(fx->plex);
+	g_assert_cmpuint(requests->len, ==, 1);
+	g_assert_true(g_str_has_prefix(g_ptr_array_index(requests, 0), "PUT /send/1\n"));
+	g_assert_nonnull(strstr(g_ptr_array_index(requests, 0), "\n\n{\"body\":\"The Lantern Keepers (2031)\"}\n"));
+	type = axis_test_plex_last_header(fx->plex, "/send/1", "Content-Type");
+	g_assert_cmpstr(type, ==, "application/json");
+	key = axis_test_plex_last_header(fx->plex, "/send/1", "X-Api-Key");
+	g_assert_cmpstr(key, ==, TOKEN);
+}
+
+/* Only a plugin's session may PUT: a download client's, a media server's and
+ * a metadata provider's refuse before anything is sent. */
+static void
+test_put_refused_for_a_session_that_is_not_a_plugin_s(Fixture *fx, gconstpointer data)
+{
+	static const AxisHttpPurpose purposes[] = { AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT, AXIS_HTTP_PURPOSE_READ };
+	AxisHttpConfig config = download_config_for(fx);
+	g_autoptr(GBytes) payload = text_bytes("{\"x\":1}");
+	guint i;
+
+	axis_test_plex_route_full(fx->plex, "/send/1", 200, "application/json", payload, NULL);
+	for (i = 0; i < G_N_ELEMENTS(purposes); i++) {
+		g_autoptr(AxisHttpSession) session = axis_http_session_new(&config, purposes[i]);
+		g_autoptr(GBytes) body = NULL;
+		g_autoptr(GError) error = NULL;
+		AxisHttpResponse response;
+
+		g_assert_false(axis_http_session_put(session, "/send/1", "application/json", payload, NULL, &body,
+			&response, &error));
+		assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+		g_assert_false(response.sent);
+		g_assert_null(body);
+	}
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->plex), ==, 0);
+	g_assert_false(axis_test_plex_saw_non_get(fx->plex));
+}
+
+/* A PUT that is redirected is not sent again, to another host or to its own. */
+static void
+test_put_is_never_followed_on_a_redirect(Fixture *fx, gconstpointer data)
+{
+	AxisHttpConfig config = download_config_for(fx);
+	g_autoptr(AxisHttpSession) session = axis_http_session_new(&config, AXIS_HTTP_PURPOSE_PLUGIN);
+	AxisTestPlex *other = axis_test_plex_new();
+	g_autofree gchar *base = axis_test_plex_base(other);
+	g_autofree gchar *elsewhere = g_strconcat(base, "/send/1", NULL);
+	g_autoptr(GBytes) payload = text_bytes("{\"password\":\"" TOKEN "\"}");
+	g_autoptr(GBytes) body = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *transcript = NULL;
+
+	axis_test_plex_standard(other);
+	axis_test_plex_route(fx->plex, "/send/1", -1, AXIS_TEST_PLEX_REDIRECT, 307, elsewhere, 0);
+	g_assert_false(axis_http_session_put(session, "/send/1", "application/json", payload, NULL, &body, NULL, &error));
+	assert_error(error, AXIS_HTTP_ERROR_REDIRECT);
+	g_assert_null(body);
+	g_assert_cmpuint(axis_test_plex_n_requests(other), ==, 0);
+	transcript = axis_test_plex_transcript(other);
+	g_assert_null(strstr(transcript, TOKEN));
+	g_clear_error(&error);
+
+	axis_test_plex_route(fx->plex, "/send/2", -1, AXIS_TEST_PLEX_REDIRECT, 308, "/send/3", 0);
+	axis_test_plex_route(fx->plex, "/send/3", -1, AXIS_TEST_PLEX_NORMAL, 200, "{}", 0);
+	g_assert_false(axis_http_session_put(session, "/send/2", "application/json", payload, NULL, &body, NULL, &error));
+	assert_error(error, AXIS_HTTP_ERROR_REDIRECT);
+	g_assert_cmpuint(axis_test_plex_count(fx->plex, "/send/2"), ==, 1);
+	g_assert_cmpuint(axis_test_plex_count(fx->plex, "/send/3"), ==, 0);
+	axis_test_plex_free(other);
+}
+
 /* ── The one write to a media server (add-library-notify) ───────── */
 
 #define RESCAN_BODY_ONE \
@@ -1866,7 +1962,10 @@ test_one_rescan_call_site(void)
 	g_assert_cmpuint(count_of(client, "SOUP_METHOD_POST, path, content_type"), ==, 1);
 	g_assert_cmpuint(count_of(client, "SOUP_METHOD_GET, path, NULL, NULL"), ==, 3);
 	g_assert_cmpuint(count_of(client, "login_request.method, login_request.path"), ==, 1);
-	g_assert_null(strstr(client, "SOUP_METHOD_PUT"));
+	/* PUT: one request, and the gate lets it through for a plugin's session alone. */
+	g_assert_cmpuint(count_of(client, "SOUP_METHOD_PUT, path, content_type"), ==, 1);
+	g_assert_cmpuint(count_of(client, "SOUP_METHOD_PUT"), ==, 2);
+	g_assert_nonnull(strstr(client, "session->purpose == AXIS_HTTP_PURPOSE_PLUGIN && strcmp(method, SOUP_METHOD_PUT) == 0"));
 	g_assert_null(strstr(client, "SOUP_METHOD_DELETE"));
 	g_assert_null(strstr(client, "SOUP_METHOD_PATCH"));
 }
@@ -2060,6 +2159,9 @@ main(int argc, char **argv)
 	ADD("post/sent", test_sent_says_whether_a_request_went_out);
 	ADD("post/body-limit", test_post_body_limit);
 	ADD("redirect/long-location", test_long_locations);
+	ADD("put/plugin", test_put_from_a_plugin_session);
+	ADD("put/not-a-plugin", test_put_refused_for_a_session_that_is_not_a_plugin_s);
+	ADD("put/redirect", test_put_is_never_followed_on_a_redirect);
 #undef ADD
 	g_test_add_func("/http/retry-after", test_retry_after_forms);
 	g_test_add_func("/http/ratelimit-reset", test_ratelimit_reset_forms);
