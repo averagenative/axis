@@ -20,14 +20,14 @@ Every slice also does these, which are not repeated below:
 
 Build:
 
-- [ ] 1.1 `tests/test-release.c`: `/release/corpus/shapes` reads `tests/fixtures/release/shapes.json` as the other corpora are read, with two new labels: `holds` (what `axis_release_states()` says, written `seasons 1-6`, `episodes 2: 6,7,8`, `absolute 1-12`, `complete`, `date 2024-03-29` or `nothing <code>`) and `shape` (the slice and the form, for the reader; not compared). A line with `shape` and no `holds` is refused, so every row states what the name holds.
-- [ ] 1.2 `tests/fixtures/release/shapes.json`: rows for what each later slice keeps as it is today: `S01-S06`, `Seasons 1-3`, `S02E05.Part.2`, `Copper.Lanterns.Vol.2.2019`, `Glass.Harbour.Part.Two.2024`, `S04E14-2.Cooks`, `S01E02-04`, `Copper.Lanterns.2018.TS.x264-GROUP`, `[Group] The Lantern Keepers S03 - EP15 [1080p]`, `Copper.Lanterns.AKA.2019.DVDRip.x264-GROUP`, `The Lantern Keepers (US) S01E01`. These must pass before any slice changes the parser.
-- [ ] 1.3 `tests/tools/axis-release-audit.c --json`: prints `holds` with its code; later slices add their fields there in the same commit as the field.
-- [ ] 1.4 Not in the repository, on the owner's machine: `axis-worker/arr-guard/` with `run.sh`, the cases and the harness copied from the study's folder, and the number measured again on the current `main`, which holds more than `3586c8c` (the anime names change, once built, reads `BD1080`). The number on `main` is the baseline of slice 2.
+- [x] 1.1 `tests/test-release.c`: `/release/corpus/shapes` reads `tests/fixtures/release/shapes.json` as the other corpora are read, with two new labels: `holds` (what `axis_release_states()` says, written `seasons 1-6`, `episodes 2: 6,7,8`, `absolute 1-12`, `complete`, `date 2024-03-29` or `nothing <code>`) and `shape` (the slice and the form, for the reader; not compared). A line with `shape` and no `holds` is refused, so every row states what the name holds.
+- [x] 1.2 `tests/fixtures/release/shapes.json`: rows for what each later slice keeps as it is today: `S01-S06`, `Seasons 1-3`, `S02E05.Part.2`, `Copper.Lanterns.Vol.2.2019`, `Glass.Harbour.Part.Two.2024`, `S04E14-2.Cooks`, `S01E02-04`, `Copper.Lanterns.2018.TS.x264-GROUP`, `[Group] The Lantern Keepers S03 - EP15 [1080p]`, `Copper.Lanterns.AKA.2019.DVDRip.x264-GROUP`, `The Lantern Keepers (US) S01E01`. These must pass before any slice changes the parser.
+- [x] 1.3 `tests/tools/axis-release-audit.c --json`: prints `holds` with its code; later slices add their fields there in the same commit as the field.
+- [x] 1.4 Not in the repository, on the owner's machine: `axis-worker/arr-guard/` with `run.sh`, the cases and the harness copied from the study's folder, and the number measured again on the current `main`, which holds more than `3586c8c` (the anime names change, once built, reads `BD1080`). The number on `main` is the baseline of slice 2.
 
 Tests:
 
-- [ ] 1.10 `/release/corpus/checker` gains a line with `holds` that is wrong, and sees the checker report it.
+- [x] 1.10 `/release/corpus/checker` gains a line with `holds` that is wrong, and sees the checker report it.
 
 ## 2. A part, a range or a list of seasons, and batches (hard)
 

@@ -9,7 +9,11 @@
  * carried over from the earlier project, relabelled for the new fields;
  * episodes.json is new; regressions.json holds the bugs found by the audit
  * of real names in the earlier project and every one found since, each with
- * its reason.
+ * its reason.  shapes.json holds one made-up name a line for each form of name
+ * the change release-parsing-closer-to-the-arrs reads anew or keeps, each
+ * with its slice and form ("shape", not compared) and what it holds of a
+ * series ("holds", axis_test_release_holds()); a line with a shape and no
+ * holds is refused.
  *
  * Spec scenarios (release-parsing):
  *   A film; An episode; Several episodes and season packs; An ordinary word
@@ -26,6 +30,7 @@
 #include <json-glib/json-glib.h>
 #include <string.h>
 
+#include "axis-test-release.h"
 #include "release/axis-release.h"
 
 #define DIR "tests/fixtures/release/"
@@ -48,7 +53,7 @@ static const gchar *const label_keys[] = {
 	"name", "title", "year", "season", "episodes", "episode_range", "absolute", "date", "complete",
 	"version", "resolution", "interlaced", "source", "service", "codec", "bits", "hdr", "audio",
 	"atmos", "channels", "editions", "languages", "lang_marks", "revision", "marks", "stop", "group",
-	"checksum", "unknown", "note", "reason",
+	"checksum", "unknown", "note", "reason", "holds", "shape",
 	NULL
 };
 
@@ -340,14 +345,24 @@ check_line(
 	check_string(errors, name, labels, "group", r->group);
 	check_string(errors, name, labels, "checksum", r->checksum);
 	check_strings(errors, name, labels, "unknown", (const gchar *const *)r->unknown->pdata, r->unknown->len);
+	/* What it holds of a series, when the line says (every line of a shape
+	 * does). */
+	if (json_object_has_member(labels, "shape") && !json_object_has_member(labels, "holds"))
+		g_error("'%s': a line with a shape must say what the name holds", name);
+	if (json_object_has_member(labels, "holds")) {
+		g_autofree gchar *holds = axis_test_release_holds(r);
+
+		check_string(errors, name, labels, "holds", holds);
+	}
 
 	if (errors->len > before) {
 		g_autofree gchar *line = axis_release_describe(r);
+		g_autofree gchar *holds = axis_test_release_holds(r);
 
-		g_string_append_printf(errors, "    read as: %s\n", line);
+		g_string_append_printf(errors, "    read as: %s; holds %s\n", line, holds);
 	}
 	/* Every field of the structure is checked for every line. */
-	return 28;
+	return json_object_has_member(labels, "holds") ? 29 : 28;
 }
 
 static void
@@ -402,6 +417,15 @@ test_regressions(void)
 	check_corpus("regressions.json", 1);
 }
 
+/* The change release-parsing-closer-to-the-arrs: each form a slice reads anew,
+ * the near forms that keep today's reading, and the refusals (its design.md,
+ * "The regression guard"). */
+static void
+test_shapes(void)
+{
+	check_corpus("shapes.json", 11);
+}
+
 /* The checker itself: a wrong label, a field found but not labelled, and
  * a word not understood but not labelled are each caught. */
 static void
@@ -419,8 +443,13 @@ test_checker(void)
 		"{\"name\":\"Show.S01E01E02.720p\",\"title\":\"Show\",\"season\":1,\"episodes\":[1],\"resolution\":\"720p\"}",
 		"{\"name\":\"Show.S01E01E02.720p\",\"title\":\"Show\",\"season\":1,\"episode_range\":[1,2],"
 			"\"resolution\":\"720p\"}",
+		/* What it holds: right, then wrong. */
+		"{\"name\":\"Show.S01E01E02.720p\",\"title\":\"Show\",\"season\":1,\"episode_range\":[1,2],"
+			"\"resolution\":\"720p\",\"shape\":\"checker\",\"holds\":\"episodes 1: 1,2\"}",
+		"{\"name\":\"Show.S01E01E02.720p\",\"title\":\"Show\",\"season\":1,\"episode_range\":[1,2],"
+			"\"resolution\":\"720p\",\"shape\":\"checker\",\"holds\":\"season 1\"}",
 	};
-	static const gboolean wrong[] = { FALSE, TRUE, TRUE, TRUE, TRUE, FALSE };
+	static const gboolean wrong[] = { FALSE, TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, TRUE };
 	guint i;
 
 	for (i = 0; i < G_N_ELEMENTS(lines); i++) {
@@ -431,8 +460,25 @@ test_checker(void)
 		check_line(errors, json_node_get_object(json_parser_get_root(parser)));
 		if ((errors->len > 0) != wrong[i])
 			g_error("line %u: expected %s, got '%s'", i, wrong[i] ? "a mismatch" : "none", errors->str);
+		if (wrong[i] && i == G_N_ELEMENTS(lines) - 1 && strstr(errors->str, "holds: expected season 1, got "
+		    "episodes 1: 1,2") == NULL)
+			g_error("the wrong holds is not reported as such: '%s'", errors->str);
 		g_string_free(errors, TRUE);
 	}
+	/* A line with a shape and no holds is refused. */
+	if (g_test_subprocess()) {
+		g_autoptr(JsonParser) parser = json_parser_new();
+		GString *errors = g_string_new(NULL);
+
+		g_assert_true(json_parser_load_from_data(parser, "{\"name\":\"Show.S01E01.720p\",\"title\":\"Show\","
+			"\"season\":1,\"episodes\":[1],\"resolution\":\"720p\",\"shape\":\"checker\"}", -1, NULL));
+		check_line(errors, json_node_get_object(json_parser_get_root(parser)));
+		g_string_free(errors, TRUE);
+		return;
+	}
+	g_test_trap_subprocess(NULL, 0, G_TEST_SUBPROCESS_DEFAULT);
+	g_test_trap_assert_failed();
+	g_test_trap_assert_stderr("*a line with a shape must say what the name holds*");
 }
 
 /* ── The spec's scenarios, by name ──────────────────────────────── */
@@ -1629,6 +1675,7 @@ main(int argc, char **argv)
 	g_test_add_func("/release/corpus/films", test_films);
 	g_test_add_func("/release/corpus/episodes", test_episodes);
 	g_test_add_func("/release/corpus/regressions", test_regressions);
+	g_test_add_func("/release/corpus/shapes", test_shapes);
 	g_test_add_func("/release/corpus/checker", test_checker);
 	g_test_add_func("/release/scenarios", test_scenarios);
 	g_test_add_func("/release/hostile", test_hostile);

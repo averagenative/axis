@@ -15,7 +15,9 @@
  * --json prints one JSON object a line instead, for comparing with another
  * reading of the same names: the fields found, under the names and in the
  * values the corpora in tests/fixtures/release use (a field not found is
- * left out).  A line may also carry, after a tab each, the kind of title
+ * left out), and "holds": what the name holds of a series, in the words of
+ * tests/axis-test-release.h ("seasons 1-6", "nothing no_episode").  A line may
+ * also carry, after a tab each, the kind of title
  * it should be ("movie" or "tv"), that title, its year (0 for none) and
  * any other names it has; the name is then matched against that one title
  * as the movies and TV imports do, and the object adds "match" (as
@@ -32,6 +34,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "axis-test-release.h"
 #include "release/axis-release.h"
 
 typedef struct
@@ -247,6 +250,11 @@ add_reading(
 		for (i = 0; i < r->unknown->len; i++)
 			json_builder_add_string_value(b, g_ptr_array_index(r->unknown, i));
 		json_builder_end_array(b);
+	}
+	{
+		g_autofree gchar *holds = axis_test_release_holds(r);
+
+		add_string(b, "holds", holds);
 	}
 }
 
