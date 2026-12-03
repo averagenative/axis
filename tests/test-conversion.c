@@ -3628,6 +3628,7 @@ typedef struct
 	AxisTestLibrary *t;
 	gchar           *volume;
 	gint             holding;
+	gint             finished; /* the placement returned */
 } Scanner;
 
 /* A scan of its own thread (a connection is the thread's): holds the
@@ -3636,7 +3637,8 @@ typedef struct
  * second and a half more.  The placement began to wait before it tried, so
  * it has waited more than the second that makes a wait long, however late
  * it came to the lock: a fixed time (a second and a half, then four) was too
- * little for it on a busy machine. */
+ * little for it on a busy machine, which took minutes to check the new file
+ * before it placed it.  One that returns without trying fails the test. */
 static gpointer
 scan_a_while(gpointer data)
 {
@@ -3646,7 +3648,6 @@ scan_a_while(gpointer data)
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autofree gchar *since = NULL;
 	AxisDbConn *conn = axis_db_pool_acquire(scan->t->pool, &error);
-	gint64 until = g_get_monotonic_time() + 60 * G_USEC_PER_SEC;
 	gint64 tried = 0;
 
 	g_assert_true(axis_db_conn_exec(conn, "SELECT pg_advisory_lock(" AXIS_LIBRARY_VOLUME_LOCK_KEY ")", 1, params, NULL,
@@ -3654,11 +3655,11 @@ scan_a_while(gpointer data)
 	g_assert_true(axis_db_conn_exec(conn, "SELECT clock_timestamp()::text", 0, NULL, &result, &error));
 	since = g_strdup(axis_db_result_get_text(result, 0, 0));
 	g_atomic_int_set(&scan->holding, 1);
-	while (tried == 0 && g_get_monotonic_time() < until) {
+	while (tried == 0 && !g_atomic_int_get(&scan->finished)) {
 		g_autoptr(AxisDbResult) seen = NULL;
 		const gchar *at[1] = { since };
 
-		g_usleep(10000);
+		g_usleep(20000);
 		g_assert_true(axis_db_conn_exec(conn, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
 			" AND query LIKE 'SELECT pg_try_advisory_lock_shared(%' AND query_start > $1::timestamptz", 1, at, &seen,
 			&error));
@@ -3686,6 +3687,7 @@ test_scan_then_asked(Fixture *fx, gconstpointer data)
 	AxisWorkerJob *job;
 	GThread *thread;
 	Scanner scan;
+	gboolean placed;
 	guint number;
 	gint64 id;
 
@@ -3709,10 +3711,13 @@ test_scan_then_asked(Fixture *fx, gconstpointer data)
 	scan.t = fx->t;
 	scan.volume = g_strdup_printf("%" G_GINT64_FORMAT, fx->volume);
 	scan.holding = 0;
+	scan.finished = 0;
 	thread = g_thread_new("scan", scan_a_while, &scan);
 	while (!g_atomic_int_get(&scan.holding))
 		g_usleep(1000);
-	g_assert_false(finish(fx, id, &error));
+	placed = finish(fx, id, &error);
+	g_atomic_int_set(&scan.finished, 1);
+	g_assert_false(placed);
 	g_assert_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_BUSY);
 	g_assert_nonnull(strstr(error->message, "Not any more"));
 	g_thread_join(thread);
