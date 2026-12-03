@@ -14,6 +14,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <glib-unix.h>
+
 #include "plugin/axis-plugin-thread.h"
 
 #define PLAIN __attribute__((noinline, no_sanitize_address, no_sanitize_undefined))
@@ -619,6 +621,155 @@ test_handlers_axis(void)
 	axis_plugin_thread_signals_changed();
 }
 
+static gpointer
+given_up_thread(gpointer data)
+{
+	return GINT_TO_POINTER(axis_plugin_thread_call("first", (AxisFaultGuardFunc)data, data_new(), data_free, code,
+		code_length, 200, NULL, NULL));
+}
+
+/* A call that is given up runs on.  One that began beside it and returns
+ * while it still runs is not blamed for what it did, and Axis's handler is
+ * put back. */
+static void
+test_handlers_given_up(void)
+{
+	guint lost = axis_plugin_thread_get_lost(NULL);
+	struct sigaction axis_own;
+	struct sigaction now;
+	GThread *first;
+	GThread *second;
+
+	g_assert_cmpint(sigaction(SIGTERM, NULL, &axis_own), ==, 0);
+	g_atomic_int_set(&term_set, 0);
+	g_atomic_int_set(&term_go, 0);
+	g_atomic_int_set(&second_in, 0);
+	g_atomic_int_set(&second_go, 0);
+	first = g_thread_new("first", given_up_thread, body_term_wait);
+	while (!g_atomic_int_get(&term_set))
+		g_usleep(1000);
+	second = g_thread_new("second", second_thread, NULL);
+	while (!g_atomic_int_get(&second_in))
+		g_usleep(1000);
+	g_assert_cmpint(GPOINTER_TO_INT(g_thread_join(first)), ==, AXIS_PLUGIN_CALL_TIMEOUT);
+	g_atomic_int_set(&second_go, 1);
+	g_assert_cmpint(GPOINTER_TO_INT(g_thread_join(second)), ==, AXIS_PLUGIN_CALL_OK);
+	g_assert_cmpint(sigaction(SIGTERM, NULL, &now), ==, 0);
+	g_assert_true(now.sa_handler == axis_own.sa_handler);
+	g_atomic_int_set(&term_go, 1);
+	wait_lost(lost);
+	g_assert_cmpint(sigaction(SIGTERM, NULL, &now), ==, 0);
+	g_assert_true(now.sa_handler == axis_own.sa_handler);
+}
+
+static gint late_go;
+
+static void PLAIN
+body_late_term(gpointer d)
+{
+	while (!g_atomic_int_get(&late_go))
+		g_usleep(1000);
+	body_term_wait(d);
+}
+
+/* A call that was given up replaces SIGTERM's handler afterwards: the next
+ * call does not take that one as Axis's, and Axis's is what is put back,
+ * then and when the given-up call ends. */
+static void
+test_handlers_given_up_later(void)
+{
+	guint lost = axis_plugin_thread_get_lost(NULL);
+	struct sigaction axis_own;
+	struct sigaction now;
+
+	g_assert_cmpint(sigaction(SIGTERM, NULL, &axis_own), ==, 0);
+	g_atomic_int_set(&late_go, 0);
+	g_atomic_int_set(&term_set, 0);
+	g_atomic_int_set(&term_go, 0);
+	g_assert_cmpint(GPOINTER_TO_INT(given_up_thread(body_late_term)), ==, AXIS_PLUGIN_CALL_TIMEOUT);
+	g_atomic_int_set(&late_go, 1);
+	while (!g_atomic_int_get(&term_set))
+		g_usleep(1000);
+	g_assert_cmpint(call(body_ok, 10000, NULL), ==, AXIS_PLUGIN_CALL_OK);
+	g_assert_cmpint(sigaction(SIGTERM, NULL, &now), ==, 0);
+	g_assert_true(now.sa_handler == axis_own.sa_handler);
+	g_atomic_int_set(&term_go, 1);
+	wait_lost(lost);
+	g_assert_cmpint(sigaction(SIGTERM, NULL, &now), ==, 0);
+	g_assert_true(now.sa_handler == axis_own.sa_handler);
+}
+
+static void
+on_child(int signo)
+{
+}
+
+static void PLAIN
+body_child_handler(gpointer d)
+{
+	struct sigaction mine;
+
+	memset(&mine, 0, sizeof(mine));
+	mine.sa_handler = on_child;
+	(void)sigaction(SIGCHLD, &mine, NULL);
+}
+
+static void
+body_child_default(gpointer d)
+{
+	(void)signal(SIGCHLD, SIG_DFL);
+}
+
+/* A plugin's handler of SIGCHLD where Axis had none is never taken as
+ * Axis's: a call that takes it away again is not blamed, and it is not put
+ * back. */
+static void
+test_child_not_axis(void)
+{
+	struct sigaction now;
+
+	g_assert_cmpint(sigaction(SIGCHLD, NULL, &now), ==, 0);
+	g_assert_true(now.sa_handler == SIG_DFL);
+	g_assert_cmpint(call(body_child_handler, 10000, NULL), ==, AXIS_PLUGIN_CALL_OK);
+	g_assert_cmpint(call(body_child_default, 10000, NULL), ==, AXIS_PLUGIN_CALL_OK);
+	g_assert_cmpint(sigaction(SIGCHLD, NULL, &now), ==, 0);
+	g_assert_true(now.sa_handler == SIG_DFL);
+}
+
+/* GLib's handler of every signal it watches, SIGTERM's here. */
+static struct sigaction glib_action;
+
+/* As GLib does the first time it watches a child, where it has no pidfd. */
+static void
+body_glib_child(gpointer d)
+{
+	(void)sigaction(SIGCHLD, &glib_action, NULL);
+}
+
+/* GLib's own handler of SIGCHLD, set during a call, is Axis's from then on: a
+ * call that replaces it is blamed, and GLib's is put back. */
+static void
+test_child_glib(void)
+{
+	GSource *term_source;
+	struct sigaction now;
+
+	axis_plugin_thread_signals_changing();
+	term_source = g_unix_signal_source_new(SIGTERM);
+	axis_plugin_thread_signals_changed();
+	g_assert_cmpint(sigaction(SIGTERM, NULL, &glib_action), ==, 0);
+	g_assert_cmpint(call(body_glib_child, 10000, NULL), ==, AXIS_PLUGIN_CALL_OK);
+	g_assert_cmpint(sigaction(SIGCHLD, NULL, &now), ==, 0);
+	g_assert_true(now.sa_handler == glib_action.sa_handler);
+	g_assert_cmpint(call(body_child_handler, 10000, NULL), ==, AXIS_PLUGIN_CALL_HANDLERS);
+	g_assert_cmpint(sigaction(SIGCHLD, NULL, &now), ==, 0);
+	g_assert_true(now.sa_handler == glib_action.sa_handler);
+	axis_plugin_thread_signals_changing();
+	(void)signal(SIGCHLD, SIG_DFL);
+	g_source_unref(term_source);
+	axis_plugin_thread_signals_changed();
+}
+
 /* A call given up while one request to the database has lasted long is the
  * database's stall; one that is in a short request of many is the plugin's
  * loop. */
@@ -678,7 +829,10 @@ test_own_handlers(void)
 	struct sigaction pipe_before;
 	struct sigaction now;
 
+	/* (Axis's own change, as axisd makes one.) */
+	axis_plugin_thread_signals_changing();
 	(void)signal(SIGPIPE, SIG_IGN);
+	axis_plugin_thread_signals_changed();
 	g_assert_cmpint(sigaction(SIGTERM, NULL, &term_before), ==, 0);
 	g_assert_cmpint(sigaction(SIGPIPE, NULL, &pipe_before), ==, 0);
 	g_assert_cmpint(call(body_own_handlers, 10000, NULL), ==, AXIS_PLUGIN_CALL_HANDLERS);
@@ -816,6 +970,10 @@ main(
 	g_test_add_func("/plugin-thread/own-handlers", test_own_handlers);
 	g_test_add_func("/plugin-thread/handlers-overlap", test_handlers_overlap);
 	g_test_add_func("/plugin-thread/handlers-axis", test_handlers_axis);
+	g_test_add_func("/plugin-thread/handlers-given-up", test_handlers_given_up);
+	g_test_add_func("/plugin-thread/handlers-given-up-later", test_handlers_given_up_later);
+	g_test_add_func("/plugin-thread/child-not-axis", test_child_not_axis);
+	g_test_add_func("/plugin-thread/child-glib", test_child_glib);
 	g_test_add_func("/plugin-thread/database-stall", test_database_stall);
 	g_test_add_func("/plugin-thread/fork-returns", test_fork_returns);
 	g_test_add_func("/plugin-thread/cap", test_cap);

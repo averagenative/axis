@@ -125,6 +125,7 @@
 #include "web/axis-web-meta.h"
 #include "web/axis-web-probe.h"
 #include "plugin/axis-plugin-manager.h"
+#include "plugin/axis-plugin-thread.h"
 #include "web/axis-web-plugins.h"
 #include "web/axis-web-profiles.h"
 #include "web/axis-web-quality.h"
@@ -3139,8 +3140,11 @@ main(int argc, char **argv)
 	g_print("axis-demo: serving\n%s", ready);
 
 	loop = g_main_loop_new(NULL, FALSE);
+	/* (A change of Axis's own handlers: see docs/PLUGIN-INTERNALS.md.) */
+	axis_plugin_thread_signals_changing();
 	g_unix_signal_add(SIGINT, on_signal, loop);
 	g_unix_signal_add(SIGTERM, on_signal, loop);
+	axis_plugin_thread_signals_changed();
 	g_main_loop_run(loop);
 
 	g_print("axis-demo: stopping\n");

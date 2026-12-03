@@ -78,15 +78,20 @@ it:
   process.
 - SIGTERM, SIGINT, SIGHUP and SIGPIPE are put back whatever a call did to them;
   SIGCHLD when its handler was taken away or it was ignored (GLib sets one of
-  its own the first time it watches a child).
+  its own the first time it watches a child). A SIGCHLD handler where Axis had
+  none becomes Axis's only when it is the function that GLib set for another
+  signal that Axis watches; any other is left in place, and never taken as
+  Axis's.
 - A call runs with a `GMainContext` of its thread's own as the thread's
   default, which nobody runs: GIO's asynchronous calls of a plugin never reach
   Axis's main loop.
-- What is put back is Axis's own handlers, as they were when a call began with
-  no other call running (but those given up), never what a call found when it
-  began, which may be another call's doing. Who of several running plugins
-  replaced a signal handler is not known: the handler is put back, and only a
-  call that ran alone is blamed.
+- What is put back is Axis's own handlers, as they were before the first call
+  and as `_changed()` reads them after each change of Axis's own, never what
+  is found after a call began, which may be a call's doing, given up or not.
+  Who of several running plugins replaced a signal handler is not known: the
+  handler is put back, and only a call that ran alone is blamed. A call ran
+  alone when no call of another plugin ran at any time during it, a call that
+  was given up and still runs included.
 - Axis changes these handlers itself: GLib's handler of SIGTERM and SIGINT
   comes with a `g_unix_signal_add()` and goes with its source, which removes
   itself when the signal arrives. `axisd` brackets each such change with

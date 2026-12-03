@@ -41,6 +41,7 @@ struct _Call
 	gsize               code_length;
 	AxisFault           fault;
 	guint               handlers;
+	gboolean            crowded; /* (pool_lock) another plugin's call ran beside it, given up or not */
 	gchar               id[AXIS_PLUGIN_JOURNAL_ID];
 	Call               *next;   /* of in_flight */
 };
@@ -97,10 +98,12 @@ static guint handlers_lost; /* times the handlers were found replaced */
  * handler set for SIGCHLD where there was none: GLib sets one itself, the
  * first time it watches a child. */
 static const gint kept_signals[] = { SIGCHLD, SIGTERM, SIGINT, SIGHUP, SIGPIPE };
-/* (pool_lock) Axis's own, as they were when a call began with no other one
- * running but those given up: what is put back.  Not what each call found
- * when it began, which may be another call's doing. */
+/* (pool_lock) Axis's own, what is put back: as they were before the first
+ * call, and as Axis left them after each change of its own (_changed()).
+ * Never what is found after a call began, which may be a call's doing, given
+ * up or not. */
 static struct sigaction axis_kept[G_N_ELEMENTS(kept_signals)];
+static gboolean axis_kept_taken;
 /* (pool_lock) Axis's own changes under way (signals_changing()): meanwhile
  * whatever a call finds is not its doing, and nothing is put back. */
 static gint axis_changing;
@@ -119,6 +122,20 @@ static gboolean
 has_handler(const struct sigaction *a)
 {
 	return (a->sa_flags & SA_SIGINFO) != 0 || (a->sa_handler != SIG_DFL && a->sa_handler != SIG_IGN);
+}
+
+/* (pool_lock) Axis's own handler of another of them: GLib's, which is one
+ * function for every signal it watches, SIGCHLD too. */
+static gboolean
+axis_handler(const struct sigaction *a)
+{
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(kept_signals); i++) {
+		if (kept_signals[i] != SIGCHLD && has_handler(&axis_kept[i]) && same_action(a, &axis_kept[i]))
+			return TRUE;
+	}
+	return FALSE;
 }
 static const gint fatal_signals[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGTRAP, SIGSYS };
 
@@ -251,7 +268,6 @@ run_call(Call *call)
 	sigset_t before;
 	sigset_t after;
 	struct sigaction now;
-	gboolean quiet;
 	fenv_t floats;
 	gint cancel;
 	gint i;
@@ -260,11 +276,21 @@ run_call(Call *call)
 	g_mutex_lock(&pool_lock);
 	if (axis_fault_guard_restore() > 0)
 		handlers_lost++;
-	quiet = axis_changing == 0;
-	for (other = in_flight; other != NULL; other = other->next)
-		quiet = quiet && other->abandoned;
-	for (i = 0; quiet && i < (gint)G_N_ELEMENTS(kept_signals); i++)
-		(void)sigaction(kept_signals[i], NULL, &axis_kept[i]);
+	/* Before the first call they are all Axis's.  (Axis in a change of its
+	 * own: _changed() takes them.) */
+	if (!axis_kept_taken && axis_changing == 0) {
+		for (i = 0; i < (gint)G_N_ELEMENTS(kept_signals); i++)
+			(void)sigaction(kept_signals[i], NULL, &axis_kept[i]);
+		axis_kept_taken = TRUE;
+	}
+	/* Whose doing a change is, is known only of a call that no other
+	 * plugin's call ran beside at any time: one given up runs on. */
+	for (other = in_flight; other != NULL; other = other->next) {
+		if (strcmp(other->id, call->id) != 0) {
+			other->crowded = TRUE;
+			call->crowded = TRUE;
+		}
+	}
 	call->next = in_flight;
 	in_flight = call;
 	g_mutex_unlock(&pool_lock);
@@ -301,18 +327,19 @@ run_call(Call *call)
 	for (at = &in_flight; *at != call; at = &(*at)->next)
 		;
 	*at = call->next;
-	alone = TRUE;
-	for (other = in_flight; other != NULL; other = other->next)
-		alone = alone && (other->abandoned || strcmp(other->id, call->id) == 0);
+	alone = !call->crowded;
 	/* Changed, Axis could not be stopped in order, would end on a closed
 	 * pipe, or would learn of no child's end: Axis's are put back.  Whose
 	 * doing it was is known only of a call that ran alone. */
 	for (i = 0; axis_changing == 0 && i < (gint)G_N_ELEMENTS(kept_signals); i++) {
 		if (sigaction(kept_signals[i], NULL, &now) != 0 || same_action(&now, &axis_kept[i]))
 			continue;
-		/* (A handler where there was none: GLib's own, likely.) */
+		/* (A handler where there was none: GLib's own, likely, which is
+		 * Axis's from then on when it is the one GLib set for a signal
+		 * Axis watches.  Another is left, and never taken as Axis's.) */
 		if (kept_signals[i] == SIGCHLD && !has_handler(&axis_kept[i]) && has_handler(&now)) {
-			axis_kept[i] = now;
+			if (axis_handler(&now))
+				axis_kept[i] = now;
 			continue;
 		}
 		(void)sigaction(kept_signals[i], &axis_kept[i], NULL);
@@ -441,6 +468,7 @@ axis_plugin_thread_signals_changed(void)
 		axis_changing--;
 	for (i = 0; axis_changing == 0 && i < (gint)G_N_ELEMENTS(kept_signals); i++)
 		(void)sigaction(kept_signals[i], NULL, &axis_kept[i]);
+	axis_kept_taken = axis_kept_taken || axis_changing == 0;
 	g_mutex_unlock(&pool_lock);
 }
 
