@@ -46,6 +46,10 @@ Environment=AXIS_LOG_LEVEL=info
 User=1000
 Group=1000
 ReadOnly=true
+# The secrets are mounted here.  A read-only container needs the folder
+# writable while it starts (crun 1.31 and later refuse otherwise: "open
+# .../run/secrets/...: No such file or directory").
+Tmpfs=/run/secrets:rw,noexec,nosuid,size=64k,mode=0755
 Tmpfs=/tmp:rw,noexec,nosuid,size=64m,mode=1777
 DropCapability=all
 NoNewPrivileges=true

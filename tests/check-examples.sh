@@ -504,10 +504,12 @@ have_image() {
 	timeout "$pull_seconds" podman pull -q "$1" >/dev/null 2>&1
 }
 
+# Ended after ten minutes: podman-compose waits without end for a service
+# whose dependency never started, and the whole check waited with it.
 compose_in() { # DIR PROJECT ARGS...: the compose front end, run in DIR
 	local dir=$1 project=$2
 	shift 2
-	(cd "$dir" && $compose -p "$project" "$@")
+	(cd "$dir" && timeout "${AXIS_XTEST_COMPOSE_SECONDS:-600}" $compose -p "$project" "$@")
 }
 
 # edit FILE SED-ARG...: what a reader does with an editor, in place.

@@ -20,6 +20,10 @@ Environment=POSTGRES_INITDB_ARGS=--data-checksums
 User=999
 Group=999
 ReadOnly=true
+# The secrets are mounted here.  A read-only container needs the folder
+# writable while it starts (crun 1.31 and later refuse otherwise: "open
+# .../run/secrets/...: No such file or directory").
+Tmpfs=/run/secrets:rw,noexec,nosuid,size=64k,mode=0755
 Tmpfs=/tmp:rw,noexec,nosuid,size=64m,mode=1777
 Tmpfs=/var/run/postgresql:rw,noexec,nosuid,size=1m,mode=1777
 DropCapability=all

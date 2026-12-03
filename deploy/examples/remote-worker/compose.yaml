@@ -38,6 +38,10 @@ services:
       # - label=disable
     pids_limit: 512
     tmpfs:
+      # The secrets' files are mounted here.  A read-only container needs
+      # the folder writable while it starts (crun 1.31 and later refuse
+      # otherwise: "open .../run/secrets/...: No such file or directory").
+      - /run/secrets:rw,noexec,nosuid,size=64k,mode=0755
       - /tmp:rw,noexec,nosuid,size=256m,mode=1777
 
     environment:

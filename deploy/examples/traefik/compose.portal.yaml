@@ -144,6 +144,11 @@ services:
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"
     read_only: true
+    tmpfs:
+      # The secrets' files are mounted here.  A read-only container needs
+      # the folder writable while it starts (crun 1.31 and later refuse
+      # otherwise: "open .../run/secrets/...: No such file or directory").
+      - /run/secrets:rw,noexec,nosuid,size=64k,mode=0755
     cap_drop:
       - ALL
     security_opt:

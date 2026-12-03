@@ -3631,7 +3631,9 @@ typedef struct
 } Scanner;
 
 /* A scan of its own thread (a connection is the thread's): holds the
- * volume's lock for a second and a half. */
+ * volume's lock for four seconds.  The placement must have waited more than
+ * one of them, and on a busy machine it reaches the lock late: a second and
+ * a half left it too little, and the test failed under the whole suite. */
 static gpointer
 scan_a_while(gpointer data)
 {
@@ -3643,7 +3645,7 @@ scan_a_while(gpointer data)
 	g_assert_true(axis_db_conn_exec(conn, "SELECT pg_advisory_lock(" AXIS_LIBRARY_VOLUME_LOCK_KEY ")", 1, params, NULL,
 		&error));
 	g_atomic_int_set(&scan->holding, 1);
-	g_usleep(1500 * 1000);
+	g_usleep(4000 * 1000);
 	g_assert_true(axis_db_conn_exec(conn, "SELECT pg_advisory_unlock(" AXIS_LIBRARY_VOLUME_LOCK_KEY ")", 1, params, NULL,
 		&error));
 	axis_db_pool_release(scan->t->pool, conn);
