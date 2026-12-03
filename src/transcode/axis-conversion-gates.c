@@ -14,6 +14,7 @@
 #endif
 
 #include "transcode/axis-conversion-private.h"
+#include "plugin/axis-plugin-manager.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -801,6 +802,47 @@ source_hdr_class(const AxisEstimateFile *file)
 	return name != NULL ? name : "unclassified";
 }
 
+/* Plugins, before a conversion is asked for (no connection is held).  One
+ * that wants it later, or cannot say, makes a run wait; a no is this file's
+ * matter. */
+static gboolean
+ask_plugins(
+	AxisConversions            *self,
+	const AxisConversionFacts  *facts,
+	AxisConversionOutcome       outcome,
+	const gchar                *user,
+	gchar                     **refused_gate,
+	GError                    **error
+){
+	g_autoptr(GString) rel = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *entity = NULL;
+	g_autofree gchar *file = NULL;
+	g_autofree gchar *size = NULL;
+	g_autofree gchar *title = NULL;
+	g_autofree gchar *reason = NULL;
+	const gchar *profile = facts->revision->name;
+	const gchar *library = facts->root != NULL ? facts->root->name : NULL;
+	AxisPluginGuard guard;
+
+	/* (A name that cannot be read is asked about as it is written.) */
+	(void)axis_library_name_decode(facts->file->index.rel_path, &rel);
+	path = g_build_filename(facts->volume != NULL ? facts->volume->path : "/", facts->root != NULL ? facts->root->rel_path : "",
+		rel != NULL ? rel->str : facts->file->index.rel_path, NULL);
+	entity = g_strdup_printf("file:%" G_GINT64_FORMAT, facts->file->index.file_id);
+	file = axis_conversion_int_text(facts->file->index.file_id);
+	size = axis_conversion_int_text(facts->file->index.size);
+	title = axis_plugin_title_of_file(self->pool, facts->file->index.file_id);
+	guard = axis_plugin_guard("convert.before", entity, path, &reason, "file_id", file, "file_path", path, "library", library,
+		"title", title, "profile", profile, "outcome", axis_conversion_outcome_to_string(outcome), "size_bytes", size, "user", user, NULL);
+	if (guard == AXIS_PLUGIN_GUARD_PASS)
+		return TRUE;
+	if (refused_gate != NULL)
+		*refused_gate = g_strdup(guard == AXIS_PLUGIN_GUARD_DENIED ? "plugin" : "plugin_wait");
+	g_set_error_literal(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_REFUSED, reason);
+	return FALSE;
+}
+
 /*
  * The one request: a person's from the confirmation page, or a run's for
  * the person who started it (@run_id, @entry_id; 0 for none), with exactly
@@ -956,6 +998,7 @@ request(
 	/* What other parts say, with no connection held here. */
 	axis_db_pool_release(self->pool, conn);
 	axis_conversion_inputs_load(self, &facts, &inputs);
+	conn = NULL;
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
 		goto out;
@@ -975,6 +1018,21 @@ request(
 	if (!build_preview(self, conn, &facts, &inputs, outcome, convert_kept, &preview, error))
 		goto out;
 	refusal = axis_conversion_preview_refusal(preview);
+	/* Plugins are asked of what Axis would do, and then Axis looks again:
+	 * they may have taken long. */
+	if (refusal == NULL && axis_plugin_guards("convert.before")) {
+		axis_db_pool_release(self->pool, conn);
+		conn = NULL;
+		if (!ask_plugins(self, &facts, outcome, user, refused_gate, error))
+			goto out;
+		conn = axis_db_pool_acquire(self->pool, error);
+		if (conn == NULL)
+			goto out;
+		g_clear_pointer(&preview, axis_conversion_preview_free);
+		if (!build_preview(self, conn, &facts, &inputs, outcome, convert_kept, &preview, error))
+			goto out;
+		refusal = axis_conversion_preview_refusal(preview);
+	}
 	if (refusal != NULL) {
 		if (refused_gate != NULL)
 			*refused_gate = g_strdup(refusal->id);

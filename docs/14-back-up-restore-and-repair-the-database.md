@@ -26,12 +26,13 @@ The following table says what you lose without a backup, and what Axis can rebui
 | Indexers, download clients, path maps, and workers | No. You add them again, with their keys and passwords. |
 | Movies and series you added, quality profiles, and blocklists | No. |
 | Identification reviews, conversion profiles, and the trials that proved them | No. |
+| Which plugins are on and approved, their settings, and what they kept | No. The plugins' files and your scripts are in their own folder, and a database backup does not hold them. A backup holds the events of the last 24 hours that were delivered to plugins, with the titles, paths, names and login addresses they carry, and the last 7 days of scripts' runs with what they wrote. |
 | The history of downloads, imports, and conversions, and the files marked as not worth converting | No. |
 | Your disks | Partly. A disk that carries an Axis marker can be added again; you add its library folders again. |
 | The file index, what is inside each file, and the analysis | Yes. Axis scans and probes again. |
 | Titles, posters, and media server evidence | Yes. Axis fetches them again. |
 
-The data directory, `/var/lib/axis`, holds only artwork that Axis can fetch again, so it needs no backup.
+The data directory, `/var/lib/axis`, holds artwork that Axis can fetch again and copies of plugins that it makes again, so it needs no backup. After you restore a backup, a plugin whose file is not the one you approved is off until you approve it.
 
 ## Back up the database
 

@@ -51,6 +51,10 @@ You need:
    | `internet` (the default) | Connections to public addresses: indexers, an indexer's own site after a redirect, and TMDb. |
    | `all` | Every connection except to this machine: also the download clients, the media servers, and Radarr and Sonarr when you migrate. |
 
+   What a plugin sends through Axis, such as a notification, is tied as a
+   connection to an indexer is. What a plugin or a script sends by itself is
+   not: Axis does not see it.
+
    Some connections are never tied, whatever the scope: anything on this
    machine (`127.0.0.1`, `::1`), the database, and name lookups (DNS). Name
    lookups go through the DNS server that the host or the container is

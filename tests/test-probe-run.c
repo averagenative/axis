@@ -11,6 +11,7 @@
 #define _GNU_SOURCE
 #endif
 
+#include <sys/prctl.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <glib.h>
@@ -823,6 +824,95 @@ test_concurrent_runs(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_test_storage_count_fds(), ==, fds);
 }
 
+/* As the first process of a container: what is orphaned becomes this one's.
+ * Of a supervised run nothing does, neither living nor dead. */
+static void
+test_supervised(void)
+{
+	static const gchar *const scripts[] = {
+		"exit 3", "for i in 1 2 3 4 5 6 7 8; do sleep 30 & done; exit 3",
+		"for i in 1 2 3 4; do setsid sleep 30 >/dev/null 2>&1 & done; sleep 0.2; exit 3",
+		"(setsid sh -c '(setsid sleep 30 &) & exit' &) ; sleep 0.2; exit 3", "sleep 30 & sleep 30", "kill -9 $$",
+		"trap '' TERM; sleep 30"
+	};
+	guint i;
+
+	g_assert_cmpint(prctl(PR_SET_CHILD_SUBREAPER, 1), ==, 0);
+	for (i = 0; i < G_N_ELEMENTS(scripts); i++) {
+		const gchar *argv[4] = { "/bin/sh", "-c", NULL, NULL };
+		AxisProbeRunSpec spec;
+		AxisProbeRunResult result;
+
+		argv[2] = scripts[i];
+		memset(&spec, 0, sizeof(spec));
+		spec.argv = argv;
+		spec.fd = -1;
+		spec.timeout_ms = 1000;
+		spec.output_cap = 1024;
+		spec.error_cap = 1024;
+		spec.supervised = TRUE;
+		axis_probe_run(&spec, &result);
+		if (i < 4) {
+			g_assert_cmpint(result.status, ==, AXIS_PROBE_RUN_EXITED);
+			g_assert_cmpint(result.exit_status, ==, 3);
+		} else if (i == 5) {
+			g_assert_cmpint(result.status, ==, AXIS_PROBE_RUN_SIGNALLED);
+			g_assert_cmpint(result.exit_status, ==, SIGKILL);
+		} else {
+			g_assert_cmpint(result.status, ==, AXIS_PROBE_RUN_TIMEOUT);
+		}
+		axis_probe_run_result_clear(&result);
+		errno = 0;
+		g_assert_cmpint(waitpid(-1, NULL, WNOHANG), ==, -1);
+		g_assert_cmpint(errno, ==, ECHILD);
+	}
+	(void)prctl(PR_SET_CHILD_SUBREAPER, 0);
+}
+
+/* The process that asked is killed: the script is, and what it began. */
+static void
+test_supervised_orphan(void)
+{
+	g_autofree gchar *dir = g_dir_make_tmp("axis-sup-XXXXXX", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "alive", NULL);
+	g_autofree gchar *begun = g_build_filename(dir, "begun", NULL);
+	g_autofree gchar *line = g_strdup_printf("touch %s; setsid sh -c 'sleep 3; touch %s' & sleep 30", begun, path);
+	guint i;
+	pid_t pid = fork();
+
+	if (pid == 0) {
+		const gchar *argv[4] = { "/bin/sh", "-c", NULL, NULL };
+		AxisProbeRunSpec spec;
+		AxisProbeRunResult result;
+
+		argv[2] = line;
+		memset(&spec, 0, sizeof(spec));
+		spec.argv = argv;
+		spec.fd = -1;
+		spec.timeout_ms = 30000;
+		spec.output_cap = 1024;
+		spec.error_cap = 1024;
+		spec.supervised = TRUE;
+		spec.file_size_limit = 4096;
+		/* What escapes by setsid is what the supervisor is for: a confined
+		 * script cannot (the filter refuses setsid), an unconfined one can. */
+		spec.sandbox.profile = AXIS_SANDBOX_SCRIPT;
+		spec.sandbox.unconfined = TRUE;
+		axis_probe_run(&spec, &result);
+		_exit(0);
+	}
+	for (i = 0; i < 500 && !g_file_test(begun, G_FILE_TEST_EXISTS); i++)
+		g_usleep(10000);
+	g_assert_true(g_file_test(begun, G_FILE_TEST_EXISTS));
+	g_usleep(300000);
+	kill(pid, SIGKILL);
+	g_assert_cmpint(waitpid(pid, NULL, 0), ==, pid);
+	g_usleep(4500000);
+	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+	(void)g_unlink(begun);
+	(void)g_rmdir(dir);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -849,5 +939,7 @@ main(int argc, char **argv)
 	ADD("/probe/run/concurrent-runs", test_concurrent_runs);
 #undef ADD
 
+	g_test_add_func("/probe/run/supervised", test_supervised);
+	g_test_add_func("/probe/run/supervised-orphan", test_supervised_orphan);
 	return g_test_run();
 }

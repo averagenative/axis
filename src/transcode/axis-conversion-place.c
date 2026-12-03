@@ -29,6 +29,7 @@
 #endif
 
 #include "transcode/axis-conversion-private.h"
+#include "plugin/axis-plugin-manager.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -1019,6 +1020,97 @@ place_open(
 	return p->dir >= 0;
 }
 
+/* Where a placement that an earlier run began stands, as plugins see it. */
+typedef enum
+{
+	STANDS_UNKNOWN,  /* not told from the disk now: advance() finds out */
+	STANDS_BEFORE,   /* the original has its name, and nothing took its place */
+	STANDS_BESIDE,   /* so it is, and the new file has its own name already */
+	STANDS_AFTER     /* it was replaced */
+} Stands;
+
+static Stands
+stands(const Place *p)
+{
+	struct stat s;
+	struct stat n;
+
+	if (!look(p->dir, p->name, &s) || !is_inode(&s, p->row->src_inode))
+		return STANDS_AFTER;
+	if (!p->same && look(p->dir, p->new_name, &n) && is_inode(&n, p->row->output_inode))
+		return STANDS_BESIDE;
+	return STANDS_BEFORE;
+}
+
+/* A placement taken up again: plugins are asked again, unless the original was
+ * replaced already.  They are asked before the connection and the lock are
+ * taken, and where it stands is looked at under them, so that a no is acted on
+ * only where it can be. */
+static gboolean
+ask_again(
+	AxisConversions    *self,
+	AxisConversionRow  *row,
+	AxisVolumeGuard    *guard,
+	gint                work,
+	gboolean           *go,
+	GError            **error
+){
+	g_autofree gchar *reason = NULL;
+	AxisPluginGuard said;
+	Stands where;
+	Place p;
+	gboolean locked = FALSE;
+	gboolean ok = FALSE;
+
+	*go = TRUE;
+	memset(&p, 0, sizeof(p));
+	p.self = self;
+	p.row = row;
+	p.guard = guard;
+	p.work = work;
+	p.dir = -1;
+	if (!place_open(&p, NULL) || stands(&p) == STANDS_AFTER) {
+		place_clear(&p);
+		return TRUE;
+	}
+	said = axis_conversion_ask_plugins(self, row, "replace.before", &reason);
+	if (said == AXIS_PLUGIN_GUARD_PASS) {
+		place_clear(&p);
+		return TRUE;
+	}
+	*go = FALSE;
+	if (said != AXIS_PLUGIN_GUARD_DENIED) {
+		g_set_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_BUSY, "Nothing concluded; tried again later: %s",
+			reason);
+		goto out;
+	}
+	p.conn = axis_db_pool_acquire(self->pool, error);
+	if (p.conn == NULL || !scan_lock(self, p.conn, row->volume_id, error))
+		goto out;
+	locked = TRUE;
+	if (!axis_volume_guard_check(guard, error))
+		goto out;
+	where = stands(&p);
+	if (where == STANDS_BEFORE) {
+		ok = abandon(&p, "rejected", reason, error);
+	} else if (where == STANDS_BESIDE) {
+		g_autofree gchar *text = g_strdup_printf("The new file is in place under its new name, and the original was not "
+			"retired: both are kept. %s", reason);
+
+		ok = stuck(&p, text, error);
+	} else {
+		*go = TRUE;
+		ok = TRUE;
+	}
+out:
+	if (locked)
+		scan_unlock(p.conn, row->volume_id);
+	if (p.conn != NULL)
+		axis_db_pool_release(self->pool, p.conn);
+	place_clear(&p);
+	return ok;
+}
+
 /* Runs the loop from wherever the record and the disk are. */
 static gboolean
 advance(
@@ -1042,9 +1134,36 @@ advance(
 	p.conn = axis_db_pool_acquire(self->pool, error);
 	if (p.conn == NULL)
 		return FALSE;
-	if (!scan_lock(self, p.conn, row->volume_id, error))
-		goto out;
-	locked = TRUE;
+	{
+		gint64 waiting = g_get_monotonic_time();
+
+		if (!scan_lock(self, p.conn, row->volume_id, error))
+			goto out;
+		locked = TRUE;
+		/* A scan that was waited for may have taken long: plugins that have a
+		 * say are asked once more, with no lock or connection held, and one
+		 * that does not let it go now is dealt with as at a placement taken
+		 * up again (ask_again()), at the next turn. */
+		if (g_get_monotonic_time() - waiting > G_USEC_PER_SEC && axis_plugin_guards("replace.before")) {
+			g_autofree gchar *reason = NULL;
+			AxisPluginGuard said;
+
+			scan_unlock(p.conn, row->volume_id);
+			locked = FALSE;
+			axis_db_pool_release(self->pool, p.conn);
+			p.conn = NULL;
+			said = axis_conversion_ask_plugins(self, row, "replace.before", &reason);
+			if (said != AXIS_PLUGIN_GUARD_PASS) {
+				g_set_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_BUSY, "Nothing concluded; tried again "
+					"later: %s", reason);
+				goto out;
+			}
+			p.conn = axis_db_pool_acquire(self->pool, error);
+			if (p.conn == NULL || !scan_lock(self, p.conn, row->volume_id, error))
+				goto out;
+			locked = TRUE;
+		}
+	}
 	if (!place_open(&p, error))
 		goto out;
 	if (g_strcmp0(row->state, "placing") != 0) {
@@ -1086,7 +1205,8 @@ advance(
 out:
 	if (locked)
 		scan_unlock(p.conn, row->volume_id);
-	axis_db_pool_release(self->pool, p.conn);
+	if (p.conn != NULL)
+		axis_db_pool_release(self->pool, p.conn);
 	place_clear(&p);
 	return ok;
 }
@@ -1134,6 +1254,41 @@ axis_conversion_remove_original(
 	return TRUE;
 }
 
+/* What plugins say of the original of @row: that it be replaced, or that it
+ * be deleted from the recycle folder.  No connection may be held. */
+AxisPluginGuard
+axis_conversion_ask_plugins(
+	AxisConversions          *self,
+	const AxisConversionRow  *row,
+	const gchar              *hook_name,
+	gchar                   **reason
+){
+	g_autoptr(AxisVolumeInfo) volume = axis_storage_get_volume(self->storage, row->volume_id);
+	g_autoptr(GString) rel = NULL;
+	g_autoptr(GString) recycled = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *where = NULL;
+	g_autofree gchar *title = NULL;
+	g_autofree gchar *size = axis_conversion_int_text(row->src_size);
+	g_autofree gchar *file = axis_conversion_int_text(row->file_id);
+	g_autofree gchar *entity = g_strdup_printf("conversion:%" G_GINT64_FORMAT, row->id);
+	gboolean purge = strcmp(hook_name, "purge.before") == 0;
+
+	if (reason != NULL)
+		*reason = NULL;
+	if (row->rel_path != NULL && axis_library_name_decode(row->rel_path, &rel))
+		path = g_build_filename(volume != NULL ? volume->path : "/", row->root_path != NULL ? row->root_path : "", rel->str,
+			NULL);
+	if (row->recycle_path != NULL && axis_library_name_decode(row->recycle_path, &recycled))
+		where = g_build_filename(volume != NULL ? volume->path : "/", recycled->str, NULL);
+	title = axis_plugin_title_of_file(self->pool, row->file_id);
+	if (purge)
+		return axis_plugin_guard(hook_name, entity, path != NULL ? path : entity, reason, "file_path", path, "recycle_path",
+			where, "title", title, "size_bytes", size, NULL);
+	return axis_plugin_guard(hook_name, entity, path != NULL ? path : entity, reason, "file_id", file, "file_path", path,
+		"title", title, "size_bytes", size, "by", "conversion", NULL);
+}
+
 static gboolean
 remove_original_now(
 	AxisConversions    *self,
@@ -1146,6 +1301,10 @@ remove_original_now(
 	gboolean ok;
 
 	if (axis_conversion_setting_integer(self, AXIS_CONVERSION_SETTING_KEEP_ORIGINAL, 0) > 0)
+		return TRUE;
+	/* Kept for now; the tidy job asks again. */
+	if (g_strcmp0(row->recycle_state, "kept") == 0 &&
+	    axis_conversion_ask_plugins(self, row, "purge.before", NULL) != AXIS_PLUGIN_GUARD_PASS)
 		return TRUE;
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
@@ -1166,8 +1325,16 @@ axis_conversion_recover(
 	gint work = axis_conversion_work_area(guard, FALSE, &local);
 	gboolean ok;
 
+	gboolean go = FALSE;
+
 	/* The work area may be gone with nothing in it to need: the loop
 	 * decides from the folder first. */
+	ok = ask_again(self, row, guard, work, &go, error);
+	if (!ok || !go) {
+		if (work >= 0)
+			close(work);
+		return ok;
+	}
 	ok = advance(self, row, guard, work, error);
 	if (work >= 0)
 		close(work);

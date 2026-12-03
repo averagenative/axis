@@ -33,6 +33,7 @@
  */
 
 #include "indexer/axis-indexer-private.h"
+#include "plugin/axis-plugin-manager.h"
 
 #include <string.h>
 
@@ -508,6 +509,14 @@ axis_indexer_search_all(
 			part->passed = why_passed(part->source, request->automatic, now_us);
 		else
 			plan_source(part, native_hosts);
+		if (part->passed == NULL && axis_plugin_has_hook("search.sources")) {
+			g_auto(AxisPluginDecision) decision = { 0 };
+
+			axis_plugin_ask("search.sources", &decision, "indexer", part->source->name, "title_kind",
+				request->kind == AXIS_INDEXER_QUERY_FILM ? "movie" : "series", "query", request->title, NULL);
+			if (decision.verdict == AXIS_PLUGIN_DENY)
+				part->passed = g_strdup_printf("the plugin %s leaves it out: %s", decision.name, decision.reason);
+		}
 		part->asked = part->passed == NULL;
 		if (part->asked)
 			n_asked++;

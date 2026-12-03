@@ -52,6 +52,7 @@
 #define _GNU_SOURCE
 #endif
 
+#include <fcntl.h>
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <glib-unix.h>
@@ -123,6 +124,9 @@
 #include "web/axis-web-library.h"
 #include "web/axis-web-meta.h"
 #include "web/axis-web-probe.h"
+#include "plugin/axis-plugin-manager.h"
+#include "plugin/axis-plugin-thread.h"
+#include "web/axis-web-plugins.h"
 #include "web/axis-web-profiles.h"
 #include "web/axis-web-quality.h"
 #include "web/axis-web-ready.h"
@@ -1306,6 +1310,8 @@ typedef struct
 	AxisWebCompat        *compat_ui;
 	AxisWebProfiles      *profiles_ui;
 	AxisWebWorkers       *workers_ui;
+	AxisPluginManager    *plugins;
+	AxisWebPlugins       *plugins_ui;
 	AxisConversions      *conversions;
 	AxisWebConversions   *conversions_ui;
 	FakeTmdb             *tmdb;
@@ -1475,6 +1481,50 @@ demo_kind(AxisDownloadProtocol protocol)
 	return protocol == AXIS_DOWNLOAD_TORRENT ? &torrent : &usenet;
 }
 
+/* Plugins: Axis's own, two of them on, and a script that ran once. */
+static void
+demo_plugins(Demo *d)
+{
+	static const gchar *const on[] = { "keep-list", "run-scripts" };
+	static const gchar *const names[] = { "rule1-events", "rule1-script", NULL };
+	static const gchar *const values[] = { "download.finished", "on-finished.sh", NULL };
+	g_autofree gchar *folder = g_build_filename(d->t->dir, "my-plugins", NULL);
+	g_autofree gchar *scripts = g_build_filename(folder, "scripts", NULL);
+	g_autofree gchar *script = g_build_filename(scripts, "on-finished.sh", NULL);
+	g_autofree gchar *data = g_build_filename(d->t->dir, "plugin-data", NULL);
+	g_autofree gchar *said = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisPluginConfig config;
+	guint i;
+
+	g_mkdir_with_parents(scripts, 0755);
+	g_mkdir_with_parents(data, 0700);
+	g_file_set_contents(script, "printf '%s: %s is in %s\\n' \"$AXIS_EVENT\" \"$AXIS_RELEASE\" \"$AXIS_DOWNLOAD_PATH\"\n", -1,
+		NULL);
+	g_chmod(script, 0644);
+	memset(&config, 0, sizeof(config));
+	config.pool = d->t->pool;
+	config.built_in_dir = AXIS_BUILT_PLUGINS;
+	config.plugin_dir = folder;
+	config.include_dir = AXIS_SOURCE_DIR "/src/plugin/include";
+	config.data_dir = data;
+	config.data_dir_fd = open(data, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	config.checker = AXISD_PATH;
+	d->plugins = axis_plugin_manager_new(&config, &error);
+	must(d->plugins != NULL, error, "the plugins");
+	for (i = 0; i < G_N_ELEMENTS(on); i++) {
+		g_autoptr(AxisPluginView) view = axis_plugin_manager_get(d->plugins, on[i]);
+
+		if (view != NULL)
+			(void)axis_plugin_manager_enable(d->plugins, on[i], view->sha256, "admin", NULL);
+	}
+	(void)axis_plugin_manager_set_settings(d->plugins, "run-scripts", names, values, NULL);
+	(void)axis_plugin_manager_test(d->plugins, "run-scripts", "download.finished", &said, NULL);
+	d->plugins_ui = axis_web_plugins_new(d->plugins, d->t->pool);
+	must(axis_module_registry_register(d->registry, axis_web_plugins_get_module(), d->plugins_ui, &error), error,
+		"the Plugins page");
+}
+
 /* Every module the daemon has (src/axisd/main.c), with the stand-ins. */
 static void
 demo_build(Demo *d)
@@ -1547,6 +1597,7 @@ demo_build(Demo *d)
 	must(conn != NULL, error, "a connection");
 	must(axis_worker_tokens_load(d->worker_tokens, conn, &error), error, "the worker tokens");
 	axis_db_pool_release(d->t->pool, conn);
+	demo_plugins(d);
 	d->workers_ui = axis_web_workers_new(d->t->pool, d->worker_tokens, d->estimator, 15000);
 	must(axis_module_registry_register(d->registry, axis_web_workers_get_module(), d->workers_ui, &error), error,
 		"the workers page");
@@ -2930,6 +2981,9 @@ pages_of(
 		qi(d, "SELECT id FROM conversion_run ORDER BY id LIMIT 1"));
 	page_line(list, "guide-11-workers", "/workers " CLIP("main h1") " " CARD("desk"));
 	page_line(list, "guide-12-account", "/account " CARD("Theme"));
+	page_line(list, "guide-24-plugins", "/admin/plugins " MAIN(900));
+	page_line(list, "guide-24-plugin", "/admin/plugins/release-rules " CARD("This plugin"));
+	page_line(list, "guide-25-script-ran", "/admin/plugins/run-scripts " CARD("Scripts that ran"));
 	page_line(list, "guide-13-proxies", "/admin/proxies " MAIN(1000));
 	return g_string_free(list, FALSE);
 }
@@ -2950,6 +3004,8 @@ demo_stop(Demo *d)
 	axis_web_stop(d->web);
 	while (g_main_context_iteration(NULL, FALSE))
 		;
+	axis_web_plugins_stop(d->plugins_ui);
+	g_clear_pointer(&d->plugins, axis_plugin_manager_stop);
 	axis_web_workers_stop(d->workers_ui);
 	axis_web_auth_stop(d->auth);
 	axis_web_settings_stop(d->web_settings);
@@ -3084,8 +3140,11 @@ main(int argc, char **argv)
 	g_print("axis-demo: serving\n%s", ready);
 
 	loop = g_main_loop_new(NULL, FALSE);
+	/* (A change of Axis's own handlers: see docs/PLUGIN-INTERNALS.md.) */
+	axis_plugin_thread_signals_changing();
 	g_unix_signal_add(SIGINT, on_signal, loop);
 	g_unix_signal_add(SIGTERM, on_signal, loop);
+	axis_plugin_thread_signals_changed();
 	g_main_loop_run(loop);
 
 	g_print("axis-demo: stopping\n");

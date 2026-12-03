@@ -350,6 +350,13 @@ compilers=$(image_run /bin/sh -c 'for c in cc gcc g++ c++ cpp clang tcc make; do
 [ -z "$compilers" ] && pass "no cc, gcc, c++, cpp, clang, tcc or make on the path" \
 	|| fail "no compiler on the path (found: $compilers)"
 
+plugins=$(image_run /bin/sh -c 'cd /usr/lib/axis/plugins && echo *.so' 2>/dev/null || true)
+[ "$plugins" = "keep-list.so quiet-hours.so release-rules.so run-scripts.so webhook.so" ] \
+	&& pass "Axis's own plugins are in the image" || fail "Axis's own plugins are in the image (found: $plugins)"
+check "they are root's, and nobody else can write them" image_run /bin/sh -c \
+	'[ -z "$(find /usr/lib/axis/plugins \( ! -user 0 -o -perm /022 \) -print)" ]'
+check "the header plugins are compiled with is not in the image" image_run /bin/sh -c '! test -e /usr/include/axis'
+
 echo "  info     ffmpeg encoders for hardware:"
 image_run /usr/bin/ffmpeg -hide_banner -encoders 2>/dev/null \
 	| grep -E 'nvenc|vaapi|qsv|amf|v4l2m2m|videotoolbox|vulkan|cuvid' | sed 's/^/             /'

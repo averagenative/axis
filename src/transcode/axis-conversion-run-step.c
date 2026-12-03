@@ -1170,6 +1170,13 @@ ask_one(
 			return ASK_STOP;
 		return ASK_STOP;
 	}
+	if (g_strcmp0(gate, "plugin_wait") == 0) {
+		g_autofree gchar *text = g_strdup_printf("%s The run goes on by itself then.", local->message);
+
+		if (!unask(self, entry_id, NULL, NULL, error) || !set_wait(self, run->id, "plugin", text, error))
+			return ASK_STOP;
+		return ASK_STOP;
+	}
 	if (g_strcmp0(gate, "volume") == 0 || g_strcmp0(gate, "space") == 0) {
 		g_autofree gchar *text = g_strdup_printf("%s The files on it wait; the run goes on with others and comes back "
 			"to them.", local->message);

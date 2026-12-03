@@ -32,6 +32,11 @@ typedef struct _AxisTestDb AxisTestDb;
 AxisTestDb *
 axis_test_db_new(void);
 
+/* The database that those made from now on are copies of (nothing may be
+ * connected to it), or %NULL for an empty one. */
+void
+axis_test_db_set_template(const gchar *name);
+
 /* Drops the database, disconnecting anything still using it. */
 void
 axis_test_db_free(AxisTestDb *self);

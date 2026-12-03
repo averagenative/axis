@@ -88,12 +88,24 @@ typedef enum
  *   (by default 443 and 80) and to 53, and UDP to 53, where the kernel can
  *   restrict ports.  Never run without the file system rules, whatever the
  *   mode but off.
+ * @AXIS_SANDBOX_COMPILE: the C compiler, compiling a plugin's source: as
+ *   the probe, and it may write its working directory (a private folder that
+ *   holds the source, and where its object and its temporary files are
+ *   written) and read the folders the caller names (the plugin header).  No
+ *   network.
+ * @AXIS_SANDBOX_SCRIPT: a script that Run scripts starts: as the probe, and
+ *   it may write its working directory (its private home), read and write
+ *   the folders the caller names, read the network configuration and the
+ *   certificates of /etc and /proc, and make TCP and UDP sockets over IP to
+ *   any port.  Unless an administrator runs it unconfined (@unconfined).
  */
 typedef enum
 {
 	AXIS_SANDBOX_PROBE = 0,
 	AXIS_SANDBOX_CONVERT,
-	AXIS_SANDBOX_YOUTUBE
+	AXIS_SANDBOX_YOUTUBE,
+	AXIS_SANDBOX_COMPILE,
+	AXIS_SANDBOX_SCRIPT
 } AxisSandboxProfile;
 
 /* The layers, as bits. */
@@ -144,6 +156,10 @@ typedef enum
  * @ports: (%AXIS_SANDBOX_YOUTUBE) the TCP ports it may connect to, besides
  *   53; none: %AXIS_SANDBOX_YOUTUBE_PORTS
  * @n_ports: how many, at most %AXIS_SANDBOX_MAX_PORTS
+ * @unconfined: (%AXIS_SANDBOX_SCRIPT) none of the layers for this run,
+ *   whatever the mode: an administrator chose it for a script, which then
+ *   does what Axis's user can (the resource limits, the minimal environment,
+ *   the closed descriptors and the process group stay)
  *
  * A zeroed spec is the probe profile with nothing added.  The working
  * directory of the run (AxisProbeRunSpec's) is written to by the convert
@@ -158,6 +174,7 @@ typedef struct
 	gboolean            devices;
 	guint16             ports[AXIS_SANDBOX_MAX_PORTS];
 	guint               n_ports;
+	gboolean            unconfined;
 } AxisSandboxSpec;
 
 /**

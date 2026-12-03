@@ -281,3 +281,25 @@ level = info
 # with group 0, a Kubernetes fsGroup), and not be writable by everyone; and
 # axisd does not start when it cannot write there.
 # dir = /var/lib/axis
+
+[plugins]
+# Whether plugins may be loaded at all.  A plugin runs inside axisd with all
+# that axisd has: the media, the database, the keys stored in it, the network.
+# Axis catches its crashes and does not confine it.  With this on, each plugin
+# is still off until an administrator approves its file (System, Plugins).
+# docs/24-use-plugins.md says more.
+# enabled = false
+
+# A folder of plugins of your own (NAME.so, and NAME.c where there is a
+# compiler) and, in "scripts" inside it, of scripts for the plugin "Run
+# scripts".  It, what is in it and every folder on the way must belong to root
+# or to the user axisd runs as, and must not be writable by others; give it to
+# a container read-only.  Empty: none, and only Axis's own plugins are found.
+# A script must not be writable by its group either, whichever group: it is
+# run as it is, not as a file someone approved.
+# dir = /etc/axis/plugins
+
+# Whether a plugin's script may run outside the helpers' sandbox when the
+# plugin asks (Run scripts' "unconfined": it may then read and change the
+# media and Axis's data).  Off: such a script is not run.
+# scripts_unconfined = false

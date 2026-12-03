@@ -1,0 +1,619 @@
+/*
+ * test-plugin-events.c - each event, from the change that makes it
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * A row is put there without its foreign keys, the change is made by SQL as
+ * the layers make it, and what the trigger wrote is compared.  The same
+ * changes are made in a transaction that is rolled back, and made again where
+ * they change nothing: neither writes an event.
+ */
+
+#include <string.h>
+
+#include <libpq-fe.h>
+
+#include "axis-test-case.h"
+#include "axis-test-plugin.h"
+
+AXIS_TEST_PLUGIN_MAIN;
+
+typedef AxisTestPlugins Fixture;
+
+static void
+run(Fixture *fx, const gchar *sql)
+{
+	PGconn *conn = PQconnectdb(axis_test_db_get_url(fx->db));
+	PGresult *result = PQexec(conn, sql);
+
+	/* Several statements at once, which the pool does not send. */
+	if (PQresultStatus(result) != PGRES_COMMAND_OK && PQresultStatus(result) != PGRES_TUPLES_OK)
+		g_error("%s: %s", sql, PQerrorMessage(conn));
+	PQclear(result);
+	PQfinish(conn);
+}
+
+/* Without foreign keys (and without triggers). */
+static void
+put(Fixture *fx, const gchar *sql)
+{
+	g_autofree gchar *all = g_strdup_printf("SET session_replication_role = replica; %s; SET session_replication_role ="
+		" origin", sql);
+
+	run(fx, all);
+}
+
+#define MEDIA \
+	"INSERT INTO volume (id, uuid, name, path, mount_root, state, total_bytes, free_bytes, available_bytes) OVERRIDING SYSTEM VALUE" \
+	" VALUES (1, '00000000-0000-4000-8000-000000000001', 'Disk one', '/media/one', true, 'online', 1000000, 900000, 900000);" \
+	"INSERT INTO library_root (id, volume_id, rel_path, name, media_type) OVERRIDING SYSTEM VALUE" \
+	" VALUES (1, 1, 'films', 'Movies', 'movies');" \
+	"INSERT INTO meta_title (id, provider, provider_id, kind, title, year, name_keys) OVERRIDING SYSTEM VALUE" \
+	" VALUES (1, 'tmdb', '99', 'film', 'The Lantern Keepers', 2031, '');" \
+	"INSERT INTO meta_external_id (kind, scheme, value, title_id) VALUES ('film', 'imdb', 'tt0000001', 1)"
+
+/* A row here is only as whole as the trigger needs it: the checks of the
+ * tables are held by the tests of the layers that write them. */
+#define LOOSEN \
+	"DO $$ DECLARE r record; BEGIN FOR r IN SELECT conrelid::regclass AS t, conname FROM pg_constraint WHERE contype" \
+	" IN ('c', 'f') AND connamespace = 'public'::regnamespace AND conrelid::regclass::text NOT LIKE 'plugin%' LOOP" \
+	" EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I', r.t, r.conname); END LOOP;" \
+	" FOR r IN SELECT attrelid::regclass AS t, attname FROM pg_attribute a JOIN pg_class c ON c.oid = attrelid WHERE" \
+	" relkind = 'r' AND relnamespace = 'public'::regnamespace AND attnum > 0 AND attnotnull AND attidentity = ''" \
+	" AND relname NOT LIKE 'plugin%' AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = attrelid AND" \
+	" i.indisprimary AND attnum = ANY (i.indkey)) LOOP EXECUTE format('ALTER TABLE %s ALTER COLUMN %I DROP NOT NULL'," \
+	" r.t, r.attname); END LOOP; END $$"
+
+static void
+fixture_setup(Fixture *fx, gconstpointer data)
+{
+	if (!axis_test_plugins_setup(fx))
+		return;
+	run(fx, "INSERT INTO plugin (id) VALUES ('listener')");
+	put(fx, MEDIA);
+}
+
+static void
+fixture_teardown(Fixture *fx, gconstpointer data)
+{
+	axis_test_plugins_teardown(fx);
+}
+
+AXIS_TEST_DB_CASES(Fixture, fx->db != NULL)
+
+static void
+listen_to_all(Fixture *fx)
+{
+	g_autoptr(GString) sql = NULL;
+	const AxisPluginEventInfo *events;
+	guint n;
+	guint i;
+
+	events = axis_plugin_catalogue_events(&n);
+	sql = g_string_new("INSERT INTO plugin_subscription VALUES ");
+	for (i = 0; i < n; i++)
+		g_string_append_printf(sql, "%s('%s', 'listener')", i > 0 ? ", " : "", events[i].name);
+	run(fx, sql->str);
+}
+
+/* The events there are, and none is left. */
+static void
+events_are(Fixture *fx, const gchar *want)
+{
+	g_autofree gchar *got = axis_test_db_query(fx->db, "SELECT coalesce(string_agg(event, ' ' ORDER BY id), '') FROM"
+		" plugin_event");
+
+	if (strcmp(got, want) != 0)
+		g_error("expected the events \"%s\", there are \"%s\"", want, got);
+	/* Each has its delivery, and carries nothing the catalogue does not
+	 * name. */
+	{
+		g_autofree gchar *deliveries = axis_test_db_query(fx->db, "SELECT (SELECT count(*) FROM plugin_event) ="
+			" (SELECT count(*) FROM plugin_delivery)");
+		g_autofree gchar *pairs = axis_test_db_query(fx->db, "SELECT coalesce(string_agg(DISTINCT event || ' ' || k, ','), '')"
+			" FROM plugin_event, jsonb_object_keys(fields) k");
+		g_auto(GStrv) list = g_strsplit(pairs, ",", -1);
+		guint i;
+
+		g_assert_cmpstr(deliveries, ==, "t");
+		for (i = 0; list[i] != NULL && *list[i] != '\0'; i++) {
+			g_auto(GStrv) pair = g_strsplit(list[i], " ", 2);
+			const AxisPluginEventInfo *info = axis_plugin_catalogue_event(pair[0]);
+
+			g_assert_nonnull(info);
+			if (!axis_plugin_catalogue_has(info->fields, pair[1]))
+				g_error("%s carries %s, which the catalogue does not have", pair[0], pair[1]);
+		}
+	}
+	run(fx, "DELETE FROM plugin_delivery; DELETE FROM plugin_event");
+}
+
+static void
+field_is(Fixture *fx, const gchar *field, const gchar *want)
+{
+	g_autofree gchar *sql = g_strdup_printf("SELECT fields->>'%s' FROM plugin_event ORDER BY id DESC LIMIT 1", field);
+	g_autofree gchar *got = axis_test_db_query(fx->db, sql);
+
+	g_assert_cmpstr(got, ==, want);
+}
+
+/* ── The table ──────────────────────────────────────────────────── */
+
+typedef struct
+{
+	const gchar *name;
+	const gchar *put;     /* what is there before */
+	const gchar *change;
+	const gchar *events;
+	const gchar *again;   /* the same change, that changes nothing (nullable) */
+} Case;
+
+#define DOWNLOAD(state, more) \
+	"INSERT INTO download (id, client_id, client_name, module, title_id, title_label, release_name, protocol, source, state, client_ref," \
+	" size_bytes, done_bytes, volume_id, rel_path) OVERRIDING SYSTEM VALUE VALUES (5, 1, 'Client one', 'movies', 1," \
+	" 'The Lantern Keepers', 'The.Lantern.Keepers.2031', 'torrent', 'Indexer one', '" state "', 'ref', 1000, 0, " more ")"
+#define GRAB \
+	"INSERT INTO movie (id, title_id, root_id, quality_profile_id) OVERRIDING SYSTEM VALUE VALUES (3, 1, 1, 1);" \
+	"INSERT INTO movie_grab (id, movie_id, release_name, protocol, source_id, indexer, name_key, why) OVERRIDING SYSTEM VALUE" \
+	" VALUES (4, 3, 'The.Lantern.Keepers.2031', 'torrent', 1, 'Indexer one', 'key', 'why')"
+#define IMPORT(state) \
+	"INSERT INTO import (id, module, title_id, title_label, download_id, release_name, protocol, source_path, state) OVERRIDING SYSTEM VALUE" \
+	" VALUES (6, 'movies', 1, 'The Lantern Keepers', 5, 'The.Lantern.Keepers.2031', 'torrent', 'x', '" state "')"
+
+#define CONVERSION(state) \
+	"INSERT INTO conversion_profile_revision (id, name) OVERRIDING SYSTEM VALUE VALUES (9, 'Space saver');" \
+	"INSERT INTO conversion (id, root_id, volume_id, root_path, rel_path, revision_id, state, src_size, output_size, outcome)" \
+	" OVERRIDING SYSTEM VALUE VALUES (10, 1, 1, 'films', 'a/b.mkv', 9, '" state "', 1000, 400, 'replace')"
+#define TO(state) "UPDATE conversion SET state = '" state "'"
+#define RECYCLE(state) \
+	"INSERT INTO import_recycle (id, volume_id, original_path, recycle_path, state, label, size) OVERRIDING SYSTEM VALUE VALUES" \
+	" (11, 1, 'films/a.mkv', '.recycle/a.mkv', '" state "', 'The Lantern Keepers', 5)"
+#define REQUEST(decision) \
+	"INSERT INTO request (id, public_id, kind, title_id, decision, requested_name) OVERRIDING SYSTEM VALUE VALUES" \
+	" (12, 'abc', 'movie', 1, '" decision "', 'a person')"
+#define SCAN "INSERT INTO library_scan (id, root_id, status, files) OVERRIDING SYSTEM VALUE VALUES (13, 1, 'running', 5)"
+#define IDENTITY(state, title) \
+	"INSERT INTO library_identity (id, root_id, rel_path, state, title_id) OVERRIDING SYSTEM VALUE VALUES (14, 1, 'a', '" state \
+	"', " title ")"
+
+static const Case cases[] = {
+	{ "conversion/queued", "SELECT 1", CONVERSION("queued"), "conversion.queued", NULL },
+	{ "conversion/started", CONVERSION("queued"), TO("encoding"), "conversion.started", TO("encoding") },
+	{ "conversion/encoded", CONVERSION("encoding"), TO("verifying"), "conversion.encoded", NULL },
+	{ "conversion/placing", CONVERSION("verifying"), TO("placing"), "", NULL },
+	{ "conversion/finished", CONVERSION("placing"), TO("done"), "conversion.finished", TO("done") },
+	{ "conversion/failed", CONVERSION("encoding"), TO("failed"), "conversion.failed", NULL },
+	{ "conversion/cancelled", CONVERSION("encoding"), TO("cancelled"), "conversion.failed", NULL },
+	{ "conversion/rejected", CONVERSION("verifying"), TO("rejected"), "conversion.rejected", NULL },
+	{ "conversion/refused", CONVERSION("queued"), TO("refused"), "conversion.rejected", NULL },
+	{ "run/started", "INSERT INTO conversion_run (id, state) OVERRIDING SYSTEM VALUE VALUES (1, 'ready')",
+	  "UPDATE conversion_run SET state = 'running'", "conversion.run-started", "UPDATE conversion_run SET state = 'running'" },
+	{ "run/paused", "INSERT INTO conversion_run (id, state) OVERRIDING SYSTEM VALUE VALUES (1, 'running')",
+	  "UPDATE conversion_run SET state = 'paused'", "conversion.run-paused", NULL },
+	{ "run/resumed", "INSERT INTO conversion_run (id, state) OVERRIDING SYSTEM VALUE VALUES (1, 'paused')",
+	  "UPDATE conversion_run SET state = 'running'", "", NULL },
+	{ "run/finished", "INSERT INTO conversion_run (id, state) OVERRIDING SYSTEM VALUE VALUES (1, 'running')",
+	  "UPDATE conversion_run SET state = 'finished'", "conversion.run-finished", NULL },
+	/* A statement over many rows: an event for each. */
+	{ "run/skipped", "INSERT INTO conversion_run_entry (id, run_id, root_id, rel_path, state) OVERRIDING SYSTEM VALUE SELECT n, 1,"
+	  " 1, 'a' || n, 'waiting' FROM generate_series(1, 3) n", "UPDATE conversion_run_entry SET state = 'skipped'",
+	  "conversion.skipped conversion.skipped conversion.skipped", "UPDATE conversion_run_entry SET state = 'skipped'" },
+	{ "file/linked", IMPORT("running") "; INSERT INTO import_file (id, import_id) OVERRIDING SYSTEM VALUE VALUES (1, 6);"
+	  " INSERT INTO library_file (id, root_id, rel_path) OVERRIDING SYSTEM VALUE VALUES (2, 1, 'a/b.mkv')",
+	  "UPDATE import_file SET library_file_id = 2", "file.linked", "UPDATE import_file SET library_file_id = 2" },
+	{ "file/recycled", RECYCLE("moving"), "UPDATE import_recycle SET state = 'kept'", "file.recycled",
+	  "UPDATE import_recycle SET state = 'kept'" },
+	{ "file/purged", RECYCLE("kept"), "UPDATE import_recycle SET state = 'removed'", "file.purged", NULL },
+	{ "file/restored", RECYCLE("restoring"), "UPDATE import_recycle SET state = 'restored'", "file.restored", NULL },
+	{ "file/gone", RECYCLE("kept"), "UPDATE import_recycle SET state = 'gone'", "", NULL },
+	{ "file/renamed", "SELECT 1", "INSERT INTO library_rename (root_id, dir_path, from_name, to_name, file_id) VALUES (1, 'a',"
+	  " 'old.mkv', 'new.mkv', 2)", "file.renamed", NULL },
+	{ "request/made", "SELECT 1", REQUEST("waiting"), "request.made", NULL },
+	{ "request/made-approved", "SELECT 1", REQUEST("approved"), "request.made request.approved", NULL },
+	{ "request/approved", REQUEST("waiting"), "UPDATE request SET decision = 'approved'", "request.approved",
+	  "UPDATE request SET decision = 'approved'" },
+	{ "request/declined", REQUEST("waiting"), "UPDATE request SET decision = 'declined'", "request.declined", NULL },
+	{ "request/withdrawn", REQUEST("waiting"), "UPDATE request SET decision = 'withdrawn'", "request.withdrawn", NULL },
+	{ "request/placed", REQUEST("approved"), "UPDATE request SET added_at = now()", "request.placed",
+	  "UPDATE request SET added_at = now()" },
+	/* Made by another trigger, when the movie goes. */
+	{ "request/removed", REQUEST("approved") "; UPDATE request SET added_at = now(), movie_id = 3",
+	  "UPDATE request SET movie_id = NULL", "request.removed", NULL },
+	{ "scan/started", "SELECT 1", SCAN, "library.scan-started", NULL },
+	{ "scan/finished", SCAN, "UPDATE library_scan SET status = 'complete'", "library.scan-finished",
+	  "UPDATE library_scan SET status = 'complete'" },
+	{ "scan/incomplete", SCAN, "UPDATE library_scan SET status = 'incomplete'", "library.scan-incomplete", NULL },
+	{ "identity/linked", IDENTITY("review", "NULL"), "UPDATE library_identity SET state = 'linked', title_id = 1",
+	  "library.identified", "UPDATE library_identity SET state = 'linked', title_id = 1" },
+	{ "identity/review", "SELECT 1", IDENTITY("review", "NULL"), "library.needs-review", NULL },
+	{ "identity/waiting", "SELECT 1", IDENTITY("waiting", "NULL"), "", NULL },
+	{ "worker/registered", "INSERT INTO worker (id, name) OVERRIDING SYSTEM VALUE VALUES (1, 'worker-one')",
+	  "UPDATE worker SET registered_at = now()", "worker.registered", "UPDATE worker SET registered_at = now()" },
+	{ "youtube/wanted", "INSERT INTO youtube_video (video_id, state, title) VALUES ('v', 'listed', 'A film')",
+	  "UPDATE youtube_video SET state = 'wanted'", "youtube.wanted", NULL },
+	{ "youtube/fetched", "INSERT INTO youtube_video (video_id, state, title) VALUES ('v', 'fetching', 'A film')",
+	  "UPDATE youtube_video SET state = 'fetched'", "youtube.fetched", "UPDATE youtube_video SET state = 'fetched'" },
+	{ "youtube/failed", "INSERT INTO youtube_video (video_id, state, title) VALUES ('v', 'fetching', 'A film')",
+	  "UPDATE youtube_video SET state = 'failed'", "youtube.failed", NULL },
+	{ "login", "INSERT INTO app_user (id, username) OVERRIDING SYSTEM VALUE VALUES (1, 'root')",
+	  "INSERT INTO web_session (token_hash, user_id, kind, client_address) VALUES ('x', 1, 'web', '192.0.2.1')", "system.login",
+	  NULL },
+	{ "download/started", DOWNLOAD("queued", "NULL, NULL"), "UPDATE download SET state = 'downloading'",
+	  "download.started", "UPDATE download SET state = 'downloading'" },
+	{ "download/resumed", DOWNLOAD("paused", "NULL, NULL"), "UPDATE download SET state = 'downloading'", "", NULL },
+	{ "download/finished", DOWNLOAD("downloading", "1, 'done/film'"), "UPDATE download SET state = 'completed'",
+	  "download.finished", "UPDATE download SET state = 'completed', updated_at = now()" },
+	{ "download/failed", DOWNLOAD("downloading", "NULL, NULL"), "UPDATE download SET state = 'failed', message = 'no'",
+	  "download.failed", NULL },
+	{ "download/removed", DOWNLOAD("downloading", "NULL, NULL"), "UPDATE download SET state = 'removed'", "download.removed",
+	  NULL },
+	{ "download/gone", DOWNLOAD("downloading", "NULL, NULL"), "UPDATE download SET state = 'gone'", "download.gone", NULL },
+	{ "download/stalled", DOWNLOAD("downloading", "NULL, NULL"), "UPDATE download SET stalled = true", "download.stalled",
+	  "UPDATE download SET stalled = true" },
+	{ "download/progress", DOWNLOAD("downloading", "NULL, NULL"), "UPDATE download SET done_bytes = 150", "download.progress",
+	  "UPDATE download SET done_bytes = 199" },
+	{ "download/no-progress", DOWNLOAD("downloading", "NULL, NULL"), "UPDATE download SET done_bytes = 99", "", NULL },
+	{ "download/imported", DOWNLOAD("completed", "1, 'x'"), "UPDATE download SET state = 'imported'", "", NULL },
+	{ "grab/decided", "SELECT 1", GRAB, "title.added grab.decided", NULL },
+	{ "grab/sent", GRAB, "UPDATE movie_grab SET sent_at = now()", "grab.sent", "UPDATE movie_grab SET sent_at = now()" },
+	{ "grab/failed", GRAB, "UPDATE movie_grab SET closed_at = now(), close_reason = 'failed'", "grab.failed", NULL },
+	{ "grab/replaced", GRAB, "UPDATE movie_grab SET closed_at = now(), close_reason = 'replaced'", "grab.replaced", NULL },
+	{ "grab/imported", GRAB, "UPDATE movie_grab SET closed_at = now(), close_reason = 'imported'", "", NULL },
+	{ "import/started", IMPORT("waiting"), "UPDATE import SET state = 'running'", "import.started",
+	  "UPDATE import SET state = 'running'" },
+	{ "import/finished", IMPORT("running"), "UPDATE import SET state = 'imported', finished_at = now()", "import.finished", NULL },
+	{ "import/upgraded", IMPORT("running"), "UPDATE import SET state = 'imported', finished_at = now(), upgrade = true",
+	  "import.finished import.upgraded", NULL },
+	{ "import/partial", IMPORT("running"), "UPDATE import SET state = 'partial', finished_at = now()", "import.partial", NULL },
+	{ "import/blocked", IMPORT("running"), "UPDATE import SET state = 'blocked', reason = 'name', reason_text = 'x'",
+	  "import.needs-review", "UPDATE import SET state = 'blocked', reason = 'name'" },
+	{ "import/dismissed", IMPORT("running"), "UPDATE import SET state = 'dismissed', finished_at = now()", "import.dismissed",
+	  NULL },
+	{ "import/waiting", IMPORT("running"), "UPDATE import SET state = 'waiting', reason = 'disk', reason_text = 'x'",
+	  "import.waiting", "UPDATE import SET state = 'waiting', reason = 'disk'" },
+	{ "title/edited", GRAB, "UPDATE movie SET monitored = NOT monitored", "title.edited", NULL },
+	{ "title/removed", GRAB, "DELETE FROM movie_grab; DELETE FROM movie", "title.removed", NULL },
+	{ "season/monitored", "INSERT INTO series_season (id, series_id, number, monitored) OVERRIDING SYSTEM VALUE VALUES"
+	  " (1, 8, 1, true); INSERT INTO series (id, title_id, root_id, quality_profile_id, episode_source) OVERRIDING SYSTEM VALUE VALUES"
+	  " (8, 1, 1, 1, 'tmdb')", "UPDATE series_season SET monitored = false", "title.monitored",
+	  "UPDATE series_season SET monitored = false" },
+	{ "episodes/added", "INSERT INTO series (id, title_id, root_id, quality_profile_id, episode_source) OVERRIDING SYSTEM VALUE VALUES"
+	  " (8, 1, 1, 1, 'tmdb'); INSERT INTO series_season (id, series_id, number, monitored) OVERRIDING SYSTEM VALUE VALUES"
+	  " (1, 8, 1, true)", "INSERT INTO series_episode (series_id, season_number, number, monitored, source) SELECT 8, 1, n, true, 'tmdb' FROM"
+	  " generate_series(1, 10) n", "title.episodes", NULL },
+	{ "disk/offline", "SELECT 1", "UPDATE volume SET state = 'offline', state_reason = 'not_mounted'", "disk.offline",
+	  "UPDATE volume SET state = 'offline', last_checked_at = now()" },
+	{ "disk/back", "UPDATE volume SET state = 'offline', state_reason = 'not_mounted'",
+	  "UPDATE volume SET state = 'online', state_reason = 'none'", "disk.back", NULL },
+	{ "disk/read-only", "SELECT 1", "UPDATE volume SET state = 'read_only'", "", NULL },
+	{ "disk/low", "SELECT 1", "UPDATE volume SET available_bytes = 49999", "disk.low",
+	  "UPDATE volume SET available_bytes = 30000" },
+	{ "job/failed", "INSERT INTO job (id, kind, queue, state, max_attempts) OVERRIDING SYSTEM VALUE VALUES (1, 'x.y', 'q',"
+	  " 'queued', 1)", "UPDATE job SET state = 'failed', finished_at = now(), last_error = 'no'", "job.failed",
+	  "UPDATE job SET state = 'failed'" },
+	{ "setting/changed", "SELECT 1", "INSERT INTO setting (key, value) VALUES ('meta.key', '\"hunter2\"')",
+	  "settings.changed", NULL },
+	{ "setting/removed", "INSERT INTO setting (key, value) VALUES ('meta.key', '\"hunter2\"')", "DELETE FROM setting",
+	  "settings.changed", "DELETE FROM setting" },
+	{ "indexer/failing", "INSERT INTO indexer_source (id, name, kind, address, base_path, protocol) OVERRIDING SYSTEM VALUE"
+	  " VALUES (1, 'Indexer one', 'torznab', 'http://indexer.example.com', '', 'torrent')",
+	  "UPDATE indexer_source SET not_working_since = now(), state = 'failing'", "indexer.failing",
+	  "UPDATE indexer_source SET not_working_since = now()" },
+	{ "indexer/recovered", "INSERT INTO indexer_source (id, name, kind, address, base_path, protocol, not_working_since)"
+	  " OVERRIDING SYSTEM VALUE VALUES (1, 'Indexer one', 'torznab', 'http://indexer.example.com', '', 'torrent', now())",
+	  "UPDATE indexer_source SET not_working_since = NULL, state = 'ok'", "indexer.recovered", NULL },
+	{ "client/failing", "INSERT INTO download_client (id, name, kind, address, base_path, category) OVERRIDING SYSTEM VALUE"
+	  " VALUES (1, 'Client one', 'deluge', 'http://client.example.com', '', 'axis')",
+	  "UPDATE download_client SET not_working_since = now(), state = 'unreachable'", "client.failing", NULL },
+	{ "client/recovered", "INSERT INTO download_client (id, name, kind, address, base_path, category, not_working_since)"
+	  " OVERRIDING SYSTEM VALUE VALUES (1, 'Client one', 'deluge', 'http://client.example.com', '', 'axis', now())",
+	  "UPDATE download_client SET not_working_since = NULL, state = 'ok'", "client.recovered", NULL }
+};
+
+/* Whatever breaks in a trigger, the change it watches is made: here, what it
+ * calls is gone, and what it writes to. */
+static void
+test_never_fails(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const breakage[] = {
+		"CREATE OR REPLACE FUNCTION plugin_emit(p_event text, p_entity text, p_title bigint, p_fields jsonb) RETURNS void"
+			" LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'on purpose'; END $$",
+		"DROP FUNCTION plugin_emit(text, text, bigint, jsonb)"
+	};
+	guint i;
+	guint k;
+
+	(void)data;
+	listen_to_all(fx);
+	for (i = 0; i < G_N_ELEMENTS(breakage); i++) {
+		run(fx, breakage[i]);
+		for (k = 0; k < G_N_ELEMENTS(cases); k++) {
+			g_autofree gchar *sql = g_strdup_printf("BEGIN; SET LOCAL session_replication_role = replica; %s;"
+				" SET LOCAL session_replication_role = origin; %s; ROLLBACK", cases[k].put, cases[k].change);
+
+			/* run() fails the test when a statement does. */
+			run(fx, sql);
+		}
+	}
+}
+
+static void
+test_case(Fixture *fx, gconstpointer data)
+{
+	const Case *c = data;
+	g_autofree gchar *rolled = g_strdup_printf("BEGIN; %s; ROLLBACK", c->change);
+
+	put(fx, c->put);
+	/* Nobody asked: nothing. */
+	if (c->again != NULL || strcmp(c->put, "SELECT 1") != 0) {
+		run(fx, rolled);
+		events_are(fx, "");
+	}
+	listen_to_all(fx);
+	run(fx, rolled);
+	events_are(fx, "");
+	run(fx, c->change);
+	if (strcmp(c->name, "download/finished") == 0) {
+		field_is(fx, "title", "The Lantern Keepers");
+		field_is(fx, "title_kind", "movie");
+		field_is(fx, "year", "2031");
+		field_is(fx, "imdb_id", "tt0000001");
+		field_is(fx, "download_path", "/media/one/done/film");
+		field_is(fx, "client", "Client one");
+		field_is(fx, "old_state", "downloading");
+		field_is(fx, "state", "completed");
+	} else if (strcmp(c->name, "download/progress") == 0) {
+		field_is(fx, "percent", "15");
+	} else if (strcmp(c->name, "episodes/added") == 0) {
+		field_is(fx, "episodes", "1,2,3,4,5,6,7,8,9,10");
+	} else if (strcmp(c->name, "setting/changed") == 0) {
+		field_is(fx, "setting", "meta.key");
+		{
+			g_autofree gchar *all = axis_test_db_query(fx->db, "SELECT string_agg(fields::text, '') FROM plugin_event");
+
+			g_assert_null(strstr(all, "hunter2"));
+		}
+	} else if (strcmp(c->name, "disk/low") == 0) {
+		field_is(fx, "free_bytes", "49999");
+	}
+	events_are(fx, c->events);
+	if (c->again != NULL) {
+		run(fx, c->again);
+		events_are(fx, "");
+	}
+}
+
+/* Whoever makes the change, and however its search path is set: the change is
+ * made, and told. */
+static void
+test_search_path(Fixture *fx, gconstpointer data)
+{
+	listen_to_all(fx);
+	run(fx, "SET search_path TO ''; INSERT INTO public.setting (key, value) VALUES ('meta.key', '\"x\"'); RESET search_path");
+	events_are(fx, "settings.changed");
+	run(fx, "DELETE FROM plugin_subscription");
+	run(fx, "SET search_path TO ''; UPDATE public.setting SET value = '\"y\"'; RESET search_path");
+	events_are(fx, "");
+}
+
+/* What is written as it was has not changed. */
+static void
+test_same(Fixture *fx, gconstpointer data)
+{
+	listen_to_all(fx);
+	run(fx, "INSERT INTO setting (key, value) VALUES ('meta.key', '\"x\"')");
+	events_are(fx, "settings.changed");
+	run(fx, "UPDATE setting SET value = value");
+	events_are(fx, "");
+	run(fx, "UPDATE setting SET value = '\"y\"'");
+	events_are(fx, "settings.changed");
+}
+
+/* A statement over many rows, with a plugin listening, takes seconds and not
+ * minutes (it took 106 s for 50,000 films with a foreign key checked for each
+ * event); and during a migration nothing is written. */
+static void
+test_many_rows(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *events = NULL;
+	gint64 start;
+
+	run(fx, "INSERT INTO meta_title (id, kind, title, provider, provider_id) OVERRIDING SYSTEM VALUE SELECT 1000 + g, 'film',"
+		" 'Film ' || g, 'tmdb', (1000 + g)::text FROM generate_series(1, 50000) g;"
+		"INSERT INTO movie (id, title_id, root_id, quality_profile_id) OVERRIDING SYSTEM VALUE SELECT 1000 + g, 1000 + g, 1, 1"
+		" FROM generate_series(1, 50000) g;"
+		"ANALYZE plugin_event; ANALYZE plugin_delivery");
+	run(fx, "INSERT INTO plugin_subscription (event, plugin_id) VALUES ('title.edited', 'listener')");
+	start = g_get_monotonic_time();
+	run(fx, "UPDATE movie SET monitored = NOT monitored WHERE id > 1000");
+	g_assert_cmpint(g_get_monotonic_time() - start, <, 20 * G_USEC_PER_SEC);
+	events = axis_test_db_query(fx->db, "SELECT (SELECT count(*) FROM plugin_event) || ' ' ||"
+		" (SELECT count(*) FROM plugin_delivery)");
+	g_assert_cmpstr(events, ==, "50000 50000");
+	run(fx, "DELETE FROM plugin_delivery; DELETE FROM plugin_event");
+	run(fx, "SET axis.migrating = 'on'; UPDATE movie SET monitored = NOT monitored WHERE id > 1000; RESET axis.migrating");
+	g_free(events);
+	events = axis_test_db_query(fx->db, "SELECT count(*) FROM plugin_event");
+	g_assert_cmpstr(events, ==, "0");
+}
+
+/* The same on a connection whose first statement was over one row, as the
+ * daemon's are: the plan of the trigger's query, made for that one row, is
+ * kept for the connection.  And every trigger function that matches old rows
+ * to new ones has nested loops off. */
+static void
+test_many_rows_warm(Fixture *fx, gconstpointer data)
+{
+	PGconn *conn;
+	PGresult *result;
+	g_autofree gchar *events = NULL;
+	g_autofree gchar *without = NULL;
+	gint64 start;
+
+	run(fx, "INSERT INTO meta_title (id, kind, title, provider, provider_id) OVERRIDING SYSTEM VALUE SELECT 1000 + g, 'film',"
+		" 'Film ' || g, 'tmdb', (1000 + g)::text FROM generate_series(1, 50000) g;"
+		"INSERT INTO movie (id, title_id, root_id, quality_profile_id) OVERRIDING SYSTEM VALUE SELECT 1000 + g, 1000 + g, 1, 1"
+		" FROM generate_series(1, 50000) g;"
+		"ANALYZE movie; ANALYZE plugin_event; ANALYZE plugin_delivery");
+	run(fx, "INSERT INTO plugin_subscription (event, plugin_id) VALUES ('title.edited', 'listener')");
+	conn = PQconnectdb(axis_test_db_get_url(fx->db));
+	g_assert_cmpint(PQstatus(conn), ==, CONNECTION_OK);
+	result = PQexec(conn, "UPDATE movie SET monitored = NOT monitored WHERE id = 1001");
+	g_assert_cmpint(PQresultStatus(result), ==, PGRES_COMMAND_OK);
+	PQclear(result);
+	start = g_get_monotonic_time();
+	result = PQexec(conn, "SET statement_timeout = '60s'; UPDATE movie SET monitored = NOT monitored WHERE id > 1000");
+	g_assert_cmpint(PQresultStatus(result), ==, PGRES_COMMAND_OK);
+	PQclear(result);
+	PQfinish(conn);
+	g_assert_cmpint(g_get_monotonic_time() - start, <, 20 * G_USEC_PER_SEC);
+	events = axis_test_db_query(fx->db, "SELECT count(*) FROM plugin_event");
+	g_assert_cmpstr(events, ==, "50001");
+	without = axis_test_db_query(fx->db, "SELECT coalesce(string_agg(proname, ',' ORDER BY proname), '') FROM pg_proc"
+		" WHERE prosrc LIKE '%JOIN old_rows%' AND NOT coalesce('enable_nestloop=off' = ANY (proconfig), false)");
+	g_assert_cmpstr(without, ==, "");
+}
+
+/* Each event of the catalogue is written by the migration, or by the daemon
+ * itself; and the migration writes none that is not in it. */
+static void
+test_catalogue(void)
+{
+	g_autofree gchar *sql = NULL;
+	const AxisPluginEventInfo *events;
+	guint n;
+	guint i;
+
+	/* Every event has a case above that expects it. */
+	events = axis_plugin_catalogue_events(&n);
+	for (i = 0; i < n; i++) {
+		gboolean found = g_str_has_prefix(events[i].name, "system.") && strcmp(events[i].name, "system.login") != 0;
+		guint k;
+
+		for (k = 0; k < G_N_ELEMENTS(cases); k++) {
+			g_auto(GStrv) names = g_strsplit(cases[k].events, " ", -1);
+
+			found = found || g_strv_contains((const gchar *const *)names, events[i].name);
+		}
+		if (!found)
+			g_error("no case expects %s", events[i].name);
+	}
+	g_assert_true(g_file_get_contents(AXIS_MIGRATION_DIR "/0101_plugins.sql", &sql, NULL, NULL));
+	events = axis_plugin_catalogue_events(&n);
+	for (i = 0; i < n; i++) {
+		const gchar *name = events[i].name;
+		g_autofree gchar *quoted = g_strdup_printf("'%s'", name);
+		g_auto(GStrv) parts = g_strsplit(name, ".", 2);
+		g_autofree gchar *second = g_strdup_printf("'.%s'", parts[1]);
+		g_autofree gchar *built = g_strdup_printf("'%s.'", parts[0]);
+
+		if (i > 0)
+			g_assert_cmpstr(events[i - 1].name, <, name);
+		if (g_str_has_prefix(name, "system.") && strcmp(name, "system.login") != 0)
+			continue;
+		/* Whole, or put together from its two parts. */
+		if (strstr(sql, quoted) == NULL && strstr(sql, built) == NULL && strstr(sql, second) == NULL)
+			g_error("nothing writes %s", name);
+	}
+	{
+		g_autoptr(GRegex) regex = g_regex_new("'([a-z]+\\.[a-z][a-z-]+)'", 0, 0, NULL);
+		g_autoptr(GMatchInfo) match = NULL;
+
+		(void)g_regex_match(regex, sql, 0, &match);
+		while (g_match_info_matches(match)) {
+			g_autofree gchar *name = g_match_info_fetch(match, 1);
+
+			/* (axis.migrating is a setting of the session, not an event.) */
+			if (!g_str_has_prefix(name, "axis.") && axis_plugin_catalogue_event(name) == NULL)
+				g_error("the migration has %s, which is not in the catalogue", name);
+			(void)g_match_info_next(match, NULL);
+		}
+	}
+}
+
+/* docs/PLUGIN-EVENTS.md names every event, hook and field, and no other. */
+static void
+test_document(void)
+{
+	g_autofree gchar *text = NULL;
+	g_autoptr(GRegex) regex = g_regex_new("^### `([a-z.-]+)`\\n(?:(?!^### ).*\\n)*?Fields: (.*)$", G_REGEX_MULTILINE, 0, NULL);
+	g_autoptr(GMatchInfo) match = NULL;
+	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	const gchar *const *fields = axis_plugin_catalogue_fields();
+	const AxisPluginEventInfo *events;
+	const AxisPluginHookInfo *hooks;
+	guint n_events;
+	guint n_hooks;
+	guint i;
+
+	g_assert_true(g_file_get_contents(AXIS_SOURCE_DIR "/docs/PLUGIN-EVENTS.md", &text, NULL, NULL));
+	events = axis_plugin_catalogue_events(&n_events);
+	hooks = axis_plugin_catalogue_hooks(&n_hooks);
+	(void)g_regex_match(regex, text, 0, &match);
+	while (g_match_info_matches(match)) {
+		g_autofree gchar *name = g_match_info_fetch(match, 1);
+		g_autofree gchar *listed = g_match_info_fetch(match, 2);
+		const AxisPluginEventInfo *event = axis_plugin_catalogue_event(name);
+		const AxisPluginHookInfo *hook = axis_plugin_catalogue_hook(name);
+		const gchar *want = event != NULL ? event->fields : hook != NULL ? hook->fields : NULL;
+		g_auto(GStrv) names = g_strsplit_set(listed, ", `.", -1);
+		guint found = 0;
+		g_auto(GStrv) wanted = NULL;
+
+		if (want == NULL)
+			g_error("the document describes %s, which there is not", name);
+		for (i = 0; names[i] != NULL; i++) {
+			if (*names[i] == '\0')
+				continue;
+			found++;
+			if (!axis_plugin_catalogue_has(want, names[i]))
+				g_error("the document says that %s has %s, which it has not", name, names[i]);
+		}
+		wanted = g_strsplit(want, " ", -1);
+		if (found != g_strv_length(wanted))
+			g_error("the document has %u fields of %s, and there are %u", found, name, g_strv_length(wanted));
+		g_hash_table_add(seen, g_strdup(name));
+		(void)g_match_info_next(match, NULL);
+	}
+	for (i = 0; i < n_events; i++) {
+		if (!g_hash_table_contains(seen, events[i].name))
+			g_error("the document does not describe the event %s", events[i].name);
+	}
+	for (i = 0; i < n_hooks; i++) {
+		if (!g_hash_table_contains(seen, hooks[i].name))
+			g_error("the document does not describe the hook %s", hooks[i].name);
+	}
+	for (i = 0; fields[i] != NULL; i++) {
+		g_autofree gchar *upper = g_ascii_strup(fields[i], -1);
+		g_autofree gchar *variable = g_strdup_printf("`AXIS_%s`", upper);
+
+		if (strstr(text, variable) == NULL)
+			g_error("the document does not describe the variable %s", variable);
+	}
+}
+
+int
+main(
+	int    argc,
+	char **argv
+){
+	static AxisTestDbCase each[G_N_ELEMENTS(cases)];
+	guint i;
+
+	g_test_init(&argc, &argv, NULL);
+	axis_test_plugins_prepare = LOOSEN;
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *path = g_strconcat("/plugin-events/", cases[i].name, NULL);
+
+		each[i].func = test_case;
+		each[i].data = &cases[i];
+		g_test_add(path, Fixture, &each[i], axis_test_db_case_setup, axis_test_db_case_run, axis_test_db_case_teardown);
+	}
+	AXIS_TEST_ADD_DB_CASE("/plugin-events/never-fails", Fixture, NULL, test_never_fails);
+	g_test_add_func("/plugin-events/catalogue", test_catalogue);
+	g_test_add_func("/plugin-events/document", test_document);
+	AXIS_TEST_ADD_DB_CASE("/plugin-events/search-path", Fixture, NULL, test_search_path);
+	AXIS_TEST_ADD_DB_CASE("/plugin-events/same", Fixture, NULL, test_same);
+	AXIS_TEST_ADD_DB_CASE("/plugin-events/many-rows", Fixture, NULL, test_many_rows);
+	AXIS_TEST_ADD_DB_CASE("/plugin-events/many-rows-warm", Fixture, NULL, test_many_rows_warm);
+	return g_test_run();
+}

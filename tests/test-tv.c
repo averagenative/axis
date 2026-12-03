@@ -49,6 +49,7 @@
 #include "axis-test-sandbox.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
+#include "axis-test-plugin.h"
 #include "axis-test-download.h"
 #include "axis-test-jobs.h"
 #include "axis-test-library.h"
@@ -67,6 +68,7 @@
 #include "jobs/axis-job-registry.h"
 #include "meta/axis-meta.h"
 #include "modules/tv/axis-tv.h"
+#include "plugin/axis-plugin-requests.h"
 #include "modules/tv/axis-tv-private.h"
 #include "probe/axis-probe.h"
 #include "quality/axis-quality-store.h"
@@ -1924,6 +1926,65 @@ test_pack_threshold(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(queued, ==, "season:2");
 }
 
+/* ── A plugin's search (host->request("search", "series:ID")) ───── */
+
+/* As one of Axis's own, scheduled searches: a series with no monitored
+ * episode due is not searched, one with one is searched as a whole series
+ * by the scheduled kind of job, asking again adds nothing, and the series'
+ * hold stays. */
+static void
+test_plugin_search(Fixture *fx, gconstpointer data)
+{
+	AxisPluginRequests to;
+	gint64 series = add_series(fx);
+	gint64 episode = episode_id(fx, series, 2, 2);
+	g_autofree gchar *subject = g_strdup_printf("series:%" G_GINT64_FORMAT, series);
+	g_autofree gchar *queued = NULL;
+
+	memset(&to, 0, sizeof(to));
+	to.pool = fx->t->pool;
+	to.tv = fx->tv;
+	axis_test_db_exec(fx->t->db, "DELETE FROM job WHERE kind = 'tv.search'");
+
+	exec(fx, "UPDATE series_episode SET next_search_at = now() + interval '1 day' WHERE series_id = %" G_GINT64_FORMAT,
+		series);
+	g_assert_false(axis_plugin_requests_ask("search", subject, &to));
+	/* Due, but not monitored. */
+	exec(fx, "UPDATE series_episode SET next_search_at = NULL, monitored = false WHERE id = %" G_GINT64_FORMAT, episode);
+	g_assert_false(axis_plugin_requests_ask("search", subject, &to));
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'tv.search'");
+
+	/* Due, and the series held as a migrated one: asked for as the
+	 * scheduler would, which leaves a held series alone; the hold stays. */
+	exec(fx, "UPDATE series_episode SET monitored = true WHERE id = %" G_GINT64_FORMAT, episode);
+	exec(fx, "UPDATE series SET search_hold = 'brought' WHERE id = %" G_GINT64_FORMAT, series);
+	g_assert_true(axis_plugin_requests_ask("search", subject, &to));
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'tv.search'");
+	assert_qf(fx, "brought", "SELECT search_hold FROM series WHERE id = %" G_GINT64_FORMAT, series);
+	assert_qf(fx, "0", "SELECT count(*) FROM series_event WHERE kind = 'searched'");
+
+	/* Not held: what is due is queued, as scheduled searches; again, nothing more. */
+	exec(fx, "UPDATE series SET search_hold = NULL WHERE id = %" G_GINT64_FORMAT, series);
+	g_assert_true(axis_plugin_requests_ask("search", subject, &to));
+	queued = queued_searches(fx, series);
+	g_assert_nonnull(queued);
+	g_assert_true(axis_plugin_requests_ask("search", subject, &to));
+	{
+		g_autofree gchar *again = queued_searches(fx, series);
+
+		g_assert_cmpstr(again, ==, queued);
+	}
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'tv.search' AND (payload->>'cause' <> 'scheduled'"
+		" OR priority <> 0)");
+	assert_qf(fx, "0", "SELECT count(*) FROM series_event WHERE kind = 'searched'");
+
+	g_assert_false(axis_plugin_requests_ask("search", "series:-4", &to));
+	axis_plugin_requests_end(&to);
+	axis_test_db_exec(fx->t->db, "DELETE FROM job WHERE kind = 'tv.search'");
+	g_assert_false(axis_plugin_requests_ask("search", subject, &to));
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'tv.search'");
+}
+
 /* ── The scheduler reads what can be due, a page at a time ──────── */
 
 /* @n series made by the database, of one season of four episodes that aired
@@ -3016,6 +3077,49 @@ test_import_upgrade(Fixture *fx, gconstpointer data)
 	/* The replaced file is in the recycle folder, not gone. */
 	assert_qf(fx, "1", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT, import_id);
 	g_assert_cmpuint(count_hidden(fx->shows), ==, 0);
+}
+
+/* A plugin that says no to an episode's replacement only when its new file is
+ * ready: the import waits for a person, as a film's does, and nothing of the
+ * old file is lost; let go, it is imported. */
+static void
+test_import_upgrade_refused_late(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const first[] = { ARRIVAL_FILE, LOW_TIDE_FILE, NULL };
+	static const gchar *const better[] = { "Harbour.Lights.S01E01.1080p.BluRay.x264-DEMAND.mkv", NULL };
+	g_autofree gchar *dir = season_dir(fx, 1);
+	g_autofree gchar *placed = NULL;
+	g_autofree gchar *pair = NULL;
+	g_autofree gchar *one = NULL;
+	gint64 series = add_series(fx);
+	gint64 arrival = episode_id(fx, series, 1, 1);
+	gint64 low_tide = episode_id(fx, series, 1, 2);
+	gint64 import_id;
+	AxisTestPlugins plugins;
+
+	pair = g_strdup_printf("{%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT "}", arrival, low_tide);
+	write_download(fx, "Harbour.Lights.S01E01-E02.WEB-DL", first);
+	import_id = request_import(fx, add_download(fx, series, "Harbour.Lights.S01E01-E02.WEB-DL", "nzo_first", pair));
+	assert_import(fx, import_id, "imported");
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, "replace.before=deny-again");
+	one = g_strdup_printf("{%" G_GINT64_FORMAT "}", arrival);
+	write_download(fx, "Harbour.Lights.S01E01.1080p.BluRay.x264-DEMAND", better);
+	import_id = request_import(fx, add_download(fx, series, "Harbour.Lights.S01E01.1080p.BluRay.x264-DEMAND",
+		"nzo_better", one));
+	/* Waits for a person (not partly imported with the episode failed). */
+	assert_import(fx, import_id, "blocked/plugin");
+	placed = videos_in(dir);
+	g_assert_cmpstr(placed, ==, "Harbour Lights (2024) - S01E01 - Arrival [WEB-DL 1080p][EAC3 5.1][x264]-NTb.mkv|"
+		"Harbour Lights (2024) - S01E02 - Low Tide [WEB-DL 1080p][EAC3 5.1][x264]-NTb.mkv");
+	g_assert_cmpuint(count_hidden(fx->shows), ==, 0);
+	/* Let go: imported. */
+	axis_test_plugins_detach(&plugins);
+	exec(fx, "UPDATE import SET state = 'waiting', reason = NULL, reason_text = NULL, blockers = '[]' WHERE id = %"
+		G_GINT64_FORMAT, import_id);
+	assert_import(fx, import_id, "imported");
+	g_free(placed);
+	placed = videos_in(dir);
+	g_assert_nonnull(strstr(placed, "Arrival [BluRay 1080p]"));
 }
 
 /* add-manual-search: a manual search lists, grabs nothing and moves no
@@ -7983,6 +8087,7 @@ main(int argc, char **argv)
 	ADD("/tv/assign-clears-overrides", test_assign_clears_overrides);
 	ADD("/tv/assign-again-keeps-published", test_assign_again_keeps_published);
 	ADD("/tv/add", test_add);
+	ADD("/tv/plugin-search", test_plugin_search);
 	ADD("/tv/whole-monitoring", test_whole_monitoring);
 	ADD("/tv/metadata", test_metadata);
 	ADD("/tv/end-to-end", test_end_to_end);
@@ -8007,6 +8112,7 @@ main(int argc, char **argv)
 	ADD("/tv/import/extra", test_import_extra);
 	ADD("/tv/import/blocked", test_import_blocked);
 	ADD("/tv/import/upgrade", test_import_upgrade);
+	ADD("/tv/import/upgrade-refused-late", test_import_upgrade_refused_late);
 	ADD("/tv/import/keeps-double", test_import_keeps_double);
 	ADD("/tv/import/double-waits-for-all", test_import_double_waits_for_all);
 	ADD("/tv/import/resume-retires-what-was-decided", test_import_resume_retires_what_was_decided);

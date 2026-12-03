@@ -112,6 +112,12 @@ typedef enum
  * @sandbox: what the tool may touch (axis-sandbox.h).  Zeroed, it is the
  *   probe profile: the tool reads the descriptors it is given and the
  *   system's own files, writes its pipes, and has no network
+ * @supervised: the child is watched by a process of its own, which takes in
+ *   every descendant that is orphaned, in whatever session, and ends them all
+ *   when the child ends, when it is told to, and when this process ends
+ *   however it does.  For programs that are somebody else's (scripts)
+ * @keep_start: what is written beyond @output_cap is dropped, and does not
+ *   end the child
  */
 typedef struct
 {
@@ -133,6 +139,8 @@ typedef struct
 	const gint         *extra_fds;
 	guint               n_extra_fds;
 	AxisSandboxSpec     sandbox;
+	gboolean            supervised;
+	gboolean            keep_start;
 } AxisProbeRunSpec;
 
 /* The most descriptors a run passes beyond 3 and 4, and the first of them

@@ -39,6 +39,7 @@
  */
 
 #include "acquire/axis-acquire-private.h"
+#include "plugin/axis-plugin-manager.h"
 
 #include <json-glib/json-glib.h>
 #include <string.h>
@@ -87,6 +88,7 @@ typedef struct
 	const gchar           *user;
 	GCancellable          *cancellable;
 	gint64                 now_us;
+	gint64                 plugin_later_us;	/* a plugin said "later": search again then; 0 no */
 	AxisQualityProfile     profile;
 	GPtrArray             *blocklist;	/* AxisAcquireBlockKey */
 	GPtrArray             *titles;		/* AxisMetaTitle, borrowed from the want */
@@ -106,11 +108,13 @@ typedef struct
 	GPtrArray             *deferred;	/* Deferred */
 	gchar                 *phrase_no_match;
 	gchar                 *phrase_ambiguous;
+	gchar *plugin_words;	/* what request.title points at, when a plugin gave it */
 } Search;
 
 static void
 search_clear(Search *s)
 {
+	g_free(s->plugin_words);
 	axis_acquire_want_free(s->want);
 	g_clear_pointer(&s->blocklist, g_ptr_array_unref);
 	g_clear_pointer(&s->titles, g_ptr_array_unref);
@@ -1192,6 +1196,16 @@ wait_steps(const Search *s)
 	AxisQualityWaits waits;
 	guint i;
 
+	if (s->want != NULL && s->plugin_later_us > 0 && s->want->pace_ids != NULL) {
+		for (i = 0; i < s->want->pace_ids->len; i++) {
+			AxisAcquireWait step;
+
+			step.id = g_array_index(s->want->pace_ids, gint64, i);
+			step.since_us = s->plugin_later_us;
+			g_array_append_val(steps, step);
+		}
+		return steps;
+	}
 	if (s->want == NULL || s->want->waits == NULL || !s->want->profile_usable)
 		return steps;
 	axis_quality_waits_of(&s->profile, &waits);
@@ -1535,6 +1549,26 @@ ask_more(
 	return TRUE;
 }
 
+/* The words that are searched for, where a plugin has better ones.  They
+ * live as long as the search; identifiers are left as they are. */
+static void
+ask_for_words(Search *s)
+{
+	g_auto(AxisPluginDecision) decision = { 0 };
+	const gchar *words;
+
+	if (s->request.title == NULL || !axis_plugin_has_hook("search.query"))
+		return;
+	axis_plugin_ask("search.query", &decision, "title", s->want->label, "title_kind", noun(s->self), "query", s->request.title,
+		NULL);
+	words = decision.set != NULL ? g_hash_table_lookup(decision.set, "query") : NULL;
+	if (words == NULL || *words == '\0' || strlen(words) > 200 || strpbrk(words, "\r\n") != NULL)
+		return;
+	g_free(s->plugin_words);
+	s->plugin_words = g_strdup(words);
+	s->request.title = s->plugin_words;
+}
+
 /* Every enabled indexer and source at once (the layer asks them each within
  * its own limits and merges what they found); an automatic search leaves
  * out an indexer near its daily allowance. */
@@ -1548,6 +1582,7 @@ ask_indexers(
 	gboolean more;
 	guint i;
 
+	ask_for_words(s);
 	s->results = g_ptr_array_new_with_free_func((GDestroyNotify)axis_indexer_search_result_free);
 	s->how = g_string_new(NULL);
 	s->source_errors = g_string_new(NULL);
@@ -1646,6 +1681,120 @@ compare_order(
 	return x->rank < y->rank ? -1 : x->rank > y->rank;
 }
 
+/* What plugins say of sending this release (no connection is held); %TRUE
+ * when one of them is against it or wants it later. */
+static gboolean
+plugin_holds_back(
+	AxisAcquire           *self,
+	const AxisAcquireWant *want,
+	const GrabSpec        *g,
+	gchar                **text,
+	gint64                *later_s
+){
+	g_auto(AxisPluginDecision) decision = { 0 };
+	g_autofree gchar *size = NULL;
+	g_autofree gchar *item = NULL;
+
+	if (!axis_plugin_has_hook("grab.before"))
+		return FALSE;
+	size = axis_acquire_int_text(MAX(g->spec.size_bytes, 0));
+	item = axis_acquire_int_text(want->owner_id);
+	axis_plugin_ask("grab.before", &decision, "title", want->label, "title_kind", noun(self), "item_id", item, "release",
+		g->spec.name, "quality", g->spec.quality, "size_bytes", size, "indexer", g->spec.indexer, "protocol",
+		axis_download_protocol_to_string(g->spec.protocol), "manual", g->spec.manual ? "true" : "false", "user", g->spec.user,
+		NULL);
+	if (decision.verdict == AXIS_PLUGIN_ALLOW)
+		return FALSE;
+	*text = g_strdup_printf("the plugin %s says %s: %s", decision.name, decision.verdict == AXIS_PLUGIN_DELAY ? "later" : "no",
+		decision.reason);
+	if (later_s != NULL)
+		*later_s = decision.verdict == AXIS_PLUGIN_DELAY ? MAX(decision.delay_s, 1) : 0;
+	return TRUE;
+}
+
+static gint
+compare_preferred(
+	gconstpointer a,
+	gconstpointer b
+){
+	const AxisAcquireConsidered *x = *(AxisAcquireConsidered *const *)a;
+	const AxisAcquireConsidered *y = *(AxisAcquireConsidered *const *)b;
+	gboolean same = x->verdict->quality == y->verdict->quality;
+
+	/* A plugin's preference, between two of the same quality only. */
+	if (same && x->plugin_rank != y->plugin_rank)
+		return x->plugin_rank > y->plugin_rank ? -1 : 1;
+	return x->rank < y->rank ? -1 : x->rank > y->rank;
+}
+
+/* Plugins see what Axis itself would take: they refuse some of it, or prefer
+ * some, and never get what Axis refused. */
+static void
+ask_plugins(Search *s)
+{
+	g_autoptr(GPtrArray) accepted = NULL;
+	gboolean preferred = FALSE;
+	guint i;
+
+	if (!axis_plugin_has_hook("release.judge"))
+		return;
+	accepted = g_ptr_array_new();
+	for (i = 0; i < s->considered->len; i++) {
+		AxisAcquireConsidered *c = g_ptr_array_index(s->considered, i);
+		g_auto(AxisPluginDecision) decision = { 0 };
+		g_autofree gchar *size = NULL;
+		g_autofree gchar *age = NULL;
+		g_autofree gchar *seeders = NULL;
+		const gchar *rank;
+
+		if (!c->accepted || g_cancellable_is_cancelled(s->cancellable))
+			continue;
+		size = c->release->size_bytes > 0 ? axis_acquire_int_text(c->release->size_bytes) : NULL;
+		age = c->release->published_us > 0 ? axis_acquire_int_text(MAX((s->now_us - c->release->published_us) /
+			(G_GINT64_CONSTANT(86400) * G_USEC_PER_SEC), 0)) : NULL;
+		seeders = c->release->seeders >= 0 ? axis_acquire_int_text(c->release->seeders) : NULL;
+		axis_plugin_ask("release.judge", &decision, "title", s->want->label, "title_kind", noun(s->self), "release",
+			c->release->name, "size_bytes", size, "age_days", age, "indexer", c->release->indexer_name, "protocol",
+			axis_download_protocol_to_string(c->release->protocol), "group", c->parsed->group, "seeders", seeders, "quality",
+			release_quality(c), NULL);
+		if (decision.verdict == AXIS_PLUGIN_DENY) {
+			c->rejected = TRUE;
+			c->reject_code = "plugin";
+			g_free(c->reject_text);
+			c->reject_text = g_strdup_printf("The plugin %s refuses it: %s", decision.name, decision.reason);
+			c->reject_phrase = "refused by a plugin";
+			c->accepted = FALSE;
+			c->rank = 0;
+			continue;
+		}
+		rank = decision.set != NULL ? g_hash_table_lookup(decision.set, "rank") : NULL;
+		if (rank != NULL) {
+			c->plugin_rank = (gint)CLAMP(g_ascii_strtoll(rank, NULL, 10), -1000, 1000);
+			preferred = preferred || c->plugin_rank != 0;
+		}
+		g_ptr_array_add(accepted, c);
+	}
+	g_ptr_array_sort(accepted, compare_order);
+	if (preferred) {
+		guint from;
+		guint to;
+
+		/* Runs of one quality, each put in order: the ranks of different
+		 * qualities are never compared by it, so the order stays whole. */
+		for (from = 0; from < accepted->len; from = to) {
+			const AxisAcquireConsidered *first = g_ptr_array_index(accepted, from);
+
+			for (to = from + 1; to < accepted->len; to++) {
+				if (((AxisAcquireConsidered *)g_ptr_array_index(accepted, to))->verdict->quality != first->verdict->quality)
+					break;
+			}
+			qsort(accepted->pdata + from, to - from, sizeof(gpointer), compare_preferred);
+		}
+	}
+	for (i = 0; i < accepted->len; i++)
+		((AxisAcquireConsidered *)g_ptr_array_index(accepted, i))->rank = i + 1;
+}
+
 /* Tries the acceptable releases best first.  Sets *@outcome (static) and
  * *@text. */
 static gboolean
@@ -1660,6 +1809,7 @@ try_grabs(
 	g_autoptr(GPtrArray) order = g_ptr_array_new();
 	g_autoptr(GString) failures = g_string_new(NULL);
 	gboolean no_client = FALSE;
+	g_autofree gchar *plugin_text = NULL;
 	guint i;
 
 	for (i = 0; i < s->considered->len; i++) {
@@ -1689,6 +1839,31 @@ try_grabs(
 		}
 		if (g_cancellable_set_error_if_cancelled(s->cancellable, error))
 			return FALSE;
+		{
+			g_autofree gchar *held = NULL;
+
+			memset(&g, 0, sizeof(g));
+			g.spec.name = c->release->name;
+			g.spec.protocol = c->release->protocol;
+			g.spec.size_bytes = c->release->size_bytes;
+			g.spec.indexer = c->release->indexer_name;
+			g.spec.quality = axis_quality_name(c->verdict->quality);
+			g.spec.user = s->user;
+			gint64 later_s = 0;
+
+			if (plugin_holds_back(s->self, s->want, &g, &held, &later_s)) {
+				c->note = g_strdup_printf("Not grabbed: %s", held);
+				g_free(plugin_text);
+				plugin_text = g_steal_pointer(&held);
+				/* "Later" is not "no": a release ranked below this one is
+				 * not taken in its place, since Axis never upgrades. */
+				if (later_s > 0) {
+					s->plugin_later_us = s->now_us + later_s * G_USEC_PER_SEC;
+					break;
+				}
+				continue;
+			}
+		}
 		(*tries)++;
 		why = why_chosen(s, c, s->n_accepted);
 		memset(&g, 0, sizeof(g));
@@ -1755,7 +1930,15 @@ try_grabs(
 			return TRUE;
 		}
 	}
-	if (*tries > 0) {
+	if (s->plugin_later_us > 0) {
+		/* Waits as for the profile: no person is needed, and it is searched
+		 * again when the plugin said (no sooner than an hour). */
+		*outcome = "waiting";
+		*text = g_strdup_printf("Nothing was grabbed yet: %s", plugin_text);
+	} else if (*tries == 0 && plugin_text != NULL) {
+		*outcome = "none_acceptable";
+		*text = g_strdup_printf("Nothing was grabbed: %s", plugin_text);
+	} else if (*tries > 0) {
 		guint held = 0;
 		gint64 until = 0;
 
@@ -1946,6 +2129,7 @@ axis_acquire_run_search(
 	/* 4. Read, match, judge, blocklist, decide, rank. */
 	read_releases(&s);
 	decide(&s);
+	ask_plugins(&s);
 	for (i = 0; i < s.considered->len; i++) {
 		const AxisAcquireConsidered *c = g_ptr_array_index(s.considered, i);
 
@@ -2148,6 +2332,11 @@ axis_acquire_grab_address(
 	g.spec.set_aside = "hand";
 	g.spec.bound = TRUE;
 	g.spec.user = spec->user;
+	/* As any release that a person chose. */
+	if (plugin_holds_back(self, want, &g, problem, NULL)) {
+		*result = AXIS_ACQUIRE_GRAB_BAD_RELEASE;
+		return TRUE;
+	}
 	if (!claim(self, &g, &grab_id, result, error))
 		return FALSE;
 	if (*result != AXIS_ACQUIRE_GRAB_SENT) {
@@ -2570,6 +2759,18 @@ axis_acquire_grab_stored(
 	g.spec.info_hash = candidate->info_hash;
 	g.spec.why = why;
 	g.spec.manual = TRUE;
+	g.spec.user = user;
+	/* Before anything is ended or claimed. */
+	{
+		g_autofree gchar *held = NULL;
+
+		if (plugin_holds_back(self, want, &g, &held, NULL)) {
+			*result = AXIS_ACQUIRE_GRAB_BAD_RELEASE;
+			*problem = g_steal_pointer(&held);
+			ok = TRUE;
+			goto out;
+		}
+	}
 	/* The profile is set aside by Grab this one, and by Grab it anyway on a
 	 * release it rejected; an accepted Grab keeps it.  The tick is recorded
 	 * for the very files it was given for. */

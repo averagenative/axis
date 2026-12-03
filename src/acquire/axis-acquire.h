@@ -642,6 +642,7 @@ typedef struct
 	const gchar              *noun;		/* decide_each: (nullable) static */
 	AxisQualityVerdict       *own_verdict;	/* decide_each: the shared code's */
 	gint64                    wait_since_us;	/* decide_each: 0 no wait */
+	gint                      plugin_rank;	/* a plugin's preference, 0 none */
 } AxisAcquireConsidered;
 
 /**

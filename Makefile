@@ -37,6 +37,8 @@
 #                        amd64 here, arm64 there, and a manifest list of both
 #                        (podman); pushed only with PUSH=1, under the image
 #                        workflow's tag policy (deploy/README.md)
+#   make container-plugins  the same image with a C compiler in it, as
+#                        localhost/axis:plugins: for writing plugins
 #   make container-debug extract the image build's axisd.debug into
 #                        build/container-debug
 #   make check-container build the image and start deploy/examples/compose's
@@ -303,9 +305,11 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/arr/axis-arr-parse.c \
                     $(SRCDIR)/youtube/axis-youtube-address.c $(SRCDIR)/youtube/axis-youtube-output.c \
                     $(PORTAL_DIR)/axis-portal-wire.c $(PORTAL_DIR)/axis-portal-form.c \
-                    $(PORTAL_DIR)/axis-portal-view.c
-FUZZ_HEADERS    := $(shell find $(SRCDIR) -name '*.h' | sort) $(TESTDIR)/axis-test-meta-fixture-parse.h \
-                   $(sort $(wildcard $(PORTAL_DIR)/*.h))
+                    $(PORTAL_DIR)/axis-portal-view.c $(SRCDIR)/plugin/axis-plugin-text.c \
+                    $(SRCDIR)/plugin/axis-plugin-loadsum.c
+FUZZ_HEADERS     = $(shell find $(SRCDIR) -name '*.h' | sort) $(TESTDIR)/axis-test-meta-fixture-parse.h \
+                   $(sort $(wildcard $(PORTAL_DIR)/*.h)) $(sort $(wildcard $(PLUGIN_DIR)/*.c)) \
+                   $(TESTDIR)/fuzz/fuzz-plugin-host.h
 
 # Developer tools: tests/tools/*.c, one program each, built with the tests
 # (so they always compile) but neither run by them nor installed.
@@ -313,12 +317,89 @@ FUZZ_HEADERS    := $(shell find $(SRCDIR) -name '*.h' | sort) $(TESTDIR)/axis-te
 TOOL_SOURCES     := $(sort $(wildcard $(TESTDIR)/tools/*.c))
 TOOL_BINS        := $(patsubst $(TESTDIR)/%.c,$(OUTDIR)/tests/%,$(TOOL_SOURCES))
 
-GENERATED    := $(OUTDIR)/axis-version.h $(MIGRATION_H) $(WEB_H) $(WEB_VERSION_H) $(DEFINITION_H) $(SCHEMA_H)
+CRISPY_H       := $(OUTDIR)/crispy/crispy-version.h
+CRISPY_OBJECTS := $(addprefix $(OBJDIR)/crispy/,interfaces/crispy-compiler.o interfaces/crispy-cache-provider.o \
+	core/crispy-file-cache.o core/crispy-header-tracker-private.o)
+
+GENERATED    := $(CRISPY_H) $(OUTDIR)/axis-version.h $(MIGRATION_H) $(WEB_H) $(WEB_VERSION_H) $(DEFINITION_H) $(SCHEMA_H)
 
 include rules.mk
 
 .PHONY: all
-all: $(AXISD) $(AXIS_WORKER) $(AXIS_PORTAL)
+all: $(AXISD) $(AXIS_WORKER) $(AXIS_PORTAL) $(PLUGIN_BINS)
+
+# Plugins: Axis's own (plugins/*.c), the examples, and those the tests load.
+# Each is one file that links nothing of Axis.
+PLUGIN_DIR      := plugins
+PLUGIN_BINS     := $(patsubst $(PLUGIN_DIR)/%.c,$(OUTDIR)/plugins/%.so,$(sort $(wildcard $(PLUGIN_DIR)/*.c)))
+EXAMPLE_PLUGINS := $(patsubst examples/plugins/%.c,$(OUTDIR)/example-plugins/%.so,$(sort $(wildcard examples/plugins/*.c)))
+PLUGIN_CFLAGS    = -std=gnu99 $(WARNINGS) $(CFLAGS_OPT) -g -fPIC -fno-omit-frame-pointer -fstack-protector-strong -I$(SRCDIR)/plugin/include \
+	$(shell pkg-config --cflags gmodule-no-export-2.0)
+PLUGIN_LDFLAGS   = -shared -Wl,-z,defs,-z,relro,-z,now,-z,noexecstack $(shell pkg-config --libs gmodule-no-export-2.0)
+# The shapes of tests/plugins/test-all.c: name=number.
+TEST_PLUGIN_SHAPES := plain=0 second=0 ctor-crash=1 ctor-hang=2 abi=3 size=4 nulls=5 no-symbol=6 twice=7 bad-event=8 \
+	bad-default=9 depends=10 conflicts=11 wild=12 handlers=13 bad-hook=14 utf8=15 many=16 undefined=17 cycle=18 provides=0 markup=19 ctor-exit=20 dtor-hang=21 longer=22
+TEST_PLUGINS := $(foreach s,$(TEST_PLUGIN_SHAPES),$(OUTDIR)/test-plugins/test-$(word 1,$(subst =, ,$(s))).so)
+
+$(OUTDIR)/plugins/%.so: $(PLUGIN_DIR)/%.c $(SRCDIR)/plugin/include/axis-plugin.h
+	@mkdir -p $(dir $@)
+	$(ECHO) "  PLUGIN  $@"
+	$(Q)$(CC) $(PLUGIN_CFLAGS) -o $@ $< $(PLUGIN_LDFLAGS)
+
+$(OUTDIR)/example-plugins/%.so: examples/plugins/%.c $(SRCDIR)/plugin/include/axis-plugin.h
+	@mkdir -p $(dir $@)
+	$(ECHO) "  PLUGIN  $@"
+	$(Q)$(CC) $(PLUGIN_CFLAGS) -o $@ $< $(PLUGIN_LDFLAGS)
+
+# Not with -z defs: one of them has a name that nothing defines.
+define TEST_PLUGIN_RULE
+$(OUTDIR)/test-plugins/test-$(1).so: $(TESTDIR)/plugins/test-all.c $(SRCDIR)/plugin/include/axis-plugin.h
+	@mkdir -p $$(dir $$@)
+	$$(ECHO) "  PLUGIN  $$@"
+	$$(Q)$$(CC) $$(PLUGIN_CFLAGS) -w -O0 -DID='"test-$(1)"' -DSHAPE=$(2) $(if $(filter provides,$(1)),-DPROVIDES) -o $$@ $$< \
+		-shared $$(shell pkg-config --libs gmodule-no-export-2.0)
+endef
+$(foreach s,$(TEST_PLUGIN_SHAPES),$(eval $(call TEST_PLUGIN_RULE,$(word 1,$(subst =, ,$(s))),$(word 2,$(subst =, ,$(s))))))
+
+# One that names a folder of its own to find libraries in.
+TEST_PLUGINS += $(OUTDIR)/test-plugins/test-rpath.so
+$(OUTDIR)/test-plugins/test-rpath.so: $(TESTDIR)/plugins/test-all.c $(SRCDIR)/plugin/include/axis-plugin.h
+	@mkdir -p $(dir $@)
+	$(ECHO) "  PLUGIN  $@"
+	$(Q)$(CC) $(PLUGIN_CFLAGS) -w -O0 -DID='"test-rpath"' -DSHAPE=0 -o $@ $< -shared -Wl,-rpath,/opt/nowhere \
+		$(shell pkg-config --libs gmodule-no-export-2.0)
+
+# Ones that name a library to be loaded in their place or beside them.
+TEST_PLUGINS += $(OUTDIR)/test-plugins/test-auxiliary.so $(OUTDIR)/test-plugins/test-filter.so
+$(OUTDIR)/test-plugins/test-auxiliary.so: $(TESTDIR)/plugins/test-all.c $(SRCDIR)/plugin/include/axis-plugin.h
+	@mkdir -p $(dir $@)
+	$(ECHO) "  PLUGIN  $@"
+	$(Q)$(CC) $(PLUGIN_CFLAGS) -w -O0 -DID='"test-auxiliary"' -DSHAPE=0 -o $@ $< -shared \
+		-Wl,--auxiliary=/opt/nowhere/libaxis-extra.so $(shell pkg-config --libs gmodule-no-export-2.0)
+$(OUTDIR)/test-plugins/test-filter.so: $(TESTDIR)/plugins/test-all.c $(SRCDIR)/plugin/include/axis-plugin.h
+	@mkdir -p $(dir $@)
+	$(ECHO) "  PLUGIN  $@"
+	$(Q)$(CC) $(PLUGIN_CFLAGS) -w -O0 -DID='"test-filter"' -DSHAPE=0 -o $@ $< -shared \
+		-Wl,--filter=libaxis-extra.so $(shell pkg-config --libs gmodule-no-export-2.0)
+
+# Faults as a plugin makes them, built as Axis compiles a plugin's source
+# (axis-plugin-compile.c): the fault guard's tests in the daemon's layout.
+TEST_PLUGINS += $(OUTDIR)/test-plugins/test-faults.so
+$(OUTDIR)/test-plugins/test-faults.so: $(TESTDIR)/plugins/test-faults.c
+	@mkdir -p $(dir $@)
+	$(ECHO) "  PLUGIN  $@"
+	$(Q)$(CC) -std=gnu99 -shared -fPIC -O2 -g -fstack-protector-strong -fstack-clash-protection -fno-omit-frame-pointer \
+		-D_FORTIFY_SOURCE=2 $(shell pkg-config --cflags glib-2.0) -o $@ $< $(shell pkg-config --libs glib-2.0) -lm
+
+# Run scripts with a few seconds for an hour.
+TEST_PLUGINS += $(OUTDIR)/test-plugins/short/run-scripts.so
+$(OUTDIR)/test-plugins/short/run-scripts.so: $(PLUGIN_DIR)/run-scripts.c $(SRCDIR)/plugin/include/axis-plugin.h
+	@mkdir -p $(dir $@)
+	$(ECHO) "  PLUGIN  $@"
+	$(Q)$(CC) $(PLUGIN_CFLAGS) -DRULES_S=4 -o $@ $< $(PLUGIN_LDFLAGS)
+
+.PHONY: plugins
+plugins: $(PLUGIN_BINS) $(EXAMPLE_PLUGINS)
 
 # htmx-glib: recursive make, static library only.  The submodule must be
 # checked out; say so plainly instead of failing inside it.
@@ -332,19 +413,55 @@ $(LIB_OBJECTS) $(AXISD_OBJECTS) $(MIGRATION_OBJECT) $(WEB_OBJECT) $(DEFINITION_O
 $(CORE_OBJECTS) $(WORKER_OBJECTS): $(GENERATED)
 $(PORTAL_OBJECTS): $(GENERATED) | $(HTMX_LIB)
 
-$(LIB_STATIC): $(LIB_OBJECTS) $(MIGRATION_OBJECT) $(WEB_OBJECT) $(DEFINITION_OBJECT) $(SCHEMA_OBJECT)
+# crispy: the compile and cache interfaces alone, and its version header, which
+# its own build would write into the submodule.
+$(CRISPY_H): $(CRISPY_DIR)/src/crispy-version.h.in
+	@mkdir -p $(dir $@)
+	$(ECHO) "  GEN     $@"
+	$(Q)sed -e 's/@CRISPY_VERSION_MAJOR@/0/g' -e 's/@CRISPY_VERSION_MINOR@/2/g' -e 's/@CRISPY_VERSION_MICRO@/1/g' \
+		-e 's/@CRISPY_VERSION@/0.2.1/g' $< > $@
+
+$(CRISPY_OBJECTS): $(OBJDIR)/crispy/%.o: $(CRISPY_DIR)/src/%.c $(CRISPY_H)
+	@mkdir -p $(dir $@)
+	$(ECHO) "  CC      $<"
+	$(Q)$(CC) $(CFLAGS) -DCRISPY_COMPILATION -c -o $@ $<
+
+$(CRISPY_DIR)/src/crispy-version.h.in:
+	@echo "deps/crispy is empty: run 'git submodule update --init'"; exit 1
+
+$(LIB_STATIC): $(CRISPY_OBJECTS) $(LIB_OBJECTS) $(MIGRATION_OBJECT) $(WEB_OBJECT) $(DEFINITION_OBJECT) $(SCHEMA_OBJECT)
 	$(ECHO) "  AR      $@"
 	$(Q)rm -f $@
-	$(Q)$(AR) rcs $@ $(LIB_OBJECTS) $(MIGRATION_OBJECT) $(WEB_OBJECT) $(DEFINITION_OBJECT) $(SCHEMA_OBJECT)
+	$(Q)$(AR) rcs $@ $(CRISPY_OBJECTS) $(LIB_OBJECTS) $(MIGRATION_OBJECT) $(WEB_OBJECT) $(DEFINITION_OBJECT) $(SCHEMA_OBJECT)
 
 $(CORE_STATIC): $(CORE_OBJECTS)
 	$(ECHO) "  AR      $@"
 	$(Q)rm -f $@
 	$(Q)$(AR) rcs $@ $(CORE_OBJECTS)
 
-$(AXISD): $(AXISD_OBJECTS) $(LIB_STATIC) $(CORE_STATIC) $(HTMX_LIB)
+# The SHA-256 of each of Axis's own plugins as this build makes them: axisd
+# approves again, in its own file, one that an administrator approved in an
+# earlier version (an update of the image changes their bytes).
+# The sum is of what the loader loads (axis-plugin-loadsum.c): a package that
+# strips the objects keeps it.
+OWN_PLUGINS_SOURCE := $(OBJDIR)/gen/axis-own-plugins.c
+OWN_PLUGINS_OBJECT := $(OBJDIR)/gen/axis-own-plugins.o
+OWN_PLUGINS_TOOL   := $(OBJDIR)/gen/own-plugins
+$(OWN_PLUGINS_TOOL): plugins/tools/own-plugins.c $(SRCDIR)/plugin/axis-plugin-loadsum.c $(SRCDIR)/plugin/axis-plugin-loadsum.h
+	@mkdir -p $(dir $@)
+	$(ECHO) "  TOOL    $@"
+	$(Q)$(CC) -std=gnu99 -O1 -I$(SRCDIR) $(shell pkg-config --cflags glib-2.0) -o $@ plugins/tools/own-plugins.c \
+		$(SRCDIR)/plugin/axis-plugin-loadsum.c $(shell pkg-config --libs glib-2.0)
+$(OWN_PLUGINS_SOURCE): $(PLUGIN_BINS) $(OWN_PLUGINS_TOOL)
+	@mkdir -p $(dir $@)
+	$(ECHO) "  GEN     $@"
+	$(Q)$(OWN_PLUGINS_TOOL) $(PLUGIN_BINS) > $@
+$(OWN_PLUGINS_OBJECT): $(OWN_PLUGINS_SOURCE)
+	$(Q)$(CC) $(CFLAGS) -c -o $@ $<
+
+$(AXISD): $(AXISD_OBJECTS) $(OWN_PLUGINS_OBJECT) $(LIB_STATIC) $(CORE_STATIC) $(HTMX_LIB)
 	$(ECHO) "  LD      $@"
-	$(Q)$(CC) -o $@ $(AXISD_OBJECTS) $(LIB_STATIC) $(CORE_STATIC) $(HTMX_LIB) $(LDFLAGS)
+	$(Q)$(CC) -o $@ $(AXISD_OBJECTS) $(OWN_PLUGINS_OBJECT) $(LIB_STATIC) $(CORE_STATIC) $(HTMX_LIB) $(LDFLAGS)
 
 $(AXIS_WORKER): $(WORKER_OBJECTS) $(CORE_STATIC)
 	$(ECHO) "  LD      $@"
@@ -384,7 +501,7 @@ $(OUTDIR)/%-stripped: $(OUTDIR)/% $(OUTDIR)/%.debug
 release:
 	$(Q)$(MAKE) --no-print-directory RELEASE=1 release-files
 
-release-files: $(AXISD_STRIPPED) $(AXISD_DEBUG) $(AXIS_WORKER_STRIPPED) $(AXIS_WORKER_DEBUG) \
+release-files: $(PLUGIN_BINS) $(AXISD_STRIPPED) $(AXISD_DEBUG) $(AXIS_WORKER_STRIPPED) $(AXIS_WORKER_DEBUG) \
 	$(AXIS_PORTAL_STRIPPED) $(AXIS_PORTAL_DEBUG)
 
 .PHONY: install install-files
@@ -401,6 +518,9 @@ install-files: release-files
 	install -D -m 0644 $(AXIS_PORTAL_DEBUG) $(DESTDIR)$(PREFIX)/lib/debug$(PREFIX)/bin/axis-portal.debug
 	install -D -m 0644 data/axis-worker.conf.example $(DESTDIR)$(PREFIX)/share/axis/axis-worker.conf.example
 	install -D -m 0644 data/axis-portal.conf.example $(DESTDIR)$(PREFIX)/share/axis/axis-portal.conf.example
+	install -d -m 0755 $(DESTDIR)$(PREFIX)/lib/axis/plugins $(DESTDIR)$(PREFIX)/include/axis
+	install -m 0644 $(PLUGIN_BINS) $(DESTDIR)$(PREFIX)/lib/axis/plugins/
+	install -m 0644 $(SRCDIR)/plugin/include/axis-plugin.h $(DESTDIR)$(PREFIX)/include/axis/axis-plugin.h
 
 # The container image.  The build context is this directory minus
 # .containerignore, so the submodule must be checked out; the commit is
@@ -412,9 +532,10 @@ YTDLP_REFRESH ?= $(shell date -u +%F)
 # One yt-dlp release for every image built (a tag, such as 2025.01.15);
 # empty: the newest on the day of each build.
 YTDLP_VERSION ?=
+CONTAINER_PLUGINS ?= localhost/axis:plugins
 export YTDLP_VERSION
 
-.PHONY: container container-debug check-container check-convert-container
+.PHONY: container container-plugins container-debug check-container check-convert-container
 container:
 	@test -n "$(CONTAINER_RUNTIME)" || { \
 		echo "make container: neither podman nor docker is installed"; exit 1; }
@@ -426,6 +547,15 @@ container:
 		--build-arg YTDLP_REFRESH=$(YTDLP_REFRESH) \
 		$(if $(YTDLP_VERSION),--build-arg YTDLP_VERSION=$(YTDLP_VERSION)) \
 		-t $(CONTAINER_IMAGE) -t $(CONTAINER_LATEST) .
+
+# The image with a compiler, for writing plugins (docs/28-write-a-plugin.md).
+container-plugins: container
+	$(CONTAINER_RUNTIME) build -f deploy/Containerfile --target runtime-plugins \
+		--build-arg GIT_SHA=$(GIT_SHA) --build-arg AXIS_VERSION=$(VERSION) \
+		--build-arg SOURCE_URL=$(SOURCE_URL) \
+		--build-arg YTDLP_REFRESH=$(YTDLP_REFRESH) \
+		$(if $(YTDLP_VERSION),--build-arg YTDLP_VERSION=$(YTDLP_VERSION)) \
+		-t $(CONTAINER_PLUGINS) .
 
 container-debug:
 	@test -n "$(CONTAINER_RUNTIME)" || { \
@@ -501,7 +631,7 @@ $(OUTDIR)/tests/test-sandbox: | $(SANDBOX_TRY)
 
 # Everything `make test` runs, built and not run.
 .PHONY: test-build
-test-build: $(AXISD) $(AXIS_WORKER) $(AXIS_PORTAL) $(TEST_BINS) $(TOOL_BINS) $(SANDBOX_TRY)
+test-build: $(AXISD) $(AXIS_WORKER) $(AXIS_PORTAL) $(PLUGIN_BINS) $(EXAMPLE_PLUGINS) $(TEST_PLUGINS) $(TEST_BINS) $(TOOL_BINS) $(SANDBOX_TRY)
 
 # Test programs that run alone, one at a time, after all the others: a
 # program belongs here only when it cannot be made to hold on a machine
@@ -637,7 +767,7 @@ check-examples-prefix:
 # compiled here; `make fuzz` runs them.
 .PHONY: check
 check: check-made-up check-portal-review check-examples-prefix
-	$(Q)$(MAKE) --no-print-directory DEBUG=1 ASAN=1 UBSAN=1 test
+	$(Q)AXIS_REQUIRE_COMPILER=1 $(MAKE) --no-print-directory DEBUG=1 ASAN=1 UBSAN=1 test
 	$(Q)if command -v $(FUZZ_CC) >/dev/null 2>&1; then \
 		$(MAKE) --no-print-directory fuzz-build; \
 	else \

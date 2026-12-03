@@ -17,6 +17,7 @@
  */
 
 #include "requests/axis-requests-private.h"
+#include "plugin/axis-plugin-manager.h"
 
 #include <string.h>
 
@@ -179,6 +180,7 @@ ask_locked(
 	AxisRequests             *self,
 	AxisDbConn               *conn,
 	const AxisRequestAsk     *ask,
+	gboolean                  plugin_yes,
 	const AxisRequestsFacts  *facts,
 	AxisRequestMade          *made,
 	GError                  **error
@@ -509,7 +511,7 @@ ask_locked(
 	}
 
 	/* Approved at once: Axis looks for it already, or the person's switch. */
-	if (approved_how == NULL && auto_on) {
+	if (approved_how == NULL && (auto_on || plugin_yes)) {
 		if (!axis_requests_defaults_read(self, conn, &defaults, error))
 			return FALSE;
 		wait_reason = auto_wait_reason(self, &defaults, ask->kind, listed->len, &root_id, &profile_id);
@@ -589,6 +591,7 @@ axis_requests_ask(
 	g_autoptr(GArray) series = g_array_new(FALSE, FALSE, sizeof(gint64));
 	AxisRequestsFacts facts = { NULL, NULL };
 	AxisDbConn *conn;
+	gboolean plugin_yes = FALSE;
 	gboolean ok;
 	guint i;
 	guint j;
@@ -627,12 +630,45 @@ axis_requests_ask(
 	g_array_append_val(ask->kind == AXIS_REQUEST_SERIES ? series : films, ask->title_id);
 	if (!axis_requests_facts_load(self, films, series, &facts, error))
 		return FALSE;
+	/* Plugins, while nothing is locked.  A yes takes the place of the
+	 * account's switch (what it asks for is approved at once, where that can
+	 * be done); no answer leaves it to a person. */
+	if (axis_plugin_has_hook("request.decide")) {
+		g_auto(AxisPluginDecision) decision = { 0 };
+		g_autoptr(AxisDbResult) known = NULL;
+		g_autofree gchar *title = axis_requests_int_text(ask->title_id);
+		g_autofree gchar *person = axis_requests_int_text(ask->user_id);
+		g_autoptr(GString) seasons = g_string_new(NULL);
+		const gchar *params[] = { title, person };
+
+		for (i = 0; ask->kind == AXIS_REQUEST_SERIES && ask->seasons == AXIS_REQUEST_SEASONS_PICKED && i < ask->n_picked; i++)
+			g_string_append_printf(seasons, "%s%d", i > 0 ? "," : "", ask->picked[i]);
+		if (!axis_db_pool_exec(self->pool, "SELECT t.title, t.year, (SELECT username FROM app_user WHERE id = $2::bigint)"
+		        " FROM meta_title t WHERE t.id = $1::bigint AND (t.adult IS FALSE OR EXISTS (SELECT 1 FROM app_user"
+		        " WHERE id = $2::bigint AND role = 'admin'))", 2, params, &known, error)) {
+			axis_requests_facts_clear(&facts);
+			return FALSE;
+		}
+		if (axis_db_result_get_n_rows(known) > 0)
+			axis_plugin_ask("request.decide", &decision, "title", axis_db_result_get_text(known, 0, 0), "title_id", title,
+				"title_kind", ask->kind == AXIS_REQUEST_SERIES ? "series" : "movie", "year",
+				axis_db_result_get_text(known, 0, 1), "user", axis_db_result_get_text(known, 0, 2), "seasons", seasons->str,
+				NULL);
+		if (decision.verdict == AXIS_PLUGIN_DENY) {
+			axis_requests_facts_clear(&facts);
+			g_set_error(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_INVALID, "%s", decision.reason);
+			return FALSE;
+		}
+		/* Only an approval approves, and only where an administrator lets
+		 * plugins approve; "no opinion" and "yes" never do. */
+		plugin_yes = decision.approved && axis_requests_plugins_may_approve(self);
+	}
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL) {
 		axis_requests_facts_clear(&facts);
 		return FALSE;
 	}
-	ok = axis_db_conn_begin(conn, error) && ask_locked(self, conn, ask, &facts, made, error);
+	ok = axis_db_conn_begin(conn, error) && ask_locked(self, conn, ask, plugin_yes, &facts, made, error);
 	/* Refused: nothing of it stays, not even what it began to follow. */
 	if (ok)
 		ok = axis_db_conn_commit(conn, error);

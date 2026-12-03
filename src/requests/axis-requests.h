@@ -71,6 +71,7 @@ G_BEGIN_DECLS
 #define AXIS_REQUESTS_SETTING_NEW_AUTO_MOVIES "requests.new_auto_movies"
 #define AXIS_REQUESTS_SETTING_NEW_AUTO_SERIES "requests.new_auto_series"
 #define AXIS_REQUESTS_SETTING_SHOW_WHO       "requests.show_who_asked"
+#define AXIS_REQUESTS_SETTING_PLUGINS_APPROVE "requests.plugins_may_approve"
 #define AXIS_REQUESTS_SETTING_MOVIES_ROOT    "requests.movies_root"
 #define AXIS_REQUESTS_SETTING_MOVIES_PROFILE "requests.movies_profile"
 #define AXIS_REQUESTS_SETTING_SERIES_ROOT    "requests.series_root"
@@ -503,6 +504,10 @@ axis_requests_set_zone(
 /* Whether a person who is not an administrator is shown who asked. */
 gboolean
 axis_requests_show_who(AxisRequests *self);
+
+/* Whether an administrator lets a plugin's approval approve a request. */
+gboolean
+axis_requests_plugins_may_approve(AxisRequests *self);
 
 /* ── Asking ─────────────────────────────────────────────────────── */
 

@@ -57,6 +57,10 @@ does not repeat them.
 | Put Axis behind a reverse proxy | [Run behind a reverse proxy](13-run-behind-a-reverse-proxy.md) |
 | Send Axis's own connections through a VPN, and know what stops while the VPN is down | [Send Axis's connections through a VPN](22-send-axis-traffic-through-a-vpn.md) |
 | Let Plex or Jellyfin see what Axis imports, and map their paths to Axis's | [Use Plex or Jellyfin beside Axis](21-use-plex-or-jellyfin-beside-axis.md) |
+| Turn plugins on, and approve, set up and stop one | [Use plugins](24-use-plugins.md) |
+| Run a script of mine when a download finishes or a conversion fails, or let it decide | [Run scripts on events](25-run-scripts-on-events.md) |
+| Be told by Discord, ntfy, Gotify, or a server of mine | [Send notifications to a webhook](26-send-notifications-to-a-webhook.md) |
+| Refuse or prefer releases, keep quiet hours, and keep files from being replaced or deleted | [Filter, delay and protect](27-filter-delay-and-protect.md) |
 | Find the cause of a problem from what I see | [Troubleshoot by symptom](23-troubleshoot-by-symptom.md) |
 | Report a problem, myself or through an agent that looks after Axis, with the evidence and without private data | [Report a problem](REPORTING.md) |
 | Back up and restore the database, check data checksums, and find out what is wrong when the database is the problem | [Back up, restore, and repair the database](14-back-up-restore-and-repair-the-database.md) |
@@ -67,6 +71,10 @@ does not repeat them.
 | I want to | Page |
 | --- | --- |
 | Repair a site definition when a torrent site changes its pages, with a test | [How to repair an indexer definition](CONTRIBUTING-definitions.md) |
+| Write a plugin in C | [Write a plugin](28-write-a-plugin.md) |
+| Look up a function of the plugin interface | [The plugin interface](PLUGIN-API.md) |
+| Look up an event, a decision, or a variable of a script | [Plugin events and decisions](PLUGIN-EVENTS.md) |
+| Change how plugins work inside Axis | [How plugins work inside](PLUGIN-INTERNALS.md) |
 
 ## How the pages are written
 

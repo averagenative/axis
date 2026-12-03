@@ -44,6 +44,15 @@ for run in setup:0 empty:3 full:0; do
 	fi
 done
 
+# The pages of the plugins: without the namespace, where the folders on the way
+# to a plugin belong to nobody, and Axis reads no plugin from such a place.
+echo "axis-guide-images: the plugins"
+if ! AXIS_DEMO_NO_NAMESPACE=1 tests/tools/axis-demo-shots.sh "$work/plugins" full --widths 1280x800 \
+	--tiles 0 --only 'guide-24-*,guide-25-*' >"$work/plugins.log" 2>&1; then
+	echo "axis-guide-images: the plugins failed; see $work/plugins.log" >&2
+	status=1
+fi
+
 python3 -I - "$work" "$dest" <<'EOF' || status=1
 import glob
 import os
@@ -54,7 +63,7 @@ from PIL import Image
 
 work, dest = sys.argv[1], sys.argv[2]
 made = 0
-for scene in ("setup", "empty", "full"):
+for scene in ("setup", "empty", "full", "plugins"):
     for full in sorted(glob.glob(os.path.join(work, scene, "guide-*-1280x800-full.png"))):
         name = re.sub(r"^guide-|-1280x800-full\.png$", "", os.path.basename(full))
         clip = full.replace("-full.png", "-clip.png")

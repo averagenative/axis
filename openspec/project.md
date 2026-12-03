@@ -31,7 +31,7 @@ Axis is designed to run in a container, with Compose or Kubernetes, beside the i
 | Media servers | Plex and Jellyfin through one server-neutral interface. Axis reads devices and sessions for compatibility evidence, and makes one kind of write: a request to rescan the folder an import changed. More than one server can be connected. |
 | Details providers | Axis talks to the providers directly, with each administrator's own key. TMDb is required for movies and series. TheTVDB is optional, for series whose releases follow its numbering. No key is shipped. |
 | Indexers | Newznab and Torznab indexers are asked by Axis itself. Prowlarr is an optional source. Some public sites are built in, and other sites run through installed definition files in the community format. |
-| Modules | Compiled in and registered in a static table (id, migrations, routes, job handlers, navigation, settings). Switched on and off in the database from the web interface. No loadable plugins. |
+| Modules | Compiled in and registered in a static table (id, migrations, routes, job handlers, navigation, settings). Switched on and off in the database from the web interface. Plugins, which are not modules, are loaded when the daemon starts; they are off until `AXIS_PLUGINS_ENABLED` is set and each is off until an administrator approves its exact file. They run inside the daemon, are not confined, and reach it only through a versioned table of functions (`add-plugin-system`, which replaced "No loadable plugins"). |
 | Conversions run elsewhere | The daemon never encodes in its own process. `axis-worker` is a separate process that talks to the daemon over the worker API only and never to the database: this server's own, which `axisd` starts and watches itself (on by default, off by `convert.on_this_server` or under `convert.checks_where` `worker_only`, not started while conversion work is held after a start; decided 2026-12-01, `built-in-worker`), or one a person starts on the same machine or another, to which this server's own leaves a job it could take for 30 seconds. |
 | One daemon per database | A second daemon on the same database waits as a standby and takes over when the first stops. |
 | Kind of source | The preference between Usenet and torrents is a tie-break between two releases the quality profile ranks equal. Axis never takes a lesser copy, or waits, because of where a release comes from. |
@@ -77,6 +77,7 @@ src/youtube/    the YouTube downloader
 src/compat/     media servers: devices, sessions, verdicts, rescan requests
 src/transcode/  conversion profiles, ffmpeg arguments, estimates, checks, runs
 src/api/        the worker API: tokens, claim, heartbeat, report; this server's own worker
+src/plugin/     plugins: the fault guard, loading, events, decisions, the public header
 src/web/        pages, the event hub, accounts and sessions, the attention notices
 clients/worker/ axis-worker
 clients/portal/ axis-portal: the request portal's pages; no database, the portal API only
@@ -84,6 +85,9 @@ data/migrations/NNNN_name.sql
 data/web/       htmx, the stylesheet, icons
 data/definitions/  the built-in site definitions
 deps/htmx-glib  git submodule
+deps/crispy     git submodule: compiling plugins, and the cache
+plugins/        the plugins Axis brings, one file each
+examples/plugins/  plugins to start from
 tests/          GLib test programs, fixtures/, fuzz/, tools/, helpers/ (plain programs the tests run)
 deploy/         Containerfile, images.sh, examples/
 docs/           the user guide; docs/REPORTING.md is how a person or an agent reports a problem
@@ -211,7 +215,8 @@ The table lists each capability in `openspec/specs/` and what is planned beyond 
 | Migration | `arr-migration` (from Radarr and Sonarr) | Built; without a TheTVDB key a series comes over only through the strict check |
 | Players | `client-compatibility` | Built for Plex and Jellyfin |
 | Conversion | `space-estimate`, `conversion-profiles`, `conversion-arguments`, `conversion-execution`, `conversion-runs`, `worker-protocol` | Built for video, with this server's own worker (`built-in-worker`); see the roadmap for what a run does not do yet |
-| Operations | `deployment`, `user-documentation` | Built; the guide has 23 pages and 21 images |
+| Extension | `plugins` | Built; not reviewed, and not run on a real server |
+| Operations | `deployment`, `user-documentation` | Built; the guide has 28 pages and 24 images |
 | Safety | `helper-sandbox` (ffprobe, ffmpeg and yt-dlp in a sandbox) | Built; NVENC and VA-API test encodes run in it; not run in a container or with a real yt-dlp |
 | Planned | Music, books, audiobooks, games, a request portal, placement between disks, audio conversion, file preview | Not built |
 
@@ -999,3 +1004,21 @@ Anime support is for a well-known series that is found, downloaded and numbered 
 - The renamed pages were not checked in a browser, and the longer labels were not checked against the table column widths at phone width.
 - Specifications use "volume", "root" and "revision" as concept words where the interface says "disk", "library folder" and "version".
 
+### Plugins
+
+- Two rounds of automated review (five reviewers, then three for the owner) read the change; what they found is fixed but for what the change's design.md lists as left. No person has reviewed it, and nobody but their author has reviewed the fixes. Plugins run code of other people inside the daemon.
+- A crash below a function of a library that a plugin called, or of the host's table, ends the daemon, which is then started again without the plugin (a crash in the host's code is recorded as the daemon's).
+- A plugin is not confined. It has the daemon's media, database, keys and network. Damage that it does to memory may be noticed by nothing. What it starts is: a script, a compile and a trial load run in the helper programs' sandbox, unless an administrator sets scripts unconfined.
+- The fault guard runs only where the unwinder takes no lock (glibc 2.35 or later, `_dl_find_object()`), on x86-64. On aarch64 it refuses to be set up until its walk is fixed and the plugin tests have run on an arm64 machine. Where it cannot be set up, `axisd` starts as with `--no-plugins` and says why.
+- Process-wide state that a call changes (the locale, the environment, the working directory, the umask, limits) is not put back; signal handlers of SIGTERM, SIGINT, SIGHUP, SIGPIPE, SIGCHLD and the fault signals are.
+- A thread that a hung call holds is never given back: twelve a plugin, 32 in all, until a restart.
+- What a call that crashed had allocated, and a lock of the plugin's own that it held, are lost until a restart.
+- A fault on a thread that a plugin started itself ends the daemon.
+- `replace.before` of an import is asked for while the volume guard is held: a slow plugin delays other writes to that volume by up to its deadline.
+- Things a person does by hand (rename, restore, removing a duplicate) are not asked about.
+- A plugin's indexer is not given the address and the key of its page, its details provider has no images, and its kinds are taken at start only.
+- An event of a failed login is kept in memory until it is written, and can be lost when the daemon is killed.
+- Page blocks are on the dashboard and on a plugin's own page, and on no title's page.
+- The guard was run on x86-64 with glibc 2.41 and 2.42 only. Where glibc's `__abort_msg` is missing, every abort ends the daemon.
+- A plugin's search request is refused for a title that is not due for a search, and is a scheduled search otherwise: it ends no hold. It has no test of its own.
+- Kubernetes: links inside the plugin folder and the pod's group are taken (a ConfigMap with `fsGroup`), tried in the tests and not in a cluster.

@@ -86,6 +86,15 @@ Each item links to its page in the [user guide](docs/README.md).
   administrators only.
   ([Needs attention](docs/19-see-what-needs-your-attention.md))
 
+- **Extend it.** Plugins written in C hear what happens, have a say in what
+  Axis does, and bring kinds of indexer, download client and details provider.
+  Axis brings five: run scripts on events, send notifications, and filter,
+  delay and protect. All of it is off until you turn it on, and a plugin that
+  crashes is switched off.
+  ([Use plugins](docs/24-use-plugins.md),
+  [run scripts](docs/25-run-scripts-on-events.md),
+  [write one](docs/28-write-a-plugin.md))
+
 Planned and not built: music, books, audiobooks, games, a request portal,
 moving files between disks, audio conversion and subtitles. The roadmap is in
 [`openspec/project.md`](openspec/project.md).
@@ -308,6 +317,11 @@ is offered. If you run a changed Axis for other people, build it with
   [htmx-glib](https://git.podbielniak.com/zachpodbielniak/htmx-glib) and
   [htmx](https://htmx.org). They keep their own notices under `deps/` and
   `data/web/vendor/`.
+- Plugins are compiled and cached with
+  [crispy](https://git.podbielniak.com/zachpodbielniak/crispy), and what
+  catches their crashes follows
+  [gowl](https://git.podbielniak.com/zachpodbielniak/gowl). crispy keeps its
+  own notices under `deps/`.
 - Movie and series details come from TMDb. This product uses the TMDb API
   but is not endorsed or certified by TMDb.
 - For series that follow TheTVDB's numbering: Metadata provided by TheTVDB.

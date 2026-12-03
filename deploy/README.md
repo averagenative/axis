@@ -243,6 +243,9 @@ interface and kept in the database.
 | `AXIS_LISTEN_HOST`, `AXIS_LISTEN_PORT` | `0.0.0.0`, `7800` in the image | Where it listens. This server's own worker reaches it over loopback, so it must listen on `0.0.0.0` or a loopback address ([This server's own worker](#this-servers-own-worker)) |
 | `AXIS_CONVERT_ON_THIS_SERVER` | not set | `off` or `on`: whether this server converts files itself, instead of the setting **Convert on this server** ([This server's own worker](#this-servers-own-worker)). Not set, the setting decides; it is on by default. |
 | `AXIS_DATA_DIR` | `/var/lib/axis` | Its data directory ([below](#the-data-directory)) |
+| `AXIS_PLUGINS_ENABLED` | `false` | Whether plugins may be loaded at all ([Use plugins](../docs/24-use-plugins.md)) |
+| `AXIS_PLUGINS_DIR` | none | A folder of plugins and scripts of your own, mounted read-only |
+| `AXIS_PLUGINS_SCRIPTS_UNCONFINED` | `false` | Whether a plugin's script may run outside the sandbox when the plugin asks (Run scripts' "unconfined") |
 | `AXIS_OUTBOUND_BIND` | none | The interface (`tun0`, `wg0`) or local address Axis's outbound connections are tied to ([VPN](#sending-axiss-traffic-through-a-vpn)) |
 | `AXIS_OUTBOUND_BIND_SCOPE` | `internet` | `all` ties the download clients' and media servers' connections too |
 | `AXIS_HEAD_TIMEOUT` | `30` | Seconds a client has to send a request's whole head ([Request limits](#request-limits)) |
@@ -1138,6 +1141,15 @@ capability or user namespace:
 
 The limits on time, memory, files and output that Axis always set stay.
 
+What plugins start runs in the same sandbox, with profiles of their own: a
+plugin's trial load as ffprobe does; the C compiler of the image for plugin
+authors writing only a private folder, with no network; and a script of **Run
+scripts** writing its home and the folders an administrator lists, reading
+the system's files, and making TCP and UDP sockets to any address and port.
+A script can be set **unconfined** on the plugin's page: then it has no
+sandbox at all, whatever the setting below, and its runs say so
+([Run scripts on events](../docs/25-run-scripts-on-events.md#what-a-script-can-reach)).
+
 **The setting.** **Sandbox for helper programs** (`sandbox.mode`) in
 **Settings**:
 
@@ -1818,6 +1830,8 @@ videos and requests. Each build blocks writes to its table, not reads, and
 the migration holds those locks until its last index is built: about a fifth
 of a second in all at 300,000 imports, before Axis starts anything that
 writes. Another program that writes to those tables waits as long.
+
+Migration 0095 (plugins) adds eight tables, and triggers on tables that were there. While plugins are off, a trigger reads one small table and does nothing. An image from before it refuses to start on a database that has it.
 
 Recreate the container rather than start the new one beside the old one. A new Axis that starts while the old one runs waits for it, and migrates nothing until it holds the database ([One daemon per database](#one-daemon-per-database)). A daemon built before the single-daemon lock doesn't take the lock, so a newer one does not wait for it: stop it first.
 

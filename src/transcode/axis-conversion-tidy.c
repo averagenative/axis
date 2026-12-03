@@ -19,6 +19,7 @@
 #endif
 
 #include "transcode/axis-conversion-private.h"
+#include "plugin/axis-plugin-manager.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -845,6 +846,21 @@ axis_conversions_finish(
 		if (held)
 			return TRUE;
 	}
+	/* Before its disk is touched, and before it is placed. */
+	if (g_strcmp0(row->state, "verifying") == 0 && row->outcome == AXIS_CONVERSION_REPLACE) {
+		g_autofree gchar *reason = NULL;
+
+		switch (axis_conversion_ask_plugins(self, row, "replace.before", &reason)) {
+		case AXIS_PLUGIN_GUARD_DENIED:
+			return pool_state(self, row->id, "rejected", 0, reason, error);
+		case AXIS_PLUGIN_GUARD_HELD:
+			g_set_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_BUSY, "Nothing concluded; tried again later: %s",
+				reason);
+			return FALSE;
+		default:
+			break;
+		}
+	}
 	if (row->volume_id <= 0)
 		return pool_state(self, row->id, "failed", 0, "The disk is no longer known to Axis: nothing was done; the "
 			"work area and the folder must be looked at by a person.", error);
@@ -1045,6 +1061,26 @@ axis_conversions_finish(
 			return FALSE;
 		}
 	}
+	/* Once more: the checks may have taken hours. */
+	{
+		g_autofree gchar *reason = NULL;
+
+		switch (axis_conversion_ask_plugins(self, row, "replace.before", &reason)) {
+		case AXIS_PLUGIN_GUARD_DENIED:
+			ok = record_end(self, row, "rejected", 0, FALSE, reason, NULL, error);
+			if (ok)
+				drop_output(row, guard, work, (guint64)row->output_inode, "output");
+			close(work);
+			return ok;
+		case AXIS_PLUGIN_GUARD_HELD:
+			g_set_error(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_BUSY, "Nothing concluded; tried again later: %s",
+				reason);
+			close(work);
+			return FALSE;
+		default:
+			break;
+		}
+	}
 	ok = axis_conversion_place(self, row, guard, work, &found, error);
 	close(work);
 	return ok;
@@ -1222,38 +1258,85 @@ guard_for(
 	return guard;
 }
 
-/* Trials and recycled originals whose time has come. */
+/* How many of them are read at a time. */
+#define EXPIRE_BATCH 500
+
+/* Trials and recycled originals whose time has come, after the row *@after:
+ * the next ones.  *@after is 0 when there are no more. */
+/* Whether the time of conversion @id's original in the recycle folder is
+ * still over. */
 static gboolean
-expire(
+still_expired(
+	AxisDbConn  *conn,
+	gint64       id,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *text = axis_conversion_int_text(id);
+	const gchar *params[1];
+
+	params[0] = text;
+	return axis_db_conn_exec(conn, "SELECT 1 FROM conversion WHERE id = $1::bigint AND recycle_state = 'kept'"
+		" AND recycle_remove_after <= now()", 1, params, &rows, error) && axis_db_result_get_n_rows(rows) > 0;
+}
+
+static gboolean
+expire_batch(
 	AxisConversions           *self,
 	Guards                    *guards,
+	gint64                    *after,
 	AxisConversionTidyReport  *report,
 	GError                   **error
 ){
+	g_autofree gchar *after_text = axis_conversion_int_text(*after);
+	const gchar *first[1];
 	g_autoptr(AxisDbResult) rows = NULL;
 	guint i;
 
-	if (!axis_db_pool_exec(self->pool, "SELECT c.id FROM conversion c WHERE c.state = 'done' AND"
+	first[0] = after_text;
+	if (!axis_db_pool_exec(self->pool, "SELECT c.id FROM conversion c WHERE c.id > $1::bigint AND c.state = 'done' AND"
 	        " ((c.trial_state = 'kept' AND c.trial_remove_after <= now()) OR"
-	        "  (c.recycle_state = 'kept' AND c.recycle_remove_after <= now())) ORDER BY c.id LIMIT 500", 0, NULL, &rows,
+	        "  (c.recycle_state = 'kept' AND c.recycle_remove_after <= now())) ORDER BY c.id LIMIT "
+	        G_STRINGIFY(EXPIRE_BATCH), 1, first, &rows,
 	        error))
 		return FALSE;
+	*after = 0;
+	if (axis_db_result_get_n_rows(rows) == EXPIRE_BATCH)
+		axis_db_result_get_int64(rows, EXPIRE_BATCH - 1, 0, after);
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
 		g_autoptr(AxisConversionRow) row = NULL;
 		AxisVolumeGuard *guard;
 		AxisDbConn *conn;
 		gint64 id = 0;
 		gboolean ok;
+		gboolean keep_original = FALSE;
 
 		axis_db_result_get_int64(rows, i, 0, &id);
 		conn = axis_db_pool_acquire(self->pool, error);
 		if (conn == NULL)
 			return FALSE;
 		ok = axis_conversion_row_load(conn, id, FALSE, &row, error);
+		/* Plugins are asked with no connection held.  One that keeps the
+		 * original keeps that alone: the trial, which is Axis's own work
+		 * file, goes when it is due. */
+		if (ok && row != NULL && g_strcmp0(row->recycle_state, "kept") == 0 && axis_plugin_guards("purge.before")) {
+			axis_db_pool_release(self->pool, conn);
+			keep_original = axis_conversion_ask_plugins(self, row, "purge.before", NULL) != AXIS_PLUGIN_GUARD_PASS;
+			conn = axis_db_pool_acquire(self->pool, error);
+			if (conn == NULL)
+				return FALSE;
+			/* Asking may have taken long: what it is now. */
+			g_clear_pointer(&row, axis_conversion_row_free);
+			ok = still_expired(conn, id, error) && axis_conversion_row_load(conn, id, FALSE, &row, error);
+			if (!ok && *error == NULL) {
+				axis_db_pool_release(self->pool, conn);
+				continue;
+			}
+		}
 		if (ok && row != NULL && (guard = guard_for(guards, row->volume_id)) != NULL) {
 			GError *local = NULL;
 
-			if (g_strcmp0(row->recycle_state, "kept") == 0) {
+			if (g_strcmp0(row->recycle_state, "kept") == 0 && !keep_original) {
 				gboolean removed = FALSE;
 
 				if (!axis_conversion_remove_original(self, conn, row, guard, &removed, &local)) {
@@ -1298,6 +1381,26 @@ expire(
 		if (!ok)
 			return FALSE;
 	}
+	return TRUE;
+}
+
+/* All of them: what stays (a plugin keeps it, its disk is away) is not in the
+ * way of what comes after it. */
+static gboolean
+expire(
+	AxisConversions           *self,
+	Guards                    *guards,
+	AxisConversionTidyReport  *report,
+	GError                   **error
+){
+	gint64 after = 0;
+
+	/* Further batches only when a plugin may keep some: nothing else is in
+	 * the way of what comes after, and the next run takes the rest. */
+	do {
+		if (!expire_batch(self, guards, &after, report, error))
+			return FALSE;
+	} while (after > 0 && axis_plugin_guards("purge.before"));
 	return TRUE;
 }
 

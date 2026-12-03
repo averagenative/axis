@@ -46,7 +46,7 @@ fi
 # Global (defined) and undefined symbols only: a file's own static helpers
 # are nobody's API.
 bad=$(printf '%s\n' "$symbols" | awk '$(NF-1) ~ /^[TDBRUVWi]$/ { print $NF }' | grep -E \
-	'^(PQ[a-zA-Z]|axis_db_|axis_job_|axis_volume_guard_|axis_storage_(new|load|list|add|remove)|axis_web_|axis_worker_api_|axis_worker_tokens_|axis_worker_store_|axis_estimator_|axis_volume_marker_write|axis_volume_marker_new|htmx_|json_(node|object|array|parser|builder|generator|reader|path|gobject|boxed|serializ|from|to)_|crypto_|sodium_)' \
+	'^(PQ[a-zA-Z]|axis_plugin_|axis_fault_guard_|crispy_|axis_db_|axis_job_|axis_volume_guard_|axis_storage_(new|load|list|add|remove)|axis_web_|axis_worker_api_|axis_worker_tokens_|axis_worker_store_|axis_estimator_|axis_volume_marker_write|axis_volume_marker_new|htmx_|json_(node|object|array|parser|builder|generator|reader|path|gobject|boxed|serializ|from|to)_|crypto_|sodium_)' \
 	| sort -u)
 if [ -n "$bad" ]; then
 	fail "it has symbols it must not have: $(echo $bad | tr '\n' ' ')"

@@ -33,6 +33,7 @@
 #endif
 
 #include "import/axis-import-private.h"
+#include "plugin/axis-plugin-manager.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -59,10 +60,55 @@
 /* ── Recycled files ─────────────────────────────────────────────── */
 
 /* At most this many batches of due rows a run, each after a disk was found
- * away in a full one. */
-#define REMOVE_PASSES 8
+ * away in a full one, or rows that a plugin holds: these never keep those
+ * behind them from their turn. */
+#define REMOVE_PASSES 2000
 
-static gboolean remove_rows(AxisImport *self, AxisDbResult *rows, GHashTable *guards, GHashTable *away,
+/* Whether plugins let the file of row @i go: asked at each run of the
+ * cleanup, before its disk is touched. */
+static gboolean
+may_purge(
+	AxisDbResult *rows,
+	guint         i
+){
+	g_autoptr(GString) original = NULL;
+	g_autoptr(GString) recycled = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *where = NULL;
+	g_autofree gchar *entity = g_strdup_printf("recycle:%s", axis_db_result_get_text(rows, i, 0));
+	const gchar *volume = axis_db_result_get_text(rows, i, 7);
+	const gchar *text;
+
+	text = axis_db_result_get_text(rows, i, 6);
+	if (text != NULL && axis_library_name_decode(text, &original))
+		path = g_build_filename(volume != NULL ? volume : "/", original->str, NULL);
+	text = axis_db_result_get_text(rows, i, 2);
+	if (text != NULL && axis_library_name_decode(text, &recycled))
+		where = g_build_filename(volume != NULL ? volume : "/", recycled->str, NULL);
+	return axis_plugin_guard("purge.before", entity, path != NULL ? path : entity, NULL, "file_path", path, "recycle_path", where,
+		"title", axis_db_result_get_text(rows, i, 5), "size_bytes", axis_db_result_get_text(rows, i, 4), NULL) ==
+		AXIS_PLUGIN_GUARD_PASS;
+}
+
+static gboolean
+still_due(
+	AxisImport   *self,
+	const gchar  *row,
+	gboolean     *due,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	const gchar *params[1];
+
+	params[0] = row;
+	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM import_recycle WHERE id = $1::bigint AND state = 'kept'"
+	        " AND remove_after <= now()", 1, params, &rows, error))
+		return FALSE;
+	*due = axis_db_result_get_n_rows(rows) > 0;
+	return TRUE;
+}
+
+static gboolean remove_rows(AxisImport *self, AxisDbResult *rows, GHashTable *guards, GHashTable *away, GString *held,
                             AxisImportCleanupReport *report, GError **error);
 
 static gboolean
@@ -76,6 +122,7 @@ remove_due(
 	g_autoptr(GHashTable) guards = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free,
 		(GDestroyNotify)axis_volume_guard_release);
 	g_autoptr(GHashTable) away = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
+	g_autoptr(GString) held = g_string_new("{");	/* rows a plugin has a say in */
 	g_autofree gchar *id = axis_import_int_text(import_id);
 	guint pass;
 
@@ -89,8 +136,9 @@ remove_due(
 		g_autoptr(GString) skip = g_string_new("{");
 		GHashTableIter iter;
 		gpointer key;
-		const gchar *params[2];
+		const gchar *params[4];
 		guint before = g_hash_table_size(away);
+		guint held_before = held->len;
 		guint n;
 
 		g_hash_table_iter_init(&iter, away);
@@ -99,18 +147,28 @@ remove_due(
 		g_string_append_c(skip, '}');
 		params[0] = id;
 		params[1] = skip->str;
-		g_clear_pointer(&rows, axis_db_result_free);
-		if (!axis_db_pool_exec(self->pool, "SELECT c.id, c.volume_id, c.recycle_path, c.inode, c.size"
-		        " FROM import_recycle c LEFT JOIN volume v ON v.id = c.volume_id"
-		        " WHERE c.state = 'kept' AND c.remove_after IS NOT NULL AND c.remove_after <= now()"
-		        " AND ($1::bigint = 0 OR c.import_id = $1::bigint) AND NOT (c.volume_id = ANY ($2::bigint[]))"
-		        " ORDER BY v.state IS DISTINCT FROM 'online', c.remove_after LIMIT " G_STRINGIFY(BATCH), 2, params, &rows,
-		        error))
-			return FALSE;
+		{
+			g_autofree gchar *all = g_strdup_printf("%s}", held->str);
+
+			params[2] = all;
+			/* The title only for plugins that are asked. */
+			params[3] = axis_plugin_guards("purge.before") ? "true" : "false";
+			g_clear_pointer(&rows, axis_db_result_free);
+			if (!axis_db_pool_exec(self->pool, "SELECT c.id, c.volume_id, c.recycle_path, c.inode, c.size,"
+			        " CASE WHEN $4::boolean THEN coalesce(plugin_title_of_import(c.import_id), c.label) END, c.original_path,"
+			        " v.path FROM import_recycle c LEFT JOIN volume v ON v.id = c.volume_id"
+			        " WHERE c.state = 'kept' AND c.remove_after IS NOT NULL AND c.remove_after <= now()"
+			        " AND ($1::bigint = 0 OR c.import_id = $1::bigint) AND NOT (c.volume_id = ANY ($2::bigint[]))"
+			        " AND NOT (c.id = ANY ($3::bigint[]))"
+			        " ORDER BY v.state IS DISTINCT FROM 'online', c.remove_after LIMIT " G_STRINGIFY(BATCH), 4, params, &rows,
+			        error))
+				return FALSE;
+		}
 		n = axis_db_result_get_n_rows(rows);
-		if (!remove_rows(self, rows, guards, away, report, error))
+		if (!remove_rows(self, rows, guards, away, held, report, error))
 			return FALSE;
-		if (n < BATCH || g_hash_table_size(away) == before)
+		/* Rows held never fill the batch either. */
+		if (n < BATCH || (g_hash_table_size(away) == before && held->len == held_before))
 			break;
 	}
 	return TRUE;
@@ -125,6 +183,7 @@ remove_rows(
 	AxisDbResult             *rows,
 	GHashTable               *guards,
 	GHashTable               *away,
+	GString                  *held,
 	AxisImportCleanupReport  *report,
 	GError                  **error
 ){
@@ -143,6 +202,7 @@ remove_rows(
 		gint64 volume = 0;
 		gint64 inode = 0;
 		gint64 size = 0;
+		gboolean due = FALSE;
 		GError *local = NULL;
 
 		axis_db_result_get_int64(rows, i, 0, &row);
@@ -151,6 +211,17 @@ remove_rows(
 		axis_db_result_get_int64(rows, i, 4, &size);
 		if (g_hash_table_contains(away, &volume))
 			continue;
+		if (axis_plugin_guards("purge.before")) {
+			if (!may_purge(rows, i)) {
+				g_string_append_printf(held, "%s%" G_GINT64_FORMAT, held->len > 1 ? "," : "", row);
+				continue;
+			}
+			/* Asking may have taken long: whether it is still due. */
+			if (!still_due(self, axis_db_result_get_text(rows, i, 0), &due, error))
+				return FALSE;
+			if (!due)
+				continue;
+		}
 		guard = g_hash_table_lookup(guards, &volume);
 		if (guard == NULL) {
 			gint64 *key = g_new(gint64, 1);

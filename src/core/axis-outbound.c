@@ -29,7 +29,8 @@ gboolean
 axis_outbound_traffic_is_internet(AxisOutboundTraffic traffic)
 {
 	return traffic == AXIS_OUTBOUND_TRAFFIC_UNNAMED || traffic == AXIS_OUTBOUND_TRAFFIC_INDEXER ||
-		traffic == AXIS_OUTBOUND_TRAFFIC_METADATA || traffic == AXIS_OUTBOUND_TRAFFIC_DEFINITIONS;
+		traffic == AXIS_OUTBOUND_TRAFFIC_METADATA || traffic == AXIS_OUTBOUND_TRAFFIC_DEFINITIONS ||
+		traffic == AXIS_OUTBOUND_TRAFFIC_PLUGIN;
 }
 
 gboolean

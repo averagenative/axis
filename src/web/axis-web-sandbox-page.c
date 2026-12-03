@@ -290,6 +290,22 @@ profiles_card(void)
 		"TCP to ports 443 and 80, or to the proxy's port alone when a proxy is set, and DNS over TCP and UDP, on "
 		"any address. Where this machine's Landlock is older than version 4, any TCP port, and older than 10, any "
 		"UDP port. Never run without the file system rules.");
+	profile_row(body, "A plugin's trial load, before it is loaded into Axis",
+		"The plugin's file, open; the system's programs and libraries.",
+		"Nothing by name: it says on its pipes whether the plugin loaded.",
+		"None.");
+	profile_row(body, "The C compiler, compiling a plugin's source (the image for plugin authors)",
+		"The system's programs, libraries and headers; Axis's plugin header.",
+		"Its own private folder: the copy of the source, the object and its temporary files.",
+		"None.");
+	profile_row(body, "A script of Run scripts, confined (its default)",
+		"The system's programs and libraries; the name lookup settings and certificates of /etc; /proc (not other "
+		"programs' memory or environment). Not the media, Axis's data folder or the plugin folder.",
+		"Its home, emptied after each run; the folders listed under Folders scripts may write. It cannot change a "
+		"file's mode, owner or times anywhere.",
+		"TCP and UDP over IP, to any address and port.");
+	profile_row(body, "A script of Run scripts, unconfined (an administrator's choice)",
+		"Whatever Axis's user may.", "Whatever Axis's user may.", "Any.");
 	ADD(table, body);
 	ADD(card, table);
 	ADD(card, paragraph("Each worker has its own setting, AXIS_WORKER_SANDBOX, and the Conversion workers page shows "

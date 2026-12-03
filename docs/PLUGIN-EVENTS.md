@@ -1,0 +1,682 @@
+# Plugin events and decisions
+
+This page lists everything that a plugin, or a script of the plugin **Run
+scripts**, can be told of or asked about. [Use plugins](24-use-plugins.md)
+says what plugins are. A test compares this page with Axis's own tables
+(`tests/test-plugin-events.c`), so a name that is here exists, and one that
+exists is here.
+
+## How events are delivered
+
+- An event is written to the database by the change that it tells of, in the
+  same transaction. A change that is rolled back tells nothing. Nothing is
+  written while no plugin that is on listens for the event.
+- An event is delivered **at least once**. Axis can be stopped after a plugin
+  dealt with an event and before that was recorded, and the event is then
+  delivered again with the same id. Do not do twice what must be done once:
+  remember the id.
+- Events of one thing (one download, one import) are delivered to a plugin in
+  order. Events of different things may be delivered at once.
+- A plugin that does not deal with an event is given it again after 10
+  seconds, 40 seconds, and so on, six times in about an hour. After that the
+  event is given up and shown under **Plugins**, with a button to deliver it
+  again. Later events of the same thing wait until then.
+- What was delivered is kept for 24 hours, and with it what the event
+  carried (titles, paths, names, the address of a login). Scripts' runs, with
+  what they wrote, are kept for 7 days. At most 100,000 events wait for one
+  plugin; the oldest go first.
+- Nothing is told of what a migration changes when Axis is upgraded.
+- A plugin is told the events it declares; one with settings that name events
+  (`EVENTS`) is told only those its settings name now, so that one which
+  declares every event and picks a few is not sent the rest.
+- A statement that changes many films, series, requests, settings, imports,
+  conversions, files of a run or identities writes all their events at once,
+  in the order of the rows' ids.
+- If writing an event fails, the change it tells of goes on, and the database's
+  log has a warning. Plugins never stop Axis from doing its work this way.
+
+## How decisions are asked for
+
+- A decision is asked for before Axis does something, and Axis waits for the
+  answer: two seconds, unless the plugin asks for more (at most 30).
+- Every plugin that takes part is asked, by priority. The first **no** or
+  **later** ends it.
+- A plugin can only make Axis more careful. None can make it take a release
+  that its rules rejected, skip a check, or write where it may not.
+- Each decision below says what happens **when a plugin cannot answer**: it
+  crashed, took too long, is in quarantine, its file changed or is gone, or
+  it said that it cannot say. **Held** means that Axis does not do it, and
+  shows it under **Plugins**, **Held for you**, until a person releases it.
+  Switching the plugin off releases everything it held.
+
+Not every way a person changes something by hand is asked about: a file that
+is renamed, restored from the recycle folder, or removed as a duplicate by a
+person is not.
+
+## Variables of a script
+
+A script gets these, and nothing else of Axis's environment. Every one is
+always set; one that does not apply is empty.
+
+| Variable | What it holds |
+| --- | --- |
+| `AXIS_EVENT` | the name, such as `download.finished` |
+| `AXIS_EVENT_ID` | the event's id; the same each time it is delivered |
+| `AXIS_EVENT_TIME` | when it happened, in seconds since 1970 |
+| `AXIS_ATTEMPT` | 1 the first time |
+| `AXIS_IS_TEST` | `1` for a made-up event, `0` otherwise |
+| `AXIS_JSON` | a file with the whole event as JSON |
+| `AXIS_CLIENT` | the download client's name |
+| `AXIS_STATE` | the state it is in now |
+| `AXIS_OLD_STATE` | the state it was in before |
+| `AXIS_ERROR` | what went wrong, in words |
+| `AXIS_CONVERSION_ID` | the conversion's id |
+| `AXIS_RUN_ID` | the conversion run's id |
+| `AXIS_FILE_ID` | the file's id |
+| `AXIS_FILE_PATH` | the file |
+| `AXIS_OLD_PATH` | the file before |
+| `AXIS_LIBRARY` | the library folder's name |
+| `AXIS_PROFILE` | the conversion profile |
+| `AXIS_ENCODER` | the encoder |
+| `AXIS_WORKER` | the worker's name |
+| `AXIS_OUTCOME` | what is to become of the original |
+| `AXIS_SIZE_BEFORE` | bytes before |
+| `AXIS_SIZE_AFTER` | bytes after |
+| `AXIS_DURATION_S` | seconds it took |
+| `AXIS_USER` | who did it, empty for Axis itself |
+| `AXIS_REASON` | a short word for why |
+| `AXIS_SIZE_BYTES` | a size in bytes |
+| `AXIS_DISK` | the disk's name |
+| `AXIS_FREE_BYTES` | bytes free |
+| `AXIS_TITLE` | the title's name |
+| `AXIS_TITLE_ID` | its id in Axis |
+| `AXIS_TITLE_KIND` | `movie` or `series` |
+| `AXIS_YEAR` | its year |
+| `AXIS_TMDB_ID` | its TMDb id |
+| `AXIS_TVDB_ID` | its TheTVDB id |
+| `AXIS_IMDB_ID` | its IMDb id (`tt...`) |
+| `AXIS_DOWNLOAD_ID` | the download's id |
+| `AXIS_RELEASE` | the release's name |
+| `AXIS_CLIENT_REF` | what the client calls the download |
+| `AXIS_PROTOCOL` | `usenet` or `torrent` |
+| `AXIS_DONE_BYTES` | bytes done |
+| `AXIS_PERCENT` | percent done |
+| `AXIS_DOWNLOAD_PATH` | where the download is |
+| `AXIS_IMPORT_ID` | the import's id |
+| `AXIS_QUALITY` | its quality, such as `web_1080p` |
+| `AXIS_RECYCLE_PATH` | where it lies in the recycle folder |
+| `AXIS_GRAB_ID` | the grab's id |
+| `AXIS_INDEXER` | the indexer's name |
+| `AXIS_SEASON` | a season's number |
+| `AXIS_MANUAL` | `true` when a person chose it |
+| `AXIS_MODE` | how the file was taken in |
+| `AXIS_JOB_ID` | the job's id |
+| `AXIS_JOB` | the job's kind |
+| `AXIS_JOB_ATTEMPTS` | how often it was tried |
+| `AXIS_SCAN_ID` | the scan's id |
+| `AXIS_FILES` | files seen |
+| `AXIS_NEW_FILES` | files that are new |
+| `AXIS_CHANGED_FILES` | files that changed |
+| `AXIS_REMOVED_FILES` | files that are gone |
+| `AXIS_REQUEST_ID` | the request's id |
+| `AXIS_DECIDED_BY` | who decided |
+| `AXIS_SETTING` | the setting's name, never its value |
+| `AXIS_ADDRESS` | the address they came from |
+| `AXIS_VIA` | how they logged in |
+| `AXIS_VERSION` | Axis's version |
+| `AXIS_ITEM_ID` | the movie's or series' id |
+| `AXIS_MONITORED` | `true` or `false` |
+| `AXIS_EPISODES` | episode numbers |
+| `AXIS_VIDEO_ID` | the video's id |
+| `AXIS_FOLDER` | the folder's name |
+| `AXIS_NAME` | the name |
+| `AXIS_OVERVIEW` | the description |
+| `AXIS_PROVIDER` | the details provider |
+| `AXIS_PAGE` | the page that is drawn |
+| `AXIS_AGE_DAYS` | days since it was published |
+| `AXIS_GROUP` | the release group |
+| `AXIS_SEEDERS` | seeders |
+| `AXIS_BY` | what replaces it: `import` or `conversion` |
+| `AXIS_SEASONS` | the seasons asked for |
+| `AXIS_QUERY` | the words searched for |
+
+`PATH` is `/usr/local/bin:/usr/bin:/bin`. `HOME`, `TMPDIR` and the working
+directory are a folder of this run's own, empty at the start and removed at
+the end. `PYTHONSAFEPATH` and `PYTHONNOUSERSITE` are `1`.
+
+The JSON has `event`, `id`, `time`, `attempt`, `test` and `fields`:
+
+```json
+{"event": "download.finished", "id": "1042", "time": 1964995200, "attempt": 1,
+ "test": false, "fields": {"title": "The Lantern Keepers", "year": "2031"}}
+```
+
+## Events: grabs
+
+### `grab.decided`
+
+A release was chosen. It was not sent yet.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `grab_id`, `release`, `quality`, `size_bytes`, `indexer`, `protocol`, `download_id`, `season`, `reason`, `error`, `user`, `manual`
+
+### `grab.failed`
+
+A grab failed.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `grab_id`, `release`, `quality`, `size_bytes`, `indexer`, `protocol`, `download_id`, `season`, `reason`, `error`, `user`, `manual`
+
+### `grab.replaced`
+
+A grab was replaced by another.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `grab_id`, `release`, `quality`, `size_bytes`, `indexer`, `protocol`, `download_id`, `season`, `reason`, `error`, `user`, `manual`
+
+### `grab.sent`
+
+A release was sent to a download client.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `grab_id`, `release`, `quality`, `size_bytes`, `indexer`, `protocol`, `download_id`, `season`, `reason`, `error`, `user`, `manual`
+
+## Downloads
+
+### `download.failed`
+
+A download failed.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`
+
+### `download.finished`
+
+A download finished. The client has it whole. It is not in the library yet: `import.finished` says that.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`
+
+### `download.gone`
+
+A download is gone from its client.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`
+
+### `download.progress`
+
+A download passed another tenth. At each tenth of it. Only for a plugin that names it: `*` does not include it.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`
+
+### `download.removed`
+
+A download was removed.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`
+
+### `download.stalled`
+
+A download stalled.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`
+
+### `download.started`
+
+A download started.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`
+
+## Imports
+
+### `import.dismissed`
+
+An import was dismissed.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`
+
+### `import.finished`
+
+An import finished.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`
+
+### `import.needs-review`
+
+An import needs a person.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`
+
+### `import.partial`
+
+An import took some of the files.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`
+
+### `import.started`
+
+An import started.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`
+
+### `import.upgraded`
+
+An import replaced a file with a better one.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`
+
+### `import.waiting`
+
+An import waits.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`
+
+## Files
+
+### `file.linked`
+
+A file was taken into the library.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `import_id`, `download_id`, `release`, `quality`, `size_bytes`, `library`, `file_id`, `file_path`
+
+### `file.purged`
+
+A file was deleted from the recycle folder. It is gone from the disk.
+
+Fields: `import_id`, `file_path`, `recycle_path`, `title`, `quality`, `release`, `size_bytes`, `user`, `state`
+
+### `file.recycled`
+
+A file was moved to the recycle folder.
+
+Fields: `import_id`, `file_path`, `recycle_path`, `title`, `quality`, `release`, `size_bytes`, `user`, `state`
+
+### `file.renamed`
+
+A file was renamed.
+
+Fields: `file_id`, `library`, `file_path`, `old_path`, `user`
+
+### `file.restored`
+
+A file was restored from the recycle folder.
+
+Fields: `import_id`, `file_path`, `recycle_path`, `title`, `quality`, `release`, `size_bytes`, `user`, `state`
+
+## Conversions
+
+### `conversion.encoded`
+
+A conversion was encoded and is being checked. The worker is done. The result is not in the library yet: `conversion.finished` says that.
+
+Fields: `conversion_id`, `run_id`, `file_id`, `file_path`, `old_path`, `library`, `profile`, `encoder`, `worker`, `outcome`, `size_before`, `size_after`, `duration_s`, `state`, `old_state`, `error`, `user`
+
+### `conversion.failed`
+
+A conversion failed or was cancelled.
+
+Fields: `conversion_id`, `run_id`, `file_id`, `file_path`, `old_path`, `library`, `profile`, `encoder`, `worker`, `outcome`, `size_before`, `size_after`, `duration_s`, `state`, `old_state`, `error`, `user`
+
+### `conversion.finished`
+
+A conversion finished.
+
+Fields: `conversion_id`, `run_id`, `file_id`, `file_path`, `old_path`, `library`, `profile`, `encoder`, `worker`, `outcome`, `size_before`, `size_after`, `duration_s`, `state`, `old_state`, `error`, `user`
+
+### `conversion.queued`
+
+A conversion was asked for.
+
+Fields: `conversion_id`, `run_id`, `file_id`, `file_path`, `old_path`, `library`, `profile`, `encoder`, `worker`, `outcome`, `size_before`, `size_after`, `duration_s`, `state`, `old_state`, `error`, `user`
+
+### `conversion.rejected`
+
+A conversion was rejected by a check.
+
+Fields: `conversion_id`, `run_id`, `file_id`, `file_path`, `old_path`, `library`, `profile`, `encoder`, `worker`, `outcome`, `size_before`, `size_after`, `duration_s`, `state`, `old_state`, `error`, `user`
+
+### `conversion.run-finished`
+
+A conversion run ended.
+
+Fields: `run_id`, `state`, `old_state`, `outcome`, `reason`, `error`, `user`, `profile`
+
+### `conversion.run-paused`
+
+A conversion run was paused.
+
+Fields: `run_id`, `state`, `old_state`, `outcome`, `reason`, `error`, `user`, `profile`
+
+### `conversion.run-started`
+
+A conversion run started. A standing run that waits for new files (idle) and wakes, and one resumed after a pause, is not started again. A DVD title's assembly is a part of its import, told by the import's events.
+
+Fields: `run_id`, `state`, `old_state`, `outcome`, `reason`, `error`, `user`, `profile`
+
+### `conversion.skipped`
+
+A conversion run skipped a file.
+
+Fields: `run_id`, `file_path`, `size_bytes`, `library`, `reason`, `error`
+
+### `conversion.started`
+
+A worker started a conversion.
+
+Fields: `conversion_id`, `run_id`, `file_id`, `file_path`, `old_path`, `library`, `profile`, `encoder`, `worker`, `outcome`, `size_before`, `size_after`, `duration_s`, `state`, `old_state`, `error`, `user`
+
+## Titles
+
+### `title.added`
+
+A movie or series was added.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `item_id`, `library`, `monitored`, `user`
+
+### `title.edited`
+
+A movie or series was changed.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `item_id`, `library`, `monitored`, `user`
+
+### `title.episodes`
+
+Episodes were added to a series.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `item_id`, `season`, `episodes`
+
+### `title.monitored`
+
+A season or episodes were set to monitored or not.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `item_id`, `season`, `episodes`, `monitored`
+
+### `title.removed`
+
+A movie or series was removed from Axis.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `item_id`, `library`, `monitored`, `user`
+
+## Requests
+
+### `request.approved`
+
+A request was approved.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `request_id`, `user`, `decided_by`, `state`, `reason`, `error`
+
+### `request.declined`
+
+A request was declined.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `request_id`, `user`, `decided_by`, `state`, `reason`, `error`
+
+### `request.made`
+
+A person asked for a title.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `request_id`, `user`, `decided_by`, `state`, `reason`, `error`
+
+### `request.placed`
+
+A requested title was added.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `request_id`, `user`, `decided_by`, `state`, `reason`, `error`
+
+### `request.removed`
+
+A requested title was removed again.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `request_id`, `user`, `decided_by`, `state`, `reason`, `error`
+
+### `request.withdrawn`
+
+A request was withdrawn.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `request_id`, `user`, `decided_by`, `state`, `reason`, `error`
+
+## Libraries
+
+### `library.identified`
+
+A file or folder was matched to a title.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `library`, `file_path`, `state`, `reason`, `user`
+
+### `library.needs-review`
+
+A match needs a person.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `library`, `file_path`, `state`, `reason`, `user`
+
+### `library.scan-finished`
+
+A library scan finished.
+
+Fields: `scan_id`, `library`, `file_path`, `files`, `new_files`, `changed_files`, `removed_files`, `state`, `reason`, `error`
+
+### `library.scan-incomplete`
+
+A library scan ended incomplete.
+
+Fields: `scan_id`, `library`, `file_path`, `files`, `new_files`, `changed_files`, `removed_files`, `state`, `reason`, `error`
+
+### `library.scan-started`
+
+A library scan started.
+
+Fields: `scan_id`, `library`, `file_path`, `files`, `new_files`, `changed_files`, `removed_files`, `state`, `reason`, `error`
+
+## Health
+
+### `client.failing`
+
+A download client stopped working.
+
+Fields: `client`, `state`, `old_state`, `error`
+
+### `client.recovered`
+
+A download client works again.
+
+Fields: `client`, `state`, `old_state`, `error`
+
+### `disk.back`
+
+A disk is back.
+
+Fields: `disk`, `file_path`, `state`, `old_state`, `reason`, `size_bytes`, `free_bytes`
+
+### `disk.low`
+
+A disk has less than 5% free. Told once each time it falls below.
+
+Fields: `disk`, `file_path`, `state`, `old_state`, `reason`, `size_bytes`, `free_bytes`
+
+### `disk.offline`
+
+A disk went offline.
+
+Fields: `disk`, `file_path`, `state`, `old_state`, `reason`, `size_bytes`, `free_bytes`
+
+### `indexer.failing`
+
+An indexer stopped working.
+
+Fields: `indexer`, `state`, `old_state`, `error`
+
+### `indexer.recovered`
+
+An indexer works again.
+
+Fields: `indexer`, `state`, `old_state`, `error`
+
+### `job.failed`
+
+A job failed.
+
+Fields: `job_id`, `job`, `job_attempts`, `error`
+
+## YouTube
+
+### `youtube.failed`
+
+A YouTube download failed.
+
+Fields: `title`, `video_id`, `file_path`, `size_bytes`, `state`, `old_state`, `error`, `user`
+
+### `youtube.fetched`
+
+A YouTube video was downloaded.
+
+Fields: `title`, `video_id`, `file_path`, `size_bytes`, `state`, `old_state`, `error`, `user`
+
+### `youtube.wanted`
+
+A YouTube video was asked for.
+
+Fields: `title`, `video_id`, `file_path`, `size_bytes`, `state`, `old_state`, `error`, `user`
+
+## System
+
+### `settings.changed`
+
+A setting was changed. The name of the setting only. Its value, which may be a password, is in no event.
+
+Fields: `setting`
+
+### `system.login`
+
+A person logged in.
+
+Fields: `user`, `address`, `via`
+
+### `system.login-failed`
+
+A login failed. Kept in memory until it is written, so one at the moment Axis is killed can be lost.
+
+Fields: `user`, `address`
+
+### `system.started`
+
+Axis started. Told when Axis begins to serve.
+
+Fields: `version`
+
+### `system.stopping`
+
+Axis is stopping. Told while Axis stops, with two seconds to do it in. Best effort.
+
+Fields: `version`
+
+### `worker.registered`
+
+A conversion worker registered.
+
+Fields: `worker`
+
+## Decisions
+
+### `convert.before`
+
+A conversion is asked for, or a run takes the next file. **No** refuses it (a run skips the file); **later** makes a run wait; a request by hand is refused with the reason.
+
+When a plugin cannot answer: held.
+
+Fields: `file_id`, `file_path`, `library`, `title`, `profile`, `outcome`, `size_bytes`, `user`
+
+### `grab.before`
+
+A release was chosen. **No** passes it over: it is neither claimed nor blocklisted, the next release in rank is tried, and the next search may choose this one again. **Later** passes over it and every release below it, since Axis never upgrades and a worse one taken now would stay: the title waits (not one that needs attention) and is searched again when the plugin said, an hour from now at the soonest. A release that a person chose from a list, or gave by its address, is asked about too, with `manual` `true`, and there **later** is **no**. A video of the YouTube library is asked about when its fetch is queued, with `title_kind` `youtube`, `protocol` `youtube` and `manual` `true` (only a person asks for one); **later** queues the fetch for then. A YouTube video for an episode is asked about once, as the series' grab, with `manual` `true`.
+
+When a plugin cannot answer: as if it said yes.
+
+Fields: `title`, `title_kind`, `item_id`, `release`, `quality`, `size_bytes`, `indexer`, `protocol`, `manual`, `user`
+
+### `import.decide`
+
+An import is about to begin. **No** puts it before a person, who may import it anyway. An import that has begun to place files is not asked about again. A video of the YouTube library is asked about before it is downloaded (`title_kind` `youtube`): **no**, or no answer, leaves it out of the library without downloading it, and it is listed as failed with the reason. A YouTube episode is imported as any download is.
+
+When a plugin cannot answer: held.
+
+Fields: `title`, `title_id`, `title_kind`, `import_id`, `download_id`, `release`, `quality`, `download_path`, `library`
+
+### `import.name`
+
+A movie's file is about to be named. Set `name`: the name without its folder or its ending. A name that is not a plain file name is left out. The first answer is kept, so that a retry gives the same name.
+
+When a plugin cannot answer: the name the naming rules give.
+
+Fields: `title`, `title_kind`, `import_id`, `release`, `quality`, `folder`, `name`
+
+### `metadata.title`
+
+A title's details came from a provider. Set `overview` to change the description; nothing else can be changed.
+
+When a plugin cannot answer: the details as they came.
+
+Fields: `title`, `title_kind`, `year`, `overview`, `provider`
+
+### `page.block`
+
+The dashboard, or the plugin's own page `/plugins/ID`, is drawn. Answer with blocks: text, a fact, or a link within Axis.
+
+When a plugin cannot answer: the plugin's blocks are left out.
+
+Fields: `page`, `user`
+
+### `purge.before`
+
+A file in the recycle folder is due. **No** keeps it; it is asked about again at the next cleanup. It holds up no other file.
+
+When a plugin cannot answer: held.
+
+Fields: `file_path`, `recycle_path`, `title`, `size_bytes`
+
+### `release.judge`
+
+A release is considered, after Axis's own rules took it. **No** rejects it, with the reason shown. Set `rank`, from -1000 to 1000, to prefer it among releases of the same quality. What Axis rejected is never asked about.
+
+When a plugin cannot answer: as if it said nothing.
+
+Fields: `title`, `title_kind`, `release`, `size_bytes`, `age_days`, `indexer`, `protocol`, `group`, `seeders`, `quality`
+
+### `replace.before`
+
+An import or a conversion is about to put a file in the place of another. **No** stops it: an import then waits for a person, a conversion is rejected, and the original stays.
+
+When a plugin cannot answer: held.
+
+Fields: `file_id`, `file_path`, `library`, `title`, `size_bytes`, `by`
+
+### `request.decide`
+
+A person asks for a title. **No** refuses it; nothing said, and **yes**, leave it to the rules. **Approve** (`AXIS_PLUGIN_APPROVE`) approves it, but only where an administrator switched on **Let plugins approve requests** (**System**, then **General**, then **Settings**, Requests; off by default). The person's limits hold whatever is said, and adult titles are not asked about.
+
+When a plugin cannot answer: left to the rules and to a person.
+
+Fields: `title`, `title_id`, `title_kind`, `year`, `user`, `seasons`
+
+### `search.query`
+
+Words are about to be searched for. Set `query` to search for others. What comes back is matched to the title by Axis's rules all the same.
+
+When a plugin cannot answer: the words as they are.
+
+Fields: `title`, `title_kind`, `query`
+
+### `search.sources`
+
+One indexer is about to be asked. **No** leaves it out of this search.
+
+When a plugin cannot answer: it is asked.
+
+Fields: `indexer`, `title_kind`, `query`
+
+## Verified
+
+- Each event was fired by the change that it tells of, and not by a change
+  that is rolled back or changes nothing, on a real database
+  (`tests/test-plugin-events.c`).
+- The test suite's runs of imports, movies, series, conversions, requests and
+  libraries were repeated with a plugin listening for every event. No event
+  failed to be written.
+- The decisions were asked for by the real code for releases, searches, grabs,
+  imports, replacements, deletions, conversions, requests and details, with a
+  plugin that says no, crashes, hangs or is missing (`tests/test-import.c`,
+  `tests/test-movies.c`, `tests/test-conversion.c`, `tests/test-requests.c`).
+- Not run on a real server.

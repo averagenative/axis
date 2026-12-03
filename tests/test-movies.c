@@ -34,6 +34,7 @@
 #include <glib/gstdio.h>
 #include <string.h>
 
+#include "axis-test-plugin.h"
 #include "axis-test-case.h"
 #include "jobs/axis-history.h"
 #include "axis-test-db.h"
@@ -55,7 +56,10 @@
 #include "meta/axis-meta.h"
 #include "meta/axis-meta-tmdb.h"
 #include "modules/movies/axis-movies.h"
+#include "plugin/axis-plugin-requests.h"
 #include "quality/axis-quality-store.h"
+
+AXIS_TEST_PLUGIN_MAIN;
 
 #define KEY "prowlarr-key-for-films-0c4d7e21"
 #define PASSWORD AXIS_TEST_DOWNLOAD_PASSWORD
@@ -924,6 +928,56 @@ test_end_to_end_native(Fixture *fx, gconstpointer data)
 	assert_q(fx, "0", "SELECT count(*) FROM movie_event WHERE coalesce(text, '') LIKE '%" NZB_KEY "%'"
 		" OR coalesce(text, '') LIKE '%apikey%'");
 	assert_state(fx, movie, AXIS_MOVIE_DOWNLOADING, "Usenet");
+}
+
+/* A plugin's search (host->request("search", "movie:ID")) is one of Axis's
+ * own, scheduled searches: a title that is not due is not searched, one that
+ * is gets the scheduled kind of job (paced, never merged with a person's),
+ * asking again adds nothing, and it ends no hold and records no person's
+ * search.  Once the daemon takes it away, nothing is asked. */
+static void
+test_plugin_search(Fixture *fx, gconstpointer data)
+{
+	AxisPluginRequests to;
+	gint64 film = add_film(fx, "101");
+	g_autofree gchar *subject = g_strdup_printf("movie:%" G_GINT64_FORMAT, film);
+
+	memset(&to, 0, sizeof(to));
+	to.pool = fx->t->pool;
+	to.movies = fx->movies;
+	axis_test_db_exec(fx->t->db, "DELETE FROM job WHERE kind = 'movies.search'");
+
+	/* Not due: its next search is tomorrow, then it is not monitored. */
+	exec(fx, "UPDATE movie SET next_search_at = now() + interval '1 day' WHERE id = %" G_GINT64_FORMAT, film);
+	g_assert_false(axis_plugin_requests_ask("search", subject, &to));
+	exec(fx, "UPDATE movie SET next_search_at = NULL, monitored = false WHERE id = %" G_GINT64_FORMAT, film);
+	g_assert_false(axis_plugin_requests_ask("search", subject, &to));
+	assert_q(fx, "0", "SELECT count(*) FROM job WHERE kind = 'movies.search'");
+
+	/* Due, and held as a migrated film: searched as scheduled, the hold kept. */
+	exec(fx, "UPDATE movie SET monitored = true, next_search_at = now() - interval '1 minute', search_hold = 'brought'"
+		" WHERE id = %" G_GINT64_FORMAT, film);
+	g_assert_true(axis_plugin_requests_ask("search", subject, &to));
+	g_assert_true(axis_plugin_requests_ask("search", subject, &to));
+	assert_q(fx, "1", "SELECT count(*) FROM job WHERE kind = 'movies.search'");
+	assert_q(fx, "scheduled|0", "SELECT (payload->>'cause') || '|' || priority FROM job WHERE kind = 'movies.search'");
+	assert_qf(fx, "brought", "SELECT search_hold FROM movie WHERE id = %" G_GINT64_FORMAT, film);
+	assert_q(fx, "0", "SELECT count(*) FROM movie_event WHERE kind IN ('searched', 'changed')");
+
+	/* What it cannot be. */
+	g_assert_false(axis_plugin_requests_ask("search", "movie:0", &to));
+	g_assert_false(axis_plugin_requests_ask("search", "movie:x", &to));
+	g_assert_false(axis_plugin_requests_ask("search", "film:1", &to));
+	g_assert_false(axis_plugin_requests_ask("delete", subject, &to));
+	g_assert_false(axis_plugin_requests_ask("scan", "no-such-folder", &to));
+	g_assert_false(axis_plugin_requests_ask(NULL, subject, &to));
+	g_assert_false(axis_plugin_requests_ask("search", NULL, &to));
+
+	/* Taken away. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM job WHERE kind = 'movies.search'");
+	axis_plugin_requests_end(&to);
+	g_assert_false(axis_plugin_requests_ask("search", subject, &to));
+	assert_q(fx, "0", "SELECT count(*) FROM job WHERE kind = 'movies.search'");
 }
 
 /* ── 4.2 States from real rows ──────────────────────────────────── */
@@ -2027,6 +2081,114 @@ candidate_id(
 
 	g_assert_nonnull(id);
 	return g_ascii_strtoll(id, NULL, 10);
+}
+
+static void
+test_plugin_judge(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = {
+		{ RELOADED, "usenet", 12000000000, RELOADED_IMDB, NULL },
+		{ UHD, "usenet", 60000000000, MAZEWORK_IMDB, NULL }
+	};
+	gint64 movie = add_film(fx, "101");
+	AxisTestPlugins plugins;
+
+	/* What Axis refuses, a plugin that allows everything does not get. */
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, "release.judge=allow");
+	g_assert_cmpstr(search(fx, movie, "manual").outcome, ==, "none_acceptable");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	/* What Axis would take, one that is against it keeps it from. */
+	set_releases(fx, standard, G_N_ELEMENTS(standard));
+	axis_test_plugins_do(&plugins, "release.judge=deny");
+	g_assert_cmpstr(search(fx, movie, "manual").outcome, ==, "none_acceptable");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_q_has(fx, "refuses it", "SELECT string_agg(reasons::text, ' ') FROM movie_candidate");
+	/* One that faults is as if it were not there. */
+	axis_test_plugins_do(&plugins, "release.judge=segv");
+	g_assert_cmpstr(search(fx, movie, "manual").outcome, ==, "grabbed");
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+	axis_test_plugins_detach(&plugins);
+}
+
+static void
+test_plugin_grab(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "101");
+	AxisTestPlugins plugins;
+
+	set_releases(fx, standard, G_N_ELEMENTS(standard));
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, data);
+	if (strstr(data, "segv") != NULL || strstr(data, "hang") != NULL) {
+		g_assert_cmpstr(search(fx, movie, "manual").outcome, ==, "grabbed");
+		g_assert_cmpuint(n_adds(fx), ==, 1);
+	} else if (strstr(data, "delay") != NULL) {
+		/* Later is not no: nothing below it is taken instead, the film
+		 * waits (it needs no person), and is searched again then, no
+		 * sooner than an hour. */
+		g_assert_cmpstr(search(fx, movie, "scheduled").outcome, ==, "waiting");
+		g_assert_cmpuint(n_adds(fx), ==, 0);
+		assert_q(fx, "0", "SELECT count(*) FROM movie_grab");
+		assert_q(fx, "1", "SELECT count(*) FROM movie_candidate WHERE note LIKE 'Not grabbed:%later%'");
+		assert_qf(fx, "t", "SELECT next_search_at BETWEEN now() + interval '59 minutes' AND now() + interval '61 minutes'"
+			" FROM movie WHERE id = %" G_GINT64_FORMAT, movie);
+		assert_state(fx, movie, AXIS_MOVIE_WANTED, NULL);
+		axis_test_plugins_do(&plugins, "");
+		g_assert_cmpstr(search(fx, movie, "manual").outcome, ==, "grabbed");
+	} else {
+		g_assert_cmpstr(search(fx, movie, "manual").outcome, ==, "none_acceptable");
+		g_assert_cmpuint(n_adds(fx), ==, 0);
+		/* Neither claimed nor blocklisted: it is there next time. */
+		assert_q(fx, "0", "SELECT count(*) FROM movie_grab");
+		assert_q(fx, "0", "SELECT count(*) FROM movie_blocklist");
+		axis_test_plugins_do(&plugins, "");
+		g_assert_cmpstr(search(fx, movie, "manual").outcome, ==, "grabbed");
+	}
+	axis_test_plugins_detach(&plugins);
+}
+
+static void
+test_plugin_sources(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "101");
+	AxisTestPlugins plugins;
+
+	set_releases(fx, standard, G_N_ELEMENTS(standard));
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, "search.sources=deny");
+	g_assert_cmpstr(search(fx, movie, "manual").outcome, !=, "grabbed");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	axis_test_plugins_do(&plugins, "search.sources=segv");
+	g_assert_cmpstr(search(fx, movie, "manual").outcome, ==, "grabbed");
+	axis_test_plugins_detach(&plugins);
+}
+
+static void
+test_plugin_query(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "101");
+	AxisTestPlugins plugins;
+
+	set_releases(fx, standard, G_N_ELEMENTS(standard));
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, data);
+	/* Whatever words it gives, the search is made and read by Axis's rules. */
+	(void)search(fx, movie, "manual");
+	g_assert_cmpint(axis_test_plugins_state(&plugins, "test-plain"), ==, strstr(data, "segv") != NULL ?
+		AXIS_PLUGIN_FAULTED : AXIS_PLUGIN_ACTIVE);
+	axis_test_plugins_detach(&plugins);
+}
+
+static void
+test_plugin_metadata(Fixture *fx, gconstpointer data)
+{
+	AxisTestPlugins plugins;
+
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, data);
+	(void)add_film(fx, "101");
+	if (strstr(data, "segv") == NULL)
+		assert_q(fx, "Its own words.", "SELECT overview FROM meta_title WHERE provider_id = '101'");
+	else
+		assert_q(fx, "1", "SELECT count(*) FROM meta_title WHERE provider_id = '101' AND overview IS NOT NULL");
+	axis_test_plugins_detach(&plugins);
 }
 
 static void
@@ -3339,6 +3501,25 @@ test_wait_repaced(Fixture *fx, gconstpointer data)
 		other);
 	g_assert_cmpstr(search(fx, movie, "scheduled").outcome, ==, "grabbed");
 }
+/* What the plugin does is not the case's data: the fixture reads that as a
+ * number of its own. */
+#define PLUGIN_CASE(name, func, what) \
+	static void \
+	name(Fixture *fx, gconstpointer data) \
+	{ \
+		(void)data; \
+		func(fx, what); \
+	}
+
+PLUGIN_CASE(case_grab_deny, test_plugin_grab, "grab.before=deny")
+PLUGIN_CASE(case_grab_delay, test_plugin_grab, "grab.before=delay")
+PLUGIN_CASE(case_grab_fault, test_plugin_grab, "grab.before=segv")
+PLUGIN_CASE(case_grab_hang, test_plugin_grab, "grab.before=hang")
+PLUGIN_CASE(case_query_words, test_plugin_query, "search.query=words-other words")
+PLUGIN_CASE(case_query_empty, test_plugin_query, "search.query=words-")
+PLUGIN_CASE(case_query_fault, test_plugin_query, "search.query=segv")
+PLUGIN_CASE(case_metadata_set, test_plugin_metadata, "metadata.title=overview-Its own words.")
+PLUGIN_CASE(case_metadata_fault, test_plugin_metadata, "metadata.title=segv")
 
 int
 main(int argc, char **argv)
@@ -3361,6 +3542,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/movies/end-to-end-native", Fixture, GUINT_TO_POINTER(NATIVE_ONLY),
 		test_end_to_end_native);
 	ADD("/movies/states", test_states);
+	ADD("/movies/plugin-search", test_plugin_search);
 	ADD("/movies/never-grabbed", test_never_grabbed);
 	ADD("/movies/same-name", test_same_name);
 	AXIS_TEST_ADD_DB_CASE("/movies/same-name-searched", Fixture, GUINT_TO_POINTER(WITH_TMDB), test_same_name_searched);
@@ -3377,6 +3559,17 @@ main(int argc, char **argv)
 	ADD("/movies/scheduler/held-forced", test_held_forced_not_queued);
 	ADD("/movies/scheduler/file-arrives", test_file_arrives_during_search);
 	ADD("/movies/unusable", test_unusable);
+	AXIS_TEST_ADD_DB_CASE("/movies/plugin/judge", Fixture, NULL, test_plugin_judge);
+	AXIS_TEST_ADD_DB_CASE("/movies/plugin/grab/deny", Fixture, NULL, case_grab_deny);
+	AXIS_TEST_ADD_DB_CASE("/movies/plugin/grab/delay", Fixture, NULL, case_grab_delay);
+	AXIS_TEST_ADD_DB_CASE("/movies/plugin/grab/fault", Fixture, NULL, case_grab_fault);
+	AXIS_TEST_ADD_DB_CASE("/movies/plugin/grab/hang", Fixture, NULL, case_grab_hang);
+	AXIS_TEST_ADD_DB_CASE("/movies/plugin/sources", Fixture, NULL, test_plugin_sources);
+	AXIS_TEST_ADD_DB_CASE("/movies/plugin/query/words", Fixture, NULL, case_query_words);
+	AXIS_TEST_ADD_DB_CASE("/movies/plugin/query/empty", Fixture, NULL, case_query_empty);
+	AXIS_TEST_ADD_DB_CASE("/movies/plugin/query/fault", Fixture, NULL, case_query_fault);
+	AXIS_TEST_ADD_DB_CASE("/movies/plugin/metadata/set", Fixture, NULL, case_metadata_set);
+	AXIS_TEST_ADD_DB_CASE("/movies/plugin/metadata/fault", Fixture, NULL, case_metadata_fault);
 	ADD("/movies/manual-grab", test_manual_grab);
 	ADD("/movies/actions-logged", test_actions_logged);
 	ADD("/movies/uncertain", test_uncertain);

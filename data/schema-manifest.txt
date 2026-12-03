@@ -1443,6 +1443,59 @@ column	movie_search.outcome	type=text	null=yes	default=	identity=	generated=
 column	movie_search.outcome_text	type=text	null=yes	default=	identity=	generated=
 column	movie_search.requested_by	type=text	null=yes	default=	identity=	generated=
 column	movie_search.started_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	plugin.about	type=jsonb	null=no	default='{}'::jsonb	identity=	generated=
+column	plugin.approved_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	plugin.approved_by	type=text	null=yes	default=	identity=	generated=
+column	plugin.enabled	type=boolean	null=no	default=false	identity=	generated=
+column	plugin.fault_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	plugin.fault_text	type=text	null=yes	default=	identity=	generated=
+column	plugin.hooks	type=text[]	null=no	default='{}'::text[]	identity=	generated=
+column	plugin.id	type=text	null=no	default=	identity=	generated=
+column	plugin.quarantined	type=boolean	null=no	default=false	identity=	generated=
+column	plugin.settings	type=jsonb	null=no	default='{}'::jsonb	identity=	generated=
+column	plugin.sha256	type=text	null=yes	default=	identity=	generated=
+column	plugin.unclean	type=integer	null=no	default=0	identity=	generated=
+column	plugin_data.key	type=text	null=no	default=	identity=	generated=
+column	plugin_data.plugin_id	type=text	null=no	default=	identity=	generated=
+column	plugin_data.value	type=text	null=no	default=	identity=	generated=
+column	plugin_delivery.attempts	type=integer	null=no	default=0	identity=	generated=
+column	plugin_delivery.entity	type=text	null=no	default=	identity=	generated=
+column	plugin_delivery.event_id	type=bigint	null=no	default=	identity=	generated=
+column	plugin_delivery.finished_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	plugin_delivery.id	type=bigint	null=no	default=	identity=always	generated=
+column	plugin_delivery.plugin_id	type=text	null=no	default=	identity=	generated=
+column	plugin_delivery.result_text	type=text	null=yes	default=	identity=	generated=
+column	plugin_delivery.run_at	type=timestamp with time zone	null=no	default=clock_timestamp()	identity=	generated=
+column	plugin_delivery.state	type=text	null=no	default='waiting'::text	identity=	generated=
+column	plugin_event.created_at	type=timestamp with time zone	null=no	default=clock_timestamp()	identity=	generated=
+column	plugin_event.entity	type=text	null=no	default=	identity=	generated=
+column	plugin_event.event	type=text	null=no	default=	identity=	generated=
+column	plugin_event.fields	type=jsonb	null=no	default=	identity=	generated=
+column	plugin_event.id	type=bigint	null=no	default=	identity=always	generated=
+column	plugin_hold.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	plugin_hold.entity	type=text	null=no	default=	identity=	generated=
+column	plugin_hold.hook	type=text	null=no	default=	identity=	generated=
+column	plugin_hold.id	type=bigint	null=no	default=	identity=always	generated=
+column	plugin_hold.label	type=text	null=no	default=	identity=	generated=
+column	plugin_hold.plugin_id	type=text	null=no	default=	identity=	generated=
+column	plugin_hold.reason	type=text	null=no	default=	identity=	generated=
+column	plugin_hold.released_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	plugin_hold.released_by	type=text	null=yes	default=	identity=	generated=
+column	plugin_hold.seen_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	plugin_name.import_id	type=bigint	null=no	default=	identity=	generated=
+column	plugin_name.name	type=text	null=no	default=	identity=	generated=
+column	plugin_run.elapsed_ms	type=bigint	null=no	default=	identity=	generated=
+column	plugin_run.event	type=text	null=no	default=	identity=	generated=
+column	plugin_run.event_id	type=text	null=no	default=	identity=	generated=
+column	plugin_run.exit_status	type=integer	null=no	default=	identity=	generated=
+column	plugin_run.id	type=bigint	null=no	default=	identity=always	generated=
+column	plugin_run.output	type=text	null=no	default=	identity=	generated=
+column	plugin_run.plugin_id	type=text	null=no	default=	identity=	generated=
+column	plugin_run.result	type=text	null=no	default=	identity=	generated=
+column	plugin_run.started_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	plugin_run.what	type=text	null=no	default=	identity=	generated=
+column	plugin_subscription.event	type=text	null=no	default=	identity=	generated=
+column	plugin_subscription.plugin_id	type=text	null=no	default=	identity=	generated=
 column	portal_token.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	portal_token.created_by	type=text	null=no	default=	identity=	generated=
 column	portal_token.id	type=bigint	null=no	default=	identity=always	generated=
@@ -2428,6 +2481,34 @@ constraint	movie_search.movie_search_movie_id_fkey	type=foreign key	columns=movi
 constraint	movie_search.movie_search_outcome	type=check	definition=CHECK outcome IS NULL OR outcome = ANY ARRAY['grabbed'::text, 'nothing_found'::text, 'none_acceptable'::text, 'exhausted'::text, 'no_indexer'::text, 'indexer_error'::text, 'no_client'::text, 'client_error'::text, 'root_offline'::text, 'profile_unusable'::text, 'metadata_missing'::text, 'in_flight'::text, 'failed'::text, 'listed'::text, 'waiting'::text]	deferrable=no	valid=yes
 constraint	movie_search.movie_search_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	movie_search.movie_search_texts	type=check	definition=CHECK requested_by IS NULL OR char_lengthrequested_by >= 1 AND char_lengthrequested_by <= 200 AND outcome_text IS NULL OR char_lengthoutcome_text <= 2000 AND how IS NULL OR char_lengthhow <= 1000	deferrable=no	valid=yes
+constraint	plugin.plugin_enabled_approved	type=check	definition=CHECK NOT enabled OR sha256 IS NOT NULL	deferrable=no	valid=yes
+constraint	plugin.plugin_id_form	type=check	definition=CHECK id ~ '^[a-z][a-z0-9-]{0,39}$'::text	deferrable=no	valid=yes
+constraint	plugin.plugin_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	plugin.plugin_settings_size	type=check	definition=CHECK jsonb_typeofsettings = 'object'::text AND pg_column_sizesettings <= 262144	deferrable=no	valid=yes
+constraint	plugin.plugin_sha256_form	type=check	definition=CHECK sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$'::text	deferrable=no	valid=yes
+constraint	plugin.plugin_texts	type=check	definition=CHECK fault_text IS NULL OR char_lengthfault_text <= 500 AND approved_by IS NULL OR char_lengthapproved_by <= 200	deferrable=no	valid=yes
+constraint	plugin.plugin_unclean_sane	type=check	definition=CHECK unclean >= 0 AND unclean <= 1000000	deferrable=no	valid=yes
+constraint	plugin_data.plugin_data_key	type=check	definition=CHECK char_lengthkey >= 1 AND char_lengthkey <= 200 AND key !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
+constraint	plugin_data.plugin_data_pkey	type=primary key	columns=plugin_id, key	nulls=distinct	deferrable=no	valid=yes
+constraint	plugin_data.plugin_data_plugin_id_fkey	type=foreign key	columns=plugin_id	references=plugin (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	plugin_data.plugin_data_value	type=check	definition=CHECK octet_lengthvalue <= 65536	deferrable=no	valid=yes
+constraint	plugin_delivery.plugin_delivery_event_id_plugin_id_key	type=unique	columns=event_id, plugin_id	nulls=distinct	deferrable=no	valid=yes
+constraint	plugin_delivery.plugin_delivery_finished	type=check	definition=CHECK state = 'waiting'::text = finished_at IS NULL	deferrable=no	valid=yes
+constraint	plugin_delivery.plugin_delivery_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	plugin_delivery.plugin_delivery_state	type=check	definition=CHECK state = ANY ARRAY['waiting'::text, 'done'::text, 'parked'::text]	deferrable=no	valid=yes
+constraint	plugin_delivery.plugin_delivery_text	type=check	definition=CHECK result_text IS NULL OR char_lengthresult_text <= 500	deferrable=no	valid=yes
+constraint	plugin_event.plugin_event_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	plugin_hold.plugin_hold_once	type=unique	columns=hook, entity, plugin_id	nulls=distinct	deferrable=no	valid=yes
+constraint	plugin_hold.plugin_hold_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	plugin_hold.plugin_hold_texts	type=check	definition=CHECK char_lengthlabel <= 1000 AND char_lengthreason <= 500 AND char_lengthentity <= 200	deferrable=no	valid=yes
+constraint	plugin_name.plugin_name_form	type=check	definition=CHECK octet_lengthname >= 1 AND octet_lengthname <= 240	deferrable=no	valid=yes
+constraint	plugin_name.plugin_name_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	plugin_name.plugin_name_pkey	type=primary key	columns=import_id	nulls=distinct	deferrable=no	valid=yes
+constraint	plugin_run.plugin_run_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	plugin_run.plugin_run_plugin_id_fkey	type=foreign key	columns=plugin_id	references=plugin (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	plugin_run.plugin_run_texts	type=check	definition=CHECK char_lengthwhat <= 300 AND char_lengthresult <= 300 AND octet_lengthoutput <= 65536	deferrable=no	valid=yes
+constraint	plugin_subscription.plugin_subscription_pkey	type=primary key	columns=event, plugin_id	nulls=distinct	deferrable=no	valid=yes
+constraint	plugin_subscription.plugin_subscription_plugin_id_fkey	type=foreign key	columns=plugin_id	references=plugin (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	portal_token.portal_token_address_form	type=check	definition=CHECK last_address IS NULL OR char_lengthlast_address >= 1 AND char_lengthlast_address <= 64 AND last_address !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
 constraint	portal_token.portal_token_hash_form	type=check	definition=CHECK token_hash ~ '^[0-9a-f]{64}$'::text	deferrable=no	valid=yes
 constraint	portal_token.portal_token_hash_unique	type=unique	columns=token_hash	nulls=distinct	deferrable=no	valid=yes
@@ -2632,6 +2713,38 @@ function	library_identity_follow_title_merge()	returns=trigger	language=plpgsql	
 function	library_path_hash(path text)	returns=bytea	language=sql	volatility=immutable	strict=yes	security=invoker	body=357d5a415fa784c2ad94b21d2f24a1c608bd1d52e649c1f8ebaf4631b44e6896
 function	meta_default_source()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=e377f29a1a6f03f0cbd3a36d398a8051a4603e8739cf4a4221fe741029d67620
 function	movie_follow_title_merge()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=f65ee25b76c9428b680aeabb3316692a68174f278a5890dddf796996ddca2657
+function	plugin_emit(p_event text, p_entity text, p_title bigint, p_fields jsonb)	returns=void	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=a5e706c7fa49a586545858e0c2c7c5180edc321e5a600357346fbfbc28d3abfa
+function	plugin_emit_rows(p_rows jsonb)	returns=void	language=sql	volatility=volatile	strict=no	security=invoker	body=80f6a1c2ddbc5e84c0fc52eba371569b6209932177cf38e65129bd3a1eb77da5
+function	plugin_on_conversion()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=e89d113316b536f68cc55cb332a5e06352e4f32e37e75845acd476d88537e00f
+function	plugin_on_conversion_run()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=ed6f88b537f5988508ad04b555d1f98432f8dcf90cdd866ed3cfe909f9694cfa
+function	plugin_on_download()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=49d11fd10571e3a0c95a57324ff0f6b4f4b9e763c28bb7d2cc30941afa7fbca0
+function	plugin_on_episodes_added()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=cd22104eafcd54db74fcfe7d30de1c6a54cc4b121f3b1906cb96bb4b352c7281
+function	plugin_on_episodes_changed()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=bdd2e98df88c08a4f7cf9348ba23c9ab8d4c97daf632baa5369fc35c01bc7be4
+function	plugin_on_grab()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=04f90f26a54cc8f0840c55f3d5a5148eb9b94645f519e63da58679f2dc8f2497
+function	plugin_on_identity()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=b8810e69630b86a737f3ee6271260f2bf864d1a34e5c88312262a1b735e4b82e
+function	plugin_on_import()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=e0f03a90aa44163f07daae3ce8a5211bf3f131919643cadea426af2c088457ca
+function	plugin_on_import_file()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=53b961de63be26ef16fb6cbbe5e40f269c8d32ebfe6b85557ba527f07631d8b0
+function	plugin_on_job()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=d4d31661f0a730d58ae2d24476b32ca17e750c0d4cd9806869d74476c57e7f5e
+function	plugin_on_movies()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=4fc5fbd92e0bb704373b4d572269f3cb8dccab474529811ad2fa0204f3bcb128
+function	plugin_on_recycle()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=8dea463fc70bd6e6eed8511d004cb3887d1dbbca5c2d7cf6bf6252f8da90357b
+function	plugin_on_rename()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=665ed4ba512d8ddef0cfc3da98c18b6a91fb49d5f7f1c4dca10626c538ed3790
+function	plugin_on_request()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=4976025bb533cc2d83c2ebdf76d95cf5a8e5d735761ba3d697a27c8320cb395f
+function	plugin_on_run_entry()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=8cec3bd1be44ad9a36310970262deaa6217203c2bc9518a56933245d365ce589
+function	plugin_on_scan()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=94c407815c49a0c5675faf1c600abde1f8851a7fe85e944ebc6f4d566f5e7f84
+function	plugin_on_season()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=0165935ae1ccb4ee2c036932199846ae389696b1e98c460fb3ec0e5d354bfa47
+function	plugin_on_series()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=8f112e0069c32d156509b3898f994fb3d879cd1534f2c77e1b60c706be367059
+function	plugin_on_service()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=cfe6a6c6e8fdb57cbfe41a947cbf9a3f84e86c06cc659c72451af98b8bbdd028
+function	plugin_on_session()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=bbc809c52400cdce5d9fa938b841fb2d8168b51e5fa3651bfdb53564a723edb8
+function	plugin_on_setting()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=feef79dc988c80c210dbc22414ea5331267f96b55db31b630cd3aff0a0a061c1
+function	plugin_on_volume()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=1a14ea2627b71460dd0f20acf0c2fef313ec8f5571ce2c321c173147da7e0453
+function	plugin_on_worker()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=025eca5c1b7b96d6e13aef9d1aa306fc187ea70f4c74391b924bcdc73e621789
+function	plugin_on_youtube()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=bd88296f0a11b832a88cebd941ca6fb0f579433cf38cd7976ec24312a7d4f936
+function	plugin_path(p_volume bigint, p_rel text)	returns=text	language=sql	volatility=stable	strict=no	security=invoker	body=c5fd06b4e6196798f4c80c6934760afd21bd806c7278357710c5ed436db36de1
+function	plugin_root_path(p_root bigint, p_rel text)	returns=text	language=sql	volatility=stable	strict=no	security=invoker	body=58f3ba02c6c0f6e73084e3dbbbf54b628a9d519fbdab9414daf72fe5122ee31f
+function	plugin_title_fields(p_title bigint)	returns=jsonb	language=sql	volatility=stable	strict=no	security=invoker	body=ab8a040e0325bec7d3463ad6883b395eb76e90d2fb17fbdc71e3551912e16619
+function	plugin_title_of_file(p_file bigint)	returns=text	language=sql	volatility=stable	strict=no	security=invoker	body=14fbf337bc10db5de09cc614104a328b643308d343d8f583d3f82624914b2706
+function	plugin_title_of_import(p_import bigint)	returns=text	language=sql	volatility=stable	strict=no	security=invoker	body=dd126bbcf861cdca4975534c465cefd3454ab1a5f0293b3acf50b4a2c5a27a31
+function	plugin_wants(p_events text[])	returns=boolean	language=sql	volatility=stable	strict=no	security=invoker	body=3504941642e81eb19b27d50762e7fc48468625f6775ef5fe2b8ec4ed2efa7956
 function	quality_profile_guard()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=6c3e7bdf4cab9f1560ddedae61e7440832f4fb3b8e622be73867bf5cebca2f76
 function	quality_profile_no_truncate()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=2f2b5d6dac8b3f1bce760ac7edfaf5a66a5277a9a398cb63577191f9e5346452
 function	request_decided()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=fa71fa90c21487493bb67e9bd4c50bc48345d6b616ef8c522cf9586919b4aab0
@@ -2820,6 +2933,17 @@ index	movie_grab.movie_grab_one_open	unique=yes	definition=USING btree (movie_id
 index	movie_grab.movie_grab_search	unique=no	definition=USING btree (search_id) WHERE (search_id IS NOT NULL)	valid=yes
 index	movie_search.movie_search_movie	unique=no	definition=USING btree (movie_id, id DESC)	valid=yes
 index	movie_search.movie_search_unfinished	unique=no	definition=USING btree (started_at) WHERE (finished_at IS NULL)	valid=yes
+index	plugin_delivery.plugin_delivery_event	unique=no	definition=USING btree (event_id)	valid=yes
+index	plugin_delivery.plugin_delivery_next	unique=no	definition=USING btree (plugin_id, run_at, id) WHERE (state = 'waiting'::text)	valid=yes
+index	plugin_delivery.plugin_delivery_parked	unique=no	definition=USING btree (finished_at) WHERE (state = 'parked'::text)	valid=yes
+index	plugin_delivery.plugin_delivery_plugin	unique=no	definition=USING btree (plugin_id, id)	valid=yes
+index	plugin_delivery.plugin_delivery_waiting	unique=no	definition=USING btree (plugin_id, entity, id) WHERE (state = 'waiting'::text)	valid=yes
+index	plugin_event.plugin_event_created	unique=no	definition=USING btree (created_at)	valid=yes
+index	plugin_hold.plugin_hold_plugin	unique=no	definition=USING btree (plugin_id)	valid=yes
+index	plugin_hold.plugin_hold_seen	unique=no	definition=USING btree (seen_at)	valid=yes
+index	plugin_run.plugin_run_plugin	unique=no	definition=USING btree (plugin_id, id)	valid=yes
+index	plugin_run.plugin_run_started	unique=no	definition=USING btree (started_at)	valid=yes
+index	plugin_subscription.plugin_subscription_plugin	unique=no	definition=USING btree (plugin_id)	valid=yes
 index	request.request_made	unique=no	definition=USING btree (made_by, created_at)	valid=yes
 index	request.request_movie	unique=no	definition=USING btree (movie_id) WHERE (movie_id IS NOT NULL)	valid=yes
 index	request.request_not_added	unique=no	definition=USING btree (id) WHERE ((decision = 'approved'::text) AND (added_at IS NULL))	valid=yes
@@ -2913,6 +3037,10 @@ sequence	movie_candidate.id	type=bigint	increment=1	minimum=1	maximum=9223372036
 sequence	movie_event.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	movie_grab.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	movie_search.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	plugin_delivery.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	plugin_event.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	plugin_hold.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	plugin_run.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	portal_token.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	quality_profile.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	request.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
@@ -3026,6 +3154,14 @@ table	movie_event
 table	movie_file
 table	movie_grab
 table	movie_search
+table	plugin
+table	plugin_data
+table	plugin_delivery
+table	plugin_event
+table	plugin_hold
+table	plugin_name
+table	plugin_run
+table	plugin_subscription
 table	portal_token
 table	quality_profile
 table	request
@@ -3053,12 +3189,31 @@ table	worker
 table	worker_volume
 table	youtube_state
 table	youtube_video
+trigger	conversion.plugin_conversion_insert	timing=after	events=insert	columns=	level=statement	function=plugin_on_conversion	arguments=	when=	enabled=yes
+trigger	conversion.plugin_conversion_update	timing=after	events=update	columns=	level=statement	function=plugin_on_conversion	arguments=	when=	enabled=yes
 trigger	conversion_profile.conversion_profile_guarded	timing=before	events=update, delete	columns=	level=row	function=conversion_profile_guard	arguments=	when=	enabled=yes
 trigger	conversion_profile.conversion_profile_no_truncate	timing=before	events=truncate	columns=	level=statement	function=conversion_profile_revision_kept	arguments=	when=	enabled=yes
 trigger	conversion_profile_proof.conversion_profile_proof_checked	timing=before	events=insert, update	columns=	level=row	function=conversion_profile_proof_check	arguments=	when=	enabled=yes
 trigger	conversion_profile_revision.conversion_profile_revision_no_change	timing=before	events=update, delete	columns=	level=row	function=conversion_profile_revision_kept	arguments=	when=	enabled=yes
 trigger	conversion_profile_revision.conversion_profile_revision_no_truncate	timing=before	events=truncate	columns=	level=statement	function=conversion_profile_revision_kept	arguments=	when=	enabled=yes
 trigger	conversion_profile_revision.conversion_profile_revision_numbered	timing=before	events=insert	columns=	level=row	function=conversion_profile_revision_add	arguments=	when=	enabled=yes
+trigger	conversion_run.plugin_conversion_run	timing=after	events=update	columns=state	level=row	function=plugin_on_conversion_run	arguments=	when=(old.state IS DISTINCT FROM new.state)	enabled=yes
+trigger	conversion_run_entry.plugin_run_entry_update	timing=after	events=update	columns=	level=statement	function=plugin_on_run_entry	arguments=	when=	enabled=yes
+trigger	download.plugin_download_changed	timing=after	events=update	columns=	level=row	function=plugin_on_download	arguments=	when=((old.state IS DISTINCT FROM new.state) OR (old.stalled IS DISTINCT FROM new.stalled) OR (old.done_bytes IS DISTINCT FROM new.done_bytes))	enabled=yes
+trigger	download.plugin_download_made	timing=after	events=insert	columns=	level=row	function=plugin_on_download	arguments=	when=	enabled=yes
+trigger	download_client.plugin_download_client	timing=after	events=update	columns=not_working_since	level=row	function=plugin_on_service	arguments=	when=((old.not_working_since IS NULL) <> (new.not_working_since IS NULL))	enabled=yes
+trigger	import.plugin_import_insert	timing=after	events=insert	columns=	level=statement	function=plugin_on_import	arguments=	when=	enabled=yes
+trigger	import.plugin_import_update	timing=after	events=update	columns=	level=statement	function=plugin_on_import	arguments=	when=	enabled=yes
+trigger	import_file.plugin_import_file	timing=after	events=update	columns=library_file_id	level=row	function=plugin_on_import_file	arguments=	when=((new.library_file_id IS NOT NULL) AND (old.library_file_id IS DISTINCT FROM new.library_file_id))	enabled=yes
+trigger	import_recycle.plugin_recycle_changed	timing=after	events=update	columns=state	level=row	function=plugin_on_recycle	arguments=	when=(old.state IS DISTINCT FROM new.state)	enabled=yes
+trigger	import_recycle.plugin_recycle_made	timing=after	events=insert	columns=	level=row	function=plugin_on_recycle	arguments=	when=	enabled=yes
+trigger	indexer_source.plugin_indexer_source	timing=after	events=update	columns=not_working_since	level=row	function=plugin_on_service	arguments=	when=((old.not_working_since IS NULL) <> (new.not_working_since IS NULL))	enabled=yes
+trigger	job.plugin_job	timing=after	events=update	columns=state	level=row	function=plugin_on_job	arguments=	when=((new.state = 'failed'::job_state) AND (old.state IS DISTINCT FROM 'failed'::job_state))	enabled=yes
+trigger	library_identity.plugin_identity_insert	timing=after	events=insert	columns=	level=statement	function=plugin_on_identity	arguments=	when=	enabled=yes
+trigger	library_identity.plugin_identity_update	timing=after	events=update	columns=	level=statement	function=plugin_on_identity	arguments=	when=	enabled=yes
+trigger	library_rename.plugin_rename	timing=after	events=insert	columns=	level=row	function=plugin_on_rename	arguments=	when=	enabled=yes
+trigger	library_scan.plugin_scan_changed	timing=after	events=update	columns=status	level=row	function=plugin_on_scan	arguments=	when=(old.status IS DISTINCT FROM new.status)	enabled=yes
+trigger	library_scan.plugin_scan_made	timing=after	events=insert	columns=	level=row	function=plugin_on_scan	arguments=	when=	enabled=yes
 trigger	meta_episode.meta_episode_takes_default_source	timing=before	events=insert	columns=	level=row	function=meta_default_source	arguments=	when=	enabled=yes
 trigger	meta_external_id.discover_follows_title_merge	timing=after	events=update	columns=title_id	level=row	function=discover_follow_title_merge	arguments=	when=	enabled=yes
 trigger	meta_external_id.library_identity_follows_title_merge	timing=after	events=update	columns=title_id	level=row	function=library_identity_follow_title_merge	arguments=	when=	enabled=yes
@@ -3067,18 +3222,38 @@ trigger	meta_external_id.request_follows_title_merge	timing=after	events=update	
 trigger	meta_external_id.series_follows_title_merge	timing=after	events=update	columns=title_id	level=row	function=series_follow_title_merge	arguments=	when=	enabled=yes
 trigger	meta_season.meta_season_takes_default_source	timing=before	events=insert	columns=	level=row	function=meta_default_source	arguments=	when=	enabled=yes
 trigger	movie.movie_stamps_wanted_at	timing=before	events=update	columns=monitored	level=row	function=stamp_wanted_at	arguments=	when=(new.monitored AND (NOT old.monitored))	enabled=yes
+trigger	movie.plugin_movies_delete	timing=after	events=delete	columns=	level=statement	function=plugin_on_movies	arguments=	when=	enabled=yes
+trigger	movie.plugin_movies_insert	timing=after	events=insert	columns=	level=statement	function=plugin_on_movies	arguments=	when=	enabled=yes
+trigger	movie.plugin_movies_update	timing=after	events=update	columns=	level=statement	function=plugin_on_movies	arguments=	when=	enabled=yes
+trigger	movie_grab.plugin_movie_grab	timing=after	events=insert, update	columns=sent_at, close_reason	level=row	function=plugin_on_grab	arguments=	when=	enabled=yes
 trigger	quality_profile.quality_profile_guarded	timing=before	events=update, delete	columns=	level=row	function=quality_profile_guard	arguments=	when=	enabled=yes
 trigger	quality_profile.quality_profile_kept	timing=before	events=truncate	columns=	level=statement	function=quality_profile_no_truncate	arguments=	when=	enabled=yes
+trigger	request.plugin_request_insert	timing=after	events=insert	columns=	level=statement	function=plugin_on_request	arguments=	when=	enabled=yes
+trigger	request.plugin_request_update	timing=after	events=update	columns=	level=statement	function=plugin_on_request	arguments=	when=	enabled=yes
 trigger	request.request_closes_when_removed	timing=before	events=update	columns=	level=row	function=request_title_removed	arguments=	when=((old.decision = 'approved'::text) AND (new.decision = 'approved'::text) AND (old.added_at IS NOT NULL) AND (((old.movie_id IS NOT NULL) AND (new.movie_id IS NULL)) OR ((old.series_id IS NOT NULL) AND (new.series_id IS NULL))))	enabled=yes
 trigger	request.request_decision_closes_seasons	timing=after	events=update	columns=	level=row	function=request_decided	arguments=	when=(new.decision IS DISTINCT FROM old.decision)	enabled=yes
+trigger	series.plugin_series_delete	timing=after	events=delete	columns=	level=statement	function=plugin_on_series	arguments=	when=	enabled=yes
+trigger	series.plugin_series_insert	timing=after	events=insert	columns=	level=statement	function=plugin_on_series	arguments=	when=	enabled=yes
+trigger	series.plugin_series_update	timing=after	events=update	columns=	level=statement	function=plugin_on_series	arguments=	when=	enabled=yes
 trigger	series.series_takes_default_source	timing=before	events=insert	columns=	level=row	function=series_default_source	arguments=	when=	enabled=yes
+trigger	series_episode.plugin_episodes_added	timing=after	events=insert	columns=	level=statement	function=plugin_on_episodes_added	arguments=	when=	enabled=yes
+trigger	series_episode.plugin_episodes_changed	timing=after	events=update	columns=	level=statement	function=plugin_on_episodes_changed	arguments=	when=	enabled=yes
 trigger	series_episode.series_episode_remembers	timing=after	events=insert, update	columns=source, provider_id, season_number, number, gone_at	level=row	function=series_episode_remember	arguments=	when=	enabled=yes
 trigger	series_episode.series_episode_stamps_wanted_at	timing=before	events=update	columns=monitored	level=row	function=stamp_wanted_at	arguments=	when=(new.monitored AND (NOT old.monitored))	enabled=yes
 trigger	series_episode.series_episode_takes_default_source	timing=before	events=insert	columns=	level=row	function=series_episode_default_source	arguments=	when=	enabled=yes
 trigger	series_file.series_file_stamps_source	timing=before	events=insert, update	columns=series_id	level=row	function=series_file_stamp_source	arguments=	when=	enabled=yes
+trigger	series_grab.plugin_series_grab	timing=after	events=insert, update	columns=sent_at, close_reason	level=row	function=plugin_on_grab	arguments=	when=	enabled=yes
 trigger	series_grab.series_grab_closes	timing=after	events=update	columns=closed_at	level=row	function=series_grab_closed	arguments=	when=((new.closed_at IS NOT NULL) AND (old.closed_at IS NULL))	enabled=yes
 trigger	series_grab.series_grab_stamps_source	timing=before	events=insert	columns=	level=row	function=series_stamp_source	arguments=	when=	enabled=yes
 trigger	series_search.series_search_stamps_source	timing=before	events=insert	columns=	level=row	function=series_stamp_source	arguments=	when=	enabled=yes
+trigger	series_season.plugin_season	timing=after	events=update	columns=monitored	level=row	function=plugin_on_season	arguments=	when=(old.monitored IS DISTINCT FROM new.monitored)	enabled=yes
+trigger	setting.plugin_setting_delete	timing=after	events=delete	columns=	level=statement	function=plugin_on_setting	arguments=	when=	enabled=yes
+trigger	setting.plugin_setting_insert	timing=after	events=insert	columns=	level=statement	function=plugin_on_setting	arguments=	when=	enabled=yes
+trigger	setting.plugin_setting_update	timing=after	events=update	columns=	level=statement	function=plugin_on_setting	arguments=	when=	enabled=yes
+trigger	volume.plugin_volume	timing=after	events=update	columns=state, available_bytes, total_bytes	level=row	function=plugin_on_volume	arguments=	when=((old.state IS DISTINCT FROM new.state) OR (old.available_bytes IS DISTINCT FROM new.available_bytes) OR (old.total_bytes IS DISTINCT FROM new.total_bytes))	enabled=yes
+trigger	web_session.plugin_session	timing=after	events=insert	columns=	level=row	function=plugin_on_session	arguments=	when=	enabled=yes
+trigger	worker.plugin_worker	timing=after	events=update	columns=registered_at	level=row	function=plugin_on_worker	arguments=	when=((new.registered_at IS NOT NULL) AND (old.registered_at IS NULL))	enabled=yes
+trigger	youtube_video.plugin_youtube	timing=after	events=update	columns=state	level=row	function=plugin_on_youtube	arguments=	when=((old.state IS DISTINCT FROM new.state) AND (new.state = ANY (ARRAY['wanted'::text, 'fetched'::text, 'failed'::text])))	enabled=yes
 type	job_state	labels=queued, running, succeeded, failed, cancelled
 view	conversion_estimate_seen	columns=revision_id bigint, files bigint, before_bytes numeric, estimated_bytes numeric, actual_bytes numeric	uses=conversion.estimate_bytes, conversion.output_size, conversion.revision_id, conversion.src_size, conversion.state
 view	conversion_known_sdr	columns=file_id bigint	uses=conversion.file_id, conversion.made_hdr, conversion.outcome, conversion.output_inode, conversion.output_mtime_nsec, conversion.output_mtime_sec, conversion.output_size, conversion.source_hdr, conversion.state, library_file.id, library_file.inode, library_file.mtime_nsec, library_file.mtime_sec, library_file.size

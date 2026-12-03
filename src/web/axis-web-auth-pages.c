@@ -11,6 +11,7 @@
  * the wrong box).
  */
 
+#include "plugin/axis-plugin-manager.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-password.h"
 #include "web/axis-web-auth-input.h"
@@ -426,6 +427,8 @@ login_done(
 
 	attempt_fail(&work->attempt, now);
 
+	axis_plugin_note("system.login-failed", "user", work->outcome == LOGIN_UNKNOWN ? "" : work->user->username, "address",
+		state->client_address, NULL);
 	if (work->outcome == LOGIN_UNKNOWN)
 		axis_web_auth_audit("login failed: no such account client=%s", state->client_address);
 	else

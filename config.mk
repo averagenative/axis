@@ -36,14 +36,14 @@ CFLAGS_BASE     = $(CSTD) $(WARNINGS)
 
 # pkg-config dependencies.  One missing package blanks the whole list and
 # shows up as "glib.h: No such file or directory", so check for it first.
-PKG_DEPS        = glib-2.0 gobject-2.0 gio-2.0 gio-unix-2.0 libsoup-3.0 json-glib-1.0 libpq libsodium
+PKG_DEPS        = glib-2.0 gobject-2.0 gio-2.0 gio-unix-2.0 gmodule-no-export-2.0 libsoup-3.0 json-glib-1.0 libpq libsodium
 
 # The targets that compile nothing on this machine: the image is built, and
 # its checks run, inside containers, so a machine with a container tool and
 # git needs none of the packages above for them.  The check below is left
 # out only when every target asked for is one of these; plain `make`, and a
 # command that names any other target too, still stops at a missing package.
-NO_HOST_BUILD_GOALS = container container-debug container-arm64 container-multiarch \
+NO_HOST_BUILD_GOALS = container container-plugins container-debug container-arm64 container-multiarch \
                       check-container check-convert-container check-examples \
                       check-made-up clean
 ifeq ($(MAKECMDGOALS),)
@@ -73,6 +73,13 @@ HTMX_DIR        = deps/htmx-glib
 HTMX_OUTDIR     = $(HTMX_DIR)/build/release
 HTMX_LIB        = $(HTMX_OUTDIR)/libhtmx-glib-1.0.a
 HTMX_CFLAGS     = -I$(HTMX_DIR)/src -I$(HTMX_OUTDIR)
+
+# crispy (bundled under deps/crispy): the parts that compile and cache a C
+# source, built here from its own files.  Its REPL (readline), its scripts and
+# its command are not: Axis runs the compiler itself
+# (src/plugin/axis-plugin-compile.c).
+CRISPY_DIR      = deps/crispy
+CRISPY_CFLAGS   = -I$(OUTDIR)/crispy -I$(CRISPY_DIR)/src
 
 # Directories
 SRCDIR          = src
@@ -161,7 +168,7 @@ else
 endif
 
 CFLAGS          = $(CFLAGS_BASE) $(CFLAGS_OPT) $(CFLAGS_SAN) $(CFLAGS_HARDEN) $(PKG_CFLAGS) \
-                  $(HTMX_CFLAGS) -DG_LOG_DOMAIN=\"axis\" \
+                  $(HTMX_CFLAGS) $(CRISPY_CFLAGS) -DG_LOG_DOMAIN=\"axis\" \
                   -I$(SRCDIR) -I$(OUTDIR)
 
 # libm: the estimator's size model (src/transcode) uses log, exp and sqrt.
@@ -236,5 +243,6 @@ FUZZ_SECONDS    ?= 20
 FUZZ_OUTDIR     := $(BUILDDIR)/fuzz
 FUZZ_CFLAGS     = $(CSTD) $(WARNINGS) -O1 -g -fno-omit-frame-pointer \
                   -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined \
-                  $(shell pkg-config --cflags gio-2.0) -I$(SRCDIR)
-FUZZ_LIBS       = $(shell pkg-config --libs gio-2.0) -lm
+                  $(shell pkg-config --cflags gio-2.0 gmodule-no-export-2.0 json-glib-1.0) -I$(SRCDIR) \
+                  -I$(SRCDIR)/plugin/include
+FUZZ_LIBS       = $(shell pkg-config --libs gio-2.0 json-glib-1.0) -lm

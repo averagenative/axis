@@ -87,6 +87,8 @@ G_BEGIN_DECLS
  * @AXIS_OUTBOUND_TRAFFIC_DEFINITIONS: indexer definitions an administrator
  *   fetches from Jackett's repository at GitHub (indexer/axis-indexer.h):
  *   the internet, bound as an indexer's is
+ * @AXIS_OUTBOUND_TRAFFIC_PLUGIN: what a plugin sends through Axis: wherever it
+ *   goes, bound as an indexer's is
  */
 typedef enum
 {
@@ -96,11 +98,12 @@ typedef enum
 	AXIS_OUTBOUND_TRAFFIC_DOWNLOAD_CLIENT,
 	AXIS_OUTBOUND_TRAFFIC_MEDIA_SERVER,
 	AXIS_OUTBOUND_TRAFFIC_ARR,
-	AXIS_OUTBOUND_TRAFFIC_DEFINITIONS
+	AXIS_OUTBOUND_TRAFFIC_DEFINITIONS,
+	AXIS_OUTBOUND_TRAFFIC_PLUGIN
 } AxisOutboundTraffic;
 
 /* The largest value of AxisOutboundTraffic. */
-#define AXIS_OUTBOUND_TRAFFIC_LAST AXIS_OUTBOUND_TRAFFIC_DEFINITIONS
+#define AXIS_OUTBOUND_TRAFFIC_LAST AXIS_OUTBOUND_TRAFFIC_PLUGIN
 
 /* Where a connection goes, as core/axis-http.c judges its address. */
 typedef enum
