@@ -313,6 +313,8 @@ static const AxisReleaseRule rules[] = {
 	LANG("spanish", "es"), LANG("spa", "es"), LANG("esp", "es"), LANG("castellano", "es"),
 	LANG("latino", "es"),
 	LANG("portuguese", "pt"), LANG("por", "pt"), LANG("brazilian", "pt"), LANG("pt-br", "pt"),
+	/* Brazilian Portuguese, where BR is not Blu-ray. */
+	LANG("por-br", "pt"), LANG("por br", "pt"), LANG("pt br", "pt"),
 	LANG("russian", "ru"), LANG("rus", "ru"),
 	LANG("japanese", "ja"), LANG("jap", "ja"), LANG("jpn", "ja"),
 	LANG("korean", "ko"), LANG("kor", "ko"),
