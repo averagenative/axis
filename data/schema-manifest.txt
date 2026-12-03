@@ -140,6 +140,15 @@ column	attention_dismissal.newest	type=bigint	null=no	default=	identity=	generat
 column	attention_dismissal.severity	type=smallint	null=no	default=	identity=	generated=
 column	attention_dismissal.subject	type=text	null=no	default=''::text	identity=	generated=
 column	attention_dismissal.user_id	type=bigint	null=no	default=	identity=	generated=
+column	attention_told.count	type=bigint	null=no	default=	identity=	generated=
+column	attention_told.gone_since	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	attention_told.kind	type=text	null=no	default=	identity=	generated=
+column	attention_told.link	type=text	null=no	default=	identity=	generated=
+column	attention_told.severity	type=smallint	null=no	default=	identity=	generated=
+column	attention_told.since	type=bigint	null=yes	default=	identity=	generated=
+column	attention_told.subject	type=text	null=no	default=''::text	identity=	generated=
+column	attention_told.text	type=text	null=no	default=	identity=	generated=
+column	attention_told.told_at	type=timestamp with time zone	null=no	default=	identity=	generated=
 column	axis_schema_migration.applied_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	axis_schema_migration.checksum	type=text	null=no	default=	identity=	generated=
 column	axis_schema_migration.name	type=text	null=no	default=	identity=	generated=
@@ -1901,6 +1910,8 @@ constraint	attention_count.attention_count_pkey	type=primary key	columns=kind	nu
 constraint	attention_dismissal.attention_dismissal_form	type=check	definition=CHECK kind ~ '^[a-z][a-z0-9_.]{0,62}$'::text AND char_lengthsubject <= 64 AND severity >= 1 AND severity <= 3 AND count >= 0 AND newest >= 0	deferrable=no	valid=yes
 constraint	attention_dismissal.attention_dismissal_pkey	type=primary key	columns=user_id, kind, subject	nulls=distinct	deferrable=no	valid=yes
 constraint	attention_dismissal.attention_dismissal_user_id_fkey	type=foreign key	columns=user_id	references=app_user (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	attention_told.attention_told_form	type=check	definition=CHECK kind ~ '^[a-z][a-z0-9_.]{0,62}$'::text AND char_lengthsubject <= 64 AND severity >= 1 AND severity <= 3 AND count >= 0 AND char_lengthtext <= 1000 AND char_lengthlink >= 1 AND char_lengthlink <= 300 AND "left"link, 1 = '/'::text AND since IS NULL OR since >= 0	deferrable=no	valid=yes
+constraint	attention_told.attention_told_pkey	type=primary key	columns=kind, subject	nulls=distinct	deferrable=no	valid=yes
 constraint	axis_schema_migration.axis_schema_migration_pkey	type=primary key	columns=version	nulls=distinct	deferrable=no	valid=yes
 constraint	axis_schema_migration.axis_schema_migration_version_check	type=check	definition=CHECK version > 0	deferrable=no	valid=yes
 constraint	compat_device.compat_device_form	type=check	definition=CHECK client_id ~ '^[A-Za-z0-9_.:-]{1,128}$'::text AND name IS NULL OR char_lengthname <= 128 AND platform IS NULL OR char_lengthplatform <= 64 AND product IS NULL OR char_lengthproduct <= 64	deferrable=no	valid=yes
@@ -2702,6 +2713,10 @@ constraint	youtube_video.youtube_video_target	type=check	definition=CHECK target
 constraint	youtube_video.youtube_video_texts	type=check	definition=CHECK char_lengthtitle >= 1 AND char_lengthtitle <= 300 AND title !~ '[\x01-\x1f\x7f]'::text AND char_lengthchannel >= 1 AND char_lengthchannel <= 200 AND channel !~ '[\x01-\x1f\x7f]'::text AND channel_id IS NULL OR channel_id ~ '^[A-Za-z0-9_-]{1,64}$'::text AND format_note IS NULL OR char_lengthformat_note >= 1 AND char_lengthformat_note <= 200 AND format_note !~ '[\x01-\x1f\x7f]'::text AND message IS NULL OR char_lengthmessage >= 1 AND char_lengthmessage <= 300 AND message !~ '[\x01-\x1f\x7f]'::text AND asked_by IS NULL OR char_lengthasked_by >= 1 AND char_lengthasked_by <= 200 AND asked_by !~ '[\x01-\x1f\x7f]'::text AND rel_path IS NULL OR octet_lengthrel_path >= 1 AND octet_lengthrel_path <= 1024 AND rel_path !~ '^/'::text AND rel_path !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
 constraint	youtube_video.youtube_video_volume_id_fkey	type=foreign key	columns=volume_id	references=volume (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 extension	pg_trgm
+function	attention_items(p_items jsonb)	returns=TABLE(kind text, subject text, severity smallint, count bigint, since bigint, text text, link text)	language=sql	volatility=immutable	strict=no	security=invoker	body=2d2540afda1ab07d2f5bee7fd27952c23a5e8cf8367771a8f0d46daad1df5764
+function	attention_level_name(p_severity integer)	returns=text	language=sql	volatility=immutable	strict=no	security=invoker	body=6fcb57154e3a45a5d634003f31ffa2d6ce2ee0509eb385759a7e8a0c372ae45c
+function	attention_tell(p_items jsonb, p_unknown jsonb, p_whole boolean, p_now timestamp with time zone, p_started timestamp with time zone, p_quiet interval, p_settle interval)	returns=integer	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=c39a76dacfeab6bdfac87cb43ed1f33ecbc4d7309d13939393cc5c245547c007
+function	attention_unknown(p_unknown jsonb, p_kind text, p_subject text)	returns=boolean	language=sql	volatility=immutable	strict=no	security=invoker	body=7cdecf1cde447c584f6ae56f28a2d12fe4c515013e90612df3ebf6456c593712
 function	conversion_profile_guard()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=0a311cccef9c2bd731ed12c54f2108774d8d3bdc21ce379a434b18d9dab7053f
 function	conversion_profile_proof_check()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=445f66fb272feeaeac0e3399a9b820c87e3e4220e91163edf471615e378a0aa0
 function	conversion_profile_revision_add()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=beae7325080aa726d1f2f830de12cdca43378e4a9551da7762a279797a1c6676
@@ -3066,6 +3081,7 @@ table	arr_source
 table	arr_source_secret
 table	attention_count
 table	attention_dismissal
+table	attention_told
 table	axis_schema_migration
 table	compat_device
 table	compat_evidence
