@@ -712,11 +712,14 @@ carrier_thread(gpointer data)
  * another session holds on the record, and its connection is ended there:
  * the record, its rows and its type are as they were, nothing is recorded,
  * and no lock is left.  Then it fails after the widening ran, before its row
- * is written: the same.  The next run carries it over.
+ * is written: the same.  The next run carries it over, and records a timed
+ * migration after it in the same run.
  */
 static void
 test_carry_over_interrupted(Fixture *fx, gconstpointer data)
 {
+	static const AxisDbMigration after_widening = T(20261204000000, "made_up_after",
+		"CREATE TABLE after_widening (x integer);\n");
 	g_autoptr(GError) error = NULL;
 	g_autoptr(GPtrArray) keep = g_ptr_array_new_with_free_func(g_free);
 	g_autoptr(GArray) all = NULL;
@@ -743,6 +746,9 @@ test_carry_over_interrupted(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(widening);
 	g_array_append_vals(list, good, 2);
 	g_array_append_vals(list, widening, 1);
+	/* And one more timed migration, recorded in the same run as the
+	 * widening, on the session that widened. */
+	g_array_append_vals(list, &after_widening, 1);
 
 	axis_test_db_exec(fx->db, OLD_TABLE_SQL);
 	g_assert_true(axis_db_migrate_with(fx->pool, good, 2, &error));
@@ -820,7 +826,8 @@ test_carry_over_interrupted(Fixture *fx, gconstpointer data)
 	g_assert_no_error(error);
 	assert_query(fx, VERSION_TYPE_SQL, "bigint");
 	assert_query(fx, "SELECT string_agg(version::text, ',' ORDER BY version) FROM axis_schema_migration",
-		"1,2,20261203162159");
+		"1,2,20261203162159,20261204000000");
+	assert_query(fx, "SELECT to_regclass('after_widening') IS NOT NULL", "t");
 	assert_lock_free(fx);
 }
 
