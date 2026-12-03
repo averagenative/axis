@@ -201,7 +201,7 @@ After the change is merged, the check of 2026-12-03 is run again with its harnes
 - Expected: the episode search of S02E09 accepts the releases that finding 2 named; the search of S01E05 and of season 1 takes the romanised `- 05` releases and the `(01-12)` batch; the season 2 search with the "2nd Season" name still refuses those (finding 6, left out).
 - The result goes to the private reviews folder. Item 22 of the 1.0 table in project.md gets the counts, and no real name.
 
-## Open questions
+## Decided with the owner on 2026-12-03: each as recommended
 
 1. **Should anything but a person make a provider's name a name of the whole series?** Two ways were considered. (a) The romanised name that the search asks by counts as an own name by a fixed rule. A provider can list a sequel's romanised name and not the whole series', and then a part's count is read as the series' and a wrong file is grabbed, which no upgrade replaces. (b) The indexer states the series' TheTVDB identifier, season and episode, and they are the episode the number maps to. The indexer in the check states them, but Axis reads only the identifier today: (b) needs two more attributes read and stored, and helps only on indexers that state them. **Recommendation: neither in 1.0.** A person adds the name once for each series, in one step from the card or from the held release's reason. Revisit when the rerun counts how many releases stay a person's.
 2. **WEBRip or WEB-DL for a release placed by its resolution?** **Recommendation: WEBRip.** It shares a tier with WEB-DL in every built-in, ranks below a stated WEB-DL in a copied profile that lists them apart, and is not taken by a profile that lists WEB-DL alone.
