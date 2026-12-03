@@ -515,6 +515,27 @@ test_safe(Fixture *fx, gconstpointer data)
 	g_assert_false(axis_plugin_manager_retry(fx->manager, ID, FALSE, NULL));
 }
 
+/* A setting saved while it is not loaded, so that what it declares is not
+ * known: what it guards stays guarded, then and at the next start. */
+static void
+test_safe_settings(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *again = NULL;
+
+	start_with(fx, ID);
+	axis_test_plugins_stop(fx);
+	fx->safe = TRUE;
+	axis_test_plugins_start(fx);
+	axis_test_plugins_set(fx, ID, "lines", "one");
+	g_assert_cmpint(axis_plugin_guard("purge.before", "recycle:1", "a file", &reason, NULL), ==,
+		AXIS_PLUGIN_GUARD_HELD);
+	query_is(fx, "SELECT 'purge.before' = ANY(hooks) FROM plugin", "t");
+	restart(fx);
+	g_assert_cmpint(axis_plugin_guard("purge.before", "recycle:1", "a file", &again, NULL), ==,
+		AXIS_PLUGIN_GUARD_HELD);
+}
+
 static void
 test_journal_count_resets(Fixture *fx, gconstpointer data)
 {
@@ -2190,6 +2211,7 @@ main(
 	ADD_EACH("activate", activations, test_activate);
 	ADD("deactivate-faults", test_deactivate_faults);
 	ADD("safe", test_safe);
+	ADD("safe/settings", test_safe_settings);
 	ADD("journal/count-resets", test_journal_count_resets);
 	ADD("settings/all", test_settings);
 	ADD("settings/secret", test_secret);

@@ -1305,14 +1305,19 @@ take_reading(
 /* (lock) The hooks it is asked at, and held for when it cannot answer
  * ("guards"): those it declares; for a plugin with settings that name hooks
  * (AXIS_PLUGIN_SETTING_HOOKS), those of them that the settings name.  A
- * plugin that may gate many decisions but is set to gate none holds none. */
+ * plugin that may gate many decisions but is set to gate none holds none.
+ * One not read in this run (safe, off, quarantined, missing) declares nothing
+ * that is known: it keeps the guards it was stored with. */
 static void
 narrow_hooks_locked(Plugin *plugin)
 {
 	g_autoptr(GHashTable) chosen = NULL;
-	GPtrArray *kept = g_ptr_array_new();
+	GPtrArray *kept;
 	guint i;
 
+	if (plugin->hooks == NULL)
+		return;
+	kept = g_ptr_array_new();
 	for (i = 0; i < plugin->n_settings; i++) {
 		const AxisPluginSetting *setting = &plugin->settings[i];
 		const gchar *value;
