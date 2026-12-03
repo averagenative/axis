@@ -104,6 +104,12 @@ include config.mk
 # new-migration NAME=...` writes a new one and adds it there.
 MIGRATION_DIR    := data/migrations
 MIGRATION_ORDER  := data/migration-order.txt
+# The last numbered migration: its one place is the header, which the build's
+# name rule and tests/tools/migration-order.py read (migration-names-by-time).
+MIGRATION_MAX_NUMBERED := $(shell sed -n 's/^\#define AXIS_DB_MIGRATION_MAX_NUMBERED \([0-9][0-9]*\)$$/\1/p' src/db/axis-db-migrate.h)
+ifeq ($(MIGRATION_MAX_NUMBERED),)
+$(error src/db/axis-db-migrate.h has no AXIS_DB_MIGRATION_MAX_NUMBERED)
+endif
 MIGRATION_FILES  := $(sort $(wildcard $(MIGRATION_DIR)/*))
 MIGRATION_XML    := $(OUTDIR)/axis-migrations.gresource.xml
 MIGRATION_C      := $(OUTDIR)/axis-migrations-resource.c

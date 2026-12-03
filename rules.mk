@@ -76,7 +76,8 @@ $(OUTDIR)/axis-version.h: $(SRCDIR)/axis-version.h.in config.mk FORCE | $(OUTDIR
 # Migration resource list, from the directory listing.  Regenerated on
 # every build (so an added or removed file is noticed) but rewritten only
 # when it changes.  A badly named file, or a version used twice, stops the
-# build here.  A name is numbered (0NNN_name.sql) or timed
+# build here.  A name is numbered (0001 to the last numbered migration,
+# AXIS_DB_MIGRATION_MAX_NUMBERED) or timed
 # (YYYYMMDDHHMMSS_name.sql, a year from 2000): the date and time are checked
 # by axis_db_migration_parse_filename() and tests/tools/migration-order.py,
 # and the order in which migrations reach main by `make check-migration-order`
@@ -92,9 +93,13 @@ $(MIGRATION_XML): FORCE | $(OUTDIR)
 		for f in $(MIGRATION_FILES); do \
 			base=$${f##*/}; \
 			n=$$((n + 1)); \
-			if ! printf '%s\n' "$$base" | grep -Eqx '(0[0-9]{3}|[2-9][0-9]{13})_[a-z][a-z0-9_]{0,62}\.sql' || \
-			   [ "$${base%%_*}" = 0000 ]; then \
-				echo "$$f: bad migration file name: expected YYYYMMDDHHMMSS_name.sql (the UTC time it was made; make new-migration NAME=name writes one) or, for a migration from before timed names, NNNN_name.sql from 0001 to 0999; name is 1 to 63 lower-case letters, digits or '_', starting with a letter" >&2; \
+			bad=; \
+			printf '%s\n' "$$base" | grep -Eqx '(0[0-9]{3}|[2-9][0-9]{13})_[a-z][a-z0-9_]{0,62}\.sql' || bad=1; \
+			case $$base in \
+			0*) if [ "$${base%%_*}" -lt 1 ] || [ "$${base%%_*}" -gt $(MIGRATION_MAX_NUMBERED) ]; then bad=1; fi;; \
+			esac; \
+			if [ -n "$$bad" ]; then \
+				echo "$$f: bad migration file name: expected YYYYMMDDHHMMSS_name.sql (the UTC time it was made; make new-migration NAME=name writes one) or, for a migration from before timed names, NNNN_name.sql from 0001 to $$(printf %04d $(MIGRATION_MAX_NUMBERED)) (no new migration is numbered); name is 1 to 63 lower-case letters, digits or '_', starting with a letter" >&2; \
 				exit 1; \
 			fi; \
 			if [ -n "$$prev" ] && [ "$${base%%_*}" = "$${prev%%_*}" ]; then \

@@ -5,8 +5,9 @@
  * Migrations are the files of data/migrations, compiled into the binary,
  * in one of two forms (migration-names-by-time):
  *
- *   NNNN_name.sql            numbered, 0001 to 0999: the migrations made
- *                            before timed names, which keep their names
+ *   NNNN_name.sql            numbered, 0001 to 0103: the migrations made
+ *                            before timed names, which keep their names;
+ *                            no new migration is numbered
  *   YYYYMMDDHHMMSS_name.sql  timed: the UTC time it was made, a valid date
  *                            and time from the year 2000 to 9999
  *
@@ -53,8 +54,10 @@ G_BEGIN_DECLS
  * for its whole run.  Its bytes spell "axis_mig". */
 #define AXIS_DB_MIGRATION_LOCK_KEY G_GINT64_CONSTANT(0x617869735f6d6967)
 
-/* The largest numbered version (0999): a numbered name starts with '0'. */
-#define AXIS_DB_MIGRATION_MAX_NUMBERED 999
+/* The last numbered migration, 0103: no new migration is numbered, and a
+ * numbered name starts with '0'.  The build's name rule (rules.mk) and
+ * tests/tools/migration-order.py read it from this line. */
+#define AXIS_DB_MIGRATION_MAX_NUMBERED 103
 #define AXIS_DB_MIGRATION_NAME_MAX_LEN 63
 
 #define AXIS_DB_NO_TRANSACTION_MARKER "-- axis:no-transaction"
@@ -197,8 +200,8 @@ axis_db_migration_parse_filename(
  * @version: a version, or 0 for none
  *
  * Returns: (transfer full): @version as a file name writes it: four digits
- *   for 0 ("0000") and a numbered version ("0101"), all of them for a timed
- *   one ("20261203162159")
+ *   for 0 ("0000") and below 10000 ("0101"), all of them for a timed one
+ *   ("20261203162159")
  */
 gchar *
 axis_db_migration_format_version(gint64 version);

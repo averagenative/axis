@@ -81,7 +81,7 @@ test_parse_filename_valid(void)
 	static const struct { const gchar *file; gint64 version; const gchar *name; } cases[] = {
 		{ "0001_schema_baseline.sql", 1, "schema_baseline" },
 		{ "0042_a.sql", 42, "a" },
-		{ "0999_z9_.sql", 999, "z9_" },
+		{ "0103_z9_.sql", 103, "z9_" },
 		{ "0100_add_job_queue2.sql", 100, "add_job_queue2" },
 		{ "0001_abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijk.sql", 1,
 		  "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijk" },
@@ -125,8 +125,9 @@ test_parse_filename_invalid(void)
 		"0001_\xc3\xa9t\xc3\xa9.sql",
 		"0001_abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijkl.sql",
 		/* A numbered name starts with '0': from 1000 on it would sort after
-		 * a timed one as text. */
-		"1000_x.sql", "2026_x.sql", "9999_x.sql",
+		 * a timed one as text.  And none is numbered after 0103, the last
+		 * numbered migration. */
+		"1000_x.sql", "2026_x.sql", "9999_x.sql", "0104_x.sql", "0999_x.sql",
 		/* Timed: fourteen digits that are a UTC date and time from 2000. */
 		"2026120316215_x.sql", "202612031621590_x.sql", "19991231235959_x.sql", "00261203162159_x.sql",
 		"20260003162159_x.sql", "20261303162159_x.sql", "20261200162159_x.sql", "20261232162159_x.sql",
@@ -162,7 +163,9 @@ test_format_version(void)
 		{ 0, "0000" },
 		{ 1, "0001" },
 		{ 101, "0101" },
+		{ 103, "0103" },
 		{ 999, "0999" },
+		{ 9999, "9999" },
 		{ G_GINT64_CONSTANT(20261203162159), "20261203162159" },
 		{ G_GINT64_CONSTANT(99991231235959), "99991231235959" }
 	};

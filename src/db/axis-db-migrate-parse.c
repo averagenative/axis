@@ -121,7 +121,10 @@ axis_db_migration_parse_filename(
 gchar *
 axis_db_migration_format_version(gint64 version)
 {
-	if (version <= AXIS_DB_MIGRATION_MAX_NUMBERED)
+	/* Four digits for every version a numbered name could spell, whatever
+	 * the last numbered migration: a database may record one this build
+	 * does not have. */
+	if (version < 10000)
 		return g_strdup_printf("%04" G_GINT64_FORMAT, MAX(version, 0));
 	return g_strdup_printf("%" G_GINT64_FORMAT, version);
 }

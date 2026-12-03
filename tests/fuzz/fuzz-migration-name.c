@@ -30,8 +30,9 @@ check_filename(const gchar *text)
 	if (!axis_db_migration_parse_filename(text, &version, &name))
 		return;
 
-	/* Numbered (1 to 999) or timed (fourteen digits from the year 2000):
-	 * nothing between, so that the names' order is the versions'. */
+	/* Numbered (1 to the last numbered migration) or timed (fourteen
+	 * digits from the year 2000): nothing between, so that the names'
+	 * order is the versions'. */
 	if (version < 1 || (version > AXIS_DB_MIGRATION_MAX_NUMBERED && version < G_GINT64_CONSTANT(20000101000000)) ||
 	    version > G_GINT64_CONSTANT(99991231235959))
 		abort();
