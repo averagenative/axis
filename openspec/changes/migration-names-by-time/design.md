@@ -157,7 +157,7 @@ In `tests/test-db-migrate.c`, each against its own database:
 - A timed migration applied after it, and two timed migrations in one start, with the log line's count.
 - An unknown applied migration refused, named, with nothing applied.
 - A timed migration that sorts before an applied one refused, naming both, with nothing applied.
-- An interrupted carry-over: the widening waits for a lock that another session holds on the table, its connection is ended, and the column, the rows and the lock are as before; the next run carries over.
+- An interrupted carry-over: the widening waits for a lock that another session holds on the table, its connection is ended, and the column, the rows and the lock are as before; then the widening runs and its row is refused (a trigger), with the same result; the next run carries over and records one more timed migration in the same run.
 - The readiness check with an unknown version below the newest.
 
 `tests/test-db-unit.c` for the two forms of name and the version's text, `tests/fuzz/fuzz-migration-name.c` for the parser, `tests/test-daemon.c` for the newest version a daemon records and for a newer database not ready, and the self-test of `tests/tools/migration-order.py` for the check of rule (b) and `make new-migration`.

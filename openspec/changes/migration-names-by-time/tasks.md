@@ -28,7 +28,7 @@ One slice. The code that touches every installation's database at start is the m
 - [x] 3.3 `/db/migrate/timed-after-numbered`: two timed migrations in one run after numbered ones, and one more in a later run, with the log line (scenario "Timed migrations after the numbered ones", "The log at start").
 - [x] 3.4 `/db/migrate/newer-database`: an unknown timed migration recorded, refused by name, nothing applied (scenario "Database is newer than the binary").
 - [x] 3.5 `/db/migrate/out-of-order`: a timed migration that sorts before an applied one refused, both named, nothing applied (scenario "A migration that sorts before an applied one"); replaces `/db/migrate/history-gap`.
-- [x] 3.6 `/db/migrate/carry-over-interrupted`: the widening waits for another session's lock, its connection is ended, the record is as before, the next run carries over (scenario "The carry-over is interrupted").
+- [x] 3.6 `/db/migrate/carry-over-interrupted`: the widening waits for another session's lock, its connection is ended, the record is as before; the widening runs and its row is refused, the record is as before; the next run carries over and records one more timed migration (scenario "The carry-over is interrupted").
 - [x] 3.7 `/db/migrate/invalid-lists`: out of order, a version twice, names of neither form (scenario "A list out of order").
 - [x] 3.8 `/db/migrate/check-current`: an unknown version below the newest is not current (scenario "An unknown migration below the newest").
 - [x] 3.9 `tests/test-db-unit.c`: both forms, the bounds, invalid dates and times, the version's text.
