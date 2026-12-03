@@ -1,10 +1,12 @@
 # Tasks: release parsing closer to the arrs
 
-The work is in fifteen slices. Each slice is one pull request: built, tested with its own test programs, and merged alone. The four gates run on each pull request on GitHub, as for any change. Every scenario in the spec deltas has a task for its test. Where it can be done, see the test fail with the rule switched off before the slice is committed.
+The work is in twenty slices. Each slice is one pull request: built, tested with its own test programs, and merged alone. The four gates run on each pull request on GitHub, as for any change. Every scenario in the spec deltas has a task for its test. Where it can be done, see the test fail with the rule switched off before the slice is committed.
 
 Size says who can build a slice: **simple** is a slice a cheaper agent can build from this file and `design.md`; **hard** needs one that reads the code around it closely.
 
-Order: by harm, then by dependency. Slice 1 comes first. Slices 2 to 11 change the parser and the words of what it reads, and do not depend on each other except where a slice says so. Slice 12 needs 11. Slices 13 and 14 change matching and come after the readings. Slice 15 comes last. If the owner takes the recommendation of open question 1, slices 7, 10 and 14 are after 1.0.
+Order: by harm, then by dependency. Slice 1 comes first. Slices 2 to 11 change the parser and the words of what it reads, and do not depend on each other except where a slice says so. Slice 12 needs 11. Slices 13 and 14 change matching and come after the readings. Slice 15 comes last of groups A to C. If the owner takes the recommendation of open question 1, slices 7, 10 and 14 are after 1.0.
+
+Slices 16 to 20 are group D, in that order. They may be built beside slices 2 to 14, after slice 1. Slice 17's list of two seasons needs slice 2. They read no name differently, so the rows of `shapes.json`, the fuzz words and the private guard below do not apply to them; the corpora must still pass. Where `anime-names-and-quality` is built first, slice 17 uses its reader of a series' names and shows its sentence about "Other names".
 
 Every title, group and release name in a test, a fixture, a fuzz seed, a commit message or a document is made up, in the shape of the form it stands for (design.md, "Where this comes from"). None comes from the private study. Run `make check-made-up` and read `--titles` by eye before each commit.
 
@@ -247,9 +249,104 @@ Documentation, each with a pass of the Google developer documentation style, in 
 - [ ] 15.2 `docs/04-find-and-download-a-movie.md`: a full Blu-ray disc is read as a disc and taken only by Any quality; a film's name in two titles.
 - [ ] 15.3 `docs/23-troubleshoot-by-symptom.md`: rows for "a season pack in parts is never taken" and "a release with two titles is ambiguous".
 - [ ] 15.4 `openspec/project.md`, Known limits, Release names: what is read now; what stays not read (compact numbering, a resolution or source inferred, dates that cannot be told apart, a tracker's tag as the group); the private count at the end of the change, as a count only.
-- [ ] 15.5 `openspec/project.md`, Known limits, Anime: finding 7 is read; findings 6 and 9 stay; scene mappings are not planned.
+- [ ] 15.5 `openspec/project.md`, Known limits, Anime: finding 7 is read; finding 6 stays; finding 9 stays unread, and slice 17 asks a person about it; scene mappings are not planned.
 - [ ] 15.6 `openspec/project.md`, Smaller items or Later: the slices left after 1.0, and compact numbering under the guards of open question 2.
 
 Before the change is archived:
 
 - [ ] 15.10 The private count on the last merge, stated in project.md as a count.
+
+## 16. Questions kept and raised, and the card (hard; reviewed)
+
+Build:
+
+- [ ] 16.1 One migration, named by the scheme of its day: `movie_question` and `series_question` as design.md, D, "What is kept", with the index on `candidate_id`. `data/schema-manifest.txt` written again.
+- [ ] 16.2 `src/acquire/axis-acquire.h` and a new `src/acquire/axis-acquire-question.c`: the four doubts; raising after a search has decided, by the five rules of design.md, D, "When a question is raised"; a question found again moves its `found_at` and its candidate; the conditions of "How long a question stands" as one SQL fragment every reader shares, as `AXIS_ACQUIRE_HAND_FAILED_SQL` is shared.
+- [ ] 16.3 `src/acquire/axis-acquire-search.c`, `read_releases()`: for a release whose only failing reason is `ambiguous` with this title among those it fits, or `no_match` from the stated identifier while the name fits this title alone, call the module's `judge()` as if the title matched and keep its answer apart. The candidate's verdict, reasons and rank are unchanged.
+- [ ] 16.4 The module's info gains what the shared code needs to name a question's items in words and to check that they are still wanted; films need no more than today.
+- [ ] 16.5 The follow-up of each module (`axis-movies.c`, `axis-tv.c`), beside the prune of searches: delete the questions that no longer stand, with a line in the title's history for each.
+- [ ] 16.6 `src/modules/movies/axis-movies-web-view.c` and `src/modules/tv/axis-tv-web-view.c`: the card "Needs your answer" (anchor `#questions`), read only in this slice, for administrators only; on the manual search page, "Asked on the film's page" or "Asked on the series' page" in the row of a release that is a question.
+
+Tests, each with made-up titles and no test that waits on a clock (an expiry or an age is set in the database):
+
+- [ ] 16.20 `/movies/question/two-titles` (`tests/test-movies.c`): the movies scenarios A name that fits two films, A release that states the year, A film with a file and Not this film. See the first fail with the raising switched off.
+- [ ] 16.21 `/movies/question/manual-list`: a manual search's list raises nothing; a search whose only accepted release a plugin refused raises nothing.
+- [ ] 16.22 `/tv/question/identifier` (`tests/test-tv.c`): the tv scenarios The indexer says another series, A clean release beside it, Found later, Clearly wrong, A manual search and An episode with a file.
+- [ ] 16.23 `/tv/question/few`: four releases in doubt give three questions, the three the profile ranks first; the same release found by a second search is one question whose `found_at` moved.
+- [ ] 16.24 `/movies/question/ends`: a question whose `found_at` is set 15 days back, and one whose film got a file, are deleted by the follow-up, each with its line in the history.
+- [ ] 16.25 `tests/test-db-migrate.c`: the migration applies to the last schema, and the schema check passes.
+- [ ] 16.26 `/web/movies/questions/card` and `/web/tv/questions/card` (`tests/test-web-movies.c`, `tests/test-web-tv.c`): an administrator sees each field of a row; a viewer sees no card.
+
+Before the merge:
+
+- [ ] 16.30 Reviewed by someone who did not write it, for a verdict that changed (any search that takes or refuses anything differently with questions on) and for a question raised where a clean release was found.
+
+## 17. A number read two ways, and two seasons (hard; reviewed; the two seasons need slice 2)
+
+Build:
+
+- [ ] 17.1 `src/modules/tv/axis-tv-state.c`: `axis_tv_match_release_anime()` returns, beside its refusal for `season_and_absolute`, `numberings_differ` and `absolute_ambiguous`, the other reading the doubt allows, as episodes and words. It is a field beside the refusal; what is matched does not change.
+- [ ] 17.2 The same file: for an anime series whose absolute numbers are usable, a season and an episode beyond that season's count whose number is the absolute number of an episode of that same season gives that episode as the other reading. Nothing else does.
+- [ ] 17.3 `axis_tv_match_release()`: a list of two seasons with nothing between gives the reading of every season from the first to the last, when every one of them is in the data.
+- [ ] 17.4 `src/modules/tv/axis-tv-search.c`, `judge()`: judges the other reading as a matched release, and raises the question only when exactly one reading is an episode the search wants, and, for two seasons, only in a search of the whole series. `bare_number`, in both its forms, becomes the doubt `two_readings` with its one reading.
+- [ ] 17.5 `axis_tv_reject_is_person_only()`: `bare_number` leaves it, so `series_search.n_person_only` no longer counts it.
+- [ ] 17.6 The words of each form's doubt (design.md, D, kind 4). For a low number under a provider's name, the sentence and the link about "Other names" once `anime-names-and-quality` is built.
+
+Tests:
+
+- [ ] 17.20 `/tv/unit/question-readings` (`tests/test-tv-unit.c`): a table with one row for each form of design.md, D, kinds 2 and 4, and the reading or none: both readings wanted, neither wanted, a reading on no episode, a series not marked as anime, numbers that are not usable.
+- [ ] 17.21 `/tv/question/readings` (`tests/test-tv.c`): the tv scenarios A season with a bare number, Both readings wanted, Numbered on from the season before, A bare number is asked about and Two seasons and nothing between. See the first fail with 17.4 switched off.
+- [ ] 17.22 The tests that count a bare number among the releases only a person can take (`n_person_only`) change; the commit names each with the reason.
+- [ ] 17.23 `/release/after/corpus` and `/release/anime-forms-today` pass unchanged.
+
+Before the merge:
+
+- [ ] 17.30 Reviewed by someone who did not write it, for a reading that names the wrong episode: a refresh that moves an absolute number, a season of another length, two readings both wanted.
+
+## 18. The answers (hard; reviewed)
+
+Build:
+
+- [ ] 18.1 `src/acquire/axis-acquire-question.c`: the yes at once, through the path of `axis_acquire_grab_by_force()`: the rule set aside is exactly the question's doubt (for a bare number, the module's hold); bound to the question's items; the question's digest; recorded by hand, with the person and the doubt set aside; a failure counted as any grab by hand's.
+- [ ] 18.2 The kept yes: `answer = 'yes'`, and a search of what the question fills queued as Search now queues one. In `read_releases()`, a release that matches a kept yes (its info-hash, else its folded name and protocol) is taken first, as that person's grab, with the same checks. The yes ends when a search grabs another release for what it fills.
+- [ ] 18.3 The no: a person's block through the blocklist's own function, with "Answered no to a question:" and the doubt's sentence; the question deleted, with its line in the history.
+- [ ] 18.4 "Forget this answer" makes a kept yes a question again.
+- [ ] 18.5 A yes ends the same release's questions of other titles, each with its line in the history.
+- [ ] 18.6 The routes `POST /films/{id}/questions/{qid}/yes`, `/no` and `/forget`, and the same under `/series/{id}`: administrators only, the session's CSRF token, the digest; a GET refused. The buttons on the card, and the card again after an answer with a line that says what was done.
+
+Tests:
+
+- [ ] 18.20 `/movies/question/yes-now`: the movies scenario Yes while the search lives; the grab is bound, by hand, with the doubt recorded as set aside and the person's name.
+- [ ] 18.21 `/movies/question/yes-later`: the movies scenario Yes after the search expired, with the stored search's expiry set back in the database.
+- [ ] 18.22 `/tv/question/yes-now`, `/tv/question/yes-later` and `/tv/question/not-found-again`: the tv scenarios Yes while the search lives, Yes after the search expired and Not found again.
+- [ ] 18.23 `/movies/question/both-films`: the movies scenario Both films ask.
+- [ ] 18.24 `/tv/question/no` and `/movies/question/no`: the scenarios No; after Unblock, the next search asks again.
+- [ ] 18.25 `/web/tv/questions/answer` and `/web/movies/questions/answer`: the scenarios Changed meanwhile, Not an administrator and Without the token, and a GET of each address.
+- [ ] 18.26 A yes whose download fails: no automatic search follows it, and `tv.hand_failed` counts it.
+
+Before the merge:
+
+- [ ] 18.30 Reviewed by someone who did not write it, for a yes that takes more than the person saw: other episodes, another release of the same name, a page out of date, a release blocked meanwhile.
+
+## 19. The notice and the Wanted tab (simple)
+
+Build:
+
+- [ ] 19.1 `src/modules/movies/axis-movies-web.c` and `src/modules/tv/axis-tv-web.c`: the attention sources `movies.question` and `tv.question` (design.md, D, "The notice"), each one bounded statement, one item for each title up to five, else one item with their number.
+- [ ] 19.2 `movies.attention`, `tv.attention` and `tv.held` leave out what has a standing question.
+- [ ] 19.3 The tab "Needs your answer" on Movies, Wanted and TV, Wanted (`?state=questions`), with its count, for administrators only: 403 for anyone else.
+
+Tests:
+
+- [ ] 19.20 `tests/test-web-attention.c` or the modules' web tests: the attention scenarios One series, Many series, Asked again after a dismissal, One cause, one notice, Answered, and An anime release that is asked about.
+- [ ] 19.21 The tab lists the questions grouped by title, newest first, and refuses a viewer.
+
+## 20. The guide and project.md for group D (simple)
+
+Documentation, each with a pass of the Google developer documentation style, in plain ASCII:
+
+- [ ] 20.1 `docs/19-see-what-needs-your-attention.md`: a section "Answer when Axis is not sure of a release": what a question is, the four doubts in plain words, the card and the tab, what each answer does, a kept yes, and Unblock. "Releases that only you can take" no longer lists the anime release. The table of notices and "What can go wrong" gain their rows.
+- [ ] 20.2 `docs/04-find-and-download-a-movie.md`, "How Axis tells two movies of the same name apart": a release without a year is asked about when nothing else is found. `docs/07-add-a-series.md`: an anime release whose number can be read two ways is asked about.
+- [ ] 20.3 `docs/23-troubleshoot-by-symptom.md`: rows for "I said yes and nothing downloaded" (the release was not found again) and "a question went away" (a release grabbed, a file, 14 days).
+- [ ] 20.4 `docs/26-send-notifications-to-a-webhook.md` (renamed by `notices-outside-axis`): the question's notice is told outside Axis like the others, and the answer is given on the page.
+- [ ] 20.5 `openspec/project.md`, Known limits: under Needs attention, questions come only from searches that may grab, at most three for one item, for 14 days, a yes after fifteen minutes needs a search again, and a no is not a group's; under Movies, two doubts only; under Series, two seasons only in a search of the whole series, and a part of a season or two episodes aired on one date stay Grab it by force; under Anime, a bare number and continuing numbering are asked about.
