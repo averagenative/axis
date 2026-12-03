@@ -21,14 +21,11 @@
 # run says everything that is wrong with a commit.  A run with four green
 # jobs is the sign that the commit can be deployed.
 #
-# WHEN IT RUNS.  On every push to main, and when started by hand from the
-# Actions tab (on any branch).  Runs are not grouped and never cancel each
-# other: two pushes in a row give two whole runs, one for each commit.
-#
-# NOT ON PULL REQUESTS, on purpose.  A pull request from a fork is code that
-# nobody here has read, and these jobs compile and run whatever the commit
-# holds.  It is checked after it has been read: by the person who merges it
-# (the same four commands, see the README), and here once it is on main.
+# WHEN IT RUNS.  On every push to main, on every pull request to main, and
+# when started by hand from the Actions tab (on any branch).  Runs are not
+# grouped and never cancel each other: two pushes in a row give two whole
+# runs, one for each commit.  A pull request must pass all four jobs before
+# it can be merged (the branch's protection names them).
 #
 # WHERE IT RUNS.  On GitHub's standard runners for public repositories, which
 # cost nothing: never a larger runner.  All four jobs run on Ubuntu 26.04,
@@ -130,10 +127,10 @@ jobs:
       contents: read      # check out the source
     steps:
       # TODO: pin to a commit SHA.
-      # With the commit's parents (fetch-depth 2): for a pull request, the
-      # commit is the merge of the pull request into main, and its first
-      # parent is main as the merge sees it, which `make
-      # check-migration-order` compares the migrations with (below).
+      # With the commit's parents (fetch-depth 2), so that HEAD^1, which
+      # `make check-migration-order` compares the migrations with (below), is
+      # main before the change: for a pull request, the commit is its merge
+      # into main; for a push to main, the commit pushed.
       - name: Check out (with the htmx-glib submodule)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -175,13 +172,13 @@ jobs:
           free -m
           df -h /
 
-      # A pull request's migrations must sort after every migration already
-      # on main (migration-names-by-time): the check compares with the
-      # merge's first parent.  A push to main and a run by hand give no base,
-      # and the check uses what git has (README, "Add a migration").
+      # A change's migrations must sort after every migration already on
+      # main (migration-names-by-time): a pull request and a push to main are
+      # compared with HEAD^1.  A run by hand gives no base, and the check uses
+      # what git has (README, "Add a migration").
       - name: make check
         env:
-          AXIS_MIGRATION_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+          AXIS_MIGRATION_BASE: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'HEAD^1' || '' }}
         run: |
           set -o pipefail
           SECONDS=0

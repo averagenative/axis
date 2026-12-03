@@ -29,12 +29,19 @@
 #      no longer has, and a migration of the tree that is not on main and does
 #      not sort after every migration on main.  This catches a conflict in the
 #      list resolved the wrong way (the pull request's line put before
-#      main's), which 1 to 3 cannot see.
+#      main's), which 1 to 3 cannot see;
+#   5. a migration that is not on main and is named more than a day after
+#      the time now (UTC): every later migration would have to sort after it,
+#      and an applied migration is never renamed.
 #
-# What main holds: the git revision in AXIS_MIGRATION_BASE (on GitHub, the
-# first parent of a pull request's merge: HEAD^1), "none" for no comparison,
-# or, when it is not set, the merge base of HEAD and origin/main when git and
-# that branch are there.  Without one, 4 is not made, and the check says so.
+# What main holds: the git revision in AXIS_MIGRATION_BASE, or, when it is
+# not set, the merge base of HEAD and origin/main when git and that branch
+# are there.  On GitHub it is HEAD^1: for a pull request, the first parent of
+# its merge with main; for a push to main, main before the push.  A revision
+# given there that git does not have, or that is HEAD itself (a comparison
+# that cannot fail), is an error.  "none" makes no comparison.  Without a
+# base (no git, no origin/main: a tarball), 4 is not made, and the check
+# says so in one line.
 #
 # `new NAME` writes data/migrations/<the UTC time now>_NAME.sql with a header
 # to fill in, and adds it to the end of the list.  It refuses a name that
@@ -43,7 +50,8 @@
 # that is behind).
 #
 # The name rules are those of axis_db_migration_parse_filename(): NNNN_name.sql
-# from 0001 to 0999 (the migrations made before timed names), or
+# from 0001 to the last numbered migration (AXIS_DB_MIGRATION_MAX_NUMBERED in
+# src/db/axis-db-migrate.h, read from there: 0103), or
 # YYYYMMDDHHMMSS_name.sql, a UTC date and time from the year 2000 to 9999;
 # name is 1 to 63 lower-case ASCII letters, digits or '_', starting with a
 # letter.  A numbered name starts with '0' and a timed one with at least '2',
@@ -60,6 +68,14 @@ import sys
 
 DIRECTORY = "data/migrations"
 LIST = "data/migration-order.txt"
+CEILING_HEADER = "src/db/axis-db-migrate.h"
+CEILING = re.compile(r"^#define AXIS_DB_MIGRATION_MAX_NUMBERED ([0-9]+)$", re.M)
+
+# The last numbered migration (read_ceiling()).
+max_numbered = None
+
+# How far after the time now a new migration may be named (5).
+FUTURE = datetime.timedelta(days=1)
 
 NAME = re.compile(r"[a-z][a-z0-9_]{0,62}")
 FILE = re.compile(r"([0-9]{4}|[0-9]{14})_([a-z][a-z0-9_]{0,62})\.sql")
@@ -99,17 +115,32 @@ TEMPLATE = """\
 """
 
 
+def read_ceiling(root):
+    """Reads the last numbered migration from the header; False when it
+    cannot."""
+    global max_numbered
+    try:
+        with open(os.path.join(root, CEILING_HEADER), encoding="utf-8") as handle:
+            match = CEILING.search(handle.read())
+    except OSError:
+        return False
+    if match is None:
+        return False
+    max_numbered = int(match.group(1))
+    return True
+
+
 def version_of(file):
     """The version a migration file name spells, or None when the name is not
-    one: four digits from 1 to 999, or fourteen that are a UTC date and time
-    from the year 2000 to 9999."""
+    one: four digits from 1 to the last numbered migration, or fourteen that
+    are a UTC date and time from the year 2000 to 9999."""
     match = FILE.fullmatch(file)
     if match is None:
         return None
     digits = match.group(1)
     if len(digits) == 4:
         value = int(digits)
-        return value if 1 <= value <= 999 else None
+        return value if 1 <= value <= max_numbered else None
     try:
         when = datetime.datetime.strptime(digits, "%Y%m%d%H%M%S")
     except ValueError:
@@ -142,9 +173,19 @@ def tree_files(root):
         return []
 
 
-def check(root, base):
+def time_of(file):
+    """The UTC time a timed migration's name spells, or None."""
+    if version_of(file) is None or len(file.split("_", 1)[0]) != 14:
+        return None
+    return datetime.datetime.strptime(file[:14], "%Y%m%d%H%M%S").replace(tzinfo=datetime.timezone.utc)
+
+
+def check(root, base, now=None):
     """What is wrong, one sentence each.  @base: the file names of
-    data/migrations on main, or None for no comparison."""
+    data/migrations on main, or None for no comparison; @now: the time now
+    (a datetime in UTC), by default the clock's."""
+    if now is None:
+        now = datetime.datetime.now(datetime.timezone.utc)
     complaints = []
     lines = read_list(root)
     files = tree_files(root)
@@ -205,6 +246,15 @@ def check(root, base):
                     complaints.append("%s/%s is not on main and does not sort after %s, the newest migration on "
                                       "main: give it a later time (make new-migration NAME=...), and keep main's "
                                       "lines first in %s" % (DIRECTORY, file, newest, LIST))
+
+    # 5. Not named in the future.
+    main_names = set(base) if base is not None else set()
+    for file in files:
+        when = time_of(file)
+        if file not in main_names and when is not None and when > now + FUTURE:
+            complaints.append("%s/%s is named more than a day after the time now (%s UTC): every later migration "
+                              "would have to sort after it; name it by the time it was made (make new-migration "
+                              "NAME=...)" % (DIRECTORY, file, now.strftime("%Y-%m-%d %H:%M:%S")))
     return complaints
 
 
@@ -233,10 +283,19 @@ def find_base(root, environ):
     if given == "none":
         return None, "not compared with main: AXIS_MIGRATION_BASE=none", False
     if given:
+        # A base that is HEAD makes a comparison that cannot fail: given by
+        # mistake (a push compared with itself), it must not pass as one.
+        commit = (git(root, "rev-parse", "--verify", "--quiet", given + "^{commit}") or "").strip()
+        if not commit:
+            return None, "AXIS_MIGRATION_BASE=%s: git has no such commit here (is the history fetched?)" % given, True
+        if commit == (git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}") or "").strip():
+            return None, ("AXIS_MIGRATION_BASE=%s is HEAD itself, which cannot show a migration out of order: give "
+                          "main before this change (HEAD^1 for a merge into main)" % given), True
         files = base_files(root, given)
         if files is None:
             return None, "AXIS_MIGRATION_BASE=%s: git cannot read %s there" % (given, DIRECTORY), True
-        return files, "compared with %s (AXIS_MIGRATION_BASE), which has %d" % (given, len(files)), False
+        return files, "compared with %s (AXIS_MIGRATION_BASE, %s), which has %d" % (given, commit[:12], len(files)), \
+            False
     if git(root, "rev-parse", "--is-inside-work-tree") is None:
         return None, "not compared with main: not a git work tree", False
     if git(root, "rev-parse", "--verify", "--quiet", "origin/main^{commit}") is None:
@@ -248,6 +307,10 @@ def find_base(root, environ):
     files = base_files(root, merge_base)
     if files is None:
         return None, "not compared with main: git cannot read %s at %s" % (DIRECTORY, merge_base[:12]), False
+    if merge_base == (git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}") or "").strip():
+        # On main, or behind it: only what is not committed can differ.
+        return files, "compared with HEAD, which is on origin/main, which has %d: only migrations not committed " \
+            "can differ" % len(files), False
     return files, "compared with %s, the merge base with origin/main, which has %d" % (merge_base[:12], len(files)), False
 
 
@@ -288,6 +351,8 @@ def self_test():
 
     failures = []
     numbered = ["0001_schema_baseline.sql", "0002_job_queue.sql", "0003_made_up.sql"]
+    # The time now, for 5: a week after the times below.
+    now = datetime.datetime(2026, 12, 10, 12, 0, 0, tzinfo=datetime.timezone.utc)
 
     def tree(files, listed=None, header=True):
         root = tempfile.mkdtemp(prefix="migration-order.")
@@ -301,7 +366,7 @@ def self_test():
         return root
 
     def expect(name, root, count, base=None, needle=None):
-        got = check(root, base)
+        got = check(root, base, now)
         if len(got) != count:
             failures.append("%s: expected %d complaints, got %d: %s" % (name, count, len(got), got))
         elif needle is not None and not any(needle in complaint for complaint in got):
@@ -309,12 +374,13 @@ def self_test():
         shutil.rmtree(root)
 
     # The names.
-    for good, version in [("0001_a.sql", 1), ("0999_z9_.sql", 999), ("20261203162159_made_up.sql", 20261203162159),
+    for good, version in [("0001_a.sql", 1), ("0103_z9_.sql", 103), ("20261203162159_made_up.sql", 20261203162159),
                           ("20000101000000_a.sql", 20000101000000), ("99991231235959_a.sql", 99991231235959),
                           ("20280229120000_leap.sql", 20280229120000)]:
         if version_of(good) != version:
             failures.append("version_of(%r) is %r, not %r" % (good, version_of(good), version))
-    for bad in ["0000_a.sql", "1000_a.sql", "001_a.sql", "00001_a.sql", "19991231235959_a.sql",
+    # 0104 and on: no new migration is numbered (the header's ceiling, 0103).
+    for bad in ["0000_a.sql", "0104_a.sql", "0999_a.sql", "1000_a.sql", "001_a.sql", "00001_a.sql", "19991231235959_a.sql",
                 "00261203162159_a.sql", "20261303162159_a.sql", "20261232162159_a.sql", "20270229120000_a.sql",
                 "20261203242159_a.sql", "20261203166159_a.sql", "20261203162160_a.sql", "2026120316215_a.sql",
                 "202612031621590_a.sql", "20261203162159-a.sql", "20261203162159_A.sql", "20261203162159_9a.sql",
@@ -359,6 +425,15 @@ def self_test():
     expect("a base before the list", tree(numbered + [later]), 0, base=numbered)
     expect("a base with nothing", tree(numbered + [later]), 0, base=[])
 
+    # 5. A name in the future: more than a day after now, refused, with a
+    # base or without; up to a day, taken; already on main, not judged.
+    future = "20261211120001_made_up_future.sql"
+    expect("future", tree(numbered + [later, future]), 1, needle=future + " is named more than a day after")
+    expect("future, with a base", tree(numbered + [later, future]), 1, base=numbered + [later],
+           needle=future + " is named more than a day after")
+    expect("a day ahead", tree(numbered + [later, "20261211120000_made_up_soon.sql"]), 0)
+    expect("future, on main", tree(numbered + [later, future]), 0, base=numbered + [later, future])
+
     # The base from git: an explicit revision, the merge base with
     # origin/main, none.
     if shutil.which("git") is not None:
@@ -372,14 +447,26 @@ def self_test():
         subprocess.run(["git", "-C", root, "commit", "-q", "-m", "main"], env=environ, **quiet)
         subprocess.run(["git", "-C", root, "update-ref", "refs/remotes/origin/main", "HEAD"], env=environ, **quiet)
         files, said, error = find_base(root, {})
+        if error or files != numbered or "only migrations not committed" not in said:
+            failures.append("merge base at HEAD: %r %r %r" % (files, said, error))
+        # A base that is HEAD itself, by name or not, and one git does not
+        # have: errors, not a comparison that passes.
+        for given in ["HEAD", "main", "no-such-revision", "HEAD^1"]:
+            files, said, error = find_base(root, {"AXIS_MIGRATION_BASE": given})
+            if not error or files is not None:
+                failures.append("AXIS_MIGRATION_BASE=%s was not an error: %r %r" % (given, files, said))
+        # One commit more (a migration, as a push to main brings): HEAD^1 is
+        # main before it, and the merge base is no longer HEAD.
+        with open(os.path.join(root, DIRECTORY, later), "w", encoding="utf-8") as handle:
+            handle.write("SELECT 1;\n")
+        subprocess.run(["git", "-C", root, "add", "-A"], env=environ, **quiet)
+        subprocess.run(["git", "-C", root, "commit", "-q", "-m", "later"], env=environ, **quiet)
+        files, said, error = find_base(root, {"AXIS_MIGRATION_BASE": "HEAD^1"})
         if error or files != numbered:
+            failures.append("AXIS_MIGRATION_BASE=HEAD^1: %r %r %r" % (files, said, error))
+        files, said, error = find_base(root, {})
+        if error or files != numbered or "the merge base with origin/main" not in said:
             failures.append("merge base: %r %r %r" % (files, said, error))
-        files, said, error = find_base(root, {"AXIS_MIGRATION_BASE": "HEAD"})
-        if error or files != numbered:
-            failures.append("AXIS_MIGRATION_BASE=HEAD: %r %r %r" % (files, said, error))
-        files, said, error = find_base(root, {"AXIS_MIGRATION_BASE": "no-such-revision"})
-        if not error or files is not None:
-            failures.append("an unknown base was not an error: %r %r" % (files, said))
         files, said, error = find_base(root, {"AXIS_MIGRATION_BASE": "none"})
         if error or files is not None:
             failures.append("AXIS_MIGRATION_BASE=none: %r %r" % (files, said))
@@ -398,8 +485,8 @@ def self_test():
     at = datetime.datetime(2026, 12, 4, 9, 0, 0, tzinfo=datetime.timezone.utc)
     root = tree(numbered + [later])
     file, said = new_migration(root, "made_up_later", at)
-    if file != after or check(root, None) != [] or read_list(root)[-1][1] != after:
-        failures.append("new: %r %r %r" % (file, said, check(root, None)))
+    if file != after or check(root, None, at) != [] or read_list(root)[-1][1] != after:
+        failures.append("new: %r %r %r" % (file, said, check(root, None, at)))
     else:
         with open(os.path.join(root, DIRECTORY, after), encoding="utf-8") as handle:
             if not handle.read().startswith("-- " + after + " - "):
@@ -422,8 +509,8 @@ def self_test():
     with open(os.path.join(root, DIRECTORY, later), "w", encoding="utf-8") as handle:
         handle.write("SELECT 1;\n")
     file, said = new_migration(root, "made_up_later", at)
-    if file != after or check(root, None) != []:
-        failures.append("new after a line without a line feed: %r %r %r" % (file, said, check(root, None)))
+    if file != after or check(root, None, at) != []:
+        failures.append("new after a line without a line feed: %r %r %r" % (file, said, check(root, None, at)))
     shutil.rmtree(root)
 
     for failure in failures:
@@ -438,6 +525,10 @@ def main(argv):
     parser.add_argument("command", nargs="?", choices=["check", "new"])
     parser.add_argument("name", nargs="?")
     args = parser.parse_args(argv[1:])
+    if not read_ceiling(args.root):
+        print("migration order: cannot read the last numbered migration (AXIS_DB_MIGRATION_MAX_NUMBERED) from %s"
+              % os.path.join(args.root, CEILING_HEADER), file=sys.stderr)
+        return 1
     if args.self_test:
         return self_test()
     if args.command == "new":
