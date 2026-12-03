@@ -83,7 +83,7 @@ A notice reaches a destination after its own wait (none, 10 minutes or 30 minute
 | `notice` | `AXIS_NOTICE` | the notice's kind, such as `volume.offline` |
 | `subject` | `AXIS_SUBJECT` | the id of the one thing it is about, empty for a count of many |
 | `text` | `AXIS_TEXT` | the sentence, as the bell shows it |
-| `link` | `AXIS_LINK` | the page in Axis where it is dealt with, such as `/storage/3` |
+| `link` | `AXIS_LINK` | the page in Axis where it is dealt with, such as `/storage/volumes/3` |
 | `count` | `AXIS_COUNT` | how many things it stands for |
 | `since` | `AXIS_SINCE` | when it began, in seconds since 1970, empty when not known |
 | `state` | `AXIS_STATE` | `not-working`, `waiting-for-you` or `worth-a-look`; `ended` for `attention.ended` |
@@ -148,7 +148,7 @@ The reason the plugin gives Axis for each event names each destination and what 
 
 ### The message
 
-Discord, ntfy, Gotify and Matrix get one line. For the two new events it is the level and the sentence, and the link when "Address of this Axis, for links" is set: "Not working: The disk Attic has been offline for 25 minutes. https://axis.example.com/storage/3". The end is "No longer needs attention: " and the sentence. For Discord the link is added after the sentence's Markdown is escaped, so that it stays a link: it is the address an administrator set and a path of Axis. A test begins with "Test: ". Other events are as today. JSON gets the whole event, as today.
+Discord, ntfy, Gotify and Matrix get one line. For the two new events it is the level and the sentence, and the link when "Address of this Axis, for links" is set: "Not working: The disk Attic has been offline for 25 minutes. https://axis.example.com/storage/volumes/3". The end is "No longer needs attention: " and the sentence. For Discord the link is added after the sentence's Markdown is escaped, so that it stays a link: it is the address an administrator set and a path of Axis. A test begins with "Test: ". Other events are as today. JSON gets the whole event, as today.
 
 ### Limits and checks
 

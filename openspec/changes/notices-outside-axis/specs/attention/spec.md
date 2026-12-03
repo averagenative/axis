@@ -26,7 +26,7 @@ While plugins are on, Axis SHALL write the plugin event `attention.raised` when 
 
 #### Scenario: Raised once
 - **WHEN** the disk Attic, with id 3, has been offline for 10 minutes and an active plugin listens for `attention.raised`
-- **THEN** one `attention.raised` is written with `notice` `volume.offline`, `subject` `3`, the notice's sentence, `link` `/storage/3`, `count` `1` and `state` `not-working`, and the readings after it write none while the disk stays offline
+- **THEN** one `attention.raised` is written with `notice` `volume.offline`, `subject` `3`, the notice's sentence, `link` `/storage/volumes/3`, `count` `1` and `state` `not-working`, and the readings after it write none while the disk stays offline
 
 #### Scenario: More of them
 - **WHEN** "3 imports are blocked" was told and a fourth import is blocked
