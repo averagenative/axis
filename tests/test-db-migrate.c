@@ -580,6 +580,112 @@ test_out_of_order(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * Spec: A migration renamed after it was applied.  A migration reached main
+ * out of order, and an installation applied it under its name, before the
+ * one it should have followed.  The build that mends it keeps its bytes and
+ * gives it a later time.  That build refuses the installation, says that it
+ * has the migration under another name, and gives the statement that moves
+ * the record; after it, the build starts.  With other bytes, with a
+ * migration of the build before it that is not applied, or with another
+ * applied migration edited, it is the plain refusal.
+ */
+static void
+test_renamed_after_applied(Fixture *fx, gconstpointer data)
+{
+#define EARLY_SQL "CREATE TABLE early (x integer);\n"
+#define LATER_SQL "CREATE TABLE later (x integer);\n"
+	static const AxisDbMigration out_of_order[] = {
+		M(1, "make_a", "CREATE TABLE a (x integer);\nINSERT INTO a VALUES (1);\n"),
+		M(2, "make_b", "CREATE TABLE b (x integer);\n"),
+		T(20261202000000, "made_up_early", EARLY_SQL),
+		T(20261203000000, "made_up_later", LATER_SQL)
+	};
+	static const AxisDbMigration mended[] = {
+		M(1, "make_a", "CREATE TABLE a (x integer);\nINSERT INTO a VALUES (1);\n"),
+		M(2, "make_b", "CREATE TABLE b (x integer);\n"),
+		T(20261203000000, "made_up_later", LATER_SQL),
+		T(20261204000000, "made_up_early", EARLY_SQL),
+		T(20261205000000, "made_up_last", "CREATE TABLE last (x integer);\n")
+	};
+	static const AxisDbMigration other_bytes[] = {
+		M(1, "make_a", "CREATE TABLE a (x integer);\nINSERT INTO a VALUES (1);\n"),
+		M(2, "make_b", "CREATE TABLE b (x integer);\n"),
+		T(20261203000000, "made_up_later", LATER_SQL),
+		T(20261204000000, "made_up_early", "-- renamed\n" EARLY_SQL)
+	};
+	static const AxisDbMigration one_between[] = {
+		M(1, "make_a", "CREATE TABLE a (x integer);\nINSERT INTO a VALUES (1);\n"),
+		M(2, "make_b", "CREATE TABLE b (x integer);\n"),
+		T(20261203000000, "made_up_later", LATER_SQL),
+		T(20261203120000, "made_up_between", "CREATE TABLE between_them (x integer);\n"),
+		T(20261204000000, "made_up_early", EARLY_SQL)
+	};
+	static const AxisDbMigration edited_too[] = {
+		M(1, "make_a", "CREATE TABLE a (x integer);\nINSERT INTO a VALUES (1);\n"),
+		M(2, "make_b", "CREATE TABLE b (y integer);\n"),
+		T(20261203000000, "made_up_later", LATER_SQL),
+		T(20261204000000, "made_up_early", EARLY_SQL)
+	};
+#undef EARLY_SQL
+#undef LATER_SQL
+	static const gchar move[] = "BEGIN; UPDATE axis_schema_migration SET version = 20261204000000, "
+		"name = 'made_up_early' WHERE version = 20261202000000; COMMIT;";
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+
+	if (fx->db == NULL)
+		return;
+
+	/* Applied in name order, the early one first. */
+	g_assert_true(axis_db_migrate_with(fx->pool, out_of_order, G_N_ELEMENTS(out_of_order), &error));
+	g_assert_no_error(error);
+	before = history(fx);
+
+	/* Other bytes: the plain refusal. */
+	g_assert_false(axis_db_migrate_with(fx->pool, other_bytes, G_N_ELEMENTS(other_bytes), &error));
+	assert_migration_error(error, "the database records migration 20261202000000_made_up_early, which this build "
+		"of Axis does not have", "newer version");
+	g_assert_null(strstr(error->message, "UPDATE"));
+	g_clear_error(&error);
+
+	/* A migration of the build between the two, which the database does not
+	 * record: moving the record would not be enough, and nothing says to. */
+	g_assert_false(axis_db_migrate_with(fx->pool, one_between, G_N_ELEMENTS(one_between), &error));
+	assert_migration_error(error, "which this build of Axis does not have", "newer version");
+	g_assert_null(strstr(error->message, "UPDATE"));
+	g_clear_error(&error);
+
+	/* An applied migration of the build edited besides: the move would not
+	 * be enough either. */
+	g_assert_false(axis_db_migrate_with(fx->pool, edited_too, G_N_ELEMENTS(edited_too), &error));
+	assert_migration_error(error, "which this build of Axis does not have", "newer version");
+	g_assert_null(strstr(error->message, "UPDATE"));
+	g_clear_error(&error);
+
+	/* The mending build: refused, with the statement. */
+	g_assert_false(axis_db_migrate_with(fx->pool, mended, G_N_ELEMENTS(mended), &error));
+	assert_migration_error(error, "the database records migration 20261202000000_made_up_early, which this build "
+		"of Axis has, with the same contents, as 20261204000000_made_up_early", move);
+	g_assert_nonnull(strstr(error->message, "Nothing was applied"));
+	g_clear_error(&error);
+	assert_query(fx, "SELECT to_regclass('last') IS NULL AND to_regclass('between_them') IS NULL", "t");
+	after = history(fx);
+	g_assert_cmpstr(after, ==, before);
+	assert_lock_free(fx);
+
+	/* The statement, as given, and the build goes on. */
+	axis_test_db_exec(fx->db, move);
+	g_assert_true(axis_db_migrate_with(fx->pool, mended, G_N_ELEMENTS(mended), &error));
+	g_assert_no_error(error);
+	assert_query(fx, "SELECT string_agg(version || ' ' || name, ',' ORDER BY version) FROM axis_schema_migration",
+		"1 make_a,2 make_b,20261203000000 made_up_later,20261204000000 made_up_early,"
+		"20261205000000 made_up_last");
+	assert_query(fx, "SELECT to_regclass('last') IS NOT NULL", "t");
+	assert_lock_free(fx);
+}
+
+/*
  * Spec: Timed migrations after the numbered ones, The log at start.  Two in
  * one run, then one more in a later run, then nothing.
  */
@@ -772,10 +878,12 @@ test_carry_over_interrupted(Fixture *fx, gconstpointer data)
 
 	/* The widening waits for the lock (the only session that asks for an
 	 * ACCESS EXCLUSIVE lock on the record): end its connection there.  A
-	 * bounded wait for it to be seen waiting, however slow the machine.  A
-	 * lost connection may be logged on the way. */
-	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
-	axis_test_log_allow(G_LOG_LEVEL_MESSAGE, "*");
+	 * bounded wait for it to be seen waiting, however slow the machine.  The
+	 * lost connection is the run's error, not a log line.  The one line
+	 * allowed: the server lets go of the ended session's migration lock a
+	 * moment after its client has the error, so the next run may wait for it
+	 * and say so. */
+	axis_test_log_allow(G_LOG_LEVEL_MESSAGE, "another process is migrating the database; waiting for it to finish");
 	{
 		gint64 deadline = g_get_monotonic_time() + 60 * G_USEC_PER_SEC;
 
@@ -1581,6 +1689,7 @@ main(int argc, char **argv)
 	ADD("/db/migrate/renamed", test_renamed);
 	ADD("/db/migrate/newer-database", test_newer_database);
 	ADD("/db/migrate/out-of-order", test_out_of_order);
+	ADD("/db/migrate/renamed-after-applied", test_renamed_after_applied);
 	ADD("/db/migrate/timed-after-numbered", test_timed_after_numbered);
 	ADD("/db/migrate/carry-over", test_carry_over);
 	ADD("/db/migrate/carry-over-interrupted", test_carry_over_interrupted);

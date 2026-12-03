@@ -313,6 +313,103 @@ find_version(
 	return -1;
 }
 
+/*
+ * A database that records migrations this build does not have, at the rows
+ * @found marks -1: were they renamed after the database applied them?  That
+ * is how a migration that reached main out of order is mended (design.md of
+ * migration-names-by-time): the build that mends it keeps the file's bytes
+ * and gives it a later time, and an installation that applied it under the
+ * old name has its record moved by hand.  Says so, with the statement, when
+ * every unknown row has the checksum of a migration of this build whose
+ * version is not recorded, the other rows agree with this build, and the
+ * record so moved would be exactly this build's first migrations, as
+ * verify_history() wants; NULL otherwise.  It
+ * only writes a message: nothing is changed.
+ */
+static gchar *
+renamed_hint(
+	AxisDbResult           *result,
+	guint                   rows,
+	const gint             *found,
+	const AxisDbMigration  *migrations,
+	guint                   n
+){
+	g_autofree gchar **checksums = g_new0(gchar *, n + 1);
+	g_autofree gboolean *taken = g_new0(gboolean, MAX(n, 1));
+	g_autoptr(GString) statements = g_string_new(NULL);
+	g_autofree gchar *first_old = NULL;
+	g_autofree gchar *first_new = NULL;
+	gchar *hint = NULL;
+	guint i;
+	guint j;
+
+	/* The record so moved must be this build's first migrations: every row
+	 * at a distinct place before @rows, and every row this build has with
+	 * its name and its bytes (or the next start refuses it anyway). */
+	for (i = 0; i < rows; i++) {
+		const AxisDbMigration *m;
+
+		if (found[i] < 0)
+			continue;
+		if (found[i] >= (gint)rows)
+			goto out;
+		m = &migrations[found[i]];
+		if (checksums[found[i]] == NULL)
+			checksums[found[i]] = axis_db_migration_checksum(m->sql);
+		if (g_strcmp0(axis_db_result_get_text(result, i, 1), m->name) != 0 ||
+		    g_strcmp0(axis_db_result_get_text(result, i, 2), checksums[found[i]]) != 0)
+			goto out;
+		taken[found[i]] = TRUE;
+	}
+
+	for (i = 0; i < rows; i++) {
+		const gchar *recorded_checksum = axis_db_result_get_text(result, i, 2);
+		gint64 version = 0;
+		gint place = -1;
+
+		if (found[i] >= 0)
+			continue;
+		axis_db_result_get_int64(result, i, 0, &version);
+		for (j = 0; j < n && place < 0; j++) {
+			if (taken[j])
+				continue;
+			if (checksums[j] == NULL)
+				checksums[j] = axis_db_migration_checksum(migrations[j].sql);
+			if (g_strcmp0(recorded_checksum, checksums[j]) == 0)
+				place = (gint)j;
+		}
+		/* None, or one this build has after a migration that the database
+		 * does not record. */
+		if (place < 0 || place >= (gint)rows)
+			goto out;
+		taken[place] = TRUE;
+		if (first_old == NULL) {
+			first_old = describe(version, axis_db_result_get_text(result, i, 1));
+			first_new = describe(migrations[place].version, migrations[place].name);
+		}
+		g_string_append_printf(statements,
+			" UPDATE " AXIS_DB_MIGRATION_TABLE " SET version = %" G_GINT64_FORMAT ", name = '%s'"
+			" WHERE version = %" G_GINT64_FORMAT ";",
+			migrations[place].version, migrations[place].name, version);
+	}
+	if (first_old == NULL)
+		goto out;
+
+	hint = g_strdup_printf(
+		"the database records migration %s, which this build of Axis has, with the same "
+		"contents, as %s: the migration was renamed after this database applied it, which is "
+		"how a migration that reached main out of order is mended. Nothing was applied. To go "
+		"on with this build, back up the database, stop every Axis that uses it, and move the "
+		"record in one transaction: BEGIN;%s COMMIT; "
+		"(docs/14-back-up-restore-and-repair-the-database.md, "
+		"\"A migration renamed after it was applied\")",
+		first_old, first_new, statements->str);
+out:
+	for (j = 0; j < n; j++)
+		g_free(checksums[j]);
+	return hint;
+}
+
 /* Checks the recorded history against @migrations; on success sets
  * @n_applied to how many are already applied, which are always the first
  * ones. */
@@ -349,16 +446,27 @@ verify_history(
 			return FALSE;
 		}
 		found[i] = find_version(migrations, n, version);
-		if (found[i] < 0) {
-			g_autofree gchar *what = describe(version, axis_db_result_get_text(result, i, 1));
+	}
+	for (i = 0; i < rows; i++) {
+		g_autofree gchar *what = NULL;
+		g_autofree gchar *hint = NULL;
+		gint64 version = 0;
 
-			g_set_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_MIGRATION,
-				"the database records migration %s, which this build of Axis does not have: "
-				"the database was written by a newer version of Axis, or by a build with a "
-				"migration that this one lacks. Run that version, or restore a backup taken "
-				"before it", what);
+		if (found[i] >= 0)
+			continue;
+		hint = renamed_hint(result, rows, found, migrations, n);
+		if (hint != NULL) {
+			g_set_error_literal(error, AXIS_DB_ERROR, AXIS_DB_ERROR_MIGRATION, hint);
 			return FALSE;
 		}
+		axis_db_result_get_int64(result, i, 0, &version);
+		what = describe(version, axis_db_result_get_text(result, i, 1));
+		g_set_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_MIGRATION,
+			"the database records migration %s, which this build of Axis does not have: "
+			"the database was written by a newer version of Axis, or by a build with a "
+			"migration that this one lacks. Run that version, or restore a backup taken "
+			"before it", what);
+		return FALSE;
 	}
 
 	for (i = 0; i < rows; i++) {
@@ -406,8 +514,9 @@ verify_history(
 				"migration %s is not applied, but %s, which sorts after it, is: applying it now "
 				"would apply the migrations in another order than a new installation does. This "
 				"build breaks the rule that a new migration sorts after every migration already "
-				"released. Run a released build of Axis. If you built this one, give the migration "
-				"a later time (make new-migration) and build again", missing, newest);
+				"released. Go on with the build you ran before: the build that mends this gives the "
+				"migration a later time. If you built this one, give the migration a later time "
+				"(make new-migration) and build again", missing, newest);
 			return FALSE;
 		}
 	}
