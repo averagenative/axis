@@ -154,8 +154,10 @@ repair are in
 The **Problem** column adds what else Axis knows: "No API key is set: add it under Settings for this indexer.", a
 request limit the indexer reported ("not asked until ..."), "Its daily
 allowance of files is used up.", or "It serves its files from another address:
-accept it on its page." An address that starts with `http` shows a
-**Not encrypted** badge: the key crosses the network in the clear.
+accept it on its page." A Torznab result that has a magnet link is kept
+wherever its file is: Axis takes the magnet link and asks the other address
+nothing. An address that starts with `http` shows a **Not encrypted** badge:
+the key crosses the network in the clear.
 
 Two of these problems also have a notice under **Needs attention**, so that
 you see them from any page: a Newznab, Torznab or Prowlarr indexer that has

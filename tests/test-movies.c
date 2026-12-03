@@ -1960,6 +1960,40 @@ test_in_flight_is_paced(Fixture *fx, gconstpointer data)
 	assert_qf(fx, "21600", "SELECT search_floor_s FROM movie WHERE id = %" G_GINT64_FORMAT, movie);
 }
 
+/* "No release was found" says when results were left out for an address
+ * that is not their indexer's own, and where to see why; and only then. */
+static void
+test_nothing_found_names_addresses_elsewhere(Fixture *fx, gconstpointer data)
+{
+	static const gchar note[] = "No release was found. Results were left out because they named a download "
+		"address that is not their indexer's own: test the indexer under Indexers to see why.";
+	gint64 movie = add_film(fx, "101");
+	g_autofree gchar *body = g_strdup_printf("[{\"guid\":\"https://indexer.example/1\",\"title\":\"%s\","
+		"\"size\":6000000000,\"indexerId\":3,\"indexer\":\"NewsOwl\",\"publishDate\":\"2026-11-01T10:00:00Z\","
+		"\"downloadUrl\":\"https://files.example/1.nzb\",\"magnetUrl\":null,\"protocol\":\"usenet\",\"imdbId\":%d,"
+		"\"categories\":[{\"id\":2040}]}]", WEBDL, MAZEWORK_IMDB);
+	g_autofree gchar *text = NULL;
+
+	axis_test_prowlarr_set_search(fx->prowlarr, NULL, body);
+	g_assert_cmpstr(search(fx, movie, "list").outcome, ==, "listed");
+	text = q(fx, "SELECT outcome_text FROM movie_search ORDER BY id DESC LIMIT 1");
+	g_assert_cmpstr(text, ==, "No release was found. Results were left out because they named a download address "
+		"that is not their indexer's own: test the indexer under Indexers to see why. A manual search grabs nothing "
+		"by itself.");
+	g_clear_pointer(&text, g_free);
+	g_assert_cmpstr(search(fx, movie, "scheduled").outcome, ==, "nothing_found");
+	text = q(fx, "SELECT outcome_text FROM movie_search ORDER BY id DESC LIMIT 1");
+	g_assert_cmpstr(text, ==, note);
+	g_clear_pointer(&text, g_free);
+
+	/* Nothing at all: no such sentence. */
+	axis_test_prowlarr_set_search(fx->prowlarr, NULL, "[]");
+	axis_test_db_exec(fx->t->db, "UPDATE indexer_search SET expires_at = now() - interval '1 second'");
+	g_assert_cmpstr(search(fx, movie, "scheduled").outcome, ==, "nothing_found");
+	text = q(fx, "SELECT outcome_text FROM movie_search ORDER BY id DESC LIMIT 1");
+	g_assert_cmpstr(text, ==, "No release was found.");
+}
+
 /* A grab by force whose import took no file holds the download for a person:
  * the scheduler does not queue the movie's search (which would skip). */
 static void
@@ -3556,6 +3590,7 @@ main(int argc, char **argv)
 	ADD("/movies/scheduler/clock-went-back", test_search_time_pulled_back);
 	ADD("/movies/scheduler/blocked-import", test_blocked_import_not_searched);
 	ADD("/movies/scheduler/in-flight-paced", test_in_flight_is_paced);
+	ADD("/movies/search/nothing-found-names-addresses-elsewhere", test_nothing_found_names_addresses_elsewhere);
 	ADD("/movies/scheduler/held-forced", test_held_forced_not_queued);
 	ADD("/movies/scheduler/file-arrives", test_file_arrives_during_search);
 	ADD("/movies/unusable", test_unusable);

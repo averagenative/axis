@@ -1343,6 +1343,23 @@ code_phrase(
 	return "other reasons";
 }
 
+/* After "No release was found.": that results were left out for their
+ * addresses, when any were, and where to see why ("" when none were). */
+static const gchar *
+off_origin_note(const Search *s)
+{
+	guint i;
+
+	for (i = 0; s->results != NULL && i < s->results->len; i++) {
+		const AxisIndexerSearchResult *result = g_ptr_array_index(s->results, i);
+
+		if (result->n_off_origin > 0)
+			return " Results were left out because they named a download address that is not their indexer's own: "
+				"test the indexer under Indexers to see why.";
+	}
+	return "";
+}
+
 /* "not this film (3), too large (2)": the first reason of each rejected one. */
 static gchar *
 rejection_summary(const Search *s)
@@ -2160,14 +2177,15 @@ axis_acquire_run_search(
 			acceptable += ((const AxisAcquireConsidered *)g_ptr_array_index(s.considered, i))->accepted ? 1 : 0;
 		outcome = "listed";
 		if (s.considered->len == 0)
-			text = g_strdup("No release was found. A manual search grabs nothing by itself.");
+			text = g_strdup_printf("No release was found.%s A manual search grabs nothing by itself.",
+				off_origin_note(&s));
 		else
 			text = g_strdup_printf("%u %s found, %u acceptable under the profile %s. Nothing is grabbed by itself: "
 				"an administrator chooses one.", s.considered->len, s.considered->len == 1 ? "release was" :
 				"releases were", acceptable, s.want->profile_name);
 	} else if (s.considered->len == 0) {
 		outcome = "nothing_found";
-		text = g_strdup("No release was found.");
+		text = g_strdup_printf("No release was found.%s", off_origin_note(&s));
 	} else if (s.n_accepted - MIN(blocked_accepted, s.n_accepted) == 0) {
 		guint blocked = 0;
 		guint by_person = 0;
