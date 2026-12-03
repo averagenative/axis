@@ -15,6 +15,7 @@
 #include <glib.h>
 #include <locale.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "axis-version.h"
 #include "axis-worker-config.h"
@@ -40,6 +41,29 @@ main(int argc, char **argv)
 		  "Exit 0 if the worker has been in touch with the daemon lately", NULL },
 		{ NULL, 0, 0, G_OPTION_ARG_NONE, NULL, NULL, NULL }
 	};
+
+	/* Only what axis-worker knows, as it is spelled, reaches the option
+	 * parser: its words for an option it does not know repeat the argument,
+	 * which may be a token that begins with a dash (as axis-portal). */
+	{
+		gint i;
+
+		for (i = 1; i < argc; i++) {
+			const gchar *a = argv[i];
+
+			if ((strcmp(a, "-c") == 0 || strcmp(a, "--config") == 0) && i + 1 < argc) {
+				i++;
+				continue;
+			}
+			if (g_str_has_prefix(a, "--config=") || strcmp(a, "--version") == 0 || strcmp(a, "--healthcheck") == 0 ||
+			    strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0 || strcmp(a, "-?") == 0)
+				continue;
+			g_printerr("axis-worker: %s (the token is never given on the command line: use token_file or "
+				"AXIS_WORKER_TOKEN_FILE); see --help\n", a[0] == '-' ? "an option that axis-worker does not know, or "
+				"one without its value" : "unexpected argument");
+			return 1;
+		}
+	}
 
 	g_option_context_set_summary(context, "Axis worker: does the encoding work the Axis daemon gives it");
 	g_option_context_add_main_entries(context, entries, NULL);

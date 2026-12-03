@@ -995,6 +995,21 @@ test_refuses_to_start(Fixture *fx, gconstpointer data)
 		assert_lacks(err, fx->token);
 		g_clear_pointer(&err, g_free);
 	}
+	/* Nor when its first letter is an option's: "-c" and letters after it
+	 * (one random token in sixty-two began so, and the test failed then). */
+	{
+		g_autofree gchar *dashed = g_strconcat("-c", fx->token, NULL);
+
+		g_assert_cmpint(run_portal(fx, env, dashed, NULL, &err), ==, 1);
+		assert_has(err, "the token is never given on the command line");
+		assert_lacks(err, fx->token);
+		g_clear_pointer(&err, g_free);
+	}
+	{
+		g_assert_cmpint(run_portal(fx, env, "-c", NULL, &err), ==, 1);
+		assert_has(err, "the token is never given on the command line");
+		g_clear_pointer(&err, g_free);
+	}
 
 	/* Found by the review of P3 (M8): --healthcheck asked 127.0.0.1
 	 * whatever the listener was bound to.  A listener on one address that is

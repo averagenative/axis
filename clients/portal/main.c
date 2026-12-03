@@ -223,17 +223,45 @@ main(int argc, char **argv)
 
 	if (!harden_process())
 		return 1;
+	/* Only what axis-portal knows, as it is spelled, reaches the option
+	 * parser: a token that begins with a dash, given as an argument, may
+	 * read to it as a group of short options ("-c" among them asks for a
+	 * value, "-h" shows the help and ends with 0), and its words for what it
+	 * cannot read may repeat a part of the token. */
+	{
+		gint i;
+
+		for (i = 1; i < argc; i++) {
+			const gchar *a = argv[i];
+
+			if ((strcmp(a, "-c") == 0 || strcmp(a, "--config") == 0) && i + 1 < argc) {
+				i++;
+				continue;
+			}
+			if (g_str_has_prefix(a, "--config=") || strcmp(a, "--version") == 0 || strcmp(a, "--healthcheck") == 0 ||
+			    strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0 || strcmp(a, "-?") == 0)
+				continue;
+			g_printerr("axis-portal: %s (the token is never given on the command line: use token_file or "
+				"AXIS_PORTAL_TOKEN_FILE); see --help\n", a[0] == '-' ? "an option that axis-portal does not know, or "
+				"one without its value" : "unexpected argument");
+			return 1;
+		}
+	}
 
 	g_option_context_set_summary(context, "Axis request portal: the pages people use to ask Axis for a title");
 	g_option_context_add_main_entries(context, entries, NULL);
 	if (!g_option_context_parse(context, &argc, &argv, &error)) {
 		/* An option that is not known is not repeated: a token that begins
-		 * with a dash, given as an argument, reads as one. */
+		 * with a dash, given as an argument, reads as one.  Nor is one that
+		 * could not be read: a token that begins "-c" reads as --config's
+		 * short form with its letters after it, and GLib's words for it
+		 * may hold a part of what was given. */
 		if (g_error_matches(error, G_OPTION_ERROR, G_OPTION_ERROR_UNKNOWN_OPTION))
 			g_printerr("axis-portal: an option that axis-portal does not know (the token is never given on the "
 				"command line: use token_file or AXIS_PORTAL_TOKEN_FILE); see --help\n");
 		else
-			g_printerr("axis-portal: %s\n", error->message);
+			g_printerr("axis-portal: an option that could not be read (the token is never given on the "
+				"command line: use token_file or AXIS_PORTAL_TOKEN_FILE); see --help\n");
 		return 1;
 	}
 	if (argc > 1) {

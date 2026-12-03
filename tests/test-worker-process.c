@@ -321,6 +321,14 @@ test_config(Fixture *fx, gconstpointer data)
 
 		g_assert_cmpint(run_refused(fx, "http://127.0.0.1:9", NULL, args, NULL, "unexpected argument"), ==, 1);
 	}
+	/* Nor one that begins with a dash and reads as options: the option
+	 * parser's words would repeat it. */
+	{
+		const gchar *const args[] = { "-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ", NULL };
+
+		g_assert_cmpint(run_refused(fx, "http://127.0.0.1:9", NULL, args, NULL,
+			"an option that axis-worker does not know, or one without its value (the token is never"), ==, 1);
+	}
 	/* Plain http to another machine: never, unless told. */
 	g_assert_cmpint(run_refused(fx, "http://192.0.2.10:8080", NULL, NULL, NULL,
 		"refusing to send the worker's token over plain http to 192.0.2.10"), ==, 1);
