@@ -1636,6 +1636,7 @@ dynamic_problem(GBytes *bytes)
 	guint64 strings_address = 0;
 	guint64 strings_size = 0;
 	gboolean needs = FALSE;
+	gboolean ended = FALSE;
 	guint found = 0;
 	guint i;
 
@@ -1659,8 +1660,10 @@ dynamic_problem(GBytes *bytes)
 		ElfW(Dyn) entry;
 
 		memcpy(&entry, data + table + i * sizeof(entry), sizeof(entry));
-		if (entry.d_tag == DT_NULL)
+		if (entry.d_tag == DT_NULL) {
+			ended = TRUE;
 			break;
+		}
 		if (entry.d_tag == DT_RPATH || entry.d_tag == DT_RUNPATH)
 			return g_strdup("It names folders of its own to look for libraries in (RPATH or RUNPATH). What it loads "
 				"from there is not a part of what was approved. Build it without -rpath.");
@@ -1677,6 +1680,10 @@ dynamic_problem(GBytes *bytes)
 		if (entry.d_tag == DT_STRSZ)
 			strings_size = entry.d_un.d_val;
 	}
+	/* The loader reads up to the closing entry, whatever the header says. */
+	if (!ended)
+		return g_strdup("Its table of what it loads does not end within the size its header gives: the loader would "
+			"read past what was checked.");
 	if (!needs)
 		return NULL;
 	if (strings < 0 || (guint64)strings > length || strings_size > length - (guint64)strings ||

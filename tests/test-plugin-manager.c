@@ -236,6 +236,27 @@ strings_away(guint8 *bytes, gsize length)
 	}
 }
 
+/* The table ends (DT_NULL) past the size its header gives, and what is past
+ * it names a folder of its own: the loader reads up to the end. */
+static void
+tail_hidden(guint8 *bytes, gsize length)
+{
+	ElfW(Phdr) *dynamic = header_of(bytes, PT_DYNAMIC, 0);
+	ElfW(Dyn) *table = (ElfW(Dyn) *)(bytes + dynamic->p_offset);
+	gsize n = dynamic->p_filesz / sizeof(ElfW(Dyn));
+	gsize k;
+
+	for (k = 0; k < n && table[k].d_tag != DT_NULL; k++)
+		;
+	g_assert_cmpuint(k, <, n);
+	/* (The toolchain leaves room at the end of the table.) */
+	if (k + 1 < n && table[k + 1].d_tag == DT_NULL) {
+		table[k].d_tag = DT_RUNPATH;
+		table[k].d_un.d_val = 0;
+	}
+	dynamic->p_filesz = k * sizeof(ElfW(Dyn));
+}
+
 /* The table of what it loads is read where the loader reads it, and only one
  * such table is taken. */
 static void
@@ -254,6 +275,12 @@ static void
 test_dynamic_where_loaded(Fixture *fx, gconstpointer data)
 {
 	changed_is_broken(fx, offset_elsewhere, "RPATH or RUNPATH");
+}
+
+static void
+test_dynamic_tail(Fixture *fx, gconstpointer data)
+{
+	changed_is_broken(fx, tail_hidden, "does not end within the size");
 }
 
 static void
@@ -2240,6 +2267,7 @@ main(
 	ADD("load/dynamic-two", test_dynamic_two);
 	ADD("load/dynamic-away", test_dynamic_away);
 	ADD("load/strings-away", test_strings_away);
+	ADD("load/dynamic-tail", test_dynamic_tail);
 	ADD("load/dynamic-where-loaded", test_dynamic_where_loaded);
 	ADD("load/not-objects", test_not_objects);
 	ADD("load/none", test_none);
