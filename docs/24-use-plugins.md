@@ -77,10 +77,15 @@ restart it, and an administrator's account.
      - /path/to/plugins:/plugins:ro
    ```
 
-   In Kubernetes a ConfigMap does: its files are links into a folder of the
-   ConfigMap's own, and with `fsGroup` they belong to the pod's group. Keep
-   `defaultMode` at `0644` (not group-writable), or Axis's scripts in it are
-   refused.
+   In Kubernetes, a ConfigMap volume cannot hold scripts, and might not hold
+   plugins either. Every file and folder in a ConfigMap volume is a symbolic
+   link into a hidden folder of the ConfigMap's own. To put a file under
+   `scripts/`, you name it in `items[].path`, and the `scripts` folder is
+   then a link. Axis refuses a link among the folders on the way to a script,
+   so put scripts on another kind of volume, one whose folders are real
+   folders, such as a persistent volume. For plugins, keep `defaultMode` at
+   `0644` so that the files are not writable by their group; with `fsGroup`
+   they belong to the pod's group.
 
    ```yaml
    securityContext:
@@ -91,6 +96,11 @@ restart it, and an administrator's account.
          name: axis-plugins
          defaultMode: 0644
    ```
+
+   This recipe has not been tried in a Kubernetes cluster. The folder that
+   the kubelet makes for a ConfigMap might be writable by other users, which
+   Axis refuses for plugins too. If Axis refuses the folder, it says why; use
+   another kind of volume then.
 
 4. Restart Axis.
 
