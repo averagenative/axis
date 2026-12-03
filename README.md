@@ -311,8 +311,9 @@ This writes `data/migrations/<time>_series_names.sql`, such as
 `20261205093000_series_names.sql`, with a header to fill in, and adds its name
 to the end of `data/migration-order.txt`. Write the SQL, run
 `make schema-manifest`, and commit the three files together. The migrations
-`0001` to `0101` are from before timed names and keep their numbers. The rules
-for what a migration may do are under "Database migrations" in
+`0001` to `0103` are from before timed names and keep their numbers; the build
+refuses a new numbered name. The rules for what a migration may do are under
+"Database migrations" in
 [`openspec/project.md`](openspec/project.md).
 
 A new installation applies the migrations in the order of their names, and an

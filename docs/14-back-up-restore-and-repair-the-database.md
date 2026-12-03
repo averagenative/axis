@@ -222,7 +222,8 @@ Start with **System**, then **Health**, then **Database** ([See how the database
 | As in the preceding row, and PostgreSQL's log has "No space left on device" | The database's disk is full. PostgreSQL cannot start again until it has room. | Give the database volume more room, then start PostgreSQL. The **Database** page says **Disk full** when PostgreSQL refused one of Axis's writes for it in the last 15 minutes. If PostgreSQL stopped before it refused one, the page can say only **Refused**. |
 | Warnings such as "database connection 4 is no longer usable (closed by the server?); reconnecting" and "no answer within 10010 ms" | PostgreSQL stopped answering without closing its connections: a paused container, a host that froze, or a lost network. | Find out why the server does not answer. Axis recovers by itself when it answers again. |
 | Axis does not start, and its log says "the database records migration ..., which this build of Axis does not have" | The database was migrated by a newer Axis. | Run that newer image, or restore a backup taken before it. |
-| Axis does not start, and its log says "migration ... is not applied, but ..., which sorts after it, is" | The image was built with a migration out of order. Axis applied nothing. | Run a released image. |
+| Axis does not start, and its log says "the database records migration ..., which this build of Axis has, with the same contents, as ..." | A migration was renamed after this database applied it, because it had been released out of order. Axis applied nothing. | Move the record of the migration, as [A migration renamed after it was applied](#a-migration-renamed-after-it-was-applied) says. |
+| Axis does not start, and its log says "migration ... is not applied, but ..., which sorts after it, is" | The image was built with a migration out of order. Axis applied nothing. | Run the image you ran before. A later release gives the migration a later name and starts on this database. |
 | Axis does not start, and its log says a migration "has been changed since it was applied" | The image was built from edited migrations. | Run a released image. |
 | `/readyz` answers `{"status":"not ready: schema check"}`, the log has lines that begin with "schema check:", and **Needs attention** has the notice "The database differs from what Axis's migrations make" | The database was changed outside Axis: at start, Axis found an object of its schema missing or different. Each log line names one. Axis serves and works, and `/healthz` still says `ok`. | Open **Database schema** from the notice. Restore a backup, or make each object again as its migration makes it, then restart Axis. If you changed the schema on purpose, see [The schema check](../deploy/README.md#the-schema-check). |
 | A page fails with "relation ... does not exist" or names a missing column | The database was changed outside Axis after it started: the schema check runs only at start. | Restart Axis to see what the check finds, then restore a backup. |
@@ -322,7 +323,34 @@ Each kind lists at most 100 findings and counts the rest. The check reads at mos
 
 ## Repair the database
 
-Axis has no repair command. When the database is damaged or was changed outside Axis, restore a backup into an empty database. Don't change tables by hand, apart from the read-only storage step of [Restore a backup](#restore-a-backup). The schema check at each start says what differs in the schema ([The schema check](../deploy/README.md#the-schema-check)), and `axisd --check-database` says where the rows and the disks disagree ([Check the database](#check-the-database)).
+Axis has no repair command. When the database is damaged or was changed outside Axis, restore a backup into an empty database. Don't change tables by hand, apart from the read-only storage step of [Restore a backup](#restore-a-backup) and the step of [A migration renamed after it was applied](#a-migration-renamed-after-it-was-applied). The schema check at each start says what differs in the schema ([The schema check](../deploy/README.md#the-schema-check)), and `axisd --check-database` says where the rows and the disks disagree ([Check the database](#check-the-database)).
+
+### A migration renamed after it was applied
+
+Axis applies its migrations in the order of their names. If a migration is released out of that order, a later release renames it, with the same contents, so that every installation applies the migrations in one order. An installation that applied the migration under its first name then needs its record of that migration moved to the new name.
+
+Only an installation that Axis refuses in this way needs the step. Axis doesn't start, applies nothing, and its log says, for example:
+
+```text
+the database records migration 20261202000000_made_up_early, which this build of Axis has, with the same contents, as 20261204000000_made_up_early: [...] move the record in one transaction: BEGIN; UPDATE axis_schema_migration SET version = 20261204000000, name = 'made_up_early' WHERE version = 20261202000000; COMMIT; [...]
+```
+
+If the log says "which this build of Axis does not have" instead, don't change the record: see the table in [Find out what is wrong](#find-out-what-is-wrong).
+
+Axis gives the statement only when the migration's contents are the same, byte for byte, under both names, and when the record, once moved, holds every migration of the image up to that one. The statement changes the record of which migrations were applied, and nothing else: the database already has the migration's changes.
+
+1. Back up the database ([Back up the database](#back-up-the-database)).
+2. Stop every Axis that uses the database.
+3. Run the statement from the log, as written, with `psql`. For the Compose example, with the statement of the example above:
+
+   ```sh
+   docker compose exec postgres psql --username axis --dbname axis --command "BEGIN; UPDATE axis_schema_migration SET version = 20261204000000, name = 'made_up_early' WHERE version = 20261202000000; COMMIT;"
+   ```
+
+   `psql` prints `UPDATE 1` between `BEGIN` and `COMMIT`. If it prints `UPDATE 0`, nothing was moved: check that you copied the statement whole.
+4. Start Axis. It applies the migrations that the image has after that one.
+
+**Run:** the refusal, the statement as the log gives it, and the start after it, in `tests/test-db-migrate.c` (`/db/migrate/renamed-after-applied`). **Not run:** the `docker compose exec` form of the statement.
 
 ## Run one Axis per database
 

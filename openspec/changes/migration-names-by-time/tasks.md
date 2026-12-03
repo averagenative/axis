@@ -4,7 +4,7 @@ One slice. The code that touches every installation's database at start is the m
 
 ## 1. Names and the list
 
-- [x] 1.1 `src/db/axis-db-migrate.h` and `src/db/axis-db-migrate-parse.c`: `AxisDbMigration.version` a `gint64`; `axis_db_migration_parse_filename()` takes the numbered form (`0001` to `0999`) and the timed form (a valid UTC date and time, year 2000 to 9999); `AXIS_DB_MIGRATION_MAX_NUMBERED`; `axis_db_migration_format_version()` (`0000`, `0101`, `20261203162159`).
+- [x] 1.1 `src/db/axis-db-migrate.h` and `src/db/axis-db-migrate-parse.c`: `AxisDbMigration.version` a `gint64`; `axis_db_migration_parse_filename()` takes the numbered form (`0001` to `0103`) and the timed form (a valid UTC date and time, year 2000 to 9999); `AXIS_DB_MIGRATION_MAX_NUMBERED`; `axis_db_migration_format_version()` (`0000`, `0101`, `20261203162159`).
 - [x] 1.2 `rules.mk`: the build's name rule for the two forms, each version once, no rule about gaps.
 - [x] 1.3 `tests/tools/migration-order.py`: the check (design.md, checks 1 to 4, the base from `AXIS_MIGRATION_BASE` or the merge base with `origin/main`), `new NAME`, and `--self-test`.
 - [x] 1.4 `Makefile`: `check-migration-order` (the self-test and the check) as a prerequisite of `check`; `new-migration NAME=...`.
@@ -45,7 +45,18 @@ One slice. The code that touches every installation's database at start is the m
 - [x] 4.3 `deploy/README.md`, Upgrading: migrations named by time, and the first one.
 - [x] 4.4 `docs/14-back-up-restore-and-repair-the-database.md`: what the schema version looks like.
 
-## 5. Not done here
+## 5. After the review (2026-12-03)
 
-- [ ] 5.1 The open pull requests with a numbered migration (`0102_attention_told.sql`): renamed by `make new-migration` if merged after this change (design.md, "Open pull requests with a numbered migration").
-- [ ] 5.2 The four gates, on the final code, by whoever merges it.
+- [x] 5.1 M1: a migration renamed after it was applied, with the same bytes: the refusal says so and gives the statement that moves the record, when the moved record would be the build's first migrations (`renamed_hint()`); `/db/migrate/renamed-after-applied`, with other bytes and with a migration between them; the out-of-order refusal says to go on with the build run before; design.md ("When a migration reaches main out of order"), the spec, `project.md` and `docs/14` ("A migration renamed after it was applied") say what a rename repairs and what it does not.
+- [x] 5.2 M2: `.github/workflows/checks.yml` compares a push to `main` with `HEAD^1` too; `migration-order.py` fails on a base given that is `HEAD` or that git does not have, and says when the merge base is `HEAD`; self-test cases.
+- [x] 5.3 L1: the ceiling of numbered names is `0103`, in `AXIS_DB_MIGRATION_MAX_NUMBERED` only, which `Makefile` (for `rules.mk`) and `migration-order.py` read; `axis_db_migration_format_version()` writes four digits below 10000; `tests/test-db-unit.c`, the self-test and the fuzz corpus.
+- [x] 5.4 L2: check 5, a migration not on `main` named more than a day after now; self-test cases.
+- [x] 5.5 L3: the header of `checks.yml` says that it runs on pull requests.
+- [x] 5.6 L4: the spec's scenario of a numbered migration after a timed one, with its line in name order.
+- [x] 5.7 L5: `/db/migrate/carry-over-interrupted` allows only the wait for the ended session's migration lock.
+- [x] 5.8 Each fix's test seen to fail with the fix undone: the hint (and its guard against a migration between), the ceiling (`test-db-unit`, self-test), a base that is `HEAD` (self-test), the future (self-test).
+
+## 6. Not done here
+
+- [ ] 6.1 The open pull requests with a numbered migration (`0102_attention_told.sql`, `0103_plugin_data_written_at.sql`) are merged first (decided); this change then adds their lines to `data/migration-order.txt` before the timed one and writes the schema manifest again (design.md, "Open pull requests with a numbered migration").
+- [ ] 6.2 The four gates, on the final code, by whoever merges it.
