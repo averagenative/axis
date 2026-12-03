@@ -33,30 +33,30 @@ Tests:
 
 Build:
 
-- [ ] 2.1 `src/release/axis-release.h`: `AxisRelease.season_part` (0 when none, else 1 to 99) and `AxisRelease.seasons_listed`, with comments; the codes `partial_season` and `season_list`.
-- [ ] 2.2 `src/release/axis-release-parse.c`, after `season_words()` and the `S01` form of `token_season_episode()`: the part's words right after a season-only mark, with or without a lone hyphen between (design.md, A1, "A part"). Nowhere else.
-- [ ] 2.3 The same file, in `apply_mark()` or where marks are joined: the range from two season-only marks joined by a lone hyphen; from three or more in a row, each one more; from two with `Complete` before or after. Any other run of season-only marks keeps the first season and sets `seasons_listed`.
-- [ ] 2.4 `Ep`, `EP` and `Episodes` joined to a range are a range of absolute numbers; `Complete` after an absolute number, a range or an episode mark does not set `complete`; `NN - NNN` with `Batch` after it is a range, and the title ends before it (`strip_title_tail()`).
-- [ ] 2.5 `src/release/axis-release-episodes.c`: `axis_release_states()` gives nothing with `partial_season` or `season_list` before it looks at seasons.
-- [ ] 2.6 `src/modules/tv/axis-tv-state.c`: `axis_tv_match_release()` and `axis_tv_match_release_anime()` refuse both codes with the words of design.md, A1. Neither is counted in `held->mismatched` or among the absolute-only releases.
-- [ ] 2.7 `src/modules/tv/axis-tv-search.c`, the reasons' short phrases: "a part of a season", "a list of seasons".
-- [ ] 2.8 `src/identify/axis-identify-rules.c`: the words for a file on disk with either code.
-- [ ] 2.9 Read how a season's search falls back to its episodes, and check that a search whose only packs are refused as a part of a season falls back. Read how Grab it by force chooses the releases it is offered for, and check that both codes are among them. Fix either if not, in this slice.
-- [ ] 2.10 `tests/tools/axis-release-audit.c --json`: `season_part`, `seasons_listed`.
+- [x] 2.1 `src/release/axis-release.h`: `AxisRelease.season_part` (0 when none, else 1 to 99) and `AxisRelease.seasons_listed`, with comments; the codes `partial_season` and `season_list`.
+- [x] 2.2 `src/release/axis-release-parse.c`, after `season_words()` and the `S01` form of `token_season_episode()`: the part's words right after a season-only mark, with or without a lone hyphen between (design.md, A1, "A part"). Nowhere else.
+- [x] 2.3 The same file, in `apply_mark()` or where marks are joined: the range from two season-only marks joined by a lone hyphen; from three or more in a row, each one more; from two with `Complete` before or after. Any other run of season-only marks keeps the first season and sets `seasons_listed`.
+- [x] 2.4 `Ep`, `EP` and `Episodes` joined to a range are a range of absolute numbers; `Complete` after an absolute number, a range or an episode mark does not set `complete`; `NN - NNN` with `Batch` after it is a range, and the title ends before it (`strip_title_tail()`).
+- [x] 2.5 `src/release/axis-release-episodes.c`: `axis_release_states()` gives nothing with `partial_season` or `season_list` before it looks at seasons.
+- [x] 2.6 `src/modules/tv/axis-tv-state.c`: `axis_tv_match_release()` and `axis_tv_match_release_anime()` refuse both codes with the words of design.md, A1. Neither is counted in `held->mismatched` or among the absolute-only releases.
+- [x] 2.7 `src/modules/tv/axis-tv-search.c`, the reasons' short phrases: "a part of a season", "a list of seasons".
+- [x] 2.8 `src/identify/axis-identify-rules.c`: the words for a file on disk with either code.
+- [x] 2.9 Read how a season's search falls back to its episodes, and check that a search whose only packs are refused as a part of a season falls back. Read how Grab it by force chooses the releases it is offered for, and check that both codes are among them. Fix either if not, in this slice.
+- [x] 2.10 `tests/tools/axis-release-audit.c --json`: `season_part`, `seasons_listed`.
 
 Tests:
 
-- [ ] 2.20 `shapes.json`, A1: every form of design.md, A1's table, with `holds`; the guards of 1.2 still pass.
-- [ ] 2.21 `/release/scenarios` or `/release/states`: the release-parsing scenarios A part of a season; A part's word in a film's title or an episode's title; Several seasons; Several seasons said to be complete; A list of seasons; A batch said to be complete; A batch by its word.
-- [ ] 2.22 `/tv/unit/match-shapes` (`tests/test-tv-unit.c`), a new table: for a standard series and an anime series, each A1 shape with what it holds or its code. The tv scenarios A part of a season (the refusal and the words), A range of seasons, A range beyond the data, A list of seasons. See the part's row fail with 2.2 switched off.
-- [ ] 2.23 `/tv/season-pack` (`tests/test-tv.c`) or a test beside it: a season's search where the stand-in indexer offers only `The.Lantern.Keepers.S02.Part.1...` and `...S02.Part.2...` falls back to the episodes, and the series' page counts nothing for them (tv scenario A part of a season).
-- [ ] 2.24 A test of Grab it by force with that release for S02E01 to S02E05: exactly those five are claimed (tv scenario A part of a season grabbed by force).
-- [ ] 2.25 `tests/test-identify-unit.c`: a file on disk named with a part of a season is not identified as an episode, with its words.
-- [ ] 2.26 `tests/fuzz/fuzz-release-parse.c`: a part only with one season and no episode; a range rises within its limit; `seasons_listed` never with a range.
+- [x] 2.20 `shapes.json`, A1: every form of design.md, A1's table, with `holds`; the guards of 1.2 still pass.
+- [x] 2.21 `/release/scenarios` or `/release/states`: the release-parsing scenarios A part of a season; A part's word in a film's title or an episode's title; Several seasons; Several seasons said to be complete; A list of seasons; A batch said to be complete; A batch by its word.
+- [x] 2.22 `/tv/unit/match-shapes` (`tests/test-tv-unit.c`), a new table: for a standard series and an anime series, each A1 shape with what it holds or its code. The tv scenarios A part of a season (the refusal and the words), A range of seasons, A range beyond the data, A list of seasons. See the part's row fail with 2.2 switched off.
+- [x] 2.23 `/tv/season-pack` (`tests/test-tv.c`) or a test beside it: a season's search where the stand-in indexer offers only `The.Lantern.Keepers.S02.Part.1...` and `...S02.Part.2...` falls back to the episodes, and the series' page counts nothing for them (tv scenario A part of a season).
+- [x] 2.24 A test of Grab it by force with that release for S02E01 to S02E05: exactly those five are claimed (tv scenario A part of a season grabbed by force).
+- [x] 2.25 `tests/test-identify-unit.c`: a file on disk named with a part of a season is not identified as an episode, with its words.
+- [x] 2.26 `tests/fuzz/fuzz-release-parse.c`: a part only with one season and no episode; a range rises within its limit; `seasons_listed` never with a range.
 
 Documentation:
 
-- [ ] 2.30 `docs/07-add-a-series.md`, "Season packs": a part or a volume of a season is refused, and why; the season's episodes are searched instead; Grab it by force for the episodes a part holds. The "What can go wrong" table: a row for each new reason.
+- [x] 2.30 `docs/07-add-a-series.md`, "Season packs": a part or a volume of a season is refused, and why; the season's episodes are searched instead; Grab it by force for the episodes a part holds. The "What can go wrong" table: a row for each new reason.
 
 ## 3. Every episode a name states (hard)
 

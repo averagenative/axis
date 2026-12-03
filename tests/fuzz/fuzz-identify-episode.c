@@ -75,7 +75,8 @@ episodes(
 			abort();
 		if (strcmp(out.code, "no_episode") != 0 && strcmp(out.code, "absolute_only") != 0 &&
 		    strcmp(out.code, "cross_season") != 0 && strcmp(out.code, "season_pack") != 0 &&
-		    strcmp(out.code, "season_folder") != 0)
+		    strcmp(out.code, "season_folder") != 0 && strcmp(out.code, "partial_season") != 0 &&
+		    strcmp(out.code, "season_list") != 0)
 			abort();
 	} else {
 		if ((out.date[0] != '\0') == (out.n > 0))

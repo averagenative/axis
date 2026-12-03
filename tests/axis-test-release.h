@@ -15,7 +15,8 @@
  *   "absolute 4,6"              others listed), and with a season stated:
  *   "absolute 15 with season 3"
  *   "nothing <code>"            nothing it can name, and why
- *                               ("nothing no_episode", "nothing cross_season")
+ *                               ("nothing no_episode", "nothing cross_season",
+ *                               "nothing partial_season", "nothing season_list")
  *
  * Header only (static inline): the audit tool is also built alone, from the
  * parser's sources and itself.

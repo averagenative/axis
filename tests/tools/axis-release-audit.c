@@ -195,6 +195,11 @@ add_reading(
 			json_builder_add_int_value(b, r->season_first);
 		}
 	}
+	if (r->season_part > 0) {
+		json_builder_set_member_name(b, "season_part");
+		json_builder_add_int_value(b, r->season_part);
+	}
+	add_numbers(b, "seasons_listed", r->seasons_named, MIN(r->seasons_listed, (guint)AXIS_RELEASE_MAX_LISTED));
 	add_numbers(b, "episodes", r->episodes, r->episode_count);
 	add_numbers(b, "absolute", r->absolute, r->absolute_count);
 	if (r->air_year > 0) {

@@ -50,7 +50,7 @@ parse(const gchar *name)
 typedef const gchar *(*FlagName)(guint flag);
 
 static const gchar *const label_keys[] = {
-	"name", "title", "year", "season", "episodes", "episode_range", "absolute", "date", "complete",
+	"name", "title", "year", "season", "season_part", "seasons_listed", "episodes", "episode_range", "absolute", "date", "complete",
 	"version", "resolution", "interlaced", "source", "service", "codec", "bits", "hdr", "audio",
 	"atmos", "channels", "editions", "languages", "lang_marks", "revision", "marks", "stop", "group",
 	"checksum", "unknown", "note", "reason", "holds", "shape",
@@ -316,6 +316,11 @@ check_line(
 
 		mismatch(errors, name, "season", e, g);
 	}
+	check_int(errors, name, labels, "season_part", 0, r->season_part);
+	check_numbers(errors, name, labels, "seasons_listed", NULL, r->seasons_named, MIN(r->seasons_listed,
+		(guint)AXIS_RELEASE_MAX_LISTED));
+	if (r->seasons_listed > AXIS_RELEASE_MAX_LISTED)
+		mismatch(errors, name, "seasons_listed", "at most the limit", "more");
 	check_numbers(errors, name, labels, "episodes", "episode_range", r->episodes, r->episode_count);
 	check_numbers(errors, name, labels, "absolute", NULL, r->absolute, r->absolute_count);
 	{
@@ -362,7 +367,7 @@ check_line(
 		g_string_append_printf(errors, "    read as: %s; holds %s\n", line, holds);
 	}
 	/* Every field of the structure is checked for every line. */
-	return json_object_has_member(labels, "holds") ? 29 : 28;
+	return json_object_has_member(labels, "holds") ? 31 : 30;
 }
 
 static void
@@ -1438,6 +1443,87 @@ test_states(void)
 }
 
 /*
+ * The release-parsing scenarios of a part, a range and a list of seasons, and
+ * of batches (release-parsing-closer-to-the-arrs, A1): what each name holds,
+ * in the words of tests/axis-test-release.h, with its title, season and part.
+ */
+static void
+test_season_shapes(void)
+{
+	static const struct
+	{
+		const gchar *name;
+		const gchar *title;
+		gint         year;
+		gint         season;
+		gint         part;
+		gboolean     complete;
+		const gchar *holds;
+	} cases[] = {
+		/* A part of a season. */
+		{ "The.Lantern.Keepers.S02.Part.1.1080p.WEB-DL.DD5.1.x264-GROUP", "The Lantern Keepers", 0, 2, 1, FALSE,
+		  "nothing partial_season" },
+		{ "The.Lantern.Keepers.S04.Vol.1.1080p.WEBRip.x264-GROUP", "The Lantern Keepers", 0, 4, 1, FALSE,
+		  "nothing partial_season" },
+		{ "The.Lantern.Keepers.S05.P1.1080p.BluRay.x265-GROUP", "The Lantern Keepers", 0, 5, 1, FALSE,
+		  "nothing partial_season" },
+		{ "[Group] The Lantern Keepers S02 - Vol.02 [BD 1080p]", "The Lantern Keepers", 0, 2, 2, FALSE,
+		  "nothing partial_season" },
+		/* A part's word in a film's title or an episode's title: as before. */
+		{ "Copper.Lanterns.Vol.2.2019.1080p.BluRay.x264-GROUP", "Copper Lanterns Vol 2", 2019, -1, 0, FALSE,
+		  "nothing no_episode" },
+		{ "The.Lantern.Keepers.S02E05.Part.2.1080p.WEB-DL.x264-GROUP", "The Lantern Keepers", 0, 2, 0, FALSE,
+		  "episodes 2: 5" },
+		/* Several seasons. */
+		{ "The Lantern Keepers S01 - S06 BluRay 1080p x264-GROUP", "The Lantern Keepers", 0, 1, 0, FALSE,
+		  "seasons 1-6" },
+		{ "The Lantern Keepers Season 01 - Season 06 BluRay 1080p x264-GROUP", "The Lantern Keepers", 0, 1, 0, FALSE,
+		  "seasons 1-6" },
+		{ "The Lantern Keepers S02 S03 S04 1080p BluRay x265-GROUP", "The Lantern Keepers", 0, 2, 0, FALSE,
+		  "seasons 2-4" },
+		/* Several seasons said to be complete. */
+		{ "The Lantern Keepers Complete Series S01 S05 1080p BluRay x265-GROUP", "The Lantern Keepers", 0, 1, 0, TRUE,
+		  "seasons 1-5" },
+		/* A list of seasons. */
+		{ "The Lantern Keepers S01 S02 S04 1080p BluRay-GROUP", "The Lantern Keepers", 0, 1, 0, FALSE,
+		  "nothing season_list" },
+		{ "The Lantern Keepers S01 S05 1080p BluRay-GROUP", "The Lantern Keepers", 0, 1, 0, FALSE,
+		  "nothing season_list" },
+		/* A batch said to be complete: not the complete series. */
+		{ "The.Lantern.Keepers.Ep01-12.Complete.1080p.BluRay.x264-GROUP", "The Lantern Keepers", 0, -1, 0, FALSE,
+		  "absolute 1-12" },
+		/* A batch by its word. */
+		{ "[Group] The Lantern Keepers 01 - 119 [1080p] [Batch]", "The Lantern Keepers", 0, -1, 0, FALSE,
+		  "absolute 1-119" },
+		{ NULL, NULL, 0, 0, 0, FALSE, NULL }
+	};
+	guint i;
+
+	for (i = 0; cases[i].name != NULL; i++) {
+		g_autoptr(AxisRelease) r = parse(cases[i].name);
+		g_autofree gchar *holds = axis_test_release_holds(r);
+
+		if (g_strcmp0(r->title, cases[i].title) != 0 || r->year != cases[i].year ||
+		    r->season_first != cases[i].season || r->season_part != cases[i].part ||
+		    r->complete != cases[i].complete || g_strcmp0(holds, cases[i].holds) != 0)
+			g_error("%s: title '%s' year %d season %d part %d complete %d holds '%s'", cases[i].name, r->title,
+				r->year, r->season_first, r->season_part, r->complete, holds);
+		/* Neither a part nor a list is a range. */
+		if (r->season_part > 0 || r->seasons_listed > 0)
+			g_assert_cmpint(r->season_last, ==, r->season_first);
+	}
+	{
+		g_autoptr(AxisRelease) r = parse("The Lantern Keepers S01 S02 S04 1080p BluRay-GROUP");
+
+		g_assert_cmpuint(r->seasons_listed, ==, 3);
+		g_assert_cmpint(r->seasons_named[0], ==, 1);
+		g_assert_cmpint(r->seasons_named[1], ==, 2);
+		g_assert_cmpint(r->seasons_named[2], ==, 4);
+		g_assert_cmpuint(r->unknown->len, ==, 0);
+	}
+}
+
+/*
  * add-anime-support, task 2.1: what reading a name by itself makes of the
  * anime forms no corpus line pins.  These record the reading as it was before
  * slice A2 and as it stays: A2 adds a second reading after a known title
@@ -1693,6 +1779,7 @@ main(int argc, char **argv)
 	g_test_add_func("/release/match/edges", test_match_edges);
 	g_test_add_func("/release/names", test_names);
 	g_test_add_func("/release/states", test_states);
+	g_test_add_func("/release/states/season-shapes", test_season_shapes);
 
 	return g_test_run();
 }
