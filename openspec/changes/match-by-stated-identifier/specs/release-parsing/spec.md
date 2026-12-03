@@ -24,7 +24,7 @@ A read name SHALL be matched to a known title by its cleaned title, original tit
 ### Requirement: An identifier the indexer states on a release settles its title
 When a search of a movie or a series reads a release, the identifiers its indexer states on it (IMDb, TMDb, TheTVDB) SHALL be compared with the identifiers of the same kinds of the title asked for, each as a number: an IMDb identifier with or without "tt" and leading zeros, a TMDb or TheTVDB identifier as digits. A value that is not such a number SHALL NOT be compared. Then:
 - An identifier that is the title's own, with none that differs from the title's of its kind and none that is another compared title's where the title has none of that kind, SHALL settle a name that more than one title fits when the title asked for is among them by its name alone; the release SHALL then be this title, and its reason SHALL say that the indexer's identifier decided it.
-- An identifier that differs from the title's own of the same kind SHALL make the release another title, whatever its name fits, with a reason that names both identifiers and, when it is one of the titles compared, the other title.
+- An identifier that differs from the title's own of the same kind SHALL make the release another title, whatever its name fits, with a reason that names both identifiers and, when it is one of the titles compared, the other title; except for a series, when the name fits the series asked for alone and states the series' year: the release SHALL then be this series, and its reason SHALL name both identifiers and say that its name and year are this series'.
 - A name that matches another title, or no title, SHALL stay so whatever identifier is stated, and every other rule (a sample, a password, an archive's or a program's extension, the blocklist, the quality profile) SHALL apply as to any release.
 - With no identifier stated, or only identifiers of kinds the title has none of, the release SHALL be matched by its name alone.
 
@@ -57,6 +57,10 @@ That a search asked an indexer by the title's identifier SHALL count for nothing
 #### Scenario: Two series of one name and year
 - **WHEN** a series *Harbour Lights* (2024) with the TheTVDB identifier 360002 is searched, another *Harbour Lights* (2024) is known by the TheTVDB identifier 345678, and releases of S01E02 state 360002, 345678 or none
 - **THEN** the release stating 360002 is the series and is judged for the episode it holds, the release stating 345678 is ruled out as another series that is named, and the release stating none could be more than one title
+
+#### Scenario: A series filed under an older one of its name
+- **WHEN** a series *Harbour Lights* (2024) with the TheTVDB identifier 360002 is searched, a *Harbour Lights* (1998) is known by the TheTVDB identifier 345678, and releases of S01E02 named `Harbour.Lights.2024.S01E02...`, `Harbour.Lights.S01E02...` and `Harbour.Lights.1998.S01E02...` all state 345678
+- **THEN** the release with 2024 in its name is the series, its reason names both identifiers and says that its name and year are this series', and it can be grabbed; the other two are ruled out
 
 #### Scenario: Not a number
 - **WHEN** an indexer states an identifier that is not a number of its kind

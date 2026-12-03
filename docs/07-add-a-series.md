@@ -695,8 +695,12 @@ example, "its indexer says it is this series (TheTVDB 360002), and that
 decided it". Axis then judges it as any release of the series, by the
 episodes that it holds. When the indexer states another identifier of the
 same kind, the release is another series, and its reason names both
-identifiers. An identifier never makes a release whose name reads as another
-series into yours.
+identifiers. The exception is a name that fits only your series and states
+its year, such as `Harbour.Lights.2024.S01E02`: the name decides, because
+indexers sometimes file a new series under an older series of the same
+name. Its line then ends "but its name and year are this series'". An
+identifier never makes a release whose name reads as another series into
+yours.
 
 ### Grab a release that Axis cannot match by its name
 

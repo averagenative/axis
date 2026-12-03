@@ -712,10 +712,19 @@ read_releases(Search *s)
 			 * fits, the title asked for among them by its name alone (never a
 			 * name that matches another title, or none): the name is read
 			 * first, and the identifier only breaks the tie.  Neither changes
-			 * anything else.
+			 * anything else.  A series' name that is this series alone and
+			 * states its year outweighs another one's identifier: indexers
+			 * file a new series under an older one of its name.
 			 */
 			stated = axis_acquire_stated(release, titles, s->titles->len, noun(s->self), &ids_text);
-			if (stated == AXIS_ACQUIRE_STATED_OTHER && (c->match == AXIS_RELEASE_MATCH_AMBIGUOUS ||
+			if (stated == AXIS_ACQUIRE_STATED_OTHER && c->match == AXIS_RELEASE_MATCH_YES && c->matched == 0 &&
+			    titles[0]->kind == AXIS_META_KIND_SERIES && c->parsed != NULL && c->parsed->year > 0 &&
+			    c->parsed->year == titles[0]->year) {
+				g_autofree gchar *read = c->match_text;
+
+				c->match_text = g_strdup_printf("%s; %s, but its name and year are this series'", read != NULL ?
+					read : "it matches this series", ids_text);
+			} else if (stated == AXIS_ACQUIRE_STATED_OTHER && (c->match == AXIS_RELEASE_MATCH_AMBIGUOUS ||
 			    (c->match == AXIS_RELEASE_MATCH_YES && c->matched == 0))) {
 				c->match = AXIS_RELEASE_MATCH_NONE;
 				c->matched = -1;

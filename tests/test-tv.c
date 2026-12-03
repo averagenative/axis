@@ -2621,6 +2621,48 @@ test_same_name_identifier(Fixture *fx, gconstpointer data)
 	assert_contains(text, "another series: it matches 'Harbour Lights' (1998)");
 }
 
+#define LIGHTS_YEAR "Harbour.Lights.2024.S01E02.1080p.WEB-DL.DDP5.1.H.264-YEAR"
+
+/*
+ * match-by-stated-identifier, scenario "A series filed under an older one of
+ * its name".  An indexer that files this series under an older one of its
+ * name (the 1998 series' TheTVDB identifier on every release): a name that
+ * fits this series alone and states its year is still this series, and
+ * says why; one without the year, or with the other's, is still ruled out.
+ */
+static void
+test_same_name_year_outweighs_identifier(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = {
+		{ LIGHTS_YEAR, 1500000000 },
+		{ LIGHTS_NOYEAR, 900000000 },
+		{ LIGHTS_OLD, 1500000000 }
+	};
+	static const gint64 tvdb[] = { 345678, 345678, 345678 };
+	g_autofree gchar *text = NULL;
+	gint64 series;
+	AxisAcquireSearchReport report;
+
+	G_STATIC_ASSERT(G_N_ELEMENTS(tvdb) == G_N_ELEMENTS(rels));
+	set_route(fx, "/search/series", "{\"results\":[{\"id\":\"202\",\"kind\":\"series\",\"title\":\"Harbour Lights\","
+		"\"year\":2024,\"ids\":{\"tvdb\":\"360002\"}},{\"id\":\"203\",\"kind\":\"series\",\"title\":\"Harbour Lights\","
+		"\"year\":1998,\"ids\":{\"tvdb\":\"345678\"}}]}");
+	series = add_series(fx);
+	set_releases_ids(fx, NULL, rels, tvdb, G_N_ELEMENTS(rels));
+	report = search(fx, series, AXIS_TV_SCOPE_EPISODE, episode_id(fx, series, 1, 2));
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	assert_qf(fx, LIGHTS_YEAR, "SELECT release_name FROM series_grab");
+	assert_qf(fx, "match|true", "SELECT match || '|' || accepted FROM series_candidate WHERE name = '" LIGHTS_YEAR "'");
+	text = q(fx, "SELECT match_text FROM series_candidate WHERE name = '" LIGHTS_YEAR "'");
+	assert_contains(text, "its indexer says it is TheTVDB 345678, which is 'Harbour Lights' (1998), another series "
+		"than this one (TheTVDB 360002), but its name and year are this series'");
+	g_clear_pointer(&text, g_free);
+	assert_qf(fx, "none", "SELECT match FROM series_candidate WHERE name = '" LIGHTS_NOYEAR "'");
+	assert_reason(fx, LIGHTS_NOYEAR, "no_match");
+	assert_qf(fx, "none", "SELECT match FROM series_candidate WHERE name = '" LIGHTS_OLD "'");
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+}
+
 /* ── 6.6 The air date and its delay ─────────────────────────────── */
 
 static void
@@ -8105,6 +8147,7 @@ main(int argc, char **argv)
 	ADD("/tv/mismatch", test_mismatch);
 	ADD("/tv/same-name", test_same_name);
 	ADD("/tv/same-name-identifier", test_same_name_identifier);
+	ADD("/tv/same-name-year-outweighs-identifier", test_same_name_year_outweighs_identifier);
 	ADD("/tv/air-delay", test_air_delay);
 	ADD("/tv/wait/episode", test_wait_episode);
 	ADD("/tv/wait/repaced", test_wait_repaced);

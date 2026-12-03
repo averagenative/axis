@@ -12,6 +12,7 @@ The identifier breaks a tie and nothing more:
 |---|---|---|
 | more than one title, the title asked for among them | one of the title's own, and none that differs | this title; the reason is the matcher's, then "its indexer says it is this movie (IMDb tt0900001), and that decided it" |
 | this title, or more than one title | one that differs from the title's own of that kind | another title: "its indexer says it is TMDb 7012, which is 'The Tin Meridian' (2026), another movie than this one (TMDb 7011)" |
+| a series alone, with the series' year in the name | one that differs from the series' own of that kind | this series: the reason is the matcher's, then "its indexer says it is TheTVDB 345678, which is 'Harbour Lights' (1998), another series than this one (TheTVDB 360002), but its name and year are this series'" |
 | another title | anything | another title, as before |
 | no title | anything | no title, as before; the module's `unmatched()` (an anime series' bare number) is not asked when the identifier is another title's |
 | anything | nothing, or only kinds the title has none of | as before |
@@ -35,7 +36,7 @@ A search asks an indexer by the title's identifier where the indexer says it can
 
 ## Series
 
-A series is compared by the identifiers its record holds: TheTVDB's and IMDb's from TMDb's external identifiers, TMDb's as its own. Newznab indexers state `tvdbid` on TV results, and an `imdb` attribute that Sonarr reads as the series' identifier; the rule reads them the same way. An indexer may state an episode's IMDb identifier instead, so for a series an IMDb identifier that differs rules nothing out (decided by the main session after the first version, which ruled such releases out and would have cost every release of that indexer); the series' own IMDb identifier still decides an ambiguous name, and a TheTVDB or TMDb identifier that differs still rules a release out.
+A series is compared by the identifiers its record holds: TheTVDB's and IMDb's from TMDb's external identifiers, TMDb's as its own. Newznab indexers state `tvdbid` on TV results, and an `imdb` attribute that Sonarr reads as the series' identifier; the rule reads them the same way. An indexer may state an episode's IMDb identifier instead, so for a series an IMDb identifier that differs rules nothing out (decided by the main session after the first version, which ruled such releases out and would have cost every release of that indexer); the series' own IMDb identifier still decides an ambiguous name, and a TheTVDB or TMDb identifier that differs still rules a release out, except on a name that fits the series alone and states its year. An indexer may file a new series under an older one of its name (a check of anime searches against a real indexer found a new series' releases stated with the older series' TheTVDB identifier), so such a name decides (asked for by the main session after that check); a series of that name and year that Axis does not know is then taken by its name.
 
 TMDb numbers films and series apart. A search compares a release with titles of its own kind, so a film's TMDb identifier is compared with films' and a series' with series'. An indexer that stated a series' TMDb number on a release that a film search found could be taken for the film's own only when the name also fits the film.
 
