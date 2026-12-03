@@ -315,7 +315,9 @@ axis_web_quality_try_form(
 	BROWSER_ADD(form, row);
 	BROWSER_ADD(form, axis_web_storage_text("help", "The name is read here and decided with the profile: nothing is "
 		"searched, sent or downloaded. Without a runtime only the profile's limit for any release is checked; "
-		"without a size, no size at all."));
+		"without a size, no size at all. A name that states several episodes may be that limit once for each, as "
+		"on a series' search; a whole season is checked as one release here, since only a series' data says how "
+		"many episodes it holds."));
 	return HTMX_NODE(form);
 }
 

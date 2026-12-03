@@ -609,9 +609,10 @@ axis_acquire_disk_set(
  * which an administrator may override by grabbing it), @reject_phrase (the
  * summary's words for either), @data (what the release holds, for
  * claim_check(), claimed() and candidates_stored()) and, with decide_each,
- * @disk, @runtime_minutes, @noun and @wait_since_us (what the release is
- * decided against: the start of the wait of what it would fill, 0 for no
- * wait).  The rest is the shared code's.
+ * @disk, @runtime_minutes, @units, @noun and @wait_since_us (what the
+ * release is decided against: @units the episodes it holds, for the
+ * profile's limit for any release, 0 or 1 for one; the start of the wait of
+ * what it would fill, 0 for no wait).  The rest is the shared code's.
  */
 typedef struct
 {
@@ -639,6 +640,7 @@ typedef struct
 	GDestroyNotify            data_free;
 	const AxisQualityOnDisk  *disk;		/* decide_each: (nullable) borrowed */
 	gint                      runtime_minutes;	/* decide_each: 0 not known */
+	guint                     units;		/* decide_each: the episodes it holds; 0, 1: one */
 	const gchar              *noun;		/* decide_each: (nullable) static */
 	AxisQualityVerdict       *own_verdict;	/* decide_each: the shared code's */
 	gint64                    wait_since_us;	/* decide_each: 0 no wait */

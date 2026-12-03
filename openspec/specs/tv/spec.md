@@ -32,6 +32,14 @@ A monitored episode SHALL be searched for after it airs, and on a paced schedule
 - **WHEN** a finished season is wholly wanted and an acceptable pack exists
 - **THEN** the pack is grabbed rather than each episode
 
+#### Scenario: A pack and the profile's largest release
+- **WHEN** a finished season of four episodes is wholly wanted, its quality profile's largest release is 24 GiB, no runtime is known, and a pack of the season is 30 GiB
+- **THEN** the pack is acceptable by its size and is grabbed, and no episode of the season is searched for by itself
+
+#### Scenario: A pack above the largest release for each episode
+- **WHEN** the same season's only pack is 100 GiB
+- **THEN** it is rejected as above the profile's limit of 24 GiB an episode, 96 GiB for its four episodes, and each wanted episode of the season is searched for by itself
+
 ### Requirement: A release is matched to the episodes it holds, never by guessing
 A release SHALL be grabbed only for episodes of the series that its name states and that exist in the series' data. A release whose numbers do not exist for the series SHALL be rejected with that reason. A release that states only an absolute number SHALL be rejected with that reason, unless the series is of the kind anime and its absolute numbers are usable, in which case it SHALL be matched through them and through nothing else.
 

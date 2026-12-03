@@ -261,6 +261,7 @@ decide_try(
 	AxisQualityContext ctx;
 	AxisQualityTitle title;
 	AxisQualityCandidate candidate;
+	AxisReleaseStates states;
 
 	work->release = axis_release_parse(work->name);
 	memset(&ctx, 0, sizeof(ctx));
@@ -268,6 +269,13 @@ decide_try(
 	memset(&candidate, 0, sizeof(candidate));
 	title.noun = axis_release_is_episode(work->release) ? "episode" : "movie";
 	title.runtime_minutes = work->runtime;
+	/* A name that states its episodes ("S01E01-E03") has the profile's limit
+	 * for any release once for each, as on a search.  How many episodes a
+	 * whole season holds is the series' data's, which no name tried here
+	 * has: it is checked as one release, and the decision says so. */
+	axis_release_states(work->release, &states);
+	if (states.kind == AXIS_RELEASE_HOLDS_EPISODES && states.n_episodes > 1)
+		title.units = states.n_episodes;
 	ctx.profile = &work->stored->profile;
 	ctx.title = &title;
 	ctx.now_us = g_get_real_time();
@@ -290,6 +298,11 @@ decide_try(
 	candidate.protocol = AXIS_DOWNLOAD_USENET;
 	candidate.seeders = -1;
 	work->verdict = axis_quality_decide_one(&ctx, &candidate);
+	if ((states.kind == AXIS_RELEASE_HOLDS_SEASONS || states.kind == AXIS_RELEASE_HOLDS_COMPLETE) &&
+	    work->stored->profile.max_size_mb > 0 && candidate.size_bytes >= 0)
+		g_ptr_array_add(work->verdict->notes, g_strdup("It holds whole seasons, whose number of episodes only the "
+			"series' data gives, and no series is matched here: this profile's limit for any release was checked "
+			"once, as for one episode. A series' search allows that limit once for each episode a release holds."));
 }
 
 static void
@@ -461,7 +474,9 @@ sizes_card(const AxisQualityProfile *p)
 	BROWSER_ADD(card, table);
 	BROWSER_ADD(card, axis_web_storage_text("help", "Sizes are mebibytes (MiB) per minute of the movie's or "
 		"episode's runtime, as its details give it; without a runtime only the profile's limit for any release "
-		"applies. A release of unknown quality has only that limit too."));
+		"applies. A release of unknown quality has only that limit too. A release of several episodes, such as a "
+		"season pack, is measured against the runtime of all of them, and may be the limit for any release once "
+		"for each episode it holds."));
 	return card;
 }
 

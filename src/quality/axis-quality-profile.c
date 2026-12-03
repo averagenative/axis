@@ -1151,7 +1151,8 @@ axis_quality_profile_describe(const AxisQualityProfile *profile)
 	if (profile->max_size_mb > 0) {
 		g_autofree gchar *size = axis_quality_format_size(profile->max_size_mb * 1048576);
 
-		fact(facts, "Largest release", g_strdup_printf("%s, whatever its runtime", size));
+		fact(facts, "Largest release", g_strdup_printf("%s, whatever its runtime; a release of several episodes, such "
+			"as a season pack, %s for each episode it holds", size, size));
 	} else {
 		fact(facts, "Largest release", g_strdup("no limit beyond the sizes per minute"));
 	}

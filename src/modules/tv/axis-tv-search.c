@@ -870,8 +870,15 @@ judge(
 				c->rejected && c->reject_text != NULL ? " " : "", holes));
 	}
 	/* Decided against the worst file of what it would replace; against
-	 * nothing when it fills an episode that has none. */
+	 * nothing when it fills an episode that has none.  Its size against the
+	 * runtime of every episode it holds, and against the profile's limit for
+	 * any release once for each of them: a pack is not refused for a size
+	 * its episodes one by one would be taken at.  What it holds is the
+	 * series' data's count (a pack: every episode the data has in the
+	 * seasons it names; a complete series: in every season but the
+	 * specials), never its files', which no search knows. */
 	c->runtime_minutes = runtime;
+	c->units = holds.indices->len;
 	c->noun = holds.pack ? "season" : batch ? "batch" : "episode";
 	if (!hole && worst != NULL) {
 		Disk *disk = g_new0(Disk, 1);

@@ -951,6 +951,16 @@ season first, and then episode by episode. The setting **Search for a
 whole season when this share of it is wanted, in percent** sets the share
 (50 percent by default).
 
+A quality profile judges the size of a pack by the episodes it holds. The
+sizes per minute count the runtime of every episode in the pack, and
+**Largest release** applies once for each episode. For example, under
+**Balanced 1080p**, whose **Largest release** is 24 GiB, a pack of a season
+with 10 episodes can be up to 240 GiB. A single episode can be up to 24 GiB,
+as before. The number of episodes comes from the series' episode list, not
+from the files in the pack. When a pack is too large, its reason gives both
+limits, for example "100 GiB is above this profile's limit for any release
+of 24 GiB an episode: 96 GiB for the 4 episodes it holds".
+
 On the release lists, the **Episodes** column says whether a release is an
 episode or a season. A release that is numbered for an episode the
 provider does not list is never grabbed or imported for a guessed episode.
@@ -1058,3 +1068,5 @@ happened to every series.
 - The waits of a quality profile for an episode, and its search on the day a
   wait ends, have run in the tests only, with a made-up series and release
   names.
+- **Largest release** once for each episode of a pack or a double episode
+  has run in the tests only, with a made-up series, release names and sizes.
