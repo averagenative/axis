@@ -310,6 +310,12 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
 FUZZ_HEADERS     = $(shell find $(SRCDIR) -name '*.h' | sort) $(TESTDIR)/axis-test-meta-fixture-parse.h \
                    $(sort $(wildcard $(PORTAL_DIR)/*.h)) $(sort $(wildcard $(PLUGIN_DIR)/*.c)) \
                    $(TESTDIR)/fuzz/fuzz-plugin-host.h
+# Each of those parsers is compiled once, under build/fuzz/obj, and the same
+# object is linked into every target.  (Compiled into each target instead,
+# every parser was compiled once per target: 11 to 28 minutes on a GitHub
+# runner, a third of `make check` there and most of `make fuzz`.)
+FUZZ_OBJDIR      := $(FUZZ_OUTDIR)/obj
+FUZZ_LIB_OBJECTS := $(patsubst %.c,$(FUZZ_OBJDIR)/%.o,$(FUZZ_LIB_SOURCES))
 
 # Developer tools: tests/tools/*.c, one program each, built with the tests
 # (so they always compile) but neither run by them nor installed.
@@ -779,9 +785,10 @@ fuzz-build: $(FUZZ_BINS)
 
 # `make -jN check fuzz` in one command: check compiles the fuzz targets
 # itself, in a make of its own, so the two would write the same files at
-# once.  The fuzz targets wait for check then.
+# once.  The fuzz targets, and the objects they are linked with, wait for
+# check then.
 ifneq ($(filter check,$(MAKECMDGOALS)),)
-$(FUZZ_BINS): | check
+$(FUZZ_BINS) $(FUZZ_LIB_OBJECTS): | check
 endif
 
 # Each target runs for FUZZ_SECONDS, FUZZ_JOBS of them at a time
