@@ -6,6 +6,12 @@
 #   make check           build and run all tests under ASAN + UBSAN, check
 #                        that the tree holds made-up values only, and
 #                        compile the fuzz targets when clang is installed
+#   make check TEST_SHARD=2/4
+#                        only the test programs of shard 2 of 4, under ASAN +
+#                        UBSAN (the checks on GitHub run each shard on a
+#                        machine of its own)
+#   make check-without-tests
+#                        everything make check does except the test programs
 #   make test            build and run all tests with the current flags
 #   make test-build      build them, and run nothing
 #   make check-made-up  only the made-up values check (python3, no network;
@@ -86,6 +92,11 @@
 # directory (nine, then one and a half with FUZZ_SECONDS=20), and six when
 # the fuzz targets are compiled already.  The longest test program sets
 # the time of the tests: the list of the ten slowest says which.
+#
+# On more than one machine: TEST_SHARD=K/N (above) splits the test programs
+# into N shards of about the same time, and `make check-without-tests` is
+# the rest of the gate.  `make check-shards` checks that the shards
+# together run every program once.
 
 include config.mk
 
@@ -635,15 +646,41 @@ $(SANDBOX_TRY): $(TESTDIR)/helpers/axis-sandbox-try.c
 
 $(OUTDIR)/tests/test-sandbox: | $(SANDBOX_TRY)
 
-# Everything `make test` runs, built and not run.
+# Everything `make test` runs, built and not run.  $(call TEST_BUILT,PROGRAMS)
+# is the same with those test programs only.
+TEST_BUILT = $(AXISD) $(AXIS_WORKER) $(AXIS_PORTAL) $(PLUGIN_BINS) $(EXAMPLE_PLUGINS) $(TEST_PLUGINS) $(1) $(TOOL_BINS) $(SANDBOX_TRY)
 .PHONY: test-build
-test-build: $(AXISD) $(AXIS_WORKER) $(AXIS_PORTAL) $(PLUGIN_BINS) $(EXAMPLE_PLUGINS) $(TEST_PLUGINS) $(TEST_BINS) $(TOOL_BINS) $(SANDBOX_TRY)
+test-build: $(call TEST_BUILT,$(TEST_BINS))
+
+# The test programs in shards, for the checks on GitHub, where each shard
+# runs on a machine of its own: TEST_SHARD=K/N builds the test programs of
+# shard K of N alone (with the rest of what they all need), and runs them,
+# the longest first.  tests/shard.sh makes the split from
+# how long each program took there (tests/test-times.txt), so that the
+# shards take about the same time.  Every program is in exactly one shard,
+# and a new program joins one by itself; `make check-shards` checks both.
+# Without TEST_SHARD, every program is built and run, in the order of their
+# names.
+#   make check TEST_SHARD=2/4
+TEST_TIMES := $(TESTDIR)/test-times.txt
+TEST_SHARD ?=
+ifeq ($(TEST_SHARD),)
+    TEST_RUN_BINS := $(TEST_BINS)
+else
+    ifneq ($(findstring ',$(TEST_SHARD)),)
+        $(error TEST_SHARD must be K/N, two whole numbers with 1 <= K <= N, such as 2/4)
+    endif
+    TEST_RUN_BINS := $(shell sh $(TESTDIR)/shard.sh '$(TEST_SHARD)' $(TEST_TIMES) $(TEST_BINS) || echo TEST_SHARD-is-wrong)
+    ifneq ($(filter TEST_SHARD-is-wrong,$(TEST_RUN_BINS)),)
+        $(error TEST_SHARD must be K/N, two whole numbers with 1 <= K <= N, such as 2/4)
+    endif
+endif
 
 # Test programs that run alone, one at a time, after all the others: a
 # program belongs here only when it cannot be made to hold on a machine
 # busy with the others.  One per line, by name (test-...), with the reason.
 TEST_SERIAL :=
-TEST_SERIAL_BINS := $(filter $(addprefix $(OUTDIR)/tests/,$(TEST_SERIAL)),$(TEST_BINS))
+TEST_SERIAL_BINS := $(filter $(addprefix $(OUTDIR)/tests/,$(TEST_SERIAL)),$(TEST_RUN_BINS))
 TEST_LOGDIR      := $(OUTDIR)/test-logs
 
 # Run every test binary against one throwaway PostgreSQL, TEST_JOBS at a
@@ -658,20 +695,26 @@ TEST_LOGDIR      := $(OUTDIR)/test-logs
 # First, that axis-worker links nothing of the database, the job queue or
 # the web (tests/check-worker-link.sh), and axis-portal nothing of the
 # database or of the daemon's own code (tests/check-portal-link.sh).
+# With TEST_SHARD=K/N, the programs of that shard only (see above).
 .PHONY: test
+ifeq ($(TEST_SHARD),)
 test: test-build
+else
+test: $(call TEST_BUILT,$(TEST_RUN_BINS))
+endif
+test:
 	$(Q)sh $(TESTDIR)/check-worker-link.sh $(AXIS_WORKER)
 	$(Q)sh $(TESTDIR)/check-portal-link.sh $(AXIS_PORTAL)
 ifeq ($(TEST_JOBS),1)
 	$(Q)AXIS_TEST_HWENC= $(TESTDIR)/with-postgres.sh sh -c \
 		'for t in "$$@"; do echo "  TEST    $$t"; "$$t" || exit 1; done' \
-		axis-tests $(TEST_BINS)
+		axis-tests $(TEST_RUN_BINS)
 else
 	$(Q)AXIS_TEST_HWENC= $(TESTDIR)/with-postgres.sh sh $(TESTDIR)/run-parallel.sh \
 		$(TEST_JOBS) $(TEST_LOGDIR) TEST \
-		$(filter-out $(TEST_SERIAL_BINS),$(TEST_BINS)) --serial $(TEST_SERIAL_BINS)
+		$(filter-out $(TEST_SERIAL_BINS),$(TEST_RUN_BINS)) --serial $(TEST_SERIAL_BINS)
 endif
-	@echo "All tests passed."
+	@echo "$(if $(TEST_SHARD),All tests of shard $(TEST_SHARD) passed ($(words $(TEST_RUN_BINS)) of the $(words $(TEST_BINS)) programs).,All tests passed.)"
 
 # The scale tests: the Library pages' queries on a generated index of
 # millions of rows (AXIS_SCALE_ROWS, default 2000000), with their plans and
@@ -769,11 +812,39 @@ check-examples-prefix:
 	$(ECHO) "  CHECK   the examples check's prefix"
 	$(Q)bash $(TESTDIR)/check-examples-prefix.sh
 
+# That the shards of `make test TEST_SHARD=K/N` together run every test
+# program exactly once, for every N from 1 to 8 (tests/shard.sh).  No build
+# needed.
+.PHONY: check-shards
+check-shards:
+	$(ECHO) "  CHECK   the test shards"
+	$(Q)for n in 1 2 3 4 5 6 7 8; do \
+		sh $(TESTDIR)/shard.sh --check $$n $(TEST_TIMES) $(TEST_BINS) || exit 1; \
+	done
+
+# What `make check` runs before the test programs.
+CHECK_FIRST := check-made-up check-portal-review check-examples-prefix check-shards
+
 # The gate: everything, under both sanitizers.  The fuzz targets are only
 # compiled here; `make fuzz` runs them.
+# With TEST_SHARD=K/N, the test programs of that shard and nothing else; the
+# rest is `make check-without-tests`.  The checks on GitHub run each shard
+# and the rest on a machine of its own, and together they are `make check`.
 .PHONY: check
-check: check-made-up check-portal-review check-examples-prefix
+check: $(if $(TEST_SHARD),,$(CHECK_FIRST))
 	$(Q)AXIS_REQUIRE_COMPILER=1 $(MAKE) --no-print-directory DEBUG=1 ASAN=1 UBSAN=1 test
+ifeq ($(TEST_SHARD),)
+	$(Q)if command -v $(FUZZ_CC) >/dev/null 2>&1; then \
+		$(MAKE) --no-print-directory fuzz-build; \
+	else \
+		echo "  SKIP    fuzz targets: $(FUZZ_CC) is not installed"; \
+	fi
+endif
+
+# Everything `make check` does except building and running the test
+# programs: the checks that need no build, and the fuzz targets' compile.
+.PHONY: check-without-tests
+check-without-tests: $(CHECK_FIRST)
 	$(Q)if command -v $(FUZZ_CC) >/dev/null 2>&1; then \
 		$(MAKE) --no-print-directory fuzz-build; \
 	else \
@@ -786,9 +857,10 @@ fuzz-build: $(FUZZ_BINS)
 # `make -jN check fuzz` in one command: check compiles the fuzz targets
 # itself, in a make of its own, so the two would write the same files at
 # once.  The fuzz targets, and the objects they are linked with, wait for
-# check then.
-ifneq ($(filter check,$(MAKECMDGOALS)),)
-$(FUZZ_BINS) $(FUZZ_LIB_OBJECTS): | check
+# check then (or for check-without-tests, which compiles them the same way).
+FUZZ_AFTER := $(filter check check-without-tests,$(MAKECMDGOALS))
+ifneq ($(FUZZ_AFTER),)
+$(FUZZ_BINS) $(FUZZ_LIB_OBJECTS): | $(FUZZ_AFTER)
 endif
 
 # Each target runs for FUZZ_SECONDS, FUZZ_JOBS of them at a time

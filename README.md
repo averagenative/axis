@@ -245,13 +245,26 @@ check-hwenc` runs the hardware encoder tests when you ask for them.
 ### The checks on GitHub
 
 Every push to `main` and every pull request to `main` runs the same four
-gates on GitHub, each in a job of its own, by the workflow
+gates on GitHub, each in a job named after it, by the workflow
 [`.github/workflows/checks.yml`](.github/workflows/checks.yml). The badge at
 the top of this page shows the result for the newest commit on `main`. A
-commit whose run has four green jobs is ready to deploy.
+commit whose four gates are green is ready to deploy.
+
+On GitHub, `make check` runs on five machines at once. Four jobs, **check
+1/4** to **check 4/4**, each run a quarter of the test programs, and one,
+**check, all but the tests**, runs the rest. The job **make check** passes
+only when all five have passed. To run one quarter on your own machine, give
+the same command as its job, for example:
+
+```sh
+make -j16 check TEST_SHARD=3/4
+```
+
+The Makefile makes the quarters from how long each program took on GitHub
+(`tests/test-times.txt`), and a new test program joins one by itself.
 
 Changes reach `main` through a pull request, and a pull request can be
-merged only when all four jobs have passed. A pull request from a fork is
+merged only when all four gates have passed. A pull request from a fork is
 code that nobody has read yet, so its run waits until a maintainer approves
 it. The run takes a while; to find a failure sooner, run the same four
 commands yourself first:
