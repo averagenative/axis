@@ -186,7 +186,9 @@ lists the notices. `state` is the notice's level: `not-working`,
 ### `attention.ended`
 
 A notice is gone, and has stayed gone for five minutes. `state` is `ended`,
-`old_state` the level it had, and `text` the sentence it was last seen with.
+`old_state` the level it had, and `text` the sentence Axis last recorded for
+it. Axis records the sentences when what needs attention changes, not at
+every reading, so a disk's "offline for 11 minutes" can stay so.
 
 Fields: `notice`, `subject`, `text`, `link`, `count`, `since`, `state`, `old_state`
 
