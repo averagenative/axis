@@ -1,0 +1,225 @@
+# Design
+
+## Decided by the owner
+
+On 2026-12-03 the owner decided that notices outside Axis are in 1.0, on the plugin route: they need plugins on and the Webhook notifier switched on, and there is no sender built into Axis. E-mail is left out. Notices chosen by each user, requesters included, are Later.
+
+## Where a notice is noticed
+
+The bell's notices are not read when a page is loaded. The daemon reads them itself, in the background, from `axis_web_attention_start()` in `src/axisd/main.c` on: once a minute whatever happened, and within 10 seconds of anything that can change them (a job ended, a disk's state changed, a person posted a form). A reading runs every source of a switched-on module on a worker thread, and `reading_done()` merges what they gave into the board on the main loop. A page view draws from the board and runs no statement. So a notice is noticed with nobody looking already, and nothing new is needed for that. Telling the outside rides on the same readings.
+
+## How the events are written
+
+Two ways exist to write an event. The triggers of `0101_plugins.sql` call `plugin_emit()` in the transaction of the change they tell of. And `axis_plugin_note()` (`src/plugin/axis-plugin-deliver.c`) queues an event in memory, which the delivery thread writes with `plugin_emit()` later; `system.started`, `system.stopping` and `system.login-failed` use it, and one that is queued when Axis is killed is lost.
+
+A notice is not a row, so no trigger can see it. A note in memory would be lost on a kill, and could not be tied to a record of what was told. So the events are written by one SQL function, `attention_tell()`, in a new migration. It compares the board with a table of what was told (`attention_told`), changes the table, and calls `plugin_emit()` for each notice raised or ended, in one statement and so in one transaction: the record and the event are both there, or neither is.
+
+- **Who runs it.** `reading_done()` builds the payload after it has merged the board: every item on the board (kind, subject, level, number, since, sentence, path), what the sources said they could not know yet (`axis_attention_not_known()`), and whether the reading was whole. The next reading's thread runs the statement first, before its sources, as it deletes the rows of ended dismissals today. A payload that waits marks the board stale, so that the next reading is within 10 seconds.
+- **When it runs.** When the board's signature (`board_signature()`: kinds, subjects, levels, numbers and "newest") changed since the last statement that worked; when the last one left notices waiting to be told ended; at the first reading after a start; and after one that failed. A board that does not change costs no statement.
+- **The outbox.** `plugin_emit()` writes the event and one delivery for each plugin that listens, as for every other event: at least once, with the same id at each delivery. The entity is `attention:<kind>/<subject>`, so that the events of one notice reach a plugin in order. While no plugin listens, no event is written, and the record is kept all the same.
+- **A stop.** A reading that a stop calls off may not run its statement. The table is the truth, and the first reading after the next start compares with it again.
+
+## What is remembered
+
+`attention_told` has one row for each notice that was told raised and not yet told ended:
+
+| Column | What it holds |
+| --- | --- |
+| `kind`, `subject` | the notice, as the bell knows it; the primary key |
+| `severity` | the level it was last told with, 1 to 3 |
+| `count` | its number when it was last seen |
+| `text` | its sentence when it was last seen, at most 1,000 characters |
+| `link` | the path of its page, at most 300 characters |
+| `since` | when it began (seconds since 1970), or none |
+| `told_at` | when it was last told raised |
+| `gone_since` | when a whole reading first found it gone; none while it is on the board |
+
+`attention_dismissal` holds no sentence, no name and no path, on purpose. This table holds the sentence because "ended" must say what ended, also after a restart, when the board has nothing of the notice. The sentence names a disk, a client or a title, as the plugins' events already do for 24 hours. The row goes when its end is told. The attention specification's "Axis SHALL NOT store notices" is changed to say so.
+
+## When "raised" is told
+
+- A notice on the board with no row is told `attention.raised`, and its row is written.
+- A notice whose level rises is told `attention.raised` again, with the level it had in `old_state`.
+- A level that drops, a number that changes, a later "newest" and a new sentence change the row and tell nothing. "3 imports are blocked" that becomes 4 is told by the plugins' own `import.needs-review`; telling each count again would repeat it.
+
+## When "ended" is told
+
+- **Only a whole reading** says that a notice is gone, as for dismissals: every source was read, and what was dismissed was loaded. A source that could not be read says nothing of its notices.
+- **What a source cannot know yet** (`axis_attention_not_known()`: a disk not checked since the start, a count that is not finished, a download whose disk is away, a silent worker before the daemon has been up for the worker's wait, a reverse proxy before ten forwarded requests) is not gone.
+- **Five quiet minutes.** The first whole reading that finds a notice gone writes `gone_since`. A notice back before five minutes clears it and tells nothing. One gone for five minutes is told `attention.ended`, and its row is deleted. So a thing that flaps tells one pair at most for each time it stays away five minutes. The sources' own waits damp it further: a disk is a notice after 10 minutes offline, a client after 30.
+- **An hour after a start.** A notice told before this start is not told ended until the daemon has served for an hour. Some waits are measured in memory and begin again with the daemon: the outbound interface (10 minutes), a media server (30 minutes and two checks), a worker. Without this, a disk that stays offline across a restart would be told ended and raised again. The waits of disks, download clients and indexers are kept in the database (`unusable_since`, `not_working_since`) and do not begin again. A notice that really ended while Axis was down is told up to an hour late.
+- **A details provider's refused key** is known in memory only. After a start it is not known until the provider answers again, which can take longer than the hour when nothing is looked up. So its source (`attention_source()` in `src/web/axis-web-meta.c`) answers "not known" for a provider that has not answered since the start. The bell then shows it again at the first refusal, as before: a dismissal of it is kept until then, and the notice's "newest" is later, so it is shown.
+- **A module switched off** has no notices, in the bell and here: they are told ended after the five minutes.
+
+## Dismissals
+
+A dismissal changes nothing of what is told. It belongs to one user and to the bell. "Raised" is told when the notice appears, before anyone could dismiss it, and "ended" tells everyone who heard the first that it is over. Telling per user is Later.
+
+## The waits, end to end
+
+A notice reaches a destination after its own wait (none, 10 minutes or 30 minutes; see "The waits" in `axis-web-attention.h` and `docs/19`), then up to a minute for the reading that finds it, up to 10 seconds for the next reading that tells it, and up to 2 seconds for the delivery thread. "Ended" comes five minutes after the notice left the bell, and up to an hour late after a start.
+
+## Telling on and off
+
+- The board tells only while plugins are on: `main.c` calls `axis_web_attention_set_telling(web, TRUE)` when it made a plugin manager (`AXIS_PLUGINS_ENABLED` is true). A start that loads no plugin (`--no-plugins`, or a fault guard that cannot be set up) tells too, and no plugin listens. With plugins off, `attention_told` is not touched.
+- It tells nothing while the daemon has lost its database lock: `on_lock_lost()` turns it off and `on_lock_regained()` on again. A standby daemon does not read the board at all.
+- A notice that stood before telling was on is told raised at the first reading after it is on. It reaches a plugin only if one listens then. A destination added while a notice stands hears only of its end.
+
+## The fields
+
+| Field | Variable | What it holds |
+| --- | --- | --- |
+| `notice` | `AXIS_NOTICE` | the notice's kind, such as `volume.offline` |
+| `subject` | `AXIS_SUBJECT` | the id of the one thing it is about, empty for a count of many |
+| `text` | `AXIS_TEXT` | the sentence, as the bell shows it |
+| `link` | `AXIS_LINK` | the page in Axis where it is dealt with, such as `/storage/3` |
+| `count` | `AXIS_COUNT` | how many things it stands for |
+| `since` | `AXIS_SINCE` | when it began, in seconds since 1970, empty when not known |
+| `state` | `AXIS_STATE` | `not-working`, `waiting-for-you` or `worth-a-look`; `ended` for `attention.ended` |
+| `old_state` | `AXIS_OLD_STATE` | the level before: empty when first raised, the level it had when it ended |
+
+`state` and `old_state` exist already. The other six are new. The Test button's made-up values are a disk named "Example disk" that has been offline for 10 minutes.
+
+## Notices about plugins
+
+Three notices are about the plugins themselves: a plugin switched on that does not run, actions held, and events given up. They are told like the others. One about the Webhook notifier reaches a destination only once the notifier runs again. A number that changes tells nothing, so events given up do not tell of themselves in a loop.
+
+## Several destinations
+
+### What the settings model can express
+
+A plugin's settings are flat: a key and a text value, of one of nine types. A secret is never shown again. A plugin's subscription is the union of all its `EVENTS` settings (`subscribe()` in `axis-plugin-manager.c`), so several such settings already work. A plugin has at most 100 settings. `AxisPluginSetting` has no size field, so a member cannot be added to it without changing the stride of the array: that would break every plugin.
+
+### Three ways
+
+1. **Fixed places in today's model.** Five destinations, each a group of ordinary settings (`url_2`, `token_2`, and so on), and the settings of today the first. No change to the plugin interface, to how settings are kept and checked, or to the Plugins pages. Secrets are ordinary `SECRET` settings, stored and hidden by the code that does it today. Nothing is migrated. The cost: at most five, and the plugin's own page shows all five groups.
+2. **A list as a setting type.** `AXIS_PLUGIN_SETTING_LIST` appended to the enum, whose `choices` name the settings of one item and whose `maximum` is the number of items; host functions appended for the number of items, a value of one, and a stable id for each. Compatible, since all of it is appended. But the list is stored as JSON in one value, so the manager's checks, `subscribe()`, `view_of()`, `set_settings()`, `clear_secret()` and the Plugins page's form must all learn lists and hide secrets inside them, and a migration moves the settings of today into the list. Several times the work of the first, in the code that had three rounds of review.
+3. **Several instances of one plugin.** Delivery, retries, "what it last answered" and the Test button would be each destination's for free. But `plugin.id` is the key of `plugin_data`, `plugin_subscription`, `plugin_run`, `plugin_hold` and the deliveries; approval, quarantine and the limits on threads and calls are per plugin; and instances share the object's static variables, so a plugin would have to opt in through a member appended to `AxisPluginInfo`. The largest change, in the most reviewed code.
+
+**Recommendation: the first, for 1.0.** It needs no change to the interface or to reviewed code, and the Notices page hides the places. The second can come later, when a plugin of someone else needs a list; the Webhook notifier would then move to it with a migration. This is the first of the open questions.
+
+### The settings
+
+| Setting | Type | Label | Notes |
+| --- | --- | --- | --- |
+| `name`, `name_2` to `name_5` | text | Destination N: Name | shown on the Notices page; empty shows "Destination N" |
+| `kind`, `kind_2` to `kind_5` | choice | Destination N: Service | `JSON`, `Discord`, `ntfy`, `Gotify`, `Matrix`; `JSON` by default |
+| `url`, `url_2` to `url_5` | secret | Destination N: Address | for Matrix, the homeserver's address; a destination is in use while it is set |
+| `room`, `room_2` to `room_5` | text | Destination N: Room | Matrix only: the room id |
+| `token`, `token_2` to `token_5` | secret | Destination N: Token | for Matrix, the access token |
+| `header`, `header_2` to `header_5` | text | Destination N: Header the token is sent in | not for Matrix |
+| `events`, `events_2` to `events_5` | events | Destination N: Events | none by default |
+| `timeout` | integer | Seconds each may take | 1 to 25, 15 by default, as today |
+| `axis_address` | text | Address of this Axis, for links | empty: no link in the message |
+
+That is 37 settings. `kind`, `url`, `token`, `header`, `events` and `timeout` are today's keys, so an installation that uses one destination keeps it, its secrets included. Only the labels change. The guide's test (`/plugin-docs/labels`) reads the labels without "Destination N: ".
+
+### Each destination's delivery
+
+`event()` goes through the destinations in order:
+
+1. It skips one that is not in use, or whose events do not name this one. A test goes to the destination named by the call's field `destination`, or to every one in use when there is none.
+2. It skips one that has the event already. What has it is kept under `tmp:settled:<event id>`, a list of destination numbers.
+3. It sends. A 2xx answer, or one that will not change (400, 401, 403, 404, 410), settles that destination, and its number is added to the list at once, before the next is tried. Another answer, or none, does not.
+4. It returns `TRUE` and removes the list when every destination that wants the event is settled. Otherwise it returns `FALSE`, and Axis tries again after 10 seconds, 40 seconds and so on. The next attempt sends only to the destinations that are not settled.
+
+So each destination gets an event at least once, and the one that took it is not sent it again by a retry. A crash between a 2xx answer and the write of the list sends it twice to that destination; for Matrix the server then keeps one, since the transaction id is the same (see "Matrix"). An event given up after six attempts keeps its list, so that "Deliver again" on the plugin's page sends only to the others. A test writes no list.
+
+The list is a value of the plugin's own store, and Axis keeps at most 10,000 values for one plugin. Lists left behind (an event given up, the plugin switched off while it worked) would fill it. So a value whose key begins with `tmp:` is removed by Axis seven days after it was last written: `plugin_data.written_at`, set by `data_set()`, and a statement of `axis_plugin_deliver_prune()`. This is a rule of the interface for every plugin, written in `docs/PLUGIN-API.md`.
+
+The cap has a fault of its own, found while reading `data_set()`: its `INSERT ... SELECT ... WHERE count < 10000 ... ON CONFLICT DO UPDATE` inserts nothing at the cap, so a value that exists cannot be changed either. It is corrected in this change: a key that exists may always be written.
+
+### What each last answered
+
+After each attempt, the plugin writes `answer:<n>`: `{"time": 1964995200, "event": "attention.raised", "test": false, "text": "The server answered 200."}`. The Notices page reads these rows of `plugin_data` for `webhook`. This is a contract between Axis's page and Axis's own plugin, written at the head of `plugins/webhook.c` and tested by the page's tests. Removing a destination deletes its answer.
+
+The reason the plugin gives Axis for each event names each destination and what it answered ("Phone: The server answered 200. Discord: The server answered 404, given up."), at most 500 characters. The plugin's own page shows it for each delivery, as today.
+
+### The message
+
+Discord, ntfy, Gotify and Matrix get one line. For the two new events it is the level and the sentence, and the link when "Address of this Axis, for links" is set: "Not working: The disk Attic has been offline for 25 minutes. https://axis.example.com/storage/3". The end is "No longer needs attention: " and the sentence. For Discord the link is added after the sentence's Markdown is escaped, so that it stays a link: it is the address an administrator set and a path of Axis. A test begins with "Test: ". Other events are as today. JSON gets the whole event, as today.
+
+### Limits and checks
+
+- The plugin's deadline for an event goes from 40 to 150 seconds: five destinations of at most 25 seconds each, and the writes between them.
+- `activate()` checks every destination in use, as it checks the one address today: an `http` or `https` address, and for Matrix a room id and a token. One that is wrong keeps the plugin from starting, with a reason that names the destination. The Notices page checks the same before it saves, so a form with a mistake is answered with the mistake and nothing is saved, and no event is lost meanwhile.
+- `axis_address` is empty, or an `http` or `https` address.
+
+### A test to one destination
+
+`axis_plugin_manager_test()` makes up a call from the event's fields. A new `axis_plugin_manager_test_to()` adds one field to it, `destination`, which is in no event's list of fields and comes only from Axis's own page. The plugin's page keeps its Test button, which sends to every destination in use.
+
+## Matrix
+
+**Everything in this section is written from memory of the Matrix client-server specification and is to verify against the specification before it is built.**
+
+- The call: `PUT <address>/_matrix/client/v3/rooms/<room id>/send/m.room.message/<transaction id>`, with the room id percent-encoded.
+- The token: `Authorization: Bearer <access token>`.
+- The body: `{"msgtype": "m.text", "body": "<the line>", "m.mentions": {}}`. An empty `m.mentions` is meant to turn off the older rules that ring everyone in the room for "@room" in a body, as Discord's `allowed_mentions` does today.
+- The transaction id: `axis-<event id>-<destination number>`, and for a test `axis-test-<time>-<destination number>`. A second `PUT` with the same transaction id from the same access token is meant to give the same event and send nothing more.
+- The answers: 200 with an `event_id`; 401 for a token that is wrong or missing (`M_UNKNOWN_TOKEN`, `M_MISSING_TOKEN`); 403 when the account is not in the room (`M_FORBIDDEN`); 429 with `retry_after_ms` (`M_LIMIT_EXCEEDED`). Axis gives up on 400, 401, 403 and 404 for that destination, and tries 429 and 5xx again on its own back-off. It does not read `retry_after_ms`.
+- The room id begins with `!`. Room version 12 may have dropped the `:server` part from new room ids, so Axis checks only the `!`, and no space or `/`. A room alias (`#name:server`) is not taken.
+- The address is the base of the client API, the one a Matrix client asks for as the homeserver. Axis does not read `.well-known`.
+- The account must have joined the room. Axis does not join or accept an invitation.
+- An encrypted room gets the message unencrypted. How clients show that is not known. The guide recommends a room without encryption.
+- How to get an access token and a room id in a common client is written in the guide from memory and marked so.
+
+No formatted body in 1.0.
+
+## `PUT`
+
+- `axis_http_session_put()` in `src/core/axis-http.c`, as `axis_http_session_post()`: a body of at most `AXIS_HTTP_MAX_REQUEST_BYTES`, no redirect of any kind followed, the address, the header and the answer in no log. Only a session of `AXIS_HTTP_PURPOSE_PLUGIN` may make one. A `POST` stays for download clients and plugins.
+- `host_http()` takes `PUT`. The header's comment says "GET", "POST" or "PUT", and that `PUT` came after the first version. Nothing in a structure changes, so the interface's version stays 1. An older Axis answers a `PUT` with 0 and "The method is not GET or POST.", so a plugin learns of it at its first request.
+- Plugin traffic is bound as before (`AXIS_OUTBOUND_TRAFFIC_PLUGIN`).
+
+## The page "Notices"
+
+`/admin/notices`, in System, General, at order 40, after Plugins (33). For administrators only (`AXIS_WEB_ROUTE_ADMIN`). It is in `src/web/axis-web-notify.c` and registered by the Plugins pages' module, so it is there whenever they are, plugins on or off. Its work runs on worker threads and is answered from the main loop, as the Plugins pages do.
+
+Its first paragraph (`axis_web_page_intro()`): "Axis can tell you when something needs you, also when you are not looking at it: on your phone through ntfy or Gotify, in a Discord channel or a Matrix room, or on a server of your own. Each place is a destination, and each destination gets the events you choose. The plugin Webhook notifier sends them."
+
+What it says first, by the state of things:
+
+| State | What the page says |
+| --- | --- |
+| Plugins off | "Plugins are off in this Axis, and notices outside Axis are sent by a plugin. To turn plugins on, set AXIS_PLUGINS_ENABLED=true where Axis runs, and start Axis again." Nothing else. |
+| Plugins not loaded in this start | "Plugins are not loaded in this start:" and the manager's reason (`--no-plugins`, or the fault guard cannot be set up). |
+| No Webhook notifier | "This Axis has no Webhook notifier. It comes with Axis's image." |
+| Off | "Webhook notifier is off. Nothing is sent until you switch it on." and a link "Open Webhook notifier" to its page, where it is approved. |
+| Its file changed | "Webhook notifier's file is not the one that was approved. Approve it again on its page." and the link. |
+| It did not start | "Webhook notifier did not start:" and its reason, which names the destination. |
+| Out of service (faulted, in quarantine, broken, missing) | "Webhook notifier is out of service:" and its state in the Plugins page's words, and the link. |
+| On | Nothing above the destinations. |
+
+In every state but the first three, the destinations are listed and can be changed: the plugin keeps its settings while it is off.
+
+- **Destinations.** A table: the name, the service, the events (their number, and the list on its own line), what it last answered and when ("The server answered 200, 3 minutes ago, a test"; "Nothing sent yet"), and **Change**, **Send a test** and **Remove**. **Add a destination** opens an empty form; at five it is replaced by "Five destinations is the most."
+- **The form.** Name; Service; Address; Room (with "Matrix only"); Token; Header the token is sent in (with "Not for Matrix"); Events, as the Plugins page draws an `EVENTS` setting, with the two events of Needs attention first. A new destination has Something needs your attention, Something no longer needs your attention, A download failed, An import needs a person and An import finished chosen. A secret is never shown: the field says "Set. Leave empty to keep it." and a box "Remove the token" clears it. The page has no script, so every field is shown, with what it is for.
+- **Remove** asks once more on a page of its own. It clears the destination's settings and secrets, and deletes its answer.
+- **Send a test** sends a made-up `attention.raised` to that destination alone, and shows what it answered on the page and in the table. It is shown only while the plugin is on.
+- **For every destination**: "Address of this Axis, for links" and "Seconds each may take".
+
+The page writes through `axis_plugin_manager_set_settings()` and `axis_plugin_manager_clear_secret()`, with the same checks as the Plugins page, and the plugin is started again with the new settings as there. Each change writes a line to the log, as the Plugins page's changes do, and no secret is in it. It is a front: the plugin's own page shows the same settings and keeps working.
+
+## Security
+
+- The destinations' addresses and tokens are secrets: never shown again, in no log, and sent only by the plugin host, which keeps them out of errors.
+- What is sent names disks, clients, indexers and titles to a service outside. The guide says so.
+- The page is for administrators, and every post carries the session's CSRF token.
+- The change adds a method to outbound requests and handles secrets, so it is reviewed by someone who did not write it before it is merged.
+
+## What is not run
+
+Nothing of this has run against the real Discord, ntfy, Gotify or Matrix, in a browser, or on a phone. The tests use a local server.
+
+## Open questions
+
+1. **How several destinations are kept.** Recommended: five fixed places in today's settings model, as above. The alternatives are a list as a new setting type, or several instances of one plugin; both change reviewed code and are several times the work.
+2. **How many destinations.** Recommended: five. Each one more is seven more settings, and a plugin may have 100.
+3. **A dismissed notice.** Recommended: told all the same, raised and ended. A dismissal is one user's view of the bell.
+4. **A level that rises, a number that grows.** Recommended: a rise is told as `attention.raised` again; a number that grows is not told.
+5. **How quiet before "ended", and how long after a start.** Recommended: five minutes, and an hour after a start for notices told before it.
+6. **What stands when a destination is added.** Recommended: not sent. **Send a test** shows that the line works, and Needs attention shows what stands.
+7. **Links in the message.** Recommended: a setting of the plugin, "Address of this Axis, for links", empty by default. A setting of Axis itself could serve other features later; nothing else needs one in 1.0.
+8. **Matrix's reach.** Recommended: a room id only, plain text, no encrypted rooms, and no `.well-known`.
+9. **The guide's page 26.** Recommended: renamed `26-get-notices-outside-axis.md`, "Get notices outside Axis", with the links to it changed.

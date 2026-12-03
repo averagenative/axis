@@ -1,0 +1,177 @@
+# Tasks: notices outside Axis
+
+The work is in seven slices. Each is built, tested with its own test programs, and committed alone; the four gates run on the change's final code before the merge. Every scenario in the spec deltas has a task for its test, named by the test's path. Where it can be done, see the test fail with its check switched off before the slice is committed.
+
+Size says who can build a slice: **simple** is a slice a cheaper agent can build from this file and `design.md`; **hard** needs one that reads the code around it closely.
+
+Order: slices 1, 2 and 3 do not depend on each other. Slice 4 needs 3. Slice 5 needs 2 and 4. Slice 6 needs 4, and shows Matrix's fields once 5 is built. Slice 7 comes last. A slice with a migration takes the next free number when it is built.
+
+## 1. The bell tells (hard)
+
+Build:
+
+- [ ] 1.1 Migration: `attention_told` (the columns of `design.md`, "What is remembered"; the kind's form and the subject's length as `attention_dismissal` has them; severity 1 to 3; the sentence at most 1,000 characters; the link at most 300 and beginning with `/`) and `attention_tell(p_items jsonb, p_unknown jsonb, p_whole boolean, p_now timestamptz, p_started timestamptz, p_quiet interval, p_settle interval) RETURNS integer`: raised for a notice with no row and for a level that rises; the row updated for every notice on the board; `gone_since` written by a whole reading for a row not on the board and not covered by `p_unknown`, and cleared for one that is; ended, and the row deleted, once `gone_since` is `p_quiet` old, and for a row told before `p_started` not before `p_started + p_settle`; `plugin_emit()` with the entity `attention:<kind>/<subject>`; returns the number of rows still gone. `data/schema-manifest.txt` written again.
+- [ ] 1.2 `src/plugin/axis-plugin-catalogue.c`: `attention.ended` and `attention.raised`, first in the sorted table, with `notice subject text link count since state old_state`; `made_up()` in `axis-plugin-deliver.c` gets the six new fields (a disk named "Example disk", offline for 10 minutes).
+- [ ] 1.3 `src/web/axis-web-attention.c` and `.h`: `reading_done()` builds the payload after the merge (every item, its sentence joined from text, name and tail; the not-known keys; whether the reading was whole); the next reading's thread runs `attention_tell()` before its sources; a waiting payload marks the board stale; it runs only when the signature changed since the last tell that worked, when the last left rows gone, at the first reading after a start, or after a failure; `p_now` is the reading's `now_us`, and `p_started` the start, both with the tuning's clock offset; `AXIS_ATTENTION_TOLD_QUIET_S` (300) and `AXIS_ATTENTION_TOLD_SETTLE_S` (3600) in the header, and `quiet_ms` and `settle_ms` in `AxisAttentionTuning`; `axis_web_attention_set_telling()`, off until it is called.
+- [ ] 1.4 `src/axisd/main.c`: telling on after `axis_web_attention_start()` when a plugin manager was made; off in `on_lock_lost()`, on again in `on_lock_regained()`.
+- [ ] 1.5 `src/web/axis-web-meta.c`: `meta.refused` answers "not known" for a provider that has not answered a request since the start; a field of `AxisMetaProviderStatus` says so if none does today.
+- [ ] 1.6 Read each source whose wait is measured in memory (the outbound interface, media servers, workers, reverse proxies): its notice must be back within the hour after a start, or it answers "not known" until it can tell. Write in `design.md` what was found and what was changed.
+
+Documentation:
+
+- [ ] 1.10 `docs/PLUGIN-EVENTS.md`: a section "Needs attention" with the two events and their fields, the six new variables, and a line under "How events are delivered": these two are written by Axis's readings of the notices, not by a change, and the first comes within about a minute and a quarter of the bell.
+- [ ] 1.11 `openspec/project.md`, "Known limits", "Needs attention": what is told and when, the five minutes, the hour after a start, that the sentence is kept while a notice lasts.
+
+Tests, `tests/test-plugin-events.c` (calls of `attention_tell()` in the table of cases):
+
+- [ ] 1.20 `/plugin-events/catalogue` reads every migration, not `0101_plugins.sql` alone, and finds the two events written.
+- [ ] 1.21 `/plugin-events/attention-raised`: a notice with no row is raised, with every field; the same call again writes nothing.
+- [ ] 1.22 `/plugin-events/attention-level`: a rise is raised with `old_state`; a drop and a number that grows write nothing.
+- [ ] 1.23 `/plugin-events/attention-ended`: a notice gone for the quiet time is ended with its last sentence, and its row is gone; one gone for less writes nothing.
+- [ ] 1.24 `/plugin-events/attention-not-whole`: a reading that was not whole, and a kind that is not known, end nothing.
+- [ ] 1.25 `/plugin-events/attention-settle`: a row told before the start is not ended before the settle time, and is after it.
+- [ ] 1.26 `/plugin-events/document`: the two events and six variables in `docs/PLUGIN-EVENTS.md`.
+
+Tests, `tests/test-web-attention.c` (the board, a plugin row that listens, the tuning's clock):
+
+- [ ] 1.30 `/web-attention/told/raised-once`: Raised once.
+- [ ] 1.31 `/web-attention/told/more-of-them`: More of them.
+- [ ] 1.32 `/web-attention/told/level-rises`: A level that rises.
+- [ ] 1.33 `/web-attention/told/ended-after-quiet`: Ended after five quiet minutes.
+- [ ] 1.34 `/web-attention/told/back-within-quiet`: Back within five minutes.
+- [ ] 1.35 `/web-attention/told/dismissed`: Dismissed.
+- [ ] 1.36 `/web-attention/told/source-cannot-be-read`: A source that cannot be read.
+- [ ] 1.37 `/web-attention/told/not-known`: Not known yet.
+- [ ] 1.38 `/web-attention/told/nobody-listens`: Nobody listens.
+- [ ] 1.39 `/web-attention/told/not-shown`: What was told is not shown.
+- [ ] 1.40 `/web-attention/told/restart-still-offline`: Still offline after a restart (a second board on the same database).
+- [ ] 1.41 `/web-attention/told/ended-while-stopped`: Ended while Axis was stopped.
+- [ ] 1.42 `/web-attention/told/wait-begins-again`: A wait that begins again, with the outbound interface's source.
+- [ ] 1.43 `/web-attention/told/refused-key-restart`: A refused key across a restart.
+- [ ] 1.44 `/web-attention/told/plugins-off`: Plugins off (telling never turned on: no row, no event).
+- [ ] 1.45 `/web-attention/told/telling-off`: The lock lost (telling off, then on: told once). If `tests/test-daemon-lock.c` can run its daemon with plugins on, `/daemon/lock/lost-tells-nothing` there covers `main.c`; otherwise the wiring is read in the review, and the gap is written in `project.md`.
+- [ ] 1.46 `/web-attention/told/cost`: a board that does not change runs no statement of telling over ten readings.
+- [ ] 1.47 The existing `/web-attention/source/provider-refused` and the dismissal tests still pass with "not known" for the refused key.
+
+## 2. `PUT` for plugins (simple)
+
+Build:
+
+- [ ] 2.1 `src/core/axis-http.c` and `.h`: `axis_http_session_put()`, as `axis_http_session_post()`, for `AXIS_HTTP_PURPOSE_PLUGIN` only.
+- [ ] 2.2 `src/plugin/axis-plugin-host.c`: `host_http()` takes `PUT`; another method is answered "The method is not GET, POST or PUT."
+- [ ] 2.3 `src/plugin/include/axis-plugin.h`: the comment of `method`, and that `PUT` came after the first version. The interface's version stays 1.
+
+Documentation:
+
+- [ ] 2.10 `docs/PLUGIN-API.md`: `http` is a `GET`, a `POST` or a `PUT`; `PUT` was added after the first version, and an older Axis answers it with 0 and a reason.
+
+Tests:
+
+- [ ] 2.20 `/http/put/plugin` (`tests/test-http.c`): a `PUT` with its body and header reaches the server.
+- [ ] 2.21 `/http/put/not-a-plugin`: A PUT that is not a plugin's (a download client's and a media server's session; nothing is sent).
+- [ ] 2.22 `/http/put/redirect`: a `PUT` that is redirected is not followed, on the same host either.
+- [ ] 2.23 `/plugin-manager/http/put` (`tests/test-plugin-manager.c`): A PUT.
+- [ ] 2.24 `/plugin-manager/http/other-method`: Another method.
+
+## 3. Values of a plugin that expire (simple)
+
+Build:
+
+- [ ] 3.1 Migration: `plugin_data.written_at timestamptz NOT NULL DEFAULT now()` (a default that is not volatile, so the table is not written again). `data/schema-manifest.txt` written again.
+- [ ] 3.2 `src/plugin/axis-plugin-host.c`, `data_set()`: `written_at` set on every write; a key that exists may be written at the cap of 10,000, and only a new one is refused.
+- [ ] 3.3 `axis_plugin_deliver_prune()`: values under `tmp:` written more than seven days ago are deleted.
+
+Documentation:
+
+- [ ] 3.10 `docs/PLUGIN-API.md`: `data_set`, the cap, and the rule of `tmp:`.
+
+Tests:
+
+- [ ] 3.20 `/plugin-manager/data/tmp-expires`: A passing value.
+- [ ] 3.21 `/plugin-manager/data/own-kept`: A value of its own.
+- [ ] 3.22 `/plugin-manager/data/at-the-cap`: At the most it may hold. See it fail with the old statement.
+- [ ] 3.23 `tests/test-db-migrate.c`: the column on a database that holds values.
+
+## 4. Five destinations in the Webhook notifier (hard)
+
+Build:
+
+- [ ] 4.1 `plugins/webhook.c`: the 37 settings of `design.md`, "The settings", today's keys for the first destination; `event_timeout_s` 150.
+- [ ] 4.2 `event()`: each destination in turn as in "Each destination's delivery": its events, the list under `tmp:settled:<event id>` written after each destination settles, `TRUE` and the list removed when all are settled, `FALSE` otherwise; no list for a test; a test to the destination named by the field `destination`, or to every one in use.
+- [ ] 4.3 `answer:<n>` after each attempt, in the form of "What each last answered"; the reason that names each destination, at most 500 characters.
+- [ ] 4.4 The line for `attention.raised` and `attention.ended` ("Not working: ", "Waiting for you: ", "Worth a look: ", "No longer needs attention: "), with the link when `axis_address` is set.
+- [ ] 4.5 `activate()`: every destination in use and `axis_address` checked, a reason that names the destination.
+- [ ] 4.6 `src/plugin/axis-plugin-deliver.c` and `axis-plugin-manager.h`: `axis_plugin_manager_test_to()`, the Test button's call with one more field.
+- [ ] 4.7 The head of `plugins/webhook.c`: the contract with the Notices page (`answer:<n>`, the settings' keys, the field `destination`).
+
+Documentation:
+
+- [ ] 4.10 `docs/26`: the settings' new labels, enough for `/plugin-docs/labels`, which reads them without "Destination N: ". The page is rewritten in slice 7.
+
+Tests, `tests/test-plugin-builtins.c` with its local server:
+
+- [ ] 4.20 `/plugin-builtins/webhook/settings-of-before`: The settings of before (today's keys alone, as `webhook_on()` sets them).
+- [ ] 4.21 `/plugin-builtins/webhook/one-of-two-down`: One of two is down. See it fail without the list.
+- [ ] 4.22 `/plugin-builtins/webhook/will-not-change`: An answer that will not change.
+- [ ] 4.23 `/plugin-builtins/webhook/own-events`: Each its own events; and the plugin's subscription is the union of the destinations' events.
+- [ ] 4.24 `/plugin-builtins/webhook/test-to-one`: A test to one.
+- [ ] 4.25 `/plugin-builtins/webhook/wrong-destination`: A destination that cannot be used.
+- [ ] 4.26 `/plugin-builtins/webhook/notice-on-discord`: A notice on Discord, and the end's line.
+- [ ] 4.27 `/plugin-builtins/webhook/given-up-keeps-list`: an event given up keeps its list, and "Deliver again" sends only to the destinations not settled.
+- [ ] 4.28 The existing `webhook/*` tests pass unchanged.
+
+## 5. Matrix (simple)
+
+Build:
+
+- [ ] 5.1 First, read the Matrix client-server specification for each point of `design.md`, "Matrix": the call and its method, the body, `m.mentions`, the transaction id, the answers, the forms of a room id (room version 12 among them), the address. Correct `design.md` and the `plugins` delta where they are wrong, and write what was read and where.
+- [ ] 5.2 `plugins/webhook.c`: `Matrix` among the services; the address and the room id percent-encoded into the call; the token after `Bearer ` in `Authorization`; the body; the transaction id; `activate()` checks the room id and that a token is set.
+
+Tests, `tests/test-plugin-builtins.c`:
+
+- [ ] 5.20 `/plugin-builtins/webhook/matrix/request`: The request.
+- [ ] 5.21 `/plugin-builtins/webhook/matrix/again`: Tried again.
+- [ ] 5.22 `/plugin-builtins/webhook/matrix/room`: A room that is not a room id.
+- [ ] 5.23 `/plugin-builtins/webhook/matrix/mentions`: a title with `@room` in it is in the body as it is, and `m.mentions` is empty.
+
+## 6. The page "Notices" (hard)
+
+Build:
+
+- [ ] 6.1 `src/web/axis-web-notify.c` and `.h`, registered by the Plugins pages' module: `/admin/notices`, the form of a new and of an existing destination, its posts, the page that confirms a removal, the test's post and the post of the settings for every destination; all `AXIS_WEB_ROUTE_ADMIN`; the work on worker threads, as the Plugins pages do it. The navigation entry "Notices", order 40, `AXIS_NAV_SYSTEM_GENERAL`.
+- [ ] 6.2 The first paragraph, and what the page says in each state of `design.md`, "The page Notices".
+- [ ] 6.3 The table of destinations, with what each last answered from the plugin's `answer:<n>`.
+- [ ] 6.4 The form: the fields, the events with the two of Needs attention first and the five chosen for a new destination, the secrets never shown ("Set. Leave empty to keep it.", "Remove the token"), and the checks of `activate()` made before anything is saved.
+- [ ] 6.5 Remove, after a page that asks once more: the destination's settings and secrets cleared, its `answer:<n>` deleted.
+- [ ] 6.6 Send a test, through `axis_plugin_manager_test_to()`, shown only while the plugin is on.
+- [ ] 6.7 The settings for every destination: "Address of this Axis, for links", "Seconds each may take".
+- [ ] 6.8 A line in the log for each change, with no secret, as the Plugins page writes.
+
+Tests, a new `tests/test-web-notify.c` (the plugins' test fixture, a local server):
+
+- [ ] 6.20 `/web-notify/not-admin`: Not an administrator.
+- [ ] 6.21 `/web-notify/plugins-off`: Plugins off.
+- [ ] 6.22 `/web-notify/not-switched-on`: Not switched on; and `/web-notify/states`: what the page says when the file changed, when the plugin did not start, and when it is out of service.
+- [ ] 6.23 `/web-notify/add`: Add a destination, and the plugin's page shows it as destination 2.
+- [ ] 6.24 `/web-notify/mistake`: A mistake. See it fail with the check off.
+- [ ] 6.25 `/web-notify/secrets-not-shown`: Secrets are not shown.
+- [ ] 6.26 `/web-notify/test-to-one`: Send a test.
+- [ ] 6.27 `/web-notify/remove`: Remove.
+- [ ] 6.28 `/web-notify/five-at-most`: Five at most.
+- [ ] 6.29 `/web-notify/forged-form`: A forged form.
+- [ ] 6.30 `/web/nav/system/every-page` (`tests/test-web.c`): the Plugins pages' module is among the modules it registers, and General reads Settings, Modules, File naming, Plugins, Notices: Every System page in one group, and General's pages.
+
+## 7. The guide and the project record (simple)
+
+- [ ] 7.1 `docs/26-send-notifications-to-a-webhook.md` becomes `docs/26-get-notices-outside-axis.md`, "Get notices outside Axis", built around the Notices page: before you begin (plugins on, the Webhook notifier on, a VPN); add a destination, in steps ("Open **System**, then **General**, then **Notices**"); the services, Matrix among them; what you hear of (the two events, the waits, five minutes, an hour after a start, that a dismissal changes nothing); send a test; what is sent, and that names of disks and titles reach the service; when a service does not answer, destination by destination; Matrix's account, token and room, marked as written from the specification and not tried; the plugin's own page and its labels; what can go wrong; Verified. It says nothing of e-mail.
+- [ ] 7.2 The links to it: `docs/README.md`, `docs/24-use-plugins.md` (its table: Matrix too), and `tests/test-plugin-docs.c` (the list of pages and the page of `webhook`).
+- [ ] 7.3 `docs/19-see-what-needs-your-attention.md`: a section that points to page 26 for being told outside Axis, and says that a dismissal changes nothing of it.
+- [ ] 7.4 `openspec/project.md`: a row in the 1.0 table ("Notices outside Axis, through the Webhook notifier: the bell's two events, five destinations, Matrix, the Notices page", Medium, decided 2026-12-03); the note of row 13 corrected; the capabilities table's `attention` row; "Later" without "notices sent outside Axis", with notices chosen by each user (requesters included), and one line that e-mail is left out (shelved for about a year, and only if someone asks); the roadmap's "Needs attention" corrected; a section "Notices outside Axis" under "Known limits" (not run against the real services; Matrix from the specification; five at most; what stands is not sent to a new destination; a crash may send twice; the plugin's own page shows five groups of settings).
+- [ ] 7.5 A pass in the Google developer style over every page changed, plain ASCII, `make check-made-up`.
+- [ ] 7.6 `/plugin-docs/links` and `/plugin-docs/labels` pass.
+
+## 8. Review, and what is owed
+
+- [ ] 8.1 Archive `add-plugin-system` and `system-menu-groups` before this change: its deltas modify requirements they add.
+- [ ] 8.2 An independent review of the whole by someone who did not write it: `PUT` and what may make one, the destinations' secrets on the page and in logs, the page's forms and their checks, the settled lists, and what is told after a restart. Each finding fixed with a test.
+- [ ] 8.3 Owed, not run: Discord, ntfy, Gotify and a Matrix homeserver, each with a raised and an ended notice and a test; a restart with a notice standing; the Notices page in a browser at 390 and 1280 pixels; ntfy on a phone. Each guide page says what was not run.
