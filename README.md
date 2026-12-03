@@ -263,6 +263,25 @@ make -j16 check TEST_SHARD=3/4
 The Makefile makes the quarters from how long each program took on GitHub
 (`tests/test-times.txt`), and a new test program joins one by itself.
 
+A change of documents alone does not wait for the long checks. The first
+job, **decide which checks run**, compares the files that the change touches
+with `main`. When every one is a document (under `openspec/` or `docs/`, a
+`.md` file, `LICENSE` or `COPYRIGHT`), the test programs, the fuzz targets,
+the image and the examples are skipped. **check the documents** runs
+`make check-documents` for every change, and the four gates pass when it
+passes. The pages of `docs/` that test programs read,
+such as the plugin pages, and the files they link to are not on the list.
+`tests/documents-only.sh` holds the list and says why each part of it is
+safe. To see what your branch would get:
+
+```sh
+git diff --no-renames --name-only main...HEAD | sh tests/documents-only.sh
+```
+
+It prints the files that are not documents. When you push again to a pull
+request, the run of the commit before is cancelled. Runs on `main` are
+never cancelled.
+
 Changes reach `main` through a pull request, and a pull request can be
 merged only when all four gates have passed. A pull request from a fork is
 code that nobody has read yet, so its run waits until a maintainer approves

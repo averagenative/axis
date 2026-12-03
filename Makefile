@@ -16,6 +16,10 @@
 #   make test-build      build them, and run nothing
 #   make check-made-up  only the made-up values check (python3, no network;
 #                        tests/tools/check-made-up.py)
+#   make check-documents
+#                        only the checks that read the documents and build
+#                        nothing (all that the checks on GitHub run of make
+#                        check for a change of documents alone)
 #   make check-scale     the Library pages' queries on a generated index of
 #                        two million files (minutes; not part of make check)
 #   make check-jellyfin  start a real Jellyfin in a container (pinned by
@@ -822,8 +826,26 @@ check-shards:
 		sh $(TESTDIR)/shard.sh --check $$n $(TEST_TIMES) $(TEST_BINS) || exit 1; \
 	done
 
+# The two scripts that let a change of documents alone skip the heavy checks
+# on GitHub (tests/documents-only.sh, which paths are documents, and
+# tests/gate.sh, whether a gate passed), on made-up input; and that no page a
+# test program reads counts as a document (tests/check-documents-only.sh).
+# No build needed.
+.PHONY: check-documents-only
+check-documents-only:
+	$(ECHO) "  CHECK   which changes count as documents only"
+	$(Q)sh $(TESTDIR)/check-documents-only.sh
+
+# The checks that read the documents and build nothing: all that the checks
+# on GitHub run, of `make check`, for a change of documents alone.  No link or
+# style checker reads them (no part of `make check` has one), and openspec
+# validate runs on a developer's machine only.
+CHECK_DOCUMENTS := check-made-up check-portal-review check-documents-only
+.PHONY: check-documents
+check-documents: $(CHECK_DOCUMENTS)
+
 # What `make check` runs before the test programs.
-CHECK_FIRST := check-made-up check-portal-review check-examples-prefix check-shards
+CHECK_FIRST := $(CHECK_DOCUMENTS) check-examples-prefix check-shards
 
 # The gate: everything, under both sanitizers.  The fuzz targets are only
 # compiled here; `make fuzz` runs them.
