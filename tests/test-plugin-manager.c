@@ -105,6 +105,14 @@ test_shape(Fixture *fx, gconstpointer data)
 	const Shape *shape = data;
 	g_autofree gchar *text = NULL;
 
+	/* Blamed for the handlers only when no call of another plugin ran beside
+	 * its own, a given-up one that still runs included, as earlier cases of
+	 * this program leave for good: in a process of its own. */
+	if (shape->state == AXIS_PLUGIN_FAULTED && !g_test_subprocess()) {
+		g_test_trap_subprocess(NULL, 120 * G_USEC_PER_SEC, G_TEST_SUBPROCESS_INHERIT_STDERR);
+		g_test_trap_assert_passed();
+		return;
+	}
 	axis_test_plugins_put(fx, shape->name);
 	axis_test_plugins_start(fx);
 	g_assert_cmpint(axis_test_plugins_state(fx, shape->name), ==, AXIS_PLUGIN_OFF);

@@ -334,6 +334,15 @@ run_call(Call *call)
 	for (i = 0; axis_changing == 0 && i < (gint)G_N_ELEMENTS(kept_signals); i++) {
 		if (sigaction(kept_signals[i], NULL, &now) != 0 || same_action(&now, &axis_kept[i]))
 			continue;
+		/* (Ignored where Axis had the default: GLib ignores SIGPIPE when the
+		 * first socket is made.  Ignored, it does Axis no harm, whoever did
+		 * it: it is Axis's from then on, and the default is what a call is
+		 * blamed for.) */
+		if (kept_signals[i] == SIGPIPE && (axis_kept[i].sa_flags & SA_SIGINFO) == 0 &&
+		    axis_kept[i].sa_handler == SIG_DFL && (now.sa_flags & SA_SIGINFO) == 0 && now.sa_handler == SIG_IGN) {
+			axis_kept[i] = now;
+			continue;
+		}
 		/* (A handler where there was none: GLib's own, likely, which is
 		 * Axis's from then on when it is the one GLib set for a signal
 		 * Axis watches.  Another is left, and never taken as Axis's.) */

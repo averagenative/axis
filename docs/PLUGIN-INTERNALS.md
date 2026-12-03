@@ -81,7 +81,8 @@ it:
   its own the first time it watches a child). A SIGCHLD handler where Axis had
   none becomes Axis's only when it is the function that GLib set for another
   signal that Axis watches; any other is left in place, and never taken as
-  Axis's.
+  Axis's. SIGPIPE ignored where Axis had the default becomes Axis's: GLib
+  ignores it when the first socket is made, and ignored it does no harm.
 - A call runs with a `GMainContext` of its thread's own as the thread's
   default, which nobody runs: GIO's asynchronous calls of a plugin never reach
   Axis's main loop.

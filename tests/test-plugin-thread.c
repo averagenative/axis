@@ -770,6 +770,37 @@ test_child_glib(void)
 	axis_plugin_thread_signals_changed();
 }
 
+static void
+body_first_socket(gpointer d)
+{
+	/* (GLib ignores SIGPIPE when the first socket is made; this is how.) */
+	(void)signal(SIGPIPE, SIG_IGN);
+}
+
+static void
+body_pipe_default(gpointer d)
+{
+	(void)signal(SIGPIPE, SIG_DFL);
+}
+
+/* SIGPIPE ignored during a call where Axis had the default is not blamed,
+ * and is Axis's from then on: a call that puts the default back is. */
+static void
+test_pipe_ignored(void)
+{
+	struct sigaction now;
+
+	axis_plugin_thread_signals_changing();
+	(void)signal(SIGPIPE, SIG_DFL);
+	axis_plugin_thread_signals_changed();
+	g_assert_cmpint(call(body_first_socket, 10000, NULL), ==, AXIS_PLUGIN_CALL_OK);
+	g_assert_cmpint(sigaction(SIGPIPE, NULL, &now), ==, 0);
+	g_assert_true(now.sa_handler == SIG_IGN);
+	g_assert_cmpint(call(body_pipe_default, 10000, NULL), ==, AXIS_PLUGIN_CALL_HANDLERS);
+	g_assert_cmpint(sigaction(SIGPIPE, NULL, &now), ==, 0);
+	g_assert_true(now.sa_handler == SIG_IGN);
+}
+
 /* A call given up while one request to the database has lasted long is the
  * database's stall; one that is in a short request of many is the plugin's
  * loop. */
@@ -974,6 +1005,7 @@ main(
 	g_test_add_func("/plugin-thread/handlers-given-up-later", test_handlers_given_up_later);
 	g_test_add_func("/plugin-thread/child-not-axis", test_child_not_axis);
 	g_test_add_func("/plugin-thread/child-glib", test_child_glib);
+	g_test_add_func("/plugin-thread/pipe-ignored", test_pipe_ignored);
 	g_test_add_func("/plugin-thread/database-stall", test_database_stall);
 	g_test_add_func("/plugin-thread/fork-returns", test_fork_returns);
 	g_test_add_func("/plugin-thread/cap", test_cap);
