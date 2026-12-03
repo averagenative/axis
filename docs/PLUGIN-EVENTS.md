@@ -37,7 +37,8 @@ exists is here.
 - The two events of **Needs attention** are not written by a change. Axis
   reads its notices in the background, and the reading after the one that
   found a change writes them, in the transaction that records what was told.
-  The first comes within about a minute and a quarter of the bell. If that
+  The reading that writes the first comes at least 10 seconds and at most
+  60 seconds after the reading that changed the bell. If that
   fails, the next reading tries again.
 
 ## How decisions are asked for
