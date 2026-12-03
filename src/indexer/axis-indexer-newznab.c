@@ -582,7 +582,7 @@ static const AxisIndexerKindInfo newznab = {
 	AXIS_INDEXER_NEWZNAB_NAME, "Newznab", "API key",
 	"The indexer's own address, such as https://api.indexer.example, with nothing after the host and port; Axis asks "
 	"its /api there. If its API is at another path, such as /api/v1/api, the path in front of /api (here /api/v1) "
-	"goes in the base path.",
+	"goes in the base path, or give the API's whole address, ending in /api.",
 	NULL,
 	native_test, native_indexers, native_search, native_fetch, NULL,
 	TRUE, AXIS_DOWNLOAD_USENET, "apikey", native_caps,
@@ -594,7 +594,7 @@ static const AxisIndexerKindInfo torznab = {
 	AXIS_INDEXER_TORZNAB_NAME, "Torznab", "API key",
 	"The feed's own address, such as http://jackett:9117, with nothing after the host and port; the feed's path "
 	"goes in the base path (for Jackett /api/v2.0/indexers/NAME/results/torznab, for one of Prowlarr's indexers "
-	"/NUMBER). Axis asks its /api there.",
+	"/NUMBER). Axis asks its /api there. The API's whole address, ending in /api, can be given instead.",
 	NULL,
 	native_test, native_indexers, native_search, native_fetch, NULL,
 	TRUE, AXIS_DOWNLOAD_TORRENT, "apikey", native_caps,

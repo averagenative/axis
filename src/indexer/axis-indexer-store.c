@@ -1299,6 +1299,8 @@ axis_indexers_save_source(
 	g_autofree gchar *tv_categories = NULL;
 	g_autofree gchar *files_origin = NULL;
 	g_autofree gchar *typed_origin = NULL;
+	g_autofree gchar *api_base = NULL;
+	const gchar *typed_base = spec->base_path;
 	const AxisIndexerKindInfo *kind = NULL;
 	gboolean changed = FALSE;
 	gboolean refiltered = FALSE;
@@ -1378,6 +1380,37 @@ axis_indexers_save_source(
 		address = g_steal_pointer(&origin_text);
 		site_path = g_steal_pointer(&path);
 	}
+	/* A Newznab or Torznab indexer may be given by its API's whole address:
+	 * one whose path ends in /api is that API, the path before it the base
+	 * path, so that exactly the address typed is asked.  One at /api/torznab
+	 * or /api/newznab cannot be asked (the API is always <base path>/api)
+	 * and is refused with what to enter instead. */
+	if (kind != NULL && kind->native && !kind->site) {
+		g_autofree gchar *origin_text = NULL;
+		g_autofree gchar *path = NULL;
+
+		if (split_address(address, &origin_text, &path) && path[0] != '\0') {
+			if (g_str_has_suffix(path, "/api")) {
+				g_autofree gchar *typed = g_strstrip(g_strdup(spec->base_path != NULL ? spec->base_path : ""));
+
+				if (typed[0] != '\0')
+					return invalid(error, "The address ends in the API's path, and a base path is set too. Give "
+						"the path in one of them: the whole address of the API, ending in /api, with no base path; "
+						"or the indexer's own address and the path in front of /api as the base path.");
+				api_base = g_strndup(path, strlen(path) - strlen("/api"));
+				typed_base = api_base;
+				g_free(address);
+				address = g_steal_pointer(&origin_text);
+			} else if (g_str_has_suffix(path, "/api/torznab") || g_str_has_suffix(path, "/api/newznab")) {
+				g_autofree gchar *text = g_strdup_printf("Axis cannot ask an API at %s: it asks an indexer at its "
+					"base path followed by /api. Enter %s%.*s/api as the address instead; an indexer that documents "
+					"%s usually answers there too, and its test shows whether it does.", path, origin_text,
+					(gint)(strlen(path) - strlen("/api/torznab")), path, path);
+
+				return invalid(error, text);
+			}
+		}
+	}
 	if (!axis_http_origin_parse(address, &origin, &problem)) {
 		g_autofree gchar *text = g_strdup_printf("The address %s. It is the indexer's own address, such as "
 			"http://prowlarr:9696, with nothing after the port (a path goes in the base path).",
@@ -1385,7 +1418,7 @@ axis_indexers_save_source(
 
 		return invalid(error, text);
 	}
-	if (!axis_download_base_path_normalize(spec->base_path, &base_path, &base_problem)) {
+	if (!axis_download_base_path_normalize(typed_base, &base_path, &base_problem)) {
 		g_autofree gchar *text = g_strdup_printf("The base path %s. It is the path the indexer is served under, such "
 			"as /prowlarr: a slash, then names of letters, digits, '.', '_', '~' and '-' separated by slashes, with "
 			"no '..', no query and no spaces. Leave it empty when the indexer is at the top of its address.",

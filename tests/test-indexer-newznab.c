@@ -2269,6 +2269,96 @@ test_saving_an_indexer(Fixture *fx, gconstpointer data)
 	assert_q(fx, "torrent|25", "SELECT protocol || '|' || priority FROM indexer_source WHERE name = 'Feed'");
 }
 
+/* An indexer given by its API's whole address: one that ends in /api is
+ * asked exactly there (the path before /api is its base path); one at
+ * /api/torznab or /api/newznab is refused, saying what to enter; any other
+ * path is refused as before. */
+static void
+test_saving_an_api_address(Fixture *fx, gconstpointer data)
+{
+	const gchar *prefix = "/api/v2.0/indexers/tidepool/results/torznab";
+	AxisIndexerSourceSpec spec;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisIndexerSourceInfo) source = NULL;
+	g_autofree gchar *base = NULL;
+	g_autofree gchar *nzb = axis_test_newznab_base(fx->nzb);
+	g_autofree gchar *address = NULL;
+	g_autofree gchar *expected = NULL;
+	gint64 id = 0;
+
+	fx->feed = axis_test_newznab_new(FEED_KEY, TRUE, prefix);
+	base = axis_test_newznab_base(fx->feed);
+	memset(&spec, 0, sizeof(spec));
+	spec.name = "Tidepool";
+	spec.kind = AXIS_INDEXER_TORZNAB_NAME;
+	spec.enabled = TRUE;
+	spec.secret = FEED_KEY;
+
+	/* Jackett's feed, by the address of its API. */
+	address = g_strconcat(base, prefix, "/api", NULL);
+	spec.address = address;
+	g_assert_true(axis_indexers_save_source(fx->indexers, 0, &spec, &id, &error));
+	g_assert_no_error(error);
+	expected = g_strdup_printf("%s|%s", base, prefix);
+	assert_q(fx, expected, "SELECT address || '|' || base_path FROM indexer_source WHERE name = 'Tidepool'");
+	g_assert_true(axis_indexers_test_source(fx->indexers, id, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_indexers_get_source(fx->indexers, id, &source, &error));
+	g_assert_cmpint(source->state, ==, AXIS_INDEXER_SOURCE_OK);
+	g_assert_cmpuint(axis_test_newznab_n_bad(fx->feed), ==, 0);
+
+	/* A path there and a base path too: one or the other. */
+	spec.base_path = prefix;
+	g_assert_false(axis_indexers_save_source(fx->indexers, id, &spec, NULL, &error));
+	g_assert_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_INVALID);
+	g_assert_nonnull(strstr(error->message, "a base path is set too"));
+	g_clear_error(&error);
+	spec.base_path = NULL;
+
+	/* A Newznab indexer at the top, by its /api with a slash after it. */
+	g_free(address);
+	address = g_strconcat(nzb, "/api/", NULL);
+	spec.name = "NewsOwl";
+	spec.kind = AXIS_INDEXER_NEWZNAB_NAME;
+	spec.secret = KEY;
+	spec.address = address;
+	g_assert_true(axis_indexers_save_source(fx->indexers, 0, &spec, &id, &error));
+	g_assert_no_error(error);
+	g_free(expected);
+	expected = g_strdup_printf("%s|", nzb);
+	assert_q(fx, expected, "SELECT address || '|' || base_path FROM indexer_source WHERE name = 'NewsOwl'");
+	g_assert_true(axis_indexers_test_source(fx->indexers, id, NULL, &error));
+	g_assert_no_error(error);
+	g_clear_pointer(&source, axis_indexer_source_info_free);
+	g_assert_true(axis_indexers_get_source(fx->indexers, id, &source, &error));
+	g_assert_cmpint(source->state, ==, AXIS_INDEXER_SOURCE_OK);
+
+	/* /api/torznab and /api/newznab: refused, with the address to enter. */
+	spec.name = "Lantern feed";
+	spec.kind = AXIS_INDEXER_TORZNAB_NAME;
+	spec.address = "https://feed.example/api/torznab";
+	g_assert_false(axis_indexers_save_source(fx->indexers, 0, &spec, NULL, &error));
+	g_assert_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_INVALID);
+	g_assert_cmpstr(error->message, ==, "Axis cannot ask an API at /api/torznab: it asks an indexer at its base path "
+		"followed by /api. Enter https://feed.example/api as the address instead; an indexer that documents "
+		"/api/torznab usually answers there too, and its test shows whether it does.");
+	g_clear_error(&error);
+	spec.kind = AXIS_INDEXER_NEWZNAB_NAME;
+	spec.address = "https://feed.example/usenet/api/newznab/";
+	g_assert_false(axis_indexers_save_source(fx->indexers, 0, &spec, NULL, &error));
+	g_assert_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_INVALID);
+	g_assert_nonnull(strstr(error->message, "Enter https://feed.example/usenet/api as the address instead"));
+	g_clear_error(&error);
+
+	/* Any other path: refused as before. */
+	spec.address = "https://feed.example/feed";
+	g_assert_false(axis_indexers_save_source(fx->indexers, 0, &spec, NULL, &error));
+	g_assert_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_INVALID);
+	g_assert_nonnull(strstr(error->message, "with nothing after the port"));
+	g_clear_error(&error);
+	assert_q(fx, "2", "SELECT count(*) FROM indexer_source");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2310,6 +2400,7 @@ main(int argc, char **argv)
 	ADD("secrets", test_the_key_is_nowhere);
 	ADD("caps-job", test_the_caps_job);
 	ADD("save", test_saving_an_indexer);
+	ADD("save/api-address", test_saving_an_api_address);
 #undef ADD
 	return g_test_run();
 }

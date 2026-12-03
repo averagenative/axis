@@ -61,7 +61,12 @@ rename and not a copy. See
    - **Name**: the name Axis shows on its pages.
    - **Address**: its address, such as `https://api.example.com`. A path
      goes in **Base path (optional)**, and only when the service is served
-     under one.
+     under one. For a Newznab or Torznab indexer, you can instead enter the
+     whole address of its API, ending in `/api`, such as
+     `https://api.example.com/api`, and leave the base path empty. Axis
+     cannot ask an API whose address ends in `/api/torznab` or
+     `/api/newznab`: it refuses such an address and says what to enter
+     instead.
    - **API key**: shown once. Axis never shows a stored key again and never
      writes it to a log.
    - **Newznab categories for movies** and **Newznab categories for TV**: leave them empty
