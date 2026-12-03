@@ -1635,7 +1635,7 @@ test_sizes_pack_limit(void)
 		g_assert_false(above->accepted);
 		g_assert_true(has_reason(above, "over_limit"));
 		g_assert_cmpstr(reason_text(worded, "over_limit"), ==, "100\302\240GiB is above this profile's limit for "
-			"any release of 24\302\240GiB an episode: 96\302\240GiB for the 4 episodes it holds");
+			"any release, 24\302\240GiB for each episode: 96\302\240GiB for the 4 episodes it holds");
 	}
 	/* With the runtime of the four (45 minutes each): BluRay 1080p may be
 	 * 200 MiB a minute, 35 GiB for 180 minutes, so 30 GiB is taken; the same

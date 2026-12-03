@@ -567,7 +567,7 @@ check_size(
 				g_autofree gchar *one = axis_quality_format_size(each);
 
 				reason(v, AXIS_QUALITY_REASON_PROFILE, "over_limit", "%s is above this profile's limit for any "
-					"release of %s an episode: %s for the %u episodes it holds", size, one, text, units);
+					"release, %s for each episode: %s for the %u episodes it holds", size, one, text, units);
 			} else {
 				reason(v, AXIS_QUALITY_REASON_PROFILE, "over_limit", "%s is above this profile's %s limit for any "
 					"release", size, text);

@@ -1173,7 +1173,7 @@ test_try_episodes(Fixture *fx, gconstpointer data)
 
 	reply = get_as(fx, fx->viewer, two_over);
 	assert_contains(reply.body, ">Rejected<");
-	assert_contains(reply.body, "50\302\240GiB is above this profile&#39;s limit for any release of 24\302\240GiB an "
+	assert_contains(reply.body, "50\302\240GiB is above this profile&#39;s limit for any release, 24\302\240GiB for each "
 		"episode: 48\302\240GiB for the 2 episodes it holds");
 	axis_test_reply_clear(&reply);
 

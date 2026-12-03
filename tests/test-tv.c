@@ -2030,7 +2030,7 @@ test_pack_over_four_times_the_limit(Fixture *fx, gconstpointer data)
 	assert_reason(fx, KEEPERS_PACK, "over_limit");
 	text = q(fx, "SELECT r->>'t' FROM series_candidate c, jsonb_array_elements(c.reasons) r WHERE c.name = '"
 		KEEPERS_PACK "' AND r->>'c' = 'over_limit'");
-	g_assert_cmpstr(text, ==, "100\302\240GiB is above this profile's limit for any release of 24\302\240GiB an "
+	g_assert_cmpstr(text, ==, "100\302\240GiB is above this profile's limit for any release, 24\302\240GiB for each "
 		"episode: 96\302\240GiB for the 4 episodes it holds");
 	/* Each wanted episode of the season is sought by itself. */
 	assert_qf(fx, "4", "SELECT count(*) FROM job WHERE kind = 'tv.search' AND state = 'queued'"

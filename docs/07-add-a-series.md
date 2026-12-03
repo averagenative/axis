@@ -953,13 +953,18 @@ whole season when this share of it is wanted, in percent** sets the share
 
 A quality profile judges the size of a pack by the episodes it holds. The
 sizes per minute count the runtime of every episode in the pack, and
-**Largest release** applies once for each episode. For example, under
-**Balanced 1080p**, whose **Largest release** is 24 GiB, a pack of a season
-with 10 episodes can be up to 240 GiB. A single episode can be up to 24 GiB,
-as before. The number of episodes comes from the series' episode list, not
+**Largest release** applies once for each episode. The sizes per minute
+still apply to the whole pack, so in practice they set the limit of a pack
+whose runtime is known. For example, under **Balanced 1080p**, whose
+**Largest release** is 24 GiB, a pack of a season with 10 episodes of 45
+minutes at WEB-DL 1080p is limited by the largest size per minute of 130 MiB:
+450 minutes at 130 MiB is about 57 GiB, well under the 240 GiB (10 times
+24 GiB) that **Largest release** alone would allow. When no runtime is
+known, only **Largest release** applies, and the same pack can be up to 240
+GiB. A single episode can be up to 24 GiB, as before. The number of episodes comes from the series' episode list, not
 from the files in the pack. When a pack is too large, its reason gives both
-limits, for example "100 GiB is above this profile's limit for any release
-of 24 GiB an episode: 96 GiB for the 4 episodes it holds".
+limits, for example "100 GiB is above this profile's limit for any release,
+24 GiB for each episode: 96 GiB for the 4 episodes it holds".
 
 On the release lists, the **Episodes** column says whether a release is an
 episode or a season. A release that is numbered for an episode the
