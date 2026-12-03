@@ -711,7 +711,8 @@ carrier_thread(gpointer data)
  * Spec: The carry-over is interrupted.  The widening waits for a lock that
  * another session holds on the record, and its connection is ended there:
  * the record, its rows and its type are as they were, nothing is recorded,
- * and no lock is left.  The next run carries it over.
+ * and no lock is left.  Then it fails after the widening ran, before its row
+ * is written: the same.  The next run carries it over.
  */
 static void
 test_carry_over_interrupted(Fixture *fx, gconstpointer data)
@@ -795,6 +796,23 @@ test_carry_over_interrupted(Fixture *fx, gconstpointer data)
 	assert_query(fx, VERSION_TYPE_SQL, "integer");
 	after = history(fx);
 	g_assert_cmpstr(after, ==, before);
+	assert_lock_free(fx);
+
+	/* Ended after the widening ran and before its row is written (a trigger
+	 * refuses the row): the widening goes with it, in one transaction. */
+	axis_test_db_exec(fx->db, "CREATE FUNCTION refuse_row() RETURNS trigger LANGUAGE plpgsql AS"
+		" $$BEGIN RAISE EXCEPTION 'made-up refusal of the row'; END$$");
+	axis_test_db_exec(fx->db, "CREATE TRIGGER refuse_row BEFORE INSERT ON axis_schema_migration"
+		" FOR EACH ROW EXECUTE FUNCTION refuse_row()");
+	g_assert_false(axis_db_migrate_with(fx->pool, (const AxisDbMigration *)list->data, list->len, &error));
+	assert_migration_error(error, "migration 20261203162159_migration_names_by_time failed",
+		"made-up refusal of the row");
+	g_clear_error(&error);
+	assert_query(fx, VERSION_TYPE_SQL, "integer");
+	g_free(after);
+	after = history(fx);
+	g_assert_cmpstr(after, ==, before);
+	axis_test_db_exec(fx->db, "DROP TRIGGER refuse_row ON axis_schema_migration; DROP FUNCTION refuse_row()");
 	assert_lock_free(fx);
 
 	/* The next run carries it over. */
