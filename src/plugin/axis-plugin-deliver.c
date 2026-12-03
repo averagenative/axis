@@ -290,6 +290,10 @@ take_one(
 			}
 		}
 	}
+	/* (A hundred gone in a row: the last was dropped too, and what follows
+	 * waits for the next look.) */
+	if (rows != NULL && axis_db_result_get_n_rows(rows) > 0 && axis_db_result_get_text(rows, 0, 1) == NULL)
+		g_clear_pointer(&rows, axis_db_result_free);
 	if (rows != NULL && axis_db_result_get_n_rows(rows) > 0 &&
 	    (!last || strcmp(axis_db_result_get_text(rows, 0, 2), "system.stopping") == 0)) {
 		delivery = g_new0(Delivery, 1);
@@ -326,19 +330,25 @@ make(Delivery *made)
 	guint epoch = delivery->invocation->epoch;
 	guint timeout_ms;
 	gboolean cut;
+	gboolean failed;
+	AxisPluginCallStatus status;
 	g_autoptr(Invocation) invocation = NULL;
 
 	g_mutex_lock(&self->lock);
 	timeout_ms = plugin->event_timeout_s * 1000;
 	g_mutex_unlock(&self->lock);
-	invocation = axis_plugin_invoke(g_steal_pointer(&delivery->invocation), timeout_ms, &problem);
+	invocation = axis_plugin_invoke_status(g_steal_pointer(&delivery->invocation), timeout_ms, &problem, &status);
 	/* One that was cut short by Axis's stop, or by the plugin's own, neither
 	 * failed nor is done: it is made again, as if it had not begun.  So is
-	 * one that was not made at all. */
+	 * one that was not made at all.  Its own fault, hang or handlers is an
+	 * attempt, though that took the plugin out of service (a new epoch):
+	 * else an event that makes it fault would be the earliest for ever. */
+	failed = invocation == NULL && (status == AXIS_PLUGIN_CALL_FAULT || status == AXIS_PLUGIN_CALL_TIMEOUT ||
+		status == AXIS_PLUGIN_CALL_HANDLERS);
 	g_mutex_lock(&self->lock);
-	cut = plugin->epoch != epoch || (self->stopping && !delivery->last);
+	cut = !failed && (plugin->epoch != epoch || (self->stopping && !delivery->last));
 	g_mutex_unlock(&self->lock);
-	if (invocation == NULL && axis_plugin_is_refused(plugin, problem))
+	if (invocation == NULL && !failed && axis_plugin_is_refused(plugin, problem))
 		cut = TRUE;
 	if (cut && invocation == NULL)
 		g_usleep(100000);

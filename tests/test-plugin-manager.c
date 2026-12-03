@@ -1695,6 +1695,26 @@ test_event_gone(Fixture *fx, gconstpointer data)
 	query_is(fx, "SELECT state || ' ' || entity FROM plugin_delivery", "done download:2");
 }
 
+/* A hundred such in a row, and more: each look drops what it may, and none
+ * of them is delivered as an event with no name. */
+static void
+test_events_gone(Fixture *fx, gconstpointer data)
+{
+	guint delivered = 0;
+	guint i;
+
+	start_with(fx, ID);
+	axis_test_db_exec(fx->db, "SELECT plugin_emit('download.finished', 'download:' || n, NULL, '{}')"
+		" FROM generate_series(1, 150) n");
+	axis_test_db_exec(fx->db, "DELETE FROM plugin_event");
+	emit(fx, "download.finished", "download:200", "{}");
+	for (i = 0; i < 4; i++)
+		delivered += axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(delivered, ==, 1);
+	seen_is(fx, "download.finished#*/1;");
+	query_is(fx, "SELECT state || ' ' || entity FROM plugin_delivery", "done download:200");
+}
+
 static void
 test_unwanted(Fixture *fx, gconstpointer data)
 {
@@ -1807,14 +1827,38 @@ test_event_fault(Fixture *fx, gconstpointer data)
 	emit(fx, "download.finished", "download:2", "{}");
 	(void)axis_test_plugins_deliver(fx);
 	g_assert_cmpint(axis_test_plugins_state(fx, ID), ==, AXIS_PLUGIN_FAULTED);
-	/* Both wait for it; new ones are not recorded. */
+	/* Both wait for it; new ones are not recorded.  Its own fault was an
+	 * attempt, and the other was not begun. */
 	query_is(fx, "SELECT count(*) FROM plugin_delivery WHERE state = 'waiting'", "2");
+	query_is(fx, "SELECT string_agg(entity || ' ' || attempts, ',' ORDER BY entity) FROM plugin_delivery",
+		"download:1 1,download:2 0");
 	emit(fx, "download.finished", "download:3", "{}");
 	query_is(fx, "SELECT count(*) FROM plugin_event", "2");
 	axis_test_plugins_set(fx, ID, "do", "");
 	g_assert_true(axis_plugin_manager_retry(fx->manager, ID, FALSE, NULL));
 	axis_test_db_exec(fx->db, "UPDATE plugin_delivery SET run_at = now()");
 	g_assert_cmpuint(axis_test_plugins_deliver(fx), ==, 2);
+}
+
+/* An event that makes it fault each time is parked in the end, as one it
+ * refuses is: it does not come first again at each retry for ever. */
+static void
+test_fault_parked(Fixture *fx, gconstpointer data)
+{
+	guint i;
+
+	start_with(fx, ID);
+	axis_test_plugins_set(fx, ID, "do", "segv");
+	emit(fx, "download.finished", "download:1", "{}");
+	for (i = 1; i <= AXIS_PLUGIN_ATTEMPTS; i++) {
+		(void)axis_test_plugins_deliver(fx);
+		g_assert_cmpint(axis_test_plugins_state(fx, ID), ==, AXIS_PLUGIN_FAULTED);
+		query_is(fx, "SELECT attempts FROM plugin_delivery", (gchar[]){ (gchar)('0' + i), '\0' });
+		g_assert_true(axis_plugin_manager_retry(fx->manager, ID, FALSE, NULL));
+		axis_test_db_exec(fx->db, "UPDATE plugin_delivery SET run_at = now() WHERE state = 'waiting'");
+	}
+	query_is(fx, "SELECT state FROM plugin_delivery", "parked");
+	g_assert_cmpuint(axis_test_plugins_deliver(fx), ==, 0);
 }
 
 static void
@@ -2228,11 +2272,13 @@ main(
 	ADD("deliver/one", test_deliver);
 	ADD("deliver/unwanted", test_unwanted);
 	ADD("deliver/event-gone", test_event_gone);
+	ADD("deliver/events-gone", test_events_gone);
 	ADD("deliver/atomic", test_atomic);
 	ADD("deliver/replayed", test_replayed);
 	ADD("deliver/retry", test_retry);
 	ADD("deliver/backoff", test_backoff);
 	ADD_EACH("deliver/fault", event_faults, test_event_fault);
+	ADD("deliver/fault-parked", test_fault_parked);
 	ADD("deliver/two", test_two);
 	ADD("deliver/disabled", test_disabled_with_events);
 	ADD("deliver/kept-over-restart", test_kept_over_restart);

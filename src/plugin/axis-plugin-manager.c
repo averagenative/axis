@@ -813,6 +813,18 @@ axis_plugin_invoke(
 	guint        timeout_ms,
 	gchar      **problem
 ){
+	AxisPluginCallStatus status;
+
+	return axis_plugin_invoke_status(invocation, timeout_ms, problem, &status);
+}
+
+Invocation *
+axis_plugin_invoke_status(
+	Invocation            *invocation,
+	guint                  timeout_ms,
+	gchar                **problem,
+	AxisPluginCallStatus  *ended
+){
 	Plugin *plugin = invocation->plugin;
 	g_autofree gchar *what = g_strdup(operation_text(invocation));
 	g_autofree gchar *text = NULL;
@@ -830,6 +842,7 @@ axis_plugin_invoke(
 	guint epoch = invocation->epoch;
 
 	*problem = NULL;
+	*ended = AXIS_PLUGIN_CALL_REFUSED;
 	/* A plugin may take as long as it is let, and may ask for a connection
 	 * itself: whoever holds one here could wait for itself. */
 	if (axis_db_pool_held_here())
@@ -864,6 +877,7 @@ axis_plugin_invoke(
 	watch = axis_plugin_call_watch_ref(owned->watch);
 	status = axis_plugin_thread_call_watched(plugin->id, invoke_body, g_steal_pointer(&owned), axis_plugin_invocation_free,
 		code, code_length, timeout_ms, watch, AXIS_PLUGIN_DATABASE_MS, &keep, &fault);
+	*ended = status;
 	switch (status) {
 	case AXIS_PLUGIN_CALL_OK:
 		owned = g_steal_pointer(&keep);

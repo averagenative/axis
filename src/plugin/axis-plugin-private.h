@@ -195,6 +195,16 @@ axis_plugin_invoke(
 	gchar      **problem
 );
 
+/* As axis_plugin_invoke(), and how the call ended in @status: FAULT, TIMEOUT
+ * and HANDLERS are the call's own failure; REFUSED when it was not made. */
+Invocation *
+axis_plugin_invoke_status(
+	Invocation            *invocation,
+	guint                  timeout_ms,
+	gchar                **problem,
+	AxisPluginCallStatus  *status
+);
+
 void
 axis_plugin_host_fill(AxisPluginHost *host);
 
