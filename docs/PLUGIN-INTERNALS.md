@@ -36,12 +36,23 @@ it:
   zone each froze Axis after a crash that had been "contained".
 - A fault where no function is (a call through a NULL or wild function
   pointer) is taken as the calling function's, at the return address the call
-  left (`[rsp]` on x86-64, the link register on aarch64), when that is in the
-  plugin's code; the context is put back for the crash report otherwise.
+  left (`[rsp]` on x86-64), when that is in the plugin's code; the context is
+  put back for the crash report otherwise. A tail call through NULL from the
+  function Axis called leaves Axis's return address, and ends Axis.
+- The leaves are those `find_leaves()` names: `strlen`, `strnlen`, `strcmp`,
+  `strncmp`, `strcasecmp`, `strncasecmp`, `strchr`, `strrchr`, `strchrnul`,
+  `strstr`, `strcpy`, `strncpy`, `stpcpy`, `strcat`, `memcpy`, `memmove`,
+  `memset`, `memcmp`, `memchr`, `rawmemchr`, and the `__*_chk` forms of the
+  copying ones. Any other function of the C library is not one (`strdup`
+  allocates; `strspn` and a plain `strncat` are not on the list).
 - The walk must take no lock: libgcc finds unwind data through
   `_dl_find_object()` (glibc 2.35 and later). Where that is missing, the guard
-  is not set up and no plugin is loaded. Only x86-64 and aarch64; aarch64 was
-  never run.
+  is not set up, and `axisd` starts as with `--no-plugins`, saying why.
+- Only x86-64. On aarch64 the guard refuses to be set up: under qemu-user a
+  walk ended early where the alternate signal stack lay above the thread's
+  stack (`axis-fault-guard.c`, the stack bound), and a NULL write was
+  recovered 2 times of 6. It stays refused until that is fixed and the plugin
+  tests have run on an arm64 machine.
 - The function that calls the plugin (`invoke_body()`) copies what it returned
   under `axis_fault_guard_set_copying()`: a bad pointer there is the plugin's,
   though no frame of its is on the stack. It must not tail-call the plugin.
@@ -49,8 +60,11 @@ it:
   C library reports as damaged memory, a fault in the host's functions, one
   that another process sent. The journal names the plugin for a fault in its
   call (1), and records a fault in a host function as Axis's own (2), which
-  quarantines nobody. A call that was given up is marked, and does not count
-  against its plugin if the process dies while it runs.
+  is not the plugin's at first; three such ends in a row during its calls
+  (`AXIS_PLUGIN_MAX_UNCLEAN`, with no clean run between) put it in
+  quarantine, as what it gives Axis or memory it damaged may be the cause. A
+  call that was given up is marked, and does not count against its plugin if
+  the process dies while it runs.
 - It runs on a stack of its own, so that a stack overflow is recovered.
 - Nothing is allocated or logged in the handler, and the guard is disarmed
   before the crash report, which may fault itself.
@@ -68,8 +82,18 @@ it:
 - A call runs with a `GMainContext` of its thread's own as the thread's
   default, which nobody runs: GIO's asynchronous calls of a plugin never reach
   Axis's main loop.
-- Who of several running plugins replaced a signal handler is not known. The
-  handler is put back, and nobody is blamed.
+- What is put back is Axis's own handlers, as they were when a call began with
+  no other call running (but those given up), never what a call found when it
+  began, which may be another call's doing. Who of several running plugins
+  replaced a signal handler is not known: the handler is put back, and only a
+  call that ran alone is blamed.
+- Axis changes these handlers itself: GLib's handler of SIGTERM and SIGINT
+  comes with a `g_unix_signal_add()` and goes with its source, which removes
+  itself when the signal arrives. `axisd` brackets each such change with
+  `axis_plugin_thread_signals_changing()` and `_changed()`; meanwhile a call
+  that ends is neither blamed nor has anything put back, and `_changed()`
+  reads Axis's handlers afresh. Code that adds a signal source in `axisd` goes
+  through `add_signal_source()` and `remove_signal_source()` for this reason.
 
 The stack is rewound, not unwound: what the call had allocated is lost, and a
 lock of the plugin's own stays taken. This is why the plugin is not called
@@ -83,9 +107,15 @@ never interrupted: a thread that is stopped at an arbitrary place may hold
 plugin's tables, the database pool) is never freed. A call that is in the
 database when its time is up (`AxisPluginCallWatch`, set by the host's
 functions) is waited for a quarter of a second at a time, up to
-`AXIS_PLUGIN_DATABASE_MS` in all. An abandoned call's host functions refuse
-it (`axis_plugin_may_act()`). At 12 lost threads a plugin's calls are refused;
-at 32 every plugin's, until a restart.
+`AXIS_PLUGIN_DATABASE_MS` in all. Given up while one request to the database
+has lasted `AXIS_PLUGIN_DATABASE_STALL_S` or longer, the call is the
+database's stall (`AXIS_PLUGIN_CALL_STALLED`): it is abandoned as any other,
+and the plugin stays in service; a plugin that loops over short requests is
+taken out of service. An abandoned call's host functions refuse it
+(`axis_plugin_may_act()`). A plugin that is taken out of service has its other
+calls refused too, and its scripts ended (its epoch changes, its cancellable is
+cancelled), as when a person switches it off. At 12 lost threads a plugin's
+calls are refused; at 32 every plugin's, until a restart.
 
 ## What must hold
 

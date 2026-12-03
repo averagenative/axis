@@ -2900,6 +2900,31 @@ test_plugin_replace(Fixture *fx, gconstpointer data)
 	axis_test_plugins_detach(&plugins);
 }
 
+/* A plugin that let the old file be replaced, and says no once the new one
+ * is in place: what it said first stands, and the old file is retired, not
+ * left beside the new one as a second copy. */
+static void
+test_plugin_retire_late(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *old_path = hearth_path(fx, OLD_FILE);
+	g_autofree gchar *folder = g_build_filename(fx->films, HEARTH_FOLDER, NULL);
+	g_autofree gchar *asked = NULL;
+	AxisTestPlugins plugins;
+	gint64 id;
+
+	old_hearth(fx, movie);
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-late", NULL);
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, data);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	asked = q(fx, "SELECT value FROM plugin_data WHERE key = 'asked-count'");
+	g_test_message("asked %s times", asked);
+	g_assert_false(g_file_test(old_path, G_FILE_TEST_EXISTS));
+	g_assert_cmpuint(count_videos(folder), ==, 1);
+	assert_qf(fx, "1", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, movie);
+	axis_test_plugins_detach(&plugins);
+}
+
 /* Asked before it begins: nothing is walked, placed or removed. */
 static void
 test_plugin_decide(Fixture *fx, gconstpointer data)
@@ -8355,6 +8380,7 @@ main(int argc, char **argv)
 	ADD_PLUGIN("replace/fault", "replace.before=segv", test_plugin_replace);
 	ADD_PLUGIN("replace/hang", "replace.before=hang", test_plugin_replace);
 	ADD_PLUGIN("replace/nonsense", "replace.before=nonsense", test_plugin_replace);
+	ADD_PLUGIN("replace/no-at-retirement", "replace.before=deny-from-3", test_plugin_retire_late);
 	ADD_PLUGIN("decide/deny", "import.decide=deny", test_plugin_decide);
 	ADD_PLUGIN("decide/fault", "import.decide=segv", test_plugin_decide);
 	ADD_PLUGIN("decide/hang", "import.decide=hang", test_plugin_decide);

@@ -245,6 +245,7 @@ interface and kept in the database.
 | `AXIS_DATA_DIR` | `/var/lib/axis` | Its data directory ([below](#the-data-directory)) |
 | `AXIS_PLUGINS_ENABLED` | `false` | Whether plugins may be loaded at all ([Use plugins](../docs/24-use-plugins.md)) |
 | `AXIS_PLUGINS_DIR` | none | A folder of plugins and scripts of your own, mounted read-only |
+| `AXIS_PLUGINS_SCRIPTS_UNCONFINED` | `false` | Whether a plugin's script may run outside the sandbox when the plugin asks (Run scripts' "unconfined") |
 | `AXIS_OUTBOUND_BIND` | none | The interface (`tun0`, `wg0`) or local address Axis's outbound connections are tied to ([VPN](#sending-axiss-traffic-through-a-vpn)) |
 | `AXIS_OUTBOUND_BIND_SCOPE` | `internet` | `all` ties the download clients' and media servers' connections too |
 | `AXIS_HEAD_TIMEOUT` | `30` | Seconds a client has to send a request's whole head ([Request limits](#request-limits)) |

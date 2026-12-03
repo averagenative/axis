@@ -436,6 +436,43 @@ test_many_rows(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(events, ==, "0");
 }
 
+/* The same on a connection whose first statement was over one row, as the
+ * daemon's are: the plan of the trigger's query, made for that one row, is
+ * kept for the connection.  And every trigger function that matches old rows
+ * to new ones has nested loops off. */
+static void
+test_many_rows_warm(Fixture *fx, gconstpointer data)
+{
+	PGconn *conn;
+	PGresult *result;
+	g_autofree gchar *events = NULL;
+	g_autofree gchar *without = NULL;
+	gint64 start;
+
+	run(fx, "INSERT INTO meta_title (id, kind, title, provider, provider_id) OVERRIDING SYSTEM VALUE SELECT 1000 + g, 'film',"
+		" 'Film ' || g, 'tmdb', (1000 + g)::text FROM generate_series(1, 50000) g;"
+		"INSERT INTO movie (id, title_id, root_id, quality_profile_id) OVERRIDING SYSTEM VALUE SELECT 1000 + g, 1000 + g, 1, 1"
+		" FROM generate_series(1, 50000) g;"
+		"ANALYZE movie; ANALYZE plugin_event; ANALYZE plugin_delivery");
+	run(fx, "INSERT INTO plugin_subscription (event, plugin_id) VALUES ('title.edited', 'listener')");
+	conn = PQconnectdb(axis_test_db_get_url(fx->db));
+	g_assert_cmpint(PQstatus(conn), ==, CONNECTION_OK);
+	result = PQexec(conn, "UPDATE movie SET monitored = NOT monitored WHERE id = 1001");
+	g_assert_cmpint(PQresultStatus(result), ==, PGRES_COMMAND_OK);
+	PQclear(result);
+	start = g_get_monotonic_time();
+	result = PQexec(conn, "SET statement_timeout = '60s'; UPDATE movie SET monitored = NOT monitored WHERE id > 1000");
+	g_assert_cmpint(PQresultStatus(result), ==, PGRES_COMMAND_OK);
+	PQclear(result);
+	PQfinish(conn);
+	g_assert_cmpint(g_get_monotonic_time() - start, <, 20 * G_USEC_PER_SEC);
+	events = axis_test_db_query(fx->db, "SELECT count(*) FROM plugin_event");
+	g_assert_cmpstr(events, ==, "50001");
+	without = axis_test_db_query(fx->db, "SELECT coalesce(string_agg(proname, ',' ORDER BY proname), '') FROM pg_proc"
+		" WHERE prosrc LIKE '%JOIN old_rows%' AND NOT coalesce('enable_nestloop=off' = ANY (proconfig), false)");
+	g_assert_cmpstr(without, ==, "");
+}
+
 /* Each event of the catalogue is written by the migration, or by the daemon
  * itself; and the migration writes none that is not in it. */
 static void
@@ -577,5 +614,6 @@ main(
 	AXIS_TEST_ADD_DB_CASE("/plugin-events/search-path", Fixture, NULL, test_search_path);
 	AXIS_TEST_ADD_DB_CASE("/plugin-events/same", Fixture, NULL, test_same);
 	AXIS_TEST_ADD_DB_CASE("/plugin-events/many-rows", Fixture, NULL, test_many_rows);
+	AXIS_TEST_ADD_DB_CASE("/plugin-events/many-rows-warm", Fixture, NULL, test_many_rows_warm);
 	return g_test_run();
 }

@@ -223,6 +223,7 @@ axis_test_plugins_start(AxisTestPlugins *fx)
 	config.data_dir = fx->data;
 	config.data_dir_fd = fx->data_fd;
 	config.safe = fx->safe;
+	config.scripts_unconfined = !fx->confined_only;
 	config.checker = AXISD_PATH;
 	fx->manager = axis_plugin_manager_new(&config, &error);
 	g_assert_no_error(error);

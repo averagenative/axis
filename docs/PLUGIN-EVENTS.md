@@ -581,7 +581,7 @@ Fields: `file_id`, `file_path`, `library`, `title`, `profile`, `outcome`, `size_
 
 ### `grab.before`
 
-A release was chosen. **No** passes it over: it is neither claimed nor blocklisted, the next release in rank is tried, and the next search may choose this one again. **Later** passes over it and every release below it, since Axis never upgrades and a worse one taken now would stay: the title waits (not one that needs attention) and is searched again when the plugin said, an hour from now at the soonest. A release that a person chose from a list, or gave by its address, is asked about too, with `manual` `true`, and there **later** is **no**. A YouTube video is asked about when its fetch is queued, with `title_kind` `youtube` (or `series` for an episode's) and `protocol` `youtube`; **later** queues the fetch for then.
+A release was chosen. **No** passes it over: it is neither claimed nor blocklisted, the next release in rank is tried, and the next search may choose this one again. **Later** passes over it and every release below it, since Axis never upgrades and a worse one taken now would stay: the title waits (not one that needs attention) and is searched again when the plugin said, an hour from now at the soonest. A release that a person chose from a list, or gave by its address, is asked about too, with `manual` `true`, and there **later** is **no**. A video of the YouTube library is asked about when its fetch is queued, with `title_kind` `youtube`, `protocol` `youtube` and `manual` `true` (only a person asks for one); **later** queues the fetch for then. A YouTube video for an episode is asked about once, as the series' grab, with `manual` `true`.
 
 When a plugin cannot answer: as if it said yes.
 
@@ -589,7 +589,7 @@ Fields: `title`, `title_kind`, `item_id`, `release`, `quality`, `size_bytes`, `i
 
 ### `import.decide`
 
-An import is about to begin. **No** puts it before a person, who may import it anyway. An import that has begun to place files is not asked about again. A video of the YouTube library is asked about before its file is placed (`title_kind` `youtube`): **no**, or no answer, leaves it out of the library, and it is listed as failed with the reason. A YouTube episode is imported as any download is.
+An import is about to begin. **No** puts it before a person, who may import it anyway. An import that has begun to place files is not asked about again. A video of the YouTube library is asked about before it is downloaded (`title_kind` `youtube`): **no**, or no answer, leaves it out of the library without downloading it, and it is listed as failed with the reason. A YouTube episode is imported as any download is.
 
 When a plugin cannot answer: held.
 

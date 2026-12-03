@@ -21,17 +21,26 @@ of functions that it is given, and links nothing of Axis.
   `data_get()`, `data_set()`, `query()`) is given on top, up to 10 seconds. A
   call that takes longer is left behind, the plugin is taken out of service,
   nothing the call returns is used, and what it asks of Axis from then on is
-  refused: it cannot store, send, run a script or ask for work any more.
+  refused: it cannot store, send, run a script or ask for work any more. Its
+  other calls are refused too, and its scripts ended. When the call was left
+  behind waiting for one answer of the database that had taken two seconds or
+  more, the database stalled: the call is left behind all the same, and the
+  plugin stays in service.
 - If it crashes in its own code, Axis takes it out of service and goes on. What
   it had allocated, and a lock of its own that it held, are lost until Axis is
   restarted. Its own code is its functions; a call through a NULL or wild
-  function pointer from them; and the C library's string and memory
-  functions it calls directly (`strlen()`, `memcpy()`, `strcpy()` and the like,
-  their checked forms that `_FORTIFY_SOURCE` makes among them). A crash in any
-  other function of GLib, of another library or of Axis's table, an `abort()`,
-  a failed assertion, `g_error()`, and a damaged heap end Axis: the library may
-  hold a lock that nobody would let go. Axis is then started again without the
-  plugin.
+  function pointer that one of them makes and returns from (not a tail call of
+  the function Axis called: that would return into Axis); and these functions
+  of the C library, called directly: `strlen()`, `strnlen()`, `strcmp()`,
+  `strncmp()`, `strcasecmp()`, `strncasecmp()`, `strchr()`, `strrchr()`,
+  `strchrnul()`, `strstr()`, `strcpy()`, `strncpy()`, `stpcpy()`, `strcat()`,
+  `memcpy()`, `memmove()`, `memset()`, `memcmp()`, `memchr()`, `rawmemchr()`,
+  and the checked forms that `_FORTIFY_SOURCE` makes of the copying ones. A
+  crash in any other function ends Axis, whether of the C library (`strdup()`,
+  `strspn()`, a plain `strncat()`, `printf()` and the like), of GLib, of another
+  library or of Axis's table; and so do an `abort()`, a failed assertion,
+  `g_error()`, and a damaged heap: the library may hold a lock that nobody
+  would let go. Axis is then started again without the plugin.
 - It may include the system's headers and `axis-plugin.h`. Another file is not
   a part of what is approved, and is refused.
 - A thread that it starts itself is not guarded. A crash there ends Axis.

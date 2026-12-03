@@ -870,6 +870,12 @@ axis_youtube_run_fetch(
 		reason = g_strdup(run.problem);
 	if (reason == NULL)
 		reason = prepare(&f, run.max_bytes);
+	/* A video of the YouTube library is placed by this module, not imported:
+	 * what an import is asked, it is asked here, before it is fetched, so
+	 * that a no costs no download.  An episode's goes through the import,
+	 * which asks. */
+	if (reason == NULL && !f.video->for_episode)
+		reason = ask_placement(&f);
 
 	g_mutex_lock(&self->lock);
 	timeout_ms = self->tuning.fetch_timeout_ms;
@@ -939,13 +945,7 @@ axis_youtube_run_fetch(
 			/* Stopped for the disk's sake, whatever yt-dlp did meanwhile. */
 			reason = g_steal_pointer(&progress.space_problem);
 		} else if (result.status == AXIS_PROBE_RUN_OK) {
-			/* A video of the YouTube library is placed by this module, not
-			 * imported: what an import is asked, it is asked here.  An
-			 * episode's goes through the import, which asks. */
-			if (!f.video->for_episode)
-				reason = ask_placement(&f);
-			if (reason == NULL)
-				reason = f.video->for_episode ? hand_over(&f) : place(&f);
+			reason = f.video->for_episode ? hand_over(&f) : place(&f);
 		} else if (result.status == AXIS_PROBE_RUN_EXITED) {
 			refused = axis_youtube_failure_read((const gchar *)result.errors->data, result.errors->len, &reason) ==
 				AXIS_YOUTUBE_FAILURE_REFUSED;

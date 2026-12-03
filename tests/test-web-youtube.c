@@ -1919,6 +1919,7 @@ test_plugins(Fixture *fx, gconstpointer data)
 	g_autofree gchar *address = g_strconcat(WATCH, "okvideo0001", NULL);
 	AxisTestPlugins plugins;
 	AxisTestReply reply;
+	guint runs;
 
 	switch_on(fx);
 	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, "grab.before=deny");
@@ -1928,15 +1929,21 @@ test_plugins(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), !=, "/youtube?done=queued");
 	axis_test_reply_clear(&reply);
 	g_assert_true(wait_video(fx, "okvideo0001", "listed"));
+	/* Asked as a person's own grab: one a person asked for on the page. */
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM plugin_data WHERE key = 'asked'"
+		" AND value::jsonb ->> 'event' = 'grab.before' AND value::jsonb #>> '{fields,manual}' = 'true'"), ==, 1);
 	/* Later: queued, and not fetched now. */
 	axis_test_plugins_do(&plugins, "grab.before=delay");
 	look_and_download(fx, "okvideo0001");
 	g_usleep(2 * G_USEC_PER_SEC);
 	g_assert_true(wait_video(fx, "okvideo0001", "wanted"));
-	axis_test_db_exec(fx->t->db, "UPDATE job SET run_at = now() WHERE kind = '" AXIS_YOUTUBE_FETCH_KIND "'");
-	/* Fetched, and a plugin that has a say in imports says no: not placed. */
+	/* A plugin that has a say in imports says no: not placed, and not
+	 * fetched either, which would be thrown away. */
 	axis_test_plugins_do(&plugins, "import.decide=deny");
+	runs = standin_runs(fx);
+	axis_test_db_exec(fx->t->db, "UPDATE job SET run_at = now() WHERE kind = '" AXIS_YOUTUBE_FETCH_KIND "'");
 	g_assert_true(wait_video(fx, "okvideo0001", "failed"));
+	g_assert_cmpuint(standin_runs(fx), ==, runs);
 	{
 		g_autofree gchar *message = video_field(fx, "okvideo0001", "message");
 

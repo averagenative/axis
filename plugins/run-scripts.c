@@ -180,6 +180,18 @@ activate(
 		else
 			g_strlcpy(prefix, "gate", sizeof(prefix));
 		words = get(host, prefix, "arguments");
+		/* The decision script's, only when it decides something. */
+		if (i > RULES) {
+			g_autofree gchar *script = host->setting(host, "gate-script");
+			g_autofree gchar *hooks = host->setting(host, "gate-hooks");
+
+			if (*g_strstrip(hooks) != '\0' && *script == '\0') {
+				say(host, "Decisions are named for a script, and no decision script is chosen.");
+				return FALSE;
+			}
+			if (*script == '\0')
+				continue;
+		}
 		if (*words != '\0' && !g_shell_parse_argv(words, NULL, &arguments, &error)) {
 			say(host, "The arguments of %s are not complete: a quotation mark is open.",
 				i <= RULES ? prefix : "the decision script");
@@ -255,9 +267,10 @@ event(
 	return ok;
 }
 
-/* Exit status 0: yes.  10: no, and why is the first line it wrote.  11: later,
- * and the first line is in how many seconds.  Anything else is no answer, which
- * faults nothing: Axis does what it does when a plugin cannot answer. */
+/* Exit status 0: no objection.  10: no, and why is the first line it wrote.
+ * 11: later, and the first line is in how many seconds.  20: approve, for
+ * request.decide alone.  Anything else is no answer, which faults nothing:
+ * Axis does what it does when a plugin cannot answer. */
 static AxisPluginVerdict
 decide(
 	const AxisPluginHost *host,
@@ -316,8 +329,9 @@ decide(
 
 static const AxisPluginSetting settings[] = {
 	RULE(1), RULE(2), RULE(3), RULE(4),
-	{ "gate-hooks", AXIS_PLUGIN_SETTING_LINES, "Decisions to ask a script for", "One a line, such as purge.before. "
-	  "docs/PLUGIN-EVENTS.md lists them.", "", 0, 0, NULL },
+	{ "gate-hooks", AXIS_PLUGIN_SETTING_HOOKS, "Decisions to ask a script for", "One a line, such as purge.before. "
+	  "docs/PLUGIN-EVENTS.md lists them. Axis asks this plugin at these alone, and holds these alone when it cannot "
+	  "answer. Empty: none.", "", 0, 0, NULL },
 	{ "gate-script", AXIS_PLUGIN_SETTING_SCRIPT, "Decision script", "Exit status 0: no objection. 10: no, and the first line it "
 	  "writes says why. 11: later, and the first line is in how many seconds. 20, for request.decide only: approve "
 	  "(when the requests' settings let plugins approve). Anything else: it could not say.", "", 0, 0, NULL },
@@ -325,8 +339,10 @@ static const AxisPluginSetting settings[] = {
 	{ "gate-timeout", AXIS_PLUGIN_SETTING_INTEGER, "Decision script: seconds it may take", "Axis waits for it.", "5", 1, 20,
 	  NULL },
 	{ "sandbox", AXIS_PLUGIN_SETTING_CHOICE, "Sandbox", "confined: a script writes its own home folder and the folders "
-	  "below, reads the system's files, and uses the network; it cannot read the media, Axis's data or its keys. "
-	  "unconfined: it may do whatever Axis's user may, the media and Axis's data among them.", "confined", 0, 0,
+	  "below, reads the system's files, and uses the network; it cannot read the media, Axis's data or its keys, "
+	  "where the kernel has Landlock (System, Health, Helper programs says; without it a script reads and writes "
+	  "what Axis's user may). unconfined: it may do whatever Axis's user may, the media and Axis's data among them; "
+	  "only where AXIS_PLUGINS_SCRIPTS_UNCONFINED is true.", "confined", 0, 0,
 	  "confined|unconfined" },
 	{ "folders", AXIS_PLUGIN_SETTING_LINES, "Folders scripts may write", "Absolute paths, one a line, as Axis sees "
 	  "them. Only when confined.", "", 0, 0, NULL },

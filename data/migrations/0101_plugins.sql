@@ -16,7 +16,11 @@
 -- requests, settings, imports, conversions, the files of a run, the
 -- identities of the library's files) is told by a trigger for each
 -- statement, which writes the events of all its rows in one go: one block,
--- and no foreign key for the outbox to check row by row.
+-- and no foreign key for the outbox to check row by row.  Those that match
+-- a statement's old rows to its new ones do so with nested loops off: the
+-- plan of a function's query is made once for each connection, at its first
+-- statement, which is most often over one row; a nested loop kept for a
+-- later statement over 50,000 rows takes minutes.
 --
 -- Nothing is told while a migration runs (axis.migrating, set by the
 -- migrator): what an upgrade changes is not news, and a data migration over
@@ -333,7 +337,7 @@ CREATE TRIGGER plugin_download_changed AFTER UPDATE ON download
 
 -- Once for each statement (see the top of this file).
 CREATE FUNCTION plugin_on_import() RETURNS trigger
-	LANGUAGE plpgsql AS $$
+	LANGUAGE plpgsql SET enable_nestloop = off AS $$
 DECLARE
 	v jsonb;
 BEGIN
@@ -466,7 +470,7 @@ CREATE TRIGGER plugin_rename AFTER INSERT ON library_rename
 
 -- Once for each statement (see the top of this file).
 CREATE FUNCTION plugin_on_conversion() RETURNS trigger
-	LANGUAGE plpgsql AS $$
+	LANGUAGE plpgsql SET enable_nestloop = off AS $$
 DECLARE
 	v jsonb;
 BEGIN
@@ -560,7 +564,7 @@ CREATE TRIGGER plugin_conversion_run AFTER UPDATE OF state ON conversion_run
 
 -- Once for each statement (see the top of this file).
 CREATE FUNCTION plugin_on_run_entry() RETURNS trigger
-	LANGUAGE plpgsql AS $$
+	LANGUAGE plpgsql SET enable_nestloop = off AS $$
 DECLARE
 	v jsonb;
 BEGIN
@@ -596,7 +600,7 @@ CREATE TRIGGER plugin_run_entry_update AFTER UPDATE ON conversion_run_entry REFE
 
 -- Once for each statement (see the top of this file).
 CREATE FUNCTION plugin_on_movies() RETURNS trigger
-	LANGUAGE plpgsql AS $$
+	LANGUAGE plpgsql SET enable_nestloop = off AS $$
 DECLARE
 	v jsonb;
 BEGIN
@@ -646,7 +650,7 @@ CREATE TRIGGER plugin_movies_delete AFTER DELETE ON movie REFERENCING OLD TABLE 
 	FOR EACH STATEMENT EXECUTE FUNCTION plugin_on_movies();
 
 CREATE FUNCTION plugin_on_series() RETURNS trigger
-	LANGUAGE plpgsql AS $$
+	LANGUAGE plpgsql SET enable_nestloop = off AS $$
 DECLARE
 	v jsonb;
 BEGIN
@@ -739,7 +743,7 @@ CREATE TRIGGER plugin_episodes_added AFTER INSERT ON series_episode REFERENCING 
 	FOR EACH STATEMENT EXECUTE FUNCTION plugin_on_episodes_added();
 
 CREATE FUNCTION plugin_on_episodes_changed() RETURNS trigger
-	LANGUAGE plpgsql AS $$
+	LANGUAGE plpgsql SET enable_nestloop = off AS $$
 BEGIN
 	IF NOT plugin_wants('{title.monitored}') THEN
 		RETURN NULL;
@@ -766,7 +770,7 @@ CREATE TRIGGER plugin_episodes_changed AFTER UPDATE ON series_episode
 
 -- Once for each statement (see the top of this file).
 CREATE FUNCTION plugin_on_request() RETURNS trigger
-	LANGUAGE plpgsql AS $$
+	LANGUAGE plpgsql SET enable_nestloop = off AS $$
 DECLARE
 	v jsonb;
 BEGIN
@@ -836,7 +840,7 @@ CREATE TRIGGER plugin_scan_changed AFTER UPDATE OF status ON library_scan
 
 -- Once for each statement (see the top of this file).
 CREATE FUNCTION plugin_on_identity() RETURNS trigger
-	LANGUAGE plpgsql AS $$
+	LANGUAGE plpgsql SET enable_nestloop = off AS $$
 DECLARE
 	v jsonb;
 BEGIN
@@ -998,7 +1002,7 @@ CREATE TRIGGER plugin_youtube AFTER UPDATE OF state ON youtube_video
 -- The key alone: a setting may be a secret.  A setting that is written as it
 -- was has not changed.
 CREATE FUNCTION plugin_on_setting() RETURNS trigger
-	LANGUAGE plpgsql AS $$
+	LANGUAGE plpgsql SET enable_nestloop = off AS $$
 DECLARE
 	v jsonb;
 BEGIN

@@ -2956,6 +2956,9 @@ plugins_ready(
 	return g_steal_pointer(&dir);
 }
 
+/* Set: the next daemon's fault guard cannot be set up (debug builds). */
+static gboolean spawn_without_guard;
+
 static void
 plugins_spawn(
 	Fixture     *fx,
@@ -2964,7 +2967,7 @@ plugins_spawn(
 	const gchar *dir,
 	const gchar *argument
 ){
-	const gchar *env[9] = { NULL };
+	const gchar *env[11] = { NULL };
 	guint n = 0;
 
 	/* Dumpable, so that the test can read what the daemon has mapped. */
@@ -2976,6 +2979,10 @@ plugins_spawn(
 	}
 	env[n++] = "AXIS_PLUGINS_DIR";
 	env[n++] = dir;
+	if (spawn_without_guard) {
+		env[n++] = "AXIS_DEBUG_GUARD_PROBLEM";
+		env[n++] = "1";
+	}
 	/* The sanitizer's handlers would be there before the guard's, and what a
 	 * call that faults had allocated is lost. */
 	env[n++] = "ASAN_OPTIONS";
@@ -3075,6 +3082,31 @@ test_plugins_on(Fixture *fx, gconstpointer data)
 	g_assert_true(wait_status(port, "/readyz", 200, 20));
 	stop_and_expect_zero(fx);
 	g_assert_true(wait_sql(fx, "0", "SELECT count(*) FROM plugin_subscription"));
+}
+
+/* Where a plugin's fault could not be recovered, Axis starts all the same,
+ * with no plugin loaded, and says why. */
+static void
+test_plugins_no_guard(Fixture *fx, gconstpointer data)
+{
+#if !defined(AXIS_DEBUG)
+	g_test_skip("only a debug build can be told that its guard cannot be set up");
+#else
+	guint16 port = pick_free_port();
+	g_autofree gchar *dir = NULL;
+
+	if (!plugins_db(fx))
+		return;
+	dir = plugins_ready(fx, "test-plain", "");
+	spawn_without_guard = TRUE;
+	plugins_spawn(fx, port, "true", dir, NULL);
+	spawn_without_guard = FALSE;
+	g_assert_true(wait_status(port, "/readyz", 200, 20));
+	g_assert_false(plugin_is_mapped(fx));
+	stop_and_expect_zero(fx);
+	g_assert_nonnull(strstr(fx->stderr_text, "cannot run on this machine: AXIS_DEBUG_GUARD_PROBLEM is set"));
+	g_assert_null(strstr(fx->stderr_text, "plugin test-plain 1.0 started"));
+#endif
 }
 
 /* Neither of the two that only look loads anything. */
@@ -3398,7 +3430,15 @@ test_plugins_upgrade(Fixture *fx, gconstpointer data)
 	if (strstr(fx->stderr_text, "schema check: the database has every object the migrations make") == NULL)
 		g_error("%.1500s", strstr(fx->stderr_text, "schema check:"));
 	g_assert_true(wait_sql(fx, "root", "SELECT username FROM app_user"));
-	g_assert_true(wait_sql(fx, "101", "SELECT max(version) FROM axis_schema_migration"));
+	{
+		/* The newest of this version, whatever its number. */
+		GPtrArray *all = migrations_up_to(G_MAXUINT);
+		g_autofree gchar *newest = g_strdup_printf("%u",
+			((AxisDbMigration *)g_ptr_array_index(all, all->len - 1))->version);
+
+		migrations_free(all);
+		g_assert_true(wait_sql(fx, newest, "SELECT max(version) FROM axis_schema_migration"));
+	}
 	g_clear_pointer(&dir, g_free);
 	dir = plugins_ready(fx, "test-plain", "");
 	plugins_spawn(fx, port, "true", dir, NULL);
@@ -3512,6 +3552,8 @@ main(int argc, char **argv)
 		fixture_setup, test_plugins_off, fixture_teardown);
 	g_test_add("/daemon/plugins/no-plugins", Fixture, "--no-plugins",
 		fixture_setup, test_plugins_off, fixture_teardown);
+	g_test_add("/daemon/plugins/no-guard", Fixture, NULL,
+		fixture_setup, test_plugins_no_guard, fixture_teardown);
 	g_test_add("/daemon/plugins/on", Fixture, NULL,
 		fixture_setup, test_plugins_on, fixture_teardown);
 	g_test_add("/daemon/plugins/checks", Fixture, NULL,

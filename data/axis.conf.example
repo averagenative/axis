@@ -295,4 +295,11 @@ level = info
 # scripts".  It, what is in it and every folder on the way must belong to root
 # or to the user axisd runs as, and must not be writable by others; give it to
 # a container read-only.  Empty: none, and only Axis's own plugins are found.
+# A script must not be writable by its group either, whichever group: it is
+# run as it is, not as a file someone approved.
 # dir = /etc/axis/plugins
+
+# Whether a plugin's script may run outside the helpers' sandbox when the
+# plugin asks (Run scripts' "unconfined": it may then read and change the
+# media and Axis's data).  Off: such a script is not run.
+# scripts_unconfined = false

@@ -34,6 +34,7 @@ struct _AxisConfig
 	gchar        *jobs_concurrency;	/* normalised "queue:n,queue:n", or NULL */
 	guint         worker_lease;
 	gboolean      plugins_enabled;
+	gboolean      plugins_unconfined;	/* scripts may run unconfined */
 	gchar        *plugins_dir;	/* "": none; else absolute, normalised */
 	gchar        *data_dir;		/* absolute, normalised */
 	gchar        *admin_username;	/* as given; checked when it is used */
@@ -95,6 +96,7 @@ static gboolean set_worker_lease(AxisConfig *cfg, const gchar *value, const gcha
 static gboolean set_data_dir(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_plugins_enabled(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_plugins_dir(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
+static gboolean set_plugins_unconfined(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_database_wait(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_statement_timeout(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_lock_timeout(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
@@ -145,6 +147,7 @@ static const Setting settings[] = {
 	{ "data",     "dir",          "AXIS_DATA_DIR",           set_data_dir,     FALSE, FALSE },
 	{ "plugins",  "enabled",      "AXIS_PLUGINS_ENABLED",    set_plugins_enabled, FALSE, FALSE },
 	{ "plugins",  "dir",          "AXIS_PLUGINS_DIR",        set_plugins_dir,  FALSE, FALSE },
+	{ "plugins",  "scripts_unconfined", "AXIS_PLUGINS_SCRIPTS_UNCONFINED", set_plugins_unconfined, FALSE, FALSE },
 	{ "setup",    "admin_username", "AXIS_ADMIN_USERNAME",   set_admin_username, FALSE, FALSE },
 	{ "setup",    "admin_password", "AXIS_ADMIN_PASSWORD",   set_admin_password, TRUE, FALSE },
 	{ "metrics",  "token",        "AXIS_METRICS_TOKEN",      set_metrics_token, TRUE, FALSE },
@@ -773,6 +776,24 @@ set_plugins_enabled(
 		return FALSE;
 	}
 	cfg->plugins_enabled = strcmp(value, "true") == 0;
+	return TRUE;
+}
+
+/* Whether a plugin's script may run outside the sandbox when the plugin asks
+ * (Run scripts' "unconfined"): the administrator's choice, made here and not
+ * by a plugin.  "true" or "false". */
+static gboolean
+set_plugins_unconfined(
+	AxisConfig  *cfg,
+	const gchar *value,
+	const gchar *label,
+	GError     **error
+){
+	if (g_strcmp0(value, "true") != 0 && g_strcmp0(value, "false") != 0) {
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG, "%s: expected true or false", label);
+		return FALSE;
+	}
+	cfg->plugins_unconfined = strcmp(value, "true") == 0;
 	return TRUE;
 }
 
@@ -1810,6 +1831,13 @@ axis_config_get_plugins_enabled(AxisConfig *self)
 {
 	g_return_val_if_fail(self != NULL, FALSE);
 	return self->plugins_enabled;
+}
+
+gboolean
+axis_config_get_plugins_scripts_unconfined(AxisConfig *self)
+{
+	g_return_val_if_fail(self != NULL, FALSE);
+	return self->plugins_unconfined;
 }
 
 const gchar *

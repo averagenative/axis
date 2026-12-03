@@ -245,6 +245,7 @@ take_one(
 	const gchar *params[3];
 	gint64 attempts = 0;
 	gint64 when = 0;
+	guint tries;
 	guint n = 0;
 
 	g_mutex_lock(&taking);
@@ -259,13 +260,36 @@ take_one(
 	 * statistics, it did not end in a minute; and the deliveries that wait
 	 * out a back-off are not walked over at each look.  Of each thing, the
 	 * earliest alone. */
-	if (n < plugin->parallel && !axis_db_pool_exec(self->pool, "SELECT d.id, e.id, e.event, e.fields::text, d.attempts,"
-	        " floor(extract(epoch FROM e.created_at))::bigint, d.entity FROM (SELECT w.id, w.event_id, w.attempts, w.entity"
-	        " FROM plugin_delivery w WHERE w.plugin_id = $1 AND w.state = 'waiting' AND w.run_at <= now()"
-	        " AND NOT (w.entity = ANY ($2::text[])) AND ($3::text IS NULL OR w.entity = $3) AND w.id = (SELECT min(o.id) FROM plugin_delivery o"
-	        " WHERE o.plugin_id = $1 AND o.state = 'waiting' AND o.entity = w.entity) ORDER BY w.run_at, w.id LIMIT 1) d,"
-	        " LATERAL (SELECT * FROM plugin_event WHERE id = d.event_id LIMIT 1) e", 3, params, &rows, &error))
-		g_message("plugins: the events could not be read: %s", error->message);
+	/* A delivery whose event is gone (no foreign key keeps it) is dropped,
+	 * and said: it would be the earliest of its plugin for ever, and nothing
+	 * after it would be made. */
+	for (tries = 0; tries < 100; tries++) {
+		g_clear_pointer(&rows, axis_db_result_free);
+		if (n >= plugin->parallel || !axis_db_pool_exec(self->pool, "SELECT d.id, e.id, e.event, e.fields::text,"
+		        " d.attempts, floor(extract(epoch FROM e.created_at))::bigint, d.entity FROM (SELECT w.id, w.event_id,"
+		        " w.attempts, w.entity FROM plugin_delivery w WHERE w.plugin_id = $1 AND w.state = 'waiting'"
+		        " AND w.run_at <= now() AND NOT (w.entity = ANY ($2::text[])) AND ($3::text IS NULL OR w.entity = $3)"
+		        " AND w.id = (SELECT min(o.id) FROM plugin_delivery o WHERE o.plugin_id = $1 AND o.state = 'waiting'"
+		        " AND o.entity = w.entity) ORDER BY w.run_at, w.id LIMIT 1) d"
+		        " LEFT JOIN LATERAL (SELECT * FROM plugin_event WHERE id = d.event_id LIMIT 1) e ON true", 3, params, &rows,
+		        &error)) {
+			if (error != NULL)
+				g_message("plugins: the events could not be read: %s", error->message);
+			break;
+		}
+		if (axis_db_result_get_n_rows(rows) == 0 || axis_db_result_get_text(rows, 0, 1) != NULL)
+			break;
+		{
+			const gchar *gone[1] = { axis_db_result_get_text(rows, 0, 0) };
+
+			g_message("plugin %s: a delivery whose event is gone was dropped", plugin->id);
+			if (!axis_db_pool_exec(self->pool, "DELETE FROM plugin_delivery WHERE id = $1::bigint", 1, gone, NULL, &error)) {
+				g_message("plugins: a delivery whose event is gone could not be dropped: %s", error->message);
+				g_clear_pointer(&rows, axis_db_result_free);
+				break;
+			}
+		}
+	}
 	if (rows != NULL && axis_db_result_get_n_rows(rows) > 0 &&
 	    (!last || strcmp(axis_db_result_get_text(rows, 0, 2), "system.stopping") == 0)) {
 		delivery = g_new0(Delivery, 1);

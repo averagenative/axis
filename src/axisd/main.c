@@ -59,6 +59,7 @@
 #include "meta/axis-meta-tvdb.h"
 #include "modules/movies/axis-movies.h"
 #include "modules/tv/axis-tv.h"
+#include "plugin/axis-fault-guard.h"
 #include "plugin/axis-plugin-manager.h"
 #include "plugin/axis-plugin-provider.h"
 #include "plugin/axis-plugin-requests.h"
@@ -188,6 +189,53 @@ typedef struct
 	const AxisDbSchemaReport *schema;	/* (nullable) what the schema check at start found */
 } Probes;
 
+/* (Main thread) The sources of SIGINT and SIGTERM that fired and removed
+ * themselves, which leaves the signal's handler as it was before GLib's: a
+ * change of Axis's own, which a plugin's call that ends meanwhile is not
+ * blamed for.  signals_settled() ends them. */
+static gint signals_fired;
+
+static void
+signal_fired(void)
+{
+	signals_fired++;
+	axis_plugin_thread_signals_changing();
+}
+
+/* The sources that fired are gone: their handlers are Axis's again. */
+static void
+signals_settled(void)
+{
+	for (; signals_fired > 0; signals_fired--)
+		axis_plugin_thread_signals_changed();
+}
+
+static guint
+add_signal_source(
+	gint        signum,
+	GSourceFunc func,
+	gpointer    data
+){
+	guint id;
+
+	axis_plugin_thread_signals_changing();
+	id = g_unix_signal_add(signum, func, data);
+	axis_plugin_thread_signals_changed();
+	return id;
+}
+
+/* A source that fired has already removed itself. */
+static void
+remove_signal_source(guint id)
+{
+	signals_settled();
+	if (g_main_context_find_source_by_id(NULL, id) == NULL)
+		return;
+	axis_plugin_thread_signals_changing();
+	g_source_remove(id);
+	axis_plugin_thread_signals_changed();
+}
+
 static gboolean
 on_signal(gpointer user_data)
 {
@@ -195,6 +243,7 @@ on_signal(gpointer user_data)
 
 	g_message("shutting down");
 	g_main_loop_quit(loop);
+	signal_fired();
 
 	return G_SOURCE_REMOVE;
 }
@@ -638,6 +687,7 @@ on_start_signal(gpointer user_data)
 	work->cancelled = TRUE;
 	g_cond_broadcast(&work->wake);
 	g_mutex_unlock(&work->lock);
+	signal_fired();
 
 	return G_SOURCE_REMOVE;
 }
@@ -759,17 +809,15 @@ wait_for_database(
 	g_mutex_init(&work.lock);
 	g_cond_init(&work.wake);
 
-	sigint_id = g_unix_signal_add(SIGINT, on_start_signal, &work);
-	sigterm_id = g_unix_signal_add(SIGTERM, on_start_signal, &work);
+	sigint_id = add_signal_source(SIGINT, on_start_signal, &work);
+	sigterm_id = add_signal_source(SIGTERM, on_start_signal, &work);
 	thread = g_thread_new("axis-start", start_main, &work);
 	g_main_loop_run(loop);
 	g_thread_join(thread);
 	/* start_finished() has run: nothing of @work is left on the loop. */
 
-	if (g_main_context_find_source_by_id(NULL, sigint_id) != NULL)
-		g_source_remove(sigint_id);
-	if (g_main_context_find_source_by_id(NULL, sigterm_id) != NULL)
-		g_source_remove(sigterm_id);
+	remove_signal_source(sigint_id);
+	remove_signal_source(sigterm_id);
 
 	if (work.pool == NULL) {
 		if (work.cancelled)
@@ -998,15 +1046,15 @@ make_plugins(
 	GError                 **error
 ){
 	PluginsMaking making = { config, NULL, NULL, 0, FALSE };
-	guint sigint_id = g_unix_signal_add(SIGINT, on_making_signal, &making);
-	guint sigterm_id = g_unix_signal_add(SIGTERM, on_making_signal, &making);
+	guint sigint_id = add_signal_source(SIGINT, on_making_signal, &making);
+	guint sigterm_id = add_signal_source(SIGTERM, on_making_signal, &making);
 	GThread *thread = g_thread_new("axis-plugins", make_plugins_thread, &making);
 
 	while (!g_atomic_int_get(&making.done))
 		g_main_context_iteration(NULL, TRUE);
 	g_thread_join(thread);
-	g_source_remove(sigint_id);
-	g_source_remove(sigterm_id);
+	remove_signal_source(sigint_id);
+	remove_signal_source(sigterm_id);
 	*stopped = making.stopped;
 	if (making.error != NULL)
 		g_propagate_error(error, making.error);
@@ -1349,6 +1397,7 @@ serve(
 		g_autofree gchar *self_path = g_file_read_link("/proc/self/exe", NULL);
 		g_autofree gchar *built_in_path = axis_plugin_installed(self_path, AXIS_PLUGIN_BUILT_IN_DIR);
 		g_autofree gchar *include_path = axis_plugin_installed(self_path, AXIS_PLUGIN_INCLUDE_DIR);
+		g_autofree gchar *guard_problem = NULL;
 		AxisPluginConfig plugin_config;
 
 		memset(&plugin_config, 0, sizeof(plugin_config));
@@ -1371,6 +1420,7 @@ serve(
 		if (plugin_config.data_dir_fd < 0)
 			return 1;
 		plugin_config.safe = no_plugins || !axis_config_get_plugins_enabled(config);
+		plugin_config.scripts_unconfined = axis_config_get_plugins_scripts_unconfined(config);
 		if (!axis_config_get_plugins_enabled(config)) {
 			plugin_config.safe_text = "Plugins are off (AXIS_PLUGINS_ENABLED), and this one is switched on and has a say in "
 				"what is replaced, deleted or converted: that is held until you switch it off here, or plugins on.";
@@ -1379,6 +1429,17 @@ serve(
 		}
 		plugin_config.request = axis_plugin_requests_ask;
 		plugin_config.request_data = &plugin_requests;
+		/* Where a plugin's fault could not be recovered, Axis starts as with
+		 * --no-plugins (what a plugin switched on guards stays held), and
+		 * says why, here and on the page. */
+		if (!plugin_config.safe && !axis_fault_guard_init()) {
+			guard_problem = g_strdup_printf("Plugins are on, but cannot run on this machine: %s. None is loaded; what "
+				"one that is switched on has a say in (replacing, deleting, converting) is held.",
+				axis_fault_guard_get_problem() != NULL ? axis_fault_guard_get_problem() : "a signal handler was refused");
+			g_warning("%s", guard_problem);
+			plugin_config.safe = TRUE;
+			plugin_config.safe_text = guard_problem;
+		}
 		plugins = make_plugins(&plugin_config, &stopped, error);
 		plugins_end.manager = plugins;
 		if (stopped) {
@@ -1884,8 +1945,8 @@ serve(
 	if (plugins != NULL)
 		axis_plugin_manager_start(plugins);
 
-	sigint_id = g_unix_signal_add(SIGINT, on_signal, loop);
-	sigterm_id = g_unix_signal_add(SIGTERM, on_signal, loop);
+	sigint_id = add_signal_source(SIGINT, on_signal, loop);
+	sigterm_id = add_signal_source(SIGTERM, on_signal, loop);
 
 	/* Everything is in place: the gate lets requests through from here,
 	 * bodies too, and the lock is watched (its watcher may close the gate
@@ -1904,6 +1965,9 @@ serve(
 		axis_config_get_host(config), (guint)axis_config_get_port(config));
 	axis_worker_builtin_start(built_in);
 	g_main_loop_run(loop);
+	/* (A signal's source that fired is gone by now: the plugins' last calls
+	 * are checked against the handlers as they are.) */
+	signals_settled();
 
 	/* Stopping.  The gate lets only the worker API through (this server's
 	 * own worker's give-back), the job queue starts nothing more and tells
@@ -2069,11 +2133,8 @@ serve(
 	}
 	built_in = NULL;
 
-	/* A source that fired has already removed itself. */
-	if (g_main_context_find_source_by_id(NULL, sigint_id) != NULL)
-		g_source_remove(sigint_id);
-	if (g_main_context_find_source_by_id(NULL, sigterm_id) != NULL)
-		g_source_remove(sigterm_id);
+	remove_signal_source(sigint_id);
+	remove_signal_source(sigterm_id);
 	/* What the lock's watcher left on the loop refers to @serving. */
 	while (g_main_context_iteration(NULL, FALSE))
 		;

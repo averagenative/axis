@@ -1009,7 +1009,7 @@ Anime support is for a well-known series that is found, downloaded and numbered 
 - Two rounds of automated review (five reviewers, then three for the owner) read the change; what they found is fixed but for what the change's design.md lists as left. No person has reviewed it, and nobody but their author has reviewed the fixes. Plugins run code of other people inside the daemon.
 - A crash below a function of a library that a plugin called, or of the host's table, ends the daemon, which is then started again without the plugin (a crash in the host's code is recorded as the daemon's).
 - A plugin is not confined. It has the daemon's media, database, keys and network. Damage that it does to memory may be noticed by nothing. What it starts is: a script, a compile and a trial load run in the helper programs' sandbox, unless an administrator sets scripts unconfined.
-- The fault guard runs only where the unwinder takes no lock (glibc 2.35 or later, `_dl_find_object()`), on x86-64 and aarch64; aarch64 was never run.
+- The fault guard runs only where the unwinder takes no lock (glibc 2.35 or later, `_dl_find_object()`), on x86-64. On aarch64 it refuses to be set up until its walk is fixed and the plugin tests have run on an arm64 machine. Where it cannot be set up, `axisd` starts as with `--no-plugins` and says why.
 - Process-wide state that a call changes (the locale, the environment, the working directory, the umask, limits) is not put back; signal handlers of SIGTERM, SIGINT, SIGHUP, SIGPIPE, SIGCHLD and the fault signals are.
 - A thread that a hung call holds is never given back: twelve a plugin, 32 in all, until a restart.
 - What a call that crashed had allocated, and a lock of the plugin's own that it held, are lost until a restart.

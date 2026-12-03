@@ -100,6 +100,39 @@ test_files(Fixture *fx, gconstpointer data)
 		g_assert_cmpint(chown(foreign, (uid_t)-1, 54321), ==, 0);
 		check(fx, "foreign.so", "a group that Axis's user is not in");
 	}
+	/* A script is run as it is, not as an approved SHA-256: one its group
+	 * can write is refused, whichever group, and so is a folder of scripts
+	 * that its group can write. */
+	{
+		g_autoptr(GError) error = NULL;
+		g_autoptr(GBytes) script = NULL;
+		g_autofree gchar *scripts = in(fx, "scripts");
+		gint dir;
+
+		put(fx, "group.sh", "exit 0\n", 0664);
+		script = axis_plugin_trust_read_script(fx->fd, "group.sh", &error);
+		g_assert_null(script);
+		g_assert_nonnull(strstr(error->message, "can be written by its group"));
+		g_clear_error(&error);
+		put(fx, "mine.sh", "exit 0\n", 0644);
+		script = axis_plugin_trust_read_script(fx->fd, "mine.sh", &error);
+		g_assert_no_error(error);
+		g_assert_nonnull(script);
+		g_assert_cmpint(g_mkdir(scripts, 0775), ==, 0);
+		g_assert_cmpint(g_chmod(scripts, 0775), ==, 0);
+		dir = axis_plugin_trust_open_scripts_dir(scripts, &error);
+		g_assert_cmpint(dir, <, 0);
+		g_assert_nonnull(strstr(error->message, "can be written by its group"));
+		g_clear_error(&error);
+		dir = axis_plugin_trust_open_dir(scripts, &error);
+		g_assert_no_error(error);
+		g_assert_cmpint(dir, >=, 0);
+		close(dir);
+		g_assert_cmpint(g_chmod(scripts, 0755), ==, 0);
+		dir = axis_plugin_trust_open_scripts_dir(scripts, &error);
+		g_assert_no_error(error);
+		close(dir);
+	}
 	put(fx, "world.so", "bytes", 0646);
 	check(fx, "world.so", "written by other users");
 	check(fx, "absent.so", "is not there");

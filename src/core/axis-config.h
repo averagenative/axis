@@ -367,6 +367,11 @@ axis_config_get_max_connections_per_address(AxisConfig *self);
 gboolean
 axis_config_get_plugins_enabled(AxisConfig *self);
 
+/* Whether a plugin's script may run unconfined when the plugin asks
+ * ([plugins] scripts_unconfined): off unless set. */
+gboolean
+axis_config_get_plugins_scripts_unconfined(AxisConfig *self);
+
 /* The folder of an administrator's plugins and scripts; "" for none. */
 const gchar *
 axis_config_get_plugins_dir(AxisConfig *self);

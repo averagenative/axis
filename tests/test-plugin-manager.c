@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+#include <link.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -93,7 +94,9 @@ static const Shape shapes[] = {
 	{ "test-cycle", AXIS_PLUGIN_NOT_STARTED, "needs the plugin" },
 	{ "test-conflicts", AXIS_PLUGIN_ACTIVE, "" },
 	{ "test-longer", AXIS_PLUGIN_ACTIVE, "" },
-	{ "test-rpath", AXIS_PLUGIN_BROKEN, "RPATH" }
+	{ "test-rpath", AXIS_PLUGIN_BROKEN, "RPATH" },
+	{ "test-auxiliary", AXIS_PLUGIN_BROKEN, "in its place or beside it" },
+	{ "test-filter", AXIS_PLUGIN_BROKEN, "in its place or beside it" }
 };
 
 static void
@@ -140,6 +143,123 @@ test_needed_path(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(axis_test_plugins_enable(fx, "test-plain"), ==, AXIS_PLUGIN_BROKEN);
 	text = axis_test_plugins_text(fx, "test-plain");
 	g_assert_nonnull(strstr(text, "by its path"));
+}
+
+/* test-plain, changed by @change, put in place and enabled: broken, saying
+ * @why. */
+static void
+changed_is_broken(
+	Fixture     *fx,
+	void       (*change)(guint8 *bytes, gsize length),
+	const gchar *why
+){
+	g_autofree gchar *from = g_strdup_printf("%s/test-plain.so", AXIS_TEST_PLUGINS);
+	g_autofree gchar *to = g_build_filename(fx->dir, "test-plain.so", NULL);
+	g_autofree gchar *bytes = NULL;
+	g_autofree gchar *text = NULL;
+	gsize length = 0;
+
+	g_assert_true(g_file_get_contents(from, &bytes, &length, NULL));
+	change((guint8 *)bytes, length);
+	g_assert_true(g_file_set_contents(to, bytes, (gssize)length, NULL));
+	g_assert_cmpint(g_chmod(to, 0644), ==, 0);
+	axis_test_plugins_start(fx);
+	g_assert_cmpint(axis_test_plugins_enable(fx, "test-plain"), ==, AXIS_PLUGIN_BROKEN);
+	text = axis_test_plugins_text(fx, "test-plain");
+	if (strstr(text, why) == NULL)
+		g_error("expected \"%s\" in \"%s\"", why, text);
+}
+
+/* The program header of type @type, in place. */
+static ElfW(Phdr) *
+header_of(guint8 *bytes, guint32 type, guint skip)
+{
+	ElfW(Ehdr) *header = (ElfW(Ehdr) *)bytes;
+	guint i;
+
+	for (i = 0; i < header->e_phnum; i++) {
+		ElfW(Phdr) *part = (ElfW(Phdr) *)(bytes + header->e_phoff + i * sizeof(ElfW(Phdr)));
+
+		if (part->p_type == type && skip-- == 0)
+			return part;
+	}
+	g_assert_not_reached();
+}
+
+static void
+second_dynamic(guint8 *bytes, gsize length)
+{
+	/* (Every object of the toolchain has a note of its build.) */
+	header_of(bytes, PT_NOTE, 0)->p_type = PT_DYNAMIC;
+}
+
+static void
+dynamic_away(guint8 *bytes, gsize length)
+{
+	header_of(bytes, PT_DYNAMIC, 0)->p_vaddr = 0x7fff0000;
+}
+
+/* The table's header points (p_offset) at an empty table, while the table the
+ * loader reads (at p_vaddr) names a folder of its own. */
+static void
+offset_elsewhere(guint8 *bytes, gsize length)
+{
+	ElfW(Phdr) *dynamic = header_of(bytes, PT_DYNAMIC, 0);
+	ElfW(Dyn) *entry = (ElfW(Dyn) *)(bytes + dynamic->p_offset);
+	static const guint8 zeros[2 * sizeof(ElfW(Dyn))];
+	gsize at;
+
+	for (; entry->d_tag != DT_NULL; entry++) {
+		if (entry->d_tag == DT_NEEDED) {
+			entry->d_tag = DT_RUNPATH;
+			break;
+		}
+	}
+	g_assert_cmpint(entry->d_tag, ==, DT_RUNPATH);
+	for (at = 64; at + sizeof(zeros) <= length; at += 8) {
+		if (memcmp(bytes + at, zeros, sizeof(zeros)) == 0)
+			break;
+	}
+	g_assert_cmpuint(at + sizeof(zeros), <=, length);
+	dynamic->p_offset = at;
+}
+
+static void
+strings_away(guint8 *bytes, gsize length)
+{
+	ElfW(Phdr) *dynamic = header_of(bytes, PT_DYNAMIC, 0);
+	ElfW(Dyn) *entry = (ElfW(Dyn) *)(bytes + dynamic->p_offset);
+
+	for (; entry->d_tag != DT_NULL; entry++) {
+		if (entry->d_tag == DT_STRTAB)
+			entry->d_un.d_ptr = 0x7fff0000;
+	}
+}
+
+/* The table of what it loads is read where the loader reads it, and only one
+ * such table is taken. */
+static void
+test_dynamic_two(Fixture *fx, gconstpointer data)
+{
+	changed_is_broken(fx, second_dynamic, "more than one table");
+}
+
+static void
+test_dynamic_away(Fixture *fx, gconstpointer data)
+{
+	changed_is_broken(fx, dynamic_away, "cannot be read where the loader reads it");
+}
+
+static void
+test_dynamic_where_loaded(Fixture *fx, gconstpointer data)
+{
+	changed_is_broken(fx, offset_elsewhere, "RPATH or RUNPATH");
+}
+
+static void
+test_strings_away(Fixture *fx, gconstpointer data)
+{
+	changed_is_broken(fx, strings_away, "cannot be read where the loader reads them");
 }
 
 static void
@@ -345,11 +465,17 @@ static void
 test_activate(Fixture *fx, gconstpointer data)
 {
 	const gchar *what = data;
-	gboolean faults = strcmp(what, "refuse") != 0;
+	gboolean faults = strcmp(what, "refuse") != 0 && strcmp(what, "literal-reason") != 0;
 
 	start_with(fx, ID);
 	axis_test_plugins_set(fx, ID, "do-activate", what);
 	g_assert_cmpint(axis_test_plugins_state(fx, ID), ==, faults ? AXIS_PLUGIN_FAULTED : AXIS_PLUGIN_NOT_STARTED);
+	/* A reason in memory that is no allocation's is copied, and not freed. */
+	if (strcmp(what, "literal-reason") == 0) {
+		g_autofree gchar *text = axis_test_plugins_text(fx, ID);
+
+		g_assert_nonnull(strstr(text, "A reason in the plugin's own memory."));
+	}
 	restart(fx);
 	g_assert_cmpint(axis_test_plugins_state(fx, ID), ==, faults ? AXIS_PLUGIN_QUARANTINED : AXIS_PLUGIN_NOT_STARTED);
 	/* Mended by its settings, and tried again by a person. */
@@ -956,6 +1082,55 @@ test_stop_fault(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(axis_test_plugins_state(fx, ID), ==, AXIS_PLUGIN_QUARANTINED);
 }
 
+static gpointer
+event_thread(gpointer data)
+{
+	g_autofree gchar *said = NULL;
+
+	(void)axis_plugin_manager_test(((Fixture *)data)->manager, ID, "download.finished", &said, NULL);
+	return NULL;
+}
+
+/* Taken out of service by a fault in one call, it is out of service in all:
+ * the script another call of it runs is ended, as when a person switches it
+ * off, and that call acts no more. */
+static void
+test_fault_ends_others(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *folder = g_dir_make_tmp("axis-fault-ends-XXXXXX", NULL);
+	g_autofree gchar *begun = g_build_filename(folder, "begun", NULL);
+	g_autofree gchar *went_on = g_build_filename(folder, "went-on", NULL);
+	g_autofree gchar *text = g_strdup_printf(": >> '%s'; sleep 4; : >> '%s'\n", begun, went_on);
+	GThread *thread;
+	gint64 start;
+	guint i;
+
+	axis_test_plugins_write(fx, "scripts/long.sh", text, 0644);
+	start_with(fx, ID);
+	axis_test_plugins_set(fx, ID, "argument", folder);
+	axis_test_plugins_set(fx, ID, "script", "long.sh");
+	axis_test_plugins_set(fx, ID, "timeout", "60");
+	axis_test_plugins_set(fx, ID, "do-event", "script");
+	axis_test_plugins_set(fx, ID, "do", "grab.before=segv");
+	thread = g_thread_new("event", event_thread, fx);
+	for (i = 0; i < 500 && !g_file_test(begun, G_FILE_TEST_EXISTS); i++)
+		g_usleep(10000);
+	g_assert_true(g_file_test(begun, G_FILE_TEST_EXISTS));
+	start = g_get_monotonic_time();
+	{
+		g_auto(AxisPluginDecision) decision = { 0 };
+
+		axis_plugin_ask("grab.before", &decision, NULL);
+	}
+	g_assert_cmpint(axis_test_plugins_state(fx, ID), ==, AXIS_PLUGIN_FAULTED);
+	g_thread_join(thread);
+	g_assert_cmpint(g_get_monotonic_time() - start, <, 3 * G_USEC_PER_SEC);
+	g_usleep(4500000);
+	g_assert_false(g_file_test(went_on, G_FILE_TEST_EXISTS));
+	(void)g_unlink(begun);
+	(void)g_rmdir(folder);
+}
+
 /* Others' lost threads are not its fault. */
 static void
 test_no_threads(Fixture *fx, gconstpointer data)
@@ -1075,7 +1250,8 @@ test_database_stall(Fixture *fx, gconstpointer data)
 }
 
 /* A database that does not answer for longer than the call's allowance: the
- * call is given up then, not waited for as long as the database stalls. */
+ * call is given up then, not waited for as long as the database stalls; and
+ * the plugin, which only waited for the database, stays in service. */
 static void
 test_database_stall_long(Fixture *fx, gconstpointer data)
 {
@@ -1100,7 +1276,9 @@ test_database_stall_long(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(g_get_monotonic_time() - start, <, (AXIS_PLUGIN_DECIDE_MS + AXIS_PLUGIN_DATABASE_MS + 3000) * 1000);
 	g_assert_true(axis_db_conn_exec(conn, "ROLLBACK", 0, NULL, NULL, &error));
 	axis_db_pool_release(fx->pool, conn);
-	g_assert_cmpint(axis_test_plugins_state(fx, ID), ==, AXIS_PLUGIN_FAULTED);
+	g_assert_cmpint(axis_test_plugins_state(fx, ID), ==, AXIS_PLUGIN_ACTIVE);
+	query_is(fx, "SELECT quarantined FROM plugin", "f");
+	g_assert_cmpint(purge(), ==, AXIS_PLUGIN_GUARD_PASS);
 	/* The call that was given up ends once the database answers. */
 	{
 		guint running = before + 1;
@@ -1120,6 +1298,7 @@ static void
 test_database_loop(Fixture *fx, gconstpointer data)
 {
 	gint64 start;
+	guint said = axis_test_log_count(G_LOG_LEVEL_MASK, "*data_get was refused*");
 
 	start_with(fx, ID);
 	axis_test_plugins_set(fx, ID, "do", "db-loop");
@@ -1130,7 +1309,7 @@ test_database_loop(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(axis_test_plugins_state(fx, ID), ==, AXIS_PLUGIN_FAULTED);
 	query_is(fx, "SELECT quarantined FROM plugin", "t");
 	g_usleep(300000);
-	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "*data_get was refused*"), ==, 1);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "*data_get was refused*") - said, ==, 1);
 }
 
 /* What a plugin attaches to its thread's default context never runs on
@@ -1478,6 +1657,21 @@ test_deliver(Fixture *fx, gconstpointer data)
 	g_assert_null(strstr(last, "\"title\""));
 	query_is(fx, "SELECT state FROM plugin_delivery", "done");
 	g_assert_cmpuint(axis_test_plugins_deliver(fx), ==, 0);
+}
+
+/* A delivery whose event is gone (no foreign key keeps it) is dropped, and
+ * does not stand before every later one of its plugin. */
+static void
+test_event_gone(Fixture *fx, gconstpointer data)
+{
+	start_with(fx, ID);
+	emit(fx, "download.finished", "download:1", "{}");
+	axis_test_db_exec(fx->db, "DELETE FROM plugin_event");
+	emit(fx, "download.finished", "download:2", "{}");
+	g_assert_cmpuint(axis_test_plugins_deliver(fx), ==, 1);
+	seen_is(fx, "download.finished#*/1;");
+	query_is(fx, "SELECT count(*) FROM plugin_delivery", "1");
+	query_is(fx, "SELECT state || ' ' || entity FROM plugin_delivery", "done download:2");
 }
 
 static void
@@ -1939,7 +2133,8 @@ main(
 	int    argc,
 	char **argv
 ){
-	static const gchar *const activations[] = { "refuse", "segv", "trap", "hang", "handlers", "bad-reason" };
+	static const gchar *const activations[] = { "refuse", "literal-reason", "segv", "trap", "hang", "handlers",
+		"bad-reason" };
 	static const gchar *const faults[] = { "segv", "trap", "hang", "handlers", "mask",
 		"set-then-segv" };
 	static const gchar *const holds[] = { "segv", "trap", "hang", "nonsense", "missing", "changed", "quarantined",
@@ -1977,6 +2172,10 @@ main(
 	}
 	ADD("load/text-cleaned", test_text_cleaned);
 	ADD("load/needed-path", test_needed_path);
+	ADD("load/dynamic-two", test_dynamic_two);
+	ADD("load/dynamic-away", test_dynamic_away);
+	ADD("load/strings-away", test_strings_away);
+	ADD("load/dynamic-where-loaded", test_dynamic_where_loaded);
 	ADD("load/not-objects", test_not_objects);
 	ADD("load/none", test_none);
 	ADD("load/no-folder", test_no_folder);
@@ -2006,6 +2205,7 @@ main(
 	ADD("provide", test_provide);
 	ADD("deliver/one", test_deliver);
 	ADD("deliver/unwanted", test_unwanted);
+	ADD("deliver/event-gone", test_event_gone);
 	ADD("deliver/atomic", test_atomic);
 	ADD("deliver/replayed", test_replayed);
 	ADD("deliver/retry", test_retry);
@@ -2032,6 +2232,7 @@ main(
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/unstored-change", Fixture, NULL, test_unstored_change);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/unstored-quarantine", Fixture, NULL, test_unstored_quarantine);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/stop-fault", Fixture, NULL, test_stop_fault);
+	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/fault-ends-others", Fixture, NULL, test_fault_ends_others);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/no-threads", Fixture, NULL, test_no_threads);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/one-hangs", Fixture, NULL, test_one_hangs);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/old-version", Fixture, NULL, test_old_version);

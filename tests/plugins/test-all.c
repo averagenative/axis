@@ -160,7 +160,14 @@ activate(const AxisPluginHost *host, gchar **reason)
 		g_usleep(1000000);
 	misbehave(host, what);
 	if (!ok)
-		*reason = g_strdup("It was told to refuse.");
+		*reason = "It was told to refuse.";
+	/* A text that is no allocation's: copied, never freed. */
+	if (strcmp(what, "literal-reason") == 0) {
+		static gchar buffer[] = "A reason in the plugin's own memory.";
+
+		*reason = buffer;
+		ok = FALSE;
+	}
 	if (strcmp(what, "bad-reason") == 0) {
 		*reason = (gchar *)0x10;
 		ok = FALSE;
@@ -183,12 +190,17 @@ deactivate(const AxisPluginHost *host)
 static gboolean
 event(const AxisPluginHost *host, const AxisPluginCall *call, gchar **reason)
 {
-	gchar *what = host->setting(host, "do");
+	gchar *what = host->setting(host, "do-event");
 	gchar *seen = host->data_get(host, "seen");
 	gchar *next = g_strdup_printf("%s%s#%s/%u;", seen != NULL ? seen : "", call->name, call->id, call->attempt);
 	gchar *json = host->call_json(host, call);
 	gboolean ok = TRUE;
 
+	/* "do-event" for events alone, else "do". */
+	if (what[0] == '\0') {
+		g_free(what);
+		what = host->setting(host, "do");
+	}
 	host->data_set(host, "seen", strlen(next) < 60000 ? next : "");
 	host->data_set(host, "last", json);
 	/* (Of an event alone: what it is asked, it answers.) */
@@ -196,7 +208,7 @@ event(const AxisPluginHost *host, const AxisPluginCall *call, gchar **reason)
 		for (;;)
 			pause();
 	} else if (strcmp(what, "retry") == 0) {
-		*reason = g_strdup("Not now.");
+		*reason = "Not now.";
 		ok = FALSE;
 	} else if (strcmp(what, "script") == 0) {
 		AxisPluginScript script;
@@ -212,11 +224,19 @@ event(const AxisPluginHost *host, const AxisPluginCall *call, gchar **reason)
 		script.script = name;
 		script.arguments = arguments;
 		script.timeout_s = (guint)host->setting_integer(host, "timeout");
+		/* An argument that is a folder: one it may write in, too. */
+		if (argument[0] == '/')
+			script.folders = arguments;
 		script.call = call;
 		ok = host->run_script(host, &script, &result) && result.exit_status == 0;
-		*reason = g_strdup_printf("%d|%s|%s|%s", result.exit_status, result.first_line, result.problem != NULL ?
-			result.problem : "", result.output);
-		host->data_set(host, "script", *reason);
+		{
+			gchar *said = g_strdup_printf("%d|%s|%s|%s", result.exit_status, result.first_line, result.problem != NULL ?
+				result.problem : "", result.output);
+
+			host->reason(host, said);
+			host->data_set(host, "script", said);
+			g_free(said);
+		}
 		g_free(result.output);
 		g_free(result.first_line);
 		g_free(result.problem);
@@ -237,7 +257,12 @@ event(const AxisPluginHost *host, const AxisPluginCall *call, gchar **reason)
 		request.url = url;
 		request.timeout_s = 5;
 		status = host->http(host, &request, want_reply ? &reply : NULL, want_problem ? &problem : NULL);
-		*reason = g_strdup_printf("%u|%s|%s", status, reply != NULL ? reply : "-", problem != NULL ? problem : "-");
+		{
+			gchar *said = g_strdup_printf("%u|%s|%s", status, reply != NULL ? reply : "-", problem != NULL ? problem : "-");
+
+			host->reason(host, said);
+			g_free(said);
+		}
 	} else if (strcmp(what, "slow") == 0) {
 		g_usleep(300000);
 	} else {
@@ -255,6 +280,11 @@ decide(const AxisPluginHost *host, const AxisPluginCall *call, AxisPluginAnswer 
 {
 	gchar *what = host->setting(host, "do");
 	AxisPluginVerdict verdict = AXIS_PLUGIN_ABSTAIN;
+	gchar *json = host->call_json(host, call);
+
+	/* What the last decision was asked, for the tests to read. */
+	host->data_set(host, "asked", json);
+	g_free(json);
 
 	/* "HOOK=what": at that hook alone. */
 	if (strchr(what, '=') != NULL) {
@@ -428,6 +458,7 @@ provide(const AxisPluginHost *host, const AxisPluginCall *call, AxisPluginAnswer
 
 static const AxisPluginSetting settings[] = {
 	{ "do", AXIS_PLUGIN_SETTING_TEXT, "What to do", "For the tests.", "", 0, 0, NULL },
+	{ "do-event", AXIS_PLUGIN_SETTING_TEXT, "What to do at an event, if not what \"do\" says", NULL, "", 0, 0, NULL },
 	{ "do-activate", AXIS_PLUGIN_SETTING_TEXT, "What to do when it starts", NULL, "", 0, 0, NULL },
 	{ "do-deactivate", AXIS_PLUGIN_SETTING_TEXT, "What to do when it stops", NULL, "", 0, 0, NULL },
 	{ "lines", AXIS_PLUGIN_SETTING_LINES, "Lines", NULL, "one\ntwo", 0, 0, NULL },

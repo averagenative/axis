@@ -81,6 +81,7 @@ typedef struct
 	gint          data_dir_fd;  /* the "plugins" folder of the data directory */
 	const gchar  *data_dir;     /* its path */
 	gboolean      safe;         /* load none, hold what they guard */
+	gboolean      scripts_unconfined; /* a script may run unconfined when its plugin asks */
 	const gchar  *safe_text;    /* why, for the pages (NULL: --no-plugins) */
 	/* Asks for work, by name; nullable. */
 	gboolean    (*request)(const gchar *what, const gchar *subject, gpointer data);

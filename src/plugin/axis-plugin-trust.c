@@ -52,17 +52,23 @@ is_own_group(gid_t gid)
 	return FALSE;
 }
 
+/* @own_group: whether Axis's own groups may write it.  Taken for plugins,
+ * which run only as the SHA-256 that a person approved; never for scripts,
+ * which are run as they are, so that a member of a group Axis's user shares
+ * (a "media" group) could change what Axis runs. */
 static const gchar *
 others_can_change(
 	const struct stat *st,
-	gboolean           on_the_way
+	gboolean           on_the_way,
+	gboolean           own_group
 ){
 	if (st->st_uid != 0 && st->st_uid != geteuid())
 		return "belongs to another user";
 	if ((st->st_mode & S_IWOTH) != 0 && !(on_the_way && (st->st_mode & S_ISVTX) != 0))
 		return "can be written by other users";
-	if ((st->st_mode & S_IWGRP) != 0 && !is_own_group(st->st_gid) && !(on_the_way && (st->st_mode & S_ISVTX) != 0))
-		return "can be written by a group that Axis's user is not in";
+	if ((st->st_mode & S_IWGRP) != 0 && !(own_group && is_own_group(st->st_gid)) &&
+	    !(on_the_way && (st->st_mode & S_ISVTX) != 0))
+		return own_group ? "can be written by a group that Axis's user is not in" : "can be written by its group";
 	return NULL;
 }
 
@@ -87,6 +93,7 @@ resolve_inside(
 	gchar    *name,
 	guint     depth,
 	gchar   **last,
+	gboolean  own_group,
 	GError  **error
 ){
 	gchar target[1024];
@@ -120,17 +127,17 @@ resolve_inside(
 		}
 		if (parts[i + 1] == NULL) {
 			/* The last part may be a link again. */
-			next = resolve_inside(fd, parts[i], depth + 1, last, error);
+			next = resolve_inside(fd, parts[i], depth + 1, last, own_group, error);
 			close(fd);
 			return next;
 		}
-		next = resolve_inside(fd, parts[i], depth + 1, &at, error);
+		next = resolve_inside(fd, parts[i], depth + 1, &at, own_group, error);
 		close(fd);
 		if (next < 0)
 			return -1;
 		fd = openat(next, at, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 		close(next);
-		if (fd < 0 || fstat(fd, &st) != 0 || (why = others_can_change(&st, FALSE)) != NULL) {
+		if (fd < 0 || fstat(fd, &st) != 0 || (why = others_can_change(&st, FALSE, own_group)) != NULL) {
 			if (fd >= 0)
 				close(fd);
 			refuse(error, name, "leads through a folder that cannot be trusted");
@@ -140,9 +147,10 @@ resolve_inside(
 	return fd;
 }
 
-gint
-axis_plugin_trust_open_dir(
+static gint
+open_dir(
 	const gchar  *path,
+	gboolean      own_group,
 	GError      **error
 ){
 	g_auto(GStrv) parts = NULL;
@@ -167,7 +175,7 @@ axis_plugin_trust_open_dir(
 			refuse(error, path, "has a \"..\" in it");
 			return -1;
 		}
-		if (fstat(fd, &st) == 0 && (why = others_can_change(&st, TRUE)) != NULL) {
+		if (fstat(fd, &st) == 0 && (why = others_can_change(&st, TRUE, own_group)) != NULL) {
 			g_autofree gchar *text = g_strdup_printf("is in a folder that %s", why);
 
 			close(fd);
@@ -188,7 +196,7 @@ axis_plugin_trust_open_dir(
 	}
 	if (fd < 0 || fstat(fd, &st) != 0) {
 		refuse(error, path, "cannot be read");
-	} else if ((why = others_can_change(&st, FALSE)) != NULL) {
+	} else if ((why = others_can_change(&st, FALSE, own_group)) != NULL) {
 		refuse(error, path, why);
 	} else {
 		return fd;
@@ -196,6 +204,22 @@ axis_plugin_trust_open_dir(
 	if (fd >= 0)
 		close(fd);
 	return -1;
+}
+
+gint
+axis_plugin_trust_open_dir(
+	const gchar  *path,
+	GError      **error
+){
+	return open_dir(path, TRUE, error);
+}
+
+gint
+axis_plugin_trust_open_scripts_dir(
+	const gchar  *path,
+	GError      **error
+){
+	return open_dir(path, FALSE, error);
 }
 
 static gint
@@ -242,10 +266,11 @@ axis_plugin_trust_list(
 	return (gchar **)g_ptr_array_steal(names, NULL);
 }
 
-gint
-axis_plugin_trust_open(
+static gint
+open_file(
 	gint          dir_fd,
 	const gchar  *name,
+	gboolean      own_group,
 	GError      **error
 ){
 	struct stat st;
@@ -261,7 +286,7 @@ axis_plugin_trust_open(
 	if (fd < 0 && errno == ELOOP) {
 		g_autofree gchar *copy = g_strdup(name);
 		g_autofree gchar *last = NULL;
-		gint holder = resolve_inside(dir_fd, copy, 0, &last, error);
+		gint holder = resolve_inside(dir_fd, copy, 0, &last, own_group, error);
 
 		if (holder < 0)
 			return -1;
@@ -279,7 +304,7 @@ axis_plugin_trust_open(
 	else if (st.st_size > AXIS_PLUGIN_MAX_BYTES)
 		why = "is larger than 16 MiB";
 	else
-		why = others_can_change(&st, FALSE);
+		why = others_can_change(&st, FALSE, own_group);
 	if (why == NULL)
 		return fd;
 	close(fd);
@@ -287,14 +312,24 @@ axis_plugin_trust_open(
 	return -1;
 }
 
-GBytes *
-axis_plugin_trust_read(
+gint
+axis_plugin_trust_open(
 	gint          dir_fd,
 	const gchar  *name,
+	GError      **error
+){
+	return open_file(dir_fd, name, TRUE, error);
+}
+
+static GBytes *
+read_file(
+	gint          dir_fd,
+	const gchar  *name,
+	gboolean      own_group,
 	gchar       **sha256,
 	GError      **error
 ){
-	gint fd = axis_plugin_trust_open(dir_fd, name, error);
+	gint fd = open_file(dir_fd, name, own_group, error);
 	GByteArray *bytes;
 	guint8 chunk[65536];
 	gssize got;
@@ -317,4 +352,23 @@ axis_plugin_trust_read(
 	if (sha256 != NULL)
 		*sha256 = g_compute_checksum_for_data(G_CHECKSUM_SHA256, bytes->data, bytes->len);
 	return g_byte_array_free_to_bytes(bytes);
+}
+
+GBytes *
+axis_plugin_trust_read(
+	gint          dir_fd,
+	const gchar  *name,
+	gchar       **sha256,
+	GError      **error
+){
+	return read_file(dir_fd, name, TRUE, sha256, error);
+}
+
+GBytes *
+axis_plugin_trust_read_script(
+	gint          dir_fd,
+	const gchar  *name,
+	GError      **error
+){
+	return read_file(dir_fd, name, FALSE, NULL, error);
 }

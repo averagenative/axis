@@ -545,7 +545,8 @@ setting_field(
 		control = HTMX_NODE(select);
 		break;
 	}
-	case AXIS_PLUGIN_SETTING_LINES: {
+	case AXIS_PLUGIN_SETTING_LINES:
+	case AXIS_PLUGIN_SETTING_HOOKS: {
 		HtmxTextarea *area = htmx_textarea_new_with_name(s->key);
 
 		htmx_textarea_set_rows(area, 8);

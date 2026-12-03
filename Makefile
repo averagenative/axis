@@ -305,7 +305,8 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/arr/axis-arr-parse.c \
                     $(SRCDIR)/youtube/axis-youtube-address.c $(SRCDIR)/youtube/axis-youtube-output.c \
                     $(PORTAL_DIR)/axis-portal-wire.c $(PORTAL_DIR)/axis-portal-form.c \
-                    $(PORTAL_DIR)/axis-portal-view.c $(SRCDIR)/plugin/axis-plugin-text.c
+                    $(PORTAL_DIR)/axis-portal-view.c $(SRCDIR)/plugin/axis-plugin-text.c \
+                    $(SRCDIR)/plugin/axis-plugin-loadsum.c
 FUZZ_HEADERS     = $(shell find $(SRCDIR) -name '*.h' | sort) $(TESTDIR)/axis-test-meta-fixture-parse.h \
                    $(sort $(wildcard $(PORTAL_DIR)/*.h)) $(sort $(wildcard $(PLUGIN_DIR)/*.c)) \
                    $(TESTDIR)/fuzz/fuzz-plugin-host.h
@@ -368,6 +369,19 @@ $(OUTDIR)/test-plugins/test-rpath.so: $(TESTDIR)/plugins/test-all.c $(SRCDIR)/pl
 	$(Q)$(CC) $(PLUGIN_CFLAGS) -w -O0 -DID='"test-rpath"' -DSHAPE=0 -o $@ $< -shared -Wl,-rpath,/opt/nowhere \
 		$(shell pkg-config --libs gmodule-no-export-2.0)
 
+# Ones that name a library to be loaded in their place or beside them.
+TEST_PLUGINS += $(OUTDIR)/test-plugins/test-auxiliary.so $(OUTDIR)/test-plugins/test-filter.so
+$(OUTDIR)/test-plugins/test-auxiliary.so: $(TESTDIR)/plugins/test-all.c $(SRCDIR)/plugin/include/axis-plugin.h
+	@mkdir -p $(dir $@)
+	$(ECHO) "  PLUGIN  $@"
+	$(Q)$(CC) $(PLUGIN_CFLAGS) -w -O0 -DID='"test-auxiliary"' -DSHAPE=0 -o $@ $< -shared \
+		-Wl,--auxiliary=/opt/nowhere/libaxis-extra.so $(shell pkg-config --libs gmodule-no-export-2.0)
+$(OUTDIR)/test-plugins/test-filter.so: $(TESTDIR)/plugins/test-all.c $(SRCDIR)/plugin/include/axis-plugin.h
+	@mkdir -p $(dir $@)
+	$(ECHO) "  PLUGIN  $@"
+	$(Q)$(CC) $(PLUGIN_CFLAGS) -w -O0 -DID='"test-filter"' -DSHAPE=0 -o $@ $< -shared \
+		-Wl,--filter=libaxis-extra.so $(shell pkg-config --libs gmodule-no-export-2.0)
+
 # Faults as a plugin makes them, built as Axis compiles a plugin's source
 # (axis-plugin-compile.c): the fault guard's tests in the daemon's layout.
 TEST_PLUGINS += $(OUTDIR)/test-plugins/test-faults.so
@@ -428,12 +442,20 @@ $(CORE_STATIC): $(CORE_OBJECTS)
 # The SHA-256 of each of Axis's own plugins as this build makes them: axisd
 # approves again, in its own file, one that an administrator approved in an
 # earlier version (an update of the image changes their bytes).
+# The sum is of what the loader loads (axis-plugin-loadsum.c): a package that
+# strips the objects keeps it.
 OWN_PLUGINS_SOURCE := $(OBJDIR)/gen/axis-own-plugins.c
 OWN_PLUGINS_OBJECT := $(OBJDIR)/gen/axis-own-plugins.o
-$(OWN_PLUGINS_SOURCE): $(PLUGIN_BINS) plugins/own-plugins.sh
+OWN_PLUGINS_TOOL   := $(OBJDIR)/gen/own-plugins
+$(OWN_PLUGINS_TOOL): plugins/tools/own-plugins.c $(SRCDIR)/plugin/axis-plugin-loadsum.c $(SRCDIR)/plugin/axis-plugin-loadsum.h
+	@mkdir -p $(dir $@)
+	$(ECHO) "  TOOL    $@"
+	$(Q)$(CC) -std=gnu99 -O1 -I$(SRCDIR) $(shell pkg-config --cflags glib-2.0) -o $@ plugins/tools/own-plugins.c \
+		$(SRCDIR)/plugin/axis-plugin-loadsum.c $(shell pkg-config --libs glib-2.0)
+$(OWN_PLUGINS_SOURCE): $(PLUGIN_BINS) $(OWN_PLUGINS_TOOL)
 	@mkdir -p $(dir $@)
 	$(ECHO) "  GEN     $@"
-	$(Q)sh plugins/own-plugins.sh $(PLUGIN_BINS) > $@
+	$(Q)$(OWN_PLUGINS_TOOL) $(PLUGIN_BINS) > $@
 $(OWN_PLUGINS_OBJECT): $(OWN_PLUGINS_SOURCE)
 	$(Q)$(CC) $(CFLAGS) -c -o $@ $<
 

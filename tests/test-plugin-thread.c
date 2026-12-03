@@ -504,6 +504,172 @@ body_own_handlers(gpointer d)
 	(void)signal(SIGHUP, on_term);
 }
 
+static gint term_set;
+static gint term_go;
+static gint second_in;
+static gint second_go;
+
+static void PLAIN
+body_term_wait(gpointer d)
+{
+	struct sigaction mine;
+
+	memset(&mine, 0, sizeof(mine));
+	mine.sa_handler = on_term;
+	(void)sigaction(SIGTERM, &mine, NULL);
+	g_atomic_int_set(&term_set, 1);
+	while (!g_atomic_int_get(&term_go))
+		g_usleep(1000);
+}
+
+static void
+body_second(gpointer d)
+{
+	g_atomic_int_set(&second_in, 1);
+	while (!g_atomic_int_get(&second_go))
+		g_usleep(1000);
+}
+
+static gpointer
+first_thread(gpointer data)
+{
+	return GINT_TO_POINTER(axis_plugin_thread_call("first", body_term_wait, data_new(), data_free, code, code_length, 20000,
+		NULL, NULL));
+}
+
+static gpointer
+second_thread(gpointer data)
+{
+	return GINT_TO_POINTER(axis_plugin_thread_call("second", body_second, data_new(), data_free, code, code_length, 20000,
+		NULL, NULL));
+}
+
+/* Two calls at once: one replaces SIGTERM's handler, the other begins while it
+ * is replaced.  Axis's own is what is put back, never the first one's, and
+ * the second is not blamed for what the first did. */
+static void
+test_handlers_overlap(void)
+{
+	struct sigaction axis_own;
+	struct sigaction now;
+	GThread *first;
+	GThread *second;
+
+	g_assert_cmpint(sigaction(SIGTERM, NULL, &axis_own), ==, 0);
+	g_atomic_int_set(&term_set, 0);
+	g_atomic_int_set(&term_go, 0);
+	g_atomic_int_set(&second_in, 0);
+	g_atomic_int_set(&second_go, 0);
+	first = g_thread_new("first", first_thread, NULL);
+	while (!g_atomic_int_get(&term_set))
+		g_usleep(1000);
+	second = g_thread_new("second", second_thread, NULL);
+	while (!g_atomic_int_get(&second_in))
+		g_usleep(1000);
+	g_atomic_int_set(&term_go, 1);
+	/* Who did it is not known while another call runs: nobody is blamed. */
+	g_assert_cmpint(GPOINTER_TO_INT(g_thread_join(first)), ==, AXIS_PLUGIN_CALL_OK);
+	g_assert_cmpint(sigaction(SIGTERM, NULL, &now), ==, 0);
+	g_assert_true(now.sa_handler == axis_own.sa_handler);
+	g_atomic_int_set(&second_go, 1);
+	g_assert_cmpint(GPOINTER_TO_INT(g_thread_join(second)), ==, AXIS_PLUGIN_CALL_OK);
+	g_assert_cmpint(sigaction(SIGTERM, NULL, &now), ==, 0);
+	g_assert_true(now.sa_handler == axis_own.sa_handler);
+}
+
+/* Axis changes SIGTERM's handler itself (a signal's source removed, as
+ * when it stops) while a call runs: the call is not blamed, Axis's change is
+ * not undone, and the new handler is the one put back after a call that does
+ * replace it. */
+static void
+on_axis_term(int signo)
+{
+}
+
+static void
+test_handlers_axis(void)
+{
+	struct sigaction before;
+	struct sigaction axis_new;
+	struct sigaction now;
+	GThread *second;
+
+	g_assert_cmpint(sigaction(SIGTERM, NULL, &before), ==, 0);
+	g_atomic_int_set(&second_in, 0);
+	g_atomic_int_set(&second_go, 0);
+	second = g_thread_new("second", second_thread, NULL);
+	while (!g_atomic_int_get(&second_in))
+		g_usleep(1000);
+	axis_plugin_thread_signals_changing();
+	memset(&axis_new, 0, sizeof(axis_new));
+	axis_new.sa_handler = on_axis_term;
+	g_assert_cmpint(sigaction(SIGTERM, &axis_new, NULL), ==, 0);
+	g_atomic_int_set(&second_go, 1);
+	g_assert_cmpint(GPOINTER_TO_INT(g_thread_join(second)), ==, AXIS_PLUGIN_CALL_OK);
+	g_assert_cmpint(sigaction(SIGTERM, NULL, &now), ==, 0);
+	g_assert_true(now.sa_handler == on_axis_term);
+	axis_plugin_thread_signals_changed();
+
+	g_assert_cmpint(call(body_own_handlers, 10000, NULL), ==, AXIS_PLUGIN_CALL_HANDLERS);
+	g_assert_cmpint(sigaction(SIGTERM, NULL, &now), ==, 0);
+	g_assert_true(now.sa_handler == on_axis_term);
+
+	axis_plugin_thread_signals_changing();
+	g_assert_cmpint(sigaction(SIGTERM, &before, NULL), ==, 0);
+	axis_plugin_thread_signals_changed();
+}
+
+/* A call given up while one request to the database has lasted long is the
+ * database's stall; one that is in a short request of many is the plugin's
+ * loop. */
+static AxisPluginCallWatch *long_watch;
+static AxisPluginCallWatch *short_watch;
+static gint stall_bodies_ended;
+
+static void
+body_one_long_request(gpointer d)
+{
+	axis_plugin_call_watch_enter(long_watch);
+	g_usleep(5 * G_USEC_PER_SEC);
+	axis_plugin_call_watch_leave(long_watch);
+	g_atomic_int_inc(&stall_bodies_ended);
+}
+
+static void
+body_short_requests(gpointer d)
+{
+	gint64 until = g_get_monotonic_time() + 6 * G_USEC_PER_SEC;
+
+	while (g_get_monotonic_time() < until) {
+		axis_plugin_call_watch_enter(short_watch);
+		g_usleep(200000);
+		axis_plugin_call_watch_leave(short_watch);
+	}
+	g_atomic_int_inc(&stall_bodies_ended);
+}
+
+static void
+test_database_stall(void)
+{
+	guint lost = axis_plugin_thread_get_lost(NULL);
+
+	/* (Each call's own, kept until both have ended.) */
+	long_watch = axis_plugin_call_watch_new();
+	short_watch = axis_plugin_call_watch_new();
+	g_atomic_int_set(&stall_bodies_ended, 0);
+	g_assert_cmpint(axis_plugin_thread_call_watched("example", body_one_long_request, data_new(), data_free, code,
+		code_length, 500, long_watch, 2500, NULL, NULL), ==, AXIS_PLUGIN_CALL_STALLED);
+	g_assert_cmpint(axis_plugin_thread_call_watched("example", body_short_requests, data_new(), data_free, code,
+		code_length, 500, short_watch, 2500, NULL, NULL), ==, AXIS_PLUGIN_CALL_TIMEOUT);
+	/* (Both go on until they end: they are counted as lost meanwhile.  Each
+	 * uses its watch until then.) */
+	while (g_atomic_int_get(&stall_bodies_ended) < 2)
+		g_usleep(10000);
+	wait_lost(lost);
+	g_clear_pointer(&long_watch, axis_plugin_call_watch_unref);
+	g_clear_pointer(&short_watch, axis_plugin_call_watch_unref);
+}
+
 /* Handlers of its own, or Axis's taken away: put back, and it is told. */
 static void
 test_own_handlers(void)
@@ -648,6 +814,9 @@ main(
 	g_test_add_func("/plugin-thread/handlers-other", test_handlers_other);
 	g_test_add_func("/plugin-thread/ignored", test_ignored);
 	g_test_add_func("/plugin-thread/own-handlers", test_own_handlers);
+	g_test_add_func("/plugin-thread/handlers-overlap", test_handlers_overlap);
+	g_test_add_func("/plugin-thread/handlers-axis", test_handlers_axis);
+	g_test_add_func("/plugin-thread/database-stall", test_database_stall);
 	g_test_add_func("/plugin-thread/fork-returns", test_fork_returns);
 	g_test_add_func("/plugin-thread/cap", test_cap);
 	g_test_add_func("/plugin-thread/cap-each", test_cap_each);

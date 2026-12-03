@@ -92,6 +92,7 @@ struct _AxisPluginManager
 	gchar              *data_dir;
 	gint                data_dir_fd;
 	gboolean            safe;
+	gboolean            scripts_unconfined;
 	gchar              *checker;
 	AxisPluginCompiler *compiler;
 	gchar              *compiler_problem;

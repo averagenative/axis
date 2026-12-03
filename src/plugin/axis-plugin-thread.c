@@ -92,10 +92,18 @@ static __thread gboolean is_plugin_thread;
 static Call *in_flight;     /* (pool_lock) calls that run */
 static guint handlers_lost; /* times the handlers were found replaced */
 
-/* Of these, any change a call makes is put back (Axis sets them at start,
- * and nothing changes them afterwards), but a handler set for SIGCHLD where
- * there was none: GLib sets one itself, the first time it watches a child. */
+/* Of these, any change a call makes is put back (Axis changes them only
+ * between axis_plugin_thread_signals_changing() and _changed()), but a
+ * handler set for SIGCHLD where there was none: GLib sets one itself, the
+ * first time it watches a child. */
 static const gint kept_signals[] = { SIGCHLD, SIGTERM, SIGINT, SIGHUP, SIGPIPE };
+/* (pool_lock) Axis's own, as they were when a call began with no other one
+ * running but those given up: what is put back.  Not what each call found
+ * when it began, which may be another call's doing. */
+static struct sigaction axis_kept[G_N_ELEMENTS(kept_signals)];
+/* (pool_lock) Axis's own changes under way (signals_changing()): meanwhile
+ * whatever a call finds is not its doing, and nothing is put back. */
+static gint axis_changing;
 
 static gboolean
 same_action(
@@ -242,8 +250,8 @@ run_call(Call *call)
 	Call *other;
 	sigset_t before;
 	sigset_t after;
-	struct sigaction kept[G_N_ELEMENTS(kept_signals)];
 	struct sigaction now;
+	gboolean quiet;
 	fenv_t floats;
 	gint cancel;
 	gint i;
@@ -252,12 +260,15 @@ run_call(Call *call)
 	g_mutex_lock(&pool_lock);
 	if (axis_fault_guard_restore() > 0)
 		handlers_lost++;
+	quiet = axis_changing == 0;
+	for (other = in_flight; other != NULL; other = other->next)
+		quiet = quiet && other->abandoned;
+	for (i = 0; quiet && i < (gint)G_N_ELEMENTS(kept_signals); i++)
+		(void)sigaction(kept_signals[i], NULL, &axis_kept[i]);
 	call->next = in_flight;
 	in_flight = call;
 	g_mutex_unlock(&pool_lock);
 	(void)pthread_sigmask(SIG_SETMASK, NULL, &before);
-	for (i = 0; i < (gint)G_N_ELEMENTS(kept_signals); i++)
-		(void)sigaction(kept_signals[i], NULL, &kept[i]);
 	(void)fegetenv(&floats);
 	axis_fault_guard_set_code(call->code, call->code_length);
 	axis_fault_guard_set_note(axis_plugin_journal_note(slot));
@@ -286,18 +297,6 @@ run_call(Call *call)
 		if (sigismember(&after, fatal_signals[i]) != sigismember(&before, fatal_signals[i]))
 			call->handlers++;
 	}
-	/* Changed, Axis could not be stopped in order, would end on a closed
-	 * pipe, or would learn of no child's end. */
-	for (i = 0; i < (gint)G_N_ELEMENTS(kept_signals); i++) {
-		if (sigaction(kept_signals[i], NULL, &now) != 0 || same_action(&now, &kept[i]))
-			continue;
-		/* (A handler where there was none: GLib's own, likely.) */
-		if (kept_signals[i] == SIGCHLD && !has_handler(&kept[i]) && has_handler(&now))
-			continue;
-		(void)sigaction(kept_signals[i], &kept[i], NULL);
-		if (ok)
-			call->handlers++;
-	}
 	g_mutex_lock(&pool_lock);
 	for (at = &in_flight; *at != call; at = &(*at)->next)
 		;
@@ -305,6 +304,23 @@ run_call(Call *call)
 	alone = TRUE;
 	for (other = in_flight; other != NULL; other = other->next)
 		alone = alone && (other->abandoned || strcmp(other->id, call->id) == 0);
+	/* Changed, Axis could not be stopped in order, would end on a closed
+	 * pipe, or would learn of no child's end: Axis's are put back.  Whose
+	 * doing it was is known only of a call that ran alone. */
+	for (i = 0; axis_changing == 0 && i < (gint)G_N_ELEMENTS(kept_signals); i++) {
+		if (sigaction(kept_signals[i], NULL, &now) != 0 || same_action(&now, &axis_kept[i]))
+			continue;
+		/* (A handler where there was none: GLib's own, likely.) */
+		if (kept_signals[i] == SIGCHLD && !has_handler(&axis_kept[i]) && has_handler(&now)) {
+			axis_kept[i] = now;
+			continue;
+		}
+		(void)sigaction(kept_signals[i], &axis_kept[i], NULL);
+		if (ok && alone)
+			call->handlers++;
+		else if (ok)
+			handlers_lost++;
+	}
 	/* Which of several plugins replaced them is not known: they are put
 	 * back, and nobody is blamed.  (One that hangs was taken out of service
 	 * long ago, and is not looked for here.) */
@@ -407,6 +423,47 @@ axis_plugin_call_watch_new(void)
 	return g_atomic_rc_box_new0(AxisPluginCallWatch);
 }
 
+void
+axis_plugin_thread_signals_changing(void)
+{
+	g_mutex_lock(&pool_lock);
+	axis_changing++;
+	g_mutex_unlock(&pool_lock);
+}
+
+void
+axis_plugin_thread_signals_changed(void)
+{
+	gint i;
+
+	g_mutex_lock(&pool_lock);
+	if (axis_changing > 0)
+		axis_changing--;
+	for (i = 0; axis_changing == 0 && i < (gint)G_N_ELEMENTS(kept_signals); i++)
+		(void)sigaction(kept_signals[i], NULL, &axis_kept[i]);
+	g_mutex_unlock(&pool_lock);
+}
+
+void
+axis_plugin_call_watch_enter(AxisPluginCallWatch *watch)
+{
+	gint now = (gint)(g_get_monotonic_time() / G_USEC_PER_SEC);
+
+	if (watch == NULL)
+		return;
+	/* (Set before it counts: the caller reads the count first.) */
+	if (g_atomic_int_get(&watch->inside) == 0)
+		g_atomic_int_set(&watch->since_s, now);
+	g_atomic_int_inc(&watch->inside);
+}
+
+void
+axis_plugin_call_watch_leave(AxisPluginCallWatch *watch)
+{
+	if (watch != NULL)
+		(void)g_atomic_int_add(&watch->inside, -1);
+}
+
 AxisPluginCallWatch *
 axis_plugin_call_watch_ref(AxisPluginCallWatch *watch)
 {
@@ -499,13 +556,19 @@ axis_plugin_thread_call_watched(
 		g_mutex_lock(&pool_lock);
 		g_mutex_lock(&call->lock);
 		if (call->state != CALL_ENDED && call->state != CALL_FAULTED) {
+			gint now = (gint)(g_get_monotonic_time() / G_USEC_PER_SEC);
+
 			call->abandoned = TRUE;
-			if (watch != NULL)
+			status = AXIS_PLUGIN_CALL_TIMEOUT;
+			if (watch != NULL) {
 				g_atomic_int_set(&watch->abandoned, 1);
+				if (g_atomic_int_get(&watch->inside) > 0 &&
+				    now - g_atomic_int_get(&watch->since_s) >= AXIS_PLUGIN_DATABASE_STALL_S)
+					status = AXIS_PLUGIN_CALL_STALLED;
+			}
 			axis_plugin_journal_abandon(g_atomic_int_get(&call->slot));
 			lost_running++;
 			count_lost(call->id, 1);
-			status = AXIS_PLUGIN_CALL_TIMEOUT;
 		}
 		g_mutex_unlock(&pool_lock);
 		break;

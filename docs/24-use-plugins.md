@@ -27,7 +27,8 @@ Read what a plugin can reach, because it is everything:
 - A plugin runs inside Axis **with all that Axis has**: your media, the
   database, the passwords and keys stored in it, and the network.
 - When a plugin crashes in its own code (a bad pointer, a call through a bad
-  function pointer, a string function of the C library given a bad string),
+  function pointer, one of the C library's plain string and memory functions,
+  such as `strlen()` or `memcpy()`, given a bad pointer; guide 28 lists them),
   Axis takes it out of service and goes on. When it crashes anywhere else (in
   GLib or another library, in one of Axis's functions it called, in a thread
   of its own), calls `abort()`, or damages the heap, Axis ends, is started
@@ -60,9 +61,12 @@ restart it, and an administrator's account.
 
    The folder, everything in it, and every folder on the way to it must
    belong to root or to the user Axis runs as, and must not be writable by
-   anybody else: by its group only when Axis's user is in that group. A
-   symbolic link is followed only when it stays inside the folder. Axis
-   refuses what is not so, and says why.
+   anybody else: a plugin by its group only when Axis's user is in that group
+   (a plugin runs only as the file you approved). A script, and every folder
+   on the way to it, must not be writable by its group at all, whichever
+   group: a script is run as it is, so a member of a group Axis's user shares
+   could change what Axis runs. A symbolic link is followed only when it stays
+   inside the folder. Axis refuses what is not so, and says why.
 3. In a container, mount the folder read-only:
 
    ```yaml
@@ -74,7 +78,9 @@ restart it, and an administrator's account.
    ```
 
    In Kubernetes a ConfigMap does: its files are links into a folder of the
-   ConfigMap's own, and with `fsGroup` they belong to the pod's group.
+   ConfigMap's own, and with `fsGroup` they belong to the pod's group. Keep
+   `defaultMode` at `0644` (not group-writable), or Axis's scripts in it are
+   refused.
 
    ```yaml
    securityContext:
@@ -169,7 +175,7 @@ quarantine at the next start.
 | The plugin you put there is not listed | Its name must end in `.so`, begin with a letter, and have only lower-case letters, digits and `-`. Choose **Read the folders again**. A `.c` file can be switched on only where there is a compiler ([Write a plugin](28-write-a-plugin.md)). |
 | "writable by others", "a group that Axis's user is not in", or a wrong owner | See [Turn plugins on](#turn-plugins-on), step 2. A folder that is a symbolic link is refused as well, and so is a link that leads out of the folder. |
 | "loads the library ... by its path", or "RPATH or RUNPATH" | The plugin would load a file that is not part of what you approved. Build it against libraries by their names (`-lname`), without `-rpath`. |
-| "Plugins cannot run on this machine" | The C library has no `_dl_find_object()` (glibc older than 2.35), or the processor is neither x86-64 nor aarch64. Axis then loads no plugin. |
+| "Plugins are on, but cannot run on this machine" | The C library has no `_dl_find_object()` (glibc older than 2.35), or the processor is not x86-64 (on aarch64 the recovery of a plugin's faults is not proved yet). Axis starts as with `--no-plugins`: it loads no plugin, and holds what one that is switched on has a say in. The log and the Plugins page say why. |
 | Axis ended and started again by itself | A plugin damaged Axis's memory, called `abort()`, or crashed inside a library, where a lock may be held for ever. Axis does not go on after that: it ends, your container or service starts it again, and the plugin is in quarantine. |
 | "plugins rest until Axis is restarted" | Too many calls of plugins crashed or did not return (32 of Axis's threads), or this plugin's did (12). Each leaves a thread behind that only a restart gives back. |
 | A plugin's indexer or client is not offered | Axis takes these when it starts. Restart it after you switch the plugin on. |
@@ -184,9 +190,9 @@ quarantine at the next start.
   (`tests/test-fault-guard.c`, `tests/test-plugin-quarantine.c`).
 - The whole daemon was started with plugins off, on, crashing, hanging and
   with `--no-plugins` (`tests/test-daemon.c`).
-- Links inside the folder and files of the daemon's own group were tried as
-  Kubernetes lays them out, in the tests (`tests/test-plugin-trust.c`); not
-  in a cluster.
+- Links inside the folder and plugins of the daemon's own group were tried as
+  Kubernetes lays them out, and group-writable scripts refused, in the tests
+  (`tests/test-plugin-trust.c`); not in a cluster.
 - An earlier version ran on one home server for some hours, with no plugin
   switched on; not looked at in a browser on a phone. Three automated
   reviewers read the change; no person has.

@@ -84,7 +84,11 @@ typedef enum
 	AXIS_PLUGIN_SETTING_INTEGER, /* minimum to maximum */
 	AXIS_PLUGIN_SETTING_CHOICE,  /* one of choices, separated by '|' */
 	AXIS_PLUGIN_SETTING_EVENTS,  /* event names, one a line, picked from a list */
-	AXIS_PLUGIN_SETTING_SCRIPT   /* a file of the scripts folder */
+	AXIS_PLUGIN_SETTING_SCRIPT,  /* a file of the scripts folder */
+	/* Decision hooks, one a line ("*": all it declares).  A plugin with
+	 * settings of this kind is asked at, and held for when it cannot answer,
+	 * the hooks they name and no other of those it declares. */
+	AXIS_PLUGIN_SETTING_HOOKS
 } AxisPluginSettingType;
 
 typedef struct
@@ -189,8 +193,9 @@ struct _AxisPluginHost
 
 	/* Why activate() or event() returns %FALSE, copied: the way to give a
 	 * reason that is made at run time.  (The reason argument of those also
-	 * works, and Axis frees it with g_free(): it must come from g_malloc() or
-	 * g_strdup(), or be left NULL.) */
+	 * works for a text that lives until the function returns, a literal
+	 * above all: Axis copies it and never frees it, so that one from
+	 * g_strdup() is lost.) */
 	void         (*reason)          (const AxisPluginHost *host, const gchar *text);
 };
 

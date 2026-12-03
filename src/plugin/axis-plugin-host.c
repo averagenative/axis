@@ -484,7 +484,7 @@ axis_plugin_list_scripts(AxisPluginManager *self)
 
 	if (self->plugin_dir != NULL) {
 		path = g_build_filename(self->plugin_dir, "scripts", NULL);
-		fd = axis_plugin_trust_open_dir(path, NULL);
+		fd = axis_plugin_trust_open_scripts_dir(path, NULL);
 		if (fd >= 0) {
 			names = axis_plugin_trust_list(fd, NULL, NULL);
 			close(fd);
@@ -664,9 +664,9 @@ run_script(
 	}
 	g_ptr_array_add(folders_ok, NULL);
 	dir = g_build_filename(manager->plugin_dir, "scripts", NULL);
-	dir_fd = axis_plugin_trust_open_dir(dir, &error);
+	dir_fd = axis_plugin_trust_open_scripts_dir(dir, &error);
 	if (dir_fd >= 0) {
-		text = axis_plugin_trust_read(dir_fd, name, NULL, &error);
+		text = axis_plugin_trust_read_script(dir_fd, name, &error);
 		close(dir_fd);
 	}
 	if (text == NULL) {
@@ -835,6 +835,10 @@ host_run_script(
 		g_mutex_unlock(&plugin->manager->lock);
 		if (name == NULL) {
 			out.problem = g_strdup("No script was named.");
+		} else if (unconfined && !plugin->manager->scripts_unconfined) {
+			/* A plugin asks; the administrator allows it, or not. */
+			out.problem = g_strdup("The script was to run unconfined, which this Axis does not allow: set "
+				"AXIS_PLUGINS_SCRIPTS_UNCONFINED=true (or [plugins] scripts_unconfined) to allow it. It was not run.");
 		} else {
 			run_script(plugin_of(host)->manager, name, (const gchar *const *)arguments, timeout, call,
 				(const gchar *const *)folders, unconfined, cancellable, &out);

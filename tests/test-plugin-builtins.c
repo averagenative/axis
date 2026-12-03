@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 #endif
 
+#include <link.h>
 #include <signal.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -20,6 +21,7 @@
 #include "axis-test-case.h"
 #include "axis-test-plugin.h"
 #include "core/axis-outbound.h"
+#include "plugin/axis-plugin-loadsum.h"
 #include "plugin/axis-plugin-thread.h"
 
 AXIS_TEST_PLUGIN_MAIN;
@@ -614,6 +616,39 @@ test_gate(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(axis_test_plugins_state(fx, "run-scripts"), ==, AXIS_PLUGIN_ACTIVE);
 }
 
+/* What Run scripts holds when it cannot answer is the decisions it is set
+ * to ask a script for, not all that it could: on for a notification alone,
+ * a rule it cannot start with holds nothing. */
+static void
+test_gate_narrow(Fixture *fx, gconstpointer data)
+{
+	scripts_on(fx);
+	script(fx, "gate.sh", "exit 0\n");
+	axis_test_plugins_set(fx, "run-scripts", "rule1-arguments", "\"open");
+	g_assert_cmpint(axis_test_plugins_state(fx, "run-scripts"), !=, AXIS_PLUGIN_ACTIVE);
+	g_assert_cmpint(axis_plugin_guard("purge.before", "recycle:1", "a file", NULL, NULL), ==, AXIS_PLUGIN_GUARD_PASS);
+	g_assert_cmpint(axis_plugin_guard("replace.before", "file:1", "a file", NULL, NULL), ==, AXIS_PLUGIN_GUARD_PASS);
+	/* Set to gate purges: those alone are held. */
+	axis_test_plugins_set(fx, "run-scripts", "gate-script", "gate.sh");
+	axis_test_plugins_set(fx, "run-scripts", "gate-hooks", "purge.before");
+	g_assert_cmpint(axis_test_plugins_state(fx, "run-scripts"), !=, AXIS_PLUGIN_ACTIVE);
+	g_assert_cmpint(axis_plugin_guard("purge.before", "recycle:1", "a file", NULL, NULL), ==, AXIS_PLUGIN_GUARD_HELD);
+	g_assert_cmpint(axis_plugin_guard("replace.before", "file:1", "a file", NULL, NULL), ==, AXIS_PLUGIN_GUARD_PASS);
+	/* Decisions named and no script: refused, and said why. */
+	axis_test_plugins_set(fx, "run-scripts", "rule1-arguments", "");
+	axis_test_plugins_set(fx, "run-scripts", "gate-script", "");
+	g_assert_cmpint(axis_test_plugins_state(fx, "run-scripts"), !=, AXIS_PLUGIN_ACTIVE);
+	axis_test_plugins_set(fx, "run-scripts", "gate-hooks", "");
+	g_assert_cmpint(axis_test_plugins_state(fx, "run-scripts"), ==, AXIS_PLUGIN_ACTIVE);
+	/* A decision there is not is refused as a value. */
+	{
+		const gchar *names[] = { "gate-hooks", NULL };
+		const gchar *values[] = { "purge.before\nno.such-hook", NULL };
+
+		g_assert_false(axis_plugin_manager_set_settings(fx->manager, "run-scripts", names, values, NULL));
+	}
+}
+
 /* Events of different things at once, of one thing in order. */
 static void
 test_parallel(Fixture *fx, gconstpointer data)
@@ -741,6 +776,32 @@ test_thread(gpointer data)
 
 	(void)axis_plugin_manager_test(data, "run-scripts", "download.finished", &said, NULL);
 	return NULL;
+}
+
+/* Unconfined is the administrator's choice, not a plugin's: where the
+ * deployment does not allow it, a script that a plugin asks to run so is not
+ * run, and the history says why. */
+static void
+test_unconfined_refused(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *marker = g_build_filename(fx->data, "ran", NULL);
+	g_autofree gchar *text = g_strdup_printf(": >> '%s'\n", marker);
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *run = NULL;
+
+	fx->confined_only = TRUE;
+	scripts_on(fx);
+	script(fx, "s.sh", text);
+	axis_test_plugins_set(fx, "run-scripts", "sandbox", "unconfined");
+	(void)axis_plugin_manager_test(fx->manager, "run-scripts", "download.finished", &said, NULL);
+	run = axis_test_db_query(fx->db, "SELECT result FROM plugin_run ORDER BY id DESC LIMIT 1");
+	g_assert_nonnull(strstr(run, "AXIS_PLUGINS_SCRIPTS_UNCONFINED"));
+	g_assert_false(g_file_test(marker, G_FILE_TEST_EXISTS));
+	/* Confined, it runs. */
+	axis_test_plugins_set(fx, "run-scripts", "sandbox", "confined");
+	g_clear_pointer(&said, g_free);
+	g_assert_true(axis_plugin_manager_test(fx->manager, "run-scripts", "download.finished", &said, NULL));
+	g_assert_true(g_file_test(marker, G_FILE_TEST_EXISTS));
 }
 
 /* Switched off, its script ends: a person who sees it do harm can stop it. */
@@ -967,7 +1028,15 @@ test_own_updated(Fixture *fx, gconstpointer data)
 	const gchar *own[2] = { NULL, NULL };
 
 	on(fx, "keep-list");
-	sha = axis_test_db_query(fx->db, "SELECT sha256 FROM plugin WHERE id = 'keep-list'");
+	/* What this build says of it: the sum of what the loader loads. */
+	{
+		g_autofree gchar *bytes = NULL;
+		gsize length = 0;
+
+		g_assert_true(g_file_get_contents(AXIS_BUILT_PLUGINS "/keep-list.so", &bytes, &length, NULL));
+		sha = axis_plugin_load_sha256((const guint8 *)bytes, length);
+		g_assert_nonnull(sha);
+	}
 	/* As an earlier version left it: approved, in a file of other bytes. */
 	axis_test_plugins_stop(fx);
 	axis_test_db_exec(fx->db, "UPDATE plugin SET sha256 = repeat('a', 64), approved_by = 'root' WHERE id = 'keep-list'");
@@ -982,6 +1051,58 @@ test_own_updated(Fixture *fx, gconstpointer data)
 	by = axis_test_db_query(fx->db, "SELECT approved_by FROM plugin WHERE id = 'keep-list'");
 	g_assert_nonnull(strstr(by, "its own plugin"));
 	fx->own_sha256 = NULL;
+}
+
+/* What strip(1) takes away is not what the sum is of: a package that strips
+ * Axis's own plugins keeps their approval.  What is loaded changes it. */
+static void
+test_own_stripped(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *copy = g_build_filename(fx->data, "keep-list.so", NULL);
+	g_autofree gchar *bytes = NULL;
+	g_autofree gchar *stripped = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	g_autofree gchar *command = NULL;
+	gsize length = 0;
+	gsize stripped_length = 0;
+	gint status = -1;
+
+	if (!g_file_test("/usr/bin/strip", G_FILE_TEST_IS_EXECUTABLE)) {
+		g_test_skip("/usr/bin/strip is not installed");
+		return;
+	}
+	g_assert_true(g_file_get_contents(AXIS_BUILT_PLUGINS "/keep-list.so", &bytes, &length, NULL));
+	g_assert_true(g_file_set_contents(copy, bytes, (gssize)length, NULL));
+	command = g_strdup_printf("/usr/bin/strip --strip-all '%s'", copy);
+	g_assert_true(g_spawn_command_line_sync(command, NULL, NULL, &status, NULL));
+	g_assert_cmpint(status, ==, 0);
+	g_assert_true(g_file_get_contents(copy, &stripped, &stripped_length, NULL));
+	g_assert_cmpuint(stripped_length, <, length);
+	before = axis_plugin_load_sha256((const guint8 *)bytes, length);
+	after = axis_plugin_load_sha256((const guint8 *)stripped, stripped_length);
+	g_assert_nonnull(before);
+	g_assert_cmpstr(before, ==, after);
+	/* A byte of what is run, changed. */
+	{
+		const ElfW(Ehdr) *header = (const ElfW(Ehdr) *)bytes;
+		guint i;
+
+		for (i = 0; i < header->e_phnum; i++) {
+			const ElfW(Phdr) *part = (const ElfW(Phdr) *)(bytes + header->e_phoff + i * sizeof(ElfW(Phdr)));
+
+			if (part->p_type == PT_LOAD && (part->p_flags & PF_X) != 0) {
+				g_autofree gchar *changed = NULL;
+
+				bytes[part->p_offset + part->p_filesz / 2] ^= 0x01;
+				changed = axis_plugin_load_sha256((const guint8 *)bytes, length);
+				g_assert_cmpstr(changed, !=, before);
+				break;
+			}
+		}
+		g_assert_cmpuint(i, <, header->e_phnum);
+	}
+	(void)g_unlink(copy);
 }
 
 /* A reason given with host->reason() is what the page shows. */
@@ -1804,11 +1925,14 @@ main(
 	ADD("scripts/slow-is-alone", test_slow_is_alone);
 	ADD("scripts/descendants", test_descendants);
 	ADD("scripts/off-ends-it", test_off_ends_script);
+	ADD("scripts/gate-narrow", test_gate_narrow);
+	ADD("scripts/unconfined-refused", test_unconfined_refused);
 	ADD("scripts/private-folder", test_private_folder);
 	ADD("scripts/too-much", test_too_much);
 	ADD("scripts/sandbox", test_sandbox);
 	ADD("subscribed-as-chosen", test_subscribed_as_chosen);
 	ADD("own-updated", test_own_updated);
+	ADD("own-stripped", test_own_stripped);
 	ADD("reason-shown", test_reason_shown);
 	ADD("scripts/rules-share", test_rules_share);
 	ADD("scripts/done-rules", test_done_rules);

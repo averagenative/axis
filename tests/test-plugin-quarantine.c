@@ -15,6 +15,7 @@
 
 #include "axis-test-case.h"
 #include "axis-test-plugin.h"
+#include "plugin/axis-plugin-journal.h"
 
 AXIS_TEST_PLUGIN_MAIN;
 
@@ -62,6 +63,15 @@ daemon_run(Fixture *fx, const gchar *what, gboolean retry, gboolean kill_it)
 			axis_test_plugins_set(fx, ID, "do", "");
 			(void)axis_plugin_manager_retry(fx->manager, ID, FALSE, NULL);
 			state = axis_test_plugins_state(fx, ID);
+		}
+		if (what != NULL && strcmp(what, "host-crash") == 0) {
+			/* As Axis's own code faulting in a call of the plugin: the
+			 * journal says so, and the process dies. */
+			gint slot = axis_plugin_journal_enter(ID);
+
+			g_assert_cmpint(slot, >=, 0);
+			*axis_plugin_journal_note(slot) = 2;
+			kill(getpid(), SIGKILL);
 		}
 		if (what != NULL && state == AXIS_PLUGIN_ACTIVE) {
 			axis_test_plugins_set(fx, ID, "do", what);
@@ -141,6 +151,29 @@ test_killed_once(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* Axis's own code faulted during the plugin's call: not the plugin's fault at
+ * first, but again and again it is put in quarantine, so that a daemon whose
+ * crash the plugin causes is not started into it for ever.  A clean run in
+ * between forgets it. */
+static void
+test_host_crash(Fixture *fx, gconstpointer data)
+{
+	guint i;
+
+	axis_test_plugins_put(fx, ID);
+	g_assert_cmpint(daemon_run(fx, "host-crash", FALSE, FALSE), ==, -SIGKILL);
+	g_assert_cmpint(daemon_run(fx, NULL, FALSE, FALSE), ==, AXIS_PLUGIN_ACTIVE);
+	g_assert_cmpint(daemon_run(fx, NULL, FALSE, FALSE), ==, AXIS_PLUGIN_ACTIVE);
+	for (i = 1; i <= AXIS_PLUGIN_MAX_UNCLEAN; i++)
+		g_assert_cmpint(daemon_run(fx, "host-crash", FALSE, FALSE), ==, -SIGKILL);
+	g_assert_cmpint(daemon_run(fx, NULL, FALSE, FALSE), ==, AXIS_PLUGIN_QUARANTINED);
+	{
+		g_autofree gchar *fault = axis_test_db_query(fx->db, "SELECT fault_text FROM plugin");
+
+		g_assert_nonnull(strstr(fault, "Axis's own code faulted"));
+	}
+}
+
 /* A start that dies while it loads a plugin does not die at each start. */
 static void
 test_no_loop(Fixture *fx, gconstpointer data)
@@ -167,6 +200,7 @@ main(
 	AXIS_TEST_ADD_DB_CASE("/plugin-quarantine/ends/bad-host-argument", Fixture, "bad-host-argument", test_ends);
 	AXIS_TEST_ADD_DB_CASE("/plugin-quarantine/killed", Fixture, NULL, test_killed);
 	AXIS_TEST_ADD_DB_CASE("/plugin-quarantine/killed-once", Fixture, NULL, test_killed_once);
+	AXIS_TEST_ADD_DB_CASE("/plugin-quarantine/host-crash", Fixture, NULL, test_host_crash);
 	AXIS_TEST_ADD_DB_CASE("/plugin-quarantine/no-loop", Fixture, NULL, test_no_loop);
 	return g_test_run();
 }

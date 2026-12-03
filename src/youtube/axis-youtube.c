@@ -1908,13 +1908,15 @@ kind_add(
 		g_set_error_literal(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_REFUSED, blocked);
 		return FALSE;
 	}
-	/* As any grab: plugins are asked first.  Later is a fetch that waits. */
-	if (axis_plugin_has_hook("grab.before")) {
+	/* As any grab: plugins are asked first.  Later is a fetch that waits.
+	 * A video of the YouTube library is fetched only when a person asks for
+	 * it (its page): a person's own grab.  An episode's was asked as the
+	 * series' grab (axis_acquire_grab_address()), and is not asked again. */
+	if (strcmp(params[1], "library") == 0 && axis_plugin_has_hook("grab.before")) {
 		g_auto(AxisPluginDecision) decision = { 0 };
 
-		axis_plugin_ask("grab.before", &decision, "title", release->name, "title_kind",
-			strcmp(params[1], "episode") == 0 ? "series" : "youtube", "release", release->name, "protocol", "youtube",
-			"manual", "false", NULL);
+		axis_plugin_ask("grab.before", &decision, "title", release->name, "title_kind", "youtube", "release", release->name,
+			"protocol", "youtube", "manual", "true", NULL);
 		if (decision.verdict == AXIS_PLUGIN_DENY) {
 			g_set_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_REFUSED, "the plugin %s says no: %s", decision.name,
 				decision.reason);

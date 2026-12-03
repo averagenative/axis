@@ -27,6 +27,15 @@ axis_plugin_trust_open_dir(
 	GError      **error
 );
 
+/* The same for the folder of scripts, which are run as they are and not as
+ * an approved SHA-256: no folder on the way may be written by its group,
+ * Axis's own groups among them. */
+gint
+axis_plugin_trust_open_scripts_dir(
+	const gchar  *path,
+	GError      **error
+);
+
 /* The names in @dir_fd that end in one of @suffixes and may be plugins' or
  * scripts' names, sorted.  %NULL-terminated. */
 gchar **
@@ -51,6 +60,15 @@ axis_plugin_trust_read(
 	gint          dir_fd,
 	const gchar  *name,
 	gchar       **sha256,
+	GError      **error
+);
+
+/* A script, read whole as axis_plugin_trust_read() reads a plugin, but not
+ * writable by its group, whichever it is. */
+GBytes *
+axis_plugin_trust_read_script(
+	gint          dir_fd,
+	const gchar  *name,
 	GError      **error
 );
 

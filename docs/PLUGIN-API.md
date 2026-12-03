@@ -56,9 +56,9 @@ time, and a call that was left behind because it took too long can still be
 running when the next begins.
 
 Why `activate()` or `event()` returns `FALSE` is given with `host->reason()`,
-which copies it. `*reason` works too: it is allocated with `g_malloc()` or
-`g_strdup()`, and Axis copies and frees it; anything else (a literal, a
-buffer of the plugin's) must not be given there.
+which copies it. `*reason` works too, for a text that lives until the
+function returns (a literal, or a buffer of the plugin's): Axis copies it and
+never frees it, so one from `g_strdup()` given there is lost.
 
 Nothing of a plugin may run on Axis's main loop: not `g_idle_add()`,
 `g_timeout_add()` or `g_child_watch_add()`. GIO's asynchronous calls of a
@@ -75,8 +75,9 @@ never finish.
 | `BOOLEAN` | `true` or `false` | |
 | `INTEGER` | a number from `minimum` to `maximum` | |
 | `CHOICE` | one of `choices`, separated by `\|` | |
-| `EVENTS` | names of events, one a line | drawn as a list to choose from |
+| `EVENTS` | names of events, one a line | drawn as a list to choose from; a plugin with such settings is told those events alone |
 | `SCRIPT` | a name in the scripts folder | |
+| `HOOKS` | names of decision hooks, one a line (`*`: all it declares) | added after the first version; a plugin with such settings is asked at, and held for when it cannot answer, those hooks alone of the ones it declares |
 
 A value is at most 64 KiB. Values are kept while the plugin is off, and when
 its file is gone. A value that a newer version of the plugin does not take

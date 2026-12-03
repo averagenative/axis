@@ -108,7 +108,7 @@ look(
 		if (plugin->state == AXIS_PLUGIN_ACTIVE) {
 			Asked asked = { plugin, plugin->epoch, plugin->priority };
 
-			if (g_strv_contains((const gchar *const *)plugin->hooks, hook))
+			if (plugin->guards != NULL && g_strv_contains((const gchar *const *)plugin->guards, hook))
 				g_array_append_val(list, asked);
 		} else if (absent != NULL && plugin->enabled && plugin->guards != NULL &&
 		    g_strv_contains((const gchar *const *)plugin->guards, hook)) {

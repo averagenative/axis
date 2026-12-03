@@ -137,14 +137,21 @@ scripts may write** on the plugin's page: a confined script writes nothing else
   cannot read the media, Axis's data folder or anything else, cannot signal
   Axis, and cannot change a file's mode, owner or times (`chmod`, `chown`,
   `touch` of a file that exists): the sandbox cannot limit those to the
-  folders you list, so it refuses them everywhere. Where the machine lacks a
-  layer of the sandbox, **System**, then **Health**, then **Helper programs**
-  says which; it is applied as the helper programs'
-  sandbox is (best effort, or enforced when that is enforced).
+  folders you list, so it refuses them everywhere. All of this holds only
+  where the kernel has the sandbox's layers: the file rules are Landlock's
+  (Linux 5.13 and later, when it is switched on). On a kernel without
+  Landlock a "confined" script reads and writes whatever Axis's user may,
+  as an unconfined one. **System**, then **Health**, then **Helper
+  programs** says which layers this machine has; the sandbox is applied as
+  the helper programs' is (best effort, or enforced when that is enforced,
+  and then a script is not run where a layer is missing).
 - **unconfined**. The script does whatever Axis's user may: it reads and
   changes the media, reads Axis's data folder and its keys, and its
   passwords if they are in files. Choose it only for scripts you trust with
-  all of that, such as the `chmod` below.
+  all of that, such as the `chmod` below. It is allowed only where whoever
+  runs Axis set `AXIS_PLUGINS_SCRIPTS_UNCONFINED=true` (or
+  `scripts_unconfined = true` under `[plugins]` in the configuration file);
+  elsewhere such a script is not run, and its history says why.
 
 Each run says which it had in its history.
 
@@ -193,7 +200,11 @@ esac
 ask a script for**, write which, one a line, such as `purge.before`. The
 decisions it can be asked for are `convert.before`, `grab.before`,
 `import.decide`, `purge.before`, `release.judge`, `replace.before`,
-`request.decide` and `search.sources`.
+`request.decide` and `search.sources`. Axis asks Run scripts at these alone,
+and when it cannot answer (it is not running, or a rule's arguments are
+wrong) holds these alone: with none written, Run scripts holds nothing. Naming
+decisions without choosing a **Decision script** keeps Run scripts from
+starting, and the page says why.
 
 | Exit status | What it says |
 | --- | --- |
@@ -224,6 +235,8 @@ of every search.
 | What you see | Why |
 | --- | --- |
 | "No plugin folder is set" | `AXIS_PLUGINS_DIR` is not set where Axis was started. |
+| "which this Axis does not allow" | **Sandbox** is **unconfined**, and `AXIS_PLUGINS_SCRIPTS_UNCONFINED` is not `true`. |
+| "can be written by its group" | The script, or a folder on the way to it, is writable by its group. Scripts are run as they are, so no group may write them: `chmod g-w`. |
 | The script is not found, or "writable by others" | It must be in `scripts` in the plugin folder, with a name of letters, digits, `-`, `_` and `.`, owned by root or Axis's user, and not writable by others. A symbolic link is refused. |
 | `$'\r': command not found` | The file has Windows line ends. |
 | It works in a terminal and not in Axis | It has another user, another `PATH`, and the paths of Axis's container. Let it write `id` and `ls -l` of the path. |

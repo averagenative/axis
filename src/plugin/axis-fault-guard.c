@@ -435,10 +435,19 @@ axis_fault_guard_init(void)
 	 * function's unwind data through _dl_find_object() (glibc 2.35 and
 	 * later, with a libgcc built against it); elsewhere it takes the
 	 * loader's lock, and a fault while that is held would hang the process
-	 * instead of ending it.  Not x86-64 or aarch64: no way to read the
-	 * context. */
-#if !defined(__x86_64__) && !defined(__aarch64__)
-	init_problem = "this processor is neither x86-64 nor aarch64";
+	 * instead of ending it.  Not x86-64: no way to read the context, or, on
+	 * aarch64, a walk that was seen to end early where the alternate signal
+	 * stack lies above the thread's (a recovery that fails at random); it
+	 * stays refused there until it is fixed and run on an arm64 machine. */
+#if defined(__aarch64__)
+	init_problem = "on aarch64 the recovery of a plugin's faults is not proved yet";
+#elif !defined(__x86_64__)
+	init_problem = "this processor is not x86-64";
+#endif
+#if defined(AXIS_DEBUG)
+	/* (For the tests of what Axis does where the guard cannot be.) */
+	if (init_problem == NULL && g_getenv("AXIS_DEBUG_GUARD_PROBLEM") != NULL)
+		init_problem = "AXIS_DEBUG_GUARD_PROBLEM is set";
 #endif
 	if (init_problem == NULL && dlsym(RTLD_DEFAULT, "_dl_find_object") == NULL)
 		init_problem = "this C library has no _dl_find_object() (glibc 2.35 or later has it)";

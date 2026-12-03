@@ -28,6 +28,7 @@
 #include "core/axis-error.h"
 #include "plugin/axis-plugin-journal.h"
 #include "plugin/axis-plugin-trust.h"
+#include "plugin/axis-plugin-loadsum.h"
 #include "probe/axis-probe-run.h"
 
 #define JOURNAL "journal"
@@ -66,6 +67,7 @@ retire(gpointer data)
 static void fail(Plugin *plugin, guint epoch, AxisPluginState state, const gchar *text);
 static void refresh(AxisPluginManager *self);
 static void refresh_locked(AxisPluginManager *self);
+static void narrow_hooks_locked(Plugin *plugin);
 static void set_state_enabled(Plugin *plugin, AxisPluginState state, const gchar *text, gint enabled);
 static gboolean no_threads(void);
 static gboolean stopped(AxisPluginManager *self, GError **error);
@@ -209,7 +211,8 @@ check_value(
 	}
 	for (p = value; *p != '\0'; p++) {
 		if ((guchar)*p < 0x20 && !((*p == '\n' || *p == '\r' || *p == '\t') &&
-		    (info->type == AXIS_PLUGIN_SETTING_LINES || info->type == AXIS_PLUGIN_SETTING_EVENTS))) {
+		    (info->type == AXIS_PLUGIN_SETTING_LINES || info->type == AXIS_PLUGIN_SETTING_EVENTS ||
+		     info->type == AXIS_PLUGIN_SETTING_HOOKS))) {
 			why = "has a character that is not text";
 			goto out;
 		}
@@ -245,6 +248,17 @@ check_value(
 			/* "*": all that the plugin declares. */
 			if (*names[i] != '\0' && strcmp(names[i], "*") != 0 && axis_plugin_catalogue_event(names[i]) == NULL)
 				why = "names an event there is not";
+		}
+		break;
+	}
+	case AXIS_PLUGIN_SETTING_HOOKS: {
+		g_auto(GStrv) names = g_strsplit(value, "\n", -1);
+		guint i;
+
+		for (i = 0; names[i] != NULL; i++) {
+			g_strstrip(names[i]);
+			if (*names[i] != '\0' && strcmp(names[i], "*") != 0 && axis_plugin_catalogue_hook(names[i]) == NULL)
+				why = "names a decision there is not";
 		}
 		break;
 	}
@@ -684,15 +698,15 @@ axis_plugin_set_reason(const gchar *text)
 void
 axis_plugin_database_begin(void)
 {
-	if (running_here != NULL && running_here->watch != NULL)
-		g_atomic_int_inc(&running_here->watch->inside);
+	if (running_here != NULL)
+		axis_plugin_call_watch_enter(running_here->watch);
 }
 
 void
 axis_plugin_database_end(void)
 {
-	if (running_here != NULL && running_here->watch != NULL)
-		(void)g_atomic_int_add(&running_here->watch->inside, -1);
+	if (running_here != NULL)
+		axis_plugin_call_watch_leave(running_here->watch);
 }
 
 gboolean
@@ -768,7 +782,9 @@ invoke_body(gpointer data)
 		for (n = 0; n < 2000 && ((volatile gchar *)reason)[n] != '\0'; n++)
 			copy[n] = reason[n];
 		axis_fault_guard_set_copying(FALSE);
-		g_free(reason);
+		/* Copied, never freed: Axis cannot tell what it points to (a literal,
+		 * the plugin's own buffer, or g_malloc()'s), and a free() of what
+		 * malloc() did not give ends the process. */
 		axis_fault_guard_host_enter();
 		self->reason = axis_plugin_clean(copy, AXIS_PLUGIN_MAX_REASON, FALSE);
 		g_free(copy);
@@ -861,6 +877,14 @@ axis_plugin_invoke(
 	case AXIS_PLUGIN_CALL_TIMEOUT:
 		text = g_strdup_printf("It did not answer in %u ms: %s.", timeout_ms, what);
 		break;
+	case AXIS_PLUGIN_CALL_STALLED:
+		/* Waiting for the database, which did not answer: not the plugin's
+		 * doing.  The call is given up and acts no more (its thread is
+		 * counted as lost); the plugin stays in service. */
+		*problem = g_strdup_printf("The database did not answer it in time (%u ms and %u ms more): %s.", timeout_ms,
+			AXIS_PLUGIN_DATABASE_MS, what);
+		g_warning("plugin %s: %s The call was given up; the plugin is not blamed.", plugin->id, *problem);
+		return NULL;
 	case AXIS_PLUGIN_CALL_HANDLERS:
 		text = g_strdup_printf("It replaced Axis's signal handlers, or blocked the signals: %s.", what);
 		owned = g_steal_pointer(&keep);
@@ -1145,6 +1169,10 @@ check_first(
 	memset(&spec, 0, sizeof(spec));
 	spec.argv = argv;
 	spec.fd = fd;
+	/* The probe's: it reads the object it is given and the system's
+	 * libraries, writes nothing and has no network, which is all a trial
+	 * load needs. */
+	spec.sandbox.profile = AXIS_SANDBOX_PROBE;
 	spec.timeout_ms = AXIS_PLUGIN_ACTIVATE_MS;
 	spec.output_cap = 65536;
 	spec.error_cap = 65536;
@@ -1196,7 +1224,7 @@ judge(
 	for (i = 0; i < reading->settings->len; i++) {
 		const AxisPluginSetting *s = &g_array_index(reading->settings, AxisPluginSetting, i);
 
-		if (!key_valid(s->key) || (gint)s->type < 0 || s->type > AXIS_PLUGIN_SETTING_SCRIPT || *s->label == '\0')
+		if (!key_valid(s->key) || (gint)s->type < 0 || s->type > AXIS_PLUGIN_SETTING_HOOKS || *s->label == '\0')
 			return g_strdup_printf("Its setting number %u is not one Axis can show.", i + 1);
 		for (k = 0; k < i; k++) {
 			if (strcmp(g_array_index(reading->settings, AxisPluginSetting, k).key, s->key) == 0)
@@ -1269,11 +1297,49 @@ take_reading(
 	plugin->depends = g_strdupv((gchar **)reading->depends->pdata);
 	plugin->conflicts = g_strdupv((gchar **)reading->conflicts->pdata);
 	plugin->providers = g_array_ref(reading->providers);
-	retire(plugin->guards);
-	plugin->guards = g_strdupv(plugin->hooks);
+	narrow_hooks_locked(plugin);
 }
 
 /* ── Loading ────────────────────────────────────────────────────── */
+
+/* (lock) The hooks it is asked at, and held for when it cannot answer
+ * ("guards"): those it declares; for a plugin with settings that name hooks
+ * (AXIS_PLUGIN_SETTING_HOOKS), those of them that the settings name.  A
+ * plugin that may gate many decisions but is set to gate none holds none. */
+static void
+narrow_hooks_locked(Plugin *plugin)
+{
+	g_autoptr(GHashTable) chosen = NULL;
+	GPtrArray *kept = g_ptr_array_new();
+	guint i;
+
+	for (i = 0; i < plugin->n_settings; i++) {
+		const AxisPluginSetting *setting = &plugin->settings[i];
+		const gchar *value;
+		g_auto(GStrv) lines = NULL;
+		guint k;
+
+		if (setting->type != AXIS_PLUGIN_SETTING_HOOKS)
+			continue;
+		if (chosen == NULL)
+			chosen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+		value = g_hash_table_lookup(plugin->values, setting->key);
+		if (value == NULL)
+			value = setting->default_value;
+		lines = g_strsplit(value != NULL ? value : "", "\n", -1);
+		for (k = 0; lines[k] != NULL; k++)
+			g_hash_table_add(chosen, g_strdup(g_strstrip(lines[k])));
+	}
+	if (chosen != NULL && g_hash_table_contains(chosen, "*"))
+		g_clear_pointer(&chosen, g_hash_table_unref);
+	for (i = 0; plugin->hooks != NULL && plugin->hooks[i] != NULL; i++) {
+		if (chosen == NULL || g_hash_table_contains(chosen, plugin->hooks[i]))
+			g_ptr_array_add(kept, g_strdup(plugin->hooks[i]));
+	}
+	g_ptr_array_add(kept, NULL);
+	retire(plugin->guards);
+	plugin->guards = (gchar **)g_ptr_array_free(kept, FALSE);
+}
 
 /* (change) Read as a fault on another thread may write it. */
 static AxisPluginState
@@ -1334,6 +1400,7 @@ fail(
 	AxisPluginState  state,
 	const gchar     *text
 ){
+	GCancellable *ended = NULL;
 	gboolean active;
 
 	g_mutex_lock(&plugin->manager->lock);
@@ -1353,9 +1420,17 @@ fail(
 		plugin->state = state;
 		g_free(plugin->text);
 		plugin->text = g_strdup(text);
+		/* Its other calls act no more, and its scripts are ended, as when a
+		 * person switches it off. */
+		plugin->epoch++;
+		ended = plugin->cancellable;
+		plugin->cancellable = NULL;
 	}
 	refresh_locked(plugin->manager);
 	g_mutex_unlock(&plugin->manager->lock);
+	if (ended != NULL)
+		g_cancellable_cancel(ended);
+	g_clear_object(&ended);
 	store_fault(plugin);
 	if (active)
 		subscribe(plugin);
@@ -1374,8 +1449,8 @@ refresh_locked(AxisPluginManager *self)
 		Plugin *plugin = g_ptr_array_index(self->plugins, i);
 
 		if (plugin->state == AXIS_PLUGIN_ACTIVE) {
-			for (k = 0; plugin->hooks[k] != NULL; k++)
-				have |= axis_plugin_hook_bit(plugin->hooks[k]);
+			for (k = 0; plugin->guards != NULL && plugin->guards[k] != NULL; k++)
+				have |= axis_plugin_hook_bit(plugin->guards[k]);
 		} else if (plugin->enabled) {
 			for (k = 0; plugin->guards != NULL && plugin->guards[k] != NULL; k++) {
 				const AxisPluginHookInfo *hook = axis_plugin_catalogue_hook(plugin->guards[k]);
@@ -1404,6 +1479,19 @@ dir_of(
 	return g_strdup(plugin->built_in ? self->built_in_dir : self->plugin_dir);
 }
 
+/* Whether @bytes load as one of the plugins this build of Axis brought. */
+static gboolean
+is_own(
+	AxisPluginManager *self,
+	GBytes            *bytes
+){
+	gsize length = 0;
+	const guint8 *data = g_bytes_get_data(bytes, &length);
+	g_autofree gchar *loaded = axis_plugin_load_sha256(data, length);
+
+	return loaded != NULL && g_strv_contains((const gchar *const *)self->own_sha256, loaded);
+}
+
 /* The bytes of @plugin's file, whose hash must be the approved one. */
 static GBytes *
 read_approved(
@@ -1429,9 +1517,10 @@ read_approved(
 	g_free(plugin->sha256);
 	plugin->sha256 = g_strdup(sha256);
 	/* One of Axis's own, approved before, in the very file this build of
-	 * Axis brought: trusted as Axis itself is, as an update of Axis. */
+	 * Axis brought: trusted as Axis itself is, as an update of Axis.  By what
+	 * the loader loads of it, so that a package that strips it keeps that. */
 	if (plugin->built_in && plugin->approved != NULL && g_strcmp0(plugin->approved, sha256) != 0 &&
-	    self->own_sha256 != NULL && g_strv_contains((const gchar *const *)self->own_sha256, sha256)) {
+	    self->own_sha256 != NULL && is_own(self, bytes)) {
 		g_free(plugin->approved);
 		plugin->approved = g_strdup(sha256);
 		g_free(plugin->approved_by);
@@ -1506,10 +1595,15 @@ offset_of(
 
 /*
  * What the object makes the loader load besides itself is not in what was
- * approved: a library that it names by a path (DT_NEEDED with a "/"), or that
- * it looks for in folders of its own (DT_RPATH, DT_RUNPATH), could be any
- * file there, changed at any time.  A library by its name alone is the
- * system's, found where Axis's own are.  (After is_whole().)
+ * approved: a library that it names by a path (DT_NEEDED with a "/"), that
+ * it looks for in folders of its own (DT_RPATH, DT_RUNPATH), or that it names
+ * to be loaded in its place or beside it (DT_FILTER, DT_AUXILIARY: by a path
+ * or by a name, and then before the system's), could be any file there,
+ * changed at any time.  A library by its name alone is the system's, found
+ * where Axis's own are.  The table is read where the loader reads it, at the
+ * address of its segment (p_vaddr) and not at the offset a header says; an
+ * object with two such tables, or whose table or names cannot be read so, is
+ * refused.  (After is_whole().)
  */
 static gchar *
 dynamic_problem(GBytes *bytes)
@@ -1518,46 +1612,70 @@ dynamic_problem(GBytes *bytes)
 	const guint8 *data = g_bytes_get_data(bytes, &length);
 	ElfW(Ehdr) header;
 	ElfW(Phdr) dynamic;
+	gint64 table;
 	gint64 strings = -1;
+	guint64 strings_address = 0;
 	guint64 strings_size = 0;
-	gboolean found = FALSE;
+	gboolean needs = FALSE;
+	guint found = 0;
 	guint i;
 
 	memcpy(&header, data, sizeof(header));
-	for (i = 0; i < header.e_phnum && !found; i++) {
-		memcpy(&dynamic, data + header.e_phoff + i * sizeof(dynamic), sizeof(dynamic));
-		found = dynamic.p_type == PT_DYNAMIC;
+	for (i = 0; i < header.e_phnum; i++) {
+		ElfW(Phdr) part;
+
+		memcpy(&part, data + header.e_phoff + i * sizeof(part), sizeof(part));
+		if (part.p_type == PT_DYNAMIC && found++ == 0)
+			dynamic = part;
 	}
-	if (!found)
+	if (found == 0)
 		return NULL;
-	if (dynamic.p_filesz > length || dynamic.p_offset > length - dynamic.p_filesz)
-		return g_strdup("Its table of what it loads is cut short.");
+	if (found > 1)
+		return g_strdup("It has more than one table of what it loads.");
+	table = dynamic.p_filesz == 0 ? -1 : offset_of(data, length, &header, dynamic.p_vaddr);
+	if (table < 0 || dynamic.p_filesz > length - (guint64)table ||
+	    offset_of(data, length, &header, dynamic.p_vaddr + dynamic.p_filesz - 1) != table + (gint64)dynamic.p_filesz - 1)
+		return g_strdup("Its table of what it loads cannot be read where the loader reads it.");
 	for (i = 0; (i + 1) * sizeof(ElfW(Dyn)) <= dynamic.p_filesz; i++) {
 		ElfW(Dyn) entry;
 
-		memcpy(&entry, data + dynamic.p_offset + i * sizeof(entry), sizeof(entry));
+		memcpy(&entry, data + table + i * sizeof(entry), sizeof(entry));
 		if (entry.d_tag == DT_NULL)
 			break;
 		if (entry.d_tag == DT_RPATH || entry.d_tag == DT_RUNPATH)
 			return g_strdup("It names folders of its own to look for libraries in (RPATH or RUNPATH). What it loads "
 				"from there is not a part of what was approved. Build it without -rpath.");
-		if (entry.d_tag == DT_STRTAB)
+		if (entry.d_tag == DT_FILTER || entry.d_tag == DT_AUXILIARY || entry.d_tag == DT_AUDIT ||
+		    entry.d_tag == DT_DEPAUDIT)
+			return g_strdup("It names a library to be loaded in its place or beside it (a filter or an auditor). "
+				"What is loaded so is not a part of what was approved. Build it without --filter or --auxiliary.");
+		if (entry.d_tag == DT_NEEDED)
+			needs = TRUE;
+		if (entry.d_tag == DT_STRTAB) {
+			strings_address = entry.d_un.d_ptr;
 			strings = offset_of(data, length, &header, entry.d_un.d_ptr);
+		}
 		if (entry.d_tag == DT_STRSZ)
 			strings_size = entry.d_un.d_val;
 	}
-	if (strings < 0 || (guint64)strings > length || strings_size > length - (guint64)strings)
+	if (!needs)
 		return NULL;
+	if (strings < 0 || (guint64)strings > length || strings_size > length - (guint64)strings ||
+	    (strings_size > 0 &&
+	     offset_of(data, length, &header, strings_address + strings_size - 1) != strings + (gint64)strings_size - 1))
+		return g_strdup("The names of the libraries it loads cannot be read where the loader reads them.");
 	for (i = 0; (i + 1) * sizeof(ElfW(Dyn)) <= dynamic.p_filesz; i++) {
 		ElfW(Dyn) entry;
 		const gchar *name;
 		gsize left;
 
-		memcpy(&entry, data + dynamic.p_offset + i * sizeof(entry), sizeof(entry));
+		memcpy(&entry, data + table + i * sizeof(entry), sizeof(entry));
 		if (entry.d_tag == DT_NULL)
 			break;
-		if (entry.d_tag != DT_NEEDED || entry.d_un.d_val >= strings_size)
+		if (entry.d_tag != DT_NEEDED)
 			continue;
+		if (entry.d_un.d_val >= strings_size)
+			return g_strdup("The name of a library it loads cannot be read.");
 		name = (const gchar *)data + strings + entry.d_un.d_val;
 		left = strings_size - entry.d_un.d_val;
 		if (memchr(name, '\0', left) == NULL || strchr(name, '/') != NULL) {
@@ -2153,17 +2271,24 @@ read_journal(
 			store_or_warn(plugin);
 			continue;
 		}
-		if (entry->host && !entry->fatal) {
-			/* Axis's own code faulted in a call of it: Axis's crash, which
-			 * its report shows; not the plugin's. */
-			g_warning("plugin %s: Axis ended by a fault of its own code during a call of this plugin; the plugin is not "
-				"blamed (see the crash report)", plugin->id);
-			continue;
-		}
-		if (entry->abandoned && !entry->fatal)
+		if (entry->abandoned && !entry->fatal && !entry->host)
 			continue;
 		plugin->unclean++;
-		if (!entry->fatal && plugin->unclean < AXIS_PLUGIN_MAX_UNCLEAN) {
+		/* Axis's own code faulted in a call of it: Axis's crash, which its
+		 * report shows, and not the plugin's at first.  Again and again in
+		 * its calls, it is what the plugin gives Axis, or a heap it damaged:
+		 * without it Axis starts. */
+		if (entry->host && !entry->fatal && plugin->unclean < AXIS_PLUGIN_MAX_UNCLEAN) {
+			g_warning("plugin %s: Axis ended by a fault of its own code during a call of this plugin, %d time%s in a row; "
+				"the plugin is not blamed yet (see the crash report)", plugin->id, plugin->unclean,
+				plugin->unclean == 1 ? "" : "s");
+		} else if (entry->host && !entry->fatal) {
+			plugin->quarantined = TRUE;
+			g_free(plugin->fault);
+			plugin->fault = g_strdup("Axis's own code faulted during its calls several times in a row: what it gives Axis, "
+				"or memory it damaged, may be the cause.");
+			g_warning("plugin %s: %s It is in quarantine.", plugin->id, plugin->fault);
+		} else if (!entry->fatal && plugin->unclean < AXIS_PLUGIN_MAX_UNCLEAN) {
 			g_message("plugin %s: its code ran when Axis last ended, %d time%s in a row", plugin->id, plugin->unclean,
 				plugin->unclean == 1 ? "" : "s");
 		} else {
@@ -2250,6 +2375,7 @@ axis_plugin_manager_new(
 	self->data_dir_fd = config->data_dir_fd;
 	self->safe = config->safe;
 	self->safe_text = g_strdup(config->safe_text);
+	self->scripts_unconfined = config->scripts_unconfined;
 	self->checker = g_strdup(config->checker);
 	self->request = config->request;
 	self->request_data = config->request_data;
@@ -2783,6 +2909,11 @@ store_values(
 	g_autoptr(GHashTable) before = former;
 	AxisPluginState state = state_of(plugin);
 
+	/* What it is asked, and holds, follows what it is set to do. */
+	g_mutex_lock(&plugin->manager->lock);
+	narrow_hooks_locked(plugin);
+	refresh_locked(plugin->manager);
+	g_mutex_unlock(&plugin->manager->lock);
 	if (store(plugin, error)) {
 		if (plugin->enabled && !plugin->manager->safe &&
 		    (state == AXIS_PLUGIN_ACTIVE || state == AXIS_PLUGIN_NOT_STARTED)) {
@@ -2795,6 +2926,8 @@ store_values(
 	g_mutex_lock(&plugin->manager->lock);
 	g_hash_table_unref(plugin->values);
 	plugin->values = g_steal_pointer(&before);
+	narrow_hooks_locked(plugin);
+	refresh_locked(plugin->manager);
 	g_mutex_unlock(&plugin->manager->lock);
 	return FALSE;
 }

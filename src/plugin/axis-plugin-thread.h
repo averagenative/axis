@@ -35,8 +35,16 @@ typedef enum
 	AXIS_PLUGIN_CALL_FAULT,    /* see the AxisFault */
 	AXIS_PLUGIN_CALL_TIMEOUT,  /* abandoned, still running */
 	AXIS_PLUGIN_CALL_HANDLERS, /* returned, having replaced signal handlers (put back) */
-	AXIS_PLUGIN_CALL_REFUSED   /* not run: too many lost threads, or no guard */
+	AXIS_PLUGIN_CALL_REFUSED,  /* not run: too many lost threads, or no guard */
+	/* abandoned, still running, while one request to the database had lasted
+	 * AXIS_PLUGIN_DATABASE_STALL_S or longer: the database's doing */
+	AXIS_PLUGIN_CALL_STALLED
 } AxisPluginCallStatus;
+
+/* A request to the database that has lasted this long when its call's time is
+ * up is a database that stalls, not a plugin that loops (whose requests are
+ * each short). */
+#define AXIS_PLUGIN_DATABASE_STALL_S 2
 
 /**
  * axis_plugin_thread_call:
@@ -75,7 +83,8 @@ axis_plugin_thread_call(
 /**
  * AxisPluginCallWatch:
  * @inside: (atomic) how many of the call's requests to the database are
- *   under way now; set by the host functions it calls
+ *   under way now; set by the host functions it calls (see
+ *   axis_plugin_call_watch_enter())
  * @abandoned: (atomic) the caller gave up waiting for it: what it asks of
  *   Axis from then on is refused
  *
@@ -86,6 +95,7 @@ typedef struct
 {
 	gint inside;
 	gint abandoned;
+	gint since_s; /* (atomic) when the outermost request under way began, monotonic seconds */
 } AxisPluginCallWatch;
 
 AxisPluginCallWatch *
@@ -96,6 +106,13 @@ axis_plugin_call_watch_ref(AxisPluginCallWatch *watch);
 
 void
 axis_plugin_call_watch_unref(AxisPluginCallWatch *watch);
+
+/* A request to the database begins, or ends. */
+void
+axis_plugin_call_watch_enter(AxisPluginCallWatch *watch);
+
+void
+axis_plugin_call_watch_leave(AxisPluginCallWatch *watch);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisPluginCallWatch, axis_plugin_call_watch_unref)
 
@@ -141,6 +158,28 @@ axis_plugin_thread_is_current(void);
  */
 guint
 axis_plugin_thread_get_lost(guint *running);
+
+/**
+ * axis_plugin_thread_signals_changing:
+ *
+ * Axis is about to change its own handlers of SIGINT, SIGTERM, SIGHUP,
+ * SIGPIPE or SIGCHLD (a g_unix_signal_add() or the removal of its source,
+ * one that removes itself when it fires included).  Until the matching
+ * axis_plugin_thread_signals_changed(), a call that ends finds a change that
+ * may be Axis's: it is neither blamed for it nor is anything put back.
+ * Pairs nest.
+ */
+void
+axis_plugin_thread_signals_changing(void);
+
+/**
+ * axis_plugin_thread_signals_changed:
+ *
+ * Axis's change is made: the handlers as they are now are Axis's own, the
+ * ones put back after a call that changes them.
+ */
+void
+axis_plugin_thread_signals_changed(void);
 
 /**
  * axis_plugin_thread_end_process:

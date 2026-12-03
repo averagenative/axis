@@ -2,8 +2,9 @@
  * fuzz-plugin-run-scripts.c - libFuzzer target for the plugin run-scripts
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * Any rules, arguments and answers: exit status 10 is a no, 0 a yes, 11 a
- * delay, and nothing else is taken for one.
+ * Any rules, arguments and answers: exit status 10 is a no, 11 a delay, 20 an
+ * approval for request.decide alone, 0 no objection, and nothing else is
+ * taken for an answer.
  */
 
 #include "../../plugins/run-scripts.c"

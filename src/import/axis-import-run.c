@@ -203,6 +203,7 @@ typedef struct
 	 * recover_recycled() finished ("<volume>:<inode>"): retired already, so
 	 * that retire_list() does not try them again. */
 	GHashTable            *retired;
+	GHashTable            *let_go; /* scopes plugins let be replaced in this run (replace:FILE:INODE) */
 	/* The download's disc folders, and its DVD titles to assemble
 	 * (dvd-disc-folders). */
 	GPtrArray             *discs;
@@ -295,6 +296,7 @@ run_clear(Run *run)
 	g_clear_pointer(&run->beside, g_ptr_array_unref);
 	g_clear_pointer(&run->placed_beside, g_hash_table_unref);
 	g_clear_pointer(&run->retired, g_hash_table_unref);
+	g_clear_pointer(&run->let_go, g_hash_table_unref);
 	g_free(run->released);
 	g_free(run->release_ref);
 	axis_import_settings_clear(&run->settings);
@@ -3880,6 +3882,18 @@ was_retired(
 	return g_hash_table_contains(run->retired, key);
 }
 
+/* Whether plugins let @e be replaced earlier in this run. */
+static gboolean
+was_let_go(
+	Run                      *run,
+	const AxisImportExisting *e
+){
+	g_autofree gchar *scope = g_strdup_printf("replace:%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT, e->library_file_id,
+		e->inode);
+
+	return run->let_go != NULL && g_hash_table_contains(run->let_go, scope);
+}
+
 /* The files of @replace (AxisImportExisting) retired, but not the one that
  * is @new_library_id (an upgrade to the same name: swapped already). */
 static gboolean
@@ -3928,9 +3942,11 @@ retire_list(
 				"by hand if you no longer want it.", shown, e->also);
 			continue;
 		}
-		/* Once more: a run taken up again may be days later.  What is not let
-		 * go stays beside the new file, and is said. */
-		if (!same && !(run->retired != NULL && was_retired(run, e))) {
+		/* Once more, unless plugins let it go in this very run, before the
+		 * new file was placed (a yes, then a no once the new file is there,
+		 * would leave two copies): a run taken up again may be days later.
+		 * What is not let go stays beside the new file, and is said. */
+		if (!same && !(run->retired != NULL && was_retired(run, e)) && !was_let_go(run, e)) {
 			g_autofree gchar *scope = NULL;
 			g_autofree gchar *who = NULL;
 			g_autofree gchar *reason = NULL;
@@ -6183,6 +6199,7 @@ ask_replace(
 	g_autofree gchar *size = NULL;
 	g_autofree gchar *file = NULL;
 	g_autofree gchar *entity = NULL;
+	AxisPluginGuard said;
 
 	*scope = g_strdup_printf("replace:%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT, e->library_file_id, e->inode);
 	/* Nothing is asked: nothing is made for asking. */
@@ -6201,8 +6218,14 @@ ask_replace(
 		rel = g_string_new("");
 	}
 	path = g_build_filename(volume != NULL ? volume->path : "/", e->root_path != NULL ? e->root_path : "", rel->str, NULL);
-	return axis_plugin_guard_let("replace.before", entity, path, (const gchar *const *)let->pdata, who, reason, "file_id", file,
+	said = axis_plugin_guard_let("replace.before", entity, path, (const gchar *const *)let->pdata, who, reason, "file_id", file,
 		"file_path", path, "library", run->root->name, "title", run->target->title, "size_bytes", size, "by", "import", NULL);
+	if (said == AXIS_PLUGIN_GUARD_PASS) {
+		if (run->let_go == NULL)
+			run->let_go = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+		g_hash_table_add(run->let_go, g_strdup(*scope));
+	}
+	return said;
 }
 
 /* What the decision replaces (AxisImportExisting), before anything is placed:
