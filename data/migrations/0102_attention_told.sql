@@ -104,6 +104,10 @@ DECLARE
 	r      record;
 	v_gone integer;
 BEGIN
+	-- One caller at a time, so that two daemons that tell at once do not both
+	-- write attention.raised for a notice that has no row yet.
+	PERFORM pg_advisory_xact_lock(hashtext('axis.attention.tell'), 0);
+
 	-- Raised, in one order whatever the board's: the events of one notice
 	-- reach a plugin in order through their entity.
 	FOR r IN
@@ -119,16 +123,17 @@ BEGIN
 				attention_level_name(r.before)));
 	END LOOP;
 
-	-- Every notice on the board as it was seen, and not gone; a row that is
+	-- Every notice on the board as it was seen, and not gone, with the highest
+	-- level told for it (a drop and a rise to the same level is told once); a row that is
 	-- as it was is not written again.
 	INSERT INTO attention_told AS t (kind, subject, severity, count, text, link, since, told_at)
 	SELECT i.kind, i.subject, i.severity, i.count, i.text, i.link, i.since, p_now FROM attention_items(p_items) i
 	ON CONFLICT (kind, subject) DO UPDATE SET
 		told_at = CASE WHEN EXCLUDED.severity > t.severity THEN EXCLUDED.told_at ELSE t.told_at END,
-		severity = EXCLUDED.severity, count = EXCLUDED.count, text = EXCLUDED.text, link = EXCLUDED.link,
+		severity = GREATEST(t.severity, EXCLUDED.severity), count = EXCLUDED.count, text = EXCLUDED.text, link = EXCLUDED.link,
 		since = EXCLUDED.since, gone_since = NULL
 	WHERE (t.severity, t.count, t.text, t.link, t.since) IS DISTINCT FROM
-		(EXCLUDED.severity, EXCLUDED.count, EXCLUDED.text, EXCLUDED.link, EXCLUDED.since) OR t.gone_since IS NOT NULL;
+		(GREATEST(t.severity, EXCLUDED.severity), EXCLUDED.count, EXCLUDED.text, EXCLUDED.link, EXCLUDED.since) OR t.gone_since IS NOT NULL;
 
 	-- What a source cannot know yet is not gone: its quiet time begins again
 	-- once the source knows.
