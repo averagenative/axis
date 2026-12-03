@@ -271,6 +271,16 @@ event(const AxisPluginHost *host, const AxisPluginCall *call, gchar **reason)
 			host->reason(host, said);
 			g_free(said);
 		}
+	} else if (g_str_has_prefix(what, "data-set:")) {
+		/* "data-set:KEY=VALUE": one write, and whether it was taken. */
+		gchar *eq = strchr(what, '=');
+
+		if (eq != NULL) {
+			g_autofree gchar *key = g_strndup(what + strlen("data-set:"), (gsize)(eq - what) - strlen("data-set:"));
+			gboolean taken = host->data_set(host, key, eq + 1);
+
+			host->reason(host, taken ? "taken" : "refused");
+		}
 	} else if (strcmp(what, "slow") == 0) {
 		g_usleep(300000);
 	} else {

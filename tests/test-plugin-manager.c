@@ -1595,6 +1595,31 @@ test_http_other_method(Fixture *fx, gconstpointer data)
 	axis_test_plex_free(plex);
 }
 
+/* A plugin that holds the most values it may can still change one it has,
+ * and is refused only a new one. */
+static void
+test_data_at_the_cap(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *said = NULL;
+
+	start_with(fx, ID);
+	g_assert_true(axis_plugin_manager_test(fx->manager, ID, "download.finished", &said, NULL));
+	axis_test_db_exec(fx->db, "INSERT INTO plugin_data (plugin_id, key, value) SELECT 'test-plain', 'filler-' || n, 'old'"
+		" FROM generate_series(1, 10000 - (SELECT count(*) FROM plugin_data WHERE plugin_id = 'test-plain')) n");
+	query_is(fx, "SELECT count(*) FROM plugin_data WHERE plugin_id = 'test-plain'", "10000");
+
+	axis_test_plugins_set(fx, ID, "do-event", "data-set:filler-1=changed");
+	g_clear_pointer(&said, g_free);
+	g_assert_true(axis_plugin_manager_test(fx->manager, ID, "download.finished", &said, NULL));
+	query_is(fx, "SELECT value FROM plugin_data WHERE key = 'filler-1'", "changed");
+
+	axis_test_plugins_set(fx, ID, "do-event", "data-set:brand-new=x");
+	g_clear_pointer(&said, g_free);
+	g_assert_true(axis_plugin_manager_test(fx->manager, ID, "download.finished", &said, NULL));
+	query_is(fx, "SELECT count(*) FROM plugin_data WHERE key = 'brand-new'", "0");
+	query_is(fx, "SELECT count(*) FROM plugin_data WHERE plugin_id = 'test-plain'", "10000");
+}
+
 /* What was compiled for a version that is no longer approved goes. */
 static void
 test_old_objects(Fixture *fx, gconstpointer data)
@@ -2410,6 +2435,7 @@ main(
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/old-objects", Fixture, NULL, test_old_objects);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/http/put", Fixture, NULL, test_http_put);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/http/other-method", Fixture, NULL, test_http_other_method);
+	AXIS_TEST_ADD_DB_CASE("/plugin-manager/data/at-the-cap", Fixture, NULL, test_data_at_the_cap);
 	g_test_add_func("/plugin-manager/review/prefix", test_prefix);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/cut-short", Fixture, NULL, test_cut_short);
 	return g_test_run();

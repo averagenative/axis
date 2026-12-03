@@ -89,7 +89,7 @@ Tests:
 
 - [ ] 3.20 `/plugin-manager/data/tmp-expires`: A passing value.
 - [ ] 3.21 `/plugin-manager/data/own-kept`: A value of its own.
-- [ ] 3.22 `/plugin-manager/data/at-the-cap`: At the most it may hold. See it fail with the old statement.
+- [x] 3.22 `/plugin-manager/data/at-the-cap`: At the most it may hold. See it fail with the old statement.
 - [ ] 3.23 `tests/test-db-migrate.c`: the column on a database that holds values.
 
 ## 4. Five destinations in the Webhook notifier (hard)
