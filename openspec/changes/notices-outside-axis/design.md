@@ -212,7 +212,7 @@ The page writes through `axis_plugin_manager_set_settings()` and `axis_plugin_ma
 
 Nothing of this has run against the real Discord, ntfy, Gotify or Matrix, in a browser, or on a phone. The tests use a local server.
 
-## Open questions
+## Decided with the owner on 2026-12-03: each as recommended
 
 1. **How several destinations are kept.** Recommended: five fixed places in today's settings model, as above. The alternatives are a list as a new setting type, or several instances of one plugin; both change reviewed code and are several times the work.
 2. **How many destinations.** Recommended: five. Each one more is seven more settings, and a plugin may have 100.
