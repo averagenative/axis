@@ -1620,6 +1620,49 @@ test_data_at_the_cap(Fixture *fx, gconstpointer data)
 	query_is(fx, "SELECT count(*) FROM plugin_data WHERE plugin_id = 'test-plain'", "10000");
 }
 
+/* A value written under "tmp:" is stamped when it is written, and is removed
+ * seven days after, by the prune.  The age is set in the database: no clock,
+ * no wait. */
+static void
+test_data_tmp_expires(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *said = NULL;
+
+	start_with(fx, ID);
+	axis_test_plugins_set(fx, ID, "do-event", "data-set:tmp:settled:41=1,2");
+	g_assert_true(axis_plugin_manager_test(fx->manager, ID, "download.finished", &said, NULL));
+	query_is(fx, "SELECT value FROM plugin_data WHERE key = 'tmp:settled:41'", "1,2");
+	/* Stamped by the write. */
+	query_is(fx, "SELECT written_at > now() - interval '1 hour' FROM plugin_data WHERE key = 'tmp:settled:41'", "t");
+	axis_test_db_exec(fx->db, "INSERT INTO plugin_data (plugin_id, key, value, written_at) VALUES"
+		"('test-plain', 'tmp:old', 'x', now() - interval '7 days 1 hour'),"
+		"('test-plain', 'tmp:recent', 'x', now() - interval '6 days 23 hours'),"
+		"('test-plain', 'tmp', 'x', now() - interval '30 days'),"
+		"('test-plain', 'xtmp:old', 'x', now() - interval '30 days')");
+	axis_plugin_deliver_prune(fx->manager);
+	query_is(fx, "SELECT string_agg(key, ',' ORDER BY key) FROM plugin_data WHERE plugin_id = 'test-plain'"
+		" AND key LIKE '%tmp%'", "tmp,tmp:recent,tmp:settled:41,xtmp:old");
+	/* Written again, a value that is old is new. */
+	axis_test_db_exec(fx->db, "UPDATE plugin_data SET written_at = now() - interval '8 days' WHERE key = 'tmp:settled:41'");
+	axis_test_plugins_set(fx, ID, "do-event", "data-set:tmp:settled:41=3");
+	g_clear_pointer(&said, g_free);
+	g_assert_true(axis_plugin_manager_test(fx->manager, ID, "download.finished", &said, NULL));
+	axis_plugin_deliver_prune(fx->manager);
+	query_is(fx, "SELECT value FROM plugin_data WHERE key = 'tmp:settled:41'", "3");
+}
+
+/* A value of its own, old as it is, is kept: only "tmp:" passes. */
+static void
+test_data_own_kept(Fixture *fx, gconstpointer data)
+{
+	start_with(fx, ID);
+	axis_test_db_exec(fx->db, "INSERT INTO plugin_data (plugin_id, key, value, written_at) VALUES"
+		"('test-plain', 'settled:41', 'x', now() - interval '400 days'),"
+		"('test-plain', 'last-seen', 'y', now() - interval '40 days')");
+	axis_plugin_deliver_prune(fx->manager);
+	query_is(fx, "SELECT count(*) FROM plugin_data WHERE key IN ('settled:41', 'last-seen')", "2");
+}
+
 /* What was compiled for a version that is no longer approved goes. */
 static void
 test_old_objects(Fixture *fx, gconstpointer data)
@@ -2436,6 +2479,8 @@ main(
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/http/put", Fixture, NULL, test_http_put);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/http/other-method", Fixture, NULL, test_http_other_method);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/data/at-the-cap", Fixture, NULL, test_data_at_the_cap);
+	AXIS_TEST_ADD_DB_CASE("/plugin-manager/data/tmp-expires", Fixture, NULL, test_data_tmp_expires);
+	AXIS_TEST_ADD_DB_CASE("/plugin-manager/data/own-kept", Fixture, NULL, test_data_own_kept);
 	g_test_add_func("/plugin-manager/review/prefix", test_prefix);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/cut-short", Fixture, NULL, test_cut_short);
 	return g_test_run();

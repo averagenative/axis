@@ -79,20 +79,20 @@ Tests:
 
 Build:
 
-- [ ] 3.1 Migration: `plugin_data.written_at timestamptz NOT NULL DEFAULT now()` (a default that is not volatile, so the table is not written again). `data/schema-manifest.txt` written again.
-- [ ] 3.2 `src/plugin/axis-plugin-host.c`, `data_set()`: `written_at` set on every write; a key that exists may be written at the cap of 10,000, and only a new one is refused.
-- [ ] 3.3 `axis_plugin_deliver_prune()`: values under `tmp:` written more than seven days ago are deleted.
+- [x] 3.1 Migration: `plugin_data.written_at timestamptz NOT NULL DEFAULT now()` (a default that is not volatile, so the table is not written again). `data/schema-manifest.txt` written again.
+- [x] 3.2 `src/plugin/axis-plugin-host.c`, `data_set()`: `written_at` set on every write; a key that exists may be written at the cap of 10,000, and only a new one is refused.
+- [x] 3.3 `axis_plugin_deliver_prune()`: values under `tmp:` written more than seven days ago are deleted.
 
 Documentation:
 
-- [ ] 3.10 `docs/PLUGIN-API.md`: `data_set`, the cap, and the rule of `tmp:`.
+- [x] 3.10 `docs/PLUGIN-API.md`: `data_set`, the cap, and the rule of `tmp:`.
 
 Tests:
 
-- [ ] 3.20 `/plugin-manager/data/tmp-expires`: A passing value.
-- [ ] 3.21 `/plugin-manager/data/own-kept`: A value of its own.
+- [x] 3.20 `/plugin-manager/data/tmp-expires`: A passing value.
+- [x] 3.21 `/plugin-manager/data/own-kept`: A value of its own.
 - [x] 3.22 `/plugin-manager/data/at-the-cap`: At the most it may hold. See it fail with the old statement.
-- [ ] 3.23 `tests/test-db-migrate.c`: the column on a database that holds values.
+- [x] 3.23 `tests/test-db-migrate.c`: the column on a database that holds values.
 
 ## 4. Five destinations in the Webhook notifier (hard)
 

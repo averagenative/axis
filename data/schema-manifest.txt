@@ -1467,6 +1467,7 @@ column	plugin.unclean	type=integer	null=no	default=0	identity=	generated=
 column	plugin_data.key	type=text	null=no	default=	identity=	generated=
 column	plugin_data.plugin_id	type=text	null=no	default=	identity=	generated=
 column	plugin_data.value	type=text	null=no	default=	identity=	generated=
+column	plugin_data.written_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	plugin_delivery.attempts	type=integer	null=no	default=0	identity=	generated=
 column	plugin_delivery.entity	type=text	null=no	default=	identity=	generated=
 column	plugin_delivery.event_id	type=bigint	null=no	default=	identity=	generated=
