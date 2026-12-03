@@ -21,6 +21,7 @@ struct _AxisMetaLimiter
 	gint64  backoff_until_real;	/* (lock) */
 	guint   failures;		/* (lock) */
 	guint64 requests;		/* (lock) */
+	gboolean answered;		/* (lock) since the daemon started */
 	gint64  last_request_real;	/* (lock) */
 	gchar  *last_error;		/* (lock) */
 	gint64  last_error_real;	/* (lock) */
@@ -221,6 +222,7 @@ axis_meta_limiter_answered(AxisMetaLimiter *self)
 {
 	g_mutex_lock(&self->lock);
 	self->failures = 0;
+	self->answered = TRUE;
 	if (self->backoff_until != 0) {
 		self->backoff_until = 0;
 		self->backoff_until_real = 0;
@@ -243,6 +245,7 @@ axis_meta_limiter_get_status(
 	status->backoff_until_us = self->backoff_until > now ? self->backoff_until_real : 0;
 	status->failures = self->failures;
 	status->requests = self->requests;
+	status->answered = self->answered;
 	status->last_request_us = self->last_request_real;
 	status->last_error = g_strdup(self->last_error);
 	status->last_error_us = self->last_error_real;

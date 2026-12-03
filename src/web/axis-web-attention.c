@@ -17,6 +17,10 @@
  *                   has not dismissed: a walk over the board, no statement.
  *   the page        the notices by level, each with its link and "Dismiss",
  *                   and what the user dismissed with "Show again".
+ *   the telling     while it is on, what a reading found is told to the
+ *                   database's attention_tell() by the next reading's thread,
+ *                   before its sources: the events of the plugins that say a
+ *                   notice was raised or ended.
  *
  * Everything drawn here is drawn for one user: an item reaches a list only
  * through may_see(), and the routes are administrators' (the bell's own
@@ -27,6 +31,8 @@
 #include "web/axis-web-attention.h"
 
 #include <string.h>
+
+#include <json-glib/json-glib.h>
 
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-hub.h"
@@ -66,6 +72,22 @@ typedef struct
 	gint64   newest;
 } Dismissal;
 
+/*
+ * What a reading found, for the next reading's thread to tell
+ * (attention_tell() in data/migrations/0102_attention_told.sql): made on the
+ * main loop when the reading ended, read by the thread alone after that.
+ */
+typedef struct
+{
+	gchar    *items;	/* JSON: every notice on the board */
+	gchar    *unknown;	/* JSON: what the sources could not know yet */
+	gboolean  whole;	/* every source was read, and the dismissals loaded */
+	gint64    now_us;	/* the reading's clock when it found them */
+	gint64    started_us;	/* the board's start, on that clock */
+	guint     quiet_ms;
+	guint     settle_ms;
+} Tell;
+
 /* What a module keeps to say the board may have changed: it outlives the
  * board, and does nothing once the board is gone. */
 struct _AxisAttentionPing
@@ -101,6 +123,17 @@ struct _AxisWebAttention
 	guint       readings;
 	guint       changes;
 	gchar      *signature;		/* of the board as last told */
+	/* Telling the plugins (axis_web_attention_set_telling()). */
+	gint        telling;		/* atomic: on */
+	gint        telling_turns;	/* atomic: how often it was turned on */
+	gint        told_turns;		/* telling_turns when the last tell was made */
+	gint64      started_us;		/* the start, on the readings' clock */
+	Tell       *tell;		/* nullable: what the next reading tells */
+	gchar      *tell_signature;	/* nullable: of what was last made to tell */
+	gboolean    told_gone;		/* the last tell left notices gone and not yet told ended */
+	gboolean    tell_failed;	/* the last tell did not work */
+	guint       quiet_ms;
+	guint       settle_ms;
 };
 
 /* Adds @child to @parent and drops the caller's reference. */
@@ -546,6 +579,216 @@ board_signature(AxisWebAttention *self)
 	return g_strjoinv("\n", (gchar **)lines->pdata);
 }
 
+/* ── Telling the plugins ────────────────────────────────────────── */
+
+static void
+tell_free(Tell *tell)
+{
+	if (tell == NULL)
+		return;
+	g_free(tell->items);
+	g_free(tell->unknown);
+	g_free(tell);
+}
+
+/* What a change of what is told is judged by: the board's signature, what
+ * the sources could not know yet, and whether the reading was whole (a
+ * reading that was not whole ends nothing, so the whole one after it tells
+ * again although the board is the same).  Transfer full. */
+static gchar *
+tell_signature(
+	AxisWebAttention *self,
+	GHashTable       *not_known,
+	gboolean          whole
+){
+	g_autofree gchar *board = board_signature(self);
+	g_autoptr(GPtrArray) keys = g_ptr_array_new();
+	g_autofree gchar *unknown = NULL;
+	GHashTableIter iter;
+	gpointer key;
+
+	g_hash_table_iter_init(&iter, not_known);
+	while (g_hash_table_iter_next(&iter, &key, NULL))
+		g_ptr_array_add(keys, key);
+	g_ptr_array_sort(keys, compare_text);
+	g_ptr_array_add(keys, NULL);
+	unknown = g_strjoinv("\n", (gchar **)keys->pdata);
+	return g_strdup_printf("%s\n--\n%s\n--\n%s", board, unknown, whole ? "whole" : "not whole");
+}
+
+/* The sentence of @item as one text, as a page shows it.  Transfer full. */
+static gchar *
+item_sentence(const AxisAttentionItem *item)
+{
+	g_autofree gchar *joined = g_strconcat(item->text, item->name != NULL ? item->name : "",
+		item->tail != NULL ? item->tail : "", NULL);
+
+	return g_utf8_make_valid(joined, -1);
+}
+
+static gchar *
+builder_text(JsonBuilder *builder)
+{
+	g_autoptr(JsonGenerator) generator = json_generator_new();
+	g_autoptr(JsonNode) root = json_builder_get_root(builder);
+
+	json_generator_set_root(generator, root);
+	return json_generator_to_data(generator, NULL);
+}
+
+/* What the reading that ended found, as attention_tell() takes it. */
+static Tell *
+tell_new(
+	AxisWebAttention *self,
+	GHashTable       *not_known,
+	gboolean          whole,
+	gint64            now_us
+){
+	g_autoptr(JsonBuilder) items = json_builder_new();
+	g_autoptr(JsonBuilder) unknown = json_builder_new();
+	Tell *tell = g_new0(Tell, 1);
+	GHashTableIter iter;
+	gpointer key;
+	guint i;
+	guint k;
+
+	json_builder_begin_array(items);
+	for (i = 0; i < self->sources->len; i++) {
+		const Source *source = g_ptr_array_index(self->sources, i);
+
+		if (!source_is_live(source))
+			continue;
+		for (k = 0; k < source->items->len; k++) {
+			const AxisAttentionItem *item = g_ptr_array_index(source->items, k);
+			g_autofree gchar *sentence = item_sentence(item);
+
+			json_builder_begin_object(items);
+			json_builder_set_member_name(items, "kind");
+			json_builder_add_string_value(items, item->kind);
+			json_builder_set_member_name(items, "subject");
+			json_builder_add_string_value(items, item->subject);
+			json_builder_set_member_name(items, "severity");
+			json_builder_add_int_value(items, (gint64)item->severity);
+			json_builder_set_member_name(items, "count");
+			json_builder_add_int_value(items, (gint64)item->count);
+			json_builder_set_member_name(items, "since");
+			if (item->since_us > 0)
+				json_builder_add_int_value(items, item->since_us / G_USEC_PER_SEC);
+			else
+				json_builder_add_null_value(items);
+			json_builder_set_member_name(items, "text");
+			json_builder_add_string_value(items, sentence);
+			json_builder_set_member_name(items, "link");
+			json_builder_add_string_value(items, item->href);
+			json_builder_end_object(items);
+		}
+	}
+	json_builder_end_array(items);
+
+	/* A key is a kind, or a kind and a subject after a '/' (not_known_key()). */
+	json_builder_begin_array(unknown);
+	g_hash_table_iter_init(&iter, not_known);
+	while (g_hash_table_iter_next(&iter, &key, NULL)) {
+		const gchar *slash = strchr(key, '/');
+		g_autofree gchar *kind = slash != NULL ? g_strndup(key, (gsize)(slash - (const gchar *)key)) : g_strdup(key);
+
+		json_builder_begin_object(unknown);
+		json_builder_set_member_name(unknown, "kind");
+		json_builder_add_string_value(unknown, kind);
+		json_builder_set_member_name(unknown, "subject");
+		if (slash != NULL)
+			json_builder_add_string_value(unknown, slash + 1);
+		else
+			json_builder_add_null_value(unknown);
+		json_builder_end_object(unknown);
+	}
+	json_builder_end_array(unknown);
+
+	tell->items = builder_text(items);
+	tell->unknown = builder_text(unknown);
+	tell->whole = whole;
+	tell->now_us = now_us;
+	tell->started_us = self->started_us;
+	tell->quiet_ms = self->quiet_ms;
+	tell->settle_ms = self->settle_ms;
+	return tell;
+}
+
+/*
+ * After a reading has been merged into the board: what it found is left for
+ * the next reading's thread to tell, when there is something to tell.  That
+ * is when what the board says changed since the last tell was made, telling
+ * was turned on since, the last tell did not work, or the last one left
+ * notices gone that are not yet told ended (their quiet time passes).  A
+ * board that does not change makes none.  Only a change has the next reading
+ * come soon: the others wait for it, at the latest the period's, so that a
+ * notice that waits out its quiet time (or the hour after a start), or a
+ * database that refuses the statement, does not have the board read every
+ * few seconds.
+ */
+static void
+tell_prepare(
+	AxisWebAttention *self,
+	GHashTable       *not_known,
+	gboolean          whole,
+	gint64            now_us
+){
+	g_autofree gchar *signature = NULL;
+	gboolean changed;
+	gint turns;
+
+	g_clear_pointer(&self->tell, tell_free);
+	if (self->pool == NULL || !g_atomic_int_get(&self->telling))
+		return;
+	turns = g_atomic_int_get(&self->telling_turns);
+	signature = tell_signature(self, not_known, whole);
+	changed = turns != self->told_turns || g_strcmp0(signature, self->tell_signature) != 0;
+	if (!changed && !self->told_gone && !self->tell_failed)
+		return;
+	self->tell = tell_new(self, not_known, whole, now_us);
+	self->told_turns = turns;
+	g_free(self->tell_signature);
+	self->tell_signature = g_steal_pointer(&signature);
+	if (changed)
+		self->stale = TRUE;
+}
+
+/* On the reading's thread.  Returns whether it worked, and in *@gone how
+ * many notices are gone and not yet told ended. */
+static gboolean
+tell_run(
+	AxisDbPool  *pool,
+	const Tell  *tell,
+	gint64      *gone,
+	gchar      **problem
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *now = g_strdup_printf("%" G_GINT64_FORMAT, tell->now_us);
+	g_autofree gchar *started = g_strdup_printf("%" G_GINT64_FORMAT, tell->started_us);
+	g_autofree gchar *quiet = g_strdup_printf("%u", tell->quiet_ms);
+	g_autofree gchar *settle = g_strdup_printf("%u", tell->settle_ms);
+	const gchar *params[7];
+
+	params[0] = tell->items;
+	params[1] = tell->unknown;
+	params[2] = tell->whole ? "true" : "false";
+	params[3] = now;
+	params[4] = started;
+	params[5] = quiet;
+	params[6] = settle;
+	*gone = 0;
+	if (!axis_db_pool_exec(pool, "SELECT attention_tell($1::jsonb, $2::jsonb, $3::boolean,"
+	        " to_timestamp($4::double precision / 1000000), to_timestamp($5::double precision / 1000000),"
+	        " $6::bigint * interval '1 millisecond', $7::bigint * interval '1 millisecond')", 7, params, &result,
+	        &error)) {
+		*problem = g_strdup(error->message);
+		return FALSE;
+	}
+	axis_db_result_get_int64(result, 0, 0, gone);
+	return TRUE;
+}
+
 /* ── A reading ──────────────────────────────────────────────────── */
 
 typedef struct
@@ -567,6 +810,12 @@ typedef struct
 	gboolean              loaded;
 	GPtrArray            *dismissals;	/* of Dismissal*: as read */
 	GPtrArray            *forget;		/* of Dismissal*: rows to delete */
+	Tell                 *tell;		/* nullable: what the reading before found, to tell */
+	gint                 *telling;		/* the board's: still on when the thread tells */
+	gboolean              told;		/* the statement was run */
+	gboolean              tell_ok;
+	gint64                gone;
+	gchar                *tell_problem;
 } Reading;
 
 static void
@@ -584,6 +833,8 @@ reading_free(Reading *reading)
 	g_clear_pointer(&reading->reading.jobs_ended, g_hash_table_unref);
 	g_ptr_array_unref(reading->dismissals);
 	g_ptr_array_unref(reading->forget);
+	tell_free(reading->tell);
+	g_free(reading->tell_problem);
 	g_free(reading);
 }
 
@@ -609,6 +860,14 @@ reading_thread(
 	guint i;
 
 	axis_db_interrupt_attach(reading->interrupt);
+
+	/* What the reading before found is told first: a reading that a stop
+	 * calls off, or one after telling was turned off (the daemon lost its
+	 * lock), tells nothing, and the table stays the truth. */
+	if (reading->tell != NULL && !axis_db_interrupt_is_raised(reading->interrupt) && g_atomic_int_get(reading->telling)) {
+		reading->told = TRUE;
+		reading->tell_ok = tell_run(reading->pool, reading->tell, &reading->gone, &reading->tell_problem);
+	}
 
 	if (reading->load && !axis_db_interrupt_is_raised(reading->interrupt)) {
 		g_autoptr(AxisDbResult) result = NULL;
@@ -755,6 +1014,16 @@ reading_done(
 		return;
 	}
 
+	if (reading->told && reading->tell_ok) {
+		self->told_gone = reading->gone > 0;
+		self->tell_failed = FALSE;
+	} else if (reading->told) {
+		if (!self->tell_failed)
+			g_message("attention: the notices could not be told to the plugins (tried again at the next reading): %s",
+				reading->tell_problem != NULL ? reading->tell_problem : "no reason given");
+		self->tell_failed = TRUE;
+	}
+
 	if (reading->loaded) {
 		/* What a person did while the rows were being read is the newer: a
 		 * notice they dismissed then, and one they asked to see again (whose
@@ -850,6 +1119,8 @@ reading_done(
 	 * dismissed are read there is nothing to end. */
 	if (all_read && (self->pool == NULL || self->dismissals_loaded))
 		end_dismissals(self, not_known);
+	tell_prepare(self, not_known, all_read && (self->pool == NULL || self->dismissals_loaded),
+		reading->reading.now_us);
 
 	{
 		gchar *signature = board_signature(self);
@@ -889,6 +1160,8 @@ begin_reading(AxisWebAttention *self)
 	reading->forget = self->ended;
 	self->ended = g_ptr_array_new_with_free_func((GDestroyNotify)dismissal_free);
 	reading->load = self->pool != NULL && !self->dismissals_loaded;
+	reading->tell = g_steal_pointer(&self->tell);
+	reading->telling = &self->telling;
 
 	for (i = 0; i < self->sources->len; i++) {
 		Source *source = g_ptr_array_index(self->sources, i);
@@ -965,6 +1238,8 @@ axis_web_attention_new(AxisWeb *web)
 	self->min_gap_ms = AXIS_ATTENTION_MIN_GAP_S * 1000;
 	self->period_ms = AXIS_ATTENTION_PERIOD_S * 1000;
 	self->deadline_ms = AXIS_ATTENTION_DEADLINE_MS;
+	self->quiet_ms = AXIS_ATTENTION_TOLD_QUIET_S * 1000;
+	self->settle_ms = AXIS_ATTENTION_TOLD_SETTLE_S * 1000;
 	return self;
 }
 
@@ -1019,6 +1294,8 @@ axis_web_attention_free(AxisWebAttention *self)
 	g_ptr_array_unref(self->ended);
 	g_hash_table_unref(self->jobs_ended);
 	g_free(self->signature);
+	tell_free(self->tell);
+	g_free(self->tell_signature);
 	g_free(self);
 }
 
@@ -1054,6 +1331,9 @@ axis_web_attention_start(
 		return;
 	self->started = TRUE;
 	self->pool = pool;
+	/* On the readings' clock: a notice told before this is not told ended
+	 * until the board has run for the settle time. */
+	self->started_us = g_get_real_time() + self->clock_offset_us;
 	self->period_id = g_timeout_add(self->period_ms, on_period, self);
 	self->stale = TRUE;
 	schedule(self);
@@ -1147,7 +1427,28 @@ axis_web_attention_set_tuning(
 	}
 	if (tuning->deadline_ms != 0)
 		self->deadline_ms = tuning->deadline_ms;
+	if (tuning->quiet_ms != 0)
+		self->quiet_ms = tuning->quiet_ms;
+	if (tuning->settle_ms != 0)
+		self->settle_ms = tuning->settle_ms;
 	self->clock_offset_us = tuning->clock_offset_us;
+}
+
+void
+axis_web_attention_set_telling(
+	AxisWeb  *web,
+	gboolean  telling
+){
+	AxisWebAttention *self;
+
+	g_return_if_fail(web != NULL);
+
+	self = axis_web_get_attention(web);
+	/* (Counted before it is on: a reading that finds it on finds the count
+	 * that goes with it, and tells what stands.) */
+	if (telling && !g_atomic_int_get(&self->telling))
+		g_atomic_int_inc(&self->telling_turns);
+	g_atomic_int_set(&self->telling, telling ? 1 : 0);
 }
 
 guint
