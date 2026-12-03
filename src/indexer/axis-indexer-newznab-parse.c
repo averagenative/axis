@@ -746,9 +746,12 @@ item_found(
 	g_autofree gchar *link_path = NULL;
 	g_autofree gchar *magnet = NULL;
 	g_autofree gchar *hash = NULL;
+	g_autofree gchar *elsewhere = NULL;
 	gboolean torrent = context->protocol == AXIS_DOWNLOAD_TORRENT;
 	gboolean files = FALSE;
 	gboolean link_files = FALSE;
+	gboolean enclosure_here;
+	gboolean link_here;
 	const gchar *link = item->link->len > 0 ? item->link->str : NULL;
 	GPtrArray *flags;
 	AxisIndexerFound *kept;
@@ -761,10 +764,12 @@ item_found(
 
 	/* How to fetch it: the enclosure's address, else the link; for a
 	 * torrent also a magnet link (the magneturl attribute, the enclosure,
-	 * the link).  Either address elsewhere drops the item. */
-	if (!read_address(item->enclosure, context, &fetch_path, &files, other) ||
-	    !read_address(link, context, &link_path, &link_files, other))
-		return ITEM_OFF_ORIGIN;
+	 * the link).  An address elsewhere is never kept: it drops the item,
+	 * unless the item is a torrent with a magnet link, which is then
+	 * fetched by its magnet link (or an address here) and nothing is ever
+	 * asked of the other host. */
+	enclosure_here = read_address(item->enclosure, context, &fetch_path, &files, &elsewhere);
+	link_here = read_address(link, context, &link_path, &link_files, &elsewhere);
 	if (fetch_path == NULL) {
 		fetch_path = g_steal_pointer(&link_path);
 		files = link_files;
@@ -781,6 +786,11 @@ item_found(
 			    axis_download_magnet_parse(candidates[i], &hash, NULL))
 				magnet = g_strdup(candidates[i]);
 		}
+	}
+	if ((!enclosure_here || !link_here) && magnet == NULL) {
+		if (*other == NULL)
+			*other = g_steal_pointer(&elsewhere);
+		return ITEM_OFF_ORIGIN;
 	}
 	if (fetch_path == NULL && magnet == NULL)
 		return ITEM_UNUSABLE;

@@ -561,6 +561,62 @@ test_parse_torznab(void)
 	g_assert_cmpuint(outcome.items->len, ==, 2);
 	g_assert_cmpuint(outcome.n_unusable, ==, 1);
 	axis_indexer_outcome_clear(&outcome);
+
+	/* A torrent whose page and file are on other hosts, with a magnet
+	 * link: kept, by its magnet link alone, with nothing of the other
+	 * hosts kept or offered.  One with no magnet link there is left out
+	 * and counted, as is a Newznab indexer's. */
+	{
+		const gchar *elsewhere = "<?xml version=\"1.0\"?><rss version=\"2.0\" "
+			"xmlns:torznab=\"http://torznab.com/schemas/2015/feed\"><channel><title>x</title>"
+			"<item><title>[Group] The Lantern Keepers - 21 [1080p]</title><guid>k21</guid>"
+			"<link>https://details.example/view/1</link>"
+			"<comments>https://details.example/view/1#comments</comments>"
+			"<enclosure url=\"https://files.example/1.torrent\" length=\"1000\" type=\"application/x-bittorrent\"/>"
+			"<torznab:attr name=\"magneturl\" value=\"magnet:?xt=urn:btih:"
+			"a1a2a3a4a1a2a3a4a1a2a3a4a1a2a3a4a1a2a3a4&amp;dn=K\"/></item>"
+			"<item><title>[Group] The Lantern Keepers - 22 [1080p]</title><guid>k22</guid>"
+			"<link>https://details.example/view/2</link>"
+			"<enclosure url=\"https://files.example/2.torrent\" length=\"1000\" type=\"application/x-bittorrent\"/>"
+			"</item></channel></rss>";
+
+		context.protocol = AXIS_DOWNLOAD_TORRENT;
+		g_assert_cmpint(axis_newznab_parse_search(elsewhere, strlen(elsewhere), &context, &outcome, NULL, &document,
+			NULL), ==, AXIS_NEWZNAB_READ_OK);
+		g_assert_cmpuint(outcome.items->len, ==, 1);
+		g_assert_cmpuint(outcome.n_off_origin, ==, 1);
+		g_assert_cmpuint(outcome.n_unusable, ==, 0);
+		g_assert_cmpstr(outcome.other_origin, ==, "https://files.example:443");
+		found = found_named(&outcome, "[Group] The Lantern Keepers - 21 [1080p]");
+		g_assert_nonnull(found);
+		g_assert_null(found->fetch_path);
+		g_assert_false(found->files_origin);
+		g_assert_cmpstr(found->magnet, ==, "magnet:?xt=urn:btih:a1a2a3a4a1a2a3a4a1a2a3a4a1a2a3a4a1a2a3a4&dn=K");
+		g_assert_true(found->release->has_magnet);
+		g_assert_cmpstr(found->release->info_hash, ==, "a1a2a3a4a1a2a3a4a1a2a3a4a1a2a3a4a1a2a3a4");
+		axis_indexer_outcome_clear(&outcome);
+
+		/* Only the one with its magnet link: nothing to offer at a test. */
+		{
+			g_autofree gchar *first = g_strndup(elsewhere, strstr(elsewhere, "<item><title>[Group] The Lantern "
+				"Keepers - 22") - elsewhere);
+			g_autofree gchar *alone = g_strconcat(first, "</channel></rss>", NULL);
+
+			g_assert_cmpint(axis_newznab_parse_search(alone, strlen(alone), &context, &outcome, NULL, &document,
+				NULL), ==, AXIS_NEWZNAB_READ_OK);
+			g_assert_cmpuint(outcome.items->len, ==, 1);
+			g_assert_cmpuint(outcome.n_off_origin, ==, 0);
+			g_assert_null(outcome.other_origin);
+			axis_indexer_outcome_clear(&outcome);
+		}
+
+		context.protocol = AXIS_DOWNLOAD_USENET;
+		g_assert_cmpint(axis_newznab_parse_search(elsewhere, strlen(elsewhere), &context, &outcome, NULL, &document,
+			NULL), ==, AXIS_NEWZNAB_READ_OK);
+		g_assert_cmpuint(outcome.items->len, ==, 0);
+		g_assert_cmpuint(outcome.n_off_origin, ==, 2);
+		axis_indexer_outcome_clear(&outcome);
+	}
 	axis_http_origin_clear(&origin);
 }
 
@@ -1584,6 +1640,57 @@ test_a_torznab_feed(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_test_newznab_n_files(fx->feed), ==, 2);
 }
 
+/* A Torznab result whose page and file are on another host and that has a
+ * magnet link: offered, and fetched by its magnet link, with nothing ever
+ * asked of the other host and no origin of files to accept. */
+static void
+test_a_torznab_magnet_with_its_file_elsewhere(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *base = NULL;
+	g_autofree gchar *elsewhere = NULL;
+	g_autofree gchar *body = NULL;
+	g_autoptr(AxisIndexerSearchResult) result = NULL;
+	g_autoptr(AxisIndexerSourceInfo) source = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisIndexerRequest request;
+	AxisIndexerFetched fetched;
+	const AxisIndexerRelease *release;
+	gint64 id;
+
+	fx->feed = axis_test_newznab_new(FEED_KEY, TRUE, "");
+	fx->other = axis_test_newznab_new(KEY, TRUE, "");
+	base = axis_test_newznab_base(fx->feed);
+	elsewhere = axis_test_newznab_base(fx->other);
+	body = g_strdup_printf("<?xml version=\"1.0\"?><rss version=\"2.0\" "
+		"xmlns:torznab=\"http://torznab.com/schemas/2015/feed\"><channel><title>x</title>"
+		"<item><title>Hearth.1995.1080p.WEB-DL-GRP</title><guid>k1</guid><size>1000</size>"
+		"<link>%s/view/1</link><enclosure url=\"%s/dl/1.torrent\" length=\"1000\" type=\"application/x-bittorrent\"/>"
+		"<torznab:attr name=\"seeders\" value=\"5\"/><torznab:attr name=\"magneturl\" value=\"magnet:?xt=urn:btih:"
+		"a1a2a3a4a1a2a3a4a1a2a3a4a1a2a3a4a1a2a3a4&amp;dn=Hearth\"/></item></channel></rss>", elsewhere, elsewhere);
+	axis_test_newznab_set_search(fx->feed, NULL, body);
+	id = add_native(fx, AXIS_INDEXER_TORZNAB_NAME, "Tidepool", base, "", FEED_KEY, 0);
+	g_assert_true(axis_indexers_test_source(fx->indexers, id, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_indexers_get_source(fx->indexers, id, &source, &error));
+	g_assert_cmpint(source->state, ==, AXIS_INDEXER_SOURCE_OK);
+	g_assert_null(source->files_origin_seen);
+	film_request(&request);
+	result = search_ok(fx, id, &request);
+	g_assert_cmpuint(result->releases->len, ==, 1);
+	g_assert_cmpuint(result->n_off_origin, ==, 0);
+	release = release_named(result, "Hearth.1995.1080p.WEB-DL-GRP");
+	g_assert_true(release->has_magnet);
+	fetch_ok(fx, release->id, &fetched);
+	g_assert_null(fetched.file);
+	g_assert_cmpstr(fetched.magnet, ==, "magnet:?xt=urn:btih:a1a2a3a4a1a2a3a4a1a2a3a4a1a2a3a4a1a2a3a4&dn=Hearth");
+	g_assert_cmpstr(fetched.info_hash, ==, "a1a2a3a4a1a2a3a4a1a2a3a4a1a2a3a4a1a2a3a4");
+	axis_indexer_fetched_clear(&fetched);
+	g_assert_cmpuint(axis_test_newznab_n_files(fx->feed), ==, 0);
+	g_assert_cmpuint(axis_test_newznab_n_requests(fx->other), ==, 0);
+	/* The other host's addresses are nowhere. */
+	assert_q(fx, "0", "SELECT count(*) FROM indexer_release_secret WHERE fetch_ref IS NOT NULL");
+}
+
 /* ── Limits ─────────────────────────────────────────────────────── */
 
 /* Task 2.5: "limit reached" pauses the indexer, and says so */
@@ -2162,6 +2269,96 @@ test_saving_an_indexer(Fixture *fx, gconstpointer data)
 	assert_q(fx, "torrent|25", "SELECT protocol || '|' || priority FROM indexer_source WHERE name = 'Feed'");
 }
 
+/* An indexer given by its API's whole address: one that ends in /api is
+ * asked exactly there (the path before /api is its base path); one at
+ * /api/torznab or /api/newznab is refused, saying what to enter; any other
+ * path is refused as before. */
+static void
+test_saving_an_api_address(Fixture *fx, gconstpointer data)
+{
+	const gchar *prefix = "/api/v2.0/indexers/tidepool/results/torznab";
+	AxisIndexerSourceSpec spec;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisIndexerSourceInfo) source = NULL;
+	g_autofree gchar *base = NULL;
+	g_autofree gchar *nzb = axis_test_newznab_base(fx->nzb);
+	g_autofree gchar *address = NULL;
+	g_autofree gchar *expected = NULL;
+	gint64 id = 0;
+
+	fx->feed = axis_test_newznab_new(FEED_KEY, TRUE, prefix);
+	base = axis_test_newznab_base(fx->feed);
+	memset(&spec, 0, sizeof(spec));
+	spec.name = "Tidepool";
+	spec.kind = AXIS_INDEXER_TORZNAB_NAME;
+	spec.enabled = TRUE;
+	spec.secret = FEED_KEY;
+
+	/* Jackett's feed, by the address of its API. */
+	address = g_strconcat(base, prefix, "/api", NULL);
+	spec.address = address;
+	g_assert_true(axis_indexers_save_source(fx->indexers, 0, &spec, &id, &error));
+	g_assert_no_error(error);
+	expected = g_strdup_printf("%s|%s", base, prefix);
+	assert_q(fx, expected, "SELECT address || '|' || base_path FROM indexer_source WHERE name = 'Tidepool'");
+	g_assert_true(axis_indexers_test_source(fx->indexers, id, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_indexers_get_source(fx->indexers, id, &source, &error));
+	g_assert_cmpint(source->state, ==, AXIS_INDEXER_SOURCE_OK);
+	g_assert_cmpuint(axis_test_newznab_n_bad(fx->feed), ==, 0);
+
+	/* A path there and a base path too: one or the other. */
+	spec.base_path = prefix;
+	g_assert_false(axis_indexers_save_source(fx->indexers, id, &spec, NULL, &error));
+	g_assert_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_INVALID);
+	g_assert_nonnull(strstr(error->message, "a base path is set too"));
+	g_clear_error(&error);
+	spec.base_path = NULL;
+
+	/* A Newznab indexer at the top, by its /api with a slash after it. */
+	g_free(address);
+	address = g_strconcat(nzb, "/api/", NULL);
+	spec.name = "NewsOwl";
+	spec.kind = AXIS_INDEXER_NEWZNAB_NAME;
+	spec.secret = KEY;
+	spec.address = address;
+	g_assert_true(axis_indexers_save_source(fx->indexers, 0, &spec, &id, &error));
+	g_assert_no_error(error);
+	g_free(expected);
+	expected = g_strdup_printf("%s|", nzb);
+	assert_q(fx, expected, "SELECT address || '|' || base_path FROM indexer_source WHERE name = 'NewsOwl'");
+	g_assert_true(axis_indexers_test_source(fx->indexers, id, NULL, &error));
+	g_assert_no_error(error);
+	g_clear_pointer(&source, axis_indexer_source_info_free);
+	g_assert_true(axis_indexers_get_source(fx->indexers, id, &source, &error));
+	g_assert_cmpint(source->state, ==, AXIS_INDEXER_SOURCE_OK);
+
+	/* /api/torznab and /api/newznab: refused, with the address to enter. */
+	spec.name = "Lantern feed";
+	spec.kind = AXIS_INDEXER_TORZNAB_NAME;
+	spec.address = "https://feed.example/api/torznab";
+	g_assert_false(axis_indexers_save_source(fx->indexers, 0, &spec, NULL, &error));
+	g_assert_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_INVALID);
+	g_assert_cmpstr(error->message, ==, "Axis cannot ask an API at /api/torznab: it asks an indexer at its base path "
+		"followed by /api. Enter https://feed.example/api as the address instead; an indexer that documents "
+		"/api/torznab usually answers there too, and its test shows whether it does.");
+	g_clear_error(&error);
+	spec.kind = AXIS_INDEXER_NEWZNAB_NAME;
+	spec.address = "https://feed.example/usenet/api/newznab/";
+	g_assert_false(axis_indexers_save_source(fx->indexers, 0, &spec, NULL, &error));
+	g_assert_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_INVALID);
+	g_assert_nonnull(strstr(error->message, "Enter https://feed.example/usenet/api as the address instead"));
+	g_clear_error(&error);
+
+	/* Any other path: refused as before. */
+	spec.address = "https://feed.example/feed";
+	g_assert_false(axis_indexers_save_source(fx->indexers, 0, &spec, NULL, &error));
+	g_assert_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_INVALID);
+	g_assert_nonnull(strstr(error->message, "with nothing after the port"));
+	g_clear_error(&error);
+	assert_q(fx, "2", "SELECT count(*) FROM indexer_source");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2184,6 +2381,7 @@ main(int argc, char **argv)
 	ADD("fetch/from-the-indexer", test_fetch_from_the_indexer);
 	ADD("fetch/files-elsewhere", test_files_elsewhere_only_once_accepted);
 	ADD("torznab", test_a_torznab_feed);
+	ADD("torznab/magnet-with-its-file-elsewhere", test_a_torznab_magnet_with_its_file_elsewhere);
 	ADD("paging/total", test_paging_follows_the_total);
 	ADD("paging/short-page", test_paging_stops_at_a_short_page);
 	ADD("paging/cap-of-pages", test_paging_stops_at_the_cap_of_pages);
@@ -2202,6 +2400,7 @@ main(int argc, char **argv)
 	ADD("secrets", test_the_key_is_nowhere);
 	ADD("caps-job", test_the_caps_job);
 	ADD("save", test_saving_an_indexer);
+	ADD("save/api-address", test_saving_an_api_address);
 #undef ADD
 	return g_test_run();
 }

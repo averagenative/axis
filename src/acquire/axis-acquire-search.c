@@ -712,10 +712,19 @@ read_releases(Search *s)
 			 * fits, the title asked for among them by its name alone (never a
 			 * name that matches another title, or none): the name is read
 			 * first, and the identifier only breaks the tie.  Neither changes
-			 * anything else.
+			 * anything else.  A series' name that is this series alone and
+			 * states its year outweighs another one's identifier: indexers
+			 * file a new series under an older one of its name.
 			 */
 			stated = axis_acquire_stated(release, titles, s->titles->len, noun(s->self), &ids_text);
-			if (stated == AXIS_ACQUIRE_STATED_OTHER && (c->match == AXIS_RELEASE_MATCH_AMBIGUOUS ||
+			if (stated == AXIS_ACQUIRE_STATED_OTHER && c->match == AXIS_RELEASE_MATCH_YES && c->matched == 0 &&
+			    titles[0]->kind == AXIS_META_KIND_SERIES && c->parsed != NULL && c->parsed->year > 0 &&
+			    c->parsed->year == titles[0]->year) {
+				g_autofree gchar *read = c->match_text;
+
+				c->match_text = g_strdup_printf("%s; %s, but its name and year are this series'", read != NULL ?
+					read : "it matches this series", ids_text);
+			} else if (stated == AXIS_ACQUIRE_STATED_OTHER && (c->match == AXIS_RELEASE_MATCH_AMBIGUOUS ||
 			    (c->match == AXIS_RELEASE_MATCH_YES && c->matched == 0))) {
 				c->match = AXIS_RELEASE_MATCH_NONE;
 				c->matched = -1;
@@ -1341,6 +1350,23 @@ code_phrase(
 			return phrases[i].phrase;
 	}
 	return "other reasons";
+}
+
+/* After "No release was found.": that results were left out for their
+ * addresses, when any were, and where to see why ("" when none were). */
+static const gchar *
+off_origin_note(const Search *s)
+{
+	guint i;
+
+	for (i = 0; s->results != NULL && i < s->results->len; i++) {
+		const AxisIndexerSearchResult *result = g_ptr_array_index(s->results, i);
+
+		if (result->n_off_origin > 0)
+			return " Results were left out because they named a download address that is not their indexer's own: "
+				"test the indexer under Indexers to see why.";
+	}
+	return "";
 }
 
 /* "not this film (3), too large (2)": the first reason of each rejected one. */
@@ -2160,14 +2186,15 @@ axis_acquire_run_search(
 			acceptable += ((const AxisAcquireConsidered *)g_ptr_array_index(s.considered, i))->accepted ? 1 : 0;
 		outcome = "listed";
 		if (s.considered->len == 0)
-			text = g_strdup("No release was found. A manual search grabs nothing by itself.");
+			text = g_strdup_printf("No release was found.%s A manual search grabs nothing by itself.",
+				off_origin_note(&s));
 		else
 			text = g_strdup_printf("%u %s found, %u acceptable under the profile %s. Nothing is grabbed by itself: "
 				"an administrator chooses one.", s.considered->len, s.considered->len == 1 ? "release was" :
 				"releases were", acceptable, s.want->profile_name);
 	} else if (s.considered->len == 0) {
 		outcome = "nothing_found";
-		text = g_strdup("No release was found.");
+		text = g_strdup_printf("No release was found.%s", off_origin_note(&s));
 	} else if (s.n_accepted - MIN(blocked_accepted, s.n_accepted) == 0) {
 		guint blocked = 0;
 		guint by_person = 0;

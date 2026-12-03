@@ -141,5 +141,12 @@
 {"reason":"fix-identify-regional-years: a resolution alone in a folder's form is the title","name":"1080p (2015)","title":"1080p","year":2015},
 {"reason":"fix-identify-regional-years: a release named by a number keeps the number as its title and the year as its year","name":"412.2011.1080p.BluRay.x264-GROUP","title":"412","year":2011,"resolution":"1080p","source":"bluray","codec":"h264","group":"GROUP"},
 {"reason":"fix-identify-regional-years: a release named by a number that looks like a year","name":"1983.1961.1080p.BluRay.x264-GRP","title":"1983","year":1961,"resolution":"1080p","source":"bluray","codec":"h264","group":"GRP"},
-{"reason":"fix-identify-regional-years: quality after the bracketed year is no folder's form: read as before","name":"4K (2015) 2160p","resolution":"2160p","unknown":["2015"]}
+{"reason":"fix-identify-regional-years: quality after the bracketed year is no folder's form: read as before","name":"4K (2015) 2160p","resolution":"2160p","unknown":["2015"]},
+{"reason":"anime check: an episode written in Chinese after a one-word season (Season2 - 第NN话) is one episode, not the season","name":"[Group] - The Lantern Keepers Season2 - 第02话 - [1080p WEB-DL]","title":"The Lantern Keepers","season":2,"episodes":[2],"resolution":"1080p","source":"webdl","group":"Group"},
+{"reason":"anime check: the same in Japanese (第NN話), after Season N","name":"[Group] The Lantern Keepers Season 2 - 第11話 [1080p]","title":"The Lantern Keepers","season":2,"episodes":[11],"resolution":"1080p","group":"Group"},
+{"reason":"anime check: the same with 第NN集 and no hyphen","name":"[Group] The Lantern Keepers Season2 第03集 [720p]","title":"The Lantern Keepers","season":2,"episodes":[3],"resolution":"720p","group":"Group"},
+{"reason":"anime check: a one-word season with no episode is still the whole season","name":"[Group] The Lantern Keepers Season2 [1080p WEB-DL]","title":"The Lantern Keepers","season":2,"resolution":"1080p","source":"webdl","group":"Group"},
+{"reason":"anime check: BR in a Brazilian Portuguese tag (POR-BR) is not Blu-ray","name":"[Group] Toumei no Tomoshibi - 05 [1080p][Multiple Subtitle] [ENG][POR-BR][SPA-LA]","title":"Toumei no Tomoshibi","absolute":[5],"resolution":"1080p","languages":["en","pt","es"],"lang_marks":["subbed"],"group":"Group","unknown":["LA"]},
+{"reason":"anime check: the same with dots (POR.BR)","name":"Some.Show.S01E01.POR.BR.1080p.x264-GRP","title":"Some Show","season":1,"episodes":[1],"resolution":"1080p","languages":["pt"],"codec":"h264","group":"GRP"},
+{"reason":"anime check: the same with dots (PT.BR)","name":"Some.Show.S01E01.PT.BR.1080p.x264-GRP","title":"Some Show","season":1,"episodes":[1],"resolution":"1080p","languages":["pt"],"codec":"h264","group":"GRP"}
 ]

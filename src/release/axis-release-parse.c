@@ -936,8 +936,32 @@ absolute_after_hyphen(
 	return 0;
 }
 
+/* An episode written in Chinese or Japanese: "第02话", "第02話", "第02集"
+ * (number 2), 1 to 4 digits. */
+static gboolean
+cjk_episode(
+	const gchar *t,
+	gint        *value
+){
+	static const gchar *const ends[] = { "\xe8\xaf\x9d", "\xe8\xa9\xb1", "\xe9\x9b\x86" };	/* 话 話 集 */
+	const gchar *p;
+	guint i;
+
+	if (strncmp(t, "\xe7\xac\xac", 3) != 0)	/* 第 */
+		return FALSE;
+	p = t + 3;
+	if (!read_number(&p, 1, 4, value) || *value < 1)
+		return FALSE;
+	for (i = 0; i < G_N_ELEMENTS(ends); i++) {
+		if (strcmp(p, ends[i]) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 /* "Season 2", "Season 1-3", "Seasons 1-3", "Season 2 Episode 5",
- * "Season 12 Episodes 1-3", "Season 3 Complete", "Season01". */
+ * "Season 12 Episodes 1-3", "Season 3 Complete", "Season01",
+ * "Season2 - 第02话" (episode 2 of season 2). */
 static guint
 season_words(
 	const Parse *p,
@@ -1002,6 +1026,14 @@ season_words(
 			push_number(m, m->episodes, &m->n_episodes, first);
 			push_range(m, m->episodes, &m->n_episodes, last);
 			j += 2;
+		}
+	} else if (!plural && !m->complete && m->season_first == m->season_last) {
+		/* One episode, after a lone hyphen or none. */
+		guint at = j < p->n && (p->tokens[j].flags & TOK_HYPHEN) ? j + 1 : j;
+
+		if (at < p->n && cjk_episode(p->tokens[at].text, &first)) {
+			push_number(m, m->episodes, &m->n_episodes, first);
+			j = at + 1;
 		}
 	}
 	return j - i;
