@@ -57,21 +57,21 @@ Tests, `tests/test-web-attention.c` (the board, a plugin row that listens, the t
 
 Build:
 
-- [ ] 2.1 `src/core/axis-http.c` and `.h`: `axis_http_session_put()`, as `axis_http_session_post()`, for `AXIS_HTTP_PURPOSE_PLUGIN` only.
-- [ ] 2.2 `src/plugin/axis-plugin-host.c`: `host_http()` takes `PUT`; another method is answered "The method is not GET, POST or PUT."
-- [ ] 2.3 `src/plugin/include/axis-plugin.h`: the comment of `method`, and that `PUT` came after the first version. The interface's version stays 1.
+- [x] 2.1 `src/core/axis-http.c` and `.h`: `axis_http_session_put()`, as `axis_http_session_post()`, for `AXIS_HTTP_PURPOSE_PLUGIN` only.
+- [x] 2.2 `src/plugin/axis-plugin-host.c`: `host_http()` takes `PUT`; another method is answered "The method is not GET, POST or PUT."
+- [x] 2.3 `src/plugin/include/axis-plugin.h`: the comment of `method`, and that `PUT` came after the first version. The interface's version stays 1.
 
 Documentation:
 
-- [ ] 2.10 `docs/PLUGIN-API.md`: `http` is a `GET`, a `POST` or a `PUT`; `PUT` was added after the first version, and an older Axis answers it with 0 and a reason.
+- [x] 2.10 `docs/PLUGIN-API.md`: `http` is a `GET`, a `POST` or a `PUT`; `PUT` was added after the first version, and an older Axis answers it with 0 and a reason.
 
 Tests:
 
-- [ ] 2.20 `/http/put/plugin` (`tests/test-http.c`): a `PUT` with its body and header reaches the server.
-- [ ] 2.21 `/http/put/not-a-plugin`: A PUT that is not a plugin's (a download client's and a media server's session; nothing is sent).
-- [ ] 2.22 `/http/put/redirect`: a `PUT` that is redirected is not followed, on the same host either.
-- [ ] 2.23 `/plugin-manager/http/put` (`tests/test-plugin-manager.c`): A PUT.
-- [ ] 2.24 `/plugin-manager/http/other-method`: Another method.
+- [x] 2.20 `/http/put/plugin` (`tests/test-http.c`): a `PUT` with its body and header reaches the server.
+- [x] 2.21 `/http/put/not-a-plugin`: A PUT that is not a plugin's (a download client's and a media server's session; nothing is sent).
+- [x] 2.22 `/http/put/redirect`: a `PUT` that is redirected is not followed, on the same host either.
+- [x] 2.23 `/plugin-manager/http/put` (`tests/test-plugin-manager.c`): A PUT.
+- [x] 2.24 `/plugin-manager/http/other-method`: Another method.
 
 ## 3. Values of a plugin that expire (simple)
 

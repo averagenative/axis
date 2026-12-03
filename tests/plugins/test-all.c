@@ -254,6 +254,14 @@ event(const AxisPluginHost *host, const AxisPluginCall *call, gchar **reason)
 
 		AXIS_PLUGIN_INIT(request);
 		request.method = "GET";
+		/* "http-method:PUT": that method, with a body and a header. */
+		if (g_str_has_prefix(what, "http-method:")) {
+			request.method = what + strlen("http-method:");
+			request.content_type = "text/plain";
+			request.body = "a body";
+			request.auth_header = "X-Test-Key";
+			request.auth_value = "the-value";
+		}
 		request.url = url;
 		request.timeout_s = 5;
 		status = host->http(host, &request, want_reply ? &reply : NULL, want_problem ? &problem : NULL);
