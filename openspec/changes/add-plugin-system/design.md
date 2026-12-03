@@ -142,3 +142,29 @@ Gates on this work (a copy of the tree, PostgreSQL 17 of its own, 2026-12-02):
 - `make check-release` passes; `make fuzz`: 69 targets, nothing found.
 - ThreadSanitizer, the plugin suites: `test-plugin-thread`, `-events`, `-compile`, `-journal`, `-providers`, `-trust` and `-docs` report nothing. The races reported in `-manager`, `-builtins` and `test-web-plugins` are each a hand-over GLib makes (a `GTask`, a thread's start, its pool), which ThreadSanitizer cannot see in an uninstrumented GLib; each was read. `/fault-guard/ends/quark` and `/plugin-quarantine/fatal` end otherwise under ThreadSanitizer only, whose own handlers take the signal first.
 - Not run this time: `make check-container`, `make check-examples`, the listening-to-everything run, any aarch64 build. No person has reviewed this code.
+
+### A database that ran 0101 before ac23cce
+
+ac23cce changed migration 0101 in place: the nine functions named below got `SET enable_nestloop = off`, and the file's header got a comment. No release has 0101, and no installation but the branch author's own ran it. A database that a build of c77391e (or 12235b7, the same 0101) migrated records 0101's earlier checksum, and Axis refuses to start on it: "migration 0101_plugins has been changed since it was applied".
+
+The migrator stores each migration's SHA-256, taken over the file's exact bytes (`axis_db_migration_checksum()` in `src/db/axis-db-migrate-parse.c`), in `axis_schema_migration.checksum`. To bring such a database to ac23cce's 0101, stop Axis, take a backup, and run this in one transaction:
+
+```sql
+BEGIN;
+ALTER FUNCTION plugin_on_import() SET enable_nestloop = off;
+ALTER FUNCTION plugin_on_conversion() SET enable_nestloop = off;
+ALTER FUNCTION plugin_on_run_entry() SET enable_nestloop = off;
+ALTER FUNCTION plugin_on_movies() SET enable_nestloop = off;
+ALTER FUNCTION plugin_on_series() SET enable_nestloop = off;
+ALTER FUNCTION plugin_on_episodes_changed() SET enable_nestloop = off;
+ALTER FUNCTION plugin_on_request() SET enable_nestloop = off;
+ALTER FUNCTION plugin_on_identity() SET enable_nestloop = off;
+ALTER FUNCTION plugin_on_setting() SET enable_nestloop = off;
+UPDATE axis_schema_migration
+   SET checksum = '3e143d74e758b1d157f87677ddf0c9f67c424c4005f46d577180f2b38d60471a'
+ WHERE version = 101
+   AND checksum = '92ed6dbdbaa7f2ca85d5e589f0157f3027f06821713086d6788d9530333db695';
+COMMIT;
+```
+
+The `UPDATE` must change one row; if it changes none, the database ran another 0101 (an earlier commit of the branch), and these statements do not fit it. Do not update the checksum without the `ALTER FUNCTION` statements: the schema check at start compares the functions' bodies but not their settings, so such a database starts, and its large statements stay quadratic. If 0101 changes again before it is merged, the new checksum replaces the one above.
