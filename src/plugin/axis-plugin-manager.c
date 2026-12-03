@@ -1159,6 +1159,15 @@ axis_plugin_check_object(
 	_exit(reading->problem != NULL ? 2 : 0);
 }
 
+/* How long a load may take: its trial in a child, then here. */
+static gint load_ms = AXIS_PLUGIN_ACTIVATE_MS;
+
+void
+axis_plugin_manager_set_load_timeout(guint timeout_ms)
+{
+	g_atomic_int_set(&load_ms, timeout_ms != 0 ? (gint)timeout_ms : AXIS_PLUGIN_ACTIVATE_MS);
+}
+
 /* Loads it in a child first: a constructor that faults or hangs leaves the
  * loader's lock held, and with that the whole process. */
 static gchar *
@@ -1187,7 +1196,7 @@ check_first(
 	 * libraries, writes nothing and has no network, which is all a trial
 	 * load needs. */
 	spec.sandbox.profile = AXIS_SANDBOX_PROBE;
-	spec.timeout_ms = AXIS_PLUGIN_ACTIVATE_MS;
+	spec.timeout_ms = (guint)g_atomic_int_get(&load_ms);
 	spec.output_cap = 65536;
 	spec.error_cap = 65536;
 	spec.cancellable = self->cancellable;
@@ -1909,8 +1918,8 @@ load(
 	reading->depends = g_ptr_array_new_with_free_func(g_free);
 	reading->conflicts = g_ptr_array_new_with_free_func(g_free);
 	reading->providers = g_array_new(FALSE, TRUE, sizeof(AxisPluginProvider));
-	status = axis_plugin_thread_call(plugin->id, read_body, g_steal_pointer(&reading), reading_free, NULL, 0, AXIS_PLUGIN_ACTIVATE_MS, &keep,
-		&fault);
+	status = axis_plugin_thread_call(plugin->id, read_body, g_steal_pointer(&reading), reading_free, NULL, 0,
+		(guint)g_atomic_int_get(&load_ms), &keep, &fault);
 	reading = g_steal_pointer(&keep);
 	/* Hung in here, it holds the loader's lock.  (A fault is told by the
 	 * probe.) */

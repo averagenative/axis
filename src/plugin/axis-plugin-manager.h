@@ -40,6 +40,11 @@ axis_plugin_installed(
 /* What a call may take beyond its own time while it waits for the database. */
 #define AXIS_PLUGIN_DATABASE_MS 10000
 
+/* How long a plugin's load may take, its trial in a child included (0:
+ * %AXIS_PLUGIN_ACTIVATE_MS); for the tests, whose child is a sanitized axisd. */
+void
+axis_plugin_manager_set_load_timeout(guint timeout_ms);
+
 /* Deliveries of an event before it is parked, and how long what is done is
  * kept. */
 #define AXIS_PLUGIN_ATTEMPTS  6

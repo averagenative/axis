@@ -47,6 +47,7 @@ typedef struct
 	gboolean           own;     /* Axis's own plugins as the built-in folder */
 	gboolean           confined_only; /* scripts may not run unconfined */
 	const gchar *const *own_sha256; /* as AxisPluginConfig's; nullable */
+	guint              load_ms; /* a plugin's load (0: a minute) */
 } AxisTestPlugins;
 
 /* Run once over the database that each case gets a copy of; set before the
