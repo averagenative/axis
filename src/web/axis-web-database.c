@@ -340,7 +340,9 @@ server_card(
 	g_autofree gchar *checksums = NULL;
 	g_autofree gchar *version = NULL;
 	g_autofree gchar *check = NULL;
-	guint expected = axis_db_migrate_latest_version();
+	g_autofree gchar *at = NULL;
+	g_autofree gchar *wanted = NULL;
+	gint64 expected = axis_db_migrate_latest_version();
 	HtmxP *link_line;
 	HtmxA *link;
 
@@ -360,9 +362,13 @@ server_card(
 		else
 			checksums = g_strdup("Off: PostgreSQL does not notice a page the disk damaged");
 		fact(facts, "Data checksums", checksums);
-		version = (guint)r->schema_version == expected ?
-			g_strdup_printf("%04" G_GINT64_FORMAT ", as this version of Axis expects", r->schema_version) :
-			g_strdup_printf("%04" G_GINT64_FORMAT "; this version of Axis expects %04u", r->schema_version, expected);
+		/* The newest applied migration's digits, as its file name has them
+		 * ("0101", "20261203162159"). */
+		at = axis_db_migration_format_version(r->schema_version);
+		wanted = axis_db_migration_format_version(expected);
+		version = r->schema_version == expected ?
+			g_strdup_printf("%s, as this version of Axis expects", at) :
+			g_strdup_printf("%s; this version of Axis expects %s", at, wanted);
 		fact(facts, "Schema version", version);
 		add(section, facts);
 	}

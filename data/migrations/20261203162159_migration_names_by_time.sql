@@ -1,0 +1,24 @@
+-- 20261203162159_migration_names_by_time.sql - the record of applied
+-- migrations takes a version that is a time (migration-names-by-time)
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+--
+-- A migration is named by the UTC time it was made, YYYYMMDDHHMMSS_name.sql;
+-- the numbered ones, 0001 to 0101, keep their names.  The migrator records
+-- the digits before the '_' in axis_schema_migration.version, and fourteen
+-- digits do not fit in an integer: the column becomes a bigint.  Every row
+-- keeps its version, name, checksum and time.
+--
+-- This is the first migration named by its time, and it records itself: the
+-- migrator inserts its row in the same transaction, after this statement, so
+-- the column is a bigint by then.  Interrupted, the transaction leaves the
+-- table as it was, and the next start applies it again.  A table that the
+-- migrator creates from this change on is a bigint already, and nothing
+-- changes there.
+--
+-- Safe on a live database: the table has one row for each migration (about
+-- a hundred), and it and its primary key are rewritten under an ACCESS
+-- EXCLUSIVE lock for a moment.  Nothing else is touched.  An Axis from before
+-- this change refuses the database afterwards, as it refuses any that a newer
+-- Axis migrated: it does not have this migration.
+
+ALTER TABLE axis_schema_migration ALTER COLUMN version TYPE bigint;

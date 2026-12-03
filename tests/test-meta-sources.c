@@ -649,7 +649,7 @@ compare_names(
 }
 
 static GPtrArray *
-migrations_up_to(guint last)
+migrations_up_to(gint64 last)
 {
 	g_autoptr(GDir) dir = g_dir_open(AXIS_MIGRATION_DIR, 0, NULL);
 	g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
@@ -659,7 +659,7 @@ migrations_up_to(guint last)
 
 	g_assert_nonnull(dir);
 	while ((entry = g_dir_read_name(dir)) != NULL) {
-		guint version = 0;
+		gint64 version = 0;
 
 		if (axis_db_migration_parse_filename(entry, &version, NULL) && version <= last)
 			g_ptr_array_add(names, g_strdup(entry));
@@ -699,7 +699,7 @@ migrations_free(GPtrArray *list)
 static void
 migrate_to(
 	AxisDbPool *pool,
-	guint       last
+	gint64      last
 ){
 	GPtrArray *list = migrations_up_to(last);
 	g_autoptr(GArray) flat = g_array_new(FALSE, FALSE, sizeof(AxisDbMigration));
@@ -708,7 +708,8 @@ migrate_to(
 
 	for (i = 0; i < list->len; i++)
 		g_array_append_vals(flat, g_ptr_array_index(list, i), 1);
-	g_assert_cmpuint(flat->len, ==, last);
+	/* A numbered version is also how many come up to it. */
+	g_assert_true(last > AXIS_DB_MIGRATION_MAX_NUMBERED || flat->len == last);
 	g_assert_true(axis_db_migrate_with(pool, (const AxisDbMigration *)flat->data, flat->len, &error));
 	g_assert_no_error(error);
 	migrations_free(list);

@@ -78,27 +78,37 @@ test_version_format(void)
 static void
 test_parse_filename_valid(void)
 {
-	static const struct { const gchar *file; guint version; const gchar *name; } cases[] = {
+	static const struct { const gchar *file; gint64 version; const gchar *name; } cases[] = {
 		{ "0001_schema_baseline.sql", 1, "schema_baseline" },
 		{ "0042_a.sql", 42, "a" },
-		{ "9999_z9_.sql", 9999, "z9_" },
+		{ "0999_z9_.sql", 999, "z9_" },
 		{ "0100_add_job_queue2.sql", 100, "add_job_queue2" },
 		{ "0001_abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijk.sql", 1,
-		  "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijk" }
+		  "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijk" },
+		/* Timed: a UTC date and time, from the year 2000 to 9999. */
+		{ "20261203162159_migration_names_by_time.sql", G_GINT64_CONSTANT(20261203162159),
+		  "migration_names_by_time" },
+		{ "20000101000000_first.sql", G_GINT64_CONSTANT(20000101000000), "first" },
+		{ "99991231235959_last.sql", G_GINT64_CONSTANT(99991231235959), "last" },
+		{ "20280229120000_leap_day.sql", G_GINT64_CONSTANT(20280229120000), "leap_day" },
+		{ "20000229000000_leap_century.sql", G_GINT64_CONSTANT(20000229000000), "leap_century" },
+		{ "20261203162159_abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijk.sql",
+		  G_GINT64_CONSTANT(20261203162159), "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijk" }
 	};
 	guint i;
 
 	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
 		g_autofree gchar *name = NULL;
-		guint version = 0;
+		gint64 version = 0;
 
 		g_assert_true(axis_db_migration_parse_filename(cases[i].file, &version, &name));
-		g_assert_cmpuint(version, ==, cases[i].version);
+		g_assert_cmpint(version, ==, cases[i].version);
 		g_assert_cmpstr(name, ==, cases[i].name);
 	}
 
 	/* Both outputs are optional. */
 	g_assert_true(axis_db_migration_parse_filename("0001_x.sql", NULL, NULL));
+	g_assert_true(axis_db_migration_parse_filename("20261203162159_x.sql", NULL, NULL));
 	g_assert_cmpuint(strlen(cases[4].name), ==, AXIS_DB_MIGRATION_NAME_MAX_LEN);
 }
 
@@ -114,21 +124,55 @@ test_parse_filename_invalid(void)
 		"0001_x.sq", ".sql", "+001_x.sql", "-001_x.sql", "0x01_x.sql",
 		"0001_\xc3\xa9t\xc3\xa9.sql",
 		"0001_abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijkl.sql",
+		/* A numbered name starts with '0': from 1000 on it would sort after
+		 * a timed one as text. */
+		"1000_x.sql", "2026_x.sql", "9999_x.sql",
+		/* Timed: fourteen digits that are a UTC date and time from 2000. */
+		"2026120316215_x.sql", "202612031621590_x.sql", "19991231235959_x.sql", "00261203162159_x.sql",
+		"20260003162159_x.sql", "20261303162159_x.sql", "20261200162159_x.sql", "20261232162159_x.sql",
+		"20261131162159_x.sql", "20270229120000_x.sql", "21000229120000_x.sql", "20261203242159_x.sql",
+		"20261203166059_x.sql", "20261203162160_x.sql", "20261203162199_x.sql",
+		"20261203162159-x.sql", "20261203162159__x.sql", "20261203162159_9x.sql", "20261203162159_X.sql",
+		"20261203162159_.sql", "20261203162159.sql", "20261203162159_x", "20261203162159_x.sql ",
+		" 20261203162159_x.sql", "2026-12-03T16:21:59_x.sql", "20261203T162159_x.sql",
+		"20261203162159_abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijkl.sql",
+		"99999999999999999999_x.sql",
 		NULL
 	};
 	guint i;
 
 	for (i = 0; bad[i] != NULL; i++) {
 		gchar *name = (gchar *)"untouched";
-		guint version = 12345;
+		gint64 version = 12345;
 
 		if (axis_db_migration_parse_filename(bad[i], &version, &name))
 			g_error("accepted '%s'", bad[i]);
-		g_assert_cmpuint(version, ==, 12345);
+		g_assert_cmpint(version, ==, 12345);
 		g_assert_cmpstr(name, ==, "untouched");
 	}
 
 	g_assert_false(axis_db_migration_parse_filename(NULL, NULL, NULL));
+}
+
+/* The schema's version as the file names write it. */
+static void
+test_format_version(void)
+{
+	static const struct { gint64 version; const gchar *text; } cases[] = {
+		{ 0, "0000" },
+		{ 1, "0001" },
+		{ 101, "0101" },
+		{ 999, "0999" },
+		{ G_GINT64_CONSTANT(20261203162159), "20261203162159" },
+		{ G_GINT64_CONSTANT(99991231235959), "99991231235959" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *text = axis_db_migration_format_version(cases[i].version);
+
+		g_assert_cmpstr(text, ==, cases[i].text);
+	}
 }
 
 static void
@@ -327,6 +371,7 @@ main(int argc, char **argv)
 	g_test_add_func("/db/unit/version-format", test_version_format);
 	g_test_add_func("/db/unit/migration-name/valid", test_parse_filename_valid);
 	g_test_add_func("/db/unit/migration-name/invalid", test_parse_filename_invalid);
+	g_test_add_func("/db/unit/migration-name/format-version", test_format_version);
 	g_test_add_func("/db/unit/no-transaction-marker", test_no_transaction_marker);
 	g_test_add_func("/db/unit/checksum", test_checksum);
 	g_test_add_func("/db/unit/quote-identifier", test_quote_identifier);

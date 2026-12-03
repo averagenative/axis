@@ -75,8 +75,12 @@ $(OUTDIR)/axis-version.h: $(SRCDIR)/axis-version.h.in config.mk FORCE | $(OUTDIR
 
 # Migration resource list, from the directory listing.  Regenerated on
 # every build (so an added or removed file is noticed) but rewritten only
-# when it changes.  A badly named file, or a number out of sequence,
-# stops the build here.
+# when it changes.  A badly named file, or a version used twice, stops the
+# build here.  A name is numbered (0NNN_name.sql) or timed
+# (YYYYMMDDHHMMSS_name.sql, a year from 2000): the date and time are checked
+# by axis_db_migration_parse_filename() and tests/tools/migration-order.py,
+# and the order in which migrations reach main by `make check-migration-order`
+# (migration-names-by-time).
 $(MIGRATION_XML): FORCE | $(OUTDIR)
 	$(Q)( \
 		n=0; \
@@ -88,17 +92,13 @@ $(MIGRATION_XML): FORCE | $(OUTDIR)
 		for f in $(MIGRATION_FILES); do \
 			base=$${f##*/}; \
 			n=$$((n + 1)); \
-			want=$$(printf '%04d' $$n); \
-			if ! printf '%s\n' "$$base" | grep -Eqx '[0-9]{4}_[a-z][a-z0-9_]{0,62}\.sql'; then \
-				echo "$$f: bad migration file name: expected NNNN_name.sql, where NNNN is four digits and name is 1 to 63 lower-case letters, digits or '_', starting with a letter" >&2; \
+			if ! printf '%s\n' "$$base" | grep -Eqx '(0[0-9]{3}|[2-9][0-9]{13})_[a-z][a-z0-9_]{0,62}\.sql' || \
+			   [ "$${base%%_*}" = 0000 ]; then \
+				echo "$$f: bad migration file name: expected YYYYMMDDHHMMSS_name.sql (the UTC time it was made; make new-migration NAME=name writes one) or, for a migration from before timed names, NNNN_name.sql from 0001 to 0999; name is 1 to 63 lower-case letters, digits or '_', starting with a letter" >&2; \
 				exit 1; \
 			fi; \
 			if [ -n "$$prev" ] && [ "$${base%%_*}" = "$${prev%%_*}" ]; then \
-				echo "$$f: migration $${base%%_*} is also $(MIGRATION_DIR)/$$prev: each number is used once" >&2; \
-				exit 1; \
-			fi; \
-			if [ "$${base%%_*}" != "$$want" ]; then \
-				echo "$$f: migration numbers must start at 0001 and have no gaps: expected $$want here" >&2; \
+				echo "$$f: migration $${base%%_*} is also $(MIGRATION_DIR)/$$prev: each version is used once" >&2; \
 				exit 1; \
 			fi; \
 			prev=$$base; \

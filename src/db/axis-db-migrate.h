@@ -2,13 +2,29 @@
  * axis-db-migrate.h - schema migrations
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * Migrations are the files data/migrations/NNNN_name.sql, compiled into
- * the binary.  Numbers are four digits, start at 0001 and have no gaps;
- * the build refuses anything else.  A migration is applied once, in
- * ascending order, and recorded in the table axis_schema_migration
- * (version, name, checksum, applied_at), where checksum is the SHA-256 of
- * the file's exact bytes in lower-case hex.  An applied migration is never
- * changed: a fix is a new migration.
+ * Migrations are the files of data/migrations, compiled into the binary,
+ * in one of two forms (migration-names-by-time):
+ *
+ *   NNNN_name.sql            numbered, 0001 to 0999: the migrations made
+ *                            before timed names, which keep their names
+ *   YYYYMMDDHHMMSS_name.sql  timed: the UTC time it was made, a valid date
+ *                            and time from the year 2000 to 9999
+ *
+ * A migration's version is the number its digits spell.  A numbered name
+ * starts with '0' and a timed one with its year's first digit, at least '2',
+ * so the file names' order and the versions' order are the same, and every
+ * numbered migration comes before every timed one.  Each version is used
+ * once.  A migration is applied once, in that order, and recorded in the
+ * table axis_schema_migration (version, name, checksum, applied_at), where
+ * checksum is the SHA-256 of the file's exact bytes in lower-case hex.  An
+ * applied migration is never changed: a fix is a new migration.
+ *
+ * What a database records must be the first migrations of the list: a
+ * recorded migration the binary does not have, and one of the binary's that
+ * is not applied but sorts before one that is, are refused.
+ * data/migration-order.txt and `make check-migration-order` keep the order
+ * in which migrations reach main the order of their names, so that a new
+ * installation and an upgraded one apply them in one order.
  *
  * A migration runs in its own transaction together with its bookkeeping
  * row, so it is applied completely or not at all.  A migration that
@@ -37,14 +53,17 @@ G_BEGIN_DECLS
  * for its whole run.  Its bytes spell "axis_mig". */
 #define AXIS_DB_MIGRATION_LOCK_KEY G_GINT64_CONSTANT(0x617869735f6d6967)
 
-#define AXIS_DB_MIGRATION_MAX_VERSION  9999
+/* The largest numbered version (0999): a numbered name starts with '0'. */
+#define AXIS_DB_MIGRATION_MAX_NUMBERED 999
 #define AXIS_DB_MIGRATION_NAME_MAX_LEN 63
 
 #define AXIS_DB_NO_TRANSACTION_MARKER "-- axis:no-transaction"
 
 /**
  * AxisDbMigration:
- * @version: 1 to %AXIS_DB_MIGRATION_MAX_VERSION
+ * @version: the number the file name's digits spell: 1 to
+ *   %AXIS_DB_MIGRATION_MAX_NUMBERED for a numbered migration, the time as
+ *   YYYYMMDDHHMMSS for a timed one
  * @name: the file name's name part ("schema_baseline"): 1 to
  *   %AXIS_DB_MIGRATION_NAME_MAX_LEN lower-case ASCII letters, digits and
  *   '_', starting with a letter
@@ -55,7 +74,7 @@ G_BEGIN_DECLS
  */
 typedef struct
 {
-	guint        version;
+	gint64       version;
 	const gchar *name;
 	const gchar *sql;
 	gboolean     no_transaction;
@@ -83,7 +102,7 @@ axis_db_migrate(
  * Returns: the newest migration version compiled into this binary (read
  *   once), or 0 if none can be read
  */
-guint
+gint64
 axis_db_migrate_latest_version(void);
 
 /**
@@ -92,11 +111,12 @@ axis_db_migrate_latest_version(void);
  * @timeout_ms: the deadline for the whole check (axis_db_pool_query_bounded())
  * @error: (nullable): return location for an error
  *
- * Whether the database answers within @timeout_ms and its newest recorded
- * migration is exactly axis_db_migrate_latest_version(): the readiness
- * check.  Fails as axis_db_pool_query_bounded(), or with
- * %AXIS_DB_ERROR_MIGRATION when the version differs (behind, or written by
- * a newer build).
+ * Whether the database answers within @timeout_ms, its newest recorded
+ * migration is exactly axis_db_migrate_latest_version(), and it records as
+ * many migrations as this binary has: the readiness check.  Fails as
+ * axis_db_pool_query_bounded(), or with %AXIS_DB_ERROR_MIGRATION when the
+ * version or the count differs (behind, written by a newer build, or with a
+ * migration this build does not have).
  *
  * Returns: %TRUE if the schema is the one this build expects
  */
@@ -110,8 +130,9 @@ axis_db_migrate_check_current(
 /**
  * axis_db_migrate_with:
  * @pool: the pool to use; one connection is held for the whole run
- * @migrations: (array length=n_migrations): the migrations, in ascending
- *   version order, numbered from 1 with no gaps
+ * @migrations: (array length=n_migrations): the migrations, in the order of
+ *   their file names, which is the order of their versions, each version
+ *   once
  * @n_migrations: the number of entries in @migrations
  * @error: (nullable): return location for an error
  *
@@ -120,12 +141,15 @@ axis_db_migrate_check_current(
  * and checks the recorded history against @migrations before applying
  * anything.  It fails with %AXIS_DB_ERROR_MIGRATION, applying nothing,
  * when the database records a version not in @migrations (it was written
- * by a newer binary), a recorded checksum or name differs from the
- * migration of the same version (an applied migration was edited), or the
- * recorded versions are not 1..N without gaps.  It then applies each
- * pending migration in order, with statement_timeout and lock_timeout
- * disabled, and stops at the first that fails with an error naming it; the
- * migrations before it stay applied.  The lock is released on every path.
+ * by a newer binary, or by one with a migration this one lacks), a recorded
+ * checksum or name differs from the migration of the same version (an
+ * applied migration was edited or renamed), or a migration of @migrations
+ * is not applied but sorts before one that is (it would be applied out of
+ * the order a new database has).  So what is recorded is always the first
+ * migrations of @migrations.  It then applies each pending migration in
+ * order, with statement_timeout and lock_timeout disabled, and stops at the
+ * first that fails with an error naming it; the migrations before it stay
+ * applied.  The lock is released on every path.
  *
  * Also fails with %AXIS_DB_ERROR_MIGRATION, before touching the database,
  * when @migrations itself breaks the rules above, and as
@@ -144,25 +168,40 @@ axis_db_migrate_with(
 /**
  * axis_db_migration_parse_filename:
  * @filename: a file name without directory, such as
- *   "0001_schema_baseline.sql"
+ *   "0001_schema_baseline.sql" or "20261203162159_made_up.sql"
  * @version: (out) (optional): the version; untouched on failure
  * @name: (out) (optional) (transfer full): the name part; untouched on
  *   failure
  *
- * Accepts exactly: four ASCII digits forming a number from 1 to 9999, '_',
- * a name of 1 to %AXIS_DB_MIGRATION_NAME_MAX_LEN lower-case ASCII letters,
- * digits and '_' that starts with a letter, and ".sql".  Nothing before,
- * nothing after.  These are the rules the build applies to
- * data/migrations.
+ * Accepts exactly: the digits of a version, '_', a name of 1 to
+ * %AXIS_DB_MIGRATION_NAME_MAX_LEN lower-case ASCII letters, digits and '_'
+ * that starts with a letter, and ".sql".  Nothing before, nothing after.
+ * The digits are four forming a number from 1 to
+ * %AXIS_DB_MIGRATION_MAX_NUMBERED, or fourteen forming a UTC date and time
+ * YYYYMMDDHHMMSS: a year from 2000 to 9999, a month and a day that exist in
+ * it, an hour from 00 to 23, a minute and a second from 00 to 59.  The build
+ * applies the same rules to data/migrations, except the date's (it checks
+ * the shape), and tests/tools/migration-order.py all of them.
  *
  * Returns: %TRUE if @filename is a valid migration file name
  */
 gboolean
 axis_db_migration_parse_filename(
 	const gchar  *filename,
-	guint        *version,
+	gint64       *version,
 	gchar       **name
 );
+
+/**
+ * axis_db_migration_format_version:
+ * @version: a version, or 0 for none
+ *
+ * Returns: (transfer full): @version as a file name writes it: four digits
+ *   for 0 ("0000") and a numbered version ("0101"), all of them for a timed
+ *   one ("20261203162159")
+ */
+gchar *
+axis_db_migration_format_version(gint64 version);
 
 /**
  * axis_db_migration_has_no_transaction_marker:

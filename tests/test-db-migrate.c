@@ -8,9 +8,11 @@
 #include <string.h>
 
 #include "axis-test-db.h"
+#include "db/axis-db-conn.h"
 #include "db/axis-db-error.h"
 #include "db/axis-db-migrate.h"
 #include "db/axis-db-pool.h"
+#include "db/axis-db-schema.h"
 
 #ifndef AXIS_MIGRATION_DIR
 #error "AXIS_MIGRATION_DIR must be defined by the build"
@@ -98,6 +100,60 @@ assert_migration_error(
 
 #define M(v, n, s) { v, n, s, FALSE }
 #define M_NOTX(v, n, s) { v, n, s, TRUE }
+/* A timed migration: YYYYMMDDHHMMSS. */
+#define T(v, n, s) { G_GINT64_CONSTANT(v), n, s, FALSE }
+
+/* The record as a build from before timed names created it. */
+#define OLD_TABLE_SQL \
+	"CREATE TABLE axis_schema_migration (version integer PRIMARY KEY CHECK (version > 0)," \
+	" name text NOT NULL, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())"
+
+#define VERSION_TYPE_SQL \
+	"SELECT format_type(atttypid, atttypmod) FROM pg_attribute" \
+	" WHERE attrelid = 'axis_schema_migration'::regclass AND attname = 'version'"
+
+/* The migrations of data/migrations whose version is at most @last, in
+ * order, read from the files; their strings are kept in @keep. */
+static GArray *
+read_migrations(
+	gint64     last,
+	GPtrArray *keep
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GDir) dir = NULL;
+	g_autoptr(GPtrArray) files = g_ptr_array_new_with_free_func(g_free);
+	GArray *list = g_array_new(FALSE, TRUE, sizeof(AxisDbMigration));
+	const gchar *entry;
+	guint i;
+
+	dir = g_dir_open(AXIS_MIGRATION_DIR, 0, &error);
+	g_assert_no_error(error);
+	while ((entry = g_dir_read_name(dir)) != NULL)
+		g_ptr_array_add(files, g_strdup(entry));
+	g_ptr_array_sort_values(files, (GCompareFunc)strcmp);
+	for (i = 0; i < files->len; i++) {
+		const gchar *file = g_ptr_array_index(files, i);
+		g_autofree gchar *path = g_build_filename(AXIS_MIGRATION_DIR, file, NULL);
+		AxisDbMigration migration;
+		gchar *contents = NULL;
+		gchar *name = NULL;
+		gint64 version = 0;
+
+		g_assert_true(axis_db_migration_parse_filename(file, &version, &name));
+		g_ptr_array_add(keep, name);
+		if (version > last)
+			break;
+		g_assert_true(g_file_get_contents(path, &contents, NULL, &error));
+		g_ptr_array_add(keep, contents);
+		memset(&migration, 0, sizeof(migration));
+		migration.version = version;
+		migration.name = name;
+		migration.sql = contents;
+		migration.no_transaction = axis_db_migration_has_no_transaction_marker(contents);
+		g_array_append_val(list, migration);
+	}
+	return list;
+}
 
 /* Spec: Empty database is brought up to date (with the migrations
  * compiled into the binary) */
@@ -135,17 +191,23 @@ test_builtin_from_empty(Fixture *fx, gconstpointer data)
 		g_autofree gchar *name = NULL;
 		g_autofree gchar *checksum = NULL;
 		gsize length = 0;
-		guint version = 0;
+		gint64 version = 0;
 
 		g_assert_true(axis_db_migration_parse_filename(file, &version, &name));
-		g_assert_cmpuint(version, ==, i + 1);
+		/* The numbered ones first, without a gap, as they were made. */
+		if (version <= AXIS_DB_MIGRATION_MAX_NUMBERED)
+			g_assert_cmpint(version, ==, i + 1);
 		g_assert_true(g_file_get_contents(path, &contents, &length, &error));
 		checksum = g_compute_checksum_for_data(G_CHECKSUM_SHA256, (const guchar *)contents, length);
-		g_string_append_printf(expected, "%s%u %s %s", i > 0 ? "\n" : "", version, name, checksum);
+		g_string_append_printf(expected, "%s%" G_GINT64_FORMAT " %s %s", i > 0 ? "\n" : "", version, name,
+			checksum);
 	}
 
 	recorded = history(fx);
 	g_assert_cmpstr(recorded, ==, expected->str);
+	/* A table made now takes a timed version from the start. */
+	assert_query(fx, VERSION_TYPE_SQL, "bigint");
+	assert_query(fx, "SELECT count(*) FROM axis_schema_migration WHERE name = 'migration_names_by_time'", "1");
 
 	/* 0001_schema_baseline: the setting table, exactly. */
 	assert_query(fx,
@@ -447,26 +509,301 @@ test_newer_database(Fixture *fx, gconstpointer data)
 	assert_query(fx, "SELECT to_regclass('b') IS NULL", "t");
 	assert_query(fx, "SELECT string_agg(version::text, ',' ORDER BY version) FROM axis_schema_migration", "1,5");
 	assert_lock_free(fx);
+	g_clear_error(&error);
+
+	/* A timed one this build does not have, named as its file. */
+	axis_test_db_exec(fx->db, "DELETE FROM axis_schema_migration WHERE version = 5");
+	axis_test_db_exec(fx->db,
+		"INSERT INTO axis_schema_migration (version, name, checksum) "
+		"VALUES (20261205090000, 'made_up_later', 'f00d')");
+	g_assert_false(axis_db_migrate_with(fx->pool, good, G_N_ELEMENTS(good), &error));
+	assert_migration_error(error, "the database records migration 20261205090000_made_up_later, which this build "
+		"of Axis does not have", "newer version");
+	assert_query(fx, "SELECT to_regclass('b') IS NULL", "t");
+	assert_lock_free(fx);
 }
 
+/*
+ * Spec: A migration that sorts before an applied one.  A timed migration
+ * that is not applied and sorts before one that is (a branch merged after
+ * another with a later time, against rule (b)), and a numbered one that is
+ * missing before an applied one: refused, both named, nothing applied.
+ */
 static void
-test_history_gap(Fixture *fx, gconstpointer data)
+test_out_of_order(Fixture *fx, gconstpointer data)
 {
+	static const AxisDbMigration applied[] = {
+		M(1, "make_a", "CREATE TABLE a (x integer);\nINSERT INTO a VALUES (1);\n"),
+		M(2, "make_b", "CREATE TABLE b (x integer);\n"),
+		T(20261205090000, "made_up_later", "CREATE TABLE later (x integer);\n")
+	};
+	static const AxisDbMigration merged_after[] = {
+		M(1, "make_a", "CREATE TABLE a (x integer);\nINSERT INTO a VALUES (1);\n"),
+		M(2, "make_b", "CREATE TABLE b (x integer);\n"),
+		T(20261204120000, "made_up_early", "CREATE TABLE early (x integer);\n"),
+		T(20261205090000, "made_up_later", "CREATE TABLE later (x integer);\n"),
+		T(20261206090000, "made_up_last", "CREATE TABLE last (x integer);\n")
+	};
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *checksum = axis_db_migration_checksum(good[2].sql);
 	g_autofree gchar *sql = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
 
 	if (fx->db == NULL)
 		return;
 
+	g_assert_true(axis_db_migrate_with(fx->pool, applied, G_N_ELEMENTS(applied), &error));
+	g_assert_no_error(error);
+	before = history(fx);
+
+	g_assert_false(axis_db_migrate_with(fx->pool, merged_after, G_N_ELEMENTS(merged_after), &error));
+	assert_migration_error(error, "migration 20261204120000_made_up_early is not applied, but "
+		"20261205090000_made_up_later, which sorts after it, is", "make new-migration");
+	g_clear_error(&error);
+	/* Nothing applied, not even the one that would come last. */
+	assert_query(fx, "SELECT to_regclass('early') IS NULL AND to_regclass('last') IS NULL", "t");
+	after = history(fx);
+	g_assert_cmpstr(after, ==, before);
+	assert_lock_free(fx);
+
+	/* A numbered one missing before an applied one, as a gap was. */
+	axis_test_db_exec(fx->db, "DROP TABLE a, b, later; DELETE FROM axis_schema_migration");
 	g_assert_true(axis_db_migrate_with(fx->pool, good, 1, &error));
 	sql = g_strdup_printf("INSERT INTO axis_schema_migration (version, name, checksum) "
 		"VALUES (3, 'make_c', '%s')", checksum);
 	axis_test_db_exec(fx->db, sql);
 
 	g_assert_false(axis_db_migrate_with(fx->pool, good, G_N_ELEMENTS(good), &error));
-	assert_migration_error(error, "gap", "0002");
+	assert_migration_error(error, "migration 0002_make_b is not applied, but 0003_make_c", NULL);
 	assert_query(fx, "SELECT to_regclass('b') IS NULL", "t");
+}
+
+/*
+ * Spec: Timed migrations after the numbered ones, The log at start.  Two in
+ * one run, then one more in a later run, then nothing.
+ */
+static void
+test_timed_after_numbered(Fixture *fx, gconstpointer data)
+{
+	static const AxisDbMigration list[] = {
+		M(1, "make_a", "CREATE TABLE a (x integer);\nINSERT INTO a VALUES (1);\n"),
+		M(2, "make_b", "CREATE TABLE b (x integer);\n"),
+		/* The second reads what the first made: they run in this order. */
+		T(20261204120000, "made_up_early", "ALTER TABLE a ADD COLUMN y integer;\n"),
+		T(20261205090000, "made_up_later", "UPDATE a SET y = x + 1;\n"),
+		T(20261206090000, "made_up_last", "UPDATE a SET y = y * 10;\n")
+	};
+	g_autoptr(GError) error = NULL;
+
+	if (fx->db == NULL)
+		return;
+
+	g_assert_true(axis_db_migrate_with(fx->pool, list, 2, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_INFO,
+		"database schema migrated from version 0000 to 0002 (2 applied)"), ==, 1);
+
+	g_assert_true(axis_db_migrate_with(fx->pool, list, 4, &error));
+	g_assert_no_error(error);
+	assert_query(fx, "SELECT string_agg(version::text, ',' ORDER BY version) FROM axis_schema_migration",
+		"1,2,20261204120000,20261205090000");
+	assert_query(fx, "SELECT y FROM a", "2");
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_INFO,
+		"database schema migrated from version 0002 to 20261205090000 (2 applied)"), ==, 1);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_INFO,
+		"applied migration 20261204120000_made_up_early in * ms"), ==, 1);
+
+	g_assert_true(axis_db_migrate_with(fx->pool, list, G_N_ELEMENTS(list), &error));
+	g_assert_no_error(error);
+	assert_query(fx, "SELECT y FROM a", "20");
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_INFO,
+		"database schema migrated from version 20261205090000 to 20261206090000 (1 applied)"), ==, 1);
+
+	g_assert_true(axis_db_migrate_with(fx->pool, list, G_N_ELEMENTS(list), &error));
+	g_assert_no_error(error);
+	assert_query(fx, "SELECT y FROM a", "20");
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_INFO,
+		"database schema is up to date at version 20261206090000"), ==, 1);
+	assert_lock_free(fx);
+}
+
+/*
+ * Spec: A database at 0101.  The record as a build from before timed names
+ * wrote it (an integer version), with every numbered migration applied;
+ * then this build's own list: every row as it was, the first timed migration
+ * applied and recorded, a bigint version, and the schema the manifest says
+ * (a new installation's).
+ */
+static void
+test_carry_over(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) keep = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GArray) numbered = NULL;
+	g_autoptr(AxisDbSchemaReport) report = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	g_autofree gchar *newest = NULL;
+	g_autofree gchar *count = NULL;
+
+	if (fx->db == NULL)
+		return;
+
+	axis_test_db_exec(fx->db, OLD_TABLE_SQL);
+	numbered = read_migrations(AXIS_DB_MIGRATION_MAX_NUMBERED, keep);
+	g_assert_cmpuint(numbered->len, >=, 101);
+	g_assert_true(axis_db_migrate_with(fx->pool, (const AxisDbMigration *)numbered->data, numbered->len, &error));
+	g_assert_no_error(error);
+	assert_query(fx, VERSION_TYPE_SQL, "integer");
+	before = q(fx, "SELECT string_agg(version || ' ' || name || ' ' || checksum || ' ' || applied_at, E'\\n'"
+		" ORDER BY version) FROM axis_schema_migration");
+
+	g_assert_true(axis_db_migrate(fx->pool, &error));
+	g_assert_no_error(error);
+	assert_query(fx, VERSION_TYPE_SQL, "bigint");
+	after = q(fx, "SELECT string_agg(version || ' ' || name || ' ' || checksum || ' ' || applied_at, E'\\n'"
+		" ORDER BY version) FROM axis_schema_migration WHERE version <= 999");
+	g_assert_cmpstr(after, ==, before);
+	assert_query(fx, "SELECT version || ' ' || name FROM axis_schema_migration WHERE version > 999 ORDER BY version"
+		" LIMIT 1", "20261203162159 migration_names_by_time");
+	newest = axis_db_migration_format_version(axis_db_migrate_latest_version());
+	count = q(fx, "SELECT count(*) FROM axis_schema_migration");
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_INFO, "applied migration 20261203162159_migration_names_by_time"
+		" in * ms"), ==, 1);
+	g_assert_true(axis_db_migrate_check_current(fx->pool, 2000, &error));
+	g_assert_no_error(error);
+	g_test_message("carried over: %s rows, newest %s", count, newest);
+
+	/* The schema check finds what a new installation has. */
+	report = axis_db_schema_check(fx->pool, NULL, AXIS_DB_SCHEMA_STRICT);
+	g_assert_null(report->not_run);
+	g_assert_cmpuint(report->differences->len, ==, 0);
+	assert_lock_free(fx);
+	g_assert_cmpuint(axis_db_pool_get_n_in_use(fx->pool), ==, 0);
+}
+
+typedef struct
+{
+	AxisTestDb            *db;
+	const AxisDbMigration *list;
+	guint                  n;
+	gboolean               ok;
+	gchar                 *message;
+} Carrier;
+
+static gpointer
+carrier_thread(gpointer data)
+{
+	Carrier *c = data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisDbPool) pool = NULL;
+
+	pool = axis_db_pool_new(axis_test_db_get_url(c->db), 1, &error);
+	g_assert_no_error(error);
+	c->ok = axis_db_migrate_with(pool, c->list, c->n, &error);
+	if (error != NULL)
+		c->message = g_strdup(error->message);
+	return NULL;
+}
+
+/*
+ * Spec: The carry-over is interrupted.  The widening waits for a lock that
+ * another session holds on the record, and its connection is ended there:
+ * the record, its rows and its type are as they were, nothing is recorded,
+ * and no lock is left.  The next run carries it over.
+ */
+static void
+test_carry_over_interrupted(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) keep = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GArray) all = NULL;
+	g_autoptr(GArray) list = g_array_new(FALSE, TRUE, sizeof(AxisDbMigration));
+	g_autoptr(AxisDbPool) holder = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	AxisDbConn *conn;
+	const AxisDbMigration *widening = NULL;
+	Carrier carrier;
+	GThread *thread;
+	guint i;
+
+	if (fx->db == NULL)
+		return;
+
+	/* Two numbered migrations of the old record, then the real first timed
+	 * one, as it is in data/migrations. */
+	all = read_migrations(G_MAXINT64, keep);
+	for (i = 0; i < all->len; i++) {
+		if (g_strcmp0(g_array_index(all, AxisDbMigration, i).name, "migration_names_by_time") == 0)
+			widening = &g_array_index(all, AxisDbMigration, i);
+	}
+	g_assert_nonnull(widening);
+	g_array_append_vals(list, good, 2);
+	g_array_append_vals(list, widening, 1);
+
+	axis_test_db_exec(fx->db, OLD_TABLE_SQL);
+	g_assert_true(axis_db_migrate_with(fx->pool, good, 2, &error));
+	g_assert_no_error(error);
+	before = history(fx);
+
+	holder = axis_db_pool_new(axis_test_db_get_url(fx->db), 1, &error);
+	g_assert_no_error(error);
+	conn = axis_db_pool_acquire(holder, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_true(axis_db_conn_exec(conn, "LOCK TABLE axis_schema_migration IN ACCESS SHARE MODE", 0, NULL, NULL,
+		&error));
+	g_assert_no_error(error);
+
+	memset(&carrier, 0, sizeof(carrier));
+	carrier.db = fx->db;
+	carrier.list = (const AxisDbMigration *)list->data;
+	carrier.n = list->len;
+	thread = g_thread_new("carrier", carrier_thread, &carrier);
+
+	/* The widening waits for the lock (the only session that asks for an
+	 * ACCESS EXCLUSIVE lock on the record): end its connection there.  A
+	 * bounded wait for it to be seen waiting, however slow the machine.  A
+	 * lost connection may be logged on the way. */
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+	axis_test_log_allow(G_LOG_LEVEL_MESSAGE, "*");
+	{
+		gint64 deadline = g_get_monotonic_time() + 60 * G_USEC_PER_SEC;
+
+		for (;;) {
+			g_autofree gchar *ended = q(fx, "SELECT count(pg_terminate_backend(pid)) FROM pg_locks"
+				" WHERE locktype = 'relation' AND database = (SELECT oid FROM pg_database"
+				" WHERE datname = current_database()) AND relation = 'axis_schema_migration'::regclass"
+				" AND mode = 'AccessExclusiveLock' AND NOT granted");
+
+			if (g_strcmp0(ended, "1") == 0)
+				break;
+			g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+			g_usleep(20 * 1000);
+		}
+	}
+	g_thread_join(thread);
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(holder, conn);
+
+	g_assert_false(carrier.ok);
+	g_test_message("the interrupted run: %s", carrier.message);
+	g_assert_nonnull(strstr(carrier.message, "migration 20261203162159_migration_names_by_time failed"));
+	g_free(carrier.message);
+	assert_query(fx, VERSION_TYPE_SQL, "integer");
+	after = history(fx);
+	g_assert_cmpstr(after, ==, before);
+	assert_lock_free(fx);
+
+	/* The next run carries it over. */
+	g_assert_true(axis_db_migrate_with(fx->pool, (const AxisDbMigration *)list->data, list->len, &error));
+	g_assert_no_error(error);
+	assert_query(fx, VERSION_TYPE_SQL, "bigint");
+	assert_query(fx, "SELECT string_agg(version::text, ',' ORDER BY version) FROM axis_schema_migration",
+		"1,2,20261203162159");
+	assert_lock_free(fx);
 }
 
 /* The marker runs a migration outside a transaction (CREATE INDEX
@@ -582,12 +919,33 @@ test_statement_timeout_disabled(Fixture *fx, gconstpointer data)
 static void
 test_invalid_lists(Fixture *fx, gconstpointer data)
 {
-	static const AxisDbMigration gap[] = {
-		M(1, "a", "SELECT 1;"),
-		M(3, "c", "SELECT 1;")
+	static const AxisDbMigration backwards[] = {
+		M(2, "b", "SELECT 1;"),
+		M(1, "a", "SELECT 1;")
 	};
-	static const AxisDbMigration from_two[] = {
-		M(2, "b", "SELECT 1;")
+	static const AxisDbMigration twice[] = {
+		M(1, "a", "SELECT 1;"),
+		M(1, "b", "SELECT 1;")
+	};
+	static const AxisDbMigration timed_first[] = {
+		T(20261203162159, "t", "SELECT 1;"),
+		M(1, "a", "SELECT 1;")
+	};
+	static const AxisDbMigration same_time[] = {
+		T(20261203162159, "t", "SELECT 1;"),
+		T(20261203162159, "u", "SELECT 1;")
+	};
+	static const AxisDbMigration numbered_too_high[] = {
+		M(1000, "a", "SELECT 1;")
+	};
+	static const AxisDbMigration no_such_day[] = {
+		T(20270229120000, "a", "SELECT 1;")
+	};
+	static const AxisDbMigration neither[] = {
+		M(12345, "a", "SELECT 1;")
+	};
+	static const AxisDbMigration zero[] = {
+		M(0, "a", "SELECT 1;")
 	};
 	static const AxisDbMigration bad_name[] = {
 		M(1, "Bad-Name", "SELECT 1;")
@@ -602,8 +960,14 @@ test_invalid_lists(Fixture *fx, gconstpointer data)
 		M(1, "a", NULL)
 	};
 	static const struct { const AxisDbMigration *list; guint n; const gchar *needle; } cases[] = {
-		{ gap, 2, "without gaps" },
-		{ from_two, 1, "without gaps" },
+		{ backwards, 2, "0001_a does not sort after 0002_b" },
+		{ twice, 2, "0001_b does not sort after 0001_a" },
+		{ timed_first, 2, "0001_a does not sort after 20261203162159_t" },
+		{ same_time, 2, "each version once" },
+		{ numbered_too_high, 1, "invalid name" },
+		{ no_such_day, 1, "invalid name" },
+		{ neither, 1, "invalid name" },
+		{ zero, 1, "invalid name" },
 		{ bad_name, 1, "invalid name" },
 		{ flag_without_marker, 1, "marker" },
 		{ marker_without_flag, 1, "marker" },
@@ -635,7 +999,7 @@ test_check_current(Fixture *fx, gconstpointer data)
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *files = NULL;
 	g_autofree gchar *count = NULL;
-	guint latest = axis_db_migrate_latest_version();
+	gint64 latest = axis_db_migrate_latest_version();
 
 	if (fx->db == NULL)
 		return;
@@ -646,18 +1010,29 @@ test_check_current(Fixture *fx, gconstpointer data)
 	g_clear_error(&error);
 
 	g_assert_true(axis_db_migrate(fx->pool, &error));
-	g_assert_cmpuint(latest, >, 0);
+	g_assert_cmpint(latest, >, AXIS_DB_MIGRATION_MAX_NUMBERED);
 	count = q(fx, "SELECT max(version)::text FROM axis_schema_migration");
-	files = g_strdup_printf("%u", latest);
+	files = g_strdup_printf("%" G_GINT64_FORMAT, latest);
 	g_assert_cmpstr(count, ==, files);
 	g_assert_true(axis_db_migrate_check_current(fx->pool, 2000, &error));
 	g_assert_no_error(error);
 
+	/* A newer build's migration, of a later time. */
 	axis_test_db_exec(fx->db, "INSERT INTO axis_schema_migration (version, name, checksum) "
-		"VALUES (9999, 'from_a_newer_build', repeat('0', 64))");
+		"VALUES (99991231235959, 'from_a_newer_build', repeat('0', 64))");
 	g_assert_false(axis_db_migrate_check_current(fx->pool, 2000, &error));
 	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_MIGRATION);
-	g_assert_nonnull(strstr(error->message, "9999"));
+	g_assert_nonnull(strstr(error->message, "at version 99991231235959 and this build expects"));
+	g_clear_error(&error);
+
+	/* Spec: An unknown migration below the newest: the newest is this
+	 * build's, and one more is recorded. */
+	axis_test_db_exec(fx->db, "DELETE FROM axis_schema_migration WHERE version = 99991231235959");
+	axis_test_db_exec(fx->db, "INSERT INTO axis_schema_migration (version, name, checksum) "
+		"VALUES (20261203000000, 'made_up_unknown', repeat('0', 64))");
+	g_assert_false(axis_db_migrate_check_current(fx->pool, 2000, &error));
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_MIGRATION);
+	g_assert_nonnull(strstr(error->message, "a migration this build does not have"));
 	g_assert_cmpuint(axis_db_pool_get_n_in_use(fx->pool), ==, 0);
 }
 
@@ -679,7 +1054,7 @@ test_requests_on_accounts(Fixture *fx, gconstpointer data)
 	g_autofree gchar *title = NULL;
 	g_autofree gchar *accounts = NULL;
 	const gchar *entry;
-	guint requests_version = 0;
+	gint64 requests_version = 0;
 	guint i;
 
 	if (fx->db == NULL)
@@ -697,7 +1072,7 @@ test_requests_on_accounts(Fixture *fx, gconstpointer data)
 		AxisDbMigration migration;
 		gchar *contents = NULL;
 		gchar *name = NULL;
-		guint version = 0;
+		gint64 version = 0;
 
 		g_assert_true(axis_db_migration_parse_filename(file, &version, &name));
 		g_ptr_array_add(keep, name);
@@ -714,7 +1089,7 @@ test_requests_on_accounts(Fixture *fx, gconstpointer data)
 		migration.no_transaction = axis_db_migration_has_no_transaction_marker(contents);
 		g_array_append_val(before, migration);
 	}
-	g_assert_cmpuint(requests_version, >, 1);
+	g_assert_cmpint(requests_version, >, 1);
 	g_assert_true(axis_db_migrate_with(fx->pool, (const AxisDbMigration *)before->data, before->len, &error));
 	g_assert_no_error(error);
 	assert_query(fx, "SELECT to_regclass('request') IS NULL", "t");
@@ -817,7 +1192,7 @@ test_run_orders_on_runs(Fixture *fx, gconstpointer data)
 	g_autoptr(GArray) before = g_array_new(FALSE, TRUE, sizeof(AxisDbMigration));
 	g_autofree gchar *entries = NULL;
 	const gchar *entry;
-	guint version_of = 0;
+	gint64 version_of = 0;
 	guint i;
 
 	if (fx->db == NULL)
@@ -835,7 +1210,7 @@ test_run_orders_on_runs(Fixture *fx, gconstpointer data)
 		AxisDbMigration migration;
 		gchar *contents = NULL;
 		gchar *name = NULL;
-		guint version = 0;
+		gint64 version = 0;
 
 		g_assert_true(axis_db_migration_parse_filename(file, &version, &name));
 		g_ptr_array_add(keep, name);
@@ -852,7 +1227,7 @@ test_run_orders_on_runs(Fixture *fx, gconstpointer data)
 		migration.no_transaction = axis_db_migration_has_no_transaction_marker(contents);
 		g_array_append_val(before, migration);
 	}
-	g_assert_cmpuint(version_of, ==, 93);
+	g_assert_cmpint(version_of, ==, 93);
 	g_assert_true(axis_db_migrate_with(fx->pool, (const AxisDbMigration *)before->data, before->len, &error));
 	g_assert_no_error(error);
 	/* A version of the built-in profile the migrations made. */
@@ -934,7 +1309,7 @@ test_standing_on_runs(Fixture *fx, gconstpointer data)
 	g_autoptr(GPtrArray) keep = g_ptr_array_new_with_free_func(g_free);
 	g_autoptr(GArray) before = g_array_new(FALSE, TRUE, sizeof(AxisDbMigration));
 	const gchar *entry;
-	guint version_of = 0;
+	gint64 version_of = 0;
 	guint i;
 
 	if (fx->db == NULL)
@@ -952,7 +1327,7 @@ test_standing_on_runs(Fixture *fx, gconstpointer data)
 		AxisDbMigration migration;
 		gchar *contents = NULL;
 		gchar *name = NULL;
-		guint version = 0;
+		gint64 version = 0;
 
 		g_assert_true(axis_db_migration_parse_filename(file, &version, &name));
 		g_ptr_array_add(keep, name);
@@ -969,7 +1344,7 @@ test_standing_on_runs(Fixture *fx, gconstpointer data)
 		migration.no_transaction = axis_db_migration_has_no_transaction_marker(contents);
 		g_array_append_val(before, migration);
 	}
-	g_assert_cmpuint(version_of, ==, 95);
+	g_assert_cmpint(version_of, ==, 95);
 	g_assert_true(axis_db_migrate_with(fx->pool, (const AxisDbMigration *)before->data, before->len, &error));
 	g_assert_no_error(error);
 	axis_test_db_exec(fx->db, "INSERT INTO conversion_profile_revision (profile_id, number, name, definition, hash, origin)"
@@ -1111,7 +1486,7 @@ test_profile_wait_on_rows(Fixture *fx, gconstpointer data)
 		AxisDbMigration migration;
 		gchar *contents = NULL;
 		gchar *name = NULL;
-		guint version = 0;
+		gint64 version = 0;
 
 		g_assert_true(axis_db_migration_parse_filename(file, &version, &name));
 		g_ptr_array_add(keep, name);
@@ -1180,7 +1555,10 @@ main(int argc, char **argv)
 	ADD("/db/migrate/edited-checksum", test_edited_checksum);
 	ADD("/db/migrate/renamed", test_renamed);
 	ADD("/db/migrate/newer-database", test_newer_database);
-	ADD("/db/migrate/history-gap", test_history_gap);
+	ADD("/db/migrate/out-of-order", test_out_of_order);
+	ADD("/db/migrate/timed-after-numbered", test_timed_after_numbered);
+	ADD("/db/migrate/carry-over", test_carry_over);
+	ADD("/db/migrate/carry-over-interrupted", test_carry_over_interrupted);
 	ADD("/db/migrate/no-transaction-marker", test_no_transaction_marker);
 	ADD("/db/migrate/no-transaction-failures", test_no_transaction_failures);
 	ADD("/db/migrate/migration-ends-transaction", test_migration_ends_transaction);
