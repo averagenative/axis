@@ -130,11 +130,16 @@ jobs:
       contents: read      # check out the source
     steps:
       # TODO: pin to a commit SHA.
+      # With the commit's parents (fetch-depth 2): for a pull request, the
+      # commit is the merge of the pull request into main, and its first
+      # parent is main as the merge sees it, which `make
+      # check-migration-order` compares the migrations with (below).
       - name: Check out (with the htmx-glib submodule)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: recursive
           persist-credentials: false
+          fetch-depth: 2
 
       # The first list is deploy/Containerfile's build stage.  clang is
       # installed with what it recommends: libFuzzer and its sanitizer
@@ -170,7 +175,13 @@ jobs:
           free -m
           df -h /
 
+      # A pull request's migrations must sort after every migration already
+      # on main (migration-names-by-time): the check compares with the
+      # merge's first parent.  A push to main and a run by hand give no base,
+      # and the check uses what git has (README, "Add a migration").
       - name: make check
+        env:
+          AXIS_MIGRATION_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
         run: |
           set -o pipefail
           SECONDS=0
