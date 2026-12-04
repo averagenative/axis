@@ -279,10 +279,11 @@ host_data_set(
 		if (g_utf8_validate(k, -1, NULL) && (v == NULL || g_utf8_validate(v, -1, NULL)))
 			ok = axis_db_pool_exec(plugin_of(host)->manager->pool, v == NULL ?
 				"DELETE FROM plugin_data WHERE plugin_id = $1 AND key = $2 AND $3::text IS NULL" :
-				"INSERT INTO plugin_data (plugin_id, key, value) SELECT $1, $2, $3 WHERE"
+				"INSERT INTO plugin_data (plugin_id, key, value, written_at) SELECT $1, $2, $3, now() WHERE"
 				" (EXISTS (SELECT 1 FROM plugin_data WHERE plugin_id = $1 AND key = $2) OR"
 				" (SELECT count(*) FROM plugin_data WHERE plugin_id = $1) < 10000)"
-				" ON CONFLICT (plugin_id, key) DO UPDATE SET value = EXCLUDED.value", 3, params, NULL, NULL);
+				" ON CONFLICT (plugin_id, key) DO UPDATE SET value = EXCLUDED.value,"
+				" written_at = EXCLUDED.written_at", 3, params, NULL, NULL);
 	}
 	DB_END(host);
 	LEAVE;

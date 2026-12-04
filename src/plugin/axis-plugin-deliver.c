@@ -480,6 +480,8 @@ axis_plugin_deliver_prune(AxisPluginManager *self)
 			" ORDER BY id DESC) AS n FROM plugin_delivery WHERE state <> 'waiting') w WHERE n > 20000)",
 		"DELETE FROM plugin_run WHERE id IN (SELECT id FROM (SELECT id, row_number() OVER (PARTITION BY plugin_id"
 			" ORDER BY id DESC) AS n FROM plugin_run) w WHERE n > 5000)",
+		/* The values a plugin marked as passing (docs/PLUGIN-API.md). */
+		"DELETE FROM plugin_data WHERE key LIKE 'tmp:%' AND written_at < now() - interval '7 days'",
 		"DELETE FROM plugin_hold WHERE seen_at < now() - interval '30 days'",
 		"DELETE FROM plugin_hold h USING plugin p WHERE p.id = h.plugin_id AND NOT p.enabled",
 		"DELETE FROM plugin_delivery d USING plugin p WHERE p.id = d.plugin_id AND NOT p.enabled AND d.state = 'waiting'"
