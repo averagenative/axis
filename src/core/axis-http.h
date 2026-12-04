@@ -526,7 +526,7 @@ typedef enum
 {
 	AXIS_HTTP_PURPOSE_READ = 0,
 	AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT,
-	AXIS_HTTP_PURPOSE_PLUGIN	/* what a plugin sends (plugin/axis-plugin-host.c alone): GET, and POST to its own origin */
+	AXIS_HTTP_PURPOSE_PLUGIN	/* what a plugin sends (plugin/axis-plugin-host.c alone): GET, POST and PUT to its own origin */
 } AxisHttpPurpose;
 
 typedef struct _AxisHttpSession AxisHttpSession;
@@ -604,6 +604,28 @@ axis_http_session_get(
  */
 gboolean
 axis_http_session_post(
+	AxisHttpSession     *self,
+	const gchar         *path,
+	const gchar         *content_type,
+	GBytes              *request_body,
+	const gchar *const  *headers,
+	GBytes             **body,
+	AxisHttpResponse    *response,
+	GError             **error
+);
+
+/**
+ * axis_http_session_put:
+ *
+ * One PUT, as axis_http_session_post(), but only for a session of
+ * %AXIS_HTTP_PURPOSE_PLUGIN: any other session fails with
+ * %AXIS_HTTP_ERROR_CONFIG, sending nothing.  An answer that is a redirect of
+ * any kind is never followed.
+ *
+ * Returns: %TRUE on a 2xx answer within the limits
+ */
+gboolean
+axis_http_session_put(
 	AxisHttpSession     *self,
 	const gchar         *path,
 	const gchar         *content_type,

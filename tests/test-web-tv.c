@@ -2391,6 +2391,105 @@ test_hand_files_controls(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+#define FORCE_PART "Lantern.Quay.S02.Part.1.1080p.WEB-DL.DD5.1.x264-GROUP"
+
+/*
+ * release-parsing-closer-to-the-arrs, task 2.24; tv scenario A part of a
+ * season grabbed by force: a part of season 2 that a search of season 2
+ * refuses (its name does not say which episodes it is) is offered Grab it by
+ * force; its confirmation proposes nothing, never the whole season; grabbed
+ * for S02E01 to S02E05, exactly those five are claimed.
+ */
+static void
+test_force_part(Fixture *fx, gconstpointer data)
+{
+	static const IndexedRel found[] = { { FORCE_PART, 6000000000, "Harbourmaster" } };
+	g_autoptr(GString) named = NULL;
+	g_autoptr(GString) form = NULL;
+	g_autofree gchar *season_page = NULL;
+	g_autofree gchar *force = NULL;
+	g_autofree gchar *confirm = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *n = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisAcquireSearchReport report;
+	AxisTestReply reply;
+	gint64 series;
+	gint64 candidate;
+	gint64 e[6];
+	guint i;
+
+	set_route(fx, "/title/series/209", "{\"id\":\"209\",\"kind\":\"series\",\"title\":\"Lantern Quay\",\"year\":2025,"
+		"\"status\":\"continuing\",\"runtime\":45,\"overview\":\"Boats at the quay.\",\"ids\":{\"tvdb\":\"370009\"},"
+		"\"seasons\":[{\"number\":1,\"name\":\"Season 1\",\"air_date\":\"2025-01-03\",\"episodes\":1},"
+		"{\"number\":2,\"name\":\"Season 2\",\"air_date\":\"2026-01-02\",\"episodes\":6}]}");
+	set_route(fx, "/title/series/209/season/1", "{\"number\":1,\"name\":\"Season 1\",\"episodes\":["
+		"{\"number\":1,\"id\":\"9801\",\"name\":\"Moorings\",\"air_date\":\"2025-01-03\",\"runtime\":45}]}");
+	set_route(fx, "/title/series/209/season/2", "{\"number\":2,\"name\":\"Season 2\",\"episodes\":["
+		"{\"number\":1,\"id\":\"9811\",\"name\":\"Ebb\",\"air_date\":\"2026-01-02\",\"runtime\":45},"
+		"{\"number\":2,\"id\":\"9812\",\"name\":\"Flood\",\"air_date\":\"2026-01-09\",\"runtime\":45},"
+		"{\"number\":3,\"id\":\"9813\",\"name\":\"Slipway\",\"air_date\":\"2026-01-16\",\"runtime\":45},"
+		"{\"number\":4,\"id\":\"9814\",\"name\":\"Bollard\",\"air_date\":\"2026-01-23\",\"runtime\":45},"
+		"{\"number\":5,\"id\":\"9815\",\"name\":\"Fender\",\"air_date\":\"2026-01-30\",\"runtime\":45},"
+		"{\"number\":6,\"id\":\"9816\",\"name\":\"Last Light\",\"air_date\":\"2026-02-06\",\"runtime\":45}]}");
+	series = add_series(fx, "209", AXIS_TV_MONITOR_ALL);
+	for (i = 0; i < G_N_ELEMENTS(e); i++)
+		e[i] = episode_id(fx, series, 2, (gint)i + 1);
+	set_indexed_releases(fx, found, G_N_ELEMENTS(found));
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_tv_run_search(fx->tv, series, AXIS_TV_SCOPE_SEASON, 2, "list", "root", NULL, &report, &error));
+	g_assert_no_error(error);
+	candidate = listed_candidate(fx, FORCE_PART);
+	g_assert_cmpint(candidate, >, 0);
+	season_page = g_strdup_printf("/series/%" G_GINT64_FORMAT "/manual?level=season&item=2", series);
+	force = g_strdup_printf("/series/%" G_GINT64_FORMAT "/manual/force", series);
+
+	/* Refused for what its name says, and offered to be grabbed by force. */
+	reply = get_as(fx, fx->admin, season_page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "it is part 1 of season 2, and its name does not say which episodes that is");
+	g_assert_cmpuint(count_of(reply.body, ">Grab it by force</button>"), ==, 1);
+	axis_test_reply_clear(&reply);
+
+	/* Its confirmation proposes nothing: a part is not the whole season. */
+	confirm = g_strdup_printf("%s?candidate=%" G_GINT64_FORMAT "&level=season&item=2", force, candidate);
+	reply = get_as(fx, fx->admin, confirm);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Its name says it is part 1 of season 2, and not which episodes that is: tick the "
+		"episodes it holds.");
+	assert_contains(reply.body, "All of season 2 (6 episodes)");
+	g_assert_cmpuint(count_of(reply.body, "checked=\"checked\""), ==, 0);
+	assert_lacks(reply.body, "name=\"digest\"");
+	axis_test_reply_clear(&reply);
+
+	/* Named S02E01 to S02E05: grabbed for those five and nothing else. */
+	named = g_string_new(confirm);
+	g_string_append(named, "&picked=yes");
+	for (i = 0; i < 5; i++)
+		g_string_append_printf(named, "&pick_%" G_GINT64_FORMAT "=yes", e[i]);
+	reply = get_as(fx, fx->admin, named->str);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "It is grabbed for S02E01, S02E02, S02E03, S02E04, S02E05 of Lantern Quay (2025), and "
+		"for nothing else.");
+	assert_contains(reply.body, "The release's own numbering (S02 part 1) is set aside.");
+	g_assert_cmpuint(count_of(reply.body, "checked=\"checked\""), ==, 5);
+	digest = digest_of(reply.body);
+	axis_test_reply_clear(&reply);
+	form = g_string_new(NULL);
+	g_string_append_printf(form, "candidate=%" G_GINT64_FORMAT "&level=season&item=2&confirm=yes&checked=yes",
+		candidate);
+	for (i = 0; i < 5; i++)
+		g_string_append_printf(form, "&pick_%" G_GINT64_FORMAT "=yes", e[i]);
+	g_string_append_printf(form, "&digest=%s", digest);
+	reply = post_as(fx, fx->admin, named->str, force, form->str);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	n = claimed_by(fx, candidate);
+	g_assert_cmpstr(n, ==, "S02E01,S02E02,S02E03,S02E04,S02E05");
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series_grab_episode WHERE episode_id = %" G_GINT64_FORMAT, e[5]), ==,
+		0);
+}
+
 #define FORCE_OTHER_S02 "Tidewater.Lodge.S02.1080p.WEB-DL.DDP5.1.H.264-NTb"
 
 /*
@@ -7988,6 +8087,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/tv/manual-sort", Fixture, NULL, test_manual_sort);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/force-grab", Fixture, NULL, test_force_grab);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/force-other-season", Fixture, NULL, test_force_other_season);
+	AXIS_TEST_ADD_DB_CASE("/web/tv/force-part", Fixture, NULL, test_force_part);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/hand-files-controls", Fixture, NULL, test_hand_files_controls);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/module-off", Fixture, NULL, test_module_off);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/empty-list", Fixture, NULL, test_empty_list);

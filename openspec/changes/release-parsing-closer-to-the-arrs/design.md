@@ -183,6 +183,163 @@ This covers finding 7 of the anime check: `[Group] Rantan no Mamoribito (The Lan
 
 Risk: a shorter part can be another title's name. The guards are the whole first, the year on every part, no part of one word, ambiguity across every part, and the store's titles of each part's name. The slice is reviewed by someone who did not write it, for a release matched to the wrong title.
 
+## D. Unsure: held, and a person asked
+
+The owner agreed this on 2026-12-03, in a narrow form. When a search has no release it trusts, and a release would be taken but for one doubt of a short list, Axis keeps that release as a question and asks a person. Nothing else changes: a search takes what it takes today, refuses what it refuses today, and runs when it runs today.
+
+A private survey classed every reason Axis refuses or holds a candidate today, and the reasons groups A to C add: 64 rows. 36 stay refused, 12 become questions, 6 are held for a person today (two of them become questions), 10 are preferences, and 2 are a plugin's. The survey names real releases and stays in the owner's private working folder, with the counts it took from the check of anime searches and the study.
+
+### What the code does today
+
+- A candidate passes, in order: the title match (`axis_release_match()`), the indexer's stated identifier (`axis_acquire_stated()`), the module's `judge()` (only when the title matched) or `unmatched()` (only when it did not), the blocklist, `axis_quality_decide()`, and last the plugins' `release.judge`, which sees accepted releases only (`read_releases()` and `evaluate()` in `src/acquire/axis-acquire-search.c`). Every reason is stored with the candidate (`movie_candidate.reasons`, `series_candidate.reasons`) and shown on the manual search page.
+- A doubt about the title (`ambiguous`, or `no_match` from the indexer's identifier) is a fixed rule. Grab this one refuses every fixed rule. Grab it by force sets aside the rules about the name, after a tick that the person checked the release, and binds the grab to what the person names (`axis_acquire_grab_by_force()`).
+- For a series, `judge()` does not run when the title did not match, so a search never learns what an ambiguous release would hold.
+- The TV module already holds some releases for a person: one numbered beyond the data in part (`not_in_data`), one in the place of a file kept by hand or when Axis never replaces a file, an anime release whose number is read only after the series' name or under a provider's name (`bare_number`), and one downloaded before without a file (`had_before`). `axis_tv_reject_is_person_only()` counts them in `series_search.n_person_only`, and the notice `tv.held` counts the series whose episode's last search of that episode alone found one. A season's or a whole series' search that finds one holds it with no notice. Films have no such hold.
+- A stored release can be grabbed for fifteen minutes (`indexers.cache_life`). Its fetch reference and its magnet are secrets, deleted with the stored search. After that a grab is refused: "the search that found it has expired: search again".
+
+### The doubts that become questions
+
+| Kind (`doubt`) | Today's reason | A question when | Never a question |
+| --- | --- | --- | --- |
+| 1. A name that fits two titles (`two_titles`) | `ambiguous` | This title is among the titles it fits, or it is the one title that fits and its year is not known. This covers a name whose parts fit two titles (C2), and the series of the library that share a name (`anime-names-and-quality`). | A name that fits no title, or only others |
+| 2. A pack that may be partial (`season_list`) | `season_list`, from A1 | Two seasons and nothing between (`S01 S05`), found by a search of the whole series, with every season between in the data. The question names every episode of the seasons from the first to the last. | A list with a gap (`S01 S02 S04`), a part of a season, and any season search |
+| 3. The indexer says another title (`identifier`) | `no_match` from the stated identifier | The name fits this title alone, and the indexer's identifier is another title's. | A name that fits several titles, or another title |
+| 4. A number read two ways (`two_readings`), anime series only | `season_and_absolute`, `numberings_differ`, `absolute_ambiguous`, `bare_number`, and `no_such_episode` for continuing numbering | The name can be read as two episodes, or as one episode or none, and exactly one reading is an episode the search wants. The question names that reading. | Both readings wanted; neither; a reading that maps to no episode |
+
+Kind 4 in detail, with *Tenkuu Rangers*, three seasons of twelve, an anime series whose absolute numbers are usable:
+
+- **A season with a bare number.** `[Tsuki] Tenkuu Rangers S2 - 05 [1080p]`: S02E05, if the group's season is TheTVDB's, or absolute 5, which is S01E05.
+- **Two numberings that disagree.** `[Tsuki] Tenkuu Rangers - S01E05 - 006 [1080p]`: S01E05, or absolute 6, which is S01E06.
+- **Three digits after the name.** `[Tsuki] Tenkuu Rangers 101 [1080p]`: absolute 101, or S01E01, when the series has both.
+- **A number read only after the series' name.** `[Tsuki] Tenkuu Rangers 137 [1080p]`: absolute 137, or no episode at all, since another title's name could carry the number. Held for Grab this one today.
+- **A low number under a provider's name.** `[Tsuki] Sora no Senshi - 05 [1080p]`, when "Sora no Senshi" is one of the series' other names: absolute 5, which is S01E05, or episode 5 of a later season counted under that season's own name. Held for Grab this one today. With `anime-names-and-quality`, a name an administrator added under "Other names" is the whole series', and raises no question.
+- **Continuing numbering.** `[Tsuki] Tenkuu Rangers S02E21 [1080p]`: the data has no S02E21, and absolute 21 is S02E09. Refused today as `no_such_episode` (finding 9 of the check of anime searches). The TV matcher reads it this second way only for an anime series whose absolute numbers are usable, only when the episode is beyond the season's count, and only when the absolute number is an episode of that same season.
+
+There is no fifth kind. Two doubts were weighed and left out. `ambiguous_date` (two episodes aired on the date the name gives) is rare and is often a double bill. A part of a season (`partial_season`, A1) names no episodes, so a yes would have to name them, and naming them is what Grab it by force does. Both stay refused, with Grab it by force.
+
+### What is not a question
+
+- A fixed rule that protects the system: a sample, a password, an archive's or a program's extension, one part of an upload. And a name with no readable title.
+- A release on the blocklist.
+- A name that fits no title, another title, or a title a year more than one off. An identifier of another title on a name that fits several titles.
+- A preference: the profile's qualities, a size, a rule, a language, retention, the profile's wait, an upgrade, a file kept by hand, Axis never replacing a file.
+- What the search did not ask for: another episode, a season search's single episode, a pack that holds something not wanted, a grab in flight.
+- A part of a season, a list of seasons with a gap, episodes of two seasons, a chain that skips, a decimal, a zero, a number not aired, a number no episode has, a special named by a word, a name under a part's own name (finding 6), two numbers after the name, and the other refusals of the reading after a series' name.
+- `not_in_data` and `had_before`. They stay held for Grab this one and counted in `tv.held`: the first needs the numbering's tick, the second a person's judgment of a download that already failed.
+- A plugin's refusal.
+- A manual search's list, an upgrade, and a doubt at an import or about a file on disk.
+
+### When a question is raised
+
+A search raises questions after it has decided, and changes nothing it decided. All of these must hold:
+
+1. **A search that may grab.** Any search but a manual search's list (`cause = 'list'`): scheduled, Search now, a retry, a new title's first search, a new profile's search, a season's fall back to its episodes. A manual search is a person's own look, and its page already offers Grab it by force.
+2. **No clean candidate.** The search's own rules accepted nothing: its outcome is "none acceptable", and nothing waits for the profile's wait. A release a plugin refused after Axis accepted it counts as accepted, so a plugin's refusal never becomes a question. A search that grabbed, or whose grab failed, raises nothing.
+3. **One doubt, and only it.** The release's only failing reason is one doubt of the list. Everything else passed: no other fixed rule, not on the blocklist, the profile accepts it, and the module's `judge()` accepts what the reading names for this search.
+4. **What it fills is wanted.** The film, or every episode it names, is wanted, has no file and has no grab in flight. A question is never about an upgrade.
+5. **Few.** At most three questions stand for one film, one episode, one season or one whole series: the three the profile would rank first. At most one question stands for one release and one title (its folded name, `name_key`).
+
+What the search computes. For a film, nothing new: the decision is whole today. For a series, `read_releases()` calls the module's `judge()` as if the title matched when the only failing reason is a doubt of kind 1 or 3, and keeps what it says apart from the candidate's verdict. The candidate's verdict, reasons and rank stay as they are today. For kinds 2 and 4, the TV matcher returns, beside its refusal, the one other reading the doubt allows, and `judge()` judges that reading as it would a matched release; for a bare number, `judge()` already has its one reading. A question is raised only when `judge()` would accept that reading.
+
+A later search that finds the same release again updates the question: `found_at` and the candidate move to that search, and nothing else changes.
+
+### What is kept
+
+One migration, named by the scheme of its day when it is built (`migration-names-by-time` is in progress), adds two tables of one form, `movie_question` and `series_question`:
+
+| Column | What |
+| --- | --- |
+| `id` | `bigint` identity |
+| `movie_id` or `series_id` | the title, `ON DELETE CASCADE` |
+| `episode_ids` (series) | `bigint[]`: the episodes a yes is for, in order, at most as many as a grab by force may name |
+| `scope`, `season_number` (series) | the search that raised it: `episode`, `season` or `series` |
+| `numbering` (series) | the numbering the series followed when it was raised |
+| `doubt` | `two_titles`, `season_list` (series), `identifier`, `two_readings` (series) |
+| `doubt_text` | the doubt in one sentence |
+| `reading_text` | what a yes takes it for, in words ("S02E09, by its absolute number 21") |
+| `release_name`, `name_key`, `info_hash`, `protocol`, `size_bytes`, `quality`, `indexer`, `indexer_id`, `published_at` | the release, as its candidate has them |
+| `candidate_id` | the latest search's candidate, `ON DELETE SET NULL`, with an index |
+| `raised_at`, `found_at` | when it was raised, and when a search last found its release |
+| `answer`, `answered_by`, `answered_at` | `yes` when a person said yes and the release could not be grabbed at once; else null |
+
+- A unique constraint on the title and `name_key`. A question that ends is deleted, so the constraint is plain.
+- No fetch reference and no magnet. They stay secrets of the stored search, deleted with it, as today.
+- The texts have the candidates' limits and are cut by `axis_acquire_text_cut()`.
+- `data/schema-manifest.txt` is written again, and the schema check's rule that a foreign key has an index passes.
+
+### How long a question stands
+
+A question stands while all of these hold:
+
+- It has no answer, or its answer is yes and nothing took the release yet.
+- Its release is not on the title's blocklist.
+- What it fills is still wanted: the film, or every episode it names, is monitored, wanted, has no file and has no grab in flight. For a series, the numbering is the one it was raised under.
+- A search found its release in the last 14 days (open question 1).
+
+The readers (the card, the tab, the notice) apply these conditions in their query, so a question that no longer stands is never shown. The module's follow-up, where the prune of searches runs, deletes the questions that no longer stand and writes one line in the title's history for each: "The question about `[Tsuki] Tenkuu Rangers 137 [1080p]` ended: S06E12 was grabbed." A clean release found later is grabbed by the search, as today, and that grab ends the question.
+
+A yes for one title ends the same release's question for every other title: a release is of one title. A no ends it for this title only.
+
+### Yes, take this one
+
+The yes is a person's grab with Grab this one's rules, where only the doubt is set aside.
+
+- **At once, while the stored release lives.** When the question's candidate belongs to a search that has not expired, the yes grabs it through the path of Grab it by force (`axis_acquire_grab_by_force()`), with these differences:
+  - The rules set aside are exactly the question's doubt. Any other fixed rule refuses the grab.
+  - The person's yes is the tick that they checked the release.
+  - It is bound to what the question names: the film, or the question's episodes.
+  - Nothing is replaced, since what a question fills has no file and no grab in flight.
+  - The checks are those of any grab: the blocklist, in flight, the destination online, a client for the protocol, and the plugins' `grab.before`. A digest of the question (its release, what it names, the series' numbering, the title's profile) makes a post sent after any of it changed send nothing and show the card again.
+  - It is recorded as by hand, with the person's name and the doubt set aside, in the history and the audit. Its import is a forced grab's: bound, and its file is marked as made by a person.
+  - A failure is followed by no automatic search, as for any grab by hand (`movies.hand_failed`, `tv.hand_failed`).
+- **Later.** When the stored release has expired, the yes is kept on the question (`answer = 'yes'`), and a search of what the question fills is queued at once, as Search now does. That search, and any search while the yes stands, takes the release when it finds it again: by its info-hash, or without one by its folded name and protocol, from any indexer. It is taken first, before any other accepted release, as the person's grab, by the same function and with the same checks. The history says "Taken by a search on root's yes of 2026-12-03". When the search does not find it, nothing is taken for the yes, and the search goes on as any search does: a clean release it finds is taken, and the yes ends.
+- **Forget this answer.** A yes that waits is shown on the card with the date and the person, and the button **Forget this answer**, which makes it a question again.
+
+Before the click, the row says what a yes does: "Axis downloads it for S06E12 of Tenkuu Rangers, as if you chose it with Grab this one." A person who wants other episodes uses Grab it by force from the manual search, as today.
+
+### No, never this one
+
+- The release goes on the title's blocklist as a person's block (`AXIS_ACQUIRE_BLOCK_PERSON`), with the text "Answered no to a question:" and the doubt's sentence, the person's name, its info-hash and its folded name. It then matches from any indexer, for the whole film or the whole series, as any person's block does.
+- **Unblock** on the blocklist undoes it. The question does not come back by itself; the next search that finds the release may raise it again.
+- A no does not cover the release group (open question 2).
+
+### Where a person answers
+
+- **The card.** On a film's page and a series' page, a card **Needs your answer** (anchor `#questions`), shown to administrators while a question stands. Each question is one row:
+  - the release's name;
+  - the doubt in one sentence ("Two titles have this name: Copper Heron (1995) and Copper Heron (2011), and the name has no year.");
+  - what a yes does;
+  - what helps a person tell: the indexer, the size, the quality, when it was published, when a search last found it, and for a series the episode's title and air date;
+  - **Yes, take this one** and **No, never this one**.
+
+  For a low number under a provider's name, the row also says that adding the name under "Other names" makes Axis take such releases itself, with a link to that card (`anime-names-and-quality`).
+- **The list.** A tab **Needs your answer** on Movies, Wanted and on TV, Wanted (`?state=questions`), beside **Needs attention**, with its count (open question 3). It lists every standing question, grouped by title, newest first, each row as on the card, with a link to the title's card.
+- **Who.** Administrators only. A viewer sees no card, no tab and no count, and the tab answers 403. Each answer is a form post with the session's CSRF token and the question's digest: `POST /films/{id}/questions/{qid}/yes`, `/no` and `/forget`, and the same under `/series/{id}`. A GET of those addresses is refused. No answer comes from a link, a notice, a plugin or the API.
+- **After the answer.** The card comes back with the row gone, or with the yes that waits, and a line says what was done: "Sent to the download client for S06E12", "Blocked for Tenkuu Rangers", "Axis takes it when a search finds it again: a search starts now".
+- **The manual search page.** A release that is a question says "Asked on the series' page" (or the film's) in its row. Nothing else on that page changes.
+
+### The notice
+
+- **Kinds.** `movies.question` and `tv.question`, under "Waiting for you".
+- **One for each title.** The subject is the title's id, the number is its standing questions, and "newest" is its highest question id. The sentence says "Axis is not sure of 2 releases of Tenkuu Rangers: answer whether to take them." The link opens the title's card: "Answer on the series' page". A second question on the same title raises the number, which brings back a notice a person dismissed.
+- **More than five titles** are one notice with their number, as the bell does for every kind (`AXIS_ATTENTION_MAX_OF_A_KIND`): "Axis is not sure of releases for 7 series", linking to the Wanted tab. The source applies it itself, as the others do.
+- **One cause, one notice.** A film or an episode with a standing question is not counted in `movies.attention` or `tv.attention`, and an episode is not counted in `tv.held` for its question.
+- **The end.** The notice ends when the title has no standing question.
+- **Outside Axis.** Through `notices-outside-axis`, a new notice is told as `attention.raised` and its end as `attention.ended`, with nothing new built for it. A title's further questions change its number, which tells nothing outside, so one message stands for a title however many questions follow. The message carries the sentence and the link; the answer is given on the page, after signing in.
+- **One statement.** Each source is one bounded statement over the question table and the title's state, within the reading's deadline, as the other sources are.
+
+### What does not change
+
+- **Scheduled searches.** Their pace, their back-off and their requests are today's. A search that raised a question grabbed nothing, so its back-off doubles as for any such search.
+- **Indexer requests.** A question, its end and a no make no request. A yes makes what a person's grab makes and, when the stored release has expired, the one search Search now would make.
+- **What a search takes.** No search takes a doubtful release, except on a person's yes.
+
+### The anime holds, the anime change and plugins
+
+- **The anime holds.** `bare_number`, in both its forms, leaves `axis_tv_reject_is_person_only()`: such a release is a question of kind 4, or nothing. `tv.held` keeps `not_in_data`, `kept_by_hand`, `upgrades_never` and `had_before`. The attention requirement "Releases that wait for a person have their own notice" changes to say so (the attention delta). The tv requirement on names numbered absolutely is unchanged: such a release is still taken only by a person's own grab, and a yes is one.
+- **With `anime-names-and-quality`** (recommended: build it first). Its "Other names" card ends the low-number question for good: a name added there is the whole series', so a search reads its low numbers. Its comparison with the library's series that share a name makes more releases ambiguous, and each that would be taken but for that becomes a question of kind 1, not a silent refusal. Its sentence about adding a name under "Other names" is shown on the question's row. Group D modifies no requirement that change modifies: its tv requirements are added ones.
+- **Plugins.** A plugin never sees a question's release (`release.judge` is asked of accepted releases only), cannot answer a question, and is asked `grab.before` for a yes's grab as for any grab.
+
 ## The regression guard
 
 Two guards that do different jobs.
@@ -231,8 +388,16 @@ With every slice, about 1,666 of 2,186 (76 percent). The most the slices' names 
 
 Group A first, then B, then C, with one exception for a dependency: the slices that change the reading alone come first (A1 to A3, B1 to B4, B7, C1, then B6, which needs C1 and gains more after B3), and the two that change matching come last (C2 in the matcher and the searches, B5 in the TV matcher). A1 also gives the TV module and identification the words of its two new codes, and nothing else outside the parser. Each slice is one pull request, built, tested and merged alone; `tasks.md` lists them in order.
 
+Group D reads no name differently, so the private count does not apply to it. It may be built beside B and C, after slice 1, with two dependencies: kind 2 needs A1 (slice 2), and kind 1 gains the names in parts once C2 (slice 13) is built. It comes after `anime-names-and-quality` where both touch the anime holds.
+
 ## Decided with the owner on 2026-12-03: each as recommended
 
 1. **Is all of group B in 1.0, or is the tail cut?** Every slice of B has 16 names or more, so a cut by count would keep almost all of it, and would keep the groups (73 names), which change no grab. **Recommendation: cut by effect, not by count.** In 1.0, the slices that let a release be found or matched: all of A, B1, B2, B4, the language word and the dates of B7, C1, B6 and C2, about 1,590 of 2,186. After 1.0: B3 (a group changes the group in a file's name and a profile rule that names a group, and nothing else), the editions of B7 (names and identification only), and B5 (it widens what a search takes, for a rare form that Grab it by force already covers). With those, about 1,666.
 2. **Compact numbering (`Series.104` as S01E04, 18 names).** By itself it must never be read: `104` can be an anime's absolute number, the end of a title ("Lantern Keepers 104" could be a film), or the 104th episode of a long single season. It would be safe only after the series' own name, for a series not marked as anime, with three digits (season 1 to 9) or four (season 10 to 99) right after the name and before a quality word or the group, no other episode mark in the name, the season and episode in the series' data, and fewer episodes in the whole series than the number, so that it cannot be an absolute number. **Recommendation: not in 1.0; keep the known limit.** Such names are rare today, and Grab it by force covers them. If it is wanted later, read it under those guards as a person's grab only, as a bare anime number is.
 3. **Should a refused part of a season say so on the series' page?** Today the page counts releases numbered for episodes the data lacks. **Recommendation: no count.** The release's reason on the manual search page says what it is, and a season search that finds only parts searches the episodes one by one, so nothing waits for a person. Revisit if owners ask why a split season is never taken whole.
+
+## Group D, decided with the owner on 2026-12-03: each as recommended
+
+1. **How long does a question live?** It could live until what it fills is filled, for a fixed time after it was raised, or for a time after a search last found its release. **Recommendation: 14 days after the last search that found its release.** That is twice the longest time between searches by default (7 days), so one slow week does not end it, and a release an indexer dropped stops being asked about. When the back-off is set longer than 7 days, a question may end before the next search; that search raises it again if it finds the release.
+2. **Does "No, never this one" cover the release group?** **Recommendation: no.** A group that mislabels one release labels most of its releases rightly, and a person's no is about one release. The block matches the release by its info-hash and its folded name from any indexer, as a person's block does today. A rule against a group is a profile rule, which a person can already write.
+3. **What is the list called, and where is it?** It could be a menu entry of its own, a tab of Wanted, or a part of the Needs attention page. **Recommendation: a tab "Needs your answer" on Movies, Wanted and TV, Wanted, beside "Needs attention".** The menus stay as they are, Wanted is where a person looks for what is missing, and the notice opens the title's card anyway. "Needs your answer" says what to do; "Unsure", "Held" and "Questions" say less.

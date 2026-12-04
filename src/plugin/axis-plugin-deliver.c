@@ -600,7 +600,13 @@ made_up(const gchar *field)
 		{ "library", "Movies" }, { "download_path", "/nonexistent/axis-test/The.Lantern.Keepers" },
 		{ "file_path", "/nonexistent/axis-test/The Lantern Keepers (2031).mkv" }, { "old_path", "/nonexistent/axis-test/old.mkv" },
 		{ "recycle_path", "/nonexistent/axis-test/recycled.mkv" }, { "profile", "Space saver" }, { "encoder", "libx265" },
-		{ "worker", "example-worker" }, { "percent", "50" }, { "user", "example" }, { "duration_s", "60" }
+		{ "worker", "example-worker" }, { "percent", "50" }, { "user", "example" }, { "duration_s", "60" },
+		/* A notice of "Needs attention": a disk that has been offline for 10
+		 * minutes. */
+		{ "notice", "volume.offline" }, { "subject", "1" },
+		{ "text", "The disk Example disk has been offline for 10 minutes. The directory is no longer a mount point: "
+		  "the disk is not mounted." },
+		{ "link", "/storage/volumes/1" }, { "count", "1" }, { "since", "1964994600" }
 	};
 	guint i;
 

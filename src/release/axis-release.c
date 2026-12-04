@@ -253,6 +253,11 @@ axis_release_describe(const AxisRelease *release)
 		else
 			g_string_append_printf(out, " season=%d", release->season_first);
 	}
+	if (release->season_part > 0)
+		g_string_append_printf(out, " part=%d", release->season_part);
+	if (release->seasons_listed > 0)
+		append_numbers(out, "listed", release->seasons_named, MIN(release->seasons_listed,
+			(guint)AXIS_RELEASE_MAX_LISTED));
 	append_numbers(out, "episodes", release->episodes, release->episode_count);
 	append_numbers(out, "absolute", release->absolute, release->absolute_count);
 	if (release->air_year > 0)

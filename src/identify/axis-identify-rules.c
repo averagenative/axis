@@ -1936,6 +1936,11 @@ axis_identify_episodes_read(
 				states.absolute);
 		else if (g_strcmp0(states.code, "cross_season") == 0)
 			out->text = g_strdup("its name numbers episodes across seasons, which is not read");
+		else if (g_strcmp0(states.code, "partial_season") == 0)
+			out->text = g_strdup_printf("its name says it is part %d of season %d, not an episode", file->season_part,
+				file->season_first);
+		else if (g_strcmp0(states.code, "season_list") == 0)
+			out->text = g_strdup("its name lists seasons, not an episode");
 		else
 			out->text = g_strdup("its name gives no season and episode number");
 		return;

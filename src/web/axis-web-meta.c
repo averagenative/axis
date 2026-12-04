@@ -1034,6 +1034,12 @@ footer_notices(
  * is run.  "newest" is when this daemon first saw it, so a refusal dismissed
  * before a restart is shown once more after it.  A key that is missing is
  * not a notice here: the dashboard's "Still needed" card says that.
+ *
+ * So after a start, whether a key that is set is refused is not known until
+ * the provider has answered a request (notices-outside-axis): until then the
+ * source answers "not known yet" for it, and neither a dismissal of the
+ * notice nor what was told of it outside Axis ends.  Nothing may ask the
+ * provider for longer than an hour.
  */
 static gboolean
 attention_source(
@@ -1054,6 +1060,12 @@ attention_source(
 		gint64 *since;
 
 		axis_meta_provider_status(self->meta, i, &status);
+		if (status.info != NULL && status.needs_key && status.key_set && !status.key_refused && !status.answered &&
+		    axis_meta_provider_name_valid(status.info->name)) {
+			axis_attention_not_known(items, "meta.refused", status.info->name);
+			axis_meta_provider_status_clear(&status);
+			continue;
+		}
 		if (status.info == NULL || !(status.needs_key && status.key_set && status.key_refused)) {
 			if (status.info != NULL)
 				g_hash_table_remove(self->refused_since, status.info->name);

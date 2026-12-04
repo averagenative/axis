@@ -8,11 +8,13 @@ The wrong readings matter most. Axis never replaces a file with a better release
 
 The names not read cost releases that would have been taken: fansub resolutions such as `540p`, groups after a space, episode words in other languages, Chinese fansub forms, and names that carry two titles (finding 7 of the check of anime searches).
 
+Some names stay in doubt however well they are read: a name that two titles fit, an indexer's identifier that says another title, a number that can be read as two episodes. Today Axis refuses such a release, and only the manual search's list says why. A good release is lost in silence, and the episode or film waits with nothing to tell a person that one click would take it. On 2026-12-03 the owner agreed a narrow remedy: when Axis is unsure and has no release it trusts, it holds the release and asks a person (group D).
+
 Sonarr and Radarr are published under GPL-3.0, and Axis is AGPL-3.0-or-later. This change adopts some of their behaviour, described in our own words and tested with made-up names of our own; it ports no code, no regular expression and no test case text of theirs.
 
 ## What changes
 
-The work is in three groups, ordered by harm. Each slice is one pull request.
+The work is in four groups. The first three are ordered by harm; the fourth holds what stays in doubt for a person. Each slice is one pull request.
 
 ### A. Misreads that can cause a wrong grab, or refuse a good release
 
@@ -38,6 +40,16 @@ The work is in three groups, ordered by harm. Each slice is one pull request.
 - `A AKA B`, `A (aka B)`, `A / B`, `Romaji (English)` and a title in Chinese, Japanese or Korean script before a Latin one are read into parts, besides the whole title.
 - A name whose whole title fits no title is matched on its parts: it matches when the parts fit one title and no other, with the name's year held to every part, and a part of one word or of digits never matched alone. This covers finding 7 of the check of anime searches: `Rantan no Mamoribito (The Lantern Keepers) - S02E09`.
 
+### D. Unsure: held, and a person asked
+
+- **When.** A search that may grab by itself finds no release it trusts for the episode, the season or the film it searched, and a release would have been taken but for one doubt of a fixed list. Axis keeps that release as a question for a person. At most three questions stand for one episode, season or film.
+- **The doubts.** A name that fits two titles, this one among them. A list of two seasons (`S01 S05`) that may hold those between. An indexer's identifier of another title, on a name that fits this title alone. An episode number that can be read two ways, for a series marked as anime: a season with a bare number, two numberings that disagree, `101` as absolute 101 or S01E01, `S02E21` past a season of twelve, and the two releases the anime rules leave to a person today (a number read only after the series' name, a low number under a provider's name). Anything clearly wrong is refused as today, and a doubtful release that anything else refuses is no question.
+- **Never in the way.** A question never stops a search and never adds a request. A later search that finds a release Axis trusts takes it, and the question ends by itself. A question also ends when what it would fill has its file or a grab, when a person answers, and 14 days after the last search that found its release.
+- **Where.** A card **Needs your answer** on the film's or the series' page, and a list of the same name in Movies and in TV. Each question shows the release, the doubt in one sentence, and what a yes does, with **Yes, take this one** and **No, never this one** for an administrator.
+- **Yes** is a person's grab with Grab this one's rules, where only the doubt is set aside, bound to what the question names as a grab by force is, and recorded with the person's name. A stored release can be fetched for fifteen minutes only; after that, a yes is kept, a search is made at once, and any search that finds the release by its hash or its name takes it.
+- **No** puts the release on the title's blocklist as a person's block, where Unblock undoes it.
+- **The notice.** One for each title, "Waiting for you", with the number of its questions, as `movies.question` and `tv.question`; more than five titles are one notice with their number, as the bell does for every kind. Through `notices-outside-axis` it reaches a phone with nothing new.
+
 ### The regression guard
 
 - In the repository: a table of made-up names, one row per shape, read field by field by `tests/test-release.c` as the other corpora are, with rows that must keep today's reading beside each new one; seeds and words for the fuzz targets.
@@ -45,7 +57,7 @@ The work is in three groups, ordered by harm. Each slice is one pull request.
 
 ## What does not change
 
-- Axis's rules for what it takes: no upgrade by itself, one copy of each title, a pack only when all it holds is wanted, and an ambiguous name never a match.
+- Axis's rules for what it takes: no upgrade by itself, one copy of each title, a pack only when all it holds is wanted, and an ambiguous name never a match. No search takes a release that is in doubt: only a person's yes does.
 - Nothing is inferred, but for the one form of a full Blu-ray disc, read as a disc so that a disc is never taken for an encode.
 - What a name reads as when it is already read well: every line of the existing corpora keeps its reading, except the lines a slice names with its reason.
 - The anime rules of `anime-names-and-quality` (merged as documents; not built yet) and of the anime matcher. Their refusals stay; this change only reads more of what they judge.
@@ -60,13 +72,14 @@ The work is in three groups, ordered by harm. Each slice is one pull request.
 - Dates whose day and month cannot be told apart (`04-07-2024`): read as nothing, on purpose.
 - Names of Japanese variety shows that begin with a broadcast date and a channel's code (7 names): their expected reading assumes season 1 when no season is stated, which Axis does not.
 - An indexer's identifier alone as a match, and the native Newznab search by title after an empty search by identifier: not parsing; each would be a change of its own.
+- For group D: a question about an upgrade, about a doubt found at an import or on disk, or raised by a manual search; a question that names episodes a person must choose (a part of a season stays Grab it by force); one answer for many releases at once; an answer from a link in a notice or from a plugin; a "never" for a release group. Design.md, "D. What is not a question", lists every doubt left out.
 
 ## Impact
 
-- Capabilities: `release-parsing` (the readings, title parts, matching on parts, the one form of a full disc), `tv` (a part of a season, a list of seasons and a mini-series' episode, matched or refused).
-- Code: `src/release/axis-release.h`, `axis-release-parse.c`, `axis-release-tables.c`, `axis-release-episodes.c`, `axis-release-match.c`, `axis-release-after.c`; `src/modules/tv/axis-tv-state.c`, `axis-tv-search.c`; `src/identify/axis-identify-rules.c` (the words of two new codes); `src/acquire/axis-acquire-search.c` (the titles compared for a name in parts); `tests/tools/axis-release-audit.c` (the new fields in `--json`).
-- Database: none. No migration.
-- Tests: `tests/test-release.c` with a new table `tests/fixtures/release/shapes.json`; `tests/test-tv-unit.c`; `tests/test-movies.c` and `tests/test-tv.c` for matching on parts; `tests/fuzz/fuzz-release-parse.c` and `fuzz-release-match.c`, their dictionaries and seeds.
-- Documentation: `docs/07-add-a-series.md`, `docs/04-find-and-download-a-movie.md`, `docs/23-troubleshoot-by-symptom.md`; `openspec/project.md` (known limits, Release names, Series and Anime).
-- Behavior that differs: some releases that were taken are refused (a part of a season, a list of seasons, a full disc, a chain that skips), some that were refused are taken (a `540p` fansub release, a name with a group after a space, a double episode written as a chain, a name in two titles), and a grab of a chain claims every episode it holds.
-- Risk: a wrong match grabs a wrong file that no upgrade replaces. The slices that widen what is taken (matching on parts, a mini-series' episode, the season range) each have a test that fails with the rule switched off, and are reviewed by someone who did not write them.
+- Capabilities: `release-parsing` (the readings, title parts, matching on parts, the one form of a full disc), `tv` (a part of a season, a list of seasons and a mini-series' episode, matched or refused; group D's questions, answers and pages), `movies` (group D's questions, answers and pages), `attention` (group D's notice; the anime holds leave the notice of releases only a person can take).
+- Code: `src/release/axis-release.h`, `axis-release-parse.c`, `axis-release-tables.c`, `axis-release-episodes.c`, `axis-release-match.c`, `axis-release-after.c`; `src/modules/tv/axis-tv-state.c`, `axis-tv-search.c`; `src/identify/axis-identify-rules.c` (the words of two new codes); `src/acquire/axis-acquire-search.c` (the titles compared for a name in parts); `tests/tools/axis-release-audit.c` (the new fields in `--json`). Group D: `src/acquire/axis-acquire.h`, `axis-acquire-search.c` and a new `axis-acquire-question.c` (raising, standing, the waiver, the answers); `src/modules/movies/axis-movies-search.c`, `axis-movies-web.c`, `axis-movies-web-view.c`, `axis-movies.c`; `src/modules/tv/axis-tv-search.c`, `axis-tv-state.c`, `axis-tv-web.c`, `axis-tv-web-view.c`, `axis-tv.c`.
+- Database: groups A to C, none. Group D, one migration with the tables `movie_question` and `series_question`, named by the scheme of its day when it is built (`migration-names-by-time` is in progress), and `data/schema-manifest.txt` written again.
+- Tests: `tests/test-release.c` with a new table `tests/fixtures/release/shapes.json`; `tests/test-tv-unit.c`; `tests/test-movies.c` and `tests/test-tv.c` for matching on parts; `tests/fuzz/fuzz-release-parse.c` and `fuzz-release-match.c`, their dictionaries and seeds. Group D: `tests/test-movies.c`, `tests/test-tv.c`, `tests/test-tv-unit.c`, `tests/test-web-movies.c`, `tests/test-web-tv.c`, `tests/test-web-attention.c`, `tests/test-db-migrate.c`.
+- Documentation: `docs/07-add-a-series.md`, `docs/04-find-and-download-a-movie.md`, `docs/23-troubleshoot-by-symptom.md`; `openspec/project.md` (known limits, Release names, Series and Anime). Group D: `docs/19-see-what-needs-your-attention.md` (a section "Answer when Axis is not sure of a release"), and a line each in `docs/04`, `docs/07`, `docs/23` and `docs/26-send-notifications-to-a-webhook.md`; `openspec/project.md` (Needs attention, Movies, Series, Anime).
+- Behavior that differs: some releases that were taken are refused (a part of a season, a list of seasons, a full disc, a chain that skips), some that were refused are taken (a `540p` fansub release, a name with a group after a space, a double episode written as a chain, a name in two titles), and a grab of a chain claims every episode it holds. With group D, some releases that were refused in silence are held and asked about, and the anime releases that waited for Grab this one are asked about instead.
+- Risk: a wrong match grabs a wrong file that no upgrade replaces. The slices that widen what is taken (matching on parts, a mini-series' episode, the season range) each have a test that fails with the rule switched off, and are reviewed by someone who did not write them. Group D takes nothing by itself; its risk is a yes that takes more than the person saw, so its slices that grab are reviewed too.

@@ -1249,9 +1249,16 @@ axis_quality_release_describe(const AxisRelease *release)
 	if (release->season_first >= 0) {
 		g_autofree gchar *episodes = release->episode_count > 0 ?
 			number_words(release->episodes, release->episode_count) : NULL;
+		g_autofree gchar *listed = release->seasons_listed > 0 ? number_words(release->seasons_named,
+			MIN(release->seasons_listed, (guint)AXIS_RELEASE_MAX_LISTED)) : NULL;
 
-		if (release->season_last != release->season_first)
+		if (release->seasons_listed > 0)
+			fact(facts, "Seasons", g_strdup_printf("%s (listed, not a range)", listed));
+		else if (release->season_last != release->season_first)
 			fact(facts, "Seasons", g_strdup_printf("%d to %d", release->season_first, release->season_last));
+		else if (release->season_part > 0)
+			fact(facts, "Season", g_strdup_printf("%d, part %d (not the whole season)", release->season_first,
+				release->season_part));
 		else
 			fact(facts, "Season", g_strdup_printf("%d%s", release->season_first, release->episode_count == 0 ?
 				", the whole season" : ""));

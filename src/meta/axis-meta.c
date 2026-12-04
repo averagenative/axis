@@ -518,6 +518,7 @@ axis_meta_provider_status(
 		axis_meta_limiter_set_rate(entry->limiter, axis_settings_get_decimal(self->settings, entry->rate_setting),
 			entry->info->burst);
 	axis_meta_limiter_get_status(entry->limiter, &status->limit);
+	status->answered = status->limit.answered;
 	axis_meta_fetch_login_status(self, entry, status);
 }
 

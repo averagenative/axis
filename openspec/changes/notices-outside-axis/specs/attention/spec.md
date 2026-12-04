@@ -26,7 +26,7 @@ While plugins are on, Axis SHALL write the plugin event `attention.raised` when 
 
 #### Scenario: Raised once
 - **WHEN** the disk Attic, with id 3, has been offline for 10 minutes and an active plugin listens for `attention.raised`
-- **THEN** one `attention.raised` is written with `notice` `volume.offline`, `subject` `3`, the notice's sentence, `link` `/storage/3`, `count` `1` and `state` `not-working`, and the readings after it write none while the disk stays offline
+- **THEN** one `attention.raised` is written with `notice` `volume.offline`, `subject` `3`, the notice's sentence, `link` `/storage/volumes/3`, `count` `1` and `state` `not-working`, and the readings after it write none while the disk stays offline
 
 #### Scenario: More of them
 - **WHEN** "3 imports are blocked" was told and a fourth import is blocked
@@ -76,8 +76,8 @@ Axis SHALL NOT tell a notice again because the daemon started again. A notice to
 - **THEN** no event is written for it, and its notice is under Needs attention again after its 10 minutes
 
 #### Scenario: A refused key across a restart
-- **WHEN** TMDb's refused key was told, Axis is restarted, and nothing asks TMDb for an hour and a half
-- **THEN** no event is written for it, and when TMDb refuses the key again none is either
+- **WHEN** TheTVDB's refused key was told, Axis is restarted, and nothing asks TheTVDB for an hour and a half
+- **THEN** no event is written for it, and when TheTVDB refuses the key again none is either
 
 #### Scenario: Plugins off
 - **WHEN** Axis runs with `AXIS_PLUGINS_ENABLED` not true and a disk goes offline for 10 minutes

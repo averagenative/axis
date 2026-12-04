@@ -2085,6 +2085,14 @@ test_episode_files(void)
 		"the folder of season 1");
 	assert_holds("Lantern Row (2015) - S02E01 - Misfiled.mkv", 0, "season_folder: its name says season 2, but it is in "
 		"the specials' folder");
+	/* A part of a season, a list of seasons: no episode, whatever folder
+	 * (release-parsing-closer-to-the-arrs, A1). */
+	assert_holds("Lantern.Row.S02.Part.1.1080p.WEB-DL.DD5.1.x264-GRP.mkv", 2, "partial_season: its name says it is part "
+		"1 of season 2, not an episode");
+	assert_holds("Lantern.Row.S02.Vol.2.1080p.WEB-DL.x264-GRP.mkv", -1, "partial_season: its name says it is part 2 of "
+		"season 2, not an episode");
+	assert_holds("Lantern Row S01 S02 S04 1080p BluRay-GRP.mkv", 1, "season_list: its name lists seasons, not an "
+		"episode");
 
 	/* The numbers themselves, each once. */
 	double_name = axis_identify_name_read("Lantern.Row.S01E02E02E03.720p.HDTV.x264-GRP.mkv", 2026);

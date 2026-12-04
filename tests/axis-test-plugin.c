@@ -220,6 +220,10 @@ axis_test_plugins_start(AxisTestPlugins *fx)
 	 * plugin's share of lost threads is a test of its own
 	 * (test-plugin-thread.c). */
 	axis_plugin_thread_set_max_lost_each(G_MAXUINT);
+	/* A plugin is tried first in a child, here the sanitized axisd, which
+	 * took more than Axis's ten seconds over it on a busy machine: a minute
+	 * here, unless the case is about the limit. */
+	axis_plugin_manager_set_load_timeout(fx->load_ms != 0 ? fx->load_ms : 60000);
 	memset(&config, 0, sizeof(config));
 	config.pool = fx->pool;
 	config.built_in_dir = fx->own ? AXIS_BUILT_PLUGINS : NULL;

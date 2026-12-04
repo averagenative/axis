@@ -1748,6 +1748,124 @@ test_season_pack(Fixture *fx, gconstpointer data)
 	assert_qf(fx, "imported", "SELECT state FROM download");
 }
 
+/* ── A part of a season, several seasons, a list (parsing, A1) ──── */
+
+#define PART_S02_1 "Harbour.Lights.S02.Part.1.1080p.WEB-DL.DD5.1.x264-GROUP"
+#define PART_S02_2 "Harbour.Lights.S02.Part.2.1080p.WEB-DL.DD5.1.x264-GROUP"
+
+/*
+ * release-parsing-closer-to-the-arrs, task 2.23; tv scenario A part of a
+ * season: a search of season 2 that finds only its two parts takes neither,
+ * claims nothing, seeks the season's wanted episodes one by one, and the
+ * series' page counts nothing for them.
+ */
+static void
+test_season_parts(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = {
+		{ PART_S02_1, 3000000000 },
+		{ PART_S02_2, 3000000000 }
+	};
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisTvSeries) s = NULL;
+	g_autoptr(GPtrArray) episodes = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *queued = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *e1 = NULL;
+	g_autofree gchar *e2 = NULL;
+	gint64 series = add_series(fx);
+	AxisAcquireSearchReport report;
+
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	report = search(fx, series, AXIS_TV_SCOPE_SEASON, 2);
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_qf(fx, "0", "SELECT count(*) FROM series_grab");
+	assert_qf(fx, "0", "SELECT count(*) FROM series_grab_episode");
+	/* Refused by a fixed rule about the name, with its words. */
+	assert_reason(fx, PART_S02_1, "no_match");
+	assert_reason(fx, PART_S02_2, "no_match");
+	text = q(fx, "SELECT match_text FROM series_candidate WHERE name = '" PART_S02_1 "'");
+	assert_contains(text, "it is part 1 of season 2, and its name does not say which episodes that is");
+	g_clear_pointer(&text, g_free);
+	text = q(fx, "SELECT match_text FROM series_candidate WHERE name = '" PART_S02_2 "'");
+	assert_contains(text, "it is part 2 of season 2, and its name does not say which episodes that is");
+	/* Not a numbering the data lacks: nothing counted, on the search or the
+	 * series. */
+	assert_qf(fx, "0", "SELECT n_mismatched FROM series_search");
+	assert_qf(fx, "0", "SELECT count(*) FROM series_candidate WHERE mismatched");
+	g_assert_true(axis_tv_get(fx->tv, series, &s, &episodes, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(s->n_mismatched, ==, 0);
+	/* The season's wanted episodes, sought one by one, the latest aired
+	 * first. */
+	e1 = episode_key(fx, series, 2, 1);
+	e2 = episode_key(fx, series, 2, 2);
+	expected = g_strdup_printf("%s,%s", e2, e1);
+	queued = queued_searches(fx, series);
+	g_assert_cmpstr(queued, ==, expected);
+}
+
+/*
+ * A search of season 1 offered every shape that was once read as season 1
+ * (a part, a volume, a joined part, several seasons written apart, several
+ * said to be complete, a list): none is taken as season 1, nothing is
+ * claimed, and the season's episodes are sought one by one.  The decision of
+ * the search itself, not only of the parser (release-parsing-closer-to-the-
+ * arrs, A1).
+ */
+static void
+test_season_shapes_search(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *name;
+		const gchar *code;
+		const gchar *words;
+	} shapes[] = {
+		{ "Harbour.Lights.S01.Part.1.1080p.WEB-DL.DD5.1.x264-GROUP", "no_match", "it is part 1 of season 1" },
+		{ "Harbour.Lights.S01.Vol.1.1080p.WEBRip.x264-GROUP", "no_match", "it is part 1 of season 1" },
+		{ "Harbour.Lights.S01.P1.1080p.BluRay.x265-GROUP", "no_match", "it is part 1 of season 1" },
+		{ "Harbour Lights S01 Part 2 1080p WEB-DL x264-GROUP", "no_match", "it is part 2 of season 1" },
+		{ "Harbour Lights S01 - S07 BluRay 1080p x264-GROUP", "no_match", "it is a pack of season 3, and the episode "
+		  "list has no such season" },
+		{ "Harbour Lights Season 01 - Season 07 BluRay 1080p x264-GROUP", "no_match", "it is a pack of season 3" },
+		{ "Harbour Lights Complete Series S01 S04 1080p BluRay x265-GROUP", "no_match", "it is a pack of season 3" },
+		{ "Harbour.Lights.S01.S02.S03.1080p.BluRay.x264-GROUP", "no_match", "it is a pack of season 3" },
+		{ "Harbour Lights S01 - S02 BluRay 1080p x264-GROUP", "not_season", "it holds seasons 1 to 2" },
+		{ "Harbour Lights S01 S02 S04 1080p BluRay-GROUP", "no_match", "it names seasons 1, 2 and 4 and does not say" }
+	};
+	Rel rels[G_N_ELEMENTS(shapes)];
+	gint64 series = add_series(fx);
+	AxisAcquireSearchReport report;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(shapes); i++) {
+		rels[i].title = shapes[i].name;
+		rels[i].size = 8000000000;
+	}
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	report = search(fx, series, AXIS_TV_SCOPE_SEASON, 1);
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_qf(fx, "0", "SELECT count(*) FROM series_grab");
+	assert_qf(fx, "0", "SELECT count(*) FROM series_candidate WHERE accepted");
+	/* Season 1 is taken from none of them. */
+	assert_qf(fx, "0", "SELECT count(*) FROM series_candidate WHERE holds = 'S01'");
+	assert_qf(fx, "10", "SELECT count(*) FROM series_candidate WHERE search_id = (SELECT max(id) FROM"
+		" series_search)");
+	for (i = 0; i < G_N_ELEMENTS(shapes); i++) {
+		g_autofree gchar *text = q(fx, "SELECT match_text FROM series_candidate WHERE name = '%s'", shapes[i].name);
+
+		assert_reason(fx, shapes[i].name, shapes[i].code);
+		assert_contains(text, shapes[i].words);
+	}
+	/* The season's four episodes, one by one. */
+	assert_qf(fx, "4", "SELECT count(*) FROM job WHERE kind = 'tv.search' AND state = 'queued' AND dedupe_key LIKE"
+		" '%%:episode:%%'");
+}
+
 /* ── 6.3 A pack only when it fits; the fallback ─────────────────── */
 
 static void
@@ -8337,6 +8455,8 @@ main(int argc, char **argv)
 	ADD("/tv/end-to-end", test_end_to_end);
 	AXIS_TEST_ADD_DB_CASE("/tv/end-to-end-native", Fixture, GUINT_TO_POINTER(NATIVE_ONLY), test_end_to_end_native);
 	ADD("/tv/season-pack", test_season_pack);
+	ADD("/tv/season-pack/parts", test_season_parts);
+	ADD("/tv/season-pack/shapes-not-season", test_season_shapes_search);
 	ADD("/tv/pack-fits", test_pack_fits);
 	ADD("/tv/pack-threshold", test_pack_threshold);
 	ADD("/tv/pack-over-one-release-limit", test_pack_over_one_release_limit);

@@ -65,7 +65,7 @@ The Webhook notifier SHALL send to up to five destinations. Each SHALL have a na
 
 #### Scenario: A notice on Discord
 - **WHEN** a Discord destination names `attention.raised`, the address of this Axis is `https://axis.example.com`, and the disk Attic, with id 3, has been offline for 10 minutes
-- **THEN** Discord is sent one line that begins "Not working: ", holds the notice's sentence and ends with `https://axis.example.com/storage/3`
+- **THEN** Discord is sent one line that begins "Not working: ", holds the notice's sentence and ends with `https://axis.example.com/storage/volumes/3`
 
 ### Requirement: The Webhook notifier sends to a Matrix room
 For a Matrix destination, the Webhook notifier SHALL send a `PUT` to the homeserver's call that sends a message to a room, for the room id set, with the access token as a bearer token, a transaction id made of the event's id and the destination's number, and a plain text body with the same line as for Discord and no mentions. An event tried again SHALL be sent with the same transaction id. A room id SHALL begin with `!` and hold no space and no `/`.

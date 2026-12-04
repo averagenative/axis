@@ -14,6 +14,7 @@
 
 #include "axis-test-sandbox.h"
 #include "axis-test-case.h"
+#include "axis-test-plex.h"
 #include "axis-test-plugin.h"
 #include "plugin/axis-plugin-thread.h"
 #include "plugin/axis-plugin-private.h"
@@ -114,6 +115,10 @@ test_shape(Fixture *fx, gconstpointer data)
 		g_test_trap_assert_passed();
 		return;
 	}
+	/* One that never finishes loading meets Axis's own limit, not the
+	 * tests' longer one. */
+	if (strcmp(shape->name, "test-ctor-hang") == 0)
+		fx->load_ms = AXIS_PLUGIN_ACTIVATE_MS;
 	axis_test_plugins_put(fx, shape->name);
 	axis_test_plugins_start(fx);
 	g_assert_cmpint(axis_test_plugins_state(fx, shape->name), ==, AXIS_PLUGIN_OFF);
@@ -1563,6 +1568,83 @@ test_caps(Fixture *fx, gconstpointer data)
 	query_is(fx, "SELECT count(*) <= 20010 FROM plugin_delivery", "t");
 }
 
+/* A plugin's request with a method that is not GET, POST or PUT is not sent;
+ * one with PUT is, with its body and header. */
+static void
+test_http_put(Fixture *fx, gconstpointer data)
+{
+	AxisTestPlex *plex = axis_test_plex_new();
+	g_autofree gchar *base = axis_test_plex_base(plex);
+	g_autofree gchar *url = g_strconcat(base, "/send/1", NULL);
+	g_autoptr(GBytes) answer = g_bytes_new_static("done", 4);
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *header = NULL;
+	g_autoptr(GPtrArray) requests = NULL;
+
+	axis_test_plex_route_full(plex, "/send/1", 200, "text/plain", answer, NULL);
+	start_with(fx, ID);
+	axis_test_plugins_set(fx, ID, "do", "http-method:PUT");
+	axis_test_plugins_set(fx, ID, "argument", url);
+	g_assert_true(axis_plugin_manager_test(fx->manager, ID, "download.finished", &said, NULL));
+	g_assert_cmpstr(said, ==, "200|done|-");
+	requests = axis_test_plex_requests(plex);
+	g_assert_cmpuint(requests->len, ==, 1);
+	g_assert_true(g_str_has_prefix(g_ptr_array_index(requests, 0), "PUT /send/1\n"));
+	g_assert_nonnull(strstr(g_ptr_array_index(requests, 0), "\n\na body\n"));
+	header = axis_test_plex_last_header(plex, "/send/1", "X-Test-Key");
+	g_assert_cmpstr(header, ==, "the-value");
+	axis_test_plex_free(plex);
+}
+
+static void
+test_http_other_method(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const methods[] = { "DELETE", "PATCH", "HEAD", "put", "OPTIONS" };
+	AxisTestPlex *plex = axis_test_plex_new();
+	g_autofree gchar *base = axis_test_plex_base(plex);
+	g_autofree gchar *url = g_strconcat(base, "/send/1", NULL);
+	guint i;
+
+	axis_test_plex_standard(plex);
+	start_with(fx, ID);
+	axis_test_plugins_set(fx, ID, "argument", url);
+	for (i = 0; i < G_N_ELEMENTS(methods); i++) {
+		g_autofree gchar *what = g_strconcat("http-method:", methods[i], NULL);
+		g_autofree gchar *said = NULL;
+
+		axis_test_plugins_set(fx, ID, "do", what);
+		g_assert_true(axis_plugin_manager_test(fx->manager, ID, "download.finished", &said, NULL));
+		g_assert_cmpstr(said, ==, "0|-|The method is not GET, POST or PUT.");
+	}
+	g_assert_cmpuint(axis_test_plex_n_requests(plex), ==, 0);
+	axis_test_plex_free(plex);
+}
+
+/* A plugin that holds the most values it may can still change one it has,
+ * and is refused only a new one. */
+static void
+test_data_at_the_cap(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *said = NULL;
+
+	start_with(fx, ID);
+	g_assert_true(axis_plugin_manager_test(fx->manager, ID, "download.finished", &said, NULL));
+	axis_test_db_exec(fx->db, "INSERT INTO plugin_data (plugin_id, key, value) SELECT 'test-plain', 'filler-' || n, 'old'"
+		" FROM generate_series(1, 10000 - (SELECT count(*) FROM plugin_data WHERE plugin_id = 'test-plain')) n");
+	query_is(fx, "SELECT count(*) FROM plugin_data WHERE plugin_id = 'test-plain'", "10000");
+
+	axis_test_plugins_set(fx, ID, "do-event", "data-set:filler-1=changed");
+	g_clear_pointer(&said, g_free);
+	g_assert_true(axis_plugin_manager_test(fx->manager, ID, "download.finished", &said, NULL));
+	query_is(fx, "SELECT value FROM plugin_data WHERE key = 'filler-1'", "changed");
+
+	axis_test_plugins_set(fx, ID, "do-event", "data-set:brand-new=x");
+	g_clear_pointer(&said, g_free);
+	g_assert_true(axis_plugin_manager_test(fx->manager, ID, "download.finished", &said, NULL));
+	query_is(fx, "SELECT count(*) FROM plugin_data WHERE key = 'brand-new'", "0");
+	query_is(fx, "SELECT count(*) FROM plugin_data WHERE plugin_id = 'test-plain'", "10000");
+}
+
 /* What was compiled for a version that is no longer approved goes. */
 static void
 test_old_objects(Fixture *fx, gconstpointer data)
@@ -2376,6 +2458,9 @@ main(
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/any-guards", Fixture, NULL, test_any_guards);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/caps", Fixture, NULL, test_caps);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/old-objects", Fixture, NULL, test_old_objects);
+	AXIS_TEST_ADD_DB_CASE("/plugin-manager/http/put", Fixture, NULL, test_http_put);
+	AXIS_TEST_ADD_DB_CASE("/plugin-manager/http/other-method", Fixture, NULL, test_http_other_method);
+	AXIS_TEST_ADD_DB_CASE("/plugin-manager/data/at-the-cap", Fixture, NULL, test_data_at_the_cap);
 	g_test_add_func("/plugin-manager/review/prefix", test_prefix);
 	AXIS_TEST_ADD_DB_CASE("/plugin-manager/review/cut-short", Fixture, NULL, test_cut_short);
 	return g_test_run();

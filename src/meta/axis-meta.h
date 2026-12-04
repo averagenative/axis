@@ -314,6 +314,9 @@ axis_meta_provider_find(
  * @logs_in: its key is exchanged for a token (AxisMetaProviderInfo.login)
  * @key_refused: its login refused the key and PIN set now: nothing is sent
  *   to it until they change
+ * @answered: it answered a request since the daemon started (a refusal is
+ *   an answer): until it has, whether it refuses the key set now is not
+ *   known, since a refusal is known in memory only
  * @has_token: a token is held (never what it is)
  * @test_text: (nullable): what the latest "Test the key" said, safe to show
  * @test_ok: whether it worked
@@ -327,6 +330,7 @@ typedef struct
 	AxisMetaLimitStatus         limit;
 	gboolean                    logs_in;
 	gboolean                    key_refused;
+	gboolean                    answered;
 	gboolean                    has_token;
 	gchar                      *test_text;
 	gboolean                    test_ok;
