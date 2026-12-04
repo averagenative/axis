@@ -104,7 +104,7 @@ test-modules 21
 test-movies 215
 test-movies-unit 1
 test-outbound 21
-test-plugin-builtins 220
+test-plugin-builtins 234
 test-plugin-compile 13
 test-plugin-docs 8
 test-plugin-events 260

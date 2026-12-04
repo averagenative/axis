@@ -1,14 +1,40 @@
 /*
- * webhook.c - tells an address when something happens
+ * webhook.c - tells up to five destinations when something happens
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * The request is made by Axis, so that its outbound binding holds.  The
- * address and the token are secrets: a Discord address is a password.
+ * The requests are made by Axis, so that its outbound binding holds.  The
+ * addresses and the tokens are secrets: a Discord address is a password.
+ *
+ * Axis's page Notices (src/web/axis-web-notify.c) is a front for this
+ * plugin, and relies on the following.  Change none of it without the page.
+ *   - The settings' keys.  Destination 1 has the keys of the first version,
+ *     name, kind, url, room, token, header and events; destinations 2 to 5
+ *     have the same keys with "_2" to "_5" after them.  timeout and
+ *     axis_address are for every destination.  A destination is in use while
+ *     its url is set.
+ *   - The field "destination" of a test (axis_plugin_manager_test_to()): the
+ *     number of the one destination the test goes to.  No event has that
+ *     field.  A test without it goes to every destination in use.
+ *   - After each attempt to send to destination N, the value answer:N of the
+ *     plugin's store, written whole each time:
+ *       {"time": 1964995200, "event": "attention.raised", "test": false,
+ *        "text": "The server answered 200."}
+ *     with the time of the attempt in seconds since 1970.  The page deletes
+ *     it when it removes the destination.
+ * And for itself alone: tmp:settled:<event id> lists the destinations that
+ * are done with an event ("1,3"), written as each is done while another still
+ * wants the event, so that a retry sends to the others alone.  Axis removes a
+ * value under tmp: seven days after it was last written.
  */
 
 #include <string.h>
 
 #include "axis-plugin.h"
+
+#define DESTINATIONS 5
+
+/* The reason Axis keeps for an event is cut there. */
+#define REASON_CHARS 500
 
 /* Why it cannot go on, for Axis to show (host->reason() copies it). */
 static void G_GNUC_PRINTF(2, 3)
@@ -62,7 +88,71 @@ append_json(
 	g_string_append_c(out, '"');
 }
 
-/* "Download finished: The Lantern Keepers (2031)" and the like. */
+/* ── The destinations ───────────────────────────────────────────── */
+
+/* Destination @n's setting @base: the key of the first version for the
+ * first, "@base_N" for the others. */
+static gchar *
+setting_of(
+	const AxisPluginHost *host,
+	const gchar          *base,
+	guint                 n
+){
+	g_autofree gchar *key = n == 1 ? g_strdup(base) : g_strdup_printf("%s_%u", base, n);
+
+	return host->setting(host, key);
+}
+
+static gboolean
+in_use(
+	const AxisPluginHost *host,
+	guint                 n
+){
+	g_autofree gchar *url = setting_of(host, "url", n);
+
+	return *url != '\0';
+}
+
+/* What destination @n is called where the plugin says what happened: its
+ * name, or "Destination N". */
+static gchar *
+name_of(
+	const AxisPluginHost *host,
+	guint                 n
+){
+	g_autofree gchar *name = setting_of(host, "name", n);
+
+	g_strstrip(name);
+	if (*name == '\0')
+		return g_strdup_printf("Destination %u", n);
+	if (g_utf8_strlen(name, -1) > 60)
+		return g_utf8_substring(name, 0, 60);
+	return g_steal_pointer(&name);
+}
+
+/* ── The message ────────────────────────────────────────────────── */
+
+static gboolean
+is_notice(const AxisPluginCall *call)
+{
+	return strcmp(call->name, "attention.raised") == 0 || strcmp(call->name, "attention.ended") == 0;
+}
+
+/* A notice's level, as the bell says it. */
+static const gchar *
+level_words(const gchar *state)
+{
+	if (strcmp(state, "not-working") == 0)
+		return "Not working: ";
+	if (strcmp(state, "waiting-for-you") == 0)
+		return "Waiting for you: ";
+	if (strcmp(state, "worth-a-look") == 0)
+		return "Worth a look: ";
+	return "Needs attention: ";
+}
+
+/* "Download finished: The Lantern Keepers (2031)", "Not working: The disk
+ * Attic has been offline for 25 minutes." and the like. */
 static gchar *
 sentence(
 	const AxisPluginHost *host,
@@ -72,23 +162,32 @@ sentence(
 		"title", "release", "file_path", "disk", "indexer", "client", "library", "worker", "job", "setting", "user", NULL
 	};
 	g_autoptr(GString) text = g_string_new(call->test ? "Test: " : "");
-	const gchar *subject = "";
-	const gchar *error = host->field(host, call, "error");
-	g_autofree gchar *name = g_strdup(call->name);
-	guint i;
 
-	g_strdelimit(name, ".-", ' ');
-	if (name[0] != '\0')
-		name[0] = g_ascii_toupper(name[0]);
-	g_string_append(text, name);
-	for (i = 0; subjects[i] != NULL && *subject == '\0'; i++)
-		subject = host->field(host, call, subjects[i]);
-	if (*subject != '\0')
-		g_string_append_printf(text, ": %s", subject);
-	if (*host->field(host, call, "year") != '\0')
-		g_string_append_printf(text, " (%s)", host->field(host, call, "year"));
-	if (*error != '\0')
-		g_string_append_printf(text, ". %s", error);
+	if (is_notice(call)) {
+		const gchar *said = host->field(host, call, "text");
+
+		g_string_append(text, strcmp(call->name, "attention.ended") == 0 ? "No longer needs attention: " :
+			level_words(host->field(host, call, "state")));
+		g_string_append(text, *said != '\0' ? said : host->field(host, call, "notice"));
+	} else {
+		const gchar *subject = "";
+		const gchar *error = host->field(host, call, "error");
+		g_autofree gchar *name = g_strdup(call->name);
+		guint i;
+
+		g_strdelimit(name, ".-", ' ');
+		if (name[0] != '\0')
+			name[0] = g_ascii_toupper(name[0]);
+		g_string_append(text, name);
+		for (i = 0; subjects[i] != NULL && *subject == '\0'; i++)
+			subject = host->field(host, call, subjects[i]);
+		if (*subject != '\0')
+			g_string_append_printf(text, ": %s", subject);
+		if (*host->field(host, call, "year") != '\0')
+			g_string_append_printf(text, " (%s)", host->field(host, call, "year"));
+		if (*error != '\0')
+			g_string_append_printf(text, ". %s", error);
+	}
 	/* One line, whatever a name from outside has in it. */
 	{
 		g_autoptr(GString) line = g_string_new(NULL);
@@ -114,6 +213,34 @@ sentence(
 	return g_string_free(g_steal_pointer(&text), FALSE);
 }
 
+/* The address of a notice's page in this Axis, or %NULL: only for a notice,
+ * when "Address of this Axis, for links" is set, and for a path that stays a
+ * link as it is (a path of Axis has nothing else in it). */
+static gchar *
+link_of(
+	const AxisPluginHost *host,
+	const AxisPluginCall *call
+){
+	g_autofree gchar *address = host->setting(host, "axis_address");
+	const gchar *path = host->field(host, call, "link");
+	gsize length;
+	const gchar *p;
+
+	if (!is_notice(call) || path[0] != '/')
+		return NULL;
+	g_strstrip(address);
+	length = strlen(address);
+	while (length > 0 && address[length - 1] == '/')
+		length--;
+	if (length == 0)
+		return NULL;
+	for (p = path; *p != '\0'; p++) {
+		if (!g_ascii_isgraph(*p) || strchr("<>[]()`\"'\\|*{}^", *p) != NULL)
+			return NULL;
+	}
+	return g_strdup_printf("%.*s%s", (gint)length, address, path);
+}
+
 /* A name from outside makes no link and no heading in Axis's own message. */
 static gchar *
 no_markdown(const gchar *text)
@@ -136,21 +263,28 @@ body_for(
 	const gchar          *kind
 ){
 	g_autofree gchar *text = sentence(host, call);
+	g_autofree gchar *link = link_of(host, call);
 	g_autoptr(GString) out = g_string_new(NULL);
 
 	if (strcmp(kind, "Discord") == 0) {
 		g_autofree gchar *plain = no_markdown(text);
-
+		/* The link after the escape, so that it stays one: the address an
+		 * administrator set, and a path of Axis. */
+		g_autofree gchar *line = link != NULL ? g_strconcat(plain, " ", link, NULL) : g_strdup(plain);
 
 		g_string_append(out, "{\"content\":");
-		append_json(out, plain);
+		append_json(out, line);
 		/* A title that says @everyone calls nobody. */
 		g_string_append(out, ",\"allowed_mentions\":{\"parse\":[]},\"flags\":4}");
 	} else if (strcmp(kind, "ntfy") == 0) {
 		g_string_append(out, text);
+		if (link != NULL)
+			g_string_append_printf(out, " %s", link);
 	} else if (strcmp(kind, "Gotify") == 0) {
+		g_autofree gchar *line = link != NULL ? g_strconcat(text, " ", link, NULL) : g_strdup(text);
+
 		g_string_append(out, "{\"title\":\"Axis\",\"message\":");
-		append_json(out, text);
+		append_json(out, line);
 		g_string_append_c(out, '}');
 	} else {
 		g_autofree gchar *json = host->call_json(host, call);
@@ -160,17 +294,143 @@ body_for(
 	return g_string_free(g_steal_pointer(&out), FALSE);
 }
 
-static gboolean
-activate(
-	const AxisPluginHost  *host,
-	gchar                **reason
-){
-	g_autofree gchar *url = host->setting(host, "url");
-	gboolean ok = g_str_has_prefix(url, "https://") || g_str_has_prefix(url, "http://") || *url == '\0';
+/* ── Sending ────────────────────────────────────────────────────── */
 
-	if (!ok)
-		host->reason(host, "The address must begin with https:// or http://.");
-	return ok;
+/* "the server answered 500" as "The server answered 500.", to follow a
+ * destination's name. */
+static gchar *
+as_sentence(const gchar *text)
+{
+	GString *out = g_string_new(text);
+
+	g_strchomp(out->str);
+	g_string_set_size(out, strlen(out->str));
+	if (out->len > 0 && g_ascii_islower(out->str[0]))
+		out->str[0] = g_ascii_toupper(out->str[0]);
+	if (out->len == 0 || strchr(".!?", out->str[out->len - 1]) == NULL)
+		g_string_append_c(out, '.');
+	return g_string_free(out, FALSE);
+}
+
+/* @text, which as_sentence() made, with ", given up." at its end. */
+static gchar *
+given_up(const gchar *text)
+{
+	gsize length = strlen(text);
+
+	if (length > 0 && text[length - 1] == '.')
+		length--;
+	return g_strdup_printf("%.*s, given up.", (gint)length, text);
+}
+
+/* Sends @call to destination @n: the status, or 0, and in @text what came of
+ * it. */
+static guint
+send_to(
+	const AxisPluginHost  *host,
+	const AxisPluginCall  *call,
+	guint                  n,
+	gchar                **text
+){
+	g_autofree gchar *url = setting_of(host, "url", n);
+	g_autofree gchar *kind = setting_of(host, "kind", n);
+	g_autofree gchar *token = setting_of(host, "token", n);
+	g_autofree gchar *header = setting_of(host, "header", n);
+	g_autofree gchar *body = body_for(host, call, kind);
+	g_autofree gchar *problem = NULL;
+	AxisPluginRequest request;
+	guint status;
+
+	AXIS_PLUGIN_INIT(request);
+	request.method = "POST";
+	request.url = url;
+	request.content_type = strcmp(kind, "ntfy") == 0 ? "text/plain" : "application/json";
+	request.body = body;
+	if (*token != '\0') {
+		request.auth_header = *header != '\0' ? header : "Authorization";
+		request.auth_value = token;
+	}
+	request.timeout_s = (guint)host->setting_integer(host, "timeout");
+	status = host->http(host, &request, NULL, &problem);
+	if (problem != NULL)
+		*text = as_sentence(problem);
+	else if (status == 0)
+		*text = g_strdup("The server did not answer.");
+	else
+		*text = g_strdup_printf("The server answered %u.", status);
+	return status;
+}
+
+/* answer:N, for the page Notices: what destination @n last answered. */
+static void
+remember_answer(
+	const AxisPluginHost *host,
+	const AxisPluginCall *call,
+	guint                 n,
+	const gchar          *text
+){
+	g_autofree gchar *key = g_strdup_printf("answer:%u", n);
+	g_autoptr(GString) value = g_string_new(NULL);
+
+	g_string_append_printf(value, "{\"time\": %" G_GINT64_FORMAT ", \"event\": ", g_get_real_time() / G_USEC_PER_SEC);
+	append_json(value, call->name);
+	g_string_append_printf(value, ", \"test\": %s, \"text\": ", call->test ? "true" : "false");
+	append_json(value, text);
+	g_string_append_c(value, '}');
+	(void)host->data_set(host, key, value->str);
+}
+
+/* The destinations of a list "1,3", as bits 1 to 5. */
+static guint
+settled_from(const gchar *list)
+{
+	g_auto(GStrv) numbers = g_strsplit(list, ",", -1);
+	guint bits = 0;
+	guint i;
+
+	for (i = 0; numbers[i] != NULL; i++) {
+		guint64 n = 0;
+
+		if (g_ascii_string_to_unsigned(g_strstrip(numbers[i]), 10, 1, DESTINATIONS, &n, NULL))
+			bits |= 1u << n;
+	}
+	return bits;
+}
+
+static gchar *
+settled_list(guint bits)
+{
+	g_autoptr(GString) list = g_string_new(NULL);
+	guint n;
+
+	for (n = 1; n <= DESTINATIONS; n++) {
+		if ((bits & (1u << n)) != 0)
+			g_string_append_printf(list, "%s%u", list->len > 0 ? "," : "", n);
+	}
+	return g_string_free(g_steal_pointer(&list), FALSE);
+}
+
+/* What each destination answered, as one reason of at most REASON_CHARS:
+ * each gets its share, so that every name is in it. */
+static void
+tell(
+	const AxisPluginHost *host,
+	GPtrArray            *parts
+){
+	g_autoptr(GString) reason = g_string_new(NULL);
+	glong share;
+	guint i;
+
+	if (parts->len == 0)
+		return;
+	share = REASON_CHARS / (glong)parts->len - 1;
+	for (i = 0; i < parts->len; i++) {
+		const gchar *part = g_ptr_array_index(parts, i);
+		g_autofree gchar *cut = g_utf8_substring(part, 0, MIN(g_utf8_strlen(part, -1), share));
+
+		g_string_append_printf(reason, "%s%s", i > 0 ? " " : "", cut);
+	}
+	host->reason(host, reason->str);
 }
 
 static gboolean
@@ -179,63 +439,181 @@ event(
 	const AxisPluginCall  *call,
 	gchar                **reason
 ){
-	g_autofree gchar *url = host->setting(host, "url");
-	g_autofree gchar *events = host->setting(host, "events");
-	g_autofree gchar *kind = host->setting(host, "kind");
-	g_autofree gchar *token = host->setting(host, "token");
-	g_autofree gchar *header = host->setting(host, "header");
-	gboolean ok = TRUE;
+	const gchar *only = call->test ? host->field(host, call, "destination") : "";
+	g_autofree gchar *list_key = g_strdup_printf("tmp:settled:%s", call->id);
+	g_autoptr(GPtrArray) parts = g_ptr_array_new_with_free_func(g_free);
+	gboolean listed = FALSE;
+	gboolean all_took = TRUE;
+	guint wanted = 0;
+	guint settled = 0;
+	guint n;
 
-	if (*url == '\0') {
+	/* 1. Who wants it: a test, the one it names, or every destination in
+	 * use; an event, those in use whose events name it. */
+	if (*only != '\0') {
+		guint64 number = 0;
+
+		if (!g_ascii_string_to_unsigned(only, 10, 1, DESTINATIONS, &number, NULL)) {
+			say(host, "There is no destination %.10s.", only);
+			return FALSE;
+		}
+		if (!in_use(host, (guint)number)) {
+			g_autofree gchar *name = name_of(host, (guint)number);
+
+			say(host, "%s has no address.", name);
+			return FALSE;
+		}
+		wanted = 1u << number;
+	}
+	for (n = 1; n <= DESTINATIONS && *only == '\0'; n++) {
+		g_autofree gchar *chosen = setting_of(host, "events", n);
+
+		if (in_use(host, n) && (call->test || has_line(chosen, call->name)))
+			wanted |= 1u << n;
+	}
+	if (wanted == 0) {
 		if (call->test)
 			host->reason(host, "No address is set.");
-	} else if (call->test || has_line(events, call->name)) {
-		g_autofree gchar *body = body_for(host, call, kind);
-		g_autofree gchar *problem = NULL;
-		AxisPluginRequest request;
+		return TRUE;
+	}
+	/* 2. Who has it already, from an attempt before.  A test keeps no list. */
+	if (!call->test) {
+		g_autofree gchar *list = host->data_get(host, list_key);
+
+		if (list != NULL) {
+			settled = settled_from(list);
+			listed = TRUE;
+		}
+	}
+	/* 3. Each of the others in turn. */
+	for (n = 1; n <= DESTINATIONS; n++) {
+		g_autofree gchar *name = NULL;
+		g_autofree gchar *text = NULL;
+		gboolean took;
+		gboolean final;
 		guint status;
 
-		AXIS_PLUGIN_INIT(request);
-		request.method = "POST";
-		request.url = url;
-		request.content_type = strcmp(kind, "ntfy") == 0 ? "text/plain" : "application/json";
-		request.body = body;
-		if (*token != '\0') {
-			request.auth_header = *header != '\0' ? header : "Authorization";
-			request.auth_value = token;
+		if ((wanted & (1u << n)) == 0)
+			continue;
+		name = name_of(host, n);
+		if ((settled & (1u << n)) != 0) {
+			g_ptr_array_add(parts, g_strdup_printf("%s: Done at an earlier attempt.", name));
+			continue;
 		}
-		request.timeout_s = (guint)host->setting_integer(host, "timeout");
-		status = host->http(host, &request, NULL, &problem);
-		ok = status >= 200 && status < 300;
-		if (problem != NULL)
-			host->reason(host, problem);
-		else
-			say(host, "The server answered %u.", status);
+		status = send_to(host, call, n, &text);
+		took = status >= 200 && status < 300;
 		/* It will not take it later either: not worth an hour of trying. */
-		if (!ok && (status == 400 || status == 401 || status == 403 || status == 404 || status == 410))
-			ok = !call->test;
+		final = took || status == 400 || status == 401 || status == 403 || status == 404 || status == 410;
+		all_took = all_took && took;
+		if (!call->test && final) {
+			settled |= 1u << n;
+			/* At once, before the next is tried, while another still wants
+			 * it: a retry does not send it here again. */
+			if ((wanted & ~settled) != 0) {
+				g_autofree gchar *value = settled_list(settled);
+
+				listed = host->data_set(host, list_key, value) || listed;
+			}
+		}
+		remember_answer(host, call, n, text);
+		if (!call->test && final && !took) {
+			g_autofree gchar *ended = given_up(text);
+
+			g_ptr_array_add(parts, g_strdup_printf("%s: %s", name, ended));
+		} else {
+			g_ptr_array_add(parts, g_strdup_printf("%s: %s", name, text));
+		}
 	}
-	return ok;
+	tell(host, parts);
+	/* 4. Done when every destination that wants it is. */
+	if (call->test)
+		return all_took;
+	if ((wanted & ~settled) != 0)
+		return FALSE;
+	if (listed)
+		(void)host->data_set(host, list_key, NULL);
+	return TRUE;
 }
 
+/* An address that a link can begin with: http or https, and a host. */
+static gboolean
+is_web_address(const gchar *text)
+{
+	g_autoptr(GUri) uri = NULL;
+	const gchar *p;
+
+	for (p = text; *p != '\0'; p++) {
+		if (!g_ascii_isgraph(*p))
+			return FALSE;
+	}
+	uri = g_uri_parse(text, G_URI_FLAGS_NONE, NULL);
+	return uri != NULL && (strcmp(g_uri_get_scheme(uri), "https") == 0 || strcmp(g_uri_get_scheme(uri), "http") == 0) &&
+		g_uri_get_host(uri) != NULL && *g_uri_get_host(uri) != '\0';
+}
+
+static gboolean
+activate(
+	const AxisPluginHost  *host,
+	gchar                **reason
+){
+	g_autofree gchar *address = host->setting(host, "axis_address");
+	guint n;
+
+	for (n = 1; n <= DESTINATIONS; n++) {
+		g_autofree gchar *url = setting_of(host, "url", n);
+
+		if (*url != '\0' && !g_str_has_prefix(url, "https://") && !g_str_has_prefix(url, "http://")) {
+			g_autofree gchar *name = name_of(host, n);
+
+			say(host, "%s: The address must begin with https:// or http://.", name);
+			return FALSE;
+		}
+	}
+	g_strstrip(address);
+	if (*address != '\0' && !is_web_address(address)) {
+		host->reason(host, "The address of this Axis, for links, must begin with https:// or http://, such as "
+			"https://axis.example.com.");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* The settings of destination N; S is "" for the first, "_N" for the others. */
+#define DESTINATION(N, S) \
+	{ "name" S, AXIS_PLUGIN_SETTING_TEXT, "Destination " #N ": Name", "Names the destination in what the plugin says " \
+	  "of each event. Empty: Destination " #N ".", "", 0, 0, NULL }, \
+	{ "kind" S, AXIS_PLUGIN_SETTING_CHOICE, "Destination " #N ": Service", "JSON sends the whole event, as " \
+	  "docs/PLUGIN-EVENTS.md describes it.", "JSON", 0, 0, "JSON|Discord|ntfy|Gotify" }, \
+	{ "url" S, AXIS_PLUGIN_SETTING_SECRET, "Destination " #N ": Address", "Kept like a password, because a Discord " \
+	  "address is one. For ntfy, the address of the topic; for Gotify, the one that ends in /message. The destination " \
+	  "is in use while it has an address.", NULL, 0, 0, NULL }, \
+	{ "room" S, AXIS_PLUGIN_SETTING_TEXT, "Destination " #N ": Room", "Not used by these services: leave it empty.", "", \
+	  0, 0, NULL }, \
+	{ "token" S, AXIS_PLUGIN_SETTING_SECRET, "Destination " #N ": Token", "Sent in a header, when there is one. For " \
+	  "ntfy, \"Bearer \" and the token; for Gotify, the application's token.", NULL, 0, 0, NULL }, \
+	{ "header" S, AXIS_PLUGIN_SETTING_TEXT, "Destination " #N ": Header the token is sent in", "Empty: Authorization. " \
+	  "For Gotify: X-Gotify-Key.", "", 0, 0, NULL }, \
+	{ "events" S, AXIS_PLUGIN_SETTING_EVENTS, "Destination " #N ": Events", NULL, "", 0, 0, NULL }
+
 static const AxisPluginSetting settings[] = {
-	{ "kind", AXIS_PLUGIN_SETTING_CHOICE, "What is at the address", "JSON sends the whole event, as docs/PLUGIN-EVENTS.md "
-	  "describes it.", "JSON", 0, 0, "JSON|Discord|ntfy|Gotify" },
-	{ "url", AXIS_PLUGIN_SETTING_SECRET, "Address", "Kept like a password, because a Discord address is one. For ntfy, the "
-	  "address of the topic; for Gotify, the one that ends in /message.", NULL, 0, 0, NULL },
-	{ "token", AXIS_PLUGIN_SETTING_SECRET, "Token", "Sent in a header, when there is one. For ntfy, \"Bearer \" and the token; "
-	  "for Gotify, the application's token.", NULL, 0, 0, NULL },
-	{ "header", AXIS_PLUGIN_SETTING_TEXT, "Header the token is sent in", "Empty: Authorization. For Gotify: X-Gotify-Key.", "",
-	  0, 0, NULL },
-	{ "timeout", AXIS_PLUGIN_SETTING_INTEGER, "Seconds it may take", NULL, "15", 1, 25, NULL },
-	{ "events", AXIS_PLUGIN_SETTING_EVENTS, "Events", NULL, "", 0, 0, NULL },
+	DESTINATION(1, ""),
+	DESTINATION(2, "_2"),
+	DESTINATION(3, "_3"),
+	DESTINATION(4, "_4"),
+	DESTINATION(5, "_5"),
+	{ "timeout", AXIS_PLUGIN_SETTING_INTEGER, "Seconds each may take", "How long each destination may take to answer. "
+	  "They are sent to one after another.", "15", 1, 25, NULL },
+	{ "axis_address", AXIS_PLUGIN_SETTING_TEXT, "Address of this Axis, for links", "Such as https://axis.example.com. "
+	  "With it, a notice sent to Discord, ntfy or Gotify ends with a link to its page in Axis. Empty: no link.", "", 0, 0,
+	  NULL },
 	{ NULL, 0, NULL, NULL, NULL, 0, 0, NULL }
 };
 
 static const gchar *const events[] = { "*", "download.progress", NULL };
 
+/* Five destinations of at most 25 seconds each, and the writes between them. */
 AXIS_PLUGIN_DEFINE({
 	AXIS_PLUGIN_HEAD, "webhook", "Webhook notifier", "1.0", "AGPL-3.0-or-later",
 	"Tells an address when something happens: Discord, ntfy, Gotify, or a server of yours that takes JSON.",
-	settings, events, NULL, NULL, NULL, 0, activate, NULL, event, NULL, NULL, NULL, 40, 0, 2
+	settings, events, NULL, NULL, NULL, 0, activate, NULL, event, NULL, NULL, NULL, 150, 0, 2
 });

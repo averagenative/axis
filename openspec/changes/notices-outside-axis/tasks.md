@@ -98,29 +98,35 @@ Tests:
 
 Build:
 
-- [ ] 4.1 `plugins/webhook.c`: the 37 settings of `design.md`, "The settings", today's keys for the first destination; `event_timeout_s` 150.
-- [ ] 4.2 `event()`: each destination in turn as in "Each destination's delivery": its events, the list under `tmp:settled:<event id>` written after each destination settles, `TRUE` and the list removed when all are settled, `FALSE` otherwise; no list for a test; a test to the destination named by the field `destination`, or to every one in use.
-- [ ] 4.3 `answer:<n>` after each attempt, in the form of "What each last answered"; the reason that names each destination, at most 500 characters.
-- [ ] 4.4 The line for `attention.raised` and `attention.ended` ("Not working: ", "Waiting for you: ", "Worth a look: ", "No longer needs attention: "), with the link when `axis_address` is set.
-- [ ] 4.5 `activate()`: every destination in use and `axis_address` checked, a reason that names the destination.
-- [ ] 4.6 `src/plugin/axis-plugin-deliver.c` and `axis-plugin-manager.h`: `axis_plugin_manager_test_to()`, the Test button's call with one more field.
-- [ ] 4.7 The head of `plugins/webhook.c`: the contract with the Notices page (`answer:<n>`, the settings' keys, the field `destination`).
+- [x] 4.1 `plugins/webhook.c`: the 37 settings of `design.md`, "The settings", today's keys for the first destination; `event_timeout_s` 150.
+  As built, the services are still JSON, Discord, ntfy and Gotify: `Matrix` joins them in slice 5 (task 5.2), and until then the five `room` settings say that these services do not use them. The plugin's description is unchanged, since Axis's catalogue holds the same words (`axis_plugin_catalogue_own()`).
+- [x] 4.2 `event()`: each destination in turn as in "Each destination's delivery": its events, the list under `tmp:settled:<event id>` written after each destination settles, `TRUE` and the list removed when all are settled, `FALSE` otherwise; no list for a test; a test to the destination named by the field `destination`, or to every one in use.
+  As built, the list is written after a destination settles only while another destination still wants the event: so an installation with one destination never writes one. See "As built (slice 4)" in `design.md`.
+- [x] 4.3 `answer:<n>` after each attempt, in the form of "What each last answered"; the reason that names each destination, at most 500 characters.
+  As built, the reason names each destination also when only one is in use ("Destination 1: The server answered 200."), and each destination's part of it is cut to an equal share of the 500 characters, so that every name is in it.
+- [x] 4.4 The line for `attention.raised` and `attention.ended` ("Not working: ", "Waiting for you: ", "Worth a look: ", "No longer needs attention: "), with the link when `axis_address` is set.
+  As built, both events get the link, as the `plugins` delta says; a level that is not known reads "Needs attention: ".
+- [x] 4.5 `activate()`: every destination in use and `axis_address` checked, a reason that names the destination.
+- [x] 4.6 `src/plugin/axis-plugin-deliver.c` and `axis-plugin-manager.h`: `axis_plugin_manager_test_to()`, the Test button's call with one more field.
+  As built, the made-up values of a test of `attention.raised` have the `state` `not-working`, and those of `attention.ended` the `state` `ended` and the `old_state` `not-working`, so that a test's line has a level; every other event's `state` is still empty.
+- [x] 4.7 The head of `plugins/webhook.c`: the contract with the Notices page (`answer:<n>`, the settings' keys, the field `destination`).
 
 Documentation:
 
-- [ ] 4.10 `docs/26`: the settings' new labels, enough for `/plugin-docs/labels`, which reads them without "Destination N: ". The page is rewritten in slice 7.
+- [x] 4.10 `docs/26`: the settings' new labels, enough for `/plugin-docs/labels`, which reads them without "Destination N: ". The page is rewritten in slice 7.
+  As built, `tests/test-plugin-docs.c` removes "Destination 1: " to "Destination 5: " from a label before it looks for it in the page.
 
 Tests, `tests/test-plugin-builtins.c` with its local server:
 
-- [ ] 4.20 `/plugin-builtins/webhook/settings-of-before`: The settings of before (today's keys alone, as `webhook_on()` sets them).
-- [ ] 4.21 `/plugin-builtins/webhook/one-of-two-down`: One of two is down. See it fail without the list.
-- [ ] 4.22 `/plugin-builtins/webhook/will-not-change`: An answer that will not change.
-- [ ] 4.23 `/plugin-builtins/webhook/own-events`: Each its own events; and the plugin's subscription is the union of the destinations' events.
-- [ ] 4.24 `/plugin-builtins/webhook/test-to-one`: A test to one.
-- [ ] 4.25 `/plugin-builtins/webhook/wrong-destination`: A destination that cannot be used.
-- [ ] 4.26 `/plugin-builtins/webhook/notice-on-discord`: A notice on Discord, and the end's line.
-- [ ] 4.27 `/plugin-builtins/webhook/given-up-keeps-list`: an event given up keeps its list, and "Deliver again" sends only to the destinations not settled.
-- [ ] 4.28 The existing `webhook/*` tests pass unchanged.
+- [x] 4.20 `/plugin-builtins/webhook/settings-of-before`: The settings of before (today's keys alone, as `webhook_on()` sets them).
+- [x] 4.21 `/plugin-builtins/webhook/one-of-two-down`: One of two is down. See it fail without the list.
+- [x] 4.22 `/plugin-builtins/webhook/will-not-change`: An answer that will not change.
+- [x] 4.23 `/plugin-builtins/webhook/own-events`: Each its own events; and the plugin's subscription is the union of the destinations' events.
+- [x] 4.24 `/plugin-builtins/webhook/test-to-one`: A test to one.
+- [x] 4.25 `/plugin-builtins/webhook/wrong-destination`: A destination that cannot be used.
+- [x] 4.26 `/plugin-builtins/webhook/notice-on-discord`: A notice on Discord, and the end's line.
+- [x] 4.27 `/plugin-builtins/webhook/given-up-keeps-list`: an event given up keeps its list, and "Deliver again" sends only to the destinations not settled.
+- [x] 4.28 The existing `webhook/*` tests pass unchanged.
 
 ## 5. Matrix (simple)
 

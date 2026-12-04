@@ -160,6 +160,19 @@ Discord, ntfy, Gotify and Matrix get one line. For the two new events it is the 
 
 `axis_plugin_manager_test()` makes up a call from the event's fields. A new `axis_plugin_manager_test_to()` adds one field to it, `destination`, which is in no event's list of fields and comes only from Axis's own page. The plugin's page keeps its Test button, which sends to every destination in use.
 
+### As built (slice 4)
+
+Where this design left a point open, slice 4 decided it so:
+
+- **The list.** It is written when a destination settles only while another destination still wants the event. Once every destination that wants it is settled, the event is done, and a list that was written is removed. So an installation with one destination writes no list, and a crash between its 2xx answer and Axis's record sends the event to it again, as before this change. The list is read at every attempt of an event, the first too: one that a stop cut short is made again with the same attempt number.
+- **The reason.** It names every destination that wants the event, also when only one is in use ("Destination 1: The server answered 200."), so that the plugin's page reads the same for one destination and for five. What the plugin host says of a failure ("the server answered 404") is written as a sentence after the name, and a destination that gave up has ", given up." at its end. A destination that took the event at an earlier attempt is "Done at an earlier attempt." Each destination's part is cut to an equal share of the 500 characters, so that every name is in it.
+- **What each last answered.** The text of `answer:<n>` is what the server answered, without "given up": the page shows the event and the time with it.
+- **The link.** Both events of Needs attention get it, as the `plugins` delta says. It is the address of this Axis without a `/` at its end, then the event's `link`. It is added only when the `link` begins with `/` and holds no space and no character that would end a link in Discord's Markdown, such as `<`, `)` or `]`; a path of Axis has none. A level that is not known reads "Needs attention: ".
+- **A test of a notice.** The Test button's made-up values gave every event an empty `state`. A test of `attention.raised` now has the `state` `not-working`, and one of `attention.ended` has `ended` with the `old_state` `not-working`, so that its line has a level. Every other event is made up as before.
+- **A test to one destination** that is not in use answers "Destination 3 has no address." (or its name), and a number that is not 1 to 5 "There is no destination 6."; nothing is sent. A test of the JSON service carries the field `destination` among the event's fields, as it carries every field of the call.
+- **`axis_address`**, when set, is checked as an `http` or `https` address with a host and no space.
+- **Matrix** comes in slice 5. Until then the services are the four of before, and the five `room` settings say that they are not used.
+
 ## Matrix
 
 **Everything in this section is written from memory of the Matrix client-server specification and is to verify against the specification before it is built.**
