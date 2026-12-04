@@ -690,6 +690,9 @@ typedef struct
  * @outcome: its outcome code (static)
  * @grab_id: the grab, when one was sent
  * @tries: releases it tried to send
+ * @profile_id: the quality profile it read when it began, which judged what
+ *   it found (0 when it read none: the owner was removed); the owner's may
+ *   be another by the time it ends
  */
 typedef struct
 {
@@ -699,6 +702,7 @@ typedef struct
 	const gchar *outcome;
 	gint64       grab_id;
 	guint        tries;
+	gint64       profile_id;
 } AxisAcquireSearchReport;
 
 /**

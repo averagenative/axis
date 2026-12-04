@@ -1396,16 +1396,18 @@ axis_tv_manual_key(
 		axis_tv_scope_name(scope), item);
 }
 
-gboolean
-axis_tv_store_enqueue_search(
-	AxisDbConn   *conn,
-	gint64        series_id,
-	AxisTvScope   scope,
-	gint64        item,
-	const gchar  *cause,
-	const gchar  *user,
-	gboolean     *created,
-	GError      **error
+static gboolean
+enqueue_search(
+	AxisDbConn         *conn,
+	gint64              series_id,
+	AxisTvScope         scope,
+	gint64              item,
+	const gchar        *cause,
+	const gchar        *user,
+	const AxisTvScope  *from_scope,
+	gint64              from_item,
+	gboolean           *created,
+	GError            **error
 ){
 	g_autoptr(JsonObject) payload = json_object_new();
 	g_autofree gchar *key = g_strcmp0(cause, "list") == 0 ? axis_tv_manual_key(series_id, scope, item) :
@@ -1465,6 +1467,10 @@ axis_tv_store_enqueue_search(
 	json_object_set_string_member(payload, "cause", cause);
 	if (user != NULL)
 		json_object_set_string_member(payload, "user", user);
+	if (from_scope != NULL) {
+		json_object_set_string_member(payload, "from_scope", axis_tv_scope_name(*from_scope));
+		json_object_set_int_member(payload, "from_item", *from_scope == AXIS_TV_SCOPE_SERIES ? 0 : from_item);
+	}
 	memset(&spec, 0, sizeof(spec));
 	spec.kind = AXIS_TV_SEARCH_KIND;
 	spec.queue = AXIS_ACQUIRE_SEARCH_QUEUE;
@@ -1489,4 +1495,34 @@ axis_tv_store_enqueue_search(
 			" AND state = 'queued' AND priority < $2::integer", 2, params, NULL, error);
 	}
 	return TRUE;
+}
+
+gboolean
+axis_tv_store_enqueue_search(
+	AxisDbConn   *conn,
+	gint64        series_id,
+	AxisTvScope   scope,
+	gint64        item,
+	const gchar  *cause,
+	const gchar  *user,
+	gboolean     *created,
+	GError      **error
+){
+	return enqueue_search(conn, series_id, scope, item, cause, user, NULL, 0, created, error);
+}
+
+gboolean
+axis_tv_store_enqueue_narrower(
+	AxisDbConn   *conn,
+	gint64        series_id,
+	AxisTvScope   scope,
+	gint64        item,
+	const gchar  *cause,
+	const gchar  *user,
+	AxisTvScope   from_scope,
+	gint64        from_item,
+	gboolean     *created,
+	GError      **error
+){
+	return enqueue_search(conn, series_id, scope, item, cause, user, &from_scope, from_item, created, error);
 }

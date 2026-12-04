@@ -178,9 +178,52 @@ they are**. After that, it shows what you selected.
 
 When you change the quality profile, Axis searches again at once for every
 wanted episode the series monitors, with the new profile: a whole season
-where enough of it is wanted, else each episode. The notice after **Save**
-says so, with the new profile's name. A change of destination alone
-searches for nothing.
+where enough of it is wanted, else each episode. A change of destination
+alone searches for nothing.
+
+Axis treats the series' searches that are queued or running when you
+change the profile this way:
+
+- Axis withdraws the searches it queued itself with the old profile and
+  plans the series again with the new one. For example, when the old
+  profile refused a season pack and Axis queued the season's episodes one by
+  one, Axis searches the whole season again first, with the new profile.
+- A search that you asked for yourself, such as **Search for S01E02**, stays
+  in the queue and runs with the new profile. When your own search of a
+  season or of the series found no pack and queued its episodes one by one,
+  Axis withdraws those episode searches and queues your search again, under
+  your name.
+- A search that is already running finishes with the old profile. If the
+  old profile accepted nothing that it found, it searches again at once with
+  the new profile. A search does this only once, also when its job runs
+  again after a failure. If you change the profile again after that, it
+  does not search again, and the series' history says so. It then queues
+  no episode searches: its episodes are due at once, and the next automatic
+  search looks for them with the newest profile, a whole season at a time
+  where enough of it is wanted.
+
+If you migrated the series from Sonarr and Axis does not search for it yet,
+Axis queues none of its own searches when you change the profile. Only the
+searches that you or another administrator asked for are kept or queued
+again, and they run with the new profile. If your running search of a
+season does not search again after a change, it queues the season's
+episodes one by one with the new profile, because nothing else searches the
+series.
+
+If the series' destination is offline when you change the profile, Axis
+queues no search, because it would fail. Axis withdraws the searches that
+it queued, and the episode searches that your own search of a season or of
+the series queued, and does not queue your search again. The next automatic
+search after the destination is back online searches for the series' wanted
+episodes with the new profile. If you migrated the series from Sonarr and
+Axis does not search for it yet, nothing searches for it by itself: the
+notice and the series' history tell you to search again once the
+destination is back.
+
+The notice after **Save** names the new profile and says whether Axis
+queued searches, found searches for the series already queued or running,
+or queued none and why. The series' history counts the searches that Axis
+queued, withdrew, or found waiting.
 
 Each season, in the **Episodes by season** card, lists its episodes with
 **Episode**, **Title**, **Air date**, **State** and **Quality**. The states
@@ -1061,7 +1104,11 @@ happened to every series.
   real series with dozens of searches has not been added since.
 - What needs attention, the **What you can do** box, **Search anyway** and
   the search after a new quality profile are checked by the tests with a
-  made-up series; they have not been seen in a browser yet.
+  made-up series; they have not been seen in a browser yet. That a new
+  quality profile withdraws the searches the old one queued, that a
+  running search searches again with it, and what happens on a held series
+  or with the destination offline, have run in the tests only, with a test
+  double for the indexer.
 - **Grab it anyway** for a missing episode beside a file that Axis does not
   replace by itself, and its import, have run in the tests only, with a
   made-up series and test doubles for the indexer and the download client.

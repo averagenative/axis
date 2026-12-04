@@ -417,6 +417,27 @@ axis_tv_store_enqueue_search(
 	GError      **error
 );
 
+/* axis_tv_store_enqueue_search() for a narrower search that follows the
+ * search of @from_scope and @from_item (a season's or the series') that took
+ * nothing (axis_tv_queue_narrower()).  A job it makes says which, in its
+ * payload's "from_scope" and "from_item", so that a change of profile can
+ * ask for that broader search again in place of the narrower ones
+ * (axis_tv_withdraw_searches()); one that was queued already is left as it
+ * is. */
+gboolean
+axis_tv_store_enqueue_narrower(
+	AxisDbConn   *conn,
+	gint64        series_id,
+	AxisTvScope   scope,
+	gint64        item,
+	const gchar  *cause,
+	const gchar  *user,
+	AxisTvScope   from_scope,
+	gint64        from_item,
+	gboolean     *created,
+	GError      **error
+);
+
 /* ── Adding, and what was brought over (axis-tv.c, axis-tv-brought.c) ── */
 
 /* The body of axis_tv_add(), in the caller's transaction: what a person's
@@ -728,6 +749,13 @@ axis_tv_acquire_info(void);
 
 /* ── Planning searches (axis-tv-follow.c) ───────────────────────── */
 
+/* Whether Axis can search for the series now: it has a destination root on
+ * a volume that is online, and a quality profile that can be used.  The
+ * scheduler passes over one that cannot be searched, and plans it again
+ * once it can be. */
+gboolean
+axis_tv_series_searchable(const AxisTvSeries *s);
+
 /* What the scheduler would queue for every wanted aired episode of the
  * series now, at most @limit searches: a season when several of it are
  * wanted (tv.pack_threshold), else each episode; the whole series first
@@ -745,6 +773,44 @@ axis_tv_plan_series(
 	GHashTable   *leave_out,
 	guint        *queued,
 	GError      **error
+);
+
+/**
+ * axis_tv_withdraw_searches:
+ * @conn: the caller's transaction, which holds the series' row locked
+ * @searchable: whether the series can be searched now
+ *   (axis_tv_series_searchable())
+ * @withdrawn: (out): the searches withdrawn
+ * @asked_again: (out): a person's broader searches queued again
+ * @not_asked: (out): a person's broader searches not queued again, because
+ *   the series cannot be searched now
+ *
+ * For a change of the series' quality profile: its searches that are queued,
+ * not running, and not a person's own are withdrawn, cancelled as the job
+ * queue cancels a queued job, so that the series can be planned afresh
+ * under the new profile (axis_tv_plan_series()).  Those are every search of
+ * Axis's own (added, scheduled, retry, profile) and every narrower search
+ * that a person's search queued when it took no pack
+ * (axis_tv_store_enqueue_narrower()), in whose place that person's search is
+ * queued again, with their cause and name; but while that person's search
+ * is still running (it queued them after its last look at the profile), they
+ * stay queued and run with the new profile.  When the series cannot be
+ * searched now (!@searchable), every such narrower search is withdrawn and
+ * no person's search is queued again: it would only fail and put its
+ * episodes off by the floor.  A person's own search (Search now, a manual
+ * search's list) stays queued, and runs with the profile the series has
+ * when it runs.  A running search is left to end (what it does then:
+ * axis_tv_run_search()).
+ */
+gboolean
+axis_tv_withdraw_searches(
+	AxisDbConn  *conn,
+	gint64       series_id,
+	gboolean     searchable,
+	guint       *withdrawn,
+	guint       *asked_again,
+	guint       *not_asked,
+	GError     **error
 );
 
 /* After a season (or series) search that took nothing: each wanted episode

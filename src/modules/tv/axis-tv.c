@@ -944,41 +944,249 @@ typedef struct
 	AxisTvEdited      edited;
 } Change;
 
+/* The series' searches queued and running now, a manual search's list not
+ * counted; of those running, the ones whose job searched again already after
+ * an earlier change of profile, in this run or an earlier attempt
+ * (axis_tv_run_search()): they do not search again. */
+static gboolean
+searches_in_flight(
+	AxisDbConn  *conn,
+	gint64       series_id,
+	guint       *queued,
+	guint       *running,
+	guint       *running_again,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *prefix = g_strdup_printf(AXIS_TV_SEARCH_KEY_PREFIX "%" G_GINT64_FORMAT ":", series_id);
+	const gchar *params[2];
+	gint64 n = 0;
+
+	*queued = 0;
+	*running = 0;
+	*running_again = 0;
+	params[0] = prefix;
+	params[1] = AXIS_TV_SEARCH_KIND;
+	if (!axis_db_conn_exec(conn, "SELECT count(*) FILTER (WHERE state = 'queued'), count(*) FILTER (WHERE state ="
+	        " 'running'), count(*) FILTER (WHERE state = 'running' AND payload->>'searched_again' IS NOT NULL) FROM job"
+	        " WHERE dedupe_key IS NOT NULL AND state IN ('queued', 'running') AND starts_with(dedupe_key, $1)"
+	        " AND strpos(dedupe_key, ':list:') = 0 AND kind = $2", 2, params, &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) > 0 && axis_db_result_get_int64(row, 0, 0, &n))
+		*queued = (guint)CLAMP(n, 0, G_MAXUINT);
+	if (axis_db_result_get_n_rows(row) > 0 && axis_db_result_get_int64(row, 0, 1, &n))
+		*running = (guint)CLAMP(n, 0, G_MAXUINT);
+	if (axis_db_result_get_n_rows(row) > 0 && axis_db_result_get_int64(row, 0, 2, &n))
+		*running_again = (guint)CLAMP(n, 0, G_MAXUINT);
+	return TRUE;
+}
+
 /* With a new profile: every wanted episode searched for again now, as the
  * scheduler groups them, their waits set back; and the item the change was
- * made from, whatever the scheduler would make of it. */
+ * made from, whatever the scheduler would make of it.  What the old profile
+ * queued goes first (axis_tv_withdraw_searches()): kept, it held its
+ * episodes from the plan, and a season whose pack the old profile refused
+ * was then searched only episode by episode.  A series that cannot be
+ * searched now (its destination offline) has them withdrawn all the same,
+ * and no person's search asked for again: run now, each would only fail and
+ * put its episodes' next search off by the floor, where withdrawn they stay
+ * due, and the scheduler plans them afresh, whole seasons first, once the
+ * series can be searched.  @after: (out): the series as it is after the
+ * change. */
 static gboolean
 search_with_new_profile(
-	AxisTv      *self,
-	AxisDbConn  *conn,
-	Change      *change,
-	GError     **error
+	AxisTv         *self,
+	AxisDbConn     *conn,
+	Change         *change,
+	AxisTvSeries  **after,
+	GError        **error
 ){
 	g_autofree gchar *id = axis_tv_int_text(change->series_id);
 	g_autofree gchar *floor = axis_tv_int_text(axis_tv_setting_duration(self, AXIS_TV_SETTING_FLOOR, 6 * 3600));
 	const gchar *params[2];
 	gboolean created = FALSE;
+	gboolean searchable;
+	gboolean held;
+	guint withdrawn = 0;
+	guint again = 0;
+	guint not_asked = 0;
 	guint queued = 0;
+	guint live = 0;
 
+	*after = NULL;
 	params[0] = id;
 	params[1] = floor;
+	/* (The series' row is written already: whether it can be searched is
+	 * known before anything is withdrawn.  At most 50 searches at once, as
+	 * before, or as many as were withdrawn: never fewer queued than the old
+	 * profile had.) */
 	if (!axis_db_conn_exec(conn, "UPDATE series_episode SET next_search_at = NULL, search_floor_s = $2::integer"
 	        " WHERE series_id = $1::bigint AND gone_at IS NULL AND monitored", 2, params, NULL, error) ||
-	    !axis_tv_plan_series(self, conn, change->series_id, "profile", change->user, 50, NULL, &queued, error))
+	    !axis_tv_store_series_one(conn, change->series_id, after, error))
 		return FALSE;
-	if (change->item > 0) {
+	searchable = *after != NULL && axis_tv_series_searchable(*after);
+	held = *after != NULL && axis_tv_hold_stops((*after)->search_hold);
+	if (!axis_tv_withdraw_searches(conn, change->series_id, searchable, &withdrawn, &again, &not_asked, error) ||
+	    !axis_tv_plan_series(self, conn, change->series_id, "profile", change->user, MAX(50, withdrawn), NULL,
+	        &queued, error))
+		return FALSE;
+	queued += again;
+	/* (Not while it cannot be searched: that search would only fail.) */
+	if (searchable && change->item > 0) {
 		if (!axis_tv_store_enqueue_search(conn, change->series_id, AXIS_TV_SCOPE_EPISODE, change->item, "profile",
 		        change->user, &created, error))
 			return FALSE;
 		queued += created ? 1 : 0;
-	} else if (change->season >= 0) {
+	} else if (searchable && change->season >= 0) {
 		if (!axis_tv_store_enqueue_search(conn, change->series_id, AXIS_TV_SCOPE_SEASON, change->season, "profile",
 		        change->user, &created, error))
 			return FALSE;
 		queued += created ? 1 : 0;
 	}
 	change->edited.searches = queued;
+	change->edited.asked_again = again;
+	change->edited.withdrawn = withdrawn;
+	change->edited.not_asked = not_asked;
+	/* (A held series' hold is why nothing of Axis's own is queued, whatever
+	 * else; it is said why only when a person's search was not queued
+	 * again, since that person has to search again.) */
+	change->edited.cannot_search = !searchable && *after != NULL && (!held || not_asked > 0);
+	/* What else is queued is a person's own, from before: the change queued
+	 * every other one there is. */
+	if (!searches_in_flight(conn, change->series_id, &live, &change->edited.running, &change->edited.running_again,
+	        error))
+		return FALSE;
+	change->edited.waiting = live > queued ? live - queued : 0;
 	return TRUE;
+}
+
+/* Why @after cannot be searched now (a clause: "The new profile cannot be
+ * used"), and when it can be (@when: "once the profile can be used"). */
+static gchar *
+cannot_search_why(
+	const AxisTvSeries  *after,
+	const gchar        **when
+){
+	if (!after->profile_usable) {
+		*when = "once the profile can be used";
+		return g_strdup("The new profile cannot be used");
+	}
+	if (after->root_id <= 0) {
+		*when = "once it has one";
+		return g_strdup("It has no destination root");
+	}
+	*when = "once the destination is back";
+	return g_strdup_printf("Its destination, %s, is on %s, which is not online", after->root_name != NULL ?
+		after->root_name : "its root", after->volume_name != NULL ? after->volume_name : "a volume");
+}
+
+/* Why Axis queues none of its own searches for @after, which cannot be
+ * searched now, and when it does; or, on a held series, why the @not_asked
+ * searches a person asked for are not queued again; with a space first. */
+static gchar *
+cannot_search_text(
+	const AxisTvSeries  *after,
+	gboolean             held,
+	guint                not_asked
+){
+	const gchar *when = NULL;
+	g_autofree gchar *why = cannot_search_why(after, &when);
+
+	if (held)
+		return g_strdup_printf(" %s, so %u %s that someone asked for %s not queued again: search again %s.", why,
+			not_asked, not_asked == 1 ? "search" : "searches", not_asked == 1 ? "is" : "are", when);
+	return g_strdup_printf(" %s, so Axis queues no search of its own now: it searches for the series' wanted episodes "
+		"%s.", why, when);
+}
+
+/* What the history says of the searches after a new profile, with a space
+ * first; the series is @series as it was before the change, and @after as
+ * it is now. */
+static gchar *
+profile_searches_text(
+	AxisDbConn          *conn,
+	const AxisTvSeries  *series,
+	const AxisTvSeries  *after,
+	const AxisTvEdited  *edited,
+	GError             **error
+){
+	g_autoptr(GString) text = g_string_new(NULL);
+	gboolean held = axis_tv_hold_stops(series->search_hold);
+	gboolean no_own = held || (edited->cannot_search && after != NULL);
+	guint waiting = edited->waiting;
+	guint running = edited->running;
+	guint again = MIN(edited->running_again, running);
+
+	if (held && edited->searches + waiting + running + edited->not_asked > 0) {
+		/* Not "nothing is wanted": what is queued or running is a person's,
+		 * or a person's search was not queued again (below). */
+		g_string_append(text, " The series was migrated and is held, so Axis queues no search of its own.");
+	} else if (!held && edited->cannot_search && after != NULL) {
+		g_autofree gchar *why = cannot_search_text(after, FALSE, 0);
+
+		g_string_append(text, why);
+	} else if (edited->searches > 0) {
+		g_string_append_printf(text, " %u %s queued for its wanted episodes with it", edited->searches,
+			edited->searches == 1 ? "search is" : "searches are");
+		if (edited->withdrawn > 0)
+			g_string_append_printf(text, ", in place of %u queued with the old one", edited->withdrawn);
+		g_string_append_c(text, '.');
+	} else if (waiting + running > 0) {
+		/* Not "nothing is wanted": searches for it are queued or running. */
+		g_string_append(text, " No new search is queued.");
+	} else {
+		/* Nothing queued: because nothing is wanted, or because what is
+		 * missing was migrated and is held.  The history says which. */
+		g_autoptr(AxisDbResult) found = NULL;
+		g_autofree gchar *id = axis_tv_int_text(series->id);
+		const gchar *params[1];
+		gint64 n = 0;
+
+		params[0] = id;
+		if (!axis_db_conn_exec(conn, "SELECT count(*) FROM series_episode e WHERE e.series_id = $1::bigint"
+		        " AND e.gone_at IS NULL AND " AXIS_TV_EPISODE_HELD_SQL("e"), 1, params, &found, error))
+			return NULL;
+		if (axis_db_result_get_n_rows(found) > 0)
+			axis_db_result_get_int64(found, 0, 0, &n);
+		if (held)
+			g_string_append(text, " The series was migrated and is held, so nothing is searched for until searching "
+				"is started.");
+		else if (n > 0)
+			g_string_append_printf(text, " Nothing is searched for: %" G_GINT64_FORMAT " %s held apart because Sonarr "
+				"has a file for %s that Axis does not see, and nothing else of it is wanted under the profile now.", n,
+				n == 1 ? "episode is" : "episodes are", n == 1 ? "it" : "each");
+		else
+			g_string_append(text, " Nothing of it is wanted under it now, so nothing is searched for.");
+	}
+	/* Held, or not searchable now: the searches queued are only a person's,
+	 * asked for again in place of their narrower ones. */
+	if (no_own && edited->asked_again > 0)
+		g_string_append_printf(text, " %u %s that someone asked for %s queued again with it.", edited->asked_again,
+			edited->asked_again == 1 ? "search" : "searches", edited->asked_again == 1 ? "is" : "are");
+	/* Held, and not searchable now: nothing searches it by itself, so the
+	 * person whose search was not queued again has to search again. */
+	if (held && edited->cannot_search && edited->not_asked > 0 && after != NULL) {
+		g_autofree gchar *why = cannot_search_text(after, TRUE, edited->not_asked);
+
+		g_string_append(text, why);
+	}
+	if (edited->withdrawn > 0 && (no_own || edited->searches == 0))
+		g_string_append_printf(text, " The %u %s queued with the old one %s withdrawn.", edited->withdrawn,
+			edited->withdrawn == 1 ? "search" : "searches", edited->withdrawn == 1 ? "was" : "were");
+	/* Queued or running already: what each does with the new profile. */
+	if (waiting > 0)
+		g_string_append_printf(text, " %u %s for it %s queued already, and %s with it.", waiting,
+			waiting == 1 ? "search" : "searches", waiting == 1 ? "was" : "were", waiting == 1 ? "runs" : "run");
+	if (running - again > 0)
+		g_string_append_printf(text, " %u %s for it %s running, begun with the old profile; %s again with the new "
+			"one if the old one accepts nothing it found.", running - again, running - again == 1 ? "search" :
+			"searches", running - again == 1 ? "is" : "are", running - again == 1 ? "it searches" : "each searches");
+	/* A search searches again once for each job, whatever attempt of it
+	 * runs (axis_tv_run_search()): this run of it, or an earlier one, did. */
+	if (again > 0)
+		g_string_append_printf(text, " %u %s for it searched again already, after an earlier change of profile, and "
+			"%s not search again.", again, again == 1 ? "search" : "searches", again == 1 ? "does" : "do");
+	return g_string_free(g_steal_pointer(&text), FALSE);
 }
 
 static gboolean
@@ -995,6 +1203,7 @@ edit_one(
 	g_autofree gchar *profile = NULL;
 	g_autofree gchar *root = NULL;
 	g_autofree gchar *searched = NULL;
+	g_autoptr(AxisTvSeries) after = NULL;
 	Checked checked;
 	const gchar *params[3];
 	gboolean ok;
@@ -1025,25 +1234,10 @@ edit_one(
 	/* A new profile: what it wants is searched for now, not after the waits
 	 * the old one's verdicts earned.  A new destination alone changes no
 	 * verdict. */
-	ok = ok && (!change->edited.profile_changed || search_with_new_profile(self, conn, change, error));
-	if (ok && change->edited.profile_changed && change->edited.searches == 0) {
-		/* Nothing queued: because nothing is wanted, or because what is
-		 * missing was migrated and is held.  The history says which. */
-		g_autoptr(AxisDbResult) apart = NULL;
-		gint64 n = 0;
-
-		ok = axis_db_conn_exec(conn, "SELECT count(*) FROM series_episode e WHERE e.series_id = $1::bigint"
-			" AND e.gone_at IS NULL AND " AXIS_TV_EPISODE_HELD_SQL("e"), 1, params, &apart, error);
-		if (ok && axis_db_result_get_n_rows(apart) > 0)
-			axis_db_result_get_int64(apart, 0, 0, &n);
-		searched = axis_tv_hold_stops(series->search_hold) ? g_strdup(" The series was migrated and is held, so "
-			"nothing is searched for until searching is started.") : n > 0 ? g_strdup_printf(" Nothing is searched for: %"
-			G_GINT64_FORMAT " %s held apart because Sonarr has a file for %s that Axis does not see, and nothing else of "
-			"it is wanted under the profile now.", n, n == 1 ? "episode is" : "episodes are", n == 1 ? "it" : "each") :
-			g_strdup(" Nothing of it is wanted under it now, so nothing is searched for.");
-	} else if (change->edited.profile_changed) {
-		searched = g_strdup_printf(" %u %s queued for its wanted episodes with it.", change->edited.searches,
-			change->edited.searches == 1 ? "search is" : "searches are");
+	ok = ok && (!change->edited.profile_changed || search_with_new_profile(self, conn, change, &after, error));
+	if (ok && change->edited.profile_changed) {
+		searched = profile_searches_text(conn, series, after, &change->edited, error);
+		ok = searched != NULL;
 	}
 	ok = ok && axis_tv_store_eventf(conn, series, 0, "changed", change->user, error, "Changed%s%s: %s.%s",
 		change->user != NULL ? " by " : "", change->user != NULL ? change->user : "", changes->str,

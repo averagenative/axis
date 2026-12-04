@@ -39,6 +39,8 @@ struct _AxisTestProwlarr
 	gboolean              wrong_magnets;	/* (lock) */
 	AxisTestProwlarrMode  mode;		/* (lock) */
 	guint                 delay_ms;		/* (lock) */
+	gint                  answered;		/* (lock) searches answered, -1 every one */
+	GCond                 answer_cond;	/* (lock) signalled when @answered grows */
 	GHashTable           *searches;		/* (lock) type (or "") -> body */
 	GPtrArray            *queries;		/* (lock) gchar * of every search */
 	guint                 n_requests;	/* (lock) */
@@ -579,9 +581,15 @@ handle(
 	} else if (strcmp(path, "/api/v1/search") == 0) {
 		g_autofree gchar *type = request->query != NULL ? query_value(request->query, "type") : NULL;
 		const gchar *chosen;
+		guint index;
 
 		g_mutex_lock(&self->lock);
 		g_ptr_array_add(self->queries, g_strdup(request->query != NULL ? request->query : ""));
+		/* Held (axis_test_prowlarr_set_answered()): counted, and not answered
+		 * until it is let go. */
+		index = self->queries->len - 1;
+		while (self->answered >= 0 && index >= (guint)self->answered)
+			g_cond_wait(&self->answer_cond, &self->lock);
 		chosen = g_hash_table_lookup(self->searches, type != NULL ? type : "");
 		if (chosen == NULL)
 			chosen = g_hash_table_lookup(self->searches, "");
@@ -612,6 +620,8 @@ start(
 	AxisTestProwlarr *self = g_new0(AxisTestProwlarr, 1);
 
 	g_mutex_init(&self->lock);
+	g_cond_init(&self->answer_cond);
+	self->answered = -1;
 	self->key = g_strdup(key);
 	self->prefix = g_strdup(prefix != NULL ? prefix : "");
 	self->recorded = recorded;
@@ -648,6 +658,8 @@ axis_test_prowlarr_free(AxisTestProwlarr *self)
 {
 	if (self == NULL)
 		return;
+	/* A search still held is answered, so that the server can stop. */
+	axis_test_prowlarr_set_answered(self, -1);
 	axis_test_plex_free(self->server);
 	g_hash_table_unref(self->searches);
 	g_hash_table_unref(self->releases);
@@ -658,6 +670,7 @@ axis_test_prowlarr_free(AxisTestProwlarr *self)
 	g_free(self->elsewhere);
 	g_free(self->site);
 	g_free(self->indexers);
+	g_cond_clear(&self->answer_cond);
 	g_mutex_clear(&self->lock);
 	g_free(self);
 }
@@ -745,6 +758,17 @@ axis_test_prowlarr_set_search_delay(
 ){
 	g_mutex_lock(&self->lock);
 	self->delay_ms = milliseconds;
+	g_mutex_unlock(&self->lock);
+}
+
+void
+axis_test_prowlarr_set_answered(
+	AxisTestProwlarr *self,
+	gint              n
+){
+	g_mutex_lock(&self->lock);
+	self->answered = n;
+	g_cond_broadcast(&self->answer_cond);
 	g_mutex_unlock(&self->lock);
 }
 

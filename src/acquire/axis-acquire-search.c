@@ -2078,6 +2078,8 @@ axis_acquire_run_search(
 	axis_db_pool_release(self->pool, conn);
 	if (!ok)
 		goto out;
+	if (s.want != NULL)
+		report.profile_id = s.want->profile_id;
 	if (s.want == NULL) {
 		report.skipped = skipped != NULL ? skipped : "it was removed";
 		goto out;

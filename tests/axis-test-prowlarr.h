@@ -175,6 +175,17 @@ axis_test_prowlarr_set_search_delay(
 	guint             milliseconds
 );
 
+/* Only the first @n searches of the fake's life are answered: a later one
+ * is counted (axis_test_prowlarr_n_searches()) and then waits, the server
+ * busy meanwhile, until this lets it go with a greater @n, or with -1, every
+ * one (the default).  A test does what it needs while a search waits for
+ * its answer, without a race. */
+void
+axis_test_prowlarr_set_answered(
+	AxisTestProwlarr *self,
+	gint              n
+);
+
 /**
  * axis_test_prowlarr_fixture:
  * @name: a file of tests/fixtures/prowlarr

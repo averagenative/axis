@@ -184,7 +184,8 @@ const gchar *
 axis_tv_web_done_message(const gchar *key);
 
 /* The same with what only the series' page knows: a new quality profile's
- * name ("profile", "profile_none"), and with @episodes (nullable,
+ * name ("profile", "profile_waiting", "profile_again", "profile_later",
+ * "profile_none") and whether it is held, and with @episodes (nullable,
  * AxisTvEpisode) whether nothing was searched for because episodes are held
  * apart; %NULL for a key that is none (transfer full). */
 gchar *
