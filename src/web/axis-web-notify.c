@@ -5,8 +5,10 @@
  * What the page relies on is written at the head of plugins/webhook.c: the
  * keys of each destination's settings (name, kind, url, room, token, header
  * and events for the first; the same with "_2" to "_5" after them for the
- * others), the field "destination" of a test, and the value answer:N that
- * the plugin writes after each attempt to send to destination N.  What the
+ * others), the field "destination" of a test, the value answer:N that the
+ * plugin writes after each attempt to send to destination N, the key place:N
+ * that the page keeps in the plugin's store (below), and activate()'s checks,
+ * which the page makes from a copy before it saves.  What the
  * page draws of a field (its label, its help, the services to choose from)
  * is what the plugin declares, so that a service or a field it gains is on
  * the page without a change here; the Room field is drawn while one of the
@@ -15,6 +17,17 @@
  * A destination keeps its number.  Remove clears its settings in place and
  * moves no other: an event that is tried again names the destinations that
  * are done with it by their numbers (tmp:settled:<event id>).
+ *
+ * So a number alone does not say which destination a form was drawn for.
+ * Each destination the page adds gets an id of its own, kept in the plugin's
+ * store as place:N (not under tmp:, which Axis removes after seven days) and
+ * deleted when the page removes it.  The form of a change and the page that
+ * asks before a removal carry it, and a post whose id is not the one of the
+ * destination in that place now changes nothing: it was drawn for one that
+ * was removed since, and another may hold its place, with a token of its
+ * own.  A place set up on the plugin's own page has no id, and a form that
+ * carries none matches it.  The plugin's page knows nothing of the id: a
+ * destination replaced there keeps the id of the one before.
  *
  * An address and a token are secrets.  They go in and never come out: in no
  * page, log line, error or address.  What a destination last answered is
@@ -31,6 +44,7 @@
 #include <htmx-glib.h>
 #include <json-glib/json-glib.h>
 
+#include "core/axis-error.h"
 #include "web/axis-secret.h"
 #include "web/axis-web-activity.h"
 #include "web/axis-web-auth-private.h"
@@ -122,6 +136,7 @@ typedef struct
 	gchar    *values[N_PARTS]; /* url and token are secrets */
 	gboolean  events_shown;
 	gboolean  remove_token;
+	gchar    *place;           /* the id of the destination it was drawn for */
 	gchar    *axis_address;
 	gchar    *timeout;
 } Form;
@@ -154,7 +169,11 @@ typedef struct
 	gboolean        blocked;  /* the state did not let the action run */
 	gboolean        missing;  /* no such destination */
 	gboolean        done;     /* the change was made */
+	gboolean        stale;    /* the form was drawn for another destination: nothing was saved */
+	gchar          *place;    /* the id of the destination in place n now; "" for none */
+	gchar          *partly;   /* what was done before a step failed, as the start of a sentence */
 	gchar          *text;     /* what a test came to */
+	gboolean        took;     /* a test: the destination took it */
 	gchar          *problem;  /* a mistake of the form: nothing was saved */
 	GError         *error;    /* what the plugin manager or the database refused */
 } Work;
@@ -171,6 +190,7 @@ form_clear(Form *form)
 			g_free(form->values[i]);
 		form->values[i] = NULL;
 	}
+	g_clear_pointer(&form->place, g_free);
 	g_clear_pointer(&form->axis_address, g_free);
 	g_clear_pointer(&form->timeout, g_free);
 }
@@ -190,6 +210,8 @@ work_free(Work *work)
 		g_free(work->answers[i].event);
 		g_free(work->answers[i].text);
 	}
+	g_free(work->place);
+	g_free(work->partly);
 	g_free(work->text);
 	g_free(work->problem);
 	g_clear_error(&work->error);
@@ -398,11 +420,14 @@ events_in_order(void)
 /* ── The checks before anything is saved ────────────────────────── */
 
 /*
- * The checks of activate() in plugins/webhook.c, made before anything is
- * saved, so that a form with a mistake changes nothing and the plugin keeps
- * running meanwhile.  /web-notify/mistake holds the page and the plugin to
- * the same answers.  The plugin may still refuse what passed here (its next
- * version, say): the page then says that it did not start, and why.
+ * The checks of activate() in plugins/webhook.c, copied word for word and
+ * made before anything is saved, so that a form with a mistake changes
+ * nothing and the plugin keeps running meanwhile.  A copy, since a plugin
+ * links nothing of Axis and is one file: /web-notify/checks-agree runs both
+ * on a table of good and bad values and fails when the page takes what
+ * activate() refuses, or the other way round.  The plugin may still refuse
+ * what passed here (a rule of its next version that the table does not
+ * try): the page then says that it did not start, and why.
  */
 
 /* Why @text cannot begin the links of a notice, or %NULL: address_problem()
@@ -621,29 +646,99 @@ set_settings(
 		(const gchar *const *)values->pdata, &work->error);
 }
 
+/* Clears destination @n's secret @part.  @always: also when the view read
+ * under the lock says that it is not set, since the plugin's own page may
+ * have set it since. */
 static gboolean
 clear_secret(
 	Work        *work,
 	guint        n,
-	const gchar *part
+	const gchar *part,
+	gboolean     always
 ){
 	g_autofree gchar *key = key_of(n, part);
 
-	if (!is_set(work->view, n, part))
+	if (!always && !is_set(work->view, n, part))
 		return TRUE;
 	return axis_plugin_manager_clear_secret(work->owner->manager, PLUGIN, key, &work->error);
 }
 
+/* Deletes the value @what:@n of the plugin's store, if it is there. */
 static gboolean
-forget_answer(
-	Work *work,
-	guint n
+forget(
+	Work        *work,
+	const gchar *what,
+	guint        n
 ){
-	g_autofree gchar *key = g_strdup_printf("answer:%u", n);
+	g_autofree gchar *key = g_strdup_printf("%s:%u", what, n);
 	const gchar *params[2] = { PLUGIN, key };
 
 	return axis_db_pool_exec(work->owner->pool, "DELETE FROM plugin_data WHERE plugin_id = $1 AND key = $2", 2, params,
 		NULL, &work->error);
+}
+
+/* Reads the id of the destination in place @n into work->place: "" when it
+ * has none. */
+static gboolean
+read_place(
+	Work  *work,
+	guint  n
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *key = g_strdup_printf("place:%u", n);
+	const gchar *params[2] = { PLUGIN, key };
+
+	g_clear_pointer(&work->place, g_free);
+	if (!axis_db_pool_exec(work->owner->pool, "SELECT value FROM plugin_data WHERE plugin_id = $1 AND key = $2", 2,
+	        params, &rows, &work->error))
+		return FALSE;
+	work->place = g_strdup(axis_db_result_get_n_rows(rows) == 1 ? axis_db_result_get_text(rows, 0, 0) : "");
+	return TRUE;
+}
+
+/* Gives the destination added in place @n an id of its own, by the rules of
+ * the plugin's store: a key that is there may always be written, and a new
+ * one only while the plugin keeps fewer than 10,000 values.  (writing) */
+static gboolean
+mark_place(
+	Work  *work,
+	guint  n
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *key = g_strdup_printf("place:%u", n);
+	g_autofree gchar *id = g_uuid_string_random();
+	const gchar *params[3] = { PLUGIN, key, id };
+
+	if (!axis_db_pool_exec(work->owner->pool, "INSERT INTO plugin_data (plugin_id, key, value, written_at)"
+	        " SELECT $1, $2, $3, now() WHERE (EXISTS (SELECT 1 FROM plugin_data WHERE plugin_id = $1 AND key = $2) OR"
+	        " (SELECT count(*) FROM plugin_data WHERE plugin_id = $1) < 10000)"
+	        " ON CONFLICT (plugin_id, key) DO UPDATE SET value = EXCLUDED.value, written_at = EXCLUDED.written_at"
+	        " RETURNING 1", 3, params, &rows, &work->error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(rows) != 1) {
+		g_set_error_literal(&work->error, AXIS_ERROR, AXIS_ERROR_CONFIG, "Webhook notifier already keeps as many "
+			"values as a plugin may (10,000), so Axis did not add the destination.");
+		return FALSE;
+	}
+	g_free(work->place);
+	work->place = g_steal_pointer(&id);
+	return TRUE;
+}
+
+/* Whether the form was drawn for the destination that is in place @n now: it
+ * carries that destination's id, or none for a place without one.  (writing) */
+static gboolean
+same_destination(
+	Work  *work,
+	guint  n
+){
+	if (!read_place(work, n))
+		return FALSE;
+	if (strcmp(work->place, work->form.place != NULL ? work->form.place : "") != 0) {
+		work->stale = TRUE;
+		return FALSE;
+	}
+	return TRUE;
 }
 
 /* Destination @n's @part to @value, when the plugin has it; @value %NULL:
@@ -692,6 +787,8 @@ save(Work *work)
 	} else if (!in_use(view, n)) {
 		work->missing = TRUE;
 		return;
+	} else if (!same_destination(work, n)) {
+		return;
 	}
 	problem = destination_problem(view, n, adding, form);
 	if (problem != NULL) {
@@ -713,16 +810,26 @@ save(Work *work)
 		put(view, n, parts[i], value, names, values);
 	}
 	if (adding) {
-		/* What the place held before is not the new one's: its answer, and
-		 * a token that would go to the new address. */
-		if (!forget_answer(work, n))
+		/* What the place held before is not the new one's: its answer, a
+		 * token that would go to the new address (cleared whatever the view
+		 * says, since the plugin's own page may have set one since it was
+		 * read), and its id.  The new id before the settings, so that the
+		 * new destination never has the id of another. */
+		if (!forget(work, "answer", n))
 			return;
-		if ((form->values[PART_TOKEN] == NULL || *form->values[PART_TOKEN] == '\0') && !clear_secret(work, n, "token"))
+		if ((form->values[PART_TOKEN] == NULL || *form->values[PART_TOKEN] == '\0') &&
+		    !clear_secret(work, n, "token", TRUE))
 			return;
+		if (!mark_place(work, n))
+			return;
+	} else if (form->remove_token && is_set(view, n, "token")) {
+		/* The token before the rest: with a new address, the old token is
+		 * never sent there, not even between two changes. */
+		if (!clear_secret(work, n, "token", FALSE))
+			return;
+		work->partly = g_strdup("Axis removed the token, but saved nothing else:");
 	}
 	if (!set_settings(work, names, values))
-		return;
-	if (!adding && form->remove_token && !clear_secret(work, n, "token"))
 		return;
 	work->done = TRUE;
 }
@@ -743,13 +850,20 @@ remove_destination(Work *work)
 		work->missing = TRUE;
 		return;
 	}
-	if (!clear_secret(work, n, "url") || !clear_secret(work, n, "token"))
+	if (!same_destination(work, n))
+		return;
+	/* Its id first: a form drawn for it is refused from then on. */
+	if (!forget(work, "place", n) || !clear_secret(work, n, "url", FALSE))
+		return;
+	work->partly = g_strdup("Axis sends nothing to this destination from now on, but it could not clear all of its "
+		"settings:");
+	if (!clear_secret(work, n, "token", FALSE))
 		return;
 	for (i = 0; i < N_PARTS; i++) {
 		if (i != PART_URL && i != PART_TOKEN)
 			put(view, n, parts[i], NULL, names, values);
 	}
-	if (!set_settings(work, names, values) || !forget_answer(work, n))
+	if (!set_settings(work, names, values) || !forget(work, "answer", n))
 		return;
 	work->done = TRUE;
 }
@@ -767,10 +881,9 @@ save_common(Work *work)
 
 		if (problem != NULL) {
 			work->problem = g_strdup_printf("The address of this Axis, for links, %s.", problem);
-			/* A password typed into it is not shown again: the field shows
-			 * what is saved. */
-			if (strstr(problem, "password") != NULL)
-				g_clear_pointer(&form->axis_address, g_free);
+			/* A refused address is not shown again, whatever refused it: it
+			 * may hold a password.  The field shows what is saved. */
+			g_clear_pointer(&form->axis_address, g_free);
 			return;
 		}
 		if (index_of(work->view, "axis_address") >= 0) {
@@ -799,8 +912,8 @@ test(Work *work)
 		work->missing = TRUE;
 		return;
 	}
-	work->done = axis_plugin_manager_test_to(work->owner->manager, PLUGIN, "attention.raised", number, &work->text,
-		&work->error);
+	work->done = axis_plugin_manager_test_to(work->owner->manager, PLUGIN, "attention.raised", number, &work->took,
+		&work->text, &work->error);
 }
 
 static void
@@ -826,6 +939,12 @@ work_run(Work *work)
 			break;
 		case ACTION_TEST:
 			test(work);
+			break;
+		case ACTION_FORM:
+		case ACTION_ASK:
+			/* The id that the form carries. */
+			if (work->n != 0)
+				(void)read_place(work, work->n);
 			break;
 		default:
 			break;
@@ -957,7 +1076,7 @@ state_block(const Work *work)
 	case STATE_PLUGINS_OFF:
 		return paragraph("notice notice-warning", OFF_TEXT);
 	case STATE_NOT_LOADED:
-		text = g_strdup_printf("Plugins are not loaded in this start: %s", work->safe);
+		text = g_strdup_printf("Axis did not load plugins when it started: %s", work->safe);
 		link = FALSE;
 		break;
 	case STATE_NO_NOTIFIER:
@@ -1151,7 +1270,7 @@ destinations_card(Work *work)
 	else
 		ADD(card, paragraph(NULL, "No destination is set up yet. Add one, and choose the events it gets."));
 	if (!on && shown > 0)
-		ADD(card, paragraph("help", "Send a test is there while Webhook notifier is on."));
+		ADD(card, paragraph("help", "You can send a test while Webhook notifier is on."));
 	if (shown < places(view)) {
 		ADD(card, link_to(PAGE "/new", "Add a destination", "button"));
 	} else if (places(view) == MOST) {
@@ -1336,11 +1455,14 @@ form_page(
 	title = adding ? g_strdup("Add a destination") : g_strdup_printf("Change %s", name);
 	action = adding ? g_strdup(PAGE "/new") : g_strdup_printf(PAGE "/%u", n);
 	content = page_begin(title, "Each destination gets the events you choose for it. Axis checks what you enter "
-		"before it saves anything, and a mistake changes nothing.");
+		"before it saves anything, and tells you what to correct.");
 	if (problem != NULL)
 		axis_web_auth_add(content, axis_web_auth_notice(TRUE, problem));
 	card = axis_web_settings_card(adding ? "The new destination" : name);
 	post = axis_web_auth_post_form(work->request, action);
+	/* Which destination the form is for: the one in place n now. */
+	if (!adding)
+		axis_web_auth_add(post, axis_web_auth_hidden("place", work->place != NULL ? work->place : ""));
 	for (i = 0; i < N_PARTS; i++) {
 		const gchar *value = form->values[i];
 
@@ -1453,13 +1575,15 @@ ask_page(Work *work)
 
 	htmx_element_add_class(HTMX_ELEMENT(post), "inline-form");
 	axis_web_auth_add(post, axis_web_auth_hidden("confirm", "yes"));
+	axis_web_auth_add(post, axis_web_auth_hidden("place", work->place != NULL ? work->place : ""));
 	axis_web_auth_add(post, axis_web_auth_button(title, "button-danger"));
 	axis_web_auth_add(content, post);
 	ADD(content, link_to(PAGE, "Keep it, and go back to Notices", NULL));
 	return respond(work->request, title, g_steal_pointer(&content), 200);
 }
 
-/* A line of the log for each change, with nothing of what was typed. */
+/* A line of the log for each change, with nothing of what was typed: "in
+ * part" when a step failed after another was done. */
 static void
 audit(
 	const Work  *work,
@@ -1467,14 +1591,20 @@ audit(
 ){
 	g_autofree gchar *number = work->n > 0 ? g_strdup_printf("%u", work->n) : g_strdup("-");
 
-	axis_web_auth_audit("notices %s%s: destination=%s by=%s client=%s", word, work->done ? "" : " refused", number,
-		work->user, axis_web_request_get_client_address(work->request));
+	axis_web_auth_audit("notices %s%s: destination=%s by=%s client=%s", word, work->done ? "" : work->partly != NULL ?
+		" in part" : " refused", number, work->user, axis_web_request_get_client_address(work->request));
 }
+
+#define STALE "This destination was changed or removed in the meantime, so Axis %s nothing. Open it again from the " \
+	"list."
 
 static HtmxResponse *
 work_answer(Work *work)
 {
-	const gchar *message = work->problem != NULL ? work->problem : work->error != NULL ? work->error->message : NULL;
+	const gchar *reason = work->problem != NULL ? work->problem : work->error != NULL ? work->error->message : NULL;
+	/* What was done before the step that failed, then why it failed. */
+	g_autofree gchar *message = work->partly != NULL && !work->done && reason != NULL ?
+		g_strdup_printf("%s %s", work->partly, reason) : g_strdup(reason);
 	gboolean adding = work->action == ACTION_SAVE && work->added;
 
 	switch (work->action) {
@@ -1497,6 +1627,13 @@ work_answer(Work *work)
 		return show_page(work, NULL, FALSE, 409);
 	if (work->missing)
 		return not_found(work->request);
+	/* The list as it is now, not the form again: it would be the form of
+	 * the destination in that place now. */
+	if (work->stale) {
+		g_autofree gchar *stale = g_strdup_printf(STALE, work->action == ACTION_REMOVE ? "removed" : "saved");
+
+		return show_page(work, stale, TRUE, 409);
+	}
 	switch (work->action) {
 	case ACTION_SHOW:
 		return show_page(work, NULL, FALSE, 200);
@@ -1519,7 +1656,8 @@ work_answer(Work *work)
 	case ACTION_TEST:
 		if (message != NULL)
 			return show_page(work, message, TRUE, 409);
-		return show_page(work, work->text, FALSE, 200);
+		/* What the destination answered: a problem when it did not take it. */
+		return show_page(work, work->text, !work->took, 200);
 	case ACTION_COMMON:
 		if (!work->done)
 			return show_page(work, message, TRUE, 409);
@@ -1644,6 +1782,7 @@ read_form(
 		form->values[PART_EVENTS] = g_string_free(g_steal_pointer(&chosen), FALSE);
 	}
 	form->remove_token = g_strcmp0(htmx_request_get_form_value(request, "remove_token"), "yes") == 0;
+	form->place = g_strdup(htmx_request_get_form_value(request, "place"));
 	form->axis_address = g_strdup(htmx_request_get_form_value(request, "axis_address"));
 	form->timeout = g_strdup(htmx_request_get_form_value(request, "timeout"));
 }
@@ -1711,15 +1850,20 @@ handle_ask(HtmxRequest *request, GHashTable *params, gpointer data)
 static HtmxResponse *
 handle_remove(HtmxRequest *request, GHashTable *params, gpointer data)
 {
+	AxisWebNotify *self = data;
 	guint n = number_of(params);
+	g_autoptr(Work) work = NULL;
 
-	if (n == 0)
+	/* While plugins are off, no address but the page's own is there. */
+	if (n == 0 || self->manager == NULL || self->plugins_off)
 		return not_found(request);
 	/* Only from the page that asked. */
 	if (g_strcmp0(htmx_request_get_form_value(request, "confirm"), "yes") != 0)
 		return axis_web_error_respond(request, 400, "Not confirmed", "Remove a destination from the page that asks "
 			"whether to.");
-	return dispatch(data, request, ACTION_REMOVE, n, NULL);
+	work = g_new0(Work, 1);
+	work->form.place = g_strdup(htmx_request_get_form_value(request, "place"));
+	return dispatch(data, request, ACTION_REMOVE, n, g_steal_pointer(&work));
 }
 
 static HtmxResponse *

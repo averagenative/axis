@@ -81,6 +81,7 @@ typedef struct
 	AxisDbResult   *runs;
 	GPtrArray      *blocks;
 	gchar          *text;
+	gboolean        took;   /* a test: the plugin took the event */
 	GError         *error;
 } Work;
 
@@ -163,7 +164,8 @@ work_run(Work *work)
 		(void)axis_plugin_manager_clear_secret(manager, work->id, work->extra, &work->error);
 		break;
 	case ACTION_TEST:
-		(void)axis_plugin_manager_test(manager, work->id, work->extra, &work->text, &work->error);
+		(void)axis_plugin_manager_test_to(manager, work->id, work->extra, NULL, &work->took, &work->text,
+			&work->error);
 		break;
 	case ACTION_RELEASE:
 		params[0] = work->extra;
@@ -765,7 +767,8 @@ show_page(
 	if (problem != NULL)
 		axis_web_auth_add(content, axis_web_auth_notice(TRUE, problem));
 	else if (work->text != NULL)
-		axis_web_auth_add(content, axis_web_auth_notice(FALSE, work->text));
+		/* A test that the plugin did not take is a problem, not a success. */
+		axis_web_auth_add(content, axis_web_auth_notice(!work->took, work->text));
 	else if (done != NULL)
 		axis_web_auth_add(content, axis_web_auth_notice(FALSE, done));
 

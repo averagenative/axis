@@ -486,6 +486,50 @@ tag_with(const gchar *page, const gchar *attribute, const gchar *value)
 	return g_strndup(begin, (gsize)(end - begin + 1));
 }
 
+/* The field "place" that a form carries, as a browser sends it: "place=" and
+ * the id of the destination it was drawn for. */
+static gchar *
+place_in(const gchar *page)
+{
+	g_autofree gchar *tag = tag_with(page, "name", "place");
+	const gchar *value = strstr(tag, "value=\"");
+
+	if (value == NULL)
+		return g_strdup("place=");
+	value += strlen("value=\"");
+	return g_strdup_printf("place=%.*s", (gint)(strchr(value, '"') - value), value);
+}
+
+/* The same, of destination @n's form as it is drawn now. */
+static gchar *
+place_of(Fixture *fx, guint n)
+{
+	g_autofree gchar *path = g_strdup_printf("/admin/notices/%u", n);
+	g_autofree gchar *form = get(fx, fx->admin, path, 200);
+
+	return place_in(form);
+}
+
+/* The text, as it reads, of the page's notice of @kind ("ok" or "error"), or
+ * "" when it has none. */
+static gchar *
+notice_of(const gchar *page, const gchar *kind)
+{
+	g_autofree gchar *class = g_strdup_printf("class=\"notice notice-%s\"", kind);
+	const gchar *at = strstr(page, class);
+	const gchar *begin;
+	const gchar *end;
+	g_autofree gchar *html = NULL;
+
+	if (at == NULL)
+		return g_strdup("");
+	begin = strchr(at, '>') + 1;
+	end = strstr(begin, "</p>");
+	g_assert_nonnull(end);
+	html = g_strndup(begin, (gsize)(end - begin));
+	return unescaped(html);
+}
+
 /* The events a form offers ticked, as a form's fields. */
 static gchar *
 ticked(const gchar *page)
@@ -682,6 +726,10 @@ test_plugins_off(Fixture *fx, gconstpointer data)
 	g_free(get(fx, fx->admin, "/admin/notices/1", 404));
 	g_assert_cmpuint(post(fx, "/admin/notices/new", routes[4].form, NULL), ==, 404);
 	g_assert_cmpuint(post(fx, "/admin/notices/settings", routes[8].form, NULL), ==, 404);
+	/* Every address but the page's own: a removal not confirmed too. */
+	g_assert_cmpuint(post(fx, "/admin/notices/1/remove", "", NULL), ==, 404);
+	g_assert_cmpuint(post(fx, "/admin/notices/1/remove", "confirm=yes", NULL), ==, 404);
+	g_assert_cmpuint(post(fx, "/admin/notices/1/test", "", NULL), ==, 404);
 }
 
 /* What the page says in each state of the Webhook notifier, and that the
@@ -714,6 +762,7 @@ test_not_switched_on(Fixture *fx, gconstpointer data)
 	axis_test_web_assert_tables(page);
 	/* Nothing can be sent while it is off. */
 	assert_lacks(page, "/admin/notices/1/test");
+	assert_has(page, "You can send a test while Webhook notifier is on.");
 	assert_has(page, "href=\"/admin/notices/new\"");
 	/* It keeps its settings while it is off, and the page changes them. */
 	g_assert_cmpuint(post_to(fx, "/admin/notices/new", routes[4].form, &location), ==, 303);
@@ -781,13 +830,14 @@ test_states(Fixture *fx, gconstpointer data)
 	server_free(s);
 }
 
-/* Plugins not loaded in this start: the manager's reason, and nothing else. */
+/* Axis did not load plugins when it started: the manager's reason, and
+ * nothing else. */
 static void
 test_not_loaded(Fixture *fx, gconstpointer data)
 {
 	g_autofree gchar *page = get(fx, fx->admin, "/admin/notices", 200);
 
-	assert_has(page, "Plugins are not loaded in this start: Axis was started with --no-plugins.");
+	assert_has(page, "Axis did not load plugins when it started: Axis was started with --no-plugins.");
 	assert_lacks(page, "<table");
 	assert_lacks(page, "action=\"/admin/notices");
 	g_free(get(fx, fx->admin, "/admin/notices/new", 409));
@@ -808,7 +858,7 @@ test_plugins_off_held(Fixture *fx, gconstpointer data)
 	g_autofree gchar *page = get(fx, fx->admin, "/admin/notices", 200);
 
 	assert_has(page, "Plugins are off in this Axis");
-	assert_lacks(page, "not loaded in this start");
+	assert_lacks(page, "did not load plugins");
 	g_free(get(fx, fx->admin, "/admin/notices/new", 404));
 }
 
@@ -909,7 +959,9 @@ static void
 test_mistake(Fixture *fx, gconstpointer data)
 {
 	static const gchar *const links_bad[] = {
-		"https://admin:hunter7@axis.example.com", "axis.example.com", "https://axis.example.com/?a=1",
+		"https://admin:hunter7@axis.example.com", "https://admin:hunter7@axis.example.com/?a=1",
+		"https://admin:hunter7@axis.example.com/a b", "https://admin:hunter7@axis.example.com#top",
+		"axis.example.com", "https://axis.example.com/?a=1",
 		"https://axis.example.com/#top", "https://axis.example.com/a%20b", "https://axis.example.com:0",
 		"https://axis.example.com/a(b)", "ftp://axis.example.com", "https://[2001:db8::1", "https://axis_example com",
 		"https://%61xis.example.com", "https://axis.example.com:99999"
@@ -1009,6 +1061,13 @@ test_mistake(Fixture *fx, gconstpointer data)
 		axis_test_plugins_set(&fx->p, ID, "axis_address", "");
 		g_assert_cmpint(webhook_state(fx), ==, AXIS_PLUGIN_ACTIVE);
 		assert_lacks(body, "hunter7");
+		/* A refused address is not shown again, whatever refused it: the
+		 * field shows what is saved. */
+		{
+			g_autofree gchar *field = tag_with(body, "name", "axis_address");
+
+			assert_has(field, "value=\"\"");
+		}
 	}
 	for (i = 0; i < G_N_ELEMENTS(links_good); i++) {
 		g_autofree gchar *form = g_uri_escape_string(links_good[i], NULL, TRUE);
@@ -1199,8 +1258,13 @@ test_matrix(Fixture *fx, gconstpointer data)
 	assert_has(again, "Remove the token");
 	assert_lacks(again, "tk-lantern");
 	/* Saved with the token left empty, it keeps it. */
-	g_assert_cmpuint(post(fx, "/admin/notices/1", "name=Lantern+room&kind=Matrix&url=&room=%21lantern%3Aexample.com&"
-		"token=&header=", NULL), ==, 303);
+	{
+		g_autofree gchar *place = place_in(again);
+		g_autofree gchar *change = g_strdup_printf("%s&name=Lantern+room&kind=Matrix&url=&room=%%21lantern%%3A"
+			"example.com&token=&header=", place);
+
+		g_assert_cmpuint(post(fx, "/admin/notices/1", change, NULL), ==, 303);
+	}
 	g_assert_true(secret_set(fx, 1, "token"));
 	g_assert_cmpint(webhook_state(fx), ==, AXIS_PLUGIN_ACTIVE);
 	/* A test: a PUT to the room, with the token after "Bearer ". */
@@ -1235,6 +1299,8 @@ test_secrets_not_shown(Fixture *fx, gconstpointer data)
 	g_autofree gchar *bad = NULL;
 	g_autofree gchar *kept_url = NULL;
 	g_autofree gchar *kept_token = NULL;
+	g_autofree gchar *place = NULL;
+	g_autofree gchar *fields = NULL;
 	guint i;
 
 	webhook_on(fx);
@@ -1255,9 +1321,10 @@ test_secrets_not_shown(Fixture *fx, gconstpointer data)
 	/* Saved again with both left empty, both stay. */
 	kept_url = stored_value(fx, "url_2");
 	kept_token = stored_value(fx, "token_2");
+	place = place_in(form);
 	g_clear_pointer(&location, g_free);
-	g_assert_cmpuint(post_to(fx, "/admin/notices/2", "name=Phone+again&kind=ntfy&url=&token=&header=", &location),
-		==, 303);
+	fields = g_strdup_printf("%s&name=Phone+again&kind=ntfy&url=&token=&header=", place);
+	g_assert_cmpuint(post_to(fx, "/admin/notices/2", fields, &location), ==, 303);
 	{
 		g_autofree gchar *now_url = stored_value(fx, "url_2");
 		g_autofree gchar *now_token = stored_value(fx, "token_2");
@@ -1271,12 +1338,17 @@ test_secrets_not_shown(Fixture *fx, gconstpointer data)
 		g_assert_cmpstr(events, ==, "download.failed\n");
 	}
 	/* A mistake answers without what was typed. */
-	g_assert_cmpuint(post(fx, "/admin/notices/2", "url=ntfy.example.com%2Fhunter9&token=tk-hunter9", &bad), ==, 409);
+	g_free(fields);
+	fields = g_strdup_printf("%s&url=ntfy.example.com%%2Fhunter9&token=tk-hunter9", place);
+	g_assert_cmpuint(post(fx, "/admin/notices/2", fields, &bad), ==, 409);
+	assert_has(bad, "The address must begin with https:// or http://.");
 	/* Both a new token and Remove the token: a mistake. */
 	{
 		g_autofree gchar *both = NULL;
 
-		g_assert_cmpuint(post(fx, "/admin/notices/2", "token=tk-hunter9&remove_token=yes", &both), ==, 409);
+		g_free(fields);
+		fields = g_strdup_printf("%s&token=tk-hunter9&remove_token=yes", place);
+		g_assert_cmpuint(post(fx, "/admin/notices/2", fields, &both), ==, 409);
 		assert_has(both, "Type a new token, or tick Remove the token: not both.");
 		assert_lacks(both, "hunter9");
 	}
@@ -1294,7 +1366,9 @@ test_secrets_not_shown(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "audit: notices changed: destination=2 by=root *"), ==, 1);
 	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "audit: notices changed refused: destination=2 *"), ==, 2);
 	/* Remove the token: the address stays. */
-	g_assert_cmpuint(post(fx, "/admin/notices/2", "remove_token=yes", NULL), ==, 303);
+	g_free(fields);
+	fields = g_strdup_printf("%s&remove_token=yes", place);
+	g_assert_cmpuint(post(fx, "/admin/notices/2", fields, NULL), ==, 303);
 	g_assert_false(secret_set(fx, 2, "token"));
 	g_assert_true(secret_set(fx, 2, "url"));
 	{
@@ -1330,6 +1404,13 @@ test_test_to_one(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(requests_of(b), ==, 1);
 	/* On the page, and on Phone's line, with when. */
 	assert_has(page, "Phone: The server answered 204.");
+	{
+		g_autofree gchar *ok = notice_of(page, "ok");
+		g_autofree gchar *error = notice_of(page, "error");
+
+		g_assert_cmpstr(ok, ==, "Phone: The server answered 204.");
+		g_assert_cmpstr(error, ==, "");
+	}
 	row = row_of(page, "Phone");
 	assert_has(row, "The server answered 204, ");
 	assert_has(row, "ago, a test");
@@ -1339,13 +1420,27 @@ test_test_to_one(Fixture *fx, gconstpointer data)
 	answer = answer_of(fx, 2);
 	assert_has(answer, "\"test\": true");
 	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "audit: notices tested: destination=2 by=root *"), ==, 1);
+	/* A server that refuses it: what it answered is a problem, not a success. */
+	b->status = 500;
+	{
+		g_autofree gchar *refusal = NULL;
+		g_autofree gchar *ok = NULL;
+		g_autofree gchar *error = NULL;
+
+		g_assert_cmpuint(post(fx, "/admin/notices/2/test", "", &refusal), ==, 200);
+		ok = notice_of(refusal, "ok");
+		error = notice_of(refusal, "error");
+		g_assert_cmpstr(error, ==, "Phone: The server answered 500.");
+		g_assert_cmpstr(ok, ==, "");
+	}
+	g_assert_cmpuint(requests_of(b), ==, 2);
 	/* Only while the plugin is on. */
 	webhook_off(fx);
 	off = get(fx, fx->admin, "/admin/notices", 200);
 	assert_lacks(off, "/admin/notices/2/test");
 	g_assert_cmpuint(post(fx, "/admin/notices/2/test", "", &refused), ==, 409);
 	assert_has(refused, "Webhook notifier is not on, so nothing can be sent.");
-	g_assert_cmpuint(requests_of(a) + requests_of(b), ==, 1);
+	g_assert_cmpuint(requests_of(a) + requests_of(b), ==, 2);
 	server_free(a);
 	server_free(b);
 }
@@ -1470,6 +1565,36 @@ test_add_takes_nothing(Fixture *fx, gconstpointer data)
 	assert_has(row, "Nothing sent yet");
 }
 
+/* The id of a new destination is kept by the rules of the plugin's store: a
+ * new key is not kept while the plugin keeps 10,000 values, and then the
+ * destination is not added. */
+static void
+test_add_store_full(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *count = NULL;
+
+	webhook_on(fx);
+	g_assert_true(axis_db_pool_exec(fx->p.pool, "INSERT INTO plugin_data (plugin_id, key, value) SELECT '" ID "',"
+		" 'tmp:filler:' || n, 'x' FROM generate_series(1, 10000) AS n", 0, NULL, NULL, NULL));
+	before = stored(fx);
+	g_assert_cmpuint(post(fx, "/admin/notices/new", routes[4].form, &body), ==, 409);
+	said = notice_of(body, "error");
+	g_assert_cmpstr(said, ==, "Webhook notifier already keeps as many values as a plugin may (10,000), so Axis did "
+		"not add the destination.");
+	{
+		g_autofree gchar *after = stored(fx);
+
+		g_assert_cmpstr(after, ==, before);
+	}
+	g_assert_false(secret_set(fx, 1, "url"));
+	count = axis_test_db_query(fx->p.db, "SELECT count(*) FROM plugin_data WHERE plugin_id = '" ID "'");
+	g_assert_cmpstr(count, ==, "10000");
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "audit: notices added refused: destination=1 *"), ==, 1);
+}
+
 /* Spec: Five at most. */
 static void
 test_five_at_most(Fixture *fx, gconstpointer data)
@@ -1548,6 +1673,382 @@ test_stored_answers(Fixture *fx, gconstpointer data)
 	assert_unmarked(form);
 }
 
+/* ── A form drawn for another destination ───────────────────────── */
+
+/* Phone, added on the page, in place 2, with a token. */
+static void
+add_phone(Fixture *fx)
+{
+	g_assert_cmpuint(post(fx, "/admin/notices/new", "name=Phone&kind=ntfy&url=https%3A%2F%2Fntfy.example.com%2Fphone&"
+		"token=Bearer+tk-phone&events%3Ashown=yes&events%3Aattention.raised=yes", NULL), ==, 303);
+}
+
+/* Another tab removes Phone from place 2 and adds Watch, which takes it, with
+ * a token of its own and the address @url. */
+static void
+replace_phone(Fixture *fx, const gchar *url)
+{
+	g_autofree gchar *ask = get(fx, fx->admin, "/admin/notices/2/remove", 200);
+	g_autofree gchar *place = place_in(ask);
+	g_autofree gchar *confirm = g_strdup_printf("confirm=yes&%s", place);
+	g_autofree gchar *address = g_uri_escape_string(url, NULL, TRUE);
+	g_autofree gchar *watch = g_strdup_printf("name=Watch&kind=Gotify&url=%s&token=tk-watch-secret&header=&"
+		"events%%3Ashown=yes&events%%3Aattention.raised=yes", address);
+	g_autofree gchar *name = NULL;
+
+	g_assert_cmpuint(post(fx, "/admin/notices/2/remove", confirm, NULL), ==, 303);
+	g_assert_cmpuint(post(fx, "/admin/notices/new", watch, NULL), ==, 303);
+	name = value_of(fx, 2, "name", NULL);
+	g_assert_cmpstr(name, ==, "Watch");
+}
+
+/* The change form of a destination that was removed since, while another
+ * holds its place: it changes nothing, and the other's token never goes to
+ * the address it has. */
+static void
+test_stale_form(Fixture *fx, gconstpointer data)
+{
+	Server *typed = server_new();
+	Server *watch = server_new();
+	g_autofree gchar *typed_url = url_of(typed);
+	g_autofree gchar *watch_url = url_of(watch);
+	g_autofree gchar *address = g_uri_escape_string(typed_url, NULL, TRUE);
+	g_autofree gchar *phone_form = NULL;
+	g_autofree gchar *place = NULL;
+	g_autofree gchar *fields = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *tested = NULL;
+	g_autofree gchar *last = NULL;
+
+	webhook_on(fx);
+	destination(fx, 1, "Desk", "https://ntfy.example.com/desk", "download.failed");
+	add_phone(fx);
+	/* Tab A opens Change Phone. */
+	phone_form = get(fx, fx->admin, "/admin/notices/2", 200);
+	place = place_in(phone_form);
+	g_assert_cmpstr(place, !=, "place=");
+	/* Tab B removes Phone and adds Watch. */
+	replace_phone(fx, watch_url);
+	before = stored(fx);
+	/* Tab A saves Phone with a new address, the token left empty, as "Set.
+	 * Leave empty to keep it." says. */
+	fields = g_strdup_printf("%s&name=Phone&kind=ntfy&url=%s&token=&header=&events%%3Ashown=yes&"
+		"events%%3Aattention.raised=yes", place, address);
+	g_assert_cmpuint(post(fx, "/admin/notices/2", fields, &body), ==, 409);
+	said = notice_of(body, "error");
+	g_assert_cmpstr(said, ==, "This destination was changed or removed in the meantime, so Axis saved nothing. Open "
+		"it again from the list.");
+	/* The list as it is now, not a form of Watch with Phone's values. */
+	assert_has(body, ">Watch</td>");
+	assert_lacks(body, "action=\"/admin/notices/2\"");
+	{
+		g_autofree gchar *after = stored(fx);
+		g_autofree gchar *name = value_of(fx, 2, "name", NULL);
+		g_autofree gchar *kind = value_of(fx, 2, "kind", NULL);
+
+		g_assert_cmpstr(after, ==, before);
+		g_assert_cmpstr(name, ==, "Watch");
+		g_assert_cmpstr(kind, ==, "Gotify");
+		g_assert_true(secret_set(fx, 2, "token"));
+	}
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "audit: notices changed refused: destination=2 by=root *"),
+		==, 1);
+	/* Watch's token goes to Watch's server, and never to the address typed
+	 * in the form drawn for Phone. */
+	g_assert_cmpuint(post(fx, "/admin/notices/2/test", "", &tested), ==, 200);
+	assert_has(tested, "Watch: The server answered 204.");
+	last = last_of(watch);
+	g_assert_cmpstr(last, ==, "POST /hook/topic tk-watch-secret");
+	g_assert_cmpuint(requests_of(typed), ==, 0);
+	/* A post that carries no id was drawn for no destination of the page's. */
+	g_assert_cmpuint(post(fx, "/admin/notices/2", "name=Nobody", NULL), ==, 409);
+	/* Watch's own form saves. */
+	{
+		g_autofree gchar *own = place_of(fx, 2);
+		g_autofree gchar *change = g_strdup_printf("%s&name=Watch+again", own);
+		g_autofree gchar *name = NULL;
+
+		g_assert_cmpstr(own, !=, place);
+		g_assert_cmpuint(post(fx, "/admin/notices/2", change, NULL), ==, 303);
+		name = value_of(fx, 2, "name", NULL);
+		g_assert_cmpstr(name, ==, "Watch again");
+	}
+	/* A place set up on the plugin's own page has no id: its form carries
+	 * none, and saves. */
+	destination(fx, 3, "Tablet", "https://ntfy.example.com/tablet", "import.finished");
+	{
+		g_autofree gchar *tablet = get(fx, fx->admin, "/admin/notices/3", 200);
+		g_autofree gchar *none = place_in(tablet);
+		g_autofree gchar *change = g_strdup_printf("%s&name=Tablet+again", none);
+		g_autofree gchar *refused = NULL;
+
+		g_assert_cmpstr(none, ==, "place=");
+		g_assert_cmpuint(post(fx, "/admin/notices/3", change, NULL), ==, 303);
+		/* Once the page has removed it and added another in its place, that
+		 * form is refused too. */
+		g_assert_cmpuint(post(fx, "/admin/notices/3/remove", "confirm=yes&place=", NULL), ==, 303);
+		g_assert_cmpuint(post(fx, "/admin/notices/new", "name=Clock&kind=ntfy&url=https%3A%2F%2Fntfy.example.com%2F"
+			"clock&events%3Ashown=yes&events%3Aattention.raised=yes", NULL), ==, 303);
+		g_assert_cmpuint(post(fx, "/admin/notices/3", change, &refused), ==, 409);
+		assert_has(refused, "changed or removed in the meantime");
+		g_free(tablet);
+		tablet = value_of(fx, 3, "name", NULL);
+		g_assert_cmpstr(tablet, ==, "Clock");
+	}
+	server_free(typed);
+	server_free(watch);
+}
+
+/* The page that asks before a removal, left open while the destination was
+ * removed and another took its place: confirming it removes nothing. */
+static void
+test_stale_remove(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *ask = NULL;
+	g_autofree gchar *place = NULL;
+	g_autofree gchar *confirm = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *said = NULL;
+
+	webhook_on(fx);
+	destination(fx, 1, "Desk", "https://ntfy.example.com/desk", "download.failed");
+	add_phone(fx);
+	/* Tab A opens "Remove Phone". */
+	ask = get(fx, fx->admin, "/admin/notices/2/remove", 200);
+	assert_has(ask, "Remove Phone");
+	place = place_in(ask);
+	/* Tab B removes Phone and adds Watch. */
+	replace_phone(fx, "https://gotify.example.com/message");
+	before = stored(fx);
+	confirm = g_strdup_printf("confirm=yes&%s", place);
+	g_assert_cmpuint(post(fx, "/admin/notices/2/remove", confirm, &body), ==, 409);
+	/* And one that carries no id. */
+	g_assert_cmpuint(post(fx, "/admin/notices/2/remove", "confirm=yes", NULL), ==, 409);
+	said = notice_of(body, "error");
+	g_assert_cmpstr(said, ==, "This destination was changed or removed in the meantime, so Axis removed nothing. "
+		"Open it again from the list.");
+	assert_has(body, ">Watch</td>");
+	{
+		g_autofree gchar *after = stored(fx);
+		g_autofree gchar *name = value_of(fx, 2, "name", NULL);
+
+		g_assert_cmpstr(after, ==, before);
+		g_assert_cmpstr(name, ==, "Watch");
+		g_assert_true(secret_set(fx, 2, "url"));
+		g_assert_true(secret_set(fx, 2, "token"));
+	}
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "audit: notices removed refused: destination=2 by=root *"),
+		==, 2);
+}
+
+/* "Remove the token" with a new address: the token is removed before the
+ * address is saved, so that it is never sent there.  When the rest is then
+ * refused, the token is gone, as asked, and the page and the log say what
+ * was done and what was not. */
+static void
+test_remove_token_first(Fixture *fx, gconstpointer data)
+{
+	Server *old = server_new();
+	Server *moved = server_new();
+	g_autofree gchar *old_url = url_of(old);
+	g_autofree gchar *moved_url = url_of(moved);
+	g_autofree gchar *address = g_uri_escape_string(moved_url, NULL, TRUE);
+	g_autofree gchar *kept_url = NULL;
+	g_autofree gchar *fields = NULL;
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *tested = NULL;
+	g_autofree gchar *last = NULL;
+
+	webhook_on(fx);
+	destination(fx, 1, "Desk", old_url, "download.failed");
+	set_of(fx, 1, "token", "Bearer tk-old-server");
+	kept_url = stored_value(fx, "url");
+	/* A service the plugin does not have: the page's checks pass it, and the
+	 * manager refuses the save that comes after the token. */
+	fields = g_strdup_printf("url=%s&kind=Telegraph&remove_token=yes", address);
+	g_assert_cmpuint(post(fx, "/admin/notices/1", fields, &body), ==, 409);
+	said = notice_of(body, "error");
+	if (!g_str_has_prefix(said, "Axis removed the token, but saved nothing else: ") ||
+	    strstr(said, "is not one of the choices") == NULL)
+		g_error("not what was done: %s", said);
+	g_assert_false(secret_set(fx, 1, "token"));
+	{
+		g_autofree gchar *now_url = stored_value(fx, "url");
+		g_autofree gchar *kind = value_of(fx, 1, "kind", NULL);
+
+		g_assert_cmpstr(now_url, ==, kept_url);
+		g_assert_cmpstr(kind, ==, "ntfy");
+	}
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "audit: notices changed in part: destination=1 by=root *"),
+		==, 1);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "audit: notices changed refused: *"), ==, 0);
+	/* The whole of it: the new address, and no token sent there. */
+	set_of(fx, 1, "token", "Bearer tk-old-server");
+	g_free(fields);
+	fields = g_strdup_printf("url=%s&remove_token=yes", address);
+	g_assert_cmpuint(post(fx, "/admin/notices/1", fields, NULL), ==, 303);
+	g_assert_false(secret_set(fx, 1, "token"));
+	g_assert_cmpuint(post(fx, "/admin/notices/1/test", "", &tested), ==, 200);
+	last = last_of(moved);
+	g_assert_cmpstr(last, ==, "POST /hook/topic -");
+	g_assert_cmpuint(requests_of(old), ==, 0);
+	server_free(old);
+	server_free(moved);
+}
+
+/* ── The page's checks are activate()'s ─────────────────────────── */
+
+/* The plugin's verdict on what was just set: NULL when it started, else its
+ * reason without "<name>: " before it. */
+static gchar *
+plugin_says(Fixture *fx, const gchar *name)
+{
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *prefix = name != NULL ? g_strdup_printf("%s: ", name) : g_strdup("");
+
+	if (webhook_state(fx) == AXIS_PLUGIN_ACTIVE)
+		return NULL;
+	g_assert_cmpint(webhook_state(fx), ==, AXIS_PLUGIN_NOT_STARTED);
+	text = axis_test_plugins_text(&fx->p, ID);
+	if (!g_str_has_prefix(text, prefix))
+		g_error("not a reason of %s: %s", prefix, text);
+	return g_strdup(text + strlen(prefix));
+}
+
+/* The page's verdict on a post: NULL when it saved, else what it said. */
+static gchar *
+page_says(Fixture *fx, const gchar *path, const gchar *fields)
+{
+	g_autofree gchar *body = NULL;
+	guint status = post(fx, path, fields, &body);
+
+	if (status == 303)
+		return NULL;
+	g_assert_cmpuint(status, ==, 409);
+	return notice_of(body, "error");
+}
+
+static void
+assert_agree(const gchar *what, const gchar *value, const gchar *page, const gchar *plugin)
+{
+	if (g_strcmp0(page, plugin) != 0)
+		g_error("%s \"%s\": the page says %s, activate() says %s", what, value, page != NULL ? page : "(saved)",
+			plugin != NULL ? plugin : "(started)");
+}
+
+/* The page makes activate()'s checks from a copy of its own (a plugin links
+ * nothing of Axis).  For each value of these tables, good and bad, both are
+ * run: the page saves exactly what activate() starts with, and refuses the
+ * rest in activate()'s words.  A check added to the plugin, with a value here
+ * that it refuses, fails this until the page has it too. */
+static void
+test_checks_agree(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const links[] = {
+		"https://admin:hunter7@axis.example.com", "https://admin:hunter7@axis.example.com/?a=1",
+		"https://admin:hunter7@axis.example.com/a b", "https://admin:hunter7@axis.example.com#top",
+		"https://admin:hunter7@axis.example.com/a(b)", "https://admin@axis.example.com", "axis.example.com",
+		"https://axis.example.com/?a=1", "https://axis.example.com/#top", "https://axis.example.com/a%20b",
+		"https://axis.example.com:0", "https://axis.example.com/a(b)", "https://axis.example.com/a<b",
+		"https://axis.example.com/a]b", "ftp://axis.example.com", "javascript:alert(1)", "https://[2001:db8::1",
+		"https://axis_example com", "https://%61xis.example.com", "https://axis.example.com:99999", "https://",
+		"http://:8080", "https://axis.example.com:x",
+		"https://axis.example.com", "http://192.0.2.10:8080/axis/", "https://[2001:db8::1]:8443",
+		"https://axis.example.com/a-b_c~d/", "http://axis.example.com:65535", "https://axis-1.example.com/axis",
+		"HTTPS://axis.example.com", "  https://axis.example.com  ", ""
+	};
+	static const gchar *const addresses[] = {
+		"ntfy.example.com/axis", "ftp://ntfy.example.com/axis", "HTTPS://ntfy.example.com", "https:/ntfy.example.com",
+		"http:ntfy.example.com", "mailto:ntfy@example.com", "//ntfy.example.com",
+		"https://ntfy.example.com/axis", "http://192.0.2.10:8080/hook", "https://[2001:db8::1]/a?b=c#d", "http://x",
+		"https://"
+	};
+	static const struct
+	{
+		const gchar *room;
+		guint        length; /* or "!" and as many a's to make this many bytes */
+		const gchar *token;
+	} rooms[] = {
+		{ "#lantern:example.com", 0, "tk" }, { "lantern:example.com", 0, "tk" }, { "!lan tern:example.com", 0, "tk" },
+		{ "!lantern/example.com", 0, "tk" }, { "!lan\x7ftern:example.com", 0, "tk" }, { "!", 0, "tk" },
+		{ "", 0, "tk" }, { "  ", 0, "tk" }, { "!lantern:example.com", 0, "" }, { NULL, 256, "tk" },
+		{ "!lantern:example.com", 0, "tk" }, { "!Uu7DMnHq3eYbhXmnGCtFtbXQjJaJZ1g0VjqhbNTJQyM", 0, "tk" },
+		{ "  !lantern:example.com  ", 0, "tk" }, { "!salle-\xc3\xa9t\xc3\xa9:example.com", 0, "tk" },
+		{ NULL, 255, "tk" }
+	};
+	guint i;
+
+	webhook_on(fx);
+	destination(fx, 1, "Desk", "https://ntfy.example.com/desk", "download.failed");
+	/* The address of this Axis, for links. */
+	for (i = 0; i < G_N_ELEMENTS(links); i++) {
+		g_autofree gchar *escaped = g_uri_escape_string(links[i], NULL, TRUE);
+		g_autofree gchar *fields = g_strdup_printf("axis_address=%s&timeout=2", escaped);
+		g_autofree gchar *page = page_says(fx, "/admin/notices/settings", fields);
+		g_autofree gchar *plugin = NULL;
+
+		axis_test_plugins_set(&fx->p, ID, "axis_address", "");
+		g_assert_cmpint(webhook_state(fx), ==, AXIS_PLUGIN_ACTIVE);
+		axis_test_plugins_set(&fx->p, ID, "axis_address", links[i]);
+		plugin = plugin_says(fx, NULL);
+		axis_test_plugins_set(&fx->p, ID, "axis_address", "");
+		assert_agree("The address of this Axis", links[i], page, plugin);
+	}
+	/* A destination's address. */
+	for (i = 0; i < G_N_ELEMENTS(addresses); i++) {
+		g_autofree gchar *escaped = g_uri_escape_string(addresses[i], NULL, TRUE);
+		g_autofree gchar *fields = g_strdup_printf("url=%s", escaped);
+		g_autofree gchar *page = page_says(fx, "/admin/notices/1", fields);
+		g_autofree gchar *plugin = NULL;
+
+		set_of(fx, 1, "url", "https://ntfy.example.com/desk");
+		g_assert_cmpint(webhook_state(fx), ==, AXIS_PLUGIN_ACTIVE);
+		set_of(fx, 1, "url", addresses[i]);
+		plugin = plugin_says(fx, "Desk");
+		set_of(fx, 1, "url", "https://ntfy.example.com/desk");
+		assert_agree("A destination's address", addresses[i], page, plugin);
+	}
+	/* A Matrix destination's room and token: added on the page, in place 2;
+	 * set on the plugin's side, in place 3. */
+	for (i = 0; i < G_N_ELEMENTS(rooms); i++) {
+		g_autofree gchar *room = rooms[i].room != NULL ? g_strdup(rooms[i].room) : g_strnfill(rooms[i].length, 'a');
+		g_autofree gchar *escaped = NULL;
+		g_autofree gchar *fields = NULL;
+		g_autofree gchar *page = NULL;
+		g_autofree gchar *plugin = NULL;
+
+		room[0] = rooms[i].room != NULL ? room[0] : '!';
+		escaped = g_uri_escape_string(room, NULL, TRUE);
+		fields = g_strdup_printf("name=Room&kind=Matrix&url=https%%3A%%2F%%2Fmatrix.example.com&room=%s&token=%s&"
+			"events%%3Ashown=yes&events%%3Aattention.raised=yes", escaped, rooms[i].token);
+		page = page_says(fx, "/admin/notices/new", fields);
+		if (page == NULL) {
+			g_assert_true(axis_plugin_manager_clear_secret(fx->p.manager, ID, "url_2", NULL));
+			set_of(fx, 2, "kind", "JSON");
+			set_of(fx, 2, "room", "");
+		}
+		g_assert_false(secret_set(fx, 2, "url"));
+		g_assert_cmpint(webhook_state(fx), ==, AXIS_PLUGIN_ACTIVE);
+		set_of(fx, 3, "kind", "Matrix");
+		set_of(fx, 3, "room", room);
+		if (*rooms[i].token != '\0')
+			set_of(fx, 3, "token", rooms[i].token);
+		else
+			g_assert_true(axis_plugin_manager_clear_secret(fx->p.manager, ID, "token_3", NULL));
+		set_of(fx, 3, "url", "https://matrix.example.com");
+		plugin = plugin_says(fx, "Destination 3");
+		g_assert_true(axis_plugin_manager_clear_secret(fx->p.manager, ID, "url_3", NULL));
+		set_of(fx, 3, "kind", "JSON");
+		set_of(fx, 3, "room", "");
+		g_assert_cmpint(webhook_state(fx), ==, AXIS_PLUGIN_ACTIVE);
+		assert_agree("A Matrix room", room, page, plugin);
+	}
+}
+
 #define ADD(path, data, func) AXIS_TEST_ADD_DB_CASE("/web-notify/" path, Fixture, data, func)
 
 int
@@ -1563,6 +2064,7 @@ main(int argc, char **argv)
 	ADD("states/no-notifier", "none", test_no_notifier);
 	ADD("add", NULL, test_add);
 	ADD("add/takes-nothing", NULL, test_add_takes_nothing);
+	ADD("add/store-full", NULL, test_add_store_full);
 	ADD("mistake", NULL, test_mistake);
 	ADD("mistake/matrix", NULL, test_matrix_mistake);
 	ADD("matrix", NULL, test_matrix);
@@ -1571,6 +2073,10 @@ main(int argc, char **argv)
 	ADD("remove", NULL, test_remove);
 	ADD("five-at-most", NULL, test_five_at_most);
 	ADD("forged-form", NULL, test_forged_form);
+	ADD("stale-form", NULL, test_stale_form);
+	ADD("stale-form/remove", NULL, test_stale_remove);
+	ADD("remove-token-first", NULL, test_remove_token_first);
+	ADD("checks-agree", NULL, test_checks_agree);
 	ADD("not-there", NULL, test_not_there);
 	ADD("stored-answers", NULL, test_stored_answers);
 	return g_test_run();

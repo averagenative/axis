@@ -88,7 +88,7 @@ Axis SHALL NOT tell a notice again because the daemon started again. A notice to
 - **THEN** nothing is told until the lock is held again, and then the notice is told once
 
 ### Requirement: Notices outside Axis are set up on one page
-The daemon SHALL provide a page "Notices" for administrators, in System's group General, whose first paragraph says what it is for and that the plugin Webhook notifier sends what it sets up. The page SHALL list the Webhook notifier's destinations, each with its name, its service, the events it gets and what it last answered and when, and SHALL let an administrator add, change and remove a destination and send a test to one. A new destination SHALL start with these events chosen: `attention.raised`, `attention.ended`, `download.failed`, `import.needs-review` and `import.finished`. A destination's address and token SHALL never be shown. A form with a mistake SHALL be answered with the mistake, and nothing of it saved. When plugins are off, the page SHALL say how to turn them on and nothing else; when the Webhook notifier is not on, the page SHALL say what is to be done and link to the plugin's page. The page SHALL change the plugin's own settings, and the plugin's page SHALL go on showing and changing the same.
+The daemon SHALL provide a page "Notices" for administrators, in System's group General, whose first paragraph says what it is for and that the plugin Webhook notifier sends what it sets up. The page SHALL list the Webhook notifier's destinations, each with its name, its service, the events it gets and what it last answered and when, and SHALL let an administrator add, change and remove a destination and send a test to one. A new destination SHALL start with these events chosen: `attention.raised`, `attention.ended`, `download.failed`, `import.needs-review` and `import.finished`. A destination's address and token SHALL never be shown. A token that a form asks to remove SHALL be removed before the rest of the form is saved, so that it never reaches an address the same form sets. A form with a mistake SHALL be answered with the mistake, and nothing else of it saved; when the token was removed before the mistake was found, the answer SHALL say so. A form drawn for a destination that was removed since SHALL change nothing, also when another destination holds its place now. When plugins are off, the page SHALL say how to turn them on and nothing else; when the Webhook notifier is not on, the page SHALL say what is to be done and link to the plugin's page. The page SHALL change the plugin's own settings, and the plugin's page SHALL go on showing and changing the same.
 
 #### Scenario: Not an administrator
 - **WHEN** a user who is not an administrator requests the page or posts to it
@@ -109,6 +109,14 @@ The daemon SHALL provide a page "Notices" for administrators, in System's group 
 #### Scenario: A mistake
 - **WHEN** an administrator adds a destination whose address is `ntfy.example.com/axis`
 - **THEN** the page says that the address must begin with `https://` or `http://`, and no setting of the plugin changed
+
+#### Scenario: A form opened before a removal
+- **WHEN** an administrator opens Phone's form, removes Phone and adds Watch in another tab, so that Watch takes Phone's place, and then saves Phone's form with a new address
+- **THEN** the page says that the destination was changed or removed in the meantime, Watch's settings are as they were, and Watch's token is not sent to that address
+
+#### Scenario: Remove the token, with a new address
+- **WHEN** an administrator ticks "Remove the token" on Phone's form and gives Phone a new address
+- **THEN** the token is removed before the new address is saved, and nothing is sent to the new address with it
 
 #### Scenario: Secrets are not shown
 - **WHEN** an administrator opens the page and a destination's form after its address and token were set
