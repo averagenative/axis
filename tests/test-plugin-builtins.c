@@ -23,6 +23,7 @@
 #include "core/axis-outbound.h"
 #include "plugin/axis-plugin-loadsum.h"
 #include "plugin/axis-plugin-thread.h"
+#include "probe/axis-probe-run.h"
 
 AXIS_TEST_PLUGIN_MAIN;
 
@@ -621,6 +622,64 @@ test_gate(Fixture *fx, gconstpointer data)
 	/* Not chosen: not asked. */
 	g_assert_cmpint(axis_plugin_guard("replace.before", "file:1", "a file", NULL, NULL), ==, AXIS_PLUGIN_GUARD_PASS);
 	g_assert_cmpint(axis_test_plugins_state(fx, "run-scripts"), ==, AXIS_PLUGIN_ACTIVE);
+}
+
+typedef struct
+{
+	AxisPluginGuard  guard;
+	gchar           *reason;
+} GuardCall;
+
+static gpointer
+guard_thread(gpointer data)
+{
+	GuardCall *call = data;
+
+	call->guard = axis_plugin_guard("purge.before", "recycle:1", "a file", &call->reason, "title", "The Lantern Keepers",
+		NULL);
+	return NULL;
+}
+
+/* Axis is told to end from outside (a stop of the service signals all its
+ * processes) while a decision script runs that does not listen to SIGTERM,
+ * and its supervisor gives up before it sees the script end (stuck on a hung
+ * mount, which the hook stands in for): the script gave no answer, so what it
+ * guards is held, and the history says how it ended. */
+static void
+test_gate_stopped(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *path = g_build_filename(fx->data, "supervisor", NULL);
+	g_autofree gchar *text = g_strdup_printf("trap '' TERM\necho $PPID > '%s'\nexec sleep 60\n", path);
+	g_autofree gchar *pid_text = NULL;
+	GuardCall call = { AXIS_PLUGIN_GUARD_PASS, NULL };
+	GThread *thread;
+	pid_t supervisor;
+	guint i;
+
+	scripts_on(fx);
+	script(fx, "gate.sh", text);
+	axis_test_plugins_set(fx, "run-scripts", "gate-hooks", "purge.before");
+	axis_test_plugins_set(fx, "run-scripts", "gate-script", "gate.sh");
+	axis_test_plugins_set(fx, "run-scripts", "gate-timeout", "20");
+	axis_probe_run_supervisor_gives_up_for_test(TRUE);
+	thread = g_thread_new("guard", guard_thread, &call);
+	/* Its supervisor's pid, which is also its process group's, once the
+	 * line is whole. */
+	for (i = 0; i < 750; i++) {
+		g_clear_pointer(&pid_text, g_free);
+		if (g_file_get_contents(path, &pid_text, NULL, NULL) && strchr(pid_text, '\n') != NULL)
+			break;
+		g_usleep(20000);
+	}
+	g_assert_nonnull(pid_text);
+	supervisor = (pid_t)g_ascii_strtoll(pid_text, NULL, 10);
+	g_assert_cmpint(supervisor, >, 1);
+	g_assert_cmpint(kill(-supervisor, SIGTERM), ==, 0);
+	g_thread_join(thread);
+	axis_probe_run_supervisor_gives_up_for_test(FALSE);
+	g_assert_cmpint(call.guard, ==, AXIS_PLUGIN_GUARD_HELD);
+	last_is(fx, "SIGKILL", NULL);
+	g_free(call.reason);
 }
 
 /* What Run scripts holds when it cannot answer is the decisions it is set
@@ -1942,6 +2001,7 @@ main(
 	ADD("scripts/descendants", test_descendants);
 	ADD("scripts/off-ends-it", test_off_ends_script);
 	ADD("scripts/gate-narrow", test_gate_narrow);
+	ADD("scripts/gate-stopped", test_gate_stopped);
 	ADD("scripts/unconfined-refused", test_unconfined_refused);
 	ADD("scripts/private-folder", test_private_folder);
 	ADD("scripts/too-much", test_too_much);

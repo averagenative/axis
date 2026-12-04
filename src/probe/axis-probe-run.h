@@ -115,7 +115,11 @@ typedef enum
  * @supervised: the child is watched by a process of its own, which takes in
  *   every descendant that is orphaned, in whatever session, and ends them all
  *   when the child ends, when it is told to, and when this process ends
- *   however it does.  For programs that are somebody else's (scripts)
+ *   however it does.  For programs that are somebody else's (scripts).
+ *   Told to end from outside (SIGTERM: a stop of the service, a pkill), it
+ *   kills the child, and the run reads as ended by SIGKILL, also when the
+ *   child cannot be reaped: %AXIS_PROBE_RUN_OK only when the child was seen
+ *   to exit with 0
  * @keep_start: what is written beyond @output_cap is dropped, and does not
  *   end the child
  */
@@ -183,6 +187,13 @@ axis_probe_run_get_started(void);
 /* Children that survived SIGKILL and have not been reaped yet. */
 guint
 axis_probe_run_get_unreaped(void);
+
+/* Tests only: with @at_once, the supervisor of a run started after this does
+ * not wait to see its killed child end, as when the child is stuck in the
+ * kernel (a hung mount, a failing disk) for longer than the supervisor waits.
+ * %FALSE again: as built. */
+void
+axis_probe_run_supervisor_gives_up_for_test(gboolean at_once);
 
 /* A sentence for a status ("it did not finish in time", ...). */
 const gchar *
