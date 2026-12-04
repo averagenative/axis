@@ -21,6 +21,11 @@ exists is here.
   seconds, 40 seconds, and so on, six times in about an hour. After that the
   event is given up and shown under **Plugins**, with a button to deliver it
   again. Later events of the same thing wait until then.
+- A call's `attempt` (`AXIS_ATTEMPT`) is 1 the first time and one more at
+  each try after it. **Deliver again** begins at 1 again. A call that a stop
+  of Axis or of the plugin cut short is made again with the same number. So
+  a plugin can tell a try of Axis's own (2 and more) from the first one and
+  from an administrator's **Deliver again** (1).
 - What was delivered is kept for 24 hours, and with it what the event
   carried (titles, paths, names, the address of a login). Scripts' runs, with
   what they wrote, are kept for 7 days. At most 100,000 events wait for one
@@ -69,7 +74,7 @@ always set; one that does not apply is empty.
 | `AXIS_EVENT` | the name, such as `download.finished` |
 | `AXIS_EVENT_ID` | the event's id; the same each time it is delivered |
 | `AXIS_EVENT_TIME` | when it happened, in seconds since 1970 |
-| `AXIS_ATTEMPT` | 1 the first time |
+| `AXIS_ATTEMPT` | 1 the first time, and after **Deliver again** |
 | `AXIS_IS_TEST` | `1` for a made-up event, `0` otherwise |
 | `AXIS_JSON` | a file with the whole event as JSON |
 | `AXIS_CLIENT` | the download client's name |

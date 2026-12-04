@@ -98,43 +98,57 @@ Tests:
 
 Build:
 
-- [ ] 4.1 `plugins/webhook.c`: the 37 settings of `design.md`, "The settings", today's keys for the first destination; `event_timeout_s` 150.
-- [ ] 4.2 `event()`: each destination in turn as in "Each destination's delivery": its events, the list under `tmp:settled:<event id>` written after each destination settles, `TRUE` and the list removed when all are settled, `FALSE` otherwise; no list for a test; a test to the destination named by the field `destination`, or to every one in use.
-- [ ] 4.3 `answer:<n>` after each attempt, in the form of "What each last answered"; the reason that names each destination, at most 500 characters.
-- [ ] 4.4 The line for `attention.raised` and `attention.ended` ("Not working: ", "Waiting for you: ", "Worth a look: ", "No longer needs attention: "), with the link when `axis_address` is set.
-- [ ] 4.5 `activate()`: every destination in use and `axis_address` checked, a reason that names the destination.
-- [ ] 4.6 `src/plugin/axis-plugin-deliver.c` and `axis-plugin-manager.h`: `axis_plugin_manager_test_to()`, the Test button's call with one more field.
-- [ ] 4.7 The head of `plugins/webhook.c`: the contract with the Notices page (`answer:<n>`, the settings' keys, the field `destination`).
+- [x] 4.1 `plugins/webhook.c`: the 37 settings of `design.md`, "The settings", today's keys for the first destination; `event_timeout_s` 150.
+  As built, the services are still JSON, Discord, ntfy and Gotify: `Matrix` joins them in slice 5 (task 5.2), and until then the five `room` settings say that these services do not use them. The plugin's description is unchanged, since Axis's catalogue holds the same words (`axis_plugin_catalogue_own()`).
+- [x] 4.2 `event()`: each destination in turn as in "Each destination's delivery": its events, the list under `tmp:settled:<event id>` written after each destination settles, `TRUE` and the list removed when all are settled, `FALSE` otherwise; no list for a test; a test to the destination named by the field `destination`, or to every one in use.
+  As built, the list is written after a destination settles only while another destination still wants the event: so an installation with one destination never writes one. After the review, the list keeps a destination that gave the event up apart from one that took it (`1,3:404`); Axis's own retries send to neither, and the first attempt, which "Deliver again" makes once more, sends to one that gave up too. See "As built (slice 4)" in `design.md`.
+- [x] 4.3 `answer:<n>` after each attempt, in the form of "What each last answered"; the reason that names each destination, at most 500 characters.
+  As built, the reason names each destination also when only one is in use ("Destination 1: The server answered 200."), and the parts share the 500 characters so that every name is in it: a short part is kept whole, and the longer ones share what it leaves.
+- [x] 4.4 The line for `attention.raised` and `attention.ended` ("Not working: ", "Waiting for you: ", "Worth a look: ", "No longer needs attention: "), with the link when `axis_address` is set.
+  As built, both events get the link, as the `plugins` delta says; a level that is not known reads "Needs attention: ".
+- [x] 4.5 `activate()`: every destination in use and `axis_address` checked, a reason that names the destination.
+  As built, `axis_address` is checked as `axis_http_origin_parse()` checks an address (no user name or password, no query or fragment, a plain host), but with a path of letters, digits, `-`, `.`, `_`, `~` and `/`; each mistake has a reason of its own. A destination's address is checked for its prefix alone, as before: see the open point at the end of "As built (slice 4)" in `design.md`.
+- [x] 4.6 `src/plugin/axis-plugin-deliver.c` and `axis-plugin-manager.h`: `axis_plugin_manager_test_to()`, the Test button's call with one more field.
+  As built, the made-up values of a test of `attention.raised` have the `state` `not-working`, and those of `attention.ended` the `state` `ended` and the `old_state` `not-working`, so that a test's line has a level; every other event's `state` is still empty.
+- [x] 4.7 The head of `plugins/webhook.c`: the contract with the Notices page (`answer:<n>`, the settings' keys, the field `destination`).
 
 Documentation:
 
-- [ ] 4.10 `docs/26`: the settings' new labels, enough for `/plugin-docs/labels`, which reads them without "Destination N: ". The page is rewritten in slice 7.
+- [x] 4.10 `docs/26`: the settings' new labels, enough for `/plugin-docs/labels`, which reads them without "Destination N: ". The page is rewritten in slice 7.
+  As built, `tests/test-plugin-docs.c` removes "Destination 1: " to "Destination 5: " from a label before it looks for it in the page.
 
 Tests, `tests/test-plugin-builtins.c` with its local server:
 
-- [ ] 4.20 `/plugin-builtins/webhook/settings-of-before`: The settings of before (today's keys alone, as `webhook_on()` sets them).
-- [ ] 4.21 `/plugin-builtins/webhook/one-of-two-down`: One of two is down. See it fail without the list.
-- [ ] 4.22 `/plugin-builtins/webhook/will-not-change`: An answer that will not change.
-- [ ] 4.23 `/plugin-builtins/webhook/own-events`: Each its own events; and the plugin's subscription is the union of the destinations' events.
-- [ ] 4.24 `/plugin-builtins/webhook/test-to-one`: A test to one.
-- [ ] 4.25 `/plugin-builtins/webhook/wrong-destination`: A destination that cannot be used.
-- [ ] 4.26 `/plugin-builtins/webhook/notice-on-discord`: A notice on Discord, and the end's line.
-- [ ] 4.27 `/plugin-builtins/webhook/given-up-keeps-list`: an event given up keeps its list, and "Deliver again" sends only to the destinations not settled.
-- [ ] 4.28 The existing `webhook/*` tests pass unchanged.
+- [x] 4.20 `/plugin-builtins/webhook/settings-of-before`: The settings of before (today's keys alone, as `webhook_on()` sets them).
+- [x] 4.21 `/plugin-builtins/webhook/one-of-two-down`: One of two is down. See it fail without the list.
+  After the review, each destination has 2 seconds and the second's server takes 3, and the second attempt waits until that server is done with the first request, so that the first destination has room on a loaded runner.
+- [x] 4.22 `/plugin-builtins/webhook/will-not-change`: An answer that will not change.
+- [x] 4.23 `/plugin-builtins/webhook/own-events`: Each its own events; and the plugin's subscription is the union of the destinations' events.
+- [x] 4.24 `/plugin-builtins/webhook/test-to-one`: A test to one.
+- [x] 4.25 `/plugin-builtins/webhook/wrong-destination`: A destination that cannot be used.
+- [x] 4.26 `/plugin-builtins/webhook/notice-on-discord`: A notice on Discord, and the end's line.
+- [x] 4.27 `/plugin-builtins/webhook/given-up-keeps-list`: an event given up keeps its list, and "Deliver again" sends only to the destinations not settled.
+- [x] 4.28 The existing `webhook/*` tests pass unchanged.
+- [x] 4.29 `/plugin-builtins/webhook/given-up-then-again`: Given up, then delivered again; and a list read strictly, with a number alone read as one that took it. Seen to fail with a destination that gave up kept as one that took it, and with the first attempt not sending to one that gave up.
+- [x] 4.30 `/plugin-builtins/webhook/address-for-links`: An address for links with a password, and the other mistakes, with made-up addresses. Seen to fail with the checks after the scheme switched off.
+- [x] 4.31 `/plugin-builtins/webhook/reason-shares-room`: five destinations, and the part of one with a name of 60 characters keeps its end. Seen to fail with every part cut to an equal share.
 
 ## 5. Matrix (simple)
 
 Build:
 
-- [ ] 5.1 First, read the Matrix client-server specification for each point of `design.md`, "Matrix": the call and its method, the body, `m.mentions`, the transaction id, the answers, the forms of a room id (room version 12 among them), the address. Correct `design.md` and the `plugins` delta where they are wrong, and write what was read and where.
-- [ ] 5.2 `plugins/webhook.c`: `Matrix` among the services; the address and the room id percent-encoded into the call; the token after `Bearer ` in `Authorization`; the body; the transaction id; `activate()` checks the room id and that a token is set.
+- [x] 5.1 First, read the Matrix client-server specification for each point of `design.md`, "Matrix": the call and its method, the body, `m.mentions`, the transaction id, the answers, the forms of a room id (room version 12 among them), the address. Correct `design.md` and the `plugins` delta where they are wrong, and write what was read and where.
+  Note: read on 2026-12-04, v1.19 of the specification; what was read, with the section of each point, is in `design.md`, "Matrix", and what it changed is in "As built (slice 5)". The `plugins` delta needed no change. Not read: what a homeserver does with a message sent in the clear to an encrypted room (the specification does not say).
+- [x] 5.2 `plugins/webhook.c`: `Matrix` among the services; the address and the room id percent-encoded into the call; the token after `Bearer ` in `Authorization`; the body; the transaction id; `activate()` checks the room id and that a token is set.
+  Note: also the settings' choices and descriptions and the plugin's description name Matrix, in `plugins/webhook.c` and `src/plugin/axis-plugin-catalogue.c`. The address has its trailing `/` removed. The room id is also checked for a length of 2 to 255 bytes and for no control character. The test `PUT` has a transaction id with the time in microseconds, not seconds: see "As built (slice 5)".
 
 Tests, `tests/test-plugin-builtins.c`:
 
-- [ ] 5.20 `/plugin-builtins/webhook/matrix/request`: The request.
-- [ ] 5.21 `/plugin-builtins/webhook/matrix/again`: Tried again.
-- [ ] 5.22 `/plugin-builtins/webhook/matrix/room`: A room that is not a room id.
-- [ ] 5.23 `/plugin-builtins/webhook/matrix/mentions`: a title with `@room` in it is in the body as it is, and `m.mentions` is empty.
+- [x] 5.20 `/plugin-builtins/webhook/matrix/request`: The request.
+- [x] 5.21 `/plugin-builtins/webhook/matrix/again`: Tried again.
+- [x] 5.22 `/plugin-builtins/webhook/matrix/room`: A room that is not a room id.
+- [x] 5.23 `/plugin-builtins/webhook/matrix/mentions`: a title with `@room` in it is in the body as it is, and `m.mentions` is empty.
+  Note: the first three tests also hold what the rules ask: `request` has the token, the room and the destination's `header` setting out of every reason, answer and log line when nobody answers, `again` also a 403 (given up) and a 429 (tried again) and two tests with two ids, and `room` the room id of version 12 and a token that is not set. Seen to fail with the room not percent-encoded, with a transaction id that changes at each attempt, with no check of the room, and with no `m.mentions`.
 
 ## 6. The page "Notices" (hard)
 
@@ -148,6 +162,8 @@ Build:
 - [ ] 6.6 Send a test, through `axis_plugin_manager_test_to()`, shown only while the plugin is on.
 - [ ] 6.7 The settings for every destination: "Address of this Axis, for links", "Seconds each may take".
 - [ ] 6.8 A line in the log for each change, with no secret, as the Plugins page writes.
+
+For the page, from the review of slice 4: Remove must clear the destination's settings in place and never renumber the others. An event that is tried again keeps its list of destination numbers (`tmp:settled:<event id>`), so numbers that moved would make a retry skip the wrong destinations. A slot that is removed and filled again while an event's list names it takes over what the list says of it for that event: if the destination before it took the event, the new one is skipped. And which destinations want an event is worked out afresh at each attempt: a destination added while an older event is being tried again is sent that event at the next attempt.
 
 Tests, a new `tests/test-web-notify.c` (the plugins' test fixture, a local server):
 
@@ -169,6 +185,7 @@ Tests, a new `tests/test-web-notify.c` (the plugins' test fixture, a local serve
 - [ ] 7.2 The links to it: `docs/README.md`, `docs/24-use-plugins.md` (its table: Matrix too), and `tests/test-plugin-docs.c` (the list of pages and the page of `webhook`).
 - [ ] 7.3 `docs/19-see-what-needs-your-attention.md`: a section that points to page 26 for being told outside Axis, and says that a dismissal changes nothing of it.
 - [ ] 7.4 `openspec/project.md`: a row in the 1.0 table ("Notices outside Axis, through the Webhook notifier: the bell's two events, five destinations, Matrix, the Notices page", Medium, decided 2026-12-03); the note of row 13 corrected; the capabilities table's `attention` row; "Later" without "notices sent outside Axis", with notices chosen by each user (requesters included), and one line that e-mail is left out (shelved for about a year, and only if someone asks); the roadmap's "Needs attention" corrected; a section "Notices outside Axis" under "Known limits" (not run against the real services; Matrix from the specification; five at most; what stands is not sent to a new destination; a crash may send twice; the plugin's own page shows five groups of settings).
+  The section was begun by the fixes after the review of slice 4, with what a destination that is down does to the others; add the rest to it.
 - [ ] 7.5 A pass in the Google developer style over every page changed, plain ASCII, `make check-made-up`.
 - [ ] 7.6 `/plugin-docs/links` and `/plugin-docs/labels` pass.
 

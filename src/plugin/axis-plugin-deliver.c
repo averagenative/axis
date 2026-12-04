@@ -585,10 +585,12 @@ axis_plugin_deliver_main(gpointer data)
 
 /* ── The Test button ────────────────────────────────────────────── */
 
-/* What a field is made up as. */
+/* What a field of @event is made up as. */
 static const gchar *
-made_up(const gchar *field)
-{
+made_up(
+	const gchar *event,
+	const gchar *field
+){
 	static const struct
 	{
 		const gchar *field;
@@ -612,6 +614,14 @@ made_up(const gchar *field)
 	};
 	guint i;
 
+	/* The notice is raised as not working, and ends from there: a level
+	 * that a plugin can put into words. */
+	if (strcmp(event, "attention.raised") == 0 && strcmp(field, "state") == 0)
+		return "not-working";
+	if (strcmp(event, "attention.ended") == 0 && strcmp(field, "state") == 0)
+		return "ended";
+	if (strcmp(event, "attention.ended") == 0 && strcmp(field, "old_state") == 0)
+		return "not-working";
 	for (i = 0; i < G_N_ELEMENTS(values); i++) {
 		if (strcmp(values[i].field, field) == 0)
 			return values[i].value;
@@ -619,11 +629,14 @@ made_up(const gchar *field)
 	return "";
 }
 
-gboolean
-axis_plugin_manager_test(
+/* A made-up @event for plugin @id now, with the field "destination" when
+ * @destination is not %NULL. */
+static gboolean
+test_with(
 	AxisPluginManager  *self,
 	const gchar        *id,
 	const gchar        *event,
+	const gchar        *destination,
 	gchar             **text,
 	GError            **error
 ){
@@ -648,7 +661,9 @@ axis_plugin_manager_test(
 	invocation->event_id = g_strdup("test");
 	fields = g_strsplit(info->fields, " ", -1);
 	for (i = 0; fields[i] != NULL; i++)
-		axis_plugin_invocation_add(invocation, fields[i], made_up(fields[i]));
+		axis_plugin_invocation_add(invocation, fields[i], made_up(event, fields[i]));
+	if (destination != NULL)
+		axis_plugin_invocation_add(invocation, "destination", destination);
 	invocation = axis_plugin_invoke(g_steal_pointer(&invocation), plugin->event_timeout_s * 1000, &problem);
 	if (invocation == NULL)
 		*text = g_steal_pointer(&problem);
@@ -657,4 +672,29 @@ axis_plugin_manager_test(
 	else
 		*text = g_strdup(invocation->reason != NULL ? invocation->reason : "The plugin took the event.");
 	return TRUE;
+}
+
+gboolean
+axis_plugin_manager_test(
+	AxisPluginManager  *self,
+	const gchar        *id,
+	const gchar        *event,
+	gchar             **text,
+	GError            **error
+){
+	return test_with(self, id, event, NULL, text, error);
+}
+
+gboolean
+axis_plugin_manager_test_to(
+	AxisPluginManager  *self,
+	const gchar        *id,
+	const gchar        *event,
+	const gchar        *destination,
+	gchar             **text,
+	GError            **error
+){
+	*text = NULL;
+	g_return_val_if_fail(destination != NULL, FALSE);
+	return test_with(self, id, event, destination, text, error);
 }

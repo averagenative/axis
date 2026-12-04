@@ -37,7 +37,7 @@ typedef struct
  * @form: (nullable): an urlencoded body
  *
  * Sends the request as given (redirects are not followed) and waits for
- * the whole answer.
+ * the whole answer, by axis_test_web_send().
  */
 AxisTestReply
 axis_test_web_request(
@@ -48,6 +48,27 @@ axis_test_web_request(
 	const gchar        *cookie,
 	const gchar *const *extra,
 	const gchar        *form
+);
+
+/**
+ * axis_test_web_send:
+ * @error: the request's error, if it fails
+ *
+ * Sends @message and pumps the default main context until the whole answer
+ * has come.  The test fails, naming the request, when no answer comes
+ * within twice the session's timeout.  The session's own idle timeout is
+ * turned off (set to 0) for the connections it makes from then on: the
+ * server ends idle connections, and libsoup's idle timer can hang a request
+ * after the test held the main loop up for longer than it.  Every request a
+ * test client of this directory sends goes through here.
+ *
+ * Returns: (transfer full) (nullable): the body, or %NULL and @error
+ */
+GBytes *
+axis_test_web_send(
+	SoupSession  *session,
+	SoupMessage  *message,
+	GError      **error
 );
 
 void

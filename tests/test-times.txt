@@ -5,12 +5,15 @@
 # took in `make check` on a standard GitHub runner (4 processors, four
 # programs at a time, under both sanitizers).  tests/shard.sh reads it to
 # split the programs into shards of about the same time
-# (`make check TEST_SHARD=K/N`).
+# (`make check TEST_SHARD=K/N`), and tests/time-limit.sh to give each
+# program its time limit: twice its time here, and at least ten minutes.
 #
 # Nothing needs it to be complete or exact: a program that is not named
 # here counts as 30 seconds (about the middle of the list), a line for a
 # program that is gone is ignored, and a wrong time only makes one shard
-# longer than the others.  Write it again when the shards drift apart (the
+# longer than the others, or a limit looser (or, for a program that grew to
+# more than twice its time here, tighter: it is then stopped, and says
+# so).  Write it again when the shards drift apart (the
 # summary of each shard's job says how long it took), from the lines
 # "TEST <program> (<seconds> s)" in the logs of the jobs of one or more runs
 # (`gh run view --job ID --log`, or the check.log a failed job keeps):
@@ -104,7 +107,7 @@ test-modules 21
 test-movies 215
 test-movies-unit 1
 test-outbound 21
-test-plugin-builtins 220
+test-plugin-builtins 246
 test-plugin-compile 13
 test-plugin-docs 8
 test-plugin-events 260

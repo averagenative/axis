@@ -93,8 +93,14 @@ typedef struct
 	gint  entered;	/* atomic: how many times it began that statement */
 	gint  answered;	/* atomic: how many times that statement was answered */
 	gint  after;	/* atomic: how many times the source registered after it ran */
+	gint  hold;	/* atomic: once it read its number, it waits while this is set (HOLD_SECONDS at most) */
+	gint  holding;	/* atomic: how many times it began such a wait */
 	AxisDbPool *pool;	/* for the statement; set before @block */
 } Fake;
+
+/* How long a held source waits at most: a test that fails while it holds the
+ * source must not leave the stop waiting for it. */
+#define HOLD_SECONDS 20
 
 /* How long the statement of a blocked source takes: far longer than a stop
  * may. */
@@ -156,6 +162,13 @@ fake_source(
 	gint count = g_atomic_int_get(&fake->count);
 
 	g_atomic_int_inc(&fake->calls);
+	if (g_atomic_int_get(&fake->hold)) {
+		gint64 until = g_get_monotonic_time() + HOLD_SECONDS * G_USEC_PER_SEC;
+
+		g_atomic_int_inc(&fake->holding);
+		while (g_atomic_int_get(&fake->hold) && g_get_monotonic_time() < until)
+			g_usleep(1000);
+	}
 	if (g_atomic_int_get(&fake->block)) {
 		/* As a source whose database has gone silent in the middle of a
 		 * statement that has no deadline on this side. */
@@ -289,6 +302,47 @@ fake_module(void)
 
 /* ── The fixture ────────────────────────────────────────────────── */
 
+/* Whether every volume was checked at @since or later. */
+static gboolean
+volumes_checked_since(
+	AxisStorage *storage,
+	gint64       since
+){
+	g_autoptr(GPtrArray) volumes = axis_storage_list_volumes(storage);
+	guint i;
+
+	for (i = 0; i < volumes->len; i++) {
+		const AxisVolumeInfo *volume = g_ptr_array_index(volumes, i);
+
+		if (volume->last_checked_us < since)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/*
+ * The storage module's first check of the disks, which its start runs on a
+ * thread of its own: until it ends, the board does not know the disk ("not
+ * known yet"), and a reading after it finds the board changed, which the
+ * board's telling follows with one more reading that no test asked for.
+ * Waited for in the fixture, so that a test begins with the disk checked and
+ * the board read by start() as it stays.  The check's result is in memory
+ * before its event is on the main loop, so an iteration that waits wakes for
+ * that event at the latest.
+ */
+static void
+wait_first_check(
+	Fixture *fx,
+	gint64   since
+){
+	gint64 deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+
+	while (!volumes_checked_since(fx->t->storage, since)) {
+		g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+		g_main_context_iteration(NULL, TRUE);
+	}
+}
+
 static void
 fixture_setup(Fixture *fx, gconstpointer data)
 {
@@ -299,6 +353,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	AxisDownloadTuning download_tuning;
 	AxisDownloadClientSpec client;
 	AxisAttentionTuning tuning;
+	gint64 storage_started;
 
 	memset(fx, 0, sizeof(*fx));
 	axis_test_log_init();
@@ -369,6 +424,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->hub = axis_web_hub_new(NULL);
 	fx->jobs = axis_web_jobs_new(fx->t->pool, fx->hub);
 	fx->storage_ui = axis_web_storage_new(fx->t->storage, fx->hub);
+	/* (A check at this time or later is one since its start.) */
+	storage_started = g_get_real_time();
 
 	fx->registry = axis_module_registry_new();
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_settings_get_module(), fx->web_settings,
@@ -410,8 +467,11 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	 * whose disk went away before the start is of the moment before that
 	 * check: its modules are not started, and the test checks when it wants
 	 * to.) */
-	if (g_strcmp0(data, OFFLINE_BEFORE_START) != 0)
+	if (g_strcmp0(data, OFFLINE_BEFORE_START) != 0) {
 		g_assert_true(axis_module_registry_start_all(fx->registry, &error));
+		g_assert_no_error(error);
+		wait_first_check(fx, storage_started);
+	}
 	g_assert_no_error(error);
 	/* The accounts of the sessions, with the ids the sessions have: a
 	 * dismissal refers to its user. */
@@ -602,22 +662,46 @@ pump_until_reading(
 	}
 }
 
+/* One reading asked for, and waited for until one ends: the one in flight
+ * when there is one, else one that begins after this call. */
+static void
+read_once(Fixture *fx)
+{
+	guint before = axis_web_attention_get_readings(fx->web);
+
+	axis_web_attention_changed(fx->web);
+	pump_until_reading(fx, before);
+}
+
 /*
  * The board as it is after everything the test did so far: two readings are
  * asked for one after the other, so that the second began after this call
- * whatever was in flight before it.
+ * whatever was in flight before it.  (When a reading ends, the next one
+ * begins at a later turn of the main loop: none is in flight when
+ * read_once() returns.)
  */
 static void
 read_board(Fixture *fx)
 {
-	guint round;
+	read_once(fx);
+	read_once(fx);
+}
 
-	for (round = 0; round < 2; round++) {
-		guint before = axis_web_attention_get_readings(fx->web);
-
-		axis_web_attention_changed(fx->web);
-		pump_until_reading(fx, before);
-	}
+/*
+ * The board as read_board() leaves it, and told (the tests of what is told
+ * outside Axis): what a reading found is told by the reading after it, so a
+ * third is asked for.  The second began after this call, the third after the
+ * second ended, and the third tells what the second found before it ends.
+ * Two readings are not enough when one was in flight at the call: one that
+ * began before what the test did last (and found the board as it was), as
+ * the readings that a disk's check, a person's action or the telling of a
+ * change ask for do while a test's request turns the main loop.
+ */
+static void
+read_and_tell(Fixture *fx)
+{
+	read_board(fx);
+	read_once(fx);
 }
 
 static void
@@ -3599,8 +3683,11 @@ test_proxy_to_trust(Fixture *fx, gconstpointer data)
 /*
  * The board tells the plugins what it found (attention_tell(),
  * data/migrations/0102_attention_told.sql) at the reading after the one that
- * found it: read_board() asks for two, so after it what the first found is
- * told.  A plugin row that listens for the two events stands for an active
+ * found it, so these tests read with read_and_tell() (and read_again()),
+ * after which what the board found after the call is told.  (read_board()
+ * alone leaves that untold when a reading was in flight at its call: its
+ * first reading is that one, its second finds the board, and none tells.)
+ * A plugin row that listens for the two events stands for an active
  * plugin; the events are read from the outbox.  Every wait is passed with
  * the readings' clock, never with a real one.
  */
@@ -3719,7 +3806,7 @@ attic_told(Fixture *fx)
 	start(fx);
 	unplug_attic(fx);
 	clock_at(fx, 11);
-	read_board(fx);
+	read_and_tell(fx);
 	assert_events(fx, "volume.offline", "attention.raised");
 }
 
@@ -3754,10 +3841,10 @@ test_told_raised_once(Fixture *fx, gconstpointer data)
 
 	/* The readings after it, while the disk stays offline: none. */
 	clock_at(fx, 12);
-	read_board(fx);
+	read_and_tell(fx);
 	clock_at(fx, 75);
-	read_board(fx);
-	read_board(fx);
+	read_and_tell(fx);
+	read_and_tell(fx);
 	assert_events(fx, "volume.offline", "attention.raised");
 	assert_told_row(fx, "volume.offline", "on the board");
 	plug_attic(fx);
@@ -3771,7 +3858,7 @@ test_told_more_of_them(Fixture *fx, gconstpointer data)
 	listen_and_tell(fx);
 	start(fx);
 	set_fake(fx, 3, AXIS_ATTENTION_WAITING, 7);
-	read_board(fx);
+	read_and_tell(fx);
 	assert_events(fx, "test.thing", "attention.raised");
 	assert_field(fx, "attention.raised", "test.thing", "count", "3");
 	assert_field(fx, "attention.raised", "test.thing", "state", "waiting-for-you");
@@ -3781,13 +3868,13 @@ test_told_more_of_them(Fixture *fx, gconstpointer data)
 
 	/* A fourth, and a later "newest": the row follows, nothing is told. */
 	set_fake(fx, 4, AXIS_ATTENTION_WAITING, 8);
-	read_board(fx);
-	read_board(fx);
+	read_and_tell(fx);
+	read_and_tell(fx);
 	assert_events(fx, "test.thing", "attention.raised");
 	g_assert_cmpint(qi(fx, "SELECT count FROM attention_told WHERE kind = 'test.thing'"), ==, 4);
 	/* And a level that drops: the row keeps the level that was told. */
 	set_fake(fx, 4, AXIS_ATTENTION_LOOK, 8);
-	read_board(fx);
+	read_and_tell(fx);
 	assert_events(fx, "test.thing", "attention.raised");
 	g_assert_cmpint(qi(fx, "SELECT severity FROM attention_told WHERE kind = 'test.thing'"), ==, AXIS_ATTENTION_WAITING);
 }
@@ -3805,15 +3892,15 @@ test_told_level_rises(Fixture *fx, gconstpointer data)
 	gull = add_indexer(fx, "Gull", "refused", 5, 1);
 	tern = add_indexer(fx, "Tern", "ok", 0, 0);
 	gull_subject = g_strdup_printf("%" G_GINT64_FORMAT, gull);
-	read_board(fx);
+	read_and_tell(fx);
 	assert_events(fx, "indexer.failing", "attention.raised");
 	assert_field(fx, "attention.raised", "indexer.failing", "state", "worth-a-look");
 
 	/* The last indexer that worked fails as well. */
 	sql(fx, "UPDATE indexer_source SET state = 'refused', " NOT_WORKING_SINCE " = now() WHERE id = %" G_GINT64_FORMAT,
 		tern);
-	read_board(fx);
-	read_board(fx);
+	read_and_tell(fx);
+	read_and_tell(fx);
 	g_assert_cmpint(qi(fx, "SELECT count(*) FROM plugin_event WHERE event = 'attention.raised' AND fields->>'subject'"
 		" = '%s' AND fields->>'state' = 'not-working' AND fields->>'old_state' = 'worth-a-look'", gull_subject), ==, 1);
 	/* Gull's twice, Tern's once. */
@@ -3828,17 +3915,17 @@ test_told_ended_after_quiet(Fixture *fx, gconstpointer data)
 
 	attic_told(fx);
 	plug_attic(fx);
-	read_board(fx);
+	read_and_tell(fx);
 	assert_told_row(fx, "volume.offline", "gone");
 
 	/* Three minutes later: nothing yet. */
 	clock_at(fx, 14);
-	read_board(fx);
+	read_and_tell(fx);
 	assert_events(fx, "volume.offline", "attention.raised");
 
 	/* Six: ended, with what it was last told with. */
 	clock_at(fx, 17);
-	read_board(fx);
+	read_and_tell(fx);
 	assert_events(fx, "volume.offline", "attention.raised attention.ended");
 	assert_field(fx, "attention.ended", "volume.offline", "state", "ended");
 	assert_field(fx, "attention.ended", "volume.offline", "old_state", "not-working");
@@ -3848,8 +3935,8 @@ test_told_ended_after_quiet(Fixture *fx, gconstpointer data)
 
 	/* Once. */
 	clock_at(fx, 40);
-	read_board(fx);
-	read_board(fx);
+	read_and_tell(fx);
+	read_and_tell(fx);
 	assert_events(fx, "volume.offline", "attention.raised attention.ended");
 }
 
@@ -3861,21 +3948,21 @@ test_told_back_within_quiet(Fixture *fx, gconstpointer data)
 
 	attic_told(fx);
 	plug_attic(fx);
-	read_board(fx);
+	read_and_tell(fx);
 	clock_at(fx, 14);
-	read_board(fx);
+	read_and_tell(fx);
 	assert_told_row(fx, "volume.offline", "gone");
 
 	/* Away again: its notice is there at once (the readings' clock is past
 	 * the wait), and nothing is told. */
 	unplug_attic(fx);
-	read_board(fx);
+	read_and_tell(fx);
 	page = page_of(fx, fx->admin);
 	assert_contains(page, "<bdi>Attic</bdi>");
 	assert_told_row(fx, "volume.offline", "on the board");
 	clock_at(fx, 30);
-	read_board(fx);
-	read_board(fx);
+	read_and_tell(fx);
+	read_and_tell(fx);
 	assert_events(fx, "volume.offline", "attention.raised");
 	plug_attic(fx);
 }
@@ -3897,7 +3984,7 @@ test_told_dismissed(Fixture *fx, gconstpointer data)
 	reply = post_as(fx, fx->ops, TRUE, "/attention/dismiss", form);
 	g_assert_cmpuint(reply.status, ==, 303);
 	axis_test_reply_clear(&reply);
-	read_board(fx);
+	read_and_tell(fx);
 	g_assert_cmpint(qi(fx, "SELECT count(*) FROM attention_dismissal"), ==, 2);
 	/* Dismissed by every administrator: nothing told, and still on the board
 	 * for what is told. */
@@ -3905,9 +3992,9 @@ test_told_dismissed(Fixture *fx, gconstpointer data)
 	assert_told_row(fx, "volume.offline", "on the board");
 
 	plug_attic(fx);
-	read_board(fx);
+	read_and_tell(fx);
 	clock_at(fx, 17);
-	read_board(fx);
+	read_and_tell(fx);
 	assert_events(fx, "volume.offline", "attention.raised attention.ended");
 }
 
@@ -3920,10 +4007,10 @@ test_told_source_cannot_be_read(Fixture *fx, gconstpointer data)
 	attic_told(fx);
 	g_atomic_int_set(&fx->fake.fail, 1);
 	plug_attic(fx);
-	read_board(fx);
+	read_and_tell(fx);
 	clock_at(fx, 20);
-	read_board(fx);
-	read_board(fx);
+	read_and_tell(fx);
+	read_and_tell(fx);
 	/* Gone from the board, but not found gone. */
 	assert_told_row(fx, "volume.offline", "on the board");
 	assert_events(fx, "volume.offline", "attention.raised");
@@ -3931,13 +4018,13 @@ test_told_source_cannot_be_read(Fixture *fx, gconstpointer data)
 
 	/* Read again: gone from now, and ended five minutes after. */
 	g_atomic_int_set(&fx->fake.fail, 0);
-	read_board(fx);
+	read_and_tell(fx);
 	assert_told_row(fx, "volume.offline", "gone");
 	clock_at(fx, 23);
-	read_board(fx);
+	read_and_tell(fx);
 	assert_events(fx, "volume.offline", "attention.raised");
 	clock_at(fx, 26);
-	read_board(fx);
+	read_and_tell(fx);
 	assert_events(fx, "volume.offline", "attention.raised attention.ended");
 }
 
@@ -3954,7 +4041,7 @@ test_told_not_known(Fixture *fx, gconstpointer data)
 		" 'Finished at the download client, but cannot be imported yet: nothing is at the mapped place on Attic (check"
 		" the mapping).', now() FROM download_client");
 	clock_at(fx, 11);
-	read_board(fx);
+	read_and_tell(fx);
 	assert_events(fx, "download.stuck", "attention.raised");
 	assert_field(fx, "attention.raised", "download.stuck", "link", "/downloads");
 
@@ -3963,17 +4050,17 @@ test_told_not_known(Fixture *fx, gconstpointer data)
 	unplug_attic(fx);
 	sql(fx, "DELETE FROM download");
 	clock_at(fx, 40);
-	read_board(fx);
-	read_board(fx);
+	read_and_tell(fx);
+	read_and_tell(fx);
 	assert_events(fx, "download.stuck", "attention.raised");
 	assert_told_row(fx, "download.stuck", "on the board");
 
 	/* Known again: gone, and ended after five minutes. */
 	plug_attic(fx);
-	read_board(fx);
+	read_and_tell(fx);
 	assert_told_row(fx, "download.stuck", "gone");
 	clock_at(fx, 47);
-	read_board(fx);
+	read_and_tell(fx);
 	assert_events(fx, "download.stuck", "attention.raised attention.ended");
 }
 
@@ -3985,7 +4072,7 @@ test_told_nobody_listens(Fixture *fx, gconstpointer data)
 	start(fx);
 	unplug_attic(fx);
 	clock_at(fx, 11);
-	read_board(fx);
+	read_and_tell(fx);
 	g_assert_cmpint(qi(fx, "SELECT count(*) FROM plugin_event"), ==, 0);
 	assert_told_row(fx, "volume.offline", "on the board");
 
@@ -3993,8 +4080,8 @@ test_told_nobody_listens(Fixture *fx, gconstpointer data)
 	sql(fx, "INSERT INTO plugin (id) VALUES ('listener')");
 	sql(fx, "INSERT INTO plugin_subscription (event, plugin_id) VALUES ('attention.raised', 'listener')");
 	clock_at(fx, 12);
-	read_board(fx);
-	read_board(fx);
+	read_and_tell(fx);
+	read_and_tell(fx);
 	g_assert_cmpint(qi(fx, "SELECT count(*) FROM plugin_event"), ==, 0);
 	plug_attic(fx);
 }
@@ -4008,7 +4095,7 @@ test_told_not_shown(Fixture *fx, gconstpointer data)
 
 	attic_told(fx);
 	plug_attic(fx);
-	read_board(fx);
+	read_and_tell(fx);
 	page = page_of(fx, fx->admin);
 	assert_contains(page, "Nothing needs attention.");
 	bell = bell_of(fx, fx->admin);
@@ -4038,12 +4125,14 @@ typedef struct
 	guint16             port;
 } Again;
 
+/* The second daemon's board as it is and told, as read_and_tell() reads the
+ * first's: three readings, one after the other. */
 static void
 read_again(Again *again)
 {
 	guint round;
 
-	for (round = 0; round < 2; round++) {
+	for (round = 0; round < 3; round++) {
 		guint before = axis_web_attention_get_readings(again->web);
 		gint64 deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
 
@@ -4241,7 +4330,7 @@ test_told_wait_begins_again(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_outbound_target_parse("axis-absent0", &target, NULL));
 	axis_outbound_configure(&target, AXIS_OUTBOUND_SCOPE_INTERNET);
 	clock_at(fx, 11);
-	read_board(fx);
+	read_and_tell(fx);
 	assert_events(fx, "outbound.down", "attention.raised");
 	assert_field(fx, "attention.raised", "outbound.down", "link", "/admin/network");
 
@@ -4302,7 +4391,7 @@ test_told_refused_key_restart(Fixture *fx, gconstpointer data)
 		"provider=tvdb");
 	g_assert_cmpuint(reply.status, ==, 303);
 	axis_test_reply_clear(&reply);
-	read_board(fx);
+	read_and_tell(fx);
 	assert_events(fx, "meta.refused", "attention.raised");
 	assert_field(fx, "attention.raised", "meta.refused", "subject", "tvdb");
 
@@ -4337,8 +4426,8 @@ test_told_plugins_off(Fixture *fx, gconstpointer data)
 	start(fx);
 	unplug_attic(fx);
 	clock_at(fx, 11);
-	read_board(fx);
-	read_board(fx);
+	read_and_tell(fx);
+	read_and_tell(fx);
 	g_assert_cmpint(qi(fx, "SELECT count(*) FROM attention_told"), ==, 0);
 	g_assert_cmpint(qi(fx, "SELECT count(*) FROM plugin_event"), ==, 0);
 	plug_attic(fx);
@@ -4355,17 +4444,17 @@ test_told_telling_off(Fixture *fx, gconstpointer data)
 	axis_web_attention_set_telling(fx->web, FALSE);
 	unplug_attic(fx);
 	clock_at(fx, 11);
-	read_board(fx);
-	read_board(fx);
+	read_and_tell(fx);
+	read_and_tell(fx);
 	g_assert_cmpint(qi(fx, "SELECT count(*) FROM attention_told"), ==, 0);
 	assert_events(fx, "volume.offline", "");
 
 	/* Held again: what stands is told, once. */
 	axis_web_attention_set_telling(fx->web, TRUE);
-	read_board(fx);
+	read_and_tell(fx);
 	assert_events(fx, "volume.offline", "attention.raised");
-	read_board(fx);
-	read_board(fx);
+	read_and_tell(fx);
+	read_and_tell(fx);
 	assert_events(fx, "volume.offline", "attention.raised");
 	plug_attic(fx);
 }
@@ -4380,8 +4469,8 @@ test_told_cost(Fixture *fx, gconstpointer data)
 	listen_and_tell(fx);
 	start(fx);
 	set_fake(fx, 3, AXIS_ATTENTION_WAITING, 7);
-	read_board(fx);
-	read_board(fx);
+	read_and_tell(fx);
+	read_and_tell(fx);
 	assert_events(fx, "test.thing", "attention.raised");
 
 	watch_statements(fx->t->pool);
@@ -4403,7 +4492,7 @@ test_told_cost(Fixture *fx, gconstpointer data)
 	/* And one that changes does (what the observer sees). */
 	watch_statements(fx->t->pool);
 	set_fake(fx, 4, AXIS_ATTENTION_WAITING, 8);
-	read_board(fx);
+	read_and_tell(fx);
 	axis_db_pool_set_statement_observer(fx->t->pool, NULL, NULL);
 	g_mutex_lock(&watch_lock);
 	for (i = 0; i < watch_seen->len; i++)
@@ -4411,6 +4500,37 @@ test_told_cost(Fixture *fx, gconstpointer data)
 	g_clear_pointer(&watch_seen, g_ptr_array_unref);
 	g_mutex_unlock(&watch_lock);
 	g_assert_true(told);
+}
+
+/*
+ * A change made while a reading is in flight: that reading found the board
+ * as it was, the next one finds the change, and the one after tells it.
+ * read_and_tell() waits for all three (read_board() alone would end before
+ * the change is told).  The reading in flight is held in the test's own
+ * source after it read its number.
+ */
+static void
+test_told_reading_in_flight(Fixture *fx, gconstpointer data)
+{
+	gint64 deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+	guint before;
+
+	listen_and_tell(fx);
+	start(fx);
+	g_atomic_int_set(&fx->fake.hold, 1);
+	before = axis_web_attention_get_readings(fx->web);
+	axis_web_attention_changed(fx->web);
+	while (g_atomic_int_get(&fx->fake.holding) == 0) {
+		g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	set_fake(fx, 3, AXIS_ATTENTION_WAITING, 7);
+	g_atomic_int_set(&fx->fake.hold, 0);
+	read_and_tell(fx);
+	g_assert_cmpuint(axis_web_attention_get_readings(fx->web), ==, before + 3);
+	assert_events(fx, "test.thing", "attention.raised");
+	assert_field(fx, "attention.raised", "test.thing", "count", "3");
 }
 
 /* ── Words ──────────────────────────────────────────────────────── */
@@ -4503,6 +4623,7 @@ main(int argc, char **argv)
 	ADD("/web-attention/told/ended-while-stopped", test_told_ended_while_stopped);
 	ADD("/web-attention/told/wait-begins-again", test_told_wait_begins_again);
 	ADD("/web-attention/told/refused-key-restart", test_told_refused_key_restart);
+	ADD("/web-attention/told/reading-in-flight", test_told_reading_in_flight);
 	ADD("/web-attention/told/plugins-off", test_told_plugins_off);
 	ADD("/web-attention/told/telling-off", test_told_telling_off);
 	ADD("/web-attention/told/cost", test_told_cost);
