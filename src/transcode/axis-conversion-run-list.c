@@ -761,6 +761,29 @@ rank_units(
 	return axis_db_conn_exec(l->conn, sql, 1, params, NULL, error);
 }
 
+/*
+ * The entries and units of the run are written in the list's own
+ * transaction, which autovacuum cannot see: the statistics know none of
+ * them, and once the tables were analysed with the entries of other runs in
+ * them (as they are after the first run), the planner takes this run for a
+ * row or two.  Misled, it joined the units to the entries in a nested loop,
+ * every entry of the run for every unit: 6,000 units and 49,500 entries were
+ * 297 million rows looked at, a minute on a developer's machine and over
+ * three on a GitHub runner, against the list's statement timeout.  So the
+ * nested loop is ruled out for the statements that join them (and allowed
+ * again for the rest of the transaction), as for the scan's directories
+ * (axis_library_index_update_dirs()).
+ */
+static gboolean
+no_nested_loops(
+	List      *l,
+	gboolean   off,
+	GError   **error
+){
+	return axis_db_conn_exec(l->conn, off ? "SET LOCAL enable_nestloop = off" : "RESET enable_nestloop", 0, NULL, NULL,
+		error);
+}
+
 /* The units, ranked; every entry's unit and place in the run's order. */
 static gboolean
 make_units(
@@ -771,13 +794,14 @@ make_units(
 	const gchar *params[1];
 
 	params[0] = run;
-	if (!rank_units(l, FALSE, error))
-		return FALSE;
-	return axis_db_conn_exec(l->conn, "UPDATE conversion_run_entry e SET unit_position = o.unit, position = o.n"
+	return no_nested_loops(l, TRUE, error) &&
+		rank_units(l, FALSE, error) &&
+		axis_db_conn_exec(l->conn, "UPDATE conversion_run_entry e SET unit_position = o.unit, position = o.n"
 		" FROM (SELECT e2.id, u.position AS unit, row_number() OVER (ORDER BY u.position, e2.season_number NULLS LAST,"
 		"  e2.episode_number NULLS LAST, e2.rel_path, e2.id) AS n FROM conversion_run_entry e2"
 		"  JOIN conversion_run_unit u ON u.run_id = e2.run_id AND u.unit_key = e2.unit_key"
-		"  WHERE e2.run_id = $1::bigint) o WHERE e.id = o.id", 1, params, NULL, error);
+		"  WHERE e2.run_id = $1::bigint) o WHERE e.run_id = $1::bigint AND e.id = o.id", 1, params, NULL, error) &&
+		no_nested_loops(l, FALSE, error);
 }
 
 static gboolean
@@ -842,7 +866,9 @@ add_units(
 	const gchar *params[1];
 
 	params[0] = run;
-	if (!axis_db_conn_exec(l->conn, "UPDATE conversion_run_unit u SET files = u.files + n.files,"
+	/* The same joins as make_units(), over the same unknown rows. */
+	if (!no_nested_loops(l, TRUE, error) ||
+	    !axis_db_conn_exec(l->conn, "UPDATE conversion_run_unit u SET files = u.files + n.files,"
 	        " bytes = u.bytes + n.bytes, mid = u.mid + n.mid"
 	        " FROM (SELECT e.unit_key, count(*) AS files, sum(e.size) AS bytes, sum(e.mid) AS mid"
 	        "  FROM conversion_run_entry e WHERE e.run_id = $1::bigint AND e.position = 0 GROUP BY e.unit_key) n"
@@ -870,7 +896,9 @@ add_units(
 		"  + row_number() OVER (ORDER BY u.position, e2.season_number NULLS LAST, e2.episode_number NULLS LAST,"
 		"   e2.rel_path, e2.id) AS n"
 		"  FROM conversion_run_entry e2 JOIN conversion_run_unit u ON u.run_id = e2.run_id AND u.unit_key = e2.unit_key"
-		"  WHERE e2.run_id = $1::bigint AND e2.position = 0) o WHERE e.id = o.id", 1, params, NULL, error);
+		"  WHERE e2.run_id = $1::bigint AND e2.position = 0) o WHERE e.run_id = $1::bigint AND e.id = o.id", 1, params,
+		NULL, error) &&
+		no_nested_loops(l, FALSE, error);
 }
 
 /* The reasons' counts, from the files left out as they are now. */

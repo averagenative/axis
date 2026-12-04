@@ -705,7 +705,11 @@ TEST_LOGDIR      := $(OUTDIR)/test-logs
 # them run, every failure reported at the end).  Each test makes and drops
 # its own database in it, its own scratch directories, and listens on ports
 # it finds free.  TEST_JOBS=1: one after another on the terminal, stopping
-# at the first failure.  The
+# at the first failure.  Each program has a time limit (tests/time-limit.sh:
+# the larger of ten minutes and twice its time in $(TEST_TIMES)); one that
+# runs past it is stopped with what it started, and fails by its name with
+# the end of its log, instead of holding the run up (AXIS_TEST_TIME_LIMIT=N
+# gives every program N seconds; 0, none).  The
 # hardware encoders are never run here, whatever the environment says (the
 # GPU may be shared with other work): `make check-hwenc` runs them, and
 # every axis-worker a test starts is told to use software encoders only.
@@ -724,11 +728,11 @@ test:
 	$(Q)sh $(TESTDIR)/check-portal-link.sh $(AXIS_PORTAL)
 ifeq ($(TEST_JOBS),1)
 	$(Q)AXIS_TEST_HWENC= $(TESTDIR)/with-postgres.sh sh -c \
-		'for t in "$$@"; do echo "  TEST    $$t"; "$$t" || exit 1; done' \
+		'for t in "$$@"; do echo "  TEST    $$t"; sh $(TESTDIR)/time-limit.sh $(TEST_TIMES) "$$t" || exit 1; done' \
 		axis-tests $(TEST_RUN_BINS)
 else
 	$(Q)AXIS_TEST_HWENC= $(TESTDIR)/with-postgres.sh sh $(TESTDIR)/run-parallel.sh \
-		$(TEST_JOBS) $(TEST_LOGDIR) TEST \
+		$(TEST_JOBS) $(TEST_LOGDIR) TEST --limit $(TEST_TIMES) \
 		$(filter-out $(TEST_SERIAL_BINS),$(TEST_RUN_BINS)) --serial $(TEST_SERIAL_BINS)
 endif
 	@echo "$(if $(TEST_SHARD),All tests of shard $(TEST_SHARD) passed ($(words $(TEST_RUN_BINS)) of the $(words $(TEST_BINS)) programs).,All tests passed.)"
@@ -858,6 +862,14 @@ check-shards:
 		sh $(TESTDIR)/shard.sh --check $$n $(TEST_TIMES) $(TEST_BINS) || exit 1; \
 	done
 
+# The time limit of each test program (tests/time-limit.sh, through
+# tests/run-parallel.sh --limit), on made-up programs that sleep
+# (tests/check-time-limit.sh).  No build needed; about five seconds.
+.PHONY: check-time-limit
+check-time-limit:
+	$(ECHO) "  CHECK   the test programs' time limit"
+	$(Q)sh $(TESTDIR)/check-time-limit.sh
+
 # The two scripts that let a change of documents alone skip the heavy checks
 # on GitHub (tests/documents-only.sh, which paths are documents, and
 # tests/gate.sh, whether a gate passed), on made-up input; and that no page a
@@ -879,7 +891,7 @@ check-documents: $(CHECK_DOCUMENTS)
 # What `make check` runs before the test programs.  The order of the
 # migrations is not a check of the documents: a change of documents alone
 # cannot touch data/, src/ or tests/ (tests/documents-only.sh).
-CHECK_FIRST := $(CHECK_DOCUMENTS) check-migration-order check-examples-prefix check-shards
+CHECK_FIRST := $(CHECK_DOCUMENTS) check-migration-order check-examples-prefix check-shards check-time-limit
 
 # The gate: everything, under both sanitizers.  The fuzz targets are only
 # compiled here; `make fuzz` runs them.

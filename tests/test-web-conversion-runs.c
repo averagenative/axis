@@ -1279,7 +1279,9 @@ statements_for(
  * that grows with batches of 2,000 files, not with files, and every page of
  * it (the run with its first units, a page of units at the end of the list,
  * the last series with its episodes, the files left out) costs the same
- * few statements wherever it is in the list.
+ * few statements wherever it is in the list.  A second run's list, made
+ * when the statistics know the first run's entries and not its own, takes
+ * about as long as the first's (at most four times as long).
  */
 static void
 test_scale(Fixture *fx, gconstpointer data)
@@ -1293,6 +1295,7 @@ test_scale(Fixture *fx, gconstpointer data)
 	guint before;
 	guint spent;
 	gint64 started;
+	gint64 first_ms;
 	gint64 files;
 	gint64 run;
 	gint64 second;
@@ -1310,8 +1313,9 @@ test_scale(Fixture *fx, gconstpointer data)
 	started = g_get_monotonic_time();
 	list(fx, run);
 	spent = axis_db_pool_get_statements_sent(fx->pool) - before;
+	first_ms = (g_get_monotonic_time() - started) / 1000;
 	g_test_message("the list of %" G_GINT64_FORMAT " files: %u statements, %" G_GINT64_FORMAT " ms", files, spent,
-		(g_get_monotonic_time() - started) / 1000);
+		first_ms);
 	/* Each batch of 2,000: a fetch, its streams, its entries and the files
 	 * left out; then the units and the totals. */
 	g_assert_cmpuint(spent, <=, 4 * (files / 2000 + 1) + 20);
@@ -1400,7 +1404,22 @@ test_scale(Fixture *fx, gconstpointer data)
 		G_GINT64_FORMAT, fx->movies, fx->tv, fx->space_saver);
 	second = plan(fx, form);
 	g_assert_cmpint(second, !=, run);
+	/* The statistics as autovacuum leaves them after the first run: its
+	 * entries and units are counted, the second run's (written in the list's
+	 * own transaction) are not.  The planner then takes the second run for a
+	 * row or two; its list must not cost more for that (it joined its 6,000
+	 * units to its 49,500 entries in a nested loop: eight times the first
+	 * list on a developer's machine, six on a runner). */
+	axis_test_db_exec(fx->db, "ANALYZE");
+	started = g_get_monotonic_time();
 	list(fx, second);
+	{
+		gint64 second_ms = (g_get_monotonic_time() - started) / 1000;
+
+		g_test_message("the list of the second run: %" G_GINT64_FORMAT " ms, the first's %" G_GINT64_FORMAT " ms",
+			second_ms, first_ms);
+		g_assert_cmpint(second_ms, <=, 4 * MAX(first_ms, 1000));
+	}
 	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id IN (%" G_GINT64_FORMAT ", %"
 		G_GINT64_FORMAT ")", run, second), >=, 90000);
 	g_free(path);
