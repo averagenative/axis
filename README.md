@@ -330,6 +330,45 @@ needs tests, the four gates, and a spec delta under `openspec/changes/` when
 it changes behavior. To repair a site definition, see
 [How to repair an indexer definition](docs/CONTRIBUTING-definitions.md).
 
+### Add a migration
+
+A migration is named by the UTC time you make it, so that two branches never
+want the same name:
+
+```sh
+make new-migration NAME=series_names
+```
+
+This writes `data/migrations/<time>_series_names.sql`, such as
+`20261205093000_series_names.sql`, with a header to fill in, and adds its name
+to the end of `data/migration-order.txt`. Write the SQL, run
+`make schema-manifest`, and commit the three files together. The migrations
+`0001` to `0103` are from before timed names and keep their numbers; the build
+refuses a new numbered name. The rules for what a migration may do are under
+"Database migrations" in
+[`openspec/project.md`](openspec/project.md).
+
+A new installation applies the migrations in the order of their names, and an
+upgraded one in the order they reached `main`. The two orders must be the
+same, so a migration that reaches `main` must sort after every migration
+already there. `data/migration-order.txt` records the order they reached
+`main`, and `make check-migration-order` (part of `make check`) refuses a
+migration that breaks the rule.
+
+When another migration reaches `main` before yours, git reports a conflict in
+`data/migration-order.txt` when you bring your branch up to date. To resolve
+it:
+
+1. Keep `main`'s lines as they are, and put your line after them.
+2. Run `make check-migration-order`. If it passes, you are done.
+3. If it says that your migration does not sort after the line before it,
+   give it a later time: run `make new-migration` with the same name, move
+   your SQL into the new file, delete the old file and its line in
+   `data/migration-order.txt`, and run `make schema-manifest` again.
+
+A database that applied your migration under its old name, such as your own
+test database, is refused by the new build. Make that database again.
+
 To report a problem, a person or an agent that looks after an installation
 follows [Report a problem](docs/REPORTING.md): it says what to gather, how to
 redact it, and how to file it with the issue forms. A suspected vulnerability

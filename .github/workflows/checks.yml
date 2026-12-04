@@ -430,11 +430,16 @@ jobs:
       contents: read      # check out the source
     steps:
       # TODO: pin to a commit SHA.
+      # With the commit's parents (fetch-depth 2), so that HEAD^1, which
+      # `make check-migration-order` compares the migrations with (below), is
+      # main before the change: for a pull request, the commit is its merge
+      # into main; for a push to main, the commit pushed.
       - name: Check out (with the htmx-glib submodule)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: recursive
           persist-credentials: false
+          fetch-depth: 2
 
       # make asks for every package of config.mk before it builds anything,
       # as in the fuzz job; python3 for the checks of the source.
@@ -455,7 +460,13 @@ jobs:
           pkg-config --modversion glib-2.0
           nproc
 
+      # A change's migrations must sort after every migration already on
+      # main (migration-names-by-time): a pull request and a push to main are
+      # compared with HEAD^1.  A run by hand gives no base, and the check uses
+      # what git has (README, "Add a migration").
       - name: make check-without-tests
+        env:
+          AXIS_MIGRATION_BASE: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'HEAD^1' || '' }}
         run: |
           set -o pipefail
           SECONDS=0

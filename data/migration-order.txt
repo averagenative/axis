@@ -1,0 +1,123 @@
+# data/migration-order.txt - every migration of data/migrations, in the
+# order it reached main (migration-names-by-time)
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# A new installation applies the migrations in the order of their names, and
+# one that is upgraded applies them in the order they reached main: the two
+# must be the same.  `make new-migration NAME=...` writes a new migration and
+# adds its name at the end of this list.  Add lines at the end only, and
+# never change or move one.
+#
+# When git reports a conflict here, another migration reached main first.
+# Keep main's lines as they are, put yours after them, and run
+# `make check-migration-order`.  If yours no longer sorts after the line
+# before it, give it a later time (see "Add a migration" in README.md).
+#
+# `make check` refuses a list that leaves out a migration or names one that is
+# not there, that is not in name order, or that does not keep main's
+# migrations first (tests/tools/migration-order.py).  Never give this file a
+# merge=union attribute: the conflict is what makes two migrations meet.
+0001_schema_baseline.sql
+0002_job_queue.sql
+0003_web_auth.sql
+0004_module_state.sql
+0005_storage.sql
+0006_library.sql
+0007_media_probe.sql
+0008_library_browser.sql
+0009_library_analysis.sql
+0010_space_estimate.sql
+0011_user_theme.sql
+0012_client_compatibility.sql
+0013_compat_server_kinds.sql
+0014_conversion_profiles.sql
+0015_hdr10_values.sql
+0016_encoder_capabilities.sql
+0017_workers.sql
+0018_metadata.sql
+0019_downloads.sql
+0020_download_base_path.sql
+0021_indexers.sql
+0022_quality_profiles.sql
+0023_movies.sql
+0024_import.sql
+0025_library_identification.sql
+0026_identify_schedule.sql
+0027_meta_episode_id.sql
+0028_series.sql
+0029_title_lists.sql
+0030_setup_guide.sql
+0031_indexer_redirects.sql
+0032_indexer_long_links.sql
+0033_library_notify.sql
+0034_conversions.sql
+0035_indexer_native.sql
+0036_conversion_copied_tracks.sql
+0037_indexer_sites.sql
+0038_download_client_username.sql
+0039_indexer_definitions.sql
+0040_import_folder_removal.sql
+0041_import_client_gone.sql
+0042_worker_mounts.sql
+0043_import_by_move.sql
+0044_verify_on_worker.sql
+0045_identify_series.sql
+0046_conversion_runs.sql
+0047_volume_without_marker.sql
+0048_discover.sql
+0049_conversion_hunt_fixes.sql
+0050_volume_path_swap.sql
+0051_jobs_hunt_fixes.sql
+0052_identify_hunt_fixes.sql
+0053_search_cause_profile.sql
+0054_identify_regional_years.sql
+0055_manual_search.sql
+0056_add_defaults.sql
+0057_episode_sources.sql
+0058_empty_seasons.sql
+0059_series_record_id.sql
+0060_numbering_event.sql
+0061_numbering_stamps.sql
+0062_force_grab.sql
+0063_hand_unlink.sql
+0064_import_assignment.sql
+0065_recycled_duplicates.sql
+0066_arr_source.sql
+0067_arr_plan.sql
+0068_arr_brought.sql
+0069_arr_series.sql
+0070_arr_series_brought.sql
+0071_block_release.sql
+0072_youtube.sql
+0073_arr_brought_kept.sql
+0074_definition_fetch.sql
+0075_series_kind.sql
+0076_attention.sql
+0077_attention_sources.sql
+0078_delete_download.sql
+0079_replace_grab.sql
+0080_scale_indexes.sql
+0081_scale_lists.sql
+0082_history_retention.sql
+0083_requests.sql
+0084_title_adult.sql
+0085_portal_api.sql
+0086_convert_kept.sql
+0087_verdict_acceptance.sql
+0088_foreign_key_indexes.sql
+0089_hand_grab_failures.sql
+0090_by_hand.sql
+0091_restore_standing.sql
+0092_youtube_episode.sql
+0093_run_projection_orderings_estimates.sql
+0094_import_replaces.sql
+0095_standing_conversion_runs.sql
+0096_profile_wait.sql
+0097_disc_folders.sql
+0098_worker_sandbox.sql
+0099_built_in_worker.sql
+0100_disc_equal_dts.sql
+0101_plugins.sql
+0102_attention_told.sql
+0103_plugin_data_written_at.sql
+20261203162159_migration_names_by_time.sql

@@ -1166,8 +1166,10 @@ axis_database_check_run(
 
 	/* Records of another schema are not judged by this build's rules. */
 	if (!axis_db_migrate_check_current(pool, VERSION_TIMEOUT_MS, &error)) {
+		g_autofree gchar *wanted = axis_db_migration_format_version(axis_db_migrate_latest_version());
+
 		check.report->not_run = g_strdup_printf("the database's schema is not the one this build expects (version "
-			"%04u), or could not be read: %s", axis_db_migrate_latest_version(), error->message);
+			"%s), or could not be read: %s", wanted, error->message);
 		return check.report;
 	}
 

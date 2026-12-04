@@ -16,6 +16,9 @@
 #   make test-build      build them, and run nothing
 #   make check-made-up  only the made-up values check (python3, no network;
 #                        tests/tools/check-made-up.py)
+#   make check-migration-order  only the check that the migrations reach main
+#                        in the order of their names (python3, no network)
+#   make new-migration NAME=name  a new migration, named by the UTC time
 #   make check-documents
 #                        only the checks that read the documents and build
 #                        nothing (all that the checks on GitHub run of make
@@ -108,10 +111,20 @@ include config.mk
 
 # Migrations, compiled into the binary as a GResource.  The resource list
 # is generated from the directory listing on every build, and generating
-# it is where the naming rules are enforced: NNNN_name.sql, numbered from
-# 0001 with no gaps.  axis_db_migration_parse_filename() applies the same
-# rules at run time.
+# it is where the naming rules are enforced: YYYYMMDDHHMMSS_name.sql (the
+# UTC time it was made), or NNNN_name.sql for the migrations made before
+# timed names, each version once.  axis_db_migration_parse_filename()
+# applies the same rules at run time.  MIGRATION_ORDER lists them in the
+# order they reached main (`make check-migration-order`); `make
+# new-migration NAME=...` writes a new one and adds it there.
 MIGRATION_DIR    := data/migrations
+MIGRATION_ORDER  := data/migration-order.txt
+# The last numbered migration: its one place is the header, which the build's
+# name rule and tests/tools/migration-order.py read (migration-names-by-time).
+MIGRATION_MAX_NUMBERED := $(shell sed -n 's/^\#define AXIS_DB_MIGRATION_MAX_NUMBERED \([0-9][0-9]*\)$$/\1/p' src/db/axis-db-migrate.h)
+ifeq ($(MIGRATION_MAX_NUMBERED),)
+$(error src/db/axis-db-migrate.h has no AXIS_DB_MIGRATION_MAX_NUMBERED)
+endif
 MIGRATION_FILES  := $(sort $(wildcard $(MIGRATION_DIR)/*))
 MIGRATION_XML    := $(OUTDIR)/axis-migrations.gresource.xml
 MIGRATION_C      := $(OUTDIR)/axis-migrations-resource.c
@@ -772,7 +785,7 @@ run-jellyfin: $(AXISD) $(LIVE_BINS)
 # The schema manifest written again from the migrations: the schema check's
 # test program, run against a throwaway PostgreSQL, applies them to an empty
 # database and writes what it reads of its catalog.  Run it after adding a
-# migration (or renumbering one), and commit the file with the migration;
+# migration (or renaming one), and commit the file with the migration;
 # /db/schema/manifest fails until then.
 .PHONY: schema-manifest
 schema-manifest: $(OUTDIR)/tests/test-db-schema
@@ -807,6 +820,25 @@ check-portal-review:
 	$(ECHO) "  CHECK   the request portal's review statement"
 	$(Q)python3 -I $(TESTDIR)/tools/check-portal-review.py --self-test
 	$(Q)python3 -I $(TESTDIR)/tools/check-portal-review.py
+
+# A new installation applies the migrations in the order of their names, an
+# upgraded one in the order they reached main: data/migration-order.txt
+# lists that order, and this refuses a list that is not complete, not in
+# name order, or (where git says what main holds: AXIS_MIGRATION_BASE, or
+# the merge base with origin/main) does not keep main's migrations first
+# (tests/tools/migration-order.py; migration-names-by-time).  No network, no
+# build needed.
+.PHONY: check-migration-order
+check-migration-order:
+	$(ECHO) "  CHECK   the order of the migrations"
+	$(Q)python3 -I $(TESTDIR)/tools/migration-order.py --self-test
+	$(Q)python3 -I $(TESTDIR)/tools/migration-order.py check
+
+# A new migration, named by the current UTC time, added to the end of
+# data/migration-order.txt:  make new-migration NAME=made_up_names
+.PHONY: new-migration
+new-migration:
+	$(Q)python3 -I $(TESTDIR)/tools/migration-order.py new '$(NAME)'
 
 # tests/check-examples.sh removes what carries its prefix; that it refuses a
 # prefix that could be a real installation's, before it calls any tool
@@ -844,8 +876,10 @@ CHECK_DOCUMENTS := check-made-up check-portal-review check-documents-only
 .PHONY: check-documents
 check-documents: $(CHECK_DOCUMENTS)
 
-# What `make check` runs before the test programs.
-CHECK_FIRST := $(CHECK_DOCUMENTS) check-examples-prefix check-shards
+# What `make check` runs before the test programs.  The order of the
+# migrations is not a check of the documents: a change of documents alone
+# cannot touch data/, src/ or tests/ (tests/documents-only.sh).
+CHECK_FIRST := $(CHECK_DOCUMENTS) check-migration-order check-examples-prefix check-shards
 
 # The gate: everything, under both sanitizers.  The fuzz targets are only
 # compiled here; `make fuzz` runs them.
