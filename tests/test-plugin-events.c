@@ -537,7 +537,8 @@ test_tell_lock(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(PQsendQuery(second, tell), ==, 1);
 	for (;;) {
 		g_autofree gchar *waiting = axis_test_db_query(fx->db, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'"
-			" AND NOT granted");
+			" AND NOT granted"
+			" AND database = (SELECT oid FROM pg_database WHERE datname = current_database())");
 
 		if (strcmp(waiting, "1") == 0)
 			break;
