@@ -773,6 +773,16 @@ rank_units(
  * nested loop is ruled out for the statements that join them (and allowed
  * again for the rest of the transaction), as for the scan's directories
  * (axis_library_index_update_dirs()).
+ *
+ * An index on the entries' (run_id, unit_key) is no cure, measured with the
+ * scale test of tests/test-web-conversion-runs.c on four cores: taking the
+ * run for a row, the planner sees nothing to gain in looking up each unit's
+ * entries by their key, and still read every entry of the run for every
+ * unit, from that index (the second list 96 to 98 s, against 64 to 65 s
+ * without it).  With nested loops off it joined by merge on the index
+ * (18 ms) instead of by hash (15 ms), and keeping the index up to date made
+ * every list 0.3 s slower (9.0 s against 8.7 s for the first), so there is
+ * none.
  */
 static gboolean
 no_nested_loops(
