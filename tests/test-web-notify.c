@@ -135,6 +135,7 @@ typedef struct
 	gint          status;
 	GMutex        lock;
 	guint         requests;
+	gchar        *last;      /* the last request's method, path and Authorization */
 } Server;
 
 static void
@@ -142,8 +143,13 @@ on_request(SoupServer *server, SoupServerMessage *message, const char *path, GHa
 {
 	Server *s = data;
 
+	const gchar *auth = soup_message_headers_get_one(soup_server_message_get_request_headers(message),
+		"Authorization");
+
 	g_mutex_lock(&s->lock);
 	s->requests++;
+	g_free(s->last);
+	s->last = g_strdup_printf("%s %s %s", soup_server_message_get_method(message), path, auth != NULL ? auth : "-");
 	g_mutex_unlock(&s->lock);
 	soup_server_message_set_status(message, (guint)s->status, NULL);
 }
@@ -195,7 +201,19 @@ server_free(Server *s)
 	g_main_loop_unref(s->loop);
 	g_main_context_unref(s->context);
 	g_mutex_clear(&s->lock);
+	g_free(s->last);
 	g_free(s);
+}
+
+static gchar *
+last_of(Server *s)
+{
+	gchar *last;
+
+	g_mutex_lock(&s->lock);
+	last = g_strdup(s->last != NULL ? s->last : "");
+	g_mutex_unlock(&s->lock);
+	return last;
 }
 
 static guint
@@ -1019,10 +1037,10 @@ test_mistake(Fixture *fx, gconstpointer data)
 	server_free(s);
 }
 
-/* What the page checks of a Matrix destination is what the plugin checks:
- * once Matrix is one of its services. */
+/* What the page checks of a Matrix destination is what the plugin's
+ * matrix_problem() checks, in the same words, and nothing is saved. */
 static void
-test_matrix(Fixture *fx, gconstpointer data)
+test_matrix_mistake(Fixture *fx, gconstpointer data)
 {
 	static const struct
 	{
@@ -1030,31 +1048,38 @@ test_matrix(Fixture *fx, gconstpointer data)
 		const gchar *token;
 	} bad[] = {
 		{ "#lantern:example.com", "tk" }, { "lantern:example.com", "tk" }, { "!lan tern:example.com", "tk" },
-		{ "!lantern/example.com", "tk" }, { "!", "tk" }, { "!lantern:example.com", "" }
+		{ "!lantern/example.com", "tk" }, { "!", "tk" }, { "", "tk" }, { "!lantern:example.com", "" }, { NULL, "tk" }
 	};
-	g_autofree gchar *form = NULL;
+	g_autofree gchar *long_room = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *body = NULL;
 	guint i;
 
 	webhook_on(fx);
-	form = get(fx, fx->admin, "/admin/notices/new", 200);
-	if (strstr(form, ">Matrix</option>") == NULL) {
-		/* Until the plugin has Matrix, the room is not asked for. */
-		assert_lacks(form, "name=\"room\"");
-		g_test_skip("the Webhook notifier has no Matrix yet");
-		return;
-	}
-	assert_has(form, "name=\"room\"");
+	/* 256 bytes: one more than a room id may have. */
+	long_room = g_strnfill(256, 'a');
+	long_room[0] = '!';
 	for (i = 0; i < G_N_ELEMENTS(bad); i++) {
-		g_autofree gchar *room = g_uri_escape_string(bad[i].room, NULL, TRUE);
+		const gchar *room_id = bad[i].room != NULL ? bad[i].room : long_room;
+		g_autofree gchar *room = g_uri_escape_string(room_id, NULL, TRUE);
 		g_autofree gchar *fields = g_strdup_printf("name=Room&kind=Matrix&url=https%%3A%%2F%%2Fmatrix.example.com&"
-			"room=%s&token=%s", room, bad[i].token);
-		g_autofree gchar *body = NULL;
+			"room=%s&token=%s&events%%3Ashown=yes&events%%3Aattention.raised=yes", room, bad[i].token);
 		g_autofree gchar *text = NULL;
+		g_autofree gchar *read = NULL;
 
+		before = stored(fx);
+		g_clear_pointer(&body, g_free);
 		g_assert_cmpuint(post(fx, "/admin/notices/new", fields, &body), ==, 409);
+		{
+			g_autofree gchar *after = stored(fx);
+
+			g_assert_cmpstr(after, ==, before);
+		}
+		g_clear_pointer(&before, g_free);
 		g_assert_false(secret_set(fx, 1, "url"));
+		/* What the plugin says of the same destination. */
 		set_of(fx, 1, "kind", "Matrix");
-		set_of(fx, 1, "room", bad[i].room);
+		set_of(fx, 1, "room", room_id);
 		set_of(fx, 1, "token", *bad[i].token != '\0' ? bad[i].token : "x");
 		if (*bad[i].token == '\0')
 			g_assert_true(axis_plugin_manager_clear_secret(fx->p.manager, ID, "token", NULL));
@@ -1062,18 +1087,138 @@ test_matrix(Fixture *fx, gconstpointer data)
 		g_assert_cmpint(webhook_state(fx), ==, AXIS_PLUGIN_NOT_STARTED);
 		text = axis_test_plugins_text(&fx->p, ID);
 		g_assert_true(g_str_has_prefix(text, "Destination 1: "));
-		{
-			g_autofree gchar *read = unescaped(body);
+		read = unescaped(body);
+		assert_has(read, text + strlen("Destination 1: "));
+		/* What was typed of the room stays; the room is no secret. */
+		if (bad[i].room != NULL && *bad[i].room != '\0' && strchr(bad[i].room, ' ') == NULL) {
+			g_autofree gchar *value = g_strdup_printf("value=\"%s\"", bad[i].room);
 
-			assert_has(read, text + strlen("Destination 1: "));
+			assert_has(body, value);
 		}
 		g_assert_true(axis_plugin_manager_clear_secret(fx->p.manager, ID, "url", NULL));
 		set_of(fx, 1, "kind", "JSON");
+		set_of(fx, 1, "room", "");
 		g_assert_cmpint(webhook_state(fx), ==, AXIS_PLUGIN_ACTIVE);
 	}
-	g_assert_cmpuint(post(fx, "/admin/notices/new", "name=Room&kind=Matrix&url=https%3A%2F%2Fmatrix.example.com&"
-		"room=%21lantern%3Aexample.com&token=tk", NULL), ==, 303);
+	/* A destination in use that becomes Matrix needs a room, and a token. */
+	destination(fx, 2, "Desk", "https://ntfy.example.com/desk", "download.failed");
+	before = stored(fx);
+	g_clear_pointer(&body, g_free);
+	g_assert_cmpuint(post(fx, "/admin/notices/2", "kind=Matrix", &body), ==, 409);
+	assert_has(body, "The room must be a room id, which begins with !, such as !abc123:example.com.");
+	g_clear_pointer(&body, g_free);
+	g_assert_cmpuint(post(fx, "/admin/notices/2", "kind=Matrix&room=%21lantern%3Aexample.com", &body), ==, 409);
+	assert_has(body, "A Matrix destination needs an access token.");
+	{
+		g_autofree gchar *after = stored(fx);
+
+		g_assert_cmpstr(after, ==, before);
+	}
+	g_clear_pointer(&before, g_free);
+	g_assert_cmpuint(post(fx, "/admin/notices/2", "kind=Matrix&room=%21lantern%3Aexample.com&token=tk-lantern", NULL),
+		==, 303);
 	g_assert_cmpint(webhook_state(fx), ==, AXIS_PLUGIN_ACTIVE);
+	/* Its token is all it has: removing it is a mistake, and keeps it. */
+	before = stored(fx);
+	g_clear_pointer(&body, g_free);
+	g_assert_cmpuint(post(fx, "/admin/notices/2", "remove_token=yes", &body), ==, 409);
+	assert_has(body, "A Matrix destination needs an access token.");
+	assert_lacks(body, "tk-lantern");
+	g_assert_true(secret_set(fx, 2, "token"));
+	{
+		g_autofree gchar *after = stored(fx);
+
+		g_assert_cmpstr(after, ==, before);
+	}
+	g_assert_cmpint(webhook_state(fx), ==, AXIS_PLUGIN_ACTIVE);
+}
+
+/* A Matrix destination, from the form to a test: its room shown and kept,
+ * the header not used, its token kept when the field is left empty, and the
+ * token sent after "Bearer ". */
+static void
+test_matrix(Fixture *fx, gconstpointer data)
+{
+	Server *s = server_new();
+	g_autofree gchar *home = g_strdup_printf("http://127.0.0.1:%u/", s->port);
+	g_autofree gchar *address = g_uri_escape_string(home, NULL, TRUE);
+	g_autofree gchar *fields = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *field = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *row = NULL;
+	g_autofree gchar *again = NULL;
+	g_autofree gchar *tested = NULL;
+	g_autofree gchar *last = NULL;
+	g_autofree gchar *answer = NULL;
+
+	webhook_on(fx);
+	form = get(fx, fx->admin, "/admin/notices/new", 200);
+	/* Every field, with what it is for: the room is for Matrix only, and the
+	 * header is not used for it. */
+	assert_has(form, ">Matrix</option>");
+	field = tag_with(form, "name", "room");
+	assert_has(field, "type=\"text\"");
+	assert_has(form, "Matrix only: the room id, which begins with !");
+	assert_has(form, "Not used for Matrix.");
+	assert_has(form, "for Matrix, the account&#39;s access token");
+	g_assert_true(strstr(form, "name=\"room\"") > strstr(form, "name=\"url\""));
+	g_assert_true(strstr(form, "name=\"room\"") < strstr(form, "name=\"token\""));
+	fields = g_strdup_printf("name=Lantern&kind=Matrix&url=%s&room=+%%21lantern%%3Aexample.com+&token=tk-lantern&"
+		"header=X-Not-Used&events%%3Ashown=yes&events%%3Aattention.raised=yes", address);
+	g_assert_cmpuint(post(fx, "/admin/notices/new", fields, NULL), ==, 303);
+	g_assert_cmpint(webhook_state(fx), ==, AXIS_PLUGIN_ACTIVE);
+	{
+		g_autofree gchar *kind = value_of(fx, 1, "kind", NULL);
+		g_autofree gchar *room = value_of(fx, 1, "room", NULL);
+
+		g_assert_cmpstr(kind, ==, "Matrix");
+		/* Kept without the spaces, as the plugin reads it. */
+		g_assert_cmpstr(room, ==, "!lantern:example.com");
+	}
+	/* The table: the service, and the room under it. */
+	page = get(fx, fx->admin, "/admin/notices", 200);
+	axis_test_web_assert_tables(page);
+	row = row_of(page, "Lantern");
+	assert_has(row, ">Matrix</div>");
+	assert_has(row, ">!lantern:example.com</div>");
+	assert_lacks(row, "tk-lantern");
+	/* Its form: the room shown, the token set and not shown. */
+	again = get(fx, fx->admin, "/admin/notices/1", 200);
+	assert_has(again, "value=\"!lantern:example.com\"");
+	{
+		const gchar *end = strstr(again, ">Matrix</option>");
+		g_autofree gchar *option = NULL;
+
+		g_assert_nonnull(end);
+		option = g_strndup(g_strrstr_len(again, end - again, "<option"), (gsize)(end - g_strrstr_len(again,
+			end - again, "<option")));
+		assert_has(option, "selected");
+	}
+	assert_has(again, "Set. Leave empty to keep it.");
+	assert_has(again, "Remove the token");
+	assert_lacks(again, "tk-lantern");
+	/* Saved with the token left empty, it keeps it. */
+	g_assert_cmpuint(post(fx, "/admin/notices/1", "name=Lantern+room&kind=Matrix&url=&room=%21lantern%3Aexample.com&"
+		"token=&header=", NULL), ==, 303);
+	g_assert_true(secret_set(fx, 1, "token"));
+	g_assert_cmpint(webhook_state(fx), ==, AXIS_PLUGIN_ACTIVE);
+	/* A test: a PUT to the room, with the token after "Bearer ". */
+	g_assert_cmpuint(post(fx, "/admin/notices/1/test", "", &tested), ==, 200);
+	assert_has(tested, "Lantern room: The server answered 204.");
+	g_assert_cmpuint(requests_of(s), ==, 1);
+	last = last_of(s);
+	/* (The server reads the path decoded.) */
+	if (!g_str_has_prefix(last, "PUT /_matrix/client/v3/rooms/!lantern:example.com/send/m.room.message/axis-test-"))
+		g_error("not a Matrix test: %s", last);
+	g_assert_true(g_str_has_suffix(last, " Bearer tk-lantern"));
+	answer = answer_of(fx, 1);
+	assert_has(answer, "\"test\": true");
+	g_free(row);
+	row = row_of(tested, "Lantern room");
+	assert_has(row, "The server answered 204, ");
+	assert_has(row, "ago, a test");
+	server_free(s);
 }
 
 /* Spec: Secrets are not shown. */
@@ -1419,7 +1564,8 @@ main(int argc, char **argv)
 	ADD("add", NULL, test_add);
 	ADD("add/takes-nothing", NULL, test_add_takes_nothing);
 	ADD("mistake", NULL, test_mistake);
-	ADD("mistake/matrix", NULL, test_matrix);
+	ADD("mistake/matrix", NULL, test_matrix_mistake);
+	ADD("matrix", NULL, test_matrix);
 	ADD("secrets-not-shown", NULL, test_secrets_not_shown);
 	ADD("test-to-one", NULL, test_test_to_one);
 	ADD("remove", NULL, test_remove);

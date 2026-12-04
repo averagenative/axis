@@ -993,6 +993,24 @@ state_block(const Work *work)
 	return HTMX_NODE(block);
 }
 
+/* The service; for Matrix, the room under it (a room id is no secret). */
+static HtmxTd *
+service_cell(
+	const AxisPluginView *view,
+	guint                 n
+){
+	const gchar *kind = value_at(view, part_index(view, n, "kind"));
+	const gchar *room = value_at(view, part_index(view, n, "room"));
+	HtmxTd *cell;
+
+	if (strcmp(kind, "Matrix") != 0 || *room == '\0')
+		return htmx_td_new_with_text(kind);
+	cell = htmx_td_new();
+	ADD(cell, line(NULL, kind));
+	ADD(cell, line("help", room));
+	return cell;
+}
+
 /* "5 events", and their names on a line of their own. */
 static void
 events_cell(
@@ -1106,7 +1124,7 @@ destinations_card(Work *work)
 		controls = htmx_td_new();
 		actions = htmx_div_new();
 		ADD(row, htmx_td_new_with_text(name));
-		ADD(row, htmx_td_new_with_text(value_at(view, part_index(view, n, "kind"))));
+		ADD(row, service_cell(view, n));
 		events_cell(events, value_at(view, part_index(view, n, "events")));
 		ADD(row, events);
 		answer_cell(answer, &work->answers[n]);
