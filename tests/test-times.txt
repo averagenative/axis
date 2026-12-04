@@ -1,0 +1,199 @@
+# test-times.txt - how long each test program takes on a GitHub runner
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# "<program> <seconds>", one per line: what each program of tests/test-*.c
+# took in `make check` on a standard GitHub runner (4 processors, four
+# programs at a time, under both sanitizers).  tests/shard.sh reads it to
+# split the programs into shards of about the same time
+# (`make check TEST_SHARD=K/N`).
+#
+# Nothing needs it to be complete or exact: a program that is not named
+# here counts as 30 seconds (about the middle of the list), a line for a
+# program that is gone is ignored, and a wrong time only makes one shard
+# longer than the others.  Write it again when the shards drift apart (the
+# summary of each shard's job says how long it took), from the lines
+# "TEST <program> (<seconds> s)" in the logs of the jobs of one or more runs
+# (`gh run view --job ID --log`, or the check.log a failed job keeps):
+#
+#   grep -hE '  (TEST|FAIL)    .*/tests/test-' *.log |
+#       sed -E 's|.*/(test-[^ ]+) \(([0-9]+) s.*|\1 \2|' |
+#       awk '{ s[$1] += $2; n[$1]++ } END { for (p in s) print p, int(s[p] / n[p]) }' |
+#       LC_ALL=C sort
+#
+# These are the mean of two runs of 2026-12-03, one of 40 minutes for the
+# tests and one of 54.
+
+test-analysis 80
+test-analysis-name 0
+test-arr-parse 3
+test-auth-unit 0
+test-compat-db 76
+test-compat-jellyfin 0
+test-compat-jellyfin-db 61
+test-compat-jobs 13
+test-compat-notify 57
+test-compat-unit 0
+test-config 0
+test-conversion 838
+test-conversion-options 0
+test-conversion-run-estimate 0
+test-conversion-runs 234
+test-convert-caps 21
+test-convert-plan 1
+test-convert-real 11
+test-crash 1
+test-daemon 269
+test-daemon-lock 100
+test-daemon-stop 17
+test-data-dir 0
+test-db-check 48
+test-db-listener 2
+test-db-migrate 21
+test-db-pool 19
+test-db-query 2
+test-db-resilience 88
+test-db-scale 466
+test-db-schema 79
+test-db-unit 0
+test-disc 1
+test-disc-assemble 10
+test-discover 50
+test-discover-unit 0
+test-download 72
+test-download-deluge 124
+test-download-qbittorrent 250
+test-download-sabnzbd 109
+test-estimate 1
+test-estimate-db 32
+test-estimate-sample 26
+test-fault-guard 32
+test-history-retention 126
+test-http 4
+test-hunt-identify 56
+test-identify 46
+test-identify-tv 53
+test-identify-unit 0
+test-import 720
+test-import-disc 95
+test-import-folder 6
+test-import-mounts 53
+test-import-name 0
+test-import-volume-notice 13
+test-indexer 171
+test-indexer-builtin 30
+test-indexer-cardigann 20
+test-indexer-definitions 4
+test-indexer-newznab 86
+test-indexer-sites 44
+test-job-lifecycle 104
+test-job-queue 108
+test-job-registry 0
+test-job-stress 13
+test-library-browser 57
+test-library-mounts 8
+test-library-name 0
+test-library-scan 235
+test-log 1
+test-meta 66
+test-meta-sources 29
+test-meta-tmdb 39
+test-meta-tvdb 51
+test-meta-unit 2
+test-module 0
+test-modules 21
+test-movies 215
+test-movies-unit 1
+test-outbound 21
+test-plugin-builtins 220
+test-plugin-compile 13
+test-plugin-docs 8
+test-plugin-events 260
+test-plugin-journal 1
+test-plugin-manager 337
+test-plugin-providers 103
+test-plugin-quarantine 19
+test-plugin-thread 24
+test-plugin-trust 1
+test-portal 50
+test-portal-api 91
+test-portal-process 37
+test-probe-job 84
+test-probe-map 0
+test-probe-run 11
+test-profile 1
+test-profile-db 26
+test-proxy-names 1
+test-quality 1
+test-quality-db 12
+test-release 3
+test-requests 210
+test-sandbox 1
+test-settings 23
+test-size 0
+test-storage 71
+test-storage-mounts 52
+test-storage-unit 0
+test-tv 360
+test-tv-numbering 57
+test-tv-unit 0
+test-verify 2
+test-volume-write 29
+test-web 1
+test-web-analysis 53
+test-web-arr 141
+test-web-attention 139
+test-web-auth 132
+test-web-browser 63
+test-web-compat 41
+test-web-compat-jellyfin 14
+test-web-conversion-runs 145
+test-web-conversions 35
+test-web-definitions 13
+test-web-discover 64
+test-web-downloads 78
+test-web-health 2
+test-web-hub 5
+test-web-identify 25
+test-web-imports 113
+test-web-indexers 41
+test-web-jackett 43
+test-web-jobs 81
+test-web-library 13
+test-web-limits 18
+test-web-meta 29
+test-web-metrics 3
+test-web-movies 204
+test-web-plugins 44
+test-web-preview 42
+test-web-preview-unit 0
+test-web-probe 34
+test-web-profiles 23
+test-web-quality 27
+test-web-requests 49
+test-web-savings 43
+test-web-search 55
+test-web-settings 66
+test-web-setup 32
+test-web-sonarr 67
+test-web-sonarr-run 106
+test-web-sonarr-strict 20
+test-web-storage 55
+test-web-text 0
+test-web-themes 1
+test-web-tv 224
+test-web-tv-disk 235
+test-web-tv-scale 91
+test-web-tv-youtube 40
+test-web-worker-attach 19
+test-web-youtube 74
+test-worker-api 55
+test-worker-attach 0
+test-worker-builtin 74
+test-worker-daemon 19
+test-worker-hung 12
+test-worker-load 7
+test-worker-process 66
+test-worker-proto 0
+test-worker-sample 23
+test-worker-stuck 105
+test-youtube-unit 0
