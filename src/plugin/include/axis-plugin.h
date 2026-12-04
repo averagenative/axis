@@ -57,7 +57,9 @@ typedef struct
 	const gchar           *name;    /* "download.finished" */
 	const gchar           *id;      /* the same at each delivery of one event */
 	gint64                 time;    /* Unix time */
-	guint                  attempt; /* 1 the first time */
+	/* 1 the first time, and again after Deliver again; a call that a stop
+	 * cut short is made again with the same number */
+	guint                  attempt;
 	gboolean               test;    /* made up, from the Test button */
 	guint                  n_fields;
 	const AxisPluginField *fields;

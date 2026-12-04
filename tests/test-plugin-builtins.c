@@ -1236,6 +1236,7 @@ typedef struct
 	gchar        *auth;
 	gchar        *type;
 	guint         requests;
+	gint          answered; /* requests whose handler returned */
 } Server;
 
 static void
@@ -1265,6 +1266,7 @@ on_request(SoupServer *server, SoupServerMessage *message, const char *path, GHa
 		soup_server_message_set_response(message, "text/plain", SOUP_MEMORY_TAKE, text, s->reply_bytes);
 	}
 	soup_server_message_set_status(message, (guint)s->status, NULL);
+	g_atomic_int_inc(&s->answered);
 }
 
 static gpointer
@@ -1742,13 +1744,14 @@ test_webhook_one_of_two_down(Fixture *fx, gconstpointer data)
 	g_autofree gchar *reason = NULL;
 	g_autofree gchar *state = NULL;
 
+	/* Two seconds each, and the second's server slower than that: the first
+	 * has room on a loaded machine too. */
 	webhook_ready(fx);
-	axis_test_plugins_set(fx, "webhook", "timeout", "1");
 	destination(fx, 1, a, "JSON", "download.failed");
 	destination(fx, 2, b, "ntfy", "download.failed");
 	set_of(fx, 2, "name", "Phone");
 	a->status = 200;
-	b->delay_ms = 1500;
+	b->delay_ms = 3000;
 	emit(fx, "download.failed", "download:1", "{}");
 	(void)axis_test_plugins_deliver(fx);
 	g_assert_cmpuint(requests_of(a), ==, 1);
@@ -1762,6 +1765,9 @@ test_webhook_one_of_two_down(Fixture *fx, gconstpointer data)
 	assert_has(reason, "Phone: ");
 	b->delay_ms = 0;
 	b->status = 200;
+	/* Its server is done with the first request before the second comes. */
+	while (g_atomic_int_get(&b->answered) < 1)
+		g_usleep(10000);
 	due_now(fx);
 	(void)axis_test_plugins_deliver(fx);
 	g_assert_cmpuint(requests_of(a), ==, 1);
@@ -2067,6 +2073,174 @@ test_webhook_given_up_keeps_list(Fixture *fx, gconstpointer data)
 	g_free(list);
 	list = settled_of_last(fx);
 	g_assert_cmpstr(list, ==, "");
+	server_free(a);
+	server_free(b);
+}
+
+/* The first gives an event up (404), the second does not answer.  Axis's own
+ * retries do not send it to the first again, and say so; Deliver again, after
+ * its address was corrected, does, and never to one that took it. */
+static void
+test_webhook_given_up_then_again(Fixture *fx, gconstpointer data)
+{
+	Server *a = server_new();
+	Server *b = server_new();
+	g_autofree gchar *list = NULL;
+	g_autofree gchar *state = NULL;
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *id = NULL;
+	g_autofree gchar *sql = NULL;
+	guint i;
+
+	webhook_ready(fx);
+	destination(fx, 1, a, "ntfy", "download.failed");
+	destination(fx, 2, b, "JSON", "download.failed");
+	set_of(fx, 1, "name", "Phone");
+	a->status = 404;
+	b->status = 503;
+	emit(fx, "download.failed", "download:1", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	reason = last_reason(fx);
+	g_assert_cmpstr(reason, ==, "Phone: The server answered 404, given up. Destination 2: The server answered 503.");
+	list = settled_of_last(fx);
+	g_assert_cmpstr(list, ==, "1:404");
+	for (i = 1; i < AXIS_PLUGIN_ATTEMPTS; i++) {
+		due_now(fx);
+		(void)axis_test_plugins_deliver(fx);
+	}
+	state = last_state(fx);
+	g_assert_cmpstr(state, ==, "parked");
+	g_assert_cmpuint(requests_of(a), ==, 1);
+	g_assert_cmpuint(requests_of(b), ==, AXIS_PLUGIN_ATTEMPTS);
+	g_free(reason);
+	reason = last_reason(fx);
+	g_assert_cmpstr(reason, ==, "Phone: Given up at an earlier attempt, when the server answered 404. Destination 2: The"
+		" server answered 503.");
+	/* The address corrected, and Deliver again: the first is sent it, and
+	 * takes it; the second still does not. */
+	a->status = 200;
+	axis_test_db_exec(fx->db, "UPDATE plugin_delivery SET state = 'waiting', attempts = 0, finished_at = NULL,"
+		" run_at = now() WHERE state = 'parked'");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(a), ==, 2);
+	g_assert_cmpuint(requests_of(b), ==, AXIS_PLUGIN_ATTEMPTS + 1);
+	g_free(reason);
+	reason = last_reason(fx);
+	g_assert_cmpstr(reason, ==, "Phone: The server answered 200. Destination 2: The server answered 503.");
+	g_free(list);
+	list = settled_of_last(fx);
+	g_assert_cmpstr(list, ==, "1");
+	b->status = 200;
+	due_now(fx);
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(a), ==, 2);
+	g_assert_cmpuint(requests_of(b), ==, AXIS_PLUGIN_ATTEMPTS + 2);
+	g_free(state);
+	state = last_state(fx);
+	g_assert_cmpstr(state, ==, "done");
+	g_free(reason);
+	reason = last_reason(fx);
+	g_assert_cmpstr(reason, ==, "Phone: Done at an earlier attempt. Destination 2: The server answered 200.");
+	/* A list is read strictly: of this one, only " 2 " (a number alone, as
+	 * the first version wrote, is one that took it) is read; the first is
+	 * sent the event again. */
+	a->status = 503;
+	b->status = 503;
+	emit(fx, "download.failed", "download:2", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(a), ==, 3);
+	g_assert_cmpuint(requests_of(b), ==, AXIS_PLUGIN_ATTEMPTS + 3);
+	id = one(fx, "SELECT max(id) FROM plugin_event");
+	sql = g_strdup_printf("INSERT INTO plugin_data (plugin_id, key, value) VALUES ('webhook', 'tmp:settled:%s',"
+		" '1:404x, 2 ,1:4o4,6,:404,1:,1:99') ON CONFLICT (plugin_id, key) DO UPDATE SET value = excluded.value", id);
+	axis_test_db_exec(fx->db, sql);
+	due_now(fx);
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(a), ==, 4);
+	g_assert_cmpuint(requests_of(b), ==, AXIS_PLUGIN_ATTEMPTS + 3);
+	g_free(reason);
+	reason = last_reason(fx);
+	g_assert_cmpstr(reason, ==, "Phone: The server answered 503. Destination 2: Done at an earlier attempt.");
+	server_free(a);
+	server_free(b);
+}
+
+/* "Address of this Axis, for links": a link that every reader of a notice sees
+ * holds no user name or password, and breaks on nothing. */
+static void
+test_webhook_address_for_links(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const refused[][2] = {
+		{ "https://admin:hunter7@axis.example.com", "must not hold a user name or a password" },
+		{ "https://x@evil.example", "must not hold a user name or a password" },
+		{ "https://axis.example.com?x=", "must not have a ? or a #" },
+		{ "https://axis.example.com/#", "must not have a ? or a #" },
+		{ "https://axis.example.com/[x](https://evil.example)", "may have only letters, digits, -, ., _, ~ and /" },
+		{ "https://axis.example.com/a%20b", "may have only letters, digits, -, ., _, ~ and /" },
+		{ "https://axis.example.com/||spoiler||", "may have only letters, digits, -, ., _, ~ and /" },
+		{ "https://axis.example.com/`x`", "may have only letters, digits, -, ., _, ~ and /" },
+		{ "https://ax%41is.example.com", "must name a host" },
+		{ "http://----%3A/", "must name a host" },
+		{ "http://", "must name a host" },
+		{ "https://axis.example.com:0/", "must have a port from 1 to 65535" },
+		{ "https://axis.example.com:99999", "must begin with https:// or http://" },
+		{ "ftp://axis.example.com", "must begin with https:// or http://" },
+		{ "axis.example.com", "must begin with https:// or http://" },
+	};
+	static const gchar *const taken[] = {
+		"https://axis.example.com", "http://axis.example.com:8080/", "https://example.com/media-server/axis_2~",
+		"http://[2001:db8::5]:8080", "http://192.0.2.10:8080"
+	};
+	Server *s = server_new();
+	guint i;
+
+	webhook_ready(fx);
+	destination(fx, 1, s, "ntfy", "attention.raised");
+	for (i = 0; i < G_N_ELEMENTS(refused); i++) {
+		g_autofree gchar *text = NULL;
+		g_autofree gchar *expected = g_strdup_printf("The address of this Axis, for links, %s", refused[i][1]);
+
+		axis_test_plugins_set(fx, "webhook", "axis_address", refused[i][0]);
+		if (axis_test_plugins_state(fx, "webhook") != AXIS_PLUGIN_NOT_STARTED)
+			g_error("expected %s to keep the plugin from starting", refused[i][0]);
+		text = axis_test_plugins_text(fx, "webhook");
+		assert_has(text, expected);
+		/* What was typed is not repeated. */
+		g_assert_null(strstr(text, "hunter7"));
+	}
+	for (i = 0; i < G_N_ELEMENTS(taken); i++) {
+		axis_test_plugins_set(fx, "webhook", "axis_address", taken[i]);
+		if (axis_test_plugins_state(fx, "webhook") != AXIS_PLUGIN_ACTIVE)
+			g_error("expected %s to be taken", taken[i]);
+	}
+	g_assert_cmpuint(requests_of(s), ==, 0);
+	server_free(s);
+}
+
+/* Five destinations: a long part keeps its end when the others are short. */
+static void
+test_webhook_reason_shares_room(Fixture *fx, gconstpointer data)
+{
+	/* 60 characters, the most of a name. */
+	static const gchar *const name = "The phone in the back room, the one by the window at the end";
+	Server *a = server_new();
+	Server *b = server_new();
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *expected = NULL;
+	guint n;
+
+	g_assert_cmpuint(strlen(name), ==, 60);
+	webhook_ready(fx);
+	destination(fx, 1, a, "ntfy", "");
+	set_of(fx, 1, "name", name);
+	for (n = 2; n <= 5; n++)
+		destination(fx, n, b, "ntfy", "");
+	a->status = 401;
+	g_assert_true(axis_plugin_manager_test(fx->manager, "webhook", "download.finished", &text, NULL));
+	expected = g_strdup_printf("%s: The server answered 401: the token was refused. Destination 2: The server answered"
+		" 204. Destination 3: The server answered 204. Destination 4: The server answered 204. Destination 5: The server"
+		" answered 204.", name);
+	g_assert_cmpstr(text, ==, expected);
 	server_free(a);
 	server_free(b);
 }
@@ -2497,6 +2671,9 @@ main(
 	ADD("webhook/wrong-destination", test_webhook_wrong_destination);
 	ADD("webhook/notice-on-discord", test_webhook_notice_on_discord);
 	ADD("webhook/given-up-keeps-list", test_webhook_given_up_keeps_list);
+	ADD("webhook/given-up-then-again", test_webhook_given_up_then_again);
+	ADD("webhook/address-for-links", test_webhook_address_for_links);
+	ADD("webhook/reason-shares-room", test_webhook_reason_shares_room);
 	ADD("rules/all", test_rules);
 	ADD("rules/prefer", test_rules_prefer);
 	ADD("rules/bad-pattern", test_rules_bad_pattern);

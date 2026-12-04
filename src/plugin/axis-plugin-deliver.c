@@ -694,6 +694,7 @@ axis_plugin_manager_test_to(
 	gchar             **text,
 	GError            **error
 ){
+	*text = NULL;
 	g_return_val_if_fail(destination != NULL, FALSE);
 	return test_with(self, id, event, destination, text, error);
 }

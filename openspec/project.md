@@ -1037,3 +1037,7 @@ Anime support is for a well-known series that is found, downloaded and numbered 
 - The guard was run on x86-64 with glibc 2.41 and 2.42 only. Where glibc's `__abort_msg` is missing, every abort ends the daemon.
 - A plugin's search request is refused for a title that is not due for a search, and is a scheduled search otherwise: it ends no hold. It has no test of its own.
 - Kubernetes: links inside the plugin folder and the pod's group are taken (a ConfigMap with `fsGroup`), tried in the tests and not in a cluster.
+
+### Notices outside Axis
+
+- A Webhook notifier destination that does not answer delays the others (`notices-outside-axis`, slice 4). Axis gives a plugin the events of one thing (one download, one notice) in order, and the plugin is done with an event only when every destination that wants it took it or gave it up. So while one destination is down, the later events of the same thing wait for every destination until the first is given up, about an hour: a phone that chose failed downloads hears of a failure only when Axis gives up telling a dead server of the start, and the end of a notice can come an hour late. Each try of a destination that does not answer also holds one of the plugin's two slots for up to its timeout, so a burst of events reaches the working destinations minutes late. With one destination, as before slice 4, a destination that is down delays only itself. Removing this needs each destination's own queue, such as several instances of the plugin; the owner decides.

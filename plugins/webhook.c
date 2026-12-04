@@ -22,9 +22,13 @@
  *     with the time of the attempt in seconds since 1970.  The page deletes
  *     it when it removes the destination.
  * And for itself alone: tmp:settled:<event id> lists the destinations that
- * are done with an event ("1,3"), written as each is done while another still
- * wants the event, so that a retry sends to the others alone.  Axis removes a
- * value under tmp: seven days after it was last written.
+ * are done with an event, written as each is done while another still wants
+ * the event, so that a retry sends to the others alone.  "1,3:404": 1 took
+ * it, 3 gave it up when its server answered 404.  A retry of Axis's own sends
+ * to neither; the first attempt, which "Deliver again" makes once more, sends
+ * to one that gave up too, since an administrator may have corrected it.  A
+ * list of the first version has numbers alone, each one that took it.  Axis
+ * removes a value under tmp: seven days after it was last written.
  */
 
 #include <string.h>
@@ -380,53 +384,103 @@ remember_answer(
 	(void)host->data_set(host, key, value->str);
 }
 
-/* The destinations of a list "1,3", as bits 1 to 5. */
-static guint
-settled_from(const gchar *list)
+/* Who is done with an event, as bits 1 to 5. */
+typedef struct
 {
-	g_auto(GStrv) numbers = g_strsplit(list, ",", -1);
-	guint bits = 0;
+	guint took;
+	guint gave_up;
+	guint status[DESTINATIONS + 1]; /* what each that gave up was answered */
+} Settled;
+
+/* The list "1,3:404" (see the head of this file).  Read strictly: a part of
+ * neither form is left out, and its destination is sent the event again. */
+static void
+settled_from(
+	const gchar *list,
+	Settled     *settled
+){
+	g_auto(GStrv) parts = g_strsplit(list, ",", -1);
 	guint i;
 
-	for (i = 0; numbers[i] != NULL; i++) {
+	memset(settled, 0, sizeof(*settled));
+	for (i = 0; parts[i] != NULL; i++) {
+		gchar *part = g_strstrip(parts[i]);
+		gchar *colon = strchr(part, ':');
 		guint64 n = 0;
+		guint64 status = 0;
 
-		if (g_ascii_string_to_unsigned(g_strstrip(numbers[i]), 10, 1, DESTINATIONS, &n, NULL))
-			bits |= 1u << n;
+		if (colon != NULL)
+			*colon = '\0';
+		if (!g_ascii_string_to_unsigned(part, 10, 1, DESTINATIONS, &n, NULL))
+			continue;
+		if (colon == NULL) {
+			settled->took |= 1u << n;
+		} else if (g_ascii_string_to_unsigned(colon + 1, 10, 100, 599, &status, NULL)) {
+			settled->gave_up |= 1u << n;
+			settled->status[n] = (guint)status;
+		}
 	}
-	return bits;
+	/* One that took it is never sent it again. */
+	settled->gave_up &= ~settled->took;
 }
 
 static gchar *
-settled_list(guint bits)
+settled_list(const Settled *settled)
 {
 	g_autoptr(GString) list = g_string_new(NULL);
 	guint n;
 
 	for (n = 1; n <= DESTINATIONS; n++) {
-		if ((bits & (1u << n)) != 0)
+		if ((settled->took & (1u << n)) != 0)
 			g_string_append_printf(list, "%s%u", list->len > 0 ? "," : "", n);
+		else if ((settled->gave_up & (1u << n)) != 0)
+			g_string_append_printf(list, "%s%u:%u", list->len > 0 ? "," : "", n, settled->status[n]);
 	}
 	return g_string_free(g_steal_pointer(&list), FALSE);
 }
 
-/* What each destination answered, as one reason of at most REASON_CHARS:
- * each gets its share, so that every name is in it. */
+/* What each destination answered, as one reason of at most REASON_CHARS, so
+ * that every name is in it: a part shorter than an equal share is kept
+ * whole, and what it leaves goes to the longer ones, which are cut to an
+ * equal share of it. */
 static void
 tell(
 	const AxisPluginHost *host,
 	GPtrArray            *parts
 ){
 	g_autoptr(GString) reason = g_string_new(NULL);
-	glong share;
+	g_autofree glong *lengths = NULL;
+	g_autofree gboolean *whole = NULL;
+	gboolean more = TRUE;
+	glong room;
+	glong share = 0;
+	guint left;
 	guint i;
 
 	if (parts->len == 0)
 		return;
-	share = REASON_CHARS / (glong)parts->len - 1;
+	lengths = g_new(glong, parts->len);
+	whole = g_new0(gboolean, parts->len);
+	for (i = 0; i < parts->len; i++)
+		lengths[i] = g_utf8_strlen(g_ptr_array_index(parts, i), -1);
+	/* The spaces between the parts first. */
+	room = REASON_CHARS - (glong)(parts->len - 1);
+	left = parts->len;
+	while (more && left > 0) {
+		more = FALSE;
+		share = room / (glong)left;
+		for (i = 0; i < parts->len; i++) {
+			if (!whole[i] && lengths[i] <= share) {
+				whole[i] = TRUE;
+				room -= lengths[i];
+				left--;
+				more = TRUE;
+			}
+		}
+	}
 	for (i = 0; i < parts->len; i++) {
 		const gchar *part = g_ptr_array_index(parts, i);
-		g_autofree gchar *cut = g_utf8_substring(part, 0, MIN(g_utf8_strlen(part, -1), share));
+		g_autofree gchar *cut = g_utf8_substring(part, 0, whole[i] ? lengths[i] : share);
 
 		g_string_append_printf(reason, "%s%s", i > 0 ? " " : "", cut);
 	}
@@ -442,10 +496,13 @@ event(
 	const gchar *only = call->test ? host->field(host, call, "destination") : "";
 	g_autofree gchar *list_key = g_strdup_printf("tmp:settled:%s", call->id);
 	g_autoptr(GPtrArray) parts = g_ptr_array_new_with_free_func(g_free);
+	/* At the first attempt, which "Deliver again" makes once more, one that
+	 * gave the event up is sent it again; at a retry of Axis's own, not. */
+	gboolean again_to_given_up = call->attempt <= 1;
 	gboolean listed = FALSE;
 	gboolean all_took = TRUE;
+	Settled settled;
 	guint wanted = 0;
-	guint settled = 0;
 	guint n;
 
 	/* 1. Who wants it: a test, the one it names, or every destination in
@@ -476,12 +533,15 @@ event(
 			host->reason(host, "No address is set.");
 		return TRUE;
 	}
-	/* 2. Who has it already, from an attempt before.  A test keeps no list. */
+	/* 2. Who is done with it, from an attempt before.  A test keeps no list.
+	 * (data_get() answers NULL also when the database did not: the event is
+	 * then sent to all again, at least once as ever.) */
+	memset(&settled, 0, sizeof(settled));
 	if (!call->test) {
 		g_autofree gchar *list = host->data_get(host, list_key);
 
 		if (list != NULL) {
-			settled = settled_from(list);
+			settled_from(list, &settled);
 			listed = TRUE;
 		}
 	}
@@ -489,6 +549,7 @@ event(
 	for (n = 1; n <= DESTINATIONS; n++) {
 		g_autofree gchar *name = NULL;
 		g_autofree gchar *text = NULL;
+		g_autofree gchar *before = NULL;
 		gboolean took;
 		gboolean final;
 		guint status;
@@ -496,24 +557,37 @@ event(
 		if ((wanted & (1u << n)) == 0)
 			continue;
 		name = name_of(host, n);
-		if ((settled & (1u << n)) != 0) {
+		if ((settled.took & (1u << n)) != 0) {
 			g_ptr_array_add(parts, g_strdup_printf("%s: Done at an earlier attempt.", name));
 			continue;
 		}
+		if ((settled.gave_up & (1u << n)) != 0 && !again_to_given_up) {
+			g_ptr_array_add(parts, g_strdup_printf("%s: Given up at an earlier attempt, when the server answered %u.",
+				name, settled.status[n]));
+			continue;
+		}
+		before = settled_list(&settled);
 		status = send_to(host, call, n, &text);
 		took = status >= 200 && status < 300;
 		/* It will not take it later either: not worth an hour of trying. */
 		final = took || status == 400 || status == 401 || status == 403 || status == 404 || status == 410;
 		all_took = all_took && took;
-		if (!call->test && final) {
-			settled |= 1u << n;
-			/* At once, before the next is tried, while another still wants
-			 * it: a retry does not send it here again. */
-			if ((wanted & ~settled) != 0) {
-				g_autofree gchar *value = settled_list(settled);
+		settled.took &= ~(1u << n);
+		settled.gave_up &= ~(1u << n);
+		if (took) {
+			settled.took |= 1u << n;
+		} else if (final) {
+			settled.gave_up |= 1u << n;
+			settled.status[n] = status;
+		}
+		/* At once, before the next is tried, while another still wants it:
+		 * a retry does not send it here again (or, after "Deliver again",
+		 * does, if it now answers something that may change). */
+		if (!call->test && (wanted & ~(settled.took | settled.gave_up)) != 0) {
+			g_autofree gchar *after = settled_list(&settled);
 
-				listed = host->data_set(host, list_key, value) || listed;
-			}
+			if (strcmp(before, after) != 0)
+				listed = host->data_set(host, list_key, *after != '\0' ? after : NULL) || listed;
 		}
 		remember_answer(host, call, n, text);
 		if (!call->test && final && !took) {
@@ -528,27 +602,58 @@ event(
 	/* 4. Done when every destination that wants it is. */
 	if (call->test)
 		return all_took;
-	if ((wanted & ~settled) != 0)
+	if ((wanted & ~(settled.took | settled.gave_up)) != 0)
 		return FALSE;
 	if (listed)
 		(void)host->data_set(host, list_key, NULL);
 	return TRUE;
 }
 
-/* An address that a link can begin with: http or https, and a host. */
-static gboolean
-is_web_address(const gchar *text)
+/* Why @text cannot begin the links of a notice, or %NULL: it is an http or
+ * https address of a host, and has nothing that every reader of a notice
+ * would see or that would break the link.  The checks of Axis's own
+ * axis_http_origin_parse(), which a plugin cannot call, but for a path. */
+static const gchar *
+address_problem(const gchar *text)
 {
+	static const gchar *const begin = "must begin with https:// or http://, such as https://axis.example.com";
 	g_autoptr(GUri) uri = NULL;
+	const gchar *scheme;
+	const gchar *host;
 	const gchar *p;
 
 	for (p = text; *p != '\0'; p++) {
 		if (!g_ascii_isgraph(*p))
-			return FALSE;
+			return begin;
 	}
-	uri = g_uri_parse(text, G_URI_FLAGS_NONE, NULL);
-	return uri != NULL && (strcmp(g_uri_get_scheme(uri), "https") == 0 || strcmp(g_uri_get_scheme(uri), "http") == 0) &&
-		g_uri_get_host(uri) != NULL && *g_uri_get_host(uri) != '\0';
+	if (strpbrk(text, "?#") != NULL)
+		return "must not have a ? or a #: the path of each notice's page goes after it";
+	/* The path as it was typed, %-encoding and all. */
+	uri = g_uri_parse(text, G_URI_FLAGS_ENCODED, NULL);
+	if (uri == NULL)
+		return begin;
+	scheme = g_uri_get_scheme(uri);
+	host = g_uri_get_host(uri);
+	if (strcmp(scheme, "https") != 0 && strcmp(scheme, "http") != 0)
+		return begin;
+	if (g_uri_get_userinfo(uri) != NULL)
+		return "must not hold a user name or a password: every notice would show them";
+	for (p = g_uri_get_path(uri); *p != '\0'; p++) {
+		if (!g_ascii_isalnum(*p) && strchr("-._~/", *p) == NULL)
+			return "may have only letters, digits, -, ., _, ~ and / after its host, such as https://example.com/axis";
+	}
+	/* A host as typed: an encoded character would be decoded into one that
+	 * is not in the link, and a colon is an IPv6 address's alone. */
+	if (host == NULL || *host == '\0' || strchr(text, '%') != NULL ||
+	    (strchr(host, ':') != NULL && !g_hostname_is_ip_address(host)))
+		return "must name a host, such as https://axis.example.com";
+	for (p = host; *p != '\0'; p++) {
+		if (!g_ascii_isalnum(*p) && strchr(".-_:", *p) == NULL)
+			return "must name a host, such as https://axis.example.com";
+	}
+	if (g_uri_get_port(uri) == 0)
+		return "must have a port from 1 to 65535, or none";
+	return NULL;
 }
 
 static gboolean
@@ -557,6 +662,7 @@ activate(
 	gchar                **reason
 ){
 	g_autofree gchar *address = host->setting(host, "axis_address");
+	const gchar *problem;
 	guint n;
 
 	for (n = 1; n <= DESTINATIONS; n++) {
@@ -570,9 +676,9 @@ activate(
 		}
 	}
 	g_strstrip(address);
-	if (*address != '\0' && !is_web_address(address)) {
-		host->reason(host, "The address of this Axis, for links, must begin with https:// or http://, such as "
-			"https://axis.example.com.");
+	problem = *address != '\0' ? address_problem(address) : NULL;
+	if (problem != NULL) {
+		say(host, "The address of this Axis, for links, %s.", problem);
 		return FALSE;
 	}
 	return TRUE;
@@ -603,9 +709,9 @@ static const AxisPluginSetting settings[] = {
 	DESTINATION(5, "_5"),
 	{ "timeout", AXIS_PLUGIN_SETTING_INTEGER, "Seconds each may take", "How long each destination may take to answer. "
 	  "They are sent to one after another.", "15", 1, 25, NULL },
-	{ "axis_address", AXIS_PLUGIN_SETTING_TEXT, "Address of this Axis, for links", "Such as https://axis.example.com. "
-	  "With it, a notice sent to Discord, ntfy or Gotify ends with a link to its page in Axis. Empty: no link.", "", 0, 0,
-	  NULL },
+	{ "axis_address", AXIS_PLUGIN_SETTING_TEXT, "Address of this Axis, for links", "Such as https://axis.example.com, "
+	  "with no user name, password, ? or #. With it, a notice sent to Discord, ntfy or Gotify ends with a link to its "
+	  "page in Axis. Empty: no link.", "", 0, 0, NULL },
 	{ NULL, 0, NULL, NULL, NULL, 0, 0, NULL }
 };
 
