@@ -947,6 +947,58 @@ test_supervised_stopped_from_outside(void)
 	}
 	(void)prctl(PR_SET_CHILD_SUBREAPER, 0);
 }
+/*
+ * The supervisor is stopped and continued while its script runs, which makes
+ * its wait for a signal return early with nothing read (EINTR).  It waits
+ * again: the script ends by itself, and with its own exit status.
+ */
+typedef struct
+{
+	GString *line;
+	pid_t    supervisor;
+} Pauser;
+
+static void
+pause_supervisor(
+	const guint8 *data,
+	gsize         length,
+	gpointer      user_data
+){
+	Pauser *pauser = user_data;
+
+	g_string_append_len(pauser->line, (const gchar *)data, (gssize)length);
+	if (pauser->supervisor == 0 && strchr(pauser->line->str, '\n') != NULL) {
+		pauser->supervisor = (pid_t)g_ascii_strtoll(pauser->line->str, NULL, 10);
+		g_assert_cmpint(kill(pauser->supervisor, SIGSTOP), ==, 0);
+		g_usleep(50000);
+		g_assert_cmpint(kill(pauser->supervisor, SIGCONT), ==, 0);
+	}
+}
+
+static void
+test_supervised_paused(void)
+{
+	const gchar *argv[4] = { "/bin/sh", "-c", "echo $PPID; sleep 0.5; exit 3", NULL };
+	AxisProbeRunSpec spec;
+	AxisProbeRunResult result;
+	Pauser pauser = { g_string_new(NULL), 0 };
+
+	memset(&spec, 0, sizeof(spec));
+	spec.argv = argv;
+	spec.fd = -1;
+	spec.timeout_ms = 20000;
+	spec.output_cap = 1024;
+	spec.error_cap = 1024;
+	spec.supervised = TRUE;
+	spec.output_func = pause_supervisor;
+	spec.output_data = &pauser;
+	axis_probe_run(&spec, &result);
+	if (result.status != AXIS_PROBE_RUN_EXITED || result.exit_status != 3)
+		g_error("paused and continued: %s (status %d, %d)", axis_probe_run_status_describe(result.status),
+			(gint)result.status, result.exit_status);
+	axis_probe_run_result_clear(&result);
+	g_string_free(pauser.line, TRUE);
+}
 
 /* The process that asked is killed: the script is, and what it began. */
 static void
@@ -1021,5 +1073,6 @@ main(int argc, char **argv)
 	g_test_add_func("/probe/run/supervised", test_supervised);
 	g_test_add_func("/probe/run/supervised-orphan", test_supervised_orphan);
 	g_test_add_func("/probe/run/supervised-stopped-from-outside", test_supervised_stopped_from_outside);
+	g_test_add_func("/probe/run/supervised-paused", test_supervised_paused);
 	return g_test_run();
 }
