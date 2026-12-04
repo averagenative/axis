@@ -125,6 +125,7 @@ supervise(pid_t child)
 	 * which the caller takes for the program's own answer (of a decision
 	 * script: no objection). */
 	int status = SIGKILL;
+	G_STATIC_ASSERT(WIFSIGNALED(SIGKILL) && WTERMSIG(SIGKILL) == SIGKILL);
 	int other;
 	gboolean over = FALSE;
 	guint turns = g_atomic_int_get(&supervisor_gives_up) ? 0 : SUPERVISOR_TURNS;
@@ -159,7 +160,9 @@ supervise(pid_t child)
 			}
 		}
 	}
-	(void)kill(child, SIGKILL);
+	/* Not once its end was seen: the number may be another process's by now. */
+	if (!over)
+		(void)kill(child, SIGKILL);
 	/* A fork bomb is outrun for a while, not for ever. */
 	for (i = 0; i < turns; i++) {
 		pid_t pid;
