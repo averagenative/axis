@@ -251,8 +251,8 @@ axis_plugin_catalogue_own(
 		  "Runs a script of yours when something happens (a download finished, a conversion failed and the "
 		  "like), or to decide whether something may." },
 		{ "webhook", "Webhook notifier",
-		  "Tells an address when something happens: Discord, ntfy, Gotify, or a server of yours that takes "
-		  "JSON." }
+		  "Tells an address when something happens: Discord, ntfy, Gotify, a Matrix room, or a server of yours "
+		  "that takes JSON." }
 	};
 	guint i;
 

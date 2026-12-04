@@ -21,6 +21,12 @@
  *        "text": "The server answered 200."}
  *     with the time of the attempt in seconds since 1970.  The page deletes
  *     it when it removes the destination.
+ *   - A Matrix destination (kind Matrix) has the homeserver's address in url,
+ *     the room id in room and the access token in token.  The call is a PUT
+ *     to <url>/_matrix/client/v3/rooms/<room>/send/m.room.message/<id> with
+ *     the token after "Bearer "; the id is axis-<event id>-<n> (the same at
+ *     every attempt, so that a homeserver keeps one), and for a test
+ *     axis-test-<microseconds>-<n>.  header is not used.
  * And for itself alone: tmp:settled:<event id> lists the destinations that
  * are done with an event, written as each is done while another still wants
  * the event, so that a retry sends to the others alone.  "1,3:404": 1 took
@@ -284,6 +290,15 @@ body_for(
 		g_string_append(out, text);
 		if (link != NULL)
 			g_string_append_printf(out, " %s", link);
+	} else if (strcmp(kind, "Matrix") == 0) {
+		g_autofree gchar *line = link != NULL ? g_strconcat(text, " ", link, NULL) : g_strdup(text);
+
+		/* Plain text: no formatted body, so a title makes no markup.  An empty
+		 * m.mentions turns off the legacy rules that ring a room for "@room"
+		 * in a body, and names nobody. */
+		g_string_append(out, "{\"msgtype\":\"m.text\",\"body\":");
+		append_json(out, line);
+		g_string_append(out, ",\"m.mentions\":{}}");
 	} else if (strcmp(kind, "Gotify") == 0) {
 		g_autofree gchar *line = link != NULL ? g_strconcat(text, " ", link, NULL) : g_strdup(text);
 
@@ -342,6 +357,8 @@ send_to(
 	g_autofree gchar *header = setting_of(host, "header", n);
 	g_autofree gchar *body = body_for(host, call, kind);
 	g_autofree gchar *problem = NULL;
+	g_autofree gchar *call_url = NULL;
+	g_autofree gchar *bearer = NULL;
 	AxisPluginRequest request;
 	guint status;
 
@@ -350,7 +367,30 @@ send_to(
 	request.url = url;
 	request.content_type = strcmp(kind, "ntfy") == 0 ? "text/plain" : "application/json";
 	request.body = body;
-	if (*token != '\0') {
+	if (strcmp(kind, "Matrix") == 0) {
+		g_autofree gchar *room = setting_of(host, "room", n);
+		g_autofree gchar *base = g_strstrip(g_strdup(url));
+		g_autofree gchar *room_part = g_uri_escape_string(g_strstrip(room), NULL, FALSE);
+		g_autofree gchar *txn = NULL;
+		g_autofree gchar *txn_part = NULL;
+		gsize length = strlen(base);
+
+		/* The same id for the same event and destination at every attempt, so
+		 * that a homeserver that took it once sends nothing more; a test is
+		 * its own each time. */
+		txn = call->test ? g_strdup_printf("axis-test-%" G_GINT64_FORMAT "-%u", g_get_real_time(), n) :
+			g_strdup_printf("axis-%s-%u", call->id, n);
+		txn_part = g_uri_escape_string(txn, NULL, FALSE);
+		while (length > 0 && base[length - 1] == '/')
+			length--;
+		call_url = g_strdup_printf("%.*s/_matrix/client/v3/rooms/%s/send/m.room.message/%s", (gint)length, base,
+			room_part, txn_part);
+		bearer = g_strdup_printf("Bearer %s", token);
+		request.method = "PUT";
+		request.url = call_url;
+		request.auth_header = "Authorization";
+		request.auth_value = bearer;
+	} else if (*token != '\0') {
 		request.auth_header = *header != '\0' ? header : "Authorization";
 		request.auth_value = token;
 	}
@@ -656,6 +696,42 @@ address_problem(const gchar *text)
 	return NULL;
 }
 
+/* Why destination @n, if it is a Matrix one, cannot be used, or %NULL.  A room
+ * id begins with "!"; since room version 12 it has no ":server" part, so that
+ * is not asked for.  The specification allows almost any character in one,
+ * but Axis takes none that cannot be read in a settings page: no space, no
+ * control character and no "/". */
+static const gchar *
+matrix_problem(
+	const AxisPluginHost *host,
+	guint                 n
+){
+	g_autofree gchar *kind = setting_of(host, "kind", n);
+	g_autofree gchar *room = setting_of(host, "room", n);
+	g_autofree gchar *token = setting_of(host, "token", n);
+	const gchar *p;
+
+	if (strcmp(kind, "Matrix") != 0)
+		return NULL;
+	g_strstrip(room);
+	if (room[0] != '!') {
+		return room[0] == '#' ? "The room must be a room id, which begins with !, such as !abc123:example.com. "
+			"A room alias, which begins with #, is not taken." :
+			"The room must be a room id, which begins with !, such as !abc123:example.com.";
+	}
+	if (strlen(room) < 2 || strlen(room) > 255)
+		return "The room id must have 2 to 255 characters.";
+	for (p = room; *p != '\0'; p++) {
+		if ((guchar)*p <= 0x20 || *p == 0x7f || *p == '/')
+			return "The room id must not have a space, a control character or a / in it.";
+	}
+	if (!g_utf8_validate(room, -1, NULL))
+		return "The room id must be text.";
+	if (*token == '\0')
+		return "A Matrix destination needs an access token.";
+	return NULL;
+}
+
 static gboolean
 activate(
 	const AxisPluginHost  *host,
@@ -674,6 +750,12 @@ activate(
 			say(host, "%s: The address must begin with https:// or http://.", name);
 			return FALSE;
 		}
+		if (*url != '\0' && matrix_problem(host, n) != NULL) {
+			g_autofree gchar *name = name_of(host, n);
+
+			say(host, "%s: %s", name, matrix_problem(host, n));
+			return FALSE;
+		}
 	}
 	g_strstrip(address);
 	problem = *address != '\0' ? address_problem(address) : NULL;
@@ -689,16 +771,18 @@ activate(
 	{ "name" S, AXIS_PLUGIN_SETTING_TEXT, "Destination " #N ": Name", "Names the destination in what the plugin says " \
 	  "of each event. Empty: Destination " #N ".", "", 0, 0, NULL }, \
 	{ "kind" S, AXIS_PLUGIN_SETTING_CHOICE, "Destination " #N ": Service", "JSON sends the whole event, as " \
-	  "docs/PLUGIN-EVENTS.md describes it.", "JSON", 0, 0, "JSON|Discord|ntfy|Gotify" }, \
+	  "docs/PLUGIN-EVENTS.md describes it.", "JSON", 0, 0, "JSON|Discord|ntfy|Gotify|Matrix" }, \
 	{ "url" S, AXIS_PLUGIN_SETTING_SECRET, "Destination " #N ": Address", "Kept like a password, because a Discord " \
-	  "address is one. For ntfy, the address of the topic; for Gotify, the one that ends in /message. The destination " \
-	  "is in use while it has an address.", NULL, 0, 0, NULL }, \
-	{ "room" S, AXIS_PLUGIN_SETTING_TEXT, "Destination " #N ": Room", "Not used by these services: leave it empty.", "", \
+	  "address is one. For ntfy, the address of the topic; for Gotify, the one that ends in /message; for Matrix, the " \
+	  "homeserver's, such as https://matrix.example.com. The destination is in use while it has an address.", NULL, \
 	  0, 0, NULL }, \
+	{ "room" S, AXIS_PLUGIN_SETTING_TEXT, "Destination " #N ": Room", "Matrix only: the room id, which begins with " \
+	  "!, such as !abc123:example.com. Not a room alias.", "", 0, 0, NULL }, \
 	{ "token" S, AXIS_PLUGIN_SETTING_SECRET, "Destination " #N ": Token", "Sent in a header, when there is one. For " \
-	  "ntfy, \"Bearer \" and the token; for Gotify, the application's token.", NULL, 0, 0, NULL }, \
+	  "ntfy, \"Bearer \" and the token; for Gotify, the application's token; for Matrix, the account's access token, " \
+	  "which Axis sends after \"Bearer \".", NULL, 0, 0, NULL }, \
 	{ "header" S, AXIS_PLUGIN_SETTING_TEXT, "Destination " #N ": Header the token is sent in", "Empty: Authorization. " \
-	  "For Gotify: X-Gotify-Key.", "", 0, 0, NULL }, \
+	  "For Gotify: X-Gotify-Key. Not used for Matrix.", "", 0, 0, NULL }, \
 	{ "events" S, AXIS_PLUGIN_SETTING_EVENTS, "Destination " #N ": Events", NULL, "", 0, 0, NULL }
 
 static const AxisPluginSetting settings[] = {
@@ -710,8 +794,8 @@ static const AxisPluginSetting settings[] = {
 	{ "timeout", AXIS_PLUGIN_SETTING_INTEGER, "Seconds each may take", "How long each destination may take to answer. "
 	  "They are sent to one after another.", "15", 1, 25, NULL },
 	{ "axis_address", AXIS_PLUGIN_SETTING_TEXT, "Address of this Axis, for links", "Such as https://axis.example.com, "
-	  "with no user name, password, ? or #. With it, a notice sent to Discord, ntfy or Gotify ends with a link to its "
-	  "page in Axis. Empty: no link.", "", 0, 0, NULL },
+	  "with no user name, password, ? or #. With it, a notice sent to Discord, ntfy, Gotify or Matrix ends with a "
+	  "link to its page in Axis. Empty: no link.", "", 0, 0, NULL },
 	{ NULL, 0, NULL, NULL, NULL, 0, 0, NULL }
 };
 
@@ -720,6 +804,7 @@ static const gchar *const events[] = { "*", "download.progress", NULL };
 /* Five destinations of at most 25 seconds each, and the writes between them. */
 AXIS_PLUGIN_DEFINE({
 	AXIS_PLUGIN_HEAD, "webhook", "Webhook notifier", "1.0", "AGPL-3.0-or-later",
-	"Tells an address when something happens: Discord, ntfy, Gotify, or a server of yours that takes JSON.",
+	"Tells an address when something happens: Discord, ntfy, Gotify, a Matrix room, or a server of yours that takes "
+	"JSON.",
 	settings, events, NULL, NULL, NULL, 0, activate, NULL, event, NULL, NULL, NULL, 150, 0, 2
 });
