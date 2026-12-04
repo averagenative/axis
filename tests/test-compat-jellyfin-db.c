@@ -851,10 +851,10 @@ migrations_up_to(
 		g_autofree gchar *path = g_build_filename("data/migrations", file, NULL);
 		gchar *sql = NULL;
 		gchar *migration_name = NULL;
-		guint version = 0;
+		gint64 version = 0;
 
 		g_assert_true(axis_db_migration_parse_filename(file, &version, &migration_name));
-		g_assert_cmpuint(version, ==, i + 1);
+		g_assert_cmpint(version, ==, i + 1);
 		g_assert_true(g_file_get_contents(path, &sql, NULL, NULL));
 		g_ptr_array_add(*owned, sql);
 		g_ptr_array_add(*owned, migration_name);

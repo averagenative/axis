@@ -23,13 +23,18 @@ check_filename(const gchar *text)
 {
 	g_autofree gchar *name = NULL;
 	g_autofree gchar *again = NULL;
-	guint version = 0;
+	g_autofree gchar *digits = NULL;
+	gint64 version = 0;
 	const gchar *p;
 
 	if (!axis_db_migration_parse_filename(text, &version, &name))
 		return;
 
-	if (version < 1 || version > AXIS_DB_MIGRATION_MAX_VERSION)
+	/* Numbered (1 to the last numbered migration) or timed (fourteen
+	 * digits from the year 2000): nothing between, so that the names'
+	 * order is the versions'. */
+	if (version < 1 || (version > AXIS_DB_MIGRATION_MAX_NUMBERED && version < G_GINT64_CONSTANT(20000101000000)) ||
+	    version > G_GINT64_CONSTANT(99991231235959))
 		abort();
 	if (name == NULL || *name == '\0' || strlen(name) > AXIS_DB_MIGRATION_NAME_MAX_LEN)
 		abort();
@@ -40,7 +45,8 @@ check_filename(const gchar *text)
 			abort();
 	}
 
-	again = g_strdup_printf("%04u_%s.sql", version, name);
+	digits = axis_db_migration_format_version(version);
+	again = g_strdup_printf("%s_%s.sql", digits, name);
 	if (strcmp(again, text) != 0)
 		abort();
 }

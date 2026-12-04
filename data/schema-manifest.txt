@@ -152,7 +152,7 @@ column	attention_told.told_at	type=timestamp with time zone	null=no	default=	ide
 column	axis_schema_migration.applied_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	axis_schema_migration.checksum	type=text	null=no	default=	identity=	generated=
 column	axis_schema_migration.name	type=text	null=no	default=	identity=	generated=
-column	axis_schema_migration.version	type=integer	null=no	default=	identity=	generated=
+column	axis_schema_migration.version	type=bigint	null=no	default=	identity=	generated=
 column	compat_device.client_id	type=text	null=no	default=	identity=	generated=
 column	compat_device.first_seen	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	compat_device.last_seen	type=timestamp with time zone	null=no	default=now()	identity=	generated=

@@ -2346,10 +2346,10 @@ test_probes_and_metrics(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(strstr(metrics, "axis_database_up 1"));
 	g_assert_null(strstr(metrics, METRICS_TOKEN));
 
-	/* A schema that is not this build's (a newer build migrated it): alive,
-	 * not ready. */
+	/* A schema that is not this build's (a newer build migrated it, with a
+	 * migration of a later time): alive, not ready. */
 	out = axis_test_db_query(fx->db,
-		"INSERT INTO axis_schema_migration (version, name, checksum) VALUES (9999, 'from_a_newer_build', "
+		"INSERT INTO axis_schema_migration (version, name, checksum) VALUES (99991231235959, 'from_a_newer_build', "
 		"repeat('0', 64))");
 	g_assert_true(wait_status(port, "/readyz", 503, 10));
 	g_assert_cmpuint(status_now(port, "/livez", NULL), ==, 200);
@@ -2362,7 +2362,7 @@ test_probes_and_metrics(Fixture *fx, gconstpointer data)
 	/* Without a token: there is no /metrics at all. */
 	port = pick_free_port();
 	g_free(out);
-	out = axis_test_db_query(fx->db, "DELETE FROM axis_schema_migration WHERE version = 9999");
+	out = axis_test_db_query(fx->db, "DELETE FROM axis_schema_migration WHERE version = 99991231235959");
 	spawn_axisd_env(fx, port, axis_test_db_get_url(fx->db), NULL, NULL, NULL);
 	g_free(body);
 	body = http_get(port, "/livez", &status, NULL);
@@ -3338,7 +3338,7 @@ compare_names(
 }
 
 static GPtrArray *
-migrations_up_to(guint last)
+migrations_up_to(gint64 last)
 {
 	g_autoptr(GDir) dir = g_dir_open(AXIS_MIGRATION_DIR, 0, NULL);
 	g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
@@ -3348,7 +3348,7 @@ migrations_up_to(guint last)
 
 	g_assert_nonnull(dir);
 	while ((entry = g_dir_read_name(dir)) != NULL) {
-		guint version = 0;
+		gint64 version = 0;
 
 		if (axis_db_migration_parse_filename(entry, &version, NULL) && version <= last)
 			g_ptr_array_add(names, g_strdup(entry));
@@ -3388,7 +3388,7 @@ migrations_free(GPtrArray *list)
 static void
 migrate_to(
 	AxisDbPool *pool,
-	guint       last
+	gint64      last
 ){
 	GPtrArray *list = migrations_up_to(last);
 	g_autoptr(GArray) flat = g_array_new(FALSE, FALSE, sizeof(AxisDbMigration));
@@ -3397,7 +3397,8 @@ migrate_to(
 
 	for (i = 0; i < list->len; i++)
 		g_array_append_vals(flat, g_ptr_array_index(list, i), 1);
-	g_assert_cmpuint(flat->len, ==, last);
+	/* A numbered version is also how many come up to it. */
+	g_assert_true(last > AXIS_DB_MIGRATION_MAX_NUMBERED || flat->len == last);
 	g_assert_true(axis_db_migrate_with(pool, (const AxisDbMigration *)flat->data, flat->len, &error));
 	g_assert_no_error(error);
 	migrations_free(list);
@@ -3405,7 +3406,9 @@ migrate_to(
 
 /* A database of the version before plugins, with something in it: after the
  * upgrade what was there is there, changes of it are told, and it is not
- * refused by the schema check. */
+ * refused by the schema check.  Its record of migrations is the one a build
+ * from before timed names made (an integer version), so the upgrade carries
+ * it over too (migration-names-by-time). */
 static void
 test_plugins_upgrade(Fixture *fx, gconstpointer data)
 {
@@ -3417,8 +3420,10 @@ test_plugins_upgrade(Fixture *fx, gconstpointer data)
 	fx->db = axis_test_db_new();
 	if (fx->db == NULL)
 		return;
+	axis_test_db_exec(fx->db, "CREATE TABLE axis_schema_migration (version integer PRIMARY KEY CHECK (version > 0),"
+		" name text NOT NULL, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())");
 	pool = axis_db_pool_new(axis_test_db_get_url(fx->db), 2, NULL);
-	migrate_to(pool, (guint)from);
+	migrate_to(pool, (gint64)from);
 	axis_db_pool_free(pool);
 	axis_test_db_exec(fx->db, "INSERT INTO app_user (username, password_hash, role) VALUES ('root', '$argon2id$none',"
 		" 'admin')");
@@ -3431,13 +3436,15 @@ test_plugins_upgrade(Fixture *fx, gconstpointer data)
 		g_error("%.1500s", strstr(fx->stderr_text, "schema check:"));
 	g_assert_true(wait_sql(fx, "root", "SELECT username FROM app_user"));
 	{
-		/* The newest of this version, whatever its number. */
-		GPtrArray *all = migrations_up_to(G_MAXUINT);
-		g_autofree gchar *newest = g_strdup_printf("%u",
+		/* The newest of this version, whatever its number or time. */
+		GPtrArray *all = migrations_up_to(G_MAXINT64);
+		g_autofree gchar *newest = g_strdup_printf("%" G_GINT64_FORMAT,
 			((AxisDbMigration *)g_ptr_array_index(all, all->len - 1))->version);
 
 		migrations_free(all);
 		g_assert_true(wait_sql(fx, newest, "SELECT max(version) FROM axis_schema_migration"));
+		g_assert_true(wait_sql(fx, "bigint", "SELECT format_type(atttypid, atttypmod) FROM pg_attribute"
+			" WHERE attrelid = 'axis_schema_migration'::regclass AND attname = 'version'"));
 	}
 	g_clear_pointer(&dir, g_free);
 	dir = plugins_ready(fx, "test-plain", "");
