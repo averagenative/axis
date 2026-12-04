@@ -10,48 +10,50 @@ Order: slices 1, 2 and 3 do not depend on each other. Slice 4 needs 3. Slice 5 n
 
 Build:
 
-- [ ] 1.1 Migration: `attention_told` (the columns of `design.md`, "What is remembered"; the kind's form and the subject's length as `attention_dismissal` has them; severity 1 to 3; the sentence at most 1,000 characters; the link at most 300 and beginning with `/`) and `attention_tell(p_items jsonb, p_unknown jsonb, p_whole boolean, p_now timestamptz, p_started timestamptz, p_quiet interval, p_settle interval) RETURNS integer`: raised for a notice with no row and for a level that rises; the row updated for every notice on the board; `gone_since` written by a whole reading for a row not on the board and not covered by `p_unknown`, and cleared for one that is; ended, and the row deleted, once `gone_since` is `p_quiet` old, and for a row told before `p_started` not before `p_started + p_settle`; `plugin_emit()` with the entity `attention:<kind>/<subject>`; returns the number of rows still gone. `data/schema-manifest.txt` written again.
-- [ ] 1.2 `src/plugin/axis-plugin-catalogue.c`: `attention.ended` and `attention.raised`, first in the sorted table, with `notice subject text link count since state old_state`; `made_up()` in `axis-plugin-deliver.c` gets the six new fields (a disk named "Example disk", offline for 10 minutes).
-- [ ] 1.3 `src/web/axis-web-attention.c` and `.h`: `reading_done()` builds the payload after the merge (every item, its sentence joined from text, name and tail; the not-known keys; whether the reading was whole); the next reading's thread runs `attention_tell()` before its sources; a waiting payload marks the board stale; it runs only when the signature changed since the last tell that worked, when the last left rows gone, at the first reading after a start, or after a failure; `p_now` is the reading's `now_us`, and `p_started` the start, both with the tuning's clock offset; `AXIS_ATTENTION_TOLD_QUIET_S` (300) and `AXIS_ATTENTION_TOLD_SETTLE_S` (3600) in the header, and `quiet_ms` and `settle_ms` in `AxisAttentionTuning`; `axis_web_attention_set_telling()`, off until it is called.
-- [ ] 1.4 `src/axisd/main.c`: telling on after `axis_web_attention_start()` when a plugin manager was made; off in `on_lock_lost()`, on again in `on_lock_regained()`.
-- [ ] 1.5 `src/web/axis-web-meta.c`: `meta.refused` answers "not known" for a provider that has not answered a request since the start; a field of `AxisMetaProviderStatus` says so if none does today.
-- [ ] 1.6 Read each source whose wait is measured in memory (the outbound interface, media servers, workers, reverse proxies): its notice must be back within the hour after a start, or it answers "not known" until it can tell. Write in `design.md` what was found and what was changed.
+- [x] 1.1 Migration: `attention_told` (the columns of `design.md`, "What is remembered"; the kind's form and the subject's length as `attention_dismissal` has them; severity 1 to 3; the sentence at most 1,000 characters; the link at most 300 and beginning with `/`) and `attention_tell(p_items jsonb, p_unknown jsonb, p_whole boolean, p_now timestamptz, p_started timestamptz, p_quiet interval, p_settle interval) RETURNS integer`: raised for a notice with no row and for a level that rises; the row updated for every notice on the board; `gone_since` written by a whole reading for a row not on the board and not covered by `p_unknown`, and cleared for one that is; ended, and the row deleted, once `gone_since` is `p_quiet` old, and for a row told before `p_started` not before `p_started + p_settle`; `plugin_emit()` with the entity `attention:<kind>/<subject>`; returns the number of rows still gone. `data/schema-manifest.txt` written again.
+- [x] 1.2 `src/plugin/axis-plugin-catalogue.c`: `attention.ended` and `attention.raised`, first in the sorted table, with `notice subject text link count since state old_state`; `made_up()` in `axis-plugin-deliver.c` gets the six new fields (a disk named "Example disk", offline for 10 minutes).
+- [x] 1.3 `src/web/axis-web-attention.c` and `.h`: `reading_done()` builds the payload after the merge (every item, its sentence joined from text, name and tail; the not-known keys; whether the reading was whole); the next reading's thread runs `attention_tell()` before its sources; a waiting payload marks the board stale; it runs only when the signature changed since the last tell that worked, when the last left rows gone, at the first reading after a start, or after a failure; `p_now` is the reading's `now_us`, and `p_started` the start, both with the tuning's clock offset; `AXIS_ATTENTION_TOLD_QUIET_S` (300) and `AXIS_ATTENTION_TOLD_SETTLE_S` (3600) in the header, and `quiet_ms` and `settle_ms` in `AxisAttentionTuning`; `axis_web_attention_set_telling()`, off until it is called.
+  As built, only a payload made because what is told changed marks the board stale; one made because notices wait to be told ended, or after a failure, waits for the next reading (at the latest the period's minute), and the change is judged with the not-known keys and the whole flag as well: see "As built (slice 1)" in `design.md`.
+- [x] 1.4 `src/axisd/main.c`: telling on after `axis_web_attention_start()` when a plugin manager was made; off in `on_lock_lost()`, on again in `on_lock_regained()`.
+- [x] 1.5 `src/web/axis-web-meta.c`: `meta.refused` answers "not known" for a provider that has not answered a request since the start; a field of `AxisMetaProviderStatus` says so if none does today.
+- [x] 1.6 Read each source whose wait is measured in memory (the outbound interface, media servers, workers, reverse proxies): its notice must be back within the hour after a start, or it answers "not known" until it can tell. Write in `design.md` what was found and what was changed.
 
 Documentation:
 
-- [ ] 1.10 `docs/PLUGIN-EVENTS.md`: a section "Needs attention" with the two events and their fields, the six new variables, and a line under "How events are delivered": these two are written by Axis's readings of the notices, not by a change, and the first comes within about a minute and a quarter of the bell.
-- [ ] 1.11 `openspec/project.md`, "Known limits", "Needs attention": what is told and when, the five minutes, the hour after a start, that the sentence is kept while a notice lasts.
+- [x] 1.10 `docs/PLUGIN-EVENTS.md`: a section "Needs attention" with the two events and their fields, the six new variables, and a line under "How events are delivered": these two are written by Axis's readings of the notices, not by a change, and the reading that writes the first comes at least 10 seconds and at most 60 seconds after the reading that changed the bell.
+- [x] 1.11 `openspec/project.md`, "Known limits", "Needs attention": what is told and when, the five minutes, the hour after a start, that the sentence is kept while a notice lasts.
 
 Tests, `tests/test-plugin-events.c` (calls of `attention_tell()` in the table of cases):
 
-- [ ] 1.20 `/plugin-events/catalogue` reads every migration, not `0101_plugins.sql` alone, and finds the two events written.
-- [ ] 1.21 `/plugin-events/attention-raised`: a notice with no row is raised, with every field; the same call again writes nothing.
-- [ ] 1.22 `/plugin-events/attention-level`: a rise is raised with `old_state`; a drop and a number that grows write nothing.
-- [ ] 1.23 `/plugin-events/attention-ended`: a notice gone for the quiet time is ended with its last sentence, and its row is gone; one gone for less writes nothing.
-- [ ] 1.24 `/plugin-events/attention-not-whole`: a reading that was not whole, and a kind that is not known, end nothing.
-- [ ] 1.25 `/plugin-events/attention-settle`: a row told before the start is not ended before the settle time, and is after it.
-- [ ] 1.26 `/plugin-events/document`: the two events and six variables in `docs/PLUGIN-EVENTS.md`.
+- [x] 1.20 `/plugin-events/catalogue` reads every migration, not `0101_plugins.sql` alone, and finds the two events written.
+- [x] 1.21 `/plugin-events/attention-raised`: a notice with no row is raised, with every field; the same call again writes nothing.
+- [x] 1.22 `/plugin-events/attention-level`: a rise is raised with `old_state`; a drop and a number that grows write nothing.
+- [x] 1.23 `/plugin-events/attention-ended`: a notice gone for the quiet time is ended with its last sentence, and its row is gone; one gone for less writes nothing.
+- [x] 1.24 `/plugin-events/attention-not-whole`: a reading that was not whole, and a kind that is not known, end nothing.
+- [x] 1.25 `/plugin-events/attention-settle`: a row told before the start is not ended before the settle time, and is after it.
+- [x] 1.26 `/plugin-events/document`: the two events and six variables in `docs/PLUGIN-EVENTS.md`.
 
 Tests, `tests/test-web-attention.c` (the board, a plugin row that listens, the tuning's clock):
 
-- [ ] 1.30 `/web-attention/told/raised-once`: Raised once.
-- [ ] 1.31 `/web-attention/told/more-of-them`: More of them.
-- [ ] 1.32 `/web-attention/told/level-rises`: A level that rises.
-- [ ] 1.33 `/web-attention/told/ended-after-quiet`: Ended after five quiet minutes.
-- [ ] 1.34 `/web-attention/told/back-within-quiet`: Back within five minutes.
-- [ ] 1.35 `/web-attention/told/dismissed`: Dismissed.
-- [ ] 1.36 `/web-attention/told/source-cannot-be-read`: A source that cannot be read.
-- [ ] 1.37 `/web-attention/told/not-known`: Not known yet.
-- [ ] 1.38 `/web-attention/told/nobody-listens`: Nobody listens.
-- [ ] 1.39 `/web-attention/told/not-shown`: What was told is not shown.
-- [ ] 1.40 `/web-attention/told/restart-still-offline`: Still offline after a restart (a second board on the same database).
-- [ ] 1.41 `/web-attention/told/ended-while-stopped`: Ended while Axis was stopped.
-- [ ] 1.42 `/web-attention/told/wait-begins-again`: A wait that begins again, with the outbound interface's source.
-- [ ] 1.43 `/web-attention/told/refused-key-restart`: A refused key across a restart.
-- [ ] 1.44 `/web-attention/told/plugins-off`: Plugins off (telling never turned on: no row, no event).
-- [ ] 1.45 `/web-attention/told/telling-off`: The lock lost (telling off, then on: told once). If `tests/test-daemon-lock.c` can run its daemon with plugins on, `/daemon/lock/lost-tells-nothing` there covers `main.c`; otherwise the wiring is read in the review, and the gap is written in `project.md`.
-- [ ] 1.46 `/web-attention/told/cost`: a board that does not change runs no statement of telling over ten readings.
-- [ ] 1.47 The existing `/web-attention/source/provider-refused` and the dismissal tests still pass with "not known" for the refused key.
+- [x] 1.30 `/web-attention/told/raised-once`: Raised once.
+- [x] 1.31 `/web-attention/told/more-of-them`: More of them.
+- [x] 1.32 `/web-attention/told/level-rises`: A level that rises.
+- [x] 1.33 `/web-attention/told/ended-after-quiet`: Ended after five quiet minutes.
+- [x] 1.34 `/web-attention/told/back-within-quiet`: Back within five minutes.
+- [x] 1.35 `/web-attention/told/dismissed`: Dismissed.
+- [x] 1.36 `/web-attention/told/source-cannot-be-read`: A source that cannot be read.
+- [x] 1.37 `/web-attention/told/not-known`: Not known yet.
+- [x] 1.38 `/web-attention/told/nobody-listens`: Nobody listens.
+- [x] 1.39 `/web-attention/told/not-shown`: What was told is not shown.
+- [x] 1.40 `/web-attention/told/restart-still-offline`: Still offline after a restart (a second board on the same database).
+- [x] 1.41 `/web-attention/told/ended-while-stopped`: Ended while Axis was stopped.
+- [x] 1.42 `/web-attention/told/wait-begins-again`: A wait that begins again, with the outbound interface's source.
+- [x] 1.43 `/web-attention/told/refused-key-restart`: A refused key across a restart.
+- [x] 1.44 `/web-attention/told/plugins-off`: Plugins off (telling never turned on: no row, no event).
+- [x] 1.45 `/web-attention/told/telling-off`: The lock lost (telling off, then on: told once). If `tests/test-daemon-lock.c` can run its daemon with plugins on, `/daemon/lock/lost-tells-nothing` there covers `main.c`; otherwise the wiring is read in the review, and the gap is written in `project.md`.
+  `tests/test-daemon-lock.c` cannot: its daemons would have to lose the lock while a notice appears and a reading runs, with minutes of real waiting (the board reads every 60 seconds and the readings' clock cannot be moved in a daemon). The board's side is tested here; `main.c`'s wiring is for the review, and the gap is written in `openspec/project.md`.
+- [x] 1.46 `/web-attention/told/cost`: a board that does not change runs no statement of telling over ten readings.
+- [x] 1.47 The existing `/web-attention/source/provider-refused` and the dismissal tests still pass with "not known" for the refused key.
 
 ## 2. `PUT` for plugins (simple)
 

@@ -6,6 +6,13 @@
  * the layers make it, and what the trigger wrote is compared.  The same
  * changes are made in a transaction that is rolled back, and made again where
  * they change nothing: neither writes an event.
+ *
+ * The notices of "Needs attention" are not rows: their events are written
+ * by attention_tell() (data/migrations/0102_attention_told.sql), which the
+ * board calls with what a reading found.  Its cases call it as the board
+ * does, with the board's notices, what its sources could not know, whether
+ * the reading was whole, and the times; tests/test-web-attention.c has the
+ * board call it.
  */
 
 #include <string.h>
@@ -127,6 +134,15 @@ events_are(Fixture *fx, const gchar *want)
 	run(fx, "DELETE FROM plugin_delivery; DELETE FROM plugin_event");
 }
 
+/* What @sql reads first in the database is @want. */
+static void
+told_is(Fixture *fx, const gchar *sql, const gchar *want)
+{
+	g_autofree gchar *got = axis_test_db_query(fx->db, sql);
+
+	g_assert_cmpstr(got, ==, want);
+}
+
 static void
 field_is(Fixture *fx, const gchar *field, const gchar *want)
 {
@@ -134,6 +150,14 @@ field_is(Fixture *fx, const gchar *field, const gchar *want)
 	g_autofree gchar *got = axis_test_db_query(fx->db, sql);
 
 	g_assert_cmpstr(got, ==, want);
+}
+
+static gint
+compare_names(
+	gconstpointer a,
+	gconstpointer b
+){
+	return strcmp(*(const gchar *const *)a, *(const gchar *const *)b);
 }
 
 /* ── The table ──────────────────────────────────────────────────── */
@@ -174,6 +198,29 @@ typedef struct
 #define IDENTITY(state, title) \
 	"INSERT INTO library_identity (id, root_id, rel_path, state, title_id) OVERRIDING SYSTEM VALUE VALUES (14, 1, 'a', '" state \
 	"', " title ")"
+
+/* What the board gives attention_tell(): its notices, what its sources could
+ * not know yet, whether every source was read, and when it started (the
+ * reading is now, the quiet time five minutes, the settle time an hour). */
+#define TELL(items, unknown, whole, started) \
+	"SELECT attention_tell('" items "', '" unknown "', " whole ", now(), " started ", interval '5 minutes'," \
+	" interval '1 hour')"
+#define LONG_AGO "now() - interval '2 hours'"
+/* The disk Attic, with id 3, offline. */
+#define ATTIC(severity, count) \
+	"{\"kind\": \"volume.offline\", \"subject\": \"3\", \"severity\": " severity ", \"count\": " count "," \
+	" \"since\": 1964994600, \"text\": \"The disk Attic has been offline for 10 minutes.\"," \
+	" \"link\": \"/storage/volumes/3\"}"
+/* The indexers' notice of "3 indexers are failing". */
+#define INDEXERS(severity, count) \
+	"{\"kind\": \"indexer.failing\", \"subject\": \"\", \"severity\": " severity ", \"count\": " count "," \
+	" \"since\": null, \"text\": \"Indexers are failing.\", \"link\": \"/indexers\"}"
+/* A row of what was told: @severity, told @told ago, gone since @gone ago
+ * (NULL: on the board). */
+#define TOLD(kind, subject, severity, told, gone) \
+	"INSERT INTO attention_told (kind, subject, severity, count, text, link, since, told_at, gone_since) VALUES ('" kind \
+	"', '" subject "', " severity ", 1, 'The disk Attic has been offline for 25 minutes.', '/storage/volumes/3'," \
+	" 1964994600, now() - interval '" told "', " gone ")"
 
 static const Case cases[] = {
 	{ "conversion/queued", "SELECT 1", CONVERSION("queued"), "conversion.queued", NULL },
@@ -306,7 +353,34 @@ static const Case cases[] = {
 	  "UPDATE download_client SET not_working_since = now(), state = 'unreachable'", "client.failing", NULL },
 	{ "client/recovered", "INSERT INTO download_client (id, name, kind, address, base_path, category, not_working_since)"
 	  " OVERRIDING SYSTEM VALUE VALUES (1, 'Client one', 'deluge', 'http://client.example.com', '', 'axis', now())",
-	  "UPDATE download_client SET not_working_since = NULL, state = 'ok'", "client.recovered", NULL }
+	  "UPDATE download_client SET not_working_since = NULL, state = 'ok'", "client.recovered", NULL },
+	/* A notice with no row is raised; the board as it is again tells
+	 * nothing. */
+	{ "attention-raised", "SELECT 1", TELL("[" ATTIC("3", "1") "]", "[]", "true", LONG_AGO), "attention.raised",
+	  TELL("[" ATTIC("3", "1") "]", "[]", "true", LONG_AGO) },
+	/* A level that rises is raised again; one that drops, and a number that
+	 * grows, tell nothing. */
+	{ "attention-level", TOLD("indexer.failing", "", "1", "1 hour", "NULL"),
+	  TELL("[" INDEXERS("3", "3") "]", "[]", "true", LONG_AGO), "attention.raised",
+	  TELL("[" INDEXERS("2", "4") "]", "[]", "true", LONG_AGO) },
+	/* Told at the highest level: a drop tells nothing, and a rise back to the
+	 * level that was told tells nothing again. */
+	{ "attention-drop-rise", TOLD("indexer.failing", "", "3", "1 hour", "NULL"),
+	  TELL("[" INDEXERS("1", "5") "]", "[]", "true", LONG_AGO), "",
+	  TELL("[" INDEXERS("3", "6") "]", "[]", "true", LONG_AGO) },
+	/* Gone for the quiet time: ended, with its last sentence.  Gone for
+	 * less: nothing, and again nothing. */
+	{ "attention-ended", TOLD("volume.offline", "3", "3", "1 day", "now() - interval '6 minutes'") ";"
+	  TOLD("volume.offline", "4", "3", "1 day", "now() - interval '2 minutes'"),
+	  TELL("[]", "[]", "true", LONG_AGO), "attention.ended", TELL("[]", "[]", "true", LONG_AGO) },
+	/* A reading that was not whole, and a kind that is not known, end
+	 * nothing. */
+	{ "attention-not-whole", TOLD("volume.offline", "3", "3", "1 day", "now() - interval '6 minutes'"),
+	  TELL("[]", "[]", "false", LONG_AGO), "",
+	  TELL("[]", "[{\"kind\": \"volume.offline\", \"subject\": null}]", "true", LONG_AGO) },
+	/* Told before this start: not ended before the settle time. */
+	{ "attention-settle", TOLD("volume.offline", "3", "3", "2 hours", "now() - interval '10 minutes'"),
+	  TELL("[]", "[]", "true", "now() - interval '30 minutes'"), "", NULL }
 };
 
 /* Whatever breaks in a trigger, the change it watches is made: here, what it
@@ -330,6 +404,11 @@ test_never_fails(Fixture *fx, gconstpointer data)
 			g_autofree gchar *sql = g_strdup_printf("BEGIN; SET LOCAL session_replication_role = replica; %s;"
 				" SET LOCAL session_replication_role = origin; %s; ROLLBACK", cases[k].put, cases[k].change);
 
+			/* attention_tell() is no trigger, and watches no change: it
+			 * fails with its caller, so that what was told and its event are
+			 * both there or neither is, and the board tries again. */
+			if (g_str_has_prefix(cases[k].name, "attention-"))
+				continue;
 			/* run() fails the test when a statement does. */
 			run(fx, sql);
 		}
@@ -374,11 +453,50 @@ test_case(Fixture *fx, gconstpointer data)
 		}
 	} else if (strcmp(c->name, "disk/low") == 0) {
 		field_is(fx, "free_bytes", "49999");
+	} else if (strcmp(c->name, "attention-raised") == 0) {
+		field_is(fx, "notice", "volume.offline");
+		field_is(fx, "subject", "3");
+		field_is(fx, "text", "The disk Attic has been offline for 10 minutes.");
+		field_is(fx, "link", "/storage/volumes/3");
+		field_is(fx, "count", "1");
+		field_is(fx, "since", "1964994600");
+		field_is(fx, "state", "not-working");
+		field_is(fx, "old_state", NULL);
+		told_is(fx, "SELECT entity FROM plugin_event", "attention:volume.offline/3");
+		told_is(fx, "SELECT kind || ' ' || subject || ' ' || severity || ' ' || count || ' ' || (gone_since IS NULL) FROM"
+			" attention_told", "volume.offline 3 3 1 true");
+	} else if (strcmp(c->name, "attention-level") == 0) {
+		field_is(fx, "state", "not-working");
+		field_is(fx, "old_state", "worth-a-look");
+		field_is(fx, "count", "3");
+	} else if (strcmp(c->name, "attention-ended") == 0) {
+		field_is(fx, "subject", "3");
+		field_is(fx, "text", "The disk Attic has been offline for 25 minutes.");
+		field_is(fx, "state", "ended");
+		field_is(fx, "old_state", "not-working");
+		told_is(fx, "SELECT string_agg(subject, ' ' ORDER BY subject) FROM attention_told", "4");
 	}
 	events_are(fx, c->events);
 	if (c->again != NULL) {
 		run(fx, c->again);
 		events_are(fx, "");
+	}
+	if (strcmp(c->name, "attention-level") == 0) {
+		/* The row keeps the level last told, and follows the number. */
+		told_is(fx, "SELECT severity || ' ' || count FROM attention_told", "3 4");
+	} else if (strcmp(c->name, "attention-drop-rise") == 0) {
+		told_is(fx, "SELECT severity || ' ' || count FROM attention_told", "3 6");
+	} else if (strcmp(c->name, "attention-ended") == 0) {
+		told_is(fx, "SELECT count(*) FROM attention_told", "1");
+	} else if (strcmp(c->name, "attention-not-whole") == 0) {
+		/* Not known is not gone: its quiet time begins again. */
+		told_is(fx, "SELECT count(*) || ' ' || count(gone_since) FROM attention_told", "1 0");
+	} else if (strcmp(c->name, "attention-settle") == 0) {
+		told_is(fx, "SELECT count(*) FROM attention_told", "1");
+		/* An hour and a minute after the start: ended. */
+		run(fx, TELL("[]", "[]", "true", "now() - interval '61 minutes'"));
+		events_are(fx, "attention.ended");
+		told_is(fx, "SELECT count(*) FROM attention_told", "0");
 	}
 }
 
@@ -393,6 +511,49 @@ test_search_path(Fixture *fx, gconstpointer data)
 	run(fx, "DELETE FROM plugin_subscription");
 	run(fx, "SET search_path TO ''; UPDATE public.setting SET value = '\"y\"'; RESET search_path");
 	events_are(fx, "");
+}
+
+/* Two callers at once tell a notice once: the second waits for the first to
+ * commit, which pg_locks shows, and then finds the row.  Nothing here depends
+ * on how fast anything is: the second statement is sent, and the test waits
+ * (up to a guard against a hang) until the database says it is blocked. */
+static void
+test_tell_lock(Fixture *fx, gconstpointer data)
+{
+	static const gchar *tell = TELL("[" ATTIC("3", "1") "]", "[]", "true", LONG_AGO);
+	PGconn *first = PQconnectdb(axis_test_db_get_url(fx->db));
+	PGconn *second = PQconnectdb(axis_test_db_get_url(fx->db));
+	gint64 deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+	PGresult *result;
+
+	listen_to_all(fx);
+	g_assert_cmpint(PQstatus(first), ==, CONNECTION_OK);
+	g_assert_cmpint(PQstatus(second), ==, CONNECTION_OK);
+	result = PQexec(first, "BEGIN");
+	PQclear(result);
+	result = PQexec(first, tell);
+	g_assert_cmpint(PQresultStatus(result), ==, PGRES_TUPLES_OK);
+	PQclear(result);
+	g_assert_cmpint(PQsendQuery(second, tell), ==, 1);
+	for (;;) {
+		g_autofree gchar *waiting = axis_test_db_query(fx->db, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'"
+			" AND NOT granted");
+
+		if (strcmp(waiting, "1") == 0)
+			break;
+		if (g_get_monotonic_time() > deadline)
+			g_error("the second call of attention_tell() never waited for the first");
+		g_usleep(5000);
+	}
+	result = PQexec(first, "COMMIT");
+	PQclear(result);
+	while ((result = PQgetResult(second)) != NULL) {
+		g_assert_cmpint(PQresultStatus(result), ==, PGRES_TUPLES_OK);
+		PQclear(result);
+	}
+	PQfinish(first);
+	PQfinish(second);
+	events_are(fx, "attention.raised");
 }
 
 /* What is written as it was has not changed. */
@@ -473,8 +634,39 @@ test_many_rows_warm(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(without, ==, "");
 }
 
-/* Each event of the catalogue is written by the migration, or by the daemon
- * itself; and the migration writes none that is not in it. */
+/* Every migration that writes events (that calls plugin_emit()), one after
+ * the other.  Transfer full. */
+static gchar *
+migrations_that_tell(void)
+{
+	g_autoptr(GDir) dir = g_dir_open(AXIS_MIGRATION_DIR, 0, NULL);
+	g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
+	GString *all = g_string_new(NULL);
+	const gchar *name;
+	guint i;
+
+	g_assert_nonnull(dir);
+	while ((name = g_dir_read_name(dir)) != NULL) {
+		if (g_str_has_suffix(name, ".sql"))
+			g_ptr_array_add(names, g_strdup(name));
+	}
+	g_ptr_array_sort(names, compare_names);
+	for (i = 0; i < names->len; i++) {
+		g_autofree gchar *path = g_build_filename(AXIS_MIGRATION_DIR, g_ptr_array_index(names, i), NULL);
+		g_autofree gchar *text = NULL;
+
+		g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+		if (strstr(text, "plugin_emit") != NULL)
+			g_string_append(all, text);
+	}
+	/* 0101_plugins.sql and 0102_attention_told.sql at least. */
+	g_assert_nonnull(strstr(all->str, "'attention.raised'"));
+	g_assert_nonnull(strstr(all->str, "'grab.decided'"));
+	return g_string_free(all, FALSE);
+}
+
+/* Each event of the catalogue is written by a migration, or by the daemon
+ * itself; and the migrations write none that is not in it. */
 static void
 test_catalogue(void)
 {
@@ -497,7 +689,7 @@ test_catalogue(void)
 		if (!found)
 			g_error("no case expects %s", events[i].name);
 	}
-	g_assert_true(g_file_get_contents(AXIS_MIGRATION_DIR "/0101_plugins.sql", &sql, NULL, NULL));
+	sql = migrations_that_tell();
 	events = axis_plugin_catalogue_events(&n);
 	for (i = 0; i < n; i++) {
 		const gchar *name = events[i].name;
@@ -524,7 +716,7 @@ test_catalogue(void)
 
 			/* (axis.migrating is a setting of the session, not an event.) */
 			if (!g_str_has_prefix(name, "axis.") && axis_plugin_catalogue_event(name) == NULL)
-				g_error("the migration has %s, which is not in the catalogue", name);
+				g_error("a migration that writes events has %s, which is not in the catalogue", name);
 			(void)g_match_info_next(match, NULL);
 		}
 	}
@@ -611,6 +803,7 @@ main(
 	AXIS_TEST_ADD_DB_CASE("/plugin-events/never-fails", Fixture, NULL, test_never_fails);
 	g_test_add_func("/plugin-events/catalogue", test_catalogue);
 	g_test_add_func("/plugin-events/document", test_document);
+	AXIS_TEST_ADD_DB_CASE("/plugin-events/tell-lock", Fixture, NULL, test_tell_lock);
 	AXIS_TEST_ADD_DB_CASE("/plugin-events/search-path", Fixture, NULL, test_search_path);
 	AXIS_TEST_ADD_DB_CASE("/plugin-events/same", Fixture, NULL, test_same);
 	AXIS_TEST_ADD_DB_CASE("/plugin-events/many-rows", Fixture, NULL, test_many_rows);

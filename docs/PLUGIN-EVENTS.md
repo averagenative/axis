@@ -34,6 +34,12 @@ exists is here.
   in the order of the rows' ids.
 - If writing an event fails, the change it tells of goes on, and the database's
   log has a warning. Plugins never stop Axis from doing its work this way.
+- The two events of **Needs attention** are not written by a change. Axis
+  reads its notices in the background, and the reading after the one that
+  found a change writes them, in the transaction that records what was told.
+  The reading that writes the first comes at least 10 seconds and at most
+  60 seconds after the reading that changed the bell. If that
+  fails, the next reading tries again.
 
 ## How decisions are asked for
 
@@ -139,6 +145,12 @@ always set; one that does not apply is empty.
 | `AXIS_BY` | what replaces it: `import` or `conversion` |
 | `AXIS_SEASONS` | the seasons asked for |
 | `AXIS_QUERY` | the words searched for |
+| `AXIS_NOTICE` | the notice's kind, such as `volume.offline` |
+| `AXIS_SUBJECT` | the id of the one thing it is about, empty for a count of many |
+| `AXIS_TEXT` | the notice's sentence, as the bell shows it |
+| `AXIS_LINK` | the page in Axis where it is dealt with, such as `/storage/volumes/3` |
+| `AXIS_COUNT` | how many things it stands for |
+| `AXIS_SINCE` | when it began, in seconds since 1970, empty when not known |
 
 `PATH` is `/usr/local/bin:/usr/bin:/bin`. `HOME`, `TMPDIR` and the working
 directory are a folder of this run's own, empty at the start and removed at
@@ -150,6 +162,43 @@ The JSON has `event`, `id`, `time`, `attempt`, `test` and `fields`:
 {"event": "download.finished", "id": "1042", "time": 1964995200, "attempt": 1,
  "test": false, "fields": {"title": "The Lantern Keepers", "year": "2031"}}
 ```
+
+## Events: needs attention
+
+These two tell what the bell in the header shows, also when nobody looks at
+Axis. [See what needs your attention](19-see-what-needs-your-attention.md)
+lists the notices. `state` is the notice's level: `not-working`,
+`waiting-for-you` or `worth-a-look`.
+
+- A notice is told raised once while it lasts, also across restarts of
+  Axis, and again when its level rises. A number that grows, a level that
+  drops and a sentence that changes are not told.
+- It is told ended when it has been gone for five minutes. A notice that
+  comes back within five minutes tells nothing. After a start, a notice told
+  before it is told ended no sooner than an hour later, since some waits
+  begin again with Axis.
+- A notice is gone only when Axis could read every source of notices. A
+  notice whose source cannot tell yet, such as a disk that Axis has not
+  checked since it started, is not gone.
+- Dismissing a notice changes nothing of what is told.
+- Nothing is told while plugins are off, or while Axis has lost its database
+  lock. A notice that stood meanwhile is told raised when it is on again.
+
+### `attention.ended`
+
+A notice is gone, and has stayed gone for five minutes. `state` is `ended`,
+`old_state` the level it had, and `text` the sentence Axis last recorded for
+it. Axis records the sentences when what needs attention changes, not at
+every reading, so a disk's "offline for 11 minutes" can stay so.
+
+Fields: `notice`, `subject`, `text`, `link`, `count`, `since`, `state`, `old_state`
+
+### `attention.raised`
+
+A notice appeared under **Needs attention**, or its level rose. `old_state`
+is empty when it first appears, and the level before when it rose.
+
+Fields: `notice`, `subject`, `text`, `link`, `count`, `since`, `state`, `old_state`
 
 ## Events: grabs
 
@@ -672,6 +721,9 @@ Fields: `indexer`, `title_kind`, `query`
 - Each event was fired by the change that it tells of, and not by a change
   that is rolled back or changes nothing, on a real database
   (`tests/test-plugin-events.c`).
+- The two events of **Needs attention** were written by the readings of the
+  notices, with real disks taken away and back, a second start on the same
+  database, and the readings' clock moved (`tests/test-web-attention.c`).
 - The test suite's runs of imports, movies, series, conversions, requests and
   libraries were repeated with a plugin listening for every event. No event
   failed to be written.
