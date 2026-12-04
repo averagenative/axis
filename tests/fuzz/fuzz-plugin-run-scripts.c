@@ -24,7 +24,8 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		g_free(reason);
 		if (*fuzz_value("gate-script") != '\0' && has_line(fuzz_value("gate-hooks"), call.name)) {
 			AxisPluginVerdict verdict = decide(&host, &call, NULL);
-			gint64 status = g_ascii_strtoll(fuzz_value("~status"), NULL, 10) % 256;
+			/* The status the script was given, read the same way. */
+			gint status = fuzz_exit_status();
 
 			/* 0: no objection; 20: approve, for request.decide alone. */
 			if (verdict != (status == 0 ? AXIS_PLUGIN_ABSTAIN : status == 10 ? AXIS_PLUGIN_DENY : status == 11 ?
