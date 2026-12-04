@@ -37,6 +37,12 @@ static const AxisSettingInfo settings_table[] = {
 	{ AXIS_TV_SETTING_PACK_SHARE, AXIS_SETTING_INTEGER, "Search for a whole season when this share of it is wanted, in percent",
 	  "A season with at least two wanted aired episodes, and at least this percentage of its aired monitored ones "
 	  "wanted, is sought as a whole season first, then episode by episode.", 0, "50", 1, 100, 0, 0, NULL },
+	{ AXIS_TV_SETTING_PACK_FILL, AXIS_SETTING_INTEGER, "Fill a season that is partly on disk with a season pack when "
+	  "this share of it is missing, in percent",
+	  "A season that has some episodes on disk, at least two aired monitored episodes with no file, and at least this "
+	  "percentage of its aired monitored episodes with no file, is sought as a whole season first. A season pack is "
+	  "then taken for the missing episodes only: every file on disk stays, and nothing is replaced. 0 turns this off.",
+	  0, G_STRINGIFY(AXIS_TV_PACK_FILL_DEFAULT), 0, 100, 0, 0, NULL },
 	{ AXIS_TV_SETTING_MONITOR, AXIS_SETTING_CHOICE, "What to monitor in a new series",
 	  "What a new series monitors unless chosen otherwise: every episode, future episodes only, the latest "
 	  "season, the first season, or nothing yet.", 0, "all", 0, 0, 0, 0, monitor_choices },

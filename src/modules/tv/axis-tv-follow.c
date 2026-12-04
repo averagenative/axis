@@ -21,7 +21,10 @@
  *     no air date is never wanted automatically.
  *  3. Per season, several wanted at once (at least two, and at least
  *     tv.pack_threshold percent of its aired monitored episodes) make one
- *     season search; otherwise each is searched by itself.
+ *     season search; so do, in a season partly on disk, at least two with
+ *     no file that are at least tv.pack_fill_threshold percent of them (a
+ *     pack then fills it: axis_tv_fills()); otherwise each is searched by
+ *     itself.
  *  4. The episodes aired in the last week go first, then the backlog; within
  *     each the least recently searched first.  At most tv.searches_per_run
  *     searches a run, and AXIS_TV_PER_SERIES_RUN of one series.
@@ -130,7 +133,10 @@ scheduled_wanted(
 }
 
 /* @leave_out: (nullable) episode ids (gint64) not to search for now: they
- * still count among a season's aired episodes. */
+ * still count among a season's aired episodes.  @threshold: the share of a
+ * season that is wanted for a season search (tv.pack_threshold); @fill: the
+ * share of a season partly on disk that has no file for one
+ * (tv.pack_fill_threshold, 0: never; axis_tv_fills()). */
 static void
 plan_one_series(
 	const AxisTvSeries  *series,
@@ -138,6 +144,7 @@ plan_one_series(
 	const AxisTvRules   *rules,
 	gboolean             only_due,
 	gint64               threshold,
+	gint64               fill,
 	gint                 only_season,
 	GHashTable          *leave_out,
 	gboolean             person,
@@ -164,16 +171,26 @@ plan_one_series(
 		gint season = g_array_index(seasons, gint, k);
 		g_autoptr(GPtrArray) due = g_ptr_array_new();
 		guint aired_monitored = 0;
+		guint holes = 0;
+		gboolean on_disk = FALSE;
+		gboolean whole = TRUE;
 
 		if (only_season >= 0 && season != only_season)
 			continue;
 		for (i = 0; i < episodes->len; i++) {
 			const AxisTvEpisode *e = g_ptr_array_index(episodes, i);
+			gboolean aired;
 
 			if (e->series_id != series->id || e->season != season || e->gone)
 				continue;
-			if (e->monitored && axis_tv_episode_aired(e, rules, NULL))
+			aired = axis_tv_episode_aired(e, rules, NULL);
+			if (e->monitored && aired)
 				aired_monitored++;
+			/* What a pack of the season would hold (axis_tv_fills()). */
+			on_disk = on_disk || e->n_files > 0;
+			if (axis_tv_episode_in_flight(e) || (e->monitored && e->n_files == 0 && (!aired ||
+			    axis_tv_hold_stops(e->search_hold))))
+				whole = FALSE;
 			if (!scheduled_wanted(e, series, rules, person))
 				continue;
 			if (only_due && e->next_search_us > rules->now_us)
@@ -181,11 +198,15 @@ plan_one_series(
 			if (leave_out != NULL && g_hash_table_contains(leave_out, &e->id))
 				continue;
 			g_ptr_array_add(due, (gpointer)e);
+			if (e->n_files == 0)
+				holes++;
 		}
 		if (due->len == 0)
 			continue;
-		if (only_season < 0 && due->len >= 2 && (gint64)due->len * 100 >= threshold * (gint64)aired_monitored) {
-			/* Several at once: the whole season first. */
+		if (only_season < 0 && due->len >= 2 && ((gint64)due->len * 100 >= threshold * (gint64)aired_monitored ||
+		    axis_tv_fills(fill, on_disk, whole, holes, aired_monitored))) {
+			/* Several at once, or a season partly on disk with enough of it
+			 * missing: the whole season first. */
 			Planned *p = g_new0(Planned, 1);
 
 			p->series_id = series->id;
@@ -305,6 +326,7 @@ axis_tv_plan_series(
 	g_autoptr(GPtrArray) episodes = NULL;
 	g_autoptr(GPtrArray) planned = g_ptr_array_new_with_free_func((GDestroyNotify)planned_free);
 	gint64 threshold = axis_tv_setting_integer(self, AXIS_TV_SETTING_PACK_SHARE, 50);
+	gint64 fill = axis_tv_setting_integer(self, AXIS_TV_SETTING_PACK_FILL, AXIS_TV_PACK_FILL_DEFAULT);
 	AxisTvRules rules;
 	guint seasons = 0;
 	guint i;
@@ -315,7 +337,8 @@ axis_tv_plan_series(
 		return FALSE;
 	if (series == NULL || !axis_tv_series_searchable(series))
 		return TRUE;
-	plan_one_series(series, episodes, &rules, FALSE, threshold, -1, leave_out, axis_tv_cause_is_person(cause), planned);
+	plan_one_series(series, episodes, &rules, FALSE, threshold, fill, -1, leave_out, axis_tv_cause_is_person(cause),
+		planned);
 	for (i = 0; i < planned->len; i++) {
 		if (((Planned *)g_ptr_array_index(planned, i))->scope == AXIS_TV_SCOPE_SEASON)
 			seasons++;
@@ -538,6 +561,7 @@ axis_tv_queue_narrower(
 	g_autoptr(GPtrArray) episodes = NULL;
 	g_autoptr(GPtrArray) planned = g_ptr_array_new_with_free_func((GDestroyNotify)planned_free);
 	gint64 threshold = axis_tv_setting_integer(self, AXIS_TV_SETTING_PACK_SHARE, 50);
+	gint64 fill = axis_tv_setting_integer(self, AXIS_TV_SETTING_PACK_FILL, AXIS_TV_PACK_FILL_DEFAULT);
 	AxisTvRules rules;
 	Origin from;
 
@@ -555,7 +579,7 @@ axis_tv_queue_narrower(
 		return FALSE;
 	/* A season: each of its wanted episodes; the series: each season, as the
 	 * scheduler would. */
-	plan_one_series(series, episodes, &rules, FALSE, threshold, scope == AXIS_TV_SCOPE_SEASON ? (gint)item : -1,
+	plan_one_series(series, episodes, &rules, FALSE, threshold, fill, scope == AXIS_TV_SCOPE_SEASON ? (gint)item : -1,
 		NULL, axis_tv_cause_is_person(cause), planned);
 	from.scope = scope;
 	from.item = scope == AXIS_TV_SCOPE_SERIES ? 0 : item;
@@ -629,6 +653,7 @@ schedule_page(
 	guint                  n,
 	const AxisTvRules     *rules,
 	gint64                 threshold,
+	gint64                 fill,
 	AxisTvScheduleReport  *report,
 	GPtrArray             *planned,
 	GError               **error
@@ -662,7 +687,7 @@ schedule_page(
 			if (e->next_search_us <= rules->now_us)
 				report->due++;
 		}
-		plan_one_series(s, episodes, rules, TRUE, threshold, -1, NULL, FALSE, planned);
+		plan_one_series(s, episodes, rules, TRUE, threshold, fill, -1, NULL, FALSE, planned);
 	}
 	return TRUE;
 }
@@ -723,6 +748,7 @@ axis_tv_run_schedule(
 	g_autoptr(GPtrArray) planned = g_ptr_array_new_with_free_func((GDestroyNotify)planned_free);
 	gint64 per_run = axis_tv_setting_integer(self, AXIS_TV_SETTING_PER_RUN, 5);
 	gint64 threshold = axis_tv_setting_integer(self, AXIS_TV_SETTING_PACK_SHARE, 50);
+	gint64 fill = axis_tv_setting_integer(self, AXIS_TV_SETTING_PACK_FILL, AXIS_TV_PACK_FILL_DEFAULT);
 	guint limit = (guint)CLAMP(per_run, 0, 100000);
 	guint page = (guint)g_atomic_int_get(&self->schedule_page);
 	AxisTvScheduleReport report;
@@ -768,7 +794,7 @@ axis_tv_run_schedule(
 	 */
 	ok = ok && axis_tv_store_schedule_series(conn, &rules, &ids, error);
 	for (i = 0; ok && i < ids->len; i += page) {
-		ok = schedule_page(conn, ids, i, page, &rules, threshold, &report, planned, error);
+		ok = schedule_page(conn, ids, i, page, &rules, threshold, fill, &report, planned, error);
 		keep_best(planned, limit);
 	}
 	ok = ok && enqueue_planned(conn, planned, "scheduled", NULL, NULL, limit, AXIS_TV_PER_SERIES_RUN,

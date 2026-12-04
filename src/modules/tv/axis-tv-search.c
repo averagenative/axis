@@ -97,6 +97,12 @@ typedef struct
 	 * file for a release that does not hold them all, so no search seeks one
 	 * to replace it. */
 	GHashTable          *shares;
+	/* A season partly on disk (season-pack-fills-holes): tv.pack_fill_threshold
+	 * (0: off), and, for a search of a season or of the series while it is
+	 * on, each episode's present video files: episode id -> GArray of library
+	 * file ids (gint64), for the words of what a fill keeps. */
+	gint64               fill_share;
+	GHashTable          *files;
 } Want;
 
 static void
@@ -105,6 +111,7 @@ want_free(Want *w)
 	axis_tv_anime_clear(&w->anime);
 	g_clear_pointer(&w->had, g_hash_table_unref);
 	g_clear_pointer(&w->shares, g_hash_table_unref);
+	g_clear_pointer(&w->files, g_hash_table_unref);
 	axis_tv_series_free(w->series);
 	g_clear_pointer(&w->episodes, g_ptr_array_unref);
 	g_free(w->known);
@@ -131,6 +138,11 @@ typedef struct
 	 * alone could take: grabbing it would not give the search what it looked
 	 * for, so it is not counted as a release that waits for a person. */
 	gboolean  beside;
+	/* A search of a season or of the series took it to fill the episodes it
+	 * holds that have no file, beside files that all stay (axis_tv_fills()):
+	 * its grab records each file of its episodes as staying, and its import
+	 * replaces nothing (claimed()). */
+	gboolean  fill;
 } Held;
 
 /*
@@ -231,6 +243,7 @@ load(
 		g_array_append_vals(w->named, target->named->data, target->named->len);
 	}
 	w->disks = g_ptr_array_new_with_free_func((GDestroyNotify)disk_free);
+	w->fill_share = axis_tv_setting_integer(self, AXIS_TV_SETTING_PACK_FILL, AXIS_TV_PACK_FILL_DEFAULT);
 	w->known = g_new0(AxisTvKnown, MAX(episodes->len, 1));
 	for (i = 0; i < episodes->len; i++) {
 		const AxisTvEpisode *e = g_ptr_array_index(episodes, i);
@@ -247,9 +260,11 @@ load(
 		return FALSE;
 	}
 	/* And the releases it had before that left an episode without a file
-	 * (finished() in axis-tv-import.c records them): never for any other
-	 * series, whose searches read nothing here. */
-	if (w->anime.read.anime) {
+	 * (finished() in axis-tv-import.c records them): an anime series'
+	 * grabbed by absolute numbers, and any series' pack taken to fill a
+	 * season (season-pack-fills-holes), which no search takes again for the
+	 * same holes. */
+	{
 		g_autoptr(AxisDbResult) had = NULL;
 		g_autofree gchar *id = axis_tv_int_text(series->id);
 		const gchar *params[1];
@@ -305,6 +320,41 @@ load(
 				g_hash_table_insert(w->shares, key, list);
 			}
 			g_array_append_val(list, other);
+		}
+	}
+	/* Each episode's files, for what a pack that fills a season keeps
+	 * (judge()): only where one can be taken. */
+	if (w->scope != AXIS_TV_SCOPE_EPISODE && w->fill_share > 0) {
+		g_autoptr(AxisDbResult) filed = NULL;
+		g_autofree gchar *id = axis_tv_int_text(series->id);
+		const gchar *params[1];
+
+		params[0] = id;
+		if (!axis_db_conn_exec(conn, "SELECT sfe.episode_id, sfe.file_id FROM series_file sf"
+		        " JOIN library_file lf ON lf.id = sf.file_id AND lf.state = 'present' AND lf.kind = 'video'"
+		        " JOIN series_file_episode sfe ON sfe.file_id = sf.file_id"
+		        " WHERE sf.series_id = $1::bigint ORDER BY sfe.episode_id, sfe.file_id LIMIT 100000", 1, params, &filed,
+		        error)) {
+			want_free(w);
+			return FALSE;
+		}
+		w->files = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, (GDestroyNotify)g_array_unref);
+		for (i = 0; i < axis_db_result_get_n_rows(filed); i++) {
+			gint64 episode = 0;
+			gint64 file = 0;
+			GArray *list;
+
+			axis_db_result_get_int64(filed, i, 0, &episode);
+			axis_db_result_get_int64(filed, i, 1, &file);
+			list = g_hash_table_lookup(w->files, &episode);
+			if (list == NULL) {
+				gint64 *key = g_new(gint64, 1);
+
+				*key = episode;
+				list = g_array_new(FALSE, FALSE, sizeof(gint64));
+				g_hash_table_insert(w->files, key, list);
+			}
+			g_array_append_val(list, file);
 		}
 	}
 
@@ -616,13 +666,22 @@ judge(
 	AxisLibraryRelease kept_refusal = AXIS_LIBRARY_RELEASE_MAY;
 	const AxisTvEpisode *worst = NULL;
 	const AxisTvEpisode *shared = NULL;
+	/* Monitored, not wanted and with no file (not aired, or held): it stands
+	 * in the way of a pack that fills a season too. */
+	const AxisTvEpisode *bare = NULL;
 	g_autofree gchar *shared_also = NULL;
+	g_autoptr(GPtrArray) held_episodes = g_ptr_array_new();
 	gboolean hole = FALSE;
 	gboolean holds_target = FALSE;
 	gboolean partial = FALSE;
 	gboolean batch = FALSE;
+	gboolean fill = FALSE;
+	gboolean fill_stopped = FALSE;
 	guint wanted = 0;
 	guint wanted_of_season = 0;
+	guint holes = 0;
+	guint aired_monitored = 0;
+	guint with_files = 0;
 	gint runtime = 0;
 	Held *held = g_new0(Held, 1);
 	guint i;
@@ -696,6 +755,7 @@ judge(
 		const AxisTvEpisode *e = g_ptr_array_index(w->episodes, g_array_index(holds.indices, guint, i));
 
 		g_array_append_val(held->ids, e->id);
+		g_ptr_array_add(held_episodes, (gpointer)e);
 		if (e->id == w->target)
 			holds_target = TRUE;
 		runtime += e->runtime > 0 ? e->runtime : w->series->runtime;
@@ -704,6 +764,8 @@ judge(
 				flying = e;
 			continue;
 		}
+		if (e->n_files > 0)
+			with_files++;
 		/* A file no release may replace by itself, monitored or not: no
 		 * search replaces it (axis_library_release_may_replace(): kept by
 		 * hand, brought over, or any file while Settings say never).  The
@@ -719,6 +781,8 @@ judge(
 		}
 		if (!e->monitored)
 			continue;
+		if (axis_tv_episode_aired(e, &w->rules, NULL))
+			aired_monitored++;
 		if (episode_wanted(w, e)) {
 			/* Its file also holds an episode the release does not: an
 			 * import would leave that file, so it is not sought on this
@@ -746,19 +810,75 @@ judge(
 				gint64 since = axis_tv_episode_wait_since(e, w->series, &w->rules);
 
 				hole = TRUE;
+				holes++;
 				c->wait_since_us = MAX(c->wait_since_us, since);
 			}
 			else if (worst == NULL || axis_quality_compare_on_disk(e->worst_quality, e->worst_resolution,
 			         worst->worst_quality, worst->worst_resolution) < 0)
 				worst = e;
-		} else if (offender == NULL) {
-			offender = e;
+		} else {
+			if (offender == NULL)
+				offender = e;
+			if (bare == NULL && e->n_files == 0)
+				bare = e;
+		}
+	}
+	/*
+	 * A season partly on disk (season-pack-fills-holes): a search of the
+	 * season, or of the series, takes a whole-season pack to fill the episodes
+	 * it holds that have no file, when enough of them do (axis_tv_fills()),
+	 * though files it holds are kept by hand, brought over, at the cutoff, or
+	 * not replaced while Settings say never.  It replaces none of them: its
+	 * grab records every file of its episodes as staying (claimed()), and its
+	 * import places only the files of the episodes with none, below the cutoff
+	 * or not.  Still refused: an episode in flight, a monitored one with no
+	 * file not aired or held (@bare: said as the reason, not the files), and
+	 * what a season search does not take.
+	 */
+	if ((w->scope == AXIS_TV_SCOPE_SEASON || w->scope == AXIS_TV_SCOPE_SERIES) && holds.pack && !batch && !partial &&
+	    (w->scope == AXIS_TV_SCOPE_SERIES || (holds.season_first == w->season && holds.season_last == w->season)) &&
+	    axis_tv_fills(w->fill_share, with_files > 0, TRUE, holes, aired_monitored)) {
+		if (flying == NULL && bare == NULL) {
+			fill = TRUE;
+		} else if (flying == NULL) {
+			fill_stopped = TRUE;
+			kept = NULL;
+			offender = bare;
 		}
 	}
 	{
 		g_autofree gchar *said = c->match_text;
 
 		c->match_text = g_strdup_printf("%s; %s", said != NULL ? said : "it matches the series", holds.text);
+	}
+	/* Taken to fill: what it fills and keeps, said with what it holds (so in
+	 * the grab's reason and the series' history too); the files that stay
+	 * are nothing it is decided against. */
+	if (fill) {
+		AxisTvKeeps keeps;
+		g_autofree gchar *words = NULL;
+		g_autoptr(GHashTable) distinct = g_hash_table_new(g_int64_hash, g_int64_equal);
+
+		for (i = 0; w->files != NULL && i < held_episodes->len; i++) {
+			const AxisTvEpisode *e = g_ptr_array_index(held_episodes, i);
+			GArray *list = g_hash_table_lookup(w->files, &e->id);
+			guint k;
+
+			for (k = 0; list != NULL && k < list->len; k++)
+				g_hash_table_add(distinct, &g_array_index(list, gint64, k));
+		}
+		axis_tv_keeps_read(held_episodes, w->rules.upgrades_never, &keeps);
+		words = axis_tv_fill_text(&keeps, g_hash_table_size(distinct));
+		axis_tv_keeps_clear(&keeps);
+		if (words != NULL) {
+			g_autofree gchar *said = c->match_text;
+
+			c->match_text = g_strdup_printf("%s; %s", said, words);
+		}
+		held->fill = TRUE;
+		kept = NULL;
+		offender = NULL;
+		worst = NULL;
 	}
 	/* What was asked for. */
 	if (w->scope == AXIS_TV_SCOPE_EPISODE && !holds_target) {
@@ -811,6 +931,13 @@ judge(
 			not_wanted(c, "upgrades_never", "replacing a file Axis has", g_strdup_printf("It holds %s, which has a "
 				"file, and Axis never replaces a file it has with another release (Settings, Better releases): no "
 				"search replaces it. Only Grab this one, from a manual search, replaces it.", label));
+	} else if (fill_stopped) {
+		g_autofree gchar *label = axis_tv_episode_label(offender->season, offender->number);
+
+		/* A pack that would fill the season but for it. */
+		not_wanted(c, "holds_unwanted", "holding an episode not wanted", g_strdup_printf("It holds %s, which is "
+			"monitored, has no file, and is not wanted now (not aired, or held): a season pack fills a season that is "
+			"partly on disk only when each episode of it with no file is wanted.", label));
 	} else if (offender != NULL) {
 		g_autofree gchar *label = axis_tv_episode_label(offender->season, offender->number);
 
@@ -855,21 +982,21 @@ judge(
 				"this one, from a manual search, takes it for %s.", holds.person_why, holds.label));
 		}
 	}
-	/* A release that was downloaded before, by absolute numbers, and had no
-	 * file for an episode that still has none: grabbing it again fills
-	 * nothing.  A person may all the same. */
+	/* A release that was downloaded before, by absolute numbers or to fill a
+	 * season, and had no file for an episode that still has none: grabbing it
+	 * again fills nothing.  A person may all the same. */
 	if (w->had != NULL && c->release != NULL && c->release->name != NULL &&
 	    g_strcmp0(c->reject_code, "not_in_data") != 0) {
-		const gchar *holes = g_hash_table_lookup(w->had, c->release->name);
+		const gchar *left = g_hash_table_lookup(w->had, c->release->name);
 
 		/* (Whatever else is said of it, which is kept.) */
-		if (holes != NULL && c->rejected && reject_gives_nothing_searched(c->reject_code))
+		if (left != NULL && c->rejected && reject_gives_nothing_searched(c->reject_code))
 			held->beside = TRUE;
-		if (holes != NULL)
+		if (left != NULL)
 			not_wanted(c, "had_before", "downloaded before without a file for an episode", g_strdup_printf("%s%sThis "
 				"release was downloaded before and %s got no file from it: no search grabs it again. Only Grab this "
 				"one, from a manual search, takes it.", c->rejected && c->reject_text != NULL ? c->reject_text : "",
-				c->rejected && c->reject_text != NULL ? " " : "", holes));
+				c->rejected && c->reject_text != NULL ? " " : "", left));
 	}
 	/* Decided against the worst file of what it would replace; against
 	 * nothing when it fills an episode that has none.  Its size against the
@@ -1227,6 +1354,26 @@ claimed(
 	if (!axis_db_conn_exec(conn, "INSERT INTO series_grab_episode (grab_id, episode_id)"
 	        " SELECT $1::bigint, unnest($2::bigint[])", 2, params, NULL, error))
 		return FALSE;
+	/* A pack a search took to fill a season (season-pack-fills-holes): every
+	 * file its episodes have, read here under the claim's locks, is recorded
+	 * as staying ({"keep": id}), as a one-click grab records the files it
+	 * leaves in place, and its import, seeing any, replaces nothing and
+	 * places only the files of the episodes with none (keep_beside() in
+	 * axis-tv-import.c).  The import keeps every file whether recorded or not:
+	 * the list is what the grab saw. */
+	if (!grab->manual && grab->considered != NULL && grab->considered->data != NULL &&
+	    ((const Held *)grab->considered->data)->fill) {
+		g_autofree gchar *series = axis_tv_int_text(want->owner_id);
+
+		params[2] = series;
+		if (!axis_db_conn_exec(conn, "UPDATE series_grab SET replaces_files = (SELECT coalesce(jsonb_agg(jsonb_build_object("
+		        "'keep', f.id) ORDER BY f.id), '[]'::jsonb) FROM (SELECT DISTINCT lf.id FROM series_file_episode sfe"
+		        " JOIN library_file lf ON lf.id = sfe.file_id AND lf.state = 'present' AND lf.kind = 'video'"
+		        " JOIN series_file sf ON sf.file_id = lf.id AND sf.series_id = $3::bigint"
+		        " WHERE sfe.episode_id = ANY ($2::bigint[]) ORDER BY lf.id LIMIT 10000) f) WHERE id = $1::bigint", 3,
+		        params, NULL, error))
+			return FALSE;
+	}
 	/* An anime series' release matched through an absolute number: the
 	 * history says so, with both numbers and the day, whoever grabbed it
 	 * (add-anime-support, A2).  A grab by force is bound to what a person

@@ -82,6 +82,11 @@ G_BEGIN_DECLS
 
 #define AXIS_TV_SETTING_AIR_DELAY      "tv.air_delay"
 #define AXIS_TV_SETTING_PACK_SHARE     "tv.pack_threshold"
+/* A season partly on disk: a season search may take a pack to fill its
+ * missing episodes, keeping every file (season-pack-fills-holes).  A
+ * percentage of the season's aired monitored episodes; 0 is off. */
+#define AXIS_TV_SETTING_PACK_FILL      "tv.pack_fill_threshold"
+#define AXIS_TV_PACK_FILL_DEFAULT      25
 #define AXIS_TV_SETTING_MONITOR        "tv.default_monitor"
 #define AXIS_TV_SETTING_PER_RUN        "tv.searches_per_run"
 #define AXIS_TV_SETTING_FLOOR          "tv.search_floor"

@@ -8250,11 +8250,46 @@ test_anyway_fills_missing(Fixture *fx, gconstpointer data)
 	assert_contains(n, "It is taken for S01E03, and nothing is replaced: S01E04 keeps its file");
 }
 
+/*
+ * season-pack-fills-holes: the setting on the settings page, with a plain
+ * label and help that says 0 turns it off; 0 to 100 are taken, 101 is
+ * refused beside the field.
+ */
+static void
+test_fill_setting(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *plain = NULL;
+	AxisTestReply reply;
+
+	reply = get_as(fx, fx->admin, "/admin/settings");
+	g_assert_cmpuint(reply.status, ==, 200);
+	plain = plain_of(reply.body);
+	assert_contains(plain, "name=\"" AXIS_TV_SETTING_PACK_FILL "\"");
+	assert_contains(plain, "Fill a season that is partly on disk with a season pack when this share of it is missing, "
+		"in percent");
+	assert_contains(plain, "A season pack is then taken for the missing episodes only: every file on disk stays, and "
+		"nothing is replaced. 0 turns this off.");
+	assert_contains(plain, "Default: 25.");
+	axis_test_reply_clear(&reply);
+
+	reply = post_as(fx, fx->admin, "/admin/settings", "/admin/settings/tv", AXIS_TV_SETTING_PACK_FILL "=101");
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "must be at most 100");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(axis_settings_get_integer(fx->settings, AXIS_TV_SETTING_PACK_FILL), ==, 25);
+
+	reply = post_as(fx, fx->admin, "/admin/settings", "/admin/settings/tv", AXIS_TV_SETTING_PACK_FILL "=0");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(axis_settings_get_integer(fx->settings, AXIS_TV_SETTING_PACK_FILL), ==, 0);
+}
+
 int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/series-monitoring", Fixture, NULL, test_series_monitoring);
+	AXIS_TEST_ADD_DB_CASE("/web/tv/fill-setting", Fixture, NULL, test_fill_setting);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/replace-grab", Fixture, NULL, test_replace_grab);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/anime-kind", Fixture, NULL, test_anime_kind);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/anime-add", Fixture, NULL, test_anime_add);

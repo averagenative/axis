@@ -238,6 +238,42 @@ axis_tv_keeps_clear(AxisTvKeeps *keeps);
 gchar *
 axis_tv_keeps_text(const AxisTvKeeps *keeps);
 
+/**
+ * axis_tv_fills:
+ * @fill: tv.pack_fill_threshold, a percentage; 0 or less: never
+ * @on_disk: an episode of what the pack holds has a file
+ * @whole: nothing of it stands in a pack's way whatever the pack is: no
+ *   episode of it in flight, and no monitored one with no file that has
+ *   not aired or is held
+ * @holes: its monitored, aired, wanted episodes with no file
+ * @aired_monitored: its aired monitored episodes
+ *
+ * Whether a season search (or the series') takes a season pack to fill a
+ * season that is partly on disk, beside its files, which all stay
+ * (season-pack-fills-holes): at least two holes, and at least @fill percent
+ * of its aired monitored episodes.  The scheduler plans a season search by
+ * the same test, over the season's due episodes.
+ */
+gboolean
+axis_tv_fills(
+	gint64   fill,
+	gboolean on_disk,
+	gboolean whole,
+	guint    holes,
+	guint    aired_monitored
+);
+
+/* What a search's pack taken to fill a season does, in the words of the
+ * release's match (and so of the grab's reason and the series' history):
+ * the episodes it fills, and the files that stay (@n_kept_files of them,
+ * distinct: a double episode's file is one; 0: not known, the episodes with
+ * a file are counted).  %NULL unless @keeps has a hole and a file. */
+gchar *
+axis_tv_fill_text(
+	const AxisTvKeeps *keeps,
+	guint              n_kept_files
+);
+
 typedef enum
 {
 	AXIS_TV_EPISODES_OF_SERIES,	/* "{1,2}": series ids */
@@ -758,7 +794,9 @@ axis_tv_series_searchable(const AxisTvSeries *s);
 
 /* What the scheduler would queue for every wanted aired episode of the
  * series now, at most @limit searches: a season when several of it are
- * wanted (tv.pack_threshold), else each episode; the whole series first
+ * wanted (tv.pack_threshold), or when it is partly on disk and enough of it
+ * has no file for a pack to fill it (tv.pack_fill_threshold), else each
+ * episode; the whole series first
  * when every aired episode of several seasons is wanted.  @leave_out:
  * (nullable) episode ids (gint64) not searched for now (a person's search of
  * them ended a moment ago). */

@@ -503,6 +503,34 @@ axis_tv_keeps_text(const AxisTvKeeps *keeps)
 }
 
 gboolean
+axis_tv_fills(
+	gint64   fill,
+	gboolean on_disk,
+	gboolean whole,
+	guint    holes,
+	guint    aired_monitored
+){
+	return fill > 0 && on_disk && whole && holes >= 2 && (gint64)holes * 100 >= fill * (gint64)aired_monitored;
+}
+
+/* (Unlike a one-click grab's words, no episode is said to get two files: the
+ * import of a search's fill leaves a file that holds an episode with a file
+ * and one without in the download, keep_beside() in axis-tv-import.c.) */
+gchar *
+axis_tv_fill_text(
+	const AxisTvKeeps *keeps,
+	guint              n_kept_files
+){
+	guint n = n_kept_files > 0 ? n_kept_files : keeps->n_files;
+
+	if (keeps->n_holes == 0 || keeps->n_files == 0)
+		return NULL;
+	return g_strdup_printf("it is taken to fill %u %s with no file (%s), and nothing is replaced: %u %s kept, %s of %s",
+		keeps->n_holes, keeps->n_holes == 1 ? "episode" : "episodes", keeps->holes, n, n == 1 ? "file is" : "files are",
+		n == 1 ? "that" : "those", keeps->files);
+}
+
+gboolean
 axis_tv_episode_in_flight(const AxisTvEpisode *episode)
 {
 	return episode->grab_id > 0 || episode->removal_pending;
