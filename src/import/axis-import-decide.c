@@ -1458,6 +1458,9 @@ unit_quality(
 	memset(&title, 0, sizeof(title));
 	title.noun = "episode";
 	title.runtime_minutes = unit->runtime_minutes;
+	/* A file of several episodes (a double episode) has the profile's limit
+	 * for any release once for each, as the search that took it did. */
+	title.units = unit->n_episodes;
 	memset(&context, 0, sizeof(context));
 	context.profile = &target->profile;
 	context.title = &title;

@@ -919,6 +919,7 @@ decide(Search *s)
 			AxisQualityTitle own_title = title;
 
 			own_title.runtime_minutes = c->runtime_minutes;
+			own_title.units = c->units;
 			if (c->noun != NULL)
 				own_title.noun = c->noun;
 			own.title = &own_title;
@@ -3050,6 +3051,7 @@ axis_acquire_try_profiles(
 			memset(&title, 0, sizeof(title));
 			title.noun = self->info->decide_each && c->noun != NULL ? c->noun : noun(self);
 			title.runtime_minutes = self->info->decide_each ? c->runtime_minutes : want->runtime_minutes;
+			title.units = self->info->decide_each ? c->units : 0;
 			around_context(&around, self, &profiles[k], &title, self->info->decide_each ? c->disk :
 				want->on_disk ? &want->disk : NULL,
 				self->info->decide_each ? c->wait_since_us : want->wait_since_us, &context);

@@ -84,7 +84,9 @@
  *                limit, at most %AXIS_QUALITY_MAX_MB_PER_MIN, max above min
  *                when both are set
  *   max_size_mb  whole mebibytes, 0 (none) to %AXIS_QUALITY_MAX_SIZE_MB: no
- *                release above it, whatever its runtime
+ *                release above it, whatever its runtime; a release that
+ *                holds several episodes may be that much for each of them
+ *                (AxisQualityTitle's @units)
  *   rules        array of 0 to %AXIS_QUALITY_MAX_RULES objects:
  *                  if      the condition (see AxisQualityCondition)
  *                  is      array of 1 to %AXIS_QUALITY_MAX_VALUES distinct
@@ -735,12 +737,19 @@ axis_quality_clean_name(const gchar *text);
  *   ISO 639-1 codes; empty or %NULL for no check.  A release that states
  *   languages, none of them wanted, and no multi or dual audio is rejected;
  *   one that states none is taken to be in the original language.
+ * @units: the episodes a release holds, as the caller counts them (a
+ *   season pack: every episode of its seasons in the series' data); 0 or 1
+ *   for one (a film, an episode).  The profile's limit for any release
+ *   (max_size_mb) is that limit for each of them: a pack of ten episodes may
+ *   be ten times it.  The sizes per minute need nothing of it: they are
+ *   against @runtime_minutes, the sum.
  */
 typedef struct
 {
 	const gchar        *noun;
 	gint                runtime_minutes;
 	const gchar *const *languages;
+	guint               units;
 } AxisQualityTitle;
 
 /**

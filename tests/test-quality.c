@@ -1598,6 +1598,121 @@ test_stored_profile_keeps_its_numbers(void)
 	g_assert_false(far_over->accepted);
 }
 
+/*
+ * The profile's limit for any release is for each episode a release holds:
+ * a pack of four episodes under Balanced 1080p (24 GiB) may be 96 GiB, as
+ * its four episodes one by one would be taken at, while a film and a single
+ * episode keep the limit once, to the byte.  The sizes per minute are
+ * against the pack's summed runtime, as before.
+ */
+static void
+test_sizes_pack_limit(void)
+{
+	static const gint64 gib = G_GINT64_CONSTANT(1073741824);
+	static const gchar pack[] = "The.Lantern.Keepers.S01.1080p.BluRay.x264-GRP";
+	static const gchar single[] = "The.Lantern.Keepers.S01E01.1080p.BluRay.x264-GRP";
+	static const gchar film[] = "The.Lantern.Keepers.2021.1080p.BluRay.x264-GRP";
+	AxisQualityProfile p = builtin("balanced");
+	AxisQualityContext ctx;
+	AxisQualityTitle title;
+
+	g_assert_cmpint(p.max_size_mb, ==, 24 * 1024);
+	/* No runtime: the limit for any release alone, four times over. */
+	context_init(&ctx, &title, &p, 0);
+	title.noun = "season";
+	title.units = 4;
+	{
+		g_autoptr(AxisQualityVerdict) inside = decide_name(&ctx, pack, 30 * gib);
+		g_autoptr(AxisQualityVerdict) edge = decide_name(&ctx, pack, 96 * gib);
+		g_autoptr(AxisQualityVerdict) above = decide_name(&ctx, pack, 96 * gib + 1);
+		g_autoptr(AxisQualityVerdict) worded = decide_name(&ctx, pack, 100 * gib);
+
+		g_assert_true(inside->accepted);
+		g_assert_cmpuint(inside->notes->len, ==, 1);
+		g_assert_cmpstr(g_ptr_array_index(inside->notes, 0), ==, "The runtime is not known, so only this profile's "
+			"limit for any release, once for each of the 4 episodes it holds, was checked, not the sizes per minute.");
+		g_assert_true(edge->accepted);
+		g_assert_false(above->accepted);
+		g_assert_true(has_reason(above, "over_limit"));
+		g_assert_cmpstr(reason_text(worded, "over_limit"), ==, "100\302\240GiB is above this profile's limit for "
+			"any release, 24\302\240GiB for each episode: 96\302\240GiB for the 4 episodes it holds");
+	}
+	/* With the runtime of the four (45 minutes each): BluRay 1080p may be
+	 * 200 MiB a minute, 35 GiB for 180 minutes, so 30 GiB is taken; the same
+	 * 30 GiB for one episode is too large both ways. */
+	title.runtime_minutes = 180;
+	{
+		g_autoptr(AxisQualityVerdict) inside = decide_name(&ctx, pack, 30 * gib);
+		g_autoptr(AxisQualityVerdict) per_minute = decide_name(&ctx, pack, 36 * gib);
+
+		g_assert_true(inside->accepted);
+		g_assert_cmpuint(inside->notes->len, ==, 0);
+		g_assert_false(per_minute->accepted);
+		g_assert_true(has_reason(per_minute, "too_large"));
+		g_assert_false(has_reason(per_minute, "over_limit"));
+	}
+	title.noun = "episode";
+	title.runtime_minutes = 45;
+	title.units = 1;
+	{
+		g_autoptr(AxisQualityVerdict) one = decide_name(&ctx, single, 30 * gib);
+
+		g_assert_false(one->accepted);
+		g_assert_true(has_reason(one, "too_large"));
+		g_assert_cmpstr(reason_text(one, "over_limit"), ==, "30\302\240GiB is above this profile's 24\302\240GiB limit "
+			"for any release");
+	}
+	/* A single episode (units 1, or 0: not set) and a film, at the edge: as
+	 * before, to the byte and in the same words. */
+	title.runtime_minutes = 0;
+	for (title.units = 0; title.units <= 1; title.units++) {
+		g_autoptr(AxisQualityVerdict) edge = decide_name(&ctx, single, 24 * gib);
+		g_autoptr(AxisQualityVerdict) above = decide_name(&ctx, single, 24 * gib + 1);
+		g_autoptr(AxisQualityVerdict) worded = decide_name(&ctx, single, 25 * gib);
+
+		g_assert_true(edge->accepted);
+		g_assert_cmpstr(g_ptr_array_index(edge->notes, 0), ==, "The runtime is not known, so only this profile's limit "
+			"for any release was checked, not the sizes per minute.");
+		g_assert_false(above->accepted);
+		g_assert_true(has_reason(above, "over_limit"));
+		g_assert_cmpstr(reason_text(worded, "over_limit"), ==, "25\302\240GiB is above this profile's 24\302\240GiB "
+			"limit for any release");
+	}
+	context_init(&ctx, &title, &p, 0);
+	{
+		g_autoptr(AxisQualityVerdict) edge = decide_name(&ctx, film, 24 * gib);
+		g_autoptr(AxisQualityVerdict) above = decide_name(&ctx, film, 24 * gib + 1);
+
+		g_assert_cmpuint(title.units, ==, 0);
+		g_assert_true(edge->accepted);
+		g_assert_false(above->accepted);
+		g_assert_true(has_reason(above, "over_limit"));
+	}
+	/* The largest limit there is, for more episodes than any series has:
+	 * no overflow (the sanitizer would stop it); past what a size can be,
+	 * nothing is above it. */
+	p.max_size_mb = AXIS_QUALITY_MAX_SIZE_MB;
+	g_assert_true(axis_quality_profile_check(&p, NULL));
+	title.noun = "season";
+	title.units = G_MAXUINT;
+	{
+		g_autoptr(AxisQualityVerdict) most = decide_name(&ctx, pack, G_MAXINT64);
+
+		g_assert_true(most->accepted);
+	}
+	/* 8,000,000 times 1000 GiB still fits: the limit holds. */
+	title.units = 8000000;
+	{
+		g_autoptr(AxisQualityVerdict) inside = decide_name(&ctx, pack, (gint64)AXIS_QUALITY_MAX_SIZE_MB * 1048576 *
+			8000000);
+		g_autoptr(AxisQualityVerdict) above = decide_name(&ctx, pack, G_MAXINT64);
+
+		g_assert_true(inside->accepted);
+		g_assert_false(above->accepted);
+		g_assert_true(has_reason(above, "over_limit"));
+	}
+}
+
 /* ── Rules ──────────────────────────────────────────────────────── */
 
 static gboolean
@@ -2507,6 +2622,7 @@ main(int argc, char **argv)
 	g_test_add_func("/quality/upgrades", test_upgrades);
 	g_test_add_func("/quality/sizes", test_sizes);
 	g_test_add_func("/quality/sizes/stored-profile", test_stored_profile_keeps_its_numbers);
+	g_test_add_func("/quality/sizes/pack-limit", test_sizes_pack_limit);
 	g_test_add_func("/quality/rules/conditions", test_rules_conditions);
 	g_test_add_func("/quality/rules/score", test_rules_score);
 	g_test_add_func("/quality/players", test_players);

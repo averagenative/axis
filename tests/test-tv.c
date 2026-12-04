@@ -2044,6 +2044,149 @@ test_pack_threshold(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(queued, ==, "season:2");
 }
 
+/* ── A pack and the profile's limit for any release ─────────────── */
+
+#define GIB           G_GINT64_CONSTANT(1073741824)
+#define KEEPERS_PACK  "Harbour.Lights.S01.1080p.BluRay.x264-KEEPERS"
+#define KEEPERS_E01   "Harbour.Lights.S01E01.1080p.WEB-DL.DDP5.1.H.264-KEEPERS"
+#define KEEPERS_E02   "Harbour.Lights.S01E02.1080p.WEB-DL.DDP5.1.H.264-KEEPERS"
+#define KEEPERS_E03   "Harbour.Lights.S01E03.1080p.WEB-DL.DDP5.1.H.264-KEEPERS"
+#define KEEPERS_E04   "Harbour.Lights.S01E04.1080p.WEB-DL.DDP5.1.H.264-KEEPERS"
+#define KEEPERS_EDGE  "Harbour.Lights.S01E01.1080p.BluRay.x264-EDGE"
+#define KEEPERS_ABOVE "Harbour.Lights.S01E01.1080p.BluRay.x264-ABOVE"
+
+/* The built-in profiles in the database as the code defines them, as the
+ * daemon writes them at its start (the migration's Balanced 1080p is of
+ * 25000 MiB for any release, the code's of 24 GiB), with the limit checked. */
+static void
+builtins_as_the_code(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_quality_store_sync_builtins(fx->t->pool, NULL, &error));
+	g_assert_no_error(error);
+	assert_qf(fx, "24576", "SELECT definition::jsonb->>'max_size_mb' FROM quality_profile WHERE slug = 'balanced'");
+}
+
+/*
+ * Spec: Season pack.  Season 1 of four episodes, every one aired and wanted,
+ * under the built-in Balanced 1080p (24 GiB for any release; the series
+ * states no runtime, so that limit is the only one): a pack of 30 GiB is the
+ * size of its four episodes one by one and is grabbed by the season search,
+ * and no episode is searched for by itself.  It was refused as over the
+ * limit, and the season then came episode by episode.
+ */
+static void
+test_pack_over_one_release_limit(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = {
+		{ KEEPERS_E01, 2000000000 },
+		{ KEEPERS_E02, 2000000000 },
+		{ KEEPERS_PACK, 30 * GIB },
+		{ KEEPERS_E03, 2000000000 },
+		{ KEEPERS_E04, 2000000000 }
+	};
+	g_autofree gchar *queued = NULL;
+	gint64 series = add_series(fx);
+	AxisAcquireSearchReport report;
+
+	builtins_as_the_code(fx);
+	assert_qf(fx, "balanced", "SELECT p.slug FROM series s JOIN quality_profile p ON p.id = s.quality_profile_id"
+		" WHERE s.id = %" G_GINT64_FORMAT, series);
+	assert_qf(fx, "0", "SELECT count(*) FROM series_episode WHERE series_id = %" G_GINT64_FORMAT
+		" AND coalesce(runtime_minutes, 0) > 0", series);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	report = search(fx, series, AXIS_TV_SCOPE_SEASON, 1);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	assert_qf(fx, KEEPERS_PACK "|S01|season", "SELECT release_name || '|' || holds || '|' || scope FROM series_grab");
+	assert_qf(fx, "true|", "SELECT accepted || '|' || coalesce((SELECT string_agg(r->>'c', ',') FROM"
+		" jsonb_array_elements(reasons) r), '') FROM series_candidate WHERE name = '" KEEPERS_PACK "'");
+	assert_reason(fx, KEEPERS_E01, "not_season");
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+	assert_qf(fx, "4", "SELECT count(*) FROM series_grab_episode WHERE open");
+	/* No fallback: no episode of the season is searched for by itself. */
+	queued = queued_searches(fx, series);
+	g_assert_null(queued);
+	assert_ep(fx, series, 1, 1, AXIS_TV_DOWNLOADING, KEEPERS_PACK);
+	assert_ep(fx, series, 1, 4, AXIS_TV_DOWNLOADING, KEEPERS_PACK);
+}
+
+/*
+ * The same season, with a pack above four times the limit: refused as over
+ * the limit, in words that give the limit for each episode and for the four,
+ * and the season falls back to its episodes, as before.  Another profile
+ * tried on what the search found ("which profile would take them") counts
+ * the four episodes too.  A single episode keeps the limit once, to the
+ * byte and in the words it had.
+ */
+static void
+test_pack_over_four_times_the_limit(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = {
+		{ KEEPERS_PACK, 100 * GIB }
+	};
+	static const Rel singles[] = {
+		{ KEEPERS_ABOVE, 24 * GIB + 1048576 },
+		{ KEEPERS_EDGE, 24 * GIB }
+	};
+	g_autoptr(AxisTvReleases) releases = NULL;
+	g_autoptr(GPtrArray) tries = NULL;
+	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *single_text = NULL;
+	gint64 series = add_series(fx);
+	gint64 profile;
+	const AxisAcquireProfileTry *attempt;
+	AxisAcquireSearchReport report;
+
+	builtins_as_the_code(fx);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	report = search(fx, series, AXIS_TV_SCOPE_SEASON, 1);
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_reason(fx, KEEPERS_PACK, "over_limit");
+	text = q(fx, "SELECT r->>'t' FROM series_candidate c, jsonb_array_elements(c.reasons) r WHERE c.name = '"
+		KEEPERS_PACK "' AND r->>'c' = 'over_limit'");
+	g_assert_cmpstr(text, ==, "100\302\240GiB is above this profile's limit for any release, 24\302\240GiB for each "
+		"episode: 96\302\240GiB for the 4 episodes it holds");
+	/* Each wanted episode of the season is sought by itself. */
+	assert_qf(fx, "4", "SELECT count(*) FROM job WHERE kind = 'tv.search' AND state = 'queued'"
+		" AND dedupe_key LIKE 'tv.search:%" G_GINT64_FORMAT ":episode:%%'", series);
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'tv.search' AND dedupe_key NOT LIKE '%%:episode:%%'");
+
+	/* Which profile would take them: Best 1080p's 60 GiB, four times, is
+	 * 240 GiB; Balanced's 96 GiB is not enough, and says so. */
+	g_assert_true(axis_tv_get_releases(fx->tv, series, 0, 1, &releases, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(releases->candidates->len, ==, 1);
+	profile = qi(fx, "SELECT id FROM quality_profile WHERE slug = 'best_1080p'");
+	g_array_append_val(ids, profile);
+	profile = qi(fx, "SELECT id FROM quality_profile WHERE slug = 'balanced'");
+	g_array_append_val(ids, profile);
+	g_assert_true(axis_tv_try_profiles(fx->tv, series, releases->search->id, releases->candidates, ids, &tries,
+		&error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(tries->len, ==, 2);
+	attempt = g_ptr_array_index(tries, 0);
+	g_assert_cmpuint(attempt->n_accepted, ==, 1);
+	attempt = g_ptr_array_index(tries, 1);
+	g_assert_cmpuint(attempt->n_accepted, ==, 0);
+	g_assert_cmpstr(attempt->reason, ==, text);
+
+	/* The fallback's search of S01E01: a single episode at the limit is
+	 * taken, one a mebibyte above it is not, in the words of old. */
+	exec(fx, "DELETE FROM job WHERE kind = 'tv.search'");
+	set_releases(fx, singles, G_N_ELEMENTS(singles));
+	report = search(fx, series, AXIS_TV_SCOPE_EPISODE, episode_id(fx, series, 1, 1));
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	assert_qf(fx, KEEPERS_EDGE "|S01E01", "SELECT release_name || '|' || holds FROM series_grab");
+	assert_reason(fx, KEEPERS_ABOVE, "over_limit");
+	single_text = q(fx, "SELECT r->>'t' FROM series_candidate c, jsonb_array_elements(c.reasons) r WHERE c.name = '"
+		KEEPERS_ABOVE "' AND r->>'c' = 'over_limit'");
+	g_assert_cmpstr(single_text, ==, "24.001\302\240GiB is above this profile's 24\302\240GiB limit for any release");
+}
+
 /* ── A plugin's search (host->request("search", "series:ID")) ───── */
 
 /* As one of Axis's own, scheduled searches: a series with no monitored
@@ -2454,6 +2597,65 @@ test_double_episode(Fixture *fx, gconstpointer data)
 		", %" G_GINT64_FORMAT ")", part1, part2);
 	assert_ep(fx, series, 1, 3, AXIS_TV_IN_LIBRARY, NULL);
 	assert_ep(fx, series, 1, 4, AXIS_TV_IN_LIBRARY, NULL);
+}
+
+#define WIDE_DOUBLE "Harbour.Lights.S01E03E04.1080p.BluRay.x264-KEEPERS"
+#define WIDE_SINGLE "Harbour.Lights.S01E03.1080p.BluRay.x264-KEEPERS"
+
+/*
+ * A double episode in one file has the profile's limit for any release once
+ * for each of its two episodes, in its search and in its import alike: under
+ * a copy of Balanced 1080p whose limit is 1 MiB, a file of 1.5 MiB that holds
+ * S01E03 and S01E04 is grabbed and imported, while a release of S01E03 alone
+ * of that size is over the limit.  (The search took it and the import
+ * refused it, before the import counted the episodes too.)
+ */
+static void
+test_double_episode_over_one_release_limit(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = {
+		{ WIDE_SINGLE, 1572864 },
+		{ WIDE_DOUBLE, 1572864 }
+	};
+	AxisQualityProfile p;
+	g_autofree gchar *definition = NULL;
+	g_autofree gchar *ref = NULL;
+	g_autofree gchar *video = NULL;
+	g_autofree gchar *dir = season_dir(fx, 1);
+	g_autofree gchar *placed = NULL;
+	gint64 series = add_series(fx);
+	gint64 import_id;
+	AxisAcquireSearchReport report;
+
+	g_assert_true(axis_quality_builtin_profile("balanced", &p));
+	p.max_size_mb = 1;
+	g_assert_true(axis_quality_profile_check(&p, NULL));
+	definition = axis_quality_profile_canonical(&p);
+	exec(fx, "WITH n AS (SELECT nextval(pg_get_serial_sequence('quality_profile', 'id')) AS id)"
+		" INSERT INTO quality_profile (id, slug, name, built_in, format, definition) OVERRIDING SYSTEM VALUE"
+		" SELECT id, 'custom_' || id, 'One mebibyte', false, 1, '%s' FROM n", definition);
+	exec(fx, "UPDATE series SET quality_profile_id = (SELECT id FROM quality_profile WHERE name = 'One mebibyte')"
+		" WHERE id = %" G_GINT64_FORMAT, series);
+
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	report = search(fx, series, AXIS_TV_SCOPE_EPISODE, episode_id(fx, series, 1, 3));
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	assert_qf(fx, WIDE_DOUBLE "|S01E03-E04", "SELECT release_name || '|' || holds FROM series_grab");
+	assert_reason(fx, WIDE_SINGLE, "over_limit");
+
+	/* Its one file, 1.5 MiB, placed on both episodes. */
+	ref = q(fx, "SELECT client_ref FROM download");
+	video = g_build_filename(fx->downloads, WIDE_DOUBLE, WIDE_DOUBLE ".mkv", NULL);
+	write_media(video, EPISODE_LINE, 1572864, 1);
+	axis_test_download_fake_set(fx->fake, ref, "completed", 1572864, "/data/downloads/" WIDE_DOUBLE, NULL);
+	poll(fx);
+	g_assert_cmpuint(follow(fx).imports, ==, 1);
+	import_id = qi(fx, "SELECT id FROM import");
+	assert_import(fx, import_id, "imported");
+	placed = videos_in(dir);
+	g_assert_cmpstr(placed, ==, "Harbour Lights (2024) - S01E03-E04 - High Water (1) [BluRay 1080p][EAC3 5.1][x264]"
+		"-KEEPERS.mkv");
+	assert_qf(fx, "2", "SELECT count(*) FROM series_file_episode");
 }
 
 /* ── 6.5 Two searches at once ───────────────────────────────────── */
@@ -8257,12 +8459,15 @@ main(int argc, char **argv)
 	ADD("/tv/season-pack/shapes-not-season", test_season_shapes_search);
 	ADD("/tv/pack-fits", test_pack_fits);
 	ADD("/tv/pack-threshold", test_pack_threshold);
+	ADD("/tv/pack-over-one-release-limit", test_pack_over_one_release_limit);
+	ADD("/tv/pack-over-four-times-the-limit", test_pack_over_four_times_the_limit);
 	ADD("/tv/schedule/reads-what-can-be-due", test_schedule_reads_what_can_be_due);
 	ADD("/tv/prune-keeps-episode-latest", test_prune_keeps_episode_latest);
 	ADD("/tv/schedule/keeps-the-best", test_schedule_keeps_the_best);
 	g_test_add_func("/tv/schedule/sync-batch", test_sync_batch);
 	ADD("/tv/schedule/sync-paced", test_sync_paced);
 	ADD("/tv/double-episode", test_double_episode);
+	ADD("/tv/double-episode-over-one-release-limit", test_double_episode_over_one_release_limit);
 	ADD("/tv/race", test_race);
 	ADD("/tv/mismatch", test_mismatch);
 	ADD("/tv/same-name", test_same_name);

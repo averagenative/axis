@@ -411,6 +411,26 @@ runtime_of(const AxisQualityContext *ctx)
 		ctx->title->runtime_minutes : 0;
 }
 
+/* The episodes a release holds, for the limit for any release: 1 for a
+ * film, an episode, or a count not known. */
+static guint
+units_of(const AxisQualityContext *ctx)
+{
+	return ctx->title != NULL && ctx->title->units > 1 ? ctx->title->units : 1;
+}
+
+/* @each times @units, or G_MAXINT64 where that does not fit: no size is
+ * above it then. */
+static gint64
+times_units(
+	gint64 each,
+	guint  units
+){
+	if (each <= 0 || units <= 1)
+		return each;
+	return each > G_MAXINT64 / (gint64)units ? G_MAXINT64 : each * (gint64)units;
+}
+
 static void
 check_safety(
 	const AxisQualityContext   *ctx,
@@ -497,6 +517,7 @@ check_size(
 ){
 	const AxisQualityProfile *p = ctx->profile;
 	gint runtime = runtime_of(ctx);
+	guint units = units_of(ctx);
 	AxisQuality q = v->quality;
 
 	if (c->size_bytes < 0) {
@@ -522,17 +543,36 @@ check_size(
 			reason(v, AXIS_QUALITY_REASON_PROFILE, "too_small", "%s is below the %s a %d-minute %s at %s should be "
 				"at least", size, limit, runtime, noun_of(ctx), axis_quality_label(q));
 		}
+	} else if (q != AXIS_QUALITY_UNKNOWN && units > 1 && p->max_size_mb > 0) {
+		note(v, "The runtime is not known, so only this profile's limit for any release, once for each of the %u "
+			"episodes it holds, was checked, not the sizes per minute.", units);
 	} else if (q != AXIS_QUALITY_UNKNOWN) {
 		note(v, "The runtime is not known, so only this profile's limit for any release was checked, not the sizes "
 			"per minute.");
 	}
-	if (p->max_size_mb > 0 && c->size_bytes > p->max_size_mb * MIB) {
-		g_autofree gchar *size = NULL;
-		g_autofree gchar *limit = NULL;
+	/* The limit for any release is for each episode a release holds: a pack
+	 * is judged as its episodes would be one by one, as the sizes per minute
+	 * judge it by their summed runtime.  A film and an episode: once.  There
+	 * is no smallest size in all to scale: the floor is per minute. */
+	if (p->max_size_mb > 0) {
+		gint64 each = p->max_size_mb * MIB;
+		gint64 limit = times_units(each, units);
 
-		format_pair(c->size_bytes, p->max_size_mb * MIB, &size, &limit);
-		reason(v, AXIS_QUALITY_REASON_PROFILE, "over_limit", "%s is above this profile's %s limit for any release",
-			size, limit);
+		if (c->size_bytes > limit) {
+			g_autofree gchar *size = NULL;
+			g_autofree gchar *text = NULL;
+
+			format_pair(c->size_bytes, limit, &size, &text);
+			if (units > 1) {
+				g_autofree gchar *one = axis_quality_format_size(each);
+
+				reason(v, AXIS_QUALITY_REASON_PROFILE, "over_limit", "%s is above this profile's limit for any "
+					"release, %s for each episode: %s for the %u episodes it holds", size, one, text, units);
+			} else {
+				reason(v, AXIS_QUALITY_REASON_PROFILE, "over_limit", "%s is above this profile's %s limit for any "
+					"release", size, text);
+			}
+		}
 	}
 }
 

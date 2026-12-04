@@ -17,6 +17,16 @@ The daemon SHALL place every release and file on a fixed, ordered ladder of qual
 ### Requirement: A profile says what is acceptable and what is preferred
 A quality profile SHALL state the allowed qualities in order of preference, the quality at which upgrading stops, size limits, and preference rules that require, reject, prefer or avoid releases by their parsed fields.
 
+A profile's sizes per minute SHALL be measured against the runtime of everything a release holds. Its largest size for any release SHALL apply once for each episode a release holds, as the series' data counts them, so that a release of several episodes is not rejected for a size at which its episodes would each be accepted. A film, a single episode, and a release whose count of episodes is not known SHALL have the largest size once. "Try a release name" SHALL count the episodes a name states, and SHALL check a whole season once and say so, since it matches no series.
+
+#### Scenario: Largest release for a pack
+- **WHEN** a profile's largest release is 24 GiB and a release holds four episodes
+- **THEN** it is accepted by that limit up to 96 GiB, and its rejection above that names both figures
+
+#### Scenario: Largest release for one
+- **WHEN** a profile's largest release is 24 GiB and a film or a single episode is one byte larger
+- **THEN** it is rejected as above the profile's limit for any release
+
 #### Scenario: Not allowed
 - **WHEN** a release's quality is not among the profile's allowed qualities
 - **THEN** it is rejected

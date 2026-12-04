@@ -1150,6 +1150,46 @@ test_try(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/* Try a name of several episodes: one that states them has the limit for
+ * any release once for each, as on a series' search; a whole season, whose
+ * episodes no name tried here can count, is checked once, and the decision
+ * says so. */
+static void
+test_try_episodes(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *two = try_path("The.Lantern.Keepers.S01E01E02.1080p.BluRay.x264-GRP", "balanced", NULL,
+		"30 GiB");
+	g_autofree gchar *two_over = try_path("The.Lantern.Keepers.S01E01E02.1080p.BluRay.x264-GRP", "balanced", NULL,
+		"50 GiB");
+	g_autofree gchar *season = try_path("The.Lantern.Keepers.S01.1080p.BluRay.x264-GRP", "balanced", NULL, "30 GiB");
+	g_autofree gchar *one = try_path("The.Lantern.Keepers.S01E01.1080p.BluRay.x264-GRP", "balanced", NULL, "30 GiB");
+	AxisTestReply reply;
+
+	reply = get_as(fx, fx->viewer, two);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, ">Accepted<");
+	assert_contains(reply.body, "once for each of the 2 episodes it holds");
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->viewer, two_over);
+	assert_contains(reply.body, ">Rejected<");
+	assert_contains(reply.body, "50\302\240GiB is above this profile&#39;s limit for any release, 24\302\240GiB for each "
+		"episode: 48\302\240GiB for the 2 episodes it holds");
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->viewer, season);
+	assert_contains(reply.body, ">Rejected<");
+	assert_contains(reply.body, "30\302\240GiB is above this profile&#39;s 24\302\240GiB limit for any release");
+	assert_contains(reply.body, "It holds whole seasons, whose number of episodes only the series&#39; data gives");
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->viewer, one);
+	assert_contains(reply.body, ">Rejected<");
+	assert_contains(reply.body, "30\302\240GiB is above this profile&#39;s 24\302\240GiB limit for any release");
+	assert_lacks(reply.body, "It holds whole seasons");
+	axis_test_reply_clear(&reply);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1166,6 +1206,7 @@ main(int argc, char **argv)
 	ADD("small-first", test_small_first_option);
 	ADD("delete", test_delete);
 	ADD("try", test_try);
+	ADD("try-episodes", test_try_episodes);
 #undef ADD
 	return g_test_run();
 }

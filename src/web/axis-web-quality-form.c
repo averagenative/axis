@@ -1115,7 +1115,8 @@ limits_fieldset(Form *form)
 	BROWSER_ADD(set, checkbox("unwanted", "Accept cinema recordings and pre-release copies (cam, telesync, telecine, "
 		"screener, workprint) where the list above has them", p->allow_unwanted));
 	add_field(&r, "max_size_gb", "Largest release (GiB)", text_input(form, "max_size_gb"), "No release above it, "
-		"whatever its runtime; 0 for no limit. Without a runtime this is the only size limit.");
+		"whatever its runtime, except that a release of several episodes, such as a season pack, may be this much "
+		"for each episode it holds; 0 for no limit. Without a runtime this is the only size limit.");
 	BROWSER_ADD(set, checkbox("small", "Within a place, take the smaller release first", p->small_first));
 	BROWSER_ADD(set, axis_web_storage_text("help", "Among releases of equal quality and score, the smaller one ranks "
 		"before the one with more seeders or a younger post. A release below the minimum size per minute above is "
