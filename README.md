@@ -330,6 +330,30 @@ needs tests, the four gates, and a spec delta under `openspec/changes/` when
 it changes behavior. To repair a site definition, see
 [How to repair an indexer definition](docs/CONTRIBUTING-definitions.md).
 
+### How we work
+
+- **Every change is a branch and a pull request to `main`.** Nobody pushes
+  to `main` directly.
+- **A pull request is merged when its four gates are green.** A red gate is
+  fixed or explained, not passed over. If a gate fails on a test that your
+  change does not touch, say so in the pull request, so that the test gets
+  fixed too.
+- **Keep a pull request to one subject.** A change that is built in slices
+  is one pull request for each slice.
+- **Update your branch to `main` before you ask for a merge** when `main`
+  has moved under it, above all when both add a migration.
+- **A change that writes or deletes media, or that touches security, is
+  reviewed by someone who did not write it** before it is merged. The
+  findings are fixed, each with a test.
+- **Say what was not run.** A pull request and a guide page state what ran
+  against a real service and what ran only in tests.
+- **Much of the code is written and reviewed with coding agents.** A commit
+  names the agent as a co-author. A person decides what is built and
+  answers for what is merged.
+
+To report a problem that you found on a running installation, see
+[How to report a problem](docs/REPORTING.md).
+
 ### Add a migration
 
 A migration is named by the UTC time you make it, so that two branches never
