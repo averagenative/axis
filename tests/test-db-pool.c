@@ -1720,7 +1720,8 @@ advisory_held(
 	gboolean held
 ){
 	g_autofree gchar *sql = g_strdup_printf("SELECT count(*) > 0 FROM pg_locks WHERE locktype = 'advisory'"
-		" AND classid = 0 AND objid = %d AND granted", key);
+		" AND classid = 0 AND objid = %d AND granted"
+		" AND database = (SELECT oid FROM pg_database WHERE datname = current_database())", key);
 	gint64 deadline = g_get_monotonic_time() + WAIT_LIMIT_US;
 
 	for (;;) {

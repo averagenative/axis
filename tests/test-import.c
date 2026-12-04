@@ -7889,7 +7889,8 @@ test_delete_download_one_step(Fixture *fx, gconstpointer data)
 	cleanup(fx);
 	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "remove", UNWANTED_REF), ==, 1);
 	assert_qf(fx, "0", "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid::integer ="
-		" hashtext('" AXIS_IMPORT_DELETE_CLAIM "')");
+		" hashtext('" AXIS_IMPORT_DELETE_CLAIM "')"
+		" AND database = (SELECT oid FROM pg_database WHERE datname = current_database())");
 	unwanted_clear(&u);
 }
 

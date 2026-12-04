@@ -236,7 +236,8 @@ test_unlock_fails(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_db_test_fault_count(), ==, 1);
 	axis_db_test_fault(NULL, 0, 0, AXIS_DB_TEST_FAULT_REFUSE, NULL);
 	held = g_strdup_printf("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 2"
-		" AND objid = %" G_GINT64_FORMAT " AND granted", fx->volume);
+		" AND objid = %" G_GINT64_FORMAT " AND granted"
+		" AND database = (SELECT oid FROM pg_database WHERE datname = current_database())", fx->volume);
 	g_assert_true(axis_test_wait_query(fx->t->db, held, "0", AXIS_TEST_WAIT_MS));
 	second = scan(fx);
 	g_assert_cmpuint(second->new_files, ==, 0);

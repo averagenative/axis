@@ -2754,7 +2754,8 @@ static void
 test_placing_unlock_fails(Fixture *fx, gconstpointer data)
 {
 	static const gchar held[] = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 2"
-		" AND objid = 4242 AND granted";
+		" AND objid = 4242 AND granted"
+		" AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
 	g_autoptr(GError) error = NULL;
 	AxisDbConn *conn;
 
