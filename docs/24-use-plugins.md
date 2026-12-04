@@ -15,7 +15,7 @@ Axis brings five plugins. Each is off until you switch it on:
 | Plugin | What it does | Page |
 | --- | --- | --- |
 | **Run scripts** | Runs your scripts when something happens, or to decide whether it may | [Run scripts on events](25-run-scripts-on-events.md) |
-| **Webhook notifier** | Tells Discord, ntfy, Gotify or your own server | [Send notifications to a webhook](26-send-notifications-to-a-webhook.md) |
+| **Webhook notifier** | Tells Discord, ntfy, Gotify, a Matrix room or your own server | [Get notices outside Axis](26-get-notices-outside-axis.md) |
 | **Release rules** | Refuses or prefers releases by rules of your own | [Filter, delay and protect](27-filter-delay-and-protect.md) |
 | **Quiet hours** | Holds back grabs and conversions at certain hours | [Filter, delay and protect](27-filter-delay-and-protect.md) |
 | **Keep list** | Files that are never replaced, converted or deleted | [Filter, delay and protect](27-filter-delay-and-protect.md) |

@@ -222,6 +222,13 @@ To take a notice out of your count without dealing with its cause, select
 To put a dismissed notice back in the list, open **Dismissed** and select
 **Show again**.
 
+## Get notices outside Axis
+
+To be told on your phone or in a chat room when a notice appears or ends,
+see [Get notices outside Axis](26-get-notices-outside-axis.md). A dismissal
+changes nothing of it: Axis tells every destination when a notice appears,
+and when it has been gone for five minutes, whatever anyone dismissed.
+
 ## The card on the dashboard
 
 The dashboard has a card that is also named **Needs attention**. The card

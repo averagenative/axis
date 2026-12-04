@@ -247,7 +247,7 @@ static void
 test_links(void)
 {
 	static const gchar *const pages[] = {
-		"24-use-plugins.md", "25-run-scripts-on-events.md", "26-send-notifications-to-a-webhook.md",
+		"24-use-plugins.md", "25-run-scripts-on-events.md", "26-get-notices-outside-axis.md",
 		"27-filter-delay-and-protect.md", "28-write-a-plugin.md", "PLUGIN-API.md", "PLUGIN-EVENTS.md", "PLUGIN-INTERNALS.md"
 	};
 	g_autoptr(GRegex) link = g_regex_new("\\]\\(([^)#: ]*)(?:#([^)]*))?\\)", 0, 0, NULL);
@@ -321,7 +321,7 @@ test_labels(Fixture *fx, gconstpointer data)
 		const gchar *page;
 	} of[] = {
 		{ "release-rules", "27-filter-delay-and-protect.md" }, { "quiet-hours", "27-filter-delay-and-protect.md" },
-		{ "keep-list", "27-filter-delay-and-protect.md" }, { "webhook", "26-send-notifications-to-a-webhook.md" }
+		{ "keep-list", "27-filter-delay-and-protect.md" }, { "webhook", "26-get-notices-outside-axis.md" }
 	};
 	guint i;
 	guint k;
