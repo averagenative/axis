@@ -333,6 +333,20 @@ handle(
 	route_free(route);
 }
 
+/*
+ * What the server left to do once disconnected, run to the end.  A function
+ * of its own, never inlined, so that tests/test-http.c can name it in a
+ * leak suppression: libsoup 3.6 never frees the error of a TLS handshake
+ * that the disconnection cancelled, and the callback that drops it runs
+ * here (libsoup 3.8 frees it).
+ */
+static G_GNUC_NO_INLINE void
+drain_after_disconnect(GMainContext *context)
+{
+	while (g_main_context_iteration(context, FALSE))
+		;
+}
+
 static gpointer
 server_thread(gpointer data)
 {
@@ -369,8 +383,7 @@ server_thread(gpointer data)
 	soup_server_disconnect(self->server);
 	g_clear_object(&self->server);
 	g_clear_object(&certificate);
-	while (g_main_context_iteration(self->context, FALSE))
-		;
+	drain_after_disconnect(self->context);
 	g_main_context_pop_thread_default(self->context);
 	return NULL;
 failed:

@@ -439,6 +439,31 @@ test_idle_keep_alive_closed(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_web_limits_count_timed_out(fx->limits), ==, 1);
 }
 
+/*
+ * The test's client (axis_test_web_request()) after the test held the main
+ * loop up for longer than every idle timeout, the server's and the session's
+ * (a synchronous call of a minute, such as a large list made by its job's
+ * work): its next request is answered, on a new connection.  libsoup's own
+ * idle timer, overdue, used to close the connection under that request,
+ * which then waited for ever (tests/test-web-conversion-runs.c on a runner).
+ */
+static void
+test_idle_client_held_up(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(SoupSession) session = soup_session_new_with_options("timeout", 20, "idle-timeout", 1, NULL);
+	AxisTestReply reply;
+
+	reply = axis_test_web_request(session, fx->port, "GET", "/login", NULL, NULL, NULL);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	/* Held up: no timer of either side runs. */
+	g_usleep((IDLE_MS + 1500) * 1000);
+	reply = axis_test_web_request(session, fx->port, "GET", "/login", NULL, NULL, NULL);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_web_limits_count_timed_out(fx->limits), ==, 1);
+}
+
 /* An event stream is not idle, and has no body: it outlives every
  * deadline, under the hub's own limits. */
 static void
@@ -1087,6 +1112,7 @@ main(int argc, char **argv)
 	ADD("head/in-time-answered", 0, test_head_in_time_answered);
 	ADD("body/slow-body-closed", 0, test_slow_body_closed);
 	ADD("idle/keep-alive-closed", 0, test_idle_keep_alive_closed);
+	ADD("idle/client-held-up", 0, test_idle_client_held_up);
 	ADD("stream/outlives-deadlines", 0, test_event_stream_outlives_deadlines);
 	ADD("cap/per-address", TWO_PER_ADDRESS | LOCAL_PUBLIC, test_per_address_cap);
 	ADD("cap/local-not-per-address", TWO_PER_ADDRESS, test_local_not_capped_per_address);
