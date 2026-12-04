@@ -2115,51 +2115,141 @@ profile_decided(const AxisAcquireSearchReport *report)
 		g_strcmp0(report->outcome, "profile_unusable") == 0);
 }
 
-/* Whether the series' quality profile is another than the one @report's
- * search judged by: it was changed while the search ran. */
+/* The episodes of a search set back as a change of profile sets them
+ * (search_with_new_profile() in axis-tv.c): due at once, at the base floor.
+ * The verdict of the profile the search began with, given after the change,
+ * earns no wait. */
 static gboolean
-profile_changed(
-	AxisTv                         *self,
-	gint64                          series_id,
-	const AxisAcquireSearchReport  *report,
-	gboolean                       *changed,
-	GError                        **error
+set_back(
+	AxisTv       *self,
+	AxisDbConn   *conn,
+	gint64        series_id,
+	AxisTvScope   scope,
+	gint64        item,
+	GError      **error
 ){
-	g_autoptr(AxisDbResult) row = NULL;
 	g_autofree gchar *id = axis_tv_int_text(series_id);
-	const gchar *params[1];
-	gint64 now = 0;
+	g_autofree gchar *floor = axis_tv_int_text(axis_tv_setting_duration(self, AXIS_TV_SETTING_FLOOR, 6 * 3600));
+	g_autofree gchar *which = axis_tv_int_text(item);
+	const gchar *params[4];
 
-	*changed = FALSE;
-	if (!profile_decided(report))
-		return TRUE;
 	params[0] = id;
-	if (!axis_db_pool_exec(self->pool, "SELECT quality_profile_id FROM series WHERE id = $1::bigint", 1, params, &row,
-	        error))
-		return FALSE;
-	*changed = axis_db_result_get_n_rows(row) > 0 && axis_db_result_get_int64(row, 0, 0, &now) &&
-		now != report->profile_id;
-	return TRUE;
+	params[1] = floor;
+	params[2] = axis_tv_scope_name(scope);
+	params[3] = which;
+	return axis_db_conn_exec(conn, "UPDATE series_episode SET next_search_at = NULL, search_floor_s = $2::integer"
+		" WHERE series_id = $1::bigint AND gone_at IS NULL AND monitored AND CASE $3 WHEN 'season' THEN"
+		" season_number = $4::bigint WHEN 'episode' THEN id = $4::bigint ELSE true END", 4, params, NULL, error);
 }
 
+/* Whether this search's job may search again (*@may): only once, whatever
+ * attempt of it this is.  Its payload says when it did ("searched_again"),
+ * which is marked here; a change of profile reads it
+ * (searches_in_flight() in axis-tv.c).  A search run outside a job finds no
+ * job, and may. */
 static gboolean
-queue_narrower(
-	AxisTv       *self,
+mark_again(
+	AxisDbConn   *conn,
 	gint64        series_id,
 	AxisTvScope   scope,
 	gint64        item,
 	const gchar  *cause,
-	const gchar  *user,
+	gboolean     *may,
 	GError      **error
 ){
-	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *key = g_strcmp0(cause, "list") == 0 ? axis_tv_manual_key(series_id, scope, item) :
+		axis_tv_search_key(series_id, scope, item);
+	const gchar *params[2];
+	gint64 id = 0;
+
+	*may = FALSE;
+	params[0] = AXIS_TV_SEARCH_KIND;
+	params[1] = key;
+	if (!axis_db_conn_exec(conn, "SELECT id, payload->>'searched_again' IS NOT NULL FROM job WHERE dedupe_key = $2"
+	        " AND state IN ('queued', 'running') AND kind = $1 AND state = 'running' FOR UPDATE", 2, params, &row,
+	        error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) == 0 || !axis_db_result_get_int64(row, 0, 0, &id)) {
+		*may = TRUE;
+		return TRUE;
+	}
+	if (g_strcmp0(axis_db_result_get_text(row, 0, 1), "t") == 0)
+		return TRUE;
+	{
+		g_autofree gchar *job = axis_tv_int_text(id);
+		const gchar *mark[1];
+
+		mark[0] = job;
+		if (!axis_db_conn_exec(conn, "UPDATE job SET payload = payload || '{\"searched_again\": true}'::jsonb"
+		        " WHERE id = $1::bigint", 1, mark, NULL, error))
+			return FALSE;
+	}
+	*may = TRUE;
+	return TRUE;
+}
+
+/*
+ * What follows a search, in one transaction that holds the series' row
+ * (FOR SHARE): a change of profile, which locks it for update, is saved
+ * wholly before this or wholly after.  Before: this sees the new profile.
+ * After: the change sees the narrower searches queued here, and withdraws
+ * them (axis_tv_withdraw_searches()), or keeps a person's.
+ *
+ * When the series has another profile than the one that judged what the
+ * search found (it was changed while the search ran), the search's episodes
+ * are set back, and the search searches again at once with the new one
+ * (*@again) in place of its narrower searches, if @may_again and its job has
+ * not searched again already.  Otherwise its narrower searches follow, as
+ * after any search that took no whole season.
+ */
+static gboolean
+after_search(
+	AxisTv                         *self,
+	gint64                          series_id,
+	AxisTvScope                     scope,
+	gint64                          item,
+	const gchar                    *cause,
+	const gchar                    *user,
+	const AxisAcquireSearchReport  *report,
+	gboolean                        may_again,
+	gboolean                       *again,
+	GError                        **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id = axis_tv_int_text(series_id);
+	gboolean narrower = falls_back(scope, report);
+	gboolean decided = profile_decided(report);
+	const gchar *params[1];
+	AxisDbConn *conn;
+	gint64 now = 0;
 	guint queued = 0;
+	gboolean stale;
 	gboolean ok;
 
+	*again = FALSE;
+	if (!narrower && !decided)
+		return TRUE;
+	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
 		return FALSE;
-	ok = axis_tv_queue_narrower(self, conn, series_id, scope, item, cause, user, &queued, error);
+	params[0] = id;
+	ok = axis_db_conn_begin(conn, error) && axis_db_conn_exec(conn, "SELECT quality_profile_id FROM series"
+		" WHERE id = $1::bigint FOR SHARE", 1, params, &row, error);
+	stale = ok && decided && axis_db_result_get_n_rows(row) > 0 && axis_db_result_get_int64(row, 0, 0, &now) &&
+		now != report->profile_id;
+	if (stale) {
+		ok = set_back(self, conn, series_id, scope, item, error);
+		if (ok && may_again)
+			ok = mark_again(conn, series_id, scope, item, cause, again, error);
+	}
+	if (ok && narrower && !*again)
+		ok = axis_tv_queue_narrower(self, conn, series_id, scope, item, cause, user, &queued, error);
+	ok = ok && axis_db_conn_commit(conn, error);
+	axis_db_conn_rollback(conn, NULL);
 	axis_db_pool_release(self->pool, conn);
+	if (!ok)
+		*again = FALSE;
 	return ok;
 }
 
@@ -2193,18 +2283,16 @@ axis_tv_run_search(
 	/*
 	 * The series' profile changed while this search ran (it read the old one
 	 * when it began), and what it found was judged by the old one: it searches
-	 * again at once, once, with the new one, as the change itself would have
-	 * had it searched (the change queued nothing for what this search holds,
-	 * and its key is this job's until it ends).  Looked at before the
-	 * narrower searches, and again after them, for a change made while they
-	 * were queued: one made after that last look leaves the episodes to the
-	 * scheduler, due at once.
+	 * again at once with the new one, as the change itself would have had it
+	 * searched (the change queued nothing for what this search holds, and
+	 * its key is this job's until it ends).  Once only, so that it cannot
+	 * loop: after a second change, made while it searches again, its narrower
+	 * searches follow with the newest profile, and its episodes are due at
+	 * once.  A change saved after the last look (after_search()) finds the
+	 * narrower searches queued: it withdraws Axis's own, which leaves the
+	 * episodes to the scheduler, due at once, and keeps a person's.
 	 */
-	if (!profile_changed(self, series_id, &report, &again, error))
-		return FALSE;
-	if (!again && falls_back(scope, &report) &&
-	    (!queue_narrower(self, series_id, scope, item, cause, user, error) ||
-	     !profile_changed(self, series_id, &report, &again, error)))
+	if (!after_search(self, series_id, scope, item, cause, user, &report, TRUE, &again, error))
 		return FALSE;
 	if (!again)
 		return TRUE;
@@ -2218,7 +2306,7 @@ axis_tv_run_search(
 		return FALSE;
 	if (report_out != NULL)
 		*report_out = report;
-	return !falls_back(scope, &report) || queue_narrower(self, series_id, scope, item, cause, user, error);
+	return after_search(self, series_id, scope, item, cause, user, &report, FALSE, &again, error);
 }
 
 /* ── Another profile, tried on what a search found ──────────────── */

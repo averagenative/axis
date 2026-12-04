@@ -101,8 +101,8 @@ compare_planned(
 	return x->item < y->item ? -1 : x->item > y->item;
 }
 
-static gboolean
-series_searchable(const AxisTvSeries *s)
+gboolean
+axis_tv_series_searchable(const AxisTvSeries *s)
 {
 	return s->root_id > 0 && axis_volume_state_is_usable(s->volume_state) && s->profile_usable;
 }
@@ -313,7 +313,7 @@ axis_tv_plan_series(
 	axis_tv_get_rules(self, &rules);
 	if (!read_one(conn, series_id, &series, &episodes, error))
 		return FALSE;
-	if (series == NULL || !series_searchable(series))
+	if (series == NULL || !axis_tv_series_searchable(series))
 		return TRUE;
 	plan_one_series(series, episodes, &rules, FALSE, threshold, -1, leave_out, axis_tv_cause_is_person(cause), planned);
 	for (i = 0; i < planned->len; i++) {
@@ -390,7 +390,9 @@ axis_tv_withdraw_searches(
 	GError     **error
 ){
 	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(AxisDbResult) running = NULL;
 	g_autoptr(GPtrArray) again = g_ptr_array_new_with_free_func((GDestroyNotify)again_free);
+	g_autoptr(GHashTable) runs = g_hash_table_new(g_str_hash, g_str_equal);
 	g_autofree gchar *prefix = g_strdup_printf(AXIS_TV_SEARCH_KEY_PREFIX "%" G_GINT64_FORMAT ":", series_id);
 	const gchar *params[2];
 	guint i;
@@ -399,6 +401,13 @@ axis_tv_withdraw_searches(
 	*asked_again = 0;
 	params[0] = prefix;
 	params[1] = AXIS_TV_SEARCH_KIND;
+	/* The searches of the series that are running, by key. */
+	if (!axis_db_conn_exec(conn, "SELECT dedupe_key FROM job WHERE dedupe_key IS NOT NULL AND state IN ('queued',"
+	        " 'running') AND starts_with(dedupe_key, $1) AND kind = $2 AND state = 'running'", 2, params, &running,
+	        error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(running); i++)
+		g_hash_table_add(runs, (gpointer)axis_db_result_get_text(running, i, 0));
 	/* The queued searches of the series (the partial index over the live keys
 	 * holds them), a manual search's list never among them: locked, so that no
 	 * worker claims one between this reading and its withdrawal (a claim
@@ -426,13 +435,25 @@ axis_tv_withdraw_searches(
 		 * the new profile, as the person asked, and it passes a held series'
 		 * hold as theirs did. */
 		if (axis_tv_cause_is_person(cause)) {
+			g_autofree gchar *broader = NULL;
+			gint64 from_item = 0;
 			Again *a;
 
 			if (from == NULL || !axis_tv_scope_from_name(from, &scope))
 				continue;
+			from_item = scope == AXIS_TV_SCOPE_SERIES || item == NULL ? 0 : g_ascii_strtoll(item, NULL, 10);
+			/* That search is still running (it queued these after its last
+			 * look at the profile, axis_tv_run_search()): it cannot be asked
+			 * for again until it ends, and it does not search again, so these
+			 * stay and run with the new profile.  Withdrawn, the person's
+			 * search would be lost on a held series, which nothing else
+			 * searches. */
+			broader = axis_tv_search_key(series_id, scope, from_item);
+			if (g_hash_table_contains(runs, broader))
+				continue;
 			a = g_new0(Again, 1);
 			a->scope = scope;
-			a->item = scope == AXIS_TV_SCOPE_SERIES || item == NULL ? 0 : g_ascii_strtoll(item, NULL, 10);
+			a->item = from_item;
 			a->cause = g_strdup(cause);
 			a->user = g_strdup(axis_db_result_get_text(rows, i, 2));
 			g_ptr_array_add(again, a);
@@ -616,7 +637,7 @@ schedule_page(
 	for (i = 0; i < series->len; i++) {
 		const AxisTvSeries *s = g_ptr_array_index(series, i);
 
-		if (!series_searchable(s))
+		if (!axis_tv_series_searchable(s))
 			continue;
 		for (k = 0; k < episodes->len; k++) {
 			const AxisTvEpisode *e = g_ptr_array_index(episodes, k);

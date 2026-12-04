@@ -749,6 +749,13 @@ axis_tv_acquire_info(void);
 
 /* ── Planning searches (axis-tv-follow.c) ───────────────────────── */
 
+/* Whether Axis can search for the series now: it has a destination root on
+ * a volume that is online, and a quality profile that can be used.  The
+ * scheduler passes over one that cannot be searched, and plans it again
+ * once it can be. */
+gboolean
+axis_tv_series_searchable(const AxisTvSeries *s);
+
 /* What the scheduler would queue for every wanted aired episode of the
  * series now, at most @limit searches: a season when several of it are
  * wanted (tv.pack_threshold), else each episode; the whole series first
@@ -781,7 +788,9 @@ axis_tv_plan_series(
  * Axis's own (added, scheduled, retry, profile) and every narrower search
  * that a person's search queued when it took no pack
  * (axis_tv_store_enqueue_narrower()), in whose place that person's search is
- * queued again, with their cause and name.  A person's own search (Search
+ * queued again, with their cause and name; but while that person's search
+ * is still running (it queued them after its last look at the profile), they
+ * stay queued and run with the new profile.  A person's own search (Search
  * now, a manual search's list) stays queued, and runs with the profile the
  * series has when it runs.  A running search is left to end (what it does
  * then: axis_tv_run_search()).

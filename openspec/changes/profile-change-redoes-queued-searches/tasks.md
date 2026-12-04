@@ -24,3 +24,14 @@
 ## 4. Docs
 
 - [x] 4.1 `docs/07-add-a-series.md`: what a change of profile does to queued and running searches; the Verified note.
+
+## 5. After the review
+
+- [x] 5.1 A search that searches again sets its episodes back first (next search due, the base floor), so the old profile's verdict earns no wait (`/tv/profile-change/again-once`).
+- [x] 5.2 The last look at the profile and the narrower searches in one transaction that holds the series' row (`FOR SHARE`), so a change sees the narrower searches or the search sees the change; `openspec/project.md` says what window remains.
+- [x] 5.3 A person's narrower search stays queued while that person's search is running (`/tv/profile-change/held-running`).
+- [x] 5.4 A series that cannot be searched at the change: its searches withdrawn, none of Axis's own queued, the history and the notice (`profile_later`) say why and when Axis searches (`/tv/profile-change/offline`, `/web/tv/attention`).
+- [x] 5.5 The notices on a held series say that the hold is why Axis queued none of its own searches, and what was searched again (`/web/tv/attention`).
+- [x] 5.6 A search searches again once for each job (its payload's `searched_again`); a second change's history and notice (`profile_again`) say that it does not search a third time, and its episodes are set back (`/tv/profile-change/again-once`, `/web/tv/attention`).
+- [x] 5.7 The fake Prowlarr holds a search's answer until the test lets it go, in place of a five-second delay (`/tv/profile-change/running`).
+- [x] 5.8 Seen failing with each of 5.1, 5.3, 5.4 and 5.6 switched off.

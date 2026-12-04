@@ -1675,21 +1675,32 @@ axis_tv_edit(
  * @profile_changed: the quality profile changed
  * @searches: the searches that queued (with a new profile), a person's
  *   search asked for again among them
+ * @asked_again: of @searches, a person's searches asked for again in place
+ *   of the narrower ones they had queued (axis_tv_withdraw_searches())
  * @withdrawn: the searches queued with the old profile that were withdrawn
  *   (axis_tv_withdraw_searches())
  * @waiting: the series' searches that were queued before and still are, a
  *   person's own: they run with the new profile
  * @running: the series' searches that were running, begun with the old
  *   profile (axis_tv_run_search() says what each does when it ends)
+ * @running_again: of @running, those searching again already after an
+ *   earlier change of profile: they do not search a third time
+ * @cannot_search: the series cannot be searched now (its destination is
+ *   offline or gone, or its profile cannot be used), so Axis queued none of
+ *   its own searches; the scheduler searches it once it can be.  Not set for
+ *   a held series, whose hold is why.
  */
 typedef struct
 {
 	gboolean changed;
 	gboolean profile_changed;
 	guint    searches;
+	guint    asked_again;
 	guint    withdrawn;
 	guint    waiting;
 	guint    running;
+	guint    running_again;
+	gboolean cannot_search;
 } AxisTvEdited;
 
 /**
@@ -1706,10 +1717,13 @@ typedef struct
  * person's own (axis_tv_withdraw_searches()), so that a season whose
  * episodes the old profile left to be searched one by one is searched
  * whole again.  An episode in the library at or above the new cutoff is
- * not; one below it is an upgrade by the usual rules.  A change of
- * destination alone searches for nothing.  All in one transaction with the
- * change and its history, which says what is queued, what was queued or
- * running already, or why nothing is.
+ * not; one below it is an upgrade by the usual rules.  A series that cannot
+ * be searched now (its destination offline) has its searches withdrawn all
+ * the same, and none of Axis's own queued: the scheduler searches it once
+ * it can be, its episodes due at once.  A change of destination alone
+ * searches for nothing.  All in one transaction with the change and its
+ * history, which says what is queued, what was queued or running already,
+ * or why nothing is.
  */
 gboolean
 axis_tv_edit_full(
@@ -2591,9 +2605,13 @@ axis_tv_request_search(
  * season or series search that took nothing queues the narrower ones.  When
  * the series' quality profile was changed while it ran and what it found was
  * the old profile's to judge (it accepted none, or waits, or every one it
- * accepted is blocklisted), it searches once more at once with the new one,
- * before or in place of the narrower searches: with the cause "profile", or
- * a person's own cause and name.  @report is the last search's. */
+ * accepted is blocklisted), its episodes are set back as the change sets
+ * them, and it searches once more at once with the new one, in place of the
+ * narrower searches: with the cause "profile", or a person's own cause and
+ * name.  It does that once for each job (the job's payload marks it,
+ * "searched_again"); after a second change, the narrower searches follow.
+ * The last look at the profile and the narrower searches are one
+ * transaction that holds the series' row.  @report is the last search's. */
 gboolean
 axis_tv_run_search(
 	AxisTv                   *self,

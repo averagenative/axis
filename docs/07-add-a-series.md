@@ -195,12 +195,24 @@ change the profile this way:
   your name.
 - A search that is already running finishes with the old profile. If the
   old profile accepted nothing that it found, it searches again at once with
-  the new profile.
+  the new profile. A search does this only once: if you change the profile
+  again while it searches again, it does not search a third time, and the
+  series' history says so.
+
+If you migrated the series from Sonarr and Axis does not search for it yet,
+Axis queues none of its own searches when you change the profile. Only the
+searches that you or another administrator asked for are kept or queued
+again, and they run with the new profile.
+
+If the series' destination is offline when you change the profile, Axis
+withdraws the searches that it queued and queues none, because they would
+fail. The next automatic search after the destination is back online
+searches for the series' wanted episodes with the new profile.
 
 The notice after **Save** names the new profile and says whether Axis
-queued searches, or found searches for the series already queued or
-running. The series' history counts the searches that Axis queued,
-withdrew, or found waiting.
+queued searches, found searches for the series already queued or running,
+or queued none and why. The series' history counts the searches that Axis
+queued, withdrew, or found waiting.
 
 Each season, in the **Episodes by season** card, lists its episodes with
 **Episode**, **Title**, **Air date**, **State** and **Quality**. The states
@@ -1082,9 +1094,10 @@ happened to every series.
 - What needs attention, the **What you can do** box, **Search anyway** and
   the search after a new quality profile are checked by the tests with a
   made-up series; they have not been seen in a browser yet. That a new
-  quality profile withdraws the searches the old one queued, and that a
-  running search searches again with it, have run in the tests only, with a
-  test double for the indexer.
+  quality profile withdraws the searches the old one queued, that a
+  running search searches again with it, and what happens on a held series
+  or with the destination offline, have run in the tests only, with a test
+  double for the indexer.
 - **Grab it anyway** for a missing episode beside a file that Axis does not
   replace by itself, and its import, have run in the tests only, with a
   made-up series and test doubles for the indexer and the download client.

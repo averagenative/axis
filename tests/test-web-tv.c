@@ -1536,6 +1536,142 @@ test_attention(Fixture *fx, gconstpointer data)
 			assert_lacks(reply.body, "Nothing of the series is wanted");
 			axis_test_reply_clear(&reply);
 		}
+
+		/* The series migrated and held: what is queued is root's, and the
+		 * notice and the history say that the hold is why Axis queued nothing
+		 * of its own.  Then root's search of S01E01 stands for one that root's
+		 * search of season 1 queued when it took no pack: it is withdrawn,
+		 * root's search of the season is queued again, and the notice says
+		 * that only that was searched for again. */
+		{
+			g_autofree gchar *held = g_strdup_printf("UPDATE series SET search_hold = 'brought' WHERE id = %"
+				G_GINT64_FORMAT, ferry);
+			g_autofree gchar *narrower = g_strdup_printf("UPDATE job SET payload = payload || '{\"from_scope\":"
+				" \"season\", \"from_item\": 1}' WHERE kind = 'tv.search' AND state = 'queued' AND payload->>'series'"
+				" = '%" G_GINT64_FORMAT "'", ferry);
+			g_autofree gchar *waiting = g_strdup_printf("%s?done=profile_waiting", ferry_page);
+			g_autofree gchar *again = g_strdup_printf("%s?done=profile", ferry_page);
+
+			axis_test_db_exec(fx->t->db, held);
+			g_free(form);
+			form = g_strdup_printf("profile=%" G_GINT64_FORMAT "&root=%s", balanced, root);
+			reply = post_as(fx, fx->admin, ferry_page, ferry_edit, form);
+			g_assert_cmpuint(reply.status, ==, 303);
+			assert_contains(axis_test_reply_header(&reply, "Location"), "done=profile_waiting");
+			axis_test_reply_clear(&reply);
+			g_free(n);
+			n = q(fx, "SELECT text FROM series_event WHERE series_id = %" G_GINT64_FORMAT " AND kind = 'changed'"
+				" ORDER BY id DESC LIMIT 1", ferry);
+			g_assert_cmpstr(n, ==, "Changed by root: the quality profile to Balanced. The series was migrated and is "
+				"held, so Axis queues no search of its own. 1 search for it was queued already, and runs with it.");
+			reply = get_as(fx, fx->admin, waiting);
+			assert_contains(reply.body, "The quality profile is Balanced now. The series was migrated and is held, so "
+				"Axis queued no search of its own. Searches that someone asked for were queued or running already.");
+			assert_lacks(reply.body, "No new search was queued");
+			axis_test_reply_clear(&reply);
+
+			axis_test_db_exec(fx->t->db, narrower);
+			g_free(form);
+			form = g_strdup_printf("profile=%" G_GINT64_FORMAT "&root=%s", saver, root);
+			reply = post_as(fx, fx->admin, ferry_page, ferry_edit, form);
+			g_assert_cmpuint(reply.status, ==, 303);
+			assert_contains(axis_test_reply_header(&reply, "Location"), "done=profile");
+			assert_lacks(axis_test_reply_header(&reply, "Location"), "done=profile_");
+			axis_test_reply_clear(&reply);
+			g_free(n);
+			n = q(fx, "SELECT string_agg(substr(dedupe_key, strpos(dedupe_key, ':s') + 1) || '|' || (payload->>'cause')"
+				" || '|' || (payload->>'user'), ',') FROM job WHERE kind = 'tv.search' AND state = 'queued'"
+				" AND payload->>'series' = '%" G_GINT64_FORMAT "'", ferry);
+			g_assert_cmpstr(n, ==, "season:1|manual|root");
+			g_free(n);
+			n = q(fx, "SELECT text FROM series_event WHERE series_id = %" G_GINT64_FORMAT " AND kind = 'changed'"
+				" ORDER BY id DESC LIMIT 1", ferry);
+			g_assert_cmpstr(n, ==, "Changed by root: the quality profile to Space saver. The series was migrated and is "
+				"held, so Axis queues no search of its own. 1 search that someone asked for is queued again with it. "
+				"The 1 search queued with the old one was withdrawn.");
+			reply = get_as(fx, fx->admin, again);
+			assert_contains(reply.body, "The quality profile is Space saver now. The series was migrated and is held, so "
+				"Axis queued no search of its own. Each search of a season or of the whole series that someone asked "
+				"for, and that had queued its episodes one by one, is queued again with the new profile.");
+			assert_lacks(reply.body, "Every wanted episode is searched for again");
+			axis_test_reply_clear(&reply);
+		}
+
+		/* Not held, and a search of S01E01 is searching again already after
+		 * an earlier change (its job, put there by hand): the history and the
+		 * notice say that it does not search a third time.  Then the
+		 * destination is offline: nothing of Axis's own is queued, and the
+		 * notice and the history say why, and when Axis searches. */
+		{
+			gint64 departure = episode_id(fx, ferry, 1, 1);
+			g_autofree gchar *free_it = g_strdup_printf("UPDATE series SET search_hold = NULL WHERE id = %" G_GINT64_FORMAT
+				"; DELETE FROM job WHERE kind = 'tv.search' AND payload->>'series' = '%" G_GINT64_FORMAT "'", ferry,
+				ferry);
+			g_autofree gchar *running = g_strdup_printf("INSERT INTO job (kind, queue, state, max_attempts, attempts,"
+				" dedupe_key, lease_token, lease_expires_at, started_at, payload) VALUES ('tv.search', 'searches',"
+				" 'running', 2, 1, 'tv.search:%" G_GINT64_FORMAT ":episode:%" G_GINT64_FORMAT "', gen_random_uuid(),"
+				" now() + interval '5 minutes', now(), jsonb_build_object('series', %" G_GINT64_FORMAT ", 'scope',"
+				" 'episode', 'item', %" G_GINT64_FORMAT ", 'cause', 'added', 'searched_again', true))", ferry, departure,
+				ferry, departure);
+			g_autofree gchar *again = g_strdup_printf("%s?done=profile_again", ferry_page);
+			g_autofree gchar *later = g_strdup_printf("%s?done=profile_later", ferry_page);
+			g_autofree gchar *root_name = q(fx, "SELECT lr.name FROM series s JOIN library_root lr ON lr.id = s.root_id"
+				" WHERE s.id = %" G_GINT64_FORMAT, ferry);
+			g_autofree gchar *expected = NULL;
+
+			axis_test_db_exec(fx->t->db, free_it);
+			axis_test_db_exec(fx->t->db, running);
+			g_free(form);
+			form = g_strdup_printf("profile=%" G_GINT64_FORMAT "&root=%s", balanced, root);
+			reply = post_as(fx, fx->admin, ferry_page, ferry_edit, form);
+			g_assert_cmpuint(reply.status, ==, 303);
+			assert_contains(axis_test_reply_header(&reply, "Location"), "done=profile_again");
+			axis_test_reply_clear(&reply);
+			g_free(n);
+			n = q(fx, "SELECT text FROM series_event WHERE series_id = %" G_GINT64_FORMAT " AND kind = 'changed'"
+				" ORDER BY id DESC LIMIT 1", ferry);
+			g_assert_cmpstr(n, ==, "Changed by root: the quality profile to Balanced. No new search is queued. 1 search "
+				"for it is searching again already, after an earlier change of profile; it does not search a third "
+				"time.");
+			reply = get_as(fx, fx->admin, again);
+			assert_contains(reply.body, "The quality profile is Balanced now. No new search was queued: searches for the "
+				"series were queued or running already. A queued one searches with the new profile. A running one "
+				"searches again with it if the old profile accepts nothing it found, unless it is searching again "
+				"already after an earlier change: a search does that only once.");
+			axis_test_reply_clear(&reply);
+
+			axis_test_db_exec(fx->t->db, free_it);
+			axis_test_log_allow(G_LOG_LEVEL_WARNING, "*is offline*");
+			axis_test_library_unplug(fx->t, fx->disk, "disk1");
+			g_assert_true(axis_storage_check_volume(fx->t->storage, fx->volume_id, NULL, &error));
+			g_assert_no_error(error);
+			g_free(form);
+			form = g_strdup_printf("profile=%" G_GINT64_FORMAT "&root=%s", saver, root);
+			reply = post_as(fx, fx->admin, ferry_page, ferry_edit, form);
+			g_assert_cmpuint(reply.status, ==, 303);
+			assert_contains(axis_test_reply_header(&reply, "Location"), "done=profile_later");
+			axis_test_reply_clear(&reply);
+			g_assert_cmpint(qi(fx, "SELECT count(*) FROM job WHERE kind = 'tv.search' AND payload->>'series' = '%"
+				G_GINT64_FORMAT "'", ferry), ==, 0);
+			g_free(n);
+			n = q(fx, "SELECT text FROM series_event WHERE series_id = %" G_GINT64_FORMAT " AND kind = 'changed'"
+				" ORDER BY id DESC LIMIT 1", ferry);
+			expected = g_strdup_printf("Changed by root: the quality profile to Space saver. Its destination, %s, is on "
+				"Disk one, which is not online, so Axis queues no search of its own now: it searches for the series' "
+				"wanted episodes once the destination is back.", root_name);
+			g_assert_cmpstr(n, ==, expected);
+			reply = get_as(fx, fx->admin, later);
+			g_free(expected);
+			expected = g_strdup_printf("The quality profile is Space saver now. The series' destination, %s, is on "
+				"Disk one, which is not online, so Axis queued no search of its own: it searches for the series' "
+				"wanted episodes once the destination is back.", root_name);
+			assert_contains(reply.body, expected);
+			assert_lacks(reply.body, "Nothing of the series is wanted");
+			axis_test_reply_clear(&reply);
+			axis_test_library_plug(fx->t, fx->disk, "disk1");
+			g_assert_true(axis_storage_check_volume(fx->t->storage, fx->volume_id, NULL, &error));
+			g_assert_no_error(error);
+		}
 	}
 }
 

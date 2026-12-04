@@ -2399,6 +2399,26 @@ asked(gpointer data)
 	return axis_test_prowlarr_n_searches(a->fx->prowlarr) > a->before;
 }
 
+/* The indexer is waited for longer than by default, and answers the
+ * searches after the next one only when the test lets them go
+ * (axis_test_prowlarr_set_answered()): a change is made while a search
+ * waits for its answer.  The count of searches so far. */
+static guint
+hold_searches(Fixture *fx)
+{
+	AxisIndexerTuning tuning;
+	guint before = axis_test_prowlarr_n_searches(fx->prowlarr);
+
+	memset(&tuning, 0, sizeof(tuning));
+	tuning.request_timeout_ms = 30000;
+	tuning.wait_ms = 30000;
+	axis_indexers_set_tuning(fx->indexers, &tuning);
+	axis_test_prowlarr_set_answered(fx->prowlarr, (gint)before);
+	/* The next search asks the indexer: what the layer kept is forgotten. */
+	axis_test_db_exec(fx->t->db, "UPDATE indexer_search SET expires_at = now() - interval '1 second'");
+	return before;
+}
+
 /*
  * Spec: the same requirement, scenario A search running.  The season's
  * search runs (its job holds it) with 4K when the profile becomes Balanced:
@@ -2415,28 +2435,20 @@ test_profile_change_running(Fixture *fx, gconstpointer data)
 	g_autofree gchar *text = NULL;
 	g_autofree gchar *balanced = profile_name(fx, "balanced");
 	gint64 series = add_series(fx);
-	AxisIndexerTuning tuning;
 	AxisTvEdited edited;
 	gboolean created = FALSE;
 	Asked a;
 
 	replan_setup(fx, series);
-	/* The indexer is slow to answer, and waited for: the change is made while
-	 * it waits. */
-	memset(&tuning, 0, sizeof(tuning));
-	tuning.request_timeout_ms = 30000;
-	tuning.wait_ms = 30000;
-	axis_indexers_set_tuning(fx->indexers, &tuning);
-	axis_test_prowlarr_set_search_delay(fx->prowlarr, 5000);
+	/* The change is made while the search waits for the indexer. */
 	a.fx = fx;
-	a.before = axis_test_prowlarr_n_searches(fx->prowlarr);
+	a.before = hold_searches(fx);
 	start_queue(fx);
 	g_assert_true(axis_tv_request_search(fx->tv, series, AXIS_TV_SCOPE_SEASON, 1, "added", "root", &created, &error));
 	g_assert_no_error(error);
 	g_assert_true(created);
 	g_assert_true(axis_test_pump_until(asked, &a, AXIS_TEST_WAIT_MS));
 	assert_qf(fx, "running", "SELECT state FROM job WHERE kind = 'tv.search'");
-	axis_test_prowlarr_set_search_delay(fx->prowlarr, 0);
 
 	edited = edit_profile(fx, series, "balanced");
 	g_assert_cmpuint(edited.searches, ==, 0);
@@ -2449,6 +2461,7 @@ test_profile_change_running(Fixture *fx, gconstpointer data)
 		"it found.", balanced);
 	g_assert_cmpstr(text, ==, expected);
 
+	axis_test_prowlarr_set_answered(fx->prowlarr, -1);
 	g_assert_true(axis_test_wait_query(fx->t->db, "SELECT state FROM job WHERE kind = 'tv.search'", "succeeded",
 		20000));
 	stop_queue(fx);
@@ -2456,7 +2469,245 @@ test_profile_change_running(Fixture *fx, gconstpointer data)
 		" || outcome, ',' ORDER BY id) FROM series_search");
 	assert_qf(fx, REPLAN_PACK "|S01|season", "SELECT release_name || '|' || holds || '|' || scope FROM series_grab");
 	assert_qf(fx, "1", "SELECT count(*) FROM job WHERE kind = 'tv.search'");
+	/* Its job says that it searched again: it does not search a third time. */
+	assert_qf(fx, "true", "SELECT payload->>'searched_again' FROM job WHERE kind = 'tv.search'");
 	g_assert_cmpuint(n_adds(fx), ==, 1);
+}
+
+#define REPLAN_EPISODE "Harbour.Lights.S01E01.1080p.HDTV.x264-REPLANNED"
+
+/* The search floor of an episode, and how long after its last search the
+ * next one is due ("NULL" when it is due at once). */
+static gchar *
+pace_of(
+	Fixture *fx,
+	gint64   episode
+){
+	return q(fx, "SELECT search_floor_s || '|' || coalesce(extract(epoch FROM next_search_at - last_search_at)::bigint"
+		"::text, 'NULL') FROM series_episode WHERE id = %" G_GINT64_FORMAT, episode);
+}
+
+/*
+ * A search that searches again with a new profile, and both profiles refuse
+ * what it found: the first profile's verdict, given after the change, earns
+ * no wait, so the episode waits one floor and the floor is doubled once, as
+ * after the change's own search.  Then a second change while it searches
+ * again: it does not search a third time, the history of that change says
+ * so, and the episode is due at once, for the scheduler to search with the
+ * newest profile.
+ *
+ * S01E01 is the only wanted episode; the indexer answers with an HDTV
+ * 1080p release of it, which 4K and Small 1080p refuse and Balanced takes.
+ */
+static void
+test_profile_change_again_once(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { REPLAN_EPISODE, 2000000000 } };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *pace = NULL;
+	g_autofree gchar *queued = NULL;
+	g_autofree gchar *e101 = NULL;
+	g_autofree gchar *balanced = profile_name(fx, "balanced");
+	gint64 series = add_series(fx);
+	gint64 s01e01 = episode_id(fx, series, 1, 1);
+	AxisTvScheduleReport scheduled;
+	AxisTvEdited edited;
+	gboolean created = FALSE;
+	Asked a;
+
+	exec(fx, "UPDATE series_episode SET monitored = (id = %" G_GINT64_FORMAT ") WHERE series_id = %" G_GINT64_FORMAT,
+		s01e01, series);
+	exec(fx, "UPDATE series SET quality_profile_id = (SELECT id FROM quality_profile WHERE slug = 'uhd') WHERE id = %"
+		G_GINT64_FORMAT, series);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+
+	/* 4K, then Small 1080p while it searches: it searches again, refused
+	 * again, and paced once from the base floor of six hours. */
+	a.fx = fx;
+	a.before = hold_searches(fx);
+	start_queue(fx);
+	g_assert_true(axis_tv_request_search(fx->tv, series, AXIS_TV_SCOPE_EPISODE, s01e01, "added", "root", &created,
+		&error));
+	g_assert_no_error(error);
+	g_assert_true(created);
+	g_assert_true(axis_test_pump_until(asked, &a, AXIS_TEST_WAIT_MS));
+	edited = edit_profile(fx, series, "space_saver");
+	g_assert_cmpuint(edited.running, ==, 1);
+	g_assert_cmpuint(edited.running_again, ==, 0);
+	axis_test_prowlarr_set_answered(fx->prowlarr, -1);
+	g_assert_true(axis_test_wait_query(fx->t->db, "SELECT state FROM job WHERE kind = 'tv.search'", "succeeded",
+		20000));
+	assert_qf(fx, "episode|added|none_acceptable,episode|profile|none_acceptable", "SELECT string_agg(scope || '|' ||"
+		" cause || '|' || outcome, ',' ORDER BY id) FROM series_search");
+	pace = pace_of(fx, s01e01);
+	g_assert_cmpstr(pace, ==, "43200|21600");
+
+	/* A job that searched again already (its payload says so, as the job
+	 * above now does, or as after a first attempt that did), with Small
+	 * 1080p, and Balanced while it searches.  (A search again is answered
+	 * from the indexer layer's store of the first one's answer, so it is not
+	 * held at the indexer: this job stands for one searching again.) */
+	exec(fx, "DELETE FROM job WHERE kind = 'tv.search'");
+	a.before = hold_searches(fx);
+	exec(fx, "INSERT INTO job (kind, queue, payload, priority, max_attempts, dedupe_key) VALUES ('tv.search', 'searches',"
+		" jsonb_build_object('series', %" G_GINT64_FORMAT ", 'scope', 'episode', 'item', %" G_GINT64_FORMAT ", 'cause',"
+		" 'added', 'user', 'root', 'searched_again', true), 10, 2, 'tv.search:%" G_GINT64_FORMAT ":episode:%"
+		G_GINT64_FORMAT "')", series, s01e01, series, s01e01);
+	g_assert_true(axis_test_pump_until(asked, &a, AXIS_TEST_WAIT_MS));
+	edited = edit_profile(fx, series, "balanced");
+	g_assert_cmpuint(edited.searches, ==, 0);
+	g_assert_cmpuint(edited.running, ==, 1);
+	g_assert_cmpuint(edited.running_again, ==, 1);
+	text = changed_text(fx, series);
+	expected = g_strdup_printf("Changed by root: the quality profile to %s. No new search is queued. 1 search for it "
+		"is searching again already, after an earlier change of profile; it does not search a third time.", balanced);
+	g_assert_cmpstr(text, ==, expected);
+	axis_test_prowlarr_set_answered(fx->prowlarr, -1);
+	g_assert_true(axis_test_wait_query(fx->t->db, "SELECT state FROM job WHERE kind = 'tv.search'", "succeeded",
+		20000));
+	stop_queue(fx);
+	/* It did not search again with Balanced; Small 1080p's verdict, given
+	 * after the change, earns no wait: due at once, at the base floor. */
+	assert_qf(fx, "episode|added|none_acceptable,episode|profile|none_acceptable,episode|added|none_acceptable",
+		"SELECT string_agg(scope || '|' || cause || '|' || outcome, ',' ORDER BY id) FROM series_search");
+	g_free(pace);
+	pace = pace_of(fx, s01e01);
+	g_assert_cmpstr(pace, ==, "21600|NULL");
+	g_assert_true(axis_tv_run_schedule(fx->tv, &scheduled, &error));
+	g_assert_no_error(error);
+	queued = queued_searches(fx, series);
+	e101 = episode_key(fx, series, 1, 1);
+	g_assert_cmpstr(queued, ==, e101);
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+}
+
+/*
+ * Finding of a review: a held (migrated) series, and root's search of season
+ * 1 that queued its episodes one by one is still running (its job, put
+ * there by hand, as a change saved after its last look finds it).  A new
+ * profile keeps root's four episode searches: that search cannot be asked
+ * for again while it runs, and nothing else searches a held series.  Once
+ * it has ended, the next change withdraws them and asks for root's search
+ * of the season again, and the history says that the hold is why Axis
+ * queued nothing of its own.
+ */
+static void
+test_profile_change_held_running(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *queued = NULL;
+	g_autofree gchar *balanced = profile_name(fx, "balanced");
+	g_autofree gchar *uhd = profile_name(fx, "uhd");
+	gint64 series = add_series(fx);
+	AxisAcquireSearchReport report;
+	AxisTvEdited edited;
+
+	replan_setup(fx, series);
+	exec(fx, "UPDATE series SET search_hold = 'brought' WHERE id = %" G_GINT64_FORMAT, series);
+	exec(fx, "INSERT INTO job (kind, queue, state, max_attempts, attempts, dedupe_key, lease_token, lease_expires_at,"
+		" started_at, payload) VALUES ('tv.search', 'searches', 'running', 2, 1, 'tv.search:%" G_GINT64_FORMAT
+		":season:1', gen_random_uuid(), now() + interval '5 minutes', now(), '{\"cause\": \"manual\","
+		" \"user\": \"root\"}')", series);
+	report = search(fx, series, AXIS_TV_SCOPE_SEASON, 1);
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	assert_qf(fx, "4|manual|season", "SELECT count(*) || '|' || string_agg(DISTINCT payload->>'cause', ',') || '|' ||"
+		" string_agg(DISTINCT payload->>'from_scope', ',') FROM job WHERE kind = 'tv.search' AND state = 'queued'");
+
+	edited = edit_profile(fx, series, "balanced");
+	g_assert_cmpuint(edited.searches, ==, 0);
+	g_assert_cmpuint(edited.asked_again, ==, 0);
+	g_assert_cmpuint(edited.withdrawn, ==, 0);
+	g_assert_cmpuint(edited.waiting, ==, 4);
+	g_assert_cmpuint(edited.running, ==, 1);
+	g_assert_false(edited.cannot_search);
+	assert_qf(fx, "4|0", "SELECT count(*) FILTER (WHERE state = 'queued') || '|' || count(*) FILTER (WHERE state ="
+		" 'cancelled') FROM job WHERE kind = 'tv.search'");
+	text = changed_text(fx, series);
+	expected = g_strdup_printf("Changed by root: the quality profile to %s. The series was migrated and is held, so "
+		"Axis queues no search of its own. 4 searches for it were queued already, and run with it.", balanced);
+	g_assert_true(g_str_has_prefix(text, expected));
+
+	/* root's search of the season has ended. */
+	exec(fx, "DELETE FROM job WHERE state = 'running'");
+	edited = edit_profile(fx, series, "uhd");
+	g_assert_cmpuint(edited.searches, ==, 1);
+	g_assert_cmpuint(edited.asked_again, ==, 1);
+	g_assert_cmpuint(edited.withdrawn, ==, 4);
+	g_assert_cmpuint(edited.waiting, ==, 0);
+	g_assert_cmpuint(edited.running, ==, 0);
+	queued = queued_searches(fx, series);
+	g_assert_cmpstr(queued, ==, "season:1");
+	assert_qf(fx, "manual|root", "SELECT (payload->>'cause') || '|' || (payload->>'user') FROM job"
+		" WHERE kind = 'tv.search' AND state = 'queued'");
+	g_free(text);
+	text = changed_text(fx, series);
+	g_free(expected);
+	expected = g_strdup_printf("Changed by root: the quality profile to %s. The series was migrated and is held, so "
+		"Axis queues no search of its own. 1 search that someone asked for is queued again with it. The 4 searches "
+		"queued with the old one were withdrawn.", uhd);
+	g_assert_cmpstr(text, ==, expected);
+}
+
+/*
+ * Finding of a review: the series' destination is offline when its profile
+ * changes.  The four episode searches that 4K queued are withdrawn all the
+ * same (run now, each would fail and put its episode off by the floor),
+ * nothing of Axis's own is queued, and the history says why and when Axis
+ * searches, never that nothing is wanted.  Once the destination is back,
+ * the scheduler searches the season whole.
+ */
+static void
+test_profile_change_offline(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *queued = NULL;
+	g_autofree gchar *balanced = profile_name(fx, "balanced");
+	g_autofree gchar *root = q(fx, "SELECT name FROM library_root WHERE id = %" G_GINT64_FORMAT, fx->root_id);
+	gint64 series = add_series(fx);
+	AxisAcquireSearchReport report;
+	AxisTvScheduleReport scheduled;
+	AxisTvEdited edited;
+
+	replan_setup(fx, series);
+	g_assert_true(axis_tv_run_search(fx->tv, series, AXIS_TV_SCOPE_SEASON, 1, "added", "root", NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	assert_qf(fx, "4|added", "SELECT count(*) || '|' || string_agg(DISTINCT payload->>'cause', ',') FROM job"
+		" WHERE kind = 'tv.search' AND state = 'queued'");
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*is offline*");
+	axis_test_library_unplug(fx->t, fx->disk, "disk1");
+	g_assert_true(axis_storage_check_volume(fx->t->storage, fx->volume_id, NULL, &error));
+	g_assert_no_error(error);
+	edited = edit_profile(fx, series, "balanced");
+	g_assert_true(edited.cannot_search);
+	g_assert_cmpuint(edited.searches, ==, 0);
+	g_assert_cmpuint(edited.withdrawn, ==, 4);
+	g_assert_cmpuint(edited.waiting, ==, 0);
+	g_assert_cmpuint(edited.running, ==, 0);
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'tv.search' AND state = 'queued'");
+	assert_qf(fx, "4", "SELECT count(*) FROM series_episode WHERE series_id = %" G_GINT64_FORMAT " AND season_number = 1"
+		" AND next_search_at IS NULL", series);
+	text = changed_text(fx, series);
+	expected = g_strdup_printf("Changed by root: the quality profile to %s. Its destination, %s, is on Disk one, which "
+		"is not online, so Axis queues no search of its own now: it searches for the series' wanted episodes once "
+		"the destination is back. The 4 searches queued with the old one were withdrawn.", balanced, root);
+	g_assert_cmpstr(text, ==, expected);
+
+	/* Back: the scheduler searches the season whole, with Balanced. */
+	axis_test_library_plug(fx->t, fx->disk, "disk1");
+	g_assert_true(axis_storage_check_volume(fx->t->storage, fx->volume_id, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_tv_run_schedule(fx->tv, &scheduled, &error));
+	g_assert_no_error(error);
+	queued = queued_searches(fx, series);
+	g_assert_cmpstr(queued, ==, "season:1");
+	assert_qf(fx, "scheduled", "SELECT payload->>'cause' FROM job WHERE kind = 'tv.search' AND state = 'queued'");
 }
 
 /* ── A plugin's search (host->request("search", "series:ID")) ───── */
@@ -8736,6 +8987,9 @@ main(int argc, char **argv)
 	ADD("/tv/profile-change/season-again", test_profile_change_season_again);
 	ADD("/tv/profile-change/person", test_profile_change_person);
 	ADD("/tv/profile-change/running", test_profile_change_running);
+	ADD("/tv/profile-change/again-once", test_profile_change_again_once);
+	ADD("/tv/profile-change/held-running", test_profile_change_held_running);
+	ADD("/tv/profile-change/offline", test_profile_change_offline);
 	ADD("/tv/schedule/reads-what-can-be-due", test_schedule_reads_what_can_be_due);
 	ADD("/tv/prune-keeps-episode-latest", test_prune_keeps_episode_latest);
 	ADD("/tv/schedule/keeps-the-best", test_schedule_keeps_the_best);
