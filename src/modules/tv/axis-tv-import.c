@@ -69,15 +69,18 @@ typedef struct
 	 * entries it has.  It replaces nothing (@replaces_nothing), and a file of
 	 * it is placed only when every episode it holds is one of @fills that is
 	 * still monitored, not held, with no file, and with no file a scan
-	 * missed lately (@suspected: episode ids with a linked video file in the
-	 * state "suspected"); else it is left in the download, a double
-	 * episode's file that also holds an episode with a file included, so that
-	 * no episode gets a second copy (keep_beside()).  An episode of @fills
-	 * that gets no file is recorded (finished()).  @manual: a person's Grab. */
+	 * missed lately (AxisTvEpisode.file_suspected); else it is left in the
+	 * download, a double episode's file that also holds an episode with a
+	 * file included, so that no episode gets a second copy (keep_beside()).
+	 * An episode of @fills that gets no file is recorded (finished()).
+	 * @manual: a person's Grab. */
 	gboolean       fill;
 	gboolean       manual;
 	GHashTable    *fills;
-	GHashTable    *suspected;
+	/* The grab is a person's Grab this one (set_aside "hand"), by force or
+	 * not: only such a grab places a file on an episode held after a
+	 * migration (match()). */
+	gboolean       hand;
 } ImportData;
 
 static void
@@ -92,7 +95,6 @@ import_data_free(ImportData *d)
 	g_clear_pointer(&d->holds, g_hash_table_unref);
 	g_clear_pointer(&d->grabbed, g_hash_table_unref);
 	g_clear_pointer(&d->fills, g_hash_table_unref);
-	g_clear_pointer(&d->suspected, g_hash_table_unref);
 	axis_meta_title_free(d->title);
 	g_free(d);
 }
@@ -246,6 +248,7 @@ resolve(
 	gboolean replaces_nothing = FALSE;
 	gboolean manual = TRUE;
 	gboolean fill = FALSE;
+	gboolean hand = FALSE;
 	g_autofree gchar *fill_ids = NULL;
 	ImportData *d;
 	guint i;
@@ -268,7 +271,8 @@ resolve(
 		        " EXISTS (SELECT 1 FROM jsonb_array_elements(g.replaces_files) x"
 		        "  WHERE jsonb_typeof(x) = 'object' AND x ? 'keep'), g.manual,"
 		        /* A pack taken to fill a season, and the episodes it fills. */
-		        " " AXIS_TV_GRAB_IS_FILL("g") ", array_to_string(ARRAY" AXIS_TV_GRAB_FILLS("g") ", ',')"
+		        " " AXIS_TV_GRAB_IS_FILL("g") ", array_to_string(ARRAY" AXIS_TV_GRAB_FILLS("g") ", ','),"
+		        " coalesce(g.set_aside = 'hand', false)"
 		        " FROM series_grab g WHERE g.download_id = $1::bigint ORDER BY g.closed_at IS NULL DESC, g.id DESC"
 		        " LIMIT 1", 1, params, &grab, error))
 			return FALSE;
@@ -293,6 +297,7 @@ resolve(
 				axis_db_result_get_boolean(grab, 0, 12, &manual);
 				axis_db_result_get_boolean(grab, 0, 13, &fill);
 				fill_ids = row_text(grab, 0, 14);
+				axis_db_result_get_boolean(grab, 0, 15, &hand);
 			}
 		}
 	}
@@ -466,10 +471,10 @@ resolve(
 	 * same): only such grabs record any (not a grab by hand or by force). */
 	d->fill = !bound && fill;
 	d->manual = manual;
+	d->hand = hand;
 	d->replaces_nothing = !bound && (replaces_nothing || fill);
 	if (d->fill) {
 		g_auto(GStrv) each = g_strsplit(fill_ids != NULL ? fill_ids : "", ",", 0);
-		g_autoptr(AxisDbResult) missed = NULL;
 
 		d->fills = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
 		for (i = 0; each[i] != NULL; i++) {
@@ -480,23 +485,6 @@ resolve(
 			key = g_new(gint64, 1);
 			*key = g_ascii_strtoll(each[i], NULL, 10);
 			g_hash_table_add(d->fills, key);
-		}
-		/* A file a scan did not see lately, which may be seen again: its
-		 * episode is not filled, so that it does not end with two files. */
-		params[0] = series_text;
-		if (!axis_db_conn_exec(conn, "SELECT DISTINCT sfe.episode_id FROM series_file sf"
-		        " JOIN series_file_episode sfe ON sfe.file_id = sf.file_id JOIN library_file lf ON lf.id = sf.file_id"
-		        " WHERE sf.series_id = $1::bigint AND lf.state = 'suspected' AND lf.kind = 'video'", 1, params, &missed,
-		        error)) {
-			import_data_free(d);
-			return FALSE;
-		}
-		d->suspected = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
-		for (i = 0; i < axis_db_result_get_n_rows(missed); i++) {
-			gint64 *key = g_new(gint64, 1);
-
-			*key = row_int(missed, i, 0, 0);
-			g_hash_table_add(d->suspected, key);
 		}
 	}
 	d->grabbed = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
@@ -1191,9 +1179,13 @@ keep_beside(
 		if (files == NULL || files->len == 0) {
 			hole = TRUE;
 			/* A fill's: an episode it fills, as it is now. */
+			/* (A file a scan did not see lately, which may be seen again: its
+			 * episode is not filled, so that it does not end with two files;
+			 * the same fact judge() and plan_one_series() read.) */
+			/* (One held after a migration is refused before, for any grab
+			 * but Grab this one: match().) */
 			if (d->fill && stop == NULL && (d->fills == NULL || !g_hash_table_contains(d->fills, &e->id) ||
-			    !e->monitored || axis_tv_hold_stops(e->search_hold) ||
-			    (d->suspected != NULL && g_hash_table_contains(d->suspected, &e->id))))
+			    !e->monitored || e->file_suspected))
 				stop = e;
 			continue;
 		}
@@ -1219,7 +1211,7 @@ keep_beside(
 	if (stop != NULL) {
 		g_autofree gchar *code = axis_tv_episode_label(stop->season, stop->number);
 
-		if (d->suspected != NULL && g_hash_table_contains(d->suspected, &stop->id))
+		if (stop->file_suspected)
 			*reason = g_strdup_printf("it holds %s, whose file a scan of the library did not see lately and may see "
 				"again: this download was %s, and it gives no episode a second copy, so the file is not placed", code,
 				how);
@@ -1227,9 +1219,7 @@ keep_beside(
 			*reason = g_strdup_printf("it holds %s, which %s: this download was %s, and it places a file only on an "
 				"episode it was taken to fill that is still monitored, not held and without a file, so the file is not "
 				"placed", code, d->fills == NULL || !g_hash_table_contains(d->fills, &stop->id) ? "it was not taken to "
-				"fill" : !stop->monitored ?
-				"is not monitored now" : "is held now, since Sonarr, which it was migrated from, has a file for it that "
-				"Axis does not see", how);
+				"fill" : "is not monitored now", how);
 		return FALSE;
 	}
 	if (n_beside > 0)
@@ -1369,6 +1359,26 @@ match(
 			axis_tv_holds_clear(&holds);
 			return FALSE;
 		}
+	}
+	/* Held after a migration, monitored or not, claimed or not: the app it was
+	 * brought from has a file for it that Axis does not see, so a file placed
+	 * on it would be a second copy.  Only a person's Grab this one places it
+	 * (by force too, bound_match(), and an assignment by hand, which does not
+	 * come here); any other grab leaves the file in the download, as its
+	 * search said (judge() in axis-tv-search.c: the second review's finding
+	 * 6). */
+	for (i = 0; !d->hand && i < holds.indices->len; i++) {
+		const AxisTvEpisode *e = g_ptr_array_index(d->episodes, g_array_index(holds.indices, guint, i));
+		g_autofree gchar *code = NULL;
+
+		if (!axis_tv_hold_stops(e->search_hold))
+			continue;
+		code = axis_tv_episode_label(e->season, e->number);
+		*reason = g_strdup_printf("it holds %s, which is held after the migration from Sonarr, which has a file for it "
+			"that Axis does not see: only Grab this one, from a manual search, places a file on it, so that it does "
+			"not end with two copies", code);
+		axis_tv_holds_clear(&holds);
+		return FALSE;
 	}
 	unit = axis_import_unit_new();
 	ids = g_array_new(FALSE, FALSE, sizeof(gint64));

@@ -1005,6 +1005,19 @@ whole season when this share of it is wanted, in percent** sets the share
 whole when enough of it is missing: see
 [Fill a season that is partly on disk](#fill-a-season-that-is-partly-on-disk).
 
+A search takes no release that holds an episode held after a migration from
+Sonarr, a season pack included, whether you monitor that episode or not.
+Sonarr has a file for such an episode that Axis does not see, so a file from
+the pack would be a second copy. The release's reason names the episode.
+If a download that holds a held episode arrives anyway, for example a pack
+grabbed before the episode was held, or one you took with **Grab it
+anyway**, its import leaves that episode's file in the download and says
+why. Only **Grab this one** from a manual search, **Grab it by force**, or
+assigning the files by hand places a file on a held episode. A season pack
+that is not taken to fill a season places a file on an episode that you do
+not monitor and that is not held, when the episode has no file: that file is
+its only copy.
+
 A quality profile judges the size of a pack by the episodes it holds. The
 sizes per minute count the runtime of every episode in the pack, and
 **Largest release** applies once for each episode. The sizes per minute
@@ -1054,6 +1067,10 @@ are true:
 - At least two of its aired monitored episodes have no file.
 - Those episodes are at least a set share of its aired monitored episodes.
 
+An episode whose file the last library scan did not see counts neither as
+missing nor as on disk, because the file can still come back. Axis searches
+for such an episode by itself.
+
 The setting **Fill a season that is partly on disk with a season pack when
 this share of it is missing, in percent** sets the share (25 percent by
 default). To turn fills off, set it to 0.
@@ -1078,7 +1095,8 @@ A search does not take the pack when any of the following is true:
 - An episode of the season is downloading.
 - A monitored episode with no file has not aired yet.
 - An episode with no file is held after a migration from Sonarr, whether it
-  is monitored or not. Sonarr has a file for it that Axis does not see.
+  is monitored or not. Sonarr has a file for it that Axis does not see, and
+  a search takes no release that holds it: see [Season packs](#season-packs).
 
 The pack's reason names that episode.
 
@@ -1099,21 +1117,33 @@ once. It searches for the whole season again later, after the same wait as
 any search that found nothing.
 
 On the season's releases, a pack that a search takes to fill the season
-says so in its match, with the same words as the grab's reason. **Grab** on
-it does what those words say: it fills the same episodes and replaces no
-file, whatever **Better releases** says. If those episodes have files by the
-time you select **Grab**, nothing is sent: search again. To replace files on
-disk with the pack's, use **Grab this one** from the season's **Manual
-search**, which shows what it replaces.
+says so in its match, with the same words as the grab's reason. Axis
+remembers that the search took the pack to fill the season. **Grab** on it
+does what those words say: it fills the episodes that still have no file
+and replaces no file, whatever **Better releases** says. So does **Grab it
+anyway** on such a pack that the quality profile rejected, for example
+while the profile waits for a better quality: the page says what the click
+fills and keeps beside the button, and the grab's reason and the history
+say it too.
+
+The click fills the season as it is when you select it. If the season
+changed since the search, the page says "The season changed since this list
+was made" and what the click fills now. If the episodes the pack was found
+to fill have files by then, the page offers no button and nothing is sent:
+search again. To replace files on disk with the pack's, use **Grab this
+one** from the season's **Manual search**, which shows what it replaces.
+**Grab this one** and **Grab it by force** do not take a pack to fill a
+season: they replace what their confirmation names.
 
 A file of the pack can hold an episode that has a file and an episode that
 has none, such as a double episode `S01E05E06` when S01E05 has a file. The
 import leaves such a file in the download, because a fill never gives an
 episode a second copy. The series' history says which episode got no file,
 no search takes the same pack again for it, and Axis searches for that
-episode by itself. The pack's reason then says that **Grab it anyway** takes
-it. To take the file anyway, use **Grab it anyway** on the pack in that
-episode's releases: see
+episode by itself. The pack's reason then says what **Grab it anyway** does
+with it. If the pack would fill another episode later, for example one
+whose file is gone, a search can take it again. To take the file anyway,
+use **Grab it anyway** on the pack in that episode's releases: see
 [A double episode when one half is already there](#a-double-episode-when-one-half-is-already-there).
 
 Keep the following in mind:
@@ -1180,6 +1210,8 @@ happened to every series.
 | A season pack was grabbed although some episodes of the season have files | This is expected: the pack fills the missing episodes and replaces no file. See [Fill a season that is partly on disk](#fill-a-season-that-is-partly-on-disk). To turn this off, set the fill setting to 0. |
 | "S01E06, which it was taken to fill, got no file from it" | The pack had no file for that episode alone, or the import left that file in the download: the import's page says why. Axis searches for the episode by itself. If the pack's file holds it with an episode that has a file, open that episode's releases and use **Grab it anyway** on the pack to take that file too. |
 | **Grab** on a season pack sends nothing: "What it was found to fill has files now, or is not wanted" | The episodes the pack was found to fill have files now, or you stopped monitoring them. Search the season again. To replace files with the pack's, use **Grab this one** from a **Manual search**. |
+| "The season changed since this list was made" beside **Grab** on a season pack | Episodes of the season got files, or lost them, since the search. The click fills what the sentence names now. To see the season as the search sees it now, search again. |
+| A season pack is refused with "It holds S01E03, which has no file and is held after the migration from Sonarr" | Sonarr has a file for that episode that Axis does not see. Link that file, or select **Search now** for the episode, to end the hold. To take the pack all the same, **Grab it anyway** leaves that episode's file in the download; **Grab this one** from a **Manual search** places it. |
 | A release is refused with "it is part 1 of season 2, and its name does not say which episodes that is" | Axis searches for the season's episodes one by one. If you know which episodes the part holds, use **Grab it by force** from the season's **Manual search** and tick them. See [Season packs](#season-packs). |
 | A release is refused with "it names seasons 1, 2 and 4 and does not say it holds those between: a list of seasons is not matched" | Search each season. If you know what the release holds, use **Grab it by force** and tick its episodes, or choose a whole season. |
 | Releases are under **Ruled out** with "its indexer says it is TheTVDB ..., another series than this one" | The indexer states another series' identifier on them. If you have checked that a release is your series, use **Grab it by force**. |
@@ -1189,10 +1221,11 @@ happened to every series.
 
 ## Verified
 
-- That a search, or **Grab** on a pack a search found, takes a season pack
-  to fill a season that is partly on disk, keeps every file, and places
-  files only on the episodes it fills, has run in the tests only, with a
-  made-up series.
+- That a search, or **Grab** or **Grab it anyway** on a pack a search
+  found, takes a season pack to fill a season that is partly on disk, keeps
+  every file, and places files only on the episodes it fills, has run in the
+  tests only, with a made-up series. So has a season pack that holds an
+  episode held after a migration.
 - The TV module has run against test doubles only: adding a series, its
   episodes, season packs, the calendar and its imports have not been run
   against a real indexer, client or series.

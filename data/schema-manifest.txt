@@ -1590,6 +1590,7 @@ column	series_blocklist.series_id	type=bigint	null=no	default=	identity=	generat
 column	series_candidate.accepted	type=boolean	null=no	default=	identity=	generated=
 column	series_candidate.blocklisted	type=boolean	null=no	default=false	identity=	generated=
 column	series_candidate.episode_ids	type=bigint[]	null=no	default='{}'::bigint[]	identity=	generated=
+column	series_candidate.fill_ids	type=bigint[]	null=yes	default=	identity=	generated=
 column	series_candidate.holds	type=text	null=yes	default=	identity=	generated=
 column	series_candidate.id	type=bigint	null=no	default=	identity=always	generated=
 column	series_candidate.indexer	type=text	null=yes	default=	identity=	generated=
@@ -2582,6 +2583,7 @@ constraint	series_blocklist.series_blocklist_grab_id_fkey	type=foreign key	colum
 constraint	series_blocklist.series_blocklist_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	series_blocklist.series_blocklist_series_id_fkey	type=foreign key	columns=series_id	references=series (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	series_blocklist.series_blocklist_unique	type=unique	columns=series_id, key	nulls=distinct	deferrable=no	valid=yes
+constraint	series_candidate.series_candidate_fill_ids	type=check	definition=CHECK fill_ids IS NULL OR cardinalityfill_ids <= 2000	deferrable=no	valid=yes
 constraint	series_candidate.series_candidate_form	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 300 AND name !~ '[\x01-\x1f\x7f]'::text AND protocol = ANY ARRAY['usenet'::text, 'torrent'::text] AND match = ANY ARRAY['match'::text, 'none'::text, 'ambiguous'::text] AND info_hash IS NULL OR info_hash ~ '^[0-9a-f]{40}$'::text AND char_lengthname_key >= 1 AND char_lengthname_key <= 400 AND indexer IS NULL OR char_lengthindexer <= 100 AND match_text IS NULL OR char_lengthmatch_text <= 1000 AND note IS NULL OR char_lengthnote <= 1000 AND holds IS NULL OR char_lengthholds <= 200 AND cardinalityepisode_ids <= 2000 AND jsonb_typeofreasons = 'array'::text AND rank >= 0 AND size_bytes IS NULL OR size_bytes >= 0 AND seeders IS NULL OR seeders >= 0	deferrable=no	valid=yes
 constraint	series_candidate.series_candidate_missing	type=check	definition=CHECK missing IS NULL OR char_lengthmissing >= 1 AND char_lengthmissing <= 200	deferrable=no	valid=yes
 constraint	series_candidate.series_candidate_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes

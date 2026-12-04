@@ -343,7 +343,7 @@ enum
 	E_GRAB_ID, E_GRAB_RELEASE, E_GRAB_HOLDS, E_GRAB_COMPLETED, E_DOWNLOAD_ID, E_D_STATE, E_D_SIZE, E_D_DONE,
 	E_D_CLIENT, E_REMOVAL_PENDING, E_IMPORT_ID, E_IMPORT_STATE, E_IMPORT_TEXT, E_FILES, E_FILE_QUALITIES,
 	E_FILE_PATH, E_SEARCH_ID, E_SEARCH_OUTCOME, E_SEARCH_TEXT, E_FILES_SIZE, E_SOURCE, E_KEPT_BY, E_HAND_HOW,
-	E_HAND_FILE, E_HOLD, E_KEPT_BROUGHT, E_FROM_YOUTUBE, E_WANTED
+	E_HAND_FILE, E_HOLD, E_KEPT_BROUGHT, E_FROM_YOUTUBE, E_WANTED, E_SUSPECTED
 };
 
 /*
@@ -398,7 +398,12 @@ static const gchar episodes_select[] =
 	" coalesce(f.from_youtube, false),"
 	/* When it became wanted, for its profile's wait (0096_profile_wait.sql:
 	 * an episode from before has only when it was added). */
-	" " US("coalesce(e.wanted_at, e.added_at)")
+	" " US("coalesce(e.wanted_at, e.added_at)") ","
+	/* A linked video file the last complete scan did not see (a fill neither
+	 * counts it as missing nor gives it a file: season-pack-fills-holes). */
+	" EXISTS (SELECT 1 FROM series_file_episode sx JOIN series_file sfx ON sfx.file_id = sx.file_id"
+	"  AND sfx.series_id = e.series_id JOIN library_file lx ON lx.id = sx.file_id AND lx.state = 'suspected'"
+	"  AND lx.kind = 'video' WHERE sx.episode_id = e.id)"
 	" FROM series_episode e"
 	" LEFT JOIN series_season ss ON ss.series_id = e.series_id AND ss.number = e.season_number"
 	JOBS_JOINS("e")
@@ -590,6 +595,7 @@ episode_from_row(
 	e->search_outcome = get_text(result, row, E_SEARCH_OUTCOME);
 	e->search_text = get_text(result, row, E_SEARCH_TEXT);
 	e->search_hold = get_text(result, row, E_HOLD);
+	e->file_suspected = get_bool(result, row, E_SUSPECTED);
 	return e;
 }
 

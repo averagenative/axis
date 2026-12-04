@@ -48,3 +48,14 @@
 - [x] 7.5 A fill's import places no file on an episode with a linked video file in the state "suspected"; the existing rules decide afterwards (`/tv/fill/suspected`).
 - [x] 7.6 The had-before query names only monitored episodes, and of a fill only the episodes it fills; the `had_before` refusal says that Grab it anyway takes it (`/tv/fill/double-episode`).
 - [x] 7.7 Each new test seen failing with its fix switched off.
+
+## 8. Fixes after the second review
+
+- [x] 8.1 An episode whose linked video file a scan marked "suspected" is neither a hole nor a file kept, in `judge()`, `plan_one_series()` and `keep_beside()` (`AxisTvEpisode.file_suspected`, read with the episodes); `axis_tv_fill_hole()` says the same (`/tv/fill/suspected`, a round after the first fill included).
+- [x] 8.2 Grab it anyway on a release its search judged a fill, which the profile rejected (a wait or another rule), is a fill in every Better releases mode: `grab_fills()` and `hand_preview()` treat `set_aside` "anyway" as Grab; the page, the reason and the history say the fill's words. Grab this one and Grab it by force are never fills; the confirmation of Grab this one on such a release says that it is not the fill (`/tv/fill/waiting`, `/tv/fill/waiting-never`, `/web/tv/fill-grab`). The `had_before` sentence says what Grab it anyway does, case by case.
+- [x] 8.3 The releases page fills from the season as it is when drawn, and says "The season changed since this list was made" when that differs from what the search stored; with nothing left to fill it offers no button and says why (`/web/tv/fill-grab`).
+- [x] 8.4 Whether a stored release is a fill is a column, `series_candidate.fill_ids` (migration `20261204180945_series_candidate_fill_ids`: NULL for any release from before, `'{}'` for a row whose words say it is a fill, a fill whose episodes were not recorded), written by `candidates_stored()` and read by `grab_fills()`, `hand_preview()` and the releases page; `axis_tv_judged_fill()` is gone and the words are words only (`/tv/fill/stored`, `/db/migrate/series-candidate-fill-ids`).
+- [x] 8.5 The had-before record refuses a fill only when every episode it would fill now is one the record names (`/tv/fill/had-before-fills-now`).
+- [x] 8.6 No search takes a release that holds an episode held after migration with no file, monitored or not, a fill or not, with a reason that names it and says what Grab it anyway and Grab this one do; `match()` leaves the file of a held episode in the download for any grab but one by hand. An unmonitored episode that is not held and has no file is still placed by an ordinary pack: that file is its only copy (`/tv/season-pack/held`, `/tv/fill/series-scope-held`).
+- [x] 8.7 Each new test seen failing with its fix switched off.
+- [x] 8.8 `docs/07-add-a-series.md`, `docs/16-migrate-from-radarr-and-sonarr.md`, `openspec/project.md`, the proposal and the tv and import deltas say so.

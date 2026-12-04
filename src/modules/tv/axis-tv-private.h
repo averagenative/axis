@@ -245,7 +245,8 @@ axis_tv_keeps_text(const AxisTvKeeps *keeps);
  * @whole: nothing of it stands in a pack's way whatever the pack is: no
  *   episode of it in flight, no monitored one with no file that has not
  *   aired, and none with no file that is held, monitored or not
- * @holes: its monitored, aired, wanted episodes with no file
+ * @holes: its monitored, aired, wanted episodes with no file, not one whose
+ *   linked file a scan did not see lately (axis_tv_fill_hole())
  * @aired_monitored: its aired monitored episodes
  *
  * Whether a season search (or the series') takes a season pack to fill a
@@ -263,13 +264,15 @@ axis_tv_fills(
 	guint    aired_monitored
 );
 
-/* What a search's pack taken to fill a season does, in the words of the
- * release's match (and so of the grab's reason and the series' history):
- * the episodes it fills (@keeps' holes: only those, axis_tv_fill_hole()),
- * and the files that stay (@n_kept_files of them, distinct: a double
- * episode's file is one; 0: not known, the episodes with a file are
- * counted).  %NULL unless @keeps has a hole and a file.  The words begin
- * with AXIS_TV_FILL_SAID. */
+/* What a pack taken to fill a season does, in words: the release's match
+ * (and so the grab's reason and the series' history), a person's one click,
+ * and the releases page.  The episodes it fills (@keeps' holes: only those,
+ * axis_tv_fill_hole()), and the files that stay: @n_kept_files of them,
+ * distinct (a double episode's file is one), or, 0, not counted ("every file
+ * of S01E01 and S01E02 stays").  %NULL unless @keeps has a hole and a file.
+ * The words begin with AXIS_TV_FILL_SAID.  They are words only: what was
+ * judged a fill is stored with the release (series_candidate.fill_ids) and
+ * with its grab (AXIS_TV_GRAB_IS_FILL()), never read back from them. */
 gchar *
 axis_tv_fill_text(
 	const AxisTvKeeps *keeps,
@@ -277,26 +280,16 @@ axis_tv_fill_text(
 );
 
 /* How the words of a fill begin (axis_tv_fill_text()); in a release's match
- * they follow "; ".  A one-click grab reads a stored release as judged a fill
- * by them (axis_tv_judged_fill()). */
+ * they follow "; ". */
 #define AXIS_TV_FILL_SAID "it is taken to fill "
 
-/* Whether a stored release was judged by its search as a season pack taken
- * to fill a season that is partly on disk: @accepted, and its match's words
- * @match_text say so.  A one-click grab of it (Grab) is a fill too: it keeps
- * every file, whatever Better releases says, and its import places files only
- * on the episodes it fills, as the words shown before the click say.  A
- * release the profile rejected is not (Grab it anyway keeps its own words). */
-gboolean
-axis_tv_judged_fill(
-	gboolean     accepted,
-	const gchar *match_text
-);
-
 /* Whether a season pack taken to fill a season fills @e: monitored, aired,
- * not held, with no file (season-pack-fills-holes).  An episode with no file
- * that is not monitored gets no file from a fill; one that is held, monitored
- * or not, stops the fill (judge(), plan_one_series()). */
+ * not held, with no file, and with no linked file a scan did not see lately
+ * (@e->file_suspected), which may be seen again (season-pack-fills-holes).
+ * An episode with no file that is not monitored, or whose file is
+ * suspected, gets no file from a fill and does not count towards one; one
+ * that is held, monitored or not, stops the fill (judge(),
+ * plan_one_series()). */
 gboolean
 axis_tv_fill_hole(
 	const AxisTvEpisode *e,

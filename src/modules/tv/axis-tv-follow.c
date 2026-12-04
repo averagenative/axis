@@ -200,7 +200,10 @@ plan_one_series(
 			if (leave_out != NULL && g_hash_table_contains(leave_out, &e->id))
 				continue;
 			g_ptr_array_add(due, (gpointer)e);
-			if (e->n_files == 0)
+			/* (A file a scan did not see lately may be seen again: its episode
+			 * is no hole a pack fills, axis_tv_fill_hole(), though it is due
+			 * by itself.) */
+			if (e->n_files == 0 && !e->file_suspected)
 				holes++;
 		}
 		if (due->len == 0)

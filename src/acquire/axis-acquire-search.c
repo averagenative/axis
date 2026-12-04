@@ -2490,11 +2490,12 @@ axis_acquire_grab_stored(
 	 * no file (grab-fills-missing-episode).  One that fills nothing new is
 	 * refused as before; a film is one part, and never has a hole.
 	 *
-	 * A release its search accepted for the parts with no file only, beside
-	 * files that all stay, and said so (AxisAcquireHandPreview.keeps_every: a
-	 * series' season pack taken to fill a season, season-pack-fills-holes):
-	 * Grab keeps every one of those files, protected or not, so that the click
-	 * does what the words said, and is refused when it fills nothing now. */
+	 * A release its search judged for the parts with no file only, beside
+	 * files that all stay, and stored so (AxisAcquireHandPreview.keeps_every:
+	 * a series' season pack taken to fill a season, season-pack-fills-holes):
+	 * Grab, and Grab it anyway when the profile rejected it, keep every one
+	 * of those files, protected or not, so that the click does what the words
+	 * said, and are refused when it fills nothing now. */
 	if (!how->by_hand && how->force == NULL && preview != NULL && preview->keeps_every && preview->n_holes == 0) {
 		*result = AXIS_ACQUIRE_GRAB_NEEDS_TICK;
 		*problem = g_strdup("What it was found to fill has files now, or is not wanted, and it replaces nothing, so no "

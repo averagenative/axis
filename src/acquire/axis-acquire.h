@@ -931,12 +931,13 @@ axis_acquire_standing_free(AxisAcquireStanding *standing);
  *   is taken for, that every file of its parts stays (such a grab replaces
  *   nothing at all), and what that leaves ("It is taken for S01E62, and
  *   nothing is replaced: ..."); with @keeps_every, what it fills and keeps
- * @keeps_every: a one-click grab (Grab) of it keeps every file in
- *   @replaces, protected or not, whatever Better releases says: its search
- *   accepted it for the parts with no file only, beside files that all
- *   stay, and said so (a series' season pack taken to fill a season that is
- *   partly on disk: season-pack-fills-holes).  With no hole now it is
- *   refused; with @replaces_more too
+ * @keeps_every: a one-click grab (Grab, or Grab it anyway when the profile
+ *   rejected it) of it keeps every file in @replaces, protected or not,
+ *   whatever Better releases says: its search judged it for the parts with
+ *   no file only, beside files that all stay, and stored it so (a series'
+ *   season pack taken to fill a season that is partly on disk:
+ *   season-pack-fills-holes).  With no hole now it is refused; with
+ *   @replaces_more too.  Grab this one and a grab by force do not read it
  *
  * What a grab by hand of a stored release would do, for its confirmation.
  * The module's hand_preview() fills @fills, @replaces, @replaces_more,

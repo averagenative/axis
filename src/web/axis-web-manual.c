@@ -1563,6 +1563,12 @@ confirm_page(
 
 		ADD(card, axis_web_storage_text("manual-sentence", sentence));
 	}
+	/* A release its search took to fill only what has no file (a series'
+	 * season pack: season-pack-fills-holes), which the list says in its
+	 * words: this grab is not that one, and says so before it replaces. */
+	if (p->keeps_every && p->replaces->len > 0)
+		ADD(card, axis_web_storage_text("help", "Its search took it to fill only the episodes that have no file, as "
+			"the list says. Grab this one is a grab by hand instead: it replaces what the sentence above names."));
 	/* Numbered otherwise than the data: the module's warning, and what its
 	 * import does then. */
 	if (p->numbering != NULL) {
