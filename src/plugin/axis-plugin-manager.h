@@ -260,6 +260,20 @@ axis_plugin_manager_test(
 	GError            **error
 );
 
+/* As axis_plugin_manager_test(), with one field more, "destination", which
+ * is in no event's list of fields and comes from Axis's own page alone: the
+ * number of the one place a plugin that sends to several sends the test to
+ * (the Webhook notifier's, for the page Notices). */
+gboolean
+axis_plugin_manager_test_to(
+	AxisPluginManager  *self,
+	const gchar        *id,
+	const gchar        *event,
+	const gchar        *destination,
+	gchar             **text,
+	GError            **error
+);
+
 /* Why the administrator's folder was not read at the last look, or %NULL;
  * g_free() it. */
 gchar *

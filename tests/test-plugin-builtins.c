@@ -1236,6 +1236,7 @@ typedef struct
 	gchar        *auth;
 	gchar        *type;
 	guint         requests;
+	gint          answered; /* requests whose handler returned */
 } Server;
 
 static void
@@ -1265,6 +1266,7 @@ on_request(SoupServer *server, SoupServerMessage *message, const char *path, GHa
 		soup_server_message_set_response(message, "text/plain", SOUP_MEMORY_TAKE, text, s->reply_bytes);
 	}
 	soup_server_message_set_status(message, (guint)s->status, NULL);
+	g_atomic_int_inc(&s->answered);
 }
 
 static gpointer
@@ -1602,6 +1604,645 @@ test_webhook_bound(Fixture *fx, gconstpointer data)
 		g_error("expected the binding to refuse it: %s", text);
 	g_assert_true(axis_outbound_target_parse("", &target, NULL));
 	axis_outbound_configure(&target, AXIS_OUTBOUND_SCOPE_INTERNET);
+}
+
+/* ── Webhook: five destinations ─────────────────────────────────── */
+
+static guint
+requests_of(Server *s)
+{
+	guint n;
+
+	g_mutex_lock(&s->lock);
+	n = s->requests;
+	g_mutex_unlock(&s->lock);
+	return n;
+}
+
+static gchar *
+body_of(Server *s)
+{
+	gchar *body;
+
+	g_mutex_lock(&s->lock);
+	body = g_strdup(s->body);
+	g_mutex_unlock(&s->lock);
+	return body;
+}
+
+/* Destination @n's setting @base. */
+static void
+set_of(Fixture *fx, guint n, const gchar *base, const gchar *value)
+{
+	g_autofree gchar *key = n == 1 ? g_strdup(base) : g_strdup_printf("%s_%u", base, n);
+
+	axis_test_plugins_set(fx, "webhook", key, value);
+}
+
+/* Destination @n sends @chosen to @s, as @kind. */
+static void
+destination(Fixture *fx, guint n, Server *s, const gchar *kind, const gchar *chosen)
+{
+	g_autofree gchar *url = g_strdup_printf("http://127.0.0.1:%u/hook/hunter2?k=v", s->port);
+
+	set_of(fx, n, "url", url);
+	set_of(fx, n, "kind", kind);
+	set_of(fx, n, "events", chosen);
+}
+
+static void
+webhook_ready(Fixture *fx)
+{
+	on(fx, "webhook");
+	axis_test_plugins_set(fx, "webhook", "timeout", "2");
+}
+
+static gchar *
+last_reason(Fixture *fx)
+{
+	return one(fx, "SELECT result_text FROM plugin_delivery ORDER BY id DESC LIMIT 1");
+}
+
+static gchar *
+last_state(Fixture *fx)
+{
+	return one(fx, "SELECT state FROM plugin_delivery ORDER BY id DESC LIMIT 1");
+}
+
+static gchar *
+settled_of_last(Fixture *fx)
+{
+	return one(fx, "SELECT coalesce((SELECT value FROM plugin_data WHERE plugin_id = 'webhook' AND key = 'tmp:settled:'"
+		" || (SELECT max(id) FROM plugin_event)), '')");
+}
+
+/* Every delivery that waits is due now: the back-off is not waited out. */
+static void
+due_now(Fixture *fx)
+{
+	axis_test_db_exec(fx->db, "UPDATE plugin_delivery SET run_at = now() WHERE state = 'waiting'");
+}
+
+static void
+assert_has(const gchar *text, const gchar *part)
+{
+	if (strstr(text, part) == NULL)
+		g_error("expected \"%s\" in \"%s\"", part, text);
+}
+
+/* Today's keys alone, as an installation of before has them: its one address,
+ * its token and its three events, and nothing else. */
+static void
+test_webhook_settings_of_before(Fixture *fx, gconstpointer data)
+{
+	Server *s = webhook_on(fx, "ntfy");
+	g_autofree gchar *subscribed = NULL;
+	g_autofree gchar *states = NULL;
+	g_autofree gchar *kept = NULL;
+	g_autofree gchar *answer = NULL;
+	g_autofree gchar *auth = NULL;
+	g_autofree gchar *reason = NULL;
+
+	axis_test_plugins_set(fx, "webhook", "token", "Bearer hunter4");
+	axis_test_plugins_set(fx, "webhook", "events", "download.finished\ndownload.failed\nimport.finished");
+	subscribed = one(fx, "SELECT string_agg(event, ' ' ORDER BY event) FROM plugin_subscription WHERE plugin_id = 'webhook'");
+	g_assert_cmpstr(subscribed, ==, "download.failed download.finished import.finished");
+	emit(fx, "download.finished", "download:1", "{\"title\": \"The Lantern Keepers\"}");
+	emit(fx, "download.failed", "download:2", "{}");
+	emit(fx, "import.finished", "import:3", "{}");
+	emit(fx, "title.added", "title:4", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(s), ==, 3);
+	g_mutex_lock(&s->lock);
+	auth = g_strdup(s->auth);
+	g_mutex_unlock(&s->lock);
+	g_assert_cmpstr(auth, ==, "Bearer hunter4");
+	states =one(fx, "SELECT string_agg(state, ',') FROM plugin_delivery");
+	g_assert_cmpstr(states, ==, "done,done,done");
+	/* No list is kept for one destination, and what it answered is. */
+	kept = one(fx, "SELECT count(*) FROM plugin_data WHERE plugin_id = 'webhook' AND key LIKE 'tmp:%'");
+	g_assert_cmpstr(kept, ==, "0");
+	answer = axis_test_plugins_data(fx, "webhook", "answer:1");
+	assert_has(answer, "\"text\": \"The server answered 204.\"");
+	reason = last_reason(fx);
+	g_assert_cmpstr(reason, ==, "Destination 1: The server answered 204.");
+	/* A test goes to it, as before. */
+	g_free(reason);
+	g_assert_true(axis_plugin_manager_test(fx->manager, "webhook", "download.finished", &reason, NULL));
+	g_assert_cmpuint(requests_of(s), ==, 4);
+	server_free(s);
+}
+
+/* The first takes it, the second does not answer: only the second is sent it
+ * again. */
+static void
+test_webhook_one_of_two_down(Fixture *fx, gconstpointer data)
+{
+	Server *a = server_new();
+	Server *b = server_new();
+	g_autofree gchar *list = NULL;
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *state = NULL;
+
+	/* Two seconds each, and the second's server slower than that: the first
+	 * has room on a loaded machine too. */
+	webhook_ready(fx);
+	destination(fx, 1, a, "JSON", "download.failed");
+	destination(fx, 2, b, "ntfy", "download.failed");
+	set_of(fx, 2, "name", "Phone");
+	a->status = 200;
+	b->delay_ms = 3000;
+	emit(fx, "download.failed", "download:1", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(a), ==, 1);
+	g_assert_cmpuint(requests_of(b), ==, 1);
+	state = last_state(fx);
+	g_assert_cmpstr(state, ==, "waiting");
+	list = settled_of_last(fx);
+	g_assert_cmpstr(list, ==, "1");
+	reason = last_reason(fx);
+	assert_has(reason, "Destination 1: The server answered 200.");
+	assert_has(reason, "Phone: ");
+	b->delay_ms = 0;
+	b->status = 200;
+	/* Its server is done with the first request before the second comes. */
+	while (g_atomic_int_get(&b->answered) < 1)
+		g_usleep(10000);
+	due_now(fx);
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(a), ==, 1);
+	g_assert_cmpuint(requests_of(b), ==, 2);
+	g_free(state);
+	state = last_state(fx);
+	g_assert_cmpstr(state, ==, "done");
+	g_free(reason);
+	reason = last_reason(fx);
+	g_assert_cmpstr(reason, ==, "Destination 1: Done at an earlier attempt. Phone: The server answered 200.");
+	/* Removed once every destination is done with it. */
+	g_free(list);
+	list = one(fx, "SELECT count(*) FROM plugin_data WHERE plugin_id = 'webhook' AND key LIKE 'tmp:%'");
+	g_assert_cmpstr(list, ==, "0");
+	server_free(a);
+	server_free(b);
+}
+
+/* 404 from the first is final: the event is not tried again, and the reason
+ * says the first gave it up. */
+static void
+test_webhook_will_not_change(Fixture *fx, gconstpointer data)
+{
+	Server *a = server_new();
+	Server *b = server_new();
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *state = NULL;
+	g_autofree gchar *kept = NULL;
+
+	webhook_ready(fx);
+	destination(fx, 1, a, "Discord", "import.finished");
+	destination(fx, 2, b, "Gotify", "import.finished");
+	set_of(fx, 1, "name", "Chat");
+	a->status = 404;
+	b->status = 200;
+	emit(fx, "import.finished", "import:1", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(a), ==, 1);
+	g_assert_cmpuint(requests_of(b), ==, 1);
+	state = last_state(fx);
+	g_assert_cmpstr(state, ==, "done");
+	reason = last_reason(fx);
+	g_assert_cmpstr(reason, ==, "Chat: The server answered 404, given up. Destination 2: The server answered 200.");
+	kept = one(fx, "SELECT count(*) FROM plugin_data WHERE plugin_id = 'webhook' AND key LIKE 'tmp:%'");
+	g_assert_cmpstr(kept, ==, "0");
+	server_free(a);
+	server_free(b);
+}
+
+/* A destination is sent the events it names alone; the plugin is told the
+ * events of all of them. */
+static void
+test_webhook_own_events(Fixture *fx, gconstpointer data)
+{
+	Server *a = server_new();
+	Server *b = server_new();
+	g_autofree gchar *subscribed = NULL;
+
+	webhook_ready(fx);
+	destination(fx, 1, a, "JSON", "download.failed");
+	destination(fx, 3, b, "JSON", "import.finished");
+	subscribed = one(fx, "SELECT string_agg(event, ' ' ORDER BY event) FROM plugin_subscription WHERE plugin_id = 'webhook'");
+	g_assert_cmpstr(subscribed, ==, "download.failed import.finished");
+	emit(fx, "download.failed", "download:1", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(a), ==, 1);
+	g_assert_cmpuint(requests_of(b), ==, 0);
+	emit(fx, "import.finished", "import:2", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(a), ==, 1);
+	g_assert_cmpuint(requests_of(b), ==, 1);
+	/* One that is not in use is sent nothing, whatever it names. */
+	set_of(fx, 2, "events", "download.failed");
+	emit(fx, "download.failed", "download:3", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(a), ==, 2);
+	g_assert_cmpuint(requests_of(b), ==, 1);
+	server_free(a);
+	server_free(b);
+}
+
+/* A test to the second goes to the second alone, and is kept as what it last
+ * answered. */
+static void
+test_webhook_test_to_one(Fixture *fx, gconstpointer data)
+{
+	Server *a = server_new();
+	Server *b = server_new();
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *answer = NULL;
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *kept = NULL;
+	g_autofree gchar *body = NULL;
+	g_autoptr(JsonNode) node = NULL;
+	JsonObject *object;
+	gint64 before = g_get_real_time() / G_USEC_PER_SEC;
+	const AxisPluginEventInfo *all;
+	guint n;
+	guint i;
+
+	/* The field comes from Axis's own page alone: no event has it. */
+	all = axis_plugin_catalogue_events(&n);
+	for (i = 0; i < n; i++) {
+		g_auto(GStrv) fields = g_strsplit(all[i].fields, " ", -1);
+
+		g_assert_false(g_strv_contains((const gchar *const *)fields, "destination"));
+	}
+	webhook_ready(fx);
+	destination(fx, 1, a, "ntfy", "");
+	destination(fx, 2, b, "ntfy", "");
+	g_assert_true(axis_plugin_manager_test_to(fx->manager, "webhook", "attention.raised", "2", &text, NULL));
+	g_assert_cmpuint(requests_of(a), ==, 0);
+	g_assert_cmpuint(requests_of(b), ==, 1);
+	g_assert_cmpstr(text, ==, "Destination 2: The server answered 204.");
+	body = body_of(b);
+	g_assert_cmpstr(body, ==, "Test: Not working: The disk Example disk has been offline for 10 minutes. The directory is"
+		" no longer a mount point: the disk is not mounted.");
+	answer = axis_test_plugins_data(fx, "webhook", "answer:2");
+	node = json_from_string(answer, NULL);
+	g_assert_nonnull(node);
+	object = json_node_get_object(node);
+	g_assert_cmpint(json_object_get_int_member(object, "time"), >=, before);
+	g_assert_cmpint(json_object_get_int_member(object, "time"), <=, g_get_real_time() / G_USEC_PER_SEC);
+	g_assert_cmpstr(json_object_get_string_member(object, "event"), ==, "attention.raised");
+	g_assert_true(json_object_get_boolean_member(object, "test"));
+	g_assert_cmpstr(json_object_get_string_member(object, "text"), ==, "The server answered 204.");
+	first = axis_test_plugins_data(fx, "webhook", "answer:1");
+	g_assert_cmpstr(first, ==, "");
+	/* A test keeps no list. */
+	kept = one(fx, "SELECT count(*) FROM plugin_data WHERE plugin_id = 'webhook' AND key LIKE 'tmp:%'");
+	g_assert_cmpstr(kept, ==, "0");
+	/* One that is not in use, or not there, is sent nothing. */
+	g_free(text);
+	g_assert_true(axis_plugin_manager_test_to(fx->manager, "webhook", "attention.raised", "3", &text, NULL));
+	g_assert_cmpstr(text, ==, "Destination 3 has no address.");
+	g_free(text);
+	g_assert_true(axis_plugin_manager_test_to(fx->manager, "webhook", "attention.raised", "6", &text, NULL));
+	g_assert_cmpstr(text, ==, "There is no destination 6.");
+	g_assert_cmpuint(requests_of(a) + requests_of(b), ==, 1);
+	/* The plugin's own Test button: every one in use. */
+	g_free(text);
+	b->status = 401;
+	g_assert_true(axis_plugin_manager_test(fx->manager, "webhook", "download.finished", &text, NULL));
+	g_assert_cmpstr(text, ==, "Destination 1: The server answered 204. Destination 2: The server answered 401: the token"
+		" was refused.");
+	g_assert_cmpuint(requests_of(a), ==, 1);
+	g_assert_cmpuint(requests_of(b), ==, 2);
+	server_free(a);
+	server_free(b);
+}
+
+/* A destination in use that cannot be used keeps the plugin from starting, and
+ * the reason names it. */
+static void
+test_webhook_wrong_destination(Fixture *fx, gconstpointer data)
+{
+	Server *a = server_new();
+	g_autofree gchar *text = NULL;
+
+	webhook_ready(fx);
+	destination(fx, 1, a, "ntfy", "download.failed");
+	set_of(fx, 3, "url", "ntfy.example.com/axis");
+	g_assert_cmpint(axis_test_plugins_state(fx, "webhook"), ==, AXIS_PLUGIN_NOT_STARTED);
+	text = axis_test_plugins_text(fx, "webhook");
+	assert_has(text, "Destination 3: The address must begin with https:// or http://.");
+	set_of(fx, 3, "name", "Phone");
+	g_free(text);
+	text = axis_test_plugins_text(fx, "webhook");
+	assert_has(text, "Phone: ");
+	set_of(fx, 3, "url", "https://ntfy.example.com/axis");
+	g_assert_cmpint(axis_test_plugins_state(fx, "webhook"), ==, AXIS_PLUGIN_ACTIVE);
+	/* The address for links: empty, or a web address. */
+	axis_test_plugins_set(fx, "webhook", "axis_address", "axis.example.com");
+	g_assert_cmpint(axis_test_plugins_state(fx, "webhook"), ==, AXIS_PLUGIN_NOT_STARTED);
+	g_free(text);
+	text = axis_test_plugins_text(fx, "webhook");
+	assert_has(text, "address of this Axis");
+	axis_test_plugins_set(fx, "webhook", "axis_address", "https://axis.example.com/");
+	g_assert_cmpint(axis_test_plugins_state(fx, "webhook"), ==, AXIS_PLUGIN_ACTIVE);
+	g_assert_cmpuint(requests_of(a), ==, 0);
+	server_free(a);
+}
+
+#define NOTICE "{\"notice\": \"volume.offline\", \"subject\": \"3\", \"text\": \"The disk Attic_2 has been offline for 10" \
+	" minutes.\", \"link\": \"/storage/volumes/3\", \"count\": \"1\", \"since\": \"1964994600\", \"state\": \"%s\"," \
+	" \"old_state\": \"%s\"}"
+
+static gchar *
+content_of(Server *s)
+{
+	g_autofree gchar *body = body_of(s);
+	g_autoptr(JsonNode) node = json_from_string(body, NULL);
+
+	g_assert_nonnull(node);
+	return g_strdup(json_object_get_string_member(json_node_get_object(node), "content"));
+}
+
+/* A notice on Discord: the level, the sentence and the link; and its end. */
+static void
+test_webhook_notice_on_discord(Fixture *fx, gconstpointer data)
+{
+	Server *s = server_new();
+	g_autofree gchar *raised = g_strdup_printf(NOTICE, "not-working", "");
+	g_autofree gchar *ended = g_strdup_printf(NOTICE, "ended", "not-working");
+	g_autofree gchar *content = NULL;
+
+	webhook_ready(fx);
+	destination(fx, 1, s, "Discord", "attention.raised\nattention.ended");
+	axis_test_plugins_set(fx, "webhook", "axis_address", "https://axis.example.com");
+	emit(fx, "attention.raised", "attention:volume.offline/3", raised);
+	(void)axis_test_plugins_deliver(fx);
+	content = content_of(s);
+	/* The sentence's Markdown is escaped, and the link is not. */
+	g_assert_cmpstr(content, ==, "Not working: The disk Attic\\_2 has been offline for 10 minutes."
+		" https://axis.example.com/storage/volumes/3");
+	g_free(content);
+	emit(fx, "attention.ended", "attention:volume.offline/3", ended);
+	(void)axis_test_plugins_deliver(fx);
+	content = content_of(s);
+	g_assert_cmpstr(content, ==, "No longer needs attention: The disk Attic\\_2 has been offline for 10 minutes."
+		" https://axis.example.com/storage/volumes/3");
+	/* An address that ends with a slash; and none, no link. */
+	axis_test_plugins_set(fx, "webhook", "axis_address", "https://axis.example.com/");
+	emit(fx, "attention.raised", "attention:volume.offline/3", raised);
+	(void)axis_test_plugins_deliver(fx);
+	g_free(content);
+	content = content_of(s);
+	assert_has(content, " https://axis.example.com/storage/volumes/3");
+	axis_test_plugins_set(fx, "webhook", "axis_address", "");
+	emit(fx, "attention.raised", "attention:volume.offline/3", raised);
+	(void)axis_test_plugins_deliver(fx);
+	g_free(content);
+	content = content_of(s);
+	g_assert_cmpstr(content, ==, "Not working: The disk Attic\\_2 has been offline for 10 minutes.");
+	/* ntfy and Gotify: the same line, the link after it. */
+	axis_test_plugins_set(fx, "webhook", "axis_address", "http://axis.example.com:8080");
+	set_of(fx, 1, "kind", "ntfy");
+	emit(fx, "attention.ended", "attention:volume.offline/3", ended);
+	(void)axis_test_plugins_deliver(fx);
+	g_free(content);
+	content = body_of(s);
+	g_assert_cmpstr(content, ==, "No longer needs attention: The disk Attic_2 has been offline for 10 minutes."
+		" http://axis.example.com:8080/storage/volumes/3");
+	/* Each level in its words. */
+	{
+		static const gchar *const levels[][2] = {
+			{ "waiting-for-you", "Waiting for you: " }, { "worth-a-look", "Worth a look: " },
+			{ "", "Needs attention: " }
+		};
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(levels); i++) {
+			g_autofree gchar *fields = g_strdup_printf(NOTICE, levels[i][0], "");
+
+			emit(fx, "attention.raised", "attention:volume.offline/3", fields);
+			(void)axis_test_plugins_deliver(fx);
+			g_free(content);
+			content = body_of(s);
+			g_assert_true(g_str_has_prefix(content, levels[i][1]));
+		}
+	}
+	g_assert_cmpuint(requests_of(s), ==, 8);
+	server_free(s);
+}
+
+/* An event given up keeps its list, and "Deliver again" sends it to the
+ * destinations that are not done with it alone. */
+static void
+test_webhook_given_up_keeps_list(Fixture *fx, gconstpointer data)
+{
+	Server *a = server_new();
+	Server *b = server_new();
+	g_autofree gchar *list = NULL;
+	g_autofree gchar *state = NULL;
+	guint i;
+
+	webhook_ready(fx);
+	destination(fx, 1, a, "JSON", "download.failed");
+	destination(fx, 2, b, "JSON", "download.failed");
+	a->status = 200;
+	b->status = 503;
+	emit(fx, "download.failed", "download:1", "{}");
+	for (i = 0; i < AXIS_PLUGIN_ATTEMPTS; i++) {
+		due_now(fx);
+		(void)axis_test_plugins_deliver(fx);
+	}
+	state = last_state(fx);
+	g_assert_cmpstr(state, ==, "parked");
+	g_assert_cmpuint(requests_of(a), ==, 1);
+	g_assert_cmpuint(requests_of(b), ==, AXIS_PLUGIN_ATTEMPTS);
+	list = settled_of_last(fx);
+	g_assert_cmpstr(list, ==, "1");
+	/* What the plugin's page does for "Deliver again". */
+	axis_test_db_exec(fx->db, "UPDATE plugin_delivery SET state = 'waiting', attempts = 0, finished_at = NULL,"
+		" run_at = now() WHERE state = 'parked'");
+	b->status = 200;
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(a), ==, 1);
+	g_assert_cmpuint(requests_of(b), ==, AXIS_PLUGIN_ATTEMPTS + 1);
+	g_free(state);
+	state = last_state(fx);
+	g_assert_cmpstr(state, ==, "done");
+	g_free(list);
+	list = settled_of_last(fx);
+	g_assert_cmpstr(list, ==, "");
+	server_free(a);
+	server_free(b);
+}
+
+/* The first gives an event up (404), the second does not answer.  Axis's own
+ * retries do not send it to the first again, and say so; Deliver again, after
+ * its address was corrected, does, and never to one that took it. */
+static void
+test_webhook_given_up_then_again(Fixture *fx, gconstpointer data)
+{
+	Server *a = server_new();
+	Server *b = server_new();
+	g_autofree gchar *list = NULL;
+	g_autofree gchar *state = NULL;
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *id = NULL;
+	g_autofree gchar *sql = NULL;
+	guint i;
+
+	webhook_ready(fx);
+	destination(fx, 1, a, "ntfy", "download.failed");
+	destination(fx, 2, b, "JSON", "download.failed");
+	set_of(fx, 1, "name", "Phone");
+	a->status = 404;
+	b->status = 503;
+	emit(fx, "download.failed", "download:1", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	reason = last_reason(fx);
+	g_assert_cmpstr(reason, ==, "Phone: The server answered 404, given up. Destination 2: The server answered 503.");
+	list = settled_of_last(fx);
+	g_assert_cmpstr(list, ==, "1:404");
+	for (i = 1; i < AXIS_PLUGIN_ATTEMPTS; i++) {
+		due_now(fx);
+		(void)axis_test_plugins_deliver(fx);
+	}
+	state = last_state(fx);
+	g_assert_cmpstr(state, ==, "parked");
+	g_assert_cmpuint(requests_of(a), ==, 1);
+	g_assert_cmpuint(requests_of(b), ==, AXIS_PLUGIN_ATTEMPTS);
+	g_free(reason);
+	reason = last_reason(fx);
+	g_assert_cmpstr(reason, ==, "Phone: Given up at an earlier attempt, when the server answered 404. Destination 2: The"
+		" server answered 503.");
+	/* The address corrected, and Deliver again: the first is sent it, and
+	 * takes it; the second still does not. */
+	a->status = 200;
+	axis_test_db_exec(fx->db, "UPDATE plugin_delivery SET state = 'waiting', attempts = 0, finished_at = NULL,"
+		" run_at = now() WHERE state = 'parked'");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(a), ==, 2);
+	g_assert_cmpuint(requests_of(b), ==, AXIS_PLUGIN_ATTEMPTS + 1);
+	g_free(reason);
+	reason = last_reason(fx);
+	g_assert_cmpstr(reason, ==, "Phone: The server answered 200. Destination 2: The server answered 503.");
+	g_free(list);
+	list = settled_of_last(fx);
+	g_assert_cmpstr(list, ==, "1");
+	b->status = 200;
+	due_now(fx);
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(a), ==, 2);
+	g_assert_cmpuint(requests_of(b), ==, AXIS_PLUGIN_ATTEMPTS + 2);
+	g_free(state);
+	state = last_state(fx);
+	g_assert_cmpstr(state, ==, "done");
+	g_free(reason);
+	reason = last_reason(fx);
+	g_assert_cmpstr(reason, ==, "Phone: Done at an earlier attempt. Destination 2: The server answered 200.");
+	/* A list is read strictly: of this one, only " 2 " (a number alone, as
+	 * the first version wrote, is one that took it) is read; the first is
+	 * sent the event again. */
+	a->status = 503;
+	b->status = 503;
+	emit(fx, "download.failed", "download:2", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(a), ==, 3);
+	g_assert_cmpuint(requests_of(b), ==, AXIS_PLUGIN_ATTEMPTS + 3);
+	id = one(fx, "SELECT max(id) FROM plugin_event");
+	sql = g_strdup_printf("INSERT INTO plugin_data (plugin_id, key, value) VALUES ('webhook', 'tmp:settled:%s',"
+		" '1:404x, 2 ,1:4o4,6,:404,1:,1:99') ON CONFLICT (plugin_id, key) DO UPDATE SET value = excluded.value", id);
+	axis_test_db_exec(fx->db, sql);
+	due_now(fx);
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(a), ==, 4);
+	g_assert_cmpuint(requests_of(b), ==, AXIS_PLUGIN_ATTEMPTS + 3);
+	g_free(reason);
+	reason = last_reason(fx);
+	g_assert_cmpstr(reason, ==, "Phone: The server answered 503. Destination 2: Done at an earlier attempt.");
+	server_free(a);
+	server_free(b);
+}
+
+/* "Address of this Axis, for links": a link that every reader of a notice sees
+ * holds no user name or password, and breaks on nothing. */
+static void
+test_webhook_address_for_links(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const refused[][2] = {
+		{ "https://admin:hunter7@axis.example.com", "must not hold a user name or a password" },
+		{ "https://x@evil.example", "must not hold a user name or a password" },
+		{ "https://axis.example.com?x=", "must not have a ? or a #" },
+		{ "https://axis.example.com/#", "must not have a ? or a #" },
+		{ "https://axis.example.com/[x](https://evil.example)", "may have only letters, digits, -, ., _, ~ and /" },
+		{ "https://axis.example.com/a%20b", "may have only letters, digits, -, ., _, ~ and /" },
+		{ "https://axis.example.com/||spoiler||", "may have only letters, digits, -, ., _, ~ and /" },
+		{ "https://axis.example.com/`x`", "may have only letters, digits, -, ., _, ~ and /" },
+		{ "https://ax%41is.example.com", "must name a host" },
+		{ "http://----%3A/", "must name a host" },
+		{ "http://", "must name a host" },
+		{ "https://axis.example.com:0/", "must have a port from 1 to 65535" },
+		{ "https://axis.example.com:99999", "must begin with https:// or http://" },
+		{ "ftp://axis.example.com", "must begin with https:// or http://" },
+		{ "axis.example.com", "must begin with https:// or http://" },
+	};
+	static const gchar *const taken[] = {
+		"https://axis.example.com", "http://axis.example.com:8080/", "https://example.com/media-server/axis_2~",
+		"http://[2001:db8::5]:8080", "http://192.0.2.10:8080"
+	};
+	Server *s = server_new();
+	guint i;
+
+	webhook_ready(fx);
+	destination(fx, 1, s, "ntfy", "attention.raised");
+	for (i = 0; i < G_N_ELEMENTS(refused); i++) {
+		g_autofree gchar *text = NULL;
+		g_autofree gchar *expected = g_strdup_printf("The address of this Axis, for links, %s", refused[i][1]);
+
+		axis_test_plugins_set(fx, "webhook", "axis_address", refused[i][0]);
+		if (axis_test_plugins_state(fx, "webhook") != AXIS_PLUGIN_NOT_STARTED)
+			g_error("expected %s to keep the plugin from starting", refused[i][0]);
+		text = axis_test_plugins_text(fx, "webhook");
+		assert_has(text, expected);
+		/* What was typed is not repeated. */
+		g_assert_null(strstr(text, "hunter7"));
+	}
+	for (i = 0; i < G_N_ELEMENTS(taken); i++) {
+		axis_test_plugins_set(fx, "webhook", "axis_address", taken[i]);
+		if (axis_test_plugins_state(fx, "webhook") != AXIS_PLUGIN_ACTIVE)
+			g_error("expected %s to be taken", taken[i]);
+	}
+	g_assert_cmpuint(requests_of(s), ==, 0);
+	server_free(s);
+}
+
+/* Five destinations: a long part keeps its end when the others are short. */
+static void
+test_webhook_reason_shares_room(Fixture *fx, gconstpointer data)
+{
+	/* 60 characters, the most of a name. */
+	static const gchar *const name = "The phone in the back room, the one by the window at the end";
+	Server *a = server_new();
+	Server *b = server_new();
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *expected = NULL;
+	guint n;
+
+	g_assert_cmpuint(strlen(name), ==, 60);
+	webhook_ready(fx);
+	destination(fx, 1, a, "ntfy", "");
+	set_of(fx, 1, "name", name);
+	for (n = 2; n <= 5; n++)
+		destination(fx, n, b, "ntfy", "");
+	a->status = 401;
+	g_assert_true(axis_plugin_manager_test(fx->manager, "webhook", "download.finished", &text, NULL));
+	expected = g_strdup_printf("%s: The server answered 401: the token was refused. Destination 2: The server answered"
+		" 204. Destination 3: The server answered 204. Destination 4: The server answered 204. Destination 5: The server"
+		" answered 204.", name);
+	g_assert_cmpstr(text, ==, expected);
+	server_free(a);
+	server_free(b);
 }
 
 /* ── Release rules ──────────────────────────────────────────────── */
@@ -2022,6 +2663,17 @@ main(
 	ADD("webhook/addresses", test_webhook_addresses);
 	AXIS_TEST_ADD_DB_CASE("/plugin-builtins/http/hands-out", Fixture, NULL, test_http_hands_out);
 	ADD("webhook/bound", test_webhook_bound);
+	ADD("webhook/settings-of-before", test_webhook_settings_of_before);
+	ADD("webhook/one-of-two-down", test_webhook_one_of_two_down);
+	ADD("webhook/will-not-change", test_webhook_will_not_change);
+	ADD("webhook/own-events", test_webhook_own_events);
+	ADD("webhook/test-to-one", test_webhook_test_to_one);
+	ADD("webhook/wrong-destination", test_webhook_wrong_destination);
+	ADD("webhook/notice-on-discord", test_webhook_notice_on_discord);
+	ADD("webhook/given-up-keeps-list", test_webhook_given_up_keeps_list);
+	ADD("webhook/given-up-then-again", test_webhook_given_up_then_again);
+	ADD("webhook/address-for-links", test_webhook_address_for_links);
+	ADD("webhook/reason-shares-room", test_webhook_reason_shares_room);
 	ADD("rules/all", test_rules);
 	ADD("rules/prefer", test_rules_prefer);
 	ADD("rules/bad-pattern", test_rules_bad_pattern);

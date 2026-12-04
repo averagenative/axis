@@ -308,10 +308,13 @@ test_links(void)
 	}
 }
 
-/* Every label in bold of the settings is one that the plugin has. */
+/* Every label in bold of the settings is one that the plugin has.  The Webhook
+ * notifier's destinations have the same labels after "Destination N: ", which
+ * the page says once. */
 static void
 test_labels(Fixture *fx, gconstpointer data)
 {
+	g_autoptr(GRegex) place = g_regex_new("^Destination [1-5]: ", 0, 0, NULL);
 	static const struct
 	{
 		const gchar *id;
@@ -334,9 +337,10 @@ test_labels(Fixture *fx, gconstpointer data)
 		for (k = 0; k < view->n_settings; k++) {
 			g_autoptr(GRegex) space = g_regex_new(" +", 0, 0, NULL);
 			g_autofree gchar *flat = g_regex_replace_literal(space, text, -1, 0, " ", 0, NULL);
+			g_autofree gchar *label = g_regex_replace_literal(place, view->settings[k].label, -1, 0, "", 0, NULL);
 
-			if (strstr(flat, view->settings[k].label) == NULL)
-				g_error("%s does not say what \"%s\" of %s is", of[i].page, view->settings[k].label, of[i].id);
+			if (strstr(flat, label) == NULL)
+				g_error("%s does not say what \"%s\" of %s is", of[i].page, label, of[i].id);
 		}
 	}
 }
