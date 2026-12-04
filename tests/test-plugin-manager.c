@@ -115,6 +115,10 @@ test_shape(Fixture *fx, gconstpointer data)
 		g_test_trap_assert_passed();
 		return;
 	}
+	/* One that never finishes loading meets Axis's own limit, not the
+	 * tests' longer one. */
+	if (strcmp(shape->name, "test-ctor-hang") == 0)
+		fx->load_ms = AXIS_PLUGIN_ACTIVATE_MS;
 	axis_test_plugins_put(fx, shape->name);
 	axis_test_plugins_start(fx);
 	g_assert_cmpint(axis_test_plugins_state(fx, shape->name), ==, AXIS_PLUGIN_OFF);
