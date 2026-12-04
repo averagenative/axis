@@ -1984,6 +1984,54 @@ test_estimates_and_reality(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(((AxisConversionRunEntry *)g_ptr_array_index(recent, 0))->result_size, >, 0);
 }
 
+/*
+ * A list, once committed, analyses the run's entries and units again, so
+ * that what reads the run is planned knowing its rows.  A table that
+ * another session holds (here as a VACUUM or another ANALYZE would) is
+ * skipped rather than waited for: the list is made as quickly, the other
+ * table is analysed, and the skip is logged.
+ */
+static void
+test_list_analysed(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *holder;
+	gint64 began;
+	gint64 first;
+
+	four_movies(fx);
+	holder = axis_db_pool_acquire(fx->t->pool, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(holder, &error));
+	g_assert_true(axis_db_conn_exec(holder, "LOCK TABLE conversion_run_entry IN SHARE UPDATE EXCLUSIVE MODE", 0, NULL,
+		NULL, &error));
+	g_assert_no_error(error);
+	began = g_get_monotonic_time();
+	first = make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
+	/* Not held up to the lock timeout (15 s). */
+	g_assert_cmpint(g_get_monotonic_time() - began, <, 10 * G_USEC_PER_SEC);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE,
+		"*skipping analyze of \"conversion_run_entry\"*lock not available*"), ==, 1);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry"), ==, 4);
+	g_assert_cmpint(N(fx, "SELECT c.reltuples::bigint FROM pg_class c WHERE c.oid = 'conversion_run_entry'::regclass"), <,
+		4);
+	g_assert_cmpint(N(fx, "SELECT c.reltuples::bigint FROM pg_class c WHERE c.oid = 'conversion_run_unit'::regclass"), ==,
+		4);
+	g_assert_true(axis_db_conn_rollback(holder, &error));
+	axis_db_pool_release(fx->t->pool, holder);
+
+	/* Unhindered, both: a second run of the same files. */
+	g_assert_true(axis_conversion_runs_cancel(fx->runs, first, "alice", &error));
+	g_assert_no_error(error);
+	make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
+	g_assert_cmpint(N(fx, "SELECT c.reltuples::bigint FROM pg_class c WHERE c.oid = 'conversion_run_entry'::regclass"), ==,
+		8);
+	g_assert_cmpint(N(fx, "SELECT c.reltuples::bigint FROM pg_class c WHERE c.oid = 'conversion_run_unit'::regclass"), ==,
+		8);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "*skipping analyze*"), ==, 1);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "*could not be analysed*"), ==, 0);
+}
+
 /* A list job that ended without a list leaves no run being listed for ever. */
 static void
 test_lost_list(Fixture *fx, gconstpointer data)
@@ -5721,6 +5769,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/list/movie-title", Fixture, NULL, test_list_movie_title);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/list/scopes", Fixture, NULL, test_list_scopes);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/list/lost", Fixture, NULL, test_lost_list);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/list/analysed", Fixture, NULL, test_list_analysed);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/ask/one-at-a-time", Fixture, NULL, test_one_at_a_time);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/ask/series-together", Fixture, NULL, test_series_together);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/ask/series-started-first", Fixture, NULL, test_series_started_first);

@@ -783,6 +783,16 @@ rank_units(
  * (18 ms) instead of by hash (15 ms), and keeping the index up to date made
  * every list 0.3 s slower (9.0 s against 8.7 s for the first), so there is
  * none.
+ *
+ * Nor is an ANALYZE of the two tables in the list's transaction, before the
+ * joins, though it gives the planner the right numbers (the second list
+ * 9.0 to 9.3 s, the ANALYZE 50 to 60 ms of it, the same test): it waits for
+ * a lock that a VACUUM or another session's ANALYZE holds (that session's
+ * until it commits), and past the lock timeout the list fails; with
+ * SKIP_LOCKED, or for a role that may not analyse the tables, it is skipped
+ * with a warning, and the joins are planned as misled as before.  The
+ * setting depends on nothing.  The tables are analysed once the list is
+ * committed instead (analyse_run_tables()), for what reads the run then.
  */
 static gboolean
 no_nested_loops(
@@ -792,6 +802,35 @@ no_nested_loops(
 ){
 	return axis_db_conn_exec(l->conn, off ? "SET LOCAL enable_nestloop = off" : "RESET enable_nestloop", 0, NULL, NULL,
 		error);
+}
+
+/*
+ * Once a list is committed, its entries and units are analysed, so that
+ * what reads the run from then on (its pages, its steps) is planned knowing
+ * its rows.  Autovacuum analyses a table once a tenth of it has changed:
+ * with the entries of many runs in the table, only several runs later, and
+ * until then every statement about the new run takes it for a row or two
+ * (the page of a second run of 50,000 files: 270 ms, against 130 ms
+ * analysed).  ANALYZE reads a sample of 30,000 rows whatever the table's
+ * size: 0.2 s of a list with 100,000 entries, 0.35 s with 3,000,000, on four
+ * cores with the tables in memory (on a disk, up to 30,000 pages read).
+ *
+ * After the commit, in a transaction of its own: the lock it takes (SHARE
+ * UPDATE EXCLUSIVE, which no read or write of the tables waits for) is held
+ * for the ANALYZE alone, and the list stands whatever becomes of it.
+ * SKIP_LOCKED: a table that a VACUUM or another ANALYZE holds is skipped
+ * rather than waited for, and keeps the statistics it has, as does one this
+ * role may not analyse (PostgreSQL warns, and the warning is logged).
+ */
+static void
+analyse_run_tables(List *l)
+{
+	g_autoptr(GError) local = NULL;
+
+	if (!axis_db_conn_exec(l->conn, "ANALYZE (SKIP_LOCKED) conversion_run_entry, conversion_run_unit", 0, NULL, NULL,
+	        &local))
+		g_message("conversion runs: run %" G_GINT64_FORMAT ": its entries and units could not be analysed: %s",
+			l->run_id, local->message);
 }
 
 /* The units, ranked; every entry's unit and place in the run's order. */
@@ -1154,6 +1193,7 @@ axis_conversion_runs_build_list(
 			goto rollback_quietly;
 		if (!axis_db_conn_commit(l.conn, error))
 			goto rollback;
+		analyse_run_tables(&l);
 		g_message("conversion runs: run %" G_GINT64_FORMAT ": %" G_GINT64_FORMAT " of the %" G_GINT64_FORMAT " files "
 			"left out as kept were added to its list (chosen by %s); the run is %s", run_id, l.listed, l.scope_files,
 			chosen_by != NULL ? chosen_by : "?", target);
@@ -1194,6 +1234,7 @@ axis_conversion_runs_build_list(
 		goto rollback_quietly;
 	if (!axis_db_conn_commit(l.conn, error))
 		goto rollback;
+	analyse_run_tables(&l);
 	g_message("conversion runs: run %" G_GINT64_FORMAT " listed: %" G_GINT64_FORMAT " of %" G_GINT64_FORMAT
 		" files, %" G_GINT64_FORMAT " of their estimates corrected from results, in the order \"%s\"", run_id, l.listed,
 		l.scope_files, l.corrected, axis_conversion_run_order_to_string(l.order));

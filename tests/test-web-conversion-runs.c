@@ -1281,7 +1281,8 @@ statements_for(
  * the last series with its episodes, the files left out) costs the same
  * few statements wherever it is in the list.  A second run's list, made
  * when the statistics know the first run's entries and not its own, takes
- * about as long as the first's (at most four times as long).
+ * about as long as the first's (at most four times as long), and leaves
+ * statistics that know its own.
  */
 static void
 test_scale(Fixture *fx, gconstpointer data)
@@ -1422,6 +1423,13 @@ test_scale(Fixture *fx, gconstpointer data)
 	}
 	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id IN (%" G_GINT64_FORMAT ", %"
 		G_GINT64_FORMAT ")", run, second), >=, 90000);
+	/* The list, committed, analysed the two tables again: the statistics
+	 * count the second run's entries and units too (the ANALYZE above, the
+	 * first's alone), and its page is planned knowing them. */
+	g_assert_cmpint(N(fx, "SELECT (c.reltuples >= 0.9 * (SELECT count(*) FROM conversion_run_entry))::int FROM pg_class c"
+		" WHERE c.oid = 'conversion_run_entry'::regclass"), ==, 1);
+	g_assert_cmpint(N(fx, "SELECT c.reltuples::bigint FROM pg_class c WHERE c.oid = 'conversion_run_unit'::regclass"), ==,
+		N(fx, "SELECT count(*) FROM conversion_run_unit"));
 	g_free(path);
 	path = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT, second);
 	started = g_get_monotonic_time();
