@@ -1886,7 +1886,7 @@ test_webhook_test_to_one(Fixture *fx, gconstpointer data)
 	webhook_ready(fx);
 	destination(fx, 1, a, "ntfy", "");
 	destination(fx, 2, b, "ntfy", "");
-	g_assert_true(axis_plugin_manager_test_to(fx->manager, "webhook", "attention.raised", "2", &text, NULL));
+	g_assert_true(axis_plugin_manager_test_to(fx->manager, "webhook", "attention.raised", "2", NULL, &text, NULL));
 	g_assert_cmpuint(requests_of(a), ==, 0);
 	g_assert_cmpuint(requests_of(b), ==, 1);
 	g_assert_cmpstr(text, ==, "Destination 2: The server answered 204.");
@@ -1909,10 +1909,10 @@ test_webhook_test_to_one(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(kept, ==, "0");
 	/* One that is not in use, or not there, is sent nothing. */
 	g_free(text);
-	g_assert_true(axis_plugin_manager_test_to(fx->manager, "webhook", "attention.raised", "3", &text, NULL));
+	g_assert_true(axis_plugin_manager_test_to(fx->manager, "webhook", "attention.raised", "3", NULL, &text, NULL));
 	g_assert_cmpstr(text, ==, "Destination 3 has no address.");
 	g_free(text);
-	g_assert_true(axis_plugin_manager_test_to(fx->manager, "webhook", "attention.raised", "6", &text, NULL));
+	g_assert_true(axis_plugin_manager_test_to(fx->manager, "webhook", "attention.raised", "6", NULL, &text, NULL));
 	g_assert_cmpstr(text, ==, "There is no destination 6.");
 	g_assert_cmpuint(requests_of(a) + requests_of(b), ==, 1);
 	/* The plugin's own Test button: every one in use. */
