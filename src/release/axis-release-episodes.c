@@ -27,6 +27,16 @@ axis_release_states(
 			release->air_day);
 		return;
 	}
+	/* A part of a season, or a list of seasons: not the whole of any season,
+	 * and not episodes it names. */
+	if (release->season_part > 0) {
+		states->code = "partial_season";
+		return;
+	}
+	if (release->seasons_listed > 0) {
+		states->code = "season_list";
+		return;
+	}
 	if (release->season_first < 0) {
 		if (release->complete) {
 			states->kind = AXIS_RELEASE_HOLDS_COMPLETE;

@@ -17,6 +17,9 @@
  *  - every number is in range (years believed, episode lists within their
  *    limit, real dates, at most eight languages), and every enumeration
  *    has a name;
+ *  - a part of a season is read only with one season and no episode, a
+ *    range of seasons rises within its limit, and a list of seasons is never
+ *    a range (release-parsing-closer-to-the-arrs, A1);
  *  - reading the same bytes twice, or as a NUL-terminated string, gives
  *    the same reading, and the title's key is stable;
  *  - the reading after a known title (check_after()) holds to its own
@@ -159,6 +162,22 @@ check_reading(
 		FAIL("seasons out of range");
 	if (r->episode_count > AXIS_RELEASE_MAX_NUMBERS || r->absolute_count > AXIS_RELEASE_MAX_NUMBERS)
 		FAIL("too many episodes");
+	/* A part: of one season, with no episode or absolute number; 1 to 99. */
+	if (r->season_part != 0 && (r->season_part < 1 || r->season_part > 99 || r->season_first < 0 ||
+	    r->season_last != r->season_first || r->episode_count != 0 || r->absolute_count != 0 ||
+	    r->seasons_listed != 0))
+		FAIL("a part that is not of one season alone");
+	/* A list: never a range, its first season the reading's, every season in
+	 * range; with no episode. */
+	if (r->seasons_listed != 0) {
+		if (r->seasons_listed < 2 || r->season_first < 0 || r->season_last != r->season_first ||
+		    r->seasons_named[0] != r->season_first || r->episode_count != 0)
+			FAIL("a list of seasons that is a range, or one season");
+		for (i = 0; i < MIN(r->seasons_listed, (guint)AXIS_RELEASE_MAX_LISTED); i++) {
+			if (r->seasons_named[i] < 0 || r->seasons_named[i] > 9999)
+				FAIL("a listed season out of range");
+		}
+	}
 	for (i = 0; i < r->episode_count; i++) {
 		if (r->episodes[i] < 0 || r->episodes[i] > 9999)
 			FAIL("an episode out of range");

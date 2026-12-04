@@ -859,7 +859,9 @@ typedef struct
  * AxisTvHolds:
  * @ok: the release holds episodes of the series' data
  * @code: when not ok: "absolute_only", "no_such_episode", "no_such_season",
- *   "no_such_date", "ambiguous_date", "no_episode", "cross_season"; and from
+ *   "no_such_date", "ambiguous_date", "no_episode", "cross_season",
+ *   "partial_season" (a part or a volume of a season), "season_list" (seasons
+ *   listed, not a range); and from
  *   axis_tv_match_release_anime() alone: "season_and_absolute",
  *   "absolute_unusable", "absolute_zero", "absolute_decimal",
  *   "absolute_unknown", "absolute_unaired", "absolute_ambiguous",

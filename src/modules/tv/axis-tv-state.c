@@ -911,6 +911,26 @@ whole_seasons(
 		g_strdup_printf("it holds seasons %d to %d", first, last);
 }
 
+/* "it names seasons 1, 2 and 4 and does not say it holds those between: a
+ * list of seasons is not matched". */
+static gchar *
+season_list_words(const AxisRelease *parsed)
+{
+	GString *out = g_string_new("it names seasons ");
+	guint kept = MIN(parsed->seasons_listed, (guint)AXIS_RELEASE_MAX_LISTED);
+	guint i;
+
+	for (i = 0; i < kept; i++) {
+		if (i > 0)
+			g_string_append(out, i + 1 == kept && kept == parsed->seasons_listed ? " and " : ", ");
+		g_string_append_printf(out, "%d", parsed->seasons_named[i]);
+	}
+	if (kept < parsed->seasons_listed)
+		g_string_append(out, " and more");
+	g_string_append(out, " and does not say it holds those between: a list of seasons is not matched");
+	return g_string_free(out, FALSE);
+}
+
 void
 axis_tv_match_release(
 	const AxisRelease  *parsed,
@@ -987,6 +1007,11 @@ axis_tv_match_release(
 				"absolute episode number (%d), which is not matched to a season and an episode", states.absolute));
 		else if (g_strcmp0(states.code, "cross_season") == 0)
 			refuse(holds, "cross_season", g_strdup("it numbers episodes across seasons, which is not read"));
+		else if (g_strcmp0(states.code, "partial_season") == 0)
+			refuse(holds, "partial_season", g_strdup_printf("it is part %d of season %d, and its name does not say "
+				"which episodes that is", parsed->season_part, parsed->season_first));
+		else if (g_strcmp0(states.code, "season_list") == 0)
+			refuse(holds, "season_list", season_list_words(parsed));
 		else
 			refuse(holds, "no_episode", g_strdup("it names no season or episode"));
 		return;

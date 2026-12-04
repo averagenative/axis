@@ -589,7 +589,14 @@ static const Gate gates[] = {
 	{ "kill -9 $$; sleep 1\n", AXIS_PLUGIN_ALLOW, NULL, AXIS_PLUGIN_GUARD_HELD },
 	{ "sleep 30\n", AXIS_PLUGIN_ALLOW, NULL, AXIS_PLUGIN_GUARD_HELD },
 	/* Later: a purge cannot be delayed, so that is no answer to it. */
-	{ "echo 120; exit 11\n", AXIS_PLUGIN_DELAY, NULL, AXIS_PLUGIN_GUARD_HELD }
+	{ "echo 120; exit 11\n", AXIS_PLUGIN_DELAY, NULL, AXIS_PLUGIN_GUARD_HELD },
+	/* A number beyond 255, or below 0, is what the system makes of it, its
+	 * last 8 bits (bash's exit takes the rest of the division by 256), as
+	 * Axis reads it: 110767407115 is 11, later, as above; -246 is 10, no. */
+	{ "echo 120; exit 110767407115\n", AXIS_PLUGIN_DELAY, NULL, AXIS_PLUGIN_GUARD_HELD },
+	{ "exit -246\n", AXIS_PLUGIN_DENY, "It gave no reason.", AXIS_PLUGIN_GUARD_DENIED },
+	/* Beyond 64 bits bash says it is no number and exits 2: no answer. */
+	{ "exit 99999999999999999999\n", AXIS_PLUGIN_ALLOW, NULL, AXIS_PLUGIN_GUARD_HELD }
 };
 
 static void

@@ -117,6 +117,17 @@ fuzz_http(const AxisPluginHost *host, const AxisPluginRequest *request, gchar **
 	return status;
 }
 
+/* The exit status of a script: "~status", from -255 to 255 (below 0, it did
+ * not end by itself), for the host and a target's model of the answer alike.
+ * The rest of the division is of the 64-bit number, and only then is it an
+ * int: cut to an int first, 110767407115 became -245, an end by a signal,
+ * where the model, of the 64-bit number, read 11, later. */
+static gint
+fuzz_exit_status(void)
+{
+	return (gint)(g_ascii_strtoll(fuzz_value("~status"), NULL, 10) % 256);
+}
+
 static gboolean
 fuzz_run(const AxisPluginHost *host, const AxisPluginScript *script, AxisPluginScriptResult *result)
 {
@@ -124,7 +135,7 @@ fuzz_run(const AxisPluginHost *host, const AxisPluginScript *script, AxisPluginS
 
 	if (script->script == NULL || *script->script == '\0')
 		FAIL("a script without a name");
-	result->exit_status = (gint)g_ascii_strtoll(fuzz_value("~status"), NULL, 10) % 256;
+	result->exit_status = fuzz_exit_status();
 	result->output = g_strdup(said);
 	result->first_line = g_strndup(said, strcspn(said, "\n"));
 	result->problem = result->exit_status < 0 ? g_strdup("it was ended") : NULL;

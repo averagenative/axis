@@ -47,6 +47,18 @@ typedef struct
 	gboolean complete;
 	gint     version;
 	gboolean unbelievable;
+	/* A part of the one season ("S02.Part.1"): 1 to 99; 0: none. */
+	gint     season_part;
+	/* Season marks in a row that are no range (season_marks()): the seasons
+	 * they name, ranges written out, the first AXIS_RELEASE_MAX_LISTED kept;
+	 * 0: none.  @pair: two marks with no hyphen, the second higher, which
+	 * apply_mark() reads as a range when "Complete" is said before or after
+	 * them, and as a list otherwise. */
+	guint    n_listed;
+	gint     listed[AXIS_RELEASE_MAX_LISTED];
+	gboolean pair;
+	/* "01 - 119 [Batch]": the word Batch is claimed with the mark. */
+	gboolean batch;
 } Marker;
 
 /* Where a word of the tail stands. */
@@ -80,6 +92,8 @@ typedef struct
 	const gchar *texts[MAX_TOKENS];
 	gboolean     claimed[MAX_TOKENS];
 	gboolean     year_ahead[MAX_TOKENS + 1];
+	gboolean     batch_ahead[MAX_TOKENS + 1];	/* the word Batch at or after a token */
+	gboolean     batch_read;	/* a batch read by its word ("01 - 119 [Batch]") */
 	guint        n;
 	gchar        buffer[AXIS_RELEASE_NAME_MAX * 2 + MAX_TOKENS + 8];
 	gsize        used;
@@ -392,6 +406,10 @@ marker_reset(Marker *m)
 	m->complete = FALSE;
 	m->version = 0;
 	m->unbelievable = FALSE;
+	m->season_part = 0;
+	m->n_listed = 0;
+	m->pair = FALSE;
+	m->batch = FALSE;
 }
 
 static void
@@ -1039,6 +1057,276 @@ season_words(
 	return j - i;
 }
 
+/* "One" to "Ten": the number; 0 for another word. */
+static gint
+number_word(const gchar *t)
+{
+	static const gchar *const words[] = {
+		"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(words); i++) {
+		if (is_word(t, words[i]))
+			return (gint)i + 1;
+	}
+	return 0;
+}
+
+/*
+ * A part or a volume of a season at token @i, with or without a lone hyphen
+ * before it: "Part 1", "Pt.2", "Vol.02", "Volume Three", and joined "Part1",
+ * "Pt2", "Vol2", "P1" (any case; 1 to 99, or One to Ten).  Read only right
+ * after a mark that names one season and no episode (season_marks()):
+ * anywhere else these are words of a title.  Returns the tokens it covers,
+ * the hyphen included, 0 for none; *@part is its number.
+ */
+static guint
+season_part_at(
+	const Parse *p,
+	guint        i,
+	gint        *part
+){
+	static const gchar *const joined[] = { "volume", "part", "vol", "pt", "p" };
+	guint at = i;
+	const gchar *t;
+	const gchar *q;
+	gint value;
+	guint k;
+
+	if (at < p->n && (p->tokens[at].flags & TOK_HYPHEN))
+		at++;
+	if (at >= p->n || (p->tokens[at].flags & TOK_HYPHEN))
+		return 0;
+	t = p->tokens[at].text;
+	if (is_word(t, "part") || is_word(t, "pt") || is_word(t, "vol") || is_word(t, "volume")) {
+		const gchar *next;
+
+		if (at + 1 >= p->n || (p->tokens[at + 1].flags & TOK_HYPHEN))
+			return 0;
+		next = p->tokens[at + 1].text;
+		q = next;
+		if (read_number(&q, 1, 2, &value) && *q == '\0' && value >= 1) {
+			*part = value;
+			return at + 2 - i;
+		}
+		value = number_word(next);
+		if (value > 0) {
+			*part = value;
+			return at + 2 - i;
+		}
+		return 0;
+	}
+	for (k = 0; k < G_N_ELEMENTS(joined); k++) {
+		gsize length = strlen(joined[k]);
+
+		q = t + length;
+		if (g_ascii_strncasecmp(t, joined[k], length) == 0 && g_ascii_isdigit(*q) && read_number(&q, 1, 2, &value) &&
+		    *q == '\0' && value >= 1) {
+			*part = value;
+			return at + 1 - i;
+		}
+	}
+	return 0;
+}
+
+/*
+ * A mark at @i that names whole seasons and no episode ("S02", "S01-S03",
+ * "S02.COMPLETE", "Season 2", "Seasons 1-3"), with the part that follows a
+ * mark of one season: the tokens it covers, 0 for none.  For the marks after
+ * the first of a run (season_marks()).
+ */
+static guint
+season_mark_at(
+	const Parse *p,
+	guint        i,
+	Marker      *m
+){
+	guint span;
+	gint value;
+
+	if (i >= p->n || (p->tokens[i].flags & TOK_HYPHEN))
+		return 0;
+	if (token_season_episode(p->tokens[i].text, m)) {
+		/* "S01 E02" is an episode. */
+		if (m->n_episodes > 0 || (i + 1 < p->n && token_more_episode(p->tokens[i + 1].text, &value)))
+			return 0;
+		span = 1;
+		if (i + 1 < p->n && is_word(p->tokens[i + 1].text, "complete")) {
+			m->complete = TRUE;
+			span++;
+		}
+	} else {
+		span = season_words(p, i, m);
+		if (span == 0 || m->n_episodes > 0)
+			return 0;
+	}
+	if (m->unbelievable)
+		return 0;
+	if (m->season_first == m->season_last) {
+		gint part = 0;
+		guint more = season_part_at(p, i + span, &part);
+
+		if (more > 0) {
+			m->season_part = part;
+			span += more;
+		}
+	}
+	return span;
+}
+
+/* Adds the seasons @first to @last to @m's list. */
+static void
+list_seasons(
+	Marker *m,
+	gint    first,
+	gint    last
+){
+	gint season;
+
+	for (season = first; season <= last && m->n_listed < G_MAXUINT; season++) {
+		if (m->n_listed < AXIS_RELEASE_MAX_LISTED)
+			m->listed[m->n_listed] = season;
+		m->n_listed++;
+	}
+}
+
+/*
+ * After the mark @m that names whole seasons and no episode, at tokens @i to
+ * @i + @span: the part of its one season (season_part_at()), or the season
+ * marks that follow it in a row, with a lone hyphen between any two.
+ *
+ *  - Two marks of one season joined by a lone hyphen, the second higher
+ *    ("S01 - S06", "Season 01 - Season 06"), and three or more each one more
+ *    than the last ("S02 S03 S04"), are the range from the first to the last.
+ *  - Two with no hyphen, the second higher ("S01 S05"), are a pair: a range
+ *    when "Complete" is said before or after them, else a list (apply_mark()
+ *    knows what came before).
+ *  - Any other run is a list ("S01 S02 S04", "S06 - S01", "S01-S03 S05"):
+ *    read as its first season, with the list kept, so that nothing takes the
+ *    first for the whole.
+ *
+ * A mark that repeats the season just before it adds nothing ("Season 1
+ * S01"), as before.  Returns the tokens covered.
+ */
+static guint
+season_marks(
+	const Parse *p,
+	guint        i,
+	guint        span,
+	Marker      *m
+){
+	Marker next;
+	guint end = i + span;
+	guint marks = 1;
+	gint previous = m->season_last;
+	gboolean single = m->season_first == m->season_last;
+	gboolean rising = TRUE;
+	gboolean hyphen = FALSE;
+	gboolean complete = m->complete;
+
+	if (m->unbelievable)
+		return span;
+	if (single) {
+		gint part = 0;
+		guint more = season_part_at(p, end, &part);
+
+		if (more > 0) {
+			m->season_part = part;
+			return span + more;
+		}
+	}
+	list_seasons(m, m->season_first, m->season_last);
+	for (;;) {
+		guint at = end;
+		gboolean lone = FALSE;
+		guint more;
+
+		if (at < p->n && (p->tokens[at].flags & TOK_HYPHEN)) {
+			lone = TRUE;
+			at++;
+		}
+		more = season_mark_at(p, at, &next);
+		if (more == 0)
+			break;
+		end = at + more;
+		complete = complete || next.complete;
+		/* "Season 2 S02", "Season 2 S02 Part 1": the same season again. */
+		if (marks == 1 && next.season_first == next.season_last && next.season_first == previous &&
+		    m->season_first == m->season_last) {
+			if (next.season_part > 0) {
+				m->season_part = next.season_part;
+				break;
+			}
+			continue;
+		}
+		marks++;
+		if (marks == 2)
+			hyphen = lone;
+		if (next.season_first != next.season_last || next.season_part > 0)
+			single = FALSE;
+		if (next.season_first != previous + 1)
+			rising = FALSE;
+		list_seasons(m, next.season_first, next.season_last);
+		previous = next.season_last;
+	}
+	m->complete = complete;
+	if (marks == 1) {
+		m->n_listed = 0;
+		return end - i;
+	}
+	if (single && previous > m->season_first && previous - m->season_first + 1 <= AXIS_RELEASE_MAX_NUMBERS &&
+	    ((marks == 2 && hyphen) || (marks >= 3 && rising))) {
+		m->season_last = previous;
+		m->n_listed = 0;
+		return end - i;
+	}
+	if (single && marks == 2 && !hyphen && previous > m->season_first &&
+	    previous - m->season_first + 1 <= AXIS_RELEASE_MAX_NUMBERS)
+		m->pair = TRUE;
+	m->season_last = m->season_first;
+	m->season_part = 0;
+	return end - i;
+}
+
+/* "01 - 119" with the word Batch after it ("01 - 119 [1080p] [Batch]"): a
+ * range of absolute numbers from token @i, two digits or more each, the
+ * second larger.  Without Batch the first number stays a word of the title,
+ * as before. */
+static guint
+batch_range(
+	const Parse *p,
+	guint        i,
+	Marker      *m
+){
+	gint first;
+	gint last;
+	gint version;
+	guint digits;
+
+	if (i + 2 >= p->n || !p->batch_ahead[i + 3] || (p->tokens[i].flags & TOK_HYPHEN) ||
+	    !(p->tokens[i + 1].flags & TOK_HYPHEN) || (p->tokens[i + 2].flags & TOK_HYPHEN))
+		return 0;
+	if (!token_number(p->tokens[i].text, &first, &version, &digits) || version != 0 || digits < 2 ||
+	    (digits == 4 && plausible_year(p, first)))
+		return 0;
+	if (!token_number(p->tokens[i + 2].text, &last, &version, &digits) || version != 0 || digits < 2 ||
+	    (digits == 4 && plausible_year(p, last)) || last <= first)
+		return 0;
+	marker_reset(m);
+	push_number(m, m->absolute, &m->n_absolute, first);
+	push_range(m, m->absolute, &m->n_absolute, last);
+	m->batch = TRUE;
+	return 3;
+}
+
+/* "Ep01", "EP12": an absolute number written with Ep. */
+static gboolean
+ep_prefixed(const gchar *t)
+{
+	return (t[0] == 'E' || t[0] == 'e') && (t[1] == 'P' || t[1] == 'p') && g_ascii_isdigit(t[2]);
+}
+
 /*
  * The episode mark that starts at token @i, read into @m.  Returns how
  * many tokens it covers, 0 when there is none.
@@ -1076,14 +1364,15 @@ mark_at(
 			m->complete = TRUE;
 			return 2;
 		}
-		/* "Complete Season 2", "Complete S02": the mark, complete. */
+		/* "Complete Season 2", "Complete S02": the mark, complete (and its
+		 * part, or the season marks after it: season_marks()). */
 		if (!is_word(next, "complete") && !(p->tokens[i + 1].flags & TOK_HYPHEN)) {
 			span = season_words(p, i + 1, m);
 			if (span == 0 && token_season_episode(next, m) && m->n_episodes == 0)
 				span = 1;
 			if (span > 0 && m->n_episodes == 0) {
 				m->complete = TRUE;
-				return span + 1;
+				return season_marks(p, i + 1, span, m) + 1;
 			}
 		}
 		return 0;
@@ -1109,6 +1398,9 @@ mark_at(
 			m->complete = TRUE;
 			span++;
 		}
+		/* "S02.Part.1"; "S01 - S06", "S01 S02 S04". */
+		if (m->n_episodes == 0)
+			span = season_marks(p, i, span, m);
 		return span;
 	}
 	if (token_cross(t, m))
@@ -1136,16 +1428,36 @@ mark_at(
 		}
 	}
 	span = season_words(p, i, m);
-	if (span > 0)
+	if (span > 0) {
+		/* "Season 2 Part 1"; "Season 01 - Season 06". */
+		if (m->n_episodes == 0)
+			span = season_marks(p, i, span, m);
 		return span;
-	if (token_absolute(t, m))
+	}
+	if (token_absolute(t, m)) {
+		/* "Ep01-12", "EP01-EP12": a batch, as "Episodes 01-12" is. */
+		if (ep_prefixed(t) && m->version == 0 && i + 1 < p->n && (p->tokens[i + 1].flags & TOK_AFTER_HYPHEN) &&
+		    !(p->tokens[i + 1].flags & TOK_HYPHEN)) {
+			const gchar *next = p->tokens[i + 1].text;
+
+			if (ep_prefixed(next))
+				next += 2;
+			/* (A lower number after it is no end of a range, as after an
+			 * episode: it stays a word.) */
+			if (token_number(next, &last, &version, &digits) && version == 0 && m->n_absolute > 0 &&
+			    last > m->absolute[m->n_absolute - 1]) {
+				push_range(m, m->absolute, &m->n_absolute, last);
+				return 2;
+			}
+		}
 		return 1;
-	/* "Episode 7", "Ep 2". */
-	if ((is_word(t, "episode") || is_word(t, "ep")) && i + 1 < p->n &&
+	}
+	/* "Episode 7", "Ep 2"; "Episodes 01-12". */
+	if ((is_word(t, "episode") || is_word(t, "ep") || is_word(t, "episodes")) && i + 1 < p->n &&
 	    !(p->tokens[i + 1].flags & TOK_HYPHEN)) {
 		const gchar *next = p->tokens[i + 1].text;
 
-		if (token_number(next, &value, &version, &digits) && word_mark_believed(p, i + 2)) {
+		if (!is_word(t, "episodes") && token_number(next, &value, &version, &digits) && word_mark_believed(p, i + 2)) {
 			marker_reset(m);
 			push_number(m, m->absolute, &m->n_absolute, value);
 			m->version = version;
@@ -1175,7 +1487,8 @@ mark_at(
 		push_range(m, m->absolute, &m->n_absolute, last);
 		return 1;
 	}
-	return 0;
+	/* "01 - 119 [Batch]". */
+	return batch_range(p, i, m);
 }
 
 /* ── Tokens ─────────────────────────────────────────────────────── */
@@ -2309,6 +2622,26 @@ has_episode_info(const AxisRelease *r)
 	return r->season_first >= 0 || r->episode_count > 0 || r->absolute_count > 0 || r->air_year > 0;
 }
 
+/* The part or the list of seasons of the mark @m, on the release: a pair of
+ * marks ("S01 S05") is a range when "Complete" is said before or after it,
+ * else a list (season_marks()). */
+static void
+apply_seasons(
+	AxisRelease  *r,
+	const Marker *m
+){
+	guint k;
+
+	r->season_part = m->season_part;
+	if (m->pair && (r->complete || m->complete) && m->n_listed == 2) {
+		r->season_last = m->listed[1];
+		return;
+	}
+	r->seasons_listed = m->n_listed;
+	for (k = 0; k < MIN(m->n_listed, (guint)AXIS_RELEASE_MAX_LISTED); k++)
+		r->seasons_named[k] = m->listed[k];
+}
+
 /* The mark @m read from tokens @i to @i + @span: the first sets the
  * episodes; a later one adds only what does not contradict them. */
 static void
@@ -2319,6 +2652,7 @@ apply_mark(
 	guint         span
 ){
 	AxisRelease *r = p->r;
+	gboolean partial = m->season_part > 0 || m->n_listed > 0;
 	gboolean season_only = m->season_first >= 0 && m->n_episodes == 0 && m->n_absolute == 0 && m->year == 0;
 	gboolean absolute_only = m->season_first < 0 && m->n_episodes == 0 && m->n_absolute > 0 && m->year == 0;
 	gboolean complete_only = m->season_first < 0 && m->n_episodes == 0 && m->n_absolute == 0 && m->year == 0;
@@ -2343,19 +2677,28 @@ apply_mark(
 		r->complete = r->complete || m->complete;
 		if (m->version > 0 && r->version == 0)
 			r->version = m->version;
+		apply_seasons(r, m);
+		if (m->batch)
+			p->batch_read = TRUE;
 		return;
 	}
-	if (season_only && r->season_first == m->season_first && r->season_last == m->season_last) {
+	/* A later part or list of seasons ("Season 2 ... S02.Part.1") is taken
+	 * only on a whole season it begins with: never on episodes. */
+	if (season_only && r->season_first == m->season_first && r->season_last == m->season_last &&
+	    (!partial || (r->episode_count == 0 && r->absolute_count == 0 && r->season_part == 0 &&
+	                  r->seasons_listed == 0))) {
 		r->complete = r->complete || m->complete;
+		if (partial)
+			apply_seasons(r, m);
 		return;
 	}
-	if (season_only && r->season_first < 0 && r->episode_count == 0 && r->air_year == 0) {
+	if (season_only && r->season_first < 0 && r->episode_count == 0 && r->air_year == 0 && !partial) {
 		r->season_first = m->season_first;
 		r->season_last = m->season_last;
 		r->complete = r->complete || m->complete;
 		return;
 	}
-	if (absolute_only && r->absolute_count == 0 && r->air_year == 0) {
+	if (absolute_only && r->absolute_count == 0 && r->air_year == 0 && r->season_part == 0 && r->seasons_listed == 0) {
 		r->absolute_count = m->n_absolute;
 		for (k = 0; k < m->n_absolute; k++)
 			r->absolute[k] = m->absolute[k];
@@ -2735,6 +3078,10 @@ read_tail(
 			k++;
 			continue;
 		}
+		if (p->batch_read && is_word(p->tokens[k].text, "batch")) {
+			k++;
+			continue;
+		}
 		rule = rule_at(p, k, &span);
 		if (rule != NULL) {
 			gboolean counts;
@@ -2752,6 +3099,11 @@ read_tail(
 				k = read_edition(p, k, counts);
 				continue;
 			}
+			/* "Complete" after episodes or absolute numbers ("Ep01-12.Complete",
+			 * "S01E01-E10.Complete") says they are all there, not that every
+			 * season is. */
+			if (rule->field == AXIS_RULE_COMPLETE && (p->r->episode_count > 0 || p->r->absolute_count > 0))
+				counts = FALSE;
 			if (counts)
 				apply_rule(p, rule);
 			else
@@ -2974,6 +3326,10 @@ read_name(Parse *p)
 		else
 			p->year_ahead[i - 1] = p->year_ahead[i];
 	}
+	/* Where the word Batch lies ahead ("01 - 119 [1080p] [Batch]"). */
+	p->batch_ahead[p->n] = FALSE;
+	for (i = p->n; i > 0; i--)
+		p->batch_ahead[i - 1] = p->batch_ahead[i] || is_word(p->tokens[i - 1].text, "batch");
 
 	/* The anchor: the first episode mark or hard token.  A mark that is the
 	 * first token, with a year ahead of it, is a title ("12x12.2018"), and
