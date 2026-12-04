@@ -778,8 +778,12 @@ axis_tv_plan_series(
 /**
  * axis_tv_withdraw_searches:
  * @conn: the caller's transaction, which holds the series' row locked
+ * @searchable: whether the series can be searched now
+ *   (axis_tv_series_searchable())
  * @withdrawn: (out): the searches withdrawn
  * @asked_again: (out): a person's broader searches queued again
+ * @not_asked: (out): a person's broader searches not queued again, because
+ *   the series cannot be searched now
  *
  * For a change of the series' quality profile: its searches that are queued,
  * not running, and not a person's own are withdrawn, cancelled as the job
@@ -790,17 +794,22 @@ axis_tv_plan_series(
  * (axis_tv_store_enqueue_narrower()), in whose place that person's search is
  * queued again, with their cause and name; but while that person's search
  * is still running (it queued them after its last look at the profile), they
- * stay queued and run with the new profile.  A person's own search (Search
- * now, a manual search's list) stays queued, and runs with the profile the
- * series has when it runs.  A running search is left to end (what it does
- * then: axis_tv_run_search()).
+ * stay queued and run with the new profile.  When the series cannot be
+ * searched now (!@searchable), every such narrower search is withdrawn and
+ * no person's search is queued again: it would only fail and put its
+ * episodes off by the floor.  A person's own search (Search now, a manual
+ * search's list) stays queued, and runs with the profile the series has
+ * when it runs.  A running search is left to end (what it does then:
+ * axis_tv_run_search()).
  */
 gboolean
 axis_tv_withdraw_searches(
 	AxisDbConn  *conn,
 	gint64       series_id,
+	gboolean     searchable,
 	guint       *withdrawn,
 	guint       *asked_again,
+	guint       *not_asked,
 	GError     **error
 );
 

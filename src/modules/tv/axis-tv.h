@@ -1683,12 +1683,17 @@ axis_tv_edit(
  *   person's own: they run with the new profile
  * @running: the series' searches that were running, begun with the old
  *   profile (axis_tv_run_search() says what each does when it ends)
- * @running_again: of @running, those searching again already after an
- *   earlier change of profile: they do not search a third time
+ * @running_again: of @running, those whose job searched again already after
+ *   an earlier change of profile, in this run or an earlier attempt: they do
+ *   not search again
+ * @not_asked: a person's broader searches not asked for again in place of
+ *   the narrower ones they had queued, which were withdrawn, because the
+ *   series cannot be searched now: they would only fail
  * @cannot_search: the series cannot be searched now (its destination is
  *   offline or gone, or its profile cannot be used), so Axis queued none of
- *   its own searches; the scheduler searches it once it can be.  Not set for
- *   a held series, whose hold is why.
+ *   its own searches; the scheduler searches it once it can be.  Set for a
+ *   held series, whose hold is why Axis queued none, only with @not_asked:
+ *   nothing searches it by itself, so the person has to search again.
  */
 typedef struct
 {
@@ -1700,6 +1705,7 @@ typedef struct
 	guint    waiting;
 	guint    running;
 	guint    running_again;
+	guint    not_asked;
 	gboolean cannot_search;
 } AxisTvEdited;
 
@@ -2608,10 +2614,12 @@ axis_tv_request_search(
  * accepted is blocklisted), its episodes are set back as the change sets
  * them, and it searches once more at once with the new one, in place of the
  * narrower searches: with the cause "profile", or a person's own cause and
- * name.  It does that once for each job (the job's payload marks it,
- * "searched_again"); after a second change, the narrower searches follow.
- * The last look at the profile and the narrower searches are one
- * transaction that holds the series' row.  @report is the last search's. */
+ * name.  It does that once for each job, whatever attempt (the job's payload
+ * marks it, "searched_again"); after a second change, its episodes are left
+ * due for the scheduler, and no narrower search follows but a person's on a
+ * held series, which nothing else searches.  The last look at the profile
+ * and the narrower searches are one transaction that holds the series' row.
+ * @report is the last search's. */
 gboolean
 axis_tv_run_search(
 	AxisTv                   *self,

@@ -1631,13 +1631,12 @@ test_attention(Fixture *fx, gconstpointer data)
 			n = q(fx, "SELECT text FROM series_event WHERE series_id = %" G_GINT64_FORMAT " AND kind = 'changed'"
 				" ORDER BY id DESC LIMIT 1", ferry);
 			g_assert_cmpstr(n, ==, "Changed by root: the quality profile to Balanced. No new search is queued. 1 search "
-				"for it is searching again already, after an earlier change of profile; it does not search a third "
-				"time.");
+				"for it searched again already, after an earlier change of profile, and does not search again.");
 			reply = get_as(fx, fx->admin, again);
 			assert_contains(reply.body, "The quality profile is Balanced now. No new search was queued: searches for the "
 				"series were queued or running already. A queued one searches with the new profile. A running one "
-				"searches again with it if the old profile accepts nothing it found, unless it is searching again "
-				"already after an earlier change: a search does that only once.");
+				"searches again with it if the old profile accepts nothing it found, unless it searched again already "
+				"after an earlier change: a search does that only once.");
 			axis_test_reply_clear(&reply);
 
 			axis_test_db_exec(fx->t->db, free_it);
@@ -1668,6 +1667,54 @@ test_attention(Fixture *fx, gconstpointer data)
 			assert_contains(reply.body, expected);
 			assert_lacks(reply.body, "Nothing of the series is wanted");
 			axis_test_reply_clear(&reply);
+
+			/* Held, and root's search of season 1 had queued S01E01 by itself:
+			 * with the destination offline, that one is withdrawn and root's
+			 * search is not queued again (it would only fail), and the notice
+			 * and the history say that root has to search again once the
+			 * destination is back, since nothing searches a held series by
+			 * itself. */
+			{
+				g_autofree gchar *hold = g_strdup_printf("UPDATE series SET search_hold = 'brought' WHERE id = %"
+					G_GINT64_FORMAT, ferry);
+				g_autofree gchar *unhold = g_strdup_printf("UPDATE series SET search_hold = NULL WHERE id = %"
+					G_GINT64_FORMAT, ferry);
+				g_autofree gchar *narrower = g_strdup_printf("INSERT INTO job (kind, queue, payload, priority, max_attempts,"
+					" dedupe_key) VALUES ('tv.search', 'searches', jsonb_build_object('series', %" G_GINT64_FORMAT
+					", 'scope', 'episode', 'item', %" G_GINT64_FORMAT ", 'cause', 'manual', 'user', 'root', 'from_scope',"
+					" 'season', 'from_item', 1), 10, 2, 'tv.search:%" G_GINT64_FORMAT ":episode:%" G_GINT64_FORMAT "')",
+					ferry, departure, ferry, departure);
+
+				axis_test_db_exec(fx->t->db, hold);
+				axis_test_db_exec(fx->t->db, narrower);
+				g_free(form);
+				form = g_strdup_printf("profile=%" G_GINT64_FORMAT "&root=%s", balanced, root);
+				reply = post_as(fx, fx->admin, ferry_page, ferry_edit, form);
+				g_assert_cmpuint(reply.status, ==, 303);
+				assert_contains(axis_test_reply_header(&reply, "Location"), "done=profile_later");
+				axis_test_reply_clear(&reply);
+				g_assert_cmpint(qi(fx, "SELECT count(*) FROM job WHERE kind = 'tv.search' AND state = 'queued'"
+					" AND payload->>'series' = '%" G_GINT64_FORMAT "'", ferry), ==, 0);
+				g_free(n);
+				n = q(fx, "SELECT text FROM series_event WHERE series_id = %" G_GINT64_FORMAT " AND kind = 'changed'"
+					" ORDER BY id DESC LIMIT 1", ferry);
+				g_free(expected);
+				expected = g_strdup_printf("Changed by root: the quality profile to Balanced. The series was migrated and "
+					"is held, so Axis queues no search of its own. Its destination, %s, is on Disk one, which is not "
+					"online, so 1 search that someone asked for is not queued again: search again once the destination "
+					"is back. The 1 search queued with the old one was withdrawn.", root_name);
+				g_assert_cmpstr(n, ==, expected);
+				reply = get_as(fx, fx->admin, later);
+				g_free(expected);
+				expected = g_strdup_printf("The quality profile is Balanced now. The series was migrated and is held, so "
+					"Axis queued no search of its own. The series' destination, %s, is on Disk one, which is not online, "
+					"so the searches that someone asked for were withdrawn and not queued again: search again once the "
+					"destination is back.", root_name);
+				assert_contains(reply.body, expected);
+				assert_lacks(reply.body, "Axis queued no search of its own: it searches for");
+				axis_test_reply_clear(&reply);
+				axis_test_db_exec(fx->t->db, unhold);
+			}
 			axis_test_library_plug(fx->t, fx->disk, "disk1");
 			g_assert_true(axis_storage_check_volume(fx->t->storage, fx->volume_id, NULL, &error));
 			g_assert_no_error(error);

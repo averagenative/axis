@@ -195,19 +195,30 @@ change the profile this way:
   your name.
 - A search that is already running finishes with the old profile. If the
   old profile accepted nothing that it found, it searches again at once with
-  the new profile. A search does this only once: if you change the profile
-  again while it searches again, it does not search a third time, and the
-  series' history says so.
+  the new profile. A search does this only once, also when its job runs
+  again after a failure. If you change the profile again after that, it
+  does not search again, and the series' history says so. It then queues
+  no episode searches: its episodes are due at once, and the next automatic
+  search looks for them with the newest profile, a whole season at a time
+  where enough of it is wanted.
 
 If you migrated the series from Sonarr and Axis does not search for it yet,
 Axis queues none of its own searches when you change the profile. Only the
 searches that you or another administrator asked for are kept or queued
-again, and they run with the new profile.
+again, and they run with the new profile. If your running search of a
+season does not search again after a change, it queues the season's
+episodes one by one with the new profile, because nothing else searches the
+series.
 
 If the series' destination is offline when you change the profile, Axis
-withdraws the searches that it queued and queues none, because they would
-fail. The next automatic search after the destination is back online
-searches for the series' wanted episodes with the new profile.
+queues no search, because it would fail. Axis withdraws the searches that
+it queued, and the episode searches that your own search of a season or of
+the series queued, and does not queue your search again. The next automatic
+search after the destination is back online searches for the series' wanted
+episodes with the new profile. If you migrated the series from Sonarr and
+Axis does not search for it yet, nothing searches for it by itself: the
+notice and the series' history tell you to search again once the
+destination is back.
 
 The notice after **Save** names the new profile and says whether Axis
 queued searches, found searches for the series already queued or running,

@@ -597,13 +597,35 @@ axis_tv_web_done_text(
 	if (g_strcmp0(key, "profile_waiting") == 0)
 		return g_strdup_printf("The quality profile is %s now. %s. A queued one searches with the new profile, and a "
 			"running one searches again with it if the old profile accepts nothing it found.", name, busy);
-	/* A search searches again once for each job (axis_tv_run_search()). */
+	/* A search searches again once for each job, whatever attempt of it runs
+	 * (axis_tv_run_search()). */
 	if (g_strcmp0(key, "profile_again") == 0)
 		return g_strdup_printf("The quality profile is %s now. %s. A queued one searches with the new profile. A "
-			"running one searches again with it if the old profile accepts nothing it found, unless it is searching "
+			"running one searches again with it if the old profile accepts nothing it found, unless it searched "
 			"again already after an earlier change: a search does that only once.", name, busy);
 	/* The series cannot be searched now: why, and that Axis searches for it
-	 * once it can be (its episodes are due). */
+	 * once it can be (its episodes are due); on a held series, which nothing
+	 * searches by itself, that the searches someone asked for were not
+	 * queued again (the only case that names this key for one). */
+	if (g_strcmp0(key, "profile_later") == 0 && series != NULL && held) {
+		g_autofree gchar *why = NULL;
+		const gchar *when;
+
+		if (!series->profile_usable) {
+			why = g_strdup("The new profile cannot be used");
+			when = "once the profile can be used";
+		} else if (series->root_id <= 0) {
+			why = g_strdup("The series has no destination root");
+			when = "once it has one";
+		} else {
+			why = g_strdup_printf("The series' destination, %s, is on %s, which is not online", series->root_name !=
+				NULL ? series->root_name : "its root", series->volume_name != NULL ? series->volume_name : "a volume");
+			when = "once the destination is back";
+		}
+		return g_strdup_printf("The quality profile is %s now. The series was migrated and is held, so Axis queued no "
+			"search of its own. %s, so the searches that someone asked for were withdrawn and not queued again: "
+			"search again %s.", name, why, when);
+	}
 	if (g_strcmp0(key, "profile_later") == 0 && series == NULL)
 		return g_strdup("The quality profile was changed, but the series cannot be searched now, so Axis queued no "
 			"search of its own: it searches for the series' wanted episodes once it can be.");

@@ -35,3 +35,11 @@
 - [x] 5.6 A search searches again once for each job (its payload's `searched_again`); a second change's history and notice (`profile_again`) say that it does not search a third time, and its episodes are set back (`/tv/profile-change/again-once`, `/web/tv/attention`).
 - [x] 5.7 The fake Prowlarr holds a search's answer until the test lets it go, in place of a five-second delay (`/tv/profile-change/running`).
 - [x] 5.8 Seen failing with each of 5.1, 5.3, 5.4 and 5.6 switched off.
+
+## 6. After the second review
+
+- [x] 6.1 A search that does not search again after a change of profile queues no narrower search: its episodes, set back, are left due for the scheduler, which plans a season whole; a person's search of a held series still queues them, since nothing else searches it (`/tv/profile-change/second-change`, `/tv/profile-change/second-change-held`).
+- [x] 6.2 A series that cannot be searched at the change: a person's narrower searches withdrawn and that person's search not queued again (`AxisTvEdited.not_asked`); on a held series the history and the notice (`profile_later`) say that the person has to search again once it can be searched (`/tv/profile-change/offline-person`, `/tv/profile-change/offline-held`, `/web/tv/attention`).
+- [x] 6.3 The history and the notice `profile_again` say that the search searched again already and does not search again, which is true in a later attempt of its job too; the marker stays for every attempt and after a person's Retry, so a job searches again once at most (`/tv/profile-change/again-once`, `/web/tv/attention`).
+- [x] 6.4 The set-back still covers the search's whole season or series: written in Known limits.
+- [x] 6.5 Seen failing with each of 6.1 (both parts), 6.2 and 6.3 switched off.

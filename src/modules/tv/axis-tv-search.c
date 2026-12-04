@@ -2143,10 +2143,11 @@ set_back(
 }
 
 /* Whether this search's job may search again (*@may): only once, whatever
- * attempt of it this is.  Its payload says when it did ("searched_again"),
- * which is marked here; a change of profile reads it
- * (searches_in_flight() in axis-tv.c).  A search run outside a job finds no
- * job, and may. */
+ * attempt of it this is, and after a person's Retry from the Jobs page too
+ * (which keeps the payload): a job cannot loop however it is run again.  Its
+ * payload says when it did ("searched_again"), which is marked here; a
+ * change of profile reads it (searches_in_flight() in axis-tv.c).  A search
+ * run outside a job finds no job, and may. */
 static gboolean
 mark_again(
 	AxisDbConn   *conn,
@@ -2200,8 +2201,15 @@ mark_again(
  * search found (it was changed while the search ran), the search's episodes
  * are set back, and the search searches again at once with the new one
  * (*@again) in place of its narrower searches, if @may_again and its job has
- * not searched again already.  Otherwise its narrower searches follow, as
- * after any search that took no whole season.
+ * not searched again already.  When it may not, it queues no narrower
+ * search either: queued, they would hold the episodes from every plan, and a
+ * season would be searched for episode by episode under the newest profile,
+ * never whole.  Its episodes, set back, are due at once, and the scheduler
+ * plans them, whole seasons first, once its job has ended.  Only a person's
+ * search of a held series still queues them, since nothing else searches a
+ * held series and that person's search would be lost.  Otherwise (the
+ * profile unchanged) its narrower searches follow, as after any search that
+ * took no whole season.
  */
 static gboolean
 after_search(
@@ -2225,6 +2233,7 @@ after_search(
 	gint64 now = 0;
 	guint queued = 0;
 	gboolean stale;
+	gboolean held;
 	gboolean ok;
 
 	*again = FALSE;
@@ -2234,16 +2243,17 @@ after_search(
 	if (conn == NULL)
 		return FALSE;
 	params[0] = id;
-	ok = axis_db_conn_begin(conn, error) && axis_db_conn_exec(conn, "SELECT quality_profile_id FROM series"
+	ok = axis_db_conn_begin(conn, error) && axis_db_conn_exec(conn, "SELECT quality_profile_id, search_hold FROM series"
 		" WHERE id = $1::bigint FOR SHARE", 1, params, &row, error);
 	stale = ok && decided && axis_db_result_get_n_rows(row) > 0 && axis_db_result_get_int64(row, 0, 0, &now) &&
 		now != report->profile_id;
+	held = ok && axis_db_result_get_n_rows(row) > 0 && axis_tv_hold_stops(axis_db_result_get_text(row, 0, 1));
 	if (stale) {
 		ok = set_back(self, conn, series_id, scope, item, error);
 		if (ok && may_again)
 			ok = mark_again(conn, series_id, scope, item, cause, again, error);
 	}
-	if (ok && narrower && !*again)
+	if (ok && narrower && !*again && (!stale || (held && axis_tv_cause_is_person(cause))))
 		ok = axis_tv_queue_narrower(self, conn, series_id, scope, item, cause, user, &queued, error);
 	ok = ok && axis_db_conn_commit(conn, error);
 	axis_db_conn_rollback(conn, NULL);
@@ -2286,9 +2296,10 @@ axis_tv_run_search(
 	 * again at once with the new one, as the change itself would have had it
 	 * searched (the change queued nothing for what this search holds, and
 	 * its key is this job's until it ends).  Once only, so that it cannot
-	 * loop: after a second change, made while it searches again, its narrower
-	 * searches follow with the newest profile, and its episodes are due at
-	 * once.  A change saved after the last look (after_search()) finds the
+	 * loop: after a second change, made while it searches again, its episodes
+	 * are due at once, for the scheduler to plan with the newest profile, and
+	 * no narrower search follows (but a person's on a held series:
+	 * after_search()).  A change saved after the last look finds the
 	 * narrower searches queued: it withdraws Axis's own, which leaves the
 	 * episodes to the scheduler, due at once, and keeps a person's.
 	 */

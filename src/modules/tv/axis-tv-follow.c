@@ -385,8 +385,10 @@ gboolean
 axis_tv_withdraw_searches(
 	AxisDbConn  *conn,
 	gint64       series_id,
+	gboolean     searchable,
 	guint       *withdrawn,
 	guint       *asked_again,
+	guint       *not_asked,
 	GError     **error
 ){
 	g_autoptr(AxisDbResult) rows = NULL;
@@ -399,6 +401,7 @@ axis_tv_withdraw_searches(
 
 	*withdrawn = 0;
 	*asked_again = 0;
+	*not_asked = 0;
 	params[0] = prefix;
 	params[1] = AXIS_TV_SEARCH_KIND;
 	/* The searches of the series that are running, by key. */
@@ -447,9 +450,10 @@ axis_tv_withdraw_searches(
 			 * for again until it ends, and it does not search again, so these
 			 * stay and run with the new profile.  Withdrawn, the person's
 			 * search would be lost on a held series, which nothing else
-			 * searches. */
+			 * searches.  (Not while the series cannot be searched: they would
+			 * only fail.) */
 			broader = axis_tv_search_key(series_id, scope, from_item);
-			if (g_hash_table_contains(runs, broader))
+			if (searchable && g_hash_table_contains(runs, broader))
 				continue;
 			a = g_new0(Again, 1);
 			a->scope = scope;
@@ -469,6 +473,16 @@ axis_tv_withdraw_searches(
 
 		if (again_covered(again, i))
 			continue;
+		/* The series cannot be searched now (its destination offline): asked
+		 * for again, the search would run at once, fail, and put each of its
+		 * episodes off by the floor.  Not asked for, the episodes stay due,
+		 * and the scheduler plans them, whole seasons first, once the series
+		 * can be searched; on a held series, the caller says that the person
+		 * has to search again. */
+		if (!searchable) {
+			(*not_asked)++;
+			continue;
+		}
 		if (!axis_tv_store_enqueue_search(conn, series_id, a->scope, a->item, a->cause, a->user, &created, error))
 			return FALSE;
 		*asked_again += created ? 1 : 0;
