@@ -864,7 +864,7 @@ check-shards:
 
 # The time limit of each test program (tests/time-limit.sh, through
 # tests/run-parallel.sh --limit), on made-up programs that sleep
-# (tests/check-time-limit.sh).  No build needed; about five seconds.
+# (tests/check-time-limit.sh).  No build needed; about ten seconds.
 .PHONY: check-time-limit
 check-time-limit:
 	$(ECHO) "  CHECK   the test programs' time limit"

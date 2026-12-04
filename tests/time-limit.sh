@@ -21,17 +21,26 @@
 # stretches targets written for a developer's machine to a runner, and these
 # times are a runner's already.)
 #
-# At the limit, PROGRAM gets SIGTERM, and so does everything it started that
-# is still in its process group (timeout(1) gives it a group of its own);
-# what is left GRACE seconds later gets SIGKILL.  A helper that leaves the
-# group (ffprobe under axis-probe-run.c, the built-in worker) ends with its
-# parent (PR_SET_PDEATHSIG).  The line saying so goes to standard error, so
-# that it ends the program's log.  The KILL never reaches what started this
-# script: tests/with-postgres.sh still removes its container at the end.
+# PROGRAM runs in a session and process group of its own (setsid(1)), and
+# everything it starts is in that group unless it leaves it.  At the limit
+# the group gets SIGTERM, and what is left of it GRACE seconds later gets
+# SIGKILL; a helper that left the group (ffprobe under axis-probe-run.c, the
+# built-in worker) ends with its parent (PR_SET_PDEATHSIG).  The line saying
+# so goes to standard error, so that it ends the program's log.  Nothing
+# outside the group is signalled: tests/with-postgres.sh, which started
+# this script, still removes its container at the end.
+#
+# timeout(1) is not used, because its makers differ where this matters:
+# uutils' (0.10, Ubuntu 26.04's timeout) sends its SIGKILL to the program
+# alone, so a child that ignores SIGTERM outlives the limit, and it exits
+# 124, as if at its limit, when it is itself sent SIGTERM (GNU's kills the
+# group, and exits 143).  A watcher of this script's own signals the group
+# instead.
 #
 # A SIGINT, SIGTERM or SIGHUP this script gets (Ctrl-C on `make check`, a
-# cancelled job) is passed on to PROGRAM as SIGTERM: its group is not the
-# terminal's, so it would get none itself.
+# cancelled job) is passed on to the group as SIGTERM, then SIGKILL after
+# the grace, as at the limit: the group is not the terminal's, so it would
+# get none itself.  PROGRAM's status is then returned as it is.
 #
 # --seconds: prints PROGRAM's limit in seconds (0: none), and runs nothing.
 #
@@ -39,9 +48,9 @@
 #                            (to run one under a debugger, say)
 #   AXIS_TEST_TIME_GRACE=N   seconds between SIGTERM and SIGKILL (30)
 #
-# Needs timeout(1) (GNU coreutils', or a BSD's): without it PROGRAM runs
-# with no limit, and a line says so.  `make check-time-limit` checks this
-# script with made-up programs (tests/check-time-limit.sh).
+# Needs setsid(1) (util-linux's or BusyBox's): without it PROGRAM runs with
+# no limit, and a line says so.  `make check-time-limit` checks this script
+# with made-up programs (tests/check-time-limit.sh).
 
 set -u
 LC_ALL=C
@@ -112,32 +121,90 @@ fi
 if [ "$limit" -eq 0 ]; then
 	exec "$@"
 fi
-if ! command -v timeout >/dev/null 2>&1; then
-	echo "time-limit: timeout(1) is not installed: $1 runs with no time limit" >&2
+if ! command -v setsid >/dev/null 2>&1; then
+	echo "time-limit: setsid(1) is not installed: $1 runs with no time limit" >&2
 	exec "$@"
 fi
 
+# watch DEADLINE MARK: in the background, until DEADLINE (seconds since the
+# epoch) or the end of PROGRAM, whichever comes first.  At DEADLINE, with
+# the group still there: MARK (if not empty) is made, the group gets
+# SIGTERM, and what is left of it after the grace SIGKILL.
+watch() {
+	while [ "$(date +%s)" -lt "$1" ]; do
+		kill -s 0 "$pid" 2>/dev/null || exit 0
+		sleep 1
+	done
+	kill -s 0 -- -"$pid" 2>/dev/null || exit 0
+	if [ -n "$2" ]; then
+		: >"$2"
+	fi
+	kill -s TERM -- -"$pid" 2>/dev/null
+	waited=0
+	while [ "$waited" -lt "$grace" ] && kill -s 0 -- -"$pid" 2>/dev/null; do
+		sleep 1
+		waited=$((waited + 1))
+	done
+	kill -s KILL -- -"$pid" 2>/dev/null
+	exit 0
+}
+
+# A signal: the limit's watcher gives way to one that ends the group now.
+stop() {
+	interrupted=1
+	kill "$watcher" 2>/dev/null
+	wait "$watcher" 2>/dev/null
+	watch 0 "" </dev/null >/dev/null 2>&1 &
+	watcher=$!
+}
+
+# A program started in the background ignores SIGINT and SIGQUIT (the shell
+# sees to it, and dash cannot undo it): env(1) gives it back their default
+# actions, as a program started in the foreground has them.  (GNU's env has
+# had --default-signal since 8.31, uutils' has it; BusyBox's has not.)
+default=
+if env --default-signal=INT,QUIT true 2>/dev/null; then
+	default="env --default-signal=INT,QUIT"
+fi
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/axis-time-limit.XXXXXX") || exit 2
+mark=$work/stopped
+interrupted=
 began=$(date +%s)
-# In the background, so that a signal reaches the trap while it runs.
-timeout -k "$grace" "$limit" "$@" &
+# A child of this script is not a group leader, so setsid(1) does not fork,
+# and env execs: $! is PROGRAM's own number, and that of its session and
+# group.
+# shellcheck disable=SC2086
+setsid $default "$@" &
 pid=$!
-trap 'kill -TERM "$pid" 2>/dev/null' INT TERM HUP
-wait "$pid"
+# The watcher's output is not the program's: it must not hold a pipe open.
+watch $((began + limit)) "$mark" </dev/null >/dev/null 2>&1 &
+watcher=$!
+trap stop INT TERM HUP
+# (2>/dev/null: bash's word that a job was killed, not the program's.)
+wait "$pid" 2>/dev/null
 status=$?
 # A signal caught ends the wait early (with a status above 128): wait on
 # until the program has ended.
-while kill -0 "$pid" 2>/dev/null; do
-	wait "$pid"
+while kill -s 0 "$pid" 2>/dev/null; do
+	wait "$pid" 2>/dev/null
 	status=$?
 done
 trap - INT TERM HUP
+if [ -e "$mark" ] || [ -n "$interrupted" ]; then
+	# Ending the group: the watcher returns when it is empty, at most the
+	# grace after the SIGTERM.
+	wait "$watcher" 2>/dev/null
+else
+	kill "$watcher" 2>/dev/null
+	wait "$watcher" 2>/dev/null
+fi
 took=$(($(date +%s) - began))
 
-# timeout(1) exits 124 when the program ended on the SIGTERM, and dies of
-# its own SIGKILL (137) when it took that; either is the limit only when
-# the limit has passed.
-if { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; } && [ "$took" -ge "$limit" ]; then
+if [ -e "$mark" ]; then
+	rm -rf "$work"
 	echo "time-limit: stopped $1 after $took s: it ran past its time limit of $limit s ($why)" >&2
 	exit 124
 fi
+rm -rf "$work"
 exit "$status"

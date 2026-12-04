@@ -7,17 +7,24 @@
 #
 #   - tests/time-limit.sh --seconds on a made-up list of times: twice a
 #     program's time, at least ten minutes, and AXIS_TEST_TIME_LIMIT;
-#   - a program that ends in time keeps its status and its output;
+#   - a program that ends in time keeps its status and its output, and
+#     nothing is left to hold its output open;
+#   - a program has SIGINT's default action, as in the foreground;
 #   - tests/run-parallel.sh --limit with limits of two seconds: a program
 #     that sleeps is stopped with the child it started, one that ignores
-#     SIGTERM is killed after the grace, and each fails by its name, saying
-#     that it ran past its limit, with the end of its log; one that ends in
-#     time passes, and without --limit the runner is as it was;
+#     SIGTERM is killed after the grace with its child (which ignores it
+#     too), and each fails by its name, saying that it ran past its limit,
+#     with the end of its log; one that ends in time passes, and without
+#     --limit the runner is as it was;
+#   - a program whose group ends on the SIGTERM is not held for the grace;
 #   - a SIGTERM to tests/time-limit.sh stops the program and its child at
-#     once, and is not taken for the limit;
-#   - with no timeout(1), a program runs with no limit, and a line says so.
-# Run from the top of the source tree; needs no build.  About five
-# seconds.
+#     once, or after the grace if they ignore it, and is not taken for the
+#     limit;
+#   - with no setsid(1), a program runs with no limit, and a line says so.
+# The made-up programs are shell scripts, run by whatever sh is (dash on
+# Ubuntu and Debian), under whatever timeout(1) is installed (uutils' on
+# Ubuntu 26.04), which the limit does not use.  Run from the top of the
+# source tree; needs no build.  About ten seconds.
 
 set -u
 
@@ -100,15 +107,33 @@ sleep 120 &
 echo \$! >"$work/stubborn.child"
 wait
 EOF
+# Sends itself SIGINT, which ends it unless it ignores SIGINT.
+cat >"$work/bin/test-made-up-interrupted" <<'EOF'
+#!/bin/sh
+kill -s INT $$
+echo "it outlived its own SIGINT"
+EOF
 chmod +x "$work/bin/"*
 
 # ── A program that ends in time ──────────────────────────────────────
 
+# (The command substitution waits for every writer of its pipe: a watcher
+# left behind with the output would hold it for the limit's 60 s.)
+began=$(date +%s)
 out=$(MADE_UP_STATUS=3 AXIS_TEST_TIME_LIMIT=60 sh "$here/time-limit.sh" "$work/times.txt" \
 	"$work/bin/test-made-up-quick" 2>&1)
 status=$?
+took=$(($(date +%s) - began))
 [ $status -eq 3 ] || fail "a program that exits 3 in time gave status $status"
 [ "$out" = "the quick one ran" ] || fail "a program that ends in time said '$out'"
+[ $took -le 5 ] || fail "a program that ends at once took $took s to return"
+
+# Started in the background, a program would ignore SIGINT unless given its
+# default back.
+out=$(AXIS_TEST_TIME_LIMIT=60 sh "$here/time-limit.sh" "$work/times.txt" "$work/bin/test-made-up-interrupted" 2>&1)
+status=$?
+[ $status -eq 130 ] && [ -z "$out" ] ||
+	fail "a program that sends itself SIGINT gave status $status and said '$out' (does it ignore SIGINT?)"
 
 # ── Stopped at the limit, through tests/run-parallel.sh ──────────────
 
@@ -139,6 +164,17 @@ has "$work/run.out" "  TEST    $work/bin/test-made-up-quick (" || fail "the quic
 has "$work/run.out" "Failed:" || fail "run-parallel.sh does not list what failed"
 sed -n '/^Failed:$/,$p' "$work/run.out" | grep -q "test-made-up-quick" && fail "the quick one is listed as failed"
 
+# A group that ends on the SIGTERM: no waiting for the grace.
+rm -f "$work/sleeper.child"
+began=$(date +%s)
+AXIS_TEST_TIME_LIMIT=1 AXIS_TEST_TIME_GRACE=30 sh "$here/time-limit.sh" "$work/times.txt" \
+	"$work/bin/test-made-up-sleeper" >"$work/grace.out" 2>&1
+status=$?
+took=$(($(date +%s) - began))
+[ $status -eq 124 ] || fail "a sleeper stopped at its limit gave status $status, not 124"
+[ $took -le 8 ] || fail "a sleeper that ends on the SIGTERM took $took s with a limit of 1 s (the grace is 30)"
+gone "$work/sleeper.child" || fail "the sleeper's child outlived its limit"
+
 # Without --limit, as before: no time-limit.sh, a passed program passes.
 sh "$here/run-parallel.sh" 2 "$work/plain" TEST "$work/bin/test-made-up-quick" >"$work/plain.out" 2>&1 ||
 	fail "run-parallel.sh without --limit failed: $(cat "$work/plain.out")"
@@ -165,7 +201,27 @@ took=$(($(date +%s) - began))
 gone "$work/sleeper.child" || fail "the sleeper's child outlived a SIGTERM to time-limit.sh"
 has "$work/signal.out" "time limit" && fail "a SIGTERM was taken for the time limit"
 
-# ── No timeout(1) ────────────────────────────────────────────────────
+# The same with a program that ignores SIGTERM, as its child does: both
+# are killed after the grace.
+rm -f "$work/stubborn.child"
+began=$(date +%s)
+AXIS_TEST_TIME_LIMIT=60 AXIS_TEST_TIME_GRACE=2 sh "$here/time-limit.sh" "$work/times.txt" \
+	"$work/bin/test-made-up-stubborn" >"$work/signal.out" 2>&1 &
+limited=$!
+i=0
+while [ ! -s "$work/stubborn.child" ] && [ $i -lt 100 ]; do
+	sleep 0.1
+	i=$((i + 1))
+done
+kill -TERM "$limited"
+wait "$limited"
+status=$?
+took=$(($(date +%s) - began))
+[ $took -le 12 ] || fail "a SIGTERM to time-limit.sh took $took s to end a program deaf to it (the grace is 2 s)"
+[ $status -ne 0 ] && [ $status -ne 124 ] || fail "a program killed after a SIGTERM gave status $status"
+gone "$work/stubborn.child" || fail "the stubborn's child outlived a SIGTERM to time-limit.sh"
+
+# ── No setsid(1) ─────────────────────────────────────────────────────
 
 mkdir "$work/path"
 for tool in awk date env; do
@@ -174,10 +230,10 @@ for tool in awk date env; do
 done
 out=$(PATH=$work/path /bin/sh "$here/time-limit.sh" "$work/times.txt" "$work/bin/test-made-up-quick" 2>&1)
 status=$?
-[ $status -eq 0 ] || fail "with no timeout(1), a program that passes gave status $status"
+[ $status -eq 0 ] || fail "with no setsid(1), a program that passes gave status $status"
 case $out in
-	*"timeout(1) is not installed: $work/bin/test-made-up-quick runs with no time limit"*"the quick one ran"*) ;;
-	*) fail "with no timeout(1): '$out'" ;;
+	*"setsid(1) is not installed: $work/bin/test-made-up-quick runs with no time limit"*"the quick one ran"*) ;;
+	*) fail "with no setsid(1): '$out'" ;;
 esac
 
 if [ $failures -gt 0 ]; then

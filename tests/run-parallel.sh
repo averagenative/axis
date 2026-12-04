@@ -30,7 +30,7 @@
 #
 # `make test` (with --limit) and `make fuzz` call this (TEST_JOBS,
 # FUZZ_JOBS).  It needs an xargs with -P, which GNU's and the BSDs' have;
-# nothing else beyond POSIX sh (and timeout(1) for --limit, without which
+# nothing else beyond POSIX sh (and setsid(1) for --limit, without which
 # the ITEMs run with no limit).
 
 set -u
