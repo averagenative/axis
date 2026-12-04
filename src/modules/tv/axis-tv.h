@@ -1673,13 +1673,23 @@ axis_tv_edit(
  * AxisTvEdited:
  * @changed: anything changed
  * @profile_changed: the quality profile changed
- * @searches: the searches that queued (with a new profile)
+ * @searches: the searches that queued (with a new profile), a person's
+ *   search asked for again among them
+ * @withdrawn: the searches queued with the old profile that were withdrawn
+ *   (axis_tv_withdraw_searches())
+ * @waiting: the series' searches that were queued before and still are, a
+ *   person's own: they run with the new profile
+ * @running: the series' searches that were running, begun with the old
+ *   profile (axis_tv_run_search() says what each does when it ends)
  */
 typedef struct
 {
 	gboolean changed;
 	gboolean profile_changed;
 	guint    searches;
+	guint    withdrawn;
+	guint    waiting;
+	guint    running;
 } AxisTvEdited;
 
 /**
@@ -1691,10 +1701,15 @@ typedef struct
  *
  * axis_tv_edit(), and with a new profile every wanted episode is searched
  * for again at once (cause "profile"), as the scheduler would group them
- * (whole seasons where enough of one is wanted), their waits set back.  An
- * episode in the library at or above the new cutoff is not; one below it is
- * an upgrade by the usual rules.  A change of destination alone searches
- * for nothing.  All in one transaction with the change and its history.
+ * (whole seasons where enough of one is wanted), their waits set back.  The
+ * searches queued with the old profile are withdrawn first, but for a
+ * person's own (axis_tv_withdraw_searches()), so that a season whose
+ * episodes the old profile left to be searched one by one is searched
+ * whole again.  An episode in the library at or above the new cutoff is
+ * not; one below it is an upgrade by the usual rules.  A change of
+ * destination alone searches for nothing.  All in one transaction with the
+ * change and its history, which says what is queued, what was queued or
+ * running already, or why nothing is.
  */
 gboolean
 axis_tv_edit_full(
@@ -2573,7 +2588,12 @@ axis_tv_request_search(
 );
 
 /* The search job's work for one target (axis_acquire_run_search()); a
- * season or series search that took nothing queues the narrower ones. */
+ * season or series search that took nothing queues the narrower ones.  When
+ * the series' quality profile was changed while it ran and what it found was
+ * the old profile's to judge (it accepted none, or waits, or every one it
+ * accepted is blocklisted), it searches once more at once with the new one,
+ * before or in place of the narrower searches: with the cause "profile", or
+ * a person's own cause and name.  @report is the last search's. */
 gboolean
 axis_tv_run_search(
 	AxisTv                   *self,

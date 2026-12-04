@@ -178,9 +178,29 @@ they are**. After that, it shows what you selected.
 
 When you change the quality profile, Axis searches again at once for every
 wanted episode the series monitors, with the new profile: a whole season
-where enough of it is wanted, else each episode. The notice after **Save**
-says so, with the new profile's name. A change of destination alone
-searches for nothing.
+where enough of it is wanted, else each episode. A change of destination
+alone searches for nothing.
+
+Axis treats the series' searches that are queued or running when you
+change the profile this way:
+
+- Axis withdraws the searches it queued itself with the old profile and
+  plans the series again with the new one. For example, when the old
+  profile refused a season pack and Axis queued the season's episodes one by
+  one, Axis searches the whole season again first, with the new profile.
+- A search that you asked for yourself, such as **Search for S01E02**, stays
+  in the queue and runs with the new profile. When your own search of a
+  season or of the series found no pack and queued its episodes one by one,
+  Axis withdraws those episode searches and queues your search again, under
+  your name.
+- A search that is already running finishes with the old profile. If the
+  old profile accepted nothing that it found, it searches again at once with
+  the new profile.
+
+The notice after **Save** names the new profile and says whether Axis
+queued searches, or found searches for the series already queued or
+running. The series' history counts the searches that Axis queued,
+withdrew, or found waiting.
 
 Each season, in the **Episodes by season** card, lists its episodes with
 **Episode**, **Title**, **Air date**, **State** and **Quality**. The states
@@ -1061,7 +1081,10 @@ happened to every series.
   real series with dozens of searches has not been added since.
 - What needs attention, the **What you can do** box, **Search anyway** and
   the search after a new quality profile are checked by the tests with a
-  made-up series; they have not been seen in a browser yet.
+  made-up series; they have not been seen in a browser yet. That a new
+  quality profile withdraws the searches the old one queued, and that a
+  running search searches again with it, have run in the tests only, with a
+  test double for the indexer.
 - **Grab it anyway** for a missing episode beside a file that Axis does not
   replace by itself, and its import, have run in the tests only, with a
   made-up series and test doubles for the indexer and the download client.

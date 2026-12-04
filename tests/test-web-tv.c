@@ -1501,6 +1501,41 @@ test_attention(Fixture *fx, gconstpointer data)
 		g_free(n);
 		n = q(fx, "SELECT text FROM series_event WHERE series_id = %" G_GINT64_FORMAT " AND kind = 'changed'", ferry);
 		assert_contains(n, "Nothing of it is wanted under it now, so nothing is searched for.");
+
+		/* Its one wanted episode searched for by root, still queued: a new
+		 * profile queues nothing new, and says that a search is queued, never
+		 * that nothing is wanted (profile-change-redoes-queued-searches). */
+		{
+			gint64 departure = episode_id(fx, ferry, 1, 1);
+			g_autofree gchar *location = g_strdup_printf("%s?done=profile_waiting", ferry_page);
+			g_autofree gchar *monitor = g_strdup_printf("UPDATE series_episode SET monitored = true WHERE id = %"
+				G_GINT64_FORMAT, departure);
+			gboolean created = FALSE;
+
+			axis_test_db_exec(fx->t->db, monitor);
+			g_assert_true(axis_tv_request_search(fx->tv, ferry, AXIS_TV_SCOPE_EPISODE, departure, "manual", "root",
+				&created, &error));
+			g_assert_no_error(error);
+			g_assert_true(created);
+			g_free(form);
+			form = g_strdup_printf("profile=%" G_GINT64_FORMAT "&root=%s", saver, root);
+			reply = post_as(fx, fx->admin, ferry_page, ferry_edit, form);
+			g_assert_cmpuint(reply.status, ==, 303);
+			assert_contains(axis_test_reply_header(&reply, "Location"), "done=profile_waiting");
+			axis_test_reply_clear(&reply);
+			g_assert_cmpint(qi(fx, "SELECT count(*) FROM job WHERE kind = 'tv.search' AND state = 'queued'"
+				" AND payload->>'series' = '%" G_GINT64_FORMAT "'", ferry), ==, 1);
+			g_free(n);
+			n = q(fx, "SELECT text FROM series_event WHERE series_id = %" G_GINT64_FORMAT " AND kind = 'changed'"
+				" ORDER BY id DESC LIMIT 1", ferry);
+			g_assert_cmpstr(n, ==, "Changed by root: the quality profile to Space saver. No new search is queued. 1 "
+				"search for it was queued already, and runs with it.");
+			reply = get_as(fx, fx->admin, location);
+			assert_contains(reply.body, "The quality profile is Space saver now. No new search was queued: searches for "
+				"the series were queued or running already.");
+			assert_lacks(reply.body, "Nothing of the series is wanted");
+			axis_test_reply_clear(&reply);
+		}
 	}
 }
 

@@ -584,6 +584,10 @@ axis_tv_web_done_text(
 	if (g_strcmp0(key, "profile") == 0)
 		return g_strdup_printf("The quality profile is %s now. Every wanted episode is searched for again with it: what "
 			"the searches find is listed under each episode's or season's releases.", name);
+	if (g_strcmp0(key, "profile_waiting") == 0)
+		return g_strdup_printf("The quality profile is %s now. No new search was queued: searches for the series were "
+			"queued or running already. A queued one searches with the new profile, and a running one searches again "
+			"with it if the old profile accepts nothing it found.", name);
 	if (g_strcmp0(key, "profile_none") == 0 && series != NULL && axis_tv_hold_stops(series->search_hold))
 		return g_strdup_printf("The quality profile is %s now. The series was migrated and is held, so nothing was "
 			"searched for: Axis searches for it once you start searching.", name);
@@ -2048,8 +2052,11 @@ act_done(
 		key = "cleared";
 		break;
 	case ACT_EDIT:
-		/* A new profile searches again: the notice says so, with the name. */
-		key = !work->edited.profile_changed ? "saved" : work->edited.searches > 0 ? "profile" : "profile_none";
+		/* A new profile searches again: the notice says so, with the name;
+		 * or that searches were queued or running already, never that
+		 * nothing is wanted then. */
+		key = !work->edited.profile_changed ? "saved" : work->edited.searches > 0 ? "profile" :
+			work->edited.waiting + work->edited.running > 0 ? "profile_waiting" : "profile_none";
 		place = g_strdup("settings");
 		break;
 	case ACT_SYNC:

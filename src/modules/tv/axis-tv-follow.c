@@ -37,6 +37,8 @@
 
 #include <string.h>
 
+#include "jobs/axis-job-lifecycle.h"
+
 gboolean
 axis_tv_run_follow(
 	AxisTv                   *self,
@@ -218,12 +220,21 @@ plan_one_series(
 	}
 }
 
+/* The broader search that the planned ones are narrower searches of, when
+ * they are (axis_tv_store_enqueue_narrower()). */
+typedef struct
+{
+	AxisTvScope scope;
+	gint64      item;
+} Origin;
+
 static gboolean
 enqueue_planned(
 	AxisDbConn       *conn,
 	GPtrArray        *planned,
 	const gchar      *cause,
 	const gchar      *user,
+	const Origin     *from,
 	guint             limit,
 	guint             per_series,
 	guint            *queued,
@@ -241,7 +252,9 @@ enqueue_planned(
 
 		if (per_series > 0 && n >= per_series)
 			continue;
-		if (!axis_tv_store_enqueue_search(conn, p->series_id, p->scope, p->item, cause, user, &created, error))
+		if (from != NULL ? !axis_tv_store_enqueue_narrower(conn, p->series_id, p->scope, p->item, cause, user,
+		        from->scope, from->item, &created, error) :
+		    !axis_tv_store_enqueue_search(conn, p->series_id, p->scope, p->item, cause, user, &created, error))
 			return FALSE;
 		if (!created)
 			continue;
@@ -322,7 +335,124 @@ axis_tv_plan_series(
 			return TRUE;
 		}
 	}
-	return enqueue_planned(conn, planned, cause, user, limit, 0, queued, NULL, error);
+	return enqueue_planned(conn, planned, cause, user, NULL, limit, 0, queued, NULL, error);
+}
+
+/* A person's broader search, to be asked for again in place of the narrower
+ * ones it queued. */
+typedef struct
+{
+	AxisTvScope  scope;
+	gint64       item;
+	gchar       *cause;
+	gchar       *user;
+} Again;
+
+static void
+again_free(Again *again)
+{
+	if (again == NULL)
+		return;
+	g_free(again->cause);
+	g_free(again->user);
+	g_free(again);
+}
+
+/* Whether another of @list holds what its @index-th would: the series' own
+ * search of the same cause and person holds every season's, and the same
+ * search is asked for once. */
+static gboolean
+again_covered(
+	const GPtrArray *list,
+	guint            index
+){
+	const Again *a = g_ptr_array_index(list, index);
+	guint i;
+
+	for (i = 0; i < list->len; i++) {
+		const Again *b = g_ptr_array_index(list, i);
+
+		if (i == index || g_strcmp0(a->cause, b->cause) != 0 || g_strcmp0(a->user, b->user) != 0)
+			continue;
+		if ((b->scope == AXIS_TV_SCOPE_SERIES && a->scope != AXIS_TV_SCOPE_SERIES) ||
+		    (i < index && b->scope == a->scope && b->item == a->item))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+gboolean
+axis_tv_withdraw_searches(
+	AxisDbConn  *conn,
+	gint64       series_id,
+	guint       *withdrawn,
+	guint       *asked_again,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(GPtrArray) again = g_ptr_array_new_with_free_func((GDestroyNotify)again_free);
+	g_autofree gchar *prefix = g_strdup_printf(AXIS_TV_SEARCH_KEY_PREFIX "%" G_GINT64_FORMAT ":", series_id);
+	const gchar *params[2];
+	guint i;
+
+	*withdrawn = 0;
+	*asked_again = 0;
+	params[0] = prefix;
+	params[1] = AXIS_TV_SEARCH_KIND;
+	/* The queued searches of the series (the partial index over the live keys
+	 * holds them), a manual search's list never among them: locked, so that no
+	 * worker claims one between this reading and its withdrawal (a claim
+	 * passes over a locked job), and one claimed already is running and not
+	 * read. */
+	if (!axis_db_conn_exec(conn, "SELECT id, payload->>'cause', payload->>'user', payload->>'from_scope',"
+	        " payload->>'from_item' FROM job WHERE dedupe_key IS NOT NULL AND state IN ('queued', 'running')"
+	        " AND starts_with(dedupe_key, $1) AND strpos(dedupe_key, ':list:') = 0 AND kind = $2"
+	        " AND state = 'queued' ORDER BY id FOR UPDATE", 2, params, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		const gchar *cause = axis_db_result_get_text(rows, i, 1);
+		const gchar *from = axis_db_result_get_text(rows, i, 3);
+		const gchar *item = axis_db_result_get_text(rows, i, 4);
+		AxisJobCancelOutcome outcome = AXIS_JOB_CANCEL_TOO_LATE;
+		AxisTvScope scope = AXIS_TV_SCOPE_EPISODE;
+		gint64 id = 0;
+
+		if (!axis_db_result_get_int64(rows, i, 0, &id))
+			continue;
+		/* A person's own search stays: it runs with the profile the series has
+		 * when it runs.  A narrower one that a person's search queued when it
+		 * found no pack goes, and that person's search is asked for again in
+		 * its place (below), under their name: a pack is looked for again with
+		 * the new profile, as the person asked, and it passes a held series'
+		 * hold as theirs did. */
+		if (axis_tv_cause_is_person(cause)) {
+			Again *a;
+
+			if (from == NULL || !axis_tv_scope_from_name(from, &scope))
+				continue;
+			a = g_new0(Again, 1);
+			a->scope = scope;
+			a->item = scope == AXIS_TV_SCOPE_SERIES || item == NULL ? 0 : g_ascii_strtoll(item, NULL, 10);
+			a->cause = g_strdup(cause);
+			a->user = g_strdup(axis_db_result_get_text(rows, i, 2));
+			g_ptr_array_add(again, a);
+		}
+		if (!axis_job_cancel(conn, id, &outcome, error))
+			return FALSE;
+		if (outcome == AXIS_JOB_CANCEL_DONE)
+			(*withdrawn)++;
+	}
+	for (i = 0; i < again->len; i++) {
+		const Again *a = g_ptr_array_index(again, i);
+		gboolean created = FALSE;
+
+		if (again_covered(again, i))
+			continue;
+		if (!axis_tv_store_enqueue_search(conn, series_id, a->scope, a->item, a->cause, a->user, &created, error))
+			return FALSE;
+		*asked_again += created ? 1 : 0;
+	}
+	return TRUE;
 }
 
 /* Each episode's search in hand read again for the fallback of a search
@@ -374,6 +504,7 @@ axis_tv_queue_narrower(
 	g_autoptr(GPtrArray) planned = g_ptr_array_new_with_free_func((GDestroyNotify)planned_free);
 	gint64 threshold = axis_tv_setting_integer(self, AXIS_TV_SETTING_PACK_SHARE, 50);
 	AxisTvRules rules;
+	Origin from;
 
 	*queued = 0;
 	axis_tv_get_rules(self, &rules);
@@ -391,7 +522,9 @@ axis_tv_queue_narrower(
 	 * scheduler would. */
 	plan_one_series(series, episodes, &rules, FALSE, threshold, scope == AXIS_TV_SCOPE_SEASON ? (gint)item : -1,
 		NULL, axis_tv_cause_is_person(cause), planned);
-	return enqueue_planned(conn, planned, cause, user, 100, 0, queued, NULL, error);
+	from.scope = scope;
+	from.item = scope == AXIS_TV_SCOPE_SERIES ? 0 : item;
+	return enqueue_planned(conn, planned, cause, user, &from, 100, 0, queued, NULL, error);
 }
 
 /* ── The scheduler ──────────────────────────────────────────────── */
@@ -603,7 +736,7 @@ axis_tv_run_schedule(
 		ok = schedule_page(conn, ids, i, page, &rules, threshold, &report, planned, error);
 		keep_best(planned, limit);
 	}
-	ok = ok && enqueue_planned(conn, planned, "scheduled", NULL, limit, AXIS_TV_PER_SERIES_RUN,
+	ok = ok && enqueue_planned(conn, planned, "scheduled", NULL, NULL, limit, AXIS_TV_PER_SERIES_RUN,
 		&report.queued, &report.seasons, error);
 	axis_db_pool_release(self->pool, conn);
 	if (report_out != NULL)

@@ -417,6 +417,27 @@ axis_tv_store_enqueue_search(
 	GError      **error
 );
 
+/* axis_tv_store_enqueue_search() for a narrower search that follows the
+ * search of @from_scope and @from_item (a season's or the series') that took
+ * nothing (axis_tv_queue_narrower()).  A job it makes says which, in its
+ * payload's "from_scope" and "from_item", so that a change of profile can
+ * ask for that broader search again in place of the narrower ones
+ * (axis_tv_withdraw_searches()); one that was queued already is left as it
+ * is. */
+gboolean
+axis_tv_store_enqueue_narrower(
+	AxisDbConn   *conn,
+	gint64        series_id,
+	AxisTvScope   scope,
+	gint64        item,
+	const gchar  *cause,
+	const gchar  *user,
+	AxisTvScope   from_scope,
+	gint64        from_item,
+	gboolean     *created,
+	GError      **error
+);
+
 /* ── Adding, and what was brought over (axis-tv.c, axis-tv-brought.c) ── */
 
 /* The body of axis_tv_add(), in the caller's transaction: what a person's
@@ -745,6 +766,33 @@ axis_tv_plan_series(
 	GHashTable   *leave_out,
 	guint        *queued,
 	GError      **error
+);
+
+/**
+ * axis_tv_withdraw_searches:
+ * @conn: the caller's transaction, which holds the series' row locked
+ * @withdrawn: (out): the searches withdrawn
+ * @asked_again: (out): a person's broader searches queued again
+ *
+ * For a change of the series' quality profile: its searches that are queued,
+ * not running, and not a person's own are withdrawn, cancelled as the job
+ * queue cancels a queued job, so that the series can be planned afresh
+ * under the new profile (axis_tv_plan_series()).  Those are every search of
+ * Axis's own (added, scheduled, retry, profile) and every narrower search
+ * that a person's search queued when it took no pack
+ * (axis_tv_store_enqueue_narrower()), in whose place that person's search is
+ * queued again, with their cause and name.  A person's own search (Search
+ * now, a manual search's list) stays queued, and runs with the profile the
+ * series has when it runs.  A running search is left to end (what it does
+ * then: axis_tv_run_search()).
+ */
+gboolean
+axis_tv_withdraw_searches(
+	AxisDbConn  *conn,
+	gint64       series_id,
+	guint       *withdrawn,
+	guint       *asked_again,
+	GError     **error
 );
 
 /* After a season (or series) search that took nothing: each wanted episode

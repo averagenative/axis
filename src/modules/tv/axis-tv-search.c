@@ -2093,6 +2093,76 @@ axis_tv_acquire_info(void)
 
 /* ── The job's work ─────────────────────────────────────────────── */
 
+/* No whole season (or several) to be had: the narrower searches follow.  (A
+ * manual search lists, and a person chooses: nothing follows it.) */
+static gboolean
+falls_back(
+	AxisTvScope                     scope,
+	const AxisAcquireSearchReport  *report
+){
+	return scope != AXIS_TV_SCOPE_EPISODE && report->searched && (g_strcmp0(report->outcome, "nothing_found") == 0 ||
+		g_strcmp0(report->outcome, "none_acceptable") == 0 || g_strcmp0(report->outcome, "waiting") == 0 ||
+		g_strcmp0(report->outcome, "exhausted") == 0);
+}
+
+/* What the profile decided: another profile could have decided otherwise on
+ * the same releases.  (Nothing found, or no indexer, is the same under any.) */
+static gboolean
+profile_decided(const AxisAcquireSearchReport *report)
+{
+	return report->searched && report->profile_id > 0 && (g_strcmp0(report->outcome, "none_acceptable") == 0 ||
+		g_strcmp0(report->outcome, "waiting") == 0 || g_strcmp0(report->outcome, "exhausted") == 0 ||
+		g_strcmp0(report->outcome, "profile_unusable") == 0);
+}
+
+/* Whether the series' quality profile is another than the one @report's
+ * search judged by: it was changed while the search ran. */
+static gboolean
+profile_changed(
+	AxisTv                         *self,
+	gint64                          series_id,
+	const AxisAcquireSearchReport  *report,
+	gboolean                       *changed,
+	GError                        **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id = axis_tv_int_text(series_id);
+	const gchar *params[1];
+	gint64 now = 0;
+
+	*changed = FALSE;
+	if (!profile_decided(report))
+		return TRUE;
+	params[0] = id;
+	if (!axis_db_pool_exec(self->pool, "SELECT quality_profile_id FROM series WHERE id = $1::bigint", 1, params, &row,
+	        error))
+		return FALSE;
+	*changed = axis_db_result_get_n_rows(row) > 0 && axis_db_result_get_int64(row, 0, 0, &now) &&
+		now != report->profile_id;
+	return TRUE;
+}
+
+static gboolean
+queue_narrower(
+	AxisTv       *self,
+	gint64        series_id,
+	AxisTvScope   scope,
+	gint64        item,
+	const gchar  *cause,
+	const gchar  *user,
+	GError      **error
+){
+	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
+	guint queued = 0;
+	gboolean ok;
+
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_tv_queue_narrower(self, conn, series_id, scope, item, cause, user, &queued, error);
+	axis_db_pool_release(self->pool, conn);
+	return ok;
+}
+
 gboolean
 axis_tv_run_search(
 	AxisTv                   *self,
@@ -2107,35 +2177,48 @@ axis_tv_run_search(
 ){
 	AxisAcquireSearchReport report;
 	AxisAcquireTarget target;
-	gboolean fall_back;
+	gboolean again = FALSE;
+	gboolean person = axis_tv_cause_is_person(cause);
 
 	memset(&target, 0, sizeof(target));
 	target.owner_id = series_id;
 	target.scope = axis_tv_scope_name(scope);
 	target.item_id = item;
 	/* What lets it pass a brought series' hold (load()). */
-	target.person = axis_tv_cause_is_person(cause);
+	target.person = person;
 	if (!axis_acquire_run_search(self->acquire, &target, cause, user, cancellable, &report, error))
 		return FALSE;
 	if (report_out != NULL)
 		*report_out = report;
-	/* No whole season (or several) to be had: the narrower searches.  (A
-	 * manual search lists, and a person chooses: nothing follows it.) */
-	fall_back = scope != AXIS_TV_SCOPE_EPISODE && report.searched && (g_strcmp0(report.outcome, "nothing_found") == 0 ||
-		g_strcmp0(report.outcome, "none_acceptable") == 0 || g_strcmp0(report.outcome, "waiting") == 0 ||
-		g_strcmp0(report.outcome, "exhausted") == 0);
-	if (fall_back) {
-		AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
-		guint queued = 0;
-		gboolean ok;
-
-		if (conn == NULL)
-			return FALSE;
-		ok = axis_tv_queue_narrower(self, conn, series_id, scope, item, cause, user, &queued, error);
-		axis_db_pool_release(self->pool, conn);
-		return ok;
+	/*
+	 * The series' profile changed while this search ran (it read the old one
+	 * when it began), and what it found was judged by the old one: it searches
+	 * again at once, once, with the new one, as the change itself would have
+	 * had it searched (the change queued nothing for what this search holds,
+	 * and its key is this job's until it ends).  Looked at before the
+	 * narrower searches, and again after them, for a change made while they
+	 * were queued: one made after that last look leaves the episodes to the
+	 * scheduler, due at once.
+	 */
+	if (!profile_changed(self, series_id, &report, &again, error))
+		return FALSE;
+	if (!again && falls_back(scope, &report) &&
+	    (!queue_narrower(self, series_id, scope, item, cause, user, error) ||
+	     !profile_changed(self, series_id, &report, &again, error)))
+		return FALSE;
+	if (!again)
+		return TRUE;
+	/* A person's own search stays theirs (it passes a held series' hold as
+	 * before); any other is the profile's. */
+	if (!person) {
+		cause = "profile";
+		user = NULL;
 	}
-	return TRUE;
+	if (!axis_acquire_run_search(self->acquire, &target, cause, user, cancellable, &report, error))
+		return FALSE;
+	if (report_out != NULL)
+		*report_out = report;
+	return !falls_back(scope, &report) || queue_narrower(self, series_id, scope, item, cause, user, error);
 }
 
 /* ── Another profile, tried on what a search found ──────────────── */
