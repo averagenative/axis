@@ -21,6 +21,16 @@
  *        "text": "The server answered 200."}
  *     with the time of the attempt in seconds since 1970.  The page deletes
  *     it when it removes the destination.
+ *   - place:N in the plugin's store is the page's, not the plugin's: the id
+ *     the page gives the destination it adds in place N, which it deletes
+ *     when it removes that destination.  The plugin neither reads nor writes
+ *     a key that begins with "place:".
+ *   - The checks of activate(), with address_problem() and matrix_problem():
+ *     the page makes the same checks, word for word, before it saves, from a
+ *     copy of its own (a plugin links nothing of Axis).  A check changed or
+ *     added here is changed or added there too; /web-notify/checks-agree runs
+ *     both on a table of good and bad values, so a value added to that table
+ *     for the new check shows a copy that was forgotten.
  *   - A Matrix destination (kind Matrix) has the homeserver's address in url,
  *     the room id in room and the access token in token.  The call is a PUT
  *     to <url>/_matrix/client/v3/rooms/<room>/send/m.room.message/<id> with

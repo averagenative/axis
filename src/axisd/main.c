@@ -1460,6 +1460,8 @@ serve(
 		axis_plugin_forget_subscriptions(pool);
 	}
 	plugins_ui = axis_web_plugins_new(plugins, pool);
+	/* (A manager made only to hold what a plugin guards is not plugins on.) */
+	axis_web_plugins_set_plugins_off(plugins_ui, !axis_config_get_plugins_enabled(config));
 	if (!axis_module_registry_register(registry, axis_web_plugins_get_module(), plugins_ui, error))
 		return 1;
 	/* Remote workers: their tokens (by hash), their page, and (below) the

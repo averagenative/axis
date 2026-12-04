@@ -154,34 +154,55 @@ Tests, `tests/test-plugin-builtins.c`:
 
 Build:
 
-- [ ] 6.1 `src/web/axis-web-notify.c` and `.h`, registered by the Plugins pages' module: `/admin/notices`, the form of a new and of an existing destination, its posts, the page that confirms a removal, the test's post and the post of the settings for every destination; all `AXIS_WEB_ROUTE_ADMIN`; the work on worker threads, as the Plugins pages do it. The navigation entry "Notices", order 40, `AXIS_NAV_SYSTEM_GENERAL`.
-- [ ] 6.2 The first paragraph, and what the page says in each state of `design.md`, "The page Notices".
-- [ ] 6.3 The table of destinations, with what each last answered from the plugin's `answer:<n>`.
-- [ ] 6.4 The form: the fields, the events with the two of Needs attention first and the five chosen for a new destination, the secrets never shown ("Set. Leave empty to keep it.", "Remove the token"), and the checks of `activate()` made before anything is saved.
-- [ ] 6.5 Remove, after a page that asks once more: the destination's settings and secrets cleared, its `answer:<n>` deleted.
-- [ ] 6.6 Send a test, through `axis_plugin_manager_test_to()`, shown only while the plugin is on.
-- [ ] 6.7 The settings for every destination: "Address of this Axis, for links", "Seconds each may take".
-- [ ] 6.8 A line in the log for each change, with no secret, as the Plugins page writes.
+- [x] 6.1 `src/web/axis-web-notify.c` and `.h`, registered by the Plugins pages' module: `/admin/notices`, the form of a new and of an existing destination, its posts, the page that confirms a removal, the test's post and the post of the settings for every destination; all `AXIS_WEB_ROUTE_ADMIN`; the work on worker threads, as the Plugins pages do it. The navigation entry "Notices", order 40, `AXIS_NAV_SYSTEM_GENERAL`.
+  As built: `/:n` takes one digit from 1 to 5, and the fixed addresses are registered first. While plugins are off only `/admin/notices` answers, and the others 404, a removal without `confirm=yes` too, as the Plugins pages do. `axisd` tells the page whether plugins are off (`axis_web_plugins_set_plugins_off()`), and the manager says why a start loads none (`axis_plugin_manager_get_safe_text()`, new); see "As built (slice 6)".
+- [x] 6.2 The first paragraph, and what the page says in each state of `design.md`, "The page Notices".
+  As built: a Webhook notifier that never ran shows the state "off" and says to switch it on once, since Axis does not know its settings before; "did not start" has no link, the page itself mends it.
+- [x] 6.3 The table of destinations, with what each last answered from the plugin's `answer:<n>`.
+- [x] 6.4 The form: the fields, the events with the two of Needs attention first and the five chosen for a new destination, the secrets never shown ("Set. Leave empty to keep it.", "Remove the token"), and the checks of `activate()` made before anything is saved.
+  As built: the labels, the help and the services are what the plugin declares, and the Room field is drawn while Matrix is a service. The Matrix checks follow `matrix_problem()` word for word; "Remove the token" on a Matrix destination is refused; the table shows a Matrix destination's room under its service. A new token together with "Remove the token" is a mistake. A refused address of this Axis is not shown again, whatever check refused it.
+  After the review: the checks stay a copy (a plugin is one file that links nothing of Axis), the head of `plugins/webhook.c` names them among what the page relies on, and `/web-notify/checks-agree` holds the two to the same verdicts. Each form of a change carries the id of the destination it was drawn for (`place:<n>` in the plugin's store), and one drawn for a destination that was removed since changes nothing (409). "Remove the token" clears the token before the rest is saved; if the rest is then refused, the page and the log say that the token was removed and nothing else saved.
+- [x] 6.5 Remove, after a page that asks once more: the destination's settings and secrets cleared, its `answer:<n>` deleted.
+  As built: in place, never renumbered; the address first, then the token, then the other parts to their defaults, then `answer:<n>`. A new destination later in that place gets nothing of the old one: the page deletes the place's answer and its token before it writes every part.
+  After the review: the destination's id goes first, so that the page that asks, left open, removes nothing once another holds the place; a step that fails after the address is said ("could not clear all of its settings") and logged as `removed in part`. A new destination's leftover token is cleared whatever the view read under the lock says.
+- [x] 6.6 Send a test, through `axis_plugin_manager_test_to()`, shown only while the plugin is on.
+  As built: a made-up `attention.raised`; a post while the plugin is not on answers 409.
+  After the review: an answer that the destination did not take is shown in the notice for a problem, not in the green one; `axis_plugin_manager_test_to()` says whether the plugin took the event, and the Plugins page's Test button does the same (`/web-plugins/review/test-refused`).
+- [x] 6.7 The settings for every destination: "Address of this Axis, for links", "Seconds each may take".
+- [x] 6.8 A line in the log for each change, with no secret, as the Plugins page writes.
 
 For the page, from the review of slice 4: Remove must clear the destination's settings in place and never renumber the others. An event that is tried again keeps its list of destination numbers (`tmp:settled:<event id>`), so numbers that moved would make a retry skip the wrong destinations. A slot that is removed and filled again while an event's list names it takes over what the list says of it for that event: if the destination before it took the event, the new one is skipped. And which destinations want an event is worked out afresh at each attempt: a destination added while an older event is being tried again is sent that event at the next attempt.
 
 Tests, a new `tests/test-web-notify.c` (the plugins' test fixture, a local server):
 
-- [ ] 6.20 `/web-notify/not-admin`: Not an administrator.
-- [ ] 6.21 `/web-notify/plugins-off`: Plugins off.
-- [ ] 6.22 `/web-notify/not-switched-on`: Not switched on; and `/web-notify/states`: what the page says when the file changed, when the plugin did not start, and when it is out of service.
-- [ ] 6.23 `/web-notify/add`: Add a destination, and the plugin's page shows it as destination 2.
-- [ ] 6.24 `/web-notify/mistake`: A mistake. See it fail with the check off.
-- [ ] 6.25 `/web-notify/secrets-not-shown`: Secrets are not shown.
-- [ ] 6.26 `/web-notify/test-to-one`: Send a test.
-- [ ] 6.27 `/web-notify/remove`: Remove.
-- [ ] 6.28 `/web-notify/five-at-most`: Five at most.
-- [ ] 6.29 `/web-notify/forged-form`: A forged form.
-- [ ] 6.30 `/web/nav/system/every-page` (`tests/test-web.c`): the Plugins pages' module is among the modules it registers, and General reads Settings, Modules, File naming, Plugins, Notices: Every System page in one group, and General's pages.
+- [x] 6.20 `/web-notify/not-admin`: Not an administrator.
+- [x] 6.21 `/web-notify/plugins-off`: Plugins off.
+- [x] 6.22 `/web-notify/not-switched-on`: Not switched on; and `/web-notify/states`: what the page says when the file changed, when the plugin did not start, and when it is out of service.
+  As built: out of service is tested with the file gone (missing). Also `/web-notify/plugins-off/held` (plugins off with a manager that holds what plugins guard), `/web-notify/states/not-loaded` (`--no-plugins`) and `/web-notify/states/no-notifier`.
+- [x] 6.23 `/web-notify/add`: Add a destination, and the plugin's page shows it as destination 2.
+- [x] 6.24 `/web-notify/mistake`: A mistake. See it fail with the check off.
+  As built: also that the page and `activate()` give the same words for every bad address of this Axis and every bad destination address tried, `/web-notify/mistake/matrix` (each bad room and a missing token, against the plugin's reasons; a destination that becomes Matrix; "Remove the token" on one) and `/web-notify/matrix` (the form's Matrix parts, a room saved without spaces, the room in the table, a token kept, and a test sent as a `PUT` with the token after "Bearer "). Seen to fail with the page's check of the address off, with its check of the address of this Axis off, with its check of the room off, with its check of the token off, with the room kept with its spaces, and with the room left out of the table.
+- [x] 6.25 `/web-notify/secrets-not-shown`: Secrets are not shown.
+  Seen to fail with a secret field filled again.
+- [x] 6.26 `/web-notify/test-to-one`: Send a test.
+- [x] 6.27 `/web-notify/remove`: Remove.
+  Seen to fail with the answer kept, and with the next destination moved into the removed place. Also `/web-notify/add/takes-nothing`.
+- [x] 6.28 `/web-notify/five-at-most`: Five at most.
+  Seen to fail with a new destination given a place in use.
+- [x] 6.29 `/web-notify/forged-form`: A forged form.
+  Also `/web-notify/not-there` (numbers that are no destination) and `/web-notify/stored-answers` (what was last answered and names, as stored data, shown as text; seen to fail with the answer put in as HTML).
+- [x] 6.30 `/web/nav/system/every-page` (`tests/test-web.c`): the Plugins pages' module is among the modules it registers, and General reads Settings, Modules, File naming, Plugins, Notices: Every System page in one group, and General's pages.
+
+From the review of slice 6:
+
+- [x] 6.31 `/web-notify/stale-form`: the form of Phone, opened before another tab removed Phone and added Watch in its place, changes nothing, and a test afterwards sends Watch's token to Watch's server and nothing to the address the form gave; a post without an id is refused while the place has one; a place set up on the plugin's page has none, its form saves, and is refused once the page has replaced it. And `/web-notify/stale-form/remove`: the page that asks, left open, removes nothing. Seen to fail with the id not compared. And `/web-notify/add/store-full`: with 10,000 values in the plugin's store, a new destination's id is not kept, and the destination is not added. Seen to fail with the store's cap not kept.
+- [x] 6.32 `/web-notify/remove-token-first`: "Remove the token" with a new address, and the rest refused by the manager: the token is gone, the address is the old one, the page says "Axis removed the token, but saved nothing else:", the log `changed in part`; then the whole of it, and a test to the new address carries no token. Seen to fail with the token cleared after the save.
+- [x] 6.33 `/web-notify/checks-agree`: the page's checks and `activate()`'s on a table of good and bad values, both run. Seen to fail with the page's `%` check off, with its check of a room's control character off, and with a rule added to the plugin alone.
+- [x] 6.34 `/web-notify/mistake`: the reviewer's three addresses with a password and another mistake are not filled in again, nor any refused address. Seen to fail with the address cleared only when the reason names a password. `/web-notify/plugins-off`: a removal without `confirm=yes` answers 404. Seen to fail with the 400 first. `/web-notify/test-to-one`: a 500 in the notice for a problem. Seen to fail with every answer in the green notice.
 
 ## 7. The guide and the project record (simple)
 
-- [ ] 7.1 `docs/26-send-notifications-to-a-webhook.md` becomes `docs/26-get-notices-outside-axis.md`, "Get notices outside Axis", built around the Notices page: before you begin (plugins on, the Webhook notifier on, a VPN); add a destination, in steps ("Open **System**, then **General**, then **Notices**"); the services, Matrix among them; what you hear of (the two events, the waits, five minutes, an hour after a start, that a dismissal changes nothing); send a test; what is sent, and that names of disks and titles reach the service; when a service does not answer, destination by destination; Matrix's account, token and room, marked as written from the specification and not tried; the plugin's own page and its labels; what can go wrong; Verified. It says nothing of e-mail.
+- [ ] 7.1 `docs/26-send-notifications-to-a-webhook.md` becomes `docs/26-get-notices-outside-axis.md`, "Get notices outside Axis", built around the Notices page: before you begin (plugins on, the Webhook notifier on, a VPN); add a destination, in steps ("Open **System**, then **General**, then **Notices**"); the services, Matrix among them; what you hear of (the two events, the waits, five minutes, an hour after a start, that a dismissal changes nothing); send a test; what is sent, and that names of disks and titles reach the service; when a service does not answer, destination by destination; Matrix's account, token and room, marked as written from the specification and not tried; the plugin's own page and its labels; what can go wrong; Verified. It says nothing of e-mail. It says to change a destination on one page at a time, the Notices page or the plugin's own: a form of one page drawn before a change on the other is not refused (`design.md`, "As built (slice 6)").
 - [ ] 7.2 The links to it: `docs/README.md`, `docs/24-use-plugins.md` (its table: Matrix too), and `tests/test-plugin-docs.c` (the list of pages and the page of `webhook`).
 - [ ] 7.3 `docs/19-see-what-needs-your-attention.md`: a section that points to page 26 for being told outside Axis, and says that a dismissal changes nothing of it.
 - [ ] 7.4 `openspec/project.md`: a row in the 1.0 table ("Notices outside Axis, through the Webhook notifier: the bell's two events, five destinations, Matrix, the Notices page", Medium, decided 2026-12-03); the note of row 13 corrected; the capabilities table's `attention` row; "Later" without "notices sent outside Axis", with notices chosen by each user (requesters included), and one line that e-mail is left out (shelved for about a year, and only if someone asks); the roadmap's "Needs attention" corrected; a section "Notices outside Axis" under "Known limits" (not run against the real services; Matrix from the specification; five at most; what stands is not sent to a new destination; a crash may send twice; the plugin's own page shows five groups of settings).

@@ -45,6 +45,7 @@
 #include "web/axis-web-library.h"
 #include "web/axis-web-meta.h"
 #include "web/axis-web-path.h"
+#include "web/axis-web-plugins.h"
 #include "web/axis-web-probe.h"
 #include "web/axis-web-profiles.h"
 #include "web/axis-web-quality.h"
@@ -265,7 +266,8 @@ static const ModuleGetter real_modules[] = {
 	axis_web_downloads_get_module, axis_web_imports_get_module, axis_web_indexers_get_module,
 	axis_web_quality_get_module, axis_web_identify_get_module, axis_movies_get_module, axis_tv_get_module,
 	axis_requests_get_module, axis_web_discover_get_module, axis_web_arr_get_module,
-	axis_web_youtube_get_module, axis_web_ready_get_module, axis_web_setup_get_module
+	axis_web_youtube_get_module, axis_web_ready_get_module, axis_web_setup_get_module,
+	axis_web_plugins_get_module
 };
 
 static const AxisNavEntry extra_nav[] = {
@@ -1619,7 +1621,7 @@ static const struct
 	const gchar *group;
 	const gchar *pages;
 } system_table[] = {
-	{ AXIS_NAV_SYSTEM_GENERAL, "Settings|Modules|File naming" },
+	{ AXIS_NAV_SYSTEM_GENERAL, "Settings|Modules|File naming|Plugins|Notices" },
 	{ AXIS_NAV_SYSTEM_SOURCES, "Indexers|Download clients|Movie and TV details|YouTube downloader|Migrate" },
 	{ AXIS_NAV_SYSTEM_ACCESS, "Users|Reverse proxies|Request portal|Outbound network" },
 	{ AXIS_NAV_SYSTEM_HEALTH, "Database|Helper programs|Setup guide" },

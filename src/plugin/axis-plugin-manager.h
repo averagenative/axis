@@ -260,16 +260,19 @@ axis_plugin_manager_test(
 	GError            **error
 );
 
-/* As axis_plugin_manager_test(), with one field more, "destination", which
- * is in no event's list of fields and comes from Axis's own page alone: the
- * number of the one place a plugin that sends to several sends the test to
- * (the Webhook notifier's, for the page Notices). */
+/* As axis_plugin_manager_test(), with one field more, "destination", when
+ * @destination is not %NULL; it is in no event's list of fields and comes
+ * from Axis's own page alone: the number of the one place a plugin that sends
+ * to several sends the test to (the Webhook notifier's, for the page
+ * Notices).  @took (nullable): whether the plugin took the event, so that a
+ * page can tell a refusal from a success. */
 gboolean
 axis_plugin_manager_test_to(
 	AxisPluginManager  *self,
 	const gchar        *id,
 	const gchar        *event,
 	const gchar        *destination,
+	gboolean           *took,
 	gchar             **text,
 	GError            **error
 );
@@ -278,6 +281,12 @@ axis_plugin_manager_test_to(
  * g_free() it. */
 gchar *
 axis_plugin_manager_get_dir_problem(AxisPluginManager *self);
+
+/* Why this start loads no plugin (--no-plugins, plugins off while one that
+ * is switched on has a say in something, a fault guard that cannot be set
+ * up), or %NULL when it loads them; g_free() it. */
+gchar *
+axis_plugin_manager_get_safe_text(AxisPluginManager *self);
 
 /* An event the database does not know of: best effort, from any thread. */
 void

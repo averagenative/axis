@@ -637,6 +637,7 @@ test_with(
 	const gchar        *id,
 	const gchar        *event,
 	const gchar        *destination,
+	gboolean           *took,
 	gchar             **text,
 	GError            **error
 ){
@@ -648,6 +649,8 @@ test_with(
 	guint i;
 
 	*text = NULL;
+	if (took != NULL)
+		*took = FALSE;
 	g_mutex_lock(&self->lock);
 	plugin = axis_plugin_find(self, id);
 	g_mutex_unlock(&self->lock);
@@ -671,6 +674,8 @@ test_with(
 		*text = g_strdup(invocation->reason != NULL ? invocation->reason : "The plugin did not take the event.");
 	else
 		*text = g_strdup(invocation->reason != NULL ? invocation->reason : "The plugin took the event.");
+	if (took != NULL)
+		*took = invocation != NULL && invocation->ok;
 	return TRUE;
 }
 
@@ -682,7 +687,7 @@ axis_plugin_manager_test(
 	gchar             **text,
 	GError            **error
 ){
-	return test_with(self, id, event, NULL, text, error);
+	return test_with(self, id, event, NULL, NULL, text, error);
 }
 
 gboolean
@@ -691,10 +696,9 @@ axis_plugin_manager_test_to(
 	const gchar        *id,
 	const gchar        *event,
 	const gchar        *destination,
+	gboolean           *took,
 	gchar             **text,
 	GError            **error
 ){
-	*text = NULL;
-	g_return_val_if_fail(destination != NULL, FALSE);
-	return test_with(self, id, event, destination, text, error);
+	return test_with(self, id, event, destination, took, text, error);
 }

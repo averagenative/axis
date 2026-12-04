@@ -701,6 +701,55 @@ test_stale_form(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* The text of the page's notice of @kind ("ok" or "error"), or "" when it
+ * has none. */
+static gchar *
+notice_of(const gchar *page, const gchar *kind)
+{
+	g_autofree gchar *class = g_strdup_printf("class=\"notice notice-%s\"", kind);
+	const gchar *at = strstr(page, class);
+	const gchar *begin;
+	const gchar *end;
+
+	if (at == NULL)
+		return g_strdup("");
+	begin = strchr(at, '>') + 1;
+	end = strstr(begin, "</p>");
+	g_assert_nonnull(end);
+	return g_strndup(begin, (gsize)(end - begin));
+}
+
+/* A test event that the plugin did not take is told as a problem, in the
+ * plugin's words, and one that it took as a success. */
+static void
+test_test_refused(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *page = get(fx, fx->admin, "/admin/plugins", 200);
+	g_autofree gchar *token = axis_test_web_csrf_token(page);
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *ok = NULL;
+	g_autofree gchar *error = NULL;
+
+	enable(fx, ID);
+	axis_test_plugins_set(&fx->p, ID, "do-event", "retry");
+	g_assert_cmpuint(post_with(fx, fx->admin, "/admin/plugins/" ID "/test", "event=download.finished", token, &body), ==,
+		200);
+	ok = notice_of(body, "ok");
+	error = notice_of(body, "error");
+	g_assert_cmpstr(error, ==, "Not now.");
+	g_assert_cmpstr(ok, ==, "");
+	g_clear_pointer(&body, g_free);
+	g_clear_pointer(&ok, g_free);
+	g_clear_pointer(&error, g_free);
+	axis_test_plugins_set(&fx->p, ID, "do-event", "slow");
+	g_assert_cmpuint(post_with(fx, fx->admin, "/admin/plugins/" ID "/test", "event=download.finished", token, &body), ==,
+		200);
+	ok = notice_of(body, "ok");
+	error = notice_of(body, "error");
+	g_assert_cmpstr(ok, ==, "The plugin took the event.");
+	g_assert_cmpstr(error, ==, "");
+}
+
 /* A test that takes long, and a stop: the stop does not wait for it. */
 static void
 test_stop_is_short(Fixture *fx, gconstpointer data)
@@ -757,5 +806,6 @@ main(int argc, char **argv)
 	ADD("review/audit", NULL, test_audit);
 	ADD("review/stale-form", NULL, test_stale_form);
 	ADD("review/stop-is-short", NULL, test_stop_is_short);
+	ADD("review/test-refused", NULL, test_test_refused);
 	return g_test_run();
 }
