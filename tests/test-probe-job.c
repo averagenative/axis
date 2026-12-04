@@ -55,7 +55,8 @@ typedef enum
 	HOOK_NONE,
 	HOOK_APPEND,	/* the file grows */
 	HOOK_REPLACE,	/* another file takes the name */
-	HOOK_UNPLUG	/* the disk goes away */
+	HOOK_UNPLUG,	/* the disk goes away */
+	HOOK_HOLD	/* the probe of hold_file waits until the test lets it go */
 } HookAction;
 
 typedef struct
@@ -76,6 +77,13 @@ typedef struct
 	gchar           *hook_path;
 	gint             hook_calls;
 	gboolean         unplugged;
+	/* HOOK_HOLD: the file whose probe waits, and whether it waits now and
+	 * may go on (under hold_lock). */
+	gint64           hold_file;
+	GMutex           hold_lock;
+	GCond            hold_cond;
+	gboolean         held;
+	gboolean         let_go;
 } Fixture;
 
 #define SKIP_WITHOUT_DB(fx) do { if ((fx)->t == NULL) return; } while (0)
@@ -107,6 +115,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->root = axis_test_library_add_root(fx->t, fx->volume, fx->disk, "Films", AXIS_MEDIA_MOVIES);
 	fx->films = g_build_filename(fx->disk, "Films", NULL);
 	fx->tuning.hook_data = fx;
+	g_mutex_init(&fx->hold_lock);
+	g_cond_init(&fx->hold_cond);
 }
 
 static void
@@ -125,6 +135,8 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	g_free(fx->tool[0]);
 	g_free(fx->tool[1]);
 	g_free(fx->tool[2]);
+	g_mutex_clear(&fx->hold_lock);
+	g_cond_clear(&fx->hold_cond);
 	axis_test_log_reset();
 }
 
@@ -369,6 +381,61 @@ add_second_volume(Fixture *fx)
 	fx->tracks = g_build_filename(fx->disk2, "Music", NULL);
 }
 
+/*
+ * HOOK_HOLD, on the probing thread: the probe of hold_file waits here, its
+ * tool ended and the volume's lock still held, until let_go() (at most
+ * twice AXIS_TEST_WAIT_MS, so that a test that failed meanwhile does not
+ * leave it waiting).
+ */
+static void
+hold_here(Fixture *fx)
+{
+	gint64 deadline = g_get_monotonic_time() + 2 * AXIS_TEST_WAIT_MS * G_TIME_SPAN_MILLISECOND;
+
+	g_mutex_lock(&fx->hold_lock);
+	fx->held = TRUE;
+	g_cond_broadcast(&fx->hold_cond);
+	while (!fx->let_go && g_cond_wait_until(&fx->hold_cond, &fx->hold_lock, deadline))
+		;
+	fx->held = FALSE;
+	g_mutex_unlock(&fx->hold_lock);
+}
+
+/* Waits until the probe of hold_file waits in hold_here(). */
+static void
+wait_until_held(Fixture *fx)
+{
+	gint64 deadline = g_get_monotonic_time() + 2 * AXIS_TEST_WAIT_MS * G_TIME_SPAN_MILLISECOND;
+
+	g_mutex_lock(&fx->hold_lock);
+	while (!fx->held && g_cond_wait_until(&fx->hold_cond, &fx->hold_lock, deadline))
+		;
+	g_assert_true(fx->held);
+	g_mutex_unlock(&fx->hold_lock);
+}
+
+/* Whether the probe of hold_file waits in hold_here() now. */
+static gboolean
+still_held(Fixture *fx)
+{
+	gboolean held;
+
+	g_mutex_lock(&fx->hold_lock);
+	held = fx->held;
+	g_mutex_unlock(&fx->hold_lock);
+	return held;
+}
+
+/* The probe of hold_file goes on. */
+static void
+let_go(Fixture *fx)
+{
+	g_mutex_lock(&fx->hold_lock);
+	fx->let_go = TRUE;
+	g_cond_broadcast(&fx->hold_cond);
+	g_mutex_unlock(&fx->hold_lock);
+}
+
 static void
 hook_after_run(
 	gint64   file_id_,
@@ -404,6 +471,10 @@ hook_after_run(
 	case HOOK_UNPLUG:
 		axis_test_library_unplug(fx->t, fx->disk, "away");
 		fx->unplugged = TRUE;
+		break;
+	case HOOK_HOLD:
+		if (file_id_ == fx->hold_file)
+			hold_here(fx);
 		break;
 	case HOOK_NONE:
 	default:
@@ -1349,7 +1420,6 @@ typedef struct
 	Fixture          *fx;
 	gint64            id;
 	AxisProbeOutcome  outcome;
-	gint64            duration_us;
 	GError           *error;
 } Background;
 
@@ -1357,33 +1427,36 @@ static gpointer
 probe_in_background(gpointer data)
 {
 	Background *bg = data;
-	gint64 started = g_get_monotonic_time();
 
 	axis_probe_file(bg->fx->probe, bg->id, NULL, &bg->outcome, &bg->error);
-	bg->duration_us = g_get_monotonic_time() - started;
 	return NULL;
 }
 
-static gboolean
-a_probe_holds_a_lock(gpointer data)
-{
-	Fixture *fx = data;
-	g_autofree gchar *value = axis_test_db_query(fx->t->db,
-		"SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid <> pg_backend_pid()");
-
-	return g_strcmp0(value, "0") != 0;
+/* How many probes hold @volume's probe lock (AXIS_PROBE_VOLUME_LOCK_KEY) in
+ * this test's database.  (The server is shared by the test programs that
+ * run at the same time: a lock of another database is another test's.) */
+static gint64
+probe_locks_of(
+	Fixture *fx,
+	gint64   volume
+){
+	return n(fx, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid <> pg_backend_pid()"
+	         " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+	         " AND classid = hashtext('axis.probe.volume')::oid AND objid = %" G_GINT64_FORMAT "::oid AND objsubid = 2",
+	         volume);
 }
 
 /* Spec (design): per-volume serialisation.  One probe of a volume at a
  * time; probes of other volumes are not held up; a scan of the volume is
- * not held up either. */
+ * not held up either.  The first probe is held after its tool ended, with
+ * the volume's lock (HOOK_HOLD), until the others have been tried: no
+ * timing decides what overlaps. */
 static void
 test_one_probe_per_volume(Fixture *fx, gconstpointer data)
 {
 	g_autoptr(GError) error = NULL;
 	Background bg;
 	GThread *thread;
-	gint64 started;
 	gint64 slow;
 	gint64 fast;
 	gint64 other;
@@ -1408,28 +1481,34 @@ test_one_probe_per_volume(Fixture *fx, gconstpointer data)
 	fast = file_id(fx, "b.mkv");
 	other = n(fx, "SELECT id FROM library_file WHERE root_id = %" G_GINT64_FORMAT, fx->root2);
 
-	use_fake(fx, "sleep2");
+	use_fake(fx, "json-empty");
 	fx->tuning.lock_wait_ms = 300;
+	fx->tuning.after_run = hook_after_run;
+	fx->action = HOOK_HOLD;
+	fx->hold_file = slow;
 	tune(fx);
 
 	memset(&bg, 0, sizeof(bg));
 	bg.fx = fx;
 	bg.id = slow;
 	thread = g_thread_new("probe", probe_in_background, &bg);
-	g_assert_true(axis_test_pump_until(a_probe_holds_a_lock, fx, AXIS_TEST_WAIT_MS));
+	wait_until_held(fx);
+	g_assert_cmpint(probe_locks_of(fx, fx->volume), ==, 1);
 
 	/* The same volume: waits its 300 ms and gives up. */
 	probe_fails(fx, fast, AXIS_PROBE_ERROR, AXIS_PROBE_ERROR_BUSY);
-	/* Another volume: runs now, alongside. */
-	started = g_get_monotonic_time();
+	/* Another volume: runs and ends while the first is held. */
 	probe(fx, other);
-	g_assert_cmpint(g_get_monotonic_time() - started, <, 3500000);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM media_info WHERE file_id = %" G_GINT64_FORMAT, other), ==, 1);
 	/* A scan of the first volume is not refused. */
 	scan(fx);
+	g_assert_true(still_held(fx));
+	g_assert_cmpint(probe_locks_of(fx, fx->volume), ==, 1);
 
+	let_go(fx);
 	g_thread_join(thread);
 	g_assert_no_error(bg.error);
-	g_assert_cmpint(bg.duration_us, >=, 1900000);
+	g_assert_cmpint(probe_locks_of(fx, fx->volume), ==, 0);
 	/* The one that waited is still waiting for its turn, untouched. */
 	assert_q(fx, "SELECT (SELECT count(*) FROM media_info WHERE file_id = " "(SELECT id FROM library_file"
 	         " WHERE rel_path = 'b.mkv'))::text", "0");
