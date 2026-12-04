@@ -99,8 +99,25 @@
 # deploy/Containerfile (Debian's names are Ubuntu's), with what the checks
 # need on top: clang for the fuzz targets, ffmpeg and ffprobe for the tests
 # that make and read small media files, and strace for the test that watches
-# a worker's system calls.  The apt packages are not cached: installing them
-# takes half a minute, and a few minutes on a day when the mirror is slow.
+# a worker's system calls.
+#
+# PACKAGE CACHE.  Each job's packages are listed in one place, tests/ci-packages.sh,
+# which the jobs call.  The downloaded .deb files are cached with GitHub's own
+# actions/cache, one cache for each job, keyed by the runner image, the job,
+# the hash of that script and the ISO week (a new cache each week, and after
+# a change of a list); a run with no cache of its key restores the newest one
+# of an older week.  apt uses the restored folder as its archive, so a warm
+# cache downloads nothing, or only what changed; `apt-get update` still runs
+# for the index.  Why: one run's mirror served a few hundred kilobytes a minute
+# and the step took 21 minutes instead of one.  apt retries a download three
+# times and gives up on a silent connection after 30 seconds, and the step is
+# stopped after 10 minutes, so a bad mirror fails the job early with its
+# messages in the log, and re-running the job is cheap.  Only runs of main
+# save a cache: a pull request restores the caches of main (and its own, if
+# it had one), but what a pull request saves is visible to that pull request
+# alone, so it would only fill the repository's 10 GB for nothing.  The
+# first run after a merge to main with a changed list therefore installs
+# from the mirror, and so does a pull request until then.
 #
 # WHAT IS DIFFERENT FROM A DEVELOPER'S MACHINE, each for a stated reason:
 #   - Ubuntu refuses user namespaces to programs without an AppArmor profile.
@@ -334,17 +351,34 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      # The first list is deploy/Containerfile's build stage.  No clang: the
-      # fuzz targets are compiled by the job "check, all but the tests".
+      # The packages of this job, and why: tests/ci-packages.sh.
+      - name: Week of the package cache
+        id: week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the downloaded packages
+        id: debs
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/axis-ci-debs/*.deb
+          key: debs-ubuntu-26.04-check-shard-${{ hashFiles('tests/ci-packages.sh') }}-${{ steps.week.outputs.week }}
+          restore-keys: |
+            debs-ubuntu-26.04-check-shard-${{ hashFiles('tests/ci-packages.sh') }}-
+
+      # PACKAGE CACHE (the header): a stalled mirror fails the step in 10
+      # minutes, and a re-run of the job starts again.
       - name: Install the packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-              binutils ca-certificates gcc glib-networking libc6-dev \
-              libglib2.0-dev libjson-glib-dev libpq-dev libsodium-dev \
-              libsoup-3.0-dev make pkg-config \
-              ffmpeg python3 strace
-          sudo apt-get install -y podman
+        timeout-minutes: 10
+        run: sh tests/ci-packages.sh install check-shard
+
+      # Only a run of main saves: a cache saved by a pull request is seen by
+      # that pull request alone.
+      - name: Save the downloaded packages
+        if: ${{ github.ref == 'refs/heads/main' && steps.debs.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/axis-ci-debs/*.deb
+          key: ${{ steps.debs.outputs.cache-primary-key }}
 
       # Ubuntu's restriction on user namespaces (see the header).  The tests
       # that need one skip themselves without it; this makes them run.
@@ -436,16 +470,34 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      # make asks for every package of config.mk before it builds anything,
-      # as in the fuzz job; python3 for the checks of the source.
+      # The packages of this job, and why: tests/ci-packages.sh.
+      - name: Week of the package cache
+        id: week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the downloaded packages
+        id: debs
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/axis-ci-debs/*.deb
+          key: debs-ubuntu-26.04-check-without-tests-${{ hashFiles('tests/ci-packages.sh') }}-${{ steps.week.outputs.week }}
+          restore-keys: |
+            debs-ubuntu-26.04-check-without-tests-${{ hashFiles('tests/ci-packages.sh') }}-
+
+      # PACKAGE CACHE (the header): a stalled mirror fails the step in 10
+      # minutes, and a re-run of the job starts again.
       - name: Install the packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-              binutils ca-certificates gcc glib-networking libc6-dev \
-              libglib2.0-dev libjson-glib-dev libpq-dev libsodium-dev \
-              libsoup-3.0-dev make pkg-config python3
-          sudo apt-get install -y clang
+        timeout-minutes: 10
+        run: sh tests/ci-packages.sh install check-without-tests
+
+      # Only a run of main saves: a cache saved by a pull request is seen by
+      # that pull request alone.
+      - name: Save the downloaded packages
+        if: ${{ github.ref == 'refs/heads/main' && steps.debs.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/axis-ci-debs/*.deb
+          key: ${{ steps.debs.outputs.cache-primary-key }}
 
       - name: What is installed
         run: |
@@ -509,16 +561,34 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      # The fuzz targets need GLib alone, but make asks for every package of
-      # config.mk before it builds anything.
+      # The packages of this job, and why: tests/ci-packages.sh.
+      - name: Week of the package cache
+        id: week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the downloaded packages
+        id: debs
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/axis-ci-debs/*.deb
+          key: debs-ubuntu-26.04-fuzz-targets-${{ hashFiles('tests/ci-packages.sh') }}-${{ steps.week.outputs.week }}
+          restore-keys: |
+            debs-ubuntu-26.04-fuzz-targets-${{ hashFiles('tests/ci-packages.sh') }}-
+
+      # PACKAGE CACHE (the header): a stalled mirror fails the step in 10
+      # minutes, and a re-run of the job starts again.
       - name: Install the packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-              binutils ca-certificates gcc glib-networking libc6-dev \
-              libglib2.0-dev libjson-glib-dev libpq-dev libsodium-dev \
-              libsoup-3.0-dev make pkg-config
-          sudo apt-get install -y clang
+        timeout-minutes: 10
+        run: sh tests/ci-packages.sh install fuzz-targets
+
+      # Only a run of main saves: a cache saved by a pull request is seen by
+      # that pull request alone.
+      - name: Save the downloaded packages
+        if: ${{ github.ref == 'refs/heads/main' && steps.debs.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/axis-ci-debs/*.deb
+          key: ${{ steps.debs.outputs.cache-primary-key }}
 
       - name: What is installed
         run: |
@@ -576,12 +646,34 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      # No compiler and no -dev package: the image is compiled inside a
-      # container (config.mk, NO_HOST_BUILD_GOALS).  yq is the runner's own.
+      # The packages of this job, and why: tests/ci-packages.sh.
+      - name: Week of the package cache
+        id: week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the downloaded packages
+        id: debs
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/axis-ci-debs/*.deb
+          key: debs-ubuntu-26.04-image-${{ hashFiles('tests/ci-packages.sh') }}-${{ steps.week.outputs.week }}
+          restore-keys: |
+            debs-ubuntu-26.04-image-${{ hashFiles('tests/ci-packages.sh') }}-
+
+      # PACKAGE CACHE (the header): a stalled mirror fails the step in 10
+      # minutes, and a re-run of the job starts again.
       - name: Install the packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y podman dbus-user-session curl openssl make iproute2
+        timeout-minutes: 10
+        run: sh tests/ci-packages.sh install image
+
+      # Only a run of main saves: a cache saved by a pull request is seen by
+      # that pull request alone.
+      - name: Save the downloaded packages
+        if: ${{ github.ref == 'refs/heads/main' && steps.debs.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/axis-ci-debs/*.deb
+          key: ${{ steps.debs.outputs.cache-primary-key }}
 
       # Podman runs a container's health check from a systemd timer of the
       # user's session; a runner's user has no session until it lingers.
@@ -648,10 +740,36 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      - name: Week of the package cache
+        id: week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the downloaded packages
+        id: debs
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/axis-ci-debs/*.deb
+          key: debs-ubuntu-26.04-examples-${{ hashFiles('tests/ci-packages.sh') }}-${{ steps.week.outputs.week }}
+          restore-keys: |
+            debs-ubuntu-26.04-examples-${{ hashFiles('tests/ci-packages.sh') }}-
+
+      # PACKAGE CACHE (the header): a stalled mirror fails the step in 10
+      # minutes, and a re-run of the job starts again.
       - name: Install the packages
+        timeout-minutes: 10
+        run: sh tests/ci-packages.sh install examples
+
+      # Only a run of main saves: a cache saved by a pull request is seen by
+      # that pull request alone.
+      - name: Save the downloaded packages
+        if: ${{ github.ref == 'refs/heads/main' && steps.debs.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/axis-ci-debs/*.deb
+          key: ${{ steps.debs.outputs.cache-primary-key }}
+
+      - name: Install podman-compose
         run: |
-          sudo apt-get update
-          sudo apt-get install -y podman dbus-user-session curl openssl make iproute2 pipx
           pipx install "podman-compose==$COMPOSE_FRONT_END_VERSION"
           echo "PODMAN_COMPOSE_PROVIDER=$(command -v podman-compose)" >> "$GITHUB_ENV"
 
