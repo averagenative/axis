@@ -137,6 +137,18 @@
 #     the run's summary, with their reasons.  The hardware encoder tests
 #     always do: no check ever runs a hardware encoder.
 #
+# TIME LIMITS.  Each job has one (`timeout-minutes`), well above its usual
+# time, after which GitHub cancels it; a job cancelled so says little of why.
+# So inside a shard of `make check`, each test program has a limit of its
+# own as well (tests/time-limit.sh): the larger of ten minutes and twice its
+# time in tests/test-times.txt (28 minutes for tests/test-conversion.c, the
+# longest, which still ends inside the shard's 45).  A program that runs
+# past its limit is stopped, with what it started (SIGTERM, then SIGKILL 30
+# seconds later), and fails by its name, at once, with the end of its log,
+# while the others go on.  A test that hangs then costs its own program's
+# limit, not the shard's 45 minutes and its logs (one did, on a run of
+# 2026-12-04: a request of the tests' web client that waited for ever).
+#
 # WHEN A JOB FAILS it prints the end of its log once more as its last step
 # (each shard of `make check`, and the fuzz targets' job, end with the whole
 # log of each program that failed, and their names), and keeps for a week, as an
@@ -332,7 +344,8 @@ jobs:
     runs-on: ubuntu-26.04
     # Not measured yet.  Expected 15 to 20 minutes: 2 or 3 to install and
     # compile, and a quarter of the tests' 40 to 55 minutes, but no less
-    # than the longest program of the shard (12 to 16 minutes).
+    # than the longest program of the shard (12 to 16 minutes).  Each test
+    # program has a limit of its own inside it (TIME LIMITS, in the header).
     timeout-minutes: 45
     permissions:
       contents: read      # check out the source

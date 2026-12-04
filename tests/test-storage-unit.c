@@ -1072,7 +1072,11 @@ test_probe_bounds(void)
 	/* When the kernel lets go, every thread ends and frees what it held. */
 	axis_test_gate_open(gate);
 	deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
-	while (axis_storage_probe_get_running(probe) > 0 && g_get_monotonic_time() < deadline)
+	/* A thread counts itself out under the helper's lock and frees what it
+	 * held after that, so the count reaches nothing a moment before the last
+	 * free: wait for both. */
+	while ((axis_storage_probe_get_running(probe) > 0 || g_atomic_int_get(&freed) < 23) &&
+	       g_get_monotonic_time() < deadline)
 		g_usleep(1000);
 	g_assert_cmpuint(axis_storage_probe_get_running(probe), ==, 0);
 	g_assert_cmpuint(axis_storage_probe_get_abandoned(probe), ==, 0);
