@@ -2106,16 +2106,32 @@ test_offsite_only_from_the_release_fetch(void)
 	}
 }
 
-/* The TLS backend (glib-networking's gnutls module) leaks an error object
- * in its handshake thread when a handshake is refused, which is exactly
- * what the test above provokes; the leak is the library's, not ours. */
+/* The stand-in's TLS server (axis_test_plex_new_tls()) leaks the error of
+ * every server handshake that fails, in libsoup 3.6: the callback of
+ * soup-server-connection.c (tls_connection_handshake_ready_cb()) never frees
+ * it.  libsoup 3.8 does (g_clear_error()); Ubuntu 26.04 has 3.6.6.  The
+ * leak is the library's, not ours, in two forms:
+ *
+ *   - a handshake that the client refuses, as the test above provokes: the
+ *     error is made in the TLS backend's handshake thread (glib-networking's
+ *     gnutls module);
+ *   - a handshake whose end the server has not handled yet when the test
+ *     ends: the stand-in's soup_server_disconnect() drops the connection,
+ *     which cancels the handshake, and the callback, run in the drain after
+ *     the disconnection (drain_after_disconnect(), tests/axis-test-plex.c),
+ *     gets "Operation was cancelled" (40 bytes, made by GIO, which checks
+ *     the cancellable when the result is read).  Seen once, on a runner,
+ *     after /http/tls/untrusted.  Naming the drain covers what is dropped
+ *     after the stand-in's disconnection, and nothing that Axis or a test
+ *     allocates before it. */
 const char *
 __lsan_default_suppressions(void);
 
 const char *
 __lsan_default_suppressions(void)
 {
-	return "leak:libgiognutls.so\n";
+	return "leak:libgiognutls.so\n"
+	       "leak:drain_after_disconnect\n";
 }
 
 int
