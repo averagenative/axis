@@ -689,15 +689,44 @@ wait_video(
 	return axis_test_wait_query(fx->t->db, sql, state, 2 * AXIS_TEST_WAIT_MS);
 }
 
+/*
+ * The daemon's tracking job, which this fixture does not run (its queue runs
+ * the fetches alone): one look at each client it follows.
+ */
+static void
+track(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_downloads_run_tracking(fx->downloads, NULL, 0, &error));
+	g_assert_no_error(error);
+}
+
+/*
+ * Waits for the newest download of @video_id to be in @state, after its fetch
+ * ended and the downloads layer looked at the client.  A download's state is
+ * what a look at the client gives it.  The fetch's end has the downloads layer
+ * look at once (tell_downloads()), but that look can come too early: while
+ * the release is still being sent (the fetch is queued before the client's
+ * identifier is recorded, and a record being sent is left alone), and, for a
+ * record left 'sending', before the test made it old enough to be adopted.
+ * The daemon's tracking job looks again later; here track() does, once the
+ * fetch has ended and the caller's send has returned, and one look is enough.
+ */
 static gboolean
 wait_download(
 	Fixture     *fx,
 	const gchar *video_id,
 	const gchar *state
 ){
+	g_autofree gchar *ended = g_strdup_printf("SELECT state IN ('fetched', 'failed', 'cancelled') FROM youtube_video"
+		" WHERE video_id = '%s'", video_id);
 	g_autofree gchar *sql = g_strdup_printf("SELECT state FROM download WHERE left(client_ref, 11) = '%s' AND protocol = 'youtube'"
 		" ORDER BY id DESC LIMIT 1", video_id);
 
+	if (!axis_test_wait_query(fx->t->db, ended, "t", 2 * AXIS_TEST_WAIT_MS))
+		return FALSE;
+	track(fx);
 	return axis_test_wait_query(fx->t->db, sql, state, 2 * AXIS_TEST_WAIT_MS);
 }
 
@@ -841,6 +870,11 @@ test_pick_to_import(Fixture *fx, gconstpointer data)
 	/* Fetched into the series' library folder, and left there for the
 	 * import: the download completes, it is not imported by itself. */
 	g_assert_true(wait_video(fx, "lowtide0001", "fetched"));
+	/* The fetch's end has the downloads layer look at the client at once
+	 * (a look after the fetch ended, before wait_download()'s own). */
+	g_assert_true(axis_test_wait_query(fx->t->db, "SELECT c.last_checked_at >= y.finished_at FROM download d JOIN"
+		" download_client c ON c.id = d.client_id, youtube_video y WHERE d.protocol = 'youtube' AND y.video_id ="
+		" 'lowtide0001'", "t", 2 * AXIS_TEST_WAIT_MS));
 	g_assert_true(wait_download(fx, "lowtide0001", "completed"));
 	staged = axis_test_db_query(fx->t->db, "SELECT rel_path FROM download WHERE protocol = 'youtube'");
 	g_assert_true(g_str_has_prefix(staged, "series/" AXIS_YOUTUBE_STAGING_DIR "/lowtide0001-"));
@@ -1259,6 +1293,8 @@ test_old_removal_spares_new_fetch(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 303);
 	axis_test_reply_clear(&reply);
 	g_assert_true(wait_video(fx, "flakyvideo1", "fetched"));
+	/* (As wait_download() does: the fetch's own look may come too early.) */
+	track(fx);
 	g_assert_true(axis_test_wait_query(fx->t->db, "SELECT count(*) FROM download WHERE protocol = 'youtube' AND state ="
 		" 'completed'", "1", 2 * AXIS_TEST_WAIT_MS));
 	staged = axis_test_db_query(fx->t->db, "SELECT rel_path FROM youtube_video");
@@ -1281,7 +1317,9 @@ test_old_removal_spares_new_fetch(Fixture *fx, gconstpointer data)
 
 /* A download left 'sending' (the daemon stopped after the client took the
  * fetch) is adopted by tracking, though an episode's release is sent under
- * its grab's name. */
+ * its grab's name.  Adopted by the look of wait_download(), after the record
+ * is made old enough: the fetch's own look may come before that, and leave
+ * it (too young to be judged). */
 static void
 test_sending_is_adopted(Fixture *fx, gconstpointer data)
 {
