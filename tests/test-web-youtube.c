@@ -465,15 +465,32 @@ wait_video(
 	return axis_test_wait_query(fx->t->db, sql, state, 2 * AXIS_TEST_WAIT_MS);
 }
 
+/*
+ * Waits for the newest download of @video_id to be in @state, after its fetch
+ * ended and the downloads layer looked at the client.  A download's state is
+ * what a look at the client gives it.  The fetch's end has the downloads layer
+ * look at once, but that look can come while the release is still being sent
+ * (the fetch is queued before the client's identifier is recorded, and a
+ * record being sent is left alone).  The daemon's tracking job, which this
+ * test's queue does not run, looks again later; here one look does, once the
+ * fetch has ended and the caller's send has returned.
+ */
 static gboolean
 wait_download(
 	Fixture     *fx,
 	const gchar *video_id,
 	const gchar *state
 ){
+	g_autofree gchar *ended = g_strdup_printf("SELECT state IN ('fetched', 'failed', 'cancelled') FROM youtube_video"
+		" WHERE video_id = '%s'", video_id);
 	g_autofree gchar *sql = g_strdup_printf("SELECT state FROM download WHERE left(client_ref, 11) = '%s' AND protocol = 'youtube'"
 		" ORDER BY id DESC LIMIT 1", video_id);
+	g_autoptr(GError) error = NULL;
 
+	if (!axis_test_wait_query(fx->t->db, ended, "t", 2 * AXIS_TEST_WAIT_MS))
+		return FALSE;
+	g_assert_true(axis_downloads_run_tracking(fx->downloads, NULL, 0, &error));
+	g_assert_no_error(error);
 	return axis_test_wait_query(fx->t->db, sql, state, 2 * AXIS_TEST_WAIT_MS);
 }
 
