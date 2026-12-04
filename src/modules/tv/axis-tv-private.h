@@ -238,6 +238,80 @@ axis_tv_keeps_clear(AxisTvKeeps *keeps);
 gchar *
 axis_tv_keeps_text(const AxisTvKeeps *keeps);
 
+/**
+ * axis_tv_fills:
+ * @fill: tv.pack_fill_threshold, a percentage; 0 or less: never
+ * @on_disk: an episode of what the pack holds has a file
+ * @whole: nothing of it stands in a pack's way whatever the pack is: no
+ *   episode of it in flight, no monitored one with no file that has not
+ *   aired, and none with no file that is held, monitored or not
+ * @holes: its monitored, aired, wanted episodes with no file, not one whose
+ *   linked file a scan did not see lately (axis_tv_fill_hole())
+ * @aired_monitored: its aired monitored episodes
+ *
+ * Whether a season search (or the series') takes a season pack to fill a
+ * season that is partly on disk, beside its files, which all stay
+ * (season-pack-fills-holes): at least two holes, and at least @fill percent
+ * of its aired monitored episodes.  The scheduler plans a season search by
+ * the same test, over the season's due episodes.
+ */
+gboolean
+axis_tv_fills(
+	gint64   fill,
+	gboolean on_disk,
+	gboolean whole,
+	guint    holes,
+	guint    aired_monitored
+);
+
+/* What a pack taken to fill a season does, in words: the release's match
+ * (and so the grab's reason and the series' history), a person's one click,
+ * and the releases page.  The episodes it fills (@keeps' holes: only those,
+ * axis_tv_fill_hole()), and the files that stay: @n_kept_files of them,
+ * distinct (a double episode's file is one), or, 0, not counted ("every file
+ * of S01E01 and S01E02 stays").  %NULL unless @keeps has a hole and a file.
+ * The words begin with AXIS_TV_FILL_SAID.  They are words only: what was
+ * judged a fill is stored with the release (series_candidate.fill_ids) and
+ * with its grab (AXIS_TV_GRAB_IS_FILL()), never read back from them. */
+gchar *
+axis_tv_fill_text(
+	const AxisTvKeeps *keeps,
+	guint              n_kept_files
+);
+
+/* How the words of a fill begin (axis_tv_fill_text()); in a release's match
+ * they follow "; ". */
+#define AXIS_TV_FILL_SAID "it is taken to fill "
+
+/* Whether a season pack taken to fill a season fills @e: monitored, aired,
+ * not held, with no file, and with no linked file a scan did not see lately
+ * (@e->file_suspected), which may be seen again (season-pack-fills-holes).
+ * An episode with no file that is not monitored, or whose file is
+ * suspected, gets no file from a fill and does not count towards one; one
+ * that is held, monitored or not, stops the fill (judge(),
+ * plan_one_series()). */
+gboolean
+axis_tv_fill_hole(
+	const AxisTvEpisode *e,
+	const AxisTvRules   *rules
+);
+
+/*
+ * A grab taken to fill a season (season-pack-fills-holes) says so in its
+ * series_grab.replaces_files: one entry {"fill": [episode ids]}, the episodes
+ * it was taken to fill, beside a {"keep": id} entry for each file that
+ * stays.  Read strictly: an object whose "fill" is an array, and of that
+ * array the whole numbers.  A grab with no such entry, every grab from
+ * before, is no fill.  @g: the alias of a series_grab row, in SQL.
+ */
+#define AXIS_TV_GRAB_IS_FILL(g) \
+	"EXISTS (SELECT 1 FROM jsonb_array_elements(" g ".replaces_files) fx WHERE jsonb_typeof(fx) = 'object'" \
+	" AND jsonb_typeof(fx -> 'fill') = 'array')"
+#define AXIS_TV_GRAB_FILLS(g) \
+	"(SELECT (fv #>> '{}')::bigint FROM jsonb_array_elements(" g ".replaces_files) fx," \
+	" jsonb_array_elements(CASE WHEN jsonb_typeof(fx) = 'object' AND jsonb_typeof(fx -> 'fill') = 'array'" \
+	" THEN fx -> 'fill' ELSE '[]'::jsonb END) fv WHERE jsonb_typeof(fv) = 'number' AND (fv #>> '{}') ~ '^[0-9]{1,18}$')"
+
 typedef enum
 {
 	AXIS_TV_EPISODES_OF_SERIES,	/* "{1,2}": series ids */
@@ -758,7 +832,9 @@ axis_tv_series_searchable(const AxisTvSeries *s);
 
 /* What the scheduler would queue for every wanted aired episode of the
  * series now, at most @limit searches: a season when several of it are
- * wanted (tv.pack_threshold), else each episode; the whole series first
+ * wanted (tv.pack_threshold), or when it is partly on disk and enough of it
+ * has no file for a pack to fill it (tv.pack_fill_threshold), else each
+ * episode; the whole series first
  * when every aired episode of several seasons is wanted.  @leave_out:
  * (nullable) episode ids (gint64) not searched for now (a person's search of
  * them ended a moment ago). */

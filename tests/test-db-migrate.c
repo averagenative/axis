@@ -1753,6 +1753,96 @@ test_plugin_data_written_at(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_db_pool_get_n_in_use(fx->pool), ==, 0);
 }
 
+/*
+ * season-pack-fills-holes: series_candidate_fill_ids on a database with
+ * three stored releases.  A row from before is not judged a fill (NULL), as
+ * its words were not; one whose words say it was taken to fill a season (a
+ * build of the change before the column) is a fill whose episodes were not
+ * recorded ('{}').  The column is written by a search from then on, and its
+ * check holds.
+ */
+static void
+test_series_candidate_fill_ids(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GDir) dir = NULL;
+	g_autoptr(GPtrArray) files = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) keep = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GArray) before = g_array_new(FALSE, TRUE, sizeof(AxisDbMigration));
+	const gchar *entry;
+	gboolean found = FALSE;
+	guint i;
+
+	if (fx->db == NULL)
+		return;
+
+	dir = g_dir_open(AXIS_MIGRATION_DIR, 0, &error);
+	g_assert_no_error(error);
+	while ((entry = g_dir_read_name(dir)) != NULL)
+		g_ptr_array_add(files, g_strdup(entry));
+	g_ptr_array_sort_values(files, (GCompareFunc)strcmp);
+	/* Every migration before it, as an older daemon applied them. */
+	for (i = 0; i < files->len; i++) {
+		const gchar *file = g_ptr_array_index(files, i);
+		g_autofree gchar *path = g_build_filename(AXIS_MIGRATION_DIR, file, NULL);
+		AxisDbMigration migration;
+		gchar *contents = NULL;
+		gchar *name = NULL;
+		gint64 version = 0;
+
+		g_assert_true(axis_db_migration_parse_filename(file, &version, &name));
+		g_ptr_array_add(keep, name);
+		if (g_strcmp0(name, "series_candidate_fill_ids") == 0) {
+			found = TRUE;
+			break;
+		}
+		g_assert_true(g_file_get_contents(path, &contents, NULL, &error));
+		g_ptr_array_add(keep, contents);
+		memset(&migration, 0, sizeof(migration));
+		migration.version = version;
+		migration.name = name;
+		migration.sql = contents;
+		migration.no_transaction = axis_db_migration_has_no_transaction_marker(contents);
+		g_array_append_val(before, migration);
+	}
+	g_assert_true(found);
+	g_assert_true(axis_db_migrate_with(fx->pool, (const AxisDbMigration *)before->data, before->len, &error));
+	g_assert_no_error(error);
+	axis_test_db_exec(fx->db, "INSERT INTO meta_title (kind, provider, provider_id, title) VALUES"
+		" ('series', 'tmdb', '7101', 'Harbour Lights')");
+	axis_test_db_exec(fx->db, "INSERT INTO series (title_id, quality_profile_id, episode_source) SELECT id,"
+		" (SELECT id FROM quality_profile WHERE slug = 'balanced'), 'tmdb-aired' FROM meta_title");
+	axis_test_db_exec(fx->db, "INSERT INTO series_search (series_id, cause) SELECT id, 'scheduled' FROM series");
+	axis_test_db_exec(fx->db, "INSERT INTO series_candidate (search_id, position, release_id, source_id, name, protocol,"
+		" name_key, quality, match, match_text, accepted, safety) SELECT s.id, v.n, v.n, 1, v.name, 'usenet', v.name,"
+		" 'bluray_1080p', 'match', v.said, v.n <> 3, false FROM series_search s, (VALUES"
+		" (1, 'Harbour.Lights.S01.1080p.BluRay.x264-GAPS', 'it matches the series; it is the whole of season 1; it is"
+		" taken to fill 3 episodes with no file (S01E06, S01E07 and S01E08), and nothing is replaced: 5 files are kept,"
+		" those of S01E01, S01E02, S01E03, S01E04 and S01E05'),"
+		" (2, 'Harbour.Lights.S01.720p.WEB-DL.x264-GAPS', 'it matches the series; it is the whole of season 1'),"
+		" (3, 'Harbour.Lights.S01E06.1080p.BluRay.x264-GAPS', 'it matches the series; it holds S01E06')) v(n, name,"
+		" said)");
+
+	g_assert_true(axis_db_migrate(fx->pool, &error));
+	g_assert_no_error(error);
+	assert_query(fx, "SELECT string_agg(position || ':' || coalesce(fill_ids::text, '-'), ',' ORDER BY position)"
+		" FROM series_candidate", "1:{},2:-,3:-");
+	/* Written by a search from now on; at most as many as episode_ids. */
+	axis_test_db_exec(fx->db, "UPDATE series_candidate SET fill_ids = '{11,12}' WHERE position = 2");
+	assert_query(fx, "SELECT fill_ids::text FROM series_candidate WHERE position = 2", "{11,12}");
+	{
+		g_autoptr(GError) local = NULL;
+
+		g_assert_false(axis_db_pool_exec(fx->pool, "UPDATE series_candidate SET fill_ids = (SELECT array_agg(n::bigint)"
+			" FROM generate_series(1, 2001) n) WHERE position = 3", 0, NULL, NULL, &local));
+		g_assert_nonnull(local);
+		g_assert_nonnull(strstr(local->message, "series_candidate_fill_ids"));
+	}
+	assert_query(fx, "SELECT convalidated::text FROM pg_constraint WHERE conname = 'series_candidate_fill_ids'", "true");
+	assert_lock_free(fx);
+	g_assert_cmpuint(axis_db_pool_get_n_in_use(fx->pool), ==, 0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1782,6 +1872,7 @@ main(int argc, char **argv)
 	ADD("/db/migrate/standing-on-runs", test_standing_on_runs);
 	ADD("/db/migrate/profile-wait-on-rows", test_profile_wait_on_rows);
 	ADD("/db/migrate/plugin-data-written-at", test_plugin_data_written_at);
+	ADD("/db/migrate/series-candidate-fill-ids", test_series_candidate_fill_ids);
 
 	return g_test_run();
 }

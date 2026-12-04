@@ -3032,11 +3032,35 @@ typedef struct
 	GPtrArray       *tried;		/* AxisAcquireCandidate, borrowed */
 	GArray          *profile_ids;	/* gint64 */
 	GPtrArray       *tries;		/* AxisAcquireProfileTry, one per profile id */
-	/* AxisTvKeeps, one per candidate: what a one-click grab of it fills and
-	 * keeps (grab-fills-missing-episode), as the grab reads it. */
+	/* OneClick, one per candidate: what a one-click grab of it fills and
+	 * keeps (grab-fills-missing-episode, season-pack-fills-holes), as the grab
+	 * reads it. */
 	GArray          *keeps;
 	GError          *error;
 } ReleasesWork;
+
+/* What a one-click grab (Grab, Grab it anyway) of a release does, as the
+ * grab reads it now (hand_preview() in axis-tv-search.c). */
+typedef struct
+{
+	/* The episodes the click fills and those whose files stay. */
+	AxisTvKeeps  keeps;
+	/* Its search judged it a pack taken to fill a season (its stored
+	 * fill_ids): the click keeps every file and fills @keeps.n_holes
+	 * episodes, said in @fill_text (nullable: no file left to keep). */
+	gboolean     fill;
+	gchar       *fill_text;
+	/* What it fills now is not what its search found it to fill: the season
+	 * changed since the list was made. */
+	gboolean     changed;
+} OneClick;
+
+static void
+one_click_clear(OneClick *one)
+{
+	axis_tv_keeps_clear(&one->keeps);
+	g_clear_pointer(&one->fill_text, g_free);
+}
 
 static void
 releases_work_free(gpointer data)
@@ -3081,8 +3105,35 @@ rejected_by_profile(const AxisAcquireCandidate *c)
 	return !c->accepted && !c->safety && !c->blocklisted && !numbered_otherwise(c);
 }
 
+/* Whether the episode ids @a and @b are the same, in any order. */
+static gboolean
+same_ids(
+	const GArray *a,
+	const GArray *b
+){
+	guint i;
+	guint k;
+
+	if (a->len != b->len)
+		return FALSE;
+	for (i = 0; i < a->len; i++) {
+		gboolean found = FALSE;
+
+		for (k = 0; k < b->len && !found; k++)
+			found = g_array_index(a, gint64, i) == g_array_index(b, gint64, k);
+		if (!found)
+			return FALSE;
+	}
+	return TRUE;
+}
+
 /* What a one-click grab of each release fills and keeps: the episodes it
- * holds, as the series has them now (ReleasesWork.keeps). */
+ * holds, as the series has them now (ReleasesWork.keeps), read as the grab
+ * reads them (hand_preview() in axis-tv-search.c).  A release its search
+ * judged a fill: the episodes a fill fills now (axis_tv_fill_hole()) and
+ * those with a file, and whether that is what it was found to fill.  Any
+ * other: not an episode held after a migration with no file, whose file the
+ * import of a one click leaves in the download. */
 static void
 releases_keeps(ReleasesWork *work)
 {
@@ -3090,8 +3141,8 @@ releases_keeps(ReleasesWork *work)
 	guint i;
 	guint k;
 
-	work->keeps = g_array_new(FALSE, TRUE, sizeof(AxisTvKeeps));
-	g_array_set_clear_func(work->keeps, (GDestroyNotify)axis_tv_keeps_clear);
+	work->keeps = g_array_new(FALSE, TRUE, sizeof(OneClick));
+	g_array_set_clear_func(work->keeps, (GDestroyNotify)one_click_clear);
 	for (i = 0; work->episodes != NULL && i < work->episodes->len; i++) {
 		AxisTvEpisode *e = g_ptr_array_index(work->episodes, i);
 
@@ -3102,46 +3153,82 @@ releases_keeps(ReleasesWork *work)
 	for (i = 0; i < work->releases->candidates->len; i++) {
 		const GArray *ids = work->releases->episode_ids != NULL && i < work->releases->episode_ids->len ?
 			g_ptr_array_index(work->releases->episode_ids, i) : NULL;
+		const GArray *judged = work->releases->fill_ids != NULL && i < work->releases->fill_ids->len ?
+			g_ptr_array_index(work->releases->fill_ids, i) : NULL;
+		OneClick *one = &g_array_index(work->keeps, OneClick, i);
 		g_autoptr(GPtrArray) held = g_ptr_array_new();
+		g_autoptr(GArray) now = g_array_new(FALSE, FALSE, sizeof(gint64));
 
 		for (k = 0; ids != NULL && k < ids->len; k++) {
-			gpointer e = g_hash_table_lookup(by_id, &g_array_index(ids, gint64, k));
+			const AxisTvEpisode *e = g_hash_table_lookup(by_id, &g_array_index(ids, gint64, k));
 
-			if (e != NULL)
-				g_ptr_array_add(held, e);
+			if (e == NULL)
+				continue;
+			if (judged != NULL) {
+				if (axis_tv_fill_hole(e, &work->rules))
+					g_array_append_val(now, e->id);
+				else if (e->n_files == 0)
+					continue;
+			} else if (e->n_files == 0 && axis_tv_hold_stops(e->search_hold)) {
+				continue;
+			}
+			g_ptr_array_add(held, (gpointer)e);
 		}
-		axis_tv_keeps_read(held, work->rules.upgrades_never, &g_array_index(work->keeps, AxisTvKeeps, i));
+		axis_tv_keeps_read(held, work->rules.upgrades_never, &one->keeps);
+		if (judged != NULL) {
+			one->fill = TRUE;
+			/* (Not counted: the page does not read the files themselves.) */
+			one->fill_text = axis_tv_fill_text(&one->keeps, 0);
+			/* (An empty list: a fill whose episodes were not recorded,
+			 * 20261204180945_series_candidate_fill_ids.sql.) */
+			one->changed = judged->len > 0 && !same_ids(judged, now);
+		}
 	}
 }
 
-/* The keeps of the candidate at @i (ReleasesWork.keeps), or %NULL. */
-static const AxisTvKeeps *
+/* The one click of the candidate at @i (ReleasesWork.keeps), or %NULL. */
+static const OneClick *
 keeps_at(
 	const ReleasesWork *work,
 	guint               i
 ){
-	return work->keeps != NULL && i < work->keeps->len ? &g_array_index(work->keeps, AxisTvKeeps, i) : NULL;
+	return work->keeps != NULL && i < work->keeps->len ? &g_array_index(work->keeps, OneClick, i) : NULL;
 }
 
-/* Whether no single click can take @keeps' release: it holds episodes whose
- * files no release may replace by itself, and none without a file (the
- * grab refuses it: axis_acquire_grab_stored()). */
+/* Whether no single click can take @one's release: it holds episodes whose
+ * files no release may replace by itself, and none without a file; or, a
+ * fill, it fills no episode now (the grab refuses it:
+ * axis_acquire_grab_stored()). */
 static gboolean
-keeps_refused(const AxisTvKeeps *keeps)
+keeps_refused(const OneClick *one)
 {
-	return keeps != NULL && keeps->n_kept > 0 && keeps->n_holes == 0;
+	if (one == NULL)
+		return FALSE;
+	if (one->fill)
+		return one->keeps.n_holes == 0;
+	return one->keeps.n_kept > 0 && one->keeps.n_holes == 0;
 }
 
 /* Beside the button @button (Grab it anyway, or Grab) of a release that
  * fills an episode without a file and holds episodes whose files stay: what
- * the click does.  %NULL otherwise. */
+ * the click does, and, for a fill whose season changed since the list was
+ * made, that it did.  %NULL otherwise. */
 static gchar *
 keeps_sentence(
-	const AxisTvKeeps *keeps,
-	const gchar       *button
+	const OneClick *one,
+	const gchar    *button
 ){
-	g_autofree gchar *text = keeps != NULL ? axis_tv_keeps_text(keeps) : NULL;
+	g_autofree gchar *text = NULL;
 
+	if (one == NULL)
+		return NULL;
+	if (one->fill && one->fill_text != NULL)
+		/* "it is taken to fill ..." */
+		return g_strdup_printf("%sWith %s, %s.", one->changed ? "The season changed since this list was made. " : "",
+			button, one->fill_text);
+	if (one->fill)
+		return NULL;
+	text = axis_tv_keeps_text(&one->keeps);
 	if (text == NULL)
 		return NULL;
 	/* "It is taken for ..." */
@@ -3163,13 +3250,17 @@ manual_href(const ReleasesWork *work)
 static HtmxNode *
 keeps_refusal(
 	const ReleasesWork *work,
-	const AxisTvKeeps  *keeps,
+	const OneClick     *one,
 	gboolean            item
 ){
+	const AxisTvKeeps *keeps = &one->keeps;
 	g_autofree gchar *href = manual_href(work);
-	g_autofree gchar *before = g_strdup_printf("No single click takes it: %s %s that only Grab this one replaces, and "
-		"it holds no episode without a file. To replace %s, use ", keeps->kept, keeps->n_kept == 1 ? "has a file" :
-		"have files", keeps->n_kept == 1 ? "it" : "one");
+	/* A fill with nothing left to fill: what the grab would say. */
+	g_autofree gchar *before = one->fill ? g_strdup("No single click takes it: the season changed since this list "
+		"was made, and what it was found to fill has files now, or is not wanted, and it replaces nothing. Search "
+		"again, or, to replace a file, use ") : g_strdup_printf("No single click takes it: %s %s that only Grab this "
+		"one replaces, and it holds no episode without a file. To replace %s, use ", keeps->kept, keeps->n_kept == 1 ?
+		"has a file" : "have files", keeps->n_kept == 1 ? "it" : "one");
 	HtmxNode *line = item ? HTMX_NODE(htmx_li_new()) : HTMX_NODE(htmx_p_new());
 	HtmxSpan *first = htmx_span_new();
 	HtmxSpan *last = htmx_span_new();
@@ -3294,7 +3385,7 @@ release_row(
 	const AxisAcquireCandidate *c,
 	const gchar                *holds,
 	gboolean                    mismatched,
-	const AxisTvKeeps          *keeps,
+	const OneClick             *keeps,
 	gboolean                    admin,
 	AxisWebNotice              *notice
 ){
@@ -3323,8 +3414,14 @@ release_row(
 	ADD(name, bdi);
 	if (admin && (c->accepted || rejected_by_profile(c)) && keeps_refused(keeps)) {
 		refused = TRUE;
-	} else if (admin && (c->accepted || rejected_by_profile(c))) {
-		/* What the click does, before it is made. */
+	} else if (admin && (c->accepted || rejected_by_profile(c)) && (keeps == NULL || !keeps->fill || !c->accepted ||
+	           keeps->changed || c->reasons->len > 0)) {
+		/* What the click does, before it is made.  (A season pack its search
+		 * took to fill a season, accepted, and the season as it was: its
+		 * match, shown below, says what Grab does, which keeps every file and
+		 * gives no episode a second one: season-pack-fills-holes.  One the
+		 * profile rejected shows its reasons instead, so the fill's words are
+		 * said here, as they are when the season changed since.) */
 		said = keeps_sentence(keeps, c->accepted ? "Grab" : "Grab it anyway");
 	}
 	if (c->reasons->len > 0 || c->note != NULL || c->match_text != NULL || said != NULL || refused) {
@@ -3681,8 +3778,8 @@ resolve_box(
 		guint n_refused = 0;
 		guint i;
 		const AxisAcquireCandidate *only = NULL;
-		const AxisTvKeeps *only_keeps = NULL;
-		const AxisTvKeeps *refused = NULL;
+		const OneClick *only_keeps = NULL;
+		const OneClick *refused = NULL;
 
 		/* Those one click takes; not one that fills nothing new and holds an
 		 * episode whose file no release may replace by itself (a button
@@ -3931,7 +4028,7 @@ releases_done(
 
 			for (i = 0; i < order->len && i < AXIS_TV_WEB_RELEASES_SHOWN; i++) {
 				const AxisAcquireCandidate *c = g_ptr_array_index(order, i);
-				const AxisTvKeeps *keeps = NULL;
+				const OneClick *keeps = NULL;
 				const gchar *holds = NULL;
 				gboolean mismatched = FALSE;
 				guint k;

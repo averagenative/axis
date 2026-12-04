@@ -82,6 +82,11 @@ G_BEGIN_DECLS
 
 #define AXIS_TV_SETTING_AIR_DELAY      "tv.air_delay"
 #define AXIS_TV_SETTING_PACK_SHARE     "tv.pack_threshold"
+/* A season partly on disk: a season search may take a pack to fill its
+ * missing episodes, keeping every file (season-pack-fills-holes).  A
+ * percentage of the season's aired monitored episodes; 0 is off. */
+#define AXIS_TV_SETTING_PACK_FILL      "tv.pack_fill_threshold"
+#define AXIS_TV_PACK_FILL_DEFAULT      25
 #define AXIS_TV_SETTING_MONITOR        "tv.default_monitor"
 #define AXIS_TV_SETTING_PER_RUN        "tv.searches_per_run"
 #define AXIS_TV_SETTING_FLOOR          "tv.search_floor"
@@ -715,6 +720,11 @@ typedef struct
 	 * (youtube-episode): its link's @hand_how is "forced", the grab bound to
 	 * the episode, and its import's download the built-in YouTube client's. */
 	gboolean               from_youtube;
+	/* A linked video file of it is "suspected": the last complete scan of the
+	 * library did not see it, and a later one may see it again (it is not in
+	 * @n_files).  A season pack taken to fill a season neither counts such an
+	 * episode as missing nor gives it a file (season-pack-fills-holes). */
+	gboolean               file_suspected;
 
 	/* The last finished search for it alone. */
 	gint64                 search_id;
@@ -1512,6 +1522,10 @@ typedef struct
 	GPtrArray             *holds;		/* gchar *, one per candidate (nullable entries) */
 	GArray                *mismatched;	/* gboolean, one per candidate */
 	GPtrArray             *episode_ids;	/* GArray of gint64: the episodes each candidate holds */
+	/* GArray of gint64, one per candidate (nullable entries): the episodes its
+	 * search judged it to fill (season-pack-fills-holes); %NULL when it was
+	 * not judged a fill, empty when it was and they were not recorded. */
+	GPtrArray             *fill_ids;
 	GPtrArray             *blocklist;	/* AxisAcquireBlock */
 } AxisTvReleases;
 

@@ -541,6 +541,12 @@ of these ways:
   too; a second copy may be downloaded**. The page says how many episodes
   the option covers. The option is cleared by default.
 
+While the episode is held, no search takes a release that holds it, a
+season pack included, whether you monitor the episode or not. If a
+download that holds it arrives anyway, its import leaves the episode's file
+in the download and says why. Only **Grab this one** from a manual search,
+**Grab it by force**, or assigning the files by hand places a file on it.
+
 ### Series whose numbering you change
 
 Sonarr's seasons and episode numbers are TheTVDB's. If you change a series
@@ -555,8 +561,10 @@ Axis marks every episode file that was migrated from Sonarr as brought
 over. Axis does not upgrade or replace such a file by itself, before or
 after you start searching. The episode's row says "Brought over from
 Sonarr: not upgraded automatically." Axis also takes no season pack that
-holds an episode whose file is brought over. It searches for the season's
-missing episodes one by one instead.
+holds an episode whose file is brought over, except to fill the missing
+episodes of a season that is partly on disk, which replaces no file: see
+[Fill a season that is partly on disk](07-add-a-series.md#fill-a-season-that-is-partly-on-disk).
+Otherwise it searches for the season's missing episodes one by one.
 
 While **Better releases** is **Never replace a file Axis has with another
 release**, which is the default, Axis replaces no file by itself, and the

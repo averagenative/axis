@@ -37,6 +37,12 @@ static const AxisSettingInfo settings_table[] = {
 	{ AXIS_TV_SETTING_PACK_SHARE, AXIS_SETTING_INTEGER, "Search for a whole season when this share of it is wanted, in percent",
 	  "A season with at least two wanted aired episodes, and at least this percentage of its aired monitored ones "
 	  "wanted, is sought as a whole season first, then episode by episode.", 0, "50", 1, 100, 0, 0, NULL },
+	{ AXIS_TV_SETTING_PACK_FILL, AXIS_SETTING_INTEGER, "Fill a season that is partly on disk with a season pack when "
+	  "this share of it is missing, in percent",
+	  "A season that has some episodes on disk, at least two aired monitored episodes with no file, and at least this "
+	  "percentage of its aired monitored episodes with no file, is sought as a whole season first. A season pack is "
+	  "then taken for the missing episodes only: every file on disk stays, and nothing is replaced. 0 turns this off.",
+	  0, G_STRINGIFY(AXIS_TV_PACK_FILL_DEFAULT), 0, 100, 0, 0, NULL },
 	{ AXIS_TV_SETTING_MONITOR, AXIS_SETTING_CHOICE, "What to monitor in a new series",
 	  "What a new series monitors unless chosen otherwise: every episode, future episodes only, the latest "
 	  "season, the first season, or nothing yet.", 0, "all", 0, 0, 0, 0, monitor_choices },
@@ -2226,8 +2232,17 @@ axis_tv_releases_free(AxisTvReleases *releases)
 	g_clear_pointer(&releases->holds, g_ptr_array_unref);
 	g_clear_pointer(&releases->mismatched, g_array_unref);
 	g_clear_pointer(&releases->episode_ids, g_ptr_array_unref);
+	g_clear_pointer(&releases->fill_ids, g_ptr_array_unref);
 	g_clear_pointer(&releases->blocklist, g_ptr_array_unref);
 	g_free(releases);
+}
+
+/* (An entry of AxisTvReleases.fill_ids, which may be NULL.) */
+static void
+ids_free(gpointer ids)
+{
+	if (ids != NULL)
+		g_array_unref(ids);
 }
 
 /* The search in @found (its id and scope, or no row) with its releases,
@@ -2256,7 +2271,8 @@ releases_read(
 			const gchar *more[1];
 
 			more[0] = search;
-			ok = axis_db_conn_exec(conn, "SELECT id, holds, mismatched, array_to_string(episode_ids, ',')"
+			ok = axis_db_conn_exec(conn, "SELECT id, holds, mismatched, array_to_string(episode_ids, ','),"
+				" fill_ids IS NOT NULL, array_to_string(fill_ids, ',')"
 				" FROM series_candidate WHERE search_id = $1::bigint ORDER BY position", 1, more, &extra, error);
 		}
 	}
@@ -2265,11 +2281,14 @@ releases_read(
 	releases->holds = g_ptr_array_new_with_free_func(g_free);
 	releases->mismatched = g_array_new(FALSE, TRUE, sizeof(gboolean));
 	releases->episode_ids = g_ptr_array_new_with_free_func((GDestroyNotify)g_array_unref);
+	releases->fill_ids = g_ptr_array_new_with_free_func(ids_free);
 	for (i = 0; ok && i < releases->candidates->len; i++) {
 		const AxisAcquireCandidate *c = g_ptr_array_index(releases->candidates, i);
 		gboolean mismatched = FALSE;
+		gboolean fill = FALSE;
 		gchar *holds = NULL;
 		GArray *ids = NULL;
+		GArray *fills = NULL;
 		guint r;
 
 		for (r = 0; extra != NULL && r < axis_db_result_get_n_rows(extra); r++) {
@@ -2282,10 +2301,14 @@ releases_read(
 			axis_db_result_get_boolean(extra, r, 2, &mismatched);
 			if (ids == NULL)
 				ids = axis_import_file_ids(axis_db_result_get_text(extra, r, 3));
+			/* Judged a fill, read strictly (never from its words). */
+			if (fills == NULL && axis_db_result_get_boolean(extra, r, 4, &fill) && fill)
+				fills = axis_import_file_ids(axis_db_result_get_text(extra, r, 5));
 		}
 		g_ptr_array_add(releases->holds, holds);
 		g_array_append_val(releases->mismatched, mismatched);
 		g_ptr_array_add(releases->episode_ids, ids != NULL ? ids : g_array_new(FALSE, FALSE, sizeof(gint64)));
+		g_ptr_array_add(releases->fill_ids, fills);
 	}
 	return ok && axis_acquire_store_blocklist(self->acquire, conn, series_id, &releases->blocklist, error);
 }

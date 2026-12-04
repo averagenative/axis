@@ -486,6 +486,16 @@ set(
 	g_assert_no_error(error);
 }
 
+/* A season search of a season partly on disk, as the tests of what a search
+ * refuses and of a person's one click saw it before season-pack-fills-holes:
+ * fills off, so that the pack is refused for the files it would replace.  (A
+ * search that takes it to fill the season is tested under /tv/fill/.) */
+static void
+fills_off(Fixture *fx)
+{
+	set(fx, AXIS_TV_SETTING_PACK_FILL, "0");
+}
+
 static gint64
 title_of(
 	Fixture       *fx,
@@ -5398,6 +5408,7 @@ test_kept_by_hand(Fixture *fx, gconstpointer data)
 	AxisAcquireHandTicks ticks = { FALSE, FALSE, NULL, NULL };
 	AxisAcquireHandGrabbed grabbed;
 
+	fills_off(fx);
 	/* Two WEB-DL files, below the profile's cutoff: an upgrade is wanted. */
 	pair = g_strdup_printf("{%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT "}", arrival, low_tide);
 	write_download(fx, "Harbour.Lights.S01E01-E02.WEB-DL", first);
@@ -5510,6 +5521,7 @@ test_brought_and_never(Fixture *fx, gconstpointer data)
 	AxisAcquireHandTicks ticks = { FALSE, FALSE, NULL, NULL };
 	AxisAcquireHandGrabbed grabbed;
 
+	fills_off(fx);
 	pair = g_strdup_printf("{%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT "}", arrival, low_tide);
 	write_download(fx, "Harbour.Lights.S01E01-E02.WEB-DL", first);
 	assert_import(fx, request_import(fx, add_download(fx, series, "Harbour.Lights.S01E01-E02.WEB-DL", "nzo_first",
@@ -8688,6 +8700,7 @@ test_anyway_pack(Fixture *fx, gconstpointer data)
 	gint64 grab = 0;
 	gint64 import_id;
 
+	fills_off(fx);
 	one = g_strdup_printf("{%" G_GINT64_FORMAT "}", e1);
 	two = g_strdup_printf("{%" G_GINT64_FORMAT "}", e2);
 	old1 = linked_file(fx, series, SONARR_E01, 64 * 1024, 31, "webdl_1080p", one);
@@ -8958,6 +8971,7 @@ test_anyway_file_arrives(Fixture *fx, gconstpointer data)
 	gint64 grab = 0;
 	gint64 import_id;
 
+	fills_off(fx);
 	g_assert_true(axis_settings_set(fx->settings, "quality.upgrades", "never", &error));
 	g_assert_no_error(error);
 	one = g_strdup_printf("{%" G_GINT64_FORMAT "}", e1);
@@ -9030,6 +9044,7 @@ test_anyway_profile_keeps_all(Fixture *fx, gconstpointer data)
 	gint64 grab = 0;
 	gint64 import_id;
 
+	fills_off(fx);
 	one = g_strdup_printf("{%" G_GINT64_FORMAT "}", e1);
 	two = g_strdup_printf("{%" G_GINT64_FORMAT "}", e2);
 	old1 = linked_file(fx, series, SONARR_E01, 64 * 1024, 81, "webdl_1080p", one);
@@ -9207,6 +9222,1678 @@ test_keeps_words(void)
 	axis_tv_keeps_clear(&keeps);
 }
 
+/* ── A season partly on disk: a pack fills it ───────────────────── */
+
+/*
+ * season-pack-fills-holes.  Season 1 as its data says once it has more
+ * episodes than the fixture's four (made up as the rest), a week apart; a
+ * season pack of it, and the files a search finds in that pack.
+ */
+#define GAPS_PACK "Harbour.Lights.S01.1080p.BluRay.x264-GAPS"
+
+static const gchar *const gaps_titles[] = {
+	"Arrival", "Low Tide", "High Water", "Undertow", "Fog Bank", "Lamplight", "Breakwater", "Last Light", "Slack Water",
+	"Moorings"
+};
+
+static const gchar *const gaps_files[] = {
+	"Harbour.Lights.S01E01.1080p.BluRay.x264-GAPS.mkv", "Harbour.Lights.S01E02.1080p.BluRay.x264-GAPS.mkv",
+	"Harbour.Lights.S01E03.1080p.BluRay.x264-GAPS.mkv", "Harbour.Lights.S01E04.1080p.BluRay.x264-GAPS.mkv",
+	"Harbour.Lights.S01E05.1080p.BluRay.x264-GAPS.mkv", "Harbour.Lights.S01E06.1080p.BluRay.x264-GAPS.mkv",
+	"Harbour.Lights.S01E07.1080p.BluRay.x264-GAPS.mkv", "Harbour.Lights.S01E08.1080p.BluRay.x264-GAPS.mkv", NULL
+};
+
+/* The name of the file episode @number of season 1 has on disk. */
+static gchar *
+gaps_name(gint number)
+{
+	return g_strdup_printf("Harbour Lights - S01E%02d - %s WEBDL-1080p.mkv", number, gaps_titles[number - 1]);
+}
+
+/* The series with season 1 of @n episodes (at most ten), only season 1
+ * followed, and episodes 1 to @with_files with a WEB-DL 1080p file each,
+ * whose library file ids go to @files. */
+static gint64
+gaps_series(
+	Fixture *fx,
+	gint     n,
+	gint     with_files,
+	gint64  *files
+){
+	g_autoptr(GString) json = g_string_new("{\"number\": 1, \"name\": \"Season 1\", \"air_date\": \"2024-03-01\","
+		" \"episodes\": [");
+	g_autoptr(GDateTime) first = g_date_time_new_utc(2024, 3, 1, 0, 0, 0);
+	g_autofree gchar *count = g_strdup_printf("%d", n);
+	gint64 series;
+	gint i;
+
+	g_assert_cmpint(n, <=, (gint)G_N_ELEMENTS(gaps_titles));
+	for (i = 1; i <= n; i++) {
+		g_autoptr(GDateTime) day = g_date_time_add_days(first, 7 * (i - 1));
+		g_autofree gchar *date = g_date_time_format(day, "%Y-%m-%d");
+
+		g_string_append_printf(json, "%s{\"number\": %d, \"id\": \"%d\", \"absolute\": %d, \"name\": \"%s\","
+			" \"air_date\": \"%s\"}", i > 1 ? ", " : "", i, 9150 + i, i, gaps_titles[i - 1], date);
+	}
+	g_string_append(json, "]}");
+	set_route(fx, "/title/series/202/season/1", json->str);
+	series = add_series(fx);
+	assert_qf(fx, count, "SELECT count(*) FROM series_episode WHERE series_id = %" G_GINT64_FORMAT
+		" AND season_number = 1 AND gone_at IS NULL", series);
+	exec(fx, "UPDATE series_episode SET monitored = false WHERE series_id = %" G_GINT64_FORMAT
+		" AND season_number <> 1", series);
+	for (i = 1; i <= with_files; i++) {
+		g_autofree gchar *name = gaps_name(i);
+		g_autofree gchar *ids = g_strdup_printf("{%" G_GINT64_FORMAT "}", episode_id(fx, series, 1, i));
+
+		files[i - 1] = linked_file(fx, series, name, 64 * 1024, 40 + i, "webdl_1080p", ids);
+	}
+	return series;
+}
+
+/* What a fill's grab records: the episodes it fills, S01E@first to S01E@last
+ * ({"fill": [ids]}), then the files that stay, {"keep": id} each, in order
+ * of their ids (as @files are). */
+static gchar *
+gaps_keeps(
+	Fixture      *fx,
+	gint64        series,
+	gint          first,
+	gint          last,
+	const gint64 *files,
+	gint          n
+){
+	GString *out = g_string_new("[{\"fill\": [");
+	gint i;
+
+	for (i = first; i <= last; i++)
+		g_string_append_printf(out, "%s%" G_GINT64_FORMAT, i > first ? ", " : "", episode_id(fx, series, 1, i));
+	g_string_append(out, "]}");
+	for (i = 0; i < n; i++)
+		g_string_append_printf(out, ", {\"keep\": %" G_GINT64_FORMAT "}", files[i]);
+	g_string_append_c(out, ']');
+	return g_string_free(out, FALSE);
+}
+
+/* A search of season 1 as the scheduler's job runs it. */
+static AxisAcquireSearchReport
+scheduled_season(
+	Fixture *fx,
+	gint64   series
+){
+	AxisAcquireSearchReport report;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_tv_run_search(fx->tv, series, AXIS_TV_SCOPE_SEASON, 1, "scheduled", NULL, NULL, &report,
+		&error));
+	g_assert_no_error(error);
+	return report;
+}
+
+/* Nothing queued, and every episode due at once again. */
+static void
+gaps_afresh(Fixture *fx)
+{
+	exec(fx, "DELETE FROM job WHERE kind = 'tv.search'");
+	exec(fx, "UPDATE series_episode SET next_search_at = NULL, last_search_at = NULL");
+}
+
+/* What the series' profile, and Space saver, make of the releases of the
+ * latest search of season 1: how many each accepts, and the reason of the
+ * series' own. */
+static guint
+gaps_try(
+	Fixture  *fx,
+	gint64    series,
+	gchar   **reason
+){
+	g_autoptr(AxisTvReleases) releases = NULL;
+	g_autoptr(GPtrArray) tries = NULL;
+	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GError) error = NULL;
+	const AxisAcquireProfileTry *attempt;
+	gint64 profile = qi(fx, "SELECT quality_profile_id FROM series WHERE id = %" G_GINT64_FORMAT, series);
+
+	g_assert_true(axis_tv_get_releases(fx->tv, series, 0, 1, &releases, &error));
+	g_assert_no_error(error);
+	g_array_append_val(ids, profile);
+	g_assert_true(axis_tv_try_profiles(fx->tv, series, releases->search->id, releases->candidates, ids, &tries,
+		&error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(tries->len, ==, 1);
+	attempt = g_ptr_array_index(tries, 0);
+	if (reason != NULL)
+		*reason = g_strdup(attempt->reason);
+	return attempt->n_accepted;
+}
+
+/*
+ * Spec: A season search fills a season that is partly on disk, scenario
+ * Missing episodes filled from a pack.  Season 1 has eight episodes, five
+ * with a file; Better releases is never.  Three missing are 37 percent of
+ * the season: below tv.pack_threshold (50), at least tv.pack_fill_threshold
+ * (25).
+ *  - The scheduler plans one search of the season, not three of episodes.
+ *  - That search takes the season pack to fill the three, and its grab
+ *    records the five files as staying; its reason and the series' history
+ *    say what it fills and how many files it keeps.
+ *  - The import places the three.  Each of the five keeps its very file,
+ *    where it was (the same inode); the pack's copies of them are left in
+ *    the download, each with its reason; nothing goes to the recycle
+ *    folder, and the download is removed from its client.
+ */
+static void
+test_fill_season(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { GAPS_PACK, 16000000000 } };
+	g_autofree gchar *dir = season_dir(fx, 1);
+	g_autofree gchar *queued = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *text = NULL;
+	gint64 files[5];
+	guint64 inodes[5];
+	gint64 series;
+	gint64 grab;
+	gint64 import_id;
+	AxisAcquireSearchReport report;
+	gint i;
+
+	set(fx, "quality.upgrades", "never");
+	series = gaps_series(fx, 8, 5, files);
+	for (i = 0; i < 5; i++) {
+		g_autofree gchar *name = gaps_name(i + 1);
+		g_autofree gchar *path = g_build_filename(dir, name, NULL);
+
+		inodes[i] = inode_at(path);
+	}
+
+	/* The scheduler: one search of the season. */
+	schedule(fx);
+	queued = queued_searches(fx, series);
+	g_assert_cmpstr(queued, ==, "season:1");
+	exec(fx, "DELETE FROM job WHERE kind = 'tv.search'");
+
+	/* Its job: the pack, to fill the three. */
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+	grab = qi(fx, "SELECT id FROM series_grab WHERE closed_at IS NULL");
+	assert_qf(fx, GAPS_PACK "|S01|season|false", "SELECT release_name || '|' || holds || '|' || scope || '|' ||"
+		" manual::text FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	expected = gaps_keeps(fx, series, 6, 8, files, 5);
+	assert_qf(fx, expected, "SELECT replaces_files::text FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	text = q(fx, "SELECT why FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	assert_contains(text, "it is the whole of season 1; it is taken to fill 3 episodes with no file (S01E06, S01E07 and S01E08), and "
+		"nothing is replaced: 5 files are kept, those of S01E01, S01E02, S01E03, S01E04 and S01E05.");
+	g_clear_pointer(&text, g_free);
+	text = q(fx, "SELECT text FROM series_event WHERE series_id = %" G_GINT64_FORMAT " AND kind = 'grabbed'", series);
+	assert_contains(text, "Grabbed " GAPS_PACK);
+	assert_contains(text, "it is taken to fill 3 episodes with no file (S01E06, S01E07 and S01E08), and nothing is "
+		"replaced: 5 files are kept");
+	g_clear_pointer(&text, g_free);
+	assert_ep(fx, series, 1, 6, AXIS_TV_DOWNLOADING, GAPS_PACK);
+
+	/* The import. */
+	import_id = complete_grab(fx, grab, GAPS_PACK, gaps_files);
+	assert_import(fx, import_id, "imported");
+	for (i = 6; i <= 8; i++) {
+		assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT,
+			episode_id(fx, series, 1, i));
+		assert_ep(fx, series, 1, i, AXIS_TV_IN_LIBRARY, NULL);
+	}
+	for (i = 1; i <= 5; i++) {
+		g_autofree gchar *name = gaps_name(i);
+		g_autofree gchar *path = g_build_filename(dir, name, NULL);
+		g_autofree gchar *one = g_strdup_printf("%" G_GINT64_FORMAT, files[i - 1]);
+
+		assert_qf(fx, one, "SELECT string_agg(file_id::text, ',') FROM series_file_episode WHERE episode_id = %"
+			G_GINT64_FORMAT, episode_id(fx, series, 1, i));
+		assert_qf(fx, "present", "SELECT state FROM library_file WHERE id = %" G_GINT64_FORMAT, files[i - 1]);
+		g_assert_cmpuint(inode_at(path), ==, inodes[i - 1]);
+		assert_ep(fx, series, 1, i, AXIS_TV_IN_LIBRARY, NULL);
+	}
+	assert_qf(fx, "8", "SELECT count(*) FROM series_file WHERE series_id = %" G_GINT64_FORMAT, series);
+	/* The pack's copies of the five: left in the download, with the reason. */
+	assert_qf(fx, "5", "SELECT count(*) FROM import_file WHERE import_id = %" G_GINT64_FORMAT " AND NOT accepted"
+		" AND reasons::text LIKE '%%this download was taken by a search to fill a season for the episodes that had no"
+		" file, and it replaces nothing%%'", import_id);
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT, import_id);
+	g_assert_cmpuint(count_hidden(fx->shows), ==, 0);
+	/* Done with: closed as imported, and removed from its client. */
+	assert_qf(fx, "imported|Imported into the library.", "SELECT close_reason || '|' || close_text FROM series_grab"
+		" WHERE id = %" G_GINT64_FORMAT, grab);
+	assert_qf(fx, "done", "SELECT client_removal FROM import WHERE id = %" G_GINT64_FORMAT, import_id);
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "remove", NULL), ==, 1);
+	/* And nothing of the season is searched for any more. */
+	schedule(fx);
+	g_clear_pointer(&queued, g_free);
+	queued = queued_searches(fx, series);
+	g_assert_null(queued);
+}
+
+/*
+ * Spec: the same requirement, scenario One missing episode.  One hole of
+ * four: the scheduler searches the episode by itself, and a season search
+ * still refuses the pack for the files it holds.
+ */
+static void
+test_fill_one_hole(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { GAPS_PACK, 8000000000 } };
+	g_autofree gchar *queued = NULL;
+	g_autofree gchar *expected = NULL;
+	gint64 files[3];
+	gint64 series;
+	AxisAcquireSearchReport report;
+
+	set(fx, "quality.upgrades", "never");
+	series = gaps_series(fx, 4, 3, files);
+	schedule(fx);
+	queued = queued_searches(fx, series);
+	expected = episode_key(fx, series, 1, 4);
+	g_assert_cmpstr(queued, ==, expected);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	assert_reason(fx, GAPS_PACK, "upgrades_never");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+}
+
+/*
+ * Spec: the same requirement, scenario A small share missing.  Two holes of
+ * ten (20 percent): below 25 percent, each is searched by itself, and a
+ * season search refuses the pack; at 20 percent (tv.pack_fill_threshold set
+ * so) the season is sought whole and the pack taken to fill the two, eight
+ * files kept.
+ */
+static void
+test_fill_share(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { GAPS_PACK, 20000000000 } };
+	g_autofree gchar *queued = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *text = NULL;
+	gint64 files[8];
+	gint64 series;
+	AxisAcquireSearchReport report;
+
+	set(fx, "quality.upgrades", "never");
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	series = gaps_series(fx, 10, 8, files);
+	schedule(fx);
+	queued = queued_searches(fx, series);
+	{
+		g_autofree gchar *e9 = episode_key(fx, series, 1, 9);
+		g_autofree gchar *e10 = episode_key(fx, series, 1, 10);
+
+		expected = g_strdup_printf("%s,%s", e10, e9);
+	}
+	g_assert_cmpstr(queued, ==, expected);
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	assert_reason(fx, GAPS_PACK, "upgrades_never");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+
+	/* At 20 percent. */
+	set(fx, AXIS_TV_SETTING_PACK_FILL, "20");
+	gaps_afresh(fx);
+	schedule(fx);
+	g_clear_pointer(&queued, g_free);
+	queued = queued_searches(fx, series);
+	g_assert_cmpstr(queued, ==, "season:1");
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	g_clear_pointer(&expected, g_free);
+	expected = gaps_keeps(fx, series, 9, 10, files, 8);
+	assert_qf(fx, expected, "SELECT replaces_files::text FROM series_grab WHERE closed_at IS NULL");
+	text = q(fx, "SELECT why FROM series_grab WHERE closed_at IS NULL");
+	assert_contains(text, "it is taken to fill 2 episodes with no file (S01E09 and S01E10), and nothing is replaced: 8 "
+		"files are kept, those of S01E01, S01E02, S01E03, S01E04, S01E05, S01E06 and 2 more");
+}
+
+/*
+ * Spec: the same requirement, scenario Fills turned off.  At 0 the
+ * scheduler searches the three by themselves and a season search refuses the
+ * pack, as before fills; which profile would take it says so too.  Set to 25
+ * again, the same search's releases are taken by the series' profile, and
+ * the season search takes the pack.
+ */
+static void
+test_fill_off(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { GAPS_PACK, 16000000000 } };
+	g_autofree gchar *queued = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *reason = NULL;
+	gint64 files[5];
+	gint64 series;
+	AxisAcquireSearchReport report;
+
+	set(fx, "quality.upgrades", "never");
+	set(fx, AXIS_TV_SETTING_PACK_FILL, "0");
+	series = gaps_series(fx, 8, 5, files);
+	schedule(fx);
+	queued = queued_searches(fx, series);
+	{
+		g_autofree gchar *e6 = episode_key(fx, series, 1, 6);
+		g_autofree gchar *e7 = episode_key(fx, series, 1, 7);
+		g_autofree gchar *e8 = episode_key(fx, series, 1, 8);
+
+		expected = g_strdup_printf("%s,%s,%s", e8, e7, e6);
+	}
+	g_assert_cmpstr(queued, ==, expected);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	assert_reason(fx, GAPS_PACK, "upgrades_never");
+	g_assert_cmpuint(gaps_try(fx, series, &reason), ==, 0);
+	assert_contains(reason, "and Axis never replaces a file it has with another release");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+
+	/* On again. */
+	set(fx, AXIS_TV_SETTING_PACK_FILL, "25");
+	g_assert_cmpuint(gaps_try(fx, series, NULL), ==, 1);
+	gaps_afresh(fx);
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	g_clear_pointer(&expected, g_free);
+	expected = gaps_keeps(fx, series, 6, 8, files, 5);
+	assert_qf(fx, expected, "SELECT replaces_files::text FROM series_grab WHERE closed_at IS NULL");
+}
+
+/*
+ * Spec: the same requirement, scenario What is kept stays.  Better releases
+ * "As each quality profile says", every file below the profile's cutoff:
+ * S01E01's kept by hand, S01E02's brought over and kept, S01E03's brought
+ * over and let go, S01E04's and S01E05's Axis's own.  The pack fills the
+ * three and replaces none of the five, those below the cutoff included:
+ * each keeps its very file, link and mark.
+ */
+static void
+test_fill_keeps_every_file(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { GAPS_PACK, 16000000000 } };
+	g_autofree gchar *dir = season_dir(fx, 1);
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *text = NULL;
+	gint64 files[5];
+	guint64 inodes[5];
+	gint64 series;
+	gint64 grab;
+	gint64 import_id;
+	AxisAcquireSearchReport report;
+	gint i;
+
+	series = gaps_series(fx, 8, 5, files);
+	exec(fx, "UPDATE series_file SET hand_how = 'forced', hand_by = 'root', hand_at = now(), kept = true"
+		" WHERE file_id = %" G_GINT64_FORMAT, files[0]);
+	mark_brought_kept(fx, files[1]);
+	mark_brought(fx, files[2]);
+	for (i = 0; i < 5; i++) {
+		g_autofree gchar *name = gaps_name(i + 1);
+		g_autofree gchar *path = g_build_filename(dir, name, NULL);
+
+		inodes[i] = inode_at(path);
+	}
+	assert_ep(fx, series, 1, 4, AXIS_TV_UPGRADE_WANTED, NULL);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	grab = qi(fx, "SELECT id FROM series_grab WHERE closed_at IS NULL");
+	expected = gaps_keeps(fx, series, 6, 8, files, 5);
+	assert_qf(fx, expected, "SELECT replaces_files::text FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	text = q(fx, "SELECT why FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	assert_contains(text, "it is taken to fill 3 episodes with no file (S01E06, S01E07 and S01E08), and nothing is "
+		"replaced: 5 files are kept");
+
+	import_id = complete_grab(fx, grab, GAPS_PACK, gaps_files);
+	assert_import(fx, import_id, "imported");
+	for (i = 1; i <= 5; i++) {
+		g_autofree gchar *name = gaps_name(i);
+		g_autofree gchar *path = g_build_filename(dir, name, NULL);
+		g_autofree gchar *one = g_strdup_printf("%" G_GINT64_FORMAT, files[i - 1]);
+
+		assert_qf(fx, one, "SELECT string_agg(file_id::text, ',') FROM series_file_episode WHERE episode_id = %"
+			G_GINT64_FORMAT, episode_id(fx, series, 1, i));
+		g_assert_cmpuint(inode_at(path), ==, inodes[i - 1]);
+	}
+	assert_qf(fx, "forced|root|true", "SELECT hand_how || '|' || hand_by || '|' || kept::text FROM series_file"
+		" WHERE file_id = %" G_GINT64_FORMAT, files[0]);
+	assert_qf(fx, "brought|true|brought", "SELECT hand_how || '|' || kept::text || '|' || kept_how FROM series_file"
+		" WHERE file_id = %" G_GINT64_FORMAT, files[1]);
+	assert_qf(fx, "brought|false", "SELECT hand_how || '|' || kept::text FROM series_file WHERE file_id = %"
+		G_GINT64_FORMAT, files[2]);
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT, import_id);
+	for (i = 6; i <= 8; i++)
+		assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT,
+			episode_id(fx, series, 1, i));
+	/* Below the cutoff still: wanted for an upgrade, which only a search of
+	 * the episode by itself (or a person) may take. */
+	assert_ep(fx, series, 1, 4, AXIS_TV_UPGRADE_WANTED, NULL);
+}
+
+/*
+ * Spec: the same requirement, scenario What still refuses a pack.  Eight
+ * episodes, five with a file, Better releases never; each time, the
+ * scheduler searches the missing ones by themselves, and a season search
+ * refuses the pack with the reason:
+ *  - S01E07 held (migrated, Sonarr's file unseen): it is not filled;
+ *  - the same S01E07 held and not monitored: still not filled, and the pack
+ *    refused (the review's finding 1);
+ *  - S01E08 not aired yet;
+ *  - S01E06 in flight, a release of it alone grabbed.
+ */
+static void
+test_fill_refused(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { GAPS_PACK, 16000000000 } };
+	static const Rel lone[] = { { "Harbour.Lights.S01E06.1080p.WEB-DL.DDP5.1.H.264-GAPS", 1500000000 } };
+	g_autofree gchar *queued = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *e6 = NULL;
+	g_autofree gchar *e7 = NULL;
+	g_autofree gchar *e8 = NULL;
+	gint64 files[5];
+	gint64 series;
+	AxisAcquireSearchReport report;
+
+	set(fx, "quality.upgrades", "never");
+	series = gaps_series(fx, 8, 5, files);
+	e6 = episode_key(fx, series, 1, 6);
+	e7 = episode_key(fx, series, 1, 7);
+	e8 = episode_key(fx, series, 1, 8);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+
+	/* Held. */
+	exec(fx, "UPDATE series_episode SET search_hold = '" AXIS_TV_HOLD_FILE_UNSEEN "' WHERE id = %" G_GINT64_FORMAT,
+		episode_id(fx, series, 1, 7));
+	schedule(fx);
+	queued = queued_searches(fx, series);
+	expected = g_strdup_printf("%s,%s", e8, e6);
+	g_assert_cmpstr(queued, ==, expected);
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	assert_reason(fx, GAPS_PACK, "holds_unwanted");
+	text = q(fx, "SELECT r->>'t' FROM series_candidate c, jsonb_array_elements(c.reasons) r WHERE c.name = '"
+		GAPS_PACK "' AND r->>'c' = 'holds_unwanted' ORDER BY c.id DESC LIMIT 1");
+	g_assert_cmpstr(text, ==, "It holds S01E07, which has no file and is held after the migration from Sonarr, which has "
+		"a file for it that Axis does not see: no search takes a release that would give it a second copy. Grab it "
+		"anyway leaves the file of S01E07 in the download; only Grab this one, from a manual search, places it.");
+	g_clear_pointer(&text, g_free);
+	gaps_afresh(fx);
+
+	/* Held and not monitored (the review's finding 1): the same.  S01E06 and
+	 * S01E08 are two of seven monitored episodes, so the pack would fill them
+	 * but for S01E07, whose file Sonarr has. */
+	exec(fx, "UPDATE series_episode SET monitored = false WHERE id = %" G_GINT64_FORMAT, episode_id(fx, series, 1, 7));
+	schedule(fx);
+	g_clear_pointer(&queued, g_free);
+	queued = queued_searches(fx, series);
+	g_assert_cmpstr(queued, ==, expected);
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	assert_reason(fx, GAPS_PACK, "holds_unwanted");
+	text = q(fx, "SELECT r->>'t' FROM series_candidate c, jsonb_array_elements(c.reasons) r WHERE c.name = '"
+		GAPS_PACK "' AND r->>'c' = 'holds_unwanted' ORDER BY c.id DESC LIMIT 1");
+	assert_contains(text, "It holds S01E07, which has no file and is held after the migration from Sonarr");
+	g_clear_pointer(&text, g_free);
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	exec(fx, "UPDATE series_episode SET search_hold = NULL, monitored = true WHERE id = %" G_GINT64_FORMAT,
+		episode_id(fx, series, 1, 7));
+	gaps_afresh(fx);
+
+	/* Not aired. */
+	exec(fx, "UPDATE series_episode SET air_date = DATE '2026-12-01' WHERE id = %" G_GINT64_FORMAT,
+		episode_id(fx, series, 1, 8));
+	schedule(fx);
+	g_clear_pointer(&queued, g_free);
+	g_clear_pointer(&expected, g_free);
+	queued = queued_searches(fx, series);
+	expected = g_strdup_printf("%s,%s", e7, e6);
+	g_assert_cmpstr(queued, ==, expected);
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	assert_reason(fx, GAPS_PACK, "holds_unwanted");
+	text = q(fx, "SELECT r->>'t' FROM series_candidate c, jsonb_array_elements(c.reasons) r WHERE c.name = '"
+		GAPS_PACK "' AND r->>'c' = 'holds_unwanted' ORDER BY c.id DESC LIMIT 1");
+	g_assert_cmpstr(text, ==, "It holds S01E08, which is monitored, has no file and has not aired yet: a season pack "
+		"fills a season that is partly on disk only when no episode of it with no file is held or has not aired yet.");
+	exec(fx, "UPDATE series_episode SET air_date = DATE '2024-04-19' WHERE id = %" G_GINT64_FORMAT,
+		episode_id(fx, series, 1, 8));
+	gaps_afresh(fx);
+
+	/* In flight. */
+	set_releases(fx, lone, G_N_ELEMENTS(lone));
+	report = search(fx, series, AXIS_TV_SCOPE_EPISODE, episode_id(fx, series, 1, 6));
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	gaps_afresh(fx);
+	schedule(fx);
+	g_clear_pointer(&queued, g_free);
+	g_clear_pointer(&expected, g_free);
+	queued = queued_searches(fx, series);
+	expected = g_strdup_printf("%s,%s", e8, e7);
+	g_assert_cmpstr(queued, ==, expected);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	assert_reason(fx, GAPS_PACK, "in_flight");
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+}
+
+/*
+ * Spec: the same requirement, scenarios A file of the pack holds an episode
+ * with a file and one without, and An episode not monitored.  S01E08 is not
+ * monitored and has no file; S01E06 and S01E07 are two of seven monitored
+ * episodes, so the pack is taken to fill them, and its words and its grab
+ * name those two alone.  The pack's S01E05E06 is one file: its import does
+ * not place it (S01E05 would have two files), places S01E07, leaves S01E08's
+ * file (it was not taken to fill S01E08), and records that S01E06 got no
+ * file; a season search refuses the same pack again, naming S01E06 alone
+ * (the review's finding 6), and the scheduler searches S01E06 by itself.
+ * Once S01E06 is not monitored, that record no longer refuses the pack;
+ * nor for S01E08, monitored again, which the pack was not taken to fill.
+ */
+static void
+test_fill_double(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { GAPS_PACK, 16000000000 } };
+	static const gchar *const double_files[] = {
+		"Harbour.Lights.S01E01.1080p.BluRay.x264-GAPS.mkv", "Harbour.Lights.S01E02.1080p.BluRay.x264-GAPS.mkv",
+		"Harbour.Lights.S01E03.1080p.BluRay.x264-GAPS.mkv", "Harbour.Lights.S01E04.1080p.BluRay.x264-GAPS.mkv",
+		"Harbour.Lights.S01E05E06.1080p.BluRay.x264-GAPS.mkv", "Harbour.Lights.S01E07.1080p.BluRay.x264-GAPS.mkv",
+		"Harbour.Lights.S01E08.1080p.BluRay.x264-GAPS.mkv", NULL
+	};
+	g_autofree gchar *queued = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *text = NULL;
+	gint64 files[5];
+	gint64 series;
+	gint64 grab;
+	gint64 import_id;
+	AxisAcquireSearchReport report;
+
+	set(fx, "quality.upgrades", "never");
+	series = gaps_series(fx, 8, 5, files);
+	exec(fx, "UPDATE series_episode SET monitored = false WHERE id = %" G_GINT64_FORMAT, episode_id(fx, series, 1, 8));
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	grab = qi(fx, "SELECT id FROM series_grab WHERE closed_at IS NULL");
+	expected = gaps_keeps(fx, series, 6, 7, files, 5);
+	assert_qf(fx, expected, "SELECT replaces_files::text FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	g_clear_pointer(&expected, g_free);
+	text = q(fx, "SELECT why FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	assert_contains(text, "it is taken to fill 2 episodes with no file (S01E06 and S01E07), and nothing is replaced: 5 "
+		"files are kept, those of S01E01, S01E02, S01E03, S01E04 and S01E05.");
+	g_clear_pointer(&text, g_free);
+	import_id = complete_grab(fx, grab, GAPS_PACK, double_files);
+	assert_import(fx, import_id, "imported");
+	text = q(fx, "SELECT coalesce(accepted::text, '-') || ' ' || reasons::text FROM import_file WHERE import_id = %"
+		G_GINT64_FORMAT " AND path LIKE '%%S01E05E06.%%'", import_id);
+	g_assert_true(g_str_has_prefix(text, "false "));
+	assert_contains(text, ", and S01E05 has a file already: this download was taken by a search to fill a season for "
+		"the episodes that had no file, and it replaces nothing, so a file that also holds an episode with a file is "
+		"not placed, which would give that episode a second copy. The episode with no file is searched for again");
+	g_clear_pointer(&text, g_free);
+	/* Not monitored: no file from a fill. */
+	text = q(fx, "SELECT coalesce(accepted::text, '-') || ' ' || reasons::text FROM import_file WHERE import_id = %"
+		G_GINT64_FORMAT " AND path LIKE '%%S01E08.%%'", import_id);
+	g_assert_true(g_str_has_prefix(text, "false "));
+	assert_contains(text, "it holds S01E08, which it was not taken to fill: this download was taken by a search to fill "
+		"a season, and it places a file only on an episode it was taken to fill that is still monitored, not held and "
+		"without a file, so the file is not placed");
+	g_clear_pointer(&text, g_free);
+	{
+		g_autofree gchar *one = g_strdup_printf("%" G_GINT64_FORMAT, files[4]);
+
+		assert_qf(fx, one, "SELECT string_agg(file_id::text, ',') FROM series_file_episode WHERE episode_id = %"
+			G_GINT64_FORMAT, episode_id(fx, series, 1, 5));
+	}
+	assert_qf(fx, "0", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT,
+		episode_id(fx, series, 1, 6));
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT,
+		episode_id(fx, series, 1, 7));
+	assert_qf(fx, "0", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT,
+		episode_id(fx, series, 1, 8));
+	assert_qf(fx, "imported|" AXIS_TV_GRAB_LEFT_HOLES " S01E06", "SELECT close_reason || '|' || close_text"
+		" FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	text = q(fx, "SELECT text FROM series_event WHERE series_id = %" G_GINT64_FORMAT " AND kind = 'changed'"
+		" ORDER BY id DESC LIMIT 1", series);
+	g_assert_cmpstr(text, ==, "The download of " GAPS_PACK " was imported, and S01E06, which it was taken to fill, got "
+		"no file from it: it has no file for that alone, or the import left that file in the download and says why. No "
+		"search takes this release again for it; another release is searched for.");
+	g_clear_pointer(&text, g_free);
+
+	/* Not taken again, for S01E06 alone; S01E06 by itself. */
+	gaps_afresh(fx);
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	assert_reason(fx, GAPS_PACK, "had_before");
+	text = q(fx, "SELECT r->>'t' FROM series_candidate c, jsonb_array_elements(c.reasons) r WHERE c.name = '"
+		GAPS_PACK "' AND r->>'c' = 'had_before' ORDER BY c.id DESC LIMIT 1");
+	/* (Not a fill now: one hole of seven.  What Grab it anyway does with it:
+	 * Better releases is never, so it keeps every file.) */
+	assert_contains(text, "This release was downloaded before and S01E06 got no file from it: no search grabs it again. "
+		"Grab it anyway takes it again for the episodes with no file, and replaces nothing.");
+	g_clear_pointer(&text, g_free);
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+	gaps_afresh(fx);
+	schedule(fx);
+	queued = queued_searches(fx, series);
+	expected = episode_key(fx, series, 1, 6);
+	g_assert_cmpstr(queued, ==, expected);
+
+	/* S01E06 no longer monitored: the record no longer stands in the way of
+	 * the pack, searched for S01E01, whose file is gone (it is refused for
+	 * the files it would replace). */
+	exec(fx, "UPDATE series_episode SET monitored = false WHERE id = %" G_GINT64_FORMAT, episode_id(fx, series, 1, 6));
+	exec(fx, "UPDATE library_file SET state = 'missing', suspected_at = now(), suspected_scan_id = (SELECT max(id)"
+		" FROM library_scan), missing_at = now() WHERE id = %" G_GINT64_FORMAT, files[0]);
+	gaps_afresh(fx);
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	assert_qf(fx, "0", "SELECT count(*) FROM series_candidate c, jsonb_array_elements(c.reasons) r WHERE c.id ="
+		" (SELECT max(id) FROM series_candidate WHERE name = '" GAPS_PACK "') AND r->>'c' = 'had_before'");
+
+	/* S01E08 monitored again: the pack was never taken to fill it, so the
+	 * record does not stand in its way either, and the pack is taken to
+	 * fill S01E01 and S01E08. */
+	exec(fx, "UPDATE series_episode SET monitored = true WHERE id = %" G_GINT64_FORMAT, episode_id(fx, series, 1, 8));
+	gaps_afresh(fx);
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	text = q(fx, "SELECT why FROM series_grab WHERE closed_at IS NULL");
+	assert_contains(text, "it is taken to fill 2 episodes with no file (S01E01 and S01E08)");
+}
+
+/*
+ * Spec: the same requirement, scenario No pack found.  The scheduler's
+ * search of the season finds no pack: each missing episode is searched for
+ * by itself at once, and the season's search waits as any search that found
+ * nothing (the floor, doubled), so it neither runs every round nor holds the
+ * episodes' searches up; once due again, it is the season's again.
+ */
+static void
+test_fill_falls_back(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { "Harbour.Lights.S01E01.1080p.WEB-DL.DDP5.1.H.264-GAPS", 1500000000 } };
+	g_autofree gchar *queued = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *pace = NULL;
+	gint64 files[5];
+	gint64 series;
+	AxisAcquireSearchReport report;
+
+	set(fx, "quality.upgrades", "never");
+	series = gaps_series(fx, 8, 5, files);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	schedule(fx);
+	queued = queued_searches(fx, series);
+	g_assert_cmpstr(queued, ==, "season:1");
+	exec(fx, "DELETE FROM job WHERE kind = 'tv.search'");
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	{
+		g_autofree gchar *e6 = episode_key(fx, series, 1, 6);
+		g_autofree gchar *e7 = episode_key(fx, series, 1, 7);
+		g_autofree gchar *e8 = episode_key(fx, series, 1, 8);
+
+		expected = g_strdup_printf("%s,%s,%s", e8, e7, e6);
+	}
+	g_clear_pointer(&queued, g_free);
+	queued = queued_searches(fx, series);
+	g_assert_cmpstr(queued, ==, expected);
+	pace = pace_of(fx, episode_id(fx, series, 1, 6));
+	g_assert_cmpstr(pace, ==, "43200|21600");
+
+	/* The next rounds: not due, nothing more. */
+	exec(fx, "DELETE FROM job WHERE kind = 'tv.search'");
+	schedule(fx);
+	g_clear_pointer(&queued, g_free);
+	queued = queued_searches(fx, series);
+	g_assert_null(queued);
+	/* Due again: the season's search. */
+	exec(fx, "UPDATE series_episode SET next_search_at = to_timestamp(%" G_GINT64_FORMAT ") - interval '1 hour'"
+		" WHERE series_id = %" G_GINT64_FORMAT " AND next_search_at IS NOT NULL", NOW_US / G_USEC_PER_SEC, series);
+	schedule(fx);
+	g_clear_pointer(&queued, g_free);
+	queued = queued_searches(fx, series);
+	g_assert_cmpstr(queued, ==, "season:1");
+}
+
+/*
+ * Spec: the same requirement, scenarios A person's search and A new quality
+ * profile.  A change of the series' profile queues the season's search, not
+ * the episodes'; so does a person's Search now of the whole series; and a
+ * person's Search now of the season takes the pack to fill it as a
+ * scheduled search does.
+ */
+static void
+test_fill_person_and_profile(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { GAPS_PACK, 16000000000 } };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *queued = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *text = NULL;
+	gint64 files[5];
+	gint64 series;
+	AxisAcquireSearchReport report;
+	AxisTvEdited edited;
+	AxisTvAsked asked = AXIS_TV_ASKED_NOTHING;
+	guint n_queued = 0;
+
+	set(fx, "quality.upgrades", "never");
+	series = gaps_series(fx, 8, 5, files);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+
+	/* A new profile. */
+	exec(fx, "UPDATE series SET quality_profile_id = (SELECT id FROM quality_profile WHERE slug = 'uhd') WHERE id = %"
+		G_GINT64_FORMAT, series);
+	edited = edit_profile(fx, series, "balanced");
+	g_assert_cmpuint(edited.searches, ==, 1);
+	queued = queued_searches(fx, series);
+	g_assert_cmpstr(queued, ==, "season:1");
+	gaps_afresh(fx);
+
+	/* Search now, the whole series. */
+	g_assert_true(axis_tv_ask_search(fx->tv, series, AXIS_TV_SCOPE_SERIES, 0, FALSE, "root", &asked, &n_queued,
+		&error));
+	g_assert_no_error(error);
+	g_assert_cmpint(asked, ==, AXIS_TV_ASKED_QUEUED);
+	g_assert_cmpuint(n_queued, ==, 1);
+	g_clear_pointer(&queued, g_free);
+	queued = queued_searches(fx, series);
+	g_assert_cmpstr(queued, ==, "season:1");
+	gaps_afresh(fx);
+
+	/* Search now, the season: its search takes the pack to fill it. */
+	report = search(fx, series, AXIS_TV_SCOPE_SEASON, 1);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	expected = gaps_keeps(fx, series, 6, 8, files, 5);
+	assert_qf(fx, expected, "SELECT replaces_files::text FROM series_grab WHERE closed_at IS NULL");
+	text = q(fx, "SELECT why FROM series_grab WHERE closed_at IS NULL");
+	assert_contains(text, "it is taken to fill 3 episodes with no file (S01E06, S01E07 and S01E08)");
+}
+
+/* The file id each episode of season 1, from S01E01 to S01E@n, has in the
+ * library ("-" for none, "a+b" for two), in the order of their numbers. */
+static gchar *
+gaps_links(
+	Fixture *fx,
+	gint64   series,
+	gint     n
+){
+	return q(fx, "SELECT string_agg(coalesce((SELECT string_agg(s.file_id::text, '+' ORDER BY s.file_id) FROM"
+		" series_file_episode s WHERE s.episode_id = e.id), '-'), ',' ORDER BY e.number) FROM series_episode e"
+		" WHERE e.series_id = %" G_GINT64_FORMAT " AND e.season_number = 1 AND e.number <= %d", series, n);
+}
+
+/*
+ * The review's finding 1, at the import: a fill places a file only on an
+ * episode it was taken to fill that is still monitored and not held.  The
+ * pack is taken to fill S01E06 to S01E08; before its download arrives,
+ * S01E07 is held (Sonarr has a file for it that Axis does not see) and
+ * S01E08 is no longer monitored.  The import places S01E06 alone, leaves the
+ * two others' files with their reasons, replaces nothing, and records
+ * neither as left without a file.
+ */
+static void
+test_fill_import_wanted(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { GAPS_PACK, 16000000000 } };
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	gint64 files[5];
+	gint64 series;
+	gint64 grab;
+	gint64 import_id;
+	AxisAcquireSearchReport report;
+
+	set(fx, "quality.upgrades", "never");
+	series = gaps_series(fx, 8, 5, files);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	grab = qi(fx, "SELECT id FROM series_grab WHERE closed_at IS NULL");
+	exec(fx, "UPDATE series_episode SET search_hold = '" AXIS_TV_HOLD_FILE_UNSEEN "' WHERE id = %" G_GINT64_FORMAT,
+		episode_id(fx, series, 1, 7));
+	exec(fx, "UPDATE series_episode SET monitored = false WHERE id = %" G_GINT64_FORMAT, episode_id(fx, series, 1, 8));
+	before = gaps_links(fx, series, 5);
+	import_id = complete_grab(fx, grab, GAPS_PACK, gaps_files);
+	assert_import(fx, import_id, "imported");
+	after = gaps_links(fx, series, 5);
+	g_assert_cmpstr(after, ==, before);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT,
+		episode_id(fx, series, 1, 6));
+	assert_qf(fx, "0", "SELECT count(*) FROM series_file_episode WHERE episode_id IN (%" G_GINT64_FORMAT ", %"
+		G_GINT64_FORMAT ")", episode_id(fx, series, 1, 7), episode_id(fx, series, 1, 8));
+	text = q(fx, "SELECT reasons::text FROM import_file WHERE import_id = %" G_GINT64_FORMAT " AND path LIKE"
+		" '%%S01E07.%%'", import_id);
+	/* (Refused before a fill's own rule: no grab but Grab this one places a
+	 * file on an episode held after a migration, the second review's
+	 * finding 6.) */
+	assert_contains(text, "it holds S01E07, which is held after the migration from Sonarr, which has a file for it "
+		"that Axis does not see: only Grab this one, from a manual search, places a file on it, so that it does not "
+		"end with two copies");
+	g_clear_pointer(&text, g_free);
+	text = q(fx, "SELECT reasons::text FROM import_file WHERE import_id = %" G_GINT64_FORMAT " AND path LIKE"
+		" '%%S01E08.%%'", import_id);
+	assert_contains(text, "it holds S01E08, which is not monitored now: this download was taken by a search to fill a "
+		"season");
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT, import_id);
+	assert_qf(fx, "imported|Imported into the library.", "SELECT close_reason || '|' || close_text FROM series_grab"
+		" WHERE id = %" G_GINT64_FORMAT, grab);
+}
+
+/*
+ * The review's finding 2.  Better releases "As each quality profile says"
+ * (the fixture's): S01E01, S01E02, S01E04 and S01E05 have ordinary WEB-DL
+ * files below the cutoff, none kept or brought over, and S01E03's file is at
+ * the cutoff.  A person's manual search of season 1 lists the pack as
+ * accepted, taken to fill the three missing episodes.  Grab on it does what
+ * that says: the grab records the fill and every file as staying, its reason
+ * says so, and its import places the three and replaces none of the five,
+ * the one at the cutoff included (no "not an upgrade" to wait on).  Once the
+ * three have files, Grab on the same release sends nothing.
+ */
+static void
+test_fill_one_click(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { GAPS_PACK, 16000000000 } };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	gint64 files[5];
+	gint64 series;
+	gint64 candidate;
+	gint64 grab = 0;
+	gint64 import_id;
+	AxisAcquireSearchReport report;
+
+	series = gaps_series(fx, 8, 5, files);
+	exec(fx, "UPDATE series_file SET quality = 'bluray_1080p' WHERE file_id = %" G_GINT64_FORMAT, files[2]);
+	assert_ep(fx, series, 1, 3, AXIS_TV_IN_LIBRARY, NULL);
+	assert_ep(fx, series, 1, 4, AXIS_TV_UPGRADE_WANTED, NULL);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	g_assert_true(axis_tv_run_search(fx->tv, series, AXIS_TV_SCOPE_SEASON, 1, "list", "root", NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	candidate = qi(fx, "SELECT id FROM series_candidate WHERE name = '" GAPS_PACK "' ORDER BY id DESC LIMIT 1");
+	assert_qf(fx, "true", "SELECT accepted::text FROM series_candidate WHERE id = %" G_GINT64_FORMAT, candidate);
+	text = match_of(fx, GAPS_PACK);
+	assert_contains(text, "; it is taken to fill 3 episodes with no file (S01E06, S01E07 and S01E08), and nothing is "
+		"replaced: 5 files are kept");
+	g_clear_pointer(&text, g_free);
+
+	before = gaps_links(fx, series, 5);
+	g_assert_true(axis_tv_grab(fx->tv, series, candidate, "root", &grab, &error));
+	g_assert_no_error(error);
+	expected = gaps_keeps(fx, series, 6, 8, files, 5);
+	assert_qf(fx, expected, "SELECT replaces_files::text FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	text = q(fx, "SELECT why FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	g_assert_cmpstr(text, ==, "Chosen by root; the profile ranked it 1. It is taken to fill 3 episodes with no file "
+		"(S01E06, S01E07 and S01E08), and nothing is replaced: 5 files are kept, those of S01E01, S01E02, S01E03, "
+		"S01E04 and S01E05.");
+	g_clear_pointer(&text, g_free);
+	import_id = complete_grab(fx, grab, GAPS_PACK, gaps_files);
+	assert_import(fx, import_id, "imported");
+	after = gaps_links(fx, series, 5);
+	g_assert_cmpstr(after, ==, before);
+	assert_qf(fx, "3", "SELECT count(*) FROM series_file_episode sfe JOIN series_episode e ON e.id = sfe.episode_id"
+		" WHERE e.series_id = %" G_GINT64_FORMAT " AND e.season_number = 1 AND e.number BETWEEN 6 AND 8", series);
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT, import_id);
+	assert_qf(fx, "5", "SELECT count(*) FROM import_file WHERE import_id = %" G_GINT64_FORMAT " AND NOT accepted"
+		" AND reasons::text LIKE '%%this download was grabbed with one click to fill a season for the episodes that"
+		" had no file, and it replaces nothing%%'", import_id);
+	assert_qf(fx, "imported|Imported into the library.", "SELECT close_reason || '|' || close_text FROM series_grab"
+		" WHERE id = %" G_GINT64_FORMAT, grab);
+
+	/* Nothing left to fill: Grab sends nothing. */
+	grab = 0;
+	g_assert_false(axis_tv_grab(fx->tv, series, candidate, "root", &grab, &error));
+	g_assert_nonnull(error);
+	assert_contains(error->message, "What it was found to fill has files now, or is not wanted, and it replaces "
+		"nothing, so no single click takes it.");
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+}
+
+/*
+ * The review's finding 4: the grab says itself that it is a fill.  Better
+ * releases "As each quality profile says", five WEB-DL files below the
+ * cutoff.  The claim of the fill found no file to keep (every one was gone a
+ * moment before, or not seen by a scan) and recorded the fill alone; the
+ * files are back by the import.  Its import is a fill all the same: it
+ * places the three and replaces none of the five.  And the record is read
+ * strictly: only an object whose "fill" is an array, and of it the whole
+ * numbers.
+ */
+static void
+test_fill_marked(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { GAPS_PACK, 16000000000 } };
+	g_autofree gchar *fill = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	gint64 files[5];
+	gint64 series;
+	gint64 grab;
+	gint64 import_id;
+	AxisAcquireSearchReport report;
+
+	series = gaps_series(fx, 8, 5, files);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	grab = qi(fx, "SELECT id FROM series_grab WHERE closed_at IS NULL");
+	fill = gaps_keeps(fx, series, 6, 8, files, 0);
+	exec(fx, "UPDATE series_grab SET replaces_files = '%s'::jsonb WHERE id = %" G_GINT64_FORMAT, fill, grab);
+	before = gaps_links(fx, series, 5);
+	import_id = complete_grab(fx, grab, GAPS_PACK, gaps_files);
+	assert_import(fx, import_id, "imported");
+	after = gaps_links(fx, series, 5);
+	g_assert_cmpstr(after, ==, before);
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT, import_id);
+	assert_qf(fx, "3", "SELECT count(*) FROM series_file_episode sfe JOIN series_episode e ON e.id = sfe.episode_id"
+		" WHERE e.series_id = %" G_GINT64_FORMAT " AND e.season_number = 1 AND e.number BETWEEN 6 AND 8", series);
+
+	/* Read strictly. */
+	assert_qf(fx, "true:1,2|false:|false:|false:|true:3|false:", "SELECT string_agg(" AXIS_TV_GRAB_IS_FILL("g") "::text || ':' ||"
+		" coalesce(array_to_string(ARRAY" AXIS_TV_GRAB_FILLS("g") ", ','), ''), '|' ORDER BY n) FROM (VALUES"
+		" (1, '[{\"fill\": [1, 2]}, {\"keep\": 3}]'::jsonb), (2, '[{\"fill\": true}]'), (3, '[{\"keep\": 1}]'),"
+		" (4, '[]'), (5, '[{\"fill\": [1.5, \"2\", 3, -4]}]'), (6, '[[{\"fill\": [1]}], 7, \"fill\"]')) g(n,"
+		" replaces_files)");
+}
+
+/*
+ * The first review's finding 5 and the second's finding 1: an episode whose
+ * linked file a scan did not see lately ("suspected": it may be seen again)
+ * is neither a hole a fill fills nor a file it keeps.  Better releases
+ * "Never", eight episodes, five with a file.
+ *  - S01E06's and S01E07's files are suspected, S01E08 has none: one hole,
+ *    so no pack is planned or taken; each is searched for by itself, as
+ *    the ordinary rules do.
+ *  - S01E07's file is confirmed missing: two holes, and the pack is taken to
+ *    fill S01E07 and S01E08 (not S01E06).  Before its import a scan misses
+ *    S01E03's file too.  The import places S01E07 and S01E08 only, and
+ *    leaves the pack's S01E03 and S01E06 with the reason.
+ *  - The next round (the second review's attack): no season search is
+ *    planned, one forced refuses the same pack, nothing is downloaded again,
+ *    and no import waits for a person.
+ *  - S01E06's file seen again, S01E03's confirmed missing: S01E06 is in the
+ *    library with that one file, and S01E03 is searched for by itself.
+ */
+static void
+test_fill_suspected(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { GAPS_PACK, 16000000000 } };
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *queued = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *e3 = NULL;
+	g_autofree gchar *e6 = NULL;
+	g_autofree gchar *e7 = NULL;
+	g_autofree gchar *e8 = NULL;
+	gint64 files[5];
+	gint64 suspected[2];
+	gint64 series;
+	gint64 grab;
+	gint64 import_id;
+	gint n;
+	AxisAcquireSearchReport report;
+
+	set(fx, "quality.upgrades", "never");
+	series = gaps_series(fx, 8, 5, files);
+	e3 = episode_key(fx, series, 1, 3);
+	e6 = episode_key(fx, series, 1, 6);
+	e7 = episode_key(fx, series, 1, 7);
+	e8 = episode_key(fx, series, 1, 8);
+	for (n = 6; n <= 7; n++) {
+		g_autofree gchar *name = gaps_name(n);
+		g_autofree gchar *ids = g_strdup_printf("{%" G_GINT64_FORMAT "}", episode_id(fx, series, 1, n));
+
+		suspected[n - 6] = linked_file(fx, series, name, 64 * 1024, 40 + n, "webdl_1080p", ids);
+	}
+	exec(fx, "UPDATE library_file SET state = 'suspected', suspected_at = now(), suspected_scan_id = (SELECT max(id)"
+		" FROM library_scan) WHERE id IN (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ")", suspected[0], suspected[1]);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+
+	/* One hole: each by itself, and no pack. */
+	gaps_afresh(fx);
+	schedule(fx);
+	queued = queued_searches(fx, series);
+	expected = g_strdup_printf("%s,%s,%s", e8, e7, e6);
+	g_assert_cmpstr(queued, ==, expected);
+	g_clear_pointer(&expected, g_free);
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	assert_reason(fx, GAPS_PACK, "upgrades_never");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+
+	/* S01E07's file confirmed missing: a fill of S01E07 and S01E08. */
+	exec(fx, "UPDATE library_file SET state = 'missing', missing_at = now() WHERE id = %" G_GINT64_FORMAT, suspected[1]);
+	gaps_afresh(fx);
+	schedule(fx);
+	g_clear_pointer(&queued, g_free);
+	queued = queued_searches(fx, series);
+	g_assert_cmpstr(queued, ==, "season:1");
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	grab = qi(fx, "SELECT id FROM series_grab WHERE closed_at IS NULL");
+	expected = gaps_keeps(fx, series, 7, 8, files, 5);
+	assert_qf(fx, expected, "SELECT replaces_files::text FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	g_clear_pointer(&expected, g_free);
+	text = q(fx, "SELECT why FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	assert_contains(text, "it is taken to fill 2 episodes with no file (S01E07 and S01E08), and nothing is replaced: 5 "
+		"files are kept, those of S01E01, S01E02, S01E03, S01E04 and S01E05");
+	g_clear_pointer(&text, g_free);
+	exec(fx, "UPDATE library_file SET state = 'suspected', suspected_at = now(), suspected_scan_id = (SELECT max(id)"
+		" FROM library_scan) WHERE id = %" G_GINT64_FORMAT, files[2]);
+	import_id = complete_grab(fx, grab, GAPS_PACK, gaps_files);
+	assert_import(fx, import_id, "imported");
+	{
+		g_autofree gchar *links = gaps_links(fx, series, 8);
+
+		/* S01E07: its missing file's link, and the new one. */
+		expected = g_strdup_printf("%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT
+			",%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT "+", files[0], files[1], files[2], files[3],
+			files[4], suspected[0], suspected[1]);
+		g_assert_true(g_str_has_prefix(links, expected));
+		g_assert_null(strchr(links + strlen(expected), '+'));
+		g_assert_null(strchr(links + strlen(expected), '-'));
+		g_clear_pointer(&expected, g_free);
+	}
+	text = q(fx, "SELECT reasons::text FROM import_file WHERE import_id = %" G_GINT64_FORMAT " AND path LIKE"
+		" '%%S01E06.%%'", import_id);
+	assert_contains(text, "it holds S01E06, whose file a scan of the library did not see lately and may see again: this "
+		"download was taken by a search to fill a season, and it gives no episode a second copy, so the file is not "
+		"placed");
+	g_clear_pointer(&text, g_free);
+	text = q(fx, "SELECT reasons::text FROM import_file WHERE import_id = %" G_GINT64_FORMAT " AND path LIKE"
+		" '%%S01E03.%%'", import_id);
+	assert_contains(text, "it holds S01E03, whose file a scan of the library did not see lately and may see again");
+	g_clear_pointer(&text, g_free);
+	assert_qf(fx, "imported|Imported into the library.", "SELECT close_reason || '|' || close_text FROM series_grab"
+		" WHERE id = %" G_GINT64_FORMAT, grab);
+
+	/* The next round: each by itself, and the same pack not again. */
+	gaps_afresh(fx);
+	schedule(fx);
+	g_clear_pointer(&queued, g_free);
+	queued = queued_searches(fx, series);
+	expected = g_strdup_printf("%s,%s", e6, e3);
+	g_assert_cmpstr(queued, ==, expected);
+	g_clear_pointer(&expected, g_free);
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	assert_reason(fx, GAPS_PACK, "upgrades_never");
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+	assert_qf(fx, "0", "SELECT count(*) FROM series_grab WHERE closed_at IS NULL");
+	assert_qf(fx, "imported", "SELECT string_agg(state, ',') FROM import");
+
+	/* Seen again; and gone. */
+	exec(fx, "UPDATE library_file SET state = 'present', suspected_at = NULL, suspected_scan_id = NULL WHERE id = %"
+		G_GINT64_FORMAT, suspected[0]);
+	exec(fx, "UPDATE library_file SET state = 'missing', missing_at = now() WHERE id = %" G_GINT64_FORMAT, files[2]);
+	gaps_afresh(fx);
+	assert_ep(fx, series, 1, 6, AXIS_TV_IN_LIBRARY, NULL);
+	assert_ep(fx, series, 1, 3, AXIS_TV_WANTED, NULL);
+	schedule(fx);
+	g_clear_pointer(&queued, g_free);
+	queued = queued_searches(fx, series);
+	g_assert_cmpstr(queued, ==, e3);
+}
+
+/*
+ * The review's finding 3: an anime series' range of absolute numbers that
+ * is exactly season 1 is a season pack, and is taken to fill it.  Season 1's
+ * eight episodes are absolute 1 to 8 (season 2's follow); S01E01 to S01E05
+ * have files, S01E08 is not monitored.  The range 01-08 is taken to fill
+ * S01E06 and S01E07, and says so by season and episode; its download has no
+ * file 07.  The import places 06, leaves 01 to 05 and 08 (not monitored),
+ * replaces nothing, and
+ * records that S01E07, which it was taken to fill, got no file, in a fill's
+ * words; not S01E08.
+ */
+static void
+test_fill_anime_range(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { "[Tsuki] Harbour Lights - 01-08 [BluRay 1080p]", 16000000000 } };
+	static const gchar *const pack_files[] = {
+		"[Tsuki] Harbour Lights - 01 [BluRay 1080p].mkv", "[Tsuki] Harbour Lights - 02 [BluRay 1080p].mkv",
+		"[Tsuki] Harbour Lights - 03 [BluRay 1080p].mkv", "[Tsuki] Harbour Lights - 04 [BluRay 1080p].mkv",
+		"[Tsuki] Harbour Lights - 05 [BluRay 1080p].mkv", "[Tsuki] Harbour Lights - 06 [BluRay 1080p].mkv",
+		"[Tsuki] Harbour Lights - 08 [BluRay 1080p].mkv", NULL
+	};
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	gint64 files[5];
+	gint64 series;
+	gint64 grab;
+	gint64 import_id;
+	AxisAcquireSearchReport report;
+
+	set(fx, "quality.upgrades", "never");
+	series = gaps_series(fx, 8, 5, files);
+	make_anime(fx, series);
+	exec(fx, "UPDATE series_episode SET absolute_number = 8 + number WHERE series_id = %" G_GINT64_FORMAT
+		" AND season_number = 2", series);
+	exec(fx, "UPDATE series_episode SET monitored = false WHERE id = %" G_GINT64_FORMAT, episode_id(fx, series, 1, 8));
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	grab = qi(fx, "SELECT id FROM series_grab WHERE closed_at IS NULL");
+	expected = gaps_keeps(fx, series, 6, 7, files, 5);
+	assert_qf(fx, expected, "SELECT replaces_files::text FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	text = q(fx, "SELECT why FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	assert_contains(text, "it is taken to fill 2 episodes with no file (S01E06 and S01E07), and nothing is replaced: 5 "
+		"files are kept");
+	g_clear_pointer(&text, g_free);
+	before = gaps_links(fx, series, 5);
+	import_id = complete_grab(fx, grab, "[Tsuki] Harbour Lights - 01-08 [BluRay 1080p]", pack_files);
+	assert_import(fx, import_id, "imported");
+	after = gaps_links(fx, series, 5);
+	g_assert_cmpstr(after, ==, before);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT,
+		episode_id(fx, series, 1, 6));
+	assert_qf(fx, "0", "SELECT count(*) FROM series_file_episode WHERE episode_id IN (%" G_GINT64_FORMAT ", %"
+		G_GINT64_FORMAT ")", episode_id(fx, series, 1, 7), episode_id(fx, series, 1, 8));
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT, import_id);
+	assert_qf(fx, "imported|" AXIS_TV_GRAB_LEFT_HOLES " S01E07", "SELECT close_reason || '|' || close_text"
+		" FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	text = q(fx, "SELECT text FROM series_event WHERE series_id = %" G_GINT64_FORMAT " AND kind = 'changed' AND text"
+		" LIKE 'The download of %%' ORDER BY id DESC LIMIT 1", series);
+	g_assert_cmpstr(text, ==, "The download of [Tsuki] Harbour Lights - 01-08 [BluRay 1080p] was imported, and S01E07, "
+		"which it was taken to fill, got no file from it: it has no file for that alone, or the import left that file "
+		"in the download and says why. No search takes this release again for it; another release is searched for.");
+}
+
+/* A profile that takes BluRay 2160p at once, BluRay 1080p after 14 days and
+ * WEB-DL 1080p after 45, for @series, whose episodes became wanted a day
+ * ago: the five WEB-DL files of gaps_series() are below its cutoff, and a
+ * BluRay 1080p pack waits. */
+static void
+fill_waiting_profile(
+	Fixture *fx,
+	gint64   series
+){
+	g_autofree gchar *definition = NULL;
+	AxisQualityProfile p;
+
+	axis_tv_set_clock(fx->tv, g_get_real_time());
+	axis_quality_profile_init(&p);
+	p.allowed[0] = AXIS_QUALITY_BLURAY_2160P;
+	p.allowed[1] = AXIS_QUALITY_BLURAY_1080P;
+	p.tier[1] = 1;
+	p.allowed[2] = AXIS_QUALITY_WEBDL_1080P;
+	p.tier[2] = 2;
+	p.n_allowed = 3;
+	p.cutoff = AXIS_QUALITY_BLURAY_2160P;
+	p.wait_days[1] = 14;
+	p.wait_days[2] = 45;
+	g_assert_true(axis_quality_profile_check(&p, NULL));
+	definition = axis_quality_profile_canonical(&p);
+	exec(fx, "WITH n AS (SELECT nextval(pg_get_serial_sequence('quality_profile', 'id')) AS id)"
+		" INSERT INTO quality_profile (id, slug, name, built_in, format, definition) OVERRIDING SYSTEM VALUE"
+		" SELECT id, 'custom_' || id, 'Wait for 4K', false, 1, '%s' FROM n", definition);
+	exec(fx, "UPDATE series SET quality_profile_id = (SELECT id FROM quality_profile WHERE name = 'Wait for 4K')"
+		" WHERE id = %" G_GINT64_FORMAT, series);
+	exec(fx, "UPDATE series_episode SET wanted_at = now() - interval '1 day' WHERE series_id = %" G_GINT64_FORMAT,
+		series);
+}
+
+/*
+ * The second review's finding 2: a pack its search judged a fill that the
+ * profile makes wait.  The scheduled season search ends "waiting" and stores
+ * the pack rejected, with the episodes it fills.  A person's one click on it
+ * (Grab it anyway) is a fill too, in either Better releases mode: it keeps
+ * every file, says so in its reason and the history, and its import places
+ * S01E06 to S01E08 and replaces none of the five.
+ */
+static void
+fill_waiting(
+	Fixture     *fx,
+	const gchar *upgrades
+){
+	static const Rel rels[] = { { GAPS_PACK, 16000000000 } };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	gint64 files[5];
+	gint64 series;
+	gint64 candidate;
+	gint64 grab = 0;
+	gint64 import_id;
+	AxisAcquireSearchReport report;
+
+	set(fx, "quality.upgrades", upgrades);
+	series = gaps_series(fx, 8, 5, files);
+	fill_waiting_profile(fx, series);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "waiting");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	candidate = qi(fx, "SELECT id FROM series_candidate WHERE name = '" GAPS_PACK "' ORDER BY id DESC LIMIT 1");
+	expected = g_strdup_printf("false|{%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT "}",
+		episode_id(fx, series, 1, 6), episode_id(fx, series, 1, 7), episode_id(fx, series, 1, 8));
+	assert_qf(fx, expected, "SELECT accepted::text || '|' || fill_ids::text FROM series_candidate WHERE id = %"
+		G_GINT64_FORMAT, candidate);
+	g_clear_pointer(&expected, g_free);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_candidate c, jsonb_array_elements(c.reasons) r WHERE c.id = %"
+		G_GINT64_FORMAT " AND r->>'k' = 'profile'", candidate);
+
+	before = gaps_links(fx, series, 5);
+	g_assert_true(axis_tv_grab(fx->tv, series, candidate, "root", &grab, &error));
+	g_assert_no_error(error);
+	expected = gaps_keeps(fx, series, 6, 8, files, 5);
+	assert_qf(fx, expected, "SELECT replaces_files::text FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	assert_qf(fx, "anyway", "SELECT set_aside FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	text = q(fx, "SELECT why FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	g_assert_cmpstr(text, ==, "Chosen by root although the profile rejected it. It is taken to fill 3 episodes with no "
+		"file (S01E06, S01E07 and S01E08), and nothing is replaced: 5 files are kept, those of S01E01, S01E02, S01E03, "
+		"S01E04 and S01E05.");
+	g_clear_pointer(&text, g_free);
+	text = q(fx, "SELECT text FROM series_event WHERE series_id = %" G_GINT64_FORMAT " AND kind = 'grabbed' ORDER BY id"
+		" DESC LIMIT 1", series);
+	assert_contains(text, "It is taken to fill 3 episodes with no file (S01E06, S01E07 and S01E08), and nothing is "
+		"replaced: 5 files are kept");
+	g_clear_pointer(&text, g_free);
+	import_id = complete_grab(fx, grab, GAPS_PACK, gaps_files);
+	assert_import(fx, import_id, "imported");
+	after = gaps_links(fx, series, 5);
+	g_assert_cmpstr(after, ==, before);
+	assert_qf(fx, "3", "SELECT count(*) FROM series_file_episode sfe JOIN series_episode e ON e.id = sfe.episode_id"
+		" WHERE e.series_id = %" G_GINT64_FORMAT " AND e.season_number = 1 AND e.number BETWEEN 6 AND 8", series);
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT, import_id);
+}
+
+static void
+test_fill_waiting(Fixture *fx, gconstpointer data)
+{
+	fill_waiting(fx, "profile");
+}
+
+static void
+test_fill_waiting_never(Fixture *fx, gconstpointer data)
+{
+	fill_waiting(fx, "never");
+}
+
+/*
+ * The second review's finding 4: what was judged a fill is stored with the
+ * release (series_candidate.fill_ids), and a one click reads that, never the
+ * words.  Better releases "As each quality profile says", five WEB-DL files
+ * below the cutoff.  The pack is stored with the episodes it fills; a release
+ * of one episode, not a fill, with none.  The same words with no stored mark
+ * (a release stored before the column) are an ordinary one click, which
+ * keeps nothing here; an empty mark (one whose words said so) is a fill of
+ * what a fill fills now.  S01E05's file, which a scan missed since the
+ * search, is not one of them (the second review's finding 1, for a one
+ * click: axis_tv_fill_hole()).
+ */
+static void
+test_fill_stored(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = {
+		{ GAPS_PACK, 16000000000 }, { "Harbour.Lights.S01E06.1080p.BluRay.x264-GAPS", 2000000000 }
+	};
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *expected = NULL;
+	gint64 files[5];
+	gint64 series;
+	gint64 candidate;
+	gint64 grab = 0;
+	AxisAcquireSearchReport report;
+
+	series = gaps_series(fx, 8, 5, files);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	g_assert_true(axis_tv_run_search(fx->tv, series, AXIS_TV_SCOPE_SEASON, 1, "list", "root", NULL, &report, &error));
+	g_assert_no_error(error);
+	candidate = qi(fx, "SELECT id FROM series_candidate WHERE name = '" GAPS_PACK "' ORDER BY id DESC LIMIT 1");
+	expected = g_strdup_printf("{%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT "}",
+		episode_id(fx, series, 1, 6), episode_id(fx, series, 1, 7), episode_id(fx, series, 1, 8));
+	assert_qf(fx, expected, "SELECT fill_ids::text FROM series_candidate WHERE id = %" G_GINT64_FORMAT, candidate);
+	g_clear_pointer(&expected, g_free);
+	assert_qf(fx, "t", "SELECT fill_ids IS NULL FROM series_candidate WHERE name = 'Harbour.Lights.S01E06.1080p.BluRay"
+		".x264-GAPS' ORDER BY id DESC LIMIT 1");
+
+	/* The words alone: an ordinary one click. */
+	exec(fx, "UPDATE series_candidate SET fill_ids = NULL WHERE id = %" G_GINT64_FORMAT, candidate);
+	text = match_of(fx, GAPS_PACK);
+	assert_contains(text, "; it is taken to fill 3 episodes with no file");
+	g_clear_pointer(&text, g_free);
+	g_assert_true(axis_tv_grab(fx->tv, series, candidate, "root", &grab, &error));
+	g_assert_no_error(error);
+	assert_qf(fx, "[]", "SELECT replaces_files::text FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	assert_qf(fx, "Chosen by root; the profile ranked it 1.", "SELECT why FROM series_grab WHERE id = %" G_GINT64_FORMAT,
+		grab);
+	/* (Its grab closed, its download gone from the client.) */
+	exec(fx, "UPDATE series_grab SET closed_at = now(), close_reason = 'given_up', removal = 'done' WHERE id = %"
+		G_GINT64_FORMAT, grab);
+	exec(fx, "UPDATE series_grab_episode SET open = false WHERE grab_id = %" G_GINT64_FORMAT, grab);
+	exec(fx, "UPDATE download SET state = 'failed'");
+
+	/* An empty mark: a fill of what a fill fills now. */
+	exec(fx, "UPDATE series_candidate SET fill_ids = '{}' WHERE id = %" G_GINT64_FORMAT, candidate);
+	grab = 0;
+	g_assert_true(axis_tv_grab(fx->tv, series, candidate, "root", &grab, &error));
+	g_assert_no_error(error);
+	expected = gaps_keeps(fx, series, 6, 8, files, 5);
+	assert_qf(fx, expected, "SELECT replaces_files::text FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	g_clear_pointer(&expected, g_free);
+	text = q(fx, "SELECT why FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	assert_contains(text, "It is taken to fill 3 episodes with no file (S01E06, S01E07 and S01E08), and nothing is "
+		"replaced: 5 files are kept");
+	g_clear_pointer(&text, g_free);
+	exec(fx, "UPDATE series_grab SET closed_at = now(), close_reason = 'given_up', removal = 'done' WHERE id = %"
+		G_GINT64_FORMAT, grab);
+	exec(fx, "UPDATE series_grab_episode SET open = false WHERE grab_id = %" G_GINT64_FORMAT, grab);
+	exec(fx, "UPDATE download SET state = 'failed'");
+
+	/* S01E05's file missed by a scan since: neither filled nor named. */
+	exec(fx, "UPDATE library_file SET state = 'suspected', suspected_at = now(), suspected_scan_id = (SELECT max(id)"
+		" FROM library_scan) WHERE id = %" G_GINT64_FORMAT, files[4]);
+	grab = 0;
+	g_assert_true(axis_tv_grab(fx->tv, series, candidate, "root", &grab, &error));
+	g_assert_no_error(error);
+	expected = g_strdup_printf("[%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", %" G_GINT64_FORMAT "]",
+		episode_id(fx, series, 1, 6), episode_id(fx, series, 1, 7), episode_id(fx, series, 1, 8));
+	assert_qf(fx, expected, "SELECT (replaces_files->0->'fill')::text FROM series_grab WHERE id = %" G_GINT64_FORMAT,
+		grab);
+	text = q(fx, "SELECT why FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	assert_contains(text, "It is taken to fill 3 episodes with no file (S01E06, S01E07 and S01E08), and nothing is "
+		"replaced");
+}
+
+/*
+ * The second review's finding 5: a pack downloaded before to fill a season,
+ * which left S01E06 without a file, is taken again when it would fill
+ * another episode now.  Better releases "Never", S01E08 not monitored; the
+ * pack's S01E05E06 is one file, which the import does not place.  S01E01's
+ * file is gone since: the pack fills S01E01 and S01E06 now, and a season
+ * search takes it again; its import places S01E01.
+ */
+static void
+test_fill_had_before_fills_now(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { GAPS_PACK, 16000000000 } };
+	static const gchar *const double_files[] = {
+		"Harbour.Lights.S01E01.1080p.BluRay.x264-GAPS.mkv", "Harbour.Lights.S01E02.1080p.BluRay.x264-GAPS.mkv",
+		"Harbour.Lights.S01E03.1080p.BluRay.x264-GAPS.mkv", "Harbour.Lights.S01E04.1080p.BluRay.x264-GAPS.mkv",
+		"Harbour.Lights.S01E05E06.1080p.BluRay.x264-GAPS.mkv", "Harbour.Lights.S01E07.1080p.BluRay.x264-GAPS.mkv",
+		"Harbour.Lights.S01E08.1080p.BluRay.x264-GAPS.mkv", NULL
+	};
+	g_autofree gchar *text = NULL;
+	gint64 files[5];
+	gint64 series;
+	gint64 grab;
+	gint64 import_id;
+	AxisAcquireSearchReport report;
+
+	set(fx, "quality.upgrades", "never");
+	series = gaps_series(fx, 8, 5, files);
+	exec(fx, "UPDATE series_episode SET monitored = false WHERE id = %" G_GINT64_FORMAT, episode_id(fx, series, 1, 8));
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	grab = qi(fx, "SELECT id FROM series_grab WHERE closed_at IS NULL");
+	import_id = complete_grab(fx, grab, GAPS_PACK, double_files);
+	assert_import(fx, import_id, "imported");
+	assert_qf(fx, "imported|" AXIS_TV_GRAB_LEFT_HOLES " S01E06", "SELECT close_reason || '|' || close_text"
+		" FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+
+	/* S01E01's file gone: the pack fills S01E01 now, and is taken again. */
+	exec(fx, "UPDATE library_file SET state = 'missing', suspected_at = now(), suspected_scan_id = (SELECT max(id)"
+		" FROM library_scan), missing_at = now() WHERE id = %" G_GINT64_FORMAT, files[0]);
+	gaps_afresh(fx);
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	g_assert_cmpuint(n_adds(fx), ==, 2);
+	grab = qi(fx, "SELECT id FROM series_grab WHERE closed_at IS NULL");
+	text = q(fx, "SELECT why FROM series_grab WHERE id = %" G_GINT64_FORMAT, grab);
+	assert_contains(text, "it is taken to fill 2 episodes with no file (S01E01 and S01E06), and nothing is replaced");
+	g_clear_pointer(&text, g_free);
+	import_id = complete_grab(fx, grab, GAPS_PACK, double_files);
+	assert_import(fx, import_id, "imported");
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode sfe JOIN library_file lf ON lf.id = sfe.file_id"
+		" AND lf.state = 'present' WHERE sfe.episode_id = %" G_GINT64_FORMAT, episode_id(fx, series, 1, 1));
+
+	/* S01E06 alone again: refused, as before. */
+	gaps_afresh(fx);
+	report = scheduled_season(fx, series);
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	assert_reason(fx, GAPS_PACK, "had_before");
+}
+
+/*
+ * The second review's attack on a pack of several seasons, searched for the
+ * whole series by a person.  S01E01 and S01E02 have files; S02E03 and S02E04
+ * (not aired) and the specials are not monitored; S02E01 is not monitored
+ * and held after migration.  The S01-S02 pack is refused for S02E01, named.
+ * Without the hold it fills S01E03, S01E04 and S02E02, and not S02E01, which
+ * is not monitored.
+ */
+static void
+test_fill_series_scope_held(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { PACK_S01_S02, 20000000000 } };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *expected = NULL;
+	gint64 series = add_series(fx);
+	gint64 held = episode_id(fx, series, 2, 1);
+	AxisAcquireSearchReport report;
+	gint i;
+
+	for (i = 1; i <= 2; i++) {
+		g_autofree gchar *name = g_strdup_printf("Harbour Lights - S01E%02d - Episode WEBDL-1080p.mkv", i);
+		g_autofree gchar *ids = g_strdup_printf("{%" G_GINT64_FORMAT "}", episode_id(fx, series, 1, i));
+
+		linked_file(fx, series, name, 64 * 1024, 60 + i, "webdl_1080p", ids);
+	}
+	exec(fx, "UPDATE series_episode SET monitored = false WHERE series_id = %" G_GINT64_FORMAT " AND season_number = 2"
+		" AND number IN (3, 4)", series);
+	exec(fx, "UPDATE series_episode SET monitored = false WHERE series_id = %" G_GINT64_FORMAT " AND season_number = 0",
+		series);
+	exec(fx, "UPDATE series_episode SET monitored = false, search_hold = '" AXIS_TV_HOLD_FILE_UNSEEN "' WHERE id = %"
+		G_GINT64_FORMAT, held);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	g_assert_true(axis_tv_run_search(fx->tv, series, AXIS_TV_SCOPE_SERIES, 0, "manual", "root", NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(report.outcome, !=, "grabbed");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_reason(fx, PACK_S01_S02, "holds_unwanted");
+	text = q(fx, "SELECT r->>'t' FROM series_candidate c, jsonb_array_elements(c.reasons) r WHERE c.name = '"
+		PACK_S01_S02 "' AND r->>'c' = 'holds_unwanted' ORDER BY c.id DESC LIMIT 1");
+	assert_contains(text, "It holds S02E01, which has no file and is held after the migration from Sonarr");
+	g_clear_pointer(&text, g_free);
+
+	exec(fx, "UPDATE series_episode SET search_hold = NULL WHERE id = %" G_GINT64_FORMAT, held);
+	exec(fx, "DELETE FROM job WHERE kind = 'tv.search'");
+	g_assert_true(axis_tv_run_search(fx->tv, series, AXIS_TV_SCOPE_SERIES, 0, "manual", "root", NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	expected = g_strdup_printf("[%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", %" G_GINT64_FORMAT "]",
+		episode_id(fx, series, 1, 3), episode_id(fx, series, 1, 4), episode_id(fx, series, 2, 2));
+	assert_qf(fx, expected, "SELECT (replaces_files->0->'fill')::text FROM series_grab WHERE closed_at IS NULL");
+	text = q(fx, "SELECT why FROM series_grab WHERE closed_at IS NULL");
+	assert_contains(text, "(S01E03, S01E04 and S02E02)");
+}
+
+/*
+ * Spec: A migrated series is not searched for until a person starts it,
+ * scenario A season pack holds an episode held after the migration (the
+ * second review of season-pack-fills-holes, finding 6).  Season 1 has no
+ * file, so no pack is a fill; S01E03 is held: Sonarr has a file for it that
+ * Axis does not see.
+ *  - A season search refuses the ordinary pack, naming S01E03, whether
+ *    S01E03 is monitored or not.
+ *  - A pack grabbed before S01E03 was held: its import leaves S01E03's file
+ *    in the download with the reason and places the others, S01E04 too,
+ *    which is not monitored and not held and has no file: that file is its
+ *    only copy, as before.
+ *  - Grab this one, from a manual search, places a file on it all the same:
+ *    a person's choice.
+ */
+static void
+test_season_pack_held(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = { { PACK_S01, 12000000000 } };
+	static const Rel lone[] = { { "Harbour.Lights.S01E03.1080p.BluRay.x264-DEMAND", 1500000000 } };
+	static const gchar *const files[] = {
+		"Harbour.Lights.S01E01.1080p.BluRay.x264-DEMAND.mkv", "Harbour.Lights.S01E02.1080p.BluRay.x264-DEMAND.mkv",
+		"Harbour.Lights.S01E03.1080p.BluRay.x264-DEMAND.mkv", "Harbour.Lights.S01E04.1080p.BluRay.x264-DEMAND.mkv",
+		NULL
+	};
+	static const gchar *const lone_files[] = { "Harbour.Lights.S01E03.1080p.BluRay.x264-DEMAND.mkv", NULL };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	gint64 series = add_series(fx);
+	gint64 three = episode_id(fx, series, 1, 3);
+	gint64 grab;
+	gint64 import_id;
+	gint64 candidate;
+	gint monitored;
+	AxisAcquireSearchReport report;
+	AxisAcquireGrabResult result = AXIS_ACQUIRE_GRAB_SOURCE_ERROR;
+	AxisAcquireHandTicks ticks = { FALSE, FALSE, NULL, NULL };
+	AxisAcquireHandGrabbed grabbed;
+
+	exec(fx, "UPDATE series_episode SET monitored = false WHERE series_id = %" G_GINT64_FORMAT " AND season_number <> 1",
+		series);
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	for (monitored = 0; monitored <= 1; monitored++) {
+		exec(fx, "UPDATE series_episode SET monitored = %s, search_hold = '" AXIS_TV_HOLD_FILE_UNSEEN "' WHERE id = %"
+			G_GINT64_FORMAT, monitored ? "true" : "false", three);
+		gaps_afresh(fx);
+		memset(&report, 0, sizeof(report));
+		g_assert_true(axis_tv_run_search(fx->tv, series, AXIS_TV_SCOPE_SEASON, 1, "scheduled", NULL, NULL, &report,
+			&error));
+		g_assert_no_error(error);
+		g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+		assert_reason(fx, PACK_S01, "holds_unwanted");
+		text = q(fx, "SELECT r->>'t' FROM series_candidate c, jsonb_array_elements(c.reasons) r WHERE c.name = '"
+			PACK_S01 "' AND r->>'c' = 'holds_unwanted' ORDER BY c.id DESC LIMIT 1");
+		g_assert_cmpstr(text, ==, "It holds S01E03, which has no file and is held after the migration from Sonarr, "
+			"which has a file for it that Axis does not see: no search takes a release that would give it a second copy. "
+			"Grab it anyway leaves the file of S01E03 in the download; only Grab this one, from a manual search, places "
+			"it.");
+		g_clear_pointer(&text, g_free);
+		g_assert_cmpuint(n_adds(fx), ==, 0);
+	}
+
+	/* Held after the pack was grabbed: its import leaves S01E03's file. */
+	exec(fx, "UPDATE series_episode SET search_hold = NULL WHERE id = %" G_GINT64_FORMAT, three);
+	exec(fx, "UPDATE series_episode SET monitored = false WHERE id = %" G_GINT64_FORMAT, episode_id(fx, series, 1, 4));
+	gaps_afresh(fx);
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_tv_run_search(fx->tv, series, AXIS_TV_SCOPE_SEASON, 1, "scheduled", NULL, NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	grab = qi(fx, "SELECT id FROM series_grab WHERE closed_at IS NULL");
+	exec(fx, "UPDATE series_episode SET search_hold = '" AXIS_TV_HOLD_FILE_UNSEEN "' WHERE id = %" G_GINT64_FORMAT,
+		three);
+	import_id = complete_grab(fx, grab, PACK_S01, files);
+	assert_import(fx, import_id, "imported");
+	assert_qf(fx, "1,1,0,1", "SELECT string_agg((SELECT count(*) FROM series_file_episode s WHERE s.episode_id ="
+		" e.id)::text, ',' ORDER BY e.number) FROM series_episode e WHERE e.series_id = %" G_GINT64_FORMAT
+		" AND e.season_number = 1", series);
+	text = q(fx, "SELECT reasons::text FROM import_file WHERE import_id = %" G_GINT64_FORMAT " AND path LIKE"
+		" '%%S01E03.%%'", import_id);
+	assert_contains(text, "Not imported: it holds S01E03, which is held after the migration from Sonarr, which has a "
+		"file for it that Axis does not see: only Grab this one, from a manual search, places a file on it, so that it "
+		"does not end with two copies.");
+	g_clear_pointer(&text, g_free);
+
+	/* Grab this one: a person's choice. */
+	set_releases(fx, lone, G_N_ELEMENTS(lone));
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_tv_run_search(fx->tv, series, AXIS_TV_SCOPE_EPISODE, three, "list", "root", NULL, &report,
+		&error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(report.outcome, ==, "listed");
+	candidate = qi(fx, "SELECT id FROM series_candidate WHERE name = '%s' ORDER BY id DESC LIMIT 1", lone[0].title);
+	assert_qf(fx, "f", "SELECT accepted FROM series_candidate WHERE id = %" G_GINT64_FORMAT, candidate);
+	memset(&grabbed, 0, sizeof(grabbed));
+	g_assert_true(axis_tv_grab_by_hand(fx->tv, series, candidate, &ticks, "root", &grabbed, &result, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(result, ==, AXIS_ACQUIRE_GRAB_SENT);
+	import_id = complete_grab(fx, grabbed.grab_id, lone[0].title, lone_files);
+	assert_import(fx, import_id, "imported");
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT, three);
+}
+
+/* The rule of a fill, and its words (season-pack-fills-holes). */
+static void
+test_fill_words(void)
+{
+	g_autoptr(GPtrArray) held = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *text = NULL;
+	AxisTvKeeps keeps;
+	gint i;
+
+	/* At least two holes, at least the share, a file on disk, nothing in the
+	 * way; 0 is off. */
+	g_assert_true(axis_tv_fills(25, TRUE, TRUE, 2, 8));
+	g_assert_false(axis_tv_fills(25, TRUE, TRUE, 1, 4));
+	g_assert_false(axis_tv_fills(25, TRUE, TRUE, 2, 10));
+	g_assert_true(axis_tv_fills(20, TRUE, TRUE, 2, 10));
+	g_assert_false(axis_tv_fills(0, TRUE, TRUE, 8, 8));
+	g_assert_false(axis_tv_fills(25, FALSE, TRUE, 8, 8));
+	g_assert_false(axis_tv_fills(25, TRUE, FALSE, 3, 8));
+	g_assert_true(axis_tv_fills(100, TRUE, TRUE, 3, 3));
+
+	/* Eight episodes, five with a file. */
+	for (i = 1; i <= 8; i++) {
+		AxisTvEpisode *e = g_new0(AxisTvEpisode, 1);
+
+		e->season = 1;
+		e->number = i;
+		e->n_files = i <= 5 ? 1 : 0;
+		g_ptr_array_add(held, e);
+	}
+	axis_tv_keeps_read(held, TRUE, &keeps);
+	text = axis_tv_fill_text(&keeps, 5);
+	g_assert_cmpstr(text, ==, "it is taken to fill 3 episodes with no file (S01E06, S01E07 and S01E08), and nothing is "
+		"replaced: 5 files are kept, those of S01E01, S01E02, S01E03, S01E04 and S01E05");
+	g_clear_pointer(&text, g_free);
+	/* A double episode's one file, counted once. */
+	text = axis_tv_fill_text(&keeps, 4);
+	assert_contains(text, ": 4 files are kept, those of S01E01, S01E02, S01E03, S01E04 and S01E05");
+	g_clear_pointer(&text, g_free);
+	/* The files not counted (the releases page, which does not read them):
+	 * every file of the episodes that have one. */
+	text = axis_tv_fill_text(&keeps, 0);
+	g_assert_cmpstr(text, ==, "it is taken to fill 3 episodes with no file (S01E06, S01E07 and S01E08), and nothing is "
+		"replaced: every file of S01E01, S01E02, S01E03, S01E04 and S01E05 stays");
+	g_clear_pointer(&text, g_free);
+	axis_tv_keeps_clear(&keeps);
+	/* One file. */
+	g_ptr_array_remove_range(held, 1, 4);
+	axis_tv_keeps_read(held, TRUE, &keeps);
+	text = axis_tv_fill_text(&keeps, 1);
+	g_assert_cmpstr(text, ==, "it is taken to fill 3 episodes with no file (S01E06, S01E07 and S01E08), and nothing is "
+		"replaced: 1 file is kept, that of S01E01");
+	g_clear_pointer(&text, g_free);
+	axis_tv_keeps_clear(&keeps);
+	/* No file: no fill. */
+	g_ptr_array_remove_index(held, 0);
+	axis_tv_keeps_read(held, TRUE, &keeps);
+	g_assert_null(axis_tv_fill_text(&keeps, 0));
+	axis_tv_keeps_clear(&keeps);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -9309,7 +10996,28 @@ main(int argc, char **argv)
 	ADD("/tv/anyway/file-arrives-after-grab", test_anyway_file_arrives);
 	ADD("/tv/anyway/profile-keeps-every-file", test_anyway_profile_keeps_all);
 	ADD("/tv/anyway/unclaimed-episode", test_anyway_unclaimed_episode);
+	ADD("/tv/fill/season", test_fill_season);
+	ADD("/tv/fill/one-hole", test_fill_one_hole);
+	ADD("/tv/fill/share", test_fill_share);
+	ADD("/tv/fill/off", test_fill_off);
+	ADD("/tv/fill/keeps-every-file", test_fill_keeps_every_file);
+	ADD("/tv/fill/refused", test_fill_refused);
+	ADD("/tv/fill/double-episode", test_fill_double);
+	ADD("/tv/fill/falls-back", test_fill_falls_back);
+	ADD("/tv/fill/person-and-profile", test_fill_person_and_profile);
+	ADD("/tv/fill/import-wanted", test_fill_import_wanted);
+	ADD("/tv/fill/one-click", test_fill_one_click);
+	ADD("/tv/fill/marked", test_fill_marked);
+	ADD("/tv/fill/suspected", test_fill_suspected);
+	ADD("/tv/fill/waiting", test_fill_waiting);
+	ADD("/tv/fill/waiting-never", test_fill_waiting_never);
+	ADD("/tv/fill/stored", test_fill_stored);
+	ADD("/tv/fill/had-before-fills-now", test_fill_had_before_fills_now);
+	ADD("/tv/fill/series-scope-held", test_fill_series_scope_held);
+	ADD("/tv/season-pack/held", test_season_pack_held);
+	ADD("/tv/fill/anime-range", test_fill_anime_range);
 	g_test_add_func("/tv/unit/keeps-words", test_keeps_words);
+	g_test_add_func("/tv/unit/fill-words", test_fill_words);
 #undef ADD
 	return g_test_run();
 }
