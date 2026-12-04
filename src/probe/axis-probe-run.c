@@ -40,8 +40,13 @@
 #endif
 #define IOPRIO_CLASS_IDLE_VALUE (3 << 13)
 
+/* How many times, 5 ms apart, a supervisor looks for what it must reap
+ * before it gives up. */
+#define SUPERVISOR_TURNS 400
+
 static gint started_total;	/* atomic */
 static gint unreaped_total;	/* atomic */
+static gint supervisor_gives_up;	/* atomic; tests */
 
 typedef struct
 {
@@ -112,9 +117,17 @@ supervise(pid_t child)
 {
 	struct timespec pause_for = { 0, 5 * 1000 * 1000 };
 	sigset_t set;
-	int status = 0;
+	/* The child's wait status once its end is seen.  Until then that of a
+	 * process killed by SIGKILL (the signal's number, and nothing else), and
+	 * it stays so when the end is never seen: told to end, this kills the
+	 * child and gives up on reaping it after a while (stuck in the kernel on
+	 * a hung mount or a failing disk).  Never "exited with 0" by default,
+	 * which the caller takes for the program's own answer (of a decision
+	 * script: no objection). */
+	int status = SIGKILL;
 	int other;
 	gboolean over = FALSE;
+	guint turns = g_atomic_int_get(&supervisor_gives_up) ? 0 : SUPERVISOR_TURNS;
 	guint i;
 
 	/* Nothing of the daemon's, and not the pipes: their end must be seen
@@ -130,8 +143,13 @@ supervise(pid_t child)
 		siginfo_t info;
 		pid_t pid;
 
-		if (sigwaitinfo(&set, &info) < 0 && errno != EINTR)
+		if (sigwaitinfo(&set, &info) < 0) {
+			/* Interrupted (by a handler the daemon left, or a stop and a
+			 * continue): nothing was taken, and @info holds nothing. */
+			if (errno == EINTR)
+				continue;
 			break;
+		}
 		if (info.si_signo == SIGTERM)
 			break;
 		while ((pid = waitpid(-1, &other, WNOHANG)) > 0) {
@@ -143,7 +161,7 @@ supervise(pid_t child)
 	}
 	(void)kill(child, SIGKILL);
 	/* A fork bomb is outrun for a while, not for ever. */
-	for (i = 0; i < 400; i++) {
+	for (i = 0; i < turns; i++) {
 		pid_t pid;
 
 		(void)end_children();
@@ -155,6 +173,8 @@ supervise(pid_t child)
 			break;
 		(void)nanosleep(&pause_for, NULL);
 	}
+	/* Ended by a signal, or not seen to end: this ends by the same signal
+	 * (SIGKILL needs no handler put back, and cannot be blocked). */
 	if (WIFSIGNALED(status)) {
 		struct sigaction dfl;
 
@@ -654,6 +674,12 @@ guint
 axis_probe_run_get_unreaped(void)
 {
 	return (guint)g_atomic_int_get(&unreaped_total);
+}
+
+void
+axis_probe_run_supervisor_gives_up_for_test(gboolean at_once)
+{
+	g_atomic_int_set(&supervisor_gives_up, at_once ? 1 : 0);
 }
 
 const gchar *
