@@ -51,7 +51,7 @@ document() {
 			return 1 ;;
 		docs/README.md|docs/19-see-what-needs-your-attention.md|docs/22-send-axis-traffic-through-a-vpn.md|\
 		docs/24-use-plugins.md|docs/25-run-scripts-on-events.md|\
-		docs/26-send-notifications-to-a-webhook.md|\
+		docs/26-get-notices-outside-axis.md|\
 		docs/27-filter-delay-and-protect.md|docs/28-write-a-plugin.md|\
 		docs/PLUGIN-API.md|docs/PLUGIN-EVENTS.md|docs/PLUGIN-INTERNALS.md|\
 		docs/images/24-plugin.png|docs/images/24-plugins.png|\

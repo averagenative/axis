@@ -1,0 +1,288 @@
+# Get notices outside Axis
+
+This page shows you how to have Axis tell you, on your phone or in a chat
+room, when something needs your attention, and when it no longer does. It
+also shows how to send other events, such as a failed download, to a service
+or to a server of your own. Axis sends to up to five destinations, such as
+your phone and a chat room, and each destination gets the events you choose
+for it. The plugin **Webhook notifier** does the sending. Allow about 10
+minutes.
+
+## Before you begin
+
+You need three things:
+
+- Plugins turned on ([Use plugins](24-use-plugins.md)). The **Notices** page
+  says "Plugins are off in this Axis" until they are.
+- **Webhook notifier** switched on and approved, on its page under
+  **Plugins**. You can set up destinations before you switch it on, once it
+  has run, but nothing is sent until it is on.
+- The address of the service. Axis must be able to reach it. If you tied
+  Axis's connections to a VPN, the connection to the service goes through
+  it, or is refused while the VPN is down
+  ([Send Axis's connections through a VPN](22-send-axis-traffic-through-a-vpn.md)).
+
+## Add a destination
+
+1. Open **System**, then **General**, then **Notices**.
+2. Choose **Add a destination**.
+3. Give it a **Name**, such as Phone. Axis uses the name when it says what
+   each destination answered. Without one, it is "Destination 1", and so on.
+4. Choose its **Service**, and fill in the rest as the next section says.
+5. Under **Events**, choose what this destination hears of. A new
+   destination has **Something needs your attention**, **Something no longer
+   needs your attention**, **A download failed**, **An import needs a
+   person** and **An import finished** chosen. Clear what you do not want.
+6. Choose **Add this destination**. If a field is wrong, Axis shows the form
+   again with what you typed and says what to correct. It saves nothing
+   until the whole form is right.
+7. Choose **Send a test** on the destination's line, and look at your phone
+   or your room. See [Send a test](#send-a-test).
+
+To change a destination, choose **Change** on its line. To stop using one,
+choose **Remove** and confirm: Axis forgets its address, its token and its
+events. **Five destinations is the most.**
+
+The first paragraph of the page says what it is for. Its card **For every
+destination** holds two settings that all destinations share. See
+[Settings for every destination](#settings-for-every-destination).
+
+## Fill in a service
+
+Each service needs a different address and token.
+
+| Service | Address | Token | Header the token is sent in |
+| --- | --- | --- | --- |
+| **Discord** | the webhook's address | empty | empty |
+| **ntfy** | the topic's, such as `https://ntfy.example.com/axis` | `Bearer ` and the token, or empty | empty |
+| **Gotify** | the one that ends in `/message` | the application's token | `X-Gotify-Key` |
+| **Matrix** | the homeserver's, such as `https://matrix.example.com` | the account's access token | not used |
+| **JSON** | your server's | what it asks for, or empty | empty for `Authorization` |
+
+The address is kept like a password, because a Discord address is one. Axis
+does not show it again, and it is in no log. Axis never shows a token either:
+the field says "Set. Leave empty to keep it." To remove a token, tick
+**Remove the token**. Do not type a new token and tick the box together.
+
+The page has no script, so every field is shown for every service. **Room**
+says "Matrix only", and **Header the token is sent in** says "Not used for
+Matrix".
+
+An address must begin with `https://` or `http://`.
+
+### Discord, ntfy, Gotify and JSON
+
+Leave **Room** empty: these services do not use it.
+
+Discord, ntfy and Gotify get one line, such as "Download finished: The
+Lantern Keepers (2031)". JSON gets the whole event in a `POST`, as
+[Plugin events and decisions](PLUGIN-EVENTS.md#variables-of-a-script)
+describes it.
+
+Not run against the real service: Discord, ntfy and Gotify were tested
+against local stand-ins only. What each service takes is written from its
+documentation. ntfy was not tried on a phone.
+
+### Matrix
+
+The account that Axis uses must have joined the room already. Axis does not
+join a room or accept an invitation.
+
+1. For **Address**, enter the homeserver's address, such as
+   `https://matrix.example.com`. Axis does not read `.well-known`, so use
+   the address that your Matrix client shows as the homeserver.
+2. For **Room**, enter the room id. A room id begins with `!`, such as
+   `!abc123:example.com`. Newer room versions have no `:server` part: an id
+   can be `!` and a hash. A room alias, which begins with `#`, is not taken.
+3. For **Token**, enter the account's access token. Axis sends it after
+   "Bearer ".
+
+In Element, the access token is under **Settings**, **Help & About**,
+**Advanced**, and the room id is under the room's settings, **Advanced**.
+This is written from memory and not tried; other clients differ. An access
+token gives the same access as the account, so use an account made for Axis.
+
+Axis sends plain text. Choose a room without encryption: what a homeserver
+does with a message sent in the clear to an encrypted room was not
+established.
+
+Not run against a real homeserver. This part is written from the Matrix
+specification, version 1.19, and was tested against a local stand-in only.
+
+If the account is not in the room, the homeserver answers 403 and Axis gives
+up on that event for that destination.
+
+## Settings for every destination
+
+On the **Notices** page, the card **For every destination** has two
+settings.
+
+**Address of this Axis, for links** is the address you open Axis at, such as
+`https://axis.example.com`. With it, a notice sent to Discord, ntfy, Gotify
+or Matrix ends with a link to its page. Everyone who reads a notice sees the
+address, so it must not hold a user name or a password. It must have no `?`
+or `#`, and after the host it may have only letters, digits, `-`, `.`, `_`,
+`~` and `/`, such as `https://example.com/axis`. If it is set and is not
+such an address, the plugin does not start, and the page says what is wrong
+with it. Check it with care: a wrong address keeps the plugin from starting,
+and nothing is sent until you correct it.
+
+**Seconds each may take** is how long each destination may take to answer:
+15 unless you change it, and at most 25. The destinations are sent to one
+after another.
+
+## Know what you hear of
+
+The plugin tells your destinations about notices in two events:
+
+- **Something needs your attention** is sent when a notice appears under
+  **Needs attention**, and again when its level rises.
+- **Something no longer needs your attention** is sent when a notice has
+  stayed gone for five minutes.
+
+Some things to know about when these come:
+
+- A notice that flaps tells you at most one pair each time it stays away for
+  five minutes.
+- A notice has its own wait before it counts, such as 10 minutes for a disk
+  that is offline. The notice reaches a destination after that wait, then up
+  to about a minute more.
+- A number that grows, a level that drops and a new sentence send nothing.
+- Axis tells a notice only when it could read every source of notices. A
+  notice whose source cannot tell yet, such as a disk that Axis has not
+  checked since it started, is not gone.
+- After a start, Axis does not tell that a notice told earlier has ended
+  until it has run for an hour. A notice that ended while Axis was stopped
+  is told ended up to an hour after the start.
+- While plugins are off, or while Axis has lost its database lock, nothing
+  is sent. A notice that stood meanwhile is told when sending is on again.
+- When you add a destination, Axis does not send it the notices that stand
+  already. It hears of what comes after.
+- Dismissing a notice changes nothing of this. A dismissal belongs to you and
+  to the bell ([See what needs your attention](19-see-what-needs-your-attention.md)).
+  Everyone who hears of a notice hears when it ends.
+
+## Send a test
+
+Choose **Send a test** on a destination's line. Axis sends a made-up
+notice to that destination alone, and shows what the destination answered
+above the table and in the table's column **What it last answered**, such as
+"The server answered 200, 3 minutes ago, a test". The button is there only
+while **Webhook notifier** is on.
+
+Each destination in use gets the test, one after another, and each may take
+**Seconds each may take**. With several destinations that do not answer, the
+test can take up to about two minutes. If a reverse proxy in front of Axis
+waits less, such as 60 seconds, your browser shows an error page meanwhile,
+and the test still runs to its end.
+
+On the plugin's own page, **Send a test event** sends to every destination in
+use.
+
+## What is sent
+
+For **Something needs your attention**, the line is the level and the
+sentence of the notice, such as "Not working: The disk Attic has been offline
+for 10 minutes.", and then the link to its page when you set **Address of
+this Axis, for links**. For **Something no longer needs your attention**, it
+is "No longer needs attention: ", the sentence, and the link in the same
+way. A title that has `@everyone` in it calls nobody.
+
+The sentences name your disks, titles and hosts, so these names reach the
+service you send to. Send them only to a service that you trust with them. A
+JSON destination gets all the fields of the event.
+
+## When a service does not answer
+
+Axis tries again after 10 seconds, 40 seconds and so on, six times in about
+an hour. An answer that will not change, such as 401, 403 or 404, ends it at
+once for that destination. A redirect is not followed, so that the token goes
+nowhere else.
+
+Each destination is tracked on its own. When one takes an event and another
+does not answer, only the other is sent it again. A destination that gave the
+event up, such as one that answered 404, is not sent it again either. The
+**What it last answered** column shows the last answer of each destination,
+and the plugin's own page shows what each answered to an event, such as
+"Phone: The server answered 200. Chat: The server answered 404, given up.",
+and at a later try "Chat: Given up at an earlier attempt, when the server
+answered 404."
+
+When an event is given up and you choose **Deliver again** on the plugin's
+page, it goes to every destination that did not take it, those that gave it
+up included. If a destination gave it up because its address or token was
+wrong, correct that first.
+
+A destination that is down delays the later events of the same item to the
+other destinations by up to about an hour. This is a known limit for 1.0.
+Axis delivers the events of one thing, such as one download or one notice,
+in order. While an event waits to be tried again for a destination that is
+down, the later events of the same thing wait too, for every destination,
+until Axis gives the first up. For example, your phone hears of failed
+downloads, and a server that is down hears of started ones. When a download
+starts and then fails, your phone hears of the failure only after Axis has
+given up telling the server of the start. In the same way, the end of a
+notice can reach your phone an hour late.
+
+Each try of a destination that does not answer also takes up to **Seconds
+each may take**, and the plugin works on two events at a time. So when many
+events come at once, such as the imports of a season, the other destinations
+can hear of them minutes late. Remove or correct a destination that stays
+down.
+
+A notice can come twice, if Axis was stopped right after it was sent.
+
+## Use the plugin's own page
+
+**Webhook notifier**'s own page, under **System**, **General**, **Plugins**,
+shows the same settings in five groups, **Destination 1** to
+**Destination 5**, and keeps working. Each setting there has the label of
+the Notices page with "Destination N: " before it. The labels are **Name**,
+**Service**, **Address**, **Room**, **Token**, **Header the token is sent
+in** and **Events**, then **Seconds each may take** and **Address of this
+Axis, for links**. A destination is in use while it has an address.
+
+Change a destination on one page at a time, **Notices** or **Plugins**, not
+both. A form of one page that you opened before a change on the other is not
+refused, and it can save over the change. Reload the page you work on after
+you change something on the other.
+
+Axis writes down only the events that some destination chose, and the others
+cost nothing. A destination without an address is sent nothing, but the
+events chosen for it are still written down, so clear its **Events** when
+you stop using it, or remove it on the Notices page.
+
+## What can go wrong
+
+| What you see | Why |
+| --- | --- |
+| "Plugins are off in this Axis, and notices outside Axis are sent by a plugin." | Set `AXIS_PLUGINS_ENABLED=true` where Axis runs, and start Axis again. |
+| "Webhook notifier is off. Nothing is sent until you switch it on." | Open **Webhook notifier** and switch it on. |
+| "Webhook notifier's file is not the one that was approved." | Approve it again on its page. |
+| "Webhook notifier did not start:" and a reason | The reason names the destination or the setting to correct. A wrong **Address of this Axis, for links** is one such reason. |
+| "The room must be a room id, which begins with !" | A Matrix room is a room id, not an alias that begins with `#`. |
+| "A Matrix destination needs an access token." | Type the account's access token. |
+| "The address must begin with https:// or http://." | Correct the address. |
+| "The server answered 401." or 403 | The token is wrong, or is sent in the wrong header. For Matrix, 403 can mean that the account is not in the room. |
+| "The server answered 404." | The address is wrong. For Gotify, it ends in `/message`. |
+| "The server answered 301." or 302 | The address redirects. Use the one it leads to. |
+| A certificate that cannot be verified | Use an address with a certificate that the system trusts. Axis does not skip the check. |
+| "This destination was changed or removed in the meantime" | You opened the form before the change. Open it again from the list. |
+| Nothing comes | No event is chosen under **Events**. A test is sent whatever is chosen. |
+| "Axis is busy. Try again in a few seconds." | Many pages or tests were in progress. Wait and try again. |
+
+## Verified
+
+- The four kinds, the token's header, redirects, refusals, errors, slow and
+  endless answers, a certificate that is not trusted, several destinations
+  with their own events, an event tried again for the destination that did
+  not take it, **Deliver again** after a destination gave an event up, and
+  the checks of **Address of this Axis, for links** are covered by the test
+  suite with a local server (`tests/test-plugin-builtins.c`). The Notices
+  page, its checks and its forms are covered in the same way
+  (`tests/test-web-notify.c`).
+- Not run against the real Discord, ntfy or Gotify, or a Matrix homeserver.
+  They were tested against local stand-ins only. What they take is written
+  from their documentation and, for Matrix, from the specification.
+- Not run: a restart with a notice standing, the Notices page in a browser
+  at phone and desktop widths, and ntfy on a phone.

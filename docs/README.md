@@ -59,7 +59,7 @@ does not repeat them.
 | Let Plex or Jellyfin see what Axis imports, and map their paths to Axis's | [Use Plex or Jellyfin beside Axis](21-use-plex-or-jellyfin-beside-axis.md) |
 | Turn plugins on, and approve, set up and stop one | [Use plugins](24-use-plugins.md) |
 | Run a script of mine when a download finishes or a conversion fails, or let it decide | [Run scripts on events](25-run-scripts-on-events.md) |
-| Be told by Discord, ntfy, Gotify, or a server of mine | [Send notifications to a webhook](26-send-notifications-to-a-webhook.md) |
+| Be told by Discord, ntfy, Gotify, a Matrix room, or a server of mine when something needs my attention | [Get notices outside Axis](26-get-notices-outside-axis.md) |
 | Refuse or prefer releases, keep quiet hours, and keep files from being replaced or deleted | [Filter, delay and protect](27-filter-delay-and-protect.md) |
 | Find the cause of a problem from what I see | [Troubleshoot by symptom](23-troubleshoot-by-symptom.md) |
 | Report a problem, myself or through an agent that looks after Axis, with the evidence and without private data | [Report a problem](REPORTING.md) |
