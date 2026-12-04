@@ -649,15 +649,27 @@ test_gate_narrow(Fixture *fx, gconstpointer data)
 	}
 }
 
-/* Events of different things at once, of one thing in order. */
+/* Events of different things at once, of one thing in order.  Four at a
+ * time: each script waits until the scripts of the three other downloads for
+ * its release have begun, and fails after a minute without them.  (Not a
+ * bound on the whole time, which a busy machine passed.) */
 static void
 test_parallel(Fixture *fx, gconstpointer data)
 {
-	gint64 start;
+	g_autofree gchar *text = NULL;
 	guint i;
 
 	scripts_on(fx);
-	script(fx, "s.sh", "sleep 1; echo \"$AXIS_DOWNLOAD_ID $AXIS_RELEASE\"\n");
+	axis_test_plugins_set(fx, "run-scripts", "rule1-timeout", "120");
+	text = g_strdup_printf("d='%s'\n"
+		": > \"$d/$AXIS_RELEASE$AXIS_DOWNLOAD_ID\"\n"
+		"n=0\n"
+		"until [ -e \"$d/${AXIS_RELEASE}0\" ] && [ -e \"$d/${AXIS_RELEASE}1\" ] && [ -e \"$d/${AXIS_RELEASE}2\" ] &&"
+		" [ -e \"$d/${AXIS_RELEASE}3\" ]; do\n"
+		"\tn=$((n + 1)); [ $n -le 1200 ] || exit 9; sleep 0.05\n"
+		"done\n"
+		"echo \"$AXIS_DOWNLOAD_ID $AXIS_RELEASE\"\n", fx->data);
+	script(fx, "s.sh", text);
 	for (i = 0; i < 4; i++) {
 		g_autofree gchar *entity = g_strdup_printf("download:%u \"odd\\name\"", i);
 		g_autofree gchar *first = g_strdup_printf("{\"download_id\": %u, \"release\": \"a\"}", i);
@@ -666,13 +678,10 @@ test_parallel(Fixture *fx, gconstpointer data)
 		emit(fx, "download.finished", entity, first);
 		emit(fx, "download.finished", entity, second);
 	}
-	start = g_get_monotonic_time();
 	axis_plugin_manager_start(fx->manager);
-	for (i = 0; i < 400 && runs_now(fx) < 8; i++)
+	for (i = 0; i < 3000 && runs_now(fx) < 8; i++)
 		g_usleep(50000);
 	g_assert_cmpuint(runs_now(fx), ==, 8);
-	/* Four at a time, two rounds: not eight seconds. */
-	g_assert_cmpint(g_get_monotonic_time() - start, <, 7 * G_USEC_PER_SEC);
 	for (i = 0; i < 4; i++) {
 		g_autofree gchar *sql = g_strdup_printf("SELECT string_agg(split_part(btrim(output, E' \n'), ' ', 2), '' ORDER BY id) FROM"
 			" plugin_run WHERE output LIKE '%u %%'", i);
