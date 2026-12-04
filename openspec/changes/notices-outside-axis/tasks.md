@@ -20,7 +20,7 @@ Build:
 
 Documentation:
 
-- [x] 1.10 `docs/PLUGIN-EVENTS.md`: a section "Needs attention" with the two events and their fields, the six new variables, and a line under "How events are delivered": these two are written by Axis's readings of the notices, not by a change, and the first comes within about a minute and a quarter of the bell.
+- [x] 1.10 `docs/PLUGIN-EVENTS.md`: a section "Needs attention" with the two events and their fields, the six new variables, and a line under "How events are delivered": these two are written by Axis's readings of the notices, not by a change, and the reading that writes the first comes at least 10 seconds and at most 60 seconds after the reading that changed the bell.
 - [x] 1.11 `openspec/project.md`, "Known limits", "Needs attention": what is told and when, the five minutes, the hour after a start, that the sentence is kept while a notice lasts.
 
 Tests, `tests/test-plugin-events.c` (calls of `attention_tell()` in the table of cases):

@@ -45,7 +45,10 @@ daemon_run(Fixture *fx, const gchar *what, gboolean retry, gboolean kill_it)
 {
 	gint status = 0;
 	pid_t pid;
+	guint i;
 
+	/* (What it was asked is the first thing a call of it writes.) */
+	axis_test_db_exec(fx->db, "DELETE FROM plugin_data WHERE plugin_id = '" ID "' AND key = 'asked'");
 	axis_test_db_disconnect(fx->db);
 	pid = fork();
 	if (pid == 0) {
@@ -80,10 +83,18 @@ daemon_run(Fixture *fx, const gchar *what, gboolean retry, gboolean kill_it)
 		axis_test_plugins_stop(fx);
 		_exit(100 + (gint)state);
 	}
-	if (kill_it) {
-		g_usleep(1200000);
-		kill(pid, SIGKILL);
+	/* Killed once its call has begun, not after a fixed time: on a busy
+	 * machine the child may not have come to the call by then. */
+	for (i = 0; kill_it && i < 3000; i++) {
+		g_autofree gchar *asked = axis_test_db_query(fx->db, "SELECT count(*) FROM plugin_data WHERE plugin_id = '" ID "'"
+			" AND key = 'asked'");
+
+		if (g_strcmp0(asked, "1") == 0)
+			break;
+		g_usleep(20000);
 	}
+	if (kill_it)
+		kill(pid, SIGKILL);
 	g_assert_cmpint(waitpid(pid, &status, 0), ==, pid);
 	return WIFEXITED(status) ? WEXITSTATUS(status) - 100 : -WTERMSIG(status);
 }

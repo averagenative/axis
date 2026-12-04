@@ -363,6 +363,11 @@ static const Case cases[] = {
 	{ "attention-level", TOLD("indexer.failing", "", "1", "1 hour", "NULL"),
 	  TELL("[" INDEXERS("3", "3") "]", "[]", "true", LONG_AGO), "attention.raised",
 	  TELL("[" INDEXERS("2", "4") "]", "[]", "true", LONG_AGO) },
+	/* Told at the highest level: a drop tells nothing, and a rise back to the
+	 * level that was told tells nothing again. */
+	{ "attention-drop-rise", TOLD("indexer.failing", "", "3", "1 hour", "NULL"),
+	  TELL("[" INDEXERS("1", "5") "]", "[]", "true", LONG_AGO), "",
+	  TELL("[" INDEXERS("3", "6") "]", "[]", "true", LONG_AGO) },
 	/* Gone for the quiet time: ended, with its last sentence.  Gone for
 	 * less: nothing, and again nothing. */
 	{ "attention-ended", TOLD("volume.offline", "3", "3", "1 day", "now() - interval '6 minutes'") ";"
@@ -477,8 +482,10 @@ test_case(Fixture *fx, gconstpointer data)
 		events_are(fx, "");
 	}
 	if (strcmp(c->name, "attention-level") == 0) {
-		/* The row follows the level it was last seen with, and the number. */
-		told_is(fx, "SELECT severity || ' ' || count FROM attention_told", "2 4");
+		/* The row keeps the level last told, and follows the number. */
+		told_is(fx, "SELECT severity || ' ' || count FROM attention_told", "3 4");
+	} else if (strcmp(c->name, "attention-drop-rise") == 0) {
+		told_is(fx, "SELECT severity || ' ' || count FROM attention_told", "3 6");
 	} else if (strcmp(c->name, "attention-ended") == 0) {
 		told_is(fx, "SELECT count(*) FROM attention_told", "1");
 	} else if (strcmp(c->name, "attention-not-whole") == 0) {
@@ -504,6 +511,49 @@ test_search_path(Fixture *fx, gconstpointer data)
 	run(fx, "DELETE FROM plugin_subscription");
 	run(fx, "SET search_path TO ''; UPDATE public.setting SET value = '\"y\"'; RESET search_path");
 	events_are(fx, "");
+}
+
+/* Two callers at once tell a notice once: the second waits for the first to
+ * commit, which pg_locks shows, and then finds the row.  Nothing here depends
+ * on how fast anything is: the second statement is sent, and the test waits
+ * (up to a guard against a hang) until the database says it is blocked. */
+static void
+test_tell_lock(Fixture *fx, gconstpointer data)
+{
+	static const gchar *tell = TELL("[" ATTIC("3", "1") "]", "[]", "true", LONG_AGO);
+	PGconn *first = PQconnectdb(axis_test_db_get_url(fx->db));
+	PGconn *second = PQconnectdb(axis_test_db_get_url(fx->db));
+	gint64 deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+	PGresult *result;
+
+	listen_to_all(fx);
+	g_assert_cmpint(PQstatus(first), ==, CONNECTION_OK);
+	g_assert_cmpint(PQstatus(second), ==, CONNECTION_OK);
+	result = PQexec(first, "BEGIN");
+	PQclear(result);
+	result = PQexec(first, tell);
+	g_assert_cmpint(PQresultStatus(result), ==, PGRES_TUPLES_OK);
+	PQclear(result);
+	g_assert_cmpint(PQsendQuery(second, tell), ==, 1);
+	for (;;) {
+		g_autofree gchar *waiting = axis_test_db_query(fx->db, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'"
+			" AND NOT granted");
+
+		if (strcmp(waiting, "1") == 0)
+			break;
+		if (g_get_monotonic_time() > deadline)
+			g_error("the second call of attention_tell() never waited for the first");
+		g_usleep(5000);
+	}
+	result = PQexec(first, "COMMIT");
+	PQclear(result);
+	while ((result = PQgetResult(second)) != NULL) {
+		g_assert_cmpint(PQresultStatus(result), ==, PGRES_TUPLES_OK);
+		PQclear(result);
+	}
+	PQfinish(first);
+	PQfinish(second);
+	events_are(fx, "attention.raised");
 }
 
 /* What is written as it was has not changed. */
@@ -753,6 +803,7 @@ main(
 	AXIS_TEST_ADD_DB_CASE("/plugin-events/never-fails", Fixture, NULL, test_never_fails);
 	g_test_add_func("/plugin-events/catalogue", test_catalogue);
 	g_test_add_func("/plugin-events/document", test_document);
+	AXIS_TEST_ADD_DB_CASE("/plugin-events/tell-lock", Fixture, NULL, test_tell_lock);
 	AXIS_TEST_ADD_DB_CASE("/plugin-events/search-path", Fixture, NULL, test_search_path);
 	AXIS_TEST_ADD_DB_CASE("/plugin-events/same", Fixture, NULL, test_same);
 	AXIS_TEST_ADD_DB_CASE("/plugin-events/many-rows", Fixture, NULL, test_many_rows);

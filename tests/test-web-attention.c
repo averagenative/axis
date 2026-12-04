@@ -834,7 +834,7 @@ test_disk_offline(Fixture *fx, gconstpointer data)
 	 * touching it; and when it goes again, that is a new occurrence. */
 	g_clear_pointer(&form, g_free);
 	form = g_strdup_printf("kind=volume.offline&subject=%" G_GINT64_FORMAT "&severity=3&count=1&newest=%"
-		G_GINT64_FORMAT, fx->volume_id, qi(fx, "SELECT extract(epoch FROM unusable_since)::bigint FROM volume"
+		G_GINT64_FORMAT, fx->volume_id, qi(fx, "SELECT floor(extract(epoch FROM unusable_since))::bigint FROM volume"
 		" WHERE id = %" G_GINT64_FORMAT, fx->volume_id));
 	reply = post_as(fx, fx->admin, TRUE, "/attention/dismiss", form);
 	g_assert_cmpuint(reply.status, ==, 303);
@@ -3745,7 +3745,7 @@ test_told_raised_once(Fixture *fx, gconstpointer data)
 	g_assert_true(g_str_has_prefix(text, "The disk Attic has been offline for 11 minutes. "));
 	assert_contains(text, "the disk is not mounted");
 	assert_lacks(text, fx->disk);
-	since = text_of(fx, "SELECT extract(epoch FROM unusable_since)::bigint FROM volume WHERE id = %" G_GINT64_FORMAT,
+	since = text_of(fx, "SELECT floor(extract(epoch FROM unusable_since))::bigint FROM volume WHERE id = %" G_GINT64_FORMAT,
 		fx->volume_id);
 	assert_field(fx, "attention.raised", "volume.offline", "since", since);
 	entity = text_of(fx, "SELECT entity = 'attention:volume.offline/%s' FROM plugin_event WHERE event ="
@@ -3785,11 +3785,11 @@ test_told_more_of_them(Fixture *fx, gconstpointer data)
 	read_board(fx);
 	assert_events(fx, "test.thing", "attention.raised");
 	g_assert_cmpint(qi(fx, "SELECT count FROM attention_told WHERE kind = 'test.thing'"), ==, 4);
-	/* And a level that drops. */
+	/* And a level that drops: the row keeps the level that was told. */
 	set_fake(fx, 4, AXIS_ATTENTION_LOOK, 8);
 	read_board(fx);
 	assert_events(fx, "test.thing", "attention.raised");
-	g_assert_cmpint(qi(fx, "SELECT severity FROM attention_told WHERE kind = 'test.thing'"), ==, AXIS_ATTENTION_LOOK);
+	g_assert_cmpint(qi(fx, "SELECT severity FROM attention_told WHERE kind = 'test.thing'"), ==, AXIS_ATTENTION_WAITING);
 }
 
 /* Spec (attention): A level that rises. */
@@ -3889,7 +3889,7 @@ test_told_dismissed(Fixture *fx, gconstpointer data)
 
 	attic_told(fx);
 	form = g_strdup_printf("kind=volume.offline&subject=%" G_GINT64_FORMAT "&severity=3&count=1&newest=%"
-		G_GINT64_FORMAT, fx->volume_id, qi(fx, "SELECT extract(epoch FROM unusable_since)::bigint FROM volume"
+		G_GINT64_FORMAT, fx->volume_id, qi(fx, "SELECT floor(extract(epoch FROM unusable_since))::bigint FROM volume"
 		" WHERE id = %" G_GINT64_FORMAT, fx->volume_id));
 	reply = post_as(fx, fx->admin, TRUE, "/attention/dismiss", form);
 	g_assert_cmpuint(reply.status, ==, 303);
