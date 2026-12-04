@@ -761,6 +761,78 @@ rank_units(
 	return axis_db_conn_exec(l->conn, sql, 1, params, NULL, error);
 }
 
+/*
+ * The entries and units of the run are written in the list's own
+ * transaction, which autovacuum cannot see: the statistics know none of
+ * them, and once the tables were analysed with the entries of other runs in
+ * them (as they are after the first run), the planner takes this run for a
+ * row or two.  Misled, it joined the units to the entries in a nested loop,
+ * every entry of the run for every unit: 6,000 units and 49,500 entries were
+ * 297 million rows looked at, a minute on a developer's machine and over
+ * three on a GitHub runner, against the list's statement timeout.  So the
+ * nested loop is ruled out for the statements that join them (and allowed
+ * again for the rest of the transaction), as for the scan's directories
+ * (axis_library_index_update_dirs()).
+ *
+ * An index on the entries' (run_id, unit_key) is no cure, measured with the
+ * scale test of tests/test-web-conversion-runs.c on four cores: taking the
+ * run for a row, the planner sees nothing to gain in looking up each unit's
+ * entries by their key, and still read every entry of the run for every
+ * unit, from that index (the second list 96 to 98 s, against 64 to 65 s
+ * without it).  With nested loops off it joined by merge on the index
+ * (18 ms) instead of by hash (15 ms), and keeping the index up to date made
+ * every list 0.3 s slower (9.0 s against 8.7 s for the first), so there is
+ * none.
+ *
+ * Nor is an ANALYZE of the two tables in the list's transaction, before the
+ * joins, though it gives the planner the right numbers (the second list
+ * 9.0 to 9.3 s, the ANALYZE 50 to 60 ms of it, the same test): it waits for
+ * a lock that a VACUUM or another session's ANALYZE holds (that session's
+ * until it commits), and past the lock timeout the list fails; with
+ * SKIP_LOCKED, or for a role that may not analyse the tables, it is skipped
+ * with a warning, and the joins are planned as misled as before.  The
+ * setting depends on nothing.  The tables are analysed once the list is
+ * committed instead (analyse_run_tables()), for what reads the run then.
+ */
+static gboolean
+no_nested_loops(
+	List      *l,
+	gboolean   off,
+	GError   **error
+){
+	return axis_db_conn_exec(l->conn, off ? "SET LOCAL enable_nestloop = off" : "RESET enable_nestloop", 0, NULL, NULL,
+		error);
+}
+
+/*
+ * Once a list is committed, its entries and units are analysed, so that
+ * what reads the run from then on (its pages, its steps) is planned knowing
+ * its rows.  Autovacuum analyses a table once a tenth of it has changed:
+ * with the entries of many runs in the table, only several runs later, and
+ * until then every statement about the new run takes it for a row or two
+ * (the page of a second run of 50,000 files: 270 ms, against 130 ms
+ * analysed).  ANALYZE reads a sample of 30,000 rows whatever the table's
+ * size: 0.2 s of a list with 100,000 entries, 0.35 s with 3,000,000, on four
+ * cores with the tables in memory (on a disk, up to 30,000 pages read).
+ *
+ * After the commit, in a transaction of its own: the lock it takes (SHARE
+ * UPDATE EXCLUSIVE, which no read or write of the tables waits for) is held
+ * for the ANALYZE alone, and the list stands whatever becomes of it.
+ * SKIP_LOCKED: a table that a VACUUM or another ANALYZE holds is skipped
+ * rather than waited for, and keeps the statistics it has, as does one this
+ * role may not analyse (PostgreSQL warns, and the warning is logged).
+ */
+static void
+analyse_run_tables(List *l)
+{
+	g_autoptr(GError) local = NULL;
+
+	if (!axis_db_conn_exec(l->conn, "ANALYZE (SKIP_LOCKED) conversion_run_entry, conversion_run_unit", 0, NULL, NULL,
+	        &local))
+		g_message("conversion runs: run %" G_GINT64_FORMAT ": its entries and units could not be analysed: %s",
+			l->run_id, local->message);
+}
+
 /* The units, ranked; every entry's unit and place in the run's order. */
 static gboolean
 make_units(
@@ -771,13 +843,14 @@ make_units(
 	const gchar *params[1];
 
 	params[0] = run;
-	if (!rank_units(l, FALSE, error))
-		return FALSE;
-	return axis_db_conn_exec(l->conn, "UPDATE conversion_run_entry e SET unit_position = o.unit, position = o.n"
+	return no_nested_loops(l, TRUE, error) &&
+		rank_units(l, FALSE, error) &&
+		axis_db_conn_exec(l->conn, "UPDATE conversion_run_entry e SET unit_position = o.unit, position = o.n"
 		" FROM (SELECT e2.id, u.position AS unit, row_number() OVER (ORDER BY u.position, e2.season_number NULLS LAST,"
 		"  e2.episode_number NULLS LAST, e2.rel_path, e2.id) AS n FROM conversion_run_entry e2"
 		"  JOIN conversion_run_unit u ON u.run_id = e2.run_id AND u.unit_key = e2.unit_key"
-		"  WHERE e2.run_id = $1::bigint) o WHERE e.id = o.id", 1, params, NULL, error);
+		"  WHERE e2.run_id = $1::bigint) o WHERE e.run_id = $1::bigint AND e.id = o.id", 1, params, NULL, error) &&
+		no_nested_loops(l, FALSE, error);
 }
 
 static gboolean
@@ -842,7 +915,9 @@ add_units(
 	const gchar *params[1];
 
 	params[0] = run;
-	if (!axis_db_conn_exec(l->conn, "UPDATE conversion_run_unit u SET files = u.files + n.files,"
+	/* The same joins as make_units(), over the same unknown rows. */
+	if (!no_nested_loops(l, TRUE, error) ||
+	    !axis_db_conn_exec(l->conn, "UPDATE conversion_run_unit u SET files = u.files + n.files,"
 	        " bytes = u.bytes + n.bytes, mid = u.mid + n.mid"
 	        " FROM (SELECT e.unit_key, count(*) AS files, sum(e.size) AS bytes, sum(e.mid) AS mid"
 	        "  FROM conversion_run_entry e WHERE e.run_id = $1::bigint AND e.position = 0 GROUP BY e.unit_key) n"
@@ -870,7 +945,9 @@ add_units(
 		"  + row_number() OVER (ORDER BY u.position, e2.season_number NULLS LAST, e2.episode_number NULLS LAST,"
 		"   e2.rel_path, e2.id) AS n"
 		"  FROM conversion_run_entry e2 JOIN conversion_run_unit u ON u.run_id = e2.run_id AND u.unit_key = e2.unit_key"
-		"  WHERE e2.run_id = $1::bigint AND e2.position = 0) o WHERE e.id = o.id", 1, params, NULL, error);
+		"  WHERE e2.run_id = $1::bigint AND e2.position = 0) o WHERE e.run_id = $1::bigint AND e.id = o.id", 1, params,
+		NULL, error) &&
+		no_nested_loops(l, FALSE, error);
 }
 
 /* The reasons' counts, from the files left out as they are now. */
@@ -1116,6 +1193,7 @@ axis_conversion_runs_build_list(
 			goto rollback_quietly;
 		if (!axis_db_conn_commit(l.conn, error))
 			goto rollback;
+		analyse_run_tables(&l);
 		g_message("conversion runs: run %" G_GINT64_FORMAT ": %" G_GINT64_FORMAT " of the %" G_GINT64_FORMAT " files "
 			"left out as kept were added to its list (chosen by %s); the run is %s", run_id, l.listed, l.scope_files,
 			chosen_by != NULL ? chosen_by : "?", target);
@@ -1156,6 +1234,7 @@ axis_conversion_runs_build_list(
 		goto rollback_quietly;
 	if (!axis_db_conn_commit(l.conn, error))
 		goto rollback;
+	analyse_run_tables(&l);
 	g_message("conversion runs: run %" G_GINT64_FORMAT " listed: %" G_GINT64_FORMAT " of %" G_GINT64_FORMAT
 		" files, %" G_GINT64_FORMAT " of their estimates corrected from results, in the order \"%s\"", run_id, l.listed,
 		l.scope_files, l.corrected, axis_conversion_run_order_to_string(l.order));

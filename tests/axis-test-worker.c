@@ -164,25 +164,6 @@ axis_test_daemon_add_worker(
 	return token;
 }
 
-typedef struct
-{
-	GMainLoop *loop;
-	GBytes    *bytes;
-	GError    *error;
-} Pending;
-
-static void
-on_sent(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      data
-){
-	Pending *pending = data;
-
-	pending->bytes = soup_session_send_and_read_finish(SOUP_SESSION(source), result, &pending->error);
-	g_main_loop_quit(pending->loop);
-}
-
 AxisTestReply
 axis_test_daemon_post(
 	AxisTestDaemon     *self,
@@ -198,7 +179,8 @@ axis_test_daemon_post(
 	g_autofree gchar *url = g_strdup_printf("%s%s", self->url, path);
 	SoupMessageHeaders *headers;
 	AxisTestReply reply;
-	Pending pending;
+	g_autoptr(GError) error = NULL;
+	GBytes *bytes;
 	gconstpointer data;
 	gsize size = 0;
 	guint i;
@@ -218,20 +200,16 @@ axis_test_daemon_post(
 		soup_message_set_request_body_from_bytes(reply.message,
 			content_type != NULL ? content_type : "application/json", payload);
 	}
-	memset(&pending, 0, sizeof(pending));
-	pending.loop = g_main_loop_new(NULL, FALSE);
-	soup_session_send_and_read_async(self->session, reply.message, G_PRIORITY_DEFAULT, NULL, on_sent, &pending);
-	g_main_loop_run(pending.loop);
-	g_main_loop_unref(pending.loop);
-	g_assert_no_error(pending.error);
-	data = g_bytes_get_data(pending.bytes, &size);
+	bytes = axis_test_web_send(self->session, reply.message, &error);
+	g_assert_no_error(error);
+	data = g_bytes_get_data(bytes, &size);
 	reply.status = soup_message_get_status(reply.message);
 	reply.body = g_malloc(size + 1);
 	if (size > 0)
 		memcpy(reply.body, data, size);
 	reply.body[size] = '\0';
 	reply.length = size;
-	g_bytes_unref(pending.bytes);
+	g_bytes_unref(bytes);
 	return reply;
 }
 

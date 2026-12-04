@@ -34,6 +34,7 @@ typedef struct
 	GMainLoop *loop;
 	GBytes    *bytes;
 	GError    *error;
+	gboolean   timed_out;
 } Pending;
 
 static void
@@ -46,6 +47,63 @@ on_done(
 
 	pending->bytes = soup_session_send_and_read_finish(SOUP_SESSION(source), result, &pending->error);
 	g_main_loop_quit(pending->loop);
+}
+
+static gboolean
+on_deadline(gpointer user_data)
+{
+	Pending *pending = user_data;
+
+	pending->timed_out = TRUE;
+	g_main_loop_quit(pending->loop);
+	return G_SOURCE_REMOVE;
+}
+
+GBytes *
+axis_test_web_send(
+	SoupSession  *session,
+	SoupMessage  *message,
+	GError      **error
+){
+	guint timeout = soup_session_get_timeout(session);
+	/* Twice the session's I/O timeout (300 s when it has none), so that
+	 * libsoup's own error, when it has one, comes first. */
+	guint deadline = 2 * (timeout > 0 ? timeout : 300);
+	guint deadline_id;
+	Pending pending;
+
+	/*
+	 * No idle timeout of the client's own: the server's ends a kept-alive
+	 * connection (server.idle_timeout).  libsoup's (3.6 and 3.8) hangs a
+	 * request when the test kept the main loop from running for longer than
+	 * it (a synchronous call that takes a minute): the request takes the
+	 * idle connection, and the idle timer, overdue, fires in the same pass of
+	 * the loop and closes the connection under it.  The request then waits
+	 * for ever, with no socket left for the session's timeout to watch.
+	 * Only connections made from now on are affected, which for a new
+	 * session is all of them.
+	 */
+	soup_session_set_idle_timeout(session, 0);
+
+	/* And a deadline of its own for the whole request, in case it waits
+	 * where the session's timeout does not reach: the test fails, naming
+	 * the request, instead of standing still until the job is cancelled. */
+	memset(&pending, 0, sizeof(pending));
+	pending.loop = g_main_loop_new(NULL, FALSE);
+	deadline_id = g_timeout_add_seconds(deadline, on_deadline, &pending);
+	soup_session_send_and_read_async(session, message, G_PRIORITY_DEFAULT, NULL, on_done, &pending);
+	g_main_loop_run(pending.loop);
+	g_main_loop_unref(pending.loop);
+	if (pending.timed_out) {
+		g_autofree gchar *uri = g_uri_to_string_partial(soup_message_get_uri(message), G_URI_HIDE_PASSWORD);
+
+		g_error("%s %s: no answer within %u s (twice the session's timeout); the request is stuck",
+			soup_message_get_method(message), uri, deadline);
+	}
+	g_source_remove(deadline_id);
+	if (pending.error != NULL)
+		g_propagate_error(error, pending.error);
+	return pending.bytes;
 }
 
 /*
@@ -101,8 +159,8 @@ axis_test_web_request(
 	GUri *uri = g_uri_parse(url, G_URI_FLAGS_ENCODED | G_URI_FLAGS_PARSE_RELAXED, &error);
 	SoupMessage *message;
 	SoupMessageHeaders *headers;
-	Pending pending;
 	AxisTestReply reply;
+	GBytes *bytes;
 	gsize size;
 	gconstpointer data;
 	guint i;
@@ -123,16 +181,11 @@ axis_test_web_request(
 		soup_message_set_request_body_from_bytes(message, "application/x-www-form-urlencoded", body);
 	}
 
-	memset(&pending, 0, sizeof(pending));
-	pending.loop = g_main_loop_new(NULL, FALSE);
-	soup_session_send_and_read_async(session, message, G_PRIORITY_DEFAULT, NULL, on_done, &pending);
-	g_main_loop_run(pending.loop);
-	g_main_loop_unref(pending.loop);
+	bytes = axis_test_web_send(session, message, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(bytes);
 
-	g_assert_no_error(pending.error);
-	g_assert_nonnull(pending.bytes);
-
-	data = g_bytes_get_data(pending.bytes, &size);
+	data = g_bytes_get_data(bytes, &size);
 	reply.message = message;
 	reply.status = soup_message_get_status(message);
 	/* Every byte, a binary body included (g_strndup() would stop at a
@@ -142,7 +195,7 @@ axis_test_web_request(
 		memcpy(reply.body, data, size);
 	reply.body[size] = '\0';
 	reply.length = size;
-	g_bytes_unref(pending.bytes);
+	g_bytes_unref(bytes);
 
 	if (reply.status == 200 && g_str_has_prefix(reply.body, "<!DOCTYPE html>"))
 		check_page_intro(path, reply.body);
