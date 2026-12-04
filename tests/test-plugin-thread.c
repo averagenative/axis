@@ -77,20 +77,22 @@ static void body_steal(gpointer d) { signal(SIGSEGV, SIG_DFL); }
  * thread's own, and nothing of an earlier call beneath it. */
 static GMainContext *first_context;
 
+static gint context_found;
+
 static void
 body_context(gpointer d)
 {
 	GMainContext *now = g_main_context_get_thread_default();
 
 	last_thread = g_thread_self();
-	((Data *)d)->value = now != NULL && now != g_main_context_default() ? 1 : 0;
+	context_found = now != NULL && now != g_main_context_default() ? 1 : 0;
 	if (first_context == NULL) {
 		first_context = now;
 		return;
 	}
-	((Data *)d)->value += now == first_context ? 10 : 0;
+	context_found += now == first_context ? 10 : 0;
 	g_main_context_pop_thread_default(now);
-	((Data *)d)->value += g_main_context_get_thread_default() == NULL ? 100 : 0;
+	context_found += g_main_context_get_thread_default() == NULL ? 100 : 0;
 	g_main_context_push_thread_default(now);
 }
 
@@ -138,6 +140,24 @@ call(AxisFaultGuardFunc func, guint ms, gint *value)
 		*value = keep != NULL ? ((Data *)keep)->value : -1;
 	g_assert_cmpint(keep != NULL, ==, status == AXIS_PLUGIN_CALL_OK || status == AXIS_PLUGIN_CALL_HANDLERS);
 	g_free(keep);
+	return status;
+}
+
+/* As call(), and back once the call's thread is idle again, so that the next
+ * call is given it.  A call's end is told before its thread is idle again:
+ * the next call may otherwise be given another.  Its data is freed by the
+ * last of the two that hold the call, and the thread lets go of it only once
+ * it is idle.  Only in a process of its own is the next call given that
+ * thread for certain: elsewhere another may be made idle after it. */
+static AxisPluginCallStatus
+call_until_idle(AxisFaultGuardFunc func)
+{
+	gint before = g_atomic_int_get(&freed);
+	AxisPluginCallStatus status;
+
+	status = axis_plugin_thread_call("example", func, data_new(), data_free, code, code_length, 10000, NULL, NULL);
+	while (g_atomic_int_get(&freed) == before)
+		g_usleep(1000);
 	return status;
 }
 
@@ -192,20 +212,24 @@ test_handlers(void)
 
 /* Each call runs with the thread's own context as its default, pushed for
  * the call and taken off after it: the second call on the thread finds the
- * same one, and only one. */
+ * same one, and only one.  (In a process of its own: see call_until_idle().) */
 static void
 test_own_context(void)
 {
 	GThread *first;
-	gint value = 0;
 
+	if (!g_test_subprocess()) {
+		g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC, G_TEST_SUBPROCESS_DEFAULT);
+		g_test_trap_assert_passed();
+		return;
+	}
 	first_context = NULL;
-	g_assert_cmpint(call(body_context, 2000, &value), ==, AXIS_PLUGIN_CALL_OK);
-	g_assert_cmpint(value, ==, 1);
+	g_assert_cmpint(call_until_idle(body_context), ==, AXIS_PLUGIN_CALL_OK);
+	g_assert_cmpint(context_found, ==, 1);
 	first = last_thread;
-	g_assert_cmpint(call(body_context, 2000, &value), ==, AXIS_PLUGIN_CALL_OK);
+	g_assert_cmpint(call_until_idle(body_context), ==, AXIS_PLUGIN_CALL_OK);
 	g_assert_true(last_thread == first);
-	g_assert_cmpint(value, ==, 111);
+	g_assert_cmpint(context_found, ==, 111);
 	g_assert_true(g_main_context_get_thread_default() == NULL);
 }
 
@@ -403,11 +427,17 @@ body_block(gpointer d)
 }
 
 /* One plugin blocks the signals and returns; the next one's fault, on the
- * same thread, is still caught. */
+ * same thread, is still caught.  (In a process of its own: see
+ * call_until_idle().  Were the mask not put back, the fault would end it.) */
 static void
 test_mask(void)
 {
-	g_assert_cmpint(call(body_block, 10000, NULL), ==, AXIS_PLUGIN_CALL_HANDLERS);
+	if (!g_test_subprocess()) {
+		g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC, G_TEST_SUBPROCESS_DEFAULT);
+		g_test_trap_assert_passed();
+		return;
+	}
+	g_assert_cmpint(call_until_idle(body_block), ==, AXIS_PLUGIN_CALL_HANDLERS);
 	g_assert_cmpint(call(body_fault, 10000, NULL), ==, AXIS_PLUGIN_CALL_FAULT);
 	g_assert_true(last_thread == faulted_thread);
 }
