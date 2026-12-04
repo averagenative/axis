@@ -137,15 +137,18 @@ Tests, `tests/test-plugin-builtins.c` with its local server:
 
 Build:
 
-- [ ] 5.1 First, read the Matrix client-server specification for each point of `design.md`, "Matrix": the call and its method, the body, `m.mentions`, the transaction id, the answers, the forms of a room id (room version 12 among them), the address. Correct `design.md` and the `plugins` delta where they are wrong, and write what was read and where.
-- [ ] 5.2 `plugins/webhook.c`: `Matrix` among the services; the address and the room id percent-encoded into the call; the token after `Bearer ` in `Authorization`; the body; the transaction id; `activate()` checks the room id and that a token is set.
+- [x] 5.1 First, read the Matrix client-server specification for each point of `design.md`, "Matrix": the call and its method, the body, `m.mentions`, the transaction id, the answers, the forms of a room id (room version 12 among them), the address. Correct `design.md` and the `plugins` delta where they are wrong, and write what was read and where.
+  Note: read on 2026-12-04, v1.19 of the specification; what was read, with the section of each point, is in `design.md`, "Matrix", and what it changed is in "As built (slice 5)". The `plugins` delta needed no change. Not read: what a homeserver does with a message sent in the clear to an encrypted room (the specification does not say).
+- [x] 5.2 `plugins/webhook.c`: `Matrix` among the services; the address and the room id percent-encoded into the call; the token after `Bearer ` in `Authorization`; the body; the transaction id; `activate()` checks the room id and that a token is set.
+  Note: also the settings' choices and descriptions and the plugin's description name Matrix, in `plugins/webhook.c` and `src/plugin/axis-plugin-catalogue.c`. The address has its trailing `/` removed. The room id is also checked for a length of 2 to 255 bytes and for no control character. The test `PUT` has a transaction id with the time in microseconds, not seconds: see "As built (slice 5)".
 
 Tests, `tests/test-plugin-builtins.c`:
 
-- [ ] 5.20 `/plugin-builtins/webhook/matrix/request`: The request.
-- [ ] 5.21 `/plugin-builtins/webhook/matrix/again`: Tried again.
-- [ ] 5.22 `/plugin-builtins/webhook/matrix/room`: A room that is not a room id.
-- [ ] 5.23 `/plugin-builtins/webhook/matrix/mentions`: a title with `@room` in it is in the body as it is, and `m.mentions` is empty.
+- [x] 5.20 `/plugin-builtins/webhook/matrix/request`: The request.
+- [x] 5.21 `/plugin-builtins/webhook/matrix/again`: Tried again.
+- [x] 5.22 `/plugin-builtins/webhook/matrix/room`: A room that is not a room id.
+- [x] 5.23 `/plugin-builtins/webhook/matrix/mentions`: a title with `@room` in it is in the body as it is, and `m.mentions` is empty.
+  Note: the first three tests also hold what the rules ask: `request` has the token, the room and the destination's `header` setting out of every reason, answer and log line when nobody answers, `again` also a 403 (given up) and a 429 (tried again) and two tests with two ids, and `room` the room id of version 12 and a token that is not set. Seen to fail with the room not percent-encoded, with a transaction id that changes at each attempt, with no check of the room, and with no `m.mentions`.
 
 ## 6. The page "Notices" (hard)
 

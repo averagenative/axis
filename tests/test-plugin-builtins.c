@@ -1235,6 +1235,8 @@ typedef struct
 	gchar        *body;
 	gchar        *auth;
 	gchar        *type;
+	gchar        *method;
+	gchar        *path; /* as it came, percent-encoding and all */
 	guint         requests;
 	gint          answered; /* requests whose handler returned */
 } Server;
@@ -1254,6 +1256,10 @@ on_request(SoupServer *server, SoupServerMessage *message, const char *path, GHa
 	s->auth = g_strdup(soup_message_headers_get_one(headers, "Authorization"));
 	g_free(s->type);
 	s->type = g_strdup(soup_message_headers_get_content_type(headers, NULL));
+	g_free(s->method);
+	s->method = g_strdup(soup_server_message_get_method(message));
+	g_free(s->path);
+	s->path = g_strdup(g_uri_get_path(soup_server_message_get_uri(message)));
 	s->requests++;
 	g_mutex_unlock(&s->lock);
 	if (s->delay_ms > 0)
@@ -1319,6 +1325,8 @@ server_free(Server *s)
 	g_free(s->body);
 	g_free(s->auth);
 	g_free(s->type);
+	g_free(s->method);
+	g_free(s->path);
 	g_free(s);
 }
 
@@ -2598,6 +2606,262 @@ test_example_crash(Fixture *fx, gconstpointer data)
 		AXIS_PLUGIN_FAULTED);
 }
 
+/* ── Matrix ─────────────────────────────────────────────────────── */
+
+#define MATRIX_ROOM  "!lantern:example.com"
+#define MATRIX_TOKEN "syt_hunter5_made_up"
+
+static void
+assert_state(Fixture *fx, const gchar *want)
+{
+	g_autofree gchar *state = last_state(fx);
+
+	g_assert_cmpstr(state, ==, want);
+}
+
+static gchar *
+last_path(Server *s)
+{
+	gchar *path;
+
+	g_mutex_lock(&s->lock);
+	path = g_strdup(s->path);
+	g_mutex_unlock(&s->lock);
+	return path;
+}
+
+/* Destination @n is a Matrix one on @s, with a trailing slash after its
+ * address, and sends @chosen. */
+static void
+matrix_destination(Fixture *fx, guint n, Server *s, const gchar *chosen)
+{
+	g_autofree gchar *url = g_strdup_printf("http://127.0.0.1:%u/", s->port);
+
+	set_of(fx, n, "url", url);
+	set_of(fx, n, "kind", "Matrix");
+	set_of(fx, n, "room", MATRIX_ROOM);
+	set_of(fx, n, "token", MATRIX_TOKEN);
+	set_of(fx, n, "events", chosen);
+}
+
+/* The request: the call, its method, the room id percent-encoded, the token
+ * after Bearer, and the body; then the secrets in no reason, answer or log
+ * line, also when nobody answers. */
+static void
+test_webhook_matrix_request(Fixture *fx, gconstpointer data)
+{
+	Server *s = server_new();
+	g_autofree gchar *id = NULL;
+	g_autofree gchar *want = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *auth = NULL;
+	g_autofree gchar *all = NULL;
+	g_autoptr(JsonNode) node = NULL;
+	JsonObject *object;
+
+	webhook_ready(fx);
+	matrix_destination(fx, 2, s, "download.finished");
+	s->status = 200;
+	emit(fx, "download.finished", "download:1", "{\"title\": \"The Lantern Keepers\", \"year\": 2031}");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(s), ==, 1);
+	id = one(fx, "SELECT max(id) FROM plugin_event");
+	/* The server's own path is the decoded one: a room id that is put in
+	 * whole, as a segment, is what reads back. */
+	want = g_strdup_printf("/_matrix/client/v3/rooms/!lantern:example.com/send/m.room.message/axis-%s-2", id);
+	path = last_path(s);
+	g_assert_cmpstr(path, ==, want);
+	g_mutex_lock(&s->lock);
+	g_assert_cmpstr(s->method, ==, "PUT");
+	g_assert_cmpstr(s->type, ==, "application/json");
+	auth = g_strdup(s->auth);
+	g_mutex_unlock(&s->lock);
+	g_assert_cmpstr(auth, ==, "Bearer " MATRIX_TOKEN);
+	body = body_of(s);
+	node = json_from_string(body, NULL);
+	g_assert_nonnull(node);
+	object = json_node_get_object(node);
+	g_assert_cmpstr(json_object_get_string_member(object, "msgtype"), ==, "m.text");
+	g_assert_cmpstr(json_object_get_string_member(object, "body"), ==, "Download finished: The Lantern Keepers (2031)");
+	g_assert_true(json_object_has_member(object, "m.mentions"));
+	g_assert_cmpuint(json_object_get_size(json_object_get_object_member(object, "m.mentions")), ==, 0);
+	g_assert_cmpuint(json_object_get_size(object), ==, 3);
+	assert_state(fx, "done");
+	/* A room id with what would end or split a path in it is one segment still:
+	 * encoded, not cut at the ?, the # or a %. */
+	set_of(fx, 2, "room", "!a?b#c%41d:example.com");
+	emit(fx, "download.finished", "download:4", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	g_free(path);
+	path = last_path(s);
+	assert_has(path, "/rooms/!a?b#c%41d:example.com/send/m.room.message/axis-");
+	set_of(fx, 2, "room", MATRIX_ROOM);
+	/* A Matrix destination ignores the header setting. */
+	set_of(fx, 2, "header", "X-Other");
+	emit(fx, "download.finished", "download:2", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	g_free(auth);
+	g_mutex_lock(&s->lock);
+	auth = g_strdup(s->auth);
+	g_mutex_unlock(&s->lock);
+	g_assert_cmpstr(auth, ==, "Bearer " MATRIX_TOKEN);
+	/* Nobody there: the error says neither the token nor the room. */
+	server_free(s);
+	emit(fx, "download.finished", "download:3", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	all = one(fx, "SELECT string_agg(result_text, ' ') FROM plugin_delivery");
+	g_assert_cmpuint(strlen(all), >, 0);
+	g_assert_null(strstr(all, "hunter5"));
+	g_assert_null(strstr(all, "lantern"));
+	g_assert_null(strstr(all, "_matrix"));
+	g_free(all);
+	all = one(fx, "SELECT string_agg(value, ' ') FROM plugin_data WHERE plugin_id = 'webhook' AND key LIKE 'answer:%'");
+	g_assert_cmpuint(strlen(all), >, 0);
+	g_assert_null(strstr(all, "hunter5"));
+	g_assert_null(strstr(all, "lantern"));
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "*hunter5*"), ==, 0);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "*lantern*"), ==, 0);
+}
+
+/* Tried again: a homeserver that did not answer is sent the same transaction
+ * id, so one that kept the first sends nothing more.  A test is its own. */
+static void
+test_webhook_matrix_again(Fixture *fx, gconstpointer data)
+{
+	Server *s = server_new();
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *test_a = NULL;
+	g_autofree gchar *test_b = NULL;
+	g_autofree gchar *text = NULL;
+
+	webhook_ready(fx);
+	matrix_destination(fx, 1, s, "download.failed");
+	s->status = 503;
+	emit(fx, "download.failed", "download:1", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(s), ==, 1);
+	assert_state(fx, "waiting");
+	first = last_path(s);
+	s->status = 200;
+	due_now(fx);
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(s), ==, 2);
+	second = last_path(s);
+	g_assert_cmpstr(first, ==, second);
+	assert_state(fx, "done");
+	/* 403: the account is not in the room, and it is not tried again. */
+	s->status = 403;
+	emit(fx, "download.failed", "download:2", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(s), ==, 3);
+	assert_state(fx, "done");
+	/* 429: tried again on Axis's own back-off. */
+	s->status = 429;
+	emit(fx, "download.failed", "download:3", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	assert_state(fx, "waiting");
+	/* Two tests have two transaction ids, so a second is not taken for the
+	 * first's repeat. */
+	s->status = 200;
+	g_assert_true(axis_plugin_manager_test(fx->manager, "webhook", "download.failed", &text, NULL));
+	test_a = last_path(s);
+	g_usleep(5000);
+	g_free(text);
+	g_assert_true(axis_plugin_manager_test(fx->manager, "webhook", "download.failed", &text, NULL));
+	test_b = last_path(s);
+	assert_has(test_a, "/send/m.room.message/axis-test-");
+	g_assert_cmpstr(test_a, !=, test_b);
+	server_free(s);
+}
+
+/* A room that is not a room id keeps the plugin from starting, and the reason
+ * names the destination; and so does a token that is not set. */
+static void
+test_webhook_matrix_room(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const bad[] = { "#lantern:example.com", "lantern:example.com", "", "!", "!lan tern:example.com",
+		"!lan/tern:example.com" };
+	Server *s = server_new();
+	g_autofree gchar *text = NULL;
+	guint i;
+
+	webhook_ready(fx);
+	matrix_destination(fx, 2, s, "download.failed");
+	set_of(fx, 2, "name", "Team room");
+	g_assert_cmpint(axis_test_plugins_state(fx, "webhook"), ==, AXIS_PLUGIN_ACTIVE);
+	for (i = 0; i < G_N_ELEMENTS(bad); i++) {
+		set_of(fx, 2, "room", bad[i]);
+		g_assert_cmpint(axis_test_plugins_state(fx, "webhook"), ==, AXIS_PLUGIN_NOT_STARTED);
+		g_free(text);
+		text = axis_test_plugins_text(fx, "webhook");
+		assert_has(text, "Team room: The room");
+		g_assert_null(strstr(text, "hunter5"));
+	}
+	set_of(fx, 2, "room", "#lantern:example.com");
+	g_free(text);
+	text = axis_test_plugins_text(fx, "webhook");
+	assert_has(text, "begins with !");
+	assert_has(text, "alias");
+	/* Room version 12 has no server part. */
+	set_of(fx, 2, "room", "!7Qk-vW_9aB2cXyZ0pLmN4rT5uV6wE8sD1fG3hJ");
+	g_assert_cmpint(axis_test_plugins_state(fx, "webhook"), ==, AXIS_PLUGIN_ACTIVE);
+	set_of(fx, 2, "room", MATRIX_ROOM);
+	g_assert_cmpint(axis_test_plugins_state(fx, "webhook"), ==, AXIS_PLUGIN_ACTIVE);
+	g_assert_true(axis_plugin_manager_clear_secret(fx->manager, "webhook", "token_2", NULL));
+	g_assert_cmpint(axis_test_plugins_state(fx, "webhook"), ==, AXIS_PLUGIN_NOT_STARTED);
+	g_free(text);
+	text = axis_test_plugins_text(fx, "webhook");
+	assert_has(text, "Team room: A Matrix destination needs an access token.");
+	/* A destination that is not in use is not checked. */
+	g_assert_true(axis_plugin_manager_clear_secret(fx->manager, "webhook", "url_2", NULL));
+	g_assert_cmpint(axis_test_plugins_state(fx, "webhook"), ==, AXIS_PLUGIN_ACTIVE);
+	g_assert_cmpuint(requests_of(s), ==, 0);
+	server_free(s);
+}
+
+/* What a title says reaches the room as it is, as plain text: "@room" calls
+ * nobody, and no markup is added or removed. */
+static void
+test_webhook_matrix_mentions(Fixture *fx, gconstpointer data)
+{
+	Server *s = server_new();
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *raised = g_strdup_printf(NOTICE, "not-working", "");
+	g_autoptr(JsonNode) node = NULL;
+	JsonObject *object;
+
+	webhook_ready(fx);
+	matrix_destination(fx, 1, s, "download.finished\nattention.raised");
+	axis_test_plugins_set(fx, "webhook", "axis_address", "https://axis.example.com");
+	s->status = 200;
+	emit(fx, "download.finished", "download:1",
+		"{\"title\": \"@room @alice:example.com *bold* [a](https://example.com) <b>x</b> \\\"q\\\"\", \"year\": 2031}");
+	(void)axis_test_plugins_deliver(fx);
+	body = body_of(s);
+	node = json_from_string(body, NULL);
+	g_assert_nonnull(node);
+	object = json_node_get_object(node);
+	g_assert_cmpstr(json_object_get_string_member(object, "body"), ==,
+		"Download finished: @room @alice:example.com *bold* [a](https://example.com) <b>x</b> \"q\" (2031)");
+	g_assert_cmpuint(json_object_get_size(json_object_get_object_member(object, "m.mentions")), ==, 0);
+	g_assert_false(json_object_has_member(object, "formatted_body"));
+	g_assert_false(json_object_has_member(object, "format"));
+	/* A notice: the level, the sentence and the link, plain. */
+	emit(fx, "attention.raised", "attention:volume.offline/3", raised);
+	(void)axis_test_plugins_deliver(fx);
+	g_free(body);
+	body = body_of(s);
+	g_clear_pointer(&node, json_node_unref);
+	node = json_from_string(body, NULL);
+	object = json_node_get_object(node);
+	g_assert_cmpstr(json_object_get_string_member(object, "body"), ==,
+		"Not working: The disk Attic_2 has been offline for 10 minutes. https://axis.example.com/storage/volumes/3");
+	g_assert_cmpuint(json_object_get_size(json_object_get_object_member(object, "m.mentions")), ==, 0);
+	server_free(s);
+}
+
 int
 main(
 	int    argc,
@@ -2674,6 +2938,10 @@ main(
 	ADD("webhook/given-up-then-again", test_webhook_given_up_then_again);
 	ADD("webhook/address-for-links", test_webhook_address_for_links);
 	ADD("webhook/reason-shares-room", test_webhook_reason_shares_room);
+	ADD("webhook/matrix/request", test_webhook_matrix_request);
+	ADD("webhook/matrix/again", test_webhook_matrix_again);
+	ADD("webhook/matrix/room", test_webhook_matrix_room);
+	ADD("webhook/matrix/mentions", test_webhook_matrix_mentions);
 	ADD("rules/all", test_rules);
 	ADD("rules/prefer", test_rules_prefer);
 	ADD("rules/bad-pattern", test_rules_bad_pattern);
