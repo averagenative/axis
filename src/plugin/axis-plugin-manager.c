@@ -2154,6 +2154,13 @@ axis_plugin_manager_get_dir_problem(AxisPluginManager *self)
 	return g_steal_pointer(&problem);
 }
 
+gchar *
+axis_plugin_manager_get_safe_text(AxisPluginManager *self)
+{
+	/* (Both are set when it is made, and never changed.) */
+	return self->safe ? g_strdup(SAFE_TEXT(self)) : NULL;
+}
+
 /* (change) What is in one folder. */
 static void
 look_into(

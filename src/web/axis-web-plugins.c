@@ -17,6 +17,7 @@
 #include "web/axis-web-attention.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-notice.h"
+#include "web/axis-web-notify.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-settings-private.h"
 #include "web/axis-web-table.h"
@@ -37,6 +38,7 @@ struct _AxisWebPlugins
 {
 	AxisPluginManager *manager;
 	AxisDbPool        *pool;
+	AxisWebNotify     *notify;  /* the page Notices */
 	guint              pending;
 	guint              public_pending;
 	guint              tests_pending;
@@ -212,8 +214,8 @@ cell(const gchar *text)
 	return HTMX_NODE(htmx_td_new_with_text(text != NULL ? text : ""));
 }
 
-static const gchar *
-state_words(AxisPluginState state)
+const gchar *
+axis_web_plugins_state_words(AxisPluginState state)
 {
 	switch (state) {
 	case AXIS_PLUGIN_ACTIVE:      return "On";
@@ -237,7 +239,7 @@ state_badge(const AxisPluginView *view)
 		htmx_element_add_class(HTMX_ELEMENT(badge), "badge-running");
 	else if (view->state != AXIS_PLUGIN_OFF)
 		htmx_element_add_class(HTMX_ELEMENT(badge), "badge-failed");
-	htmx_node_set_text_content(HTMX_NODE(badge), state_words(view->state));
+	htmx_node_set_text_content(HTMX_NODE(badge), axis_web_plugins_state_words(view->state));
 	return HTMX_NODE(badge);
 }
 
@@ -1303,6 +1305,7 @@ register_routes(
 	for (i = 0; i < G_N_ELEMENTS(routes); i++)
 		axis_web_route_full(web, routes[i].method, routes[i].pattern, AXIS_WEB_ROUTE_ADMIN, routes[i].handler, data);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/plugins/:id", AXIS_WEB_ROUTE_DEFAULT, handle_public, data);
+	axis_web_notify_register(self->notify, web);
 	if (self->manager != NULL) {
 		axis_web_add_dashboard_part(web, dashboard_collect, dashboard_render, (GDestroyNotify)g_ptr_array_unref, data);
 		axis_web_add_attention_source(web, "the plugins", attention_source, data);
@@ -1311,6 +1314,7 @@ register_routes(
 
 static const AxisNavEntry nav_entries[] = {
 	{ "Plugins", PAGE, 33, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_GENERAL, 0 },
+	{ "Notices", AXIS_WEB_NOTIFY_PAGE, 40, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_GENERAL, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
 
@@ -1340,7 +1344,22 @@ axis_web_plugins_new(
 
 	self->manager = manager;
 	self->pool = pool;
+	self->notify = axis_web_notify_new(manager, pool);
 	return self;
+}
+
+void
+axis_web_plugins_set_plugins_off(
+	AxisWebPlugins *self,
+	gboolean        off
+){
+	axis_web_notify_set_plugins_off(self->notify, off);
+}
+
+static guint
+in_flight(AxisWebPlugins *self)
+{
+	return self->pending + self->public_pending + self->tests_pending + axis_web_notify_pending(self->notify);
 }
 
 static gboolean
@@ -1357,22 +1376,24 @@ axis_web_plugins_stop(AxisWebPlugins *self)
 	guint source;
 
 	self->stopping = TRUE;
+	axis_web_notify_stopping(self->notify);
 	/* What waits for a script or a compile is let go; a call that hangs is
 	 * not waited for longer than this. */
 	axis_plugin_manager_cancel(self->manager);
 	source = g_timeout_add(STOP_MS, on_stop_timeout, &over);
-	while (!over && self->pending + self->public_pending + self->tests_pending > 0)
+	while (!over && in_flight(self) > 0)
 		g_main_context_iteration(NULL, TRUE);
 	if (!over)
 		g_source_remove(source);
-	return self->pending + self->public_pending + self->tests_pending == 0;
+	return in_flight(self) == 0;
 }
 
 void
 axis_web_plugins_free(AxisWebPlugins *self)
 {
 	/* What is left running may come back to it. */
-	if (self == NULL || self->pending + self->public_pending + self->tests_pending > 0)
+	if (self == NULL || in_flight(self) > 0)
 		return;
+	axis_web_notify_free(self->notify);
 	g_free(self);
 }

@@ -4,7 +4,9 @@
  *
  * Administrators only, but for the page a plugin itself may fill.  No page
  * takes code: a plugin comes as a file (plugin/axis-plugin-trust.h), and here
- * it is looked at, approved, configured and switched off.
+ * it is looked at, approved, configured and switched off.  The module also
+ * registers the page Notices (web/axis-web-notify.h), a front for one of
+ * Axis's own plugins.
  */
 
 #ifndef AXIS_WEB_PLUGINS_H
@@ -27,7 +29,20 @@ axis_web_plugins_new(
 	AxisDbPool        *pool
 );
 
-/* Waits for what is in flight. */
+/* Plugins are off where Axis runs (AXIS_PLUGINS_ENABLED is not true), and
+ * the manager, when there is one, only holds what a plugin that is switched
+ * on has a say in: the page Notices says that they are off. */
+void
+axis_web_plugins_set_plugins_off(
+	AxisWebPlugins *self,
+	gboolean        off
+);
+
+/* A plugin's state in the Plugins page's words: "On", "Faulted", ... */
+const gchar *
+axis_web_plugins_state_words(AxisPluginState state);
+
+/* Waits for what is in flight, the page Notices' too. */
 /* %FALSE when something still runs: what it uses must stay. */
 gboolean
 axis_web_plugins_stop(AxisWebPlugins *self);

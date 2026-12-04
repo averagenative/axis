@@ -279,6 +279,12 @@ axis_plugin_manager_test_to(
 gchar *
 axis_plugin_manager_get_dir_problem(AxisPluginManager *self);
 
+/* Why this start loads no plugin (--no-plugins, plugins off while one that
+ * is switched on has a say in something, a fault guard that cannot be set
+ * up), or %NULL when it loads them; g_free() it. */
+gchar *
+axis_plugin_manager_get_safe_text(AxisPluginManager *self);
+
 /* An event the database does not know of: best effort, from any thread. */
 void
 axis_plugin_note(
