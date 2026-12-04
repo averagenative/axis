@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <glib/gstdio.h>
+#include <libpq-fe.h>
 
 #include "axis-test-sandbox.h"
 #include "axis-test-case.h"
@@ -1249,28 +1250,48 @@ test_old_version(Fixture *fx, gconstpointer data)
 }
 
 /* It was switched on anew between the look at who is asked and its turn: what
- * was asked is not what is there now, and nobody has answered for it. */
+ * was asked is not what is there now, and nobody has answered for it.  The
+ * first one asked is kept in its call by a row of its data that the test
+ * holds on a connection of its own (it writes what it was asked first, and a
+ * wait in the database is allowed for), and the second is started anew while
+ * it waits: a plugin that slept a second left too little of it on a busy
+ * machine. */
 static void
 test_other_epoch(Fixture *fx, gconstpointer data)
 {
+	PGconn *holder;
+	PGresult *result;
 	GThread *thread;
-	gint64 began;
+	guint i;
 
 	start_with(fx, ID);
 	axis_test_plugins_put(fx, SECOND);
 	axis_plugin_manager_rescan(fx->manager);
 	g_assert_cmpint(axis_test_plugins_enable(fx, SECOND), ==, AXIS_PLUGIN_ACTIVE);
-	axis_test_plugins_set(fx, ID, "do", "slow-1");
-	began = g_get_monotonic_time();
+	/* (Asked once, it has the row of what it was asked.) */
+	g_assert_cmpint(purge(), ==, AXIS_PLUGIN_GUARD_PASS);
+	holder = PQconnectdb(axis_test_db_get_url(fx->db));
+	g_assert_cmpint(PQstatus(holder), ==, CONNECTION_OK);
+	result = PQexec(holder, "BEGIN; SELECT 1 FROM plugin_data WHERE plugin_id = '" ID "' AND key = 'asked' FOR UPDATE");
+	g_assert_cmpint(PQresultStatus(result), ==, PGRES_TUPLES_OK);
+	g_assert_cmpint(PQntuples(result), ==, 1);
+	PQclear(result);
 	thread = g_thread_new("purge", purge_thread, NULL);
-	g_usleep(200000);
+	for (i = 0; i < 6000; i++) {
+		g_autofree gchar *waits = axis_test_db_query(fx->db, "SELECT count(*) > 0 FROM pg_stat_activity WHERE"
+			" datname = current_database() AND wait_event_type = 'Lock'");
+
+		if (g_strcmp0(waits, "t") == 0)
+			break;
+		g_usleep(10000);
+	}
+	g_assert_cmpuint(i, <, 6000);
 	/* Takes it off and on again, as any change of its settings does. */
 	axis_test_plugins_set(fx, SECOND, "do", "");
 	g_assert_cmpint(axis_test_plugins_state(fx, SECOND), ==, AXIS_PLUGIN_ACTIVE);
-	/* Or the test shows nothing. */
-	g_assert_cmpint(g_get_monotonic_time() - began, <, 1000000);
+	PQclear(PQexec(holder, "ROLLBACK"));
+	PQfinish(holder);
 	g_assert_cmpint(GPOINTER_TO_INT(g_thread_join(thread)), ==, AXIS_PLUGIN_GUARD_HELD);
-	axis_test_plugins_set(fx, ID, "do", "");
 	g_assert_cmpint(purge(), ==, AXIS_PLUGIN_GUARD_PASS);
 }
 
