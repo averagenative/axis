@@ -102,6 +102,9 @@ G_BEGIN_DECLS
 /* At most this many languages are kept. */
 #define AXIS_RELEASE_MAX_LANGUAGES  8
 
+/* At most this many seasons of a list are kept (@seasons_named). */
+#define AXIS_RELEASE_MAX_LISTED     8
+
 typedef enum
 {
 	AXIS_RELEASE_RESOLUTION_NONE = 0,
@@ -249,8 +252,21 @@ typedef enum
  * @season_first: -1: not found; 0 is specials; a pack of several seasons
  *   runs to @season_last
  * @season_last: equal to @season_first for one season; -1 with it
+ * @season_part: a part or a volume of the one season, written right after a
+ *   mark that names that season and no episode ("S02.Part.1", "S04.Vol.1",
+ *   "S05.P1", "S02 - Vol.02", "Season 2 Part 1"): 1 to 99; 0: none.  Such a
+ *   name is not the whole season: it holds nothing a series can name
+ *   (axis_release_states(): "partial_season")
+ * @seasons_listed: season marks in a row that are not a range ("S01 S02 S04",
+ *   "S01 S05" with no hyphen and no "Complete"): how many seasons they name; 0
+ *   for none.  @season_first is the first of them and @season_last equals it,
+ *   so that no caller can take it for the whole; such a name holds nothing
+ *   (axis_release_states(): "season_list")
+ * @seasons_named: the seasons of the list, in the order named (a range among
+ *   them written out), the first MIN(@seasons_listed,
+ *   %AXIS_RELEASE_MAX_LISTED) of them
  * @episode_count: how many of @episodes are set; 0 with a season found is a
- *   whole season
+ *   whole season (or a part of one, or a list: see above)
  * @episodes: the episodes within the season, in the order stated, ranges
  *   written out
  * @absolute_count: how many of @absolute are set (0: none)
@@ -289,6 +305,9 @@ typedef struct
 
 	gint                   season_first;
 	gint                   season_last;
+	gint                   season_part;
+	guint                  seasons_listed;
+	gint                   seasons_named[AXIS_RELEASE_MAX_LISTED];
 	guint                  episode_count;
 	gint                   episodes[AXIS_RELEASE_MAX_NUMBERS];
 	guint                  absolute_count;
@@ -383,7 +402,10 @@ typedef enum
  * @code: for %AXIS_RELEASE_HOLDS_NOTHING: "absolute_only" (an absolute
  *   number, with a season or not: @absolute is the first, @with_season
  *   whether a season was stated), "cross_season" (episodes numbered across
- *   seasons) or "no_episode" (no season and no episode); %NULL otherwise
+ *   seasons), "partial_season" (a part or a volume of a season: the release's
+ *   @season_part), "season_list" (seasons listed, not a range: the release's
+ *   @seasons_named) or "no_episode" (no season and no episode); %NULL
+ *   otherwise
  * @date: for %AXIS_RELEASE_HOLDS_DATE, "YYYY-MM-DD"
  * @season_first, @season_last: the season of the episodes, or the seasons
  * @episodes: (array length=n_episodes): the episodes within the season, as
@@ -408,7 +430,8 @@ typedef struct
  * @states: (out caller-allocates): what it says it holds
  *
  * What a name says it holds of a series, by its own words alone, in this
- * order: an air date; with no season, "Complete" (every season), an
+ * order: an air date; a part of a season or a list of seasons, which hold
+ * nothing it can name; with no season, "Complete" (every season), an
  * absolute number or nothing; a season with no episode named, an absolute
  * number ("S02 - 05", not matched) or the whole season (or seasons); then
  * episodes, of one season only.  The one reading of a name both a release's
