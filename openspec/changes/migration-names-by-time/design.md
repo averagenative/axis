@@ -128,12 +128,12 @@ The check, `tests/tools/migration-order.py`, run by `make check-migration-order`
 
 **Why check 4.** A conflict resolved the wrong way, with the pull request's line put before `main`'s, gives a list that is sorted and complete, and checks 1 to 3 pass. Only a comparison with `main` sees it. Check 4 also refuses a migration of `main` that a pull request renamed or removed.
 
-- On GitHub, the check job checks out the commit with its parents (`fetch-depth: 2`) and gives the check its first parent (`AXIS_MIGRATION_BASE=HEAD^1`). For a pull request, the commit is the merge of the pull request into `main`, and its first parent is `main` as the merge sees it. For a push to `main`, it is `main` before the push: for a merge or a squash, `main` without the change; for several commits pushed at once, the one before the last. A run started by hand gives no base.
+- On GitHub, the job "check, all but the tests" (`make check-without-tests`, which the required "make check" waits for) checks out the commit with its parents (`fetch-depth: 2`) and gives the check its first parent (`AXIS_MIGRATION_BASE=HEAD^1`). For a pull request, the commit is the merge of the pull request into `main`, and its first parent is `main` as the merge sees it. For a push to `main`, it is `main` before the push: for a merge or a squash, `main` without the change; for several commits pushed at once, the one before the last. A run started by hand gives no base.
 - A base given that git does not have, or that is the checked commit itself, is an error. A comparison with the commit itself cannot fail, and a run that made one would read as if it had checked something.
 - On a developer's machine, with no base given, the check uses the merge base of `HEAD` and `origin/main`, when git and that branch are there. That is the `main` the branch started from or last merged. A branch that has not merged a newer `main` is checked against the older one; its pull request is checked against the newer one on GitHub. On `main` itself the merge base is `HEAD`, and the check says that only migrations not committed can differ.
 - Without git, or without `origin/main`, or with `AXIS_MIGRATION_BASE=none`, check 4 is not made, and the check says so in one line. Checks 1 to 3 still run.
 
-The check needs Python 3, which `make check` already needs, and no build. It runs before the test programs, so a pull request that breaks the rule fails within a second.
+The check needs Python 3, which `make check` already needs, and git, and no build. It is one of the checks `make check` runs before the test programs (`CHECK_FIRST`), so a pull request that breaks the rule fails within a second. It is not one of `make check-documents`: a change of documents alone touches nothing under `data/`, `src/` or `tests/` (`tests/documents-only.sh`), so it cannot change the migrations or their order.
 
 The build itself does not read the list: `make` works on a tree whose list is not finished, and only the gate refuses it. The build keeps its own name rule, now for the two forms, and refuses a version used twice.
 
@@ -154,7 +154,7 @@ When a pull request's merge with `main` has a conflict in `data/migration-order.
 
 ## Open pull requests with a numbered migration
 
-There are two, both of `notices-outside-axis`: `0102_attention_told.sql` and `0103_plugin_data_written_at.sql`. **Decided by the owner:** both are merged before this change and keep their numbers. This change is brought up to date with `main` before it is merged: its list then holds `0102` and `0103` before `20261203162159_migration_names_by_time.sql`, which sorts after them (check 2 says the lines are missing until they are added), and the schema manifest is written again. The ceiling of numbered names is `0103`, so nothing can be numbered after them.
+There are two, both of `notices-outside-axis`: `0102_attention_told.sql` and `0103_plugin_data_written_at.sql`. **Decided by the owner:** both are merged before this change and keep their numbers. They were, and this change was brought up to date with `main` on 2026-12-04: its list holds `0102` and `0103` before `20261203162159_migration_names_by_time.sql`, which sorts after them, and the schema manifest was written again from a database this tree migrated. The ceiling of numbered names is `0103`, so nothing can be numbered after them.
 
 Merged after this change instead, either would be refused: `0102` and `0103` sort before the timed migration, so check 3 refuses the line at the end and check 4 refuses it in name order. Its pull request would rename it with `make new-migration`.
 
@@ -191,7 +191,7 @@ In `tests/test-db-migrate.c`, each against its own database:
 - **A file that holds only the newest name.** Two pull requests conflict there too, but the resolution "keep the larger name" passes a check that compares the file with the newest file, and that is the wrong resolution.
 - **A migrator that moves the record of a renamed migration itself.** It could, when the bytes are the same, from a list of renames in the build. A hand step after a backup, which the refusal spells out, is enough for a mistake that the check exists to prevent, and keeps the code that runs at every start smaller.
 
-## Open questions
+## Decided with the owner on 2026-12-04: each as recommended
 
 1. **Going back across this change needs the backup.** After the first start of a build with this change, the release before it refuses the database, though the only change to the schema is the type of one bookkeeping column. Widening the column in code instead would let the older release start, but not be ready (its schema check reports the type), which is a worse way to fail. **Recommendation: accept it**, as for any release with a migration; `deploy/README.md` says so under Upgrading.
 2. **A switch to apply a migration out of order.** An administrator whose installation applied a migration that a later build placed before another could want to go on without waiting for a fixed build. **Recommendation: no switch.** Rule (b) and its check exist so that this never reaches a release. When it does, the installations that were refused need nothing but the mending build, and those that applied the migration under its old name need a one-row move of the record, which the refusal spells out. A switch would only move installations from the first group to the second.

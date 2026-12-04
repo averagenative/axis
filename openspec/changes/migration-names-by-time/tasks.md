@@ -9,7 +9,7 @@ One slice. The code that touches every installation's database at start is the m
 - [x] 1.3 `tests/tools/migration-order.py`: the check (design.md, checks 1 to 4, the base from `AXIS_MIGRATION_BASE` or the merge base with `origin/main`), `new NAME`, and `--self-test`.
 - [x] 1.4 `Makefile`: `check-migration-order` (the self-test and the check) as a prerequisite of `check`; `new-migration NAME=...`.
 - [x] 1.5 `data/migration-order.txt`: its header, and every migration of `data/migrations` in order.
-- [x] 1.6 `.github/workflows/checks.yml`: the check job checks out with `fetch-depth: 2` and runs `make check` with `AXIS_MIGRATION_BASE=HEAD^1` for a pull request.
+- [x] 1.6 `.github/workflows/checks.yml`: the job that runs `make check-without-tests` checks out with `fetch-depth: 2` and runs it with `AXIS_MIGRATION_BASE=HEAD^1` for a pull request and a push to `main` (moved there from the single check job when `checks-in-shards` was merged); `check-migration-order` is in `CHECK_FIRST`.
 
 ## 2. The migrator
 
@@ -58,5 +58,5 @@ One slice. The code that touches every installation's database at start is the m
 
 ## 6. Not done here
 
-- [ ] 6.1 The open pull requests with a numbered migration (`0102_attention_told.sql`, `0103_plugin_data_written_at.sql`) are merged first (decided); this change then adds their lines to `data/migration-order.txt` before the timed one and writes the schema manifest again (design.md, "Open pull requests with a numbered migration").
+- [x] 6.1 The open pull requests with a numbered migration (`0102_attention_told.sql`, `0103_plugin_data_written_at.sql`) are merged first (decided); this change then adds their lines to `data/migration-order.txt` before the timed one and writes the schema manifest again (design.md, "Open pull requests with a numbered migration"). Done 2026-12-04 by merging `main`.
 - [ ] 6.2 The four gates, on the final code, by whoever merges it.
