@@ -95,7 +95,10 @@
 # script lists what carries the prefix and removes exactly that, by name.
 # Nothing else is touched.  The image and the pulled public images are kept.
 # Run one copy at a time.  The examples' ports are replaced by unused ones
-# (the examples read AXIS_PORT, TRAEFIK_HTTPS_PORT and so on from .env).
+# (the examples read AXIS_PORT, TRAEFIK_HTTPS_PORT and so on from .env),
+# picked outside the kernel's range for outgoing connections, never the same
+# twice in a run, and picked anew when one is taken before `up -d`
+# (tests/examples-ports.sh).
 #
 # Needs: podman, curl, sed, ss, openssl, and for each part what it says.
 
@@ -138,7 +141,6 @@ work=
 passed=0
 failed=0
 skipped=0
-used_ports=
 started_socket=
 quadlet_dir=$HOME/.config/containers/systemd
 quadlet_dir_made=
@@ -315,22 +317,9 @@ trap 'exit 130' INT TERM
 # ---------------------------------------------------------------------------
 # Helpers.
 
-free_port() {
-	local p n=0
-	while [ "$n" -lt 100 ]; do
-		p=$((20000 + RANDOM % 20000))
-		case " $used_ports " in
-		*" $p "*) n=$((n + 1)); continue ;;
-		esac
-		if ! ss -ltnH 2>/dev/null | grep -q "[:.]$p "; then
-			used_ports="$used_ports $p"
-			echo "$p"
-			return 0
-		fi
-		n=$((n + 1))
-	done
-	return 1
-}
+# free_port NAME, env_port, up_picking_ports: the ports the examples publish.
+# shellcheck source=tests/examples-ports.sh
+. "$repo/tests/examples-ports.sh"
 
 # wait_for SECONDS COMMAND...: true once the command succeeds.
 wait_for() {
@@ -613,7 +602,7 @@ part_compose() {
 		skip "compose: no Compose front end (podman compose or docker compose)"
 		return
 	fi
-	port=$(free_port) || { fail "compose: no free port"; return; }
+	free_port port || { fail "compose: no free port"; return; }
 	cp -R "$repo/deploy/examples/compose" "$dir" || { fail "compose: copy"; return; }
 	cd "$dir" || return
 	make_secrets
@@ -636,7 +625,7 @@ part_compose() {
 	selinux_edit compose.yaml
 	printf 'AXIS_IMAGE=%s\nAXIS_PORT=%s\nPUID=%s\nPGID=%s\n' "$image" "$port" "$axis_uid" "$axis_uid" > .env
 
-	if compose_in "$dir" "$proj" up -d > "$work/compose.log" 2>&1; then
+	if up_picking_ports compose "$dir" "$proj" "$work/compose.log" AXIS_PORT; then
 		pass "compose: up -d"
 	else
 		fail "compose: up -d (see below)"
@@ -644,6 +633,7 @@ part_compose() {
 		compose_in "$dir" "$proj" down -v >/dev/null 2>&1
 		return
 	fi
+	port=$(env_port .env AXIS_PORT)
 	axis=$(container_of "$proj" axis)
 	if wait_for 240 body_is "http://127.0.0.1:$port/readyz" '{"status":"ready"}'; then
 		pass "compose: /readyz is ready"
@@ -749,8 +739,8 @@ part_compose() {
 # Part: full
 
 part_full() {
-	local proj=$prefix-f dir=$work/full ports axis sab deluge prowlarr admin img pulled=1 volume=
-	local -a ports_env
+	local proj=$prefix-f dir=$work/full ports axis sab deluge prowlarr admin img pulled=1 volume= name p
+	local -a ports_env port_names=(AXIS_PORT PROWLARR_PORT SABNZBD_PORT DELUGE_PORT TORRENT_PORT)
 
 	echo "full: deploy/examples/compose-full"
 	if [ -z "$compose" ]; then
@@ -786,13 +776,15 @@ part_full() {
 	if [ "$(getenforce 2>/dev/null)" = Enforcing ]; then
 		edit compose.yaml -e 's/^\(  \(prowlarr\|sabnzbd\|deluge\):\)$/\1\n    security_opt:\n      - label=disable/'
 	fi
-	ports_env=("AXIS_PORT=$(free_port)" "PROWLARR_PORT=$(free_port)" "SABNZBD_PORT=$(free_port)"
-		"DELUGE_PORT=$(free_port)" "TORRENT_PORT=$(free_port)")
+	ports_env=()
+	for name in "${port_names[@]}"; do
+		free_port p || { fail "full: no free port"; cd "$repo" || true; return; }
+		ports_env+=("$name=$p")
+	done
 	{
 		printf 'AXIS_IMAGE=%s\nPUID=%s\nPGID=%s\nTZ=Etc/UTC\n' "$image" "$axis_uid" "$axis_uid"
 		printf '%s\n' "${ports_env[@]}"
 	} > .env
-	ports=$(sed -n 's/^AXIS_PORT=//p' .env)
 
 	if [ "$pulled" = 0 ]; then
 		skip "full: the images could not be pulled in ${pull_seconds}s; only compose config runs"
@@ -805,7 +797,7 @@ part_full() {
 		return
 	fi
 
-	if compose_in "$dir" "$proj" up -d > "$work/full.log" 2>&1; then
+	if up_picking_ports full "$dir" "$proj" "$work/full.log" "${port_names[@]}"; then
 		pass "full: up -d"
 	else
 		fail "full: up -d (see below)"
@@ -814,6 +806,7 @@ part_full() {
 		cd "$repo" || true
 		return
 	fi
+	ports=$(env_port .env AXIS_PORT)
 	axis=$(container_of "$proj" axis)
 	sab=$(container_of "$proj" sabnzbd)
 	deluge=$(container_of "$proj" deluge)
@@ -916,7 +909,7 @@ part_traefik() {
 			return
 		fi
 	fi
-	http_port=$(free_port) && https_port=$(free_port) || { fail "traefik: no free port"; return; }
+	free_port http_port && free_port https_port || { fail "traefik: no free port"; return; }
 	net=10.89.$((100 + RANDOM % 100))
 	client_ip=$net.77
 	forged_ip=$net.78
@@ -948,7 +941,7 @@ part_traefik() {
 	printf 'AXIS_IMAGE=%s\nPUID=%s\nPGID=%s\nTRAEFIK_HTTP_PORT=%s\nTRAEFIK_HTTPS_PORT=%s\n' \
 		"$image" "$axis_uid" "$axis_uid" "$http_port" "$https_port" > .env
 
-	if compose_in "$dir" "$proj" up -d > "$work/traefik.log" 2>&1; then
+	if up_picking_ports traefik "$dir" "$proj" "$work/traefik.log" TRAEFIK_HTTP_PORT TRAEFIK_HTTPS_PORT; then
 		pass "traefik: up -d"
 	else
 		fail "traefik: up -d (see below)"
@@ -957,6 +950,8 @@ part_traefik() {
 		cd "$repo" || true
 		return
 	fi
+	http_port=$(env_port .env TRAEFIK_HTTP_PORT)
+	https_port=$(env_port .env TRAEFIK_HTTPS_PORT)
 	axis=$(container_of "$proj" axis)
 	proxy=$(container_of "$proj" traefik)
 	if [ "$(podman inspect --format "{{(index .NetworkSettings.Networks \"$network\").IPAddress}}" "$proxy" 2>/dev/null)" = "$net.2" ]; then
@@ -1661,7 +1656,7 @@ part_quadlet() {
 		return
 	fi
 	[ -x "$quadlet" ] || { skip "quadlet: $quadlet is not installed (Podman 5 with Quadlet)"; return; }
-	port=$(free_port) || { fail "quadlet: no free port"; return; }
+	free_port port || { fail "quadlet: no free port"; return; }
 	mkdir -p "$dir"
 	for f in axis.network axis-db.volume axis-data.volume axis-postgres.container axis.container; do
 		cp "$src/$f" "$dir/$f"
@@ -1809,7 +1804,7 @@ quadlet_portal() {
 	local portal=axis-xtest-portal unit=axis-xtest-axis-portal.service base=http://127.0.0.1:$3
 
 	say info "quadlet: the request portal (axis-portal.network, axis-portal.container)"
-	pport=$(free_port) || { fail "quadlet: no free port for the portal"; return; }
+	free_port pport || { fail "quadlet: no free port for the portal"; return; }
 	cp "$src/axis-portal.network" "$dir/axis-portal.network"
 	cp "$src/axis-portal.container" "$dir/axis-portal.container"
 	# README step 1: the four lines; and for this run the test's subnet.
@@ -2097,5 +2092,8 @@ if [ -d "$quadlet_dir" ]; then
 	check "no $prefix file is left in $quadlet_dir" sh -c "! ls '$quadlet_dir' | grep -q '^$prefix-'"
 fi
 
+if [ "$port_retries" != 0 ]; then
+	say info "up -d was tried again $port_retries time(s) in all, each after a port it publishes was taken (above)"
+fi
 echo "$passed passed, $failed failed, $skipped skipped"
 [ "$failed" = 0 ]
