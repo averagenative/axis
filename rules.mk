@@ -252,11 +252,17 @@ $(WEB_VERSION_H): $(WEB_XML) $(WEB_FILES) FORCE | $(OUTDIR)
 	$(Q)if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; echo "  GEN     $@"; fi
 
 # Fuzz targets: one program per tests/fuzz/fuzz-*.c, linked with the
-# parsers in FUZZ_LIB_SOURCES compiled under the same instrumentation.
-$(FUZZ_OUTDIR)/%: $(TESTDIR)/fuzz/%.c $(FUZZ_LIB_SOURCES) $(FUZZ_HEADERS)
+# parsers in FUZZ_LIB_SOURCES compiled under the same instrumentation.  Each
+# parser is compiled once (FUZZ_LIB_OBJECTS) for all the targets.
+$(FUZZ_LIB_OBJECTS): $(FUZZ_OBJDIR)/%.o: %.c $(FUZZ_HEADERS)
 	@mkdir -p $(dir $@)
-	$(ECHO) "  FUZZCC  $@"
-	$(Q)$(FUZZ_CC) $(FUZZ_CFLAGS) -o $@ $< $(FUZZ_LIB_SOURCES) $(FUZZ_LIBS)
+	$(ECHO) "  FUZZCC  $<"
+	$(Q)$(FUZZ_CC) $(FUZZ_CFLAGS) -c -o $@ $<
+
+$(FUZZ_OUTDIR)/%: $(TESTDIR)/fuzz/%.c $(FUZZ_LIB_OBJECTS) $(FUZZ_HEADERS)
+	@mkdir -p $(dir $@)
+	$(ECHO) "  FUZZLD  $@"
+	$(Q)$(FUZZ_CC) $(FUZZ_CFLAGS) -o $@ $< $(FUZZ_LIB_OBJECTS) $(FUZZ_LIBS)
 
 .PHONY: FORCE
 FORCE:

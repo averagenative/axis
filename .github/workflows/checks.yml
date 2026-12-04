@@ -1,37 +1,92 @@
-# checks.yml - run the four gates on every push to main
+# checks.yml - run the four gates on every pull request and every push to main
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # It runs the checks, and nothing else: it builds no image for anyone, pushes
 # nothing and publishes nothing.  The four gates of the README ("Build from
-# source") each run in a job of their own:
+# source") each have a job of their own, named after the gate, which the
+# branch's protection asks for:
 #
-#   check            make check              every test under AddressSanitizer
-#                                            and UndefinedBehaviorSanitizer,
-#                                            against a throwaway PostgreSQL;
-#                                            compiles the fuzz targets
-#   fuzz             make fuzz               every fuzz target for 20 seconds
-#   check-container  make check-container    builds the image and checks its
-#                                            hardening, probes and secrets
-#   check-examples   make check-examples     runs the Compose, full-stack,
-#                                            Traefik, Quadlet and remote
-#                                            worker examples
+#   make check            every test under AddressSanitizer and
+#                         UndefinedBehaviorSanitizer, against a throwaway
+#                         PostgreSQL; the checks of the source; compiles the
+#                         fuzz targets
+#   make fuzz             every fuzz target for 20 seconds
+#   make check-container  builds the image and checks its hardening, probes
+#                         and secrets
+#   make check-examples   runs the Compose, full-stack, Traefik, Quadlet and
+#                         remote worker examples
 #
-# The four jobs start together, do not wait for each other and do not stop
-# each other: when one fails, the other three still run to their end, so one
-# run says everything that is wrong with a commit.  A run with four green
-# jobs is the sign that the commit can be deployed.
+# Those four do no work of their own (THE GATES, below).  The work is done by
+# these jobs:
 #
-# WHEN IT RUNS.  On every push to main, and when started by hand from the
-# Actions tab (on any branch).  Runs are not grouped and never cancel each
-# other: two pushes in a row give two whole runs, one for each commit.
+#   decide which checks run   whether the change holds documents only
+#                             (DOCUMENTS ONLY, below)
+#   check the documents       make check-documents: the checks that read the
+#                             documents and build nothing, for every change
+#   check 1/4 to check 4/4    make check TEST_SHARD=K/4: the test programs
+#                             (MAKE CHECK IN SHARDS, below)
+#   check, all but the tests  make check-without-tests
+#   run the fuzz targets      make fuzz
+#   check the image           make check-container
+#   check the examples        make container, then make check-examples
 #
-# NOT ON PULL REQUESTS, on purpose.  A pull request from a fork is code that
-# nobody here has read, and these jobs compile and run whatever the commit
-# holds.  It is checked after it has been read: by the person who merges it
-# (the same four commands, see the README), and here once it is on main.
+# The jobs start together (but for the decision, which the heavy jobs wait
+# for: under a minute), do not wait for each other and do not stop each
+# other: when one fails, the others still run to their end, so one run says
+# everything that is wrong with a commit.  A run with the four gates green is
+# the sign that the commit can be merged, or deployed.
+#
+# THE GATES.  Each gate job waits for the jobs that do its work, and passes
+# when each of them passed, or was skipped because the change holds
+# documents only; anything else fails it: a job that failed or was
+# cancelled, and one skipped for any other reason.  tests/gate.sh holds
+# that rule, once, for the four.  A gate job runs whatever happened before it
+# (`always()`, for the job and for each of its steps), because GitHub counts
+# a required job that was skipped as passed: so a gate is never skipped, and
+# never passes because a job before it did not run.  In a run that was
+# cancelled, a gate ends red, or cancelled, unless its jobs had all passed
+# (or been skipped for documents only) before.  The make check gate also
+# needs the documents' job, for every change.
+#
+# DOCUMENTS ONLY.  A change that touches documents alone (openspec/, most of
+# docs/, the *.md files, LICENSE and COPYRIGHT; tests/documents-only.sh holds
+# the list, and says why each part of it is safe) skips the test programs,
+# the fuzz targets, the image and the examples, and gets `make
+# check-documents` alone: about a minute instead of about twenty.  The job
+# "decide which checks run" compares the files: for a pull request, the
+# pull request merged into main against main; for a push to main, main after
+# the push against main before it.  When it cannot decide, or fails, every
+# check runs.  `make check-documents-only` (in `make check`) runs that list
+# on made-up changes, and fails when a page a test program reads is on it.
+# The workflow is not filtered by paths (`on.paths`): a required job of a
+# workflow that never ran would hold a pull request back for ever.
+#
+# MAKE CHECK IN SHARDS.  On one runner `make check` took an hour or more,
+# most of it the test programs (40 to 55 minutes, four at a time) and the
+# fuzz targets' compile (18 to 28, before each parser was compiled once).
+# So its test programs are split into four shards, each run by a job of its
+# own on a runner of its own ("check 1/4" to "check 4/4", `make check
+# TEST_SHARD=K/4`), and the rest of `make check` is one more job ("check,
+# all but the tests", `make check-without-tests`).  The Makefile makes the
+# split (tests/shard.sh, by the times in tests/test-times.txt): a new test
+# program joins a shard by itself, and `make check-shards`, in the last of
+# the five, checks that the shards together run every program once.  Each
+# shard compiles what its programs need, in two or three minutes: too little
+# to be worth a cache or a build shared between the jobs.  The longest test
+# program (tests/test-conversion.c, 12 to 16 minutes on a runner) sets the
+# time of `make check`: about 20 minutes.
+#
+# WHEN IT RUNS.  On every pull request to main, on every push to main, and
+# when started by hand from the Actions tab (on any branch; then every check
+# runs).  A pull request from a fork runs with a read-only token and no
+# secrets, and nothing here needs either.  A push to a pull request cancels
+# the run of the commit before it, which nobody will merge any more (the
+# `concurrency` block); its gates end red or cancelled, on that older commit
+# alone.  Runs on main are never cancelled and never wait for each other:
+# two merges in a row give two whole runs, one for each commit.
 #
 # WHERE IT RUNS.  On GitHub's standard runners for public repositories, which
-# cost nothing: never a larger runner.  All four jobs run on Ubuntu 26.04,
+# cost nothing: never a larger runner.  All the jobs run on Ubuntu 26.04,
 # straight on the runner and not in a container, because two of them start
 # containers themselves.  Ubuntu 24.04 was tried first and is too old in two
 # places, both seen in a run:
@@ -50,29 +105,35 @@
 # WHAT IS DIFFERENT FROM A DEVELOPER'S MACHINE, each for a stated reason:
 #   - Ubuntu refuses user namespaces to programs without an AppArmor profile.
 #     Several tests mount a private tmpfs in one, and would skip themselves;
-#     the check job lifts that restriction for its own, throwaway machine.
+#     each shard of `make check` lifts that restriction for its own,
+#     throwaway machine.
 #   - A runner's user has no systemd session.  Podman's health checks and the
 #     Quadlet example need one, so the two container jobs start one (lingering).
 #   - Podman would hand `podman compose` to Docker's Compose plugin, which the
 #     runner has; the examples are written for and checked with podman-compose,
-#     so the check-examples job installs it (one version, named below) and
+#     so the job "check the examples" installs it (one version, named below) and
 #     names it as the provider.
 #   - `make check-examples` skips a part whose prerequisite is missing, and
 #     says so, because on someone's own machine that is no failure.  Here every
 #     prerequisite is installed, so a skipped part is a failure of the job.
-#   - `make check` names the tests that skipped themselves in the run's
-#     summary, with their reasons.  The hardware encoder tests always do: no
-#     check ever runs a hardware encoder.
+#   - Each shard of `make check` names the tests that skipped themselves in
+#     the run's summary, with their reasons.  The hardware encoder tests
+#     always do: no check ever runs a hardware encoder.
 #
 # WHEN A JOB FAILS it prints the end of its log once more as its last step
-# (`make check` and `make fuzz` end with the whole log of each program that
-# failed, and their names), and keeps for a week, as an artifact, the job's
-# log and the log of every test program or fuzz target.
+# (each shard of `make check`, and the fuzz targets' job, end with the whole
+# log of each program that failed, and their names), and keeps for a week, as an
+# artifact, the job's log and the log of every test program or fuzz target
+# it ran (check-1-logs to check-4-logs, fuzz-logs, ...).  A gate job that
+# fails names the job, or the jobs, that it waited for and that did not
+# pass.
 #
 # PARALLEL TESTS.  The compilers run on every core (`make -j`), and the test
 # programs and the fuzz targets run several at a time (TEST_JOBS, FUZZ_JOBS).
 # The one place where those two numbers are set is the `env` block below,
-# marked PARALLEL TESTS.
+# marked PARALLEL TESTS.  The number of shards of `make check` is the
+# length of the list of shards in the job check-shard, and is set nowhere
+# else.
 #
 # The private word list that `make check-made-up` can read from
 # AXIS_MADE_UP_PRIVATE_WORDS is not given here; the check runs without it.
@@ -86,9 +147,8 @@ on:
   push:
     branches:
       - main
-  # A pull request to main must pass all four jobs before it can be merged
-  # (the branch's protection names them).  A pull request from a fork runs
-  # with a read-only token and no secrets; nothing here needs either.
+  # A pull request to main must pass the four gates before it can be merged
+  # (the branch's protection names their four jobs).
   pull_request:
     branches:
       - main
@@ -97,9 +157,13 @@ on:
 # Nothing by default; each job asks for what it needs.
 permissions: {}
 
-# No `concurrency` block, on purpose: a group would let a newer push take the
-# place of an older one that is still waiting, and that commit would never
-# get its answer.
+# A pull request's runs are one group, and a new run cancels the one before
+# it (WHEN IT RUNS, in the header).  Every other run is a group of its own,
+# by its id: in a shared group a run that waits is replaced by the next one,
+# so a commit of main would never get its answer.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pull-request-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # PARALLEL TESTS: the one place.  How many test programs and how many fuzz
@@ -119,15 +183,149 @@ env:
   COMPOSE_FRONT_END_VERSION: 1.6.0
 
 jobs:
-  check:
-    name: make check
+  # DOCUMENTS ONLY (the header): whether the change holds documents only.
+  # Its output documents-only is "true" or "false", and empty when the job
+  # failed: then every check runs.
+  decide:
+    name: decide which checks run
     runs-on: ubuntu-26.04
-    # About 40 minutes when it passes: 2 to compile, 23 for the tests, 13
-    # for the fuzz targets' compile (measured; the compile varies by half
-    # between one runner and the next).
-    timeout-minutes: 120
+    timeout-minutes: 5
     permissions:
       contents: read      # check out the source
+    outputs:
+      documents-only: ${{ steps.decide.outputs.documents-only }}
+    steps:
+      # The commit and its parents: for a pull request, the commit is the
+      # pull request merged into main, and its first parent is main.
+      - name: Check out (the commit and its parents)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Documents only?
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          case $EVENT in
+              pull_request)
+                  if ! git rev-parse --verify --quiet 'HEAD^2' >/dev/null; then
+                      echo "::error::the commit checked out is not a pull request merged into main"
+                      exit 1
+                  fi
+                  base=$(git rev-parse 'HEAD^1')
+                  ;;
+              push)
+                  # Main before the push; fetched when the push held more
+                  # than one commit.
+                  base=$BEFORE
+                  case $base in
+                      ''|*[!0]*) ;;
+                      *) base= ;;
+                  esac
+                  if [ -z "$base" ]; then
+                      echo "documents-only=false" >> "$GITHUB_OUTPUT"
+                      echo "The push names no commit before it: every check runs." | tee -a "$GITHUB_STEP_SUMMARY"
+                      exit 0
+                  fi
+                  git cat-file -e "$base^{commit}" 2>/dev/null ||
+                      git fetch --no-tags --depth=1 origin "$base"
+                  ;;
+              *)
+                  echo "documents-only=false" >> "$GITHUB_OUTPUT"
+                  echo "Started by hand: every check runs." | tee -a "$GITHUB_STEP_SUMMARY"
+                  exit 0
+                  ;;
+          esac
+          # --no-renames: a file moved is its old path and its new one.
+          git diff --no-renames --name-only "$base" HEAD > "$RUNNER_TEMP/changed"
+          echo "The change touches $(wc -l < "$RUNNER_TEMP/changed") files, against $base:"
+          cat "$RUNNER_TEMP/changed"
+          status=0
+          sh tests/documents-only.sh < "$RUNNER_TEMP/changed" > "$RUNNER_TEMP/not-documents" || status=$?
+          case $status in
+              0)
+                  echo "documents-only=true" >> "$GITHUB_OUTPUT"
+                  echo "The change holds documents only: the test programs, the fuzz targets, the image and the examples are skipped, and the documents are checked." | tee -a "$GITHUB_STEP_SUMMARY"
+                  ;;
+              1)
+                  echo "documents-only=false" >> "$GITHUB_OUTPUT"
+                  {
+                      echo "The change holds more than documents, so every check runs.  Not documents (tests/documents-only.sh says what is):"
+                      echo
+                      echo '```'
+                      head -n 20 "$RUNNER_TEMP/not-documents"
+                      echo '```'
+                  } | tee -a "$GITHUB_STEP_SUMMARY"
+                  ;;
+              *)
+                  exit "$status"
+                  ;;
+          esac
+
+  # The checks that read the documents and build nothing, for every change
+  # (DOCUMENTS ONLY, in the header): `make check-made-up`, `make
+  # check-portal-review` and `make check-documents-only`.  The job "check,
+  # all but the tests" runs them too, for a change that is not documents
+  # only.
+  documents:
+    name: check the documents
+    runs-on: ubuntu-26.04
+    # About a minute.
+    timeout-minutes: 10
+    permissions:
+      contents: read      # check out the source
+    steps:
+      # No submodule: check-made-up reads the files git lists, and a
+      # submodule is not one.
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # git, make and python3 come with the runner's image; installed here
+      # only on a day when one does not.  No -dev package: these targets
+      # compile nothing (config.mk, NO_HOST_BUILD_GOALS).
+      - name: What is installed
+        run: |
+          if ! command -v make >/dev/null || ! command -v python3 >/dev/null; then
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends make python3
+          fi
+          git --version
+          make --version | head -n 1
+          python3 --version
+
+      - name: make check-documents
+        run: |
+          set -o pipefail
+          SECONDS=0
+          make check-documents 2>&1 | tee "$RUNNER_TEMP/check-documents.log"
+          echo "\`make check-documents\` passed in $((SECONDS / 60)) min $((SECONDS % 60)) s." >> "$GITHUB_STEP_SUMMARY"
+
+  # MAKE CHECK IN SHARDS (the header): the test programs of shard K.
+  check-shard:
+    name: check ${{ matrix.shard }}/${{ strategy.job-total }}
+    # DOCUMENTS ONLY (the header): skipped for a change of documents alone,
+    # and run when the decision failed.  The same in each heavy job.
+    needs: decide
+    if: ${{ !cancelled() && needs.decide.outputs.documents-only != 'true' }}
+    runs-on: ubuntu-26.04
+    # Not measured yet.  Expected 15 to 20 minutes: 2 or 3 to install and
+    # compile, and a quarter of the tests' 40 to 55 minutes, but no less
+    # than the longest program of the shard (12 to 16 minutes).
+    timeout-minutes: 45
+    permissions:
+      contents: read      # check out the source
+    strategy:
+      # A shard that fails does not stop the others (a matrix would).
+      fail-fast: false
+      matrix:
+        # The shards, numbered 1 to N in order; N is how many there are.
+        # Add or remove a number to change N: nothing else names it.
+        shard: [1, 2, 3, 4]
     steps:
       # TODO: pin to a commit SHA.
       - name: Check out (with the htmx-glib submodule)
@@ -136,9 +334,8 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      # The first list is deploy/Containerfile's build stage.  clang is
-      # installed with what it recommends: libFuzzer and its sanitizer
-      # runtimes are in a recommended package.
+      # The first list is deploy/Containerfile's build stage.  No clang: the
+      # fuzz targets are compiled by the job "check, all but the tests".
       - name: Install the packages
         run: |
           sudo apt-get update
@@ -147,7 +344,7 @@ jobs:
               libglib2.0-dev libjson-glib-dev libpq-dev libsodium-dev \
               libsoup-3.0-dev make pkg-config \
               ffmpeg python3 strace
-          sudo apt-get install -y clang podman
+          sudo apt-get install -y podman
 
       # Ubuntu's restriction on user namespaces (see the header).  The tests
       # that need one skip themselves without it; this makes them run.
@@ -159,7 +356,6 @@ jobs:
       - name: What is installed
         run: |
           gcc --version
-          clang --version
           make --version
           pkg-config --modversion glib-2.0 libsoup-3.0 json-glib-1.0 libpq libsodium
           ffmpeg -version
@@ -170,21 +366,32 @@ jobs:
           free -m
           df -h /
 
-      - name: make check
+      # Shard K of N runs its own share of the programs, so the list of
+      # shards above must be 1 to N in order: a gap would leave a share out.
+      - name: make check TEST_SHARD=${{ matrix.shard }}/${{ strategy.job-total }}
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          INDEX: ${{ strategy.job-index }}
         run: |
           set -o pipefail
+          if [ "$SHARD" != "$((INDEX + 1))/${SHARD#*/}" ]; then
+              echo "::error::shard $SHARD is number $((INDEX + 1)) in the job's list of shards: list them from 1 to N, in order"
+              exit 1
+          fi
           SECONDS=0
-          make -j"$(nproc)" check 2>&1 | tee "$RUNNER_TEMP/check.log"
-          echo "\`make check\` passed in $((SECONDS / 60)) min $((SECONDS % 60)) s." >> "$GITHUB_STEP_SUMMARY"
+          make -j"$(nproc)" check TEST_SHARD="$SHARD" 2>&1 | tee "$RUNNER_TEMP/check.log"
+          echo "\`make check TEST_SHARD=$SHARD\` passed in $((SECONDS / 60)) min $((SECONDS % 60)) s." >> "$GITHUB_STEP_SUMMARY"
 
       # Never silently: every test that skipped itself, with its reason, from
       # each test program's own log, and anything make itself left out.  The
       # list goes to the run's summary and to this job's log.
       - name: Name the tests that skipped themselves
         if: ${{ always() }}
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: |
           {
-              echo "### Tests that skipped themselves"
+              echo "### Tests that skipped themselves (shard $SHARD)"
               echo
               echo '```'
               grep -E '^  SKIP ' "$RUNNER_TEMP/check.log" || true
@@ -201,18 +408,97 @@ jobs:
         if: ${{ failure() || cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: check-logs
+          name: check-${{ matrix.shard }}-logs
           path: |
             ${{ runner.temp }}/check.log
             build/gcc-debug-asan-ubsan/test-logs
           if-no-files-found: warn
           retention-days: 7
 
-  fuzz:
-    name: make fuzz
+  # MAKE CHECK IN SHARDS (the header): everything else that `make check`
+  # does.
+  check-without-tests:
+    name: check, all but the tests
+    needs: decide
+    if: ${{ !cancelled() && needs.decide.outputs.documents-only != 'true' }}
     runs-on: ubuntu-26.04
-    # 18 to 24 minutes when it passes: 11 to 18 to compile, 5 to run.
-    timeout-minutes: 90
+    # Not measured yet.  Expected under 5 minutes: the checks of the source
+    # take seconds, and the fuzz targets' compile 12 seconds on 6 processors
+    # of a developer's machine.
+    timeout-minutes: 30
+    permissions:
+      contents: read      # check out the source
+    steps:
+      # TODO: pin to a commit SHA.
+      - name: Check out (with the htmx-glib submodule)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      # make asks for every package of config.mk before it builds anything,
+      # as in the fuzz job; python3 for the checks of the source.
+      - name: Install the packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+              binutils ca-certificates gcc glib-networking libc6-dev \
+              libglib2.0-dev libjson-glib-dev libpq-dev libsodium-dev \
+              libsoup-3.0-dev make pkg-config python3
+          sudo apt-get install -y clang
+
+      - name: What is installed
+        run: |
+          clang --version
+          make --version
+          python3 --version
+          pkg-config --modversion glib-2.0
+          nproc
+
+      - name: make check-without-tests
+        run: |
+          set -o pipefail
+          SECONDS=0
+          make -j"$(nproc)" check-without-tests 2>&1 | tee "$RUNNER_TEMP/check-without-tests.log"
+          echo "\`make check-without-tests\` passed in $((SECONDS / 60)) min $((SECONDS % 60)) s." >> "$GITHUB_STEP_SUMMARY"
+
+      # Never silently: what make left out (the fuzz targets' compile, were
+      # clang missing).
+      - name: Name what was skipped
+        if: ${{ always() }}
+        run: |
+          {
+              echo "### Skipped by check-without-tests"
+              echo
+              echo '```'
+              grep -E '^  SKIP ' "$RUNNER_TEMP/check-without-tests.log" || echo "nothing was skipped"
+              echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: The end of the log, once more
+        if: ${{ failure() || cancelled() }}
+        run: tail -n 400 "$RUNNER_TEMP/check-without-tests.log"
+
+      # TODO: pin to a commit SHA.
+      - name: Keep the log
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: check-without-tests-log
+          path: ${{ runner.temp }}/check-without-tests.log
+          if-no-files-found: warn
+          retention-days: 7
+
+  fuzz-targets:
+    name: run the fuzz targets
+    needs: decide
+    if: ${{ !cancelled() && needs.decide.outputs.documents-only != 'true' }}
+    runs-on: ubuntu-26.04
+    # Measured while each fuzz target compiled every parser itself: 22 to 35
+    # minutes, 11 to 28 of them to compile and 6 or 7 to run.  Not measured
+    # since each parser is compiled once: expected about 10.  One job is
+    # enough: in two, it would still end before the shards of `make check`.
+    timeout-minutes: 45
     permissions:
       contents: read      # check out the source
     steps:
@@ -273,8 +559,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  check-container:
-    name: make check-container
+  image:
+    name: check the image
+    needs: decide
+    if: ${{ !cancelled() && needs.decide.outputs.documents-only != 'true' }}
     runs-on: ubuntu-26.04
     # About 8 minutes when it passes.
     timeout-minutes: 45
@@ -343,8 +631,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  check-examples:
-    name: make check-examples
+  examples:
+    name: check the examples
+    needs: decide
+    if: ${{ !cancelled() && needs.decide.outputs.documents-only != 'true' }}
     runs-on: ubuntu-26.04
     # About 11 minutes when it passes.
     timeout-minutes: 60
@@ -432,3 +722,140 @@ jobs:
           path: ${{ runner.temp }}/check-examples.log
           if-no-files-found: warn
           retention-days: 7
+
+  # THE GATES (the header): the four jobs the branch's protection names.
+  # Each passes when the jobs that do its work passed, or were skipped for a
+  # change of documents alone, and fails otherwise (tests/gate.sh).
+  check:
+    name: make check
+    needs: [decide, documents, check-shard, check-without-tests]
+    if: ${{ always() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read      # check out tests/gate.sh
+    steps:
+      - name: Check out tests/gate.sh
+        if: ${{ always() }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: tests/gate.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Every part of make check passed
+        if: ${{ always() }}
+        env:
+          DECISION: ${{ needs.decide.result }}
+          DOCUMENTS_ONLY: ${{ needs.decide.outputs.documents-only }}
+          SHARDS: ${{ needs.check-shard.result }}
+          REST: ${{ needs.check-without-tests.result }}
+          DOCUMENTS: ${{ needs.documents.result }}
+        run: |
+          status=0
+          sh tests/gate.sh "$DECISION" "$DOCUMENTS_ONLY" check-shard="$SHARDS" check-without-tests="$REST" --always documents="$DOCUMENTS" > "$RUNNER_TEMP/gate" || status=$?
+          cat "$RUNNER_TEMP/gate"
+          printf '### make check\n\n```\n%s\n```\n' "$(cat "$RUNNER_TEMP/gate")" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+              echo "::error::make check did not pass: a job it waits for failed, was cancelled, or did not run (above); that job's log says why"
+          fi
+          exit "$status"
+
+  fuzz:
+    name: make fuzz
+    needs: [decide, fuzz-targets]
+    if: ${{ always() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read      # check out tests/gate.sh
+    steps:
+      - name: Check out tests/gate.sh
+        if: ${{ always() }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: tests/gate.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Every part of make fuzz passed
+        if: ${{ always() }}
+        env:
+          DECISION: ${{ needs.decide.result }}
+          DOCUMENTS_ONLY: ${{ needs.decide.outputs.documents-only }}
+          FUZZ: ${{ needs.fuzz-targets.result }}
+        run: |
+          status=0
+          sh tests/gate.sh "$DECISION" "$DOCUMENTS_ONLY" fuzz-targets="$FUZZ" > "$RUNNER_TEMP/gate" || status=$?
+          cat "$RUNNER_TEMP/gate"
+          printf '### make fuzz\n\n```\n%s\n```\n' "$(cat "$RUNNER_TEMP/gate")" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+              echo "::error::make fuzz did not pass: a job it waits for failed, was cancelled, or did not run (above); that job's log says why"
+          fi
+          exit "$status"
+
+  check-container:
+    name: make check-container
+    needs: [decide, image]
+    if: ${{ always() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read      # check out tests/gate.sh
+    steps:
+      - name: Check out tests/gate.sh
+        if: ${{ always() }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: tests/gate.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Every part of make check-container passed
+        if: ${{ always() }}
+        env:
+          DECISION: ${{ needs.decide.result }}
+          DOCUMENTS_ONLY: ${{ needs.decide.outputs.documents-only }}
+          IMAGE: ${{ needs.image.result }}
+        run: |
+          status=0
+          sh tests/gate.sh "$DECISION" "$DOCUMENTS_ONLY" image="$IMAGE" > "$RUNNER_TEMP/gate" || status=$?
+          cat "$RUNNER_TEMP/gate"
+          printf '### make check-container\n\n```\n%s\n```\n' "$(cat "$RUNNER_TEMP/gate")" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+              echo "::error::make check-container did not pass: a job it waits for failed, was cancelled, or did not run (above); that job's log says why"
+          fi
+          exit "$status"
+
+  check-examples:
+    name: make check-examples
+    needs: [decide, examples]
+    if: ${{ always() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read      # check out tests/gate.sh
+    steps:
+      - name: Check out tests/gate.sh
+        if: ${{ always() }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: tests/gate.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Every part of make check-examples passed
+        if: ${{ always() }}
+        env:
+          DECISION: ${{ needs.decide.result }}
+          DOCUMENTS_ONLY: ${{ needs.decide.outputs.documents-only }}
+          EXAMPLES: ${{ needs.examples.result }}
+        run: |
+          status=0
+          sh tests/gate.sh "$DECISION" "$DOCUMENTS_ONLY" examples="$EXAMPLES" > "$RUNNER_TEMP/gate" || status=$?
+          cat "$RUNNER_TEMP/gate"
+          printf '### make check-examples\n\n```\n%s\n```\n' "$(cat "$RUNNER_TEMP/gate")" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+              echo "::error::make check-examples did not pass: a job it waits for failed, was cancelled, or did not run (above); that job's log says why"
+          fi
+          exit "$status"
