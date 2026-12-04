@@ -650,14 +650,24 @@ test_stuck_handler_ends_process(Fixture *fx, gconstpointer data)
 
 	start_first(fx);
 	/* The retention run its schedule starts with is over; then a finished
-	 * job old enough for the next run to delete, locked by the test. */
-	g_assert_true(axis_test_wait_query(fx->db, "SELECT count(*) FROM job WHERE kind = 'jobs.prune'"
-		" AND state IN ('queued', 'running')", "0", 60000));
+	 * job old enough for the next run to delete, locked by the test.  (Over,
+	 * not only not queued: the schedule's tick that queues it may come after
+	 * the daemon is ready, and that run would delete the job before the
+	 * test's session locks it.) */
+	g_assert_true(axis_test_wait_query(fx->db, "SELECT count(*) FILTER (WHERE state = 'succeeded') > 0"
+		" AND count(*) FILTER (WHERE state IN ('queued', 'running')) = 0 FROM job WHERE kind = 'jobs.prune'", "t",
+		60000));
 	old = axis_test_db_query(fx->db, "INSERT INTO job (kind, queue, state, max_attempts, attempts, finished_at,"
 		" last_error) VALUES ('jobs.prune', 'maintenance', 'succeeded', 3, 1, now() - interval '8 days', 'old')"
 		" RETURNING id::text");
 	row = holder_start(fx, "SELECT id FROM job WHERE id = $1::bigint FOR UPDATE", NULL, TRUE, old);
 	g_assert_true(axis_test_pump_until(holder_holds, row, AXIS_TEST_WAIT_MS));
+	{
+		g_autofree gchar *there = axis_test_db_queryf(fx->db, "SELECT count(*) FROM job WHERE id = %s", old);
+
+		/* There, so the test's session locked it. */
+		g_assert_cmpstr(there, ==, "1");
+	}
 
 	/* The retention job runs, and waits for that row. */
 	id = insert_job(fx, "held by the test");

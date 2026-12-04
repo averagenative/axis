@@ -1675,6 +1675,84 @@ test_profile_wait_on_rows(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_db_pool_get_n_in_use(fx->pool), ==, 0);
 }
 
+/*
+ * plugin-data-written-at: 0103 on a database that holds values.  They get the
+ * column with the time of the migration, none is written again that the
+ * default did not give (neither the rows nor the file), a value written by an older
+ * daemon's statement gets the default, and the new column is set by a write.
+ */
+static void
+test_plugin_data_written_at(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GDir) dir = NULL;
+	g_autoptr(GPtrArray) files = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) keep = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GArray) before = g_array_new(FALSE, TRUE, sizeof(AxisDbMigration));
+	g_autofree gchar *file_before = NULL;
+	const gchar *entry;
+	gboolean found = FALSE;
+	guint i;
+
+	if (fx->db == NULL)
+		return;
+
+	dir = g_dir_open(AXIS_MIGRATION_DIR, 0, &error);
+	g_assert_no_error(error);
+	while ((entry = g_dir_read_name(dir)) != NULL)
+		g_ptr_array_add(files, g_strdup(entry));
+	g_ptr_array_sort_values(files, (GCompareFunc)strcmp);
+	/* Every migration before it, as an older daemon applied them. */
+	for (i = 0; i < files->len; i++) {
+		const gchar *file = g_ptr_array_index(files, i);
+		g_autofree gchar *path = g_build_filename(AXIS_MIGRATION_DIR, file, NULL);
+		AxisDbMigration migration;
+		gchar *contents = NULL;
+		gchar *name = NULL;
+		gint64 version = 0;
+
+		g_assert_true(axis_db_migration_parse_filename(file, &version, &name));
+		g_ptr_array_add(keep, name);
+		if (g_strcmp0(name, "plugin_data_written_at") == 0) {
+			found = TRUE;
+			break;
+		}
+		g_assert_true(g_file_get_contents(path, &contents, NULL, &error));
+		g_ptr_array_add(keep, contents);
+		memset(&migration, 0, sizeof(migration));
+		migration.version = version;
+		migration.name = name;
+		migration.sql = contents;
+		migration.no_transaction = axis_db_migration_has_no_transaction_marker(contents);
+		g_array_append_val(before, migration);
+	}
+	g_assert_true(found);
+	g_assert_true(axis_db_migrate_with(fx->pool, (const AxisDbMigration *)before->data, before->len, &error));
+	g_assert_no_error(error);
+	assert_query(fx, "SELECT count(*) FROM information_schema.columns WHERE table_name = 'plugin_data'"
+		" AND column_name = 'written_at'", "0");
+	axis_test_db_exec(fx->db, "INSERT INTO plugin (id) VALUES ('lantern-notifier')");
+	axis_test_db_exec(fx->db, "INSERT INTO plugin_data (plugin_id, key, value) VALUES"
+		" ('lantern-notifier', 'last-seen', 'a'), ('lantern-notifier', 'tmp:settled:7', '1')");
+	file_before = q(fx, "SELECT string_agg(key || ' ' || ctid::text || ' ' || xmin::text, ',' ORDER BY key)"
+		" || '|' || pg_relation_filenode('plugin_data')::text FROM plugin_data");
+
+	g_assert_true(axis_db_migrate(fx->pool, &error));
+	g_assert_no_error(error);
+	/* Both rows have the time of the migration, and are the rows they were. */
+	assert_query(fx, "SELECT count(*) FROM plugin_data WHERE written_at > now() - interval '1 hour'", "2");
+	/* Not written again, and not copied into a new file. */
+	assert_query(fx, "SELECT string_agg(key || ' ' || ctid::text || ' ' || xmin::text, ',' ORDER BY key)"
+		" || '|' || pg_relation_filenode('plugin_data')::text FROM plugin_data", file_before);
+	assert_query(fx, "SELECT is_nullable FROM information_schema.columns WHERE table_name = 'plugin_data'"
+		" AND column_name = 'written_at'", "NO");
+	/* A statement as an older daemon wrote it. */
+	axis_test_db_exec(fx->db, "INSERT INTO plugin_data (plugin_id, key, value) VALUES ('lantern-notifier', 'other', 'b')");
+	assert_query(fx, "SELECT written_at IS NOT NULL FROM plugin_data WHERE key = 'other'", "t");
+	assert_lock_free(fx);
+	g_assert_cmpuint(axis_db_pool_get_n_in_use(fx->pool), ==, 0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1703,6 +1781,7 @@ main(int argc, char **argv)
 	ADD("/db/migrate/run-orders-on-runs", test_run_orders_on_runs);
 	ADD("/db/migrate/standing-on-runs", test_standing_on_runs);
 	ADD("/db/migrate/profile-wait-on-rows", test_profile_wait_on_rows);
+	ADD("/db/migrate/plugin-data-written-at", test_plugin_data_written_at);
 
 	return g_test_run();
 }

@@ -511,6 +511,120 @@ test_match_standard_unchanged(void)
 }
 
 /*
+ * release-parsing-closer-to-the-arrs, A1: what a part, a range or a list of
+ * seasons, and a batch, hold of a standard series (harbour) and of an anime
+ * series whose absolute numbers are usable (rangers).  The tv delta's
+ * scenarios A part of a season (the refusal and its words), A range of
+ * seasons, A range beyond the data, A list of seasons.  Neither a part nor a
+ * list is a numbering the data lacks: nothing is kept apart for a person, and
+ * the code is not one the series' page counts.
+ */
+typedef struct
+{
+	const gchar *name;
+	gboolean     anime;
+	const gchar *code;	/* NULL: it holds what @label says */
+	const gchar *words;	/* the refusal's text, or the start of it */
+	const gchar *label;
+	const gchar *ids;
+} ShapeCase;
+
+static const ShapeCase shape_cases[] = {
+	/* A part of a season: refused, with its words. */
+	{ "Harbour.Lights.S02.Part.1.1080p.WEB-DL.DD5.1.x264-GRP", FALSE, "partial_season",
+	  "it is part 1 of season 2, and its name does not say which episodes that is", NULL, NULL },
+	{ "Harbour.Lights.S01.Vol.1.1080p.WEBRip.x264-GRP", FALSE, "partial_season",
+	  "it is part 1 of season 1, and its name does not say which episodes that is", NULL, NULL },
+	{ "Harbour.Lights.S02.P1.1080p.BluRay.x265-GRP", FALSE, "partial_season", "it is part 1 of season 2,", NULL, NULL },
+	{ "[Group] Harbour Lights S02 - Vol.02 [BD 1080p]", FALSE, "partial_season", "it is part 2 of season 2,", NULL,
+	  NULL },
+	{ "Harbour Lights S01 Part 2 1080p WEB-DL x264-GRP", FALSE, "partial_season", "it is part 2 of season 1,", NULL,
+	  NULL },
+	{ "Harbour Lights Season 2 Part 1 1080p WEB-DL x264-GRP", FALSE, "partial_season", "it is part 1 of season 2,",
+	  NULL, NULL },
+	{ "Harbour.Lights.S02.Part.Two.720p.HDTV.x264-GRP", FALSE, "partial_season", "it is part 2 of season 2,", NULL,
+	  NULL },
+	/* Not a part: an episode's title, a number beyond 99. */
+	{ "Harbour.Lights.S02E01.Part.2.1080p.WEB-DL.x264-GRP", FALSE, NULL, NULL, "S02E01", "6" },
+	{ "Harbour.Lights.S02.Part.100.1080p.WEB-DL.x264-GRP", FALSE, NULL, NULL, "S02", "6,7,8,9" },
+	/* A range of seasons: every season of it. */
+	{ "Harbour Lights S01 - S02 BluRay 1080p x264-GRP", FALSE, NULL, NULL, "S01-S02", "2,3,4,5,6,7,8,9" },
+	{ "Harbour Lights Season 01 - Season 02 BluRay 1080p x264-GRP", FALSE, NULL, NULL, "S01-S02", "2,3,4,5,6,7,8,9" },
+	{ "Harbour Lights Complete Series S01 S02 1080p BluRay x265-GRP", FALSE, NULL, NULL, "S01-S02",
+	  "2,3,4,5,6,7,8,9" },
+	{ "Harbour Lights S01 S02 Complete 1080p BluRay x265-GRP", FALSE, NULL, NULL, "S01-S02", "2,3,4,5,6,7,8,9" },
+	{ "Harbour Lights S00 S01 S02 1080p BluRay x265-GRP", FALSE, NULL, NULL, "S00-S02", "1,2,3,4,5,6,7,8,9" },
+	/* A range beyond the data: refused at the first season it lacks. */
+	{ "Harbour Lights S01 - S06 BluRay 1080p x264-GRP", FALSE, "no_such_season",
+	  "it is a pack of season 3, and the episode list has no such season", NULL, NULL },
+	{ "Harbour.Lights.S01.S02.S03.1080p.BluRay.x264-GRP", FALSE, "no_such_season",
+	  "it is a pack of season 3, and the episode list has no such season", NULL, NULL },
+	/* A list of seasons: refused, and its first season not taken. */
+	{ "Harbour Lights S01 S02 S04 1080p BluRay-GRP", FALSE, "season_list",
+	  "it names seasons 1, 2 and 4 and does not say it holds those between: a list of seasons is not matched", NULL,
+	  NULL },
+	{ "Harbour Lights S01 S02 1080p BluRay-GRP", FALSE, "season_list",
+	  "it names seasons 1 and 2 and does not say it holds those between: a list of seasons is not matched", NULL,
+	  NULL },
+	{ "Harbour Lights S02 - S01 1080p BluRay-GRP", FALSE, "season_list", "it names seasons 2 and 1 and", NULL, NULL },
+	/* A batch said to be complete is not the complete series. */
+	{ "Harbour.Lights.Ep01-08.Complete.1080p.BluRay.x264-GRP", FALSE, "absolute_only",
+	  "it states only an absolute episode number (1)", NULL, NULL },
+	{ "[Group] Harbour Lights 01 - 08 [1080p] [Batch]", FALSE, "absolute_only",
+	  "it states only an absolute episode number (1)", NULL, NULL },
+	/* An anime series: a part and a list are refused as for any series. */
+	{ "[Group] Tenkuu Rangers S02 - Vol.02 [BD 1080p]", TRUE, "partial_season",
+	  "it is part 2 of season 2, and its name does not say which episodes that is", NULL, NULL },
+	{ "Tenkuu.Rangers.S01.Part.1.1080p.WEB-DL.x264-GRP", TRUE, "partial_season", "it is part 1 of season 1,", NULL,
+	  NULL },
+	{ "[Group] Tenkuu Rangers S01 S03 [BD 1080p]", TRUE, "season_list", "it names seasons 1 and 3 and", NULL, NULL },
+	{ "[Group] Tenkuu Rangers S01 S02 S03 [BD 1080p]", TRUE, NULL, NULL, "S01-S03",
+	  "11,12,13,14,15,16,17,18,19,20" },
+	{ "[Group] Tenkuu Rangers S01 - S04 [BD 1080p]", TRUE, "no_such_season", "it is a pack of season 4,", NULL, NULL },
+	/* A batch by its word, which the parser reads as absolute 1 to 4: the
+	 * anime rules' second reading, after the series' name, still finds two
+	 * numbers there and refuses it, as it refuses them without the word
+	 * (A1 changes no rule of the matcher's). */
+	{ "[Group] Tenkuu Rangers 01 - 04 [1080p] [Batch]", TRUE, "absolute_not_read",
+	  "two numbers follow the series' name", NULL, NULL },
+	{ "[Group] Tenkuu Rangers 01 - 04 [1080p]", TRUE, "absolute_not_read", "two numbers follow the series' name", NULL,
+	  NULL },
+	{ NULL, FALSE, NULL, NULL, NULL, NULL }
+};
+
+static void
+test_match_shapes(void)
+{
+	guint i;
+
+	for (i = 0; shape_cases[i].name != NULL; i++) {
+		const ShapeCase *c = &shape_cases[i];
+		const AxisTvKnown *known = c->anime ? rangers : harbour;
+		guint n = c->anime ? G_N_ELEMENTS(rangers) : G_N_ELEMENTS(harbour);
+		g_autoptr(AxisRelease) parsed = axis_release_parse(c->name);
+		g_autofree gchar *ids = NULL;
+		AxisTvAnimeRead read;
+		AxisTvHolds holds;
+
+		anime_read(&read, c->anime, AXIS_TV_ABSOLUTE_USABLE, c->name);
+		axis_tv_match_release_anime(parsed, known, n, &read, &holds);
+		ids = held_ids(known, &holds);
+		if (holds.ok != (c->code == NULL) || g_strcmp0(holds.code, c->code) != 0 ||
+		    (c->words != NULL && !g_str_has_prefix(holds.text, c->words)) || g_strcmp0(holds.label, c->label) != 0 ||
+		    (c->ids != NULL && g_strcmp0(ids, c->ids) != 0))
+			g_error("%s: expected %s %s, got %s %s (%s) [%s]", c->name, c->code != NULL ? c->code : "a match",
+				c->code != NULL ? c->words : c->label, holds.ok ? "a match" : holds.code,
+				holds.label != NULL ? holds.label : "-", holds.text != NULL ? holds.text : "", ids);
+		if (!holds.ok) {
+			g_assert_cmpuint(holds.indices->len, ==, 0);
+			g_assert_false(holds.pack);
+			g_assert_null(holds.found);
+		}
+		axis_tv_holds_clear(&holds);
+	}
+}
+
+/*
  * An anime series whose numbers are not usable matches nothing through them:
  * no source, none given, not usable; and a state said to be usable over
  * episodes whose numbers are not (two share one, one is out of order) matches
@@ -2030,6 +2144,7 @@ main(int argc, char **argv)
 	g_test_add_func("/tv/unit/match-partial", test_match_partial);
 	g_test_add_func("/tv/unit/match-anime", test_match_anime);
 	g_test_add_func("/tv/unit/match-standard-unchanged", test_match_standard_unchanged);
+	g_test_add_func("/tv/unit/match-shapes", test_match_shapes);
 	g_test_add_func("/tv/unit/match-anime-unusable", test_match_anime_unusable);
 	g_test_add_func("/tv/unit/match-anime-long", test_match_anime_long);
 	g_test_add_func("/tv/unit/anime-claims", test_anime_claims);

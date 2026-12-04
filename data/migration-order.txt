@@ -118,4 +118,6 @@
 0099_built_in_worker.sql
 0100_disc_equal_dts.sql
 0101_plugins.sql
+0102_attention_told.sql
+0103_plugin_data_written_at.sql
 20261203162159_migration_names_by_time.sql

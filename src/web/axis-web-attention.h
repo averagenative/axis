@@ -38,6 +38,22 @@
  * runs one statement, so a module with several things to say registers
  * several sources; one that fails keeps its own notices and no other's.
  *
+ * Telling the outside (notices-outside-axis).  While telling is on
+ * (axis_web_attention_set_telling(): the daemon turns it on when plugins are
+ * on), the board tells the plugins what changed: a reading that changed the
+ * board leaves what it found for the next reading's thread, which calls the
+ * database's attention_tell() before its sources.  That function compares
+ * it with what was told before (attention_told), and writes the events
+ * attention.raised (a notice appeared, or its level rose) and
+ * attention.ended (a notice has been gone for %AXIS_ATTENTION_TOLD_QUIET_S)
+ * in the transaction that records it.  Only a whole reading (every source
+ * read, the dismissals loaded) finds a notice gone, and a notice whose
+ * source answered axis_attention_not_known() is not gone.  A notice told
+ * before this start is not told ended until the board has run for
+ * %AXIS_ATTENTION_TOLD_SETTLE_S: some waits begin again with the daemon.  A
+ * dismissal changes nothing of it.  A board that does not change runs no
+ * statement for it.
+ *
  * "Attention" is this feature's name in code; "notice" is taken by the line
  * a page draws after an action (web/axis-web-notice.h).
  */
@@ -118,6 +134,14 @@ G_BEGIN_DECLS
  * the others are: the outbound interface is read every few seconds, and a VPN
  * that reconnects is usually back within a minute or two. */
 #define AXIS_ATTENTION_OUTBOUND_WAIT_S (10 * 60)
+
+/* Telling the outside (notices-outside-axis): a notice is told ended once
+ * whole readings have found it gone for this long, so that one that comes
+ * back within it tells nothing; and a notice told before this start is not
+ * told ended until the board has run for the second, the longest wait that
+ * begins again with the daemon being far shorter. */
+#define AXIS_ATTENTION_TOLD_QUIET_S    (5 * 60)
+#define AXIS_ATTENTION_TOLD_SETTLE_S   (60 * 60)
 
 /**
  * AxisAttentionLevel:
@@ -381,6 +405,23 @@ axis_web_attention_start(
 	AxisDbPool *pool
 );
 
+/**
+ * axis_web_attention_set_telling:
+ * @self: the shell
+ * @telling: tell the plugins of the notices (see the top of this file)
+ *
+ * Off until it is called.  The daemon turns it on when plugins are on, off
+ * while it has lost its database lock and on again when it holds it.  A
+ * notice that stood while it was off is told raised at the first reading
+ * after it is on.  Any thread: the reading's thread looks at it again before
+ * it tells.
+ */
+void
+axis_web_attention_set_telling(
+	AxisWeb  *self,
+	gboolean  telling
+);
+
 /* Something that can change the board happened (a disk's state, a setting, a
  * person's action): it is read again soon.  Main loop; a shell that was not
  * started, or %NULL, ignores it.  The shell calls it itself after every
@@ -431,8 +472,11 @@ axis_attention_ping_job_ended(
  * AxisAttentionTuning:
  * @min_gap_ms: instead of %AXIS_ATTENTION_MIN_GAP_S (0: keep)
  * @period_ms: instead of %AXIS_ATTENTION_PERIOD_S (0: keep)
- * @clock_offset_us: added to the clock for every reading's @now_us
+ * @clock_offset_us: added to the clock for every reading's @now_us (and
+ *   for the start, as telling knows it, when it is set before the start)
  * @deadline_ms: instead of %AXIS_ATTENTION_DEADLINE_MS (0: keep)
+ * @quiet_ms: instead of %AXIS_ATTENTION_TOLD_QUIET_S (0: keep)
+ * @settle_ms: instead of %AXIS_ATTENTION_TOLD_SETTLE_S (0: keep)
  */
 typedef struct
 {
@@ -440,6 +484,8 @@ typedef struct
 	guint  period_ms;
 	gint64 clock_offset_us;
 	guint  deadline_ms;
+	guint  quiet_ms;
+	guint  settle_ms;
 } AxisAttentionTuning;
 
 /* Before or after axis_web_attention_start(). */

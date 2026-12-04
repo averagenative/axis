@@ -869,6 +869,85 @@ test_supervised(void)
 	(void)prctl(PR_SET_CHILD_SUBREAPER, 0);
 }
 
+typedef struct
+{
+	GString *line;
+	pid_t    supervisor;
+} Stopper;
+
+/* The script's first line is its supervisor's pid, which is also its process
+ * group's: the whole group is told to end, as a stop of the service or a
+ * pkill does it, from outside the run. */
+static void
+stop_from_outside(
+	const guint8 *data,
+	gsize         length,
+	gpointer      user_data
+){
+	Stopper *stopper = user_data;
+
+	g_string_append_len(stopper->line, (const gchar *)data, (gssize)length);
+	if (stopper->supervisor == 0 && strchr(stopper->line->str, '\n') != NULL) {
+		stopper->supervisor = (pid_t)g_ascii_strtoll(stopper->line->str, NULL, 10);
+		g_assert_cmpint(stopper->supervisor, >, 1);
+		g_assert_cmpint(kill(-stopper->supervisor, SIGTERM), ==, 0);
+	}
+}
+
+/* Told to end from outside while its script does not listen to SIGTERM: the
+ * script is killed, and the run reads as ended by SIGKILL, never as one that
+ * ended well.  Also when the supervisor gives up before it sees the script
+ * end (stuck in the kernel on a hung mount or a failing disk, which the hook
+ * stands in for): it saw no answer, and says none. */
+static void
+test_supervised_stopped_from_outside(void)
+{
+	guint k;
+
+	g_assert_cmpint(prctl(PR_SET_CHILD_SUBREAPER, 1), ==, 0);
+	for (k = 0; k < 2; k++) {
+		const gchar *argv[4] = { "/bin/sh", "-c", "trap '' TERM; echo $PPID; exec sleep 60", NULL };
+		AxisProbeRunSpec spec;
+		AxisProbeRunResult result;
+		Stopper stopper = { g_string_new(NULL), 0 };
+		int status;
+		pid_t left;
+
+		axis_probe_run_supervisor_gives_up_for_test(k == 1);
+		memset(&spec, 0, sizeof(spec));
+		spec.argv = argv;
+		spec.fd = -1;
+		spec.timeout_ms = 60000;
+		spec.output_cap = 1024;
+		spec.error_cap = 1024;
+		spec.supervised = TRUE;
+		spec.output_func = stop_from_outside;
+		spec.output_data = &stopper;
+		axis_probe_run(&spec, &result);
+		axis_probe_run_supervisor_gives_up_for_test(FALSE);
+		g_assert_cmpint(stopper.supervisor, ==, result.pid);
+		if (result.status != AXIS_PROBE_RUN_SIGNALLED || result.exit_status != SIGKILL)
+			g_error("%s: the run %s (status %d, %d)", k == 0 ? "seen" : "given up",
+				axis_probe_run_status_describe(result.status), (gint)result.status, result.exit_status);
+		assert_reaped(result.pid);
+		/* Given up on, the script is this process's now (the nearest
+		 * subreaper), killed all the same. */
+		if (k == 1) {
+			while ((left = waitpid(-1, &status, 0)) < 0 && errno == EINTR)
+				;
+			g_assert_cmpint(left, >, 1);
+			g_assert_true(WIFSIGNALED(status));
+			g_assert_cmpint(WTERMSIG(status), ==, SIGKILL);
+		}
+		errno = 0;
+		g_assert_cmpint(waitpid(-1, NULL, WNOHANG), ==, -1);
+		g_assert_cmpint(errno, ==, ECHILD);
+		axis_probe_run_result_clear(&result);
+		g_string_free(stopper.line, TRUE);
+	}
+	(void)prctl(PR_SET_CHILD_SUBREAPER, 0);
+}
+
 /* The process that asked is killed: the script is, and what it began. */
 static void
 test_supervised_orphan(void)
@@ -941,5 +1020,6 @@ main(int argc, char **argv)
 
 	g_test_add_func("/probe/run/supervised", test_supervised);
 	g_test_add_func("/probe/run/supervised-orphan", test_supervised_orphan);
+	g_test_add_func("/probe/run/supervised-stopped-from-outside", test_supervised_stopped_from_outside);
 	return g_test_run();
 }

@@ -97,12 +97,18 @@ void
 axis_test_plugins_stop(AxisTestPlugins *fx)
 {
 	AxisPluginManager *stopped = fx->manager;	/* never freed */
+	guint i;
 
 	axis_plugin_manager_stop(fx->manager);
 	fx->manager = NULL;
 	/* The end of a process, as a rule: what it guarded does not stay held. */
 	g_atomic_int_set(&axis_plugin_stopped_bits, 0);
-	/* Nothing of it uses the pool any more. */
+	/* Nothing of it uses the pool any more.  The stop waits some seconds for
+	 * the deliveries it cut short and leaves behind those still going (the
+	 * daemon then keeps its pool): a busy machine can take longer than that
+	 * to end a script and write down what it did. */
+	for (i = 0; stopped != NULL && axis_plugin_manager_is_busy(stopped) && i < 6000; i++)
+		g_usleep(10000);
 	g_assert_true(stopped == NULL || !axis_plugin_manager_is_busy(stopped));
 }
 
@@ -214,6 +220,10 @@ axis_test_plugins_start(AxisTestPlugins *fx)
 	 * plugin's share of lost threads is a test of its own
 	 * (test-plugin-thread.c). */
 	axis_plugin_thread_set_max_lost_each(G_MAXUINT);
+	/* A plugin is tried first in a child, here the sanitized axisd, which
+	 * took more than Axis's ten seconds over it on a busy machine: a minute
+	 * here, unless the case is about the limit. */
+	axis_plugin_manager_set_load_timeout(fx->load_ms != 0 ? fx->load_ms : 60000);
 	memset(&config, 0, sizeof(config));
 	config.pool = fx->pool;
 	config.built_in_dir = fx->own ? AXIS_BUILT_PLUGINS : NULL;

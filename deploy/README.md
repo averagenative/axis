@@ -1976,7 +1976,8 @@ secret.
   checks what one machine without a GPU can: the `run` script is valid
   shell, `compose config` accepts `compose.yaml` for each encoder, and
   Quadlet's generator accepts `axis-worker.container` in a dry run.
-- Every push to `main` runs these checks and `make fuzz` on GitHub
-  (`.github/workflows/checks.yml`), each in a job of its own. There, a part
+- Every pull request to `main` and every push to it runs these checks and
+  `make fuzz` on GitHub (`.github/workflows/checks.yml`), each in a job of
+  its own, unless the change holds documents only. There, a part
   of `make check-examples` that is skipped fails the job, because the
   workflow installs every prerequisite.

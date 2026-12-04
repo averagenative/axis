@@ -495,9 +495,10 @@ axis_identify_season_folder(const gchar *name);
  * @code: %NULL when the name holds episodes (by numbers, or by a date);
  *   else why it holds none: "no_episode" (no season and episode),
  *   "absolute_only" (an absolute number alone, or a season and one),
- *   "cross_season" (episodes numbered across seasons), "season_pack" (a
- *   whole season or several, or Complete), "season_folder" (a season other
- *   than its season folder's)
+ *   "cross_season" (episodes numbered across seasons), "partial_season" (a
+ *   part or a volume of a season), "season_list" (seasons listed, not a
+ *   range), "season_pack" (a whole season or several, or Complete),
+ *   "season_folder" (a season other than its season folder's)
  * @text: what it holds ("S01E02-E03", "dated 2024-03-15") or the reason, a
  *   sentence
  * @date: a daily show's air date ("YYYY-MM-DD"), "" for numbers

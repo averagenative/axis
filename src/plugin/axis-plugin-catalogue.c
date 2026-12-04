@@ -23,8 +23,13 @@
 #define IDENTITY TITLE "library file_path state reason user"
 #define DISK "disk file_path state old_state reason size_bytes free_bytes"
 #define YOUTUBE "title video_id file_path size_bytes state old_state error user"
+/* A notice of the page "Needs attention": written by Axis's readings of the
+ * notices, not by a change (data/migrations/0102_attention_told.sql). */
+#define ATTENTION "notice subject text link count since state old_state"
 
 static const AxisPluginEventInfo events[] = {
+	{ "attention.ended", "Something no longer needs your attention", ATTENTION },
+	{ "attention.raised", "Something needs your attention", ATTENTION },
 	{ "client.failing", "A download client stopped working", "client state old_state error" },
 	{ "client.recovered", "A download client works again", "client state old_state error" },
 	{ "conversion.encoded", "A conversion was encoded and is being checked", CONVERSION },

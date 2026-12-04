@@ -23,6 +23,7 @@
 #include "core/axis-outbound.h"
 #include "plugin/axis-plugin-loadsum.h"
 #include "plugin/axis-plugin-thread.h"
+#include "probe/axis-probe-run.h"
 
 AXIS_TEST_PLUGIN_MAIN;
 
@@ -588,7 +589,14 @@ static const Gate gates[] = {
 	{ "kill -9 $$; sleep 1\n", AXIS_PLUGIN_ALLOW, NULL, AXIS_PLUGIN_GUARD_HELD },
 	{ "sleep 30\n", AXIS_PLUGIN_ALLOW, NULL, AXIS_PLUGIN_GUARD_HELD },
 	/* Later: a purge cannot be delayed, so that is no answer to it. */
-	{ "echo 120; exit 11\n", AXIS_PLUGIN_DELAY, NULL, AXIS_PLUGIN_GUARD_HELD }
+	{ "echo 120; exit 11\n", AXIS_PLUGIN_DELAY, NULL, AXIS_PLUGIN_GUARD_HELD },
+	/* A number beyond 255, or below 0, is what the system makes of it, its
+	 * last 8 bits (bash's exit takes the rest of the division by 256), as
+	 * Axis reads it: 110767407115 is 11, later, as above; -246 is 10, no. */
+	{ "echo 120; exit 110767407115\n", AXIS_PLUGIN_DELAY, NULL, AXIS_PLUGIN_GUARD_HELD },
+	{ "exit -246\n", AXIS_PLUGIN_DENY, "It gave no reason.", AXIS_PLUGIN_GUARD_DENIED },
+	/* Beyond 64 bits bash says it is no number and exits 2: no answer. */
+	{ "exit 99999999999999999999\n", AXIS_PLUGIN_ALLOW, NULL, AXIS_PLUGIN_GUARD_HELD }
 };
 
 static void
@@ -614,6 +622,64 @@ test_gate(Fixture *fx, gconstpointer data)
 	/* Not chosen: not asked. */
 	g_assert_cmpint(axis_plugin_guard("replace.before", "file:1", "a file", NULL, NULL), ==, AXIS_PLUGIN_GUARD_PASS);
 	g_assert_cmpint(axis_test_plugins_state(fx, "run-scripts"), ==, AXIS_PLUGIN_ACTIVE);
+}
+
+typedef struct
+{
+	AxisPluginGuard  guard;
+	gchar           *reason;
+} GuardCall;
+
+static gpointer
+guard_thread(gpointer data)
+{
+	GuardCall *call = data;
+
+	call->guard = axis_plugin_guard("purge.before", "recycle:1", "a file", &call->reason, "title", "The Lantern Keepers",
+		NULL);
+	return NULL;
+}
+
+/* Axis is told to end from outside (a stop of the service signals all its
+ * processes) while a decision script runs that does not listen to SIGTERM,
+ * and its supervisor gives up before it sees the script end (stuck on a hung
+ * mount, which the hook stands in for): the script gave no answer, so what it
+ * guards is held, and the history says how it ended. */
+static void
+test_gate_stopped(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *path = g_build_filename(fx->data, "supervisor", NULL);
+	g_autofree gchar *text = g_strdup_printf("trap '' TERM\necho $PPID > '%s'\nexec sleep 60\n", path);
+	g_autofree gchar *pid_text = NULL;
+	GuardCall call = { AXIS_PLUGIN_GUARD_PASS, NULL };
+	GThread *thread;
+	pid_t supervisor;
+	guint i;
+
+	scripts_on(fx);
+	script(fx, "gate.sh", text);
+	axis_test_plugins_set(fx, "run-scripts", "gate-hooks", "purge.before");
+	axis_test_plugins_set(fx, "run-scripts", "gate-script", "gate.sh");
+	axis_test_plugins_set(fx, "run-scripts", "gate-timeout", "20");
+	axis_probe_run_supervisor_gives_up_for_test(TRUE);
+	thread = g_thread_new("guard", guard_thread, &call);
+	/* Its supervisor's pid, which is also its process group's, once the
+	 * line is whole. */
+	for (i = 0; i < 750; i++) {
+		g_clear_pointer(&pid_text, g_free);
+		if (g_file_get_contents(path, &pid_text, NULL, NULL) && strchr(pid_text, '\n') != NULL)
+			break;
+		g_usleep(20000);
+	}
+	g_assert_nonnull(pid_text);
+	supervisor = (pid_t)g_ascii_strtoll(pid_text, NULL, 10);
+	g_assert_cmpint(supervisor, >, 1);
+	g_assert_cmpint(kill(-supervisor, SIGTERM), ==, 0);
+	g_thread_join(thread);
+	axis_probe_run_supervisor_gives_up_for_test(FALSE);
+	g_assert_cmpint(call.guard, ==, AXIS_PLUGIN_GUARD_HELD);
+	last_is(fx, "SIGKILL", NULL);
+	g_free(call.reason);
 }
 
 /* What Run scripts holds when it cannot answer is the decisions it is set
@@ -649,15 +715,27 @@ test_gate_narrow(Fixture *fx, gconstpointer data)
 	}
 }
 
-/* Events of different things at once, of one thing in order. */
+/* Events of different things at once, of one thing in order.  Four at a
+ * time: each script waits until the scripts of the three other downloads for
+ * its release have begun, and fails after a minute without them.  (Not a
+ * bound on the whole time, which a busy machine passed.) */
 static void
 test_parallel(Fixture *fx, gconstpointer data)
 {
-	gint64 start;
+	g_autofree gchar *text = NULL;
 	guint i;
 
 	scripts_on(fx);
-	script(fx, "s.sh", "sleep 1; echo \"$AXIS_DOWNLOAD_ID $AXIS_RELEASE\"\n");
+	axis_test_plugins_set(fx, "run-scripts", "rule1-timeout", "120");
+	text = g_strdup_printf("d='%s'\n"
+		": > \"$d/$AXIS_RELEASE$AXIS_DOWNLOAD_ID\"\n"
+		"n=0\n"
+		"until [ -e \"$d/${AXIS_RELEASE}0\" ] && [ -e \"$d/${AXIS_RELEASE}1\" ] && [ -e \"$d/${AXIS_RELEASE}2\" ] &&"
+		" [ -e \"$d/${AXIS_RELEASE}3\" ]; do\n"
+		"\tn=$((n + 1)); [ $n -le 1200 ] || exit 9; sleep 0.05\n"
+		"done\n"
+		"echo \"$AXIS_DOWNLOAD_ID $AXIS_RELEASE\"\n", fx->data);
+	script(fx, "s.sh", text);
 	for (i = 0; i < 4; i++) {
 		g_autofree gchar *entity = g_strdup_printf("download:%u \"odd\\name\"", i);
 		g_autofree gchar *first = g_strdup_printf("{\"download_id\": %u, \"release\": \"a\"}", i);
@@ -666,13 +744,10 @@ test_parallel(Fixture *fx, gconstpointer data)
 		emit(fx, "download.finished", entity, first);
 		emit(fx, "download.finished", entity, second);
 	}
-	start = g_get_monotonic_time();
 	axis_plugin_manager_start(fx->manager);
-	for (i = 0; i < 400 && runs_now(fx) < 8; i++)
+	for (i = 0; i < 3000 && runs_now(fx) < 8; i++)
 		g_usleep(50000);
 	g_assert_cmpuint(runs_now(fx), ==, 8);
-	/* Four at a time, two rounds: not eight seconds. */
-	g_assert_cmpint(g_get_monotonic_time() - start, <, 7 * G_USEC_PER_SEC);
 	for (i = 0; i < 4; i++) {
 		g_autofree gchar *sql = g_strdup_printf("SELECT string_agg(split_part(btrim(output, E' \n'), ' ', 2), '' ORDER BY id) FROM"
 			" plugin_run WHERE output LIKE '%u %%'", i);
@@ -1926,6 +2001,7 @@ main(
 	ADD("scripts/descendants", test_descendants);
 	ADD("scripts/off-ends-it", test_off_ends_script);
 	ADD("scripts/gate-narrow", test_gate_narrow);
+	ADD("scripts/gate-stopped", test_gate_stopped);
 	ADD("scripts/unconfined-refused", test_unconfined_refused);
 	ADD("scripts/private-folder", test_private_folder);
 	ADD("scripts/too-much", test_too_much);

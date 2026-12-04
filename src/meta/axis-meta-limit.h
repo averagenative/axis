@@ -104,7 +104,8 @@ axis_meta_limiter_failed(
 	const gchar     *message
 );
 
-/* The provider answered (whatever it said): the back-off ends. */
+/* The provider answered (whatever it said): the back-off ends, and it has
+ * answered since the daemon started. */
 void
 axis_meta_limiter_answered(AxisMetaLimiter *self);
 
@@ -115,6 +116,8 @@ axis_meta_limiter_answered(AxisMetaLimiter *self);
  * @backoff_until_us: real time the back-off ends, 0 for none
  * @failures: failures in a row
  * @requests: requests started since the daemon started
+ * @answered: it answered a request since the daemon started, whatever it
+ *   said (a refusal of the key is an answer)
  * @last_request_us: real time of the latest, 0 for none
  * @last_error: (nullable): the latest failure or pause, safe to show
  * @last_error_us: when
@@ -127,6 +130,7 @@ typedef struct
 	gint64   backoff_until_us;
 	guint    failures;
 	guint64  requests;
+	gboolean answered;
 	gint64   last_request_us;
 	gchar   *last_error;
 	gint64   last_error_us;

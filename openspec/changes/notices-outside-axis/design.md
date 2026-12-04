@@ -18,6 +18,7 @@ A notice is not a row, so no trigger can see it. A note in memory would be lost 
 - **When it runs.** When the board's signature (`board_signature()`: kinds, subjects, levels, numbers and "newest") changed since the last statement that worked; when the last one left notices waiting to be told ended; at the first reading after a start; and after one that failed. A board that does not change costs no statement.
 - **The outbox.** `plugin_emit()` writes the event and one delivery for each plugin that listens, as for every other event: at least once, with the same id at each delivery. The entity is `attention:<kind>/<subject>`, so that the events of one notice reach a plugin in order. While no plugin listens, no event is written, and the record is kept all the same.
 - **A stop.** A reading that a stop calls off may not run its statement. The table is the truth, and the first reading after the next start compares with it again.
+- **As built (slice 1), two points differ.** Only a payload made because what is told changed marks the board stale. One made because notices wait to be told ended, or because the last statement failed, waits for the next reading, at the latest the period's minute: otherwise a notice gone for its five quiet minutes, a notice told before a start and gone for the hour after it, or a database that refuses the statement would have the board read every 10 seconds all that time. "Ended" is told up to a minute later for it. And what is judged a change is the board's signature together with what the sources could not know yet and whether the reading was whole: a disk that came back while Axis was stopped is on the board neither before nor after its first check, and only the "not known" that ends with that check makes the statement run that finds it gone.
 
 ## What is remembered
 
@@ -51,6 +52,16 @@ A notice is not a row, so no trigger can see it. A note in memory would be lost 
 - **A details provider's refused key** is known in memory only. After a start it is not known until the provider answers again, which can take longer than the hour when nothing is looked up. So its source (`attention_source()` in `src/web/axis-web-meta.c`) answers "not known" for a provider that has not answered since the start. The bell then shows it again at the first refusal, as before: a dismissal of it is kept until then, and the notice's "newest" is later, so it is shown.
 - **A module switched off** has no notices, in the bell and here: they are told ended after the five minutes.
 
+### The waits measured in memory, as read when slice 1 was built
+
+Each source whose wait is measured in memory was read (task 1.6). A notice must be back within the hour after a start, or its source must answer "not known" until it can tell.
+
+- **The outbound interface** (`attention_source()` in `src/web/axis-web-outbound-page.c`): the outage's start is in memory (`axis_outbound_get_last()`), and begins again when the daemon configures the binding at its start. Its notice is back 10 minutes after a start while the interface is still down, within the hour. Nothing was changed. `/web-attention/told/wait-begins-again` restarts it.
+- **Media servers** (`src/web/axis-web-compat.c`): the wait is not in memory. The failures and the last check that worked are in `compat_state`, which a start does not reset. Nothing was changed.
+- **Workers** (`src/web/axis-web-workers.c`): a silent worker is "not known" until the daemon has been up for the worker's wait (10 minutes). Paused and refused workers are read from `worker`. The built-in worker's notice is its supervisor's state in memory, set as soon as the worker cannot run. Nothing was changed.
+- **A reverse proxy** (`src/web/axis-web-auth-proxies.c`): "not known" until ten forwarded requests came after the start. Nothing was changed.
+- **A details provider's refused key**: changed as designed above. `AxisMetaProviderStatus` had no field that says whether the provider answered since the start, so `answered` was added (`src/meta/axis-meta.h`, from `axis_meta_limiter_answered()`, which every answer calls, a refusal of the key included).
+
 ## Dismissals
 
 A dismissal changes nothing of what is told. It belongs to one user and to the bell. "Raised" is told when the notice appears, before anyone could dismiss it, and "ended" tells everyone who heard the first that it is over. Telling per user is Later.
@@ -72,7 +83,7 @@ A notice reaches a destination after its own wait (none, 10 minutes or 30 minute
 | `notice` | `AXIS_NOTICE` | the notice's kind, such as `volume.offline` |
 | `subject` | `AXIS_SUBJECT` | the id of the one thing it is about, empty for a count of many |
 | `text` | `AXIS_TEXT` | the sentence, as the bell shows it |
-| `link` | `AXIS_LINK` | the page in Axis where it is dealt with, such as `/storage/3` |
+| `link` | `AXIS_LINK` | the page in Axis where it is dealt with, such as `/storage/volumes/3` |
 | `count` | `AXIS_COUNT` | how many things it stands for |
 | `since` | `AXIS_SINCE` | when it began, in seconds since 1970, empty when not known |
 | `state` | `AXIS_STATE` | `not-working`, `waiting-for-you` or `worth-a-look`; `ended` for `attention.ended` |
@@ -137,7 +148,7 @@ The reason the plugin gives Axis for each event names each destination and what 
 
 ### The message
 
-Discord, ntfy, Gotify and Matrix get one line. For the two new events it is the level and the sentence, and the link when "Address of this Axis, for links" is set: "Not working: The disk Attic has been offline for 25 minutes. https://axis.example.com/storage/3". The end is "No longer needs attention: " and the sentence. For Discord the link is added after the sentence's Markdown is escaped, so that it stays a link: it is the address an administrator set and a path of Axis. A test begins with "Test: ". Other events are as today. JSON gets the whole event, as today.
+Discord, ntfy, Gotify and Matrix get one line. For the two new events it is the level and the sentence, and the link when "Address of this Axis, for links" is set: "Not working: The disk Attic has been offline for 25 minutes. https://axis.example.com/storage/volumes/3". The end is "No longer needs attention: " and the sentence. For Discord the link is added after the sentence's Markdown is escaped, so that it stays a link: it is the address an administrator set and a path of Axis. A test begins with "Test: ". Other events are as today. JSON gets the whole event, as today.
 
 ### Limits and checks
 

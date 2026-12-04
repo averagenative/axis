@@ -142,7 +142,7 @@ typedef struct
 typedef struct
 {
 	guint        size;        /* AXIS_PLUGIN_INIT() */
-	const gchar *method;      /* "GET" or "POST" */
+	const gchar *method;      /* "GET", "POST" or "PUT"; PUT came after the first version (an older Axis answers 0 and a reason) */
 	const gchar *url;
 	const gchar *content_type;
 	const gchar *body;        /* NULL for none */

@@ -254,6 +254,14 @@ event(const AxisPluginHost *host, const AxisPluginCall *call, gchar **reason)
 
 		AXIS_PLUGIN_INIT(request);
 		request.method = "GET";
+		/* "http-method:PUT": that method, with a body and a header. */
+		if (g_str_has_prefix(what, "http-method:")) {
+			request.method = what + strlen("http-method:");
+			request.content_type = "text/plain";
+			request.body = "a body";
+			request.auth_header = "X-Test-Key";
+			request.auth_value = "the-value";
+		}
 		request.url = url;
 		request.timeout_s = 5;
 		status = host->http(host, &request, want_reply ? &reply : NULL, want_problem ? &problem : NULL);
@@ -262,6 +270,16 @@ event(const AxisPluginHost *host, const AxisPluginCall *call, gchar **reason)
 
 			host->reason(host, said);
 			g_free(said);
+		}
+	} else if (g_str_has_prefix(what, "data-set:")) {
+		/* "data-set:KEY=VALUE": one write, and whether it was taken. */
+		gchar *eq = strchr(what, '=');
+
+		if (eq != NULL) {
+			g_autofree gchar *key = g_strndup(what + strlen("data-set:"), (gsize)(eq - what) - strlen("data-set:"));
+			gboolean taken = host->data_set(host, key, eq + 1);
+
+			host->reason(host, taken ? "taken" : "refused");
 		}
 	} else if (strcmp(what, "slow") == 0) {
 		g_usleep(300000);

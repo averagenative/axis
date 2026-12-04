@@ -956,6 +956,24 @@ episode or a season. A release that is numbered for an episode the
 provider does not list is never grabbed or imported for a guessed episode.
 The series page says how many releases it passed over for that reason.
 
+A release whose name says that it is a part or a volume of a season, such
+as `The.Lantern.Keepers.S02.Part.1.1080p.WEB-DL-GROUP` or
+`The Lantern Keepers S04 Vol.1`, is not taken as the whole season. Its
+name does not say which episodes it holds, so Axis refuses it with that
+reason and searches for the season's wanted episodes one by one, as it
+does when no pack is acceptable. If you know which episodes a part holds,
+select **Manual search** of the season, select **Grab it by force** on the
+release, and tick those episodes. Axis does not tick the whole season for
+you.
+
+A release whose name lists seasons, such as `S01 S02 S04`, or names two
+seasons with no hyphen between them, such as `S01 S05`, is refused too: it
+does not say that it holds the seasons between. A range of seasons holds
+every season of the range, and the provider must list each of them. Axis
+reads these forms as ranges: `S01-S06`, `S01 - S06`, `Season 01 - Season
+06`, three or more seasons in a row such as `S02 S03 S04`, and two seasons
+with "Complete" before or after them, such as `Complete Series S01 S05`.
+
 ### Wait for a better quality, then settle
 
 A series' quality profile can wait before it takes a lower quality, for
@@ -1008,6 +1026,8 @@ happened to every series.
 | Season pack imported but some episodes missing | Open the series and read each episode's state. Axis searches for what is still wanted. |
 | "Nothing new was queued: a search of season 1 ended a moment ago" | That search ran less than a minute ago. Read what it found on the season's line, or ask again at the time the notice gives. |
 | A season search found no pack, and its episodes are searched one by one | This is expected: when no whole-season pack is acceptable, Axis searches for each wanted episode of the season by itself. |
+| A release is refused with "it is part 1 of season 2, and its name does not say which episodes that is" | Axis searches for the season's episodes one by one. If you know which episodes the part holds, use **Grab it by force** from the season's **Manual search** and tick them. See [Season packs](#season-packs). |
+| A release is refused with "it names seasons 1, 2 and 4 and does not say it holds those between: a list of seasons is not matched" | Search each season. If you know what the release holds, use **Grab it by force** and tick its episodes, or choose a whole season. |
 | Releases are under **Ruled out** with "its indexer says it is TheTVDB ..., another series than this one" | The indexer states another series' identifier on them. If you have checked that a release is your series, use **Grab it by force**. |
 | **Not added**: "The series was not added: it was to follow TheTVDB's aired order, and ..." | Read the reason. If TheTVDB or TMDb did not answer in time, select **Try again** a minute later. If TheTVDB does not list the series, select **Add it with TMDb's numbering**. The **Requests** page offers the same two buttons for an approved request. |
 | **Not added**: "its episodes on disk were read under TMDb's numbering" | Add the series with TMDb's numbering. Then use **Change the episode numbering** on its page to move it to TheTVDB's aired order. |

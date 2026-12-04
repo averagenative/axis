@@ -1129,6 +1129,7 @@ typedef struct
 	AxisWebLimits  *limits;	/* bodies follow the gate */
 	GMainLoop      *loop;
 	AxisPluginManager *plugins;	/* nullable */
+	AxisWeb        *web;	/* nullable: the notices are told while the lock is held */
 	gboolean        taken;	/* main loop: another session took the lock */
 } Serving;
 
@@ -1167,6 +1168,9 @@ on_lock_lost(gpointer data)
 	axis_job_queue_suspend(serving->jobs);
 	if (serving->plugins != NULL)
 		axis_plugin_manager_set_paused(serving->plugins, TRUE);
+	/* Nothing of the notices is told or recorded meanwhile (any thread). */
+	if (serving->web != NULL)
+		axis_web_attention_set_telling(serving->web, FALSE);
 	g_idle_add(serving_pause_workers, serving);
 }
 
@@ -1194,6 +1198,9 @@ on_lock_regained(
 	axis_job_queue_resume(serving->jobs);
 	if (serving->plugins != NULL)
 		axis_plugin_manager_set_paused(serving->plugins, FALSE);
+	/* What stands is told at the next reading. */
+	if (serving->web != NULL)
+		axis_web_attention_set_telling(serving->web, TRUE);
 	g_idle_add(serving_pause_workers, serving);
 	axis_web_limits_set_bodies(serving->limits, TRUE);
 	/* Not while it stops (the job queue does not resume then either). */
@@ -1939,6 +1946,13 @@ serve(
 	 * main loop and a worker thread, no job kind and no queue.
 	 * axis_web_stop() ends it before any module is stopped. */
 	axis_web_attention_start(web, pool);
+	/* And told to the plugins (attention.raised, attention.ended) while
+	 * plugins are on, whether this start loads any or not (--no-plugins, a
+	 * fault guard that cannot be set up): then none listens, and what was
+	 * told is recorded all the same.  A start with plugins off that made a
+	 * manager only to hold what a plugin guards tells nothing. */
+	if (plugins != NULL && axis_config_get_plugins_enabled(config))
+		axis_web_attention_set_telling(web, TRUE);
 	/* The dashboard's figures likewise: read in the background from here on,
 	 * and a page view draws what was last read. */
 	axis_web_dashboard_start(web);
@@ -1957,6 +1971,7 @@ serve(
 	serving.daemon_lock = daemon_lock;
 	serving.jobs = jobs;
 	serving.plugins = plugins;
+	serving.web = plugins != NULL && axis_config_get_plugins_enabled(config) ? web : NULL;
 	serving.worker_api = worker_api;
 	serving.gate = gate;
 	serving.loop = loop;

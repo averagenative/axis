@@ -279,9 +279,11 @@ host_data_set(
 		if (g_utf8_validate(k, -1, NULL) && (v == NULL || g_utf8_validate(v, -1, NULL)))
 			ok = axis_db_pool_exec(plugin_of(host)->manager->pool, v == NULL ?
 				"DELETE FROM plugin_data WHERE plugin_id = $1 AND key = $2 AND $3::text IS NULL" :
-				"INSERT INTO plugin_data (plugin_id, key, value) SELECT $1, $2, $3 WHERE"
-				" (SELECT count(*) FROM plugin_data WHERE plugin_id = $1) < 10000"
-				" ON CONFLICT (plugin_id, key) DO UPDATE SET value = EXCLUDED.value", 3, params, NULL, NULL);
+				"INSERT INTO plugin_data (plugin_id, key, value, written_at) SELECT $1, $2, $3, now() WHERE"
+				" (EXISTS (SELECT 1 FROM plugin_data WHERE plugin_id = $1 AND key = $2) OR"
+				" (SELECT count(*) FROM plugin_data WHERE plugin_id = $1) < 10000)"
+				" ON CONFLICT (plugin_id, key) DO UPDATE SET value = EXCLUDED.value,"
+				" written_at = EXCLUDED.written_at", 3, params, NULL, NULL);
 	}
 	DB_END(host);
 	LEAVE;
@@ -347,10 +349,14 @@ do_http(
 	config.accept = "*/*";
 	config.traffic = AXIS_OUTBOUND_TRAFFIC_PLUGIN;
 	session = axis_http_session_new(&config, AXIS_HTTP_PURPOSE_PLUGIN);
-	if (strcmp(method, "POST") == 0) {
+	if (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0) {
 		sent = g_bytes_new(body != NULL ? body : "", body != NULL ? strlen(body) : 0);
-		ok = axis_http_session_post(session, path, content_type != NULL ? content_type : "application/json", sent,
-			NULL, &got, &response, &error);
+		if (strcmp(method, "PUT") == 0)
+			ok = axis_http_session_put(session, path, content_type != NULL ? content_type : "application/json", sent,
+				NULL, &got, &response, &error);
+		else
+			ok = axis_http_session_post(session, path, content_type != NULL ? content_type : "application/json",
+				sent, NULL, &got, &response, &error);
 	} else {
 		ok = axis_http_session_get(session, path, NULL, &got, &response, &error);
 	}
@@ -452,8 +458,9 @@ host_http(
 		return 0;
 	}
 	ENTER;
-	if (method == NULL || url == NULL || (strcmp(method, "GET") != 0 && strcmp(method, "POST") != 0))
-		trouble = g_strdup("The method is not GET or POST.");
+	if (method == NULL || url == NULL || (strcmp(method, "GET") != 0 && strcmp(method, "POST") != 0 &&
+		strcmp(method, "PUT") != 0))
+		trouble = g_strdup("The method is not GET, POST or PUT.");
 	else if (!g_utf8_validate(url, -1, NULL) || (body != NULL && strlen(body) > 1024 * 1024))
 		trouble = g_strdup("The request is not one Axis sends.");
 	else if (header != NULL && !is_token(header))

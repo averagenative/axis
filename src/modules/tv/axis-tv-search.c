@@ -679,6 +679,8 @@ judge(
 		c->reject_phrase = held->mismatched ? "numbered for no episode in the series' data" :
 			g_strcmp0(holds.code, "absolute_only") == 0 ? "only an absolute episode number" :
 			g_strcmp0(holds.code, "no_episode") == 0 ? "naming no episode" :
+			g_strcmp0(holds.code, "partial_season") == 0 ? "a part of a season" :
+			g_strcmp0(holds.code, "season_list") == 0 ? "a list of seasons" :
 			/* An anime series' own refusals (axis_tv_match_release_anime()). */
 			g_strcmp0(holds.code, "season_and_absolute") == 0 ? "a season with a bare number" :
 			g_strcmp0(holds.code, "absolute_batch") == 0 ? "a batch of part of a season" :
@@ -1753,9 +1755,13 @@ force_preview(
 	w->anime.read.name = w->anime.read.anime ? candidate->name : NULL;
 	axis_tv_match_release_anime(parsed, w->known, w->episodes->len, &w->anime.read, &holds);
 	w->anime.read.name = NULL;
-	if (parsed->season_first >= 0 && parsed->season_last <= parsed->season_first) {
+	if (parsed->seasons_listed > 0) {
+		for (i = 0; i < MIN(parsed->seasons_listed, (guint)AXIS_RELEASE_MAX_LISTED); i++)
+			g_string_append_printf(said, "%sS%02d", i > 0 ? ", " : "", parsed->seasons_named[i]);
+	} else if (parsed->season_first >= 0 && parsed->season_last <= parsed->season_first) {
 		if (parsed->episode_count == 0)
-			g_string_append_printf(said, "S%02d", parsed->season_first);
+			g_string_append_printf(said, parsed->season_part > 0 ? "S%02d part %d" : "S%02d", parsed->season_first,
+				parsed->season_part);
 		for (i = 0; i < parsed->episode_count && i < AXIS_RELEASE_MAX_NUMBERS; i++)
 			g_string_append_printf(said, "%sS%02dE%02d", i > 0 ? ", " : "", parsed->season_first, parsed->episodes[i]);
 	}
@@ -1795,6 +1801,14 @@ force_preview(
 		}
 	} else if (searched != NULL) {
 		g_hash_table_add(picked, (gpointer)&searched->id);
+	} else if (g_strcmp0(holds.code, "partial_season") == 0 || g_strcmp0(holds.code, "season_list") == 0) {
+		/* A part of a season or a list of seasons is never offered as the
+		 * whole season searched: the person says what it holds. */
+		preview->unnamed = TRUE;
+		preview->pick_help = parsed->season_part > 0 ? g_strdup_printf("Its name says it is part %d of season %d, and "
+			"not which episodes that is: tick the episodes it holds.", parsed->season_part, parsed->season_first) :
+			g_strdup("Its name lists seasons and does not say it holds those between: tick its episodes, or choose a "
+			"whole season.");
 	} else if (w->scope == AXIS_TV_SCOPE_SEASON) {
 		season = w->season;
 	} else {
@@ -1920,7 +1934,8 @@ force_preview(
 
 	/* What its import does. */
 	{
-		gboolean same = season >= 0 ? parsed->season_first == season && parsed->episode_count == 0 :
+		gboolean same = season >= 0 ? parsed->season_first == season && parsed->episode_count == 0 &&
+			parsed->season_part == 0 && parsed->seasons_listed == 0 :
 			strcmp(said->str, label->str) == 0;
 		g_autofree gchar *own = said->len > 0 && !same ? g_strdup_printf(" The release's own numbering (%s) is set "
 			"aside.", said->str) : g_strdup("");
