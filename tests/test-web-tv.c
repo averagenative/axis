@@ -8250,6 +8250,104 @@ test_anyway_fills_missing(Fixture *fx, gconstpointer data)
 	assert_contains(n, "It is taken for S01E03, and nothing is replaced: S01E04 keeps its file");
 }
 
+/* A search of season 1 of @series that found what it found and grabbed
+ * nothing, as a scheduled search leaves it while the profile waits for a
+ * better quality: a listing, then recorded as such a search. */
+static void
+season_found_waiting(
+	Fixture *fx,
+	gint64   series
+){
+	AxisAcquireSearchReport report;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_tv_run_search(fx->tv, series, AXIS_TV_SCOPE_SEASON, 1, "list", "root", NULL, &report, &error));
+	g_assert_no_error(error);
+	axis_test_db_exec(fx->t->db, "UPDATE series_search SET cause = 'scheduled', outcome = 'waiting' WHERE cause = 'list'");
+}
+
+#define FILL_PACK "Harbour.Lights.S01.1080p.BluRay.x264-GAPS"
+
+/*
+ * season-pack-fills-holes, the review's finding 2: Grab on a pack a search
+ * took to fill a season does what its words say.  S01E01 and S01E02 have
+ * WEB-DL files, S01E03 and S01E04 none.
+ * A search of season 1 found the pack and grabbed nothing (the profile
+ * waits).
+ *  - Better releases "Never": the releases page of season 1 says what the
+ *    pack fills and keeps beside Grab, and not the words of an ordinary one
+ *    click (which say what a double episode's file does).
+ *  - "As each quality profile says", the two files below the cutoff: the
+ *    post records the fill and both files as staying, and says so.
+ */
+static void
+test_fill_grab(Fixture *fx, gconstpointer data)
+{
+	static const Rel found[] = { { FILL_PACK, 6000000000 } };
+	static const gchar fills[] = "it is taken to fill 2 episodes with no file (S01E03 and S01E04), and nothing is "
+		"replaced: 2 files are kept, those of S01E01 and S01E02";
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *action = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *n = NULL;
+	g_autofree gchar *expected = NULL;
+	gint64 series = add_series(fx, "202", AXIS_TV_MONITOR_ALL);
+	gint64 f1;
+	gint64 f2;
+	gint64 candidate;
+	AxisTestReply reply;
+
+	g_assert_true(axis_settings_set(fx->settings, "quality.upgrades", "never", &error));
+	g_assert_no_error(error);
+	in_library(fx, series, episode_id(fx, series, 1, 1), "Harbour Lights/Season 01/Harbour Lights - S01E01 WEBDL-1080p.mkv",
+		"webdl_1080p");
+	in_library(fx, series, episode_id(fx, series, 1, 2), "Harbour Lights/Season 01/Harbour Lights - S01E02 WEBDL-1080p.mkv",
+		"webdl_1080p");
+	f1 = qi(fx, "SELECT file_id FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT,
+		episode_id(fx, series, 1, 1));
+	f2 = qi(fx, "SELECT file_id FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT,
+		episode_id(fx, series, 1, 2));
+	set_releases(fx, found, G_N_ELEMENTS(found));
+	season_found_waiting(fx, series);
+	n = q(fx, "SELECT count(*) FROM series_grab");
+	g_assert_cmpstr(n, ==, "0");
+	g_clear_pointer(&n, g_free);
+	page = g_strdup_printf("/series/%" G_GINT64_FORMAT "/releases?season=1", series);
+	action = g_strdup_printf("/series/%" G_GINT64_FORMAT "/grab", series);
+
+	/* "Never": the fill's words, not an ordinary one click's. */
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, fills);
+	assert_contains(reply.body, ">Grab</button>");
+	assert_lacks(reply.body, "With Grab, it is taken for");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* "As each quality profile says": the click keeps both files. */
+	g_assert_true(axis_settings_set(fx->settings, "quality.upgrades", "profile", &error));
+	g_assert_no_error(error);
+	season_found_waiting(fx, series);
+	candidate = qi(fx, "SELECT id FROM series_candidate WHERE name = '" FILL_PACK "' ORDER BY id DESC LIMIT 1");
+	n = q(fx, "SELECT accepted::text FROM series_candidate WHERE id = %" G_GINT64_FORMAT, candidate);
+	g_assert_cmpstr(n, ==, "true");
+	g_clear_pointer(&n, g_free);
+	form = g_strdup_printf("candidate=%" G_GINT64_FORMAT, candidate);
+	reply = post_as(fx, fx->admin, page, action, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	expected = g_strdup_printf("[{\"fill\": [%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT "]}, {\"keep\": %" G_GINT64_FORMAT
+		"}, {\"keep\": %" G_GINT64_FORMAT "}]", episode_id(fx, series, 1, 3), episode_id(fx, series, 1, 4), MIN(f1, f2),
+		MAX(f1, f2));
+	n = q(fx, "SELECT replaces_files::text FROM series_grab");
+	g_assert_cmpstr(n, ==, expected);
+	g_clear_pointer(&n, g_free);
+	n = q(fx, "SELECT why FROM series_grab");
+	assert_contains(n, "It is taken to fill 2 episodes with no file (S01E03 and S01E04), and nothing is replaced: 2 "
+		"files are kept, those of S01E01 and S01E02.");
+}
+
 /*
  * season-pack-fills-holes: the setting on the settings page, with a plain
  * label and help that says 0 turns it off; 0 to 100 are taken, 101 is
@@ -8290,6 +8388,7 @@ main(int argc, char **argv)
 	g_test_init(&argc, &argv, NULL);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/series-monitoring", Fixture, NULL, test_series_monitoring);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/fill-setting", Fixture, NULL, test_fill_setting);
+	AXIS_TEST_ADD_DB_CASE("/web/tv/fill-grab", Fixture, NULL, test_fill_grab);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/replace-grab", Fixture, NULL, test_replace_grab);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/anime-kind", Fixture, NULL, test_anime_kind);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/anime-add", Fixture, NULL, test_anime_add);

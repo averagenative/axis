@@ -62,12 +62,22 @@ typedef struct
 	 * have, never over them, and only when it holds an episode with no file
 	 * (keep_beside()). */
 	gboolean       replaces_nothing;
-	/* ... and the grab was a search's, of a pack taken to fill a season that
-	 * is partly on disk (season-pack-fills-holes): a file of it that holds an
-	 * episode with a file beside one without is not placed either, so that no
-	 * episode gets a second copy by itself; and an episode it was taken for
-	 * that gets no file is recorded (finished()). */
+	/* The grab is of a pack taken to fill a season that is partly on disk
+	 * (season-pack-fills-holes), by a search or by a person's Grab of a
+	 * release a search judged so: the grab says so itself, with the episodes
+	 * it fills (AXIS_TV_GRAB_FILLS(), @fills: episode ids), whatever keep
+	 * entries it has.  It replaces nothing (@replaces_nothing), and a file of
+	 * it is placed only when every episode it holds is one of @fills that is
+	 * still monitored, not held, with no file, and with no file a scan
+	 * missed lately (@suspected: episode ids with a linked video file in the
+	 * state "suspected"); else it is left in the download, a double
+	 * episode's file that also holds an episode with a file included, so that
+	 * no episode gets a second copy (keep_beside()).  An episode of @fills
+	 * that gets no file is recorded (finished()).  @manual: a person's Grab. */
 	gboolean       fill;
+	gboolean       manual;
+	GHashTable    *fills;
+	GHashTable    *suspected;
 } ImportData;
 
 static void
@@ -81,6 +91,8 @@ import_data_free(ImportData *d)
 	g_clear_pointer(&d->files, g_hash_table_unref);
 	g_clear_pointer(&d->holds, g_hash_table_unref);
 	g_clear_pointer(&d->grabbed, g_hash_table_unref);
+	g_clear_pointer(&d->fills, g_hash_table_unref);
+	g_clear_pointer(&d->suspected, g_hash_table_unref);
 	axis_meta_title_free(d->title);
 	g_free(d);
 }
@@ -233,6 +245,8 @@ resolve(
 	g_autofree gchar *hold = NULL;
 	gboolean replaces_nothing = FALSE;
 	gboolean manual = TRUE;
+	gboolean fill = FALSE;
+	g_autofree gchar *fill_ids = NULL;
 	ImportData *d;
 	guint i;
 
@@ -250,10 +264,11 @@ resolve(
 		        "  AND c.state = 'done' AND c.outcome = 'replace' ORDER BY c.id DESC LIMIT 1), sf.quality, '')),"
 		        " g.source, g.bound, coalesce(g.bound_season, -1), g.grabbed_by,"
 		        " EXISTS (SELECT 1 FROM jsonb_array_elements(g.forced) x WHERE x->>'c' = 'one_file'),"
-		        /* A one-click grab that left files in place ({"keep": id}), or a
-		         * search's pack taken to fill a season; and which. */
+		        /* A one-click grab that left files in place ({"keep": id}). */
 		        " EXISTS (SELECT 1 FROM jsonb_array_elements(g.replaces_files) x"
-		        "  WHERE jsonb_typeof(x) = 'object' AND x ? 'keep'), g.manual"
+		        "  WHERE jsonb_typeof(x) = 'object' AND x ? 'keep'), g.manual,"
+		        /* A pack taken to fill a season, and the episodes it fills. */
+		        " " AXIS_TV_GRAB_IS_FILL("g") ", array_to_string(ARRAY" AXIS_TV_GRAB_FILLS("g") ", ',')"
 		        " FROM series_grab g WHERE g.download_id = $1::bigint ORDER BY g.closed_at IS NULL DESC, g.id DESC"
 		        " LIMIT 1", 1, params, &grab, error))
 			return FALSE;
@@ -276,6 +291,8 @@ resolve(
 				axis_db_result_get_boolean(grab, 0, 10, &one_file);
 				axis_db_result_get_boolean(grab, 0, 11, &replaces_nothing);
 				axis_db_result_get_boolean(grab, 0, 12, &manual);
+				axis_db_result_get_boolean(grab, 0, 13, &fill);
+				fill_ids = row_text(grab, 0, 14);
 			}
 		}
 	}
@@ -444,10 +461,44 @@ resolve(
 		g_ptr_array_add(list, existing);
 	}
 	/* A person's one-click grab (Grab, Grab it anyway) that left files in
-	 * place, or a search's pack taken to fill a season: only such grabs
-	 * record any (not a grab by hand or by force). */
-	d->replaces_nothing = !bound && replaces_nothing;
-	d->fill = d->replaces_nothing && !manual;
+	 * place, and a pack taken to fill a season, which says so whether or not
+	 * it found a file to keep (a file linked since its claim stays all the
+	 * same): only such grabs record any (not a grab by hand or by force). */
+	d->fill = !bound && fill;
+	d->manual = manual;
+	d->replaces_nothing = !bound && (replaces_nothing || fill);
+	if (d->fill) {
+		g_auto(GStrv) each = g_strsplit(fill_ids != NULL ? fill_ids : "", ",", 0);
+		g_autoptr(AxisDbResult) missed = NULL;
+
+		d->fills = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
+		for (i = 0; each[i] != NULL; i++) {
+			gint64 *key;
+
+			if (each[i][0] == '\0')
+				continue;
+			key = g_new(gint64, 1);
+			*key = g_ascii_strtoll(each[i], NULL, 10);
+			g_hash_table_add(d->fills, key);
+		}
+		/* A file a scan did not see lately, which may be seen again: its
+		 * episode is not filled, so that it does not end with two files. */
+		params[0] = series_text;
+		if (!axis_db_conn_exec(conn, "SELECT DISTINCT sfe.episode_id FROM series_file sf"
+		        " JOIN series_file_episode sfe ON sfe.file_id = sf.file_id JOIN library_file lf ON lf.id = sf.file_id"
+		        " WHERE sf.series_id = $1::bigint AND lf.state = 'suspected' AND lf.kind = 'video'", 1, params, &missed,
+		        error)) {
+			import_data_free(d);
+			return FALSE;
+		}
+		d->suspected = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
+		for (i = 0; i < axis_db_result_get_n_rows(missed); i++) {
+			gint64 *key = g_new(gint64, 1);
+
+			*key = row_int(missed, i, 0, 0);
+			g_hash_table_add(d->suspected, key);
+		}
+	}
 	d->grabbed = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
 	for (i = 0; grabbed != NULL && i < axis_db_result_get_n_rows(grabbed); i++) {
 		gint64 *key = g_new(gint64, 1);
@@ -1102,11 +1153,16 @@ lot_refusal(
  * episodes keep theirs (AxisImportUnit.beside).  The file is placed only
  * when it holds an episode that has no file now: one that holds only
  * episodes that have files is left in the download (*@reason), since placing
- * it would only make a second copy.  A search's pack taken to fill a season
+ * it would only make a second copy.  A pack taken to fill a season
  * (ImportData.fill, season-pack-fills-holes) leaves a file that holds both
  * in the download too: placed, it would give the episodes that have a file a
- * second one, which no search does by itself (a person's one click does, and
- * says so first).  %TRUE when the file goes on to be decided as any other.
+ * second one, which a fill never does (a person's one click of another
+ * release does, and says so first).  And it places a file only when each
+ * episode it holds with no file is one the fill was taken for that is still
+ * monitored and not held, and whose file, if it had one, no scan missed
+ * lately: an episode held, or not wanted, when the fill was judged gets
+ * nothing from it, whatever its grab claimed.  %TRUE when the file goes on
+ * to be decided as any other.
  */
 static gboolean
 keep_beside(
@@ -1118,6 +1174,8 @@ keep_beside(
 	gchar                  **reason
 ){
 	g_autoptr(GString) beside = NULL;
+	const AxisTvEpisode *stop = NULL;
+	const gchar *how = d->manual ? "grabbed with one click to fill a season" : "taken by a search to fill a season";
 	gboolean hole = FALSE;
 	guint n_beside = 0;
 	guint i;
@@ -1132,6 +1190,11 @@ keep_beside(
 
 		if (files == NULL || files->len == 0) {
 			hole = TRUE;
+			/* A fill's: an episode it fills, as it is now. */
+			if (d->fill && stop == NULL && (d->fills == NULL || !g_hash_table_contains(d->fills, &e->id) ||
+			    !e->monitored || axis_tv_hold_stops(e->search_hold) ||
+			    (d->suspected != NULL && g_hash_table_contains(d->suspected, &e->id))))
+				stop = e;
 			continue;
 		}
 		code = axis_tv_episode_label(e->season, e->number);
@@ -1143,15 +1206,30 @@ keep_beside(
 	if (!hole) {
 		*reason = g_strdup_printf("it holds %s, and %s a file already: this download was %s for the episodes that had "
 			"no file, and it replaces nothing, so a file that holds only episodes that have files is not placed", label,
-			n_beside == 1 ? "that episode has" : "each of those episodes has", d->fill ? "taken by a search to fill a "
-			"season" : "grabbed with one click");
+			n_beside == 1 ? "that episode has" : "each of those episodes has", d->fill ? how : "grabbed with one click");
 		return FALSE;
 	}
 	if (d->fill && n_beside > 0) {
-		*reason = g_strdup_printf("it holds %s, and %s %s a file already: this download was taken by a search to fill "
-			"the episodes of a season that had no file, and it replaces nothing, so a file that also holds an episode "
-			"with a file is not placed, which would give that episode a second copy. The episode with no file is "
-			"searched for again", label, beside->str, n_beside == 1 ? "has" : "have");
+		*reason = g_strdup_printf("it holds %s, and %s %s a file already: this download was %s for the episodes that "
+			"had no file, and it replaces nothing, so a file that also holds an episode with a file is not placed, which "
+			"would give that episode a second copy. The episode with no file is searched for again", label, beside->str,
+			n_beside == 1 ? "has" : "have", how);
+		return FALSE;
+	}
+	if (stop != NULL) {
+		g_autofree gchar *code = axis_tv_episode_label(stop->season, stop->number);
+
+		if (d->suspected != NULL && g_hash_table_contains(d->suspected, &stop->id))
+			*reason = g_strdup_printf("it holds %s, whose file a scan of the library did not see lately and may see "
+				"again: this download was %s, and it gives no episode a second copy, so the file is not placed", code,
+				how);
+		else
+			*reason = g_strdup_printf("it holds %s, which %s: this download was %s, and it places a file only on an "
+				"episode it was taken to fill that is still monitored, not held and without a file, so the file is not "
+				"placed", code, d->fills == NULL || !g_hash_table_contains(d->fills, &stop->id) ? "it was not taken to "
+				"fill" : !stop->monitored ?
+				"is not monitored now" : "is held now, since Sonarr, which it was migrated from, has a file for it that "
+				"Axis does not see", how);
 		return FALSE;
 	}
 	if (n_beside > 0)
@@ -1520,30 +1598,34 @@ finished(
 	 * could have been the missing one stops the import before this): the
 	 * grab's record and the series' history say which, and no search grabs
 	 * the same release again for it (load() in axis-tv-search.c reads this
-	 * record by how it begins).  So does a search's pack taken to fill a
-	 * season, for a monitored episode it was taken for that got no file (the
-	 * pack had no file for it alone, or its file also held an episode with a
-	 * file: keep_beside()), so that the same pack is not downloaded again for
-	 * nothing (season-pack-fills-holes). */
+	 * record by how it begins).  So does a pack taken to fill a season, for
+	 * an episode it was taken to fill that got no file and is still monitored
+	 * and not held (the pack had no file for it alone, or the import left
+	 * that file: keep_beside()), so that the same pack is not downloaded
+	 * again for nothing (season-pack-fills-holes): an anime series' range of
+	 * absolute numbers that is whole seasons is such a pack too, said by
+	 * season and episode.  An episode with a file a scan missed lately has a
+	 * file still, and is not named. */
 	if (d != NULL && (d->grab_absolute || d->fill)) {
-		params[1] = d->grab_absolute ? "f" : "t";
+		params[1] = d->fill ? "t" : "f";
 		if (!axis_db_conn_exec(conn, "SELECT string_agg(x.label, ', ' ORDER BY x.season_number, x.number) FROM (SELECT"
 		        " e.season_number, e.number, 'S' || lpad(e.season_number::text, 2, '0') || 'E' ||"
 		        " lpad(e.number::text, 2, '0') AS label FROM series_grab_episode ge JOIN series_episode e"
-		        " ON e.id = ge.episode_id WHERE ge.grab_id = $1::bigint AND e.gone_at IS NULL AND NOT EXISTS (SELECT 1"
-		        " FROM series_file_episode sfe WHERE sfe.episode_id = e.id) AND (e.monitored OR NOT $2::boolean)) x", 2,
-		        params, &holes, error))
+		        " ON e.id = ge.episode_id JOIN series_grab g ON g.id = ge.grab_id WHERE ge.grab_id = $1::bigint"
+		        " AND e.gone_at IS NULL AND NOT EXISTS (SELECT 1 FROM series_file_episode sfe WHERE sfe.episode_id = e.id)"
+		        " AND (NOT $2::boolean OR (e.monitored AND coalesce(e.search_hold, '') = '' AND e.id IN "
+		        AXIS_TV_GRAB_FILLS("g") "))) x", 2, params, &holes, error))
 			return FALSE;
 		left = axis_db_result_get_n_rows(holes) > 0 ? axis_db_result_get_text(holes, 0, 0) : NULL;
 		if (left != NULL && left[0] != '\0') {
-			g_autofree gchar *event = d->grab_absolute ? g_strdup_printf("The download of %s was imported, and %s, which "
+			g_autofree gchar *event = !d->fill ? g_strdup_printf("The download of %s was imported, and %s, which "
 				"it was grabbed for, got no file from it: none of its files is named for that. No search grabs this "
 				"release again for it; another release is searched for.", target->grab_release != NULL ?
 				target->grab_release : "a release", left) :
-				g_strdup_printf("The download of %s was imported, and %s, which a search took it to fill, got no file "
-				"from it: it has no file for that alone, or the file also holds an episode that has a file. No search "
-				"takes this release again for it; another release is searched for.", target->grab_release != NULL ?
-				target->grab_release : "a release", left);
+				g_strdup_printf("The download of %s was imported, and %s, which it was taken to fill, got no file from "
+				"it: it has no file for that alone, or the import left that file in the download and says why. No "
+				"search takes this release again for it; another release is searched for.",
+				target->grab_release != NULL ? target->grab_release : "a release", left);
 
 			text = g_strdup_printf(AXIS_TV_GRAB_LEFT_HOLES " %s", left);
 			if (!axis_tv_store_event(conn, target->owner_id, target->title_id, target->label, 0, "changed", event, NULL,

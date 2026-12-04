@@ -3323,8 +3323,11 @@ release_row(
 	ADD(name, bdi);
 	if (admin && (c->accepted || rejected_by_profile(c)) && keeps_refused(keeps)) {
 		refused = TRUE;
-	} else if (admin && (c->accepted || rejected_by_profile(c))) {
-		/* What the click does, before it is made. */
+	} else if (admin && (c->accepted || rejected_by_profile(c)) && !axis_tv_judged_fill(c->accepted, c->match_text)) {
+		/* What the click does, before it is made.  (A season pack its search
+		 * took to fill a season: its match says what Grab does, which keeps
+		 * every file and gives no episode a second one: season-pack-fills-
+		 * holes.) */
 		said = keeps_sentence(keeps, c->accepted ? "Grab" : "Grab it anyway");
 	}
 	if (c->reasons->len > 0 || c->note != NULL || c->match_text != NULL || said != NULL || refused) {

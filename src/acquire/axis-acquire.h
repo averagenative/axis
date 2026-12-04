@@ -930,12 +930,18 @@ axis_acquire_standing_free(AxisAcquireStanding *standing);
  *   no release may replace by itself (grab-fills-missing-episode): what it
  *   is taken for, that every file of its parts stays (such a grab replaces
  *   nothing at all), and what that leaves ("It is taken for S01E62, and
- *   nothing is replaced: ...")
+ *   nothing is replaced: ..."); with @keeps_every, what it fills and keeps
+ * @keeps_every: a one-click grab (Grab) of it keeps every file in
+ *   @replaces, protected or not, whatever Better releases says: its search
+ *   accepted it for the parts with no file only, beside files that all
+ *   stay, and said so (a series' season pack taken to fill a season that is
+ *   partly on disk: season-pack-fills-holes).  With no hole now it is
+ *   refused; with @replaces_more too
  *
  * What a grab by hand of a stored release would do, for its confirmation.
  * The module's hand_preview() fills @fills, @replaces, @replaces_more,
- * @missing, @numbering, @n_holes, @keeps_text and, for what only it knows,
- * @refused and @flying.
+ * @missing, @numbering, @n_holes, @keeps_text, @keeps_every and, for what
+ * only it knows, @refused and @flying.
  */
 typedef struct
 {
@@ -969,6 +975,7 @@ typedef struct
 	gchar                *replace_digest;
 	guint                 n_holes;
 	gchar                *keeps_text;
+	gboolean              keeps_every;
 } AxisAcquireHandPreview;
 
 void

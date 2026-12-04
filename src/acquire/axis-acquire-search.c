@@ -2488,7 +2488,20 @@ axis_acquire_grab_stored(
 	 * of those files stays ({"keep": id}), and its import, seeing any, keeps
 	 * every file the parts have and places only files that fill a part with
 	 * no file (grab-fills-missing-episode).  One that fills nothing new is
-	 * refused as before; a film is one part, and never has a hole. */
+	 * refused as before; a film is one part, and never has a hole.
+	 *
+	 * A release its search accepted for the parts with no file only, beside
+	 * files that all stay, and said so (AxisAcquireHandPreview.keeps_every: a
+	 * series' season pack taken to fill a season, season-pack-fills-holes):
+	 * Grab keeps every one of those files, protected or not, so that the click
+	 * does what the words said, and is refused when it fills nothing now. */
+	if (!how->by_hand && how->force == NULL && preview != NULL && preview->keeps_every && preview->n_holes == 0) {
+		*result = AXIS_ACQUIRE_GRAB_NEEDS_TICK;
+		*problem = g_strdup("What it was found to fill has files now, or is not wanted, and it replaces nothing, so no "
+			"single click takes it. Search again, or use Manual search: Grab this one shows what it replaces. Nothing "
+			"was sent");
+		goto out;
+	}
 	if (!how->by_hand && how->force == NULL && preview != NULL && preview->replaces != NULL) {
 		gboolean never = axis_library_upgrades_never(self->settings);
 
@@ -2498,6 +2511,12 @@ axis_acquire_grab_stored(
 				r->kept_from != NULL);
 			g_autofree gchar *kept_words = NULL;
 
+			if (preview->keeps_every) {
+				if (keeps == NULL)
+					keeps = g_ptr_array_new();
+				g_ptr_array_add(keeps, r);
+				continue;
+			}
 			if (refusal == AXIS_LIBRARY_RELEASE_MAY)
 				continue;
 			if (preview->n_holes > 0) {

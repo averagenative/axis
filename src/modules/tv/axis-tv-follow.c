@@ -186,10 +186,12 @@ plan_one_series(
 			aired = axis_tv_episode_aired(e, rules, NULL);
 			if (e->monitored && aired)
 				aired_monitored++;
-			/* What a pack of the season would hold (axis_tv_fills()). */
+			/* What a pack of the season would hold (axis_tv_fills()): an
+			 * episode in flight, one with no file that is held, monitored or
+			 * not, and a monitored one with no file not aired yet stop a fill. */
 			on_disk = on_disk || e->n_files > 0;
-			if (axis_tv_episode_in_flight(e) || (e->monitored && e->n_files == 0 && (!aired ||
-			    axis_tv_hold_stops(e->search_hold))))
+			if (axis_tv_episode_in_flight(e) || (e->n_files == 0 && axis_tv_hold_stops(e->search_hold)) ||
+			    (e->monitored && e->n_files == 0 && !aired))
 				whole = FALSE;
 			if (!scheduled_wanted(e, series, rules, person))
 				continue;

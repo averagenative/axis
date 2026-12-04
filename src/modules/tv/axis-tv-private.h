@@ -243,8 +243,8 @@ axis_tv_keeps_text(const AxisTvKeeps *keeps);
  * @fill: tv.pack_fill_threshold, a percentage; 0 or less: never
  * @on_disk: an episode of what the pack holds has a file
  * @whole: nothing of it stands in a pack's way whatever the pack is: no
- *   episode of it in flight, and no monitored one with no file that has
- *   not aired or is held
+ *   episode of it in flight, no monitored one with no file that has not
+ *   aired, and none with no file that is held, monitored or not
  * @holes: its monitored, aired, wanted episodes with no file
  * @aired_monitored: its aired monitored episodes
  *
@@ -265,14 +265,59 @@ axis_tv_fills(
 
 /* What a search's pack taken to fill a season does, in the words of the
  * release's match (and so of the grab's reason and the series' history):
- * the episodes it fills, and the files that stay (@n_kept_files of them,
- * distinct: a double episode's file is one; 0: not known, the episodes with
- * a file are counted).  %NULL unless @keeps has a hole and a file. */
+ * the episodes it fills (@keeps' holes: only those, axis_tv_fill_hole()),
+ * and the files that stay (@n_kept_files of them, distinct: a double
+ * episode's file is one; 0: not known, the episodes with a file are
+ * counted).  %NULL unless @keeps has a hole and a file.  The words begin
+ * with AXIS_TV_FILL_SAID. */
 gchar *
 axis_tv_fill_text(
 	const AxisTvKeeps *keeps,
 	guint              n_kept_files
 );
+
+/* How the words of a fill begin (axis_tv_fill_text()); in a release's match
+ * they follow "; ".  A one-click grab reads a stored release as judged a fill
+ * by them (axis_tv_judged_fill()). */
+#define AXIS_TV_FILL_SAID "it is taken to fill "
+
+/* Whether a stored release was judged by its search as a season pack taken
+ * to fill a season that is partly on disk: @accepted, and its match's words
+ * @match_text say so.  A one-click grab of it (Grab) is a fill too: it keeps
+ * every file, whatever Better releases says, and its import places files only
+ * on the episodes it fills, as the words shown before the click say.  A
+ * release the profile rejected is not (Grab it anyway keeps its own words). */
+gboolean
+axis_tv_judged_fill(
+	gboolean     accepted,
+	const gchar *match_text
+);
+
+/* Whether a season pack taken to fill a season fills @e: monitored, aired,
+ * not held, with no file (season-pack-fills-holes).  An episode with no file
+ * that is not monitored gets no file from a fill; one that is held, monitored
+ * or not, stops the fill (judge(), plan_one_series()). */
+gboolean
+axis_tv_fill_hole(
+	const AxisTvEpisode *e,
+	const AxisTvRules   *rules
+);
+
+/*
+ * A grab taken to fill a season (season-pack-fills-holes) says so in its
+ * series_grab.replaces_files: one entry {"fill": [episode ids]}, the episodes
+ * it was taken to fill, beside a {"keep": id} entry for each file that
+ * stays.  Read strictly: an object whose "fill" is an array, and of that
+ * array the whole numbers.  A grab with no such entry, every grab from
+ * before, is no fill.  @g: the alias of a series_grab row, in SQL.
+ */
+#define AXIS_TV_GRAB_IS_FILL(g) \
+	"EXISTS (SELECT 1 FROM jsonb_array_elements(" g ".replaces_files) fx WHERE jsonb_typeof(fx) = 'object'" \
+	" AND jsonb_typeof(fx -> 'fill') = 'array')"
+#define AXIS_TV_GRAB_FILLS(g) \
+	"(SELECT (fv #>> '{}')::bigint FROM jsonb_array_elements(" g ".replaces_files) fx," \
+	" jsonb_array_elements(CASE WHEN jsonb_typeof(fx) = 'object' AND jsonb_typeof(fx -> 'fill') = 'array'" \
+	" THEN fx -> 'fill' ELSE '[]'::jsonb END) fv WHERE jsonb_typeof(fv) = 'number' AND (fv #>> '{}') ~ '^[0-9]{1,18}$')"
 
 typedef enum
 {

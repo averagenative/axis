@@ -525,9 +525,28 @@ axis_tv_fill_text(
 
 	if (keeps->n_holes == 0 || keeps->n_files == 0)
 		return NULL;
-	return g_strdup_printf("it is taken to fill %u %s with no file (%s), and nothing is replaced: %u %s kept, %s of %s",
+	return g_strdup_printf(AXIS_TV_FILL_SAID "%u %s with no file (%s), and nothing is replaced: %u %s kept, %s of %s",
 		keeps->n_holes, keeps->n_holes == 1 ? "episode" : "episodes", keeps->holes, n, n == 1 ? "file is" : "files are",
 		n == 1 ? "that" : "those", keeps->files);
+}
+
+/* (The search's words are appended to the match after "; ": see judge() in
+ * axis-tv-search.c.  Nothing else in a match says this.) */
+gboolean
+axis_tv_judged_fill(
+	gboolean     accepted,
+	const gchar *match_text
+){
+	return accepted && match_text != NULL && strstr(match_text, "; " AXIS_TV_FILL_SAID) != NULL;
+}
+
+gboolean
+axis_tv_fill_hole(
+	const AxisTvEpisode *e,
+	const AxisTvRules   *rules
+){
+	return e->monitored && !e->gone && e->n_files == 0 && !axis_tv_hold_stops(e->search_hold) &&
+		axis_tv_episode_aired(e, rules, NULL);
 }
 
 gboolean

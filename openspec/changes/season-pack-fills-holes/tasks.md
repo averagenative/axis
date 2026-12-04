@@ -7,19 +7,19 @@
 
 ## 2. The search
 
-- [x] 2.1 `judge()`: a search of a season (the pack of that season) or of the series (any pack) that meets the rule takes the pack as a fill, though files it holds are kept by hand, brought over, at the cutoff or not replaced under "Never"; decided against nothing; its match says what it fills and keeps. Still refused: an episode in flight, a monitored episode with no file not aired or held (the reason names it), an anime batch, and what a season search does not take.
-- [x] 2.2 `claimed()`: a search's grab of a fill records every present video file of its episodes as staying (`{"keep": id}` in `series_grab.replaces_files`), read under the claim's locks.
+- [x] 2.1 `judge()`: a search of a season (the pack of that season) or of the series (any pack) that meets the rule takes the pack as a fill, though files it holds are kept by hand, brought over, at the cutoff or not replaced under "Never"; decided against nothing; its match says what it fills and keeps. Still refused: an episode in flight, an episode with no file that is held, monitored or not, a monitored episode with no file not aired (the reason names it), an anime batch that is not whole seasons, and what a season search does not take. An anime range of absolute numbers that is exactly whole seasons is a season pack, and can be a fill.
+- [x] 2.2 `claimed()`: a search's grab of a fill records that it is a fill and the episodes it fills (`{"fill": [ids]}`), then every present video file of its episodes as staying (`{"keep": id}`), in `series_grab.replaces_files`, read under the claim's locks.
 - [x] 2.3 `load()`: the releases a grab left an episode without a file for are read for every series, not only an anime series, so that no search takes a fill's pack again for the same hole (`had_before`).
 
 ## 3. The import
 
-- [x] 3.1 `ImportData.fill`: a grab that recorded files as staying and is not a person's.
+- [x] 3.1 `ImportData.fill`: a grab whose `replaces_files` has the fill entry, not bound; it replaces nothing, with or without keep entries.
 - [x] 3.2 `keep_beside()`: a fill's file that holds an episode with a file is left in the download, a double episode's file that also holds a hole included, with a reason of its own; the words of a file that holds only episodes with files say that a search took it.
-- [x] 3.3 `finished()`: a fill that left a monitored episode it was taken for without a file records it on the grab (`AXIS_TV_GRAB_LEFT_HOLES`) and in the history.
+- [x] 3.3 `finished()`: a fill that left an episode it fills without a file, still monitored and not held, records it on the grab (`AXIS_TV_GRAB_LEFT_HOLES`) and in the history, in a fill's words, an anime range's included.
 
 ## 4. Planning
 
-- [x] 4.1 `plan_one_series()`: a season that meets the rule over its due episodes, with nothing of it in flight and no monitored episode with no file unaired or held, gets a season search first; the scheduler, Search for every wanted episode, a person's Search now of the series and the plan after a change of profile read the setting. The pacing and the fallback to episodes are a season search's.
+- [x] 4.1 `plan_one_series()`: a season that meets the rule over its due episodes, with nothing of it in flight, no episode with no file held, monitored or not, and no monitored episode with no file unaired, gets a season search first; the scheduler, Search for every wanted episode, a person's Search now of the series and the plan after a change of profile read the setting. The pacing and the fallback to episodes are a season search's.
 
 ## 5. Tests
 
@@ -38,3 +38,13 @@
 
 - [x] 6.1 `docs/07-add-a-series.md`: "Fill a season that is partly on disk", the kept-by-hand and Better releases paragraphs, the double episode section, What can go wrong, Verified.
 - [x] 6.2 `openspec/project.md`: the series notes and the known limits (the whole pack downloaded, mixed qualities, the kept episodes shown as downloading, the double episode known only at the import).
+
+## 7. Fixes after the review
+
+- [x] 7.1 An episode held after migration with no file stops a fill, monitored or not, in `judge()` and in the plan; the reason says so. A fill's grab names, and its import places files on, only the episodes it fills (`Held.fills`, `{"fill": [ids]}`); `keep_beside()` leaves the file of an episode not in that list, or no longer monitored, or held, with its reason (`/tv/fill/refused`, `/tv/fill/import-wanted`, `/tv/fill/double-episode`).
+- [x] 7.2 A person's Grab of a release a search accepted as a fill is a fill: `hand_preview()` knows it by the fill words in the candidate's match (`axis_tv_judged_fill()`), keeps every file in every Better releases mode and gives the fill's words; `claimed()` records the fill for the claimed episodes that are still holes (`axis_tv_fill_hole()`), and the grab is refused when none is; the releases page shows the match, not the ordinary one-click sentence, beside Grab (`/tv/fill/one-click`, a file at its cutoff included).
+- [x] 7.3 An anime range of whole seasons: the docs say it can be a fill; `finished()` uses a fill's words and records only the episodes it fills (`/tv/fill/anime-range`).
+- [x] 7.4 The grab marks the fill itself; the import reads the mark strictly and needs no keep entry (`/tv/fill/marked`). No migration.
+- [x] 7.5 A fill's import places no file on an episode with a linked video file in the state "suspected"; the existing rules decide afterwards (`/tv/fill/suspected`).
+- [x] 7.6 The had-before query names only monitored episodes, and of a fill only the episodes it fills; the `had_before` refusal says that Grab it anyway takes it (`/tv/fill/double-episode`).
+- [x] 7.7 Each new test seen failing with its fix switched off.
