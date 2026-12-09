@@ -85,6 +85,7 @@ exec podman run -d --name axis-worker \
 	--read-only --cap-drop ALL --security-opt no-new-privileges \
 	--security-opt label=disable \
 	--pids-limit 512 --tmpfs /tmp:rw,noexec,nosuid,size=256m,mode=1777 \
+	--tmpfs /run/secrets:rw,noexec,nosuid,size=64k,mode=0755 \
 	--cpus "$cpus" \
 	$gpu \
 	-v "$token:/run/secrets/axis_worker_token:ro" \

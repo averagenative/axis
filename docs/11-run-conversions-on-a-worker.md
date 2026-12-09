@@ -189,7 +189,9 @@ Every form of the text starts the same container:
 
 - It runs read-only, without capabilities and without new privileges, with
   a limit on its processes. It writes only to `/tmp` (a tmpfs) and to the
-  work area at the top of each disk.
+  work area at the top of each disk. `/run/secrets`, where the token file
+  is mounted, is a small tmpfs too: Podman 6 does not start a read-only
+  container with a file mounted there otherwise.
 - It runs as your own user, so that it can read the token file and write
   through the mounts as you do.
 - It gets the GPU only when you chose one.

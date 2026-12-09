@@ -31,6 +31,10 @@ Entrypoint=/usr/bin/axis-worker
 # what it writes through the mounts is written as you.
 UserNS=keep-id
 ReadOnly=true
+# The token file is mounted under /run/secrets.  A read-only container needs
+# the folder writable while it starts (crun 1.31 and later refuse otherwise:
+# "open .../run/secrets/...: No such file or directory").
+Tmpfs=/run/secrets:rw,noexec,nosuid,size=64k,mode=0755
 Tmpfs=/tmp:rw,noexec,nosuid,size=256m,mode=1777
 DropCapability=all
 NoNewPrivileges=true

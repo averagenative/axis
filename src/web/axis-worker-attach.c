@@ -14,6 +14,11 @@ G_DEFINE_QUARK(axis-attach-error-quark, axis_attach_error)
 
 #define WORKER_BIN   "/usr/bin/axis-worker"
 #define TMPFS        "/tmp:rw,noexec,nosuid,size=256m,mode=1777"
+/* Where the token file is mounted.  A read-only container needs the folder
+ * writable while it starts: crun 1.31 and later (Podman 6) refuse to mount a
+ * file under /run/secrets otherwise ("open .../run/secrets/...: No such file
+ * or directory").  Docker starts either way. */
+#define SECRETS_TMPFS "/run/secrets:rw,noexec,nosuid,size=64k,mode=0755"
 #define PIDS_LIMIT   "512"
 #define RENDER_NODE  "/dev/dri/renderD128"
 #define NVIDIA_CAPS  "compute,video,utility"
@@ -612,6 +617,7 @@ generate_run(
 	if (podman)
 		run_line(out, "--security-opt label=disable");
 	run_line(out, "--pids-limit " PIDS_LIMIT " --tmpfs " TMPFS);
+	run_line(out, "--tmpfs " SECRETS_TMPFS);
 	switch (plan->encoder) {
 	case AXIS_ATTACH_ENCODER_NVENC:
 		if (podman)
@@ -679,6 +685,7 @@ generate_compose(
 		"      - no-new-privileges:true\n"
 		"    pids_limit: " PIDS_LIMIT "\n"
 		"    tmpfs:\n"
+		"      - " SECRETS_TMPFS "\n"
 		"      - " TMPFS "\n"
 		"    environment:\n",
 		plan->name, version, version, container);
@@ -766,6 +773,7 @@ generate_quadlet(
 		"# writes through the mounts as you do.\n"
 		"UserNS=keep-id\n"
 		"ReadOnly=true\n"
+		"Tmpfs=" SECRETS_TMPFS "\n"
 		"Tmpfs=" TMPFS "\n"
 		"DropCapability=all\n"
 		"NoNewPrivileges=true\n"
