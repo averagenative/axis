@@ -675,6 +675,31 @@ axis_indexers_get_release(
 	return ok;
 }
 
+gboolean
+axis_indexers_releases_live(
+	AxisIndexers  *self,
+	const GArray  *release_ids,
+	GHashTable   **live,
+	GError       **error
+){
+	AxisDbConn *conn;
+	gboolean ok;
+
+	*live = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
+	if (release_ids == NULL || release_ids->len == 0)
+		return TRUE;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL) {
+		g_clear_pointer(live, g_hash_table_unref);
+		return FALSE;
+	}
+	ok = axis_indexer_store_live_releases(conn, release_ids, *live, error);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok)
+		g_clear_pointer(live, g_hash_table_unref);
+	return ok;
+}
+
 typedef struct
 {
 	AxisIndexerFetchTarget *target;

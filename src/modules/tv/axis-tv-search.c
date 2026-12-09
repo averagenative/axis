@@ -3072,8 +3072,7 @@ grab_failed(
 			"nothing is sent until it is back");
 		break;
 	case AXIS_ACQUIRE_GRAB_EXPIRED:
-		g_set_error_literal(error, AXIS_TV_ERROR, AXIS_TV_ERROR_EXPIRED, "the search that found it has expired: "
-			"search again");
+		g_set_error_literal(error, AXIS_TV_ERROR, AXIS_TV_ERROR_EXPIRED, AXIS_TV_EXPIRED_TEXT);
 		break;
 	case AXIS_ACQUIRE_GRAB_GONE:
 		g_set_error_literal(error, AXIS_TV_ERROR, AXIS_TV_ERROR_NOT_FOUND, "the series or one of the episodes it "

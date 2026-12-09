@@ -581,7 +581,10 @@ set_releases(
 			rels[i].size, origin, KEY, i);
 	g_string_append_c(body, ']');
 	axis_test_prowlarr_set_search(fx->prowlarr, NULL, body->str);
-	axis_test_db_exec(fx->t->db, "UPDATE indexer_search SET expires_at = now() - interval '1 second'");
+	/* The next search asks the indexer again (none before is reused), and
+	 * what the searches before found can still be grabbed: they ran a moment
+	 * ago, not fifteen minutes. */
+	axis_test_db_exec(fx->t->db, "UPDATE indexer_search SET request_key = md5(random()::text) || md5(random()::text)");
 }
 
 static void
@@ -1744,6 +1747,123 @@ test_attention(Fixture *fx, gconstpointer data)
 	}
 }
 
+/*
+ * Releases whose search has expired (an indexer gives a release only for
+ * fifteen minutes after its search): the releases page offers no Grab it
+ * anyway for them, says when the search ran and that they can no longer be
+ * grabbed, and offers Search again now, which a person may use.  A grab
+ * posted from the page before it knew (a page left open) comes back to that
+ * page and its row, which says why, not a bare refusal.
+ */
+static void
+test_releases_expired(Fixture *fx, gconstpointer data)
+{
+	static const Rel lantern[] = { { LANTERN_E01, 1717986918 } };
+	g_autofree gchar *releases = NULL;
+	g_autofree gchar *grab = NULL;
+	g_autofree gchar *search_action = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *candidate = NULL;
+	g_autofree gchar *location = NULL;
+	g_autofree gchar *n = NULL;
+	AxisTestReply reply;
+	gint64 series;
+	gint64 e1;
+
+	set_route(fx, "/title/series/206", "{\"id\":\"206\",\"kind\":\"series\",\"title\":\"Lantern Bay\",\"year\":2025,"
+		"\"status\":\"continuing\",\"runtime\":30,\"overview\":\"A bay, a lantern, a keeper.\","
+		"\"ids\":{\"tvdb\":\"370006\"},\"seasons\":[{\"number\":1,\"name\":\"Season 1\",\"air_date\":\"2026-11-06\","
+		"\"episodes\":2}]}");
+	set_route(fx, "/title/series/206/season/1", "{\"number\":1,\"name\":\"Season 1\",\"episodes\":["
+		"{\"number\":1,\"id\":\"9601\",\"name\":\"First Light\",\"air_date\":\"2026-11-06\",\"runtime\":30},"
+		"{\"number\":2,\"id\":\"9602\",\"name\":\"Second Watch\",\"air_date\":\"2026-11-13\",\"runtime\":30}]}");
+	series = add_series_as(fx, "206", AXIS_TV_MONITOR_ALL, "space_saver");
+	e1 = episode_id(fx, series, 1, 1);
+	releases = g_strdup_printf("/series/%" G_GINT64_FORMAT "/releases?episode=%" G_GINT64_FORMAT, series, e1);
+	grab = g_strdup_printf("/series/%" G_GINT64_FORMAT "/grab", series);
+	search_action = g_strdup_printf("/series/%" G_GINT64_FORMAT "/search", series);
+	set_releases(fx, lantern, G_N_ELEMENTS(lantern));
+	search(fx, series, AXIS_TV_SCOPE_EPISODE, e1);
+	candidate = q(fx, "SELECT max(id) FROM series_candidate");
+
+	/* Fresh: Grab it anyway, on the row and in the box. */
+	reply = get_as(fx, fx->admin, releases);
+	g_assert_cmpuint(count_of(reply.body, ">Grab it anyway</button>"), ==, 2);
+	assert_lacks(reply.body, "can no longer be grabbed");
+	axis_test_reply_clear(&reply);
+
+	/* Its search expired, and ran 20 minutes ago. */
+	axis_test_db_exec(fx->t->db, "UPDATE indexer_search SET expires_at = now() - interval '5 minutes'");
+	axis_test_db_exec(fx->t->db, "UPDATE series_search SET started_at = now() - interval '20 minutes',"
+		" finished_at = now() - interval '20 minutes'");
+	reply = get_as(fx, fx->admin, releases);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, ">Grab it anyway</button>");
+	assert_lacks(reply.body, "Sends the release the profile rejected");
+	assert_contains(reply.body, "This search ran at ");
+	assert_contains(reply.body, ", and its releases can no longer be grabbed: an indexer gives a release only for "
+		"fifteen minutes after its search. Search again to grab one.");
+	assert_contains(reply.body, "Search again to grab it");
+	g_assert_cmpuint(count_of(reply.body, ">Search again now</button>"), ==, 1);
+	/* What else puts the rejection right is still offered. */
+	assert_contains(reply.body, ">Use this profile and search again</button>");
+	assert_csp_clean(reply.body);
+	save_page("releases-expired.html", reply.body);
+	axis_test_reply_clear(&reply);
+	/* A viewer has nothing to press, and is not told of it. */
+	reply = get_as(fx, fx->viewer, releases);
+	assert_lacks(reply.body, "can no longer be grabbed");
+	assert_lacks(reply.body, "Search again now");
+	axis_test_reply_clear(&reply);
+
+	/* A grab from the page as it was: back on it, at the row, saying why. */
+	{
+		g_autofree gchar *back = g_uri_escape_string(releases, NULL, TRUE);
+
+		form = g_strdup_printf("candidate=%s&back=%s&at=release-%s", candidate, back, candidate);
+	}
+	reply = post_as(fx, fx->admin, releases, grab, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	location = g_strdup(axis_test_reply_header(&reply, "Location"));
+	axis_test_reply_clear(&reply);
+	assert_contains(location, releases);
+	assert_contains(location, "done=expired");
+	assert_contains(location, "#release-");
+	reply = get_as(fx, fx->admin, location);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Not grabbed: the search that found it has expired. An indexer gives a release only "
+		"for fifteen minutes after its search: search again, and grab from the new list.");
+	axis_test_reply_clear(&reply);
+	n = q(fx, "SELECT count(*) FROM series_grab");
+	g_assert_cmpstr(n, ==, "0");
+	g_free(n);
+	n = q(fx, "SELECT count(*) FROM series_blocklist");
+	g_assert_cmpstr(n, ==, "0");
+
+	/* Search again now: a person's search, queued (not "a moment ago"). */
+	{
+		g_autofree gchar *back = g_uri_escape_string(releases, NULL, TRUE);
+
+		g_free(form);
+		form = g_strdup_printf("scope=episode&item=%" G_GINT64_FORMAT "&season=1&back=%s&at=resolve", e1, back);
+	}
+	reply = post_as(fx, fx->admin, releases, search_action, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=searching");
+	axis_test_reply_clear(&reply);
+	g_free(n);
+	n = q(fx, "SELECT count(*) FROM job WHERE kind = 'tv.search' AND state = 'queued'");
+	g_assert_cmpstr(n, ==, "1");
+
+	/* Searched again: its releases can be grabbed. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM job WHERE kind = 'tv.search'");
+	search(fx, series, AXIS_TV_SCOPE_EPISODE, e1);
+	reply = get_as(fx, fx->admin, releases);
+	g_assert_cmpuint(count_of(reply.body, ">Grab it anyway</button>"), ==, 2);
+	assert_lacks(reply.body, "can no longer be grabbed");
+	axis_test_reply_clear(&reply);
+}
+
 /* ── A manual search ────────────────────────────────────────────── */
 
 #define TIDE_E01     "Tidewater.Inn.S01E01.1080p.WEB-DL.DDP5.1.H.264-NTb"
@@ -1780,7 +1900,10 @@ set_indexed_releases(
 			rels[i].size, rels[i].indexer, origin, KEY, i);
 	g_string_append_c(body, ']');
 	axis_test_prowlarr_set_search(fx->prowlarr, NULL, body->str);
-	axis_test_db_exec(fx->t->db, "UPDATE indexer_search SET expires_at = now() - interval '1 second'");
+	/* The next search asks the indexer again (none before is reused), and
+	 * what the searches before found can still be grabbed: they ran a moment
+	 * ago, not fifteen minutes. */
+	axis_test_db_exec(fx->t->db, "UPDATE indexer_search SET request_key = md5(random()::text) || md5(random()::text)");
 }
 
 /* Where @needle first is in @haystack read plainly, as an offset (-1: not). */
@@ -6295,7 +6418,10 @@ set_releases_from(
 			indexer_id, indexer, origin, KEY, i);
 	g_string_append_c(body, ']');
 	axis_test_prowlarr_set_search(fx->prowlarr, NULL, body->str);
-	axis_test_db_exec(fx->t->db, "UPDATE indexer_search SET expires_at = now() - interval '1 second'");
+	/* The next search asks the indexer again (none before is reused), and
+	 * what the searches before found can still be grabbed: they ran a moment
+	 * ago, not fifteen minutes. */
+	axis_test_db_exec(fx->t->db, "UPDATE indexer_search SET request_key = md5(random()::text) || md5(random()::text)");
 }
 
 /*
@@ -8556,6 +8682,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/tv/folder-titles", Fixture, NULL, test_folder_titles);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/actions", Fixture, NULL, test_actions);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/attention", Fixture, NULL, test_attention);
+	AXIS_TEST_ADD_DB_CASE("/web/tv/releases-expired", Fixture, NULL, test_releases_expired);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/manual-search", Fixture, NULL, test_manual_search);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/manual-sort", Fixture, NULL, test_manual_sort);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/force-grab", Fixture, NULL, test_force_grab);

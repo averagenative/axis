@@ -576,6 +576,13 @@ search's result offers what fits the reason:
   [A double episode when one half is already there](#a-double-episode-when-one-half-is-already-there).
 - Nothing was found: the box says when Axis searches again by itself. Select
   **Search again now** to search now.
+- The search's releases have expired: an indexer gives a release only for
+  fifteen minutes after its search, so the page offers no **Grab** or
+  **Grab it anyway** for them. It says when the search ran and that its
+  releases can no longer be grabbed. Select **Search again now**, then
+  grab from the new list. If you select a button on a page you left open
+  past that time, Axis sends nothing and brings you back to the release
+  with "Not grabbed: the search that found it has expired."
 - Every acceptable release failed before: select **Clear the blocklist**,
   then **Search again now**.
 - No indexer or no download client: follow the link to the **Indexers** or

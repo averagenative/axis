@@ -127,6 +127,14 @@ considered:
    **Grab it anyway** on a rejected one. **Grab it anyway** sends it as a
    grab by hand. Axis records the choice.
 
+   An indexer gives a release only for fifteen minutes after its search.
+   After that, the card shows no **Grab** or **Grab it anyway**: it says
+   when the search ran and that its releases can no longer be grabbed, and
+   offers **Search again now**. Grab from the new list. If you select a
+   button on a page you left open past that time, Axis sends nothing and
+   brings you back to the releases with "Not grabbed: the search that found
+   it has expired."
+
 Use these controls on the same page:
 
 - **Search for this movie** searches again. After a search that found

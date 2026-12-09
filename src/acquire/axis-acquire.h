@@ -365,6 +365,10 @@ typedef struct
 	 * person put it on the blocklist (add-block-release), and who. */
 	gboolean              blocked_by_person;
 	gchar                *blocked_by;	/* (nullable) */
+	/* Set by axis_acquire_candidates_mark_gone() alone, for a page: its
+	 * release can no longer be had (its search has expired), so no button
+	 * grabs it. */
+	gboolean              gone;
 } AxisAcquireCandidate;
 
 void
@@ -2029,6 +2033,25 @@ axis_acquire_candidates_mark_blocked(
 	AxisDbConn   *conn,
 	gint64        owner_id,
 	GPtrArray    *candidates,
+	GError      **error
+);
+
+/**
+ * axis_acquire_candidates_mark_gone:
+ * @candidates: (element-type AxisAcquireCandidate): stored releases
+ * @n_gone: (out) (optional): how many are gone
+ *
+ * For a page that offers to grab stored releases: sets each one's gone when
+ * its release can no longer be had (an indexer gives a release only for a
+ * while after its search, %AXIS_ACQUIRE_GRAB_EXPIRED; a release with no
+ * stored release at all is gone too).  Takes a connection of its own: call
+ * it holding none.
+ */
+gboolean
+axis_acquire_candidates_mark_gone(
+	AxisAcquire  *self,
+	GPtrArray    *candidates,
+	guint        *n_gone,
 	GError      **error
 );
 

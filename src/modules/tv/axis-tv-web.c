@@ -693,6 +693,8 @@ axis_tv_web_done_message(const gchar *key)
 		  "file was touched." },
 		{ "monitoring_same", "Nothing changed: the series was monitored that way already." },
 		{ "grabbed", "The release was sent to a download client." },
+		{ "expired", "Not grabbed: the search that found it has expired. An indexer gives a release only for fifteen "
+		  "minutes after its search: search again, and grab from the new list." },
 		{ "given_up", "Axis gave up on the download: it is on the blocklist, it is being removed from its client, and "
 		  "the next best release is sought. A torrent's client deletes its files; SABnzbd keeps the files of a job "
 		  "that finished, and Axis deletes them itself where the rules allow it. The Downloads page says what became "
@@ -2034,6 +2036,12 @@ act_done(
 			return axis_web_internal_error(request, work->error);
 		if (work->act == ACT_ADD && work->error->code == AXIS_TV_ERROR_NO_ORDER)
 			return not_added_offer_tmdb(request, work);
+		/* A grab from a list of releases whose search expired while it was
+		 * open: back on that list, which says so and offers a search.  (When
+		 * what it was found for changed, its own words say what.) */
+		if (work->act == ACT_GRAB && work->error->code == AXIS_TV_ERROR_EXPIRED &&
+		    g_strcmp0(work->error->message, AXIS_TV_EXPIRED_TEXT) == 0 && work->back != NULL)
+			return axis_web_place_redirect(request, work->back, "expired", work->at);
 		switch (work->error->code) {
 		case AXIS_TV_ERROR_NOT_FOUND:
 			status = 404;

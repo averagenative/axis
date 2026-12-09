@@ -150,7 +150,9 @@ axis_tv_sync_batch(gint64 n_series);
  * @AXIS_TV_ERROR_REFUSED: a release a fixed rule rejects, which no one may
  *   grab
  * @AXIS_TV_ERROR_BLOCKLISTED: the release is on the series' blocklist
- * @AXIS_TV_ERROR_EXPIRED: the search that found it has expired
+ * @AXIS_TV_ERROR_EXPIRED: the search that found it has expired (its message
+ *   is then %AXIS_TV_EXPIRED_TEXT), or what it was found for has changed
+ *   since (the series' numbering, the episodes it was to fill)
  * @AXIS_TV_ERROR_IN_FLIGHT: a grab of an episode it holds is in flight
  * @AXIS_TV_ERROR_UNUSABLE: nothing can be sent now (no client, the
  *   destination offline)
@@ -181,6 +183,8 @@ axis_tv_error_quark(void);
 /* How the message of %AXIS_TV_ERROR_NO_ORDER starts, so that a reason kept
  * as text (a request's add_error) can be told for one. */
 #define AXIS_TV_NO_ORDER_LEAD "The series was not added: it was to follow TheTVDB's aired order"
+/* An %AXIS_TV_ERROR_EXPIRED grab whose release can no longer be had. */
+#define AXIS_TV_EXPIRED_TEXT "the search that found it has expired: search again"
 
 /* ── Monitoring ─────────────────────────────────────────────────── */
 
