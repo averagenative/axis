@@ -1501,6 +1501,12 @@ state_block(const Work *work)
 	return HTMX_NODE(block);
 }
 
+/* What the table shows of a room id.  A room of the newer room versions has
+ * a hash for an id, some 44 characters with no server's name in it: it says
+ * nothing to a person and fills the cell, so a long id is cut.  The form of
+ * a change shows it whole. */
+#define ROOM_SHOWN 20
+
 /* The service; for Matrix, the room under it (a room id is no secret). */
 static HtmxTd *
 service_cell(
@@ -1515,7 +1521,14 @@ service_cell(
 		return htmx_td_new_with_text(kind);
 	cell = htmx_td_new();
 	ADD(cell, line(NULL, kind));
-	ADD(cell, line("help", room));
+	if (g_utf8_validate(room, -1, NULL) && g_utf8_strlen(room, -1) > ROOM_SHOWN + 3) {
+		g_autofree gchar *start = g_utf8_substring(room, 0, ROOM_SHOWN);
+		g_autofree gchar *cut = g_strconcat(start, "...", NULL);
+
+		ADD(cell, line("help", cut));
+	} else {
+		ADD(cell, line("help", room));
+	}
 	return cell;
 }
 
