@@ -67,7 +67,7 @@ The number changes while the page is open. You do not need to reload.
 | A download client cannot take Axis's downloads as it is set up, for example Deluge with its Label plugin off. The notice says what to change. It goes away at the client's next check after you change it. | At once | The client's page |
 | A download client does not answer, or fails | After 30 minutes | The client's page |
 | An indexer refused its API key | At once | The indexer's page under **System**, **Sources**, **Indexers** |
-| An indexer does not answer, or fails | After 30 minutes, and only when Axis has contacted it at least twice | The indexer's page |
+| An indexer does not answer, or fails | After 30 minutes, and only when a contact at least 30 minutes after the first failed one also failed. Axis asks the indexer again by itself, so the notice appears 30 to about 45 minutes after the indexer stopped working. | The indexer's page |
 | A details provider refused its key | At once | **System**, **Sources**, **Movie and TV details** |
 | Monitored movies migrated from Radarr have no file, or series migrated from Sonarr have monitored episodes without a file, and Axis does not search for them until you select **Start searching**. Migrated movies and series that have their files give no notice. | At once | The migration's page under **System**, **Sources**, **Migrate** |
 | The same, for titles migrated through a connection that you have forgotten since. | At once | **Start the held titles**, under **System**, **Sources**, **Migrate** |
@@ -262,7 +262,8 @@ Only administrators see this card.
 | A notice about a details provider's key is back after you dismissed it | Axis was restarted. Axis keeps that refusal in memory only, so after a restart it counts as new. Change the key to end it. |
 | A movie or a series that you just fixed is still counted | The movies and series are counted at most once in 5 minutes. Wait, and the number follows. |
 | A disk that is offline has no notice just after Axis starts | Axis judges a disk only after its own first check of it, which runs as Axis starts. The notice appears at the next look. |
-| An indexer that fails has no notice | Axis contacts an indexer only when it searches. The notice appears after a second failed contact and 30 minutes. To check now, open the indexer's page and test it. |
+| An indexer that fails has no notice | Axis asks an indexer that does not answer, or fails, again by itself: one minute after the failed contact, then after longer waits, up to 10 minutes apart. The notice appears only when a contact at least 30 minutes after the first failed one also fails, which can take about 45 minutes. To check now, open the indexer's page and select **Test**. |
+| An indexer that stopped answering for a moment, for example while its container restarted, is back to **Working**, and you did not test it | Axis asked it again by itself, and it answered. No notice appears for a short outage. |
 | The number does not change until you reload | Your browser did not open the live connection. The count is right each time a page loads. |
 | The dashboard has no **Needs attention** card | You are not an administrator. |
 | The dashboard no longer says "downloads failed today" | Axis tries the next release by itself after a download fails. When no release is left, the movie or the series needs attention, and that has a notice. |
@@ -303,6 +304,11 @@ Only administrators see this card.
   `tests/test-web-browser.c`).
 - A dismissal that is kept across a restart, during the first count of the
   series, and while a disk is offline is covered by the test suite.
+- An indexer that Axis asks again by itself, and its notice, which needs a
+  failed contact at least 30 minutes after the first one, are covered by the
+  test suite against a stand-in Prowlarr and an address that does not
+  answer (`tests/test-indexer.c`, `tests/test-web-attention.c`). This has
+  not yet run against a real indexer whose container restarts.
 - The three notices of plugins are covered by the test suite
   (`tests/test-web-plugins.c`).
 - Not covered by a test: a disk mounted read-only, a marker file that
