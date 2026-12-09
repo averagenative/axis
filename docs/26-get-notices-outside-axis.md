@@ -294,7 +294,8 @@ you stop using it, or remove it on the Notices page.
   library: ntfy 2.38.4 and Gotify 3.2.0 in containers, and a Matrix
   homeserver (Synapse 1.165.0). Each got a test from the Notices page, a
   notice that appeared (a conversion run paused by a person) within 15
-  seconds, and an import that finished.
+  seconds, the notice that it no longer needed attention five minutes after
+  the run was resumed, and an import that finished.
 - The Notices page was looked at in a browser at 390 and 1280 pixels.
 - Not run against the real Discord: it was tested against a local stand-in
   only, and what it takes is written from its documentation.
