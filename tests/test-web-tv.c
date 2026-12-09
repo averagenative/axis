@@ -1455,7 +1455,29 @@ test_attention(Fixture *fx, gconstpointer data)
 	assert_lacks(reply.body, "Search again now");
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, series_page);
-	assert_contains(reply.body, "The last search found no release. The next automatic search is after");
+	assert_contains(reply.body, "The last search found no release of it. The next automatic search is after");
+	axis_test_reply_clear(&reply);
+	/* An indexer that answers with another episode only: nothing of it was
+	 * found either, said so with what was answered, and what puts right a
+	 * profile's rejection (Grab it anyway in the box, another profile) is
+	 * not offered for it. */
+	set_releases(fx, lantern, G_N_ELEMENTS(lantern));
+	search(fx, series, AXIS_TV_SCOPE_EPISODE, e2);
+	{
+		g_autofree gchar *outcome = q(fx, "SELECT outcome FROM series_search ORDER BY id DESC LIMIT 1");
+
+		g_assert_cmpstr(outcome, ==, "nothing_found");
+	}
+	reply = get_as(fx, fx->admin, releases);
+	assert_contains(reply.body, "No release of it was found. The indexers answered with 1 release of something else: "
+		"other episodes (1).");
+	assert_contains(reply.body, "Axis searches again by itself after");
+	assert_contains(reply.body, ">Search again now</button>");
+	assert_lacks(reply.body, "Sends the release the profile rejected, as a grab by hand.");
+	assert_lacks(reply.body, "Use this profile and search again");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, series_page);
+	assert_contains(reply.body, "The last search found no release of it. The next automatic search is after");
 	axis_test_reply_clear(&reply);
 
 	/* No air date: the whole season's, each searched for by itself. */

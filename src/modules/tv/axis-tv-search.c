@@ -673,6 +673,8 @@ not_wanted(
 	gchar                 *text
 ){
 	c->rejected = TRUE;
+	/* (Of something else: said by the caller, after.) */
+	c->elsewhere = FALSE;
 	c->reject_code = code;
 	c->reject_phrase = phrase;
 	g_free(c->reject_text);
@@ -944,19 +946,26 @@ judge(
 
 		not_wanted(c, "other_episode", "other episodes", g_strdup_printf("It holds %s, not %s that was searched for.",
 			holds.label, label));
+		c->elsewhere = TRUE;
 	} else if (w->scope == AXIS_TV_SCOPE_SEASON && batch && wanted_of_season == 0) {
 		/* An anime series' batch fits a season search when it holds a wanted
 		 * episode of that season (and a search of the whole series always);
 		 * the rule for packs below then decides, as for a pack. */
 		not_wanted(c, "not_season", "a batch with nothing wanted of the season", g_strdup_printf("It is a batch that "
 			"holds %s, and nothing it holds of season %d is wanted.", holds.label, w->season));
+		/* (Not of something else: it may hold the season's episodes, with
+		 * files.) */
 	} else if (w->scope == AXIS_TV_SCOPE_SEASON && !batch && (!holds.pack || holds.season_first != w->season ||
 	           holds.season_last != w->season)) {
 		not_wanted(c, "not_season", "not the whole season", g_strdup_printf("A season search takes the whole season: "
 			"it holds %s. The season's episodes are sought one by one when no whole season is had.", holds.label));
+		/* Episodes, or another season's pack: of something else.  A pack of
+		 * several seasons that holds this one holds what was searched for. */
+		c->elsewhere = !holds.pack || holds.season_first > w->season || holds.season_last < w->season;
 	} else if (w->scope == AXIS_TV_SCOPE_SERIES && !holds.pack && !batch) {
 		not_wanted(c, "not_pack", "not whole seasons", g_strdup_printf("A search of the whole series takes packs of "
 			"whole seasons: it holds %s.", holds.label));
+		c->elsewhere = TRUE;
 	} else if (holds.season_last > holds.season_first && w->scope != AXIS_TV_SCOPE_SERIES && !batch) {
 		not_wanted(c, "several_seasons", "several seasons", g_strdup_printf("It holds several seasons (%s), which only "
 			"a search of the whole series takes.", holds.label));
@@ -1035,6 +1044,7 @@ judge(
 		g_free(c->reject_text);
 		c->reject_text = more;
 		c->reject_code = "not_in_data";
+		c->elsewhere = FALSE;
 	}
 	/* An anime series' release held by a reading too weak for a search to
 	 * grab on (the number only follows the series' name; or it stands under a

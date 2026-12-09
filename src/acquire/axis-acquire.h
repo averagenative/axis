@@ -606,8 +606,12 @@ axis_acquire_disk_set(
  * @match and @match_text (a release that is not what was asked for: a
  * fixed rule, which no one may override by hand), set @rejected with
  * @reject_code and @reject_text (not wanted: the profile's kind of reason,
- * which an administrator may override by grabbing it), @reject_phrase (the
- * summary's words for either), @data (what the release holds, for
+ * which an administrator may override by grabbing it), @elsewhere with
+ * @rejected (it is not what the search is for and holds no more than a part
+ * of it: other episodes, single episodes on a search of a season or of the
+ * whole series; a search that found nothing else found nothing of it),
+ * @reject_phrase (the summary's words for either), @data (what the release
+ * holds, for
  * claim_check(), claimed() and candidates_stored()) and, with decide_each,
  * @disk, @runtime_minutes, @units, @noun and @wait_since_us (what the
  * release is decided against: @units the episodes it holds, for the
@@ -622,6 +626,7 @@ typedef struct
 	AxisReleaseMatch          match;
 	gchar                    *match_text;
 	gint                      matched;	/* the title matched (prepare()'s), -1 */
+	AxisAcquireStated         stated;	/* what its indexer's identifiers say (axis_acquire_stated()) */
 	gchar                    *name_key;
 	gboolean                  blocklisted;
 	const gchar              *block_reason;	/* (nullable) borrowed: the entry's reason */
@@ -633,6 +638,7 @@ typedef struct
 	gchar                    *note;
 	/* The module's. */
 	gboolean                  rejected;
+	gboolean                  elsewhere;	/* with @rejected: of something else than was searched for */
 	const gchar              *reject_code;	/* static */
 	gchar                    *reject_text;	/* owned */
 	const gchar              *reject_phrase;	/* (nullable) static */

@@ -1994,6 +1994,38 @@ test_nothing_found_names_addresses_elsewhere(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(text, ==, "No release was found.");
 }
 
+/*
+ * Only another movie's release, which its indexer says is another movie:
+ * nothing of this one was found, and the profile judged nothing.  The search
+ * ends as one that found nothing, says what the indexers answered, and the
+ * film is wanted, not Needs attention.  With one release of this film that
+ * the profile rejects beside it, the search ends as before.
+ */
+static void
+test_nothing_found_only_another_movie(Fixture *fx, gconstpointer data)
+{
+	static const Rel other[] = {
+		{ RELOADED, "usenet", 12000000000, RELOADED_IMDB, NULL }
+	};
+	static const Rel mix[] = {
+		{ RELOADED, "usenet", 12000000000, RELOADED_IMDB, NULL },
+		{ UHD, "usenet", 60000000000, MAZEWORK_IMDB, NULL }
+	};
+	gint64 movie = add_film(fx, "101");
+
+	set_releases(fx, other, G_N_ELEMENTS(other));
+	g_assert_cmpstr(search(fx, movie, "manual").outcome, ==, "nothing_found");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_q(fx, "No release of it was found. The indexers answered with 1 release of something else: not this movie "
+		"(1).", "SELECT outcome_text FROM movie_search ORDER BY id DESC LIMIT 1");
+	assert_q(fx, "1", "SELECT count(*) FROM movie_candidate");
+	assert_state(fx, movie, AXIS_MOVIE_WANTED, "found no release of it");
+
+	set_releases(fx, mix, G_N_ELEMENTS(mix));
+	g_assert_cmpstr(search(fx, movie, "manual").outcome, ==, "none_acceptable");
+	assert_state(fx, movie, AXIS_MOVIE_ATTENTION, "rejected them all");
+}
+
 /* A grab by force whose import took no file holds the download for a person:
  * the scheduler does not queue the movie's search (which would skip). */
 static void
@@ -3591,6 +3623,7 @@ main(int argc, char **argv)
 	ADD("/movies/scheduler/blocked-import", test_blocked_import_not_searched);
 	ADD("/movies/scheduler/in-flight-paced", test_in_flight_is_paced);
 	ADD("/movies/search/nothing-found-names-addresses-elsewhere", test_nothing_found_names_addresses_elsewhere);
+	ADD("/movies/search/nothing-found-only-another-movie", test_nothing_found_only_another_movie);
 	ADD("/movies/scheduler/held-forced", test_held_forced_not_queued);
 	ADD("/movies/scheduler/file-arrives", test_file_arrives_during_search);
 	ADD("/movies/unusable", test_unusable);

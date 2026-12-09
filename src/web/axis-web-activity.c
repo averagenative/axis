@@ -143,8 +143,11 @@ axis_web_activity_outcome(
 	if (g_strcmp0(outcome, "listed") == 0)
 		return g_strdup_printf("found %s, listed for you to choose from", found);
 	*tone = AXIS_WEB_ACTIVITY_NOTHING;
+	/* (With releases: the indexers answered with releases of something else
+	 * only, other episodes or another title.) */
 	if (g_strcmp0(outcome, "nothing_found") == 0)
-		return g_strdup("found nothing");
+		return n_found > 0 ? g_strdup_printf("found no release of it, only %s of something else", found) :
+			g_strdup("found nothing");
 	if (g_strcmp0(outcome, "none_acceptable") == 0)
 		return g_strdup_printf("found %s, none acceptable under the quality profile", found);
 	if (g_strcmp0(outcome, "exhausted") == 0)

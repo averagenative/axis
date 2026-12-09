@@ -728,7 +728,7 @@ axis_tv_episode_derive_attention(
 		state = AXIS_TV_WANTED;
 		why = g_strdup_printf("Aired on %s and not in the library.%s%s%s The next automatic search is after %s.",
 			e->air_date, waiting != NULL ? " " : "", waiting != NULL ? waiting : "",
-			g_strcmp0(e->search_outcome, "nothing_found") == 0 ? " The last search found no release." : "", next);
+			g_strcmp0(e->search_outcome, "nothing_found") == 0 ? " The last search found no release of it." : "", next);
 	} else {
 		g_autofree gchar *waiting = axis_tv_episode_waiting(e, s, rules);
 

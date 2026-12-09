@@ -1876,6 +1876,131 @@ test_season_shapes_search(Fixture *fx, gconstpointer data)
 		" '%%:episode:%%'");
 }
 
+/* ── Only releases of something else ────────────────────────────── */
+
+#define LOW_TIDE_WEBDL "Harbour.Lights.S01E02.1080p.WEB-DL.DDP5.1.H.264-NTb"
+
+/*
+ * An indexer that answers a search of S02E02 with other episodes of the
+ * series only (as one does that lists a series' every episode for its
+ * identifier): nothing of it was found, the profile judged nothing.  The
+ * search ends as one that found nothing, says what the indexers answered,
+ * and the episode is wanted, not Needs attention.
+ */
+static void
+test_search_other_episodes_only(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = {
+		{ RETURN_WEBDL, 1500000000 },
+		{ ARRIVAL_WEBDL, 1500000000 },
+		{ LOW_TIDE_WEBDL, 1500000000 }
+	};
+	g_autofree gchar *why = NULL;
+	gint64 series = add_series(fx);
+	AxisAcquireSearchReport report;
+
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	report = search(fx, series, AXIS_TV_SCOPE_EPISODE, episode_id(fx, series, 2, 2));
+	g_assert_cmpstr(report.outcome, ==, "nothing_found");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_qf(fx, "nothing_found|3|0", "SELECT outcome || '|' || n_found || '|' || n_accepted FROM series_search");
+	assert_qf(fx, "No release of it was found. The indexers answered with 3 releases of something else: other "
+		"episodes (3).", "SELECT outcome_text FROM series_search");
+	/* Each release kept with its reason, for the releases page. */
+	assert_reason(fx, RETURN_WEBDL, "other_episode");
+	assert_reason(fx, ARRIVAL_WEBDL, "other_episode");
+	assert_qf(fx, "3", "SELECT count(*) FROM series_candidate");
+	g_assert_cmpint(state_of(fx, series, 2, 2, &why), ==, AXIS_TV_WANTED);
+	assert_contains(why, "The last search found no release of it.");
+}
+
+/*
+ * Only another series' releases, which their indexer says are another
+ * series: nothing of it was found.  The same release that its indexer says
+ * is this series is not certainly something else (indexers file a series
+ * under another name), and the search ends as before.
+ */
+static void
+test_search_other_title_only(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = {
+		{ STREET_WEBDL, 1500000000 },
+		{ "Fixture.Street.S02E01.720p.HDTV.x264-KILLERS", 900000000 }
+	};
+	static const gint64 other[] = { 371234, 371234 };
+	gint64 series = add_series(fx);
+	gint64 storm = episode_id(fx, series, 2, 2);
+	AxisAcquireSearchReport report;
+
+	set_releases_ids(fx, NULL, rels, other, G_N_ELEMENTS(rels));
+	report = search(fx, series, AXIS_TV_SCOPE_EPISODE, storm);
+	g_assert_cmpstr(report.outcome, ==, "nothing_found");
+	assert_qf(fx, "No release of it was found. The indexers answered with 2 releases of something else: not this "
+		"series (2).", "SELECT outcome_text FROM series_search");
+	assert_qf(fx, "none", "SELECT match FROM series_candidate WHERE name = '" STREET_WEBDL "'");
+
+	/* Said to be this series by its indexer. */
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	report = search(fx, series, AXIS_TV_SCOPE_EPISODE, storm);
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+}
+
+/*
+ * Other episodes, and one release of S02E02 that the profile does not allow:
+ * the profile judged what was searched for, and the search ends as one whose
+ * every release was rejected, with every reason.
+ */
+static void
+test_search_other_episodes_and_rejected(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = {
+		{ STORM_HDTV, 900000000 },
+		{ RETURN_WEBDL, 1500000000 },
+		{ ARRIVAL_WEBDL, 1500000000 }
+	};
+	g_autofree gchar *text = NULL;
+	gint64 series = add_series(fx);
+	AxisAcquireSearchReport report;
+
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	report = search(fx, series, AXIS_TV_SCOPE_EPISODE, episode_id(fx, series, 2, 2));
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	assert_reason(fx, STORM_HDTV, "not_allowed");
+	text = q(fx, "SELECT outcome_text FROM series_search");
+	assert_contains(text, "3 releases were found and the profile");
+	assert_contains(text, "other episodes (2)");
+	g_assert_null(strstr(text, "something else"));
+}
+
+/*
+ * A search of season 1 that finds single episodes of it only (no whole
+ * season): nothing of what it asked for was found.  It ends as one that
+ * found nothing, and the season's episodes are sought one by one as after
+ * any season search that took nothing.
+ */
+static void
+test_search_season_episodes_only(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = {
+		{ ARRIVAL_WEBDL, 1500000000 },
+		{ LOW_TIDE_WEBDL, 1500000000 }
+	};
+	gint64 series = add_series(fx);
+	AxisAcquireSearchReport report;
+
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	report = search(fx, series, AXIS_TV_SCOPE_SEASON, 1);
+	g_assert_cmpstr(report.outcome, ==, "nothing_found");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_reason(fx, ARRIVAL_WEBDL, "not_season");
+	assert_reason(fx, LOW_TIDE_WEBDL, "not_season");
+	assert_qf(fx, "No release of it was found. The indexers answered with 2 releases of something else: not the "
+		"whole season (2).", "SELECT outcome_text FROM series_search");
+	/* The season's four episodes, one by one. */
+	assert_qf(fx, "4", "SELECT count(*) FROM job WHERE kind = 'tv.search' AND state = 'queued' AND dedupe_key LIKE"
+		" '%%:episode:%%'");
+}
+
 /* ── 6.3 A pack only when it fits; the fallback ─────────────────── */
 
 static void
@@ -9934,7 +10059,8 @@ test_fill_falls_back(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(queued, ==, "season:1");
 	exec(fx, "DELETE FROM job WHERE kind = 'tv.search'");
 	report = scheduled_season(fx, series);
-	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	/* (A single episode only, not the season: nothing of it was found.) */
+	g_assert_cmpstr(report.outcome, ==, "nothing_found");
 	g_assert_cmpuint(n_adds(fx), ==, 0);
 	{
 		g_autofree gchar *e6 = episode_key(fx, series, 1, 6);
@@ -10926,6 +11052,10 @@ main(int argc, char **argv)
 	ADD("/tv/season-pack", test_season_pack);
 	ADD("/tv/season-pack/parts", test_season_parts);
 	ADD("/tv/season-pack/shapes-not-season", test_season_shapes_search);
+	ADD("/tv/search/other-episodes-only", test_search_other_episodes_only);
+	ADD("/tv/search/other-title-only", test_search_other_title_only);
+	ADD("/tv/search/other-episodes-and-rejected", test_search_other_episodes_and_rejected);
+	ADD("/tv/search/season-episodes-only", test_search_season_episodes_only);
 	ADD("/tv/pack-fits", test_pack_fits);
 	ADD("/tv/pack-threshold", test_pack_threshold);
 	ADD("/tv/pack-over-one-release-limit", test_pack_over_one_release_limit);
