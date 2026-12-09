@@ -49,6 +49,9 @@ struct _AxisAcquire
 	 * Kept in memory: a restart asks once more, and the day's limit, which
 	 * counts from the grab's closing, is the database's. */
 	GHashTable                 *removal_waits;	/* (hook_lock) */
+	/* The blocklist entries of Deluge's Label plugin were taken off
+	 * (lift_setup_blocks(), once a run). */
+	gboolean                    setup_blocks_lifted;	/* (hook_lock) */
 };
 
 /* An SQL statement with the module's table and column names put in:

@@ -153,7 +153,9 @@ axis_download_priority_label(AxisDownloadPriority priority);
  * @AXIS_DOWNLOAD_CLIENT_OK: the last contact worked
  * @AXIS_DOWNLOAD_CLIENT_UNREACHABLE: it could not be reached or did not
  *   answer in time
- * @AXIS_DOWNLOAD_CLIENT_REFUSED: it refused the secret
+ * @AXIS_DOWNLOAD_CLIENT_REFUSED: it refused the secret, or it cannot take
+ *   Axis's downloads as it is set up (axis_download_client_setup_fault():
+ *   Deluge's Label plugin off)
  * @AXIS_DOWNLOAD_CLIENT_FAILING: it answered, but not usefully (an error, an
  *   answer that could not be read)
  */
@@ -178,6 +180,37 @@ axis_download_client_state_from_string(
 /* "Not checked yet", "Working", "Not answering", "Secret refused", "Failing" */
 const gchar *
 axis_download_client_state_label(AxisDownloadClientState state);
+
+/* How a client's message begins when it refused the secret, and when it is
+ * set up so that it cannot take Axis's downloads (then the client's own
+ * words follow, after ": "). */
+#define AXIS_DOWNLOAD_SECRET_REFUSED "The API key or password was refused"
+#define AXIS_DOWNLOAD_SETUP_FAULT "Set up so that it cannot take Axis's downloads"
+
+/*
+ * Whether a client in @state with @message (its state_message) refuses
+ * because of its own setup, not its secret: it cannot take Axis's downloads
+ * as it is set up, and @message says what to change.  No column says it (it
+ * needs no migration): a refusal whose message begins with
+ * %AXIS_DOWNLOAD_SETUP_FAULT.
+ */
+gboolean
+axis_download_client_setup_fault(
+	AxisDownloadClientState  state,
+	const gchar             *message
+);
+
+/* What to change, of a setup fault's @message: the client's own words, after
+ * %AXIS_DOWNLOAD_SETUP_FAULT (@message itself when it does not begin so). */
+const gchar *
+axis_download_client_setup_words(const gchar *message);
+
+/* The label of @state, "Setup needed" for a setup fault. */
+const gchar *
+axis_download_client_state_label_for(
+	AxisDownloadClientState  state,
+	const gchar             *message
+);
 
 /**
  * AxisDownloadItemState:

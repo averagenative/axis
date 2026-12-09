@@ -490,7 +490,7 @@ client_row(
 	ADD(row, name);
 	ADD(row, cell_text(kind_label(self, client->kind)));
 	ADD(row, cell_node(HTMX_NODE(htmx_code_new_with_text(client->category))));
-	ADD(row, cell_node(axis_web_downloads_client_badge(client->state)));
+	ADD(row, cell_node(axis_web_downloads_client_badge(client->state, client->state_message)));
 	ADD(row, cell_text(contact));
 	if (client->state != AXIS_DOWNLOAD_CLIENT_OK && client->state_message != NULL)
 		g_string_append(why, client->state_message);
@@ -854,7 +854,7 @@ client_page(
 			axis_web_browser_fact(facts, own->username_label, client->username != NULL ? client->username :
 				"not set (admin is used)");
 	}
-	axis_web_browser_fact_node(facts, "State", axis_web_downloads_client_badge(client->state));
+	axis_web_browser_fact_node(facts, "State", axis_web_downloads_client_badge(client->state, client->state_message));
 	if (client->state_message != NULL)
 		axis_web_browser_fact(facts, client->state == AXIS_DOWNLOAD_CLIENT_OK ? "Note" :
 			"What the download client said", client->state_message);

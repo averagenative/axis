@@ -1885,7 +1885,29 @@ test_client_test_not_connected(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(dg_count(fx->dg, "label.get_labels"), ==, 0);
 }
 
-/* Spec: Not ready (no Label plugin) */
+/* The client's state and its message, the label its page shows. */
+static void
+assert_client(
+	Fixture                 *fx,
+	AxisDownloadClientState  state,
+	const gchar             *words,
+	const gchar             *label
+){
+	g_autoptr(AxisDownloadClientInfo) client = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_downloads_get_client(fx->downloads, fx->client_id, &client, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(client->state, ==, state);
+	if (words != NULL) {
+		g_assert_nonnull(client->state_message);
+		g_assert_nonnull(strstr(client->state_message, words));
+	}
+	g_assert_cmpstr(axis_download_client_state_label_for(client->state, client->state_message), ==, label);
+}
+
+/* Spec: Not ready (no Label plugin): the client's own setup, refusing (a
+ * notice at once), not failing; the next test with the plugin on clears it. */
 static void
 test_client_test_no_label_plugin(Fixture *fx, gconstpointer data)
 {
@@ -1895,8 +1917,54 @@ test_client_test_no_label_plugin(Fixture *fx, gconstpointer data)
 	result = test_client(fx, fx->client_id);
 	g_assert_nonnull(strstr(result.note, "Label plugin is not enabled"));
 	axis_download_test_result_clear(&result);
-	g_assert_cmpint(client_state(fx, fx->client_id), ==, AXIS_DOWNLOAD_CLIENT_FAILING);
+	assert_client(fx, AXIS_DOWNLOAD_CLIENT_REFUSED, "Set up so that it cannot take Axis's downloads: The Label plugin is "
+		"not enabled in Deluge (Preferences, Plugins). Axis tells its torrents apart by a label.", "Setup needed");
+	g_assert_false(axis_download_client_setup_fault(AXIS_DOWNLOAD_CLIENT_REFUSED,
+		"The API key or password was refused: Deluge refused the password."));
+	g_assert_false(axis_download_client_setup_fault(AXIS_DOWNLOAD_CLIENT_FAILING,
+		"Set up so that it cannot take Axis's downloads: The Label plugin is not enabled in Deluge."));
 	g_assert_cmpuint(dg_count(fx->dg, "label.add"), ==, 0);
+
+	DG_SET(fx->dg, has_label_plugin, TRUE);
+	result = test_client(fx, fx->client_id);
+	axis_download_test_result_clear(&result);
+	assert_client(fx, AXIS_DOWNLOAD_CLIENT_OK, NULL, "Working");
+}
+
+/*
+ * The periodic check alone sees the Label plugin off: the client is marked
+ * as refusing for its setup at once, with what to change, and what it has in
+ * progress keeps its state (none of it is taken for gone: what Deluge lists
+ * then is not Axis's).  The first check after the plugin is on marks it
+ * working again, by itself.
+ */
+static void
+test_poll_no_label_plugin(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *hash = NULL;
+	AxisDownloadPollReport report;
+	gint64 id;
+	guint i;
+
+	id = add_torrent_release(fx, "Some.Film.2020.1080p", &hash);
+	report = poll(fx);
+	g_assert_true(report.reached);
+	assert_client(fx, AXIS_DOWNLOAD_CLIENT_OK, NULL, "Working");
+
+	DG_SET(fx->dg, has_label_plugin, FALSE);
+	for (i = 0; i < 4; i++) {
+		report = poll(fx);
+		g_assert_false(report.reached);
+	}
+	assert_client(fx, AXIS_DOWNLOAD_CLIENT_REFUSED, "The Label plugin is not enabled in Deluge", "Setup needed");
+	assert_state(fx, id, "queued");
+	g_assert_cmpuint(dg_count(fx->dg, "core.get_torrents_status"), ==, 1);
+
+	DG_SET(fx->dg, has_label_plugin, TRUE);
+	report = poll(fx);
+	g_assert_true(report.reached);
+	assert_client(fx, AXIS_DOWNLOAD_CLIENT_OK, NULL, "Working");
+	assert_state(fx, id, "queued");
 }
 
 /* Task 1.2: the label is made when it is not there */
@@ -1990,21 +2058,31 @@ test_client_label_must_be_lower_case(Fixture *fx, gconstpointer data)
 	gint64 id = 0;
 	AxisDownloadRequest request;
 	g_autoptr(GBytes) file = axis_test_download_torrent("Some.Film.2020", NULL);
+	g_autoptr(AxisDownloadClientInfo) client = NULL;
 
+	/* Axis's own setup of the client: Setup needed, said at once, as for the
+	 * Label plugin off. */
 	result = test_client(fx, upper);
 	g_assert_nonnull(strstr(result.note, "lower case"));
 	axis_download_test_result_clear(&result);
-	g_assert_cmpint(client_state(fx, upper), ==, AXIS_DOWNLOAD_CLIENT_FAILING);
+	g_assert_cmpint(client_state(fx, upper), ==, AXIS_DOWNLOAD_CLIENT_REFUSED);
 	report = poll_client(fx, upper);
 	g_assert_false(report.reached);
+	g_assert_true(axis_downloads_get_client(fx->downloads, upper, &client, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_download_client_setup_fault(client->state, client->state_message));
+	g_assert_cmpstr(client->state_message, ==, AXIS_DOWNLOAD_SETUP_FAULT ": Deluge's labels are lower case: use only "
+		"lower-case letters, digits, '.', '_' and '-' for the label.");
+	g_assert_cmpstr(axis_download_client_state_label_for(client->state, client->state_message), ==, "Setup needed");
 
 	memset(&request, 0, sizeof(request));
 	request.client_id = upper;
 	request.protocol = AXIS_DOWNLOAD_TORRENT;
 	request.file = file;
 	request.release_name = "Some.Film.2020";
+	/* An add is not the release's fault (a search does not blocklist it). */
 	g_assert_false(axis_downloads_add(fx->downloads, &request, &id, &error));
-	g_assert_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID);
+	g_assert_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP);
 	g_assert_nonnull(strstr(error->message, "lower case"));
 	assert_state(fx, id, "failed");
 	g_assert_cmpuint(axis_test_plex_n_requests(fx->dg->server), ==, 0);
@@ -2136,14 +2214,16 @@ test_add_makes_the_label_first(Fixture *fx, gconstpointer data)
 	calls = dg_calls(fx->dg);
 	g_assert_nonnull(strstr(calls, "label.get_labels label.add:axis core.add_torrent_file label.set_torrent:"));
 
-	/* Label plugin off: nothing is added. */
+	/* Label plugin off: nothing is added; it is the client's setup, not the
+	 * release's fault, and the client is marked for it at once. */
 	DG_SET(fx->dg, has_label_plugin, FALSE);
 	id = add_torrent_release_at(fx, "Another.Film.2019.720p", NULL, &error);
-	g_assert_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_REFUSED);
+	g_assert_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP);
 	g_assert_nonnull(strstr(error->message, "Label plugin is not enabled"));
 	assert_state(fx, id, "failed");
 	g_assert_cmpuint(dg_count(fx->dg, "core.add_torrent_file"), ==, 1);
 	g_assert_cmpuint(dg_n_torrents(fx->dg), ==, 1);
+	assert_client(fx, AXIS_DOWNLOAD_CLIENT_REFUSED, "The Label plugin is not enabled in Deluge", "Setup needed");
 }
 
 /* Spec: Label cannot be set; task 2.5 */
@@ -2283,7 +2363,7 @@ test_add_refuses_usenet(Fixture *fx, gconstpointer data)
 	g_clear_error(&error);
 	release.info_hash = MAGNET_HASH;
 	g_assert_false(kind->add(kind, &conn, &release, "Axis", AXIS_DOWNLOAD_PRIORITY_NORMAL, &ref, &error));
-	g_assert_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID);
+	g_assert_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP);
 	g_clear_error(&error);
 	g_assert_false(kind->remove(kind, &conn, "not a hash", FALSE, &error));
 	g_assert_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID);
@@ -3540,6 +3620,7 @@ main(int argc, char **argv)
 	ADD("client/test-connects", test_client_test_connects);
 	ADD("client/test-not-connected", test_client_test_not_connected);
 	ADD("client/test-no-label-plugin", test_client_test_no_label_plugin);
+	ADD("poll/no-label-plugin", test_poll_no_label_plugin);
 	ADD("client/test-makes-the-label", test_client_test_makes_the_label);
 	ADD("client/wrong-password", test_client_wrong_password);
 	ADD("client/label-lower-case", test_client_label_must_be_lower_case);

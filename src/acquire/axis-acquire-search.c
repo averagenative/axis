@@ -2167,8 +2167,9 @@ axis_acquire_run_search(
 	}
 	if (!s.usenet_usable && !s.torrent_usable) {
 		outcome = "no_client";
-		text = g_strdup("No download client is set up and switched on (or every one refused its secret): nothing was "
-			"searched for or sent. Add one under Download clients.");
+		text = g_strdup("No download client is set up and switched on (or every one refused its secret, or cannot take "
+			"Axis's downloads as it is set up): nothing was searched for or sent. Add one, or see what it says, under "
+			"Download clients.");
 		goto finish;
 	}
 

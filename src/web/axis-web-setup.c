@@ -450,6 +450,9 @@ axis_web_setup_client_sentence(
 		return g_strdup_printf("%s answered%s%s%s.", client->name, client->category_exists > 0 ? ", and its " : "",
 			client->category_exists > 0 ? tag : "", client->category_exists > 0 ? " is there" : "");
 	case AXIS_DOWNLOAD_CLIENT_REFUSED:
+		if (axis_download_client_setup_fault(client->state, client->state_message))
+			return g_strdup_printf("%s cannot take Axis's downloads as it is set up: %s", client->name,
+				axis_download_client_setup_words(client->state_message));
 		return g_strdup_printf("%s refused the %s: check it below.", client->name, secret);
 	case AXIS_DOWNLOAD_CLIENT_UNREACHABLE:
 		return g_strdup_printf("%s did not answer%s%s.", client->name, client->state_message != NULL ? ": " : "",

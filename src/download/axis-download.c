@@ -362,9 +362,16 @@ axis_download_contact_problem(
 ){
 	const gchar *prefix;
 
+	/* Set up so that it cannot take Axis's downloads: refusing, as one that
+	 * refuses the secret (nothing is sent to it, and it is said at once),
+	 * with the client's own words, which say what to change. */
+	if (g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP)) {
+		*state = AXIS_DOWNLOAD_CLIENT_REFUSED;
+		return g_strdup_printf("%s: %s.", AXIS_DOWNLOAD_SETUP_FAULT, failure->message);
+	}
 	if (g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_AUTH)) {
 		*state = AXIS_DOWNLOAD_CLIENT_REFUSED;
-		prefix = "The API key or password was refused";
+		prefix = AXIS_DOWNLOAD_SECRET_REFUSED;
 	} else if (g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_UNREACHABLE)) {
 		*state = AXIS_DOWNLOAD_CLIENT_UNREACHABLE;
 		prefix = "Not answering";

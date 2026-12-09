@@ -109,6 +109,7 @@ Open **Activity**, then **Imports**. An import that waits says why under
 
 | What you see | Why | What to read |
 | --- | --- | --- |
+| A download client shows **Setup needed**, and **Needs attention** says "The download client NAME cannot take Axis's downloads as it is set up:" and what to change | The client is set up so that it takes nothing of Axis's, for example Deluge with its Label plugin off. Axis sends nothing to it, and puts no release on a blocklist because of it. The notice goes away at the client's next check after you change its setup. | [Read a download client's test result](03-connect-indexers-and-download-clients.md#read-a-download-clients-test-result) |
 | A disk shows **Offline** | The disk is not mounted, or a different disk is mounted at its path. | [Add disks and library folders](02-add-disks-and-library-folders.md#what-can-go-wrong) |
 | A new movie does not show in Plex or Jellyfin | No path mapping reaches its folder, or no Plex library holds it. | [See what Axis told the server](21-use-plex-or-jellyfin-beside-axis.md#see-what-axis-told-the-server) |
 | "The outbound interface has not been up for" a time | The VPN interface that Axis is tied to is down. Searches are refused, and nothing is sent another way. | [Send Axis's connections through a VPN](22-send-axis-traffic-through-a-vpn.md) |

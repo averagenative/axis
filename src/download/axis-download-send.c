@@ -155,6 +155,30 @@ add_call(
 	return ok;
 }
 
+/* Client @client_id is set up so that it cannot take Axis's downloads
+ * (@failure, %AXIS_DOWNLOAD_ERROR_SETUP): marked so, as its periodic check
+ * would. */
+static void
+store_setup_fault(
+	AxisDownloads *self,
+	gint64         client_id,
+	const GError  *failure
+){
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *message = NULL;
+	AxisDownloadClientState state = AXIS_DOWNLOAD_CLIENT_REFUSED;
+	AxisDbConn *conn = axis_db_pool_acquire(self->pool, &local);
+
+	if (conn != NULL) {
+		message = axis_download_contact_problem(failure, &state);
+		(void)axis_download_store_client_state(conn, client_id, state, message, NULL, -1, FALSE, &local);
+		axis_db_pool_release(self->pool, conn);
+	}
+	if (local != NULL)
+		g_warning("downloads: client %" G_GINT64_FORMAT " could not be marked as not set up for Axis: %s", client_id,
+			local->message);
+}
+
 /* Whether the client certainly did not take the release. */
 static gboolean
 certainly_not_sent(
@@ -164,6 +188,7 @@ certainly_not_sent(
 ){
 	if (g_error_matches(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_AUTH) ||
 	    g_error_matches(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_REFUSED) ||
+	    g_error_matches(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP) ||
 	    g_error_matches(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID) ||
 	    g_error_matches(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_NOT_FOUND))
 		return TRUE;
@@ -438,6 +463,10 @@ axis_downloads_add(
 
 		if (!record_outcome(self, id, NULL, text, NULL, &written))
 			g_warning("downloads: download %" G_GINT64_FORMAT " could not be marked failed: %s", id, written->message);
+		/* Set up so that it takes nothing of Axis's: the client is not
+		 * working, said at once, until a check finds it set up. */
+		if (g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP))
+			store_setup_fault(self, client->id, local);
 		g_propagate_error(error, g_steal_pointer(&local));
 		certainly_failed = TRUE;
 	} else {
@@ -1085,6 +1114,7 @@ axis_downloads_neighbours(
 		if (!axis_downloads_category_folder(self, client->id, &neighbour->folder, &local)) {
 			if (g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_REFUSED) ||
 			    g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID) ||
+			    g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP) ||
 			    g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_NOT_FOUND))
 				neighbour->folder_none = g_strdup(local->message);
 			else
@@ -1517,6 +1547,7 @@ folder_note(
 	if (!axis_downloads_category_folder(self, client_id, &folder, &local)) {
 		if (g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_REFUSED) ||
 		    g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID) ||
+		    g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP) ||
 		    g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_NOT_FOUND))
 			axis_downloads_set_folder_warning(self, client_id, NULL);
 		return NULL;

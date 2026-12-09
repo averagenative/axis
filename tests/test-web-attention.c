@@ -1007,6 +1007,7 @@ test_download_client(Fixture *fx, gconstpointer data)
 	g_autofree gchar *early = NULL;
 	g_autofree gchar *late = NULL;
 	g_autofree gchar *refused = NULL;
+	g_autofree gchar *setup = NULL;
 	g_autofree gchar *off = NULL;
 	g_autofree gchar *link = NULL;
 	gint64 since;
@@ -1052,6 +1053,16 @@ test_download_client(Fixture *fx, gconstpointer data)
 	read_board(fx);
 	refused = page_of(fx, fx->admin);
 	assert_contains(refused, "<bdi>Harbor</bdi><span> refused the password or key Axis has for it.</span>");
+
+	/* Set up so that it takes nothing of Axis's: at once too, with the
+	 * client's words for what to change. */
+	sql(fx, "UPDATE download_client SET state_message = 'Set up so that it cannot take Axis''s downloads: The Label "
+		"plugin is not enabled in Deluge (Preferences, Plugins). Axis tells its torrents apart by a label.'");
+	read_board(fx);
+	setup = page_of(fx, fx->admin);
+	assert_contains(setup, "<bdi>Harbor</bdi><span> cannot take Axis&#39;s downloads as it is set up: The Label plugin "
+		"is not enabled in Deluge (Preferences, Plugins). Axis tells its torrents apart by a label.</span>");
+	assert_lacks(setup, "refused the password or key");
 
 	/* Switched off with nothing in progress: left out. */
 	sql(fx, "UPDATE download_client SET enabled = false");

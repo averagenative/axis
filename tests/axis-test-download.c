@@ -88,8 +88,13 @@ call(
 			axis_download_conn_forget_session(conn);
 			continue;
 		}
+		/* Set up so that it takes nothing of Axis's. */
+		if (axis_download_conn_get_last_status(conn) == 409)
+			g_set_error_literal(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP,
+				"The category plugin is off in the fixture client (Settings, Plugins). Axis tells its downloads apart "
+				"by a category");
 		/* The client said no to the request itself. */
-		if (axis_download_conn_get_last_status(conn) == 400 || axis_download_conn_get_last_status(conn) == 404)
+		else if (axis_download_conn_get_last_status(conn) == 400 || axis_download_conn_get_last_status(conn) == 404)
 			g_set_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_REFUSED, "the client refused it (%u)",
 				axis_download_conn_get_last_status(conn));
 		else
@@ -655,6 +660,8 @@ handle(
 		note_call(self, "list", NULL);
 		if (self->mode == AXIS_TEST_DOWNLOAD_LIST_FAILS)
 			answer_json(answer, 500, "{\"error\":\"the list failed\"}");
+		else if (self->mode == AXIS_TEST_DOWNLOAD_NOT_SET_UP)
+			answer_json(answer, 409, "{\"error\":\"the category plugin is off\"}");
 		else
 			answer_json(answer, 200, text);
 	} else if (strcmp(op, "add") == 0) {
@@ -666,6 +673,10 @@ handle(
 		note_call(self, "add", NULL);
 		if (self->mode == AXIS_TEST_DOWNLOAD_ADD_REFUSED) {
 			answer_json(answer, 400, "{\"error\":\"not a release\"}");
+			goto out;
+		}
+		if (self->mode == AXIS_TEST_DOWNLOAD_NOT_SET_UP) {
+			answer_json(answer, 409, "{\"error\":\"the category plugin is off\"}");
 			goto out;
 		}
 		g_hash_table_remove_all(self->last_add);

@@ -390,6 +390,9 @@ session_ready(
 
 /* ── The label ──────────────────────────────────────────────────── */
 
+/* A label Deluge cannot take is the client's setup in Axis
+ * (%AXIS_DOWNLOAD_ERROR_SETUP): every add would be refused, and none is a
+ * release's fault. */
 static gboolean
 label_ok(
 	const gchar  *label,
@@ -397,8 +400,35 @@ label_ok(
 ){
 	if (axis_deluge_label_valid(label))
 		return TRUE;
-	return fail(error, AXIS_DOWNLOAD_ERROR_INVALID,
+	return fail(error, AXIS_DOWNLOAD_ERROR_SETUP,
 		"Deluge's labels are lower case: use only lower-case letters, digits, '.', '_' and '-' for the label");
+}
+
+/*
+ * The Label plugin must be enabled: Axis tells its torrents apart by a label,
+ * and without the plugin Deluge takes no torrent with one and lists none by
+ * it.  Off, it is the client's setup (%AXIS_DOWNLOAD_ERROR_SETUP), never a
+ * release's fault, and no one torrent's.
+ */
+static gboolean
+label_plugin_on(
+	AxisDownloadConn  *conn,
+	GError           **error
+){
+	g_autoptr(AxisJsonDoc) doc = NULL;
+	const AxisJsonNode *result = NULL;
+	gint listed;
+
+	if (!rpc(conn, "core.get_enabled_plugins", NULL, RPC_RETRY_ONCE, &doc, &result, error))
+		return FALSE;
+	listed = axis_deluge_parse_has_name(result, "Label");
+	if (listed < 0)
+		return fail(error, AXIS_DOWNLOAD_ERROR_UNREADABLE,
+			"Deluge's answer cannot be read: it has no list of enabled plugins");
+	if (listed == 0)
+		return fail(error, AXIS_DOWNLOAD_ERROR_SETUP,
+			"The Label plugin is not enabled in Deluge (Preferences, Plugins). Axis tells its torrents apart by a label");
+	return TRUE;
 }
 
 /*
@@ -413,22 +443,14 @@ ensure_label(
 	gboolean          *created,
 	GError           **error
 ){
-	g_autoptr(AxisJsonDoc) plugins_doc = NULL;
 	g_autoptr(AxisJsonDoc) labels_doc = NULL;
 	g_autoptr(AxisJsonDoc) added_doc = NULL;
 	const AxisJsonNode *result = NULL;
 	gint listed;
 
 	*created = FALSE;
-	if (!rpc(conn, "core.get_enabled_plugins", NULL, RPC_RETRY_ONCE, &plugins_doc, &result, error))
+	if (!label_plugin_on(conn, error))
 		return FALSE;
-	listed = axis_deluge_parse_has_name(result, "Label");
-	if (listed < 0)
-		return fail(error, AXIS_DOWNLOAD_ERROR_UNREADABLE,
-			"Deluge's answer cannot be read: it has no list of enabled plugins");
-	if (listed == 0)
-		return fail(error, AXIS_DOWNLOAD_ERROR_REFUSED,
-			"The Label plugin is not enabled in Deluge (Preferences, Plugins). Axis tells its torrents apart by a label");
 	if (!rpc(conn, "label.get_labels", NULL, RPC_RETRY_ONCE, &labels_doc, &result, error))
 		return FALSE;
 	listed = axis_deluge_parse_has_label(result, label);
@@ -734,6 +756,12 @@ deluge_list(
 	guint i;
 
 	if (category != NULL && !label_ok(category, error))
+		return FALSE;
+	/* Axis's label means nothing to a Deluge whose Label plugin is off: what
+	 * it lists then is not Axis's torrents, and none of them is concluded
+	 * gone from it.  The client is not working until the plugin is on (the
+	 * periodic check sees it at once, and sees it end). */
+	if (category != NULL && !label_plugin_on(conn, error))
 		return FALSE;
 	/* Only Deluge's torrents with Axis's label; the layer filters again
 	 * whatever comes.  Without one, every torrent it has. */

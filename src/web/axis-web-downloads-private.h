@@ -86,9 +86,13 @@ axis_web_downloads_age_text_at(
 HtmxNode *
 axis_web_downloads_bar(gdouble fraction);
 
-/* The state badge of a client. */
+/* The state badge of a client, with its state_message @message (nullable):
+ * "Setup needed" for a client set up so that it takes nothing of Axis's. */
 HtmxNode *
-axis_web_downloads_client_badge(AxisDownloadClientState state);
+axis_web_downloads_client_badge(
+	AxisDownloadClientState  state,
+	const gchar             *message
+);
 
 /* One row of the in-progress table (id download-N), for a page or the hub. */
 HtmxNode *

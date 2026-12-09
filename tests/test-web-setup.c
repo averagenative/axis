@@ -835,6 +835,22 @@ test_walk(Fixture *fx, gconstpointer data)
 	assert_contains(page, "make qBittorrent ban Axis&#39;s address for an hour");
 	assert_contains(page, "https://github.com/qbittorrent/qBittorrent/wiki");
 	g_clear_pointer(&page, g_free);
+	/* Set up so that it cannot take Axis's downloads (as Deluge with its
+	 * Label plugin off): said with the client's words, not as a refused
+	 * secret; a test that finds it set up ends it. */
+	axis_test_db_exec(fx->db, "UPDATE download_client SET state = 'refused', not_working_since = now(), state_message ="
+		" 'Set up so that it cannot take Axis''s downloads: The category plugin is off in the fixture client (Settings,"
+		" Plugins). Axis tells its downloads apart by a category.'");
+	page = step_page(fx, "clients", NULL);
+	assert_contains(page, "SABnzbd cannot take Axis&#39;s downloads as it is set up: The category plugin is off in the "
+		"fixture client (Settings, Plugins).");
+	g_clear_pointer(&page, g_free);
+	path = g_strdup_printf("/downloads/clients/%s/test", client);
+	post_expect(fx, path, "return=%2Fsetup-guide%2Fclients", "/setup-guide/clients?done=tested");
+	g_clear_pointer(&path, g_free);
+	page = step_page(fx, "clients", NULL);
+	g_assert_null(strstr(page, "cannot take Axis&#39;s downloads"));
+	g_clear_pointer(&page, g_free);
 	/* What the client reported for a finished download, as tracking records
 	 * it when the path maps nowhere. */
 	{
