@@ -212,11 +212,14 @@ axis_web_downloads_bar(gdouble fraction)
 }
 
 HtmxNode *
-axis_web_downloads_client_badge(AxisDownloadClientState state)
-{
+axis_web_downloads_client_badge(
+	AxisDownloadClientState  state,
+	const gchar             *message
+){
 	static const gchar *const css[] = { "badge-note", "badge-succeeded", "badge-failed", "badge-failed", "badge-warn" };
 
-	return axis_web_browser_badge(axis_download_client_state_label(state), css[CLAMP((gint)state, 0, 4)]);
+	return axis_web_browser_badge(axis_download_client_state_label_for(state, message),
+		css[CLAMP((gint)state, 0, 4)]);
 }
 
 const gchar *

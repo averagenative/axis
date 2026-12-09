@@ -717,6 +717,7 @@ read_releases(Search *s)
 			 * file a new series under an older one of its name.
 			 */
 			stated = axis_acquire_stated(release, titles, s->titles->len, noun(s->self), &ids_text);
+			c->stated = stated;
 			if (stated == AXIS_ACQUIRE_STATED_OTHER && c->match == AXIS_RELEASE_MATCH_YES && c->matched == 0 &&
 			    titles[0]->kind == AXIS_META_KIND_SERIES && c->parsed != NULL && c->parsed->year > 0 &&
 			    c->parsed->year == titles[0]->year) {
@@ -1440,6 +1441,57 @@ waiting_only(
 	return *n > 0;
 }
 
+/*
+ * Whether @c is a release of something else than what was searched for, of
+ * which nothing was judged: one the module left as holding no more than a
+ * part of what the search is for (@elsewhere: other episodes on a search of
+ * an episode, single episodes on a search of a season or of the series), or
+ * another title by its name that its indexer does not say is this one.
+ * Never a release on the blocklist, one the profile
+ * accepts or waits for, one that is only not certainly this title (a person
+ * may tell that it is, and grab it by force), one whose name fits this title
+ * by itself (its indexer's identifier said otherwise, and indexers
+ * mislabel), nor one the module refused for anything else (numbered for no
+ * episode of the series' data, several seasons, holding an episode not
+ * wanted or in flight, downloaded before, a plugin's refusal...): those keep
+ * the outcome a search had before.
+ */
+static gboolean
+elsewhere(
+	const Search                *s,
+	const AxisAcquireConsidered *c
+){
+	const AxisQualityReason *first;
+
+	if (c->accepted || c->blocklisted || c->verdict == NULL)
+		return FALSE;
+	if (c->rejected)
+		return c->elsewhere;
+	if (c->match != AXIS_RELEASE_MATCH_NONE || c->reject_phrase != NULL || c->stated == AXIS_ACQUIRE_STATED_THIS ||
+	    c->verdict->reasons->len == 0)
+		return FALSE;
+	first = g_ptr_array_index(c->verdict->reasons, 0);
+	if (g_strcmp0(first->code, "no_match") != 0)
+		return FALSE;
+	return axis_release_match(c->parsed, (const AxisMetaTitle *const *)s->titles->pdata, 1, NULL, NULL) ==
+		AXIS_RELEASE_MATCH_NONE;
+}
+
+/* Whether every release the search considered is of something else
+ * (elsewhere()): nothing of what was searched for was found, and the profile
+ * judged nothing. */
+static gboolean
+all_elsewhere(const Search *s)
+{
+	guint i;
+
+	for (i = 0; i < s->considered->len; i++) {
+		if (!elsewhere(s, g_ptr_array_index(s->considered, i)))
+			return FALSE;
+	}
+	return s->considered->len > 0;
+}
+
 /* ── The search ─────────────────────────────────────────────────── */
 
 static gboolean
@@ -2115,8 +2167,9 @@ axis_acquire_run_search(
 	}
 	if (!s.usenet_usable && !s.torrent_usable) {
 		outcome = "no_client";
-		text = g_strdup("No download client is set up and switched on (or every one refused its secret): nothing was "
-			"searched for or sent. Add one under Download clients.");
+		text = g_strdup("No download client is set up and switched on (or every one refused its secret, or cannot take "
+			"Axis's downloads as it is set up): nothing was searched for or sent. Add one, or see what it says, under "
+			"Download clients.");
 		goto finish;
 	}
 
@@ -2198,6 +2251,15 @@ axis_acquire_run_search(
 	} else if (s.considered->len == 0) {
 		outcome = "nothing_found";
 		text = g_strdup_printf("No release was found.%s", off_origin_note(&s));
+	} else if (s.n_accepted - MIN(blocked_accepted, s.n_accepted) == 0 && all_elsewhere(&s)) {
+		/* Only releases of something else (an indexer that answers a search
+		 * by an identifier with every episode of the series, an episode that
+		 * aired today): nothing of it was found, and the profile rejected
+		 * nothing.  It is searched again as any search that found nothing. */
+		summary = rejection_summary(&s);
+		outcome = "nothing_found";
+		text = g_strdup_printf("No release of it was found.%s The indexers answered with %u %s of something else: "
+			"%s.", off_origin_note(&s), s.considered->len, s.considered->len == 1 ? "release" : "releases", summary);
 	} else if (s.n_accepted - MIN(blocked_accepted, s.n_accepted) == 0) {
 		guint blocked = 0;
 		guint by_person = 0;

@@ -153,6 +153,8 @@ axis_movies_web_done_message(const gchar *key)
 		{ "searched_recently", "Nothing new was queued: it was searched for a moment ago. You can ask again in a "
 		  "minute." },
 		{ "grabbed", "The release was sent to a download client." },
+		{ "expired", "Not grabbed: the search that found it has expired. An indexer gives a release only for fifteen "
+		  "minutes after its search: search again, and grab from the new list." },
 		{ "given_up", "Axis gave up on the download: it is on the blocklist, it is being removed from its client, "
 		  "and the next best release is sought. A torrent's client deletes its files; SABnzbd keeps the files of a job "
 		  "that finished, and Axis deletes them itself where the rules allow it. The Downloads page says what became "
@@ -1435,6 +1437,9 @@ release_row(
 		ADD(cell, words);
 		ADD(cell, axis_web_browser_link(href, "Manual search"));
 		ADD(row, HTMX_NODE(cell));
+	} else if (admin && !c->safety && !c->blocklisted && f->grab_id == 0 && f->other_live == 0 && c->gone) {
+		/* Its search has expired: no button that cannot work. */
+		ADD(row, cell_text("Search again to grab it"));
 	} else if (admin && !c->safety && !c->blocklisted && f->grab_id == 0 && f->other_live == 0) {
 		g_autofree gchar *action = g_strdup_printf("/films/%" G_GINT64_FORMAT "/grab", f->id);
 		g_autofree gchar *id = axis_movies_int_text(c->id);
@@ -1513,6 +1518,40 @@ releases_card(
 	}
 	if (detail->candidates->len == 0)
 		return card;
+	/* Releases a button would grab that can no longer be had (their search
+	 * has expired): said, with a search now, and their buttons not drawn. */
+	{
+		const AxisMovieFacts *f = shown->facts;
+		guint n_gone = 0;
+		guint n_live = 0;
+
+		for (i = 0; i < detail->candidates->len; i++) {
+			const AxisMovieCandidate *c = g_ptr_array_index(detail->candidates, i);
+
+			if (c->safety || c->blocklisted)
+				continue;
+			if (c->gone)
+				n_gone++;
+			else
+				n_live++;
+		}
+		if (admin && n_gone > 0 && s->finished_us > 0 && f->grab_id == 0 && f->other_live == 0 &&
+		    film_refusal(shown) == AXIS_LIBRARY_RELEASE_MAY) {
+			g_autofree gchar *when = axis_web_format_time(s->finished_us, "");
+			g_autofree gchar *count = n_live > 0 ? g_strdup_printf("%u of its releases", n_gone) :
+				g_strdup("its releases");
+			g_autofree gchar *text = g_strdup_printf("This search ran at %s, and %s can no longer be grabbed: an "
+				"indexer gives a release only for fifteen minutes after its search. Search again to grab one.", when,
+				count);
+			g_autofree gchar *search = g_strdup_printf("/films/%" G_GINT64_FORMAT "/search", f->id);
+			HtmxDiv *line = htmx_div_new();
+
+			htmx_element_set_id(HTMX_ELEMENT(line), "expired");
+			ADD(line, axis_web_storage_text("help", text));
+			ADD(line, button_form(request, search, NULL, NULL, "Search again now", "button-primary button-small"));
+			ADD(card, line);
+		}
+	}
 	for (i = 0; i < detail->candidates->len; i++)
 		g_ptr_array_add(order, g_ptr_array_index(detail->candidates, i));
 	g_ptr_array_sort(order, compare_candidates);
@@ -1767,13 +1806,19 @@ axis_movies_web_resolve(
 	switch (shown->kind) {
 	case AXIS_ACQUIRE_ATTENTION_REJECTED: {
 		const AxisMovieCandidate *only = NULL;
+		guint n_rejected = 0;
 		guint n = 0;
 		guint i;
 
 		for (i = 0; detail != NULL && detail->candidates != NULL && i < detail->candidates->len; i++) {
 			const AxisMovieCandidate *c = g_ptr_array_index(detail->candidates, i);
 
-			if (rejected_by_profile(c)) {
+			if (!rejected_by_profile(c))
+				continue;
+			n_rejected++;
+			/* (One that can no longer be had: the releases card says so,
+			 * with a search now.) */
+			if (!c->gone) {
 				n++;
 				only = c;
 			}
@@ -1784,7 +1829,7 @@ axis_movies_web_resolve(
 			break;
 		}
 		/* (a) Grab it anyway, with the guards of a grab by hand. */
-		if (n > 0 && film_refusal(shown) != AXIS_LIBRARY_RELEASE_MAY) {
+		if (n_rejected > 0 && film_refusal(shown) != AXIS_LIBRARY_RELEASE_MAY) {
 			g_autofree gchar *href = axis_web_manual_path("/films", f->id, "movie", -1);
 			AxisLibraryRelease refusal = axis_library_release_said(film_refusal(shown), shown->upgrades_never);
 

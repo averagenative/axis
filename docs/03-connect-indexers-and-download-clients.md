@@ -193,10 +193,12 @@ with its indexer, size and age, and what each indexer answered.
    - **API key or password**: for SABnzbd, the API Key (in SABnzbd, open
      **Config**, then **General**, under **Security**; not the NZB Key).
      For Deluge, the password of its web interface; its Label plugin must
-     be on. For qBittorrent, the web interface password.
+     be on, or Axis sends nothing to Deluge and marks it **Setup needed**.
+     For qBittorrent, the web interface password.
    - **Category or label**: leave `axis`. Axis gives every download it adds
      this category and looks at nothing else in the client. Keep it apart
-     from what Radarr and Sonarr use.
+     from what Radarr and Sonarr use. Deluge takes only lower-case labels;
+     with a capital letter, Axis marks Deluge **Setup needed**.
 
 3. Select **Add the download client**. Axis shows "The download client has been
    added. Test it, then map its download folders to disks under Path
@@ -219,6 +221,7 @@ with its indexer, size and age, and what each indexer answered.
 | **Not checked yet** | Axis has not asked it anything. | Select **Test**. |
 | **Working** | It answered and accepted the login. The note says more. | Read the note. |
 | **Access refused** | "The API key or password was refused". | Retype the key or password. For qBittorrent, a few wrong logins make it ban Axis's address for an hour, and Axis waits instead of trying again. |
+| **Setup needed** | "Set up so that it cannot take Axis's downloads", and what to change. For Deluge: "The Label plugin is not enabled in Deluge (Preferences, Plugins). Axis tells its torrents apart by a label." Axis sends nothing to it, and puts no release on a blocklist for it. | Change the client's setup as the message says: for Deluge, turn on its Label plugin, or give the client a lower-case label in Axis. Axis checks the client every minute and marks it **Working** at the next check; you do not need to select **Test**. |
 | **Not answering** | "Not answering". | Check the address and the network. |
 | **Failing** | "No usable answer". | Read the message. For example, "this may not be SABnzbd" means the address answers but is not that program. |
 

@@ -726,6 +726,40 @@ axis_indexer_store_get_release(
 }
 
 gboolean
+axis_indexer_store_live_releases(
+	AxisDbConn    *conn,
+	const GArray  *release_ids,
+	GHashTable    *live,
+	GError       **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(GString) ids = g_string_new("{");
+	const gchar *params[1];
+	guint i;
+
+	for (i = 0; i < release_ids->len; i++) {
+		gint64 id = g_array_index(release_ids, gint64, i);
+
+		if (id > 0)
+			g_string_append_printf(ids, "%s%" G_GINT64_FORMAT, ids->len > 1 ? "," : "", id);
+	}
+	g_string_append_c(ids, '}');
+	if (ids->len == 2)
+		return TRUE;
+	params[0] = ids->str;
+	if (!axis_db_conn_exec(conn, "SELECT r.id FROM indexer_release r JOIN indexer_search s ON s.id = r.search_id"
+	        " WHERE r.id = ANY ($1::bigint[]) AND s.expires_at > now()", 1, params, &result, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		gint64 *id = g_new(gint64, 1);
+
+		*id = int_at(result, i, 0, 0);
+		g_hash_table_add(live, id);
+	}
+	return TRUE;
+}
+
+gboolean
 axis_indexer_store_get_search(
 	AxisDbConn               *conn,
 	gint64                    source_id,

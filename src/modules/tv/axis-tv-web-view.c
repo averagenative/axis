@@ -3036,6 +3036,11 @@ typedef struct
 	 * keeps (grab-fills-missing-episode, season-pack-fills-holes), as the grab
 	 * reads it. */
 	GArray          *keeps;
+	/* Of the releases a button would grab (accepted, or rejected by the
+	 * profile), how many can no longer be had (AxisAcquireCandidate.gone)
+	 * and how many still can. */
+	guint            n_gone;
+	guint            n_live;
 	GError          *error;
 } ReleasesWork;
 
@@ -3289,6 +3294,25 @@ releases_run(
 	if (!axis_tv_get_releases(self, work->series_id, work->episode_id, work->season, &work->releases, &work->error))
 		return;
 	releases_keeps(work);
+	/* Which of them can still be grabbed: an indexer gives a release only
+	 * for a while after its search, and no button is offered that cannot
+	 * work.  Not known: offered, as before (the grab says it). */
+	if (axis_acquire_candidates_mark_gone(self->acquire, work->releases->candidates, NULL, &local)) {
+		for (i = 0; i < work->releases->candidates->len; i++) {
+			const AxisAcquireCandidate *c = g_ptr_array_index(work->releases->candidates, i);
+
+			/* (One a single click cannot take says so instead.) */
+			if ((!c->accepted && !rejected_by_profile(c)) || keeps_refused(keeps_at(work, i)))
+				continue;
+			if (c->gone)
+				work->n_gone++;
+			else
+				work->n_live++;
+		}
+	} else {
+		g_debug("series: whether its releases can still be had could not be read: %s", local->message);
+	}
+	g_clear_error(&local);
 	/* Every release rejected: which profile would take them, by the decision
 	 * a search makes. */
 	if (!work->admin || work->releases->search == NULL ||
@@ -3492,6 +3516,9 @@ release_row(
 		g_autofree gchar *href = manual_href(work);
 
 		ADD(row, cell_node(link_text(href, "Only by a manual search")));
+	} else if (admin && (c->accepted || rejected_by_profile(c)) && c->gone) {
+		/* Its search has expired: no button that cannot work. */
+		ADD(row, cell_text("Search again to grab it"));
 	} else if (admin && (c->accepted || rejected_by_profile(c))) {
 		g_autofree gchar *action = g_strdup_printf("/series/%" G_GINT64_FORMAT "/grab", work->series_id);
 		g_autofree gchar *id = axis_tv_int_text(c->id);
@@ -3714,13 +3741,15 @@ profile_form(
 	return form;
 }
 
-/* The search's own place on the page: the releases' search form fields. */
+/* The search's own place on the page: the releases' search form fields;
+ * its notice comes back at @place. */
 static HtmxNode *
-search_again(
+search_again_at(
 	HtmxRequest        *request,
 	const ReleasesWork *work,
 	gint                season,
-	const gchar        *back
+	const gchar        *back,
+	const gchar        *place
 ){
 	g_autofree gchar *action = g_strdup_printf("/series/%" G_GINT64_FORMAT "/search", work->series_id);
 	g_autofree gchar *item = work->episode_id > 0 ? axis_tv_int_text(work->episode_id) : axis_tv_int_text(season);
@@ -3728,7 +3757,63 @@ search_again(
 
 	return button_form(request, action, "Search again now", "button-primary button-small", "scope",
 		work->episode_id > 0 ? "episode" : "season", "item", item, "season", season_text, "back", back,
-		AXIS_WEB_PLACE_AT, "resolve", NULL);
+		AXIS_WEB_PLACE_AT, place, NULL);
+}
+
+static HtmxNode *
+search_again(
+	HtmxRequest        *request,
+	const ReleasesWork *work,
+	gint                season,
+	const gchar        *back
+){
+	return search_again_at(request, work, season, back, "resolve");
+}
+
+/* Whether the box of what puts the last search right offers an
+ * administrator Search again now (resolve_box()). */
+static gboolean
+resolve_searches(const ReleasesWork *work)
+{
+	const AxisAcquireSearchInfo *s = work->releases->search;
+	AxisAcquireAttention kind;
+
+	if (s == NULL || s->finished_us == 0)
+		return FALSE;
+	if (g_strcmp0(s->outcome, "nothing_found") == 0)
+		return TRUE;
+	kind = axis_acquire_attention_of_outcome(s->outcome);
+	return kind != AXIS_ACQUIRE_ATTENTION_NONE && kind != AXIS_ACQUIRE_ATTENTION_REJECTED;
+}
+
+/*
+ * For an administrator, when releases a button would grab can no longer be
+ * had (their search has expired): when the search ran, that they cannot be
+ * grabbed now, and a search now (unless the box below offers one).  The
+ * buttons of those releases are not drawn.
+ */
+static HtmxNode *
+gone_line(
+	HtmxRequest        *request,
+	const ReleasesWork *work,
+	gint                season,
+	AxisWebNotice      *notice
+){
+	const AxisAcquireSearchInfo *s = work->releases->search;
+	g_autofree gchar *when = axis_web_format_time(s->finished_us > 0 ? s->finished_us : s->started_us, "");
+	g_autofree gchar *back = axis_web_back_here(request);
+	g_autofree gchar *count = work->n_live > 0 ? g_strdup_printf("%u of its releases", work->n_gone) :
+		g_strdup("its releases");
+	g_autofree gchar *text = g_strdup_printf("This search ran at %s, and %s can no longer be grabbed: an indexer "
+		"gives a release only for fifteen minutes after its search. Search again to grab one.", when, count);
+	HtmxDiv *box = htmx_div_new();
+
+	htmx_element_set_id(HTMX_ELEMENT(box), "expired");
+	axis_web_notice_put(notice, HTMX_NODE(box), "expired");
+	ADD(box, axis_web_storage_text("help", text));
+	if (!resolve_searches(work))
+		ADD(box, search_again_at(request, work, season, back != NULL ? back : "", "expired"));
+	return HTMX_NODE(box);
 }
 
 /* Next to what the last search ended in: what puts it right, by its kind.
@@ -3794,6 +3879,10 @@ resolve_box(
 				refused = keeps_at(work, i);
 				continue;
 			}
+			/* (One that can no longer be had: the line above the box says
+			 * so, with a search now.) */
+			if (c->gone)
+				continue;
 			n++;
 			only = c;
 			only_keeps = keeps_at(work, i);
@@ -3975,8 +4064,9 @@ releases_done(
 		page_title = g_strdup_printf("Releases found for %s %s", work->series->title, what);
 	/* The notice where the form was: the box of what puts it right, a
 	 * release's row, the blocklist (add-activity-feedback). */
-	axis_web_notice_begin(&notice, request, FALSE, axis_tv_web_done_text(work->done, work->series, work->episodes),
-		HTMX_NODE(content));
+	/* (A grab refused because its search had expired is not a success.) */
+	axis_web_notice_begin(&notice, request, g_strcmp0(work->done, "expired") == 0, axis_tv_web_done_text(work->done,
+		work->series, work->episodes), HTMX_NODE(content));
 	ADD(content, heading(1, page_title));
 	{
 		HtmxP *line = htmx_p_new();
@@ -4012,6 +4102,9 @@ releases_done(
 		ADD(card, axis_web_storage_text("film-search-line", line));
 		if (s->outcome_text != NULL)
 			ADD(card, axis_web_storage_text("film-outcome", s->outcome_text));
+		/* Releases that can no longer be grabbed: said, and a search now. */
+		if (admin && work->n_gone > 0 && s->finished_us > 0)
+			ADD(card, gone_line(request, work, season, &notice));
 		/* Next to what it ended in, what puts it right. */
 		{
 			HtmxNode *resolve = resolve_box(request, work, season, admin, &notice);
@@ -4048,7 +4141,7 @@ releases_done(
 				"episode named, a sample...), and no one can "
 				"grab it. \"Episode not listed\": it is numbered for an episode the episode list does not have; "
 				"Settings for this series counts these."));
-			if (admin)
+			if (admin && (work->n_gone == 0 || work->n_live > 0))
 				ADD(card, axis_web_storage_text("help", "\"Grab it anyway\" sends a release that was rejected (not "
 					"wanted, or by the profile), as a grab by hand; the episodes it holds are claimed all the same, and "
 					"one in flight stops it. A release numbered differently from TMDb's episode list is taken only by "

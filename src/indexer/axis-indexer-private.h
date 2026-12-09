@@ -379,6 +379,16 @@ axis_indexer_store_get_release(
 	GError              **error
 );
 
+/* Of @release_ids (gint64), those whose search has not expired, added to
+ * @live (gint64 * keys, as made by axis_indexers_releases_live()). */
+gboolean
+axis_indexer_store_live_releases(
+	AxisDbConn    *conn,
+	const GArray  *release_ids,
+	GHashTable    *live,
+	GError       **error
+);
+
 /* What a fetch needs of a release: its source, and its secrets.  The only
  * reader of the releases' secrets. */
 typedef struct

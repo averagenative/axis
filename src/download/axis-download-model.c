@@ -180,6 +180,33 @@ axis_download_client_state_label(AxisDownloadClientState state)
 	return name_of(client_state_labels, 5, (gint)state);
 }
 
+gboolean
+axis_download_client_setup_fault(
+	AxisDownloadClientState  state,
+	const gchar             *message
+){
+	return state == AXIS_DOWNLOAD_CLIENT_REFUSED && message != NULL &&
+		g_str_has_prefix(message, AXIS_DOWNLOAD_SETUP_FAULT ": ");
+}
+
+const gchar *
+axis_download_client_setup_words(const gchar *message)
+{
+	if (message != NULL && g_str_has_prefix(message, AXIS_DOWNLOAD_SETUP_FAULT ": "))
+		return message + strlen(AXIS_DOWNLOAD_SETUP_FAULT ": ");
+	return message;
+}
+
+const gchar *
+axis_download_client_state_label_for(
+	AxisDownloadClientState  state,
+	const gchar             *message
+){
+	if (axis_download_client_setup_fault(state, message))
+		return "Setup needed";
+	return axis_download_client_state_label(state);
+}
+
 /* ── Checks ─────────────────────────────────────────────────────── */
 
 gchar *

@@ -80,6 +80,7 @@ test_exact_docker(void)
 		"    --user \"$(id -u):$(id -g)\" \\\n"
 		"    --read-only --cap-drop ALL --security-opt no-new-privileges \\\n"
 		"    --pids-limit 512 --tmpfs /tmp:rw,noexec,nosuid,size=256m,mode=1777 \\\n"
+		"    --tmpfs /run/secrets:rw,noexec,nosuid,size=64k,mode=0755 \\\n"
 		"    --gpus all \\\n"
 		"    -v \"$HOME/.config/axis-worker/desk.token:/run/secrets/axis_worker_token:ro\" \\\n"
 		"    -v /mnt/axis/disk-3:/media/disk-3 \\\n"
@@ -119,6 +120,7 @@ test_exact_podman(void)
 		"    --read-only --cap-drop ALL --security-opt no-new-privileges \\\n"
 		"    --security-opt label=disable \\\n"
 		"    --pids-limit 512 --tmpfs /tmp:rw,noexec,nosuid,size=256m,mode=1777 \\\n"
+		"    --tmpfs /run/secrets:rw,noexec,nosuid,size=64k,mode=0755 \\\n"
 		"    --device /dev/dri/renderD128 --group-add keep-groups \\\n"
 		"    -v \"$HOME/.config/axis-worker/desk.token:/run/secrets/axis_worker_token:ro\" \\\n"
 		"    -v /srv/films:/media/disk-1 \\\n"
@@ -178,6 +180,7 @@ test_exact_compose(void)
 		"      - no-new-privileges:true\n"
 		"    pids_limit: 512\n"
 		"    tmpfs:\n"
+		"      - /run/secrets:rw,noexec,nosuid,size=64k,mode=0755\n"
 		"      - /tmp:rw,noexec,nosuid,size=256m,mode=1777\n"
 		"    environment:\n"
 		"      AXIS_WORKER_URL: \"https://axis.example.org\"\n"
@@ -255,6 +258,7 @@ test_exact_quadlet(void)
 		"# writes through the mounts as you do.\n"
 		"UserNS=keep-id\n"
 		"ReadOnly=true\n"
+		"Tmpfs=/run/secrets:rw,noexec,nosuid,size=64k,mode=0755\n"
 		"Tmpfs=/tmp:rw,noexec,nosuid,size=256m,mode=1777\n"
 		"DropCapability=all\n"
 		"NoNewPrivileges=true\n"
@@ -447,7 +451,7 @@ assert_invariants(
 		assert_has(text, "    cap_drop:\n      - ALL\n");
 		assert_has(text, "    security_opt:\n      - no-new-privileges:true\n");
 		assert_has(text, "    pids_limit: 512\n");
-		assert_has(text, "    tmpfs:\n      - /tmp:rw,noexec,nosuid,size=256m,mode=1777\n");
+		assert_has(text, "    tmpfs:\n      - /run/secrets:rw,noexec,nosuid,size=64k,mode=0755\n      - /tmp:rw,noexec,nosuid,size=256m,mode=1777\n");
 		assert_has(text, "    user: \"${PUID:-1000}:${PGID:-1000}\"\n");
 		assert_lacks(text, "privileged");
 		break;
@@ -457,6 +461,7 @@ assert_invariants(
 		assert_has(text, "\nNoNewPrivileges=true\n");
 		assert_has(text, "\nPodmanArgs=--pids-limit=512");
 		assert_has(text, "\nTmpfs=/tmp:rw,noexec,nosuid,size=256m,mode=1777\n");
+		assert_has(text, "\nTmpfs=/run/secrets:rw,noexec,nosuid,size=64k,mode=0755\n");
 		assert_has(text, "\nUserNS=keep-id\n");
 		break;
 	default:
@@ -465,6 +470,7 @@ assert_invariants(
 		assert_has(text, " --security-opt no-new-privileges ");
 		assert_has(text, " --pids-limit 512 ");
 		assert_has(text, " --tmpfs /tmp:rw,noexec,nosuid,size=256m,mode=1777 ");
+		assert_has(text, " --tmpfs /run/secrets:rw,noexec,nosuid,size=64k,mode=0755 ");
 		assert_has(text, plan->tool == AXIS_ATTACH_TOOL_PODMAN ? " --userns=keep-id " : " --user \"$(id -u):$(id -g)\" ");
 		assert_lacks(text, "--privileged");
 		break;

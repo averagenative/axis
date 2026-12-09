@@ -384,7 +384,7 @@ wanted_reason(
 		g_autofree gchar *when = when_text(facts->search_us);
 
 		if (g_strcmp0(facts->search_outcome, "nothing_found") == 0)
-			g_string_append_printf(text, "The last search, %s, found no release.", when);
+			g_string_append_printf(text, "The last search, %s, found no release of it.", when);
 		else
 			g_string_append_printf(text, "Last searched %s.", when);
 		if (facts->next_search_us > rules->now_us) {

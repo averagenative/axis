@@ -64,6 +64,7 @@ The number changes while the page is open. You do not need to reload.
 | Movies need attention | At once | **Media**, **Movies**, **Wanted** |
 | Series need attention | At once | **Media**, **TV**, **Wanted** |
 | A download client refused the password or key | At once | The client's page under **System**, **Sources**, **Download clients** |
+| A download client cannot take Axis's downloads as it is set up, for example Deluge with its Label plugin off. The notice says what to change. It goes away at the client's next check after you change it. | At once | The client's page |
 | A download client does not answer, or fails | After 30 minutes | The client's page |
 | An indexer refused its API key | At once | The indexer's page under **System**, **Sources**, **Indexers** |
 | An indexer does not answer, or fails | After 30 minutes, and only when Axis has contacted it at least twice | The indexer's page |

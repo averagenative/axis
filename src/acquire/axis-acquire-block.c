@@ -24,6 +24,41 @@ whose_of(AxisAcquire *self)
 	return g_strdup_printf("%s%s", noun, g_str_has_suffix(noun, "s") ? "'" : "'s");
 }
 
+/* ── Whether stored releases can still be had ───────────────────── */
+
+gboolean
+axis_acquire_candidates_mark_gone(
+	AxisAcquire  *self,
+	GPtrArray    *candidates,
+	guint        *n_gone,
+	GError      **error
+){
+	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GHashTable) live = NULL;
+	guint gone = 0;
+	guint i;
+
+	if (n_gone != NULL)
+		*n_gone = 0;
+	for (i = 0; candidates != NULL && i < candidates->len; i++) {
+		const AxisAcquireCandidate *c = g_ptr_array_index(candidates, i);
+
+		g_array_append_val(ids, c->release_id);
+	}
+	if (!axis_indexers_releases_live(self->indexers, ids, &live, error))
+		return FALSE;
+	for (i = 0; candidates != NULL && i < candidates->len; i++) {
+		AxisAcquireCandidate *c = g_ptr_array_index(candidates, i);
+
+		c->gone = c->release_id <= 0 || !g_hash_table_contains(live, &c->release_id);
+		if (c->gone)
+			gone++;
+	}
+	if (n_gone != NULL)
+		*n_gone = gone;
+	return TRUE;
+}
+
 /* ── The blocklist as it is now, on stored releases ─────────────── */
 
 gboolean

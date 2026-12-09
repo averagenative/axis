@@ -610,7 +610,9 @@ made_up(
 		{ "notice", "volume.offline" }, { "subject", "1" },
 		{ "text", "The disk Example disk has been offline for 10 minutes. The directory is no longer a mount point: "
 		  "the disk is not mounted." },
-		{ "link", "/storage/volumes/1" }, { "count", "1" }, { "since", "1964994600" }
+		/* The link is the Notices page, where the test was asked for: the
+		 * page of disk 1 would be a real disk's, which is not offline. */
+		{ "link", "/admin/notices" }, { "count", "1" }, { "since", "1964994600" }
 	};
 	guint i;
 

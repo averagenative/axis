@@ -471,7 +471,10 @@ set_releases(
 			i, rels[i].title, rels[i].size, origin, KEY, i, rels[i].imdb);
 	g_string_append_c(body, ']');
 	axis_test_prowlarr_set_search(fx->prowlarr, NULL, body->str);
-	axis_test_db_exec(fx->t->db, "UPDATE indexer_search SET expires_at = now() - interval '1 second'");
+	/* The next search asks the indexer again (none before is reused), and
+	 * what the searches before found can still be grabbed: they ran a moment
+	 * ago, not fifteen minutes. */
+	axis_test_db_exec(fx->t->db, "UPDATE indexer_search SET request_key = md5(random()::text) || md5(random()::text)");
 }
 
 static void
@@ -2405,6 +2408,106 @@ test_attention(Fixture *fx, gconstpointer data)
 			axis_test_reply_clear(&reply);
 		}
 	}
+}
+
+/*
+ * Releases whose search has expired (an indexer gives a release only for
+ * fifteen minutes after its search): the film's page offers no Grab it
+ * anyway for them, says when the search ran and that they can no longer be
+ * grabbed, and offers Search again now, which a person may use.  A grab
+ * posted from the page before it knew (a page left open) comes back to the
+ * page's releases, which say why, not a bare refusal.
+ */
+static void
+test_releases_expired(Fixture *fx, gconstpointer data)
+{
+	static const Rel thistle[] = { { THISTLE_WEBDL, 4294967296, 600005 } };
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *grab = NULL;
+	g_autofree gchar *search_action = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *candidate = NULL;
+	g_autofree gchar *location = NULL;
+	g_autofree gchar *n = NULL;
+	AxisTestReply reply;
+	gint64 film;
+
+	film = add_film_as(fx, "110", "space_saver", TRUE);
+	set_releases(fx, thistle, G_N_ELEMENTS(thistle));
+	search(fx, film);
+	page = g_strdup_printf("/title/%" G_GINT64_FORMAT, title_id_of(fx, film));
+	grab = g_strdup_printf("/films/%" G_GINT64_FORMAT "/grab", film);
+	search_action = g_strdup_printf("/films/%" G_GINT64_FORMAT "/search", film);
+	candidate = q(fx, "SELECT max(id) FROM movie_candidate");
+
+	/* Fresh: Grab it anyway, on the row and in the box. */
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(count_of(reply.body, ">Grab it anyway</button>"), ==, 2);
+	assert_lacks(reply.body, "can no longer be grabbed");
+	axis_test_reply_clear(&reply);
+
+	/* Its search expired, and ran 20 minutes ago. */
+	axis_test_db_exec(fx->t->db, "UPDATE indexer_search SET expires_at = now() - interval '5 minutes'");
+	axis_test_db_exec(fx->t->db, "UPDATE movie_search SET started_at = now() - interval '20 minutes',"
+		" finished_at = now() - interval '20 minutes'");
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "1 release was found and the profile Space saver rejected it: too large (1).");
+	assert_lacks(reply.body, ">Grab it anyway</button>");
+	assert_lacks(reply.body, ">Grab</button>");
+	assert_lacks(reply.body, "Sends the release the profile rejected");
+	assert_contains(reply.body, "This search ran at ");
+	assert_contains(reply.body, ", and its releases can no longer be grabbed: an indexer gives a release only for "
+		"fifteen minutes after its search. Search again to grab one.");
+	assert_contains(reply.body, "Search again to grab it");
+	g_assert_cmpuint(count_of(reply.body, ">Search again now</button>"), ==, 1);
+	/* What else puts the rejection right is still offered. */
+	assert_contains(reply.body, ">Use this profile and search again</button>");
+	assert_csp_clean(reply.body);
+	save_page("title-releases-expired.html", reply.body);
+	axis_test_reply_clear(&reply);
+	/* A viewer has nothing to press, and is not told of it. */
+	reply = get_as(fx, fx->viewer, page);
+	assert_lacks(reply.body, "can no longer be grabbed");
+	assert_lacks(reply.body, "Search again now");
+	axis_test_reply_clear(&reply);
+
+	/* A grab from the page as it was: back at its releases, saying why. */
+	form = g_strdup_printf("candidate=%s", candidate);
+	reply = post_as(fx, fx->admin, page, grab, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	location = g_strdup(axis_test_reply_header(&reply, "Location"));
+	axis_test_reply_clear(&reply);
+	g_assert_true(g_str_has_prefix(location, page));
+	assert_contains(location, "done=expired");
+	assert_contains(location, "#releases");
+	reply = get_as(fx, fx->admin, location);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Not grabbed: the search that found it has expired. An indexer gives a release only "
+		"for fifteen minutes after its search: search again, and grab from the new list.");
+	axis_test_reply_clear(&reply);
+	n = q(fx, "SELECT count(*) FROM movie_grab");
+	g_assert_cmpstr(n, ==, "0");
+	g_free(n);
+	n = q(fx, "SELECT count(*) FROM movie_blocklist");
+	g_assert_cmpstr(n, ==, "0");
+
+	/* Search again now: a person's search, queued (not "a moment ago"). */
+	reply = post_as(fx, fx->admin, page, search_action, NULL);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_lacks(axis_test_reply_header(&reply, "Location"), "searched_recently");
+	axis_test_reply_clear(&reply);
+	g_free(n);
+	n = q(fx, "SELECT count(*) FROM job WHERE kind = 'movies.search' AND state = 'queued'");
+	g_assert_cmpstr(n, ==, "1");
+
+	/* Searched again: its release can be grabbed. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM job WHERE kind = 'movies.search'");
+	search(fx, film);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(count_of(reply.body, ">Grab it anyway</button>"), ==, 2);
+	assert_lacks(reply.body, "can no longer be grabbed");
+	axis_test_reply_clear(&reply);
 }
 
 static gchar *
@@ -6146,6 +6249,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/movies/pages", Fixture, NULL, test_pages);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/actions", Fixture, NULL, test_actions);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/attention", Fixture, NULL, test_attention);
+	AXIS_TEST_ADD_DB_CASE("/web/movies/releases-expired", Fixture, NULL, test_releases_expired);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/manual-search", Fixture, NULL, test_manual_search);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/manual-sort", Fixture, NULL, test_manual_sort);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/wait", Fixture, NULL, test_wait);

@@ -76,6 +76,11 @@ G_BEGIN_DECLS
  *   torrent, but in another category or label than Axis's (a person moved it
  *   there, to keep it): it is not Axis's any more, and nothing was asked of
  *   the client about it
+ * @AXIS_DOWNLOAD_ERROR_SETUP: the client cannot take Axis's downloads as it
+ *   is set up (Deluge's Label plugin is off): nothing was sent, no release is
+ *   at fault, and nothing works until a person changes the client's setup.
+ *   The client is marked as refusing (axis_download_contact_problem()), and
+ *   its next check that finds it set up marks it working again
  */
 typedef enum
 {
@@ -92,7 +97,8 @@ typedef enum
 	AXIS_DOWNLOAD_ERROR_CANCELLED,
 	AXIS_DOWNLOAD_ERROR_FAILED,
 	AXIS_DOWNLOAD_ERROR_GONE,
-	AXIS_DOWNLOAD_ERROR_NOT_OURS
+	AXIS_DOWNLOAD_ERROR_NOT_OURS,
+	AXIS_DOWNLOAD_ERROR_SETUP
 } AxisDownloadError;
 
 GQuark

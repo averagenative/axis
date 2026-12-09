@@ -1135,6 +1135,22 @@ axis_indexers_get_release(
 );
 
 /**
+ * axis_indexers_releases_live:
+ * @release_ids: stored releases' identifiers (gint64; 0 and less are none)
+ * @live: (out) (transfer full): those that can still be had, gint64 * keys:
+ *   their search has not expired, as axis_indexers_get_release() asks
+ *
+ * For a page that offers to grab stored releases: which it still can.
+ */
+gboolean
+axis_indexers_releases_live(
+	AxisIndexers  *self,
+	const GArray  *release_ids,
+	GHashTable   **live,
+	GError       **error
+);
+
+/**
  * axis_indexers_fetch:
  * @release_id: a stored release's identifier
  * @cancellable: (nullable)

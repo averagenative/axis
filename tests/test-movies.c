@@ -1994,6 +1994,134 @@ test_nothing_found_names_addresses_elsewhere(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(text, ==, "No release was found.");
 }
 
+/*
+ * Only another movie's release, which its indexer says is another movie:
+ * nothing of this one was found, and the profile judged nothing.  The search
+ * ends as one that found nothing, says what the indexers answered, and the
+ * film is wanted, not Needs attention.  With one release of this film that
+ * the profile rejects beside it, the search ends as before.
+ */
+static void
+test_nothing_found_only_another_movie(Fixture *fx, gconstpointer data)
+{
+	static const Rel other[] = {
+		{ RELOADED, "usenet", 12000000000, RELOADED_IMDB, NULL }
+	};
+	static const Rel mix[] = {
+		{ RELOADED, "usenet", 12000000000, RELOADED_IMDB, NULL },
+		{ UHD, "usenet", 60000000000, MAZEWORK_IMDB, NULL }
+	};
+	gint64 movie = add_film(fx, "101");
+
+	set_releases(fx, other, G_N_ELEMENTS(other));
+	g_assert_cmpstr(search(fx, movie, "manual").outcome, ==, "nothing_found");
+	g_assert_cmpuint(n_adds(fx), ==, 0);
+	assert_q(fx, "No release of it was found. The indexers answered with 1 release of something else: not this movie "
+		"(1).", "SELECT outcome_text FROM movie_search ORDER BY id DESC LIMIT 1");
+	assert_q(fx, "1", "SELECT count(*) FROM movie_candidate");
+	assert_state(fx, movie, AXIS_MOVIE_WANTED, "found no release of it");
+
+	set_releases(fx, mix, G_N_ELEMENTS(mix));
+	g_assert_cmpstr(search(fx, movie, "manual").outcome, ==, "none_acceptable");
+	assert_state(fx, movie, AXIS_MOVIE_ATTENTION, "rejected them all");
+}
+
+/* The client's state and whether its message is a setup fault's. */
+static void
+assert_client_setup(
+	Fixture     *fx,
+	const gchar *state,
+	gboolean     fault
+){
+	g_autoptr(AxisDownloadClientInfo) client = NULL;
+	g_autoptr(GError) error = NULL;
+
+	assert_qf(fx, state, "SELECT state FROM download_client WHERE id = %" G_GINT64_FORMAT, fx->client_id);
+	g_assert_true(axis_downloads_get_client(fx->downloads, fx->client_id, &client, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(axis_download_client_setup_fault(client->state, client->state_message), ==, fault);
+}
+
+/*
+ * A download client set up so that it takes nothing of Axis's (as Deluge
+ * with its Label plugin off) refuses the add: no release is at fault, so
+ * none is put on the blocklist; the search ends as a client's error, nothing
+ * else is tried, and the client is marked at once with what to change.
+ * While it is so, a search sends it nothing.  The first check after it is
+ * set up marks it working again by itself, and the same release is sent.
+ */
+static void
+test_client_not_set_up_blocks_nothing(Fixture *fx, gconstpointer data)
+{
+	AxisDownloadPollReport polled;
+	g_autoptr(GError) error = NULL;
+	gint64 movie = add_film(fx, "101");
+
+	set_releases(fx, standard, G_N_ELEMENTS(standard));
+	axis_test_download_fake_set_mode(fx->fake, AXIS_TEST_DOWNLOAD_NOT_SET_UP);
+	g_assert_cmpstr(search(fx, movie, "manual").outcome, ==, "client_error");
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+	assert_q(fx, "0", "SELECT count(*) FROM movie_blocklist");
+	assert_q_has(fx, "The category plugin is off in the fixture client (Settings, Plugins).",
+		"SELECT outcome_text FROM movie_search ORDER BY id DESC LIMIT 1");
+	assert_client_setup(fx, "refused", TRUE);
+	/* Marked so, it is not sent anything. */
+	g_assert_cmpstr(search(fx, movie, "manual").outcome, ==, "no_client");
+	g_assert_cmpuint(n_adds(fx), ==, 1);
+	assert_q_has(fx, "cannot take Axis's downloads as it is set up",
+		"SELECT outcome_text FROM movie_search ORDER BY id DESC LIMIT 1");
+	/* Its periodic check, still so: still marked. */
+	g_assert_true(axis_downloads_poll_client(fx->downloads, fx->client_id, NULL, &polled, &error));
+	g_assert_no_error(error);
+	g_assert_false(polled.reached);
+	assert_client_setup(fx, "refused", TRUE);
+
+	/* Set up: the next check marks it working, and the release is sent. */
+	axis_test_download_fake_set_mode(fx->fake, AXIS_TEST_DOWNLOAD_NORMAL);
+	poll(fx);
+	assert_client_setup(fx, "ok", FALSE);
+	g_assert_cmpstr(search(fx, movie, "manual").outcome, ==, "grabbed");
+	g_assert_cmpuint(n_adds(fx), ==, 2);
+	assert_q(fx, "0", "SELECT count(*) FROM movie_blocklist");
+}
+
+/*
+ * The releases an earlier build put on the blocklist because Deluge refused
+ * them while its Label plugin was off are taken off at the first follow-up of
+ * a run, each said in the history; another refusal and a person's entry stay,
+ * and it is done once a run.
+ */
+static void
+test_label_plugin_blocks_lifted(Fixture *fx, gconstpointer data)
+{
+	static const gchar label_off[] = "the download client refused it: The Label plugin is not enabled in Deluge "
+		"(Preferences, Plugins). Axis tells its torrents apart by a label.";
+	gint64 movie = add_film(fx, "101");
+
+	exec(fx, "INSERT INTO movie_blocklist (movie_id, key, name_key, release_name, indexer, reason, reason_text,"
+		" created_by) VALUES"
+		" (%" G_GINT64_FORMAT ", 'name:a', 'a', 'The.Mazework.1999.1080p.BluRay.x264-LABEL', 'NewsOwl', 'refused', '%s',"
+		" NULL),"
+		" (%" G_GINT64_FORMAT ", 'name:b', 'b', 'The.Mazework.1999.720p.BluRay.x264-OTHER', 'NewsOwl', 'refused',"
+		" 'the download client refused it: the client refused it (400).', NULL),"
+		" (%" G_GINT64_FORMAT ", 'name:c', 'c', 'The.Mazework.1999.1080p.WEB-DL.x264-PERSON', 'NewsOwl', 'blocked',"
+		" 'Blocked by root. %s', 'root')", movie, label_off, movie, movie, label_off);
+	(void)follow(fx);
+	assert_q(fx, "The.Mazework.1999.1080p.WEB-DL.x264-PERSON,The.Mazework.1999.720p.BluRay.x264-OTHER",
+		"SELECT string_agg(release_name, ',' ORDER BY release_name) FROM movie_blocklist");
+	assert_q(fx, "1", "SELECT count(*) FROM movie_event WHERE kind = 'unblocked' AND text = 'The.Mazework.1999.1080p."
+		"BluRay.x264-LABEL taken off the blocklist: Deluge refused it only because its Label plugin was off, which says"
+		" nothing against the release.'");
+
+	/* Once a run. */
+	exec(fx, "INSERT INTO movie_blocklist (movie_id, key, name_key, release_name, indexer, reason, reason_text)"
+		" VALUES (%" G_GINT64_FORMAT ", 'name:d', 'd', 'The.Mazework.1999.2160p.BluRay.x265-LATER', 'NewsOwl',"
+		" 'refused', '%s')", movie, label_off);
+	(void)follow(fx);
+	assert_q(fx, "3", "SELECT count(*) FROM movie_blocklist");
+	assert_q(fx, "1", "SELECT count(*) FROM movie_event WHERE kind = 'unblocked'");
+}
+
 /* A grab by force whose import took no file holds the download for a person:
  * the scheduler does not queue the movie's search (which would skip). */
 static void
@@ -3591,6 +3719,9 @@ main(int argc, char **argv)
 	ADD("/movies/scheduler/blocked-import", test_blocked_import_not_searched);
 	ADD("/movies/scheduler/in-flight-paced", test_in_flight_is_paced);
 	ADD("/movies/search/nothing-found-names-addresses-elsewhere", test_nothing_found_names_addresses_elsewhere);
+	ADD("/movies/search/nothing-found-only-another-movie", test_nothing_found_only_another_movie);
+	ADD("/movies/client/not-set-up-blocks-nothing", test_client_not_set_up_blocks_nothing);
+	ADD("/movies/client/label-plugin-blocks-lifted", test_label_plugin_blocks_lifted);
 	ADD("/movies/scheduler/held-forced", test_held_forced_not_queued);
 	ADD("/movies/scheduler/file-arrives", test_file_arrives_during_search);
 	ADD("/movies/unusable", test_unusable);

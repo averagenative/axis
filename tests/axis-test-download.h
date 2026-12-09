@@ -53,6 +53,9 @@ typedef struct _AxisTestDownloadFake AxisTestDownloadFake;
  *   the location set with axis_test_download_fake_set_redirect()
  * @AXIS_TEST_DOWNLOAD_LIST_FAILS: answers everything but the list, which
  *   it answers with 500
+ * @AXIS_TEST_DOWNLOAD_NOT_SET_UP: set up so that it takes nothing of Axis's
+ *   (as Deluge with its Label plugin off): answers the add and the list with
+ *   409, which the kind reads as %AXIS_DOWNLOAD_ERROR_SETUP
  */
 typedef enum
 {
@@ -62,7 +65,8 @@ typedef enum
 	AXIS_TEST_DOWNLOAD_ADD_FAILS,
 	AXIS_TEST_DOWNLOAD_ADD_REFUSED,
 	AXIS_TEST_DOWNLOAD_REDIRECT,
-	AXIS_TEST_DOWNLOAD_LIST_FAILS
+	AXIS_TEST_DOWNLOAD_LIST_FAILS,
+	AXIS_TEST_DOWNLOAD_NOT_SET_UP
 } AxisTestDownloadMode;
 
 /* A fake client on 127.0.0.1 that takes @password. */

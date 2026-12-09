@@ -492,8 +492,12 @@ dash_render(
  * The download clients' notices (add-attention-notices), from one statement
  * over the handful of rows of download_client.
  *
- *   refused       the client refused what Axis has (its password, its key):
- *                 only a person ends it, so it is a notice at once.
+ *   refused       the client refused what Axis has (its password, its key),
+ *                 or is set up so that it cannot take Axis's downloads
+ *                 (Deluge's Label plugin off; its message says what to
+ *                 change): only a person ends it, so it is a notice at once.
+ *                 The setup fault ends by itself at the next check after
+ *                 the person changed it.
  *   unreachable,  the client is polled every minute and usually answers
  *   failing       again by itself (a restart, an update), so it is a notice
  *                 only once it has not been working for
@@ -518,8 +522,8 @@ attention_source(
 	guint i;
 
 	if (!axis_db_pool_query_bounded(axis_downloads_get_pool(self->downloads),
-	        "SELECT c.id, c.name, c.state, coalesce(floor(extract(epoch FROM c.not_working_since))::bigint, 0)"
-	        " FROM download_client c WHERE c.address <> '' AND c.state IN ('unreachable', 'refused', 'failing')"
+	        "SELECT c.id, c.name, c.state, coalesce(floor(extract(epoch FROM c.not_working_since))::bigint, 0),"
+	        " c.state_message FROM download_client c WHERE c.address <> '' AND c.state IN ('unreachable', 'refused', 'failing')"
 	        " AND (c.enabled OR EXISTS (SELECT 1 FROM download d WHERE d.client_id = c.id"
 	        "  AND d.state IN ('sending', 'queued', 'downloading', 'paused')))"
 	        " ORDER BY c.id", reading->deadline_ms, &result, error))
@@ -527,6 +531,7 @@ attention_source(
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
 		const gchar *name = axis_db_result_get_text(result, i, 1);
 		const gchar *state = axis_db_result_get_text(result, i, 2);
+		const gchar *message = axis_db_result_get_text(result, i, 4);
 		g_autofree gchar *subject = NULL;
 		g_autofree gchar *href = NULL;
 		g_autofree gchar *tail = NULL;
@@ -538,7 +543,13 @@ attention_source(
 		axis_db_result_get_int64(result, i, 0, &id);
 		axis_db_result_get_int64(result, i, 3, &since);
 		for_us = reading->now_us - since * G_USEC_PER_SEC;
-		if (g_strcmp0(state, "refused") == 0) {
+		if (g_strcmp0(state, "refused") == 0 &&
+		    axis_download_client_setup_fault(AXIS_DOWNLOAD_CLIENT_REFUSED, message)) {
+			/* Set up so that it takes nothing of Axis's: at once too, with
+			 * what to change, as its page says it. */
+			tail = g_strdup_printf(" cannot take Axis's downloads as it is set up: %s",
+				axis_download_client_setup_words(message));
+		} else if (g_strcmp0(state, "refused") == 0) {
 			tail = g_strdup(" refused the password or key Axis has for it.");
 		} else if (since > 0 && for_us >= (gint64)AXIS_ATTENTION_CLIENT_WAIT_S * G_USEC_PER_SEC) {
 			g_autofree gchar *how_long = axis_attention_duration(for_us);

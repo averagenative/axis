@@ -1108,6 +1108,63 @@ record_completions(
 	return TRUE;
 }
 
+/* What Axis wrote on a blocklist entry of a release that Deluge refused only
+ * because its Label plugin was off (before such a refusal was told apart
+ * from a release's fault: it is no longer put on the blocklist). */
+#define LABEL_PLUGIN_OFF "The Label plugin is not enabled in Deluge (Preferences, Plugins)."
+
+/*
+ * Once a run of the daemon, at its first follow-up: the releases put on the
+ * blocklist because Deluge refused them while its Label plugin was off are
+ * taken off, each said in its owner's history.  Deluge refused them before
+ * any torrent was added, every release alike: nothing is known against any
+ * of them.  Only an entry of a refusal ("refused") with the words Axis wrote
+ * for it is touched, never a person's entry nor another refusal; a later run
+ * finds none, as no such entry is written any more.  The owner's last
+ * search keeps what it ended in until its next search.
+ */
+static gboolean
+lift_setup_blocks(
+	AxisAcquire  *self,
+	GError      **error
+){
+	g_autofree gchar *sql = axis_acquire_sql(self, "DELETE FROM %B WHERE reason = 'refused'"
+		" AND strpos(reason_text, $1::text) > 0 RETURNING %O, release_name");
+	g_autoptr(AxisDbResult) lifted = NULL;
+	const gchar *params[1];
+	AxisDbConn *conn;
+	gboolean done;
+	gboolean ok;
+	guint i;
+
+	g_mutex_lock(&self->hook_lock);
+	done = self->setup_blocks_lifted;
+	g_mutex_unlock(&self->hook_lock);
+	if (done)
+		return TRUE;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	params[0] = LABEL_PLUGIN_OFF;
+	ok = axis_db_conn_begin(conn, error) && axis_db_conn_exec(conn, sql, 1, params, &lifted, error);
+	for (i = 0; ok && i < axis_db_result_get_n_rows(lifted); i++)
+		ok = axis_acquire_eventf(self, conn, row_int(lifted, i, 0), NULL, "unblocked", NULL, 0, 0, error,
+			"%s taken off the blocklist: Deluge refused it only because its Label plugin was off, which says nothing "
+			"against the release.", axis_db_result_get_text(lifted, i, 1));
+	ok = ok && axis_db_conn_commit(conn, error);
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok)
+		return FALSE;
+	if (axis_db_result_get_n_rows(lifted) > 0)
+		g_message("acquire: %u releases taken off the %s blocklists, put there because Deluge's Label plugin was off",
+			axis_db_result_get_n_rows(lifted), self->info->module);
+	g_mutex_lock(&self->hook_lock);
+	self->setup_blocks_lifted = TRUE;
+	g_mutex_unlock(&self->hook_lock);
+	return TRUE;
+}
+
 gboolean
 axis_acquire_run_follow(
 	AxisAcquire              *self,
@@ -1118,7 +1175,7 @@ axis_acquire_run_follow(
 	gboolean ok;
 
 	memset(&report, 0, sizeof(report));
-	ok = finish_stale_searches(self, error) && settle_claims(self, &report, error) &&
+	ok = lift_setup_blocks(self, error) && finish_stale_searches(self, error) && settle_claims(self, &report, error) &&
 		handle_problems(self, &report, error) && handle_files_gone(self, &report, error) &&
 		retry_removals(self, &report, error) &&
 		record_completions(self, &report, error) &&

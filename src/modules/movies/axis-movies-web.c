@@ -370,6 +370,13 @@ actions_collect(
 			g_message("films: a film's page could not be read: %s", error->message);
 			g_clear_error(&error);
 		}
+		/* Which of its last search's releases can still be grabbed: none is
+		 * offered that cannot be.  Not known: offered, as before. */
+		if (figures->detail != NULL && figures->detail->candidates != NULL && figures->detail->candidates->len > 0 &&
+		    !axis_acquire_candidates_mark_gone(self->acquire, figures->detail->candidates, NULL, &error)) {
+			g_message("films: whether a film's releases can still be had could not be read: %s", error->message);
+			g_clear_error(&error);
+		}
 		/* Its searches in hand and lately ended, for its line and buttons. */
 		if (!axis_movies_get_work(self, figures->shown->facts->id, AXIS_WEB_ACTIVITY_OUTCOME_S,
 		        &figures->shown->work, &error)) {
@@ -480,7 +487,8 @@ actions_render(
 		/* The film's panel: where its own actions come back to. */
 		htmx_element_set_id(HTMX_ELEMENT(piece), "film");
 		htmx_element_add_class(HTMX_ELEMENT(piece), "film-panel");
-		axis_web_notice_begin(&figures->notice, request, FALSE, done, HTMX_NODE(piece));
+		axis_web_notice_begin(&figures->notice, request, g_strcmp0(done_word, "expired") == 0, done,
+			HTMX_NODE(piece));
 		figures->notice_open = TRUE;
 		axis_web_notice_put(&figures->notice, HTMX_NODE(piece), "film");
 		/* Unless it came back to a card of the detail, it is drawn here. */
@@ -825,6 +833,12 @@ act_done(
 
 		if (work->error->domain != AXIS_MOVIES_ERROR)
 			return axis_web_internal_error(request, work->error);
+		/* A grab from releases that went out of date while the page was
+		 * open: back at them, where the page says so and offers a search. */
+		if (work->act == ACT_GRAB && work->error->code == AXIS_MOVIES_ERROR_EXPIRED && work->title_id > 0) {
+			location = g_strdup_printf("/title/%" G_GINT64_FORMAT, work->title_id);
+			return axis_web_place_redirect(request, location, "expired", work->at != NULL ? work->at : "releases");
+		}
 		switch (work->error->code) {
 		case AXIS_MOVIES_ERROR_NOT_FOUND:
 			status = 404;

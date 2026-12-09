@@ -257,12 +257,14 @@ check_indexer(
 /* ── Download clients ───────────────────────────────────────────── */
 
 static const gchar *
-client_trouble(AxisDownloadClientState state)
+client_trouble(const AxisDownloadClientInfo *client)
 {
-	switch (state) {
+	switch (client->state) {
 	case AXIS_DOWNLOAD_CLIENT_UNREACHABLE:
 		return "does not answer";
 	case AXIS_DOWNLOAD_CLIENT_REFUSED:
+		if (axis_download_client_setup_fault(client->state, client->state_message))
+			return "cannot take Axis's downloads as it is set up";
 		return "refused its secret";
 	case AXIS_DOWNLOAD_CLIENT_FAILING:
 		return "answers with errors";
@@ -290,7 +292,7 @@ check_client(
 	for (i = 0; i < clients->len; i++) {
 		const AxisDownloadClientInfo *client = g_ptr_array_index(clients, i);
 		const AxisDownloadKindInfo *kind = axis_downloads_find_kind(downloads, client->kind);
-		const gchar *why = kind == NULL ? "is of a kind this Axis does not have" : client_trouble(client->state);
+		const gchar *why = kind == NULL ? "is of a kind this Axis does not have" : client_trouble(client);
 
 		if (!client->enabled)
 			continue;
