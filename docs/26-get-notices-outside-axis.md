@@ -86,9 +86,9 @@ without a notification.
 
 Run against a real ntfy server (2.38.4) and a real Gotify server (3.2.0),
 each in a container: a test, a notice that appeared and an import that
-finished arrived as written here. Not run against the real Discord: it was
-tested against a local stand-in only, and what it takes is written from its
-documentation. ntfy and Gotify were not tried on a phone.
+finished arrived as written here. Run against the real Discord: a test and
+a notice that appeared arrived in the channel. ntfy and Gotify were not
+tried on a phone.
 
 ### Matrix
 
@@ -174,7 +174,9 @@ Some things to know about when these come:
 ## Send a test
 
 Choose **Send a test** on a destination's line. Axis sends a made-up
-notice to that destination alone, and shows what the destination answered
+notice to that destination alone (a disk named "Example disk" that is
+offline; its link opens the Notices page), and shows what the destination
+answered
 above the table and in the table's column **What it last answered**, such as
 "The server answered 200, 3 minutes ago, a test". The button is there only
 while **Webhook notifier** is on.
@@ -297,6 +299,7 @@ you stop using it, or remove it on the Notices page.
   seconds, the notice that it no longer needed attention five minutes after
   the run was resumed, and an import that finished.
 - The Notices page was looked at in a browser at 390 and 1280 pixels.
-- Not run against the real Discord: it was tested against a local stand-in
-  only, and what it takes is written from its documentation.
+- Run against the real Discord, with a webhook of a real server: a test and
+  a notice that appeared (a conversion run paused by a person) arrived in
+  the channel, each with its link.
 - Not run: a restart with a notice standing, and ntfy or Gotify on a phone.
