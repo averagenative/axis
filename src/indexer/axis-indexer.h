@@ -92,6 +92,17 @@ G_BEGIN_DECLS
 #define AXIS_INDEXER_CAPS_INTERVAL_S     3600
 #define AXIS_INDEXER_CAPS_STALE_S        86400
 
+/* An indexer that is not answering or failing is asked again by this job,
+ * as a person's test asks it (axis_indexers_recheck()), so that it mends
+ * without a person: each time after a wait as long as it had been not
+ * working at the last contact, at least AXIS_INDEXER_RECHECK_MIN_S and at
+ * most AXIS_INDEXER_RECHECK_MAX_S. */
+#define AXIS_INDEXER_RECHECK_KIND        "indexers.recheck"
+#define AXIS_INDEXER_RECHECK_SCHEDULE    "indexers.recheck"
+#define AXIS_INDEXER_RECHECK_INTERVAL_S  60
+#define AXIS_INDEXER_RECHECK_MIN_S       60
+#define AXIS_INDEXER_RECHECK_MAX_S       600
+
 #define AXIS_INDEXER_SETTING_CACHE_LIFE      "indexers.cache_life"
 #define AXIS_INDEXER_SETTING_RATE            "indexers.rate"
 #define AXIS_INDEXER_SETTING_BURST           "indexers.burst"
@@ -223,6 +234,9 @@ axis_indexers_set_tuning(
  * @version: (nullable): what the source said it is
  * @last_checked_us: the last contact, 0 for never
  * @last_contact_us: the last contact that worked, 0 for never
+ * @not_working_since_us: since when it has not been working: the contact
+ *   that first found it so since it last worked (or since it was switched
+ *   on again); 0 while it works
  * @indexers_us: when the list below was read, 0 for never
  * @indexers: (element-type AxisIndexerInfo): the indexers it reported
  * @n_searches: searches stored now (not yet expired)
@@ -269,6 +283,7 @@ typedef struct
 	gchar                   *version;
 	gint64                   last_checked_us;
 	gint64                   last_contact_us;
+	gint64                   not_working_since_us;
 	gint64                   indexers_us;
 	gint64                   created_us;
 	gint64                   updated_us;
@@ -336,6 +351,19 @@ typedef enum
 
 AxisIndexerHoldCause
 axis_indexer_hold_cause(
+	const AxisIndexerSourceInfo *source,
+	gint64                       now_us
+);
+
+/* Whether the job "indexers.recheck" asks @source again now: it is switched
+ * on, not answering or failing (a refused key is a person's to mend), not
+ * held (by its own word, its allowance, or Axis: a hold for its pages or a
+ * challenge has its own notice, and ends with a search or a person's test
+ * that reads its answers, not with one that only reaches it), and its last
+ * contact is as long ago as it had then been not working, at least
+ * %AXIS_INDEXER_RECHECK_MIN_S and at most %AXIS_INDEXER_RECHECK_MAX_S. */
+gboolean
+axis_indexer_source_recheck_due(
 	const AxisIndexerSourceInfo *source,
 	gint64                       now_us
 );
@@ -537,6 +565,24 @@ axis_indexers_refresh_caps(
 	AxisIndexers  *self,
 	GCancellable  *cancellable,
 	guint         *n_read,
+	GError       **error
+);
+
+/**
+ * axis_indexers_recheck:
+ * @n_asked: (out) (optional): how many were asked
+ *
+ * Tests again, as axis_indexers_test_source() does, every source that is due
+ * (axis_indexer_source_recheck_due(); the job "indexers.recheck"): one that
+ * answers works again, and one that does not has its failed contact
+ * recorded, which is what its notice needs.  Fails only for a database
+ * error or cancellation.
+ */
+gboolean
+axis_indexers_recheck(
+	AxisIndexers  *self,
+	GCancellable  *cancellable,
+	guint         *n_asked,
 	GError       **error
 );
 

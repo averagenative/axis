@@ -82,9 +82,10 @@ G_BEGIN_DECLS
 /*
  * The waits: how long Axis has been trying before a state it keeps retrying
  * becomes a notice.  A disk is checked every minute, a download client polled
- * every minute, an indexer contacted only when it is used (so it also needs a
- * second contact that found it in the same state).  A state only a person
- * ends has no wait.  Constants, not settings.
+ * every minute, an indexer that is not working asked again, minutes apart
+ * (so it also needs a contact at least its wait after the first that found
+ * it so too: the time alone is not enough).  A state only a person ends has
+ * no wait.  Constants, not settings.
  */
 #define AXIS_ATTENTION_DISK_WAIT_S     (10 * 60)
 #define AXIS_ATTENTION_CLIENT_WAIT_S   (30 * 60)

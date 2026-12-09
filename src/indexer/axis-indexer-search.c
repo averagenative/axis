@@ -337,6 +337,47 @@ axis_indexers_refresh_caps(
 	return TRUE;
 }
 
+/* ── Asking again ───────────────────────────────────────────────── */
+
+gboolean
+axis_indexers_recheck(
+	AxisIndexers  *self,
+	GCancellable  *cancellable,
+	guint         *n_asked,
+	GError       **error
+){
+	g_autoptr(GPtrArray) sources = NULL;
+	gint64 now_us = g_get_real_time();
+	guint i;
+
+	if (n_asked != NULL)
+		*n_asked = 0;
+	if (!axis_indexers_list_sources(self, &sources, error))
+		return FALSE;
+	for (i = 0; i < sources->len; i++) {
+		const AxisIndexerSourceInfo *source = g_ptr_array_index(sources, i);
+		g_autoptr(GError) failure = NULL;
+
+		if (!axis_indexer_source_recheck_due(source, now_us))
+			continue;
+		/* As a person's test: what it answers, or that it did not, is
+		 * recorded by the test itself. */
+		if (axis_indexers_test_source(self, source->id, cancellable, &failure)) {
+			if (n_asked != NULL)
+				(*n_asked)++;
+			continue;
+		}
+		if (g_error_matches(failure, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_CANCELLED)) {
+			g_propagate_error(error, g_steal_pointer(&failure));
+			return FALSE;
+		}
+		/* Removed meanwhile, busy with searches, or a kind this build does
+		 * not have: the next run sees. */
+		g_debug("indexers: source %" G_GINT64_FORMAT " was not asked again: %s", source->id, failure->message);
+	}
+	return TRUE;
+}
+
 /* ── Searching ──────────────────────────────────────────────────── */
 
 typedef struct
