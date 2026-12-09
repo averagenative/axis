@@ -1051,6 +1051,7 @@ Anime support is for a well-known series that is found, downloaded and numbered 
 ### Notices outside Axis
 
 - Notices outside Axis have not run against the real Discord, ntfy, Gotify or a Matrix homeserver, in a browser, or on a phone: the tests use a local server. Matrix is written from the specification (version 1.19) and tried against a stand-in only. A restart with a notice standing has not run either. Each guide page says what was not run.
+- The Matrix sign-in of the Notices page (`matrix-rooms-from-axis`) has not run against a real homeserver: its tests use a stand-in. Its token waits in the daemon's memory only, for the administrator who signed in, at most 15 minutes after its last use, so a restart ends it. A sign-in that ends without a room is logged out, but not one that ends because Axis stops, nor a token typed by hand, nor a destination's earlier token that a new sign-in replaces: such sessions stay in the account's list until a person removes them. It signs in with a password only (`m.login.password`): a homeserver with single sign-on alone needs a token from a Matrix client. It does not read `.well-known`, and lists 100 rooms and 20 invitations at the most.
 - A Webhook notifier has five destinations at most, and the plugin's own page shows five groups of settings, one for each.
 - What stands is not sent to a destination that is new: it hears of the notices that appear or end after it is added.
 - A crash or a stop right after a send can make a notice come twice.

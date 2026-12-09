@@ -29,6 +29,8 @@ You need three things:
 3. Give it a **Name**, such as Phone. Axis uses the name when it says what
    each destination answered. Without one, it is "Destination 1", and so on.
 4. Choose its **Service**, and fill in the rest as the next section says.
+   For Matrix, you can choose **Add a Matrix room** instead, and Axis finds
+   the room and the token for you: see [Matrix](#matrix).
 5. Under **Events**, choose what this destination hears of. A new
    destination has **Something needs your attention**, **Something no longer
    needs your attention**, **A download failed**, **An import needs a
@@ -92,8 +94,112 @@ tried on a phone.
 
 ### Matrix
 
-The account that Axis uses must have joined the room already. Axis does not
-join a room or accept an invitation.
+Axis can sign in to your homeserver, list the account's rooms, and save the
+destination for you, so that you do not need to look up a room id or an
+access token. You can also type them yourself: see
+[Type the room id and the token](#type-the-room-id-and-the-token).
+
+Use an account made for Axis. Its access token gives the same access as the
+account.
+
+Axis sends plain text, so choose a room without encryption. What a
+homeserver does with a message sent in the clear to an encrypted room was
+not established, so Axis does not offer an encrypted room.
+
+#### Sign in and choose a room
+
+1. On the **Notices** page, choose **Add a Matrix room**. To change the room
+   of a Matrix destination that you have, choose **Change** on its line, and
+   then **Choose the room by signing in**.
+2. Under **Sign in with a password**, enter the following:
+   - **Homeserver**: the address that your Matrix client shows as the
+     homeserver, such as `https://matrix.example.com`. Axis does not read
+     `.well-known`.
+   - **User name**: the name alone, such as `axis`, or the whole Matrix id,
+     such as `@axis:example.com`.
+   - **Password**: the account's password.
+3. Choose **Sign in**. Axis sends the password to the homeserver once, for
+   an access token, and keeps only the token. The homeserver lists the new
+   session as "Axis notices".
+4. Axis lists the rooms that the account is in, by name, with each room's id
+   under its name. A room without a name shows its alias, or its id alone.
+   Invitations come after the rooms: when you choose one, the account joins
+   the room. An encrypted room is listed, but you cannot choose it.
+5. Choose a room. For a new destination, give it a **Name** and choose its
+   **Events**, as in [Add a destination](#add-a-destination). A destination
+   that you change keeps its name and its events.
+6. Choose **Add this destination**, or **Use this room** for a destination
+   that you change. Axis saves the homeserver's address, the room's id and
+   the token, as the destination's form does.
+7. Choose **Send a test** on the destination's line.
+
+Axis lists 100 rooms and 20 invitations at the most, those with a name first.
+The page says how many more there are. To use a room that is not listed,
+type its id: see [Type the room id and the token](#type-the-room-id-and-the-token).
+
+If the homeserver signs in another way, such as single sign-on, the page
+says "This homeserver does not take a password from Axis". Use an access
+token instead:
+
+1. Get an access token from your Matrix client. In Element, it is under
+   **Settings**, **Help & About**, **Advanced**. This is written from memory
+   and not tried; other clients differ.
+2. Under **Or use an access token**, enter the **Homeserver** and the
+   **Access token**, and choose **Use this token**.
+3. Axis asks the homeserver which account the token is for, and lists its
+   rooms. Continue from step 4 of
+   [Sign in and choose a room](#sign-in-and-choose-a-room).
+
+#### Create a room for the notices
+
+Axis can create the room and invite you to it.
+
+1. Sign in as in [Sign in and choose a room](#sign-in-and-choose-a-room).
+2. Choose **Create a room instead**.
+3. Optional: to look a person up, under **Find the person to invite**, enter
+   a name or a Matrix id in **Name or Matrix id**, and choose **Search**.
+   Axis searches the homeserver's user directory and shows each person found
+   with their display name and their Matrix id. Choose **Invite this person**
+   for the person you want. Some homeservers list only the people who share
+   a room with the account, or nobody; then type the person's Matrix id.
+4. Under **The room**, change the **Room name** if you want; it is "Axis
+   notices" until you do. Enter the **Person to invite**, such as
+   `@ann:example.com`. Leave it empty if the account is your own.
+5. For a new destination, give it a **Name** and choose its **Events**.
+6. Choose **Create the room and add this destination**, or **Create the room
+   and use it** for a destination that you change.
+7. Accept the invitation in your Matrix client, and choose **Send a test** on
+   the destination's line.
+
+Axis creates a private room without encryption, with the topic "Notices
+from Axis", and invites the person. The person gets the same power in the
+room as the account, so that they can rename it and invite others. If the
+homeserver turns on encryption for every new room by its own setting, Axis
+says so, names the room, and does not use it. Leave or remove that room in
+your Matrix client, and choose a room without encryption.
+
+#### How long a sign-in lasts
+
+Axis keeps the token of a sign-in in its memory, for you alone, until you
+choose or create a room. Axis saves nothing before then. A sign-in ends when
+any of the following happens:
+
+- You do not use it for 15 minutes.
+- You sign in again: the newer sign-in takes its place.
+- You choose **Sign out and start again**.
+- Axis stops.
+
+When a sign-in ends without a room, Axis logs out the session that its sign-in
+made, so that the token no longer works. Axis does not log out a token that
+you typed, or a session left when Axis stopped: remove such a session in your
+Matrix client if you no longer need it. When you choose another room by
+signing in again, the destination's earlier token is not logged out either.
+
+#### Type the room id and the token
+
+On the form of a destination, you can type what the sign-in finds. The
+account must have joined the room already: from the form, Axis does not join
+a room or accept an invitation.
 
 1. For **Address**, enter the homeserver's address, such as
    `https://matrix.example.com`. Axis does not read `.well-known`, so use
@@ -104,19 +210,15 @@ join a room or accept an invitation.
 3. For **Token**, enter the account's access token. Axis sends it after
    "Bearer ".
 
-In Element, the access token is under **Settings**, **Help & About**,
-**Advanced**, and the room id is under the room's settings, **Advanced**.
-This is written from memory and not tried; other clients differ. An access
-token gives the same access as the account, so use an account made for Axis.
-
-Axis sends plain text. Choose a room without encryption: what a homeserver
-does with a message sent in the clear to an encrypted room was not
-established.
+In Element, the room id is under the room's settings, **Advanced**. This is
+written from memory and not tried; other clients differ.
 
 Run against a real homeserver (Synapse 1.165.0): a test, a notice that
 appeared and an import that finished arrived in a room without encryption,
-whose id has no `:server` part. The rest of this part is written from the
-Matrix specification, version 1.19.
+whose id has no `:server` part. Signing in, the list of rooms and creating a
+room were not run against a real homeserver: they are tested with a
+stand-in. The rest of this part is written from the Matrix specification,
+version 1.19.
 
 If the account is not in the room, the homeserver answers 403 and Axis gives
 up on that event for that destination.
@@ -279,6 +381,13 @@ you stop using it, or remove it on the Notices page.
 | "The server answered 301." or 302 | The address redirects. Use the one it leads to. |
 | A certificate that cannot be verified | Use an address with a certificate that the system trusts. Axis does not skip the check. |
 | "This destination was changed or removed in the meantime" | You opened the form before the change. Open it again from the list. |
+| "The homeserver refused the user name or the password (it answered 403)." | Check them. The user name can be the name alone, such as `axis`, or the whole Matrix id. |
+| "This homeserver does not take a password from Axis" | The homeserver signs in another way, such as single sign-on. Use an access token from your Matrix client, under **Or use an access token**. |
+| "Axis found no Matrix homeserver at this address" | Use the address that your Matrix client shows as the homeserver. It can differ from the server name in your Matrix id. |
+| "The room is encrypted, and Axis sends plain text." | Choose another room, or create one. |
+| "Your sign-in to Matrix has ended" | It was not used for 15 minutes, you signed in again since, or Axis started again. Sign in again. |
+| "The homeserver no longer takes the access token (it answered 401). Sign in again." | The session was logged out, such as in your Matrix client. Sign in again. |
+| "The homeserver asks Axis to wait (it answered 429)." | Wait a minute, and try again. |
 | Nothing comes | No event is chosen under **Events**. A test is sent whatever is chosen. |
 | "Axis is busy. Try again in a few seconds." | Many pages or tests were in progress. Wait and try again. |
 
@@ -292,6 +401,16 @@ you stop using it, or remove it on the Notices page.
   suite with a local server (`tests/test-plugin-builtins.c`). The Notices
   page, its checks and its forms are covered in the same way
   (`tests/test-web-notify.c`).
+- The Matrix sign-in is covered by the test suite with a stand-in
+  homeserver (`tests/test-web-notify-matrix.c`): a password and a token, a
+  wrong password, a homeserver without password sign-in, the list of rooms
+  with names, aliases, ids, invitations, encrypted rooms and more rooms than
+  are listed, a room created with a person invited, the directory search,
+  what a homeserver answers that holds markup or is too long, the password
+  and the token kept out of every page, address and log line, a sign-in that
+  ended, a destination changed meanwhile, and a person who is not an
+  administrator. A fuzz target reads what a homeserver answers
+  (`tests/fuzz/fuzz-matrix-parse.c`).
 - Run against real servers on 2026-12-09, from an Axis that manages a real
   library: ntfy 2.38.4 and Gotify 3.2.0 in containers, and a Matrix
   homeserver (Synapse 1.165.0). Each got a test from the Notices page, a
@@ -302,4 +421,6 @@ you stop using it, or remove it on the Notices page.
 - Run against the real Discord, with a webhook of a real server: a test and
   a notice that appeared (a conversion run paused by a person) arrived in
   the channel, each with its link.
-- Not run: a restart with a notice standing, and ntfy or Gotify on a phone.
+- Not run: a restart with a notice standing, ntfy or Gotify on a phone, and
+  the Matrix sign-in (signing in, listing, joining and creating rooms, the
+  directory search) against a real homeserver.

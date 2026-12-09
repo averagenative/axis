@@ -28,7 +28,7 @@ The token goes in `Authorization` after `Bearer `, as the plugin sends it. The p
 | Sign in | `GET /_matrix/client/v3/login`, then `POST /_matrix/client/v3/login` | The first says whether `m.login.password` is offered. The body is `{"type": "m.login.password", "identifier": {"type": "m.id.user", "user": ...}, "password": ..., "initial_device_display_name": "Axis notices"}`, written by hand into a buffer that is wiped after the call. |
 | A token by hand | `GET /_matrix/client/v3/account/whoami` | Checks the token and gives the account's id. |
 | List the rooms | `GET /_matrix/client/v3/sync` with a filter | See below. |
-| Choose a room | `GET /_matrix/client/v3/joined_rooms`; for a room the account is not in, `POST /_matrix/client/v3/join/{roomId}` and then `GET .../rooms/{roomId}/state/m.room.encryption/` | Accepts an invitation, and refuses a room that turned out to be encrypted. |
+| Choose a room | `GET /_matrix/client/v3/joined_rooms`; for a room the account is not in, `POST /_matrix/client/v3/join/{roomId}`; then `GET .../rooms/{roomId}/state/m.room.encryption/` | Accepts an invitation, and refuses a room that is encrypted (one joined now, or one a form names although the list did not offer it). |
 | Create a room | `POST /_matrix/client/v3/createRoom`, then `GET .../state/m.room.encryption/` | `{"name": ..., "topic": "Notices from Axis", "preset": "trusted_private_chat", "visibility": "private", "invite": [...]}`. |
 | Find a person | `POST /_matrix/client/v3/user_directory/search` | `{"search_term": ..., "limit": 10}`. |
 | Start again | `POST /_matrix/client/v3/logout` | Only for a token that Axis's own sign-in made. |
@@ -50,7 +50,7 @@ Everything a homeserver answers is untrusted data. `src/web/axis-matrix-parse.c`
 
 ## Busy limits and the log
 
-At most 4 Matrix steps run at once on the page, each on a worker thread, apart from the page's other work. Each step that changes something writes an audit line without a secret, a password, a token, an address or a Matrix id: `notices matrix signed in`, `notices matrix sign-in refused`, `notices matrix room created`, `notices matrix sign-in ended`, and the page's own `notices added` and `notices changed` for the destination that is saved.
+At most 4 Matrix steps run at once on the page, each on a worker thread, apart from the page's other work. Each step that changes something writes an audit line without a secret, a password, a token, an address or a Matrix id: `notices matrix signed in`, `notices matrix token taken`, `notices matrix room created` (each with ` refused` when the step did not work, a form's mistake included), `notices matrix sign-in ended`, and the page's own `notices added` and `notices changed` for the destination that is saved.
 
 ## Routes and fields
 

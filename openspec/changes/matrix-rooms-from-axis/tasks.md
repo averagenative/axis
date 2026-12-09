@@ -42,6 +42,6 @@ A new `tests/test-web-notify-matrix.c`, with a stand-in homeserver on loopback t
 
 ## 4. Documentation
 
-- [ ] 4.1 `docs/26-get-notices-outside-axis.md`: the Matrix part begins with signing in and choosing or creating a room; typing the address, room id and token is the other way; what can go wrong; Verified says what the tests cover and that it was not run against a real homeserver.
-- [ ] 4.2 `openspec/project.md`, "Known limits", "Notices outside Axis": the sign-in's limits (memory only, an expired token not logged out, no single sign-on or `.well-known`).
-- [ ] 4.3 A pass in the Google developer style over every page changed, plain ASCII, `make check-made-up`.
+- [x] 4.1 `docs/26-get-notices-outside-axis.md`: the Matrix part begins with signing in and choosing or creating a room; typing the address, room id and token is the other way; what can go wrong; Verified says what the tests cover and that it was not run against a real homeserver.
+- [x] 4.2 `openspec/project.md`, "Known limits", "Notices outside Axis": the sign-in's limits (memory only, an expired token not logged out, no single sign-on or `.well-known`).
+- [x] 4.3 A pass in the Google developer style over every page changed, plain ASCII, `make check-made-up`.
