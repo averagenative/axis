@@ -215,10 +215,12 @@ written from memory and not tried; other clients differ.
 
 Run against a real homeserver (Synapse 1.165.0): a test, a notice that
 appeared and an import that finished arrived in a room without encryption,
-whose id has no `:server` part. Signing in, the list of rooms and creating a
-room were not run against a real homeserver: they are tested with a
-stand-in. The rest of this part is written from the Matrix specification,
-version 1.19.
+whose id has no `:server` part. Signing in with a password, the list of
+rooms, the directory search and creating a room with a person invited were
+run against the same homeserver. Joining a room from an invitation, signing
+in with a token and a homeserver without password sign-in were not: they are
+tested with a stand-in. The rest of this part is written from the Matrix
+specification, version 1.19.
 
 If the account is not in the room, the homeserver answers 403 and Axis gives
 up on that event for that destination.
@@ -421,6 +423,11 @@ you stop using it, or remove it on the Notices page.
 - Run against the real Discord, with a webhook of a real server: a test and
   a notice that appeared (a conversion run paused by a person) arrived in
   the channel, each with its link.
-- Not run: a restart with a notice standing, ntfy or Gotify on a phone, and
-  the Matrix sign-in (signing in, listing, joining and creating rooms, the
-  directory search) against a real homeserver.
+- The Matrix sign-in was run against the same homeserver on 2026-12-09:
+  signing in with a password, the list of the account's rooms, the directory
+  search, and a room created with a person invited, which became a
+  destination and took a test. Neither the password nor the token was in any
+  page that came back.
+- Not run: a restart with a notice standing, ntfy or Gotify on a phone, and,
+  against a real homeserver, joining a room from an invitation, signing in
+  with a token, and a homeserver without password sign-in.

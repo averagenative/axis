@@ -133,7 +133,20 @@ each change of state, checked every ten seconds, never one per request.
   (`tests/test-outbound.c`): a connection leaves by the interface only, is
   refused while the interface is missing, down or without an address, and
   is not sent another way.
-- Not run with a real VPN, or in a container. The VPN container lines of the
-  full-stack example are written from that container's documentation and
-  were not run.
+- Run on a real installation in December 2026 (issue 31), with gluetun
+  (WireGuard) under rootless Podman 6.2.1 on Linux 6.18:
+  - Axis in the VPN container's network: searches, grabs and TMDb went out
+    with the VPN's address over nine days. With the tunnel cut, connections
+    to the internet timed out and nothing left another way, while the
+    database, the download client and an indexer proxy on the same network
+    were still reached.
+  - The binding, with `AXIS_OUTBOUND_BIND=tun0` and the scope `internet` in
+    that same network: Axis started before the interface existed, refused
+    its connections, and went on within ten seconds of the interface coming
+    up. With the interface down, the log said so within a second, and again
+    when it was back.
+- Not run with a real VPN: a search by hand while the interface is down, the
+  notice on **Needs attention** after ten minutes down, the scope `all`, and
+  the YouTube message. Not run: Axis on the host, or in a pod with a VPN
+  sidecar.
 - The notice on **Needs attention** is covered by the test suite.
