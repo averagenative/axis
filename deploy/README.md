@@ -790,14 +790,18 @@ and no `networks:` of its own. Axis then has no network but the VPN
 container's: every connection it makes, name lookups (DNS) included, goes
 where that container sends it, and its kill switch (gluetun's firewall)
 decides what happens when the tunnel is down. Nothing in Axis is involved,
-so nothing in Axis can leak. What follows from it:
+so nothing in Axis can leak. While the tunnel is down, a name may still be
+answered from the VPN container's own DNS cache: nothing goes out for it,
+and the connection that follows fails. What follows from it:
 
 - Axis's published port moves to the VPN container (`ports:
   ["127.0.0.1:7800:7800"]` under it), and Axis's health check still works
   (it asks `127.0.0.1` in the shared network).
 - The database, Prowlarr and the download clients are reached through the VPN
   container's networks: attach it to them (`private` and `apps` in the
-  full-stack example), and allow their subnets through its firewall
+  full-stack example). A network that the VPN container is attached to
+  needs nothing more with gluetun, which allows its own subnets. For a
+  network that it is not attached to, allow the subnet through its firewall
   (gluetun: `FIREWALL_OUTBOUND_SUBNETS`, such as `172.16.0.0/12`). The VPN
   container's DNS may not know other containers' names; if `postgres` does not
   resolve, give the database URL an address, or see your VPN container's
