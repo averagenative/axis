@@ -1953,6 +1953,18 @@ li > .conversion-progress {
 	align-self: center;
 }
 
+/* Notices: a Matrix room to choose, and a person to invite, each with its
+ * id under its name; a long id wraps. */
+.matrix-room,
+.matrix-person {
+	margin-bottom: 0.75rem;
+	overflow-wrap: anywhere;
+}
+
+.matrix-room > .help {
+	margin: 0.15rem 0 0 1.5rem;
+}
+
 /* ── Conversion profiles ────────────────────────────────────────── */
 
 .profile-group {

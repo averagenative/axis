@@ -1359,6 +1359,14 @@ axis_web_plugins_set_plugins_off(
 	axis_web_notify_set_plugins_off(self->notify, off);
 }
 
+void
+axis_web_plugins_age_matrix_sign_ins(
+	AxisWebPlugins *self,
+	gint64          us
+){
+	axis_web_notify_age_setups(self->notify, us);
+}
+
 static guint
 in_flight(AxisWebPlugins *self)
 {

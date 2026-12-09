@@ -167,6 +167,7 @@ test-web-meta 29
 test-web-metrics 3
 test-web-movies 204
 test-web-notify 72
+test-web-notify-matrix 45
 test-web-plugins 44
 test-web-preview 42
 test-web-preview-unit 0

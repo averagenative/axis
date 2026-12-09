@@ -334,7 +334,7 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/youtube/axis-youtube-address.c $(SRCDIR)/youtube/axis-youtube-output.c \
                     $(PORTAL_DIR)/axis-portal-wire.c $(PORTAL_DIR)/axis-portal-form.c \
                     $(PORTAL_DIR)/axis-portal-view.c $(SRCDIR)/plugin/axis-plugin-text.c \
-                    $(SRCDIR)/plugin/axis-plugin-loadsum.c
+                    $(SRCDIR)/plugin/axis-plugin-loadsum.c $(SRCDIR)/web/axis-matrix-parse.c
 FUZZ_HEADERS     = $(shell find $(SRCDIR) -name '*.h' | sort) $(TESTDIR)/axis-test-meta-fixture-parse.h \
                    $(sort $(wildcard $(PORTAL_DIR)/*.h)) $(sort $(wildcard $(PLUGIN_DIR)/*.c)) \
                    $(TESTDIR)/fuzz/fuzz-plugin-host.h

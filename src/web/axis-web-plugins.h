@@ -42,6 +42,14 @@ axis_web_plugins_set_plugins_off(
 const gchar *
 axis_web_plugins_state_words(AxisPluginState state);
 
+/* FOR TESTS ONLY: makes each Matrix sign-in that waits on the page Notices
+ * older by @us (axis_web_notify_age_setups()). */
+void
+axis_web_plugins_age_matrix_sign_ins(
+	AxisWebPlugins *self,
+	gint64          us
+);
+
 /* Waits for what is in flight, the page Notices' too. */
 /* %FALSE when something still runs: what it uses must stay. */
 gboolean

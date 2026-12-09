@@ -56,6 +56,14 @@ axis_web_notify_stopping(AxisWebNotify *self);
 guint
 axis_web_notify_pending(AxisWebNotify *self);
 
+/* FOR TESTS ONLY: makes every Matrix sign-in that waits older by @us, as if
+ * it had not been used for that long. */
+void
+axis_web_notify_age_setups(
+	AxisWebNotify *self,
+	gint64         us
+);
+
 /* Only once nothing is in flight. */
 void
 axis_web_notify_free(AxisWebNotify *self);
