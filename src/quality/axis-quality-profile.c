@@ -1141,7 +1141,7 @@ axis_quality_profile_describe(const AxisQualityProfile *profile)
 		start = end;
 	}
 	if (profile->allow_unknown)
-		g_ptr_array_add(tiers, g_strdup("then a release of unknown quality"));
+		g_ptr_array_add(tiers, g_strdup("a release of unknown quality"));
 	fact(facts, "Qualities, best first", tiers->len > 0 ? axis_quality_join(tiers, ", then ") : g_strdup("none"));
 	fact(facts, "Upgraded until", g_strdup_printf("%s (the cutoff)", axis_quality_label(profile->cutoff)));
 	fact(facts, "Unknown quality", g_strdup(profile->allow_unknown ? "accepted, after every quality listed" :

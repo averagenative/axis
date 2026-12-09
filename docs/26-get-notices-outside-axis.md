@@ -79,9 +79,16 @@ Lantern Keepers (2031)". JSON gets the whole event in a `POST`, as
 [Plugin events and decisions](PLUGIN-EVENTS.md#variables-of-a-script)
 describes it.
 
-Not run against the real service: Discord, ntfy and Gotify were tested
-against local stand-ins only. What each service takes is written from its
-documentation. ntfy was not tried on a phone.
+A Gotify message is sent with priority 5, so that Gotify's phone app
+notifies you of it. Without a priority, a message takes the application's
+default, which is 0 unless you changed it, and the app shows such a message
+without a notification.
+
+Run against a real ntfy server (2.38.4) and a real Gotify server (3.2.0),
+each in a container: a test, a notice that appeared and an import that
+finished arrived as written here. Not run against the real Discord: it was
+tested against a local stand-in only, and what it takes is written from its
+documentation. ntfy and Gotify were not tried on a phone.
 
 ### Matrix
 
@@ -106,8 +113,10 @@ Axis sends plain text. Choose a room without encryption: what a homeserver
 does with a message sent in the clear to an encrypted room was not
 established.
 
-Not run against a real homeserver. This part is written from the Matrix
-specification, version 1.19, and was tested against a local stand-in only.
+Run against a real homeserver (Synapse 1.165.0): a test, a notice that
+appeared and an import that finished arrived in a room without encryption,
+whose id has no `:server` part. The rest of this part is written from the
+Matrix specification, version 1.19.
 
 If the account is not in the room, the homeserver answers 403 and Axis gives
 up on that event for that destination.
@@ -281,8 +290,12 @@ you stop using it, or remove it on the Notices page.
   suite with a local server (`tests/test-plugin-builtins.c`). The Notices
   page, its checks and its forms are covered in the same way
   (`tests/test-web-notify.c`).
-- Not run against the real Discord, ntfy or Gotify, or a Matrix homeserver.
-  They were tested against local stand-ins only. What they take is written
-  from their documentation and, for Matrix, from the specification.
-- Not run: a restart with a notice standing, the Notices page in a browser
-  at phone and desktop widths, and ntfy on a phone.
+- Run against real servers on 2026-12-09, from an Axis that manages a real
+  library: ntfy 2.38.4 and Gotify 3.2.0 in containers, and a Matrix
+  homeserver (Synapse 1.165.0). Each got a test from the Notices page, a
+  notice that appeared (a conversion run paused by a person) within 15
+  seconds, and an import that finished.
+- The Notices page was looked at in a browser at 390 and 1280 pixels.
+- Not run against the real Discord: it was tested against a local stand-in
+  only, and what it takes is written from its documentation.
+- Not run: a restart with a notice standing, and ntfy or Gotify on a phone.

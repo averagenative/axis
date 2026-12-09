@@ -312,7 +312,11 @@ body_for(
 	} else if (strcmp(kind, "Gotify") == 0) {
 		g_autofree gchar *line = link != NULL ? g_strconcat(text, " ", link, NULL) : g_strdup(text);
 
-		g_string_append(out, "{\"title\":\"Axis\",\"message\":");
+		/* A priority of its own: without one the message takes the
+		 * application's default, 0 unless it was changed, and Gotify's phone
+		 * app shows a message of priority 0 without a notification.  5 is
+		 * the middle band: a notification with its sound. */
+		g_string_append(out, "{\"title\":\"Axis\",\"priority\":5,\"message\":");
 		append_json(out, line);
 		g_string_append_c(out, '}');
 	} else {

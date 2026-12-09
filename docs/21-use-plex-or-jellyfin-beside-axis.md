@@ -202,9 +202,12 @@ brought over from Radarr or Sonarr keep their names too.
 
 - Jellyfin: the connection, the sessions and the rescan request were run
   against a real Jellyfin 10.11.8 in a container (`make check-jellyfin`).
-- Plex: not run against a real Plex Media Server, for the playback verdicts
-  or for the rescan request. The tests use answers written from Plex's
-  documentation. Treat Plex as unproven.
+- Plex: the connection, the sessions, the play history and the rescan
+  request were run against a real Plex Media Server 1.43.5 beside a real
+  library: Plex's own log shows the request for the folder of an import,
+  under the path the path map gives, answered 200. The playback verdicts
+  were not checked against what the players did: the tests of the verdicts
+  use answers written from Plex's documentation.
 - The path map, the rescan requests and their retries are covered by the
   test suite with a real database and made-up libraries.
 - That both servers read the names above, and ignore the names that start
