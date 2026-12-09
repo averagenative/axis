@@ -277,6 +277,43 @@ axis_plugin_manager_test_to(
 	GError            **error
 );
 
+/**
+ * axis_plugin_http_send:
+ * @method: "GET", "POST" or "PUT"
+ * @url: the whole address, its path and query %-encoded
+ * @content_type: (nullable): of @body; %NULL is "application/json"
+ * @body: (nullable): of a POST or a PUT
+ * @auth_header: (nullable): the header the secret goes in
+ * @auth_value: (nullable): its value, blanked out of every message
+ * @timeout_s: clamped to 1 to 60
+ * @reply: (out) (optional) (transfer full): the body of a 2xx answer, made
+ *   valid UTF-8; %NULL for any other
+ * @problem: (out) (optional) (transfer full): why it was not sent or what
+ *   went wrong, cleaned of the path, the host and the secret
+ *
+ * A request made exactly as a plugin's host->http() makes it, for Axis's own
+ * page that sets up a plugin's destination (the Notices page's Matrix
+ * sign-in, src/web/axis-matrix.c): the same checks, the same connection (the
+ * plugins' purpose and traffic, so the outbound binding holds as for what a
+ * plugin sends), the origin of @url alone, no redirect followed for a POST
+ * or a PUT, an answer of at most 1 MiB.  No plugin's call is needed around
+ * it.  Blocking: a worker thread.
+ *
+ * Returns: the status of the answer, or 0 when there was none
+ */
+guint
+axis_plugin_http_send(
+	const gchar  *method,
+	const gchar  *url,
+	const gchar  *content_type,
+	const gchar  *body,
+	const gchar  *auth_header,
+	const gchar  *auth_value,
+	guint         timeout_s,
+	gchar       **reply,
+	gchar       **problem
+);
+
 /* Why the administrator's folder was not read at the last look, or %NULL;
  * g_free() it. */
 gchar *

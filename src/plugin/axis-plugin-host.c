@@ -428,6 +428,62 @@ take_struct(
 #define SCRIPT_SIZE_1  (G_STRUCT_OFFSET(AxisPluginScript, call) + sizeof(gpointer))
 #define RESULT_SIZE_1  (G_STRUCT_OFFSET(AxisPluginScriptResult, problem) + sizeof(gpointer))
 
+/* The checks of a request, then the request: a plugin's (host_http()) and
+ * the one Axis's own page makes for a plugin's destination
+ * (axis_plugin_http_send()) alike.  @trouble: why it was not sent, or what
+ * went wrong. */
+static guint
+checked_http(
+	const gchar  *method,
+	const gchar  *url,
+	const gchar  *type,
+	const gchar  *body,
+	const gchar  *header,
+	const gchar  *value,
+	guint         timeout,
+	gchar       **got,
+	gchar       **trouble
+){
+	if (method == NULL || url == NULL || (strcmp(method, "GET") != 0 && strcmp(method, "POST") != 0 &&
+		strcmp(method, "PUT") != 0))
+		*trouble = g_strdup("The method is not GET, POST or PUT.");
+	else if (!g_utf8_validate(url, -1, NULL) || (body != NULL && strlen(body) > 1024 * 1024))
+		*trouble = g_strdup("The request is not one Axis sends.");
+	else if (header != NULL && !is_token(header))
+		*trouble = g_strdup("The header's name is not one a header can have.");
+	else if (value != NULL && !is_header_value(value))
+		*trouble = g_strdup("The header's value has a character that a header cannot have.");
+	else
+		return do_http(method, url, type, body, header, value, timeout, got, trouble);
+	return 0;
+}
+
+guint
+axis_plugin_http_send(
+	const gchar  *method,
+	const gchar  *url,
+	const gchar  *content_type,
+	const gchar  *body,
+	const gchar  *auth_header,
+	const gchar  *auth_value,
+	guint         timeout_s,
+	gchar       **reply,
+	gchar       **problem
+){
+	g_autofree gchar *got = NULL;
+	g_autofree gchar *trouble = NULL;
+	guint status = checked_http(method, url, content_type, body, auth_header, auth_value, timeout_s,
+		reply != NULL ? &got : NULL, &trouble);
+
+	if (trouble != NULL && status >= 200 && status < 300)
+		status = 0;
+	if (reply != NULL)
+		*reply = g_steal_pointer(&got);
+	if (problem != NULL)
+		*problem = g_steal_pointer(&trouble);
+	return status;
+}
+
 static guint
 host_http(
 	const AxisPluginHost    *host,
@@ -458,17 +514,7 @@ host_http(
 		return 0;
 	}
 	ENTER;
-	if (method == NULL || url == NULL || (strcmp(method, "GET") != 0 && strcmp(method, "POST") != 0 &&
-		strcmp(method, "PUT") != 0))
-		trouble = g_strdup("The method is not GET, POST or PUT.");
-	else if (!g_utf8_validate(url, -1, NULL) || (body != NULL && strlen(body) > 1024 * 1024))
-		trouble = g_strdup("The request is not one Axis sends.");
-	else if (header != NULL && !is_token(header))
-		trouble = g_strdup("The header's name is not one a header can have.");
-	else if (value != NULL && !is_header_value(value))
-		trouble = g_strdup("The header's value has a character that a header cannot have.");
-	else
-		status = do_http(method, url, type, body, header, value, timeout, want ? &got : NULL, &trouble);
+	status = checked_http(method, url, type, body, header, value, timeout, want ? &got : NULL, &trouble);
 	LEAVE;
 	/* Looked at before it is handed over. */
 	if (trouble != NULL && problem != NULL && status >= 200 && status < 300)

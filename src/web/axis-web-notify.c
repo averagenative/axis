@@ -35,6 +35,18 @@
  *
  * Everything that calls the plugin manager or the database runs on a worker
  * thread and is answered from the main loop, as the Plugins pages do.
+ *
+ * A Matrix destination can also be set up by signing in (/admin/notices/matrix
+ * and below; openspec/changes/matrix-rooms-from-axis/design.md): a user name
+ * and a password, or an access token typed by hand, then a room the account
+ * is in or is invited to, or one Axis creates.  The token waits between the
+ * steps in a sign-in of the administrator's own (Setup), in memory and
+ * nowhere else; the forms carry its random id, never the token.  Nothing of
+ * the destination is saved until the room is chosen, and then by save(),
+ * with the form's checks and the place's id, as a destination's form saves.
+ * Every call to the homeserver goes out through web/axis-matrix.h, by the
+ * plugins' own request.  Only the main loop touches the sign-ins: a step
+ * copies what it needs into its Work before the work goes to its thread.
  */
 
 #include "web/axis-web-notify.h"
@@ -45,6 +57,7 @@
 #include <json-glib/json-glib.h>
 
 #include "core/axis-error.h"
+#include "web/axis-matrix.h"
 #include "web/axis-secret.h"
 #include "web/axis-web-activity.h"
 #include "web/axis-web-auth-private.h"
@@ -65,6 +78,15 @@
 /* What is shown of what a server answered, and of a name. */
 #define ANSWER_CHARS 300
 #define NAME_CHARS   60
+/* Matrix: the steps that wait for a homeserver at once; the sign-ins that
+ * wait for a room; how long one waits after its last use. */
+#define MAX_MATRIX   4
+#define MAX_SETUPS   8
+#define SETUP_LIFE_US (15 * G_TIME_SPAN_MINUTE)
+#define MATRIX_PAGE  PAGE "/matrix"
+/* The longest user name, password, room name and search a form may give. */
+#define MATRIX_FIELD_BYTES 1024
+#define MATRIX_FIND_CHARS  100
 
 #define INTRO "Axis can tell you when something needs you, also when you are not looking at it: on your phone " \
 	"through ntfy or Gotify, in a Discord channel or a Matrix room, or on a server of your own. Each place is a " \
@@ -103,8 +125,28 @@ struct _AxisWebNotify
 	GMutex             writing;
 	guint              pending;
 	guint              tests_pending;
+	guint              matrix_pending;
 	gboolean           stopping;
+	/* The Matrix sign-ins that wait for a room, by the administrator's user
+	 * name: the main loop's alone. */
+	GHashTable        *setups;
+	guint              sweep;   /* the timeout that forgets those not used */
 };
+
+/* A sign-in to a homeserver that waits for its room to be chosen. */
+typedef struct
+{
+	gchar    *id;          /* random: what the forms of the later steps carry */
+	gchar    *homeserver;
+	gchar    *token;       /* a secret */
+	gchar    *account;     /* the Matrix id the homeserver gave; nullable */
+	gboolean  signed_in;   /* Axis's sign-in made the token, so Start again logs it out */
+	guint     n;           /* the destination it is for; 0: a new one */
+	gchar    *place;       /* that destination's id when the sign-in began */
+	guint     timeout;     /* seconds each call may take, for the logout */
+	gint64    used;        /* monotonic */
+	gboolean  busy;        /* a step that saves runs */
+} Setup;
 
 typedef enum
 {
@@ -114,7 +156,16 @@ typedef enum
 	ACTION_SAVE,
 	ACTION_REMOVE,
 	ACTION_TEST,
-	ACTION_COMMON  /* the settings for every destination */
+	ACTION_COMMON, /* the settings for every destination */
+	/* Matrix */
+	ACTION_MATRIX,          /* the page that signs in */
+	ACTION_MATRIX_SIGN_IN,
+	ACTION_MATRIX_TOKEN,
+	ACTION_MATRIX_ROOMS,    /* the rooms to choose from */
+	ACTION_MATRIX_USE,      /* one chosen */
+	ACTION_MATRIX_CREATE_PAGE,
+	ACTION_MATRIX_CREATE,
+	ACTION_MATRIX_CANCEL
 } Action;
 
 /* What the page says first. */
@@ -176,6 +227,27 @@ typedef struct
 	gboolean        took;     /* a test: the destination took it */
 	gchar          *problem;  /* a mistake of the form: nothing was saved */
 	GError         *error;    /* what the plugin manager or the database refused */
+	/* Matrix: what the step was given, from its form or its sign-in */
+	gchar           *homeserver;  /* as typed, or the sign-in's */
+	gchar           *mx_user;     /* the user name typed */
+	gchar           *password;    /* a secret: the sign-in's step alone, wiped after its call */
+	gchar           *mx_token;    /* a secret: typed, the sign-in's, or what a sign-in got */
+	gchar           *account;     /* the account's Matrix id; nullable */
+	gboolean         signed_in;
+	gchar           *setup_id;    /* the sign-in the form was drawn for */
+	gboolean         waiting;     /* a sign-in of this administrator waits (the page that signs in) */
+	gchar           *room;        /* the room chosen */
+	gchar           *room_name;
+	gchar           *invite;
+	gchar           *find;
+	guint            timeout;
+	/* and what it found */
+	AxisMatrixRooms *rooms;
+	gchar           *rooms_problem;
+	GPtrArray       *people;      /* AxisMatrixPerson */
+	gchar           *people_problem;
+	gchar           *created;     /* the id of the room Axis created */
+	gboolean         full;        /* no place for it: the page offers nothing */
 } Work;
 
 static void
@@ -215,6 +287,22 @@ work_free(Work *work)
 	g_free(work->text);
 	g_free(work->problem);
 	g_clear_error(&work->error);
+	g_free(work->homeserver);
+	g_free(work->mx_user);
+	axis_secret_free(work->password);
+	axis_secret_free(work->mx_token);
+	g_free(work->account);
+	g_free(work->setup_id);
+	g_free(work->room);
+	g_free(work->room_name);
+	g_free(work->invite);
+	g_free(work->find);
+	axis_matrix_rooms_free(work->rooms);
+	g_free(work->rooms_problem);
+	if (work->people != NULL)
+		g_ptr_array_unref(work->people);
+	g_free(work->people_problem);
+	g_free(work->created);
 	g_free(work);
 }
 
@@ -473,27 +561,9 @@ address_problem(const gchar *text)
 }
 
 /* Why a Matrix destination's room cannot be used, or %NULL: matrix_problem()
- * of plugins/webhook.c, word for word.  A room id begins with "!"; since
- * room version 12 it may have no ":server" part. */
-static const gchar *
-room_problem(const gchar *room)
-{
-	const gchar *p;
-
-	if (room[0] != '!')
-		return room[0] == '#' ? "The room must be a room id, which begins with !, such as !abc123:example.com. A room "
-			"alias, which begins with #, is not taken." : "The room must be a room id, which begins with !, such as "
-			"!abc123:example.com.";
-	if (strlen(room) < 2 || strlen(room) > 255)
-		return "The room id must have 2 to 255 characters.";
-	for (p = room; *p != '\0'; p++) {
-		if ((guchar)*p <= ' ' || *p == 0x7f || *p == '/')
-			return "The room id must not have a space, a control character or a / in it.";
-	}
-	if (!g_utf8_validate(room, -1, NULL))
-		return "The room id must be text.";
-	return NULL;
-}
+ * of plugins/webhook.c, word for word, which the Matrix sign-in uses too
+ * (web/axis-matrix-parse.h). */
+#define room_problem axis_matrix_room_problem
 
 /* Why destination @n, as @form would leave it, would keep the plugin from
  * starting, or %NULL.  @adding: it is not in use yet. */
@@ -916,11 +986,324 @@ test(Work *work)
 		&work->text, &work->error);
 }
 
+/* ── Matrix, on a worker thread ─────────────────────────────────── */
+
+static gboolean
+is_matrix(Action action)
+{
+	return action >= ACTION_MATRIX;
+}
+
+/* What each call to the homeserver may take: the Webhook notifier's own
+ * "Seconds each may take", as for its messages. */
+static guint
+timeout_of(const AxisPluginView *view)
+{
+	guint64 seconds = 0;
+
+	if (!g_ascii_string_to_unsigned(value_at(view, index_of(view, "timeout")), 10, 1, 25, &seconds, NULL))
+		seconds = 15;
+	return (guint)seconds;
+}
+
+/* Whether the place the step is for can take a Matrix destination now: one
+ * in use for a change, the first that is free for a new one. */
+static gboolean
+matrix_target(Work *work)
+{
+	const AxisPluginView *view = work->view;
+	guint n = work->n != 0 ? work->n : first_free(view);
+
+	if (work->n != 0 && !in_use(view, work->n)) {
+		work->missing = TRUE;
+		return FALSE;
+	}
+	if (n == 0) {
+		work->problem = places(view) == MOST ? g_strdup("Five destinations is the most.") :
+			g_strdup_printf("This Webhook notifier has %u destinations at the most.", places(view));
+		work->full = TRUE;
+		return FALSE;
+	}
+	if (!has_rooms(view, n)) {
+		work->problem = g_strdup("This Webhook notifier has no Matrix service.");
+		work->full = TRUE;
+		return FALSE;
+	}
+	return TRUE;
+}
+
+static AxisMatrixLink
+link_of(const Work *work)
+{
+	AxisMatrixLink link;
+
+	link.homeserver = work->homeserver;
+	link.token = work->mx_token;
+	link.timeout_s = work->timeout;
+	return link;
+}
+
+/* The homeserver's address as typed, taken or not: a refused one is not
+ * shown again, since it may hold a password. */
+static gboolean
+take_homeserver(Work *work)
+{
+	const gchar *why = NULL;
+	gchar *base = axis_matrix_homeserver(work->homeserver, &why);
+
+	g_free(work->homeserver);
+	work->homeserver = base;
+	if (base == NULL)
+		work->problem = g_strdup(why);
+	return base != NULL;
+}
+
+static void
+matrix_sign_in(Work *work)
+{
+	g_autofree gchar *user = g_strstrip(g_strdup(work->mx_user != NULL ? work->mx_user : ""));
+	g_autofree gchar *problem = NULL;
+	const gchar *password = work->password != NULL ? work->password : "";
+
+	if (!take_homeserver(work))
+		return;
+	if (*user == '\0' || strlen(user) > MATRIX_FIELD_BYTES || !g_utf8_validate(user, -1, NULL)) {
+		work->problem = g_strdup("Enter the account's user name, such as axis or @axis:example.com.");
+		return;
+	}
+	if (*password == '\0') {
+		work->problem = g_strdup("Enter the account's password.");
+		return;
+	}
+	if (strlen(password) > MATRIX_FIELD_BYTES || !g_utf8_validate(password, -1, NULL)) {
+		work->problem = g_strdup("The password is longer than Axis takes, 1,024 bytes, or is not text.");
+		return;
+	}
+	if (!axis_matrix_sign_in(work->homeserver, work->timeout, user, password, &work->mx_token, &work->account,
+	        &problem)) {
+		work->problem = g_steal_pointer(&problem);
+		return;
+	}
+	work->signed_in = TRUE;
+	work->done = TRUE;
+}
+
+static void
+matrix_token(Work *work)
+{
+	g_autofree gchar *problem = NULL;
+	AxisMatrixLink link;
+
+	if (!take_homeserver(work))
+		return;
+	if (work->mx_token != NULL)
+		g_strstrip(work->mx_token);
+	if (work->mx_token == NULL || *work->mx_token == '\0') {
+		work->problem = g_strdup("Enter the access token.");
+		return;
+	}
+	if (!axis_matrix_token_ok(work->mx_token)) {
+		work->problem = g_strdup("An access token has only letters, digits and signs of ASCII, without spaces. Copy "
+			"it again from your Matrix client.");
+		return;
+	}
+	link = link_of(work);
+	if (!axis_matrix_check_token(&link, &work->account, &problem)) {
+		work->problem = g_steal_pointer(&problem);
+		return;
+	}
+	work->done = TRUE;
+}
+
+/* The destination, with the sign-in's address and token and @room, saved as
+ * a destination's form saves it, under the writing lock.  A change keeps
+ * the destination's name and events. */
+static void
+matrix_save(
+	Work        *work,
+	const gchar *room
+){
+	Form *form = &work->form;
+
+	g_mutex_lock(&work->owner->writing);
+	read_view(work);
+	if (!shows_destinations(work)) {
+		work->blocked = TRUE;
+	} else {
+		g_free(form->values[PART_KIND]);
+		form->values[PART_KIND] = g_strdup("Matrix");
+		axis_secret_free(form->values[PART_URL]);
+		form->values[PART_URL] = g_strdup(work->homeserver);
+		g_free(form->values[PART_ROOM]);
+		form->values[PART_ROOM] = g_strdup(room);
+		axis_secret_free(form->values[PART_TOKEN]);
+		form->values[PART_TOKEN] = g_strdup(work->mx_token);
+		if (work->n != 0) {
+			g_clear_pointer(&form->values[PART_NAME], g_free);
+			g_clear_pointer(&form->values[PART_EVENTS], g_free);
+			form->events_shown = FALSE;
+		}
+		form->remove_token = FALSE;
+		save(work);
+		/* Removed since the sign-in: changed in the meantime, as a form's. */
+		if (work->missing) {
+			work->missing = FALSE;
+			work->stale = TRUE;
+		}
+		if (work->done || work->error != NULL)
+			read_view(work);
+	}
+	g_mutex_unlock(&work->owner->writing);
+}
+
+static void
+matrix_rooms(Work *work)
+{
+	AxisMatrixLink link = link_of(work);
+
+	axis_matrix_rooms_free(work->rooms);
+	g_clear_pointer(&work->rooms_problem, g_free);
+	work->rooms = axis_matrix_rooms(&link, &work->rooms_problem);
+}
+
+static void
+matrix_use(Work *work)
+{
+	AxisMatrixLink link = link_of(work);
+	g_autofree gchar *problem = NULL;
+	gboolean joined = FALSE;
+	const gchar *room;
+
+	if (work->room != NULL)
+		g_strstrip(work->room);
+	room = work->room != NULL ? work->room : "";
+	if (*room == '\0')
+		work->problem = g_strdup("Choose a room.");
+	else if (room_problem(room) != NULL)
+		work->problem = g_strdup(room_problem(room));
+	else if (!axis_matrix_enter(&link, room, &joined, &problem))
+		work->problem = g_steal_pointer(&problem);
+	else
+		matrix_save(work, room);
+	/* The rooms again, to choose another. */
+	if (!work->done && !work->stale && !work->blocked)
+		matrix_rooms(work);
+}
+
+static void
+matrix_find(Work *work)
+{
+	AxisMatrixLink link = link_of(work);
+
+	if (work->find == NULL)
+		return;
+	g_strstrip(work->find);
+	if (*work->find == '\0')
+		return;
+	if (!g_utf8_validate(work->find, -1, NULL) || g_utf8_strlen(work->find, -1) > MATRIX_FIND_CHARS) {
+		work->people_problem = g_strdup("Search for at most 100 characters.");
+		return;
+	}
+	work->people = axis_matrix_find(&link, work->find, &work->people_problem);
+}
+
+static void
+matrix_create(Work *work)
+{
+	AxisMatrixLink link = link_of(work);
+	g_autofree gchar *problem = NULL;
+	const gchar *name;
+	const gchar *invite;
+
+	if (work->room_name != NULL)
+		g_strstrip(work->room_name);
+	if (work->invite != NULL)
+		g_strstrip(work->invite);
+	name = work->room_name != NULL ? work->room_name : "";
+	invite = work->invite != NULL ? work->invite : "";
+	if (*name == '\0') {
+		work->problem = g_strdup("Give the room a name, such as Axis notices.");
+		return;
+	}
+	if (!g_utf8_validate(name, -1, NULL) || g_utf8_strlen(name, -1) > 255) {
+		work->problem = g_strdup("The room's name must be text of at most 255 characters.");
+		return;
+	}
+	if (*invite != '\0' && axis_matrix_user_problem(invite) != NULL) {
+		work->problem = g_strdup(axis_matrix_user_problem(invite));
+		return;
+	}
+	if (*invite != '\0' && g_strcmp0(invite, work->account) == 0) {
+		work->problem = g_strdup("That is the account you signed in with, which is in the room from the start. Name "
+			"another person, or leave the field empty.");
+		return;
+	}
+	work->created = axis_matrix_create(&link, name, *invite != '\0' ? invite : NULL, &problem);
+	if (work->created == NULL) {
+		work->problem = g_steal_pointer(&problem);
+		return;
+	}
+	matrix_save(work, work->created);
+}
+
+/* A Matrix step: what it needs from the homeserver, and for a room chosen
+ * or created, the destination saved. */
+static void
+matrix_run(Work *work)
+{
+	read_view(work);
+	work->timeout = timeout_of(work->view);
+	if (!shows_destinations(work)) {
+		work->blocked = TRUE;
+		return;
+	}
+	if (!matrix_target(work))
+		return;
+	switch (work->action) {
+	case ACTION_MATRIX:
+		/* The id that the forms carry. */
+		if (work->n != 0)
+			(void)read_place(work, work->n);
+		break;
+	case ACTION_MATRIX_SIGN_IN:
+	case ACTION_MATRIX_TOKEN:
+		/* Drawn for the destination in that place now. */
+		if (work->n != 0 && !same_destination(work, work->n))
+			break;
+		if (work->action == ACTION_MATRIX_SIGN_IN)
+			matrix_sign_in(work);
+		else
+			matrix_token(work);
+		break;
+	case ACTION_MATRIX_ROOMS:
+		matrix_rooms(work);
+		break;
+	case ACTION_MATRIX_USE:
+		matrix_use(work);
+		break;
+	case ACTION_MATRIX_CREATE_PAGE:
+		matrix_find(work);
+		break;
+	case ACTION_MATRIX_CREATE:
+		matrix_create(work);
+		break;
+	default:
+		break;
+	}
+}
+
 static void
 work_run(Work *work)
 {
 	gboolean changes = work->action == ACTION_SAVE || work->action == ACTION_REMOVE || work->action == ACTION_COMMON;
 
+	if (is_matrix(work->action)) {
+		matrix_run(work);
+		/* The password is of the call alone. */
+		axis_secret_free(g_steal_pointer(&work->password));
+		read_answers(work);
+		return;
+	}
 	if (changes)
 		g_mutex_lock(&work->owner->writing);
 	read_view(work);
@@ -1060,6 +1443,12 @@ done_words(const gchar *key)
 		return "The destination was removed.";
 	if (g_strcmp0(key, "common") == 0)
 		return "The settings for every destination were saved.";
+	if (g_strcmp0(key, "matrix-added") == 0)
+		return "The Matrix destination was added. Send a test to see that it arrives in the room.";
+	if (g_strcmp0(key, "matrix-saved") == 0)
+		return "The destination now sends to the room you chose. Send a test to see that it arrives.";
+	if (g_strcmp0(key, "matrix-ended") == 0)
+		return "Axis forgot your sign-in to Matrix, and saved nothing.";
 	return NULL;
 }
 
@@ -1272,7 +1661,14 @@ destinations_card(Work *work)
 	if (!on && shown > 0)
 		ADD(card, paragraph("help", "You can send a test while Webhook notifier is on."));
 	if (shown < places(view)) {
-		ADD(card, link_to(PAGE "/new", "Add a destination", "button"));
+		HtmxP *p = htmx_p_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(p), "actions");
+		ADD(p, link_to(PAGE "/new", "Add a destination", "button"));
+		/* Matrix, by signing in rather than with a room id and a token. */
+		if (has_rooms(view, first_free(view)))
+			ADD(p, link_to(MATRIX_PAGE, "Add a Matrix room", "button"));
+		ADD(card, p);
 	} else if (places(view) == MOST) {
 		ADD(card, paragraph(NULL, "Five destinations is the most."));
 	} else {
@@ -1458,6 +1854,18 @@ form_page(
 		"before it saves anything, and tells you what to correct.");
 	if (problem != NULL)
 		axis_web_auth_add(content, axis_web_auth_notice(TRUE, problem));
+	/* For Matrix, signing in finds the room and the token. */
+	if (has_rooms(view, n) && (adding || strcmp(value_at(view, part_index(view, n, "kind")), "Matrix") == 0)) {
+		g_autofree gchar *path = adding ? g_strdup(MATRIX_PAGE) : g_strdup_printf(MATRIX_PAGE "?for=%u", n);
+		HtmxP *p = htmx_p_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(p), "help");
+		htmx_node_set_text_content(HTMX_NODE(p), adding ? "For a Matrix room, Axis can sign in to the homeserver "
+			"and list the account's rooms, so that you need no room id or token: " : "Axis can sign in to the "
+			"homeserver again and list the account's rooms: ");
+		ADD(p, link_to(path, adding ? "Add a Matrix room" : "Choose the room by signing in", NULL));
+		axis_web_auth_add(content, p);
+	}
 	card = axis_web_settings_card(adding ? "The new destination" : name);
 	post = axis_web_auth_post_form(work->request, action);
 	/* Which destination the form is for: the one in place n now. */
@@ -1598,6 +2006,642 @@ audit(
 #define STALE "This destination was changed or removed in the meantime, so Axis %s nothing. Open it again from the " \
 	"list."
 
+/* ── Matrix: the sign-ins that wait (the main loop's) ───────────── */
+
+static void
+setup_free(Setup *setup)
+{
+	if (setup == NULL)
+		return;
+	g_free(setup->id);
+	g_free(setup->homeserver);
+	axis_secret_free(setup->token);
+	g_free(setup->account);
+	g_free(setup->place);
+	g_free(setup);
+}
+
+/* A token to log out, on a thread of its own. */
+typedef struct
+{
+	AxisWebNotify *owner;
+	gchar         *homeserver;
+	gchar         *token;    /* a secret */
+	guint          timeout;
+} SignOut;
+
+static void
+sign_out_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	SignOut *out = data;
+	AxisMatrixLink link;
+
+	link.homeserver = out->homeserver;
+	link.token = out->token;
+	link.timeout_s = out->timeout;
+	axis_matrix_sign_out(&link);
+	g_task_return_boolean(task, TRUE);
+}
+
+static void
+sign_out_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      data
+){
+	SignOut *out = data;
+
+	out->owner->matrix_pending--;
+	g_free(out->homeserver);
+	axis_secret_free(out->token);
+	g_free(out);
+}
+
+/* Forgets @setup and wipes its token.  A token that Axis's own sign-in made
+ * and that no destination took is logged out first, so that it works no
+ * more, unless the page is stopping.  Not while a step saves it: the
+ * destination may be taking it. */
+static void
+setup_forget(
+	AxisWebNotify *self,
+	Setup         *setup
+){
+	if (setup->signed_in && !setup->busy && !self->stopping) {
+		SignOut *out = g_new0(SignOut, 1);
+		g_autoptr(GTask) task = g_task_new(NULL, NULL, sign_out_done, out);
+
+		out->owner = self;
+		out->homeserver = g_strdup(setup->homeserver);
+		out->token = g_steal_pointer(&setup->token);
+		out->timeout = setup->timeout;
+		self->matrix_pending++;
+		/* sign_out_done() frees it. */
+		g_task_set_task_data(task, out, NULL);
+		g_task_run_in_thread(task, sign_out_thread);
+	}
+	setup_free(setup);
+}
+
+/* Takes @user's sign-in out of the table: %NULL when there is none. */
+static Setup *
+setup_take(
+	AxisWebNotify *self,
+	const gchar   *user
+){
+	gpointer key = NULL;
+	gpointer value = NULL;
+
+	if (user == NULL || !g_hash_table_steal_extended(self->setups, user, &key, &value))
+		return NULL;
+	g_free(key);
+	return value;
+}
+
+/* Forgets each sign-in that was not used for SETUP_LIFE_US. */
+static void
+setups_expire(AxisWebNotify *self)
+{
+	g_autoptr(GPtrArray) gone = g_ptr_array_new();
+	gint64 now = g_get_monotonic_time();
+	GHashTableIter iter;
+	gpointer key;
+	gpointer value;
+	guint i;
+
+	g_hash_table_iter_init(&iter, self->setups);
+	while (g_hash_table_iter_next(&iter, &key, &value)) {
+		Setup *setup = value;
+
+		if (!setup->busy && now - setup->used > SETUP_LIFE_US) {
+			g_hash_table_iter_steal(&iter);
+			g_free(key);
+			g_ptr_array_add(gone, setup);
+		}
+	}
+	for (i = 0; i < gone->len; i++)
+		setup_forget(self, g_ptr_array_index(gone, i));
+}
+
+static gboolean
+on_sweep(gpointer data)
+{
+	AxisWebNotify *self = data;
+
+	setups_expire(self);
+	if (g_hash_table_size(self->setups) > 0)
+		return G_SOURCE_CONTINUE;
+	self->sweep = 0;
+	return G_SOURCE_REMOVE;
+}
+
+/* @user's sign-in that waits, now used again; %NULL when there is none. */
+static Setup *
+setup_of(
+	AxisWebNotify *self,
+	const gchar   *user
+){
+	Setup *setup;
+
+	setups_expire(self);
+	setup = user != NULL ? g_hash_table_lookup(self->setups, user) : NULL;
+	if (setup != NULL)
+		setup->used = g_get_monotonic_time();
+	return setup;
+}
+
+/* @setup as @user's sign-in, in place of the one before; at most
+ * MAX_SETUPS, the one used least recently going first. */
+static void
+setup_put(
+	AxisWebNotify *self,
+	const gchar   *user,
+	Setup         *setup
+){
+	Setup *before = setup_take(self, user);
+
+	if (before != NULL)
+		setup_forget(self, before);
+	while (g_hash_table_size(self->setups) >= MAX_SETUPS) {
+		GHashTableIter iter;
+		gpointer key;
+		gpointer value;
+		const gchar *oldest = NULL;
+		gint64 used = G_MAXINT64;
+
+		g_hash_table_iter_init(&iter, self->setups);
+		while (g_hash_table_iter_next(&iter, &key, &value)) {
+			if (((Setup *)value)->used < used) {
+				used = ((Setup *)value)->used;
+				oldest = key;
+			}
+		}
+		{
+			g_autofree gchar *name = g_strdup(oldest);
+
+			setup_forget(self, setup_take(self, name));
+		}
+	}
+	g_hash_table_insert(self->setups, g_strdup(user), setup);
+	if (self->sweep == 0)
+		self->sweep = g_timeout_add_seconds(60, on_sweep, self);
+}
+
+/* After a sign-in: what it got, kept for @work's administrator. */
+static void
+setup_keep(
+	AxisWebNotify *self,
+	Work          *work
+){
+	Setup *setup = g_new0(Setup, 1);
+
+	setup->id = axis_random_public_id();
+	setup->homeserver = g_strdup(work->homeserver);
+	setup->token = g_steal_pointer(&work->mx_token);
+	setup->account = g_strdup(work->account);
+	setup->signed_in = work->signed_in;
+	setup->n = work->n;
+	setup->place = work->n != 0 ? g_strdup(work->place != NULL ? work->place : "") : NULL;
+	setup->timeout = work->timeout;
+	setup->used = g_get_monotonic_time();
+	setup_put(self, work->user, setup);
+}
+
+/* ── Matrix: the pages ──────────────────────────────────────────── */
+
+#define MATRIX_INTRO "Sign in to your Matrix homeserver, and choose one of the account's rooms, or have Axis create " \
+	"a room and invite you. Axis keeps the account's access token, never its password. Use an account made for " \
+	"Axis: its token gives the same access as the account."
+
+#define MATRIX_ENDED "Your sign-in to Matrix has ended: it was not used for 15 minutes, you signed in again since, " \
+	"or Axis started again. Nothing was saved. Sign in again."
+
+/* The page for a form of a sign-in that ended. */
+static HtmxResponse *
+matrix_ended(HtmxRequest *request)
+{
+	g_autoptr(HtmxDiv) content = page_begin("Sign in to Matrix", MATRIX_INTRO);
+
+	axis_web_auth_add(content, axis_web_auth_notice(TRUE, MATRIX_ENDED));
+	ADD(content, link_to(MATRIX_PAGE, "Sign in again", "button"));
+	ADD(content, link_to(PAGE, "Back to Notices", NULL));
+	return respond(request, "Sign in to Matrix", g_steal_pointer(&content), 409);
+}
+
+/* The place the pages of a step draw a new destination's fields for. */
+static guint
+matrix_place(const Work *work)
+{
+	return work->n != 0 ? work->n : first_free(work->view);
+}
+
+/* A new destination's name and events, drawn as the destination's form
+ * draws them. */
+static void
+add_new_fields(
+	HtmxNode   *post,
+	const Work *work
+){
+	const AxisPluginView *view = work->view;
+	const Form *form = &work->form;
+	guint n = matrix_place(work);
+	g_autofree gchar *chosen = NULL;
+
+	if (work->n != 0 || n == 0)
+		return;
+	add_field(post, view, n, PART_NAME, form->values[PART_NAME], FALSE);
+	if (!form->events_shown)
+		chosen = g_strjoinv("\n", (gchar **)offered);
+	add_field(post, view, n, PART_EVENTS, form->events_shown ? form->values[PART_EVENTS] : chosen, FALSE);
+}
+
+/* The page that signs in, with a password or with a token. */
+static HtmxResponse *
+matrix_start_page(
+	Work        *work,
+	const gchar *problem,
+	guint        status
+){
+	gboolean adding = work->n == 0;
+	g_autofree gchar *name = adding ? NULL : name_of(work->view, work->n);
+	g_autofree gchar *title = adding ? g_strdup("Add a Matrix room") : g_strdup_printf("Choose the room of %s", name);
+	g_autofree gchar *number = adding ? g_strdup("") : g_strdup_printf("%u", work->n);
+	g_autofree gchar *by_hand = adding ? g_strdup(PAGE "/new") : g_strdup_printf(PAGE "/%u", work->n);
+	g_autoptr(HtmxDiv) content = page_begin(title, MATRIX_INTRO);
+	const gchar *homeserver = work->homeserver != NULL ? work->homeserver : "";
+	HtmxNode *card;
+	HtmxNode *post;
+
+	if (problem != NULL)
+		axis_web_auth_add(content, axis_web_auth_notice(TRUE, problem));
+	if (work->full) {
+		ADD(content, link_to(PAGE, "Back to Notices", NULL));
+		return respond(work->request, title, g_steal_pointer(&content), status);
+	}
+	if (work->waiting) {
+		g_autofree gchar *said = g_strdup_printf("You are signed in to Matrix as %s, and no room is chosen yet. "
+			"Choose a room, or sign in again here.", work->account != NULL ? work->account : "an account");
+		HtmxP *p = htmx_p_new();
+
+		card = axis_web_settings_card("Signed in already");
+		ADD(card, paragraph(NULL, said));
+		htmx_element_add_class(HTMX_ELEMENT(p), "actions");
+		ADD(p, link_to(MATRIX_PAGE "/rooms", "Choose a room", NULL));
+		ADD(p, link_to(MATRIX_PAGE "/create", "Create a room", NULL));
+		ADD(card, p);
+		axis_web_auth_add(content, card);
+	}
+	card = axis_web_settings_card("Sign in with a password");
+	post = axis_web_auth_post_form(work->request, MATRIX_PAGE "/sign-in");
+	axis_web_auth_add(post, axis_web_auth_hidden("for", number));
+	if (!adding)
+		axis_web_auth_add(post, axis_web_auth_hidden("place", work->place != NULL ? work->place : ""));
+	ADD(post, field("matrix-homeserver", "Homeserver", text_input("homeserver", homeserver, FALSE), "The address "
+		"that your Matrix client shows as the homeserver, such as https://matrix.example.com.", NULL));
+	ADD(post, field("matrix-user", "User name", text_input("user", work->mx_user, FALSE), "The name alone, such as "
+		"axis, or the whole Matrix id, such as @axis:example.com.", NULL));
+	ADD(post, field("matrix-password", "Password", text_input("password", NULL, TRUE), "Sent to the homeserver once, "
+		"for a token. Axis does not keep it.", NULL));
+	axis_web_auth_add(post, axis_web_auth_button("Sign in", NULL));
+	ADD(card, post);
+	axis_web_auth_add(content, card);
+
+	card = axis_web_settings_card("Or use an access token");
+	ADD(card, paragraph("help", "For a homeserver that signs in another way, such as single sign-on. In Element, the "
+		"access token is under Settings, Help & About, Advanced."));
+	post = axis_web_auth_post_form(work->request, MATRIX_PAGE "/token");
+	axis_web_auth_add(post, axis_web_auth_hidden("for", number));
+	if (!adding)
+		axis_web_auth_add(post, axis_web_auth_hidden("place", work->place != NULL ? work->place : ""));
+	ADD(post, field("matrix-token-homeserver", "Homeserver", text_input("homeserver", homeserver, FALSE), NULL, NULL));
+	ADD(post, field("matrix-token", "Access token", text_input("token", NULL, TRUE), NULL, NULL));
+	axis_web_auth_add(post, axis_web_auth_button("Use this token", NULL));
+	ADD(card, post);
+	axis_web_auth_add(content, card);
+	{
+		HtmxP *p = htmx_p_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(p), "help");
+		ADD(p, link_to(by_hand, "Type the room id and the token instead", NULL));
+		axis_web_auth_add(content, p);
+	}
+	ADD(content, link_to(PAGE, "Back to Notices", NULL));
+	return respond(work->request, title, g_steal_pointer(&content), status);
+}
+
+/* One room to choose: its name, and under it its id and what to know. */
+static HtmxNode *
+room_choice(
+	const AxisMatrixRoom *room,
+	guint                 index,
+	gboolean              checked
+){
+	HtmxDiv *block = htmx_div_new();
+	HtmxDiv *div = htmx_div_new();
+	HtmxInput *input = htmx_input_new(HTMX_INPUT_RADIO);
+	g_autofree gchar *id = g_strdup_printf("matrix-room-%u", index);
+	g_autofree gchar *shown = axis_matrix_clean(room->id, AXIS_MATRIX_MAX_ID_BYTES);
+	HtmxLabel *label = htmx_label_new_for(id);
+	g_autoptr(GString) about = g_string_new(room->named ? shown : "No name or alias");
+
+	htmx_element_add_class(HTMX_ELEMENT(block), "matrix-room");
+	htmx_element_add_class(HTMX_ELEMENT(div), "field-check");
+	htmx_input_set_name(input, "room");
+	htmx_input_set_value(input, room->id);
+	htmx_element_set_id(HTMX_ELEMENT(input), id);
+	if (room->encrypted)
+		htmx_element_set_attribute(HTMX_ELEMENT(input), "disabled", "disabled");
+	else if (checked)
+		htmx_element_set_attribute(HTMX_ELEMENT(input), "checked", "checked");
+	htmx_node_set_text_content(HTMX_NODE(label), room->name);
+	ADD(div, input);
+	ADD(div, label);
+	ADD(block, div);
+	if (room->encrypted)
+		g_string_append(about, ". Encrypted: Axis sends plain text, so it cannot use this room.");
+	else if (room->invited)
+		g_string_append(about, ". An invitation: the account joins the room when you choose it.");
+	ADD(block, line("help", about->str));
+	return HTMX_NODE(block);
+}
+
+/* "30 more rooms are not listed." and what to do, @what being "room" or
+ * "invitation". */
+static void
+add_more(
+	HtmxNode    *parent,
+	guint        more,
+	const gchar *what,
+	const gchar *then
+){
+	g_autofree gchar *text = NULL;
+
+	if (more == 0)
+		return;
+	if (more == 1)
+		text = g_strdup_printf("1 more %s is not listed.%s", what, then);
+	else
+		text = g_strdup_printf("%u more %ss are not listed.%s", more, what, then);
+	ADD(parent, paragraph("help", text));
+}
+
+/* The rooms the account is in and is invited to, to choose one. */
+static HtmxResponse *
+matrix_rooms_page(
+	Work        *work,
+	const gchar *problem,
+	guint        status
+){
+	gboolean adding = work->n == 0;
+	g_autofree gchar *name = adding ? NULL : name_of(work->view, work->n);
+	g_autofree gchar *intro = g_strdup_printf("Signed in to Matrix as %s. Choose the room that Axis sends notices "
+		"to. A room with encryption cannot be chosen: Axis sends plain text.", work->account != NULL ? work->account :
+		"an account");
+	g_autoptr(HtmxDiv) content = page_begin("Choose a room", intro);
+	const AxisMatrixRooms *rooms = work->rooms;
+
+	if (problem != NULL)
+		axis_web_auth_add(content, axis_web_auth_notice(TRUE, problem));
+	if (work->full) {
+		ADD(content, link_to(PAGE, "Back to Notices", NULL));
+		return respond(work->request, "Choose a room", g_steal_pointer(&content), status);
+	}
+	if (work->rooms_problem != NULL)
+		axis_web_auth_add(content, axis_web_auth_notice(TRUE, work->rooms_problem));
+	if (rooms != NULL) {
+		HtmxNode *card = axis_web_settings_card(adding ? "The new destination" : name);
+		HtmxNode *post = axis_web_auth_post_form(work->request, MATRIX_PAGE "/rooms");
+		HtmxFieldset *set = htmx_fieldset_new();
+		HtmxLegend *legend = htmx_legend_new();
+		guint shown = 0;
+		guint i;
+
+		axis_web_auth_add(post, axis_web_auth_hidden("setup", work->setup_id));
+		htmx_element_add_class(HTMX_ELEMENT(set), "field");
+		htmx_node_set_text_content(HTMX_NODE(legend), "Room");
+		ADD(set, legend);
+		for (i = 0; i < rooms->joined->len; i++, shown++) {
+			const AxisMatrixRoom *room = g_ptr_array_index(rooms->joined, i);
+
+			ADD(set, room_choice(room, shown, g_strcmp0(room->id, work->room) == 0));
+		}
+		add_more(HTMX_NODE(set), rooms->more_joined, "room", " Axis lists 100 rooms at the most. For another "
+			"room, type its id on the destination's form.");
+		for (i = 0; i < rooms->invited->len; i++, shown++) {
+			const AxisMatrixRoom *room = g_ptr_array_index(rooms->invited, i);
+
+			ADD(set, room_choice(room, shown, g_strcmp0(room->id, work->room) == 0));
+		}
+		add_more(HTMX_NODE(set), rooms->more_invited, "invitation", "");
+		if (shown == 0)
+			ADD(set, paragraph(NULL, "The account is in no room yet, and has no invitation. Create a room, or invite "
+				"the account to a room from your Matrix client and open this page again."));
+		ADD(post, set);
+		if (shown > 0) {
+			add_new_fields(post, work);
+			axis_web_auth_add(post, axis_web_auth_button(adding ? "Add this destination" : "Use this room", NULL));
+		}
+		ADD(card, post);
+		axis_web_auth_add(content, card);
+	}
+	{
+		HtmxP *p = htmx_p_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(p), "actions");
+		ADD(p, link_to(MATRIX_PAGE "/create", "Create a room instead", NULL));
+		axis_web_auth_add(content, p);
+	}
+	{
+		HtmxNode *post = axis_web_auth_post_form(work->request, MATRIX_PAGE "/cancel");
+
+		htmx_element_add_class(HTMX_ELEMENT(post), "inline-form");
+		axis_web_auth_add(post, axis_web_auth_hidden("setup", work->setup_id));
+		axis_web_auth_add(post, axis_web_auth_button("Sign out and start again", NULL));
+		axis_web_auth_add(content, post);
+	}
+	ADD(content, link_to(PAGE, "Back to Notices", NULL));
+	return respond(work->request, "Choose a room", g_steal_pointer(&content), status);
+}
+
+/* A room created for the notices, and the one person to invite. */
+static HtmxResponse *
+matrix_create_page(
+	Work        *work,
+	const gchar *problem,
+	guint        status
+){
+	gboolean adding = work->n == 0;
+	g_autoptr(HtmxDiv) content = page_begin("Create a room", "Axis creates a private room without encryption, with "
+		"the account you signed in with in it, and invites the person you name. That person gets the same power in "
+		"the room as the account, so that they can rename it and invite others.");
+	HtmxNode *card;
+	HtmxNode *post;
+
+	if (problem != NULL)
+		axis_web_auth_add(content, axis_web_auth_notice(TRUE, problem));
+	if (work->full) {
+		ADD(content, link_to(PAGE, "Back to Notices", NULL));
+		return respond(work->request, "Create a room", g_steal_pointer(&content), status);
+	}
+	/* The search: a plain form of this page. */
+	card = axis_web_settings_card("Find the person to invite");
+	{
+		HtmxForm *search = htmx_form_new();
+
+		htmx_element_set_attribute(HTMX_ELEMENT(search), "action", MATRIX_PAGE "/create");
+		htmx_element_set_attribute(HTMX_ELEMENT(search), "method", "get");
+		ADD(search, field("matrix-find", "Name or Matrix id", text_input("find", work->find, FALSE), "Searches the "
+			"homeserver's user directory. A homeserver may list only the people who share a room with the account, "
+			"or nobody.", NULL));
+		axis_web_auth_add(search, axis_web_auth_button("Search", NULL));
+		ADD(card, search);
+	}
+	if (work->people_problem != NULL) {
+		axis_web_auth_add(card, axis_web_auth_notice(TRUE, work->people_problem));
+	} else if (work->people != NULL && work->people->len == 0) {
+		ADD(card, paragraph(NULL, "Nobody was found. Type the person's Matrix id below, such as @ann:example.com."));
+	} else if (work->people != NULL) {
+		guint i;
+
+		for (i = 0; i < work->people->len; i++) {
+			const AxisMatrixPerson *person = g_ptr_array_index(work->people, i);
+			g_autofree gchar *escaped = g_uri_escape_string(person->id, NULL, FALSE);
+			g_autofree gchar *path = g_strdup_printf(MATRIX_PAGE "/create?invite=%s", escaped);
+			HtmxDiv *row = htmx_div_new();
+
+			htmx_element_add_class(HTMX_ELEMENT(row), "matrix-person");
+			ADD(row, line(NULL, *person->name != '\0' ? person->name : person->id));
+			ADD(row, line("help", person->id));
+			ADD(row, link_to(path, "Invite this person", NULL));
+			ADD(card, row);
+		}
+	}
+	axis_web_auth_add(content, card);
+
+	card = axis_web_settings_card("The room");
+	htmx_element_set_id(HTMX_ELEMENT(card), "matrix-create");
+	post = axis_web_auth_post_form(work->request, MATRIX_PAGE "/create");
+	axis_web_auth_add(post, axis_web_auth_hidden("setup", work->setup_id));
+	ADD(post, field("matrix-room-name", "Room name", text_input("room_name", work->room_name != NULL ? work->room_name :
+		"Axis notices", FALSE), NULL, NULL));
+	ADD(post, field("matrix-invite", "Person to invite", text_input("invite", work->invite, FALSE), "Their Matrix id, "
+		"such as @ann:example.com. Empty: nobody is invited, for when the account you signed in with is your own.",
+		NULL));
+	add_new_fields(post, work);
+	axis_web_auth_add(post, axis_web_auth_button(adding ? "Create the room and add this destination" :
+		"Create the room and use it", NULL));
+	ADD(card, post);
+	axis_web_auth_add(content, card);
+	{
+		HtmxP *p = htmx_p_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(p), "actions");
+		ADD(p, link_to(MATRIX_PAGE "/rooms", "Choose a room of the account instead", NULL));
+		axis_web_auth_add(content, p);
+	}
+	ADD(content, link_to(PAGE, "Back to Notices", NULL));
+	return respond(work->request, "Create a room", g_steal_pointer(&content), status);
+}
+
+/* A line of the log for a Matrix step, with nothing of what was typed or
+ * answered. */
+static void
+matrix_audit(
+	const Work  *work,
+	const gchar *word,
+	gboolean     done
+){
+	g_autofree gchar *number = work->n > 0 ? g_strdup_printf("%u", work->n) : g_strdup("-");
+
+	axis_web_auth_audit("notices matrix %s%s: destination=%s by=%s client=%s", word, done ? "" : " refused", number,
+		work->user, axis_web_request_get_client_address(work->request));
+}
+
+static HtmxResponse *
+matrix_answer(Work *work)
+{
+	AxisWebNotify *self = work->owner;
+	const gchar *reason = work->problem != NULL ? work->problem : work->error != NULL ? work->error->message : NULL;
+	gboolean saves = work->action == ACTION_MATRIX_USE || work->action == ACTION_MATRIX_CREATE;
+
+	switch (work->action) {
+	case ACTION_MATRIX_SIGN_IN:
+		matrix_audit(work, "signed in", work->done);
+		break;
+	case ACTION_MATRIX_TOKEN:
+		matrix_audit(work, "token taken", work->done);
+		break;
+	case ACTION_MATRIX_USE:
+		audit(work, work->added ? "added" : "changed");
+		break;
+	case ACTION_MATRIX_CREATE:
+		matrix_audit(work, "room created", work->created != NULL);
+		if (work->created != NULL)
+			audit(work, work->added ? "added" : "changed");
+		break;
+	default:
+		break;
+	}
+	/* The sign-in the step was for: its token is the destination's now, or
+	 * its destination is gone, or it waits again. */
+	if (saves) {
+		Setup *setup = g_hash_table_lookup(self->setups, work->user);
+
+		if (setup != NULL && g_strcmp0(setup->id, work->setup_id) == 0) {
+			setup->busy = FALSE;
+			setup->used = g_get_monotonic_time();
+			if (work->done || work->stale || work->missing) {
+				setup = setup_take(self, work->user);
+				if (work->done)
+					setup->signed_in = FALSE;
+				setup_forget(self, setup);
+			}
+		}
+	}
+	if (work->blocked)
+		return show_page(work, NULL, FALSE, 409);
+	if (work->stale || (work->missing && work->action != ACTION_MATRIX)) {
+		g_autofree gchar *stale = work->created != NULL ? g_strdup_printf("Axis created the room %s, but this "
+			"destination was changed or removed in the meantime, so Axis saved nothing. Open it again from the list.",
+			work->created) : g_strdup_printf(STALE, "saved");
+
+		return show_page(work, stale, TRUE, 409);
+	}
+	if (work->missing)
+		return not_found(work->request);
+	switch (work->action) {
+	case ACTION_MATRIX:
+		return matrix_start_page(work, work->problem, work->problem != NULL ? 409 : 200);
+	case ACTION_MATRIX_SIGN_IN:
+	case ACTION_MATRIX_TOKEN:
+		if (!work->done)
+			return matrix_start_page(work, reason, 409);
+		setup_keep(self, work);
+		return axis_web_place_redirect(work->request, MATRIX_PAGE "/rooms", NULL, NULL);
+	case ACTION_MATRIX_ROOMS:
+		return matrix_rooms_page(work, work->problem, work->problem != NULL ? 409 : 200);
+	case ACTION_MATRIX_USE:
+		if (!work->done)
+			return matrix_rooms_page(work, reason, 409);
+		return axis_web_place_redirect(work->request, PAGE, work->added ? "matrix-added" : "matrix-saved", NULL);
+	case ACTION_MATRIX_CREATE_PAGE:
+		return matrix_create_page(work, work->problem, work->problem != NULL ? 409 : 200);
+	case ACTION_MATRIX_CREATE:
+		if (!work->done) {
+			g_autofree gchar *said = work->created != NULL && reason != NULL ? g_strdup_printf("Axis created the room "
+				"%s, but did not save the destination: %s", work->created, reason) : g_strdup(reason);
+
+			return matrix_create_page(work, said, 409);
+		}
+		return axis_web_place_redirect(work->request, PAGE, work->added ? "matrix-added" : "matrix-saved", NULL);
+	default:
+		return not_found(work->request);
+	}
+}
+
 static HtmxResponse *
 work_answer(Work *work)
 {
@@ -1607,6 +2651,8 @@ work_answer(Work *work)
 		g_strdup_printf("%s %s", work->partly, reason) : g_strdup(reason);
 	gboolean adding = work->action == ACTION_SAVE && work->added;
 
+	if (is_matrix(work->action))
+		return matrix_answer(work);
 	switch (work->action) {
 	case ACTION_SAVE:
 		audit(work, adding ? "added" : "changed");
@@ -1680,12 +2726,29 @@ task_thread(
 	g_task_return_boolean(task, TRUE);
 }
 
+/* The steps that wait for a homeserver are counted apart. */
+static gboolean
+calls_out(Action action)
+{
+	return is_matrix(action) && action != ACTION_MATRIX;
+}
+
 static guint *
 count_of(
 	AxisWebNotify *self,
 	Action         action
 ){
+	if (calls_out(action))
+		return &self->matrix_pending;
 	return action == ACTION_TEST ? &self->tests_pending : &self->pending;
+}
+
+static guint
+limit_of(Action action)
+{
+	if (calls_out(action))
+		return MAX_MATRIX;
+	return action == ACTION_TEST ? MAX_TESTS : MAX_PENDING;
 }
 
 static void
@@ -1715,7 +2778,7 @@ dispatch(
 
 	if (self->manager == NULL || self->plugins_off)
 		return action == ACTION_SHOW ? off_page(request, 200) : not_found(request);
-	if (self->stopping || *count_of(self, action) >= (action == ACTION_TEST ? MAX_TESTS : MAX_PENDING)) {
+	if (self->stopping || *count_of(self, action) >= limit_of(action)) {
 		HtmxResponse *busy = axis_web_error_respond(request, 503, "Axis is busy",
 			"Axis is busy. Try again in a few seconds.");
 
@@ -1726,6 +2789,13 @@ dispatch(
 	work->action = action;
 	work->n = n;
 	work->user = g_strdup(axis_web_request_get_username(request));
+	/* A step that saves: its sign-in takes no other until it is answered. */
+	if (action == ACTION_MATRIX_USE || action == ACTION_MATRIX_CREATE) {
+		Setup *setup = g_hash_table_lookup(self->setups, work->user);
+
+		if (setup != NULL)
+			setup->busy = TRUE;
+	}
 	work->request = g_object_ref(request);
 	work->deferred = htmx_response_new_deferred();
 	returned = g_object_ref(work->deferred);
@@ -1748,6 +2818,31 @@ number_of(GHashTable *params)
 	return (guint)(text[0] - '0');
 }
 
+/* The events a form chose, when it had them. */
+static void
+read_events(
+	HtmxRequest *request,
+	Form        *form
+){
+	g_autoptr(GString) chosen = NULL;
+	const AxisPluginEventInfo *events;
+	guint n;
+	guint i;
+
+	if (htmx_request_get_form_value(request, "events:shown") == NULL)
+		return;
+	chosen = g_string_new(NULL);
+	events = axis_plugin_catalogue_events(&n);
+	for (i = 0; i < n; i++) {
+		g_autofree gchar *name = g_strdup_printf("events:%s", events[i].name);
+
+		if (htmx_request_get_form_value(request, name) != NULL)
+			g_string_append_printf(chosen, "%s\n", events[i].name);
+	}
+	form->events_shown = TRUE;
+	form->values[PART_EVENTS] = g_string_free(g_steal_pointer(&chosen), FALSE);
+}
+
 /* What a form carries; nothing of it is trusted. */
 static void
 read_form(
@@ -1766,21 +2861,7 @@ read_form(
 		if (i == PART_URL || i == PART_ROOM)
 			g_strstrip(form->values[i]);
 	}
-	if (htmx_request_get_form_value(request, "events:shown") != NULL) {
-		g_autoptr(GString) chosen = g_string_new(NULL);
-		const AxisPluginEventInfo *events;
-		guint n;
-
-		events = axis_plugin_catalogue_events(&n);
-		for (i = 0; i < n; i++) {
-			g_autofree gchar *name = g_strdup_printf("events:%s", events[i].name);
-
-			if (htmx_request_get_form_value(request, name) != NULL)
-				g_string_append_printf(chosen, "%s\n", events[i].name);
-		}
-		form->events_shown = TRUE;
-		form->values[PART_EVENTS] = g_string_free(g_steal_pointer(&chosen), FALSE);
-	}
+	read_events(request, form);
 	form->remove_token = g_strcmp0(htmx_request_get_form_value(request, "remove_token"), "yes") == 0;
 	form->place = g_strdup(htmx_request_get_form_value(request, "place"));
 	form->axis_address = g_strdup(htmx_request_get_form_value(request, "axis_address"));
@@ -1874,6 +2955,209 @@ handle_test(HtmxRequest *request, GHashTable *params, gpointer data)
 	return n == 0 ? not_found(request) : dispatch(data, request, ACTION_TEST, n, NULL);
 }
 
+/* ── Matrix: the handlers ───────────────────────────────────────── */
+
+/* A destination named by "for": 1 to MOST, else 0. */
+static guint
+number_in(const gchar *text)
+{
+	if (text == NULL || text[0] < '1' || text[0] > '0' + MOST || text[1] != '\0')
+		return 0;
+	return (guint)(text[0] - '0');
+}
+
+/* Whether "for" is there and names no destination. */
+static gboolean
+bad_number(const gchar *text)
+{
+	return text != NULL && *text != '\0' && number_in(text) == 0;
+}
+
+static HtmxResponse *
+handle_matrix(HtmxRequest *request, GHashTable *params, gpointer data)
+{
+	AxisWebNotify *self = data;
+	const gchar *wanted = htmx_request_get_query_param(request, "for");
+	g_autoptr(Work) work = NULL;
+	Setup *setup;
+
+	if (bad_number(wanted))
+		return not_found(request);
+	work = g_new0(Work, 1);
+	setup = self->manager != NULL && !self->plugins_off ? setup_of(self, axis_web_request_get_username(request)) :
+		NULL;
+	if (setup != NULL) {
+		work->waiting = TRUE;
+		work->account = g_strdup(setup->account);
+	}
+	return dispatch(self, request, ACTION_MATRIX, number_in(wanted), g_steal_pointer(&work));
+}
+
+/* A sign-in, with a password (@password) or with a token. */
+static HtmxResponse *
+sign_in_with(HtmxRequest *request, gpointer data, gboolean password)
+{
+	const gchar *wanted = htmx_request_get_form_value(request, "for");
+	g_autoptr(Work) work = NULL;
+
+	if (bad_number(wanted))
+		return not_found(request);
+	work = g_new0(Work, 1);
+	work->homeserver = g_strdup(htmx_request_get_form_value(request, "homeserver"));
+	work->form.place = g_strdup(htmx_request_get_form_value(request, "place"));
+	if (password) {
+		work->mx_user = g_strdup(htmx_request_get_form_value(request, "user"));
+		work->password = g_strdup(htmx_request_get_form_value(request, "password"));
+	} else {
+		work->mx_token = g_strdup(htmx_request_get_form_value(request, "token"));
+	}
+	return dispatch(data, request, password ? ACTION_MATRIX_SIGN_IN : ACTION_MATRIX_TOKEN, number_in(wanted),
+		g_steal_pointer(&work));
+}
+
+static HtmxResponse *
+handle_matrix_sign_in(HtmxRequest *request, GHashTable *params, gpointer data)
+{
+	return sign_in_with(request, data, TRUE);
+}
+
+static HtmxResponse *
+handle_matrix_token(HtmxRequest *request, GHashTable *params, gpointer data)
+{
+	return sign_in_with(request, data, FALSE);
+}
+
+/* A later step of the administrator's sign-in: its work, with what the
+ * sign-in holds; %NULL with @answer when there is none, when a form names
+ * another (@posted), or while it saves. */
+static Work *
+work_of_setup(
+	AxisWebNotify  *self,
+	HtmxRequest    *request,
+	gboolean        posted,
+	HtmxResponse  **answer
+){
+	Setup *setup;
+	Work *work;
+
+	*answer = NULL;
+	if (self->manager == NULL || self->plugins_off) {
+		*answer = not_found(request);
+		return NULL;
+	}
+	setup = setup_of(self, axis_web_request_get_username(request));
+	if (setup == NULL || (posted && g_strcmp0(htmx_request_get_form_value(request, "setup"), setup->id) != 0)) {
+		*answer = posted ? matrix_ended(request) : axis_web_place_redirect(request, MATRIX_PAGE, NULL, NULL);
+		return NULL;
+	}
+	if (posted && setup->busy) {
+		*answer = axis_web_error_respond(request, 409, "Not done yet", "Axis is still saving the room you chose. "
+			"Open the Notices page in a moment.");
+		return NULL;
+	}
+	work = g_new0(Work, 1);
+	work->homeserver = g_strdup(setup->homeserver);
+	work->mx_token = g_strdup(setup->token);
+	work->account = g_strdup(setup->account);
+	work->signed_in = setup->signed_in;
+	work->setup_id = g_strdup(setup->id);
+	work->form.place = g_strdup(setup->place);
+	work->n = setup->n;
+	work->added = setup->n == 0;
+	return work;
+}
+
+/* A new destination's name and events, from a form. */
+static void
+read_new_fields(
+	HtmxRequest *request,
+	Work        *work
+){
+	const gchar *name = htmx_request_get_form_value(request, "name");
+
+	if (work->n != 0)
+		return;
+	if (name != NULL)
+		work->form.values[PART_NAME] = g_strdup(name);
+	read_events(request, &work->form);
+}
+
+static HtmxResponse *
+handle_matrix_rooms(HtmxRequest *request, GHashTable *params, gpointer data)
+{
+	HtmxResponse *answer = NULL;
+	Work *work = work_of_setup(data, request, FALSE, &answer);
+
+	return work == NULL ? answer : dispatch(data, request, ACTION_MATRIX_ROOMS, work->n, work);
+}
+
+static HtmxResponse *
+handle_matrix_use(HtmxRequest *request, GHashTable *params, gpointer data)
+{
+	HtmxResponse *answer = NULL;
+	Work *work = work_of_setup(data, request, TRUE, &answer);
+
+	if (work == NULL)
+		return answer;
+	work->room = g_strdup(htmx_request_get_form_value(request, "room"));
+	read_new_fields(request, work);
+	return dispatch(data, request, ACTION_MATRIX_USE, work->n, work);
+}
+
+static HtmxResponse *
+handle_matrix_create_page(HtmxRequest *request, GHashTable *params, gpointer data)
+{
+	HtmxResponse *answer = NULL;
+	Work *work = work_of_setup(data, request, FALSE, &answer);
+	const gchar *invite;
+
+	if (work == NULL)
+		return answer;
+	work->find = g_strdup(htmx_request_get_query_param(request, "find"));
+	/* A person chosen from a search: only an id in form fills the field. */
+	invite = htmx_request_get_query_param(request, "invite");
+	if (invite != NULL && axis_matrix_user_problem(invite) == NULL)
+		work->invite = g_strdup(invite);
+	return dispatch(data, request, ACTION_MATRIX_CREATE_PAGE, work->n, work);
+}
+
+static HtmxResponse *
+handle_matrix_create(HtmxRequest *request, GHashTable *params, gpointer data)
+{
+	HtmxResponse *answer = NULL;
+	Work *work = work_of_setup(data, request, TRUE, &answer);
+
+	if (work == NULL)
+		return answer;
+	work->room_name = g_strdup(htmx_request_get_form_value(request, "room_name"));
+	work->invite = g_strdup(htmx_request_get_form_value(request, "invite"));
+	read_new_fields(request, work);
+	return dispatch(data, request, ACTION_MATRIX_CREATE, work->n, work);
+}
+
+/* Start again: the sign-in forgotten, its token logged out when Axis's own
+ * sign-in made it.  A form of a sign-in that ended has nothing to end. */
+static HtmxResponse *
+handle_matrix_cancel(HtmxRequest *request, GHashTable *params, gpointer data)
+{
+	AxisWebNotify *self = data;
+	const gchar *user = axis_web_request_get_username(request);
+	Setup *setup;
+
+	if (self->manager == NULL || self->plugins_off)
+		return not_found(request);
+	setup = setup_of(self, user);
+	if (setup != NULL && g_strcmp0(htmx_request_get_form_value(request, "setup"), setup->id) == 0) {
+		if (setup->busy)
+			return axis_web_error_respond(request, 409, "Not done yet", "Axis is still saving the room you chose. "
+				"Open the Notices page in a moment.");
+		setup_forget(self, setup_take(self, user));
+		axis_web_auth_audit("notices matrix sign-in ended: by=%s client=%s", user,
+			axis_web_request_get_client_address(request));
+	}
+	return axis_web_place_redirect(request, PAGE, "matrix-ended", NULL);
+}
+
 /* ── The page ───────────────────────────────────────────────────── */
 
 void
@@ -1892,6 +3176,14 @@ axis_web_notify_register(
 		{ HTMX_METHOD_GET, PAGE "/new", handle_new },
 		{ HTMX_METHOD_POST, PAGE "/new", handle_add },
 		{ HTMX_METHOD_POST, PAGE "/settings", handle_common },
+		{ HTMX_METHOD_GET, MATRIX_PAGE, handle_matrix },
+		{ HTMX_METHOD_POST, MATRIX_PAGE "/sign-in", handle_matrix_sign_in },
+		{ HTMX_METHOD_POST, MATRIX_PAGE "/token", handle_matrix_token },
+		{ HTMX_METHOD_GET, MATRIX_PAGE "/rooms", handle_matrix_rooms },
+		{ HTMX_METHOD_POST, MATRIX_PAGE "/rooms", handle_matrix_use },
+		{ HTMX_METHOD_GET, MATRIX_PAGE "/create", handle_matrix_create_page },
+		{ HTMX_METHOD_POST, MATRIX_PAGE "/create", handle_matrix_create },
+		{ HTMX_METHOD_POST, MATRIX_PAGE "/cancel", handle_matrix_cancel },
 		{ HTMX_METHOD_GET, PAGE "/:n", handle_form },
 		{ HTMX_METHOD_POST, PAGE "/:n", handle_save },
 		{ HTMX_METHOD_GET, PAGE "/:n/remove", handle_ask },
@@ -1914,6 +3206,7 @@ axis_web_notify_new(
 	self->manager = manager;
 	self->pool = pool;
 	g_mutex_init(&self->writing);
+	self->setups = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)setup_free);
 	return self;
 }
 
@@ -1929,12 +3222,31 @@ void
 axis_web_notify_stopping(AxisWebNotify *self)
 {
 	self->stopping = TRUE;
+	/* The sign-ins' tokens wiped now, none logged out. */
+	g_hash_table_remove_all(self->setups);
+	if (self->sweep != 0) {
+		g_source_remove(self->sweep);
+		self->sweep = 0;
+	}
 }
 
 guint
 axis_web_notify_pending(AxisWebNotify *self)
 {
-	return self->pending + self->tests_pending;
+	return self->pending + self->tests_pending + self->matrix_pending;
+}
+
+void
+axis_web_notify_age_setups(
+	AxisWebNotify *self,
+	gint64         us
+){
+	GHashTableIter iter;
+	gpointer value;
+
+	g_hash_table_iter_init(&iter, self->setups);
+	while (g_hash_table_iter_next(&iter, NULL, &value))
+		((Setup *)value)->used -= us;
 }
 
 void
@@ -1942,6 +3254,9 @@ axis_web_notify_free(AxisWebNotify *self)
 {
 	if (self == NULL || axis_web_notify_pending(self) > 0)
 		return;
+	if (self->sweep != 0)
+		g_source_remove(self->sweep);
+	g_hash_table_destroy(self->setups);
 	g_mutex_clear(&self->writing);
 	g_free(self);
 }
