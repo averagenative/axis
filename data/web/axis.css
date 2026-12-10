@@ -1965,6 +1965,81 @@ li > .conversion-progress {
 	margin: 0.15rem 0 0 1.5rem;
 }
 
+/*
+ * Notices: a destination's events in groups (notice-event-groups).  Each
+ * group is a box with its name and how many of its events are chosen, the
+ * box for the whole group above a line, and its events side by side where
+ * there is room.  A whole group's box that a person changed shows what
+ * saving will do, without script: :default is how the box was drawn.  The
+ * two lines carry the hidden attribute, so that neither shows without the
+ * style sheet.
+ */
+.event-groups {
+	gap: var(--space);
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+.event-groups > legend {
+	margin: 0 0 var(--label-gap);
+	padding: 0;
+	font-weight: 600;
+	font-size: 0.875rem;
+	line-height: 1.25;
+}
+
+.event-groups > .help {
+	margin: 0;
+}
+
+.event-group {
+	display: grid;
+	gap: 0.25rem;
+	min-width: 0;
+	margin: 0;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	padding: 0.25rem 0.75rem 0.5rem;
+}
+
+.event-group > legend {
+	padding: 0 0.25rem;
+	font-weight: 600;
+}
+
+.event-count {
+	color: var(--text-muted);
+	font-size: 0.875rem;
+	font-weight: 400;
+}
+
+.event-group-all {
+	padding-bottom: 0.25rem;
+	border-bottom: 1px solid var(--border);
+}
+
+.event-list {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr));
+	gap: 0.25rem 1.5rem;
+}
+
+.event-list label {
+	font-weight: 400;
+}
+
+.event-group-note {
+	margin: 0;
+	color: var(--text-muted);
+	font-size: 0.875rem;
+}
+
+.event-group:has(> .event-group-all > input:checked:not(:default)) > .event-group-note-all,
+.event-group:has(> .event-group-all > input:default:not(:checked)) > .event-group-note-none {
+	display: block;
+}
+
 /* ── Conversion profiles ────────────────────────────────────────── */
 
 .profile-group {

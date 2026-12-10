@@ -1520,6 +1520,21 @@ demo_plugins(Demo *d)
 	}
 	(void)axis_plugin_manager_set_settings(d->plugins, "run-scripts", names, values, NULL);
 	(void)axis_plugin_manager_test(d->plugins, "run-scripts", "download.finished", &said, NULL);
+	/* The Webhook notifier ran once, so that Axis knows its settings, and is
+	 * off again, with one made-up destination: the page Notices and the
+	 * destination's form can be looked at, and nothing is sent. */
+	{
+		static const gchar *const keys[] = { "name", "kind", "url", "events", NULL };
+		static const gchar *const told[] = { "Phone", "ntfy", "https://ntfy.example.com/axis",
+			"attention.raised\nattention.ended\ndownload.failed\ngrab.failed\nimport.needs-review\nimport.finished\n",
+			NULL };
+		g_autoptr(AxisPluginView) view = axis_plugin_manager_get(d->plugins, "webhook");
+
+		if (view != NULL && axis_plugin_manager_enable(d->plugins, "webhook", view->sha256, "admin", NULL)) {
+			(void)axis_plugin_manager_disable(d->plugins, "webhook", NULL);
+			(void)axis_plugin_manager_set_settings(d->plugins, "webhook", keys, told, NULL);
+		}
+	}
 	d->plugins_ui = axis_web_plugins_new(d->plugins, d->t->pool);
 	must(axis_module_registry_register(d->registry, axis_web_plugins_get_module(), d->plugins_ui, &error), error,
 		"the Plugins page");
@@ -2944,6 +2959,8 @@ pages_of(
 	page_line(list, "network", "/admin/network");
 	page_line(list, "users", "/admin/users");
 	page_line(list, "proxies", "/admin/proxies");
+	page_line(list, "notices", "/admin/notices");
+	page_line(list, "notice-change", "/admin/notices/1");
 	page_line(list, "account", "/account");
 	page_line(list, "setup-guide", "/setup-guide");
 

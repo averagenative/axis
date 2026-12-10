@@ -1673,6 +1673,354 @@ test_stored_answers(Fixture *fx, gconstpointer data)
 	assert_unmarked(form);
 }
 
+/* ── The events in groups (notice-event-groups) ─────────────────── */
+
+static const gchar *const group_titles[] = {
+	"Needs attention", "Downloads", "Imports", "Library and files", "Conversions", "Indexers", "Disks", "Requests",
+	"YouTube", "Axis itself", NULL
+};
+
+/* The value of @attribute in the tag @tag, or %NULL. */
+static gchar *
+attribute_of(const gchar *tag, const gchar *attribute)
+{
+	g_autofree gchar *needle = g_strdup_printf(" %s=\"", attribute);
+	const gchar *at = strstr(tag, needle);
+
+	if (at == NULL)
+		return NULL;
+	at += strlen(needle);
+	return g_strndup(at, (gsize)(strchr(at, '"') - at));
+}
+
+/* The fields of the events of @page as a browser sends them (each event's
+ * box, each group's box, and how each group's box was drawn), after a person
+ * changed the boxes named in @toggle, such as "group:downloads" or
+ * "events:grab.sent". */
+static gchar *
+events_form(const gchar *page, const gchar *const *toggle)
+{
+	g_autoptr(GString) fields = g_string_new(NULL);
+	const gchar *p;
+
+	for (p = strstr(page, "<input"); p != NULL; p = strstr(p + 1, "<input")) {
+		g_autofree gchar *tag = g_strndup(p, (gsize)(strchr(p, '>') - p));
+		g_autofree gchar *name = attribute_of(tag, "name");
+		g_autofree gchar *value = attribute_of(tag, "value");
+		g_autofree gchar *escaped = NULL;
+		gboolean box = strstr(tag, "type=\"checkbox\"") != NULL;
+
+		if (name == NULL || !(g_str_has_prefix(name, "events:") || g_str_has_prefix(name, "group:") ||
+		    g_str_has_prefix(name, "group-was:")))
+			continue;
+		if (box && (strstr(tag, " checked") != NULL) == (toggle != NULL && g_strv_contains(toggle, name)))
+			continue;
+		escaped = g_uri_escape_string(name, NULL, TRUE);
+		g_string_append_printf(fields, "%s%s=%s", fields->len > 0 ? "&" : "", escaped, value != NULL ? value : "");
+	}
+	return g_string_free(g_steal_pointer(&fields), FALSE);
+}
+
+/* The events of the catalogue that begin with one of @prefixes or are named
+ * in @names, as the page writes them: in the catalogue's order, a line each. */
+static gchar *
+events_of(const gchar *const *prefixes, const gchar *const *names)
+{
+	g_autoptr(GString) value = g_string_new(NULL);
+	const AxisPluginEventInfo *events;
+	guint n;
+	guint i;
+	guint k;
+
+	events = axis_plugin_catalogue_events(&n);
+	for (i = 0; i < n; i++) {
+		gboolean in = names != NULL && g_strv_contains(names, events[i].name);
+
+		for (k = 0; !in && prefixes != NULL && prefixes[k] != NULL; k++)
+			in = g_str_has_prefix(events[i].name, prefixes[k]);
+		if (in)
+			g_string_append_printf(value, "%s\n", events[i].name);
+	}
+	return g_string_free(g_steal_pointer(&value), FALSE);
+}
+
+/* Saves destination 1's form @form with the boxes of @toggle changed. */
+static void
+save_events(Fixture *fx, const gchar *form, const gchar *const *toggle)
+{
+	g_autofree gchar *place = place_in(form);
+	g_autofree gchar *events = events_form(form, toggle);
+	g_autofree gchar *fields = g_strdup_printf("%s&%s", place, events);
+
+	g_assert_cmpuint(post(fx, "/admin/notices/1", fields, NULL), ==, 303);
+}
+
+static void
+assert_events(Fixture *fx, const gchar *expected)
+{
+	g_autofree gchar *events = value_of(fx, 1, "events", NULL);
+
+	g_assert_cmpstr(events, ==, expected);
+}
+
+/* Spec: The groups and their order; an event of no group.  No database. */
+static void
+test_event_groups(void)
+{
+	static const AxisPluginEventInfo made_up[] = {
+		{ "attention.raised", "Something needs your attention", "" },
+		{ "client.failing", "A download client stopped working", "" },
+		{ "podcast.fetched", "An episode of a podcast was fetched", "" },
+		{ "download.failed", "A download failed", "" },
+		{ "job.failed", "A job failed", "" },
+		{ "grabbed", "Not of grab.", "" },
+		{ "attention.ended", "Something no longer needs your attention", "" },
+		{ "grab.sent", "A release was sent to a download client", "" },
+		{ "system.started", "Axis started", "" }
+	};
+	static const struct
+	{
+		const gchar *key;
+		const gchar *title;
+		const gchar *events;
+	} expected[] = {
+		{ "attention", "Needs attention", "attention.raised attention.ended" },
+		{ "downloads", "Downloads", "grab.sent download.failed client.failing" },
+		{ "axis", "Axis itself", "system.started job.failed" },
+		{ "other", "Other", "podcast.fetched grabbed" }
+	};
+	g_autoptr(GPtrArray) list = g_ptr_array_new();
+	g_autoptr(GPtrArray) groups = NULL;
+	g_autoptr(GPtrArray) all = g_ptr_array_new();
+	g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
+	const AxisPluginEventInfo *events;
+	guint n;
+	guint g;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(made_up); i++)
+		g_ptr_array_add(list, (gpointer)&made_up[i]);
+	groups = axis_web_notify_event_groups(list);
+	/* The groups that have events, in their order, and Other last with what
+	 * is in none ("grabbed" is not of "grab."); in a group, by the order of
+	 * its prefixes, then as listed. */
+	g_assert_cmpuint(groups->len, ==, G_N_ELEMENTS(expected));
+	for (g = 0; g < groups->len; g++) {
+		const AxisWebNotifyGroup *group = g_ptr_array_index(groups, g);
+		g_autoptr(GString) names = g_string_new(NULL);
+
+		for (i = 0; i < group->events->len; i++) {
+			const AxisPluginEventInfo *info = g_ptr_array_index(group->events, i);
+
+			g_string_append_printf(names, "%s%s", i > 0 ? " " : "", info->name);
+		}
+		g_assert_cmpstr(group->key, ==, expected[g].key);
+		g_assert_cmpstr(group->title, ==, expected[g].title);
+		g_assert_cmpstr(names->str, ==, expected[g].events);
+	}
+	g_clear_pointer(&groups, g_ptr_array_unref);
+	/* Axis's own events: each in one named group, none left to Other (a new
+	 * kind of event is offered under Other until it is given a group). */
+	events = axis_plugin_catalogue_events(&n);
+	for (i = 0; i < n; i++)
+		g_ptr_array_add(all, (gpointer)&events[i]);
+	groups = axis_web_notify_event_groups(all);
+	g_assert_cmpuint(groups->len, ==, g_strv_length((gchar **)group_titles));
+	for (g = 0; g < groups->len; g++) {
+		const AxisWebNotifyGroup *group = g_ptr_array_index(groups, g);
+
+		g_assert_cmpstr(group->title, ==, group_titles[g]);
+		for (i = 0; i < group->events->len; i++) {
+			const AxisPluginEventInfo *info = g_ptr_array_index(group->events, i);
+
+			g_assert_false(g_hash_table_contains(seen, info->name));
+			g_hash_table_add(seen, (gpointer)info->name);
+		}
+	}
+	g_assert_cmpuint(g_hash_table_size(seen), ==, n);
+}
+
+/* Spec: The groups on a destination's form; how many of each are chosen; the
+ * box for a whole group. */
+static void
+test_event_groups_form(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *added = NULL;
+	g_autofree gchar *tag = NULL;
+	const gchar *last = NULL;
+	const gchar *downloads;
+	const gchar *imports;
+	guint i;
+
+	webhook_on(fx);
+	destination(fx, 1, "Desk", "https://ntfy.example.com/desk", "attention.raised\nattention.ended\ndownload.failed\n"
+		"grab.sent\n");
+	form = get(fx, fx->admin, "/admin/notices/1", 200);
+	axis_test_web_assert_tables(form);
+	/* Each group a fieldset of its own, in their order, and no Other. */
+	for (i = 0; group_titles[i] != NULL; i++) {
+		g_autofree gchar *legend = g_strdup_printf("<legend>%s <span class=\"event-count\">", group_titles[i]);
+		const gchar *at = strstr(form, legend);
+
+		if (at == NULL)
+			g_error("no group %s in: %.3000s", group_titles[i], form);
+		g_assert_true(last == NULL || at > last);
+		last = at;
+	}
+	assert_lacks(form, "<legend>Other ");
+	g_assert_cmpuint(count_of(form, "<fieldset class=\"event-group\">"), ==, 10);
+	/* How many of each group's events are chosen. */
+	assert_has(form, "<legend>Needs attention <span class=\"event-count\">2 of 2 chosen</span></legend>");
+	assert_has(form, "<legend>Downloads <span class=\"event-count\">2 of 13 chosen</span></legend>");
+	assert_has(form, "<legend>Imports <span class=\"event-count\">0 of 7 chosen</span></legend>");
+	assert_has(form, "<legend>Axis itself <span class=\"event-count\">0 of 6 chosen</span></legend>");
+	/* An event in its group, with its own box and label as before. */
+	downloads = strstr(form, "<legend>Downloads ");
+	imports = strstr(form, "<legend>Imports ");
+	for (i = 0; i < 3; i++) {
+		static const gchar *const names[] = { "events:grab.sent", "events:download.failed", "events:client.failing" };
+		g_autofree gchar *field = g_strdup_printf("name=\"%s\"", names[i]);
+		const gchar *at = strstr(form, field);
+
+		g_assert_true(at > downloads && at < imports);
+	}
+	assert_has(form, "A download failed (download.failed)</label>");
+	tag = tag_with(form, "name", "events:download.failed");
+	assert_has(tag, "checked");
+	g_free(tag);
+	tag = tag_with(form, "name", "events:download.finished");
+	assert_lacks(tag, "checked");
+	g_free(tag);
+	/* The box of a whole group: labelled with the group's name, described by
+	 * what it does, and ticked when every event of the group is chosen. */
+	assert_has(form, "<label for=\"notice-group-downloads\">Every event in Downloads</label>");
+	assert_has(form, "<label for=\"notice-group-attention\">Every event in Needs attention</label>");
+	assert_has(form, "id=\"notice-event-groups-help\"");
+	assert_has(form, "first box to choose all of its events, or clear it to choose none of them.");
+	tag = tag_with(form, "name", "group:attention");
+	assert_has(tag, "type=\"checkbox\"");
+	assert_has(tag, "checked");
+	assert_has(tag, "aria-describedby=\"notice-event-groups-help\"");
+	g_free(tag);
+	tag = tag_with(form, "name", "group:downloads");
+	assert_lacks(tag, "checked");
+	g_free(tag);
+	tag = tag_with(form, "name", "group-was:attention");
+	assert_has(tag, "value=\"yes\"");
+	g_free(tag);
+	tag = tag_with(form, "name", "group-was:downloads");
+	assert_has(tag, "value=\"no\"");
+	/* What saving does to a changed group's box, there for the style sheet,
+	 * hidden without it. */
+	assert_has(form, "<p class=\"event-group-note event-group-note-all\" hidden=\"hidden\">When you save, all 13 are "
+		"chosen.</p>");
+	assert_has(form, "When you save, none of them is chosen.");
+	/* A new destination's form: the five offered, counted. */
+	added = get(fx, fx->admin, "/admin/notices/new", 200);
+	assert_has(added, "<legend>Needs attention <span class=\"event-count\">2 of 2 chosen</span></legend>");
+	assert_has(added, "<legend>Downloads <span class=\"event-count\">1 of 13 chosen</span></legend>");
+	assert_has(added, "<legend>Imports <span class=\"event-count\">2 of 7 chosen</span></legend>");
+}
+
+/* Spec: A whole group ticked or cleared; its box left as it was drawn. */
+static void
+test_event_groups_whole(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const downloads[] = { "grab.", "download.", "client.", NULL };
+	static const gchar *const others[] = { "attention.raised", "import.finished", NULL };
+	static const gchar *const tick_downloads[] = { "group:downloads", NULL };
+	static const gchar *const clear_one[] = { "events:grab.sent", NULL };
+	static const gchar *const tick_and_clear[] = { "group:downloads", "events:download.failed", NULL };
+	g_autofree gchar *all = events_of(downloads, others);
+	g_autofree gchar *some = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *tag = NULL;
+	g_autofree gchar *imports = NULL;
+
+	webhook_on(fx);
+	destination(fx, 1, "Desk", "https://ntfy.example.com/desk", "attention.raised\nimport.finished\n");
+	/* Downloads ticked as a whole: its 13 events, and the others as they
+	 * were. */
+	form = get(fx, fx->admin, "/admin/notices/1", 200);
+	save_events(fx, form, tick_downloads);
+	assert_events(fx, all);
+	g_free(form);
+	form = get(fx, fx->admin, "/admin/notices/1", 200);
+	assert_has(form, "<legend>Downloads <span class=\"event-count\">13 of 13 chosen</span></legend>");
+	tag = tag_with(form, "name", "group:downloads");
+	assert_has(tag, "checked");
+	g_free(tag);
+	tag = tag_with(form, "name", "group-was:downloads");
+	assert_has(tag, "value=\"yes\"");
+	/* Cleared as a whole: none of them, and the others kept. */
+	save_events(fx, form, tick_downloads);
+	assert_events(fx, "attention.raised\nimport.finished\n");
+	/* Its box left as drawn: each event's own box counts, so one event of a
+	 * whole group can be cleared. */
+	g_free(form);
+	form = get(fx, fx->admin, "/admin/notices/1", 200);
+	save_events(fx, form, tick_downloads);
+	g_free(form);
+	form = get(fx, fx->admin, "/admin/notices/1", 200);
+	save_events(fx, form, clear_one);
+	{
+		static const gchar *const rest[] = { "attention.raised", "import.finished", "grab.decided", "grab.failed",
+			"grab.replaced", NULL };
+		static const gchar *const but_grab[] = { "download.", "client.", NULL };
+
+		some = events_of(but_grab, rest);
+	}
+	assert_events(fx, some);
+	g_free(form);
+	form = get(fx, fx->admin, "/admin/notices/1", 200);
+	assert_has(form, "<legend>Downloads <span class=\"event-count\">12 of 13 chosen</span></legend>");
+	g_free(tag);
+	tag = tag_with(form, "name", "group:downloads");
+	assert_lacks(tag, "checked");
+	/* A group's box that was changed wins over its events' own: ticked while
+	 * one of its events was cleared, all 13. */
+	save_events(fx, form, tick_and_clear);
+	assert_events(fx, all);
+	/* A whole group on a new destination's form. */
+	g_assert_cmpuint(post(fx, "/admin/notices/new", "name=Phone&kind=ntfy&url=https%3A%2F%2Fntfy.example.com%2Fphone&"
+		"events%3Ashown=yes&events%3Aattention.raised=yes&group%3Aimports=yes&group-was%3Aimports=no", NULL), ==, 303);
+	imports = value_of(fx, 2, "events", NULL);
+	{
+		static const gchar *const import[] = { "import.", NULL };
+		static const gchar *const raised[] = { "attention.raised", NULL };
+		g_autofree gchar *expected = events_of(import, raised);
+
+		g_assert_cmpstr(imports, ==, expected);
+	}
+	/* A form without its events changes none, whatever the groups say. */
+	g_assert_cmpuint(post(fx, "/admin/notices/1", "place=&name=Desk&group%3Aimports=yes&group-was%3Aimports=no", NULL),
+		==, 303);
+	assert_events(fx, all);
+}
+
+/* Spec: The events one by one, as before the groups. */
+static void
+test_event_groups_same_value(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *form = NULL;
+
+	webhook_on(fx);
+	destination(fx, 1, "Desk", "https://ntfy.example.com/desk", "attention.raised\ndownload.failed\n");
+	/* The fields of the form before the groups, and nothing else: the same
+	 * value as then, in the catalogue's order. */
+	g_assert_cmpuint(post(fx, "/admin/notices/1", "place=&events%3Ashown=yes&events%3Aimport.finished=yes&"
+		"events%3Aattention.raised=yes&events%3Adisk.offline=yes", NULL), ==, 303);
+	assert_events(fx, "attention.raised\ndisk.offline\nimport.finished\n");
+	/* The form saved as it is drawn keeps what is stored. */
+	form = get(fx, fx->admin, "/admin/notices/1", 200);
+	save_events(fx, form, NULL);
+	assert_events(fx, "attention.raised\ndisk.offline\nimport.finished\n");
+	/* None at all. */
+	g_assert_cmpuint(post(fx, "/admin/notices/1", "place=&events%3Ashown=yes", NULL), ==, 303);
+	assert_events(fx, "");
+}
+
 /* ── A form drawn for another destination ───────────────────────── */
 
 /* Phone, added on the page, in place 2, with a token. */
@@ -2079,5 +2427,9 @@ main(int argc, char **argv)
 	ADD("checks-agree", NULL, test_checks_agree);
 	ADD("not-there", NULL, test_not_there);
 	ADD("stored-answers", NULL, test_stored_answers);
+	g_test_add_func("/web-notify/event-groups", test_event_groups);
+	ADD("event-groups/form", NULL, test_event_groups_form);
+	ADD("event-groups/whole", NULL, test_event_groups_whole);
+	ADD("event-groups/same-value", NULL, test_event_groups_same_value);
 	return g_test_run();
 }
