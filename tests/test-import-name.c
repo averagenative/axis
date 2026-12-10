@@ -841,6 +841,109 @@ test_decide_blocks(void)
 	case_clear(&c);
 }
 
+/*
+ * A scene's own file name that begins with the grabbed release's group and
+ * a hyphen: read once more without it (issue 40).  Only that group, never
+ * another first word, and only when what is left reads as the film.
+ */
+static void
+test_decide_group_prefix(void)
+{
+	Case c;
+	AxisImportFound *film;
+
+	/* The release's group in front of the title: imported. */
+	case_init(&c, "Example Movie", 2010, 100, "Example.Movie.2010.1080p.WEB.H264-GRP");
+	film = add(&c, AXIS_IMPORT_FOUND_FILE, "", "grp-example.movie.2010.en-1080p.mkv", 4 * GIB, 101);
+	decide(&c, 0);
+	g_assert_false(c.verdict.blocked);
+	g_assert_true(c.verdict.film == film);
+	g_assert_true(film->accepted);
+	g_assert_false(has_reason(film, "wrong_name"));
+	/* The reading taken is the one without the group; the rest is as read. */
+	g_assert_cmpstr(c.verdict.file_release->title, ==, "example movie");
+	g_assert_cmpint(c.verdict.file_release->year, ==, 2010);
+	g_assert_cmpint(c.verdict.file_release->resolution, ==, AXIS_RELEASE_RESOLUTION_1080P);
+	case_clear(&c);
+
+	/* Compared without case, either way. */
+	case_init(&c, "Example Movie", 2010, 100, "Example.Movie.2010.1080p.WEB.H264-GRP");
+	film = add(&c, AXIS_IMPORT_FOUND_FILE, "", "Grp-Example.Movie.2010.en-1080p.mkv", 4 * GIB, 101);
+	decide(&c, 0);
+	g_assert_false(c.verdict.blocked);
+	g_assert_true(film->accepted);
+	case_clear(&c);
+	case_init(&c, "Example Movie", 2010, 100, "Example.Movie.2010.1080p.WEB.H264-grp");
+	film = add(&c, AXIS_IMPORT_FOUND_FILE, "", "GRP-EXAMPLE.MOVIE.2010.EN-1080P.mkv", 4 * GIB, 101);
+	decide(&c, 0);
+	g_assert_false(c.verdict.blocked);
+	g_assert_true(film->accepted);
+	case_clear(&c);
+
+	/* Another group than the grabbed release's: blocked as before. */
+	case_init(&c, "Example Movie", 2010, 100, "Example.Movie.2010.1080p.WEB.H264-GRP");
+	film = add(&c, AXIS_IMPORT_FOUND_FILE, "", "oth-example.movie.2010.en-1080p.mkv", 4 * GIB, 101);
+	decide(&c, 0);
+	g_assert_true(c.verdict.blocked);
+	g_assert_true(blocked_by(&c.verdict, "wrong_name"));
+	g_assert_true(has_reason(film, "wrong_name"));
+	assert_contains(((AxisImportReason *)g_ptr_array_index(c.verdict.blockers, 0))->text, "oth-example movie");
+	case_clear(&c);
+
+	/* A group that is only the start of the first word is not it. */
+	case_init(&c, "Example Movie", 2010, 100, "Example.Movie.2010.1080p.WEB.H264-GR");
+	add(&c, AXIS_IMPORT_FOUND_FILE, "", "grp-example.movie.2010.en-1080p.mkv", 4 * GIB, 101);
+	decide(&c, 0);
+	g_assert_true(blocked_by(&c.verdict, "wrong_name"));
+	case_clear(&c);
+
+	/* No group known: no grab at all, or a grabbed name with no group. */
+	case_init(&c, "Example Movie", 2010, 100, NULL);
+	add(&c, AXIS_IMPORT_FOUND_FILE, "", "grp-example.movie.2010.en-1080p.mkv", 4 * GIB, 101);
+	decide(&c, 0);
+	g_assert_true(blocked_by(&c.verdict, "wrong_name"));
+	case_clear(&c);
+	case_init(&c, "Example Movie", 2010, 100, "Example.Movie.2010.1080p.WEB.H264");
+	g_assert_null(c.grab->group);
+	add(&c, AXIS_IMPORT_FOUND_FILE, "", "grp-example.movie.2010.en-1080p.mkv", 4 * GIB, 101);
+	decide(&c, 0);
+	g_assert_true(blocked_by(&c.verdict, "wrong_name"));
+	case_clear(&c);
+
+	/* What is left must still be the film: the group taken off another
+	 * film's name leaves another film. */
+	case_init(&c, "Example Movie", 2010, 100, "Example.Movie.2010.1080p.WEB.H264-GRP");
+	add(&c, AXIS_IMPORT_FOUND_FILE, "", "grp-other.picture.2010.en-1080p.mkv", 4 * GIB, 101);
+	decide(&c, 0);
+	g_assert_true(blocked_by(&c.verdict, "wrong_name"));
+	case_clear(&c);
+
+	/* A title with a hyphen of its own is not cut: its first word is not
+	 * the group, so the name reads as another film, as before. */
+	case_init(&c, "Man", 2010, 100, "Man.2010.1080p.WEB.H264-GRP");
+	film = add(&c, AXIS_IMPORT_FOUND_FILE, "", "Newt-Man.2010.1080p.WEB.H264-GRP.mkv", 4 * GIB, 101);
+	decide(&c, 0);
+	g_assert_true(blocked_by(&c.verdict, "wrong_name"));
+	assert_contains(((AxisImportReason *)g_ptr_array_index(c.verdict.blockers, 0))->text, "Newt-Man");
+	case_clear(&c);
+	/* And a film whose title has one is imported whole, as before. */
+	case_init(&c, "Newt-Man", 2010, 100, "Newt-Man.2010.1080p.WEB.H264-GRP");
+	film = add(&c, AXIS_IMPORT_FOUND_FILE, "", "Newt-Man.2010.1080p.WEB.H264-GRP.mkv", 4 * GIB, 101);
+	decide(&c, 0);
+	g_assert_false(c.verdict.blocked);
+	g_assert_true(film->accepted);
+	g_assert_cmpstr(c.verdict.file_release->title, ==, "Newt-Man");
+	case_clear(&c);
+
+	/* Every other check stands: a runtime far off still blocks. */
+	case_init(&c, "Example Movie", 2010, 100, "Example.Movie.2010.1080p.WEB.H264-GRP");
+	film = add(&c, AXIS_IMPORT_FOUND_FILE, "", "grp-example.movie.2010.en-1080p.mkv", 4 * GIB, 40);
+	decide(&c, 0);
+	g_assert_true(blocked_by(&c.verdict, "runtime"));
+	g_assert_false(blocked_by(&c.verdict, "wrong_name"));
+	case_clear(&c);
+}
+
 static void
 test_decide_extras(void)
 {
@@ -1526,6 +1629,7 @@ main(int argc, char **argv)
 	g_test_add_func("/import/name/subtitles", test_subtitles);
 	g_test_add_func("/import/decide/film-and-sample", test_decide_film_and_sample);
 	g_test_add_func("/import/decide/blocks", test_decide_blocks);
+	g_test_add_func("/import/decide/group-prefix", test_decide_group_prefix);
 	g_test_add_func("/import/decide/extras", test_decide_extras);
 	g_test_add_func("/import/decide/quality", test_decide_quality);
 	g_test_add_func("/import/name/episodes", test_episode_names);

@@ -9,8 +9,10 @@
  *
  * Whose download it is was settled by the grab.  The checks here only
  * confirm it or block the import with a named reason: a name that reads as
- * another title, a runtime far from the title's, a quality the profile does
- * not allow, a file no better than the one in the library.  Those a person
+ * another title (read once more without the grabbed release's group in
+ * front, "grp-example.movie.2010", before it is held to: without_group()),
+ * a runtime far from the title's, a quality the profile does not allow, a
+ * file no better than the one in the library.  Those a person
  * can override ("import anyway"); what cannot be decided by overriding (no
  * film, several films, a film in parts, an archive) needs the file chosen.
  */
@@ -1002,6 +1004,56 @@ take_subtitles(
 	}
 }
 
+/*
+ * A scene's own file name often begins with its group and a hyphen
+ * ("grp-example.movie.2010.en-1080p" in the release
+ * "Example.Movie.2010.1080p.WEB.H264-GRP"), which the parser reads as part
+ * of the title ("grp-example movie").  @stem without that group: only when
+ * it begins with the group of @grab, the release that was grabbed for the
+ * import, compared without case, and a hyphen.  Never any other first word,
+ * so that a title with a hyphen of its own ("Newt-Man.2010") is left whole.
+ * The caller still asks whether what is left reads as the title.
+ *
+ * Returns: (transfer full) (nullable): what follows the hyphen; %NULL with
+ * no grab, a grab whose name has no group, or a name that does not begin
+ * with it
+ */
+static gchar *
+without_group(
+	const AxisRelease *grab,
+	const gchar       *stem
+){
+	gsize n;
+
+	if (grab == NULL || grab->group == NULL || stem == NULL)
+		return NULL;
+	n = strlen(grab->group);
+	if (n == 0 || strlen(stem) <= n + 1 || stem[n] != '-' || g_ascii_strncasecmp(stem, grab->group, n) != 0)
+		return NULL;
+	return g_strdup(stem + n + 1);
+}
+
+/* Whether @parsed, a film file's name read, is the title's: the grab's own
+ * name's title, or the owner's name_matches().  *@reason when it is not. */
+static gboolean
+film_name_is_title(
+	const AxisImportExpect  *expect,
+	const AxisRelease       *parsed,
+	gchar                  **reason
+){
+	/* The name the grab was matched by is this title's. */
+	if (expect->grab != NULL && expect->grab->title != NULL) {
+		g_autofree gchar *a = axis_release_title_key(parsed->title);
+		g_autofree gchar *b = axis_release_title_key(expect->grab->title);
+
+		if (a != NULL && b != NULL && a[0] != '\0' && strcmp(a, b) == 0 &&
+		    (expect->grab->year == 0 || ABS(expect->grab->year - parsed->year) <= 1))
+			return TRUE;
+	}
+	return expect->owner->name_matches == NULL ||
+		expect->owner->name_matches(expect->owner_data, expect->target, parsed, reason);
+}
+
 /* Whether the film file's own name reads as another title. */
 static void
 check_name(
@@ -1011,6 +1063,7 @@ check_name(
 ){
 	g_autofree gchar *stem = stem_of(film->name);
 	g_autofree gchar *reason = NULL;
+	g_autofree gchar *rest = NULL;
 	AxisRelease *parsed = axis_release_parse(stem);
 
 	verdict->file_release = parsed;
@@ -1020,22 +1073,27 @@ check_name(
 	/* Nothing to compare: no title and year read, or an obfuscated name. */
 	if (parsed->title == NULL || parsed->year == 0 || (parsed->stop & AXIS_RELEASE_STOP_OBFUSCATED) != 0)
 		return;
-	/* The name the grab was matched by is this title's. */
-	if (expect->grab != NULL && expect->grab->title != NULL) {
-		g_autofree gchar *a = axis_release_title_key(parsed->title);
-		g_autofree gchar *b = axis_release_title_key(expect->grab->title);
-
-		if (a != NULL && b != NULL && a[0] != '\0' && strcmp(a, b) == 0 &&
-		    (expect->grab->year == 0 || ABS(expect->grab->year - parsed->year) <= 1))
-			return;
-	}
 	/* A grab by force is bound to the title the person named: the name is
 	 * not judged again (it is why the release was forced). */
 	if (expect->target->grab_bound)
 		return;
-	if (expect->owner->name_matches == NULL ||
-	    expect->owner->name_matches(expect->owner_data, expect->target, parsed, &reason))
+	if (film_name_is_title(expect, parsed, &reason))
 		return;
+	/* Read once more without the grabbed release's group in front: what is
+	 * left must read as the title, with a year, by the same checks. */
+	rest = without_group(expect->grab, stem);
+	if (rest != NULL) {
+		AxisRelease *again = axis_release_parse(rest);
+		g_autofree gchar *ignored = NULL;
+
+		if (again->title != NULL && again->year != 0 && (again->stop & AXIS_RELEASE_STOP_OBFUSCATED) == 0 &&
+		    film_name_is_title(expect, again, &ignored)) {
+			axis_release_free(verdict->file_release);
+			verdict->file_release = again;
+			return;
+		}
+		axis_release_free(again);
+	}
 	{
 		g_autofree gchar *text = g_strdup_printf("Its name reads as another %s: %s.", expect->owner->noun != NULL ?
 			expect->owner->noun : "title", reason != NULL ? reason : "it does not match this one");
@@ -1522,6 +1580,54 @@ unit_quality(
 	return objected;
 }
 
+/*
+ * What the video file @f holds, by the owner's match() of *@parsed (its
+ * name @stem read).  When match() refuses it and the name begins with the
+ * grabbed release's group and a hyphen (without_group()), it is read once
+ * more without that group, and match() is asked again; only a reading that
+ * states a title counts, so that the title is judged again (a name with
+ * nothing left but an episode mark is not read so).  When that one is
+ * taken, *@parsed is that reading.  When neither is, *@reason is the
+ * first's.  %TRUE with *@unit when the file is to be imported.
+ */
+static gboolean
+match_file(
+	const AxisImportExpect  *expect,
+	const AxisImportFound   *f,
+	const gchar             *stem,
+	AxisRelease            **parsed,
+	AxisImportUnit         **unit,
+	gchar                  **reason
+){
+	g_autofree gchar *rest = NULL;
+	g_autofree gchar *rest_name = NULL;
+	g_autofree gchar *why = NULL;
+	AxisImportUnit *again = NULL;
+	AxisRelease *reread;
+
+	if (expect->owner->match(expect->owner_data, expect->target, *parsed, f->name, unit, reason) && *unit != NULL)
+		return TRUE;
+	rest = without_group(expect->grab, stem);
+	if (rest == NULL)
+		return FALSE;
+	reread = axis_release_parse(rest);
+	/* (The file's own name without the group, its extension kept: an anime
+	 * series' match() reads it for a number after the series' name.) */
+	rest_name = g_strconcat(rest, f->name + strlen(stem), NULL);
+	if (reread->title == NULL ||
+	    !expect->owner->match(expect->owner_data, expect->target, reread, rest_name, &again, &why) || again == NULL) {
+		axis_import_unit_free(again);
+		axis_release_free(reread);
+		return FALSE;
+	}
+	axis_import_unit_free(*unit);
+	*unit = again;
+	g_clear_pointer(reason, g_free);
+	axis_release_free(*parsed);
+	*parsed = reread;
+	return TRUE;
+}
+
 /* One video file: what it holds, its checks and its quality; %NULL (the
  * reasons on the file) when it is left in the download. */
 static AxisImportPlan *
@@ -1575,8 +1681,7 @@ plan_file(
 		with.target = &bound;
 		with.overrides = hand_overrides;
 		expect = &with;
-	} else if (!expect->owner->match(expect->owner_data, expect->target, parsed, f->name, &unit, &reason) ||
-	           unit == NULL) {
+	} else if (!match_file(expect, f, stem, &parsed, &unit, &reason)) {
 		/* What it holds is read from its own name only, and only as episodes
 		 * of the series the import is for. */
 		axis_import_found_reason(f, "unmatched", FALSE, "Not imported: %s.", reason != NULL ? reason :

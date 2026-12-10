@@ -4072,6 +4072,68 @@ test_reasons(Fixture *fx, gconstpointer data)
 	}
 }
 
+/*
+ * A scene's own file name, the grabbed release's group and a hyphen in front
+ * of the title (issue 40): read once more without that group, by the movies
+ * module's own match, year and all.  Another group in front, or a year that
+ * is not the film's, still blocks.
+ */
+static void
+test_group_prefixed_name(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *before = tree(fx->films);
+	g_autofree gchar *after = NULL;
+	gint64 hearth = add_film(fx, "107");
+	gint64 id;
+
+	/* Another group than the grabbed release's. */
+	{
+		const gchar *r = "Hearth.1995.Other.1080p.WEB.H264-GRP";
+		g_autofree gchar *a = in_download(fx, r, "oth-hearth.1995.en-1080p.mkv");
+		g_autofree gchar *text = NULL;
+
+		write_media(a, FILM_LINE, 64 * 1024, 1);
+		id = odd_download(fx, hearth, r, "g-other");
+		g_assert_cmpstr(run(fx, id, NULL), ==, "blocked");
+		assert_state(fx, id, "blocked/wrong_name");
+		text = q(fx, "SELECT reason_text FROM import WHERE id = %" G_GINT64_FORMAT, id);
+		assert_contains(text, "\"oth-hearth\" (1995), not Hearth (1995)");
+		exec(fx, "UPDATE import SET state = 'dismissed', finished_at = now() WHERE id = %" G_GINT64_FORMAT, id);
+		exec(fx, "UPDATE movie_grab SET closed_at = now(), close_reason = 'dismissed' WHERE movie_id = %"
+			G_GINT64_FORMAT " AND closed_at IS NULL", hearth);
+	}
+	/* The grabbed release's group, but another year than the film's. */
+	{
+		const gchar *r = "Hearth.1995.Year.1080p.WEB.H264-GRP";
+		g_autofree gchar *a = in_download(fx, r, "grp-hearth.1980.en-1080p.mkv");
+
+		write_media(a, FILM_LINE, 64 * 1024, 2);
+		id = odd_download(fx, hearth, r, "g-year");
+		g_assert_cmpstr(run(fx, id, NULL), ==, "blocked");
+		assert_state(fx, id, "blocked/wrong_name");
+		exec(fx, "UPDATE import SET state = 'dismissed', finished_at = now() WHERE id = %" G_GINT64_FORMAT, id);
+		exec(fx, "UPDATE movie_grab SET closed_at = now(), close_reason = 'dismissed' WHERE movie_id = %"
+			G_GINT64_FORMAT " AND closed_at IS NULL", hearth);
+	}
+	/* Nothing of these was written. */
+	after = tree(fx->films);
+	g_assert_cmpstr(after, ==, before);
+	/* The grabbed release's group, in another case: imported by itself. */
+	{
+		const gchar *r = "Hearth.1995.1080p.WEB.H264-GRP";
+		g_autofree gchar *a = in_download(fx, r, "Grp-hearth.1995.en-1080p.mkv");
+
+		write_media(a, FILM_LINE, 64 * 1024, 3);
+		id = odd_download(fx, hearth, r, "g-same");
+		g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+		assert_qf(fx, "0", "SELECT count(*) FROM import_file WHERE import_id = %" G_GINT64_FORMAT
+			" AND reasons @> '[{\"c\":\"wrong_name\"}]'", id);
+		assert_qf(fx, "Hearth (1995) {tmdb-6001}/Hearth (1995) {tmdb-6001} [WEB-DL 1080p][DTS-HD MA 5.1][x264]-GRP.mkv",
+			"SELECT string_agg(lf.rel_path, '|') FROM movie_file mf JOIN library_file lf"
+			" ON lf.id = mf.file_id WHERE mf.movie_id = %" G_GINT64_FORMAT, hearth);
+	}
+}
+
 /* add-manual-search: the import of a release a person set the profile
  * aside for (set_aside: Grab this one, Grab it anyway) has the profile set
  * aside (a quality it does not allow is imported); a grab marked only
@@ -8456,6 +8518,7 @@ main(int argc, char **argv)
 	ADD("/import/leftover", test_leftover);
 	ADD("/import/partial", test_partial);
 	ADD("/import/reasons", test_reasons);
+	ADD("/import/group-prefixed-name", test_group_prefixed_name);
 	ADD("/import/hand-grab", test_hand_grab);
 	ADD("/import/forced-movie", test_forced_movie);
 	ADD("/import/assign-movie", test_assign_movie);

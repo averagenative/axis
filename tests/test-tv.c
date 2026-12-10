@@ -4258,6 +4258,38 @@ test_import_extra(Fixture *fx, gconstpointer data)
 	assert_qf(fx, "1", "SELECT count(*) FROM series_event WHERE kind = 'imported'");
 }
 
+/* A scene's own file names, the grabbed release's group and a hyphen in
+ * front of the series' name (issue 40): read once more without that group,
+ * compared without case.  A file with another group in front is left, as
+ * before, although its episode is wanted. */
+static void
+test_import_group_prefixed(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const files[] = {
+		"ntb-harbour.lights.s01e01.1080p.mkv", "grp-harbour.lights.s01e02.1080p.mkv", NULL
+	};
+	const gchar *release = "Harbour.Lights.S01E01.1080p.WEB-DL.DDP5.1.H.264-NTb";
+	g_autofree gchar *dir = season_dir(fx, 1);
+	g_autofree gchar *placed = NULL;
+	g_autofree gchar *episodes = NULL;
+	g_autofree gchar *text = NULL;
+	gint64 series = add_series(fx);
+	gint64 import_id;
+
+	episodes = g_strdup_printf("{%" G_GINT64_FORMAT "}", episode_id(fx, series, 1, 1));
+	write_download(fx, release, files);
+	import_id = request_import(fx, add_download(fx, series, release, "nzo_group", episodes));
+	assert_import(fx, import_id, "imported");
+	placed = videos_in(dir);
+	g_assert_cmpstr(placed, ==, "Harbour Lights (2024) - S01E01 - Arrival [WEB-DL 1080p][EAC3 5.1][x264]-NTb.mkv");
+	assert_ep(fx, series, 1, 1, AXIS_TV_UPGRADE_WANTED, NULL);
+	assert_ep(fx, series, 1, 2, AXIS_TV_WANTED, NULL);
+	text = q(fx, "SELECT reasons->0->>'c' || ': ' || (reasons->0->>'t') FROM import_file WHERE import_id = %"
+		G_GINT64_FORMAT " AND path LIKE '%%grp-harbour%%'", import_id);
+	assert_contains(text, "unmatched: ");
+	assert_contains(text, "\"grp-harbour lights\"");
+}
+
 /* A download that holds nothing wanted is blocked, for a person; another
  * download of the series is imported meanwhile. */
 static void
@@ -11087,6 +11119,7 @@ main(int argc, char **argv)
 	ADD("/tv/wait/repaced", test_wait_repaced);
 	ADD("/tv/failure", test_failure);
 	ADD("/tv/import/extra", test_import_extra);
+	ADD("/tv/import/group-prefixed", test_import_group_prefixed);
 	ADD("/tv/import/blocked", test_import_blocked);
 	ADD("/tv/import/upgrade", test_import_upgrade);
 	ADD("/tv/import/upgrade-refused-late", test_import_upgrade_refused_late);

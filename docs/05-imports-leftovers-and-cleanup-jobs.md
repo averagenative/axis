@@ -111,6 +111,11 @@ movie, or the series changed its numbering after the release was grabbed.
 The import is then blocked, and nothing is guessed. You can say what the
 files are yourself. You need to be an administrator.
 
+When a file's name begins with the group of the release that Axis grabbed
+and a hyphen, such as `grp-example.movie.2010.mkv` in the release
+`Example.Movie.2010.1080p.WEB.H264-GRP`, Axis reads the name without that
+group and does not take the file for another title.
+
 1. Open **Activity**, then **Imports**, and open the blocked import (or one
    that ended partly imported). A series' import that ended imported but
    left video files where they were offers it too (see below).
