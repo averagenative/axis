@@ -144,7 +144,7 @@ in the deployment guide says what it covered and what it left. Put the portal be
 its token secret.
 
 The portal needs an image that contains `axis-portal`: a release after
-0.1.0-rc3, or an image that you build and push to your own registry.
+0.1.0-rc4, or an image that you build and push to your own registry.
 
 | File | What it is |
 | --- | --- |

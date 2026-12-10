@@ -19,7 +19,7 @@ After=axis.service
 [Container]
 ContainerName=axis-portal
 # EDIT: the same image as in axis.container.
-Image=ghcr.io/averagenative/axis:0.1.0-rc3
+Image=ghcr.io/averagenative/axis:0.1.0-rc4
 Entrypoint=/usr/bin/axis-portal
 # The network it shares with the daemon, and no other, at a fixed address:
 # the one the daemon is told is the portal's (AXIS_PORTAL_PEERS in
