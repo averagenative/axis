@@ -123,6 +123,8 @@ each change of state, checked every ten seconds, never one per request.
 | **State now** is **Down**, or **No address** | Bring the VPN up. Axis uses it from the next connection. |
 | **System allows binding** is **Refused** | The kernel is older than 5.7 and Axis has no `CAP_NET_RAW`. Use a newer kernel, or run Axis in the VPN container's network instead. |
 | Searches fail with "the outbound interface tun0 is down" | The VPN is down. Nothing was sent another way. |
+| Searches fail with "Error resolving" and a name, while the VPN is down | Axis runs in the VPN container's network, whose name lookups go through the tunnel. Bring the VPN up. Nothing was sent another way. |
+| With the scope `all`, a download client, a media server or Prowlarr on a local network does not answer in time | Its connection is tied to the VPN's interface, and the VPN does not route to your local network. Use the scope `internet`, or give Axis an address for it that the VPN reaches. Only `127.0.0.1` and `::1` are never tied. |
 | IPv6 connections fail | The VPN has no IPv6 route. Axis does not send them another way. |
 | A Prowlarr beside Axis is reached directly | With the scope `internet`, an indexer at a local address is not tied. Prowlarr makes its own connections to the indexers: put Prowlarr behind the VPN, or set the scope to `all`. |
 | "YouTube is switched on, but Axis does not run yt-dlp: Axis's connections are bound to a network interface (outbound.bind)" | Set **Proxy for YouTube**, or switch on **All of Axis's network goes through the VPN** in **Settings**, under **YouTube**. |
@@ -145,8 +147,28 @@ each change of state, checked every ten seconds, never one per request.
     its connections, and went on within ten seconds of the interface coming
     up. With the interface down, the log said so within a second, and again
     when it was back.
-- Not run with a real VPN: a search by hand while the interface is down, the
-  notice on **Needs attention** after ten minutes down, the scope `all`, and
-  the YouTube message. Not run: Axis on the host, or in a pod with a VPN
-  sidecar.
+- Run a second time in December 2026 (issue 31), with gluetun (OpenVPN)
+  under Docker 29.10 on Linux 6.17, with Axis in the VPN container's
+  network and `AXIS_OUTBOUND_BIND=tun0`:
+  - With the scope `internet` and the interface up, a search asked a public
+    torrent site through the tunnel (the tunnel's packet counter rose) and a
+    Prowlarr on a container network directly.
+  - With the interface taken down by hand, the log said so within five
+    seconds. A test of an indexer given by its numeric address said "the
+    outbound interface tun0 is down; nothing was sent to the indexer". An
+    indexer given by name, and TMDb, failed at the name lookup instead,
+    because the VPN container's DNS goes through the tunnel. The tunnel's
+    packet counter did not move. The Prowlarr on the container network was
+    still reached, and a search by hand listed its releases and named the
+    indexers that did not answer.
+  - The notice on **Needs attention** came 10 minutes after the interface
+    went down, and went within ten seconds of the interface coming back.
+  - With the scope `all`, the public site was still reached through the
+    tunnel, and the Prowlarr and the download client on the container
+    network were not: their connections were tied to the tunnel and timed
+    out.
+  - With YouTube switched on, **Needs attention** had the yt-dlp message. It
+    went when **All of Axis's network goes through the VPN** was switched
+    on.
+- Not run: Axis on the host, or in a pod with a VPN sidecar.
 - The notice on **Needs attention** is covered by the test suite.
