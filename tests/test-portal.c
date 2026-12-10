@@ -2291,11 +2291,14 @@ test_post_without_token(Fixture *fx, gconstpointer data)
 		assert_status(&reply, 403);
 		axis_test_reply_clear(&reply);
 		g_assert_cmpuint(asked(fx, "login"), ==, logins);
-		/* A form the same cookie asked for again has the same token. */
+		/* A form the same cookie asked for again does not end the earlier
+		 * one: its token still holds.  (The two tokens are the same only
+		 * within one second, because a token has the second it was given
+		 * in; comparing them failed whenever the second turned between.) */
 		reply = get(fx, "/login", second_cookie);
 		g_clear_pointer(&first_token, g_free);
 		first_token = hidden_value(reply.body, "_csrf");
-		g_assert_cmpstr(first_token, ==, second_token);
+		g_assert_nonnull(first_token);
 		axis_test_reply_clear(&reply);
 		reply = post(fx, "/login", second_cookie, form);
 		assert_status(&reply, 303);
