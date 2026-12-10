@@ -1006,6 +1006,57 @@ test_object_stream_other(void)
 	g_test_trap_assert_passed();
 }
 
+/* Why the fault guard refused in this process (on aarch64 for now, with a C
+ * library that has no _dl_find_object(), or in a debug build told so by
+ * AXIS_DEBUG_GUARD_PROBLEM), or NULL.  Read from the guard itself, never from
+ * the processor or the variable, so that x86-64 runs every case. */
+static const gchar *refused;
+static gint refused_ran;
+
+static void body_refused(gpointer d) { g_atomic_int_inc(&refused_ran); }
+
+/* What Axis promises there: every call is refused, its body does not run, its
+ * data is freed once, nothing is kept, and no thread is lost. */
+static void
+test_refused(void)
+{
+	gpointer keep = GINT_TO_POINTER(1);
+	AxisFault fault;
+	gint before = g_atomic_int_get(&freed);
+	guint i;
+
+	g_assert_nonnull(axis_fault_guard_get_problem());
+	g_assert_false(axis_fault_guard_init());
+	for (i = 0; i < 3; i++) {
+		memset(&fault, 0xff, sizeof(fault));
+		g_assert_cmpint(axis_plugin_thread_call("example", body_refused, data_new(), data_free, code, code_length, 10000,
+			&keep, &fault), ==, AXIS_PLUGIN_CALL_REFUSED);
+		g_assert_null(keep);
+		g_assert_cmpint(fault.signo, ==, 0);
+		g_assert_cmpint(g_atomic_int_get(&freed), ==, before + (gint)i + 1);
+	}
+	g_assert_cmpint(g_atomic_int_get(&refused_ran), ==, 0);
+	g_assert_cmpuint(axis_plugin_thread_get_lost(NULL), ==, 0);
+	g_assert_false(axis_plugin_thread_is_current());
+}
+
+static void
+skip_refused(gconstpointer data)
+{
+	g_test_skip_printf("the fault guard cannot be set up on this machine: %s", refused);
+}
+
+/* Each case below runs calls on a plugin thread: skipped, with the reason,
+ * where the guard refused. */
+static void
+add_guarded(const gchar *path, GTestFunc func)
+{
+	if (refused != NULL)
+		g_test_add_data_func(path, NULL, skip_refused);
+	else
+		g_test_add_func(path, func);
+}
+
 int
 main(
 	int    argc,
@@ -1013,35 +1064,41 @@ main(
 ){
 	g_test_init(&argc, &argv, NULL);
 	g_assert_true(axis_fault_guard_find_code(&freed, &code, &code_length));
-	g_test_add_func("/plugin-thread/ok", test_ok);
-	g_test_add_func("/plugin-thread/nested", test_nested);
-	g_test_add_func("/plugin-thread/own-context", test_own_context);
-	g_test_add_func("/plugin-thread/fault", test_fault);
-	g_test_add_func("/plugin-thread/handlers", test_handlers);
-	g_test_add_func("/plugin-thread/timeout/sleep", test_sleep);
-	g_test_add_func("/plugin-thread/timeout/spin", test_spin);
-	g_test_add_func("/plugin-thread/timeout/lock", test_lock);
-	g_test_add_func("/plugin-thread/timeout/late-fault", test_late_fault);
-	g_test_add_func("/plugin-thread/timeout/race", test_race);
-	g_test_add_func("/plugin-thread/probe-stuck", test_probe_stuck);
-	g_test_add_func("/plugin-thread/probe-stuck-late", test_probe_stuck_late);
-	g_test_add_func("/plugin-thread/mask", test_mask);
-	g_test_add_func("/plugin-thread/handlers-other", test_handlers_other);
-	g_test_add_func("/plugin-thread/ignored", test_ignored);
-	g_test_add_func("/plugin-thread/own-handlers", test_own_handlers);
-	g_test_add_func("/plugin-thread/handlers-overlap", test_handlers_overlap);
-	g_test_add_func("/plugin-thread/handlers-axis", test_handlers_axis);
-	g_test_add_func("/plugin-thread/handlers-given-up", test_handlers_given_up);
-	g_test_add_func("/plugin-thread/handlers-given-up-later", test_handlers_given_up_later);
-	g_test_add_func("/plugin-thread/child-not-axis", test_child_not_axis);
-	g_test_add_func("/plugin-thread/child-glib", test_child_glib);
-	g_test_add_func("/plugin-thread/pipe-ignored", test_pipe_ignored);
-	g_test_add_func("/plugin-thread/database-stall", test_database_stall);
-	g_test_add_func("/plugin-thread/fork-returns", test_fork_returns);
-	g_test_add_func("/plugin-thread/cap", test_cap);
-	g_test_add_func("/plugin-thread/cap-each", test_cap_each);
-	g_test_add_func("/plugin-thread/object/stream-held", test_object_stream_held);
-	g_test_add_func("/plugin-thread/object/plain", test_object_plain);
-	g_test_add_func("/plugin-thread/object/stream-other", test_object_stream_other);
+	/* (Set up by the first call otherwise; here, to know whether it can be.) */
+	if (!axis_fault_guard_init()) {
+		refused = axis_fault_guard_get_problem();
+		g_assert_nonnull(refused);
+		g_test_add_func("/plugin-thread/refused", test_refused);
+	}
+	add_guarded("/plugin-thread/ok", test_ok);
+	add_guarded("/plugin-thread/nested", test_nested);
+	add_guarded("/plugin-thread/own-context", test_own_context);
+	add_guarded("/plugin-thread/fault", test_fault);
+	add_guarded("/plugin-thread/handlers", test_handlers);
+	add_guarded("/plugin-thread/timeout/sleep", test_sleep);
+	add_guarded("/plugin-thread/timeout/spin", test_spin);
+	add_guarded("/plugin-thread/timeout/lock", test_lock);
+	add_guarded("/plugin-thread/timeout/late-fault", test_late_fault);
+	add_guarded("/plugin-thread/timeout/race", test_race);
+	add_guarded("/plugin-thread/probe-stuck", test_probe_stuck);
+	add_guarded("/plugin-thread/probe-stuck-late", test_probe_stuck_late);
+	add_guarded("/plugin-thread/mask", test_mask);
+	add_guarded("/plugin-thread/handlers-other", test_handlers_other);
+	add_guarded("/plugin-thread/ignored", test_ignored);
+	add_guarded("/plugin-thread/own-handlers", test_own_handlers);
+	add_guarded("/plugin-thread/handlers-overlap", test_handlers_overlap);
+	add_guarded("/plugin-thread/handlers-axis", test_handlers_axis);
+	add_guarded("/plugin-thread/handlers-given-up", test_handlers_given_up);
+	add_guarded("/plugin-thread/handlers-given-up-later", test_handlers_given_up_later);
+	add_guarded("/plugin-thread/child-not-axis", test_child_not_axis);
+	add_guarded("/plugin-thread/child-glib", test_child_glib);
+	add_guarded("/plugin-thread/pipe-ignored", test_pipe_ignored);
+	add_guarded("/plugin-thread/database-stall", test_database_stall);
+	add_guarded("/plugin-thread/fork-returns", test_fork_returns);
+	add_guarded("/plugin-thread/cap", test_cap);
+	add_guarded("/plugin-thread/cap-each", test_cap_each);
+	add_guarded("/plugin-thread/object/stream-held", test_object_stream_held);
+	add_guarded("/plugin-thread/object/plain", test_object_plain);
+	add_guarded("/plugin-thread/object/stream-other", test_object_stream_other);
 	return g_test_run();
 }

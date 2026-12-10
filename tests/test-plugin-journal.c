@@ -321,12 +321,45 @@ journal_full(const gchar *file, gint dir)
 	axis_plugin_journal_clean();
 }
 
+/* Where the fault guard cannot be set up, a call is refused before it is
+ * entered: the journal names nothing. */
+static void
+child_refused(gint dir)
+{
+	gconstpointer code = NULL;
+	gsize length = 0;
+
+	open_journal(dir);
+	(void)axis_fault_guard_find_code((gconstpointer)&null_pointer, &code, &length);
+	if (axis_plugin_thread_call("example", body_fault, g_new0(gint, 1), g_free, code, length, 10000, NULL, NULL) !=
+	    AXIS_PLUGIN_CALL_REFUSED)
+		_exit(97);
+	_exit(0);
+}
+
+static void
+journal_refused(const gchar *file, gint dir)
+{
+	g_assert_cmpint(run_child(child_refused, dir), ==, 0);
+	check_left(dir, 0, FALSE);
+}
+
 static void
 test_journal_deaths(void)
 {
 #if defined(__SANITIZE_THREAD__)
 	g_test_skip("ThreadSanitizer does not deliver signals in a child as the kernel does");
 #else
+	/* Refused on aarch64 for now, and where the C library has no
+	 * _dl_find_object(): known from the guard itself, never from the
+	 * processor, so that x86-64 runs every death.  (Setting it up makes no
+	 * plugin thread.) */
+	if (!axis_fault_guard_init()) {
+		g_assert_nonnull(axis_fault_guard_get_problem());
+		with_dir(journal_refused);
+		g_test_skip_printf("the fault guard cannot be set up on this machine: %s", axis_fault_guard_get_problem());
+		return;
+	}
 	with_dir(journal_deaths);
 #endif
 }

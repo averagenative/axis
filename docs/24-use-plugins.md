@@ -42,7 +42,9 @@ Read what a plugin can reach, because it is everything:
 - Switch on only what you trust, as you would a program you install.
 
 You need access to Axis's environment or its configuration file, a way to
-restart it, and an administrator's account.
+restart it, and an administrator's account. You also need an x86-64 machine:
+on ARM64, Axis loads no plugin for now and says why (see
+[What can go wrong](#what-can-go-wrong)).
 
 ## Turn plugins on
 
