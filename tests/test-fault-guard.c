@@ -841,6 +841,65 @@ test_loader_held(gconstpointer data)
 	g_thread_join(thread);
 }
 
+/* Why axis_fault_guard_init() refused in this process, or NULL: on aarch64
+ * for now, with a C library that has no _dl_find_object(), or in a debug
+ * build told so (AXIS_DEBUG_GUARD_PROBLEM).  Read from the guard itself, never
+ * from the processor or the variable, so that x86-64 runs every case. */
+static const gchar *refused;
+static struct sigaction segv_before_init;
+
+/* What Axis promises there: it says why, a later init says the same, no
+ * handler of the guard's is put in, and a guarded call runs nothing. */
+static void
+test_refused(void)
+{
+	struct sigaction now;
+	AxisFault fault;
+	gint ran = 0;
+
+	g_assert_nonnull(refused);
+	g_assert_cmpstr(refused, !=, "");
+#if defined(__aarch64__)
+	g_assert_nonnull(strstr(refused, "aarch64"));
+#elif defined(__x86_64__)
+	g_assert_true(strstr(refused, "_dl_find_object()") != NULL || strstr(refused, "AXIS_DEBUG_GUARD_PROBLEM") != NULL);
+#endif
+	g_assert_false(axis_fault_guard_init());
+	g_assert_cmpstr(axis_fault_guard_get_problem(), ==, refused);
+	g_assert_cmpint(sigaction(SIGSEGV, NULL, &now), ==, 0);
+	g_assert_true(now.sa_sigaction == segv_before_init.sa_sigaction);
+	g_assert_cmpint(now.sa_flags, ==, segv_before_init.sa_flags);
+	g_assert_cmpuint(axis_fault_guard_restore(), ==, 0);
+	memset(&fault, 0xff, sizeof(fault));
+	g_assert_false(guarded_call(body_ok, &ran, &fault));
+	g_assert_cmpint(ran, ==, 0);
+	g_assert_cmpint(fault.signo, ==, 0);
+	g_assert_false(axis_fault_guard_is_armed());
+	g_assert_cmpuint(axis_fault_guard_get_count(), ==, 0);
+}
+
+static void
+skip_refused(gconstpointer data)
+{
+	g_test_skip_printf("the fault guard cannot be set up on this machine: %s", refused);
+}
+
+/* A case that needs the guard: skipped, with the reason, where it refused. */
+static void
+add_guarded(const gchar *path, GTestFunc func)
+{
+	if (refused != NULL)
+		g_test_add_data_func(path, NULL, skip_refused);
+	else
+		g_test_add_func(path, func);
+}
+
+static void
+add_guarded_data(const gchar *path, gconstpointer data, GTestDataFunc func)
+{
+	g_test_add_data_func(path, data, refused != NULL ? skip_refused : func);
+}
+
 int
 main(
 	int    argc,
@@ -852,48 +911,58 @@ main(
 		axis_crash_report_install("axis", "test");
 	g_test_init(&argc, &argv, NULL);
 	g_assert_cmpint(guarded_call(body_ok, &argc, NULL), ==, FALSE);
-	g_assert_true(axis_fault_guard_init());
-	g_assert_true(axis_fault_guard_init());
+	g_assert_cmpint(sigaction(SIGSEGV, NULL, &segv_before_init), ==, 0);
+	if (axis_fault_guard_init()) {
+		g_assert_true(axis_fault_guard_init());
+	} else {
+		refused = axis_fault_guard_get_problem();
+		g_assert_nonnull(refused);
+	}
 
 	g_assert_true(axis_fault_guard_find_code(&code, &code, &code_length));
+	if (refused != NULL)
+		g_test_add_func("/fault-guard/refused", test_refused);
 	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
 		g_autofree gchar *path = g_strconcat("/fault-guard/unwound/", cases[i].name, NULL);
 
-		g_test_add_data_func(path, &cases[i], test_case);
+		add_guarded_data(path, &cases[i], test_case);
 	}
-	g_test_add_func("/fault-guard/address", test_address);
-	g_test_add_func("/fault-guard/nested", test_nested);
-	g_test_add_func("/fault-guard/mask", test_mask);
-	g_test_add_func("/fault-guard/depth", test_depth);
-	g_test_add_func("/fault-guard/many", test_many);
-	g_test_add_func("/fault-guard/threads", test_threads);
-	g_test_add_func("/fault-guard/restore", test_restore);
-	g_test_add_func("/fault-guard/fork", test_fork);
+	add_guarded("/fault-guard/address", test_address);
+	add_guarded("/fault-guard/nested", test_nested);
+	add_guarded("/fault-guard/mask", test_mask);
+	add_guarded("/fault-guard/depth", test_depth);
+	add_guarded("/fault-guard/many", test_many);
+	add_guarded("/fault-guard/threads", test_threads);
+	add_guarded("/fault-guard/restore", test_restore);
+	add_guarded("/fault-guard/fork", test_fork);
+	/* A fault outside a call, and a signal sent outside one, end the process
+	 * with or without the guard. */
 	g_test_add_data_func("/fault-guard/fatal/outside", "outside", test_fatal);
-	g_test_add_data_func("/fault-guard/fatal/host", "host", test_fatal);
-	g_test_add_data_func("/fault-guard/fatal/after", "after", test_fatal);
+	add_guarded_data("/fault-guard/fatal/host", "host", test_fatal);
+	add_guarded_data("/fault-guard/fatal/after", "after", test_fatal);
 	g_test_add_data_func("/fault-guard/fatal/sent", "sent", test_fatal);
-	g_test_add_data_func("/fault-guard/fatal/sent-in-call", "sent in a call", test_fatal);
-	g_test_add_data_func("/fault-guard/fatal/double-free", "double-free", test_fatal);
-	g_test_add_data_func("/fault-guard/fatal/stack-smash", "stack-smash", test_fatal);
+	add_guarded_data("/fault-guard/fatal/sent-in-call", "sent in a call", test_fatal);
+	add_guarded_data("/fault-guard/fatal/double-free", "double-free", test_fatal);
+	add_guarded_data("/fault-guard/fatal/stack-smash", "stack-smash", test_fatal);
 	for (i = 0; i < G_N_ELEMENTS(fatals); i++) {
 		g_autofree gchar *path = g_strdelimit(g_strconcat("/fault-guard/ends/", fatals[i].name, NULL), " ", '-');
 
-		g_test_add_data_func(path, fatals[i].name, test_ends);
+		add_guarded_data(path, fatals[i].name, test_ends);
 	}
 	for (i = 0; i < G_N_ELEMENTS(others); i++) {
 		g_autofree gchar *path = g_strdelimit(g_strconcat("/fault-guard/ends/", others[i], NULL), " ", '-');
 
-		g_test_add_data_func(path, others[i], test_ends);
+		add_guarded_data(path, others[i], test_ends);
 	}
+	/* (The probe of the C library's locks needs no guard.) */
 	g_test_add_func("/fault-guard/probe", test_probe);
 	for (i = 0; i < G_N_ELEMENTS(object_cases); i++) {
 		g_autofree gchar *path = g_strdup_printf("/fault-guard/object/%s", object_cases[i].name);
 
-		g_test_add_data_func(path, &object_cases[i], test_object);
+		add_guarded_data(path, &object_cases[i], test_object);
 	}
-	g_test_add_func("/fault-guard/object-thread", test_object_thread);
-	g_test_add_data_func("/fault-guard/loader-held/null-write", "null_write", test_loader_held);
-	g_test_add_data_func("/fault-guard/loader-held/wild-call", "wild_call", test_loader_held);
+	add_guarded("/fault-guard/object-thread", test_object_thread);
+	add_guarded_data("/fault-guard/loader-held/null-write", "null_write", test_loader_held);
+	add_guarded_data("/fault-guard/loader-held/wild-call", "wild_call", test_loader_held);
 	return g_test_run();
 }

@@ -13,7 +13,9 @@ minutes.
 You need three things:
 
 - Plugins turned on ([Use plugins](24-use-plugins.md)). The **Notices** page
-  says "Plugins are off in this Axis" until they are.
+  says "Plugins are off in this Axis" until they are. Plugins run only on
+  x86-64 for now: on an ARM64 machine, Axis loads no plugin, so it sends no
+  notices outside Axis there.
 - **Webhook notifier** switched on and approved, on its page under
   **Plugins**. You can set up destinations before you switch it on, once it
   has run, but nothing is sent until it is on.
