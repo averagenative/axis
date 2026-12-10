@@ -17,8 +17,8 @@ What Axis is not:
 - **Not a media server.** Plex and Jellyfin stay your players. Axis tells
   them which folder changed.
 - **Not finished.** Axis is early software. Its public versions so far are
-  release candidates; the newest is 0.1.0-rc3. Do not point it at a library you care about
-  yet. See [Status](#status).
+  release candidates; the newest is 0.1.0-rc4. Start read-only and keep
+  backups. See [Status](#status).
 
 Axis is a single daemon, `axisd`, with a PostgreSQL database and a
 server-rendered web interface built with
@@ -119,7 +119,8 @@ moving files between disks, audio conversion and subtitles. The roadmap is in
 
 ## Status
 
-Axis is early software and is not ready for a library you care about. The
+Axis is early software. Start with your media mounted read-only, and keep
+backups before you let it write to a library you care about. The
 code and its tests are in the tree, but many parts have run only against test
 doubles (hand-written stand-ins for a real service) or on one installation,
 so expect corrections when a part first meets the real thing. Build progress
@@ -130,13 +131,13 @@ says what has been run for real, and
 unverified, weak or missing. Each guide page also ends with a **Verified**
 note. Axis writes nothing to a library while **Read-only storage** is on.
 
-The release candidate 0.1.0-rc3 holds nearly everything planned for 1.0
-([the list](openspec/project.md#the-10-release)). Most of what it adds
-since 0.1.0-rc2 has passed the automated checks only and has not yet run on
-a real installation. Version 1.0 waits for that testing, and for three
-parts that need it first: conversion runs that pick up new files, TheTVDB
-as a source for new series, and a check of the anime searches against a
-real indexer.
+The release candidate 0.1.0-rc4 holds everything planned for 1.0
+([the list](openspec/project.md#the-10-release)), and is meant to become
+1.0. Since 0.1.0-rc3 it has run on a real installation with a real library,
+against the services it talks to, and the defects that run found are fixed
+in it. That is still two installations, so keep backups. Version 1.0
+follows when this candidate has run for a while with no defect that blocks
+a release.
 
 ## Quick start
 
@@ -148,7 +149,7 @@ You need Linux, `git`, and Docker with the Compose plugin or Podman with
 `podman compose`.
 
 The image is `ghcr.io/averagenative/axis`. The release candidate is published
-under the tag `0.1.0-rc3` and under the moving tag `rc`, for amd64 and
+under the tag `0.1.0-rc4` and under the moving tag `rc`, for amd64 and
 arm64. The tags `0.1` and `latest` appear with the first final release.
 The tag `nightly` is the main branch as it was last night, for trying a
 change before it is released.
@@ -166,7 +167,7 @@ change before it is released.
      there is nothing to change:
 
      ```sh
-     docker pull ghcr.io/averagenative/axis:0.1.0-rc3    # or: podman pull
+     docker pull ghcr.io/averagenative/axis:0.1.0-rc4    # or: podman pull
      ```
 
    - **Build the image yourself.** This also needs GNU Make. It doesn't need

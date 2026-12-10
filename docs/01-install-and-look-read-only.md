@@ -163,7 +163,7 @@ out), and restart the stack.
 - The Compose, full-stack, Traefik, Quadlet and `podman run` examples run
   for real under Podman (`make check-examples`). The Kubernetes manifests
   run on kind.
-- The image is published, and `docker pull ghcr.io/averagenative/axis:0.1.0-rc3`
+- The image is published, and `docker pull ghcr.io/averagenative/axis:0.1.0-rc4`
   (or `podman pull`) works, so you don't need to build it from a checkout.
   A published image can be older than the source in the repository: a page
   or a message that this guide names can differ from the image you pull. If

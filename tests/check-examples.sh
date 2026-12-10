@@ -1669,7 +1669,7 @@ part_quadlet() {
 	# What a reader edits, and the prefix on every name so that nothing here
 	# can be mistaken for a real installation.
 	edit "$dir/axis.container" \
-		-e 's|^Image=ghcr.io/averagenative/axis:0.1.0-rc3$|Image='"$image"'|' \
+		-e 's|^Image=ghcr.io/averagenative/axis:0.1.0-rc4$|Image='"$image"'|' \
 		-e 's|^PublishPort=127.0.0.1:7800:7800$|PublishPort=127.0.0.1:'"$port"':7800|' \
 		-e 's|/path/to/disk1|'"$work"'/quadlet-media|' \
 		-e 's|^# \(SecurityLabelDisable=true\)$|\1|' \
@@ -1819,7 +1819,7 @@ quadlet_portal() {
 		-e 's|^NetworkName=axis-portal$|NetworkName=axis-xtest-portal-net|' \
 		-e "s|172\.31\.78\.|$pnet.|g"
 	edit "$dir/axis-portal.container" \
-		-e 's|^Image=ghcr.io/averagenative/axis:0.1.0-rc3$|Image='"$image"'|' \
+		-e 's|^Image=ghcr.io/averagenative/axis:0.1.0-rc4$|Image='"$image"'|' \
 		-e 's|^PublishPort=127.0.0.1:7802:7802$|PublishPort=127.0.0.1:'"$pport"':7802|' \
 		-e 's|^ContainerName=axis-portal$|ContainerName='"$portal"'|' \
 		-e 's|^Secret=axis_portal_token,|Secret=axis-xtest-portal-token,|' \
