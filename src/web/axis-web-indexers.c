@@ -134,6 +134,22 @@ caps_handler(
 	return TRUE;
 }
 
+static gboolean
+recheck_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisWebIndexers *self = user_data;
+	guint n = 0;
+
+	if (!axis_indexers_recheck(self->indexers, axis_job_context_get_cancellable(context), &n, error))
+		return FALSE;
+	if (n > 0)
+		g_debug("indexers: asked %u indexers that were not working again", n);
+	return TRUE;
+}
+
 /* ── What needs attention ───────────────────────────────────────── */
 
 /*
@@ -205,15 +221,19 @@ outbound_down(void)
  *
  *   refused       the indexer refused its key: only a person ends it, so it
  *                 is a notice at once.
- *   unreachable,  an indexer is contacted only when it is used, so its state
- *   failing       may be one contact's bad luck.  It is a notice once it has
- *                 not been working for AXIS_ATTENTION_INDEXER_WAIT_S (by
+ *   unreachable,  usually ends by itself (a restart, an update), and Axis
+ *   failing       asks such an indexer again, with a growing wait (the job
+ *                 "indexers.recheck").  It is a notice once it has not been
+ *                 working for AXIS_ATTENTION_INDEXER_WAIT_S (by
  *                 not_working_since: set by the contact that first found it
  *                 so, kept whatever the reason becomes, begun again when the
- *                 indexer is switched on) and a later contact found it so
- *                 too (last_checked_at is later than not_working_since: the
- *                 first failed contact writes both at once, a later one
- *                 moves only last_checked_at).
+ *                 indexer is switched on) and a contact at least that long
+ *                 after the first found it so too (last_checked_at, which
+ *                 every contact moves, is that much later than
+ *                 not_working_since).  The time alone is never enough: one
+ *                 failed contact, or a few in one search, while the indexer
+ *                 restarted, and then a quiet half hour or a daemon that was
+ *                 stopped, is no notice.
  *
  * An indexer asked to wait or whose allowance is used up is in none of these
  * states and has no notice: that ends by itself.  The level is "Worth a
@@ -246,7 +266,7 @@ attention_source(
 
 	if (!axis_db_pool_query_bounded(axis_indexers_get_pool(self->indexers),
 	        "SELECT s.id, s.name, s.state, coalesce(floor(extract(epoch FROM s.not_working_since))::bigint, 0),"
-	        " coalesce(s.last_checked_at > s.not_working_since, false), " HELD_BY_AXIS_SQL ", s.kind,"
+	        " coalesce(floor(extract(epoch FROM s.last_checked_at))::bigint, 0), " HELD_BY_AXIS_SQL ", s.kind,"
 	        " (k.source_id IS NOT NULL), s.state_message"
 	        " FROM indexer_source s LEFT JOIN indexer_source_secret k ON k.source_id = s.id"
 	        " WHERE s.enabled ORDER BY s.id", reading->deadline_ms, &result, error))
@@ -254,7 +274,7 @@ attention_source(
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
 		const gchar *state = axis_db_result_get_text(result, i, 2);
 		const gchar *message = axis_db_result_get_text(result, i, 8);
-		gboolean again = FALSE;
+		gint64 last = 0;
 		gboolean held = FALSE;
 		gboolean key_set = FALSE;
 		Failing one;
@@ -279,13 +299,14 @@ attention_source(
 			continue;
 		axis_db_result_get_int64(result, i, 0, &one.id);
 		axis_db_result_get_int64(result, i, 3, &one.since);
-		axis_db_result_get_boolean(result, i, 4, &again);
+		axis_db_result_get_int64(result, i, 4, &last);
 		one.name = axis_db_result_get_text(result, i, 1);
 		one.state = state;
 		if (g_strcmp0(state, "refused") == 0) {
 			g_array_append_val(failing, one);
-		} else if ((g_strcmp0(state, "unreachable") == 0 || g_strcmp0(state, "failing") == 0) && again &&
-		           one.since > 0 && reading->now_us - one.since * G_USEC_PER_SEC >=
+		} else if ((g_strcmp0(state, "unreachable") == 0 || g_strcmp0(state, "failing") == 0) &&
+		           one.since > 0 && last - one.since >= (gint64)AXIS_ATTENTION_INDEXER_WAIT_S &&
+		           reading->now_us - one.since * G_USEC_PER_SEC >=
 		           (gint64)AXIS_ATTENTION_INDEXER_WAIT_S * G_USEC_PER_SEC) {
 			g_array_append_val(failing, one);
 		}
@@ -556,12 +577,17 @@ static const AxisJobHandlerInfo handlers[] = {
 	 * apart at most. */
 	{ AXIS_INDEXER_CAPS_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, caps_handler,
 	  "Reading what the indexers can search by", AXIS_JOB_CLASS_UPKEEP },
+	/* And this one: one test of each indexer that is not working, minutes
+	 * apart at least. */
+	{ AXIS_INDEXER_RECHECK_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, recheck_handler,
+	  "Asking the indexers that are not working again", AXIS_JOB_CLASS_UPKEEP },
 	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
 };
 
 static const AxisJobScheduleInfo schedules[] = {
 	{ AXIS_INDEXER_EXPIRE_SCHEDULE, AXIS_INDEXER_EXPIRE_KIND, NULL, AXIS_INDEXER_EXPIRE_INTERVAL_S },
 	{ AXIS_INDEXER_CAPS_SCHEDULE, AXIS_INDEXER_CAPS_KIND, NULL, AXIS_INDEXER_CAPS_INTERVAL_S },
+	{ AXIS_INDEXER_RECHECK_SCHEDULE, AXIS_INDEXER_RECHECK_KIND, NULL, AXIS_INDEXER_RECHECK_INTERVAL_S },
 	{ NULL, NULL, NULL, 0 }
 };
 

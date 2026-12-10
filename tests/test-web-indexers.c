@@ -1228,14 +1228,25 @@ test_the_expiry_job_is_on_the_maintenance_queue(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(module->job_handlers[1].queue, ==, AXIS_JOB_MAINTENANCE_QUEUE);
 	g_assert_nonnull(module->job_handlers[1].label);
 	g_assert_cmpint(module->job_handlers[1].job_class, ==, AXIS_JOB_CLASS_UPKEEP);
-	g_assert_null(module->job_handlers[2].kind);
+	/* recheck-sources-not-working: the job that asks the indexers that are
+	 * not working again, on the same queue, every minute. */
+	g_assert_cmpstr(module->job_handlers[2].kind, ==, AXIS_INDEXER_RECHECK_KIND);
+	g_assert_cmpstr(module->job_handlers[2].queue, ==, AXIS_JOB_MAINTENANCE_QUEUE);
+	g_assert_nonnull(module->job_handlers[2].label);
+	g_assert_cmpint(module->job_handlers[2].job_class, ==, AXIS_JOB_CLASS_UPKEEP);
+	g_assert_null(module->job_handlers[3].kind);
 	g_assert_cmpstr(module->job_schedules[0].kind, ==, AXIS_INDEXER_EXPIRE_KIND);
 	g_assert_cmpstr(module->job_schedules[1].kind, ==, AXIS_INDEXER_CAPS_KIND);
+	g_assert_cmpstr(module->job_schedules[2].kind, ==, AXIS_INDEXER_RECHECK_KIND);
+	g_assert_cmpuint(module->job_schedules[2].interval_seconds, ==, 60);
+	g_assert_null(module->job_schedules[3].name);
 	g_assert_true(axis_job_registry_add(registry, &module->job_handlers[0], fx->ui, &error));
 	g_assert_true(axis_job_registry_add(registry, &module->job_handlers[1], fx->ui, &error));
+	g_assert_true(axis_job_registry_add(registry, &module->job_handlers[2], fx->ui, &error));
 	g_assert_no_error(error);
 	g_assert_true(axis_job_registry_contains(registry, AXIS_INDEXER_EXPIRE_KIND));
 	g_assert_true(axis_job_registry_contains(registry, AXIS_INDEXER_CAPS_KIND));
+	g_assert_true(axis_job_registry_contains(registry, AXIS_INDEXER_RECHECK_KIND));
 
 	/* The handler forgets what is past its life. */
 	axis_test_db_exec(fx->db, "INSERT INTO indexer_source (name, kind, address) VALUES ('s', 'prowlarr', 'http://127.0.0.1:1')");

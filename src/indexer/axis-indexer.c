@@ -397,6 +397,40 @@ axis_indexer_hold_cause(
 	return AXIS_INDEXER_HOLD_WAIT;
 }
 
+/* Whether Axis holds @source for its pages or a challenge, its hold's time
+ * passed or not: until a contact works, as the page "Needs attention" counts
+ * it (web/axis-web-indexers.c, HELD_BY_AXIS_SQL). */
+static gboolean
+held_by_axis(const AxisIndexerSourceInfo *source)
+{
+	if (source->definition_id == 0)
+		return FALSE;
+	if (source->hold_message != NULL && (g_str_has_suffix(source->hold_message, AXIS_INDEXER_HOLD_DRIFT_WORDS) ||
+	    g_str_has_suffix(source->hold_message, AXIS_INDEXER_HOLD_CHALLENGE_WORDS)))
+		return TRUE;
+	return source->state == AXIS_INDEXER_SOURCE_FAILING && source->state_message != NULL &&
+		strstr(source->state_message, AXIS_INDEXER_HOLD_DRIFT_WORDS) != NULL;
+}
+
+gboolean
+axis_indexer_source_recheck_due(
+	const AxisIndexerSourceInfo *source,
+	gint64                       now_us
+){
+	gint64 wait_us;
+
+	if (source == NULL || !source->enabled || source->not_working_since_us <= 0 ||
+	    (source->state != AXIS_INDEXER_SOURCE_UNREACHABLE && source->state != AXIS_INDEXER_SOURCE_FAILING))
+		return FALSE;
+	if (source->held_until_us > now_us || axis_indexer_source_spent(source, TRUE, now_us) || held_by_axis(source))
+		return FALSE;
+	/* As long as it had been not working at the last contact: the waits
+	 * double, from the shortest to the longest. */
+	wait_us = CLAMP(source->last_checked_us - source->not_working_since_us,
+		(gint64)AXIS_INDEXER_RECHECK_MIN_S * G_USEC_PER_SEC, (gint64)AXIS_INDEXER_RECHECK_MAX_S * G_USEC_PER_SEC);
+	return now_us - source->last_checked_us >= wait_us;
+}
+
 void
 axis_indexer_search_part_free(AxisIndexerSearchPart *part)
 {

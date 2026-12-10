@@ -115,7 +115,8 @@ static const gchar *const source_sql =
 	" CASE WHEN s.limits_at < now() - interval '1 day' THEN 0 ELSE s.api_used END, s.api_max,"
 	" CASE WHEN s.limits_at < now() - interval '1 day' THEN 0 ELSE s.grab_used END, s.grab_max,"
 	" " US("s.limits_at") ", " US("s.held_until") ", " US("s.grabs_held_until") ", s.hold_message,"
-	" s.definition_id, (SELECT d.name FROM indexer_definition d WHERE d.id = s.definition_id)"
+	" s.definition_id, (SELECT d.name FROM indexer_definition d WHERE d.id = s.definition_id),"
+	" " US("s.not_working_since")
 	" FROM indexer_source s LEFT JOIN indexer_source_secret k ON k.source_id = s.id"
 	" WHERE ($1::bigint = 0 OR s.id = $1::bigint)"
 	" ORDER BY lower(s.name), s.id";
@@ -250,6 +251,7 @@ axis_indexer_store_sources(
 		read_native(result, i, source);
 		source->definition_id = int_at(result, i, 43, 0);
 		source->definition_name = text_at(result, i, 44);
+		source->not_working_since_us = int_at(result, i, 45, 0);
 		source->plain_http = source->address != NULL && g_str_has_prefix(source->address, "http://");
 		source->indexers = g_ptr_array_new_with_free_func((GDestroyNotify)axis_indexer_info_free);
 		for (m = 0; m < axis_db_result_get_n_rows(indexers); m++) {

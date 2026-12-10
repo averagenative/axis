@@ -1072,7 +1072,7 @@ test_download_client(Fixture *fx, gconstpointer data)
 }
 
 /* Spec (attention): Order's indexer; A level can rise; An allowance used
- * up; the second contact; more than five as one. */
+ * up; the contact after the wait; more than five as one. */
 static void
 test_indexers(Fixture *fx, gconstpointer data)
 {
@@ -1109,7 +1109,7 @@ test_indexers(Fixture *fx, gconstpointer data)
 	assert_lacks(look, "Driftwood");
 	once = g_steal_pointer(&look);
 
-	/* A second contact found it so: a notice. */
+	/* A contact 38 minutes after the first found it so: a notice. */
 	sql(fx, "UPDATE indexer_source SET last_checked_at = now() - interval '2 minutes' WHERE id = %" G_GINT64_FORMAT,
 		quiet);
 	read_board(fx);
@@ -2410,6 +2410,7 @@ test_switched_on_again(Fixture *fx, gconstpointer data)
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *before = NULL;
 	g_autofree gchar *after = NULL;
+	g_autofree gchar *early = NULL;
 	g_autofree gchar *later = NULL;
 	AxisDownloadClientSpec client;
 	AxisIndexerSourceSpec source;
@@ -2449,11 +2450,19 @@ test_switched_on_again(Fixture *fx, gconstpointer data)
 	after = page_of(fx, fx->admin);
 	assert_contains(after, "Nothing needs attention.");
 
-	/* Still not answering half an hour on (and, the indexer, contacted
-	 * again): said, with the time since it was switched on. */
+	/* Still not answering half an hour on: said of the client, with the time
+	 * since it was switched on.  The indexer was last asked 20 minutes on:
+	 * the time alone is not enough (recheck-sources-not-working). */
 	sql(fx, "UPDATE indexer_source SET last_checked_at = now() + interval '20 minutes' WHERE id = %" G_GINT64_FORMAT,
 		indexer);
 	clock_at(fx, 31);
+	read_board(fx);
+	early = page_of(fx, fx->admin);
+	assert_contains(early, "<bdi>Harbor</bdi><span> has not answered for 31 minutes.</span>");
+	assert_lacks(early, "Saltmarsh");
+	/* Asked again 31 minutes on, and still not answering: said too. */
+	sql(fx, "UPDATE indexer_source SET last_checked_at = now() + interval '31 minutes' WHERE id = %" G_GINT64_FORMAT,
+		indexer);
 	read_board(fx);
 	later = page_of(fx, fx->admin);
 	assert_contains(later, "<bdi>Harbor</bdi><span> has not answered for 31 minutes.</span>");
@@ -2781,6 +2790,54 @@ test_indexer_held(Fixture *fx, gconstpointer data)
 	assert_contains(waits, "Nothing needs attention.");
 }
 
+/* recheck-sources-not-working (issue 35): an indexer found not answering by
+ * the contacts of one search, while its container restarted, and then left
+ * alone has no notice, however long ago that was: the time alone is not
+ * enough.  Axis asks it again by itself, and a contact at least 30 minutes
+ * after the first that also fails makes the notice. */
+static void
+test_indexer_asked_again(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *quiet = NULL;
+	g_autofree gchar *early = NULL;
+	g_autofree gchar *asked = NULL;
+	guint n = 0;
+	gint64 id;
+
+	start(fx);
+	add_indexer(fx, "Driftwood", "ok", 0, 0);
+	/* Two failed contacts of one search, a second apart, 40 minutes ago. */
+	id = add_indexer(fx, "Saltmarsh", "unreachable", 40, 40);
+	sql(fx, "UPDATE indexer_source SET last_checked_at = " NOT_WORKING_SINCE " + interval '1 second'"
+		" WHERE id = %" G_GINT64_FORMAT, id);
+	read_board(fx);
+	quiet = page_of(fx, fx->admin);
+	assert_lacks(quiet, "Saltmarsh");
+	assert_contains(quiet, "Nothing needs attention.");
+
+	/* A failed contact 29 minutes after the first: still none. */
+	sql(fx, "UPDATE indexer_source SET last_checked_at = " NOT_WORKING_SINCE " + interval '29 minutes'"
+		" WHERE id = %" G_GINT64_FORMAT, id);
+	read_board(fx);
+	early = page_of(fx, fx->admin);
+	assert_lacks(early, "Saltmarsh");
+
+	/* Its wait over (as long as it had then been not working, ten minutes
+	 * at most), Axis asks it again; it still does not answer, 40 minutes
+	 * after the first: the notice. */
+	g_assert_true(axis_indexers_recheck(fx->indexers, NULL, &n, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(n, ==, 1);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM indexer_source WHERE id = %" G_GINT64_FORMAT
+		" AND state = 'unreachable' AND " NOT_WORKING_SINCE " < now() - interval '39 minutes'"
+		" AND last_checked_at > now() - interval '1 minute'", id), ==, 1);
+	read_board(fx);
+	asked = page_of(fx, fx->admin);
+	assert_contains(asked, "<bdi>Saltmarsh</bdi><span> has not answered for 40 minutes.</span>");
+	assert_contains(asked, "id=\"attention-look\"");
+}
+
 /* (N2 review, S1; the reviewer's second probe.)  An indexer held for a
  * browser challenge is held until a contact works, not until the hold's hour
  * has passed: the next search only holds it again.  A notice that ended in
@@ -2828,6 +2885,22 @@ test_indexer_held_past_its_hour(Fixture *fx, gconstpointer data)
 	assert_contains(gap, "Dismissed (1)");
 	assert_contains(gap, "it answers with a browser challenge");
 	g_assert_cmpint(qi(fx, "SELECT count(*) FROM attention_dismissal"), ==, 1);
+	/* (recheck-sources-not-working.)  Nor does the job that asks the
+	 * indexers that are not working again ask it, however long it has been
+	 * failing: a test that only reaches it would forget a hold that only a
+	 * search or a person's test that reads its pages ends. */
+	sql(fx, "UPDATE indexer_source SET " NOT_WORKING_SINCE " = now() - interval '2 hours',"
+		" last_checked_at = now() - interval '1 hour' WHERE id = %" G_GINT64_FORMAT, id);
+	{
+		g_autoptr(GError) error = NULL;
+		guint n = 99;
+
+		g_assert_true(axis_indexers_recheck(fx->indexers, NULL, &n, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(n, ==, 0);
+	}
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM indexer_source WHERE id = %" G_GINT64_FORMAT " AND state = 'failing'"
+		" AND hold_message IS NOT NULL AND last_checked_at < now() - interval '50 minutes'", id), ==, 1);
 
 	/* The next search contacts it and holds it again: nothing new. */
 	sql(fx, "UPDATE indexer_source SET held_until = now() + interval '1 hour' WHERE id = %" G_GINT64_FORMAT, id);
@@ -4606,6 +4679,7 @@ main(int argc, char **argv)
 	ADD("/web-attention/n2/downloads-stuck", test_downloads_stuck);
 	ADD("/web-attention/n2/indexer-held", test_indexer_held);
 	ADD("/web-attention/n2review/indexer-held-past-its-hour", test_indexer_held_past_its_hour);
+	ADD("/web-attention/recheck/indexer-asked-again", test_indexer_asked_again);
 	ADD("/web-attention/n2review/not-known-keeps", test_not_known_keeps);
 	AXIS_TEST_ADD_DB_CASE("/web-attention/n2review/dismissed-disk-across-a-start", Fixture, OFFLINE_BEFORE_START,
 		test_dismissed_disk_across_a_start);

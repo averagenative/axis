@@ -172,6 +172,21 @@ Each notice goes away by itself when you add the key, or when a later
 reading of the capabilities works. See
 [See what needs your attention](19-see-what-needs-your-attention.md).
 
+Axis asks an indexer that is **Not answering** or **Failing** again by
+itself, as **Test** does: one minute after the failed contact, then after
+longer waits, up to 10 minutes apart. When the indexer answers, its state
+goes back to **Working**, and you do not need to select **Test**. If it
+still does not answer at least 30 minutes after it stopped, **Needs
+attention** says so. Axis does not ask the following indexers again by
+itself:
+
+- An indexer that refused its key.
+- An indexer that is switched off.
+- A site whose pages changed, or that answers with a browser challenge. See
+  [When a site changes its pages](#when-a-site-changes-its-pages).
+- An indexer that asked Axis to wait, or whose daily allowance is used up,
+  until the wait ends or the allowance comes back.
+
 To try a search, open **Indexers**. The **Search every indexer** card
 appears once you have added at least one indexer. In it, in **Look
 for**, pick **A movie**, enter a title in **Title or words**, and select
@@ -254,6 +269,10 @@ The note under **Working** can say:
 
 - Indexers, checked against real services: Prowlarr, two real Usenet
   indexers (Newznab), and the real YTS, EZTV and The Pirate Bay sites.
+- Asking an indexer that is not working again by itself: covered by the
+  test suite against a stand-in Prowlarr that stops and starts answering
+  (`tests/test-indexer.c`). It has not yet run against a real indexer whose
+  container restarts.
 - Not yet run against a real service: Torznab feeds (test doubles only) and
   the community definition files, which are written from hand-made
   fixtures. Those definition files are not covered on this page: see

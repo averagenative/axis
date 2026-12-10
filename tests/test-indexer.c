@@ -842,6 +842,98 @@ test_words(void)
 	}
 }
 
+/* recheck-sources-not-working: which source the job asks again, and when:
+ * after a wait as long as it had been not working at its last contact,
+ * from the shortest to the longest; never one switched off, one that
+ * works, a refused key, or one held. */
+static void
+test_recheck_due(void)
+{
+	const gint64 minute = 60 * G_USEC_PER_SEC;
+	gint64 now = g_get_real_time();
+	AxisIndexerSourceInfo source;
+
+	memset(&source, 0, sizeof(source));
+	source.enabled = TRUE;
+	source.state = AXIS_INDEXER_SOURCE_UNREACHABLE;
+	/* Found not answering by one contact: asked again after the shortest
+	 * wait, not before. */
+	source.not_working_since_us = now - 10 * G_USEC_PER_SEC;
+	source.last_checked_us = source.not_working_since_us;
+	g_assert_false(axis_indexer_source_recheck_due(&source, now));
+	g_assert_false(axis_indexer_source_recheck_due(&source, source.last_checked_us + minute - 1));
+	g_assert_true(axis_indexer_source_recheck_due(&source, source.last_checked_us + minute));
+	/* Not working for 4 minutes at its last contact: asked 4 minutes after
+	 * it. */
+	source.not_working_since_us = now - 10 * minute;
+	source.last_checked_us = source.not_working_since_us + 4 * minute;
+	g_assert_false(axis_indexer_source_recheck_due(&source, source.last_checked_us + 3 * minute));
+	g_assert_true(axis_indexer_source_recheck_due(&source, source.last_checked_us + 4 * minute));
+	/* Not working for hours: the longest wait, no more. */
+	source.not_working_since_us = now - 180 * minute;
+	source.last_checked_us = now - 9 * minute;
+	g_assert_cmpint(AXIS_INDEXER_RECHECK_MAX_S, ==, 600);
+	g_assert_false(axis_indexer_source_recheck_due(&source, now));
+	g_assert_true(axis_indexer_source_recheck_due(&source, now + minute));
+	source.last_checked_us = now - 10 * minute;
+	g_assert_true(axis_indexer_source_recheck_due(&source, now));
+	/* Failing is asked again as well. */
+	source.state = AXIS_INDEXER_SOURCE_FAILING;
+	g_assert_true(axis_indexer_source_recheck_due(&source, now));
+
+	/* A refused key is a person's to mend; one that works, or was never
+	 * asked, is not "not working"; nor is one switched off asked. */
+	source.state = AXIS_INDEXER_SOURCE_REFUSED;
+	g_assert_false(axis_indexer_source_recheck_due(&source, now));
+	source.state = AXIS_INDEXER_SOURCE_OK;
+	g_assert_false(axis_indexer_source_recheck_due(&source, now));
+	source.state = AXIS_INDEXER_SOURCE_UNCHECKED;
+	g_assert_false(axis_indexer_source_recheck_due(&source, now));
+	source.state = AXIS_INDEXER_SOURCE_UNREACHABLE;
+	source.enabled = FALSE;
+	g_assert_false(axis_indexer_source_recheck_due(&source, now));
+	source.enabled = TRUE;
+	/* A row that does not say since when is not judged. */
+	source.not_working_since_us = 0;
+	g_assert_false(axis_indexer_source_recheck_due(&source, now));
+	source.not_working_since_us = now - 180 * minute;
+	g_assert_true(axis_indexer_source_recheck_due(&source, now));
+
+	/* Held, whatever by: not until the hold ends. */
+	source.held_until_us = now + minute;
+	g_assert_false(axis_indexer_source_recheck_due(&source, now));
+	source.held_until_us = now - minute;
+	g_assert_true(axis_indexer_source_recheck_due(&source, now));
+	/* A site that asked Axis to wait, its time over: asked. */
+	source.definition_id = 7;
+	source.hold_message = (gchar *)"Saltmarsh" AXIS_INDEXER_HOLD_WAIT_WORDS;
+	g_assert_true(axis_indexer_source_recheck_due(&source, now));
+	/* Held by Axis for its pages or a challenge, its hour over or not: that
+	 * has its own notice, and only a search or a person's test that reads
+	 * the pages ends it. */
+	source.hold_message = (gchar *)"Saltmarsh" AXIS_INDEXER_HOLD_DRIFT_WORDS;
+	g_assert_false(axis_indexer_source_recheck_due(&source, now));
+	source.hold_message = (gchar *)"Saltmarsh" AXIS_INDEXER_HOLD_CHALLENGE_WORDS;
+	g_assert_false(axis_indexer_source_recheck_due(&source, now));
+	source.hold_message = NULL;
+	source.state = AXIS_INDEXER_SOURCE_FAILING;
+	source.state_message = (gchar *)"Saltmarsh" AXIS_INDEXER_HOLD_DRIFT_WORDS " (the results table is missing)";
+	g_assert_false(axis_indexer_source_recheck_due(&source, now));
+	source.state_message = NULL;
+	g_assert_true(axis_indexer_source_recheck_due(&source, now));
+	/* A native indexer whose daily allowance is used up. */
+	source.definition_id = 0;
+	source.native = TRUE;
+	source.allowance.api_used = 100;
+	source.allowance.api_max = 100;
+	source.allowance.grab_used = -1;
+	source.allowance.grab_max = -1;
+	g_assert_false(axis_indexer_source_recheck_due(&source, now));
+	source.allowance.api_used = 10;
+	g_assert_true(axis_indexer_source_recheck_due(&source, now));
+	g_assert_false(axis_indexer_source_recheck_due(NULL, now));
+}
+
 /* ── The fixture ────────────────────────────────────────────────── */
 
 typedef struct
@@ -1219,6 +1311,91 @@ test_a_server_error_is_failing(Fixture *fx, gconstpointer data)
 	assert_error_is_clean(failure);
 	g_assert_true(axis_indexers_get_source(fx->indexers, fx->source_id, &source, NULL));
 	g_assert_cmpint(source->state, ==, AXIS_INDEXER_SOURCE_FAILING);
+}
+
+/* Runs the job "indexers.recheck" once; returns how many it asked. */
+static guint
+recheck(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+	guint n = 99;
+
+	g_assert_true(axis_indexers_recheck(fx->indexers, NULL, &n, &error));
+	g_assert_no_error(error);
+	return n;
+}
+
+/* recheck-sources-not-working: a source found not answering (its container
+ * restarting) is asked again by Axis after its wait, as a test asks it; a
+ * contact that fails again is recorded and keeps since when; once it
+ * answers it works again, with no person. */
+static void
+test_a_source_not_working_is_asked_again(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisIndexerSourceInfo) source = NULL;
+	g_autofree gchar *since = NULL;
+	AxisIndexerTuning tuning;
+	guint before;
+
+	memset(&tuning, 0, sizeof(tuning));
+	tuning.request_timeout_ms = 700;
+	axis_indexers_set_tuning(fx->indexers, &tuning);
+
+	/* One that works is not asked. */
+	g_assert_true(axis_indexers_test_source(fx->indexers, fx->source_id, NULL, &error));
+	g_assert_no_error(error);
+	before = axis_test_prowlarr_n_requests(fx->fake);
+	g_assert_cmpuint(recheck(fx), ==, 0);
+	g_assert_cmpuint(axis_test_prowlarr_n_requests(fx->fake), ==, before);
+
+	/* Found not answering: not asked again before the shortest wait. */
+	axis_test_prowlarr_set_mode(fx->fake, AXIS_TEST_PROWLARR_DOWN);
+	g_assert_true(axis_indexers_test_source(fx->indexers, fx->source_id, NULL, &error));
+	g_assert_no_error(error);
+	assert_q(fx, "unreachable", "SELECT state FROM indexer_source");
+	g_assert_cmpuint(recheck(fx), ==, 0);
+
+	/* After it, still not answering: asked, and the failed contact is
+	 * recorded; since when it has not been working is kept. */
+	axis_test_db_exec(fx->db, "UPDATE indexer_source SET not_working_since = now() - interval '2 minutes',"
+		" last_checked_at = now() - interval '2 minutes'");
+	since = q(fx, "SELECT not_working_since FROM indexer_source");
+	g_assert_cmpuint(recheck(fx), ==, 1);
+	assert_q(fx, "unreachable", "SELECT state FROM indexer_source");
+	assert_q(fx, since, "SELECT not_working_since FROM indexer_source");
+	assert_q(fx, "t", "SELECT last_checked_at > now() - interval '1 minute' FROM indexer_source");
+	/* The next wait is as long as it had then been not working: not yet. */
+	g_assert_cmpuint(recheck(fx), ==, 0);
+
+	/* It answers again: the next contact finds it working, and it no longer
+	 * counts as not working. */
+	axis_test_prowlarr_set_mode(fx->fake, AXIS_TEST_PROWLARR_NORMAL);
+	axis_test_db_exec(fx->db, "UPDATE indexer_source SET not_working_since = now() - interval '7 minutes',"
+		" last_checked_at = now() - interval '4 minutes'");
+	g_assert_cmpuint(recheck(fx), ==, 1);
+	g_assert_true(axis_indexers_get_source(fx->indexers, fx->source_id, &source, &error));
+	g_assert_cmpint(source->state, ==, AXIS_INDEXER_SOURCE_OK);
+	g_assert_cmpint(source->not_working_since_us, ==, 0);
+	g_assert_cmpuint(source->indexers->len, ==, 4);
+
+	/* Not asked: one switched off, a refused key, one held. */
+	axis_test_db_exec(fx->db, "UPDATE indexer_source SET state = 'unreachable',"
+		" not_working_since = now() - interval '1 hour', last_checked_at = now() - interval '30 minutes',"
+		" enabled = false");
+	before = axis_test_prowlarr_n_requests(fx->fake);
+	g_assert_cmpuint(recheck(fx), ==, 0);
+	axis_test_db_exec(fx->db, "UPDATE indexer_source SET enabled = true, state = 'refused'");
+	g_assert_cmpuint(recheck(fx), ==, 0);
+	axis_test_db_exec(fx->db, "UPDATE indexer_source SET state = 'failing', held_until = now() + interval '1 hour',"
+		" hold_message = 'Asked to wait.'");
+	g_assert_cmpuint(recheck(fx), ==, 0);
+	g_assert_cmpuint(axis_test_prowlarr_n_requests(fx->fake), ==, before);
+	/* The hold over, it is asked. */
+	axis_test_db_exec(fx->db, "UPDATE indexer_source SET held_until = now() - interval '1 minute'");
+	g_assert_cmpuint(recheck(fx), ==, 1);
+	assert_q(fx, "ok", "SELECT state FROM indexer_source");
+	g_assert_cmpuint(axis_test_prowlarr_n_requests(fx->fake), >, before);
 }
 
 static void
@@ -3057,6 +3234,7 @@ main(int argc, char **argv)
 	g_test_init(&argc, &argv, NULL);
 
 	g_test_add_func("/indexer/words", test_words);
+	g_test_add_func("/indexer/recheck/due", test_recheck_due);
 	g_test_add_func("/indexer/parse/search-mapping", test_parse_search_mapping);
 	g_test_add_func("/indexer/parse/search-base-path", test_parse_search_base_path);
 	g_test_add_func("/indexer/parse/search-capped", test_parse_search_capped);
@@ -3088,6 +3266,7 @@ main(int argc, char **argv)
 	ADD("source/unreadable", test_an_answer_that_is_not_a_list_is_unreadable);
 	ADD("source/429", test_a_429_pauses_the_source);
 	ADD("source/500", test_a_server_error_is_failing);
+	ADD("source/asked-again", test_a_source_not_working_is_asked_again);
 	ADD("source/save", test_saving_sources);
 	ADD("source/change-forgets", test_changing_a_source_forgets_its_searches);
 	ADD("search/releases-and-failures", test_search_returns_releases_and_failures);
