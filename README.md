@@ -26,6 +26,24 @@ server-rendered web interface built with
 There is no Node and no JavaScript build. Axis is designed to run in a
 container, with Compose or Kubernetes.
 
+## What it looks like
+
+The movies in the library and the ones Axis is still looking for:
+
+![The Movies page, with a poster for each movie marked Wanted or In library](docs/images/readme-movies.png)
+
+One movie's page, with its files and what the last search found:
+
+![The page of one movie that is in the library](docs/images/readme-movie.png)
+
+The same Movies page on a phone:
+
+<img src="docs/images/readme-movies-phone.png" alt="The Movies page on a phone" width="320">
+
+The screenshots come from a throwaway installation that holds only
+public-domain and freely licensed films, with placeholder files. Posters and
+details are from TMDb.
+
 ## What you can do today
 
 Each item links to its page in the [user guide](docs/README.md).
