@@ -222,8 +222,14 @@ in with a token and a homeserver without password sign-in were not: they are
 tested with a stand-in. The rest of this part is written from the Matrix
 specification, version 1.19.
 
-If the account is not in the room, the homeserver answers 403 and Axis gives
-up on that event for that destination.
+If you type a room id by hand, the account does not need to be in the room
+beforehand. When the homeserver answers the first message with 403, Axis asks
+the homeserver once to let the account join the room, and then sends the
+message again. This works for a room that the account can join, such as a
+public room. For an invite-only room, invite the account first. If the account
+cannot join, Axis gives up on that event for that destination and the answer
+says "the account is not in the room and could not join it". The token is not
+the cause: a refused token is answered 401.
 
 ## Settings for every destination
 
@@ -378,7 +384,8 @@ you stop using it, or remove it on the Notices page.
 | "The room must be a room id, which begins with !" | A Matrix room is a room id, not an alias that begins with `#`. |
 | "A Matrix destination needs an access token." | Type the account's access token. |
 | "The address must begin with https:// or http://." | Correct the address. |
-| "The server answered 401." or 403 | The token is wrong, or is sent in the wrong header. For Matrix, 403 can mean that the account is not in the room. |
+| "The server answered 401." or 403 | The token is wrong, or is sent in the wrong header. For Matrix, only 401 means the token is wrong: see the next row for 403. |
+| "The homeserver answered 403: the account is not in the room and could not join it" | The account is not in the room, and the homeserver did not let it join. Invite the account, or choose a room it can join. It can also mean that the account may not write in the room. |
 | "The server answered 404." | The address is wrong. For Gotify, it ends in `/message`. |
 | "The server answered 301." or 302 | The address redirects. Use the one it leads to. |
 | A certificate that cannot be verified | Use an address with a certificate that the system trusts. Axis does not skip the check. |

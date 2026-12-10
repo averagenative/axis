@@ -36,7 +36,13 @@
  *     to <url>/_matrix/client/v3/rooms/<room>/send/m.room.message/<id> with
  *     the token after "Bearer "; the id is axis-<event id>-<n> (the same at
  *     every attempt, so that a homeserver keeps one), and for a test
- *     axis-test-<microseconds>-<n>.  header is not used.
+ *     axis-test-<microseconds>-<n>.  header is not used.  When the send is
+ *     answered 403 (the account is not in the room; a refused token is 401),
+ *     the plugin tries once to join, with a POST of {} to
+ *     <url>/_matrix/client/v3/join/<room>, and sends again with the same id if
+ *     that is answered 2xx.  A 403 that stays says the account is not in the
+ *     room and could not join it, not that the token was refused.  Nothing is
+ *     stored: every send that is answered 403 tries the join.
  * And for itself alone: tmp:settled:<event id> lists the destinations that
  * are done with an event, written as each is done while another still wants
  * the event, so that a retry sends to the others alone.  "1,3:404": 1 took
@@ -365,6 +371,8 @@ send_to(
 	guint                  n,
 	gchar                **text
 ){
+	g_autofree gchar *join_url = NULL;
+	gboolean is_matrix;
 	g_autofree gchar *url = setting_of(host, "url", n);
 	g_autofree gchar *kind = setting_of(host, "kind", n);
 	g_autofree gchar *token = setting_of(host, "token", n);
@@ -399,6 +407,7 @@ send_to(
 			length--;
 		call_url = g_strdup_printf("%.*s/_matrix/client/v3/rooms/%s/send/m.room.message/%s", (gint)length, base,
 			room_part, txn_part);
+		join_url = g_strdup_printf("%.*s/_matrix/client/v3/join/%s", (gint)length, base, room_part);
 		bearer = g_strdup_printf("Bearer %s", token);
 		request.method = "PUT";
 		request.url = call_url;
@@ -409,7 +418,39 @@ send_to(
 		request.auth_value = token;
 	}
 	request.timeout_s = (guint)host->setting_integer(host, "timeout");
+	is_matrix = strcmp(kind, "Matrix") == 0;
 	status = host->http(host, &request, NULL, &problem);
+	if (is_matrix && status == 403) {
+		/* Matrix answers 403 when the account is not in the room, and the token
+		 * is fine (a refused token is 401).  Join once, and send again with
+		 * the same transaction id. */
+		AxisPluginRequest join;
+		g_autofree gchar *join_problem = NULL;
+		guint join_status;
+
+		AXIS_PLUGIN_INIT(join);
+		join.method = "POST";
+		join.url = join_url;
+		join.content_type = "application/json";
+		join.body = "{}";
+		join.auth_header = "Authorization";
+		join.auth_value = bearer;
+		join.timeout_s = request.timeout_s;
+		join_status = host->http(host, &join, NULL, &join_problem);
+		if (join_status >= 200 && join_status <= 299) {
+			g_clear_pointer(&problem, g_free);
+			status = host->http(host, &request, NULL, &problem);
+			if (status >= 200 && status <= 299) {
+				*text = g_strdup_printf("The account joined the room. The server answered %u.", status);
+				return status;
+			}
+		}
+		if (status == 403) {
+			*text = g_strdup("The homeserver answered 403: the account is not in the room and could not join it "
+				"(invite it, or choose a room it can join), or it may not write there.");
+			return status;
+		}
+	}
 	if (problem != NULL)
 		*text = as_sentence(problem);
 	else if (status == 0)
