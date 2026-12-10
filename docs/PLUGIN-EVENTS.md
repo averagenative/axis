@@ -196,7 +196,17 @@ A notice is gone, and has stayed gone for five minutes. `state` is `ended`,
 it. Axis records the sentences when what needs attention changes, not at
 every reading, so a disk's "offline for 11 minutes" can stay so.
 
-Fields: `notice`, `subject`, `text`, `link`, `count`, `since`, `state`, `old_state`
+`reason` says why the notice ended, in one sentence about what is true now,
+such as "The disk Attic is online again." or "The download client was
+deleted.". Axis works it out when it tells the end, from the kind of the
+notice and from what it can read at that moment: whether the thing is still
+there, its name, and its state. When Axis cannot tell which of several
+causes ended a notice, the sentence says what is true for all of them, such
+as "Axis no longer counts the disk Attic as offline for 10 minutes or
+more.". When the module of the notice is switched off, it says so.
+`reason` is empty when Axis could not read the notices that were ending.
+
+Fields: `notice`, `subject`, `text`, `link`, `count`, `since`, `state`, `old_state`, `reason`
 
 ### `attention.raised`
 

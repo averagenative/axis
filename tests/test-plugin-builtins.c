@@ -2946,6 +2946,95 @@ test_webhook_matrix_mentions(Fixture *fx, gconstpointer data)
 	server_free(s);
 }
 
+/* ── An ended notice says why (ended-notice-says-why) ───────────── */
+
+#define ENDED "{\"notice\": \"volume.offline\", \"subject\": \"3\", \"text\": \"The disk Attic_2 has been offline for 25" \
+	" minutes.\", \"reason\": \"%s\", \"link\": \"/storage/volumes/3\", \"count\": \"1\", \"since\": \"1964994600\"," \
+	" \"state\": \"ended\", \"old_state\": \"not-working\"}"
+
+/* The line a service was sent, as a person reads it. */
+static gchar *
+line_of(Server *s, const gchar *kind)
+{
+	g_autofree gchar *body = body_of(s);
+	g_autoptr(JsonNode) node = NULL;
+	const gchar *member;
+
+	if (strcmp(kind, "ntfy") == 0)
+		return g_steal_pointer(&body);
+	node = json_from_string(body, NULL);
+	g_assert_nonnull(node);
+	member = strcmp(kind, "Discord") == 0 ? "content" : strcmp(kind, "Gotify") == 0 ? "message" : "body";
+	if (strcmp(kind, "Gotify") == 0)
+		g_assert_cmpstr(json_object_get_string_member(json_node_get_object(node), "title"), ==, "Axis");
+	return g_strdup(json_object_get_string_member(json_node_get_object(node), member));
+}
+
+/* Spec (attention): An ended notice says why / On a phone or in a room.  On
+ * each service the reason comes first, then what the notice was, then the
+ * link; with no reason, the line is as it was before; and the JSON service
+ * carries the field as it is. */
+static void
+test_webhook_ended_reason(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const kinds[] = { "Discord", "ntfy", "Gotify", "JSON", "Matrix" };
+	g_autofree gchar *why = g_strdup_printf(ENDED, "The disk Attic_2 is online again.");
+	g_autofree gchar *none = g_strdup_printf(ENDED, "");
+	guint i;
+
+	webhook_ready(fx);
+	axis_test_plugins_set(fx, "webhook", "axis_address", "https://axis.example.com");
+	for (i = 0; i < G_N_ELEMENTS(kinds); i++) {
+		const gchar *kind = kinds[i];
+		/* Discord's Markdown is escaped, in the reason as in the rest. */
+		const gchar *mark = strcmp(kind, "Discord") == 0 ? "\\_" : "_";
+		Server *s = server_new();
+		g_autofree gchar *want = NULL;
+		g_autofree gchar *line = NULL;
+
+		s->status = 200;
+		if (strcmp(kind, "Matrix") == 0)
+			matrix_destination(fx, 1, s, "attention.ended");
+		else
+			destination(fx, 1, s, kind, "attention.ended");
+		emit(fx, "attention.ended", "attention:volume.offline/3", why);
+		(void)axis_test_plugins_deliver(fx);
+		g_assert_cmpuint(requests_of(s), ==, 1);
+		if (strcmp(kind, "JSON") == 0) {
+			g_autofree gchar *body = body_of(s);
+			g_autoptr(JsonNode) node = json_from_string(body, NULL);
+			JsonObject *fields;
+
+			g_assert_nonnull(node);
+			fields = json_object_get_object_member(json_node_get_object(node), "fields");
+			g_assert_nonnull(fields);
+			g_assert_cmpstr(json_object_get_string_member(fields, "reason"), ==, "The disk Attic_2 is online again.");
+			g_assert_cmpstr(json_object_get_string_member(fields, "text"), ==,
+				"The disk Attic_2 has been offline for 25 minutes.");
+			server_free(s);
+			continue;
+		}
+		line = line_of(s, kind);
+		want = g_strdup_printf("Resolved: The disk Attic%s2 is online again. Was: The disk Attic%s2 has been offline for"
+			" 25 minutes. https://axis.example.com/storage/volumes/3", mark, mark);
+		if (strcmp(line, want) != 0)
+			g_error("%s: \"%s\", not \"%s\"", kind, line, want);
+
+		/* No reason: as before. */
+		emit(fx, "attention.ended", "attention:volume.offline/3", none);
+		(void)axis_test_plugins_deliver(fx);
+		g_assert_cmpuint(requests_of(s), ==, 2);
+		g_free(line);
+		g_free(want);
+		line = line_of(s, kind);
+		want = g_strdup_printf("No longer needs attention: The disk Attic%s2 has been offline for 25 minutes."
+			" https://axis.example.com/storage/volumes/3", mark);
+		if (strcmp(line, want) != 0)
+			g_error("%s, no reason: \"%s\", not \"%s\"", kind, line, want);
+		server_free(s);
+	}
+}
+
 int
 main(
 	int    argc,
@@ -3018,6 +3107,7 @@ main(
 	ADD("webhook/test-to-one", test_webhook_test_to_one);
 	ADD("webhook/wrong-destination", test_webhook_wrong_destination);
 	ADD("webhook/notice-on-discord", test_webhook_notice_on_discord);
+	ADD("webhook/ended-reason", test_webhook_ended_reason);
 	ADD("webhook/given-up-keeps-list", test_webhook_given_up_keeps_list);
 	ADD("webhook/given-up-then-again", test_webhook_given_up_then_again);
 	ADD("webhook/address-for-links", test_webhook_address_for_links);

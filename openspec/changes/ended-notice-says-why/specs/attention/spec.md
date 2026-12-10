@@ -1,0 +1,73 @@
+## MODIFIED Requirements
+
+### Requirement: A notice is told outside Axis
+While plugins are on, Axis SHALL write the plugin event `attention.raised` when a notice appears under Needs attention and again when its level rises, and the event `attention.ended` when a notice has been gone for five minutes. Only a reading in which every source was read SHALL find a notice gone, and a notice whose source cannot yet tell whether it holds SHALL NOT be gone. Each event SHALL carry the notice's kind (`notice`), its subject (`subject`), its sentence (`text`), the path of the page where it is dealt with (`link`), its number (`count`), when it began (`since`) where that is known, its level (`state`: `not-working`, `waiting-for-you` or `worth-a-look`, and `ended` for `attention.ended`) and the level before (`old_state`: none when it is first raised, and the level it had when it ended); `attention.ended` SHALL also carry why the notice ended (`reason`), and `attention.raised` SHALL NOT. The events SHALL be written in the transaction that records what was told, and delivered as every other event is: at least once, with the same id at each delivery, and in order for one notice. A number, a "newest" or a sentence that changes SHALL tell nothing, and a level that drops SHALL tell nothing. A dismissal SHALL change nothing of what is told.
+
+#### Scenario: Raised once
+- **WHEN** the disk Attic, with id 3, has been offline for 10 minutes and an active plugin listens for `attention.raised`
+- **THEN** one `attention.raised` is written with `notice` `volume.offline`, `subject` `3`, the notice's sentence, `link` `/storage/volumes/3`, `count` `1` and `state` `not-working`, and the readings after it write none while the disk stays offline
+
+#### Scenario: More of them
+- **WHEN** "3 imports are blocked" was told and a fourth import is blocked
+- **THEN** no event is written
+
+#### Scenario: A level that rises
+- **WHEN** the indexers' notice was told at `worth-a-look` and the last indexer that worked fails as well
+- **THEN** `attention.raised` is written with `state` `not-working` and `old_state` `worth-a-look`
+
+#### Scenario: Ended after five quiet minutes
+- **WHEN** the disk Attic is back and its notice stays gone for five minutes
+- **THEN** one `attention.ended` is written, with `state` `ended`, `old_state` `not-working`, the sentence it was last seen with, and `reason` "The disk Attic is online again."
+
+#### Scenario: Back within five minutes
+- **WHEN** the disk Attic is back for three minutes, and then its notice is there again
+- **THEN** no event is written
+
+#### Scenario: Dismissed
+- **WHEN** every administrator dismissed the disk's notice, and the disk is back for five minutes
+- **THEN** `attention.ended` is written for it
+
+#### Scenario: A source that cannot be read
+- **WHEN** the disk is back while the source of the disks' notices cannot be read
+- **THEN** no `attention.ended` is written until readings in which every source was read have found the notice gone for five minutes
+
+#### Scenario: Not known yet
+- **WHEN** a download's notice was told and the download's disk goes away, so that its source cannot tell
+- **THEN** no `attention.ended` is written for it
+
+#### Scenario: Nobody listens
+- **WHEN** a notice appears and no active plugin listens for `attention.raised`
+- **THEN** no event is written, and the notice is recorded as told
+
+## ADDED Requirements
+
+### Requirement: An ended notice says why it ended
+The `reason` of `attention.ended` SHALL be one sentence, in the words of the notices and their pages, that says what is true when the end is told. Axis SHALL work it out when it tells the end, from the kind of the notice and from what it can read then: whether the notice's subject is still in Axis, its name and its state; whether the module of the notice's source is switched off; and whether the kind's notices went from one each to one for many, or back. A reason SHALL NOT claim a cause that Axis did not read: when Axis cannot tell which of several causes ended a notice, the reason SHALL say what is true for all of them. Every kind of notice that Axis gives SHALL have a sentence of its own, and a kind without one SHALL end with "This no longer applies.". When the rows about to end cannot be read, `reason` SHALL be empty. Working out the reasons SHALL NOT change when a notice is told ended, nor what is recorded of it.
+
+#### Scenario: Back again
+- **WHEN** the indexer Tern's notice that it is not working ends, and Tern answers again
+- **THEN** `reason` is "The indexer Tern answers again."
+
+#### Scenario: Deleted
+- **WHEN** the indexer Gull's notice that it is not working ends because Gull was deleted
+- **THEN** `reason` is "The indexer was deleted.", and does not say that it answers again
+
+#### Scenario: Not known which
+- **WHEN** the disk Attic's notice that it is offline ends, and Attic is still offline (the notice ended for a reason that Axis does not read)
+- **THEN** `reason` is "Axis no longer counts the disk Attic as offline for 10 minutes or more."
+
+#### Scenario: Switched off
+- **WHEN** a series' notice ends because the TV module was switched off
+- **THEN** `reason` is "Axis no longer looks for this: the module it belongs to is switched off."
+
+#### Scenario: Counted into one
+- **WHEN** a sixth indexer fails, so that the five notices of one indexer each end and one notice for all of them appears, and one of the five, Tern, answered again meanwhile
+- **THEN** Tern's ended notice has `reason` "The indexer Tern answers again.", and each of the other four has "More than five indexers are not working now, and one notice counts them all."
+
+#### Scenario: A worker heard from again
+- **WHEN** the notice "The worker attic-gpu has not been heard from for 13 minutes." ends, and attic-gpu was heard from in the last two minutes
+- **THEN** `reason` is "The worker attic-gpu is heard from again."
+
+#### Scenario: Every kind has its own
+- **WHEN** a source of notices gives a kind that has no sentence of its own
+- **THEN** a test fails, and a notice of that kind that ends meanwhile has `reason` "This no longer applies."

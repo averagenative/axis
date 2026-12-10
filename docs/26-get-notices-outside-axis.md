@@ -346,9 +346,33 @@ use.
 For **Something needs your attention**, the line is the level and the
 sentence of the notice, such as "Not working: The disk Attic has been offline
 for 10 minutes.", and then the link to its page when you set **Address of
-this Axis, for links**. For **Something no longer needs your attention**, it
-is "No longer needs attention: ", the sentence, and the link in the same
-way. A title that has `@everyone` in it calls nobody.
+this Axis, for links**.
+
+For **Something no longer needs your attention**, the line says first why
+the notice ended, then what the notice said, and then the link in the same
+way:
+
+```text
+Resolved: The disk Attic is online again. Was: The disk Attic has been offline for 25 minutes. https://axis.example.com/storage/volumes/3
+```
+
+Axis works out the reason when it finds that the notice has ended, from
+what it can read at that moment. Some examples:
+
+- "The download client Harbor answers again."
+- "The indexer was deleted."
+- "The worker attic-gpu is heard from again."
+- "Axis no longer looks for this: the module it belongs to is switched off."
+
+When Axis cannot tell which of several causes ended a notice, the reason
+says what is true for all of them, such as "Axis no longer counts the disk
+Attic as offline for 10 minutes or more." In the rare case that Axis could
+not read the notices that were ending, the line is "No longer needs
+attention: ", the sentence, and the link.
+
+The line is the same on ntfy, Gotify, Discord and Matrix. A JSON destination
+gets the reason in the field `reason`, and a script gets it in
+`AXIS_REASON`. A title that has `@everyone` in it calls nobody.
 
 The sentences name your disks, titles and hosts, so these names reach the
 service you send to. Send them only to a service that you trust with them. A

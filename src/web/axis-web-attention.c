@@ -34,6 +34,7 @@
 
 #include <json-glib/json-glib.h>
 
+#include "web/axis-web-attention-reason.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-hub.h"
 #include "web/axis-web-private.h"
@@ -79,14 +80,23 @@ typedef struct
  */
 typedef struct
 {
-	gchar    *items;	/* JSON: every notice on the board */
-	gchar    *unknown;	/* JSON: what the sources could not know yet */
-	gboolean  whole;	/* every source was read, and the dismissals loaded */
-	gint64    now_us;	/* the reading's clock when it found them */
-	gint64    started_us;	/* the board's start, on that clock */
-	guint     quiet_ms;
-	guint     settle_ms;
+	gchar      *items;	/* JSON: every notice on the board */
+	gchar      *unknown;	/* JSON: what the sources could not know yet */
+	gboolean    whole;	/* every source was read, and the dismissals loaded */
+	gint64      now_us;	/* the reading's clock when it found them */
+	gint64      started_us;	/* the board's start, on that clock */
+	guint       quiet_ms;
+	guint       settle_ms;
+	/* For the reasons of the notices it tells ended
+	 * (web/axis-web-attention-reason.h). */
+	GHashTable *off;	/* a set: the names of the sources switched off */
+	GHashTable *forms;	/* kind -> FORM_* of the notices of it on the board */
 } Tell;
+
+/* How the notices of a kind are on the board: one for many (subject ""),
+ * and one about one thing each. */
+#define FORM_MANY 1
+#define FORM_ONE  2
 
 /* What a module keeps to say the board may have changed: it outlives the
  * board, and does nothing once the board is gone. */
@@ -588,6 +598,8 @@ tell_free(Tell *tell)
 		return;
 	g_free(tell->items);
 	g_free(tell->unknown);
+	g_clear_pointer(&tell->off, g_hash_table_unref);
+	g_clear_pointer(&tell->forms, g_hash_table_unref);
 	g_free(tell);
 }
 
@@ -652,15 +664,24 @@ tell_new(
 	guint i;
 	guint k;
 
+	tell->off = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	tell->forms = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	json_builder_begin_array(items);
 	for (i = 0; i < self->sources->len; i++) {
 		const Source *source = g_ptr_array_index(self->sources, i);
 
-		if (!source_is_live(source))
+		if (!source_is_live(source)) {
+			g_hash_table_add(tell->off, g_strdup(source->name));
 			continue;
+		}
 		for (k = 0; k < source->items->len; k++) {
 			const AxisAttentionItem *item = g_ptr_array_index(source->items, k);
 			g_autofree gchar *sentence = item_sentence(item);
+			const gchar *group = axis_attention_kind_group(item->kind);
+			guint form = GPOINTER_TO_UINT(g_hash_table_lookup(tell->forms, group));
+
+			form |= item->subject[0] == '\0' ? FORM_MANY : FORM_ONE;
+			g_hash_table_insert(tell->forms, g_strdup(group), GUINT_TO_POINTER(form));
 
 			json_builder_begin_object(items);
 			json_builder_set_member_name(items, "kind");
@@ -753,6 +774,109 @@ tell_prepare(
 		self->stale = TRUE;
 }
 
+/* What the probe of @info reads of the thing @end's notice is about, into
+ * @end (whose strings @result then holds); @told is the second the notice was
+ * told.  Nothing when it has no probe, or the probe fails: the reason then
+ * says what is true however it ended. */
+static void
+probe_end(
+	AxisDbPool               *pool,
+	const AxisAttentionKind  *info,
+	const gchar              *told,
+	AxisAttentionEnd         *end,
+	AxisDbResult            **result
+){
+	g_autofree gchar *key = axis_attention_probe_key(info, end->subject, end->count, end->text);
+	g_autoptr(GError) error = NULL;
+	const gchar *params[2];
+
+	if (key == NULL)
+		return;
+	params[0] = key;
+	params[1] = told;
+	if (!axis_db_pool_exec(pool, info->probe, strstr(info->probe, "$2") != NULL ? 2 : 1, params, result, &error)) {
+		g_debug("attention: what %s's notice was about could not be read: %s", info->kind, error->message);
+		return;
+	}
+	end->probed = TRUE;
+	end->gone = axis_db_result_get_n_rows(*result) == 0;
+	if (!end->gone) {
+		end->name = axis_db_result_get_text(*result, 0, 0);
+		end->state = axis_db_result_get_text(*result, 0, 1);
+	}
+}
+
+/*
+ * On the reading's thread, just before attention_tell(): the reason of each
+ * notice that the call is about to tell ended, as attention_tell() takes them
+ * (JSON).  Those are the rows it ends by its own rule: gone since a whole
+ * reading at least the quiet time ago, not on the board now, not what a
+ * source cannot know yet, and not told before the start unless the board has
+ * settled (data/migrations/0102_attention_told.sql).  A row gone for the
+ * first time in this call cannot end in it, the quiet time being longer than
+ * nothing.  When they cannot be read, none has a reason, and the events say
+ * so by an empty one.
+ */
+static gchar *
+tell_reasons(
+	AxisDbPool   *pool,
+	const Tell   *tell,
+	const gchar **params
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonBuilder) reasons = json_builder_new();
+	guint i;
+
+	json_builder_begin_array(reasons);
+	if (tell->whole && !axis_db_pool_exec(pool, "SELECT t.kind, t.subject, t.count, t.text,"
+	        " floor(extract(epoch FROM t.told_at))::bigint FROM attention_told t WHERE t.gone_since IS NOT NULL"
+	        " AND t.gone_since <= to_timestamp($3::double precision / 1000000) - $5::bigint * interval '1 millisecond'"
+	        " AND (t.told_at >= to_timestamp($4::double precision / 1000000)"
+	        "  OR to_timestamp($3::double precision / 1000000) >="
+	        "  to_timestamp($4::double precision / 1000000) + $6::bigint * interval '1 millisecond')"
+	        " AND NOT EXISTS (SELECT 1 FROM attention_items($1::jsonb) i WHERE i.kind = t.kind AND i.subject = t.subject)"
+	        " AND NOT attention_unknown($2::jsonb, t.kind, t.subject) ORDER BY t.kind, t.subject", 6, params, &rows,
+	        &error))
+		g_debug("attention: the notices about to end could not be read: %s", error->message);
+	for (i = 0; rows != NULL && i < axis_db_result_get_n_rows(rows); i++) {
+		g_autoptr(AxisDbResult) probed = NULL;
+		const AxisAttentionKind *info;
+		g_autofree gchar *reason = NULL;
+		AxisAttentionEnd end;
+		gint64 count = 0;
+		guint form;
+
+		memset(&end, 0, sizeof(end));
+		end.kind = axis_db_result_get_text(rows, i, 0);
+		end.subject = axis_db_result_get_text(rows, i, 1);
+		end.text = axis_db_result_get_text(rows, i, 3);
+		if (end.kind == NULL || end.subject == NULL)
+			continue;
+		axis_db_result_get_int64(rows, i, 2, &count);
+		end.count = (guint64)MAX(count, 0);
+		info = axis_attention_kind_find(end.kind);
+		form = GPOINTER_TO_UINT(g_hash_table_lookup(tell->forms, axis_attention_kind_group(end.kind)));
+		end.off = info != NULL && g_hash_table_contains(tell->off, info->source);
+		end.grouped = end.subject[0] != '\0' && (form & FORM_MANY) != 0;
+		end.split = end.subject[0] == '\0' && (form & FORM_ONE) != 0;
+		/* Grouped, it may have mended meanwhile: the probe says. */
+		if (info != NULL && !end.off && !end.split)
+			probe_end(pool, info, axis_db_result_get_text(rows, i, 4), &end, &probed);
+		reason = axis_attention_reason(&end);
+		json_builder_begin_object(reasons);
+		json_builder_set_member_name(reasons, "kind");
+		json_builder_add_string_value(reasons, end.kind);
+		json_builder_set_member_name(reasons, "subject");
+		json_builder_add_string_value(reasons, end.subject);
+		json_builder_set_member_name(reasons, "reason");
+		json_builder_add_string_value(reasons, reason);
+		json_builder_end_object(reasons);
+	}
+	json_builder_end_array(reasons);
+	return builder_text(reasons);
+}
+
 /* On the reading's thread.  Returns whether it worked, and in *@gone how
  * many notices are gone and not yet told ended. */
 static gboolean
@@ -768,8 +892,17 @@ tell_run(
 	g_autofree gchar *started = g_strdup_printf("%" G_GINT64_FORMAT, tell->started_us);
 	g_autofree gchar *quiet = g_strdup_printf("%u", tell->quiet_ms);
 	g_autofree gchar *settle = g_strdup_printf("%u", tell->settle_ms);
-	const gchar *params[7];
+	g_autofree gchar *reasons = NULL;
+	const gchar *ending[6];
+	const gchar *params[8];
 
+	ending[0] = tell->items;
+	ending[1] = tell->unknown;
+	ending[2] = now;
+	ending[3] = started;
+	ending[4] = quiet;
+	ending[5] = settle;
+	reasons = tell_reasons(pool, tell, ending);
 	params[0] = tell->items;
 	params[1] = tell->unknown;
 	params[2] = tell->whole ? "true" : "false";
@@ -777,11 +910,12 @@ tell_run(
 	params[4] = started;
 	params[5] = quiet;
 	params[6] = settle;
+	params[7] = reasons;
 	*gone = 0;
 	if (!axis_db_pool_exec(pool, "SELECT attention_tell($1::jsonb, $2::jsonb, $3::boolean,"
 	        " to_timestamp($4::double precision / 1000000), to_timestamp($5::double precision / 1000000),"
-	        " $6::bigint * interval '1 millisecond', $7::bigint * interval '1 millisecond')", 7, params, &result,
-	        &error)) {
+	        " $6::bigint * interval '1 millisecond', $7::bigint * interval '1 millisecond', $8::jsonb)", 8, params,
+	        &result, &error)) {
 		*problem = g_strdup(error->message);
 		return FALSE;
 	}
@@ -1076,6 +1210,14 @@ reading_done(
 				g_critical("attention: dropping an item of %s that is not well formed (kind '%s')", source->name,
 					item->kind != NULL ? item->kind : "(null)");
 				g_ptr_array_remove_index(run->items, k - 1);
+			} else {
+				const AxisAttentionKind *info = axis_attention_kind_find(item->kind);
+
+				/* The catalogue says which source gives a kind, so that an
+				 * ended notice can say its module is off: it must be right. */
+				if (info != NULL && strcmp(info->source, source->name) != 0)
+					g_critical("attention: %s gave %s, which the catalogue of kinds has from %s", source->name,
+						item->kind, info->source);
 			}
 		}
 		/* What it could not say yet stays as it last gave it, unless it gave

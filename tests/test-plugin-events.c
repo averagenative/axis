@@ -201,10 +201,12 @@ typedef struct
 
 /* What the board gives attention_tell(): its notices, what its sources could
  * not know yet, whether every source was read, and when it started (the
- * reading is now, the quiet time five minutes, the settle time an hour). */
-#define TELL(items, unknown, whole, started) \
+ * reading is now, the quiet time five minutes, the settle time an hour); and
+ * the reasons of the notices it is about to tell ended (TELL_WHY). */
+#define TELL_WHY(items, unknown, whole, started, reasons) \
 	"SELECT attention_tell('" items "', '" unknown "', " whole ", now(), " started ", interval '5 minutes'," \
-	" interval '1 hour')"
+	" interval '1 hour', '" reasons "')"
+#define TELL(items, unknown, whole, started) TELL_WHY(items, unknown, whole, started, "[]")
 #define LONG_AGO "now() - interval '2 hours'"
 /* The disk Attic, with id 3, offline. */
 #define ATTIC(severity, count) \
@@ -373,6 +375,13 @@ static const Case cases[] = {
 	{ "attention-ended", TOLD("volume.offline", "3", "3", "1 day", "now() - interval '6 minutes'") ";"
 	  TOLD("volume.offline", "4", "3", "1 day", "now() - interval '2 minutes'"),
 	  TELL("[]", "[]", "true", LONG_AGO), "attention.ended", TELL("[]", "[]", "true", LONG_AGO) },
+	/* Ended with the reason the board gave for it; one given for a notice
+	 * that does not end is not used. */
+	{ "attention-ended-reason", TOLD("volume.offline", "3", "3", "1 day", "now() - interval '6 minutes'") ";"
+	  TOLD("volume.offline", "4", "3", "1 day", "now() - interval '2 minutes'"),
+	  TELL_WHY("[]", "[]", "true", LONG_AGO, "[{\"kind\": \"volume.offline\", \"subject\": \"4\", \"reason\":"
+	  " \"The disk Cellar is online again.\"}, {\"kind\": \"volume.offline\", \"subject\": \"3\", \"reason\":"
+	  " \"The disk Attic is online again.\"}]"), "attention.ended", NULL },
 	/* A reading that was not whole, and a kind that is not known, end
 	 * nothing. */
 	{ "attention-not-whole", TOLD("volume.offline", "3", "3", "1 day", "now() - interval '6 minutes'"),
@@ -462,6 +471,8 @@ test_case(Fixture *fx, gconstpointer data)
 		field_is(fx, "since", "1964994600");
 		field_is(fx, "state", "not-working");
 		field_is(fx, "old_state", NULL);
+		/* Only an end has a reason. */
+		field_is(fx, "reason", NULL);
 		told_is(fx, "SELECT entity FROM plugin_event", "attention:volume.offline/3");
 		told_is(fx, "SELECT kind || ' ' || subject || ' ' || severity || ' ' || count || ' ' || (gone_since IS NULL) FROM"
 			" attention_told", "volume.offline 3 3 1 true");
@@ -474,6 +485,13 @@ test_case(Fixture *fx, gconstpointer data)
 		field_is(fx, "text", "The disk Attic has been offline for 25 minutes.");
 		field_is(fx, "state", "ended");
 		field_is(fx, "old_state", "not-working");
+		/* No reason was given: an empty one, which says so. */
+		field_is(fx, "reason", "");
+		told_is(fx, "SELECT string_agg(subject, ' ' ORDER BY subject) FROM attention_told", "4");
+	} else if (strcmp(c->name, "attention-ended-reason") == 0) {
+		field_is(fx, "subject", "3");
+		field_is(fx, "reason", "The disk Attic is online again.");
+		field_is(fx, "text", "The disk Attic has been offline for 25 minutes.");
 		told_is(fx, "SELECT string_agg(subject, ' ' ORDER BY subject) FROM attention_told", "4");
 	}
 	events_are(fx, c->events);
