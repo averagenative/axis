@@ -45,11 +45,23 @@ Stored data SHALL be refreshed on a schedule according to how likely it is to ch
 - **THEN** the schedule does not refresh it
 
 ### Requirement: Provider keys are secret and stay with their provider
-A provider's key SHALL be a secret setting, SHALL be sent only to that provider's own address, and SHALL NOT appear in any page, log line or stored job.
+A provider's key SHALL be a secret: stored as a secret setting, or given by the environment, a file the environment names or the configuration file. It SHALL be sent only to that provider's own address, and SHALL NOT appear in any page, log line, error message, stored job or the output of `axisd --check-database`. A key given outside the database SHALL win over one stored on the Settings page, which SHALL stay stored and unused; the pages SHALL name what gives the key in use, never the key, and SHALL offer no way to change a key given outside the database. A given key that the provider's own rule refuses SHALL stop the daemon at start with an error naming where it came from, without the key.
 
 #### Scenario: Key stays put
 - **WHEN** a provider is configured and used, including when requests fail or are redirected
 - **THEN** its key reaches no other address and appears in no page or log
+
+#### Scenario: A key from a file
+- **WHEN** `AXIS_TVDB_KEY_FILE` names a file holding TheTVDB's key and the Settings page holds another
+- **THEN** the key from the file is the one used, the Settings page says "Given by AXIS_TVDB_KEY_FILE" with no field for the key, the Movie and TV details page says what gives it, and neither page, the log nor `axisd --check-database` shows the key
+
+#### Scenario: A key its provider refuses by its form
+- **WHEN** `AXIS_TMDB_KEY` gives TMDb's short API key
+- **THEN** the daemon stops at start with an error naming `AXIS_TMDB_KEY`, without the key
+
+#### Scenario: A given key refused by its provider
+- **WHEN** TheTVDB refuses the key `AXIS_TVDB_KEY_FILE` gives
+- **THEN** the Movie and TV details page says to give another key there and restart Axis, and nothing more is sent to TheTVDB
 
 ### Requirement: Only the lookup leaves the machine
 A request to a provider SHALL carry only the search text or a title identifier, the key and a fixed user agent.
@@ -85,14 +97,14 @@ Each provider's required notice SHALL be shown wherever its data is displayed.
 - **THEN** that provider's notice is on the page
 
 ### Requirement: Metadata page
-The daemon SHALL provide a page for administrators, in System and named "Movie and TV details", showing each details provider, whether its key or token is set, its state and limit, the size of stored data and artwork, and a test lookup.
+The daemon SHALL provide a page for administrators, in System's group Sources and named "Movie and TV details", showing each details provider, whether its key or token is set, its state and limit, the size of stored data and artwork, and a test lookup.
 
 #### Scenario: Non-administrator refused
 - **WHEN** a non-administrator requests the page
 - **THEN** the response is 403
 
 #### Scenario: The page's name
-- **WHEN** an administrator opens System
+- **WHEN** an administrator opens System, then Sources
 - **THEN** its row lists the page as "Movie and TV details", and the page has that heading and browser title
 
 ### Requirement: TMDb provider
@@ -256,11 +268,15 @@ The daemon SHALL provide TheTVDB as a secondary metadata provider for series onl
 - **THEN** no page offers it as a source, and no request is sent to it
 
 ### Requirement: TheTVDB's key is exchanged for a token held in memory
-The daemon SHALL send TheTVDB's key, and its PIN when one is set, only in the body of a login request to TheTVDB's API address. The key and the PIN SHALL be kept as secret settings. The token the login returns SHALL be kept in memory only, sent only as a bearer token in a request header to that address, renewed after 25 days, and SHALL NOT be stored, logged or shown. A request refused as unauthorised SHALL lead to one new login and one more try. A refused login SHALL mark the key refused and send nothing more to TheTVDB until the key or PIN changes.
+The daemon SHALL send TheTVDB's key, and its PIN when one is set, only in the body of a login request to TheTVDB's API address. The key and the PIN SHALL each be a secret setting or given outside the database, as a provider's key is; the pages SHALL name what gives a given PIN, never the PIN, and a refusal SHALL say which of the key and the PIN to change where. The token the login returns SHALL be kept in memory only, sent only as a bearer token in a request header to that address, renewed after 25 days, and SHALL NOT be stored, logged or shown. A request refused as unauthorised SHALL lead to one new login and one more try. A refused login SHALL mark the key refused and send nothing more to TheTVDB until the key or PIN changes.
 
 #### Scenario: Nothing kept
 - **WHEN** series are fetched from TheTVDB
 - **THEN** neither the key nor the token appears in the database, a log line, a page, a stored job or any requested URL
+
+#### Scenario: A PIN from a file
+- **WHEN** `AXIS_TVDB_PIN_FILE` names a file holding a subscriber's PIN, and TheTVDB refuses the login
+- **THEN** the Settings page says "Given by AXIS_TVDB_PIN_FILE" with no field for the PIN, the Movie and TV details page says to change the key in Settings or give another PIN there and restart Axis, and no page or log line holds the PIN
 
 #### Scenario: Expired token
 - **WHEN** a request is answered 401 with a token that worked before
@@ -303,4 +319,19 @@ While TheTVDB has a key, or any series follows its aired order, every page's foo
 #### Scenario: No key, no notice
 - **WHEN** TheTVDB has no key and no stored series follows it
 - **THEN** no page shows TheTVDB's notice
+
+### Requirement: TheTVDB's answers are read as TheTVDB gives them
+The TheTVDB provider SHALL read the answers in the shapes TheTVDB gave in the session of 2026-11-30, kept as recordings with made-up content: an order's episodes in `data.episodes` beside the series' own record, 500 to a page, followed while `links.next` is an address; the episode orders named by the record's seasons; the remote-id lookup by a TMDb number answered with films beside series, of which only the series count; and TheTVDB's placeholder picture for a series without a poster taken as no poster.
+
+#### Scenario: Three pages of an order
+- **WHEN** TheTVDB's recorded aired order of a long series is read, three pages with `links.next` null on the last
+- **THEN** every episode of the three pages is read, with TheTVDB's absolute numbers, a special's included as given
+
+#### Scenario: No poster
+- **WHEN** a search's result names TheTVDB's placeholder picture as its image
+- **THEN** the result has no poster
+
+#### Scenario: A film beside the series
+- **WHEN** the remote-id lookup by a TMDb number answers a film and a series
+- **THEN** only the series is a result, and it carries that TMDb identifier
 

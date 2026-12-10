@@ -176,7 +176,7 @@ A module description SHALL be able to carry its setting declarations, whether th
 - **THEN** it registers successfully, has no settings, depends on nothing, is not required and is enabled by default
 
 ### Requirement: Health-check mode
-The daemon binary SHALL offer a mode that checks a running daemon's health endpoint using the same configuration and exits 0 when healthy and non-zero otherwise, without opening database connections or starting jobs.
+The daemon binary SHALL offer a mode that checks a running daemon's health endpoint using the same configuration and exits 0 when healthy and non-zero otherwise, without opening database connections, starting jobs or loading plugins.
 
 #### Scenario: Healthy
 - **WHEN** health-check mode runs while the daemon is healthy
@@ -185,6 +185,10 @@ The daemon binary SHALL offer a mode that checks a running daemon's health endpo
 #### Scenario: Unhealthy or absent
 - **WHEN** health-check mode runs while the daemon reports unhealthy or is not listening
 - **THEN** it exits non-zero within five seconds
+
+#### Scenario: Plugins are on
+- **WHEN** health-check mode, the database check or `--version` runs while plugins are enabled
+- **THEN** no plugin is loaded
 
 ### Requirement: Database URL from a file
 The daemon SHALL accept the database URL from a file named by `AXIS_DATABASE_URL_FILE`, SHALL refuse to start when both that and `AXIS_DATABASE_URL` are set, and SHALL NOT log the file's content.
@@ -202,11 +206,19 @@ The daemon SHALL accept the database URL from a file named by `AXIS_DATABASE_URL
 - **THEN** the daemon exits with an error naming the path and not its content
 
 ### Requirement: Navigation entries carry a group
-A module's navigation entry SHALL be able to state the group it belongs to and whether it is for administrators only. An entry that states no group SHALL be placed in the system group.
+A module's navigation entry SHALL be able to state the group it belongs to and whether it is for administrators only. An entry that states no group SHALL be placed in the system group. An entry of the media group SHALL be able to name its media type, and an entry of the system group SHALL name one of System's groups (General, Sources, Access and network, Health); an entry of the system group that names none SHALL be reported by a warning when the daemon starts.
 
 #### Scenario: Default group
 - **WHEN** a module registers an entry without a group
 - **THEN** it appears in the system group
+
+#### Scenario: A System page names its group
+- **WHEN** a module registers an entry of the system group that names Sources
+- **THEN** the entry appears under System, in Sources
+
+#### Scenario: A System page names no group
+- **WHEN** a module registers an entry of the system group that names none of System's groups
+- **THEN** the daemon logs a warning at start that names the entry, its path and the module
 
 ### Requirement: Data directory
 The daemon SHALL keep files of its own only beneath a configured data directory, SHALL create it if absent, and SHALL refuse to start when it cannot write there.

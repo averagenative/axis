@@ -77,3 +77,25 @@ An administrator SHALL be able to set which built-in theme is used for users who
 - **WHEN** an administrator changes the default theme
 - **THEN** the login page and users without a choice use it, and users who chose a theme keep theirs
 
+### Requirement: A setting the deployment gives
+A setting declared as one the deployment may give (so far `convert.on_this_server`, from `AXIS_CONVERT_ON_THIS_SERVER` or the configuration file's `[convert] on_this_server`) SHALL, when given, win over a value stored on the Settings page, which stays stored and is not used. The Settings page SHALL show the given value and what gives it, and SHALL NOT change it; a submission of it SHALL be refused, naming what gives it. A given value SHALL be checked as a submission is, and one that is not valid SHALL stop the daemon's start, naming where it came from.
+
+#### Scenario: Given off
+- **WHEN** `AXIS_CONVERT_ON_THIS_SERVER=false` and the page stores it on
+- **THEN** the setting is off, and the page says that `AXIS_CONVERT_ON_THIS_SERVER` gives it and that it cannot be changed there
+
+#### Scenario: Not a value
+- **WHEN** `AXIS_CONVERT_ON_THIS_SERVER=maybe`
+- **THEN** the daemon does not start, and says that `AXIS_CONVERT_ON_THIS_SERVER` is not on or off
+
+### Requirement: A plugin's settings are kept apart
+A plugin's settings SHALL be declared by the plugin, kept with it and checked against its declaration, and SHALL NOT be settings of Axis. A secret one SHALL be write-only, as Axis's are, and SHALL be in no page, log, error or event.
+
+#### Scenario: A secret of a plugin
+- **WHEN** an administrator saves a secret of a plugin
+- **THEN** no page, log line, event or recorded run holds it, and saving again with the field empty keeps it
+
+#### Scenario: The plugin's file is gone
+- **WHEN** a plugin's file is removed and put back
+- **THEN** its settings are as they were
+

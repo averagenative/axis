@@ -356,23 +356,15 @@ The daemon SHALL ship only its built-in site definitions, the small set it maint
 - **THEN** it is refused with the reason, and the definitions installed before are unchanged
 
 ### Requirement: An administrator can list Jackett's site definitions
-The daemon SHALL let an administrator ask for the list of the site definition files in Jackett's repository, and SHALL ask only then: no request for it SHALL be made at start, by a job, on a schedule or by opening a page. The list SHALL be read at one commit of the repository and kept with that commit and the time it was read, in place of the list before. It SHALL show each file's name, whether a definition of that id is installed and whether the installed copy differs, and SHALL be searchable by name. Only a name of lower-case letters, digits and hyphens followed by `.yml` SHALL be taken; any other entry SHALL be left out and counted. When the service refuses for its rate limit, the page SHALL say so in a plain sentence and the list before SHALL be kept. The page SHALL name the licence Jackett is published under and link to it. Every action here SHALL be an administrator's, checked for the form's token.
+The daemon SHALL let an administrator ask for the list of the site definition files in Jackett's repository, and SHALL ask only then: no request for it SHALL be made at start, by a job, on a schedule or by opening a page. The list SHALL be read at one commit of the repository and kept with that commit and the time it was read, in place of the list before. It SHALL show each file's name, whether a definition of that id is installed and whether the installed copy differs, and SHALL be searchable by name. Only a name of lower-case letters, digits and hyphens followed by `.yml` SHALL be taken; any other entry SHALL be left out and counted. When the folder's list from the contents API holds as many files as that API gives at most (1,000), the daemon SHALL read the folder again from the repository's git tree at the same commit and take only the files directly in the folder. A tree that the service says it cut, that does not say whether it is whole, or that cannot be read SHALL be refused with a sentence that says why, and the list before SHALL be kept; a part of a folder SHALL never be taken for the whole. When the service refuses for its rate limit, the page SHALL say so in a plain sentence and the list before SHALL be kept. The page SHALL name the licence Jackett is published under and link to it. Every action here SHALL be an administrator's, checked for the form's token.
 
-#### Scenario: The list is asked for
-- **WHEN** an administrator selects See what Jackett has
-- **THEN** the daemon asks for the branch's commit and for the folder's files at that commit, keeps the list with that commit and the time, shows the files, and fetches no file
+#### Scenario: A folder at the limit
+- **WHEN** the contents answer holds 1,000 files and the tree at the commit holds 1,200 files of the folder, files of other folders and a folder below it
+- **THEN** the list holds the 1,200 files of the folder, none of the others, and is not marked as cut
 
-#### Scenario: Nothing at start
-- **WHEN** the daemon starts and an administrator opens the Indexers page and the fetch page
-- **THEN** no request has been made to the service
-
-#### Scenario: Rate limited
-- **WHEN** the service answers that too many requests were made
-- **THEN** the page says so plainly with when to try again, and the list kept is unchanged
-
-#### Scenario: A viewer
-- **WHEN** a user who is not an administrator, or a post without the form's token, asks for the list
-- **THEN** it is refused and no request is made to the service
+#### Scenario: A tree that was cut
+- **WHEN** the contents answer holds 1,000 files and the service says that the tree is truncated
+- **THEN** the refresh is refused with a sentence that says the list could not be read whole, and the list before and every installed definition are unchanged
 
 ### Requirement: Fetched definitions are the listed files, judged like any other
 The daemon SHALL fetch only the files an administrator ticked, at most 50 for one request and each at most 256 KiB, each at the commit of the list kept. A file's name SHALL be taken only in the accepted form and only when it is in the list kept; it SHALL never be used as a path. A file whose bytes do not have the git blob id the list gave SHALL NOT be installed. Each file SHALL be judged by the same loader, with the same limits, as a definition installed by hand, and one that fails SHALL NOT be installed and SHALL be shown with its reason. A definition whose id is not its file's name, or whose id is a built-in definition's, SHALL be refused. An installed file SHALL be stored where definitions installed by hand are, with its origin recorded: Jackett, the file's name, the commit, the file's hash and the time. Installing SHALL NOT add, switch on or search an indexer. Requests SHALL go only to the service's two fixed hosts over https, and SHALL NOT follow a redirect to another host.
@@ -445,4 +437,23 @@ A request marked as being for an anime series, words included, SHALL ask in the 
 #### Scenario: Kept apart in the cache
 - **WHEN** an episode is asked for as an anime series' request after the same episode was asked for unmarked
 - **THEN** the anime request is sent to the indexers, and is not answered from what was kept of the unmarked one
+
+### Requirement: An indexer that is not working is asked again
+The daemon SHALL ask a switched-on indexer that does not answer, or fails, again by itself, as a person's test asks it, and SHALL record what it finds as a test does: an indexer that answers SHALL be working again with no person. The first time SHALL be one minute after the contact that found it so, and each later time after a wait as long as the indexer had then been not working, at most 10 minutes. The daemon SHALL NOT ask again an indexer that refused its key, one that is switched off, one held because the site asked Axis to wait or because its allowance is used up while that lasts, or one that Axis holds because its pages changed or it answers with a browser challenge.
+
+#### Scenario: Back after a restart
+- **WHEN** an indexer is found not answering while its container restarts, and answers again a minute later
+- **THEN** Axis asks it again within a few minutes, and its state is working without a person's test
+
+#### Scenario: Still not answering
+- **WHEN** an indexer that is not answering is asked again and still does not answer
+- **THEN** the failed contact is recorded, and since when it has not been working is kept
+
+#### Scenario: A refused key
+- **WHEN** an indexer refused its key
+- **THEN** Axis does not ask it again by itself
+
+#### Scenario: Held by Axis for its pages
+- **WHEN** a site's pages no longer look as its definition expects, and its hold's hour is over
+- **THEN** the job does not ask it: a search, or a person's test or check, does
 

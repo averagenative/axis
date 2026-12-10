@@ -739,7 +739,7 @@ The import of a download whose grab was forced SHALL NOT judge the title in a fi
 - **THEN** the import is blocked with the runtime reason, as any import is
 
 ### Requirement: A download's files can be assigned by hand
-An administrator SHALL be able to assign by hand the files of an import that is blocked or partly imported and holds a video file, and, for a movie, the files of a completed download that has no open import (the manual import page's tick "Assign by hand" opens an import that reads the files and imports nothing until they are assigned). For each video file the person says that it is the movie (one file at most), or which episodes of the series it holds (episodes of one season, written as S01E03 or S01E03 S01E04, in the numbering the series follows now), or that it is left alone. A review SHALL show, before anything is done, what each chosen file becomes and is named, each library file it would replace with its quality and whether the new file is better, its runtime beside the expected one, and the files left alone; it SHALL be the import's own decision on the files its last run recorded, so that the run does what the review showed. Replacing a library file SHALL need a tick for that file, and a runtime outside the tolerance a tick for that file. Applying SHALL be refused when the import is no longer blocked or partly imported, when another grab claims a chosen episode, when two files are given the same episode, and when the review is out of date. An assigned file SHALL be imported without judging its name, whether it is wanted, or the quality profile; it SHALL still have to be a readable video, and the volume guards, verification and placing rules SHALL apply. A missing tick SHALL never be overridden: "import anyway" SHALL NOT let an assigned file replace a library file, and a tick SHALL hold only while that library file has the quality the review showed. When one assigned file cannot be taken as assigned, none of the assigned files SHALL be imported, nothing in the library SHALL be replaced, and the import SHALL be held to be assigned again. A file that was not chosen SHALL NOT be imported, moved or deleted by the assignment, and after an import whose files were assigned the download's folder SHALL NOT be deleted. A replaced file SHALL be retired to the recycle folder by the rules of any upgrade. When the chosen files are placed the import SHALL end imported, its grab SHALL be closed, and episodes it claimed that got no file SHALL be free again. A download held because the series changed its numbering after the grab SHALL have its files read and recorded, and SHALL be imported once its files are assigned. The assignment SHALL be recorded with the person's name on the import and in the title's history, and each link it makes SHALL be marked as made by a person through an assignment, and kept by hand.
+An administrator SHALL be able to assign by hand the files of an import that is blocked or partly imported and holds a video file; the files of a series' import that ended imported with a video file it did not place, while the files it left are where they were by its records (no removal of its download was asked of the client and no deletion of its folder is due or done, or a rule left its folder); and the files of a completed download, or of a folder of a downloads root, that has no open import (the manual import page's tick "Assign by hand", for a movie or for a series, opens an import that reads the files and imports nothing until they are assigned). For each video file the person says that it is the movie (one file at most), or which episodes of the series it holds (episodes of one season, written as S01E03 or S01E03 S01E04, in the numbering the series follows now), or that it is left alone. A review SHALL show, before anything is done, what each chosen file becomes and is named, each library file it would replace with its quality and whether the new file is better, its runtime beside the expected one, and the files left alone; it SHALL be the import's own decision on the files its last run recorded, so that the run does what the review showed. Replacing a library file SHALL need a tick for that file, and a runtime outside the tolerance a tick for that file. Applying SHALL be refused when the import is no longer blocked, partly imported, or imported with files left where they were, when another grab claims a chosen episode, when two files are given the same episode, and when the review is out of date. An assigned file SHALL be imported without judging its name, whether it is wanted, or the quality profile; it SHALL still have to be a readable video, and the volume guards, verification and placing rules SHALL apply. A missing tick SHALL never be overridden: "import anyway" SHALL NOT let an assigned file replace a library file, and a tick SHALL hold only while that library file has the quality the review showed. When one assigned file cannot be taken as assigned, none of the assigned files SHALL be imported, nothing in the library SHALL be replaced, and the import SHALL be held to be assigned again. A file that was not chosen SHALL NOT be imported, moved or deleted by the assignment, and after an import whose files were assigned the download's folder SHALL NOT be deleted. A replaced file SHALL be retired to the recycle folder by the rules of any upgrade. When the chosen files are placed the import SHALL end imported, its grab SHALL be closed, and episodes it claimed that got no file SHALL be free again. An import that ended imported and is assigned SHALL open again as a partly imported one does: what it placed SHALL stay, and the files that were not chosen SHALL stay where they are. A download held because the series changed its numbering after the grab SHALL have its files read and recorded, and SHALL be imported once its files are assigned. The assignment SHALL be recorded with the person's name on the import and in the title's history, and each link it makes SHALL be marked as made by a person through an assignment, and kept by hand.
 
 #### Scenario: A pack none of whose files matched
 - **WHEN** a series' import is blocked because no file's name gives an episode, and an administrator assigns two of its four video files to S01E01 and S01E02 and applies
@@ -776,6 +776,14 @@ An administrator SHALL be able to assign by hand the files of an import that is 
 #### Scenario: A viewer
 - **WHEN** someone who is not an administrator posts an assignment
 - **THEN** it is refused
+
+#### Scenario: The files a series' import left
+- **WHEN** a series' import of a folder of a downloads root ended imported, having placed a file named S01E01E02 on both episodes and left a file whose name says no episode, and an administrator assigns that file to S01E03 and applies
+- **THEN** the import opens again and ends imported, the file is on S01E03, linked as assigned by that person, and the file on S01E01 and S01E02 stays
+
+#### Scenario: The files it left are gone
+- **WHEN** a series' import ended imported with a file left, and its download was removed from its client with its files
+- **THEN** its page offers no "Assign by hand", and the review says that the files it left are not where they were
 
 ### Requirement: Duplicates are listed with a recommendation
 A page named Duplicates SHALL list every movie with more than one linked video file that is present, and every episode the numbering has with more than one, each file with its quality, size, running time, disk, how it was linked and whether it is kept by hand, pinned, or on a disk that cannot be written. A file that holds several episodes SHALL NOT be a duplicate by itself, and a video file linked to nothing SHALL NOT be listed. The page SHALL recommend a file to keep, and set a tick for another, only when the files are copies of one thing as far as Axis can tell: every file of the group has an analysis that read the file as it is now (status ok, a running time, a size above 0), no two running times differ by more than 5% of the shorter, and no file name states a part of a set that another does not. Otherwise it SHALL recommend nothing, set no tick, and say why in plain words. When it recommends, it SHALL say in words with the reason which file to keep, telling two files apart as an upgrade does: by the title's quality profile when it ranks the two qualities in different tiers, else by the standard quality ladder (a quality the profile does not list SHALL NOT lose for that alone; unlike an upgrade, two qualities in one tier of the profile are also told apart by the ladder), then within one quality by the revision and the score, then the larger file, then the one kept or linked by hand. When nothing tells two files apart, nothing is known of the quality of one, or two files of one quality differ in size while their revision and score cannot be read, the page SHALL say that Axis cannot tell and SHALL recommend nothing. Nothing SHALL be recommended for removal when the file to keep is on a disk that is offline or mismatched. A file kept or linked by hand SHALL NOT be recommended for removal without saying that a person linked or keeps it. A pinned file, a file on a disk that is offline, mismatched or read-only, and the only file of another episode on a disk that is online SHALL NOT be offered for removal. Nothing SHALL be removed by the page being shown. The page SHALL link to Disk usage's report of likely duplicate files, which stays the one list of files with the same content and of titles in more than one place.
@@ -817,7 +825,7 @@ A page named Duplicates SHALL list every movie with more than one linked video f
 - **THEN** the groups are shown, with no way to review or remove
 
 ### Requirement: A duplicate is removed only through the recycle folder, by a person
-An administrator SHALL be able to review one group: the review SHALL list exactly which files would go to the recycle folder and which stay, each removable file with a tick of its own, set beforehand only for a file Axis recommends removing that was not kept or linked by hand, and it SHALL write nothing. Removing SHALL be one post with the review's digest. It SHALL be refused, with nothing removed, when the digest no longer matches, when every file of the group is ticked, when more than 20 files are ticked, when no file that stays is one the title can be left with, when a ticked file is pinned, on a disk that cannot be written or the only file of another episode, when a ticked file is no longer linked to the movie or the episode of the group, when an import of the title is open, when a grab of the movie or the episode is open, when a conversion of a ticked file is queued, being encoded, checked or placed, and for someone who is not an administrator. A file the title can be left with SHALL be on a disk that is online, on that disk at that moment as the library records it (a regular file with the recorded inode and size), not empty, and read by the analysis as it is now; a row of the index that says present SHALL NOT be enough. Every other episode that a ticked file holds SHALL keep such a file too, judged by the same test, or the removal SHALL be refused. The digest SHALL cover everything the review showed and the recommendation stood on, among it who linked a file by hand, what else a file holds, and each file's analysis and running time. A file that was not ticked SHALL NOT be removed. A ticked file SHALL be retired into the recycle folder of its own disk by the import's own path for a replaced file, never deleted directly, and its link SHALL go with its index row; it SHALL be deleted from the recycle folder after `import.recycle_retention` by the cleanup job. Subtitle files beside a removed file SHALL be left where they are, and the review SHALL say so. When that retention is 0 the review SHALL say that the file is deleted for good. When a ticked file cannot be moved after the checks passed, the other ticked files SHALL still be moved, and the page SHALL say how each went. The removal SHALL be recorded in the title's history with the person's name, where each file is in the recycle folder, and when it is deleted from there. What the page says afterwards SHALL be what happened: a file that was moved while its record could not be written SHALL be said to be in the recycle folder, never "not removed", and the cleanup job SHALL finish such a record, or forget it when the file never moved. A page SHALL list the duplicates removed, with where each is, what it was a file of, who removed it and when, and when it is deleted; it SHALL offer no restore.
+An administrator SHALL be able to review one group: the review SHALL list exactly which files would go to the recycle folder and which stay, each removable file with a tick of its own, set beforehand only for a file Axis recommends removing that was not kept or linked by hand, and it SHALL write nothing. Removing SHALL be one post with the review's digest. It SHALL be refused, with nothing removed, when the digest no longer matches, when every file of the group is ticked, when more than 20 files are ticked, when no file that stays is one the title can be left with, when a ticked file is pinned, on a disk that cannot be written or the only file of another episode, when a ticked file is no longer linked to the movie or the episode of the group, when an import of the title is open, when a grab of the movie or the episode is open, when a conversion of a ticked file is queued, being encoded, checked or placed, and for someone who is not an administrator. A file the title can be left with SHALL be on a disk that is online, on that disk at that moment as the library records it (a regular file with the recorded inode and size), not empty, and read by the analysis as it is now; a row of the index that says present SHALL NOT be enough. Every other episode that a ticked file holds SHALL keep such a file too, judged by the same test, or the removal SHALL be refused. The digest SHALL cover everything the review showed and the recommendation stood on, among it who linked a file by hand, what else a file holds, and each file's analysis and running time. A file that was not ticked SHALL NOT be removed. A ticked file SHALL be retired into the recycle folder of its own disk by the import's own path for a replaced file, never deleted directly, and its link SHALL go with its index row; it SHALL be deleted from the recycle folder after `import.recycle_retention` by the cleanup job. Subtitle files beside a removed file SHALL be left where they are, and the review SHALL say so. When that retention is 0 the review SHALL say that the file is deleted for good. When a ticked file cannot be moved after the checks passed, the other ticked files SHALL still be moved, and the page SHALL say how each went. The removal SHALL be recorded in the title's history with the person's name, where each file is in the recycle folder, and when it is deleted from there. What the page says afterwards SHALL be what happened: a file that was moved while its record could not be written SHALL be said to be in the recycle folder, never "not removed", and the cleanup job SHALL finish such a record, or forget it when the file never moved. A page SHALL list the duplicates removed, with where each is, what it was a file of, who removed it and when, and when it is deleted; for an administrator it SHALL offer to put back each file that is in the recycle folder and not due to be deleted within two minutes (see "A removed duplicate can be put back"). The removal SHALL record on the file's recycle row what the file was linked to: the module, the title, the episodes it held, and the quality and release name its link recorded.
 
 #### Scenario: The recommended file removed
 - **WHEN** an administrator reviews Copper Heron (1995), leaves the tick on the HDTV 720p file and confirms
@@ -1055,4 +1063,199 @@ A file of the download that has another name in a library folder (a hard link) S
 #### Scenario: A download recorded as gone that its client lists
 - **WHEN** Axis recorded the download as gone from its client and the client lists it now
 - **THEN** nothing is deleted, and the page says that Axis deletes nothing under a download its client has
+
+### Requirement: A series' download or folder can be imported by hand
+An administrator SHALL be able to import by hand, for a managed series, a completed download that has no open import or a folder or file at the top of a downloads root, as a movie's: a page SHALL list them; a page SHALL show, before anything is done, what Axis reads from the one chosen (each file, its kind, size, runtime and picture), the series to choose, the tick "Assign by hand", and what will happen (each video file's episodes read from its own name, a file that holds two episodes linked to both, each file that holds a wanted episode imported, every other file left where it is with its reason); and the import SHALL be opened only by an administrator's post with the session's token. The import SHALL be the series' import of the file-by-file rules, its files read by their names, never another series'. A download's files SHALL be moved or hardlinked as any import's, and the files of a folder of a downloads root SHALL be hardlinked or copied and stay where they are. It SHALL be refused while another import of the series, or of the download, is open. The Imports page SHALL link to the page while the TV module is on.
+
+#### Scenario: A double episode imported by hand
+- **WHEN** an administrator imports by hand, for Harbour Lights, a folder of a downloads root that holds a file named Harbour.Lights.S01E01E02 and a file whose name says no episode
+- **THEN** the first file is in the library linked to S01E01 and S01E02, the second is left in the folder with its reason, both stay in the folder, and the import ends imported and offers "Assign by hand"
+
+#### Scenario: The page writes nothing
+- **WHEN** an administrator opens the page of a folder for a series
+- **THEN** no import is opened until the form is posted, and the page offers no choice of a movie's file
+
+#### Scenario: A viewer
+- **WHEN** someone who is not an administrator opens the page or posts it
+- **THEN** it is refused
+
+### Requirement: A file linked by hand can be renamed to match its link
+An administrator SHALL be able to give a video file that a person linked by hand on a links page (to a movie, or to episodes) the name an import would give it now, in the folder it is in: the import's naming, from the title, the episodes it holds, the quality and release name its link records, the file's own name and what the analysis read of the file as it is now. Each subtitle in that folder whose name begins with the file's name, and that is not the subtitle of another video there whose name is longer, SHALL be renamed with it as an import names a film's subtitles. A review SHALL show, before anything is done, each name and the name it gets, and SHALL write nothing. Only the names SHALL change: the file SHALL stay in its folder, on its disk, under its inode, and keep its link. A name that is taken in the folder, on the disk or in the library index, SHALL never be replaced: the review SHALL say so and nothing SHALL be renamed. It SHALL be refused when the link was not made by hand on a links page, when import.rename is off, when the file is pinned, when an import of the title is open, while a conversion of the file is under way, when the file on its disk is not the one the library records, and when the review is out of date. Each rename SHALL be one rename in the folder that never replaces a name, through a write guard, reached without following a link. A record of intent for each name SHALL be committed before the first rename; the record after them (each renamed index row's new path, the intent rows gone, and the title's history with the person's name) SHALL be one transaction, made with the pool's record of a step outside the database, so that an answer lost after its COMMIT is read before it is made again. A record that is not made SHALL be finished by the hourly cleanup from where each inode is: at the new name, the index row SHALL take it; at the old name with nothing of it at the new one, the record of intent SHALL be forgotten; anything else SHALL be left for the next time. The media servers SHALL be asked to look at the title's folder again.
+
+#### Scenario: A film and its subtitle renamed
+- **WHEN** a file linked by hand to Hearth (1995) is named hearth.1995.1080p.web-dl.x264-grp.mkv beside hearth.1995.1080p.web-dl.x264-grp.en.srt, and an administrator renames it
+- **THEN** the file is named as an import names Hearth (1995)'s file, the subtitle after it with .en.srt, the file is the same inode and is still linked, the library index has both new paths, and the movie's history says what was renamed
+
+#### Scenario: A rename whose new name is taken
+- **WHEN** a file of the new name is in the folder
+- **THEN** the review says so and offers nothing, a post made from an earlier review renames nothing, and the file of that name is unchanged
+
+#### Scenario: The record lost after the renames
+- **WHEN** the files have their new names and the record is not made
+- **THEN** the index keeps the old path and the records of intent stay; the next cleanup gives the index row the new path and forgets the records of intent
+
+#### Scenario: The answer of the record lost
+- **WHEN** the record's COMMIT is made and its answer lost
+- **THEN** the transaction is read on another connection, found committed, and the rename is done
+
+#### Scenario: An episode's file
+- **WHEN** a file linked by hand to S01E03 of Harbour Lights is reviewed
+- **THEN** its new name is the series' and S01E03's, as an import names it
+
+### Requirement: A removed duplicate can be put back
+An administrator SHALL be able to put back a duplicate removed on the Duplicates page while it is in the recycle folder and more than two minutes from being deleted. A review SHALL show, before anything is done, where it is, the place it goes back to, its size, when it would be deleted, and what it is linked to again, and SHALL write nothing. It SHALL go back to the place it had, on its own disk, by one rename that never replaces a name, through a write guard, reached without following a link; it SHALL be refused, with nothing moved, when its place is taken, when its folder is gone, when the file in the recycle folder is not the one recorded (its inode and size), when its time is up, when an import of the title is open, when its disk cannot be written, and when the review is out of date. It SHALL be indexed at its place and linked again to the movie, or to every episode it held that the series still has, with the standing its link had when it was removed (an ordinary import's file ordinary and not kept by hand, a file brought over brought over, a file linked or kept by hand so, with the hand facts it had and not those of the person who put it back; a row that stored no standing ordinary, and the review SHALL say so); a file whose title is no longer managed, whose episodes are gone, or whose row does not say what it was a file of, SHALL go back unlinked, and the review SHALL say so. The row SHALL be marked as being put back (its record of intent) before the rename, only while it is kept and not about to be deleted, so that the cleanup, which deletes only a kept row that is due, never deletes the file meanwhile; a rename that fails SHALL mark it kept again, its time as it was. The record after the rename (the index row, the link, the row marked put back, the title's history with the person's name) SHALL be one transaction made with the pool's record of a step outside the database. A record that is not made SHALL be finished by the hourly cleanup from where the file is: at its place, the record SHALL be made as the put back would have made it; in the recycle folder at its recorded place, the row SHALL be kept again; anything else SHALL be left for the next time. The list of recycled duplicates SHALL say which were put back, by whom and when.
+
+#### Scenario: Put back
+- **WHEN** an administrator puts back the HDTV 720p file removed from Hearth (1995)
+- **THEN** it is at its place again, the same inode, in the index and linked to the movie with the standing it had (an ordinary import's file is not kept by hand; one linked by hand by another person keeps that person's facts), with the quality and release name it had, the movie has two files again, and the movie's history says who put it back
+
+#### Scenario: Its place taken again
+- **WHEN** a file is at the removed file's place again
+- **THEN** the review says so and offers nothing, a post made from an earlier review moves nothing, and both files are as they were
+
+#### Scenario: The record lost after the move
+- **WHEN** the file is back at its place and the record is not made
+- **THEN** the row is still being put back, the cleanup does not delete the file, and the next cleanup indexes it, links it and marks the row put back
+
+#### Scenario: The answer of the record lost
+- **WHEN** the record's COMMIT is made and its answer lost
+- **THEN** the transaction is read on another connection, found committed, and the put back is done
+
+#### Scenario: A viewer
+- **WHEN** someone who is not an administrator opens the review or posts it
+- **THEN** it is refused, and the list of recycled duplicates offers them nothing
+
+### Requirement: A retired file's record is finished by the next run
+The record that an upgrade's old file (or its subtitle) was moved into the recycle folder, and the record that a placed file was linked to its title, SHALL be made again after a deadlock or a lock not had in time, and when their answer was lost SHALL be read before they are made again or reported failed. When the record of a file moved into the recycle folder still cannot be made, the run SHALL stop instead of reporting the file as not moved, and SHALL NOT record the import. The next run SHALL finish that record from where the file is: in the recycle folder, its recycle row is kept and, when it is no longer at its place in the library, its old index row and its link to the title are dropped in the same transaction; the run SHALL NOT retire it again, and SHALL then record the upgrade. The file SHALL be looked for under every name the volume write layer could have given it there, built by the write layer's own rule (a long name cut to leave room for the number), and it SHALL be taken as not moved only when that place is proven absent: a recycle folder or a name that cannot be looked at now (an I/O error, access refused, no descriptor left) SHALL keep the row, and the import SHALL stop, saying why, look again a few times, then wait for a person.
+
+#### Scenario: The record fails after the old file moved
+- **WHEN** an upgrade has moved the old film (or its subtitle) into the recycle folder and its record cannot be made
+- **THEN** the run stops, the import is not recorded, and the next run finishes the record, retires nothing twice, says nothing of a file that stayed, and records the upgrade with the film linked to its new file only
+
+#### Scenario: The run dies after the old file moved
+- **WHEN** the daemon stops between the move of the old film into the recycle folder and its record
+- **THEN** the next run finishes the record and records the upgrade, as above
+
+#### Scenario: A long name given a number
+- **WHEN** the old film's name is 250 bytes long and its own name is taken in the recycle folder, so that it was moved there under a numbered name, and the run stopped before its record
+- **THEN** the next run finds it under that name, finishes the record and records the upgrade, as above; so does the cleanup's recovery for a duplicate removed by hand
+
+#### Scenario: The recycle folder cannot be read
+- **WHEN** the next run cannot look at the place in the recycle folder where the old file was moved
+- **THEN** the record is kept, nothing is retired or moved, and the import waits saying the place cannot be looked at now; once it can, the record is finished as above
+
+#### Scenario: The record's answer lost
+- **WHEN** the record of an old file moved into the recycle folder commits and its answer is lost, or is ended as a deadlock once
+- **THEN** the upgrade is recorded in the same run, each old file in the recycle folder once and recorded there
+
+#### Scenario: The link's answer lost
+- **WHEN** the record that links the new file to its title commits and its answer is lost
+- **THEN** the record is read, taken for made, and the import goes on in the same run
+
+#### Scenario: The link lost in a run taken up again
+- **WHEN** a run taken up again after an earlier run linked the new file, whose link was undone since, loses its own link before its COMMIT
+- **THEN** the link is made again, and the import is recorded with the new file linked to its title
+
+### Requirement: The import of a one-click grab that recorded files as staying replaces nothing
+For a series' download whose grab recorded files as staying (a one-click grab of a release that filled an episode without a file: see the tv requirement "One click takes a release for the episodes that have no file, and replaces nothing"), no library file of the episodes any of its video files holds SHALL be replaced, retired, recorded as replaced or judged against, whether the grab recorded it or not, whether it is protected or not, whether it was linked before the grab or after it, and whether the grab claimed its episodes or not, whatever the profile, the setting Better releases or "import anyway" say; none SHALL block the import. A video file of such a download SHALL be placed only when it holds an episode that has no present video file, linked to every episode it holds, with the other files staying where they are, linked as they were. A video file all of whose episodes have files SHALL be left in the download with its reason, since placing it would only make a second copy. The file's record and the import SHALL say which episodes keep their files beside the new one, that each has two files now, and that the Duplicates page lists them; the import's text SHALL name at most ten such episodes and count the rest. The Duplicates page SHALL NOT offer the new file for removal while it is the only file of another episode it holds. The import of a grab that recorded no file as staying SHALL judge the files as before, a file kept by hand or brought over blocking the import.
+
+#### Scenario: The double episode
+- **WHEN** the import of S01E03E04, grabbed with Grab it anyway while S01E04's file was brought over and recorded as staying, runs
+- **THEN** the new file is linked to S01E03 and S01E04, S01E04's old file is the very file where it was, linked and brought over, nothing is in the recycle folder, the import ends imported and says "S01E04 keeps its file beside the new one ... so it has two files now. The Duplicates page lists both"
+
+#### Scenario: Import anyway cannot reach it
+- **WHEN** such an import is blocked for another reason and a person chooses "import anyway"
+- **THEN** the recorded file is still neither replaced nor retired
+
+#### Scenario: An episode the grab did not claim
+- **WHEN** the grab of S01E03E04 recorded S01E04's file as staying, the download's file is named S01E02E03E04, S01E02 has no file, and a person chooses "import anyway"
+- **THEN** the new file is linked to S01E02, S01E03 and S01E04, and S01E04's file stays where it is, linked and kept
+
+#### Scenario: A file linked after the grab
+- **WHEN** a season pack was grabbed this way for S01E02 to S01E04, and S01E02 got a file no mark protects before the download completed
+- **THEN** that file stays where it is, linked; the pack's file of S01E02 is left in the download; S01E03 and S01E04 are imported
+
+#### Scenario: A file of episodes that have files
+- **WHEN** a season pack grabbed this way holds a file of S01E01 alone, and S01E01 has a file
+- **THEN** that file is left in the download with the reason that S01E01 has a file already, and the pack's other files are imported
+
+#### Scenario: The Duplicates page
+- **WHEN** after the double episode's import an administrator reviews S01E04 on the Duplicates page
+- **THEN** both files are listed, the new file is held as the only file of S01E03 and is not offered, and a post that removes it is refused
+
+### Requirement: A file's name that begins with the grabbed release's group is read without it
+When the title read from a video file's own name is not the title that the import is for, the import SHALL read that name once more without a leading `<group>-`, where `<group>` is the release group read from the name of the release grabbed for the import, compared without case, and SHALL accept the name when what is left reads as the title by the same checks, its year among them. It SHALL NOT take off any other first word, and SHALL take off nothing when no release name or no group is known. This SHALL hold for a film's file and for each video file of a series' download, whose episodes SHALL then be read from what is left. Every other check of the import SHALL apply as before, and a name that is still not the title's SHALL be refused with the reason read from the whole name.
+
+#### Scenario: A film's file named by its group first
+- **WHEN** Axis grabbed `Example.Movie.2010.1080p.WEB.H264-GRP` for Example Movie (2010), and its download holds one video file, `grp-example.movie.2010.en-1080p.mkv`
+- **THEN** the import goes through by itself, and the file is placed as Example Movie (2010)
+
+#### Scenario: The group in another case
+- **WHEN** the file is `Grp-Example.Movie.2010.en-1080p.mkv`, or the release's group is written `grp` and the file begins with `GRP-`
+- **THEN** the group is taken off as well, and the import goes through
+
+#### Scenario: Another group in front
+- **WHEN** the file is `oth-example.movie.2010.en-1080p.mkv`
+- **THEN** the import is blocked: its name reads as another movie, "oth-example movie"
+
+#### Scenario: No group known
+- **WHEN** the grabbed release's name has no group, or the import has no release name
+- **THEN** nothing is taken off the file's name, and `grp-example.movie.2010.en-1080p.mkv` is blocked as before
+
+#### Scenario: The group, but another year
+- **WHEN** the file is `grp-example.movie.1990.en-1080p.mkv`
+- **THEN** the import is blocked: what is left is not Example Movie (2010)
+
+#### Scenario: A title with a hyphen of its own
+- **WHEN** the film is Man (2010), its grabbed release `Man.2010.1080p.WEB.H264-GRP`, and its file `Newt-Man.2010.1080p.WEB.H264-GRP.mkv`
+- **THEN** nothing is taken off, since `Newt` is not the group, and the import is blocked as another movie, as before
+
+#### Scenario: An episode's file named by its group first
+- **WHEN** Axis grabbed `Example.Show.S01E02.1080p.WEB.H264-GRP` for Example Show, and its download holds `grp-example.show.s01e02.1080p.mkv`
+- **THEN** the file is imported as S01E02, and a file of the same download named `oth-example.show.s01e03.1080p.mkv` is left, with its reason
+
+### Requirement: A YouTube video fetched for an episode is imported from Axis's own folder in the root
+A download inside the title's library root (or holding it) SHALL NOT be imported into it, except a download of the protocol `youtube` whose place is a folder directly in the root's `.axis-youtube` folder, Axis's own, where the built-in client left a video fetched for an episode. Its files SHALL be moved, whatever "Files taken from a download" says, nothing SHALL be asked of its client afterwards, and no leftover folder SHALL be recorded for the cleanup: the YouTube downloader removes that folder.
+
+#### Scenario: Imported from Axis's own folder
+- **WHEN** a video fetched for an episode completes in `<root>/.axis-youtube/<video id>-<job>` and its import runs
+- **THEN** it is imported, its file moved by one rename into the series' folder, and the folder it came from holds nothing
+
+#### Scenario: Any other download inside the root
+- **WHEN** a download of another protocol, or one in another folder of the root, is imported into that root
+- **THEN** it is blocked as before, saying that Axis does not import a folder of the library into itself
+
+### Requirement: The import of a season pack a search took to fill a season places no second copy
+For a series' download taken to fill a season that is partly on disk, by a search or by a person's one-click grab (Grab, or Grab it anyway) of a release its search judged a fill (see the tv requirement "A season search fills a season that is partly on disk"), which the grab records itself with the episodes it fills, the import SHALL replace no file, as for a one-click grab that recorded files as staying, whether or not the grab recorded any file as staying: no library file of the episodes its files hold SHALL be replaced, retired, recorded as replaced or judged against, whatever the profile, the setting Better releases or "import anyway" say. A video file of such a download SHALL be placed only when every episode it holds has no present video file, is one the grab fills, is still monitored and not held, and has no linked video file that a scan of the library did not see lately (suspected). Any other file SHALL be left in the download with its reason: a file that holds an episode with a file, a file that also holds an episode with no file included, since placing it would give that episode a second copy; a file of an episode the grab does not fill, or that is no longer monitored, or is held (see "The import places no file on an episode held after migration, except for a grab by hand"); and a file of an episode whose file a scan did not see lately, which the rules of the library and of wanted episodes then decide. When the import ends, each episode the grab fills that got no file, is still monitored and not held, and has no linked file SHALL be named on the grab's record and in the series' history, which SHALL say that no search takes the same release again for it. The download SHALL be done with, and removed from its client as any imported download is, when every file it is to place is placed.
+
+#### Scenario: The pack's copies of the files that stay
+- **WHEN** the import of a pack of season 1 taken to fill S01E06 to S01E08 runs, and S01E01 to S01E05 have files
+- **THEN** S01E06 to S01E08 are placed, each of the pack's files of S01E01 to S01E05 is left in the download with the reason that the download was taken by a search to fill a season and replaces nothing, the old files are where they were, nothing is in the recycle folder, and the download is removed from its client
+
+#### Scenario: A double episode's file
+- **WHEN** such a pack holds one file of S01E05 and S01E06, and S01E05 has a file
+- **THEN** that file is left in the download with the reason that it also holds an episode with a file, S01E05 keeps one file, and the grab's record and the history say that S01E06 got no file and that no search takes this release again for it
+
+#### Scenario: An episode no longer wanted
+- **WHEN** a pack is taken to fill S01E06 to S01E08, and before its import S01E07 is held after migration and S01E08 is no longer monitored
+- **THEN** the import places S01E06 only, leaves the pack's files of S01E07 and S01E08 in the download with the reason, replaces nothing, and records neither as left without a file
+
+#### Scenario: A file a scan did not see
+- **WHEN** S01E06's file was marked suspected by a scan when the season was searched, so that a pack is taken to fill S01E07 and S01E08 alone, and a scan marks S01E03's file suspected before the import
+- **THEN** the import places S01E07 and S01E08, leaves the pack's files of S01E03 and S01E06 in the download with the reason that a scan did not see their file lately, and records neither as left without a file; when a scan sees S01E06's file again it is in the library, and when S01E03's file is confirmed missing S01E03 is wanted and searched for by itself
+
+#### Scenario: The fill marked on the grab
+- **WHEN** Better releases is "As each quality profile says", and a fill's grab recorded no file as staying, because none was present when it was claimed
+- **THEN** its import replaces none of the files the episodes have by then, and places the episodes it fills
+
+### Requirement: The import places no file on an episode held after migration, except for a grab by hand
+The import of a series' download SHALL place no file that holds an episode held after migration (Sonarr has a file for it that Axis does not see), monitored or not, claimed by the grab or not, unless a person grabbed the release by hand from a manual search (Grab this one, or Grab it by force) or assigns the file by hand. The file SHALL be left in the download with the reason that the episode is held after the migration from Sonarr, that Sonarr has a file for it that Axis does not see, and that only Grab this one places a file on it. The download's other files SHALL be placed by the ordinary rules.
+
+#### Scenario: An ordinary pack grabbed before the hold
+- **WHEN** a pack of season 1 was grabbed by a search, S01E03 is held after migration before its import, and S01E04 is neither monitored nor held and has no file
+- **THEN** the import leaves the pack's file of S01E03 in the download with its reason, and places the others, S01E04's included
+
+#### Scenario: Grab this one
+- **WHEN** an administrator grabs a pack of season 1 with Grab this one from a manual search, and S01E03 is held after migration
+- **THEN** the import places S01E03's file
 

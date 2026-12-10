@@ -22,7 +22,7 @@ Each episode of a managed series SHALL show one state derived from the facts, an
 - **THEN** its state is not aired and it is not searched for
 
 ### Requirement: Episodes are searched for when they air and until found
-A monitored episode SHALL be searched for after it airs, and on a paced schedule while it is still wanted. A season with several wanted episodes SHALL be sought as a whole season first.
+A monitored episode SHALL be searched for after it airs, and on a paced schedule while it is still wanted. A season with several wanted episodes SHALL be sought as a whole season first, and so SHALL a season that is partly on disk when enough of it is missing for a season pack to fill it (see "A season search fills a season that is partly on disk").
 
 #### Scenario: Airs
 - **WHEN** a monitored episode's air time plus the delay has passed
@@ -39,6 +39,10 @@ A monitored episode SHALL be searched for after it airs, and on a paced schedule
 #### Scenario: A pack above the largest release for each episode
 - **WHEN** the same season's only pack is 100 GiB
 - **THEN** it is rejected as above the profile's limit of 24 GiB an episode, 96 GiB for its four episodes, and each wanted episode of the season is searched for by itself
+
+#### Scenario: A season partly on disk
+- **WHEN** five of a finished season's eight episodes have files that no search may replace, the other three are wanted, and a pack of the season exists
+- **THEN** the season is sought whole, and the pack is grabbed to fill the three, every file of the five staying
 
 ### Requirement: A release is matched to the episodes it holds, never by guessing
 A release SHALL be grabbed only for episodes of the series that its name states and that exist in the series' data. A release whose numbers do not exist for the series SHALL be rejected with that reason. A release that states only an absolute number SHALL be rejected with that reason, unless the series is of the kind anime and its absolute numbers are usable, in which case it SHALL be matched through them and through nothing else.
@@ -218,7 +222,7 @@ An episode with no air date SHALL say that Axis searches for an episode by itsel
 - **THEN** one search of each of the two episodes is queued and the history says "A search of the 2 episodes of season 1 with no air date asked for by root: 2 searches queued."
 
 ### Requirement: A new quality profile searches again
-When an administrator changes a series' quality profile, from any form, every episode the series monitors that is wanted under the new profile (missing and aired, or in the library below its cutoff) SHALL be searched for again at once, grouped as the scheduler groups searches, with the cause "profile", their waits set back; the history and the notice SHALL say so. A change of destination alone SHALL search for nothing, and a series that monitors nothing wanted SHALL search for nothing.
+When an administrator changes a series' quality profile, from any form, every episode the series monitors that is wanted under the new profile (missing and aired, or in the library below its cutoff) SHALL be searched for again at once, grouped as the scheduler groups searches, with the cause "profile", their waits set back; the history and the notice SHALL say so. Before that plan, the series' searches that are queued and not running SHALL be withdrawn, except a person's own (Search now, a manual search's list), which SHALL stay queued and run with the new profile; a narrower search that a person's season or series search queued when it took no pack SHALL be withdrawn and that person's search queued again in its place, with their cause and name, unless that person's search is still running while the series can be searched, and then the narrower search SHALL stay queued. A series that cannot be searched at the change (its destination offline or gone, or its profile unusable) SHALL have its searches withdrawn all the same, a person's narrower searches among them, and SHALL have none of Axis's own queued and no person's search queued again, its episodes left due for the scheduler; the history and the notice SHALL say why and that Axis searches for its wanted episodes once it can be searched, and on a held series, which nothing searches by itself, that the searches someone asked for were not queued again and that they have to search again then. A search that is running SHALL finish; when it ends with a verdict of the profile it began with (none acceptable, waiting, every accepted release on the blocklist, or a profile that cannot be used) and the series has another profile by then, its episodes SHALL be set back as the change sets them, so that the old verdict earns no wait, and it SHALL search once more at once with the new one, with the cause "profile" or the person's own, in place of its narrower searches. It SHALL do that at most once for each job, whatever attempt of the job runs. A search that does not search again after such a change SHALL set its episodes back all the same and SHALL queue no narrower search, its episodes left due for the scheduler, except a person's search of a held series, whose narrower searches SHALL follow. The history of a change made while such a search runs SHALL say that it searched again already and does not search again. Its last look at the profile and the queueing of its narrower searches SHALL be one transaction that holds the series' row. The history and the notice SHALL tell apart searches queued with the new profile, searches for the series that were queued or running already, and nothing queued (nothing wanted, held, or not searchable now), and SHALL NOT say that nothing is wanted while a search for the series is queued or running; on a held series they SHALL say that the hold is why Axis queued none of its own searches. A change of destination alone SHALL search for nothing, and a series that monitors nothing wanted SHALL search for nothing.
 
 #### Scenario: A destination alone
 - **WHEN** an administrator changes only the destination
@@ -227,6 +231,50 @@ When an administrator changes a series' quality profile, from any form, every ep
 #### Scenario: Nothing monitored
 - **WHEN** the profile of a series that monitors nothing is changed
 - **THEN** no search is queued, the notice says nothing was searched for, and the history says why
+
+#### Scenario: Searches queued with the old profile
+- **WHEN** a series' search of season 1, after it was added under 4K, found a 1080p pack that 4K refuses and queued its four episodes one by one, and root changes the profile to Balanced before they run
+- **THEN** the four episode searches are withdrawn, one search of season 1 is queued with the cause "profile", the history says "1 search is queued for its wanted episodes with it, in place of 4 queued with the old one.", and that search takes the pack
+
+#### Scenario: A person's own searches
+- **WHEN** root's Search now of season 1 found that pack refused and queued the four episodes one by one, root's Search now of S02E01 is queued, and root changes the profile to Balanced
+- **THEN** the four episode searches are withdrawn, root's search of season 1 is queued again with the cause "manual" and root's name, the search of S02E01 stays queued, and the history says "1 search for it was queued already, and runs with it."
+
+#### Scenario: A search running
+- **WHEN** the search of season 1 is running with 4K and root changes the profile to Balanced
+- **THEN** nothing new is queued, the history says "No new search is queued. 1 search for it is running, begun with the old profile; it searches again with the new one if the old one accepts nothing it found.", and when 4K refuses the pack the search runs again at once with Balanced, takes the pack, and no episode is searched for by itself
+
+#### Scenario: A person's search still running
+- **WHEN** root's Search now of season 1 of a held series found that pack refused and queued the four episodes one by one, its job is still running, and root changes the profile to Balanced
+- **THEN** the four episode searches stay queued and nothing is withdrawn, and the history says "The series was migrated and is held, so Axis queues no search of its own. 4 searches for it were queued already, and run with it."
+
+#### Scenario: The destination offline
+- **WHEN** the four episode searches that 4K queued for season 1 are queued, the series' destination is offline, and root changes the profile to Balanced
+- **THEN** the four are withdrawn, nothing is queued, the history says that the destination is not online and that Axis searches for the series' wanted episodes once it is back, and once it is back the scheduler queues one search of season 1
+
+#### Scenario: Both profiles refuse
+- **WHEN** a search of S01E01 began with 4K, the profile became Small 1080p while it ran, and both refuse what it found
+- **THEN** it searches once more with Small 1080p, and S01E01's next search is one base floor after its last, with the floor doubled once, as after the change's own search
+
+#### Scenario: A second change while it searches again
+- **WHEN** root changes the profile to Balanced while a search of S01E01 searches again already after an earlier change
+- **THEN** the history says "1 search for it searched again already, after an earlier change of profile, and does not search again.", it does not, and S01E01 is due at once
+
+#### Scenario: A second change while a season's search searches again
+- **WHEN** the search of season 1 searches again with 4K after an earlier change, and root changes the profile to Balanced while it does
+- **THEN** it does not search again, no episode search is queued when it ends, the four episodes are due at once, and the scheduler queues one search of season 1
+
+#### Scenario: A second change on a held series
+- **WHEN** root's search of season 1 of a held series searches again after an earlier change, and root changes the profile to Balanced while it does
+- **THEN** it does not search again, and when it ends the four episode searches are queued with root's cause and name
+
+#### Scenario: A person's search with the destination offline
+- **WHEN** root's Search now of season 1 found that pack refused and queued the four episodes one by one, the series' destination is offline, and root changes the profile to Balanced
+- **THEN** the four are withdrawn, root's search of season 1 is not queued again, the four episodes stay due, and once the destination is back the scheduler queues one search of season 1
+
+#### Scenario: A held series with the destination offline
+- **WHEN** the same happens on a held series
+- **THEN** the four are withdrawn, nothing is queued, the history says that the hold is why Axis queues no search of its own, that the destination is not online, so 1 search that someone asked for is not queued again, and "search again once the destination is back.", and the notice says the same
 
 ### Requirement: The series' settings card
 The series page SHALL have a card "Settings for this series" (anchor `settings`) that shows the quality profile and the destination once (as the fields an administrator changes, else as values), the other facts with plain labels ("Details last updated"), and the actions in one row with Remove this series last and set apart; its head SHALL say "Quality profile: <name>" with a link to the card.
@@ -243,7 +291,7 @@ An administrator SHALL be offered Manual search for a whole series, for each sea
 - **THEN** a search of that season is made with the cause "list", its releases are stored, nothing is grabbed, and no episode's next automatic search changes
 
 ### Requirement: The manual search page lists everything, grouped
-The page of a level's manual search SHALL list every release the search found, in four groups in this order, each with its count: acceptable under the profile, rejected by the profile, not what this search asked for (single episodes on a season search, a pack on an episode search, an episode not wanted now, a release numbered beyond the series' data), ruled out (another series, no episode identifiable, a sample, on the blocklist). Each row SHALL keep its reasons in words and say which episodes it holds. The list SHALL be sorted by size, age, quality, indexer or seeders, and filtered by indexer or by kind, through links that reload the page. While the search is queued or running the page SHALL say so and follow it (htmx), and SHALL have a plain reload link; once it has finished the list SHALL be shown without polling.
+The page of a level's manual search SHALL list every release the search found, in four groups in this order, each with its count: acceptable under the profile, rejected by the profile, not what this search asked for (single episodes on a season search, a pack on an episode search, an episode not wanted now, a release numbered beyond the series' data), ruled out (another series, no episode identifiable, a sample, on the blocklist). Each row SHALL keep its reasons in words and say which episodes it holds. The list SHALL be sorted by size, age, quality, indexer or seeders, and filtered by indexer or by kind, through links that reload the page; a sort and a filter SHALL apply within every group, the ruled out group included. The ruled out group SHALL be a disclosure, closed while it holds more than 20 releases and another group lists a release, and open when it is short, when it is all the page lists, when the list is filtered, when the page was sorted from one of its headings, and when the page comes back to one of its rows. While the search is queued or running the page SHALL say so and follow it (htmx), and SHALL have a plain reload link; once it has finished the list SHALL be shown without polling.
 
 #### Scenario: A season search that found single episodes
 - **WHEN** a season's manual search found one release of each of its two episodes and no season pack
@@ -252,6 +300,14 @@ The page of a level's manual search SHALL list every release the search found, i
 #### Scenario: Sorted and filtered
 - **WHEN** the page is opened with `sort=size` and `indexer=NewsOwl`
 - **THEN** only that indexer's releases are listed, the largest first in each group, and the page says how many the filter hides
+
+#### Scenario: Everything ruled out
+- **WHEN** every one of 21 releases found is ruled out, and the page is opened with `sort=indexer`
+- **THEN** the ruled out group is open, its releases in the order of their indexers
+
+#### Scenario: Filtered to Usenet
+- **WHEN** 21 releases are ruled out, another group lists a release, and the page is opened with `protocol=usenet`
+- **THEN** the ruled out group is open, with the Usenet releases among them
 
 ### Requirement: An administrator can grab any listed release of this series by hand
 An administrator SHALL be able to take any listed release that is episodes of this series, whatever the profile and the automatic rules about wanted episodes, whole seasons and air dates say, after a confirmation that says in one sentence which episodes it fills, which files in the library it replaces and whether that is an upgrade or a downgrade, and that the quality profile is set aside by hand. Replacing a file the release is not better than SHALL need a second, explicit tick; without it nothing SHALL be sent. A release a fixed rule rules out, one on the blocklist and one holding an episode in flight SHALL NOT be taken through this confirmation, and its row or its confirmation SHALL say why; a release ruled out only by fixed rules about its name SHALL be offered "Grab it by force" instead. The grab SHALL be recorded in the history and the audit with the person's name and "by hand". Someone who is not an administrator SHALL see the list and no grab.
@@ -390,7 +446,7 @@ One entry SHALL be removable from the blocklist by itself ("Unblock").
 - **THEN** it is refused and nothing changes
 
 ### Requirement: A series follows one source of episode numbering
-Each managed series SHALL follow one source of numbering at a time: TMDb, or TheTVDB's aired order. Its seasons, episodes, air dates, runtimes, monitoring, wanted state, searches, the numbers sent to indexers, release matching, pack decisions, size checks and imports SHALL use that source alone, and its pages SHALL name it. A series added from its title page or from Discover SHALL follow its record provider (TMDb); a series SHALL follow TheTVDB's aired order only when that is chosen for it, and never by itself. The source SHALL NOT make a release that states only an absolute number, or numbering across seasons, acceptable for a series that is not marked as anime.
+Each managed series SHALL follow one source of numbering at a time: TMDb, or TheTVDB's aired order. Its seasons, episodes, air dates, runtimes, monitoring, wanted state, searches, the numbers sent to indexers, release matching, pack decisions, size checks and imports SHALL use that source alone, and its pages SHALL name it. A series added from its title page, from Discover or by a request SHALL follow the numbering of the requirement "A new series takes the default numbering, or the one chosen for it"; a series SHALL never change its numbering by itself. The source SHALL NOT make a release that states only an absolute number, or numbering across seasons, acceptable for a series that is not marked as anime.
 
 #### Scenario: A release numbered as TheTVDB numbers it
 - **WHEN** a series follows TheTVDB's aired order, whose season 2 holds half-hour episodes, and a release named S02E03 of a half-hour's size is found
@@ -479,15 +535,19 @@ A series that follows TheTVDB SHALL keep its stored seasons and episodes, and ev
 - **THEN** its episodes, wanted state and files are as before, its page says its numbering is not refreshed because TheTVDB has no key, and it can still change back to TMDb
 
 ### Requirement: A series from Sonarr is matched by its TheTVDB identifier and follows TheTVDB's aired order
-A series migrated from Sonarr SHALL be matched by its TheTVDB identifier and by nothing else: to the stored TMDb title that holds that identifier, and then in TheTVDB's aired order. It SHALL follow TheTVDB's aired order from the moment it is added, whatever the default for new series is, and SHALL NOT be added under another numbering and switched. A series whose TheTVDB identifier TMDb does not know SHALL be skipped as not matched, also when TheTVDB knows it, and a series for which TheTVDB's aired order lists nothing SHALL be skipped with that reason. While TheTVDB has no key in Axis, a Sonarr SHALL NOT be read, no series SHALL be migrated, and the page SHALL say that a key is needed and where it is set; a plan read before the key was removed SHALL skip every series as "No TheTVDB key in Axis". A series whose type in Sonarr is not standard, daily or anime SHALL be skipped with that reason.
+A series migrated from Sonarr SHALL be matched by its TheTVDB identifier and by nothing else: to the stored TMDb title that holds that identifier, and then, while Axis has a TheTVDB key, in TheTVDB's aired order. With the key it SHALL follow TheTVDB's aired order from the moment it is added, whatever the default for new series is, and SHALL NOT be added under another numbering and switched. A series whose TheTVDB identifier TMDb does not know SHALL be skipped as not matched, also when TheTVDB knows it, and with the key a series for which TheTVDB's aired order lists nothing SHALL be skipped with that reason. While TheTVDB has no key in Axis, a series SHALL follow TMDb's numbering from the moment it is added, and SHALL be migrated only when the strict check of the `arr-migration` capability passes; the pages SHALL say so and where the key is set. A plan read under one numbering SHALL be "Not looked up yet" under the other until it is read again. A series whose type in Sonarr is not standard, daily or anime SHALL be skipped with that reason.
 
 #### Scenario: By its identifier
 - **WHEN** Sonarr holds a series named *Wobbly Lighthouse* with a TheTVDB identifier, and two stored series share that name
-- **THEN** the series with that identifier is the one migrated, and it follows TheTVDB's aired order
+- **THEN** the series with that identifier is the one migrated, and with a TheTVDB key it follows TheTVDB's aired order
 
 #### Scenario: No key
 - **WHEN** TheTVDB has no key in Axis and an administrator opens a Sonarr connection
-- **THEN** the page does not offer the reading, says that Sonarr numbers its series as TheTVDB does and that a key is needed, and no series is migrated
+- **THEN** the page offers the reading, says that a series would come under TMDb's numbering only when its episodes agree, and says where the key is set
+
+#### Scenario: Under TMDb's numbering
+- **WHEN** TheTVDB has no key in Axis and a series passes the strict check
+- **THEN** the series follows TMDb's numbering, its files are linked to the episodes Sonarr has them on, and it is held as any migrated series is
 
 ### Requirement: A migrated series keeps Sonarr's monitoring of each season and episode
 A migrated series SHALL have each season and each episode monitored or not as Sonarr has it, the specials included, an episode taken by its season and number in the numbering the series follows. An episode of Axis's at a place Sonarr does not list SHALL take its season's monitoring, and a season Sonarr does not list SHALL be monitored as later seasons are, the specials never. Whether seasons announced later are monitored SHALL follow Sonarr's `monitorNewItems`; when Sonarr gives none, later seasons SHALL be monitored when the series' highest season is. An episode Sonarr has that the numbering followed does not SHALL be counted in the list of what was migrated and SHALL make nothing. A series that is not monitored in Sonarr, migrated because the option was ticked, SHALL have nothing monitored.
@@ -504,27 +564,8 @@ A migrated series SHALL have each season and each episode monitored or not as So
 - **WHEN** Sonarr lists an episode that TheTVDB's aired order as Axis has it does not
 - **THEN** the list of what was migrated counts it, and no episode is made for it
 
-### Requirement: Episode files are linked to the episodes Sonarr names, and kept
-An episode file SHALL be linked only when every episode Sonarr names for it matches: the series' episode at the same season and number in the numbering the series follows and, where Sonarr gives the episode's TheTVDB identifier and Axis holds one, the same identifier. A place Sonarr lists twice SHALL match nothing. A linked file SHALL be on every episode Sonarr names for it and SHALL be shown as migrated from Sonarr, with the administrator who confirmed the run and the date. A file that only identification linked to the series by its name, on other episodes than Sonarr names, SHALL be moved to the episodes Sonarr names and marked as migrated, when every episode matches and the file has the size Sonarr recorded; a file a person or an import linked SHALL stay where it is and be counted. A migrated file SHALL stay on the episodes Sonarr had it on whatever its name states: identification and placing files by their names SHALL NOT move it. It SHALL be kept: no search SHALL take a release that holds an episode with such a file, a season pack included, and an import SHALL NOT replace it unless an administrator grabbed the release by hand and confirmed that it replaces the file, until an administrator lets it go, for the one episode on the series' page or for every such file of a connection on that connection's page. Letting Axis manage such a file again on the links page, where its name gives its episodes, SHALL place it on those episodes, SHALL end its keeping and SHALL leave its mark as migrated, so that a later run does not keep it again. A later run SHALL link no file of a migrated series that no longer follows TheTVDB's numbering in Axis, and the preview SHALL say how many files that leaves out.
-
-#### Scenario: A double episode
-- **WHEN** Sonarr names one file for episodes 1 and 2 of a season, and the file is in the index at its mapped path
-- **THEN** the file is linked to both episodes
-
-#### Scenario: Shown
-- **WHEN** an administrator opens the files of a migrated series
-- **THEN** each file linked by the run says "Migrated from Sonarr", with who ran it and when
-
-#### Scenario: Linked by its name first
-- **WHEN** identification linked, by its name, a file of a series to episode 4 of season 1, and Sonarr has that file on episode 2
-- **THEN** the run moves the link to episode 2, marks it as migrated, and counts it in the list of what was migrated
-
-#### Scenario: Not upgraded by itself
-- **WHEN** a migrated episode file, the file of a double episode included, is below its profile's cutoff and the series is no longer held
-- **THEN** its episodes are not wanted, and no search takes a release that would replace the file
-
 ### Requirement: A migrated series is not searched for until a person starts it
-A series migrated from Sonarr SHALL be held: no scheduled search, no search for an upgrade, no search for an episode that airs later, no search after a change of its quality profile and no follow-up after a failed grab SHALL run for it until an administrator starts searching for the connection's series or for that series, or the run's tick starts it. An episode at a place where Sonarr has a file and Axis has none SHALL be held apart, and SHALL stay held when its series is started, until a file on it is kept or was linked by a person or an import (a later run that links the file included), an administrator uses "Search for S01E01" on that episode, or an administrator starts the series with the tick, not pre-ticked, that includes these episodes. A search an administrator starts SHALL run while the series is held: "Search for S01E01" for one episode or "Search for this season" for one season SHALL search only that and leave the series held, "Search for every wanted episode" for the whole series SHALL end the series' hold, and a manual search SHALL list releases and end no hold. While a file that identification linked after the run is not kept, the connection's page SHALL say so and that a later run keeps it. A held episode that is wanted SHALL say that Axis does not search for it until searching is started.
+A series migrated from Sonarr SHALL be held: no scheduled search, no search for an upgrade, no search for an episode that airs later, no search after a change of its quality profile and no follow-up after a failed grab SHALL run for it until an administrator starts searching for the connection's series or for that series, or the run's tick starts it. An episode at a place where Sonarr has a file and Axis has none SHALL be held apart, and SHALL stay held when its series is started, until a file on it is brought over or was linked by a person or an import (a later run that links the file included), an administrator uses "Search for S01E01" on that episode, or an administrator starts the series with the tick, not pre-ticked, that includes these episodes. A search an administrator starts SHALL run while the series is held: "Search for S01E01" for one episode or "Search for this season" for one season SHALL search only that and leave the series held, "Search for every wanted episode" for the whole series SHALL end the series' hold, and a manual search SHALL list releases and end no hold. While a file that identification linked after the run is not brought over, the connection's page SHALL say so and that a later run brings it over. A held episode that is wanted SHALL say that Axis does not search for it until searching is started. While an episode is held apart and has no file, no search SHALL take a release that holds it, monitored or not, a season pack included, whether or not the pack would fill its season; the reason SHALL name the episode, and say that Grab it anyway leaves its file in the download and that only Grab this one, from a manual search, places it. The import of any grab but one by hand (Grab this one, or Grab it by force) SHALL leave the file of such an episode in the download with its reason, and SHALL place the release's other files by the ordinary rules, so that a download grabbed before the episode was held, or taken with one click, gives it no second copy; an assignment by hand SHALL still place it. An episode that is neither held nor monitored and has no file SHALL get its file from an ordinary pack that holds it, as before.
 
 #### Scenario: A new episode of a held series
 - **WHEN** an episode of a held series airs and the scheduler runs
@@ -536,11 +577,15 @@ A series migrated from Sonarr SHALL be held: no scheduled search, no search for 
 
 #### Scenario: Linked by identification after the run
 - **WHEN** identification links a file to an episode held apart after the run
-- **THEN** the episode stays held, the connection's page says the file is not kept yet, and a later run keeps the file and ends the hold
+- **THEN** the episode stays held, the connection's page says the file is not marked as brought over yet, and a later run marks the file and ends the hold
 
 #### Scenario: Started
 - **WHEN** an administrator starts searching for the migrated series
 - **THEN** their wanted episodes are searched at the scheduler's ordinary pace, except the episodes whose files Axis does not see
+
+#### Scenario: A season pack that holds a held episode
+- **WHEN** S01E03 is held apart, has no file, and is monitored or not, the series is started, and a search of season 1 finds only a pack of the season
+- **THEN** the search refuses the pack, naming S01E03; when a pack of season 1 was grabbed before S01E03 was held, its import leaves S01E03's file in the download with its reason and places the others; Grab this one on the pack from a manual search places S01E03's file
 
 ### Requirement: A release a rule about its name refuses can be grabbed by force for the episodes a person names
 On a series' manual search, an administrator SHALL be offered "Grab it by force" on a release whose every fixed rule is about its name (not this series, more than one title fits, another year, no readable title, no episode readable, numbered for no episode of the series' data). Its confirmation SHALL state each rule being set aside in plain words and SHALL have the person name what the release is for: the episodes its name gives when they are in the series' data, which the person may change, else the episodes the person ticks, or a whole season. The files listed and the digest SHALL always be of what is named. When several episodes are named, the confirmation SHALL offer a tick that one video file of the download holds them all. It SHALL say what the import does, and SHALL list each file in the library that would be replaced with its quality; each SHALL need a tick of its own, whether or not the release is better, and the grab SHALL need a tick that the person has checked the release. The grab SHALL claim exactly the episodes named (every episode of the season in the series' data, for a season), SHALL be refused when one of them is in flight and while an import of the series is open, and SHALL be recorded as forced with the rules set aside and the person's name, in the history and the audit. The page SHALL carry a digest that covers, among the rest, the numbering the series follows, what is named, its monitoring and whether each replaced file is kept by hand, and a post made after what it showed changed SHALL send nothing and show the page again. A release with a fixed rule that protects the system, and one on the blocklist, SHALL NOT be offered it. Someone who is not an administrator SHALL NOT be offered it.
@@ -570,7 +615,7 @@ On a series' manual search, an administrator SHALL be offered "Grab it by force"
 - **THEN** it is refused and nothing is sent
 
 ### Requirement: An episode's file kept by hand is not upgraded by itself
-An episode file that came from a forced grab, from an assignment by hand or from the links page SHALL be marked as made by a person, with who and how, wherever the file is shown, and SHALL be kept by hand: no automatic search and no search by hand SHALL grab a replacement for it, a pack that would replace it SHALL be rejected for an automatic grab with that reason, and the episode's row SHALL say it is kept and by whom. An administrator SHALL be able to clear and to set "kept by hand" on a file's link. A grab from a manual search (Grab this one, or Grab it by force) SHALL replace it only with a tick that names that file, whether or not the release is better, and no one-click grab SHALL replace it. The import of a grab that did not tick the kept file SHALL be blocked for it, and SHALL replace it only when a person chooses "import anyway".
+An episode file that came from a forced grab, from an assignment by hand or from the links page SHALL be marked as made by a person, with who and how, wherever the file is shown, and SHALL be kept by hand: no automatic search and no search by hand SHALL grab a replacement for it, a pack that would replace it SHALL be rejected for an automatic grab with that reason, and a season pack that a search of the season or of the series takes to fill the episodes that have no file SHALL leave it in place (see "A season search fills a season that is partly on disk"), and the episode's row SHALL say it is kept and by whom. An administrator SHALL be able to clear and to set "kept by hand" on a file's link. A grab from a manual search (Grab this one, or Grab it by force) SHALL replace it only with a tick that names that file, whether or not the release is better, and no one-click grab SHALL replace it; a one-click grab of a release that also holds an episode without a file SHALL be taken for that episode and SHALL leave the kept file in place (see "One click takes a release for the episodes that have no file, and replaces nothing"). The import of a grab that did not tick the kept file SHALL be blocked for it, and SHALL replace it only when a person chooses "import anyway"; the import of a one-click grab that recorded files as staying SHALL instead replace no file, the kept file staying beside the new one, and "import anyway" SHALL NOT replace any.
 
 #### Scenario: Below the cutoff
 - **WHEN** an episode's file from a forced grab is below the profile's cutoff and the scheduled search runs
@@ -579,6 +624,10 @@ An episode file that came from a forced grab, from an assignment by hand or from
 #### Scenario: Let go
 - **WHEN** an administrator clears "kept by hand" on that file
 - **THEN** the episode is wanted for an upgrade by the ordinary rules
+
+#### Scenario: Kept beside a missing episode's file
+- **WHEN** S01E04's file is kept by hand, S01E03 has none, and the double episode S01E03E04 taken with Grab it anyway is imported
+- **THEN** the new file is linked to S01E03 and S01E04, and S01E04's kept file stays where it is, linked and kept
 
 ### Requirement: A series' files can be linked to episodes by hand
 An administrator SHALL be able, on a series' links page, to link a video file in a TV library folder to one or several episodes of the series, to move a file's link to other episodes, and to unlink a file, for several files in one step, after a review of the whole change. The review SHALL show each episode's files before and after, each episode left without a file and whether it is wanted again, and each file whose name gives another episode than the one it is given. Nothing on disk SHALL be renamed, moved or deleted. When an episode that is given a file holds a file that is not part of the change, both SHALL stay linked unless the person ticks unlinking the other. The change SHALL be applied as one, and SHALL be refused while an import of the series is open, while a grab claims an episode it touches, and when the review is out of date. Each episode it touches SHALL get a history line with the person's name. A link made this way SHALL be marked as made by a person, kept by hand, and stamped with the numbering the series follows. A file unlinked this way SHALL stay unlinked until a person links it or lets Axis manage it again, and SHALL be listed as unlinked by hand. The page SHALL reach only the series' own files: those linked to it, those in a folder that holds a linked file of it, those identification linked to it, and those unlinked by hand from it; no other file SHALL be listed or accepted in a plan, whatever the address or the post names, and the files with no link SHALL be listed a page at a time. A file linked to another series SHALL NOT be taken over: the page SHALL say to unlink it there first. The files the "unlink the other" ticks touch SHALL be part of the review, each with its before and after, and of its digest; a ticked file that keeps another episode SHALL have its remaining link recorded as set by hand, so that nothing adds the removed episode again, and the review SHALL say so in its row. A change SHALL be refused, with the page shown again, when a file it changes was linked to another series after the review. An administrator SHALL be able to let Axis manage one such file again, after a review that says what it does: the file is handed back to identification, which places it by its name, so its episodes are replaced by what the name gives, never added to; the review SHALL list the episodes it will be on, those left without a file and whether each is wanted. When identification would give the file no episode, its link SHALL stay as it is, still marked by hand, and nothing SHALL be confirmed. For a link an import made, only the person's marks SHALL go. For a file unlinked by hand, the mark SHALL go and the review SHALL say where the next run places the file. The mark of a hand unlink SHALL be the file's alone (any series that can reach the file can clear it), and SHALL be cleared when the series it was made for is removed, or when an import by Axis links a file at that path.
@@ -698,7 +747,7 @@ An anime series that an administrator adds from its title page SHALL follow TheT
 - **THEN** the series is of the kind anime and keeps the numbering any new series gets, and the form said so before it was sent
 
 ### Requirement: An anime series is migrated from Sonarr like any other
-A series that Sonarr has as anime SHALL be migrated as any series is: matched by its TheTVDB identifier, following TheTVDB's aired order, its episodes matched and monitored as any migrated series' are, its files linked to the episodes Sonarr names and shown as migrated from Sonarr, and held until a person starts searching. It SHALL be of the kind anime in Axis, and the preview's row SHALL say so. A file SHALL be linked where Sonarr has it whatever number its name states. Sonarr's own absolute number for each episode of seasons 1 and up SHALL be compared with TheTVDB's, on the preview and by the run, and the run SHALL keep what it found on the series. The preview, the run's report, the series' history and the series' page SHALL say for how many episodes the numbers agree, differ or are missing on one side, and SHALL name the episodes that differ with both numbers, the first 50 of them. A difference SHALL change nothing that is migrated, and a comparison that cannot be made SHALL be said as not compared and SHALL NOT stop the migration. A series of a kind Axis does not know SHALL be skipped.
+A series that Sonarr has as anime SHALL be migrated as any series is: matched by its TheTVDB identifier, following the numbering any migrated series follows (TheTVDB's aired order with a key, else TMDb's through the strict check), its episodes matched and monitored as any migrated series' are, its files linked to the episodes Sonarr names and shown as migrated from Sonarr, and held until a person starts searching. It SHALL be of the kind anime in Axis, and the preview's row SHALL say so. A file SHALL be linked where Sonarr has it whatever number its name states. Under TheTVDB's aired order, Sonarr's own absolute number for each episode of seasons 1 and up SHALL be compared with TheTVDB's, on the preview and by the run, and the run SHALL keep what it found on the series. The preview, the run's report, the series' history and the series' page SHALL say for how many episodes the numbers agree, differ or are missing on one side, and SHALL name the episodes that differ with both numbers, the first 50 of them. A difference SHALL change nothing that is migrated, and a comparison that cannot be made SHALL be said as not compared and SHALL NOT stop the migration. Under TMDb's numbering an episode has no absolute number, and nothing SHALL be compared. A series of a kind Axis does not know SHALL be skipped.
 
 #### Scenario: Migrated with its files
 - **WHEN** Sonarr holds *Hoshi no Kagami* as anime, with two seasons and a file for every episode that Axis sees at the mapped paths
@@ -712,9 +761,9 @@ A series that Sonarr has as anime SHALL be migrated as any series is: matched by
 - **WHEN** Sonarr gives S03E02 the absolute number 29 and TheTVDB, as Axis holds it, gives it 30
 - **THEN** the series is migrated as it would be otherwise, and the report says the absolute numbers differ, naming that episode and both numbers
 
-#### Scenario: Listed to migrate
-- **WHEN** an administrator reads a Sonarr that holds a series of the type anime
-- **THEN** the preview lists it to be migrated, says that it is numbered by season and marked as anime in Axis, and shows the comparison of its absolute numbers
+#### Scenario: Anime under TMDb's numbering
+- **WHEN** Axis has no TheTVDB key and an anime series passes the strict check
+- **THEN** it is migrated as anime under TMDb's numbering, and its history says nothing of absolute numbers
 
 ### Requirement: A name numbered absolutely is matched for an anime series through TheTVDB's numbers
 For a series of the kind anime whose absolute numbers are usable, a release's or a file's name that states an absolute episode number SHALL be matched to the one episode that has that number, and what it holds SHALL be said in the series' season and episode with the number it came from. For a series that is not marked as anime, such a name SHALL be rejected because it states only an absolute episode number, in the words used for any series; for an anime series whose numbers are not usable, it SHALL be rejected with the state of the numbers. Every number a name states SHALL map, or the name SHALL be rejected whole. A name SHALL be rejected, with a reason a person can read, and never resolved by a guess, when: it states a season together with a bare number; it states a season and an episode that season does not have; it states both numberings and they are not the same episode; a number is on no episode; a number is on an episode that has not aired or has no air date; a number is not a whole number from 1 to 9999; or it names a special by a word such as OVA. A four-digit year SHALL never be read as an absolute number. A name that states a season and an episode SHALL be matched by them, under any of the series' names; when it also states an absolute number, both SHALL be the same episode. The mapping SHALL be a lookup of the number among the series' episodes as they are when the name is read, never arithmetic and never the nearest number. A number written with three or four digits directly after the series' name, with no hyphen and no "E" before it, SHALL be rejected as ambiguous when the series also has the season and episode those digits spell (`101`: S01E01). A range of absolute numbers that is exactly every episode of one or more whole seasons SHALL be taken as their pack. Any other range is a batch: a search judging a release SHALL take it as the episodes it holds (see the requirement on searching and batches), and it SHALL be rejected as the name of a file, of a file on disk or of a release a person grabs by force, so that no file is placed on a range of episodes by its name. A release matched through an absolute number SHALL leave a line in the series' history, when it is grabbed by a search or by a person, that names both numbers; a line that cannot be written SHALL NOT fail the grab.
@@ -876,41 +925,238 @@ For one number and for a range alike, a season or a part of the series stated af
 - **THEN** each is rejected as stating a season or a part beside an absolute number, and no search grabs it
 
 ### Requirement: An administrator can replace a series' download in flight
-When an administrator asks to grab a release by hand or by force for a series and the only obstacle is one open grab that holds an episode the release holds and whose download is queued, downloading or paused at its client, has not completed and has no import, the confirmation SHALL say which release is downloading, which episodes it holds, at which client and how far it is, and SHALL offer "Replace the download in flight with this one" behind a tick. These rules of a movie's replace SHALL hold for a series: the confirmation writes nothing; it is an administrator's with the form's token; the other rules of a grab by hand or by force stand; a grab in the way that cannot be replaced (arrived, being sent, still being removed, failed and not yet dealt with, the very release chosen, the same torrent) gets no offer and the page says why; the checks that can be made first are made first; the old grab is closed with the person's name and its download removed; the release replaced is not blocked; no search is queued; nothing is sent while anything of the old download is left at its client; a send that fails afterwards leaves the episodes wanted again, said on the page; a download that has completed or has an import is not replaced and the page links to the import, or to the Downloads page while no import exists yet; a post whose grab or digest is no longer what the confirmation showed changes nothing and shows the confirmation again.
+When a grab of a series is in flight and an administrator chooses another release for the episodes it holds, the confirmation SHALL name the download and offer to replace it, as for a film. When another download of the series that no grab of the series follows is still at a download client, it SHALL offer no replace, SHALL name that download and link to the Downloads page, and a post that asks for the replace SHALL end nothing. A download of a season pack SHALL be one download followed by its one grab, whatever number of episodes it holds, and SHALL never be taken for such a download. While such a download is at a client, no grab of the series SHALL be claimed, and with no grab of the series in flight the confirmation SHALL say that a download of the series is still at a download client and that Axis grabs nothing while it is there.
 
-The grab in the way SHALL be ended whole: no part of a download is removed and another part kept. When it holds episodes the chosen release does not hold, the confirmation SHALL name them and say that they stop downloading and go back to ordinary searching, and replacing SHALL need a tick of its own for them. After the replace those episodes SHALL be wanted again under the ordinary rules.
+#### Scenario: A second download of the series at a client
+- **WHEN** one grab of a series is downloading and another download of the series, which no grab follows, is still at a download client
+- **THEN** no replace is offered, the page names the other download and links to the Downloads page, and a post that asks for the replace ends nothing
 
-When more than one grab stands in the way, no replace SHALL be offered: the confirmation SHALL name each grab with its episodes and link to the Downloads page.
+#### Scenario: A season pack alone
+- **WHEN** the only download of a series in flight is a season pack that holds several episodes, and an administrator chooses a release of one of them
+- **THEN** the replace is offered as before: the pack is one download
 
-What a movie's replace never has deleted SHALL hold for a series: a torrent's client is asked where the torrent is before it is asked to remove it with its data, each time, and is not asked to delete when the place is the top of a disk, a library folder, in one or holding one, or cannot be judged. A client that cannot be asked where the torrent is before the grab is ended SHALL leave everything as it was: nothing ended, nothing sent. A replaced download that finishes at its client where the client is not asked to delete SHALL be left there, its removal ended as kept and said on the Downloads page and in the series' history. When the claim of the chosen release fails with an error after the old download was removed, the error shown SHALL say that the old download was removed, that the new release was not sent, and why. When a search claims the episodes in the moment between the removal and the person's claim, the person's release SHALL NOT be sent, and the page SHALL say that a search grabbed another release, without naming it.
+#### Scenario: Only the stray is left
+- **WHEN** no grab of a series is in flight and a download of it that no grab follows is at a download client
+- **THEN** the confirmation of a release names that download and offers nothing, and a grab by hand is refused as in flight
 
-Giving up on a series' torrent, blocking it and searching again, or its failure SHALL follow the movie's rule: a torrent that its client says is in a library folder is removed from the client without its data and its files are left; a place that cannot be judged is removed with its data, as before.
+### Requirement: Episode files are linked to the episodes Sonarr names, and not upgraded automatically
+An episode file SHALL be linked only when every episode Sonarr names for it matches: the series' episode at the same season and number in the numbering the series follows and, where Sonarr gives the episode's TheTVDB identifier and Axis holds one, the same identifier. A place Sonarr lists twice SHALL match nothing. A linked file SHALL be on every episode Sonarr names for it and SHALL be shown as migrated from Sonarr and brought over, with the administrator who confirmed the run and the date. A file that only identification linked to the series by its name, on other episodes than Sonarr names, SHALL be moved to the episodes Sonarr names and marked as migrated, when every episode matches and the file has the size Sonarr recorded; a file a person or an import linked SHALL stay where it is and be counted. A migrated file SHALL stay on the episodes Sonarr had it on whatever its name states: identification and placing files by their names SHALL NOT move it. It SHALL be brought over, not kept, and not upgraded automatically: no search SHALL take a release that holds an episode with such a file, a season pack included, except a season pack that a search of the season or of the series takes to fill the episodes that have no file, which SHALL leave the file in place (see "A season search fills a season that is partly on disk"), and an import SHALL NOT replace it unless an administrator grabbed the release by hand and confirmed that it replaces the file, until an administrator lets it go, while the setting Better releases is "As each quality profile says", for the one episode on the series' page ("Let Axis upgrade it again") or for every such file of a connection on that connection's page ("Let Axis upgrade these files"). While the setting is "Never", neither switch SHALL be offered, and the file SHALL offer "Keep it by hand". A conversion SHALL treat the file as any file. Letting Axis manage such a file again on the links page, where its name gives its episodes, SHALL place it on those episodes, SHALL end its protection and SHALL leave its mark as migrated, so that a later run does not keep it again. A later run SHALL link no file of a migrated series that no longer follows TheTVDB's numbering in Axis, and the preview SHALL say how many files that leaves out.
 
-#### Scenario: A viewer
-- **WHEN** a user who is not an administrator, or a post without the form's token, asks for the confirmation or the replace
-- **THEN** it is refused and nothing changes
+#### Scenario: A double episode
+- **WHEN** Sonarr names one file for episodes 1 and 2 of a season, and the file is in the index at its mapped path
+- **THEN** the file is linked to both episodes
 
-#### Scenario: It completes while the person confirms
-- **WHEN** the download in the way completes after the confirmation was shown and before the post
-- **THEN** the post ends nothing and sends nothing, and the confirmation is shown again
+#### Scenario: Shown
+- **WHEN** an administrator opens the files of a migrated series
+- **THEN** each file linked by the run says "Brought over from Sonarr", with who ran it and when
 
-#### Scenario: An episode in place of an episode
-- **WHEN** an administrator replaces the download of S01E03 with another release of S01E03
-- **THEN** the old grab is closed as replaced by that person, its download is removed with its data, the chosen release is sent, and S01E03 has one open grab
+#### Scenario: Linked by its name first
+- **WHEN** identification linked, by its name, a file of a series to episode 4 of season 1, and Sonarr has that file on episode 2
+- **THEN** the run moves the link to episode 2, marks it as migrated, and counts it in the list of what was migrated
 
-#### Scenario: A pack in flight
-- **WHEN** a season pack of S01 is downloading and an administrator replaces it with a release of S01E03, with both ticks
-- **THEN** the pack's download is removed whole, the release of S01E03 is sent, and the other episodes the pack held are wanted again and named on the page
+#### Scenario: Not upgraded by itself
+- **WHEN** a brought-over episode file, the file of a double episode included, is below its profile's cutoff and the series is no longer held
+- **THEN** its episodes are not wanted, and no search takes a release that would replace the file
 
-#### Scenario: Without the tick for the others
-- **WHEN** the grab in the way holds episodes the chosen release does not, and the form is posted without their tick
-- **THEN** nothing is ended and nothing is sent
+### Requirement: A series' episodes with files are not searched for a better release while Better releases is never
+While the setting Better releases is "Never" (the default), no scheduled search, "Search now", search after a request's approval or a change of the series' profile, one-click grab or import of a grab Axis made SHALL take another release for an episode that has a file, whatever the profile says, a proper or a repack included; the quality decision SHALL give the reason "upgrades_never". A pack that holds an episode with a file SHALL be rejected for that reason, and only "Grab this one" SHALL take it. An episode without a file SHALL be searched as before. No episode SHALL be "Upgrade wanted" while the setting is "Never", including in the scheduler's due list.
 
-#### Scenario: Two grabs in the way
-- **WHEN** a pack is chosen while two of its episodes are downloading as two grabs
-- **THEN** no replace is offered, the page names both grabs and links to the Downloads page, and a post that asks for a replace is refused
+#### Scenario: A pack over an episode with a file
+- **WHEN** the setting is "Never" and a season pack holds one episode that has a file
+- **THEN** the pack is rejected as "upgrades_never" for an automatic grab, and a person's "Grab this one" takes it
 
-#### Scenario: It has completed
-- **WHEN** the download in the way has completed, or an import of it exists
-- **THEN** no replace is offered, and the page links to the import
+#### Scenario: Not wanted
+- **WHEN** the setting is "Never" and an episode's file is below the cutoff
+- **THEN** the episode is not "Upgrade wanted" and is not in the scheduler's due list
+
+### Requirement: One click takes a release for the episodes that have no file, and replaces nothing
+A one-click grab (Grab it anyway, or Grab) of a release that holds at least one episode with no present video file SHALL be sent although the release also holds episodes whose files no release may replace by itself (kept by hand, brought over, or any file while Better releases is "Never"). It SHALL replace no file at all, protected or not: the grab SHALL record each protected file as staying, and its reason and the series' history SHALL say what it is taken for, that every episode it holds that has a file keeps it, and that such an episode will then have two files if one file of the release holds it with an episode that has none. When the episodes the release holds have more files than the grab reads (200), such a one-click grab SHALL be refused with a sentence that points to the manual search, and SHALL send nothing. A one-click grab of a release that holds no episode without a file SHALL be refused while it would replace such a file, with the sentence that says to use a manual search, and SHALL send nothing. No search, scheduled or started by a person, SHALL take such a release by itself, except a season pack that a search of the season or of the series takes to fill a season that is partly on disk (see "A season search fills a season that is partly on disk"), which SHALL also replace no file; a person's one-click grab of such a pack is a fill as well, as that requirement says. The releases page SHALL say beside the button, before it is pressed, what the click does; for a release no click can take it SHALL offer no button, and SHALL instead say why and link to the manual search, where Grab this one shows what it replaces. A film has one file and is unchanged: its one-click grab over such a file SHALL be refused, and its page SHALL offer no button for it.
+
+#### Scenario: A missing episode in a double episode
+- **WHEN** S01E03 has no file, S01E04's file was brought over from Sonarr, Better releases is "Never", and an administrator selects Grab it anyway on the release S01E03E04
+- **THEN** it is sent, the grab records that S01E04's file stays, and the series' history says "It is taken for S01E03, and nothing is replaced: S01E04 keeps its file, and will then have two files if one file of the release holds both."
+
+#### Scenario: Nothing new
+- **WHEN** S01E03 and S01E04 both have files brought over and a post asks for the one-click grab of S01E03E04
+- **THEN** nothing is sent, no grab is recorded, and the answer says that no single click replaces the file and to use Manual search
+
+#### Scenario: No search takes it
+- **WHEN** a scheduled search or Search now for S01E03 finds only S01E03E04, and S01E04's file is brought over
+- **THEN** the release is rejected and nothing is grabbed
+
+#### Scenario: The page says it first
+- **WHEN** an administrator opens the releases of S01E03 in the first scenario
+- **THEN** Grab it anyway is offered on the release's row and in the box "What you can do", each with the sentence that S01E03 is filled and S01E04 keeps its file and will then have two files
+
+#### Scenario: No button that cannot work
+- **WHEN** an administrator opens the releases of S01E03 in the scenario "Nothing new"
+- **THEN** no Grab it anyway is offered for the release; the row says "Only by a manual search", why, and links to the manual search
+
+#### Scenario: A season pack
+- **WHEN** S01E01 and S01E02 have files brought over, S01E03 and S01E04 have none, and an administrator selects Grab it anyway on a pack of season 1
+- **THEN** it is sent for S01E03 and S01E04, and the grab records that both files stay
+
+#### Scenario: An ordinary file in the pack
+- **WHEN** Better releases is "As each quality profile says", S01E01's file was brought over, S01E02 has an ordinary WEB-DL 720p file, S01E03 and S01E04 have none, and an administrator selects Grab it anyway on a pack of season 1
+- **THEN** the history says "It is taken for S01E03 and S01E04, and nothing is replaced: S01E01 and S01E02 keep their files.", and S01E02's file is not replaced
+
+#### Scenario: More files than one click reads
+- **WHEN** Better releases is "Never", S01E03 has no file, S01E04 has 201 files, and a post asks for the one-click grab of S01E03E04
+- **THEN** nothing is sent, no grab is recorded, and the answer says that what it holds has more than 200 files in the library and to use Manual search
+
+### Requirement: A new series takes the default numbering, or the one chosen for it
+A setting SHALL say whose seasons and numbering a new series takes: TMDb's, the default, or TheTVDB's aired order. TheTVDB's SHALL be the default in effect only while Axis has a TheTVDB key that TheTVDB has not refused; otherwise a new series SHALL take TMDb's, and the add form SHALL say why. The add form SHALL show the numbering the series will take and, while TheTVDB's key works, SHALL let an administrator choose the other one for that series alone. A series whose files identification has linked on disk SHALL keep the numbering they were read under, whether TheTVDB's is the default or named for it; a request that names TheTVDB's for it SHALL be refused, pointing at the change of numbering. A series added under TheTVDB's aired order SHALL take TheTVDB's episodes from the start, and its history SHALL say so. TheTVDB's whole order, every page of it, SHALL have a wait of its own, longer than a page's wait for one answer. When TheTVDB's order of the series cannot be had at that moment (no key that works, TMDb's record not read in time, no TheTVDB series named by TMDb's record, TheTVDB not answering in time, or no episode listed), the series SHALL NOT be added, the reason SHALL be said (a wait that ended SHALL be said as such, never as a record that names nothing), and the add form's answer SHALL offer to try again and to add it under TMDb's numbering; Axis SHALL NOT take TMDb's numbering in its place by itself. An approved request whose series could not be added so SHALL record the reason, and the Requests page SHALL offer the same two ways out beside it. A series already added SHALL keep its numbering when the setting changes. A series migrated from Sonarr, and an anime series added with no numbering chosen while TMDb's is the default, SHALL follow the numbering their own requirements give.
+
+#### Scenario: TheTVDB by default
+- **WHEN** the setting says TheTVDB's aired order, Axis has a TheTVDB key that works, and an administrator adds *Tenkuu Rangers*, which TheTVDB lists
+- **THEN** the add form showed "TheTVDB's aired order (the default for new series)" with TMDb's offered for this series, the series follows TheTVDB's aired order with TheTVDB's episodes, and its history says it is numbered as TheTVDB's aired order numbers it
+
+#### Scenario: No key that works
+- **WHEN** the setting says TheTVDB's aired order and Axis has no TheTVDB key
+- **THEN** the add form says that this series follows TMDb because Axis has no TheTVDB key that TheTVDB accepts, offers no other numbering, and the series is added under TMDb's numbering
+
+#### Scenario: TheTVDB cannot give the order
+- **WHEN** a series is to follow TheTVDB's aired order and TheTVDB refuses every request, or lists no episode of it, or TMDb names no TheTVDB series for it
+- **THEN** the series is not added, the page says "Not added" with the reason and offers "Try again" and "Add it with TMDb's numbering", and using the second adds it under TMDb's numbering
+
+#### Scenario: TheTVDB slower than the wait
+- **WHEN** a series is to follow TheTVDB's aired order and TheTVDB's pages come after the order's wait
+- **THEN** the page says that TheTVDB did not answer within that time and offers "Try again", and trying again once the pages have come adds the series under TheTVDB's aired order
+
+#### Scenario: A long order within its wait
+- **WHEN** TheTVDB's order of a series is three pages that together take longer than a page's wait for one answer, and less than the order's
+- **THEN** the series is added under TheTVDB's aired order with the episodes of every page
+
+#### Scenario: TMDb's record not had in time
+- **WHEN** a series known only from a search is to follow TheTVDB's aired order and TMDb does not answer for its record, which would name its TheTVDB series
+- **THEN** the page says that TMDb's record could not be read just now and offers "Try again", and does not say that TMDb names no TheTVDB series
+
+#### Scenario: TheTVDB's named for a series on disk
+- **WHEN** a request to add a series whose files are linked on disk names TheTVDB's aired order
+- **THEN** the series is not added, and the answer says that its files were read under TMDb's numbering and points at "Change the episode numbering"
+
+#### Scenario: An approved request whose order cannot be had
+- **WHEN** the default is TheTVDB's aired order and TheTVDB refuses every request when a series request is approved
+- **THEN** the request is approved and its series not added, the Requests page says why and offers "Try again" and "Add it with TMDb's numbering", Needs attention counts it, trying again once TheTVDB answers adds it under TheTVDB's aired order, and the other way adds it under TMDb's numbering
+
+#### Scenario: The other for one series
+- **WHEN** the default is TMDb's, Axis has a TheTVDB key that works, and an administrator chooses "TheTVDB's aired order, for this series only"
+- **THEN** that series follows TheTVDB's aired order and the next series added follows TMDb's
+
+#### Scenario: Series added before
+- **WHEN** the setting changes from TMDb's to TheTVDB's aired order
+- **THEN** every series added before keeps its numbering
+
+### Requirement: A YouTube video picked for an episode is a grab of the series
+A YouTube video an administrator picks for an episode SHALL be a grab of the series made by hand and bound to that episode, as a grab by force is: claimed with the series' row and the episode locked, refused while the episode is in flight or an import of the series is open, and imported for that episode whatever the fetched file's name says, the quality profile set aside and every other check of the import standing. While it is in flight no search SHALL grab a release of the episode, and the episode SHALL NOT be given another video. Its file SHALL be linked as the file of a grab by force is (by the person who picked it, kept by hand), and the episode's row SHALL say that its file came from a YouTube video a person picked for it.
+
+#### Scenario: A pick in flight is not grabbed from the indexers
+- **WHEN** a video picked for S01E02 waits to be fetched, and an indexer has a release of S01E02
+- **THEN** an automatic search of S01E02 is skipped because a grab of it is in flight, a person's search grabs nothing, and nothing is sent to a download client
+
+#### Scenario: The same episode again
+- **WHEN** another video is looked up for an episode whose video waits to be fetched
+- **THEN** it is refused, naming the download in flight
+
+### Requirement: A season search fills a season that is partly on disk
+A search of a season, or of the whole series, SHALL take a whole-season pack to fill the episodes of a season that is partly on disk, when an episode the pack holds has a present video file, at least two of the pack's monitored aired episodes have no file, are wanted, and have no linked video file that a scan of the library did not see lately (suspected), and they are at least the percentage of the pack's monitored aired episodes that the setting `tv.pack_fill_threshold` names (default 25, from 0 to 100; 0 turns fills off). It SHALL take the pack although the pack also holds episodes whose files no search may replace (kept by hand, brought over from Sonarr, at the profile's cutoff, or any file while Better releases is "Never"). An anime series' range of absolute numbers that is exactly whole seasons SHALL be such a pack. Such a grab SHALL replace no file: it SHALL record that it is a fill and which episodes it fills, those with no file that are monitored, aired and not held, and SHALL record every present video file of the pack's episodes as staying, whatever Better releases says, a file below its profile's cutoff included, and the import SHALL then obey the import requirement "The import of a season pack a search took to fill a season places no second copy". An episode that is not monitored SHALL get no file from a fill, and an episode whose linked video file is suspected SHALL count neither as an episode with no file nor as one with a file, and SHALL get no file from a fill. The release's match, the grab's reason and the series' history SHALL say how many episodes it fills and which, by season and episode, and how many files are kept and whose. A search SHALL still refuse the pack when an episode it holds is in flight, when an episode it holds with no file is held after migration, monitored or not (as it refuses any release that holds such an episode: see "A migrated series is not searched for until a person starts it"), or when a monitored episode it holds with no file has not aired; for an episode not aired the reason SHALL name it and say that a season pack fills a season that is partly on disk only when no episode of it with no file is held or has not aired yet. A pack that an earlier fill left an episode it fills without a file for SHALL NOT be taken again by a search while that episode is monitored and has no file, unless every episode it would fill now is not one the record names; the reason SHALL name that episode and say what Grab it anyway does with the pack. A search SHALL store with each release it judges a fill that it is one, and the episodes it fills, whether or not the profile accepts it; whether a stored release is a fill SHALL be read from that mark only, never from its words. A person's one-click grab (Grab, or Grab it anyway when the profile rejected it, for a wait or any other of its rules) of a release so marked SHALL be a fill as well, whatever Better releases says: it SHALL fill the episodes of its claim that are monitored, aired, not held and without a file when it is made, SHALL record every file as staying, SHALL replace none, and its reason and the series' history SHALL say so in a fill's words; when no such episode is left it SHALL be refused and SHALL send nothing. Grab this one and Grab it by force SHALL NOT be fills: they replace what their confirmation names, and SHALL NOT say a fill's words. The releases page SHALL say beside the one-click button of a release so marked what it fills and keeps, from the season as it is then; when that is not what the search found it to fill, it SHALL say that the season changed since the list was made; when nothing is left to fill it SHALL offer no button and say why. A release stored before the mark SHALL be read as no fill, except one whose words say it was taken to fill a season, which SHALL be read as a fill whose episodes were not recorded. A search of one episode SHALL NOT take a pack as a fill. The scheduler, a person's Search now of the whole series, Search for every wanted episode, and the plan after a change of the series' quality profile SHALL plan one search of such a season, by the same rule over its due episodes and only while no episode of it is in flight, no episode of it with no file is held, and each monitored episode of it with no file has aired, before searching its episodes one by one; when that search takes no pack, the season's wanted episodes SHALL be queued one by one at once, and the season's search SHALL wait as any search that found nothing. `tv.pack_threshold` SHALL keep its meaning.
+
+#### Scenario: Missing episodes filled from a pack
+- **WHEN** Better releases is "Never", five of season 1's eight episodes have files, and the indexer has a pack of season 1
+- **THEN** the scheduler queues one search of season 1; that search grabs the pack, the grab records the five files as staying, and the history says "it is taken to fill 3 episodes with no file (S01E06, S01E07 and S01E08), and nothing is replaced: 5 files are kept, those of S01E01, S01E02, S01E03, S01E04 and S01E05"; the import places S01E06 to S01E08, each of the five keeps its very file where it was, the pack's copies of the five are left in the download, and the download is removed from its client
+
+#### Scenario: One missing episode
+- **WHEN** three of season 1's four episodes have files and the fourth is wanted
+- **THEN** the scheduler queues a search of the fourth by itself, and a search of season 1 refuses the pack for the files it would replace
+
+#### Scenario: A small share missing
+- **WHEN** eight of season 1's ten episodes have files and `tv.pack_fill_threshold` is 25
+- **THEN** the scheduler queues a search of each of the two by itself, and a search of season 1 refuses the pack; with `tv.pack_fill_threshold` at 20, the scheduler queues one search of season 1, which takes the pack to fill the two and keeps the eight files
+
+#### Scenario: Fills turned off
+- **WHEN** `tv.pack_fill_threshold` is 0 and five of season 1's eight episodes have files
+- **THEN** the scheduler queues a search of each of the three by itself, a search of season 1 refuses the pack, and which profile would take it says that the series' own profile takes none
+
+#### Scenario: What is kept stays
+- **WHEN** Better releases is "As each quality profile says", every file of season 1 is below its profile's cutoff, S01E01's file is kept by hand, S01E02's was brought over and is kept, and S01E03's was brought over and let go
+- **THEN** a search of season 1 takes the pack to fill the three missing episodes, and each of the five files stays, with its link and its mark; the episodes below the cutoff are still wanted for an upgrade by a search of each by itself
+
+#### Scenario: A held episode
+- **WHEN** S01E07 is held after migration, and S01E06 and S01E08 have no file
+- **THEN** the scheduler queues searches of S01E06 and S01E08 by themselves, and a search of season 1 refuses the pack, saying that S01E07 has no file and is held after the migration from Sonarr, that no search takes a release that would give it a second copy, that Grab it anyway leaves its file in the download, and that only Grab this one places it
+
+#### Scenario: A held episode that is not monitored
+- **WHEN** S01E07 is held after migration and not monitored, and S01E06 and S01E08 have no file
+- **THEN** the scheduler queues searches of S01E06 and S01E08 by themselves, and a search of season 1 refuses the pack for S01E07 in the same words
+
+#### Scenario: An episode not monitored
+- **WHEN** S01E08 is not monitored and has no file, and S01E06 and S01E07 have no file
+- **THEN** a search of season 1 takes the pack to fill S01E06 and S01E07, its words name those two alone, and its import leaves the pack's file of S01E08 in the download with the reason that the download was not taken to fill it
+
+#### Scenario: An episode not aired
+- **WHEN** S01E08 has not aired yet, and S01E06 and S01E07 have no file
+- **THEN** the scheduler queues searches of S01E06 and S01E07 by themselves, and a search of season 1 refuses the pack for S01E08
+
+#### Scenario: An episode in flight
+- **WHEN** a release of S01E06 alone is in flight, and S01E07 and S01E08 have no file
+- **THEN** the scheduler queues searches of S01E07 and S01E08 by themselves, and a search of season 1 refuses the pack as holding an episode in flight
+
+#### Scenario: A file of the pack holds an episode with a file and one without
+- **WHEN** a pack taken to fill S01E06 to S01E08 holds one file of S01E05 and S01E06, and S01E05 has a file
+- **THEN** its import leaves that file in the download with its reason, places S01E07 and S01E08, and records that S01E06 got no file; a search of season 1 then refuses the same pack as downloaded before, saying that S01E06 got no file from it and that Grab it anyway takes it again for the episodes with no file and replaces nothing, and the scheduler queues a search of S01E06 by itself
+
+#### Scenario: The same pack fills another episode now
+- **WHEN** in that scenario S01E01's file is confirmed missing afterwards
+- **THEN** a search of season 1 takes the same pack again to fill S01E01 and S01E06, and its import places S01E01
+
+#### Scenario: Files a scan did not see
+- **WHEN** Better releases is "Never", S01E01 to S01E05 have files, S01E06's and S01E07's files are suspected, and S01E08 has none
+- **THEN** the scheduler queues searches of S01E06, S01E07 and S01E08 by themselves and no search of season 1, and a search of season 1 refuses the pack for the files it would replace; when S01E07's file is confirmed missing, the scheduler queues one search of season 1, which takes the pack to fill S01E07 and S01E08 alone; its import places those two and leaves the pack's S01E06 in the download, and afterwards the scheduler queues a search of S01E06 by itself and no search of season 1
+
+#### Scenario: Grab it anyway while the profile waits
+- **WHEN** the series' profile takes BluRay 2160p at once and BluRay 1080p after 14 days, S01E01 to S01E05 have WEB-DL files, the episodes became wanted a day ago, and a search of season 1 finds a BluRay 1080p pack
+- **THEN** the search ends waiting and stores the pack as rejected and as a fill of S01E06 to S01E08; the releases page says beside Grab it anyway that it is taken to fill those three and that every file of S01E01 to S01E05 stays, in either Better releases mode; Grab it anyway records the fill and the five files as staying, its reason says "Chosen by root although the profile rejected it. It is taken to fill 3 episodes with no file (S01E06, S01E07 and S01E08), and nothing is replaced: 5 files are kept", and the import replaces none of the five
+
+#### Scenario: The season changed since the list was made
+- **WHEN** a search of season 1 took the pack to fill S01E03 and S01E04, its grab failed, and S01E03 has a file since
+- **THEN** the releases page says beside Grab that the season changed since this list was made, and that Grab takes the pack to fill S01E04 alone; when S01E04 has a file too, the page offers no Grab for it and says why
+
+#### Scenario: The words alone
+- **WHEN** a stored release's match says that it is taken to fill a season, and it carries no mark of a fill
+- **THEN** Grab on it is an ordinary one-click grab, and its reason says nothing of a fill
+
+#### Scenario: Grab on a fill
+- **WHEN** Better releases is "As each quality profile says", S01E01 to S01E05 have ordinary files, S01E03's at its profile's cutoff, the others below it, a search of season 1 lists the pack as taken to fill S01E06 to S01E08, and root selects Grab on it
+- **THEN** the grab records the fill and the five files as staying, its reason says "It is taken to fill 3 episodes with no file (S01E06, S01E07 and S01E08), and nothing is replaced: 5 files are kept", the import places S01E06 to S01E08 and replaces none of the five; Grab on the same release afterwards sends nothing and says that what it was found to fill has files now
+
+#### Scenario: An anime range of a whole season
+- **WHEN** an anime series' season 1 is absolute 1 to 8, S01E01 to S01E05 have files, S01E08 is not monitored, and a search of season 1 finds the range 01-08
+- **THEN** it takes the range to fill S01E06 and S01E07, said by season and episode, and when its download has no file of 07, the grab's record and the history name S01E07 alone, in a fill's words
+
+#### Scenario: No pack found
+- **WHEN** the scheduler's search of season 1 finds no pack
+- **THEN** searches of S01E06, S01E07 and S01E08 are queued at once, their next search waits the floor and the floor is doubled, the scheduler queues nothing more until they are due, and then it queues one search of season 1 again
+
+#### Scenario: A person's search
+- **WHEN** root asks to search the whole series, then Search now on season 1
+- **THEN** the first queues one search of season 1, and the second takes the pack to fill the three, as a scheduled search does
+
+#### Scenario: A new quality profile
+- **WHEN** root changes the series' quality profile
+- **THEN** one search of season 1 is queued with the new profile, not one for each missing episode
+
+### Requirement: An episode waits for a better quality as its profile says
+An episode with no file SHALL wait as its series' profile's waits say, counted from the later of when it became wanted (its row written, or its monitoring last switched on) and when it aired (its air date and `tv.air_delay`); with no air date, from when it became wanted. A release that fills several episodes SHALL wait for the latest start among the wanted episodes it fills that have no file. A search that accepts nothing and finds releases rejected only for the wait SHALL end "waiting": the episode is wanted, not one that needs attention, and a season's search that ends so SHALL fall back to its episodes. Each episode's next automatic search SHALL be no later than the moment the next step of its wait is over, and never sooner than its pacing makes it otherwise. While it waits, its reason (its row, and Wanted episodes) SHALL say what it waits for and from which day each lower quality is accepted.
+
+#### Scenario: Waiting, then settled
+- **WHEN** an episode whose profile takes 2160p at once, 1080p after 14 days and 720p after 45 became wanted ten days ago, and a search finds a 1080p and a 720p release of it
+- **THEN** nothing is grabbed, the search ends "waiting", its next search is 14 days after it became wanted, and fifteen days in the 1080p is grabbed
+
+#### Scenario: Aired later than wanted
+- **WHEN** an episode became wanted a month before it aired
+- **THEN** its wait counts from when it aired
+
+#### Scenario: An air date that moves
+- **WHEN** the metadata sync moves the air date of an episode that waits
+- **THEN** that episode is searched again soon, and paced by its new start; the other episodes are not touched
 
