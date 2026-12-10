@@ -37,6 +37,7 @@
 #include <glib/gstdio.h>
 #include <string.h>
 
+#include "axis-test-db.h"
 #include "axis-test-plex.h"
 #include "core/axis-http.h"
 #include "core/axis-http-cookie.h"
@@ -650,6 +651,15 @@ offsite_setup(Offsite *os)
 	g_autofree gchar *anchors = g_canonicalize_filename("tests/fixtures/compat/tls/cert.pem", NULL);
 	g_autoptr(GError) error = NULL;
 	g_autoptr(GBytes) release = g_bytes_new_static(RELEASE_BYTES, strlen(RELEASE_BYTES));
+
+	/* The stand-in site is a libsoup server, and these tests end
+	 * connections on it from the client's side (an answer over the cap, a
+	 * certificate refused).  libsoup's server (3.6) then sometimes
+	 * disconnects a connection it has already let go of and says so with a
+	 * critical message of its own; that is the stand-in's, not Axis's, and
+	 * must not end the test (it did, now and then, on a busy machine). */
+	axis_test_log_init();
+	axis_test_log_allow(G_LOG_LEVEL_CRITICAL, "soup_server_connection_disconnect: assertion*");
 
 	memset(os, 0, sizeof(*os));
 	os->site = axis_test_plex_new_tls("tests/fixtures/compat/tls/cert.pem", "tests/fixtures/compat/tls/key.pem");
