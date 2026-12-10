@@ -112,7 +112,7 @@ The worker SHALL verify the daemon's certificate by default and SHALL refuse to 
 - **THEN** it refuses to start and says why
 
 ### Requirement: Workers page
-The daemon SHALL provide a page, for administrators, listing workers with their state, versions, capabilities, accepted volumes and current work, and allowing a worker to be created, revoked or asked to measure again. Its description of what workers do SHALL be true for the effective `convert.checks_where`: who encodes, and who checks converted files. It SHALL say when conversion work is held after a restart and offer to resume it.
+The daemon SHALL provide a page, for administrators, listing workers with their state, versions, capabilities, accepted volumes and current work, and allowing a worker to be created, revoked or asked to measure again. This server's own worker SHALL be listed first, as "This server", with its state (running, waiting until conversion work is resumed, starting, off by the setting or by the deployment, off because this server does no heavy work, waiting to start again, to be started again once its job ends, or why it cannot start); it SHALL NOT be revocable there, and its card SHALL say that `convert.on_this_server` turns it off. Its description of what workers do SHALL be true for the effective `convert.checks_where`: who encodes, and who checks converted files. It SHALL say when conversion work is held after a restart and offer to resume it.
 
 #### Scenario: Non-administrator refused
 - **WHEN** a non-administrator requests the page or an action
@@ -125,6 +125,10 @@ The daemon SHALL provide a page, for administrators, listing workers with their 
 #### Scenario: Held after a restart
 - **WHEN** conversion work is held after a restart
 - **THEN** the page says so and offers to resume it
+
+#### Scenario: This server's own worker
+- **WHEN** an administrator opens the page while this server's own worker runs
+- **THEN** it is listed first as "This server", running, with no Revoke button, and a request to revoke it is refused
 
 ### Requirement: Clean stop
 When asked to stop, a worker SHALL stop its encoder, give its job back for retry, and exit.
@@ -284,15 +288,15 @@ When another suitable worker than the one that encoded is connected as a check j
 - **THEN** it gets the check job at once
 
 ### Requirement: Protocol 3
-The check job's kind, description and result SHALL make the worker protocol version 3. A daemon of protocol 3 SHALL refuse a request of protocol 2 or 1 before reading it, in that version, with the word `malformed` and a sentence naming both versions and what to do, and the Workers page SHALL say so; a worker of protocol 3 SHALL read a refusal of a daemon of protocol 2 and log that the two speak different versions. Neither side SHALL run or give work across versions.
+The check job's kind, description and result made the worker protocol version 3, and register's sandbox SHALL make it version 4. A daemon of protocol 4 SHALL refuse a request of protocol 3, 2 or 1 before reading it, in that version, with the word `malformed` and a sentence naming both versions and what to do, and the Workers page SHALL say so; a worker of protocol 4 SHALL read a refusal of a daemon of protocol 2 or 3 and log that the two speak different versions. Neither side SHALL run or give work across versions.
 
 #### Scenario: A worker of protocol 2
-- **WHEN** a worker of protocol 2 registers with a daemon of protocol 3
-- **THEN** it is refused with a protocol 2 answer saying "this daemon speaks worker protocol 3 and this axis-worker 2", and it is given no work
+- **WHEN** a worker of protocol 2 registers with a daemon of protocol 4
+- **THEN** it is refused with a protocol 2 answer saying "this daemon speaks worker protocol 4 and this axis-worker 2", and it is given no work
 
 #### Scenario: A daemon of protocol 2
-- **WHEN** a worker of protocol 3 is pointed at a daemon of protocol 2
-- **THEN** it logs that the daemon speaks protocol 2 and it speaks 3, takes no work and keeps trying
+- **WHEN** a worker of protocol 4 is pointed at a daemon of protocol 2
+- **THEN** it logs that the daemon speaks protocol 2 and it speaks 4, takes no work and keeps trying
 
 ### Requirement: A job given up while the worker stops
 A worker that gives a job up because its thread does not end SHALL report it as a failure, never as a job given back by a clean stop, also while the worker is stopping. When the job's thread had already failed before it stood still (a volume lost, an output name taken), the report SHALL carry that failure's own words, and a failure for good SHALL stay one; otherwise the job SHALL be reported failed for another try.
@@ -311,4 +315,126 @@ A resume SHALL be used up by the first claim that reports the crash the worker w
 #### Scenario: The same job crashes again after a resume
 - **WHEN** a worker resumed after its tool crashed on a job reports a crash on that same job again
 - **THEN** the worker is paused again and given no work
+
+### Requirement: This server's own worker
+The daemon SHALL start the worker program itself, as a child process, and watch it: this server's own worker. It SHALL be the same program speaking the same worker API over loopback, so that everything a worker says is judged as any worker's is. It SHALL read the daemon's own disks (every disk with a marker) at the daemon's own paths, one job at a time, at the lowest CPU and I/O priority, with ffmpeg's threads capped by `convert.on_this_server_threads` (0: about half the processors the daemon may use, a cgroup CPU quota included), and first in line for the kernel when memory runs out. It SHALL run by default, SHALL NOT run while `convert.on_this_server` is off or `convert.checks_where` is `worker_only`, and a change of either while the daemon runs SHALL start or stop it; a stop SHALL give its job back unspent, and a program that has not registered (it holds no job) SHALL be stopped at once. It SHALL NOT be started, not even to measure its encoders, while conversion work is held after the daemon's start, and SHALL be started when a person resumes it. A new set of disk paths, thread cap or sandbox mode SHALL start it again once it holds no job, and it SHALL be given no new job meanwhile. It SHALL run only in the daemon that holds the database, and SHALL never assemble a DVD title.
+
+#### Scenario: A conversion with no worker of a person
+- **WHEN** no worker was attached and a person requests a trial conversion of a file on a disk with a marker
+- **THEN** this server's own worker encodes it, the daemon checks the result as any worker's, and the trial passes
+
+#### Scenario: Off by the setting
+- **WHEN** `convert.on_this_server` is off
+- **THEN** no worker program is started, and one that runs is stopped, its job given back unspent
+
+#### Scenario: Never on a server that does no heavy work
+- **WHEN** `convert.checks_where` is `worker_only`, whatever `convert.on_this_server` says
+- **THEN** no worker program is started, and the Workers page says why
+
+#### Scenario: A disk added
+- **WHEN** a disk with a marker is added while this server's own worker holds a job
+- **THEN** it takes no new job, the Workers page says it is started again once that job ends, and once the job ends it is started again with that disk among its own; the job is done once
+
+#### Scenario: Conversion work held after a start
+- **WHEN** the daemon starts with `convert.wait_after_start` on and no measurement of its worker's encoders is kept
+- **THEN** no worker program and no ffmpeg runs until a person resumes conversion work, and the worker program starts then
+
+#### Scenario: Turned off while it measures its encoders
+- **WHEN** `convert.checks_where` becomes `worker_only` while this server's own worker measures its encoders before it registers
+- **THEN** the program is stopped at once, its ffmpeg with it
+
+### Requirement: Its token never leaves the daemon
+This server's own worker SHALL authenticate with a token the daemon makes at each start of the program, never shown, never logged and never stored (its hash is kept in memory only), handed to the program through a descriptor it inherits and reads once, never through its command line, its environment or a file. The token SHALL be refused while that program does not run, unless the connection's own address is loopback, and from a request that carries a forwarding header (`X-Forwarded-For`, `Forwarded`), whoever sent it.
+
+#### Scenario: Not on the command line or in the environment
+- **WHEN** this server's own worker runs
+- **THEN** its command line is the program alone, its environment holds no token, the descriptor it was given is closed, and neither program's log holds a string that works as a token
+
+#### Scenario: From another machine
+- **WHEN** a request carries this server's own worker's token from an address that is not loopback
+- **THEN** it is refused
+
+#### Scenario: Through a proxy on this machine
+- **WHEN** a proxy on this machine, trusted or not, forwards a request that carries this server's own worker's token
+- **THEN** it is refused
+
+#### Scenario: After a restart of the program
+- **WHEN** the program is started again
+- **THEN** the token of its run before is refused
+
+### Requirement: A worker of a person is preferred
+This server's own worker SHALL NOT take a job that another connected worker could take (registered, not paused, of the daemon's protocol, heard from in the last minute, with every disk the job needs and the encoder it needs) until the job has been ready for 30 seconds, counted from when it was queued or from when conversion work was last resumed after a restart, whichever is later.
+
+#### Scenario: A worker of a person is free
+- **WHEN** a conversion is queued while a worker of a person that proved the file's disk is connected and free
+- **THEN** that worker takes it, and this server's own worker does not
+
+#### Scenario: The worker of a person is busy
+- **WHEN** a second conversion is queued while that worker runs its one job
+- **THEN** this server's own worker takes the second once it has waited 30 seconds
+
+#### Scenario: No worker of a person
+- **WHEN** no other worker is connected
+- **THEN** this server's own worker takes the job at once
+
+### Requirement: Its program is supervised
+A worker program of this server that exits by itself SHALL be started again after 5 seconds, then after twice the delay each time it exits again, at most 5 minutes; a run of 10 minutes SHALL start the delay over. When the program is not installed beside the daemon, cannot be run, the daemon's listen address cannot be reached over loopback, the program exits 3 times in a row without registering, or it has not registered 2 minutes after its start, the daemon SHALL go on serving, SHALL raise a notice, and the Workers page SHALL say why; a notice for exits in a row SHALL stay, with its time, until a program registers. When the daemon stops, it SHALL serve only the worker API, stop starting jobs and tell its own jobs to stop, then stop its worker while the worker API still answers, and SHALL wait at most 10 seconds for it before it kills it, within the job queue's grace period. When its encoder crashes, it SHALL stay paused until a person resumes it: the daemon's own restarts of it SHALL NOT end the pause.
+
+#### Scenario: Killed
+- **WHEN** the program is killed
+- **THEN** it is started again after the delay, and registers
+
+#### Scenario: Not installed
+- **WHEN** no `axis-worker` is beside `axisd`
+- **THEN** the daemon serves, a notice says that this server's own worker cannot run because the program is missing, and the Workers page says the same
+
+#### Scenario: The daemon stops during a conversion
+- **WHEN** the daemon is stopped while its own worker encodes
+- **THEN** the worker gives the job back before the daemon stops listening, and the job is queued again unspent
+
+#### Scenario: It does not stop
+- **WHEN** the daemon stops and its own worker does not exit within the stop's wait
+- **THEN** it is killed
+
+#### Scenario: The daemon is killed
+- **WHEN** the daemon is killed with SIGKILL
+- **THEN** its own worker exits
+
+#### Scenario: Paused, and restarted by the daemon
+- **WHEN** this server's own worker is paused after an encoder crash and the daemon starts it again (a new thread cap)
+- **THEN** it registers and takes no job until a person resumes it
+
+#### Scenario: Started and silent
+- **WHEN** the program runs and has not registered 2 minutes after its start
+- **THEN** a notice says so and names the address it should reach
+
+### Requirement: The worker's token from a descriptor
+A worker SHALL accept its token from an inherited descriptor named by `AXIS_WORKER_TOKEN_FD` (3 or more), read once to its end and closed, as one of the places a token may come from, exactly one of which SHALL be given.
+
+#### Scenario: Read and closed
+- **WHEN** a worker is started with its token in a pipe at descriptor 3 and `AXIS_WORKER_TOKEN_FD=3`
+- **THEN** it registers with that token, and descriptor 3 is closed in it
+
+#### Scenario: Given twice
+- **WHEN** `AXIS_WORKER_TOKEN_FD` and `AXIS_WORKER_TOKEN_FILE` are both set
+- **THEN** the worker refuses to start and names both
+
+### Requirement: A worker's sandbox is reported
+A worker's register (protocol 4) SHALL say its sandbox of ffmpeg and ffprobe: its mode, its machine's Landlock version (0 to 255) and the layers each of its helpers gets, each by its word at most once. The daemon SHALL refuse a register without it, with an unknown mode or layer, a layer named twice, a version out of range, or a layer while the mode is off, SHALL keep what an accepted register says, and SHALL show it on the Workers page: the mode, the Landlock version, the layers applied and those missing, saying which missing ones are required.
+
+#### Scenario: Reported and shown
+- **WHEN** a worker registers with the sandbox enforced, Landlock 5, and the required layers, the TCP port rules and the device control rules
+- **THEN** the Workers page says so, and names the signal and abstract socket, local socket and UDP port rules as missing
+
+#### Scenario: A required layer missing on a worker
+- **WHEN** a worker registers with best effort and no Landlock
+- **THEN** the Workers page says that the file system rules are missing and that they are required
+
+#### Scenario: A sandbox that is not one
+- **WHEN** a register names an unknown layer, a layer twice, or a layer while the sandbox is off
+- **THEN** it is refused as malformed and nothing of it is kept
+
+#### Scenario: Not reported
+- **WHEN** a worker has not registered since the server was upgraded
+- **THEN** the Workers page says that its sandbox is not reported
 

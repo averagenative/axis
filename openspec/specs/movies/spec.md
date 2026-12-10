@@ -366,7 +366,7 @@ One entry SHALL be removable from the blocklist by itself ("Unblock").
 - **THEN** it is refused and nothing changes; a viewer still sees that a release is on the blocklist and who blocked it
 
 ### Requirement: A migrated movie is not searched for until a person starts it
-A movie migrated from Radarr SHALL be held: no scheduled search, no search for an upgrade, no search after a change of its quality profile and no follow-up after a failed grab SHALL run for it until an administrator starts searching for the connection's movies or for that movie ("Let Axis search for it"), or the run's tick starts it. A held movie that would read as wanted SHALL be marked "Held" in the movies list and on its page, and its page SHALL say that Axis does not search for it until searching is started; a held movie whose migrated file is kept SHALL NOT say so, since starting changes nothing for it. "Search for this movie" and Manual search by an administrator SHALL end the movie's hold. A movie that Radarr has a file for which Axis does not see SHALL stay held when the others are started, until a later run finds its file or an administrator starts that movie.
+A movie migrated from Radarr SHALL be held: no scheduled search, no search for an upgrade, no search after a change of its quality profile and no follow-up after a failed grab SHALL run for it until an administrator starts searching for the connection's movies or for that movie ("Let Axis search for it"), or the run's tick starts it. A held movie that would read as wanted SHALL be marked "Held" in the movies list and on its page, and its page SHALL say that Axis does not search for it until searching is started; a held movie whose migrated file is brought over SHALL NOT say so, since starting changes nothing for it. "Search for this movie" and Manual search by an administrator SHALL end the movie's hold. A movie that Radarr has a file for which Axis does not see SHALL stay held when the others are started, until a later run finds its file or an administrator starts that movie.
 
 #### Scenario: Held through the scheduler
 - **WHEN** a monitored movie without a file was migrated and the scheduler runs three times
@@ -379,21 +379,6 @@ A movie migrated from Radarr SHALL be held: no scheduled search, no search for a
 #### Scenario: A file Axis does not see
 - **WHEN** Radarr has a file for a movie, Axis does not see it, and searching is started for the migrated movies
 - **THEN** that movie stays held and its page says why
-
-### Requirement: A movie's file that was migrated is marked and kept
-A file linked by migrating SHALL be shown as migrated, with the app, the administrator who confirmed the run and the date. It SHALL be kept, whatever the movie's quality profile says and whether or not the movie is held: no automatic search and no "Search for this movie" SHALL look for an upgrade of it, a one-click grab SHALL be refused, and an import SHALL NOT replace it unless an administrator grabbed the release by Manual search and confirmed there that it replaces the file. Its pages SHALL say "Migrated from Radarr; Axis does not replace it" and SHALL NOT name a person as keeping it. An administrator SHALL be able to let it go: one file with "Let Axis upgrade it again" on the movie's page, or every file the connection keeps this way with "Let Axis upgrade these files" on the connection's page. That release SHALL be confirmed on a page that writes nothing, SHALL let go of no file a person kept or linked by hand, and SHALL search nothing at once. Letting Axis manage such a file again on the links page SHALL end its keeping and SHALL leave its mark as migrated, so that a later run does not keep it again.
-
-#### Scenario: Shown
-- **WHEN** an administrator opens the files of a movie whose file was migrated
-- **THEN** the file says "Migrated from Radarr", with the administrator's name and the date, and that Axis does not replace it
-
-#### Scenario: Not upgraded by itself
-- **WHEN** a migrated file is below its profile's cutoff and the movie is no longer held
-- **THEN** the movie wants no upgrade and no automatic search runs for one
-
-#### Scenario: Let go
-- **WHEN** an administrator confirms "Let Axis upgrade these files" for the connection, and a movie that is not held has a migrated file below its profile's cutoff
-- **THEN** the file is no longer kept, the movie wants an upgrade and is searched for one at the ordinary pace, and a file a person kept or linked by hand is as it was
 
 ### Requirement: A release a rule about its name refuses can be grabbed by force for this movie
 On a movie's manual search, an administrator SHALL be offered "Grab it by force" on a release whose every fixed rule is about its name (not the title asked for, more than one title fits, another year, another title's identifier at the indexer, no readable title). Its confirmation SHALL state each rule being set aside in plain words, that the grab is for this movie and no other, what its import does, and each file in the library it would replace with its quality. The grab SHALL need a tick that the person has checked the release, and a tick of its own for each file it would replace, whether or not the release is better; without them nothing SHALL be sent. The page SHALL carry a digest of what it shows, among it the movie's title and quality profile, and a post made after any of it changed SHALL send nothing and show the page again. The grab SHALL be recorded as forced with the rules set aside, in the history and the audit, with the person's name. A release with a fixed rule that protects the system (a sample, password-protected, an archive's or a program's extension, one part of an upload) and one on the blocklist SHALL NOT be offered it, and a post to force one SHALL be refused. Someone who is not an administrator SHALL NOT be offered it.
@@ -577,4 +562,73 @@ When Axis asks a torrent's client to remove a download with its data because the
 #### Scenario: A place no path mapping reaches
 - **WHEN** an administrator gives up on a torrent whose client says it is at a place that none of its path mappings reaches
 - **THEN** the client is asked to remove it with its data, as before
+
+### Requirement: A movie's file that was migrated is marked and not upgraded automatically
+A file linked by migrating SHALL be shown as migrated, with the app, the administrator who confirmed the run and the date. It SHALL be brought over, not kept: it SHALL carry the mark that keeps a file from another release, but SHALL NOT be called kept, and it SHALL NOT be left out of a conversion. It SHALL NOT be upgraded automatically, whatever the movie's quality profile says and whether or not the movie is held: no automatic search and no "Search for this movie" SHALL look for an upgrade of it, a one-click grab SHALL be refused, and an import SHALL NOT replace it unless an administrator grabbed the release by Manual search and confirmed there that it replaces the file. Its pages SHALL say "Brought over: not upgraded automatically" while the setting Better releases is "As each quality profile says", and only "Brought over from Radarr" where the origin helps while it is "Never", and SHALL NOT name a person as keeping it. While the setting is "As each quality profile says", an administrator SHALL be able to let it go: one file with "Let Axis upgrade it again" on the movie's page, or every file the connection brought over with "Let Axis upgrade these files" on the connection's page; while it is "Never", neither switch SHALL be offered, and the file SHALL offer "Keep it by hand", which makes it kept by hand. That release SHALL be confirmed on a page that writes nothing, SHALL let go of no file a person kept or linked by hand, and SHALL search nothing at once: the scheduler finds the upgrades at its ordinary pace, within the search budget it has. The switch for a connection SHALL be gone with the connection when it is forgotten. Letting Axis manage such a file again on the links page SHALL end its protection and SHALL leave its mark as migrated, so that a later run does not keep it again.
+
+#### Scenario: Shown
+- **WHEN** an administrator opens the files of a movie whose file was migrated
+- **THEN** the file says "Brought over from Radarr", with the administrator's name and the date, and that Axis does not upgrade it automatically
+
+#### Scenario: Not upgraded by itself
+- **WHEN** a brought-over file is below its profile's cutoff and the movie is no longer held
+- **THEN** the movie wants no upgrade and no automatic search runs for one
+
+#### Scenario: Let go
+- **WHEN** the setting is "As each quality profile says", an administrator confirms "Let Axis upgrade these files" for the connection, and a movie that is not held has a brought-over file below its profile's cutoff
+- **THEN** the file is no longer protected, the movie wants an upgrade and is searched for one at the ordinary pace, and a file a person kept or linked by hand is as it was
+
+#### Scenario: Converted as any file
+- **WHEN** a conversion run is planned over a library holding a brought-over file
+- **THEN** the file is listed like any other file, and the converted file is brought over still
+
+#### Scenario: Better releases is never
+- **WHEN** the setting is "Never"
+- **THEN** the file shows "Brought over from Radarr" without "not upgraded automatically", no "Let Axis upgrade" switch is offered, and "Keep it by hand" is offered on the file
+
+### Requirement: A movie with a file is not searched for a better release while Better releases is never
+While the setting Better releases is "Never" (the default), no scheduled search, "Search now", search after a request's approval or a change of the movie's profile, one-click grab (Grab, Grab it anyway) or import of a grab Axis made SHALL take another release for a movie that has a file, whatever its profile says, a proper or a repack included; the quality decision SHALL give the reason "upgrades_never". A movie without a file SHALL be searched as before. No movie SHALL be shown as "Upgrade wanted" while the setting is "Never". A person's own action SHALL stay possible: a manual search SHALL list the releases as rejected for that reason, and "Grab this one" SHALL take one with the profile set aside, its confirmation listing the file it replaces. The import of such a grab SHALL replace the file, with the tick that names the file only where the file is kept by hand or brought over.
+
+#### Scenario: A file on disk
+- **WHEN** the setting is "Never" and a movie below its profile's cutoff has a file, and the scheduler runs
+- **THEN** nothing is grabbed for it
+
+#### Scenario: A manual search
+- **WHEN** a person opens the manual search of that movie
+- **THEN** the releases are listed as rejected with the reason, and "Grab this one" is offered and takes the release
+
+#### Scenario: A movie without a file
+- **WHEN** the setting is "Never" and a movie has no file
+- **THEN** it is searched for as before
+
+### Requirement: A film waits for a better quality as its profile says
+A film with no file SHALL wait as its profile's waits say, counted from the later of when it became wanted (when it was added, or its monitoring was last switched on) and the day it is searched from by its minimum availability (its release date for "announced" and "in cinemas", and `movies.released_after` after it for "released"); with no release date known, from when it became wanted. The start SHALL be worked out from the film's facts each time, so a release date that moves moves it. A search that accepts nothing and finds releases rejected only for the wait SHALL end "waiting", and the film SHALL be wanted, not one that needs attention. Its next automatic search SHALL be no later than the moment the next step of its wait is over, and never sooner than its pacing makes it otherwise. While it waits, its reason (its page, and Wanted movies) SHALL say what it waits for and from which day each lower quality is accepted. A manual search SHALL list a release held by the wait with that reason, and an administrator SHALL be able to grab it by hand as any release the profile rejects.
+
+#### Scenario: Waiting
+- **WHEN** a film whose profile takes BluRay 2160p at once and BluRay 1080p after 14 days became wanted ten days ago, and a search finds only a BluRay 1080p release
+- **THEN** nothing is grabbed, the search ends "waiting", the film is wanted and says "Waiting for 2160p: BluRay 1080p is accepted from" the day, and its next search is 14 days after it became wanted, not the week its floor says
+
+#### Scenario: Not more often
+- **WHEN** the same film's floor is 6 hours
+- **THEN** its next search is 6 hours on
+
+#### Scenario: Settled
+- **WHEN** the same film became wanted fifteen days ago and the search finds the BluRay 1080p release and a WEB-DL 1080p release that waits 45 days
+- **THEN** the BluRay 1080p is grabbed
+
+#### Scenario: Wanted again
+- **WHEN** a film is switched off and on
+- **THEN** its wait starts again from that moment
+
+#### Scenario: By hand
+- **WHEN** an administrator grabs a release the wait holds, from a manual search
+- **THEN** it is grabbed with the profile set aside
+
+#### Scenario: Waiting outranks a failed release
+- **WHEN** a film's only release that the profile takes now is on its blocklist, and another that a later step accepts is held back
+- **THEN** its search ends "waiting", the film is wanted and not one that needs attention, and its text names the blocklisted release and does not advise to clear the blocklist
+
+#### Scenario: A profile saved with shorter waits
+- **WHEN** an administrator saves a profile with shorter waits, and a film whose last search ended "waiting" has that profile
+- **THEN** that film is searched again soon, and then paced by the new waits; a film of another profile, or one that does not wait, is not touched
 

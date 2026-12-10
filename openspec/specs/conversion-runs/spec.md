@@ -107,11 +107,19 @@ A running run SHALL pause itself, saying why, when the encoder of a worker crash
 - **THEN** the request is refused by that gate, the run pauses with the gate's words, and the file waits in the list
 
 ### Requirement: The run waits by itself
-A running run SHALL ask for nothing and SHALL say why while conversion work is held after the daemon started, while storage is read-only, while no suitable worker is connected (heard from in the last minute, not paused, not revoked, of the daemon's protocol, with a volume proved), and outside its hours; it SHALL go on by itself when the condition clears. It SHALL never have this server convert or check in a worker's place. The files of a run in flight SHALL be recorded as they end while it waits.
+A running run SHALL ask for nothing and SHALL say why while conversion work is held after the daemon started, while storage is read-only, while no suitable worker is connected (heard from in the last minute, not paused, not revoked, of the daemon's protocol, with a volume proved), and outside its hours; it SHALL go on by itself when the condition clears. When it waits for a worker, it SHALL also say why this server's own worker is not taking work: off by `convert.on_this_server` (or by the deployment), off because `convert.checks_where` is `worker_only`, paused after an encoder crash, starting, waiting to start again, or unable to start and why. It SHALL never have this server convert or check in a worker's place other than through this server's own worker. The files of a run in flight SHALL be recorded as they end while it waits.
 
 #### Scenario: No worker, no request
 - **WHEN** no worker is connected, or the one connected is paused
 - **THEN** the run asks for nothing and says that it waits for a worker, and asks once one is connected
+
+#### Scenario: This server's own worker is off
+- **WHEN** no worker is connected and `convert.on_this_server` is off
+- **THEN** the run says that it waits for a worker and that this server's own worker is off by that setting
+
+#### Scenario: This server's own worker is paused
+- **WHEN** no other worker is connected and this server's own worker is paused after an encoder crash
+- **THEN** the run says that this server's own worker is paused and that it is resumed on the Conversion workers page
 
 #### Scenario: Read-only storage holds the run, by itself
 - **WHEN** storage is read-only
@@ -206,4 +214,15 @@ A request of a run that committed before the step recorded it SHALL be linked at
 #### Scenario: Stopped between a request and its record, after trials
 - **WHEN** a run moved from trials to replacing, asked for a file again, and the step stopped after the replacement's request committed and before it was recorded
 - **THEN** the next step links the entry to the replacement in flight, not to the file's trial
+
+### Requirement: A file brought over is listed as any file
+A conversion run SHALL list a file brought over from Radarr or Sonarr as it lists any file that is not kept by hand, whether or not the choice to convert kept files is made. Only a file kept by hand SHALL be left out with the reason "kept", labelled "Kept by hand: Axis does not replace this file". The run pages SHALL read kept by hand only. A run planned before this rule SHALL keep its stored left-out counts and SHALL NOT have them worked out again; its list SHALL name each brought-over file left out as "Brought over: not kept any more, a new run would list it", and "Add these N files to the run" SHALL still add them, to be listed then as ordinary files.
+
+#### Scenario: Both kinds
+- **WHEN** a run is planned over a library with a brought-over file and a file kept by hand
+- **THEN** the brought-over file is listed and only the file kept by hand is left out as kept
+
+#### Scenario: An old run
+- **WHEN** a run planned before this rule is shown
+- **THEN** its counts are as stored, and the brought-over files it left out are named as not kept any more
 

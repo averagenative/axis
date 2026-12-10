@@ -212,6 +212,6 @@ From the review of slice 6:
 
 ## 8. Review, and what is owed
 
-- [ ] 8.1 Archive `add-plugin-system` and `system-menu-groups` before this change: its deltas modify requirements they add.
-- [ ] 8.2 An independent review of the whole by someone who did not write it: `PUT` and what may make one, the destinations' secrets on the page and in logs, the page's forms and their checks, the settled lists, and what is told after a restart. Each finding fixed with a test.
-- [ ] 8.3 Owed, not run: Discord, ntfy, Gotify and a Matrix homeserver, each with a raised and an ended notice and a test; a restart with a notice standing; the Notices page in a browser at 390 and 1280 pixels; ntfy on a phone. Each guide page says what was not run.
+- [x] 8.1 Archive `add-plugin-system` and `system-menu-groups` before this change: its deltas modify requirements they add.
+- [ ] 8.2 An independent review of the whole by someone who did not write it: `PUT` and what may make one, the destinations' secrets on the page and in logs, the page's forms and their checks, the settled lists, and what is told after a restart. Each finding fixed with a test. Not done at the archive of 2026-12-10: no one who did not write it has reviewed the whole.
+- [ ] 8.3 Owed, not run: Discord, ntfy, Gotify and a Matrix homeserver, each with a raised and an ended notice and a test; a restart with a notice standing; the Notices page in a browser at 390 and 1280 pixels; ntfy on a phone. Each guide page says what was not run. Run since on a real installation (2026-12-09 and 2026-12-10): Discord, ntfy, Gotify and a Matrix homeserver, each with a test, and a Matrix account that joins the room by itself. Still not run: ntfy and Gotify on a phone.

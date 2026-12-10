@@ -51,6 +51,10 @@ The built-in profile with the slug `anything` SHALL be called Any quality, and S
 ### Requirement: A profile may take the smaller release first within a place
 A quality profile SHALL have an option, stored as the member `small` only when set, that ranks the smaller of two releases of the same place, score, revision and protocol preference before the one with more seeders or a younger post, for releases of a known quality when the runtime is known. The option SHALL be a switch in the profile editor, with a sentence of help, and Small preferred SHALL have it set.
 
+#### Scenario: The smaller of two releases of one place
+- **WHEN** a profile has the option set, and two accepted releases of the same place, score, revision and protocol are 4 GB with 12 seeders and 9 GB with 80 seeders, for a movie whose runtime is known
+- **THEN** the 4 GB release ranks first; with the option not set, the 9 GB release ranks first
+
 ### Requirement: The editor keeps each place's wait with the place
 When the editor removes, joins, splits or moves a place, each place SHALL keep its own wait. A wait that would then break the rules (the first place 0, none fewer than the place above) SHALL be raised in the obvious direction, and the form SHALL say so; the places SHALL NOT be reordered.
 

@@ -59,3 +59,10 @@ A module SHALL NOT be enabled while a module it depends on is disabled, and SHAL
 - **WHEN** a module declares a dependency that is not registered, or dependencies form a cycle
 - **THEN** the daemon refuses to start and names the modules
 
+### Requirement: Plugins are not modules
+A plugin SHALL NOT register a module, a migration, a route or a job handler. The module that shows the plugins' pages SHALL be required, since it is how a plugin is stopped.
+
+#### Scenario: The Plugins module
+- **WHEN** an administrator tries to disable the module Plugins
+- **THEN** it is refused
+

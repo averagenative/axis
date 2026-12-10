@@ -4,7 +4,7 @@
 How Axis is packaged and run: a reproducible image that runs without root on a read-only filesystem, a compose example with PostgreSQL where media is mounted read-only, and a check that proves it.
 ## Requirements
 ### Requirement: Reproducible image
-The project SHALL provide a container build that produces an image containing the daemon, `ffmpeg` and `ffprobe` from a pinned base, with no compiler or development packages in the final image. The image SHALL also contain yt-dlp with the Python and JavaScript (Node.js) runtimes it needs, both from the distribution's packages. yt-dlp SHALL be the newest release at the time of the build, or the release the build argument `YTDLP_VERSION` names, fetched over https from yt-dlp's own release location and checked against the checksum list published with that release, and its version SHALL be recorded in the image. That part of the image is not reproducible: two builds of one commit can hold different yt-dlp releases unless `YTDLP_VERSION` pins one.
+The project SHALL provide a container build that produces an image containing the daemon, `ffmpeg` and `ffprobe` from a pinned base, with no compiler or development packages in the final image. The image SHALL contain Axis's own plugins, owned by root and writable by nobody else. A second target of the same file SHALL add a compiler for people who write plugins; it SHALL NOT be what a plain build produces. The image SHALL also contain yt-dlp with the Python and JavaScript (Node.js) runtimes it needs, both from the distribution's packages. yt-dlp SHALL be the newest release at the time of the build, or the release the build argument `YTDLP_VERSION` names, fetched over https from yt-dlp's own release location and checked against the checksum list published with that release, and its version SHALL be recorded in the image. That part of the image is not reproducible: two builds of one commit can hold different yt-dlp releases unless `YTDLP_VERSION` pins one.
 
 #### Scenario: Image builds from a clean checkout
 - **WHEN** the container build is run on a fresh clone with submodules
@@ -17,6 +17,10 @@ The project SHALL provide a container build that produces an image containing th
 #### Scenario: The yt-dlp that was taken
 - **WHEN** the image is built
 - **THEN** the yt-dlp file's SHA-256 is one the release's checksum list names, the build prints its version, and the image holds that version in `/usr/share/axis/yt-dlp.version`
+
+#### Scenario: The target with a compiler
+- **WHEN** `make container-plugins` is run
+- **THEN** an image of its own name has the compiler and the plugin header, and the usual image still has neither
 
 ### Requirement: Unprivileged, read-only operation
 The image SHALL run the daemon as a non-root user, SHALL work under an arbitrary user id supplied at run time, and SHALL work with a read-only root filesystem and all capabilities dropped.
@@ -161,7 +165,7 @@ The deployment guide SHALL say that one daemon serves a database; what a second 
 - **THEN** it says what a second daemon answers and logs, when it takes over, which deployment strategies and connection poolers work, and what the daemon does when it loses its lock
 
 ### Requirement: The published tree holds made-up values only
-The repository SHALL hold, in its tests, fixtures, fuzz seeds, documents and code, made-up titles, identifiers, hosts and addresses only, and nothing of any person's own setup (the host names and domains of their machines, a home directory, a LAN address, an account, a service's answer as it came), as the worked examples already use placeholders. `make check-made-up`, run first by `make check` and needing no network, SHALL fail, naming the file and line, on a tracked file that holds an info-hash, an IMDb identifier, a TMDb or TheTVDB identifier, a host name, an e-mail address, a private address of a host, a home directory or a word of the private list that is not of a made-up form, and SHALL keep the private list's words hashed. A recorded answer SHALL be kept as a structurally faithful recording with invented content, and its README SHALL say so. The one real title the code needs (the token check asks the real metadata service) SHALL be named in one place only.
+The repository SHALL hold, in its tests, fixtures, fuzz seeds, documents and code, made-up titles, identifiers, hosts and addresses only, and nothing of any person's own setup (the host names and domains of their machines, a home directory, a LAN address, an account, a service's answer as it came), as the worked examples already use placeholders. `make check-made-up`, run first by `make check` and needing no network, SHALL fail, naming the file and line, on a tracked file that holds an info-hash, an IMDb identifier, a TMDb or TheTVDB identifier (also in TheTVDB's own path forms), a host name, an e-mail address, a private address of a host, a home directory or a word of the private list that is not of a made-up form, and SHALL keep the private list's words hashed. A recorded answer of a real service SHALL keep its shape only: every value SHALL be made up or generic, and where a test needs a relation between values (an order, a date to come) the values SHALL be generated to have it, never moved from the real ones by an offset; its README SHALL say how it was made. TheTVDB's recordings SHALL be written by a committed generator, and `make check-made-up` SHALL fail when a file differs from what it writes. The one real title the code needs (the token check asks the real metadata service) SHALL be named in one place only.
 
 #### Scenario: A real value in a fixture
 - **WHEN** a tracked fixture holds an info-hash that is not a repeated pattern, or a host name that is neither reserved for examples nor one the code must name
@@ -179,8 +183,16 @@ The repository SHALL hold, in its tests, fixtures, fuzz seeds, documents and cod
 - **WHEN** `tests/tools/check-made-up.py --titles` runs
 - **THEN** it lists every title-like string with its count and first place, and does not fail
 
+#### Scenario: A recording changed by hand
+- **WHEN** a file of `tests/fixtures/tvdb/recorded/` is not what `tests/tools/make-tvdb-recordings.py` writes
+- **THEN** `make check-made-up` fails and names the file
+
+#### Scenario: A TheTVDB identifier in TheTVDB's own path
+- **WHEN** a tracked file holds `/banners/episodes/N/`, `/v4/series/N` or `"series-N"` with N outside the made-up range
+- **THEN** `make check-made-up` fails and names the file and the line
+
 ### Requirement: Secrets can be supplied as files
-Every secret bootstrap value (the database URL, the first administrator's password, the metrics token) SHALL be acceptable as the path of a file holding it, named by the value's variable with `_FILE` added, as an alternative to the value itself; setting both SHALL stop the daemon at start with an error naming both, and no message SHALL contain a secret or a file's content.
+Every secret bootstrap value (the database URL, the first administrator's password, the metrics token, TMDb's key, TheTVDB's key and TheTVDB's PIN) SHALL be acceptable as the path of a file holding it, named by the value's variable with `_FILE` added, as an alternative to the value itself; setting both SHALL stop the daemon at start with an error naming both, and no message SHALL contain a secret or a file's content. A secret's file SHALL hold text: a file with a NUL byte or with bytes that are not UTF-8 SHALL stop the daemon at start with an error naming the variable and the reason. A message about the configuration file SHALL name the file, the line, the group and the key and the reason, and SHALL NOT quote a line or a value of it. A file SHALL be read once, at start. `axisd --check-database` SHALL neither read nor check the providers' keys and PIN, which it does not use. The examples for Compose and Kubernetes SHALL show the providers' keys as optional secrets.
 
 #### Scenario: Secret file
 - **WHEN** the database address is given as a file path
@@ -189,6 +201,22 @@ Every secret bootstrap value (the database URL, the first administrator's passwo
 #### Scenario: Both forms set
 - **WHEN** a secret and its `_FILE` form are both set
 - **THEN** the daemon exits with a non-zero status and an error naming both variables, without the value
+
+#### Scenario: A provider's key from a file
+- **WHEN** `AXIS_TVDB_KEY_FILE` names a file holding TheTVDB's key and `AXIS_TMDB_KEY` gives TMDb's
+- **THEN** the daemon starts, uses both keys, and its log names the two variables and holds neither key
+
+#### Scenario: A secret's file that is not text
+- **WHEN** `AXIS_TVDB_KEY_FILE` (or any other secret's `_FILE` variable) names a file that holds a NUL byte, as a key saved as UTF-16 does, or bytes that are not UTF-8
+- **THEN** the daemon stops at start with an error naming the variable and the reason, and without the file's content
+
+#### Scenario: A key that wrapped in the configuration file
+- **WHEN** the configuration file holds `tvdb_key` with its value wrapped onto a second line, or a value that is not UTF-8
+- **THEN** the daemon stops at start with an error that names the file, the line and the group, and quotes no part of the key
+
+#### Scenario: The check of the database uses no key
+- **WHEN** `axisd --check-database` runs with `AXIS_TVDB_KEY_FILE` naming a file it cannot read and `AXIS_TMDB_KEY` holding a key with a space
+- **THEN** the check runs and reports as it would without them
 
 ### Requirement: The first administrator from the configuration
 When no account exists, the daemon SHALL create the administrator named by its configuration, with the password from the environment or a secret file, instead of printing a setup token; the username and password SHALL pass the same rules as the setup page, and the password SHALL never be logged. When an account exists, the configured administrator SHALL NOT be created.
@@ -206,7 +234,7 @@ When no account exists, the daemon SHALL create the administrator named by its c
 - **THEN** no account is created and the log says the setting was not used
 
 ### Requirement: Liveness and readiness are separate
-The daemon SHALL report that it is alive separately from whether it is ready to serve, and SHALL be ready only when its database is reachable and at the expected schema version. Neither report SHALL need a session or say more than a status word.
+The daemon SHALL report that it is alive separately from whether it is ready to serve, and SHALL be ready only when its database is reachable and at the expected schema version, and the schema check at start found nothing missing or different (unless that check is set to warn). Neither report SHALL need a session or say more than a status word. A difference the schema check found SHALL make readiness say "not ready: schema check", and SHALL change neither liveness nor the database's health, so that an orchestrator does not restart the daemon for it.
 
 #### Scenario: Database not up yet
 - **WHEN** the daemon starts before its database
@@ -219,6 +247,14 @@ The daemon SHALL report that it is alive separately from whether it is ready to 
 #### Scenario: Bounded wait
 - **WHEN** a maximum wait for the database is configured and the database does not answer within it
 - **THEN** the daemon exits with a non-zero status, saying it gave up waiting and never having served a page
+
+#### Scenario: A schema changed outside Axis
+- **WHEN** the daemon starts on a database from which an index that a migration made was dropped
+- **THEN** `/readyz` answers 503 with `{"status":"not ready: schema check"}`, `/livez` and `/healthz` answer 200, the pages are served, and an administrator sees a notice that leads to the page that lists the difference
+
+#### Scenario: The check set to warn
+- **WHEN** the same daemon starts with `AXIS_DATABASE_SCHEMA_CHECK=warn`
+- **THEN** it logs the difference and `/readyz` answers 200
 
 ### Requirement: The image runs as any user
 The image SHALL run as whatever non-root user and group the platform assigns, without a root phase and without changing the ownership of anything at start.
@@ -295,4 +331,33 @@ On SIGTERM the daemon SHALL finish or give back the work in flight within its gr
 #### Scenario: Stopped during a copy
 - **WHEN** the daemon receives SIGTERM while an import copies a file into the library
 - **THEN** it exits within its grace period with status 0, no partial file is in the library, the download is as it was, and started again it imports the file once, its records agreeing with the disk
+
+### Requirement: One container converts
+The image's `axisd` SHALL be able to convert with no other container: this server's own worker SHALL be the image's `axis-worker`, its scratch and state SHALL be in the data directory, and it SHALL need no capability, no writable path and no tmpfs beyond what the daemon has. The Compose example SHALL run the `axis` service with an init process (`init: true`), so that what a killed worker leaves is reaped; the deployment guide SHALL say that under Kubernetes such zombies stay until `axisd` exits, and what a systemd unit of one's own needs (`KillMode=mixed`). The daemon's whole stop, its worker's give-back included, SHALL fit in the 45 seconds the examples give it. The deployment guide SHALL say how to turn it off for a server that must do no heavy work (`AXIS_CONVERT_ON_THIS_SERVER=false`, or checks only on a worker) and how to give it a GPU.
+
+#### Scenario: Read-only, one container
+- **WHEN** the Compose example's `axis` service runs read-only with its disks mounted read-write and storage writable, and no worker service
+- **THEN** a trial conversion is encoded by this server's own worker and passes
+
+#### Scenario: A server that does no heavy work
+- **WHEN** the `axis` service sets `AXIS_CONVERT_ON_THIS_SERVER=false`
+- **THEN** no worker program runs in it, and the Settings page shows the setting as given and off
+
+### Requirement: The database check runs in the daemon's container
+`axisd --check-database` SHALL run in the daemon's own container, beside the daemon that serves there, with the configuration the daemon has (the environment, a configuration file, secrets from files) and the disks at the paths the daemon sees them at: it SHALL need no other setting, SHALL take no lock and listen on nothing, and SHALL write nothing to the container's filesystem, so that it works with a read-only root filesystem. The deployment guide SHALL say how to run it under Compose, Kubernetes and Quadlet and what its exit statuses mean.
+
+#### Scenario: Beside the daemon
+- **WHEN** a daemon serves and `axisd --check-database` runs with the same configuration
+- **THEN** it reports with exit status 0 on a database and disks that agree, and the daemon stays ready throughout
+
+#### Scenario: No database named
+- **WHEN** it runs without a database URL
+- **THEN** it says that a database URL is required and exits with status 2
+
+### Requirement: The metrics report the database pool's use
+The metrics SHALL report, read from the pool without a question to the database, the connections in use and those open and idle, the most connections the pool holds, the callers waiting for a connection, and the waits for one that ran out since the daemon started.
+
+#### Scenario: A pool in use
+- **WHEN** one of a pool's three connections is held, the other two were open and given back, and one wait for a connection ran out, and the metrics are scraped
+- **THEN** they report one connection in use, two idle, a maximum of three, nobody waiting and one wait that ran out
 
