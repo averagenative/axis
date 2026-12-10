@@ -123,6 +123,12 @@ considered:
    | **Ruled out** | A safety rule excludes it, whatever the profile says. |
    | **Blocklisted** | A download of it failed earlier, or a person blocked it, so Axis does not try it again. |
 
+   The profile ranks accepted releases by its order of qualities first.
+   The exception is a torrent whose indexer reports 0 seeders: it ranks
+   after every other accepted release, whatever its quality, so Axis takes
+   it only when nothing above it can be downloaded. A torrent whose seeders
+   are not known is ranked as usual.
+
 3. For a release you disagree with, select **Grab** on an accepted one, or
    **Grab it anyway** on a rejected one. **Grab it anyway** sends it as a
    grab by hand. Axis records the choice.
@@ -205,7 +211,7 @@ or is in the library already.
 
    | Group | What it holds |
    | --- | --- |
-   | **Acceptable under the profile** | Releases the profile accepts, best first. |
+   | **Acceptable under the profile** | Releases the profile accepts, best first. A torrent with no seeders comes last. |
    | **Rejected by the profile** | Releases the profile rejects, each with its reasons. |
    | **Not what this search asked for** | Releases of this movie that the automatic rules do not take. |
    | **Ruled out** | Another movie, not certainly this one, a sample, an archive, or a release on the blocklist. **Grab this one** does not take these. Where the rule is only about the name, you can grab the release by force (see the next section). |
@@ -593,7 +599,7 @@ If you don't want to wait, two built-in profiles settle at once:
 | Profile | What it takes |
 | --- | --- |
 | **Any quality** | Every quality but cinema recordings, best first, then releases of unknown quality and disc images. For what is hard to find. Before 2026-11 it was called **Anything**. |
-| **Small preferred** | Small 1080p releases from streaming services first, HEVC preferred, as **Small 1080p** takes. When there is none, any other 1080p or 720p release of a modest size, rather than nothing. Among releases of the same quality and score, the smaller one comes first, whatever its seeders or age. A release below the profile's minimum size for its quality is never taken. Not upgraded once a file is there. |
+| **Small preferred** | Small 1080p releases from streaming services first, HEVC preferred, as **Small 1080p** takes. When there is none, any other 1080p or 720p release of a modest size, rather than nothing. Among releases of the same quality and score, the smaller one comes first, whatever its seeders or age, but a torrent with no seeders still comes last. A release below the profile's minimum size for its quality is never taken. Not upgraded once a file is there. |
 
 **Small preferred** takes the smaller release first because its profile has
 the option **Within a place, take the smaller release first**, in **Cutoff
@@ -754,3 +760,6 @@ import changed. The Setup guide step **Media servers (Plex, Jellyfin)** connects
   card, the link back from a title page) has run in the tests and in
   screenshots of the demo at phone width only. That the bar's change is
   saved without a reload has been checked as far as the server's answer.
+- A torrent with no seeders ranked last has run in the tests only, with
+  made-up movies and test doubles for the indexer and the download client.
+  The defect it fixes was seen on a real search (issue 39).

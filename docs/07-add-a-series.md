@@ -615,7 +615,7 @@ monitor, and episodes already in the library.
 
    | Group | What it holds |
    | --- | --- |
-   | **Acceptable under the profile** | Releases the profile accepts, best first. |
+   | **Acceptable under the profile** | Releases the profile accepts, best first. A torrent with no seeders comes last. |
    | **Rejected by the profile** | Releases the profile rejects, each with its reasons. |
    | **Not what this search asked for** | Releases of this series that the automatic rules do not take here: single episodes on a season search, a whole season on an episode search, or episodes not wanted now. |
    | **Ruled out** | Another series, no episode named, a sample, or a release on the blocklist. No one can grab these. |

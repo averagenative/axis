@@ -1174,7 +1174,7 @@ axis_quality_profile_describe(const AxisQualityProfile *profile)
 		"transcoded, by %d (from the compatibility report)", profile->players) : g_strdup("not considered"));
 	if (profile->small_first)
 		fact(facts, "Within a place", g_strdup("the smaller release first, whatever its seeders or age (a release "
-			"below the minimum for its quality is never taken)"));
+			"below the minimum for its quality is never taken, and a torrent with no seeders still comes last)"));
 	fact(facts, "Waits for a better quality", waits_words(profile));
 	return facts;
 }

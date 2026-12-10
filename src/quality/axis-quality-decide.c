@@ -758,6 +758,9 @@ fill_keys(
 	gint tier = axis_quality_profile_tier(p, v->quality);
 	guint tiers = axis_quality_profile_n_tiers(p);
 
+	/* A torrent its indexer says no one seeds: taken only when nothing else
+	 * is left (a count not known is not 0). */
+	v->keys.last_resort = c->protocol == AXIS_DOWNLOAD_TORRENT && c->seeders == 0;
 	v->keys.tier = tier >= 0 ? (guint)tier : v->quality == AXIS_QUALITY_UNKNOWN && p->allow_unknown ? tiers :
 		tiers + 1;
 	v->keys.score = v->score;
@@ -782,7 +785,12 @@ axis_quality_keys_compare(
 	AxisQualityKey key = AXIS_QUALITY_KEY_NONE;
 	gint result = 0;
 
-	if (a->tier != b->tier) {
+	/* First, before quality: it splits the releases in two, and each half
+	 * is ranked by the keys after it, so the order stays whole. */
+	if (a->last_resort != b->last_resort) {
+		key = AXIS_QUALITY_KEY_LAST_RESORT;
+		result = a->last_resort ? 1 : -1;
+	} else if (a->tier != b->tier) {
 		key = AXIS_QUALITY_KEY_TIER;
 		result = a->tier < b->tier ? -1 : 1;
 	} else if (a->score != b->score) {
@@ -860,6 +868,9 @@ axis_quality_explain_rank(
 
 	axis_quality_keys_compare(&a->keys, &b->keys, &key);
 	switch (key) {
+	case AXIS_QUALITY_KEY_LAST_RESORT:
+		return g_strdup("the other is a torrent with no seeders, which ranks after every other acceptable release, "
+			"whatever its quality");
 	case AXIS_QUALITY_KEY_TIER: {
 		g_autofree gchar *x = tier_words(profile, a);
 		g_autofree gchar *y = tier_words(profile, b);

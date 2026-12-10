@@ -488,7 +488,8 @@ rules_card(const AxisQualityProfile *p)
 
 	if (p->n_rules == 0) {
 		BROWSER_ADD(card, axis_web_storage_text(NULL, "No rules: releases of one quality rank by proper or repack "
-			"first, then by seeders or age, then by size."));
+			"first, then by seeders or age, then by size. A torrent with no seeders ranks after every other "
+			"release, whatever its quality."));
 		return card;
 	}
 	{
@@ -687,7 +688,8 @@ decision_card(
 	if (v->accepted) {
 		BROWSER_ADD(card, axis_web_storage_text(NULL, "It would be taken, unless a release above it in the ranking "
 			"is found: the profile's order of qualities first, then the score, then a proper or repack over the "
-			"original, then the preferred protocol, then seeders or age, then the smaller size."));
+			"original, then the preferred protocol, then seeders or age, then the smaller size. A torrent with no "
+			"seeders ranks after every other release, whatever its quality."));
 	} else {
 		HtmxUl *reasons = htmx_ul_new();
 		g_autofree gchar *count = g_strdup_printf("Rejected, for %u reason%s:", v->reasons->len,

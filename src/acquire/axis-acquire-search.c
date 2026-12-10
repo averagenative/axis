@@ -1791,6 +1791,16 @@ plugin_holds_back(
 	return TRUE;
 }
 
+/* Whether a plugin's rank may order @x and @y: the same quality, and both
+ * or neither a torrent with no seeders (the last resort stays last). */
+static gboolean
+same_run(
+	const AxisAcquireConsidered *x,
+	const AxisAcquireConsidered *y
+){
+	return x->verdict->quality == y->verdict->quality && x->verdict->keys.last_resort == y->verdict->keys.last_resort;
+}
+
 static gint
 compare_preferred(
 	gconstpointer a,
@@ -1798,9 +1808,10 @@ compare_preferred(
 ){
 	const AxisAcquireConsidered *x = *(AxisAcquireConsidered *const *)a;
 	const AxisAcquireConsidered *y = *(AxisAcquireConsidered *const *)b;
-	gboolean same = x->verdict->quality == y->verdict->quality;
+	gboolean same = same_run(x, y);
 
-	/* A plugin's preference, between two of the same quality only. */
+	/* A plugin's preference, between two of the same quality only (and
+	 * never a torrent with no seeders over one that is not). */
 	if (same && x->plugin_rank != y->plugin_rank)
 		return x->plugin_rank > y->plugin_rank ? -1 : 1;
 	return x->rank < y->rank ? -1 : x->rank > y->rank;
@@ -1859,12 +1870,13 @@ ask_plugins(Search *s)
 		guint to;
 
 		/* Runs of one quality, each put in order: the ranks of different
-		 * qualities are never compared by it, so the order stays whole. */
+		 * qualities are never compared by it, so the order stays whole.  A
+		 * torrent with no seeders is a run of its own, so it stays last. */
 		for (from = 0; from < accepted->len; from = to) {
 			const AxisAcquireConsidered *first = g_ptr_array_index(accepted, from);
 
 			for (to = from + 1; to < accepted->len; to++) {
-				if (((AxisAcquireConsidered *)g_ptr_array_index(accepted, to))->verdict->quality != first->verdict->quality)
+				if (!same_run(g_ptr_array_index(accepted, to), first))
 					break;
 			}
 			qsort(accepted->pdata + from, to - from, sizeof(gpointer), compare_preferred);

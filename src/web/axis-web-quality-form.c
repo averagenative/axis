@@ -1121,7 +1121,9 @@ limits_fieldset(Form *form)
 	BROWSER_ADD(set, axis_web_storage_text("help", "Among releases of equal quality and score, the smaller one ranks "
 		"before the one with more seeders or a younger post. A release below the minimum size per minute above is "
 		"rejected whatever this says, and a release of unknown quality or with no runtime known is ranked as before. "
-		"Without it, seeders or age decide first and size only at the end."));
+		"Without it, seeders or age decide first and size only at the end. Either way, a torrent with no seeders "
+		"ranks after every other release, whatever its quality or size, and is taken only when nothing above it "
+		"can be had."));
 	return set;
 }
 
