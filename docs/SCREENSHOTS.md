@@ -5,7 +5,16 @@ made-up titles, taken in the default theme (Midnight) at 1280 by 800
 pixels. This page says what each image shows, what the demo does to show
 it, and how to take them all again.
 
-Rules for every image:
+The three images named `readme-*.png` are the exception. They are the
+README's, and they show posters, which made-up titles do not have. They come
+from a throwaway installation that holds only public-domain and freely
+licensed films (for example "Sintel" and "Metropolis"), each with a
+20-second placeholder file, and never from a real library. To take them
+again, start Axis with an empty database and a TMDb token, add such films,
+and run `tests/tools/axis-screenshots.py` with `--widths 1280x800,phone
+--tiles 1` on **Movies** and on one movie's page.
+
+Rules for every other image:
 
 - Made-up titles, host names and paths only, such as the film "The Lantern
   Keepers", the series "Harbour Lights", the host `axis.example.com` and the
