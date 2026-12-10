@@ -54,6 +54,7 @@
 #include "web/axis-web.h"
 #include "web/axis-web-arr.h"
 #include "web/axis-web-attention.h"
+#include "web/axis-web-attention-reason.h"
 #include "web/axis-web-auth.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-downloads.h"
@@ -4015,6 +4016,8 @@ test_told_ended_after_quiet(Fixture *fx, gconstpointer data)
 	assert_field(fx, "attention.ended", "volume.offline", "old_state", "not-working");
 	text = field_of(fx, "attention.ended", "volume.offline", "text");
 	g_assert_true(g_str_has_prefix(text, "The disk Attic has been offline for 11 minutes. "));
+	/* And why it ended: the disk, as it is now (ended-notice-says-why). */
+	assert_field(fx, "attention.ended", "volume.offline", "reason", "The disk Attic is online again.");
 	assert_told_row(fx, "volume.offline", "none");
 
 	/* Once. */
@@ -4146,6 +4149,13 @@ test_told_not_known(Fixture *fx, gconstpointer data)
 	clock_at(fx, 47);
 	read_and_tell(fx);
 	assert_events(fx, "download.stuck", "attention.raised attention.ended");
+	{
+		g_autofree gchar *name = text_of(fx, "SELECT name FROM download_client");
+		g_autofree gchar *want = g_strdup_printf("No finished download at the download client %s has been unable to be"
+			" imported for 10 minutes or more.", name);
+
+		assert_field(fx, "attention.ended", "download.stuck", "reason", want);
+	}
 }
 
 /* Spec (attention): Nobody listens. */
@@ -4543,6 +4553,157 @@ test_told_telling_off(Fixture *fx, gconstpointer data)
 	plug_attic(fx);
 }
 
+/* ── Why an ended notice ended (ended-notice-says-why) ──────────── */
+
+/* The reason of the ended notice of @notice about @subject. */
+static gchar *
+reason_of(
+	Fixture     *fx,
+	const gchar *notice,
+	gint64       subject
+){
+	return text_of(fx, "SELECT fields->>'reason' FROM plugin_event WHERE event = 'attention.ended' AND fields->>'notice'"
+		" = '%s' AND fields->>'subject' = '%" G_GINT64_FORMAT "'", notice, subject);
+}
+
+/* Spec (attention): An ended notice says why / Back again, and Deleted.
+ * Two indexers' notices end together: one indexer answers again, the other
+ * was deleted, and each says so. */
+static void
+test_told_reason_back_and_deleted(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *gull_reason = NULL;
+	g_autofree gchar *tern_reason = NULL;
+	gint64 gull;
+	gint64 tern;
+
+	listen_and_tell(fx);
+	start(fx);
+	gull = add_indexer(fx, "Gull", "refused", 5, 1);
+	tern = add_indexer(fx, "Tern", "refused", 5, 1);
+	(void)add_indexer(fx, "Wren", "ok", 0, 0);
+	read_and_tell(fx);
+	assert_events(fx, "indexer.failing", "attention.raised attention.raised");
+
+	g_assert_true(axis_indexers_delete_source(fx->indexers, gull, &error));
+	g_assert_no_error(error);
+	sql(fx, "UPDATE indexer_source SET state = 'ok', " NOT_WORKING_SINCE " = NULL WHERE id = %" G_GINT64_FORMAT, tern);
+	read_and_tell(fx);
+	assert_events(fx, "indexer.failing", "attention.raised attention.raised");
+	clock_at(fx, 6);
+	read_and_tell(fx);
+	assert_events(fx, "indexer.failing", "attention.raised attention.raised attention.ended attention.ended");
+	gull_reason = reason_of(fx, "indexer.failing", gull);
+	tern_reason = reason_of(fx, "indexer.failing", tern);
+	g_assert_cmpstr(gull_reason, ==, "The indexer was deleted.");
+	g_assert_cmpstr(tern_reason, ==, "The indexer Tern answers again.");
+}
+
+/* Spec (attention): An ended notice says why / Switched off.  The series'
+ * notice ends because the TV module was switched off, and says that, not
+ * that the series are fine. */
+static void
+test_told_reason_module_off(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 title;
+	gint64 series;
+
+	listen_and_tell(fx);
+	start(fx);
+	title = qi(fx, "INSERT INTO meta_title (kind, title, year, status, provider, provider_id) VALUES"
+		" ('series', 'The Morning Tide Report', 2019, 'ended', 'fixture', 's1') RETURNING id");
+	series = qi(fx, "INSERT INTO series (title_id, quality_profile_id) VALUES (%" G_GINT64_FORMAT ","
+		" (SELECT id FROM quality_profile WHERE slug = 'balanced')) RETURNING id", title);
+	sql(fx, "INSERT INTO series_season (series_id, number, monitored) VALUES (%" G_GINT64_FORMAT ", 1, true)", series);
+	sql(fx, "INSERT INTO series_episode (series_id, season_number, number, title, air_date, monitored) VALUES"
+		" (%" G_GINT64_FORMAT ", 1, 1, 'Low Water', DATE '2019-03-04', true)", series);
+	clock_at(fx, 6);
+	axis_web_attention_job_ended(fx->web, "tv.search");
+	read_and_tell(fx);
+	assert_events(fx, "tv.attention", "attention.raised");
+
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, "tv", FALSE, &error));
+	g_assert_no_error(error);
+	read_and_tell(fx);
+	clock_at(fx, 12);
+	read_and_tell(fx);
+	assert_events(fx, "tv.attention", "attention.raised attention.ended");
+	assert_field(fx, "attention.ended", "tv.attention", "reason", AXIS_ATTENTION_REASON_OFF);
+}
+
+/* Every probe of the catalogue of kinds is a statement the database runs,
+ * and reads a name and a state, of a thing that is there or not. */
+static void
+test_told_reason_probes(Fixture *fx, gconstpointer data)
+{
+	const AxisAttentionKind *kinds;
+	guint probes = 0;
+	guint n;
+	guint i;
+
+	kinds = axis_attention_kinds(&n);
+	for (i = 0; i < n; i++) {
+		static const gchar *const keys[] = { "1", "999999" };
+		guint k;
+
+		if (kinds[i].probe == NULL)
+			continue;
+		probes++;
+		for (k = 0; k < G_N_ELEMENTS(keys); k++) {
+			g_autoptr(AxisDbResult) result = NULL;
+			g_autoptr(GError) error = NULL;
+			const gchar *params[2];
+
+			params[0] = strcmp(kinds[i].kind, "worker.silent") == 0 ? "attic-gpu" : keys[k];
+			params[1] = "1964994600";
+			if (!axis_db_pool_exec(fx->t->pool, kinds[i].probe, strstr(kinds[i].probe, "$2") != NULL ? 2 : 1, params,
+			        &result, &error))
+				g_error("the probe of %s does not run: %s", kinds[i].kind, error->message);
+			g_assert_cmpint(axis_db_result_get_n_columns(result), ==, 2);
+			g_assert_cmpint(axis_db_result_get_n_rows(result), <=, 1);
+		}
+	}
+	g_assert_cmpuint(probes, >=, 10);
+
+	/* A worker's, by its name, against the second its notice was told: heard
+	 * from just now, heard from after it was told, still silent, silent for
+	 * more than a day, and paused. */
+	{
+		static const struct
+		{
+			const gchar *seen;
+			const gchar *paused;
+			const gchar *want;
+		} workers[] = {
+			{ "now() - interval '20 seconds'", "NULL, NULL, NULL", "heard" },
+			{ "now() - interval '5 minutes'", "NULL, NULL, NULL", "back" },
+			{ "now() - interval '40 minutes'", "NULL, NULL, NULL", "other" },
+			{ "now() - interval '2 days'", "NULL, NULL, NULL", "quiet" },
+			{ "now() - interval '5 minutes'", "now(), 1, 'The encoder crashed.'", "paused" }
+		};
+		g_autofree gchar *told = text_of(fx, "SELECT floor(extract(epoch FROM now() - interval '20 minutes'))::bigint");
+		guint w;
+
+		for (w = 0; w < G_N_ELEMENTS(workers); w++) {
+			g_autoptr(AxisDbResult) result = NULL;
+			g_autoptr(GError) error = NULL;
+			const gchar *params[2] = { "attic-gpu", told };
+
+			sql(fx, "DELETE FROM worker WHERE name = 'attic-gpu'");
+			sql(fx, "INSERT INTO worker (name, token_hash, last_seen_at, paused_at, paused_job, paused_reason)"
+				" VALUES ('attic-gpu', md5('attic-gpu') || md5('attic-gpu'), %s, %s)",
+				workers[w].seen, workers[w].paused);
+			g_assert_true(axis_db_pool_exec(fx->t->pool, axis_attention_kind_find("worker.silent")->probe, 2, params,
+				&result, &error));
+			g_assert_no_error(error);
+			g_assert_cmpstr(axis_db_result_get_text(result, 0, 0), ==, "attic-gpu");
+			g_assert_cmpstr(axis_db_result_get_text(result, 0, 1), ==, workers[w].want);
+		}
+	}
+}
+
 /* A board that does not change runs no statement of telling. */
 static void
 test_told_cost(Fixture *fx, gconstpointer data)
@@ -4712,6 +4873,9 @@ main(int argc, char **argv)
 	ADD("/web-attention/told/plugins-off", test_told_plugins_off);
 	ADD("/web-attention/told/telling-off", test_told_telling_off);
 	ADD("/web-attention/told/cost", test_told_cost);
+	ADD("/web-attention/told/reason-back-and-deleted", test_told_reason_back_and_deleted);
+	ADD("/web-attention/told/reason-module-off", test_told_reason_module_off);
+	ADD("/web-attention/told/reason-probes", test_told_reason_probes);
 
 	return g_test_run();
 }

@@ -52,7 +52,9 @@
  * before this start is not told ended until the board has run for
  * %AXIS_ATTENTION_TOLD_SETTLE_S: some waits begin again with the daemon.  A
  * dismissal changes nothing of it.  A board that does not change runs no
- * statement for it.
+ * statement for it.  Just before it tells, the thread works out the reason
+ * of each notice the call is about to tell ended (ended-notice-says-why,
+ * web/axis-web-attention-reason.h), which attention.ended carries.
  *
  * "Attention" is this feature's name in code; "notice" is taken by the line
  * a page draws after an action (web/axis-web-notice.h).
