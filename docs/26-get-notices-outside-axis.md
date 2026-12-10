@@ -35,6 +35,8 @@ You need three things:
    destination has **Something needs your attention**, **Something no longer
    needs your attention**, **A download failed**, **An import needs a
    person** and **An import finished** chosen. Clear what you do not want.
+   For more about the groups of events, see
+   [Choose events by group](#choose-events-by-group).
 6. Choose **Add this destination**. If a field is wrong, Axis shows the form
    again with what you typed and says what to correct. It saves nothing
    until the whole form is right.
@@ -48,6 +50,43 @@ events. **Five destinations is the most.**
 The first paragraph of the page says what it is for. Its card **For every
 destination** holds two settings that all destinations share. See
 [Settings for every destination](#settings-for-every-destination).
+
+### Choose events by group
+
+Under **Events**, a destination's form shows the events in groups, in this
+order:
+
+| Group | Events |
+| --- | --- |
+| **Needs attention** | `attention.*` |
+| **Downloads** | `grab.*`, `download.*` and `client.*` |
+| **Imports** | `import.*` |
+| **Library and files** | `title.*`, `library.*` and `file.*` |
+| **Conversions** | `conversion.*` and `worker.*` |
+| **Indexers** | `indexer.*` |
+| **Disks** | `disk.*` |
+| **Requests** | `request.*` |
+| **YouTube** | `youtube.*` |
+| **Axis itself** | `system.*`, `settings.*` and `job.*` |
+| **Other** | any event that is in no other group; Axis's own events are all in the groups above |
+
+The heading of each group says how many of its events are chosen, such as
+**Downloads 2 of 13 chosen**. The number is the one when the form was
+opened, and changes when you open the form again.
+
+The first box of each group, such as **Every event in Downloads**, chooses
+the whole group:
+
+- To choose every event of a group, select its first box.
+- To clear every event of a group, clear its first box. It is selected when
+  every event of the group is chosen.
+- To choose single events, select or clear their own boxes and leave the
+  group's first box as it is.
+
+Axis applies the group's first box when you save the form. Until then, a
+line under the box says what saving does, such as "When you save, all 13 are
+chosen." If you change the group's first box and also some of its events,
+the group's first box decides. The page needs no script for any of this.
 
 ## Fill in a service
 
@@ -427,6 +466,11 @@ you stop using it, or remove it on the Notices page.
   seconds, the notice that it no longer needed attention five minutes after
   the run was resumed, and an import that finished.
 - The Notices page was looked at in a browser at 390 and 1280 pixels.
+- The groups of events on a destination's form, the first box of each
+  group, and the numbers in their headings are covered by the test suite
+  (`tests/test-web-notify.c`), and were looked at in the demo instance in
+  Chrome at 390 and 1440 pixels. They have not been used on a real
+  installation.
 - Run against the real Discord, with a webhook of a real server: a test and
   a notice that appeared (a conversion run paused by a person) arrived in
   the channel, each with its link.

@@ -14,6 +14,7 @@
 #define AXIS_WEB_NOTIFY_H
 
 #include "web/axis-web.h"
+#include "plugin/axis-plugin-catalogue.h"
 #include "plugin/axis-plugin-manager.h"
 
 G_BEGIN_DECLS
@@ -24,6 +25,23 @@ G_BEGIN_DECLS
 #define AXIS_WEB_NOTIFY_MOST   5
 
 typedef struct _AxisWebNotify AxisWebNotify;
+
+/* One group of the events of a destination's form (notice-event-groups). */
+typedef struct
+{
+	const gchar *key;    /* "downloads": the form's group:<key> */
+	const gchar *title;  /* "Downloads" */
+	GPtrArray   *events; /* const AxisPluginEventInfo *, not owned, in the order listed */
+} AxisWebNotifyGroup;
+
+/* @events (const AxisPluginEventInfo *, in the order the page lists them)
+ * in the groups a destination's form shows: the named groups in their order,
+ * each with its events by the order of its prefixes and then of @events, and
+ * last "Other" (key "other") with every event that is in no named group, so
+ * that none is left out.  A group with no event is not there.  The events
+ * are @events' own; free the array with g_ptr_array_unref(). */
+GPtrArray *
+axis_web_notify_event_groups(GPtrArray *events);
 
 /* @manager may be %NULL: plugins are off, and the page says how to turn them
  * on.  Neither is owned. */

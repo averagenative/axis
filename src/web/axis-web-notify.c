@@ -115,6 +115,34 @@ static const gchar *const offered[] = {
 /* The events of Needs attention, first in the list of events. */
 static const gchar *const first[] = { "attention.raised", "attention.ended", NULL };
 
+/*
+ * The groups of a destination's form, in the order a person thinks of what
+ * Axis does (notice-event-groups): an event is in the first group one of
+ * whose prefixes it begins with, and in "Other" when it is in none, so that
+ * an event the catalogue gains is still offered.  A form's box group:<key>
+ * chooses all of a group's events or none of them (read_events()).
+ */
+#define OTHER_KEY   "other"
+#define OTHER_TITLE "Other"
+
+static const struct
+{
+	const gchar *key;
+	const gchar *title;
+	const gchar *prefixes[4];
+} groups[] = {
+	{ "attention", "Needs attention", { "attention.", NULL } },
+	{ "downloads", "Downloads", { "grab.", "download.", "client.", NULL } },
+	{ "imports", "Imports", { "import.", NULL } },
+	{ "library", "Library and files", { "title.", "library.", "file.", NULL } },
+	{ "conversions", "Conversions", { "conversion.", "worker.", NULL } },
+	{ "indexers", "Indexers", { "indexer.", NULL } },
+	{ "disks", "Disks", { "disk.", NULL } },
+	{ "requests", "Requests", { "request.", NULL } },
+	{ "youtube", "YouTube", { "youtube.", NULL } },
+	{ "axis", "Axis itself", { "system.", "settings.", "job.", NULL } }
+};
+
 struct _AxisWebNotify
 {
 	AxisPluginManager *manager;
@@ -502,6 +530,83 @@ events_in_order(void)
 		if (!g_strv_contains(first, events[i].name))
 			g_ptr_array_add(list, (gpointer)&events[i]);
 	}
+	return list;
+}
+
+/* The named group @name is in, or -1 for none. */
+static gint
+group_of(const gchar *name)
+{
+	guint g;
+	guint k;
+
+	for (g = 0; g < G_N_ELEMENTS(groups); g++) {
+		for (k = 0; groups[g].prefixes[k] != NULL; k++) {
+			if (g_str_has_prefix(name, groups[g].prefixes[k]))
+				return (gint)g;
+		}
+	}
+	return -1;
+}
+
+static void
+group_free(AxisWebNotifyGroup *group)
+{
+	g_ptr_array_unref(group->events);
+	g_free(group);
+}
+
+static AxisWebNotifyGroup *
+group_new(
+	const gchar *key,
+	const gchar *title
+){
+	AxisWebNotifyGroup *group = g_new0(AxisWebNotifyGroup, 1);
+
+	group->key = key;
+	group->title = title;
+	group->events = g_ptr_array_new();
+	return group;
+}
+
+GPtrArray *
+axis_web_notify_event_groups(GPtrArray *events)
+{
+	GPtrArray *list = g_ptr_array_new_with_free_func((GDestroyNotify)group_free);
+	AxisWebNotifyGroup *other = group_new(OTHER_KEY, OTHER_TITLE);
+	guint g;
+	guint i;
+	guint k;
+
+	for (g = 0; g < G_N_ELEMENTS(groups); g++) {
+		AxisWebNotifyGroup *group = group_new(groups[g].key, groups[g].title);
+
+		for (k = 0; groups[g].prefixes[k] != NULL; k++) {
+			for (i = 0; i < events->len; i++) {
+				const AxisPluginEventInfo *info = g_ptr_array_index(events, i);
+
+				/* In the order of the group's prefixes; each event once, in
+				 * its own group only. */
+				if (g_str_has_prefix(info->name, groups[g].prefixes[k]) && group_of(info->name) == (gint)g &&
+				    !g_ptr_array_find(group->events, info, NULL))
+					g_ptr_array_add(group->events, (gpointer)info);
+			}
+		}
+		if (group->events->len > 0)
+			g_ptr_array_add(list, group);
+		else
+			group_free(group);
+	}
+	for (i = 0; i < events->len; i++) {
+		const AxisPluginEventInfo *info = g_ptr_array_index(events, i);
+
+		if (group_of(info->name) < 0)
+			g_ptr_array_add(other->events, (gpointer)info);
+	}
+	if (other->events->len > 0)
+		g_ptr_array_add(list, other);
+	else
+		group_free(other);
 	return list;
 }
 
@@ -1757,8 +1862,88 @@ check_box(
 	return HTMX_NODE(div);
 }
 
-/* The events, as the Plugins page draws a setting of events, with those of
- * Needs attention first. */
+#define GROUPS_HELP_ID "notice-event-groups-help"
+
+/* One group of the events: a fieldset of its own, whose legend says how many
+ * of its events are chosen, with a box for the whole group first and then a
+ * box for each event.  The whole group's box is ticked when every event is
+ * chosen, and group-was:<key> says how it was drawn, so that read_events()
+ * sees whether a person changed it.  Two lines say what saving does to a box
+ * that was changed: the style sheet shows the one that applies, without
+ * script, and neither is shown without a style sheet. */
+static HtmxNode *
+group_field(
+	const AxisWebNotifyGroup *group,
+	const gchar              *value,
+	guint                    *next /* the number of the next event's id */
+){
+	HtmxFieldset *set = htmx_fieldset_new();
+	HtmxLegend *legend = htmx_legend_new();
+	HtmxSpan *count = htmx_span_new();
+	HtmxDiv *whole = htmx_div_new();
+	HtmxInput *box = htmx_input_new(HTMX_INPUT_CHECKBOX);
+	HtmxDiv *list = htmx_div_new();
+	g_autofree gchar *id = g_strdup_printf("notice-group-%s", group->key);
+	g_autofree gchar *name = g_strdup_printf("group:%s", group->key);
+	g_autofree gchar *was = g_strdup_printf("group-was:%s", group->key);
+	g_autofree gchar *heading = g_strdup_printf("%s ", group->title);
+	g_autofree gchar *counted = NULL;
+	g_autofree gchar *words = g_strdup_printf("Every event in %s", group->title);
+	g_autofree gchar *all_words = g_strdup_printf("When you save, all %u are chosen.", group->events->len);
+	HtmxLabel *text = htmx_label_new_for(id);
+	HtmxNode *note;
+	guint chosen = 0;
+	guint i;
+
+	for (i = 0; i < group->events->len; i++) {
+		const AxisPluginEventInfo *info = g_ptr_array_index(group->events, i);
+
+		if (line_in(value, info->name))
+			chosen++;
+	}
+	counted = g_strdup_printf("%u of %u chosen", chosen, group->events->len);
+	htmx_element_add_class(HTMX_ELEMENT(set), "event-group");
+	htmx_node_set_text_content(HTMX_NODE(legend), heading);
+	htmx_element_add_class(HTMX_ELEMENT(count), "event-count");
+	htmx_node_set_text_content(HTMX_NODE(count), counted);
+	ADD(legend, count);
+	ADD(set, legend);
+	htmx_element_add_class(HTMX_ELEMENT(whole), "field-check");
+	htmx_element_add_class(HTMX_ELEMENT(whole), "event-group-all");
+	htmx_input_set_name(box, name);
+	htmx_input_set_value(box, "yes");
+	htmx_element_set_id(HTMX_ELEMENT(box), id);
+	htmx_element_set_attribute(HTMX_ELEMENT(box), "aria-describedby", GROUPS_HELP_ID);
+	if (chosen == group->events->len)
+		htmx_element_set_attribute(HTMX_ELEMENT(box), "checked", "checked");
+	htmx_node_set_text_content(HTMX_NODE(text), words);
+	ADD(whole, box);
+	ADD(whole, text);
+	ADD(set, whole);
+	axis_web_auth_add(set, axis_web_auth_hidden(was, chosen == group->events->len ? "yes" : "no"));
+	note = paragraph("event-group-note", all_words);
+	htmx_element_add_class(HTMX_ELEMENT(note), "event-group-note-all");
+	htmx_element_set_attribute(HTMX_ELEMENT(note), "hidden", "hidden");
+	ADD(set, note);
+	note = paragraph("event-group-note", "When you save, none of them is chosen.");
+	htmx_element_add_class(HTMX_ELEMENT(note), "event-group-note-none");
+	htmx_element_set_attribute(HTMX_ELEMENT(note), "hidden", "hidden");
+	ADD(set, note);
+	htmx_element_add_class(HTMX_ELEMENT(list), "event-list");
+	for (i = 0; i < group->events->len; i++) {
+		const AxisPluginEventInfo *info = g_ptr_array_index(group->events, i);
+		g_autofree gchar *event = g_strdup_printf("events:%s", info->name);
+		g_autofree gchar *event_id = g_strdup_printf("notice-event-%u", (*next)++);
+		g_autofree gchar *label = g_strdup_printf("%s (%s)", info->label, info->name);
+
+		ADD(list, check_box(event_id, event, label, line_in(value, info->name)));
+	}
+	ADD(set, list);
+	return HTMX_NODE(set);
+}
+
+/* The events, as the Plugins page draws a setting of events, in groups
+ * (axis_web_notify_event_groups()), Needs attention first. */
 static HtmxNode *
 events_field(
 	const AxisPluginSetting *s,
@@ -1766,25 +1951,27 @@ events_field(
 	const gchar             *value
 ){
 	g_autoptr(GPtrArray) events = events_in_order();
+	g_autoptr(GPtrArray) list = axis_web_notify_event_groups(events);
 	HtmxFieldset *set = htmx_fieldset_new();
 	HtmxLegend *legend = htmx_legend_new();
-	guint i;
+	HtmxNode *help;
+	guint next = 0;
+	guint g;
 
 	htmx_element_add_class(HTMX_ELEMENT(set), "field");
+	htmx_element_add_class(HTMX_ELEMENT(set), "event-groups");
 	htmx_node_set_text_content(HTMX_NODE(legend), label_of(s, n));
 	ADD(set, legend);
 	/* (The plugin's own words when it has some.) */
 	ADD(set, paragraph("help", s->help != NULL && *s->help != '\0' ? s->help : "The events this destination is "
 		"sent. The two of Needs attention tell you when something needs you, and when it no longer does."));
+	help = paragraph("help", "Tick a group's first box to choose all of its events, or clear it to choose none of "
+		"them. Axis does this when you save. You can still choose events one by one.");
+	htmx_element_set_id(HTMX_ELEMENT(help), GROUPS_HELP_ID);
+	ADD(set, help);
 	axis_web_auth_add(set, axis_web_auth_hidden("events:shown", "yes"));
-	for (i = 0; i < events->len; i++) {
-		const AxisPluginEventInfo *info = g_ptr_array_index(events, i);
-		g_autofree gchar *name = g_strdup_printf("events:%s", info->name);
-		g_autofree gchar *id = g_strdup_printf("notice-event-%u", i);
-		g_autofree gchar *words = g_strdup_printf("%s (%s)", info->label, info->name);
-
-		ADD(set, check_box(id, name, words, line_in(value, info->name)));
-	}
+	for (g = 0; g < list->len; g++)
+		ADD(set, group_field(g_ptr_array_index(list, g), value, &next));
 	return HTMX_NODE(set);
 }
 
@@ -2831,25 +3018,53 @@ number_of(GHashTable *params)
 	return (guint)(text[0] - '0');
 }
 
-/* The events a form chose, when it had them. */
+/* The events a form chose, when it had them: those whose own box is ticked,
+ * but for a group whose box (group:<key>) the form changed from how it was
+ * drawn (group-was:<key>): all of its events when it was ticked, none when it
+ * was cleared, whatever their own boxes say.  A form without the groups'
+ * fields chooses by the events' own boxes alone, as before the groups.  The
+ * events are written in the catalogue's order, as before the groups. */
 static void
 read_events(
 	HtmxRequest *request,
 	Form        *form
 ){
 	g_autoptr(GString) chosen = NULL;
+	g_autoptr(GPtrArray) ordered = NULL;
+	g_autoptr(GPtrArray) list = NULL;
+	g_autoptr(GHashTable) whole = NULL; /* an event's name: "all" or "none" */
 	const AxisPluginEventInfo *events;
 	guint n;
+	guint g;
 	guint i;
 
 	if (htmx_request_get_form_value(request, "events:shown") == NULL)
 		return;
+	ordered = events_in_order();
+	list = axis_web_notify_event_groups(ordered);
+	whole = g_hash_table_new(g_str_hash, g_str_equal);
+	for (g = 0; g < list->len; g++) {
+		const AxisWebNotifyGroup *group = g_ptr_array_index(list, g);
+		g_autofree gchar *box = g_strdup_printf("group:%s", group->key);
+		g_autofree gchar *was = g_strdup_printf("group-was:%s", group->key);
+		gboolean ticked = htmx_request_get_form_value(request, box) != NULL;
+		gboolean drawn = g_strcmp0(htmx_request_get_form_value(request, was), "yes") == 0;
+
+		if (ticked == drawn)
+			continue;
+		for (i = 0; i < group->events->len; i++) {
+			const AxisPluginEventInfo *info = g_ptr_array_index(group->events, i);
+
+			g_hash_table_insert(whole, (gpointer)info->name, (gpointer)(ticked ? "all" : "none"));
+		}
+	}
 	chosen = g_string_new(NULL);
 	events = axis_plugin_catalogue_events(&n);
 	for (i = 0; i < n; i++) {
 		g_autofree gchar *name = g_strdup_printf("events:%s", events[i].name);
+		const gchar *decided = g_hash_table_lookup(whole, events[i].name);
 
-		if (htmx_request_get_form_value(request, name) != NULL)
+		if (decided != NULL ? strcmp(decided, "all") == 0 : htmx_request_get_form_value(request, name) != NULL)
 			g_string_append_printf(chosen, "%s\n", events[i].name);
 	}
 	form->events_shown = TRUE;
