@@ -1199,6 +1199,213 @@ test_rank_order(void)
 	}
 }
 
+/* The words for a torrent with no seeders, ranked below another release. */
+#define LAST_RESORT_WHY "the other is a torrent with no seeders, which ranks after every other acceptable release, " \
+	"whatever its quality"
+
+static const AxisQualityVerdict *
+verdict_at(
+	const AxisQualityDecision *d,
+	guint                      i
+){
+	return g_ptr_array_index(d->verdicts, i);
+}
+
+/*
+ * zero-seeders-last-resort (issue 39): a torrent whose indexer reports 0
+ * seeders ranks after every other acceptable release, whatever its quality,
+ * and is still taken when it is the only one.  Seeders not known are not 0.
+ */
+static void
+test_rank_no_seeders_last(void)
+{
+	AxisQualityProfile p = builtin("balanced");
+	AxisQualityContext ctx;
+	AxisQualityTitle title;
+	Cand cands[16];
+	guint i;
+
+	context_init(&ctx, &title, &p, 0);
+
+	/* The issue: a BluRay with no seeders, a WEB-DL with 52.  The WEB-DL
+	 * first, said so; the BluRay is still acceptable, below it. */
+	{
+		static const Spec specs[] = {
+			{ "Some.Film.2020.1080p.BluRay.x264-GRP", 9000000000, AXIS_DOWNLOAD_TORRENT, 0, -1 },
+			{ "Some.Film.2020.1080p.WEB-DL.DDP5.1.H.264-OTHER", 6000000000, AXIS_DOWNLOAD_TORRENT, 52, -1 }
+		};
+		static const guint expected[] = { 1, 0 };
+		g_autoptr(AxisQualityDecision) d = decide_specs(&ctx, specs, 2, cands);
+		g_autofree gchar *why = NULL;
+		AxisQualityKey key;
+
+		assert_order(d, expected, 2);
+		g_assert_cmpint(verdict_at(d, 0)->quality, ==, AXIS_QUALITY_BLURAY_1080P);
+		g_assert_true(verdict_at(d, 0)->keys.last_resort);
+		g_assert_false(verdict_at(d, 1)->keys.last_resort);
+		g_assert_cmpint(axis_quality_keys_compare(&verdict_at(d, 1)->keys, &verdict_at(d, 0)->keys, &key), <, 0);
+		g_assert_cmpint(key, ==, AXIS_QUALITY_KEY_LAST_RESORT);
+		why = axis_quality_explain_rank(&p, verdict_at(d, 1), verdict_at(d, 0));
+		g_assert_cmpstr(why, ==, LAST_RESORT_WHY);
+		for (i = 0; i < 2; i++)
+			cand_clear(&cands[i]);
+	}
+	/* One seeder is not none: the BluRay with 1 seeder above the WEB-DL
+	 * with 52, by quality as before; of one quality, 1 seeder above none. */
+	{
+		static const Spec specs[] = {
+			{ "Some.Film.2020.1080p.BluRay.x264-GRP", 9000000000, AXIS_DOWNLOAD_TORRENT, 1, -1 },
+			{ "Some.Film.2020.1080p.WEB-DL.DDP5.1.H.264-OTHER", 6000000000, AXIS_DOWNLOAD_TORRENT, 52, -1 },
+			{ "Some.Film.2020.1080p.BluRay.x264-DEAD", 4000000000, AXIS_DOWNLOAD_TORRENT, 0, -1 }
+		};
+		static const guint expected[] = { 0, 1, 2 };
+		g_autoptr(AxisQualityDecision) d = decide_specs(&ctx, specs, G_N_ELEMENTS(specs), cands);
+		g_autofree gchar *why = NULL;
+
+		assert_order(d, expected, G_N_ELEMENTS(specs));
+		why = axis_quality_explain_rank(&p, verdict_at(d, 0), verdict_at(d, 1));
+		g_assert_cmpstr(why, ==, "higher in this profile's order: BluRay 1080p against WEB-DL 1080p");
+		g_free(why);
+		why = axis_quality_explain_rank(&p, verdict_at(d, 0), verdict_at(d, 2));
+		g_assert_cmpstr(why, ==, LAST_RESORT_WHY);
+		for (i = 0; i < G_N_ELEMENTS(specs); i++)
+			cand_clear(&cands[i]);
+	}
+	/* Seeders not known are not none: such a torrent is ranked as before
+	 * (by quality, then below one with seeders of its quality), and above
+	 * a torrent that reports none, whatever that one's quality. */
+	{
+		static const Spec specs[] = {
+			{ "Some.Film.2020.1080p.BluRay.x264-GRP", 9000000000, AXIS_DOWNLOAD_TORRENT, 0, -1 },
+			{ "Some.Film.2020.1080p.WEB-DL.DDP5.1.H.264-OTHER", 6000000000, AXIS_DOWNLOAD_TORRENT, -1, -1 },
+			{ "Some.Film.2020.1080p.WEB-DL.DDP5.1.H.264-SEEDED", 6000000000, AXIS_DOWNLOAD_TORRENT, 3, -1 },
+			{ "Some.Film.2020.1080p.BluRay.x264-UNKNOWN", 9000000000, AXIS_DOWNLOAD_TORRENT, -1, -1 }
+		};
+		static const guint expected[] = { 3, 2, 1, 0 };
+		g_autoptr(AxisQualityDecision) d = decide_specs(&ctx, specs, G_N_ELEMENTS(specs), cands);
+		g_autofree gchar *why = NULL;
+
+		assert_order(d, expected, G_N_ELEMENTS(specs));
+		g_assert_false(verdict_at(d, 1)->keys.last_resort);
+		g_assert_false(verdict_at(d, 3)->keys.last_resort);
+		why = axis_quality_explain_rank(&p, verdict_at(d, 2), verdict_at(d, 1));
+		g_assert_cmpstr(why, ==, "otherwise equal, and more seeders: 1 to 4 seeders against seeders not known");
+		g_free(why);
+		why = axis_quality_explain_rank(&p, verdict_at(d, 1), verdict_at(d, 0));
+		g_assert_cmpstr(why, ==, LAST_RESORT_WHY);
+		for (i = 0; i < G_N_ELEMENTS(specs); i++)
+			cand_clear(&cands[i]);
+	}
+	/* Among torrents with no seeders, the order of before: quality, then
+	 * size, then the order found. */
+	{
+		static const Spec specs[] = {
+			{ "Some.Film.2020.1080p.WEB-DL.DDP5.1.H.264-OTHER", 6000000000, AXIS_DOWNLOAD_TORRENT, 0, -1 },
+			{ "Some.Film.2020.1080p.BluRay.x264-GRP", 9000000000, AXIS_DOWNLOAD_TORRENT, 0, -1 },
+			{ "Some.Film.2020.1080p.BluRay.x264-SMALL", 7000000000, AXIS_DOWNLOAD_TORRENT, 0, -1 },
+			{ "Some.Film.2020.1080p.BluRay.x264-SAME", 7000000000, AXIS_DOWNLOAD_TORRENT, 0, -1 }
+		};
+		static const guint expected[] = { 2, 3, 1, 0 };
+		g_autoptr(AxisQualityDecision) d = decide_specs(&ctx, specs, G_N_ELEMENTS(specs), cands);
+		g_autofree gchar *why = NULL;
+
+		assert_order(d, expected, G_N_ELEMENTS(specs));
+		why = axis_quality_explain_rank(&p, verdict_at(d, 1), verdict_at(d, 0));
+		g_assert_cmpstr(why, ==, "higher in this profile's order: BluRay 1080p against WEB-DL 1080p");
+		g_free(why);
+		why = axis_quality_explain_rank(&p, verdict_at(d, 2), verdict_at(d, 1));
+		g_assert_cmpstr(why, ==, "otherwise equal, and smaller: 6.5\302\240GiB against 8.4\302\240GiB");
+		g_free(why);
+		why = axis_quality_explain_rank(&p, verdict_at(d, 2), verdict_at(d, 3));
+		g_assert_cmpstr(why, ==, "equal on every key: kept in the order found");
+		for (i = 0; i < G_N_ELEMENTS(specs); i++)
+			cand_clear(&cands[i]);
+	}
+	/* The only acceptable release has no seeders: it is taken, rank 1, and
+	 * a seeded release the profile rejects (2160p) does not change that. */
+	{
+		static const Spec specs[] = {
+			{ "Some.Film.2020.2160p.UHD.BluRay.x265-TRK", 20000000000, AXIS_DOWNLOAD_TORRENT, 300, -1 },
+			{ "Some.Film.2020.1080p.BluRay.x264-GRP", 9000000000, AXIS_DOWNLOAD_TORRENT, 0, -1 }
+		};
+		static const guint expected[] = { 1 };
+		g_autoptr(AxisQualityDecision) d = decide_specs(&ctx, specs, G_N_ELEMENTS(specs), cands);
+
+		assert_order(d, expected, 1);
+		g_assert_true(verdict_at(d, 1)->accepted);
+		g_assert_false(verdict_at(d, 0)->accepted);
+		g_assert_cmpuint(verdict_at(d, 1)->rank, ==, 1);
+		for (i = 0; i < G_N_ELEMENTS(specs); i++)
+			cand_clear(&cands[i]);
+	}
+	/* Usenet of a lower quality above a torrent of a higher one with no
+	 * seeders, whichever protocol is preferred. */
+	{
+		static const Spec specs[] = {
+			{ "Some.Film.2020.1080p.BluRay.x264-GRP", 9000000000, AXIS_DOWNLOAD_TORRENT, 0, -1 },
+			{ "Some.Film.2020.1080p.HDTV.x264-NEWS", 3000000000, AXIS_DOWNLOAD_USENET, -1, 20 }
+		};
+		static const guint expected[] = { 1, 0 };
+		static const AxisQualityProtocolPreference prefs[] = {
+			AXIS_QUALITY_PROTOCOL_ANY, AXIS_QUALITY_PROTOCOL_USENET, AXIS_QUALITY_PROTOCOL_TORRENT
+		};
+		guint k;
+
+		for (k = 0; k < G_N_ELEMENTS(prefs); k++) {
+			g_autoptr(AxisQualityDecision) d = NULL;
+			g_autofree gchar *why = NULL;
+
+			ctx.protocol = prefs[k];
+			d = decide_specs(&ctx, specs, G_N_ELEMENTS(specs), cands);
+			g_assert_cmpint(verdict_at(d, 1)->quality, ==, AXIS_QUALITY_HDTV_1080P);
+			assert_order(d, expected, G_N_ELEMENTS(specs));
+			why = axis_quality_explain_rank(&p, verdict_at(d, 1), verdict_at(d, 0));
+			g_assert_cmpstr(why, ==, LAST_RESORT_WHY);
+			for (i = 0; i < G_N_ELEMENTS(specs); i++)
+				cand_clear(&cands[i]);
+		}
+		ctx.protocol = AXIS_QUALITY_PROTOCOL_ANY;
+	}
+	/* A profile that takes the smaller first does not lift a smaller
+	 * torrent with no seeders above a larger one with seeders. */
+	{
+		AxisQualityProfile small = builtin("small_preferred");
+		static const Spec specs[] = {
+			{ "Some.Film.2020.1080p.WEB-DL.DDP5.1.H.264-LITTLE", 2000000000, AXIS_DOWNLOAD_TORRENT, 0, -1 },
+			{ "Some.Film.2020.1080p.WEB-DL.DDP5.1.H.264-BIG", 6000000000, AXIS_DOWNLOAD_TORRENT, 30, -1 }
+		};
+		static const guint expected[] = { 1, 0 };
+		g_autoptr(AxisQualityDecision) d = NULL;
+
+		context_init(&ctx, &title, &small, 97);
+		d = decide_specs(&ctx, specs, G_N_ELEMENTS(specs), cands);
+		g_assert_true(verdict_at(d, 0)->keys.size_first);
+		assert_order(d, expected, G_N_ELEMENTS(specs));
+		for (i = 0; i < G_N_ELEMENTS(specs); i++)
+			cand_clear(&cands[i]);
+	}
+	/* The key itself: first, before every other. */
+	{
+		AxisQualityKeys a;
+		AxisQualityKeys b;
+		AxisQualityKey key;
+
+		memset(&a, 0, sizeof(a));
+		memset(&b, 0, sizeof(b));
+		a.last_resort = TRUE;
+		b.tier = 5;
+		b.score = -1000;
+		b.index = 1;
+		g_assert_cmpint(axis_quality_keys_compare(&a, &b, &key), >, 0);
+		g_assert_cmpint(key, ==, AXIS_QUALITY_KEY_LAST_RESORT);
+		g_assert_cmpint(axis_quality_keys_compare(&b, &a, &key), <, 0);
+		g_assert_cmpint(key, ==, AXIS_QUALITY_KEY_LAST_RESORT);
+		b.last_resort = TRUE;
+		g_assert_cmpint(axis_quality_keys_compare(&a, &b, &key), <, 0);
+		g_assert_cmpint(key, ==, AXIS_QUALITY_KEY_TIER);
+	}
+}
+
 /* ── Upgrades ───────────────────────────────────────────────────── */
 
 static AxisQualityVerdict *
@@ -2619,6 +2826,7 @@ main(int argc, char **argv)
 	g_test_add_func("/quality/reasons/several", test_reasons_several);
 	g_test_add_func("/quality/safety/fixed", test_safety_fixed);
 	g_test_add_func("/quality/rank/order", test_rank_order);
+	g_test_add_func("/quality/rank/no-seeders-last", test_rank_no_seeders_last);
 	g_test_add_func("/quality/upgrades", test_upgrades);
 	g_test_add_func("/quality/sizes", test_sizes);
 	g_test_add_func("/quality/sizes/stored-profile", test_stored_profile_keeps_its_numbers);

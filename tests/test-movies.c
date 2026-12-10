@@ -511,12 +511,14 @@ typedef struct
 	const gchar *file;
 } Rel;
 
-/* What the fake Prowlarr answers to every search from now on. */
+/* What the fake Prowlarr answers to every search from now on; a torrent's
+ * seeders from @seeders (a JSON number, or "null"), 40 without. */
 static void
-set_releases(
-	Fixture   *fx,
-	const Rel *rels,
-	guint      n
+set_releases_seeded(
+	Fixture            *fx,
+	const Rel          *rels,
+	const gchar *const *seeders,
+	guint               n
 ){
 	g_autofree gchar *origin = axis_test_prowlarr_base(fx->prowlarr);
 	g_autoptr(GString) body = g_string_new("[");
@@ -525,18 +527,28 @@ set_releases(
 	for (i = 0; i < n; i++) {
 		const Rel *r = &rels[i];
 		gboolean torrent = g_strcmp0(r->protocol, "torrent") == 0;
+		const gchar *seeds = !torrent ? "null" : seeders != NULL ? seeders[i] : "40";
 
 		g_string_append_printf(body, "%s{\"guid\":\"https://indexer.example/%u\",\"title\":\"%s\",\"size\":%"
 			G_GINT64_FORMAT ",\"indexerId\":3,\"indexer\":\"NewsOwl\",\"publishDate\":\"2026-11-01T10:00:00Z\","
 			"\"downloadUrl\":\"%s/3/download?apikey=%s&link=L%u&file=%s\",\"magnetUrl\":null,\"protocol\":\"%s\","
 			"\"imdbId\":%" G_GINT64_FORMAT ",\"seeders\":%s,\"leechers\":%s,\"categories\":[{\"id\":2040}]}",
 			i > 0 ? "," : "", i, r->title, r->size, origin, KEY, i, r->file != NULL ? r->file : (torrent ?
-			"hearth-torrent" : "hearth-nzb"), r->protocol, r->imdb, torrent ? "40" : "null", torrent ? "2" : "null");
+			"hearth-torrent" : "hearth-nzb"), r->protocol, r->imdb, seeds, torrent ? "2" : "null");
 	}
 	g_string_append_c(body, ']');
 	axis_test_prowlarr_set_search(fx->prowlarr, NULL, body->str);
 	/* A new answer: what the layer kept of the old one is forgotten. */
 	axis_test_db_exec(fx->t->db, "UPDATE indexer_search SET expires_at = now() - interval '1 second'");
+}
+
+static void
+set_releases(
+	Fixture   *fx,
+	const Rel *rels,
+	guint      n
+){
+	set_releases_seeded(fx, rels, NULL, n);
 }
 
 static AxisMovieSearchReport
@@ -2245,6 +2257,84 @@ candidate_id(
 	return g_ascii_strtoll(id, NULL, 10);
 }
 
+#define RELOADED_WEBDL "The.Mazework.Reloaded.2003.1080p.WEB-DL.DDP5.1.H.264-WEB"
+
+/*
+ * zero-seeders-last-resort (issue 39): a torrent whose indexer reports no
+ * seeders is the last resort.  The search grabs a WEB-DL with seeders over a
+ * BluRay with none and says why; when the WEB-DL fails, the search for the
+ * next best takes the BluRay, the one left; and a person can still grab a
+ * torrent with no seeders by hand.
+ */
+static void
+test_no_seeders_last_resort(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = {
+		{ BLURAY, "torrent", 12000000000, MAZEWORK_IMDB, NULL },
+		{ WEBDL, "torrent", 6000000000, MAZEWORK_IMDB, NULL },
+		/* (Another torrent than the BluRay's, which is at the client.) */
+		{ RELOADED, "torrent", 12000000000, RELOADED_IMDB, "hearth-magnet" },
+		{ RELOADED_WEBDL, "torrent", 6000000000, RELOADED_IMDB, NULL }
+	};
+	static const gchar *const seeders[] = { "0", "52", "0", "52" };
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *by_hand = NULL;
+	g_autofree gchar *why = NULL;
+	g_autofree gchar *ref = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisAcquireHandTicks none;
+	AxisAcquireGrabResult result = AXIS_ACQUIRE_GRAB_SOURCE_ERROR;
+	AxisMovieFollowReport report;
+	gint64 movie;
+	gint64 other;
+
+	fx->client_id = save_client(fx, 0, "Torrents", "fixture", TRUE);
+	set_releases_seeded(fx, rels, seeders, G_N_ELEMENTS(rels));
+
+	/* By itself: the WEB-DL with seeders over the BluRay with none, though
+	 * the profile ranks a BluRay first. */
+	start_queue(fx);
+	movie = add_film_full(fx, "101", AXIS_MOVIE_RELEASED, TRUE);
+	wait_for_grab(fx, movie, 1);
+	first = grabbed_name(fx, movie);
+	g_assert_cmpstr(first, ==, WEBDL);
+	assert_qf(fx, "2", "SELECT c.rank FROM movie_candidate c JOIN movie_search s ON s.id = c.search_id WHERE c.name ="
+		" '" BLURAY "' AND s.movie_id = %" G_GINT64_FORMAT, movie);
+	why = q(fx, "SELECT why FROM movie_grab WHERE movie_id = %" G_GINT64_FORMAT " AND closed_at IS NULL", movie);
+	assert_contains(why, "Ranked 1 of 2 acceptable, above the next for the other is a torrent with no seeders, which "
+		"ranks after every other acceptable release, whatever its quality");
+
+	/* The WEB-DL fails: the next best is the BluRay with no seeders, the
+	 * one acceptable release left, and it is taken. */
+	ref = client_ref_of(fx, movie);
+	axis_test_download_fake_set(fx->fake, ref, "failed", 100, NULL, "Out of disk space");
+	poll(fx);
+	report = follow(fx);
+	g_assert_cmpuint(report.failed, ==, 1);
+	wait_for_grab(fx, movie, 2);
+	second = grabbed_name(fx, movie);
+	g_assert_cmpstr(second, ==, BLURAY);
+	assert_q(fx, "retry", "SELECT cause FROM movie_search ORDER BY id DESC LIMIT 1");
+	assert_q(fx, "grabbed", "SELECT outcome FROM movie_search ORDER BY id DESC LIMIT 1");
+	stop_queue(fx);
+
+	/* By hand: listed below the WEB-DL, and grabbed all the same. */
+	other = add_film(fx, "102");
+	g_assert_cmpstr(search(fx, other, "list").outcome, ==, "listed");
+	assert_qf(fx, "1|2", "SELECT string_agg(c.rank::text, '|' ORDER BY c.rank) FROM movie_candidate c JOIN movie_search"
+		" s ON s.id = c.search_id WHERE s.movie_id = %" G_GINT64_FORMAT " AND c.accepted", other);
+	assert_qf(fx, "2", "SELECT c.rank FROM movie_candidate c JOIN movie_search s ON s.id = c.search_id WHERE c.name ="
+		" '" RELOADED "' AND s.movie_id = %" G_GINT64_FORMAT, other);
+	memset(&none, 0, sizeof(none));
+	g_assert_true(axis_movies_grab_by_hand(fx->movies, other, candidate_id(fx, RELOADED), &none, "root", NULL, &result,
+		&error));
+	g_assert_no_error(error);
+	g_assert_cmpint(result, ==, AXIS_ACQUIRE_GRAB_SENT);
+	by_hand = grabbed_name(fx, other);
+	g_assert_cmpstr(by_hand, ==, RELOADED);
+}
+
 static void
 test_plugin_judge(Fixture *fx, gconstpointer data)
 {
@@ -2270,6 +2360,51 @@ test_plugin_judge(Fixture *fx, gconstpointer data)
 	axis_test_plugins_do(&plugins, "release.judge=segv");
 	g_assert_cmpstr(search(fx, movie, "manual").outcome, ==, "grabbed");
 	g_assert_cmpuint(n_adds(fx), ==, 1);
+	axis_test_plugins_detach(&plugins);
+}
+
+#define WEBDL_LIKED "The.Mazework.1999.1080p.WEB-DL.DDP5.1.H.264-LIKED"
+#define WEBDL_DEAD "The.Mazework.1999.1080p.WEB-DL.DDP5.1.H.264-DEAD"
+
+/* The ranks of the last search's releases, in the order found. */
+static void
+assert_last_ranks(
+	Fixture     *fx,
+	const gchar *expected
+){
+	assert_q(fx, expected, "SELECT string_agg(rank::text, '|' ORDER BY position) FROM movie_candidate WHERE"
+		" search_id = (SELECT max(id) FROM movie_search)");
+}
+
+/*
+ * zero-seeders-last-resort: a plugin's rank orders releases of one quality,
+ * and never lifts a torrent with no seeders above one with seeders.
+ */
+static void
+test_plugin_rank_no_seeders(Fixture *fx, gconstpointer data)
+{
+	static const Rel rels[] = {
+		{ WEBDL, "torrent", 6000000000, MAZEWORK_IMDB, NULL },
+		{ WEBDL_LIKED, "torrent", 6000000000, MAZEWORK_IMDB, NULL },
+		{ WEBDL_DEAD, "torrent", 6000000000, MAZEWORK_IMDB, NULL }
+	};
+	static const gchar *const seeders[] = { "52", "10", "0" };
+	gint64 movie = add_film(fx, "101");
+	AxisTestPlugins plugins;
+
+	fx->client_id = save_client(fx, 0, "Torrents", "fixture", TRUE);
+	set_releases_seeded(fx, rels, seeders, G_N_ELEMENTS(rels));
+	/* By seeders, the one with none last. */
+	g_assert_cmpstr(search(fx, movie, "list").outcome, ==, "listed");
+	assert_last_ranks(fx, "1|2|3");
+	/* A plugin's preference moves one with seeders up among its quality. */
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, "release.judge=prefer-LIKED");
+	g_assert_cmpstr(search(fx, movie, "list").outcome, ==, "listed");
+	assert_last_ranks(fx, "2|1|3");
+	/* And not the one with no seeders. */
+	axis_test_plugins_do(&plugins, "release.judge=prefer-DEAD");
+	g_assert_cmpstr(search(fx, movie, "list").outcome, ==, "listed");
+	assert_last_ranks(fx, "1|2|3");
 	axis_test_plugins_detach(&plugins);
 }
 
@@ -3712,6 +3847,8 @@ main(int argc, char **argv)
 		test_stated_identifier);
 	ADD("/movies/grab-once", test_grab_once);
 	ADD("/movies/failure", test_failure);
+	AXIS_TEST_ADD_DB_CASE("/movies/search/no-seeders-last-resort", Fixture, GUINT_TO_POINTER(NO_CLIENT),
+		test_no_seeders_last_resort);
 	ADD("/movies/failure/removal-retried", test_failed_removal_retried);
 	ADD("/movies/failure/removal-backs-off-and-stops", test_failed_removal_backs_off_and_stops);
 	ADD("/movies/scheduler", test_scheduler);
@@ -3726,6 +3863,8 @@ main(int argc, char **argv)
 	ADD("/movies/scheduler/file-arrives", test_file_arrives_during_search);
 	ADD("/movies/unusable", test_unusable);
 	AXIS_TEST_ADD_DB_CASE("/movies/plugin/judge", Fixture, NULL, test_plugin_judge);
+	AXIS_TEST_ADD_DB_CASE("/movies/plugin/rank-no-seeders", Fixture, GUINT_TO_POINTER(NO_CLIENT),
+		test_plugin_rank_no_seeders);
 	AXIS_TEST_ADD_DB_CASE("/movies/plugin/grab/deny", Fixture, NULL, case_grab_deny);
 	AXIS_TEST_ADD_DB_CASE("/movies/plugin/grab/delay", Fixture, NULL, case_grab_delay);
 	AXIS_TEST_ADD_DB_CASE("/movies/plugin/grab/fault", Fixture, NULL, case_grab_fault);

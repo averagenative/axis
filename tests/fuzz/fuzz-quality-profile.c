@@ -143,9 +143,15 @@ check_decision(
 					broken("the accepted are not in key order", cands[d->order[i]].name);
 				if (why == NULL || why[0] == '\0')
 					broken("a rank without a reason", NULL);
+				/* A torrent with no seeders is the last resort: after
+				 * every release that is not, whatever its quality. */
+				if (above->keys.last_resort && !v->keys.last_resort)
+					broken("a torrent with no seeders ranks above another release", cands[d->order[i]].name);
 				/* Within a place, a profile that takes the smaller first
-				 * puts the smaller before seeders or age. */
-				if (above->keys.size_first && v->keys.size_first && above->keys.tier == v->keys.tier &&
+				 * puts the smaller before seeders or age (a torrent with no
+				 * seeders still after the rest). */
+				if (above->keys.last_resort == v->keys.last_resort && above->keys.size_first && v->keys.size_first &&
+				    above->keys.tier == v->keys.tier &&
 				    above->keys.score == v->keys.score && above->keys.revision == v->keys.revision &&
 				    above->keys.preferred == v->keys.preferred && above->keys.size >= 0 && v->keys.size >= 0 &&
 				    above->keys.size > v->keys.size)
@@ -172,6 +178,8 @@ check_decision(
 		if (v->keys.size_first != (ctx->profile->small_first && v->quality != AXIS_QUALITY_UNKNOWN &&
 		    ctx->title != NULL && ctx->title->runtime_minutes > 0))
 			broken("the smaller-first key is on where its floor cannot hold, or off where it can", cands[i].name);
+		if (v->keys.last_resort != (cands[i].protocol == AXIS_DOWNLOAD_TORRENT && cands[i].seeders == 0))
+			broken("the last resort is not exactly a torrent that reports no seeders", cands[i].name);
 		if (v->accepted && before_wait(ctx, v->quality))
 			broken("accepted before the profile's wait for its quality is over", cands[i].name);
 		if ((v->wait_until_us != 0) != has_code(v, "wait") ||

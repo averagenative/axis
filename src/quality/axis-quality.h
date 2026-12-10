@@ -455,7 +455,8 @@ typedef struct
  *   are 0
  * @small_first: within a place, the smaller release (of a quality whose
  *   size has a floor per minute) ranks before more seeders or a younger
- *   post; the profile's minimums keep a release too small to be real out
+ *   post; the profile's minimums keep a release too small to be real out.
+ *   A torrent with 0 seeders still ranks last (AxisQualityKeys.last_resort)
  *
  * A profile, as parsed.  A plain value: copy it with =.
  */
@@ -919,7 +920,8 @@ typedef struct
  */
 typedef enum
 {
-	AXIS_QUALITY_KEY_TIER = 0,
+	AXIS_QUALITY_KEY_LAST_RESORT = 0,
+	AXIS_QUALITY_KEY_TIER,
 	AXIS_QUALITY_KEY_SCORE,
 	AXIS_QUALITY_KEY_REVISION,
 	AXIS_QUALITY_KEY_PROTOCOL,
@@ -930,6 +932,9 @@ typedef enum
 
 /**
  * AxisQualityKeys:
+ * @last_resort: a torrent whose indexer reports 0 seeders (not one whose
+ *   seeders are not known): it ranks after every release that is not,
+ *   whatever its quality, and before none
  * @tier: the release's tier in the profile (0 is the first; unknown is
  *   after the last; a quality not allowed is after that)
  * @score: the preference score
@@ -948,6 +953,7 @@ typedef enum
  */
 typedef struct
 {
+	gboolean             last_resort;
 	guint                tier;
 	gint                 score;
 	gint                 revision;
@@ -1057,11 +1063,12 @@ axis_quality_decide_one(
  * @deciding: (out) (optional): the key that decided (%AXIS_QUALITY_KEY_NONE
  *   for equals, kept in their order)
  *
- * The ranking: quality position in the profile, then the preference score,
- * then the revision (repack or proper over the original), then the
- * preferred protocol, then within one protocol the seeders' band (torrents)
- * or the age (Usenet, younger first), then the smaller size; equals keep
- * the order given.
+ * The ranking: a torrent that reports 0 seeders after every other release
+ * (the last resort, whatever its quality), then quality position in the
+ * profile, then the preference score, then the revision (repack or proper
+ * over the original), then the preferred protocol, then within one
+ * protocol the seeders' band (torrents) or the age (Usenet, younger
+ * first), then the smaller size; equals keep the order given.
  *
  * Returns: negative when @a ranks above @b
  */

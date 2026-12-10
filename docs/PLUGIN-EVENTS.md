@@ -683,7 +683,7 @@ Fields: `file_path`, `recycle_path`, `title`, `size_bytes`
 
 ### `release.judge`
 
-A release is considered, after Axis's own rules took it. **No** rejects it, with the reason shown. Set `rank`, from -1000 to 1000, to prefer it among releases of the same quality. What Axis rejected is never asked about.
+A release is considered, after Axis's own rules took it. **No** rejects it, with the reason shown. Set `rank`, from -1000 to 1000, to prefer it among releases of the same quality. A torrent with no seeders stays after the others whatever its `rank`. What Axis rejected is never asked about.
 
 When a plugin cannot answer: as if it said nothing.
 

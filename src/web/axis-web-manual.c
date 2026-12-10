@@ -668,7 +668,9 @@ static const struct
 	const gchar *heading;
 	const gchar *help;
 } groups[AXIS_ACQUIRE_N_GROUPS] = {
-	{ "Acceptable under the profile", "The profile accepts these, best first by its own order." },
+	{ "Acceptable under the profile", "The profile accepts these, best first by its own order. A torrent with no "
+	  "seeders comes after all the others, whatever its quality: a search takes it only when nothing above it can "
+	  "be had." },
 	{ "Rejected by the profile", "The profile rejects these (a quality it does not allow, a size, a rule, a quality "
 	  "it waits for a better one before it takes, or not wanted over the file in the library). Grabbed by hand, the "
 	  "profile is set aside." },
