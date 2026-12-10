@@ -1228,6 +1228,8 @@ typedef struct
 	GThread      *thread;
 	guint         port;
 	gint          status;
+	gint          once_status; /* if set, the status of the next PUT alone */
+	gint          join_status; /* if set, the status of a join */
 	const gchar  *location;
 	gint          delay_ms;
 	gsize         reply_bytes;
@@ -1271,7 +1273,17 @@ on_request(SoupServer *server, SoupServerMessage *message, const char *path, GHa
 
 		soup_server_message_set_response(message, "text/plain", SOUP_MEMORY_TAKE, text, s->reply_bytes);
 	}
-	soup_server_message_set_status(message, (guint)s->status, NULL);
+	{
+		gint status = s->status;
+
+		if (s->join_status != 0 && strstr(path, "/join/") != NULL)
+			status = s->join_status;
+		else if (s->once_status != 0 && strcmp(soup_server_message_get_method(message), "PUT") == 0) {
+			status = s->once_status;
+			s->once_status = 0;
+		}
+		soup_server_message_set_status(message, (guint)status, NULL);
+	}
 	g_atomic_int_inc(&s->answered);
 }
 
@@ -2751,11 +2763,12 @@ test_webhook_matrix_again(Fixture *fx, gconstpointer data)
 	second = last_path(s);
 	g_assert_cmpstr(first, ==, second);
 	assert_state(fx, "done");
-	/* 403: the account is not in the room, and it is not tried again. */
+	/* 403: the account is not in the room, and it is not tried again (the
+	 * join it tries once is answered 403 too). */
 	s->status = 403;
 	emit(fx, "download.failed", "download:2", "{}");
 	(void)axis_test_plugins_deliver(fx);
-	g_assert_cmpuint(requests_of(s), ==, 3);
+	g_assert_cmpuint(requests_of(s), ==, 4);
 	assert_state(fx, "done");
 	/* 429: tried again on Axis's own back-off. */
 	s->status = 429;
@@ -2773,6 +2786,77 @@ test_webhook_matrix_again(Fixture *fx, gconstpointer data)
 	test_b = last_path(s);
 	assert_has(test_a, "/send/m.room.message/axis-test-");
 	g_assert_cmpstr(test_a, !=, test_b);
+	server_free(s);
+}
+
+/* The answer text kept for destination @n. */
+static gchar *
+answer_text(Fixture *fx, guint n)
+{
+	g_autofree gchar *sql = g_strdup_printf(
+		"SELECT value FROM plugin_data WHERE plugin_id = 'webhook' AND key = 'answer:%u'", n);
+
+	return one(fx, sql);
+}
+
+/* A send answered 403 joins the room once and sends again; a join that is
+ * refused leaves a 403 whose text does not blame the token; a 401 is
+ * the token's. */
+static void
+test_webhook_matrix_join(Fixture *fx, gconstpointer data)
+{
+	Server *s = server_new();
+	g_autofree gchar *answer = NULL;
+	webhook_ready(fx);
+	matrix_destination(fx, 1, s, "download.failed");
+	/* 403, then the join, then the send. */
+	s->once_status = 403;
+	s->join_status = 200;
+	s->status = 200;
+	emit(fx, "download.failed", "download:1", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(s), ==, 3);
+	assert_state(fx, "done");
+	answer = answer_text(fx, 1);
+	assert_has(answer, "The account joined the room. The server answered 200.");
+	g_mutex_lock(&s->lock);
+	g_assert_cmpstr(s->method, ==, "PUT");
+	g_assert_cmpstr(s->auth, ==, "Bearer " MATRIX_TOKEN);
+	g_mutex_unlock(&s->lock);
+	/* Again, from a new event. */
+	s->once_status = 403;
+	emit(fx, "download.failed", "download:2", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(s), ==, 6);
+	/* The join is refused. */
+	g_free(answer);
+	s->status = 403;
+	s->once_status = 0;
+	s->join_status = 403;
+	emit(fx, "download.failed", "download:3", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(s), ==, 8);
+	answer = answer_text(fx, 1);
+	assert_has(answer, "the account is not in the room and could not join it");
+	g_assert_null(strstr(answer, "refused"));
+	g_assert_null(strstr(answer, "hunter5"));
+	/* The join works but the send is 403 again. */
+	g_free(answer);
+	s->join_status = 200;
+	emit(fx, "download.failed", "download:4", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(s), ==, 11);
+	answer = answer_text(fx, 1);
+	assert_has(answer, "could not join it");
+	/* 401 is the token's, with no join. */
+	g_free(answer);
+	s->status = 401;
+	s->join_status = 0;
+	emit(fx, "download.failed", "download:5", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(s), ==, 12);
+	answer = answer_text(fx, 1);
+	assert_has(answer, "401");
 	server_free(s);
 }
 
@@ -2940,6 +3024,7 @@ main(
 	ADD("webhook/reason-shares-room", test_webhook_reason_shares_room);
 	ADD("webhook/matrix/request", test_webhook_matrix_request);
 	ADD("webhook/matrix/again", test_webhook_matrix_again);
+	ADD("webhook/matrix/join", test_webhook_matrix_join);
 	ADD("webhook/matrix/room", test_webhook_matrix_room);
 	ADD("webhook/matrix/mentions", test_webhook_matrix_mentions);
 	ADD("rules/all", test_rules);

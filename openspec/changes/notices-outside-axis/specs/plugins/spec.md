@@ -76,7 +76,7 @@ The Webhook notifier SHALL send to up to five destinations. Each SHALL have a na
 - **THEN** Discord is sent one line that begins "Not working: ", holds the notice's sentence and ends with `https://axis.example.com/storage/volumes/3`
 
 ### Requirement: The Webhook notifier sends to a Matrix room
-For a Matrix destination, the Webhook notifier SHALL send a `PUT` to the homeserver's call that sends a message to a room, for the room id set, with the access token as a bearer token, a transaction id made of the event's id and the destination's number, and a plain text body with the same line as for Discord and no mentions. An event tried again SHALL be sent with the same transaction id. A room id SHALL begin with `!` and hold no space and no `/`.
+For a Matrix destination, the Webhook notifier SHALL send a `PUT` to the homeserver's call that sends a message to a room, for the room id set, with the access token as a bearer token, a transaction id made of the event's id and the destination's number, and a plain text body with the same line as for Discord and no mentions. An event tried again SHALL be sent with the same transaction id. When the homeserver answers the send with 403, the plugin SHALL try once to join the room (a `POST` of `{}` to the homeserver's join call, with the same token), send again with the same transaction id if the join is answered 2xx, and keep nothing stored about it. A 403 that stays SHALL be reported as the account not being in the room and not being able to join it, not as a refused token; a 401 SHALL keep meaning that the token was refused. A room id SHALL begin with `!` and hold no space and no `/`.
 
 #### Scenario: The request
 - **WHEN** an event with id 1042 is for the second destination, of the service Matrix, with the address `https://matrix.example.com` and the room `!lantern:example.com`
@@ -85,6 +85,18 @@ For a Matrix destination, the Webhook notifier SHALL send a `PUT` to the homeser
 #### Scenario: Tried again
 - **WHEN** the homeserver did not answer and the event is tried again
 - **THEN** the second request has the same transaction id as the first
+
+#### Scenario: The account is not in the room
+- **WHEN** the homeserver answers the send with 403, and the join is answered 200
+- **THEN** the plugin sends again with the same transaction id, and the destination's answer says that the account joined the room
+
+#### Scenario: The account cannot join the room
+- **WHEN** the homeserver answers the send with 403, and the join is answered 403, or the second send is answered 403 again
+- **THEN** the destination's answer says that the account is not in the room and could not join it, and does not say that the token was refused
+
+#### Scenario: A refused token
+- **WHEN** the homeserver answers the send with 401
+- **THEN** no join is tried, and the answer says that the token was refused
 
 #### Scenario: A room that is not a room id
 - **WHEN** a Matrix destination's room is `#lantern:example.com`
