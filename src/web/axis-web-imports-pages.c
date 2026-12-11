@@ -928,6 +928,9 @@ disc_card(
 					row = candidate;
 			}
 			htmx_node_set_text_content(HTMX_NODE(name), label);
+			/* The state has its reason and its checks under it: on a phone
+			 * it takes a line of its own (axis.css). */
+			htmx_element_add_class(HTMX_ELEMENT(state), "state-detail");
 			htmx_element_add_class(HTMX_ELEMENT(small), "range-detail");
 			htmx_node_set_text_content(HTMX_NODE(small), detail);
 			ADD(name, small);

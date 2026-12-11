@@ -5867,6 +5867,15 @@ a.folder-mark:hover {
 		justify-self: start;
 	}
 
+	/* A state with sentences under it (a DVD title's reason and checks)
+	 * takes its own line: beside the first cell it would take the row's
+	 * width and leave the first cell one letter wide. */
+	.data-table tr > td.col-state.state-detail {
+		grid-row: auto;
+		grid-column: 1 / -1;
+		justify-self: start;
+	}
+
 	/* A short first cell (an episode's number) with the name beside it. */
 	.data-table tr:has(> td.col-text:first-child + td.col-name) {
 		grid-template-columns: auto minmax(0, 1fr) auto;
