@@ -25,6 +25,8 @@ struct _AxisWebImports
 	AxisImport   *import;	/* owned reference */
 	AxisSettings *settings;	/* (nullable) not owned */
 	AxisWebPreview *preview;	/* (nullable) owned reference: playing a download's files */
+	AxisLibrary  *library;	/* (nullable) owned reference: a missing file's record removed */
+	AxisModuleRegistry *registry;	/* (nullable) not owned: which modules are on, from any thread */
 	guint         pending;	/* (main loop) */
 	gboolean      stopping;	/* (main loop) */
 	/* (main loop) Leftovers: the reviews of a deletion of many that a person
@@ -117,6 +119,15 @@ axis_web_imports_register_byhand(
 /* Downloads -> Leftovers (axis-web-imports-leftovers.c). */
 void
 axis_web_imports_register_leftovers(
+	AxisWebImports *self,
+	AxisWeb        *web
+);
+
+/* A file's page: Delete this file, Delete and search for a replacement, and
+ * for a missing file Search for a replacement and Remove this record now
+ * (axis-web-imports-file.c; file-delete-and-replace). */
+void
+axis_web_imports_register_file(
 	AxisWebImports *self,
 	AxisWeb        *web
 );

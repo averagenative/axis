@@ -337,7 +337,8 @@ recycled_done(
 
 	htmx_node_set_text_content(HTMX_NODE(h1), "Recycled duplicates");
 	ADD(content, h1);
-	ADD(content, axis_web_storage_text(NULL, "The files removed on the Duplicates page. Each was moved into the recycle "
+	ADD(content, axis_web_storage_text(NULL, "The files removed on the Duplicates page, and those deleted from a file's "
+		"own page under Files. Each was moved into the recycle "
 		"folder of its own disk (.axis-recycle at the top of the disk), under the path it had in the library, and is "
 		"deleted from there after the time set in \"Keep files replaced by an upgrade for\" (Settings, Imports). Until "
 		"then an administrator can put one back: it goes back to where it was and is linked again to what it was a "

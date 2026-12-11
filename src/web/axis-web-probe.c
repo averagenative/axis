@@ -29,6 +29,17 @@
 /* Page work waiting for a thread beyond this is answered 503. */
 #define MAX_PENDING 16
 
+/* Other modules' cards on the file page, at most. */
+#define MAX_FILE_CARDS 4
+
+typedef struct
+{
+	AxisWebFileCardCollect collect;
+	AxisWebFileCardRender  render;
+	GDestroyNotify         free_figures;
+	gpointer               data;
+} FileCard;
+
 struct _AxisWebProbe
 {
 	AxisProbe     *probe;	/* owned reference */
@@ -37,11 +48,9 @@ struct _AxisWebProbe
 	AxisWebPreview *preview;	/* owned reference, nullable: the "Play" card and its routes */
 	guint          pending;	/* dispatched, not yet answered */
 	gboolean       stopping;
-	/* Another module's card (nullable). */
-	AxisWebFileCardCollect card_collect;
-	AxisWebFileCardRender  card_render;
-	GDestroyNotify         card_free;
-	gpointer               card_data;
+	/* Other modules' cards, in the order they were added. */
+	FileCard       cards[MAX_FILE_CARDS];
+	guint          n_cards;
 };
 
 /* ── Work off the main loop ─────────────────────────────────────── */
@@ -652,7 +661,13 @@ probe_card(
 		ADD(card, axis_web_storage_text("help", text));
 	}
 
-	if (axis_web_request_is_admin(request) && volume_usable) {
+	if (axis_web_request_is_admin(request) && g_strcmp0(view->state, "missing") == 0) {
+		/* Reading it again cannot help: the scans no longer find it.  What
+		 * can (a search for a replacement, dropping the record) is the
+		 * imports' card below. */
+		ADD(card, axis_web_storage_text("help", "Complete scans no longer find this file on its disk, so there is "
+			"nothing to read again."));
+	} else if (axis_web_request_is_admin(request) && volume_usable) {
 		form = axis_web_auth_post_form(request, action);
 		htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
 		axis_web_auth_add(form, axis_web_auth_button("Read this file again", NULL));
@@ -802,10 +817,11 @@ typedef struct
 	AxisRootInfo  *root;
 	gint64         job_id;
 	gboolean       offline;
+	gboolean       missing;	/* Read this file again, for a file the scans no longer find */
 	GArray        *estimates;	/* AxisFileEstimate, or NULL for no card */
 	gboolean       estimate_failed;
-	gpointer       card;	/* another module's card's figures */
-	GDestroyNotify card_free;
+	gpointer       figures[MAX_FILE_CARDS];	/* the other modules' cards' */
+	GDestroyNotify figures_free[MAX_FILE_CARDS];
 	GError        *error;
 } FileWork;
 
@@ -813,9 +829,12 @@ static void
 file_work_free(gpointer data)
 {
 	FileWork *work = data;
+	guint i;
 
-	if (work->card != NULL && work->card_free != NULL)
-		work->card_free(work->card);
+	for (i = 0; i < MAX_FILE_CARDS; i++) {
+		if (work->figures[i] != NULL && work->figures_free[i] != NULL)
+			work->figures_free[i](work->figures[i]);
+	}
 	axis_file_view_free(work->view);
 	axis_root_info_free(work->root);
 	g_clear_pointer(&work->estimates, g_array_unref);
@@ -920,12 +939,20 @@ file_page(
 			"the page to try again."));
 		ADD(content, card);
 	}
-	/* Another module's card (the conversions'). */
-	if (self->card_render != NULL && work->card != NULL) {
-		HtmxNode *card = self->card_render(request, work->id, work->card, self->card_data);
+	/* The other modules' cards (the conversions', the imports' Delete this
+	 * file). */
+	{
+		guint i;
 
-		if (card != NULL)
-			ADD(content, card);
+		for (i = 0; i < self->n_cards; i++) {
+			HtmxNode *card;
+
+			if (self->cards[i].render == NULL || work->figures[i] == NULL)
+				continue;
+			card = self->cards[i].render(request, work->id, work->figures[i], self->cards[i].data);
+			if (card != NULL)
+				ADD(content, card);
+		}
 	}
 
 	axis_web_notice_end(&placed);
@@ -951,9 +978,15 @@ file_view_run(
 			work->estimate_failed = TRUE;
 		}
 	}
-	if (self->card_collect != NULL) {
-		work->card = self->card_collect(work->id, work->view->kind, self->card_data);
-		work->card_free = self->card_free;
+	{
+		guint i;
+
+		for (i = 0; i < self->n_cards; i++) {
+			if (self->cards[i].collect == NULL)
+				continue;
+			work->figures[i] = self->cards[i].collect(work->id, work->view->kind, self->cards[i].data);
+			work->figures_free[i] = self->cards[i].free_figures;
+		}
 	}
 }
 
@@ -1002,6 +1035,10 @@ file_request_run(
 	/* Nothing is asked of a volume that is not there. */
 	if (!axis_probe_get_file_view(self->probe, work->id, &work->view, &work->error))
 		return;
+	if (g_strcmp0(work->view->state, "missing") == 0) {
+		work->missing = TRUE;
+		return;
+	}
 	volume = axis_storage_get_volume(self->storage, work->view->volume_id);
 	if (volume == NULL || !axis_volume_state_is_usable(volume->state)) {
 		work->offline = TRUE;
@@ -1021,6 +1058,10 @@ file_request_done(
 
 	if (g_error_matches(work->error, AXIS_PROBE_ERROR, AXIS_PROBE_ERROR_NOT_FOUND))
 		return not_found(request);
+	if (work->missing)
+		return axis_web_error_respond(request, 409, "The file is missing",
+			"Complete scans no longer find this file on its disk, so there is nothing to read again. Nothing was "
+			"asked for.");
 	if (work->offline)
 		return axis_web_error_respond(request, 409, "The disk is offline",
 			"Axis cannot scan or read files on a disk that is offline. Its files are shown as last known; "
@@ -1379,7 +1420,7 @@ axis_web_probe_set_preview(
 }
 
 void
-axis_web_probe_set_file_card(
+axis_web_probe_add_file_card(
 	AxisWebProbe           *self,
 	AxisWebFileCardCollect  collect,
 	AxisWebFileCardRender   render,
@@ -1387,11 +1428,13 @@ axis_web_probe_set_file_card(
 	gpointer                user_data
 ){
 	g_return_if_fail(self != NULL);
+	g_return_if_fail(self->n_cards < MAX_FILE_CARDS);
 
-	self->card_collect = collect;
-	self->card_render = render;
-	self->card_free = free_figures;
-	self->card_data = user_data;
+	self->cards[self->n_cards].collect = collect;
+	self->cards[self->n_cards].render = render;
+	self->cards[self->n_cards].free_figures = free_figures;
+	self->cards[self->n_cards].data = user_data;
+	self->n_cards++;
 }
 
 /* ── The module ─────────────────────────────────────────────────── */

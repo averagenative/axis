@@ -708,6 +708,79 @@ file_link(
 	return TRUE;
 }
 
+/* ── A file's page (file-delete-and-replace) ────────────────────── */
+
+/* The movie the library file @file_id is a file of, and whether a person's
+ * Search now can be asked for it now, by the rules the search itself checks
+ * (axis_movies_request_search()): it is out by its availability, and no grab
+ * of it is under way. */
+static gboolean
+file_title(
+	gpointer              data,
+	AxisDbConn           *conn,
+	gint64                file_id,
+	AxisImportFileTitle  *title,
+	GError              **error
+){
+	AxisMovies *self = data;
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(AxisMovieFacts) facts = NULL;
+	g_autofree gchar *file = axis_movies_int_text(file_id);
+	g_autofree gchar *from = NULL;
+	AxisMovieRules rules;
+	const gchar *params[1];
+
+	params[0] = file;
+	if (!axis_db_conn_exec(conn, "SELECT m.id, m.title_id, t.title, t.year FROM movie_file mf"
+	        " JOIN movie m ON m.id = mf.movie_id JOIN meta_title t ON t.id = m.title_id WHERE mf.file_id = $1::bigint",
+	        1, params, &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) == 0)
+		return TRUE;
+	title->owner_id = row_int(row, 0, 0, 0);
+	title->item_id = 0;
+	title->title_id = row_int(row, 0, 1, 0);
+	title->title_label = axis_movies_title_label(axis_db_result_get_text(row, 0, 2), (gint)row_int(row, 0, 3, 0));
+	title->label = g_strdup(title->title_label);
+	title->href = g_strdup_printf("/films/%" G_GINT64_FORMAT, title->owner_id);
+	if (!axis_movies_store_facts_one(conn, title->owner_id, &facts, error))
+		return FALSE;
+	axis_movies_get_rules(self, &rules);
+	if (facts == NULL)
+		title->search_why = g_strdup("Axis cannot read this movie now.");
+	else if (!axis_movie_available(facts, &rules, &from))
+		title->search_why = from != NULL ? g_strdup_printf("Axis does not search for %s before %s, when it counts as "
+			"available by its settings.", title->label, from) : g_strdup_printf("Axis does not search for %s yet: no "
+			"release date is known for it.", title->label);
+	else if (axis_movie_in_flight(facts))
+		title->search_why = g_strdup_printf("A download of %s is on the way, so no search is asked for it now.",
+			title->label);
+	return TRUE;
+}
+
+/* A person's Search now for the movie, as its page asks it (ACT_SEARCH in
+ * axis-movies-web.c). */
+static gboolean
+search_now(
+	gpointer       data,
+	gint64         owner_id,
+	const GArray  *items,
+	const gchar   *user,
+	gchar        **said,
+	GError       **error
+){
+	AxisMoviesAsked asked = AXIS_MOVIES_ASKED_IN_HAND;
+
+	*said = NULL;
+	if (!axis_movies_ask_search(data, owner_id, FALSE, user, &asked, error))
+		return FALSE;
+	*said = g_strdup(asked == AXIS_MOVIES_ASKED_QUEUED ? "A search for the movie is queued: its page shows what it "
+		"found once it has run." : asked == AXIS_MOVIES_ASKED_RECENT ? "No new search was queued: the movie was "
+		"searched for a moment ago. You can ask again on its page in a minute." : "No new search was queued: a search "
+		"of the movie was queued or running already.");
+	return TRUE;
+}
+
 static const AxisImportOwnerInfo owner_info = {
 	AXIS_MOVIES_MODULE_ID,
 	"movie",
@@ -727,7 +800,9 @@ static const AxisImportOwnerInfo owner_info = {
 	dup_list,
 	dup_guard,
 	download_deleted,
-	file_link
+	file_link,
+	file_title,
+	search_now
 };
 
 void

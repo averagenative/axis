@@ -35,6 +35,18 @@
  *   GET  /imports/naming/preview    the preview alone, for what is typed
  *                                   (htmx; admin)
  *   POST /imports/naming            save them (admin)
+ *   GET  /library/file/:id/delete   what deleting a library file would do
+ *                                   (?search=yes: and then search for a
+ *                                   replacement; admin; writes nothing;
+ *                                   file-delete-and-replace)
+ *   POST /library/file/:id/delete   delete it into the recycle folder
+ *                                   (confirm=yes, digest=, search=yes;
+ *                                   admin)
+ *   POST /library/file/:id/search   a missing file's title searched for
+ *                                   now (admin)
+ *   GET  /library/file/:id/forget   what removing a missing file's record
+ *                                   does (admin; writes nothing)
+ *   POST /library/file/:id/forget   remove it now (admin)
  *
  * Every action is an administrator's POST with the CSRF token, recorded
  * with the user by the import layer.
@@ -45,6 +57,7 @@
 
 #include "core/axis-module.h"
 #include "import/axis-import.h"
+#include "library/axis-library.h"
 #include "web/axis-web.h"
 #include "web/axis-web-preview.h"
 
@@ -66,6 +79,40 @@ axis_web_imports_set_preview(
 	AxisWebImports *self,
 	AxisWebPreview *preview
 );
+
+/* Lets a missing file's page remove its record now, through @library
+ * (referenced; %NULL: Remove this record now is not offered).  Call before
+ * the module starts. */
+void
+axis_web_imports_set_library(
+	AxisWebImports *self,
+	AxisLibrary    *library
+);
+
+/*
+ * The card "Delete or replace this file" on a library file's page
+ * (web/axis-web-probe.h, axis_web_probe_add_file_card(); @user_data the
+ * module): what the file is a file of and the actions an administrator may
+ * take.  The collect reads on the page's thread; the render draws nothing
+ * for someone who is not an administrator, nor while this module is off.
+ */
+gpointer
+axis_web_imports_file_collect(
+	gint64       file_id,
+	const gchar *kind,
+	gpointer     user_data
+);
+
+HtmxNode *
+axis_web_imports_file_render(
+	HtmxRequest *request,
+	gint64       file_id,
+	gpointer     figures,
+	gpointer     user_data
+);
+
+void
+axis_web_imports_file_free(gpointer figures);
 
 /* Waits for the page work in flight (main loop). */
 void

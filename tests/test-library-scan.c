@@ -33,6 +33,7 @@
 #include "jobs/axis-job-registry.h"
 #include "library/axis-library.h"
 #include "library/axis-library-name.h"
+#include "library/axis-library-private.h"
 
 typedef struct
 {
@@ -215,6 +216,39 @@ test_new_files(Fixture *fx, gconstpointer data)
 		" AND last_seen_generation = 1 AND NOT pinned AND nlink = 1"), ==, 5);
 	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM library_scan WHERE root_id = %"
 		G_GINT64_FORMAT " AND status = 'complete' AND files = 5", fx->root), ==, 1);
+}
+
+/* Spec (file-delete-and-replace; the record of a missing file): the statement
+ * that drops every missing file of a root is never asked sooner than the
+ * scan's retention: "every file" (file 0) with fewer days is refused, and
+ * nothing is removed. */
+static void
+test_remove_missing_fails_closed(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisScanResult) result = NULL;
+	g_autofree gchar *sql = NULL;
+	AxisDbConn *conn;
+	guint64 removed = 99;
+
+	SKIP_WITHOUT_DB(fx);
+	basic_tree(fx);
+	result = scan(fx);
+	sql = g_strdup_printf("UPDATE library_file SET state = 'missing', suspected_at = now() - interval '91 days',"
+		" suspected_scan_id = (SELECT max(id) FROM library_scan), missing_at = now() - interval '90 days'"
+		" WHERE root_id = %" G_GINT64_FORMAT, fx->root);
+	axis_test_db_exec(fx->t->db, sql);
+	conn = axis_db_pool_acquire(fx->t->pool, &error);
+	g_assert_no_error(error);
+	g_assert_false(axis_library_index_remove_missing(conn, fx->root, 1000, 0, 0, &removed, &error));
+	g_assert_nonnull(error);
+	g_assert_cmpuint(removed, ==, 0);
+	g_clear_error(&error);
+	g_assert_false(axis_library_index_remove_missing(conn, fx->root, 1000, AXIS_LIBRARY_RETENTION_DAYS - 1, 0, &removed,
+		&error));
+	g_clear_error(&error);
+	axis_db_pool_release(fx->t->pool, conn);
+	g_assert_cmpint(n(fx, "state = 'missing'"), ==, 5);
 }
 
 /* Spec (database, A session lock never stays with a pooled connection;
@@ -1816,6 +1850,7 @@ main(int argc, char **argv)
 	ADD_TEST("/library/scan/index/new", test_new_files);
 	ADD_TEST("/library/scan/index/unchanged", test_unchanged);
 	ADD_TEST("/library/scan/unlock-fails", test_unlock_fails);
+	ADD_TEST("/library/scan/remove-missing-fails-closed", test_remove_missing_fails_closed);
 	ADD_TEST("/library/scan/index/modified", test_modified);
 	ADD_TEST("/library/scan/index/racy", test_racy);
 	ADD_TEST("/library/scan/containment/symlink-out", test_symlink_out);

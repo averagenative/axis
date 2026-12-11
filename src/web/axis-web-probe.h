@@ -105,11 +105,12 @@ typedef HtmxNode *(*AxisWebFileCardRender)(
 	gpointer     user_data
 );
 
-/* One more card on the file page (the conversions' "Convert this file"),
- * after the others; main thread, before serving.  @user_data must outlive
- * the page work (axis_web_probe_stop()). */
+/* One more card on the file page (the conversions' "Convert this file", the
+ * imports' "Delete this file"), after the others and after any added
+ * before it; at most four; main thread, before serving.  @user_data must
+ * outlive the page work (axis_web_probe_stop()). */
 void
-axis_web_probe_set_file_card(
+axis_web_probe_add_file_card(
 	AxisWebProbe           *self,
 	AxisWebFileCardCollect  collect,
 	AxisWebFileCardRender   render,

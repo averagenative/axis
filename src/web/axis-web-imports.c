@@ -462,12 +462,16 @@ register_routes(
 ){
 	AxisWebImports *self = user_data;
 
+	/* Which modules are on, read from any thread (a file's title is searched
+	 * for only while its module is on). */
+	self->registry = axis_web_get_registry(web);
 	axis_web_add_attention_source(web, "the imports", attention_source, self);
 	axis_web_add_attention_source(web, "the imports that wait", waiting_source, self);
 	axis_web_add_attention_source(web, "the duplicates", duplicates_source, self);
 	axis_web_imports_register_pages(self, web);
 	axis_web_imports_register_leftovers(self, web);
 	axis_web_imports_register_duplicates(self, web);
+	axis_web_imports_register_file(self, web);
 	if (self->preview != NULL) {
 		axis_web_imports_register_play(self, web);
 		axis_web_preview_register_imports(self->preview, web);
@@ -531,6 +535,20 @@ axis_web_imports_set_preview(
 }
 
 void
+axis_web_imports_set_library(
+	AxisWebImports *self,
+	AxisLibrary    *library
+){
+	g_return_if_fail(self != NULL);
+
+	if (library != NULL)
+		axis_library_ref(library);
+	if (self->library != NULL)
+		axis_library_unref(self->library);
+	self->library = library;
+}
+
+void
 axis_web_imports_stop(AxisWebImports *self)
 {
 	g_return_if_fail(self != NULL);
@@ -552,6 +570,8 @@ axis_web_imports_free(AxisWebImports *self)
 	g_clear_pointer(&self->leftover_reviews, g_ptr_array_unref);
 	g_clear_pointer(&self->leftover_runs, g_hash_table_unref);
 	g_clear_object(&self->cancellable);
+	if (self->library != NULL)
+		axis_library_unref(self->library);
 	axis_import_unref(self->import);
 	g_free(self);
 }

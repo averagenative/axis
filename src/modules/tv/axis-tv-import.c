@@ -2011,6 +2011,149 @@ file_link(
 	return TRUE;
 }
 
+/* ── A file's page (file-delete-and-replace) ────────────────────── */
+
+/* The series and the episodes the library file @file_id holds, and whether a
+ * person's Search now can be asked for them now: the series still has one
+ * of them, and no grab of any of them is under way.  @item_id: an episode
+ * it is linked to, for dup_guard(); -1 when it is linked to none. */
+static gboolean
+file_title(
+	gpointer              data,
+	AxisDbConn           *conn,
+	gint64                file_id,
+	AxisImportFileTitle  *title,
+	GError              **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(AxisDbResult) grabs = NULL;
+	g_autoptr(GString) codes = g_string_new(NULL);
+	g_autoptr(GString) array = g_string_new("{");
+	g_autoptr(GArray) numbers = g_array_new(FALSE, FALSE, sizeof(gint));
+	g_autofree gchar *file = axis_tv_int_text(file_id);
+	g_autofree gchar *run = NULL;
+	const gchar *params[1];
+	gint64 season = -1;
+	gboolean one_season = TRUE;
+	guint i;
+
+	params[0] = file;
+	if (!axis_db_conn_exec(conn, "SELECT s.id, s.title_id, t.title, t.year, e.id, e.season_number, e.number,"
+	        " e.gone_at IS NOT NULL FROM series_file sf JOIN series s ON s.id = sf.series_id"
+	        " JOIN meta_title t ON t.id = s.title_id LEFT JOIN series_file_episode x ON x.file_id = sf.file_id"
+	        " LEFT JOIN series_episode e ON e.id = x.episode_id AND e.series_id = s.id"
+	        " WHERE sf.file_id = $1::bigint ORDER BY e.season_number, e.number, e.id LIMIT 64", 1, params, &rows, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(rows) == 0)
+		return TRUE;
+	title->owner_id = row_int(rows, 0, 0, 0);
+	title->item_id = -1;
+	title->title_id = row_int(rows, 0, 1, 0);
+	title->title_label = axis_tv_series_label(axis_db_result_get_text(rows, 0, 2), (gint)row_int(rows, 0, 3, 0));
+	title->href = g_strdup_printf("/series/%" G_GINT64_FORMAT, title->owner_id);
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		gint64 episode = row_int(rows, i, 4, 0);
+		gint64 number = row_int(rows, i, 6, 0);
+		gint shown = (gint)number;
+		gboolean gone = FALSE;
+		g_autofree gchar *code = NULL;
+
+		if (episode <= 0)
+			continue;
+		if (title->item_id < 0)
+			title->item_id = episode;
+		axis_db_result_get_boolean(rows, i, 7, &gone);
+		if (gone)
+			continue;
+		g_array_append_val(title->items, episode);
+		g_string_append_printf(array, "%s%" G_GINT64_FORMAT, title->items->len > 1 ? "," : "", episode);
+		code = axis_tv_episode_label((gint)row_int(rows, i, 5, 0), shown);
+		g_string_append_printf(codes, "%s%s", codes->len > 0 ? ", " : "", code);
+		if (season < 0)
+			season = row_int(rows, i, 5, 0);
+		else if (season != row_int(rows, i, 5, 0))
+			one_season = FALSE;
+		g_array_append_val(numbers, shown);
+	}
+	g_string_append_c(array, '}');
+	if (title->items->len == 0) {
+		title->label = g_strdup(title->title_label);
+		title->search_why = g_strdup("The episodes it held are no longer in the series' data, so there is nothing to "
+			"search for.");
+		return TRUE;
+	}
+	run = one_season ? axis_tv_episode_label_of((gint)season, (const gint *)numbers->data, numbers->len) : NULL;
+	title->label = g_strdup_printf("%s %s", title->title_label, run != NULL && run[0] != '\0' ? run : codes->str);
+	params[0] = array->str;
+	if (!axis_db_conn_exec(conn, "SELECT " EPISODE_CODE("e") " FROM series_grab_episode ge"
+	        " JOIN series_grab g ON g.id = ge.grab_id JOIN series_episode e ON e.id = ge.episode_id"
+	        " WHERE g.closed_at IS NULL AND ge.episode_id = ANY ($1::bigint[]) ORDER BY e.season_number, e.number LIMIT 1",
+	        1, params, &grabs, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(grabs) > 0)
+		title->search_why = g_strdup_printf("A download for %s is on the way, so no search is asked for it now.",
+			axis_db_result_get_text(grabs, 0, 0));
+	return TRUE;
+}
+
+/* A person's Search now for each episode the file held, as the series' page
+ * asks it for one episode (ACT_SEARCH in axis-tv-web.c, scope episode). */
+static gboolean
+search_now(
+	gpointer       data,
+	gint64         owner_id,
+	const GArray  *items,
+	const gchar   *user,
+	gchar        **said,
+	GError       **error
+){
+	g_autoptr(GError) first = NULL;
+	guint queued = 0;
+	guint recent = 0;
+	guint failed = 0;
+	guint i;
+
+	*said = NULL;
+	for (i = 0; items != NULL && i < items->len; i++) {
+		g_autoptr(GError) local = NULL;
+		AxisTvAsked asked = AXIS_TV_ASKED_NOTHING;
+		guint n = 0;
+
+		if (!axis_tv_ask_search(data, owner_id, AXIS_TV_SCOPE_EPISODE, g_array_index(items, gint64, i), FALSE, user,
+		        &asked, &n, &local)) {
+			failed++;
+			if (first == NULL)
+				first = g_steal_pointer(&local);
+			continue;
+		}
+		if (asked == AXIS_TV_ASKED_QUEUED)
+			queued++;
+		else if (asked == AXIS_TV_ASKED_RECENT)
+			recent++;
+	}
+	if (failed > 0) {
+		/* An error, so that the caller shows it as a problem: how many went. */
+		g_set_error(error, AXIS_TV_ERROR, AXIS_TV_ERROR_FAILED, "%u of the %u episodes it held were queued for a "
+			"search and %u could not be: %s", queued, items->len, failed, first->message);
+		return FALSE;
+	}
+	if (items == NULL || items->len == 0)
+		*said = g_strdup("No search was asked: it held no episode the series still has.");
+	else if (queued == items->len)
+		*said = g_strdup(items->len == 1 ? "A search for the episode is queued: the series' page shows what it found "
+			"once it has run." : "A search is queued for each episode it held: the series' page shows what each "
+			"found once it has run.");
+	else if (queued > 0)
+		*said = g_strdup_printf("A search is queued for %u of the %u episodes it held; for the others a search was "
+			"queued or running already, or ran a moment ago.", queued, items->len);
+	else if (recent > 0)
+		*said = g_strdup("No new search was queued: it was searched for a moment ago. You can ask again on the series' "
+			"page in a minute.");
+	else
+		*said = g_strdup("No new search was queued: a search of it was queued or running already.");
+	return TRUE;
+}
+
 static const AxisImportOwnerInfo owner_info = {
 	AXIS_TV_MODULE_ID,
 	"series",
@@ -2030,7 +2173,9 @@ static const AxisImportOwnerInfo owner_info = {
 	dup_list,
 	dup_guard,
 	download_deleted,
-	file_link
+	file_link,
+	file_title,
+	search_now
 };
 
 void
