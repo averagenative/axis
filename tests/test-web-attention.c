@@ -4004,6 +4004,10 @@ test_told_ended_after_quiet(Fixture *fx, gconstpointer data)
 	g_autofree gchar *text = NULL;
 
 	attic_told(fx);
+	/* The disk's name is kept, for the end (ended-notice-says-why). */
+	text = text_of(fx, "SELECT name FROM attention_told WHERE kind = 'volume.offline'");
+	g_assert_cmpstr(text, ==, "Attic");
+	g_clear_pointer(&text, g_free);
 	plug_attic(fx);
 	read_and_tell(fx);
 	assert_told_row(fx, "volume.offline", "gone");
@@ -4021,8 +4025,12 @@ test_told_ended_after_quiet(Fixture *fx, gconstpointer data)
 	assert_field(fx, "attention.ended", "volume.offline", "old_state", "not-working");
 	text = field_of(fx, "attention.ended", "volume.offline", "text");
 	g_assert_true(g_str_has_prefix(text, "The disk Attic has been offline for 11 minutes. "));
-	/* And why it ended: the disk, as it is now (ended-notice-says-why). */
-	assert_field(fx, "attention.ended", "volume.offline", "reason", "The disk Attic is online again.");
+	/* And why it ended: the disk, as it is now, and how long it was away,
+	 * at least (ended-notice-says-why): 11 minutes on the readings' clock,
+	 * less a reading. */
+	assert_field(fx, "attention.ended", "volume.offline", "reason",
+		"The disk Attic is online again, after 10 minutes offline.");
+	assert_field(fx, "attention.ended", "volume.offline", "reason_stands_alone", "true");
 	assert_told_row(fx, "volume.offline", "none");
 
 	/* Once. */
@@ -4156,10 +4164,11 @@ test_told_not_known(Fixture *fx, gconstpointer data)
 	assert_events(fx, "download.stuck", "attention.raised attention.ended");
 	{
 		g_autofree gchar *name = text_of(fx, "SELECT name FROM download_client");
-		g_autofree gchar *want = g_strdup_printf("No finished download at the download client %s has been unable to be"
-			" imported for 10 minutes or more.", name);
+		g_autofree gchar *want = g_strdup_printf("Axis counts no finished download at the download client %s as stuck"
+			" now.", name);
 
 		assert_field(fx, "attention.ended", "download.stuck", "reason", want);
+		assert_field(fx, "attention.ended", "download.stuck", "reason_stands_alone", "true");
 	}
 }
 
@@ -4601,8 +4610,109 @@ test_told_reason_back_and_deleted(Fixture *fx, gconstpointer data)
 	assert_events(fx, "indexer.failing", "attention.raised attention.raised attention.ended attention.ended");
 	gull_reason = reason_of(fx, "indexer.failing", gull);
 	tern_reason = reason_of(fx, "indexer.failing", tern);
-	g_assert_cmpstr(gull_reason, ==, "The indexer was deleted.");
-	g_assert_cmpstr(tern_reason, ==, "The indexer Tern answers again.");
+	/* Gull by the name its notice was told with; Tern's after the five
+	 * minutes it was not working, less a reading. */
+	g_assert_cmpstr(gull_reason, ==, "The indexer Gull was deleted.");
+	g_assert_cmpstr(tern_reason, ==, "The indexer Tern works again, after 4 minutes not working.");
+}
+
+/* Whether the reason of the ended notice of @notice about @subject stands
+ * alone. */
+static gchar *
+alone_of(
+	Fixture     *fx,
+	const gchar *notice,
+	const gchar *subject
+){
+	return text_of(fx, "SELECT fields->>'reason_stands_alone' FROM plugin_event WHERE event = 'attention.ended' AND"
+		" fields->>'notice' = '%s' AND fields->>'subject' = '%s'", notice, subject);
+}
+
+/* A notice told by the board's earlier run (@since: seconds before now
+ * that its problem began, or NULL), found gone six minutes ago. */
+static void
+told_gone(
+	Fixture     *fx,
+	const gchar *kind,
+	const gchar *subject,
+	const gchar *name,
+	const gchar *since
+){
+	sql(fx, "INSERT INTO attention_told (kind, subject, severity, count, text, name, link, since, told_at, gone_since)"
+		" VALUES ('%s', '%s', 3, 1, 'It was so.', %s, '/attention', %s, now(), now() - interval '6 minutes')", kind,
+		subject, name, since);
+}
+
+/* The rows written behind the board's back are told at its next reading:
+ * telling is turned on again, which makes it tell. */
+static void
+tell_again(Fixture *fx)
+{
+	axis_web_attention_set_telling(fx->web, FALSE);
+	axis_web_attention_set_telling(fx->web, TRUE);
+	read_and_tell(fx);
+}
+
+/* Spec (attention): An ended notice's reason names what it was about.  How
+ * long the problem lasted comes from when the notice says it began and the
+ * reading that found it gone, less a reading, and is left out when the
+ * notice says nothing of when it began; a thing that is gone is named by the
+ * name its notice was told with, and a reason that cannot name it does not
+ * stand alone, nor does the fallback. */
+static void
+test_told_reason_named(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *subject = g_strdup_printf("%" G_GINT64_FORMAT, fx->volume_id);
+	g_autofree gchar *since = NULL;
+	g_autofree gchar *got = NULL;
+
+	g_autoptr(GError) error = NULL;
+
+	listen_and_tell(fx);
+	start(fx);
+	/* Checked by this daemon: its notices are known. */
+	g_assert_true(axis_storage_check_all(fx->t->storage, NULL, &error));
+	g_assert_no_error(error);
+	read_board(fx);
+	/* Away for 31 minutes, gone six minutes ago: 25 minutes, less a reading. */
+	since = text_of(fx, "SELECT floor(extract(epoch FROM now() - interval '31 minutes'))::bigint");
+	told_gone(fx, "volume.offline", subject, "'Attic'", since);
+	told_gone(fx, "volume.offline", "999998", "'Cellar'", "NULL");
+	told_gone(fx, "volume.offline", "999999", "NULL", "NULL");
+	told_gone(fx, "podcast.stalled", "", "'Example'", "NULL");
+	tell_again(fx);
+	got = reason_of(fx, "volume.offline", fx->volume_id);
+	g_assert_cmpstr(got, ==, "The disk Attic is online again, after 24 minutes offline.");
+	g_clear_pointer(&got, g_free);
+	got = alone_of(fx, "volume.offline", subject);
+	g_assert_cmpstr(got, ==, "true");
+	g_clear_pointer(&got, g_free);
+	got = reason_of(fx, "volume.offline", 999998);
+	g_assert_cmpstr(got, ==, "The disk Cellar was removed from Axis.");
+	g_clear_pointer(&got, g_free);
+	got = alone_of(fx, "volume.offline", "999998");
+	g_assert_cmpstr(got, ==, "true");
+	g_clear_pointer(&got, g_free);
+	got = reason_of(fx, "volume.offline", 999999);
+	g_assert_cmpstr(got, ==, "The disk was removed from Axis.");
+	g_clear_pointer(&got, g_free);
+	got = alone_of(fx, "volume.offline", "999999");
+	g_assert_cmpstr(got, ==, "false");
+	g_clear_pointer(&got, g_free);
+	got = alone_of(fx, "podcast.stalled", "");
+	g_assert_cmpstr(got, ==, "false");
+	g_clear_pointer(&got, g_free);
+	got = text_of(fx, "SELECT fields->>'reason' FROM plugin_event WHERE event = 'attention.ended' AND"
+		" fields->>'notice' = 'podcast.stalled'");
+	g_assert_cmpstr(got, ==, AXIS_ATTENTION_REASON_FALLBACK);
+	g_clear_pointer(&got, g_free);
+
+	/* The same disk, with no word of when its problem began. */
+	told_gone(fx, "volume.offline", subject, "'Attic'", "NULL");
+	tell_again(fx);
+	got = text_of(fx, "SELECT fields->>'reason' FROM plugin_event WHERE event = 'attention.ended' AND"
+		" fields->>'subject' = '%s' ORDER BY id DESC LIMIT 1", subject);
+	g_assert_cmpstr(got, ==, "The disk Attic is online again.");
 }
 
 /* Spec (attention): An ended notice says why / Switched off.  The series'
@@ -4635,7 +4745,9 @@ test_told_reason_module_off(Fixture *fx, gconstpointer data)
 	clock_at(fx, 12);
 	read_and_tell(fx);
 	assert_events(fx, "tv.attention", "attention.raised attention.ended");
-	assert_field(fx, "attention.ended", "tv.attention", "reason", AXIS_ATTENTION_REASON_OFF);
+	assert_field(fx, "attention.ended", "tv.attention", "reason",
+		"Axis no longer counts the series that need attention" AXIS_ATTENTION_REASON_OFF);
+	assert_field(fx, "attention.ended", "tv.attention", "reason_stands_alone", "true");
 }
 
 /* Every probe of the catalogue of kinds is a statement the database runs,
@@ -4880,6 +4992,7 @@ main(int argc, char **argv)
 	ADD("/web-attention/told/cost", test_told_cost);
 	ADD("/web-attention/told/reason-back-and-deleted", test_told_reason_back_and_deleted);
 	ADD("/web-attention/told/reason-module-off", test_told_reason_module_off);
+	ADD("/web-attention/told/reason-named", test_told_reason_named);
 	ADD("/web-attention/told/reason-probes", test_told_reason_probes);
 
 	return g_test_run();

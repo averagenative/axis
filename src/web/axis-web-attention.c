@@ -34,6 +34,7 @@
 
 #include <json-glib/json-glib.h>
 
+#include "core/axis-outbound.h"
 #include "web/axis-web-attention-reason.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-hub.h"
@@ -699,6 +700,16 @@ tell_new(
 				json_builder_add_null_value(items);
 			json_builder_set_member_name(items, "text");
 			json_builder_add_string_value(items, sentence);
+			/* The thing it names, which its reason names when it ends, even
+			 * when the thing is gone by then (ended-notice-says-why). */
+			json_builder_set_member_name(items, "name");
+			if (item->name != NULL && item->name[0] != '\0') {
+				g_autofree gchar *name = g_utf8_make_valid(item->name, -1);
+
+				json_builder_add_string_value(items, name);
+			} else {
+				json_builder_add_null_value(items);
+			}
 			json_builder_set_member_name(items, "link");
 			json_builder_add_string_value(items, item->href);
 			json_builder_end_object(items);
@@ -786,10 +797,28 @@ probe_end(
 	AxisAttentionEnd         *end,
 	AxisDbResult            **result
 ){
-	g_autofree gchar *key = axis_attention_probe_key(info, end->subject, end->count, end->text);
+	g_autofree gchar *key = axis_attention_probe_key(info, end->subject, end->count, end->told_name, end->text);
 	g_autoptr(GError) error = NULL;
 	const gchar *params[2];
 
+	/* The outbound interface is read from memory, as its source reads it:
+	 * "unbound" when no binding is set, "up", and "down" (not up); nothing
+	 * before the first read of a binding. */
+	if (strcmp(info->kind, "outbound.down") == 0) {
+		AxisOutboundTarget target;
+		AxisOutboundScope scope;
+		AxisOutboundState state;
+
+		axis_outbound_get_config(&target, &scope);
+		if (target.kind == AXIS_OUTBOUND_OFF) {
+			end->probed = TRUE;
+			end->state = "unbound";
+		} else if (axis_outbound_get_last(&state, NULL)) {
+			end->probed = TRUE;
+			end->state = state.condition == AXIS_OUTBOUND_STATE_UP ? "up" : "down";
+		}
+		return;
+	}
 	if (key == NULL)
 		return;
 	params[0] = key;
@@ -829,8 +858,12 @@ tell_reasons(
 	guint i;
 
 	json_builder_begin_array(reasons);
+	/* How long the problem lasted: from when the notice says it began to the
+	 * whole reading that first found it gone, which is within a reading of
+	 * its end (see below). */
 	if (tell->whole && !axis_db_pool_exec(pool, "SELECT t.kind, t.subject, t.count, t.text,"
-	        " floor(extract(epoch FROM t.told_at))::bigint FROM attention_told t WHERE t.gone_since IS NOT NULL"
+	        " floor(extract(epoch FROM t.told_at))::bigint, t.name,"
+	        " floor(extract(epoch FROM t.gone_since))::bigint - t.since FROM attention_told t WHERE t.gone_since IS NOT NULL"
 	        " AND t.gone_since <= to_timestamp($3::double precision / 1000000) - $5::bigint * interval '1 millisecond'"
 	        " AND (t.told_at >= to_timestamp($4::double precision / 1000000)"
 	        "  OR to_timestamp($3::double precision / 1000000) >="
@@ -844,17 +877,26 @@ tell_reasons(
 		const AxisAttentionKind *info;
 		g_autofree gchar *reason = NULL;
 		AxisAttentionEnd end;
+		gboolean alone = FALSE;
 		gint64 count = 0;
+		gint64 lasted = 0;
 		guint form;
 
 		memset(&end, 0, sizeof(end));
 		end.kind = axis_db_result_get_text(rows, i, 0);
 		end.subject = axis_db_result_get_text(rows, i, 1);
 		end.text = axis_db_result_get_text(rows, i, 3);
+		end.told_name = axis_db_result_get_text(rows, i, 5);
 		if (end.kind == NULL || end.subject == NULL)
 			continue;
 		axis_db_result_get_int64(rows, i, 2, &count);
 		end.count = (guint64)MAX(count, 0);
+		/* How long it lasted, at least: the reading that last had it was a
+		 * period at most before the one that found it gone, so that much
+		 * less, that the sentence never says it lasted longer than it did.
+		 * NULL (no "since") reads as 0: not known. */
+		if (axis_db_result_get_int64(rows, i, 6, &lasted))
+			end.lasted_s = MAX(lasted - (gint64)AXIS_ATTENTION_PERIOD_S, 0);
 		info = axis_attention_kind_find(end.kind);
 		form = GPOINTER_TO_UINT(g_hash_table_lookup(tell->forms, axis_attention_kind_group(end.kind)));
 		end.off = info != NULL && g_hash_table_contains(tell->off, info->source);
@@ -863,7 +905,7 @@ tell_reasons(
 		/* Grouped, it may have mended meanwhile: the probe says. */
 		if (info != NULL && !end.off && !end.split)
 			probe_end(pool, info, axis_db_result_get_text(rows, i, 4), &end, &probed);
-		reason = axis_attention_reason(&end);
+		reason = axis_attention_reason(&end, &alone);
 		json_builder_begin_object(reasons);
 		json_builder_set_member_name(reasons, "kind");
 		json_builder_add_string_value(reasons, end.kind);
@@ -871,6 +913,8 @@ tell_reasons(
 		json_builder_add_string_value(reasons, end.subject);
 		json_builder_set_member_name(reasons, "reason");
 		json_builder_add_string_value(reasons, reason);
+		json_builder_set_member_name(reasons, "stands_alone");
+		json_builder_add_boolean_value(reasons, alone);
 		json_builder_end_object(reasons);
 	}
 	json_builder_end_array(reasons);

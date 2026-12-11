@@ -156,6 +156,7 @@ always set; one that does not apply is empty.
 | `AXIS_LINK` | the page in Axis where it is dealt with, such as `/storage/volumes/3` |
 | `AXIS_COUNT` | how many things it stands for |
 | `AXIS_SINCE` | when it began, in seconds since 1970, empty when not known |
+| `AXIS_REASON_STANDS_ALONE` | `true` when the reason names what the notice was about, `false` otherwise |
 
 `PATH` is `/usr/local/bin:/usr/bin:/bin`. `HOME`, `TMPDIR` and the working
 directory are a folder of this run's own, empty at the start and removed at
@@ -196,17 +197,39 @@ A notice is gone, and has stayed gone for five minutes. `state` is `ended`,
 it. Axis records the sentences when what needs attention changes, not at
 every reading, so a disk's "offline for 11 minutes" can stay so.
 
-`reason` says why the notice ended, in one sentence about what is true now,
-such as "The disk Attic is online again." or "The download client was
-deleted.". Axis works it out when it tells the end, from the kind of the
-notice and from what it can read at that moment: whether the thing is still
-there, its name, and its state. When Axis cannot tell which of several
-causes ended a notice, the sentence says what is true for all of them, such
-as "Axis no longer counts the disk Attic as offline for 10 minutes or
-more.". When the module of the notice is switched off, it says so.
+`reason` says why the notice ended, in one sentence about what is true now
+that names what the notice was about, such as "The disk Attic is online
+again, after 25 minutes offline." or "The indexer Gull was deleted.". Axis
+works it out when it tells the end, from the kind of the notice and from
+what it can read at that moment: whether the thing is still there, its name,
+and its state. A thing that is gone is named by the name the notice had.
+
+- How long the problem lasted is in the sentence only where the notice
+  itself said how long, such as a disk offline or a worker not heard from.
+  Axis counts it from `since` to the reading that found the notice gone, less
+  a minute, and rounds it down, so it is never longer than the problem was.
+  It is left out when Axis does not know when the problem began, or when it
+  lasted less than a minute.
+- A notice that counted things says how many there were, such as "No import
+  is blocked or partly done now, down from 3.".
+- When Axis cannot tell which of several causes ended a notice, the sentence
+  says what is true for all of them, such as "Axis no longer counts the disk
+  Attic as offline for 10 minutes or more.".
+- When the module of the notice is switched off, it says what Axis no longer
+  does, such as "Axis no longer counts the series that need attention: its
+  module is switched off.".
+
+`reason_stands_alone` is `true` when `reason` names what the notice was about,
+so that `text` adds nothing for a person who reads it. It is `false` when Axis
+can no longer name the thing, such as "The disk was removed from Axis." for a
+disk removed after an earlier version of Axis told its notice; for a kind of
+notice that this version of Axis does not know ("This no longer applies.");
+and when `reason` is empty. Show `text` after a reason that does not stand
+alone, as the Webhook notifier does after "Earlier:".
+
 `reason` is empty when Axis could not read the notices that were ending.
 
-Fields: `notice`, `subject`, `text`, `link`, `count`, `since`, `state`, `old_state`, `reason`
+Fields: `notice`, `subject`, `text`, `link`, `count`, `since`, `state`, `old_state`, `reason`, `reason_stands_alone`
 
 ### `attention.raised`
 

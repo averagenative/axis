@@ -179,9 +179,12 @@ level_words(const gchar *state)
 
 /* "Download finished: The Lantern Keepers (2031)", "Not working: The disk
  * Attic has been offline for 25 minutes." and the like.  A notice that ended
- * says why first, then what it said: "Resolved: The disk Attic is online
- * again. Was: The disk Attic has been offline for 25 minutes."; one told
- * ended without a reason, "No longer needs attention: " and what it said. */
+ * says why: "Resolved: The disk Attic is online again, after 25 minutes
+ * offline." when the reason stands alone (it names what the notice was
+ * about), and otherwise what the notice said after it: "Resolved: The disk
+ * was removed from Axis. Earlier: The disk Attic has been offline for 25
+ * minutes."; one told ended without a reason, "No longer needs attention: "
+ * and what it said. */
 static gchar *
 sentence(
 	const AxisPluginHost *host,
@@ -197,9 +200,12 @@ sentence(
 		const gchar *what = *said != '\0' ? said : host->field(host, call, "notice");
 		gboolean ended = strcmp(call->name, "attention.ended") == 0;
 		const gchar *reason = ended ? host->field(host, call, "reason") : "";
+		gboolean alone = ended && strcmp(host->field(host, call, "reason_stands_alone"), "true") == 0;
 
-		if (*reason != '\0')
-			g_string_append_printf(text, "Resolved: %s Was: %s", reason, what);
+		if (*reason != '\0' && alone)
+			g_string_append_printf(text, "Resolved: %s", reason);
+		else if (*reason != '\0')
+			g_string_append_printf(text, "Resolved: %s Earlier: %s", reason, what);
 		else
 			g_string_append_printf(text, "%s%s", ended ? "No longer needs attention: " :
 				level_words(host->field(host, call, "state")), what);

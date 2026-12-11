@@ -2948,10 +2948,12 @@ test_webhook_matrix_mentions(Fixture *fx, gconstpointer data)
 
 /* ── An ended notice says why (ended-notice-says-why) ───────────── */
 
+/* An ended notice of the disk Attic_2: its reason, and then the rest of
+ * its fields, "reason_stands_alone" among them or not (an event written
+ * before it was). */
 #define ENDED "{\"notice\": \"volume.offline\", \"subject\": \"3\", \"text\": \"The disk Attic_2 has been offline for 25" \
-	" minutes.\", \"reason\": \"%s\", \"link\": \"/storage/volumes/3\", \"count\": \"1\", \"since\": \"1964994600\"," \
+	" minutes.\", \"reason\": \"%s\"%s, \"link\": \"/storage/volumes/3\", \"count\": \"1\", \"since\": \"1964994600\"," \
 	" \"state\": \"ended\", \"old_state\": \"not-working\"}"
-
 /* The line a service was sent, as a person reads it. */
 static gchar *
 line_of(Server *s, const gchar *kind)
@@ -2970,16 +2972,32 @@ line_of(Server *s, const gchar *kind)
 	return g_strdup(json_object_get_string_member(json_node_get_object(node), member));
 }
 
-/* Spec (attention): An ended notice says why / On a phone or in a room.  On
- * each service the reason comes first, then what the notice was, then the
- * link; with no reason, the line is as it was before; and the JSON service
- * carries the field as it is. */
+/* Spec (plugins): An ended notice on a phone or in a room.  On each service
+ * a reason that stands alone is the whole line, with its measure when it has
+ * one; one that does not is followed by "Earlier:" and what the notice said,
+ * as is one of an event that does not say; with no reason, the line is as it
+ * was before; and the JSON service carries both fields as they are. */
 static void
 test_webhook_ended_reason(Fixture *fx, gconstpointer data)
 {
 	static const gchar *const kinds[] = { "Discord", "ntfy", "Gotify", "JSON", "Matrix" };
-	g_autofree gchar *why = g_strdup_printf(ENDED, "The disk Attic_2 is online again.");
-	g_autofree gchar *none = g_strdup_printf(ENDED, "");
+	/* @alone: "true", "false", or %NULL for an event without the field. */
+	static const struct
+	{
+		const gchar *reason;
+		const gchar *alone;
+		const gchar *want;
+	} lines[] = {
+		{ "The disk Attic_2 is online again, after 25 minutes offline.", "true",
+		  "Resolved: The disk Attic_2 is online again, after 25 minutes offline." },
+		{ "The disk Attic_2 is online again.", "true", "Resolved: The disk Attic_2 is online again." },
+		{ "The disk was removed from Axis.", "false",
+		  "Resolved: The disk was removed from Axis. Earlier: The disk Attic_2 has been offline for 25 minutes." },
+		{ "The disk was removed from Axis.", NULL,
+		  "Resolved: The disk was removed from Axis. Earlier: The disk Attic_2 has been offline for 25 minutes." },
+		{ "", "false", "No longer needs attention: The disk Attic_2 has been offline for 25 minutes." },
+		{ "", NULL, "No longer needs attention: The disk Attic_2 has been offline for 25 minutes." }
+	};
 	guint i;
 
 	webhook_ready(fx);
@@ -2989,48 +3007,50 @@ test_webhook_ended_reason(Fixture *fx, gconstpointer data)
 		/* Discord's Markdown is escaped, in the reason as in the rest. */
 		const gchar *mark = strcmp(kind, "Discord") == 0 ? "\\_" : "_";
 		Server *s = server_new();
-		g_autofree gchar *want = NULL;
-		g_autofree gchar *line = NULL;
+		guint k;
 
 		s->status = 200;
 		if (strcmp(kind, "Matrix") == 0)
 			matrix_destination(fx, 1, s, "attention.ended");
 		else
 			destination(fx, 1, s, kind, "attention.ended");
-		emit(fx, "attention.ended", "attention:volume.offline/3", why);
-		(void)axis_test_plugins_deliver(fx);
-		g_assert_cmpuint(requests_of(s), ==, 1);
-		if (strcmp(kind, "JSON") == 0) {
-			g_autofree gchar *body = body_of(s);
-			g_autoptr(JsonNode) node = json_from_string(body, NULL);
-			JsonObject *fields;
+		for (k = 0; k < G_N_ELEMENTS(lines); k++) {
+			g_autofree gchar *alone = lines[k].alone != NULL ?
+				g_strdup_printf(", \"reason_stands_alone\": %s", lines[k].alone) : g_strdup("");
+			g_autofree gchar *fields = g_strdup_printf(ENDED, lines[k].reason, alone);
+			g_auto(GStrv) parts = NULL;
+			g_autofree gchar *want = NULL;
+			g_autofree gchar *line = NULL;
+			g_autofree gchar *with_link = NULL;
 
-			g_assert_nonnull(node);
-			fields = json_object_get_object_member(json_node_get_object(node), "fields");
-			g_assert_nonnull(fields);
-			g_assert_cmpstr(json_object_get_string_member(fields, "reason"), ==, "The disk Attic_2 is online again.");
-			g_assert_cmpstr(json_object_get_string_member(fields, "text"), ==,
-				"The disk Attic_2 has been offline for 25 minutes.");
-			server_free(s);
-			continue;
+			emit(fx, "attention.ended", "attention:volume.offline/3", fields);
+			(void)axis_test_plugins_deliver(fx);
+			g_assert_cmpuint(requests_of(s), ==, k + 1);
+			if (strcmp(kind, "JSON") == 0) {
+				g_autofree gchar *body = body_of(s);
+				g_autoptr(JsonNode) node = json_from_string(body, NULL);
+				JsonObject *object;
+
+				g_assert_nonnull(node);
+				object = json_object_get_object_member(json_node_get_object(node), "fields");
+				g_assert_nonnull(object);
+				g_assert_cmpstr(json_object_get_string_member(object, "reason"), ==, lines[k].reason);
+				g_assert_cmpstr(json_object_get_string_member(object, "text"), ==,
+					"The disk Attic_2 has been offline for 25 minutes.");
+				if (lines[k].alone != NULL)
+					g_assert_cmpstr(json_object_get_string_member(object, "reason_stands_alone"), ==,
+						lines[k].alone);
+				else
+					g_assert_false(json_object_has_member(object, "reason_stands_alone"));
+				continue;
+			}
+			line = line_of(s, kind);
+			parts = g_strsplit(lines[k].want, "_", -1);
+			want = g_strjoinv(mark, parts);
+			with_link = g_strconcat(want, " https://axis.example.com/storage/volumes/3", NULL);
+			if (strcmp(line, with_link) != 0)
+				g_error("%s, line %u: \"%s\", not \"%s\"", kind, k, line, with_link);
 		}
-		line = line_of(s, kind);
-		want = g_strdup_printf("Resolved: The disk Attic%s2 is online again. Was: The disk Attic%s2 has been offline for"
-			" 25 minutes. https://axis.example.com/storage/volumes/3", mark, mark);
-		if (strcmp(line, want) != 0)
-			g_error("%s: \"%s\", not \"%s\"", kind, line, want);
-
-		/* No reason: as before. */
-		emit(fx, "attention.ended", "attention:volume.offline/3", none);
-		(void)axis_test_plugins_deliver(fx);
-		g_assert_cmpuint(requests_of(s), ==, 2);
-		g_free(line);
-		g_free(want);
-		line = line_of(s, kind);
-		want = g_strdup_printf("No longer needs attention: The disk Attic%s2 has been offline for 25 minutes."
-			" https://axis.example.com/storage/volumes/3", mark);
-		if (strcmp(line, want) != 0)
-			g_error("%s, no reason: \"%s\", not \"%s\"", kind, line, want);
 		server_free(s);
 	}
 }

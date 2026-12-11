@@ -348,31 +348,52 @@ sentence of the notice, such as "Not working: The disk Attic has been offline
 for 10 minutes.", and then the link to its page when you set **Address of
 this Axis, for links**.
 
-For **Something no longer needs your attention**, the line says first why
-the notice ended, then what the notice said, and then the link in the same
-way:
+For **Something no longer needs your attention**, the line says why the
+notice ended, in one sentence that names what the notice was about, and then
+the link in the same way:
 
 ```text
-Resolved: The disk Attic is online again. Was: The disk Attic has been offline for 25 minutes. https://axis.example.com/storage/volumes/3
+Resolved: The worker attic-gpu is back, after 25 minutes of silence. https://axis.example.com/workers
 ```
 
 Axis works out the reason when it finds that the notice has ended, from
 what it can read at that moment. Some examples:
 
-- "The download client Harbor answers again."
-- "The indexer was deleted."
-- "The worker attic-gpu is heard from again."
-- "Axis no longer looks for this: the module it belongs to is switched off."
+- "The disk Attic is online again, after 25 minutes offline."
+- "The download client Harbor works again, after 40 minutes not working."
+- "The indexer Gull was deleted."
+- "No import is blocked or partly done now, down from 3."
+- "Axis no longer checks whether the disk Attic is offline: its module is
+  switched off."
 
-When Axis cannot tell which of several causes ended a notice, the reason
-says what is true for all of them, such as "Axis no longer counts the disk
-Attic as offline for 10 minutes or more." In the rare case that Axis could
-not read the notices that were ending, the line is "No longer needs
-attention: ", the sentence, and the link.
+How long the problem lasted is in the sentence only where the notice itself
+said how long, such as a disk offline or a worker not heard from. Axis rounds
+it down, and it can be up to a minute shorter than the problem was, never
+longer. It is left out when the problem lasted less than a minute, or when
+Axis does not know when it began. A notice that counted things says how many
+there were, such as "down from 3". When Axis cannot tell which of several
+causes ended a notice, the reason says what is true for all of them, such as
+"Axis no longer counts the disk Attic as offline for 10 minutes or more."
+
+When the reason cannot name what the notice was about, the line goes on with
+"Earlier:" and what the notice said:
+
+```text
+Resolved: The disk was removed from Axis. Earlier: The disk Attic has been offline for 25 minutes. https://axis.example.com/storage/volumes/3
+```
+
+This happens when Axis can no longer tell the thing's name, such as a disk
+that was removed after an earlier version of Axis told its notice, and for a
+kind of notice that this version of Axis does not know, whose reason is "This
+no longer applies." In the rare case that Axis could not read the
+notices that were ending, the line is "No longer needs attention: ", the
+sentence, and the link.
 
 The line is the same on ntfy, Gotify, Discord and Matrix. A JSON destination
-gets the reason in the field `reason`, and a script gets it in
-`AXIS_REASON`. A title that has `@everyone` in it calls nobody.
+gets the reason in the field `reason`, and in the field `reason_stands_alone`
+whether it names what the notice was about (`true` or `false`). A script gets
+them in `AXIS_REASON` and `AXIS_REASON_STANDS_ALONE`. A title that has
+`@everyone` in it calls nobody.
 
 The sentences name your disks, titles and hosts, so these names reach the
 service you send to. Send them only to a service that you trust with them. A
