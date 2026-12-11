@@ -720,6 +720,32 @@ axis_volume_write_remove_folder(
 );
 
 /**
+ * axis_volume_write_remove_folder_since:
+ * @reviewed_ns: when a person's review of the folder was made, in
+ *   nanoseconds since the epoch on the system's clock (CLOCK_REALTIME_COARSE,
+ *   the one the filesystem stamps with); 0 for no review
+ *
+ * As axis_volume_write_remove_folder(), and when @reviewed_ns is not 0 the
+ * survey, which finishes before the first name is removed, refuses the whole
+ * folder (%AXIS_VOLUME_FOLDER_CHANGED, nothing removed) when the folder or
+ * any entry in it has a change time (st_ctime) at or after @reviewed_ns: a
+ * name added or removed anywhere inside, a file written to, renamed or
+ * linked.  The change time cannot be set back (touch, cp -p, rsync -t); an
+ * equal time counts as changed.
+ */
+gboolean
+axis_volume_write_remove_folder_since(
+	AxisVolumeGuard           *guard,
+	gint                       parent,
+	const gchar               *name,
+	guint64                    ino,
+	gint64                     reviewed_ns,
+	AxisVolumeFolderOutcome   *outcome,
+	guint                     *removed,
+	GError                   **error
+);
+
+/**
  * axis_volume_write_remove_empty_folder:
  * @parent: the directory the folder is in, on the guard's filesystem
  * @name: the folder's name in it (one component)
@@ -769,6 +795,24 @@ axis_volume_write_remove_file(
 	gint                        dir,
 	const gchar                *name,
 	guint64                     ino,
+	AxisVolumeRecycledOutcome  *outcome,
+	GError                    **error
+);
+
+/**
+ * axis_volume_write_remove_file_since:
+ * @reviewed_ns: as for axis_volume_write_remove_folder_since()
+ *
+ * As axis_volume_write_remove_file(); a file whose change time is at or after
+ * @reviewed_ns (not 0) is left, as %AXIS_VOLUME_RECYCLED_CHANGED.
+ */
+gboolean
+axis_volume_write_remove_file_since(
+	AxisVolumeGuard            *guard,
+	gint                        dir,
+	const gchar                *name,
+	guint64                     ino,
+	gint64                      reviewed_ns,
 	AxisVolumeRecycledOutcome  *outcome,
 	GError                    **error
 );

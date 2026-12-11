@@ -890,6 +890,11 @@ axis_import_leftover_free(AxisImportLeftover *entry);
  *   %AXIS_IMPORT_LEFTOVERS_SIZE_BUDGET)
  * @volume_id, @rel_path: (when it could be looked in) the client's folder
  *   for Axis on its volume, what a review is bound to
+ * @write_problem: (nullable) why nothing can be deleted now (read-only
+ *   storage, a volume away or mounted read-only)
+ * @reviewed_ns: (axis_import_leftovers_review() only) when the review began,
+ *   on the clock the filesystem stamps with, in nanoseconds since the epoch:
+ *   what a deletion of the review compares change times with
  */
 typedef struct
 {
@@ -909,6 +914,8 @@ typedef struct
 	gboolean   bytes_partial;
 	gint64     volume_id;
 	gchar     *rel_path;
+	gchar     *write_problem;
+	gint64     reviewed_ns;
 } AxisImportLeftoverFolder;
 
 void
@@ -1016,9 +1023,14 @@ axis_import_leftover_delete(
 
 /**
  * axis_import_leftover_delete_full:
- * @modified_us: when not 0, the entry's modification time as a review saw
- *   it: an entry changed since (a file written, a name added to or removed
- *   from a folder) is left, %AXIS_IMPORT_LEFTOVER_WHY_CHANGED
+ * @reviewed: the entry is one a person reviewed (a deletion of many); with
+ *   it, @modified_us is the entry's modification time as the review saw it
+ *   (0, the epoch, is a time too, and checked), and an entry changed since
+ *   (a file written, a name added to or removed from a folder) is left,
+ *   %AXIS_IMPORT_LEFTOVER_WHY_CHANGED
+ * @reviewed_ns: when @reviewed, the time the review began; a file, or a
+ *   folder or anything in it, with a change time at or after it is left
+ *   (axis_volume_write_remove_folder_since())
  * @empty_only: delete the entry only when it is an empty folder, by the
  *   write layer's removal of an empty folder (one rmdir, which the system
  *   refuses for a folder that holds anything); else a file, or a folder with
@@ -1040,7 +1052,9 @@ axis_import_leftover_delete_full(
 	gint64                       client_id,
 	const gchar                 *stored,
 	guint64                      inode,
+	gboolean                     reviewed,
 	gint64                       modified_us,
+	gint64                       reviewed_ns,
 	gboolean                     empty_only,
 	gint64                       volume_id,
 	const gchar                 *rel_path,

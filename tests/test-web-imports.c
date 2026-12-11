@@ -24,9 +24,12 @@
 #include <glib/gstdio.h>
 #include <htmx-glib.h>
 #include <libsoup/soup.h>
+#include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "axis-test-sandbox.h"
@@ -59,6 +62,7 @@
 #include "web/axis-web-downloads.h"
 #include "web/axis-web-hub.h"
 #include "web/axis-web-imports.h"
+#include "web/axis-web-imports-private.h"
 #include "web/axis-web-library.h"
 #include "web/axis-web-preview.h"
 #include "web/axis-web-probe.h"
@@ -2054,9 +2058,13 @@ open_review(
 ){
 	g_autofree gchar *path = g_strdup_printf("/downloads/leftovers/delete-many?client=%" G_GINT64_FORMAT "&what=%s",
 		fx->client_id, what);
-	AxisTestReply reply = get_as(fx, fx->admin, path);
+	AxisTestReply reply;
 	gchar *id;
 
+	/* The review's time is on the system's clock tick: what was made
+	 * before it must be older than that tick. */
+	g_usleep(20000);
+	reply = get_as(fx, fx->admin, path);
 	g_assert_cmpuint(reply.status, ==, 200);
 	id = review_of(reply.body);
 	if (id == NULL)
@@ -2311,7 +2319,7 @@ test_leftovers_many_all(Fixture *fx, gconstpointer data)
 		"now. It was left.");
 	assert_contains(reply.body, "Heron.Bight.2017.1080p-MADEUP");
 	assert_contains(reply.body, "1 changed after the review. It was left.");
-	assert_contains(reply.body, "Osier.Reach.2023.1080p-MADEUP changed after the review");
+	assert_contains(reply.body, "Osier.Reach.2023.1080p-MADEUP changed since the review");
 	assert_contains(reply.body, "Left at SABnzbd: 2 files and folders that belong to no download and no import.");
 	axis_test_reply_clear(&reply);
 	g_assert_false(g_file_test(gorse, G_FILE_TEST_EXISTS));
@@ -2492,6 +2500,7 @@ test_leftovers_many_report(Fixture *fx, gconstpointer data)
 	moss = leftover_folder(fx, "Moss.Ridge.2006.1080p-MADEUP");
 	moss_file = g_build_filename(moss, "file.mkv", NULL);
 	nettle = leftover_empty(fx, "Nettle.Holm.2008.1080p-MADEUP");
+	g_usleep(20000);
 	g_assert_true(axis_import_leftovers_review(fx->import, fx->client_id, FALSE, &reviewed, &error));
 	g_assert_no_error(error);
 	g_assert_nonnull(reviewed);
@@ -2524,6 +2533,403 @@ test_leftovers_many_report(Fixture *fx, gconstpointer data)
 	g_assert_false(g_file_test(larch, G_FILE_TEST_EXISTS));
 	g_assert_false(g_file_test(nettle, G_FILE_TEST_EXISTS));
 	axis_import_leftover_folder_free(reviewed);
+}
+
+/* ── Leftovers: deleting many, the second review's findings ─────── */
+
+/* Written to in place with its modification time put back: only its change
+ * time shows it. */
+static void
+write_in_place(const gchar *path)
+{
+	struct timespec times[2];
+	struct stat st;
+	FILE *file;
+
+	g_assert_cmpint(stat(path, &st), ==, 0);
+	times[0] = st.st_atim;
+	times[1] = st.st_mtim;
+	file = fopen(path, "ab");
+	g_assert_nonnull(file);
+	fputs("more", file);
+	g_assert_cmpint(fclose(file), ==, 0);
+	g_assert_cmpint(utimensat(AT_FDCWD, path, times, 0), ==, 0);
+}
+
+/* A file at @path with the given content and a modification time of the
+ * epoch. */
+static void
+write_epoch(
+	const gchar *path,
+	const gchar *content
+){
+	struct timespec times[2];
+
+	g_assert_true(g_file_set_contents(path, content, -1, NULL));
+	times[0].tv_sec = 0;
+	times[0].tv_nsec = 0;
+	times[1] = times[0];
+	g_assert_cmpint(utimensat(AT_FDCWD, path, times, 0), ==, 0);
+}
+
+/* (Tests) What the hook does once every rule let an entry go: hold the run
+ * until the test lets it go; stop the client from answering; or put a file
+ * where a folder was. */
+static gint leftover_hold;	/* 1 armed, 2 held, 3 let go (atomic) */
+static gint leftover_stop_asking;	/* 1: the client's list fails from now on (atomic) */
+static AxisTestDownloadFake *leftover_stop_fake;
+static guint64 leftover_swap_inode;
+static gchar *leftover_swap_path;
+
+static AxisImportHookVerdict
+leftover_many_hook(
+	const gchar *step,
+	gint64       import_id,
+	gint64       file_id,
+	gpointer     data
+){
+	if (g_strcmp0(step, "leftover_checked") != 0)
+		return AXIS_IMPORT_HOOK_GO;
+	if (g_atomic_int_compare_and_exchange(&leftover_hold, 1, 2)) {
+		guint i;
+
+		for (i = 0; i < 1000 && g_atomic_int_get(&leftover_hold) != 3; i++)
+			g_usleep(10000);
+	}
+	if (g_atomic_int_compare_and_exchange(&leftover_stop_asking, 1, 0))
+		axis_test_download_fake_set_mode(leftover_stop_fake, AXIS_TEST_DOWNLOAD_LIST_FAILS);
+	if (leftover_swap_path != NULL && (guint64)file_id == leftover_swap_inode) {
+		g_assert_cmpint(g_rmdir(leftover_swap_path), ==, 0);
+		g_assert_true(g_file_set_contents(leftover_swap_path, "a file now", -1, NULL));
+	}
+	return AXIS_IMPORT_HOOK_GO;
+}
+
+/* Spec (import): what Axis comes to delete is the folder as it was
+ * reviewed, all of it: a name added deep inside, a file written to in place
+ * (its modification time put back), or a file written to after the review
+ * leaves it whole, said as changed since the review; what did not change goes,
+ * and a file whose modification time is the epoch is looked at as well. */
+static void
+test_leftovers_many_deeper(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *tamarisk = NULL;
+	g_autofree gchar *tamarisk_sub = NULL;
+	g_autofree gchar *tamarisk_new = NULL;
+	g_autofree gchar *tamarisk_old = NULL;
+	g_autofree gchar *willow = NULL;
+	g_autofree gchar *willow_file = NULL;
+	g_autofree gchar *yarrow = NULL;
+	g_autofree gchar *aster = g_build_filename(fx->downloads, "axis", "Aster.2001.nfo", NULL);
+	g_autofree gchar *briar = g_build_filename(fx->downloads, "axis", "Briar.2002.nfo", NULL);
+	g_autofree gchar *cedar = g_build_filename(fx->downloads, "axis", "Cedar.2003.nfo", NULL);
+	g_autofree gchar *zinnia = g_build_filename(fx->downloads, "axis", "Zinnia.2004.nfo", NULL);
+	g_autofree gchar *id = NULL;
+	AxisTestReply reply;
+
+	leftover_setup(fx);
+	tamarisk = leftover_folder(fx, "Tamarisk.Run.2001.1080p-MADEUP");
+	tamarisk_sub = g_build_filename(tamarisk, "Sub", "Deeper", NULL);
+	tamarisk_old = g_build_filename(tamarisk_sub, "old.nfo", NULL);
+	tamarisk_new = g_build_filename(tamarisk_sub, "new.nfo", NULL);
+	g_assert_cmpint(g_mkdir_with_parents(tamarisk_sub, 0755), ==, 0);
+	g_assert_true(g_file_set_contents(tamarisk_old, "old", -1, NULL));
+	willow = leftover_folder(fx, "Willow.Bend.2002.1080p-MADEUP");
+	willow_file = g_build_filename(willow, "file.mkv", NULL);
+	yarrow = leftover_folder(fx, "Yarrow.Gap.2003.1080p-MADEUP");
+	g_assert_true(g_file_set_contents(aster, "a loose file", -1, NULL));
+	write_epoch(briar, "epoch");
+	g_assert_true(g_file_set_contents(cedar, "another loose file", -1, NULL));
+	g_assert_true(g_file_set_contents(zinnia, "untouched", -1, NULL));
+	id = open_review(fx, "all");
+
+	/* After the review: a name added two folders deep (the folder's own
+	 * time of modification is as it was); a file inside written to in
+	 * place, and loose ones too; one with the epoch for its time left alone. */
+	g_assert_true(g_file_set_contents(tamarisk_new, "arrived", -1, NULL));
+	write_in_place(willow_file);
+	write_in_place(aster);
+	g_assert_cmpint(g_remove(cedar), ==, 0);
+	g_assert_true(g_file_set_contents(cedar, "replaced", -1, NULL));
+
+	reply = confirm_review(fx, fx->admin, fx->client_id, "all", id);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "3 of the 7 files and folders reviewed were deleted");
+	assert_contains(reply.body, "4 changed after the review. They were left.");
+	assert_contains(reply.body, "changed since the review");
+	axis_test_reply_clear(&reply);
+	g_assert_true(g_file_test(tamarisk_new, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(g_file_test(tamarisk_old, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(g_file_test(willow_file, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(g_file_test(aster, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(g_file_test(cedar, G_FILE_TEST_IS_REGULAR));
+	g_assert_false(g_file_test(yarrow, G_FILE_TEST_EXISTS));
+	g_assert_false(g_file_test(briar, G_FILE_TEST_EXISTS));
+	g_assert_false(g_file_test(zinnia, G_FILE_TEST_EXISTS));
+}
+
+/* Spec (import): the folder for Axis that a review was of is the one that is
+ * deleted from, and no other: when the client's folder is another one by
+ * the confirmation, nothing is deleted. */
+static void
+test_leftovers_many_folder_moved(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *old = NULL;
+	g_autofree gchar *other = g_build_filename(fx->downloads, "other", NULL);
+	g_autofree gchar *old_file = NULL;
+	g_autofree gchar *id = NULL;
+	AxisTestReply reply;
+
+	leftover_setup(fx);
+	old = leftover_folder(fx, "Ember.Quay.2012.1080p-MADEUP");
+	old_file = g_build_filename(old, "file.mkv", NULL);
+	id = open_review(fx, "all");
+	g_assert_cmpint(g_mkdir_with_parents(other, 0755), ==, 0);
+	axis_test_download_fake_set_category_dir(fx->fake, "/usenet/complete/other");
+	reply = confirm_review(fx, fx->admin, fx->client_id, "all", id);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Nothing was deleted: ");
+	assert_contains(reply.body, "not the folder that was reviewed");
+	axis_test_reply_clear(&reply);
+	g_assert_true(g_file_test(old_file, G_FILE_TEST_IS_REGULAR));
+}
+
+/* Spec (import): a second confirmation for a client with a run going is
+ * refused with 409 and its review is kept; a confirmation Axis cannot take
+ * (busy) is refused with 503 and its review is kept; both can be confirmed
+ * afterwards. */
+typedef struct
+{
+	gboolean  done;
+	GBytes   *body;
+	guint     status;
+} Waiting;
+
+static void
+waiting_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      data
+){
+	Waiting *waiting = data;
+	GError *error = NULL;
+
+	waiting->body = soup_session_send_and_read_finish(SOUP_SESSION(source), result, &error);
+	g_clear_error(&error);
+	waiting->done = TRUE;
+}
+
+static void
+test_leftovers_many_busy(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *ember = NULL;
+	g_autofree gchar *fennel = NULL;
+	g_autofree gchar *id_a = NULL;
+	g_autofree gchar *id_b = NULL;
+	g_autofree gchar *id_c = NULL;
+	g_autofree gchar *token = NULL;
+	g_autofree gchar *escaped = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *url = NULL;
+	g_autoptr(SoupMessage) message = NULL;
+	g_autoptr(GBytes) form_bytes = NULL;
+	AxisTestReply reply;
+	AxisTestReply opened;
+	Waiting waiting = { FALSE, NULL, 0 };
+	guint pending;
+	guint i;
+
+	leftover_setup(fx);
+	ember = leftover_folder(fx, "Ember.Quay.2012.1080p-MADEUP");
+	fennel = leftover_folder(fx, "Fennel.Point.2011.1080p-MADEUP");
+	id_a = open_review(fx, "all");
+	id_b = open_review(fx, "all");
+	id_c = open_review(fx, "all");
+
+	/* The first confirmation is held at its first entry. */
+	opened = get_as(fx, fx->admin, "/imports/naming");
+	token = axis_test_web_csrf_token(opened.body);
+	axis_test_reply_clear(&opened);
+	escaped = g_uri_escape_string(token, NULL, TRUE);
+	form = g_strdup_printf("_csrf=%s&client=%" G_GINT64_FORMAT "&what=all&review=%s&confirm=yes", escaped,
+		fx->client_id, id_a);
+	url = g_strdup_printf("http://127.0.0.1:%u/downloads/leftovers/delete-many", (guint)fx->port);
+	message = soup_message_new("POST", url);
+	soup_message_headers_append(soup_message_get_request_headers(message), "Cookie", fx->admin);
+	form_bytes = g_bytes_new(form, strlen(form));
+	soup_message_set_request_body_from_bytes(message, "application/x-www-form-urlencoded", form_bytes);
+	soup_session_set_idle_timeout(fx->session, 0);
+	g_atomic_int_set(&leftover_hold, 1);
+	axis_import_set_hook(fx->import, leftover_many_hook, NULL);
+	soup_session_send_and_read_async(fx->session, message, G_PRIORITY_DEFAULT, NULL, waiting_done, &waiting);
+	for (i = 0; i < 1000 && g_atomic_int_get(&leftover_hold) != 2; i++) {
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(10000);
+	}
+	g_assert_cmpint(g_atomic_int_get(&leftover_hold), ==, 2);
+
+	/* A second confirmation for the client: refused, nothing deleted by it. */
+	reply = confirm_review(fx, fx->admin, fx->client_id, "all", id_b);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "deleting leftovers at this client already");
+	axis_test_reply_clear(&reply);
+
+	/* Let the first go on, and wait for it. */
+	g_atomic_int_set(&leftover_hold, 3);
+	for (i = 0; i < 1000 && !waiting.done; i++) {
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(10000);
+	}
+	g_assert_true(waiting.done);
+	axis_import_set_hook(fx->import, NULL, NULL);
+	g_assert_cmpuint(soup_message_get_status(message), ==, 200);
+	g_clear_pointer(&waiting.body, g_bytes_unref);
+	g_assert_false(g_file_test(ember, G_FILE_TEST_EXISTS));
+	g_assert_false(g_file_test(fennel, G_FILE_TEST_EXISTS));
+
+	/* The second review was not used up: it can be confirmed now. */
+	reply = confirm_review(fx, fx->admin, fx->client_id, "all", id_b);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "already gone");
+	axis_test_reply_clear(&reply);
+
+	/* Axis too busy to take it: 503, and the review is kept. */
+	pending = fx->imports_ui->pending;
+	fx->imports_ui->pending = AXIS_WEB_IMPORTS_MAX_PENDING;
+	reply = confirm_review(fx, fx->admin, fx->client_id, "all", id_c);
+	fx->imports_ui->pending = pending;
+	g_assert_cmpuint(reply.status, ==, 503);
+	assert_contains(reply.body, "Nothing was deleted: Axis is busy");
+	axis_test_reply_clear(&reply);
+	reply = confirm_review(fx, fx->admin, fx->client_id, "all", id_c);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	g_atomic_int_set(&leftover_hold, 0);
+}
+
+/* Spec (import): an entry that became a symbolic link after the review is
+ * left, and nothing behind the link is touched; the single Delete refuses a
+ * link too. */
+static void
+test_leftovers_many_link(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *pine = NULL;
+	g_autofree gchar *pine_file = NULL;
+	g_autofree gchar *outside = g_build_filename(fx->downloads, "outside-of-axis", NULL);
+	g_autofree gchar *outside_file = g_build_filename(outside, "kept.mkv", NULL);
+	g_autofree gchar *rowan = g_build_filename(fx->downloads, "axis", "Rowan.Link.2010", NULL);
+	g_autofree gchar *id = NULL;
+	g_autofree gchar *form = NULL;
+	AxisTestReply reply;
+	struct stat st;
+
+	leftover_setup(fx);
+	g_assert_cmpint(g_mkdir_with_parents(outside, 0755), ==, 0);
+	g_assert_true(g_file_set_contents(outside_file, "not the client's", -1, NULL));
+	pine = leftover_folder(fx, "Pine.Hollow.2009.1080p-MADEUP");
+	pine_file = g_build_filename(pine, "file.mkv", NULL);
+	id = open_review(fx, "all");
+	/* The folder is taken away and a link to the outside is put at its name. */
+	g_assert_cmpint(g_remove(pine_file), ==, 0);
+	g_assert_cmpint(g_rmdir(pine), ==, 0);
+	g_assert_cmpint(symlink(outside, pine), ==, 0);
+	reply = confirm_review(fx, fx->admin, fx->client_id, "all", id);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Nothing was deleted.");
+	axis_test_reply_clear(&reply);
+	g_assert_true(g_file_test(pine, G_FILE_TEST_IS_SYMLINK));
+	g_assert_true(g_file_test(outside_file, G_FILE_TEST_IS_REGULAR));
+	g_assert_cmpint(g_remove(pine), ==, 0);
+
+	/* The single Delete: a link posted by name and inode is refused. */
+	g_assert_cmpint(symlink(outside, rowan), ==, 0);
+	g_assert_cmpint(g_lstat(rowan, &st), ==, 0);
+	form = g_strdup_printf("client=%" G_GINT64_FORMAT "&name=Rowan.Link.2010&inode=%" G_GUINT64_FORMAT "&confirm=yes",
+		fx->client_id, (guint64)st.st_ino);
+	reply = post_as(fx, fx->admin, "/imports/naming", "/downloads/leftovers/delete", form);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Nothing was deleted: Rowan.Link.2010 is a symbolic link");
+	axis_test_reply_clear(&reply);
+	g_assert_true(g_file_test(rowan, G_FILE_TEST_IS_SYMLINK));
+	g_assert_true(g_file_test(outside_file, G_FILE_TEST_IS_REGULAR));
+}
+
+/* Spec (import): a block met in the middle of a run stops it there: what was
+ * deleted before stays deleted and reported, and nothing more is. */
+static void
+test_leftovers_many_midrun(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *third = NULL;
+	g_autofree gchar *id = NULL;
+	AxisTestReply reply;
+
+	leftover_setup(fx);
+	first = leftover_folder(fx, "A.First.2001.1080p-MADEUP");
+	second = leftover_folder(fx, "B.Second.2002.1080p-MADEUP");
+	third = leftover_folder(fx, "C.Third.2003.1080p-MADEUP");
+	id = open_review(fx, "all");
+	leftover_stop_fake = fx->fake;
+	g_atomic_int_set(&leftover_stop_asking, 1);
+	axis_import_set_hook(fx->import, leftover_many_hook, NULL);
+	reply = confirm_review(fx, fx->admin, fx->client_id, "all", id);
+	axis_import_set_hook(fx->import, NULL, NULL);
+	axis_test_download_fake_set_mode(fx->fake, AXIS_TEST_DOWNLOAD_NORMAL);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "1 of the 3 files and folders reviewed was deleted");
+	assert_contains(reply.body, "Axis stopped before the other 2, and deleted none of them");
+	axis_test_reply_clear(&reply);
+	g_assert_false(g_file_test(first, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(second, G_FILE_TEST_IS_DIR));
+	g_assert_true(g_file_test(third, G_FILE_TEST_IS_DIR));
+}
+
+/* Spec (import): an empty folder that became a file in the gap is left, as
+ * no longer a folder, and its file is not touched; and opened by its address
+ * while storage is read-only, a review says that storage is. */
+static void
+test_leftovers_many_swapped(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *ash = NULL;
+	g_autofree gchar *birch = NULL;
+	g_autofree gchar *id = NULL;
+	g_autofree gchar *path = NULL;
+	AxisTestReply reply;
+	struct stat st;
+
+	leftover_setup(fx);
+	ash = leftover_empty(fx, "Ash.Run.2001.1080p-MADEUP");
+	birch = leftover_empty(fx, "Birch.Run.2002.1080p-MADEUP");
+	g_assert_cmpint(g_lstat(ash, &st), ==, 0);
+	id = open_review(fx, "empty");
+	leftover_swap_inode = (guint64)st.st_ino;
+	leftover_swap_path = ash;
+	axis_import_set_hook(fx->import, leftover_many_hook, NULL);
+	reply = confirm_review(fx, fx->admin, fx->client_id, "empty", id);
+	axis_import_set_hook(fx->import, NULL, NULL);
+	leftover_swap_path = NULL;
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "1 of the 2 empty folders was deleted.");
+	assert_contains(reply.body, "is no longer a folder");
+	axis_test_reply_clear(&reply);
+	g_assert_true(g_file_test(ash, G_FILE_TEST_IS_REGULAR));
+	g_assert_false(g_file_test(birch, G_FILE_TEST_EXISTS));
+
+	/* Read-only: the review says why it holds nothing. */
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "true", &error));
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+	path = g_strdup_printf("/downloads/leftovers/delete-many?client=%" G_GINT64_FORMAT "&what=all", fx->client_id);
+	reply = get_as(fx, fx->admin, path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Read-only storage is on");
+	assert_lacks(reply.body, "name=\"review\"");
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+	while (g_main_context_iteration(NULL, FALSE))
+		;
 }
 
 /* ── Assign by hand (add-force-grab-and-assign, slice B) ────────── */
@@ -6173,6 +6579,12 @@ main(int argc, char **argv)
 	ADD("/web/imports/leftovers-many/blocks", test_leftovers_many_blocks);
 	ADD("/web/imports/leftovers-many/stale", test_leftovers_many_stale);
 	ADD("/web/imports/leftovers-many/report", test_leftovers_many_report);
+	ADD("/web/imports/leftovers-many/deeper", test_leftovers_many_deeper);
+	ADD("/web/imports/leftovers-many/folder-moved", test_leftovers_many_folder_moved);
+	ADD("/web/imports/leftovers-many/busy", test_leftovers_many_busy);
+	ADD("/web/imports/leftovers-many/link", test_leftovers_many_link);
+	ADD("/web/imports/leftovers-many/midrun", test_leftovers_many_midrun);
+	ADD("/web/imports/leftovers-many/swapped", test_leftovers_many_swapped);
 	ADD("/web/imports/by-hand/manual-series", test_manual_series);
 	ADD("/web/imports/by-hand/rename", test_rename);
 	ADD("/web/imports/by-hand/restore", test_restore);

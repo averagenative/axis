@@ -1475,7 +1475,24 @@ typedef struct
 	guint                     seen;	/* names looked at by the survey */
 	guint                     removed;
 	AxisVolumeFolderOutcome   refusal;	/* why the survey refused */
+	gint64                    reviewed_ns;	/* when a person's review was made; 0 for none */
 } FolderWalk;
+
+/* %TRUE when @st changed at or after @reviewed_ns (0: never).  The change
+ * time, not the modification time: nothing a program does to a file (touch,
+ * cp -p, rsync -t) sets it back.  An equal time counts as changed. */
+static gboolean
+changed_since(
+	const struct stat *st,
+	gint64             reviewed_ns
+){
+	gint64 ctime_ns;
+
+	if (reviewed_ns <= 0)
+		return FALSE;
+	ctime_ns = (gint64)st->st_ctim.tv_sec * G_GINT64_CONSTANT(1000000000) + st->st_ctim.tv_nsec;
+	return ctime_ns >= reviewed_ns;
+}
 
 /* The names in @dir (bytes), other than "." and "..": a new reading of it,
  * not the descriptor's own position.  %NULL with errno set. */
@@ -1548,6 +1565,12 @@ folder_survey(
 			if (errno == ENOENT)
 				continue;
 			return system_error(error, errno, "Cannot look at a name in the download's folder");
+		}
+		/* Anything in the tree changed since a review: the whole folder is
+		 * left (nothing has been removed yet: this is the survey). */
+		if (changed_since(&st, walk->reviewed_ns)) {
+			walk->refusal = AXIS_VOLUME_FOLDER_CHANGED;
+			return FALSE;
 		}
 		if (!S_ISDIR(st.st_mode))
 			continue;
@@ -1650,6 +1673,20 @@ axis_volume_write_remove_folder(
 	guint                     *removed,
 	GError                   **error
 ){
+	return axis_volume_write_remove_folder_since(guard, parent, name, ino, 0, outcome, removed, error);
+}
+
+gboolean
+axis_volume_write_remove_folder_since(
+	AxisVolumeGuard           *guard,
+	gint                       parent,
+	const gchar               *name,
+	guint64                    ino,
+	gint64                     reviewed_ns,
+	AxisVolumeFolderOutcome   *outcome,
+	guint                     *removed,
+	GError                   **error
+){
 	FolderWalk walk;
 	struct stat st;
 	GError *local = NULL;
@@ -1703,10 +1740,16 @@ axis_volume_write_remove_folder(
 		*outcome = AXIS_VOLUME_FOLDER_OTHER_FS;
 		return TRUE;
 	}
+	/* The folder itself changed since a review: left. */
+	if (changed_since(&st, reviewed_ns)) {
+		close(dir);
+		return TRUE;
+	}
 
 	/* The whole tree first, changing nothing. */
 	memset(&walk, 0, sizeof(walk));
 	walk.guard = guard;
+	walk.reviewed_ns = reviewed_ns;
 	walk.refusal = AXIS_VOLUME_FOLDER_REMOVED;
 	if (!folder_survey(&walk, dir, 0, error)) {
 		close(dir);
@@ -1812,6 +1855,11 @@ axis_volume_write_remove_empty_folder(
 			*outcome = AXIS_VOLUME_FOLDER_NOT_EMPTY;
 			return TRUE;
 		}
+		if (errno == ENOTDIR) {
+			/* The name became a file or a link in the gap. */
+			*outcome = AXIS_VOLUME_FOLDER_NOT_FOLDER;
+			return TRUE;
+		}
 		if (errno == EBUSY) {
 			*outcome = AXIS_VOLUME_FOLDER_OTHER_FS;
 			return TRUE;
@@ -1832,6 +1880,19 @@ axis_volume_write_remove_file(
 	AxisVolumeRecycledOutcome  *outcome,
 	GError                    **error
 ){
+	return axis_volume_write_remove_file_since(guard, dir, name, ino, 0, outcome, error);
+}
+
+gboolean
+axis_volume_write_remove_file_since(
+	AxisVolumeGuard            *guard,
+	gint                        dir,
+	const gchar                *name,
+	guint64                     ino,
+	gint64                      reviewed_ns,
+	AxisVolumeRecycledOutcome  *outcome,
+	GError                    **error
+){
 	struct stat st;
 
 	*outcome = AXIS_VOLUME_RECYCLED_CHANGED;
@@ -1848,6 +1909,9 @@ axis_volume_write_remove_file(
 	}
 	if (!S_ISREG(st.st_mode) || (guint64)st.st_ino != ino ||
 	    (guint64)st.st_dev != axis_volume_guard_get_dev(guard))
+		return TRUE;
+	/* Written to or linked since a review: left. */
+	if (changed_since(&st, reviewed_ns))
 		return TRUE;
 	if (!axis_volume_guard_writable(guard, error))
 		return FALSE;

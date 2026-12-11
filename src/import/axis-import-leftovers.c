@@ -58,6 +58,7 @@
 #include <fcntl.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "library/axis-library-name.h"
@@ -86,6 +87,7 @@ axis_import_leftover_folder_free(AxisImportLeftoverFolder *folder)
 	g_free(folder->volume_name);
 	g_free(folder->problem);
 	g_free(folder->caution);
+	g_free(folder->write_problem);
 	g_free(folder->rel_path);
 	g_clear_pointer(&folder->entries, g_ptr_array_unref);
 	g_free(folder);
@@ -1058,8 +1060,10 @@ list_one(
 	g_clear_error(&local);
 	/* Whether anything could be deleted now. */
 	writer = axis_volume_guard_acquire(self->storage, place.volume, AXIS_VOLUME_INTENT_WRITE, &local);
-	if (writer == NULL)
+	if (writer == NULL) {
 		why_not = g_strdup_printf("Nothing is deleted now: %s", local->message);
+		folder->write_problem = g_strdup(local->message);
+	}
 	g_clear_error(&local);
 	dir = axis_volume_guard_open_dir(reader, place.rel, &local);
 	if (dir < 0) {
@@ -1156,9 +1160,15 @@ axis_import_leftovers_review(
 	GError                    **error
 ){
 	g_autoptr(GPtrArray) clients = NULL;
+	struct timespec started;
 	guint i;
 
 	*folder = NULL;
+	/* The review's time, before anything is looked at, on the clock the
+	 * filesystem stamps with (the coarse one, which never runs ahead of it:
+	 * a change made after this has a change time at or after it). */
+	if (clock_gettime(CLOCK_REALTIME_COARSE, &started) != 0)
+		clock_gettime(CLOCK_REALTIME, &started);
 	if (!axis_downloads_list_clients(self->downloads, &clients, error))
 		return FALSE;
 	for (i = 0; i < clients->len; i++) {
@@ -1170,6 +1180,7 @@ axis_import_leftovers_review(
 			g_clear_pointer(folder, axis_import_leftover_folder_free);
 			return FALSE;
 		}
+		(*folder)->reviewed_ns = (gint64)started.tv_sec * G_GINT64_CONSTANT(1000000000) + started.tv_nsec;
 		return TRUE;
 	}
 	return TRUE;
@@ -1240,8 +1251,8 @@ axis_import_leftover_delete(
 	gchar                      **text,
 	GError                     **error
 ){
-	return axis_import_leftover_delete_full(self, client_id, stored, inode, 0, FALSE, 0, NULL, outcome, NULL, text,
-		error);
+	return axis_import_leftover_delete_full(self, client_id, stored, inode, FALSE, 0, 0, FALSE, 0, NULL, outcome, NULL,
+		text, error);
 }
 
 gboolean
@@ -1250,7 +1261,9 @@ axis_import_leftover_delete_full(
 	gint64                       client_id,
 	const gchar                 *stored,
 	guint64                      inode,
+	gboolean                     reviewed,
 	gint64                       modified_us,
+	gint64                       reviewed_ns,
 	gboolean                     empty_only,
 	gint64                       volume_id,
 	const gchar                 *rel_path,
@@ -1397,20 +1410,23 @@ axis_import_leftover_delete_full(
 	}
 	/* Not as it was reviewed: written to, or a name added to or removed from
 	 * the folder. */
-	if (modified_us != 0 && (gint64)st.st_mtim.tv_sec * G_USEC_PER_SEC + st.st_mtim.tv_nsec / 1000 != modified_us) {
+	if (reviewed && !empty_only &&
+	    (gint64)st.st_mtim.tv_sec * G_USEC_PER_SEC + st.st_mtim.tv_nsec / 1000 != modified_us) {
 		close(dir);
 		*outcome = AXIS_IMPORT_LEFTOVER_CHANGED;
 		*why = AXIS_IMPORT_LEFTOVER_WHY_CHANGED;
-		*text = g_strdup_printf("Nothing was deleted: %s changed after the review (it was written to, or something "
+		*text = g_strdup_printf("Nothing was deleted: %s changed since the review (it was written to, or something "
 			"was added to it or taken from it).", shown);
 		return TRUE;
 	}
+	if (!reviewed)
+		reviewed_ns = 0;
 	/* (Tests: between the checks and the removal.) */
 	axis_import_hook(self, "leftover_checked", 0, (gint64)inode);
 	if (S_ISREG(st.st_mode)) {
 		AxisVolumeRecycledOutcome gone;
 
-		if (!axis_volume_write_remove_file(guard, dir, bytes->str, inode, &gone, &local)) {
+		if (!axis_volume_write_remove_file_since(guard, dir, bytes->str, inode, reviewed_ns, &gone, &local)) {
 			close(dir);
 			*why = write_refusal(local);
 			*text = g_strdup_printf("Nothing was deleted: %s", local->message);
@@ -1426,7 +1442,9 @@ axis_import_leftover_delete_full(
 		} else {
 			*outcome = AXIS_IMPORT_LEFTOVER_CHANGED;
 			*why = AXIS_IMPORT_LEFTOVER_WHY_CHANGED;
-			*text = g_strdup_printf("Nothing was deleted: %s changed while Axis looked at it.", shown);
+			*text = reviewed_ns > 0 ?
+				g_strdup_printf("Nothing was deleted: %s changed since the review (it was written to).", shown) :
+				g_strdup_printf("Nothing was deleted: %s changed while Axis looked at it.", shown);
 		}
 	} else if (empty_only) {
 		AxisVolumeFolderOutcome gone;
@@ -1448,6 +1466,11 @@ axis_import_leftover_delete_full(
 			*outcome = AXIS_IMPORT_LEFTOVER_GONE;
 			*text = g_strdup_printf("%s was already gone.", shown);
 			break;
+		case AXIS_VOLUME_FOLDER_NOT_FOLDER:
+			*outcome = AXIS_IMPORT_LEFTOVER_CHANGED;
+			*why = AXIS_IMPORT_LEFTOVER_WHY_CHANGED;
+			*text = g_strdup_printf("Nothing was deleted: %s is no longer a folder.", shown);
+			break;
 		case AXIS_VOLUME_FOLDER_NOT_EMPTY:
 			*outcome = AXIS_IMPORT_LEFTOVER_CHANGED;
 			*why = AXIS_IMPORT_LEFTOVER_WHY_NOT_EMPTY;
@@ -1467,7 +1490,7 @@ axis_import_leftover_delete_full(
 		AxisVolumeFolderOutcome gone;
 		guint removed = 0;
 
-		if (!axis_volume_write_remove_folder(guard, dir, bytes->str, inode, &gone, &removed, &local)) {
+		if (!axis_volume_write_remove_folder_since(guard, dir, bytes->str, inode, reviewed_ns, &gone, &removed, &local)) {
 			close(dir);
 			*why = removed > 0 ? AXIS_IMPORT_LEFTOVER_WHY_FAILED : write_refusal(local);
 			*text = removed > 0 ?
@@ -1490,6 +1513,11 @@ axis_import_leftover_delete_full(
 			*why = AXIS_IMPORT_LEFTOVER_WHY_NOT_AXIS;
 			*text = g_strdup_printf("Nothing was deleted: another filesystem is mounted inside %s.", shown);
 			break;
+		case AXIS_VOLUME_FOLDER_NOT_FOLDER:
+			*outcome = AXIS_IMPORT_LEFTOVER_CHANGED;
+			*why = AXIS_IMPORT_LEFTOVER_WHY_CHANGED;
+			*text = g_strdup_printf("Nothing was deleted: %s is no longer a folder.", shown);
+			break;
 		case AXIS_VOLUME_FOLDER_TOO_BIG:
 			*why = AXIS_IMPORT_LEFTOVER_WHY_NOT_AXIS;
 			*text = g_strdup_printf("Nothing was deleted: %s holds more than %u files and folders, or folders more than "
@@ -1498,7 +1526,10 @@ axis_import_leftover_delete_full(
 		default:
 			*outcome = AXIS_IMPORT_LEFTOVER_CHANGED;
 			*why = AXIS_IMPORT_LEFTOVER_WHY_CHANGED;
-			*text = g_strdup_printf("Nothing was deleted: %s changed while Axis looked at it.", shown);
+			*text = reviewed_ns > 0 ?
+				g_strdup_printf("Nothing was deleted: %s changed since the review (something in it was written to, "
+					"added or taken away).", shown) :
+				g_strdup_printf("Nothing was deleted: %s changed while Axis looked at it.", shown);
 			break;
 		}
 	}
@@ -1559,9 +1590,9 @@ axis_import_leftovers_delete_reviewed(
 		}
 		/* Every leftover: each as it was reviewed. The empty folders: the
 		 * rmdir itself refuses one that holds anything. */
-		if (!axis_import_leftover_delete_full(self, reviewed->client_id, entry->stored, entry->inode,
-		        empty_only ? 0 : entry->modified_us, empty_only, reviewed->volume_id, reviewed->rel_path, &outcome,
-		        &why, &text, &error)) {
+		if (!axis_import_leftover_delete_full(self, reviewed->client_id, entry->stored, entry->inode, TRUE,
+		        entry->modified_us, reviewed->reviewed_ns, empty_only, reviewed->volume_id, reviewed->rel_path,
+		        &outcome, &why, &text, &error)) {
 			report->not_reached = reviewed->entries->len - i;
 			report->stopped = g_strdup_printf("The database failed: %s", error != NULL ? error->message : "?");
 			report->stopped_why = AXIS_IMPORT_LEFTOVER_WHY_NONE;

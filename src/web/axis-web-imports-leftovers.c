@@ -604,8 +604,13 @@ many_run(
 		axis_import_leftovers_review(self->import, work->client_id, work->empty_only, &work->folder, &work->error);
 		return;
 	}
+	/* The time a run may take starts now, not when it was queued. */
+	work->deadline_us = g_get_monotonic_time() + (gint64)RUN_SECONDS * G_USEC_PER_SEC;
 	axis_import_leftovers_delete_reviewed(self->import, work->folder, work->empty_only, work->deadline_us,
 		work->cancellable, &work->report);
+	/* Stopping: no more asking of clients and the database. */
+	if (g_cancellable_is_cancelled(work->cancellable))
+		return;
 	/* What is left now, and the count the Downloads page and the dashboard
 	 * show, made exact again. */
 	if (!axis_import_leftovers(self->import, work->client_id, FALSE, &work->after, &local))
@@ -721,6 +726,8 @@ review_page(
 	if (n == 0) {
 		g_autofree gchar *text = folder->caution != NULL ?
 			g_strdup_printf("Nothing at %s can be deleted now. %s", folder->client_name, folder->caution) :
+			folder->write_problem != NULL ?
+			g_strdup_printf("Nothing at %s can be deleted now: %s", folder->client_name, folder->write_problem) :
 			work->empty_only ?
 			g_strdup_printf("%s has no empty folder that can be deleted now.", folder->client_name) :
 			g_strdup_printf("%s has nothing that can be deleted now.", folder->client_name);
@@ -830,6 +837,7 @@ add_count(
 ){
 	g_autofree gchar *text = NULL;
 	HtmxLi *item;
+	HtmxP *line;
 
 	if (n == 0)
 		return;
@@ -842,8 +850,8 @@ add_count(
 		/* A sentence of its own. */
 		if (n == 1 && g_ascii_islower(words[0]))
 			words[0] = g_ascii_toupper(words[0]);
-		HtmxP *line = htmx_p_new();
 
+		line = htmx_p_new();
 		htmx_element_add_class(HTMX_ELEMENT(line), "help");
 		htmx_node_set_text_content(HTMX_NODE(line), words);
 		ADD(item, line);
@@ -1118,10 +1126,20 @@ handle_many(
 		return many_notice(request, 409, (gint64)client_id, empty_only, TRUE, "Nothing was deleted: Axis is deleting "
 			"leftovers at this client already. Wait until that is done, then confirm again.", FALSE);
 	}
+	if (self->stopping || self->pending >= AXIS_WEB_IMPORTS_MAX_PENDING) {
+		/* Not accepted: the review stays, to confirm again. */
+		HtmxResponse *busy;
+
+		g_ptr_array_add(kept, g_steal_pointer(&review));
+		many_work_free(work);
+		busy = many_notice(request, 503, (gint64)client_id, empty_only, TRUE, "Nothing was deleted: Axis is busy or "
+			"stopping. Wait a few seconds, then confirm again.", FALSE);
+		htmx_response_add_header(busy, "Retry-After", "5");
+		return busy;
+	}
 	work->folder = g_steal_pointer(&review->folder);
 	work->running = TRUE;
 	g_hash_table_add(self->leftover_runs, g_memdup2(&work->client_id, sizeof(work->client_id)));
-	work->deadline_us = g_get_monotonic_time() + (gint64)RUN_SECONDS * G_USEC_PER_SEC;
 	work->cancellable = g_object_ref(self->cancellable);
 	return axis_web_imports_dispatch(self, request, many_run, many_done, work, many_work_free);
 }

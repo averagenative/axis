@@ -795,17 +795,22 @@ Axis leaves an entry when one of these is true:
   at the client.
 - Axis cannot tell it apart from what the client has now.
 - It changed after the review: another file or folder has its name, a file
-  was written to, a folder had a file or folder added or removed at its top
-  level, or an empty folder holds something now.
+  was written to, a file or folder was added to, removed from or written to
+  anywhere inside a folder, or an empty folder holds something now. Axis
+  checks the whole folder before it removes the first name in it, and leaves
+  all of it when anything changed. It goes by the time of change, which
+  setting a file's modification time back does not hide.
 - It is not Axis's to delete any more.
 
 Axis removes an empty folder alone and never anything in it. A folder that
 gets a file before Axis comes to it stays, with the file.
 
-Nothing at all is deleted when something stops the whole folder: the client
-cannot be asked what it has, the disk is away or cannot be written,
-**Read-only storage** is on, or another client keeps Axis's downloads in
-the same folder. The result page says why.
+Axis deletes nothing more from the point where something stops the whole
+folder: the client cannot be asked what it has, the disk is away or cannot
+be written, **Read-only storage** is on, or another client keeps Axis's
+downloads in the same folder. If that is met at the first entry, nothing is
+deleted. If it is met later, what Axis deleted before stays deleted and the
+result page counts it, says why it stopped and how many it did not reach.
 
 A review can be confirmed once, by the person who opened it, within 30
 minutes. If Axis restarts in between, open the review again. Axis deletes
