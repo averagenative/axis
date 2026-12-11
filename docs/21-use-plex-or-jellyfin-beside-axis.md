@@ -164,8 +164,11 @@ TV/Harbour Lights (2024) {tvdb-34567}/Season 03/Harbour Lights (2024) - S03E04 -
 Both Plex and Jellyfin read these names: the title and the year, and the
 identifier in braces, which tells the server which title it is. A series'
 folder carries its TheTVDB number when Axis has one, and its TMDb number
-otherwise. Axis hides its own work files from the servers by their names,
-which start with a dot: `.axis-partial-` for a file that is not placed yet,
+otherwise. A series that has a folder of its own on disk already, such as
+`TV/Harbour Lights`, gets its episodes in that folder instead, under the
+file names Axis gives them; see
+[Where new episodes go](07-add-a-series.md#where-new-episodes-go). Axis hides
+its own work files from the servers by their names, which start with a dot: `.axis-partial-` for a file that is not placed yet,
 and the `.axis-recycle` folder at the top of each disk.
 
 To change the names, open **System**, then **General**, then **Settings**,

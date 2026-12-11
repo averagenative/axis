@@ -580,11 +580,13 @@ set **Better releases** to **As each quality profile says**, and then:
 
 Axis then upgrades a file by the rules of the series' quality profile:
 
-- Axis puts the new file in a folder that it names itself, below the series'
-  library folder.
+- Axis puts the new file in the series' own folder, the folder that Sonarr
+  named, in the folder of its season there. The file gets the name Axis gives
+  it. Axis makes a folder of its own name only when it cannot use the series'
+  folder, and the import's page says why. See
+  [Where new episodes go](07-add-a-series.md#where-new-episodes-go).
 - Axis moves the old file to the recycle folder of its disk, and deletes it
-  after the retention time. The folder that Sonarr named stays, with anything
-  else that is in it.
+  after the retention time. Anything else in the folder stays.
 - A season pack replaces the files of its episodes one by one, each in this
   way.
 - A file with two episodes is the file of both. If Axis upgrades one of the

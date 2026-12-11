@@ -16,6 +16,12 @@
  *        nothing written; too little room makes it wait
  *   6.12 import.hardlink_policy = hardlink_only blocks the copy
  *
+ * And of series-existing-folder: a series' own folder on another disk than
+ * its library folder is used when that disk can take the file, and when it
+ * cannot (read-only, offline, full, or a copy where the series' library
+ * folder would take a hard link) the folder Axis names is, saying why; a
+ * run that died with a file placed there finishes there.
+ *
  * Each test runs in a child process in its own user and mount namespace
  * (as test-storage-mounts.c does), with two small tmpfs filesystems as the
  * disks: nothing is mounted on the host.  Where unprivileged namespaces are
@@ -163,6 +169,17 @@ typedef struct
 	gchar                *films;
 	gint64                volume_a;
 	gint64                volume_b;
+	/* A series (series_world_new()): its library folder on disk B, and
+	 * another library folder for TV on disk C, where its own folder may be. */
+	gchar                *disk_c;
+	gint64                volume_c;
+	gchar                *series;
+	gchar                *other;
+	gint64                series_root;
+	gint64                other_root;
+	/* What the stand-in series owner says its own folder is: Harbour Lights
+	 * in this library folder (0: none). */
+	gint64                own_root;
 	gint64                root_id;
 	gint64                client_id;
 	guint                 linked;
@@ -463,11 +480,16 @@ world_free(World *world)
 		;
 	umount2(world->disk_a, MNT_DETACH);
 	umount2(world->disk_b, MNT_DETACH);
+	if (world->disk_c != NULL)
+		umount2(world->disk_c, MNT_DETACH);
 	axis_test_storage_dir_free(world->dir);
 	g_free(world->tool[0]);
 	g_free(world->tool[1]);
 	g_free(world->disk_a);
 	g_free(world->disk_b);
+	g_free(world->disk_c);
+	g_free(world->series);
+	g_free(world->other);
 	g_free(world->films);
 	g_free(world->unlink_at);
 	g_free(world->rewrite_at);
@@ -1649,6 +1671,883 @@ test_dismissed_copy_times(void)
 	in_namespace(dismissed_copy_times);
 }
 
+/* ── A series' own folder on another disk (series-existing-folder) ── */
+
+#define SERIES_MODULE "testseries"
+#define EPISODE       "Harbour.Lights.S02E02.1080p.WEB-DL.DDP5.1.H.264-NTb"
+#define EPISODE_SIZE  (3 * 1024 * 1024 + 4321)
+#define SERIES_OWN    "Harbour Lights (2024) {tvdb-360002}"
+
+static gboolean
+series_resolve(
+	gpointer            data,
+	AxisDbConn         *conn,
+	gint64              download_id,
+	gint64              owner_id,
+	AxisImportTarget  **target_out,
+	gchar             **problem,
+	GError            **error
+){
+	World *world = data;
+	AxisImportTarget *target = axis_import_target_new();
+
+	*problem = NULL;
+	target->owner_id = 1;
+	target->label = g_strdup("Harbour Lights (2024)");
+	target->title = g_strdup("Harbour Lights");
+	target->year = 2024;
+	target->tvdb_id = g_strdup("360002");
+	target->grab_release = g_strdup(EPISODE);
+	target->root_id = world->series_root;
+	target->profile_ok = axis_quality_builtin_profile(AXIS_QUALITY_DEFAULT_SLUG, &target->profile);
+	*target_out = target;
+	return TRUE;
+}
+
+/* A video of the download is the episode of season 2 its name says
+ * ("S02E01"), else S02E02. */
+static gboolean
+series_match(
+	gpointer                 data,
+	const AxisImportTarget  *target,
+	const AxisRelease       *parsed,
+	const gchar             *file_name,
+	AxisImportUnit         **unit_out,
+	gchar                  **reason
+){
+	AxisImportUnit *unit = axis_import_unit_new();
+	const gchar *code = strstr(file_name, ".S02E0");
+	gint number = code != NULL && code[6] >= '1' && code[6] <= '9' ? code[6] - '0' : 2;
+
+	*reason = NULL;
+	unit->season = 2;
+	unit->episodes[0] = number;
+	unit->n_episodes = 1;
+	unit->label = g_strdup_printf("S02E%02d", number);
+	unit->episode_title = g_strdup(number == 2 ? "Storm" : "Calm");
+	*unit_out = unit;
+	return TRUE;
+}
+
+/* The series' own folder: Harbour Lights, with all of its three episode
+ * files on disk, in the library folder the test says. */
+static gboolean
+series_own_folder(
+	gpointer           data,
+	AxisDbConn        *conn,
+	AxisImportTarget  *target,
+	GError           **error
+){
+	World *world = data;
+
+	/* The folder an earlier run of the import used is kept, as the real
+	 * owner keeps it; the series' three files are in Harbour Lights. */
+	if (target->folder != NULL) {
+		if (world->own_root > 0 && (target->folder_root_id != world->own_root ||
+		    strcmp(target->folder, "Harbour Lights") != 0))
+			target->folder_others = 3;
+		return TRUE;
+	}
+	if (world->own_root > 0) {
+		target->folder_root_id = world->own_root;
+		target->folder = g_strdup("Harbour Lights");
+		target->folder_files = 3;
+	}
+	return TRUE;
+}
+
+static const AxisImportOwnerInfo series_info = {
+	.module = SERIES_MODULE,
+	.noun = "series",
+	.resolve = series_resolve,
+	.link = owner_link,
+	.note = owner_note,
+	.match = series_match,
+	.own_folder = series_own_folder
+};
+
+/* The world with a series: its library folder on disk B, another library
+ * folder for TV on disk C holding the series' own folder, Harbour Lights,
+ * with an episode file in it. */
+static World *
+series_world_new(void)
+{
+	World *world = world_new();
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *old = NULL;
+
+	world->disk_c = g_build_filename(world->dir, "disk-c", NULL);
+	axis_test_storage_mkdir(world->disk_c);
+	mount_tmpfs(world->disk_c);
+	world->volume_c = add_volume(world, world->disk_c, "Old shows disk");
+	world->series = g_build_filename(world->disk_b, "series", NULL);
+	world->other = g_build_filename(world->disk_c, "series", NULL);
+	axis_test_storage_mkdir(world->series);
+	axis_test_storage_mkdir(world->other);
+	g_assert_true(axis_storage_add_root(world->storage, world->volume_b, "series", AXIS_MEDIA_TV, NULL,
+		&world->series_root, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_storage_add_root(world->storage, world->volume_c, "series", AXIS_MEDIA_TV, NULL,
+		&world->other_root, &error));
+	g_assert_no_error(error);
+	old = g_build_filename(world->other, "Harbour Lights", "Season 01", "Harbour Lights - 1x01.mkv", NULL);
+	write_media(old, "AXISFAKE duration=2700 width=1920 height=1080 vcodec=h264", 64 * 1024);
+	world->own_root = world->other_root;
+	axis_import_add_owner(world->import, &series_info, world);
+	return world;
+}
+
+/* A download of @release in the folder @rel of @disk (volume @volume), one
+ * video for each of @names, its client's item (size @size_bytes as its
+ * client reported it; -1: none), and its import.  Returns the import. */
+static gint64
+download_at(
+	World              *world,
+	gint64              volume,
+	const gchar        *disk,
+	const gchar        *rel,
+	const gchar        *release,
+	const gchar *const *names,
+	gint64              size_bytes
+){
+	g_autofree gchar *id = NULL;
+	g_autofree gchar *size = size_bytes >= 0 ? g_strdup_printf("%" G_GINT64_FORMAT, size_bytes) : g_strdup("NULL");
+	g_autofree gchar *client_path = g_strdup_printf("/data/%s/%s", rel, release);
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *conn;
+	gint64 import_id = 0;
+	guint i;
+
+	for (i = 0; names[i] != NULL; i++) {
+		g_autofree gchar *file = g_build_filename(disk, rel, release, names[i], NULL);
+
+		write_media(file, "AXISFAKE duration=2700 width=1920 height=1080 vcodec=h264 acodec=eac3 channels=6",
+			EPISODE_SIZE);
+	}
+	axis_test_download_fake_put(world->fake, "SABnzbd_nzo_storm", release, "axis", NULL, "completed", 1000, 1000,
+		client_path, NULL);
+	id = q(world, "INSERT INTO download (client_id, client_name, client_ref, protocol, source, release_name, module,"
+		" state, size_bytes, client_path, volume_id, rel_path, sent_at, completed_at) VALUES (%" G_GINT64_FORMAT ","
+		" 'SABnzbd', 'SABnzbd_nzo_storm', 'usenet', 'file', '%s', '" SERIES_MODULE "', 'completed', %s,"
+		" '%s', %" G_GINT64_FORMAT ", '%s/%s', now(), now()) RETURNING id", world->client_id, release, size, client_path,
+		volume, rel, release);
+	conn = axis_db_pool_acquire(world->pool, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_import_request(world->import, conn, SERIES_MODULE, g_ascii_strtoll(id, NULL, 10), &import_id,
+		NULL, &error));
+	g_assert_no_error(error);
+	axis_db_pool_release(world->pool, conn);
+	g_assert_cmpint(import_id, >, 0);
+	return import_id;
+}
+
+/* The download of S02E02 on @disk (volume @volume), its client's item, and
+ * its import.  Returns the import. */
+static gint64
+episode_download(
+	World       *world,
+	gint64       volume,
+	const gchar *disk
+){
+	static const gchar *const names[] = { EPISODE ".mkv", NULL };
+
+	return download_at(world, volume, disk, "complete", EPISODE, names, EPISODE_SIZE);
+}
+
+/* How many episode files are in @top/@folder/Season 02, and whether a
+ * temporary name of Axis's is left there. */
+static guint
+episodes_in(
+	const gchar *top,
+	const gchar *folder,
+	gboolean    *temporary
+){
+	g_autofree gchar *dir = g_build_filename(top, folder, "Season 02", NULL);
+	GDir *listing = g_dir_open(dir, 0, NULL);
+	const gchar *name;
+	guint n = 0;
+
+	if (temporary != NULL)
+		*temporary = FALSE;
+	if (listing == NULL)
+		return 0;
+	while ((name = g_dir_read_name(listing)) != NULL) {
+		if (g_str_has_suffix(name, ".mkv"))
+			n++;
+		if (temporary != NULL && g_str_has_prefix(name, ".axis-partial-"))
+			*temporary = TRUE;
+	}
+	g_dir_close(listing);
+	return n;
+}
+
+/* The one episode file in @top/@folder/Season 02, or NULL when there is
+ * none (more than one fails). */
+static gchar *
+episode_in(
+	const gchar *top,
+	const gchar *folder
+){
+	g_autofree gchar *dir = g_build_filename(top, folder, "Season 02", NULL);
+	GDir *listing = g_dir_open(dir, 0, NULL);
+	const gchar *name;
+	gchar *found = NULL;
+
+	if (listing == NULL)
+		return NULL;
+	while ((name = g_dir_read_name(listing)) != NULL) {
+		if (!g_str_has_suffix(name, ".mkv"))
+			continue;
+		g_assert_null(found);
+		found = g_strdup(name);
+	}
+	g_dir_close(listing);
+	return found;
+}
+
+static void
+assert_episode_in(
+	const gchar *top,
+	const gchar *folder
+){
+	g_autofree gchar *name = episode_in(top, folder);
+
+	if (name == NULL)
+		g_error("no episode file in %s/%s/Season 02", top, folder);
+	/* The file's name is the one Axis gives it, wherever the folder. */
+	g_assert_true(g_str_has_prefix(name, "Harbour Lights (2024) - S02E02 - Storm [WEB-DL 1080p]"));
+}
+
+static void
+assert_no_episode_in(
+	const gchar *top,
+	const gchar *folder
+){
+	g_autofree gchar *name = episode_in(top, folder);
+
+	if (name != NULL)
+		g_error("an episode file in %s/%s/Season 02: %s", top, folder, name);
+}
+
+static void
+assert_reason_has(
+	World       *world,
+	gint64       id,
+	const gchar *part
+){
+	g_autofree gchar *text = q(world, "SELECT coalesce(reason_text, '') FROM import WHERE id = %" G_GINT64_FORMAT, id);
+
+	if (strstr(text, part) == NULL)
+		g_error("expected \"%s\" in the import's text: %s", part, text);
+}
+
+/* Spec: The series' own folder on another disk, which can take the file:
+ * there, copied, saying in which library folder. */
+static void
+own_folder_other_disk(void)
+{
+	World *world = series_world_new();
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	assert_episode_in(world->other, "Harbour Lights");
+	assert_no_episode_in(world->series, SERIES_OWN);
+	assert_reason_has(world, id, "Imported into the series' own folder Harbour Lights in ");
+	assert_reason_has(world, id, ", the series' library folder), where its other episodes are.");
+	assert_wf(world, "copy", "SELECT mode FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	assert_wf(world, "t", "SELECT root_id = %" G_GINT64_FORMAT " AND dest_dir = 'Harbour Lights' FROM import WHERE id = %"
+		G_GINT64_FORMAT, world->other_root, id);
+	g_assert_cmpuint(world->linked, ==, 1);
+	world_free(world);
+}
+
+static void
+test_own_folder_other_disk(void)
+{
+	in_namespace(own_folder_other_disk);
+}
+
+/* Spec: The disk of the series' own folder is read-only: the folder Axis
+ * names, in the series' library folder, saying why. */
+static void
+own_folder_read_only(void)
+{
+	World *world = series_world_new();
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+
+	remount(world->disk_c, TRUE);
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	assert_episode_in(world->series, SERIES_OWN);
+	assert_reason_has(world, id, "Imported into Axis's own folder for the series, " SERIES_OWN ", in ");
+	assert_reason_has(world, id, ", not into the series' folder Harbour Lights in ");
+	assert_reason_has(world, id, "where that folder is, is mounted read-only.");
+	remount(world->disk_c, FALSE);
+	assert_no_episode_in(world->other, "Harbour Lights");
+	world_free(world);
+}
+
+static void
+test_own_folder_read_only(void)
+{
+	in_namespace(own_folder_read_only);
+}
+
+/* Spec: The disk of the series' own folder is offline: the folder Axis
+ * names, saying why. */
+static void
+own_folder_offline(void)
+{
+	World *world = series_world_new();
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+
+	g_assert_cmpint(umount2(world->disk_c, MNT_DETACH), ==, 0);
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	assert_episode_in(world->series, SERIES_OWN);
+	assert_reason_has(world, id, ", not into the series' folder Harbour Lights in ");
+	assert_reason_has(world, id, "where that folder is, is offline (");
+	world_free(world);
+}
+
+static void
+test_own_folder_offline(void)
+{
+	in_namespace(own_folder_offline);
+}
+
+/* Spec: The disk of the series' own folder has no room for a copy of the
+ * download and the floor: the folder Axis names, saying why. */
+static void
+own_folder_full(void)
+{
+	World *world = series_world_new();
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+	g_autofree gchar *filler = g_build_filename(world->disk_c, "filler", NULL);
+	g_autofree guchar *bytes = g_malloc0(12 * 1024 * 1024);
+
+	g_assert_true(g_file_set_contents(filler, (const gchar *)bytes, 12 * 1024 * 1024, NULL));
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	assert_episode_in(world->series, SERIES_OWN);
+	assert_no_episode_in(world->other, "Harbour Lights");
+	assert_reason_has(world, id, ", not into the series' folder Harbour Lights in ");
+	assert_reason_has(world, id, "free, and a copy of the download there needs ");
+	world_free(world);
+}
+
+static void
+test_own_folder_full(void)
+{
+	in_namespace(own_folder_full);
+}
+
+/* Spec: The download is on the disk of the series' library folder, and the
+ * series' own folder on another: a hard link in the folder Axis names,
+ * never a copy into the series' own folder, saying why. */
+static void
+own_folder_would_copy(void)
+{
+	World *world = series_world_new();
+	gint64 id = episode_download(world, world->volume_b, world->disk_b);
+
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	assert_episode_in(world->series, SERIES_OWN);
+	assert_no_episode_in(world->other, "Harbour Lights");
+	assert_reason_has(world, id, "putting the file there would take a copy instead of a rename or a hard link.");
+	assert_wf(world, "hardlink", "SELECT mode FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	world_free(world);
+}
+
+static void
+test_own_folder_would_copy(void)
+{
+	in_namespace(own_folder_would_copy);
+}
+
+/* A run that died with the file placed in the series' own folder, whose
+ * disk is read-only when the next run comes: it waits for that disk (never
+ * a second copy in the folder Axis names), and finishes there once the disk
+ * can be written. */
+static void
+own_folder_in_flight(void)
+{
+	World *world = series_world_new();
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+	g_autofree gchar *state = NULL;
+
+	run_dies(world, id, "published");
+	assert_episode_in(world->other, "Harbour Lights");
+	remount(world->disk_c, TRUE);
+	g_assert_cmpstr(run(world, id), ==, "waiting");
+	state = state_of(world, id);
+	g_assert_cmpstr(state, ==, "waiting/volume_read_only");
+	assert_no_episode_in(world->series, SERIES_OWN);
+	remount(world->disk_c, FALSE);
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	assert_episode_in(world->other, "Harbour Lights");
+	assert_no_episode_in(world->series, SERIES_OWN);
+	g_assert_cmpuint(world->linked, ==, 1);
+	world_free(world);
+}
+
+static void
+test_own_folder_in_flight(void)
+{
+	in_namespace(own_folder_in_flight);
+}
+
+/* A run that died with the file given its name in the series' own folder on
+ * disk C, and the owner gives no folder of the series' own any more (shared
+ * now, say): the next run finishes in that folder, where the file is, and
+ * places no second copy in the folder Axis names; the import says where the
+ * files are. */
+static void
+own_folder_in_flight_choice_gone(void)
+{
+	World *world = series_world_new();
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+
+	run_dies(world, id, "published");
+	assert_episode_in(world->other, "Harbour Lights");
+	world->own_root = 0;
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(episodes_in(world->other, "Harbour Lights", NULL), ==, 1);
+	g_assert_cmpuint(episodes_in(world->series, SERIES_OWN, NULL), ==, 0);
+	g_assert_cmpuint(world->linked, ==, 1);
+	assert_wf(world, "t", "SELECT root_id = %" G_GINT64_FORMAT " AND dest_dir = 'Harbour Lights' FROM import WHERE id = %"
+		G_GINT64_FORMAT, world->other_root, id);
+	assert_reason_has(world, id, "Imported into the series' folder Harbour Lights in ");
+	assert_reason_has(world, id, ", the series' library folder), where an earlier run of this import began placing its "
+		"files.");
+	world_free(world);
+}
+
+static void
+test_own_folder_in_flight_choice_gone(void)
+{
+	in_namespace(own_folder_in_flight_choice_gone);
+}
+
+/* The same, the owner now giving a folder of the series in its own library
+ * folder (disk B): the run still finishes on disk C, with one copy. */
+static void
+own_folder_in_flight_choice_moved(void)
+{
+	World *world = series_world_new();
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+	g_autofree gchar *there = g_build_filename(world->series, "Harbour Lights", NULL);
+
+	run_dies(world, id, "published");
+	axis_test_storage_mkdir(there);
+	world->own_root = world->series_root;
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(episodes_in(world->other, "Harbour Lights", NULL), ==, 1);
+	g_assert_cmpuint(episodes_in(world->series, "Harbour Lights", NULL), ==, 0);
+	g_assert_cmpuint(episodes_in(world->series, SERIES_OWN, NULL), ==, 0);
+	g_assert_cmpuint(world->linked, ==, 1);
+	assert_wf(world, "t", "SELECT root_id = %" G_GINT64_FORMAT " FROM import WHERE id = %" G_GINT64_FORMAT,
+		world->other_root, id);
+	world_free(world);
+}
+
+static void
+test_own_folder_in_flight_choice_moved(void)
+{
+	in_namespace(own_folder_in_flight_choice_moved);
+}
+
+/* A run that died with the file copied under its temporary name on disk C,
+ * and the choice gone since: the next run looks for it there, so
+ * that no hidden copy is left on that disk, and places the file there. */
+static void
+own_folder_in_flight_temporary(void)
+{
+	World *world = series_world_new();
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+	gboolean temporary = FALSE;
+
+	run_dies(world, id, "copied");
+	g_assert_cmpuint(episodes_in(world->other, "Harbour Lights", &temporary), ==, 0);
+	g_assert_true(temporary);
+	world->own_root = 0;
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(episodes_in(world->other, "Harbour Lights", &temporary), ==, 1);
+	g_assert_false(temporary);
+	g_assert_cmpuint(episodes_in(world->series, SERIES_OWN, &temporary), ==, 0);
+	g_assert_false(temporary);
+	g_assert_cmpuint(world->linked, ==, 1);
+	world_free(world);
+}
+
+static void
+test_own_folder_in_flight_temporary(void)
+{
+	in_namespace(own_folder_in_flight_temporary);
+}
+
+/* A run that waits once it holds the series (disk C read-only) while the
+ * choice has moved to the series' library folder: the import's library
+ * folder stays the one its file is in, so the next run finishes there and
+ * makes no folder of that name on disk B. */
+static void
+own_folder_in_flight_waits(void)
+{
+	World *world = series_world_new();
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+	g_autofree gchar *state = NULL;
+	g_autofree gchar *made = g_build_filename(world->series, "Harbour Lights", NULL);
+
+	run_dies(world, id, "published");
+	remount(world->disk_c, TRUE);
+	world->own_root = world->series_root;
+	g_assert_cmpstr(run(world, id), ==, "waiting");
+	state = state_of(world, id);
+	g_assert_cmpstr(state, ==, "waiting/volume_read_only");
+	assert_wf(world, "t", "SELECT root_id = %" G_GINT64_FORMAT " FROM import WHERE id = %" G_GINT64_FORMAT,
+		world->other_root, id);
+	remount(world->disk_c, FALSE);
+	world->own_root = 0;
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(episodes_in(world->other, "Harbour Lights", NULL), ==, 1);
+	g_assert_false(g_file_test(made, G_FILE_TEST_EXISTS));
+	g_assert_cmpuint(episodes_in(world->series, SERIES_OWN, NULL), ==, 0);
+	g_assert_cmpuint(world->linked, ==, 1);
+	world_free(world);
+}
+
+static void
+test_own_folder_in_flight_waits(void)
+{
+	in_namespace(own_folder_in_flight_waits);
+}
+
+#define PACK "Harbour.Lights.S02.1080p.WEB-DL.DDP5.1.H.264-NTb"
+
+/* A pack whose first run went to the folder Axis names (disk C read-only)
+ * and died after it recorded one file: the next run, which would take the
+ * series' own folder on disk C, puts the rest in the same folder as the
+ * first, so that one import is never split. */
+static void
+own_folder_pack_stays(void)
+{
+	static const gchar *const names[] = {
+		"Harbour.Lights.S02E01.1080p.WEB-DL.DDP5.1.H.264-NTb.mkv",
+		"Harbour.Lights.S02E02.1080p.WEB-DL.DDP5.1.H.264-NTb.mkv", NULL
+	};
+	World *world = series_world_new();
+	gint64 id = download_at(world, world->volume_a, world->disk_a, "complete", PACK, names, 2 * EPISODE_SIZE);
+
+	remount(world->disk_c, TRUE);
+	run_dies(world, id, "linked");
+	g_assert_cmpuint(world->linked, ==, 1);
+	g_assert_cmpuint(episodes_in(world->series, SERIES_OWN, NULL), ==, 1);
+	remount(world->disk_c, FALSE);
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(episodes_in(world->series, SERIES_OWN, NULL), ==, 2);
+	g_assert_cmpuint(episodes_in(world->other, "Harbour Lights", NULL), ==, 0);
+	g_assert_cmpuint(world->linked, ==, 2);
+	assert_reason_has(world, id, "Imported into Axis's own folder for the series, " SERIES_OWN ", in ");
+	assert_reason_has(world, id, ", where an earlier run of this import began placing its files.");
+	world_free(world);
+}
+
+static void
+test_own_folder_pack_stays(void)
+{
+	in_namespace(own_folder_pack_stays);
+}
+
+/* Disk C has no room for the copy, and the client gave no size: the files
+ * are measured, and the import goes to the folder Axis names at once,
+ * saying why, instead of waiting for room on disk C. */
+static void
+own_folder_size_unknown(void)
+{
+	World *world = series_world_new();
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+	g_autofree gchar *filler = g_build_filename(world->disk_c, "filler", NULL);
+	g_autofree guchar *bytes = g_malloc0(12 * 1024 * 1024);
+
+	g_assert_true(g_file_set_contents(filler, (const gchar *)bytes, 12 * 1024 * 1024, NULL));
+	g_free(q(world, "UPDATE download SET size_bytes = NULL RETURNING id"));
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(episodes_in(world->series, SERIES_OWN, NULL), ==, 1);
+	g_assert_cmpuint(episodes_in(world->other, "Harbour Lights", NULL), ==, 0);
+	assert_reason_has(world, id, ", not into the series' folder Harbour Lights in ");
+	/* (Its measured size: the 3 MiB of the episode file.) */
+	assert_reason_has(world, id, "free, and a copy of the download there needs 3\xc2\xa0MiB with ");
+	world_free(world);
+}
+
+static void
+test_own_folder_size_unknown(void)
+{
+	in_namespace(own_folder_size_unknown);
+}
+
+/* The client gave no size and disk C has room: the measured files fit, and
+ * the file is copied into the series' own folder. */
+static void
+own_folder_size_measured(void)
+{
+	World *world = series_world_new();
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+
+	g_free(q(world, "UPDATE download SET size_bytes = 0 RETURNING id"));
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(episodes_in(world->other, "Harbour Lights", NULL), ==, 1);
+	g_assert_cmpuint(episodes_in(world->series, SERIES_OWN, NULL), ==, 0);
+	world_free(world);
+}
+
+static void
+test_own_folder_size_measured(void)
+{
+	in_namespace(own_folder_size_measured);
+}
+
+/* The client's size is too small for what is copied: the check lets disk C
+ * be used, and the copy finds no room there after all.  Nothing of the
+ * import is on disk C, so it goes to the folder Axis names, saying why,
+ * instead of waiting. */
+static void
+own_folder_full_after_all(void)
+{
+	World *world = series_world_new();
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+	g_autofree gchar *filler = g_build_filename(world->disk_c, "filler", NULL);
+	g_autofree guchar *bytes = g_malloc0(12 * 1024 * 1024);
+
+	g_assert_true(g_file_set_contents(filler, (const gchar *)bytes, 12 * 1024 * 1024, NULL));
+	g_free(q(world, "UPDATE download SET size_bytes = 1000 RETURNING id"));
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(episodes_in(world->series, SERIES_OWN, NULL), ==, 1);
+	g_assert_cmpuint(episodes_in(world->other, "Harbour Lights", NULL), ==, 0);
+	assert_reason_has(world, id, ", not into the series' folder Harbour Lights in ");
+	assert_reason_has(world, id, "free, and a copy of the files there needs ");
+	assert_wf(world, "t", "SELECT root_id = %" G_GINT64_FORMAT " AND mode = 'copy' FROM import WHERE id = %"
+		G_GINT64_FORMAT, world->series_root, id);
+	world_free(world);
+}
+
+static void
+test_own_folder_full_after_all(void)
+{
+	in_namespace(own_folder_full_after_all);
+}
+
+/* The download is inside the library folder of the series' own folder:
+ * not used, saying why. */
+static void
+own_folder_download_inside(void)
+{
+	static const gchar *const names[] = { EPISODE ".mkv", NULL };
+	World *world = series_world_new();
+	gint64 id = download_at(world, world->volume_c, world->disk_c, "series/complete", EPISODE, names, EPISODE_SIZE);
+
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(episodes_in(world->series, SERIES_OWN, NULL), ==, 1);
+	g_assert_cmpuint(episodes_in(world->other, "Harbour Lights", NULL), ==, 0);
+	assert_reason_has(world, id, "not into the series' folder Harbour Lights in series: the download is inside series "
+		"(or holds it).");
+	world_free(world);
+}
+
+static void
+test_own_folder_download_inside(void)
+{
+	in_namespace(own_folder_download_inside);
+}
+
+/* The library folder the owner names is not one for TV, or one Axis does
+ * not know: not used, saying why. */
+static void
+own_folder_not_tv(void)
+{
+	World *world = series_world_new();
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+
+	world->own_root = world->root_id;
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(episodes_in(world->series, SERIES_OWN, NULL), ==, 1);
+	assert_reason_has(world, id, "not into the series' folder Harbour Lights in films: films is not a library folder for "
+		"TV.");
+	world_free(world);
+
+	world = series_world_new();
+	id = episode_download(world, world->volume_a, world->disk_a);
+	world->own_root = world->other_root + 1000;
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(episodes_in(world->series, SERIES_OWN, NULL), ==, 1);
+	assert_reason_has(world, id, "not into the series' folder Harbour Lights in another library folder: Axis does not "
+		"know that library folder now.");
+	world_free(world);
+}
+
+static void
+test_own_folder_not_tv(void)
+{
+	in_namespace(own_folder_not_tv);
+}
+
+/* A run that fails at @step (an injected failure, as a lost database or a
+ * failed lookup would): it fails, saying where, and is retried. */
+static void
+run_fails(
+	World       *world,
+	gint64       id,
+	const gchar *step
+){
+	g_autoptr(GError) error = NULL;
+	AxisImportReport report;
+
+	world->at = step;
+	world->verdict = AXIS_IMPORT_HOOK_FAIL;
+	world->seen = 0;
+	memset(&report, 0, sizeof(report));
+	g_assert_false(axis_import_run(world->import, id, NULL, &report, &error));
+	g_assert_nonnull(error);
+	g_assert_nonnull(strstr(error->message, step));
+	world->at = NULL;
+	world->verdict = AXIS_IMPORT_HOOK_GO;
+}
+
+/* Spec: a lookup of the series' library folder that fails, on a run of an
+ * import that has a file placed (not recorded) in another library folder,
+ * fails the run, and changes nothing: the import's library folder stays the
+ * one its file is in, and the next run finishes the file there, one copy. */
+static void
+own_folder_lookup_fails(void)
+{
+	World *world = series_world_new();
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+
+	run_dies(world, id, "published");
+	assert_episode_in(world->other, "Harbour Lights");
+	run_fails(world, id, "root_lookup");
+	assert_wf(world, "t", "SELECT root_id = %" G_GINT64_FORMAT " FROM import WHERE id = %" G_GINT64_FORMAT,
+		world->other_root, id);
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(episodes_in(world->other, "Harbour Lights", NULL), ==, 1);
+	g_assert_cmpuint(episodes_in(world->series, SERIES_OWN, NULL), ==, 0);
+	g_assert_cmpuint(episodes_in(world->series, "Harbour Lights", NULL), ==, 0);
+	g_assert_cmpuint(world->linked, ==, 1);
+	assert_wf(world, "t", "SELECT root_id = %" G_GINT64_FORMAT " FROM import WHERE id = %" G_GINT64_FORMAT,
+		world->other_root, id);
+	world_free(world);
+}
+
+static void
+test_own_folder_lookup_fails(void)
+{
+	in_namespace(own_folder_lookup_fails);
+}
+
+/* Spec: the first run of a series import has the series' library folder as
+ * its library folder from its start (what import.started tells), before it
+ * chooses. */
+static void
+own_folder_first_run_library(void)
+{
+	World *world = series_world_new();
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+
+	assert_wf(world, "t", "SELECT root_id IS NULL FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	run_fails(world, id, "root_lookup");
+	assert_wf(world, "t", "SELECT root_id = %" G_GINT64_FORMAT " FROM import WHERE id = %" G_GINT64_FORMAT,
+		world->series_root, id);
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	assert_wf(world, "t", "SELECT root_id = %" G_GINT64_FORMAT " FROM import WHERE id = %" G_GINT64_FORMAT,
+		world->other_root, id);
+	world_free(world);
+}
+
+static void
+test_own_folder_first_run_library(void)
+{
+	in_namespace(own_folder_first_run_library);
+}
+
+/* Spec: a database error while the download's size is read fails the run to
+ * be retried: nothing is placed and the folder is not decided; the next run
+ * chooses as usual. */
+static void
+own_folder_size_db_error(void)
+{
+	World *world = series_world_new();
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+
+	run_fails(world, id, "download_size");
+	g_assert_cmpuint(episodes_in(world->other, "Harbour Lights", NULL), ==, 0);
+	g_assert_cmpuint(episodes_in(world->series, SERIES_OWN, NULL), ==, 0);
+	assert_wf(world, "f", "SELECT EXISTS (SELECT 1 FROM import_file WHERE import_id = %" G_GINT64_FORMAT
+		" AND dest_dir IS NOT NULL)", id);
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(episodes_in(world->other, "Harbour Lights", NULL), ==, 1);
+	world_free(world);
+}
+
+static void
+test_own_folder_size_db_error(void)
+{
+	in_namespace(own_folder_size_db_error);
+}
+
+/* Spec: the library folder an earlier run placed files in is gone: the
+ * import is blocked, saying what is true, and nothing is placed anywhere. */
+static void
+own_folder_no_root(void)
+{
+	World *world = series_world_new();
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *state = NULL;
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+
+	run_dies(world, id, "published");
+	assert_episode_in(world->other, "Harbour Lights");
+	g_assert_true(axis_storage_remove_root(world->storage, world->other_root, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(run(world, id), ==, "blocked");
+	state = state_of(world, id);
+	g_assert_cmpstr(state, ==, "blocked/no_root");
+	assert_reason_has(world, id, "is no longer one of Axis's, so Axis cannot finish this import");
+	assert_reason_has(world, id, "in the folder Harbour Lights inside that library folder: dismiss the import");
+	g_assert_cmpuint(episodes_in(world->series, SERIES_OWN, NULL), ==, 0);
+	g_assert_cmpuint(episodes_in(world->series, "Harbour Lights", NULL), ==, 0);
+	g_assert_cmpuint(episodes_in(world->other, "Harbour Lights", NULL), ==, 1);
+	world_free(world);
+}
+
+static void
+test_own_folder_no_root(void)
+{
+	in_namespace(own_folder_no_root);
+}
+
+/* Spec: a folder name recorded by an earlier run that Axis cannot write
+ * exactly blocks the import (bad_name), and places nothing. */
+static void
+own_folder_bad_name(void)
+{
+	World *world = series_world_new();
+	g_autofree gchar *state = NULL;
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+
+	run_dies(world, id, "published");
+	g_free(q(world, "UPDATE import_file SET dest_dir = '..' WHERE import_id = %" G_GINT64_FORMAT
+		" AND dest_dir IS NOT NULL RETURNING id", id));
+	g_assert_cmpstr(run(world, id), ==, "blocked");
+	state = state_of(world, id);
+	g_assert_cmpstr(state, ==, "blocked/bad_name");
+	assert_reason_has(world, id, "so the rest of its files cannot go there: dismiss the import");
+	g_assert_cmpuint(episodes_in(world->series, SERIES_OWN, NULL), ==, 0);
+	world_free(world);
+}
+
+static void
+test_own_folder_bad_name(void)
+{
+	in_namespace(own_folder_bad_name);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1672,5 +2571,26 @@ main(int argc, char **argv)
 	g_test_add_func("/import/mounts/copy-crash-unverified", test_copy_crash_unverified);
 	g_test_add_func("/import/mounts/dismissed-copy-removed", test_dismissed_copy_removed);
 	g_test_add_func("/import/mounts/dismissed-copy-times", test_dismissed_copy_times);
+	g_test_add_func("/import/mounts/own-folder/other-disk", test_own_folder_other_disk);
+	g_test_add_func("/import/mounts/own-folder/read-only", test_own_folder_read_only);
+	g_test_add_func("/import/mounts/own-folder/offline", test_own_folder_offline);
+	g_test_add_func("/import/mounts/own-folder/full", test_own_folder_full);
+	g_test_add_func("/import/mounts/own-folder/would-copy", test_own_folder_would_copy);
+	g_test_add_func("/import/mounts/own-folder/in-flight", test_own_folder_in_flight);
+	g_test_add_func("/import/mounts/own-folder/in-flight-choice-gone", test_own_folder_in_flight_choice_gone);
+	g_test_add_func("/import/mounts/own-folder/in-flight-choice-moved", test_own_folder_in_flight_choice_moved);
+	g_test_add_func("/import/mounts/own-folder/in-flight-temporary", test_own_folder_in_flight_temporary);
+	g_test_add_func("/import/mounts/own-folder/in-flight-waits", test_own_folder_in_flight_waits);
+	g_test_add_func("/import/mounts/own-folder/pack-stays", test_own_folder_pack_stays);
+	g_test_add_func("/import/mounts/own-folder/size-unknown", test_own_folder_size_unknown);
+	g_test_add_func("/import/mounts/own-folder/size-measured", test_own_folder_size_measured);
+	g_test_add_func("/import/mounts/own-folder/full-after-all", test_own_folder_full_after_all);
+	g_test_add_func("/import/mounts/own-folder/download-inside", test_own_folder_download_inside);
+	g_test_add_func("/import/mounts/own-folder/not-tv", test_own_folder_not_tv);
+	g_test_add_func("/import/mounts/own-folder/lookup-fails", test_own_folder_lookup_fails);
+	g_test_add_func("/import/mounts/own-folder/first-run-library", test_own_folder_first_run_library);
+	g_test_add_func("/import/mounts/own-folder/size-db-error", test_own_folder_size_db_error);
+	g_test_add_func("/import/mounts/own-folder/no-root", test_own_folder_no_root);
+	g_test_add_func("/import/mounts/own-folder/bad-name", test_own_folder_bad_name);
 	return g_test_run();
 }
