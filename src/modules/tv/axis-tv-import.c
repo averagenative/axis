@@ -2107,22 +2107,35 @@ search_now(
 	gchar        **said,
 	GError       **error
 ){
+	g_autoptr(GError) first = NULL;
 	guint queued = 0;
 	guint recent = 0;
+	guint failed = 0;
 	guint i;
 
 	*said = NULL;
 	for (i = 0; items != NULL && i < items->len; i++) {
+		g_autoptr(GError) local = NULL;
 		AxisTvAsked asked = AXIS_TV_ASKED_NOTHING;
 		guint n = 0;
 
 		if (!axis_tv_ask_search(data, owner_id, AXIS_TV_SCOPE_EPISODE, g_array_index(items, gint64, i), FALSE, user,
-		        &asked, &n, error))
-			return FALSE;
+		        &asked, &n, &local)) {
+			failed++;
+			if (first == NULL)
+				first = g_steal_pointer(&local);
+			continue;
+		}
 		if (asked == AXIS_TV_ASKED_QUEUED)
 			queued++;
 		else if (asked == AXIS_TV_ASKED_RECENT)
 			recent++;
+	}
+	if (failed > 0) {
+		/* An error, so that the caller shows it as a problem: how many went. */
+		g_set_error(error, AXIS_TV_ERROR, AXIS_TV_ERROR_FAILED, "%u of the %u episodes it held were queued for a "
+			"search and %u could not be: %s", queued, items->len, failed, first->message);
+		return FALSE;
 	}
 	if (items == NULL || items->len == 0)
 		*said = g_strdup("No search was asked: it held no episode the series still has.");

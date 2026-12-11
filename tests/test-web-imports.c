@@ -5057,7 +5057,8 @@ test_file_delete(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Axis deletes it from there after 2 days");
 	assert_contains(reply.body, "an administrator can put it back from Duplicates, Recycled duplicates");
 	assert_contains(reply.body, "Delete Hearth (1995) {tmdb-6001} [WEB-DL 1080p].mkv");
-	assert_contains(reply.body, "Axis does not search for a replacement by itself");
+	assert_contains(reply.body, "A monitored title is searched for again at its next scheduled search");
+	assert_lacks(reply.body, "Axis does not search for a replacement by itself");
 	assert_contains(reply.body, "name=\"confirm\"");
 	digest = digest_of(reply.body);
 	axis_test_reply_clear(&reply);
@@ -5127,6 +5128,16 @@ test_file_delete(Fixture *fx, gconstpointer data)
 		title_id_of(fx, hearth));
 	assert_not_deleted(fx, file, hearth, path, digest, "An import of Hearth (1995) is open");
 	exec(fx, "DELETE FROM import WHERE source_path = 'downloads/Hearth.Other'");
+	/* An import of another title placed this very file (its destination
+	 * inode and disk) and has not linked it: still open, so it stays. */
+	exec(fx, "INSERT INTO import (module, owner_id, title_label, source_path, state, dest_volume_id)"
+		" VALUES ('movies', %" G_GINT64_FORMAT ", 'Other (1999)', 'downloads/Other.Placed', 'running', %"
+		G_GINT64_FORMAT ")", (gint64)987654, fx->volume_id);
+	exec(fx, "INSERT INTO import_file (import_id, position, path, kind, dest_inode) SELECT i.id, 0, 'x.mkv', 'video',"
+		" lf.inode FROM import i, library_file lf WHERE i.source_path = 'downloads/Other.Placed' AND lf.id = %"
+		G_GINT64_FORMAT, file);
+	assert_not_deleted(fx, file, hearth, path, digest, "The import that placed");
+	exec(fx, "DELETE FROM import WHERE source_path = 'downloads/Other.Placed'");
 	/* A download of the film is on the way. */
 	exec(fx, "INSERT INTO movie_grab (movie_id, release_name, protocol, name_key) VALUES (%" G_GINT64_FORMAT ","
 		" 'Hearth.1995.2160p.WEB-DL.x265-GRP', 'torrent', 'hearth-open-grab')", hearth);
@@ -5280,6 +5291,20 @@ test_file_delete_and_search(Fixture *fx, gconstpointer data)
 		axis_test_reply_clear(&reply);
 		loose_form = g_strdup_printf("confirm=yes&search=yes&digest=%s", loose_digest);
 		assert_post(fx, loose_page, loose_review, loose_form, 409, "It is not linked to a movie or an episode");
+		/* An open import placed it and has not linked it: not even a file of
+		 * no title goes. */
+		exec(fx, "INSERT INTO import (module, owner_id, title_label, source_path, state, dest_volume_id)"
+			" VALUES ('movies', %" G_GINT64_FORMAT ", 'Other (1999)', 'downloads/Loose.Placed', 'blocked', %"
+			G_GINT64_FORMAT ")", (gint64)987655, fx->volume_id);
+		exec(fx, "INSERT INTO import_file (import_id, position, path, kind, dest_inode) SELECT i.id, 0, 'x.mkv',"
+			" 'video', lf.inode FROM import i, library_file lf WHERE i.source_path = 'downloads/Loose.Placed'"
+			" AND lf.id = %" G_GINT64_FORMAT, loose_file);
+		g_free(loose_form);
+		loose_form = g_strdup_printf("confirm=yes&digest=%s", loose_digest);
+		assert_post(fx, loose_page, loose_review, loose_form, 409, "The import that placed");
+		g_assert_true(g_file_test(loose, G_FILE_TEST_IS_REGULAR));
+		assert_qf(fx, "0", "SELECT count(*) FROM import_recycle");
+		exec(fx, "DELETE FROM import WHERE source_path = 'downloads/Loose.Placed'");
 		g_assert_true(g_file_test(loose, G_FILE_TEST_IS_REGULAR));
 		g_free(loose_form);
 		loose_form = g_strdup_printf("confirm=yes&digest=%s", loose_digest);
@@ -5377,6 +5402,69 @@ test_file_delete_and_search(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * "Delete for good" when the recycle folder keeps nothing: the page says so,
+ * and a review made while files were kept cannot be confirmed once the
+ * retention is 0 (its digest changed).
+ */
+static void
+test_file_delete_no_retention(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *review = NULL;
+	g_autofree gchar *kept_digest = NULL;
+	g_autofree gchar *form = NULL;
+	gint64 reed = add_film(fx, "108");
+	gint64 file = film_file(fx, reed, "Reed (1990) {tmdb-6007}", "Reed (1990) {tmdb-6007} [WEB-DL 1080p].mkv", FALSE,
+		&path);
+	AxisTestReply reply;
+
+	page = g_strdup_printf("/library/file/%" G_GINT64_FORMAT, file);
+	review = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/delete", file);
+	/* A file indexed as a symbolic link is not offered, and the review
+	 * refuses: Axis does not delete through links. */
+	exec(fx, "UPDATE library_file SET kind = 'symlink' WHERE id = %" G_GINT64_FORMAT, file);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "Axis does not delete through links");
+	assert_lacks(reply.body, review);
+	axis_test_reply_clear(&reply);
+	assert_post(fx, page, review, "confirm=yes&digest=0123456789abcdef0123456789abcdef", 409,
+		"does not delete through links");
+	exec(fx, "UPDATE library_file SET kind = 'video' WHERE id = %" G_GINT64_FORMAT, file);
+	g_assert_true(g_file_test(path, G_FILE_TEST_IS_REGULAR));
+	kept_digest = file_digest(fx, file);
+
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_RETENTION, "0", &error));
+	g_assert_no_error(error);
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+	/* The review made while files were kept does not hold now. */
+	assert_not_deleted(fx, file, reed, path, kept_digest, "changed since this page was shown");
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "it is deleted for good at the next clean-up");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, review);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The recycle folder keeps nothing");
+	assert_contains(reply.body, "Delete Reed (1990) {tmdb-6007} [WEB-DL 1080p].mkv for good");
+	assert_contains(reply.body, "Delete for good");
+	assert_contains(reply.body, "It cannot be brought back");
+	form = g_strdup_printf("confirm=yes&digest=%s", digest_of(reply.body));
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, review, review, form);
+	if (reply.status != 200)
+		g_error("expected the page of what was done, got %u:\n%s", reply.status, reply.body);
+	assert_contains(reply.body, "is deleted for good at the next clean-up");
+	axis_test_reply_clear(&reply);
+	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+	assert_qf(fx, "0", "SELECT count(*) FROM library_file WHERE id = %" G_GINT64_FORMAT, file);
+	assert_qf(fx, "0", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, reed);
+	assert_qf(fx, "true", "SELECT (count(*) = 1 AND bool_and(remove_after <= now() + interval '1 minute'))::text"
+		" FROM import_recycle");
+}
+
+/*
  * A missing file's page: no Read this file again; Search for a replacement,
  * a person's Search now; Remove this record now, the scan's own removal at
  * once, after one confirmation, with nothing on any disk touched.  A viewer
@@ -5395,6 +5483,10 @@ test_file_missing(Fixture *fx, gconstpointer data)
 	gint64 thistle = add_film(fx, "110");
 	gint64 file = film_file(fx, thistle, "Thistle (1981) {tmdb-6005}", "Thistle (1981) {tmdb-6005} [WEB-DL 1080p].mkv",
 		TRUE, &path);
+	gint64 bramble = add_film(fx, "109");
+	g_autofree gchar *other_path = NULL;
+	gint64 other = film_file(fx, bramble, "Bramble (1988) {tmdb-6008}", "Bramble (1988) {tmdb-6008} [WEB-DL 1080p].mkv",
+		TRUE, &other_path);
 	AxisTestReply reply;
 
 	page = g_strdup_printf("/library/file/%" G_GINT64_FORMAT, file);
@@ -5423,9 +5515,10 @@ test_file_missing(Fixture *fx, gconstpointer data)
 	assert_post(fx, page, search, "", 409, "it is not marked missing yet");
 	assert_post(fx, page, forget, "", 409, "it is not marked missing yet");
 
-	/* Missing. */
-	exec(fx, "UPDATE library_file SET state = 'missing', missing_at = now() - interval '1 hour' WHERE id = %"
-		G_GINT64_FORMAT, file);
+	/* Missing; a second film's file in the same root is missing too. */
+	exec(fx, "UPDATE library_file SET state = 'missing', suspected_at = now() - interval '2 hours',"
+		" suspected_scan_id = (SELECT max(id) FROM library_scan), missing_at = now() - interval '1 hour'"
+		" WHERE id IN (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ")", file, other);
 	/* A viewer: nothing of it. */
 	reply = get_as(fx, fx->viewer, page);
 	g_assert_cmpuint(reply.status, ==, 200);
@@ -5477,6 +5570,26 @@ test_file_missing(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Thistle (1981)");
 	axis_test_reply_clear(&reply);
 	assert_qf(fx, "1", "SELECT count(*) FROM library_file WHERE id = %" G_GINT64_FORMAT, file);
+	/* Not while a scan of its disk holds the disk's lock: refused, nothing
+	 * removed. */
+	{
+		g_autoptr(AxisDbResult) got = NULL;
+		g_autofree gchar *volume = g_strdup_printf("%" G_GINT64_FORMAT, fx->volume_id);
+		const gchar *params[1] = { volume };
+		AxisDbConn *scan = axis_db_pool_acquire(fx->t->pool, NULL);
+
+		g_assert_nonnull(scan);
+		g_assert_true(axis_db_conn_exec(scan, "SELECT pg_try_advisory_lock(hashtext('axis.library.volume'),"
+			" $1::integer)", 1, params, &got, NULL));
+		g_assert_cmpstr(axis_db_result_get_text(got, 0, 0), ==, "t");
+		axis_db_conn_note_session_lock(scan);
+		assert_post(fx, forget, forget, "", 409, "A scan of its disk is running now");
+		assert_qf(fx, "1", "SELECT count(*) FROM library_file WHERE id = %" G_GINT64_FORMAT, file);
+		assert_qf(fx, "1", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, thistle);
+		g_assert_true(axis_db_conn_unlock(scan, "SELECT pg_advisory_unlock(hashtext('axis.library.volume'),"
+			" $1::integer)", 1, params, NULL));
+		axis_db_pool_release(fx->t->pool, scan);
+	}
 	/* Then removed, with its link and what was read of it; the folder on the
 	 * disk as it was. */
 	assert_post(fx, forget, forget, "", 200, "Nothing on any disk was touched");
@@ -5484,6 +5597,10 @@ test_file_missing(Fixture *fx, gconstpointer data)
 	assert_qf(fx, "0", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, thistle);
 	assert_qf(fx, "0", "SELECT count(*) FROM media_info WHERE file_id = %" G_GINT64_FORMAT, file);
 	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle");
+	/* The other missing file of the root, its record and its links, stay. */
+	assert_qf(fx, "1", "SELECT count(*) FROM library_file WHERE id = %" G_GINT64_FORMAT " AND state = 'missing'", other);
+	assert_qf(fx, "1", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, bramble);
+	assert_qf(fx, "1", "SELECT count(*) FROM media_info WHERE file_id = %" G_GINT64_FORMAT, other);
 	g_assert_true(g_file_test(folder, G_FILE_TEST_IS_DIR));
 	reply = post_as(fx, fx->admin, "/duplicates", forget, "");
 	g_assert_cmpuint(reply.status, ==, 404);
@@ -5554,6 +5671,7 @@ main(int argc, char **argv)
 #define ADD_FILE_PAGE(path, func) AXIS_TEST_ADD_DB_CASE(path, Fixture, FILE_PAGE, func)
 	ADD_FILE_PAGE("/web/imports/file/delete", test_file_delete);
 	ADD_FILE_PAGE("/web/imports/file/delete-and-search", test_file_delete_and_search);
+	ADD_FILE_PAGE("/web/imports/file/delete-no-retention", test_file_delete_no_retention);
 	ADD_FILE_PAGE("/web/imports/file/missing", test_file_missing);
 #undef ADD
 	return g_test_run();

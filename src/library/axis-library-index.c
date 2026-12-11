@@ -827,6 +827,14 @@ axis_library_index_remove_missing(
 	const gchar *params[4];
 
 	*removed = 0;
+	/* Fail closed: file_id 0 means every missing file of the root, and that
+	 * is never asked sooner than the scan's own retention. */
+	if (file_id == 0 && days < AXIS_LIBRARY_RETENTION_DAYS) {
+		g_set_error(error, AXIS_LIBRARY_ERROR, AXIS_LIBRARY_ERROR_FAILED,
+			"the records of every missing file of root %" G_GINT64_FORMAT " cannot be removed after %d days: the "
+			"retention is %d", root_id, days, AXIS_LIBRARY_RETENTION_DAYS);
+		return FALSE;
+	}
 	params[0] = root;
 	params[1] = before;
 	params[2] = age;
@@ -893,11 +901,15 @@ axis_library_forget_missing(
 		 * root's conclusions are made with, as the scan's removal is. */
 		volume = axis_library_int_text(volume_id);
 		params[0] = volume;
-		ok = axis_db_conn_exec(conn, "SELECT pg_try_advisory_xact_lock_shared(" AXIS_LIBRARY_VOLUME_LOCK_KEY ")", 1,
-			params, &rows, error);
-		if (ok && (!axis_db_result_get_boolean(rows, 0, 0, &got) || !got))
-			*refusal = g_strdup("A scan of its disk is running now. Nothing was removed: try again when it has "
-				"finished.");
+		if (volume_id <= 0 || volume_id > G_MAXINT32) {
+			*refusal = g_strdup("Its disk is not one Axis can lock, so nothing was removed.");
+		} else {
+			ok = axis_db_conn_exec(conn, "SELECT pg_try_advisory_xact_lock_shared(" AXIS_LIBRARY_VOLUME_LOCK_KEY ")", 1,
+				params, &rows, error);
+			if (ok && (!axis_db_result_get_boolean(rows, 0, 0, &got) || !got))
+				*refusal = g_strdup("A scan of its disk is running now. Nothing was removed: try again when it has "
+					"finished.");
+		}
 	}
 	if (ok && *refusal == NULL) {
 		g_clear_pointer(&rows, axis_db_result_free);

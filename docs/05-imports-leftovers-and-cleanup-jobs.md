@@ -643,8 +643,18 @@ What to expect:
   episode that the file held, as soon as the file is gone. This is the
   same search as **Search now** on the title's page. A file of no movie or
   episode has nothing to search for.
-- Axis never deletes a file or searches for a replacement by itself. Only
-  your request does it.
+- Axis never deletes a file by itself. A monitored movie or episode with
+  no file is wanted again, so Axis searches for it at its next scheduled
+  search, and **Delete and search** does it now. A title that is not
+  monitored is not searched for.
+- Axis does not delete a file that is indexed as a symbolic link, and the
+  page offers no deletion for it.
+- If the file was moved but Axis could not write its record, Axis does not
+  start the search. The hourly clean-up job finishes the record, and the
+  page says so.
+- If the search cannot be asked for after the deletion, the page shows that
+  as a problem, not as a success. For a series it says how many episodes
+  were queued and how many were not.
 
 Axis refuses the request, and changes nothing, in these cases. The page
 says which one applies:

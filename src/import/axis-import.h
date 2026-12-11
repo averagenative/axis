@@ -2102,6 +2102,9 @@ axis_import_dup_file_set_probe(
  *   one sentence; %NULL when one can
  * @searched: (nullable): after a deletion with a search: what came of the
  *   search, in one sentence
+ * @searched_bad: @searched says that the search was not asked for
+ * @hand: (nullable): how a person or another program linked or keeps the
+ *   file, in a clause ("a person assigned it by hand"); %NULL when neither
  */
 struct _AxisImportDupGroup
 {
@@ -2127,6 +2130,8 @@ struct _AxisImportDupGroup
 	GArray              *items;
 	gchar               *search_why;
 	gchar               *searched;
+	gboolean             searched_bad;
+	gchar               *hand;
 };
 
 /* At most this many files are removed by one request: the title stays locked

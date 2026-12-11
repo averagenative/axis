@@ -122,6 +122,7 @@ axis_import_dup_group_free(AxisImportDupGroup *group)
 	g_clear_pointer(&group->items, g_array_unref);
 	g_free(group->search_why);
 	g_free(group->searched);
+	g_free(group->hand);
 	g_free(group);
 }
 
@@ -1391,7 +1392,7 @@ int_at(
 #define SINGLE_SELECT \
 	"SELECT lf.root_id, lf.volume_id, r.rel_path, lf.rel_path, lf.inode, lf.size, lf.state, lf.pinned_links," \
 	" lf.pinned_downloads, mi.status, mi.duration_ms, (mi.inode = lf.inode AND mi.file_size = lf.size)," \
-	" r.media_type" \
+	" r.media_type, lf.kind" \
 	" FROM library_file lf JOIN library_root r ON r.id = lf.root_id LEFT JOIN media_info mi ON mi.file_id = lf.id" \
 	" WHERE lf.id = $1::bigint"
 
@@ -1436,6 +1437,9 @@ read_file(
 	set_text(&f->held, g_strcmp0(axis_db_result_get_text(rows, 0, 12), "downloads") == 0 ? g_strdup("it lies in a "
 		"downloads folder, where a download client or an import may still use it (Downloads, Leftovers deals with "
 		"such files)") : NULL);
+	/* A file indexed as a symbolic link: Axis deletes nothing through a link. */
+	if (g_strcmp0(axis_db_result_get_text(rows, 0, 13), "symlink") == 0)
+		set_text(&f->held, g_strdup("it is a symbolic link, and Axis does not delete through links"));
 	return TRUE;
 }
 
@@ -1497,6 +1501,7 @@ title_of(
 			f->file->kept = link->kept;
 			set_text(&f->hand_how, g_strdup(link->hand_how));
 			set_text(&f->hand_by, g_strdup(link->hand_by));
+			set_text(&group->hand, by_hand(f) ? hand_words(f) : NULL);
 		}
 	}
 	if (group->label == NULL)
@@ -1603,7 +1608,7 @@ single_hold(
 	g_autofree gchar *name = NULL;
 	const AxisImportOwner *owner = NULL;
 	AxisImportDupFile *f;
-	const gchar *params[1];
+	const gchar *params[3];
 	gboolean many = FALSE;
 
 	*group = NULL;
@@ -1648,10 +1653,18 @@ single_hold(
 	if (*why == NULL) {
 		/* An import that placed this very file and is still open, of
 		 * whatever title. */
+		g_autofree gchar *inode = axis_import_int_text(f->file->inode);
+		g_autofree gchar *volume = axis_import_int_text(f->file->volume_id);
+
+		/* Linked to it, or (placed but not linked yet) recorded by the
+		 * import as its destination: the same inode on the same disk. */
 		params[0] = id;
+		params[1] = inode;
+		params[2] = volume;
 		if (!axis_db_conn_exec(conn, "SELECT i.id FROM import_file x JOIN import i ON i.id = x.import_id"
-		        " WHERE x.library_file_id = $1::bigint AND i.state IN ('waiting', 'running', 'blocked', 'partial')"
-		        " ORDER BY i.id LIMIT 1", 1, params, &rows, error))
+		        " WHERE (x.library_file_id = $1::bigint OR ($2::bigint > 0 AND x.dest_inode = $2::bigint"
+		        " AND i.dest_volume_id = $3::bigint)) AND i.state IN ('waiting', 'running', 'blocked', 'partial')"
+		        " ORDER BY i.id LIMIT 1", 3, params, &rows, error))
 			return FALSE;
 		if (axis_db_result_get_n_rows(rows) > 0)
 			*why = g_strdup_printf("The import that placed %s is still open (/imports/%s). Let it finish, or dismiss it "
@@ -1847,15 +1860,23 @@ axis_import_file_delete(
 		return FALSE;
 	/* A person's Search now for its title, once the title's transaction is
 	 * over: only when the file went, and only because the person asked. */
-	if (*outcome == AXIS_IMPORT_DUP_DONE && search && owner != NULL && owner->info->search_now != NULL) {
+	if (*outcome == AXIS_IMPORT_DUP_DONE && search && f != NULL && f->unrecorded) {
+		/* The file moved but its record is not written: no search before
+		 * the record is finished by the hourly job. */
+		found->searched = g_strdup("The search was not started: the file was moved, but its record is finished by the "
+			"hourly job, and a search is asked for only once the record has gone.");
+		found->searched_bad = TRUE;
+	} else if (*outcome == AXIS_IMPORT_DUP_DONE && search && owner != NULL && owner->info->search_now != NULL) {
 		g_autoptr(GError) local = NULL;
 		g_autofree gchar *said = NULL;
 
 		if (owner->info->search_now(owner->data, found->owner_id, found->items, user, &said, &local))
 			found->searched = g_steal_pointer(&said);
-		else
+		else {
 			found->searched = g_strdup_printf("The file was deleted, but the search could not be asked for: %s",
 				local != NULL ? local->message : "unknown");
+			found->searched_bad = TRUE;
+		}
 	}
 	*refusal = g_steal_pointer(&why);
 	*group = g_steal_pointer(&found);

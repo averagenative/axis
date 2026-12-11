@@ -25,6 +25,16 @@
 - [x] 4.2 `/web/imports/file/delete-and-search`: the module off, a file of no title (deleted and put back unlinked), a file in a downloads root, delete and search for a movie and for an episode.
 - [x] 4.3 `/web/imports/file/missing`: present and suspected refused, a viewer refused, no Read this file again, the search queued once, the confirmation writes nothing, the record removed with nothing on the disk touched, an episode's missing file.
 
+## 4a. Fix pass after review
+
+- [x] 4a.1 The false promise corrected (review page, docs 05, import spec): a monitored title is searched for at its next scheduled search.
+- [x] 4a.2 `axis_library_index_remove_missing()` refuses file 0 with fewer days than the retention; the missing-file test keeps a second missing file of the same root.
+- [x] 4a.3 An open import that placed the file (its destination inode and disk) refuses the deletion, for a file of no title too.
+- [x] 4a.4 No search when the file moved but its record was not written; a failed search start is shown as a problem, with counts for a series.
+- [x] 4a.5 `axis_library_forget_missing()` refuses an out-of-range disk id.
+- [x] 4a.6 Tests: retention 0 (and a review that no longer holds), the disk's lock held by a scan, the symbolic link, the placed-not-linked import.
+- [x] 4a.7 A symbolic link is not offered for deletion; the review says when the file is kept by hand or brought over; the done page for a file of no title reads right; a refused search post shows its reason once.
+
 ## 5. Documents
 
 - [x] 5.1 `docs/05-imports-leftovers-and-cleanup-jobs.md`: Delete or replace one file, the put back, What can go wrong; `docs/23-troubleshoot-by-symptom.md`.

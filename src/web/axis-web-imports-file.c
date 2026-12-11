@@ -261,7 +261,8 @@ review_page(
 		g_autofree gchar *text = g_strdup_printf("Axis cannot search for a replacement now: %s", group->search_why);
 		g_autofree gchar *plain = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/delete", work->file_id);
 
-		ADD(card, axis_web_auth_notice(TRUE, text));
+		if (notice == NULL || strstr(notice, group->search_why) == NULL)
+			ADD(card, axis_web_auth_notice(TRUE, text));
 		ADD(card, axis_web_browser_link(plain, "Delete it without a search"));
 		ADD(content, axis_web_browser_link(back, "Back to the file"));
 		return respond(request, title, content, status);
@@ -279,6 +280,11 @@ review_page(
 
 		ADD(card, axis_web_storage_text(NULL, text));
 	}
+	if (group->hand != NULL) {
+		g_autofree gchar *text = g_strdup_printf("Kept by hand or brought over: %s.", group->hand);
+
+		ADD(card, axis_web_storage_text("help", text));
+	}
 	if (group->module != NULL) {
 		g_autofree gchar *text = g_strdup_printf("Its record in the library and its link to %s go with it, so %s shows "
 			"that file as gone. Subtitle files beside it are left where they are.", group->label, group->label);
@@ -294,8 +300,8 @@ review_page(
 
 		ADD(card, axis_web_storage_text(NULL, text));
 	} else {
-		ADD(card, axis_web_storage_text("help", "Axis does not search for a replacement by itself: use Delete and "
-			"search for a replacement for that."));
+		ADD(card, axis_web_storage_text("help", "A monitored title is searched for again at its next scheduled search, "
+			"and Delete and search for a replacement does it now. A title that is not monitored is not searched for."));
 	}
 	form = axis_web_auth_post_form(request, action);
 	htmx_element_add_class(HTMX_ELEMENT(form), "form");
@@ -330,6 +336,8 @@ deleted_page(
 	g_autofree gchar *name = name_of(group);
 	g_autofree gchar *where = f->recycle_path != NULL ? axis_library_name_display(f->recycle_path) : NULL;
 	g_autofree gchar *text = NULL;
+	g_autofree gchar *gone = group->module != NULL ? g_strdup_printf("Its record and its link to %s are gone.",
+		group->label) : g_strdup("Its record is gone.");
 	HtmxHeading *h1 = htmx_h1_new();
 
 	htmx_node_set_text_content(HTMX_NODE(h1), "File deleted");
@@ -340,23 +348,22 @@ deleted_page(
 		ADD(content, axis_web_auth_notice(TRUE, text));
 	} else if (group->retention_s == 0) {
 		text = g_strdup_printf("%s was moved into the recycle folder of %s (%s) and is deleted for good at the next "
-			"clean-up. Its record and its link to %s are gone.", name, f->volume_name != NULL ? f->volume_name :
-			"its disk", where != NULL ? where : ".axis-recycle", group->label);
+			"clean-up. %s", name, f->volume_name != NULL ? f->volume_name :
+			"its disk", where != NULL ? where : ".axis-recycle", gone);
 		ADD(content, axis_web_auth_notice(FALSE, text));
 	} else {
 		g_autofree gchar *kept = kept_for(group->retention_s);
 
 		text = g_strdup_printf("%s was moved into the recycle folder of %s (%s). Axis deletes it from there after %s; "
-			"until then it can be put back from Duplicates, Recycled duplicates. Its record and its link to %s are "
-			"gone.", name, f->volume_name != NULL ? f->volume_name : "its disk", where != NULL ? where :
-			".axis-recycle", kept, group->label);
+			"until then it can be put back from Duplicates, Recycled duplicates. %s", name, f->volume_name != NULL ?
+			f->volume_name : "its disk", where != NULL ? where : ".axis-recycle", kept, gone);
 		ADD(content, axis_web_auth_notice(FALSE, text));
 	}
 	if (group->history_lost)
 		ADD(content, axis_web_auth_notice(TRUE, "The title's history could not be written (the database could not be "
 			"reached). The deletion is in Axis's log, and Recycled duplicates lists the file."));
 	if (group->searched != NULL)
-		ADD(content, axis_web_auth_notice(FALSE, group->searched));
+		ADD(content, axis_web_auth_notice(group->searched_bad, group->searched));
 	if (group->module != NULL && group->href != NULL) {
 		g_autofree gchar *back = g_strdup_printf("Open %s", group->label);
 		HtmxP *line = htmx_p_new();
