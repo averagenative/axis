@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "import/axis-import-private.h"
+#include "library/axis-library-name.h"
 
 /* ── Helpers ────────────────────────────────────────────────────── */
 
@@ -1610,6 +1611,51 @@ test_duplicate_not_copies(void)
 	g_assert_nonnull(strstr(g->summary, "the size alone does not say which is better"));
 }
 
+/* Why a recorded folder's name cannot be used as the series' own folder
+ * (series-existing-folder): each refusal its own reason, and a usable name
+ * back as its bytes. */
+static void
+test_folder_name_problem(void)
+{
+	static const struct {
+		const gchar *stored;
+		const gchar *problem;
+		const gchar *bytes;
+	} cases[] = {
+		{ "Harbour Lights", NULL, "Harbour Lights" },
+		{ "Harbour Lights \\\\ Old", NULL, "Harbour Lights \\ Old" },
+		{ "", "is empty", NULL },
+		{ "Harbour Lights \\q", "is recorded in a form Axis cannot read back byte for byte", NULL },
+		{ "Harbour Lights \\x00", "is recorded in a form Axis cannot read back byte for byte", NULL },
+		{ "Harbour Lights \\xFF", "is not valid UTF-8", NULL },
+		{ "Drama/Harbour Lights", "holds a slash", NULL },
+		{ "..", "is not a folder's own name", NULL },
+		{ ".", "is not a folder's own name", NULL },
+	};
+	g_autofree gchar *long_name = g_strnfill(AXIS_LIBRARY_NAME_MAX + 1, 'a');
+	g_autofree gchar *longest = g_strnfill(AXIS_LIBRARY_NAME_MAX, 'a');
+	gchar *bytes = NULL;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		const gchar *problem = axis_import_folder_name_problem(cases[i].stored, &bytes);
+
+		g_assert_cmpstr(problem, ==, cases[i].problem);
+		g_assert_cmpstr(bytes, ==, cases[i].bytes);
+		g_clear_pointer(&bytes, g_free);
+	}
+	g_assert_cmpstr(axis_import_folder_name_problem(NULL, &bytes), ==, "is empty");
+	g_assert_null(bytes);
+	g_assert_cmpstr(axis_import_folder_name_problem(long_name, &bytes), ==, "is longer than a folder's name can be on a "
+		"disk (255 bytes)");
+	g_assert_null(bytes);
+	g_assert_null(axis_import_folder_name_problem(longest, &bytes));
+	g_assert_cmpstr(bytes, ==, longest);
+	g_free(bytes);
+	/* (No bytes asked for.) */
+	g_assert_null(axis_import_folder_name_problem("Harbour Lights", NULL));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1633,5 +1679,6 @@ main(int argc, char **argv)
 	g_test_add_func("/import/decide/extras", test_decide_extras);
 	g_test_add_func("/import/decide/quality", test_decide_quality);
 	g_test_add_func("/import/name/episodes", test_episode_names);
+	g_test_add_func("/import/name/folder-name-problem", test_folder_name_problem);
 	return g_test_run();
 }

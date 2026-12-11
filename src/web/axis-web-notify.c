@@ -649,7 +649,12 @@ address_problem(const gchar *text)
 		return begin;
 	if (g_uri_get_userinfo(uri) != NULL)
 		return "must not hold a user name or a password: every notice would show them";
-	for (p = g_uri_get_path(uri); *p != '\0'; p++) {
+	/* The path as it was typed, which is what is kept and shown: the parsed
+	 * one has its "." and ".." steps taken out, and whatever they stepped
+	 * over with them. */
+	p = strstr(text, "://");
+	p = p != NULL ? strchr(p + 3, '/') : NULL;
+	for (; p != NULL && *p != '\0'; p++) {
 		if (!g_ascii_isalnum(*p) && strchr("-._~/", *p) == NULL)
 			return "may have only letters, digits, -, ., _, ~ and / after its host, such as https://example.com/axis";
 	}

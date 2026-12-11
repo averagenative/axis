@@ -802,7 +802,8 @@ static const AxisImportOwnerInfo owner_info = {
 	download_deleted,
 	file_link,
 	file_title,
-	search_now
+	search_now,
+	NULL	/* own_folder: a film's folder is the one Axis names (series-existing-folder) */
 };
 
 void

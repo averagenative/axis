@@ -2250,6 +2250,69 @@ axis_import_names_for(
 	return axis_import_name_build(&input, name, problem);
 }
 
+gchar *
+axis_import_series_folder_name(
+	const AxisImportTarget *target,
+	AxisImportLayout        layout
+){
+	static const gint first[] = { 1 };
+	AxisImportNameInput input;
+	AxisImportName name;
+	gchar *folder = NULL;
+
+	g_return_val_if_fail(target != NULL, NULL);
+
+	/* The folder's name does not depend on the episode or the file: one
+	 * episode of season 1, as an import of it names it. */
+	memset(&input, 0, sizeof(input));
+	memset(&name, 0, sizeof(name));
+	input.title = target->title;
+	input.year = target->year;
+	input.tmdb_id = target->tmdb_id;
+	input.imdb_id = target->imdb_id;
+	input.layout = layout;
+	input.extension = ".mkv";
+	input.episode = TRUE;
+	input.tvdb_id = target->tvdb_id;
+	input.season = 1;
+	input.episodes = first;
+	input.n_episodes = 1;
+	if (axis_import_name_build(&input, &name, NULL))
+		folder = g_steal_pointer(&name.folder);
+	axis_import_name_clear(&name);
+	return folder;
+}
+
+const gchar *
+axis_import_folder_name_problem(
+	const gchar  *stored,
+	gchar       **bytes
+){
+	g_autoptr(GString) name = NULL;
+
+	if (bytes != NULL)
+		*bytes = NULL;
+	if (stored == NULL || stored[0] == '\0')
+		return "is empty";
+	/* (decode() refuses a form that would not give these bytes back, and a
+	 * NUL.) */
+	if (!axis_library_name_decode(stored, &name))
+		return "is recorded in a form Axis cannot read back byte for byte";
+	if (axis_library_name_is_invalid(stored))
+		return "is not valid UTF-8";
+	if (memchr(name->str, '\0', name->len) != NULL)
+		return "holds a NUL byte";
+	if (strchr(name->str, '/') != NULL)
+		return "holds a slash";
+	if (name->len > AXIS_LIBRARY_NAME_MAX)
+		return "is longer than a folder's name can be on a disk (" G_STRINGIFY(AXIS_LIBRARY_NAME_MAX) " bytes)";
+	if (strcmp(name->str, ".") == 0 || strcmp(name->str, "..") == 0)
+		return "is not a folder's own name";
+	if (bytes != NULL)
+		*bytes = g_strdup(name->str);
+	return NULL;
+}
+
 /* ── The preview ────────────────────────────────────────────────── */
 
 void
