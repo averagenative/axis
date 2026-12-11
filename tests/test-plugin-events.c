@@ -211,7 +211,7 @@ typedef struct
 /* The disk Attic, with id 3, offline. */
 #define ATTIC(severity, count) \
 	"{\"kind\": \"volume.offline\", \"subject\": \"3\", \"severity\": " severity ", \"count\": " count "," \
-	" \"since\": 1964994600, \"text\": \"The disk Attic has been offline for 10 minutes.\"," \
+	" \"since\": 1964994600, \"text\": \"The disk Attic has been offline for 10 minutes.\", \"name\": \"Attic\"," \
 	" \"link\": \"/storage/volumes/3\"}"
 /* The indexers' notice of "3 indexers are failing". */
 #define INDEXERS(severity, count) \
@@ -380,8 +380,18 @@ static const Case cases[] = {
 	{ "attention-ended-reason", TOLD("volume.offline", "3", "3", "1 day", "now() - interval '6 minutes'") ";"
 	  TOLD("volume.offline", "4", "3", "1 day", "now() - interval '2 minutes'"),
 	  TELL_WHY("[]", "[]", "true", LONG_AGO, "[{\"kind\": \"volume.offline\", \"subject\": \"4\", \"reason\":"
-	  " \"The disk Cellar is online again.\"}, {\"kind\": \"volume.offline\", \"subject\": \"3\", \"reason\":"
-	  " \"The disk Attic is online again.\"}]"), "attention.ended", NULL },
+	  " \"The disk Cellar is online again.\", \"stands_alone\": true}, {\"kind\": \"volume.offline\", \"subject\":"
+	  " \"3\", \"reason\": \"The disk Attic is online again, after 15 minutes offline.\", \"stands_alone\": true}]"),
+	  "attention.ended", NULL },
+	/* A reason that does not stand alone says so; one with no word of it
+	 * does not stand alone either, nor does an empty one. */
+	{ "attention-ended-not-alone", TOLD("volume.offline", "3", "3", "1 day", "now() - interval '6 minutes'") ";"
+	  TOLD("volume.offline", "4", "3", "1 day", "now() - interval '6 minutes'") ";"
+	  TOLD("volume.offline", "5", "3", "1 day", "now() - interval '6 minutes'"),
+	  TELL_WHY("[]", "[]", "true", LONG_AGO, "[{\"kind\": \"volume.offline\", \"subject\": \"3\", \"reason\":"
+	  " \"The disk was removed from Axis.\", \"stands_alone\": false}, {\"kind\": \"volume.offline\", \"subject\":"
+	  " \"4\", \"reason\": \"The disk was removed from Axis.\"}, {\"kind\": \"volume.offline\", \"subject\":"
+	  " \"5\", \"reason\": \"\", \"stands_alone\": true}]"), "attention.ended attention.ended attention.ended", NULL },
 	/* A reading that was not whole, and a kind that is not known, end
 	 * nothing. */
 	{ "attention-not-whole", TOLD("volume.offline", "3", "3", "1 day", "now() - interval '6 minutes'"),
@@ -473,6 +483,9 @@ test_case(Fixture *fx, gconstpointer data)
 		field_is(fx, "old_state", NULL);
 		/* Only an end has a reason. */
 		field_is(fx, "reason", NULL);
+		field_is(fx, "reason_stands_alone", NULL);
+		/* The name its sentence drew as a name is kept, for the end. */
+		told_is(fx, "SELECT name FROM attention_told", "Attic");
 		told_is(fx, "SELECT entity FROM plugin_event", "attention:volume.offline/3");
 		told_is(fx, "SELECT kind || ' ' || subject || ' ' || severity || ' ' || count || ' ' || (gone_since IS NULL) FROM"
 			" attention_told", "volume.offline 3 3 1 true");
@@ -485,14 +498,20 @@ test_case(Fixture *fx, gconstpointer data)
 		field_is(fx, "text", "The disk Attic has been offline for 25 minutes.");
 		field_is(fx, "state", "ended");
 		field_is(fx, "old_state", "not-working");
-		/* No reason was given: an empty one, which says so. */
+		/* No reason was given: an empty one, which says so, and does not
+		 * stand alone. */
 		field_is(fx, "reason", "");
+		field_is(fx, "reason_stands_alone", "false");
 		told_is(fx, "SELECT string_agg(subject, ' ' ORDER BY subject) FROM attention_told", "4");
 	} else if (strcmp(c->name, "attention-ended-reason") == 0) {
 		field_is(fx, "subject", "3");
-		field_is(fx, "reason", "The disk Attic is online again.");
+		field_is(fx, "reason", "The disk Attic is online again, after 15 minutes offline.");
+		field_is(fx, "reason_stands_alone", "true");
 		field_is(fx, "text", "The disk Attic has been offline for 25 minutes.");
 		told_is(fx, "SELECT string_agg(subject, ' ' ORDER BY subject) FROM attention_told", "4");
+	} else if (strcmp(c->name, "attention-ended-not-alone") == 0) {
+		told_is(fx, "SELECT string_agg(fields->>'subject' || ' ' || (fields->>'reason_stands_alone'), ', ' ORDER BY"
+			" fields->>'subject') FROM plugin_event", "3 false, 4 false, 5 false");
 	}
 	events_are(fx, c->events);
 	if (c->again != NULL) {

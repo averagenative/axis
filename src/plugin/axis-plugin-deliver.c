@@ -624,9 +624,12 @@ made_up(
 		return "ended";
 	if (strcmp(event, "attention.ended") == 0 && strcmp(field, "old_state") == 0)
 		return "not-working";
-	/* And it ended because the disk is back (ended-notice-says-why). */
+	/* And it ended because the disk is back, which says what it was about
+	 * (ended-notice-says-why). */
 	if (strcmp(event, "attention.ended") == 0 && strcmp(field, "reason") == 0)
-		return "The disk Example disk is online again.";
+		return "The disk Example disk is online again, after 12 minutes offline.";
+	if (strcmp(event, "attention.ended") == 0 && strcmp(field, "reason_stands_alone") == 0)
+		return "true";
 	for (i = 0; i < G_N_ELEMENTS(values); i++) {
 		if (strcmp(values[i].field, field) == 0)
 			return values[i].value;

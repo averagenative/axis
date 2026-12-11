@@ -28,8 +28,9 @@
 #define ATTENTION "notice subject text link count since state old_state"
 
 static const AxisPluginEventInfo events[] = {
-	/* "reason": what is true now (ended-notice-says-why). */
-	{ "attention.ended", "Something no longer needs your attention", ATTENTION " reason" },
+	/* "reason": what is true now, and "reason_stands_alone" whether it
+	 * names what the notice was about (ended-notice-says-why). */
+	{ "attention.ended", "Something no longer needs your attention", ATTENTION " reason reason_stands_alone" },
 	{ "attention.raised", "Something needs your attention", ATTENTION },
 	{ "client.failing", "A download client stopped working", "client state old_state error" },
 	{ "client.recovered", "A download client works again", "client state old_state error" },

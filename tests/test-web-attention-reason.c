@@ -5,8 +5,11 @@
  *
  * Spec scenarios of attention:
  *   An ended notice says why it ended / Back again, Deleted, Not known
- *     which, Switched off, Counted into one, A worker heard from again,
- *     Every kind has its own
+ *     which, Switched off, Counted into one, A worker back again, Every kind
+ *     has its own
+ *   An ended notice's reason names what it was about / A disk back after
+ *     some time, A thing gone that Axis can still name, A thing Axis cannot
+ *     name, A kind with no sentence of its own
  * Pure: no database.  The probes' statements, and the reasons the board
  * gives attention_tell(), run against a database in
  * tests/test-web-attention.c (/web-attention/told/reasons...).
@@ -23,10 +26,13 @@
  *   "-"            nothing read (no probe, or it failed)
  *   "gone"         the probe found nothing: no longer in Axis
  *   "<state>"      the probe found it, with that state and @name
- *   "off"          its source is switched off
+ *   "module-off"   its source is switched off with its module
  *   "grouped"      the board has the kind's notice for many now
  *   "grouped:<state>"  that, and the probe found it with that state
- *   "split"        the kind's notices are one each now */
+ *   "split"        the kind's notices are one each now
+ * @told is the name the notice was told with, @lasted how long it lasted
+ * (seconds), @text its sentence when not the usual one, and @alone whether
+ * the reason stands alone. */
 typedef struct
 {
 	const gchar *kind;
@@ -34,203 +40,334 @@ typedef struct
 	guint64      count;
 	const gchar *how;
 	const gchar *name;
+	const gchar *told;
+	gint64       lasted;
+	const gchar *text;
 	const gchar *want;
+	gboolean     alone;
 } Case;
 
 #define ATTIC_TEXT "The disk Attic has been offline for 25 minutes. The directory is no longer a mount point: the disk is " \
 	"not mounted."
 #define WORKER_TEXT "The worker attic-gpu has not been heard from for 13 minutes."
 #define WORKERS_TEXT "3 workers have not been heard from for 12 minutes or longer."
+#define VERSION "Archive, version 3"
+
+/* Whether the reason stands alone, in short. */
+#define T TRUE
+#define F FALSE
 
 static const Case cases[] = {
-	{ "arr.forgotten_movies", "", 2, "-", NULL,
-	  "No movie of a forgotten connection waits for you to start searching any more." },
-	{ "arr.forgotten_series", "", 2, "-", NULL,
-	  "No series of a forgotten connection waits for you to start searching any more." },
-	{ "arr.waiting", "2", 4, "radarr", "Harbor films",
-	  "No title migrated through the connection Harbor films waits for you to start searching any more." },
-	{ "arr.waiting", "2", 4, "radarr", NULL,
-	  "No title migrated through this connection waits for you to start searching any more." },
-	{ "arr.waiting", "2", 4, "gone", NULL, "The connection of this migration was forgotten." },
-	{ "client.failing", "1", 1, "ok", "Harbor", "The download client Harbor answers again." },
-	{ "client.failing", "1", 1, "off", "Harbor", "The download client Harbor is switched off." },
-	{ "client.failing", "1", 1, "gone", NULL, "The download client was deleted." },
-	{ "client.failing", "1", 1, "unreachable", "Harbor",
-	  "Axis no longer finds the download client Harbor not working for long enough to need you." },
-	{ "client.failing", "1", 1, "-", NULL,
-	  "Axis no longer finds this download client not working for long enough to need you." },
-	{ "compat.failing", "1", 1, "ok", "Den", "Axis reaches the media server Den again." },
-	{ "compat.failing", "1", 1, "failing", "Den", "Axis no longer finds the media server Den unreached for 30 minutes or more." },
-	{ "compat.failing", "1", 1, "gone", NULL, "The media server is no longer in Axis." },
-	{ "conversion.held", "", 3, "-", NULL, "Nothing waits for paused conversion work any more." },
-	{ "conversion.paused", "12", 1, "running", "12", "The conversion run 12 was resumed." },
-	{ "conversion.paused", "12", 1, "idle", "12", "The conversion run 12 was resumed." },
-	{ "conversion.paused", "12", 1, "finished", "12", "The conversion run 12 has ended." },
-	{ "conversion.paused", "12", 1, "ready", "12", "The conversion run 12 is no longer paused." },
-	{ "conversion.paused", "12", 1, "paused", "12",
-	  "Axis no longer counts the conversion run 12 among the runs that wait for you." },
-	{ "conversion.paused", "12", 1, "-", NULL, "Axis no longer counts this conversion run among the runs that wait for you." },
-	{ "conversion.paused", "12", 1, "gone", NULL, "The conversion run is no longer in Axis." },
-	{ "conversion.paused", "12", 1, "grouped", NULL,
-	  "More than five conversion runs are paused or ready now, and one notice counts them all." },
-	{ "conversion.paused", "12", 1, "grouped:paused", "12",
-	  "More than five conversion runs are paused or ready now, and one notice counts them all." },
-	{ "conversion.paused", "12", 1, "grouped:running", "12", "The conversion run 12 was resumed." },
-	{ "conversion.provable", "", 6, "split", NULL,
-	  "Five or fewer conversion profile versions wait to be proved now, and each has a notice of its own." },
-	{ "conversion.provable", "", 6, "-", NULL, "No conversion profile version waits for you to prove it any more." },
-	{ "conversion.provable", "7", 1, "grouped", NULL,
-	  "More than five conversion profile versions wait to be proved now, and one notice counts them all." },
-	{ "conversion.provable", "7", 1, "-", NULL, "The conversion profile version no longer waits for you to prove it." },
-	{ "conversion.ready", "12", 1, "running", "12", "The conversion run 12 was started." },
-	{ "conversion.ready", "12", 1, "paused", "12", "The conversion run 12 was started, and is paused now." },
-	{ "conversion.ready", "12", 1, "ready", "12",
-	  "Axis no longer counts the conversion run 12 among the runs that wait for you." },
-	{ "conversion.ready", "12", 1, "grouped:ready", "12",
-	  "More than five conversion runs are paused or ready now, and one notice counts them all." },
-	{ "conversion.ready", "12", 1, "grouped:idle", "12", "The conversion run 12 was started." },
-	{ "conversion.ready", "12", 1, "cancelled", "12", "The conversion run 12 has ended." },
-	{ "conversion.ready", "12", 1, "listing", "12", "The conversion run 12 no longer waits to be started." },
-	{ "conversion.ready", "12", 1, "gone", NULL, "The conversion run is no longer in Axis." },
-	{ "conversion.run", "", 7, "grouped", NULL, "No conversion run is paused, or ready and not started, any more." },
-	{ "conversion.run", "", 7, "split", NULL,
-	  "Five or fewer conversion runs are paused or ready now, and each has a notice of its own." },
-	{ "conversion.run", "", 7, "-", NULL, "No conversion run is paused, or ready and not started, any more." },
-	{ "conversion.trial_rejected", "", 6, "split", NULL,
-	  "Five or fewer conversion profile versions have rejected trials now, and each has a notice of its own." },
-	{ "conversion.trial_rejected", "", 6, "-", NULL,
-	  "No conversion profile version has a rejected trial that holds it back any more." },
-	{ "conversion.trial_rejected", "7", 2, "grouped", NULL, "More than five conversion profile versions have rejected "
-	  "trials now, and one notice counts them all." },
-	{ "conversion.trial_rejected", "7", 2, "-", NULL,
-	  "No rejected trial holds the conversion profile version back any more." },
-	{ "database.schema", "", 2, "-", NULL, "The schema check no longer reports a difference." },
-	{ "download.leftovers", "", 9, "-", NULL, "Axis counts nothing left in the download folders any more." },
-	{ "download.stuck", "1", 2, "ok", "Harbor",
-	  "No finished download at the download client Harbor has been unable to be imported for 10 minutes or more." },
-	{ "download.stuck", "1", 2, "gone", NULL, "The download client was deleted." },
-	{ "identify.doubt", "", 1, "-", NULL, "No folder that Axis linked by itself is in doubt any more." },
-	{ "identify.review", "", 2, "-", NULL,
-	  "No movie or series folder waits for you to say which title it is any more." },
-	{ "import.blocked", "", 3, "-", NULL, "No import is blocked or partly done any more." },
-	{ "import.duplicates", "", 4, "-", NULL,
-	  "No movie or episode has more than one file any more, at the last hourly count." },
-	{ "import.read_only", "", 1, "-", NULL, "No import waits for Read-only storage any more." },
-	{ "indexer.caps", "3", 1, "read", "Gull", "Axis reads what the indexer Gull can be searched by now." },
-	{ "indexer.caps", "3", 1, "unread", "Gull",
-	  "Axis no longer counts the indexer Gull among the indexers whose capabilities it could not read." },
-	{ "indexer.caps", "3", 1, "off", "Gull", "The indexer Gull is switched off." },
-	{ "indexer.caps", "3", 1, "gone", NULL, "The indexer was deleted." },
-	{ "indexer.caps", "3", 1, "grouped", NULL,
-	  "More than five indexers have capabilities that Axis could not read now, and one notice counts them all." },
-	{ "indexer.caps", "3", 1, "grouped:read", "Gull", "Axis reads what the indexer Gull can be searched by now." },
-	{ "indexer.caps", "", 6, "split", NULL, "Five or fewer indexers have capabilities that Axis could not read now, and "
-	  "each has a notice of its own." },
-	{ "indexer.caps", "", 6, "-", NULL, "Axis no longer counts an indexer whose capabilities it could not read." },
-	{ "indexer.failing", "3", 1, "ok", "Gull", "The indexer Gull answers again." },
-	{ "indexer.failing", "3", 1, "off", "Gull", "The indexer Gull is switched off." },
-	{ "indexer.failing", "3", 1, "gone", NULL, "The indexer was deleted." },
-	{ "indexer.failing", "3", 1, "refused", "Gull",
-	  "Axis no longer counts the indexer Gull among the indexers that are not working." },
-	{ "indexer.failing", "3", 1, "grouped", NULL,
-	  "More than five indexers are not working now, and one notice counts them all." },
-	{ "indexer.failing", "3", 1, "grouped:refused", "Gull",
-	  "More than five indexers are not working now, and one notice counts them all." },
-	{ "indexer.failing", "3", 1, "grouped:ok", "Gull", "The indexer Gull answers again." },
-	{ "indexer.failing", "3", 1, "grouped:off", "Gull", "The indexer Gull is switched off." },
-	{ "indexer.failing", "", 6, "grouped", NULL, "No indexer is counted as not working any more." },
-	{ "indexer.failing", "", 6, "split", NULL,
-	  "Five or fewer indexers are not working now, and each has a notice of its own." },
-	{ "indexer.failing", "", 6, "-", NULL, "No indexer is counted as not working any more." },
-	{ "indexer.held", "3", 1, "ok", "Gull", "Axis asks the indexer Gull again." },
-	{ "indexer.held", "3", 1, "off", "Gull", "The indexer Gull is switched off." },
-	{ "indexer.held", "3", 1, "gone", NULL, "The indexer was deleted." },
-	{ "indexer.held", "3", 1, "-", NULL, "Axis no longer holds back this indexer." },
-	{ "indexer.no_key", "3", 1, "key", "Gull", "The indexer Gull has its API key now." },
-	{ "indexer.no_key", "3", 1, "ok", "Gull", "The indexer Gull works without an API key." },
-	{ "indexer.no_key", "3", 1, "off", "Gull", "The indexer Gull is switched off." },
-	{ "indexer.no_key", "3", 1, "gone", NULL, "The indexer was deleted." },
-	{ "indexer.no_key", "3", 1, "failing", "Gull", "The indexer Gull no longer lacks an API key that it needs." },
-	{ "indexer.no_key", "3", 1, "grouped", NULL,
-	  "More than five indexers lack their API key now, and one notice counts them all." },
-	{ "indexer.no_key", "3", 1, "grouped:key", "Gull", "The indexer Gull has its API key now." },
-	{ "indexer.no_key", "", 6, "split", NULL,
-	  "Five or fewer indexers lack their API key now, and each has a notice of its own." },
-	{ "indexer.no_key", "", 6, "-", NULL, "No indexer lacks an API key that it needs any more." },
-	{ "job.failed", "", 2, "-", NULL, "The Jobs page lists no job that failed for good any more." },
-	{ "library.incomplete", "", 1, "-", NULL, "No library folder's last scan ended incomplete any more." },
-	{ "library.missing", "", 3, "-", NULL, "Axis no longer lists a file as missing or not found." },
-	{ "library.unread", "", 3, "-", NULL, "Axis no longer lists a file that it could not read." },
-	{ "library.unscanned", "", 1, "-", NULL, "Every library folder has been completely scanned now." },
-	{ "meta.no_key", "tmdb", 1, "-", NULL, "Axis no longer lacks a key that it needs for TMDb." },
-	{ "meta.no_key", "tvdb", 1, "-", NULL, "Axis no longer lacks a key that it needs for TheTVDB." },
-	{ "meta.refused", "tvdb", 1, "-", NULL, "Axis no longer finds that TheTVDB refuses its key." },
-	{ "meta.refused", "example", 1, "-", NULL, "Axis no longer finds that this details provider refuses its key." },
-	{ "movies.attention", "", 4, "-", NULL, "No movie needs attention any more, at the last count." },
-	{ "movies.hand_failed", "", 1, "-", NULL, "No movie waits for you to choose another release by hand any more." },
-	{ "outbound.down", "", 1, "-", NULL, "Axis no longer finds the outbound interface down for 10 minutes or more." },
-	{ "plugins.held", "", 1, "-", NULL, "No action is held for a plugin's answer any more." },
-	{ "plugins.not_running", "", 1, "-", NULL, "Every plugin that is switched on runs now." },
-	{ "plugins.parked", "", 2, "-", NULL, "No event of the last seven days is left undelivered to a plugin." },
-	{ "requests.not_added", "", 1, "-", NULL, "No approved request is left that could not be added." },
-	{ "requests.portal_limit", "", 2, "-", NULL,
-	  "Axis has not seen the request portal reach a limit in the last 24 hours." },
-	{ "requests.portal_peers_overlap", "", 1, "-", NULL,
-	  "The request portal and the trusted reverse proxies no longer share an address." },
-	{ "requests.waiting", "", 2, "-", NULL, "No request waits for approval any more." },
-	{ "sandbox.partial", "", 1, "-", NULL, "The sandbox is no longer in best effort with a required layer missing." },
-	{ "sandbox.refused", "", 1, "-", NULL, "Axis no longer finds helper programs held back by the sandbox." },
-	{ "tv.attention", "", 4, "-", NULL, "No series needs attention any more, at the last count." },
-	{ "tv.hand_failed", "", 1, "-", NULL, "No series waits for you to choose another release by hand any more." },
-	{ "tv.held", "", 1, "-", NULL,
-	  "No series has an episode that only a person can take any more, at the last count." },
-	{ "tv.new_source", "", 1, "-", NULL, "New series no longer follow TMDb for want of a TheTVDB key." },
-	{ "volume.low_space", "3", 1, "online", "Attic", "The disk Attic has at least the free space set in Settings now." },
-	{ "volume.low_space", "3", 1, "offline", "Attic", "Axis no longer counts the disk Attic as almost full." },
-	{ "volume.low_space", "3", 1, "gone", NULL, "The disk was removed from Axis." },
-	{ "volume.marker", "3", 1, "online", "Attic",
-	  "Axis no longer reports that it could not write its marker file on the disk Attic." },
-	{ "volume.marker", "3", 1, "gone", NULL, "The disk was removed from Axis." },
-	{ "volume.mismatch", "3", 1, "online", "Attic", "Axis recognises the disk Attic at its path again." },
-	{ "volume.mismatch", "3", 1, "read_only", "Attic", "Axis recognises the disk Attic at its path again." },
-	{ "volume.mismatch", "3", 1, "offline", "Attic", "The disk Attic is offline now." },
-	{ "volume.mismatch", "3", 1, "gone", NULL, "The disk was removed from Axis." },
-	{ "volume.mismatch", "3", 1, "-", NULL,
-	  "Axis no longer finds something it does not recognise at the path of this disk." },
-	{ "volume.offline", "3", 1, "online", "Attic", "The disk Attic is online again." },
-	{ "volume.offline", "3", 1, "read_only", "Attic", "The disk Attic is online again." },
-	{ "volume.offline", "3", 1, "mismatch", "Attic",
-	  "The disk Attic is no longer offline, but Axis does not recognise what is at its path." },
-	{ "volume.offline", "3", 1, "offline", "Attic", "Axis no longer counts the disk Attic as offline for 10 minutes or more." },
-	{ "volume.offline", "3", 1, "gone", NULL, "The disk was removed from Axis." },
-	{ "volume.offline", "3", 1, "-", NULL, "Axis no longer counts this disk as offline for 10 minutes or more." },
-	{ "volume.read_only", "3", 1, "online", "Attic", "The disk Attic is mounted read-write again." },
-	{ "volume.read_only", "3", 1, "read_only", "Attic",
-	  "Axis no longer finds the disk Attic mounted read-only while it may write to it." },
-	{ "volume.read_only", "3", 1, "gone", NULL, "The disk was removed from Axis." },
-	{ "web.proxy", "", 1, "-", NULL, "Axis no longer suggests trusting a reverse proxy." },
-	{ "worker.built_in", "", 1, "-", NULL, "Axis no longer finds a problem with this server's own worker." },
-	{ "worker.paused", "", 1, "-", NULL, "No worker is paused after an encoder crash any more." },
-	{ "worker.refused", "", 1, "-", NULL, "No worker is refused for running another version of Axis any more." },
-	{ "worker.silent", "", 1, "heard", "attic-gpu", "The worker attic-gpu is heard from again." },
-	{ "worker.silent", "", 1, "back", "attic-gpu", "The worker attic-gpu was heard from again." },
-	{ "worker.silent", "", 1, "revoked", "attic-gpu", "The worker attic-gpu was revoked." },
-	{ "worker.silent", "", 1, "refused", "attic-gpu",
-	  "The worker attic-gpu is refused now: it runs another version of Axis than this server." },
-	{ "worker.silent", "", 1, "paused", "attic-gpu", "The worker attic-gpu is paused now, after its encoder crashed." },
-	{ "worker.silent", "", 1, "quiet", "attic-gpu", "The worker attic-gpu has not been heard from for more than a day, "
-	  "so Axis takes it as switched off for good." },
-	{ "worker.silent", "", 1, "other", "attic-gpu", "Axis no longer counts the worker attic-gpu as not heard from." },
-	{ "worker.silent", "", 1, "gone", NULL, "The worker attic-gpu is no longer in Axis." },
-	{ "worker.silent", "", 3, "-", NULL, "Axis no longer counts any worker as not heard from." },
-	{ "youtube.blocked", "", 1, "-", NULL, "Axis no longer finds YouTube switched on and unable to run." },
-	{ "youtube.failed", "", 2, "-", NULL, "No failed YouTube download is left." },
-	/* Whatever the kind, a source switched off with its module. */
-	{ "volume.offline", "3", 1, "off", NULL, AXIS_ATTENTION_REASON_OFF },
-	{ "tv.attention", "", 4, "off", NULL, AXIS_ATTENTION_REASON_OFF },
-	/* A kind that has no sentence of its own. */
-	{ "podcast.stalled", "", 1, "-", NULL, AXIS_ATTENTION_REASON_FALLBACK }
+	{ "arr.forgotten_movies", "", 2, "-", NULL, NULL, 0, NULL,
+	  "No movie from a forgotten connection waits for you to start its search now, down from 2.", T },
+	{ "arr.forgotten_movies", "", 1, "-", NULL, NULL, 0, NULL,
+	  "No movie from a forgotten connection waits for you to start its search now.", T },
+	{ "arr.forgotten_series", "", 3, "-", NULL, NULL, 0, NULL,
+	  "No series from a forgotten connection waits for you to start its search now, down from 3.", T },
+	{ "arr.waiting", "2", 4, "radarr", "Harbor films", "Harbor films", 0, NULL,
+	  "No movie migrated from Radarr (Harbor films) waits for you to start searching now, down from 4.", T },
+	{ "arr.waiting", "2", 1, "sonarr", NULL, NULL, 0, NULL,
+	  "No series migrated from Sonarr waits for you to start searching now.", T },
+	{ "arr.waiting", "2", 4, "radarr", "radarr", NULL, 0, NULL,
+	  "No movie migrated from Radarr waits for you to start searching now, down from 4.", T },
+	{ "arr.waiting", "2", 4, "gone", NULL, "Harbor films", 0, NULL, "The connection Harbor films was forgotten.", T },
+	{ "arr.waiting", "2", 4, "gone", NULL, NULL, 0, NULL, "The migration's connection was forgotten.", F },
+	{ "arr.waiting", "2", 4, "-", NULL, "Harbor films", 0, NULL,
+	  "No title migrated through the connection Harbor films waits for you to start searching now, down from 4.", T },
+	{ "arr.waiting", "2", 4, "-", NULL, NULL, 0, NULL,
+	  "No title migrated through the connection waits for you to start searching now, down from 4.", F },
+	{ "arr.waiting", "2", 4, "module-off", NULL, "Harbor films", 0, NULL, "Axis no longer counts the titles migrated "
+	  "through the connection Harbor films that wait for you: its module is switched off.", T },
+	{ "client.failing", "1", 1, "ok", "Harbor", "Harbor", 2400, NULL,
+	  "The download client Harbor works again, after 40 minutes down.", T },
+	{ "client.failing", "1", 1, "ok", "Harbor", NULL, 0, NULL, "The download client Harbor works again.", T },
+	{ "client.failing", "1", 1, "off", "Harbor", "Harbor", 2400, NULL, "The download client Harbor is switched off.", T },
+	{ "client.failing", "1", 1, "gone", NULL, "Harbor", 2400, NULL, "The download client Harbor was deleted.", T },
+	{ "client.failing", "1", 1, "gone", NULL, NULL, 2400, NULL, "The download client was deleted.", F },
+	{ "client.failing", "1", 1, "unreachable", "Harbor", "Harbor", 2400, NULL,
+	  "The download client Harbor no longer needs attention.", T },
+	{ "client.failing", "1", 1, "-", NULL, NULL, 0, NULL,
+	  "The download client no longer needs attention.", F },
+	{ "compat.failing", "1", 1, "ok", "Den", "Den", 2700, NULL,
+	  "Axis reaches the media server Den again, after 45 minutes out of reach.", T },
+	{ "compat.failing", "1", 1, "failing", "Den", "Den", 2700, NULL,
+	  "Axis no longer counts the media server Den as out of reach for 30 minutes or more.", T },
+	{ "compat.failing", "1", 1, "gone", NULL, "Den", 0, NULL, "The media server Den was removed from Axis.", T },
+	{ "compat.failing", "1", 1, "gone", NULL, NULL, 0, NULL, "The media server was removed from Axis.", F },
+	{ "conversion.held", "", 3, "-", NULL, NULL, 0, NULL,
+	  "No conversion job or run waits for you to resume conversion work now, down from 3.", T },
+	{ "conversion.paused", "12", 1, "running", "12", NULL, 0, NULL, "The conversion run 12 was resumed.", T },
+	{ "conversion.paused", "12", 1, "idle", "12", NULL, 0, NULL, "The conversion run 12 was resumed.", T },
+	{ "conversion.paused", "12", 1, "finished", "12", NULL, 0, NULL, "The conversion run 12 has ended.", T },
+	{ "conversion.paused", "12", 1, "ready", "12", NULL, 0, NULL, "The conversion run 12 is no longer paused.", T },
+	{ "conversion.paused", "12", 1, "paused", "12", NULL, 0, NULL,
+	  "The conversion run 12 is still paused, but Axis no longer counts it as waiting for you.", T },
+	{ "conversion.paused", "12", 1, "-", NULL, NULL, 0, NULL,
+	  "Axis no longer counts the conversion run 12 as waiting for you.", T },
+	{ "conversion.paused", "12", 1, "gone", NULL, NULL, 0, NULL, "The conversion run 12 was removed.", T },
+	{ "conversion.paused", "12", 1, "grouped", NULL, NULL, 0, NULL, "The conversion run 12 no longer has a notice of "
+	  "its own: more than five conversion runs are paused or ready, and one notice counts them all.", T },
+	{ "conversion.paused", "12", 1, "grouped:paused", "12", NULL, 0, NULL, "The conversion run 12 no longer has a "
+	  "notice of its own: more than five conversion runs are paused or ready, and one notice counts them all.", T },
+	{ "conversion.paused", "12", 1, "grouped:running", "12", NULL, 0, NULL, "The conversion run 12 was resumed.", T },
+	{ "conversion.paused", "12", 1, "module-off", NULL, NULL, 0, NULL,
+	  "Axis no longer checks whether the conversion run 12 is paused: its module is switched off.", T },
+	{ "conversion.provable", "", 6, "split", NULL, NULL, 0, NULL, "Five or fewer conversion profile versions wait to "
+	  "be proved now, down from 6, and each has its own notice.", T },
+	{ "conversion.provable", "", 6, "-", NULL, NULL, 0, NULL,
+	  "No conversion profile version waits for you to prove it now, down from 6.", T },
+	{ "conversion.provable", "7", 1, "grouped", NULL, VERSION, 0, NULL, "The conversion profile version " VERSION
+	  " no longer has a notice of its own: more than five conversion profile versions wait to be proved, and one "
+	  "notice counts them all.", T },
+	{ "conversion.provable", "7", 1, "-", NULL, VERSION, 0, NULL,
+	  "The conversion profile version " VERSION " no longer waits for you to prove it.", T },
+	{ "conversion.provable", "7", 1, "-", NULL, NULL, 0, NULL,
+	  "The conversion profile version no longer waits for you to prove it.", F },
+	{ "conversion.ready", "12", 1, "running", "12", NULL, 0, NULL, "The conversion run 12 was started.", T },
+	{ "conversion.ready", "12", 1, "paused", "12", NULL, 0, NULL, "The conversion run 12 was started, and is paused now.",
+	  T },
+	{ "conversion.ready", "12", 1, "ready", "12", NULL, 0, NULL,
+	  "The conversion run 12 is still ready, but Axis no longer counts it as waiting for you.", T },
+	{ "conversion.ready", "12", 1, "grouped:ready", "12", NULL, 0, NULL, "The conversion run 12 no longer has a notice "
+	  "of its own: more than five conversion runs are paused or ready, and one notice counts them all.", T },
+	{ "conversion.ready", "12", 1, "grouped:idle", "12", NULL, 0, NULL, "The conversion run 12 was started.", T },
+	{ "conversion.ready", "12", 1, "cancelled", "12", NULL, 0, NULL, "The conversion run 12 has ended.", T },
+	{ "conversion.ready", "12", 1, "listing", "12", NULL, 0, NULL, "The conversion run 12 no longer waits to be started.",
+	  T },
+	{ "conversion.ready", "12", 1, "gone", NULL, NULL, 0, NULL, "The conversion run 12 was removed.", T },
+	{ "conversion.ready", "12", 1, "-", NULL, NULL, 0, NULL,
+	  "Axis no longer counts the conversion run 12 as waiting for you.", T },
+	{ "conversion.run", "", 7, "grouped", NULL, NULL, 0, NULL,
+	  "No conversion run is paused or waiting to be started now, down from 7.", T },
+	{ "conversion.run", "", 7, "split", NULL, NULL, 0, NULL,
+	  "Five or fewer conversion runs are paused or ready now, down from 7, and each has its own notice.", T },
+	{ "conversion.run", "", 7, "-", NULL, NULL, 0, NULL,
+	  "No conversion run is paused or waiting to be started now, down from 7.", T },
+	{ "conversion.trial_rejected", "", 6, "split", NULL, NULL, 0, NULL, "Five or fewer conversion profile versions "
+	  "have rejected trials now, down from 6, and each has its own notice.", T },
+	{ "conversion.trial_rejected", "", 6, "-", NULL, NULL, 0, NULL,
+	  "No conversion profile version is held back by a rejected trial now, down from 6.", T },
+	{ "conversion.trial_rejected", "7", 2, "grouped", NULL, VERSION, 0, NULL, "The conversion profile version " VERSION
+	  " no longer has a notice of its own: more than five conversion profile versions have rejected trials, and one "
+	  "notice counts them all.", T },
+	{ "conversion.trial_rejected", "7", 2, "-", NULL, VERSION, 0, NULL,
+	  "The 2 rejected trials no longer hold back the conversion profile version " VERSION ".", T },
+	{ "conversion.trial_rejected", "7", 1, "-", NULL, NULL, 0, NULL,
+	  "The rejected trial no longer holds back the conversion profile version.", F },
+	{ "database.schema", "", 2, "-", NULL, NULL, 0, NULL, "The database schema check no longer reports a problem.", T },
+	{ "download.leftovers", "", 9, "-", NULL, NULL, 0, NULL,
+	  "Axis counts no leftovers in the download folders now, down from 9.", T },
+	{ "download.stuck", "1", 2, "ok", "Harbor", "Harbor", 0, NULL,
+	  "Axis counts no finished download at the download client Harbor as stuck now, down from 2.", T },
+	{ "download.stuck", "1", 1, "-", NULL, "Harbor", 0, NULL,
+	  "Axis counts no finished download at the download client Harbor as stuck now.", T },
+	{ "download.stuck", "1", 2, "-", NULL, NULL, 0, NULL,
+	  "Axis counts no finished download at the download client as stuck now, down from 2.", F },
+	{ "download.stuck", "1", 2, "gone", NULL, NULL, 0, NULL, "The download client was deleted.", F },
+	{ "download.stuck", "1", 2, "module-off", NULL, "Harbor", 0, NULL, "Axis no longer checks the finished downloads "
+	  "at the download client Harbor: its module is switched off.", T },
+	{ "identify.doubt", "", 1, "-", NULL, NULL, 0, NULL, "No folder that Axis linked by itself is in doubt now.", T },
+	{ "identify.review", "", 2, "-", NULL, NULL, 0, NULL,
+	  "No movie or series folder waits for you to say which title it is now, down from 2.", T },
+	{ "import.blocked", "", 3, "-", NULL, NULL, 0, NULL, "No import is blocked or partly done now, down from 3.", T },
+	{ "import.duplicates", "", 4, "-", NULL, NULL, 0, NULL,
+	  "No movie or episode has more than one file at the last hourly count, down from 4.", T },
+	{ "import.read_only", "", 1, "-", NULL, NULL, 0, NULL, "No import waits because of Read-only storage now.", T },
+	{ "indexer.caps", "3", 1, "read", "Gull", "Gull", 0, NULL, "Axis now knows what the indexer Gull can be searched by.",
+	  T },
+	{ "indexer.caps", "3", 1, "unread", "Gull", "Gull", 0, NULL,
+	  "Axis no longer warns about what the indexer Gull can be searched by.", T },
+	{ "indexer.caps", "3", 1, "off", "Gull", "Gull", 0, NULL, "The indexer Gull is switched off.", T },
+	{ "indexer.caps", "3", 1, "gone", NULL, "Gull", 0, NULL, "The indexer Gull was deleted.", T },
+	{ "indexer.caps", "3", 1, "gone", NULL, NULL, 0, NULL, "The indexer was deleted.", F },
+	{ "indexer.caps", "3", 1, "grouped", NULL, "Gull", 0, NULL, "The indexer Gull no longer has a notice of its own: "
+	  "more than five indexers have capabilities that Axis could not read, and one notice counts them all.", T },
+	{ "indexer.caps", "3", 1, "grouped:read", "Gull", "Gull", 0, NULL,
+	  "Axis now knows what the indexer Gull can be searched by.", T },
+	{ "indexer.caps", "", 6, "split", NULL, NULL, 0, NULL, "Five or fewer indexers have capabilities that Axis could "
+	  "not read now, down from 6, and each has its own notice.", T },
+	{ "indexer.caps", "", 6, "-", NULL, NULL, 0, NULL,
+	  "No indexer has capabilities that Axis could not read now, down from 6.", T },
+	{ "indexer.failing", "3", 1, "ok", "Gull", "Gull", 2700, NULL,
+	  "The indexer Gull works again, after 45 minutes down.", T },
+	{ "indexer.failing", "3", 1, "off", "Gull", "Gull", 2700, NULL, "The indexer Gull is switched off.", T },
+	{ "indexer.failing", "3", 1, "gone", NULL, "Gull", 2700, NULL, "The indexer Gull was deleted.", T },
+	{ "indexer.failing", "3", 1, "gone", NULL, NULL, 2700, NULL, "The indexer was deleted.", F },
+	{ "indexer.failing", "3", 1, "refused", "Gull", "Gull", 2700, NULL,
+	  "Axis no longer counts the indexer Gull as not working.", T },
+	{ "indexer.failing", "3", 1, "grouped", NULL, "Gull", 2700, NULL, "The indexer Gull no longer has a notice of its "
+	  "own: more than five indexers are not working, and one notice counts them all.", T },
+	{ "indexer.failing", "3", 1, "grouped", NULL, NULL, 2700, NULL, "The indexer no longer has a notice of its own: "
+	  "more than five indexers are not working, and one notice counts them all.", F },
+	{ "indexer.failing", "3", 1, "grouped:refused", "Gull", "Gull", 2700, NULL, "The indexer Gull no longer has a "
+	  "notice of its own: more than five indexers are not working, and one notice counts them all.", T },
+	{ "indexer.failing", "3", 1, "grouped:ok", "Gull", "Gull", 0, NULL, "The indexer Gull works again.", T },
+	{ "indexer.failing", "3", 1, "grouped:off", "Gull", "Gull", 0, NULL, "The indexer Gull is switched off.", T },
+	{ "indexer.failing", "", 6, "grouped", NULL, NULL, 2700, NULL,
+	  "Axis counts no indexer as not working now, down from 6.", T },
+	{ "indexer.failing", "", 6, "split", NULL, NULL, 2700, NULL,
+	  "Five or fewer indexers are not working now, down from 6, and each has its own notice.", T },
+	{ "indexer.failing", "", 6, "-", NULL, NULL, 0, NULL, "Axis counts no indexer as not working now, down from 6.", T },
+	{ "indexer.failing", "", 6, "module-off", NULL, NULL, 0, NULL,
+	  "Axis no longer tracks failures of the indexers: its module is switched off.", T },
+	{ "indexer.held", "3", 1, "ok", "Gull", "Gull", 0, NULL, "Axis asks the indexer Gull again.", T },
+	{ "indexer.held", "3", 1, "off", "Gull", "Gull", 0, NULL, "The indexer Gull is switched off.", T },
+	{ "indexer.held", "3", 1, "gone", NULL, "Gull", 0, NULL, "The indexer Gull was deleted.", T },
+	{ "indexer.held", "3", 1, "-", NULL, "Gull", 0, NULL, "Axis no longer holds back the indexer Gull.", T },
+	{ "indexer.held", "3", 1, "-", NULL, NULL, 0, NULL, "Axis no longer holds back the indexer.", F },
+	{ "indexer.no_key", "3", 1, "key", "Gull", "Gull", 0, NULL, "The indexer Gull has its API key now.", T },
+	{ "indexer.no_key", "3", 1, "ok", "Gull", "Gull", 0, NULL, "The indexer Gull works without an API key.", T },
+	{ "indexer.no_key", "3", 1, "off", "Gull", "Gull", 0, NULL, "The indexer Gull is switched off.", T },
+	{ "indexer.no_key", "3", 1, "gone", NULL, NULL, 0, NULL, "The indexer was deleted.", F },
+	{ "indexer.no_key", "3", 1, "failing", "Gull", "Gull", 0, NULL,
+	  "The indexer Gull is no longer missing an API key that it needs.", T },
+	{ "indexer.no_key", "3", 1, "grouped", NULL, "Gull", 0, NULL, "The indexer Gull no longer has a notice of its own: "
+	  "more than five indexers lack an API key, and one notice counts them all.", T },
+	{ "indexer.no_key", "3", 1, "grouped:key", "Gull", "Gull", 0, NULL, "The indexer Gull has its API key now.", T },
+	{ "indexer.no_key", "3", 1, "-", NULL, "Gull", 0, NULL,
+	  "The indexer Gull is no longer missing an API key that it needs.", T },
+	{ "indexer.no_key", "", 6, "split", NULL, NULL, 0, NULL,
+	  "Five or fewer indexers lack an API key now, down from 6, and each has its own notice.", T },
+	{ "indexer.no_key", "", 6, "-", NULL, NULL, 0, NULL, "No indexer lacks an API key that it needs now, down from 6.",
+	  T },
+	{ "job.failed", "", 2, "-", NULL, NULL, 0, NULL,
+	  "No job that failed for good waits for you on the Jobs page now, down from 2.", T },
+	{ "library.incomplete", "", 1, "-", NULL, NULL, 0, NULL, "No library folder's last scan is incomplete now.", T },
+	{ "library.missing", "", 3, "-", NULL, NULL, 0, NULL, "No file in the library is listed as missing now, down from 3.",
+	  T },
+	{ "library.unread", "", 3, "-", NULL, NULL, 0, NULL,
+	  "No file in the library is listed as unreadable now, down from 3.", T },
+	{ "library.unscanned", "", 1, "-", NULL, NULL, 0, NULL, "No library folder is without a complete scan now.", T },
+	{ "meta.no_key", "tmdb", 1, "-", NULL, NULL, 0, NULL, "A TMDb key is set now, or Axis no longer needs one.", T },
+	{ "meta.no_key", "tvdb", 1, "-", NULL, NULL, 0, NULL,
+	  "A TheTVDB key is set now, or no series follows TheTVDB's numbering any more.", T },
+	{ "meta.no_key", "example", 1, "-", NULL, NULL, 0, NULL,
+	  "A key is set for the details provider now, or Axis no longer needs one.", F },
+	{ "meta.no_key", "tmdb", 1, "module-off", NULL, NULL, 0, NULL,
+	  "Axis no longer checks whether it has a key for TMDb: its module is switched off.", T },
+	{ "meta.refused", "tvdb", 1, "-", NULL, NULL, 0, NULL, "TheTVDB no longer refuses the key Axis has.", T },
+	{ "meta.refused", "example", 1, "-", NULL, NULL, 0, NULL,
+	  "The details provider no longer refuses the key Axis has.", F },
+	{ "meta.refused", "example", 1, "module-off", NULL, NULL, 0, NULL,
+	  "Axis no longer checks whether the details provider takes its key: its module is switched off.", F },
+	{ "movies.attention", "", 4, "-", NULL, NULL, 0, NULL, "No movie needs attention at the last count, down from 4.",
+	  T },
+	{ "movies.hand_failed", "", 1, "-", NULL, NULL, 0, NULL,
+	  "No movie waits for you to choose another release by hand now.", T },
+	{ "outbound.down", "", 1, "up", NULL, NULL, 1500, NULL,
+	  "The outbound interface is up again, after 25 minutes down.", T },
+	{ "outbound.down", "", 1, "unbound", NULL, NULL, 1500, NULL,
+	  "Axis no longer binds its connections to an outbound interface.", T },
+	{ "outbound.down", "", 1, "down", NULL, NULL, 1500, NULL,
+	  "Axis no longer counts the outbound interface as down for 10 minutes or more.", T },
+	{ "outbound.down", "", 1, "-", NULL, NULL, 0, NULL,
+	  "Axis no longer counts the outbound interface as down for 10 minutes or more.", T },
+	{ "plugins.held", "", 1, "-", NULL, NULL, 0, NULL, "No action is held for a plugin's answer now.", T },
+	{ "plugins.not_running", "", 1, "-", NULL, NULL, 0, NULL, "No plugin that is switched on fails to run now.", T },
+	{ "plugins.parked", "", 2, "-", NULL, NULL, 0, NULL,
+	  "No plugin event from the last seven days is left undelivered now, down from 2.", T },
+	{ "requests.not_added", "", 1, "-", NULL, NULL, 0, NULL, "No approved request is left waiting to be added now.", T },
+	{ "requests.portal_limit", "", 2, "-", NULL, NULL, 0, NULL,
+	  "Axis has not seen the request portal hit a limit in the last 24 hours.", T },
+	{ "requests.portal_peers_overlap", "", 1, "-", NULL, NULL, 0, NULL,
+	  "The request portal and the trusted reverse proxies no longer share an address.", T },
+	{ "requests.waiting", "", 2, "-", NULL, NULL, 0, NULL, "No request waits for approval now, down from 2.", T },
+	{ "sandbox.partial", "", 1, "-", NULL, NULL, 0, NULL, "Axis no longer runs the helper programs in a partial sandbox.",
+	  T },
+	{ "sandbox.refused", "", 1, "-", NULL, NULL, 0, NULL, "The sandbox no longer stops the helper programs from running.",
+	  T },
+	{ "tv.attention", "", 4, "-", NULL, NULL, 0, NULL, "No series needs attention at the last count, down from 4.", T },
+	{ "tv.attention", "", 4, "module-off", NULL, NULL, 0, NULL,
+	  "Axis no longer counts the series that need attention: its module is switched off.", T },
+	{ "tv.hand_failed", "", 1, "-", NULL, NULL, 0, NULL,
+	  "No series waits for you to choose another release by hand now.", T },
+	{ "tv.held", "", 1, "-", NULL, NULL, 0, NULL,
+	  "No series has an episode that only a person can grab at the last count.", T },
+	{ "tv.new_source", "", 1, "-", NULL, NULL, 0, NULL,
+	  "New series no longer fall back to TMDb for lack of a TheTVDB key.", T },
+	{ "volume.low_space", "3", 1, "online", "Attic", "Attic", 0, NULL,
+	  "The disk Attic has as much free space as Settings asks for now.", T },
+	{ "volume.low_space", "3", 1, "offline", "Attic", "Attic", 0, NULL, "Axis no longer finds the disk Attic almost full.",
+	  T },
+	{ "volume.low_space", "3", 1, "gone", NULL, "Attic", 0, NULL, "The disk Attic was removed from Axis.", T },
+	{ "volume.low_space", "3", 1, "-", NULL, NULL, 0, NULL, "Axis no longer finds the disk almost full.", F },
+	{ "volume.marker", "3", 1, "online", "Attic", "Attic", 0, NULL,
+	  "Axis no longer reports a problem with its marker file on the disk Attic.", T },
+	{ "volume.marker", "3", 1, "gone", NULL, NULL, 0, NULL, "The disk was removed from Axis.", F },
+	{ "volume.mismatch", "3", 1, "online", "Attic", "Attic", 0, NULL, "Axis recognises the disk Attic again.", T },
+	{ "volume.mismatch", "3", 1, "read_only", "Attic", "Attic", 0, NULL, "Axis recognises the disk Attic again.", T },
+	{ "volume.mismatch", "3", 1, "offline", "Attic", "Attic", 0, NULL,
+	  "The disk Attic is no longer unrecognised: it is offline now.", T },
+	{ "volume.mismatch", "3", 1, "gone", NULL, NULL, 0, NULL, "The disk was removed from Axis.", F },
+	{ "volume.mismatch", "3", 1, "-", NULL, "Attic", 0, NULL, "The disk Attic is no longer unrecognised at its path.", T },
+	{ "volume.offline", "3", 1, "online", "Attic", "Attic", 1500, NULL,
+	  "The disk Attic is online again, after 25 minutes offline.", T },
+	{ "volume.offline", "3", 1, "read_only", "Attic", "Attic", 0, NULL, "The disk Attic is online again.", T },
+	/* The name it has now, when it was renamed meanwhile. */
+	{ "volume.offline", "3", 1, "online", "Loft", "Attic", 1500, NULL,
+	  "The disk Loft is online again, after 25 minutes offline.", T },
+	{ "volume.offline", "3", 1, "mismatch", "Attic", "Attic", 1500, NULL,
+	  "The disk Attic is no longer offline, but Axis does not recognise what is at its path.", T },
+	{ "volume.offline", "3", 1, "offline", "Attic", "Attic", 1500, NULL,
+	  "Axis no longer counts the disk Attic as offline for 10 minutes or more.", T },
+	{ "volume.offline", "3", 1, "gone", NULL, "Attic", 1500, NULL, "The disk Attic was removed from Axis.", T },
+	{ "volume.offline", "3", 1, "gone", NULL, NULL, 1500, NULL, "The disk was removed from Axis.", F },
+	{ "volume.offline", "3", 1, "-", NULL, "Attic", 1500, NULL,
+	  "Axis no longer counts the disk Attic as offline for 10 minutes or more.", T },
+	{ "volume.offline", "3", 1, "-", NULL, NULL, 0, NULL,
+	  "Axis no longer counts the disk as offline for 10 minutes or more.", F },
+	{ "volume.offline", "3", 1, "module-off", NULL, "Attic", 1500, NULL,
+	  "Axis no longer checks whether the disk Attic is offline: its module is switched off.", T },
+	{ "volume.offline", "3", 1, "module-off", NULL, NULL, 1500, NULL,
+	  "Axis no longer checks whether the disk is offline: its module is switched off.", F },
+	{ "volume.read_only", "3", 1, "online", "Attic", "Attic", 0, NULL, "The disk Attic is mounted read-write again.", T },
+	{ "volume.read_only", "3", 1, "read_only", "Attic", "Attic", 0, NULL, "The disk Attic is still mounted read-only, "
+	  "but Read-only storage is on, so Axis writes nothing to it.", T },
+	{ "volume.read_only", "3", 1, "gone", NULL, NULL, 0, NULL, "The disk was removed from Axis.", F },
+	{ "volume.read_only", "3", 1, "-", NULL, "Attic", 0, NULL,
+	  "The disk Attic is no longer mounted read-only while Axis may write to it.", T },
+	{ "web.proxy", "", 1, "-", NULL, "10.0.0.5", 0, NULL,
+	  "Axis no longer suggests trusting 10.0.0.5 as a reverse proxy.", T },
+	{ "web.proxy", "", 1, "-", NULL, NULL, 0, NULL, "Axis no longer suggests trusting a reverse proxy.", T },
+	{ "worker.built_in", "", 1, "-", NULL, NULL, 0, NULL, "Axis no longer reports a problem with this server's own worker.",
+	  T },
+	{ "worker.paused", "", 1, "-", NULL, NULL, 0, NULL, "No worker is paused after an encoder crash now.", T },
+	{ "worker.refused", "", 1, "-", NULL, NULL, 0, NULL, "No worker is refused for running another version of Axis now.",
+	  T },
+	{ "worker.silent", "", 1, "heard", "attic-gpu", "attic-gpu", 1500, NULL,
+	  "The worker attic-gpu is back, after 25 minutes of silence.", T },
+	{ "worker.silent", "", 1, "heard", "attic-gpu", "attic-gpu", 0, NULL, "The worker attic-gpu is back.", T },
+	{ "worker.silent", "", 1, "back", "attic-gpu", "attic-gpu", 1500, NULL, "The worker attic-gpu came back, after 25 "
+	  "minutes of silence, but has not been heard from in the last 2 minutes.", T },
+	{ "worker.silent", "", 1, "revoked", "attic-gpu", "attic-gpu", 1500, NULL, "The worker attic-gpu was revoked.", T },
+	{ "worker.silent", "", 1, "refused", "attic-gpu", "attic-gpu", 1500, NULL,
+	  "The worker attic-gpu is back, but is refused: it runs another version of Axis than this server.", T },
+	{ "worker.silent", "", 1, "paused", "attic-gpu", "attic-gpu", 1500, NULL,
+	  "The worker attic-gpu is paused now, after its encoder crashed.", T },
+	{ "worker.silent", "", 1, "quiet", "attic-gpu", "attic-gpu", 1500, NULL, "The worker attic-gpu has been silent for "
+	  "more than a day, so Axis takes it as switched off for good.", T },
+	{ "worker.silent", "", 1, "other", "attic-gpu", "attic-gpu", 1500, NULL,
+	  "Axis no longer counts the worker attic-gpu as silent.", T },
+	{ "worker.silent", "", 1, "gone", NULL, "attic-gpu", 1500, NULL, "The worker attic-gpu was removed from Axis.", T },
+	/* Told before Axis recorded names: the name as its sentence said it. */
+	{ "worker.silent", "", 1, "gone", NULL, NULL, 1500, NULL, "The worker attic-gpu was removed from Axis.", T },
+	{ "worker.silent", "", 1, "-", NULL, NULL, 0, "A worker went quiet.", "Axis no longer counts the worker as silent.",
+	  F },
+	{ "worker.silent", "", 3, "-", NULL, NULL, 0, NULL, "No worker counts as silent now, down from 3.", T },
+	{ "worker.silent", "", 3, "module-off", NULL, NULL, 0, NULL,
+	  "Axis no longer watches the workers for silence: its module is switched off.", T },
+	{ "worker.silent", "", 1, "module-off", NULL, "attic-gpu", 0, NULL,
+	  "Axis no longer watches the worker attic-gpu for silence: its module is switched off.", T },
+	{ "youtube.blocked", "", 1, "-", NULL, NULL, 0, NULL,
+	  "Axis can run yt-dlp for YouTube now, or YouTube is switched off.", T },
+	{ "youtube.failed", "", 2, "-", NULL, NULL, 0, NULL, "No failed YouTube download waits for you now, down from 2.",
+	  T },
+	/* A kind that has no sentence of its own: with the notice's. */
+	{ "podcast.stalled", "", 1, "-", NULL, NULL, 0, NULL, AXIS_ATTENTION_REASON_FALLBACK, F }
 };
+
+#undef T
+#undef F
 
 /* @c as the board would give it. */
 static void
@@ -242,10 +379,11 @@ end_of(
 	end->kind = c->kind;
 	end->subject = c->subject;
 	end->count = c->count;
-	end->text = strcmp(c->kind, "worker.silent") == 0 ? (c->count == 1 ? WORKER_TEXT : WORKERS_TEXT) : ATTIC_TEXT;
-	/* "off" is a probe's word of a download client or an indexer too: the
-	 * module's is only for a kind whose probe never says it. */
-	if (strcmp(c->how, "off") == 0 && c->name == NULL) {
+	end->told_name = c->told;
+	end->lasted_s = c->lasted;
+	end->text = c->text != NULL ? c->text : strcmp(c->kind, "worker.silent") == 0 ?
+		(c->count == 1 ? WORKER_TEXT : WORKERS_TEXT) : ATTIC_TEXT;
+	if (strcmp(c->how, "module-off") == 0) {
 		end->off = TRUE;
 	} else if (strcmp(c->how, "grouped") == 0) {
 		end->grouped = TRUE;
@@ -267,7 +405,7 @@ end_of(
 }
 
 /* Spec (attention): the reason of each kind, in each way it can end that
- * Axis can tell. */
+ * Axis can tell, and whether it stands alone. */
 static void
 test_every_kind(void)
 {
@@ -279,12 +417,16 @@ test_every_kind(void)
 	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
 		AxisAttentionEnd end;
 		g_autofree gchar *got = NULL;
+		gboolean alone = !cases[i].alone;
 
 		end_of(&cases[i], &end);
-		got = axis_attention_reason(&end);
+		got = axis_attention_reason(&end, &alone);
 		if (strcmp(got, cases[i].want) != 0)
 			g_error("%s (%s, %s): \"%s\", not \"%s\"", cases[i].kind, cases[i].subject, cases[i].how, got,
 				cases[i].want);
+		if (alone != cases[i].alone)
+			g_error("%s (%s, %s): \"%s\" %s", cases[i].kind, cases[i].subject, cases[i].how, got,
+				alone ? "stands alone, and should not" : "does not stand alone, and should");
 		g_hash_table_add(tested, (gpointer)cases[i].kind);
 	}
 	kinds = axis_attention_kinds(&n);
@@ -294,14 +436,78 @@ test_every_kind(void)
 	}
 }
 
+/* Every kind declares its form, and keeps to it: a kind that stands alone
+ * does in every case above, and a kind that names its thing has a case where
+ * the name is not known and the reason does not stand alone. */
+static void
+test_form(void)
+{
+	const AxisAttentionKind *kinds;
+	guint n;
+	guint i;
+
+	kinds = axis_attention_kinds(&n);
+	for (i = 0; i < n; i++) {
+		gboolean not_alone = FALSE;
+		guint k;
+
+		if (kinds[i].form != AXIS_ATTENTION_FORM_ALONE && kinds[i].form != AXIS_ATTENTION_FORM_NAMED)
+			g_error("%s declares no form", kinds[i].kind);
+		for (k = 0; k < G_N_ELEMENTS(cases); k++) {
+			if (strcmp(cases[k].kind, kinds[i].kind) == 0 && !cases[k].alone)
+				not_alone = TRUE;
+		}
+		if (kinds[i].form == AXIS_ATTENTION_FORM_ALONE && not_alone)
+			g_error("%s stands alone, and has a case that does not", kinds[i].kind);
+		if (kinds[i].form == AXIS_ATTENTION_FORM_NAMED && !not_alone)
+			g_error("%s names its thing, and no case tests one whose name is not known", kinds[i].kind);
+	}
+}
+
+/* How long it lasted, in the largest unit that fits, rounded down; nothing
+ * when it was less than a minute, or not known. */
+static void
+test_lasted(void)
+{
+	static const struct
+	{
+		gint64       lasted;
+		const gchar *want;
+	} lasted[] = {
+		{ -60, "The disk Attic is online again." },
+		{ 0, "The disk Attic is online again." },
+		{ 59, "The disk Attic is online again." },
+		{ 60, "The disk Attic is online again, after 1 minute offline." },
+		{ 119 * 60 + 59, "The disk Attic is online again, after 119 minutes offline." },
+		{ 120 * 60, "The disk Attic is online again, after 2 hours offline." },
+		{ 47 * 3600 + 3599, "The disk Attic is online again, after 47 hours offline." },
+		{ 48 * 3600, "The disk Attic is online again, after 2 days offline." },
+		{ 400 * 86400, "The disk Attic is online again, after 400 days offline." }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(lasted); i++) {
+		Case c = { "volume.offline", "3", 1, "online", "Attic", "Attic", lasted[i].lasted, NULL, NULL, TRUE };
+		AxisAttentionEnd end;
+		g_autofree gchar *got = NULL;
+
+		end_of(&c, &end);
+		got = axis_attention_reason(&end, NULL);
+		g_assert_cmpstr(got, ==, lasted[i].want);
+	}
+}
+
 /* Spec (attention): Every kind has its own.  However a notice of a kind in
  * the catalogue ended, as far as Axis can tell, its reason is its own and
  * never the fallback: a sentence, in plain words, with nothing left to fill
- * in. */
+ * in; and a kind that stands alone does, whatever is known. */
 static void
 test_own_sentence(void)
 {
-	static const gchar *const hows[] = { "-", "gone", "ok", "off", "online", "offline", "grouped", "split", "heard" };
+	static const gchar *const hows[] = { "-", "gone", "ok", "off", "online", "offline", "grouped", "split", "heard",
+		"module-off" };
+	static const gchar *const subjects[] = { "", "3" };
+	static const gchar *const names[] = { NULL, "Attic" };
 	const AxisAttentionKind *kinds;
 	guint n;
 	guint i;
@@ -311,50 +517,67 @@ test_own_sentence(void)
 	g_assert_cmpuint(n, >, 50);
 	for (i = 0; i < n; i++) {
 		for (k = 0; k < G_N_ELEMENTS(hows); k++) {
-			static const gchar *const subjects[] = { "", "3" };
 			guint s;
+			guint m;
 
 			for (s = 0; s < G_N_ELEMENTS(subjects); s++) {
-				Case c = { kinds[i].kind, subjects[s], 1, hows[k], "Attic", NULL };
-				AxisAttentionEnd end;
-				g_autofree gchar *got = NULL;
-				const gchar *p;
+				for (m = 0; m < G_N_ELEMENTS(names); m++) {
+					Case c = { kinds[i].kind, subjects[s], 1, hows[k], names[m], names[m], 1500, "Something.", NULL,
+						FALSE };
+					AxisAttentionEnd end;
+					g_autofree gchar *got = NULL;
+					gboolean alone = FALSE;
+					const gchar *p;
 
-				end_of(&c, &end);
-				got = axis_attention_reason(&end);
-				if (strcmp(got, AXIS_ATTENTION_REASON_FALLBACK) == 0)
-					g_error("%s (%s, %s) has no sentence of its own", kinds[i].kind, subjects[s], hows[k]);
-				g_assert_true(g_ascii_isupper(got[0]));
-				g_assert_true(g_str_has_suffix(got, "."));
-				g_assert_null(strstr(got, "%"));
-				g_assert_null(strstr(got, "  "));
-				for (p = got; *p != '\0'; p++)
-					g_assert_true(g_ascii_isprint(*p));
+					end_of(&c, &end);
+					got = axis_attention_reason(&end, &alone);
+					if (strcmp(got, AXIS_ATTENTION_REASON_FALLBACK) == 0)
+						g_error("%s (%s, %s) has no sentence of its own", kinds[i].kind, subjects[s], hows[k]);
+					/* (A run's notice always has its number.) */
+					if (kinds[i].form == AXIS_ATTENTION_FORM_ALONE && !alone &&
+					    !(strcmp(axis_attention_kind_group(kinds[i].kind), "conversion.run") == 0 && *subjects[s] == '\0'))
+						g_error("%s (%s, %s): \"%s\" does not stand alone", kinds[i].kind, subjects[s], hows[k], got);
+					g_assert_true(g_ascii_isupper(got[0]));
+					g_assert_true(g_str_has_suffix(got, "."));
+					g_assert_null(strstr(got, "%"));
+					g_assert_null(strstr(got, "  "));
+					g_assert_null(strstr(got, " ."));
+					g_assert_null(strstr(got, " ,"));
+					for (p = got; *p != '\0'; p++)
+						g_assert_true(g_ascii_isprint(*p));
+				}
 			}
 		}
 	}
 }
 
-/* A kind added later without a sentence ends with the fallback, and a source
- * switched off says so for any kind of the catalogue. */
+/* A kind added later without a sentence ends with the fallback, which does
+ * not stand alone; a source switched off says so for any kind of the
+ * catalogue, and what Axis no longer does. */
 static void
 test_fallback(void)
 {
 	AxisAttentionEnd end;
 	g_autofree gchar *unknown = NULL;
 	g_autofree gchar *off = NULL;
+	gboolean alone = TRUE;
 
 	memset(&end, 0, sizeof(end));
 	end.kind = "podcast.stalled";
 	end.subject = "";
 	end.count = 1;
 	end.text = "A podcast stalled.";
-	unknown = axis_attention_reason(&end);
+	end.told_name = "Example";
+	unknown = axis_attention_reason(&end, &alone);
 	g_assert_cmpstr(unknown, ==, "This no longer applies.");
+	g_assert_false(alone);
 	end.kind = "import.blocked";
 	end.off = TRUE;
-	off = axis_attention_reason(&end);
-	g_assert_cmpstr(off, ==, "Axis no longer looks for this: the module it belongs to is switched off.");
+	off = axis_attention_reason(&end, &alone);
+	g_assert_cmpstr(off, ==, "Axis no longer counts the imports that are blocked or partly done: its module is "
+		"switched off.");
+	g_assert_true(alone);
+	g_assert_true(g_str_has_suffix(off, AXIS_ATTENTION_REASON_OFF));
 }
 
 /* The conversion runs' notices of one run and for many are counted as one
@@ -378,31 +601,37 @@ test_probe_key(void)
 		const gchar *kind;
 		const gchar *subject;
 		guint64      count;
+		const gchar *name;
 		const gchar *text;
 		const gchar *want;
 	} keys[] = {
-		{ "volume.offline", "3", 1, ATTIC_TEXT, "3" },
-		{ "volume.offline", "", 1, ATTIC_TEXT, NULL },
-		{ "volume.offline", "3a", 1, ATTIC_TEXT, NULL },
-		{ "indexer.failing", "", 7, "7 indexers are not working. The others still answer.", NULL },
-		{ "indexer.failing", "12", 1, "The indexer Gull refused its API key.", "12" },
-		{ "worker.silent", "", 1, WORKER_TEXT, "attic-gpu" },
-		{ "worker.silent", "", 3, WORKERS_TEXT, NULL },
+		{ "volume.offline", "3", 1, "Attic", ATTIC_TEXT, "3" },
+		{ "volume.offline", "", 1, "Attic", ATTIC_TEXT, NULL },
+		{ "volume.offline", "3a", 1, "Attic", ATTIC_TEXT, NULL },
+		{ "indexer.failing", "", 7, NULL, "7 indexers are not working. The others still answer.", NULL },
+		{ "indexer.failing", "12", 1, "Gull", "The indexer Gull refused its API key.", "12" },
+		/* A worker by the name recorded, or else as its sentence says it. */
+		{ "worker.silent", "", 1, "attic-gpu", "A worker went quiet.", "attic-gpu" },
+		{ "worker.silent", "", 1, NULL, WORKER_TEXT, "attic-gpu" },
+		{ "worker.silent", "", 1, "Attic", WORKER_TEXT, "attic-gpu" },
+		{ "worker.silent", "", 3, NULL, WORKERS_TEXT, NULL },
 		/* Not a name of the form the table keeps. */
-		{ "worker.silent", "", 1, "The worker Attic has not been heard from for 13 minutes.", NULL },
-		{ "worker.silent", "", 1, "The worker  has not been heard from for 13 minutes.", NULL },
-		{ "worker.silent", "", 1, "The worker attic gpu has not been heard from for 13 minutes.", NULL },
-		{ "worker.silent", "", 1, "A worker went quiet.", NULL },
+		{ "worker.silent", "", 1, "Attic", "A worker went quiet.", NULL },
+		{ "worker.silent", "", 1, NULL, "The worker Attic has not been heard from for 13 minutes.", NULL },
+		{ "worker.silent", "", 1, NULL, "The worker  has not been heard from for 13 minutes.", NULL },
+		{ "worker.silent", "", 1, NULL, "The worker attic gpu has not been heard from for 13 minutes.", NULL },
+		{ "worker.silent", "", 1, NULL, "A worker went quiet.", NULL },
 		/* No probe. */
-		{ "tv.attention", "", 1, "1 series needs attention.", NULL },
-		{ "meta.refused", "tmdb", 1, "TMDb refused the key Axis has.", NULL },
-		{ "podcast.stalled", "3", 1, "A podcast stalled.", NULL }
+		{ "tv.attention", "", 1, NULL, "1 series needs attention.", NULL },
+		{ "meta.refused", "tmdb", 1, NULL, "TMDb refused the key Axis has.", NULL },
+		{ "outbound.down", "", 1, NULL, "The outbound interface has not been up for 12 minutes.", NULL },
+		{ "podcast.stalled", "3", 1, NULL, "A podcast stalled.", NULL }
 	};
 	guint i;
 
 	for (i = 0; i < G_N_ELEMENTS(keys); i++) {
 		g_autofree gchar *got = axis_attention_probe_key(axis_attention_kind_find(keys[i].kind), keys[i].subject,
-			keys[i].count, keys[i].text);
+			keys[i].count, keys[i].name, keys[i].text);
 
 		if (g_strcmp0(got, keys[i].want) != 0)
 			g_error("the key of %s (%s, \"%s\") is \"%s\", not \"%s\"", keys[i].kind, keys[i].subject, keys[i].text,
@@ -587,6 +816,8 @@ main(
 	g_test_init(&argc, &argv, NULL);
 
 	g_test_add_func("/attention-reason/every-kind", test_every_kind);
+	g_test_add_func("/attention-reason/form", test_form);
+	g_test_add_func("/attention-reason/lasted", test_lasted);
 	g_test_add_func("/attention-reason/own-sentence", test_own_sentence);
 	g_test_add_func("/attention-reason/fallback", test_fallback);
 	g_test_add_func("/attention-reason/kind-group", test_kind_group);

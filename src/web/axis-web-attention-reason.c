@@ -4,11 +4,18 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * See web/axis-web-attention-reason.h.  Each kind has a function that makes
- * its sentence from an AxisAttentionEnd.  The words are those of the
- * notices and their pages.  A sentence that names a thing names it as the
- * probe read it now; without a probe, or when the probe did not answer, it
- * says "this disk" and the like, and the notice's own sentence, which the
- * event carries in "text", names it.
+ * its sentence from an AxisAttentionEnd, or a fixed sentence.  The words are
+ * a person's: short, in the present tense, with the thing named by its name
+ * ("The disk Attic is online again, after 25 minutes offline.").  A sentence
+ * names a thing by the name the probe read now, or else by the name the
+ * notice named it by when it was last told; with neither, it says "the
+ * disk" and the like and does not stand alone (*alone), so the notice's own
+ * sentence goes with it.
+ *
+ * A measure is folded in only from what Axis recorded, never from the
+ * notice's words: how long the problem lasted (AxisAttentionEnd.lasted_s,
+ * rounded down, so that it is never longer than it was) and the number the
+ * notice was last told with ("down from 4").
  */
 
 #include "web/axis-web-attention-reason.h"
@@ -48,16 +55,17 @@
  * and its state. */
 #define PROBE_RUN "SELECT id::text, state FROM conversion_run WHERE id = $1::bigint"
 
-/* A migration's connection. */
+/* A migration's connection: its name, and which application it reads
+ * ("radarr", "sonarr"). */
 #define PROBE_CONNECTION "SELECT nullif(name, ''), app FROM arr_source WHERE id = $1::bigint"
 
-/* A worker, by the name its notice's sentence gave, and $2 the second the
- * notice was told: "refused" and "paused" when it has that notice now,
- * "heard" when it was heard from in the last two minutes, "back" when it was
- * heard from after the notice was told (it was told only once the worker had
- * been silent for AXIS_ATTENTION_WORKER_WAIT_S, ten minutes, and more), and
- * "quiet" when it has not been heard from for a day (Axis takes it as
- * switched off for good, AXIS_ATTENTION_WORKER_GONE_S). */
+/* A worker, by its name, and $2 the second the notice was told: "refused"
+ * and "paused" when it has that notice now, "heard" when it was heard from
+ * in the last two minutes, "back" when it was heard from after the notice
+ * was told (it was told only once the worker had been silent for
+ * AXIS_ATTENTION_WORKER_WAIT_S, ten minutes, and more), and "quiet" when it
+ * has not been heard from for a day (Axis takes it as switched off for good,
+ * AXIS_ATTENTION_WORKER_GONE_S). */
 #define PROBE_WORKER "SELECT name, CASE WHEN revoked_at IS NOT NULL THEN 'revoked'" \
 	" WHEN refused_protocol IS NOT NULL THEN 'refused' WHEN paused_at IS NOT NULL THEN 'paused'" \
 	" WHEN last_seen_at >= now() - interval '2 minutes' THEN 'heard'" \
@@ -66,41 +74,67 @@
 
 /* ── Words ──────────────────────────────────────────────────────── */
 
-/* "The disk Attic", or "This disk" when its name is not known.  @what is
- * the thing's word, lower case. */
-static gchar *
-thing(
-	const AxisAttentionEnd *end,
-	const gchar            *what
+/* A sentence: @format's words around the names given as arguments (a name
+ * may hold a '%': it is never a format), with its first letter in upper
+ * case. */
+static gchar * G_GNUC_PRINTF(1, 2)
+say(
+	const gchar *format,
+	...
 ){
-	if (end->probed && !end->gone && end->name != NULL && *end->name != '\0')
-		return g_strdup_printf("the %s %s", what, end->name);
-	return g_strdup_printf("this %s", what);
+	va_list args;
+	gchar *text;
+
+	va_start(args, format);
+	text = g_strdup_vprintf(format, args);
+	va_end(args);
+	text[0] = g_ascii_toupper(text[0]);
+	return text;
 }
 
-/* @words with @what in the place of its one "%s" (not a format: a name may
- * hold a '%'), and its first letter in upper case. */
+/* @words with @what in the place of its one "%s", or as they are when they
+ * have none (not a format: @what may hold a '%'), and its first letter in
+ * upper case. */
 static gchar *
 fill(
 	const gchar *words,
 	const gchar *what
 ){
 	const gchar *at = strstr(words, "%s");
-	gchar *text = at != NULL ? g_strdup_printf("%.*s%s%s", (gint)(at - words), words, what, at + 2) : g_strdup(words);
+	gchar *text = at != NULL ? g_strdup_printf("%.*s%s%s", (gint)(at - words), words, what != NULL ? what : "", at + 2) :
+		g_strdup(words);
 
 	text[0] = g_ascii_toupper(text[0]);
 	return text;
 }
 
+/* The name Axis knows the thing by: as the probe read it now, or else as the
+ * notice named it when it was last told. */
+static const gchar *
+known_name(const AxisAttentionEnd *end)
+{
+	if (end->probed && !end->gone && end->name != NULL && *end->name != '\0')
+		return end->name;
+	if (end->told_name != NULL && *end->told_name != '\0')
+		return end->told_name;
+	return NULL;
+}
+
+/* "the disk Attic", or "the disk" when its name is not known, which the
+ * notice's sentence must then name (*@alone).  @what is the thing's word,
+ * lower case. */
 static gchar *
-say_thing(
+thing(
 	const AxisAttentionEnd *end,
 	const gchar            *what,
-	const gchar            *words
+	gboolean               *alone
 ){
-	g_autofree gchar *named = thing(end, what);
+	const gchar *name = known_name(end);
 
-	return fill(words, named);
+	if (name != NULL)
+		return g_strdup_printf("the %s %s", what, name);
+	*alone = FALSE;
+	return g_strdup_printf("the %s", what);
 }
 
 static gboolean
@@ -117,18 +151,53 @@ is_many(const AxisAttentionEnd *end)
 	return end->subject == NULL || *end->subject == '\0';
 }
 
+/* ", after 25 minutes offline": how long the problem lasted, @how being
+ * what it was ("offline", "of silence"), in the largest unit that fits and
+ * rounded down; "" when Axis does not know, or it was less than a minute. */
+static gchar *
+after(
+	const AxisAttentionEnd *end,
+	const gchar            *how
+){
+	gint64 minutes = MAX(end->lasted_s, 0) / 60;
+
+	if (minutes < 1)
+		return g_strdup("");
+	if (minutes < 120)
+		return g_strdup_printf(", after %" G_GINT64_FORMAT " %s %s", minutes, minutes == 1 ? "minute" : "minutes", how);
+	if (minutes < 48 * 60)
+		return g_strdup_printf(", after %" G_GINT64_FORMAT " hours %s", minutes / 60, how);
+	return g_strdup_printf(", after %" G_GINT64_FORMAT " days %s", minutes / (24 * 60), how);
+}
+
+/* ", down from 4": the number the notice was last told with, when it was
+ * more than one; "" otherwise. */
+static gchar *
+down_from(const AxisAttentionEnd *end)
+{
+	if (end->count < 2)
+		return g_strdup("");
+	return g_strdup_printf(", down from %" G_GUINT64_FORMAT, end->count);
+}
+
+/* @words with the number in the place of its "%s" (down_from()). */
+static gchar *
+counted(
+	const AxisAttentionEnd *end,
+	const gchar            *words
+){
+	g_autofree gchar *down = down_from(end);
+
+	return fill(words, down);
+}
+
 /* ── The kinds ──────────────────────────────────────────────────── */
 
-typedef gchar *(*ReasonFunc)(const AxisAttentionEnd *end);
+typedef gchar *(*ReasonFunc)(const AxisAttentionEnd *end, gboolean *alone);
 
 /* The disks.  Each sentence is true however the disk's notice ended: a disk
  * that is no longer in Axis says so, and a state that does not tell why says
  * what the notice said, as no longer so. */
-static gchar *
-disk_gone(void)
-{
-	return g_strdup("The disk was removed from Axis.");
-}
 
 static gboolean
 disk_usable(const AxisAttentionEnd *end)
@@ -137,89 +206,134 @@ disk_usable(const AxisAttentionEnd *end)
 }
 
 static gchar *
-volume_offline(const AxisAttentionEnd *end)
-{
+volume_offline(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *disk = thing(end, "disk", alone);
+	g_autofree gchar *lasted = after(end, "offline");
+
 	if (end->probed && end->gone)
-		return disk_gone();
+		return say("%s was removed from Axis.", disk);
 	if (disk_usable(end))
-		return say_thing(end, "disk", "%s is online again.");
+		return say("%s is online again%s.", disk, lasted);
 	if (state_is(end, "mismatch"))
-		return say_thing(end, "disk", "%s is no longer offline, but Axis does not recognise what is at its path.");
-	return say_thing(end, "disk", "Axis no longer counts %s as offline for 10 minutes or more.");
+		return say("%s is no longer offline, but Axis does not recognise what is at its path.", disk);
+	/* Offline, and the notice ended: it was usable in between, or not
+	 * recognised for a while, or a person moved it, and it is away again for
+	 * less than the wait; which, Axis does not read. */
+	return say("Axis no longer counts %s as offline for 10 minutes or more.", disk);
 }
 
 static gchar *
-volume_mismatch(const AxisAttentionEnd *end)
-{
+volume_mismatch(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *disk = thing(end, "disk", alone);
+
 	if (end->probed && end->gone)
-		return disk_gone();
+		return say("%s was removed from Axis.", disk);
 	if (disk_usable(end))
-		return say_thing(end, "disk", "Axis recognises %s at its path again.");
+		return say("Axis recognises %s again.", disk);
 	if (state_is(end, "offline"))
-		return say_thing(end, "disk", "%s is offline now.");
-	return say_thing(end, "disk", "Axis no longer finds something it does not recognise at the path of %s.");
+		return say("%s is no longer unrecognised: it is offline now.", disk);
+	return say("%s is no longer unrecognised at its path.", disk);
 }
 
 static gchar *
-volume_low_space(const AxisAttentionEnd *end)
-{
+volume_low_space(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *disk = thing(end, "disk", alone);
+
 	if (end->probed && end->gone)
-		return disk_gone();
-	/* Not "no longer almost full": a smaller share in Settings ends it too. */
+		return say("%s was removed from Axis.", disk);
+	/* Not "has room again": a smaller share in Settings ends it too. */
 	if (disk_usable(end))
-		return say_thing(end, "disk", "%s has at least the free space set in Settings now.");
-	return say_thing(end, "disk", "Axis no longer counts %s as almost full.");
+		return say("%s has as much free space as Settings asks for now.", disk);
+	return say("Axis no longer finds %s almost full.", disk);
 }
 
 static gchar *
-volume_read_only(const AxisAttentionEnd *end)
-{
+volume_read_only(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *disk = thing(end, "disk", alone);
+
 	if (end->probed && end->gone)
-		return disk_gone();
+		return say("%s was removed from Axis.", disk);
 	if (state_is(end, "online"))
-		return say_thing(end, "disk", "%s is mounted read-write again.");
-	return say_thing(end, "disk", "Axis no longer finds %s mounted read-only while it may write to it.");
+		return say("%s is mounted read-write again.", disk);
+	/* Still read-only, there and checked (else its notice is not known, and
+	 * does not end): Axis writes nothing, so it is no notice. */
+	if (state_is(end, "read_only"))
+		return say("%s is still mounted read-only, but Read-only storage is on, so Axis writes nothing to it.", disk);
+	return say("%s is no longer mounted read-only while Axis may write to it.", disk);
 }
 
 static gchar *
-volume_marker(const AxisAttentionEnd *end)
-{
+volume_marker(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *disk = thing(end, "disk", alone);
+
 	if (end->probed && end->gone)
-		return disk_gone();
-	return say_thing(end, "disk", "Axis no longer reports that it could not write its marker file on %s.");
+		return say("%s was removed from Axis.", disk);
+	return say("Axis no longer reports a problem with its marker file on %s.", disk);
 }
 
 /* A download client, and an indexer: "ok" is the state of one whose last
  * contact worked. */
 static gchar *
-client_failing(const AxisAttentionEnd *end)
-{
+client_failing(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *client = thing(end, "download client", alone);
+	g_autofree gchar *lasted = after(end, "down");
+
 	if (end->probed && end->gone)
-		return g_strdup("The download client was deleted.");
+		return say("%s was deleted.", client);
 	if (state_is(end, "ok"))
-		return say_thing(end, "download client", "%s answers again.");
+		return say("%s works again%s.", client, lasted);
 	if (state_is(end, "off"))
-		return say_thing(end, "download client", "%s is switched off.");
-	return say_thing(end, "download client", "Axis no longer finds %s not working for long enough to need you.");
+		return say("%s is switched off.", client);
+	/* It worked for a moment and fails again for less than the wait, or its
+	 * address was taken away. */
+	return say("%s no longer needs attention.", client);
 }
 
 static gchar *
-download_stuck(const AxisAttentionEnd *end)
-{
+download_stuck(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *client = thing(end, "download client", alone);
+	g_autofree gchar *down = down_from(end);
+
 	if (end->probed && end->gone)
-		return g_strdup("The download client was deleted.");
-	return say_thing(end, "download client", "No finished download at %s has been unable to be imported for 10 "
-		"minutes or more.");
+		return say("%s was deleted.", client);
+	/* Imported, removed, or stuck for less than the wait. */
+	return say("Axis counts no finished download at %s as stuck now%s.", client, down);
 }
 
 static gchar *
-compat_failing(const AxisAttentionEnd *end)
-{
+compat_failing(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *server = thing(end, "media server", alone);
+	g_autofree gchar *lasted = after(end, "out of reach");
+
 	if (end->probed && end->gone)
-		return g_strdup("The media server is no longer in Axis.");
+		return say("%s was removed from Axis.", server);
 	if (state_is(end, "ok"))
-		return say_thing(end, "media server", "Axis reaches %s again.");
-	return say_thing(end, "media server", "Axis no longer finds %s unreached for 30 minutes or more.");
+		return say("Axis reaches %s again%s.", server, lasted);
+	return say("Axis no longer counts %s as out of reach for 30 minutes or more.", server);
 }
 
 /*
@@ -229,118 +343,154 @@ compat_failing(const AxisAttentionEnd *end)
  * one thing that ended while the board has the one for many (@grouped) may
  * have been counted into it, or may have mended: what the probe read says
  * which, where there is one; otherwise the sentence says only what is true
- * either way, that one notice counts them all now, never that this one's
- * thing is among them.
+ * either way, that the thing has no notice of its own and one notice counts
+ * them all now, never that this one's thing is among them.
  */
 
-#define INDEXERS_FAILING_FEWER "Five or fewer indexers are not working now, and each has a notice of its own."
-#define INDEXERS_FAILING_MORE "More than five indexers are not working now, and one notice counts them all."
-
 static gchar *
-indexer_failing(const AxisAttentionEnd *end)
-{
+indexer_failing(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *indexer = NULL;
+	g_autofree gchar *lasted = NULL;
+
 	if (is_many(end))
-		return g_strdup(end->split ? INDEXERS_FAILING_FEWER : "No indexer is counted as not working any more.");
+		return counted(end, end->split ? "Five or fewer indexers are not working now%s, and each has its own notice." :
+			"Axis counts no indexer as not working now%s.");
+	indexer = thing(end, "indexer", alone);
+	lasted = after(end, "down");
 	if (end->probed && end->gone)
-		return g_strdup("The indexer was deleted.");
+		return say("%s was deleted.", indexer);
 	if (state_is(end, "ok"))
-		return say_thing(end, "indexer", "%s answers again.");
+		return say("%s works again%s.", indexer, lasted);
 	if (state_is(end, "off"))
-		return say_thing(end, "indexer", "%s is switched off.");
+		return say("%s is switched off.", indexer);
 	if (end->grouped)
-		return g_strdup(INDEXERS_FAILING_MORE);
-	return say_thing(end, "indexer", "Axis no longer counts %s among the indexers that are not working.");
+		return say("%s no longer has a notice of its own: more than five indexers are not working, and one notice "
+			"counts them all.", indexer);
+	/* Held, without its key, or behind an outbound interface that is down:
+	 * each is a notice of its own; or it worked for a moment. */
+	return say("Axis no longer counts %s as not working.", indexer);
 }
 
 static gchar *
-indexer_held(const AxisAttentionEnd *end)
-{
+indexer_held(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *indexer = thing(end, "indexer", alone);
+
 	if (end->probed && end->gone)
-		return g_strdup("The indexer was deleted.");
+		return say("%s was deleted.", indexer);
 	if (state_is(end, "off"))
-		return say_thing(end, "indexer", "%s is switched off.");
+		return say("%s is switched off.", indexer);
+	/* Switched on, and no notice: Axis does not hold it back. */
 	if (end->probed)
-		return say_thing(end, "indexer", "Axis asks %s again.");
-	return say_thing(end, "indexer", "Axis no longer holds back %s.");
+		return say("Axis asks %s again.", indexer);
+	return say("Axis no longer holds back %s.", indexer);
 }
 
-#define INDEXERS_NO_KEY_FEWER "Five or fewer indexers lack their API key now, and each has a notice of its own."
-#define INDEXERS_NO_KEY_MORE "More than five indexers lack their API key now, and one notice counts them all."
-
 static gchar *
-indexer_no_key(const AxisAttentionEnd *end)
-{
+indexer_no_key(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *indexer = NULL;
+
 	if (is_many(end))
-		return g_strdup(end->split ? INDEXERS_NO_KEY_FEWER : "No indexer lacks an API key that it needs any more.");
+		return counted(end, end->split ? "Five or fewer indexers lack an API key now%s, and each has its own notice." :
+			"No indexer lacks an API key that it needs now%s.");
+	indexer = thing(end, "indexer", alone);
 	if (end->probed && end->gone)
-		return g_strdup("The indexer was deleted.");
+		return say("%s was deleted.", indexer);
 	if (state_is(end, "off"))
-		return say_thing(end, "indexer", "%s is switched off.");
+		return say("%s is switched off.", indexer);
 	if (state_is(end, "key"))
-		return say_thing(end, "indexer", "%s has its API key now.");
+		return say("%s has its API key now.", indexer);
 	if (state_is(end, "ok"))
-		return say_thing(end, "indexer", "%s works without an API key.");
+		return say("%s works without an API key.", indexer);
 	if (end->grouped)
-		return g_strdup(INDEXERS_NO_KEY_MORE);
-	return say_thing(end, "indexer", "%s no longer lacks an API key that it needs.");
+		return say("%s no longer has a notice of its own: more than five indexers lack an API key, and one notice "
+			"counts them all.", indexer);
+	/* Switched on, no key, its last contact did not work, and no notice:
+	 * its kind takes no key now, or is not known any more. */
+	return say("%s is no longer missing an API key that it needs.", indexer);
 }
 
-#define INDEXERS_CAPS_FEWER "Five or fewer indexers have capabilities that Axis could not read now, and each has a " \
-	"notice of its own."
-#define INDEXERS_CAPS_MORE "More than five indexers have capabilities that Axis could not read now, and one notice " \
-	"counts them all."
-
 static gchar *
-indexer_caps(const AxisAttentionEnd *end)
-{
+indexer_caps(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *indexer = NULL;
+
 	if (is_many(end))
-		return g_strdup(end->split ? INDEXERS_CAPS_FEWER :
-			"Axis no longer counts an indexer whose capabilities it could not read.");
+		return counted(end, end->split ? "Five or fewer indexers have capabilities that Axis could not read now%s, and "
+			"each has its own notice." : "No indexer has capabilities that Axis could not read now%s.");
+	indexer = thing(end, "indexer", alone);
 	if (end->probed && end->gone)
-		return g_strdup("The indexer was deleted.");
+		return say("%s was deleted.", indexer);
 	if (state_is(end, "off"))
-		return say_thing(end, "indexer", "%s is switched off.");
+		return say("%s is switched off.", indexer);
 	if (state_is(end, "read"))
-		return say_thing(end, "indexer", "Axis reads what %s can be searched by now.");
+		return say("Axis now knows what %s can be searched by.", indexer);
 	if (end->grouped)
-		return g_strdup(INDEXERS_CAPS_MORE);
-	return say_thing(end, "indexer", "Axis no longer counts %s among the indexers whose capabilities it could not "
-		"read.");
+		return say("%s no longer has a notice of its own: more than five indexers have capabilities that Axis could "
+			"not read, and one notice counts them all.", indexer);
+	/* The notice about its key took over, or its kind has no capabilities to
+	 * read now. */
+	return say("Axis no longer warns about what %s can be searched by.", indexer);
 }
 
 static gchar *
-conversion_provable(const AxisAttentionEnd *end)
-{
+conversion_provable(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *version = NULL;
+
 	if (is_many(end))
-		return g_strdup(end->split ? "Five or fewer conversion profile versions wait to be proved now, and each has a "
-			"notice of its own." : "No conversion profile version waits for you to prove it any more.");
+		return counted(end, end->split ? "Five or fewer conversion profile versions wait to be proved now%s, and each "
+			"has its own notice." : "No conversion profile version waits for you to prove it now%s.");
+	version = thing(end, "conversion profile version", alone);
 	if (end->grouped)
-		return g_strdup("More than five conversion profile versions wait to be proved now, and one notice counts them "
-			"all.");
-	return g_strdup("The conversion profile version no longer waits for you to prove it.");
+		return say("%s no longer has a notice of its own: more than five conversion profile versions wait to be "
+			"proved, and one notice counts them all.", version);
+	/* Proved, a trial rejected (a notice of its own), a newer version of the
+	 * profile, or fewer passed trials. */
+	return say("%s no longer waits for you to prove it.", version);
 }
 
 static gchar *
-conversion_trial_rejected(const AxisAttentionEnd *end)
-{
+conversion_trial_rejected(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *version = NULL;
+
 	if (is_many(end))
-		return g_strdup(end->split ? "Five or fewer conversion profile versions have rejected trials now, and each has "
-			"a notice of its own." : "No conversion profile version has a rejected trial that holds it back any more.");
+		return counted(end, end->split ? "Five or fewer conversion profile versions have rejected trials now%s, and "
+			"each has its own notice." : "No conversion profile version is held back by a rejected trial now%s.");
+	version = thing(end, "conversion profile version", alone);
 	if (end->grouped)
-		return g_strdup("More than five conversion profile versions have rejected trials now, and one notice counts "
-			"them all.");
-	return g_strdup("No rejected trial holds the conversion profile version back any more.");
+		return say("%s no longer has a notice of its own: more than five conversion profile versions have rejected "
+			"trials, and one notice counts them all.", version);
+	/* Set aside, or a newer version of the profile: either way the trials
+	 * hold nothing back. */
+	if (end->count >= 2)
+		return say("The %" G_GUINT64_FORMAT " rejected trials no longer hold back %s.", end->count, version);
+	return say("The rejected trial no longer holds back %s.", version);
 }
 
-#define RUNS_FEWER "Five or fewer conversion runs are paused or ready now, and each has a notice of its own."
-#define RUNS_MORE "More than five conversion runs are paused or ready now, and one notice counts them all."
-
 static gchar *
-conversion_run(const AxisAttentionEnd *end)
-{
-	if (end->split)
-		return g_strdup(RUNS_FEWER);
-	return g_strdup("No conversion run is paused, or ready and not started, any more.");
+conversion_run(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	(void)alone;
+	return counted(end, end->split ? "Five or fewer conversion runs are paused or ready now%s, and each has its own "
+		"notice." : "No conversion run is paused or waiting to be started now%s.");
 }
 
 static gboolean
@@ -349,49 +499,71 @@ run_ended(const AxisAttentionEnd *end)
 	return state_is(end, "finished") || state_is(end, "cancelled") || state_is(end, "failed");
 }
 
-/* A run's notice that ended while the run is still paused, or ready: it is
- * counted with the others, or no longer waits for a person in a way Axis
- * tells (its notice of one, or none). */
+/* A conversion run is named by its number, its subject. */
 static gchar *
-run_still_waits(const AxisAttentionEnd *end)
-{
-	if (end->grouped)
-		return g_strdup(RUNS_MORE);
-	return say_thing(end, "conversion run", "Axis no longer counts %s among the runs that wait for you.");
+run_thing(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	if (is_many(end)) {
+		*alone = FALSE;
+		return g_strdup("the conversion run");
+	}
+	return g_strdup_printf("the conversion run %s", end->subject);
 }
 
+#define RUN_COUNTED "%s no longer has a notice of its own: more than five conversion runs are paused or ready, and " \
+	"one notice counts them all."
+
 static gchar *
-conversion_paused(const AxisAttentionEnd *end)
-{
+conversion_paused(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *run = run_thing(end, alone);
+
 	if (end->probed && end->gone)
-		return g_strdup("The conversion run is no longer in Axis.");
+		return say("%s was removed.", run);
 	if (state_is(end, "running") || state_is(end, "idle"))
-		return say_thing(end, "conversion run", "%s was resumed.");
+		return say("%s was resumed.", run);
 	if (run_ended(end))
-		return say_thing(end, "conversion run", "%s has ended.");
-	if (state_is(end, "paused") || !end->probed)
-		return run_still_waits(end);
-	return say_thing(end, "conversion run", "%s is no longer paused.");
-}
-
-static gchar *
-conversion_ready(const AxisAttentionEnd *end)
-{
-	if (end->probed && end->gone)
-		return g_strdup("The conversion run is no longer in Axis.");
-	if (state_is(end, "running") || state_is(end, "idle"))
-		return say_thing(end, "conversion run", "%s was started.");
+		return say("%s has ended.", run);
+	if (end->grouped && (state_is(end, "paused") || !end->probed))
+		return say(RUN_COUNTED, run);
 	if (state_is(end, "paused"))
-		return say_thing(end, "conversion run", "%s was started, and is paused now.");
+		return say("%s is still paused, but Axis no longer counts it as waiting for you.", run);
+	if (!end->probed)
+		return say("Axis no longer counts %s as waiting for you.", run);
+	return say("%s is no longer paused.", run);
+}
+
+static gchar *
+conversion_ready(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *run = run_thing(end, alone);
+
+	if (end->probed && end->gone)
+		return say("%s was removed.", run);
+	if (state_is(end, "running") || state_is(end, "idle"))
+		return say("%s was started.", run);
+	if (state_is(end, "paused"))
+		return say("%s was started, and is paused now.", run);
 	if (run_ended(end))
-		return say_thing(end, "conversion run", "%s has ended.");
-	if (state_is(end, "ready") || !end->probed)
-		return run_still_waits(end);
-	return say_thing(end, "conversion run", "%s no longer waits to be started.");
+		return say("%s has ended.", run);
+	if (end->grouped && (state_is(end, "ready") || !end->probed))
+		return say(RUN_COUNTED, run);
+	/* Listed again lately: it is a notice again only after the wait. */
+	if (state_is(end, "ready"))
+		return say("%s is still ready, but Axis no longer counts it as waiting for you.", run);
+	if (!end->probed)
+		return say("Axis no longer counts %s as waiting for you.", run);
+	return say("%s no longer waits to be started.", run);
 }
 
 /* A details provider's subject is its name: TMDb's and TheTVDB's, as their
- * pages call them. */
+ * pages call them, or %NULL for one that is not known here. */
 static const gchar *
 provider_label(const gchar *subject)
 {
@@ -399,157 +571,350 @@ provider_label(const gchar *subject)
 		return "TMDb";
 	if (g_strcmp0(subject, "tvdb") == 0)
 		return "TheTVDB";
-	return "this details provider";
+	return NULL;
 }
 
 static gchar *
-meta_refused(const AxisAttentionEnd *end)
-{
-	return g_strdup_printf("Axis no longer finds that %s refuses its key.", provider_label(end->subject));
+meta_refused(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	const gchar *label = provider_label(end->subject);
+
+	if (end->off) {
+		*alone = label != NULL;
+		return say("Axis no longer checks whether %s takes its key" AXIS_ATTENTION_REASON_OFF,
+			label != NULL ? label : "the details provider");
+	}
+	if (label == NULL) {
+		*alone = FALSE;
+		return g_strdup("The details provider no longer refuses the key Axis has.");
+	}
+	/* A key it takes, or no key at all. */
+	return say("%s no longer refuses the key Axis has.", label);
 }
 
 static gchar *
-meta_no_key(const AxisAttentionEnd *end)
+meta_no_key(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	const gchar *label = provider_label(end->subject);
+
+	if (end->off) {
+		*alone = label != NULL;
+		return say("Axis no longer checks whether it has a key for %s" AXIS_ATTENTION_REASON_OFF,
+			label != NULL ? label : "the details provider");
+	}
+	if (label == NULL) {
+		*alone = FALSE;
+		return g_strdup("A key is set for the details provider now, or Axis no longer needs one.");
+	}
+	/* TheTVDB is needed only while a series follows its numbering. */
+	if (g_strcmp0(end->subject, "tvdb") == 0)
+		return say("A %s key is set now, or no series follows %s's numbering any more.", label, label);
+	return say("A %s key is set now, or Axis no longer needs one.", label);
+}
+
+static gboolean worker_name_valid(const gchar *name);
+static gchar *worker_name(const gchar *text);
+
+/* The name of the one worker a notice of silent workers was about: as the
+ * probe read it, as recorded, or as its sentence gave it (a notice told
+ * before names were recorded).  %NULL for a notice of many. */
+static gchar *
+silent_worker(const AxisAttentionEnd *end)
 {
-	return g_strdup_printf("Axis no longer lacks a key that it needs for %s.", provider_label(end->subject));
+	const gchar *name = known_name(end);
+
+	if (end->count != 1)
+		return NULL;
+	if (name != NULL)
+		return g_strdup(name);
+	return worker_name(end->text);
 }
 
 /* A worker's notice is for many (its subject is ""), and names the worker
  * when there is one: the probe reads it by that name. */
-static gchar *worker_name(const gchar *text);
-
 static gchar *
-worker_silent(const AxisAttentionEnd *end)
-{
-	if (end->probed && end->gone) {
-		g_autofree gchar *name = worker_name(end->text);
+worker_silent(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *name = silent_worker(end);
+	g_autofree gchar *worker = NULL;
+	g_autofree gchar *lasted = NULL;
 
-		if (name != NULL)
-			return g_strdup_printf("The worker %s is no longer in Axis.", name);
-		return g_strdup("The worker is no longer in Axis.");
-	}
+	if (end->count != 1)
+		return counted(end, "No worker counts as silent now%s.");
+	if (name == NULL)
+		*alone = FALSE;
+	worker = name != NULL ? g_strdup_printf("the worker %s", name) : g_strdup("the worker");
+	lasted = after(end, "of silence");
+	if (end->probed && end->gone)
+		return say("%s was removed from Axis.", worker);
 	if (state_is(end, "revoked"))
-		return say_thing(end, "worker", "%s was revoked.");
+		return say("%s was revoked.", worker);
 	/* Each of these is a notice of its own. */
 	if (state_is(end, "refused"))
-		return say_thing(end, "worker", "%s is refused now: it runs another version of Axis than this server.");
+		return say("%s is back, but is refused: it runs another version of Axis than this server.", worker);
 	if (state_is(end, "paused"))
-		return say_thing(end, "worker", "%s is paused now, after its encoder crashed.");
+		return say("%s is paused now, after its encoder crashed.", worker);
 	if (state_is(end, "heard"))
-		return say_thing(end, "worker", "%s is heard from again.");
+		return say("%s is back%s.", worker, lasted);
 	if (state_is(end, "back"))
-		return say_thing(end, "worker", "%s was heard from again.");
+		return say("%s came back%s, but has not been heard from in the last 2 minutes.", worker, lasted);
 	if (state_is(end, "quiet"))
-		return say_thing(end, "worker", "%s has not been heard from for more than a day, so Axis takes it as switched "
-			"off for good.");
-	if (end->probed && !end->gone)
-		return say_thing(end, "worker", "Axis no longer counts %s as not heard from.");
-	return g_strdup("Axis no longer counts any worker as not heard from.");
+		return say("%s has been silent for more than a day, so Axis takes it as switched off for good.", worker);
+	return say("Axis no longer counts %s as silent.", worker);
 }
 
+/* A migration's connection: by its name, and the application it reads from
+ * where the probe says which. */
 static gchar *
-arr_waiting(const AxisAttentionEnd *end)
-{
-	if (end->probed && end->gone)
-		return g_strdup("The connection of this migration was forgotten.");
-	return say_thing(end, "connection", "No title migrated through %s waits for you to start searching any more.");
+arr_waiting(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	const gchar *name = known_name(end);
+	g_autofree gchar *down = down_from(end);
+	const gchar *app = NULL;
+	const gchar *what = "title";
+
+	if (end->probed && end->gone) {
+		if (name == NULL) {
+			*alone = FALSE;
+			return g_strdup("The migration's connection was forgotten.");
+		}
+		return say("The connection %s was forgotten.", name);
+	}
+	if (state_is(end, "radarr")) {
+		app = "Radarr";
+		what = "movie";
+	} else if (state_is(end, "sonarr")) {
+		app = "Sonarr";
+		what = "series";
+	}
+	/* A connection named as its application reads as the application, as
+	 * on its page. */
+	if (app != NULL && name != NULL && g_ascii_strcasecmp(name, app) == 0)
+		name = NULL;
+	/* As the notice says it: the connection's name after the application's,
+	 * where it has one. */
+	if (app != NULL && name != NULL)
+		return say("No %s migrated from %s (%s) waits for you to start searching now%s.", what, app, name, down);
+	if (app != NULL)
+		return say("No %s migrated from %s waits for you to start searching now%s.", what, app, down);
+	if (name != NULL)
+		return say("No title migrated through the connection %s waits for you to start searching now%s.", name, down);
+	*alone = FALSE;
+	return say("No title migrated through the connection waits for you to start searching now%s.", down);
+}
+
+/* The outbound interface, from memory (web/axis-web-attention.c reads it):
+ * "up", "unbound" when no binding is set, and "down" otherwise. */
+static gchar *
+outbound_down(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *lasted = after(end, "down");
+
+	(void)alone;
+	if (state_is(end, "up"))
+		return say("The outbound interface is up again%s.", lasted);
+	if (state_is(end, "unbound"))
+		return g_strdup("Axis no longer binds its connections to an outbound interface.");
+	/* Up for a moment and down again, or a binding Axis no longer judges. */
+	return g_strdup("Axis no longer counts the outbound interface as down for 10 minutes or more.");
+}
+
+/* The address the notice named is the only one that forwarded requests. */
+static gchar *
+web_proxy(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	const gchar *address = known_name(end);
+
+	(void)alone;
+	if (address != NULL)
+		return say("Axis no longer suggests trusting %s as a reverse proxy.", address);
+	return g_strdup("Axis no longer suggests trusting a reverse proxy.");
 }
 
 /* ── The catalogue ──────────────────────────────────────────────── */
 
+/*
+ * A kind: its information; its function, or its sentence, in which a "%s"
+ * is the number it was last told with ("No import is blocked or partly done
+ * now%s." with ", down from 3"); and what Axis no longer does when its
+ * source is switched off, in which a "%s" is the thing the notice was about
+ * ("the disk Attic"), named by @what, or for a notice of many by "the" and
+ * @whats.  A function whose kind has no @off says it itself.
+ */
 typedef struct
 {
 	AxisAttentionKind  info;
 	ReasonFunc         reason;	/* or */
 	const gchar       *sentence;
+	const gchar       *off;
+	const gchar       *what;
+	const gchar       *whats;
 } Kind;
+
+#define ALONE AXIS_ATTENTION_FORM_ALONE
+#define NAMED AXIS_ATTENTION_FORM_NAMED
 
 /* Sorted by kind.  The sources' names are as they register them. */
 static const Kind catalogue[] = {
-	{ { "arr.forgotten_movies", "the migrations", NULL }, NULL,
-	  "No movie of a forgotten connection waits for you to start searching any more." },
-	{ { "arr.forgotten_series", "the migrations", NULL }, NULL,
-	  "No series of a forgotten connection waits for you to start searching any more." },
-	{ { "arr.waiting", "the migrations", PROBE_CONNECTION }, arr_waiting, NULL },
-	{ { "client.failing", "the download clients", PROBE_CLIENT }, client_failing, NULL },
-	{ { "compat.failing", "the media servers", PROBE_SERVER }, compat_failing, NULL },
-	{ { "conversion.held", "the conversion work that is held", NULL }, NULL,
-	  "Nothing waits for paused conversion work any more." },
-	{ { "conversion.paused", "the conversion runs", PROBE_RUN }, conversion_paused, NULL },
-	{ { "conversion.provable", "the conversion profile versions' trials", NULL }, conversion_provable, NULL },
-	{ { "conversion.ready", "the conversion runs", PROBE_RUN }, conversion_ready, NULL },
-	{ { "conversion.run", "the conversion runs", NULL }, conversion_run, NULL },
-	{ { "conversion.trial_rejected", "the conversion profile versions' trials", NULL }, conversion_trial_rejected,
-	  NULL },
-	{ { "database.schema", "the schema check", NULL }, NULL, "The schema check no longer reports a difference." },
-	{ { "download.leftovers", "the download folders' leftovers", NULL }, NULL,
-	  "Axis counts nothing left in the download folders any more." },
-	{ { "download.stuck", "the finished downloads", PROBE_CLIENT }, download_stuck, NULL },
-	{ { "identify.doubt", "the links Axis is no longer sure of", NULL }, NULL,
-	  "No folder that Axis linked by itself is in doubt any more." },
-	{ { "identify.review", "what waits in Identify", NULL }, NULL,
-	  "No movie or series folder waits for you to say which title it is any more." },
-	{ { "import.blocked", "the imports", NULL }, NULL, "No import is blocked or partly done any more." },
-	{ { "import.duplicates", "the duplicates", NULL }, NULL,
-	  "No movie or episode has more than one file any more, at the last hourly count." },
-	{ { "import.read_only", "the imports that wait", NULL }, NULL, "No import waits for Read-only storage any more." },
-	{ { "indexer.caps", "the indexers' keys and capabilities", PROBE_INDEXER_CAPS }, indexer_caps, NULL },
-	{ { "indexer.failing", "the indexers", PROBE_INDEXER }, indexer_failing, NULL },
-	{ { "indexer.held", "the indexers Axis holds", PROBE_INDEXER }, indexer_held, NULL },
-	{ { "indexer.no_key", "the indexers' keys and capabilities", PROBE_INDEXER_KEY }, indexer_no_key, NULL },
-	{ { "job.failed", "the jobs that failed", NULL }, NULL, "The Jobs page lists no job that failed for good any more." },
-	{ { "library.incomplete", "the library folders' last scans", NULL }, NULL,
-	  "No library folder's last scan ended incomplete any more." },
-	{ { "library.missing", "the files that were not found", NULL }, NULL,
-	  "Axis no longer lists a file as missing or not found." },
-	{ { "library.unread", "the files Axis could not read", NULL }, NULL,
-	  "Axis no longer lists a file that it could not read." },
-	{ { "library.unscanned", "the library folders' scans", NULL }, NULL,
-	  "Every library folder has been completely scanned now." },
-	{ { "meta.no_key", "the details providers' keys", NULL }, meta_no_key, NULL },
-	{ { "meta.refused", "the details providers", NULL }, meta_refused, NULL },
-	{ { "movies.attention", "the movies", NULL }, NULL, "No movie needs attention any more, at the last count." },
-	{ { "movies.hand_failed", "the movies' grabs by hand", NULL }, NULL,
-	  "No movie waits for you to choose another release by hand any more." },
-	{ { "outbound.down", "the outbound interface", NULL }, NULL,
-	  "Axis no longer finds the outbound interface down for 10 minutes or more." },
-	{ { "plugins.held", "the plugins", NULL }, NULL, "No action is held for a plugin's answer any more." },
-	{ { "plugins.not_running", "the plugins", NULL }, NULL, "Every plugin that is switched on runs now." },
-	{ { "plugins.parked", "the plugins", NULL }, NULL,
-	  "No event of the last seven days is left undelivered to a plugin." },
-	{ { "requests.not_added", "the approved requests", NULL }, NULL,
-	  "No approved request is left that could not be added." },
-	{ { "requests.portal_limit", "the request portal's limits", NULL }, NULL,
-	  "Axis has not seen the request portal reach a limit in the last 24 hours." },
-	{ { "requests.portal_peers_overlap", "the request portal's addresses", NULL }, NULL,
-	  "The request portal and the trusted reverse proxies no longer share an address." },
-	{ { "requests.waiting", "the requests", NULL }, NULL, "No request waits for approval any more." },
-	{ { "sandbox.partial", "the helper programs' sandbox", NULL }, NULL,
-	  "The sandbox is no longer in best effort with a required layer missing." },
-	{ { "sandbox.refused", "the helper programs' sandbox", NULL }, NULL,
-	  "Axis no longer finds helper programs held back by the sandbox." },
-	{ { "tv.attention", "the series", NULL }, NULL, "No series needs attention any more, at the last count." },
-	{ { "tv.hand_failed", "the series' grabs by hand", NULL }, NULL,
-	  "No series waits for you to choose another release by hand any more." },
-	{ { "tv.held", "the series", NULL }, NULL,
-	  "No series has an episode that only a person can take any more, at the last count." },
-	{ { "tv.new_source", "the numbering of new series", NULL }, NULL,
-	  "New series no longer follow TMDb for want of a TheTVDB key." },
-	{ { "volume.low_space", "the disks", PROBE_DISK }, volume_low_space, NULL },
-	{ { "volume.marker", "the disks", PROBE_DISK }, volume_marker, NULL },
-	{ { "volume.mismatch", "the disks", PROBE_DISK }, volume_mismatch, NULL },
-	{ { "volume.offline", "the disks", PROBE_DISK }, volume_offline, NULL },
-	{ { "volume.read_only", "the disks", PROBE_DISK }, volume_read_only, NULL },
-	{ { "web.proxy", "the reverse proxies", NULL }, NULL, "Axis no longer suggests trusting a reverse proxy." },
-	{ { "worker.built_in", "the workers", NULL }, NULL, "Axis no longer finds a problem with this server's own worker." },
-	{ { "worker.paused", "the workers", NULL }, NULL, "No worker is paused after an encoder crash any more." },
-	{ { "worker.refused", "the workers", NULL }, NULL,
-	  "No worker is refused for running another version of Axis any more." },
-	{ { "worker.silent", "the workers", PROBE_WORKER }, worker_silent, NULL },
-	{ { "youtube.blocked", "what holds YouTube back", NULL }, NULL,
-	  "Axis no longer finds YouTube switched on and unable to run." },
-	{ { "youtube.failed", "the YouTube downloads", NULL }, NULL, "No failed YouTube download is left." }
+	{ { "arr.forgotten_movies", "the migrations", NULL, ALONE }, NULL,
+	  "No movie from a forgotten connection waits for you to start its search now%s.",
+	  "Axis no longer counts the movies from forgotten connections that wait for you", NULL, NULL },
+	{ { "arr.forgotten_series", "the migrations", NULL, ALONE }, NULL,
+	  "No series from a forgotten connection waits for you to start its search now%s.",
+	  "Axis no longer counts the series from forgotten connections that wait for you", NULL, NULL },
+	{ { "arr.waiting", "the migrations", PROBE_CONNECTION, NAMED }, arr_waiting, NULL,
+	  "Axis no longer counts the titles migrated through %s that wait for you", "connection", NULL },
+	{ { "client.failing", "the download clients", PROBE_CLIENT, NAMED }, client_failing, NULL,
+	  "Axis no longer checks whether %s works", "download client", NULL },
+	{ { "compat.failing", "the media servers", PROBE_SERVER, NAMED }, compat_failing, NULL,
+	  "Axis no longer checks whether it reaches %s", "media server", NULL },
+	{ { "conversion.held", "the conversion work that is held", NULL, ALONE }, NULL,
+	  "No conversion job or run waits for you to resume conversion work now%s.",
+	  "Axis no longer counts the conversion work that waits for you to resume it", NULL, NULL },
+	{ { "conversion.paused", "the conversion runs", PROBE_RUN, ALONE }, conversion_paused, NULL,
+	  "Axis no longer checks whether %s is paused", NULL, NULL },
+	{ { "conversion.provable", "the conversion profile versions' trials", NULL, NAMED }, conversion_provable, NULL,
+	  "Axis no longer tracks the proving of %s", "conversion profile version", "conversion profile versions" },
+	{ { "conversion.ready", "the conversion runs", PROBE_RUN, ALONE }, conversion_ready, NULL,
+	  "Axis no longer checks whether %s waits to be started", NULL, NULL },
+	{ { "conversion.run", "the conversion runs", NULL, ALONE }, conversion_run, NULL,
+	  "Axis no longer counts the conversion runs that are paused or ready", NULL, NULL },
+	{ { "conversion.trial_rejected", "the conversion profile versions' trials", NULL, NAMED },
+	  conversion_trial_rejected, NULL, "Axis no longer tracks the rejected trials of %s", "conversion profile version",
+	  "conversion profile versions" },
+	{ { "database.schema", "the schema check", NULL, ALONE }, NULL,
+	  "The database schema check no longer reports a problem.", "Axis no longer reports the database schema check",
+	  NULL, NULL },
+	{ { "download.leftovers", "the download folders' leftovers", NULL, ALONE }, NULL,
+	  "Axis counts no leftovers in the download folders now%s.",
+	  "Axis no longer counts the leftovers in the download folders", NULL, NULL },
+	{ { "download.stuck", "the finished downloads", PROBE_CLIENT, NAMED }, download_stuck, NULL,
+	  "Axis no longer checks the finished downloads at %s", "download client", NULL },
+	{ { "identify.doubt", "the links Axis is no longer sure of", NULL, ALONE }, NULL,
+	  "No folder that Axis linked by itself is in doubt now%s.",
+	  "Axis no longer counts the folders that it linked by itself and is no longer sure of", NULL, NULL },
+	{ { "identify.review", "what waits in Identify", NULL, ALONE }, NULL,
+	  "No movie or series folder waits for you to say which title it is now%s.",
+	  "Axis no longer counts the folders that wait for you in Identify", NULL, NULL },
+	{ { "import.blocked", "the imports", NULL, ALONE }, NULL, "No import is blocked or partly done now%s.",
+	  "Axis no longer counts the imports that are blocked or partly done", NULL, NULL },
+	{ { "import.duplicates", "the duplicates", NULL, ALONE }, NULL,
+	  "No movie or episode has more than one file at the last hourly count%s.",
+	  "Axis no longer counts the movies and episodes that have more than one file", NULL, NULL },
+	{ { "import.read_only", "the imports that wait", NULL, ALONE }, NULL,
+	  "No import waits because of Read-only storage now.",
+	  "Axis no longer counts the imports that wait because of Read-only storage", NULL, NULL },
+	{ { "indexer.caps", "the indexers' keys and capabilities", PROBE_INDEXER_CAPS, NAMED }, indexer_caps, NULL,
+	  "Axis no longer tracks what %s can be searched by", "indexer", "indexers" },
+	{ { "indexer.failing", "the indexers", PROBE_INDEXER, NAMED }, indexer_failing, NULL,
+	  "Axis no longer tracks failures of %s", "indexer", "indexers" },
+	{ { "indexer.held", "the indexers Axis holds", PROBE_INDEXER, NAMED }, indexer_held, NULL,
+	  "Axis no longer tracks whether it holds back %s", "indexer", NULL },
+	{ { "indexer.no_key", "the indexers' keys and capabilities", PROBE_INDEXER_KEY, NAMED }, indexer_no_key, NULL,
+	  "Axis no longer tracks the missing API keys of %s", "indexer", "indexers" },
+	{ { "job.failed", "the jobs that failed", NULL, ALONE }, NULL,
+	  "No job that failed for good waits for you on the Jobs page now%s.",
+	  "Axis no longer counts the jobs that failed for good", NULL, NULL },
+	{ { "library.incomplete", "the library folders' last scans", NULL, ALONE }, NULL,
+	  "No library folder's last scan is incomplete now%s.",
+	  "Axis no longer counts the library folders whose last scan was incomplete", NULL, NULL },
+	{ { "library.missing", "the files that were not found", NULL, ALONE }, NULL,
+	  "No file in the library is listed as missing now%s.", "Axis no longer counts the files that were not found",
+	  NULL, NULL },
+	{ { "library.unread", "the files Axis could not read", NULL, ALONE }, NULL,
+	  "No file in the library is listed as unreadable now%s.", "Axis no longer counts the files that it could not read",
+	  NULL, NULL },
+	{ { "library.unscanned", "the library folders' scans", NULL, ALONE }, NULL,
+	  "No library folder is without a complete scan now%s.",
+	  "Axis no longer counts the library folders that were never completely scanned", NULL, NULL },
+	{ { "meta.no_key", "the details providers' keys", NULL, NAMED }, meta_no_key, NULL, NULL, NULL, NULL },
+	{ { "meta.refused", "the details providers", NULL, NAMED }, meta_refused, NULL, NULL, NULL, NULL },
+	{ { "movies.attention", "the movies", NULL, ALONE }, NULL, "No movie needs attention at the last count%s.",
+	  "Axis no longer counts the movies that need attention", NULL, NULL },
+	{ { "movies.hand_failed", "the movies' grabs by hand", NULL, ALONE }, NULL,
+	  "No movie waits for you to choose another release by hand now%s.",
+	  "Axis no longer counts the movies whose release chosen by hand failed", NULL, NULL },
+	{ { "outbound.down", "the outbound interface", NULL, ALONE }, outbound_down, NULL,
+	  "Axis no longer checks the outbound interface", NULL, NULL },
+	{ { "plugins.held", "the plugins", NULL, ALONE }, NULL, "No action is held for a plugin's answer now%s.",
+	  "Axis no longer counts the actions held for a plugin's answer", NULL, NULL },
+	{ { "plugins.not_running", "the plugins", NULL, ALONE }, NULL, "No plugin that is switched on fails to run now%s.",
+	  "Axis no longer checks whether the plugins that are switched on run", NULL, NULL },
+	{ { "plugins.parked", "the plugins", NULL, ALONE }, NULL,
+	  "No plugin event from the last seven days is left undelivered now%s.",
+	  "Axis no longer counts the events that could not be delivered to plugins", NULL, NULL },
+	{ { "requests.not_added", "the approved requests", NULL, ALONE }, NULL,
+	  "No approved request is left waiting to be added now%s.",
+	  "Axis no longer counts the approved requests that could not be added", NULL, NULL },
+	{ { "requests.portal_limit", "the request portal's limits", NULL, ALONE }, NULL,
+	  "Axis has not seen the request portal hit a limit in the last 24 hours.",
+	  "Axis no longer watches the request portal's limits", NULL, NULL },
+	{ { "requests.portal_peers_overlap", "the request portal's addresses", NULL, ALONE }, NULL,
+	  "The request portal and the trusted reverse proxies no longer share an address.",
+	  "Axis no longer checks the request portal's addresses", NULL, NULL },
+	{ { "requests.waiting", "the requests", NULL, ALONE }, NULL, "No request waits for approval now%s.",
+	  "Axis no longer counts the requests that wait for approval", NULL, NULL },
+	{ { "sandbox.partial", "the helper programs' sandbox", NULL, ALONE }, NULL,
+	  "Axis no longer runs the helper programs in a partial sandbox.",
+	  "Axis no longer checks whether the helper programs' sandbox is partial", NULL, NULL },
+	{ { "sandbox.refused", "the helper programs' sandbox", NULL, ALONE }, NULL,
+	  "The sandbox no longer stops the helper programs from running.",
+	  "Axis no longer checks whether the sandbox stops the helper programs", NULL, NULL },
+	{ { "tv.attention", "the series", NULL, ALONE }, NULL, "No series needs attention at the last count%s.",
+	  "Axis no longer counts the series that need attention", NULL, NULL },
+	{ { "tv.hand_failed", "the series' grabs by hand", NULL, ALONE }, NULL,
+	  "No series waits for you to choose another release by hand now%s.",
+	  "Axis no longer counts the series whose release chosen by hand failed", NULL, NULL },
+	{ { "tv.held", "the series", NULL, ALONE }, NULL,
+	  "No series has an episode that only a person can grab at the last count%s.",
+	  "Axis no longer counts the series with episodes that only a person can grab", NULL, NULL },
+	{ { "tv.new_source", "the numbering of new series", NULL, ALONE }, NULL,
+	  "New series no longer fall back to TMDb for lack of a TheTVDB key.",
+	  "Axis no longer checks which numbering new series follow", NULL, NULL },
+	{ { "volume.low_space", "the disks", PROBE_DISK, NAMED }, volume_low_space, NULL,
+	  "Axis no longer checks whether %s is almost full", "disk", NULL },
+	{ { "volume.marker", "the disks", PROBE_DISK, NAMED }, volume_marker, NULL,
+	  "Axis no longer checks the marker file on %s", "disk", NULL },
+	{ { "volume.mismatch", "the disks", PROBE_DISK, NAMED }, volume_mismatch, NULL,
+	  "Axis no longer checks whether it recognises %s at its path", "disk", NULL },
+	{ { "volume.offline", "the disks", PROBE_DISK, NAMED }, volume_offline, NULL,
+	  "Axis no longer checks whether %s is offline", "disk", NULL },
+	{ { "volume.read_only", "the disks", PROBE_DISK, NAMED }, volume_read_only, NULL,
+	  "Axis no longer checks whether %s is mounted read-only", "disk", NULL },
+	{ { "web.proxy", "the reverse proxies", NULL, ALONE }, web_proxy, NULL,
+	  "Axis no longer looks at the addresses that forward requests to it", NULL, NULL },
+	{ { "worker.built_in", "the workers", NULL, ALONE }, NULL,
+	  "Axis no longer reports a problem with this server's own worker.",
+	  "Axis no longer checks this server's own worker", NULL, NULL },
+	{ { "worker.paused", "the workers", NULL, ALONE }, NULL, "No worker is paused after an encoder crash now%s.",
+	  "Axis no longer counts the workers paused after an encoder crash", NULL, NULL },
+	{ { "worker.refused", "the workers", NULL, ALONE }, NULL,
+	  "No worker is refused for running another version of Axis now%s.",
+	  "Axis no longer counts the workers that were refused", NULL, NULL },
+	{ { "worker.silent", "the workers", PROBE_WORKER, NAMED }, worker_silent, NULL,
+	  "Axis no longer watches %s for silence", "worker", "workers" },
+	{ { "youtube.blocked", "what holds YouTube back", NULL, ALONE }, NULL,
+	  "Axis can run yt-dlp for YouTube now, or YouTube is switched off.", "Axis no longer checks whether YouTube can run",
+	  NULL, NULL },
+	{ { "youtube.failed", "the YouTube downloads", NULL, ALONE }, NULL,
+	  "No failed YouTube download waits for you now%s.", "Axis no longer counts the YouTube downloads that failed",
+	  NULL, NULL }
 };
+
+#undef ALONE
+#undef NAMED
 
 static const Kind *
 find(const gchar *kind)
@@ -598,16 +963,30 @@ axis_attention_kind_group(const gchar *kind)
 	return kind;
 }
 
+/* A name of the form the table of workers keeps. */
+static gboolean
+worker_name_valid(const gchar *name)
+{
+	gsize i;
+
+	if (name == NULL || name[0] == '\0' || strlen(name) > 48 || !g_ascii_islower(name[0]))
+		return FALSE;
+	for (i = 1; name[i] != '\0'; i++) {
+		if (!(g_ascii_islower(name[i]) || g_ascii_isdigit(name[i]) || name[i] == '-'))
+			return FALSE;
+	}
+	return TRUE;
+}
+
 /* A worker's name as its notice says it: "The worker <name> has not been
  * heard from for ..." (web/axis-web-workers.c), and a name of the form the
- * table keeps. */
+ * table keeps.  For a notice told before Axis recorded names. */
 static gchar *
 worker_name(const gchar *text)
 {
 	static const gchar prefix[] = "The worker ";
 	const gchar *end;
 	g_autofree gchar *name = NULL;
-	gsize i;
 
 	if (text == NULL || !g_str_has_prefix(text, prefix))
 		return NULL;
@@ -615,12 +994,8 @@ worker_name(const gchar *text)
 	if (end == NULL)
 		return NULL;
 	name = g_strndup(text + strlen(prefix), (gsize)(end - (text + strlen(prefix))));
-	if (name[0] == '\0' || strlen(name) > 48 || !g_ascii_islower(name[0]))
+	if (!worker_name_valid(name))
 		return NULL;
-	for (i = 1; name[i] != '\0'; i++) {
-		if (!(g_ascii_islower(name[i]) || g_ascii_isdigit(name[i]) || name[i] == '-'))
-			return NULL;
-	}
 	return g_steal_pointer(&name);
 }
 
@@ -629,14 +1004,18 @@ axis_attention_probe_key(
 	const AxisAttentionKind *info,
 	const gchar             *subject,
 	guint64                  count,
+	const gchar             *name,
 	const gchar             *text
 ){
 	gsize i;
 
 	if (info == NULL || info->probe == NULL)
 		return NULL;
-	if (strcmp(info->kind, "worker.silent") == 0)
-		return count == 1 ? worker_name(text) : NULL;
+	if (strcmp(info->kind, "worker.silent") == 0) {
+		if (count != 1)
+			return NULL;
+		return worker_name_valid(name) ? g_strdup(name) : worker_name(text);
+	}
 	/* The others read a row by its id. */
 	if (subject == NULL || subject[0] == '\0' || strlen(subject) > 18)
 		return NULL;
@@ -647,19 +1026,59 @@ axis_attention_probe_key(
 	return g_strdup(subject);
 }
 
+/* What Axis no longer does when @kind's source is switched off, with the
+ * thing named as the other sentences name it. */
+static gchar *
+off_reason(
+	const Kind             *kind,
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	gboolean worker = strcmp(kind->info.kind, "worker.silent") == 0;
+	gboolean run = strcmp(axis_attention_kind_group(kind->info.kind), "conversion.run") == 0;
+	g_autofree gchar *subject = NULL;
+	g_autofree gchar *words = NULL;
+
+	if (worker && end->count == 1) {
+		g_autofree gchar *name = silent_worker(end);
+
+		if (name == NULL)
+			*alone = FALSE;
+		subject = name != NULL ? g_strdup_printf("the worker %s", name) : g_strdup("the worker");
+	} else if (run) {
+		subject = run_thing(end, alone);
+	} else if (kind->whats != NULL && (worker || is_many(end))) {
+		subject = g_strdup_printf("the %s", kind->whats);
+	} else if (kind->what != NULL) {
+		subject = thing(end, kind->what, alone);
+	}
+	words = fill(kind->off, subject);
+	return g_strconcat(words, AXIS_ATTENTION_REASON_OFF, NULL);
+}
+
 gchar *
-axis_attention_reason(const AxisAttentionEnd *end)
-{
+axis_attention_reason(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
 	const Kind *kind;
+	gboolean stands = TRUE;
+	gchar *reason;
 
 	g_return_val_if_fail(end != NULL, NULL);
 
 	kind = find(end->kind);
-	if (kind == NULL)
-		return g_strdup(AXIS_ATTENTION_REASON_FALLBACK);
-	if (end->off)
-		return g_strdup(AXIS_ATTENTION_REASON_OFF);
-	if (kind->reason != NULL)
-		return kind->reason(end);
-	return g_strdup(kind->sentence);
+	if (kind == NULL) {
+		reason = g_strdup(AXIS_ATTENTION_REASON_FALLBACK);
+		stands = FALSE;
+	} else if (end->off && kind->off != NULL) {
+		reason = off_reason(kind, end, &stands);
+	} else if (kind->reason != NULL) {
+		reason = kind->reason(end, &stands);
+	} else {
+		reason = counted(end, kind->sentence);
+	}
+	if (alone != NULL)
+		*alone = stands;
+	return reason;
 }
