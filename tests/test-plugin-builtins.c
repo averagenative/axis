@@ -2199,6 +2199,9 @@ test_webhook_address_for_links(Fixture *fx, gconstpointer data)
 		{ "https://axis.example.com/a%20b", "may have only letters, digits, -, ., _, ~ and /" },
 		{ "https://axis.example.com/||spoiler||", "may have only letters, digits, -, ., _, ~ and /" },
 		{ "https://axis.example.com/`x`", "may have only letters, digits, -, ., _, ~ and /" },
+		/* A ".." step does not take what it steps over out of the check. */
+		{ "https://axis.example.com/[x](evil)/../axis", "may have only letters, digits, -, ., _, ~ and /" },
+		{ "https://axis.example.com/@room/..", "may have only letters, digits, -, ., _, ~ and /" },
 		{ "https://ax%41is.example.com", "must name a host" },
 		{ "http://----%3A/", "must name a host" },
 		{ "http://", "must name a host" },

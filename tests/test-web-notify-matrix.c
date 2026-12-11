@@ -956,6 +956,19 @@ test_no_password_login(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(said, ==, "The homeserver's address must not hold a user name or a password.");
 	assert_lacks(page, "hunter2");
 	g_assert_cmpuint(calls_to(h, "GET " CLIENT "/login"), ==, 3);
+
+	/* A ".." step does not take what it steps over out of the check: the
+	 * address is kept as it was typed. */
+	g_free(fields);
+	g_free(page);
+	fields = g_strdup_printf("homeserver=http%%3A%%2F%%2F127.0.0.1%%3A%u%%2F%%40ann%%2F..%%2Fx&user=axis&password=x&for=",
+		h->port);
+	g_assert_cmpuint(post(fx, "/admin/notices/matrix/sign-in", fields, &page, NULL), ==, 409);
+	g_free(said);
+	said = notice_of(page, "error");
+	g_assert_cmpstr(said, ==, "The homeserver's address may have only letters, digits, -, ., _, ~ and / after its "
+		"host.");
+	g_assert_cmpuint(calls_to(h, "GET " CLIENT "/login"), ==, 3);
 	home_free(h);
 }
 
