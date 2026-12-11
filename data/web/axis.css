@@ -1135,6 +1135,26 @@ progress {
 	gap: 0.5rem;
 }
 
+/* A leftovers card's two buttons for many entries, each in a form of its
+ * own: a label too long for the line wraps inside its button. */
+.leftover-actions {
+	margin: 0 0 var(--space);
+}
+
+.leftover-actions form {
+	max-width: 100%;
+	margin: 0;
+}
+
+.leftover-actions button {
+	height: auto;
+	min-height: var(--control-height);
+	max-width: 100%;
+	padding: 0.375rem 0.75rem;
+	white-space: normal;
+	text-align: left;
+}
+
 /* A filter bar: the same row, with the small controls; it wraps as whole
  * label-and-control pairs when the page is narrow. */
 .filters {

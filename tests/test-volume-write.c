@@ -985,6 +985,120 @@ test_remove_folder(Fixture *fx, gconstpointer data)
 	g_assert_true(g_file_test(deep, G_FILE_TEST_IS_DIR));
 }
 
+static AxisVolumeFolderOutcome
+remove_empty_folder(
+	Fixture     *fx,
+	const gchar *name,
+	guint64      ino
+){
+	g_autoptr(AxisVolumeGuard) guard = guard_of(fx);
+	g_autoptr(GError) error = NULL;
+	AxisVolumeFolderOutcome outcome = AXIS_VOLUME_FOLDER_REMOVED;
+	gint downloads = open_dir(guard, "Downloads");
+
+	g_assert_true(axis_volume_write_remove_empty_folder(guard, downloads, name, ino, &outcome, &error));
+	g_assert_no_error(error);
+	close(downloads);
+	return outcome;
+}
+
+/* Spec (storage-volumes): an empty folder is removed by one rmdir of its own
+ * name: a folder that holds anything, even only an empty folder, is left
+ * whole; something that is not the folder looked at, a link at its name, or a
+ * file, is left; and nothing is removed while storage is read-only. */
+static void
+test_remove_empty_folder(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *downloads = NULL;
+	g_autofree gchar *empty = NULL;
+	g_autofree gchar *holder = NULL;
+	g_autofree gchar *inner = NULL;
+	g_autofree gchar *with_file = NULL;
+	g_autofree gchar *kept = NULL;
+	g_autofree gchar *outside_dir = NULL;
+	struct stat st;
+
+	if (fx->t == NULL)
+		return;
+	downloads = g_build_filename(fx->disk, "Downloads", NULL);
+	empty = g_build_filename(downloads, "Empty.Job.2006", NULL);
+	holder = g_build_filename(downloads, "Holder.Job.2007", NULL);
+	inner = g_build_filename(holder, "Sample", NULL);
+	with_file = g_build_filename(downloads, "File.Job.2008", NULL);
+	kept = g_build_filename(with_file, "kept.nfo", NULL);
+	outside_dir = g_build_filename(fx->t->dir, "not-the-volume-empty", NULL);
+	axis_test_storage_mkdir(empty);
+	axis_test_storage_mkdir(inner);
+	axis_test_storage_mkdir(with_file);
+	axis_test_storage_write(kept, "kept");
+	axis_test_storage_mkdir(outside_dir);
+
+	/* Not the folder looked at (another inode): left. */
+	g_assert_cmpint(remove_empty_folder(fx, "Empty.Job.2006", inode_of(holder)), ==, AXIS_VOLUME_FOLDER_CHANGED);
+	g_assert_true(g_file_test(empty, G_FILE_TEST_IS_DIR));
+
+	/* Read-only, with a guard taken before: refused, nothing removed. */
+	{
+		g_autoptr(AxisVolumeGuard) guard = guard_of(fx);
+		g_autoptr(GError) error = NULL;
+		AxisVolumeFolderOutcome outcome;
+		gint dir = open_dir(guard, "Downloads");
+
+		set_read_only(fx, TRUE);
+		g_assert_false(axis_volume_write_remove_empty_folder(guard, dir, "Empty.Job.2006", inode_of(empty), &outcome,
+			&error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_READ_ONLY);
+		close(dir);
+		set_read_only(fx, FALSE);
+	}
+	g_assert_true(g_file_test(empty, G_FILE_TEST_IS_DIR));
+
+	/* Holding a file, or only an empty folder: not empty, left whole. */
+	g_assert_cmpint(remove_empty_folder(fx, "File.Job.2008", inode_of(with_file)), ==, AXIS_VOLUME_FOLDER_NOT_EMPTY);
+	g_assert_true(g_file_test(kept, G_FILE_TEST_IS_REGULAR));
+	g_assert_cmpint(remove_empty_folder(fx, "Holder.Job.2007", inode_of(holder)), ==, AXIS_VOLUME_FOLDER_NOT_EMPTY);
+	g_assert_true(g_file_test(inner, G_FILE_TEST_IS_DIR));
+
+	/* The empty folder: removed; then gone. */
+	g_assert_cmpint(remove_empty_folder(fx, "Empty.Job.2006", inode_of(empty)), ==, AXIS_VOLUME_FOLDER_REMOVED);
+	g_assert_cmpint(lstat(empty, &st), ==, -1);
+	g_assert_true(g_file_test(downloads, G_FILE_TEST_IS_DIR));
+	g_assert_cmpint(remove_empty_folder(fx, "Empty.Job.2006", inode_of(holder)), ==, AXIS_VOLUME_FOLDER_GONE);
+
+	/* A link to an empty folder at its name, then a file: not a folder, left. */
+	g_assert_cmpint(symlink(outside_dir, empty), ==, 0);
+	g_assert_cmpint(remove_empty_folder(fx, "Empty.Job.2006", inode_of(outside_dir)), ==,
+		AXIS_VOLUME_FOLDER_NOT_FOLDER);
+	g_assert_cmpint(lstat(empty, &st), ==, 0);
+	g_assert_true(S_ISLNK(st.st_mode));
+	g_assert_true(g_file_test(outside_dir, G_FILE_TEST_IS_DIR));
+	g_assert_cmpint(unlink(empty), ==, 0);
+	axis_test_storage_write(empty, "a file, not a folder");
+	g_assert_cmpint(remove_empty_folder(fx, "Empty.Job.2006", inode_of(empty)), ==, AXIS_VOLUME_FOLDER_NOT_FOLDER);
+	g_assert_true(g_file_test(empty, G_FILE_TEST_IS_REGULAR));
+
+	/* A name that is not one folder's name, or a folder not looked at, is
+	 * refused. */
+	{
+		g_autoptr(AxisVolumeGuard) guard = guard_of(fx);
+		g_autoptr(GError) error = NULL;
+		AxisVolumeFolderOutcome outcome;
+		gint dir = open_dir(guard, "Downloads");
+
+		g_assert_false(axis_volume_write_remove_empty_folder(guard, dir, "Holder.Job.2007", 0, &outcome, &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+		g_clear_error(&error);
+		g_assert_false(axis_volume_write_remove_empty_folder(guard, dir, "..", 0, &outcome, &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+		g_clear_error(&error);
+		g_assert_false(axis_volume_write_remove_empty_folder(guard, dir, "Holder.Job.2007/Sample", 0, &outcome,
+			&error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+		close(dir);
+	}
+	g_assert_true(g_file_test(inner, G_FILE_TEST_IS_DIR));
+}
+
 static AxisVolumeRecycledOutcome
 remove_file(
 	Fixture     *fx,
@@ -1808,6 +1922,7 @@ main(int argc, char **argv)
 	ADD("replaced-under-guard", test_replaced_under_guard);
 	ADD("in-place", test_in_place);
 	ADD("remove-folder", test_remove_folder);
+	ADD("remove-empty-folder", test_remove_empty_folder);
 	ADD("remove-file", test_remove_file);
 	ADD("move-temp", test_move_temp);
 	ADD("remove-moved", test_remove_moved);

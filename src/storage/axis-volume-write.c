@@ -1765,6 +1765,65 @@ axis_volume_write_remove_folder(
 }
 
 gboolean
+axis_volume_write_remove_empty_folder(
+	AxisVolumeGuard           *guard,
+	gint                       parent,
+	const gchar               *name,
+	guint64                    ino,
+	AxisVolumeFolderOutcome   *outcome,
+	GError                   **error
+){
+	struct stat st;
+
+	*outcome = AXIS_VOLUME_FOLDER_CHANGED;
+	if (!may_write(guard, parent, error))
+		return FALSE;
+	if (!component_valid(name))
+		return invalid(error, "The folder's name is not allowed.");
+	if (ino == 0)
+		return invalid(error, "Only a folder that was looked at can be removed.");
+	if (!look(parent, name, &st)) {
+		if (errno == ENOENT) {
+			*outcome = AXIS_VOLUME_FOLDER_GONE;
+			return TRUE;
+		}
+		return system_error(error, errno, "Cannot look at the folder");
+	}
+	if (!S_ISDIR(st.st_mode)) {
+		*outcome = AXIS_VOLUME_FOLDER_NOT_FOLDER;
+		return TRUE;
+	}
+	if ((guint64)st.st_ino != ino)
+		return TRUE;
+	/* A mount point: its own filesystem, never removed. */
+	if ((guint64)st.st_dev != axis_volume_guard_get_dev(guard)) {
+		*outcome = AXIS_VOLUME_FOLDER_OTHER_FS;
+		return TRUE;
+	}
+	if (!axis_volume_guard_writable(guard, error))
+		return FALSE;
+	/* The folder alone: the system refuses one that holds anything. */
+	if (unlinkat(parent, name, AT_REMOVEDIR) != 0) {
+		if (errno == ENOENT) {
+			*outcome = AXIS_VOLUME_FOLDER_GONE;
+			return TRUE;
+		}
+		if (errno == ENOTEMPTY || errno == EEXIST) {
+			*outcome = AXIS_VOLUME_FOLDER_NOT_EMPTY;
+			return TRUE;
+		}
+		if (errno == EBUSY) {
+			*outcome = AXIS_VOLUME_FOLDER_OTHER_FS;
+			return TRUE;
+		}
+		return system_error(error, errno, "Cannot remove the folder");
+	}
+	sync_dir(parent);
+	*outcome = AXIS_VOLUME_FOLDER_REMOVED;
+	return TRUE;
+}
+
+gboolean
 axis_volume_write_remove_file(
 	AxisVolumeGuard            *guard,
 	gint                        dir,

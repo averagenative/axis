@@ -666,6 +666,9 @@ axis_volume_write_remove_recycled(
  * @AXIS_VOLUME_FOLDER_TOO_BIG: it is deeper than
  *   %AXIS_VOLUME_FOLDER_DEPTH or holds more than
  *   %AXIS_VOLUME_FOLDER_ENTRIES names: nothing was removed
+ * @AXIS_VOLUME_FOLDER_NOT_EMPTY: (axis_volume_write_remove_empty_folder()
+ *   only) something is in it: the system refused to remove it, and nothing
+ *   was removed
  */
 typedef enum
 {
@@ -674,7 +677,8 @@ typedef enum
 	AXIS_VOLUME_FOLDER_NOT_FOLDER,
 	AXIS_VOLUME_FOLDER_CHANGED,
 	AXIS_VOLUME_FOLDER_OTHER_FS,
-	AXIS_VOLUME_FOLDER_TOO_BIG
+	AXIS_VOLUME_FOLDER_TOO_BIG,
+	AXIS_VOLUME_FOLDER_NOT_EMPTY
 } AxisVolumeFolderOutcome;
 
 /**
@@ -712,6 +716,34 @@ axis_volume_write_remove_folder(
 	guint64                    ino,
 	AxisVolumeFolderOutcome   *outcome,
 	guint                     *removed,
+	GError                   **error
+);
+
+/**
+ * axis_volume_write_remove_empty_folder:
+ * @parent: the directory the folder is in, on the guard's filesystem
+ * @name: the folder's name in it (one component)
+ * @ino: the inode the folder must have (the caller looked at it; not 0)
+ * @outcome: (out): removed; gone (nothing at its name); not a folder (a
+ *   symbolic link, a file: left as it is); changed (another inode: left as
+ *   it is); another filesystem (a mount point: left as it is); not empty
+ *   (something is in it: left as it is)
+ *
+ * The removal of a folder that is empty, and of nothing else: the folder
+ * itself goes by one rmdir, which the system refuses for a folder that holds
+ * anything, so a folder that was given a file or a folder after the caller
+ * looked at it, even a moment before, keeps it and stays.  Nothing inside a
+ * folder is ever removed here, and no symbolic link is followed.
+ *
+ * Returns: %FALSE only for a refusal of the guard or an error of the system
+ */
+gboolean
+axis_volume_write_remove_empty_folder(
+	AxisVolumeGuard           *guard,
+	gint                       parent,
+	const gchar               *name,
+	guint64                    ino,
+	AxisVolumeFolderOutcome   *outcome,
 	GError                   **error
 );
 

@@ -27,6 +27,14 @@ struct _AxisWebImports
 	AxisWebPreview *preview;	/* (nullable) owned reference: playing a download's files */
 	guint         pending;	/* (main loop) */
 	gboolean      stopping;	/* (main loop) */
+	/* (main loop) Leftovers: the reviews of a deletion of many that a person
+	 * may still confirm, oldest first (axis-web-imports-leftovers.c), and the
+	 * clients (gint64 *) with such a deletion in hand. */
+	GPtrArray    *leftover_reviews;
+	GHashTable   *leftover_runs;
+	/* Cancelled by axis_web_imports_stop(): a deletion of many begins no
+	 * entry after it. */
+	GCancellable *cancellable;
 };
 
 typedef void (*AxisWebImportsWorkFunc)(AxisWebImports *self, gpointer data);

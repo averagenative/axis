@@ -1,15 +1,20 @@
 /*
  * axis-import-leftovers.c - what is left in a download client's folder for
  * Axis that no download and no import accounts for: the Leftovers page's
- * list, and the one deletion a person asks for there
+ * list, the one deletion a person asks for there, and the deletion of what a
+ * person reviewed (the empty folders, or every leftover that can be deleted)
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * With imports that move a download's files, anything still in a client's
  * folder for Axis was not imported: a download given up on whose files the
  * client kept, one that failed, the remainder of a folder a rule left, files
  * a person put there.  The page lists them per client, so that they can be
- * deleted on purpose; nothing here is deleted without a person asking, one
- * entry at a time.
+ * deleted on purpose; nothing here is deleted without a person asking: one
+ * entry, or the entries of a review the person confirmed, each of those
+ * through the same deletion as one entry (asked again, the client too, at the
+ * moment it is deleted), never an entry the review did not hold.  An empty
+ * folder of the review "the empty folders" goes by one rmdir, which the
+ * system refuses for a folder that holds anything.
  *
  * Only a client's own folder for Axis is looked in: the folder its kind says
  * it keeps Axis's category or label in (axis_downloads_category_folder(),
@@ -81,8 +86,22 @@ axis_import_leftover_folder_free(AxisImportLeftoverFolder *folder)
 	g_free(folder->volume_name);
 	g_free(folder->problem);
 	g_free(folder->caution);
+	g_free(folder->rel_path);
 	g_clear_pointer(&folder->entries, g_ptr_array_unref);
 	g_free(folder);
+}
+
+void
+axis_import_leftovers_report_clear(AxisImportLeftoversReport *report)
+{
+	guint i;
+
+	if (report == NULL)
+		return;
+	for (i = 0; i < AXIS_IMPORT_LEFTOVER_WHY_N; i++)
+		g_clear_pointer(&report->skipped_first[i], g_free);
+	g_clear_pointer(&report->failures, g_ptr_array_unref);
+	g_clear_pointer(&report->stopped, g_free);
 }
 
 /* ── The folder ─────────────────────────────────────────────────── */
@@ -688,18 +707,12 @@ accounted(
 	return FALSE;
 }
 
-/* Why @name may not be offered for deletion although nothing accounts for
- * it, or %NULL: in use at the client, or Axis cannot tell that it is not. */
+/* Why nothing in the folder may be offered for deletion now, or %NULL: what
+ * the client has is not all known, a download is kept loose in the folder, or
+ * one Axis follows has no place known yet.  The same for every entry. */
 static gchar *
-doubt(
-	const Place *place,
-	const gchar *name
-){
-	guint i;
-
-	if (client_internal(name))
-		return g_strdup("Its name is one its client gives a download it has not finished (being unpacked, or "
-			"incomplete), so Axis never deletes it.");
+folder_doubt(const Place *place)
+{
 	if (place->unknown != NULL)
 		return g_strdup(place->unknown);
 	if (place->loose != NULL && place->loose->len > 0)
@@ -710,6 +723,39 @@ doubt(
 		return g_strdup_printf("It may belong to %s%s, a download Axis follows at this client whose place the client "
 			"does not say yet: nothing that could be it is deleted until it does.",
 			(const gchar *)g_ptr_array_index(place->unplaced, 0), place->unplaced->len > 1 ? " (or another such)" : "");
+	return NULL;
+}
+
+static gchar *name_doubt(const Place *place, const gchar *name);
+
+/* Why @name may not be offered for deletion although nothing accounts for
+ * it, or %NULL: in use at the client, or Axis cannot tell that it is not. */
+static gchar *
+doubt(
+	const Place *place,
+	const gchar *name
+){
+	gchar *why;
+
+	if (client_internal(name))
+		return name_doubt(place, name);
+	why = folder_doubt(place);
+	return why != NULL ? why : name_doubt(place, name);
+}
+
+/* Why @name itself may be what the client has, or %NULL: a name the client
+ * gives a download it has not finished, or one that differs from a
+ * download's only by case or by how its letters are written. */
+static gchar *
+name_doubt(
+	const Place *place,
+	const gchar *name
+){
+	guint i;
+
+	if (client_internal(name))
+		return g_strdup("Its name is one its client gives a download it has not finished (being unpacked, or "
+			"incomplete), so Axis never deletes it.");
 	/* Names that differ only by case or Unicode normalisation may be the
 	 * same on this share. */
 	for (i = 0; place->item_names != NULL && i < place->item_names->len; i++) {
@@ -807,6 +853,46 @@ add_size(
 	closedir(stream);
 }
 
+/* Whether the folder @name in @dir (the inode @ino, on @dev) holds nothing
+ * at all: opened without following a link, and read to its first name.  Any
+ * doubt (it cannot be opened or read, it is another one now) is "not". */
+static gboolean
+folder_empty(
+	gint         dir,
+	const gchar *name,
+	guint64      dev,
+	guint64      ino
+){
+	gint fd = openat(dir, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC);
+	struct dirent *entry;
+	struct stat st;
+	gboolean empty = TRUE;
+	DIR *stream;
+
+	if (fd < 0)
+		return FALSE;
+	if (fstat(fd, &st) != 0 || (guint64)st.st_dev != dev || (guint64)st.st_ino != ino) {
+		close(fd);
+		return FALSE;
+	}
+	stream = fdopendir(fd);
+	if (stream == NULL) {
+		close(fd);
+		return FALSE;
+	}
+	errno = 0;
+	while ((entry = readdir(stream)) != NULL) {
+		if (strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0) {
+			empty = FALSE;
+			break;
+		}
+	}
+	if (entry == NULL && errno != 0)
+		empty = FALSE;
+	closedir(stream);
+	return empty;
+}
+
 /* ── Listing ────────────────────────────────────────────────────── */
 
 static gint
@@ -818,7 +904,9 @@ compare_names(
 }
 
 /* An entry of the folder: what it is, and whether Axis's rules let it go
- * now (@writable: a write guard of the volume can be had, else @why_not). */
+ * now (@writable: a write guard of the volume can be had, else @why_not).
+ * With @budget, a folder is added up only while it lasts (the names looked at
+ * are taken from it); without, always. */
 static AxisImportLeftover *
 describe(
 	const Place *place,
@@ -827,7 +915,8 @@ describe(
 	const gchar *name,
 	gboolean     detail,
 	gboolean     writable,
-	const gchar *why_not
+	const gchar *why_not,
+	guint       *budget
 ){
 	g_autofree gchar *path = g_strconcat(place->rel, "/", name, NULL);
 	AxisImportLeftover *entry = g_new0(AxisImportLeftover, 1);
@@ -857,9 +946,18 @@ describe(
 		entry->why = g_strdup("It is not a file or a folder.");
 		return entry;
 	}
+	if (S_ISDIR(st.st_mode) && detail)
+		entry->empty = folder_empty(dir, name, dev, (guint64)st.st_ino);
 	if (S_ISREG(st.st_mode)) {
 		entry->size_bytes = (guint64)st.st_size;
-	} else if (detail) {
+	} else if (!detail || entry->empty) {
+		/* Not looked into; or nothing in it, nothing to add up. */
+	} else if (budget != NULL && *budget == 0) {
+		/* Past the budget: its size is not known (the removal looks at the
+		 * whole folder itself, and refuses one too large or with another
+		 * filesystem inside). */
+		entry->size_partial = TRUE;
+	} else {
 		Size size;
 		gint child = openat(dir, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC);
 
@@ -869,6 +967,8 @@ describe(
 			add_size(&size, child, 0);
 			close(child);
 		}
+		if (budget != NULL)
+			*budget = size.names >= *budget ? 0 : *budget - size.names;
 		entry->size_bytes = size.bytes;
 		entry->size_partial = size.partial;
 		if (size.other_fs) {
@@ -897,15 +997,26 @@ describe(
 	return entry;
 }
 
+/* What a list keeps in its entries: the page's first ones by name, or what a
+ * deletion of many would delete. */
+typedef enum
+{
+	LIST_PAGE,
+	LIST_DELETABLE,
+	LIST_EMPTY
+} ListMode;
+
 /* One client's folder: its entries no download and no import accounts for. */
 static gboolean
 list_one(
 	AxisImport                *self,
 	const AxisDownloadClientInfo *client,
 	gboolean                   detail,
+	ListMode                   mode,
 	AxisImportLeftoverFolder **out,
 	GError                   **error
 ){
+	guint budget = AXIS_IMPORT_LEFTOVERS_SIZE_BUDGET;
 	g_autoptr(AxisVolumeGuard) reader = NULL;
 	g_autoptr(AxisVolumeGuard) writer = NULL;
 	g_autoptr(AxisVolumeInfo) volume = NULL;
@@ -934,6 +1045,8 @@ list_one(
 		return TRUE;
 	}
 	folder->folder = g_strdup(place.client_folder);
+	folder->volume_id = place.volume;
+	folder->rel_path = g_strdup(place.rel);
 	volume = axis_storage_get_volume(self->storage, place.volume);
 	folder->volume_name = g_strdup(volume != NULL ? volume->name : NULL);
 	reader = axis_volume_guard_acquire(self->storage, place.volume, AXIS_VOLUME_INTENT_READ, &local);
@@ -997,11 +1110,68 @@ list_one(
 	closedir(stream);
 	folder->caution = g_strdup(place.unknown);
 	g_ptr_array_sort(names, compare_names);
-	for (i = 0; detail && i < names->len && i < AXIS_IMPORT_LEFTOVERS_SHOWN; i++)
-		g_ptr_array_add(folder->entries, describe(&place, dir, axis_volume_guard_get_dev(reader),
-			g_ptr_array_index(names, i), TRUE, writer != NULL, why_not));
+	/* Each entry looked at as the page's are: the first ones by name for the
+	 * page; all of them for what the actions on many would delete. */
+	for (i = 0; detail && i < names->len; i++) {
+		AxisImportLeftover *one = describe(&place, dir, axis_volume_guard_get_dev(reader), g_ptr_array_index(names, i),
+			TRUE, writer != NULL, why_not, i < AXIS_IMPORT_LEFTOVERS_SHOWN ? NULL : &budget);
+		gboolean keep;
+
+		if (one->deletable) {
+			folder->n_deletable++;
+			folder->bytes_deletable += one->size_bytes;
+			if (one->size_partial)
+				folder->bytes_partial = TRUE;
+			if (one->folder && one->empty)
+				folder->n_empty++;
+		}
+		switch (mode) {
+		case LIST_DELETABLE:
+			keep = one->deletable;
+			break;
+		case LIST_EMPTY:
+			keep = one->deletable && one->folder && one->empty;
+			break;
+		case LIST_PAGE:
+		default:
+			keep = i < AXIS_IMPORT_LEFTOVERS_SHOWN;
+			break;
+		}
+		if (keep)
+			g_ptr_array_add(folder->entries, one);
+		else
+			axis_import_leftover_free(one);
+	}
 	close(dir);
 	place_clear(&place);
+	return TRUE;
+}
+
+gboolean
+axis_import_leftovers_review(
+	AxisImport                 *self,
+	gint64                      client_id,
+	gboolean                    empty_only,
+	AxisImportLeftoverFolder  **folder,
+	GError                    **error
+){
+	g_autoptr(GPtrArray) clients = NULL;
+	guint i;
+
+	*folder = NULL;
+	if (!axis_downloads_list_clients(self->downloads, &clients, error))
+		return FALSE;
+	for (i = 0; i < clients->len; i++) {
+		const AxisDownloadClientInfo *client = g_ptr_array_index(clients, i);
+
+		if (client->id != client_id)
+			continue;
+		if (!list_one(self, client, TRUE, empty_only ? LIST_EMPTY : LIST_DELETABLE, folder, error)) {
+			g_clear_pointer(folder, axis_import_leftover_folder_free);
+			return FALSE;
+		}
+		return TRUE;
+	}
 	return TRUE;
 }
 
@@ -1028,7 +1198,7 @@ axis_import_leftovers(
 
 		if (client_id > 0 && client->id != client_id)
 			continue;
-		if (!list_one(self, client, detail, &folder, error)) {
+		if (!list_one(self, client, detail, LIST_PAGE, &folder, error)) {
 			axis_import_leftover_folder_free(folder);
 			return FALSE;
 		}
@@ -1049,6 +1219,17 @@ axis_import_leftovers(
 
 /* ── Deleting one ───────────────────────────────────────────────── */
 
+/* The kind of a refusal of the write layer: the volume's (it cannot be
+ * written now) or the system's. */
+static AxisImportLeftoverWhy
+write_refusal(const GError *error)
+{
+	if (g_error_matches(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_READ_ONLY) ||
+	    g_error_matches(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_UNAVAILABLE))
+		return AXIS_IMPORT_LEFTOVER_WHY_STORAGE;
+	return AXIS_IMPORT_LEFTOVER_WHY_FAILED;
+}
+
 gboolean
 axis_import_leftover_delete(
 	AxisImport                  *self,
@@ -1059,18 +1240,41 @@ axis_import_leftover_delete(
 	gchar                      **text,
 	GError                     **error
 ){
+	return axis_import_leftover_delete_full(self, client_id, stored, inode, 0, FALSE, 0, NULL, outcome, NULL, text,
+		error);
+}
+
+gboolean
+axis_import_leftover_delete_full(
+	AxisImport                  *self,
+	gint64                       client_id,
+	const gchar                 *stored,
+	guint64                      inode,
+	gint64                       modified_us,
+	gboolean                     empty_only,
+	gint64                       volume_id,
+	const gchar                 *rel_path,
+	AxisImportLeftoverOutcome   *outcome,
+	AxisImportLeftoverWhy       *why,
+	gchar                      **text,
+	GError                     **error
+){
 	g_autoptr(AxisVolumeGuard) guard = NULL;
 	g_autoptr(GString) bytes = NULL;
 	g_autoptr(GError) local = NULL;
 	g_autofree gchar *problem = NULL;
 	g_autofree gchar *path = NULL;
 	g_autofree gchar *shown = NULL;
+	AxisImportLeftoverWhy ignored;
 	const gchar *root;
 	struct stat st;
 	Place place;
 	gint dir;
 
+	if (why == NULL)
+		why = &ignored;
 	*outcome = AXIS_IMPORT_LEFTOVER_REFUSED;
+	*why = AXIS_IMPORT_LEFTOVER_WHY_NOT_AXIS;
 	*text = NULL;
 	if (stored == NULL || !axis_library_name_decode(stored, &bytes) || bytes->len == 0 ||
 	    memchr(bytes->str, '\0', bytes->len) != NULL || strchr(bytes->str, '/') != NULL ||
@@ -1079,6 +1283,9 @@ axis_import_leftover_delete(
 		return TRUE;
 	}
 	shown = axis_library_name_display(stored);
+	/* The client and every other client asked again: what stops every entry
+	 * of the folder first. */
+	*why = AXIS_IMPORT_LEFTOVER_WHY_FOLDER;
 	if (!find_place(self, client_id, &place, &problem, error)) {
 		place_clear(&place);
 		if (problem == NULL)
@@ -1086,24 +1293,44 @@ axis_import_leftover_delete(
 		*text = g_strdup_printf("Nothing was deleted: %s", problem);
 		return TRUE;
 	}
+	/* The folder a review was of, and no other. */
+	if (rel_path != NULL && (place.volume != volume_id || strcmp(place.rel, rel_path) != 0)) {
+		*text = g_strdup_printf("Nothing was deleted: the client's folder for Axis is %s now, not the folder that was "
+			"reviewed. Review it again.", place.client_folder);
+		place_clear(&place);
+		return TRUE;
+	}
+	{
+		g_autofree gchar *all = folder_doubt(&place);
+
+		if (all != NULL) {
+			*text = g_strdup_printf("Nothing was deleted: %s", all);
+			place_clear(&place);
+			return TRUE;
+		}
+	}
+	/* Then the entry's own. */
 	path = g_strconcat(place.rel, "/", bytes->str, NULL);
 	if (accounted(&place, path, bytes->str)) {
+		*why = AXIS_IMPORT_LEFTOVER_WHY_IN_USE;
 		*text = g_strdup_printf("Nothing was deleted: a download Axis follows, or an import still open, is in %s or "
 			"around it now.", shown);
 		place_clear(&place);
 		return TRUE;
 	}
 	{
-		g_autofree gchar *why = doubt(&place, bytes->str);
+		g_autofree gchar *doubt_text = name_doubt(&place, bytes->str);
 
-		if (why != NULL) {
-			*text = g_strdup_printf("Nothing was deleted: %s", why);
+		if (doubt_text != NULL) {
+			*why = AXIS_IMPORT_LEFTOVER_WHY_CLIENT;
+			*text = g_strdup_printf("Nothing was deleted: %s", doubt_text);
 			place_clear(&place);
 			return TRUE;
 		}
 	}
 	root = holds_root(&place, path);
 	if (root != NULL) {
+		*why = AXIS_IMPORT_LEFTOVER_WHY_NOT_AXIS;
 		*text = g_strdup_printf("Nothing was deleted: %s is or holds the library root %s.", shown, root);
 		place_clear(&place);
 		return TRUE;
@@ -1112,6 +1339,7 @@ axis_import_leftover_delete(
 	 * read-only. */
 	guard = axis_volume_guard_acquire(self->storage, place.volume, AXIS_VOLUME_INTENT_WRITE, &local);
 	if (guard == NULL) {
+		*why = AXIS_IMPORT_LEFTOVER_WHY_STORAGE;
 		*text = g_strdup_printf("Nothing was deleted: %s", local->message);
 		place_clear(&place);
 		return TRUE;
@@ -1121,6 +1349,7 @@ axis_import_leftover_delete(
 	if (dir < 0) {
 		if (g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
 			*outcome = AXIS_IMPORT_LEFTOVER_GONE;
+			*why = AXIS_IMPORT_LEFTOVER_WHY_NONE;
 			*text = g_strdup_printf("%s was already gone: the client's folder for Axis is not there any more.", shown);
 		} else {
 			*text = g_strdup_printf("Nothing was deleted: the client's folder for Axis cannot be opened (%s).",
@@ -1136,15 +1365,18 @@ axis_import_leftover_delete(
 		close(dir);
 		if (err == ENOENT) {
 			*outcome = AXIS_IMPORT_LEFTOVER_GONE;
+			*why = AXIS_IMPORT_LEFTOVER_WHY_NONE;
 			*text = g_strdup_printf("%s was already gone (something else deleted it after the list was made).", shown);
 			return TRUE;
 		}
+		*why = AXIS_IMPORT_LEFTOVER_WHY_FAILED;
 		*text = g_strdup_printf("Nothing was deleted: %s cannot be looked at (%s).", shown, g_strerror(err));
 		return TRUE;
 	}
 	if ((guint64)st.st_ino != inode) {
 		close(dir);
 		*outcome = AXIS_IMPORT_LEFTOVER_CHANGED;
+		*why = AXIS_IMPORT_LEFTOVER_WHY_CHANGED;
 		*text = g_strdup_printf("Nothing was deleted: something else has the name %s now than what the list showed. "
 			"Look at the list again.", shown);
 		return TRUE;
@@ -1152,15 +1384,35 @@ axis_import_leftover_delete(
 	if (S_ISLNK(st.st_mode) || (guint64)st.st_dev != axis_volume_guard_get_dev(guard) ||
 	    (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))) {
 		close(dir);
+		*why = AXIS_IMPORT_LEFTOVER_WHY_NOT_AXIS;
 		*text = g_strdup_printf("Nothing was deleted: %s is a symbolic link, another filesystem, or not a file or "
 			"folder.", shown);
 		return TRUE;
 	}
+	if (empty_only && !S_ISDIR(st.st_mode)) {
+		close(dir);
+		*why = AXIS_IMPORT_LEFTOVER_WHY_NOT_EMPTY;
+		*text = g_strdup_printf("Nothing was deleted: %s is not a folder.", shown);
+		return TRUE;
+	}
+	/* Not as it was reviewed: written to, or a name added to or removed from
+	 * the folder. */
+	if (modified_us != 0 && (gint64)st.st_mtim.tv_sec * G_USEC_PER_SEC + st.st_mtim.tv_nsec / 1000 != modified_us) {
+		close(dir);
+		*outcome = AXIS_IMPORT_LEFTOVER_CHANGED;
+		*why = AXIS_IMPORT_LEFTOVER_WHY_CHANGED;
+		*text = g_strdup_printf("Nothing was deleted: %s changed after the review (it was written to, or something "
+			"was added to it or taken from it).", shown);
+		return TRUE;
+	}
+	/* (Tests: between the checks and the removal.) */
+	axis_import_hook(self, "leftover_checked", 0, (gint64)inode);
 	if (S_ISREG(st.st_mode)) {
 		AxisVolumeRecycledOutcome gone;
 
 		if (!axis_volume_write_remove_file(guard, dir, bytes->str, inode, &gone, &local)) {
 			close(dir);
+			*why = write_refusal(local);
 			*text = g_strdup_printf("Nothing was deleted: %s", local->message);
 			return TRUE;
 		}
@@ -1173,7 +1425,43 @@ axis_import_leftover_delete(
 			*text = g_strdup_printf("%s was already gone.", shown);
 		} else {
 			*outcome = AXIS_IMPORT_LEFTOVER_CHANGED;
+			*why = AXIS_IMPORT_LEFTOVER_WHY_CHANGED;
 			*text = g_strdup_printf("Nothing was deleted: %s changed while Axis looked at it.", shown);
+		}
+	} else if (empty_only) {
+		AxisVolumeFolderOutcome gone;
+
+		/* The folder alone, by one rmdir: one that holds anything now stays. */
+		if (!axis_volume_write_remove_empty_folder(guard, dir, bytes->str, inode, &gone, &local)) {
+			close(dir);
+			*why = write_refusal(local);
+			*text = g_strdup_printf("Nothing was deleted: %s", local->message);
+			return TRUE;
+		}
+		close(dir);
+		switch (gone) {
+		case AXIS_VOLUME_FOLDER_REMOVED:
+			*outcome = AXIS_IMPORT_LEFTOVER_DELETED;
+			*text = g_strdup_printf("%s was deleted (it was an empty folder).", shown);
+			break;
+		case AXIS_VOLUME_FOLDER_GONE:
+			*outcome = AXIS_IMPORT_LEFTOVER_GONE;
+			*text = g_strdup_printf("%s was already gone.", shown);
+			break;
+		case AXIS_VOLUME_FOLDER_NOT_EMPTY:
+			*outcome = AXIS_IMPORT_LEFTOVER_CHANGED;
+			*why = AXIS_IMPORT_LEFTOVER_WHY_NOT_EMPTY;
+			*text = g_strdup_printf("Nothing was deleted: %s is not empty now.", shown);
+			break;
+		case AXIS_VOLUME_FOLDER_OTHER_FS:
+			*why = AXIS_IMPORT_LEFTOVER_WHY_NOT_AXIS;
+			*text = g_strdup_printf("Nothing was deleted: %s is another filesystem.", shown);
+			break;
+		default:
+			*outcome = AXIS_IMPORT_LEFTOVER_CHANGED;
+			*why = AXIS_IMPORT_LEFTOVER_WHY_CHANGED;
+			*text = g_strdup_printf("Nothing was deleted: %s changed while Axis looked at it.", shown);
+			break;
 		}
 	} else {
 		AxisVolumeFolderOutcome gone;
@@ -1181,6 +1469,7 @@ axis_import_leftover_delete(
 
 		if (!axis_volume_write_remove_folder(guard, dir, bytes->str, inode, &gone, &removed, &local)) {
 			close(dir);
+			*why = removed > 0 ? AXIS_IMPORT_LEFTOVER_WHY_FAILED : write_refusal(local);
 			*text = removed > 0 ?
 				g_strdup_printf("%s was partly deleted (%u files and folders) and then stopped: %s", shown, removed,
 					local->message) :
@@ -1198,18 +1487,23 @@ axis_import_leftover_delete(
 			*text = g_strdup_printf("%s was already gone.", shown);
 			break;
 		case AXIS_VOLUME_FOLDER_OTHER_FS:
+			*why = AXIS_IMPORT_LEFTOVER_WHY_NOT_AXIS;
 			*text = g_strdup_printf("Nothing was deleted: another filesystem is mounted inside %s.", shown);
 			break;
 		case AXIS_VOLUME_FOLDER_TOO_BIG:
+			*why = AXIS_IMPORT_LEFTOVER_WHY_NOT_AXIS;
 			*text = g_strdup_printf("Nothing was deleted: %s holds more than %u files and folders, or folders more than "
 				"%u deep.", shown, (guint)AXIS_VOLUME_FOLDER_ENTRIES, (guint)AXIS_VOLUME_FOLDER_DEPTH);
 			break;
 		default:
 			*outcome = AXIS_IMPORT_LEFTOVER_CHANGED;
+			*why = AXIS_IMPORT_LEFTOVER_WHY_CHANGED;
 			*text = g_strdup_printf("Nothing was deleted: %s changed while Axis looked at it.", shown);
 			break;
 		}
 	}
+	if (*outcome == AXIS_IMPORT_LEFTOVER_DELETED || *outcome == AXIS_IMPORT_LEFTOVER_GONE)
+		*why = AXIS_IMPORT_LEFTOVER_WHY_NONE;
 	if (*outcome == AXIS_IMPORT_LEFTOVER_DELETED) {
 		g_autofree gchar *id = axis_import_int_text(client_id);
 		const gchar *params[1];
@@ -1221,4 +1515,85 @@ axis_import_leftover_delete(
 			" WHERE id = $1::bigint", 1, params, NULL, NULL);
 	}
 	return TRUE;
+}
+
+/* ── Deleting what a person reviewed ────────────────────────────── */
+
+void
+axis_import_leftovers_delete_reviewed(
+	AxisImport                      *self,
+	const AxisImportLeftoverFolder  *reviewed,
+	gboolean                         empty_only,
+	gint64                           deadline_us,
+	GCancellable                    *cancellable,
+	AxisImportLeftoversReport       *report
+){
+	static const gchar nothing[] = "Nothing was deleted: ";
+	guint i;
+
+	memset(report, 0, sizeof(*report));
+	report->failures = g_ptr_array_new_with_free_func(g_free);
+	if (reviewed == NULL || reviewed->entries == NULL)
+		return;
+	/* The review's entries only, in its order, each on its own: no
+	 * transaction or lock is held from one to the next. */
+	for (i = 0; i < reviewed->entries->len; i++) {
+		const AxisImportLeftover *entry = g_ptr_array_index(reviewed->entries, i);
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *text = NULL;
+		AxisImportLeftoverOutcome outcome = AXIS_IMPORT_LEFTOVER_REFUSED;
+		AxisImportLeftoverWhy why = AXIS_IMPORT_LEFTOVER_WHY_NONE;
+
+		if (g_cancellable_is_cancelled(cancellable)) {
+			report->not_reached = reviewed->entries->len - i;
+			report->stopped = g_strdup("Axis is stopping.");
+			report->stopped_why = AXIS_IMPORT_LEFTOVER_WHY_NONE;
+			return;
+		}
+		if (deadline_us > 0 && g_get_monotonic_time() >= deadline_us) {
+			report->not_reached = reviewed->entries->len - i;
+			report->stopped = g_strdup("The time one run may take was up.");
+			report->stopped_why = AXIS_IMPORT_LEFTOVER_WHY_NONE;
+			report->out_of_time = TRUE;
+			return;
+		}
+		/* Every leftover: each as it was reviewed. The empty folders: the
+		 * rmdir itself refuses one that holds anything. */
+		if (!axis_import_leftover_delete_full(self, reviewed->client_id, entry->stored, entry->inode,
+		        empty_only ? 0 : entry->modified_us, empty_only, reviewed->volume_id, reviewed->rel_path, &outcome,
+		        &why, &text, &error)) {
+			report->not_reached = reviewed->entries->len - i;
+			report->stopped = g_strdup_printf("The database failed: %s", error != NULL ? error->message : "?");
+			report->stopped_why = AXIS_IMPORT_LEFTOVER_WHY_NONE;
+			return;
+		}
+		switch (outcome) {
+		case AXIS_IMPORT_LEFTOVER_DELETED:
+			report->deleted++;
+			report->deleted_bytes += entry->size_bytes;
+			if (entry->size_partial)
+				report->deleted_partial = TRUE;
+			continue;
+		case AXIS_IMPORT_LEFTOVER_GONE:
+			report->gone++;
+			continue;
+		default:
+			break;
+		}
+		/* What stops every entry stops the run, before the next. */
+		if (why == AXIS_IMPORT_LEFTOVER_WHY_FOLDER || why == AXIS_IMPORT_LEFTOVER_WHY_STORAGE) {
+			report->not_reached = reviewed->entries->len - i;
+			report->stopped = text != NULL && g_str_has_prefix(text, nothing) ?
+				g_strdup(text + strlen(nothing)) : g_steal_pointer(&text);
+			report->stopped_why = why;
+			return;
+		}
+		if (why <= AXIS_IMPORT_LEFTOVER_WHY_NONE || why >= AXIS_IMPORT_LEFTOVER_WHY_N)
+			why = AXIS_IMPORT_LEFTOVER_WHY_FAILED;
+		report->skipped[why]++;
+		if (report->skipped_first[why] == NULL && text != NULL)
+			report->skipped_first[why] = g_strdup(g_str_has_prefix(text, nothing) ? text + strlen(nothing) : text);
+		if (why == AXIS_IMPORT_LEFTOVER_WHY_FAILED && report->failures->len < AXIS_IMPORT_LEFTOVERS_FAILURES_KEPT)
+			g_ptr_array_add(report->failures, g_steal_pointer(&text));
+	}
 }
