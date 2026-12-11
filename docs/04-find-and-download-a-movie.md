@@ -713,7 +713,7 @@ import changed. The Setup guide step **Media servers (Plex, Jellyfin)** connects
 | **Wanted** with "Waiting for 2160p: ...", and releases rejected with "accepted from ..." | The quality profile waits for a better quality. Wait for the day it names, grab a release now with **Grab this one** from **Manual search**, or shorten the waits in the profile. See [Wait for a better quality, then settle](#wait-for-a-better-quality-then-settle). |
 | Every release is under **Ruled out** with "it could be more than one title (2 titles fit ...)" | Another movie of the same name and year is known to Axis, and the indexers state no identifier of your movie on those releases. Use an indexer that states the IMDb or TMDb identifier, or check a release and use **Grab it by force**. See [How Axis tells two movies of the same name apart](#how-axis-tells-two-movies-of-the-same-name-apart). |
 | A release is under **Ruled out** with "its indexer says it is ..., another movie than this one" | The indexer states another movie's identifier on it. If you have checked that the release is your movie, use **Grab it by force**. |
-| A search job is **Failed** on the **Jobs** page | Open the job and select **Retry job**. Axis runs that same job again, with its attempts counted from the start, and lists how the earlier run ended under **Earlier runs of this job**. If another job is already searching for the movie, **Retry job** names that job and runs nothing; follow that job instead. |
+| A search job is **Failed** on the **Jobs** page | Open the job and select **Retry job**. Axis runs that same job again, with its attempts counted from the start, and lists how the earlier run ended under **Earlier runs of this job**. If another job is already searching for the movie, **Retry job** names that job and runs nothing; follow that job instead. If you do not want the job to run again, select **Dismiss**: the job stays, but **Failed** no longer lists it and the notice about failed jobs no longer counts it. See [Jobs that failed for good](19-see-what-needs-your-attention.md#jobs-that-failed-for-good). |
 | The download is done and the import is **Blocked** | Open the import. The **What resolves it** card offers **Import anyway** (tick "I checked: it is this movie"), **Import this file**, **Assign to it** for another movie, or **Dismiss (leave the download where it is)**. |
 | The import is **Waiting**: its path does not map | Add a path mapping on the client's page. |
 
@@ -732,8 +732,8 @@ import changed. The Setup guide step **Media servers (Plex, Jellyfin)** connects
   the built-in profiles **Any quality** and **Small preferred** have run
   in the tests only, with made-up movies and release names. The built-in
   profiles are reasoning, never compared with real indexer results.
-- **Retry job** on the **Jobs** page and the queue searches run on have run in
-  the tests only, with test jobs, not on a real server.
+- **Retry job** and **Dismiss** on the **Jobs** page and the queue searches
+  run on have run in the tests only, with test jobs, not on a real server.
 - The **What you can do** box, the profiles marked by what they accept, and
   the search after a new quality profile are checked by the tests with a
   made-up movie; they have not been seen in a browser yet.

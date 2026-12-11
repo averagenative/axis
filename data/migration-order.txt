@@ -123,3 +123,4 @@
 20261203162159_migration_names_by_time.sql
 20261204180945_series_candidate_fill_ids.sql
 20261210224900_attention_end_reason.sql
+20261211124107_job_dismiss.sql

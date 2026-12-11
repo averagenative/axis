@@ -1,7 +1,7 @@
 /*
  * test-web-jobs.c - the Jobs pages: listing, filters, paging, failure
- * detail, live updates over a real event stream, cancel and retry, the
- * activity count in the header, and that all of it is escaped
+ * detail, live updates over a real event stream, cancel, retry and dismiss,
+ * the activity count in the header, and that all of it is escaped
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Each test makes its own database, migrates it and runs the real shell,
@@ -1832,6 +1832,251 @@ test_retry_is_for_failed_or_cancelled_jobs(Fixture *fx, gconstpointer data)
 	wait_for_state(fx, cancelled, "succeeded");
 }
 
+/* The failed jobs of work the notice under Needs attention counts. */
+static gint64
+failed_counted(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 n = -1;
+	gint64 newest = -1;
+
+	g_assert_true(axis_web_jobs_count_failed(fx->pool, fx->job_registry, 5000, &n, &newest, &error));
+	g_assert_no_error(error);
+	return n;
+}
+
+/*
+ * Spec (job-ui): Dismiss.  An administrator dismisses a failed job from the
+ * list and a cancelled one from its page: each stays, with who and when,
+ * its state and its error as they were, still offered Retry job; it leaves
+ * the filters Failed and Cancelled, the notice's count and the dashboard's
+ * failures, and the pages that list them are told; the filter Dismissed
+ * lists both, and All lists them marked.
+ */
+static void
+test_dismiss_failed_job(Fixture *fx, gconstpointer data)
+{
+	gint64 failed;
+	gint64 cancelled;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *cancelled_path = NULL;
+	g_autofree gchar *target = NULL;
+	g_autofree gchar *token = NULL;
+	g_autofree gchar *button = NULL;
+	g_autofree gchar *cancelled_button = NULL;
+	g_autofree gchar *page_path = NULL;
+	g_autofree gchar *sql = NULL;
+	g_autoptr(AxisTestStream) stream = NULL;
+	AxisTestReply reply;
+	AxisTestReply page;
+
+	SKIP_WITHOUT_DB(fx);
+	failed = insert_finished(fx, "test.probe", "test", "failed", "the share was away");
+	cancelled = insert(fx, "INSERT INTO job (kind, queue, max_attempts, state, finished_at, payload) "
+		"VALUES ('test.probe', 'test', 1, 'cancelled', now(), '{\"mode\": \"gate\"}') RETURNING id");
+	path = g_strdup_printf("/jobs/%" G_GINT64_FORMAT "/dismiss", failed);
+	cancelled_path = g_strdup_printf("/jobs/%" G_GINT64_FORMAT "/dismiss", cancelled);
+	target = g_strdup_printf("job-%" G_GINT64_FORMAT, failed);
+	page_path = g_strdup_printf("/jobs/%" G_GINT64_FORMAT, failed);
+	button = g_strdup_printf("hx-post=\"%s\"", path);
+	cancelled_button = g_strdup_printf("hx-post=\"%s\"", cancelled_path);
+	token = csrf_for(fx, fx->admin);
+
+	/* Offered beside Retry job, in the list and on the job's page. */
+	page = get_as(fx, fx->admin, "/jobs");
+	assert_contains(page.body, button);
+	assert_contains(page.body, cancelled_button);
+	assert_contains(page.body, ">Dismiss</button>");
+	axis_test_reply_clear(&page);
+	page = get_as(fx, fx->admin, page_path);
+	assert_contains(page.body, button);
+	assert_contains(page.body, "/retry\"");
+	assert_lacks(page.body, "<dt>Dismissed</dt>");
+	axis_test_reply_clear(&page);
+	g_assert_cmpint(failed_counted(fx), ==, 1);
+	stream = stream_for_page(fx, fx->viewer, "/jobs?state=failed");
+
+	/* From the list: the row is replaced by its new self. */
+	reply = post_as(fx, fx->admin, path, token, TRUE, target);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<tr id=\"job-");
+	assert_contains(reply.body, "badge-failed");
+	assert_contains(reply.body, "<span class=\"badge badge-note\" title=\"Dismissed: ");
+	assert_contains(reply.body, ">Dismissed</span>");
+	assert_contains(reply.body, "/retry\"");
+	assert_lacks(reply.body, "/dismiss\"");
+	assert_lacks(reply.body, "<html");
+	axis_test_reply_clear(&reply);
+
+	/* The job stays as it was, with who dismissed it and when. */
+	sql = g_strdup_printf("SELECT state || '|' || attempts || '|' || last_error || '|' || dismissed_by || '|' || "
+		"(dismissed_at > now() - interval '1 minute') || '|' || jsonb_array_length(earlier_runs) FROM job "
+		"WHERE id = %" G_GINT64_FORMAT, failed);
+	assert_query(fx, sql, "failed|3|the share was away|root|true|0");
+
+	/* The pages that list failed jobs fetch their list again. */
+	g_assert_true(axis_test_stream_wait_for(stream, "event: jobs-changed\ndata: refresh\n\n", 5000));
+
+	/* Not under Failed any more; under Dismissed; under All, marked. */
+	page = get_as(fx, fx->viewer, "/jobs?state=failed");
+	g_assert_false(has_row(page.body, failed));
+	assert_contains(page.body, "No work jobs match these filters.");
+	axis_test_reply_clear(&page);
+	page = get_as(fx, fx->viewer, "/jobs?state=dismissed");
+	g_assert_cmpuint(page.status, ==, 200);
+	g_assert_true(has_row(page.body, failed));
+	g_assert_false(has_row(page.body, cancelled));
+	assert_contains(page.body, "<option selected=\"selected\" value=\"dismissed\">Dismissed</option>");
+	axis_test_reply_clear(&page);
+	page = get_as(fx, fx->viewer, "/jobs");
+	g_assert_true(has_row(page.body, failed));
+	g_assert_true(has_row(page.body, cancelled));
+	assert_contains(page.body, ">Dismissed</span>");
+	axis_test_reply_clear(&page);
+	page = get_as(fx, fx->viewer, "/jobs?state=cancelled");
+	g_assert_true(has_row(page.body, cancelled));
+	axis_test_reply_clear(&page);
+
+	/* Not counted under Needs attention, nor among the dashboard's failures. */
+	g_assert_cmpint(failed_counted(fx), ==, 0);
+	page = get_as(fx, fx->viewer, "/");
+	g_assert_cmpuint(page.status, ==, 200);
+	assert_lacks(page.body, "Recently failed jobs");
+	axis_test_reply_clear(&page);
+
+	/* Its page says who and when; who, to an administrator only. */
+	page = get_as(fx, fx->admin, page_path);
+	assert_contains(page.body, "<dt>Dismissed</dt><dd>By root on 20");
+	assert_contains(page.body, ">Dismissed</span>");
+	assert_contains(page.body, "/retry\"");
+	assert_lacks(page.body, button);
+	axis_test_reply_clear(&page);
+	page = get_as(fx, fx->viewer, page_path);
+	assert_contains(page.body, "<dt>Dismissed</dt><dd>On 20");
+	assert_lacks(page.body, "By root");
+	axis_test_reply_clear(&page);
+
+	/* From a cancelled job's page: the section is replaced. */
+	reply = post_as(fx, fx->admin, cancelled_path, token, TRUE, "job-detail");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<section id=\"job-detail\"");
+	assert_contains(reply.body, "badge-cancelled");
+	assert_contains(reply.body, "<dt>Dismissed</dt><dd>By root on 20");
+	assert_lacks(reply.body, "/dismiss\"");
+	axis_test_reply_clear(&reply);
+	g_assert_true(state_is(fx, cancelled, "cancelled"));
+	page = get_as(fx, fx->viewer, "/jobs?state=cancelled");
+	g_assert_false(has_row(page.body, cancelled));
+	axis_test_reply_clear(&page);
+	page = get_as(fx, fx->viewer, "/jobs?state=dismissed");
+	g_assert_true(has_row(page.body, failed));
+	g_assert_true(has_row(page.body, cancelled));
+	axis_test_reply_clear(&page);
+
+	/* Once more: the row as it is, still the first dismissal's. */
+	reply = post_as(fx, fx->admin, path, token, TRUE, target);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, ">Dismissed</span>");
+	axis_test_reply_clear(&reply);
+	assert_query(fx, sql, "failed|3|the share was away|root|true|0");
+
+	/* Without htmx the browser is sent to the job; no such job is 404. */
+	reply = post_as(fx, fx->admin, path, token, FALSE, NULL);
+	g_assert_cmpuint(reply.status, ==, 303);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, page_path);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/jobs/987654/dismiss", token, TRUE, "job-987654");
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+}
+
+/* Spec (job-ui): Dismiss is for failed or cancelled jobs. */
+static void
+test_dismiss_is_for_failed_or_cancelled_jobs(Fixture *fx, gconstpointer data)
+{
+	gint64 ids[3];
+	g_autofree gchar *token = NULL;
+	AxisTestReply reply;
+	guint i;
+
+	SKIP_WITHOUT_DB(fx);
+	ids[0] = insert(fx, "INSERT INTO job (kind, queue, max_attempts, run_at) "
+		"VALUES ('test.probe', 'test', 1, now() + interval '1 hour') RETURNING id");
+	ids[1] = insert_running(fx, "media.transcode", "convert", 0.4, "working");
+	ids[2] = insert_finished(fx, "test.probe", "test", "succeeded", NULL);
+	token = csrf_for(fx, fx->admin);
+
+	/* Not offered. */
+	reply = get_as(fx, fx->admin, "/jobs");
+	assert_lacks(reply.body, "/dismiss\"");
+	axis_test_reply_clear(&reply);
+
+	/* Refused, and nothing changes. */
+	for (i = 0; i < G_N_ELEMENTS(ids); i++) {
+		g_autofree gchar *path = g_strdup_printf("/jobs/%" G_GINT64_FORMAT "/dismiss", ids[i]);
+		g_autofree gchar *target = g_strdup_printf("job-%" G_GINT64_FORMAT, ids[i]);
+
+		reply = post_as(fx, fx->admin, path, token, TRUE, target);
+		g_assert_cmpuint(reply.status, ==, 409);
+		assert_contains(reply.body, "Only a failed or cancelled job can be dismissed.");
+		axis_test_reply_clear(&reply);
+	}
+	assert_query(fx, "SELECT string_agg(state::text, ' ' ORDER BY id) FROM job", "queued running succeeded");
+	assert_query(fx, "SELECT count(*) FROM job WHERE dismissed_at IS NOT NULL OR dismissed_by IS NOT NULL", "0");
+}
+
+/* Spec (job-ui): A dismissed job retried.  It runs again as itself, and is
+ * no longer dismissed. */
+static void
+test_retry_clears_the_dismissal(Fixture *fx, gconstpointer data)
+{
+	gint64 id;
+	g_autofree gchar *dismiss = NULL;
+	g_autofree gchar *retry = NULL;
+	g_autofree gchar *target = NULL;
+	g_autofree gchar *token = NULL;
+	g_autofree gchar *sql = NULL;
+	g_autofree gchar *page_path = NULL;
+	AxisTestReply reply;
+
+	SKIP_WITHOUT_DB(fx);
+	id = insert(fx, "INSERT INTO job (kind, queue, max_attempts, state, attempts, started_at, finished_at, "
+		"last_error, payload) VALUES ('test.probe', 'test', 1, 'failed', 1, now(), now(), 'boom', "
+		"'{\"mode\": \"gate\"}') RETURNING id");
+	dismiss = g_strdup_printf("/jobs/%" G_GINT64_FORMAT "/dismiss", id);
+	retry = g_strdup_printf("/jobs/%" G_GINT64_FORMAT "/retry", id);
+	target = g_strdup_printf("job-%" G_GINT64_FORMAT, id);
+	page_path = g_strdup_printf("/jobs/%" G_GINT64_FORMAT, id);
+	token = csrf_for(fx, fx->admin);
+
+	reply = post_as(fx, fx->admin, dismiss, token, TRUE, target);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	sql = g_strdup_printf("SELECT state || '|' || (dismissed_at IS NULL) || '|' || coalesce(dismissed_by, '-') "
+		"FROM job WHERE id = %" G_GINT64_FORMAT, id);
+	assert_query(fx, sql, "failed|false|root");
+
+	reply = post_as(fx, fx->admin, retry, token, TRUE, "job-detail");
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "HX-Redirect"), ==, page_path);
+	axis_test_reply_clear(&reply);
+	wait_for_state(fx, id, "running");
+	g_free(sql);
+	sql = g_strdup_printf("SELECT (dismissed_at IS NULL) || '|' || coalesce(dismissed_by, '-') || '|' || "
+		"jsonb_array_length(earlier_runs) FROM job WHERE id = %" G_GINT64_FORMAT, id);
+	assert_query(fx, sql, "true|-|1");
+
+	reply = get_as(fx, fx->admin, page_path);
+	assert_lacks(reply.body, "<dt>Dismissed</dt>");
+	assert_lacks(reply.body, ">Dismissed</span>");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/jobs?state=dismissed");
+	g_assert_false(has_row(reply.body, id));
+	axis_test_reply_clear(&reply);
+	open_gate(fx);
+	wait_for_state(fx, id, "succeeded");
+}
+
 static void
 test_non_admin_cannot_act(Fixture *fx, gconstpointer data)
 {
@@ -1840,6 +2085,7 @@ test_non_admin_cannot_act(Fixture *fx, gconstpointer data)
 	g_autofree gchar *token = NULL;
 	g_autofree gchar *cancel = NULL;
 	g_autofree gchar *retry = NULL;
+	g_autofree gchar *dismiss = NULL;
 	AxisTestReply reply;
 
 	SKIP_WITHOUT_DB(fx);
@@ -1848,6 +2094,7 @@ test_non_admin_cannot_act(Fixture *fx, gconstpointer data)
 	failed = insert_finished(fx, "test.probe", "test", "failed", "boom");
 	cancel = g_strdup_printf("/jobs/%" G_GINT64_FORMAT "/cancel", queued);
 	retry = g_strdup_printf("/jobs/%" G_GINT64_FORMAT "/retry", failed);
+	dismiss = g_strdup_printf("/jobs/%" G_GINT64_FORMAT "/dismiss", failed);
 	token = csrf_for(fx, fx->viewer);
 
 	/* With a valid token, by htmx or not: 403, and nothing changes. */
@@ -1857,19 +2104,29 @@ test_non_admin_cannot_act(Fixture *fx, gconstpointer data)
 	reply = post_as(fx, fx->viewer, retry, token, TRUE, NULL);
 	g_assert_cmpuint(reply.status, ==, 403);
 	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->viewer, dismiss, token, TRUE, NULL);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
 	reply = post_as(fx, fx->viewer, cancel, token, FALSE, NULL);
 	g_assert_cmpuint(reply.status, ==, 403);
 	axis_test_reply_clear(&reply);
 	reply = post_as(fx, fx->viewer, retry, token, FALSE, NULL);
 	g_assert_cmpuint(reply.status, ==, 403);
 	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->viewer, dismiss, token, FALSE, NULL);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
 
 	g_assert_true(state_is(fx, queued, "queued"));
 	g_assert_true(state_is(fx, failed, "failed"));
 	assert_query(fx, "SELECT count(*) FROM job", "2");
+	assert_query(fx, "SELECT count(*) FROM job WHERE dismissed_at IS NOT NULL", "0");
 
 	/* Nor without being logged in at all. */
 	reply = post_as(fx, NULL, cancel, NULL, TRUE, NULL);
+	g_assert_cmpuint(reply.status, ==, 401);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, NULL, dismiss, NULL, TRUE, NULL);
 	g_assert_cmpuint(reply.status, ==, 401);
 	axis_test_reply_clear(&reply);
 }
@@ -1910,6 +2167,26 @@ test_actions_are_csrf_protected(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 405);
 	axis_test_reply_clear(&reply);
 	g_assert_true(state_is(fx, queued, "queued"));
+
+	/* A dismissal is protected the same way. */
+	{
+		gint64 failed = insert_finished(fx, "test.probe", "test", "failed", "boom");
+		g_autofree gchar *dismiss = g_strdup_printf("/jobs/%" G_GINT64_FORMAT "/dismiss", failed);
+
+		reply = post_as(fx, fx->admin, dismiss, NULL, TRUE, NULL);
+		g_assert_cmpuint(reply.status, ==, 403);
+		axis_test_reply_clear(&reply);
+		reply = post_as(fx, fx->admin, dismiss, "not-the-token", TRUE, NULL);
+		g_assert_cmpuint(reply.status, ==, 403);
+		axis_test_reply_clear(&reply);
+		reply = axis_test_web_request(fx->session, fx->port, "POST", dismiss, fx->admin, foreign, NULL);
+		g_assert_cmpuint(reply.status, ==, 403);
+		axis_test_reply_clear(&reply);
+		reply = get_as(fx, fx->admin, dismiss);
+		g_assert_cmpuint(reply.status, ==, 405);
+		axis_test_reply_clear(&reply);
+		assert_query(fx, "SELECT count(*) FROM job WHERE dismissed_at IS NOT NULL", "0");
+	}
 }
 
 static void
@@ -1931,6 +2208,16 @@ test_actions_need_the_queue(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 503);
 	axis_test_reply_clear(&reply);
 	g_assert_true(state_is(fx, queued, "queued"));
+
+	{
+		gint64 failed = insert_finished(fx, "media.scan", "media", "failed", "boom");
+		g_autofree gchar *dismiss = g_strdup_printf("/jobs/%" G_GINT64_FORMAT "/dismiss", failed);
+
+		reply = post_as(fx, fx->admin, dismiss, token, TRUE, NULL);
+		g_assert_cmpuint(reply.status, ==, 503);
+		axis_test_reply_clear(&reply);
+		assert_query(fx, "SELECT count(*) FROM job WHERE dismissed_at IS NOT NULL", "0");
+	}
 }
 
 #define ADD(name, flags, func) \
@@ -1970,6 +2257,10 @@ main(int argc, char **argv)
 	ADD("actions/retry-refused-while-the-work-runs", WITH_QUEUE, test_retry_refused_while_the_work_runs);
 	ADD("actions/retry-elsewhere", WITH_QUEUE, test_retry_elsewhere);
 	ADD("actions/retry-is-for-failed-or-cancelled-jobs", WITH_QUEUE, test_retry_is_for_failed_or_cancelled_jobs);
+	ADD("actions/dismiss-failed-job", WITH_QUEUE, test_dismiss_failed_job);
+	ADD("actions/dismiss-is-for-failed-or-cancelled-jobs", WITH_QUEUE,
+		test_dismiss_is_for_failed_or_cancelled_jobs);
+	ADD("actions/retry-clears-the-dismissal", WITH_QUEUE, test_retry_clears_the_dismissal);
 	ADD("actions/non-admin-cannot-act", WITH_QUEUE, test_non_admin_cannot_act);
 	ADD("actions/csrf-protected", WITH_QUEUE, test_actions_are_csrf_protected);
 	ADD("actions/need-the-queue", 0, test_actions_need_the_queue);

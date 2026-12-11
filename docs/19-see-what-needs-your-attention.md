@@ -101,7 +101,7 @@ table gives the words of that link.
 | A conversion run paused itself | Waiting for you | At once | **Open the conversion run** |
 | A conversion run is paused by a person | Worth a look | At once | **Open the conversion run** |
 | A conversion run is ready and was not started | Worth a look | 10 minutes after Axis finished the run's list | **Open the conversion run** |
-| Jobs failed for good | Worth a look | At once, for every failed job that the **Jobs** page still lists. Background upkeep jobs are not counted. | **Open Jobs** |
+| Jobs failed for good | Worth a look | At once, for every failed job that the **Jobs** page still lists under **Failed**. Background upkeep jobs and jobs that you dismissed are not counted. See [Jobs that failed for good](#jobs-that-failed-for-good). | **Open Jobs** |
 | Downloads of YouTube videos failed | Worth a look | At once | **Open YouTube** |
 | Movies or episodes have more than one file | Worth a look | After the hourly count finds them | **Open Duplicates** |
 | Series have episodes that only a person can take | Waiting for you | When the series are counted | **Open TV, Wanted** |
@@ -147,6 +147,44 @@ the notice goes away the next time Axis counts the series.
 Axis counts a release here only when taking it would fill the episode that
 Axis searched for. A release that holds a different episode is not counted,
 even when it is also numbered differently from the series' data.
+
+### Jobs that failed for good
+
+A job that used up its attempts stays on the **Jobs** page as **Failed**
+until Axis removes it after the keeping time for failed jobs. The notice
+"3 jobs failed for good and were not retried" counts them. Background
+upkeep jobs are not counted, because Axis runs them again by itself.
+
+To deal with a failed job:
+
+1. Select **Open Jobs** on the notice. The **Jobs** page opens with
+   **State** set to **Failed**.
+2. Read the job's error. To see all of it, open the job.
+3. Select one of these:
+
+   - **Retry job**: Axis runs the same job again, with its attempts counted
+     from the start.
+   - **Dismiss**: you have seen the failure and do not want the job to run
+     again.
+
+When you dismiss a job:
+
+- The job stays on the **Jobs** page, with its state and its error as they
+  were. Its page says who dismissed it and when. Only administrators see
+  who dismissed it.
+- **State** set to **Failed** or **Cancelled** no longer lists it, and the
+  notice and the dashboard no longer count it. Set **State** to
+  **Dismissed** to list the jobs that you dismissed. With **State** set to
+  **All**, the job is listed with the mark **Dismissed**.
+- Nothing else changes. The job does not run, and what it was working on
+  is as it was.
+- You can still retry it. **Retry job** runs it again and ends the
+  dismissal.
+- Axis removes it after the keeping time for failed jobs, as any other.
+
+You can dismiss a cancelled job the same way. Only administrators see
+**Retry job** and **Dismiss**. You dismiss one job at a time: there is no
+button that dismisses every failed job at once.
 
 ### Choose when a disk counts as almost full
 
@@ -274,7 +312,7 @@ Only administrators see this card.
 | The notice about duplicates, or about leftovers, is still there after you removed them | Axis counts these once an hour. The notice follows at the next count. |
 | There is no notice about duplicates just after an update | The first hourly count after the update writes the number. |
 | A worker that you switch off every night has a notice every evening | A worker that is not heard from for about 10 minutes has a notice. The notice goes away after a day of silence. Dismiss it, or revoke the worker while it is not in use. |
-| The notice about failed jobs counts jobs that failed weeks ago | The notice counts every failed job that the **Jobs** page lists. Retry the jobs, or dismiss the notice. Axis removes a failed job after the keeping time for failed jobs. |
+| The notice about failed jobs counts jobs that failed weeks ago | The notice counts every failed job that the **Jobs** page lists under **Failed**. Retry the jobs or dismiss them on the **Jobs** page, or dismiss the notice. Axis removes a failed job after the keeping time for failed jobs. |
 | The notice that yt-dlp is not installed stays after you installed it | Axis looks for yt-dlp when a YouTube page opens, when it looks a video up or downloads one, and when it starts. It does not look for the notice itself. Open the **YouTube** page, and the notice goes at the next look. |
 | An indexer that refuses Axis has the notice "has no API key" instead of "refused its API key" | The indexer has no key, so its refusal is expected. Add the key in the indexer's settings. |
 | There is no notice about a reverse proxy just after a restart | Axis counts the forwarded requests again after each start. The notice appears after 10 of them. A notice that you dismissed before the restart stays dismissed. |
@@ -304,6 +342,10 @@ Only administrators see this card.
   `tests/test-web-browser.c`).
 - A dismissal that is kept across a restart, during the first count of the
   series, and while a disk is offline is covered by the test suite.
+- **Dismiss** on the **Jobs** page, the **Dismissed** filter, and a retry
+  of a dismissed job are covered by the test suite with test jobs
+  (`tests/test-web-jobs.c`, `tests/test-job-lifecycle.c`). They have not
+  been tried in a browser or on a real server.
 - An indexer that Axis asks again by itself, and its notice, which needs a
   failed contact at least 30 minutes after the first one, are covered by the
   test suite against a stand-in Prowlarr and an address that does not

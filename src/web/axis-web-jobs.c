@@ -511,7 +511,8 @@ typedef enum
 	WORK_VIEW,
 	WORK_VIEW_FRAGMENT,	/* only the detail, for an htmx refresh */
 	WORK_CANCEL,
-	WORK_RETRY
+	WORK_RETRY,
+	WORK_DISMISS
 } WorkKind;
 
 typedef struct
@@ -519,7 +520,7 @@ typedef struct
 	WorkKind    kind;
 	gint64      id;
 	gboolean    admin;
-	gchar      *by;		/* who asked, for a retry */
+	gchar      *by;		/* who asked, for a retry or a dismissal */
 	AxisJobRow *row;
 	guint       status;		/* nonzero: answer with this instead */
 	const gchar *status_text;
@@ -637,6 +638,39 @@ do_retry(
 	}
 }
 
+/*
+ * A dismissal marks a failed or cancelled job as seen and left: it leaves
+ * the lists of failed and cancelled jobs and the notice's count, and
+ * nothing else of it changes (axis_job_queue_dismiss()).  One that someone
+ * dismissed just before is shown as it is; one that is no longer failed or
+ * cancelled (retried meanwhile) is refused.
+ */
+static void
+do_dismiss(
+	AxisWebJobs *jobs,
+	JobWork     *work
+){
+	AxisJobDismissOutcome outcome = AXIS_JOB_DISMISS_NOT_ENDED;
+
+	if (jobs->queue == NULL) {
+		work->status = 503;
+		work->status_text = "Jobs cannot be dismissed while the job queue is starting or stopping. Try again in a moment.";
+		return;
+	}
+
+	if (!axis_job_queue_dismiss(jobs->queue, work->id, work->by, &outcome, &work->error)) {
+		if (g_error_matches(work->error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_NOT_FOUND)) {
+			g_clear_error(&work->error);
+			work->status = 404;
+		}
+		return;
+	}
+	if (outcome == AXIS_JOB_DISMISS_NOT_ENDED) {
+		work->status = 409;
+		work->status_text = "Only a failed or cancelled job can be dismissed.";
+	}
+}
+
 static void
 job_work_run(
 	AxisWebJobs *jobs,
@@ -648,6 +682,8 @@ job_work_run(
 		do_cancel(jobs, work);
 	else if (work->kind == WORK_RETRY)
 		do_retry(jobs, work);
+	else if (work->kind == WORK_DISMISS)
+		do_dismiss(jobs, work);
 	if (work->error != NULL || work->status != 0 || work->kind == WORK_RETRY)
 		return;
 
@@ -707,7 +743,7 @@ job_build(
 		return fragment_response(node);
 	}
 
-	if (work->kind == WORK_CANCEL) {
+	if (work->kind == WORK_CANCEL || work->kind == WORK_DISMISS) {
 		if (!htmx_request_is_htmx(request)) {
 			location = g_strdup_printf("/jobs/%" G_GINT64_FORMAT, work->id);
 			return axis_web_auth_redirect(request, location);
@@ -807,6 +843,15 @@ handle_retry(
 	gpointer     user_data
 ){
 	return handle_job_common(request, params, user_data, WORK_RETRY);
+}
+
+static HtmxResponse *
+handle_dismiss(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	return handle_job_common(request, params, user_data, WORK_DISMISS);
 }
 
 /* ── The dashboard: what is running ─────────────────────────────── */
@@ -1018,11 +1063,12 @@ header_widget(
  * upkeep (an upkeep job that fails is simply run again at its next turn),
  * that used up its attempts and is still kept as failed.  The number is the
  * number of jobs its link lists (the Jobs page, failed, work): a notice that
- * said 2 over a list of 9 would be doubted.  A person retries a job there, or
- * leaves it and dismisses the notice; a failed job is removed after its
- * keeping time (jobs.keep_failed), and the notice ends with the last of
- * them.  The rest still works, so it is "Worth a look".  "newest" is the
- * highest id among them: a job that fails later is a new occurrence.
+ * said 2 over a list of 9 would be doubted.  A person retries a job there,
+ * or dismisses it (it leaves the list, and is not counted), or leaves it and
+ * dismisses the notice; a failed job is removed after its keeping time
+ * (jobs.keep_failed), and the notice ends with the last of them.  The rest
+ * still works, so it is "Worth a look".  "newest" is the highest id among
+ * them: a job that fails later is a new occurrence.
  */
 static gboolean
 attention_source(
@@ -1041,9 +1087,9 @@ attention_source(
 		return FALSE;
 	if (n <= 0)
 		return TRUE;
-	text = n == 1 ? g_strdup("1 job failed for good and was not retried. Retry it, or leave it.") :
-		g_strdup_printf("%" G_GINT64_FORMAT " jobs failed for good and were not retried. Retry them, or leave them.",
-			n);
+	text = n == 1 ? g_strdup("1 job failed for good and was not retried. Retry it, or dismiss it.") :
+		g_strdup_printf("%" G_GINT64_FORMAT " jobs failed for good and were not retried. Retry them, or dismiss "
+			"them.", n);
 	item = axis_attention_item_new("job.failed", "", AXIS_ATTENTION_LOOK, (guint64)n, newest);
 	axis_attention_item_say(item, text, NULL, NULL);
 	axis_attention_item_link(item, "/jobs?state=failed&class=work", "Open Jobs");
@@ -1074,6 +1120,8 @@ register_routes(
 		handle_cancel, user_data);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/jobs/:id/retry", AXIS_WEB_ROUTE_ADMIN,
 		handle_retry, user_data);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/jobs/:id/dismiss", AXIS_WEB_ROUTE_ADMIN,
+		handle_dismiss, user_data);
 }
 
 static const AxisNavEntry nav_entries[] = {

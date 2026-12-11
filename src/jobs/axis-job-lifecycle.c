@@ -352,11 +352,13 @@ static const gchar expire_remote_sql[] =
  * key, priority and attempt limit), its attempts counted from none, on the
  * queue its kind is claimed from now ($2, $3: the known kinds and their
  * queues); how its last run ended goes to earlier_runs, the oldest dropped
- * beyond AXIS_JOB_EARLIER_RUNS_KEPT.  Not while another job of its key is
- * queued or running (one that commits after this statement's snapshot makes
- * the update break job_dedupe_key_idx instead).  Always one row: the job as
- * it was (NULL state: no such job), whether its kind is known, the live job
- * of its key, then the retried job's id if it was retried.
+ * beyond AXIS_JOB_EARLIER_RUNS_KEPT.  A dismissal is cleared in the same
+ * update (job_dismissed_if_ended: only a failed or cancelled job is
+ * dismissed).  Not while another job of its key is queued or running (one
+ * that commits after this statement's snapshot makes the update break
+ * job_dedupe_key_idx instead).  Always one row: the job as it was (NULL
+ * state: no such job), whether its kind is known, the live job of its key,
+ * then the retried job's id if it was retried.
  */
 static const gchar retry_sql[] =
 	"WITH known AS ("
@@ -370,7 +372,7 @@ static const gchar retry_sql[] =
 	"), r AS ("
 	" UPDATE job SET state = 'queued', queue = j.queue, attempts = 0, run_at = now(), finished_at = NULL,"
 	"  cancel_requested = false, progress = NULL, progress_message = NULL, last_error = NULL,"
-	"  started_at = NULL, heartbeat_at = NULL, worker_id = NULL,"
+	"  started_at = NULL, heartbeat_at = NULL, worker_id = NULL, dismissed_at = NULL, dismissed_by = NULL,"
 	"  earlier_runs = (CASE WHEN jsonb_array_length(job.earlier_runs) >= " G_STRINGIFY(AXIS_JOB_EARLIER_RUNS_KEPT)
 	"   THEN job.earlier_runs - 0 ELSE job.earlier_runs END)"
 	"   || jsonb_build_array(jsonb_build_object('state', job.state, 'attempts', job.attempts,"
@@ -384,6 +386,24 @@ static const gchar retry_sql[] =
 	" SELECT (SELECT state::text FROM j), (SELECT queue IS NOT NULL FROM j), (SELECT id FROM live), r.id,"
 	"  CASE WHEN r.id IS NOT NULL THEN " NOTIFY("state", "r", "NULL::text") " END"
 	" FROM (SELECT 1) AS one LEFT JOIN r ON true";
+
+/*
+ * Dismiss: a failed or cancelled job that nobody dismissed yet marked as
+ * dismissed by a person ($2), and nothing else of it changed (its state,
+ * its key, its earlier runs).  A row when it was dismissed, none when
+ * nothing changed (dismissed_of_sql says why).
+ */
+static const gchar dismiss_sql[] =
+	"WITH d AS ("
+	" UPDATE job SET dismissed_at = now(), dismissed_by = $2::text"
+	" WHERE id = $1::bigint AND state IN ('failed', 'cancelled') AND dismissed_at IS NULL"
+	" RETURNING " EVENT_COLUMNS
+	")"
+	" SELECT id, " NOTIFY("dismissed", "d", "NULL::text") " FROM d";
+
+/* A job's state and whether it is dismissed, now: no row for no job. */
+static const gchar dismissed_of_sql[] =
+	"SELECT state::text, dismissed_at IS NOT NULL FROM job WHERE id = $1::bigint";
 
 /* The queued or running job of a key, after a retry broke its index. */
 static const gchar live_of_sql[] =
@@ -1299,6 +1319,70 @@ axis_job_retry(
 		*outcome = out;
 	if (live_id != NULL)
 		*live_id = live;
+	return TRUE;
+}
+
+gboolean
+axis_job_dismiss(
+	AxisDbConn             *conn,
+	gint64                  id,
+	const gchar            *by,
+	AxisJobDismissOutcome  *outcome,
+	GError                **error
+){
+	g_autofree gchar *id_text = g_strdup_printf("%" G_GINT64_FORMAT, id);
+	g_autofree gchar *who = NULL;
+	const gchar *params[2];
+	AxisJobDismissOutcome out = AXIS_JOB_DISMISS_NOT_ENDED;
+	guint attempt;
+
+	g_return_val_if_fail(conn != NULL, FALSE);
+
+	if (by == NULL || by[0] == '\0') {
+		g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_INVALID,
+			"a dismissal needs the name of who dismissed the job");
+		return FALSE;
+	}
+	who = axis_job_clean_text(by, AXIS_JOB_MAX_PROGRESS_CHARS);
+	params[0] = id_text;
+	params[1] = who;
+	/* Nothing changed: what the job is now says why.  Failed or cancelled
+	 * and not dismissed, it changed under the statement and back (retried
+	 * and ended again): tried once more. */
+	for (attempt = 0; attempt < 2; attempt++) {
+		g_autoptr(AxisDbResult) result = NULL;
+		g_autoptr(AxisDbResult) now = NULL;
+		const gchar *state;
+		gboolean dismissed = FALSE;
+
+		if (!axis_db_conn_exec(conn, dismiss_sql, G_N_ELEMENTS(params), params, &result, error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(result) == 1) {
+			out = AXIS_JOB_DISMISS_DONE;
+			break;
+		}
+		if (!axis_db_conn_exec(conn, dismissed_of_sql, 1, params, &now, error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(now) != 1) {
+			g_set_error(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_NOT_FOUND,
+				"there is no job %" G_GINT64_FORMAT, id);
+			return FALSE;
+		}
+		state = axis_db_result_get_text(now, 0, 0);
+		axis_db_result_get_boolean(now, 0, 1, &dismissed);
+		if (g_strcmp0(state, "failed") != 0 && g_strcmp0(state, "cancelled") != 0) {
+			out = AXIS_JOB_DISMISS_NOT_ENDED;
+			break;
+		}
+		if (dismissed) {
+			out = AXIS_JOB_DISMISS_ALREADY;
+			break;
+		}
+		out = AXIS_JOB_DISMISS_NOT_ENDED;
+	}
+
+	if (outcome != NULL)
+		*outcome = out;
 	return TRUE;
 }
 

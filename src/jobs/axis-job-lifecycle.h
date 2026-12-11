@@ -25,6 +25,10 @@
  *                         been requested (axis_job_cancel() on a running
  *                         job); axis_job_succeed() still succeeds
  *
+ * A failed or cancelled job may be dismissed by a person
+ * (axis_job_dismiss()): marked, its state unchanged.  axis_job_retry()
+ * clears the mark as it queues the job again.
+ *
  * A running job belongs to whoever holds its lease token.  Every call that
  * takes a token changes the job only if the job is running under exactly
  * that token; otherwise it fails with %AXIS_JOB_ERROR_LEASE_LOST and
@@ -37,14 +41,15 @@
  * the same statement, so it is delivered only when (and if) the change
  * commits, and in commit order.  The payload is a JSON object:
  *
- *   {"type": "state" | "progress" | "cancel-requested", "id": 42,
+ *   {"type": "state" | "progress" | "cancel-requested" | "dismissed", "id": 42,
  *    "kind": "...", "queue": "...", "state": "queued", "attempts": 1,
  *    "max_attempts": 5, "runnable": true, "progress": 0.5,
  *    "message": "..."}
  *
  * where "runnable" says a queued job may be claimed now, and "message" is
  * the progress message for "progress" and the error text for a job that
- * failed or is queued again after a failure.
+ * failed or is queued again after a failure.  "dismissed" says that a
+ * person dismissed a failed or cancelled job; its state is as it was.
  *
  * The lock order.  A transaction that changes a job and a row of a module's
  * own (a conversion, a conversion run, an estimate's samples) locks the
@@ -558,8 +563,8 @@ typedef enum
  * Retries a failed or cancelled job as the same piece of work: the same
  * job (its identifier, payload, de-duplication key, priority and attempt
  * limit) is queued again, claimable now, on the queue its kind is claimed
- * from, with its attempt count from none and no cancel request, progress
- * or error.  How its last run ended (state, attempts, error, worker and
+ * from, with its attempt count from none and no cancel request, progress,
+ * error or dismissal.  How its last run ended (state, attempts, error, worker and
  * times, and @by) is added to its earlier runs, the latest
  * %AXIS_JOB_EARLIER_RUNS_KEPT kept.  Nothing changes while another job of
  * its key is queued or running.  Fails with %AXIS_JOB_ERROR_NOT_FOUND when
@@ -578,6 +583,48 @@ axis_job_retry(
 	AxisJobRetryOutcome  *outcome,
 	gint64               *live_id,
 	GError              **error
+);
+
+/**
+ * AxisJobDismissOutcome:
+ * @AXIS_JOB_DISMISS_DONE: the job is dismissed now
+ * @AXIS_JOB_DISMISS_ALREADY: someone dismissed it before; nothing changed
+ * @AXIS_JOB_DISMISS_NOT_ENDED: the job is not failed or cancelled (it is
+ *   queued, running or succeeded); nothing changed
+ */
+typedef enum
+{
+	AXIS_JOB_DISMISS_DONE,
+	AXIS_JOB_DISMISS_ALREADY,
+	AXIS_JOB_DISMISS_NOT_ENDED
+} AxisJobDismissOutcome;
+
+/**
+ * axis_job_dismiss:
+ * @conn: a connection held by the calling thread
+ * @id: the job
+ * @by: who dismissed it: an account's name, not empty
+ * @outcome: (out) (optional): what happened
+ * @error: (nullable): return location for an error
+ *
+ * Marks a failed or cancelled job as dismissed by @by, now
+ * (job.dismissed_at, job.dismissed_by), and announces it ("dismissed").
+ * Nothing else of the job changes: its state, its key, its earlier runs,
+ * and when it is removed.  The Jobs page lists it under the filter
+ * Dismissed and no longer under Failed or Cancelled.  A retry
+ * (axis_job_retry()) clears the mark.  Fails with %AXIS_JOB_ERROR_NOT_FOUND
+ * when there is no job @id, with %AXIS_JOB_ERROR_INVALID when @by is empty,
+ * and as axis_db_conn_exec().
+ *
+ * Returns: %TRUE on success, whatever the outcome
+ */
+gboolean
+axis_job_dismiss(
+	AxisDbConn             *conn,
+	gint64                  id,
+	const gchar            *by,
+	AxisJobDismissOutcome  *outcome,
+	GError                **error
 );
 
 /**
