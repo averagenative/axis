@@ -308,6 +308,11 @@ axis_web_jobs_bridge_event(
 		 * (an import, a search, a check of the disks or the clients). */
 		if (event->state != AXIS_JOB_STATE_QUEUED && event->state != AXIS_JOB_STATE_RUNNING)
 			axis_attention_ping_job_ended(jobs->attention, event->kind);
+	} else if (event->type == AXIS_JOB_EVENT_DISMISSED) {
+		/* It leaves the lists of failed or cancelled jobs, and the count of
+		 * failed ones under Needs attention. */
+		jobs->changed = TRUE;
+		axis_attention_ping_job_ended(jobs->attention, event->kind);
 	}
 
 	if (g_hash_table_size(jobs->dirty) >= AXIS_JOBS_MAX_DIRTY) {

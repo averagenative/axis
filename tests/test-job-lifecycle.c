@@ -2087,6 +2087,155 @@ test_person_retry_pruned_meanwhile(Fixture *fx, gconstpointer data)
 	g_clear_error(&r.error);
 }
 
+/* Runs @sql on the fixture's connection and expects the check constraint
+ * @constraint to refuse it. */
+static void
+assert_refused_by(
+	Fixture     *fx,
+	const gchar *sql,
+	const gchar *constraint
+){
+	g_autoptr(GError) error = NULL;
+
+	g_assert_false(axis_db_conn_exec(fx->conn, sql, 0, NULL, NULL, &error));
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_QUERY);
+	if (strstr(error->message, constraint) == NULL)
+		g_error("expected %s to refuse it: %s", constraint, error->message);
+}
+
+/* The job as JSON without its dismissal: what a dismissal must not change. */
+static gchar *
+row_but_dismissal(
+	Fixture *fx,
+	gint64   id
+){
+	return axis_test_db_queryf(fx->db, "SELECT (to_jsonb(job) - 'dismissed_at' - 'dismissed_by')::text FROM job "
+		"WHERE id = %" G_GINT64_FORMAT, id);
+}
+
+/*
+ * Spec (job-queue): A person's dismissal.  A failed or cancelled job is
+ * marked, once, with who and when, and nothing else of it changes; a job
+ * that is queued, running or succeeded is not; a retry clears the mark in
+ * the statement that queues the job again; the table refuses a mark on any
+ * other job, and half a mark.
+ */
+static void
+test_person_dismiss(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const known[] = { "test.a", NULL };
+	static const gchar *const queues[] = { "q", NULL };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *failed_text = NULL;
+	g_autofree gchar *cancelled_text = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	g_autofree gchar *stored = NULL;
+	g_autofree gchar *sql = NULL;
+	AxisJobDismissOutcome outcome = AXIS_JOB_DISMISS_NOT_ENDED;
+	AxisJobRetryOutcome retried = AXIS_JOB_RETRY_NOT_ENDED;
+	g_autoptr(AxisJobClaim) c = NULL;
+	gint64 failed;
+	gint64 cancelled;
+	gint64 queued;
+	gint64 running;
+	gint64 done;
+	gint64 not_ended[3];
+	guint i;
+
+	if (fx->db == NULL)
+		return;
+
+	failed_text = axis_test_db_query(fx->db, "INSERT INTO job (kind, queue, max_attempts, state, attempts, "
+		"started_at, finished_at, last_error, worker_id, dedupe_key, priority, payload) VALUES ('test.a', 'q', 3, "
+		"'failed', 3, now(), now(), 'the share was away', 'w1', 'test.a:9', 7, '{\"n\": 9}') RETURNING id");
+	failed = g_ascii_strtoll(failed_text, NULL, 10);
+	before = row_but_dismissal(fx, failed);
+	g_assert_true(axis_job_dismiss(fx->conn, failed, "root", &outcome, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(outcome, ==, AXIS_JOB_DISMISS_DONE);
+	assert_column(fx, failed, "dismissed_by", "root");
+	assert_column(fx, failed, "dismissed_at <= now() AND dismissed_at > now() - interval '1 minute'", "true");
+	after = row_but_dismissal(fx, failed);
+	g_assert_cmpstr(before, ==, after);
+
+	/* Once: a second dismissal, by anyone, changes nothing. */
+	g_assert_true(axis_job_dismiss(fx->conn, failed, "someone", &outcome, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(outcome, ==, AXIS_JOB_DISMISS_ALREADY);
+	assert_column(fx, failed, "dismissed_by", "root");
+
+	/* A cancelled job too. */
+	cancelled_text = axis_test_db_query(fx->db, "INSERT INTO job (kind, queue, max_attempts, state, finished_at, "
+		"cancel_requested) VALUES ('test.a', 'q', 3, 'cancelled', now(), true) RETURNING id");
+	cancelled = g_ascii_strtoll(cancelled_text, NULL, 10);
+	g_assert_true(axis_job_dismiss(fx->conn, cancelled, "root", &outcome, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(outcome, ==, AXIS_JOB_DISMISS_DONE);
+	assert_column(fx, cancelled, "state", "cancelled");
+
+	/* Not a job that is queued, running or succeeded. */
+	queued = enqueue(fx, "q-later", 3);
+	running = enqueue(fx, "q", 3);
+	c = claim(fx, "q");
+	g_assert_nonnull(c);
+	g_assert_cmpint(c->id, ==, running);
+	done = enqueue(fx, "q-done", 1);
+	axis_test_db_exec(fx->db, "UPDATE job SET state = 'succeeded', finished_at = now() WHERE queue = 'q-done'");
+	not_ended[0] = queued;
+	not_ended[1] = running;
+	not_ended[2] = done;
+	for (i = 0; i < G_N_ELEMENTS(not_ended); i++) {
+		g_autofree gchar *was = row(fx, not_ended[i]);
+		g_autofree gchar *is = NULL;
+
+		outcome = AXIS_JOB_DISMISS_DONE;
+		g_assert_true(axis_job_dismiss(fx->conn, not_ended[i], "root", &outcome, &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(outcome, ==, AXIS_JOB_DISMISS_NOT_ENDED);
+		is = row(fx, not_ended[i]);
+		g_assert_cmpstr(was, ==, is);
+	}
+
+	/* No such job; nobody named. */
+	g_assert_false(axis_job_dismiss(fx->conn, 987654, "root", &outcome, &error));
+	g_assert_error(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+	g_assert_false(axis_job_dismiss(fx->conn, cancelled, "", &outcome, &error));
+	g_assert_error(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(axis_job_dismiss(fx->conn, cancelled, NULL, &outcome, &error));
+	g_assert_error(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_INVALID);
+	g_clear_error(&error);
+
+	/* The table holds the rule whoever writes: a mark on a job that is not
+	 * failed or cancelled, a job moved out of those states with its mark,
+	 * half a mark. */
+	sql = g_strdup_printf("UPDATE job SET dismissed_at = now(), dismissed_by = 'root' WHERE id = %"
+		G_GINT64_FORMAT, done);
+	assert_refused_by(fx, sql, "job_dismissed_if_ended");
+	g_free(sql);
+	sql = g_strdup_printf("UPDATE job SET state = 'queued', finished_at = NULL WHERE id = %" G_GINT64_FORMAT,
+		cancelled);
+	assert_refused_by(fx, sql, "job_dismissed_if_ended");
+	g_free(sql);
+	sql = g_strdup_printf("UPDATE job SET dismissed_by = NULL WHERE id = %" G_GINT64_FORMAT, cancelled);
+	assert_refused_by(fx, sql, "job_dismissed_complete");
+
+	/* A retry clears the mark as it queues the job again, as itself. */
+	g_assert_true(axis_job_retry(fx->conn, failed, known, queues, "root", &retried, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(retried, ==, AXIS_JOB_RETRY_DONE);
+	stored = axis_test_db_queryf(fx->db, "SELECT state || ' ' || (dismissed_at IS NULL) || ' ' || "
+		"(dismissed_by IS NULL) || ' ' || jsonb_array_length(earlier_runs) FROM job WHERE id = %" G_GINT64_FORMAT,
+		failed);
+	g_assert_cmpstr(stored, ==, "queued true true 1");
+	g_assert_true(axis_job_retry(fx->conn, cancelled, known, queues, NULL, &retried, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(retried, ==, AXIS_JOB_RETRY_DONE);
+	assert_column(fx, cancelled, "dismissed_at IS NULL AND dismissed_by IS NULL", "true");
+}
+
 /* Spec: Jobs an earlier build queued on another queue (one statement). */
 static void
 test_move_to_kind_queues(Fixture *fx, gconstpointer data)
@@ -2208,6 +2357,21 @@ test_notifications(Fixture *fx, gconstpointer data)
 	assert_event(listener, "state", id, "succeeded");
 	g_assert_no_error(error);
 
+	/* A dismissal is announced as such, with the state it leaves as it
+	 * was; one that changes nothing says nothing. */
+	{
+		g_autofree gchar *sql = g_strdup_printf("UPDATE job SET state = 'failed' WHERE id = %" G_GINT64_FORMAT, id);
+		AxisJobDismissOutcome dismissed = AXIS_JOB_DISMISS_NOT_ENDED;
+
+		axis_test_db_exec(fx->db, sql);
+		g_assert_true(axis_job_dismiss(fx->conn, id, "root", &dismissed, &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(dismissed, ==, AXIS_JOB_DISMISS_DONE);
+		assert_event(listener, "dismissed", id, "failed");
+		g_assert_true(axis_job_dismiss(fx->conn, id, "root", &dismissed, &error));
+		g_assert_cmpint(dismissed, ==, AXIS_JOB_DISMISS_ALREADY);
+	}
+
 	/* A duplicate changes nothing and says nothing; a rolled-back enqueue
 	 * never happened. */
 	other = enqueue_full(fx->conn, "test.a", "q", 0, 0, "k", 1, NULL);
@@ -2272,6 +2436,7 @@ main(int argc, char **argv)
 	ADD("/job/lifecycle/person-retry/key-taken-meanwhile", test_person_retry_key_taken_meanwhile);
 	ADD("/job/lifecycle/person-retry/pruned-meanwhile", test_person_retry_pruned_meanwhile);
 	ADD("/job/lifecycle/person-retry/error-capped", test_person_retry_error_capped);
+	ADD("/job/lifecycle/person-dismiss", test_person_dismiss);
 	ADD("/job/lifecycle/move-to-kind-queues", test_move_to_kind_queues);
 	ADD("/job/lifecycle/notifications", test_notifications);
 

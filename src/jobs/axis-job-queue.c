@@ -300,6 +300,8 @@ parse_event(const gchar *payload)
 		event->type = AXIS_JOB_EVENT_PROGRESS;
 	else if (g_strcmp0(type, "cancel-requested") == 0)
 		event->type = AXIS_JOB_EVENT_CANCEL_REQUESTED;
+	else if (g_strcmp0(type, "dismissed") == 0)
+		event->type = AXIS_JOB_EVENT_DISMISSED;
 	else
 		return NULL;
 
@@ -2766,6 +2768,28 @@ axis_job_queue_retry(
 	if (conn == NULL)
 		return FALSE;
 	ok = axis_job_retry(conn, id, kind_names, queue_names, by, outcome, live_id, error);
+	axis_db_pool_release(self->core->pool, conn);
+
+	return ok;
+}
+
+gboolean
+axis_job_queue_dismiss(
+	AxisJobQueue           *self,
+	gint64                  id,
+	const gchar            *by,
+	AxisJobDismissOutcome  *outcome,
+	GError                **error
+){
+	AxisDbConn *conn;
+	gboolean ok;
+
+	g_return_val_if_fail(AXIS_IS_JOB_QUEUE(self), FALSE);
+
+	conn = axis_db_pool_acquire(self->core->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_job_dismiss(conn, id, by, outcome, error);
 	axis_db_pool_release(self->core->pool, conn);
 
 	return ok;

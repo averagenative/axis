@@ -5950,6 +5950,12 @@ a.folder-mark:hover {
 		justify-content: flex-start;
 	}
 
+	/* A job's buttons (Retry job and Dismiss) side by side under its
+	 * other cells, the second on a line of its own when both do not fit. */
+	.data-table td.job-actions .actions {
+		flex-wrap: wrap;
+	}
+
 	.data-table td.col-controls .inline-form select {
 		max-width: 100%;
 	}

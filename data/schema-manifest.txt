@@ -925,6 +925,8 @@ column	job.attempts	type=integer	null=no	default=0	identity=	generated=
 column	job.cancel_requested	type=boolean	null=no	default=false	identity=	generated=
 column	job.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	job.dedupe_key	type=text	null=yes	default=	identity=	generated=
+column	job.dismissed_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	job.dismissed_by	type=text	null=yes	default=	identity=	generated=
 column	job.duplicates	type=integer	null=no	default=0	identity=	generated=
 column	job.earlier_runs	type=jsonb	null=no	default='[]'::jsonb	identity=	generated=
 column	job.finished_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
@@ -2265,6 +2267,8 @@ constraint	indexer_source_secret.indexer_source_secret_form	type=check	definitio
 constraint	indexer_source_secret.indexer_source_secret_pkey	type=primary key	columns=source_id	nulls=distinct	deferrable=no	valid=yes
 constraint	indexer_source_secret.indexer_source_secret_source_id_fkey	type=foreign key	columns=source_id	references=indexer_source (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	job.job_attempts_in_range	type=check	definition=CHECK attempts >= 0 AND attempts <= max_attempts	deferrable=no	valid=yes
+constraint	job.job_dismissed_complete	type=check	definition=CHECK dismissed_at IS NULL = dismissed_by IS NULL	deferrable=no	valid=yes
+constraint	job.job_dismissed_if_ended	type=check	definition=CHECK dismissed_at IS NULL OR state = ANY ARRAY['failed'::job_state, 'cancelled'::job_state]	deferrable=no	valid=yes
 constraint	job.job_earlier_runs_is_array	type=check	definition=CHECK jsonb_typeofearlier_runs = 'array'::text	deferrable=no	valid=yes
 constraint	job.job_finished_iff_final	type=check	definition=CHECK state = ANY ARRAY['succeeded'::job_state, 'failed'::job_state, 'cancelled'::job_state] = finished_at IS NOT NULL	deferrable=no	valid=yes
 constraint	job.job_lease_complete	type=check	definition=CHECK lease_token IS NULL = lease_expires_at IS NULL	deferrable=no	valid=yes
@@ -2871,6 +2875,7 @@ index	indexer_search.indexer_search_expiry	unique=no	definition=USING btree (exp
 index	indexer_source.indexer_source_definition_idx	unique=no	definition=USING btree (definition_id) WHERE (definition_id IS NOT NULL)	valid=yes
 index	job.job_claim_idx	unique=no	definition=USING btree (queue, priority DESC, run_at, id) WHERE (state = 'queued'::job_state)	valid=yes
 index	job.job_dedupe_key_idx	unique=yes	definition=USING btree (dedupe_key) WHERE ((dedupe_key IS NOT NULL) AND (state = ANY (ARRAY['queued'::job_state, 'running'::job_state])))	valid=yes
+index	job.job_dismissed_idx	unique=no	definition=USING btree (kind, queue, state, id) WHERE (dismissed_at IS NOT NULL)	valid=yes
 index	job.job_failed_idx	unique=no	definition=USING btree (finished_at) WHERE (state = 'failed'::job_state)	valid=yes
 index	job.job_finished_idx	unique=no	definition=USING btree (finished_at) WHERE (state = ANY (ARRAY['succeeded'::job_state, 'failed'::job_state, 'cancelled'::job_state]))	valid=yes
 index	job.job_lease_expiry_idx	unique=no	definition=USING btree (lease_expires_at) WHERE (state = 'running'::job_state)	valid=yes

@@ -269,8 +269,9 @@ action_button(
 /*
  * The buttons that apply to @row: cancel for a job that is queued or
  * running (and not already being cancelled), retry for one that failed or
- * was cancelled.  They are htmx requests, so the CSRF token comes from
- * the page's body.  The server checks the role again.
+ * was cancelled, and dismiss for one of those that nobody dismissed yet.
+ * They are htmx requests, so the CSRF token comes from the page's body.
+ * The server checks the role again.
  */
 static HtmxNode *
 actions(
@@ -280,6 +281,7 @@ actions(
 	HtmxDiv *box = htmx_div_new();
 	g_autofree gchar *cancel_url = g_strdup_printf("/jobs/%" G_GINT64_FORMAT "/cancel", row->id);
 	g_autofree gchar *retry_url = g_strdup_printf("/jobs/%" G_GINT64_FORMAT "/retry", row->id);
+	g_autofree gchar *dismiss_url = g_strdup_printf("/jobs/%" G_GINT64_FORMAT "/dismiss", row->id);
 	g_autofree gchar *confirm = g_strdup_printf("Cancel job %" G_GINT64_FORMAT
 		"? It stops, and runs again only if you retry it.", row->id);
 
@@ -293,8 +295,23 @@ actions(
 	 * reason takes the page's content. */
 	if (row->state == AXIS_JOB_STATE_FAILED || row->state == AXIS_JOB_STATE_CANCELLED)
 		add(box, action_button("Retry job", "button-small", retry_url, "#content", "innerHTML", NULL));
+	/* Done, the element that asked is replaced by its new self, as for a
+	 * cancel; the lists it no longer belongs to are fetched again. */
+	if ((row->state == AXIS_JOB_STATE_FAILED || row->state == AXIS_JOB_STATE_CANCELLED) && row->dismissed_us == 0)
+		add(box, action_button("Dismiss", "button-small button-quiet", dismiss_url, target, "outerHTML", NULL));
 
 	return HTMX_NODE(box);
+}
+
+/* The mark of a job a person dismissed, beside its state. */
+static HtmxSpan *
+dismissed_badge(void)
+{
+	HtmxSpan *badge = span_with("badge badge-note", "Dismissed");
+
+	htmx_element_set_attribute(HTMX_ELEMENT(badge), "title",
+		"Dismissed: not listed under Failed or Cancelled, and not counted under Needs attention");
+	return badge;
 }
 
 /* ── Activity indicator ─────────────────────────────────────────── */
@@ -397,6 +414,8 @@ axis_web_jobs_row_new(
 	add(cell, state_badge(row));
 	if (row->state == AXIS_JOB_STATE_RUNNING && row->cancel_requested)
 		add(cell, span_with("badge badge-note", "Cancelling"));
+	if (row->dismissed_us > 0)
+		add(cell, dismissed_badge());
 	add(tr, cell);
 
 	cell = htmx_td_new();
@@ -546,6 +565,8 @@ axis_web_jobs_detail_new(
 	add(state, state_badge(row));
 	if (row->state == AXIS_JOB_STATE_RUNNING && row->cancel_requested)
 		add(state, span_with("badge badge-note", "Cancelling"));
+	if (row->dismissed_us > 0)
+		add(state, dismissed_badge());
 	fact(HTMX_NODE(facts), "State", HTMX_NODE(state));
 
 	if (row->state == AXIS_JOB_STATE_RUNNING || row->state == AXIS_JOB_STATE_SUCCEEDED)
@@ -559,6 +580,14 @@ axis_web_jobs_detail_new(
 		g_autofree gchar *run_at = format_time(row->run_at_us);
 
 		fact_text(HTMX_NODE(facts), "Runs at the earliest", run_at);
+	}
+	/* Who dismissed it is for administrators only, as who retried it. */
+	if (row->dismissed_us > 0) {
+		g_autofree gchar *when = format_time(row->dismissed_us);
+		g_autofree gchar *text = admin && row->dismissed_by != NULL ?
+			g_strdup_printf("By %s on %s", row->dismissed_by, when) : g_strdup_printf("On %s", when);
+
+		fact_text(HTMX_NODE(facts), "Dismissed", text);
 	}
 	add(section, facts);
 
@@ -849,11 +878,11 @@ axis_web_jobs_filter_form_new(
 	const gchar *const  *queues
 ){
 	static const gchar *const state_values[] = {
-		"", "active", "queued", "running", "succeeded", "failed", "cancelled", NULL
+		"", "active", "queued", "running", "succeeded", "failed", "cancelled", "dismissed", NULL
 	};
 	static const gchar *const state_labels[] = {
 		"All", "Active (queued and running)", "Queued", "Running", "Succeeded", "Failed",
-		"Cancelled", NULL
+		"Cancelled", "Dismissed", NULL
 	};
 	static const gchar *const class_values[] = { "", "work", "upkeep", NULL };
 	static const gchar *const class_labels[] = { "Work, then upkeep", "Work only", "Upkeep only", NULL };

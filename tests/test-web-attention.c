@@ -3041,10 +3041,15 @@ test_jobs_and_duplicates(Fixture *fx, gconstpointer data)
 		" ('attntest.work', 'default', 'failed', 3, 3, now() - interval '9 days', 'As the test made it.'),"
 		/* One that did not fail is neither. */
 		" ('attntest.work', 'default', 'succeeded', 1, 3, now() - interval '1 hour', NULL)");
+	/* One that a person dismissed is neither listed under Failed nor
+	 * counted (job-dismiss). */
+	sql(fx, "INSERT INTO job (kind, queue, state, attempts, max_attempts, finished_at, last_error, dismissed_at,"
+		" dismissed_by) VALUES ('attntest.work', 'default', 'failed', 3, 3, now() - interval '1 hour',"
+		" 'As the test made it.', now(), 'root')");
 	read_board(fx);
 	failed = page_of(fx, fx->admin);
 	assert_contains(failed, "id=\"attention-look\"");
-	assert_contains(failed, "3 jobs failed for good and were not retried. Retry them, or leave them.");
+	assert_contains(failed, "3 jobs failed for good and were not retried. Retry them, or dismiss them.");
 	assert_contains(failed, "<a href=\"/jobs?state=failed&amp;class=work\">Open Jobs</a>");
 	/* (N2 review.)  The two figures agree: the link lists as many jobs as
 	 * the notice counts. */

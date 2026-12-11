@@ -67,6 +67,9 @@ typedef struct
  *   registry gives none
  * @upkeep: the kind is upkeep, not work
  * @key: (nullable): its de-duplication key
+ * @dismissed_us: when a person dismissed it (a failed or cancelled job
+ *   only), or 0
+ * @dismissed_by: (nullable): who, when @dismissed_us is set
  * @earlier: (nullable) (element-type AxisJobEarlierRun): its runs before
  *   each retry, oldest first; only filled by axis_web_jobs_get() (one job's
  *   page shows them, apart from its live-updated detail), else %NULL
@@ -91,6 +94,8 @@ typedef struct
 	gint64        run_at_us;
 	gchar        *payload;
 	gchar        *key;
+	gint64        dismissed_us;
+	gchar        *dismissed_by;
 	GPtrArray    *earlier;
 } AxisJobRow;
 
@@ -104,7 +109,9 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisJobRow, axis_job_row_free)
 /**
  * AxisJobFilter:
  * @state: (nullable): %NULL or "" for every state, "active" for queued
- *   and running, else one state name
+ *   and running, "dismissed" for the failed and cancelled jobs a person
+ *   dismissed, else one state name ("failed" and "cancelled" leave the
+ *   dismissed ones out)
  * @queue: (nullable): %NULL or "" for every queue, else a queue name
  * @cursor: (nullable): %NULL for the first page, else what the previous
  *   page gave as its "next" (see axis_web_jobs_cursor_parse())
@@ -240,8 +247,9 @@ axis_web_jobs_count_running(
 );
 
 /*
- * How many jobs of work (never upkeep) are failed for good, and the highest
- * id among them, for the page "Needs attention": exactly the jobs the Jobs
+ * How many jobs of work (never upkeep) are failed for good and not
+ * dismissed, and the highest id among them, for the page "Needs
+ * attention": exactly the jobs the Jobs
  * page lists for state=failed&class=work (axis_web_jobs_list()), so that the
  * notice's number is the list's.  One statement over the partial index
  * job_failed_idx (migration 0077), every wait bounded by @timeout_ms.  Any

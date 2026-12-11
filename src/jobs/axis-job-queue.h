@@ -119,12 +119,15 @@ G_BEGIN_DECLS
  * @AXIS_JOB_EVENT_PROGRESS: a running job's progress was written
  * @AXIS_JOB_EVENT_CANCEL_REQUESTED: cancellation of a running job was
  *   requested
+ * @AXIS_JOB_EVENT_DISMISSED: a person dismissed a failed or cancelled job
+ *   (axis_job_dismiss()); its @state is as it was
  */
 typedef enum
 {
 	AXIS_JOB_EVENT_STATE,
 	AXIS_JOB_EVENT_PROGRESS,
-	AXIS_JOB_EVENT_CANCEL_REQUESTED
+	AXIS_JOB_EVENT_CANCEL_REQUESTED,
+	AXIS_JOB_EVENT_DISMISSED
 } AxisJobEventType;
 
 /**
@@ -610,6 +613,29 @@ axis_job_queue_retry(
 	AxisJobRetryOutcome  *outcome,
 	gint64               *live_id,
 	GError              **error
+);
+
+/**
+ * axis_job_queue_dismiss:
+ * @self: an #AxisJobQueue
+ * @id: a failed or cancelled job
+ * @by: who asked: an account's name
+ * @outcome: (out) (optional): see axis_job_dismiss()
+ * @error: (nullable): return location for an error
+ *
+ * As axis_job_dismiss(), on a connection from the queue's pool: the job
+ * marked as dismissed by @by, and nothing else of it changed.  Blocks; call
+ * it from a worker thread.  The queue need not be running.
+ *
+ * Returns: %TRUE on success, whatever the outcome
+ */
+gboolean
+axis_job_queue_dismiss(
+	AxisJobQueue           *self,
+	gint64                  id,
+	const gchar            *by,
+	AxisJobDismissOutcome  *outcome,
+	GError                **error
 );
 
 G_END_DECLS

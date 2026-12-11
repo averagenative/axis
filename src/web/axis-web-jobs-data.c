@@ -14,7 +14,8 @@
 	"(extract(epoch from created_at) * 1000000)::bigint, " \
 	"(extract(epoch from started_at) * 1000000)::bigint, " \
 	"(extract(epoch from finished_at) * 1000000)::bigint, " \
-	"(extract(epoch from run_at) * 1000000)::bigint, dedupe_key"
+	"(extract(epoch from run_at) * 1000000)::bigint, dedupe_key, " \
+	"(extract(epoch from dismissed_at) * 1000000)::bigint, dismissed_by"
 
 /*
  * k: every (kind, queue, state) the job table holds, each found by one step
@@ -45,6 +46,8 @@ enum
 	COL_FINISHED,
 	COL_RUN_AT,
 	COL_KEY,
+	COL_DISMISSED,
+	COL_DISMISSED_BY,
 	COL_EARLIER,	/* only when asked for */
 	COL_PAYLOAD	/* only when asked for, after the earlier runs */
 };
@@ -80,6 +83,7 @@ axis_job_row_free(AxisJobRow *row)
 	g_free(row->last_error);
 	g_free(row->payload);
 	g_free(row->key);
+	g_free(row->dismissed_by);
 	g_clear_pointer(&row->earlier, g_ptr_array_unref);
 	g_free(row);
 }
@@ -226,6 +230,12 @@ row_from_result(
 	row->finished_us = time_or_zero(result, index, COL_FINISHED);
 	row->run_at_us = time_or_zero(result, index, COL_RUN_AT);
 	row->key = text_or_null(result, index, COL_KEY);
+	row->dismissed_us = time_or_zero(result, index, COL_DISMISSED);
+	if (row->dismissed_us > 0) {
+		const gchar *by = axis_db_result_get_text(result, index, COL_DISMISSED_BY);
+
+		row->dismissed_by = g_utf8_make_valid(by != NULL ? by : "", -1);
+	}
 
 	if (extra != ROW_PLAIN)
 		row->earlier = earlier_from_text(axis_db_result_get_text(result, index, COL_EARLIER));
@@ -259,7 +269,7 @@ axis_web_jobs_filter_state_is_valid(const gchar *state)
 {
 	AxisJobState parsed;
 
-	if (state == NULL || state[0] == '\0' || strcmp(state, "active") == 0)
+	if (state == NULL || state[0] == '\0' || strcmp(state, "active") == 0 || strcmp(state, "dismissed") == 0)
 		return TRUE;
 	return axis_job_state_from_string(state, &parsed);
 }
@@ -322,12 +332,16 @@ axis_web_jobs_list(
 	 * the kinds times the states) and the page's size, not the number of
 	 * jobs kept.  The cursor is the place the page before ended at (waiting
 	 * and running jobs first, then by id), which each group starts below.
+	 * $8 is whether the jobs are dismissed (NULL: either): the filter
+	 * Dismissed reads its groups' newest from job_dismissed_idx, Failed and
+	 * Cancelled pass over the dismissed ones of their groups.
 	 */
 	static const gchar sql[] =
 		"WITH RECURSIVE " JOB_GROUPS ", "
 		"top AS (SELECT k.state IN ('queued', 'running') AS active, x.id AS job_id "
 		"  FROM k CROSS JOIN LATERAL (SELECT j.id FROM job j "
 		"    WHERE j.kind = k.kind AND j.queue = k.queue AND j.state = k.state "
+		"    AND ($8::boolean IS NULL OR (j.dismissed_at IS NOT NULL) = $8::boolean) "
 		"    AND j.id < CASE WHEN $3::boolean IS NULL OR (k.state IN ('queued', 'running')) < $3::boolean "
 		"      THEN 9223372036854775807 ELSE $4::bigint END "
 		"    ORDER BY j.id DESC LIMIT $7::int + 1) x "
@@ -345,7 +359,7 @@ axis_web_jobs_list(
 	g_autofree gchar *upkeep = upkeep_literal(kinds);
 	guint limit = filter->limit != 0 ? MIN(filter->limit, AXIS_JOBS_PAGE_SIZE) : AXIS_JOBS_PAGE_SIZE;
 	g_autofree gchar *limit_text = g_strdup_printf("%u", limit);
-	const gchar *params[7] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+	const gchar *params[8] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 	g_autoptr(GPtrArray) list = NULL;
 	guint i;
 
@@ -355,11 +369,19 @@ axis_web_jobs_list(
 		params[4] = filter->job_class;
 	params[5] = upkeep;
 	params[6] = limit_text;
+	/* A dismissed job is listed under Dismissed and not under Failed or
+	 * Cancelled; under every other filter it is listed as any job is. */
 	if (filter->state != NULL && filter->state[0] != '\0') {
-		if (strcmp(filter->state, "active") == 0)
+		if (strcmp(filter->state, "active") == 0) {
 			states = g_strdup("{queued,running}");
-		else
+		} else if (strcmp(filter->state, "dismissed") == 0) {
+			states = g_strdup("{failed,cancelled}");
+			params[7] = "true";
+		} else {
 			states = g_strdup_printf("{%s}", filter->state);
+			if (strcmp(filter->state, "failed") == 0 || strcmp(filter->state, "cancelled") == 0)
+				params[7] = "false";
+		}
 		params[0] = states;
 	}
 	if (filter->queue != NULL && filter->queue[0] != '\0')
@@ -370,7 +392,7 @@ axis_web_jobs_list(
 		params[3] = cursor_id;
 	}
 
-	if (!axis_db_pool_exec(pool, sql, 7, params, &result, error))
+	if (!axis_db_pool_exec(pool, sql, G_N_ELEMENTS(params), params, &result, error))
 		return FALSE;
 
 	list = rows_from_result(result, kinds, limit, ROW_PLAIN);
@@ -524,10 +546,10 @@ axis_web_jobs_count_failed(
 		upkeep = g_strdup("{}");
 	}
 	/* The list's own conditions for state=failed&class=work, and no other:
-	 * a failed job is listed until it is retried or its keeping time
-	 * (jobs.keep_failed) removes it. */
+	 * a failed job is listed until it is retried, a person dismisses it, or
+	 * its keeping time (jobs.keep_failed) removes it. */
 	sql = g_strdup_printf("SELECT count(*), coalesce(max(id), 0) FROM job WHERE state = 'failed'"
-		" AND NOT (kind = ANY ('%s'::text[]))", upkeep);
+		" AND dismissed_at IS NULL AND NOT (kind = ANY ('%s'::text[]))", upkeep);
 	if (!axis_db_pool_query_bounded(pool, sql, timeout_ms, &result, error))
 		return FALSE;
 	axis_db_result_get_int64(result, 0, 0, count);
