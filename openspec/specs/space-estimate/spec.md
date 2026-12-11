@@ -4,11 +4,15 @@
 What converting would save, and what may be converted at all: the single eligibility decision that estimates, plans and conversions share, size estimates with honest ranges, calibration from real results, and the Savings pages.
 ## Requirements
 ### Requirement: Eligibility with a stated reason
-For a file and a target, the engine SHALL decide whether the file is eligible for conversion and, when it is not, SHALL give exactly one reason: the first that applies in this fixed order: not applicable (the target is for another kind of file or library), not present, pinned, not probed, probe failed (or timed out), probe stale (changed since probed, a stamp that is not the index's, or an older probe version), HDR uncertain (uncertain or unclassified), Dolby Vision, HDR10+, HDR source for an SDR-only target, interlaced, field order unknown, stream layout or container the target cannot carry, codec without figures (or lossless not known), lossy source, facts missing, facts inconsistent, already in a more efficient codec, already efficient, album not eligible as a whole, would not shrink enough, volume away. The same decision SHALL be used by estimates, plans and conversions. A fact that is missing or unknown and matters SHALL make the file not eligible with a reason, never eligible.
+For a file and a target, the engine SHALL decide whether the file is eligible for conversion and, when it is not, SHALL give exactly one reason: the first that applies in this fixed order: not applicable (the target is for another kind of file or library), not present, pinned, repeated timestamps (a DVD title Axis assembled whose import counted frames with the timestamp of the one before, kept with its library file), not probed, probe failed (or timed out), probe stale (changed since probed, a stamp that is not the index's, or an older probe version), HDR uncertain (uncertain or unclassified), Dolby Vision, HDR10+, HDR source for an SDR-only target, interlaced, field order unknown, stream layout or container the target cannot carry, codec without figures (or lossless not known), lossy source, facts missing, facts inconsistent, already in a more efficient codec, already efficient, album not eligible as a whole, would not shrink enough, volume away. The same decision SHALL be used by estimates, plans and conversions. A fact that is missing or unknown and matters SHALL make the file not eligible with a reason, never eligible.
 
 #### Scenario: Pinned file
 - **WHEN** a pinned file is evaluated
 - **THEN** it is not eligible, with reason pinned
+
+#### Scenario: A DVD title with repeated timestamps
+- **WHEN** a file whose import counted three frames with the timestamp of the one before (a DVD title Axis assembled) is evaluated, probed or not
+- **THEN** it is not eligible, with reason repeated timestamps, labelled "Repeated timestamps from a DVD", in run lists, standing runs, a conversion asked for by hand and the savings estimates alike
 
 #### Scenario: Dolby Vision
 - **WHEN** a file whose main video stream is Dolby Vision is evaluated against a video target

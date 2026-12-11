@@ -60,7 +60,7 @@ The scanner SHALL NOT mark any file missing, or remove any record, because of a 
 - **THEN** files previously recorded under that directory are not marked missing and the error is reported
 
 ### Requirement: Missing files need confirmation
-The scanner SHALL mark a file missing only after it was absent in two completed scans at least an hour apart, and SHALL delete its record only 30 days later.
+The scanner SHALL mark a file missing only after it was absent in two completed scans at least an hour apart, and SHALL delete its record only 30 days later. An administrator MAY remove the record of a file that is marked missing earlier, from the file's page (see the library-browser capability), by the same statement for that one file; nothing else SHALL remove the record of a missing file before its 30 days.
 
 #### Scenario: First absence
 - **WHEN** a recorded file is absent in one completed scan
@@ -77,6 +77,10 @@ The scanner SHALL mark a file missing only after it was absent in two completed 
 #### Scenario: Cancelled scan confirms nothing
 - **WHEN** a scan is cancelled or interrupted by shutdown
 - **THEN** no file's missing status changes because of it
+
+#### Scenario: Removed early by a person
+- **WHEN** an administrator removes the record of a file that was marked missing an hour ago
+- **THEN** its record is gone at once, and no other file's record changes
 
 ### Requirement: Moves keep identity
 The scanner SHALL recognise a file moved or renamed within a volume and keep its record rather than treating it as a deletion and a new file.
