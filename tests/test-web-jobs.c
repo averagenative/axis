@@ -506,6 +506,72 @@ post_as(
 	return axis_test_web_request(fx->session, fx->port, "POST", path, cookie, extra, NULL);
 }
 
+/* The same, from a page at @current (HX-Current-URL). */
+static AxisTestReply
+post_from(
+	Fixture     *fx,
+	const gchar *cookie,
+	const gchar *path,
+	const gchar *csrf,
+	const gchar *target,
+	const gchar *current
+){
+	const gchar *extra[] = { "X-CSRF-Token", csrf, "HX-Request", "true", "HX-Target", target, "HX-Current-URL", current,
+		NULL };
+
+	return axis_test_web_request(fx->session, fx->port, "POST", path, cookie, extra, NULL);
+}
+
+static gchar *
+csrf_for(Fixture *fx, const gchar *cookie);
+
+/* A job dismissed on the list Failed or Cancelled leaves it at once: the
+ * answer is empty, so the row is taken off the page; on any other list the
+ * row is answered as it is now. */
+static void
+test_dismiss_leaves_list(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	static const struct { const gchar *current; gboolean gone; } cases[] = {
+		{ "http://axis.test/jobs?state=failed&class=work", TRUE },
+		{ "http://axis.test/jobs?state=cancelled", TRUE },
+		{ "http://axis.test/jobs", FALSE },
+		{ "http://axis.test/jobs?state=dismissed", FALSE },
+		{ "http://axis.test/jobs?class=work", FALSE },
+		{ "http://axis.test/elsewhere?state=failed", FALSE },
+		{ "not an address", FALSE },
+	};
+	g_autofree gchar *token = csrf_for(fx, fx->admin);
+	guint i;
+
+	(void)data;
+	SKIP_WITHOUT_DB(fx);
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *dismiss = NULL;
+		g_autofree gchar *target = NULL;
+		g_autofree gchar *sql = NULL;
+		AxisTestReply reply;
+		gint64 id = insert(fx, "INSERT INTO job (kind, queue, max_attempts, state, attempts, "
+			"finished_at, started_at, last_error) VALUES ('test.probe', 'test', 1, 'failed', 1, now(), now(), 'boom') "
+			"RETURNING id");
+
+		dismiss = g_strdup_printf("/jobs/%" G_GINT64_FORMAT "/dismiss", id);
+		target = g_strdup_printf("job-%" G_GINT64_FORMAT, id);
+		reply = post_from(fx, fx->admin, dismiss, token, target, cases[i].current);
+		g_assert_cmpuint(reply.status, ==, 200);
+		if (cases[i].gone) {
+			g_assert_cmpstr(reply.body != NULL ? reply.body : "", ==, "");
+		} else {
+			assert_contains(reply.body, target);
+			assert_contains(reply.body, "Dismissed");
+		}
+		axis_test_reply_clear(&reply);
+		sql = g_strdup_printf("SELECT (dismissed_at IS NOT NULL)::text FROM job WHERE id = %" G_GINT64_FORMAT, id);
+		assert_query(fx, sql, "true");
+	}
+}
+
 static gchar *
 csrf_for(Fixture *fx, const gchar *cookie)
 {
@@ -2261,6 +2327,7 @@ main(int argc, char **argv)
 	ADD("actions/dismiss-is-for-failed-or-cancelled-jobs", WITH_QUEUE,
 		test_dismiss_is_for_failed_or_cancelled_jobs);
 	ADD("actions/retry-clears-the-dismissal", WITH_QUEUE, test_retry_clears_the_dismissal);
+	ADD("actions/dismiss-leaves-list", WITH_QUEUE, test_dismiss_leaves_list);
 	ADD("actions/non-admin-cannot-act", WITH_QUEUE, test_non_admin_cannot_act);
 	ADD("actions/csrf-protected", WITH_QUEUE, test_actions_are_csrf_protected);
 	ADD("actions/need-the-queue", 0, test_actions_need_the_queue);

@@ -225,6 +225,38 @@ not_found(HtmxRequest *request)
 	return axis_web_error_respond(request, 404, "Not found", "There is nothing at this address.");
 }
 
+/* An answer with nothing in it: the row that asked is taken off the page. */
+static HtmxResponse *
+gone_response(void)
+{
+	g_autoptr(HtmxResponse) response = htmx_response_new();
+
+	htmx_response_set_content(response, "");
+	htmx_response_set_content_type(response, "text/html; charset=utf-8");
+
+	return (HtmxResponse *)g_steal_pointer(&response);
+}
+
+/* Whether a job dismissed from the list the browser shows is no longer in
+ * that list: Failed and Cancelled pass over a dismissed job, every other
+ * list keeps it.  The list is read from the address the browser is at; with
+ * none, the row is answered as it is now. */
+static gboolean
+leaves_list(HtmxRequest *request)
+{
+	HtmxRequestHeaders *headers = htmx_request_get_headers(request);
+	const gchar *current = headers != NULL ? htmx_request_headers_get_current_url(headers) : NULL;
+	g_autoptr(GUri) uri = current != NULL ? g_uri_parse(current, G_URI_FLAGS_NONE, NULL) : NULL;
+	g_autoptr(GHashTable) query = NULL;
+	const gchar *state;
+
+	if (uri == NULL || g_strcmp0(g_uri_get_path(uri), "/jobs") != 0 || g_uri_get_query(uri) == NULL)
+		return FALSE;
+	query = g_uri_parse_params(g_uri_get_query(uri), -1, "&", G_URI_PARAMS_NONE, NULL);
+	state = query != NULL ? g_hash_table_lookup(query, "state") : NULL;
+	return g_strcmp0(state, "failed") == 0 || g_strcmp0(state, "cancelled") == 0;
+}
+
 static HtmxResponse *
 fragment_response(HtmxNode *node)
 {
@@ -753,6 +785,8 @@ job_build(
 		target = htmx_request_get_target_id(request);
 		if (g_strcmp0(target, "job-detail") == 0)
 			node = axis_web_jobs_detail_new(work->row, work->admin);
+		else if (work->kind == WORK_DISMISS && leaves_list(request))
+			return gone_response();
 		else
 			node = axis_web_jobs_row_new(work->row, work->admin);
 		return fragment_response(node);
