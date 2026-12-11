@@ -125,7 +125,13 @@ axis_matrix_homeserver(
 		*problem = "The homeserver's address must have a port from 1 to 65535, or none.";
 		return NULL;
 	}
-	for (p = g_uri_get_path(uri); *p != '\0'; p++) {
+	/* The path as it was typed, which is what is kept: the parsed one has
+	 * its "." and ".." steps taken out, and whatever they stepped over with
+	 * them.  The host has no / in it, so the path begins at the first / after
+	 * the scheme's own two. */
+	p = strstr(address, "://");
+	p = p != NULL ? strchr(p + 3, '/') : NULL;
+	for (; p != NULL && *p != '\0'; p++) {
 		if (!g_ascii_isalnum(*p) && strchr("-._~/", *p) == NULL) {
 			*problem = "The homeserver's address may have only letters, digits, -, ., _, ~ and / after its host.";
 			return NULL;
