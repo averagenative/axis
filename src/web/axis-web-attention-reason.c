@@ -294,7 +294,7 @@ client_failing(
 	gboolean               *alone
 ){
 	g_autofree gchar *client = thing(end, "download client", alone);
-	g_autofree gchar *lasted = after(end, "not working");
+	g_autofree gchar *lasted = after(end, "down");
 
 	if (end->probed && end->gone)
 		return say("%s was deleted.", client);
@@ -304,7 +304,7 @@ client_failing(
 		return say("%s is switched off.", client);
 	/* It worked for a moment and fails again for less than the wait, or its
 	 * address was taken away. */
-	return say("Axis no longer counts %s as not working for long enough to need you.", client);
+	return say("%s no longer needs attention.", client);
 }
 
 static gchar *
@@ -359,7 +359,7 @@ indexer_failing(
 		return counted(end, end->split ? "Five or fewer indexers are not working now%s, and each has its own notice." :
 			"Axis counts no indexer as not working now%s.");
 	indexer = thing(end, "indexer", alone);
-	lasted = after(end, "not working");
+	lasted = after(end, "down");
 	if (end->probed && end->gone)
 		return say("%s was deleted.", indexer);
 	if (state_is(end, "ok"))

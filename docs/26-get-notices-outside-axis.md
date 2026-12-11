@@ -360,7 +360,7 @@ Axis works out the reason when it finds that the notice has ended, from
 what it can read at that moment. Some examples:
 
 - "The disk Attic is online again, after 25 minutes offline."
-- "The download client Harbor works again, after 40 minutes not working."
+- "The download client Harbor works again, after 40 minutes down."
 - "The indexer Gull was deleted."
 - "No import is blocked or partly done now, down from 3."
 - "Axis no longer checks whether the disk Attic is offline: its module is

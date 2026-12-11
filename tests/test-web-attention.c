@@ -4613,7 +4613,7 @@ test_told_reason_back_and_deleted(Fixture *fx, gconstpointer data)
 	/* Gull by the name its notice was told with; Tern's after the five
 	 * minutes it was not working, less a reading. */
 	g_assert_cmpstr(gull_reason, ==, "The indexer Gull was deleted.");
-	g_assert_cmpstr(tern_reason, ==, "The indexer Tern works again, after 4 minutes not working.");
+	g_assert_cmpstr(tern_reason, ==, "The indexer Tern works again, after 4 minutes down.");
 }
 
 /* Whether the reason of the ended notice of @notice about @subject stands
