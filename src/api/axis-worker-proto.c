@@ -2825,11 +2825,11 @@ axis_disc_plan_parse(
 /* A run of the evidence: as the checks' runs are written, any way it ended
  * but a cancellation (a failure to assemble is a result).  The full decode's
  * (@decode) may also say how many lines of its standard error were the null
- * muxer's about a timestamp equal to the one before, and how many bytes the
- * rest took ("equal_dts" and "other_bytes", both or neither: written only
- * when there were such lines, so that a title without them reads as before
- * and a daemon of an earlier release takes it).  Without them all of what a
- * decode said is unexplained. */
+ * muxer's about a timestamp equal to the one before or one step earlier,
+ * and how many bytes the rest took ("equal_dts" and "other_bytes", both or
+ * neither: written only when there were such lines, so that a title without
+ * them reads as before and a daemon of an earlier release takes it).
+ * Without them all of what a decode said is unexplained. */
 static gboolean
 read_disc_run(
 	const AxisJsonNode  *object,

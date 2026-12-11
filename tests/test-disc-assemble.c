@@ -239,6 +239,9 @@ static void print_checks(GPtrArray *checks);
 
 #define EQ_LINE(stream, ts) "[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically increasing dts " \
 	"to muxer in stream " #stream ": " #ts " >= " #ts "\n"
+/* The same complaint with two numbers: @from >= @to. */
+#define DTS_LINE(stream, from, to) "[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically increasing " \
+	"dts to muxer in stream " #stream ": " #from " >= " #to "\n"
 
 /* @evidence's decode ended well and said @text, counted and kept as the
  * measurement keeps it (axis_verify_run_said()). */
@@ -284,14 +287,16 @@ cells_of(
 }
 
 /* Check 3 on a decode whose null output said that frames have the
- * timestamp of the one before (as where ffmpeg joined two of the title's
- * cells): those lines alone pass, and the check's sentence counts them, in a
- * file the cells' way made of a title of two cells or more, up to
+ * timestamp of the one before, or one step earlier (as where ffmpeg joined
+ * two of the title's cells): those lines alone pass, and the check's
+ * sentence counts them, both kinds in one count, in a file the cells' way
+ * made of a title of two cells or more, up to
  * AXIS_DISC_DECODE_EQUAL_DTS_PER_JOIN for each join and each decoded stream
  * and AXIS_DISC_DECODE_EQUAL_DTS_MAX in all; in a title of one cell, or a
- * file the DVD reader made, none.  A timestamp that goes back, any other
- * line, more of them than the bound, or standard error that was cut fails.
- * @plan (one cell) and @evidence pass every other check, and are left so. */
+ * file the DVD reader made, none.  A timestamp that goes back by two steps
+ * or more, any other line, more of them than the bound, or standard error
+ * that was cut fails.  @plan (one cell) and @evidence pass every other
+ * check, and are left so. */
 static void
 judge_equal_dts(
 	AxisDiscPlan     *plan,
@@ -310,6 +315,16 @@ judge_equal_dts(
 	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "did not end cleanly: [null @ "));
 	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "this title has one cell"));
 	g_clear_pointer(&checks, g_ptr_array_unref);
+	/* Nor a line one step back. */
+	decode_said(evidence, DTS_LINE(0, 41713, 41712));
+	g_assert_cmpuint(evidence->decode.equal_dts, ==, 1);
+	g_assert_false(axis_disc_judge(plan, evidence, &checks));
+	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "stream 0: 41713 >= 41712"));
+	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "(Axis allows a frame whose timestamp is "
+		"the same as the one before it or one step earlier only where it joined two of a title's cells itself; this "
+		"title has one cell.)"));
+	g_clear_pointer(&checks, g_ptr_array_unref);
+	decode_said(evidence, EQ_LINE(1, 63621120) EQ_LINE(1, 63621120) EQ_LINE(0, 39725));
 
 	/* Two cells, one join; the picture and two sound tracks: 48. */
 	cells_of(plan, 2);
@@ -319,9 +334,21 @@ judge_equal_dts(
 	g_assert_true(axis_disc_judge(plan, evidence, &checks) || (print_checks(checks), FALSE));
 	g_assert_true(check_of(checks, AXIS_DISC_CHECK_DECODE)->passed);
 	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "ffmpeg said 3 times that a decoded "
-		"frame has the same timestamp as the one before it"));
+		"frame's timestamp is the same as the one before it or one step earlier"));
 	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "up to 48 times are allowed"));
 	g_clear_pointer(&checks, g_ptr_array_unref);
+	/* As a later real disc's joins said: some lines one step back, at the
+	 * starts of chapters, among the equal ones; one count. */
+	decode_said(evidence, EQ_LINE(1, 63621120) DTS_LINE(0, 41713, 41712) EQ_LINE(1, 63621120)
+		DTS_LINE(0, 52011, 52010) EQ_LINE(0, 39725));
+	g_assert_cmpuint(evidence->decode.equal_dts, ==, 5);
+	g_assert_cmpuint(evidence->decode.other_bytes, ==, 0);
+	g_assert_true(axis_disc_judge(plan, evidence, &checks) || (print_checks(checks), FALSE));
+	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "ffmpeg said 5 times that a decoded "
+		"frame's timestamp is the same as the one before it or one step earlier, which happens where two pieces of a "
+		"title are joined; up to 48 times are allowed."));
+	g_clear_pointer(&checks, g_ptr_array_unref);
+	decode_said(evidence, EQ_LINE(1, 63621120) EQ_LINE(1, 63621120) EQ_LINE(0, 39725));
 	/* Without the allowance (as a conversion judges it) it would fail. */
 	{
 		AxisVerifyEvidence whole;
@@ -350,31 +377,47 @@ judge_equal_dts(
 	g_clear_pointer(&checks, g_ptr_array_unref);
 	evidence->method = AXIS_DISC_METHOD_CELLS;
 
-	/* A timestamp that goes back. */
-	decode_said(evidence, EQ_LINE(1, 63621120) "[null @ 0x55d0c0ffee00] Application provided invalid, non "
-		"monotonically increasing dts to muxer in stream 0: 119 >= 118\n");
+	/* A timestamp that goes back by two steps, beside one that goes back by
+	 * one (excused, and counted). */
+	decode_said(evidence, EQ_LINE(1, 63621120) DTS_LINE(0, 41713, 41712) DTS_LINE(0, 120, 118));
+	g_assert_cmpuint(evidence->decode.equal_dts, ==, 2);
 	g_assert_false(axis_disc_judge(plan, evidence, &checks));
 	g_assert_false(check_of(checks, AXIS_DISC_CHECK_DECODE)->passed);
-	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "stream 0: 119 >= 118 (It also said once"));
+	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "stream 0: 120 >= 118 (It also said 2 "
+		"times that a decoded frame's timestamp is the same as the one before it or one step earlier, which alone is "
+		"allowed up to 48 times.)"));
+	g_assert_null(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "41713"));
 	g_assert_true(check_of(checks, AXIS_DISC_CHECK_DURATION)->passed);
+	g_clear_pointer(&checks, g_ptr_array_unref);
+	/* Further back, and forward. */
+	decode_said(evidence, EQ_LINE(1, 63621120) DTS_LINE(0, 39725, 39722));
+	g_assert_false(axis_disc_judge(plan, evidence, &checks));
+	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "stream 0: 39725 >= 39722 (It also said "
+		"once"));
+	g_clear_pointer(&checks, g_ptr_array_unref);
+	decode_said(evidence, EQ_LINE(1, 63621120) DTS_LINE(0, 118, 119));
+	g_assert_false(axis_disc_judge(plan, evidence, &checks));
+	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "stream 0: 118 >= 119 (It also said once"));
 	g_clear_pointer(&checks, g_ptr_array_unref);
 	/* Another line. */
 	decode_said(evidence, EQ_LINE(1, 63621120) "[ac3 @ 0x55d0c0ffee00] incomplete frame\n");
 	g_assert_false(axis_disc_judge(plan, evidence, &checks));
 	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "incomplete frame"));
 	g_clear_pointer(&checks, g_ptr_array_unref);
-	/* The bound, then one more. */
+	/* The bound, then one more: every fourth line one step back, all in one
+	 * count against the one bound; the one more is a step back too. */
 	for (i = 0; i < bound; i++)
 		g_string_append_printf(many, "[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically "
-			"increasing dts to muxer in stream %u: %u >= %u\n", i % 3, 5000 + i * 7, 5000 + i * 7);
+			"increasing dts to muxer in stream %u: %u >= %u\n", i % 3, 5000 + i * 7 + (i % 4 == 0 ? 1 : 0),
+			5000 + i * 7);
 	decode_said(evidence, many->str);
 	g_assert_cmpuint(evidence->decode.equal_dts, ==, bound);
 	g_assert_true(axis_disc_judge(plan, evidence, NULL));
-	g_string_append(many, EQ_LINE(1, 999999));
+	g_string_append(many, DTS_LINE(1, 1000000, 999999));
 	decode_said(evidence, many->str);
 	g_assert_false(axis_disc_judge(plan, evidence, &checks));
-	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "it said 49 times that a decoded frame "
-		"has the same timestamp as the one before it, more than the 48 times allowed"));
+	g_assert_nonnull(strstr(check_of(checks, AXIS_DISC_CHECK_DECODE)->text, "it said 49 times that a decoded frame's "
+		"timestamp is the same as the one before it or one step earlier, more than the 48 times allowed"));
 	g_clear_pointer(&checks, g_ptr_array_unref);
 	/* Three cells, two joins: 96 by the joins, 64 in all. */
 	cells_of(plan, 3);
@@ -890,7 +933,7 @@ test_cells_clock_restart(void)
 	print_checks(checks);
 	g_assert_cmpint(ABS(evidence->duration_ms - 6000), <=, 500);
 	decode = check_of(checks, AXIS_DISC_CHECK_DECODE);
-	g_test_message("the decode said %" G_GUINT64_FORMAT " bytes, %u lines about equal timestamps: %s",
+	g_test_message("the decode said %" G_GUINT64_FORMAT " bytes, %u lines about equal timestamps (or one step back): %s",
 		evidence->decode.error_bytes, evidence->decode.equal_dts, evidence->decode.said);
 	/* The image's ffmpeg 7.1 and Fedora's 8.1 put a frame on the timestamp
 	 * of the one before at this join, and the decode says so.  An ffmpeg
@@ -902,7 +945,8 @@ test_cells_clock_restart(void)
 	g_assert_cmpuint(evidence->decode.equal_dts, <=, axis_disc_decode_equal_dts_bound(f.plan, evidence));
 	g_assert_cmpuint(axis_disc_decode_equal_dts_bound(f.plan, evidence), ==, 2 * AXIS_DISC_DECODE_EQUAL_DTS_PER_JOIN);
 	g_assert_cmpuint(evidence->decode.other_bytes, ==, 0);
-	g_assert_nonnull(strstr(decode->text, "that a decoded frame has the same timestamp as the one before it"));
+	g_assert_nonnull(strstr(decode->text, "that a decoded frame's timestamp is the same as the one before it or one step "
+		"earlier"));
 	{
 		AxisVerifyEvidence whole;
 		g_autofree gchar *detail = NULL;

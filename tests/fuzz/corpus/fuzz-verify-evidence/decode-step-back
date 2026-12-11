@@ -1,0 +1,9 @@
+2[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 41713 >= 41712
+[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically increasing dts to muxer in stream 1: 63621120 >= 63621120
+[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically increasing dts to muxer in stream 1: 9223372036854775807 >= 9223372036854775806
+[null @ 0x55d0c0ffee000000] Application provided invalid, non monotonically increasing dts to muxer in stream 511: -9223372036854775807 >= -9223372036854775808
+[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically increasing dts to muxer in stream 1: -9223372036854775808 >= 9223372036854775807
+[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically increasing dts to muxer in stream 1: 9223372036854775807 >= -9223372036854775808
+[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 120 >= 118
+[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 118 >= 119
+[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically increasing dts to muxer in stream 1: 0 >= -1

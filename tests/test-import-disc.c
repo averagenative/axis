@@ -1277,14 +1277,19 @@ typedef enum
 	WORKER_JUNK,		/* bytes of the right size, their digests, the title's measurements */
 	WORKER_LIES,		/* the title, the digests of other bytes */
 	WORKER_BAD_DECODE,	/* the title, its digests, a decode that failed */
-	WORKER_EQUAL_DTS,	/* the title, its digests, a decode that said three frames had the timestamp before */
-	WORKER_BACK_DTS,	/* the same, and that a timestamp went back */
-	WORKER_MANY_DTS		/* the title, its digests, one frame with the timestamp before more than check 3
-				 * allows */
+	WORKER_EQUAL_DTS,	/* the title, its digests, a decode that said three frames had the timestamp before
+				 * and one the timestamp a step before it */
+	WORKER_BACK_DTS,	/* the title, its digests, a decode that said two frames had the timestamp before
+				 * and that a timestamp went back two steps */
+	WORKER_MANY_DTS		/* the title, its digests, one frame with the timestamp before (or a step before
+				 * it) more than check 3 allows */
 } WorkerWay;
 
 #define EQ_LINE(stream, ts) "[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically increasing dts " \
 	"to muxer in stream " #stream ": " #ts " >= " #ts "\n"
+/* The same complaint with two numbers: @from >= @to. */
+#define DTS_LINE(stream, from, to) "[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically " \
+	"increasing dts to muxer in stream " #stream ": " #from " >= " #to "\n"
 
 /* @run, a decode that ended well, said @text: counted and kept as a
  * worker's measurement keeps it (axis_verify_run_said()). */
@@ -1336,9 +1341,9 @@ left_out(Fixture *fx)
 		" AND file_id = %s), '')", id, file);
 }
 
-/* How many frames with the timestamp of the one before check 3 allows in
- * the file assembled for @row from its cells (its plan's joins and
- * streams). */
+/* How many frames with the timestamp of the one before, or one step before
+ * it, check 3 allows in the file assembled for @row from its cells (its
+ * plan's joins and streams). */
 static guint
 bound_of(
 	Fixture *fx,
@@ -1406,18 +1411,20 @@ stand_in_assembly(
 		result.evidence->decode.said = g_strdup("[ac3] error decoding the audio block");
 	}
 	if (way == WORKER_EQUAL_DTS)
-		decode_said(&result.evidence->decode, EQ_LINE(1, 63621120) EQ_LINE(1, 63621120) EQ_LINE(0, 39725));
+		decode_said(&result.evidence->decode, EQ_LINE(1, 63621120) EQ_LINE(1, 63621120) EQ_LINE(0, 39725)
+			DTS_LINE(0, 41713, 41712));
 	if (way == WORKER_BACK_DTS)
-		decode_said(&result.evidence->decode, EQ_LINE(1, 63621120) EQ_LINE(1, 63621120) "[null @ 0x55d0c0ffee00] "
-			"Application provided invalid, non monotonically increasing dts to muxer in stream 0: 39725 >= 39724\n");
+		decode_said(&result.evidence->decode, EQ_LINE(1, 63621120) EQ_LINE(1, 63621120) DTS_LINE(0, 39726, 39724));
 	if (way == WORKER_MANY_DTS) {
 		g_autoptr(GString) many = g_string_new(NULL);
 		guint bound = axis_disc_decode_equal_dts_bound(plan, result.evidence);
 
+		/* Every third line one step back: one count, one bound. */
 		g_assert_cmpuint(bound, >, 0);
 		for (i = 0; i <= bound; i++)
 			g_string_append_printf(many, "[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically "
-				"increasing dts to muxer in stream %u: %u >= %u\n", i % 2, 4000 + i * 9, 4000 + i * 9);
+				"increasing dts to muxer in stream %u: %u >= %u\n", i % 2, 4000 + i * 9 + (i % 3 == 0 ? 1 : 0),
+				4000 + i * 9);
 		decode_said(&result.evidence->decode, many->str);
 	}
 	g_assert_true(axis_file_sample_digest(out, result.evidence->output_size, &result.output_sample, &err));
@@ -1548,14 +1555,16 @@ test_decode_where_checks_are(Fixture *fx, gconstpointer data)
 }
 
 /* Where ffmpeg joined two of the title's cells, frames with the timestamp
- * of the one before make the decode's null output say so (the first real
- * DVD folder: the sound twice, the picture once).  A worker's decode that
- * said only that, up to the bound of the title's joins and streams, passes
- * check 3 here, which keeps the count with the title's checks, and the
- * title is imported; one that also said a timestamp went back, or said it
- * once more than the bound, fails check 3 and the file goes.  The worker's
- * words come through the worker API's hook and the database as a worker's
- * report does. */
+ * of the one before, or one step before it, make the decode's null output
+ * say so (the first real DVD folder: the sound twice, the picture once; a
+ * later one: also a frame a step back at the starts of chapters).  A
+ * worker's decode that said only that, up to the bound of the title's joins
+ * and streams, both kinds in one count, passes check 3 here, which keeps
+ * the count with the title's checks, and the title is imported; one that
+ * also said a timestamp went back two steps, or said such lines once more
+ * than the bound, fails check 3 and the file goes.  The worker's words come
+ * through the worker API's hook and the database as a worker's report
+ * does. */
 static void
 test_decode_equal_timestamps(Fixture *fx, gconstpointer data)
 {
@@ -1576,10 +1585,11 @@ test_decode_equal_timestamps(Fixture *fx, gconstpointer data)
 	bound = bound_of(fx, row);
 	g_assert_cmpuint(bound, ==, 3 * AXIS_DISC_DECODE_EQUAL_DTS_PER_JOIN);
 	too_many = g_strdup_printf("failed check 3: A complete decode of the picture and the sound did not end cleanly: it "
-		"said %u times that a decoded frame has the same timestamp as the one before it, more than the %u times "
-		"allowed", bound + 1, bound);
-	allowed = g_strdup_printf("ffmpeg said 3 times that a decoded frame has the same timestamp as the one before it, "
-		"which happens where two pieces of a title are joined; up to %u times are allowed.", bound);
+		"said %u times that a decoded frame's timestamp is the same as the one before it or one step earlier, more "
+		"than the %u times allowed", bound + 1, bound);
+	allowed = g_strdup_printf("ffmpeg said 4 times that a decoded frame's timestamp is the same as the one before it or "
+		"one step earlier, which happens where two pieces of a title are joined; up to %u times are allowed.", bound);
+	/* Two steps back: not excused. */
 	stand_in_assembly(fx, row, WORKER_BACK_DTS);
 	g_assert_cmpstr(q(fx, "SELECT (worker_evidence->'decode'->>'equal_dts') || ' ' || (worker_evidence->'decode'->>"
 		"'other_bytes') FROM import_disc_title WHERE id = %" G_GINT64_FORMAT, row), ==, "2 124");
@@ -1587,8 +1597,9 @@ test_decode_equal_timestamps(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(run(fx, id), ==, "blocked");
 	text = reason_text(fx, id);
 	assert_contains(text, "failed check 3: A complete decode of the picture and the sound did not end cleanly:");
-	assert_contains(text, "stream 0: 39725 >= 39724");
-	assert_contains(text, "It also said 2 times that a decoded frame has the same timestamp as the one before it");
+	assert_contains(text, "stream 0: 39726 >= 39724");
+	assert_contains(text, "It also said 2 times that a decoded frame's timestamp is the same as the one before it or "
+		"one step earlier");
 	g_assert_cmpuint(work_outputs(fx), ==, 0);
 
 	q(fx, "UPDATE worker SET last_seen_at = now()");
@@ -1603,7 +1614,11 @@ test_decode_equal_timestamps(Fixture *fx, gconstpointer data)
 	q(fx, "UPDATE worker SET last_seen_at = now()");
 	g_assert_true(axis_import_act(fx->import, id, AXIS_IMPORT_ACT_RETRY, -1, 0, "root", NULL, NULL));
 	g_assert_cmpstr(run(fx, id), ==, "waiting");
+	/* Three on the timestamp before and one a step before it, as
+	 * `39725 >= 39724` was once refused for: excused, in one count. */
 	stand_in_assembly(fx, row, WORKER_EQUAL_DTS);
+	g_assert_cmpstr(q(fx, "SELECT (worker_evidence->'decode'->>'equal_dts') || ' ' || (worker_evidence->'decode'->>"
+		"'other_bytes') FROM import_disc_title WHERE id = %" G_GINT64_FORMAT, row), ==, "4 0");
 	run_check(fx, row);
 	g_assert_cmpstr(run(fx, id), ==, "imported");
 	g_assert_cmpstr(q(fx, "SELECT string_agg((c->>'n') || ':' || (c->>'ok'), ',') FROM import_disc_title,"
@@ -1615,7 +1630,7 @@ test_decode_equal_timestamps(Fixture *fx, gconstpointer data)
 	/* The count goes with the library file the import placed, and a
 	 * conversion run leaves that file out with its reason: a conversion's
 	 * check 5 allows no such frame. */
-	g_assert_cmpstr(q(fx, "SELECT equal_dts FROM library_file f JOIN movie_file m ON m.file_id = f.id"), ==, "3");
+	g_assert_cmpstr(q(fx, "SELECT equal_dts FROM library_file f JOIN movie_file m ON m.file_id = f.id"), ==, "4");
 	g_assert_cmpstr(left_out(fx), ==, "repeated_timestamps");
 }
 
@@ -1654,7 +1669,7 @@ test_assemble_here_clock_restart(Fixture *fx, gconstpointer data)
 	/* The image's ffmpeg and Fedora's (7.1 and 8.1) say so at this join:
 	 * an ffmpeg that does not has changed how it joins clocks, and the
 	 * allowance is to be looked at again. */
-	assert_contains(three, "that a decoded frame has the same timestamp as the one before it");
+	assert_contains(three, "that a decoded frame's timestamp is the same as the one before it or one step earlier");
 	/* End to end: the count is the library file's, and a conversion run
 	 * leaves the file out with its reason. */
 	g_assert_cmpstr(q(fx, "SELECT (equal_dts > 0)::text FROM library_file f JOIN movie_file m ON m.file_id = f.id"), ==,

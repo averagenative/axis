@@ -414,10 +414,12 @@ said_run(
 	axis_verify_run_said(run, (const guint8 *)text, strlen(text), TRUE, TRUE);
 }
 
-/* Spec (import, dvd-disc-folders): only the null muxer's complaint about a
- * timestamp equal to the one before, read whole and strictly, is a line the
- * DVD title's decode check may excuse; a timestamp that goes back, any other
- * line, a line cut short, or standard error that was cut is not. */
+/* Spec (import, dvd-disc-folders, dvd-decode-one-step-back): only the null
+ * muxer's complaint about a timestamp equal to the one before, or one step
+ * earlier, read whole and strictly, is a line the DVD title's decode check
+ * may excuse, both kinds counted against one allowance; a timestamp that
+ * goes back by two steps or more, one that goes forward, any other line, a
+ * line cut short, or standard error that was cut is not. */
 static void
 test_equal_dts(void)
 {
@@ -458,11 +460,39 @@ test_equal_dts(void)
 		"increasing dts to muxer in stream 1: 5 >= 5"));
 	g_assert_false(axis_verify_said_equal_dts(" " EQ_HEAD "1: 5 >= 5"));
 	g_assert_false(axis_verify_said_equal_dts("[null @ 0x55d0c0ffee00] Application provided invalid"));
-	/* A timestamp that goes back, one that goes forward, none. */
-	g_assert_false(equal_line(EQ_HEAD "0: 119 >= 118"));
+	/* One step back (the first number one more than the second), as at the
+	 * starts of chapters where a disc's cells are joined, to the ends of 64
+	 * bits; the longest is no longer than an equal pair. */
+	g_assert_true(equal_line(EQ_HEAD "0: 119 >= 118"));
+	g_assert_true(equal_line(EQ_HEAD "0: 52011 >= 52010"));
+	g_assert_true(equal_line(EQ_HEAD "1: 1 >= 0"));
+	g_assert_true(equal_line(EQ_HEAD "1: 0 >= -1"));
+	g_assert_true(equal_line(EQ_HEAD "3: -3002 >= -3003"));
+	g_assert_true(equal_line(EQ_HEAD "1: 9223372036854775807 >= 9223372036854775806"));
+	g_assert_true(equal_line(EQ_HEAD "2: -9223372036854775807 >= -9223372036854775808"));
+	g_assert_true(equal_line("[null @ 0x55d0c0ffee000000] Application provided invalid, non monotonically increasing "
+		"dts to muxer in stream 511: -9223372036854775807 >= -9223372036854775808"));
+	g_assert_cmpuint(strlen("[null @ 0x55d0c0ffee000000] Application provided invalid, non monotonically increasing "
+		"dts to muxer in stream 511: -9223372036854775807 >= -9223372036854775808\n"), <=,
+		AXIS_VERIFY_EQUAL_DTS_LINE_MAX);
+	g_assert_cmpuint(strlen("[null @ 0x0] Application provided invalid, non monotonically increasing dts to muxer in "
+		"stream 0: 1 >= 0\n"), ==, AXIS_VERIFY_EQUAL_DTS_LINE_MIN);
+	/* Two steps back or more, one step forward or more, none. */
+	g_assert_false(equal_line(EQ_HEAD "0: 120 >= 118"));
+	g_assert_false(equal_line(EQ_HEAD "0: 52012 >= 52010"));
+	g_assert_false(equal_line(EQ_HEAD "1: 1 >= -1"));
+	g_assert_false(equal_line(EQ_HEAD "1: 9223372036854775807 >= 9223372036854775805"));
+	g_assert_false(equal_line(EQ_HEAD "1: -9223372036854775806 >= -9223372036854775808"));
 	g_assert_false(equal_line(EQ_HEAD "0: 118 >= 119"));
+	g_assert_false(equal_line(EQ_HEAD "1: -1 >= 0"));
+	g_assert_false(equal_line(EQ_HEAD "1: 9223372036854775806 >= 9223372036854775807"));
+	g_assert_false(equal_line(EQ_HEAD "1: -9223372036854775808 >= -9223372036854775807"));
+	/* The ends of 64 bits against each other: nothing wraps. */
+	g_assert_false(equal_line(EQ_HEAD "1: -9223372036854775808 >= 9223372036854775807"));
+	g_assert_false(equal_line(EQ_HEAD "1: 9223372036854775807 >= -9223372036854775808"));
 	g_assert_false(equal_line(EQ_HEAD "1: 5 >= NOPTS"));
 	g_assert_false(equal_line(EQ_HEAD "1: NOPTS >= NOPTS"));
+	g_assert_false(equal_line(EQ_HEAD "1: NOPTS >= 4"));
 	/* Numbers not as ffmpeg writes them, or past 64 bits. */
 	g_assert_false(equal_line(EQ_HEAD "1: 05 >= 05"));
 	g_assert_false(equal_line(EQ_HEAD "1: 05 >= 5"));
@@ -471,6 +501,13 @@ test_equal_dts(void)
 	g_assert_false(equal_line(EQ_HEAD "1: 9223372036854775808 >= 9223372036854775808"));
 	g_assert_false(equal_line(EQ_HEAD "1: 18446744073709551621 >= 5"));
 	g_assert_false(equal_line(EQ_HEAD "1: 99999999999999999999 >= 99999999999999999999"));
+	g_assert_false(equal_line(EQ_HEAD "1: 06 >= 5"));
+	g_assert_false(equal_line(EQ_HEAD "1: 6 >= 05"));
+	g_assert_false(equal_line(EQ_HEAD "1: +6 >= 5"));
+	g_assert_false(equal_line(EQ_HEAD "1: 0 >= -0"));
+	g_assert_false(equal_line(EQ_HEAD "1: 1 >= -0"));
+	g_assert_false(equal_line(EQ_HEAD "1: 9223372036854775808 >= 9223372036854775807"));
+	g_assert_false(equal_line(EQ_HEAD "1: -9223372036854775808 >= -9223372036854775809"));
 	g_assert_false(equal_line(EQ_HEAD "01: 5 >= 5"));
 	g_assert_false(equal_line(EQ_HEAD "512: 5 >= 5"));
 	g_assert_false(equal_line(EQ_HEAD ": 5 >= 5"));
@@ -512,11 +549,17 @@ test_equal_dts(void)
 	g_assert_cmpuint(equal, ==, 2);
 	g_assert_cmpuint(other, ==, 0);
 	g_assert_null(others);
-	/* A timestamp that goes back is the rest, and only the rest is said. */
-	CLASSIFY(EQ_HEAD "1: 5 >= 5\n" EQ_HEAD "0: 119 >= 118\n", AXIS_VERIFY_ERROR_CAP);
-	g_assert_cmpuint(equal, ==, 1);
-	g_assert_cmpuint(other, ==, strlen(EQ_HEAD "0: 119 >= 118\n"));
-	g_assert_cmpstr(others, ==, EQ_HEAD "0: 119 >= 118\n");
+	/* One step back is counted with them, in one count. */
+	CLASSIFY(EQ_HEAD "1: 5 >= 5\n" EQ_HEAD "0: 119 >= 118\n" EQ_HEAD "0: 7 >= 7\n", AXIS_VERIFY_ERROR_CAP);
+	g_assert_cmpuint(equal, ==, 3);
+	g_assert_cmpuint(other, ==, 0);
+	g_assert_null(others);
+	/* A timestamp that goes back by two steps is the rest, and only the rest
+	 * is said. */
+	CLASSIFY(EQ_HEAD "1: 5 >= 5\n" EQ_HEAD "0: 119 >= 118\n" EQ_HEAD "0: 120 >= 118\n", AXIS_VERIFY_ERROR_CAP);
+	g_assert_cmpuint(equal, ==, 2);
+	g_assert_cmpuint(other, ==, strlen(EQ_HEAD "0: 120 >= 118\n"));
+	g_assert_cmpstr(others, ==, EQ_HEAD "0: 120 >= 118\n");
 	/* ffmpeg's folding of a repeated line is not taken (the decode asks for
 	 * every line). */
 	CLASSIFY(EQ_HEAD "1: 5 >= 5\n    Last message repeated 1 times\n", AXIS_VERIFY_ERROR_CAP);
@@ -546,8 +589,8 @@ test_equal_dts(void)
 	g_assert_cmpuint(e->decode.equal_dts, ==, 3);
 	g_assert_true(axis_verify_judge_decode(e, 64, &detail));
 	g_assert_cmpstr(detail, ==, "The picture and every sound track decode from start to end without an error. ffmpeg "
-		"said 3 times that a decoded frame has the same timestamp as the one before it, which happens where two pieces "
-		"of a title are joined; up to 64 times are allowed.");
+		"said 3 times that a decoded frame's timestamp is the same as the one before it or one step earlier, which "
+		"happens where two pieces of a title are joined; up to 64 times are allowed.");
 	g_clear_pointer(&detail, g_free);
 	/* A conversion's check 5 allows none, with the sentence it always wrote. */
 	g_assert_false(axis_verify_judge_whole(e, &detail));
@@ -561,12 +604,54 @@ test_equal_dts(void)
 	g_assert_nonnull(strstr(detail, "said once that"));
 	g_clear_pointer(&detail, g_free);
 
-	/* A timestamp that goes back fails, and is what the sentence says. */
-	said_run(&e->decode, EQ_HEAD "1: 5 >= 5\n" EQ_HEAD "1: 5 >= 5\n" EQ_HEAD "0: 119 >= 118\n");
+	/* Lines one step back among them pass the same way, counted in the same
+	 * count against the same bound. */
+	said_run(&e->decode, EQ_HEAD "1: 63621120 >= 63621120\n" EQ_HEAD "0: 41713 >= 41712\n"
+		EQ_HEAD "0: 39725 >= 39725\n" EQ_HEAD "1: 98304001 >= 98304000\n");
+	g_assert_cmpuint(e->decode.equal_dts, ==, 4);
+	g_assert_cmpuint(e->decode.other_bytes, ==, 0);
+	g_assert_true(axis_verify_judge_decode(e, 64, &detail));
+	g_assert_cmpstr(detail, ==, "The picture and every sound track decode from start to end without an error. ffmpeg "
+		"said 4 times that a decoded frame's timestamp is the same as the one before it or one step earlier, which "
+		"happens where two pieces of a title are joined; up to 64 times are allowed.");
+	g_clear_pointer(&detail, g_free);
+	g_assert_true(axis_verify_judge_decode(e, 4, &detail));
+	g_clear_pointer(&detail, g_free);
+	g_assert_false(axis_verify_judge_decode(e, 3, &detail));
+	g_assert_true(g_str_has_prefix(detail, "A complete decode of the picture and the sound did not end cleanly: it said "
+		"4 times that a decoded frame's timestamp is the same as the one before it or one step earlier, more than the 3 "
+		"times allowed ("));
+	g_clear_pointer(&detail, g_free);
+	/* A conversion's check 5 allows none of them either. */
+	g_assert_false(axis_verify_judge_whole(e, &detail));
+	g_assert_true(g_str_has_prefix(detail, "A complete decode of the picture and the sound did not end cleanly: "
+		"[null @ 0x55d0c0ffee00] Application provided invalid"));
+	g_clear_pointer(&detail, g_free);
+	/* Only a line one step back. */
+	said_run(&e->decode, EQ_HEAD "0: 41713 >= 41712\n");
+	g_assert_cmpuint(e->decode.equal_dts, ==, 1);
+	g_assert_true(axis_verify_judge_decode(e, 64, &detail));
+	g_assert_nonnull(strstr(detail, "said once that a decoded frame's timestamp is the same as the one before it or one "
+		"step earlier"));
+	g_clear_pointer(&detail, g_free);
+	g_assert_false(axis_verify_judge_whole(e, &detail));
+	g_assert_cmpstr(detail, ==, "A complete decode of the picture and the sound did not end cleanly: " EQ_HEAD "0: 41713 "
+		">= 41712");
+	g_clear_pointer(&detail, g_free);
+
+	/* A timestamp that goes back by two steps fails, and is what the
+	 * sentence says. */
+	said_run(&e->decode, EQ_HEAD "1: 5 >= 5\n" EQ_HEAD "0: 119 >= 118\n" EQ_HEAD "0: 120 >= 118\n");
+	g_assert_cmpuint(e->decode.equal_dts, ==, 2);
 	g_assert_false(axis_verify_judge_decode(e, 64, &detail));
-	g_assert_cmpstr(detail, ==, "A complete decode of the picture and the sound did not end cleanly: " EQ_HEAD "0: 119 "
-		">= 118 (It also said 2 times that a decoded frame has the same timestamp as the one before it, which alone is "
-		"allowed up to 64 times.)");
+	g_assert_cmpstr(detail, ==, "A complete decode of the picture and the sound did not end cleanly: " EQ_HEAD "0: 120 "
+		">= 118 (It also said 2 times that a decoded frame's timestamp is the same as the one before it or one step "
+		"earlier, which alone is allowed up to 64 times.)");
+	g_clear_pointer(&detail, g_free);
+	/* So does one that goes forward. */
+	said_run(&e->decode, EQ_HEAD "1: 5 >= 5\n" EQ_HEAD "0: 118 >= 119\n");
+	g_assert_false(axis_verify_judge_decode(e, 64, &detail));
+	g_assert_nonnull(strstr(detail, "0: 118 >= 119 (It also said once that"));
 	g_clear_pointer(&detail, g_free);
 	/* So does any other line. */
 	said_run(&e->decode, EQ_HEAD "1: 5 >= 5\n[mpeg2video @ 0x55d0c0ffee00] ac-tex damaged at 12 20\n");
@@ -579,15 +664,17 @@ test_equal_dts(void)
 		"0x55d0c0ffee00] ac-tex damaged at 12 20");
 	g_clear_pointer(&detail, g_free);
 
-	/* More than the bound fails; the bound itself passes. */
+	/* More than the bound fails; the bound itself passes.  A third of the
+	 * lines are one step back: one count, one bound. */
 	for (i = 0; i < 65; i++)
-		g_string_append_printf(many, EQ_HEAD "%u: %u >= %u\n", i % 2, 1000 + i, 1000 + i);
+		g_string_append_printf(many, EQ_HEAD "%u: %u >= %u\n", i % 2, 1000 + i + (i % 3 == 0 ? 1 : 0), 1000 + i);
 	said_run(&e->decode, many->str);
 	g_assert_cmpuint(e->decode.equal_dts, ==, 65);
 	g_assert_cmpuint(e->decode.other_bytes, ==, 0);
 	g_assert_false(axis_verify_judge_decode(e, 64, &detail));
 	g_assert_true(g_str_has_prefix(detail, "A complete decode of the picture and the sound did not end cleanly: it said "
-		"65 times that a decoded frame has the same timestamp as the one before it, more than the 64 times allowed ("));
+		"65 times that a decoded frame's timestamp is the same as the one before it or one step earlier, more than the "
+		"64 times allowed ("));
 	g_clear_pointer(&detail, g_free);
 	g_assert_true(axis_verify_judge_decode(e, 65, &detail));
 	g_clear_pointer(&detail, g_free);
@@ -1031,7 +1118,8 @@ measured_saying(
  * Spec (import, dvd-disc-folders; conversion-execution): what the full
  * decode said, measured through the runner from a tool's real standard
  * error.  A DVD title's check 3 quotes what it said besides the lines about
- * a frame with the timestamp of the one before (counted in its sentence),
+ * a frame with the timestamp of the one before, or one step earlier
+ * (counted in its sentence),
  * and all of it when the rest is blank; a conversion's check 5 quotes all
  * of it, so that its sentence is word for word what it always was.
  */
@@ -1043,7 +1131,7 @@ test_measure_said(void)
 	const gchar *mixed = EQ_HEAD "1: 63621120 >= 63621120\n" EQ_HEAD "0: 39725 >= 39725\n"
 		"[ac3 @ 0x55d0c0ffee00] incomplete frame\n";
 	const gchar *blank = EQ_HEAD "1: 5 >= 5\n\n";
-	const gchar *only = EQ_HEAD "1: 5 >= 5\n" EQ_HEAD "1: 9 >= 9\n" EQ_HEAD "0: 7 >= 7\n";
+	const gchar *only = EQ_HEAD "1: 5 >= 5\n" EQ_HEAD "1: 9 >= 9\n" EQ_HEAD "0: 7 >= 7\n" EQ_HEAD "0: 12 >= 11\n";
 	AxisVerifyEvidence *e;
 
 	g_assert_nonnull(dir);
@@ -1070,8 +1158,8 @@ test_measure_said(void)
 	g_assert_cmpstr(e->decode.said, ==, "[ac3 @ 0x55d0c0ffee00] incomplete frame");
 	g_assert_false(axis_verify_judge_decode(e, 64, &detail));
 	g_assert_cmpstr(detail, ==, "A complete decode of the picture and the sound did not end cleanly: [ac3 @ "
-		"0x55d0c0ffee00] incomplete frame (It also said 2 times that a decoded frame has the same timestamp as the one "
-		"before it, which alone is allowed up to 64 times.)");
+		"0x55d0c0ffee00] incomplete frame (It also said 2 times that a decoded frame's timestamp is the same as the one "
+		"before it or one step earlier, which alone is allowed up to 64 times.)");
 	g_clear_pointer(&detail, g_free);
 	axis_verify_evidence_free(e);
 
@@ -1086,13 +1174,14 @@ test_measure_said(void)
 	g_clear_pointer(&detail, g_free);
 	axis_verify_evidence_free(e);
 
-	/* Nothing but such lines: counted, and what it said is them. */
+	/* Nothing but such lines, one of them one step back: counted, and what
+	 * it said is them. */
 	e = measured_saying(dir, only, TRUE);
-	g_assert_cmpuint(e->decode.equal_dts, ==, 3);
+	g_assert_cmpuint(e->decode.equal_dts, ==, 4);
 	g_assert_cmpuint(e->decode.other_bytes, ==, 0);
 	g_assert_true(axis_verify_said_equal_dts(e->decode.said));
 	g_assert_true(axis_verify_judge_decode(e, 64, &detail));
-	g_assert_nonnull(strstr(detail, "ffmpeg said 3 times"));
+	g_assert_nonnull(strstr(detail, "ffmpeg said 4 times"));
 	g_clear_pointer(&detail, g_free);
 	axis_verify_evidence_free(e);
 

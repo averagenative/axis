@@ -1028,12 +1028,13 @@ disc_card(
 	if (placed && g_strcmp0(info->state, "imported") == 0 && repeated > 0) {
 		ADD(card, axis_web_storage_text("help", repeated == 1 && !series ? "The imported file was assembled from a "
 			"DVD: it is the disc's MPEG-2 picture, copied, and large. Where the disc's pieces were joined, some of its "
-			"frames have the same timestamp as the frame before (check 3 above counts them). A conversion's check "
-			"refuses such a file, so Axis does not convert it yet: it is listed as not eligible (Repeated timestamps "
-			"from a DVD)." : "The imported files were assembled from a DVD: each is the disc's MPEG-2 picture, "
-			"copied, and large. In a file whose check 3 above counts frames with the same timestamp as the frame "
-			"before, where the disc's pieces were joined, a conversion's check refuses it, so Axis does not convert "
-			"that file yet: it is listed as not eligible (Repeated timestamps from a DVD)."));
+			"frames have the same timestamp as the frame before, or one step earlier (check 3 above counts them). A "
+			"conversion's check refuses such a file, so Axis does not convert it yet: it is listed as not eligible "
+			"(Repeated timestamps from a DVD)." : "The imported files were assembled from a DVD: each is the disc's "
+			"MPEG-2 picture, copied, and large. In a file whose check 3 above counts frames with the same timestamp as "
+			"the frame before, or one step earlier, where the disc's pieces were joined, a conversion's check refuses "
+			"it, so Axis does not convert that file yet: it is listed as not eligible (Repeated timestamps from a "
+			"DVD)."));
 	} else if (placed && g_strcmp0(info->state, "imported") == 0) {
 		HtmxNode *line = axis_web_storage_text("help", "The imported file was assembled from a DVD: it is the disc's "
 			"MPEG-2 picture, copied, and large. A conversion profile can make it smaller, as for any file of the "

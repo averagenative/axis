@@ -361,14 +361,15 @@ axis_verify_status_from_string(
 	return FALSE;
 }
 
-/* ── The null muxer's equal timestamps ──────────────────────────── */
+/* ── The null muxer's equal timestamps (or one step back) ───────── */
 
 #define EQUAL_DTS_START  "[null @ 0x"
 #define EQUAL_DTS_MIDDLE "] Application provided invalid, non monotonically increasing dts to muxer in stream "
 
-/* The shortest such line: one hex digit, stream 0, "0 >= 0", a newline.
- * The longest: sixteen hex digits, the highest stream there is, and two
- * numbers of the most characters a 64-bit one is written in. */
+/* The shortest such line: one hex digit, stream 0, "0 >= 0" (or "1 >= 0"),
+ * a newline.  The longest: sixteen hex digits, the highest stream there is,
+ * and two numbers of the most characters a 64-bit one is written in (a step
+ * back, "-9223372036854775807 >= -9223372036854775808", is no longer). */
 G_STATIC_ASSERT(AXIS_VERIFY_EQUAL_DTS_LINE_MIN ==
 	sizeof(EQUAL_DTS_START) - 1 + 1 + sizeof(EQUAL_DTS_MIDDLE) - 1 + sizeof("0: 0 >= 0\n") - 1);
 G_STATIC_ASSERT(AXIS_VERIFY_MAX_TRACKS <= 1000);
@@ -456,7 +457,10 @@ axis_verify_equal_dts_line(
 	    !take_number(&at, end, TRUE, &previous) || !take(&at, end, " >= ") ||
 	    !take_number(&at, end, TRUE, &current))
 		return FALSE;
-	return at == end && previous == current;
+	/* The same timestamp, or one step before it: previous is current + 1,
+	 * written so that nothing overflows (previous > current, so previous is
+	 * above G_MININT64 and previous - 1 is a number). */
+	return at == end && (previous == current || (previous > current && previous - 1 == current));
 }
 
 gboolean
@@ -533,6 +537,10 @@ clean(const AxisVerifyRun *run)
 	return run->status == AXIS_PROBE_RUN_OK && run->error_bytes == 0;
 }
 
+/* What a line axis_verify_equal_dts_line() takes says, in the check's
+ * sentences. */
+#define EQUAL_DTS_SAID "a decoded frame's timestamp is the same as the one before it or one step earlier"
+
 /* "once", "3 times". */
 static gchar *
 times_text(guint n)
@@ -589,19 +597,18 @@ axis_verify_judge_decode(
 				said(run));
 		else
 			*detail = g_strdup_printf("A complete decode of the picture and the sound did not end cleanly: %s (It "
-				"also said %s that a decoded frame has the same timestamp as the one before it, which alone is "
-				"allowed up to %u times.)", said(run), times, equal_dts_max);
+				"also said %s that " EQUAL_DTS_SAID ", which alone is allowed up to %u times.)", said(run), times,
+				equal_dts_max);
 		return FALSE;
 	}
 	if (run->equal_dts > equal_dts_max) {
 		*detail = g_strdup_printf("A complete decode of the picture and the sound did not end cleanly: it said %s that "
-			"a decoded frame has the same timestamp as the one before it, more than the %u times allowed (%s)", times,
-			equal_dts_max, said(run));
+			EQUAL_DTS_SAID ", more than the %u times allowed (%s)", times, equal_dts_max, said(run));
 		return FALSE;
 	}
 	*detail = g_strdup_printf("The picture and every sound track decode from start to end without an error. ffmpeg "
-		"said %s that a decoded frame has the same timestamp as the one before it, which happens where two pieces of "
-		"a title are joined; up to %u times are allowed.", times, equal_dts_max);
+		"said %s that " EQUAL_DTS_SAID ", which happens where two pieces of a title are joined; up to %u times are "
+		"allowed.", times, equal_dts_max);
 	return TRUE;
 }
 

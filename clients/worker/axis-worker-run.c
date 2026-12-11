@@ -530,9 +530,10 @@ on_reported(
 			if (status == 401)
 				became_fatal(w, "the daemon refused this worker's token (was it revoked?)");
 			/* A DVD title's decode that counted frames with the timestamp of
-			 * the one before: a daemon of an earlier release does not read
-			 * the count and refuses the whole result.  Its title then fails
-			 * with its job's lease, so the cause is said here. */
+			 * the one before (or one step earlier): a daemon of an earlier
+			 * release does not read the count and refuses the whole result.
+			 * Its title then fails with its job's lease, so the cause is said
+			 * here. */
 			if (status == 400) {
 				guint counted = 0;
 
@@ -541,9 +542,10 @@ on_reported(
 					counted = job->run->disc_result->evidence->decode.equal_dts;
 				g_mutex_unlock(&job->run->lock);
 				if (counted > 0)
-					g_warning("job %" G_GINT64_FORMAT ": the result counts %u frames with the timestamp of the one "
-						"before in the DVD title's decode; a daemon of an earlier release than this worker refuses such "
-						"a result. Update the daemon first, then its workers", job->run->job->id, counted);
+					g_warning("job %" G_GINT64_FORMAT ": the result counts %u frames whose timestamp is the same as "
+						"the one before or one step earlier in the DVD title's decode; a daemon of an earlier release "
+						"than this worker refuses such a result. Update the daemon first, then its workers",
+						job->run->job->id, counted);
 			}
 		}
 	}

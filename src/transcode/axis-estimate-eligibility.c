@@ -32,8 +32,8 @@ static const struct
 	  "link, or the download, sees." },
 	{ "repeated_timestamps", "Repeated timestamps from a DVD",
 	  "Axis assembled it from a DVD title, and where the disc's pieces were joined some of its frames have the "
-	  "same timestamp as the frame before. A conversion's check refuses such a file, so Axis cannot convert it "
-	  "yet." },
+	  "same timestamp as the frame before, or one step earlier. A conversion's check refuses such a file, so Axis "
+	  "cannot convert it yet." },
 	{ "not_probed", "File not read yet",
 	  "Nothing is known yet of what is inside it. It is probed by itself; until then it is not converted." },
 	{ "probe_failed", "File could not be read",
