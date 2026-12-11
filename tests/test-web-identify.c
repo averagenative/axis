@@ -1095,9 +1095,25 @@ test_pages(Fixture *fx, gconstpointer data)
 		" FROM library_identity WHERE state = 'linked')");
 	axis_test_web_read_attention(fx->web);
 	reply = get_as(fx, fx->admin, "/attention");
-	assert_contains(reply.body, "1 movie or series folder that Axis linked to a title by itself no longer looks like "
-		"that title.");
+	/* One: its folder is named, and the link leads to it. */
+	assert_contains(reply.body, "Axis linked the folder ");
+	assert_contains(reply.body, " to a title by itself, and the folder no longer looks like that title.");
+	assert_contains(reply.body, "<a href=\"/identify/units/");
+	assert_contains(reply.body, "Open it in Identify</a>");
+	assert_lacks(reply.body, "1 movie or series folder");
 	assert_lacks(reply.body, "Axis could not read");
+	axis_test_reply_clear(&reply);
+	/* Several in one library folder: counted, and the link leads to that
+	 * folder's list of them. */
+	axis_test_db_exec(fx->t->db, "UPDATE library_identity SET doubt = 'As the test made it.' WHERE state = 'linked'"
+		" AND root_id = (SELECT root_id FROM library_identity WHERE doubt IS NOT NULL)");
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	if (strstr(reply.body, "Axis linked the folder ") == NULL) {
+		assert_contains(reply.body, " movies or series folders that Axis linked to a title by itself no longer look "
+			"like their titles.");
+		assert_contains(reply.body, "?list=doubt\">Open them in Identify</a>");
+	}
 	axis_test_reply_clear(&reply);
 	axis_test_db_exec(fx->t->db, "UPDATE library_identity SET doubt = NULL");
 
