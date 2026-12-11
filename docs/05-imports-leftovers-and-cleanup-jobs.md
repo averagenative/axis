@@ -733,7 +733,10 @@ download's folder.
 4. Tick **Delete NAME for good**, and select **Delete this leftover**. Deleting cannot be
    undone. Only this entry goes. Axis follows no symbolic link, enters no
    other filesystem, and keeps a file that has another name in the library.
-   Axis deletes nothing unless you ask, one entry at a time.
+
+Axis deletes nothing unless you ask: one entry, or many after a review, as
+described in [Delete many leftovers at once](#delete-many-leftovers-at-once).
+Nothing is deleted by itself, on a schedule or by a setting.
 
 An entry that does not say **Yes** gives its reason: it is in use at the
 client, Axis cannot tell it apart from what the client has, or it is not
@@ -758,6 +761,63 @@ page says the same under **Problem**: within a minute after you select
 **Test**, and otherwise within the hour.
 
 ![The Leftovers in the download folders page: nothing left at qBittorrent, and a folder and a file at SABnzbd that belong to no download and no import](images/05-leftovers.png)
+
+### Delete many leftovers at once
+
+When a client's card has an entry that says **Yes**, the card has one or
+two more buttons:
+
+- **Delete the empty folders (N)** deletes the folders that hold nothing
+  at all. A folder that holds only empty folders is not empty, so it is not
+  counted. This button appears only when the card has at least one empty
+  folder that can be deleted.
+- **Delete every leftover that can be deleted (N, SIZE)** deletes every
+  entry that says **Yes**: files, and folders with everything in them.
+
+To delete many leftovers:
+
+1. On the client's card, select one of the two buttons. A review page
+   opens. It shows the client, its **Download folder for Axis**, the
+   **Disk**, the number of entries, their **Size**, and the first 50
+   entries by name. Opening the page deletes nothing.
+2. Read the list. Tick **Delete these N empty folders for good** or
+   **Delete these N leftovers for good**, then select **Delete these empty
+   folders** or **Delete these leftovers**. Deleting cannot be undone.
+3. The result page says how many entries were deleted, which were left and
+   why, grouped by reason, and what is left in the client's folder.
+
+Axis deletes only the entries that the review listed. An entry that appears
+after the review is not deleted. When Axis comes to each entry, it asks the
+client again and checks every rule again, as **Delete** on one entry does.
+Axis leaves an entry when one of these is true:
+
+- It became a download's or an import's after the review, or it is in use
+  at the client.
+- Axis cannot tell it apart from what the client has now.
+- It changed after the review: another file or folder has its name, a file
+  was written to, a file or folder was added to, removed from or written to
+  anywhere inside a folder, or an empty folder holds something now. Axis
+  checks the whole folder before it removes the first name in it, and leaves
+  all of it when anything changed. It goes by the time of change, which
+  setting a file's modification time back does not hide.
+- It is not Axis's to delete any more.
+
+Axis removes an empty folder alone and never anything in it. A folder that
+gets a file before Axis comes to it stays, with the file.
+
+Axis deletes nothing more from the point where something stops the whole
+folder: the client cannot be asked what it has, the disk is away or cannot
+be written, **Read-only storage** is on, or another client keeps Axis's
+downloads in the same folder. If that is met at the first entry, nothing is
+deleted. If it is met later, what Axis deleted before stays deleted and the
+result page counts it, says why it stopped and how many it did not reach.
+
+A review can be confirmed once, by the person who opened it, within 30
+minutes. If Axis restarts in between, open the review again. Axis deletes
+one client's leftovers at a time, and works for at most 30 seconds on one
+confirmation. When the time is up, the result page says how many entries
+Axis did not reach. Open the review again to go on with them. Axis writes
+one line to its log for each confirmation, with the counts.
 
 ## Run a cleanup job of your own
 
@@ -790,6 +850,9 @@ Here is what happens in each case:
 | Every import is a copy and space doubles for a while | The download folder and the library are on different disks, or on one disk mounted twice. See the layout rule above. |
 | **Files gone** on an import you did not expect | A cleanup job deleted the download first. Make its age longer than your slowest import. |
 | A leftover does not say **Yes** | Read its reason. Delete it by hand on the disk if you are sure. |
+| After you confirm many leftovers, the page says "this review is not current" | The review was confirmed already, it is more than 30 minutes old, or Axis restarted since. Nothing was deleted. Select **Review it again**. |
+| The result page says "Axis stopped after about 30 seconds" | The folder holds more than Axis deletes in one run. Select **Review it again** to go on with the rest. |
+| A folder stays after **Delete the empty folders** | It holds something, even if only empty folders, or it got something after the review. Delete it with **Delete** on its row. |
 | **Duplicates** says "Nothing was removed: the files, their links or their disks changed since this page was shown" | Something changed after you opened the review. The page shows the files as they are now. Look again, then confirm. |
 | **Duplicates** says "An import of ... is open" or "A download for ... is on the way" | An import or a download of the same title can replace these files. Let it finish, or dismiss the import or remove the download, then open the review again. |
 | **Duplicates** says a file "cannot be removed here" | The file is hard-linked, on a disk that cannot be written, or the only file of another episode. The message says which. Nothing was removed. |
@@ -848,6 +911,10 @@ Here is what happens in each case:
   each moved into the library on the same disk. The torrent moved after
   its client confirmed it was gone. The **Leftovers in the download folders** page listed and deleted
   what was left.
+- **Delete the empty folders** and **Delete every leftover that can be
+  deleted** have run in tests only, with a test double for the client, on
+  a real database and a real directory for the disk. They have not run on a
+  real server or in a browser.
 - The cross-disk copy path (**Moved (copied, verified)**) has not run on
   real hardware. The tests cover it.
 - The behaviour of your own cleanup job (**Files gone**, the recorded

@@ -823,6 +823,10 @@ typedef struct
 #define AXIS_IMPORT_LEFTOVERS_SHOWN      200
 #define AXIS_IMPORT_LEFTOVERS_COUNTED    10000
 #define AXIS_IMPORT_LEFTOVER_SIZE_NAMES  2000
+/* The entries after the first %AXIS_IMPORT_LEFTOVERS_SHOWN are looked into
+ * over at most this many names in all, for the totals of the actions on
+ * every leftover (a folder past it is counted with its size not known). */
+#define AXIS_IMPORT_LEFTOVERS_SIZE_BUDGET 100000
 
 /**
  * AxisImportLeftover:
@@ -835,6 +839,8 @@ typedef struct
  * @modified_us: its modification time
  * @deletable: Axis's rules let a person delete it now
  * @why: (nullable) when not, why
+ * @empty: a folder with nothing in it at all, not even an empty folder
+ *   (looked at when listed with detail)
  *
  * One entry of a client's folder for Axis that no download Axis follows and
  * no import still open accounts for.
@@ -850,6 +856,7 @@ typedef struct
 	gint64    modified_us;
 	gboolean  deletable;
 	gchar    *why;
+	gboolean  empty;
 } AxisImportLeftover;
 
 void
@@ -874,6 +881,20 @@ axis_import_leftover_free(AxisImportLeftover *entry);
  * @caution: (nullable) why nothing at all is offered for this client now
  *   (its list could not be had, was not whole, or held what Axis could not
  *   read)
+ * @n_deletable: (with detail) of every entry counted, not only those in
+ *   @entries, those Axis's rules let a person delete now (each looked at as
+ *   an entry of @entries is)
+ * @n_empty: of those, the empty folders (see #AxisImportLeftover)
+ * @bytes_deletable: what those hold (@bytes_partial: at least that much: a
+ *   folder was added up only in part, or not at all past
+ *   %AXIS_IMPORT_LEFTOVERS_SIZE_BUDGET)
+ * @volume_id, @rel_path: (when it could be looked in) the client's folder
+ *   for Axis on its volume, what a review is bound to
+ * @write_problem: (nullable) why nothing can be deleted now (read-only
+ *   storage, a volume away or mounted read-only)
+ * @reviewed_ns: (axis_import_leftovers_review() only) when the review began,
+ *   on the clock the filesystem stamps with, in nanoseconds since the epoch:
+ *   what a deletion of the review compares change times with
  */
 typedef struct
 {
@@ -887,6 +908,14 @@ typedef struct
 	gboolean   more;
 	guint      n_kept;
 	gchar     *caution;
+	guint      n_deletable;
+	guint      n_empty;
+	guint64    bytes_deletable;
+	gboolean   bytes_partial;
+	gint64     volume_id;
+	gchar     *rel_path;
+	gchar     *write_problem;
+	gint64     reviewed_ns;
 } AxisImportLeftoverFolder;
 
 void
@@ -924,6 +953,48 @@ typedef enum
 } AxisImportLeftoverOutcome;
 
 /**
+ * AxisImportLeftoverWhy:
+ * @AXIS_IMPORT_LEFTOVER_WHY_NONE: deleted, or gone
+ * @AXIS_IMPORT_LEFTOVER_WHY_FOLDER: nothing in the client's folder may be
+ *   deleted now: it cannot be looked in (it is not its own, not mapped, ...),
+ *   the client cannot be asked or lists what Axis cannot read, a download is
+ *   loose in it or has no place known yet, or it is not the folder a review
+ *   was of
+ * @AXIS_IMPORT_LEFTOVER_WHY_STORAGE: the volume cannot be written now
+ *   (storage read-only, the volume offline or mounted read-only)
+ * @AXIS_IMPORT_LEFTOVER_WHY_IN_USE: a download Axis follows or an import
+ *   still open is in it or around it now
+ * @AXIS_IMPORT_LEFTOVER_WHY_CLIENT: it may be what the client has now: a
+ *   name the client gives a download it has not finished, or one that
+ *   differs from a download's only by case or by how its letters are written
+ * @AXIS_IMPORT_LEFTOVER_WHY_NOT_AXIS: not Axis's to delete: a symbolic link,
+ *   another filesystem, not a file or a folder, a library root, or a folder
+ *   too large or too deep for the removal
+ * @AXIS_IMPORT_LEFTOVER_WHY_NOT_EMPTY: (empty folders only) not an empty
+ *   folder now
+ * @AXIS_IMPORT_LEFTOVER_WHY_CHANGED: something else has its name now, or it
+ *   changed while Axis looked at it
+ * @AXIS_IMPORT_LEFTOVER_WHY_FAILED: the system refused (it cannot be looked
+ *   at, opened or removed), or a folder was deleted only in part
+ * @AXIS_IMPORT_LEFTOVER_WHY_N: the number of the above
+ *
+ * Why an entry was not deleted, by kind, for a page that groups them.
+ */
+typedef enum
+{
+	AXIS_IMPORT_LEFTOVER_WHY_NONE,
+	AXIS_IMPORT_LEFTOVER_WHY_FOLDER,
+	AXIS_IMPORT_LEFTOVER_WHY_STORAGE,
+	AXIS_IMPORT_LEFTOVER_WHY_IN_USE,
+	AXIS_IMPORT_LEFTOVER_WHY_CLIENT,
+	AXIS_IMPORT_LEFTOVER_WHY_NOT_AXIS,
+	AXIS_IMPORT_LEFTOVER_WHY_NOT_EMPTY,
+	AXIS_IMPORT_LEFTOVER_WHY_CHANGED,
+	AXIS_IMPORT_LEFTOVER_WHY_FAILED,
+	AXIS_IMPORT_LEFTOVER_WHY_N
+} AxisImportLeftoverWhy;
+
+/**
  * axis_import_leftover_delete:
  * @stored: the entry's name in the stored form, as the list gave it
  * @inode: its inode, as the list gave it
@@ -935,7 +1006,9 @@ typedef enum
  * read-only or the volume is offline or mounted read-only), the entry being
  * the very inode listed, one name directly in the client's folder for Axis,
  * not a link, holding no library root; then the write layer's own removal of
- * a file or a whole folder.  Fails only for the database.
+ * a file or a whole folder.  Fails only for the database.  As
+ * axis_import_leftover_delete_full() with a file or a whole folder, and any
+ * folder of the client's.
  */
 gboolean
 axis_import_leftover_delete(
@@ -946,6 +1019,144 @@ axis_import_leftover_delete(
 	AxisImportLeftoverOutcome   *outcome,
 	gchar                      **text,
 	GError                     **error
+);
+
+/**
+ * axis_import_leftover_delete_full:
+ * @reviewed: the entry is one a person reviewed (a deletion of many); with
+ *   it, @modified_us is the entry's modification time as the review saw it
+ *   (0, the epoch, is a time too, and checked), and an entry changed since
+ *   (a file written, a name added to or removed from a folder) is left,
+ *   %AXIS_IMPORT_LEFTOVER_WHY_CHANGED
+ * @reviewed_ns: when @reviewed, the time the review began; a file, or a
+ *   folder or anything in it, with a change time at or after it is left
+ *   (axis_volume_write_remove_folder_since())
+ * @empty_only: delete the entry only when it is an empty folder, by the
+ *   write layer's removal of an empty folder (one rmdir, which the system
+ *   refuses for a folder that holds anything); else a file, or a folder with
+ *   everything in it
+ * @volume_id: with @rel_path, the client's folder for Axis a review was of:
+ *   nothing is deleted when the client's folder is another one now; 0 and
+ *   %NULL for any
+ * @why: (out) (optional): when it was not deleted, why, by kind
+ *
+ * The one deletion of an entry, for the page's Delete and for each entry of
+ * a deletion of many (axis_import_leftovers_delete_reviewed()): the client
+ * and every other client whose mappings reach its folder asked again what
+ * they have now, the folder's own blocks first (%AXIS_IMPORT_LEFTOVER_WHY_FOLDER),
+ * then the entry's.
+ */
+gboolean
+axis_import_leftover_delete_full(
+	AxisImport                  *self,
+	gint64                       client_id,
+	const gchar                 *stored,
+	guint64                      inode,
+	gboolean                     reviewed,
+	gint64                       modified_us,
+	gint64                       reviewed_ns,
+	gboolean                     empty_only,
+	gint64                       volume_id,
+	const gchar                 *rel_path,
+	AxisImportLeftoverOutcome   *outcome,
+	AxisImportLeftoverWhy       *why,
+	gchar                      **text,
+	GError                     **error
+);
+
+/**
+ * axis_import_leftovers_review:
+ * @empty_only: the empty folders only; else every entry that can be deleted
+ * @folder: (out) (nullable): the client's folder as the list sees it now
+ *   (its problem, its caution, its counts), with @entries every entry that a
+ *   deletion of many would be asked to delete, by name, at most
+ *   %AXIS_IMPORT_LEFTOVERS_COUNTED; %NULL when there is no such client
+ *
+ * What "Delete the empty folders" or "Delete every leftover that can be
+ * deleted" would delete at @client_id now: the entries the list says may be
+ * deleted (and, with @empty_only, are empty folders).  Deletes nothing and
+ * records nothing.
+ */
+gboolean
+axis_import_leftovers_review(
+	AxisImport                 *self,
+	gint64                      client_id,
+	gboolean                    empty_only,
+	AxisImportLeftoverFolder  **folder,
+	GError                    **error
+);
+
+/* At most this many failures are kept by name in a report. */
+#define AXIS_IMPORT_LEFTOVERS_FAILURES_KEPT 20
+
+/**
+ * AxisImportLeftoversReport:
+ * @deleted: entries deleted
+ * @deleted_bytes: what they held, as the review saw them (@deleted_partial:
+ *   at least)
+ * @gone: entries that were not there any more
+ * @skipped: by #AxisImportLeftoverWhy, entries left
+ * @skipped_first: by #AxisImportLeftoverWhy, (nullable) the words for the
+ *   first entry left so
+ * @failures: (element-type utf8) the first failures' words, at most
+ *   %AXIS_IMPORT_LEFTOVERS_FAILURES_KEPT (all of them are counted in
+ *   @skipped[%AXIS_IMPORT_LEFTOVER_WHY_FAILED])
+ * @not_reached: entries reviewed that were not looked at: the run stopped
+ *   (@stopped says why)
+ * @stopped: (nullable) why the run stopped before its end: the folder's
+ *   blocks, the volume, the time a run may take, the database
+ * @stopped_why: the kind of @stopped (%AXIS_IMPORT_LEFTOVER_WHY_NONE for the
+ *   time, Axis stopping, or the database)
+ * @out_of_time: the run stopped at its deadline
+ *
+ * The words of @skipped_first and @stopped are the deletion's, without its
+ * "Nothing was deleted: ".
+ */
+typedef struct
+{
+	guint                  deleted;
+	guint64                deleted_bytes;
+	gboolean               deleted_partial;
+	guint                  gone;
+	guint                  skipped[AXIS_IMPORT_LEFTOVER_WHY_N];
+	gchar                 *skipped_first[AXIS_IMPORT_LEFTOVER_WHY_N];
+	GPtrArray             *failures;
+	guint                  not_reached;
+	gchar                 *stopped;
+	AxisImportLeftoverWhy  stopped_why;
+	gboolean               out_of_time;
+} AxisImportLeftoversReport;
+
+void
+axis_import_leftovers_report_clear(AxisImportLeftoversReport *report);
+
+/**
+ * axis_import_leftovers_delete_reviewed:
+ * @reviewed: what axis_import_leftovers_review() gave for the review a
+ *   person confirmed
+ * @empty_only: as the review was made
+ * @deadline_us: (monotonic) no entry is begun after it; 0 for none
+ * @cancellable: (nullable): no entry is begun once it is cancelled
+ * @report: (out caller-allocates): what happened (clear it with
+ *   axis_import_leftovers_report_clear())
+ *
+ * Deletes the entries of @reviewed, and nothing else, one after another in
+ * the order of the review, each through axis_import_leftover_delete_full()
+ * (every rule asked again for that entry, the client asked again, the folder
+ * bound to the one reviewed), with no transaction or lock held between them.
+ * An entry a rule refuses is left and counted by why; the first refusal of
+ * the folder's or the volume's stops the run there, and so do @deadline_us
+ * and @cancellable.  Fails for nothing: a database error stops the run and is
+ * said in @report.
+ */
+void
+axis_import_leftovers_delete_reviewed(
+	AxisImport                      *self,
+	const AxisImportLeftoverFolder  *reviewed,
+	gboolean                         empty_only,
+	gint64                           deadline_us,
+	GCancellable                    *cancellable,
+	AxisImportLeftoversReport       *report
 );
 
 /* The cleanup job's work (import.cleanup); @import_id 0 for everything due,
@@ -2863,6 +3074,11 @@ typedef enum
  * (@file_id: the library file), before each one's record: anything but GO
  * leaves the record unmade, as a lost database or a daemon that stopped
  * there would, for the cleanup to finish.
+ *
+ * And, with @import_id 0, by the deletion of a leftover
+ * (axis_import_leftover_delete_full()): "leftover_checked" once every rule
+ * let it go and right before its removal (@file_id: its inode); the verdict
+ * is ignored (a test changes the disk there, as another program might).
  */
 typedef AxisImportHookVerdict (*AxisImportHook)(
 	const gchar *step,

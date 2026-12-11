@@ -513,6 +513,8 @@ axis_web_imports_new(
 	self = g_new0(AxisWebImports, 1);
 	self->import = axis_import_ref(import);
 	self->settings = settings;
+	self->leftover_runs = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
+	self->cancellable = g_cancellable_new();
 	return self;
 }
 
@@ -552,6 +554,7 @@ axis_web_imports_stop(AxisWebImports *self)
 	g_return_if_fail(self != NULL);
 
 	self->stopping = TRUE;
+	g_cancellable_cancel(self->cancellable);
 	while (self->pending > 0)
 		g_main_context_iteration(NULL, TRUE);
 }
@@ -564,6 +567,9 @@ axis_web_imports_free(AxisWebImports *self)
 	axis_web_imports_stop(self);
 	if (self->preview != NULL)
 		axis_web_preview_unref(self->preview);
+	g_clear_pointer(&self->leftover_reviews, g_ptr_array_unref);
+	g_clear_pointer(&self->leftover_runs, g_hash_table_unref);
+	g_clear_object(&self->cancellable);
 	if (self->library != NULL)
 		axis_library_unref(self->library);
 	axis_import_unref(self->import);

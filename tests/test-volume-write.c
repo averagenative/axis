@@ -28,6 +28,7 @@
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "axis-test-db.h"
@@ -985,6 +986,120 @@ test_remove_folder(Fixture *fx, gconstpointer data)
 	g_assert_true(g_file_test(deep, G_FILE_TEST_IS_DIR));
 }
 
+static AxisVolumeFolderOutcome
+remove_empty_folder(
+	Fixture     *fx,
+	const gchar *name,
+	guint64      ino
+){
+	g_autoptr(AxisVolumeGuard) guard = guard_of(fx);
+	g_autoptr(GError) error = NULL;
+	AxisVolumeFolderOutcome outcome = AXIS_VOLUME_FOLDER_REMOVED;
+	gint downloads = open_dir(guard, "Downloads");
+
+	g_assert_true(axis_volume_write_remove_empty_folder(guard, downloads, name, ino, &outcome, &error));
+	g_assert_no_error(error);
+	close(downloads);
+	return outcome;
+}
+
+/* Spec (storage-volumes): an empty folder is removed by one rmdir of its own
+ * name: a folder that holds anything, even only an empty folder, is left
+ * whole; something that is not the folder looked at, a link at its name, or a
+ * file, is left; and nothing is removed while storage is read-only. */
+static void
+test_remove_empty_folder(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *downloads = NULL;
+	g_autofree gchar *empty = NULL;
+	g_autofree gchar *holder = NULL;
+	g_autofree gchar *inner = NULL;
+	g_autofree gchar *with_file = NULL;
+	g_autofree gchar *kept = NULL;
+	g_autofree gchar *outside_dir = NULL;
+	struct stat st;
+
+	if (fx->t == NULL)
+		return;
+	downloads = g_build_filename(fx->disk, "Downloads", NULL);
+	empty = g_build_filename(downloads, "Empty.Job.2006", NULL);
+	holder = g_build_filename(downloads, "Holder.Job.2007", NULL);
+	inner = g_build_filename(holder, "Sample", NULL);
+	with_file = g_build_filename(downloads, "File.Job.2008", NULL);
+	kept = g_build_filename(with_file, "kept.nfo", NULL);
+	outside_dir = g_build_filename(fx->t->dir, "not-the-volume-empty", NULL);
+	axis_test_storage_mkdir(empty);
+	axis_test_storage_mkdir(inner);
+	axis_test_storage_mkdir(with_file);
+	axis_test_storage_write(kept, "kept");
+	axis_test_storage_mkdir(outside_dir);
+
+	/* Not the folder looked at (another inode): left. */
+	g_assert_cmpint(remove_empty_folder(fx, "Empty.Job.2006", inode_of(holder)), ==, AXIS_VOLUME_FOLDER_CHANGED);
+	g_assert_true(g_file_test(empty, G_FILE_TEST_IS_DIR));
+
+	/* Read-only, with a guard taken before: refused, nothing removed. */
+	{
+		g_autoptr(AxisVolumeGuard) guard = guard_of(fx);
+		g_autoptr(GError) error = NULL;
+		AxisVolumeFolderOutcome outcome;
+		gint dir = open_dir(guard, "Downloads");
+
+		set_read_only(fx, TRUE);
+		g_assert_false(axis_volume_write_remove_empty_folder(guard, dir, "Empty.Job.2006", inode_of(empty), &outcome,
+			&error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_READ_ONLY);
+		close(dir);
+		set_read_only(fx, FALSE);
+	}
+	g_assert_true(g_file_test(empty, G_FILE_TEST_IS_DIR));
+
+	/* Holding a file, or only an empty folder: not empty, left whole. */
+	g_assert_cmpint(remove_empty_folder(fx, "File.Job.2008", inode_of(with_file)), ==, AXIS_VOLUME_FOLDER_NOT_EMPTY);
+	g_assert_true(g_file_test(kept, G_FILE_TEST_IS_REGULAR));
+	g_assert_cmpint(remove_empty_folder(fx, "Holder.Job.2007", inode_of(holder)), ==, AXIS_VOLUME_FOLDER_NOT_EMPTY);
+	g_assert_true(g_file_test(inner, G_FILE_TEST_IS_DIR));
+
+	/* The empty folder: removed; then gone. */
+	g_assert_cmpint(remove_empty_folder(fx, "Empty.Job.2006", inode_of(empty)), ==, AXIS_VOLUME_FOLDER_REMOVED);
+	g_assert_cmpint(lstat(empty, &st), ==, -1);
+	g_assert_true(g_file_test(downloads, G_FILE_TEST_IS_DIR));
+	g_assert_cmpint(remove_empty_folder(fx, "Empty.Job.2006", inode_of(holder)), ==, AXIS_VOLUME_FOLDER_GONE);
+
+	/* A link to an empty folder at its name, then a file: not a folder, left. */
+	g_assert_cmpint(symlink(outside_dir, empty), ==, 0);
+	g_assert_cmpint(remove_empty_folder(fx, "Empty.Job.2006", inode_of(outside_dir)), ==,
+		AXIS_VOLUME_FOLDER_NOT_FOLDER);
+	g_assert_cmpint(lstat(empty, &st), ==, 0);
+	g_assert_true(S_ISLNK(st.st_mode));
+	g_assert_true(g_file_test(outside_dir, G_FILE_TEST_IS_DIR));
+	g_assert_cmpint(unlink(empty), ==, 0);
+	axis_test_storage_write(empty, "a file, not a folder");
+	g_assert_cmpint(remove_empty_folder(fx, "Empty.Job.2006", inode_of(empty)), ==, AXIS_VOLUME_FOLDER_NOT_FOLDER);
+	g_assert_true(g_file_test(empty, G_FILE_TEST_IS_REGULAR));
+
+	/* A name that is not one folder's name, or a folder not looked at, is
+	 * refused. */
+	{
+		g_autoptr(AxisVolumeGuard) guard = guard_of(fx);
+		g_autoptr(GError) error = NULL;
+		AxisVolumeFolderOutcome outcome;
+		gint dir = open_dir(guard, "Downloads");
+
+		g_assert_false(axis_volume_write_remove_empty_folder(guard, dir, "Holder.Job.2007", 0, &outcome, &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+		g_clear_error(&error);
+		g_assert_false(axis_volume_write_remove_empty_folder(guard, dir, "..", 0, &outcome, &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+		g_clear_error(&error);
+		g_assert_false(axis_volume_write_remove_empty_folder(guard, dir, "Holder.Job.2007/Sample", 0, &outcome,
+			&error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+		close(dir);
+	}
+	g_assert_true(g_file_test(inner, G_FILE_TEST_IS_DIR));
+}
+
 static AxisVolumeRecycledOutcome
 remove_file(
 	Fixture     *fx,
@@ -1799,6 +1914,148 @@ test_rename_and_restore(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* The time a review would be made at, as the system stamps it. */
+static gint64
+review_time_ns(void)
+{
+	struct timespec now;
+
+	g_assert_cmpint(clock_gettime(CLOCK_REALTIME_COARSE, &now), ==, 0);
+	return (gint64)now.tv_sec * G_GINT64_CONSTANT(1000000000) + now.tv_nsec;
+}
+
+/* Written to in place, its modification time put back as it was: only its
+ * change time shows it. */
+static void
+write_in_place(const gchar *path)
+{
+	struct timespec before[2];
+	struct stat st;
+	FILE *file;
+
+	g_assert_cmpint(stat(path, &st), ==, 0);
+	before[0] = st.st_atim;
+	before[1] = st.st_mtim;
+	file = fopen(path, "ab");
+	g_assert_nonnull(file);
+	fputs("more", file);
+	g_assert_cmpint(fclose(file), ==, 0);
+	g_assert_cmpint(utimensat(AT_FDCWD, path, before, 0), ==, 0);
+	g_assert_cmpint(stat(path, &st), ==, 0);
+	g_assert_cmpint(st.st_mtim.tv_nsec, ==, before[1].tv_nsec);
+}
+
+/* Spec (storage-volumes): a folder removed since a review is left whole,
+ * nothing removed, when the folder or anything deep inside it has a change
+ * time at or after the review's: a name added in a subfolder, a file
+ * written to in place with its modification time put back; a file the same;
+ * what did not change goes, and a removal with no review time is as it was. */
+static void
+test_remove_since(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisVolumeGuard) guard = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *calm = NULL;
+	g_autofree gchar *calm_sub = NULL;
+	g_autofree gchar *calm_file = NULL;
+	g_autofree gchar *added = NULL;
+	g_autofree gchar *added_deeper = NULL;
+	g_autofree gchar *added_old = NULL;
+	g_autofree gchar *added_new = NULL;
+	g_autofree gchar *rewritten = NULL;
+	g_autofree gchar *rewritten_sub = NULL;
+	g_autofree gchar *rewritten_file = NULL;
+	g_autofree gchar *touched = NULL;
+	g_autofree gchar *untouched = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	AxisVolumeFolderOutcome outcome = AXIS_VOLUME_FOLDER_REMOVED;
+	AxisVolumeRecycledOutcome file_outcome = AXIS_VOLUME_RECYCLED_REMOVED;
+	guint removed = 99;
+	gint64 reviewed;
+	gint dir;
+
+	if (fx->t == NULL)
+		return;
+	calm = g_build_filename(fx->disk, "Downloads", "Calm.Job.2003", NULL);
+	calm_sub = g_build_filename(calm, "Sub", NULL);
+	calm_file = g_build_filename(calm_sub, "a.mkv", NULL);
+	added = g_build_filename(fx->disk, "Downloads", "Added.Job.2004", NULL);
+	added_deeper = g_build_filename(added, "Sub", "Deeper", NULL);
+	added_old = g_build_filename(added_deeper, "old.nfo", NULL);
+	added_new = g_build_filename(added_deeper, "new.nfo", NULL);
+	rewritten = g_build_filename(fx->disk, "Downloads", "Rewritten.Job.2005", NULL);
+	rewritten_sub = g_build_filename(rewritten, "Sub", NULL);
+	rewritten_file = g_build_filename(rewritten_sub, "a.mkv", NULL);
+	touched = g_build_filename(fx->disk, "Downloads", "touched.mkv", NULL);
+	untouched = g_build_filename(fx->disk, "Downloads", "untouched.mkv", NULL);
+	axis_test_storage_mkdir(calm_sub);
+	axis_test_storage_write(calm_file, "calm");
+	axis_test_storage_mkdir(added_deeper);
+	axis_test_storage_write(added_old, "old");
+	axis_test_storage_mkdir(rewritten_sub);
+	axis_test_storage_write(rewritten_file, "film");
+	axis_test_storage_write(touched, "a file");
+	axis_test_storage_write(untouched, "another file");
+	g_usleep(30000);
+	reviewed = review_time_ns();
+	g_usleep(30000);
+
+	/* After the review: a name added two folders deep; a file written to in
+	 * place (its folder's and its own modification time as they were). */
+	axis_test_storage_write(added_new, "arrived");
+	write_in_place(rewritten_file);
+	write_in_place(touched);
+
+	guard = guard_of(fx);
+	dir = open_dir(guard, "Downloads");
+
+	before = axis_test_storage_digest(added);
+	g_assert_true(axis_volume_write_remove_folder_since(guard, dir, "Added.Job.2004", 0, reviewed, &outcome, &removed,
+		&error));
+	g_assert_no_error(error);
+	g_assert_cmpint(outcome, ==, AXIS_VOLUME_FOLDER_CHANGED);
+	g_assert_cmpuint(removed, ==, 0);
+	after = axis_test_storage_digest(added);
+	g_assert_cmpstr(after, ==, before);
+	g_clear_pointer(&before, g_free);
+	g_clear_pointer(&after, g_free);
+
+	before = axis_test_storage_digest(rewritten);
+	g_assert_true(axis_volume_write_remove_folder_since(guard, dir, "Rewritten.Job.2005", 0, reviewed, &outcome,
+		&removed, &error));
+	g_assert_cmpint(outcome, ==, AXIS_VOLUME_FOLDER_CHANGED);
+	g_assert_cmpuint(removed, ==, 0);
+	after = axis_test_storage_digest(rewritten);
+	g_assert_cmpstr(after, ==, before);
+
+	/* A file written to since is left; one that was not goes. */
+	g_assert_true(axis_volume_write_remove_file_since(guard, dir, "touched.mkv", inode_of(touched), reviewed,
+		&file_outcome, &error));
+	g_assert_cmpint(file_outcome, ==, AXIS_VOLUME_RECYCLED_CHANGED);
+	g_assert_true(g_file_test(touched, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(axis_volume_write_remove_file_since(guard, dir, "untouched.mkv", inode_of(untouched), reviewed,
+		&file_outcome, &error));
+	g_assert_cmpint(file_outcome, ==, AXIS_VOLUME_RECYCLED_REMOVED);
+	g_assert_false(g_file_test(untouched, G_FILE_TEST_EXISTS));
+
+	/* What did not change goes, whole. */
+	g_assert_true(axis_volume_write_remove_folder_since(guard, dir, "Calm.Job.2003", 0, reviewed, &outcome, &removed,
+		&error));
+	g_assert_cmpint(outcome, ==, AXIS_VOLUME_FOLDER_REMOVED);
+	g_assert_cmpuint(removed, ==, 2);
+	g_assert_false(g_file_test(calm, G_FILE_TEST_EXISTS));
+
+	/* With no review time, as before: the changed ones go too. */
+	g_assert_true(axis_volume_write_remove_folder(guard, dir, "Added.Job.2004", 0, &outcome, &removed, &error));
+	g_assert_cmpint(outcome, ==, AXIS_VOLUME_FOLDER_REMOVED);
+	g_assert_false(g_file_test(added, G_FILE_TEST_EXISTS));
+	g_assert_true(axis_volume_write_remove_file(guard, dir, "touched.mkv", inode_of(touched), &file_outcome, &error));
+	g_assert_cmpint(file_outcome, ==, AXIS_VOLUME_RECYCLED_REMOVED);
+	g_assert_no_error(error);
+	close(dir);
+}
+
 #define ADD(name, func) g_test_add("/storage/write/" name, Fixture, NULL, fixture_setup, func, fixture_teardown)
 
 int
@@ -1808,7 +2065,9 @@ main(int argc, char **argv)
 	ADD("replaced-under-guard", test_replaced_under_guard);
 	ADD("in-place", test_in_place);
 	ADD("remove-folder", test_remove_folder);
+	ADD("remove-empty-folder", test_remove_empty_folder);
 	ADD("remove-file", test_remove_file);
+	ADD("remove-since", test_remove_since);
 	ADD("move-temp", test_move_temp);
 	ADD("remove-moved", test_remove_moved);
 	ADD("copy-source-changed", test_copy_source_changed);
