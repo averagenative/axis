@@ -40,7 +40,7 @@ body:
       description: "One line each: how it runs (Compose, Kubernetes, Quadlet or plain), the image tag, the architecture (`uname -m`), and the PostgreSQL version (`SHOW server_version;`, or System, then Database)."
       placeholder: |
         Runs as: Compose
-        Image tag: 0.1.0-rc4
+        Image tag: 0.1.0-rc5
         Architecture: x86_64
         PostgreSQL: 17.2
     validations:

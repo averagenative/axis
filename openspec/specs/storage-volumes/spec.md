@@ -113,15 +113,23 @@ The engine SHALL record each online volume's total and free space at every prese
 - **THEN** each online volume shows its total and free space as of its last check, and each offline volume shows when it was last seen
 
 ### Requirement: Work area
-Each volume SHALL have a work area at its top, `.axis-work`, made by the daemon through a write guard without following links, which is the only place temporary and trial files of conversions are written. Its leftovers SHALL be shown with their sizes.
+Each volume SHALL have a work area at its top, `.axis-work`, made by the daemon through a write guard without following links, which is the only place temporary and trial files of conversions, and DVD titles being assembled for an import (`disc-<title>-<attempt>.tmp`), are written. A DVD title's output SHALL count as accounted for while its import is open (waiting, running or blocked) and its title is being assembled, checked, or waits to be moved, and SHALL be removed by the import when its title fails or its import is dismissed; otherwise it is a leftover. Its leftovers SHALL be shown with their sizes.
 
 #### Scenario: Created on first use
-- **WHEN** a conversion first needs a volume's work area
+- **WHEN** a conversion first needs a volume's work area, or an import first hands a DVD title of a download on that volume to a worker
 - **THEN** it is created at the volume's top with access for its owner only
 
 #### Scenario: A link in its place
 - **WHEN** the work area's name exists as a symbolic link or a non-directory
 - **THEN** it is not used and conversion on that volume is refused
+
+#### Scenario: A title being assembled is not a leftover
+- **WHEN** the tidy job lists a work area that holds the output of a DVD title an import is assembling
+- **THEN** it is not listed as a leftover and not removed
+
+#### Scenario: A dismissed import's title is
+- **WHEN** an import is dismissed while its title's output is in the work area
+- **THEN** the output is removed, or, where a job still writes it, left to the tidy job as a leftover
 
 ### Requirement: Conversion's writes go through the volume write layer
 Every change the daemon makes to a file for a conversion SHALL be made by the volume write layer through a write guard: settling the output's mode, owner and time in the work area, moving the output from the work area into the source's directory under a temporary name without replacing anything, renaming a trial within the work area, removing a file of the work area by its Axis name and inode, and the existing exchange, publish, retire and recycled-file removal. A library file SHALL never be removed except by retiring it into the recycle folder of its own volume.
@@ -360,4 +368,19 @@ The volume write layer SHALL be able to give a library file a new name in its ow
 #### Scenario: A recycled file put back where a file is again
 - **WHEN** a recycled file is put back to a place another file has taken
 - **THEN** it is refused, and both files are as they were
+
+### Requirement: An empty folder is removed by the volume write layer
+The volume write layer SHALL be able to remove one empty folder by its name and inode, through a write guard, for the deletion of a client's empty leftover folders: only a folder with the inode the caller looked at, on the volume's own filesystem, never a symbolic link or anything else at the name, and only by one removal of that folder's name that the system refuses for a folder holding any entry, so that nothing in a folder that is not empty is ever removed. It SHALL say when the folder is not empty, gone, not a folder, another folder, or another filesystem, and it SHALL prove the volume again first and refuse while storage is read-only or the volume is mounted read-only.
+
+#### Scenario: Not empty
+- **WHEN** the folder holds a file, or only an empty folder
+- **THEN** it is left whole and the outcome says it is not empty
+
+#### Scenario: Another folder at the name
+- **WHEN** the folder at the name is not the inode the caller looked at, or the name is a symbolic link or a file
+- **THEN** it is left as it is
+
+#### Scenario: Read-only
+- **WHEN** storage is made read-only after the write guard was taken
+- **THEN** the removal is refused and the folder stays
 

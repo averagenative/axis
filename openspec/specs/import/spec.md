@@ -77,11 +77,19 @@ Every path read or written by an import SHALL be beneath a known volume, reached
 - **THEN** it is not followed and not imported
 
 ### Requirement: Episodes are imported file by file
-For a series download the daemon SHALL match each video file to the episode or episodes it holds and import each into the series' season folder under a name both media servers read. A file that matches no wanted episode SHALL be left where it is and listed. An import SHALL NOT retire a file of the library that also holds an episode outside what this import places (a double episode's file, for a release of one of them), whatever the profile, the ticks or "import anyway" say, nor before it has placed a file for every episode that file holds: until then that file SHALL stay where it is, linked as it was, and the import SHALL say that it stays, in the words the Duplicates page uses, and that the Duplicates page lists it.
+For a series download the daemon SHALL match each video file to the episode or episodes it holds and import each into a season folder of the series' folder under a name both media servers read. A file that matches no wanted episode SHALL be left where it is and listed. An import SHALL NOT retire a file of the library that also holds an episode outside what this import places (a double episode's file, for a release of one of them), whatever the profile, the ticks or "import anyway" say, nor before it has placed a file for every episode that file holds: until then that file SHALL stay where it is, linked as it was, and the import SHALL say that it stays, in the words the Duplicates page uses, and that the Duplicates page lists it.
+
+The series' folder SHALL be the series' own folder on disk when it has one, and the folder Axis names only when it has none. The series' own folder SHALL be found from the series' present video files in library folders for TV, each in the folder directly in its library folder that holds it: a file directly in a library folder SHALL count for no folder, and a folder SHALL NOT be used when it is shared, that is when a present file under it is linked to another series or to a movie, or identification linked the folder or something under it to another title, nor when its name carries an identifier of another title (a TVDB, TMDb or IMDb identifier of a scheme the series has, with another value). Of the folders left, the one with the most of the series' files SHALL be used; on a tie, the one whose name is not the name Axis gives the series' folder (under any of its layouts) when exactly one of them is not; then the one whose newest file is newest; then the one in the library folder with the lowest id (the one added first), and then the first name byte by byte. At most 20,000 of the series' files SHALL be read, the same ones at every run; with more, the import SHALL say "at least". In that folder, a season's files SHALL go into the folder whose name reads as that season (such as `Season 2`, `Season 02`, `S02`, or `Specials` for season 0) and that holds present files of that season; with two or more, the one with the most of them; on a tie, `Season NN` when it is one of them, else the first name byte by byte; with none, Axis SHALL make `Season NN` there. Folder names SHALL be used as recorded, byte for byte, and never rebuilt; a folder whose name cannot be written exactly (not valid UTF-8, or a recorded form that does not give its bytes back) SHALL NOT be used, and the next folder in that order SHALL be used instead. The file SHALL keep the name Axis gives it.
+
+The choice SHALL be made once the run holds the series (no other run of an import of it goes on at the same time), and before the import opens its library folder, so that every rule of the import (the write guard, read-only storage and disks, the room and the free-space floor for a copy, a rename or a hard link before a copy, "Never copy", a rename that never replaces a name, one copy for each place) applies to the folder used. A series' own folder in another library folder for TV than the series' SHALL be used only when its disk can be written now, the download is not on the disk of the series' library folder while that folder is on another, the download is not inside that library folder, and, when the file would be copied, its disk has room for the download and the free-space floor; the download's size SHALL be the one its client gave, or, when it gave none, the size of its video and subtitle files as measured; when neither can be had, that folder SHALL NOT be used. A series' own folder SHALL be used only while it is still a folder on the disk: one that is gone (its files still recorded present until the next scan) SHALL NOT be made again, and one that is a symbolic link now SHALL NOT be used. Otherwise the import SHALL use the folder Axis names, in the series' library folder, and say why. When the copy into a series' own folder on another disk finds no room after all, and nothing of the import is on that disk yet, the import SHALL use the folder Axis names, saying why, instead of waiting for room.
+
+Once a run of an import has placed or recorded a file (any step past nothing on disk, a temporary name included), every later run of that import SHALL use the same library folder and series' folder, and for each season the season folder used then, whatever the series' files say now; the import's library folder SHALL stay the one those files are in. When that library folder cannot be used now, the import SHALL wait, and it SHALL NOT place a file anywhere else.
+
+The import SHALL say in one sentence, on its page and in the series' history, which folder it used and why, whenever it used a folder other than the one Axis names in the series' library folder, or the series has files on disk and their folder was not used. Each reason a folder is not used SHALL be said as it is. The sentence SHALL be said only when at least one file was imported, and a later run of an import that an earlier run began placing SHALL say where its files are. When the folder Axis names is the series' folder and is shared with another title, the files SHALL go there, as before, and the sentence SHALL say that it also holds files of another title. Nothing already in the library SHALL be moved, and a series whose files are in several folders SHALL NOT be merged.
 
 #### Scenario: Season pack
-- **WHEN** a season pack completes
-- **THEN** each episode file is imported to `Season NN` under the series' folder with its `SxxEyy` in the name
+- **WHEN** a season pack completes for a series with no files on disk
+- **THEN** each episode file is imported to `Season NN` under the folder Axis names for the series with its `SxxEyy` in the name
 
 #### Scenario: Double episode file
 - **WHEN** a file holds two episodes
@@ -98,6 +106,130 @@ For a series download the daemon SHALL match each video file to the episode or e
 #### Scenario: A double file replaced by one file for each episode
 - **WHEN** the library's file holds S01E03 and S01E04, and an import places a file for each, the second only at a later try
 - **THEN** the double file stays while S01E04 has no new file, and is retired into the recycle folder once both are placed
+
+#### Scenario: No folder yet
+- **WHEN** a series with no file on disk gets an episode
+- **THEN** it goes into `Season NN` of the folder Axis names, and the import says nothing of the folder
+
+#### Scenario: One folder of its own
+- **WHEN** a series' only files are in `Harbour Lights/Season 01/`, and its import places S02E02
+- **THEN** the file is placed in `Harbour Lights/Season 02/` under the name Axis gives it, no folder Axis names is made, and the import says "Imported into the series' own folder Harbour Lights, where its other episodes are."
+
+#### Scenario: A season folder under another spelling
+- **WHEN** the series' folder holds `S02` with two files of season 2 and `Season 2` with one, and an episode of season 2 is imported
+- **THEN** it is placed in `S02`
+
+#### Scenario: Several folders
+- **WHEN** the series has two files in `Harbour Lights` and one in the folder Axis names
+- **THEN** the episode goes into `Harbour Lights`, and the import says that the folder holds 2 of its 3 episode files on disk and that the others are in 1 other place
+
+#### Scenario: A tie with the folder Axis names
+- **WHEN** the series has one file in `Harbour Lights` and one, newer, in the folder Axis names
+- **THEN** the episode goes into `Harbour Lights`
+
+#### Scenario: A tie between two other folders
+- **WHEN** the series has one file each in `Harbour Lights`, `Harbour Lights (old)` and the folder Axis names, and the newest of them is in `Harbour Lights (old)`
+- **THEN** the episode goes into `Harbour Lights (old)`
+
+#### Scenario: A tie between two library folders
+- **WHEN** the series has one file in `Harbour Lights` in each of two library folders for TV, both as new
+- **THEN** the episode goes into the one in the library folder with the lower id, even when the other is the series' library folder
+
+#### Scenario: A tie of names
+- **WHEN** the series has one file each in `Harbour Lights a` and `Harbour Lights B`, both as new
+- **THEN** the episode goes into `Harbour Lights B`
+
+#### Scenario: A shared folder
+- **WHEN** the series' only files are in `Drama`, which also holds a file of another series or of a movie, or a folder that identification linked to another title
+- **THEN** `Drama` is not used, and the import says that the folder also holds files of another title
+
+#### Scenario: The folder Axis names is shared
+- **WHEN** the series' files are in the folder Axis names, which also holds a file of another series
+- **THEN** the episode goes there, as before, and the import says that the folder also holds files of another title, which may be linked to the wrong title
+
+#### Scenario: Another title's identifier
+- **WHEN** the series' only files are in `Harbour Lights {tvdb-350001}`, and the series' TVDB identifier is another
+- **THEN** that folder is not used, and the import says that its name has the identifier of another title (TVDB 350001)
+
+#### Scenario: Files directly in the library folder
+- **WHEN** the series' only file lies directly in the library folder
+- **THEN** the episode goes into the folder Axis names, and the import says that its other episode files are in no folder of their own
+
+#### Scenario: A name that is not valid UTF-8
+- **WHEN** the series' only folder has a name that is not valid UTF-8
+- **THEN** the episode goes into the folder Axis names, and the import says that the folder's name, shown byte for byte, is not valid UTF-8
+
+#### Scenario: The next folder
+- **WHEN** the folder with most of the series' files has a name that is not valid UTF-8, and another folder holds one of its files
+- **THEN** the episode goes into the other folder
+
+#### Scenario: Specials
+- **WHEN** the series' folder holds `Specials`, and a special is imported
+- **THEN** it is placed in `Specials`, and no `Season 00` is made
+
+#### Scenario: A folder gone or made a link
+- **WHEN** the series' own folder is gone from the disk or is a symbolic link now, and the library has not been scanned since
+- **THEN** the episode goes into the folder Axis names, the folder that is gone is not made again, nothing is placed through the link, and the import says which folder and why
+
+#### Scenario: A season pack into the series' own folder
+- **WHEN** a pack of season 1 completes and the series' S01E01 is in `Harbour Lights/Season 1/`
+- **THEN** every file of the pack is placed in `Harbour Lights/Season 1/` under the names Axis gives them
+
+#### Scenario: Its own folder on another disk
+- **WHEN** the series' library folder is on one disk, its own folder is in a library folder for TV on another disk that can be written and has room, and the download is on a third
+- **THEN** the file is copied into the series' own folder, and the import names the library folder it used
+
+#### Scenario: That disk cannot take it
+- **WHEN** the disk of the series' own folder is mounted read-only, is offline, or has less free room than the download and the free-space floor
+- **THEN** the file goes into the folder Axis names, in the series' library folder, and the import says "Imported into Axis's own folder for the series, ..., not into the series' folder Harbour Lights in ..." with the reason
+
+#### Scenario: A download of unknown size
+- **WHEN** the client gave no size for the download, and the series' own folder is on another disk than the download
+- **THEN** the download's video and subtitle files are measured, and the series' own folder is used only when that disk has room for them and the free-space floor; when they cannot be measured, the folder Axis names is used, saying why
+
+#### Scenario: No room after all
+- **WHEN** the copy into the series' own folder on another disk finds that disk without room, and nothing of the import is on it yet
+- **THEN** the file goes into the folder Axis names, and the import says why, instead of waiting for room
+
+#### Scenario: A copy where a hard link would do
+- **WHEN** the download is on the disk of the series' library folder and the series' own folder is on another disk
+- **THEN** the file is hard-linked or renamed into the folder Axis names, never copied, and the import says why
+
+#### Scenario: A run that died
+- **WHEN** a run placed a file in the series' own folder on another disk and died before recording it, and that disk is read-only when the next run comes
+- **THEN** the import waits for the disk, its library folder stays the one the file is in, it places no second copy elsewhere, and it finishes in the series' own folder once the disk can be written
+
+#### Scenario: The choice changed since
+- **WHEN** a run placed a file, or began its copy under a temporary name, in the series' own folder and died, and the series' files now point to another folder or to none
+- **THEN** the next run finishes in the folder of the first, with one copy of each file and no temporary name left, and says that an earlier run of the import began placing its files there
+
+#### Scenario: A pack that began in the folder Axis names
+- **WHEN** a pack's first run used the folder Axis names (the disk of the series' own folder read-only then) and recorded one file, and that disk can be written at the next run
+- **THEN** the next run places the rest in the folder Axis names too
+
+#### Scenario: A lookup that fails
+- **WHEN** the lookup of the series' library folder, or the read of the download's size, fails with a database error on a run of an import that has a file placed in another library folder
+- **THEN** the run fails and is retried, the import's library folder is not changed, nothing is placed, and the next run finishes the file where it is, with one copy
+
+#### Scenario: The first run says the series' library folder
+- **WHEN** the first run of a series import starts, before it has chosen a folder
+- **THEN** the import's library folder is the series' (as `import.started` tells), and it becomes the one the files go to once they are placed
+
+#### Scenario: The library folder of the files is gone
+- **WHEN** an import has files placed in a library folder that Axis does not know any more
+- **THEN** the import is blocked, saying that the library folder is no longer one of Axis's, that the files are still on the disk in the folder named, and that the import is to be dismissed; nothing is placed anywhere
+
+#### Scenario: Chosen once the run holds the series
+- **WHEN** files of the series are recorded in another folder while an import of it waits for another to finish
+- **THEN** the folder is chosen from the series' files as they are once the run holds the series
+
+#### Scenario: Partly imported
+- **WHEN** an import into the series' own folder places none of its files
+- **THEN** it says nothing of the folder; once it has placed one, it says which folder it used
+
+#### Scenario: Nothing is moved
+- **WHEN** a series' files are in two folders, and an episode is imported into one of them
+- **THEN** no file of the other folder is moved, renamed or retired, except a file the import replaces, which goes into the recycle folder of its own disk, as before
 
 ### Requirement: What happens to a torrent after import is a setting, and the default removes it
 Unless the administrator has chosen to leave torrents seeding, the daemon SHALL take a torrent away from its client when it is imported: with files moved (the default), its client SHALL let go of it, without its files, before the first of them is moved; with "Files taken from a download" on hardlink, its client SHALL remove it with its downloaded files after every wanted file of it is imported and recorded. Neither SHALL affect the imported library files.
@@ -538,45 +670,6 @@ When something else deletes the files of a torrent left seeding after its import
 #### Scenario: Deleted by a cleanup
 - **WHEN** a cleanup by age deletes a seeding torrent's folder after its import
 - **THEN** the import says its files at the client were deleted by something else and the library's files are in place, and the library's file is intact
-
-### Requirement: Leftovers in the clients' folders are listed and deleted one at a time
-Administrators SHALL have a page, reached from the Downloads page and the dashboard while it is not empty, that lists for each download client with a folder of Axis's own (its category or label folder, through its path mapping) what is in that folder that no download Axis follows and no import still open accounts for: its name, size, when it changed, and whether Axis's rules would let it be deleted and why not. Every download Axis follows at that client that is not finally closed SHALL account for its entry by what the client says of it now (its place, in progress too, or its name), and a torrent left seeding by its place; while one has no place known (being sent, or not listed, or the client cannot be asked), no entry SHALL be offered for deletion, each saying it may belong to that download. A name the client gives a download it has not finished (a job being unpacked, an incomplete file) SHALL never be offered; a failed job's folder SHALL be the client's while it still lists that job, and a leftover a person may delete once it does not. When the client's list cannot be had, is not whole, or holds what Axis could not read, or a download is kept loose in the folder, nothing (no top-level entry) SHALL be offered, the page saying why; an entry whose name differs from a download's only by case or Unicode normalisation SHALL NOT be offered. The count the Downloads page and the dashboard show SHALL be of what a person can delete; the rest SHALL be listed apart. The list SHALL be bounded and SHALL delete nothing. Each entry SHALL have a deliberate, confirmed Delete posted with the session's CSRF field that asks every rule again and goes through the volume write layer's strict removal: only one name directly in the client's folder for Axis, the very entry listed, never following a symbolic link, never entering another filesystem, never while storage is read-only or the volume is offline or mounted read-only. An entry that vanished between the list and the Delete SHALL be said to be gone, not an error.
-
-#### Scenario: Listed
-- **WHEN** an administrator opens the page and the client's folder for Axis holds a folder of a download given up on and the folder of a download Axis still follows
-- **THEN** the first is listed with its size and whether it may be deleted, and the second is not listed
-
-#### Scenario: Deleted
-- **WHEN** the administrator confirms the deletion of a listed folder
-- **THEN** it is deleted with what is in it, through the strict removal
-
-#### Scenario: In progress, seeding, unfinished
-- **WHEN** the folder holds a download in progress the client names, a torrent left seeding, and an unpacking job's folder
-- **THEN** the first two are not listed, and the third is listed and never offered for deletion
-
-#### Scenario: A download whose place is not known
-- **WHEN** a download Axis follows at the client is being sent
-- **THEN** no entry is offered for deletion, each saying it may belong to that download
-
-#### Scenario: The list fails
-- **WHEN** the client cannot list what it has, or lists something Axis cannot read
-- **THEN** nothing is offered for deletion, and the count is 0
-
-#### Scenario: A failed job
-- **WHEN** the folder holds a failed job's folder its client no longer lists, and a job being unpacked
-- **THEN** the first may be deleted and is counted, the second is listed and neither offered nor counted
-
-#### Scenario: Gone since the list
-- **WHEN** the entry was deleted by something else after the list was made
-- **THEN** the page says it was already gone
-
-#### Scenario: Read-only
-- **WHEN** storage is read-only
-- **THEN** nothing is deleted and the page says why
-
-#### Scenario: Not for others
-- **WHEN** a user who is not an administrator opens the page, or a post lacks the CSRF field
-- **THEN** it is refused
 
 ### Requirement: Moves keep upgrades and the recycle folder as they were
 An upgrade with files moved SHALL place the new file (moved) before the old one is renamed into the recycle folder of its volume, an upgrade to the same name SHALL link the old file into the recycle folder and swap the names, and the recycle rules (retention, removal by the cleanup of only what was recorded) SHALL be unchanged.
@@ -1258,4 +1351,247 @@ The import of a series' download SHALL place no file that holds an episode held 
 #### Scenario: Grab this one
 - **WHEN** an administrator grabs a pack of season 1 with Grab this one from a manual search, and S01E03 is held after migration
 - **THEN** the import places S01E03's file
+
+### Requirement: A disc in a download is one thing
+An import SHALL recognise a DVD disc folder (a folder holding `VIDEO_TS.IFO` or its backup `VIDEO_TS.BUP` and its title sets, named `VIDEO_TS` or not, any case), a Blu-ray disc folder (`BDMV/index.bdmv`) and a disc image (`.iso`, `.img`). A disc's files SHALL be listed under it and SHALL NOT be judged as films of their own: no VOB SHALL be probed, offered as the file to import, or taken as the film, and a VOB a person chooses as the film SHALL be refused. A Blu-ray folder and a disc image SHALL block an import that has no other film, with a sentence that says Axis cannot make one file of them. At most 16 DVD folders of one download SHALL be read; a download with more SHALL be blocked as having too many disc folders, with their number, and the VOBs of every one of them SHALL still be the disc's, never a film's. A DVD's titles SHALL be read from its information files (their backups when one cannot be read) by a reader that trusts no length or pointer of them, reads a title table whose last byte is 0 as libdvdread does, and reads the picture's size from its attributes' picture size bits: each title's playing time, the parts it plays, its chapters, and its audio and subtitle streams with their languages. A disc folder in which a file named as one of the disc's is a symbolic link or not a plain file SHALL NOT be read. A title whose plan the job's reader would refuse (a length of nothing or more than a day, a chapter at or past its end, too many chapters) SHALL be refused when the disc is read, not picked. A DVD whose title VOBs' packs are marked scrambled SHALL be refused: Axis does not decrypt discs.
+
+#### Scenario: A download of VOB files
+- **WHEN** a movie's download is a DVD disc folder whose title set has three VOB parts
+- **THEN** the import does not say that several files could be the movie, lists the disc as one line with its title's length, parts and languages, and probes no VOB
+
+#### Scenario: An encrypted disc
+- **WHEN** a DVD's title VOBs are marked scrambled
+- **THEN** the import is blocked saying that the disc is encrypted and Axis does not decrypt discs, and nothing is assembled
+
+#### Scenario: A Blu-ray folder or an image
+- **WHEN** a download is a Blu-ray disc folder, or a disc image
+- **THEN** the import is blocked with the sentence for it, and nothing else is done
+
+#### Scenario: Seventeen disc folders
+- **WHEN** a download holds 17 DVD disc folders
+- **THEN** the import is blocked as having too many disc folders, says 17 and the limit of 16, and no VOB of any of them is a candidate
+
+#### Scenario: A link among the disc's files
+- **WHEN** a disc folder's `VTS_01_2.VOB` is a symbolic link to a file elsewhere
+- **THEN** the disc is not read, and the import says which file is a link
+
+### Requirement: The title that is the film
+For a movie, the DVD title SHALL be chosen by a person when they chose one (a choice made again replaces the one before, a title already moved into the download included: that file SHALL be left alone, known by its name as Axis's); otherwise the title that fits the film's runtime by the import's runtime rule (when the runtime is not known: a title that is not too short beside the disc's longest) SHALL be the film when exactly one does. When several fit or none, the import SHALL be blocked, and its page SHALL list the titles with their lengths, parts, chapters and languages for a person to choose one. A title with several angles, of several program chains, or whose cells are interleaved with another's SHALL NOT be assembled, and the reason SHALL be said. For a series, the import SHALL be blocked and its page SHALL let a person choose the titles to assemble; once they are assembled, the files SHALL be assigned to episodes by hand, never guessed.
+
+#### Scenario: One title fits
+- **WHEN** a disc's titles run 3, 118 and 25 minutes and the film runs 120
+- **THEN** the 118-minute title is assembled
+
+#### Scenario: Two cuts
+- **WHEN** two titles fit the film's runtime
+- **THEN** the import is blocked, the page lists the titles, and the title a person chooses is assembled
+
+#### Scenario: A series' disc
+- **WHEN** a series' download is a DVD disc folder
+- **THEN** the import is blocked saying that Axis does not guess which title is which episode, and offers the titles to assemble
+
+### Requirement: A DVD title assembled into one file
+A DVD title SHALL be assembled into one Matroska file without re-encoding (LPCM audio stored losslessly as FLAC, its samples kept in step across every cut): on a worker that proved the download's disk, is connected, is not held paused and listed the kind in its last claim, or, with no such worker, on this server by itself (no click) when "Where converted files are checked" is not "Only on a worker", the import waiting on it and saying on its page that the title is being assembled on this server. Where it is "Only on a worker" and no such worker is connected, the import SHALL say which disk to mount on a worker; a title handed to the workers that none takes for half an hour while none that would is connected SHALL be given up the same way (assembled on this server when that is allowed, blocked when not). A file a worker made SHALL be taken only once this server has bound the file in the work area, by the name it gave the job, to the worker's digests of it (samples, and the whole file's SHA-256 unless "convert.confirm_whole_file" is off), and has measured it itself: ffprobe's reading always, the whole decode on this server when "Where converted files are checked" keeps checks here (else the worker's, bound by the digests). Before the file is used, it SHALL pass six numbered checks, judged by this server on what this server measured: it was made to its end; its length is the title's within 2 seconds or 0.2 percent; it decodes whole (for a file Axis made from the cells of a title of two cells or more, a decode that ended well and said nothing but that a decoded frame has the timestamp of the one before it, or a timestamp one step before that one (the null muxer's line whose first number is exactly one more than its second), as where two cells are joined, at most 16 times for each join and each decoded stream and at most 64 times in all, the two kinds counted together, decodes whole, and the check's sentence SHALL say how many times and the bound; the same said of a timestamp that goes back by two steps or more, or that goes forward, anything else said, more such lines than the bound, any such line in a file ffmpeg's DVD reader made or in a title of one cell, standard error longer than Axis keeps, or standard error not read to its end SHALL fail it); its picture, audio and subtitle streams are the title's with their languages (for a file ffmpeg's DVD reader made, as that reader presents them); its chapters are the title's (as that reader counts them, for its file); its size is plausible against the title's VOB data. A file that fails a check SHALL NOT be imported: the import SHALL be blocked with the check's number and sentence, the file SHALL be removed from the work area, and a retry SHALL assemble the title again. A file that passed SHALL be moved into the download beside the disc folder, never into the disc folder, under a name of its own ("DVD title NN from import I (assembled by Axis, R).mkv"), never over a file, and the import SHALL take it as the film, as DVD, named by the normal naming; when it cannot be moved, it SHALL stay checked in the work area for a retry to move. The disc folder SHALL NOT be changed; it SHALL be removed with the download as any imported download's files are. When check 3 allowed frames with the timestamp of the one before, or one step before it, the import SHALL keep that count with the library file it links (kept through a scan that finds the file again, at its path or moved, and dropped when other content is at its path), the file SHALL NOT be eligible for conversion while it has the count (the eligibility reason "Repeated timestamps from a DVD"), and the import's page SHALL NOT suggest converting it but say why. Dismissing an import, assigning it to another title or deleting its download SHALL stop its titles: their jobs cancelled, the titles failed, their outputs removed.
+
+#### Scenario: Assembled on this server
+- **WHEN** no worker reads the download's disk and the setting allows this server to assemble (nobody selects anything)
+- **THEN** the title is assembled, passes its checks, and the import places it in the library as DVD; the disc folder's files are exactly as they were
+
+#### Scenario: A check fails
+- **WHEN** the assembled file runs six seconds and the title's information file says 95 minutes
+- **THEN** nothing is imported, the import is blocked with "failed check 2", and the assembled file is removed from the work area
+
+#### Scenario: Only on a worker
+- **WHEN** "Where converted files are checked" is "Only on a worker" and no worker reads the download's disk
+- **THEN** the import is blocked saying which disk to mount on a worker, and this server does not assemble it
+
+#### Scenario: Frames with the timestamp of the one before
+- **WHEN** the whole decode of an assembled title ends well and says nothing but, three times, that a decoded frame has the same timestamp as the one before it
+- **THEN** check 3 passes, its sentence says three times, and the title is imported
+
+#### Scenario: A timestamp one step back
+- **WHEN** the whole decode of an assembled title ends well and says nothing but, three times, that a decoded frame has the same timestamp as the one before it and, once, that a frame's timestamp is one step before the one before it (such as `stream 0: 40 >= 39`)
+- **THEN** check 3 passes, its sentence says four times and the bound, the title is imported, and its library file keeps the count of four
+
+#### Scenario: A timestamp two steps back
+- **WHEN** the whole decode also says that a frame's timestamp is two steps before the one before it (such as `stream 0: 41 >= 39`), or that it is after it (such as `stream 0: 39 >= 40`)
+- **THEN** check 3 fails, its sentence quotes that line and counts the others, and nothing is imported
+
+#### Scenario: More than the bound
+- **WHEN** the whole decode says the same timestamp, or one step back, of one frame more than the bound, the two kinds together (49 for a title of two cells, a picture and two sound tracks; 65 for a title of many cells)
+- **THEN** check 3 fails, its sentence gives the count and the bound, and nothing is imported
+
+#### Scenario: Not where the cells are joined
+- **WHEN** the decode of a file ffmpeg's DVD reader made, or of a title of one cell, says once that a decoded frame has the same timestamp as the one before it, or one step before it
+- **THEN** check 3 fails, its sentence quotes the line and says why such a line is not allowed there, and nothing is imported
+
+#### Scenario: Not converted afterwards
+- **WHEN** a title whose check 3 allowed three such frames is imported, and a conversion run of its library folder is planned
+- **THEN** the library file keeps the count, the run leaves it out with the reason "Repeated timestamps from a DVD", a conversion of it asked for by hand is refused with that reason, and the import's page does not suggest converting it
+
+#### Scenario: A worker's word
+- **WHEN** a worker reports the title's measurements for a file in the work area that is not the title, with that file's digests
+- **THEN** this server's own reading of the file fails check 2, nothing is imported, and the file is removed
+
+#### Scenario: Digests that are not the file's
+- **WHEN** the digests a worker reports are not those of the file in the work area
+- **THEN** nothing the worker measured is taken, the title fails, and the file is removed
+
+#### Scenario: Workers that would never take it
+- **WHEN** the only workers that proved the download's disk are of an earlier release, held paused, or not connected
+- **THEN** the import is blocked at once saying which disk to mount, and does not wait
+
+#### Scenario: Dismissed while assembling
+- **WHEN** a person dismisses an import whose title a worker is assembling
+- **THEN** the job is cancelled, the title fails, and a result the worker sends afterwards is let go
+
+#### Scenario: Two disc folders side by side
+- **WHEN** titles of `Box/Disc 1` and `Box/Disc 2` are both assembled, and a file in `Box` has a name Axis would give
+- **THEN** each title's file has a name of its own, and no file is written over
+
+### Requirement: One library file is deleted from its page through the recycle folder, by a person
+An administrator SHALL be able to delete one library file that is present from the file's own page. A review SHALL show, before anything is done, the file's path, its library folder, its disk, its size, the movie or the series and episodes it is a file of (or that it is a file of none), that it goes to the recycle folder of its own disk, and for how long it stays there, and it SHALL write nothing. Deleting SHALL be one post with the review's digest and a ticked box that carries the file's name; a post without the tick SHALL be answered 400. The file SHALL be deleted by the path a duplicate removed on the Duplicates page takes: the title locked by its module and the file's link read again under that lock (a file of no title: its index row locked), then retired into the recycle folder of its own disk by the import's own path for a replaced file (the write guard; a regular file with the recorded inode and size and one name only), never deleted directly; its index row and its link SHALL go with it, its record on the recycle row SHALL say what it was linked to, and the title's history SHALL record the person, the file and where it is in the recycle folder. The rule of the Duplicates page that a title keeps a file SHALL NOT apply. It SHALL be refused, with nothing changed and a reason that says which case applies, when the digest no longer matches; when storage is read-only, or the file's disk is offline, mounted read-only or not the disk Axis knows; when a conversion of the file is queued, being encoded, checked or placed; when an import of the title is open, or the import that placed the file is still open; when a grab of the movie or of an episode the file holds is open; when the file on its disk is not the one the library records; when the recycle folder cannot be used; when the file is pinned or lies in a downloads root; when it is linked to more than one title, or to a series and none of its episodes; when it is not present; and for someone who is not an administrator. Subtitle files beside it SHALL be left where they are. When `import.recycle_retention` is 0 the review SHALL say that the file is deleted for good. Nothing SHALL delete a library file by itself. A monitored title left with no file is wanted again and is searched for at its next scheduled search; "Delete and search for a replacement" does it at once, and a title that is not monitored is not searched for. The review SHALL say so. A file indexed as a symbolic link SHALL NOT be offered for deletion and a post for it SHALL be refused, because Axis does not delete through links. The check for an open import SHALL also refuse when an open import recorded this very file as its destination (the same inode on the same disk) without having linked it, for a file of no title too. When the file was moved but its record could not be written, the search SHALL NOT be started and the result page SHALL say so; a search that cannot be asked for after the deletion SHALL be shown as a problem (for a series, how many episodes were queued and how many were not). The review SHALL say when the file is kept by hand or was brought over from another program.
+
+#### Scenario: A file the analysis could not read
+- **WHEN** an administrator opens the page of the only file of Copper Heron (1995), which ffprobe could not read, reviews "Delete this file", ticks the box and confirms
+- **THEN** the file is in `.axis-recycle` on its own disk with the same inode, its index row and its link to the movie are gone, the movie has no file, the movie's history names the person and where the file is, the recycled duplicates list shows it, and no search is queued
+
+#### Scenario: The review writes nothing
+- **WHEN** an administrator opens the review of a file
+- **THEN** the file, its index row, its link and the title's history are as they were, and no recycle row is written
+
+#### Scenario: Read-only storage
+- **WHEN** read-only storage is on and an administrator posts the deletion of a file
+- **THEN** the answer is 409, it says that read-only storage is on, and nothing is changed
+
+#### Scenario: A conversion of it is queued
+- **WHEN** a conversion of the file is queued and an administrator posts its deletion
+- **THEN** the answer is 409, it says that a conversion of it is under way, and nothing is changed
+
+#### Scenario: Another file has its name
+- **WHEN** the file at the recorded path has another inode than the one the library records
+- **THEN** the deletion is refused, the file at that path is left alone, and the page says to scan the library
+
+#### Scenario: The recycle folder cannot be used
+- **WHEN** a regular file named `.axis-recycle` is at the top of the file's disk and an administrator posts the deletion
+- **THEN** the answer is 409, it says that nothing was deleted and why, the file is at its place, and no recycle row remains
+
+#### Scenario: A file in a downloads root
+- **WHEN** an administrator opens the page of a file in a downloads root
+- **THEN** the page says why Axis does not delete it from there, and a post of its deletion is refused
+
+#### Scenario: A viewer
+- **WHEN** a viewer opens the review or posts a deletion
+- **THEN** the answer is 403 and nothing is changed
+
+### Requirement: Delete and search for a replacement
+An administrator SHALL be able to delete a library file and ask, in the same request, for a search of what it was a file of: the movie, or each episode the file held that the series still has. The search SHALL be the one a person's Search now on the title's page asks, and SHALL be asked only after the file was deleted, outside the title's transaction. It SHALL be offered only while such a search can be asked: the file is linked to a title, the title's module is on, a movie is available by its settings, and no grab of the title or of those episodes is open. Otherwise the file's page SHALL say why in one sentence, the review asked with the search SHALL say why and offer the deletion without it, and a post that asks for the search SHALL delete nothing. The page after the deletion SHALL say what came of the search: queued, queued already, or searched a moment ago.
+
+#### Scenario: A movie's file replaced
+- **WHEN** an administrator deletes the file of Copper Heron (1995) with Delete and search for a replacement
+- **THEN** the file is in the recycle folder, one search of the movie is queued, and the page says so
+
+#### Scenario: An episode's file replaced
+- **WHEN** an administrator deletes the file that holds S01E01 of a series with Delete and search for a replacement
+- **THEN** its link to the episode is gone and one search of S01E01 is queued
+
+#### Scenario: The module is off
+- **WHEN** the Movies module is switched off and an administrator opens the page of a movie's file
+- **THEN** the page does not offer Delete and search for a replacement and says that the module is switched off, and a post that asks for the search deletes nothing
+
+#### Scenario: A file of no title
+- **WHEN** an administrator opens the page of a file that is linked to no movie and no episode
+- **THEN** the page says that there is nothing to search for, and the file can still be deleted without a search
+
+### Requirement: A file deleted from its page can be put back
+A file deleted from its own page SHALL be listed with the duplicates removed, and SHALL be put back as a removed duplicate is (see "A removed duplicate can be put back"): to its place, the same inode, linked again as it was linked when it was deleted, or unlinked when it was the file of no title.
+
+#### Scenario: Put back
+- **WHEN** an administrator puts back the file of Copper Heron (1995) that was deleted from its page
+- **THEN** it is at its place with the same inode and linked to the movie again
+
+#### Scenario: A file of no title put back
+- **WHEN** an administrator puts back a deleted file that was linked to no title
+- **THEN** it is at its place again and linked to nothing
+
+### Requirement: Leftovers in the clients' folders are listed, and deleted one at a time or many after a review
+Administrators SHALL have a page, reached from the Downloads page and the dashboard while it is not empty, that lists for each download client with a folder of Axis's own (its category or label folder, through its path mapping) what is in that folder that no download Axis follows and no import still open accounts for: its name, size, when it changed, and whether Axis's rules would let it be deleted and why not. Every download Axis follows at that client that is not finally closed SHALL account for its entry by what the client says of it now (its place, in progress too, or its name), and a torrent left seeding by its place; while one has no place known (being sent, or not listed, or the client cannot be asked), no entry SHALL be offered for deletion, each saying it may belong to that download. A name the client gives a download it has not finished (a job being unpacked, an incomplete file) SHALL never be offered; a failed job's folder SHALL be the client's while it still lists that job, and a leftover a person may delete once it does not. When the client's list cannot be had, is not whole, or holds what Axis could not read, or a download is kept loose in the folder, nothing (no top-level entry) SHALL be offered, the page saying why; an entry whose name differs from a download's only by case or Unicode normalisation SHALL NOT be offered. The count the Downloads page and the dashboard show SHALL be of what a person can delete; the rest SHALL be listed apart. The list SHALL be bounded and SHALL delete nothing. Each entry SHALL have a deliberate, confirmed Delete posted with the session's CSRF field that asks every rule again and goes through the volume write layer's strict removal: only one name directly in the client's folder for Axis, the very entry listed, never following a symbolic link, never entering another filesystem, never while storage is read-only or the volume is offline or mounted read-only. An entry that vanished between the list and the Delete SHALL be said to be gone, not an error.
+
+Each client's card SHALL also offer, when it has an entry that can be deleted, "Delete every leftover that can be deleted" with their number and size and, when it has an empty folder that can be deleted, "Delete the empty folders" with their number; an empty folder is a folder with no entry at all, and a folder that holds only empty folders SHALL NOT be one. Each SHALL lead to a review that writes nothing and shows the client, its folder for Axis, the disk, the number of entries and their size, and the first entries by name with how many more, says that deleting is for good and cannot be undone, and asks for one box to be ticked. The confirmation SHALL be posted with the session's CSRF field from the same origin by an administrator, and SHALL be bound to the review: to the very entries reviewed (each by its name and inode), to the client's folder for Axis as reviewed, to the client, the action and the person, once only, and within a time limit; a confirmation that is not so bound SHALL be refused and SHALL delete nothing. Only reviewed entries SHALL be deleted, each through the same deletion as one entry's Delete, with the client and every other client whose mappings reach the folder asked again and every rule checked again as Axis comes to it: an entry that a download or an import accounts for by then, that is in use at the client, that cannot be told apart from what the client has, that is not Axis's, or that changed since the review SHALL be left (an entry changed when another inode has its name, when its modification time is not the one the review saw, or when it, or for a folder the folder or anything inside it at any depth, has a change time at or after the moment the review began, so that a file written to or a name added or removed anywhere inside a reviewed folder leaves the whole folder, checked before the first name of it is removed; an equal time counts as changed), and an empty folder SHALL be removed alone by one removal that the system refuses for a folder holding anything, so that what is in it is never removed. When the whole folder is blocked (a client cannot be asked, its list is not whole or not readable, the folder is not the client's own, the client's folder for Axis is not the one reviewed, storage is read-only, the volume is offline or mounted read-only), Axis SHALL delete nothing more. The deletion SHALL hold no database transaction or lock across entries, SHALL be bounded in time, with what it did not reach said and left for a new review, and SHALL run only when a person confirms it. The page that follows SHALL say how many were deleted, how many were left and why, grouped by reason, which failed and with what error, and what is left; one line in the audit log SHALL record the action with its counts.
+
+#### Scenario: Listed
+- **WHEN** an administrator opens the page and the client's folder for Axis holds a folder of a download given up on and the folder of a download Axis still follows
+- **THEN** the first is listed with its size and whether it may be deleted, and the second is not listed
+
+#### Scenario: Deleted
+- **WHEN** the administrator confirms the deletion of a listed folder
+- **THEN** it is deleted with what is in it, through the strict removal
+
+#### Scenario: In progress, seeding, unfinished
+- **WHEN** the folder holds a download in progress the client names, a torrent left seeding, and an unpacking job's folder
+- **THEN** the first two are not listed, and the third is listed and never offered for deletion
+
+#### Scenario: A download whose place is not known
+- **WHEN** a download Axis follows at the client is being sent
+- **THEN** no entry is offered for deletion, each saying it may belong to that download
+
+#### Scenario: The list fails
+- **WHEN** the client cannot list what it has, or lists something Axis cannot read
+- **THEN** nothing is offered for deletion, and the count is 0
+
+#### Scenario: A failed job
+- **WHEN** the folder holds a failed job's folder its client no longer lists, and a job being unpacked
+- **THEN** the first may be deleted and is counted, the second is listed and neither offered nor counted
+
+#### Scenario: Gone since the list
+- **WHEN** the entry was deleted by something else after the list was made
+- **THEN** the page says it was already gone
+
+#### Scenario: Read-only
+- **WHEN** storage is read-only
+- **THEN** nothing is deleted and the page says why
+
+#### Scenario: Not for others
+- **WHEN** a user who is not an administrator opens the page, or a post lacks the CSRF field
+- **THEN** it is refused
+
+#### Scenario: The two buttons
+- **WHEN** the client's folder for Axis holds three empty folders, a folder with a file, and a loose file, all of which may be deleted
+- **THEN** the card offers "Delete the empty folders (3)" and "Delete every leftover that can be deleted (5, SIZE)"
+
+#### Scenario: The review writes nothing
+- **WHEN** an administrator opens the review of the empty folders, or of every leftover
+- **THEN** the page lists what would be deleted, and no file, folder or count changes; a user who is not an administrator is refused it
+
+#### Scenario: A folder that got a file after the review
+- **WHEN** after the review of the empty folders one of them gets a file, another gets one just before Axis removes it, and a new empty folder appears
+- **THEN** the other empty folders are deleted, the two folders stay with their files, the new empty folder stays, and the page says two were not empty
+
+#### Scenario: A folder that changed deeper inside
+- **WHEN** after the review of every leftover a file is added in a subfolder of a reviewed folder, a file inside another reviewed folder is written to in place with its modification time put back, and a reviewed loose file is replaced
+- **THEN** each of those entries is left whole, with everything in it, and said to have changed since the review, and what did not change is deleted
+
+#### Scenario: A block in the middle of a run
+- **WHEN** the client can no longer be asked after some entries were deleted
+- **THEN** what was deleted stays deleted and is reported as deleted, nothing more is deleted, and the page says how many were not reached
+
+#### Scenario: A confirmation that cannot be taken
+- **WHEN** a confirmation arrives for a client that has a run going, or while Axis is busy or stopping
+- **THEN** it is refused with 409 or 503, nothing is deleted, and the review is kept so that it can be confirmed again
+
+#### Scenario: An entry that became a download's
+- **WHEN** after the review of every leftover one entry becomes the place of a download Axis follows, a reviewed folder gets a file, and a new entry appears
+- **THEN** the others are deleted, the download's entry is left and said to be in use, the folder is left with its files and said to have changed, and the new entry stays
+
+#### Scenario: The whole folder is blocked
+- **WHEN** after the review the client cannot be asked what it has, storage is read-only, or another client keeps Axis's downloads in the same folder
+- **THEN** nothing is deleted and the page says why
+
+#### Scenario: A confirmation that is not the review's
+- **WHEN** a confirmation names no review kept, a review already confirmed, a review of another client or of the other action, or another person's review
+- **THEN** it is refused and nothing is deleted
+
+#### Scenario: Out of time
+- **WHEN** the time a run may take is up before every reviewed entry was reached
+- **THEN** no further entry is begun, and the page says how many were not reached and to review again
 
