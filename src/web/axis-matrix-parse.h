@@ -155,7 +155,9 @@ axis_matrix_parse_sync(
 );
 
 /* Whether the answer to GET /joined_rooms lists @room; %FALSE in @readable
- * when it cannot be read. */
+ * when it cannot be read.  A @room whose id is not in form
+ * (axis_matrix_room_problem()) is never listed, even when the answer holds
+ * the same text. */
 gboolean
 axis_matrix_parse_joined(
 	const gchar *data,

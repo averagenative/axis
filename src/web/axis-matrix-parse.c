@@ -425,6 +425,10 @@ axis_matrix_parse_joined(
 	guint i;
 
 	*readable = axis_json_type(list) == AXIS_JSON_ARRAY;
+	/* A room whose id is not in form is in no list, whatever the server
+	 * writes in its own. */
+	if (room == NULL || axis_matrix_room_problem(room) != NULL)
+		return FALSE;
 	for (i = 0; *readable && i < axis_json_length(list); i++) {
 		if (g_strcmp0(axis_json_string(axis_json_element(list, i)), room) == 0)
 			return TRUE;
