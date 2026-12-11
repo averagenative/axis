@@ -89,7 +89,7 @@ table gives the words of that link.
 | Files and folders are left in the download folders | Worth a look | After the hourly count finds them | **Open Leftovers in the download folders** |
 | Axis does not ask an indexer, because its pages changed or it answers with a browser challenge | Worth a look, or Not working when no other indexer can be searched | At once. The notice stays until the indexer answers a search or a test properly. | **Open the indexer** |
 | Movies or series folders in the library wait for you to say which title they are | Waiting for you | At once | **Open Identify** |
-| Movies or series folders that Axis linked by itself no longer look like their titles | Worth a look | At once | **Open Identify** |
+| Movies or series folders that Axis linked by itself no longer look like their titles. One folder is named in the notice | Worth a look | At once | **Open it in Identify** for one folder, which opens that folder; **Open them in Identify** for several in one library folder, which opens their list; otherwise **Open Identify** |
 | Files could not be read, or took too long to read | Worth a look | At once | **Open the files** |
 | Files were not found by the last complete scan, or are missing | Worth a look | At once | **Open the files** |
 | Library folders were never completely scanned | Worth a look | When a scan of the folder ended and no scan of it ever ended complete. Not shown for a folder whose first scan is still waiting or running, or whose disk is offline. | **Open Library** |

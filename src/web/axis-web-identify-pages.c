@@ -759,6 +759,8 @@ counts_row(
 	g_autofree gchar *unknown = g_strconcat(base, "unknown", NULL);
 	g_autofree gchar *linked = g_strconcat(base, "linked", NULL);
 	g_autofree gchar *not_film = g_strconcat(base, "not_film", NULL);
+	g_autofree gchar *waiting = g_strconcat(base, "waiting", NULL);
+	g_autofree gchar *doubt = g_strconcat(base, "doubt", NULL);
 
 	htmx_element_add_class(HTMX_ELEMENT(row), "figure-row");
 	htmx_element_add_class(HTMX_ELEMENT(row), "identify-counts");
@@ -769,9 +771,9 @@ counts_row(
 	ADD(row, figure(root->not_film, root->kind == AXIS_META_KIND_SERIES ? "not a series" : "not a movie",
 		links && root->not_film > 0 ? not_film : NULL));
 	if (root->waiting > 0)
-		ADD(row, figure(root->waiting, "waiting for the details provider", NULL));
+		ADD(row, figure(root->waiting, "waiting for the details provider", links ? waiting : NULL));
 	if (root->doubted > 0)
-		ADD(row, figure(root->doubted, "linked, now uncertain", NULL));
+		ADD(row, figure(root->doubted, "linked, now uncertain", links ? doubt : NULL));
 	return HTMX_NODE(row);
 }
 

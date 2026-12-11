@@ -174,25 +174,51 @@ doubt_source(
 	AxisWebIdentify *self = user_data;
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autofree gchar *text = NULL;
+	g_autofree gchar *href = NULL;
+	const gchar *folder = NULL;
 	AxisAttentionItem *item;
 	gint64 n = 0;
 	gint64 newest = 0;
+	gint64 first_root = 0;
+	gint64 last_root = 0;
 
+	/* The newest one's folder is named, and linked to, when it is the only
+	 * one; several in one library folder link to that folder's list. */
 	if (!axis_db_pool_query_bounded(axis_identify_get_pool(self->identify),
-	        "SELECT count(*), coalesce(max(id), 0) FROM library_identity WHERE doubt IS NOT NULL", reading->deadline_ms,
+	        "SELECT count(*), coalesce(max(id), 0), coalesce(min(root_id), 0), coalesce(max(root_id), 0),"
+	        " (SELECT rel_path FROM library_identity WHERE doubt IS NOT NULL ORDER BY id DESC LIMIT 1)"
+	        " FROM library_identity WHERE doubt IS NOT NULL", reading->deadline_ms,
 	        &result, error))
 		return FALSE;
 	axis_db_result_get_int64(result, 0, 0, &n);
 	axis_db_result_get_int64(result, 0, 1, &newest);
+	axis_db_result_get_int64(result, 0, 2, &first_root);
+	axis_db_result_get_int64(result, 0, 3, &last_root);
 	if (n <= 0)
 		return TRUE;
-	text = n == 1 ? g_strdup("1 movie or series folder that Axis linked to a title by itself no longer looks like "
-		"that title. Confirm it or choose another.") :
-		g_strdup_printf("%" G_GINT64_FORMAT " movies or series folders that Axis linked to a title by itself no "
-			"longer look like their titles. Confirm each or choose another.", n);
 	item = axis_attention_item_new("identify.doubt", "", AXIS_ATTENTION_LOOK, (guint64)n, newest);
-	axis_attention_item_say(item, text, NULL, NULL);
-	axis_attention_item_link(item, "/identify", "Open Identify");
+	if (n == 1)
+		folder = axis_db_result_get_text(result, 0, 4);
+	if (n == 1 && folder != NULL && *folder != '\0') {
+		axis_attention_item_say(item, "Axis linked the folder ", folder, " to a title by itself, and the folder no "
+			"longer looks like that title. Confirm it or choose another.");
+	} else if (n == 1) {
+		axis_attention_item_say(item, "1 movie or series folder that Axis linked to a title by itself no longer looks "
+			"like that title. Confirm it or choose another.", NULL, NULL);
+	} else {
+		text = g_strdup_printf("%" G_GINT64_FORMAT " movies or series folders that Axis linked to a title by itself no "
+			"longer look like their titles. Confirm each or choose another.", n);
+		axis_attention_item_say(item, text, NULL, NULL);
+	}
+	if (n == 1 && newest > 0) {
+		href = g_strdup_printf("/identify/units/%" G_GINT64_FORMAT, newest);
+		axis_attention_item_link(item, href, "Open it in Identify");
+	} else if (first_root > 0 && first_root == last_root) {
+		href = g_strdup_printf("/identify/roots/%" G_GINT64_FORMAT "?list=doubt", first_root);
+		axis_attention_item_link(item, href, "Open them in Identify");
+	} else {
+		axis_attention_item_link(item, "/identify", "Open Identify");
+	}
 	g_ptr_array_add(items, item);
 	return TRUE;
 }
