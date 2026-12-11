@@ -1025,8 +1025,9 @@ disk:
   holds episode files of the series.
 - If the files are in several such folders, Axis uses the one that holds the
   most of them. If two folders hold as many, Axis prefers a folder whose name
-  is not the one Axis gives the series, and then the folder that holds the
-  most recently changed file.
+  is not the one Axis gives the series, then the folder that holds the most
+  recently changed file, then the folder in the library folder that you added
+  first, and then the first name in byte order.
 - In that folder, the episode goes into the folder of its season. Axis reads
   `Season 2`, `Season 02`, `S02` and `Series 2` as season 2, and `Specials`
   as season 0, when that folder holds files of the season. If no folder holds
@@ -1039,19 +1040,36 @@ the folder that Axis names instead:
 
 - The folder also holds files of another series or of a movie, or
   identification linked something in it to another title.
+- The folder's name carries the identifier of another title, such as
+  `{tvdb-350001}` for a series whose TheTVDB number is another.
 - The series' files lie directly in the library folder, in no folder of their
   own.
-- The folder's name is not valid UTF-8. Axis uses a folder's name only when it
-  can write it exactly.
+- The folder's name is not valid UTF-8, or Axis cannot write it exactly. Axis
+  then uses the folder that comes next by the rules above, if there is one.
+- The folder is gone from the disk, or is a symbolic link now. Axis does not
+  make a folder again that was removed.
+
+If the series' files are in the folder that Axis names, and that folder also
+holds files of another title, the episode still goes there. The import's page
+says so, and asks you to look at those files: they might be linked to the
+wrong title.
 
 The series' own folder can be in another **TV** library folder than the one
 the series' **Destination** names, on another disk. Axis uses it only when
 that disk can take the file now: it is online and not mounted read-only, and
 it has room for a copy of the download with **Free space to keep when
-copying** to spare. Axis also does not copy a file to that disk when the
-download is on the disk of the series' **Destination**, where the import
+copying** to spare. If the download client did not say how big the download
+is, Axis measures its files. Axis also does not copy a file to that disk when
+the download is on the disk of the series' **Destination**, where the import
 would rename or hardlink it instead. In each of these cases, the episode goes
-to the folder that Axis names, in the series' **Destination**.
+to the folder that Axis names, in the series' **Destination**. If the copy
+finds no room on that disk after all, and no file of the import is there yet,
+the episode goes to the folder that Axis names too.
+
+Once an import has placed a file, the rest of its files go to the same
+folder, even if the series' files point to another folder by then. If that
+disk cannot take them, for example because it is mounted read-only, the
+import waits until it can, and puts no file anywhere else.
 
 The import's page says where the files went and why, in one sentence, and so
 does the series' history. For example:
@@ -1064,7 +1082,8 @@ does the series' history. For example:
   {tvdb-34567}, in TV, not into the series' folder Harbour Lights in Old TV:
   disk Archive, where that folder is, is mounted read-only."
 
-The page says nothing about the folder when the series had no files on disk.
+The page says nothing about the folder when the series had no files on disk,
+or when no file was imported.
 
 Axis moves no file that is already in the library. A series whose files are
 in two folders stays in two folders: Axis puts each new episode in the

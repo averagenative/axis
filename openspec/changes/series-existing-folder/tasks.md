@@ -24,8 +24,10 @@ Issue 65.
 
 The owner's part is `own_folder()` in `src/modules/tv/axis-tv-import.c` (a new
 last member of `AxisImportOwnerInfo`, called by the run only); the core's is
-`adopt_folder()` and `elsewhere_refusal()` in `src/import/axis-import-run.c`,
-used by `name_unit()` and said by `finish_units()` (`Run.place_note`).
+`choose_place()`, `elsewhere_refusal()`, `folder_refusal()`, `root_settled()`
+and `elsewhere_full()` in `src/import/axis-import-run.c` (`adopt_folder()`
+before the review fixes), used by `name_unit()` and said by `finish_units()`
+(`Run.place_note`).
 
 - [x] 1.1 The owner reads the series' present files, grouped by library folder
   and top-level folder, and picks one by the rule (most files; on a tie the
@@ -79,3 +81,41 @@ used by `name_unit()` and said by `finish_units()` (`Run.place_note`).
   `test-web-tv-youtube`, `test-web-attention` and `test-daemon-stop`.
 - [x] 4.2 `make check-documents`, `make check-migration-order`.
 - [x] 4.3 The pull request (Fixes #65).
+
+## 5. Review fixes (pull request 66)
+
+- [x] 5.1 Anchoring: once a run placed or recorded a file (a temporary name
+  included), later runs keep its library folder, series' folder and season
+  folders; `import.root_id` is written only when not anchored, and the import
+  waits when that library folder cannot be used (`choose_place()`,
+  `root_settled()`, `set_owner()`, `adopted_season()`).
+- [x] 5.2 A download of unknown size is measured (`download_need()`); when
+  neither size can be had, the other disk is not used. A copy into another
+  disk that finds no room falls back when nothing is placed there yet
+  (`elsewhere_full()`).
+- [x] 5.3 True sentences: the folder Axis names shared with another title; each
+  name refusal its own reason (`axis_import_folder_name_problem()`); the
+  sentence only when a file was imported; a resumed run says where the files
+  are.
+- [x] 5.4 The choice made once the run holds the series (`choose_place()`
+  after `set_owner()`); the `import.decide` plugins are told the series'
+  library folder, as before this change.
+- [x] 5.5 A folder whose name carries another title's identifier is not used
+  (`foreign_id()`).
+- [x] 5.6 The next folder when the first's name cannot be used; "at least"
+  past the cap of 20000 files (read in library file order); a folder gone
+  from the disk or a symbolic link now is not used (`folder_refusal()`); no
+  cap on the seasons of a file.
+- [x] 5.7 Tests: `/tv/own-folder/` replace-across, symlink, gone,
+  shared-axis-folder, chosen-when-held, resumed-season-folder, foreign-id,
+  foreign-id-other, next-candidate, tie-root, tie-name, shared-movie,
+  specials, partial, two-disks, capped; `/import/mounts/own-folder/`
+  in-flight-choice-gone, in-flight-choice-moved, in-flight-temporary,
+  in-flight-waits, pack-stays, size-unknown, size-measured, full-after-all,
+  download-inside, not-tv; `/import/name/folder-name-problem`.
+- [x] 5.8 In `build/gcc-debug-asan-ubsan`, against a throwaway PostgreSQL: the
+  whole of `test-tv` (153), `test-import` (153), `test-import-mounts` (34, none
+  skipped), `test-import-name` (19), `test-import-disc` (27),
+  `test-tv-numbering` (17), `test-web-imports` (50), `test-web-tv-youtube` (13)
+  and `test-daemon-stop` (2); `make check-documents`,
+  `make check-migration-order`, `openspec validate --all`.

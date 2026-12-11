@@ -22,6 +22,17 @@ Adopting a folder needs no change to any of these guards: the choice is made
 before the core opens the library folder, so every guard of the run applies
 to the library folder and disk that were chosen, exactly as before.
 
+The choice is made once the run holds the series (`set_owner()`: one running
+import for each module and owner), in `choose_place()`, so that no other run
+of an import of the series places or records files between the choice and
+the placing. Before that point the run checks the series' library folder only
+(the read-only storage check, the root checks, the `import.decide` plugins,
+which are told the series' library folder as before). No lock is added: the
+write guard of the chosen disk and the read guard of the download are taken
+after the choice, in the order `take_guards()` always used, and a fallback
+from another disk releases both before it takes the series' library
+folder's.
+
 ## Source of "the series' folders"
 
 The files linked to the series that are present: `series_file` joined to
@@ -35,14 +46,18 @@ not manage.
 
 ## The rule (in the owner)
 
-The owner reads every present video file of the series (at most 20000), and
-groups them by library folder and top-level folder (the first name of the
-file's stored path). A file with no folder of its own (directly in the
-library folder) makes no group.
+The owner reads the present video files of the series in the order of their
+library file ids, at most 20000 (one more is read to know there are more: the
+import then says "at least"), and groups them by library folder and top-level
+folder (the first name of the file's stored path, split on every slash). A
+file with no folder of its own (directly in the library folder) makes no
+group.
 
-A group is not a candidate when the top-level folder is shared: a present file
+A group is not a candidate when the top-level folder is shared (a present file
 under it is linked to another series or to a movie, or identification linked
-a unit under it (or the folder itself) to another title.
+a unit under it, or the folder itself, to another title), or when its name
+carries an identifier of another title: a TVDB, TMDb or IMDb identifier
+(`axis_identify_name_ids()`) of a scheme the series has, with another value.
 
 Among the candidates: the one with the most files; on a tie, the one whose
 name is not in Axis's own form when exactly one of the tied is not (Axis's own
@@ -50,12 +65,18 @@ form: the name Axis gives the series' folder under any of the three layouts);
 then the one whose newest file (modification time) is newest; then the
 lowest library folder id; then the first name byte-wise.
 
-No candidate: Axis's own name, as before; the import says why when the series
-had files (directly in the library folder, or in a shared folder).
+The candidates are put in that order, and the first whose name can be used is
+chosen. A name can be used when its recorded stored form decodes byte for
+byte (`axis_library_name_decode()`), is valid UTF-8, holds no slash, is at
+most 255 bytes and is not `.` or `..`; `axis_import_folder_name_problem()`
+gives each refusal its own words.
 
-The chosen folder's name is the recorded stored form, decoded byte for byte
-(`axis_library_name_decode()`); a name that is not canonical or not valid
-UTF-8 is not adopted, and the import says so.
+No candidate chosen: Axis's own name, as before; the import says why when the
+series had files, from the first candidate (its name) or, with none, the
+group with the most files (shared, another title's identifier), or the loose
+files. When that group is the folder Axis names in the series' library
+folder, shared with another title, the files go there as before, and the
+sentence says that it also holds files of another title.
 
 Season folder: the folders directly in the chosen folder that hold present
 files of that season and whose name Axis reads as that season
@@ -69,44 +90,61 @@ The file name stays the name Axis gives it.
 ## The checks (in the core)
 
 The owner hands the core the library folder and the stored name
-(`AxisImportTarget.folder_root_id`, `folder`, `folder_seasons`, counts, and
-`folder_refused` when it found files but no usable folder). The core
-(`adopt_folder()`), after the read-only storage check and before it opens the
-library folder:
+(`AxisImportTarget.folder_root_id`, `folder`, `folder_seasons`, counts,
+`folder_capped`, and `folder_refused`, `folder_shared_root_id` and
+`folder_shared` when it found files but no usable folder). The core
+(`choose_place()`), once the run holds the series:
 
-1. Same library folder as the series': adopted (same disk, same guards).
-2. Another library folder: adopted only when
-   - Axis knows it, and its disk can be written now (a write guard is taken
-     and released: not offline, not mounted read-only, known);
+1. An earlier run of the import placed or recorded a file (an
+   `import_file` row with `dest_dir` and a step, a temporary name included,
+   or a library file): the import is anchored. Its library folder
+   (`import.root_id`) and the top-level folder of that row are used, the
+   owner is asked for that folder's season folders and counts only (the
+   folder pinned on entry to `own_folder()`), and the season folder a row of
+   the import already has for a season is kept (`Run.season_dirs`). None of
+   the checks of step 3 apply: a disk that is read-only or offline makes the
+   import wait for it (the run's own guards) rather than place a second copy
+   elsewhere. A library folder Axis does not know any more, or a recorded
+   name that cannot be used, blocks the import.
+2. Not anchored: the owner's choice. Same library folder as the series':
+   adopted after `folder_refusal()` (step 4).
+3. Another library folder: adopted only when (`elsewhere_refusal()`)
+   - Axis knows it, it is a library folder for TV, and its disk can be
+     written now (a write guard is taken and released: not offline, not
+     mounted read-only, known);
    - it would not turn a rename or a hard link into a copy (the download is on
      the series' library folder's disk and the folder is on another);
    - the download is not inside it (or holding it);
-   - when the file would be copied there, the disk has room for the
-     download's recorded size and the free-space floor.
+   - when the file would be copied there, the disk has room for the download
+     and the free-space floor (`download_need()`: the client's size, else
+     the download's video and subtitle files measured under a read guard;
+     neither: not adopted, said);
+   and step 4.
+4. The folder is still a folder (`folder_refusal()`: `fstatat()` with
+   `AT_SYMLINK_NOFOLLOW` under a read guard): gone (the next scan marks its
+   files missing) or a symbolic link now, it is not used, and is never made
+   again.
+
    Otherwise: Axis's own folder in the series' library folder, and one
    sentence why.
-3. A run that finds a file of the import in flight (an earlier run of it
-   began placing it and did not record it yet: `import_file.step` set,
-   `library_file_id` not) keeps the library folder that run used
-   (`import.root_id`) and the folder of the file's recorded place
-   (`import_file.dest_dir`), so that the run that finishes it looks for it
-   where it is:
-   - in flight in the very folder chosen now: that folder, without the disk
-     checks of step 2, so that a disk that is read-only or offline makes the
-     import wait for it (the run's own guards) rather than place a second
-     copy elsewhere;
-   - in flight in another folder (the folder Axis names, or a folder the
-     choice no longer gives): that folder, with Axis's `Season NN` for the
-     files not placed yet, and a sentence that says an earlier run began
-     placing the files there. A file placed already keeps the place recorded
-     for it whatever the names, since recovery and `run_units()` use the
-     recorded `dest_dir`.
+
+`root_settled()` writes the import's library folder (`import.root_id`) only
+when it is not anchored, so that the files an earlier run placed and did not
+record are always looked for in their own library folder; `set_owner()` no
+longer writes it for a series.
+
+When `choose_mode()` finds no room for the copy into an adopted folder on
+another disk (the size known was too small), and nothing of the import is
+placed yet (`elsewhere_full()`), the run releases its guards, takes the
+series' library folder instead, says why, and chooses the mode again; with
+something placed, it waits for room as before.
 
 What the import placed is said in one sentence (`Run.place_note`), put
 before the import's other notes in its reason text and in the history text
-`finish_units()` hands the owner's `note()`. Nothing is said when the files
-go to the folder Axis names because the series had no file on disk, or when
-the folder used is the one Axis names in the series' library folder.
+`finish_units()` hands the owner's `note()`, only when at least one file was
+imported. Nothing is said when the files go to the folder Axis names because
+the series had no file on disk, or when the folder used is the one Axis names
+in the series' library folder and the series has no files elsewhere.
 
 ## Sentences
 
@@ -114,18 +152,25 @@ the folder used is the one Axis names in the series' library folder.
   episodes are."
 - "Imported into the series' own folder Harbour Lights, which holds 2 of its
   3 episode files on disk; the others are in 1 other place."
+- Past the cap: "..., which holds at least N of its more than M episode files
+  on disk."
 - With another library folder: "... own folder Harbour Lights in R (not in S,
   the series' library folder), ..."
 - Fallbacks: "Imported into Axis's own folder for the series, F: REASON." (no
-  usable folder: shared, loose files, a name that is not valid UTF-8) and
-  "Imported into Axis's own folder for the series, F, in S, not into the
-  series' folder Harbour Lights in R: REASON." (the other disk cannot take it:
-  read-only, offline, unknown, full, a copy instead of a rename or a hard
-  link, the download inside it).
-- In flight: "Imported into the folder X, in R, where an earlier run of this
-  import began placing its files." and "Imported into Axis's own folder for
-  the series, F, in S, where an earlier run of this import began placing its
-  files."
+  usable folder: shared, another title's identifier, loose files, a name that
+  cannot be used, a folder gone or a symbolic link) and "Imported into Axis's
+  own folder for the series, F, in S, not into the series' folder Harbour
+  Lights in R: REASON." (the other disk cannot take it: read-only, offline,
+  unknown, not for TV, full, the size unknown, a copy instead of a rename or a
+  hard link, the download inside it, the folder gone or a link).
+- The folder Axis names, shared: "Imported into Axis's own folder for the
+  series, F, where its other episode files are; that folder also holds files
+  of another title, which may be linked to the wrong title: look at them."
+- Anchored: "Imported into the series' folder X[ in R (not in S, the series'
+  library folder)], where an earlier run of this import began placing its
+  files." and, when the series has files elsewhere, "Imported into Axis's own
+  folder for the series, F, in S, where an earlier run of this import began
+  placing its files."
 
 ## What is not done
 
