@@ -148,7 +148,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->workers_ui = axis_web_workers_new(fx->pool, fx->tokens, fx->estimator, 500);
 	axis_web_workers_set_kinds(fx->workers_ui, fx->kinds);
 	fx->conversions_ui = axis_web_conversions_new(fx->conv);
-	axis_web_probe_set_file_card(fx->probe_ui, axis_web_conversions_file_collect, axis_web_conversions_file_render,
+	axis_web_probe_add_file_card(fx->probe_ui, axis_web_conversions_file_collect, axis_web_conversions_file_render,
 		axis_web_conversions_file_free, fx->conversions_ui);
 	memset(&options, 0, sizeof(options));
 	options.max_streams = MAX_STREAMS;

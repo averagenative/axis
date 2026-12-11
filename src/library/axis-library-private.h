@@ -140,6 +140,25 @@ axis_library_index_end(
 );
 
 /*
+ * Drops the records of missing files of @root_id last seen before
+ * @generation, missing for @days or more (their links go with them): all of
+ * them (@file_id 0), as a complete scan's conclusions do, or the one file
+ * @file_id, as a person's "Remove this record now" does
+ * (axis_library_forget_missing()).  *@removed: how many.  On @conn, in the
+ * caller's transaction.
+ */
+gboolean
+axis_library_index_remove_missing(
+	AxisDbConn  *conn,
+	gint64       root_id,
+	gint64       generation,
+	gint         days,
+	gint64       file_id,
+	guint64     *removed,
+	GError     **error
+);
+
+/*
  * Ends the scan as complete, in one transaction: moves, then suspected,
  * confirmed and removed files, the root's counts, the scan's row.  @check
  * runs last, inside the transaction: if it fails the transaction is rolled

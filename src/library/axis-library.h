@@ -30,7 +30,8 @@
  *    clock when both scans ran in the same boot, so a clock change cannot
  *    confirm early), it is "missing"; AXIS_LIBRARY_RETENTION_DAYS later
  *    its row is deleted.  Seen again at any stage, it is present again,
- *    with the same row.
+ *    with the same row.  An administrator may have a missing file's row
+ *    deleted at once, by the same statement (axis_library_forget_missing()).
  *  - A file that disappears from one path while one with the same inode,
  *    size and modification time appears at another (or, when the inode
  *    differs, the only file with that size and modification time on both
@@ -306,6 +307,35 @@ axis_library_scan_root(
 	const AxisScanOptions  *options,
 	AxisScanResult        **result,
 	GError                **error
+);
+
+/**
+ * axis_library_forget_missing:
+ * @self: the library
+ * @file_id: a file of the index
+ * @user: (nullable): who asks, for the log
+ * @path: (out) (transfer full) (nullable): its path in its root (stored
+ *   form), when it is missing
+ * @refusal: (out) (transfer full) (nullable): why nothing was removed
+ * @error: (nullable): return location for an error
+ *
+ * "Remove this record now" (file-delete-and-replace): deletes the row of
+ * one file marked missing at once, instead of AXIS_LIBRARY_RETENTION_DAYS
+ * after it was marked, by the statement a complete scan's conclusions use
+ * (its links go with it), under the lock of its root's conclusions.  Refused,
+ * with nothing removed, when the file is not marked missing and while a scan
+ * of its volume runs.  Nothing on any disk is looked at or touched.
+ *
+ * Returns: %FALSE on a database error
+ */
+gboolean
+axis_library_forget_missing(
+	AxisLibrary  *self,
+	gint64        file_id,
+	const gchar  *user,
+	gchar       **path,
+	gchar       **refusal,
+	GError      **error
 );
 
 /* ── Jobs ───────────────────────────────────────────────────────── */

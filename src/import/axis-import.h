@@ -545,6 +545,47 @@ axis_import_file_link_free(AxisImportFileLink *link);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisImportFileLink, axis_import_file_link_free)
 
+/**
+ * AxisImportFileTitle:
+ * @owner_id: the title the library file is a file of (a movie, a series); 0
+ *   when the owner has no link to the file (the rest is then unset)
+ * @item_id: what the owner's dup_guard() is asked with: 0 for a movie, an
+ *   episode the file holds for a series; -1 when the file holds nothing the
+ *   owner can lock (a series' file linked to no episode): nothing of it is
+ *   then deleted
+ * @title_id: its metadata title, 0 for none
+ * @title_label: "Hearth (1995)", "Harbour Lights (2024)"
+ * @label: what the file is a file of: "Hearth (1995)", "Harbour Lights (2024)
+ *   S01E02-E03"
+ * @href: (nullable): the title's page
+ * @items: (element-type gint64): the episodes it holds that the series still
+ *   has, in the order of the data; empty for a movie
+ * @search_why: (nullable): why a person's Search now cannot be asked for it
+ *   now, in one sentence; %NULL when it can
+ *
+ * What one library file is a file of, for its page (file-delete-and-replace):
+ * the owner's file_title() fills it.
+ */
+typedef struct
+{
+	gint64   owner_id;
+	gint64   item_id;
+	gint64   title_id;
+	gchar   *title_label;
+	gchar   *label;
+	gchar   *href;
+	GArray  *items;
+	gchar   *search_why;
+} AxisImportFileTitle;
+
+AxisImportFileTitle *
+axis_import_file_title_new(void);
+
+void
+axis_import_file_title_free(AxisImportFileTitle *title);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisImportFileTitle, axis_import_file_title_free)
+
 typedef struct
 {
 	const gchar *module;
@@ -593,6 +634,20 @@ typedef struct
 	 * duplicate removed by hand is linked to again when it is put back. */
 	gboolean   (*file_link)(gpointer data, AxisDbConn *conn, gint64 owner_id, gint64 file_id,
 	                        AxisImportFileLink **link, GError **error);
+	/* (nullable; after file_link, so that an owner that names none of these
+	 * has none; file-delete-and-replace) On @conn: what the library file
+	 * @file_id is a file of, into @title (its @owner_id stays 0 when it is not
+	 * the owner's), with whether a person's Search now can be asked for it
+	 * now.  Reads only. */
+	gboolean   (*file_title)(gpointer data, AxisDbConn *conn, gint64 file_id, AxisImportFileTitle *title,
+	                         GError **error);
+	/* (nullable) A person's Search now for the title @owner_id (@items: the
+	 * episodes, none for a movie), by the very path the title's page takes:
+	 * nothing new while such a search is in hand or ended a moment ago.
+	 * *@said: what came of it, in one sentence.  Blocks on the database; call
+	 * it with no transaction of the title open. */
+	gboolean   (*search_now)(gpointer data, gint64 owner_id, const GArray *items, const gchar *user, gchar **said,
+	                         GError **error);
 } AxisImportOwnerInfo;
 
 /* ── The layer ──────────────────────────────────────────────────── */
@@ -2033,6 +2088,20 @@ axis_import_dup_file_set_probe(
  * @digest: what a removal must find unchanged
  * @history_lost: after a removal: the files went, but the title's history
  *   could not be written (the database was lost twice); the log has the event
+ *
+ * Only for the file page's "Delete this file" (file-delete-and-replace,
+ * axis_import_file_delete_review()), a group of that one file:
+ * @single: set; the file need not leave the title another, and the history
+ *   says it was deleted from its page
+ * @module: %NULL when the file is no title's (then @owner_id is 0 and
+ *   @label names no title)
+ * @state: (nullable): the file's state in the index ("present",
+ *   "suspected", "missing")
+ * @items: (element-type gint64) (nullable): the episodes it holds
+ * @search_why: (nullable): why no search can be asked for its title now, in
+ *   one sentence; %NULL when one can
+ * @searched: (nullable): after a deletion with a search: what came of the
+ *   search, in one sentence
  */
 struct _AxisImportDupGroup
 {
@@ -2053,6 +2122,11 @@ struct _AxisImportDupGroup
 	gint64               retention_s;
 	gchar               *digest;
 	gboolean             history_lost;
+	gboolean             single;
+	gchar               *state;
+	GArray              *items;
+	gchar               *search_why;
+	gchar               *searched;
 };
 
 /* At most this many files are removed by one request: the title stays locked
@@ -2190,6 +2264,128 @@ axis_import_duplicates_remove(
 	gchar                **refusal,
 	AxisImportDupGroup   **group,
 	GError               **error
+);
+
+/* ── One file deleted from its page (file-delete-and-replace) ──── */
+
+/* Whether the module @module is switched on now; callable from any thread. */
+typedef gboolean (*AxisImportModuleOn)(
+	const gchar *module,
+	gpointer     data
+);
+
+/**
+ * axis_import_file_title:
+ * @file_id: a library file
+ * @on: (nullable): whether a module is switched on (%NULL: every module is)
+ * @group: (out) (transfer full) (nullable): the file as a group of one
+ *   (@single): its facts from the index, its disk's name and why it is
+ *   never offered for removal (its file's @fixed), the title it is a file of
+ *   (@module %NULL when none), its @state, whether a search can be asked for
+ *   its title (@search_why) and @retention_s; @busy when it is linked to
+ *   more than one title.  %NULL when there is no such file.
+ *
+ * What the file's page says of it.  Locks nothing and does not look at the
+ * disk; the other refusals are the review's.  Blocks on the database.
+ */
+gboolean
+axis_import_file_title(
+	AxisImport           *self,
+	gint64                file_id,
+	AxisImportModuleOn    on,
+	gpointer              on_data,
+	AxisImportDupGroup  **group,
+	GError              **error
+);
+
+/**
+ * axis_import_file_delete_review:
+ * @group: (out) (transfer full) (nullable): as axis_import_file_title()'s,
+ *   with @busy (why it cannot be deleted now, or %NULL) and @digest; %NULL
+ *   when there is no such file
+ *
+ * What "Delete this file" would do.  Writes nothing: the title (or, for a
+ * file that is no title's, its index row) is locked for the moment of the
+ * look, in a transaction that is rolled back, and the file is looked at on
+ * its disk through a read guard.
+ */
+gboolean
+axis_import_file_delete_review(
+	AxisImport           *self,
+	gint64                file_id,
+	AxisImportModuleOn    on,
+	gpointer              on_data,
+	AxisImportDupGroup  **group,
+	GError              **error
+);
+
+/**
+ * axis_import_file_delete:
+ * @digest: the review's
+ * @search: then ask a person's Search now for its title (the owner's
+ *   search_now()), as "Delete and search for a replacement"
+ * @user: who asks
+ * @outcome: (out): what happened
+ * @refusal: (out) (transfer full) (nullable): for REFUSED
+ * @group: (out) (transfer full) (nullable): the file as it was judged; after
+ *   DONE its file's @removed (or @unrecorded) and @recycle_path, and with
+ *   @search the group's @searched
+ *
+ * Deletes one library file as a removed duplicate is removed, and nothing
+ * else: in one transaction with its title locked by the owner's dup_guard()
+ * (its links locked, the file still linked to it), or with its index row
+ * locked when it is no title's.  Refused, with nothing done, when the digest
+ * differs, when the file is not present, when it is linked to more than one
+ * title, while a grab or an import of its title is open, while an import
+ * that placed it is open, when it is pinned, when its disk cannot be written
+ * (read-only storage, a disk offline, mismatched or mounted read-only), while
+ * a conversion of it is queued, encoded, checked or placed, when it is not on
+ * its disk as recorded (a regular file, its inode and size), with @search
+ * when no search can be asked for its title, and when it cannot be moved
+ * into the recycle folder (that refusal says why).  Unlike a duplicate's
+ * removal, the title need not keep another file.  Then it is retired into the
+ * recycle folder of its disk (axis_import_retire_duplicate()), its index row
+ * and link dropped, and its recycle row labelled with what it was a file of,
+ * so that Recycled duplicates lists it and a person can put it back.  The
+ * title's history says who deleted it, where it is and until when.  Never
+ * searches unless @search asks.
+ */
+gboolean
+axis_import_file_delete(
+	AxisImport            *self,
+	gint64                 file_id,
+	const gchar           *digest,
+	gboolean               search,
+	const gchar           *user,
+	AxisImportModuleOn     on,
+	gpointer               on_data,
+	AxisImportDupOutcome  *outcome,
+	gchar                **refusal,
+	AxisImportDupGroup   **group,
+	GError               **error
+);
+
+/**
+ * axis_import_file_search:
+ * @said: (out) (transfer full) (nullable): what came of the search, in one
+ *   sentence
+ * @refusal: (out) (transfer full) (nullable): why none was asked for
+ *
+ * "Search for a replacement" for a missing file: a person's Search now for
+ * the movie or the episodes it was a file of (the owner's search_now()).
+ * Refused when the file is not marked missing, is no title's, or no search
+ * can be asked for its title now.  Changes nothing of the file.
+ */
+gboolean
+axis_import_file_search(
+	AxisImport           *self,
+	gint64                file_id,
+	const gchar          *user,
+	AxisImportModuleOn    on,
+	gpointer              on_data,
+	gchar               **said,
+	gchar               **refusal,
+	GError              **error
 );
 
 /**

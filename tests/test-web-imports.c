@@ -49,6 +49,7 @@
 #include "library/axis-library-keep.h"
 #include "meta/axis-meta.h"
 #include "modules/movies/axis-movies.h"
+#include "modules/movies/axis-movies-private.h"
 #include "modules/tv/axis-tv.h"
 #include "probe/axis-probe.h"
 #include "quality/axis-quality-store.h"
@@ -58,7 +59,9 @@
 #include "web/axis-web-downloads.h"
 #include "web/axis-web-hub.h"
 #include "web/axis-web-imports.h"
+#include "web/axis-web-library.h"
 #include "web/axis-web-preview.h"
+#include "web/axis-web-probe.h"
 #include "web/axis-web-storage.h"
 #include "web/axis-web-indexers.h"
 #include "web/axis-web-meta.h"
@@ -109,6 +112,8 @@ typedef struct
 	gchar                *tool[3];
 	AxisWebHub           *hub;
 	AxisWebStorage       *storage_ui;
+	AxisWebLibrary       *library_ui;	/* (file-delete-and-replace) the file page's tests only */
+	AxisWebProbe         *probe_ui;	/* the same: the page of one library file */
 	AxisModuleRegistry   *registry;
 	HtmxServer           *server;
 	AxisWebAuth          *auth;
@@ -118,6 +123,11 @@ typedef struct
 	gchar                *admin;
 	gchar                *viewer;
 } Fixture;
+
+/* (file-delete-and-replace) A case's data: the fixture also serves the
+ * Library's pages and the page of one library file, with the imports' card
+ * "Delete or replace this file" on it. */
+static const gchar FILE_PAGE[] = "file page";
 
 static void
 set_route(
@@ -214,11 +224,23 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	}
 	fx->hub = axis_web_hub_new(NULL);
 	fx->storage_ui = axis_web_storage_new(fx->t->storage, fx->hub);
+	if (data == FILE_PAGE) {
+		fx->library_ui = axis_web_library_new(fx->t->library, fx->t->storage);
+		fx->probe_ui = axis_web_probe_new(fx->probe, fx->t->storage);
+		axis_web_imports_set_library(fx->imports_ui, fx->t->library);
+		axis_web_probe_add_file_card(fx->probe_ui, axis_web_imports_file_collect, axis_web_imports_file_render,
+			axis_web_imports_file_free, fx->imports_ui);
+	}
 
 	fx->registry = axis_module_registry_new();
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_settings_get_module(), fx->web_settings,
 		&error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_storage_get_module(), fx->storage_ui, &error));
+	if (data == FILE_PAGE) {
+		g_assert_true(axis_module_registry_register(fx->registry, axis_web_library_get_module(), fx->library_ui,
+			&error));
+		g_assert_true(axis_module_registry_register(fx->registry, axis_web_probe_get_module(), fx->probe_ui, &error));
+	}
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_meta_get_module(fx->meta_ui), fx->meta_ui,
 		&error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_downloads_get_module(), fx->downloads_ui,
@@ -303,6 +325,10 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_web_downloads_stop(fx->downloads_ui);
 	axis_web_indexers_stop(fx->indexers_ui);
 	axis_web_quality_stop(fx->quality_ui);
+	if (fx->probe_ui != NULL)
+		axis_web_probe_stop(fx->probe_ui);
+	if (fx->library_ui != NULL)
+		axis_web_library_stop(fx->library_ui);
 	axis_web_imports_stop(fx->imports_ui);
 	axis_web_preview_stop(fx->preview);
 	axis_module_registry_stop_all(fx->registry);
@@ -319,6 +345,10 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_web_auth_free(fx->auth);
 	g_object_unref(fx->server);
 	axis_module_registry_free(fx->registry);
+	if (fx->probe_ui != NULL)
+		axis_web_probe_free(fx->probe_ui);
+	if (fx->library_ui != NULL)
+		axis_web_library_free(fx->library_ui);
 	axis_web_imports_free(fx->imports_ui);
 	axis_web_preview_unref(fx->preview);
 	axis_movies_unref(fx->movies);
@@ -4856,6 +4886,631 @@ test_play_series(Fixture *fx, gconstpointer data)
 }
 
 
+/* ── A file's page: delete it, or replace it (file-delete-and-replace) ── */
+
+/* A film's only file, scanned and linked to @movie, read by the analysis
+ * (@readable) or one ffprobe could not read: its id, its path in *@path. */
+static gint64
+film_file(
+	Fixture     *fx,
+	gint64       movie,
+	const gchar *folder,
+	const gchar *name,
+	gboolean     readable,
+	gchar      **path
+){
+	gint64 file;
+
+	*path = g_build_filename(fx->films, folder, name, NULL);
+	write_media(*path, readable ? FILM_LINE : "AXISFAKE fail", 96 * 1024, 3);
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->root_id));
+	axis_test_db_exec(fx->t->db, "UPDATE library_root_state SET complete_generation = generation");
+	file = qi(fx, "SELECT id FROM library_file WHERE rel_path = '%s/%s'", folder, name);
+	if (movie > 0)
+		exec(fx, "INSERT INTO movie_file (file_id, movie_id, quality, release_name) VALUES (%" G_GINT64_FORMAT ", %"
+			G_GINT64_FORMAT ", 'webdl_1080p', 'A.1080p.WEB-DL.x264-GRP')", file, movie);
+	if (readable)
+		exec(fx, "INSERT INTO media_info (file_id, status, probe_version, file_size, mtime_sec, mtime_nsec, ctime_sec,"
+			" ctime_nsec, inode, container, duration_ms, resolution_class) SELECT f.id, 'ok', 1, f.size, f.mtime_sec,"
+			" f.mtime_nsec, f.ctime_sec, f.ctime_nsec, f.inode, 'matroska', 90 * 60000, '1080p' FROM library_file f"
+			" WHERE f.id = %" G_GINT64_FORMAT, file);
+	else
+		exec(fx, "INSERT INTO media_info (file_id, status, probe_version, file_size, mtime_sec, mtime_nsec, ctime_sec,"
+			" ctime_nsec, inode, error) SELECT f.id, 'failed', 1, f.size, f.mtime_sec, f.mtime_nsec, f.ctime_sec,"
+			" f.ctime_nsec, f.inode, 'Invalid data found when processing input' FROM library_file f WHERE f.id = %"
+			G_GINT64_FORMAT, file);
+	return file;
+}
+
+/* A post to @path with @form, made from @from: answered @status, saying
+ * @says (nullable). */
+static void
+assert_post(
+	Fixture     *fx,
+	const gchar *from,
+	const gchar *path,
+	const gchar *form,
+	guint        status,
+	const gchar *says
+){
+	AxisTestReply reply = post_as(fx, fx->admin, from, path, form);
+
+	if (reply.status != status)
+		g_error("%s: expected %u, got %u:\n%s", path, status, reply.status, reply.body);
+	if (says != NULL)
+		assert_contains(reply.body, says);
+	axis_test_reply_clear(&reply);
+}
+
+/* A delete of @file posted with @digest: refused with 409, saying @says, and
+ * the file, its record and its link as they were. */
+static void
+assert_not_deleted(
+	Fixture     *fx,
+	gint64       file,
+	gint64       movie,
+	const gchar *path,
+	const gchar *digest,
+	const gchar *says
+){
+	g_autofree gchar *page = g_strdup_printf("/library/file/%" G_GINT64_FORMAT, file);
+	g_autofree gchar *action = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/delete", file);
+	g_autofree gchar *form = g_strdup_printf("confirm=yes&digest=%s", digest);
+
+	assert_post(fx, page, action, form, 409, says);
+	g_assert_true(g_file_test(path, G_FILE_TEST_IS_REGULAR));
+	assert_qf(fx, "1", "SELECT count(*) FROM library_file WHERE id = %" G_GINT64_FORMAT " AND state = 'present'", file);
+	assert_qf(fx, "1", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, movie);
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle");
+	assert_qf(fx, "0", "SELECT count(*) FROM movie_event WHERE kind = 'hand_link'");
+}
+
+/* The digest of @file's review as it stands. */
+static gchar *
+file_digest(
+	Fixture *fx,
+	gint64   file
+){
+	g_autofree gchar *review = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/delete", file);
+	AxisTestReply reply = get_as(fx, fx->admin, review);
+	gchar *digest;
+
+	g_assert_cmpuint(reply.status, ==, 200);
+	digest = digest_of(reply.body);
+	axis_test_reply_clear(&reply);
+	return digest;
+}
+
+/*
+ * "Delete this file" on the page of a film's only file, one ffprobe could
+ * not read: the card is an administrator's alone, the review writes nothing,
+ * every refusal leaves everything as it was, and the deletion is a removed
+ * duplicate's (the recycle folder, the record and the link gone with it, the
+ * title's history), with no search; then it is put back.
+ */
+static void
+test_file_delete(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *review = NULL;
+	g_autofree gchar *search_review = NULL;
+	g_autofree gchar *href = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *recycle = NULL;
+	g_autofree gchar *recycled = NULL;
+	g_autofree gchar *aside = NULL;
+	g_autofree gchar *standing = NULL;
+	gint64 hearth = add_film(fx, "107");
+	gint64 file = film_file(fx, hearth, "Hearth (1995) {tmdb-6001}", "Hearth (1995) {tmdb-6001} [WEB-DL 1080p].mkv",
+		FALSE, &path);
+	guint64 inode = inode_of(path);
+	AxisTestReply reply;
+
+	page = g_strdup_printf("/library/file/%" G_GINT64_FORMAT, file);
+	review = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/delete", file);
+	search_review = g_strdup_printf("%s?search=yes", review);
+	href = g_strdup_printf("href=\"%s\"", review);
+	recycle = g_build_filename(fx->disk, ".axis-recycle", NULL);
+
+	/* A viewer: the page, with no card and no way to delete. */
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "Delete or replace this file");
+	assert_lacks(reply.body, review);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, review);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, search_review);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+
+	/* An administrator: both ways, and Read this file again as before. */
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	assert_forms_carry_token(reply.body);
+	save_page("file-delete-card.html", reply.body);
+	assert_contains(reply.body, "Delete or replace this file");
+	assert_contains(reply.body, href);
+	assert_contains(reply.body, "Delete and search for a replacement");
+	assert_contains(reply.body, "/delete?search=yes");
+	assert_contains(reply.body, "where it stays for 2 days before Axis deletes it");
+	assert_contains(reply.body, "Read this file again");
+	axis_test_reply_clear(&reply);
+
+	/* The review: what goes, where, and for how long; it writes nothing. */
+	reply = get_as(fx, fx->admin, review);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	assert_forms_carry_token(reply.body);
+	save_page("file-delete-review.html", reply.body);
+	assert_contains(reply.body, "Hearth (1995) {tmdb-6001} [WEB-DL 1080p].mkv");
+	assert_contains(reply.body, "Disk one");
+	assert_contains(reply.body, "<dt>Size</dt>");
+	assert_contains(reply.body, "Hearth (1995)");
+	assert_contains(reply.body, "href=\"/films/");
+	assert_contains(reply.body, ".axis-recycle at the top of Disk one");
+	assert_contains(reply.body, "Axis deletes it from there after 2 days");
+	assert_contains(reply.body, "an administrator can put it back from Duplicates, Recycled duplicates");
+	assert_contains(reply.body, "Delete Hearth (1995) {tmdb-6001} [WEB-DL 1080p].mkv");
+	assert_contains(reply.body, "Axis does not search for a replacement by itself");
+	assert_contains(reply.body, "name=\"confirm\"");
+	digest = digest_of(reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, search_review);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Then Axis searches for Hearth (1995) at once");
+	assert_contains(reply.body, "name=\"search\"");
+	axis_test_reply_clear(&reply);
+	g_assert_true(g_file_test(path, G_FILE_TEST_IS_REGULAR));
+	g_assert_false(g_file_test(recycle, G_FILE_TEST_EXISTS));
+	assert_qf(fx, "1", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, hearth);
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle");
+	assert_qf(fx, "0", "SELECT count(*) FROM movie_event WHERE kind = 'hand_link'");
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'movies.search'");
+
+	/* A viewer's post, and one without the token. */
+	form = g_strdup_printf("confirm=yes&digest=%s", digest);
+	reply = post_as(fx, fx->viewer, "/duplicates", review, form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, NULL, review, form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	/* Not confirmed: the box not ticked. */
+	{
+		g_autofree gchar *unticked = g_strdup_printf("digest=%s", digest);
+
+		assert_post(fx, page, review, unticked, 400, "Tick the box to delete it");
+	}
+	/* Out of date: the page was another's. */
+	assert_not_deleted(fx, file, hearth, path, "0123456789abcdef0123456789abcdef", "changed since this page was shown");
+	g_assert_cmpuint(inode_of(path), ==, inode);
+
+	/* Read-only storage: the card and the review say so, and a post is
+	 * refused. */
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "true", &error));
+	g_assert_no_error(error);
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "Axis cannot delete it now: Read-only storage is on");
+	assert_lacks(reply.body, href);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, review);
+	assert_contains(reply.body, "Read-only storage is on");
+	assert_contains(reply.body, "Nothing can be deleted now.");
+	assert_lacks(reply.body, "name=\"confirm\"");
+	axis_test_reply_clear(&reply);
+	assert_not_deleted(fx, file, hearth, path, digest, "Read-only storage is on");
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+	g_assert_no_error(error);
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+
+	/* A job is working on the file: a conversion of it queued. */
+	exec(fx, "INSERT INTO conversion (file_id, volume_id, root_id, root_path, rel_path, new_rel_path, container,"
+		" revision_id, outcome, state, requested_by, verdict, src_size, src_mtime_sec, src_mtime_nsec, src_ctime_sec,"
+		" src_ctime_nsec, src_inode, src_nlink) SELECT f.id, f.volume_id, f.root_id, 'films', f.rel_path, f.rel_path,"
+		" 'mkv', (SELECT min(id) FROM conversion_profile_revision), 'replace', 'queued', 'root', 'safe', f.size,"
+		" f.mtime_sec, f.mtime_nsec, f.ctime_sec, f.ctime_nsec, f.inode, 1 FROM library_file f WHERE f.id = %"
+		G_GINT64_FORMAT, file);
+	assert_not_deleted(fx, file, hearth, path, digest, "a conversion of it is under way");
+	exec(fx, "DELETE FROM conversion WHERE file_id = %" G_GINT64_FORMAT, file);
+	/* An import of the film is open, and may place a file there. */
+	exec(fx, "INSERT INTO import (module, owner_id, title_id, title_label, source_path, state) VALUES ('movies', %"
+		G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", 'Hearth (1995)', 'downloads/Hearth.Other', 'blocked')", hearth,
+		title_id_of(fx, hearth));
+	assert_not_deleted(fx, file, hearth, path, digest, "An import of Hearth (1995) is open");
+	exec(fx, "DELETE FROM import WHERE source_path = 'downloads/Hearth.Other'");
+	/* A download of the film is on the way. */
+	exec(fx, "INSERT INTO movie_grab (movie_id, release_name, protocol, name_key) VALUES (%" G_GINT64_FORMAT ","
+		" 'Hearth.1995.2160p.WEB-DL.x265-GRP', 'torrent', 'hearth-open-grab')", hearth);
+	assert_not_deleted(fx, file, hearth, path, digest, "A download for this movie is on the way");
+	exec(fx, "DELETE FROM movie_grab WHERE name_key = 'hearth-open-grab'");
+
+	/* The file on its disk is not the one recorded: another file of the same
+	 * size has its name. */
+	aside = g_strdup_printf("%s.aside", path);
+	g_assert_cmpint(g_rename(path, aside), ==, 0);
+	write_media(path, "AXISFAKE fail", 96 * 1024, 7);
+	g_assert_cmpuint(inode_of(path), !=, inode);
+	assert_not_deleted(fx, file, hearth, path, digest, "is not the one the library records");
+	g_assert_cmpint(g_unlink(path), ==, 0);
+	g_assert_cmpint(g_rename(aside, path), ==, 0);
+	g_assert_cmpuint(inode_of(path), ==, inode);
+
+	/* The recycle folder cannot be used: something else has its name. */
+	g_assert_true(g_file_set_contents(recycle, "not a folder\n", -1, NULL));
+	assert_not_deleted(fx, file, hearth, path, digest, "Nothing was deleted:");
+	g_assert_cmpint(g_unlink(recycle), ==, 0);
+	g_assert_cmpuint(inode_of(path), ==, inode);
+
+	/* Deleted: into the recycle folder of its disk, as a removed duplicate
+	 * goes; its record and its link gone; the title's history says so; and no
+	 * search. */
+	reply = post_as(fx, fx->admin, review, review, form);
+	if (reply.status != 200)
+		g_error("expected the page of what was done, got %u:\n%s", reply.status, reply.body);
+	assert_csp_clean(reply.body);
+	save_page("file-delete-done.html", reply.body);
+	assert_contains(reply.body, "File deleted");
+	assert_contains(reply.body, "was moved into the recycle folder of Disk one");
+	assert_contains(reply.body, "it can be put back from Duplicates, Recycled duplicates");
+	assert_contains(reply.body, "Open Hearth (1995)");
+	axis_test_reply_clear(&reply);
+	recycled = g_build_filename(recycle, "films", "Hearth (1995) {tmdb-6001}",
+		"Hearth (1995) {tmdb-6001} [WEB-DL 1080p].mkv", NULL);
+	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(recycled, G_FILE_TEST_IS_REGULAR));
+	g_assert_cmpuint(inode_of(recycled), ==, inode);
+	assert_qf(fx, "0", "SELECT count(*) FROM library_file WHERE id = %" G_GINT64_FORMAT, file);
+	assert_qf(fx, "0", "SELECT count(*) FROM media_info WHERE file_id = %" G_GINT64_FORMAT, file);
+	assert_qf(fx, "0", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, hearth);
+	assert_qf(fx, "kept|true|true|Hearth (1995)|root|movies", "SELECT state || '|' || (import_id IS NULL)::text || '|'"
+		" || (remove_after > now() + interval '1 day')::text || '|' || label || '|' || by_user || '|' || owner_module"
+		" FROM import_recycle");
+	assert_qf(fx, "true", "SELECT (text LIKE 'root deleted a file of Hearth (1995) from its page under Files.%%'"
+		" AND text LIKE '%%now .axis-recycle/films/Hearth (1995) {tmdb-6001}/%%[WEB-DL 1080p].mkv on Disk one%%'"
+		" AND text NOT LIKE '%%Stays linked%%')::text FROM movie_event WHERE kind = 'hand_link' AND movie_id = %"
+		G_GINT64_FORMAT, hearth);
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'movies.search'");
+	/* The film is without a file now, as its facts say. */
+	{
+		g_autoptr(AxisMovieFacts) facts = NULL;
+		AxisDbConn *conn = axis_db_pool_acquire(fx->t->pool, &error);
+
+		g_assert_no_error(error);
+		g_assert_true(axis_movies_store_facts_one(conn, hearth, &facts, &error));
+		axis_db_pool_release(fx->t->pool, conn);
+		g_assert_no_error(error);
+		g_assert_nonnull(facts);
+		g_assert_cmpint(facts->n_files, ==, 0);
+	}
+	/* The same post again: there is no such file any more. */
+	assert_post(fx, "/duplicates", review, form, 409, "index any more. Nothing was deleted.");
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+
+	/* Put back, as a removed duplicate is: at its place, the same file,
+	 * linked to the film again. */
+	reply = get_as(fx, fx->admin, "/duplicates/recycled");
+	assert_contains(reply.body, "Hearth (1995)");
+	assert_contains(reply.body, "/duplicates/recycled/restore?row=");
+	axis_test_reply_clear(&reply);
+	standing = put_back(fx, qi(fx, "SELECT id FROM import_recycle"));
+	g_assert_true(g_file_test(path, G_FILE_TEST_IS_REGULAR));
+	g_assert_cmpuint(inode_of(path), ==, inode);
+	assert_qf(fx, "1", "SELECT count(*) FROM movie_file mf JOIN library_file lf ON lf.id = mf.file_id WHERE"
+		" mf.movie_id = %" G_GINT64_FORMAT " AND lf.inode = %" G_GUINT64_FORMAT, hearth, inode);
+}
+
+/*
+ * "Delete and search for a replacement": offered only while a search can be
+ * asked (not with the module off, not for a file of no title); the search is
+ * a person's Search now, queued once the file went; for a film and for an
+ * episode.  A file of no title is deleted all the same, and can be put back.
+ */
+static void
+test_file_delete_and_search(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *loose = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *review = NULL;
+	g_autofree gchar *search_review = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *form = NULL;
+	gint64 colliery = add_film(fx, "109");
+	gint64 file = film_file(fx, colliery, "Colliery (2004) {tmdb-6004}", "Colliery (2004) {tmdb-6004} [WEB-DL 1080p].mkv",
+		TRUE, &path);
+	gint64 loose_file = film_file(fx, 0, "Loose", "loose.mkv", TRUE, &loose);
+	AxisTestReply reply;
+
+	page = g_strdup_printf("/library/file/%" G_GINT64_FORMAT, file);
+	review = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/delete", file);
+	search_review = g_strdup_printf("%s?search=yes", review);
+
+	/* The Movies module switched off: no search offered, and the review and
+	 * a post say why. */
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_MOVIES_MODULE_ID, FALSE, &error));
+	g_assert_no_error(error);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "Delete and search for a replacement is not offered: Its module is switched off");
+	assert_lacks(reply.body, "/delete?search=yes");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, search_review);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Axis cannot search for a replacement now: Its module is switched off");
+	assert_lacks(reply.body, "name=\"confirm\"");
+	axis_test_reply_clear(&reply);
+	digest = file_digest(fx, file);
+	form = g_strdup_printf("confirm=yes&search=yes&digest=%s", digest);
+	assert_post(fx, page, review, form, 409, "Nothing was deleted, as no search can be asked for it now");
+	g_assert_true(g_file_test(path, G_FILE_TEST_IS_REGULAR));
+	assert_qf(fx, "1", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, colliery);
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_MOVIES_MODULE_ID, TRUE, &error));
+	g_assert_no_error(error);
+	g_clear_pointer(&digest, g_free);
+	g_clear_pointer(&form, g_free);
+
+	/* A file of no title: nothing to search for, and deleted all the same. */
+	{
+		g_autofree gchar *loose_page = g_strdup_printf("/library/file/%" G_GINT64_FORMAT, loose_file);
+		g_autofree gchar *loose_review = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/delete", loose_file);
+		g_autofree gchar *loose_digest = NULL;
+		g_autofree gchar *loose_form = NULL;
+		g_autofree gchar *in_recycle = g_build_filename(fx->disk, ".axis-recycle", "films", "Loose", "loose.mkv", NULL);
+		guint64 loose_inode = inode_of(loose);
+
+		reply = get_as(fx, fx->admin, loose_page);
+		assert_contains(reply.body, "Delete and search for a replacement is not offered: It is not linked to a movie or "
+			"an episode, so there is nothing to search for.");
+		axis_test_reply_clear(&reply);
+		reply = get_as(fx, fx->admin, loose_review);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "No movie or episode: it is not linked to one");
+		loose_digest = digest_of(reply.body);
+		axis_test_reply_clear(&reply);
+		loose_form = g_strdup_printf("confirm=yes&search=yes&digest=%s", loose_digest);
+		assert_post(fx, loose_page, loose_review, loose_form, 409, "It is not linked to a movie or an episode");
+		g_assert_true(g_file_test(loose, G_FILE_TEST_IS_REGULAR));
+		g_free(loose_form);
+		loose_form = g_strdup_printf("confirm=yes&digest=%s", loose_digest);
+		assert_post(fx, loose_page, loose_review, loose_form, 200, "File deleted");
+		g_assert_false(g_file_test(loose, G_FILE_TEST_EXISTS));
+		g_assert_cmpuint(inode_of(in_recycle), ==, loose_inode);
+		assert_qf(fx, "0", "SELECT count(*) FROM library_file WHERE id = %" G_GINT64_FORMAT, loose_file);
+		assert_qf(fx, "kept|no movie or episode|", "SELECT state || '|' || label || '|' || coalesce(owner_module, '')"
+			" FROM import_recycle");
+		/* It goes back unlinked, as it was. */
+		g_free(put_back(fx, qi(fx, "SELECT id FROM import_recycle")));
+		g_assert_cmpuint(inode_of(loose), ==, loose_inode);
+		assert_qf(fx, "0", "SELECT count(*) FROM movie_file mf JOIN library_file lf ON lf.id = mf.file_id"
+			" WHERE lf.inode = %" G_GUINT64_FORMAT, loose_inode);
+		exec(fx, "DELETE FROM import_recycle");
+	}
+	/* A file in a downloads folder: never deleted from here. */
+	{
+		g_autofree gchar *fetched = g_build_filename(fx->downloads, "Some.Film.2001.1080p.WEB-DL.x264-GRP",
+			"Some.Film.2001.1080p.WEB-DL.x264-GRP.mkv", NULL);
+		g_autofree gchar *fetched_page = NULL;
+		g_autofree gchar *fetched_review = NULL;
+		gint64 fetched_file;
+
+		write_media(fetched, FILM_LINE, 64 * 1024, 4);
+		axis_scan_result_free(axis_test_library_scan(fx->t, fx->downloads_root));
+		fetched_file = qi(fx, "SELECT id FROM library_file WHERE root_id = %" G_GINT64_FORMAT " AND rel_path LIKE"
+			" '%%.mkv'", fx->downloads_root);
+		fetched_page = g_strdup_printf("/library/file/%" G_GINT64_FORMAT, fetched_file);
+		fetched_review = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/delete", fetched_file);
+		reply = get_as(fx, fx->admin, fetched_page);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "Axis cannot delete it now: it lies in a downloads folder");
+		assert_lacks(reply.body, fetched_review);
+		axis_test_reply_clear(&reply);
+		reply = get_as(fx, fx->admin, fetched_review);
+		assert_contains(reply.body, "it lies in a downloads folder");
+		assert_lacks(reply.body, "name=\"confirm\"");
+		axis_test_reply_clear(&reply);
+		/* The review has no form; a post all the same is refused before its
+		 * digest is looked at. */
+		assert_post(fx, fetched_page, fetched_review, "confirm=yes&digest=0123456789abcdef0123456789abcdef", 409,
+			"it lies in a downloads folder");
+		g_assert_true(g_file_test(fetched, G_FILE_TEST_IS_REGULAR));
+		assert_qf(fx, "0", "SELECT count(*) FROM import_recycle");
+	}
+
+	/* Delete and search: the file goes, then a person's Search now. */
+	reply = get_as(fx, fx->admin, search_review);
+	g_assert_cmpuint(reply.status, ==, 200);
+	save_page("file-delete-search-review.html", reply.body);
+	assert_contains(reply.body, "Then Axis searches for Colliery (2004) at once");
+	digest = digest_of(reply.body);
+	axis_test_reply_clear(&reply);
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'movies.search'");
+	form = g_strdup_printf("confirm=yes&search=yes&digest=%s", digest);
+	reply = post_as(fx, fx->admin, search_review, review, form);
+	if (reply.status != 200)
+		g_error("expected the page of what was done, got %u:\n%s", reply.status, reply.body);
+	assert_contains(reply.body, "File deleted");
+	assert_contains(reply.body, "A search for the movie is queued");
+	axis_test_reply_clear(&reply);
+	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+	assert_qf(fx, "0", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, colliery);
+	assert_qf(fx, "1", "SELECT count(*) FROM job WHERE kind = 'movies.search' AND state = 'queued'");
+	assert_qf(fx, "root", "SELECT by_user FROM import_recycle WHERE label = 'Colliery (2004)'");
+
+	/* An episode's file: deleted, and its episode searched for. */
+	{
+		gint64 series = add_harbour(fx);
+		gint64 episode_file = series_file(fx, series, "Harbour Lights (2024)/Season 01/first.mkv", EPISODE_LINE, "1",
+			44);
+		g_autofree gchar *place = g_build_filename(fx->shows, "Harbour Lights (2024)", "Season 01", "first.mkv", NULL);
+		g_autofree gchar *episode_review = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/delete?search=yes",
+			episode_file);
+		g_autofree gchar *episode_action = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/delete", episode_file);
+		g_autofree gchar *episode_digest = NULL;
+		g_autofree gchar *episode_form = NULL;
+
+		reply = get_as(fx, fx->admin, episode_review);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "Harbour Lights (2024) S01E01");
+		assert_contains(reply.body, "href=\"/series/");
+		episode_digest = digest_of(reply.body);
+		axis_test_reply_clear(&reply);
+		assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'tv.search'");
+		episode_form = g_strdup_printf("confirm=yes&search=yes&digest=%s", episode_digest);
+		assert_post(fx, episode_review, episode_action, episode_form, 200, "A search for the episode is queued");
+		g_assert_false(g_file_test(place, G_FILE_TEST_EXISTS));
+		assert_qf(fx, "0", "SELECT count(*) FROM series_file WHERE file_id = %" G_GINT64_FORMAT, episode_file);
+		assert_qf(fx, "1", "SELECT count(*) FROM job WHERE kind = 'tv.search' AND state = 'queued'");
+		assert_qf(fx, "tv|1", "SELECT owner_module || '|' || cardinality(owner_items) FROM import_recycle"
+			" WHERE label = 'Harbour Lights (2024) S01E01'");
+	}
+}
+
+/*
+ * A missing file's page: no Read this file again; Search for a replacement,
+ * a person's Search now; Remove this record now, the scan's own removal at
+ * once, after one confirmation, with nothing on any disk touched.  A viewer
+ * sees none of it and may post none of it; a file that is present or only
+ * suspected is refused both.
+ */
+static void
+test_file_missing(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *search = NULL;
+	g_autofree gchar *forget = NULL;
+	g_autofree gchar *probe = NULL;
+	g_autofree gchar *folder = NULL;
+	gint64 thistle = add_film(fx, "110");
+	gint64 file = film_file(fx, thistle, "Thistle (1981) {tmdb-6005}", "Thistle (1981) {tmdb-6005} [WEB-DL 1080p].mkv",
+		TRUE, &path);
+	AxisTestReply reply;
+
+	page = g_strdup_printf("/library/file/%" G_GINT64_FORMAT, file);
+	search = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/search", file);
+	forget = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/forget", file);
+	probe = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/probe", file);
+	folder = g_path_get_dirname(path);
+
+	/* Present: neither is offered, and a post is refused. */
+	reply = get_as(fx, fx->admin, page);
+	assert_lacks(reply.body, forget);
+	assert_lacks(reply.body, search);
+	axis_test_reply_clear(&reply);
+	assert_post(fx, page, search, "", 409, "The last complete scan found this file on its disk");
+	assert_post(fx, page, forget, "", 409, "found this file on its disk, so its record stays");
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'movies.search'");
+
+	/* Gone from its disk; one complete scan missed it: only suspected. */
+	g_assert_cmpint(g_unlink(path), ==, 0);
+	exec(fx, "UPDATE library_file SET state = 'suspected', suspected_at = now() - interval '2 hours',"
+		" suspected_scan_id = (SELECT max(id) FROM library_scan) WHERE id = %" G_GINT64_FORMAT, file);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "If the next complete scan, an hour or more later, does not find it either");
+	assert_lacks(reply.body, forget);
+	axis_test_reply_clear(&reply);
+	assert_post(fx, page, search, "", 409, "it is not marked missing yet");
+	assert_post(fx, page, forget, "", 409, "it is not marked missing yet");
+
+	/* Missing. */
+	exec(fx, "UPDATE library_file SET state = 'missing', missing_at = now() - interval '1 hour' WHERE id = %"
+		G_GINT64_FORMAT, file);
+	/* A viewer: nothing of it. */
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "Replace this missing file");
+	assert_lacks(reply.body, forget);
+	assert_lacks(reply.body, search);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, forget);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->viewer, "/duplicates", search, "");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->viewer, "/duplicates", forget, "");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	/* An administrator: no Read this file again, and the two ways. */
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	assert_forms_carry_token(reply.body);
+	save_page("file-missing.html", reply.body);
+	assert_lacks(reply.body, "Read this file again");
+	assert_lacks(reply.body, probe);
+	assert_contains(reply.body, "so there is nothing to read again");
+	assert_contains(reply.body, "Replace this missing file");
+	assert_contains(reply.body, search);
+	assert_contains(reply.body, "Search for a replacement");
+	assert_contains(reply.body, "Searches for Thistle (1981) now");
+	assert_contains(reply.body, forget);
+	assert_contains(reply.body, "Remove this record now");
+	axis_test_reply_clear(&reply);
+	assert_post(fx, "/duplicates", probe, "", 409, "nothing to read again");
+
+	/* Search for a replacement: a person's Search now, once. */
+	assert_post(fx, page, search, "", 200, "A search for the movie is queued");
+	assert_qf(fx, "1", "SELECT count(*) FROM job WHERE kind = 'movies.search' AND state = 'queued'");
+	assert_post(fx, page, search, "", 200, "a search of the movie was queued or running already");
+	assert_qf(fx, "1", "SELECT count(*) FROM job WHERE kind = 'movies.search'");
+
+	/* Remove this record now: the confirmation writes nothing. */
+	reply = get_as(fx, fx->admin, forget);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	assert_forms_carry_token(reply.body);
+	save_page("file-forget.html", reply.body);
+	assert_contains(reply.body, "Axis removes the record of a missing file by itself 30 days after");
+	assert_contains(reply.body, "Nothing on any disk is looked at or touched");
+	assert_contains(reply.body, "Thistle (1981)");
+	axis_test_reply_clear(&reply);
+	assert_qf(fx, "1", "SELECT count(*) FROM library_file WHERE id = %" G_GINT64_FORMAT, file);
+	/* Then removed, with its link and what was read of it; the folder on the
+	 * disk as it was. */
+	assert_post(fx, forget, forget, "", 200, "Nothing on any disk was touched");
+	assert_qf(fx, "0", "SELECT count(*) FROM library_file WHERE id = %" G_GINT64_FORMAT, file);
+	assert_qf(fx, "0", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, thistle);
+	assert_qf(fx, "0", "SELECT count(*) FROM media_info WHERE file_id = %" G_GINT64_FORMAT, file);
+	assert_qf(fx, "0", "SELECT count(*) FROM import_recycle");
+	g_assert_true(g_file_test(folder, G_FILE_TEST_IS_DIR));
+	reply = post_as(fx, fx->admin, "/duplicates", forget, "");
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+
+	/* An episode's missing file: each episode it held searched for. */
+	{
+		gint64 series = add_harbour(fx);
+		gint64 episode_file = series_file(fx, series, "Harbour Lights (2024)/Season 01/double.mkv", DOUBLE_LINE, "1,2",
+			45);
+		g_autofree gchar *episode_page = g_strdup_printf("/library/file/%" G_GINT64_FORMAT, episode_file);
+		g_autofree gchar *episode_search = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/search", episode_file);
+
+		exec(fx, "UPDATE library_file SET state = 'missing', suspected_at = now() - interval '2 hours',"
+			" suspected_scan_id = (SELECT max(id) FROM library_scan), missing_at = now() - interval '1 hour'"
+			" WHERE id = %" G_GINT64_FORMAT, episode_file);
+		reply = get_as(fx, fx->admin, episode_page);
+		assert_contains(reply.body, "Searches for Harbour Lights (2024) S01E01-E02 now");
+		axis_test_reply_clear(&reply);
+		assert_post(fx, episode_page, episode_search, "", 200, "A search is queued for each episode it held");
+		assert_qf(fx, "2", "SELECT count(*) FROM job WHERE kind = 'tv.search' AND state = 'queued'");
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -4896,6 +5551,10 @@ main(int argc, char **argv)
 	ADD("/web/imports/play/gone", test_play_gone);
 	ADD("/web/imports/play/cap", test_play_cap);
 	ADD("/web/imports/play/series", test_play_series);
+#define ADD_FILE_PAGE(path, func) AXIS_TEST_ADD_DB_CASE(path, Fixture, FILE_PAGE, func)
+	ADD_FILE_PAGE("/web/imports/file/delete", test_file_delete);
+	ADD_FILE_PAGE("/web/imports/file/delete-and-search", test_file_delete_and_search);
+	ADD_FILE_PAGE("/web/imports/file/missing", test_file_missing);
 #undef ADD
 	return g_test_run();
 }
