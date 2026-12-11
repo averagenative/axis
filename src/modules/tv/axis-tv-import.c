@@ -21,6 +21,8 @@
 
 #include "import/axis-import.h"
 #include "identify/axis-identify.h"
+#include "identify/axis-identify-rules.h"
+#include "library/axis-library-name.h"
 
 /* An episode's code in SQL ("S01E02"), of the series_episode row @e. */
 #define EPISODE_CODE(e) "'S' || lpad(" e ".season_number::text, 2, '0') || 'E' || lpad(" e ".number::text, 2, '0')"
@@ -2154,6 +2156,360 @@ search_now(
 	return TRUE;
 }
 
+/* ── The series' own folder on disk (series-existing-folder) ────── */
+
+/* At most this many of the series' files are read for it. */
+#define FOLDER_FILES_MAX 20000
+
+/* One top-level folder of a library folder that holds files of the series. */
+typedef struct
+{
+	gint64      root_id;
+	gchar      *top;	/* stored form of its name */
+	guint       files;
+	gint64      newest_sec;
+	gint64      newest_nsec;
+	gboolean    shared;
+	gboolean    axis_form;
+	/* season (GINT_TO_POINTER(season + 1)) -> GHashTable of the stored name
+	 * of a folder directly in it -> count (GUINT_TO_POINTER). */
+	GHashTable *seasons;
+} FolderGroup;
+
+static void
+folder_group_free(FolderGroup *g)
+{
+	g_free(g->top);
+	g_clear_pointer(&g->seasons, g_hash_table_unref);
+	g_free(g);
+}
+
+/* Whether the stored name @stored is one Axis can use exactly: canonical,
+ * valid UTF-8, no NUL; *@bytes: the name (nullable). */
+static gboolean
+usable_name(
+	const gchar  *stored,
+	gchar       **bytes
+){
+	g_autoptr(GString) name = NULL;
+
+	if (bytes != NULL)
+		*bytes = NULL;
+	if (stored == NULL || stored[0] == '\0' || !axis_library_name_decode(stored, &name) ||
+	    axis_library_name_is_invalid(stored) || memchr(name->str, '\0', name->len) != NULL ||
+	    name->len > AXIS_LIBRARY_NAME_MAX)
+		return FALSE;
+	if (bytes != NULL)
+		*bytes = g_strdup(name->str);
+	return TRUE;
+}
+
+static void
+count_season(
+	FolderGroup *g,
+	gint         season,
+	const gchar *sub
+){
+	GHashTable *subs;
+	gpointer key = GINT_TO_POINTER(season + 1);
+
+	if (g->seasons == NULL)
+		g->seasons = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, (GDestroyNotify)g_hash_table_unref);
+	subs = g_hash_table_lookup(g->seasons, key);
+	if (subs == NULL) {
+		subs = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+		g_hash_table_insert(g->seasons, key, subs);
+	}
+	g_hash_table_insert(subs, g_strdup(sub), GUINT_TO_POINTER(GPOINTER_TO_UINT(g_hash_table_lookup(subs, sub)) + 1));
+}
+
+/* Whether @a is to be chosen before @b (both candidates): the most files; on
+ * a tie the one not in Axis's own form when exactly one of the tied is not
+ * (@one_not: that one, or NULL); then the newest file; then the lowest
+ * library folder; then the name, byte-wise. */
+static gboolean
+folder_before(
+	const FolderGroup *a,
+	const FolderGroup *b,
+	const FolderGroup *one_not
+){
+	if (a->files != b->files)
+		return a->files > b->files;
+	if (one_not != NULL && (a == one_not || b == one_not))
+		return a == one_not;
+	if (a->newest_sec != b->newest_sec)
+		return a->newest_sec > b->newest_sec;
+	if (a->newest_nsec != b->newest_nsec)
+		return a->newest_nsec > b->newest_nsec;
+	if (a->root_id != b->root_id)
+		return a->root_id < b->root_id;
+	return strcmp(a->top, b->top) < 0;
+}
+
+/* The folder of season @season in @g: the one Axis reads as that season
+ * that holds most of its files; on a tie Axis's own "Season NN", else the
+ * first name byte-wise; %NULL for none. */
+static gchar *
+season_folder_of(
+	const FolderGroup *g,
+	gint               season
+){
+	GHashTable *subs = g->seasons != NULL ? g_hash_table_lookup(g->seasons, GINT_TO_POINTER(season + 1)) : NULL;
+	g_autofree gchar *own = g_strdup_printf("Season %02d", season);
+	GHashTableIter iter;
+	gpointer key;
+	gpointer value;
+	const gchar *best = NULL;
+	guint best_n = 0;
+
+	if (subs == NULL)
+		return NULL;
+	g_hash_table_iter_init(&iter, subs);
+	while (g_hash_table_iter_next(&iter, &key, &value)) {
+		const gchar *stored = key;
+		g_autofree gchar *bytes = NULL;
+		guint n = GPOINTER_TO_UINT(value);
+
+		if (stored[0] == '\0' || !usable_name(stored, &bytes) || axis_identify_season_folder(bytes) != season)
+			continue;
+		if (best == NULL || n > best_n) {
+			best = stored;
+			best_n = n;
+		} else if (n == best_n && strcmp(best, own) != 0 && (strcmp(stored, own) == 0 || strcmp(stored, best) < 0)) {
+			best = stored;
+		}
+	}
+	return g_strdup(best);
+}
+
+static gboolean
+own_folder(
+	gpointer           data,
+	AxisDbConn        *conn,
+	AxisImportTarget  *target,
+	GError           **error
+){
+	g_autoptr(AxisDbResult) files = NULL;
+	g_autoptr(AxisDbResult) shared = NULL;
+	g_autoptr(GPtrArray) groups = g_ptr_array_new_with_free_func((GDestroyNotify)folder_group_free);
+	g_autoptr(GHashTable) by_place = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_autoptr(GString) roots = g_string_new("{");
+	g_autoptr(GString) tops = g_string_new("{");
+	g_autofree gchar *series = axis_tv_int_text(target->owner_id);
+	g_autofree gchar *title = axis_tv_int_text(target->title_id);
+	g_autofree gchar *name_tmdb = NULL;
+	g_autofree gchar *name_jellyfin = NULL;
+	g_autofree gchar *name_plain = NULL;
+	const gchar *axis_names[3];
+	const FolderGroup *chosen = NULL;
+	const FolderGroup *one_not = NULL;
+	const FolderGroup *biggest_shared = NULL;
+	const gchar *params[4];
+	guint loose = 0;
+	guint total = 0;
+	guint not_axis = 0;
+	guint best_files = 0;
+	guint i;
+
+	(void)data;
+	params[0] = series;
+	/* Every present video of the series in a library folder for TV, with the
+	 * seasons of the episodes it holds. */
+	if (!axis_db_conn_exec(conn, "SELECT lf.root_id, lf.rel_path, lf.mtime_sec, lf.mtime_nsec,"
+	        " (SELECT string_agg(DISTINCT ep.season_number::text, ',') FROM series_file_episode sfe"
+	        "  JOIN series_episode ep ON ep.id = sfe.episode_id WHERE sfe.file_id = lf.id)"
+	        " FROM series_file sf JOIN library_file lf ON lf.id = sf.file_id"
+	        " JOIN library_root r ON r.id = lf.root_id AND r.media_type = 'tv'"
+	        " WHERE sf.series_id = $1::bigint AND lf.state = 'present' AND lf.kind = 'video'"
+	        " ORDER BY lf.id LIMIT " G_STRINGIFY(FOLDER_FILES_MAX), 1, params, &files, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(files); i++) {
+		const gchar *rel = axis_db_result_get_text(files, i, 1);
+		const gchar *slash = rel != NULL ? strchr(rel, '/') : NULL;
+		const gchar *seasons = axis_db_result_get_text(files, i, 4);
+		gint64 root_id = row_int(files, i, 0, 0);
+		gint64 sec = row_int(files, i, 2, 0);
+		gint64 nsec = row_int(files, i, 3, 0);
+		g_autofree gchar *top = NULL;
+		g_autofree gchar *key = NULL;
+		g_autofree gchar *sub = NULL;
+		FolderGroup *g;
+
+		if (rel == NULL)
+			continue;
+		total++;
+		/* Directly in the library folder: no folder of its own. */
+		if (slash == NULL || slash == rel) {
+			loose++;
+			continue;
+		}
+		top = g_strndup(rel, (gsize)(slash - rel));
+		key = g_strdup_printf("%" G_GINT64_FORMAT "/%s", root_id, top);
+		g = g_hash_table_lookup(by_place, key);
+		if (g == NULL) {
+			g = g_new0(FolderGroup, 1);
+			g->root_id = root_id;
+			g->top = g_strdup(top);
+			g->newest_sec = G_MININT64;
+			g_ptr_array_add(groups, g);
+			g_hash_table_insert(by_place, g_steal_pointer(&key), g);
+		}
+		g->files++;
+		if (sec > g->newest_sec || (sec == g->newest_sec && nsec > g->newest_nsec)) {
+			g->newest_sec = sec;
+			g->newest_nsec = nsec;
+		}
+		/* The folder directly in it the file is in ("" for none). */
+		{
+			const gchar *rest = slash + 1;
+			const gchar *next = strchr(rest, '/');
+
+			sub = next != NULL ? g_strndup(rest, (gsize)(next - rest)) : g_strdup("");
+		}
+		if (seasons != NULL) {
+			g_auto(GStrv) each = g_strsplit(seasons, ",", 64);
+			guint k;
+
+			for (k = 0; each[k] != NULL; k++) {
+				gint64 season = -1;
+
+				if (g_ascii_string_to_signed(each[k], 10, 0, 10000, &season, NULL))
+					count_season(g, (gint)season, sub);
+			}
+		}
+	}
+	if (groups->len > 0) {
+		for (i = 0; i < groups->len; i++) {
+			const FolderGroup *g = g_ptr_array_index(groups, i);
+			g_autoptr(GString) quoted = g_string_new(NULL);
+			const gchar *p;
+
+			/* An array literal of text: each name quoted, '"' and '\' escaped. */
+			for (p = g->top; *p != '\0'; p++) {
+				if (*p == '"' || *p == '\\')
+					g_string_append_c(quoted, '\\');
+				g_string_append_c(quoted, *p);
+			}
+			g_string_append_printf(roots, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", g->root_id);
+			g_string_append_printf(tops, "%s\"%s\"", i > 0 ? "," : "", quoted->str);
+		}
+		g_string_append_c(roots, '}');
+		g_string_append_c(tops, '}');
+		params[1] = roots->str;
+		params[2] = tops->str;
+		params[3] = title;
+		/* A folder shared with another title: a present file under it is
+		 * another series' or a movie's, or identification linked a folder or a
+		 * file under it (or it) to another title. */
+		if (!axis_db_conn_exec(conn, "SELECT g.ord FROM unnest($2::bigint[], $3::text[]) WITH ORDINALITY AS g(root_id, top, ord)"
+		        " WHERE EXISTS (SELECT 1 FROM library_file o LEFT JOIN series_file osf ON osf.file_id = o.id"
+		        "   LEFT JOIN movie_file omf ON omf.file_id = o.id"
+		        "   WHERE o.root_id = g.root_id AND o.state = 'present' AND starts_with(o.rel_path, g.top || '/')"
+		        "   AND left(o.rel_path, 600) COLLATE \"C\" >= left(g.top || '/', 600)"
+		        "   AND (length(g.top) >= 599 OR left(o.rel_path, 600) COLLATE \"C\" < g.top || '0')"
+		        "   AND ((osf.series_id IS NOT NULL AND osf.series_id <> $1::bigint) OR omf.movie_id IS NOT NULL))"
+		        " OR EXISTS (SELECT 1 FROM library_identity li WHERE li.root_id = g.root_id AND li.state = 'linked'"
+		        "   AND li.title_id IS NOT NULL AND li.title_id <> $4::bigint"
+		        "   AND (li.rel_path = g.top OR starts_with(li.rel_path, g.top || '/')))", 4, params, &shared, error))
+			return FALSE;
+		for (i = 0; i < axis_db_result_get_n_rows(shared); i++) {
+			gint64 ord = row_int(shared, i, 0, 0);
+
+			if (ord >= 1 && ord <= (gint64)groups->len)
+				((FolderGroup *)g_ptr_array_index(groups, (guint)(ord - 1)))->shared = TRUE;
+		}
+	}
+	/* Axis's own form: the name Axis gives the series' folder under any of
+	 * its layouts. */
+	name_tmdb = axis_import_series_folder_name(target, AXIS_IMPORT_LAYOUT_TMDB);
+	name_jellyfin = axis_import_series_folder_name(target, AXIS_IMPORT_LAYOUT_JELLYFIN);
+	name_plain = axis_import_series_folder_name(target, AXIS_IMPORT_LAYOUT_PLAIN);
+	axis_names[0] = name_tmdb;
+	axis_names[1] = name_jellyfin;
+	axis_names[2] = name_plain;
+	for (i = 0; i < groups->len; i++) {
+		FolderGroup *g = g_ptr_array_index(groups, i);
+		g_autoptr(GString) bytes = NULL;
+		guint k;
+
+		if (g->shared) {
+			if (biggest_shared == NULL || folder_before(g, biggest_shared, NULL))
+				biggest_shared = g;
+			continue;
+		}
+		if (axis_library_name_decode(g->top, &bytes)) {
+			for (k = 0; k < G_N_ELEMENTS(axis_names); k++) {
+				if (axis_names[k] != NULL && strcmp(axis_names[k], bytes->str) == 0)
+					g->axis_form = TRUE;
+			}
+		}
+		best_files = MAX(best_files, g->files);
+	}
+	/* The tie on the most files: the one not in Axis's own form, when exactly
+	 * one of the tied is not. */
+	for (i = 0; i < groups->len; i++) {
+		const FolderGroup *g = g_ptr_array_index(groups, i);
+
+		if (!g->shared && g->files == best_files && !g->axis_form) {
+			not_axis++;
+			one_not = g;
+		}
+	}
+	if (not_axis != 1)
+		one_not = NULL;
+	for (i = 0; i < groups->len; i++) {
+		const FolderGroup *g = g_ptr_array_index(groups, i);
+
+		if (!g->shared && (chosen == NULL || folder_before(g, chosen, one_not)))
+			chosen = g;
+	}
+	if (chosen == NULL) {
+		/* Files, but no folder of their own: Axis's own name, and why. */
+		if (biggest_shared != NULL) {
+			g_autofree gchar *shown = axis_library_name_display(biggest_shared->top);
+
+			target->folder_refused = g_strdup_printf("the folder its other episode files are in, %s, also holds files of "
+				"another title, so Axis does not put this series' files there", shown);
+		} else if (loose > 0) {
+			target->folder_refused = g_strdup("its other episode files lie directly in the library folder, in no folder "
+				"of their own");
+		}
+		return TRUE;
+	}
+	if (!usable_name(chosen->top, NULL)) {
+		g_autofree gchar *exact = axis_library_name_exact(chosen->top);
+
+		target->folder_refused = g_strdup_printf("the name of the folder its other episode files are in, %s, is not "
+			"valid UTF-8, and Axis uses a folder's name only when it can write it exactly", exact);
+		return TRUE;
+	}
+	target->folder_root_id = chosen->root_id;
+	target->folder = g_strdup(chosen->top);
+	target->folder_files = chosen->files;
+	target->folder_others = total - chosen->files;
+	target->folder_places = groups->len - 1 + (loose > 0 ? 1 : 0);
+	if (chosen->seasons != NULL) {
+		GHashTableIter iter;
+		gpointer key;
+
+		target->folder_seasons = g_ptr_array_new_with_free_func((GDestroyNotify)axis_import_season_folder_free);
+		g_hash_table_iter_init(&iter, chosen->seasons);
+		while (g_hash_table_iter_next(&iter, &key, NULL)) {
+			gint season = GPOINTER_TO_INT(key) - 1;
+			gchar *stored = season_folder_of(chosen, season);
+
+			if (stored != NULL) {
+				AxisImportSeasonFolder *folder = g_new0(AxisImportSeasonFolder, 1);
+
+				folder->season = season;
+				folder->stored = stored;
+				g_ptr_array_add(target->folder_seasons, folder);
+			}
+		}
+	}
+	return TRUE;
+}
+
 static const AxisImportOwnerInfo owner_info = {
 	AXIS_TV_MODULE_ID,
 	"series",
@@ -2175,7 +2531,8 @@ static const AxisImportOwnerInfo owner_info = {
 	download_deleted,
 	file_link,
 	file_title,
-	search_now
+	search_now,
+	own_folder
 };
 
 void

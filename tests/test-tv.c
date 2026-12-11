@@ -11052,6 +11052,427 @@ test_fill_words(void)
 	axis_tv_keeps_clear(&keeps);
 }
 
+/* ── Into the series' own folder (series-existing-folder) ──────── */
+
+#define STORM_NAME "Harbour Lights (2024) - S02E02 - Storm [WEB-DL 1080p][EAC3 5.1][x264]-NTb.mkv"
+
+/* A video file of @series at @rel in the series' library folder (any bytes,
+ * '/' between folders), modified at @mtime (0: now), found by a scan and
+ * linked to @episodes ("{12}"; NULL: to none); its library file id. */
+static gint64
+own_file(
+	Fixture     *fx,
+	gint64       series,
+	const gchar *rel,
+	gint64       mtime,
+	const gchar *episodes
+){
+	g_autofree gchar *path = g_build_filename(fx->shows, rel, NULL);
+	g_autofree gchar *base = g_path_get_basename(rel);
+	static guint seed = 40;
+	gint64 id;
+
+	write_media(path, EPISODE_LINE, 64 * 1024, seed++);
+	if (mtime > 0)
+		axis_test_set_mtime(path, mtime, 0);
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->root_id));
+	id = qi(fx, "SELECT id FROM library_file WHERE root_id = %" G_GINT64_FORMAT " AND (rel_path = '%s' OR rel_path"
+		" LIKE '%%/%s')", fx->root_id, base, base);
+	exec(fx, "INSERT INTO series_file (file_id, series_id, quality, release_name) VALUES (%" G_GINT64_FORMAT ", %"
+		G_GINT64_FORMAT ", 'webdl_1080p', '%s')", id, series, base);
+	if (episodes != NULL)
+		exec(fx, "INSERT INTO series_file_episode (file_id, episode_id) SELECT %" G_GINT64_FORMAT ","
+			" unnest('%s'::bigint[])", id, episodes);
+	return id;
+}
+
+static gchar *
+ids_of(
+	Fixture *fx,
+	gint64   series,
+	gint     season,
+	gint     number
+){
+	return g_strdup_printf("{%" G_GINT64_FORMAT "}", episode_id(fx, series, season, number));
+}
+
+/* A download of S02E02 (one file), imported; the import. */
+static gint64
+import_storm(
+	Fixture *fx,
+	gint64   series
+){
+	static const gchar *const files[] = { STORM_WEBDL ".mkv", NULL };
+	g_autofree gchar *storm = ids_of(fx, series, 2, 2);
+	gint64 import_id;
+
+	write_download(fx, STORM_WEBDL, files);
+	import_id = request_import(fx, add_download(fx, series, STORM_WEBDL, "nzo_storm", storm));
+	assert_import(fx, import_id, "imported");
+	return import_id;
+}
+
+static gchar *
+reason_of(
+	Fixture *fx,
+	gint64   import_id
+){
+	return q(fx, "SELECT coalesce(reason_text, '') FROM import WHERE id = %" G_GINT64_FORMAT, import_id);
+}
+
+/* A file at @rel (in the series' library folder) is a regular file. */
+static void
+assert_placed(
+	Fixture     *fx,
+	const gchar *rel
+){
+	g_autofree gchar *path = g_build_filename(fx->shows, rel, NULL);
+
+	if (!g_file_test(path, G_FILE_TEST_IS_REGULAR))
+		g_error("expected a file at %s", rel);
+}
+
+static void
+assert_no_folder(
+	Fixture     *fx,
+	const gchar *rel
+){
+	g_autofree gchar *path = g_build_filename(fx->shows, rel, NULL);
+
+	if (g_file_test(path, G_FILE_TEST_EXISTS))
+		g_error("expected nothing at %s", rel);
+}
+
+/* Spec: No folder yet: Axis's own name, as before, and nothing said. */
+static void
+test_own_folder_none(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_series(fx);
+	gint64 import_id = import_storm(fx, series);
+	g_autofree gchar *reason = reason_of(fx, import_id);
+
+	assert_placed(fx, SERIES_FOLDER "/Season 02/" STORM_NAME);
+	g_assert_cmpstr(reason, ==, "");
+	assert_qf(fx, SERIES_FOLDER, "SELECT dest_dir FROM import WHERE id = %" G_GINT64_FORMAT, import_id);
+}
+
+/* Spec: One folder of its own: the new episode goes into it, in a season
+ * folder Axis makes there; the file keeps the name Axis gives it; the
+ * import says so, and so does the history. */
+static void
+test_own_folder_one(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_series(fx);
+	g_autofree gchar *arrival = ids_of(fx, series, 1, 1);
+	g_autofree gchar *reason = NULL;
+	gint64 import_id;
+
+	own_file(fx, series, "Harbour Lights/Season 01/Harbour Lights - 1x01.mkv", 0, arrival);
+	import_id = import_storm(fx, series);
+	assert_placed(fx, "Harbour Lights/Season 02/" STORM_NAME);
+	assert_no_folder(fx, SERIES_FOLDER);
+	reason = reason_of(fx, import_id);
+	g_assert_cmpstr(reason, ==, "Imported into the series' own folder Harbour Lights, where its other episodes are.");
+	assert_qf(fx, "Harbour Lights", "SELECT dest_dir FROM import WHERE id = %" G_GINT64_FORMAT, import_id);
+	/* Linked to the episode, at that place. */
+	assert_qf(fx, "Harbour Lights/Season 02/" STORM_NAME, "SELECT lf.rel_path FROM series_file_episode sfe"
+		" JOIN library_file lf ON lf.id = sfe.file_id WHERE sfe.episode_id = %" G_GINT64_FORMAT,
+		episode_id(fx, series, 2, 2));
+	assert_qf(fx, "1", "SELECT count(*) FROM series_event WHERE series_id = %" G_GINT64_FORMAT " AND kind = 'imported'"
+		" AND text LIKE '%%own folder Harbour Lights, where its other episodes are.%%'", series);
+	/* The old file is where it was. */
+	assert_placed(fx, "Harbour Lights/Season 01/Harbour Lights - 1x01.mkv");
+}
+
+/* Spec: A season's folder under another spelling: the one that holds the
+ * season's files; with two, the one with most. */
+static void
+test_own_folder_season_spelling(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_series(fx);
+	g_autofree gchar *e101 = ids_of(fx, series, 1, 1);
+	g_autofree gchar *e201 = ids_of(fx, series, 2, 1);
+	g_autofree gchar *e203 = ids_of(fx, series, 2, 3);
+	g_autofree gchar *e204 = ids_of(fx, series, 2, 4);
+	g_autofree gchar *reason = NULL;
+	gint64 import_id;
+
+	own_file(fx, series, "Harbour Lights/Season 1/Harbour Lights - 1x01.mkv", 0, e101);
+	own_file(fx, series, "Harbour Lights/S02/Harbour Lights - 2x01.mkv", 0, e201);
+	own_file(fx, series, "Harbour Lights/S02/Harbour Lights - 2x03.mkv", 0, e203);
+	own_file(fx, series, "Harbour Lights/Season 2/Harbour Lights - 2x04.mkv", 0, e204);
+	import_id = import_storm(fx, series);
+	assert_placed(fx, "Harbour Lights/S02/" STORM_NAME);
+	assert_no_folder(fx, "Harbour Lights/Season 02");
+	assert_no_folder(fx, SERIES_FOLDER);
+	reason = reason_of(fx, import_id);
+	g_assert_cmpstr(reason, ==, "Imported into the series' own folder Harbour Lights, where its other episodes are.");
+}
+
+/* Spec: Several folders: the one with the most files, and the import says
+ * how the files lie. */
+static void
+test_own_folder_most_files(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_series(fx);
+	g_autofree gchar *e101 = ids_of(fx, series, 1, 1);
+	g_autofree gchar *e102 = ids_of(fx, series, 1, 2);
+	g_autofree gchar *e103 = ids_of(fx, series, 1, 3);
+	g_autofree gchar *reason = NULL;
+	gint64 import_id;
+
+	own_file(fx, series, SERIES_FOLDER "/Season 01/Harbour Lights - 1x03.mkv", 0, e103);
+	own_file(fx, series, "Harbour Lights/Season 01/Harbour Lights - 1x01.mkv", 0, e101);
+	own_file(fx, series, "Harbour Lights/Season 01/Harbour Lights - 1x02.mkv", 0, e102);
+	import_id = import_storm(fx, series);
+	assert_placed(fx, "Harbour Lights/Season 02/" STORM_NAME);
+	assert_no_folder(fx, SERIES_FOLDER "/Season 02");
+	reason = reason_of(fx, import_id);
+	g_assert_cmpstr(reason, ==, "Imported into the series' own folder Harbour Lights, which holds 2 of its 3 episode "
+		"files on disk; the others are in 1 other place.");
+	/* Nothing already in the library moved. */
+	assert_placed(fx, SERIES_FOLDER "/Season 01/Harbour Lights - 1x03.mkv");
+}
+
+/* Spec: A tie between Axis's own folder and another: the other. */
+static void
+test_own_folder_tie_not_axis(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_series(fx);
+	g_autofree gchar *e101 = ids_of(fx, series, 1, 1);
+	g_autofree gchar *e102 = ids_of(fx, series, 1, 2);
+
+	/* Axis's own folder has the newer file: the name decides first. */
+	own_file(fx, series, "Harbour Lights/Season 01/Harbour Lights - 1x01.mkv", 1700000000, e101);
+	own_file(fx, series, SERIES_FOLDER "/Season 01/Harbour Lights - 1x02.mkv", 1750000000, e102);
+	import_storm(fx, series);
+	assert_placed(fx, "Harbour Lights/Season 02/" STORM_NAME);
+	assert_no_folder(fx, SERIES_FOLDER "/Season 02");
+}
+
+/* Spec: A tie between two folders that are not in Axis's own form: the one
+ * whose newest file is newest. */
+static void
+test_own_folder_tie_newest(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_series(fx);
+	g_autofree gchar *e101 = ids_of(fx, series, 1, 1);
+	g_autofree gchar *e102 = ids_of(fx, series, 1, 2);
+	g_autofree gchar *e103 = ids_of(fx, series, 1, 3);
+	gint64 import_id;
+	g_autofree gchar *reason = NULL;
+
+	own_file(fx, series, "Harbour Lights/Season 01/Harbour Lights - 1x01.mkv", 1700000000, e101);
+	own_file(fx, series, "Harbour Lights (old)/Season 01/Harbour Lights - 1x02.mkv", 1750000000, e102);
+	/* And one in Axis's own folder: tied too, so not exactly one is not
+	 * Axis's; the newest decides, and that is not Axis's. */
+	own_file(fx, series, SERIES_FOLDER "/Season 01/Harbour Lights - 1x03.mkv", 1720000000, e103);
+	import_id = import_storm(fx, series);
+	assert_placed(fx, "Harbour Lights (old)/Season 02/" STORM_NAME);
+	assert_no_folder(fx, "Harbour Lights/Season 02");
+	reason = reason_of(fx, import_id);
+	g_assert_cmpstr(reason, ==, "Imported into the series' own folder Harbour Lights (old), which holds 1 of its 3 "
+		"episode files on disk; the others are in 2 other places.");
+}
+
+/* Spec: A folder shared with another series is not adopted. */
+static void
+test_own_folder_shared(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_series(fx);
+	gint64 street = add_series_full(fx, "201", AXIS_TV_MONITOR_ALL, FALSE, FALSE);
+	g_autofree gchar *e101 = ids_of(fx, series, 1, 1);
+	g_autofree gchar *reason = NULL;
+	gint64 import_id;
+
+	own_file(fx, series, "Drama/Harbour Lights - 1x01.mkv", 0, e101);
+	own_file(fx, street, "Drama/Fixture Street - 1x01.mkv", 0, NULL);
+	import_id = import_storm(fx, series);
+	assert_placed(fx, SERIES_FOLDER "/Season 02/" STORM_NAME);
+	assert_no_folder(fx, "Drama/Season 02");
+	reason = reason_of(fx, import_id);
+	g_assert_cmpstr(reason, ==, "Imported into Axis's own folder for the series, " SERIES_FOLDER ": the folder its "
+		"other episode files are in, Drama, also holds files of another title, so Axis does not put this series' files "
+		"there.");
+}
+
+/* Spec: A folder that identification linked to another title is shared
+ * too; a series with files in a shared folder and in one of its own takes
+ * its own. */
+static void
+test_own_folder_shared_identified(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_series(fx);
+	g_autofree gchar *e101 = ids_of(fx, series, 1, 1);
+	g_autofree gchar *e102 = ids_of(fx, series, 1, 2);
+	g_autofree gchar *e103 = ids_of(fx, series, 1, 3);
+	gint64 street = title_of(fx, AXIS_META_KIND_SERIES, "201");
+
+	own_file(fx, series, "Drama/Harbour Lights - 1x01.mkv", 0, e101);
+	own_file(fx, series, "Drama/Harbour Lights - 1x02.mkv", 0, e102);
+	own_file(fx, series, "Harbour Lights/Harbour Lights - 1x03.mkv", 0, e103);
+	exec(fx, "INSERT INTO library_identity (root_id, scope_hash, unit_kind, rel_path, state, title_id, linked_how)"
+		" VALUES (%" G_GINT64_FORMAT ", '\\x00', 'folder', 'Drama/Fixture Street', 'linked', %" G_GINT64_FORMAT ","
+		" 'auto')", fx->root_id, street);
+	import_storm(fx, series);
+	assert_placed(fx, "Harbour Lights/Season 02/" STORM_NAME);
+	assert_no_folder(fx, "Drama/Season 02");
+}
+
+/* Spec: Files directly in the library folder: Axis's own name. */
+static void
+test_own_folder_loose(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_series(fx);
+	g_autofree gchar *e101 = ids_of(fx, series, 1, 1);
+	g_autofree gchar *reason = NULL;
+	gint64 import_id;
+
+	own_file(fx, series, "Harbour Lights - 1x01.mkv", 0, e101);
+	import_id = import_storm(fx, series);
+	assert_placed(fx, SERIES_FOLDER "/Season 02/" STORM_NAME);
+	reason = reason_of(fx, import_id);
+	g_assert_cmpstr(reason, ==, "Imported into Axis's own folder for the series, " SERIES_FOLDER ": its other episode "
+		"files lie directly in the library folder, in no folder of their own.");
+}
+
+/* Spec: A folder's name that is not valid UTF-8 is not adopted. */
+static void
+test_own_folder_not_utf8(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_series(fx);
+	g_autofree gchar *e101 = ids_of(fx, series, 1, 1);
+	g_autofree gchar *reason = NULL;
+	gint64 import_id;
+
+	own_file(fx, series, "Harbour Lights \xff/Season 01/Harbour Lights - 1x01.mkv", 0, e101);
+	assert_qf(fx, "t", "SELECT name_invalid_utf8 FROM library_file WHERE rel_path LIKE '%%1x01.mkv'");
+	import_id = import_storm(fx, series);
+	assert_placed(fx, SERIES_FOLDER "/Season 02/" STORM_NAME);
+	assert_no_folder(fx, "Harbour Lights \xff/Season 02");
+	reason = reason_of(fx, import_id);
+	g_assert_cmpstr(reason, ==, "Imported into Axis's own folder for the series, " SERIES_FOLDER ": the name of the "
+		"folder its other episode files are in, Harbour Lights \\xFF, is not valid UTF-8, and Axis uses a folder's name "
+		"only when it can write it exactly.");
+}
+
+/* Spec: A season pack: each file into the series' own folder, in the
+ * season's folder it has. */
+static void
+test_own_folder_season_pack(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const files[] = {
+		"Harbour.Lights.S01E02.1080p.BluRay.x264-DEMAND.mkv", "Harbour.Lights.S01E03.1080p.BluRay.x264-DEMAND.mkv",
+		"Harbour.Lights.S01E04.1080p.BluRay.x264-DEMAND.mkv", NULL
+	};
+	gint64 series = add_series(fx);
+	g_autofree gchar *e101 = ids_of(fx, series, 1, 1);
+	g_autofree gchar *rest = g_strdup_printf("{%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT "}",
+		episode_id(fx, series, 1, 2), episode_id(fx, series, 1, 3), episode_id(fx, series, 1, 4));
+	g_autofree gchar *dir = g_build_filename(fx->shows, "Harbour Lights", "Season 1", NULL);
+	g_autofree gchar *placed = NULL;
+	gint64 import_id;
+
+	own_file(fx, series, "Harbour Lights/Season 1/Harbour Lights - 1x01.mkv", 0, e101);
+	write_download(fx, PACK_S01, files);
+	import_id = request_import(fx, add_download(fx, series, PACK_S01, "nzo_pack", rest));
+	assert_import(fx, import_id, "imported");
+	placed = videos_in(dir);
+	g_assert_cmpstr(placed, ==, "Harbour Lights (2024) - S01E02 - Low Tide [BluRay 1080p][EAC3 5.1][x264]-DEMAND.mkv|"
+		"Harbour Lights (2024) - S01E03 - High Water (1) [BluRay 1080p][EAC3 5.1][x264]-DEMAND.mkv|"
+		"Harbour Lights (2024) - S01E04 - High Water (2) [BluRay 1080p][EAC3 5.1][x264]-DEMAND.mkv|"
+		"Harbour Lights - 1x01.mkv");
+	assert_no_folder(fx, SERIES_FOLDER);
+	assert_no_folder(fx, "Harbour Lights/Season 01");
+}
+
+/* Spec: A file that holds two episodes goes into the series' own folder
+ * too, named for both. */
+static void
+test_own_folder_double_episode(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const files[] = { HIGH_WATER_1_2 ".mkv", NULL };
+	gint64 series = add_series(fx);
+	g_autofree gchar *e101 = ids_of(fx, series, 1, 1);
+	g_autofree gchar *both = g_strdup_printf("{%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT "}", episode_id(fx, series, 1, 3),
+		episode_id(fx, series, 1, 4));
+	gint64 import_id;
+
+	own_file(fx, series, "Harbour Lights/Season 01/Harbour Lights - 1x01.mkv", 0, e101);
+	write_download(fx, HIGH_WATER_1_2, files);
+	import_id = request_import(fx, add_download(fx, series, HIGH_WATER_1_2, "nzo_double", both));
+	assert_import(fx, import_id, "imported");
+	assert_placed(fx, "Harbour Lights/Season 01/Harbour Lights (2024) - S01E03-E04 - High Water (1) [BluRay 1080p]"
+		"[EAC3 5.1][x264]-DEMAND.mkv");
+	assert_no_folder(fx, SERIES_FOLDER);
+	assert_qf(fx, "2", "SELECT count(*) FROM series_file_episode sfe JOIN library_file lf ON lf.id = sfe.file_id"
+		" WHERE lf.rel_path LIKE 'Harbour Lights/Season 01/%%S01E03-E04%%'");
+}
+
+/* A run that dies with the file given its name in the series' own folder
+ * is finished there by the next. */
+static void
+test_own_folder_resumed(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const files[] = { STORM_WEBDL ".mkv", NULL };
+	gint64 series = add_series(fx);
+	g_autofree gchar *e101 = ids_of(fx, series, 1, 1);
+	g_autofree gchar *storm = ids_of(fx, series, 2, 2);
+	g_autofree gchar *message = NULL;
+	g_autofree gchar *reason = NULL;
+	gint64 import_id;
+
+	own_file(fx, series, "Harbour Lights/Season 01/Harbour Lights - 1x01.mkv", 0, e101);
+	write_download(fx, STORM_WEBDL, files);
+	import_id = request_import(fx, add_download(fx, series, STORM_WEBDL, "nzo_storm", storm));
+	hook_set(fx, "published", NULL, AXIS_IMPORT_HOOK_CRASH, 1);
+	message = run_import_failing(fx, import_id);
+	assert_contains(message, "published");
+	hook_set(fx, NULL, NULL, AXIS_IMPORT_HOOK_GO, 0);
+	assert_placed(fx, "Harbour Lights/Season 02/" STORM_NAME);
+	assert_import(fx, import_id, "imported");
+	assert_placed(fx, "Harbour Lights/Season 02/" STORM_NAME);
+	assert_no_folder(fx, SERIES_FOLDER);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file_episode WHERE episode_id = %" G_GINT64_FORMAT,
+		episode_id(fx, series, 2, 2));
+	reason = reason_of(fx, import_id);
+	g_assert_cmpstr(reason, ==, "Imported into the series' own folder Harbour Lights, where its other episodes are.");
+}
+
+/* A folder of the series that turns up while a run that died had begun
+ * placing the files in Axis's own folder: the next run finishes there, and
+ * says why. */
+static void
+test_own_folder_resumed_elsewhere(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const files[] = { STORM_WEBDL ".mkv", NULL };
+	gint64 series = add_series(fx);
+	g_autofree gchar *storm = ids_of(fx, series, 2, 2);
+	g_autofree gchar *message = NULL;
+	g_autofree gchar *reason = NULL;
+	gint64 import_id;
+	gint64 file;
+
+	/* On disk and found before the import; the series' only after the run
+	 * died. */
+	file = own_file(fx, series, "Harbour Lights/Season 01/Harbour Lights - 1x01.mkv", 0, NULL);
+	exec(fx, "DELETE FROM series_file WHERE file_id = %" G_GINT64_FORMAT, file);
+	write_download(fx, STORM_WEBDL, files);
+	import_id = request_import(fx, add_download(fx, series, STORM_WEBDL, "nzo_storm", storm));
+	hook_set(fx, "published", NULL, AXIS_IMPORT_HOOK_CRASH, 1);
+	message = run_import_failing(fx, import_id);
+	assert_contains(message, "published");
+	hook_set(fx, NULL, NULL, AXIS_IMPORT_HOOK_GO, 0);
+	exec(fx, "INSERT INTO series_file (file_id, series_id, quality, release_name) VALUES (%" G_GINT64_FORMAT ", %"
+		G_GINT64_FORMAT ", 'webdl_1080p', 'Harbour Lights - 1x01.mkv')", file, series);
+	assert_import(fx, import_id, "imported");
+	assert_placed(fx, SERIES_FOLDER "/Season 02/" STORM_NAME);
+	assert_no_folder(fx, "Harbour Lights/Season 02");
+	reason = reason_of(fx, import_id);
+	assert_contains(reason, "Imported into Axis's own folder for the series, " SERIES_FOLDER ", in ");
+	assert_contains(reason, ", where an earlier run of this import began placing its files.");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -11179,6 +11600,20 @@ main(int argc, char **argv)
 	ADD("/tv/fill/series-scope-held", test_fill_series_scope_held);
 	ADD("/tv/season-pack/held", test_season_pack_held);
 	ADD("/tv/fill/anime-range", test_fill_anime_range);
+	ADD("/tv/own-folder/none", test_own_folder_none);
+	ADD("/tv/own-folder/one", test_own_folder_one);
+	ADD("/tv/own-folder/season-spelling", test_own_folder_season_spelling);
+	ADD("/tv/own-folder/most-files", test_own_folder_most_files);
+	ADD("/tv/own-folder/tie-not-axis", test_own_folder_tie_not_axis);
+	ADD("/tv/own-folder/tie-newest", test_own_folder_tie_newest);
+	ADD("/tv/own-folder/shared", test_own_folder_shared);
+	ADD("/tv/own-folder/shared-identified", test_own_folder_shared_identified);
+	ADD("/tv/own-folder/loose", test_own_folder_loose);
+	ADD("/tv/own-folder/not-utf8", test_own_folder_not_utf8);
+	ADD("/tv/own-folder/season-pack", test_own_folder_season_pack);
+	ADD("/tv/own-folder/double-episode", test_own_folder_double_episode);
+	ADD("/tv/own-folder/resumed", test_own_folder_resumed);
+	ADD("/tv/own-folder/resumed-elsewhere", test_own_folder_resumed_elsewhere);
 	g_test_add_func("/tv/unit/keeps-words", test_keeps_words);
 	g_test_add_func("/tv/unit/fill-words", test_fill_words);
 #undef ADD

@@ -1002,6 +1002,74 @@ The review is refused, and nothing changes, in these cases:
 - The series changed after the review was made. The page shows the review
   again as it is now. Confirm it again if it is right.
 
+### Where new episodes go
+
+When Axis imports an episode, it puts the file in the series' own folder on
+disk. Axis makes a folder of its own name, such as `Harbour Lights (2024)
+{tvdb-34567}`, only for a series that has no folder yet. A series that you
+brought over in a folder of another name keeps getting its episodes in that
+folder.
+
+For example, if your **TV** library folder holds
+`Harbour Lights/Season 01/Harbour Lights - 1x01.mkv`, the next episode goes
+to:
+
+```text
+TV/Harbour Lights/Season 02/Harbour Lights (2024) - S02E02 - Storm [WEB-DL 1080p][EAC3 5.1][x264]-NTb.mkv
+```
+
+Axis finds the series' own folder from the series' episode files that are on
+disk:
+
+- The series' own folder is a folder directly in a **TV** library folder that
+  holds episode files of the series.
+- If the files are in several such folders, Axis uses the one that holds the
+  most of them. If two folders hold as many, Axis prefers a folder whose name
+  is not the one Axis gives the series, and then the folder that holds the
+  most recently changed file.
+- In that folder, the episode goes into the folder of its season. Axis reads
+  `Season 2`, `Season 02`, `S02` and `Series 2` as season 2, and `Specials`
+  as season 0, when that folder holds files of the season. If no folder holds
+  files of the season, Axis makes `Season 02` there.
+- The file always gets the name Axis gives it. Only the folder is the series'
+  own.
+
+Axis does not use a folder in the following cases, and puts the episode in
+the folder that Axis names instead:
+
+- The folder also holds files of another series or of a movie, or
+  identification linked something in it to another title.
+- The series' files lie directly in the library folder, in no folder of their
+  own.
+- The folder's name is not valid UTF-8. Axis uses a folder's name only when it
+  can write it exactly.
+
+The series' own folder can be in another **TV** library folder than the one
+the series' **Destination** names, on another disk. Axis uses it only when
+that disk can take the file now: it is online and not mounted read-only, and
+it has room for a copy of the download with **Free space to keep when
+copying** to spare. Axis also does not copy a file to that disk when the
+download is on the disk of the series' **Destination**, where the import
+would rename or hardlink it instead. In each of these cases, the episode goes
+to the folder that Axis names, in the series' **Destination**.
+
+The import's page says where the files went and why, in one sentence, and so
+does the series' history. For example:
+
+- "Imported into the series' own folder Harbour Lights, where its other
+  episodes are."
+- "Imported into the series' own folder Harbour Lights, which holds 2 of its
+  3 episode files on disk; the others are in 1 other place."
+- "Imported into Axis's own folder for the series, Harbour Lights (2024)
+  {tvdb-34567}, in TV, not into the series' folder Harbour Lights in Old TV:
+  disk Archive, where that folder is, is mounted read-only."
+
+The page says nothing about the folder when the series had no files on disk.
+
+Axis moves no file that is already in the library. A series whose files are
+in two folders stays in two folders: Axis puts each new episode in the
+folder that holds the most files, and does not merge them.
+
 ### Season packs
 
 When a season has at least two wanted aired episodes, and at least a set
@@ -1204,6 +1272,8 @@ happened to every series.
 | What you see | What to do |
 | --- | --- |
 | "There is no library folder for TV on a disk that is online, so there is nowhere for its episodes to go." | Add a **TV** library folder first. |
+| A new episode went into a folder that Axis named, beside the series' own folder | Read the import's page: its sentence says why Axis did not use the series' own folder. For a disk that was read-only, offline or full, put the disk right; the next episode goes to the series' own folder again. See [Where new episodes go](#where-new-episodes-go). |
+| A series' episodes are in two folders | This is expected for a series that was split before: Axis puts each new episode in the folder that holds the most of the series' files, and does not move or merge the files that are already there. |
 | "TMDb gives no identifier for N of its episodes" | Those episodes are known by season and number alone. This is a notice, not an error. |
 | "N releases found by its searches are numbered for episodes that TMDb's episode list does not have" | The release names follow another numbering. Read the reasons on the releases. Use **Grab it anyway** only when you know the episode. |
 | A season search found single episodes and a pack, and rejected them all | Select **Manual search of the season**, then **Grab this one** on the release you want. |
@@ -1228,6 +1298,10 @@ happened to every series.
 
 ## Verified
 
+- Where new episodes go, in the series' own folder or in the folder that
+  Axis names, has run in the tests only, with made-up series, on scratch
+  folders and on small disks that the tests mount. It has not run on a real
+  library yet.
 - That a search, or **Grab** or **Grab it anyway** on a pack a search
   found, takes a season pack to fill a season that is partly on disk, keeps
   every file, and places files only on the episodes it fills, has run in the

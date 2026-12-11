@@ -147,12 +147,24 @@ axis_import_target_free(AxisImportTarget *target)
 	g_free(target->grab_by);
 	g_free(target->hold);
 	g_free(target->stamp);
+	g_free(target->folder);
+	g_clear_pointer(&target->folder_seasons, g_ptr_array_unref);
+	g_free(target->folder_refused);
 	g_clear_pointer(&target->grab_ticked, g_array_unref);
 	g_strfreev(target->languages);
 	g_clear_pointer(&target->existing, g_ptr_array_unref);
 	if (target->owner_free != NULL && target->owner_data != NULL)
 		target->owner_free(target->owner_data);
 	g_free(target);
+}
+
+void
+axis_import_season_folder_free(AxisImportSeasonFolder *folder)
+{
+	if (folder == NULL)
+		return;
+	g_free(folder->stored);
+	g_free(folder);
 }
 
 AxisImportUnit *

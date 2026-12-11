@@ -232,6 +232,24 @@ void
 axis_import_existing_free(AxisImportExisting *existing);
 
 /**
+ * AxisImportSeasonFolder:
+ * @season: the season's number (0: specials)
+ * @stored: the stored form of one name, a folder directly in the title's own
+ *   folder on disk (#AxisImportTarget's @folder) that holds that season's
+ *   files ("Season 2", "S02")
+ *
+ * Where an adopted folder keeps a season (series-existing-folder).
+ */
+typedef struct
+{
+	gint   season;
+	gchar *stored;
+} AxisImportSeasonFolder;
+
+void
+axis_import_season_folder_free(AxisImportSeasonFolder *folder);
+
+/**
  * AxisImportTarget:
  * @owner_id: the owner's record of the title (a film)
  * @grab_id: the grab the download came from, 0 for none
@@ -310,6 +328,28 @@ typedef struct
 	 * overridden for the import. */
 	gboolean            assigned;
 	gint64              root_id;
+	/* A series' own folder on disk (series-existing-folder), set by an owner
+	 * whose title keeps its files in a folder of its own: the folder that
+	 * holds most of the title's present files, directly in the library
+	 * folder @folder_root_id (a TV library folder), by the stored form of its
+	 * name (@folder: one name, never rebuilt from the title), with the
+	 * title's present files in it (@folder_files) and elsewhere
+	 * (@folder_others, in @folder_places other folders or directly in a
+	 * library folder), and (element-type AxisImportSeasonFolder) (nullable)
+	 * the folders in it that hold a season (@folder_seasons).  The core
+	 * places the files there, in the season's folder, instead of in the
+	 * folder Axis names, when its checks allow it (adopt_folder() in
+	 * axis-import-run.c), and says which it used and why.  @folder_refused:
+	 * (nullable) when the title has present files but no folder that can be
+	 * used, why, as the end of a sentence ("its files lie directly in the
+	 * library folder"). */
+	gint64              folder_root_id;
+	gchar              *folder;
+	guint               folder_files;
+	guint               folder_others;
+	guint               folder_places;
+	GPtrArray          *folder_seasons;
+	gchar              *folder_refused;
 	AxisQualityProfile  profile;
 	gboolean            profile_ok;
 	gchar             **languages;
@@ -648,6 +688,12 @@ typedef struct
 	 * it with no transaction of the title open. */
 	gboolean   (*search_now)(gpointer data, gint64 owner_id, const GArray *items, const gchar *user, gchar **said,
 	                         GError **error);
+	/* (nullable; the last member, so that an owner that does not name it has
+	 * none; series-existing-folder) On @conn, by an import's run only, after
+	 * resolve(): the title's own folder on disk, into @target's @folder_root_id,
+	 * @folder, @folder_files, @folder_others, @folder_places, @folder_seasons
+	 * and @folder_refused (see #AxisImportTarget).  Reads only. */
+	gboolean   (*own_folder)(gpointer data, AxisDbConn *conn, AxisImportTarget *target, GError **error);
 } AxisImportOwnerInfo;
 
 /* ── The layer ──────────────────────────────────────────────────── */
@@ -2157,6 +2203,24 @@ axis_import_names_for(
 	const AxisImportNaming  *naming,
 	AxisImportName          *name,
 	const gchar            **problem
+);
+
+/**
+ * axis_import_series_folder_name:
+ * @target: the series (its title, year and identifiers)
+ * @layout: the folder's form
+ *
+ * The name Axis gives a series' folder under @layout, as an import of one
+ * of its episodes builds it (series-existing-folder: to tell a folder in
+ * Axis's own form from a person's).
+ *
+ * Returns: (transfer full) (nullable): the name (bytes, UTF-8); %NULL when
+ *   none can be built
+ */
+gchar *
+axis_import_series_folder_name(
+	const AxisImportTarget *target,
+	AxisImportLayout        layout
 );
 
 /* ── Duplicates (axis-import-duplicates.c) ──────────────────────── */

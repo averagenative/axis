@@ -2250,6 +2250,39 @@ axis_import_names_for(
 	return axis_import_name_build(&input, name, problem);
 }
 
+gchar *
+axis_import_series_folder_name(
+	const AxisImportTarget *target,
+	AxisImportLayout        layout
+){
+	static const gint first[] = { 1 };
+	AxisImportNameInput input;
+	AxisImportName name;
+	gchar *folder = NULL;
+
+	g_return_val_if_fail(target != NULL, NULL);
+
+	/* The folder's name does not depend on the episode or the file: one
+	 * episode of season 1, as an import of it names it. */
+	memset(&input, 0, sizeof(input));
+	memset(&name, 0, sizeof(name));
+	input.title = target->title;
+	input.year = target->year;
+	input.tmdb_id = target->tmdb_id;
+	input.imdb_id = target->imdb_id;
+	input.layout = layout;
+	input.extension = ".mkv";
+	input.episode = TRUE;
+	input.tvdb_id = target->tvdb_id;
+	input.season = 1;
+	input.episodes = first;
+	input.n_episodes = 1;
+	if (axis_import_name_build(&input, &name, NULL))
+		folder = g_steal_pointer(&name.folder);
+	axis_import_name_clear(&name);
+	return folder;
+}
+
 /* ── The preview ────────────────────────────────────────────────── */
 
 void
