@@ -3229,6 +3229,13 @@ a:focus-visible .chart-bar {
 	border-top: 1px solid var(--border);
 }
 
+/* Delete this file (a file's page): the box carries the file's name, which
+ * may be one long word; it wraps rather than widen the page on a phone. */
+.file-delete-form > .field-check > label {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
 .data-table td.num {
 	text-align: right;
 	font-variant-numeric: tabular-nums;

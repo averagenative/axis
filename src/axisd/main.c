@@ -1288,7 +1288,7 @@ serve(
 	g_autoptr(AxisDownloads) downloads = NULL;
 	g_autoptr(AxisWebIndexers) indexers_ui = NULL;	/* after @web */
 	g_autoptr(AxisIndexers) indexers = NULL;
-	g_autoptr(AxisWebImports) imports_ui = NULL;	/* after @web */
+	g_autoptr(AxisWebImports) imports_ui = NULL;	/* after @web and @probe_ui stop */
 	g_autoptr(AxisImport) import = NULL;	/* after @movies and @tv, which borrow it */
 	g_autoptr(AxisWebDiscover) discover_ui = NULL;	/* after @web */
 	g_autoptr(AxisDiscover) discover = NULL;
@@ -1495,7 +1495,7 @@ serve(
 	conversions_ui = axis_web_conversions_new(conversions);
 	if (!axis_module_registry_register(registry, axis_web_conversions_get_module(), conversions_ui, error))
 		return 1;
-	axis_web_probe_set_file_card(probe_ui, axis_web_conversions_file_collect, axis_web_conversions_file_render,
+	axis_web_probe_add_file_card(probe_ui, axis_web_conversions_file_collect, axis_web_conversions_file_render,
 		axis_web_conversions_file_free, conversions_ui);
 	/* Playing a file, or a trial's converted file, in the browser or in a
 	 * media player through a link: the file page and a conversion's page
@@ -1540,6 +1540,12 @@ serve(
 	imports_ui = axis_web_imports_new(import, settings);
 	/* An import's page plays its files through the same streaming. */
 	axis_web_imports_set_preview(imports_ui, preview);
+	/* A file's page: Delete this file (into the recycle folder, as a removed
+	 * duplicate goes), and for a missing file a search for a replacement and
+	 * its record removed now, by the library's own statement. */
+	axis_web_imports_set_library(imports_ui, library);
+	axis_web_probe_add_file_card(probe_ui, axis_web_imports_file_collect, axis_web_imports_file_render,
+		axis_web_imports_file_free, imports_ui);
 	if (!axis_module_registry_register(registry, axis_web_imports_get_module(), imports_ui, error))
 		return 1;
 	/* Indexers: where releases are found.  Usenet indexers (Newznab) and

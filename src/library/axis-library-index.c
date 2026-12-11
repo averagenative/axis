@@ -807,6 +807,138 @@ static const gchar apply_moves_sql[] =
 	" moved_at = now()"
 	" FROM library_scan_moves m WHERE o.id = m.old_id AND o.root_id = $1::bigint";
 
+/* ── Records of missing files ───────────────────────────────────── */
+
+gboolean
+axis_library_index_remove_missing(
+	AxisDbConn  *conn,
+	gint64       root_id,
+	gint64       generation,
+	gint         days,
+	gint64       file_id,
+	guint64     *removed,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *root = axis_library_int_text(root_id);
+	g_autofree gchar *before = axis_library_int_text(generation);
+	g_autofree gchar *age = g_strdup_printf("%d", days);
+	g_autofree gchar *file = axis_library_int_text(file_id);
+	const gchar *params[4];
+
+	*removed = 0;
+	/* Fail closed: file_id 0 means every missing file of the root, and that
+	 * is never asked sooner than the scan's own retention. */
+	if (file_id == 0 && days < AXIS_LIBRARY_RETENTION_DAYS) {
+		g_set_error(error, AXIS_LIBRARY_ERROR, AXIS_LIBRARY_ERROR_FAILED,
+			"the records of every missing file of root %" G_GINT64_FORMAT " cannot be removed after %d days: the "
+			"retention is %d", root_id, days, AXIS_LIBRARY_RETENTION_DAYS);
+		return FALSE;
+	}
+	params[0] = root;
+	params[1] = before;
+	params[2] = age;
+	params[3] = file;
+	if (!axis_db_conn_exec(conn,
+	                       "DELETE FROM library_file f"
+	                       " WHERE f.root_id = $1::bigint AND f.state = 'missing'"
+	                       "   AND ($4::bigint = 0 OR f.id = $4::bigint)"
+	                       "   AND f.last_seen_generation < $2::bigint"
+	                       "   AND coalesce(f.unexamined_generation, 0) < $2::bigint"
+	                       "   AND now() >= f.missing_at + make_interval(days => $3::integer)",
+	                       4, params, &rows, error))
+		return FALSE;
+	*removed = (guint64)axis_db_result_get_affected_rows(rows);
+	return TRUE;
+}
+
+gboolean
+axis_library_forget_missing(
+	AxisLibrary  *self,
+	gint64        file_id,
+	const gchar  *user,
+	gchar       **path,
+	gchar       **refusal,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *id = axis_library_int_text(file_id);
+	g_autofree gchar *volume = NULL;
+	g_autofree gchar *root = NULL;
+	const gchar *params[1];
+	gint64 root_id = 0;
+	gint64 volume_id = 0;
+	gint64 generation = 0;
+	guint64 removed = 0;
+	gboolean got = FALSE;
+	AxisDbConn *conn;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && path != NULL && refusal != NULL, FALSE);
+
+	*path = NULL;
+	*refusal = NULL;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	params[0] = id;
+	ok = axis_db_conn_begin(conn, error) &&
+		axis_db_conn_exec(conn, "SELECT f.root_id, r.volume_id, f.state, f.rel_path FROM library_file f"
+			" JOIN library_root r ON r.id = f.root_id WHERE f.id = $1::bigint", 1, params, &rows, error);
+	if (ok && axis_db_result_get_n_rows(rows) == 0) {
+		*refusal = g_strdup("This file is not in the library's index any more: its record was already removed.");
+	} else if (ok && g_strcmp0(axis_db_result_get_text(rows, 0, 2), "missing") != 0) {
+		*refusal = g_strdup(g_strcmp0(axis_db_result_get_text(rows, 0, 2), "present") == 0 ? "The last complete scan "
+			"found this file on its disk, so its record stays." : "The last complete scan did not find this file, but it "
+			"is not marked missing yet: the next complete scan, an hour or more later, decides. Look again after it.");
+	} else if (ok) {
+		axis_db_result_get_int64(rows, 0, 0, &root_id);
+		axis_db_result_get_int64(rows, 0, 1, &volume_id);
+		*path = g_strdup(axis_db_result_get_text(rows, 0, 3));
+		g_clear_pointer(&rows, axis_db_result_free);
+		/* Not while a scan of its disk runs (the scan holds the volume's lock
+		 * alone; a probe or a conversion shares it), and under the lock its
+		 * root's conclusions are made with, as the scan's removal is. */
+		volume = axis_library_int_text(volume_id);
+		params[0] = volume;
+		if (volume_id <= 0 || volume_id > G_MAXINT32) {
+			*refusal = g_strdup("Its disk is not one Axis can lock, so nothing was removed.");
+		} else {
+			ok = axis_db_conn_exec(conn, "SELECT pg_try_advisory_xact_lock_shared(" AXIS_LIBRARY_VOLUME_LOCK_KEY ")", 1,
+				params, &rows, error);
+			if (ok && (!axis_db_result_get_boolean(rows, 0, 0, &got) || !got))
+				*refusal = g_strdup("A scan of its disk is running now. Nothing was removed: try again when it has "
+					"finished.");
+		}
+	}
+	if (ok && *refusal == NULL) {
+		g_clear_pointer(&rows, axis_db_result_free);
+		root = axis_library_int_text(root_id);
+		params[0] = root;
+		ok = axis_db_conn_exec(conn, "SELECT generation FROM library_root_state WHERE root_id = $1::bigint FOR UPDATE",
+			1, params, &rows, error);
+		if (ok && axis_db_result_get_n_rows(rows) > 0)
+			axis_db_result_get_int64(rows, 0, 0, &generation);
+		/* The scan's own statement, for this one file, at once: every scan so
+		 * far missed it, and no time need pass. */
+		ok = ok && axis_library_index_remove_missing(conn, root_id, MAX(generation, 0) + 1, 0, file_id, &removed, error);
+		if (ok && removed == 0)
+			*refusal = g_strdup("Its record changed a moment ago. Nothing was removed: look again.");
+		ok = ok && (*refusal != NULL || axis_db_conn_commit(conn, error));
+	}
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok) {
+		g_clear_pointer(path, g_free);
+		g_clear_pointer(refusal, g_free);
+		return FALSE;
+	}
+	if (*refusal == NULL)
+		g_message("library: %s removed the record of the missing file %" G_GINT64_FORMAT " of root %" G_GINT64_FORMAT,
+			user != NULL ? user : "a person", file_id, root_id);
+	return TRUE;
+}
+
 gboolean
 axis_library_index_complete(
 	AxisDbConn              *conn,
@@ -826,7 +958,6 @@ axis_library_index_complete(
 	g_autofree gchar *scan = axis_library_int_text(state->scan_id);
 	g_autofree gchar *boottime = NULL;
 	g_autofree gchar *confirm = g_strdup_printf("%d", AXIS_LIBRARY_CONFIRM_SECONDS);
-	g_autofree gchar *retention = g_strdup_printf("%d", AXIS_LIBRARY_RETENTION_DAYS);
 	g_autofree gchar *moved = NULL;
 	g_autofree gchar *suspected = NULL;
 	g_autofree gchar *confirmed = NULL;
@@ -921,17 +1052,9 @@ axis_library_index_complete(
 	g_clear_pointer(&rows, axis_db_result_free);
 
 	/* Missing for the retention time, and absent from this scan too. */
-	params[2] = retention;
-	if (!axis_db_conn_exec(conn,
-	                       "DELETE FROM library_file f"
-	                       " WHERE f.root_id = $1::bigint AND f.state = 'missing'"
-	                       "   AND f.last_seen_generation < $2::bigint"
-	                       "   AND coalesce(f.unexamined_generation, 0) < $2::bigint"
-	                       "   AND now() >= f.missing_at + make_interval(days => $3::integer)",
-	                       3, params, &rows, error))
+	if (!axis_library_index_remove_missing(conn, state->root_id, state->generation, AXIS_LIBRARY_RETENTION_DAYS, 0,
+	                                       &result->removed, error))
 		goto fail;
-	result->removed = axis_db_result_get_affected_rows(rows);
-	g_clear_pointer(&rows, axis_db_result_free);
 
 	/* The folder totals the Library pages show: in this transaction, after
 	 * the conclusions above, so that they always describe a complete scan

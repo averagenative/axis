@@ -551,12 +551,14 @@ What to expect:
 To find a removed file again, open **Duplicates**, then **Recycled
 duplicates**. The list shows each removed file, the movie or episode it
 was a file of, who removed it and when, where it is now, and when it is
-deleted.
+deleted. It also lists the files deleted from their own page (see
+[Delete or replace one file](#delete-or-replace-one-file)).
 
 ### Put a removed duplicate back
 
 Until a removed file is deleted from the recycle folder, an administrator
-can put it back.
+can put it back. This works the same way for a file that you deleted from
+its own page.
 
 1. Open **Duplicates**, then **Recycled duplicates**.
 2. Select **Put it back** under the file. The link is there while the file
@@ -604,6 +606,111 @@ place, whether or not Axis links them. The **Duplicates** page links to
 it.
 
 ![The Duplicates page with one made-up movie that has two files: Axis would keep the 1080p file and remove the 720p one](images/05-duplicates.png)
+
+## Delete or replace one file
+
+Each file in the library has its own page. To open it, select the file's
+name under **Library**, or open `/library/file/` followed by the file's
+number. Use this page when one file is bad: for example, the analysis
+could not read it, or it plays with errors. Only an administrator sees the
+actions in this section.
+
+### Delete a file
+
+1. On the file's page, find the card **Delete or replace this file**.
+2. Select **Delete this file**. To fetch another copy right after, select
+   **Delete and search for a replacement** instead.
+3. Read the review. It writes nothing. It shows the file's path, its
+   library folder, its disk, its size, and the movie or the episodes that
+   it is a file of. It says that the file moves to the recycle folder of
+   its disk and how long it stays there.
+4. Select the box that names the file.
+5. Select **Delete this file**, or **Delete and search**.
+
+What to expect:
+
+- The file moves into `.axis-recycle` at the top of its own disk, the same
+  way as a file removed on the **Duplicates** page. It stays there for the
+  time set in **Keep files replaced by an upgrade for** (two days by
+  default). Until then, you can put it back from **Duplicates**, then
+  **Recycled duplicates** (see
+  [Put a removed duplicate back](#put-a-removed-duplicate-back)).
+- If that setting is `0`, the recycle folder keeps nothing. The review says
+  that the file is deleted for good, and the button reads **Delete for
+  good**. You cannot undo this.
+- The file's record and its link to the movie or the episodes go with it.
+  The movie or the episodes then show no file.
+- Subtitle files beside the file stay where they are.
+- The title's history records who deleted the file and where it is in the
+  recycle folder.
+- With **Delete and search**, Axis searches for the movie, or for each
+  episode that the file held, as soon as the file is gone. This is the
+  same search as **Search now** on the title's page. A file of no movie or
+  episode has nothing to search for.
+- Axis never deletes a file by itself. A monitored movie or episode with
+  no file is wanted again, so Axis searches for it at its next scheduled
+  search, and **Delete and search** does it now. A title that is not
+  monitored is not searched for.
+- Axis does not delete a file that is indexed as a symbolic link, and the
+  page offers no deletion for it.
+- If the file was moved but Axis could not write its record, Axis does not
+  start the search. The hourly clean-up job finishes the record, and the
+  page says so.
+- If the search cannot be asked for after the deletion, the page shows that
+  as a problem, not as a success. For a series it says how many episodes
+  were queued and how many were not.
+
+Axis refuses the request, and changes nothing, in these cases. The page
+says which one applies:
+
+- **Read-only storage** is on, or the file's disk is offline or mounted
+  read-only.
+- A conversion of the file is queued or running, including its check and
+  its placing.
+- An import of the same title is open, or the import that placed the file
+  is still open.
+- A download of the same title is on the way.
+- The file on the disk is not the one that the library records: its inode
+  or its size changed, or it has a second name (a hard link).
+- The recycle folder cannot be used, for example because a file named
+  `.axis-recycle` is in its place.
+- The file lies in a downloads folder. Use
+  [Clear the leftovers](#clear-the-leftovers) or the download's page
+  instead.
+- The file is linked to more than one title.
+- Something changed after you opened the review. Open it again.
+
+**Delete and search for a replacement** is offered only when Axis can
+search for the title now. When it cannot, the card says why in one
+sentence. For example, the title's module is switched off under
+**Modules**, the file is not linked to a movie or an episode, the movie is
+not available yet by its settings, or a download of it is on the way.
+
+### Replace a missing file
+
+When two complete scans, at least an hour apart, do not find a file, the
+library marks it missing. Axis removes the record of a missing file by
+itself 30 days later. A missing file's page does not offer **Read this file
+again**, because there is nothing on the disk to read. Instead, the card
+**Replace this missing file** offers two actions:
+
+- **Search for a replacement** searches for the movie, or for each episode
+  that the file held, now. It is the same search as **Search now** on the
+  title's page, and it is offered under the same conditions.
+- **Remove this record now** opens a confirmation. When you confirm, Axis
+  removes the record at once, the same way as the scans do after 30 days.
+  The file's link and what the analysis read of it go with the record.
+  Nothing on any disk is touched. If the file turns up again, the next scan
+  adds it as a new file. Axis refuses while a scan of the disk is running.
+
+You do not have to search by hand for a monitored title. A movie or an
+episode whose only file is missing, or was not found by the last complete
+scan, has no file in Axis's count. The movie or the episode is wanted
+again, and the module's scheduled search, every 15 minutes, searches for
+it when it is due. This happens before the record is removed.
+
+A file that only the last complete scan missed is not marked missing yet.
+Its page says that the next complete scan decides.
 
 ## Clear the leftovers
 
@@ -690,6 +797,10 @@ Here is what happens in each case:
 | **Duplicates** says "Removing these files would leave ... without a file" | A ticked file also holds another episode, and that episode has no other real, readable file. Nothing was removed. Keep that file, or get another file for the other episode first. |
 | **Duplicates** recommends nothing and says "These files run for different lengths" or "Axis could not read one of these files" | The files might not be copies of the same thing, or one might be damaged. Play the files to check them, then tick the one to remove yourself. |
 | **Duplicates** says a file was "moved, but not recorded" | Axis lost the database after it moved the file. The file is in the recycle folder. The hourly job **Removing old replaced files and download leftovers after imports** finishes the record. |
+| A file's page says "Nothing was deleted: the file, its link or its disk changed since this page was shown" | Something changed after you opened the review. The page shows the file as it is now. Look again, then confirm. |
+| A file's page says "The file on its disk is not the one the library records" | Another file has the name now, or the file changed. Scan the library, then open the review again. |
+| A file's page says "Nothing was deleted:" and a reason from the disk | Axis could not move the file into the recycle folder, for example because something else has the name `.axis-recycle` at the top of the disk. The file is where it was. |
+| A file's page says "Delete and search for a replacement is not offered" | Axis cannot search for the title now. The sentence says why. You can still delete the file without a search. |
 | **Put this file back?** says "A file is at its place again" | Another file has the name that the removed file had. Axis never replaces it. Move that file away first, or move the removed file back by hand under another name. |
 | **Put this file back?** says that the folder "is not there any more" | The folder that the file was in is gone. Axis does not make it again. Make the folder, then open the page again. |
 | **Put it back** is missing under a removed file | The file is deleted from the recycle folder in less than two minutes, it was deleted already, or you are not an administrator. |

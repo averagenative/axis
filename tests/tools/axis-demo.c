@@ -1621,7 +1621,7 @@ demo_build(Demo *d)
 	d->conversions_ui = axis_web_conversions_new(d->conversions);
 	must(axis_module_registry_register(d->registry, axis_web_conversions_get_module(), d->conversions_ui, &error),
 		error, "the conversions pages");
-	axis_web_probe_set_file_card(d->probe_ui, axis_web_conversions_file_collect, axis_web_conversions_file_render,
+	axis_web_probe_add_file_card(d->probe_ui, axis_web_conversions_file_collect, axis_web_conversions_file_render,
 		axis_web_conversions_file_free, d->conversions_ui);
 	axis_web_workers_set_conversions(d->workers_ui, d->conversions);
 

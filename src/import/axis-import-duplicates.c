@@ -2,7 +2,8 @@
  * axis-import-duplicates.c - movies and episodes that hold more than one
  * linked file: what the disks say of each file, which one Axis would keep
  * and why, and the removal of the files a person ticked (slice D of
- * add-force-grab-and-assign)
+ * add-force-grab-and-assign); and the same removal of one file a person
+ * deletes from its page (file-delete-and-replace, at the end)
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * The owners say which titles hold several files (dup_list) and guard their
@@ -117,6 +118,11 @@ axis_import_dup_group_free(AxisImportDupGroup *group)
 	g_free(group->summary);
 	g_free(group->busy);
 	g_free(group->digest);
+	g_free(group->state);
+	g_clear_pointer(&group->items, g_array_unref);
+	g_free(group->search_why);
+	g_free(group->searched);
+	g_free(group->hand);
 	g_free(group);
 }
 
@@ -1091,7 +1097,24 @@ event_text(
 			g_string_append_printf(stays, "%s%s", stays->len > 0 ? "; " : "", line);
 		}
 	}
-	if (removed + moved_only > 0) {
+	if (removed + moved_only > 0 && group->single) {
+		/* (file-delete-and-replace) One file, deleted from its page. */
+		GString *text = g_string_new(NULL);
+
+		g_string_append_printf(text, "%s deleted a file of %s from its page under Files.", user != NULL ? user : "A person",
+			group->label);
+		if (removed > 0 && group->retention_s == 0)
+			g_string_append_printf(text, " Deleted for good at the next cleanup, as the recycle folder keeps nothing "
+				"(import.recycle_retention is 0): %s.", went->str);
+		else if (removed > 0)
+			g_string_append_printf(text, " Moved into the recycle folder of its disk, from where it is deleted after "
+				"%s (until then it can be moved back by hand; Duplicates, Recycled duplicates lists it): %s.",
+				when != NULL ? when : "the retention time", went->str);
+		else
+			g_string_append_printf(text, " Moved into the recycle folder, but the record of it could not be written, "
+				"so the library still lists it until the cleanup job finishes the record: %s.", unrecorded->str);
+		event = g_string_free(text, FALSE);
+	} else if (removed + moved_only > 0) {
 		GString *text = g_string_new(NULL);
 
 		g_string_append_printf(text, "%s removed %s of %s on the Duplicates page.", user != NULL ? user : "A person",
@@ -1314,4 +1337,596 @@ axis_import_duplicates_recycled(
 	}
 	*items = found;
 	return TRUE;
+}
+
+/* ── One file, deleted from its page (file-delete-and-replace) ──── */
+
+/*
+ * The file page's "Delete this file" and "Delete and search for a
+ * replacement": one library file, a title's or not, retired by the very path
+ * a removed duplicate takes, as a group of that one file, ticked: its title
+ * locked by the owner's dup_guard() (no grab of it open; with the file named,
+ * its links locked and the file still linked), look() (pinned, a disk that
+ * cannot be written, read-only storage), import_open(),
+ * converting_refused(), then retire_ticked() and tell_history().  The one
+ * rule of a duplicate's removal it does not take is that the title keeps a
+ * file: a person asks for this very file to go.  Nothing here unlinks or
+ * deletes a file; nothing searches by itself, and only a person's request
+ * asks the owner's search_now().
+ */
+
+AxisImportFileTitle *
+axis_import_file_title_new(void)
+{
+	AxisImportFileTitle *title = g_new0(AxisImportFileTitle, 1);
+
+	title->items = g_array_new(FALSE, FALSE, sizeof(gint64));
+	return title;
+}
+
+void
+axis_import_file_title_free(AxisImportFileTitle *title)
+{
+	if (title == NULL)
+		return;
+	g_free(title->title_label);
+	g_free(title->label);
+	g_free(title->href);
+	g_clear_pointer(&title->items, g_array_unref);
+	g_free(title->search_why);
+	g_free(title);
+}
+
+static gint64
+int_at(
+	AxisDbResult *rows,
+	guint         column
+){
+	gint64 value = 0;
+
+	if (!axis_db_result_is_null(rows, 0, column))
+		axis_db_result_get_int64(rows, 0, column, &value);
+	return value;
+}
+
+#define SINGLE_SELECT \
+	"SELECT lf.root_id, lf.volume_id, r.rel_path, lf.rel_path, lf.inode, lf.size, lf.state, lf.pinned_links," \
+	" lf.pinned_downloads, mi.status, mi.duration_ms, (mi.inode = lf.inode AND mi.file_size = lf.size)," \
+	" r.media_type, lf.kind" \
+	" FROM library_file lf JOIN library_root r ON r.id = lf.root_id LEFT JOIN media_info mi ON mi.file_id = lf.id" \
+	" WHERE lf.id = $1::bigint"
+
+/* The file of @group as the index has it (*@found: there is such a file).
+ * With @lock its row is locked: what holds a file that is no title's while
+ * it goes (an owner's link to it waits, and then finds it gone). */
+static gboolean
+read_file(
+	AxisDbConn          *conn,
+	gboolean             lock,
+	AxisImportDupGroup  *group,
+	gboolean            *found,
+	GError             **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	AxisImportDupFile *f = g_ptr_array_index(group->files, 0);
+	g_autofree gchar *id = axis_import_int_text(f->file->library_file_id);
+	const gchar *params[1];
+	gboolean current = FALSE;
+
+	*found = FALSE;
+	params[0] = id;
+	if (!axis_db_conn_exec(conn, lock ? SINGLE_SELECT " FOR UPDATE OF lf" : SINGLE_SELECT, 1, params, &rows, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(rows) == 0)
+		return TRUE;
+	*found = TRUE;
+	f->file->root_id = int_at(rows, 0);
+	f->file->volume_id = int_at(rows, 1);
+	set_text(&f->file->root_path, g_strdup(axis_db_result_get_text(rows, 0, 2)));
+	set_text(&f->file->rel_path, g_strdup(axis_db_result_get_text(rows, 0, 3)));
+	f->file->inode = int_at(rows, 4);
+	f->file->size = int_at(rows, 5);
+	set_text(&group->state, g_strdup(axis_db_result_get_text(rows, 0, 6)));
+	axis_db_result_get_boolean(rows, 0, 7, &f->pinned_links);
+	axis_db_result_get_boolean(rows, 0, 8, &f->pinned_downloads);
+	axis_db_result_get_boolean(rows, 0, 11, &current);
+	axis_import_dup_file_set_probe(f, axis_db_result_get_text(rows, 0, 9), int_at(rows, 10),
+		!axis_db_result_is_null(rows, 0, 11) && current);
+	/* A downloads folder's file may still be a download client's, or one an
+	 * import has yet to take: never deleted from here (look() says so). */
+	set_text(&f->held, g_strcmp0(axis_db_result_get_text(rows, 0, 12), "downloads") == 0 ? g_strdup("it lies in a "
+		"downloads folder, where a download client or an import may still use it (Downloads, Leftovers deals with "
+		"such files)") : NULL);
+	/* A file indexed as a symbolic link: Axis deletes nothing through a link. */
+	if (g_strcmp0(axis_db_result_get_text(rows, 0, 13), "symlink") == 0)
+		set_text(&f->held, g_strdup("it is a symbolic link, and Axis does not delete through links"));
+	return TRUE;
+}
+
+/* What the file of @group is a file of, by every owner that can say: the
+ * group's module, title, label, episodes, and whether a search can be asked
+ * for it (its module %NULL when none says).  *@many: more than one says. */
+static gboolean
+title_of(
+	AxisImport           *self,
+	AxisDbConn           *conn,
+	AxisImportDupGroup   *group,
+	AxisImportModuleOn    on,
+	gpointer              on_data,
+	gboolean             *many,
+	GError              **error
+){
+	AxisImportDupFile *f = g_ptr_array_index(group->files, 0);
+	guint i;
+
+	*many = FALSE;
+	for (i = 0; i < self->owners->len; i++) {
+		const AxisImportOwner *owner = &g_array_index(self->owners, AxisImportOwner, i);
+		g_autoptr(AxisImportFileTitle) title = NULL;
+		g_autoptr(AxisImportFileLink) link = NULL;
+
+		if (owner->info->file_title == NULL)
+			continue;
+		title = axis_import_file_title_new();
+		if (!owner->info->file_title(owner->data, conn, f->file->library_file_id, title, error))
+			return FALSE;
+		if (title->owner_id <= 0)
+			continue;
+		if (group->module != NULL) {
+			*many = TRUE;
+			continue;
+		}
+		group->module = owner->info->module;
+		group->noun = owner->info->noun;
+		group->owner_id = title->owner_id;
+		group->item_id = title->item_id;
+		group->title_id = title->title_id;
+		set_text(&group->title_label, g_steal_pointer(&title->title_label));
+		set_text(&group->label, g_steal_pointer(&title->label));
+		set_text(&group->href, g_steal_pointer(&title->href));
+		g_clear_pointer(&group->items, g_array_unref);
+		group->items = g_steal_pointer(&title->items);
+		set_text(&group->search_why, g_steal_pointer(&title->search_why));
+		if (group->search_why == NULL && owner->info->search_now == NULL)
+			group->search_why = g_strdup("Axis cannot ask for a search of it from here.");
+		else if (group->search_why == NULL && on != NULL && !on(group->module, on_data))
+			group->search_why = g_strdup("Its module is switched off under Modules, so Axis searches for nothing of it.");
+		/* How it is linked, as the review and the history say it. */
+		if (owner->info->file_link != NULL &&
+		    !owner->info->file_link(owner->data, conn, group->owner_id, f->file->library_file_id, &link, error))
+			return FALSE;
+		if (link != NULL) {
+			f->file->quality = link->quality;
+			set_text(&f->file->release_name, g_strdup(link->release_name));
+			f->file->kept = link->kept;
+			set_text(&f->hand_how, g_strdup(link->hand_how));
+			set_text(&f->hand_by, g_strdup(link->hand_by));
+			set_text(&group->hand, by_hand(f) ? hand_words(f) : NULL);
+		}
+	}
+	if (group->label == NULL)
+		group->label = g_strdup("no movie or episode");
+	if (group->module == NULL && group->search_why == NULL)
+		group->search_why = g_strdup("It is not linked to a movie or an episode, so there is nothing to search for.");
+	if (group->items == NULL)
+		group->items = g_array_new(FALSE, FALSE, sizeof(gint64));
+	return TRUE;
+}
+
+/* @file_id as a group of one, ticked, with what it is a file of; *@group
+ * %NULL when there is no such file. */
+static gboolean
+single_read(
+	AxisImport           *self,
+	AxisDbConn           *conn,
+	gint64                file_id,
+	gboolean              lock,
+	AxisImportModuleOn    on,
+	gpointer              on_data,
+	AxisImportDupGroup  **group,
+	gboolean             *many,
+	GError              **error
+){
+	g_autoptr(AxisImportDupGroup) found = axis_import_dup_group_new();
+	AxisImportDupFile *f = axis_import_dup_file_new();
+	gboolean exists = FALSE;
+
+	*group = NULL;
+	*many = FALSE;
+	found->single = TRUE;
+	f->ticked = TRUE;
+	f->file->library_file_id = file_id;
+	f->file->quality = AXIS_QUALITY_UNKNOWN;
+	f->file->resolution = AXIS_RELEASE_RESOLUTION_NONE;
+	g_ptr_array_add(found->files, f);
+	if (!read_file(conn, lock, found, &exists, error))
+		return FALSE;
+	if (!exists)
+		return TRUE;
+	if (!title_of(self, conn, found, on, on_data, many, error))
+		return FALSE;
+	*group = g_steal_pointer(&found);
+	return TRUE;
+}
+
+/* The file's disk, the retention, and what a deletion must find unchanged:
+ * everything the review shows. */
+static void
+judge_single(
+	AxisImport          *self,
+	AxisImportDupGroup  *group
+){
+	g_autoptr(GString) text = g_string_new(NULL);
+	AxisImportDupFile *f = g_ptr_array_index(group->files, 0);
+	AxisImportSettings settings;
+	guint i;
+
+	axis_import_settings_read(self, &settings);
+	group->retention_s = settings.retention_s;
+	axis_import_settings_clear(&settings);
+	look(self, f, axis_storage_is_read_only_mode(self->storage));
+	g_string_append_printf(text, "single|%s|%" G_GINT64_FORMAT "|%" G_GINT64_FORMAT "|%" G_GINT64_FORMAT "|%d|%d",
+		group->module != NULL ? group->module : "", group->owner_id, group->item_id, group->title_id,
+		group->retention_s == 0 ? 0 : 1, group->search_why == NULL ? 1 : 0);
+	g_string_append_printf(text, "\n label %s\n state %s\n items", group->label != NULL ? group->label : "",
+		group->state != NULL ? group->state : "");
+	for (i = 0; group->items != NULL && i < group->items->len; i++)
+		g_string_append_printf(text, " %" G_GINT64_FORMAT, g_array_index(group->items, gint64, i));
+	g_string_append_printf(text, "\n%" G_GINT64_FORMAT "|%" G_GINT64_FORMAT "|%" G_GINT64_FORMAT "|%" G_GINT64_FORMAT
+		"|%s|%d|%d|%s|%d%d|%s|%s", f->file->library_file_id, f->file->volume_id, f->file->inode, f->file->size,
+		quality_text(f), (gint)f->file->resolution, f->file->kept ? 1 : 0, f->hand_how != NULL ? f->hand_how : "",
+		f->pinned_links ? 1 : 0, f->pinned_downloads ? 1 : 0, f->fixed != NULL ? f->fixed : "",
+		f->file->rel_path != NULL ? f->file->rel_path : "");
+	g_string_append_printf(text, "\n by %s\n probe %s|%" G_GINT64_FORMAT, f->hand_by != NULL ? f->hand_by : "",
+		f->probe != NULL ? f->probe : "", f->duration_ms);
+	set_text(&group->digest, g_compute_checksum_for_string(G_CHECKSUM_MD5, text->str, -1));
+}
+
+/* Reads @file_id and holds it as a duplicate's removal holds its files: its
+ * title locked by the owner's dup_guard() (refused while a grab of it is
+ * open), then read again under that lock; or, for a file that is no title's,
+ * its row locked and read again.  Then judged; *@why says why it cannot be
+ * deleted now (%NULL when it can): not present, linked to more than one
+ * title, an import open, pinned, a disk that cannot be written, a conversion
+ * under way, not on its disk as recorded.  On @conn, in a transaction.
+ * *@group %NULL when there is no such file. */
+static gboolean
+single_hold(
+	AxisImport           *self,
+	AxisDbConn           *conn,
+	gint64                file_id,
+	AxisImportModuleOn    on,
+	gpointer              on_data,
+	AxisImportDupGroup  **group,
+	gchar               **why,
+	GError              **error
+){
+	g_autoptr(AxisImportDupGroup) first = NULL;
+	g_autoptr(AxisImportDupGroup) found = NULL;
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *id = axis_import_int_text(file_id);
+	g_autofree gchar *name = NULL;
+	const AxisImportOwner *owner = NULL;
+	AxisImportDupFile *f;
+	const gchar *params[3];
+	gboolean many = FALSE;
+
+	*group = NULL;
+	*why = NULL;
+	if (!single_read(self, conn, file_id, FALSE, on, on_data, &first, &many, error))
+		return FALSE;
+	if (first == NULL)
+		return TRUE;
+	if (first->module != NULL) {
+		owner = axis_import_find_owner(self, first->module);
+		if (many || owner == NULL || owner->info->dup_guard == NULL || first->item_id < 0) {
+			/* Nothing to hold it by: it stays. */
+			*why = g_strdup(many ? "It is linked to more than one title, so Axis does not delete it from here." :
+				first->item_id < 0 ? "It is a file of a series that is linked to none of its episodes, so Axis does "
+				"not delete it from here." : "Axis cannot hold its title while it deletes it, so it does not delete it "
+				"from here.");
+			judge_single(self, first);
+			*group = g_steal_pointer(&first);
+			return TRUE;
+		}
+		if (!owner->info->dup_guard(owner->data, conn, first->owner_id, first->item_id, NULL, NULL, why, error) ||
+		    !single_read(self, conn, file_id, FALSE, on, on_data, &found, &many, error))
+			return FALSE;
+		if (*why == NULL && (found == NULL || g_strcmp0(found->module, first->module) != 0 ||
+		    found->owner_id != first->owner_id || found->item_id != first->item_id || many))
+			*why = g_strdup("Its link to a title changed a moment ago. Nothing was deleted: look again.");
+	} else {
+		if (!single_read(self, conn, file_id, TRUE, on, on_data, &found, &many, error))
+			return FALSE;
+		if (found != NULL && found->module != NULL)
+			*why = g_strdup("It was linked to a movie or an episode a moment ago. Nothing was deleted: look again.");
+	}
+	if (found == NULL)
+		return TRUE;
+	judge_single(self, found);
+	f = g_ptr_array_index(found->files, 0);
+	name = file_name(f);
+	if (*why == NULL && g_strcmp0(found->state, "present") != 0)
+		*why = g_strdup("The last complete scan did not find this file, so there is nothing on its disk to delete.");
+	if (*why == NULL && found->module != NULL && !import_open(conn, found, why, error))
+		return FALSE;
+	if (*why == NULL) {
+		/* An import that placed this very file and is still open, of
+		 * whatever title. */
+		g_autofree gchar *inode = axis_import_int_text(f->file->inode);
+		g_autofree gchar *volume = axis_import_int_text(f->file->volume_id);
+
+		/* Linked to it, or (placed but not linked yet) recorded by the
+		 * import as its destination: the same inode on the same disk. */
+		params[0] = id;
+		params[1] = inode;
+		params[2] = volume;
+		if (!axis_db_conn_exec(conn, "SELECT i.id FROM import_file x JOIN import i ON i.id = x.import_id"
+		        " WHERE (x.library_file_id = $1::bigint OR ($2::bigint > 0 AND x.dest_inode = $2::bigint"
+		        " AND i.dest_volume_id = $3::bigint)) AND i.state IN ('waiting', 'running', 'blocked', 'partial')"
+		        " ORDER BY i.id LIMIT 1", 3, params, &rows, error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(rows) > 0)
+			*why = g_strdup_printf("The import that placed %s is still open (/imports/%s). Let it finish, or dismiss it "
+				"there, then look again.", name, axis_db_result_get_text(rows, 0, 0));
+	}
+	if (*why == NULL && f->fixed != NULL)
+		*why = g_strdup_printf("%s cannot be deleted now: %s.", name, f->fixed);
+	if (*why == NULL && !converting_refused(conn, found, why, error))
+		return FALSE;
+	if (*why == NULL && !axis_import_library_file_seen(self, f->file))
+		*why = g_strdup("The file on its disk is not the one the library records (it is gone, or another file has its "
+			"name). Nothing was deleted: scan the library, then look again.");
+	*group = g_steal_pointer(&found);
+	return TRUE;
+}
+
+gboolean
+axis_import_file_title(
+	AxisImport           *self,
+	gint64                file_id,
+	AxisImportModuleOn    on,
+	gpointer              on_data,
+	AxisImportDupGroup  **group,
+	GError              **error
+){
+	g_autoptr(AxisImportDupGroup) found = NULL;
+	AxisDbConn *conn;
+	gboolean many = FALSE;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && group != NULL, FALSE);
+
+	*group = NULL;
+	if (file_id <= 0)
+		return TRUE;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = single_read(self, conn, file_id, FALSE, on, on_data, &found, &many, error);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok)
+		return FALSE;
+	if (found != NULL) {
+		AxisImportSettings settings;
+
+		axis_import_settings_read(self, &settings);
+		found->retention_s = settings.retention_s;
+		axis_import_settings_clear(&settings);
+		look(self, g_ptr_array_index(found->files, 0), axis_storage_is_read_only_mode(self->storage));
+		if (many)
+			found->busy = g_strdup("It is linked to more than one title, so Axis does not delete it from here.");
+		*group = g_steal_pointer(&found);
+	}
+	return TRUE;
+}
+
+gboolean
+axis_import_file_delete_review(
+	AxisImport           *self,
+	gint64                file_id,
+	AxisImportModuleOn    on,
+	gpointer              on_data,
+	AxisImportDupGroup  **group,
+	GError              **error
+){
+	g_autoptr(AxisImportDupGroup) found = NULL;
+	g_autofree gchar *why = NULL;
+	AxisDbConn *conn;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && group != NULL, FALSE);
+
+	*group = NULL;
+	if (file_id <= 0)
+		return TRUE;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	/* Read as a deletion would read it, under the same locks; nothing is
+	 * written, and the transaction is rolled back. */
+	ok = axis_db_conn_begin(conn, error) && single_hold(self, conn, file_id, on, on_data, &found, &why, error);
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok)
+		return FALSE;
+	if (found != NULL) {
+		found->busy = g_steal_pointer(&why);
+		*group = g_steal_pointer(&found);
+	}
+	return TRUE;
+}
+
+/* For a file that is no title's: the record of its move is committed with the
+ * transaction that held its row; when that fails it is made again on a
+ * connection of its own (record_again()), and failing that the file says so
+ * and the cleanup job finishes it. */
+static void
+commit_single(
+	AxisImport          *self,
+	AxisDbConn          *conn,
+	AxisImportDupGroup  *group,
+	const gchar         *user
+){
+	g_autoptr(GError) local = NULL;
+
+	if (axis_db_conn_commit(conn, &local))
+		return;
+	g_debug("files: the deletion of a file could not be committed (%s); its record is made again", local->message);
+	axis_db_conn_rollback(conn, NULL);
+	record_again(self, group, user);
+}
+
+gboolean
+axis_import_file_delete(
+	AxisImport            *self,
+	gint64                 file_id,
+	const gchar           *digest,
+	gboolean               search,
+	const gchar           *user,
+	AxisImportModuleOn     on,
+	gpointer               on_data,
+	AxisImportDupOutcome  *outcome,
+	gchar                **refusal,
+	AxisImportDupGroup   **group,
+	GError               **error
+){
+	g_autoptr(AxisImportDupGroup) found = NULL;
+	g_autoptr(GPtrArray) others = g_ptr_array_new_with_free_func((GDestroyNotify)axis_import_dup_group_free);
+	g_autoptr(GArray) remove = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autofree gchar *why = NULL;
+	const AxisImportOwner *owner = NULL;
+	AxisImportDupFile *f = NULL;
+	AxisDbConn *conn;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && outcome != NULL && refusal != NULL && group != NULL, FALSE);
+
+	*outcome = AXIS_IMPORT_DUP_GONE;
+	*refusal = NULL;
+	*group = NULL;
+	if (file_id <= 0)
+		return TRUE;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	/* The title (or the file's row) locked, then everything read again and
+	 * judged under the lock. */
+	ok = axis_db_conn_begin(conn, error) && single_hold(self, conn, file_id, on, on_data, &found, &why, error);
+	if (ok && found != NULL) {
+		f = g_ptr_array_index(found->files, 0);
+		owner = found->module != NULL ? axis_import_find_owner(self, found->module) : NULL;
+		if (why != NULL) {
+			*outcome = AXIS_IMPORT_DUP_REFUSED;
+			found->busy = g_strdup(why);
+		} else if (digest == NULL || g_strcmp0(found->digest, digest) != 0) {
+			*outcome = AXIS_IMPORT_DUP_CHANGED;
+		} else if (search && found->search_why != NULL) {
+			/* Asked with a search that cannot be asked now: nothing goes. */
+			*outcome = AXIS_IMPORT_DUP_REFUSED;
+			why = g_strdup_printf("Nothing was deleted, as no search can be asked for it now: %s", found->search_why);
+		} else {
+			/* The owner again, with the file named: its links locked, and
+			 * the file still linked to the title read under that lock.
+			 * What else the title is left with is not asked. */
+			if (owner != NULL) {
+				g_array_append_val(remove, file_id);
+				axis_import_hook(self, "file_delete_checked", 0, file_id);
+				ok = owner->info->dup_guard(owner->data, conn, found->owner_id, found->item_id, remove, others, &why,
+					error);
+			}
+			if (ok && why != NULL) {
+				*outcome = AXIS_IMPORT_DUP_REFUSED;
+			} else if (ok) {
+				retire_ticked(self, conn, found, user);
+				if (f->removed || f->unrecorded) {
+					*outcome = AXIS_IMPORT_DUP_DONE;
+					if (owner != NULL && owner->info->note != NULL)
+						found->history_lost = !tell_history(self, owner, conn, found, user);
+					else
+						commit_single(self, conn, found, user);
+				} else {
+					/* Not moved: as it was, and said as a refusal. */
+					*outcome = AXIS_IMPORT_DUP_REFUSED;
+					why = g_strdup_printf("Nothing was deleted: %s", f->failure != NULL ? f->failure :
+						"it could not be moved into the recycle folder.");
+				}
+			}
+		}
+	}
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok)
+		return FALSE;
+	/* A person's Search now for its title, once the title's transaction is
+	 * over: only when the file went, and only because the person asked. */
+	if (*outcome == AXIS_IMPORT_DUP_DONE && search && f != NULL && f->unrecorded) {
+		/* The file moved but its record is not written: no search before
+		 * the record is finished by the hourly job. */
+		found->searched = g_strdup("The search was not started: the file was moved, but its record is finished by the "
+			"hourly job, and a search is asked for only once the record has gone.");
+		found->searched_bad = TRUE;
+	} else if (*outcome == AXIS_IMPORT_DUP_DONE && search && owner != NULL && owner->info->search_now != NULL) {
+		g_autoptr(GError) local = NULL;
+		g_autofree gchar *said = NULL;
+
+		if (owner->info->search_now(owner->data, found->owner_id, found->items, user, &said, &local))
+			found->searched = g_steal_pointer(&said);
+		else {
+			found->searched = g_strdup_printf("The file was deleted, but the search could not be asked for: %s",
+				local != NULL ? local->message : "unknown");
+			found->searched_bad = TRUE;
+		}
+	}
+	*refusal = g_steal_pointer(&why);
+	*group = g_steal_pointer(&found);
+	return TRUE;
+}
+
+gboolean
+axis_import_file_search(
+	AxisImport           *self,
+	gint64                file_id,
+	const gchar          *user,
+	AxisImportModuleOn    on,
+	gpointer              on_data,
+	gchar               **said,
+	gchar               **refusal,
+	GError              **error
+){
+	g_autoptr(AxisImportDupGroup) found = NULL;
+	const AxisImportOwner *owner;
+	AxisDbConn *conn;
+	gboolean many = FALSE;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && said != NULL && refusal != NULL, FALSE);
+
+	*said = NULL;
+	*refusal = NULL;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = single_read(self, conn, file_id, FALSE, on, on_data, &found, &many, error);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok)
+		return FALSE;
+	owner = found != NULL && found->module != NULL ? axis_import_find_owner(self, found->module) : NULL;
+	if (found == NULL)
+		*refusal = g_strdup("This file is not in the library's index any more. Search from its title's page instead.");
+	else if (g_strcmp0(found->state, "present") == 0)
+		*refusal = g_strdup("The last complete scan found this file on its disk. To replace it, delete it and search "
+			"for a replacement from its page.");
+	else if (g_strcmp0(found->state, "missing") != 0)
+		*refusal = g_strdup("The last complete scan did not find this file, but it is not marked missing yet: the next "
+			"complete scan, an hour or more later, decides. Look again after it.");
+	else if (many)
+		*refusal = g_strdup("It is linked to more than one title, so Axis does not search for a replacement from here.");
+	else if (found->search_why != NULL)
+		*refusal = g_strdup(found->search_why);
+	else if (owner == NULL || owner->info->search_now == NULL)
+		*refusal = g_strdup("Axis cannot ask for a search of it from here.");
+	if (*refusal != NULL)
+		return TRUE;
+	return owner->info->search_now(owner->data, found->owner_id, found->items, user, said, error);
 }
