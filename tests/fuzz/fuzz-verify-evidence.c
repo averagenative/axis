@@ -20,7 +20,8 @@
  *    without crashing, with a sentence for every refusal and every verdict;
  *  - a decode's standard error, counted (axis_verify_errors_classify()),
  *    accounts for every byte: the null muxer's lines about equal timestamps
- *    each a whole line axis_verify_equal_dts_line() takes, the rest's bytes
+ *    (or one step back) each a whole line axis_verify_equal_dts_line()
+ *    takes, the rest's bytes
  *    and text the others, nothing counted in standard error that was cut.
  */
 

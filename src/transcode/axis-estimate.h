@@ -118,7 +118,8 @@ axis_estimate_reason_ids(void);
  * @pinned: library_file.pinned
  * @equal_dts: library_file.equal_dts (0 for NULL): a DVD title Axis
  *   assembled whose decode said that many times that a frame has the
- *   timestamp of the one before it, which a conversion's check 5 refuses
+ *   timestamp of the one before it or one step earlier, which a
+ *   conversion's check 5 refuses
  * @changed: the scanner saw new content since the probe
  * @volume_usable: its volume is online (or read-only) now
  * @counted: the path that counts the bytes of a hard-linked file (as in the

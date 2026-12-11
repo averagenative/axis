@@ -50,9 +50,10 @@ G_BEGIN_DECLS
  * this is dropped, so a run that wrote this much may have said more. */
 #define AXIS_VERIFY_ERROR_CAP       (16 * 1024)
 /* The shortest and the longest line the null muxer writes about a
- * timestamp equal to the one before (axis_verify_equal_dts_line()), with its
- * newline: one hex digit of address, stream 0 and "0 >= 0"; sixteen, stream
- * 511 and two numbers of twenty characters. */
+ * timestamp equal to the one before or one step earlier
+ * (axis_verify_equal_dts_line()), with its newline: one hex digit of
+ * address, stream 0 and "0 >= 0" (or "1 >= 0"); sixteen, stream 511 and two
+ * numbers of twenty characters. */
 #define AXIS_VERIFY_EQUAL_DTS_LINE_MIN 105
 #define AXIS_VERIFY_EQUAL_DTS_LINE_MAX 160
 
@@ -168,7 +169,8 @@ axis_verify_plan_check(
  *   lines (all of it when those are blank)
  * @equal_dts: the full decode's only: how many lines of its standard error
  *   were the null muxer's complaint of a timestamp equal to the one before
- *   (axis_verify_errors_classify()); 0 when its standard error was cut at
+ *   or one step earlier (axis_verify_errors_classify(); the name is from
+ *   when only equal ones were counted); 0 when its standard error was cut at
  *   AXIS_VERIFY_ERROR_CAP or not read to its end, and for every other run
  * @other_bytes: the full decode's only, with @equal_dts: the bytes of its
  *   standard error that are not such lines (all of them when it was cut)
@@ -387,17 +389,22 @@ axis_verify_measure_point(
 
 /*
  * Whether @line (@length bytes, without its newline) is, whole, the null
- * muxer's complaint about a timestamp equal to the one before:
+ * muxer's complaint about a timestamp equal to the one before, or one step
+ * earlier:
  *
  *   [null @ 0xHEX] Application provided invalid, non monotonically
- *   increasing dts to muxer in stream N: X >= X
+ *   increasing dts to muxer in stream N: X >= Y
  *
- * (one line), N a stream below AXIS_VERIFY_MAX_TRACKS and both X the same
- * whole number, written as ffmpeg writes one (no sign but a minus, no
- * leading zero).  The full decode writes its frames to that muxer, and two
- * decoded frames of one stream with the same timestamp make it say so: the
- * frames were decoded.  A timestamp that goes back (X > Y), "NOPTS", or any
- * other text is not such a line.  Pure.
+ * (one line), N a stream below AXIS_VERIFY_MAX_TRACKS, X and Y whole numbers
+ * written as ffmpeg writes one (no sign but a minus, no leading zero), and
+ * X equal to Y or exactly one more (Y one step, one unit of the stream's
+ * clock, before the timestamp before it).  The full decode writes its
+ * frames to that muxer, and a decoded frame of one stream whose timestamp
+ * is not after the one before makes it say so: the frames were decoded.
+ * Where ffmpeg joins two cells whose clock starts again, its correction
+ * puts a frame on the timestamp before, or one step before it.  A timestamp
+ * that goes back by two steps or more (X > Y + 1), one that goes forward
+ * (X < Y), "NOPTS", or any other text is not such a line.  Pure.
  */
 gboolean
 axis_verify_equal_dts_line(
@@ -408,9 +415,9 @@ axis_verify_equal_dts_line(
 /*
  * Whether @said (a run's text as AxisVerifyRun.said keeps it: cleaned, its
  * newlines spaces, cut) begins as the null muxer's line about a timestamp
- * equal to the one before does: "[null @ 0x", then hexadecimal digits and
- * the line's fixed text.  What a decode whose standard error was nothing
- * but such lines said.  Pure.
+ * equal to the one before (or one step earlier) does: "[null @ 0x", then
+ * hexadecimal digits and the line's fixed text.  What a decode whose
+ * standard error was nothing but such lines said.  Pure.
  */
 gboolean
 axis_verify_said_equal_dts(const gchar *said);
@@ -439,8 +446,9 @@ axis_verify_errors_classify(
  * the runner stopped reading it before its end) into @run, whose status and
  * code are left as they are: its bytes and what it said as @run keeps them
  * (cleaned, at most AXIS_VERIFY_SAID_MAX_CHARS characters), its lines about
- * a timestamp equal to the one before counted (axis_verify_errors_classify();
- * nothing counted when @ended is FALSE, as it may have said more).  With
+ * a timestamp equal to the one before or one step earlier counted
+ * (axis_verify_errors_classify(); nothing counted when @ended is FALSE, as
+ * it may have said more).  With
  * @said_others (AxisVerifyTools.said_others: a DVD title's check 3) what it
  * said is trimmed and, when it said other lines too, only those (all of it
  * when they are blank); without, all of it, as a conversion's check 5
@@ -468,11 +476,13 @@ axis_verify_judge_whole(
 /*
  * The same, but a decode whose standard error was nothing but at most
  * @equal_dts_max lines of the null muxer's complaint of a timestamp equal to
- * the one before (AxisVerifyRun.equal_dts, its standard error not cut)
- * passes, and its sentence says how many there were.  More of them, any
- * other line, standard error that was cut, or a run that did not end well
- * fails.  With @equal_dts_max 0 it is axis_verify_judge_whole(), word for
- * word (a conversion's check 5 allows none).
+ * the one before or one step earlier, the two kinds counted together
+ * (AxisVerifyRun.equal_dts, its standard error not cut), passes, and its
+ * sentence says how many there were.  More of them, any other line (a
+ * timestamp two steps back or more among them), standard error that was
+ * cut, or a run that did not end well fails.  With @equal_dts_max 0 it is
+ * axis_verify_judge_whole(), word for word (a conversion's check 5 allows
+ * none).
  */
 gboolean
 axis_verify_judge_decode(

@@ -262,11 +262,14 @@ its number:
 1. It runs as long as the title, within 2 seconds or 0.2 percent.
 1. It decodes from start to end without an error. Where Axis joins two
    cells (pieces) of the title, ffmpeg can say that a decoded frame has the
-   same timestamp as the one before it. Such lines are allowed only in a
-   file Axis made from a title of two cells or more: up to 16 for each join
-   and each stream (the picture and each sound track), and up to 64 in
-   all. The check says how many there were and how many were allowed. A
-   frame whose timestamp goes back, or any other error, fails the check.
+   same timestamp as the one before it, or a timestamp one step earlier
+   (one unit of the stream's clock), such as where a chapter starts. Such
+   lines are allowed only in a file Axis made from a title of two cells or
+   more: up to 16 for each join and each stream (the picture and each sound
+   track), and up to 64 in all, the two kinds counted together. The check
+   says how many there were and how many were allowed. A frame whose
+   timestamp goes back by two steps or more, or any other error, fails the
+   check.
 1. It holds the title's picture, and its audio and subtitle streams with
    their languages.
 1. It has the title's chapters.
@@ -309,12 +312,13 @@ removes the file it was making.
   make it smaller. Conversions do not deinterlace yet, so a file whose
   picture is interlaced, as many DVDs' are, is listed as not eligible
   (**Interlaced**).
-- If check 3 counted frames with the same timestamp as the one before, the
-  file is not converted at all: a conversion's own decode check allows no
-  such frame, so the encode would be wasted. Conversion runs leave the
-  file out with **Repeated timestamps from a DVD**, and the import's page
-  says so instead of suggesting a conversion. Axis keeps the count with
-  the file in the library, also when the file is renamed or moved.
+- If check 3 counted frames with the same timestamp as the one before, or
+  one step earlier, the file is not converted at all: a conversion's own
+  decode check allows no such frame, so the encode would be wasted.
+  Conversion runs leave the file out with **Repeated timestamps from a
+  DVD**, and the import's page says so instead of suggesting a conversion.
+  Axis keeps the count with the file in the library, also when the file is
+  renamed or moved.
 
 After the import, the download is removed with its disc folder, as any
 imported download is.
@@ -718,7 +722,10 @@ Here is what happens in each case:
   (in the image) read the made-up discs' information files but none of
   their pictures, so the file was made from the title's cells. ffmpeg's
   DVD reader has made no file in a test: a stand-in that finds files as
-  the reader does was used to test what Axis gives it.
+  the reader does was used to test what Axis gives it. The lines that
+  check 3 allows (a timestamp the same as the one before, or one step
+  earlier) were seen in the decodes of real discs' files. That check 3
+  passes them has run in tests only.
 
 - **Import a series by hand**, **Assign by hand** on an import that ended
   imported, renaming a file to match its link, and putting a removed
