@@ -342,14 +342,22 @@ typedef struct
 	 * axis-import-run.c), and says which it used and why.  @folder_refused:
 	 * (nullable) when the title has present files but no folder that can be
 	 * used, why, as the end of a sentence ("its files lie directly in the
-	 * library folder"). */
+	 * library folder"); when that is because the folder that holds most of
+	 * them is shared with another title, that folder (@folder_shared, its
+	 * stored name, in @folder_shared_root_id), so that the core can tell
+	 * when it is the very folder Axis names.  @folder_capped: the title has
+	 * more files than the owner reads, and the counts are of those it read
+	 * (the real ones are at least these). */
 	gint64              folder_root_id;
 	gchar              *folder;
 	guint               folder_files;
 	guint               folder_others;
 	guint               folder_places;
+	gboolean            folder_capped;
 	GPtrArray          *folder_seasons;
 	gchar              *folder_refused;
+	gint64              folder_shared_root_id;
+	gchar              *folder_shared;
 	AxisQualityProfile  profile;
 	gboolean            profile_ok;
 	gchar             **languages;
@@ -690,9 +698,15 @@ typedef struct
 	                         GError **error);
 	/* (nullable; the last member, so that an owner that does not name it has
 	 * none; series-existing-folder) On @conn, by an import's run only, after
-	 * resolve(): the title's own folder on disk, into @target's @folder_root_id,
-	 * @folder, @folder_files, @folder_others, @folder_places, @folder_seasons
-	 * and @folder_refused (see #AxisImportTarget).  Reads only. */
+	 * resolve() and once the run holds the title (no other import of it runs):
+	 * the title's own folder on disk, into @target's @folder_root_id,
+	 * @folder, @folder_files, @folder_others, @folder_places, @folder_capped,
+	 * @folder_seasons, @folder_refused and @folder_shared (see
+	 * #AxisImportTarget).  When @folder is set on entry (an import whose
+	 * earlier runs placed files already: the folder they used, in
+	 * @folder_root_id), that folder is kept whatever the files say, and only
+	 * its counts and the folders in it that hold a season are given.  Reads
+	 * only. */
 	gboolean   (*own_folder)(gpointer data, AxisDbConn *conn, AxisImportTarget *target, GError **error);
 } AxisImportOwnerInfo;
 
@@ -2221,6 +2235,24 @@ gchar *
 axis_import_series_folder_name(
 	const AxisImportTarget *target,
 	AxisImportLayout        layout
+);
+
+/**
+ * axis_import_folder_name_problem:
+ * @stored: (nullable): the stored form of one folder's name, as the library
+ *   index recorded it
+ * @bytes: (out) (optional) (transfer full): its bytes, when it can be used
+ *
+ * Whether Axis can write a folder's name exactly as it is on disk, to place
+ * a file in it (series-existing-folder).
+ *
+ * Returns: %NULL when it can; else why not, as the end of a sentence about
+ *   the name ("is not valid UTF-8")
+ */
+const gchar *
+axis_import_folder_name_problem(
+	const gchar  *stored,
+	gchar       **bytes
 );
 
 /* ── Duplicates (axis-import-duplicates.c) ──────────────────────── */

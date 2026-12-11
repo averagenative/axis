@@ -150,6 +150,7 @@ axis_import_target_free(AxisImportTarget *target)
 	g_free(target->folder);
 	g_clear_pointer(&target->folder_seasons, g_ptr_array_unref);
 	g_free(target->folder_refused);
+	g_free(target->folder_shared);
 	g_clear_pointer(&target->grab_ticked, g_array_unref);
 	g_strfreev(target->languages);
 	g_clear_pointer(&target->existing, g_ptr_array_unref);

@@ -2283,6 +2283,36 @@ axis_import_series_folder_name(
 	return folder;
 }
 
+const gchar *
+axis_import_folder_name_problem(
+	const gchar  *stored,
+	gchar       **bytes
+){
+	g_autoptr(GString) name = NULL;
+
+	if (bytes != NULL)
+		*bytes = NULL;
+	if (stored == NULL || stored[0] == '\0')
+		return "is empty";
+	/* (decode() refuses a form that would not give these bytes back, and a
+	 * NUL.) */
+	if (!axis_library_name_decode(stored, &name))
+		return "is recorded in a form Axis cannot read back byte for byte";
+	if (axis_library_name_is_invalid(stored))
+		return "is not valid UTF-8";
+	if (memchr(name->str, '\0', name->len) != NULL)
+		return "holds a NUL byte";
+	if (strchr(name->str, '/') != NULL)
+		return "holds a slash";
+	if (name->len > AXIS_LIBRARY_NAME_MAX)
+		return "is longer than a folder's name can be on a disk (" G_STRINGIFY(AXIS_LIBRARY_NAME_MAX) " bytes)";
+	if (strcmp(name->str, ".") == 0 || strcmp(name->str, "..") == 0)
+		return "is not a folder's own name";
+	if (bytes != NULL)
+		*bytes = g_strdup(name->str);
+	return NULL;
+}
+
 /* ── The preview ────────────────────────────────────────────────── */
 
 void

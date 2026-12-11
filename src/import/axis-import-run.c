@@ -215,12 +215,28 @@ typedef struct
 	gchar           *refused_scope;
 	gchar           *refused_who;
 	gchar           *refused_reason;
-	/* A series' own folder on disk, adopted (series-existing-folder): its
-	 * name (bytes) in the run's root, and whether the target's season folders
-	 * are of it; %NULL: the folder Axis names.  @place_note: what was chosen
-	 * and why, one sentence for the import's text (nullable). */
+	/* Where a series' files go (series-existing-folder, choose_place()): the
+	 * series' library folder as its owner gave it (@series_root_id); the
+	 * folder used in the run's root, by its name (bytes; %NULL: the folder
+	 * Axis names), and whether the target's season folders are of it.
+	 * @anchored: earlier runs of the import placed or recorded files, and the
+	 * run keeps their library folder and folder (@anchor_top: its stored
+	 * name), with the season folder each season got then (@season_dirs:
+	 * season (GINT_TO_POINTER(season + 1)) -> stored name).  @elsewhere: the
+	 * folder is the series' own on another disk than its library folder's,
+	 * adopted by the checks, so that a copy there that finds no room goes to
+	 * the folder Axis names instead (@elsewhere_from: its library folder, and
+	 * @elsewhere_shown: its name, for the sentence).  @place_note: what was
+	 * chosen and why, one sentence for the import's text (nullable). */
+	gint64           series_root_id;
 	gchar           *adopted;
 	gboolean         adopted_seasons;
+	gboolean         anchored;
+	gchar           *anchor_top;
+	GHashTable      *season_dirs;
+	gboolean         elsewhere;
+	gchar           *elsewhere_from;
+	gchar           *elsewhere_shown;
 	gchar           *place_note;
 } Run;
 
@@ -307,6 +323,10 @@ run_clear(Run *run)
 	g_free(run->released);
 	g_free(run->release_ref);
 	g_free(run->adopted);
+	g_free(run->anchor_top);
+	g_clear_pointer(&run->season_dirs, g_hash_table_unref);
+	g_free(run->elsewhere_from);
+	g_free(run->elsewhere_shown);
 	g_free(run->place_note);
 	axis_import_settings_clear(&run->settings);
 }
@@ -5214,6 +5234,8 @@ release_torrent(
 	return TRUE;
 }
 
+static gboolean elsewhere_full(Run *run, const gchar *why, gboolean *go, GError **error);
+
 /* Hardlink or copy, and why; %TRUE with *@go %FALSE when it cannot be
  * placed now (blocked or waiting, recorded). */
 static gboolean
@@ -5272,10 +5294,20 @@ choose_mode(
 			g_autofree gchar *needed = axis_size_format(need);
 			g_autofree gchar *has = axis_size_format(available);
 			g_autofree gchar *floor = axis_size_format((guint64)run->settings.free_floor);
-			g_autofree gchar *text = g_strdup_printf("%s has %s free; the copy needs %s, and %s more must stay "
-				"free (\"Free space to keep when copying\", Settings, Imports).", dest != NULL ? dest->name :
-				"The destination", has, needed, floor);
+			g_autofree gchar *text = NULL;
 
+			/* The series' own folder on another disk, which has no room after
+			 * all: the folder Axis names instead (series-existing-folder). */
+			if (run->elsewhere) {
+				g_autofree gchar *why = g_strdup_printf("disk %s, where that folder is, has %s free, and a copy of the "
+					"files there needs %s with %s more kept free (\"Free space to keep when copying\", Settings, "
+					"Imports)", dest != NULL ? dest->name : "its disk", has, needed, floor);
+
+				return elsewhere_full(run, why, go, error);
+			}
+			text = g_strdup_printf("%s has %s free; the copy needs %s, and %s more must stay free (\"Free space to "
+				"keep when copying\", Settings, Imports).", dest != NULL ? dest->name : "The destination", has, needed,
+				floor);
 			return wait_for(run, "no_space", text, 600, FALSE, error);
 		}
 	}
@@ -5690,25 +5722,29 @@ decide_units(
 	return TRUE;
 }
 
-/* The folder of @season in the adopted folder (bytes), or %NULL. */
+/* The folder of @season in the folder used (bytes), or %NULL: the one an
+ * earlier run of the import put that season's files in, else the one the
+ * owner found for it there. */
 static gchar *
 adopted_season(
 	Run  *run,
 	gint  season
 ){
 	const GPtrArray *seasons = run->target->folder_seasons;
+	const gchar *earlier = run->season_dirs != NULL ? g_hash_table_lookup(run->season_dirs,
+		GINT_TO_POINTER(season + 1)) : NULL;
+	gchar *bytes = NULL;
 	guint i;
 
-	for (i = 0; seasons != NULL && i < seasons->len; i++) {
+	if (earlier != NULL && axis_import_folder_name_problem(earlier, &bytes) == NULL)
+		return bytes;
+	for (i = 0; run->adopted_seasons && seasons != NULL && i < seasons->len; i++) {
 		const AxisImportSeasonFolder *folder = g_ptr_array_index(seasons, i);
-		g_autoptr(GString) bytes = NULL;
 
 		if (folder->season != season || folder->stored == NULL)
 			continue;
-		if (!axis_library_name_decode(folder->stored, &bytes) || axis_library_name_is_invalid(folder->stored) ||
-		    memchr(bytes->str, '\0', bytes->len) != NULL || strchr(bytes->str, '/') != NULL)
-			return NULL;
-		return g_strdup(bytes->str);
+		axis_import_folder_name_problem(folder->stored, &bytes);
+		return bytes;
 	}
 	return NULL;
 }
@@ -5761,15 +5797,13 @@ name_unit(
 	 * folder in it that holds the season, if one does; the file keeps the
 	 * name Axis gives it. */
 	if (run->adopted != NULL) {
+		g_autofree gchar *season = adopted_season(run, plan->unit->season);
+
 		g_free(name->folder);
 		name->folder = g_strdup(run->adopted);
-		if (run->adopted_seasons) {
-			g_autofree gchar *season = adopted_season(run, plan->unit->season);
-
-			if (season != NULL) {
-				g_free(name->season_folder);
-				name->season_folder = g_steal_pointer(&season);
-			}
+		if (season != NULL) {
+			g_free(name->season_folder);
+			name->season_folder = g_steal_pointer(&season);
 		}
 	}
 	return TRUE;
@@ -6093,10 +6127,12 @@ finish_units(
 	 * is not Axis's any more. */
 	const gchar *folder = !leaves && !run->not_ours && complete && run->download_id > 0 && run->protocol_known &&
 		(run->protocol == AXIS_DOWNLOAD_USENET || (run->released != NULL && mode_moves(run->mode))) ? "pending" : NULL;
-	/* Where they went and why, when there is something to say
-	 * (series-existing-folder), then what went wrong but did not stop it. */
-	g_autofree gchar *said = g_strdup_printf("%s%s%s", run->place_note != NULL ? run->place_note : "",
-		run->place_note != NULL && run->notes->len > 0 ? " " : "", run->notes->str);
+	/* Where they went and why, when there is something to say and a file went
+	 * there (series-existing-folder), then what went wrong but did not stop
+	 * it. */
+	const gchar *place = done > 0 ? run->place_note : NULL;
+	g_autofree gchar *said = g_strdup_printf("%s%s%s", place != NULL ? place : "", place != NULL && run->notes->len > 0 ?
+		" " : "", run->notes->str);
 	const gchar *params[7];
 	Finish f;
 
@@ -6376,6 +6412,26 @@ run_units(
 	placed = load_placed(run, error);
 	if (placed == NULL)
 		return FALSE;
+	/* The season folders earlier runs of the import used, in the folder they
+	 * used: the rest of each season goes there too (series-existing-folder). */
+	if (run->anchored && run->anchor_top != NULL) {
+		gsize top = strlen(run->anchor_top);
+
+		for (i = 0; i < run->units.plans->len; i++) {
+			const AxisImportPlan *plan = g_ptr_array_index(run->units.plans, i);
+			const Placed *p = placed_by_id(placed, plan->found->row_id);
+			gpointer key = GINT_TO_POINTER(plan->unit->season + 1);
+
+			if (p == NULL || p->dest_dir == NULL || (p->step == NULL && p->library_file_id <= 0) ||
+			    strncmp(p->dest_dir, run->anchor_top, top) != 0 || p->dest_dir[top] != '/' ||
+			    strchr(p->dest_dir + top + 1, '/') != NULL)
+				continue;
+			if (run->season_dirs == NULL)
+				run->season_dirs = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
+			if (!g_hash_table_contains(run->season_dirs, key))
+				g_hash_table_insert(run->season_dirs, key, g_strdup(p->dest_dir + top + 1));
+		}
+	}
 	close(run->root_fd);
 	run->root_fd = axis_volume_guard_open_dir(run->dest, run->root->rel_path, error);
 	if (run->root_fd < 0)
@@ -6558,13 +6614,114 @@ run_units(
 
 /* ── A series' own folder on disk (series-existing-folder) ─────── */
 
+/* How many bytes a copy of the download takes: what its client reported,
+ * else what its videos and subtitles (what the import may take) measure on
+ * its disk now; -1 when neither can be had, with *@why saying why. */
+static gint64
+download_need(
+	Run    *run,
+	gchar **why
+){
+	g_autoptr(AxisVolumeGuard) reader = NULL;
+	g_autoptr(GPtrArray) found = NULL;
+	g_autofree gchar *problem = NULL;
+	gboolean is_file = FALSE;
+	GError *local = NULL;
+	gint64 need = 0;
+	guint i;
+
+	*why = NULL;
+	if (run->download_id > 0) {
+		g_autoptr(AxisDbResult) size = NULL;
+		g_autofree gchar *id = axis_import_int_text(run->download_id);
+		const gchar *params[1];
+		gint64 bytes = 0;
+
+		params[0] = id;
+		if (!axis_db_pool_exec(run->self->pool, "SELECT size_bytes FROM download WHERE id = $1::bigint", 1, params, &size,
+		        &local)) {
+			*why = g_strdup_printf("the download's size could not be read (%s)", local->message);
+			g_error_free(local);
+			return -1;
+		}
+		if (axis_db_result_get_n_rows(size) > 0 && axis_db_result_get_int64(size, 0, 0, &bytes) && bytes > 0)
+			return bytes;
+	}
+	/* Not known: its files, measured. */
+	if (run->source_volume_id <= 0 || run->source_path == NULL) {
+		*why = g_strdup("the download's size is not known, and Axis does not know where its files are");
+		return -1;
+	}
+	reader = axis_volume_guard_acquire(run->self->storage, run->source_volume_id, AXIS_VOLUME_INTENT_READ, &local);
+	if (reader == NULL || !axis_import_walk(reader, run->source_path, &found, &is_file, &problem, &local)) {
+		*why = g_strdup_printf("the download's size is not known, and its files cannot be measured now (%s)",
+			local != NULL ? local->message : "no reason given");
+		g_clear_error(&local);
+		return -1;
+	}
+	if (problem != NULL) {
+		*why = g_strdup_printf("the download's size is not known, and its files cannot be measured now (%s)", problem);
+		return -1;
+	}
+	for (i = 0; i < found->len; i++) {
+		const AxisImportFound *f = g_ptr_array_index(found, i);
+
+		if (f->type == AXIS_IMPORT_FOUND_FILE && (f->kind == AXIS_IMPORT_FILE_VIDEO ||
+		    f->kind == AXIS_IMPORT_FILE_SUBTITLE))
+			need += (gint64)MIN(f->size, (guint64)G_MAXINT64 / 2);
+	}
+	return need;
+}
+
+/* Why the folder @bytes (@shown) directly in the library folder @root
+ * cannot take files now, or %NULL: it is there, a folder and not a symbolic
+ * link, as the library index says.  %NULL too when the disk cannot be read
+ * now (the run's own guards say so then). */
+static gchar *
+folder_refusal(
+	Run                *run,
+	const AxisRootInfo *root,
+	const gchar        *bytes,
+	const gchar        *shown
+){
+	g_autoptr(AxisVolumeGuard) reader = axis_volume_guard_acquire(run->self->storage, root->volume_id,
+		AXIS_VOLUME_INTENT_READ, NULL);
+	struct stat st;
+	GError *local = NULL;
+	gchar *why = NULL;
+	gint dir;
+
+	if (reader == NULL)
+		return NULL;
+	dir = axis_volume_guard_open_dir(reader, root->rel_path, &local);
+	if (dir < 0) {
+		why = g_strdup_printf("%s cannot be opened now (%s)", root->name, local->message);
+		g_error_free(local);
+		return why;
+	}
+	if (fstatat(dir, bytes, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+		gint err = errno;
+
+		why = err == ENOENT ? g_strdup_printf("the folder %s, where its other episode files were found, is not on the "
+			"disk any more (the next scan of %s marks those files missing), and Axis does not make it again", shown,
+			root->name) : g_strdup_printf("the folder %s cannot be looked at now (%s)", shown, g_strerror(err));
+	} else if (S_ISLNK(st.st_mode)) {
+		why = g_strdup_printf("the folder %s is a symbolic link now, and Axis does not place files through one", shown);
+	} else if (!S_ISDIR(st.st_mode)) {
+		why = g_strdup_printf("%s, where its other episode files were found, is not a folder now", shown);
+	}
+	close(dir);
+	return why;
+}
+
 /* Why the series' folder, in the library folder @root (another than the
  * series' own, @series_root), is not used now; %NULL when it can be: Axis
  * knows the library folder and it is one for TV, the import would not copy
  * a file there that it renames or hardlinks into the series' library folder,
  * the download is not inside it, its disk can be written now (a write guard,
  * taken and given back: the run takes its own), and a copy there has room
- * for the download and the free-space floor. */
+ * for the download and the free-space floor (the download's size as its
+ * client reported it, else its files measured; neither: not used). */
 static gchar *
 elsewhere_refusal(
 	Run                *run,
@@ -6605,33 +6762,25 @@ elsewhere_refusal(
 		g_error_free(local);
 		return why;
 	}
-	/* A copy there (the download on another disk): room for the download as
-	 * its client reported it, and the floor. */
+	/* A copy there (the download on another disk): room for it, and the
+	 * floor. */
 	if (run->source_volume_id != root->volume_id) {
+		g_autofree gchar *unknown = NULL;
 		struct statvfs vfs;
-		guint64 need = 0;
+		gint64 need = download_need(run, &unknown);
 
-		if (run->download_id > 0) {
-			g_autoptr(AxisDbResult) size = NULL;
-			g_autofree gchar *id = axis_import_int_text(run->download_id);
-			const gchar *params[1];
-			gint64 bytes = 0;
-
-			params[0] = id;
-			if (axis_db_pool_exec(run->self->pool, "SELECT size_bytes FROM download WHERE id = $1::bigint", 1, params,
-			        &size, NULL) && axis_db_result_get_n_rows(size) > 0 && axis_db_result_get_int64(size, 0, 0, &bytes) &&
-			    bytes > 0)
-				need = (guint64)bytes;
-		}
-		if (fstatvfs(axis_volume_guard_get_fd(guard), &vfs) != 0) {
+		if (need < 0) {
+			why = g_strdup_printf("%s, so Axis cannot tell that disk %s, where that folder is, has room for a copy",
+				unknown, name);
+		} else if (fstatvfs(axis_volume_guard_get_fd(guard), &vfs) != 0) {
 			why = g_strdup_printf("the free space on disk %s, where that folder is, cannot be read (%s)", name,
 				g_strerror(errno));
 		} else {
 			guint64 available = (guint64)vfs.f_bavail * (guint64)vfs.f_frsize;
 
-			if (available < need + (guint64)run->settings.free_floor) {
+			if (available < (guint64)need + (guint64)run->settings.free_floor) {
 				g_autofree gchar *has = axis_size_format(available);
-				g_autofree gchar *needed = axis_size_format(need);
+				g_autofree gchar *needed = axis_size_format((guint64)need);
 				g_autofree gchar *floor = axis_size_format((guint64)run->settings.free_floor);
 
 				why = g_strdup_printf("disk %s, where that folder is, has %s free, and a copy of the download there "
@@ -6644,37 +6793,149 @@ elsewhere_refusal(
 	return why;
 }
 
+/* After the choice: the download is not inside the library folder used, and
+ * the import records that library folder while nothing of it is placed (one
+ * that placed files keeps the library folder they are in).  %TRUE with *@go
+ * %FALSE when blocked (recorded). */
+static gboolean
+root_settled(
+	Run       *run,
+	gboolean  *go,
+	GError   **error
+){
+	*go = FALSE;
+	if (run->source_volume_id == run->root->volume_id && !youtube_staging(run) &&
+	    (axis_storage_path_contains(run->root->rel_path, run->source_path) ||
+	     axis_storage_path_contains(run->source_path, run->root->rel_path)))
+		return block_one(run, "inside_root", FALSE, "The download is inside the title's library root (or holds it): "
+			"Axis does not import a folder of the library into itself.", error);
+	if (!run->anchored) {
+		g_autofree gchar *id = axis_import_int_text(run->import_id);
+		g_autofree gchar *root = axis_import_int_text(run->root->id);
+		const gchar *params[2];
+
+		params[0] = id;
+		params[1] = root;
+		if (!axis_db_pool_exec(run->self->pool, "UPDATE import SET root_id = $2::bigint WHERE id = $1::bigint", 2, params,
+		        NULL, error))
+			return FALSE;
+	}
+	*go = TRUE;
+	return TRUE;
+}
+
+/* The series' own folder on another disk, adopted by the checks, has no
+ * room for the copy after all (@why): nothing of the import is there, so its
+ * files go to the folder Axis names, in the series' library folder, as when
+ * the checks refuse that disk; the run takes that library folder's guards
+ * and chooses how to place the files again.  %TRUE with *@go %FALSE when it
+ * cannot go on now (recorded). */
+static gboolean
+elsewhere_full(
+	Run       *run,
+	const gchar *why,
+	gboolean  *go,
+	GError   **error
+){
+	g_autoptr(AxisRootInfo) series_root = NULL;
+	g_autofree gchar *own = axis_import_series_folder_name(run->target, run->settings.layout);
+	gboolean begun = FALSE;
+	GError *local = NULL;
+
+	*go = FALSE;
+	run->elsewhere = FALSE;
+	if (!has_begun(run, &begun, error))
+		return FALSE;
+	/* (Something of it is there after all: it waits there, as any import
+	 * does.) */
+	if (begun || !axis_storage_get_root(run->self->storage, run->series_root_id, &series_root, NULL)) {
+		g_autofree gchar *text = g_strdup_printf("The series' folder %s in %s is where this import's files go, and %s.",
+			run->elsewhere_shown, run->elsewhere_from, why);
+
+		return wait_for(run, "no_space", text, 600, FALSE, error);
+	}
+	g_free(run->place_note);
+	run->place_note = g_strdup_printf("Imported into Axis's own folder for the series, %s, in %s, not into the series' "
+		"folder %s in %s: %s.", own != NULL ? own : "the folder Axis names for it", series_root->name,
+		run->elsewhere_shown, run->elsewhere_from, why);
+	/* The series' library folder from here on, with its own guards. */
+	if (run->root_fd >= 0) {
+		close(run->root_fd);
+		run->root_fd = -1;
+	}
+	if (run->source != NULL && run->source != run->dest)
+		axis_volume_guard_release(run->source);
+	axis_volume_guard_release(run->dest);
+	run->source = NULL;
+	run->dest = NULL;
+	axis_root_info_free(run->root);
+	run->root = g_steal_pointer(&series_root);
+	run->target->root_id = run->root->id;
+	g_clear_pointer(&run->adopted, g_free);
+	run->adopted_seasons = FALSE;
+	if (!root_settled(run, go, error))
+		return FALSE;
+	if (!*go)
+		return TRUE;
+	if (!take_guards(run, go, error))
+		return FALSE;
+	if (!*go)
+		return TRUE;
+	*go = FALSE;
+	run->root_fd = axis_volume_guard_open_dir(run->dest, run->root->rel_path, &local);
+	if (run->root_fd < 0) {
+		g_autofree gchar *text = g_strdup_printf("The title's root cannot be opened: %s", local->message);
+
+		g_error_free(local);
+		return block_one(run, "no_root", FALSE, text, error);
+	}
+	return choose_mode(run, go, error);
+}
+
 /*
- * Where a series' episodes go (series-existing-folder): the series' own
- * folder on disk that the owner found (AxisImportTarget.folder), in its
- * library folder, instead of the folder Axis names, when the checks allow
- * it; else the folder Axis names, in the series' library folder, as before.
- * Decided before the run opens its library folder, so that every guard of
- * the run (the write guard, read-only storage and disks, the room for a
- * copy, a hard link or a copy) is of the library folder chosen.  A file an
- * earlier run of the import placed and did not record yet keeps the run in
- * the library folder and the folder it was placed in.  Run.place_note: the
- * sentence that says what was chosen and why, when there is one to say.
+ * Where a series' episodes go (series-existing-folder), chosen once the run
+ * holds the series (set_owner(): no other import of it runs), before the
+ * run opens its library folder, so that every guard of the run (the write
+ * guard, read-only storage and disks, the room for a copy, a hard link or a
+ * copy) is of the library folder chosen:
+ *
+ * - an import that earlier runs placed or recorded files of keeps their
+ *   library folder (import.root_id: recorded before its first file is
+ *   placed, and never changed while one is) and their folder, whatever the
+ *   files of the series say now, with the season folder each season got
+ *   then; a library folder that cannot be written now makes the import wait
+ *   for it (the run's guards), never place elsewhere;
+ * - else the series' own folder on disk that the owner found
+ *   (AxisImportTarget.folder), in its library folder, instead of the folder
+ *   Axis names, when the checks allow it; else the folder Axis names, in the
+ *   series' library folder, as before.
+ *
+ * Run.place_note: the sentence that says what was chosen and why, when
+ * there is one to say.  %TRUE with *@go %FALSE when the import cannot go on
+ * (recorded).
  */
 static gboolean
-adopt_folder(
-	Run     *run,
-	GError **error
+choose_place(
+	Run       *run,
+	gboolean  *go,
+	GError   **error
 ){
 	AxisImportTarget *t = run->target;
 	g_autoptr(AxisRootInfo) series_root = NULL;
 	g_autoptr(AxisRootInfo) root = NULL;
-	g_autoptr(GString) bytes = NULL;
-	g_autoptr(AxisDbResult) flight = NULL;
+	g_autoptr(AxisDbResult) anchor = NULL;
 	g_autofree gchar *own = NULL;
 	g_autofree gchar *shown = NULL;
+	g_autofree gchar *bytes = NULL;
 	g_autofree gchar *id = axis_import_int_text(run->import_id);
 	const gchar *own_shown;
+	const gchar *problem;
 	const gchar *params[1];
-	gint64 flight_root = 0;
-	const gchar *flight_folder = NULL;
-	gboolean sticky = FALSE;
+	AxisDbConn *conn;
+	gboolean axis_form;
+	gboolean ok;
 
+	*go = TRUE;
 	if (run->owner->info->match == NULL || run->owner->info->own_folder == NULL)
 		return TRUE;
 	/* No library folder of its own: the import is blocked for it, as before. */
@@ -6682,49 +6943,90 @@ adopt_folder(
 		return TRUE;
 	own = axis_import_series_folder_name(t, run->settings.layout);
 	own_shown = own != NULL ? own : "the folder Axis names for it";
-	/* A file of the import placed by an earlier run and not recorded yet:
-	 * where that run placed it. */
+	/* What earlier runs of the import placed or recorded: the folder of the
+	 * first file not recorded yet, else of the first recorded. */
 	params[0] = id;
-	if (!axis_db_pool_exec(run->self->pool, "SELECT i.root_id, (SELECT split_part(f.dest_dir, '/', 1) FROM import_file f"
-	        " WHERE f.import_id = i.id AND f.step IS NOT NULL AND f.library_file_id IS NULL AND f.dest_dir IS NOT NULL"
-	        " ORDER BY f.id LIMIT 1) FROM import i WHERE i.id = $1::bigint", 1, params, &flight, error))
+	if (!axis_db_pool_exec(run->self->pool, "SELECT i.root_id, a.top FROM import i LEFT JOIN LATERAL"
+	        " (SELECT split_part(f.dest_dir, '/', 1) AS top FROM import_file f WHERE f.import_id = i.id"
+	        "  AND f.dest_dir IS NOT NULL AND (f.step IS NOT NULL OR f.library_file_id IS NOT NULL)"
+	        "  ORDER BY f.library_file_id IS NULL DESC, f.id LIMIT 1) a ON true WHERE i.id = $1::bigint", 1, params,
+	        &anchor, error))
 		return FALSE;
-	if (axis_db_result_get_n_rows(flight) > 0 && !axis_db_result_is_null(flight, 0, 1)) {
-		axis_db_result_get_int64(flight, 0, 0, &flight_root);
-		flight_folder = axis_db_result_get_text(flight, 0, 1);
-	}
-	/* In flight in the very folder chosen now: there, whatever its disk says
-	 * now (the run's guards wait for it as for any library folder). */
-	if (flight_folder != NULL && t->folder != NULL && flight_root == t->folder_root_id &&
-	    strcmp(flight_folder, t->folder) == 0)
-		sticky = TRUE;
-	else if (flight_folder != NULL && flight_folder[0] != '\0' &&
-	    (flight_root == t->root_id || (t->folder != NULL && flight_root == t->folder_root_id))) {
-		g_autoptr(GString) placed = NULL;
-		g_autofree gchar *placed_shown = axis_library_name_display(flight_folder);
+	if (axis_db_result_get_n_rows(anchor) > 0 && !axis_db_result_is_null(anchor, 0, 1)) {
+		const gchar *top = axis_db_result_get_text(anchor, 0, 1);
 		g_autoptr(AxisRootInfo) placed_root = NULL;
+		g_autofree gchar *in = NULL;
+		gint64 placed_id = 0;
 
-		if (!axis_storage_get_root(run->self->storage, flight_root, &placed_root, NULL))
-			return TRUE;
-		if (!axis_library_name_decode(flight_folder, &placed) || axis_library_name_is_invalid(flight_folder) ||
-		    memchr(placed->str, '\0', placed->len) != NULL)
-			return TRUE;
-		t->root_id = flight_root;
-		if (own != NULL && strcmp(own, placed->str) == 0) {
-			if (t->folder != NULL)
+		run->anchored = TRUE;
+		run->anchor_top = g_strdup(top);
+		if (!axis_db_result_get_int64(anchor, 0, 0, &placed_id) ||
+		    !axis_storage_get_root(run->self->storage, placed_id, &placed_root, NULL)) {
+			*go = FALSE;
+			return block_one(run, "no_root", FALSE, "An earlier run of this import placed files in a library folder that "
+				"Axis does not know any more, and the rest of its files go to the same place, never elsewhere: add that "
+				"library folder again, or dismiss the import.", error);
+		}
+		problem = axis_import_folder_name_problem(top, &bytes);
+		if (problem != NULL) {
+			g_autofree gchar *exact = axis_library_name_exact(top);
+			g_autofree gchar *text = g_strdup_printf("An earlier run of this import placed files in the folder %s in %s, "
+				"and its recorded name %s, so the rest of its files cannot go there: dismiss the import.", exact,
+				placed_root->name, problem);
+
+			*go = FALSE;
+			return block_one(run, "bad_name", FALSE, text, error);
+		}
+		/* That folder's season folders, and the counts, from the owner. */
+		t->folder_root_id = placed_id;
+		t->folder = g_strdup(top);
+		conn = axis_db_pool_acquire(run->self->pool, error);
+		if (conn == NULL)
+			return FALSE;
+		ok = run->owner->info->own_folder(run->owner->data, conn, t, error);
+		axis_db_pool_release(run->self->pool, conn);
+		if (!ok)
+			return FALSE;
+		t->root_id = placed_id;
+		run->adopted = g_steal_pointer(&bytes);
+		run->adopted_seasons = TRUE;
+		/* The folder Axis names, in the series' library folder: said only
+		 * when the series has files elsewhere. */
+		if (placed_id == series_root->id && own != NULL && strcmp(own, run->adopted) == 0) {
+			if (t->folder_others > 0)
 				run->place_note = g_strdup_printf("Imported into Axis's own folder for the series, %s, in %s, where an "
-					"earlier run of this import began placing its files.", own_shown, placed_root->name);
+					"earlier run of this import began placing its files.", own_shown, series_root->name);
 			return TRUE;
 		}
-		/* (Its season folders as Axis names them: a file placed already
-		 * keeps the folder recorded for it.) */
-		run->adopted = g_strdup(placed->str);
-		run->place_note = g_strdup_printf("Imported into the folder %s, in %s, where an earlier run of this import "
-			"began placing its files.", placed_shown, placed_root->name);
+		shown = axis_library_name_display(top);
+		in = placed_id != series_root->id ? g_strdup_printf(" in %s (not in %s, the series' library folder)",
+			placed_root->name, series_root->name) : g_strdup("");
+		run->place_note = g_strdup_printf("Imported into the series' folder %s%s, where an earlier run of this import "
+			"began placing its files.", shown, in);
 		return TRUE;
 	}
+
+	/* Nothing placed yet: the series' own folder, as its files say now. */
+	conn = axis_db_pool_acquire(run->self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = run->owner->info->own_folder(run->owner->data, conn, t, error);
+	axis_db_pool_release(run->self->pool, conn);
+	if (!ok)
+		return FALSE;
 	if (t->folder == NULL) {
-		if (t->folder_refused != NULL)
+		g_autofree gchar *shared = NULL;
+
+		if (t->folder_refused == NULL)
+			return TRUE;
+		/* The folder Axis names is the one shared with another title: the
+		 * files go there, as before, and the import says what is true. */
+		if (t->folder_shared != NULL && t->folder_shared_root_id == series_root->id && own != NULL &&
+		    axis_import_folder_name_problem(t->folder_shared, &shared) == NULL && strcmp(shared, own) == 0)
+			run->place_note = g_strdup_printf("Imported into Axis's own folder for the series, %s, where its other "
+				"episode files are; that folder also holds files of another title, which may be linked to the wrong "
+				"title: look at them.", own_shown);
+		else
 			run->place_note = g_strdup_printf("Imported into Axis's own folder for the series, %s: %s.", own_shown,
 				t->folder_refused);
 		return TRUE;
@@ -6732,21 +7034,24 @@ adopt_folder(
 	shown = axis_library_name_display(t->folder);
 	/* (The owner reads the name as recorded; read again here, byte for
 	 * byte.) */
-	if (!axis_library_name_decode(t->folder, &bytes) || axis_library_name_is_invalid(t->folder) ||
-	    memchr(bytes->str, '\0', bytes->len) != NULL || strchr(bytes->str, '/') != NULL) {
+	problem = axis_import_folder_name_problem(t->folder, &bytes);
+	if (problem != NULL) {
 		g_autofree gchar *exact = axis_library_name_exact(t->folder);
 
 		run->place_note = g_strdup_printf("Imported into Axis's own folder for the series, %s: the name of the folder its "
-			"other episode files are in, %s, is not valid UTF-8, and Axis uses a folder's name only when it can write it "
-			"exactly.", own_shown, exact);
+			"other episode files are in, %s, %s, and Axis uses a folder's name only when it can write it exactly.",
+			own_shown, exact, problem);
 		return TRUE;
 	}
-	if (t->folder_root_id != t->root_id) {
+	axis_form = t->folder_root_id == series_root->id && own != NULL && strcmp(own, bytes) == 0;
+	if (t->folder_root_id != series_root->id) {
 		g_autofree gchar *why = NULL;
 
 		if (!axis_storage_get_root(run->self->storage, t->folder_root_id, &root, NULL))
 			g_clear_pointer(&root, axis_root_info_free);
-		why = sticky && root != NULL ? NULL : elsewhere_refusal(run, series_root, root);
+		why = elsewhere_refusal(run, series_root, root);
+		if (why == NULL)
+			why = folder_refusal(run, root, bytes, shown);
 		if (why != NULL) {
 			run->place_note = g_strdup_printf("Imported into Axis's own folder for the series, %s, in %s, not into the "
 				"series' folder %s in %s: %s.", own_shown, series_root->name, shown, root != NULL ? root->name :
@@ -6754,18 +7059,33 @@ adopt_folder(
 			return TRUE;
 		}
 		t->root_id = t->folder_root_id;
+		if (root->volume_id != series_root->volume_id) {
+			run->elsewhere = TRUE;
+			run->elsewhere_from = g_strdup(root->name);
+			run->elsewhere_shown = g_strdup(shown);
+		}
+	} else if (!axis_form) {
+		g_autofree gchar *why = folder_refusal(run, series_root, bytes, shown);
+
+		if (why != NULL) {
+			run->place_note = g_strdup_printf("Imported into Axis's own folder for the series, %s: %s.", own_shown, why);
+			return TRUE;
+		}
 	}
-	run->adopted = g_strdup(bytes->str);
+	run->adopted = g_steal_pointer(&bytes);
 	run->adopted_seasons = TRUE;
 	/* The folder Axis names, in the series' library folder: as before, said
 	 * by nothing. */
-	if (root == NULL && own != NULL && strcmp(own, bytes->str) == 0)
+	if (axis_form)
 		return TRUE;
 	{
 		g_autofree gchar *in = root != NULL ? g_strdup_printf(" in %s (not in %s, the series' library folder)",
 			root->name, series_root->name) : g_strdup("");
 
-		if (t->folder_others == 0)
+		if (t->folder_capped)
+			run->place_note = g_strdup_printf("Imported into the series' own folder %s%s, which holds at least %u of its "
+				"more than %u episode files on disk.", shown, in, t->folder_files, t->folder_files + t->folder_others);
+		else if (t->folder_others == 0)
 			run->place_note = g_strdup_printf("Imported into the series' own folder %s%s, where its other episodes are.",
 				shown, in);
 		else
@@ -6790,8 +7110,10 @@ set_owner(
 	g_autofree gchar *grab = run->target->grab_id > 0 ? axis_import_int_text(run->target->grab_id) : NULL;
 	g_autofree gchar *title = run->target->title_id > 0 ? axis_import_int_text(run->target->title_id) : NULL;
 	g_autofree gchar *label = axis_import_text_cut(run->target->label != NULL ? run->target->label : "Untitled", 600);
+	/* (A series' import records its library folder once it has chosen it,
+	 * and keeps it while it has files placed: choose_place().) */
 	g_autofree gchar *root = run->target->root_id > 0 ? axis_import_int_text(run->target->root_id) : NULL;
-	const gchar *params[6];
+	const gchar *params[7];
 
 	*go = FALSE;
 	params[0] = id;
@@ -6815,6 +7137,7 @@ set_owner(
 	params[3] = title;
 	params[4] = label;
 	params[5] = root;
+	params[6] = run->owner->info->match != NULL ? "true" : "false";
 	{
 		g_autoptr(AxisDbResult) updated = NULL;
 		GError *local = NULL;
@@ -6823,8 +7146,9 @@ set_owner(
 		 * have ended it meanwhile (its files gone). */
 		if (!axis_db_pool_exec(run->self->pool, "UPDATE import SET owner_id = $2::bigint,"
 		        " grab_id = coalesce($3::bigint, grab_id), title_id = coalesce($4::bigint, title_id), title_label = $5,"
-		        " root_id = $6::bigint, state = 'running', updated_at = now() WHERE id = $1::bigint"
-		        " AND state IN ('waiting', 'running') RETURNING id", 6, params, &updated, &local)) {
+		        " root_id = CASE WHEN $7::boolean THEN root_id ELSE $6::bigint END,"
+		        " state = 'running', updated_at = now() WHERE id = $1::bigint"
+		        " AND state IN ('waiting', 'running') RETURNING id", 7, params, &updated, &local)) {
 			/* File by file: another run began placing between the look and
 			 * this (a film's run fails here as it always has). */
 			if (run->owner->info->match != NULL && g_error_matches(local, AXIS_DB_ERROR,
@@ -7164,9 +7488,6 @@ axis_import_run(
 			goto out;
 		ok = run.owner->info->resolve(run.owner->data, conn, run.download_id, run.owner_id, &run.target, &problem,
 			error);
-		/* A series' own folder on disk (series-existing-folder). */
-		if (ok && run.target != NULL && run.owner->info->match != NULL && run.owner->info->own_folder != NULL)
-			ok = run.owner->info->own_folder(run.owner->data, conn, run.target, error);
 		axis_db_pool_release(self->pool, conn);
 		if (!ok)
 			goto out;
@@ -7192,10 +7513,9 @@ axis_import_run(
 			"writes nothing to any disk while it is. Turn it off to let imports into the library.", 60, FALSE, error);
 		goto out;
 	}
-	/* Where a series' episodes go: its own folder on disk, or the folder Axis
-	 * names (series-existing-folder); the library folder from here on. */
-	if (!adopt_folder(&run, error))
-		goto out;
+	/* (The series' library folder; where its episodes go is chosen once the
+	 * run holds the series: choose_place().) */
+	run.series_root_id = run.target->root_id;
 	if (run.target->root_id <= 0 || !axis_storage_get_root(self->storage, run.target->root_id, &run.root, NULL)) {
 		ok = block_one(&run, "no_root", FALSE, "The title has no destination root: choose one on its page.", error);
 		goto out;
@@ -7238,6 +7558,31 @@ axis_import_run(
 	if (!go) {
 		ok = TRUE;
 		goto out;
+	}
+	/* (The run holds the title from here on.) */
+	if (!step(&run, "running", 0, error))
+		goto out;
+	/* Where a series' episodes go: the folder its import placed files in
+	 * already, its own folder on disk, or the folder Axis names
+	 * (series-existing-folder), chosen now that no other import of the series
+	 * runs; that library folder from here on. */
+	if (run.owner->info->match != NULL) {
+		if (!choose_place(&run, &go, error))
+			goto out;
+		if (go && run.target->root_id != run.root->id) {
+			g_clear_pointer(&run.root, axis_root_info_free);
+			if (!axis_storage_get_root(self->storage, run.target->root_id, &run.root, NULL)) {
+				ok = block_one(&run, "no_root", FALSE, "The title has no destination root: choose one on its page.",
+					error);
+				goto out;
+			}
+		}
+		if (go && !root_settled(&run, &go, error))
+			goto out;
+		if (!go) {
+			ok = TRUE;
+			goto out;
+		}
 	}
 	if (!take_guards(&run, &go, error))
 		goto out;
