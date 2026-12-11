@@ -5450,7 +5450,11 @@ test_file_delete_no_retention(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Delete Reed (1990) {tmdb-6007} [WEB-DL 1080p].mkv for good");
 	assert_contains(reply.body, "Delete for good");
 	assert_contains(reply.body, "It cannot be brought back");
-	form = g_strdup_printf("confirm=yes&digest=%s", digest_of(reply.body));
+	{
+		g_autofree gchar *digest = digest_of(reply.body);
+
+		form = g_strdup_printf("confirm=yes&digest=%s", digest);
+	}
 	axis_test_reply_clear(&reply);
 	reply = post_as(fx, fx->admin, review, review, form);
 	if (reply.status != 200)
