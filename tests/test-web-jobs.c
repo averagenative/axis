@@ -542,11 +542,12 @@ test_dismiss_leaves_list(
 		{ "http://axis.test/elsewhere?state=failed", FALSE },
 		{ "not an address", FALSE },
 	};
-	g_autofree gchar *token = csrf_for(fx, fx->admin);
+	g_autofree gchar *token = NULL;
 	guint i;
 
 	(void)data;
 	SKIP_WITHOUT_DB(fx);
+	token = csrf_for(fx, fx->admin);
 	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
 		g_autofree gchar *dismiss = NULL;
 		g_autofree gchar *target = NULL;
