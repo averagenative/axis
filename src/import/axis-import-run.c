@@ -6614,13 +6614,24 @@ run_units(
 
 /* ── A series' own folder on disk (series-existing-folder) ─────── */
 
+/* Which files of an import are "placed or recorded": a row (alias f) with a
+ * folder of its own and either a step of its placing or a library file
+ * recorded.  The one definition of choose_place()'s look at earlier runs, of
+ * root_settled() and of set_owner(): the import's library folder is never
+ * changed while a row like that exists. */
+#define PLACED_ROW "f.dest_dir IS NOT NULL AND (f.step IS NOT NULL OR f.library_file_id IS NOT NULL)"
+#define NO_PLACED_ROW "NOT EXISTS (SELECT 1 FROM import_file f WHERE f.import_id = $1::bigint AND " PLACED_ROW ")"
+
 /* How many bytes a copy of the download takes: what its client reported,
  * else what its videos and subtitles (what the import may take) measure on
- * its disk now; -1 when neither can be had, with *@why saying why. */
+ * its disk now; -1 when neither can be had, with *@why saying why, or with
+ * *@error set when the database could not be asked (the run fails and is
+ * retried: the choice is not made on a guess). */
 static gint64
 download_need(
-	Run    *run,
-	gchar **why
+	Run     *run,
+	gchar  **why,
+	GError **error
 ){
 	g_autoptr(AxisVolumeGuard) reader = NULL;
 	g_autoptr(GPtrArray) found = NULL;
@@ -6638,12 +6649,11 @@ download_need(
 		gint64 bytes = 0;
 
 		params[0] = id;
-		if (!axis_db_pool_exec(run->self->pool, "SELECT size_bytes FROM download WHERE id = $1::bigint", 1, params, &size,
-		        &local)) {
-			*why = g_strdup_printf("the download's size could not be read (%s)", local->message);
-			g_error_free(local);
+		if (!step(run, "download_size", 0, error))
 			return -1;
-		}
+		if (!axis_db_pool_exec(run->self->pool, "SELECT size_bytes FROM download WHERE id = $1::bigint", 1, params, &size,
+		        error))
+			return -1;
 		if (axis_db_result_get_n_rows(size) > 0 && axis_db_result_get_int64(size, 0, 0, &bytes) && bytes > 0)
 			return bytes;
 	}
@@ -6721,12 +6731,14 @@ folder_refusal(
  * the download is not inside it, its disk can be written now (a write guard,
  * taken and given back: the run takes its own), and a copy there has room
  * for the download and the free-space floor (the download's size as its
- * client reported it, else its files measured; neither: not used). */
+ * client reported it, else its files measured; neither: not used).  %NULL
+ * with *@error set when the database could not be asked. */
 static gchar *
 elsewhere_refusal(
 	Run                *run,
 	const AxisRootInfo *series_root,
-	const AxisRootInfo *root
+	const AxisRootInfo *root,
+	GError            **error
 ){
 	g_autoptr(AxisVolumeInfo) volume = NULL;
 	g_autoptr(AxisVolumeInfo) series_volume = NULL;
@@ -6767,8 +6779,13 @@ elsewhere_refusal(
 	if (run->source_volume_id != root->volume_id) {
 		g_autofree gchar *unknown = NULL;
 		struct statvfs vfs;
-		gint64 need = download_need(run, &unknown);
+		gint64 need = download_need(run, &unknown, error);
 
+		if (need < 0 && unknown == NULL) {
+			/* The database could not be asked: no choice yet. */
+			axis_volume_guard_release(guard);
+			return NULL;
+		}
 		if (need < 0) {
 			why = g_strdup_printf("%s, so Axis cannot tell that disk %s, where that folder is, has room for a copy",
 				unknown, name);
@@ -6814,10 +6831,12 @@ root_settled(
 		g_autofree gchar *root = axis_import_int_text(run->root->id);
 		const gchar *params[2];
 
+		/* (Whatever choose_place() found: never while a row of the import has
+		 * something on disk or recorded.) */
 		params[0] = id;
 		params[1] = root;
-		if (!axis_db_pool_exec(run->self->pool, "UPDATE import SET root_id = $2::bigint WHERE id = $1::bigint", 2, params,
-		        NULL, error))
+		if (!axis_db_pool_exec(run->self->pool, "UPDATE import SET root_id = $2::bigint WHERE id = $1::bigint AND "
+		        NO_PLACED_ROW, 2, params, NULL, error))
 			return FALSE;
 	}
 	*go = TRUE;
@@ -6932,40 +6951,67 @@ choose_place(
 	const gchar *problem;
 	const gchar *params[1];
 	AxisDbConn *conn;
+	GError *local = NULL;
 	gboolean axis_form;
 	gboolean ok;
 
 	*go = TRUE;
 	if (run->owner->info->match == NULL || run->owner->info->own_folder == NULL)
 		return TRUE;
-	/* No library folder of its own: the import is blocked for it, as before. */
-	if (t->root_id <= 0 || !axis_storage_get_root(run->self->storage, t->root_id, &series_root, NULL))
-		return TRUE;
-	own = axis_import_series_folder_name(t, run->settings.layout);
-	own_shown = own != NULL ? own : "the folder Axis names for it";
-	/* What earlier runs of the import placed or recorded: the folder of the
-	 * first file not recorded yet, else of the first recorded. */
+	/* What earlier runs of the import placed or recorded, before anything
+	 * else is asked, so that an import with files placed is always anchored:
+	 * the folder of the first file not recorded yet, else of the first
+	 * recorded. */
 	params[0] = id;
 	if (!axis_db_pool_exec(run->self->pool, "SELECT i.root_id, a.top FROM import i LEFT JOIN LATERAL"
 	        " (SELECT split_part(f.dest_dir, '/', 1) AS top FROM import_file f WHERE f.import_id = i.id"
-	        "  AND f.dest_dir IS NOT NULL AND (f.step IS NOT NULL OR f.library_file_id IS NOT NULL)"
+	        "  AND " PLACED_ROW
 	        "  ORDER BY f.library_file_id IS NULL DESC, f.id LIMIT 1) a ON true WHERE i.id = $1::bigint", 1, params,
 	        &anchor, error))
 		return FALSE;
+	if (axis_db_result_get_n_rows(anchor) > 0 && !axis_db_result_is_null(anchor, 0, 1)) {
+		run->anchored = TRUE;
+		run->anchor_top = g_strdup(axis_db_result_get_text(anchor, 0, 1));
+	}
+	/* The series' library folder.  The title has none, or it is gone: the run
+	 * carries on without choosing, and the title's own checks block it, as
+	 * before.  A lookup that fails otherwise fails the run, to be retried. */
+	if (!step(run, "root_lookup", 0, error))
+		return FALSE;
+	if (t->root_id <= 0)
+		return TRUE;
+	if (!axis_storage_get_root(run->self->storage, t->root_id, &series_root, &local)) {
+		if (g_error_matches(local, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_FOUND)) {
+			g_error_free(local);
+			return TRUE;
+		}
+		g_propagate_error(error, local);
+		return FALSE;
+	}
+	own = axis_import_series_folder_name(t, run->settings.layout);
+	own_shown = own != NULL ? own : "the folder Axis names for it";
 	if (axis_db_result_get_n_rows(anchor) > 0 && !axis_db_result_is_null(anchor, 0, 1)) {
 		const gchar *top = axis_db_result_get_text(anchor, 0, 1);
 		g_autoptr(AxisRootInfo) placed_root = NULL;
 		g_autofree gchar *in = NULL;
 		gint64 placed_id = 0;
 
-		run->anchored = TRUE;
-		run->anchor_top = g_strdup(top);
 		if (!axis_db_result_get_int64(anchor, 0, 0, &placed_id) ||
-		    !axis_storage_get_root(run->self->storage, placed_id, &placed_root, NULL)) {
+		    !axis_storage_get_root(run->self->storage, placed_id, &placed_root, &local)) {
+			g_autofree gchar *exact = axis_library_name_exact(top);
+			g_autofree gchar *text = NULL;
+
+			if (local != NULL && !g_error_matches(local, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_FOUND)) {
+				g_propagate_error(error, local);
+				return FALSE;
+			}
+			g_clear_error(&local);
+			text = g_strdup_printf("The library folder that an earlier run of this import placed files in is no longer "
+				"one of Axis's, so Axis cannot finish this import. The files that run placed are still on the disk, in "
+				"the folder %s inside that library folder: dismiss the import, then import what is left by hand or "
+				"search again.", exact);
 			*go = FALSE;
-			return block_one(run, "no_root", FALSE, "An earlier run of this import placed files in a library folder that "
-				"Axis does not know any more, and the rest of its files go to the same place, never elsewhere: add that "
-				"library folder again, or dismiss the import.", error);
+			return block_one(run, "no_root", FALSE, text, error);
 		}
 		problem = axis_import_folder_name_problem(top, &bytes);
 		if (problem != NULL) {
@@ -7049,7 +7095,11 @@ choose_place(
 
 		if (!axis_storage_get_root(run->self->storage, t->folder_root_id, &root, NULL))
 			g_clear_pointer(&root, axis_root_info_free);
-		why = elsewhere_refusal(run, series_root, root);
+		why = elsewhere_refusal(run, series_root, root, &local);
+		if (why == NULL && local != NULL) {
+			g_propagate_error(error, local);
+			return FALSE;
+		}
 		if (why == NULL)
 			why = folder_refusal(run, root, bytes, shown);
 		if (why != NULL) {
@@ -7110,8 +7160,10 @@ set_owner(
 	g_autofree gchar *grab = run->target->grab_id > 0 ? axis_import_int_text(run->target->grab_id) : NULL;
 	g_autofree gchar *title = run->target->title_id > 0 ? axis_import_int_text(run->target->title_id) : NULL;
 	g_autofree gchar *label = axis_import_text_cut(run->target->label != NULL ? run->target->label : "Untitled", 600);
-	/* (A series' import records its library folder once it has chosen it,
-	 * and keeps it while it has files placed: choose_place().) */
+	/* (A series' import starts with the series' library folder when it has none
+	 * and nothing placed, so that its first run says it as before, records the
+	 * one it chooses once it has chosen it, and keeps it while it has files
+	 * placed: choose_place().) */
 	g_autofree gchar *root = run->target->root_id > 0 ? axis_import_int_text(run->target->root_id) : NULL;
 	const gchar *params[7];
 
@@ -7146,7 +7198,8 @@ set_owner(
 		 * have ended it meanwhile (its files gone). */
 		if (!axis_db_pool_exec(run->self->pool, "UPDATE import SET owner_id = $2::bigint,"
 		        " grab_id = coalesce($3::bigint, grab_id), title_id = coalesce($4::bigint, title_id), title_label = $5,"
-		        " root_id = CASE WHEN $7::boolean THEN root_id ELSE $6::bigint END,"
+		        " root_id = CASE WHEN NOT $7::boolean THEN $6::bigint WHEN root_id IS NULL AND " NO_PLACED_ROW
+		        " THEN $6::bigint ELSE root_id END,"
 		        " state = 'running', updated_at = now() WHERE id = $1::bigint"
 		        " AND state IN ('waiting', 'running') RETURNING id", 7, params, &updated, &local)) {
 			/* File by file: another run began placing between the look and

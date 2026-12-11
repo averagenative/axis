@@ -2388,6 +2388,166 @@ test_own_folder_not_tv(void)
 	in_namespace(own_folder_not_tv);
 }
 
+/* A run that fails at @step (an injected failure, as a lost database or a
+ * failed lookup would): it fails, saying where, and is retried. */
+static void
+run_fails(
+	World       *world,
+	gint64       id,
+	const gchar *step
+){
+	g_autoptr(GError) error = NULL;
+	AxisImportReport report;
+
+	world->at = step;
+	world->verdict = AXIS_IMPORT_HOOK_FAIL;
+	world->seen = 0;
+	memset(&report, 0, sizeof(report));
+	g_assert_false(axis_import_run(world->import, id, NULL, &report, &error));
+	g_assert_nonnull(error);
+	g_assert_nonnull(strstr(error->message, step));
+	world->at = NULL;
+	world->verdict = AXIS_IMPORT_HOOK_GO;
+}
+
+/* Spec: a lookup of the series' library folder that fails, on a run of an
+ * import that has a file placed (not recorded) in another library folder,
+ * fails the run, and changes nothing: the import's library folder stays the
+ * one its file is in, and the next run finishes the file there, one copy. */
+static void
+own_folder_lookup_fails(void)
+{
+	World *world = series_world_new();
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+
+	run_dies(world, id, "published");
+	assert_episode_in(world->other, "Harbour Lights");
+	run_fails(world, id, "root_lookup");
+	assert_wf(world, "t", "SELECT root_id = %" G_GINT64_FORMAT " FROM import WHERE id = %" G_GINT64_FORMAT,
+		world->other_root, id);
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(episodes_in(world->other, "Harbour Lights", NULL), ==, 1);
+	g_assert_cmpuint(episodes_in(world->series, SERIES_OWN, NULL), ==, 0);
+	g_assert_cmpuint(episodes_in(world->series, "Harbour Lights", NULL), ==, 0);
+	g_assert_cmpuint(world->linked, ==, 1);
+	assert_wf(world, "t", "SELECT root_id = %" G_GINT64_FORMAT " FROM import WHERE id = %" G_GINT64_FORMAT,
+		world->other_root, id);
+	world_free(world);
+}
+
+static void
+test_own_folder_lookup_fails(void)
+{
+	in_namespace(own_folder_lookup_fails);
+}
+
+/* Spec: the first run of a series import has the series' library folder as
+ * its library folder from its start (what import.started tells), before it
+ * chooses. */
+static void
+own_folder_first_run_library(void)
+{
+	World *world = series_world_new();
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+
+	assert_wf(world, "t", "SELECT root_id IS NULL FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	run_fails(world, id, "root_lookup");
+	assert_wf(world, "t", "SELECT root_id = %" G_GINT64_FORMAT " FROM import WHERE id = %" G_GINT64_FORMAT,
+		world->series_root, id);
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	assert_wf(world, "t", "SELECT root_id = %" G_GINT64_FORMAT " FROM import WHERE id = %" G_GINT64_FORMAT,
+		world->other_root, id);
+	world_free(world);
+}
+
+static void
+test_own_folder_first_run_library(void)
+{
+	in_namespace(own_folder_first_run_library);
+}
+
+/* Spec: a database error while the download's size is read fails the run to
+ * be retried: nothing is placed and the folder is not decided; the next run
+ * chooses as usual. */
+static void
+own_folder_size_db_error(void)
+{
+	World *world = series_world_new();
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+
+	run_fails(world, id, "download_size");
+	g_assert_cmpuint(episodes_in(world->other, "Harbour Lights", NULL), ==, 0);
+	g_assert_cmpuint(episodes_in(world->series, SERIES_OWN, NULL), ==, 0);
+	assert_wf(world, "f", "SELECT EXISTS (SELECT 1 FROM import_file WHERE import_id = %" G_GINT64_FORMAT
+		" AND dest_dir IS NOT NULL)", id);
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(episodes_in(world->other, "Harbour Lights", NULL), ==, 1);
+	world_free(world);
+}
+
+static void
+test_own_folder_size_db_error(void)
+{
+	in_namespace(own_folder_size_db_error);
+}
+
+/* Spec: the library folder an earlier run placed files in is gone: the
+ * import is blocked, saying what is true, and nothing is placed anywhere. */
+static void
+own_folder_no_root(void)
+{
+	World *world = series_world_new();
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *state = NULL;
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+
+	run_dies(world, id, "published");
+	assert_episode_in(world->other, "Harbour Lights");
+	g_assert_true(axis_storage_remove_root(world->storage, world->other_root, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(run(world, id), ==, "blocked");
+	state = state_of(world, id);
+	g_assert_cmpstr(state, ==, "blocked/no_root");
+	assert_reason_has(world, id, "is no longer one of Axis's, so Axis cannot finish this import");
+	assert_reason_has(world, id, "in the folder Harbour Lights inside that library folder: dismiss the import");
+	g_assert_cmpuint(episodes_in(world->series, SERIES_OWN, NULL), ==, 0);
+	g_assert_cmpuint(episodes_in(world->series, "Harbour Lights", NULL), ==, 0);
+	g_assert_cmpuint(episodes_in(world->other, "Harbour Lights", NULL), ==, 1);
+	world_free(world);
+}
+
+static void
+test_own_folder_no_root(void)
+{
+	in_namespace(own_folder_no_root);
+}
+
+/* Spec: a folder name recorded by an earlier run that Axis cannot write
+ * exactly blocks the import (bad_name), and places nothing. */
+static void
+own_folder_bad_name(void)
+{
+	World *world = series_world_new();
+	g_autofree gchar *state = NULL;
+	gint64 id = episode_download(world, world->volume_a, world->disk_a);
+
+	run_dies(world, id, "published");
+	g_free(q(world, "UPDATE import_file SET dest_dir = '..' WHERE import_id = %" G_GINT64_FORMAT
+		" AND dest_dir IS NOT NULL RETURNING id", id));
+	g_assert_cmpstr(run(world, id), ==, "blocked");
+	state = state_of(world, id);
+	g_assert_cmpstr(state, ==, "blocked/bad_name");
+	assert_reason_has(world, id, "so the rest of its files cannot go there: dismiss the import");
+	g_assert_cmpuint(episodes_in(world->series, SERIES_OWN, NULL), ==, 0);
+	world_free(world);
+}
+
+static void
+test_own_folder_bad_name(void)
+{
+	in_namespace(own_folder_bad_name);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2427,5 +2587,10 @@ main(int argc, char **argv)
 	g_test_add_func("/import/mounts/own-folder/full-after-all", test_own_folder_full_after_all);
 	g_test_add_func("/import/mounts/own-folder/download-inside", test_own_folder_download_inside);
 	g_test_add_func("/import/mounts/own-folder/not-tv", test_own_folder_not_tv);
+	g_test_add_func("/import/mounts/own-folder/lookup-fails", test_own_folder_lookup_fails);
+	g_test_add_func("/import/mounts/own-folder/first-run-library", test_own_folder_first_run_library);
+	g_test_add_func("/import/mounts/own-folder/size-db-error", test_own_folder_size_db_error);
+	g_test_add_func("/import/mounts/own-folder/no-root", test_own_folder_no_root);
+	g_test_add_func("/import/mounts/own-folder/bad-name", test_own_folder_bad_name);
 	return g_test_run();
 }

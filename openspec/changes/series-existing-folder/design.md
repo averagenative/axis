@@ -105,7 +105,15 @@ The owner hands the core the library folder and the stored name
    the checks of step 3 apply: a disk that is read-only or offline makes the
    import wait for it (the run's own guards) rather than place a second copy
    elsewhere. A library folder Axis does not know any more, or a recorded
-   name that cannot be used, blocks the import.
+   name that cannot be used, blocks the import (`no_root`, `bad_name`). The
+   look at the earlier runs comes before every other question of the
+   function, so that an import with files placed is always anchored; a failed
+   lookup of the series' library folder (other than "there is none") or of
+   the download's size fails the run, to be retried, and never decides the
+   folder. The `no_root` sentence says what is true: removing a library folder
+   clears the import's `root_id` and adding it again gives a new one, so the
+   import is dismissed, and the files its earlier run placed are still on the
+   disk.
 2. Not anchored: the owner's choice. Same library folder as the series':
    adopted after `folder_refusal()` (step 4).
 3. Another library folder: adopted only when (`elsewhere_refusal()`)
@@ -129,9 +137,16 @@ The owner hands the core the library folder and the stored name
    sentence why.
 
 `root_settled()` writes the import's library folder (`import.root_id`) only
-when it is not anchored, so that the files an earlier run placed and did not
-record are always looked for in their own library folder; `set_owner()` no
-longer writes it for a series.
+when it is not anchored, and its UPDATE adds the guard `NOT EXISTS (an
+import_file row with dest_dir and a step or a library file)` (one shared
+definition with the look at the earlier runs), so that the files an earlier
+run placed and did not record are always looked for in their own library
+folder whatever the code does. `set_owner()` sets it for a series to the
+series' library folder only when it is NULL and nothing is placed, in the same
+UPDATE that makes the import running, so that `import.started` carries a
+library on the first run as before; when the folder chosen is in another
+library folder, that event shows the series' library folder (the one at the
+start), as `import.decide` does.
 
 When `choose_mode()` finds no room for the copy into an adopted folder on
 another disk (the size known was too small), and nothing of the import is

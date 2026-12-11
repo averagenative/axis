@@ -315,6 +315,8 @@ Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_i
 
 An import started.
 
+For a series, `library` is the series' library folder at the start, even when the episode then goes into another library folder.
+
 Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`
 
 ### `import.upgraded`

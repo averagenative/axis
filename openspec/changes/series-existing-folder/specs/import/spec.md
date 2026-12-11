@@ -131,6 +131,18 @@ The import SHALL say in one sentence, on its page and in the series' history, wh
 - **WHEN** a pack's first run used the folder Axis names (the disk of the series' own folder read-only then) and recorded one file, and that disk can be written at the next run
 - **THEN** the next run places the rest in the folder Axis names too
 
+#### Scenario: A lookup that fails
+- **WHEN** the lookup of the series' library folder, or the read of the download's size, fails with a database error on a run of an import that has a file placed in another library folder
+- **THEN** the run fails and is retried, the import's library folder is not changed, nothing is placed, and the next run finishes the file where it is, with one copy
+
+#### Scenario: The first run says the series' library folder
+- **WHEN** the first run of a series import starts, before it has chosen a folder
+- **THEN** the import's library folder is the series' (as `import.started` tells), and it becomes the one the files go to once they are placed
+
+#### Scenario: The library folder of the files is gone
+- **WHEN** an import has files placed in a library folder that Axis does not know any more
+- **THEN** the import is blocked, saying that the library folder is no longer one of Axis's, that the files are still on the disk in the folder named, and that the import is to be dismissed; nothing is placed anywhere
+
 #### Scenario: Chosen once the run holds the series
 - **WHEN** files of the series are recorded in another folder while an import of it waits for another to finish
 - **THEN** the folder is chosen from the series' files as they are once the run holds the series

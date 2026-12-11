@@ -119,3 +119,21 @@ before the review fixes), used by `name_unit()` and said by `finish_units()`
   `test-tv-numbering` (17), `test-web-imports` (50), `test-web-tv-youtube` (13)
   and `test-daemon-stop` (2); `make check-documents`,
   `make check-migration-order`, `openspec validate --all`.
+
+## 6. Second review fixes (pull request 66)
+
+- [x] 6.1 The look at the earlier runs comes first in `choose_place()`; a
+  failed lookup of the series' library folder fails the run; the UPDATE of
+  `root_settled()` is guarded by `NO_PLACED_ROW`, shared with the look.
+- [x] 6.2 `set_owner()` sets the series' library folder when `root_id` is
+  NULL and nothing is placed, so that `import.started` has a library.
+- [x] 6.3 A database error reading the download's size fails the run
+  (`download_need()`, `elsewhere_refusal()`); only an unmeasurable download
+  falls back, with the sentence.
+- [x] 6.4 The `no_root` sentence says that the library folder is gone and
+  the import is to be dismissed.
+- [x] 6.5 Tests: `/import/mounts/own-folder/` lookup-fails,
+  first-run-library, size-db-error, no-root, bad-name (steps `root_lookup`
+  and `download_size` of the test hook). The guard of the UPDATE itself is
+  not reachable from the code while the look comes first, so it has no test of
+  its own.
