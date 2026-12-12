@@ -1266,8 +1266,8 @@ axis_requests_list_people(
 	guint i;
 
 	if (!axis_db_pool_exec(self->pool, "SELECT id, username, role = 'admin', disabled, request_auto_movies,"
-	        " request_auto_series, coalesce(request_movies_limit, -1), coalesce(request_seasons_limit, -1)"
-	        " FROM app_user ORDER BY username LIMIT 1000", 0, NULL, &result, error))
+	        " request_auto_series, coalesce(request_movies_limit, -1), coalesce(request_seasons_limit, -1),"
+	        " role = 'requester' FROM app_user ORDER BY username LIMIT 1000", 0, NULL, &result, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
 		AxisRequestPerson *person = g_new0(AxisRequestPerson, 1);
@@ -1284,6 +1284,7 @@ axis_requests_list_people(
 		limit = -1;
 		axis_db_result_get_int64(result, i, 7, &limit);
 		person->seasons_limit = (gint)limit;
+		axis_db_result_get_boolean(result, i, 8, &person->requester);
 		g_ptr_array_add(list, person);
 	}
 	*people = g_steal_pointer(&list);

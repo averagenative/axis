@@ -1896,7 +1896,8 @@ people_done(
 		htmx_node_set_text_content(HTMX_NODE(first), person->username);
 		axis_web_notice_put(&notice, HTMX_NODE(first), row_id);
 		ADD(row, first);
-		ADD(row, cell(person->admin ? "Administrator" : person->disabled ? "User, disabled" : "User"));
+		ADD(row, cell(person->admin ? "Administrator" : person->requester ? (person->disabled ? "Requester, disabled" :
+			"Requester") : person->disabled ? "User, disabled" : "User"));
 		if (person->admin) {
 			ADD(controls, text("help", "An administrator adds titles directly and is not limited."));
 		} else {

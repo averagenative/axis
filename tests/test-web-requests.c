@@ -1362,9 +1362,19 @@ test_people(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "robin");
 	assert_contains(reply.body, "Approve their movie requests automatically");
 	assert_lacks(reply.body, "checked");
+	assert_lacks(reply.body, "Requester");
 	assert_csp_clean(reply.body);
 	axis_test_web_assert_tables(reply.body);
 	axis_test_reply_clear(&reply);
+
+	/* An account for the request portal only is named as one. */
+	axis_test_requests_n(fx->r, "UPDATE app_user SET role = 'requester' WHERE id = %" G_GINT64_FORMAT " RETURNING id",
+		fx->r->robin);
+	reply = get_as(fx, fx->admin, "/requests/people");
+	assert_contains(reply.body, "Requester");
+	axis_test_reply_clear(&reply);
+	axis_test_requests_n(fx->r, "UPDATE app_user SET role = 'user' WHERE id = %" G_GINT64_FORMAT " RETURNING id",
+		fx->r->robin);
 
 	/* A change without the CSRF token, and by someone else, is refused. */
 	reply = post_as(fx, fx->admin, NULL, path, "auto_movies=yes&seasons_limit=2");
