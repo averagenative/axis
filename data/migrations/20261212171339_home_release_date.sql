@@ -1,0 +1,27 @@
+-- 20261212171339_home_release_date.sql - a film's date to buy, rent or
+-- stream
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+--
+-- (home-release-date.)  A film's full record from TMDb keeps, besides its
+-- earliest release in the region (release_date, as a rule the cinema's), the
+-- earliest digital (4) or physical (5) release that TMDb lists for the
+-- region, else the earliest such release in any country
+-- (src/meta/axis-meta-tmdb-parse.c).  With "Search from: Released" a film
+-- counts as out from that date, or from release_date plus
+-- movies.released_after when that is sooner or no such date is known
+-- (src/modules/movies/axis-movies-state.c and the list's state in SQL,
+-- axis-movies-list.c).  NULL: no full record has given one, or TMDb knows
+-- none; a full record read again writes it, or clears it.
+--
+-- Nothing is filled in here.  The refresh job reads the full record of a
+-- film that something refers to again within a day while the film is not
+-- out by its first release plus movies.released_after and no date to buy or
+-- stream has come (src/meta/axis-meta-refresh.c), so the films whose state
+-- the date can change get it on the next runs; any other film gets it at its
+-- next refresh, within metadata.fresh_released (30 days).
+--
+-- Safe on a live database: a column with no default and no rule is added
+-- to the catalogue only, under a brief ACCESS EXCLUSIVE lock on meta_title;
+-- no row is read or written.
+
+ALTER TABLE meta_title ADD COLUMN home_release_date date;

@@ -50,6 +50,9 @@ check_titles(
 			abort();
 		if (title->alt_titles != NULL || title->seasons != NULL || title->genres != NULL)
 			abort();
+		/* A date to buy or stream is a full record's (home-release-date). */
+		if (title->home_release_date != NULL)
+			abort();
 		if (title->poster_ref != NULL && !axis_meta_tmdb_image_ref_valid(title->poster_ref))
 			abort();
 		if (title->backdrop_ref != NULL && !axis_meta_tmdb_image_ref_valid(title->backdrop_ref))
@@ -104,7 +107,7 @@ check_title(
 		abort();
 	if (kind == AXIS_META_KIND_FILM && (title->seasons != NULL || title->first_air_date != NULL))
 		abort();
-	if (kind == AXIS_META_KIND_SERIES && title->release_date != NULL)
+	if (kind == AXIS_META_KIND_SERIES && (title->release_date != NULL || title->home_release_date != NULL))
 		abort();
 	axis_meta_title_free(title);
 }

@@ -6,6 +6,7 @@
 
 #include "meta/axis-meta-private.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "core/axis-error.h"
@@ -184,6 +185,39 @@ axis_meta_get_freshness(
 	freshness->current_season = duration(self, AXIS_META_SETTING_FRESH_SEASON, 86400);
 	freshness->negative = duration(self, AXIS_META_SETTING_FRESH_NEGATIVE, 86400);
 	freshness->viewed = duration(self, AXIS_META_SETTING_VIEWED_WINDOW, 30 * 86400);
+	/* The Movies module's setting, read by name (this layer does not include
+	 * the module), as Discover reads it. */
+	freshness->home_watch_days = CLAMP(duration(self, "movies.released_after", 90 * 86400) / 86400, 0, 3650);
+}
+
+/* Whether a released film still waits for its home release: its first
+ * release plus @days is after @today, and no date to buy, rent or stream
+ * on or before @today is known. */
+static gboolean
+waits_for_home(
+	const AxisMetaTitle *title,
+	gint64               days,
+	const gchar         *today
+){
+	guint year = 0;
+	guint month = 0;
+	guint day = 0;
+	GDate when;
+	gchar out[16];
+
+	if (days <= 0 || title->release_date == NULL || today == NULL)
+		return FALSE;
+	if (title->home_release_date != NULL && strcmp(title->home_release_date, today) <= 0)
+		return FALSE;
+	if (strlen(title->release_date) != 10 || sscanf(title->release_date, "%4u-%2u-%2u", &year, &month, &day) != 3 ||
+	    !g_date_valid_dmy((GDateDay)day, (GDateMonth)month, (GDateYear)year))
+		return FALSE;
+	g_date_clear(&when, 1);
+	g_date_set_dmy(&when, (GDateDay)day, (GDateMonth)month, (GDateYear)year);
+	g_date_add_days(&when, (guint)days);
+	if (g_date_strftime(out, sizeof(out), "%Y-%m-%d", &when) == 0)
+		return FALSE;
+	return strcmp(out, today) > 0;
 }
 
 gint64
@@ -192,12 +226,13 @@ axis_meta_title_period(
 	const AxisMetaFreshness *freshness,
 	const gchar             *today
 ){
+	gboolean released;
+
 	if (title->kind == AXIS_META_KIND_SERIES)
 		return title->status == AXIS_META_STATUS_ENDED ? freshness->ended : freshness->unreleased;
-	if (title->status == AXIS_META_STATUS_RELEASED)
-		return freshness->released;
-	if (title->status == AXIS_META_STATUS_UNKNOWN && title->release_date != NULL && today != NULL &&
-	    strcmp(title->release_date, today) <= 0)
+	released = title->status == AXIS_META_STATUS_RELEASED || (title->status == AXIS_META_STATUS_UNKNOWN &&
+		title->release_date != NULL && today != NULL && strcmp(title->release_date, today) <= 0);
+	if (released && !waits_for_home(title, freshness->home_watch_days, today))
 		return freshness->released;
 	return freshness->unreleased;
 }

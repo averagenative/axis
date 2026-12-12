@@ -79,8 +79,9 @@ stale_titles(
 	g_autofree gchar *running = NULL;
 	g_autofree gchar *released = NULL;
 	g_autofree gchar *batch = g_strdup_printf("%d", AXIS_META_REFRESH_BATCH);
+	g_autofree gchar *watch = NULL;
 	g_autoptr(AxisDbResult) result = NULL;
-	const gchar *params[6];
+	const gchar *params[7];
 	guint i;
 
 	axis_meta_get_freshness(self, &freshness);
@@ -88,12 +89,17 @@ stale_titles(
 	ended = g_strdup_printf("%" G_GINT64_FORMAT, freshness.ended);
 	running = g_strdup_printf("%" G_GINT64_FORMAT, freshness.unreleased);
 	released = g_strdup_printf("%" G_GINT64_FORMAT, freshness.released);
-	/* The same periods as axis_meta_title_period(). */
+	watch = g_strdup_printf("%" G_GINT64_FORMAT, freshness.home_watch_days);
+	/* The same periods as axis_meta_title_period(): a released film whose
+	 * date to buy, rent or stream has not come is read again as an
+	 * unreleased one's while its first release is less than $7 days ago. */
 	sql = g_strdup_printf("SELECT t.id, t.kind, t.provider_id FROM meta_title t WHERE t.provider = $1 AND (%s)"
 		" AND (t.detail_fetched_at IS NULL OR t.detail_fetched_at < now() - make_interval(secs => (CASE"
 		"   WHEN t.kind = 'series' AND t.status = 'ended' THEN $3"
 		"   WHEN t.kind = 'series' THEN $4"
-		"   WHEN t.status = 'released' OR (t.status IS NULL AND t.release_date <= current_date) THEN $5"
+		"   WHEN (t.status = 'released' OR (t.status IS NULL AND t.release_date <= current_date))"
+		"    AND NOT ($7::integer > 0 AND coalesce(t.release_date + $7::integer > current_date, false)"
+		"     AND NOT coalesce(t.home_release_date <= current_date, false)) THEN $5"
 		"   ELSE $4 END)::double precision))"
 		" ORDER BY coalesce(t.detail_fetched_at, '-infinity'::timestamptz), t.id LIMIT $6::integer", referenced);
 	params[0] = entry->info->name;
@@ -102,7 +108,8 @@ stale_titles(
 	params[3] = running;
 	params[4] = released;
 	params[5] = batch;
-	if (!axis_db_conn_exec(conn, sql, 6, params, &result, error))
+	params[6] = watch;
+	if (!axis_db_conn_exec(conn, sql, 7, params, &result, error))
 		return FALSE;
 	*out = g_ptr_array_new_with_free_func((GDestroyNotify)stale_free);
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {

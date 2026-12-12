@@ -407,7 +407,13 @@ axis_meta_test_key(
 
 /* ── Freshness ──────────────────────────────────────────────────── */
 
-/* The freshness limits in effect, in seconds. */
+/*
+ * The freshness limits in effect, in seconds, and @home_watch_days: for how
+ * many days after its first release a film whose date to buy, rent or
+ * stream has not come is refreshed as an unreleased one (the Movies
+ * module's movies.released_after, read by name; 90 days without it, 0 for
+ * none).
+ */
 typedef struct
 {
 	gint64 search;
@@ -417,6 +423,7 @@ typedef struct
 	gint64 current_season;
 	gint64 negative;
 	gint64 viewed;
+	gint64 home_watch_days;
 } AxisMetaFreshness;
 
 void
@@ -432,9 +439,12 @@ axis_meta_get_freshness(
  * @today: "YYYY-MM-DD"
  *
  * How long @title's record stays fresh: a released film (released, or of
- * unknown state with a release date before @today) as released; any other
- * film as unreleased; an ended series as ended; any other series as
- * unreleased (still running).
+ * unknown state with a release date before @today) as released, unless its
+ * first release was less than @freshness's home_watch_days ago and no date
+ * to buy, rent or stream on or before @today is known: until then its record
+ * is read again as an unreleased one's, so that a home release TMDb adds is
+ * seen within a day (home-release-date); any other film as unreleased; an
+ * ended series as ended; any other series as unreleased (still running).
  *
  * Returns: seconds
  */

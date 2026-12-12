@@ -992,6 +992,80 @@ test_plugin_search(Fixture *fx, gconstpointer data)
 	assert_q(fx, "0", "SELECT count(*) FROM job WHERE kind = 'movies.search'");
 }
 
+/* ── Released means out to buy or stream (home-release-date) ────── */
+
+/*
+ * Spec (home-release-date): with "Search from: Released" a film is out from
+ * its home release date, or from its first release plus 90 days when that
+ * is sooner or none is known; the list's SQL agrees in every case
+ * (assert_state() holds it against the derivation); "In cinemas" ignores the
+ * date, and a film out by the 90 days stays out.
+ */
+static void
+test_home_release(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 future;
+	gint64 mazework;
+	gboolean created = FALSE;
+
+	/* A full record that gives the date keeps it (A Film To Come: in cinemas
+	 * on 2031-06-01, so 90 days are 2031-08-30). */
+	set_route(fx, "/title/film/105", "{\"id\":\"105\",\"kind\":\"film\",\"title\":\"A Film To Come\",\"year\":2031,"
+		"\"runtime\":100,\"status\":\"upcoming\",\"release_date\":\"2031-06-01\","
+		"\"home_release_date\":\"2031-06-20\"}");
+	future = add_film(fx, "105");
+	mazework = add_film(fx, "101");
+	assert_q(fx, "2031-06-20", "SELECT home_release_date::text FROM meta_title WHERE provider_id = '105'");
+	assert_state(fx, future, AXIS_MOVIE_NOT_AVAILABLE,
+		"Not searched for before 2031-06-20: it is out to buy or stream then (TMDb).");
+	g_assert_false(axis_movies_request_search(fx->movies, future, "manual", "root", &created, &error));
+	g_assert_error(error, AXIS_MOVIES_ERROR, AXIS_MOVIES_ERROR_NOT_AVAILABLE);
+	assert_contains(error->message, "not before 2031-06-20");
+	g_clear_error(&error);
+
+	/* Its home date has come (another country's, before the cinema here):
+	 * wanted, and searched for. */
+	exec(fx, "UPDATE meta_title SET home_release_date = current_date - 1 WHERE provider_id = '105'");
+	assert_state(fx, future, AXIS_MOVIE_WANTED, NULL);
+	g_assert_true(axis_movies_request_search(fx->movies, future, "manual", "root", &created, &error));
+	g_assert_no_error(error);
+	g_assert_true(created);
+	axis_test_db_exec(fx->t->db, "DELETE FROM job WHERE kind = 'movies.search'");
+	/* Today itself counts. */
+	exec(fx, "UPDATE meta_title SET home_release_date = current_date WHERE provider_id = '105'");
+	assert_state(fx, future, AXIS_MOVIE_WANTED, NULL);
+
+	/* Later than the 90 days: the 90 days stand. */
+	exec(fx, "UPDATE meta_title SET home_release_date = '2032-01-15' WHERE provider_id = '105'");
+	assert_state(fx, future, AXIS_MOVIE_NOT_AVAILABLE, "Not searched for before 2031-08-30, 90 days after the cinema, "
+		"which is sooner than the date TMDb gives to buy or stream it, 2032-01-15.");
+
+	/* None known: the 90 days, said as assumed. */
+	exec(fx, "UPDATE meta_title SET home_release_date = NULL WHERE provider_id = '105'");
+	assert_state(fx, future, AXIS_MOVIE_NOT_AVAILABLE, "Not searched for before 2031-08-30: no date to buy or stream "
+		"it is known, so Axis assumes 90 days after the cinema.");
+
+	/* In cinemas: the cinema's day alone. */
+	exec(fx, "UPDATE meta_title SET home_release_date = current_date - 1 WHERE provider_id = '105'");
+	exec(fx, "UPDATE movie SET min_availability = 'in_cinemas' WHERE id = %" G_GINT64_FORMAT, future);
+	assert_state(fx, future, AXIS_MOVIE_NOT_AVAILABLE, "Not searched for before 2031-06-01 (search from: In cinemas).");
+	exec(fx, "UPDATE movie SET min_availability = 'announced' WHERE id = %" G_GINT64_FORMAT, future);
+	assert_state(fx, future, AXIS_MOVIE_WANTED, NULL);
+	exec(fx, "UPDATE movie SET min_availability = 'released' WHERE id = %" G_GINT64_FORMAT, future);
+
+	/* No first release date and not released: from its home date. */
+	exec(fx, "UPDATE meta_title SET release_date = NULL, home_release_date = '2031-07-04' WHERE provider_id = '105'");
+	assert_state(fx, future, AXIS_MOVIE_NOT_AVAILABLE, "Not searched for before 2031-07-04: it is out to buy or "
+		"stream then (TMDb).");
+	exec(fx, "UPDATE meta_title SET status = 'released' WHERE provider_id = '105'");
+	assert_state(fx, future, AXIS_MOVIE_WANTED, NULL);
+
+	/* Out long ago by the 90 days: a home date ahead takes nothing away. */
+	exec(fx, "UPDATE meta_title SET home_release_date = current_date + 400 WHERE provider_id = '101'");
+	assert_state(fx, mazework, AXIS_MOVIE_WANTED, NULL);
+}
+
 /* ── 4.2 States from real rows ──────────────────────────────────── */
 
 static void
@@ -3839,6 +3913,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/movies/end-to-end-native", Fixture, GUINT_TO_POINTER(NATIVE_ONLY),
 		test_end_to_end_native);
 	ADD("/movies/states", test_states);
+	ADD("/movies/home-release", test_home_release);
 	ADD("/movies/plugin-search", test_plugin_search);
 	ADD("/movies/never-grabbed", test_never_grabbed);
 	ADD("/movies/same-name", test_same_name);

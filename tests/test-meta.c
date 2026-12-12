@@ -843,6 +843,43 @@ test_refresh_referenced_only(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_test_plex_count(fx->fa->api, "/title/series/201/season/2"), ==, 1);
 	g_assert_cmpuint(axis_test_plex_count(fx->fa->api, "/title/series/201/season/1"), ==, 0);
 	g_assert_cmpuint(report.seasons, ==, 1);
+
+	/* (home-release-date.)  A released film out for less than 90 days (the
+	 * Movies module's movies.released_after) with no date to buy or stream
+	 * that has come is read as one not yet out, daily, so that a date TMDb
+	 * adds is seen within a day; once one has come, or the 90 days are
+	 * over, as a released film again. */
+	axis_test_db_exec(fx->db, "UPDATE meta_season SET episodes_fetched_at = now()");
+	{
+		static const struct
+		{
+			const gchar *release;
+			const gchar *home;
+			guint        asked;
+		} cases[] = {
+			{ "current_date - 10", "NULL", 1 },
+			{ "current_date - 10", "current_date + 5", 1 },
+			{ "current_date - 10", "current_date", 0 },
+			{ "current_date - 10", "current_date - 1", 0 },
+			{ "current_date - 90", "NULL", 0 },
+			{ "current_date - 89", "NULL", 1 },
+			{ "NULL", "NULL", 0 },
+		};
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+			g_autofree gchar *sql = g_strdup_printf("UPDATE meta_title SET detail_fetched_at = now() - interval"
+				" '2 days', status = 'released', release_date = %s, home_release_date = %s WHERE provider_id = '101'",
+				cases[i].release, cases[i].home);
+
+			axis_test_db_exec(fx->db, "UPDATE meta_title SET detail_fetched_at = now()");
+			axis_test_db_exec(fx->db, sql);
+			run_refresh(fx, &report);
+			if (axis_test_plex_count(fx->fa->api, "/title/film/101") != cases[i].asked)
+				g_error("case %u: released %s, home %s: asked %u times, not %u", i, cases[i].release,
+					cases[i].home, axis_test_plex_count(fx->fa->api, "/title/film/101"), cases[i].asked);
+		}
+	}
 }
 
 /* A provider without a key, or one that asked to wait, is left alone. */

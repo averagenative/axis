@@ -183,6 +183,7 @@ axis_meta_title_free(AxisMetaTitle *title)
 	g_free(title->release_date);
 	g_free(title->first_air_date);
 	g_free(title->last_air_date);
+	g_free(title->home_release_date);
 	g_free(title->poster_ref);
 	g_free(title->backdrop_ref);
 	if (title->genres != NULL)
@@ -561,8 +562,10 @@ axis_meta_title_check(
 	if (title->original_language != NULL && !axis_meta_language_valid(title->original_language))
 		return refuse(problem, "its language is not a language code");
 	if (!optional_date(title->release_date) || !optional_date(title->first_air_date) ||
-	    !optional_date(title->last_air_date))
+	    !optional_date(title->last_air_date) || !optional_date(title->home_release_date))
 		return refuse(problem, "a date is not a date");
+	if (title->home_release_date != NULL && (title->kind != AXIS_META_KIND_FILM || !title->detail))
+		return refuse(problem, "a date to buy or stream is a full record's of a movie");
 	if ((title->poster_ref != NULL && !axis_meta_image_ref_valid(title->poster_ref)) ||
 	    (title->backdrop_ref != NULL && !axis_meta_image_ref_valid(title->backdrop_ref)))
 		return refuse(problem, "an image reference is not valid");

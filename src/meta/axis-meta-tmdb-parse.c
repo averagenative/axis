@@ -140,6 +140,63 @@ regional_release(
 	return best;
 }
 
+/*
+ * The day the film came out to buy, rent or stream: the earliest digital (4)
+ * or physical (5) date TMDb lists for @region, else the earliest such date
+ * in any country, or %NULL.  The region comes first because it is the one
+ * the administrator chose and the one its other dates are of; another
+ * country's date is taken when the region has none because a release on an
+ * indexer comes from any country's shop, so a digital release anywhere is a
+ * copy that can be found.  At most MAX_RELEASE_ENTRIES dates are looked at
+ * in all, whatever the answer holds.
+ */
+static gchar *
+home_release(
+	const AxisJsonNode *node,
+	const gchar        *region
+){
+	const AxisJsonNode *countries = axis_json_member(axis_json_member(node, "release_dates"), "results");
+	g_autofree gchar *anywhere = NULL;
+	gchar *in_region = NULL;
+	guint looked = 0;
+	guint i;
+
+	if (axis_json_type(countries) != AXIS_JSON_ARRAY)
+		return NULL;
+	for (i = 0; i < axis_json_length(countries) && looked < MAX_RELEASE_ENTRIES; i++) {
+		const AxisJsonNode *country = axis_json_element(countries, i);
+		const AxisJsonNode *dates = axis_json_member(country, "release_dates");
+		const gchar *code = axis_json_string(axis_json_member(country, "iso_3166_1"));
+		gboolean ours = region != NULL && g_strcmp0(code, region) == 0;
+		guint j;
+
+		/* A country that does not name itself properly gives nothing. */
+		if (!axis_meta_country_valid(code) || axis_json_type(dates) != AXIS_JSON_ARRAY)
+			continue;
+		for (j = 0; j < axis_json_length(dates) && looked < MAX_RELEASE_ENTRIES; j++, looked++) {
+			const AxisJsonNode *entry = axis_json_element(dates, j);
+			gint type = int_member(entry, "type", 1, 6);
+			gchar **best = ours ? &in_region : &anywhere;
+			gchar *date;
+
+			if (type != 4 && type != 5)
+				continue;
+			date = date_member(entry, "release_date");
+			if (date == NULL)
+				continue;
+			if (*best == NULL || strcmp(date, *best) < 0) {
+				g_free(*best);
+				*best = date;
+			} else {
+				g_free(date);
+			}
+		}
+	}
+	if (in_region != NULL)
+		return in_region;
+	return g_steal_pointer(&anywhere);
+}
+
 /* ── Details ────────────────────────────────────────────────────── */
 
 static AxisMetaSeason *
@@ -364,6 +421,7 @@ title_from(
 				g_free(release);
 				release = regional;
 			}
+			title->home_release_date = home_release(node, region);
 		}
 		title->release_date = release;
 		if (title->year == 0)

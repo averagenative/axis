@@ -1987,11 +1987,12 @@ blocklist_card(
 static HtmxNode *
 options_card(
 	HtmxRequest             *request,
-	const AxisMovieFacts    *f,
+	const AxisMoviesShown   *shown,
 	const AxisMoviesChoices *choices,
 	gboolean                 admin,
 	AxisWebNotice           *notice
 ){
+	const AxisMovieFacts *f = shown->facts;
 	HtmxNode *card = axis_web_storage_card("Settings for this movie");
 	g_autofree gchar *added = axis_web_format_time(f->added_us, "");
 	g_autofree gchar *added_text = g_strdup_printf("%s%s%s", added, f->added_by != NULL ? ", by " : "",
@@ -2018,6 +2019,15 @@ options_card(
 		ADD(form, check_field("film-edit-monitored", "Monitored", "monitored", f->monitored));
 		ADD(form, axis_web_auth_button("Save", NULL));
 		ADD(card, form);
+		if (shown->home != NULL) {
+			HtmxNode *facts = axis_web_browser_facts_new();
+
+			/* What "Released" goes by when TMDb gives no date to buy or
+			 * stream it (home-release-date); a known one is among the
+			 * title's facts. */
+			axis_web_browser_fact(facts, "Out to buy or stream", shown->home);
+			ADD(card, facts);
+		}
 		ADD(card, axis_web_storage_text("help", "A new quality profile searches for a monitored movie again at once, "
 			"with the new profile's rules. A new destination alone searches for nothing."));
 		ADD(card, axis_web_storage_text("as-of", added_text));
@@ -2041,6 +2051,8 @@ options_card(
 		axis_web_browser_fact(facts, "Quality profile", f->profile_name);
 		axis_web_browser_fact(facts, "Destination", f->root_name != NULL ? f->root_name : "None");
 		axis_web_browser_fact(facts, "Search from", axis_movie_availability_label(f->availability));
+		if (shown->home != NULL)
+			axis_web_browser_fact(facts, "Out to buy or stream", shown->home);
 		axis_web_browser_fact(facts, "Monitored", f->monitored ? "Yes" : "No");
 		axis_web_browser_fact(facts, "Added", added_text);
 		ADD(card, facts);
@@ -2150,7 +2162,7 @@ axis_movies_web_detail(
 		ADD(box, download_card(f));
 	ADD(box, releases_card(request, shown, detail, admin, notice));
 	ADD(box, blocklist_card(request, f, detail, admin, notice));
-	ADD(box, options_card(request, f, choices, admin, notice));
+	ADD(box, options_card(request, shown, choices, admin, notice));
 	ADD(box, history_card(detail));
 	return HTMX_NODE(box);
 }

@@ -164,13 +164,17 @@ read_recommended_facts(
  * @on (boolean), @days (integer) and @today (date).  A film counts as
  * available as the Movies module counts it (axis-movies-list.c, the
  * "not_available" state): its release date plus @days is not after today, or
- * with no date its status is released.  A series has started when its first
- * air date is not after today, or with no date it is continuing or ended.
+ * with no date its status is released; and while new films are searched for
+ * from "released" (@days 0 or more; -1 for any other choice, which waits no
+ * days), also when its home release date is not after today.  A series has
+ * started when its first air date is not after today, or with no date it is
+ * continuing or ended.
  */
 #define UNRELEASED_OK(on, days, today) \
 	" AND (NOT " on "::boolean OR CASE WHEN t.kind = 'film' THEN" \
-	"  CASE WHEN t.release_date IS NULL THEN coalesce(t.status = 'released', false)" \
-	"   ELSE t.release_date + " days "::integer <= " today "::date END" \
+	"  CASE WHEN " days "::integer >= 0 AND t.home_release_date <= " today "::date THEN true" \
+	"   WHEN t.release_date IS NULL THEN coalesce(t.status = 'released', false)" \
+	"   ELSE t.release_date + greatest(" days "::integer, 0) <= " today "::date END" \
 	" ELSE CASE WHEN t.first_air_date IS NULL THEN coalesce(t.status IN ('continuing', 'ended'), false)" \
 	"   ELSE t.first_air_date <= " today "::date END END)"
 
@@ -184,7 +188,7 @@ typedef struct
 	gchar *limit;
 	gchar *offset;
 	gchar *hide_unreleased;	/* "true" or "false" */
-	gchar *film_days;	/* movies.released_after, when films wait for it */
+	gchar *film_days;	/* movies.released_after when films wait for it, else -1 */
 	gchar *today;		/* "YYYY-MM-DD", UTC, as the Movies module has it */
 } Filters;
 
@@ -408,8 +412,9 @@ attach_titles(
 
 /* The days after its release date a film counts as available, as the Movies
  * module's settings have them (the settings are read by name: this layer
- * does not include the module).  Only the default "released" waits; "in
- * cinemas" and "announced" count a film from its date. */
+ * does not include the module).  Only the default "released" waits, and only
+ * it counts a film from its home release date when that is sooner; "in
+ * cinemas" and "announced" count a film from its date, and are -1. */
 static gint64
 film_wait_days(AxisDiscover *self)
 {
@@ -420,7 +425,7 @@ film_wait_days(AxisDiscover *self)
 	if (self->settings != NULL && axis_settings_lookup(self->settings, availability, NULL) != NULL)
 		mode = axis_settings_get_string(self->settings, availability);
 	if (mode != NULL && strcmp(mode, "released") != 0)
-		return 0;
+		return -1;
 	if (self->settings == NULL || axis_settings_lookup(self->settings, after, NULL) == NULL)
 		return 90;
 	return CLAMP(axis_settings_get_duration(self->settings, after) / 86400, 0, 3650);

@@ -67,6 +67,8 @@ typedef struct
 	gboolean              upgrades_never;	/* the rules' Better releases is "never": the
 						 * words of a brought-over file and the controls to
 						 * let Axis upgrade one follow it */
+	gchar                *home;	/* (nullable) its home release, assumed
+					 * (axis_movie_home_assumed()) */
 } AxisMoviesShown;
 
 void

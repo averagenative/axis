@@ -115,6 +115,7 @@ axis_movie_facts_free(AxisMovieFacts *facts)
 	g_free(facts->title);
 	g_free(facts->original_title);
 	g_free(facts->release_date);
+	g_free(facts->home_release_date);
 	g_free(facts->poster_ref);
 	g_free(facts->provider);
 	g_free(facts->profile_name);
@@ -192,6 +193,38 @@ date_plus(
 	return g_strdup(buffer);
 }
 
+/* @date as a day ("YYYY-MM-DD"), or %NULL when it is not one. */
+static gchar *
+day_of(const gchar *date)
+{
+	return date_plus(date, 0);
+}
+
+/*
+ * The day a film searched for from "Released" counts as out: the earlier of
+ * its home release date and its release date plus movies.released_after,
+ * either one when the other is not known, %NULL when neither is.
+ * @home_first: (out) (optional): the home release date is that day.
+ */
+static gchar *
+released_from(
+	const AxisMovieFacts *facts,
+	const AxisMovieRules *rules,
+	gboolean             *home_first
+){
+	g_autofree gchar *assumed = date_plus(facts->release_date, rules->released_after_days);
+	g_autofree gchar *home = day_of(facts->home_release_date);
+
+	if (home_first != NULL)
+		*home_first = FALSE;
+	if (home != NULL && (assumed == NULL || strcmp(home, assumed) <= 0)) {
+		if (home_first != NULL)
+			*home_first = TRUE;
+		return g_steal_pointer(&home);
+	}
+	return g_steal_pointer(&assumed);
+}
+
 gboolean
 axis_movie_available(
 	const AxisMovieFacts *facts,
@@ -199,20 +232,77 @@ axis_movie_available(
 	gchar               **from
 ){
 	g_autofree gchar *date = NULL;
+	g_autofree gchar *first = NULL;
 
 	if (from != NULL)
 		*from = NULL;
 	if (facts->availability == AXIS_MOVIE_ANNOUNCED)
 		return TRUE;
-	date = date_plus(facts->release_date, facts->availability == AXIS_MOVIE_RELEASED ?
-		rules->released_after_days : 0);
+	if (facts->availability == AXIS_MOVIE_RELEASED)
+		date = released_from(facts, rules, NULL);
+	else
+		date = day_of(facts->release_date);
 	if (date == NULL)
 		return facts->status == AXIS_META_STATUS_RELEASED;
 	if (strcmp(date, rules->today) <= 0)
 		return TRUE;
+	/* With no release date, the provider's word that it is released makes
+	 * it available, as it did before a home release date was known: that
+	 * date only ever makes a film available sooner. */
+	first = day_of(facts->release_date);
+	if (first == NULL && facts->status == AXIS_META_STATUS_RELEASED)
+		return TRUE;
 	if (from != NULL)
 		*from = g_steal_pointer(&date);
 	return FALSE;
+}
+
+gchar *
+axis_movie_home_assumed(
+	const AxisMovieFacts *facts,
+	const AxisMovieRules *rules
+){
+	g_autofree gchar *home = day_of(facts->home_release_date);
+	g_autofree gchar *assumed = NULL;
+
+	if (home != NULL || facts->availability != AXIS_MOVIE_RELEASED)
+		return NULL;
+	assumed = date_plus(facts->release_date, rules->released_after_days);
+	if (assumed == NULL)
+		return NULL;
+	return g_strdup_printf("Not known: Axis assumes %d %s after the cinema, %s", MAX(rules->released_after_days, 0),
+		rules->released_after_days == 1 ? "day" : "days", assumed);
+}
+
+/* Why a film that is not available is not searched for yet, @from being the
+ * day it is. */
+static gchar *
+not_available_reason(
+	const AxisMovieFacts *facts,
+	const AxisMovieRules *rules,
+	const gchar          *from
+){
+	g_autofree gchar *home = NULL;
+	gint days = MAX(rules->released_after_days, 0);
+	const gchar *unit = days == 1 ? "day" : "days";
+	gboolean home_first = FALSE;
+	g_autofree gchar *out = NULL;
+
+	if (from == NULL)
+		return g_strdup_printf("No release date is known, and it is searched for from %s: it is not "
+			"searched for until TMDb gives a release date.", axis_movie_availability_label(facts->availability));
+	if (facts->availability != AXIS_MOVIE_RELEASED)
+		return g_strdup_printf("Not searched for before %s (search from: %s).", from,
+			axis_movie_availability_label(facts->availability));
+	out = released_from(facts, rules, &home_first);
+	home = day_of(facts->home_release_date);
+	if (home_first)
+		return g_strdup_printf("Not searched for before %s: it is out to buy or stream then (TMDb).", from);
+	if (home != NULL)
+		return g_strdup_printf("Not searched for before %s, %d %s after the cinema, which is sooner than the date "
+			"TMDb gives to buy or stream it, %s.", from, days, unit, home);
+	return g_strdup_printf("Not searched for before %s: no date to buy or stream it is known, so Axis assumes %d %s "
+		"after the cinema.", from, days, unit);
 }
 
 /* The first moment of a day ("YYYY-MM-DD"), UTC; 0 for no day. */
@@ -246,7 +336,15 @@ axis_movie_wait_since(
 	/* Out: the day it is searched from (for "announced", which is searched
 	 * before it, its release date all the same: a film added a year before
 	 * its release has not waited on its release day). */
-	out = date_plus(facts->release_date, facts->availability == AXIS_MOVIE_RELEASED ? rules->released_after_days : 0);
+	out = facts->availability == AXIS_MOVIE_RELEASED ? released_from(facts, rules, NULL) : day_of(facts->release_date);
+	/* With no release date, a film its provider calls released is out
+	 * already (axis_movie_available()), whatever home date is ahead. */
+	if (facts->status == AXIS_META_STATUS_RELEASED && out != NULL) {
+		g_autofree gchar *first = day_of(facts->release_date);
+
+		if (first == NULL)
+			g_clear_pointer(&out, g_free);
+	}
 	return MAX(wanted, day_us(out));
 }
 
@@ -561,12 +659,7 @@ axis_movie_derive_attention(
 		}
 	} else if (!axis_movie_available(facts, rules, &from)) {
 		state = AXIS_MOVIE_NOT_AVAILABLE;
-		if (from != NULL)
-			why = g_strdup_printf("Not searched for before %s (search from: %s).", from,
-				axis_movie_availability_label(facts->availability));
-		else
-			why = g_strdup_printf("No release date is known, and it is searched for from %s: it is not "
-				"searched for until TMDb gives a release date.", axis_movie_availability_label(facts->availability));
+		why = not_available_reason(facts, rules, from);
 	} else if (facts->root_id == 0) {
 		state = AXIS_MOVIE_ATTENTION;
 		kind = AXIS_ACQUIRE_ATTENTION_NO_ROOT;
