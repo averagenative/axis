@@ -22,8 +22,12 @@
  * import takes it as it takes any video of a download, and removes it with
  * the download as it removes any imported download's files.  Its names are
  * recorded before the move, so a run that dies in the middle finds the file
- * again (placing_*).  An import dismissed, assigned elsewhere or whose
- * download is deleted stops its titles (axis_import_disc_stop()).
+ * again (placing_*).  When the download is the disc folder itself, there is
+ * no folder that holds it in the download: the checked file stays in the
+ * work area, renamed to disc-<row>-<attempt>.mkv there, and the import takes
+ * it from there (disc-download-is-the-disc; axis_import_disc_work_file()).
+ * An import dismissed, assigned elsewhere or whose download is deleted stops
+ * its titles (axis_import_disc_stop()).
  */
 
 #ifndef _GNU_SOURCE
@@ -206,6 +210,68 @@ axis_import_disc_file_name_parse(
 	if (row_id != NULL)
 		*row_id = row;
 	return TRUE;
+}
+
+/* The name in the work area of a checked title imported from there: its
+ * output's, with .mkv for .tmp. */
+static gchar *
+work_name_of(const gchar *output)
+{
+	if (output == NULL || !g_str_has_prefix(output, "disc-") || !g_str_has_suffix(output, ".tmp") ||
+	    !axis_volume_write_work_name_valid(output))
+		return NULL;
+	return g_strdup_printf("%.*s.mkv", (gint)(strlen(output) - 4), output);
+}
+
+gboolean
+axis_import_disc_work_file(
+	const gchar *dir,
+	const gchar *name
+){
+	return g_strcmp0(dir, AXIS_VOLUME_WORK_DIR) == 0 && name != NULL && g_str_has_prefix(name, "disc-") &&
+		g_str_has_suffix(name, ".mkv") && axis_volume_write_work_name_valid(name);
+}
+
+gboolean
+axis_import_disc_work_path(
+	const gchar  *path,
+	const gchar **name
+){
+	const gchar *slash = path != NULL ? strchr(path, '/') : NULL;
+	g_autofree gchar *dir = slash != NULL ? g_strndup(path, (gsize)(slash - path)) : NULL;
+
+	if (name != NULL)
+		*name = NULL;
+	if (slash == NULL || !axis_import_disc_work_file(dir, slash + 1))
+		return FALSE;
+	if (name != NULL)
+		*name = slash + 1;
+	return TRUE;
+}
+
+gint
+axis_import_disc_open_work(
+	AxisVolumeGuard  *guard,
+	GError          **error
+){
+	struct stat st;
+	gint fd = openat(axis_volume_guard_get_fd(guard), AXIS_VOLUME_WORK_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+		O_NOCTTY | O_CLOEXEC);
+
+	if (fd < 0) {
+		gint err = errno;
+
+		g_set_error(error, G_IO_ERROR, g_io_error_from_errno(err), "The work area cannot be opened: %s",
+			g_strerror(err));
+		return -1;
+	}
+	if (fstat(fd, &st) != 0 || (guint64)st.st_dev != axis_volume_guard_get_dev(guard)) {
+		close(fd);
+		g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED, "The work area is not on the "
+			"volume's filesystem.");
+		return -1;
+	}
+	return fd;
 }
 
 /* The parent of a stored path ("" for a name at the top). */
@@ -882,7 +948,8 @@ checks_json(GPtrArray *checks)
 
 /* The folder that holds the disc folder (the assembled file goes there),
  * opened through @guard below the download: refused when the download is
- * the disc folder itself, since nothing may be written into it. */
+ * the disc folder itself, since nothing may be written into it (place()
+ * takes such a title from the work area instead: place_in_work()). */
 static gint
 open_beside(
 	AxisVolumeGuard *guard,
@@ -962,6 +1029,80 @@ still_checked(
 		(gint64)st->st_ctim.tv_sec == row->checked_ctime_sec && (gint)st->st_ctim.tv_nsec == row->checked_ctime_nsec;
 }
 
+/* A checked title whose download is the disc folder itself: nothing may be
+ * written inside it, so the file stays in the work area of the download's
+ * disk, under its output's name with .mkv (never over a file), and the
+ * import takes it from there (disc-download-is-the-disc).  A run taken up
+ * again finds it under either name. */
+static gboolean
+place_in_work(
+	AxisImport        *self,
+	AxisImportDiscRow *row,
+	gint64             source_volume_id,
+	gboolean          *placed,
+	gchar            **why,
+	GError           **error
+){
+	g_autoptr(AxisVolumeGuard) guard = NULL;
+	g_autofree gchar *name = work_name_of(row->output);
+	g_autofree gchar *stored = NULL;
+	g_autofree gchar *id = axis_import_int_text(row->id);
+	g_autofree gchar *ino_text = NULL;
+	GError *local = NULL;
+	struct stat st;
+	gboolean ok = FALSE;
+	const gchar *params[3];
+	gint work = -1;
+
+	*placed = FALSE;
+	*why = NULL;
+	guard = axis_volume_guard_acquire(self->storage, source_volume_id, AXIS_VOLUME_INTENT_WRITE, &local);
+	if (guard == NULL) {
+		*why = g_strdup_printf("The download's disk cannot be written now: %s", local->message);
+		g_error_free(local);
+		return TRUE;
+	}
+	work = name != NULL ? open_work(guard, FALSE, &local) : -1;
+	g_clear_error(&local);
+	/* Taken up again after it was given its name: the very file, as it was
+	 * checked (a rename changes no content, nor its time of change). */
+	if (work >= 0 && row->output_inode > 0 && fstatat(work, name, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+	    S_ISREG(st.st_mode) && st.st_nlink == 1 && (gint64)st.st_ino == row->output_inode &&
+	    (gint64)st.st_size == row->output_size && (row->checked_mtime_sec == 0 ||
+	    ((gint64)st.st_mtim.tv_sec == row->checked_mtime_sec && (gint)st.st_mtim.tv_nsec == row->checked_mtime_nsec)))
+		goto recorded;
+	if (work < 0 || fstatat(work, row->output, &st, AT_SYMLINK_NOFOLLOW) != 0 || !still_checked(row, &st)) {
+		*why = g_strdup("The assembled file is not in the work area of the download's disk as it was checked (gone, "
+			"changed, or not a plain file): it is assembled again when the import is retried.");
+		goto out;
+	}
+	if (!axis_volume_write_rename_work(guard, work, row->output, (guint64)st.st_ino, name, &local)) {
+		*why = g_strdup_printf("The assembled file could not be given its name in the work area of the download's disk "
+			"(%s): %s", name, local->message);
+		g_clear_error(&local);
+		goto out;
+	}
+recorded:
+	stored = g_strconcat(AXIS_VOLUME_WORK_DIR "/", name, NULL);
+	ino_text = axis_import_int_text((gint64)st.st_ino);
+	params[0] = id;
+	params[1] = stored;
+	params[2] = ino_text;
+	if (!axis_db_pool_exec(self->pool, "UPDATE import_disc_title SET state = 'placed', placed_name = $2,"
+	        " placed_inode = $3::bigint, placing_name = NULL, placing_temp = NULL, reason = NULL, updated_at = now()"
+	        " WHERE id = $1::bigint", 3, params, NULL, error))
+		goto fail;
+	*placed = TRUE;
+out:
+	ok = TRUE;
+fail:
+	if (work >= 0)
+		close(work);
+	if (guard != NULL)
+		axis_volume_guard_release(g_steal_pointer(&guard));
+	return ok;
+}
+
 /* An assembled file that passed its checks, moved from the work area into
  * the download's folder beside its disc folder, under a name of its own
  * (its import, title and row: axis_import_disc_file_name()), never over a
@@ -997,6 +1138,9 @@ place(
 
 	*placed = FALSE;
 	*why = NULL;
+	/* The download is the disc folder itself: taken from the work area. */
+	if (disc->stored[0] == '\0')
+		return place_in_work(self, row, source_volume_id, placed, why, error);
 	guard = axis_volume_guard_acquire(self->storage, source_volume_id, AXIS_VOLUME_INTENT_WRITE, &local);
 	if (guard == NULL) {
 		*why = g_strdup_printf("The download's disk cannot be written now: %s", local->message);
@@ -1210,7 +1354,8 @@ conclude(
 		}
 		*step = AXIS_IMPORT_DISC_BLOCKED;
 		*code = "disc_place";
-		*text = g_strdup_printf("%s The checked file waits in the work area; retry the import to move it.", why);
+		*text = g_strdup_printf("%s The checked file waits in the work area; retry the import to %s.", why,
+			disc->stored[0] == '\0' ? "take it from there" : "move it");
 		if (g_str_has_suffix(why, "assembled again when the import is retried.")) {
 			g_free(*text);
 			*text = g_steal_pointer(&why);
@@ -1218,8 +1363,9 @@ conclude(
 		return TRUE;
 	}
 	*step = AXIS_IMPORT_DISC_PLACED;
-	*text = g_strdup_printf("DVD title %u was assembled into one file, passed its %u checks, and is in the download's "
-		"folder: the import goes on with it.", row->title, checks->len);
+	*text = g_strdup_printf("DVD title %u was assembled into one file, passed its %u checks, and is in the %s: the "
+		"import goes on with it.", row->title, checks->len, disc->stored[0] == '\0' ? "work area of the download's disk" :
+		"download's folder");
 	return row_reload(self, row, error);
 }
 

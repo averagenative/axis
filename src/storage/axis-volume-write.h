@@ -83,8 +83,10 @@ axis_volume_write_temp_name_valid(const gchar *name);
 
 /* Whether @name is a name of Axis's in a work area: an attempt's output
  * ("<1-19 digits>-<1-3 digits>.tmp"), a DVD title being assembled
- * ("disc-<1-19 digits>-<1-3 digits>.tmp") or a kept trial
- * ("trial-<1-19 digits>.mkv" or ".mp4"), numbers without a leading zero. */
+ * ("disc-<1-19 digits>-<1-3 digits>.tmp"), one checked and imported from
+ * the work area because its download is the disc folder itself (the same
+ * with ".mkv") or a kept trial ("trial-<1-19 digits>.mkv" or ".mp4"),
+ * numbers without a leading zero. */
 gboolean
 axis_volume_write_work_name_valid(const gchar *name);
 

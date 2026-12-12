@@ -678,6 +678,9 @@ test_sign_in(Fixture *fx, gconstpointer data)
 	/* The page: a password, or a token, and the way by hand. */
 	start = get(fx, fx->admin, "/admin/notices/matrix", 200);
 	assert_has(start, "Add a Matrix room");
+	/* The steps for someone with no account for Axis yet. */
+	assert_has(start, "If Axis has no Matrix account yet");
+	assert_has(start, "<li>Make an account for Axis on your homeserver");
 	assert_has(start, "action=\"/admin/notices/matrix/sign-in\"");
 	assert_has(start, "action=\"/admin/notices/matrix/token\"");
 	assert_has(start, "name=\"homeserver\"");

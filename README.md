@@ -417,7 +417,8 @@ To report a problem, a person or an agent that looks after an installation
 follows [Report a problem](docs/REPORTING.md): it says what to gather, how to
 redact it, and how to file it with the issue forms. A suspected vulnerability
 goes to GitHub's private vulnerability reporting, not to a public issue.
-Agents that work in this repository read [`AGENTS.md`](AGENTS.md).
+Agents read [`AGENTS.md`](AGENTS.md), which points to one page for setting up
+Axis for a person and one for working in this repository.
 
 ## License and credits
 

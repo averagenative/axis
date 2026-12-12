@@ -9,7 +9,11 @@
  * never take a title, a dismissal that stops it, a job claimed again, names
  * of their own and never over a file, a checked file kept when it cannot be
  * moved, a film's choice made again, too many disc folders, a folder with
- * only VIDEO_TS.BUP, a title the job's reader would refuse)
+ * only VIDEO_TS.BUP, a title the job's reader would refuse); and a download
+ * that is the disc folder itself, imported from the work area
+ * (disc-download-is-the-disc: linked and moved, a run taken up again, an
+ * import the earlier release blocked, read-only storage and a library
+ * folder that cannot be written)
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Every disc is made up (tests/axis-test-dvd.c).  The decisions run on
@@ -58,6 +62,7 @@
 #include "probe/axis-probe.h"
 #include "quality/axis-quality-store.h"
 #include "storage/axis-file-check.h"
+#include "storage/axis-volume-write.h"
 #include "transcode/axis-conversion.h"
 #include "transcode/axis-conversion-run.h"
 #include "transcode/axis-estimator.h"
@@ -310,13 +315,14 @@ add_film(
 	return id;
 }
 
-/* A completed torrent of @release at downloads/@release, for @movie, and its
- * import requested: the import's id. */
+/* A completed download of @release by @protocol at downloads/@release, for
+ * @movie, and its import requested: the import's id. */
 static gint64
-open_import(
+open_import_as(
 	Fixture     *fx,
 	gint64       movie,
-	const gchar *release
+	const gchar *release,
+	const gchar *protocol
 ){
 	const gchar *title = q(fx, "SELECT title_id FROM movie WHERE id = %" G_GINT64_FORMAT, movie);
 	g_autofree gchar *rel = g_strconcat("downloads/", release, NULL);
@@ -330,19 +336,29 @@ open_import(
 
 	download = q(fx, "INSERT INTO download (client_id, client_name, client_ref, protocol, source, release_name,"
 		" title_id, title_label, module, state, size_bytes, done_bytes, client_path, volume_id, rel_path, sent_at,"
-		" completed_at) VALUES (%" G_GINT64_FORMAT ", 'SABnzbd', 'ref-%s', 'torrent', 'file', '%s', %s, '%s',"
+		" completed_at) VALUES (%" G_GINT64_FORMAT ", 'SABnzbd', 'ref-%s', '%s', 'file', '%s', %s, '%s',"
 		" 'movies', 'completed', 1000, 1000, '/data/%s', %" G_GINT64_FORMAT ", '%s', now(), now()) RETURNING id",
-		fx->client_id, release, release, title, release, rel, fx->volume_id, rel);
+		fx->client_id, release, protocol, release, title, release, rel, fx->volume_id, rel);
 	id = g_ascii_strtoll(download, NULL, 10);
 	grab = q(fx, "INSERT INTO movie_grab (movie_id, release_name, protocol, name_key, download_id, sent_at,"
-		" completed_at) VALUES (%" G_GINT64_FORMAT ", '%s', 'torrent', lower('1:0:%s'), %" G_GINT64_FORMAT ", now(),"
-		" now()) RETURNING id", movie, release, release, id);
+		" completed_at) VALUES (%" G_GINT64_FORMAT ", '%s', '%s', lower('1:0:%s'), %" G_GINT64_FORMAT ", now(),"
+		" now()) RETURNING id", movie, release, protocol, release, id);
 	g_assert_nonnull(grab);
 	conn = axis_db_pool_acquire(fx->t->pool, &error);
 	g_assert_true(axis_import_request(fx->import, conn, AXIS_MOVIES_MODULE_ID, id, &import_id, &created, &error));
 	axis_db_pool_release(fx->t->pool, conn);
 	g_assert_no_error(error);
 	return import_id;
+}
+
+/* A completed torrent of @release (open_import_as()). */
+static gint64
+open_import(
+	Fixture     *fx,
+	gint64       movie,
+	const gchar *release
+){
+	return open_import_as(fx, movie, release, "torrent");
 }
 
 /* This server does no heavy work: a title no worker takes is blocked. */
@@ -946,6 +962,11 @@ test_assemble_here(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(g_stat(assembled, &st), ==, 0);
 	g_assert_cmpuint(st.st_nlink, ==, 2);
 	g_assert_cmpuint(work_outputs(fx), ==, 0);
+	/* Said as before disc-download-is-the-disc: nothing of a work area. */
+	g_assert_cmpstr(q(fx, "SELECT count(*) FROM movie_event WHERE kind = 'imported' AND text LIKE '%%work area%%'"), ==,
+		"0");
+	g_assert_cmpstr(q(fx, "SELECT coalesce(reason_text, '') LIKE '%%work area%%' FROM import WHERE id = %"
+		G_GINT64_FORMAT, id), ==, "f");
 }
 
 /* An information file that claims 95 minutes for six seconds of VOBs: the
@@ -1898,6 +1919,10 @@ test_place_fails_keeps(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(run(fx, id), ==, "blocked");
 	assert_state(fx, id, "blocked/disc_place");
 	assert_contains(reason_text(fx, id), "The checked file waits in the work area");
+	/* (The sentence of a disc in a folder of its own, as it was before
+	 * disc-download-is-the-disc.) */
+	assert_contains(reason_text(fx, id), "by a file Axis did not put there: move those files and retry the import. The "
+		"checked file waits in the work area; retry the import to move it.");
 	g_assert_cmpstr(q(fx, "SELECT state FROM import_disc_title WHERE id = %" G_GINT64_FORMAT, row), ==, "assembled");
 	g_assert_cmpuint(work_outputs(fx), ==, 1);
 	for (other = 0; other <= 9; other = other == 0 ? 2 : other + 1) {
@@ -1911,6 +1936,401 @@ test_place_fails_keeps(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(run(fx, id), ==, "imported");
 	g_assert_cmpstr(q(fx, "SELECT placed_inode FROM import_disc_title WHERE id = %" G_GINT64_FORMAT, row), ==, inode);
 	g_assert_cmpstr(q(fx, "SELECT count(*) FROM job WHERE kind = 'import.disc'"), ==, "1");
+}
+
+/* ── A download that is the disc folder itself ──────────────────── */
+
+/* (disc-download-is-the-disc.)  What the import's page and the film's
+ * history say of where the file came from. */
+#define FROM_WORK "The file came from the work area of Disk one: Axis assembled DVD title 1 there from the disc " \
+	"folder that is the download itself, because it writes nothing inside a disc folder."
+
+/* What the earlier release said, and left, when it could not place such a
+ * title (its import blocked with disc_place, the title assembled). */
+#define EARLIER_REFUSAL "The download is the disc folder itself: Axis puts the assembled file beside the disc " \
+	"folder, in the download, and never inside it. Put the disc folder in a folder of its own and retry the import."
+
+/* The names in a folder, sorted, one a line. */
+static gchar *
+names_in(const gchar *path)
+{
+	GString *out = g_string_new(NULL);
+	GDir *dir = g_dir_open(path, 0, NULL);
+	g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
+	const gchar *name;
+	guint i;
+
+	while (dir != NULL && (name = g_dir_read_name(dir)) != NULL)
+		g_ptr_array_add(names, g_strdup(name));
+	if (dir != NULL)
+		g_dir_close(dir);
+	g_ptr_array_sort(names, compare_names);
+	for (i = 0; i < names->len; i++)
+		g_string_append_printf(out, "%s\n", (const gchar *)g_ptr_array_index(names, i));
+	return g_string_free(out, FALSE);
+}
+
+/* The work area's file of the title of row @row (its first attempt), by
+ * @extension. */
+static gchar *
+in_work(
+	Fixture     *fx,
+	gint64       row,
+	const gchar *extension
+){
+	g_autofree gchar *name = g_strdup_printf("disc-%" G_GINT64_FORMAT "-1.%s", row, extension);
+
+	return g_build_filename(fx->disk, ".axis-work", name, NULL);
+}
+
+/* A disc made with ffmpeg whose files are the download's own (VIDEO_TS.IFO
+ * at the download's top), its import opened for Hearth by @protocol, run
+ * once (the title handed to this server), and the title assembled and
+ * measured here: FALSE (the test skips) without ffmpeg.  *@before: the
+ * download's files as they were. */
+static gboolean
+itself_assembled(
+	Fixture     *fx,
+	const gchar *protocol,
+	gint64      *import_id,
+	gint64      *row,
+	gchar      **before
+){
+	AxisTestDvdSpec spec;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *folder = g_build_filename(fx->downloads, RELEASE, NULL);
+	g_autofree gchar *ifo = g_build_filename(folder, "VIDEO_TS.IFO", NULL);
+
+	axis_test_dvd_spec_one(&spec);
+	if (!real_disc_at(fx, "", &spec))
+		return FALSE;
+	g_assert_true(g_file_test(ifo, G_FILE_TEST_IS_REGULAR));
+	*before = tree(folder);
+	*import_id = open_import_as(fx, add_film(fx, "107"), RELEASE, protocol);
+	g_assert_cmpstr(run(fx, *import_id), ==, "waiting");
+	assert_state(fx, *import_id, "waiting/disc_assembling");
+	*row = disc_row(fx, *import_id);
+	g_assert_cmpstr(q(fx, "SELECT '[' || folder || '] ' || output FROM import_disc_title WHERE id = %" G_GINT64_FORMAT,
+		*row), ==, q(fx, "SELECT '[] disc-%" G_GINT64_FORMAT "-1.tmp'", *row));
+	g_assert_true(axis_import_disc_run_here(fx->import, *row, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(q(fx, "SELECT state FROM import_disc_title WHERE id = %" G_GINT64_FORMAT, *row), ==, "assembled");
+	return TRUE;
+}
+
+/* Imported, from the work area: the title placed there under its .mkv
+ * name, the very file checked; the film's file that one, as DVD; the
+ * download exactly as it was and nothing new beside it; one assembly; the
+ * import's page and the film's history say where the file came from. */
+static void
+assert_itself_imported(
+	Fixture     *fx,
+	gint64       id,
+	gint64       row,
+	const gchar *before
+){
+	g_autofree gchar *folder = g_build_filename(fx->downloads, RELEASE, NULL);
+	g_autofree gchar *after = tree(folder);
+	g_autofree gchar *placed = g_strdup_printf(".axis-work/disc-%" G_GINT64_FORMAT "-1.mkv", row);
+	g_autofree gchar *want = g_strconcat("placed ", placed, NULL);
+
+	assert_state(fx, id, "imported");
+	g_assert_cmpstr(q(fx, "SELECT state || ' ' || placed_name FROM import_disc_title WHERE id = %" G_GINT64_FORMAT, row),
+		==, want);
+	g_assert_cmpstr(q(fx, "SELECT placed_inode = output_inode FROM import_disc_title WHERE id = %" G_GINT64_FORMAT, row),
+		==, "t");
+	g_assert_cmpstr(q(fx, "SELECT path FROM import_file WHERE import_id = %" G_GINT64_FORMAT " AND role = 'film'"
+		" AND accepted", id), ==, placed);
+	g_assert_cmpstr(q(fx, "SELECT quality FROM import WHERE id = %" G_GINT64_FORMAT, id), ==, "dvd");
+	g_assert_cmpstr(q(fx, "SELECT count(*) FROM movie_file mf JOIN library_file lf ON lf.id = mf.file_id"
+		" WHERE lf.rel_path LIKE 'Hearth (1995)%%.mkv' AND mf.quality = 'dvd'"), ==, "1");
+	g_assert_cmpstr(q(fx, "SELECT count(*) FROM job WHERE kind = 'import.disc'"), ==, "1");
+	g_assert_cmpstr(after, ==, before);
+	{
+		g_autofree gchar *names = names_in(fx->downloads);
+
+		g_assert_cmpstr(names, ==, RELEASE "\n");
+	}
+	assert_contains(reason_text(fx, id), FROM_WORK);
+	g_assert_cmpstr(q(fx, "SELECT count(*) FROM movie_event WHERE kind = 'imported' AND strpos(text, '%s') > 0",
+		FROM_WORK), ==, "1");
+}
+
+/* One tidying of the work areas, as the conversions' tidy job makes it:
+ * whether it lists the work area's @name as a leftover of Axis's (one
+ * nothing accounts for).  @due: every leftover listed before was first seen
+ * longer ago than the grace time (a day), so that one still not accounted
+ * for goes now. */
+static gboolean
+tidy_lists(
+	Fixture     *fx,
+	const gchar *name,
+	gboolean     due
+){
+	g_autoptr(GError) error = NULL;
+	AxisConversionTidyReport report;
+	AxisEstimator *estimator;
+	AxisConversions *conv;
+
+	if (due)
+		q(fx, "UPDATE conversion_leftover SET first_seen_at = now() - interval '2 days'");
+	estimator = axis_estimator_new(fx->t->pool, fx->t->storage, fx->settings);
+	conv = axis_conversions_new(fx->t->pool, fx->settings, fx->t->storage, fx->probe, estimator);
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_conversions_tidy(conv, &report, &error));
+	g_assert_no_error(error);
+	axis_conversions_unref(conv);
+	axis_estimator_unref(estimator);
+	return g_strcmp0(q(fx, "SELECT count(*) FROM conversion_leftover WHERE name = '%s' AND ours", name), "1") == 0;
+}
+
+/* The library's file of the film, and its inode. */
+static guint64
+library_inode(Fixture *fx)
+{
+	const gchar *rel = q(fx, "SELECT lf.rel_path FROM movie_file mf JOIN library_file lf ON lf.id = mf.file_id");
+	g_autofree gchar *path = NULL;
+	GStatBuf st;
+
+	g_assert_nonnull(rel);
+	path = g_build_filename(fx->films, rel, NULL);
+	g_assert_cmpint(g_stat(path, &st), ==, 0);
+	return (guint64)st.st_ino;
+}
+
+/* A download whose top folder is the disc folder: the title is assembled
+ * and checked as any, stays in the work area of the download's disk under
+ * disc-<row>-<attempt>.mkv, and is imported from there (a hardlink here, so
+ * the work area keeps a second name of the library's file until the tidy
+ * job removes it).  Before, the import was blocked with disc_place. */
+static void
+test_itself(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *kept = NULL;
+	GStatBuf st;
+	gint64 id = 0;
+	gint64 row = 0;
+
+	(void)data;
+	if (!itself_assembled(fx, "torrent", &id, &row, &before))
+		return;
+	g_assert_cmpstr(run(fx, id), ==, "imported");
+	assert_itself_imported(fx, id, row, before);
+	kept = in_work(fx, row, "mkv");
+	g_assert_cmpint(g_stat(kept, &st), ==, 0);
+	g_assert_cmpuint(st.st_nlink, ==, 2);
+	g_assert_cmpuint((guint64)st.st_ino, ==, library_inode(fx));
+	g_assert_cmpstr(q(fx, "SELECT mode FROM import WHERE id = %" G_GINT64_FORMAT, id), ==, "hardlink");
+	/* The import done, the work area's name is a leftover of Axis's: the
+	 * tidy job lists it, and removes it after the grace time; the library's
+	 * file stays. */
+	{
+		g_autofree gchar *name = g_path_get_basename(kept);
+		guint64 inode = library_inode(fx);
+
+		g_assert_true(tidy_lists(fx, name, FALSE));
+		g_assert_true(g_file_test(kept, G_FILE_TEST_IS_REGULAR));
+		g_assert_false(tidy_lists(fx, name, TRUE));
+		g_assert_false(g_file_test(kept, G_FILE_TEST_EXISTS));
+		g_assert_cmpuint(library_inode(fx), ==, inode);
+	}
+}
+
+/* The same with import.take_files "move" (a Usenet download): the file is
+ * renamed out of the work area into the library; nothing is left there. */
+static void
+test_itself_moved(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *kept = NULL;
+	gint64 id = 0;
+	gint64 row = 0;
+	const gchar *inode;
+
+	(void)data;
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_TAKE, AXIS_IMPORT_TAKE_MOVE, &error));
+	g_assert_no_error(error);
+	if (!itself_assembled(fx, "usenet", &id, &row, &before))
+		return;
+	g_assert_cmpstr(run(fx, id), ==, "imported");
+	assert_itself_imported(fx, id, row, before);
+	g_assert_cmpstr(q(fx, "SELECT mode || ' ' || source_state FROM import_file WHERE import_id = %" G_GINT64_FORMAT
+		" AND role = 'film'", id), ==, "move moved");
+	kept = in_work(fx, row, "mkv");
+	g_assert_false(g_file_test(kept, G_FILE_TEST_EXISTS));
+	g_assert_cmpuint(work_outputs(fx), ==, 0);
+	inode = q(fx, "SELECT placed_inode FROM import_disc_title WHERE id = %" G_GINT64_FORMAT, row);
+	g_assert_cmpuint(g_ascii_strtoull(inode, NULL, 10), ==, library_inode(fx));
+}
+
+/* A run that died after the checked file got its .mkv name in the work
+ * area, before that was recorded (the title still "assembled"): the run
+ * taken up again finds that very file under its new name and imports it;
+ * nothing is assembled again. */
+static void
+test_itself_rerun(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *output = NULL;
+	g_autofree gchar *named = NULL;
+	gint64 id = 0;
+	gint64 row = 0;
+
+	(void)data;
+	if (!itself_assembled(fx, "torrent", &id, &row, &before))
+		return;
+	output = in_work(fx, row, "tmp");
+	named = in_work(fx, row, "mkv");
+	g_assert_cmpint(g_rename(output, named), ==, 0);
+	q(fx, "UPDATE import SET state = 'running' WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_cmpstr(run(fx, id), ==, "imported");
+	assert_itself_imported(fx, id, row, before);
+	g_assert_false(g_file_test(output, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(named, G_FILE_TEST_IS_REGULAR));
+}
+
+/* An import the earlier release blocked with disc_place (the download is
+ * the disc folder itself), its checked file waiting in the work area: Retry
+ * takes that very file from there; nothing is assembled again. */
+static void
+test_itself_retry_blocked(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *output = NULL;
+	g_autofree gchar *earlier = NULL;
+	gint64 id = 0;
+	gint64 row = 0;
+
+	(void)data;
+	if (!itself_assembled(fx, "torrent", &id, &row, &before))
+		return;
+	/* As the earlier release left it. */
+	earlier = g_strconcat(EARLIER_REFUSAL, " The checked file waits in the work area; retry the import to move it.",
+		NULL);
+	q(fx, "UPDATE import_disc_title SET reason = '%s' WHERE id = %" G_GINT64_FORMAT, EARLIER_REFUSAL, row);
+	q(fx, "UPDATE import SET state = 'blocked', reason = 'disc_place', reason_text = '%s', blockers ="
+		" jsonb_build_array(jsonb_build_object('c', 'disc_place', 'o', false, 't', '%s')) WHERE id = %" G_GINT64_FORMAT,
+		earlier, earlier, id);
+	assert_state(fx, id, "blocked/disc_place");
+	output = in_work(fx, row, "tmp");
+	g_assert_true(g_file_test(output, G_FILE_TEST_IS_REGULAR));
+	{
+		g_autofree gchar *name = g_path_get_basename(output);
+
+		g_assert_false(tidy_lists(fx, name, TRUE));
+		g_assert_true(g_file_test(output, G_FILE_TEST_IS_REGULAR));
+	}
+
+	g_assert_true(axis_import_act(fx->import, id, AXIS_IMPORT_ACT_RETRY, -1, 0, "root", NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(run(fx, id), ==, "imported");
+	assert_itself_imported(fx, id, row, before);
+	g_assert_false(g_file_test(output, G_FILE_TEST_EXISTS));
+}
+
+/* Read-only storage: the import waits and writes nothing, the checked file
+ * not even renamed in the work area; switched off, it is imported.  Then a
+ * library folder Axis cannot write (not as root): the title is placed in
+ * the work area, the film's file cannot be put in the library, and the
+ * checked file stays where it is; once the folder can be written, the run
+ * taken up again imports that very file, assembled once. */
+static void
+test_itself_read_only(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *output = NULL;
+	g_autofree gchar *named = NULL;
+	g_autofree gchar *folder = NULL;
+	gint64 id = 0;
+	gint64 row = 0;
+
+	(void)data;
+	if (!itself_assembled(fx, "torrent", &id, &row, &before))
+		return;
+	output = in_work(fx, row, "tmp");
+	named = in_work(fx, row, "mkv");
+	folder = g_build_filename(fx->downloads, RELEASE, NULL);
+
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "true", &error));
+	g_assert_no_error(error);
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+	g_assert_cmpstr(run(fx, id), ==, "waiting");
+	assert_state(fx, id, "waiting/read_only");
+	g_assert_cmpstr(q(fx, "SELECT state FROM import_disc_title WHERE id = %" G_GINT64_FORMAT, row), ==, "assembled");
+	g_assert_true(g_file_test(output, G_FILE_TEST_IS_REGULAR));
+	g_assert_false(g_file_test(named, G_FILE_TEST_EXISTS));
+	g_assert_cmpstr(q(fx, "SELECT count(*) FROM movie_file"), ==, "0");
+	{
+		g_autofree gchar *after = tree(folder);
+
+		g_assert_cmpstr(after, ==, before);
+	}
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+	g_assert_no_error(error);
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+
+	if (geteuid() != 0) {
+		g_assert_cmpint(g_chmod(fx->films, 0555), ==, 0);
+		g_assert_cmpstr(run(fx, id), !=, "imported");
+		g_assert_cmpint(g_chmod(fx->films, 0755), ==, 0);
+		g_assert_cmpstr(q(fx, "SELECT state FROM import_disc_title WHERE id = %" G_GINT64_FORMAT, row), ==, "placed");
+		g_assert_false(g_file_test(output, G_FILE_TEST_EXISTS));
+		g_assert_true(g_file_test(named, G_FILE_TEST_IS_REGULAR));
+		g_assert_cmpstr(q(fx, "SELECT count(*) FROM movie_file"), ==, "0");
+		/* The import's while it is open: the tidy job leaves it. */
+		{
+			g_autofree gchar *name = g_path_get_basename(named);
+
+			g_assert_false(tidy_lists(fx, name, TRUE));
+			g_assert_true(g_file_test(named, G_FILE_TEST_IS_REGULAR));
+		}
+		{
+			g_autofree gchar *after = tree(folder);
+
+			g_assert_cmpstr(after, ==, before);
+		}
+		if (g_strcmp0(q(fx, "SELECT state FROM import WHERE id = %" G_GINT64_FORMAT, id), "blocked") == 0) {
+			g_assert_true(axis_import_act(fx->import, id, AXIS_IMPORT_ACT_RETRY, -1, 0, "root", NULL, &error));
+			g_assert_no_error(error);
+		}
+	}
+	g_assert_cmpstr(run(fx, id), ==, "imported");
+	assert_itself_imported(fx, id, row, before);
+}
+
+/* The names of the work area this change adds, and the paths that are
+ * one; nothing else is (disc-download-is-the-disc). */
+static void
+test_itself_names(void)
+{
+	const gchar *name = NULL;
+
+	g_assert_true(axis_volume_write_work_name_valid("disc-12-1.tmp"));
+	g_assert_true(axis_volume_write_work_name_valid("disc-12-1.mkv"));
+	g_assert_true(axis_volume_write_work_name_valid("12-1.tmp"));
+	g_assert_false(axis_volume_write_work_name_valid("12-1.mkv"));
+	g_assert_false(axis_volume_write_work_name_valid("disc-12.mkv"));
+	g_assert_false(axis_volume_write_work_name_valid("disc-012-1.mkv"));
+	g_assert_false(axis_volume_write_work_name_valid("disc-12-1.mp4"));
+	g_assert_false(axis_volume_write_work_name_valid("disc-12-1.mkv/x"));
+	g_assert_true(axis_import_disc_work_path(".axis-work/disc-12-1.mkv", &name));
+	g_assert_cmpstr(name, ==, "disc-12-1.mkv");
+	g_assert_false(axis_import_disc_work_path(".axis-work/disc-12-1.tmp", NULL));
+	g_assert_false(axis_import_disc_work_path("disc-12-1.mkv", NULL));
+	g_assert_false(axis_import_disc_work_path("Box/disc-12-1.mkv", NULL));
+	g_assert_false(axis_import_disc_work_path(".axis-work/x/disc-12-1.mkv", NULL));
+	g_assert_false(axis_import_disc_work_path("a/.axis-work/disc-12-1.mkv", NULL));
+	g_assert_false(axis_import_disc_work_path(".axis-work/trial-5.mkv", NULL));
+	g_assert_false(axis_import_disc_work_path(NULL, NULL));
+	g_assert_true(axis_import_disc_work_file(".axis-work", "disc-3-2.mkv"));
+	g_assert_false(axis_import_disc_work_file("", "disc-3-2.mkv"));
+	g_assert_false(axis_import_disc_work_file(".axis-work", "DVD title 01 from import 3 (assembled by Axis, 4).mkv"));
 }
 
 /* A small Matroska file made by ffmpeg at @path (what a title placed earlier
@@ -2104,6 +2524,12 @@ main(
 	ADD("/import-disc/decide/too-many-discs", test_too_many_discs);
 	ADD("/import-disc/decide/backup-only", test_backup_only);
 	ADD("/import-disc/decide/unplannable-title", test_unplannable_title);
+	g_test_add_func("/import-disc/itself/names", test_itself_names);
+	ADD("/import-disc/itself/imported", test_itself);
+	ADD("/import-disc/itself/moved", test_itself_moved);
+	ADD("/import-disc/itself/rerun", test_itself_rerun);
+	ADD("/import-disc/itself/retry-blocked", test_itself_retry_blocked);
+	ADD("/import-disc/itself/read-only", test_itself_read_only);
 #undef ADD
 	status = g_test_run();
 	axis_test_worker_cleanup();

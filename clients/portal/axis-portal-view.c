@@ -230,7 +230,8 @@ static gchar *
 list_label(const gchar *list)
 {
 	static const gchar *const known[][2] = {
-		{ "popular", "Popular" }, { "trending", "Trending" }, { "released", "Released" }, { "now", "Out now" }, { "upcoming", "Upcoming" },
+		{ "popular", "Popular" }, { "trending", "Trending" }, { "released", "Released" },
+		{ "now", "In cinemas or on the air" }, { "upcoming", "Coming soon" },
 		{ "top_rated", "Top rated" }
 	};
 	gchar *label;

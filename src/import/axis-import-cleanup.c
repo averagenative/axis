@@ -33,6 +33,7 @@
 #endif
 
 #include "import/axis-import-private.h"
+#include "import/axis-import-disc.h"
 #include "plugin/axis-plugin-manager.h"
 
 #include <errno.h>
@@ -1483,8 +1484,14 @@ axis_import_moved_sources(
 			{
 				const gchar *slash = strrchr(bytes->str, '/');
 				const gchar *last = strrchr(source_path, '/');
+				const gchar *work_name = NULL;
 
-				if (bytes->len == 0) {
+				/* A checked DVD title taken from the work area of the
+				 * download's disk (disc-download-is-the-disc). */
+				if (axis_import_disc_work_path(path, &work_name)) {
+					name = g_strdup(work_name);
+					dir = axis_import_disc_open_work(guard, &local);
+				} else if (bytes->len == 0) {
 					parent = last != NULL ? g_strndup(source_path, (gsize)(last - source_path)) : g_strdup("");
 					name = g_strdup(last != NULL ? last + 1 : source_path);
 					dir = axis_volume_guard_open_dir(guard, parent, &local);
