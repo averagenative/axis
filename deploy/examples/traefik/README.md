@@ -107,8 +107,8 @@ not by a person. [The security review](../../README.md#the-security-review)
 in the deployment guide says what it covered and what it left. Keep the portal behind HTTPS, as here,
 and keep its token secret.
 
-The portal needs an image that contains `axis-portal`: a release after
-0.1.0-rc5, or an image that you build (`make container`, then
+The portal needs an image that contains `axis-portal`: the release
+0.1.0-rc3 or a later one, or an image that you build (`make container`, then
 `AXIS_IMAGE=localhost/axis:latest` in `.env`).
 
 What the file adds:

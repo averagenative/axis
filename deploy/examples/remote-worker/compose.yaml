@@ -17,7 +17,7 @@
 services:
   worker:
     # EDIT: the same version as Axis on the server.
-    image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:0.1.0-rc5}
+    image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:0.1.0-rc6}
     container_name: axis-worker
     entrypoint: ["/usr/bin/axis-worker"]
     restart: unless-stopped

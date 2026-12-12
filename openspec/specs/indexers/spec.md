@@ -235,11 +235,11 @@ An indexer SHALL keep the address it was stored with when the built-in default a
 - **THEN** its stored address is unchanged when it is read, listed or saved again
 
 ### Requirement: Built-in site definitions
-The daemon SHALL ship site definitions it maintains and tests for TorrentProject, LimeTorrents, TheRARBG and Torrents-CSV, compiled into it, with ids beginning with `axis-`. Each SHALL be offered on the Indexers page with one sentence saying what the site is and what it can be searched by, and SHALL be added with no file to install and no key; nothing SHALL be asked of a site until an administrator adds it. At every start each built-in definition's stored copy SHALL be made the one this daemon ships.
+The daemon SHALL ship site definitions it maintains and tests for LimeTorrents, TheRARBG and Torrents-CSV, compiled into it, with ids beginning with `axis-`. Each SHALL be offered on the Indexers page with one sentence saying what the site is and what it can be searched by, and SHALL be added with no file to install and no key; nothing SHALL be asked of a site until an administrator adds it. At every start each built-in definition's stored copy SHALL be made the one this daemon ships.
 
 #### Scenario: Offered
 - **WHEN** the Indexers page is opened on a fresh installation
-- **THEN** TorrentProject, LimeTorrents, TheRARBG and Torrents-CSV are offered to add, and no request is made to any of them
+- **THEN** LimeTorrents, TheRARBG and Torrents-CSV are offered to add, and no request is made to any of them
 
 #### Scenario: An older copy after a restore
 - **WHEN** the daemon starts on a database whose built-in definition is an older copy
@@ -456,4 +456,34 @@ The daemon SHALL ask a switched-on indexer that does not answer, or fails, again
 #### Scenario: Held by Axis for its pages
 - **WHEN** a site's pages no longer look as its definition expects, and its hold's hour is over
 - **THEN** the job does not ask it: a search, or a person's test or check, does
+
+### Requirement: A built-in definition no longer shipped
+The daemon SHALL keep a list of the built-in definitions it shipped once and no longer ships, each with why; TorrentProject SHALL be on it, because its site is gone. Nothing of such a definition SHALL run: neither the copy a database holds nor an override. A search, a test, a check or a fetch of an indexer that runs one SHALL be refused before any request, in one sentence that says Axis no longer ships the definition and why, that the indexer asks nothing, and that it can be deleted; a search of every indexer SHALL pass it over and say why, and none of this SHALL mark it as failing. At every start the daemon SHALL switch off each indexer that runs one, keep the indexer with its name, address and settings, and say so in the log; once no indexer runs it, the start SHALL remove its stored rows, its override's too. The indexer's page and its row SHALL show the sentence, and the definition SHALL be listed as no longer shipped and not usable, saying what to do; no indexer SHALL be added from it.
+
+#### Scenario: An indexer made from TorrentProject by an earlier version
+- **WHEN** the daemon starts on a database where an indexer runs TorrentProject's definition
+- **THEN** the indexer is switched off and kept, the log says so, and its page says "Axis no longer ships the TorrentProject site definition because the site is gone, so this indexer asks nothing and you can delete it."
+
+#### Scenario: Switched on again
+- **WHEN** an administrator switches that indexer on, then searches it or tests it
+- **THEN** nothing is asked of any site, and the search or test is refused with the same sentence
+
+#### Scenario: Deleted
+- **WHEN** the administrator deletes the indexer and the daemon starts again
+- **THEN** TorrentProject's stored definition and its override are removed, and the log says so
+
+#### Scenario: Never added
+- **WHEN** the daemon starts on a database that holds TorrentProject's definition and no indexer runs it
+- **THEN** its stored rows are removed, and TorrentProject is not offered or listed
+
+### Requirement: A site that moved is named
+When an indexer's site, native or through a definition, answers a request with a redirect to another address, the daemon SHALL NOT follow it, and the indexer's message SHALL name where it points by its scheme and host only, so that an administrator can copy it into the indexer's address. The redirect's Location is untrusted: it SHALL be named only when it is plain printable ASCII, its scheme is http or https, its host is a DNS name or an IPv4 address of letters, digits, dots and hyphens of at most 253 characters, and it names no port other than its scheme's own; otherwise the message SHALL say only that the site redirects. No port, path, query, user or fragment SHALL be named, and the indexer's stored address SHALL NOT be changed.
+
+#### Scenario: A site that moved, named
+- **WHEN** a YTS indexer's address answers 301 with the Location `https://new-home.example/`
+- **THEN** the indexer is failing with "YTS redirects to another address, https://new-home.example, which Axis does not follow: if the site has moved, change its address here", nothing is asked at the other address, and the indexer's address is unchanged
+
+#### Scenario: What is not named
+- **WHEN** the Location is not a plain web address (another scheme, a port that is not its scheme's, an IPv6 address, characters that are not a host's, or a host longer than 253 characters)
+- **THEN** the message says the site redirects to another address without naming it
 

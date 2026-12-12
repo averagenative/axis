@@ -274,7 +274,7 @@ jobs:
 
       # Signs the digest, not a tag, so every tag of this build is covered.
       # Verify with:
-      #   cosign verify ghcr.io/averagenative/axis:0.1.0-rc5 \
+      #   cosign verify ghcr.io/averagenative/axis:0.1.0-rc6 \
       #     --certificate-identity-regexp '^https://github.com/averagenative/axis/' \
       #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
       - name: Sign
