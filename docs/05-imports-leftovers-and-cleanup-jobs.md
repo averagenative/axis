@@ -290,6 +290,42 @@ Axis, 34).mkv`. Axis never writes over a file there. If the file cannot be
 put there, it waits in the disk's work area, and **Retry this import**
 puts it there without making it again.
 
+### When the download is the disc folder itself
+
+Some downloads have the disc's files at their top, with no folder around
+them: `VIDEO_TS.IFO` and the VOB files are in the download's own folder.
+Axis never writes inside a disc folder, so it does not put the file in
+the download. The file stays in the work area of the download's disk (the
+`.axis-work` folder at the top of the disk), with a name such as
+`disc-34-1.mkv`, and Axis imports it from there. You do not need to change
+the download.
+
+The import follows the same rules as for any other download. Axis writes
+nothing while **Read-only storage** is on. On one disk, the file is moved
+or hardlinked into the library, as **Files taken from a download** says.
+Across disks, Axis makes a verified copy if there is room, or blocks the
+import when **Download and library on different disks** says to block
+instead of copying.
+
+On the import's page, the card **The disc in this download** says that
+the title's file is in the work area of the download's disk, and why. The
+**Files in the download** table lists the file as
+`.axis-work/disc-34-1.mkv`, a place on the disk, not in the download.
+After the import, the page and the movie's history say where the file
+came from, for example: "The file came from the work area of Disk one:
+Axis assembled DVD title 1 there from the disc folder that is the
+download itself, because it writes nothing inside a disc folder."
+
+With a hardlink, the work area keeps a second name of the library's file,
+which takes no more room. The tidy job of the conversions removes that
+name after the time **Remove work-area leftovers after** sets (Settings,
+Conversions; one day by default). The library's file stays.
+
+Earlier releases of Axis blocked such an import and said "The download is
+the disc folder itself". If the import's page says that, select **Retry
+this import**. Axis takes the checked file from the work area and does not
+make it again.
+
 If you dismiss the import, assign it to another title, or delete its
 download while a title is being made or checked, Axis stops that work and
 removes the file it was making.
@@ -909,6 +945,13 @@ Here is what happens in each case:
   check 3 allows (a timestamp the same as the one before, or one step
   earlier) were seen in the decodes of real discs' files. That check 3
   passes them has run in tests only.
+
+- Importing a download that is the disc folder itself, from the work area,
+  has run in tests only, on made-up discs, on a real database and a real
+  directory for the disk: with a hardlink and with a move on one disk, a
+  run taken up again, a retry of an import that an earlier release
+  blocked, and read-only storage. A copy across disks, and a series' DVD
+  of this kind, have not run.
 
 - **Import a series by hand**, **Assign by hand** on an import that ended
   imported, renaming a file to match its link, and putting a removed
