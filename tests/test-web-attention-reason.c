@@ -266,6 +266,8 @@ static const Case cases[] = {
 	{ "plugins.not_running", "", 1, "-", NULL, NULL, 0, NULL, "No plugin that is switched on fails to run now.", T },
 	{ "plugins.parked", "", 2, "-", NULL, NULL, 0, NULL,
 	  "No plugin event from the last seven days is left undelivered now, down from 2.", T },
+	{ "requests.no_defaults", "", 1, "-", NULL, NULL, 0, NULL, "The defaults for requested titles are no longer missing.",
+	  T },
 	{ "requests.not_added", "", 1, "-", NULL, NULL, 0, NULL, "No approved request is left waiting to be added now.", T },
 	{ "requests.portal_limit", "", 2, "-", NULL, NULL, 0, NULL,
 	  "Axis has not seen the request portal hit a limit in the last 24 hours.", T },

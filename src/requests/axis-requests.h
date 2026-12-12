@@ -762,6 +762,7 @@ typedef struct
 	gint64    id;
 	gchar    *username;
 	gboolean  admin;
+	gboolean  requester;	/* the request portal only */
 	gboolean  disabled;
 	gboolean  auto_movies;
 	gboolean  auto_series;

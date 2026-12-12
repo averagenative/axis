@@ -471,6 +471,7 @@ ask for the title either.
 | "The title is closed to requests." | An administrator closed the title. Only an administrator can open it again. |
 | "Series cannot be requested here." | The TV module is off. An administrator can switch it on under **System**, then **General**, then **Modules**. |
 | "Choose a library folder and a quality profile for it." | No default is set, and the approval named none. Choose both and approve again. |
+| A request waits although the person's requests are approved automatically | No default library folder and quality profile are set for that kind, or one of them was removed. The request's row, the **People who ask** page and a notice under **Worth a look** say so, with the link **Set the defaults**. Set them in the **Defaults** card. Approve by hand the requests that wait already. |
 | "The request is no longer waiting." | An administrator decided it before you withdrew it. |
 | A request stays **Requested** although automatic approval is on | The row on the **Requests** page says why: no defaults are set, a default is missing, or the request lists too many seasons. |
 | A page of yours shows no **Request** button | You are an administrator and use **Add**; or your limit for that kind is 0; or the title is closed, available, or requested already. |

@@ -756,6 +756,8 @@ test_decide(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "robin, ");
 	assert_contains(reply.body, "sam, ");
 	assert_contains(reply.body, "An approval looks for 1 movie.");
+	/* Its state cell has sentences: on a phone it takes its own line. */
+	assert_contains(reply.body, "state-detail");
 	assert_contains(reply.body, "Not for this library");
 	/* No defaults yet: the approval asks for the folder and the profile. */
 	assert_contains(reply.body, "name=\"root\"");
@@ -1360,9 +1362,22 @@ test_people(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "robin");
 	assert_contains(reply.body, "Approve their movie requests automatically");
 	assert_lacks(reply.body, "checked");
+	assert_lacks(reply.body, "Requester");
+	/* No defaults yet: the page says that nothing is approved automatically. */
+	assert_contains(reply.body, "is missing for requested movies and for requested series");
+	assert_contains(reply.body, "href=\"/requests#defaults\"");
 	assert_csp_clean(reply.body);
 	axis_test_web_assert_tables(reply.body);
 	axis_test_reply_clear(&reply);
+
+	/* An account for the request portal only is named as one. */
+	axis_test_requests_n(fx->r, "UPDATE app_user SET role = 'requester' WHERE id = %" G_GINT64_FORMAT " RETURNING id",
+		fx->r->robin);
+	reply = get_as(fx, fx->admin, "/requests/people");
+	assert_contains(reply.body, "Requester");
+	axis_test_reply_clear(&reply);
+	axis_test_requests_n(fx->r, "UPDATE app_user SET role = 'user' WHERE id = %" G_GINT64_FORMAT " RETURNING id",
+		fx->r->robin);
 
 	/* A change without the CSRF token, and by someone else, is refused. */
 	reply = post_as(fx, fx->admin, NULL, path, "auto_movies=yes&seasons_limit=2");
@@ -1468,6 +1483,10 @@ test_attention(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/attention");
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_lacks(reply.body, "approval");
+	/* People can ask and no defaults are set: said, with the way there. */
+	assert_contains(reply.body, "The default library folder or quality profile is missing for requested movies and "
+		"for requested series");
+	assert_contains(reply.body, "href=\"/requests#defaults\"");
 	axis_test_reply_clear(&reply);
 
 	/* One request waits. */
@@ -1541,6 +1560,8 @@ test_attention(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/attention");
 	assert_lacks(reply.body, "for approval");
 	assert_lacks(reply.body, "could not be added");
+	/* The defaults are set now: nothing is said of them. */
+	assert_lacks(reply.body, "is missing for requested");
 	axis_test_reply_clear(&reply);
 }
 

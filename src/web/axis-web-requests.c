@@ -1209,6 +1209,9 @@ admin_notes(const AxisRequestInfo *info)
 {
 	HtmxTd *td = htmx_td_new();
 
+	/* Sentences under the state: on a phone the cell takes its own line, so
+	 * that the title beside it is not left one letter wide. */
+	htmx_element_add_class(HTMX_ELEMENT(td), "state-detail");
 	add_admin_notes(td, info);
 	return HTMX_NODE(td);
 }
@@ -1770,6 +1773,8 @@ handle_person(
 	return dispatch(user_data, request, save_run, save_done, work, save_work_free);
 }
 
+static const gchar *defaults_missing_words(const AxisRequestDefaults *defaults);
+
 static void
 people_run(
 	AxisRequests *self,
@@ -1785,6 +1790,8 @@ people_run(
 	work->new_series = self->settings != NULL &&
 		axis_settings_lookup(self->settings, AXIS_REQUESTS_SETTING_NEW_AUTO_SERIES, NULL) != NULL &&
 		axis_settings_get_boolean(self->settings, AXIS_REQUESTS_SETTING_NEW_AUTO_SERIES);
+	if (!axis_requests_get_defaults(self, &work->defaults, &work->error))
+		return;
 	axis_requests_list_people(self, &work->people, &work->error);
 }
 
@@ -1848,6 +1855,16 @@ people_done(
 	ADD(content, back);
 	axis_web_notice_begin(&notice, request, FALSE,
 		g_strdup(done_message(htmx_request_get_query_param(request, AXIS_WEB_PLACE_DONE))), HTMX_NODE(content));
+	/* Without the defaults nothing is approved automatically: said here,
+	 * where the switches are, with the way to the defaults. */
+	if (defaults_missing_words(&work->defaults) != NULL) {
+		HtmxNode *warning = axis_web_auth_notice(TRUE, defaults_missing_words(&work->defaults));
+		HtmxA *set = htmx_a_new_with_href("/requests#defaults");
+
+		htmx_node_set_text_content(HTMX_NODE(set), "Set the defaults");
+		ADD(content, warning);
+		ADD(content, set);
+	}
 	{
 		HtmxNode *newcard = axis_web_storage_card("New accounts");
 		HtmxNode *newform = axis_web_auth_post_form(request, "/requests/people/new-accounts");
@@ -1893,7 +1910,8 @@ people_done(
 		htmx_node_set_text_content(HTMX_NODE(first), person->username);
 		axis_web_notice_put(&notice, HTMX_NODE(first), row_id);
 		ADD(row, first);
-		ADD(row, cell(person->admin ? "Administrator" : person->disabled ? "User, disabled" : "User"));
+		ADD(row, cell(person->admin ? "Administrator" : person->requester ? (person->disabled ? "Requester, disabled" :
+			"Requester") : person->disabled ? "User, disabled" : "User"));
 		if (person->admin) {
 			ADD(controls, text("help", "An administrator adds titles directly and is not limited."));
 		} else {
@@ -2077,6 +2095,62 @@ portal_limit_source(
 	return TRUE;
 }
 
+/* What is missing of the defaults for requested titles, as the start of a
+ * sentence; %NULL when both kinds have theirs. */
+static const gchar *
+defaults_missing_words(const AxisRequestDefaults *defaults)
+{
+	if (!defaults->movies_ok && !defaults->series_ok)
+		return "The default library folder or quality profile is missing for requested movies and for requested series, "
+			"so every request waits for you, also from a person whose requests are approved automatically.";
+	if (!defaults->movies_ok)
+		return "The default library folder or quality profile is missing for requested movies, so every movie request "
+			"waits for you, also from a person whose requests are approved automatically.";
+	if (!defaults->series_ok)
+		return "The default library folder or quality profile is missing for requested series, so every series request "
+			"waits for you, also from a person whose requests are approved automatically.";
+	return NULL;
+}
+
+/*
+ * Someone can ask (an account that is not an administrator's and not
+ * disabled), and the defaults that place a requested title are missing for a
+ * kind: every request of that kind waits, whatever the person's switches
+ * say.  Said under "Worth a look" with the link to the defaults, from the
+ * moment the first such account is made.
+ */
+static gboolean
+no_defaults_source(
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	gpointer                     user_data,
+	GError                     **error
+){
+	AxisRequests *self = user_data;
+	g_autoptr(AxisDbResult) result = NULL;
+	AxisRequestDefaults defaults = { 0 };
+	AxisAttentionItem *item;
+	const gchar *words;
+	gint64 askers = 0;
+
+	if (!axis_db_pool_query_bounded(self->pool, "SELECT count(*) FROM app_user WHERE role <> 'admin' AND NOT disabled",
+	        reading->deadline_ms, &result, error))
+		return FALSE;
+	axis_db_result_get_int64(result, 0, 0, &askers);
+	if (askers <= 0)
+		return TRUE;
+	if (!axis_requests_get_defaults(self, &defaults, error))
+		return FALSE;
+	words = defaults_missing_words(&defaults);
+	if (words == NULL)
+		return TRUE;
+	item = axis_attention_item_new("requests.no_defaults", "", AXIS_ATTENTION_LOOK, 1, 0);
+	axis_attention_item_say(item, words, NULL, NULL);
+	axis_attention_item_link(item, "/requests#defaults", "Set the defaults");
+	g_ptr_array_add(items, item);
+	return TRUE;
+}
+
 /*
  * (Slice P4, after its review.)  An address is both one of the portal's
  * (server.portal_peers) and a trusted proxy's.  A login to Axis that arrives
@@ -2143,6 +2217,7 @@ axis_web_requests_register(
 	axis_web_add_title_actions(web, actions_collect, actions_render, figures_free, self);
 	axis_web_add_attention_source(web, "the requests", waiting_source, self);
 	axis_web_add_attention_source(web, "the approved requests", not_added_source, self);
+	axis_web_add_attention_source(web, "the defaults for requested titles", no_defaults_source, self);
 	axis_web_add_attention_source(web, "the request portal's limits", portal_limit_source, self);
 	axis_web_add_attention_source(web, "the request portal's addresses", portal_overlap_source, self);
 
