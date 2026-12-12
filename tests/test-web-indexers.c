@@ -380,7 +380,7 @@ test_the_page_with_no_source(Fixture *fx, gconstpointer data)
 	assert_contains(page.body, "Base path (optional)");
 	/* The page says both ways are possible now. */
 	assert_contains(page.body, "which Axis asks itself with your own keys, public torrent sites (YTS, EZTV, The Pirate Bay, "
-		"TorrentProject, LimeTorrents, TheRARBG, Torrents-CSV, and others through site definitions you install), which "
+		"LimeTorrents, TheRARBG, Torrents-CSV, and others through site definitions you install), which "
 		"need none, and Prowlarr if you use it");
 	assert_lacks(page.body, "never the indexers");
 	g_assert_cmpuint(axis_test_web_assert_tables(page.body), ==, 0);
@@ -1097,7 +1097,7 @@ test_a_public_site_on_its_pages(Fixture *fx, gconstpointer data)
 	/* The add blocks: the address of each, ready, and no key beside it. */
 	none = get_as(fx, fx->admin, "/indexers");
 	g_assert_cmpuint(none.status, ==, 200);
-	assert_contains(none.body, "public torrent sites (YTS, EZTV, The Pirate Bay, TorrentProject, LimeTorrents, TheRARBG, "
+	assert_contains(none.body, "public torrent sites (YTS, EZTV, The Pirate Bay, LimeTorrents, TheRARBG, "
 		"Torrents-CSV, and others through site definitions you install), which need none");
 	assert_contains(none.body, "YTS, for movies");
 	assert_contains(none.body, "EZTV, for TV");

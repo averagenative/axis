@@ -67,6 +67,8 @@ covers_text(const AxisIndexerDefinitionInfo *info)
 static HtmxNode *
 state_badge(const AxisIndexerDefinitionInfo *info)
 {
+	if (info->retired)
+		return axis_web_browser_badge("No longer shipped", "badge-warn");
 	return info->usable ? axis_web_browser_badge("Usable", "badge-succeeded") :
 		axis_web_browser_badge("Not usable yet", "badge-warn");
 }
@@ -105,6 +107,8 @@ licence_note(void)
 static gchar *
 origin_text(const AxisIndexerDefinitionInfo *info)
 {
+	if (info->retired)
+		return g_strdup("Built into an earlier version of Axis");
 	if (!info->built_in && info->origin != NULL)
 		return g_strdup_printf("Fetched from Jackett (commit %.10s)%s", info->origin_commit != NULL ?
 			info->origin_commit : "", info->edited ? ", changed by hand since" : "");

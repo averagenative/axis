@@ -65,8 +65,11 @@ The trackers (the one place: `src/indexer/axis-indexer-sites-parse.c`,
 
 The addresses:
 
-1. YTS is at `https://yts.gg` (seen on 2026-11-16: `yts.mx` no longer resolves), EZTV at `https://eztvx.to`, The Pirate Bay's API
-   (apibay) at `https://apibay.org`. These are the defaults in
+1. YTS's API is at `https://movies-api.accel.li` (seen on 2026-12-12:
+   `https://yts.gg` redirects to `https://yts.pw`, whose API answers that its
+   base address is moving there; `yts.mx` does not answer), EZTV at
+   `https://eztvx.to`, The Pirate Bay's API (apibay) at `https://apibay.org`.
+   These are the defaults in
    `src/indexer/axis-indexer-sites.h`; the sites move between domains, and any
    of them may not answer, or may answer another business's page, where this
    says. Axis never looks for a new address: it is a setting of each indexer.

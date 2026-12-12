@@ -714,6 +714,11 @@ problem_text(
 	GString *why = g_string_new(NULL);
 	gint64 now_us = g_get_real_time();
 
+	/* Its definition is no longer shipped: nothing else matters. */
+	if (source->definition_gone != NULL) {
+		g_string_append(why, source->definition_gone);
+		return g_string_free(why, FALSE);
+	}
 	if (source->state != AXIS_INDEXER_SOURCE_OK && source->state_message != NULL)
 		g_string_append(why, source->state_message);
 	if (!source->key_set && !(kind != NULL && kind->site))
@@ -1235,7 +1240,7 @@ list_intro(HtmxDiv *content)
 	ADD(content, heading(1, "Indexers"));
 	ADD(content, axis_web_page_intro("Where Axis looks for releases of a movie or an episode to download: your "
 		"Usenet indexers and torrent feeds, which Axis asks itself with your own keys, public torrent sites (YTS, "
-		"EZTV, The Pirate Bay, TorrentProject, LimeTorrents, TheRARBG, Torrents-CSV, and others through site "
+		"EZTV, The Pirate Bay, LimeTorrents, TheRARBG, Torrents-CSV, and others through site "
 		"definitions you install), which need none, and Prowlarr if you use it, which searches every indexer "
 		"configured in it. Nothing can be found to download until one is set up here."));
 	ADD(content, axis_web_storage_text(NULL, "A search asks every one that is switched on at once, each within its "
@@ -2054,6 +2059,9 @@ source_page(
 			"not followed");
 	}
 	axis_web_browser_fact(facts, "Searches kept now", kept);
+	/* It runs a built-in definition Axis no longer ships. */
+	if (source->definition_gone != NULL)
+		ADD(card, axis_web_storage_text("notice notice-warning", source->definition_gone));
 	ADD(card, facts);
 	{
 		HtmxNode *note = redirect_note(self, source);

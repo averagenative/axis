@@ -236,7 +236,8 @@ axis_indexer_store_sources(
 /* The file an indexer runs for the definition stored as @def_id with @body
  * and, for a built-in one, the override stored with it (nullable): the
  * built-in copy this daemon ships, or the override when it is newer and
- * usable (indexer/axis-indexer-shipped.h); else @body. */
+ * usable (indexer/axis-indexer-shipped.h); %NULL for a retired one, of
+ * which nothing runs; else @body. */
 gchar *
 axis_indexer_definition_in_use(
 	const gchar *def_id,

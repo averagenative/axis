@@ -326,6 +326,55 @@ Docker only the paths in the next section were tried), a certificate from a
 real certificate authority, and the Kubernetes `ingressroute.yaml` with the
 portal.
 
+### Rootful Podman with firewalld
+
+On a host where firewalld runs, with rootful Podman, the portal can start
+and report healthy while nothing reaches it. Traefik answers 502 for the
+portal's host name, and the portal's log says "trusted proxy name traefik
+does not resolve".
+
+The cause is the host's firewall, not the portal. Netavark, the network
+backend of Podman, adds the subnet of an ordinary network to firewalld's
+`trusted` zone, and does not add the subnet of an internal network. Both of
+the portal's networks are internal. With firewalld running, a container on
+them then cannot reach the network's name server, which answers at the
+network's gateway. When the `br_netfilter` module is loaded, it cannot reach
+the other containers on the network either ("Host is unreachable"). This was
+seen with Podman 6.1.3, netavark 2.1.0 and firewalld 2.5.2.
+
+To check, list the active zones:
+
+```sh
+sudo firewall-cmd --get-active-zones
+```
+
+If `172.30.1.0/24` and `172.30.2.0/24` are not listed as sources under
+`trusted`, add them to the running firewall and to its permanent
+configuration, with your subnets if you changed them:
+
+```sh
+sudo firewall-cmd --zone=trusted --add-source=172.30.1.0/24 --add-source=172.30.2.0/24
+sudo firewall-cmd --permanent --zone=trusted --add-source=172.30.1.0/24 --add-source=172.30.2.0/24
+```
+
+Then restart the portal:
+
+```sh
+docker compose -f compose.yaml -f compose.portal.yaml restart portal
+```
+
+Know what this opens. The `trusted` zone accepts every connection from
+those subnets. The portal's container can then reach every port that the
+host itself listens on, at the host's address on each of the portal's
+networks (`172.30.1.1` and `172.30.2.1`, the gateways): a service of the
+host that listens on all of its addresses, such as SSH, answers the
+portal's container there. The containers on the host's ordinary networks
+can already do the same. The portal's networks are still internal: the
+container has no route to the internet or to the other networks. Bind the
+host's own services to the addresses that need them. The address rule
+names the host's address on both networks for such paths. See
+[What the address rule covers](#what-the-address-rule-covers).
+
 ### What the address rule covers
 
 The address rule is the second barrier, not the first. The first needs no
@@ -367,6 +416,12 @@ does not control. Listing them costs two things. A login from the host
 itself that reaches Traefik from one of those addresses is refused. And the
 portal API takes a connection from those addresses too, still only with the
 token.
+
+With rootful Podman and firewalld, once the portal's subnets are in the
+`trusted` zone ([Rootful Podman with firewalld](#rootful-podman-with-firewalld)),
+the portal's container can reach every port that the host listens on at
+those two addresses. No run tried the paths in the table with rootful
+Podman.
 
 ## Back up and restore
 

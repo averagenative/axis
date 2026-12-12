@@ -131,6 +131,42 @@ axis_indexer_shipped_reserved(const gchar *def_id)
 		strlen(AXIS_INDEXER_SHIPPED_PREFIX)) == 0;
 }
 
+/* The built-in definitions taken out of Axis.  An id here is never shipped
+ * again: a new definition takes a new id. */
+static const AxisIndexerRetired retired[] = {
+	/* Its domain is parked (2026-12-11, issue 73). */
+	{ "axis-torrentproject", "TorrentProject", "the site is gone" },
+};
+
+static const gchar *const retired_ids[] = { "axis-torrentproject", NULL };
+
+G_STATIC_ASSERT(G_N_ELEMENTS(retired_ids) == G_N_ELEMENTS(retired) + 1);
+
+const AxisIndexerRetired *
+axis_indexer_shipped_retired(const gchar *def_id)
+{
+	guint i;
+
+	for (i = 0; def_id != NULL && i < G_N_ELEMENTS(retired); i++) {
+		if (strcmp(retired[i].def_id, def_id) == 0)
+			return &retired[i];
+	}
+	return NULL;
+}
+
+const gchar *const *
+axis_indexer_shipped_retired_ids(void)
+{
+	return retired_ids;
+}
+
+gchar *
+axis_indexer_shipped_retired_sentence(const AxisIndexerRetired *gone)
+{
+	return g_strdup_printf("Axis no longer ships the %s site definition because %s, so this indexer asks nothing and "
+		"you can delete it.", gone->name, gone->why);
+}
+
 gchar *
 axis_indexer_shipped_override_id(const gchar *def_id)
 {

@@ -199,6 +199,50 @@ restart axis-portal.service`, and then revoke the first token.
 Not run for this example: a reverse proxy in front of the portal, and a
 system-wide (rootful) install.
 
+### A system-wide install with firewalld
+
+On a host where firewalld runs, a system-wide (rootful) install can leave
+the portal healthy while it cannot reach the daemon. Netavark, the network
+backend of Podman, adds the subnet of an ordinary network to firewalld's
+`trusted` zone, and does not add the subnet of an internal network such as
+`axis-portal`. With firewalld running, the portal's container then cannot
+reach the network's name server at the network's gateway, so the name
+`axis` in `AXIS_PORTAL_URL` does not resolve. When the `br_netfilter` module
+is loaded, it cannot reach the daemon's address either ("Host is
+unreachable"). This was seen with the request portal of
+[the Traefik example](../traefik/README.md#rootful-podman-with-firewalld),
+with Podman 6.1.3, netavark 2.1.0 and firewalld 2.5.2. There, Traefik
+answers 502 and the portal's log says "trusted proxy name traefik does not
+resolve". This example was not run this way.
+
+To check, list the active zones:
+
+```sh
+sudo firewall-cmd --get-active-zones
+```
+
+If `172.31.78.0/24` is not listed as a source under `trusted`, add it to the
+running firewall and to its permanent configuration, with your subnet if
+you changed it, and then restart the portal:
+
+```sh
+sudo firewall-cmd --zone=trusted --add-source=172.31.78.0/24
+sudo firewall-cmd --permanent --zone=trusted --add-source=172.31.78.0/24
+sudo systemctl restart axis-portal.service
+```
+
+Know what this opens. The `trusted` zone accepts every connection from that
+subnet. The portal's container can then reach every port that the host
+itself listens on, at the host's address on `axis-portal` (`172.31.78.1`,
+the gateway): a service of the host that listens on all of its addresses,
+such as SSH, answers the portal's container there. The containers on the
+host's ordinary networks can already do the same. The network is still
+internal: the container has no route to the internet or to the network
+`axis`. Bind the host's own services to the addresses that need them. See
+[What the address rule covers](../traefik/README.md#what-the-address-rule-covers)
+in the Traefik example for the paths from the portal's container that were
+tried.
+
 ## Upgrading
 
 Change the tag on the `Image=` line when you move to another version, run

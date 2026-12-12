@@ -521,6 +521,19 @@ test_never_elsewhere(Fixture *fx, gconstpointer data)
 		words.title = "something else";
 		g_assert_false(axis_indexers_search(fx->indexers, links_id, &words, NULL, &redirected, &error));
 		g_assert_nonnull(strstr(error->message, "does not follow"));
+		/* A port that is not the scheme's own: where it points is not named. */
+		g_assert_null(strstr(error->message, "address, http"));
+		g_clear_error(&error);
+
+		/* Issue 42: where it points is named, scheme and host only, for a
+		 * person to copy; nothing is asked there. */
+		axis_test_plex_clear_routes(fx->site);
+		axis_test_plex_route(fx->site, "/search", -1, AXIS_TEST_PLEX_REDIRECT, 301,
+			"https://New-Home.example/search?q=something+else&key=x", 0);
+		g_assert_false(axis_indexers_search(fx->indexers, links_id, &words, NULL, &redirected, &error));
+		g_assert_nonnull(strstr(error->message, "redirects to another address, https://new-home.example, which Axis "
+			"does not follow, so nothing was sent there: if the site has moved, change its address here"));
+		g_assert_null(strstr(error->message, "key=x"));
 		g_clear_error(&error);
 	}
 	g_assert_cmpuint(axis_test_plex_n_requests(fx->other), ==, 0);

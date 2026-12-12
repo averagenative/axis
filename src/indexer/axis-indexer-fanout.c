@@ -505,7 +505,10 @@ axis_indexer_search_all(
 		part->lock = &lock;
 		part->cond = &cond;
 		part->n_done = &n_done;
-		if (part->source->native)
+		/* Switched on again after the start switched it off: it asks nothing. */
+		if (part->source->definition_gone != NULL)
+			part->passed = g_strdup("Axis no longer ships its site definition");
+		else if (part->source->native)
 			part->passed = why_passed(part->source, request->automatic, now_us);
 		else
 			plan_source(part, native_hosts);

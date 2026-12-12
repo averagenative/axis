@@ -42,6 +42,11 @@ definition_text(
 		return data;
 	}
 	shipped = axis_indexer_shipped_find(what);
+	if (shipped == NULL && axis_indexer_shipped_retired(what) != NULL) {
+		g_string_append_printf(out, "There is no file %s, and Axis no longer ships the built-in definition of that id "
+			"because %s.\n", what, axis_indexer_shipped_retired(what)->why);
+		return NULL;
+	}
 	if (shipped == NULL) {
 		g_string_append_printf(out, "There is no file %s, and no built-in definition of that id.\n", what);
 		return NULL;

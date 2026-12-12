@@ -57,24 +57,35 @@ get_json(
 	GError          **error
 ){
 	AxisIndexerGetOptions options;
+	AxisIndexerReply reply;
 	g_autoptr(GError) local = NULL;
 	const gchar *label = axis_indexer_conn_get_label(conn);
 
 	memset(&options, 0, sizeof(options));
+	memset(&reply, 0, sizeof(reply));
 	options.accept = "application/json";
 	options.max_bytes = SITE_ANSWER_BYTES;
 	options.timeout_ms = AXIS_INDEXER_NATIVE_TIMEOUT_MS;
-	if (axis_indexer_conn_get(conn, path, &options, body, NULL, &local))
+	if (axis_indexer_conn_get(conn, path, &options, body, &reply, &local)) {
+		axis_indexer_reply_clear(&reply);
 		return TRUE;
+	}
 	if (local->domain != AXIS_INDEXER_ERROR) {
+		axis_indexer_reply_clear(&reply);
 		g_propagate_error(error, g_steal_pointer(&local));
 		return FALSE;
 	}
 	switch ((AxisIndexerError)local->code) {
 	case AXIS_INDEXER_ERROR_REDIRECT:
-		g_set_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_FAILED,
-			"%s redirects to another address, which Axis does not follow: if the site has moved, change its address "
-			"here", label);
+		/* Where it points, when that can be named, for a person to copy. */
+		if (reply.moved_to != NULL)
+			g_set_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_FAILED,
+				"%s redirects to another address, %s, which Axis does not follow: if the site has moved, change its "
+				"address here", label, reply.moved_to);
+		else
+			g_set_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_FAILED,
+				"%s redirects to another address, which Axis does not follow: if the site has moved, change its "
+				"address here", label);
 		break;
 	case AXIS_INDEXER_ERROR_AUTH:
 	case AXIS_INDEXER_ERROR_REFUSED: {
@@ -92,6 +103,7 @@ get_json(
 		g_propagate_error(error, g_steal_pointer(&local));
 		break;
 	}
+	axis_indexer_reply_clear(&reply);
 	return FALSE;
 }
 
@@ -454,8 +466,8 @@ site_fetch(
 
 static const AxisIndexerKindInfo yts = {
 	AXIS_INDEXER_YTS_NAME, "YTS", "",
-	"The address YTS is at now. Sites like this move between domains from time to time: when it stops answering, "
-	"change the address here. Nothing after the host and port; Axis asks its /api/v2 there.",
+	"The address YTS's API is at now. Sites like this move between domains from time to time: when it stops "
+	"answering, change the address here. Nothing after the host and port; Axis asks its /api/v2 there.",
 	NULL,
 	site_test, site_indexers, site_search, site_fetch, GINT_TO_POINTER(SITE_YTS),
 	TRUE, AXIS_DOWNLOAD_TORRENT, NULL, NULL,

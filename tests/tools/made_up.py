@@ -134,7 +134,8 @@ NAMED_HOSTS = (
     "themoviedb.org", "tmdb.org", "imdb.com", "thetvdb.com", "thetvdb.github.io",
     # The sites supported by name (A18, A58), the mirrors and caches their
     # design names, and the public trackers a magnet link is given.
-    "apibay.org", "thepiratebay.org", "yts.mx", "yts.gg", "eztvx.to", "torrentproject.cc", "limetorrents.fun", "limetorrents.lol",
+    "apibay.org", "thepiratebay.org", "yts.mx", "yts.gg", "yts.pw", "movies-api.accel.li", "eztvx.to",
+    "limetorrents.fun", "limetorrents.lol",
     "ninjaproxy1.com", "proxyninja.org", "torrentbay.st", "torrentsbay.org", "itorrents.net", "mylink.cloud",
     "therarbg.com", "therarbg.to", "rargb.to", "torrents-csv.com", "ddos-guard.net",
     "opentrackr.org", "stealth.si", "torrent.eu.org", "desync.com", "openbittorrent.com", "tracker.cl",
@@ -229,8 +230,9 @@ PRIVATE_ADDRESSES = frozenset((
     "172.30.1.3", "172.30.2.2", "172.30.2.3", "10.44.250.2",
     # The host's own address (the gateway) on each of the portal's two
     # networks in the Traefik example, which Traefik's router and
-    # AXIS_PORTAL_PEERS name too.
-    "172.30.1.1", "172.30.2.1",
+    # AXIS_PORTAL_PEERS name too, and on the portal's network in the Quadlet
+    # example, which its firewalld note names.
+    "172.30.1.1", "172.30.2.1", "172.31.78.1",
 ))
 
 

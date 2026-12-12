@@ -266,6 +266,9 @@ axis_indexers_set_tuning(
  * @definition_id: the installed definition it runs (a kind whose indexers
  *   each run one, %AxisIndexerKindInfo.definition), 0 for none
  * @definition_name: (nullable): that definition's name
+ * @definition_gone: (nullable): when that definition is a built-in one Axis
+ *   no longer ships (axis_indexer_shipped_retired()), the sentence its page
+ *   says: it asks nothing, and can be deleted
  */
 typedef struct
 {
@@ -307,6 +310,7 @@ typedef struct
 	gchar                   *host;
 	gint64                   definition_id;
 	gchar                   *definition_name;
+	gchar                   *definition_gone;
 } AxisIndexerSourceInfo;
 
 /* Whether automatic searches leave @source out now: a native indexer held
@@ -624,6 +628,8 @@ axis_indexers_recheck(
  * @n_indexers: how many indexers run it
  * @built_in: it is one Axis ships (what is above is of the file in use: the
  *   built-in copy, or the override when that is used)
+ * @retired: it is one Axis shipped once and no longer ships: not built in,
+ *   not usable, @problem says why, and nothing of it runs
  * @version: the version of the file in use (0 when it states none)
  * @built_in_version: a built-in one's version as this Axis ships it
  * @override_version: a built-in one's stored override's version (0 for none)
@@ -668,6 +674,7 @@ typedef struct
 	gint64     updated_us;
 	guint      n_indexers;
 	gboolean   built_in;
+	gboolean   retired;
 	gint       version;
 	gint       built_in_version;
 	gint       override_version;
@@ -774,7 +781,10 @@ axis_indexers_remove_definition_override(
  * replaced when it differs, the kept searches of the indexers that run it
  * forgotten then), and installs each override found in @definitions_dir that
  * differs from the one stored, through the same checks as an upload; one
- * refused is logged with why and changes nothing.  Run at every start.
+ * refused is logged with why and changes nothing.  Then, for each built-in
+ * definition Axis no longer ships (axis_indexer_shipped_retired()), switches
+ * off the indexers that run it and removes its rows once none does, saying
+ * so in the log.  Run at every start.
  */
 gboolean
 axis_indexers_sync_shipped(
