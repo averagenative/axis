@@ -288,6 +288,18 @@ quota_words(
 		g_string_append_printf(out, "%s: %u of %u left. ", what, quota->left, quota->limit);
 }
 
+/* The Axis mark, with the geometry of data/web/icons/logo-mark.svg exactly;
+ * the stylesheet colours it.  Inline, so that nothing more is served. */
+#define MARK \
+	"<svg class=\"mark\" viewBox=\"0 0 64 64\" aria-hidden=\"true\"><defs><mask id=\"hub\"><rect widt" \
+	"h=\"64\" height=\"64\" fill=\"#fff\"/><circle cx=\"32\" cy=\"32\" r=\"3.6\" fill=\"#000\"/></mas" \
+	"k></defs><g mask=\"url(#hub)\"><path class=\"s1\" d=\"M32 32 L32 3.3 A28.7 28.7 0 0 1 40.87 4.7 " \
+	"Z\"/><path class=\"s2\" d=\"M32 32 L40.87 4.7 A28.7 28.7 0 0 1 48.87 8.78 Z\"/><path class=\"s3" \
+	"\" d=\"M32 32 L48.87 8.78 A28.7 28.7 0 0 1 55.5 15.54 Z\"/><path class=\"s1\" d=\"M32 32 L32 60.7" \
+	" A28.7 28.7 0 0 1 23.13 59.3 Z\"/><path class=\"s2\" d=\"M32 32 L23.13 59.3 A28.7 28.7 0 0 1 15." \
+	"13 55.22 Z\"/><path class=\"s3\" d=\"M32 32 L15.13 55.22 A28.7 28.7 0 0 1 8.5 48.46 Z\"/><path c" \
+	"lass=\"ln\" d=\"M6.6 49.8 L57.4 14.2\"/></g></svg>"
+
 static void
 page_begin(
 	GString               *out,
@@ -301,10 +313,10 @@ page_begin(
 	g_string_append(out, " - Axis requests</title><link rel=\"stylesheet\" href=\"" AXIS_PORTAL_STYLE_PATH "\">"
 		"</head><body><header class=\"top\">");
 	if (frame == NULL || frame->who == NULL) {
-		g_string_append(out, "<span class=\"brand\">Axis requests</span></header><main>");
+		g_string_append(out, "<span class=\"brand\">" MARK "Axis requests</span></header><main>");
 		return;
 	}
-	g_string_append(out, "<a class=\"brand\" href=\"/\">Axis requests</a><nav><a href=\"/\">Browse</a>"
+	g_string_append(out, "<a class=\"brand\" href=\"/\">" MARK "Axis requests</a><nav><a href=\"/\">Browse</a>"
 		"<a href=\"/requests\">My requests</a></nav>"
 		"<form class=\"find\" method=\"get\" action=\"/search\"><label><span class=\"sr\">Search</span>"
 		"<input type=\"search\" name=\"q\" maxlength=\"100\" placeholder=\"Search movies and TV\" required></label>"
@@ -801,12 +813,14 @@ axis_portal_view_style(void)
 	return
 		":root{--bg:#0d1016;--panel:#161b23;--raised:#1e2530;--line:#2a323e;--text:#e9edf3;--dim:#95a1b2;--li"
 		"nk:#9db4ff;--a1:#6d8dff;--a2:#b07cff;--on:#fff;--good:#1f5a3a;--goodt:#b9f0cf;--busy:#5c4a12;--busyt"
-		":#f6e2a0;--bad:#6b262d;--badt:#ffc9cd;--a3:#ff7eb6;--tint1:rgba(109,141,255,.20);--tint2:rgba(176,12"
-		"4,255,.16);--glow:rgba(109,141,255,.16);--shade:rgba(0,0,0,.45)}\n"
+		":#f6e2a0;--bad:#6b262d;--badt:#ffc9cd;--a3:#ff5d6c;--m1:#7a0f14;--m2:#b0161c;--m3:#dc2a2a;--m4:#ff4d"
+		"4d;--markglow:rgba(227,0,0,.45);--tint1:rgba(109,141,255,.20);--tint2:rgba(176,124,255,.16);--glow:r"
+		"gba(109,141,255,.16);--shade:rgba(0,0,0,.45)}\n"
 		"@media (prefers-color-scheme: light){:root{--bg:#f4f6fa;--panel:#fff;--raised:#eef1f6;--line:#d6dbe4"
 		";--text:#181c22;--dim:#5a6575;--link:#2f55c8;--a1:#3f63e0;--a2:#8a4fe0;--good:#c8efd6;--goodt:#124a2"
-		"a;--busy:#f6e7b0;--busyt:#574300;--bad:#f8cdd0;--badt:#6b1a21;--a3:#e0508f;--tint1:rgba(63,99,224,.1"
-		"0);--tint2:rgba(138,79,224,.09);--glow:rgba(63,99,224,.10);--shade:rgba(20,30,50,.18)}}\n"
+		"a;--busy:#f6e7b0;--busyt:#574300;--bad:#f8cdd0;--badt:#6b1a21;--a3:#d8323f;--m1:#4a0000;--m2:#7d0000"
+		";--m3:#b00000;--m4:#e30000;--markglow:rgba(227,0,0,.18);--tint1:rgba(63,99,224,.10);--tint2:rgba(138"
+		",79,224,.09);--glow:rgba(63,99,224,.10);--shade:rgba(20,30,50,.18)}}\n"
 		"*{box-sizing:border-box}\n"
 		"html{-webkit-text-size-adjust:100%}\n"
 		"body{margin:0;min-height:100vh;color:var(--text);font:16px/1.5 system-ui,-apple-system,\"Segoe UI\","
@@ -823,11 +837,9 @@ axis_portal_view_style(void)
 		"ient(90deg,var(--a1),var(--a2),var(--a3))}\n"
 		".brand{grid-area:brand;display:flex;align-items:center;gap:.6rem;font-weight:800;font-size:1.3rem;le"
 		"tter-spacing:-.02em;text-decoration:none;color:var(--text);white-space:nowrap}\n"
-		".brand::before{content:\"\";flex:none;width:2rem;height:2rem;border-radius:.6rem;background:conic-gr"
-		"adient(from 210deg at 50% 50%,var(--a1),var(--a2),var(--a3),var(--a1));box-shadow:0 0 1rem var(--glo"
-		"w),inset 0 0 0 2px rgba(255,255,255,.18)}\n"
-		".brand::after{content:\"\";position:absolute;margin-left:.72rem;width:.7rem;height:.8rem;background:"
-		"#fff;clip-path:polygon(0 0,100% 50%,0 100%)}\n"
+		".mark{flex:none;width:2.1rem;height:2.1rem;filter:drop-shadow(0 0 .5rem var(--markglow))}\n"
+		".mark .s1{fill:var(--m1)}.mark .s2{fill:var(--m2)}.mark .s3{fill:var(--m3)}.mark .ln{fill:none;strok"
+		"e:var(--m4);stroke-width:3.4}\n"
 		".top nav{grid-area:nav;display:flex;gap:.35rem}\n"
 		".top nav a{padding:.35rem .8rem;border-radius:2rem;text-decoration:none;color:var(--text);font-weigh"
 		"t:600}\n"
@@ -835,8 +847,7 @@ axis_portal_view_style(void)
 		".top form{display:flex;gap:.5rem;align-items:center;margin:0}\n"
 		".find{grid-area:find;justify-self:end;width:100%;max-width:28rem}\n"
 		".find label{flex:1;display:flex;min-width:0}\n"
-		".find input{width:100%;min-width:0;border-radius:2rem;padding:.5rem 1.1rem;background:rgba(0,0,0,.25"
-		");border-color:rgba(255,255,255,.14)}\n"
+		".find input{width:100%;min-width:0;border-radius:2rem;padding:.5rem 1.1rem;background:var(--bg)}\n"
 		".who{grid-area:who;display:flex;gap:.6rem;align-items:center;justify-self:end}\n"
 		".who .name{color:var(--dim);font-weight:600;max-width:10rem;overflow:hidden;text-overflow:ellipsis;w"
 		"hite-space:nowrap}\n"
