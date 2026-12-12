@@ -64,10 +64,11 @@ Each item links to its page in the [user guide](docs/README.md).
   TheTVDB key and is partly built.
   ([Anime series](docs/07-add-a-series.md#anime-series))
 - **Discover something to watch.** The Discover pages list what is popular,
-  trending, out now, coming soon and top rated on TMDb, and recommendations
-  from what you have. You add a title in one step, and a title's page has a
-  **More like this** card.
-  ([Add from a list](docs/04-find-and-download-a-movie.md#add-several-movies-from-a-list))
+  trending, released to buy or stream, in cinemas or on the air, coming soon
+  and top rated on TMDb, and recommendations from what you have. You add a
+  title in one step, and a title's page has a **More like this** card.
+  ([Add from a list](docs/04-find-and-download-a-movie.md#add-several-movies-from-a-list),
+  [a movie that is out](docs/04-find-and-download-a-movie.md#find-a-movie-that-is-out-to-buy-or-stream))
 - **Migrate from Radarr and Sonarr.** Axis reads their APIs, read-only, and
   takes over your titles and the files you have, where they are. It moves
   and renames nothing, and searches for nothing until you start it. Without
