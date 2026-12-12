@@ -331,7 +331,9 @@ page_begin(
 	g_string_append_printf(out, "%08x", style_version());
 	g_string_append(out, "\"></head><body><header class=\"top\">");
 	if (frame == NULL || frame->who == NULL) {
-		g_string_append(out, "<span class=\"brand\">" MARK "Axis requests</span></header><main>");
+		/* The name leads to the main page for everybody: "/" sends a person who
+		 * is not logged in to the login. */
+		g_string_append(out, "<a class=\"brand\" href=\"/\">" MARK "Axis requests</a></header><main>");
 		return;
 	}
 	g_string_append(out, "<a class=\"brand\" href=\"/\">" MARK "Axis requests</a><nav><a href=\"/\">Browse</a>"
@@ -408,9 +410,9 @@ axis_portal_view_message(
 	/* Whoever it is for: a person who is logged in is not told to log in
 	 * again, and "/" sends one who is not to the login. */
 	if (frame == NULL || frame->who == NULL)
-		g_string_append(out, "<p><a href=\"/\">Go to the request portal</a></p>");
+		g_string_append(out, "<p><a class=\"go\" href=\"/\">Go to the main page</a></p>");
 	else
-		g_string_append(out, "<p><a href=\"/\">Back to the lists</a></p>");
+		g_string_append(out, "<p><a class=\"go\" href=\"/\">Back to the main page</a></p>");
 	return page_end(out);
 }
 
@@ -931,7 +933,8 @@ axis_portal_view_style(void)
 		"input:focus,select:focus{border-color:var(--a1);outline:none;box-shadow:0 0 0 3px var(--glow)}\n"
 		"button{background:var(--raised);cursor:pointer;font-weight:600;white-space:nowrap}\n"
 		"button:hover{border-color:var(--a1)}\n"
-		".find button,.search button,.login button,.ask button{border:0;color:var(--on);background:linear-gra"
+		"a.go{display:inline-block;padding:.55rem 1.1rem;border-radius:999px;font-weight:700;text-decoration:none}\n"
+		".find button,.search button,.login button,.ask button,a.go{border:0;color:var(--on);background:linear-gra"
 		"dient(90deg,var(--a1),var(--a2));border-radius:2rem;padding:.5rem 1.1rem}\n"
 		".find button:hover,.search button:hover,.login button:hover,.ask button:hover{filter:brightness(1.1)"
 		"}\n"

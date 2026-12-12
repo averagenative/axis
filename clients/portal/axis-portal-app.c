@@ -2234,8 +2234,10 @@ note_cross_site(
 	if (site != NULL && strcmp(site, "same-origin") != 0) {
 		g_autofree gchar *said = loggable(site);
 
-		note(self, NOTE_CROSS_SITE, "refused a request from %s as from another site: the browser says Sec-Fetch-Site: "
-			"%s", client, said);
+		g_autofree gchar *path = loggable(htmx_request_get_path(request));
+
+		note(self, NOTE_CROSS_SITE, "refused a request for %s from %s as from another site: the browser says "
+			"Sec-Fetch-Site: %s", path, client, said);
 	} else {
 		g_autofree gchar *from = loggable(origin != NULL && strstr(origin, "://") != NULL ? strstr(origin, "://") + 3 :
 			origin);

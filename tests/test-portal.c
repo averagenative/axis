@@ -2370,6 +2370,7 @@ test_post_without_token(Fixture *fx, gconstpointer data)
 		"and the host is 127.0.0.1:");
 	assert_has(log_text->str, "a proxy that rewrites Host must send X-Forwarded-Host");
 	assert_has(log_text->str, "the browser says Sec-Fetch-Site: cross-site");
+	assert_has(log_text->str, "refused a request for ?");
 	assert_has(log_text->str, "the browser says Sec-Fetch-Site: same-site");
 	/* The token in the address is not the token (and a post has no query). */
 	{
@@ -2652,6 +2653,8 @@ test_proxy_listed(Fixture *fx, gconstpointer data)
 	 * size of its own without the stylesheet. */
 	assert_has(reply.body, "href=\"" AXIS_PORTAL_STYLE_PATH "?v=");
 	assert_has(reply.body, "<svg class=\"mark\" width=\"34\" height=\"34\"");
+	/* The name leads to the main page before a login too. */
+	assert_has(reply.body, "<a class=\"brand\" href=\"/\">");
 	assert_has(reply.body, "This page is for people who ask for titles. Administrators log in at Axis itself, never "
 		"here.");
 	assert_lacks(reply.body, "href=\"http");
@@ -3696,7 +3699,7 @@ test_session_calls(Fixture *fx, gconstpointer data)
 		if (reply.status == 429) {
 			assert_has(reply.body, "There were too many requests.");
 			g_assert_nonnull(axis_test_reply_header(&reply, "Retry-After"));
-			assert_has(reply.body, "Back to the lists");
+			assert_has(reply.body, "<a class=\"go\" href=\"/\">Back to the main page</a>");
 			refused++;
 		} else {
 			assert_status(&reply, 200);
@@ -3826,7 +3829,7 @@ test_search_flood(Fixture *fx, gconstpointer data)
 			assert_headers(&reply);
 			/* (M17) A refusal for a person who is logged in does not tell
 			 * them to log in. */
-			assert_has(reply.body, "Back to the lists");
+			assert_has(reply.body, "Back to the main page");
 			assert_lacks(reply.body, "href=\"/login\"");
 			refused++;
 		} else {
