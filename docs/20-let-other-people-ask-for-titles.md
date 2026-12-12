@@ -316,10 +316,15 @@ what someone who takes over the portal can and cannot do.
    buy or stream yet. Axis looks for it from 2031-03-04, the day it comes out
    to buy or stream."
 4. Select **Request**. For a series, choose the whole series, the first
-   season, the latest season, or the seasons that you tick.
+   season, the latest season, or the seasons that you tick. The title's page
+   opens again and says once what Axis did, for example "Your request is
+   made. It waits for the administrator." When you load the page again, or
+   your phone reopens the tab later, you see the title's page as it is now,
+   and nothing is asked for a second time.
 5. Open **My requests** to see what became of each request. An approved
    movie that is not out yet says when Axis looks for it. To take back a
-   request that still waits, select **Withdraw**.
+   request that still waits, select **Withdraw**. **My requests** opens
+   again and says "The request is withdrawn."
 
 A requester cannot change a password in the portal. You set it on the
 **Users** page.
@@ -495,6 +500,7 @@ ask for the title either.
 | "Choose a library folder and a quality profile for it." | No default is set, and the approval named none. Choose both and approve again. |
 | A request waits although the person's requests are approved automatically | No default library folder and quality profile are set for that kind, or one of them was removed. The request's row, the **People who ask** page and a notice under **Worth a look** say so, with the link **Set the defaults**. Set them in the **Defaults** card. Approve by hand the requests that wait already. |
 | "The request is no longer waiting." | An administrator decided it before you withdrew it. |
+| "Request refused": "This request could not be verified. Load the page again and try again." | The portal refused a form that came from a page opened before your last login, or that your browser says another site sent. Nothing was asked for. Load the title's page again; it shows whether your request exists. Select **Request** again if it does not. |
 | A request stays **Requested** although automatic approval is on | The row on the **Requests** page says why: no defaults are set, a default is missing, or the request lists too many seasons. |
 | A page of yours shows no **Request** button | You are an administrator and use **Add**; or your limit for that kind is 0; or the title is closed, available, or requested already. |
 | The portal is healthy, the reverse proxy answers 502 for the portal's host name, and the portal's log says "trusted proxy name traefik does not resolve" | On a host where firewalld runs, with rootful Podman, the portal's internal networks are not in firewalld's `trusted` zone, so the portal's container cannot reach their name server. Run `sudo firewall-cmd --get-active-zones`. If the portal's subnets (`172.30.1.0/24` and `172.30.2.0/24` in the Traefik example) are not listed under `trusted`, add them with `sudo firewall-cmd --zone=trusted --add-source=...`, add them again with `--permanent`, and restart the portal. The portal's container can then reach every port that the host listens on, at the host's address on each of those networks (the gateway). See [Rootful Podman with firewalld](../deploy/examples/traefik/README.md#rootful-podman-with-firewalld) and [What the address rule covers](../deploy/examples/traefik/README.md#what-the-address-rule-covers). |
@@ -515,6 +521,10 @@ ask for the title either.
 - The portal program is covered by the test suite, under the sanitizers,
   against a stand-in for Axis and against a real Axis: its pages, its
   cookies, its limits, and what it sends on.
+- That a request and a withdrawal are answered with a redirect, that the
+  page after it says what Axis did once and to that session only, and that
+  loading the page again asks for nothing, is covered by the test suite. It
+  has not been tried in a phone's browser that reopens a tab.
 - The setup steps were run with rootless Podman, by a script that does what
   the steps say: the image was built, the Traefik example was started with
   the portal, a requester logged in at the portal's host name through

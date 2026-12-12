@@ -301,6 +301,25 @@ who_kept_free(gpointer data)
 	g_free(kept);
 }
 
+/* What a session's post answered, until the page its redirect leads to
+ * takes it (told_keep()). */
+typedef struct
+{
+	gchar           *session_key;
+	AxisPortalAsked *asked;		/* a request's answer; %NULL: a withdrawal */
+	gint64           until_us;
+} Told;
+
+static void
+told_free(gpointer data)
+{
+	Told *told = data;
+
+	g_free(told->session_key);
+	axis_portal_asked_free(told->asked);
+	g_free(told);
+}
+
 typedef struct
 {
 	gint64  id;
@@ -342,6 +361,7 @@ struct _AxisPortalApp
 	Shares             session_calls;	/* each session's calls, by session */
 	GHashTable        *who;		/* session key -> WhoKept* */
 	GHashTable        *confirmed;	/* session key -> gint64* until when */
+	GHashTable        *told;		/* told_key() -> Told* */
 	GHashTable        *posters;	/* &Poster.id -> Poster* (owned by the queue) */
 	GQueue             poster_order;	/* Poster*, oldest first */
 	gsize              poster_bytes;
@@ -682,7 +702,8 @@ seconds_of(gint64 wait_us)
 
 
 /* A redirect to one of the portal's own paths: @location is a literal of
- * this file or came through axis_portal_form_safe_next(). */
+ * this file, a title's page made here from the number of the route that was
+ * read (step_asked()), or came through axis_portal_form_safe_next(). */
 static HtmxResponse *
 see_other(const gchar *location)
 {
@@ -1033,6 +1054,111 @@ unconfirmed_take(AxisPortalApp *self)
 	return wait;
 }
 
+/* ── What a post answered, for the page its redirect leads to ───── */
+
+/* The key of what @session_key's post about the title @id answered; @id 0:
+ * a withdrawal (a title's number is at least 1). */
+static gchar *
+told_key(
+	const gchar *session_key,
+	gint64       id
+){
+	return id > 0 ? g_strdup_printf("%s title %" G_GINT64_FORMAT, session_key, id) :
+		g_strdup_printf("%s withdrawn", session_key);
+}
+
+/* Keeps what @session_key's post about the title @id (0: a withdrawal)
+ * answered, @asked (transfer full; %NULL for a withdrawal), for the page
+ * the redirect leads to.  The table is bounded as the confirmed sessions'
+ * is: when it is full, what has run out goes, then what runs out first. */
+static void
+told_keep(
+	AxisPortalApp   *self,
+	const gchar     *session_key,
+	gint64           id,
+	AxisPortalAsked *asked
+){
+	gchar *key;
+	Told *told;
+	gint64 now = now_us(self);
+
+	if (session_key == NULL) {
+		axis_portal_asked_free(asked);
+		return;
+	}
+	key = told_key(session_key, id);
+	if (!g_hash_table_contains(self->told, key) && g_hash_table_size(self->told) >= AXIS_PORTAL_TOLD_MAX_KEPT) {
+		GHashTableIter iter;
+		gpointer found;
+		gpointer value;
+		gpointer soonest = NULL;
+		gint64 soonest_us = G_MAXINT64;
+
+		g_hash_table_iter_init(&iter, self->told);
+		while (g_hash_table_iter_next(&iter, &found, &value)) {
+			if (((const Told *)value)->until_us <= now) {
+				g_hash_table_iter_remove(&iter);
+			} else if (((const Told *)value)->until_us < soonest_us) {
+				soonest_us = ((const Told *)value)->until_us;
+				soonest = found;
+			}
+		}
+		if (g_hash_table_size(self->told) >= AXIS_PORTAL_TOLD_MAX_KEPT && soonest != NULL)
+			g_hash_table_remove(self->told, soonest);
+	}
+	told = g_new0(Told, 1);
+	told->session_key = g_strdup(session_key);
+	told->asked = asked;
+	told->until_us = now + (gint64)AXIS_PORTAL_TOLD_SECONDS * G_USEC_PER_SEC;
+	g_hash_table_replace(self->told, key, told);
+}
+
+/* Takes what @session_key's post about the title @id (0: a withdrawal)
+ * answered, so that it is shown once: %NULL when there is none, or it ran
+ * out.  @found: (out) whether there was one (a withdrawal has no answer). */
+static AxisPortalAsked *
+told_take(
+	AxisPortalApp *self,
+	const gchar   *session_key,
+	gint64         id,
+	gboolean      *found
+){
+	g_autofree gchar *key = NULL;
+	AxisPortalAsked *asked;
+	Told *told;
+
+	*found = FALSE;
+	if (session_key == NULL)
+		return NULL;
+	key = told_key(session_key, id);
+	told = g_hash_table_lookup(self->told, key);
+	if (told == NULL)
+		return NULL;
+	*found = told->until_us > now_us(self);
+	asked = *found ? g_steal_pointer(&told->asked) : NULL;
+	g_hash_table_remove(self->told, key);
+	return asked;
+}
+
+/* The session ended (a logout, a proof the daemon does not know, another
+ * login in its browser): what its posts answered goes. */
+static void
+told_drop(
+	AxisPortalApp *self,
+	const gchar   *session_key
+){
+	GHashTableIter iter;
+	gpointer value;
+
+	if (session_key == NULL)
+		return;
+	g_hash_table_iter_init(&iter, self->told);
+	while (g_hash_table_iter_next(&iter, NULL, &value)) {
+		if (strcmp(((const Told *)value)->session_key, session_key) == 0)
+			g_hash_table_iter_remove(&iter);
+	}
+}
+
 static void
 poster_remove(
 	AxisPortalApp *self,
@@ -1252,6 +1378,7 @@ page_session_ended(Page *page)
 
 	who_drop(self, page->visit.session_key);
 	confirmed_drop(self, page->visit.session_key);
+	told_drop(self, page->visit.session_key);
 	axis_login_throttle_fail(self->proofs, page->visit.client_key, now_us(self));
 	page_finish(page, to_login(&page->visit, TRUE));
 }
@@ -1383,6 +1510,7 @@ step_requests(
 	g_autoptr(AxisPortalRequests) requests = NULL;
 	AxisPortalFrame frame = frame_of(page);
 	const gchar *data;
+	gboolean withdrawn = FALSE;
 	gsize length;
 
 	if (!page_answered(page, status, body))
@@ -1394,6 +1522,11 @@ step_requests(
 		page_unreadable(page, "requests");
 		return;
 	}
+	/* A withdrawal this session made a moment ago, said once
+	 * (step_withdrawn()). */
+	told_take(page->app, page->visit.session_key, 0, &withdrawn);
+	if (withdrawn)
+		page->notice = "The request is withdrawn.";
 	page_finish(page, html_response(200, axis_portal_view_requests(&frame, requests, page->notice)));
 }
 
@@ -1406,6 +1539,7 @@ step_title(
 	g_autoptr(AxisPortalTitleInfo) title = NULL;
 	AxisPortalFrame frame = frame_of(page);
 	const gchar *data;
+	gboolean found = FALSE;
 	gsize length;
 
 	if (!page_answered(page, status, body))
@@ -1417,6 +1551,9 @@ step_title(
 		page_unreadable(page, "title");
 		return;
 	}
+	/* What this session's request for it answered a moment ago, shown once
+	 * (step_asked()). */
+	page->asked = told_take(page->app, page->visit.session_key, title->id, &found);
 	page_finish(page, html_response(200, axis_portal_view_title(&frame, title, page->asked)));
 }
 
@@ -1491,7 +1628,10 @@ step_hello(
 		page->number), step_titles);
 }
 
-/* A request was made: the title's page again, with what the daemon said. */
+/* A request was made: the browser is sent to the title's page (post,
+ * redirect, get), which shows once what the daemon said.  A browser that
+ * loads that page again later, as a phone does with a tab it discarded,
+ * asks for the page and does not post the request again. */
 static void
 step_asked(
 	Page   *page,
@@ -1500,6 +1640,7 @@ step_asked(
 ){
 	AxisPortalApp *self = page->app;
 	static const gchar *const outcomes[] = { "made", "followed", "already in the library", "unchanged" };
+	g_autofree gchar *location = NULL;
 	const gchar *data;
 	gsize length;
 
@@ -1518,12 +1659,15 @@ step_asked(
 	page->who->seasons = page->asked->seasons;
 	who_keep(self, page->visit.session_key, page->who);
 	confirmed_add(self, page->visit.session_key);
-	page_call(page, AXIS_PORTAL_TITLE, axis_portal_wire_title(page->visit.proof, page->visit.id), step_title);
+	told_keep(self, page->visit.session_key, page->visit.id, g_steal_pointer(&page->asked));
+	/* (The number is the route's, read as one: the address is the portal's
+	 * own and holds nothing else.) */
+	location = g_strdup_printf("/title/%" G_GINT64_FORMAT, page->visit.id);
+	page_finish(page, see_other(location));
 }
 
-static void step_who(Page *page, guint status, GBytes *body);
-
-/* A request was withdrawn: My requests again, with what is left now. */
+/* A request was withdrawn: the browser is sent to My requests (post,
+ * redirect, get), which says so once, with what is left now. */
 static void
 step_withdrawn(
 	Page   *page,
@@ -1541,12 +1685,10 @@ step_withdrawn(
 		return;
 	}
 	g_message("request: %s withdrew a request", page->who->name);
+	/* What is left changed: the next page asks `whoami`. */
 	who_drop(page->app, page->visit.session_key);
-	g_clear_pointer(&page->who, axis_portal_who_free);
-	page->visit.route = AXIS_PORTAL_ROUTE_REQUESTS;
-	page->number = 1;
-	page->notice = "The request is withdrawn.";
-	page_call(page, AXIS_PORTAL_WHOAMI, axis_portal_wire_proof(page->visit.proof), step_who);
+	told_keep(page->app, page->visit.session_key, 0, NULL);
+	page_finish(page, see_other("/requests"));
 }
 
 static void
@@ -1580,6 +1722,7 @@ step_logged_out(
 		return;
 	who_drop(page->app, page->visit.session_key);
 	confirmed_drop(page->app, page->visit.session_key);
+	told_drop(page->app, page->visit.session_key);
 	g_message("logout: a session was ended from %s", page->visit.client);
 	page_finish(page, to_login(&page->visit, TRUE));
 }
@@ -1855,6 +1998,7 @@ step_login(
 	if (visit->proof != NULL && !axis_secret_equal(visit->proof, login->proof)) {
 		who_drop(self, visit->session_key);
 		confirmed_drop(self, visit->session_key);
+		told_drop(self, visit->session_key);
 		/* (When every call is taken, the old proof ends on its own.) */
 		if (axis_portal_client_get_pending(self->client) < AXIS_PORTAL_CLIENT_MAX_CALLS)
 			axis_portal_client_call(self->client, AXIS_PORTAL_LOGOUT, axis_portal_wire_proof(visit->proof),
@@ -2631,6 +2775,7 @@ axis_portal_app_new(
 	shares_init(&self->session_calls, AXIS_PORTAL_SESSION_CALLS_A_MINUTE);
 	self->who = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, who_kept_free);
 	self->confirmed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	self->told = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, told_free);
 	self->posters = g_hash_table_new(g_int64_hash, g_int64_equal);
 	g_queue_init(&self->poster_order);
 	return self;
@@ -2704,6 +2849,7 @@ axis_portal_app_free(AxisPortalApp *self)
 	g_hash_table_unref(self->session_calls.keys);
 	g_hash_table_unref(self->who);
 	g_hash_table_unref(self->confirmed);
+	g_hash_table_unref(self->told);
 	g_hash_table_unref(self->posters);
 	g_queue_clear_full(&self->poster_order, poster_free);
 	g_free(self);
@@ -2749,4 +2895,12 @@ axis_portal_app_get_counted_sessions(AxisPortalApp *self)
 	g_return_val_if_fail(self != NULL, 0);
 
 	return g_hash_table_size(self->searches.keys) + g_hash_table_size(self->asks.keys);
+}
+
+guint
+axis_portal_app_get_told_kept(AxisPortalApp *self)
+{
+	g_return_val_if_fail(self != NULL, 0);
+
+	return g_hash_table_size(self->told);
 }

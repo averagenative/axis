@@ -1342,9 +1342,19 @@ test_nothing_writable(Fixture *fx, gconstpointer data)
 	csrf = hidden_value(reply.body, "_csrf");
 	reply_clear(&reply);
 	form = g_strdup_printf("_csrf=%s&kind=movie", csrf);
+	/* The post is answered with a redirect to the title's page, which says
+	 * once what Axis answered. */
 	reply = page(fx, "POST", ask, robin.session, form);
+	assert_status(&reply, 303);
+	g_assert_cmpstr(reply.location, ==, title);
+	reply_clear(&reply);
+	reply = page(fx, "GET", title, robin.session, NULL);
 	assert_status(&reply, 200);
 	assert_has(reply.body, "Your request is made. It waits for the administrator.");
+	reply_clear(&reply);
+	reply = page(fx, "GET", title, robin.session, NULL);
+	assert_status(&reply, 200);
+	assert_lacks(reply.body, "Your request is made.");
 	reply_clear(&reply);
 	g_assert_cmpint(insert(fx, "SELECT count(*) FROM request WHERE decision = 'waiting' AND via = 'portal'"), ==, 1);
 
@@ -1359,6 +1369,10 @@ test_nothing_writable(Fixture *fx, gconstpointer data)
 	g_free(form);
 	form = g_strdup_printf("_csrf=%s", csrf);
 	reply = page(fx, "POST", withdraw, robin.session, form);
+	assert_status(&reply, 303);
+	g_assert_cmpstr(reply.location, ==, "/requests");
+	reply_clear(&reply);
+	reply = page(fx, "GET", "/requests", robin.session, NULL);
 	assert_status(&reply, 200);
 	assert_has(reply.body, "The request is withdrawn.");
 	reply_clear(&reply);

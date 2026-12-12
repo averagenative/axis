@@ -10,8 +10,9 @@
  * in memory only: its token and the key derived from it that seals the
  * session and device cookies, the counts of its throttles and budgets, the
  * key of its pre-login forms, what `whoami` said for at most 30 seconds,
- * which sessions the daemon confirmed in the last 15 minutes, and posters up
- * to a fixed size.
+ * which sessions the daemon confirmed in the last 15 minutes, posters up
+ * to a fixed size, and, for the session that posted it, for at most five
+ * minutes and to be shown once, what a request or a withdrawal answered.
  * It writes no file.
  *
  * One function answers every request (there is no router to add a route
@@ -66,6 +67,15 @@
  *      search or a request post is counted for the session (429) once the
  *      daemon has said whose session it is, before the search or the
  *      request is asked for.
+ *
+ * A request or a withdrawal that the daemon made is answered 303, to the
+ * title's page or to My requests (post, redirect, get), never with a page:
+ * a browser that reloads the page later, a phone's discarded tab for one,
+ * asks for that page and does not send the post again.  What the daemon
+ * answered is kept for the session that posted it, for the title that was
+ * asked for, and the page the redirect leads to takes it and shows it once.
+ * The address holds nothing but the title's number.  A refusal still
+ * answers the post with its own page.
  *
  * What the daemon answers is read by the strict readers of
  * axis-portal-wire.h and written by axis-portal-view.h; a failure of the
@@ -134,6 +144,14 @@ G_BEGIN_DECLS
  * the calls below. */
 #define AXIS_PORTAL_CONFIRMED_SECONDS     (15 * 60)
 #define AXIS_PORTAL_CONFIRMED_MAX_KEPT    4096
+
+/* What a request or a withdrawal answered, kept for the page that its
+ * redirect leads to, by session and title: this long, at most this many.
+ * The page takes it (it is shown once); a logout, or a session the daemon
+ * no longer knows, drops the session's.  When the table is full, what has
+ * run out goes, then what runs out first: that page is then the plain one. */
+#define AXIS_PORTAL_TOLD_SECONDS          (5 * 60)
+#define AXIS_PORTAL_TOLD_MAX_KEPT         1024
 
 /*
  * The calls to the daemon that are not a confirmed session's, each in any
@@ -290,6 +308,10 @@ axis_portal_app_get_confirmed_kept(AxisPortalApp *self);
 /* For how many sessions searches and request posts are counted. */
 guint
 axis_portal_app_get_counted_sessions(AxisPortalApp *self);
+
+/* How many answers of requests and withdrawals wait for their page. */
+guint
+axis_portal_app_get_told_kept(AxisPortalApp *self);
 
 G_END_DECLS
 

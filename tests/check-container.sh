@@ -1125,7 +1125,7 @@ case $out in
 *) fail "the portal's session cookie is Secure and __Host-" ;;
 esac
 case $out in
-*"ask=200 made"*"requests=200 listed"*) pass "the requester asks for a movie and sees it among My requests" ;;
+*"ask=303 made"*"requests=200 listed"*) pass "the requester asks for a movie and sees it among My requests" ;;
 *) fail "the requester asks for a movie and sees it among My requests" ;;
 esac
 [ "$("$runtime" exec "$prefix-postgres2" psql --username axis --dbname axis --tuples-only --no-align --no-psqlrc \

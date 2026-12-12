@@ -1713,6 +1713,17 @@ who did not write the code, not a guarantee.
   strictly as the other members: both or neither, a day of the calendar,
   and only where they belong. A portal from before this change refuses an
   answer that holds them, so run the portal from the same image as Axis.
+- The portal answers a request and a withdrawal that Axis made with a
+  redirect (`303`), to the title's page or to **My requests**, and no
+  longer with a page (`portal-post-redirect`). A browser that loads that
+  page again later, as a phone does when it reopens a tab that it unloaded
+  in the background, no longer sends the post again. To show what Axis
+  answered on that page, the portal keeps the answer in memory for the
+  session that posted it, by title, for at most five minutes and at most
+  1,024 answers, and the page shows it once. A logout, or a session that
+  Axis no longer knows, drops what its posts answered. The redirect's
+  address holds the title's number and nothing else. A refusal still
+  answers the post with its own page.
 
 #### What still holds
 
