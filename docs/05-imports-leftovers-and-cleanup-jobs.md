@@ -356,8 +356,34 @@ make it again.
   Axis keeps the count with the file in the library, also when the file is
   renamed or moved.
 
+### The disc folder after the import
+
 After the import, the download is removed with its disc folder, as any
-imported download is.
+imported download is, when the import took every title that was chosen
+from that disc folder. This is also so when the download is the disc
+folder itself. The import's page says what happened in **Folder at the
+download client** (for a torrent, **Files left at the download client**).
+
+A disc that the import took nothing from keeps the download's folder where
+it is, because it can be another film, or the only copy of a title. The
+import's page names the file that keeps the folder and says why, for
+example "it holds Box/Disc 2/VTS_01_1.VOB (1 GiB), part of the DVD disc
+folder Box/Disc 2, and the import took no title from that disc". These
+keep the folder:
+
+- A second DVD disc folder in the download, from which no title was taken.
+- A DVD disc folder whose chosen title was not placed, or whose file the
+  import did not take.
+- A Blu-ray disc folder (`BDMV`) or a disc image (`.iso`, `.img`).
+
+Delete such a folder yourself, or on the **Leftovers in the download
+folders** page, when you no longer need it.
+
+Earlier releases of Axis left the download's folder after the import of a
+DVD whose title was moved into the library, and said that it holds a VOB
+file, "a video the import looked at and did not take". Axis does not look
+at such a folder again by itself. Delete it on the **Leftovers in the
+download folders** page.
 
 ## Import a series by hand
 
@@ -952,6 +978,14 @@ Here is what happens in each case:
   run taken up again, a retry of an import that an earlier release
   blocked, and read-only storage. A copy across disks, and a series' DVD
   of this kind, have not run.
+
+- Deleting the download's folder with its disc folder after the import has
+  run in tests only, on made-up discs, on a real database and a real
+  directory for the disk, with a stand-in for SABnzbd: a download that is
+  the disc folder itself (moved, and hardlinked), and a disc folder inside
+  a download (moved). So have the folders it leaves: a title not placed, a
+  title chosen and not taken, a second disc folder, a Blu-ray folder and a
+  disc image. It has not run on a real server.
 
 - **Import a series by hand**, **Assign by hand** on an import that ended
   imported, renaming a file to match its link, and putting a removed

@@ -25,3 +25,11 @@
 ## 5. Documents
 
 - [x] 5.1 `docs/05-imports-leftovers-and-cleanup-jobs.md`, `docs/23-troubleshoot-by-symptom.md`, `openspec/project.md` (Known limits).
+
+## 6. The download's folder after the import
+
+- [x] 6.1 `moved_identity()` (`src/import/axis-import-folder.c`): a file with the reason "disc" goes with the folder when it is a DVD's file straight in a disc folder from which every chosen title is placed and its file taken (`disc_folders()`, `disc_part_taken()`); any other disc's file of feature size keeps the folder, said in words of a disc (`disc_kept_why()`).
+- [x] 6.2 `still_imported_from()`: such a disc's file at its place with its inode tells the folder imported from, for a hardlinked download that is the disc folder itself.
+- [x] 6.3 `disc_member_reason()` (`src/import/axis-import-decide.c`): a sentence when the disc folder is the download itself.
+- [x] 6.4 `tests/test-import-disc.c`: the download that is the disc folder (moved, hardlinked) and a disc folder in a download (moved) deleted; a title not placed, a title chosen and not taken, a second disc folder, a Blu-ray folder and a disc image keep it; the reason's sentence.
+- [x] 6.5 `docs/05-imports-leftovers-and-cleanup-jobs.md`, `docs/23-troubleshoot-by-symptom.md`, `openspec/project.md`.

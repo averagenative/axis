@@ -47,8 +47,13 @@
  *    regular file), not a link; a file the import took is still at its place
  *    in it (the reported place, then the file's recorded path) with the same
  *    inode, so it is still what was imported from, not something new at the
- *    same place; and axis_volume_write_remove_folder() finds no other
- *    filesystem inside it and nothing beyond its bounds.
+ *    same place (a file of a DVD disc folder whose every chosen title the
+ *    import took counts as one: a download that is the disc folder itself
+ *    never held the title's file, which was in the work area of its disk);
+ *    and axis_volume_write_remove_folder() finds no other filesystem inside
+ *    it and nothing beyond its bounds.  After a move, what tells it is
+ *    moved_identity()'s, and a disc's files go with the folder only when
+ *    they are of a DVD disc folder whose every chosen title the import took.
  *
  * A rule that refuses is final: the folder is left, and the import says
  * which rule.  Storage read-only (the default), the volume offline or
@@ -553,10 +558,114 @@ look_at(
 	return SEEN_REFUSED;
 }
 
+/* ── A DVD disc folder whose titles the import took ─────────────── */
+
+/* What the import took of the titles chosen from one DVD disc folder of its
+ * download (import_disc_title, by the folder's stored place). */
+typedef enum
+{
+	DISC_TOOK_NONE = 1,	/* titles were chosen from it, and the import took none */
+	DISC_TOOK_SOME,		/* it took some, not every one */
+	DISC_TOOK_ALL		/* every title chosen was placed and taken */
+} DiscTook;
+
+/*
+ * The DVD disc folders of the import's download from which titles were
+ * chosen, by their stored place in the download ("" for the download
+ * itself, as AxisImportDisc.stored and import_disc_title.folder say it):
+ * DiscTook.  A title is taken when it is placed and the import's row of its
+ * placed file (import_file.path is import_disc_title.placed_name: beside the
+ * disc folder, or in the work area) was accepted as a film or an episode,
+ * and, for an import that moved its files (@moved), was moved out (moved,
+ * deleted or gone).  A title in any other state (wanted, assembling, failed)
+ * is not.  A folder no title was chosen from is not in the table.  %NULL with
+ * @error for the database.
+ */
+static GHashTable *
+disc_folders(
+	AxisImport  *self,
+	gint64       import_id,
+	gboolean     moved,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *id = axis_import_int_text(import_id);
+	GHashTable *folders;
+	const gchar *params[2];
+	guint i;
+
+	params[0] = id;
+	params[1] = moved ? "true" : "false";
+	if (!axis_db_pool_exec(self->pool, "SELECT t.folder, count(*), count(*) FILTER (WHERE t.state = 'placed'"
+	        " AND EXISTS (SELECT 1 FROM import_file f WHERE f.import_id = t.import_id AND f.path = t.placed_name"
+	        "  AND f.accepted AND f.role IN ('film', 'episode')"
+	        "  AND (NOT $2::boolean OR f.source_state IN ('moved', 'deleted', 'gone'))))"
+	        " FROM import_disc_title t WHERE t.import_id = $1::bigint AND t.folder IS NOT NULL GROUP BY t.folder", 2,
+	        params, &rows, error))
+		return NULL;
+	folders = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		gint64 chosen = 0;
+		gint64 taken = 0;
+
+		axis_db_result_get_int64(rows, i, 1, &chosen);
+		axis_db_result_get_int64(rows, i, 2, &taken);
+		g_hash_table_insert(folders, g_strdup(axis_db_result_get_text(rows, i, 0)), GINT_TO_POINTER(taken == 0 ?
+			DISC_TOOK_NONE : taken < chosen ? DISC_TOOK_SOME : DISC_TOOK_ALL));
+	}
+	return folders;
+}
+
+/* Whether @path (an import_file row's stored path, relative to the
+ * download) is one of a DVD's own files (VIDEO_TS.IFO, VTS_01_1.VOB, ...),
+ * which is how axis_import_discs_find() tells a DVD disc folder's files: by
+ * their names, straight in the disc folder, which is where the disc's
+ * VIDEO_TS.IFO is (an AUDIO_TS folder beside it, or a second disc folder
+ * below it, is not that disc folder).  *@folder (nullable): the disc
+ * folder's stored place, "" for the download's top. */
+static gboolean
+dvd_part(
+	const gchar  *path,
+	gchar       **folder
+){
+	g_autofree gchar *parent = NULL;
+	g_autofree gchar *last = NULL;
+	g_autoptr(GString) name = NULL;
+
+	if (folder != NULL)
+		*folder = NULL;
+	if (path == NULL || path[0] == '\0')
+		return FALSE;
+	split_last(path, &parent, &last);
+	if (!axis_library_name_decode(last, &name) || name->len == 0 || memchr(name->str, '\0', name->len) != NULL ||
+	    axis_disc_file_name(name->str, NULL, NULL) == AXIS_DISC_FILE_NONE)
+		return FALSE;
+	if (folder != NULL)
+		*folder = g_steal_pointer(&parent);
+	return TRUE;
+}
+
+/* Whether @path, a disc's file by the import's reasons ("disc"), is one of
+ * the DVD disc folder of @folders whose every chosen title the import took:
+ * it goes with the download as the title's own source. */
+static gboolean
+disc_part_taken(
+	GHashTable  *folders,
+	const gchar *path
+){
+	g_autofree gchar *folder = NULL;
+
+	return folders != NULL && dvd_part(path, &folder) &&
+		GPOINTER_TO_INT(g_hash_table_lookup(folders, folder)) == DISC_TOOK_ALL;
+}
+
 /* Whether @dir still holds a file the import took, at its place, a regular
  * file with the same inode.  The import's files are recorded relative to
  * its source (the reported place): within @dir that is @inner, then the
- * recorded path ("" for a source that is the file itself).  -1 when the
+ * recorded path ("" for a source that is the file itself).  A file of a DVD
+ * disc folder whose titles the import took (disc_part_taken()) counts as
+ * one: the title's file may never have been in @dir (a download that is the
+ * disc folder itself has it in the work area of its disk).  -1 when the
  * import recorded none to compare with. */
 static gint
 still_imported_from(
@@ -568,19 +677,20 @@ still_imported_from(
 	GError     **error
 ){
 	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(GHashTable) folders = NULL;
 	g_autofree gchar *id = axis_import_int_text(import_id);
 	g_autofree gchar *limit = axis_import_int_text(IDENTITY_FILES);
 	const gchar *params[2];
+	guint compared = 0;
 	guint i;
 
 	params[0] = id;
 	params[1] = limit;
-	if (!axis_db_pool_exec(self->pool, "SELECT path, inode FROM import_file WHERE import_id = $1::bigint"
-	        " AND kind = 'video' AND accepted AND role IN ('film', 'episode') AND inode IS NOT NULL"
-	        " ORDER BY position LIMIT $2::integer", 2, params, &rows, error))
+	if (!axis_db_pool_exec(self->pool, "SELECT path, inode, reasons @> '[{\"c\": \"disc\"}]' FROM import_file"
+	        " WHERE import_id = $1::bigint AND inode IS NOT NULL AND ((kind = 'video' AND accepted"
+	        " AND role IN ('film', 'episode')) OR (NOT accepted AND reasons @> '[{\"c\": \"disc\"}]'))"
+	        " ORDER BY reasons @> '[{\"c\": \"disc\"}]', position LIMIT $2::integer", 2, params, &rows, error))
 		return -2;
-	if (axis_db_result_get_n_rows(rows) == 0)
-		return -1;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
 		g_autoptr(GString) bytes = NULL;
 		g_autofree gchar *place = NULL;
@@ -590,6 +700,13 @@ still_imported_from(
 		gint current;
 		guint k;
 
+		if (g_strcmp0(axis_db_result_get_text(rows, i, 2), "t") == 0) {
+			if (folders == NULL && (folders = disc_folders(self, import_id, FALSE, error)) == NULL)
+				return -2;
+			if (!disc_part_taken(folders, axis_db_result_get_text(rows, i, 0)))
+				continue;
+		}
+		compared++;
 		axis_db_result_get_int64(rows, i, 1, &inode);
 		if (!axis_library_name_decode(axis_db_result_get_text(rows, i, 0), &bytes) ||
 		    memchr(bytes->str, '\0', bytes->len) != NULL)
@@ -621,7 +738,7 @@ still_imported_from(
 		}
 		close(current);
 	}
-	return 0;
+	return compared > 0 ? 0 : -1;
 }
 
 /*
@@ -822,11 +939,19 @@ candidate_clear(Candidate *c)
  * not the debris of a download (an .nfo, a .sfv, the par2 volumes, proof
  * pictures: a set of par2 volumes is a few per cent of a release, each far
  * smaller), so it leaves the folder unless the import classified it as what
- * may go (a sample, an extra it does not import):
+ * may go (a sample, an extra it does not import, or a file of a DVD disc
+ * folder whose every chosen title the import took: the film's file was
+ * assembled from it, and the disc folder goes as that film's source, as an
+ * imported download's files do):
  *
  *  - a video the import looked at and did not take (not the title, too short
  *    to be it and not named as an extra, one a person did not choose, an
  *    episode not wanted): another download's or a second feature;
+ *  - a file of a disc the import did not take: a DVD disc folder no title
+ *    was taken from (another film's, a second feature) or one of whose
+ *    chosen titles the import did not take (it may hold that title's one
+ *    copy), a Blu-ray disc folder or a disc image (a film in a form Axis
+ *    does not import);
  *  - a file that is not media at all (a disc image, an archive): the content
  *    itself, in a form Axis does not import;
  *  - anything the import did not record (it appeared after the walk).
@@ -839,8 +964,9 @@ candidate_clear(Candidate *c)
 typedef enum
 {
 	SURVEY_TAKEN = 1,	/* the import took it */
-	SURVEY_MAY_GO,		/* classified as a sample or an extra not imported */
-	SURVEY_LOOKED		/* recorded, and not taken */
+	SURVEY_MAY_GO,		/* a sample or an extra not imported, or a file of a disc it took */
+	SURVEY_LOOKED,		/* recorded, and not taken */
+	SURVEY_DISC		/* recorded as a disc's file, of a disc it did not take */
 } SurveyClass;
 
 typedef struct
@@ -850,6 +976,7 @@ typedef struct
 	guint64     threshold;
 	guint       seen;
 	gchar      *found;	/* a file of feature size that does not go with the folder */
+	gchar      *found_stored;	/* the same, as stored (relative to the folder) */
 	guint64     found_size;
 	gboolean    found_video;
 	SurveyClass found_class;	/* 0: not recorded */
@@ -910,6 +1037,7 @@ survey_folder(
 			class = (SurveyClass)GPOINTER_TO_INT(g_hash_table_lookup(survey->accounted, key));
 			if (class != SURVEY_TAKEN && class != SURVEY_MAY_GO) {
 				survey->found = axis_library_name_display(stored->str);
+				survey->found_stored = g_strdup(stored->str);
 				survey->found_size = (guint64)st.st_size;
 				survey->found_video = axis_import_file_kind(entry->d_name, strlen(entry->d_name)) ==
 					AXIS_IMPORT_FILE_VIDEO;
@@ -958,13 +1086,17 @@ survey_folder(
  *    video of feature size (FEATURE_MIN_BYTES, or a quarter of the smallest
  *    video moved) that the import does not account for by its place and
  *    inode: such a file is not Axis's to delete (another download, a file of
- *    a person's).
+ *    a person's).  A file of a DVD disc folder whose every chosen title the
+ *    import took is accounted for (disc_part_taken()): a download that is
+ *    the disc folder itself, or holds one, goes with its disc folder.
  *
  * The rules of the place (inside the client's folder for Axis, no root, no
  * other download or open import in or around it) were applied before.  1 it
  * is; 0 it is not (*@why); -1 nothing was recorded to tell (*@why); -2 with
  * @error for the database; -3 it cannot be looked at now (*@why).
  */
+static gchar *disc_kept_why(GHashTable *folders, const Survey *survey, const gchar *size_text);
+
 static gint
 moved_identity(
 	AxisImport       *self,
@@ -976,6 +1108,7 @@ moved_identity(
 ){
 	g_autoptr(AxisDbResult) rows = NULL;
 	g_autoptr(GHashTable) accounted = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_autoptr(GHashTable) folders = NULL;
 	g_autofree gchar *id = axis_import_int_text(c->import_id);
 	const gchar *params[1];
 	struct stat st;
@@ -998,9 +1131,15 @@ moved_identity(
 	params[0] = id;
 	if (!axis_db_pool_exec(self->pool, "SELECT f.path, f.inode, f.role, f.accepted, f.kind, f.size, f.source_state,"
 	        " f.dest_dir, f.dest_name, f.dest_inode, r.volume_id, r.rel_path,"
-	        " (f.reasons @> '[{\"c\": \"sample\"}]' OR f.reasons @> '[{\"c\": \"extra\"}]' OR f.role = 'extra'), f.note"
+	        " (f.reasons @> '[{\"c\": \"sample\"}]' OR f.reasons @> '[{\"c\": \"extra\"}]' OR f.role = 'extra'), f.note,"
+	        " f.reasons @> '[{\"c\": \"disc\"}]'"
 	        " FROM import_file f JOIN import i ON i.id = f.import_id LEFT JOIN library_root r ON r.id = i.root_id"
 	        " WHERE f.import_id = $1::bigint ORDER BY f.position", 1, params, &rows, error))
+		return -2;
+	/* The DVD disc folders titles were chosen from, and what the import took
+	 * of them. */
+	folders = disc_folders(self, c->import_id, TRUE, error);
+	if (folders == NULL)
 		return -2;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
 		const gchar *path = axis_db_result_get_text(rows, i, 0);
@@ -1025,10 +1164,18 @@ moved_identity(
 				why_kept != NULL ? ")" : ", which it has not deleted yet");
 			return 0;
 		}
-		if (path != NULL && inode > 0)
+		if (path != NULL && inode > 0) {
+			SurveyClass class = SURVEY_LOOKED;
+
+			if (taken)
+				class = SURVEY_TAKEN;
+			else if (g_strcmp0(axis_db_result_get_text(rows, i, 12), "t") == 0)
+				class = SURVEY_MAY_GO;
+			else if (g_strcmp0(axis_db_result_get_text(rows, i, 14), "t") == 0)
+				class = disc_part_taken(folders, path) ? SURVEY_MAY_GO : SURVEY_DISC;
 			g_hash_table_insert(accounted, g_strdup_printf("%s\n%" G_GUINT64_FORMAT, path, (guint64)inode),
-				GINT_TO_POINTER(taken ? SURVEY_TAKEN : g_strcmp0(axis_db_result_get_text(rows, i, 12), "t") == 0 ?
-				SURVEY_MAY_GO : SURVEY_LOOKED));
+				GINT_TO_POINTER(class));
+		}
 		if (g_strcmp0(axis_db_result_get_text(rows, i, 4), "video") != 0 || g_strcmp0(axis_db_result_get_text(rows, i,
 		        3), "t") != 0 || (g_strcmp0(role, "film") != 0 && g_strcmp0(role, "episode") != 0) ||
 		    (g_strcmp0(state, "moved") != 0 && g_strcmp0(state, "deleted") != 0 && g_strcmp0(state, "gone") != 0))
@@ -1115,7 +1262,9 @@ moved_identity(
 		} else {
 			g_autofree gchar *size_text = axis_size_format(survey.found_size);
 
-			if (survey.found_class == SURVEY_LOOKED)
+			if (survey.found_class == SURVEY_DISC)
+				*why = disc_kept_why(folders, &survey, size_text);
+			else if (survey.found_class == SURVEY_LOOKED)
 				*why = g_strdup_printf("it holds %s (%s), a %s the import looked at and did not take, which may be "
 					"another download's, a second feature or a person's: only what the import took, its samples and "
 					"small files like an .nfo go with the folder", survey.found, size_text, survey.found_video ? "video" :
@@ -1129,9 +1278,46 @@ moved_identity(
 					"person's", survey.found, size_text);
 		}
 		g_free(survey.found);
+		g_free(survey.found_stored);
 		return 0;
 	}
 	return 1;
+}
+
+/* Why a disc's file the survey found (SURVEY_DISC) keeps the folder: of a
+ * DVD disc folder the import took no title from, or not every chosen one;
+ * of a Blu-ray disc folder; a disc image. */
+static gchar *
+disc_kept_why(
+	GHashTable   *folders,
+	const Survey *survey,
+	const gchar  *size_text
+){
+	g_autofree gchar *folder = NULL;
+	g_autofree gchar *parent = NULL;
+	g_autofree gchar *last = NULL;
+	g_autoptr(GString) name = NULL;
+
+	if (dvd_part(survey->found_stored, &folder)) {
+		g_autofree gchar *shown = axis_library_name_display(folder);
+		g_autofree gchar *where = folder[0] != '\0' ? g_strdup_printf("the DVD disc folder %s", shown) :
+			g_strdup("the DVD disc folder that is the download itself");
+
+		if (GPOINTER_TO_INT(g_hash_table_lookup(folders, folder)) == DISC_TOOK_SOME)
+			return g_strdup_printf("it holds %s (%s), part of %s, and the import did not take every title chosen "
+				"from that disc, so the disc may hold the only copy of one: a disc folder is deleted with the download "
+				"only when the import took every title chosen from it", survey->found, size_text, where);
+		return g_strdup_printf("it holds %s (%s), part of %s, and the import took no title from that disc, which may "
+			"be another film's or a second feature: a disc folder is deleted with the download only when the import "
+			"took the titles chosen from it", survey->found, size_text, where);
+	}
+	split_last(survey->found_stored, &parent, &last);
+	if (axis_library_name_decode(last, &name) && memchr(name->str, '\0', name->len) == NULL &&
+	    axis_disc_image_name(name->str))
+		return g_strdup_printf("it holds %s (%s), a disc image, which Axis does not import and which may be a film of "
+			"its own", survey->found, size_text);
+	return g_strdup_printf("it holds %s (%s), part of a Blu-ray disc folder, which Axis does not import and which may "
+		"be a film of its own", survey->found, size_text);
 }
 
 static gchar *

@@ -579,16 +579,19 @@ disc_member_reason(
 	AxisImportFound      *f
 ){
 	g_autofree gchar *shown = axis_library_name_display(d->stored);
-	const gchar *where = shown[0] != '\0' ? shown : "the download";
+	/* "" is the download's top: the download itself is the disc folder. */
+	g_autofree gchar *dvd = shown[0] != '\0' ? g_strdup_printf("Part of the DVD disc folder %s", shown) :
+		g_strdup("Part of the download, which is a DVD disc folder");
+	g_autofree gchar *bluray = shown[0] != '\0' ? g_strdup_printf("Part of the Blu-ray disc folder %s", shown) :
+		g_strdup("Part of the download, which is a Blu-ray disc folder");
 
 	switch (d->kind) {
 	case AXIS_DISC_KIND_DVD:
-		axis_import_found_reason(f, "disc", FALSE, "Part of the DVD disc folder %s: the film's file is assembled from "
-			"the disc's title, not taken from this file.", where);
+		axis_import_found_reason(f, "disc", FALSE, "%s: the film's file is assembled from the disc's title, not taken "
+			"from this file.", dvd);
 		break;
 	case AXIS_DISC_KIND_BLURAY:
-		axis_import_found_reason(f, "disc", FALSE, "Part of the Blu-ray disc folder %s: %s", where,
-			axis_disc_kind_refusal(d->kind));
+		axis_import_found_reason(f, "disc", FALSE, "%s: %s", bluray, axis_disc_kind_refusal(d->kind));
 		break;
 	default:
 		axis_import_found_reason(f, "disc", FALSE, "%s", axis_disc_kind_refusal(d->kind));
