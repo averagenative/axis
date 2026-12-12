@@ -289,10 +289,26 @@ quota_words(
 		g_string_append_printf(out, "%s: %u of %u left. ", what, quota->left, quota->limit);
 }
 
+/* A number that changes when the stylesheet does.  A page names the
+ * stylesheet with it, so that a browser that kept the old stylesheet for its
+ * hour does not lay a new page out with it. */
+static guint
+style_version(void)
+{
+	static gsize version = 0;
+
+	if (g_once_init_enter(&version)) {
+		g_autofree gchar *sum = g_compute_checksum_for_string(G_CHECKSUM_SHA256, axis_portal_view_style(), -1);
+
+		g_once_init_leave(&version, (gsize)(g_ascii_strtoull(sum + 56, NULL, 16) | 1u));
+	}
+	return (guint)version;
+}
+
 /* The Axis mark, with the geometry of data/web/icons/logo-mark.svg exactly;
  * the stylesheet colours it.  Inline, so that nothing more is served. */
 #define MARK \
-	"<svg class=\"mark\" viewBox=\"0 0 64 64\" aria-hidden=\"true\"><defs><mask id=\"hub\"><rect widt" \
+	"<svg class=\"mark\" width=\"34\" height=\"34\" viewBox=\"0 0 64 64\" aria-hidden=\"true\"><defs><mask id=\"hub\"><rect widt" \
 	"h=\"64\" height=\"64\" fill=\"#fff\"/><circle cx=\"32\" cy=\"32\" r=\"3.6\" fill=\"#000\"/></mas" \
 	"k></defs><g mask=\"url(#hub)\"><path class=\"s1\" d=\"M32 32 L32 3.3 A28.7 28.7 0 0 1 40.87 4.7 " \
 	"Z\"/><path class=\"s2\" d=\"M32 32 L40.87 4.7 A28.7 28.7 0 0 1 48.87 8.78 Z\"/><path class=\"s3" \
@@ -311,8 +327,9 @@ page_begin(
 		"<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
 		"<meta name=\"referrer\" content=\"same-origin\"><title>");
 	axis_portal_view_escape(out, title);
-	g_string_append(out, " - Axis requests</title><link rel=\"stylesheet\" href=\"" AXIS_PORTAL_STYLE_PATH "\">"
-		"</head><body><header class=\"top\">");
+	g_string_append(out, " - Axis requests</title><link rel=\"stylesheet\" href=\"" AXIS_PORTAL_STYLE_PATH "?v=");
+	g_string_append_printf(out, "%08x", style_version());
+	g_string_append(out, "\"></head><body><header class=\"top\">");
 	if (frame == NULL || frame->who == NULL) {
 		g_string_append(out, "<span class=\"brand\">" MARK "Axis requests</span></header><main>");
 		return;
