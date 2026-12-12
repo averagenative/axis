@@ -99,8 +99,10 @@ After that, each of these is optional and has its own page:
   internal; with rootful Podman and firewalld they need the step in
   [the Traefik example](../deploy/examples/traefik/README.md#the-request-portal).
 - **A movie in cinemas is not searched for at once.** A movie is searched from
-  its home release unless its **Search from** setting says otherwise. Its page
-  says "Not available yet" and the date. That is not a fault.
+  the day it is out to buy, rent or stream (90 days after the cinema when TMDb
+  gives no such day) unless its **Search from** setting says otherwise. Its
+  page says "Not available yet", the date and which of the two it is. That is
+  not a fault.
 - **Axis keeps the first file.** By default Axis never replaces a file with a
   better release by itself. Do not switch that on unless the person asks.
 - **An upgrade.** Change the image tag and start the container again. Axis

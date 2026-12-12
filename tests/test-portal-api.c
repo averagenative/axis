@@ -2184,6 +2184,108 @@ test_answers(Fixture *fx, gconstpointer data)
 	(void)ledger;
 }
 
+/*
+ * Scenario (home-release-date, issue 80): A movie that is not out says from
+ * when Axis looks for it: "looks_from" and "looks_by", both or neither, on
+ * the answer of `title` for a movie (never in a list) and on an approved
+ * movie's request; a movie that is out carries neither.
+ */
+static void
+test_not_out(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	gint64 almanac = film(fx, AXIS_TEST_REQUESTS_ALMANAC);
+	g_autofree gchar *one = g_strdup_printf("{\"proof\":\"%s\",\"id\":%" G_GINT64_FORMAT "}", robin, almanac);
+	g_autofree gchar *look = g_strdup_printf("{\"proof\":\"%s\",\"query\":\"low tide almanac\",\"kind\":\"movie\"}",
+		robin);
+	g_autofree gchar *mine = proof_body(robin);
+	g_autofree gchar *id = NULL;
+
+	/* Out: neither member. */
+	{
+		g_autofree gchar *shown = expect(fx, "title", one, 200);
+
+		assert_lacks(shown, "looks_");
+	}
+	/* Not out, not had: by the "Search from" a new movie gets. */
+	N("UPDATE meta_title SET release_date = '2031-02-20', home_release_date = '2031-03-04', status = 'upcoming'"
+		" WHERE id = %" G_GINT64_FORMAT " RETURNING id", almanac);
+	{
+		g_autofree gchar *shown = expect(fx, "title", one, 200);
+		g_autoptr(JsonObject) object = object_of(shown);
+		JsonObject *title = json_object_get_object_member(object, "title");
+		g_autofree gchar *of_title = members_of(title);
+		g_autofree gchar *listed = expect(fx, "search", look, 200);
+
+		g_assert_cmpstr(of_title, ==, "has_poster,id,kind,looks_by,looks_from,name,overview,state,year");
+		g_assert_cmpstr(json_object_get_string_member(title, "looks_from"), ==, "2031-03-04");
+		g_assert_cmpstr(json_object_get_string_member(title, "looks_by"), ==, "home");
+		/* A list never carries them. */
+		assert_lacks(listed, "looks_");
+	}
+	N("UPDATE meta_title SET home_release_date = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING id", almanac);
+	{
+		g_autofree gchar *shown = expect(fx, "title", one, 200);
+
+		assert_holds(shown, "\"looks_from\":\"2031-05-21\",\"looks_by\":\"cinema\"");
+	}
+	N("UPDATE meta_title SET release_date = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING id", almanac);
+	{
+		g_autofree gchar *shown = expect(fx, "title", one, 200);
+
+		assert_holds(shown, "\"looks_from\":\"\",\"looks_by\":\"none\"");
+	}
+
+	/* Asked for and approved: the request says it too. */
+	{
+		g_autofree gchar *made = ask_movie(fx, robin, almanac, 200);
+		g_autoptr(JsonObject) object = object_of(made);
+		gboolean added = FALSE;
+
+		id = g_strdup(json_object_get_string_member(json_object_get_object_member(object, "request"), "id"));
+		/* Waiting: neither. */
+		assert_lacks(made, "looks_");
+		g_assert_true(axis_requests_approve(fx->r->requests, id, "root", fx->r->films_root, fx->r->profile_id, &added,
+			&error));
+		g_assert_no_error(error);
+	}
+	N("UPDATE meta_title SET release_date = '2031-02-20', home_release_date = '2031-03-04', status = 'upcoming'"
+		" WHERE id = %" G_GINT64_FORMAT " RETURNING id", almanac);
+	{
+		g_autofree gchar *listed = expect(fx, "requests", mine, 200);
+		g_autoptr(JsonObject) object = object_of(listed);
+		JsonArray *requests = json_object_get_array_member(object, "requests");
+		JsonObject *first = json_array_get_object_element(requests, 0);
+		g_autofree gchar *of_request = members_of(first);
+
+		g_assert_cmpstr(json_object_get_string_member(first, "state"), ==, "approved");
+		g_assert_cmpstr(of_request, ==, "asked_at,changed_at,id,kind,looks_by,looks_from,mine,name,seasons,state,title,"
+			"year");
+		g_assert_cmpstr(json_object_get_string_member(first, "looks_from"), ==, "2031-03-04");
+		g_assert_cmpstr(json_object_get_string_member(first, "looks_by"), ==, "home");
+	}
+	/* "In cinemas" for this movie: from its release date. */
+	N("UPDATE movie SET min_availability = 'in_cinemas' WHERE title_id = %" G_GINT64_FORMAT " RETURNING id", almanac);
+	{
+		g_autofree gchar *listed = expect(fx, "requests", mine, 200);
+		g_autofree gchar *shown = expect(fx, "title", one, 200);
+
+		assert_holds(listed, "\"looks_from\":\"2031-02-20\",\"looks_by\":\"release\"");
+		assert_holds(shown, "\"looks_from\":\"2031-02-20\",\"looks_by\":\"release\"");
+	}
+	/* Out again: neither, anywhere. */
+	N("UPDATE meta_title SET release_date = '2017-03-01', status = 'released' WHERE id = %" G_GINT64_FORMAT
+		" RETURNING id", almanac);
+	{
+		g_autofree gchar *listed = expect(fx, "requests", mine, 200);
+		g_autofree gchar *shown = expect(fx, "title", one, 200);
+
+		assert_lacks(listed, "looks_");
+		assert_lacks(shown, "looks_");
+	}
+}
+
 /* Scenario: The provider is unreachable. */
 static void
 test_search_stale(Fixture *fx, gconstpointer data)
@@ -3759,6 +3861,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/auth/no-session-for-requester", Fixture, GUINT_TO_POINTER(OUTSIDE_SESSION),
 		test_no_session_for_requester);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/fields/answers", Fixture, NULL, test_answers);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/fields/not-out", Fixture, NULL, test_not_out);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/search/provider-unreachable", Fixture, NULL, test_search_stale);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/limits/one-password", Fixture, NULL, test_login_throttle);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/limits/across-names", Fixture, NULL, test_login_ceiling);

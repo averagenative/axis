@@ -257,6 +257,29 @@ typedef enum
 	AXIS_REQUEST_CAUSE_NEEDS_ADMIN
 } AxisRequestCause;
 
+/**
+ * AxisRequestOut:
+ *
+ * (home-release-date.)  Whether a movie is out by its "Search from" (a
+ * managed one's own, else movies.default_min_availability), and when it is
+ * not, which day Axis looks for it from.
+ * @AXIS_REQUEST_OUT_YES: out, or nothing to say (on disk, in flight, a series)
+ * @AXIS_REQUEST_OUT_HOME: from its home release date, TMDb's date to buy,
+ *   rent or stream it
+ * @AXIS_REQUEST_OUT_CINEMA: from its release date plus movies.released_after
+ *   (no home release date known, or a later one)
+ * @AXIS_REQUEST_OUT_RELEASE: from its release date ("In cinemas")
+ * @AXIS_REQUEST_OUT_UNKNOWN: no date is known: from when TMDb gives one
+ */
+typedef enum
+{
+	AXIS_REQUEST_OUT_YES,
+	AXIS_REQUEST_OUT_HOME,
+	AXIS_REQUEST_OUT_CINEMA,
+	AXIS_REQUEST_OUT_RELEASE,
+	AXIS_REQUEST_OUT_UNKNOWN
+} AxisRequestOut;
+
 /* "The title could not be added.", "A download failed. Axis is looking
  * again.", "A download finished and needs the administrator."; "" for none.
  * (A title removed from Axis after it was added is not a failure: the request
@@ -841,6 +864,10 @@ typedef struct
 	 * (a movie: 1), when the title's record says (@look_known). */
 	guint                would_look_for;
 	gboolean             look_known;
+	/* An approved movie (@state APPROVED) that is not out yet: from which
+	 * day Axis looks for it ("YYYY-MM-DD"; "" with UNKNOWN). */
+	AxisRequestOut       out;
+	gchar                looks_from[11];
 } AxisRequestInfo;
 
 void
@@ -849,7 +876,8 @@ axis_request_info_free(AxisRequestInfo *info);
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisRequestInfo, axis_request_info_free)
 
 /* What a request reads as, in words: "Partly available, 7 of 16 episodes",
- * "Failed: A download failed. Axis is looking again.", "In the library".
+ * "Failed: A download failed. Axis is looking again.", "In the library",
+ * "Approved: Axis looks for it when it is released, expected 2031-05-17".
  * Transfer full. */
 gchar *
 axis_request_info_words(const AxisRequestInfo *info);
@@ -928,6 +956,9 @@ typedef struct
  * @reason_people: (element-type gint64): who made or follows the declined
  *   request whose reason is kept: besides administrators, the only people who
  *   may be told it
+ * @out, @looks_from: a movie that is neither on disk nor in flight and is not
+ *   out yet: from which day Axis looks for it once it has it (by its own
+ *   "Search from", or the one a new movie gets)
  *
  * A title's state for everyone who can ask, with what only some may be told.
  * It is read without knowing the viewer: axis_request_title_view() says what
@@ -946,6 +977,8 @@ typedef struct
 	GArray           *makers;
 	GArray           *followers;
 	GArray           *reason_people;
+	AxisRequestOut    out;		/* a movie not on disk nor in flight */
+	gchar             looks_from[11];	/* with @out: "YYYY-MM-DD", or "" */
 } AxisRequestTitleState;
 
 void

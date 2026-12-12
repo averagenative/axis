@@ -222,7 +222,9 @@ cursor_parse(
  *   $7     the ladder's names, rung 1 first
  *   $8-$9  the resolutions' names and the rank of an unknown source at each
  *   $10    the outcomes of a last search that need attention
- *   $11    today, $12 movies.released_after in days
+ *   $11    today, $12 movies.released_after in days (a film searched for
+ *          from "released" is out from its home release date, or from its
+ *          release date plus these days, whichever comes first)
  *   $13    the volume states a destination is usable in
  *
  * A file's rank is axis_quality_on_disk_rank(): twice its rung when its
@@ -255,6 +257,10 @@ cursor_parse(
 	"     AND 2 * p.cutoff > fl.best THEN 'upgrade_wanted'" \
 	"   ELSE 'in_library' END" \
 	" WHEN NOT CASE WHEN m.min_availability = 'announced' THEN true" \
+	/* Released: out from its home release date when that has come \
+	 * (axis_movie_available(); it only ever makes a film available \
+	 * sooner). */ \
+	"   WHEN m.min_availability = 'released' AND t.home_release_date <= $11::date THEN true" \
 	"   WHEN t.release_date IS NULL THEN coalesce(t.status = 'released', false)" \
 	"   ELSE t.release_date + CASE WHEN m.min_availability = 'released' THEN $12::integer ELSE 0 END" \
 	"     <= $11::date END THEN 'not_available'" \

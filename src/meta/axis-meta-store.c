@@ -514,6 +514,7 @@ store_title_in_transaction(
 		g_ptr_array_add(params, (gpointer)(title->detail ? "true" : "false"));
 		g_ptr_array_add(params, regional);
 		g_ptr_array_add(params, (gpointer)(!title->adult_known ? NULL : title->adult ? "true" : "false"));
+		g_ptr_array_add(params, title->home_release_date);
 		/* The adult mark: a title that is not from a provider's answer says
 		 * nothing of it and leaves it as it is; an answer makes a mark that
 		 * was not known known, and a mark once set is cleared by none (a
@@ -521,7 +522,9 @@ store_title_in_transaction(
 		 * record's year and dates: the
 		 * full record's own release date (its first release) and its date in
 		 * the region stand, whatever date a search gives; the year of its
-		 * theatrical release in the region is a full record's alone. */
+		 * theatrical release in the region, and its date to buy, rent or
+		 * stream, are a full record's alone (one that gives no date clears
+		 * it). */
 		if (!exec(conn, "UPDATE meta_title SET title = $2,"
 		        " original_title = coalesce($3, original_title),"
 		        " year = CASE WHEN $17::boolean OR detail_fetched_at IS NULL THEN coalesce($4::integer, year)"
@@ -541,6 +544,7 @@ store_title_in_transaction(
 		        " provider = $15, provider_id = $16, fetched_at = now(),"
 		        " detail_fetched_at = CASE WHEN $17::boolean THEN now() ELSE detail_fetched_at END,"
 		        " regional_year = CASE WHEN $17::boolean THEN $18::integer ELSE regional_year END,"
+		        " home_release_date = CASE WHEN $17::boolean THEN $20::date ELSE home_release_date END,"
 		        " adult = CASE WHEN $19::boolean IS NULL THEN adult ELSE coalesce(adult, false) OR $19::boolean END"
 		        " WHERE id = $1::bigint", params, NULL, error))
 			return FALSE;
@@ -732,7 +736,8 @@ axis_meta_store_title_from(
 	"id, kind, title, original_title, year, overview, runtime_minutes, status," \
 	" array_to_string(genres, E'\\x1f'), cardinality(genres), original_language, release_date::text," \
 	" first_air_date::text, last_air_date::text, poster_ref, backdrop_ref, provider, provider_id, " \
-	EPOCH_US("fetched_at") ", " EPOCH_US("detail_fetched_at") ", " EPOCH_US("viewed_at") ", coalesce(regional_year, 0), adult"
+	EPOCH_US("fetched_at") ", " EPOCH_US("detail_fetched_at") ", " EPOCH_US("viewed_at") ", coalesce(regional_year, 0), adult," \
+	" home_release_date::text"
 
 static AxisMetaTitle *
 title_from_row(
@@ -777,6 +782,7 @@ title_from_row(
 	title->adult_known = !axis_db_result_is_null(result, row, 22);
 	if (title->adult_known)
 		axis_db_result_get_boolean(result, row, 22, &title->adult);
+	title->home_release_date = result_text(result, row, 23);
 	title->detail = title->detail_fetched_us > 0;
 	return title;
 }

@@ -143,6 +143,9 @@ title_from(
 	/* A full record's year of its theatrical release in the region. */
 	if (detail)
 		title->regional_year = int_member(node, "regional_year", AXIS_META_YEAR_MIN, AXIS_META_YEAR_MAX);
+	/* A full record's date to buy, rent or stream, of a film. */
+	if (detail && kind == AXIS_META_KIND_FILM)
+		title->home_release_date = date_member(node, "home_release_date");
 	title->first_air_date = date_member(node, "first_air_date");
 	title->last_air_date = date_member(node, "last_air_date");
 	title->poster_ref = ref_member(node, "poster");

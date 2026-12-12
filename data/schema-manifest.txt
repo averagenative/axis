@@ -1314,6 +1314,7 @@ column	meta_title.detail_fetched_at	type=timestamp with time zone	null=yes	defau
 column	meta_title.fetched_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	meta_title.first_air_date	type=date	null=yes	default=	identity=	generated=
 column	meta_title.genres	type=text[]	null=no	default='{}'::text[]	identity=	generated=
+column	meta_title.home_release_date	type=date	null=yes	default=	identity=	generated=
 column	meta_title.id	type=bigint	null=no	default=	identity=always	generated=
 column	meta_title.kind	type=text	null=no	default=	identity=	generated=
 column	meta_title.last_air_date	type=date	null=yes	default=	identity=	generated=

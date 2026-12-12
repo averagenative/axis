@@ -691,6 +691,107 @@ test_parse_regional_year(void)
 	}
 }
 
+/*
+ * (home-release-date.)  The day a film came out to buy, rent or stream: the
+ * earliest digital (4) or physical (5) date for the region, else the
+ * earliest such date in any country; theatrical, premiere and television
+ * dates never give one; an entry that is not of TMDb's form is passed over;
+ * and at most 1,000 dates are looked at.  Made-up titles.
+ */
+static void
+test_parse_home_release(void)
+{
+	static const struct
+	{
+		const gchar *results;
+		const gchar *home;
+	} cases[] = {
+		/* The region's earliest digital or disc date. */
+		{ "{\"iso_3166_1\": \"US\", \"release_dates\": [{\"type\": 3, \"release_date\": \"2031-03-01T00:00:00.000Z\"},"
+		  " {\"type\": 5, \"release_date\": \"2031-06-10T00:00:00.000Z\"}, {\"type\": 4, \"release_date\":"
+		  " \"2031-04-22T00:00:00.000Z\"}]}", "2031-04-22" },
+		/* None in the region: the earliest anywhere. */
+		{ "{\"iso_3166_1\": \"US\", \"release_dates\": [{\"type\": 3, \"release_date\": \"2031-03-01T00:00:00.000Z\"}]},"
+		  " {\"iso_3166_1\": \"GB\", \"release_dates\": [{\"type\": 5, \"release_date\": \"2031-07-01T00:00:00.000Z\"}]},"
+		  " {\"iso_3166_1\": \"DE\", \"release_dates\": [{\"type\": 4, \"release_date\": \"2031-05-15T00:00:00.000Z\"}]}",
+		  "2031-05-15" },
+		/* The region's, even when another country's is sooner. */
+		{ "{\"iso_3166_1\": \"GB\", \"release_dates\": [{\"type\": 4, \"release_date\": \"2031-04-01T00:00:00.000Z\"}]},"
+		  " {\"iso_3166_1\": \"US\", \"release_dates\": [{\"type\": 4, \"release_date\": \"2031-05-01T00:00:00.000Z\"}]}",
+		  "2031-05-01" },
+		/* Premiere, theatrical and television dates are not one. */
+		{ "{\"iso_3166_1\": \"US\", \"release_dates\": [{\"type\": 1, \"release_date\": \"2031-01-01T00:00:00.000Z\"},"
+		  " {\"type\": 2, \"release_date\": \"2031-02-01T00:00:00.000Z\"}, {\"type\": 6, \"release_date\":"
+		  " \"2031-08-01T00:00:00.000Z\"}]}", NULL },
+		/* Not of TMDb's form: a type that is text or out of range, a date
+		 * that is not one, a country that is not a code. */
+		{ "{\"iso_3166_1\": \"US\", \"release_dates\": [{\"type\": \"4\", \"release_date\": \"2031-01-01T00:00:00.000Z\"},"
+		  " {\"type\": 40, \"release_date\": \"2031-01-02T00:00:00.000Z\"}, {\"type\": 4, \"release_date\":"
+		  " \"2031-02-30T00:00:00.000Z\"}, {\"type\": 4, \"release_date\": \"soon\"}]},"
+		  " {\"iso_3166_1\": \"usa\", \"release_dates\": [{\"type\": 4, \"release_date\": \"2031-01-03T00:00:00.000Z\"}]},"
+		  " {\"release_dates\": [{\"type\": 4, \"release_date\": \"2031-01-04T00:00:00.000Z\"}]},"
+		  " {\"iso_3166_1\": \"FR\", \"release_dates\": {\"type\": 4}}", NULL },
+		{ NULL, NULL }
+	};
+	guint i;
+
+	for (i = 0; cases[i].results != NULL; i++) {
+		g_autofree gchar *text = g_strdup_printf("{\"id\": 7, \"title\": \"Iron Orchard\", \"release_date\":"
+			" \"2031-03-01\", \"runtime\": 104, \"release_dates\": {\"results\": [%s]}}", cases[i].results);
+		g_autoptr(AxisMetaTitle) title = NULL;
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_meta_tmdb_parse_title(AXIS_META_KIND_FILM, "US", text, strlen(text), &title, &error));
+		g_assert_no_error(error);
+		g_assert_true(axis_meta_title_check(title, "tmdb", NULL));
+		g_assert_cmpstr(title->home_release_date, ==, cases[i].home);
+	}
+
+	/* At most 1,000 dates are looked at: a digital date after a thousand
+	 * others is not reached, and one before them is. */
+	{
+		GString *text = g_string_new("{\"id\": 7, \"title\": \"Iron Orchard\", \"release_dates\": {\"results\":"
+			" [{\"iso_3166_1\": \"GB\", \"release_dates\": [");
+		g_autoptr(AxisMetaTitle) title = NULL;
+		g_autoptr(AxisMetaTitle) early = NULL;
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *body = NULL;
+		g_autofree gchar *first = NULL;
+
+		for (i = 0; i < 1000; i++)
+			g_string_append(text, "{\"type\": 3, \"release_date\": \"2031-03-01T00:00:00.000Z\"},");
+		g_string_append(text, "{\"type\": 4, \"release_date\": \"2031-04-01T00:00:00.000Z\"}]}]}}");
+		body = g_string_free(text, FALSE);
+		g_assert_true(axis_meta_tmdb_parse_title(AXIS_META_KIND_FILM, "US", body, strlen(body), &title, &error));
+		g_assert_no_error(error);
+		g_assert_null(title->home_release_date);
+		first = g_strdup("{\"id\": 7, \"title\": \"Iron Orchard\", \"release_dates\": {\"results\": [{\"iso_3166_1\":"
+			" \"GB\", \"release_dates\": [{\"type\": 4, \"release_date\": \"2031-04-01T00:00:00.000Z\"}]}]}}");
+		g_assert_true(axis_meta_tmdb_parse_title(AXIS_META_KIND_FILM, "US", first, strlen(first), &early, &error));
+		g_assert_cmpstr(early->home_release_date, ==, "2031-04-01");
+	}
+
+	/* A search's answer gives none, nor does a series' full record. */
+	{
+		static const gchar search[] = "{\"results\": [{\"id\": 7, \"title\": \"Iron Orchard\", \"release_date\":"
+			" \"2031-03-01\", \"release_dates\": {\"results\": [{\"iso_3166_1\": \"US\", \"release_dates\":"
+			" [{\"type\": 4, \"release_date\": \"2031-04-01T00:00:00.000Z\"}]}]}}]}";
+		static const gchar series[] = "{\"id\": 8, \"name\": \"Iron Orchard\", \"release_dates\": {\"results\":"
+			" [{\"iso_3166_1\": \"US\", \"release_dates\": [{\"type\": 4, \"release_date\":"
+			" \"2031-04-01T00:00:00.000Z\"}]}]}}";
+		g_autoptr(GPtrArray) found = NULL;
+		g_autoptr(AxisMetaTitle) show = NULL;
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_meta_tmdb_parse_search(AXIS_META_KIND_FILM, search, strlen(search), FALSE, &found,
+			&error));
+		g_assert_cmpuint(found->len, ==, 1);
+		g_assert_null(((AxisMetaTitle *)g_ptr_array_index(found, 0))->home_release_date);
+		g_assert_true(axis_meta_tmdb_parse_title(AXIS_META_KIND_SERIES, "US", series, strlen(series), &show, &error));
+		g_assert_null(show->home_release_date);
+	}
+}
+
 /* ── TMDb's own forms ───────────────────────────────────────────── */
 
 /* Spec: An image path that does not match the pattern is not used. */
@@ -1266,9 +1367,18 @@ test_film_details(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(answer.title->runtime, ==, 136);
 	g_assert_cmpint(answer.title->status, ==, AXIS_META_STATUS_RELEASED);
 	g_assert_cmpstr(answer.title->release_date, ==, "1999-03-31");
+	/* (home-release-date.)  The region's first disc (5), before its stream
+	 * (4); television (6) is not one.  Kept, and read back. */
+	g_assert_cmpstr(answer.title->home_release_date, ==, "1999-09-21");
 	g_assert_cmpuint(answer.title->genres->len, ==, 2);
 	g_assert_cmpuint(answer.title->alt_titles->len, ==, 5);
 	g_assert_cmpstr(axis_meta_title_get_id(answer.title, "imdb"), ==, "tt0600003");
+	axis_meta_title_answer_clear(&answer);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_title WHERE title = 'The Mazework'"
+		" AND home_release_date = '1999-09-21'"), ==, 1);
+	/* From the store: still one request below. */
+	lookup_ok(fx, AXIS_META_KIND_FILM, "6003", &answer);
+	g_assert_cmpstr(answer.title->home_release_date, ==, "1999-09-21");
 	axis_meta_title_answer_clear(&answer);
 
 	transcript = axis_test_plex_transcript(fx->api);
@@ -1290,6 +1400,8 @@ test_film_region_setting(Fixture *fx, gconstpointer data)
 	lookup_ok(fx, AXIS_META_KIND_FILM, "6003", &answer);
 	g_assert_cmpstr(answer.title->release_date, ==, "1999-06-11");
 	g_assert_cmpint(answer.title->year, ==, 1999);
+	/* The region's disc, though another country's came first. */
+	g_assert_cmpstr(answer.title->home_release_date, ==, "2008-05-12");
 	axis_meta_title_answer_clear(&answer);
 }
 
@@ -1658,6 +1770,7 @@ main(int argc, char **argv)
 	g_test_add_func("/meta/tmdb/parse/huge-lists", test_parse_huge_lists);
 	g_test_add_func("/meta/tmdb/parse/cleans-text", test_parse_cleans_text);
 	g_test_add_func("/meta/tmdb/parse/regional-year", test_parse_regional_year);
+	g_test_add_func("/meta/tmdb/parse/home-release", test_parse_home_release);
 	g_test_add_func("/meta/tmdb/forms/image-paths", test_image_paths);
 	g_test_add_func("/meta/tmdb/forms/key", test_key_forms);
 	g_test_add_func("/meta/tmdb/forms/language-and-region", test_language_and_region_forms);

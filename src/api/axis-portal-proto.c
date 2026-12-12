@@ -571,6 +571,20 @@ axis_portal_write_strings(
 	g_string_append_c(w->out, ']');
 }
 
+/* ,"looks_from":...,"looks_by":... of a movie not out yet, or nothing. */
+static void
+looks_members(
+	GString               *out,
+	const AxisPortalLooks *looks
+){
+	if (looks->by == NULL)
+		return;
+	g_string_append(out, ",\"looks_from\":");
+	w_string(out, looks->from != NULL ? looks->from : "");
+	g_string_append(out, ",\"looks_by\":");
+	w_string(out, looks->by);
+}
+
 /* The members of a title, as an object, into @out. */
 static void
 title_object(
@@ -607,6 +621,7 @@ title_object(
 		}
 		g_string_append_c(out, ']');
 	}
+	looks_members(out, &title->looks);
 	g_string_append_c(out, '}');
 }
 
@@ -669,8 +684,10 @@ request_object(
 	}
 	g_string_append(out, ",\"mine\":");
 	w_string(out, request->mine);
-	g_string_append_printf(out, ",\"asked_at\":%" G_GINT64_FORMAT ",\"changed_at\":%" G_GINT64_FORMAT "}",
+	g_string_append_printf(out, ",\"asked_at\":%" G_GINT64_FORMAT ",\"changed_at\":%" G_GINT64_FORMAT,
 		request->asked_at, request->changed_at);
+	looks_members(out, &request->looks);
+	g_string_append_c(out, '}');
 }
 
 void

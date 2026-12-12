@@ -78,6 +78,7 @@ note_availability(
 	AxisMovies             *self,
 	AxisDbConn             *conn,
 	AxisMovieFacts         *facts,
+	const AxisMovieRules   *rules,
 	gboolean                available,
 	AxisDbResult           *seen,
 	guint                   row,
@@ -114,9 +115,18 @@ note_availability(
 		return axis_movies_store_eventf(conn, facts, "available", NULL, 0, 0, error, "It is available now (its "
 			"search from: %s); automatic searches start over.",
 			axis_movie_availability_label(facts->availability));
-	return axis_movies_store_eventf(conn, facts, "available", NULL, 0, 0, error, "Its release date changed to %s: "
-		"it is not available until then%s.", facts->release_date != NULL ? facts->release_date : "an unknown date",
-		facts->availability == AXIS_MOVIE_RELEASED ? " and the time after it that counts as released" : "");
+	{
+		g_autofree gchar *from = NULL;
+
+		/* The day it is searched from, by the dates known now (its release
+		 * date, and with "Released" its home release date). */
+		axis_movie_available(facts, rules, &from);
+		if (from == NULL)
+			return axis_movies_store_eventf(conn, facts, "available", NULL, 0, 0, error, "Its dates changed: no "
+				"release date is known now, so it is not searched for until TMDb gives one.");
+		return axis_movies_store_eventf(conn, facts, "available", NULL, 0, 0, error, "Its dates changed: it is not "
+			"searched for before %s (search from: %s).", from, axis_movie_availability_label(facts->availability));
+	}
 }
 
 gboolean
@@ -163,7 +173,7 @@ axis_movies_run_schedule(
 
 		report.considered++;
 		if (row > 0)
-			ok = note_availability(self, conn, facts, available, seen, row - 1, &report, error);
+			ok = note_availability(self, conn, facts, &rules, available, seen, row - 1, &report, error);
 		if (!ok)
 			break;
 		state = axis_movie_derive(facts, &rules, NULL);

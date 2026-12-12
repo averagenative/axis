@@ -617,6 +617,45 @@ left_words(
 	g_string_append(out, ". Following a request that exists does not count.</p>");
 }
 
+/* (home-release-date.)  A movie that is not out yet: from when Axis looks
+ * for it, in one sentence; %NULL when nothing is to be said.  Transfer
+ * full. */
+static gchar *
+looks_words(
+	AxisPortalLooksBy  by,
+	const gchar       *from
+){
+	switch (by) {
+	case AXIS_PORTAL_LOOKS_HOME:
+		return g_strdup_printf("Not out to buy or stream yet. Axis looks for it from %s, the day it comes out to "
+			"buy or stream.", from);
+	case AXIS_PORTAL_LOOKS_CINEMA:
+		return g_strdup_printf("Not out to buy or stream yet. Axis looks for it from %s, a while after it was in "
+			"cinemas.", from);
+	case AXIS_PORTAL_LOOKS_RELEASE:
+		return g_strdup_printf("Not out yet. Axis looks for it from %s, the day it is released.", from);
+	case AXIS_PORTAL_LOOKS_UNKNOWN:
+		return g_strdup("Not out yet, and no release date is known. Axis looks for it once there is one.");
+	case AXIS_PORTAL_LOOKS_NONE:
+	default:
+		return NULL;
+	}
+}
+
+/* An approved movie that is not out yet, as its request reads; %NULL when
+ * nothing is to be said.  Transfer full. */
+static gchar *
+looks_request_words(
+	AxisPortalLooksBy  by,
+	const gchar       *from
+){
+	if (by == AXIS_PORTAL_LOOKS_NONE)
+		return NULL;
+	if (by == AXIS_PORTAL_LOOKS_UNKNOWN)
+		return g_strdup("Axis looks for it when it is released; no date is known yet.");
+	return g_strdup_printf("Axis looks for it when it is released, expected %s.", from);
+}
+
 static void
 form_begin(
 	GString               *out,
@@ -668,6 +707,11 @@ axis_portal_view_title(
 	element(out, "p", "overview", title->overview);
 
 	if (title->kind == AXIS_PORTAL_KIND_IS_MOVIE) {
+		g_autofree gchar *looks = looks_words(title->looks_by, title->looks_from);
+
+		/* Said before anyone asks: when Axis would look for it. */
+		if (looks != NULL)
+			element(out, "p", "looks", looks);
 		if (!allowed) {
 			element(out, "p", "left", "You cannot ask for movies.");
 		} else if (can_ask(title->state) || can_follow(title->state)) {
@@ -772,6 +816,14 @@ axis_portal_view_requests(
 		if (request->state == AXIS_PORTAL_REQUEST_FAILED && request->cause != AXIS_PORTAL_CAUSE_NONE) {
 			g_string_append_c(out, ' ');
 			element(out, "span", "cause", axis_portal_view_cause_words(request->cause));
+		}
+		if (request->state == AXIS_PORTAL_REQUEST_APPROVED) {
+			g_autofree gchar *looks = looks_request_words(request->looks_by, request->looks_from);
+
+			if (looks != NULL) {
+				g_string_append_c(out, ' ');
+				element(out, "span", "looks", looks);
+			}
 		}
 		if (request->state == AXIS_PORTAL_REQUEST_DECLINED && request->reason != NULL) {
 			g_string_append(out, " <span class=\"reason\">The administrator wrote: ");
@@ -915,7 +967,7 @@ axis_portal_view_style(void)
 		"aised)}\n"
 		"tr:last-child td{border-bottom:0}\n"
 		"td form{margin:0}\n"
-		".cause,.reason{display:block;color:var(--dim)}\n"
+		".cause,.reason,span.looks{display:block;color:var(--dim)}\n"
 		".pages{display:flex;gap:.75rem;margin:1.25rem 0}\n"
 		".pages a{padding:.4rem 1rem;border:1px solid var(--line);border-radius:2rem;text-decoration:none;bac"
 		"kground:var(--panel);font-weight:600}\n"

@@ -504,6 +504,7 @@ test_freshness_rules(void)
 	f.current_season = 5;
 	f.negative = 6;
 	f.viewed = 7;
+	f.home_watch_days = 0;
 
 	film->status = AXIS_META_STATUS_RELEASED;
 	g_assert_cmpint(axis_meta_title_period(film, &f, "2026-11-13"), ==, 3);
@@ -516,6 +517,37 @@ test_freshness_rules(void)
 	g_free(film->release_date);
 	film->release_date = g_strdup("2026-11-13");
 	g_assert_cmpint(axis_meta_title_period(film, &f, "2026-11-13"), ==, 3);
+
+	/* (home-release-date.)  Released, but less than the watch's days ago
+	 * and with no date to buy or stream that has come: as unreleased, so
+	 * that one TMDb adds is seen within a day. */
+	f.home_watch_days = 90;
+	film->status = AXIS_META_STATUS_RELEASED;
+	g_free(film->release_date);
+	film->release_date = g_strdup("2026-10-01");
+	g_assert_cmpint(axis_meta_title_period(film, &f, "2026-11-13"), ==, 2);
+	/* A date ahead: still watched. */
+	film->home_release_date = g_strdup("2026-12-01");
+	g_assert_cmpint(axis_meta_title_period(film, &f, "2026-11-13"), ==, 2);
+	/* Its date has come (today counts): released. */
+	g_free(film->home_release_date);
+	film->home_release_date = g_strdup("2026-11-13");
+	g_assert_cmpint(axis_meta_title_period(film, &f, "2026-11-13"), ==, 3);
+	g_clear_pointer(&film->home_release_date, g_free);
+	/* The watch is over (2026-10-01 plus 90 days is 2026-12-30). */
+	g_assert_cmpint(axis_meta_title_period(film, &f, "2026-12-30"), ==, 3);
+	g_assert_cmpint(axis_meta_title_period(film, &f, "2026-12-29"), ==, 2);
+	/* No watch: as before. */
+	f.home_watch_days = 0;
+	g_assert_cmpint(axis_meta_title_period(film, &f, "2026-11-13"), ==, 3);
+	/* No first release date: released by its status, as before. */
+	f.home_watch_days = 90;
+	g_clear_pointer(&film->release_date, g_free);
+	g_assert_cmpint(axis_meta_title_period(film, &f, "2026-11-13"), ==, 3);
+	/* Not released: unreleased, whatever the home date says. */
+	film->status = AXIS_META_STATUS_UPCOMING;
+	film->home_release_date = g_strdup("2026-01-01");
+	g_assert_cmpint(axis_meta_title_period(film, &f, "2026-11-13"), ==, 2);
 
 	series->status = AXIS_META_STATUS_CONTINUING;
 	g_assert_cmpint(axis_meta_title_period(series, &f, "2026-11-13"), ==, 2);

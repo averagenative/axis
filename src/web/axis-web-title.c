@@ -549,8 +549,13 @@ facts_card(const AxisMetaTitle *title)
 			axis_web_browser_fact(facts, "First aired", title->first_air_date);
 		if (title->last_air_date != NULL)
 			axis_web_browser_fact(facts, "Last aired", title->last_air_date);
-	} else if (title->release_date != NULL) {
-		axis_web_browser_fact(facts, "Released", title->release_date);
+	} else {
+		if (title->release_date != NULL)
+			axis_web_browser_fact(facts, "Released", title->release_date);
+		/* Its first digital or disc release, which "Search from: Released"
+		 * goes by (home-release-date). */
+		if (title->home_release_date != NULL)
+			axis_web_browser_fact(facts, "Out to buy or stream", title->home_release_date);
 	}
 	if (title->runtime > 0) {
 		g_autofree gchar *text = g_strdup_printf("%d minutes%s", title->runtime, series ? " an episode" : "");

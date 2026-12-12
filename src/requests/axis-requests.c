@@ -135,9 +135,18 @@ axis_request_info_words(const AxisRequestInfo *info)
 		return g_strdup_printf("Partly available, %u of %u episodes", info->have, info->aired);
 	case AXIS_REQUEST_STATE_REQUESTED:
 		return g_strdup("Requested: waits for approval");
-	case AXIS_REQUEST_STATE_APPROVED:
-		return g_strdup(g_strcmp0(info->approved_how, "auto") == 0 ? "Approved automatically: Axis is looking for it" :
-			"Approved: Axis is looking for it");
+	case AXIS_REQUEST_STATE_APPROVED: {
+		const gchar *approved = g_strcmp0(info->approved_how, "auto") == 0 ? "Approved automatically" : "Approved";
+
+		/* Not out yet: when Axis looks for it, not that it does (issue
+		 * 80). */
+		if (info->out == AXIS_REQUEST_OUT_UNKNOWN)
+			return g_strdup_printf("%s: Axis looks for it when it is released; no date is known yet", approved);
+		if (info->out != AXIS_REQUEST_OUT_YES)
+			return g_strdup_printf("%s: Axis looks for it when it is released, expected %s", approved,
+				info->looks_from);
+		return g_strdup_printf("%s: Axis is looking for it", approved);
+	}
 	case AXIS_REQUEST_STATE_DECLINED:
 		/* Replaced with no reason of a decline: two records of its title
 		 * merged, and another request for the same thing stayed. */

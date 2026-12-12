@@ -212,9 +212,10 @@ axis_movie_state_short(AxisMovieState state);
  * AxisMovieAvailability:
  * @AXIS_MOVIE_ANNOUNCED: as soon as the film is known
  * @AXIS_MOVIE_IN_CINEMAS: from its release date
- * @AXIS_MOVIE_RELEASED: movies.released_after after its release date (the
- *   date is its first release anywhere, a cinema's as a rule; a digital or
- *   disc date is not known separately)
+ * @AXIS_MOVIE_RELEASED: out to buy, rent or stream: from its home release
+ *   date (TMDb's first digital or disc release), or from movies.released_after
+ *   after its release date (its first release in the region, a cinema's as a
+ *   rule) when that is sooner or no home release date is known
  */
 typedef enum
 {
@@ -256,6 +257,10 @@ typedef struct
 	gchar                 *original_title;
 	gint                   year;
 	gchar                 *release_date;	/* "YYYY-MM-DD" or %NULL */
+	/* (nullable) "YYYY-MM-DD": the day it came out to buy, rent or stream
+	 * (meta_title.home_release_date: TMDb's first digital or disc release in
+	 * the region, else anywhere). */
+	gchar                 *home_release_date;
 	AxisMetaStatus         status;
 	gint                   runtime;
 	gchar                 *poster_ref;
@@ -418,9 +423,14 @@ axis_movie_rules_init(
  *   be ("YYYY-MM-DD"), or %NULL when no release date is known
  *
  * Whether the film has reached its minimum availability: when announced,
- * always; in cinemas, from its release date; released, movies.released_after
- * after it.  A film with no release date is available (except when
- * announced is enough) only when its provider says it is released.
+ * always; in cinemas, from its release date; released, from its home release
+ * date when one is known, or from movies.released_after after its release
+ * date when that is sooner or no home release date is known
+ * (home-release-date: the home date only ever makes a film available
+ * sooner).  A film with no date at all is available (except when announced
+ * is enough) only when its provider says it is released, and so is one with
+ * no release date whose home release date is ahead.  @from is the earlier of
+ * the dates still ahead.
  */
 gboolean
 axis_movie_available(
@@ -430,13 +440,32 @@ axis_movie_available(
 );
 
 /**
+ * axis_movie_home_assumed:
+ *
+ * What a film's page says of its home release when "Search from" is
+ * Released and none is known, as a fact's value: "Not known: Axis assumes 90
+ * days after the cinema, 2031-05-17".  A known date is the title's own fact
+ * (the title page shows it with the release date).
+ *
+ * Returns: (transfer full) (nullable): the text, or %NULL when a home
+ *   release date is known, "Search from" is not Released, or the film has
+ *   no release date
+ */
+gchar *
+axis_movie_home_assumed(
+	const AxisMovieFacts *facts,
+	const AxisMovieRules *rules
+);
+
+/**
  * axis_movie_wait_since:
  *
  * The start of the film's wait for its profile's waits: the later of when it
  * became wanted (@facts->wanted_us) and when it is out, which is the day
- * axis_movie_available() searches it from (its release date, plus
- * movies.released_after for "released"; for "announced", which searches
- * before, its release date all the same).  With no release date known, when
+ * axis_movie_available() searches it from (its release date; for
+ * "released" the earlier of its home release date and its release date plus
+ * movies.released_after; for "announced", which searches before, its release
+ * date all the same).  With no release date known, when
  * it became wanted.  A date that moves moves the start with it: it is worked
  * out each time, never kept.  0 for a film that does not wait: one with a
  * file (the wait governs the first grab only), a movie on disk Axis does not

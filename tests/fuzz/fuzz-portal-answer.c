@@ -118,6 +118,30 @@ check_quota(const AxisPortalQuota *quota)
 		abort();
 }
 
+/* (home-release-date.)  "looks_from" and "looks_by": a word of the list,
+ * and with it a day "YYYY-MM-DD" of digits, or "" with UNKNOWN alone. */
+static void
+check_looks(
+	AxisPortalLooksBy  by,
+	const gchar       *from
+){
+	gsize i;
+
+	if ((guint)by > AXIS_PORTAL_LOOKS_UNKNOWN || strlen(from) > 10)
+		abort();
+	if (by == AXIS_PORTAL_LOOKS_NONE || by == AXIS_PORTAL_LOOKS_UNKNOWN) {
+		if (from[0] != '\0')
+			abort();
+		return;
+	}
+	if (strlen(from) != 10 || from[4] != '-' || from[7] != '-')
+		abort();
+	for (i = 0; i < 10; i++) {
+		if (i != 4 && i != 7 && !g_ascii_isdigit(from[i]))
+			abort();
+	}
+}
+
 static void
 check_title(
 	const AxisPortalTitleInfo *title,
@@ -134,6 +158,9 @@ check_title(
 	check_escape(title->overview);
 	if (title->asked_by != NULL)
 		check_username(title->asked_by);
+	check_looks(title->looks_by, title->looks_from);
+	if (title->looks_by != AXIS_PORTAL_LOOKS_NONE && (of_list || title->kind != AXIS_PORTAL_KIND_IS_MOVIE))
+		abort();
 	if (title->seasons != NULL && (of_list || title->kind != AXIS_PORTAL_KIND_IS_SERIES ||
 	    title->seasons->len > AXIS_PORTAL_WIRE_MAX_TITLE_SEASONS))
 		abort();
@@ -160,6 +187,10 @@ check_request(const AxisPortalRequestInfo *request)
 	    request->seasons->len > 100 || request->asked_at < 0 || request->changed_at < 0)
 		abort();
 	check_text(request->name, AXIS_PORTAL_WIRE_NAME_MAX_CHARS);
+	check_looks(request->looks_by, request->looks_from);
+	if (request->looks_by != AXIS_PORTAL_LOOKS_NONE &&
+	    (request->kind != AXIS_PORTAL_KIND_IS_MOVIE || request->state != AXIS_PORTAL_REQUEST_APPROVED))
+		abort();
 	if (request->reason != NULL) {
 		check_text(request->reason, AXIS_PORTAL_WIRE_REASON_MAX_CHARS);
 		check_escape(request->reason);

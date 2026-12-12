@@ -1456,6 +1456,15 @@ test_people(Fixture *fx, gconstpointer data)
 		reply = get_as(fx, fx->admin, "/requests");
 		assert_contains(reply.body, "Approved automatically");
 		axis_test_reply_clear(&reply);
+		/* (home-release-date, issue 80.)  Not out yet: when Axis looks for
+		 * it, not that it does. */
+		N("UPDATE meta_title SET release_date = '2031-02-20', home_release_date = '2031-03-04', status = 'upcoming'"
+			" WHERE id = %" G_GINT64_FORMAT " RETURNING id", orchard);
+		reply = get_as(fx, fx->admin, "/requests");
+		assert_contains(reply.body, "Approved automatically: Axis looks for it when it is released, expected "
+			"2031-03-04");
+		assert_lacks(reply.body, "Axis is looking for it");
+		axis_test_reply_clear(&reply);
 	}
 }
 

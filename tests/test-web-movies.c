@@ -804,9 +804,34 @@ test_pages(Fixture *fx, gconstpointer data)
 	path = g_strdup_printf("/title/%" G_GINT64_FORMAT, title_id_of(fx, s.not_available));
 	reply = get_as(fx, fx->admin, path);
 	assert_contains(reply.body, "Not searched for before 2031-08-30");
+	/* (home-release-date.)  Which it is: no date to buy or stream known, so
+	 * the 90 days are assumed, said with the date. */
+	assert_contains(reply.body, "Not searched for before 2031-08-30: no date to buy or stream it is known, so Axis "
+		"assumes 90 days after the cinema.");
+	assert_contains(reply.body, "Out to buy or stream");
+	assert_contains(reply.body, "Not known: Axis assumes 90 days after the cinema, 2031-08-30");
 	assert_lacks(reply.body, ">Search for this movie<");
 	save_page("title-not-available.html", reply.body);
 	axis_test_reply_clear(&reply);
+	/* A date TMDb gives: searched for from that day, and the title's facts
+	 * show it. */
+	{
+		g_autofree gchar *sql = g_strdup_printf("UPDATE meta_title SET home_release_date = '2031-06-20' WHERE id = %"
+			G_GINT64_FORMAT, title_id_of(fx, s.not_available));
+
+		axis_test_db_exec(fx->t->db, sql);
+	}
+	reply = get_as(fx, fx->admin, path);
+	assert_contains(reply.body, "Not searched for before 2031-06-20: it is out to buy or stream then (TMDb).");
+	assert_contains(reply.body, "<dt>Out to buy or stream</dt><dd>2031-06-20</dd>");
+	assert_lacks(reply.body, "Axis assumes");
+	axis_test_reply_clear(&reply);
+	{
+		g_autofree gchar *sql = g_strdup_printf("UPDATE meta_title SET home_release_date = NULL WHERE id = %"
+			G_GINT64_FORMAT, title_id_of(fx, s.not_available));
+
+		axis_test_db_exec(fx->t->db, sql);
+	}
 
 	/* The dashboard's parts. */
 	/* (What needs attention is the board's: add-attention-notices, N2.) */

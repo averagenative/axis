@@ -168,6 +168,120 @@ test_not_available(void)
 	g_assert_true(axis_movie_available(f, &rules, NULL));
 }
 
+/* Spec (home-release-date): "Released" means out to buy, rent or stream.
+ * The home release date makes a film available from that day; without one
+ * the first release plus movies.released_after stands; neither ever makes a
+ * film that was available unavailable; "In cinemas" ignores it. */
+static void
+set_dates(
+	AxisMovieFacts *f,
+	const gchar    *release,
+	const gchar    *home
+){
+	g_free(f->release_date);
+	g_free(f->home_release_date);
+	f->release_date = g_strdup(release);
+	f->home_release_date = g_strdup(home);
+}
+
+static void
+test_home_release(void)
+{
+	g_autoptr(AxisMovieFacts) f = facts_new();
+	AxisMovieRules rules = rules_now();
+	g_autofree gchar *fact = NULL;
+
+	/* In cinemas on 2026-10-01: 90 days would be 2026-12-30. */
+	{
+		g_autofree gchar *from = NULL;
+
+		/* Out to buy or stream three weeks after the cinema, before today. */
+		set_dates(f, "2026-10-01", "2026-10-22");
+		g_assert_true(axis_movie_available(f, &rules, &from));
+		g_assert_null(from);
+		assert_state(f, AXIS_MOVIE_WANTED, NULL);
+	}
+	{
+		g_autofree gchar *from = NULL;
+
+		/* Out on a day still ahead: searched from that day, and said so. */
+		set_dates(f, "2026-10-01", "2026-11-20");
+		g_assert_false(axis_movie_available(f, &rules, &from));
+		g_assert_cmpstr(from, ==, "2026-11-20");
+		assert_state(f, AXIS_MOVIE_NOT_AVAILABLE,
+			"Not searched for before 2026-11-20: it is out to buy or stream then (TMDb).");
+	}
+	{
+		g_autofree gchar *from = NULL;
+
+		/* Its home date is after the 90 days: the 90 days stand. */
+		set_dates(f, "2026-10-01", "2027-03-01");
+		g_assert_false(axis_movie_available(f, &rules, &from));
+		g_assert_cmpstr(from, ==, "2026-12-30");
+		assert_state(f, AXIS_MOVIE_NOT_AVAILABLE, "Not searched for before 2026-12-30, 90 days after the cinema, "
+			"which is sooner than the date TMDb gives to buy or stream it, 2027-03-01.");
+	}
+	{
+		g_autofree gchar *from = NULL;
+
+		/* None known: the 90 days, and the page says that they are assumed. */
+		set_dates(f, "2026-10-01", NULL);
+		g_assert_false(axis_movie_available(f, &rules, &from));
+		g_assert_cmpstr(from, ==, "2026-12-30");
+		assert_state(f, AXIS_MOVIE_NOT_AVAILABLE, "Not searched for before 2026-12-30: no date to buy or stream it "
+			"is known, so Axis assumes 90 days after the cinema.");
+	}
+	/* Never unreleased by it: 90 days are over, its home date is ahead. */
+	set_dates(f, "2026-01-01", "2027-01-01");
+	g_assert_true(axis_movie_available(f, &rules, NULL));
+	/* No first release date, released by TMDb's word, home date ahead: still
+	 * available, as before. */
+	set_dates(f, NULL, "2027-01-01");
+	g_assert_true(axis_movie_available(f, &rules, NULL));
+	{
+		g_autofree gchar *from = NULL;
+
+		/* Not released by TMDb's word either: from its home date. */
+		f->status = AXIS_META_STATUS_UPCOMING;
+		g_assert_false(axis_movie_available(f, &rules, &from));
+		g_assert_cmpstr(from, ==, "2027-01-01");
+		/* And from the day it has come. */
+		set_dates(f, NULL, "2026-11-14");
+		g_assert_true(axis_movie_available(f, &rules, NULL));
+		f->status = AXIS_META_STATUS_RELEASED;
+	}
+	{
+		g_autofree gchar *from = NULL;
+
+		/* In cinemas: the cinema date alone, whatever the home date says. */
+		f->availability = AXIS_MOVIE_IN_CINEMAS;
+		set_dates(f, "2026-11-20", "2026-11-01");
+		g_assert_false(axis_movie_available(f, &rules, &from));
+		g_assert_cmpstr(from, ==, "2026-11-20");
+		assert_state(f, AXIS_MOVIE_NOT_AVAILABLE, "Not searched for before 2026-11-20 (search from: In cinemas).");
+		/* Announced: always. */
+		f->availability = AXIS_MOVIE_ANNOUNCED;
+		g_assert_true(axis_movie_available(f, &rules, NULL));
+		f->availability = AXIS_MOVIE_RELEASED;
+	}
+	/* A date that is not a date counts as none. */
+	set_dates(f, "2026-10-01", "2026-02-30");
+	g_assert_false(axis_movie_available(f, &rules, NULL));
+
+	/* What the movie's card says of it: only an assumed date (a known one
+	 * is the title's fact). */
+	set_dates(f, "2026-10-01", "2026-10-22");
+	g_assert_null(axis_movie_home_assumed(f, &rules));
+	set_dates(f, "2026-10-01", NULL);
+	fact = axis_movie_home_assumed(f, &rules);
+	g_assert_cmpstr(fact, ==, "Not known: Axis assumes 90 days after the cinema, 2026-12-30");
+	f->availability = AXIS_MOVIE_IN_CINEMAS;
+	g_assert_null(axis_movie_home_assumed(f, &rules));
+	f->availability = AXIS_MOVIE_RELEASED;
+	set_dates(f, NULL, NULL);
+	g_assert_null(axis_movie_home_assumed(f, &rules));
+}
+
 static void
 test_searching(void)
 {
@@ -865,6 +979,20 @@ test_wait_since(void)
 	g_assert_cmpint(axis_movie_wait_since(f, &rules), ==, NOV_1_US);
 	f->availability = AXIS_MOVIE_RELEASED;
 	g_assert_cmpint(axis_movie_wait_since(f, &rules), ==, JAN_30_US);
+	/* Out to buy or stream sooner (home-release-date): from that day. */
+	f->home_release_date = g_strdup("2026-11-10");
+	g_assert_cmpint(axis_movie_wait_since(f, &rules), ==, NOV_1_US + 9 * DAY_US);
+	/* Later than the 90 days: the 90 days. */
+	g_free(f->home_release_date);
+	f->home_release_date = g_strdup("2027-06-01");
+	g_assert_cmpint(axis_movie_wait_since(f, &rules), ==, JAN_30_US);
+	/* No release date, released by TMDb's word: from when it was wanted,
+	 * whatever home date is ahead. */
+	g_free(f->release_date);
+	f->release_date = NULL;
+	g_assert_cmpint(axis_movie_wait_since(f, &rules), ==, NOW_US - 400 * DAY_US);
+	f->release_date = g_strdup("2026-11-01");
+	g_clear_pointer(&f->home_release_date, g_free);
 	/* Not out yet: not waiting, not available. */
 	g_assert_null(axis_movie_waiting(f, &rules));
 	/* The date moves back: the start moves with it. */
@@ -903,6 +1031,7 @@ main(int argc, char **argv)
 	g_test_add_func("/movies/unit/names", test_names);
 	g_test_add_func("/movies/unit/wanted", test_wanted);
 	g_test_add_func("/movies/unit/not-available", test_not_available);
+	g_test_add_func("/movies/unit/home-release", test_home_release);
 	g_test_add_func("/movies/unit/searching", test_searching);
 	g_test_add_func("/movies/unit/downloading", test_downloading);
 	g_test_add_func("/movies/unit/to-import", test_to_import);

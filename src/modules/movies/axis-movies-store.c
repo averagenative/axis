@@ -90,7 +90,7 @@ enum
 	F_SEARCH_ID, F_SEARCH_AT, F_SEARCH_OUTCOME, F_SEARCH_TEXT, F_SEARCH_FOUND, F_SEARCH_ACCEPTED,
 	F_IMPORT_ID, F_IMPORT_STATE, F_IMPORT_REASON, F_IMPORT_TEXT,
 	F_OWN_IMPORT_ID, F_OWN_IMPORT_STATE, F_OWN_IMPORT_REASON, F_OWN_IMPORT_TEXT,
-	F_SIZE, F_COPIES, F_KEPT_BY, F_HELD, F_SEARCH_HOLD, F_KEPT_BROUGHT, F_WANTED
+	F_SIZE, F_COPIES, F_KEPT_BY, F_HELD, F_SEARCH_HOLD, F_KEPT_BROUGHT, F_WANTED, F_HOME
 };
 
 /* The downloads layer's states of a download still at its client. */
@@ -143,7 +143,9 @@ static const gchar facts_select[] =
 	"   WHERE f.movie_id = m.id AND lf.state = 'present' AND f.kept),"
 	/* When it became wanted, for its profile's wait (0096_profile_wait.sql:
 	 * a film from before has only when it was added). */
-	" " US("coalesce(m.wanted_at, m.added_at)")
+	" " US("coalesce(m.wanted_at, m.added_at)") ","
+	/* Its date to buy, rent or stream (20261212171339_home_release_date.sql). */
+	" t.home_release_date::text"
 	" FROM movie m"
 	" JOIN meta_title t ON t.id = m.title_id"
 	" JOIN quality_profile qp ON qp.id = m.quality_profile_id"
@@ -297,6 +299,7 @@ facts_from_row(
 	f->added_by = get_text(result, row, F_ADDED_BY);
 	f->added_us = get_int(result, row, F_ADDED, 0);
 	f->wanted_us = get_int(result, row, F_WANTED, f->added_us);
+	f->home_release_date = get_text(result, row, F_HOME);
 	f->last_search_us = get_int(result, row, F_LAST_SEARCH, 0);
 	f->next_search_us = get_int(result, row, F_NEXT_SEARCH, 0);
 	f->floor_s = get_int(result, row, F_FLOOR, 21600);

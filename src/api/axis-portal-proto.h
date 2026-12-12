@@ -198,9 +198,29 @@ typedef struct
  *
  * A title as an answer carries it: "id", "kind", "name", "year", "overview"
  * (cut to %AXIS_PORTAL_OVERVIEW_MAX_CHARS), "has_poster", "state", "asked_by"
- * (only when @asked_by is given) and, when @with_seasons, "seasons" (each
- * "number", "episodes", "aired", "state").  Nothing else.
+ * (only when @asked_by is given), when @with_seasons, "seasons" (each
+ * "number", "episodes", "aired", "state"), and "looks_from" and "looks_by"
+ * (only when @looks_by is given: see %AxisPortalLooks).  Nothing else.
  */
+/**
+ * AxisPortalLooks:
+ * @from: "YYYY-MM-DD", or "" when no date is known
+ * @by: (nullable): why that day: "home" (the day the movie comes out to buy,
+ *   rent or stream, TMDb's), "cinema" (a while after it was in cinemas),
+ *   "release" (the day it is released) or "none" (no date is known, @from
+ *   is ""); %NULL: the movie is out, or it is not a movie, and neither
+ *   member is written
+ *
+ * (home-release-date.)  A movie that is not out yet: from which day Axis
+ * looks for it.  Written as "looks_from" and "looks_by", both or neither, on
+ * a movie of the answer of `title` and on an approved movie's request.
+ */
+typedef struct
+{
+	const gchar *from;
+	const gchar *by;
+} AxisPortalLooks;
+
 typedef struct
 {
 	gint64                  id;
@@ -214,6 +234,7 @@ typedef struct
 	gboolean                with_seasons;
 	const AxisPortalSeason *seasons;
 	guint                   n_seasons;
+	AxisPortalLooks         looks;
 } AxisPortalTitle;
 
 /**
@@ -222,7 +243,8 @@ typedef struct
  * A request as an answer carries it: "id", "title" (the title's id), "kind",
  * "name", "year", "seasons", "state", "have" and "of" (when @counts), "cause"
  * (when given), "reason" (when given), "mine", "asked_at" and "changed_at"
- * (seconds since 1970).  Nothing else.
+ * (seconds since 1970), and "looks_from" and "looks_by" (when @looks.by is
+ * given).  Nothing else.
  */
 typedef struct
 {
@@ -242,6 +264,7 @@ typedef struct
 	const gchar *mine;
 	gint64       asked_at;
 	gint64       changed_at;
+	AxisPortalLooks looks;
 } AxisPortalRequestView;
 
 /* One kind's quota: "limit", "left" and "window_ends" (seconds since 1970). */

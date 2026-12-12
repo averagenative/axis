@@ -621,6 +621,41 @@ test_hide_unreleased(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "href=\"/discover/movies?list=top_rated&amp;unreleased=yes\"");
 	axis_test_reply_clear(&reply);
 
+	/* (home-release-date.)  In cinemas ten days ago: hidden for the 90 days,
+	 * unless it is out to buy or stream already; a date ahead hides it still;
+	 * with "Search from: In cinemas" the cinema's day alone counts. */
+	axis_test_db_exec(fx->t->db, "UPDATE meta_title SET release_date = current_date - 10 WHERE title = 'The Brass Orchard'");
+	reply = get_as(fx, fx->viewer, "/discover/movies?list=popular&unreleased=yes");
+	assert_lacks(reply.body, "The Brass Orchard");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_title SET home_release_date = current_date + 5 WHERE title = 'The Brass Orchard'");
+	reply = get_as(fx, fx->viewer, "/discover/movies?list=popular&unreleased=yes");
+	assert_lacks(reply.body, "The Brass Orchard");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_title SET home_release_date = current_date WHERE title = 'The Brass Orchard'");
+	reply = get_as(fx, fx->viewer, "/discover/movies?list=popular&unreleased=yes");
+	assert_contains(reply.body, "The Brass Orchard");
+	assert_contains(reply.body, "Showing 1 to 6 of 6 movies.");
+	axis_test_reply_clear(&reply);
+	{
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_settings_set(fx->settings, "movies.default_min_availability", "in_cinemas", &error));
+		g_assert_no_error(error);
+		axis_test_db_exec(fx->t->db, "UPDATE meta_title SET home_release_date = current_date + 5"
+			" WHERE title = 'The Brass Orchard'");
+		reply = get_as(fx, fx->viewer, "/discover/movies?list=popular&unreleased=yes");
+		assert_contains(reply.body, "The Brass Orchard");
+		axis_test_reply_clear(&reply);
+		axis_test_db_exec(fx->t->db, "UPDATE meta_title SET release_date = current_date + 5,"
+			" home_release_date = current_date - 5 WHERE title = 'The Brass Orchard'");
+		reply = get_as(fx, fx->viewer, "/discover/movies?list=popular&unreleased=yes");
+		assert_lacks(reply.body, "The Brass Orchard");
+		axis_test_reply_clear(&reply);
+		g_assert_true(axis_settings_set(fx->settings, "movies.default_min_availability", "released", &error));
+		g_assert_no_error(error);
+	}
+
 	/* Coming soon is of titles not out: its empty state says why. */
 	axis_test_db_exec(fx->t->db, "UPDATE meta_title SET release_date = current_date + 30 WHERE kind = 'film'");
 	reply = get_as(fx, fx->viewer, "/discover/movies?list=upcoming&unreleased=yes");

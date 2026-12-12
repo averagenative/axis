@@ -139,6 +139,7 @@ axis_movies_shown_free(AxisMoviesShown *shown)
 	axis_movies_work_free(shown->work);
 	g_free(shown->reason);
 	g_free(shown->poster);
+	g_free(shown->home);
 	g_free(shown);
 }
 
@@ -152,6 +153,7 @@ axis_movies_shown_new(
 	shown->facts = facts;
 	shown->state = axis_movie_derive_attention(facts, rules, &shown->reason, &shown->kind);
 	shown->upgrades_never = rules->upgrades_never;
+	shown->home = axis_movie_home_assumed(facts, rules);
 	return shown;
 }
 

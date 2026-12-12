@@ -26,11 +26,12 @@ static const gchar *const protocol_labels[] = { "Either", "Usenet", "Torrent", N
 static const AxisSettingInfo settings_table[] = {
 	{ AXIS_MOVIES_SETTING_AVAILABILITY, AXIS_SETTING_CHOICE, "Search a new movie from",
 	  "When a newly added movie may first be searched for: Announced (at once), In cinemas (from its release date) "
-	  "or Released (a while after it, below). Each movie can be changed on its page.", 0, "released", 0, 0, 0, 0,
+	  "or Released (from the day it is out to buy, rent or stream, as TMDb gives it, and at the latest the time "
+	  "below after its release date). Each movie can be changed on its page.", 0, "released", 0, 0, 0, 0,
 	  availability_choices },
 	{ AXIS_MOVIES_SETTING_RELEASED_AFTER, AXIS_SETTING_DURATION, "A movie counts as released this long after its first release date",
-	  "This long after its first release date. The details provider gives one date, the first release anywhere (usually "
-	  "in cinemas); a digital or disc release usually follows some months later.", 0, "90d", 0, 3650 * 86400,
+	  "This long after its first release date (usually in cinemas), unless TMDb gives a sooner day it is out to buy, "
+	  "rent or stream: with no such day known, this is the day Axis assumes.", 0, "90d", 0, 3650 * 86400,
 	  0, 0, NULL },
 	{ AXIS_MOVIES_SETTING_PER_RUN, AXIS_SETTING_INTEGER, "Movie searches per 15-minute run",
 	  "At most this many movies are searched for each time the scheduler runs (every 15 minutes), the least "

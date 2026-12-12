@@ -1703,6 +1703,17 @@ who did not write the code, not a guarantee.
 - Denial of service by volume, beyond the budgets that were tested.
 - The review of a person.
 
+#### Changed since the review
+
+- The answers of the portal API carry two more members, `looks_from` and
+  `looks_by` (`home-release-date`): on the answer of `title` for a movie,
+  and on an approved movie's request. They say from which day Axis looks for
+  a movie that is not out yet, and why that day. They carry a date and one
+  word of a fixed list, nothing of the library. The portal reads them as
+  strictly as the other members: both or neither, a day of the calendar,
+  and only where they belong. A portal from before this change refuses an
+  answer that holds them, so run the portal from the same image as Axis.
+
 #### What still holds
 
 - Put the portal behind a reverse proxy with HTTPS, as

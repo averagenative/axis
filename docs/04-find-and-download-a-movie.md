@@ -44,8 +44,10 @@ You need:
    - **Quality profile**: which releases are acceptable.
    - **Destination**: the **Movies** library folder the file goes to.
    - **Search from**: when Axis may first search. A movie that is not out
-     yet waits until its availability, as the setting **Minimum
-     availability of a new movie** says.
+     yet waits until its availability, as the setting **Search a new
+     movie from** says. With **Released**, the default,
+     Axis searches from the day the movie comes out to buy, rent or
+     stream. See [Know when a movie counts as released](#know-when-a-movie-counts-as-released).
    - **Monitored**: Axis keeps looking for it and, if Better releases allows, for upgrades.
    - **Search now**: search as soon as you add it.
 
@@ -102,20 +104,54 @@ has no **Released** list: TMDb does not record when a series comes out to buy
 or stream.
 
 **Released** is TMDb's list, made from TMDb's release dates for your region.
-Axis decides by its own rule when it searches for a movie, and the two can
-differ:
+Axis decides by its own rule when it searches for a movie (see [Know when a
+movie counts as released](#know-when-a-movie-counts-as-released)). The rule
+uses the same kind of date, so a movie on **Released** is usually one that
+Axis searches for at once. In rare cases the two differ, and the movie's page
+says **Not available yet**:
 
-- By default, Axis searches for a new movie from 90 days after its first
-  release in your region, which is usually in cinemas. A movie that came out
-  to buy or stream sooner is on **Released**, but its page says **Not
-  available yet** until the 90 days are over, and **Hide unreleased** hides
-  it. To search for such a movie now, open its page and, under **Settings
-  for this movie**, set **Search from** to **In cinemas**. To change the rule
-  for every new movie, open **Settings** and change **Search a new movie
-  from**, or **A movie counts as released this long after its first release
-  date**.
-- In rare cases a movie's own record has other dates than the ones TMDb
-  used for the list, and its page says **Not available yet** for that reason.
+- TMDb used a date to buy or stream for the list, but the movie's own record
+  in Axis does not have one yet. Axis then assumes 90 days after the first
+  release, and the line under the state says so. Axis reads the movie's
+  record again within a day, and the state changes when the date arrives.
+- The movie's own record has other dates than the ones TMDb used for the
+  list.
+
+To search for such a movie now, open its page and, under **Settings for this
+movie**, set **Search from** to **In cinemas**.
+
+### Know when a movie counts as released
+
+With **Search from** set to **Released**, the default, Axis searches for a
+movie from the day it comes out to buy, rent or stream:
+
+- Axis uses the first digital or disc release date that TMDb gives for your
+  region (set in **Settings**, under **Movie and TV details**). If TMDb has
+  none for your region, Axis uses the first one in any country, because a
+  release from another country's shop can be downloaded as well. The title
+  page shows this date as **Out to buy or stream**.
+- If TMDb gives no such date, Axis assumes 90 days after the movie's first
+  release, which is usually in cinemas. The movie's **Settings for this
+  movie** card says so, for example "Not known: Axis assumes 90 days after
+  the cinema, 2031-05-17".
+- Axis never waits longer than those 90 days. If the date to buy or stream
+  is later, Axis searches from the 90 days.
+
+While a movie waits, its state is **Not available yet**, and the line under
+it says which date counts, for example:
+
+- "Not searched for before 2031-03-04: it is out to buy or stream then
+  (TMDb)."
+- "Not searched for before 2031-05-17: no date to buy or stream it is known,
+  so Axis assumes 90 days after the cinema."
+
+TMDb can add a date to buy or stream at any time, often shortly before that
+day. For the first 90 days after a movie's first release, Axis reads its
+record every day until such a date has come, so a new date counts within a
+day. To change the 90 days, open **Settings** and change **A
+movie counts as released this long after its first release date**. With
+**Search from** set to **In cinemas** or **Announced**, the date to buy or
+stream does not matter.
 
 ### Find more movies like one you have
 
@@ -822,7 +858,7 @@ in two folders stays in two folders.
 | --- | --- |
 | **Needs attention**: "Its destination library folder was removed: choose another under Settings for this movie." | Change **Destination** in **Settings for this movie**, and select **Save**. |
 | **Needs attention**: "Its destination ... is on ..., which is offline: nothing is searched for or sent until it is back." | Bring the volume back. |
-| The state stays **Not available yet**: "Not searched for before ... (search from: ...)." | Wait for the date, or change **Search from** in **Settings for this movie**. |
+| The state stays **Not available yet**: "Not searched for before ..." | The line says which date counts: the day the movie is out to buy or stream, or 90 days after its first release when no such day is known. See [Know when a movie counts as released](#know-when-a-movie-counts-as-released). Wait for the date, or change **Search from** in **Settings for this movie**. |
 | A search finds releases and every one is **Rejected** | Read **What you can do** under the state. Choose a profile marked "accepts this release" and select **Use this profile and search again**, or use **Grab it anyway** on a release you accept. To see every release and choose one, use **Manual search**. |
 | **Grab this one** says "the search that found it has expired: search again" | Select **Manual search again**, then grab the release from the new list. |
 | **Grab this one** shows **A download is in flight** | Another release of the movie is downloading. To take the release you chose instead, see [Replace a download in flight](#replace-a-download-in-flight). |

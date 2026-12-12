@@ -1262,6 +1262,127 @@ test_wire_answers(void)
 	g_assert_false(axis_portal_wire_read_empty(LIT("[]")));
 }
 
+/*
+ * (home-release-date, issue 80.)  "looks_from" and "looks_by": both or
+ * neither, a day of the calendar or "" with "none" alone, one of the fixed
+ * words, only on a movie's own title answer and on an approved movie's
+ * request; and the sentence each makes on the title's page and among the
+ * requests.
+ */
+#define MOVIE_LOOKS(extra) "{\"title\":{\"id\":3,\"kind\":\"movie\",\"name\":\"The Lantern Orchard\",\"year\":2031," \
+	"\"overview\":\"A made-up film about lanterns.\",\"has_poster\":false,\"state\":\"open\"" extra "}}"
+#define REQUEST_LOOKS(state, kind, extra) "{\"requests\":[{\"id\":\"reqAAAAAAAAAAAAAAAAAAA\",\"title\":3," \
+	"\"kind\":\"" kind "\",\"name\":\"The Lantern Orchard\",\"year\":2031,\"seasons\":[],\"state\":\"" state "\"," \
+	"\"mine\":\"made\",\"asked_at\":1,\"changed_at\":2" extra "}],\"page\":1,\"more\":false}"
+
+static void
+test_wire_looks(void)
+{
+	static const struct
+	{
+		const gchar       *extra;
+		AxisPortalLooksBy  by;
+		const gchar       *sentence;
+	} read[] = {
+		{ "", AXIS_PORTAL_LOOKS_NONE, NULL },
+		{ ",\"looks_from\":\"2031-03-04\",\"looks_by\":\"home\"", AXIS_PORTAL_LOOKS_HOME,
+		  "Not out to buy or stream yet. Axis looks for it from 2031-03-04, the day it comes out to buy or stream." },
+		{ ",\"looks_by\":\"cinema\",\"looks_from\":\"2031-05-21\"", AXIS_PORTAL_LOOKS_CINEMA,
+		  "Not out to buy or stream yet. Axis looks for it from 2031-05-21, a while after it was in cinemas." },
+		{ ",\"looks_from\":\"2031-02-20\",\"looks_by\":\"release\"", AXIS_PORTAL_LOOKS_RELEASE,
+		  "Not out yet. Axis looks for it from 2031-02-20, the day it is released." },
+		{ ",\"looks_from\":\"\",\"looks_by\":\"none\"", AXIS_PORTAL_LOOKS_UNKNOWN,
+		  "Not out yet, and no release date is known. Axis looks for it once there is one." },
+	};
+	static const gchar *const refused[] = {
+		/* One without the other; a word not of the list; a day that is not
+		 * one; a day with "none", none with another word. */
+		MOVIE_LOOKS(",\"looks_by\":\"home\""),
+		MOVIE_LOOKS(",\"looks_from\":\"2031-03-04\""),
+		MOVIE_LOOKS(",\"looks_from\":\"2031-03-04\",\"looks_by\":\"soon\""),
+		MOVIE_LOOKS(",\"looks_from\":\"2031-03-04\",\"looks_by\":\"\""),
+		MOVIE_LOOKS(",\"looks_from\":\"2031-03-04\",\"looks_by\":3"),
+		MOVIE_LOOKS(",\"looks_from\":\"2031-02-30\",\"looks_by\":\"home\""),
+		MOVIE_LOOKS(",\"looks_from\":\"2031-3-04\",\"looks_by\":\"home\""),
+		MOVIE_LOOKS(",\"looks_from\":\"2031-03-04T00:00\",\"looks_by\":\"home\""),
+		MOVIE_LOOKS(",\"looks_from\":\"<b>2031</b>\",\"looks_by\":\"home\""),
+		MOVIE_LOOKS(",\"looks_from\":\"0000-01-01\",\"looks_by\":\"home\""),
+		MOVIE_LOOKS(",\"looks_from\":20310304,\"looks_by\":\"home\""),
+		MOVIE_LOOKS(",\"looks_from\":\"2031-03-04\",\"looks_by\":\"none\""),
+		MOVIE_LOOKS(",\"looks_from\":\"\",\"looks_by\":\"home\""),
+		MOVIE_LOOKS(",\"looks_from\":\"2031-03-04\",\"looks_by\":\"home\",\"looks_by\":\"home\""),
+		/* Of a series. */
+		TITLE(",\"looks_from\":\"2031-03-04\",\"looks_by\":\"home\""),
+		NULL
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(read); i++) {
+		g_autofree gchar *text = g_strdup_printf(MOVIE_LOOKS("%s"), read[i].extra);
+		g_autoptr(AxisPortalTitleInfo) title = axis_portal_wire_read_title(text, strlen(text));
+		g_autofree gchar *page = NULL;
+
+		if (title == NULL)
+			g_error("this answer of title was refused: %s", text);
+		g_assert_cmpint(title->looks_by, ==, read[i].by);
+		page = axis_portal_view_title(NULL, title, NULL);
+		if (read[i].sentence != NULL)
+			assert_has(page, read[i].sentence);
+		else
+			assert_lacks(page, "Axis looks for it");
+	}
+	for (i = 0; refused[i] != NULL; i++) {
+		AxisPortalTitleInfo *title = axis_portal_wire_read_title(refused[i], strlen(refused[i]));
+
+		if (title != NULL)
+			g_error("this answer of title was read: %s", refused[i]);
+	}
+	/* Never in a list. */
+	{
+		static const gchar list[] = "{\"titles\":[{\"id\":3,\"kind\":\"movie\",\"name\":\"x\",\"year\":2031,"
+			"\"overview\":\"x\",\"has_poster\":false,\"state\":\"open\",\"looks_from\":\"\",\"looks_by\":\"none\"}],"
+			"\"page\":1,\"more\":false}";
+
+		g_assert_null(axis_portal_wire_read_titles(list, strlen(list), FALSE, 1));
+	}
+
+	/* A request: an approved movie's only. */
+	{
+		static const gchar home[] = REQUEST_LOOKS("approved", "movie",
+			",\"looks_from\":\"2031-03-04\",\"looks_by\":\"home\"");
+		static const gchar none[] = REQUEST_LOOKS("approved", "movie", ",\"looks_from\":\"\",\"looks_by\":\"none\"");
+		static const gchar plain[] = REQUEST_LOOKS("approved", "movie", "");
+		static const gchar *const not_read[] = {
+			REQUEST_LOOKS("waiting", "movie", ",\"looks_from\":\"2031-03-04\",\"looks_by\":\"home\""),
+			REQUEST_LOOKS("available", "movie", ",\"looks_from\":\"2031-03-04\",\"looks_by\":\"home\""),
+			REQUEST_LOOKS("approved", "series", ",\"looks_from\":\"2031-03-04\",\"looks_by\":\"home\""),
+			REQUEST_LOOKS("approved", "movie", ",\"looks_by\":\"home\""),
+			REQUEST_LOOKS("approved", "movie", ",\"looks_from\":\"2031-13-01\",\"looks_by\":\"home\""),
+			NULL
+		};
+		g_autoptr(AxisPortalRequests) with_home = axis_portal_wire_read_requests(home, strlen(home), 1);
+		g_autoptr(AxisPortalRequests) with_none = axis_portal_wire_read_requests(none, strlen(none), 1);
+		g_autoptr(AxisPortalRequests) without = axis_portal_wire_read_requests(plain, strlen(plain), 1);
+		g_autofree gchar *page_home = NULL;
+		g_autofree gchar *page_none = NULL;
+		g_autofree gchar *page_plain = NULL;
+
+		g_assert_nonnull(with_home);
+		g_assert_nonnull(with_none);
+		g_assert_nonnull(without);
+		page_home = axis_portal_view_requests(NULL, with_home, NULL);
+		page_none = axis_portal_view_requests(NULL, with_none, NULL);
+		page_plain = axis_portal_view_requests(NULL, without, NULL);
+		assert_has(page_home, "Axis looks for it when it is released, expected 2031-03-04.");
+		assert_has(page_none, "Axis looks for it when it is released; no date is known yet.");
+		assert_lacks(page_plain, "Axis looks for it");
+		for (i = 0; not_read[i] != NULL; i++) {
+			if (axis_portal_wire_read_requests(not_read[i], strlen(not_read[i]), 1) != NULL)
+				g_error("this answer of requests was read: %s", not_read[i]);
+		}
+	}
+}
+
 /* A path is one of the portal's own, written exactly; a form is pairs
  * within the limits. */
 static void
@@ -3946,6 +4067,7 @@ main(int argc, char **argv)
 	g_test_add_func("/portal/config/service-links", test_config_service_links);
 	g_test_add_func("/portal/wire/bodies", test_wire_bodies);
 	g_test_add_func("/portal/wire/answers", test_wire_answers);
+	g_test_add_func("/portal/wire/looks", test_wire_looks);
 	g_test_add_func("/portal/form/reader", test_form_reader);
 
 #define ADD(path, mode, func) \

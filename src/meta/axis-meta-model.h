@@ -143,6 +143,11 @@ typedef struct
  * @regional_year: a film's full record: the year of its theatrical release
  *   in the region when that year is not its first release's and within two
  *   years of it; 0 for none (a search result never gives one)
+ * @home_release_date: a film's full record: the day it came out to buy, rent
+ *   or stream ("YYYY-MM-DD"): the earliest digital or physical release the
+ *   provider lists for the region, else the earliest in any country; %NULL
+ *   when it knows none (a search result never gives one, and a full record
+ *   without one clears the stored date)
  * @detail: whether this is a title's full record (%FALSE: a search result)
  * @fetched_us, @detail_fetched_us, @viewed_us: from the store, 0 if never
  * @sources: (element-type utf8) (nullable): a series' full record from a
@@ -189,6 +194,7 @@ typedef struct
 	GPtrArray      *alt_titles;
 	GPtrArray      *seasons;
 	gint            regional_year;
+	gchar          *home_release_date;
 	gboolean        detail;
 	gint64          fetched_us;
 	gint64          detail_fetched_us;
