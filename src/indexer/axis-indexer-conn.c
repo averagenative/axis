@@ -700,6 +700,13 @@ axis_indexer_with_source(
 		axis_indexer_target_clear(&target);
 		return FALSE;
 	}
+	/* It runs a built-in definition Axis no longer ships: nothing is asked,
+	 * by a search, a test, a check or a fetch. */
+	if (target.info->definition_gone != NULL) {
+		g_set_error_literal(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_NO_SOURCE, target.info->definition_gone);
+		axis_indexer_target_clear(&target);
+		return FALSE;
+	}
 	kind = axis_indexers_find_kind(self, target.info->kind);
 	if (kind == NULL) {
 		g_set_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_INVALID,

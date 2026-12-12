@@ -4,7 +4,7 @@ This page shows you how to repair a site definition when a torrent site
 changes its pages, and how to send the repair to the repository with a test.
 Allow about an hour for a first repair.
 
-Axis reads sites that have no API, such as TorrentProject and LimeTorrents,
+Axis reads sites that have no API, such as LimeTorrents and TheRARBG,
 with site definitions: YAML files in the format that Prowlarr and Jackett
 use. The definitions that Axis ships are in `data/definitions/`. A site can
 change its pages at any time, so a definition needs a repair from time to
@@ -29,8 +29,8 @@ do not:
   with every change.
 - `expect:` under `search.rows`: a selector (or, for a JSON answer, a path)
   for the part that every answer of the site has, with results or without.
-  For example, `#similarfiles` for TorrentProject and `rss > channel` for
-  LimeTorrents.
+  For example, `rss > channel` for LimeTorrents and `results` for
+  TheRARBG.
 
 When the part that `expect` names is missing, when the answer is not the
 HTML, XML or JSON that the definition reads, or when more than half of the

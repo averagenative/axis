@@ -64,6 +64,9 @@ axis_indexer_definition_in_use(
 ){
 	const AxisIndexerShipped *shipped = axis_indexer_shipped_find(def_id);
 
+	/* One Axis no longer ships: neither its last copy nor an override. */
+	if (axis_indexer_shipped_retired(def_id) != NULL)
+		return NULL;
 	if (shipped == NULL)
 		return g_strdup(body);
 	/* The copy this daemon ships, whatever the row holds (it is written at
@@ -71,6 +74,22 @@ axis_indexer_definition_in_use(
 	if (axis_indexer_shipped_choose(shipped, override_body, NULL, NULL) == AXIS_INDEXER_SHIPPED_OVERRIDDEN)
 		return g_strdup(override_body);
 	return g_strdup(shipped->body);
+}
+
+/* A row of a built-in definition Axis no longer ships: not usable, saying
+ * why and what to do. */
+static void
+mark_retired(
+	AxisIndexerDefinitionInfo *info,
+	const AxisIndexerRetired  *gone
+){
+	if (gone == NULL)
+		return;
+	info->retired = TRUE;
+	info->usable = FALSE;
+	g_free(info->problem);
+	info->problem = g_strdup_printf("Axis no longer ships this site definition because %s: delete the indexers that "
+		"run it, then remove it.", gone->why);
 }
 
 /* A stored row, judged now. */
@@ -82,6 +101,7 @@ info_of(
 	AxisIndexerDefinitionInfo *info = g_new0(AxisIndexerDefinitionInfo, 1);
 	const gchar *stored = axis_db_result_get_text(result, row, 3);
 	const gchar *override_body = axis_db_result_get_text(result, row, 9);
+	const AxisIndexerRetired *gone = NULL;
 	const AxisIndexerShipped *shipped = NULL;
 	g_autofree gchar *body = NULL;
 	g_autofree gchar *why = NULL;
@@ -98,6 +118,7 @@ info_of(
 	info->updated_us = int_at(result, row, 7);
 	info->n_indexers = (guint)int_at(result, row, 8);
 	shipped = axis_indexer_shipped_find(info->def_id);
+	gone = axis_indexer_shipped_retired(info->def_id);
 	/* Where it came from (add-definition-fetch); a built-in one has none. */
 	if (shipped == NULL && axis_db_result_get_text(result, row, 11) != NULL) {
 		info->origin = g_strdup(axis_db_result_get_text(result, row, 11));
@@ -137,6 +158,7 @@ info_of(
 			why != NULL ? why : "it cannot be read.");
 		g_ptr_array_add(links, NULL);
 		info->links = (gchar **)g_ptr_array_free(links, FALSE);
+		mark_retired(info, gone);
 		return info;
 	}
 	info->version = def->version;
@@ -154,6 +176,7 @@ info_of(
 		g_ptr_array_add(links, g_strdup(g_ptr_array_index(def->legacy_links, i)));
 	g_ptr_array_add(links, NULL);
 	info->links = (gchar **)g_ptr_array_free(links, FALSE);
+	mark_retired(info, gone);
 	return info;
 }
 
@@ -628,6 +651,49 @@ override_from_file(
 			shipped->name);
 }
 
+/*
+ * The built-in definitions Axis no longer ships, in a database an earlier
+ * Axis wrote: an indexer that runs one is switched off (it asks nothing
+ * anyway: axis_indexer_definition_in_use()), and its rows, the override's
+ * too, are removed once no indexer runs it.  A failure is logged and costs
+ * only a row kept until the next start.
+ */
+static void
+retire(AxisDbConn *conn)
+{
+	const gchar *const *ids = axis_indexer_shipped_retired_ids();
+	guint i;
+
+	for (i = 0; ids[i] != NULL; i++) {
+		const AxisIndexerRetired *gone = axis_indexer_shipped_retired(ids[i]);
+		g_autofree gchar *override_id = axis_indexer_shipped_override_id(ids[i]);
+		g_autoptr(AxisDbResult) off = NULL;
+		g_autoptr(AxisDbResult) removed = NULL;
+		g_autoptr(GError) local = NULL;
+		const gchar *params[2];
+		guint j;
+
+		params[0] = ids[i];
+		params[1] = override_id;
+		if (!axis_db_conn_exec(conn, "UPDATE indexer_source s SET enabled = false, updated_at = now()"
+		        " FROM indexer_definition d WHERE d.id = s.definition_id AND d.def_id = $1::text AND s.enabled"
+		        " RETURNING s.name", 1, params, &off, &local) ||
+		    !axis_db_conn_exec(conn, "DELETE FROM indexer_definition d WHERE d.def_id IN ($1::text, $2::text)"
+		        " AND NOT EXISTS (SELECT 1 FROM indexer_source s JOIN indexer_definition b ON b.id = s.definition_id"
+		        "  WHERE b.def_id = $1::text)", 2, params, &removed, &local)) {
+			g_warning("indexers: what is left of the retired definition %s is kept until the next start: %s", ids[i],
+				local->message);
+			continue;
+		}
+		for (j = 0; j < axis_db_result_get_n_rows(off); j++)
+			g_message("indexers: the indexer %s is switched off: Axis no longer ships the %s site definition because %s",
+				axis_db_result_get_text(off, j, 0), gone->name, gone->why);
+		if (axis_db_result_get_affected_rows(removed) > 0)
+			g_message("indexers: the %s site definition is removed: Axis no longer ships it because %s", gone->name,
+				gone->why);
+	}
+}
+
 gboolean
 axis_indexers_sync_shipped(
 	AxisIndexers  *self,
@@ -653,6 +719,7 @@ axis_indexers_sync_shipped(
 		if (definitions_dir != NULL)
 			override_from_file(conn, definitions_dir, shipped);
 	}
+	retire(conn);
 	axis_db_pool_release(self->pool, conn);
 	return TRUE;
 }

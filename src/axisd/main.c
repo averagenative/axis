@@ -1552,8 +1552,8 @@ serve(
 	 * torrent feeds (Torznab) asked directly with the user's own keys, and
 	 * Prowlarr as a source of many, and three public torrent sites with a JSON
 	 * API of their own (YTS, EZTV, The Pirate Bay) that need no key, and other
-	 * public sites through definitions: those Axis ships (TorrentProject,
-	 * LimeTorrents, TheRARBG, Torrents-CSV; written to the database when the
+	 * public sites through definitions: those Axis ships (LimeTorrents,
+	 * TheRARBG, Torrents-CSV; written to the database when the
 	 * module starts, with an administrator's overrides from the data
 	 * directory's "definitions") and those an administrator installs; every
 	 * enabled one is searched at once, and a release is fetched only from one

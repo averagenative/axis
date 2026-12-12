@@ -10,7 +10,8 @@
  * definitions.  No site is asked: adding an indexer asks nothing.
  *
  * add-indexer-definitions, task 1.6; spec scenario (indexers): Unsupported
- * feature (shown, naming the feature).
+ * feature (shown, naming the feature).  Issue 73: A definition no longer
+ * shipped (its pages).
  */
 
 #ifndef _GNU_SOURCE
@@ -492,7 +493,7 @@ test_builtin_on_the_page(Fixture *fx, gconstpointer data)
 
 	/* Offered, each in its own sentence, added with no key. */
 	g_assert_cmpuint(list.status, ==, 200);
-	assert_contains(list.body, "TorrentProject, for movies and TV");
+	assert_lacks(list.body, "TorrentProject");
 	assert_contains(list.body, "LimeTorrents, for movies and TV");
 	assert_contains(list.body, "TheRARBG, for movies and TV");
 	assert_contains(list.body, "Torrents-CSV, for movies and TV");
@@ -503,7 +504,7 @@ test_builtin_on_the_page(Fixture *fx, gconstpointer data)
 	assert_contains(list.body, "It needs no account and no key, and nothing is asked of it until you add it here.");
 	assert_contains(list.body, "id=\"new-axis-therarbg-address\"");
 	assert_contains(list.body, "<option value=\"https://rarbg.torrentsbay.org/\">");
-	assert_contains(list.body, "TorrentProject, LimeTorrents, TheRARBG, Torrents-CSV");
+	assert_contains(list.body, "The Pirate Bay, LimeTorrents, TheRARBG, Torrents-CSV");
 	axis_test_web_assert_tables(list.body);
 	axis_test_reply_clear(&list);
 	assert_q(fx, "0", "SELECT count(*) FROM indexer_source");
@@ -591,10 +592,13 @@ test_check_page(Fixture *fx, gconstpointer data)
 	AxisTestReply reply;
 	gint64 id = 0;
 	static const gchar page[] =
-		"<html><body><div id=\"similarfiles\"><div><span><a href='/t3-1/Made-Up-Film-torrent.html'>"
-		"Made Up &lt;script&gt;alert(1)&lt;/script&gt; Film</a></span> <span>3</span><span>1</span><span>6 months ago"
-		"</span><span>1 GB</span></div><div><span><a href='/t3-2/Made-Up-Film-2-torrent.html'>Made Up Film 2</a>"
-		"</span> <span>4</span></div></div></body></html>";
+		"<?xml version='1.0' encoding='UTF-8' ?><rss version=\"2.0\"><channel><title>Made up feed</title>"
+		"<item><title>Made Up &lt;script&gt;alert(1)&lt;/script&gt; Film</title><category>Movies</category>"
+		"<size>1073741824</size><description>Seeds: 3 , Leechers 1</description><enclosure url=\"https://"
+		"torrents.example.invalid/torrent/E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5.torrent\" /></item>"
+		"<item><title>Made Up Film 2</title><category>Movies</category><size>1073741824</size><enclosure url=\"https://"
+		"torrents.example.invalid/torrent/E6E6E6E6E6E6E6E6E6E6E6E6E6E6E6E6E6E6E6E6.torrent\" /></item>"
+		"</channel></rss>";
 
 	/* Fast, as the other tests of public sites are. */
 	g_assert_true(axis_settings_set(fx->settings, AXIS_INDEXER_SETTING_SITE_RATE, "20", &error));
@@ -602,7 +606,7 @@ test_check_page(Fixture *fx, gconstpointer data)
 	spec.kind = AXIS_INDEXER_CARDIGANN_NAME;
 	spec.address = base;
 	spec.enabled = TRUE;
-	spec.definition_id = builtin_id(fx, "axis-torrentproject");
+	spec.definition_id = builtin_id(fx, "axis-limetorrents");
 	g_assert_true(axis_indexers_save_source(fx->indexers, 0, &spec, &id, &error));
 	g_assert_no_error(error);
 	check_path = g_strdup_printf("/indexers/%" G_GINT64_FORMAT "/check", id);
@@ -628,15 +632,15 @@ test_check_page(Fixture *fx, gconstpointer data)
 	/* A check: every step, the markup a name holds as text, the field that
 	 * matched nothing. */
 	page_body = g_bytes_new(page, strlen(page));
-	axis_test_plex_route_full(site, "/", 200, "text/html", page_body, NULL);
+	axis_test_plex_route_full(site, "/searchrss/made+up+film/", 200, "text/xml", page_body, NULL);
 	reply = post_as(fx, fx->admin, check_path, check_path, "words=made+up+film&excerpts=yes");
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "Answer 1");
-	assert_contains(reply.body, "/?t=made+up+film&amp;orderby=seeders");
-	assert_contains(reply.body, "#similarfiles: found");
+	assert_contains(reply.body, "/searchrss/made+up+film/");
+	assert_contains(reply.body, "rss &gt; channel: found");
 	assert_contains(reply.body, "matched 2");
 	assert_contains(reply.body, "Row 1: kept");
-	assert_contains(reply.body, "Row 2: left out: the field leechers matched nothing, and it must be there");
+	assert_contains(reply.body, "Row 2: left out: the field seeders matched nothing, and it must be there");
 	assert_contains(reply.body, "Made Up &lt;script&gt;alert(1)&lt;/script&gt; Film");
 	assert_lacks(reply.body, "<script>alert(1)");
 	assert_contains(reply.body, "check-excerpt");
@@ -648,7 +652,7 @@ test_check_page(Fixture *fx, gconstpointer data)
 	axis_test_plex_clear_routes(site);
 	g_clear_pointer(&page_body, g_bytes_unref);
 	page_body = g_bytes_new_static("<html><body><h1>New look</h1></body></html>", 43);
-	axis_test_plex_route_full(site, "/", 200, "text/html", page_body, NULL);
+	axis_test_plex_route_full(site, "/searchrss/made+up+film/", 200, "text/html", page_body, NULL);
 	axis_indexer_request_init(&request, AXIS_INDEXER_QUERY_TEXT);
 	request.title = "made up film";
 	g_assert_false(axis_indexers_search(fx->indexers, id, &request, NULL, &result, &error));
@@ -659,7 +663,7 @@ test_check_page(Fixture *fx, gconstpointer data)
 	 * its notice at once, with no wait and no second contact.) */
 	axis_test_web_read_attention(fx->web);
 	reply = get_as(fx, fx->admin, "/");
-	assert_contains(reply.body, "<span>Axis does not ask the indexer </span><bdi>TorrentProject</bdi><span>: its pages "
+	assert_contains(reply.body, "<span>Axis does not ask the indexer </span><bdi>LimeTorrents</bdi><span>: its pages "
 		"no longer look as its site definition expects.");
 	assert_lacks(reply.body, "has been failing");
 	assert_lacks(reply.body, "has not answered");
@@ -669,6 +673,65 @@ test_check_page(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Passed over");
 	axis_test_reply_clear(&reply);
 	axis_test_plex_free(site);
+}
+
+/* Issue 73: an indexer made from TorrentProject, which Axis no longer ships:
+ * its page and its row say so in one sentence, and the definition is listed
+ * as no longer shipped, with what to do; no form adds an indexer from it */
+static void
+test_no_longer_shipped_on_the_page(Fixture *fx, gconstpointer data)
+{
+	static const gchar sentence[] = "Axis no longer ships the TorrentProject site definition because the site is gone, "
+		"so this indexer asks nothing and you can delete it.";
+	g_autofree gchar *source_path = NULL;
+	g_autofree gchar *definition_path = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisIndexerSourceSpec spec;
+	AxisTestReply reply;
+	gint64 id = 0;
+
+	memset(&spec, 0, sizeof(spec));
+	spec.kind = AXIS_INDEXER_CARDIGANN_NAME;
+	spec.address = "https://torrents.example.invalid";
+	spec.enabled = TRUE;
+	spec.definition_id = builtin_id(fx, "axis-limetorrents");
+	g_assert_true(axis_indexers_save_source(fx->indexers, 0, &spec, &id, &error));
+	g_assert_no_error(error);
+	/* What an earlier Axis left: its last copy's row, run by the indexer. */
+	axis_test_db_exec(fx->db, "INSERT INTO indexer_definition (def_id, name, body, sha256)"
+		" SELECT 'axis-torrentproject', 'TorrentProject', replace(body, 'id: axis-limetorrents', 'id: axis-torrentproject'),"
+		" repeat('1', 64) FROM indexer_definition WHERE def_id = 'axis-limetorrents'");
+	axis_test_db_exec(fx->db, "UPDATE indexer_source SET name = 'TorrentProject', definition_id ="
+		" (SELECT id FROM indexer_definition WHERE def_id = 'axis-torrentproject')");
+	source_path = g_strdup_printf("/indexers/%" G_GINT64_FORMAT, id);
+	definition_path = g_strdup_printf("/indexers/definitions/%" G_GINT64_FORMAT, builtin_id(fx, "axis-torrentproject"));
+
+	reply = get_as(fx, fx->admin, source_path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, sentence);
+	assert_contains(reply.body, "Remove this indexer");
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->admin, "/indexers");
+	g_assert_cmpuint(reply.status, ==, 200);
+	/* Its row's problem, and the definition's row. */
+	assert_contains(reply.body, sentence);
+	assert_contains(reply.body, "No longer shipped");
+	assert_contains(reply.body, "Built into an earlier version of Axis");
+	assert_contains(reply.body, "Axis no longer ships this site definition because the site is gone: delete the "
+		"indexers that run it, then remove it.");
+	assert_lacks(reply.body, "Add an indexer for TorrentProject");
+	assert_lacks(reply.body, "TorrentProject, for movies and TV");
+	axis_test_web_assert_tables(reply.body);
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->admin, definition_path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "No longer shipped");
+	assert_contains(reply.body, "Axis no longer ships this site definition because the site is gone");
+	assert_lacks(reply.body, "Add an indexer that runs this definition");
+	assert_lacks(reply.body, "Repairing it: your own version");
+	axis_test_reply_clear(&reply);
 }
 
 static void
@@ -704,6 +767,7 @@ main(int argc, char **argv)
 	ADD("back-to-place", test_back_to_place);
 	ADD("builtin-on-the-page", test_builtin_on_the_page);
 	ADD("check-page", test_check_page);
+	ADD("no-longer-shipped", test_no_longer_shipped_on_the_page);
 	ADD("only-administrators", test_only_administrators);
 #undef ADD
 	return g_test_run();

@@ -364,6 +364,7 @@ axis_indexer_source_info_free(AxisIndexerSourceInfo *source)
 	g_free(source->hold_message);
 	g_free(source->host);
 	g_free(source->definition_name);
+	g_free(source->definition_gone);
 	g_free(source);
 }
 

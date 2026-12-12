@@ -27,15 +27,12 @@ seed() {
 
 seed limetorrents-movie 0 axis-limetorrents.yml limetorrents-search.xml
 seed limetorrents-empty 6 axis-limetorrents.yml limetorrents-empty.xml
-seed torrentproject-movie 4 axis-torrentproject.yml torrentproject-search.html
-seed torrentproject-empty 2 axis-torrentproject.yml torrentproject-empty.html
-seed torrentproject-wrong-page 6 axis-torrentproject.yml torrentproject-details.html
 seed therarbg-movie 0 axis-therarbg.yml therarbg-search.json
 seed therarbg-episode 5 axis-therarbg.yml therarbg-empty.json
 seed torrentscsv-words 6 axis-torrentscsv.yml torrentscsv-search.json
 seed torrentscsv-empty 2 axis-torrentscsv.yml torrentscsv-empty.json
-# A JSON site that answers a page, and a page site that answers JSON.
-seed torrentscsv-drift 6 axis-torrentscsv.yml torrentproject-empty.html
+# A JSON site that answers a feed, and a feed site that answers JSON.
+seed torrentscsv-drift 6 axis-torrentscsv.yml limetorrents-empty.xml
 seed limetorrents-drift 4 axis-limetorrents.yml therarbg-search.json
 
 echo "seeds in $out: $(ls "$out" | wc -l)"

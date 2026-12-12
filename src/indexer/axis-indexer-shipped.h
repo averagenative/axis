@@ -20,6 +20,12 @@
  * (axis_indexer_shipped_choose()): the override when it is usable and newer
  * than the built-in copy, else the built-in copy.
  *
+ * A built-in definition taken out of Axis (its site gone) is retired
+ * (axis_indexer_shipped_retired()): an installation that ran an earlier
+ * Axis still has its row, and perhaps indexers that run it.  Nothing of it
+ * runs, its row nor its override; the start switches its indexers off and
+ * removes its rows once no indexer runs it, and the pages say why.
+ *
  * GLib only, no I/O beyond the compiled-in resource.
  */
 
@@ -72,6 +78,33 @@ axis_indexer_shipped_find(const gchar *def_id);
 /* Whether @def_id is of the form Axis keeps for itself (begins with "axis-"). */
 gboolean
 axis_indexer_shipped_reserved(const gchar *def_id);
+
+/**
+ * AxisIndexerRetired:
+ * @def_id: its id ("axis-torrentproject")
+ * @name: its name, as it was shipped
+ * @why: why Axis no longer ships it, a clause ("the site is gone")
+ *
+ * A built-in definition that Axis shipped once and no longer ships.
+ */
+typedef struct
+{
+	const gchar *def_id;
+	const gchar *name;
+	const gchar *why;
+} AxisIndexerRetired;
+
+/* The retired built-in definition of @def_id, or %NULL; static. */
+const AxisIndexerRetired *
+axis_indexer_shipped_retired(const gchar *def_id);
+
+/* Every retired built-in definition's id, %NULL-terminated; static. */
+const gchar *const *
+axis_indexer_shipped_retired_ids(void);
+
+/* What the page of an indexer that runs @gone says, one sentence. */
+gchar *
+axis_indexer_shipped_retired_sentence(const AxisIndexerRetired *gone);
 
 /* "<id>.override": the row an override of @def_id is kept in. */
 gchar *

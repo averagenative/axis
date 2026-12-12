@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include "db/axis-db-error.h"
+#include "indexer/axis-indexer-shipped.h"
 
 #define US(column) "(extract(epoch FROM " column ") * 1000000)::bigint"
 
@@ -116,7 +117,7 @@ static const gchar *const source_sql =
 	" CASE WHEN s.limits_at < now() - interval '1 day' THEN 0 ELSE s.grab_used END, s.grab_max,"
 	" " US("s.limits_at") ", " US("s.held_until") ", " US("s.grabs_held_until") ", s.hold_message,"
 	" s.definition_id, (SELECT d.name FROM indexer_definition d WHERE d.id = s.definition_id),"
-	" " US("s.not_working_since")
+	" " US("s.not_working_since") ", (SELECT d.def_id FROM indexer_definition d WHERE d.id = s.definition_id)"
 	" FROM indexer_source s LEFT JOIN indexer_source_secret k ON k.source_id = s.id"
 	" WHERE ($1::bigint = 0 OR s.id = $1::bigint)"
 	" ORDER BY lower(s.name), s.id";
@@ -252,6 +253,13 @@ axis_indexer_store_sources(
 		source->definition_id = int_at(result, i, 43, 0);
 		source->definition_name = text_at(result, i, 44);
 		source->not_working_since_us = int_at(result, i, 45, 0);
+		{
+			/* A built-in definition Axis no longer ships: it asks nothing. */
+			const AxisIndexerRetired *gone = axis_indexer_shipped_retired(axis_db_result_get_text(result, i, 46));
+
+			if (gone != NULL)
+				source->definition_gone = axis_indexer_shipped_retired_sentence(gone);
+		}
 		source->plain_http = source->address != NULL && g_str_has_prefix(source->address, "http://");
 		source->indexers = g_ptr_array_new_with_free_func((GDestroyNotify)axis_indexer_info_free);
 		for (m = 0; m < axis_db_result_get_n_rows(indexers); m++) {

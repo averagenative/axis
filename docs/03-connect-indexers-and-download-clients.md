@@ -32,8 +32,8 @@ You need:
   running SABnzbd with its API key.
 - For torrents: a running Deluge or qBittorrent with its web interface on,
   and either a Torznab feed (from Jackett or Prowlarr) or one of the public
-  sites Axis knows (YTS, EZTV, The Pirate Bay, TorrentProject, LimeTorrents,
-  TheRARBG, Torrents-CSV).
+  sites Axis knows (YTS, EZTV, The Pirate Bay, LimeTorrents, TheRARBG,
+  Torrents-CSV).
 - Optional: Prowlarr, if you already keep your indexers in it.
 
 For the best result, give the download client and the library the same
@@ -51,7 +51,7 @@ rename and not a copy. See
    | **A Usenet indexer (Newznab)** | Any Usenet indexer. Give its API address and key. |
    | **A torrent indexer, through a Torznab feed** | One tracker of Jackett's, or one indexer of Prowlarr's. |
    | **YTS, for movies**, **EZTV, for TV**, **The Pirate Bay, for movies and TV** | Public sites that need no account and no key. |
-   | **TorrentProject**, **LimeTorrents**, **TheRARBG**, **Torrents-CSV**, each **for movies and TV** | Public sites that Axis reads with a site definition of its own. They need no account, no key and no file to install. See [Add a built-in torrent site](#add-a-built-in-torrent-site). |
+   | **LimeTorrents**, **TheRARBG**, **Torrents-CSV**, each **for movies and TV** | Public sites that Axis reads with a site definition of its own. They need no account, no key and no file to install. See [Add a built-in torrent site](#add-a-built-in-torrent-site). |
    | **Prowlarr, for every indexer in it** | Prowlarr, which searches all its indexers with one request. |
 
    ![The Indexers page with no indexer added yet, and the Add an indexer card](images/03-indexers.png)
@@ -80,7 +80,7 @@ rename and not a copy. See
 
 ## Add a built-in torrent site
 
-Axis comes with a site definition for four public torrent sites. It
+Axis comes with a site definition for three public torrent sites. It
 maintains and tests these definitions itself, so you install nothing. Axis
 asks a site nothing until you add it.
 
@@ -98,7 +98,6 @@ What each site can search by:
 | Site | Movies | TV | By IMDb identifier | Notes |
 | --- | --- | --- | --- | --- |
 | The Pirate Bay (built in, no definition) | Identifier first, then title and year | Title and SxxEyy, or Sxx for a season | Movies | Its video categories only. VIP and trusted uploaders show as a flag. |
-| TorrentProject | Title and year | Title and SxxEyy, or Sxx | No | Axis reads a release's info-hash from the release's own page only when you grab it. |
 | LimeTorrents | Title and year | Title and SxxEyy, or Sxx | No | Axis reads the search feed: one request gives every result's name, category, size, seeders and info-hash. |
 | TheRARBG | Title and year, in Movies | Title and SxxEyy, in TV | No | Keeps only results whose name has every word you searched for. |
 | Torrents-CSV | Title and year | Title and SxxEyy, or Sxx | No | The first 25 results, the best seeded first. |
@@ -112,6 +111,27 @@ site that took up its name, with an index of its own. The address
 browser challenge, which Axis cannot pass. If you choose that address, the
 indexer shows as **Failing** with a message that says so. Keep the default
 address, `https://therarbg.com/`.
+
+### A built-in site that Axis no longer ships
+
+When a site is gone, Axis stops shipping its definition. Axis no longer
+ships TorrentProject, because its site is gone. If you added TorrentProject
+with an earlier version of Axis, the following happens when Axis starts:
+
+- Axis switches the indexer off and keeps it, with its name and address.
+  Axis asks the site nothing, not for a search, a test or a check either.
+- The indexer's page and its row in the list say "Axis no longer ships the
+  TorrentProject site definition because the site is gone, so this indexer
+  asks nothing and you can delete it."
+- Under **Other torrent sites, through site definitions**, the
+  TorrentProject definition shows as **No longer shipped**.
+
+To clean up, open the indexer and select **Remove this indexer**. Axis
+removes the definition the next time it starts. To remove it at once,
+select **Remove definition** in its row.
+
+If you never added TorrentProject, Axis removes its definition when it
+starts, and you see nothing of it.
 
 ## When a site changes its pages
 
@@ -277,11 +297,15 @@ The note under **Working** can say:
   the community definition files, which are written from hand-made
   fixtures. Those definition files are not covered on this page: see
   [Fetch site definitions from Jackett](18-fetch-site-definitions-from-jackett.md).
-- The built-in sites (TorrentProject, LimeTorrents, TheRARBG, Torrents-CSV)
+- The built-in sites (LimeTorrents, TheRARBG, Torrents-CSV)
   and The Pirate Bay's search by IMDb identifier: written from the answers
   each site gave on 2026-11-18, and checked with `axisd --check-definition`
   against those saved answers. The daemon has not yet searched the live
   sites with them.
+- A built-in site that Axis no longer ships (TorrentProject): covered by the
+  test suite, with the rows an earlier version leaves
+  (`tests/test-indexer-builtin.c`, `tests/test-web-definitions.c`). It has
+  not yet run on an installation upgraded from an earlier version.
 - Download clients: SABnzbd has been checked with a real download, and
   Deluge has answered for real. qBittorrent has not run against a real
   client: its page is written from the code and test doubles only, so

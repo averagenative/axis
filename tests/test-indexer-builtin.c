@@ -1,9 +1,9 @@
 /*
- * test-indexer-builtin.c - the site definitions Axis ships (TorrentProject,
- * LimeTorrents, TheRARBG, Torrents-CSV): written at start, overridden by an
- * administrator, searched and fetched against stand-ins of their sites, told
- * apart when their pages no longer look as expected, and checked step by
- * step, on a real database
+ * test-indexer-builtin.c - the site definitions Axis ships (LimeTorrents,
+ * TheRARBG, Torrents-CSV): written at start, overridden by an administrator,
+ * searched and fetched against stand-ins of their sites, told apart when
+ * their pages no longer look as expected, and checked step by step, and the
+ * one it no longer ships (TorrentProject), on a real database
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * The stand-ins answer from tests/fixtures/builtin (its README: written by
@@ -14,6 +14,7 @@
  * pages' part is test-web-indexers), An older copy after a restore, The
  * RARBG mirror, A newer override, Not newer, Ignored after an upgrade,
  * Changed layout, Nothing found, Music in a feed.  Tasks 4.1 to 4.3.
+ * Issue 73: A definition no longer shipped.
  */
 
 #include <glib.h>
@@ -281,7 +282,7 @@ variant(
 static void
 test_shipped(void)
 {
-	static const gchar *const ids[] = { "axis-limetorrents", "axis-therarbg", "axis-torrentproject", "axis-torrentscsv" };
+	static const gchar *const ids[] = { "axis-limetorrents", "axis-therarbg", "axis-torrentscsv" };
 	guint i;
 
 	g_assert_cmpuint(axis_indexer_shipped_count(), ==, G_N_ELEMENTS(ids));
@@ -314,6 +315,11 @@ test_shipped(void)
 		}
 	}
 	g_assert_null(axis_indexer_shipped_find("axis-nothing"));
+	/* One no longer shipped is not, and says why. */
+	g_assert_null(axis_indexer_shipped_find("axis-torrentproject"));
+	g_assert_nonnull(axis_indexer_shipped_retired("axis-torrentproject"));
+	g_assert_null(axis_indexer_shipped_retired("axis-limetorrents"));
+	g_assert_null(axis_indexer_shipped_retired(NULL));
 	g_assert_true(axis_indexer_shipped_reserved("axis-nothing"));
 	g_assert_true(axis_indexer_shipped_reserved("AXIS-x"));
 	g_assert_false(axis_indexer_shipped_reserved("limetorrents"));
@@ -330,7 +336,7 @@ test_rows_at_start(Fixture *fx, gconstpointer data)
 	const AxisIndexerShipped *shipped = axis_indexer_shipped_find("axis-limetorrents");
 	g_autofree gchar *expected = g_strdup_printf("%s", shipped->sha256);
 
-	assert_q(fx, "4", "SELECT count(*) FROM indexer_definition WHERE def_id LIKE 'axis-%'");
+	assert_q(fx, "3", "SELECT count(*) FROM indexer_definition WHERE def_id LIKE 'axis-%'");
 	g_assert_true(info->built_in);
 	g_assert_true(info->usable);
 	g_assert_cmpint(info->version, ==, shipped->version);
@@ -340,7 +346,7 @@ test_rows_at_start(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(info->n_indexers, ==, 0);
 	/* Written again with nothing changed: nothing is. */
 	g_assert_true(axis_indexers_sync_shipped(fx->indexers, NULL, &error));
-	assert_q(fx, "4", "SELECT count(*) FROM indexer_definition");
+	assert_q(fx, "3", "SELECT count(*) FROM indexer_definition");
 	/* A copy an earlier version left (or a restored backup holds). */
 	axis_test_db_exec(fx->db, "UPDATE indexer_definition SET body = replace(body, 'searchrss', 'oldfeed'),"
 		" sha256 = repeat('0', 64) WHERE def_id = 'axis-limetorrents'");
@@ -422,67 +428,6 @@ test_limetorrents(Fixture *fx, gconstpointer data)
 	g_assert_false(axis_test_plex_saw_non_get(fx->site));
 }
 
-/* Task 4.3: TorrentProject's result page (a cut name read from its link);
- * the hash read from the chosen release's own page at grab time, never from
- * the redirector its magnet link goes through */
-static void
-test_torrentproject(Fixture *fx, gconstpointer data)
-{
-	g_autoptr(AxisIndexerSearchResult) result = NULL;
-	g_autoptr(GError) error = NULL;
-	g_autofree gchar *query = NULL;
-	AxisIndexerRequest request;
-	AxisIndexerFetched fetched;
-	const AxisIndexerRelease *release;
-	gint64 id = add_builtin(fx, "axis-torrentproject");
-
-	route_fixture(fx, "/", "text/html; charset=UTF-8", "torrentproject-search.html");
-	route_fixture(fx, "/t3-1000001/Made-Up-Film-2001-1080p-BluRay-x264-NOGRP-torrent.html", "text/html",
-		"torrentproject-details.html");
-	movie(&request);
-	result = search_ok(fx, id, &request);
-	query = axis_test_plex_transcript(fx->site);
-	g_assert_nonnull(strstr(query, "GET /?t=Made+Up+Film+2001&orderby=seeders"));
-	/* Five rows; the script's text that looks like one is none. */
-	g_assert_cmpuint(result->releases->len, ==, 5);
-	release = release_named(result, "Made.Up.Film.2001.1080p.BluRay.x264-NOGRP");
-	g_assert_null(release->info_hash);
-	g_assert_false(release->has_magnet);
-	g_assert_cmpint(release->seeders, ==, 301);
-	g_assert_cmpint(release->leechers, ==, 31);
-	g_assert_cmpint(release->size_bytes, ==, (gint64)(2.25 * 1024 * 1024 * 1024));
-	g_assert_cmpint(release->published_us, >, 0);
-	g_assert_cmpint(release_named(result, "Made.Up.Film.2001.iTA-ENG.WEBDL.1080p.x264-NOGRP.mkv")->seeders, ==, 1500);
-	/* The list cut this one's name: its address has it whole. */
-	release_named(result, "Made Up Film 2001 1080p MA WEB DL x265 10bit EAC3 Atmos 5 1 NOGRP");
-	g_assert_cmpint(release_named(result, "Made.Up.Film.2001.Extras-NOGRP")->published_us, >, 0);
-	/* Only the release fetched has its page asked. */
-	g_assert_cmpuint(axis_test_plex_n_requests(fx->site), ==, 1);
-	g_assert_true(axis_indexers_fetch(fx->indexers, release->id, NULL, &fetched, &error));
-	g_assert_no_error(error);
-	g_assert_cmpstr(fetched.info_hash, ==, "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8");
-	g_assert_nonnull(fetched.magnet);
-	g_assert_null(strstr(fetched.magnet, "redirector"));
-	g_assert_nonnull(strstr(fetched.magnet, "dn=Made.Up.Film.2001.1080p.BluRay.x264-NOGRP"));
-	axis_indexer_fetched_clear(&fetched);
-	g_assert_cmpuint(axis_test_plex_n_requests(fx->site), ==, 2);
-	g_assert_cmpuint(axis_test_plex_count(fx->site, "/t3-1000001/Made-Up-Film-2001-1080p-BluRay-x264-NOGRP-torrent.html"),
-		==, 1);
-
-	/* A release page without its hash: the fetch fails, saying so, and
-	 * nothing is guessed. */
-	{
-		const AxisIndexerRelease *other = release_named(result, "Made.Up.Film.2001.GERMAN.720p.BluRay.H264.AAC-NOGRP");
-
-		route(fx, "/t4/Made-Up-Film-2001-GERMAN-720p-BluRay-H264-AAC-NOGRP-torrent.html", 200, "text/html",
-			"<html><body><h1>Gone</h1></body></html>");
-		memset(&fetched, 0, sizeof(fetched));
-		g_assert_false(axis_indexers_fetch(fx->indexers, other->id, NULL, &fetched, &error));
-		g_assert_nonnull(strstr(error->message, "no download the definition can read"));
-		g_assert_null(fetched.magnet);
-	}
-}
-
 /* Task 4.3: TheRARBG's JSON listing, in its movie category; a name without
  * every word left out (andmatch), music and games not video */
 static void
@@ -555,9 +500,9 @@ test_therarbg_mirror_challenge(Fixture *fx, gconstpointer data)
 }
 
 /* Review item 3: what says it is a challenge is one, whatever the page
- * holds: a 503 with "cf-mitigated: challenge"; an ordinary page with
- * Cloudflare's detection script (both forms, in the TorrentProject
- * fixtures) is read as the page it is */
+ * holds: a 503 with "cf-mitigated: challenge"; an ordinary answer with
+ * Cloudflare's detection script (in the LimeTorrents feed's fixture) is read
+ * as the answer it is */
 static void
 test_challenge_header(Fixture *fx, gconstpointer data)
 {
@@ -670,7 +615,7 @@ test_torrentscsv(Fixture *fx, gconstpointer data)
 }
 
 /* Review item 2: a movie known only by an IMDb identifier, which none of
- * the four is searched by, gives no words: nothing is asked, and the search
+ * the three is searched by, gives no words: nothing is asked, and the search
  * says why, instead of the word a test asks for ("1080p") bringing back a
  * hundred releases of other films as this one's.  The stand-ins would
  * answer that word with their fixtures. */
@@ -678,13 +623,12 @@ static void
 test_identifier_only(Fixture *fx, gconstpointer data)
 {
 	static const gchar *const builtins[] = {
-		"axis-limetorrents", "axis-torrentproject", "axis-therarbg", "axis-torrentscsv", NULL
+		"axis-limetorrents", "axis-therarbg", "axis-torrentscsv", NULL
 	};
 	AxisIndexerRequest request;
 	guint i;
 
 	route_fixture(fx, "/searchrss/1080p/", "text/xml", "limetorrents-search.xml");
-	route_fixture(fx, "/", "text/html", "torrentproject-search.html");
 	route_fixture(fx, "/get-posts/order:-se:category:Movies:keywords:1080p:paginate_by:100:format:json/",
 		"application/json", "therarbg-search.json");
 	route_fixture(fx, "/get-posts/order:-se:category:TV:category:Anime:category:Documentaries:keywords:1080p:"
@@ -725,6 +669,8 @@ test_identifier_only(Fixture *fx, gconstpointer data)
 static void
 test_drift(Fixture *fx, gconstpointer data)
 {
+	static const gchar *const parked = "<html><body><h1>This domain is for sale</h1><div><span><a href=\"/t1/x-torrent"
+		".html\">x</a></span></div></body></html>";
 	g_autoptr(AxisIndexerSearchResult) result = NULL;
 	g_autoptr(AxisIndexerSourceInfo) source = NULL;
 	g_autoptr(AxisDefTrace) trace = NULL;
@@ -732,11 +678,11 @@ test_drift(Fixture *fx, gconstpointer data)
 	g_autofree gchar *account = NULL;
 	AxisIndexerRequest request;
 	const AxisDefTraceAnswer *answer;
-	gint64 id = add_builtin(fx, "axis-torrentproject");
+	gint64 id = add_builtin(fx, "axis-limetorrents");
 	guint before;
 
 	/* Nothing found is an answer like any. */
-	route_fixture(fx, "/", "text/html", "torrentproject-empty.html");
+	route_fixture(fx, "/searchrss/Made+Up+Film+2001/", "text/xml", "limetorrents-empty.xml");
 	movie(&request);
 	result = search_ok(fx, id, &request);
 	g_assert_cmpuint(result->releases->len, ==, 0);
@@ -745,12 +691,12 @@ test_drift(Fixture *fx, gconstpointer data)
 
 	/* Another business at the address, or a new layout. */
 	axis_test_plex_clear_routes(fx->site);
-	route(fx, "/", 200, "text/html", "<html><body><h1>This domain is for sale</h1><div><span><a href=\"/t1/x-torrent"
-		".html\">x</a></span></div></body></html>");
+	route(fx, "/searchrss/Made+Up+Film+2002/", 200, "text/html", parked);
+	route(fx, "/searchrss/made+up+film/", 200, "text/html", parked);
 	request.year = 2002;
 	g_assert_false(axis_indexers_search(fx->indexers, id, &request, NULL, &result, &error));
 	g_assert_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_UNREADABLE);
-	g_assert_nonnull(strstr(error->message, "TorrentProject's pages no longer look as expected (the part every answer "
+	g_assert_nonnull(strstr(error->message, "LimeTorrents's pages no longer look as expected (the part every answer "
 		"of the site has is missing)"));
 	g_assert_nonnull(strstr(error->message, "Check this indexer"));
 	g_clear_error(&error);
@@ -758,7 +704,7 @@ test_drift(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(source->state, ==, AXIS_INDEXER_SOURCE_FAILING);
 	g_assert_nonnull(strstr(source->state_message, "pages no longer look as expected"));
 	g_assert_cmpint(source->held_until_us, >, g_get_real_time() + G_GINT64_CONSTANT(3500) * G_USEC_PER_SEC);
-	g_assert_cmpstr(source->hold_message, ==, "TorrentProject's pages no longer look as expected");
+	g_assert_cmpstr(source->hold_message, ==, "LimeTorrents's pages no longer look as expected");
 	g_clear_pointer(&source, axis_indexer_source_info_free);
 
 	/* Passed over, asking nothing, with a search of them all too. */
@@ -786,7 +732,7 @@ test_drift(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(strstr(answer->excerpt, "This domain is for sale"));
 	g_assert_nonnull(strstr(trace->outcome, "pages no longer look as expected"));
 	account = axis_def_trace_to_text(trace);
-	g_assert_nonnull(strstr(account, "Every answer has: #similarfiles: NOT FOUND"));
+	g_assert_nonnull(strstr(account, "Every answer has: rss > channel: NOT FOUND"));
 	g_clear_pointer(&trace, axis_def_trace_free);
 	g_clear_pointer(&account, g_free);
 	/* Still held: a failing check lifts nothing. */
@@ -796,12 +742,13 @@ test_drift(Fixture *fx, gconstpointer data)
 
 	/* The site is right again: a check that reads it ends the hold. */
 	axis_test_plex_clear_routes(fx->site);
-	route_fixture(fx, "/", "text/html", "torrentproject-search.html");
+	route_fixture(fx, "/searchrss/made+up+film/", "text/xml", "limetorrents-search.xml");
+	route_fixture(fx, "/searchrss/Made+Up+Film+2004/", "text/xml", "limetorrents-search.xml");
 	g_assert_true(axis_indexers_check_source(fx->indexers, id, "made up film", FALSE, NULL, &trace, &error));
 	g_assert_cmpstr(trace->outcome, ==, "5 releases found");
 	answer = g_ptr_array_index(trace->answers, 0);
 	g_assert_true(answer->expect_found);
-	g_assert_cmpuint(answer->rows_matched, ==, 5);
+	g_assert_cmpuint(answer->rows_matched, ==, 7);
 	g_assert_cmpuint(answer->kept, ==, 5);
 	g_assert_null(answer->excerpt);
 	g_assert_cmpuint(answer->rows->len, ==, 5);
@@ -819,6 +766,126 @@ test_drift(Fixture *fx, gconstpointer data)
 	g_assert_false(axis_indexers_check_source(fx->indexers, id, "   ", FALSE, NULL, &trace, &error));
 	g_assert_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_INVALID);
 	g_assert_null(trace);
+}
+
+/* ── A definition no longer shipped ────────────────────────────── */
+
+/* Issue 73: an installation that ran an earlier Axis keeps an indexer made
+ * from TorrentProject, which Axis no longer ships, with the row of its last
+ * copy and an override.  Nothing of it runs (asked directly, tested, checked,
+ * or in a search of them all); its page says so in one sentence; the start
+ * switches it off and keeps its row; the definition is listed as no longer
+ * shipped, and once the indexer is deleted the next start removes its rows */
+static void
+test_no_longer_shipped(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const sentence = "Axis no longer ships the TorrentProject site definition because the site is "
+		"gone, so this indexer asks nothing and you can delete it.";
+	g_autoptr(AxisIndexerSearchResult) result = NULL;
+	g_autoptr(AxisIndexerSourceInfo) source = NULL;
+	g_autoptr(AxisIndexerDefinitionInfo) info = NULL;
+	g_autoptr(AxisDefTrace) trace = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisIndexerRequest request;
+	gint64 id = add_builtin(fx, "axis-limetorrents");
+
+	/* What an earlier Axis left: the row of its last copy (a usable one),
+	 * an override newer than it, and an indexer that runs it. */
+	axis_test_db_exec(fx->db, "INSERT INTO indexer_definition (def_id, name, body, sha256)"
+		" SELECT 'axis-torrentproject', 'TorrentProject', replace(body, 'id: axis-limetorrents', 'id: axis-torrentproject'),"
+		" repeat('1', 64) FROM indexer_definition WHERE def_id = 'axis-limetorrents'");
+	axis_test_db_exec(fx->db, "INSERT INTO indexer_definition (def_id, name, body, sha256)"
+		" SELECT 'axis-torrentproject.override', 'TorrentProject', replace(replace(body, 'id: axis-limetorrents',"
+		" 'id: axis-torrentproject'), 'version: 1', 'version: 9'), repeat('2', 64) FROM indexer_definition"
+		" WHERE def_id = 'axis-limetorrents'");
+	axis_test_db_exec(fx->db, "UPDATE indexer_source SET name = 'TorrentProject', definition_id ="
+		" (SELECT id FROM indexer_definition WHERE def_id = 'axis-torrentproject')");
+	route_fixture(fx, "/searchrss/Made+Up+Film+2001/", "text/xml", "limetorrents-search.xml");
+	route_fixture(fx, "/searchrss/made+up+film/", "text/xml", "limetorrents-search.xml");
+	route_fixture(fx, "/searchrss/1080p/", "text/xml", "limetorrents-search.xml");
+
+	/* Its page's sentence. */
+	g_assert_true(axis_indexers_get_source(fx->indexers, id, &source, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(source->definition_gone, ==, sentence);
+	g_assert_true(source->enabled);
+	g_clear_pointer(&source, axis_indexer_source_info_free);
+
+	/* Asked directly, tested or checked: refused in that sentence. */
+	movie(&request);
+	g_assert_false(axis_indexers_search(fx->indexers, id, &request, NULL, &result, &error));
+	g_assert_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_NO_SOURCE);
+	g_assert_cmpstr(error->message, ==, sentence);
+	g_clear_error(&error);
+	g_assert_false(axis_indexers_test_source(fx->indexers, id, NULL, &error));
+	g_assert_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_NO_SOURCE);
+	g_clear_error(&error);
+	g_assert_false(axis_indexers_check_source(fx->indexers, id, "made up film", FALSE, NULL, &trace, &error));
+	g_assert_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_NO_SOURCE);
+	g_clear_error(&error);
+	/* A search of them all passes it over (the only one: none is asked). */
+	request.year = 2002;
+	g_assert_false(axis_indexers_search(fx->indexers, 0, &request, NULL, &result, &error));
+	g_assert_nonnull(strstr(error->message, "Axis no longer ships its site definition"));
+	g_clear_error(&error);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->site), ==, 0);
+	/* Its state is not made failing by any of that. */
+	assert_q(fx, "unchecked", "SELECT state FROM indexer_source");
+
+	/* The start switches it off, says so, and keeps the indexer and the
+	 * rows it needs. */
+	g_assert_true(axis_indexers_sync_shipped(fx->indexers, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "*the indexer TorrentProject is switched off: Axis no "
+		"longer ships the TorrentProject site definition because the site is gone*"), ==, 1);
+	assert_q(fx, "false|TorrentProject", "SELECT enabled || '|' || name FROM indexer_source");
+	assert_q(fx, "2", "SELECT count(*) FROM indexer_definition WHERE def_id LIKE 'axis-torrentproject%'");
+	g_assert_true(axis_indexers_get_source(fx->indexers, id, &source, &error));
+	g_assert_cmpstr(source->definition_gone, ==, sentence);
+	g_clear_pointer(&source, axis_indexer_source_info_free);
+	/* Switched off already: the next start says nothing more. */
+	g_assert_true(axis_indexers_sync_shipped(fx->indexers, NULL, &error));
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "*is switched off: Axis no longer ships*"), ==, 1);
+
+	/* The definition: listed as no longer shipped, not usable, not removed
+	 * while the indexer runs it; no indexer can be added from it. */
+	info = definition_of(fx, "axis-torrentproject");
+	g_assert_true(info->retired);
+	g_assert_false(info->built_in);
+	g_assert_false(info->usable);
+	g_assert_false(info->overridden);
+	g_assert_cmpstr(info->problem, ==, "Axis no longer ships this site definition because the site is gone: delete "
+		"the indexers that run it, then remove it.");
+	g_assert_cmpuint(info->n_indexers, ==, 1);
+	g_assert_false(axis_indexers_remove_definition(fx->indexers, info->id, &error));
+	g_assert_nonnull(strstr(error->message, "remove the indexer first"));
+	g_clear_error(&error);
+	{
+		g_autofree gchar *base = axis_test_plex_base(fx->site);
+		AxisIndexerSourceSpec spec;
+		gint64 other = 0;
+
+		memset(&spec, 0, sizeof(spec));
+		spec.kind = AXIS_INDEXER_CARDIGANN_NAME;
+		spec.address = base;
+		spec.name = "Another";
+		spec.enabled = TRUE;
+		spec.definition_id = info->id;
+		g_assert_false(axis_indexers_save_source(fx->indexers, 0, &spec, &other, &error));
+		g_assert_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_INVALID);
+		g_clear_error(&error);
+	}
+
+	/* The indexer deleted: the next start removes its rows, saying so. */
+	g_assert_true(axis_indexers_delete_source(fx->indexers, id, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_indexers_sync_shipped(fx->indexers, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "*the TorrentProject site definition is removed: Axis no "
+		"longer ships it because the site is gone*"), ==, 1);
+	assert_q(fx, "0", "SELECT count(*) FROM indexer_definition WHERE def_id LIKE 'axis-torrentproject%'");
+	assert_q(fx, "3", "SELECT count(*) FROM indexer_definition");
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->site), ==, 0);
 }
 
 /* ── Overrides ──────────────────────────────────────────────────── */
@@ -1029,7 +1096,7 @@ test_check_command(void)
 	g_string_truncate(out, 0);
 	definition = g_build_filename(saved, "mine.yml", NULL);
 	path = g_build_filename(saved, "page.html", NULL);
-	g_assert_true(g_file_set_contents(definition, axis_indexer_shipped_find("axis-torrentproject")->body, -1, NULL));
+	g_assert_true(g_file_set_contents(definition, axis_indexer_shipped_find("axis-limetorrents")->body, -1, NULL));
 	g_assert_true(g_file_set_contents(path, "<html><body><h1>New look</h1></body></html>", -1, NULL));
 	options.definition = definition;
 	options.page = path;
@@ -1037,21 +1104,22 @@ test_check_command(void)
 	status = axis_indexer_def_check_run(&options, out);
 	g_assert_cmpint(status, ==, 1);
 	g_assert_nonnull(strstr(out->str, "File: "));
-	g_assert_nonnull(strstr(out->str, "Every answer has: #similarfiles: NOT FOUND"));
+	g_assert_nonnull(strstr(out->str, "Every answer has: rss > channel: NOT FOUND"));
 	g_assert_nonnull(strstr(out->str, "Verdict: its pages no longer look as expected"));
 	g_assert_nonnull(strstr(out->str, "Excerpt of the page:"));
 	g_assert_nonnull(strstr(out->str, "<h1>New look</h1>"));
 
-	/* A release page: its download, read as at grab time. */
+	/* A release page: its download, read as at grab time (none of the
+	 * built-in ones reads one, so a made-up site's). */
 	g_string_truncate(out, 0);
-	options.definition = "axis-torrentproject";
+	options.definition = "tests/fixtures/definitions/example-html.yml";
 	options.page = NULL;
 	options.words = NULL;
-	options.release_page = FIXTURES "torrentproject-details.html";
+	options.release_page = "tests/fixtures/definitions/example-html-details.html";
 	status = axis_indexer_def_check_run(&options, out);
 	g_assert_cmpint(status, ==, 0);
 	g_assert_nonnull(strstr(out->str, "Download: a magnet link of the info-hash "
-		"c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8"));
+		"0123456789abcdef0123456789abcdef01234567"));
 
 	/* Review item 8: a saved release page larger than an answer may be is
 	 * refused before it is read. */
@@ -1072,6 +1140,12 @@ test_check_command(void)
 	options.release_page = NULL;
 	g_assert_cmpint(axis_indexer_def_check_run(&options, out), ==, 2);
 	g_assert_nonnull(strstr(out->str, "no built-in definition of that id"));
+	/* One Axis no longer ships says so. */
+	g_string_truncate(out, 0);
+	options.definition = "axis-torrentproject";
+	g_assert_cmpint(axis_indexer_def_check_run(&options, out), ==, 2);
+	g_assert_nonnull(strstr(out->str, "Axis no longer ships the built-in definition of that id because the site is "
+		"gone"));
 	g_unlink(definition);
 	g_unlink(path);
 	g_rmdir(saved);
@@ -1212,7 +1286,6 @@ main(int argc, char **argv)
 #define ADD(path, func) AXIS_TEST_ADD_DB_CASE("/builtin/" path, Fixture, NULL, func)
 	ADD("rows-at-start", test_rows_at_start);
 	ADD("limetorrents", test_limetorrents);
-	ADD("torrentproject", test_torrentproject);
 	ADD("therarbg", test_therarbg);
 	ADD("therarbg-mirror-challenge", test_therarbg_mirror_challenge);
 	ADD("challenge-header", test_challenge_header);
@@ -1220,6 +1293,7 @@ main(int argc, char **argv)
 	ADD("torrentscsv", test_torrentscsv);
 	ADD("identifier-only", test_identifier_only);
 	ADD("drift", test_drift);
+	ADD("no-longer-shipped", test_no_longer_shipped);
 	ADD("overrides", test_overrides);
 	ADD("override-from-the-data-directory", test_override_from_the_data_directory);
 #undef ADD

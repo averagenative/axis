@@ -134,7 +134,7 @@ NAMED_HOSTS = (
     "themoviedb.org", "tmdb.org", "imdb.com", "thetvdb.com", "thetvdb.github.io",
     # The sites supported by name (A18, A58), the mirrors and caches their
     # design names, and the public trackers a magnet link is given.
-    "apibay.org", "thepiratebay.org", "yts.mx", "yts.gg", "eztvx.to", "torrentproject.cc", "limetorrents.fun", "limetorrents.lol",
+    "apibay.org", "thepiratebay.org", "yts.mx", "yts.gg", "eztvx.to", "limetorrents.fun", "limetorrents.lol",
     "ninjaproxy1.com", "proxyninja.org", "torrentbay.st", "torrentsbay.org", "itorrents.net", "mylink.cloud",
     "therarbg.com", "therarbg.to", "rargb.to", "torrents-csv.com", "ddos-guard.net",
     "opentrackr.org", "stealth.si", "torrent.eu.org", "desync.com", "openbittorrent.com", "tracker.cl",
