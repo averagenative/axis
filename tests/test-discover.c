@@ -9,7 +9,8 @@
  * stops answering; Ranked by agreement; What you have is not recommended;
  * Turned off; By genre and rating; Hiding what you have; Paging; Hiding a
  * title; Showing it again; No key.  (metadata) A list stored; Coming soon in
- * the region.  Task 2.4.
+ * the region.  Task 2.4.  (released-list) Released in the region; Not for
+ * series.
  *
  * "What you have" is a table of the test's own, test_have, registered as a
  * reference of the metadata layer the way the modules register theirs.
@@ -218,17 +219,20 @@ test_refresh_lists(Fixture *fx, gconstpointer data)
 	g_autofree gchar *brief = NULL;
 	g_autofree gchar *details = NULL;
 
-	/* Five movie lists and four of series (TMDb has no upcoming series);
-	 * popular has two pages, the rest one; the genres of both kinds. */
-	g_assert_cmpuint(report.lists, ==, 9);
+	/* Six movie lists and four of series (TMDb has no released or upcoming
+	 * series); popular has two pages, the rest one; the genres of both
+	 * kinds. */
+	g_assert_cmpuint(report.lists, ==, 10);
 	g_assert_cmpuint(report.genres, ==, 2);
-	g_assert_cmpuint(report.pages, ==, 10);
+	g_assert_cmpuint(report.pages, ==, 11);
 	g_assert_cmpuint(report.failed, ==, 0);
 	g_assert_cmpuint(report.skipped, ==, 0);
 	g_assert_cmpuint(report.recommended, ==, 0);
-	g_assert_cmpuint(axis_test_discover_tmdb_requests(fx->tmdb), ==, 12);
+	g_assert_cmpuint(axis_test_discover_tmdb_requests(fx->tmdb), ==, 13);
 	g_assert_cmpuint(axis_test_discover_tmdb_count(fx->tmdb, "/3/movie/popular"), ==, 2);
 	g_assert_cmpuint(axis_test_discover_tmdb_count(fx->tmdb, "/3/tv/upcoming"), ==, 0);
+	g_assert_cmpuint(axis_test_discover_tmdb_count(fx->tmdb, "/3/discover/movie"), ==, 1);
+	g_assert_cmpuint(axis_test_discover_tmdb_count(fx->tmdb, "/3/discover/tv"), ==, 0);
 	/* The region only where it decides what the list is. */
 	g_assert_nonnull(strstr(transcript, "/3/movie/upcoming?language=en-US&page=1&region=US"));
 	g_assert_nonnull(strstr(transcript, "/3/movie/popular?language=en-US&page=2&region=US"));
@@ -322,9 +326,9 @@ test_refresh_fresh_not_asked(Fixture *fx, gconstpointer data)
 	 * week). */
 	g_assert_true(axis_discover_run_refresh(fx->discover, NULL, TRUE, &report, &error));
 	g_assert_no_error(error);
-	g_assert_cmpuint(report.lists, ==, 9);
+	g_assert_cmpuint(report.lists, ==, 10);
 	g_assert_cmpuint(report.genres, ==, 0);
-	g_assert_cmpuint(axis_test_discover_tmdb_requests(fx->tmdb), ==, 10);
+	g_assert_cmpuint(axis_test_discover_tmdb_requests(fx->tmdb), ==, 11);
 }
 
 static void
@@ -432,10 +436,85 @@ test_refresh_unreadable(Fixture *fx, gconstpointer data)
 	report = run(fx);
 	/* An answer that cannot be read fails that list only. */
 	g_assert_cmpuint(report.failed, ==, 1);
-	g_assert_cmpuint(report.lists, ==, 8);
+	g_assert_cmpuint(report.lists, ==, 9);
 	query_is(fx, "SELECT count(*) FROM discover_list l JOIN discover_entry e ON e.list_id = l.id"
 		" WHERE l.kind = 'series' AND l.list = 'top_rated'", "0");
 	query_is(fx, "SELECT problem IS NOT NULL FROM discover_list WHERE kind = 'series' AND list = 'top_rated'", "t");
+}
+
+/* What TMDb is asked for released movies on the day of @now in UTC: its
+ * discover search, digital or physical releases in @region in the 120 days
+ * up to that day, of films first released two years before it at the
+ * earliest, the most popular first. */
+static gchar *
+released_request(
+	GDateTime   *now,
+	const gchar *region
+){
+	g_autoptr(GDateTime) day = g_date_time_to_utc(now);
+	g_autoptr(GDateTime) from = g_date_time_add_days(day, -120);
+	g_autoptr(GDateTime) first = g_date_time_add_years(day, -2);
+	g_autofree gchar *from_text = g_date_time_format(from, "%Y-%m-%d");
+	g_autofree gchar *to_text = g_date_time_format(day, "%Y-%m-%d");
+	g_autofree gchar *first_text = g_date_time_format(first, "%Y-%m-%d");
+
+	return g_strdup_printf("/3/discover/movie?language=en-US&page=1&region=%s&with_release_type=4%%7C5"
+		"&release_date.gte=%s&release_date.lte=%s&primary_release_date.gte=%s&sort_by=popularity.desc"
+		"&include_adult=false", region, from_text, to_text, first_text);
+}
+
+/* Released movies: one list of movies, asked of TMDb's discover search with
+ * the region and the window of dates that ends today, kept as every other
+ * list is; series have none. */
+static void
+test_refresh_released(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GDateTime) before = NULL;
+	g_autoptr(GDateTime) after = NULL;
+	g_autofree gchar *transcript = NULL;
+	g_autofree gchar *on_the_day = NULL;
+	g_autofree gchar *next_day = NULL;
+	g_autofree gchar *ids = NULL;
+	AxisDiscoverQuery query;
+	AxisDiscoverPage page;
+
+	g_assert_true(axis_settings_set(fx->settings, AXIS_META_TMDB_SETTING_REGION, "GB", &error));
+	g_assert_no_error(error);
+	before = g_date_time_new_now_utc();
+	run(fx);
+	after = g_date_time_new_now_utc();
+	transcript = axis_test_plex_transcript(fx->tmdb->api);
+	/* (A run that began before midnight in UTC and ended after may have
+	 * asked on either day.) */
+	on_the_day = released_request(before, "GB");
+	next_day = released_request(after, "GB");
+	g_assert_true(strstr(transcript, on_the_day) != NULL || strstr(transcript, next_day) != NULL);
+	g_assert_cmpuint(axis_test_discover_tmdb_count(fx->tmdb, "/3/discover/movie"), ==, 1);
+	g_assert_cmpuint(axis_test_discover_tmdb_count(fx->tmdb, "/3/discover/tv"), ==, 0);
+
+	/* One list of movies, by its name, and none of series. */
+	query_is(fx, "SELECT count(*) FROM discover_list WHERE list = 'released'", "1");
+	query_is(fx, "SELECT kind FROM discover_list WHERE list = 'released'", "film");
+	query_init(&query, AXIS_META_KIND_FILM, AXIS_META_LIST_RELEASED);
+	ids = ids_with(fx, &query);
+	g_assert_cmpstr(ids, ==, "9041 9042");
+
+	/* Once it is old it is asked for again, with the window of the day it is
+	 * asked on, and it is still kept as one list. */
+	axis_test_plex_reset_requests(fx->tmdb->api);
+	axis_test_db_exec(fx->db, "UPDATE discover_list SET fetched_at = now() - interval '13 hours'"
+		" WHERE kind = 'film' AND list = 'released'");
+	run(fx);
+	g_assert_cmpuint(axis_test_discover_tmdb_requests(fx->tmdb), ==, 1);
+	g_assert_cmpuint(axis_test_discover_tmdb_count(fx->tmdb, "/3/discover/movie"), ==, 1);
+	query_is(fx, "SELECT count(*) FROM discover_list WHERE list = 'released'", "1");
+
+	/* Series have no such list: reading it is refused. */
+	query_init(&query, AXIS_META_KIND_SERIES, AXIS_META_LIST_RELEASED);
+	g_assert_false(axis_discover_read(fx->discover, &query, &page, &error));
+	g_assert_error(error, AXIS_DISCOVER_ERROR, AXIS_DISCOVER_ERROR_INVALID);
+	axis_discover_page_clear(&page);
 }
 
 static void
@@ -789,6 +868,7 @@ main(int argc, char **argv)
 		test_refresh_failure_keeps_snapshot);
 	AXIS_TEST_ADD_DB_CASE("/discover/refresh/rate-limited", Fixture, NULL, test_refresh_rate_limited);
 	AXIS_TEST_ADD_DB_CASE("/discover/refresh/unreadable", Fixture, NULL, test_refresh_unreadable);
+	AXIS_TEST_ADD_DB_CASE("/discover/refresh/released", Fixture, NULL, test_refresh_released);
 	AXIS_TEST_ADD_DB_CASE("/discover/refresh/no-key", Fixture, NULL, test_refresh_no_key);
 	AXIS_TEST_ADD_DB_CASE("/discover/recommended/ranked", Fixture, NULL, test_recommendations);
 	AXIS_TEST_ADD_DB_CASE("/discover/recommended/off", Fixture, NULL, test_recommendations_off);

@@ -136,11 +136,11 @@ axis_discover_provider(
 
 /**
  * axis_discover_lists:
- * @lists: (out caller-allocates) (array fixed-size=6): the lists
+ * @lists: (out caller-allocates) (array fixed-size=7): the lists
  *
  * The lists Discover shows for @kind, in the order of the page's tabs:
- * popular, trending, now, coming soon, top rated, recommended, each only when
- * @provider offers it.
+ * popular, trending, released, now, coming soon, top rated, recommended, each
+ * only when @provider offers it.
  *
  * Returns: how many were written
  */

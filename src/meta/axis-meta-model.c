@@ -673,7 +673,7 @@ axis_meta_season_check(
 /* ── Lists ──────────────────────────────────────────────────────── */
 
 static const gchar *const list_names[AXIS_META_N_LISTS] = {
-	"popular", "trending", "now", "upcoming", "top_rated", "recommended"
+	"popular", "trending", "released", "now", "upcoming", "top_rated", "recommended"
 };
 
 const gchar *

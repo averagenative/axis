@@ -161,6 +161,7 @@
 #define LIST_NOW       (1u << 2)
 #define LIST_UPCOMING  (1u << 3)
 #define LIST_TOP       (1u << 4)
+#define LIST_RELEASED  (1u << 5)
 
 typedef struct
 {
@@ -222,7 +223,7 @@ static const DemoFilm films[] = {
 	  "A documentary about the women who drew the first survey maps of a northern coast." },
 	{ 1022, "Lamplight Assembly", "2022-02-11", 0, 106, "35,18", 7.1, LIST_POPULAR | LIST_NOW,
 	  "A school's caretakers stage the end-of-year play when the teachers walk out." },
-	{ 1023, "Gale Force Gentle", "2024-10-18", 0, 94, "10749,35", 6.6, LIST_TRENDING | LIST_NOW,
+	{ 1023, "Gale Force Gentle", "2024-10-18", 0, 94, "10749,35", 6.6, LIST_TRENDING | LIST_NOW | LIST_RELEASED,
 	  "Two rival weather presenters are snowed in at the same mountain station." },
 	{ 1024, "Midwinter Signal", NULL, 30, 0, "878,9648", 0.0, LIST_UPCOMING,
 	  "A research base at the pole receives a message timed for the longest night of the year." },
@@ -230,9 +231,10 @@ static const DemoFilm films[] = {
 	  "A wheelwright spends a lifetime repairing the same wagon for a family that never pays him." },
 	{ 1026, "Dovetail", "2021-03-19", 0, 92, "35", 6.0, LIST_POPULAR,
 	  "A carpenter and a carpentry critic share a workshop for a week." },
-	{ 1027, "The Weathervane Society", "2025-05-02", 0, 113, "9648,12", 7.2, LIST_TRENDING | LIST_POPULAR,
+	{ 1027, "The Weathervane Society", "2025-05-02", 0, 113, "9648,12", 7.2,
+	  LIST_TRENDING | LIST_POPULAR | LIST_RELEASED,
 	  "A club of retired sailors reads the weather from rooftops and solves a disappearance doing it." },
-	{ 1028, "Lowlight", "2025-09-26", 0, 99, "53", 6.4, LIST_NOW,
+	{ 1028, "Lowlight", "2025-09-26", 0, 99, "53", 6.4, LIST_NOW | LIST_RELEASED,
 	  "A lighting technician on a night shoot sees something in the dark of every take." },
 	{ 1029, "Fogbound", "2009-01-16", 0, 96, "27", 5.7, 0,
 	  "A fishing crew is lost in fog for three days that last three weeks ashore." },
@@ -1094,12 +1096,17 @@ answer_text(
 			}
 		}
 		list_end(b, count);
-	} else if (n == 4 && (strcmp(parts[2], "movie") == 0 || strcmp(parts[2], "tv") == 0) &&
-	           !g_ascii_isdigit(parts[3][0])) {
+	} else if ((n == 4 && (strcmp(parts[2], "movie") == 0 || strcmp(parts[2], "tv") == 0) &&
+	            !g_ascii_isdigit(parts[3][0])) ||
+	           (n == 4 && strcmp(parts[2], "discover") == 0 && strcmp(parts[3], "movie") == 0)) {
 		gboolean tv = strcmp(parts[2], "tv") == 0;
 		guint want = 0;
 
-		if (strcmp(parts[3], "popular") == 0)
+		/* Released movies are TMDb's discover search (its query is not
+		 * read: the demo's catalogue says which are out). */
+		if (strcmp(parts[2], "discover") == 0)
+			want = LIST_RELEASED;
+		else if (strcmp(parts[3], "popular") == 0)
 			want = LIST_POPULAR;
 		else if (strcmp(parts[3], "now_playing") == 0 || strcmp(parts[3], "on_the_air") == 0)
 			want = LIST_NOW;

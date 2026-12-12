@@ -8,7 +8,7 @@
  * A wanted movie; Hiding what you have; Paging; Hiding a title; Showing it
  * again; Not for everyone; No key; The section.  (movies) Adding from
  * Discover; Nowhere to put it; Not a local path.  (tv) Adding from Discover.
- * Task 3.4.
+ * Task 3.4.  (released-list) The Released tab.
  */
 
 #include <glib.h>
@@ -469,6 +469,7 @@ test_movies_page(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Find a movie to add when you do not know its name");
 	assert_contains(reply.body, ">Popular<");
 	assert_contains(reply.body, ">Trending this week<");
+	assert_contains(reply.body, ">Released<");
 	assert_contains(reply.body, ">In cinemas<");
 	assert_contains(reply.body, ">Coming soon<");
 	assert_contains(reply.body, ">Top rated<");
@@ -505,8 +506,24 @@ test_movies_page(Fixture *fx, gconstpointer data)
 	assert_contains(tv.body, "<h1>Discover TV</h1>");
 	assert_contains(tv.body, ">On the air<");
 	assert_lacks(tv.body, ">Coming soon<");
+	assert_lacks(tv.body, ">Released<");
 	assert_contains(tv.body, "Northbound Signals");
 	assert_lacks(tv.body, "The Tidewater Archive");
+
+	/* Released, after Trending this week: what came out to buy, rent or
+	 * stream lately, said in one sentence. */
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/discover/movies?list=released");
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_true(strstr(reply.body, ">Trending this week<") < strstr(reply.body, ">Released<"));
+	g_assert_true(strstr(reply.body, ">Released<") < strstr(reply.body, ">In cinemas<"));
+	assert_contains(reply.body, "Movies that came out to buy, rent or stream in the last four months, in the TMDb "
+		"region set in Settings, under Movie and TV details, the most popular first.");
+	assert_contains(reply.body, "The Larkspur Inventory");
+	assert_contains(reply.body, "Two Kettles East");
+	assert_contains(reply.body, "Showing 1 to 2 of 2 movies.");
+	assert_lacks(reply.body, "The Brass Orchard");
+	assert_csp_clean(reply.body);
 
 	/* No page view asked TMDb's API anything. */
 	g_assert_cmpuint(axis_test_discover_tmdb_requests(fx->tmdb), ==, 0);

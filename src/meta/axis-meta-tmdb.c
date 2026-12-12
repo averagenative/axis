@@ -262,19 +262,20 @@ tmdb_list(
 	g_autofree gchar *base = axis_meta_tmdb_list_path(kind, list, id);
 	g_autofree gchar *language = language_setting(fetch);
 	g_autofree gchar *region = region_setting(fetch);
+	/* Released movies are of the days up to today: each refresh asks for its
+	 * own window, and the list is kept as one, as every other is. */
+	g_autoptr(GDateTime) now = g_date_time_new_now_utc();
+	g_autofree gchar *query = axis_meta_tmdb_list_query(kind, list, language, page, region, now);
 	g_autofree gchar *path = NULL;
 	g_autoptr(GBytes) body = NULL;
 	const gchar *data = NULL;
 	gsize length = 0;
 
-	if (base == NULL) {
+	if (base == NULL || query == NULL) {
 		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "TMDb has no such list");
 		return FALSE;
 	}
-	if (axis_meta_tmdb_list_regional(kind, list))
-		path = g_strdup_printf("%s?language=%s&page=%u&region=%s", base, language, page, region);
-	else
-		path = g_strdup_printf("%s?language=%s&page=%u", base, language, page);
+	path = g_strconcat(base, "?", query, NULL);
 	if (!get(fetch, path, &body, &data, &length, error))
 		return FALSE;
 	return axis_meta_tmdb_parse_list(kind, data, length, adult_setting(fetch), out, error);

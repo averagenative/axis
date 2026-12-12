@@ -15,5 +15,6 @@ Every title, overview and person in them is made up. None was recorded from the 
 - The movie lists take `region`, which decides which country's cinemas "now playing" and "upcoming" are about; trending and recommendations do not take it.
 - TMDb has no list of upcoming series. `/3/tv/on_the_air` lists the series with an episode in the next seven days.
 - A recommendations answer has the same form as the other lists.
+- Released movies are not a list of TMDb's but its discover search, `/3/discover/movie`, asked with the region, `with_release_type=4|5` (digital or physical), `release_date.gte`, `release_date.lte`, `primary_release_date.gte`, `sort_by=popularity.desc` and `include_adult=false` (`src/meta/axis-meta-tmdb-parse.h`). `discover-movie.json` stands for its answer, which has the form of the other lists, without `dates`. With the region given, the release-date filters are of the region's releases of the types asked for, and each entry's `release_date` is the first such date: so TMDb's API reference says, and it has not been seen.
 
 The files `list-wrong-types.json` and `list-no-results.json` are not TMDb's at all: they hold fields of the wrong type and a missing list, for the parser's refusals.

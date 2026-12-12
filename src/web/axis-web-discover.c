@@ -155,6 +155,9 @@ static const ListWords list_words[] = {
 	{ AXIS_META_LIST_TRENDING, "Trending this week", "Trending this week",
 	  "The movies rising fastest on TMDb this week.",
 	  "The series rising fastest on TMDb this week." },
+	{ AXIS_META_LIST_RELEASED, "Released", NULL,
+	  "Movies that came out to buy, rent or stream in the last four months, in the TMDb region set in Settings, "
+	  "under Movie and TV details, the most popular first.", NULL },
 	{ AXIS_META_LIST_NOW, "In cinemas", "On the air",
 	  "Movies showing in cinemas now, in the TMDb region set in Settings, under Movie and TV details.",
 	  "Series with a new episode in the next seven days." },
@@ -1031,9 +1034,9 @@ list_done(
 	htmx_node_set_text_content(HTMX_NODE(heading), heading_text);
 	ADD(content, heading);
 	ADD(content, axis_web_page_intro(kind == AXIS_META_KIND_FILM ?
-		"Find a movie to add when you do not know its name: what is popular, trending, in cinemas and coming soon "
-		"on TMDb, the best rated, and recommendations drawn from the movies you have. Axis keeps these lists and "
-		"fetches them again by itself, so this page asks TMDb for nothing." :
+		"Find a movie to add when you do not know its name: what is popular, trending, released lately, in cinemas "
+		"and coming soon on TMDb, the best rated, and recommendations drawn from the movies you have. Axis keeps "
+		"these lists and fetches them again by itself, so this page asks TMDb for nothing." :
 		"Find a series to add when you do not know its name: what is popular, trending and on the air on TMDb, the "
 		"best rated, and recommendations drawn from the series you have. Axis keeps these lists and fetches them "
 		"again by itself, so this page asks TMDb for nothing."));
@@ -1899,9 +1902,10 @@ axis_web_discover_get_module(void)
 		info.job_schedules = schedules;
 		info.register_routes = register_routes;
 		info.nav_entries = nav_entries;
-		info.description = "Lists what is popular, trending, in cinemas, coming soon and top rated on TMDb, and "
-			"recommendations drawn from the movies and series you have, so that you can find something to add "
-			"without knowing its name. Keeps the lists and fetches them again with a job; the pages never ask TMDb.";
+		info.description = "Lists what is popular, trending, released, in cinemas, coming soon and top rated on "
+			"TMDb, and recommendations drawn from the movies and series you have, so that you can find something to "
+			"add without knowing its name. Keeps the lists and fetches them again with a job; the pages never ask "
+			"TMDb.";
 		info.settings = axis_discover_get_setting_table();
 		info.depends_on = depends_on;
 	}
