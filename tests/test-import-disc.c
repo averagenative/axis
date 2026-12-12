@@ -13,7 +13,10 @@
  * that is the disc folder itself, imported from the work area
  * (disc-download-is-the-disc: linked and moved, a run taken up again, an
  * import the earlier release blocked, read-only storage and a library
- * folder that cannot be written)
+ * folder that cannot be written); and the download's folder after the
+ * import: deleted with its disc folder when the import took the titles
+ * chosen from it, left, saying why, for a disc it took no title from (a
+ * title not placed, a second disc folder, a Blu-ray folder, a disc image)
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Every disc is made up (tests/axis-test-dvd.c).  The decisions run on
@@ -2485,6 +2488,383 @@ test_unplannable_title(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(q(fx, "SELECT count(*) FROM import_disc_title"), ==, "0");
 }
 
+/* ── The download's folder after the import ─────────────────────── */
+
+/* Removes a folder of the test's own, with what is in it. */
+static void
+remove_tree(const gchar *path)
+{
+	GDir *dir = g_dir_open(path, 0, NULL);
+	const gchar *name;
+
+	g_assert_nonnull(dir);
+	while ((name = g_dir_read_name(dir)) != NULL) {
+		g_autofree gchar *child = g_build_filename(path, name, NULL);
+
+		if (g_file_test(child, G_FILE_TEST_IS_DIR) && !g_file_test(child, G_FILE_TEST_IS_SYMLINK))
+			remove_tree(child);
+		else
+			g_assert_cmpint(g_unlink(child), ==, 0);
+	}
+	g_dir_close(dir);
+	g_assert_cmpint(g_rmdir(path), ==, 0);
+}
+
+/* The folder step of the hourly cleanup, for import @id, as it runs for a
+ * Usenet download once its client removed the job (SABnzbd keeps a
+ * completed job's folder): the client keeps Axis's category in
+ * /data/downloads, which its path mapping puts at the volume's downloads
+ * folder.  What became of
+ * the download's folder: "state: text". */
+static const gchar *
+folder_removal(
+	Fixture *fx,
+	gint64   id
+){
+	g_autoptr(GError) error = NULL;
+	AxisImportCleanupReport report;
+
+	if (g_strcmp0(q(fx, "SELECT count(*) FROM download_path_map WHERE client_id = %" G_GINT64_FORMAT, fx->client_id),
+	        "0") == 0) {
+		g_assert_true(axis_downloads_add_path_map(fx->dl, fx->client_id, "/data/downloads", fx->volume_id, "downloads",
+			&error));
+		g_assert_no_error(error);
+	}
+	axis_test_download_fake_set_category_dir(fx->fake, "/data/downloads");
+	q(fx, "UPDATE import SET client_removal = 'done', client_removal_text = NULL, folder_removal = 'pending',"
+		" folder_removal_text = NULL WHERE id = %" G_GINT64_FORMAT, id);
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_import_run_cleanup(fx->import, id, &report, &error));
+	g_assert_no_error(error);
+	return q(fx, "SELECT folder_removal || ': ' || coalesce(folder_removal_text, '') FROM import WHERE id = %"
+		G_GINT64_FORMAT, id);
+}
+
+static void
+assert_folder_left(
+	const gchar *said,
+	const gchar *words
+){
+	if (!g_str_has_prefix(said, "left: "))
+		g_error("expected the folder left, got: %s", said);
+	g_test_message("%s", said);
+	assert_contains(said, words);
+}
+
+static void
+assert_folder_done(const gchar *said)
+{
+	if (!g_str_has_prefix(said, "done: "))
+		g_error("expected the folder deleted, got: %s", said);
+}
+
+/* The download is the disc folder itself, imported by a move (a Usenet
+ * download): the film's file came from the work area, and nothing of the
+ * import was ever in the download.  The folder step deletes the download's
+ * folder, with the disc's VOBs, which are as large as a film's part (before,
+ * it was left: "it holds VTS_01_1.VOB ..., a video the import looked at and
+ * did not take"); the library's file stays. */
+static void
+test_itself_folder_removed(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *folder = g_build_filename(fx->downloads, RELEASE, NULL);
+	const gchar *said;
+	guint64 inode;
+	gint64 id = 0;
+	gint64 row = 0;
+
+	(void)data;
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_TAKE, AXIS_IMPORT_TAKE_MOVE, &error));
+	g_assert_no_error(error);
+	if (!itself_assembled(fx, "usenet", &id, &row, &before))
+		return;
+	g_assert_cmpstr(run(fx, id), ==, "imported");
+	assert_itself_imported(fx, id, row, before);
+	inode = library_inode(fx);
+	said = folder_removal(fx, id);
+	assert_folder_done(said);
+	assert_contains(said, "Its folder at the client (/data/downloads/" RELEASE ") was deleted");
+	g_assert_false(g_file_test(folder, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(fx->downloads, G_FILE_TEST_IS_DIR));
+	g_assert_cmpuint(library_inode(fx), ==, inode);
+}
+
+/* The same, imported by a hardlink: the folder is told as the one imported
+ * from by the disc's own files, at their places with their inodes, since
+ * the film's file was never in it (before, it was left: "the file Axis
+ * imported from it is not in it any more"). */
+static void
+test_itself_folder_hardlink(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *folder = g_build_filename(fx->downloads, RELEASE, NULL);
+	gint64 id = 0;
+	gint64 row = 0;
+
+	(void)data;
+	if (!itself_assembled(fx, "usenet", &id, &row, &before))
+		return;
+	g_assert_cmpstr(run(fx, id), ==, "imported");
+	assert_itself_imported(fx, id, row, before);
+	g_assert_cmpstr(q(fx, "SELECT mode FROM import WHERE id = %" G_GINT64_FORMAT, id), ==, "hardlink");
+	assert_folder_done(folder_removal(fx, id));
+	g_assert_false(g_file_test(folder, G_FILE_TEST_EXISTS));
+	(void)library_inode(fx);
+}
+
+/* What keeps the disc folder that is the download itself: its title not
+ * placed (here failed after the import), then a second title chosen from
+ * it that was not taken.  The folder and the disc stay as they were, the
+ * import saying why in words of a disc, not of "a video the import looked
+ * at"; once every title chosen from it is placed and taken, it goes. */
+static void
+test_itself_folder_title_not_placed(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *folder = g_build_filename(fx->downloads, RELEASE, NULL);
+	const gchar *said;
+	gint64 id = 0;
+	gint64 row = 0;
+
+	(void)data;
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_TAKE, AXIS_IMPORT_TAKE_MOVE, &error));
+	g_assert_no_error(error);
+	if (!itself_assembled(fx, "usenet", &id, &row, &before))
+		return;
+	g_assert_cmpstr(run(fx, id), ==, "imported");
+	assert_itself_imported(fx, id, row, before);
+
+	/* Its title not placed. */
+	q(fx, "UPDATE import_disc_title SET state = 'failed' WHERE id = %" G_GINT64_FORMAT, row);
+	said = folder_removal(fx, id);
+	assert_folder_left(said, "Its folder was left where it is: it holds VTS_01_");
+	assert_folder_left(said, "part of the DVD disc folder that is the download itself, and the import took no title "
+		"from that disc");
+	g_assert_null(strstr(said, "looked at and did not take"));
+	{
+		g_autofree gchar *after = tree(folder);
+
+		g_assert_cmpstr(after, ==, before);
+	}
+
+	/* Placed and taken, and a second title chosen from it that was not. */
+	q(fx, "UPDATE import_disc_title SET state = 'placed' WHERE id = %" G_GINT64_FORMAT, row);
+	q(fx, "INSERT INTO import_disc_title (import_id, folder, title, chosen_by, state, reason) VALUES (%" G_GINT64_FORMAT
+		", '', 2, 'root', 'failed', 'Failed check 2.')", id);
+	said = folder_removal(fx, id);
+	assert_folder_left(said, "part of the DVD disc folder that is the download itself, and the import did not take "
+		"every title chosen from that disc");
+	{
+		g_autofree gchar *after = tree(folder);
+
+		g_assert_cmpstr(after, ==, before);
+	}
+
+	/* Every title chosen from it placed and taken: it goes. */
+	q(fx, "DELETE FROM import_disc_title WHERE import_id = %" G_GINT64_FORMAT " AND title = 2", id);
+	assert_folder_done(folder_removal(fx, id));
+	g_assert_false(g_file_test(folder, G_FILE_TEST_EXISTS));
+}
+
+/* The title of the disc folder already made in the download, assembled here
+ * and imported by a move, the download a Usenet one: *@import_id.  @choose:
+ * the disc folder a person chooses (when several are in it), or %NULL. */
+static gboolean
+moved_from(
+	Fixture     *fx,
+	const gchar *choose,
+	gint64      *import_id
+){
+	g_autoptr(GError) error = NULL;
+	gint64 row;
+
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_TAKE, AXIS_IMPORT_TAKE_MOVE, &error));
+	g_assert_no_error(error);
+	*import_id = open_import_as(fx, add_film(fx, "107"), RELEASE, "usenet");
+	if (choose != NULL) {
+		guint one[1] = { 1 };
+
+		g_assert_cmpstr(run(fx, *import_id), ==, "blocked");
+		assert_state(fx, *import_id, "blocked/disc_choose");
+		g_assert_true(axis_import_disc_choose(fx->import, *import_id, choose, one, 1, "root", &error));
+		g_assert_no_error(error);
+	}
+	g_assert_cmpstr(run(fx, *import_id), ==, "waiting");
+	row = disc_row(fx, *import_id);
+	g_assert_true(axis_import_disc_run_here(fx->import, row, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(run(fx, *import_id), ==, "imported");
+	/* The title's file, beside the disc folder, was moved into the library. */
+	g_assert_cmpstr(q(fx, "SELECT f.source_state FROM import_file f JOIN import_disc_title t ON t.import_id ="
+		" f.import_id AND t.placed_name = f.path WHERE f.import_id = %" G_GINT64_FORMAT " AND f.role = 'film'"
+		" AND f.accepted AND t.state = 'placed'", *import_id), ==, "moved");
+	return TRUE;
+}
+
+/* A disc folder inside the download (Hearth.../VIDEO_TS, an empty AUDIO_TS
+ * beside it, as a DVD has), imported by a move: the folder step deletes the
+ * download's folder with the disc folder (before, the disc's VOBs kept it). */
+static void
+test_disc_folder_removed(Fixture *fx, gconstpointer data)
+{
+	AxisTestDvdSpec spec;
+	g_autofree gchar *disc = NULL;
+	g_autofree gchar *audio = g_build_filename(fx->downloads, RELEASE, "AUDIO_TS", NULL);
+	g_autofree gchar *folder = g_build_filename(fx->downloads, RELEASE, NULL);
+	gint64 id = 0;
+
+	(void)data;
+	axis_test_dvd_spec_one(&spec);
+	disc = real_disc(fx, RELEASE, &spec);
+	if (disc == NULL)
+		return;
+	axis_test_storage_mkdir(audio);
+	if (!moved_from(fx, NULL, &id))
+		return;
+	g_assert_cmpstr(q(fx, "SELECT folder FROM import_disc_title WHERE import_id = %" G_GINT64_FORMAT, id), ==,
+		"VIDEO_TS");
+	g_assert_cmpstr(q(fx, "SELECT count(*) FROM import_file WHERE import_id = %" G_GINT64_FORMAT " AND path IN"
+		" ('VIDEO_TS/VTS_01_1.VOB', 'VIDEO_TS/VTS_01_2.VOB') AND NOT accepted AND reasons @> '[{\"c\": \"disc\"}]'",
+		id), ==, "2");
+	/* The disc's reason names the disc folder. */
+	assert_contains(q(fx, "SELECT reasons->0->>'t' FROM import_file WHERE import_id = %" G_GINT64_FORMAT
+		" AND path = 'VIDEO_TS/VTS_01_1.VOB'", id), "Part of the DVD disc folder VIDEO_TS: the film's file is "
+		"assembled from the disc's title");
+	assert_folder_done(folder_removal(fx, id));
+	g_assert_false(g_file_test(folder, G_FILE_TEST_EXISTS));
+	g_assert_cmpstr(q(fx, "SELECT count(*) FROM movie_file mf JOIN library_file lf ON lf.id = mf.file_id"
+		" WHERE lf.rel_path LIKE 'Hearth (1995)%%.mkv' AND mf.quality = 'dvd'"), ==, "1");
+}
+
+/* Two disc folders (Box/Disc 1, Box/Disc 2), a title of Disc 1 imported by a
+ * move: Disc 2, from which no title was taken, keeps the folder, named; once
+ * it is gone, Disc 1's files go with the folder. */
+static void
+test_disc_folder_second_disc(Fixture *fx, gconstpointer data)
+{
+	AxisTestDvdSpec spec;
+	g_autofree gchar *folder = g_build_filename(fx->downloads, RELEASE, NULL);
+	g_autofree gchar *second = g_build_filename(fx->downloads, RELEASE, "Box", "Disc 2", NULL);
+	const gchar *said;
+	gint64 id = 0;
+
+	(void)data;
+	axis_test_dvd_spec_one(&spec);
+	if (!real_disc_at(fx, "Box/Disc 1", &spec) || !real_disc_at(fx, "Box/Disc 2", &spec))
+		return;
+	if (!moved_from(fx, "Box/Disc 1", &id))
+		return;
+	said = folder_removal(fx, id);
+	assert_folder_left(said, "it holds Box/Disc 2/VTS_01_");
+	assert_folder_left(said, "part of the DVD disc folder Box/Disc 2, and the import took no title from that disc, "
+		"which may be another film's or a second feature");
+	g_assert_true(g_file_test(second, G_FILE_TEST_IS_DIR));
+
+	remove_tree(second);
+	assert_folder_done(folder_removal(fx, id));
+	g_assert_false(g_file_test(folder, G_FILE_TEST_EXISTS));
+}
+
+/* Writes @size zero bytes at @path, its folder made. */
+static void
+zeros_at(
+	const gchar *path,
+	gsize        size
+){
+	g_autofree gchar *dir = g_path_get_dirname(path);
+	g_autofree gchar *zeros = g_malloc0(size);
+
+	axis_test_storage_mkdir(dir);
+	g_assert_true(g_file_set_contents(path, zeros, (gssize)size, NULL));
+}
+
+/* A Blu-ray disc folder and a disc image beside the DVD whose title was
+ * imported by a move: each keeps the folder, named as what it is (both are
+ * a disc's files by the import's reasons, never assembled); with both gone,
+ * the DVD's files go with the folder. */
+static void
+test_disc_folder_other_discs(Fixture *fx, gconstpointer data)
+{
+	AxisTestDvdSpec spec;
+	g_autofree gchar *disc = NULL;
+	g_autofree gchar *folder = g_build_filename(fx->downloads, RELEASE, NULL);
+	g_autofree gchar *bluray = g_build_filename(folder, "Hearth.1995.BDMV", NULL);
+	g_autofree gchar *index = g_build_filename(bluray, "BDMV", "index.bdmv", NULL);
+	g_autofree gchar *stream = g_build_filename(bluray, "BDMV", "STREAM", "00001.m2ts", NULL);
+	g_autofree gchar *image = g_build_filename(folder, "Hearth.1995.Extras.iso", NULL);
+	gsize size = 0;
+	guint i;
+	gint64 id = 0;
+
+	(void)data;
+	axis_test_dvd_spec_one(&spec);
+	disc = real_disc(fx, RELEASE, &spec);
+	if (disc == NULL)
+		return;
+	/* As large as the disc's VOBs together, so of feature size beside the
+	 * film's file assembled from them. */
+	for (i = 1; i <= 2; i++) {
+		g_autofree gchar *name = g_strdup_printf("VTS_01_%u.VOB", i);
+		g_autofree gchar *vob = g_build_filename(disc, name, NULL);
+		GStatBuf st;
+
+		g_assert_cmpint(g_stat(vob, &st), ==, 0);
+		size += (gsize)st.st_size;
+	}
+	axis_test_storage_mkdir(bluray);
+	zeros_at(index, 64);
+	zeros_at(stream, size);
+	zeros_at(image, size);
+	if (!moved_from(fx, NULL, &id))
+		return;
+	g_assert_cmpstr(q(fx, "SELECT string_agg(reasons->0->>'c', ',' ORDER BY path) FROM import_file WHERE import_id = %"
+		G_GINT64_FORMAT " AND (path LIKE '%%.m2ts' OR path LIKE '%%.iso')", id), ==, "disc,disc");
+	/* The survey stops at the first such file it finds, in the folder's
+	 * order: each is named in turn. */
+	for (i = 0; i < 2; i++) {
+		const gchar *said = folder_removal(fx, id);
+
+		if (strstr(said, "00001.m2ts") != NULL) {
+			assert_folder_left(said, "it holds Hearth.1995.BDMV/BDMV/STREAM/00001.m2ts (");
+			assert_folder_left(said, "part of a Blu-ray disc folder, which Axis does not import and which may be a "
+				"film of its own");
+			remove_tree(bluray);
+		} else {
+			assert_folder_left(said, "it holds Hearth.1995.Extras.iso (");
+			assert_folder_left(said, "a disc image, which Axis does not import and which may be a film of its own");
+			g_assert_cmpint(g_unlink(image), ==, 0);
+		}
+		g_assert_true(g_file_test(disc, G_FILE_TEST_IS_DIR));
+	}
+	g_assert_false(g_file_test(bluray, G_FILE_TEST_EXISTS));
+	g_assert_false(g_file_test(image, G_FILE_TEST_EXISTS));
+	assert_folder_done(folder_removal(fx, id));
+	g_assert_false(g_file_test(folder, G_FILE_TEST_EXISTS));
+}
+
+/* The reason of a disc's file says where the disc folder is in a sentence,
+ * also when the download is the disc folder itself. */
+static void
+test_itself_reason(Fixture *fx, gconstpointer data)
+{
+	AxisTestDvdSpec spec;
+	g_autofree gchar *folder = NULL;
+	gint64 id;
+
+	(void)data;
+	only_on_workers(fx);
+	axis_test_dvd_spec_one(&spec);
+	folder = fake_disc_at(fx, RELEASE, &spec);
+	id = open_import(fx, add_film(fx, "107"), RELEASE);
+	g_assert_cmpstr(run(fx, id), ==, "blocked");
+	g_assert_cmpstr(q(fx, "SELECT reasons->0->>'t' FROM import_file WHERE import_id = %" G_GINT64_FORMAT
+		" AND path = 'VTS_01_1.VOB'", id), ==, "Part of the download, which is a DVD disc folder: the film's file is "
+		"assembled from the disc's title, not taken from this file.");
+}
+
 int
 main(
 	int    argc,
@@ -2530,6 +2910,13 @@ main(
 	ADD("/import-disc/itself/rerun", test_itself_rerun);
 	ADD("/import-disc/itself/retry-blocked", test_itself_retry_blocked);
 	ADD("/import-disc/itself/read-only", test_itself_read_only);
+	ADD("/import-disc/itself/reason", test_itself_reason);
+	ADD("/import-disc/folder/itself-removed", test_itself_folder_removed);
+	ADD("/import-disc/folder/itself-hardlink", test_itself_folder_hardlink);
+	ADD("/import-disc/folder/itself-title-not-placed", test_itself_folder_title_not_placed);
+	ADD("/import-disc/folder/disc-removed", test_disc_folder_removed);
+	ADD("/import-disc/folder/second-disc", test_disc_folder_second_disc);
+	ADD("/import-disc/folder/other-discs", test_disc_folder_other_discs);
 #undef ADD
 	status = g_test_run();
 	axis_test_worker_cleanup();
