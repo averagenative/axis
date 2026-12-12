@@ -1,8 +1,9 @@
 /*
  * axis-movies-import.c - the films' side of the import pipeline: whose a
  * download is (by its grab), what the film is called and how long it runs,
- * whether a file's name is the film's, linking the file to the film, and
- * the film's history
+ * whether a file's name is the film's, the film's own folder on disk
+ * (movies-existing-folder), linking the file to the film, and the film's
+ * history
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * The pipeline's core (src/import/) knows nothing of films; this is what
