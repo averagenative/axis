@@ -2499,6 +2499,33 @@ matrix_start_page(
 		ADD(card, p);
 		axis_web_auth_add(content, card);
 	}
+	/* The whole way, for someone who has no account for Axis yet: Axis makes
+	 * no account, and says where one comes from. */
+	if (adding && !work->waiting) {
+		static const gchar *const steps[] = {
+			"Make an account for Axis on your homeserver, with a name such as axis. Make it as you make any account "
+			"there: by registering in your Matrix client, or as the homeserver's administrator. Axis cannot make it "
+			"for you.",
+			"Sign in below with that account. Do not use your own account.",
+			"Choose the room. The shortest way is to have Axis create a room and invite you. To use a room that you "
+			"have, invite the account to it from your Matrix client first: the room is then in the list here. The "
+			"room must not be encrypted.",
+			"Send a test from the Notices page, and look for it in the room."
+		};
+		HtmxOl *list = htmx_ol_new();
+		guint k;
+
+		card = axis_web_settings_card("If Axis has no Matrix account yet");
+		htmx_element_set_id(HTMX_ELEMENT(card), "matrix-steps");
+		for (k = 0; k < G_N_ELEMENTS(steps); k++) {
+			HtmxLi *item = htmx_li_new();
+
+			htmx_node_set_text_content(HTMX_NODE(item), steps[k]);
+			ADD(list, item);
+		}
+		ADD(card, list);
+		axis_web_auth_add(content, card);
+	}
 	card = axis_web_settings_card("Sign in with a password");
 	post = axis_web_auth_post_form(work->request, MATRIX_PAGE "/sign-in");
 	axis_web_auth_add(post, axis_web_auth_hidden("for", number));
