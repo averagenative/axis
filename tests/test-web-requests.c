@@ -1363,6 +1363,9 @@ test_people(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Approve their movie requests automatically");
 	assert_lacks(reply.body, "checked");
 	assert_lacks(reply.body, "Requester");
+	/* No defaults yet: the page says that nothing is approved automatically. */
+	assert_contains(reply.body, "is missing for requested movies and for requested series");
+	assert_contains(reply.body, "href=\"/requests#defaults\"");
 	assert_csp_clean(reply.body);
 	axis_test_web_assert_tables(reply.body);
 	axis_test_reply_clear(&reply);
@@ -1480,6 +1483,10 @@ test_attention(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/attention");
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_lacks(reply.body, "approval");
+	/* People can ask and no defaults are set: said, with the way there. */
+	assert_contains(reply.body, "The default library folder or quality profile is missing for requested movies and "
+		"for requested series");
+	assert_contains(reply.body, "href=\"/requests#defaults\"");
 	axis_test_reply_clear(&reply);
 
 	/* One request waits. */
@@ -1553,6 +1560,8 @@ test_attention(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/attention");
 	assert_lacks(reply.body, "for approval");
 	assert_lacks(reply.body, "could not be added");
+	/* The defaults are set now: nothing is said of them. */
+	assert_lacks(reply.body, "is missing for requested");
 	axis_test_reply_clear(&reply);
 }
 
