@@ -290,6 +290,10 @@ Axis, 34).mkv`. Axis never writes over a file there. If the file cannot be
 put there, it waits in the disk's work area, and **Retry this import**
 puts it there without making it again.
 
+If you dismiss the import, assign it to another title, or delete its
+download while a title is being made or checked, Axis stops that work and
+removes the file it was making.
+
 ### When the download is the disc folder itself
 
 Some downloads have the disc's files at their top, with no folder around
@@ -325,10 +329,6 @@ Earlier releases of Axis blocked such an import and said "The download is
 the disc folder itself". If the import's page says that, select **Retry
 this import**. Axis takes the checked file from the work area and does not
 make it again.
-
-If you dismiss the import, assign it to another title, or delete its
-download while a title is being made or checked, Axis stops that work and
-removes the file it was making.
 
 ### What Axis does not do with discs
 
