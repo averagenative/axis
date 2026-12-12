@@ -12,7 +12,8 @@
  *
  * add-indexer-sites, spec scenarios (indexers): Movie from YTS; Site moved.
  * Tasks 1.1 to 1.4 (the pages' part is test-web-indexers), 2.1 to 2.4; 2.5 is
- * tests/fuzz/fuzz-indexer-sites.c.
+ * tests/fuzz/fuzz-indexer-sites.c.  Issue 42 (name-where-a-site-moved): A site
+ * that moved, named; What is not named.
  */
 
 #ifndef _GNU_SOURCE
@@ -26,6 +27,7 @@
 #include "axis-test-db.h"
 #include "axis-test-jobs.h"
 #include "axis-test-sites.h"
+#include "core/axis-http.h"
 #include "download/axis-download-model.h"
 #include "indexer/axis-indexer.h"
 #include "indexer/axis-indexer-model.h"
@@ -1285,7 +1287,9 @@ test_a_site_that_moved_is_failing_and_the_others_are_not(Fixture *fx, gconstpoin
 	} cases[] = {
 		{ AXIS_TEST_SITES_GONE, "failing", "change its address" },
 		{ AXIS_TEST_SITES_FORBIDDEN, "failing", "change its address" },
-		{ AXIS_TEST_SITES_MOVED, "failing", "redirects to another address" },
+		/* Where it points, named for a person to copy. */
+		{ AXIS_TEST_SITES_MOVED, "failing", "YTS redirects to another address, https://new-home.example, which Axis "
+		  "does not follow: if the site has moved, change its address here" },
 		{ AXIS_TEST_SITES_PARKED, "failing", "cannot be read" },
 		{ AXIS_TEST_SITES_BROKEN, "failing", NULL },
 		{ AXIS_TEST_SITES_DOWN, "unreachable", NULL }
@@ -1752,12 +1756,104 @@ test_nothing_of_a_request_is_logged(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* Issue 42: where a site that moved points, from its untrusted Location:
+ * its scheme and host only, lower case, when they are plain; nothing else */
+static void
+test_moved_to(void)
+{
+	static const struct
+	{
+		const gchar *location;
+		const gchar *named;
+	} cases[] = {
+		{ "https://new-home.example/", "https://new-home.example" },
+		/* The path, query, fragment and user are not named. */
+		{ "https://New-Home.EXAMPLE:443/api/v2/list_movies.json?limit=1&key=x#top", "https://new-home.example" },
+		{ "https://someone:secret@new-home.example/", "https://new-home.example" },
+		{ "http://new-home.example:80", "http://new-home.example" },
+		{ "https://203.0.113.5/", "https://203.0.113.5" },
+		/* Relative: read against the address it came from. */
+		{ "//other-home.example/api/v2/", "https://other-home.example" },
+		/* A port that is not the scheme's own: the host alone would be wrong. */
+		{ "https://new-home.example:8443/", NULL },
+		{ "http://new-home.example:443/", NULL },
+		/* Not a web address. */
+		{ "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567", NULL },
+		{ "javascript:alert(1)", NULL },
+		{ "ftp://new-home.example/", NULL },
+		{ "data:text/html,<b>x</b>", NULL },
+		/* Not a plain host. */
+		{ "https://new-home.example<script>/", NULL },
+		{ "https://new home.example/", NULL },
+		{ "https://new-h\xc3\xb6me.example/", NULL },
+		{ "https://xn--nw-home-p2a.example/", "https://xn--nw-home-p2a.example" },
+		/* A %-encoded host is read as its name, and that name is checked. */
+		{ "https://ne%77-home.example/", "https://new-home.example" },
+		{ "https://new-home.example%3Cb%3E/", NULL },
+		{ "https://new-home%2Eexample%2E/", NULL },
+		{ "https://[2001:db8::1]/", NULL },
+		{ "https://-new.example/", NULL },
+		{ "https://new-.example/", NULL },
+		{ "https://new..example/", NULL },
+		{ "https://new-home.example./", NULL },
+		{ "https://new_home.example/", NULL },
+		{ "https://new-home.example/\t", NULL },
+		{ "https:///path-only", NULL },
+		{ "", NULL },
+		{ NULL, NULL }
+	};
+	g_autofree gchar *label63 = g_strnfill(63, 'a');
+	g_autofree gchar *label64 = g_strnfill(64, 'a');
+	g_autofree gchar *label61 = g_strnfill(61, 'a');
+	g_autofree gchar *longest = NULL;
+	g_autofree gchar *too_long = NULL;
+	g_autofree gchar *location = NULL;
+	g_autofree gchar *named = NULL;
+	g_autofree gchar *huge = NULL;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *got = axis_indexer_moved_to("https://yts.example:443", cases[i].location);
+
+		if (g_strcmp0(got, cases[i].named) != 0)
+			g_error("%s: expected %s, got %s", cases[i].location != NULL ? cases[i].location : "(null)",
+				cases[i].named != NULL ? cases[i].named : "nothing", got != NULL ? got : "nothing");
+	}
+	/* Without the address it came from, a relative one is not named. */
+	g_assert_null(axis_indexer_moved_to(NULL, "//other-home.example/"));
+	g_assert_null(axis_indexer_moved_to(NULL, "/api/v2/"));
+	/* Labels of 63, and 253 in all, at most. */
+	location = g_strdup_printf("https://%s.example/", label63);
+	named = axis_indexer_moved_to(NULL, location);
+	g_assert_nonnull(named);
+	g_clear_pointer(&location, g_free);
+	location = g_strdup_printf("https://%s.example/", label64);
+	g_assert_null(axis_indexer_moved_to(NULL, location));
+	longest = g_strdup_printf("%s.%s.%s.%s", label63, label63, label63, label61);
+	g_assert_cmpuint(strlen(longest), ==, AXIS_INDEXER_MOVED_HOST_MAX);
+	g_clear_pointer(&location, g_free);
+	location = g_strdup_printf("https://%s/", longest);
+	g_clear_pointer(&named, g_free);
+	named = axis_indexer_moved_to(NULL, location);
+	g_assert_nonnull(named);
+	g_assert_cmpuint(strlen(named), ==, strlen("https://") + AXIS_INDEXER_MOVED_HOST_MAX);
+	too_long = g_strdup_printf("a%s", longest);
+	g_clear_pointer(&location, g_free);
+	location = g_strdup_printf("https://%s/", too_long);
+	g_assert_null(axis_indexer_moved_to(NULL, location));
+	/* A Location longer than one is kept is not read. */
+	huge = g_strnfill(AXIS_HTTP_MAX_LOCATION_BYTES + 1, 'a');
+	memcpy(huge, "https://new-home.example/", strlen("https://new-home.example/"));
+	g_assert_null(axis_indexer_moved_to(NULL, huge));
+}
+
 int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
 
 	g_test_add_func("/sites/paths", test_paths);
+	g_test_add_func("/sites/moved-to", test_moved_to);
 	g_test_add_func("/sites/tpb-categories", test_tpb_categories);
 	g_test_add_func("/sites/magnets", test_magnets);
 	g_test_add_func("/sites/parse/yts", test_parse_yts);

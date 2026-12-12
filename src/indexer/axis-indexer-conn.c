@@ -29,8 +29,69 @@ axis_indexer_reply_clear(AxisIndexerReply *reply)
 		return;
 	g_clear_pointer(&reply->magnet, g_free);
 	g_clear_pointer(&reply->refusal, g_free);
+	g_clear_pointer(&reply->moved_to, g_free);
 	reply->status = 0;
 	reply->challenged = FALSE;
+}
+
+/* A host name to name: labels of 1 to 63 lower-case letters, digits and
+ * hyphens, not starting or ending with a hyphen, joined by dots. */
+static gboolean
+plain_host(const gchar *host)
+{
+	gsize label = 0;
+	const gchar *p;
+
+	if (host[0] == '\0' || strlen(host) > AXIS_INDEXER_MOVED_HOST_MAX)
+		return FALSE;
+	for (p = host; *p != '\0'; p++) {
+		if (*p == '.') {
+			if (label == 0 || p[-1] == '-')
+				return FALSE;
+			label = 0;
+			continue;
+		}
+		if (!(g_ascii_islower(*p) || g_ascii_isdigit(*p) || *p == '-') || (*p == '-' && label == 0) || ++label > 63)
+			return FALSE;
+	}
+	return label > 0 && p[-1] != '-';
+}
+
+gchar *
+axis_indexer_moved_to(
+	const gchar *base,
+	const gchar *location
+){
+	g_autoptr(GUri) from = NULL;
+	g_autoptr(GUri) uri = NULL;
+	g_autofree gchar *host = NULL;
+	const gchar *scheme;
+	const gchar *p;
+	gboolean https;
+	gint port;
+
+	if (location == NULL || location[0] == '\0' || strlen(location) > AXIS_HTTP_MAX_LOCATION_BYTES)
+		return NULL;
+	for (p = location; *p != '\0'; p++) {
+		if ((guchar)*p <= 0x20 || (guchar)*p >= 0x7f)
+			return NULL;
+	}
+	from = base != NULL ? g_uri_parse(base, G_URI_FLAGS_ENCODED, NULL) : NULL;
+	uri = from != NULL ? g_uri_parse_relative(from, location, G_URI_FLAGS_ENCODED, NULL) :
+		g_uri_parse(location, G_URI_FLAGS_ENCODED, NULL);
+	if (uri == NULL || (scheme = g_uri_get_scheme(uri)) == NULL || g_uri_get_host(uri) == NULL)
+		return NULL;
+	if (g_ascii_strcasecmp(scheme, "https") == 0)
+		https = TRUE;
+	else if (g_ascii_strcasecmp(scheme, "http") == 0)
+		https = FALSE;
+	else
+		return NULL;
+	host = g_ascii_strdown(g_uri_get_host(uri), -1);
+	port = g_uri_get_port(uri);
+	if (!plain_host(host) || (port != -1 && port != (https ? 443 : 80)))
+		return NULL;
+	return g_strdup_printf("%s://%s", https ? "https" : "http", host);
 }
 
 /* ── Calls ──────────────────────────────────────────────────────── */
@@ -144,6 +205,9 @@ report_failure(
 		axis_meta_limiter_answered(limiter);
 		if (reply != NULL && response->location != NULL && g_ascii_strncasecmp(response->location, "magnet:", 7) == 0)
 			reply->magnet = g_strdup(response->location);
+		/* Where a site that moved points, for its message: read, never asked. */
+		else if (reply != NULL)
+			reply->moved_to = axis_indexer_moved_to(conn->origin.base, response->location);
 		g_set_error_literal(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_REDIRECT, local->message);
 		return;
 	}

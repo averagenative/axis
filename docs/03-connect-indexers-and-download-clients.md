@@ -284,6 +284,15 @@ The note under **Working** can say:
   from here is a copy." Mount the disk once for both containers.
 - A Prowlarr that shows "None read yet. Test Prowlarr to read them." has
   not been tested. Select **Test**.
+- A site is **Failing** with "... redirects to another address,
+  https://new-home.example, which Axis does not follow: if the site has
+  moved, change its address here". The site sent Axis to another address,
+  and Axis did not ask it. The message names that address, its scheme and
+  host only, when it is a plain web address. If you trust it, copy it into
+  **Address** under **Settings for this indexer**, select **Save**, and then
+  **Test**. Axis never follows such a redirect itself and never changes an
+  indexer's address for you. An indexer you added keeps its address when a
+  new version of Axis offers another default for that site.
 
 ## Verified
 

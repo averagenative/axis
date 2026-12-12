@@ -152,6 +152,10 @@ typedef struct
  * @challenged: the source's origin answered with Cloudflare's
  *   "cf-mitigated: challenge" header (core/axis-http.h): a browser challenge,
  *   whatever its status
+ * @moved_to: (nullable): for a redirect from the source's origin to another
+ *   web address that was not followed, where it points as
+ *   axis_indexer_moved_to() reads it ("https://host"): to be shown to a
+ *   person as text, never requested
  */
 typedef struct
 {
@@ -159,10 +163,36 @@ typedef struct
 	gchar    *magnet;
 	gchar    *refusal;
 	gboolean  challenged;
+	gchar    *moved_to;
 } AxisIndexerReply;
 
 void
 axis_indexer_reply_clear(AxisIndexerReply *reply);
+
+/* The longest host name axis_indexer_moved_to() names. */
+#define AXIS_INDEXER_MOVED_HOST_MAX 253
+
+/**
+ * axis_indexer_moved_to:
+ * @base: (nullable): the origin the redirect came from ("https://host:443"),
+ *   against which a relative @location is read
+ * @location: (nullable): a redirect's Location, as the site wrote it
+ *
+ * Where a site that moved points, for a person to read and copy: the scheme
+ * and the host of @location only ("https://host"), with no port, path,
+ * query or user.  @location is untrusted: it is named only when it is plain
+ * printable ASCII, its scheme is http or https, its host is a DNS name or an
+ * IPv4 address of lower-case letters, digits, dots and hyphens (labels of 1
+ * to 63 characters, %AXIS_INDEXER_MOVED_HOST_MAX in all), and it states no
+ * port but its scheme's own.
+ *
+ * Returns: (transfer full) (nullable): "https://host", or %NULL
+ */
+gchar *
+axis_indexer_moved_to(
+	const gchar *base,
+	const gchar *location
+);
 
 /**
  * axis_indexer_conn_get:

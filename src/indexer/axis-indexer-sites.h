@@ -45,8 +45,10 @@ G_BEGIN_DECLS
 #define AXIS_INDEXER_PIRATEBAY_NAME  "piratebay"
 
 /* The addresses the sites were at when this was written: believed, not
- * verified (tests/fixtures/sites/README.md). */
-#define AXIS_INDEXER_YTS_ADDRESS        "https://yts.gg"
+ * verified (tests/fixtures/sites/README.md).  YTS's is its API's own: on
+ * 2026-12-12 its sites' addresses redirected, and its API's answer named this
+ * one as where it moves. */
+#define AXIS_INDEXER_YTS_ADDRESS        "https://movies-api.accel.li"
 #define AXIS_INDEXER_EZTV_ADDRESS       "https://eztvx.to"
 #define AXIS_INDEXER_PIRATEBAY_ADDRESS  "https://apibay.org"
 

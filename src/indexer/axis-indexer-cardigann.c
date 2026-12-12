@@ -138,6 +138,7 @@ ask(
 	AxisIndexerReply own;
 	g_autoptr(GError) local = NULL;
 	const gchar *label = axis_indexer_conn_get_label(conn);
+	g_autofree gchar *moved_to = NULL;
 	gboolean ok;
 
 	memset(&own, 0, sizeof(own));
@@ -182,6 +183,8 @@ ask(
 		axis_indexer_reply_clear(&own);
 		return FALSE;
 	}
+	/* Where a site that moved points, for a person to copy. */
+	moved_to = g_strdup(reply->moved_to);
 	axis_indexer_reply_clear(&own);
 	switch ((AxisIndexerError)local->code) {
 	case AXIS_INDEXER_ERROR_REDIRECT:
@@ -190,9 +193,14 @@ ask(
 			g_propagate_error(error, g_steal_pointer(&local));
 			break;
 		}
-		g_set_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_FAILED,
-			"%s redirects to another address, which Axis does not follow, so nothing was sent there: if the site "
-			"has moved, change its address here", label);
+		if (moved_to != NULL)
+			g_set_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_FAILED,
+				"%s redirects to another address, %s, which Axis does not follow, so nothing was sent there: if the "
+				"site has moved, change its address here", label, moved_to);
+		else
+			g_set_error(error, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_FAILED,
+				"%s redirects to another address, which Axis does not follow, so nothing was sent there: if the site "
+				"has moved, change its address here", label);
 		break;
 	case AXIS_INDEXER_ERROR_AUTH:
 	case AXIS_INDEXER_ERROR_REFUSED: {
