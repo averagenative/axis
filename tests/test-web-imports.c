@@ -5402,6 +5402,43 @@ test_disc_conversion_hint(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/*
+ * A download that is the disc folder itself: its title, checked, is in the
+ * work area of the download's disk, and the disc's card says so and why; a
+ * title put beside a disc folder in a folder of its own is "In the download
+ * as", as before (disc-download-is-the-disc).
+ */
+static void
+test_disc_placed_in_work(Fixture *fx, gconstpointer data)
+{
+	Scene s = scene(fx);
+	g_autofree gchar *page = g_strdup_printf("/imports/%" G_GINT64_FORMAT, s.hearth_import);
+	AxisTestReply reply;
+
+	exec(fx, "UPDATE import SET discs = '[{\"kind\": \"dvd\", \"folder\": \"\", \"shown\": \"VIDEO_TS\", \"sets\": 1,"
+		" \"titles\": [{\"number\": 1, \"duration_ms\": 6000, \"parts\": 1, \"chapters\": 1}]}]' WHERE id = %"
+		G_GINT64_FORMAT, s.hearth_import);
+	exec(fx, "INSERT INTO import_disc_title (import_id, folder, title, state, placed_name, placed_inode) VALUES (%"
+		G_GINT64_FORMAT ", '', 1, 'placed', '.axis-work/disc-7-1.mkv', 12)", s.hearth_import);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "disk as disc-7-1.mkv: the download is the disc folder itself, and Axis writes nothing "
+		"inside a disc folder, so the import takes the file from there.");
+	assert_lacks(reply.body, "In the download as");
+	axis_test_reply_clear(&reply);
+
+	exec(fx, "UPDATE import SET discs = '[{\"kind\": \"dvd\", \"folder\": \"Box/Disc 1\", \"shown\": \"Box/Disc 1\","
+		" \"sets\": 1, \"titles\": [{\"number\": 1, \"duration_ms\": 6000, \"parts\": 1, \"chapters\": 1}]}]' WHERE id = %"
+		G_GINT64_FORMAT, s.hearth_import);
+	exec(fx, "UPDATE import_disc_title SET folder = 'Box/Disc 1', placed_name = 'Box/DVD title 01 from import 3"
+		" (assembled by Axis, 7).mkv' WHERE import_id = %" G_GINT64_FORMAT, s.hearth_import);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "In the download as Box/DVD title 01 from import 3 (assembled by Axis, 7).mkv.");
+	assert_lacks(reply.body, "In the work area");
+	axis_test_reply_clear(&reply);
+}
+
 /* Scenarios: the stream returns the file's bytes, whole and by range, with
  * the headers of the library's players; the page names the import, the file
  * and what was read from it, and links back. */
@@ -6595,6 +6632,7 @@ main(int argc, char **argv)
 	ADD("/web/imports/play/disc", test_play_disc);
 	ADD("/web/imports/disc/folds-by-folder", test_disc_folds_by_folder);
 	ADD("/web/imports/disc/conversion-hint", test_disc_conversion_hint);
+	ADD("/web/imports/disc/placed-in-work", test_disc_placed_in_work);
 	ADD("/web/imports/play/stream", test_play_stream);
 	ADD("/web/imports/play/who", test_play_who);
 	ADD("/web/imports/play/changed", test_play_changed);

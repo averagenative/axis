@@ -45,6 +45,7 @@
 #endif
 
 #include "import/axis-import-private.h"
+#include "import/axis-import-disc.h"
 #include "plugin/axis-plugin-manager.h"
 
 #include <dirent.h>
@@ -1022,12 +1023,21 @@ open_source_of(
 	g_autofree gchar *parent = NULL;
 	g_autofree gchar *last = NULL;
 	g_auto(GStrv) parts = NULL;
+	const gchar *work_name = NULL;
 	const gchar *slash;
 	gint top;
 	gint dir;
 	guint n;
 
 	*name = NULL;
+	/* A checked DVD title taken from the work area of the download's disk
+	 * (disc-download-is-the-disc): its folder is that work area. */
+	if (run->source != NULL && axis_import_disc_work_path(path, &work_name)) {
+		dir = axis_import_disc_open_work(run->source, NULL);
+		if (dir >= 0)
+			*name = g_strdup(work_name);
+		return dir;
+	}
 	if (path == NULL || run->source == NULL || run->source_path == NULL || run->source_path[0] == '\0' ||
 	    !axis_library_name_decode(path, &bytes) || memchr(bytes->str, '\0', bytes->len) != NULL)
 		return -1;
@@ -4488,6 +4498,57 @@ finish_work(
 		run->owner->info->finished(run->owner->data, conn, run->target, f->complete, error);
 }
 
+/* The sentence that says where the files came from when they are DVD titles
+ * taken from the work area of the download's disk, because the download is
+ * the disc folder itself (disc-download-is-the-disc), put before @said
+ * (consumed); @said as it is otherwise. */
+static gchar *
+with_work_note(
+	Run   *run,
+	gchar *said
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(AxisVolumeInfo) volume = NULL;
+	g_autoptr(GString) titles = g_string_new(NULL);
+	g_autofree gchar *id = axis_import_int_text(run->import_id);
+	g_autoptr(GError) local = NULL;
+	const gchar *params[1];
+	gchar *both;
+	guint n = 0;
+	guint total = 0;
+	guint i;
+
+	params[0] = id;
+	if (!axis_db_pool_exec(run->self->pool, "SELECT DISTINCT t.title, t.placed_name FROM import_disc_title t"
+	        " JOIN import_file f ON f.import_id = t.import_id AND f.path = t.placed_name"
+	        " WHERE t.import_id = $1::bigint AND t.state = 'placed' AND f.library_file_id IS NOT NULL ORDER BY t.title", 1,
+	        params, &rows, &local)) {
+		g_debug("import %" G_GINT64_FORMAT ": where its DVD titles came from is not said: %s", run->import_id,
+			local->message);
+		return said;
+	}
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++)
+		if (axis_import_disc_work_path(axis_db_result_get_text(rows, i, 1), NULL))
+			total++;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		if (!axis_import_disc_work_path(axis_db_result_get_text(rows, i, 1), NULL))
+			continue;
+		n++;
+		if (n > 1)
+			g_string_append(titles, n == total ? " and " : ", ");
+		g_string_append(titles, axis_db_result_get_text(rows, i, 0));
+	}
+	if (n == 0)
+		return said;
+	volume = axis_storage_get_volume(run->self->storage, run->source_volume_id);
+	both = g_strdup_printf("The %s came from the work area of %s: Axis assembled DVD title%s %s there from the disc "
+		"folder that is the download itself, because it writes nothing inside a disc folder.%s%s", n == 1 ? "file" :
+		"files", volume != NULL ? volume->name : "the download's disk", n == 1 ? "" : "s", titles->str,
+		said[0] != '\0' ? " " : "", said);
+	g_free(said);
+	return both;
+}
+
 static gboolean
 finish(
 	Run     *run,
@@ -4522,6 +4583,7 @@ finish(
 	const gchar *params[5];
 	Finish f;
 
+	said = with_work_note(run, g_steal_pointer(&said));
 	{
 		g_autofree gchar *file_stored = stored_of(run->film_name);
 		g_autofree gchar *rel = g_strconcat(run->dest_dir, "/", file_stored, NULL);
@@ -6150,6 +6212,8 @@ finish_units(
 	const gchar *params[7];
 	Finish f;
 
+	if (done > 0)
+		said = with_work_note(run, g_steal_pointer(&said));
 	if (complete)
 		text = g_strdup_printf("Imported %u %s into %s, by %s.%s%s%s%s", total, total == 1 ? "file" : "files",
 			run->root->name, run->mode_text != NULL ? run->mode_text : run->mode, run->recycled > 0 ?
@@ -7379,6 +7443,68 @@ set_owner(
 	return TRUE;
 }
 
+/*
+ * The checked DVD titles of a download that is the disc folder itself, in
+ * the work area of its disk (disc-download-is-the-disc): the walk never
+ * finds them there, so each placed one whose file is there, the very file
+ * placed, is added to what was found, after the walk's entries, as one of
+ * the download's videos.  From @run->disc_rows, or the import's rows when
+ * the run has not loaded them.
+ */
+static gboolean
+add_work_titles(
+	Run     *run,
+	GError **error
+){
+	g_autoptr(GPtrArray) loaded = NULL;
+	const GPtrArray *rows = run->disc_rows;
+	gint work = -1;
+	guint i;
+
+	if (rows == NULL) {
+		if (!axis_import_disc_rows_load(run->self, run->import_id, &loaded, error))
+			return FALSE;
+		rows = loaded;
+	}
+	for (i = 0; rows != NULL && i < rows->len; i++) {
+		const AxisImportDiscRow *r = g_ptr_array_index(rows, i);
+		const gchar *name = NULL;
+		AxisImportFound *f;
+		struct stat st;
+		guint k;
+		gboolean known = FALSE;
+
+		if (g_strcmp0(r->state, "placed") != 0 || r->placed_inode <= 0 || r->volume_id != run->source_volume_id ||
+		    !axis_import_disc_work_path(r->placed_name, &name))
+			continue;
+		for (k = 0; k < run->found->len && !known; k++)
+			known = g_strcmp0(((AxisImportFound *)g_ptr_array_index(run->found, k))->path, r->placed_name) == 0;
+		if (known)
+			continue;
+		if (work < 0)
+			work = axis_import_disc_open_work(run->source, NULL);
+		if (work < 0)
+			break;
+		if (fstatat(work, name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode) ||
+		    (gint64)st.st_ino != r->placed_inode || (gint64)st.st_size != r->output_size)
+			continue;
+		f = g_new0(AxisImportFound, 1);
+		f->position = (gint)run->found->len;
+		f->type = AXIS_IMPORT_FOUND_FILE;
+		f->path = g_strdup(r->placed_name);
+		f->dir = g_strdup(AXIS_VOLUME_WORK_DIR);
+		f->name = g_strdup(name);
+		f->kind = axis_import_file_kind(f->name, strlen(f->name));
+		f->folder = AXIS_IMPORT_FOLDER_PLAIN;
+		f->size = (guint64)st.st_size;
+		f->inode = (guint64)st.st_ino;
+		g_ptr_array_add(run->found, f);
+	}
+	if (work >= 0)
+		close(work);
+	return TRUE;
+}
+
 /* The walk and the probe of the source; %TRUE with *@go %FALSE when the
  * import waits or is blocked (recorded). */
 static gboolean
@@ -7456,7 +7582,7 @@ read_source(
 	 * as a film of its own. */
 	run->discs = axis_import_discs_find(run->source, run->source_path, run->found);
 	if (!axis_import_disc_rows_load(run->self, run->import_id, &run->disc_rows, error) ||
-	    !axis_import_discs_store(run->self, run->import_id, run->discs, error))
+	    !axis_import_discs_store(run->self, run->import_id, run->discs, error) || !add_work_titles(run, error))
 		return FALSE;
 	if (!axis_import_probe_found(run->self->probe, run->source, run->source_path, run->found, &local)) {
 		if (g_error_matches(local, AXIS_PROBE_ERROR, AXIS_PROBE_ERROR_TOOL)) {
@@ -7900,6 +8026,10 @@ axis_import_run(
 				g_clear_pointer(&run.found, g_ptr_array_unref);
 				run.found = g_ptr_array_new_with_free_func((GDestroyNotify)axis_import_found_free);
 			}
+			/* (A DVD title in the work area, still there after a link, as
+			 * read_source() adds it.) */
+			if (!add_work_titles(&run, error))
+				goto out;
 			if (moved && !align_found(&run, FALSE, error))
 				goto out;
 			if (run.found->len > 0) {

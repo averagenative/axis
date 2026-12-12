@@ -527,12 +527,37 @@ axis_import_disc_file_name_parse(
 	gint64      *row_id
 );
 
+/* Whether @dir and @name (raw bytes, as AxisImportFound has them) are a
+ * checked DVD title in the work area of the download's disk, taken from
+ * there because its download is the disc folder itself
+ * (disc-download-is-the-disc): @dir AXIS_VOLUME_WORK_DIR, @name
+ * "disc-<row>-<attempt>.mkv".  Such a file is relative to the volume's top,
+ * not to the download; the walk never finds one (it passes every hidden
+ * name by). */
+gboolean
+axis_import_disc_work_file(
+	const gchar *dir,
+	const gchar *name
+);
+
+/* (The same of a stored path: axis_import_disc_work_path(), in
+ * import/axis-import-disc.h.) */
+
+/* The work area of @guard's volume, opened without following a link and
+ * found on the volume's filesystem (never made here). */
+gint
+axis_import_disc_open_work(
+	AxisVolumeGuard  *guard,
+	GError          **error
+);
+
 /**
  * AxisImportDiscStep:
  * What dispatching or concluding a title came to:
  * @AXIS_IMPORT_DISC_WAIT: it is being assembled (@text says where)
  * @AXIS_IMPORT_DISC_PLACED: its file passed its checks and is in the
- *   download's folder: the import looks again
+ *   download's folder (or, the download being the disc folder itself, in
+ *   the work area of its disk): the import looks again
  * @AXIS_IMPORT_DISC_BLOCKED: a person must act (@code, @text): no worker
  *   can read the download, a check failed, the job failed
  */
@@ -556,8 +581,9 @@ typedef enum
  * saying what to mount; a queued one waits for its job (failed when its job
  * did); an assembled one is judged by its checks, and moved into the
  * download's folder beside the disc when every check passed (its names
- * recorded first), or failed with the check that did not.  FALSE only for a
- * database failure.
+ * recorded first), or, when the download is the disc folder itself, given
+ * its name in the work area for the import to take from there; or failed
+ * with the check that did not.  FALSE only for a database failure.
  */
 gboolean
 axis_import_disc_advance(
