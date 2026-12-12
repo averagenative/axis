@@ -17,7 +17,7 @@ What Axis is not:
 - **Not a media server.** Plex and Jellyfin stay your players. Axis tells
   them which folder changed.
 - **Not finished.** Axis is early software. Its public versions so far are
-  release candidates; the newest is 0.1.0-rc5. Start read-only and keep
+  release candidates; the newest is 0.1.0-rc6. Start read-only and keep
   backups. See [Status](#status).
 
 Axis is a single daemon, `axisd`, with a PostgreSQL database and a
@@ -131,7 +131,7 @@ says what has been run for real, and
 unverified, weak or missing. Each guide page also ends with a **Verified**
 note. Axis writes nothing to a library while **Read-only storage** is on.
 
-The release candidate 0.1.0-rc5 holds everything planned for 1.0
+The release candidate 0.1.0-rc6 holds everything planned for 1.0
 ([the list](openspec/project.md#the-10-release)), and is meant to become
 1.0. Since 0.1.0-rc3 it has run on a real installation with a real library,
 against the services it talks to, and the defects that run found are fixed
@@ -149,7 +149,7 @@ You need Linux, `git`, and Docker with the Compose plugin or Podman with
 `podman compose`.
 
 The image is `ghcr.io/averagenative/axis`. The release candidate is published
-under the tag `0.1.0-rc5` and under the moving tag `rc`, for amd64 and
+under the tag `0.1.0-rc6` and under the moving tag `rc`, for amd64 and
 arm64. The tags `0.1` and `latest` appear with the first final release.
 The tag `nightly` is the main branch as it was last night, for trying a
 change before it is released.
@@ -167,7 +167,7 @@ change before it is released.
      there is nothing to change:
 
      ```sh
-     docker pull ghcr.io/averagenative/axis:0.1.0-rc5    # or: podman pull
+     docker pull ghcr.io/averagenative/axis:0.1.0-rc6    # or: podman pull
      ```
 
    - **Build the image yourself.** This also needs GNU Make. It doesn't need

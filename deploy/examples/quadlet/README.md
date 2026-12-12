@@ -76,7 +76,7 @@ in the deployment guide says what it covered and what it left. Put a reverse pro
 front of the portal, and keep its token secret.
 
 The portal needs an image that contains `axis-portal`: a release after
-0.1.0-rc5, or `localhost/axis:latest` from `make container`.
+0.1.0-rc6, or `localhost/axis:latest` from `make container`.
 
 The network `axis-portal` holds the daemon and the portal, and nobody else.
 It is an internal network: it has no way out, so the portal's container
@@ -247,7 +247,7 @@ tried.
 
 Change the tag on the `Image=` line when you move to another version, run
 `systemctl --user daemon-reload`, pull the image (`podman pull
-ghcr.io/averagenative/axis:0.1.0-rc5` for the tag the example names), and
+ghcr.io/averagenative/axis:0.1.0-rc6` for the tag the example names), and
 run `systemctl --user restart axis.service`. Take a database backup first
 (../../README.md, "Backing up the database"). To go back, restore it into a
 newly created empty database, never with `pg_restore --clean` over the old
