@@ -1037,7 +1037,7 @@ umask 022
 "$runtime" secret create "$prefix-axis_portal_token" "$work/secrets/axis_portal_token" >/dev/null \
 	|| die "cannot create a secret"
 requester_password=$(od -An -N18 -tx1 /dev/urandom | tr -d ' \n')
-[ "$(admin_form /admin/users "username=robin" "password=$requester_password" "role=requester")" = 303 ] \
+[ "$(admin_form /admin/users "username=robin" "password=$requester_password" "password_confirm=$requester_password" "role=requester")" = 303 ] \
 	&& pass "the administrator creates a requester account" || fail "the administrator creates a requester account"
 rm -f "$work/admin-form"
 # A title to ask for: there is no details provider here, so the record a

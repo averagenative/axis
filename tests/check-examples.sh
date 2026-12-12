@@ -1385,7 +1385,7 @@ traefik_portal() {
 		fail "traefik: the daemon was told the portal's addresses on both of the portal's networks, and the host's on each"
 	requester=$(random_hex 12)
 	code=$(web_post "$base" "$base" "$jar" /admin/users "$work/traefik-requester" \
-		"username=robin" "password=$requester" "role=requester")
+		"username=robin" "password=$requester" "password_confirm=$requester" "role=requester")
 	[ "$code" = 303 ] && pass "traefik: the administrator creates a requester account" ||
 		fail "traefik: the administrator creates a requester account (status $code)"
 	curl_extra=()
@@ -1868,7 +1868,7 @@ quadlet_portal() {
 	printf '%s' "$token" | podman secret create axis-xtest-portal-token - >/dev/null
 	requester=$(random_hex 12)
 	code=$(web_post "$base" "$base" "$jar" /admin/users "$work/quadlet-requester" \
-		"username=robin" "password=$requester" "role=requester")
+		"username=robin" "password=$requester" "password_confirm=$requester" "role=requester")
 	[ "$code" = 303 ] && pass "quadlet: the administrator creates a requester account" ||
 		fail "quadlet: the administrator creates a requester account (status $code)"
 

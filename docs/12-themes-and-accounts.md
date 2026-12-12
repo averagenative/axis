@@ -87,7 +87,8 @@ username does not stop you from changing your password.
    accounts** page and its **All accounts** card list each person with
    **Username**, **Role** and **Status**.
 2. In **New account**, enter a **Username**, a **Password (at least 10
-   characters)** and a **Role**, and select **Create account**.
+   characters)**, the same password in **Password again**, and a **Role**,
+   and select **Create account**.
 3. For an existing account, use the actions on its row:
 
    - **Change role to user**, **Change role to administrator** or **Change
