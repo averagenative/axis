@@ -37,3 +37,18 @@ Tests use the fixture provider, the fake TMDb and made-up titles only (Iron Orch
 
 - [x] 5.1 `docs/04-find-and-download-a-movie.md`: "Know when a movie counts as released", the Released list's differences (now rare), the troubleshooting row.
 - [x] 5.2 `docs/AGENTS-setup.md`, `openspec/project.md` ("Known limits": Details providers, Discover).
+
+## 6. An approved movie that is not out (issue 80)
+
+- [x] 6.1 `src/requests/axis-requests-read.c`: whether a movie is out, and from which day Axis looks for it and why, for a managed movie by its own "Search from" and for one not had by the one an approval gives (one statement); `AxisRequestInfo` and `AxisRequestTitleState` carry it; `axis-requests-decide.c` shares the default.
+- [x] 6.2 `src/requests/axis-requests.c`: "Approved: Axis looks for it when it is released, expected" the day, or "; no date is known yet"; `src/web/axis-web-requests.c`: the message after a request approved at once.
+- [x] 6.3 `src/api/axis-portal-proto.h` and `.c`, `src/api/axis-portal-api.c`: `looks_from` and `looks_by` on `title` for a movie and on an approved movie's request.
+- [x] 6.4 `clients/portal/axis-portal-wire.h` and `.c`: read strictly (both or neither, a day of the calendar, a word of the list, only where they belong); `clients/portal/axis-portal-view.c`: the sentence on the title's page and among the requests.
+- [x] 6.5 `deploy/README.md`: "Changed since the review"; `tests/tools/check-portal-review.py`: a member the review did not see must be named there, with its self-test.
+- [x] 6.6 `tests/test-requests.c`, `/requests/state/movie-not-out`: every reason, the words, the title's state before anyone asks, and none in flight (requests, "An approved movie that is not out says when Axis looks for it").
+- [x] 6.7 `tests/test-web-requests.c`, `/web/requests/switches-and-limits`: the Requests page's words for a movie approved automatically and not out.
+- [x] 6.8 `tests/test-portal-api.c`, `/portal/api/fields/not-out`: the members on `title` and `requests`, never in a list, none once it is out (portal, "Answers carry a fixed set of fields", "A movie that is not out says from when Axis looks for it").
+- [x] 6.9 `tests/test-portal.c`, `/portal/wire/looks`: every form read and refused, and the sentences of both pages.
+- [x] 6.10 `tests/fuzz/fuzz-portal-answer.c`: the members' promises; seeds `title-looks` and `requests-looks`; the words in its dictionary.
+- [x] 6.11 `docs/20-let-other-people-ask-for-titles.md`, `openspec/project.md` ("Known limits", Requests).
+

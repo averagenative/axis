@@ -29,6 +29,14 @@
 # example, the user guide, the example configuration and the page "Request
 # portal") must point to that section: it must name "the security review".
 #
+# After the review, the members the portal reads in the daemon's answers
+# (every `defined[]` list of clients/portal/axis-portal-wire.c) are those the
+# review saw (REVIEWED_MEMBERS) and those the deployment guide names, in
+# backquotes, under a heading "Changed since the review" in that section: a
+# member added to the protocol since is a change the review did not see, and
+# the guide must say so (home-release-date added `looks_from` and
+# `looks_by`).
+#
 # No network and no build: it reads tracked files only.
 
 import argparse
@@ -41,6 +49,16 @@ PROGRAM = "clients/portal/main.c"
 
 # The deployment guide.
 GUIDE = "deploy/README.md"
+
+# The portal's reader of the daemon's answers, and the members it read when
+# the review was made (2026-11-28, with the review's own fixes: 71a9643).
+WIRE = "clients/portal/axis-portal-wire.c"
+REVIEWED_MEMBERS = {
+    "aired", "asked_at", "asked_by", "cause", "changed_at", "device", "episodes", "error", "expires_in",
+    "followed", "has_poster", "have", "id", "kind", "kinds", "left", "left_out", "limit", "lists", "message",
+    "mine", "more", "movies", "name", "number", "of", "outcome", "overview", "page", "proof", "protocol",
+    "reason", "request", "requests", "seasons", "show_names", "state", "title", "wait", "window_ends", "year",
+}
 
 # Every place that tells how to run the portal.
 PLACES = [
@@ -62,6 +80,28 @@ REVIEW_NAMED = re.compile(r"^#+ .*security review", re.IGNORECASE | re.MULTILINE
 REVIEW_COVERED = re.compile(r"^#+ .*what the review covered", re.IGNORECASE | re.MULTILINE)
 REVIEW_LEFT = re.compile(r"^#+ .*what the review left", re.IGNORECASE | re.MULTILINE)
 REVIEW_POINTED = re.compile(r"the security review", re.IGNORECASE)
+REVIEW_CHANGED = re.compile(r"^(#+) .*changed since the review.*$", re.IGNORECASE | re.MULTILINE)
+DEFINED = re.compile(r"static const gchar \*const defined\[\] = \{(.*?)\};", re.DOTALL)
+
+
+def wire_members(text):
+    """Every member a `defined[]` list of the reader names."""
+    members = set()
+    for block in DEFINED.findall(text):
+        members.update(re.findall(r'"([^"]*)"', block))
+    return members
+
+
+def changed_section(guide):
+    """The text under the heading "Changed since the review", to the next
+    heading of its level or above ("" when there is none)."""
+    found = REVIEW_CHANGED.search(guide)
+    if found is None:
+        return ""
+    level = len(found.group(1))
+    rest = guide[found.end():]
+    end = re.search(r"^#{1,%d} " % level, rest, re.MULTILINE)
+    return rest[: end.start()] if end else rest
 
 
 def plain(text):
@@ -123,6 +163,17 @@ def check(root):
                 wrong.append("%s does not say what the review covered (a heading \"What the review covered\")" % GUIDE)
             if not REVIEW_LEFT.search(guide):
                 wrong.append("%s does not say what the review left (a heading \"What the review left\")" % GUIDE)
+        wire = read(root, WIRE)
+        if wire is None:
+            wrong.append("%s is missing: it reads the daemon's answers" % WIRE)
+        else:
+            changed = changed_section(guide)
+            for member in sorted(wire_members(wire) - REVIEWED_MEMBERS):
+                if "`%s`" % member not in changed:
+                    wrong.append(
+                        "%s reads the member %s, which the review did not see, and %s does not name it "
+                        "under \"Changed since the review\"" % (WIRE, member, GUIDE)
+                    )
     return wrong
 
 
@@ -135,9 +186,11 @@ def self_test():
     )
     line = 'g_warning("axis-portal has not been reviewed for exposure to the internet. Do not "\n\t"put it there.");\n'
 
-    def tree(program, places, guide_extra=""):
+    reviewed_wire = 'static const gchar *const defined[] = { "%s", NULL };\n' % '", "'.join(sorted(REVIEWED_MEMBERS))
+
+    def tree(program, places, guide_extra="", wire=reviewed_wire):
         root = tempfile.mkdtemp(prefix="check-portal-review.")
-        for path, body in [(PROGRAM, program)] + [(p, places) for p in PLACES]:
+        for path, body in [(PROGRAM, program), (WIRE, wire)] + [(p, places) for p in PLACES]:
             full = os.path.join(root, path)
             os.makedirs(os.path.dirname(full), exist_ok=True)
             with open(full, "w", encoding="utf-8") as handle:
@@ -190,6 +243,20 @@ def self_test():
     expect("after, one without a pointer", root, 1)
     # After: the guide has no heading at all.
     expect("after, no heading", tree(done, pointer), 1)
+    # After: a member the review did not see, not named; named under the
+    # heading; named elsewhere only; the reader missing.
+    added = reviewed_wire + 'static const gchar *const defined[] = {\n\t"id", "looks_by", NULL\n};\n'
+    expect("after, a new member not named", tree(done, pointer, full, added), 1)
+    changed = full + "#### Changed since the review\n- `looks_by`, a new member.\n"
+    expect("after, a new member named", tree(done, pointer, changed, added), 0)
+    elsewhere = "\n### The security review\n#### What the review covered\n- `looks_by`\n#### What the review left\n" \
+        "#### Changed since the review\n- Nothing.\n"
+    expect("after, a new member named elsewhere", tree(done, pointer, elsewhere, added), 1)
+    root = tree(done, pointer, full)
+    os.remove(os.path.join(root, WIRE))
+    expect("after, no reader", root, 1)
+    # Before the review: new members need no word yet.
+    expect("before, a new member", tree(line, said, "", added), 0)
     # The program is missing.
     root = tree(line, said)
     os.remove(os.path.join(root, PROGRAM))

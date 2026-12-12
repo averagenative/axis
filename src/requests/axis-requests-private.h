@@ -132,15 +132,25 @@ axis_requests_unlock_placing(
 	gint64        title_id
 );
 
+/* The "Search from" a movie added by an approval gets
+ * (movies.default_min_availability). */
+AxisMovieAvailability
+axis_requests_movie_availability(AxisRequests *self);
+
 /* ── What the engine's records say (axis-requests-read.c) ───────── */
 
 typedef struct
 {
-	gint64   movie_id;	/* 0: not managed */
-	gboolean on_disk;	/* a file is in the library (managed or not) */
-	gboolean in_flight;
-	gboolean blocked;	/* downloaded, and its import needs a person */
-	gboolean failed;	/* its last grab failed and nothing is in flight */
+	gint64          movie_id;	/* 0: not managed */
+	gboolean        on_disk;	/* a file is in the library (managed or not) */
+	gboolean        in_flight;
+	gboolean        blocked;	/* downloaded, and its import needs a person */
+	gboolean        failed;		/* its last grab failed and nothing is in flight */
+	/* Neither on disk nor in flight, and not out yet by its own "Search
+	 * from" (not managed: the one a new movie gets): from which day Axis
+	 * looks for it ("" with UNKNOWN). */
+	AxisRequestOut  out;
+	gchar           looks_from[11];
 } AxisRequestsMovieFact;
 
 typedef struct

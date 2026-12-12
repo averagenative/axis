@@ -7,9 +7,10 @@
  * Nothing of a request's state after its decision is stored.  For a page of
  * titles or of requests, the facts are read in a bounded number of
  * statements: the movies of those titles (the module's own facts, one
- * statement), the movies on disk Axis does not manage (one), the last grab of
- * each managed movie (one), and the seasons of the managed series with their
- * episodes counted by the database (one).
+ * statement), the movies on disk Axis does not manage (one), the records of
+ * the movies it neither manages nor has, for whether each is out yet (one),
+ * the last grab of each managed movie (one), and the seasons of the managed
+ * series with their episodes counted by the database (one).
  */
 
 #include "requests/axis-requests-private.h"
@@ -67,6 +68,76 @@ axis_requests_season_available(const AxisRequestsSeasonFact *fact)
 	return fact != NULL && fact->aired > 0 && fact->have >= fact->aired;
 }
 
+/* (home-release-date.)  Whether @film is out by its "Search from" and, when
+ * it is not, from which day Axis looks for it and why, into @fact. */
+static void
+note_out(
+	const AxisMovieFacts  *film,
+	const AxisMovieRules  *rules,
+	AxisRequestsMovieFact *fact
+){
+	g_autofree gchar *from = NULL;
+
+	fact->out = AXIS_REQUEST_OUT_YES;
+	fact->looks_from[0] = '\0';
+	if (axis_movie_available(film, rules, &from))
+		return;
+	if (from == NULL)
+		fact->out = AXIS_REQUEST_OUT_UNKNOWN;
+	else if (film->availability != AXIS_MOVIE_RELEASED)
+		fact->out = AXIS_REQUEST_OUT_RELEASE;
+	else if (g_strcmp0(from, film->home_release_date) == 0)
+		fact->out = AXIS_REQUEST_OUT_HOME;
+	else
+		fact->out = AXIS_REQUEST_OUT_CINEMA;
+	if (from != NULL)
+		g_strlcpy(fact->looks_from, from, sizeof(fact->looks_from));
+}
+
+/* The movies Axis neither manages nor has on disk: whether each is out by
+ * the "Search from" a new movie gets, from its stored record (one
+ * statement). */
+static gboolean
+load_unmanaged_out(
+	AxisRequests       *self,
+	const GArray       *titles,
+	AxisRequestsFacts  *facts,
+	GError            **error
+){
+	g_autofree gchar *array = axis_requests_array_text(titles);
+	g_autoptr(AxisDbResult) result = NULL;
+	const gchar *params[] = { array };
+	AxisMovieAvailability availability = axis_requests_movie_availability(self);
+	AxisMovieRules rules;
+	guint i;
+
+	if (!axis_db_pool_exec(self->pool, "SELECT id, release_date::text, home_release_date::text, status FROM meta_title"
+	        " WHERE id = ANY ($1::bigint[]) AND kind = 'film'", 1, params, &result, error))
+		return FALSE;
+	axis_movies_get_rules(self->movies, &rules);
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		AxisRequestsMovieFact *fact;
+		AxisMovieFacts film;
+		gint64 id = 0;
+
+		axis_db_result_get_int64(result, i, 0, &id);
+		memset(&film, 0, sizeof(film));
+		film.title_id = id;
+		film.availability = availability;
+		film.release_date = (gchar *)axis_db_result_get_text(result, i, 1);
+		film.home_release_date = (gchar *)axis_db_result_get_text(result, i, 2);
+		film.status = axis_meta_status_from_string(axis_db_result_get_text(result, i, 3));
+		fact = g_new0(AxisRequestsMovieFact, 1);
+		note_out(&film, &rules, fact);
+		if (fact->out == AXIS_REQUEST_OUT_YES) {
+			g_free(fact);
+			continue;
+		}
+		g_hash_table_insert(facts->movies, key_of(id), fact);
+	}
+	return TRUE;
+}
+
 static gboolean
 load_movie_facts(
 	AxisRequests       *self,
@@ -99,6 +170,8 @@ load_movie_facts(
 		fact->blocked = !fact->on_disk && film->grab_id != 0 && g_strcmp0(film->import_state, "blocked") == 0;
 		fact->in_flight = !fact->on_disk && (state == AXIS_MOVIE_DOWNLOADING || state == AXIS_MOVIE_TO_IMPORT ||
 			axis_movie_in_flight(film));
+		if (!fact->on_disk && !fact->in_flight && !fact->blocked)
+			note_out(film, &rules, fact);
 		g_hash_table_insert(facts->movies, key_of(film->title_id), fact);
 		g_hash_table_insert(by_movie, key_of(film->id), fact);
 		g_array_append_val(movie_ids, film->id);
@@ -118,6 +191,14 @@ load_movie_facts(
 			fact->on_disk = TRUE;
 			g_hash_table_insert(facts->movies, key_of(film->title_id), fact);
 		}
+		g_array_set_size(others, 0);
+		for (i = 0; i < ids->len; i++) {
+			if (!g_hash_table_contains(facts->movies, &g_array_index(ids, gint64, i)))
+				g_array_append_val(others, g_array_index(ids, gint64, i));
+		}
+		/* The rest: not had at all, so out or not by the record alone. */
+		if (others->len > 0 && !load_unmanaged_out(self, others, facts, error))
+			return FALSE;
 	}
 	/* The last grab of each managed movie: one that failed, with nothing in
 	 * flight and no file, is a download that failed (the engine looks again
@@ -345,6 +426,11 @@ derive_info(
 		} else if (fact->failed) {
 			info->state = AXIS_REQUEST_STATE_FAILED;
 			info->cause = AXIS_REQUEST_CAUSE_DOWNLOAD_FAILED;
+		}
+		/* Approved and not out yet: said with the day (issue 80). */
+		if (info->state == AXIS_REQUEST_STATE_APPROVED && fact != NULL && fact->out != AXIS_REQUEST_OUT_YES) {
+			info->out = fact->out;
+			g_strlcpy(info->looks_from, fact->looks_from, sizeof(info->looks_from));
 		}
 		return;
 	}
@@ -837,6 +923,10 @@ movie_title_state(
 		add_people(state, declined);
 		name_request(state, declined);
 		keep_reason(state, declined);
+	}
+	if (fact != NULL && fact->out != AXIS_REQUEST_OUT_YES) {
+		state->out = fact->out;
+		g_strlcpy(state->looks_from, fact->looks_from, sizeof(state->looks_from));
 	}
 	if (fact != NULL && fact->on_disk)
 		state->state = AXIS_REQUEST_STATE_AVAILABLE;

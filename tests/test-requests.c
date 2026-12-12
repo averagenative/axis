@@ -1723,6 +1723,106 @@ test_follower_takes_over(Fixture *fx, gconstpointer data)
 
 /* ── The state from the engine's records ────────────────────────── */
 
+/* Asserts a title's "not out" and its day. */
+static void
+assert_title_out(
+	Fixture        *fx,
+	gint64          title,
+	AxisRequestOut  out,
+	const gchar    *looks_from
+){
+	g_autoptr(GHashTable) keep = NULL;
+	const AxisRequestTitleState *state = title_state(fx, title, &keep);
+
+	g_assert_cmpint(state->out, ==, out);
+	g_assert_cmpstr(state->looks_from, ==, looks_from);
+}
+
+/* Asserts what an approved request reads as. */
+static void
+assert_request_words(
+	Fixture        *fx,
+	const gchar    *id,
+	AxisRequestOut  out,
+	const gchar    *words
+){
+	g_autoptr(AxisRequestInfo) info = info_of(fx, id);
+	g_autofree gchar *said = axis_request_info_words(info);
+
+	g_assert_cmpint(info->state, ==, AXIS_REQUEST_STATE_APPROVED);
+	g_assert_cmpint(info->out, ==, out);
+	g_assert_cmpstr(said, ==, words);
+}
+
+/* Scenario (home-release-date, issue 80): An approved movie that is not out
+ * says when Axis looks for it, and so does its title before anyone asks. */
+static void
+test_movie_not_out(Fixture *fx, gconstpointer data)
+{
+	gint64 almanac = film(fx, AXIS_TEST_REQUESTS_ALMANAC);
+	g_autofree gchar *id = NULL;
+
+	axis_test_requests_set_defaults(fx->r);
+	/* Not had: by the "Search from" a new movie gets (Released). */
+	N("UPDATE meta_title SET release_date = '2031-02-20', home_release_date = '2031-03-04', status = 'upcoming'"
+		" WHERE id = %" G_GINT64_FORMAT " RETURNING id", almanac);
+	assert_title_out(fx, almanac, AXIS_REQUEST_OUT_HOME, "2031-03-04");
+	N("UPDATE meta_title SET home_release_date = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING id", almanac);
+	assert_title_out(fx, almanac, AXIS_REQUEST_OUT_CINEMA, "2031-05-21");
+	N("UPDATE meta_title SET release_date = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING id", almanac);
+	assert_title_out(fx, almanac, AXIS_REQUEST_OUT_UNKNOWN, "");
+	/* Out: nothing to say. */
+	N("UPDATE meta_title SET release_date = '2017-03-01', status = 'released' WHERE id = %" G_GINT64_FORMAT
+		" RETURNING id", almanac);
+	assert_title_out(fx, almanac, AXIS_REQUEST_OUT_YES, "");
+
+	/* Approved: by the movie's own "Search from". */
+	id = must_ask_movie(fx, fx->r->robin, almanac);
+	approve(fx, id);
+	assert_request_words(fx, id, AXIS_REQUEST_OUT_YES, "Approved: Axis is looking for it");
+	N("UPDATE meta_title SET release_date = '2031-02-20', home_release_date = NULL, status = 'upcoming'"
+		" WHERE id = %" G_GINT64_FORMAT " RETURNING id", almanac);
+	assert_request_words(fx, id, AXIS_REQUEST_OUT_CINEMA,
+		"Approved: Axis looks for it when it is released, expected 2031-05-21");
+	assert_title_out(fx, almanac, AXIS_REQUEST_OUT_CINEMA, "2031-05-21");
+	g_assert_cmpint(state_of_title(fx, almanac), ==, AXIS_REQUEST_STATE_APPROVED);
+	N("UPDATE meta_title SET home_release_date = '2031-03-04' WHERE id = %" G_GINT64_FORMAT " RETURNING id",
+		almanac);
+	assert_request_words(fx, id, AXIS_REQUEST_OUT_HOME,
+		"Approved: Axis looks for it when it is released, expected 2031-03-04");
+	N("UPDATE movie SET min_availability = 'in_cinemas' WHERE title_id = %" G_GINT64_FORMAT " RETURNING id", almanac);
+	assert_request_words(fx, id, AXIS_REQUEST_OUT_RELEASE,
+		"Approved: Axis looks for it when it is released, expected 2031-02-20");
+	N("UPDATE meta_title SET release_date = NULL, home_release_date = NULL WHERE id = %" G_GINT64_FORMAT
+		" RETURNING id", almanac);
+	assert_request_words(fx, id, AXIS_REQUEST_OUT_UNKNOWN,
+		"Approved: Axis looks for it when it is released; no date is known yet");
+	/* In flight: downloading, whatever the dates say. */
+	{
+		g_autoptr(AxisRequestInfo) info = NULL;
+
+		axis_test_requests_movie_grab(fx->r, N("SELECT id FROM movie WHERE title_id = %" G_GINT64_FORMAT,
+			almanac), NULL);
+		info = info_of(fx, id);
+		g_assert_cmpint(info->state, ==, AXIS_REQUEST_STATE_DOWNLOADING);
+		g_assert_cmpint(info->out, ==, AXIS_REQUEST_OUT_YES);
+		assert_title_out(fx, almanac, AXIS_REQUEST_OUT_YES, "");
+	}
+	/* Approved automatically reads the same way. */
+	{
+		AxisRequestInfo info;
+		g_autofree gchar *words = NULL;
+
+		memset(&info, 0, sizeof(info));
+		info.state = AXIS_REQUEST_STATE_APPROVED;
+		info.approved_how = (gchar *)"auto";
+		info.out = AXIS_REQUEST_OUT_HOME;
+		g_strlcpy(info.looks_from, "2031-03-04", sizeof(info.looks_from));
+		words = axis_request_info_words(&info);
+		g_assert_cmpstr(words, ==, "Approved automatically: Axis looks for it when it is released, expected 2031-03-04");
+	}
+}
+
 /* Scenarios: Downloading; A movie is available; A failure in plain words; An
  * import that needs a person; Removed. */
 static void
@@ -2788,6 +2888,7 @@ main(int argc, char **argv)
 
 	g_test_add_func("/requests/quota/window-bounds", test_window_bounds);
 	AXIS_TEST_ADD_DB_CASE("/requests/model/adult-title", Fixture, NULL, test_adult_title);
+	AXIS_TEST_ADD_DB_CASE("/requests/state/movie-not-out", Fixture, NULL, test_movie_not_out);
 	AXIS_TEST_ADD_DB_CASE("/requests/model/adult-mark-not-known", Fixture, NULL, test_adult_unknown);
 	AXIS_TEST_ADD_DB_CASE("/requests/quota/portal-ceiling", Fixture, NULL, test_portal_ceiling);
 	AXIS_TEST_ADD_DB_CASE("/requests/model/movie", Fixture, NULL, test_movie);

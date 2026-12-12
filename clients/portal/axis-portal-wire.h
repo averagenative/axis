@@ -89,6 +89,17 @@ typedef enum
 	AXIS_PORTAL_CAUSE_REMOVED
 } AxisPortalCause;
 
+/* (home-release-date.)  A movie that is not out yet: why Axis looks for it
+ * from the day it does ("looks_by"); NONE: it is out, or nothing was said. */
+typedef enum
+{
+	AXIS_PORTAL_LOOKS_NONE,
+	AXIS_PORTAL_LOOKS_HOME,		/* the day it comes out to buy, rent or stream */
+	AXIS_PORTAL_LOOKS_CINEMA,	/* a while after it was in cinemas */
+	AXIS_PORTAL_LOOKS_RELEASE,	/* the day it is released */
+	AXIS_PORTAL_LOOKS_UNKNOWN	/* no date is known */
+} AxisPortalLooksBy;
+
 typedef enum
 {
 	AXIS_PORTAL_OUTCOME_MADE,
@@ -186,6 +197,8 @@ typedef struct
 	gchar                *asked_by;	/* nullable */
 	gboolean              has_seasons;
 	GArray               *seasons;		/* AxisPortalSeasonInfo; nullable */
+	AxisPortalLooksBy     looks_by;
+	gchar                 looks_from[11];	/* "YYYY-MM-DD"; "" unless HOME, CINEMA or RELEASE */
 } AxisPortalTitleInfo;
 
 typedef struct
@@ -213,6 +226,8 @@ typedef struct
 	gboolean                made;		/* else followed */
 	gint64                  asked_at;
 	gint64                  changed_at;
+	AxisPortalLooksBy       looks_by;	/* an approved movie's */
+	gchar                   looks_from[11];
 } AxisPortalRequestInfo;
 
 typedef struct

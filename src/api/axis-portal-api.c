@@ -672,6 +672,36 @@ request_state_name(
 	}
 }
 
+/* (home-release-date.)  A movie not out yet, in the API's words: from which
+ * day Axis looks for it, and why that day. */
+static void
+fill_looks(
+	AxisRequestOut   out,
+	const gchar     *looks_from,
+	AxisPortalLooks *looks
+){
+	looks->from = NULL;
+	looks->by = NULL;
+	switch (out) {
+	case AXIS_REQUEST_OUT_HOME:
+		looks->by = "home";
+		break;
+	case AXIS_REQUEST_OUT_CINEMA:
+		looks->by = "cinema";
+		break;
+	case AXIS_REQUEST_OUT_RELEASE:
+		looks->by = "release";
+		break;
+	case AXIS_REQUEST_OUT_UNKNOWN:
+		looks->by = "none";
+		looks->from = "";
+		return;
+	default:
+		return;
+	}
+	looks->from = looks_from;
+}
+
 static void
 fill_view(
 	const AxisRequestInfo *info,
@@ -695,6 +725,8 @@ fill_view(
 	if (info->state == AXIS_REQUEST_STATE_DECLINED)
 		view->reason = info->decline_reason;
 	view->mine = info->requested_by == viewer ? "made" : "followed";
+	if (info->kind == AXIS_REQUEST_MOVIE && info->state == AXIS_REQUEST_STATE_APPROVED)
+		fill_looks(info->out, info->looks_from, &view->looks);
 	view->asked_at = info->created_us / G_USEC_PER_SEC;
 	view->changed_at = (info->decided_us != 0 ? info->decided_us : info->created_us) / G_USEC_PER_SEC;
 	/* A follower is told when they asked (began to follow), and of a change
@@ -926,6 +958,10 @@ write_titles(
 			axis_request_title_view(state, work->user_id, FALSE, TRUE, &view);
 			item->asked_by = view.asked_by;
 		}
+		/* Its own page: a movie not out yet says from when Axis looks for
+		 * it, before anyone asks. */
+		if (single && title->kind == AXIS_META_KIND_FILM && state != NULL)
+			fill_looks(state->out, state->looks_from, &item->looks);
 		if (single && title->kind == AXIS_META_KIND_SERIES) {
 			g_autofree gchar *shown = NULL;
 			guint k;

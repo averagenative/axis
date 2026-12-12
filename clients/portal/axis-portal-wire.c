@@ -497,13 +497,62 @@ read_season(
 
 /* @with_seasons: the title is the one of the `title` operation, which may
  * carry "seasons"; a title of a list never does. */
+/* (home-release-date.)  "looks_from" and "looks_by" of a movie that is not
+ * out yet: both or neither, a day that is a date, or "" with "none" alone.
+ * FALSE: the answer breaks the rules. */
+static gboolean
+read_looks(
+	const AxisJsonNode *node,
+	AxisPortalLooksBy  *by,
+	gchar               from[11]
+){
+	static const gchar *const whys[] = { "", "home", "cinema", "release", "none", NULL };
+	const gchar *day;
+	guint year = 0;
+	guint month = 0;
+	guint mday = 0;
+	gint why;
+	gsize i;
+
+	*by = AXIS_PORTAL_LOOKS_NONE;
+	from[0] = '\0';
+	if (!has_member(node, "looks_from") && !has_member(node, "looks_by"))
+		return TRUE;
+	day = text_member(node, "looks_from");
+	why = word_of(text_member(node, "looks_by"), whys);
+	if (day == NULL || why <= 0)
+		return FALSE;
+	if (why == AXIS_PORTAL_LOOKS_UNKNOWN) {
+		if (day[0] != '\0')
+			return FALSE;
+		*by = AXIS_PORTAL_LOOKS_UNKNOWN;
+		return TRUE;
+	}
+	/* YYYY-MM-DD, digits where digits go, and a day of the calendar. */
+	if (strlen(day) != 10 || day[4] != '-' || day[7] != '-')
+		return FALSE;
+	for (i = 0; i < 10; i++) {
+		if (i != 4 && i != 7 && !g_ascii_isdigit(day[i]))
+			return FALSE;
+	}
+	year = (guint)g_ascii_strtoull(day, NULL, 10);
+	month = (guint)g_ascii_strtoull(day + 5, NULL, 10);
+	mday = (guint)g_ascii_strtoull(day + 8, NULL, 10);
+	if (year < 1 || year > MAX_YEAR || !g_date_valid_dmy((GDateDay)mday, (GDateMonth)month, (GDateYear)year))
+		return FALSE;
+	g_strlcpy(from, day, 11);
+	*by = (AxisPortalLooksBy)why;
+	return TRUE;
+}
+
 static AxisPortalTitleInfo *
 read_title(
 	const AxisJsonNode *node,
 	gboolean            with_seasons
 ){
 	static const gchar *const defined[] = {
-		"id", "kind", "name", "year", "overview", "has_poster", "state", "asked_by", "seasons", NULL
+		"id", "kind", "name", "year", "overview", "has_poster", "state", "asked_by", "seasons", "looks_from",
+		"looks_by", NULL
 	};
 	g_autoptr(AxisPortalTitleInfo) title = g_new0(AxisPortalTitleInfo, 1);
 	const gchar *name;
@@ -554,6 +603,11 @@ read_title(
 			g_array_append_val(title->seasons, season);
 		}
 	}
+	/* Only of a movie, on its own page. */
+	if (!read_looks(node, &title->looks_by, title->looks_from))
+		return NULL;
+	if (title->looks_by != AXIS_PORTAL_LOOKS_NONE && (!with_seasons || title->kind != AXIS_PORTAL_KIND_IS_MOVIE))
+		return NULL;
 	return g_steal_pointer(&title);
 }
 
@@ -614,7 +668,7 @@ read_request(const AxisJsonNode *node)
 {
 	static const gchar *const defined[] = {
 		"id", "title", "kind", "name", "year", "seasons", "state", "have", "of", "cause", "reason", "mine",
-		"asked_at", "changed_at", NULL
+		"asked_at", "changed_at", "looks_from", "looks_by", NULL
 	};
 	static const gchar *const causes[] = { "", "not_added", "download_failed", "needs_admin", "removed", NULL };
 	static const gchar *const mine[] = { "followed", "made", NULL };
@@ -682,6 +736,12 @@ read_request(const AxisJsonNode *node)
 			return NULL;
 		request->reason = clean_text(reason, AXIS_PORTAL_WIRE_REASON_MAX_CHARS);
 	}
+	/* Only of an approved movie. */
+	if (!read_looks(node, &request->looks_by, request->looks_from))
+		return NULL;
+	if (request->looks_by != AXIS_PORTAL_LOOKS_NONE &&
+	    (request->kind != AXIS_PORTAL_KIND_IS_MOVIE || request->state != AXIS_PORTAL_REQUEST_APPROVED))
+		return NULL;
 	return g_steal_pointer(&request);
 }
 

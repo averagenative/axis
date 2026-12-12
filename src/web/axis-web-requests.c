@@ -222,7 +222,7 @@ done_message(const gchar *key)
 {
 	static const struct { const gchar *key; const gchar *message; } messages[] = {
 		{ "requested", "Requested. It waits for an administrator." },
-		{ "request_approved", "Requested and approved. Axis is looking for it." },
+		{ "request_approved", "Requested and approved. Axis looks for it as soon as it is out." },
 		{ "request_followed", "It was requested already: you now follow that request." },
 		{ "request_available", "It is in the library already. Nothing was requested." },
 		{ "request_unchanged", "You asked for it already. Nothing changed." },

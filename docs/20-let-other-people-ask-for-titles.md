@@ -49,7 +49,7 @@ the profile, and no request is approved automatically.
    | --- | --- |
    | **Can be requested** | Nobody asked for it, and it is not in the library. |
    | **Requested** | Someone asked, and the request waits for an administrator. |
-   | **Approved** | An administrator approved it, and Axis is looking for it. |
+   | **Approved** | An administrator approved it. Axis is looking for it, or looks for it when it is out. |
    | **Downloading** | Axis found it and is downloading it. |
    | **Partly available** | A series: some of its aired episodes are in the library. |
    | **Available** | It is in the library. |
@@ -57,6 +57,14 @@ the profile, and no request is approved automatically.
    | **Closed to requests** | An administrator decided that nobody can ask for it. |
 
 3. Select **Request**. Axis shows "Requested. It waits for an administrator."
+
+A movie that is not out yet is looked for only when it is out. By default,
+that is the day it comes out to buy, rent or stream (see [Know when a movie
+counts as released](04-find-and-download-a-movie.md#know-when-a-movie-counts-as-released)).
+Once such a request is approved, it says when, for example "Approved: Axis
+looks for it when it is released, expected 2031-05-17". If no date is known,
+it says "Approved: Axis looks for it when it is released; no date is known
+yet".
 
 If someone asked for the same movie before you, Axis shows "It was requested
 already: you now follow that request." Following a request counts nothing
@@ -96,6 +104,10 @@ A request that failed says why in one of three sentences:
 | "The title could not be added." | An administrator has to look at it. |
 | "A download failed. Axis is looking again." | Axis tries the next release by itself. |
 | "A download finished and needs the administrator." | The download arrived, and an administrator must decide how to import it. |
+
+An approved movie that is not out yet says when Axis looks for it, for
+example "Approved: Axis looks for it when it is released, expected
+2031-05-17". Nothing is wrong: Axis searches for it on that day by itself.
 
 A request that reads **Removed from Axis** is closed: an administrator
 removed the title after it was added. You can ask for the title again. The
@@ -295,14 +307,18 @@ what someone who takes over the portal can and cannot do.
    **Released**: the movies that came out to buy, rent or stream in the last
    four months, in the region set in Axis. A movie that is still in cinemas
    often has no release to download yet. **Released** holds movies only; on
-   the TV tab it is empty. Axis still searches for a movie by its own rule,
-   which can wait longer than the list does: see [Find a movie that is out to
-   buy or stream](04-find-and-download-a-movie.md#find-a-movie-that-is-out-to-buy-or-stream).
+   the TV tab it is empty. Axis searches for a movie by its own rule, which in
+   rare cases waits longer than the list does: see [Find a movie that is out
+   to buy or stream](04-find-and-download-a-movie.md#find-a-movie-that-is-out-to-buy-or-stream).
 3. Open the title. The page shows its state, as in [Ask for a
-   movie](#ask-for-a-movie-users).
+   movie](#ask-for-a-movie-users). A movie that is not out yet also says so
+   before you ask, and from when Axis looks for it, for example "Not out to
+   buy or stream yet. Axis looks for it from 2031-03-04, the day it comes out
+   to buy or stream."
 4. Select **Request**. For a series, choose the whole series, the first
    season, the latest season, or the seasons that you tick.
-5. Open **My requests** to see what became of each request. To take back a
+5. Open **My requests** to see what became of each request. An approved
+   movie that is not out yet says when Axis looks for it. To take back a
    request that still waits, select **Withdraw**.
 
 A requester cannot change a password in the portal. You set it on the

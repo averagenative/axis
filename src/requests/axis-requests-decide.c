@@ -223,6 +223,19 @@ is_database_error(const GError *error)
 
 /* Adds or finds the movie.  *@problem: (transfer full) why it could not be
  * added. */
+AxisMovieAvailability
+axis_requests_movie_availability(AxisRequests *self)
+{
+	AxisMovieAvailability availability = AXIS_MOVIE_RELEASED;
+
+	if (self->settings != NULL && axis_settings_lookup(self->settings, AXIS_MOVIES_SETTING_AVAILABILITY, NULL) != NULL) {
+		g_autofree gchar *name = axis_settings_get_string(self->settings, AXIS_MOVIES_SETTING_AVAILABILITY);
+
+		axis_movie_availability_from_name(name, &availability);
+	}
+	return availability;
+}
+
 static gboolean
 place_movie(
 	AxisRequests  *self,
@@ -246,12 +259,7 @@ place_movie(
 	spec.root_id = root_id;
 	spec.profile_id = profile_id;
 	spec.monitored = TRUE;
-	spec.availability = AXIS_MOVIE_RELEASED;
-	if (self->settings != NULL && axis_settings_lookup(self->settings, AXIS_MOVIES_SETTING_AVAILABILITY, NULL) != NULL) {
-		g_autofree gchar *name = axis_settings_get_string(self->settings, AXIS_MOVIES_SETTING_AVAILABILITY);
-
-		axis_movie_availability_from_name(name, &spec.availability);
-	}
+	spec.availability = axis_requests_movie_availability(self);
 	spec.search_now = TRUE;
 	spec.user = user;
 	if (axis_movies_add(self->movies, &spec, movie_id, &local))
