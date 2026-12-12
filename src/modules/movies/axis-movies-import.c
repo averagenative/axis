@@ -1,8 +1,9 @@
 /*
  * axis-movies-import.c - the films' side of the import pipeline: whose a
  * download is (by its grab), what the film is called and how long it runs,
- * whether a file's name is the film's, linking the file to the film, and
- * the film's history
+ * whether a file's name is the film's, the film's own folder on disk
+ * (movies-existing-folder), linking the file to the film, and the film's
+ * history
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * The pipeline's core (src/import/) knows nothing of films; this is what
@@ -14,8 +15,11 @@
 
 #include <string.h>
 
+#include "identify/axis-identify-ids.h"
 #include "import/axis-import.h"
 #include "library/axis-library-hand.h"
+#include "library/axis-library-kind.h"
+#include "library/axis-library-name.h"
 
 static gint64
 row_int(
@@ -781,6 +785,521 @@ search_now(
 	return TRUE;
 }
 
+/* ── The film's own folder on disk (movies-existing-folder) ────── */
+
+/* At most this many of the film's present files are read for it (the first
+ * by their id, so that the same files give the same choice). */
+#define FOLDER_FILES_MAX 1000
+
+/* At most this many of the film's last files (recycled or missing, the
+ * newest first) are read for the folder of its last one. */
+#define LAST_FILES_MAX 200
+
+/* One folder that holds the film's present files, or held its last one. */
+typedef struct
+{
+	gint64       root_id;
+	gchar       *root_name;
+	gboolean     movies;	/* its library folder is one for movies */
+	gchar       *dir;	/* the stored form of the folder ('/' between names) */
+	guint        files;
+	gint64       newest_sec;
+	gint64       newest_nsec;
+	gboolean     shared;
+	gboolean     axis_form;
+	/* Why its name cannot be used (axis_import_folder_name_problem()), or
+	 * %NULL; and the identifier of another title its name carries ("TMDB
+	 * 6002"), or %NULL. */
+	const gchar *problem;
+	gchar       *foreign;
+} FilmFolder;
+
+static void
+film_folder_free(FilmFolder *g)
+{
+	g_free(g->root_name);
+	g_free(g->dir);
+	g_free(g->foreign);
+	g_free(g);
+}
+
+/* The folder is directly in its library folder ("Hearth 1995", not
+ * "Collection/Hearth 1995"). */
+static gboolean
+film_folder_direct(const FilmFolder *g)
+{
+	return strchr(g->dir, '/') == NULL;
+}
+
+/* The identifier of another title than @target that the folder's name
+ * @bytes carries, as shown ("TMDB 6002"), or %NULL: one of a scheme the film
+ * has an identifier of, with another value (as a series' folder is read:
+ * series-existing-folder). */
+static gchar *
+film_foreign_id(
+	const AxisImportTarget *target,
+	const gchar            *bytes
+){
+	AxisIdentifyIds ids;
+	g_autofree gchar *rest = axis_identify_name_ids(bytes, -1, &ids);
+
+	if (ids.tmdb[0] != '\0' && target->tmdb_id != NULL && target->tmdb_id[0] != '\0' &&
+	    strcmp(ids.tmdb, target->tmdb_id) != 0)
+		return g_strdup_printf("TMDB %s", ids.tmdb);
+	if (ids.imdb[0] != '\0' && target->imdb_id != NULL && target->imdb_id[0] != '\0' &&
+	    g_ascii_strcasecmp(ids.imdb, target->imdb_id) != 0)
+		return g_strdup_printf("IMDb %s", ids.imdb);
+	return NULL;
+}
+
+/* Its name read (whether it can be written exactly, Axis's own form, another
+ * title's identifier). */
+static void
+film_folder_read(
+	const AxisImportTarget *target,
+	FilmFolder             *g,
+	const gchar *const     *axis_names,
+	guint                   n_names
+){
+	g_autofree gchar *bytes = NULL;
+	guint k;
+
+	if (!film_folder_direct(g))
+		return;
+	g->problem = axis_import_folder_name_problem(g->dir, &bytes);
+	if (bytes == NULL)
+		return;
+	for (k = 0; k < n_names; k++) {
+		if (axis_names[k] != NULL && strcmp(axis_names[k], bytes) == 0)
+			g->axis_form = TRUE;
+	}
+	g->foreign = film_foreign_id(target, bytes);
+}
+
+/* Whether @g can be the film's folder, but for its name. */
+static gboolean
+film_folder_candidate(const FilmFolder *g)
+{
+	return g->movies && film_folder_direct(g) && !g->shared && g->foreign == NULL;
+}
+
+/* Whether @a is to be chosen before @b, as a series' folder is: the most
+ * files; on a tie the one not in Axis's own form when exactly one of the tied
+ * is not (@one_not: that one, or NULL); then the newest file; then the lowest
+ * library folder; then the name, byte-wise. */
+static gboolean
+film_folder_before(
+	const FilmFolder *a,
+	const FilmFolder *b,
+	const FilmFolder *one_not
+){
+	if (a->files != b->files)
+		return a->files > b->files;
+	if (one_not != NULL && (a == one_not || b == one_not))
+		return a == one_not;
+	if (a->newest_sec != b->newest_sec)
+		return a->newest_sec > b->newest_sec;
+	if (a->newest_nsec != b->newest_nsec)
+		return a->newest_nsec > b->newest_nsec;
+	if (a->root_id != b->root_id)
+		return a->root_id < b->root_id;
+	return strcmp(a->dir, b->dir) < 0;
+}
+
+static gint
+film_folder_order(
+	gconstpointer a,
+	gconstpointer b,
+	gpointer      one_not
+){
+	const FilmFolder *x = *(const FilmFolder *const *)a;
+	const FilmFolder *y = *(const FilmFolder *const *)b;
+
+	if (x == y)
+		return 0;
+	return film_folder_before(x, y, one_not) ? -1 : 1;
+}
+
+/* Marks the folders of @groups that are shared with another title: a
+ * present file under one is another movie's or a series', or identification
+ * linked a folder or a file under it (or it) to another title. */
+static gboolean
+film_folders_shared(
+	AxisDbConn              *conn,
+	const AxisImportTarget  *target,
+	GPtrArray               *groups,
+	GError                 **error
+){
+	g_autoptr(AxisDbResult) shared = NULL;
+	g_autoptr(GString) roots = g_string_new("{");
+	g_autoptr(GString) tops = g_string_new("{");
+	g_autofree gchar *movie = axis_movies_int_text(target->owner_id);
+	g_autofree gchar *title = axis_movies_int_text(target->title_id);
+	const gchar *params[4];
+	guint i;
+
+	if (groups->len == 0)
+		return TRUE;
+	for (i = 0; i < groups->len; i++) {
+		const FilmFolder *g = g_ptr_array_index(groups, i);
+		g_autoptr(GString) quoted = g_string_new(NULL);
+		const gchar *p;
+
+		/* An array literal of text: each name quoted, '"' and '\' escaped. */
+		for (p = g->dir; *p != '\0'; p++) {
+			if (*p == '"' || *p == '\\')
+				g_string_append_c(quoted, '\\');
+			g_string_append_c(quoted, *p);
+		}
+		g_string_append_printf(roots, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", g->root_id);
+		g_string_append_printf(tops, "%s\"%s\"", i > 0 ? "," : "", quoted->str);
+	}
+	g_string_append_c(roots, '}');
+	g_string_append_c(tops, '}');
+	params[0] = movie;
+	params[1] = roots->str;
+	params[2] = tops->str;
+	params[3] = title;
+	if (!axis_db_conn_exec(conn, "SELECT g.ord FROM unnest($2::bigint[], $3::text[]) WITH ORDINALITY AS g(root_id, top, ord)"
+	        " WHERE EXISTS (SELECT 1 FROM library_file o LEFT JOIN movie_file omf ON omf.file_id = o.id"
+	        "   LEFT JOIN series_file osf ON osf.file_id = o.id"
+	        "   WHERE o.root_id = g.root_id AND o.state = 'present' AND starts_with(o.rel_path, g.top || '/')"
+	        "   AND left(o.rel_path, 600) COLLATE \"C\" >= left(g.top || '/', 600)"
+	        "   AND (length(g.top) >= 599 OR left(o.rel_path, 600) COLLATE \"C\" < g.top || '0')"
+	        "   AND ((omf.movie_id IS NOT NULL AND omf.movie_id <> $1::bigint) OR osf.series_id IS NOT NULL))"
+	        " OR EXISTS (SELECT 1 FROM library_identity li WHERE li.root_id = g.root_id AND li.state = 'linked'"
+	        "   AND li.title_id IS NOT NULL AND li.title_id <> $4::bigint"
+	        "   AND (li.rel_path = g.top OR starts_with(li.rel_path, g.top || '/')))", 4, params, &shared, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(shared); i++) {
+		gint64 ord = row_int(shared, i, 0, 0);
+
+		if (ord >= 1 && ord <= (gint64)groups->len)
+			((FilmFolder *)g_ptr_array_index(groups, (guint)(ord - 1)))->shared = TRUE;
+	}
+	return TRUE;
+}
+
+/* Why the folder @g (@subject: "the folder its file is in") cannot be the
+ * film's, as the end of a sentence; %NULL when it can. */
+static gchar *
+film_folder_refusal(
+	const FilmFolder *g,
+	const gchar      *subject
+){
+	g_autofree gchar *shown = axis_library_name_display(g->dir);
+
+	if (!g->movies)
+		return g_strdup_printf("%s, %s, is in %s, which is not a library folder for movies", subject, shown,
+			g->root_name != NULL ? g->root_name : "another library folder");
+	if (!film_folder_direct(g))
+		return g_strdup_printf("%s, %s, is not a folder directly in the library folder", subject, shown);
+	if (g->shared)
+		return g_strdup_printf("%s, %s, also holds files of another title, so Axis does not put this movie's files "
+			"there", subject, shown);
+	if (g->foreign != NULL)
+		return g_strdup_printf("%s, %s, has the identifier of another title in its name (%s), so Axis does not put "
+			"this movie's files there", subject, shown, g->foreign);
+	if (g->problem != NULL) {
+		g_autofree gchar *exact = axis_library_name_exact(g->dir);
+
+		return g_strdup_printf("the name of %s, %s, %s, and Axis uses a folder's name only when it can write it "
+			"exactly", subject, exact, g->problem);
+	}
+	return NULL;
+}
+
+/* @g refused (@why), into @target; a shared folder is named, so that the
+ * core can tell when it is the very folder Axis names. */
+static void
+film_folder_refused(
+	AxisImportTarget *target,
+	const FilmFolder *g,
+	gchar            *why
+){
+	target->folder_refused = why;
+	if (g != NULL && g->shared && g->movies && film_folder_direct(g)) {
+		target->folder_shared_root_id = g->root_id;
+		target->folder_shared = g_strdup(g->dir);
+	}
+}
+
+/* The names Axis gives the film's folder, under each of its layouts. */
+static void
+film_axis_names(
+	const AxisImportTarget *target,
+	gchar                 **names
+){
+	names[0] = axis_import_film_folder_name(target, AXIS_IMPORT_LAYOUT_TMDB);
+	names[1] = axis_import_film_folder_name(target, AXIS_IMPORT_LAYOUT_JELLYFIN);
+	names[2] = axis_import_film_folder_name(target, AXIS_IMPORT_LAYOUT_PLAIN);
+}
+
+/* A film with no file on disk: the folder that held its last file (the
+ * newest of the files of it that went into the recycle folder, by an
+ * upgrade or by a person, and of its files a scan found missing), else the
+ * folder identification linked to it. */
+static gboolean
+last_folder(
+	AxisDbConn        *conn,
+	AxisImportTarget  *target,
+	GError           **error
+){
+	g_autoptr(AxisDbResult) last = NULL;
+	g_autoptr(GPtrArray) one = g_ptr_array_new_with_free_func((GDestroyNotify)film_folder_free);
+	g_autofree gchar *movie = axis_movies_int_text(target->owner_id);
+	g_autofree gchar *title = axis_movies_int_text(target->title_id);
+	gchar *names[3];
+	const gchar *params[2];
+	const gchar *rel;
+	const gchar *kind;
+	const gchar *subject;
+	const gchar *slash;
+	FilmFolder *g;
+	gchar *why;
+	gint at = -1;
+	guint i;
+	guint k;
+
+	params[0] = movie;
+	params[1] = title;
+	/* The newest first.  A recycled file's place is recorded from its volume:
+	 * its library folder is the deepest one on that volume that holds the
+	 * place.  (The recycle record says nothing of a file's kind, and an
+	 * upgrade retires the old file's subtitles with it: the first video by
+	 * its name is taken, as a scan would tell it.) */
+	if (!axis_db_conn_exec(conn, "SELECT x.root_id, x.root_name, x.movies, x.rel, x.kind FROM ("
+	        " (SELECT DISTINCT ON (ir.id) r.id AS root_id, r.name AS root_name, r.media_type = 'movies' AS movies,"
+	        "  CASE WHEN r.rel_path = '' THEN ir.original_path"
+	        "  ELSE substr(ir.original_path, length(r.rel_path) + 2) END AS rel, 'recycled' AS kind,"
+	        "  ir.retired_at AS at, ir.id AS ord"
+	        " FROM import_recycle ir JOIN library_root r ON r.volume_id = ir.volume_id"
+	        "  AND (r.rel_path = '' OR starts_with(ir.original_path, r.rel_path || '/'))"
+	        " WHERE (ir.owner_module = '" AXIS_MOVIES_MODULE_ID "' AND ir.owner_id = $1::bigint)"
+	        "  OR ir.import_id IN (SELECT i.id FROM import i WHERE i.module = '" AXIS_MOVIES_MODULE_ID "'"
+	        "  AND i.owner_id = $1::bigint)"
+	        " ORDER BY ir.id, length(r.rel_path) DESC)"
+	        " UNION ALL"
+	        " (SELECT lf.root_id, r.name, r.media_type = 'movies', lf.rel_path, 'missing',"
+	        "  coalesce(lf.missing_at, lf.suspected_at), lf.id"
+	        " FROM movie_file mf JOIN library_file lf ON lf.id = mf.file_id JOIN library_root r ON r.id = lf.root_id"
+	        " WHERE mf.movie_id = $1::bigint AND lf.state <> 'present' AND lf.kind = 'video')"
+	        ") x ORDER BY x.at DESC NULLS LAST, x.ord DESC LIMIT " G_STRINGIFY(LAST_FILES_MAX), 1, params, &last,
+	        error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(last) && at < 0; i++) {
+		const gchar *path = axis_db_result_get_text(last, i, 3);
+		const gchar *base;
+
+		kind = axis_db_result_get_text(last, i, 4);
+		if (path == NULL || kind == NULL)
+			continue;
+		base = strrchr(path, '/');
+		base = base != NULL ? base + 1 : path;
+		if (strcmp(kind, "missing") == 0 || axis_file_kind_from_name(base, strlen(base)) == AXIS_FILE_KIND_VIDEO)
+			at = (gint)i;
+	}
+	if (at < 0) {
+		g_clear_pointer(&last, axis_db_result_free);
+		at = 0;
+		if (!axis_db_conn_exec(conn, "SELECT li.root_id, r.name, r.media_type = 'movies', li.rel_path, 'identified'"
+		        " FROM library_identity li JOIN library_root r ON r.id = li.root_id WHERE li.title_id = $1::bigint"
+		        " AND li.state = 'linked' AND li.unit_kind = 'folder' ORDER BY li.id DESC LIMIT 1", 1, params + 1,
+		        &last, error))
+			return FALSE;
+	}
+	if (axis_db_result_get_n_rows(last) == 0)
+		return TRUE;
+	rel = axis_db_result_get_text(last, (guint)at, 3);
+	kind = axis_db_result_get_text(last, (guint)at, 4);
+	if (rel == NULL || rel[0] == '\0' || kind == NULL)
+		return TRUE;
+	target->folder_from = strcmp(kind, "recycled") == 0 ? AXIS_IMPORT_FOLDER_FROM_RECYCLED :
+		strcmp(kind, "missing") == 0 ? AXIS_IMPORT_FOLDER_FROM_MISSING : AXIS_IMPORT_FOLDER_FROM_IDENTIFIED;
+	subject = target->folder_from == AXIS_IMPORT_FOLDER_FROM_IDENTIFIED ?
+		"the folder identification linked to the movie" : "the folder its last file was in";
+	g = g_new0(FilmFolder, 1);
+	g_ptr_array_add(one, g);
+	g->root_id = row_int(last, (guint)at, 0, 0);
+	g->root_name = row_text(last, (guint)at, 1);
+	axis_db_result_get_boolean(last, (guint)at, 2, &g->movies);
+	if (target->folder_from == AXIS_IMPORT_FOLDER_FROM_IDENTIFIED) {
+		g->dir = g_strdup(rel);
+	} else {
+		slash = strrchr(rel, '/');
+		/* Directly in the library folder: no folder of its own. */
+		if (slash == NULL || slash == rel) {
+			target->folder_refused = g_strdup("its last file lay directly in the library folder, in no folder of its "
+				"own");
+			return TRUE;
+		}
+		g->dir = g_strndup(rel, (gsize)(slash - rel));
+	}
+	film_axis_names(target, names);
+	film_folder_read(target, g, (const gchar *const *)names, G_N_ELEMENTS(names));
+	for (k = 0; k < G_N_ELEMENTS(names); k++)
+		g_free(names[k]);
+	if (g->movies && film_folder_direct(g) && !film_folders_shared(conn, target, one, error))
+		return FALSE;
+	why = film_folder_refusal(g, subject);
+	if (why != NULL) {
+		film_folder_refused(target, g, why);
+		return TRUE;
+	}
+	target->folder_root_id = g->root_id;
+	target->folder = g_strdup(g->dir);
+	return TRUE;
+}
+
+static gboolean
+own_folder(
+	gpointer           data,
+	AxisDbConn        *conn,
+	AxisImportTarget  *target,
+	GError           **error
+){
+	g_autoptr(AxisDbResult) files = NULL;
+	g_autoptr(GPtrArray) groups = g_ptr_array_new_with_free_func((GDestroyNotify)film_folder_free);
+	g_autoptr(GPtrArray) order = NULL;
+	g_autoptr(GHashTable) by_place = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_autofree gchar *movie = axis_movies_int_text(target->owner_id);
+	gchar *names[3];
+	const FilmFolder *chosen = NULL;
+	const FilmFolder *one_not = NULL;
+	const FilmFolder *biggest = NULL;
+	const gchar *params[1];
+	gboolean pinned = target->folder != NULL && target->folder_root_id > 0;
+	guint n_rows;
+	guint loose = 0;
+	guint total = 0;
+	guint not_axis = 0;
+	guint best_files = 0;
+	guint i;
+
+	(void)data;
+	params[0] = movie;
+	/* Every present video of the film, in any library folder: one more than
+	 * are counted, to know that there are more. */
+	if (!axis_db_conn_exec(conn, "SELECT lf.root_id, r.name, r.media_type = 'movies', lf.rel_path, lf.mtime_sec,"
+	        " lf.mtime_nsec FROM movie_file mf JOIN library_file lf ON lf.id = mf.file_id"
+	        " JOIN library_root r ON r.id = lf.root_id"
+	        " WHERE mf.movie_id = $1::bigint AND lf.state = 'present' AND lf.kind = 'video'"
+	        " ORDER BY lf.id LIMIT " G_STRINGIFY(FOLDER_FILES_MAX) " + 1", 1, params, &files, error))
+		return FALSE;
+	n_rows = axis_db_result_get_n_rows(files);
+	if (n_rows > FOLDER_FILES_MAX) {
+		target->folder_capped = TRUE;
+		n_rows = FOLDER_FILES_MAX;
+	}
+	for (i = 0; i < n_rows; i++) {
+		const gchar *rel = axis_db_result_get_text(files, i, 3);
+		const gchar *slash = rel != NULL ? strrchr(rel, '/') : NULL;
+		gint64 root_id = row_int(files, i, 0, 0);
+		gint64 sec = row_int(files, i, 4, 0);
+		gint64 nsec = row_int(files, i, 5, 0);
+		g_autofree gchar *dir = NULL;
+		g_autofree gchar *key = NULL;
+		FilmFolder *g;
+
+		if (rel == NULL)
+			continue;
+		total++;
+		/* Directly in the library folder: no folder of its own. */
+		if (slash == NULL || slash == rel) {
+			loose++;
+			continue;
+		}
+		dir = g_strndup(rel, (gsize)(slash - rel));
+		key = g_strdup_printf("%" G_GINT64_FORMAT "/%s", root_id, dir);
+		g = g_hash_table_lookup(by_place, key);
+		if (g == NULL) {
+			g = g_new0(FilmFolder, 1);
+			g->root_id = root_id;
+			g->root_name = row_text(files, i, 1);
+			axis_db_result_get_boolean(files, i, 2, &g->movies);
+			g->dir = g_strdup(dir);
+			g->newest_sec = G_MININT64;
+			g_ptr_array_add(groups, g);
+			g_hash_table_insert(by_place, g_steal_pointer(&key), g);
+		}
+		g->files++;
+		if (sec > g->newest_sec || (sec == g->newest_sec && nsec > g->newest_nsec)) {
+			g->newest_sec = sec;
+			g->newest_nsec = nsec;
+		}
+	}
+	/* The folder an earlier run of the import used: kept, with the counts
+	 * (no choice is made). */
+	if (pinned) {
+		g_autofree gchar *key = g_strdup_printf("%" G_GINT64_FORMAT "/%s", target->folder_root_id, target->folder);
+		const FilmFolder *g = g_hash_table_lookup(by_place, key);
+
+		target->folder_files = g != NULL ? g->files : 0;
+		target->folder_others = total - target->folder_files;
+		target->folder_places = groups->len - (g != NULL ? 1 : 0) + (loose > 0 ? 1 : 0);
+		return TRUE;
+	}
+	/* No file on disk: the folder of its last one. */
+	if (total == 0)
+		return last_folder(conn, target, error);
+	if (!film_folders_shared(conn, target, groups, error))
+		return FALSE;
+	film_axis_names(target, names);
+	order = g_ptr_array_new();
+	for (i = 0; i < groups->len; i++) {
+		FilmFolder *g = g_ptr_array_index(groups, i);
+
+		if (biggest == NULL || film_folder_before(g, biggest, NULL))
+			biggest = g;
+		film_folder_read(target, g, (const gchar *const *)names, G_N_ELEMENTS(names));
+		if (!film_folder_candidate(g))
+			continue;
+		g_ptr_array_add(order, g);
+		best_files = MAX(best_files, g->files);
+	}
+	for (i = 0; i < G_N_ELEMENTS(names); i++)
+		g_free(names[i]);
+	/* The tie on the most files: the one not in Axis's own form, when exactly
+	 * one of the tied is not. */
+	for (i = 0; i < order->len; i++) {
+		const FilmFolder *g = g_ptr_array_index(order, i);
+
+		if (g->files == best_files && !g->axis_form) {
+			not_axis++;
+			one_not = g;
+		}
+	}
+	if (not_axis != 1)
+		one_not = NULL;
+	/* The first by the rule whose name Axis can write exactly. */
+	g_ptr_array_sort_with_data(order, film_folder_order, (gpointer)one_not);
+	for (i = 0; i < order->len && chosen == NULL; i++) {
+		const FilmFolder *g = g_ptr_array_index(order, i);
+
+		if (g->problem == NULL)
+			chosen = g;
+	}
+	if (chosen == NULL) {
+		/* Files, but no folder of theirs that can be used: Axis's own name, and
+		 * why, of the folder that holds the most of them. */
+		const FilmFolder *g = order->len > 0 ? g_ptr_array_index(order, 0) : biggest;
+
+		if (g != NULL)
+			film_folder_refused(target, g, film_folder_refusal(g, g->files == 1 ? "the folder its file is in" :
+				"the folder its files are in"));
+		else if (loose > 0)
+			target->folder_refused = g_strdup(loose == 1 ? "its file lies directly in the library folder, in no folder "
+				"of its own" : "its files lie directly in the library folder, in no folder of their own");
+		return TRUE;
+	}
+	target->folder_root_id = chosen->root_id;
+	target->folder = g_strdup(chosen->dir);
+	target->folder_files = chosen->files;
+	target->folder_others = total - chosen->files;
+	target->folder_places = groups->len - 1 + (loose > 0 ? 1 : 0);
+	return TRUE;
+}
+
 static const AxisImportOwnerInfo owner_info = {
 	AXIS_MOVIES_MODULE_ID,
 	"movie",
@@ -803,7 +1322,7 @@ static const AxisImportOwnerInfo owner_info = {
 	file_link,
 	file_title,
 	search_now,
-	NULL	/* own_folder: a film's folder is the one Axis names (series-existing-folder) */
+	own_folder
 };
 
 void

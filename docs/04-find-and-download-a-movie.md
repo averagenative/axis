@@ -698,6 +698,91 @@ you tick the box.
 If you use Plex or Jellyfin, Axis can ask it to rescan the one folder the
 import changed. The Setup guide step **Media servers (Plex, Jellyfin)** connects one.
 
+## Where the movie's file goes
+
+When Axis imports a movie's file, it puts the file in the movie's own folder
+on disk. Axis makes a folder of its own name, such as `Hearth (1995)
+{tmdb-6001}`, only for a movie that has no folder yet. A movie that you
+brought over in a folder of another name keeps getting its files in that
+folder, so its subtitles, pictures and `.nfo` files stay beside its video.
+
+For example, if your **Movies** library folder holds
+`Hearth 1995 Remastered/Hearth.1995.WEB-DL.1080p.mkv` and a better release is
+imported, the new file goes to:
+
+```text
+Movies/Hearth 1995 Remastered/Hearth (1995) {tmdb-6001} [BluRay 1080p][DTS-HD MA 5.1][x264]-GRP.mkv
+```
+
+The old file goes to the recycle folder of its disk, as for any replacement.
+
+Axis finds the movie's own folder as follows:
+
+- If the movie has a file on disk, the folder that holds it. If its files are
+  in several folders, the folder that holds the most of them. If two folders
+  hold as many, Axis prefers a folder whose name is not the one Axis gives
+  the movie, then the folder that holds the most recently changed file, then
+  the folder in the library folder that you added first, and then the first
+  name in byte order.
+- If the movie has no file on disk, the folder that held its last file. That
+  is the file that you deleted with **Delete this file** or **Delete and
+  search for a replacement**, the file that an import replaced, or the file
+  that a scan found missing, whichever was last.
+- If Axis knows of no last file, the folder that identification linked to
+  the movie.
+- The file always gets the name Axis gives it. Only the folder is the
+  movie's own.
+
+Axis replaces no file because of this. It only decides where a file that is
+imported anyway goes. See
+[Choose whether Axis replaces a file with a better release](#choose-whether-axis-replaces-a-file-with-a-better-release).
+
+Axis does not use the movie's folder in the following cases, and puts the
+file in the folder that Axis names instead:
+
+- The movie's file lies directly in the library folder, in no folder of its
+  own.
+- The folder is inside another folder of the library folder, such as
+  `Collection/Hearth 1995`.
+- The folder also holds a file of another movie or of a series, or
+  identification linked it or something in it to another title.
+- The folder's name carries the identifier of another title, such as
+  `{tmdb-6002}` for a movie whose TMDb number is another.
+- The folder's name is not valid UTF-8, or Axis cannot write it exactly.
+- The folder is in a library folder that is not for movies.
+- The folder is gone from the disk, or is a symbolic link now. Axis does not
+  make a folder again that was removed.
+
+The movie's folder can be in another **Movies** library folder than the one
+the movie's **Destination** names, on another disk. Axis uses it only when
+that disk can take the file now: it is online and not mounted read-only, and
+it has room for a copy of the download with **Free space to keep when
+copying** to spare. Axis also does not copy a file to that disk when the
+download is on the disk of the movie's **Destination**, where the import
+would rename or hardlink it instead. In each of these cases, the file goes to
+the folder that Axis names, in the movie's **Destination**.
+
+Once an import has placed the file, a later run of the same import finishes
+in the same folder, even if the movie's files point to another folder by
+then. If that disk cannot take the file, for example because it is mounted
+read-only, the import waits until it can.
+
+The import's page says where the file went and why, in one sentence, and so
+does the movie's history. For example:
+
+- "Imported into the movie's own folder Hearth 1995 Remastered, the folder of
+  its file on disk."
+- "Imported into the movie's own folder Hearth 1995 Remastered, where its
+  last file was before it went into the recycle folder."
+- "Imported into Axis's own folder for the movie, Hearth (1995) {tmdb-6001}:
+  its file lies directly in the library folder, in no folder of its own."
+
+The page says nothing about the folder when the movie had no folder, or when
+its folder is the one that Axis names.
+
+Axis moves no file that is already in the library. A movie whose files are
+in two folders stays in two folders.
+
 ## What can go wrong
 
 | What you see | What to do |
@@ -716,11 +801,17 @@ import changed. The Setup guide step **Media servers (Plex, Jellyfin)** connects
 | A search job is **Failed** on the **Jobs** page | Open the job and select **Retry job**. Axis runs that same job again, with its attempts counted from the start, and lists how the earlier run ended under **Earlier runs of this job**. If another job is already searching for the movie, **Retry job** names that job and runs nothing; follow that job instead. If you do not want the job to run again, select **Dismiss**: the job stays, but **Failed** no longer lists it and the notice about failed jobs no longer counts it. See [Jobs that failed for good](19-see-what-needs-your-attention.md#jobs-that-failed-for-good). |
 | The download is done and the import is **Blocked** | Open the import. The **What resolves it** card offers **Import anyway** (tick "I checked: it is this movie"), **Import this file**, **Assign to it** for another movie, or **Dismiss (leave the download where it is)**. |
 | The import is **Waiting**: its path does not map | Add a path mapping on the client's page. |
+| A new file went into a folder that Axis named, beside the movie's own folder | Read the import's page: its sentence says why Axis did not use the movie's own folder. For a disk that was read-only, offline or full, put the disk right; the next import of the movie goes to its own folder again. See [Where the movie's file goes](#where-the-movies-file-goes). |
+| A movie's files are in two folders | This is expected for a movie that was split before: Axis puts each new file in the folder that holds the most of the movie's files, and does not move or merge the files that are already there. |
 
 ## Verified
 
 - One movie has been taken end to end on a real server: search, SABnzbd,
   a hardlinked import, and Plex.
+- Where the movie's file goes, in its own folder or in the folder that Axis
+  names, has run in the tests only, with made-up movies, on scratch folders
+  and on small disks that the tests mount. It has not run on a real library
+  yet.
 - Imports that move the files (the default now) have run on a real server
   for one Usenet download and one torrent, on the same disk. The cross-disk
   copy path has not run on real hardware.

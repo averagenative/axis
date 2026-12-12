@@ -2457,12 +2457,13 @@ old_hearth(
 		" 'webdl_1080p', 'Hearth.1995.1080p.WEB-DL.x264-OLD')", file_id, movie);
 }
 
-/* import-from-arr, task 3.8: what an upgrade does with a movie whose file
- * lies in a folder Axis did not name (Radarr named it) and whose link was
- * brought over.  The new file goes into the folder of Axis's own naming, and
- * the Radarr-named file is retired by the ordinary retirement, wherever it
- * lies: the movie is never left with two copies, and nothing is deleted
- * outright.  What else was in Radarr's folder stays there, untouched. */
+/* import-from-arr, task 3.8, as movies-existing-folder changed it: what an
+ * upgrade does with a movie whose file lies in a folder Axis did not name
+ * (Radarr named it) and whose link was brought over.  The new file goes into
+ * that folder, the film's own, under the name Axis gives it, and the
+ * Radarr-named file is retired by the ordinary retirement: the movie is never
+ * left with two copies or two folders, and nothing is deleted outright.  What
+ * else was in Radarr's folder stays there, beside the new file. */
 #define RADARR_FOLDER "Hearth 1995 Remastered"
 #define RADARR_FILE   "Hearth.1995.WEB-DL.1080p.mkv"
 
@@ -2476,8 +2477,9 @@ test_upgrade_of_a_brought_file(Fixture *fx, gconstpointer data)
 	g_autofree gchar *radarr_folder = g_build_filename(fx->films, RADARR_FOLDER, NULL);
 	g_autofree gchar *axis_folder = g_build_filename(fx->films, HEARTH_FOLDER, NULL);
 	g_autofree gchar *recycled = g_build_filename(fx->disk, ".axis-recycle", "films", RADARR_FOLDER, RADARR_FILE, NULL);
-	g_autofree gchar *placed = hearth_path(fx, HEARTH_FILE);
+	g_autofree gchar *placed = g_build_filename(fx->films, RADARR_FOLDER, HEARTH_FILE, NULL);
 	g_autofree gchar *file_id = NULL;
+	g_autofree gchar *said = NULL;
 	AxisImportReport report;
 	GStatBuf old_st;
 	gint64 id;
@@ -2503,16 +2505,19 @@ test_upgrade_of_a_brought_file(Fixture *fx, gconstpointer data)
 	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-brought", NULL);
 	g_assert_cmpstr(run(fx, id, &report), ==, "imported");
 	assert_qf(fx, "true", "SELECT upgrade::text FROM import WHERE id = %" G_GINT64_FORMAT, id);
-	/* The new file is in the folder Axis names, not in Radarr's. */
+	/* The new file is in Radarr's folder, the film's own, under the name
+	 * Axis gives it; no folder of Axis's naming is made. */
 	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
-	g_assert_cmpuint(count_videos(axis_folder), ==, 1);
+	g_assert_false(g_file_test(axis_folder, G_FILE_TEST_EXISTS));
+	said = q(fx, "SELECT reason_text FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_cmpstr(said, ==, "Imported into the movie's own folder " RADARR_FOLDER ", the folder of its file on disk.");
 	/* Radarr's file is retired, the same file, into the recycle folder of
 	 * its disk under its own folder's name: not deleted, and not left as a
 	 * second copy. */
 	g_assert_false(g_file_test(old_path, G_FILE_TEST_EXISTS));
 	g_assert_false(g_file_test(old_sub, G_FILE_TEST_EXISTS));
 	g_assert_cmpuint((guint64)stat_of(recycled).st_ino, ==, (guint64)old_st.st_ino);
-	g_assert_cmpuint(count_videos(radarr_folder), ==, 0);
+	g_assert_cmpuint(count_videos(radarr_folder), ==, 1);
 	g_assert_cmpuint(report.recycled, ==, 2);
 	assert_qf(fx, "2", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT " AND state = 'kept'",
 		id);
@@ -2526,6 +2531,530 @@ test_upgrade_of_a_brought_file(Fixture *fx, gconstpointer data)
 	/* What else Radarr's folder held stays where it was: Axis removes no
 	 * folder and nothing it did not link. */
 	g_assert_true(g_file_test(extra, G_FILE_TEST_IS_REGULAR));
+}
+
+/* ── The film's own folder on disk (movies-existing-folder) ─────── */
+
+#define OWN_FOLDER "Hearth 1995 Remastered"
+#define OWN_SUB    "Hearth (1995) {tmdb-6001} [BluRay 1080p][DTS-HD MA 5.1][x264]-GRP.en.srt"
+
+/* A video of the film at @rel in the library folder @root (@top on disk),
+ * indexed by a scan and linked to the film @movie (or, with @movie 0, to
+ * nothing).  Returns the library file's id. */
+static gchar *
+own_file_in(
+	Fixture     *fx,
+	gint64       root,
+	const gchar *top,
+	gint64       movie,
+	const gchar *rel
+){
+	g_autofree gchar *path = g_build_filename(top, rel, NULL);
+	gchar *file_id;
+
+	write_media(path, FILM_LINE, 128 * 1024, 9);
+	axis_scan_result_free(axis_test_library_scan(fx->t, root));
+	file_id = q(fx, "SELECT id FROM library_file WHERE root_id = %" G_GINT64_FORMAT " AND rel_path = '%s'", root, rel);
+	g_assert_nonnull(file_id);
+	if (movie > 0)
+		exec(fx, "INSERT INTO movie_file (file_id, movie_id, quality, release_name) VALUES (%s, %" G_GINT64_FORMAT ","
+			" 'webdl_1080p', 'Hearth.1995.1080p.WEB-DL.x264-OLD')", file_id, movie);
+	return file_id;
+}
+
+/* own_file_in() the films' library folder. */
+static gchar *
+own_file_at(
+	Fixture     *fx,
+	gint64       movie,
+	const gchar *rel
+){
+	return own_file_in(fx, fx->root_id, fx->films, movie, rel);
+}
+
+/* The import's sentence of where its file went and why ("" for none). */
+static gchar *
+said_of(
+	Fixture *fx,
+	gint64   id
+){
+	return q(fx, "SELECT coalesce(reason_text, '') FROM import WHERE id = %" G_GINT64_FORMAT, id);
+}
+
+/* The film's history tells @text once, in the event of its import. */
+static void
+assert_history_has(
+	Fixture     *fx,
+	gint64       movie,
+	const gchar *text
+){
+	g_autofree gchar *n = q(fx, "SELECT count(*) FROM movie_event WHERE movie_id = %" G_GINT64_FORMAT " AND kind IN"
+		" ('imported', 'upgraded') AND strpos(text, $t$%s$t$) > 0", movie, text);
+
+	g_assert_cmpstr(n, ==, "1");
+}
+
+/* A recycle record of a file of the film's that was at @original (from the
+ * volume's top), by a person (@import 0) or by the import @import. */
+static void
+own_recycled(
+	Fixture     *fx,
+	gint64       movie,
+	gint64       import,
+	const gchar *original
+){
+	if (import > 0)
+		exec(fx, "INSERT INTO import_recycle (import_id, volume_id, original_path, inode, size, how, state)"
+			" VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", '%s', 1, 1, 'moved', 'kept')", import, fx->volume_id,
+			original);
+	else
+		exec(fx, "INSERT INTO import_recycle (volume_id, original_path, inode, size, how, state, label, by_user,"
+			" owner_module, owner_id, owner_items) VALUES (%" G_GINT64_FORMAT ", '%s', 1, 1, 'moved', 'kept',"
+			" 'Hearth (1995)', 'root', 'movies', %" G_GINT64_FORMAT ", '{}')", fx->volume_id, original, movie);
+}
+
+/*
+ * movies-existing-folder.  Spec (import): A film's replacement goes into
+ * its own folder.  The film's file lies in a folder another program named:
+ * the upgrade puts the new file there, under the name Axis gives it, with
+ * its subtitle; the old file goes to the recycle folder; what else the
+ * folder held stays beside the new file; no folder of Axis's naming is made;
+ * the import and the film's history say which folder and why.
+ */
+static void
+test_own_folder_present(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *file_id = own_file_at(fx, movie, OWN_FOLDER "/Hearth.1995.WEB-DL.1080p.mkv");
+	g_autofree gchar *poster = g_build_filename(fx->films, OWN_FOLDER, "poster.jpg", NULL);
+	g_autofree gchar *placed = g_build_filename(fx->films, OWN_FOLDER, HEARTH_FILE, NULL);
+	g_autofree gchar *placed_sub = g_build_filename(fx->films, OWN_FOLDER, OWN_SUB, NULL);
+	g_autofree gchar *axis_folder = g_build_filename(fx->films, HEARTH_FOLDER, NULL);
+	g_autofree gchar *own = g_build_filename(fx->films, OWN_FOLDER, NULL);
+	g_autofree gchar *said = NULL;
+	gint64 id;
+
+	write_text(poster, "a picture\n");
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-own", NULL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	assert_qf(fx, "true", "SELECT upgrade::text FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(g_file_test(placed_sub, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(g_file_test(poster, G_FILE_TEST_IS_REGULAR));
+	g_assert_cmpuint(count_videos(own), ==, 1);
+	g_assert_false(g_file_test(axis_folder, G_FILE_TEST_EXISTS));
+	assert_qf(fx, OWN_FOLDER, "SELECT dest_dir FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	said = said_of(fx, id);
+	g_assert_cmpstr(said, ==, "Imported into the movie's own folder " OWN_FOLDER ", the folder of its file on disk.");
+	assert_history_has(fx, movie, said);
+	assert_qf(fx, "1", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT " AND original_path ="
+		" 'films/" OWN_FOLDER "/Hearth.1995.WEB-DL.1080p.mkv'", id);
+	assert_qf(fx, "1", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, movie);
+}
+
+/* Spec: The film's file is in the folder Axis names already: the new file
+ * goes there, and nothing is said of the folder. */
+static void
+test_own_folder_axis_named(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *file_id = own_file_at(fx, movie, HEARTH_FOLDER "/" OLD_FILE);
+	g_autofree gchar *placed = hearth_path(fx, HEARTH_FILE);
+	g_autofree gchar *said = NULL;
+	gint64 id;
+
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-own", NULL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	said = said_of(fx, id);
+	g_assert_cmpstr(said, ==, "");
+}
+
+/* Spec: The film's file is in the folder Axis names, which also holds
+ * another film's file: the new file goes there, as before, and the import
+ * says that the folder also holds files of another title. */
+static void
+test_own_folder_axis_named_shared(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	gint64 other = add_film(fx, "108");
+	g_autofree gchar *file_id = own_file_at(fx, movie, HEARTH_FOLDER "/" OLD_FILE);
+	g_autofree gchar *other_id = own_file_at(fx, other, HEARTH_FOLDER "/Rokan.1998.mkv");
+	g_autofree gchar *placed = hearth_path(fx, HEARTH_FILE);
+	g_autofree gchar *said = NULL;
+	gint64 id;
+
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-own", NULL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	said = said_of(fx, id);
+	g_assert_cmpstr(said, ==, "Imported into Axis's own folder for the movie, " HEARTH_FOLDER ", the folder of its file "
+		"on disk; that folder also holds files of another title, which may be linked to the wrong title: look at "
+		"them.");
+}
+
+/* Spec: The film's file lies directly in the library folder: the folder
+ * Axis names, saying why. */
+static void
+test_own_folder_loose(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *file_id = own_file_at(fx, movie, "Hearth.1995.WEB-DL.1080p.mkv");
+	g_autofree gchar *placed = hearth_path(fx, HEARTH_FILE);
+	g_autofree gchar *said = NULL;
+	gint64 id;
+
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-own", NULL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	said = said_of(fx, id);
+	g_assert_cmpstr(said, ==, "Imported into Axis's own folder for the movie, " HEARTH_FOLDER ": its file lies directly "
+		"in the library folder, in no folder of its own.");
+}
+
+/* Spec: The film's file is in a folder inside another folder of the
+ * library folder: the folder Axis names, saying why. */
+static void
+test_own_folder_nested(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *file_id = own_file_at(fx, movie, "Collection/Hearth 1995/Hearth.1995.WEB-DL.1080p.mkv");
+	g_autofree gchar *placed = hearth_path(fx, HEARTH_FILE);
+	g_autofree gchar *said = NULL;
+	gint64 id;
+
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-own", NULL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	said = said_of(fx, id);
+	g_assert_cmpstr(said, ==, "Imported into Axis's own folder for the movie, " HEARTH_FOLDER ": the folder its file is "
+		"in, Collection/Hearth 1995, is not a folder directly in the library folder.");
+}
+
+/* Spec: The film's folder also holds another film's file, or identification
+ * linked it to another title: the folder Axis names, saying why; nothing in
+ * that folder is moved. */
+static void
+test_own_folder_shared(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	gint64 other = add_film(fx, "108");
+	g_autofree gchar *file_id = own_file_at(fx, movie, "Two Films/Hearth.1995.WEB-DL.1080p.mkv");
+	g_autofree gchar *other_id = own_file_at(fx, other, "Two Films/Rokan.1998.mkv");
+	g_autofree gchar *placed = hearth_path(fx, HEARTH_FILE);
+	g_autofree gchar *rokan = g_build_filename(fx->films, "Two Films", "Rokan.1998.mkv", NULL);
+	g_autofree gchar *said = NULL;
+	gint64 id;
+
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-own", NULL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(g_file_test(rokan, G_FILE_TEST_IS_REGULAR));
+	said = said_of(fx, id);
+	g_assert_cmpstr(said, ==, "Imported into Axis's own folder for the movie, " HEARTH_FOLDER ": the folder its file is "
+		"in, Two Films, also holds files of another title, so Axis does not put this movie's files there.");
+}
+
+static void
+test_own_folder_shared_identified(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *file_id = own_file_at(fx, movie, OWN_FOLDER "/Hearth.1995.WEB-DL.1080p.mkv");
+	g_autofree gchar *placed = hearth_path(fx, HEARTH_FILE);
+	g_autofree gchar *said = NULL;
+	gint64 id;
+
+	exec(fx, "INSERT INTO library_identity (root_id, scope_hash, unit_kind, rel_path, state, confidence, title_id,"
+		" linked_how) VALUES (%" G_GINT64_FORMAT ", library_path_hash('" OWN_FOLDER "'), 'folder', '" OWN_FOLDER "',"
+		" 'linked', 'sure', %" G_GINT64_FORMAT ", 'auto')", fx->root_id, title_of(fx, "108"));
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-own", NULL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	said = said_of(fx, id);
+	g_assert_cmpstr(said, ==, "Imported into Axis's own folder for the movie, " HEARTH_FOLDER ": the folder its file is "
+		"in, " OWN_FOLDER ", also holds files of another title, so Axis does not put this movie's files there.");
+}
+
+/* Spec: The film's folder's name carries another title's identifier: the
+ * folder Axis names, saying why. */
+static void
+test_own_folder_foreign_id(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *file_id = own_file_at(fx, movie, "Hearth (1995) {tmdb-6002}/Hearth.1995.WEB-DL.1080p.mkv");
+	g_autofree gchar *placed = hearth_path(fx, HEARTH_FILE);
+	g_autofree gchar *said = NULL;
+	gint64 id;
+
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-own", NULL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	said = said_of(fx, id);
+	g_assert_cmpstr(said, ==, "Imported into Axis's own folder for the movie, " HEARTH_FOLDER ": the folder its file is "
+		"in, Hearth (1995) {tmdb-6002}, has the identifier of another title in its name (TMDB 6002), so Axis does not "
+		"put this movie's files there.");
+}
+
+/* Spec: The film's folder's name is not valid UTF-8: the folder Axis
+ * names, saying why. */
+static void
+test_own_folder_not_utf8(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *path = g_build_filename(fx->films, "Hearth 1995 \xff", "Hearth.1995.WEB-DL.1080p.mkv", NULL);
+	g_autofree gchar *placed = hearth_path(fx, HEARTH_FILE);
+	g_autofree gchar *file_id = NULL;
+	g_autofree gchar *said = NULL;
+	gint64 id;
+
+	write_media(path, FILM_LINE, 128 * 1024, 9);
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->root_id));
+	file_id = q(fx, "SELECT id FROM library_file WHERE root_id = %" G_GINT64_FORMAT " AND rel_path LIKE 'Hearth 1995 %%/"
+		"Hearth.1995.WEB-DL.1080p.mkv'", fx->root_id);
+	g_assert_nonnull(file_id);
+	exec(fx, "INSERT INTO movie_file (file_id, movie_id, quality, release_name) VALUES (%s, %" G_GINT64_FORMAT ","
+		" 'webdl_1080p', 'Hearth.1995.1080p.WEB-DL.x264-OLD')", file_id, movie);
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-own", NULL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	said = said_of(fx, id);
+	g_assert_true(g_str_has_prefix(said, "Imported into Axis's own folder for the movie, " HEARTH_FOLDER ": the name of "
+		"the folder its file is in, Hearth 1995 "));
+	g_assert_true(g_str_has_suffix(said, ", is not valid UTF-8, and Axis uses a folder's name only when it can write it "
+		"exactly."));
+}
+
+/* Spec: The film has no file on disk, and its last file went into the
+ * recycle folder (deleted by a person, or replaced by an import): its
+ * replacement goes into the folder that file was in, and the import says so;
+ * a subtitle retired after it does not count. */
+static void
+test_own_folder_recycled(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *own = g_build_filename(fx->films, OWN_FOLDER, NULL);
+	g_autofree gchar *nfo = g_build_filename(fx->films, OWN_FOLDER, "movie.nfo", NULL);
+	g_autofree gchar *placed = g_build_filename(fx->films, OWN_FOLDER, HEARTH_FILE, NULL);
+	g_autofree gchar *axis_folder = g_build_filename(fx->films, HEARTH_FOLDER, NULL);
+	g_autofree gchar *said = NULL;
+	gint64 id;
+
+	write_text(nfo, "<movie/>\n");
+	own_recycled(fx, movie, 0, "films/" OWN_FOLDER "/Hearth.1995.WEB-DL.1080p.mkv");
+	own_recycled(fx, movie, 0, "films/" OWN_FOLDER "/Subs/Hearth.1995.WEB-DL.1080p.en.srt");
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-own", NULL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	assert_qf(fx, "false", "SELECT upgrade::text FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(g_file_test(nfo, G_FILE_TEST_IS_REGULAR));
+	g_assert_false(g_file_test(axis_folder, G_FILE_TEST_EXISTS));
+	said = said_of(fx, id);
+	g_assert_cmpstr(said, ==, "Imported into the movie's own folder " OWN_FOLDER ", where its last file was before it "
+		"went into the recycle folder.");
+	assert_history_has(fx, movie, said);
+}
+
+static void
+test_own_folder_recycled_by_import(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *first_file = hearth_path(fx, HEARTH_FILE);
+	g_autofree gchar *first_sub = hearth_path(fx, OWN_SUB);
+	g_autofree gchar *own = g_build_filename(fx->films, OWN_FOLDER, NULL);
+	g_autofree gchar *said = NULL;
+	gint64 first;
+	gint64 id;
+
+	/* An earlier import of the film, whose file is gone from the index since
+	 * (as a person's deletion leaves it), and the record of the file it
+	 * replaced, in a folder of the person's naming. */
+	first = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-first", NULL);
+	g_assert_cmpstr(run(fx, first, NULL), ==, "imported");
+	exec(fx, "DELETE FROM library_file WHERE id IN (SELECT file_id FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT ")",
+		movie);
+	g_assert_cmpint(g_unlink(first_file), ==, 0);
+	g_assert_cmpint(g_unlink(first_sub), ==, 0);
+	axis_test_storage_mkdir(own);
+	own_recycled(fx, movie, first, "films/" OWN_FOLDER "/Hearth.1995.WEB-DL.1080p.mkv");
+	id = hearth_import(fx, movie, "torrent", "Hearth.1995.1080p.BluRay.x264-OTH", "t-own", NULL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_cmpuint(count_videos(own), ==, 1);
+	said = said_of(fx, id);
+	g_assert_cmpstr(said, ==, "Imported into the movie's own folder " OWN_FOLDER ", where its last file was before it "
+		"went into the recycle folder.");
+}
+
+/* Spec: The film has no file on disk, and a scan found its last file
+ * missing: its replacement goes into the folder that file was in. */
+static void
+test_own_folder_missing(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *file_id = own_file_at(fx, movie, OWN_FOLDER "/Hearth.1995.WEB-DL.1080p.mkv");
+	g_autofree gchar *old = g_build_filename(fx->films, OWN_FOLDER, "Hearth.1995.WEB-DL.1080p.mkv", NULL);
+	g_autofree gchar *nfo = g_build_filename(fx->films, OWN_FOLDER, "movie.nfo", NULL);
+	g_autofree gchar *placed = g_build_filename(fx->films, OWN_FOLDER, HEARTH_FILE, NULL);
+	g_autofree gchar *said = NULL;
+	gint64 id;
+
+	write_text(nfo, "<movie/>\n");
+	g_assert_cmpint(g_unlink(old), ==, 0);
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->root_id));
+	assert_qf(fx, "false", "SELECT (state = 'present')::text FROM library_file WHERE id = %s", file_id);
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-own", NULL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	said = said_of(fx, id);
+	g_assert_cmpstr(said, ==, "Imported into the movie's own folder " OWN_FOLDER ", where its last file was before a "
+		"scan found it missing.");
+}
+
+/* Spec: The film has had no file, and identification linked a folder to
+ * it: its file goes into that folder. */
+static void
+test_own_folder_identified(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *nfo = g_build_filename(fx->films, OWN_FOLDER, "movie.nfo", NULL);
+	g_autofree gchar *placed = g_build_filename(fx->films, OWN_FOLDER, HEARTH_FILE, NULL);
+	g_autofree gchar *said = NULL;
+	gint64 id;
+
+	write_text(nfo, "<movie/>\n");
+	exec(fx, "INSERT INTO library_identity (root_id, scope_hash, unit_kind, rel_path, state, confidence, title_id,"
+		" linked_how) VALUES (%" G_GINT64_FORMAT ", library_path_hash('" OWN_FOLDER "'), 'folder', '" OWN_FOLDER "',"
+		" 'linked', 'sure', %" G_GINT64_FORMAT ", 'auto')", fx->root_id, title_of(fx, "107"));
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-own", NULL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	said = said_of(fx, id);
+	g_assert_cmpstr(said, ==, "Imported into the movie's own folder " OWN_FOLDER ", which identification linked to the "
+		"movie.");
+}
+
+/* Spec: The folder the film's last file was in is not on the disk any
+ * more: the folder Axis names, saying why; that folder is not made again. */
+static void
+test_own_folder_gone(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *own = g_build_filename(fx->films, OWN_FOLDER, NULL);
+	g_autofree gchar *placed = hearth_path(fx, HEARTH_FILE);
+	g_autofree gchar *said = NULL;
+	gint64 id;
+
+	own_recycled(fx, movie, 0, "films/" OWN_FOLDER "/Hearth.1995.WEB-DL.1080p.mkv");
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-own", NULL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	g_assert_false(g_file_test(own, G_FILE_TEST_EXISTS));
+	said = said_of(fx, id);
+	g_assert_cmpstr(said, ==, "Imported into Axis's own folder for the movie, " HEARTH_FOLDER ": the folder " OWN_FOLDER
+		", where its last file was, is not on the disk any more, and Axis does not make it again.");
+}
+
+/* Spec: The film's folder is in another library folder for movies on the
+ * same disk: the file goes there, by a hard link, and the import's library
+ * folder is that one. */
+static void
+test_own_folder_other_root(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	gint64 root = axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "films2", AXIS_MEDIA_MOVIES);
+	g_autofree gchar *top = g_build_filename(fx->disk, "films2", NULL);
+	g_autofree gchar *file_id = own_file_in(fx, root, top, movie, OWN_FOLDER "/Hearth.1995.WEB-DL.1080p.mkv");
+	g_autofree gchar *placed = g_build_filename(top, OWN_FOLDER, HEARTH_FILE, NULL);
+	g_autofree gchar *axis_folder = g_build_filename(fx->films, HEARTH_FOLDER, NULL);
+	g_autofree gchar *said = NULL;
+	gint64 id;
+
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-own", NULL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	g_assert_false(g_file_test(axis_folder, G_FILE_TEST_EXISTS));
+	assert_qf(fx, "hardlink", "SELECT mode FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	assert_qf(fx, "t", "SELECT root_id = %" G_GINT64_FORMAT " FROM import WHERE id = %" G_GINT64_FORMAT, root, id);
+	said = said_of(fx, id);
+	g_assert_cmpstr(said, ==, "Imported into the movie's own folder " OWN_FOLDER " in films2 (not in films, the movie's "
+		"library folder), the folder of its file on disk.");
+}
+
+/* Spec: The film's file is in a library folder that is not one for movies:
+ * the folder Axis names, saying why. */
+static void
+test_own_folder_not_movies(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	gint64 root = axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "shows", AXIS_MEDIA_TV);
+	g_autofree gchar *top = g_build_filename(fx->disk, "shows", NULL);
+	g_autofree gchar *file_id = own_file_in(fx, root, top, movie, OWN_FOLDER "/Hearth.1995.WEB-DL.1080p.mkv");
+	g_autofree gchar *placed = hearth_path(fx, HEARTH_FILE);
+	g_autofree gchar *said = NULL;
+	gint64 id;
+
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-own", NULL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	said = said_of(fx, id);
+	g_assert_cmpstr(said, ==, "Imported into Axis's own folder for the movie, " HEARTH_FOLDER ": the folder its file is "
+		"in, " OWN_FOLDER ", is in shows, which is not a library folder for movies.");
+}
+
+/* Spec: The film's files are in two folders: the one with more of them,
+ * saying where the others are. */
+static void
+test_own_folder_two_places(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *a = own_file_at(fx, movie, OWN_FOLDER "/Hearth.1995.WEB-DL.1080p.mkv");
+	g_autofree gchar *b = own_file_at(fx, movie, OWN_FOLDER "/Hearth.1995.WEB-DL.1080p.Extended.mkv");
+	g_autofree gchar *c = own_file_at(fx, movie, "Hearth Elsewhere/Hearth.1995.WEB-DL.1080p.mkv");
+	g_autofree gchar *placed = g_build_filename(fx->films, OWN_FOLDER, HEARTH_FILE, NULL);
+	g_autofree gchar *said = NULL;
+	gint64 id;
+
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-own", NULL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	said = said_of(fx, id);
+	g_assert_cmpstr(said, ==, "Imported into the movie's own folder " OWN_FOLDER ", which holds 2 of its 3 files on disk; "
+		"the other is in 1 other place.");
+}
+
+/* Spec: A run that died with the file placed in the film's own folder, and
+ * the film's files say another folder now: the next run finishes in the
+ * folder the file is in, one copy, saying so. */
+static void
+test_own_folder_rerun(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *file_id = own_file_at(fx, movie, OWN_FOLDER "/Hearth.1995.WEB-DL.1080p.mkv");
+	g_autofree gchar *own = g_build_filename(fx->films, OWN_FOLDER, NULL);
+	g_autofree gchar *placed = g_build_filename(fx->films, OWN_FOLDER, HEARTH_FILE, NULL);
+	g_autofree gchar *axis_folder = g_build_filename(fx->films, HEARTH_FOLDER, NULL);
+	g_autofree gchar *message = NULL;
+	g_autofree gchar *said = NULL;
+	gint64 other = add_film(fx, "108");
+	g_autofree gchar *other_id = NULL;
+	gint64 id;
+
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-own", NULL);
+	hook_at(fx, "published", AXIS_IMPORT_HOOK_CRASH);
+	message = run_failing(fx, id);
+	assert_contains(message, "published");
+	hook_reset(fx);
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	/* The folder holds another film's file now: no longer one a new import
+	 * would choose. */
+	other_id = own_file_at(fx, other, OWN_FOLDER "/Rokan.1998.mkv");
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	g_assert_false(g_file_test(axis_folder, G_FILE_TEST_EXISTS));
+	g_assert_cmpuint(count_names(own, "Hearth (1995)"), ==, 2);
+	assert_qf(fx, "1", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, movie);
+	said = said_of(fx, id);
+	g_assert_cmpstr(said, ==, "Imported into the movie's folder " OWN_FOLDER ", where an earlier run of this import began "
+		"placing its files.");
 }
 
 /*
@@ -2995,6 +3524,26 @@ test_plugin_name(Fixture *fx, gconstpointer data)
 	axis_test_plugins_do(&plugins, "import.name=name-A Third Name (1995)");
 	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
 	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	axis_test_plugins_detach(&plugins);
+}
+
+/* movies-existing-folder: a plugin's name for the file, in the film's own
+ * folder on disk. */
+static void
+test_plugin_name_own_folder(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *file_id = own_file_at(fx, movie, OWN_FOLDER "/Hearth.1995.WEB-DL.1080p.mkv");
+	g_autofree gchar *placed = g_build_filename(fx->films, OWN_FOLDER, "Another Name (1995).mkv", NULL);
+	g_autofree gchar *axis_folder = g_build_filename(fx->films, HEARTH_FOLDER, NULL);
+	AxisTestPlugins plugins;
+	gint64 id;
+
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-name", NULL);
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, "import.name=name-Another Name (1995)");
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	g_assert_false(g_file_test(axis_folder, G_FILE_TEST_EXISTS));
 	axis_test_plugins_detach(&plugins);
 }
 
@@ -8450,6 +8999,7 @@ main(int argc, char **argv)
 	ADD_PLUGIN("decide/missing", "missing", test_plugin_decide);
 	ADD_PLUGIN("resumed", NULL, test_plugin_resumed);
 	ADD_PLUGIN("name/kept", NULL, test_plugin_name);
+	ADD_PLUGIN("name/own-folder", NULL, test_plugin_name_own_folder);
 	ADD_PLUGIN("name/up", "../../escaped", test_plugin_bad_name);
 	ADD_PLUGIN("name/slash", "a/b", test_plugin_bad_name);
 	ADD_PLUGIN("name/dot", ".hidden", test_plugin_bad_name);
@@ -8505,6 +9055,24 @@ main(int argc, char **argv)
 	ADD("/import/upgrade", test_upgrade);
 	ADD("/import/upgrade-no-retention", test_upgrade_no_retention);
 	ADD("/import/upgrade-of-a-brought-file", test_upgrade_of_a_brought_file);
+	ADD("/import/own-folder/present", test_own_folder_present);
+	ADD("/import/own-folder/axis-named", test_own_folder_axis_named);
+	ADD("/import/own-folder/axis-named-shared", test_own_folder_axis_named_shared);
+	ADD("/import/own-folder/loose", test_own_folder_loose);
+	ADD("/import/own-folder/nested", test_own_folder_nested);
+	ADD("/import/own-folder/shared", test_own_folder_shared);
+	ADD("/import/own-folder/shared-identified", test_own_folder_shared_identified);
+	ADD("/import/own-folder/foreign-id", test_own_folder_foreign_id);
+	ADD("/import/own-folder/not-utf8", test_own_folder_not_utf8);
+	ADD("/import/own-folder/recycled", test_own_folder_recycled);
+	ADD("/import/own-folder/recycled-by-import", test_own_folder_recycled_by_import);
+	ADD("/import/own-folder/missing", test_own_folder_missing);
+	ADD("/import/own-folder/identified", test_own_folder_identified);
+	ADD("/import/own-folder/gone", test_own_folder_gone);
+	ADD("/import/own-folder/other-root", test_own_folder_other_root);
+	ADD("/import/own-folder/not-movies", test_own_folder_not_movies);
+	ADD("/import/own-folder/two-places", test_own_folder_two_places);
+	ADD("/import/own-folder/rerun", test_own_folder_rerun);
 	ADD("/import/upgrade-never", test_upgrade_never);
 	ADD("/import/same-name", test_same_name);
 	ADD("/import/upgrade-crash", test_upgrade_crash);

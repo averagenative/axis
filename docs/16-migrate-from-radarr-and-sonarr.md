@@ -228,14 +228,19 @@ left out of a conversion unless you choose otherwise. To keep a brought-over
 file out of conversions too, select **Keep it by hand** on it. See
 [Convert a whole library with a conversion run](10-convert-a-whole-library.md).
 
-When Axis upgrades a movie, it puts the new file in a folder that Axis names,
-inside the movie's library folder. It then moves the old file, with its
-subtitles, to the recycle folder of the same disk. Axis keeps it there for
-the time set in **Settings**, **Imports**. The movie never has two copies.
+When Axis upgrades a movie, it puts the new file in the movie's own folder,
+the folder that Radarr named, under the name Axis gives the file. It then
+moves the old file, with its subtitles, to the recycle folder of the same
+disk. Axis keeps it there for the time set in **Settings**, **Imports**. The
+movie never has two copies, and anything else in Radarr's folder, such as an
+`.nfo` file or artwork, stays beside the new file.
 
-The folder that Radarr named stays where it is, with anything else it holds,
-such as an `.nfo` file or artwork. Axis does not remove a folder. Remove it
-yourself when you no longer need it.
+Axis makes a folder of its own name only when it cannot use the movie's
+folder, for example when the file lies directly in the library folder or the
+folder also holds another movie's file. The import's page then says why, and
+the folder that Radarr named stays where it is. Axis does not remove a
+folder. See
+[Where the movie's file goes](04-find-and-download-a-movie.md#where-the-movies-file-goes).
 
 ## Undo
 
