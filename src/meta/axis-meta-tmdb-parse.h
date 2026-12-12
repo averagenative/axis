@@ -104,11 +104,14 @@ axis_meta_tmdb_parse_season(
 
 /* ── Lists ──────────────────────────────────────────────────────── */
 
-/* The lists TMDb offers: every one for films; no upcoming list for series. */
+/* The lists TMDb offers: every one for films; no released or upcoming list
+ * for series (TMDb knows no home release of a series, nor a list of series
+ * to come). */
 #define AXIS_META_TMDB_FILM_LISTS \
 	(AXIS_META_LIST_BIT(AXIS_META_LIST_POPULAR) | AXIS_META_LIST_BIT(AXIS_META_LIST_TRENDING) | \
-	 AXIS_META_LIST_BIT(AXIS_META_LIST_NOW) | AXIS_META_LIST_BIT(AXIS_META_LIST_UPCOMING) | \
-	 AXIS_META_LIST_BIT(AXIS_META_LIST_TOP_RATED) | AXIS_META_LIST_BIT(AXIS_META_LIST_RECOMMENDED))
+	 AXIS_META_LIST_BIT(AXIS_META_LIST_RELEASED) | AXIS_META_LIST_BIT(AXIS_META_LIST_NOW) | \
+	 AXIS_META_LIST_BIT(AXIS_META_LIST_UPCOMING) | AXIS_META_LIST_BIT(AXIS_META_LIST_TOP_RATED) | \
+	 AXIS_META_LIST_BIT(AXIS_META_LIST_RECOMMENDED))
 #define AXIS_META_TMDB_SERIES_LISTS \
 	(AXIS_META_LIST_BIT(AXIS_META_LIST_POPULAR) | AXIS_META_LIST_BIT(AXIS_META_LIST_TRENDING) | \
 	 AXIS_META_LIST_BIT(AXIS_META_LIST_NOW) | AXIS_META_LIST_BIT(AXIS_META_LIST_TOP_RATED) | \
@@ -121,6 +124,8 @@ axis_meta_tmdb_parse_season(
  *
  * The path of @list of @kind without its query: "/3/movie/popular",
  * "/3/trending/tv/week", "/3/movie/12345/recommendations" and so on.
+ * Released movies are not a list of TMDb's but a question to its discover
+ * search, "/3/discover/movie", which axis_meta_tmdb_list_query() makes.
  *
  * Returns: (transfer full) (nullable): the path, or %NULL when TMDb has no
  *   such list (or @id is missing or not valid)
@@ -138,6 +143,46 @@ gboolean
 axis_meta_tmdb_list_regional(
 	AxisMetaKind kind,
 	AxisMetaList list
+);
+
+/*
+ * Released movies: those with a digital or a disc release in the region in
+ * the last AXIS_META_TMDB_RELEASED_DAYS days up to today, the most popular
+ * first.  Four months hold the home releases of what was in cinemas lately
+ * (most come a few weeks to three months after the cinema), and leave enough
+ * titles for the pages kept in a small region.  A film first released more
+ * than AXIS_META_TMDB_RELEASED_FIRST_YEARS years ago is left out, so that an
+ * old film's new disc or new streaming date does not fill the list.
+ */
+#define AXIS_META_TMDB_RELEASED_DAYS        120
+#define AXIS_META_TMDB_RELEASED_FIRST_YEARS 2
+
+/**
+ * axis_meta_tmdb_list_query:
+ * @language: the language setting
+ * @page: the page, 1 and up
+ * @region: the region setting
+ * @today: (nullable): now; the date of released movies' window is its date
+ *   in UTC
+ *
+ * The query of @list of @kind, without its '?': the language and the page,
+ * then the region for a regional list (axis_meta_tmdb_list_regional()), then
+ * for released movies the release types (4 digital, 5 physical: "4|5", either),
+ * the window of release dates in the region that ends on @today, the earliest
+ * first release, the order (popularity.desc) and no adult titles.  Every value
+ * is escaped, so "4|5" is sent "4%7C5".
+ *
+ * Returns: (transfer full) (nullable): the query, or %NULL when released
+ *   movies are asked for without @today
+ */
+gchar *
+axis_meta_tmdb_list_query(
+	AxisMetaKind  kind,
+	AxisMetaList  list,
+	const gchar  *language,
+	guint         page,
+	const gchar  *region,
+	GDateTime    *today
 );
 
 /**

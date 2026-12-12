@@ -2100,7 +2100,7 @@ constraint	discover_genre.discover_genre_name	type=check	definition=CHECK char_l
 constraint	discover_genre.discover_genre_number	type=check	definition=CHECK genre_id >= 1	deferrable=no	valid=yes
 constraint	discover_genre.discover_genre_pkey	type=primary key	columns=provider, kind, genre_id	nulls=distinct	deferrable=no	valid=yes
 constraint	discover_list.discover_list_kind	type=check	definition=CHECK kind = ANY ARRAY['film'::text, 'series'::text]	deferrable=no	valid=yes
-constraint	discover_list.discover_list_name	type=check	definition=CHECK list = ANY ARRAY['popular'::text, 'trending'::text, 'now'::text, 'upcoming'::text, 'top_rated'::text, 'recommended'::text]	deferrable=no	valid=yes
+constraint	discover_list.discover_list_name	type=check	definition=CHECK list = ANY ARRAY['popular'::text, 'trending'::text, 'released'::text, 'now'::text, 'upcoming'::text, 'top_rated'::text, 'recommended'::text]	deferrable=no	valid=yes
 constraint	discover_list.discover_list_pages	type=check	definition=CHECK pages >= 0 AND pages <= 10	deferrable=no	valid=yes
 constraint	discover_list.discover_list_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	discover_list.discover_list_problem	type=check	definition=CHECK problem IS NULL OR char_lengthproblem >= 1 AND char_lengthproblem <= 300	deferrable=no	valid=yes

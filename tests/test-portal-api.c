@@ -1918,14 +1918,24 @@ test_answers(Fixture *fx, gconstpointer data)
 			"\"kind\":\"movie\"}", robin);
 		g_autofree gchar *nonsense = g_strdup_printf("{\"proof\":\"%s\",\"list\":\"everything\",\"kind\":\"movie\"}",
 			robin);
+		g_autofree gchar *released = g_strdup_printf("{\"proof\":\"%s\",\"list\":\"released\",\"kind\":\"series\"}",
+			robin);
 		guint asked = axis_test_plex_n_requests(fx->r->fa->api);
 		g_autofree gchar *listed = expect(fx, "browse", browse, 200);
 		g_autoptr(JsonObject) object = object_of(listed);
 		g_autofree gchar *members = members_of(object);
+		g_autofree gchar *none = NULL;
+		g_autoptr(JsonObject) empty = NULL;
 
 		g_assert_cmpstr(members, ==, "more,page,titles");
 		g_free(expect(fx, "browse", recommended, 422));
 		g_free(expect(fx, "browse", nonsense, 422));
+		/* (released-list) Released is a list's name; of series it holds
+		 * nothing. */
+		none = expect(fx, "browse", released, 200);
+		empty = object_of(none);
+		g_assert_cmpuint(json_array_get_length(json_object_get_array_member(empty, "titles")), ==, 0);
+		g_assert_false(json_object_get_boolean_member(empty, "more"));
 		g_assert_cmpuint(axis_test_plex_n_requests(fx->r->fa->api), ==, asked);
 	}
 

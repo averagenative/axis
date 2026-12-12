@@ -84,6 +84,39 @@ the movie, for example "Added The Lantern Keepers (2023) to Movies." The
 title page you open from a card has a link back to the list at that card.
 On a phone, the bar stays just under the search box while you scroll.
 
+### Find a movie that is out to buy or stream
+
+The **Discover** page for movies has these lists: **Popular**, **Trending
+this week**, **Released**, **In cinemas**, **Coming soon**, **Top rated** and
+**Recommended for you**. A movie that is in cinemas or coming soon often has
+no release to download yet. To find one that you can download now:
+
+1. Open **Media**, then **Discover**.
+2. Select **Released**. It lists the movies that came out to buy, rent or
+   stream in the last four months, in the TMDb region set in **Settings**,
+   under **Movie and TV details**, the most popular first.
+
+**Released** leaves out a movie that was first released more than two years
+ago, so that a new disc of an older movie does not fill the list. The TV page
+has no **Released** list: TMDb does not record when a series comes out to buy
+or stream.
+
+**Released** is TMDb's list, made from TMDb's release dates for your region.
+Axis decides by its own rule when it searches for a movie, and the two can
+differ:
+
+- By default, Axis searches for a new movie from 90 days after its first
+  release in your region, which is usually in cinemas. A movie that came out
+  to buy or stream sooner is on **Released**, but its page says **Not
+  available yet** until the 90 days are over, and **Hide unreleased** hides
+  it. To search for such a movie now, open its page and, under **Settings
+  for this movie**, set **Search from** to **In cinemas**. To change the rule
+  for every new movie, open **Settings** and change **Search a new movie
+  from**, or **A movie counts as released this long after its first release
+  date**.
+- In rare cases a movie's own record has other dates than the ones TMDb
+  used for the list, and its page says **Not available yet** for that reason.
+
 ### Find more movies like one you have
 
 To go from a movie you like to others like it, open the movie's page and
@@ -854,3 +887,7 @@ in two folders stays in two folders.
 - A torrent with no seeders ranked last has run in the tests only, with
   made-up movies and test doubles for the indexer and the download client.
   The defect it fixes was seen on a real search (issue 39).
+- The **Released** list has run in the tests only, against a test double of
+  TMDb with made-up movies. Its question to TMDb is written from TMDb's API
+  reference and has not been sent to TMDb yet, so the movies that TMDb
+  returns for it have not been seen.

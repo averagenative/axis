@@ -6,7 +6,8 @@
  *
  * Spec scenarios (add-discover, metadata): A list not offered (the paths);
  * An unreadable answer; Coming soon in the region (the path's rules); No
- * vote, no rating.  Tasks 1.1, 1.3 and 1.4.
+ * vote, no rating.  Tasks 1.1, 1.3 and 1.4.  (released-list) Released in the
+ * region (the query); Not for series.
  */
 
 #include <glib.h>
@@ -266,12 +267,15 @@ test_paths(void)
 	} cases[] = {
 		{ AXIS_META_KIND_FILM, AXIS_META_LIST_POPULAR, NULL, "/3/movie/popular", TRUE },
 		{ AXIS_META_KIND_FILM, AXIS_META_LIST_TRENDING, NULL, "/3/trending/movie/week", FALSE },
+		{ AXIS_META_KIND_FILM, AXIS_META_LIST_RELEASED, NULL, "/3/discover/movie", TRUE },
 		{ AXIS_META_KIND_FILM, AXIS_META_LIST_NOW, NULL, "/3/movie/now_playing", TRUE },
 		{ AXIS_META_KIND_FILM, AXIS_META_LIST_UPCOMING, NULL, "/3/movie/upcoming", TRUE },
 		{ AXIS_META_KIND_FILM, AXIS_META_LIST_TOP_RATED, NULL, "/3/movie/top_rated", TRUE },
 		{ AXIS_META_KIND_FILM, AXIS_META_LIST_RECOMMENDED, "9001", "/3/movie/9001/recommendations", FALSE },
 		{ AXIS_META_KIND_SERIES, AXIS_META_LIST_POPULAR, NULL, "/3/tv/popular", FALSE },
 		{ AXIS_META_KIND_SERIES, AXIS_META_LIST_TRENDING, NULL, "/3/trending/tv/week", FALSE },
+		/* TMDb knows no home release of a series. */
+		{ AXIS_META_KIND_SERIES, AXIS_META_LIST_RELEASED, NULL, NULL, FALSE },
 		{ AXIS_META_KIND_SERIES, AXIS_META_LIST_NOW, NULL, "/3/tv/on_the_air", FALSE },
 		{ AXIS_META_KIND_SERIES, AXIS_META_LIST_UPCOMING, NULL, NULL, FALSE },
 		{ AXIS_META_KIND_SERIES, AXIS_META_LIST_TOP_RATED, NULL, "/3/tv/top_rated", FALSE },
@@ -279,6 +283,7 @@ test_paths(void)
 		/* Recommendations are of one title, and only they are. */
 		{ AXIS_META_KIND_FILM, AXIS_META_LIST_RECOMMENDED, NULL, NULL, FALSE },
 		{ AXIS_META_KIND_FILM, AXIS_META_LIST_POPULAR, "9001", NULL, TRUE },
+		{ AXIS_META_KIND_FILM, AXIS_META_LIST_RELEASED, "9001", NULL, TRUE },
 		{ AXIS_META_KIND_FILM, AXIS_META_LIST_RECOMMENDED, "../9001", NULL, FALSE },
 		{ AXIS_META_KIND_FILM, AXIS_META_LIST_RECOMMENDED, "0123", NULL, FALSE },
 		{ AXIS_META_KIND_FILM, (AxisMetaList)17, NULL, NULL, FALSE }
@@ -302,6 +307,57 @@ test_paths(void)
 		g_assert_cmpint(film != NULL, ==, (AXIS_META_TMDB_FILM_LISTS & AXIS_META_LIST_BIT(i)) != 0);
 		g_assert_cmpint(series != NULL, ==, (AXIS_META_TMDB_SERIES_LISTS & AXIS_META_LIST_BIT(i)) != 0);
 	}
+}
+
+/* The query of each list: the language, the page and (for a regional list)
+ * the region, as before; released movies add TMDb's discover filters, with a
+ * window of dates that ends on the day asked for, in UTC. */
+static void
+test_queries(void)
+{
+	static const struct
+	{
+		AxisMetaKind  kind;
+		AxisMetaList  list;
+		const gchar  *query;
+	} cases[] = {
+		{ AXIS_META_KIND_FILM, AXIS_META_LIST_POPULAR, "language=en-US&page=2&region=GB" },
+		{ AXIS_META_KIND_FILM, AXIS_META_LIST_TRENDING, "language=en-US&page=2" },
+		{ AXIS_META_KIND_FILM, AXIS_META_LIST_UPCOMING, "language=en-US&page=2&region=GB" },
+		{ AXIS_META_KIND_FILM, AXIS_META_LIST_RECOMMENDED, "language=en-US&page=2" },
+		{ AXIS_META_KIND_SERIES, AXIS_META_LIST_NOW, "language=en-US&page=2" },
+		/* Digital or physical ("4|5", escaped), out in the 120 days up to
+		 * today in GB, first released two years ago at the earliest, the
+		 * most popular first, no adult title. */
+		{ AXIS_META_KIND_FILM, AXIS_META_LIST_RELEASED, "language=en-US&page=2&region=GB&with_release_type=4%7C5"
+		  "&release_date.gte=2026-08-14&release_date.lte=2026-12-12&primary_release_date.gte=2024-12-12"
+		  "&sort_by=popularity.desc&include_adult=false" }
+	};
+	g_autoptr(GDateTime) today = g_date_time_new_utc(2026, 12, 12, 9, 30, 0.0);
+	g_autoptr(GTimeZone) east = g_time_zone_new_offset(10 * 3600);
+	g_autoptr(GDateTime) early = g_date_time_new(east, 2026, 12, 13, 5, 0, 0.0);
+	g_autoptr(GDateTime) leap = g_date_time_new_utc(2028, 2, 29, 12, 0, 0.0);
+	g_autofree gchar *utc = NULL;
+	g_autofree gchar *leap_query = NULL;
+	g_autofree gchar *without_day = NULL;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *query = axis_meta_tmdb_list_query(cases[i].kind, cases[i].list, "en-US", 2, "GB", today);
+
+		g_assert_cmpstr(query, ==, cases[i].query);
+	}
+	/* 05:00 on the 13th at UTC+10 is the 12th in UTC: the same window. */
+	utc = axis_meta_tmdb_list_query(AXIS_META_KIND_FILM, AXIS_META_LIST_RELEASED, "en-US", 2, "GB", early);
+	g_assert_cmpstr(utc, ==, cases[G_N_ELEMENTS(cases) - 1].query);
+	/* Two years before a 29 February is the 28th. */
+	leap_query = axis_meta_tmdb_list_query(AXIS_META_KIND_FILM, AXIS_META_LIST_RELEASED, "de-DE", 1, "DE", leap);
+	g_assert_cmpstr(leap_query, ==, "language=de-DE&page=1&region=DE&with_release_type=4%7C5"
+		"&release_date.gte=2027-11-01&release_date.lte=2028-02-29&primary_release_date.gte=2026-02-28"
+		"&sort_by=popularity.desc&include_adult=false");
+	/* Released movies are not asked for without a day. */
+	without_day = axis_meta_tmdb_list_query(AXIS_META_KIND_FILM, AXIS_META_LIST_RELEASED, "en-US", 1, "GB", NULL);
+	g_assert_null(without_day);
 }
 
 static void
@@ -435,6 +491,7 @@ main(int argc, char **argv)
 	g_test_add_func("/discover/tmdb/huge", test_parse_huge);
 	g_test_add_func("/discover/tmdb/genres", test_parse_genres);
 	g_test_add_func("/discover/tmdb/paths", test_paths);
+	g_test_add_func("/discover/tmdb/queries", test_queries);
 	g_test_add_func("/discover/model/list-names", test_list_names);
 	g_test_add_func("/discover/model/page-check", test_page_check);
 	g_test_add_func("/discover/model/genres-check", test_genres_check);

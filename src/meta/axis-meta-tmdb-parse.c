@@ -599,6 +599,9 @@ axis_meta_tmdb_list_path(
 		return g_strdup_printf("/3/%s/popular", media);
 	case AXIS_META_LIST_TRENDING:
 		return g_strdup_printf("/3/trending/%s/week", media);
+	case AXIS_META_LIST_RELEASED:
+		/* TMDb knows no home release of a series. */
+		return kind == AXIS_META_KIND_FILM ? g_strdup("/3/discover/movie") : NULL;
 	case AXIS_META_LIST_NOW:
 		return g_strdup_printf("/3/%s/%s", media, kind == AXIS_META_KIND_FILM ? "now_playing" : "on_the_air");
 	case AXIS_META_LIST_UPCOMING:
@@ -621,6 +624,70 @@ axis_meta_tmdb_list_regional(
 	AxisMetaList list
 ){
 	return kind == AXIS_META_KIND_FILM && list != AXIS_META_LIST_TRENDING && list != AXIS_META_LIST_RECOMMENDED;
+}
+
+/* Appends "name=value" to a query, after a '&' when it holds something, with
+ * the value escaped. */
+static void
+append_parameter(
+	GString     *out,
+	const gchar *name,
+	const gchar *value
+){
+	g_autofree gchar *escaped = g_uri_escape_string(value, NULL, FALSE);
+
+	g_string_append_printf(out, "%s%s=%s", out->len > 0 ? "&" : "", name, escaped);
+}
+
+/* @day moved by @days days or @years years, as YYYY-MM-DD; NULL out of
+ * GDateTime's range. */
+static gchar *
+date_text(
+	GDateTime *day,
+	gint       years,
+	gint       days
+){
+	g_autoptr(GDateTime) moved = years != 0 ? g_date_time_add_years(day, years) : g_date_time_add_days(day, days);
+
+	return moved != NULL ? g_date_time_format(moved, "%Y-%m-%d") : NULL;
+}
+
+gchar *
+axis_meta_tmdb_list_query(
+	AxisMetaKind  kind,
+	AxisMetaList  list,
+	const gchar  *language,
+	guint         page,
+	const gchar  *region,
+	GDateTime    *today
+){
+	g_autofree gchar *page_text = g_strdup_printf("%u", page);
+	GString *out = g_string_new(NULL);
+
+	append_parameter(out, "language", language);
+	append_parameter(out, "page", page_text);
+	if (axis_meta_tmdb_list_regional(kind, list))
+		append_parameter(out, "region", region);
+	if (kind == AXIS_META_KIND_FILM && list == AXIS_META_LIST_RELEASED) {
+		g_autoptr(GDateTime) day = today != NULL ? g_date_time_to_utc(today) : NULL;
+		g_autofree gchar *from = day != NULL ? date_text(day, 0, -AXIS_META_TMDB_RELEASED_DAYS) : NULL;
+		g_autofree gchar *to = day != NULL ? date_text(day, 0, 0) : NULL;
+		g_autofree gchar *first = day != NULL ? date_text(day, -AXIS_META_TMDB_RELEASED_FIRST_YEARS, 0) : NULL;
+
+		if (from == NULL || to == NULL || first == NULL) {
+			g_string_free(out, TRUE);
+			return NULL;
+		}
+		/* With the region given, TMDb reads release_date as the date of a
+		 * release of these types in the region. */
+		append_parameter(out, "with_release_type", "4|5");
+		append_parameter(out, "release_date.gte", from);
+		append_parameter(out, "release_date.lte", to);
+		append_parameter(out, "primary_release_date.gte", first);
+		append_parameter(out, "sort_by", "popularity.desc");
+		append_parameter(out, "include_adult", "false");
+	}
+	return g_string_free(out, FALSE);
 }
 
 /* The genre numbers of an entry: whole numbers 1 and up, each once. */

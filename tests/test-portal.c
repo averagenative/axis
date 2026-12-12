@@ -1605,6 +1605,33 @@ assert_headers(AxisTestReply *reply)
 	g_assert_nonnull(axis_test_reply_header(reply, "Cache-Control"));
 }
 
+/* (released-list) A list the daemon offers is a tab with a plain name:
+ * "released" is Released, in the daemon's order, and browsing it asks the
+ * daemon for that list. */
+static void
+test_list_names(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *cookie = login_robin(fx);
+	gboolean asked = FALSE;
+	AxisTestReply reply;
+	guint i;
+
+	script(fx, "hello", 200, "{\"protocol\":1,\"kinds\":[\"movie\",\"series\"],\"lists\":[\"popular\","
+		"\"trending\",\"released\",\"top_rated\"],\"show_names\":true}");
+	reply = get(fx, "/?kind=movie&list=released", cookie);
+	assert_status(&reply, 200);
+	assert_has(reply.body, "<a href=\"/?kind=movie&amp;list=trending\">Trending</a>"
+		"<a class=\"here\" href=\"/?kind=movie&amp;list=released\">Released</a>"
+		"<a href=\"/?kind=movie&amp;list=top_rated\">Top rated</a>");
+	axis_test_reply_clear(&reply);
+	for (i = 0; i < fx->calls->len; i++) {
+		const Call *call = g_ptr_array_index(fx->calls, i);
+
+		asked = asked || (strcmp(call->op, "browse") == 0 && strstr(call->body, "\"list\":\"released\"") != NULL);
+	}
+	g_assert_true(asked);
+}
+
 /* Spec (portal): Headers -- every answer carries the engine interface's
  * content security policy and security headers (the list both take from
  * web/axis-web-headers.c), and a page refers to no address but the portal's
@@ -3932,6 +3959,7 @@ main(int argc, char **argv)
 	ADD("/portal/pages/headers", MODE_PROXY, test_headers);
 	ADD("/portal/pages/state-and-form", MODE_PROXY, test_state_and_form);
 	ADD("/portal/pages/provider-text", MODE_PROXY, test_provider_text);
+	ADD("/portal/pages/list-names", MODE_PROXY, test_list_names);
 	ADD("/portal/pages/failure-plain-words", MODE_PROXY, test_failure_words);
 	ADD("/portal/pages/engine-paths", MODE_PROXY, test_engine_paths);
 	ADD("/portal/pages/headers-not-passed-on", MODE_PROXY, test_headers_not_passed_on);

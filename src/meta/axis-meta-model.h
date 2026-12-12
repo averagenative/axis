@@ -255,6 +255,8 @@ axis_meta_title_add_id(
  * AxisMetaList:
  * @AXIS_META_LIST_POPULAR: what many people look at now
  * @AXIS_META_LIST_TRENDING: what is rising this week
+ * @AXIS_META_LIST_RELEASED: films out lately to buy, rent or stream (a
+ *   digital or disc release in the last months)
  * @AXIS_META_LIST_NOW: films in cinemas now; series with an episode in the
  *   coming week
  * @AXIS_META_LIST_UPCOMING: films coming to cinemas soon
@@ -267,13 +269,14 @@ typedef enum
 {
 	AXIS_META_LIST_POPULAR = 0,
 	AXIS_META_LIST_TRENDING,
+	AXIS_META_LIST_RELEASED,
 	AXIS_META_LIST_NOW,
 	AXIS_META_LIST_UPCOMING,
 	AXIS_META_LIST_TOP_RATED,
 	AXIS_META_LIST_RECOMMENDED
 } AxisMetaList;
 
-#define AXIS_META_N_LISTS 6
+#define AXIS_META_N_LISTS 7
 
 /* The bit of @list in a provider's set of lists. */
 #define AXIS_META_LIST_BIT(list) (1u << (guint)(list))
@@ -281,8 +284,8 @@ typedef enum
 /* The most pages of one list ever asked for. */
 #define AXIS_META_LIST_MAX_PAGE 500
 
-/* "popular", "trending", "now", "upcoming", "top_rated", "recommended";
- * %NULL for anything else. */
+/* "popular", "trending", "released", "now", "upcoming", "top_rated",
+ * "recommended"; %NULL for anything else. */
 const gchar *
 axis_meta_list_to_string(AxisMetaList list);
 

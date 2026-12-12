@@ -474,11 +474,12 @@ Three phrases are used with a fixed meaning:
 
 ### Discover
 
-- Filters choose among the stored snapshot (60 titles a list by default), so a narrow filter can show few titles or none. TMDb's own discover queries are not used.
+- Filters choose among the stored snapshot (60 titles a list by default), so a narrow filter can show few titles or none. TMDb's own discover search makes one list, Released, and is not used for the filters.
 - "What you have" is every title a module refers to, so a movie on a wanted list counts as had.
 - "Not interested" belongs to the installation, not to a person.
 - A refresh adds brief title records that nothing refers to, as searches do. Their artwork counts against the artwork cap.
-- TMDb has no "coming soon" list for series.
+- TMDb has no "coming soon" list for series, and no home release of a series, so neither list is offered for series. The request portal is told one set of lists for both kinds, so on its TV tab those two lists are empty.
+- Released is TMDb's: movies with a digital or disc release in the region in the last 120 days, first released no more than two years before (`released-list`). Axis's own "Released" for a movie is its first release in the region plus `movies.released_after` (see "Metadata"), so a movie that came out to buy or stream sooner than 90 days after the cinema is on the list and still "Not available yet". How TMDb applies the dates with the region and the release types is taken from its API reference, not seen.
 - Recommendations fetched for a title you do not have are dropped by the next refresh, so opening that title's page again asks TMDb again, at most once an hour.
 - For a series whose record is TheTVDB's, the recommended titles are TMDb's records. If the library holds one of them under a TheTVDB record of its own, its card does not carry the library's mark.
 - The pages were read only by tests, never looked at in a browser.
