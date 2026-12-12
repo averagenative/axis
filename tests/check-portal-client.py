@@ -16,7 +16,9 @@
 #         login=NNN                 303 when the login worked
 #         cookie=NAME secure|plain  one for each cookie the portal set
 #         title=NNN                 the title's page
-#         ask=NNN made|not-made     the answer to the request
+#         ask=NNN made|not-made     the answer to the request (303 to the
+#                                   title's page), and whether that page
+#                                   says the request is made
 #         requests=NNN listed|not-listed
 #   check-portal-client.py engine-login BASE HOST USER PASSWORD
 #       The login of Axis itself (not the portal's) at BASE, with HOST as the
@@ -110,6 +112,17 @@ def fetch(opener, request):
         return 0, ""
 
 
+def fetch_location(opener, request):
+    """The status of an answer that is not followed, and its Location."""
+    try:
+        with opener.open(request, timeout=30) as response:
+            return response.status, response.headers.get("Location", "")
+    except urllib.error.HTTPError as error:
+        return error.code, error.headers.get("Location", "")
+    except (urllib.error.URLError, OSError):
+        return 0, ""
+
+
 def csrf_value(page, action):
     """The _csrf field of the form that posts to @action."""
     start = page.find('action="%s"' % action)
@@ -156,12 +169,16 @@ def ask(base, host, user, password, title, client):
     form = urllib.parse.urlencode(
         {"_csrf": csrf_value(page, path + "/request"), "kind": "movie"}
     ).encode()
-    status, page = fetch(
+    status, location = fetch_location(
         opener,
         urllib.request.Request(base + path + "/request", data=form, headers=headers, method="POST"),
     )
-    # The answer to a request is the title's page, with what the daemon said.
-    made = status == 200 and "Your request is made." in page
+    # The answer to a request is a redirect to the title's page, which says
+    # once what the daemon said.
+    made = False
+    if status == 303 and location == path:
+        shown, page = fetch(opener, urllib.request.Request(base + path, headers=headers))
+        made = shown == 200 and "Your request is made." in page
     print("ask=%03d %s" % (status, "made" if made else "not-made"))
 
     status, page = fetch(opener, urllib.request.Request(base + "/requests", headers=headers))

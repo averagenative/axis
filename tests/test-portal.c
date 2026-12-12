@@ -1810,10 +1810,18 @@ test_headers(Fixture *fx, gconstpointer data)
 	assert_status(&reply, 403);
 	assert_headers(&reply);
 	axis_test_reply_clear(&reply);
+	/* (A post that was answered is a redirect to a page, which has them
+	 * too.) */
 	reply = post(fx, "/title/3/request", cookie, form);
-	assert_status(&reply, 200);
+	assert_status(&reply, 303);
 	assert_headers(&reply);
 	g_assert_cmpstr(axis_test_reply_header(&reply, "Strict-Transport-Security"), ==, AXIS_PORTAL_HSTS);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/title/3");
+	axis_test_reply_clear(&reply);
+	reply = get(fx, "/title/3", cookie);
+	assert_status(&reply, 200);
+	assert_headers(&reply);
+	assert_has(reply.body, "Your request is made");
 	assert_own_addresses(reply.body, NULL);
 	axis_test_reply_clear(&reply);
 	reply = send_from(fx, "DELETE", "/requests", cookie, NULL, NULL, NULL);
@@ -1914,6 +1922,12 @@ test_state_and_form(Fixture *fx, gconstpointer data)
 		"\"followed\":0,\"movies\":{\"limit\":5,\"left\":3,\"window_ends\":1900000000},"
 		"\"seasons\":{\"limit\":10,\"left\":5,\"window_ends\":1900000000}}");
 	reply = post(fx, "/title/7/request", cookie, form);
+	assert_status(&reply, 303);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/title/7");
+	axis_test_reply_clear(&reply);
+	/* The title's page says what the daemon answered, and what is left is
+	 * what that answer said. */
+	reply = get(fx, "/title/7", cookie);
 	assert_status(&reply, 200);
 	assert_has(reply.body, "Your request is made");
 	assert_has(reply.body, "Left out, because in the library already: season 1");
@@ -2169,7 +2183,12 @@ test_headers_not_passed_on(Fixture *fx, gconstpointer data)
 	assert_status(&reply, 200);
 	axis_test_reply_clear(&reply);
 	reply = send_from(fx, "POST", "/title/3/request", with, form, NULL, evil);
+	assert_status(&reply, 303);
+	axis_test_reply_clear(&reply);
+	/* And the page its redirect leads to. */
+	reply = send_from(fx, "GET", "/title/3", with, NULL, NULL, evil);
 	assert_status(&reply, 200);
+	assert_has(reply.body, "Your request is made");
 	axis_test_reply_clear(&reply);
 
 	g_assert_cmpuint(fx->calls->len, >, 8);
@@ -2396,9 +2415,11 @@ test_post_without_token(Fixture *fx, gconstpointer data)
 	}
 	g_assert_cmpuint(asked(fx, NULL), ==, before);
 
-	/* With the token, from the portal's own pages: made. */
+	/* With the token, from the portal's own pages: made, and the browser is
+	 * sent to the title's page. */
 	reply = send_from(fx, "POST", "/title/3/request", cookie, good, NULL, own_origin);
-	assert_status(&reply, 200);
+	assert_status(&reply, 303);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/title/3");
 	axis_test_reply_clear(&reply);
 	g_assert_cmpuint(asked(fx, "request"), ==, 1);
 
@@ -2501,16 +2522,27 @@ test_nothing_secret(Fixture *fx, gconstpointer data)
 		g_assert_null(axis_test_reply_header(&reply, "Location"));
 		axis_test_reply_clear(&reply);
 	}
-	/* The answers to posts, and the redirect of a logout. */
+	/* The answers to posts (a redirect to a page of the portal that holds
+	 * nothing but the title's number, and that page), and the redirect of
+	 * a logout. */
 	form = g_strdup_printf("_csrf=%s&kind=movie", csrf);
 	reply = post(fx, "/title/3/request", cookie, form);
+	assert_status(&reply, 303);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/title/3");
+	axis_test_reply_clear(&reply);
+	reply = get(fx, "/title/3", cookie);
 	assert_status(&reply, 200);
+	assert_has(reply.body, "Your request is made");
 	assert_own_addresses(reply.body, secrets);
 	assert_lacks(reply.body, fx->robin);
 	axis_test_reply_clear(&reply);
 	g_clear_pointer(&form, g_free);
 	form = g_strdup_printf("_csrf=%s", csrf);
 	reply = post(fx, "/requests/reqAAAAAAAAAAAAAAAAAAA/withdraw", cookie, form);
+	assert_status(&reply, 303);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/requests");
+	axis_test_reply_clear(&reply);
+	reply = get(fx, "/requests", cookie);
 	assert_status(&reply, 200);
 	assert_has(reply.body, "The request is withdrawn.");
 	assert_own_addresses(reply.body, secrets);
@@ -2527,6 +2559,165 @@ test_nothing_secret(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	g_assert_cmpuint(asked(fx, "logout"), ==, 1);
 	assert_has(last_call(fx, "logout")->body, fx->robin);
+}
+
+/* Spec (portal): A reload after a request -- a request post that the daemon
+ * made is answered 303 to the title's page, which says once what the daemon
+ * answered; the page loaded again is the plain one and asks for no request,
+ * and another session never sees it.  The same for a withdrawal and My
+ * requests.  A refusal still answers the post with its page.  What is kept
+ * goes when the session ends and after its five minutes.  (Found by the
+ * owner: a phone that had discarded the tab of the answer posted the request
+ * again when the tab was opened, and the portal refused that post as from
+ * another site, "Request refused", on a title already asked for.) */
+static void
+test_answer_after_redirect(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *cookie = login_robin(fx);
+	g_autofree gchar *sam = sealed(fx, fx->sam);
+	g_autofree gchar *csrf = csrf_of(fx, cookie);
+	g_autofree gchar *form = g_strdup_printf("_csrf=%s&kind=movie", csrf);
+	g_autofree gchar *series = g_strdup_printf("_csrf=%s&kind=series&what=all", csrf);
+	g_autofree gchar *withdraw = g_strdup_printf("_csrf=%s", csrf);
+	AxisTestReply reply;
+	guint i;
+
+	/* The answer to the post is no page. */
+	reply = post(fx, "/title/3/request", cookie, form);
+	assert_status(&reply, 303);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/title/3");
+	g_assert_cmpuint(reply.length, ==, 0);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(asked(fx, "request"), ==, 1);
+	g_assert_cmpuint(axis_portal_app_get_told_kept(fx->app), ==, 1);
+
+	/* Another session's page of the same title says nothing of it. */
+	reply = get(fx, "/title/3", sam);
+	assert_status(&reply, 200);
+	assert_has(reply.body, "The Lantern Orchard");
+	assert_lacks(reply.body, "Your request is made");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_portal_app_get_told_kept(fx->app), ==, 1);
+
+	/* The page the redirect leads to says it, and what is left as the
+	 * answer said (2 movies; `whoami` says 3), once. */
+	reply = get(fx, "/title/3", cookie);
+	assert_status(&reply, 200);
+	assert_has(reply.body, "Your request is made. It waits for the administrator.");
+	assert_has(reply.body, "<a href=\"/requests\">My requests</a>");
+	assert_has(reply.body, "Movies: 2 of 5 left");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_portal_app_get_told_kept(fx->app), ==, 0);
+	for (i = 0; i < 2; i++) {
+		reply = get(fx, "/title/3", cookie);
+		assert_status(&reply, 200);
+		assert_has(reply.body, "Request this movie");
+		assert_lacks(reply.body, "Your request is made");
+		axis_test_reply_clear(&reply);
+	}
+	g_assert_cmpuint(asked(fx, "request"), ==, 1);
+
+	/* Two titles: each page says what its own request answered. */
+	reply = post(fx, "/title/3/request", cookie, form);
+	assert_status(&reply, 303);
+	axis_test_reply_clear(&reply);
+	script(fx, "request", 200, "{\"outcome\":\"followed\",\"left_out\":[],\"followed\":1,"
+		"\"movies\":{\"limit\":5,\"left\":2,\"window_ends\":1900000000},"
+		"\"seasons\":{\"limit\":10,\"left\":7,\"window_ends\":1900000000}}");
+	reply = post(fx, "/title/7/request", cookie, series);
+	assert_status(&reply, 303);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/title/7");
+	axis_test_reply_clear(&reply);
+	g_hash_table_remove(fx->script, "request");
+	g_assert_cmpuint(axis_portal_app_get_told_kept(fx->app), ==, 2);
+	reply = get(fx, "/title/7", cookie);
+	assert_status(&reply, 200);
+	assert_has(reply.body, "Someone asked for this already. You now follow that request.");
+	assert_lacks(reply.body, "Your request is made");
+	axis_test_reply_clear(&reply);
+	reply = get(fx, "/title/3", cookie);
+	assert_status(&reply, 200);
+	assert_has(reply.body, "Your request is made");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_portal_app_get_told_kept(fx->app), ==, 0);
+
+	/* A refusal answers the post with its page, and keeps nothing. */
+	script(fx, "request", 409, "{\"error\":\"closed\",\"message\":\"x\"}");
+	reply = post(fx, "/title/3/request", cookie, form);
+	assert_status(&reply, 409);
+	assert_has(reply.body, "This title is closed to requests.");
+	g_assert_null(axis_test_reply_header(&reply, "Location"));
+	axis_test_reply_clear(&reply);
+	g_hash_table_remove(fx->script, "request");
+	g_assert_cmpuint(axis_portal_app_get_told_kept(fx->app), ==, 0);
+
+	/* A withdrawal: My requests says it, once, to this session only.  An
+	 * address that looks like a marker says nothing. */
+	reply = post(fx, "/requests/reqAAAAAAAAAAAAAAAAAAA/withdraw", cookie, withdraw);
+	assert_status(&reply, 303);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/requests");
+	g_assert_cmpuint(reply.length, ==, 0);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(asked(fx, "withdraw"), ==, 1);
+	reply = get(fx, "/requests", sam);
+	assert_status(&reply, 200);
+	assert_lacks(reply.body, "The request is withdrawn.");
+	axis_test_reply_clear(&reply);
+	reply = get(fx, "/requests", cookie);
+	assert_status(&reply, 200);
+	assert_has(reply.body, "The request is withdrawn.");
+	axis_test_reply_clear(&reply);
+	reply = get(fx, "/requests", cookie);
+	assert_status(&reply, 200);
+	assert_lacks(reply.body, "The request is withdrawn.");
+	axis_test_reply_clear(&reply);
+	reply = get(fx, "/requests?done=withdrawn", cookie);
+	assert_status(&reply, 200);
+	assert_lacks(reply.body, "The request is withdrawn.");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(asked(fx, "withdraw"), ==, 1);
+
+	/* Five minutes later it is gone. */
+	reply = post(fx, "/title/3/request", cookie, form);
+	assert_status(&reply, 303);
+	axis_test_reply_clear(&reply);
+	axis_portal_app_set_time_offset(fx->app, (gint64)(AXIS_PORTAL_TOLD_SECONDS + 1) * G_USEC_PER_SEC);
+	reply = get(fx, "/title/3", cookie);
+	assert_status(&reply, 200);
+	assert_lacks(reply.body, "Your request is made");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_portal_app_get_told_kept(fx->app), ==, 0);
+
+	/* A logout drops what the session's posts answered.  (The stand-in
+	 * still knows the proof: the page after it is the plain one because
+	 * nothing was kept.) */
+	reply = post(fx, "/title/3/request", cookie, form);
+	assert_status(&reply, 303);
+	axis_test_reply_clear(&reply);
+	reply = post(fx, "/requests/reqAAAAAAAAAAAAAAAAAAA/withdraw", cookie, withdraw);
+	assert_status(&reply, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_portal_app_get_told_kept(fx->app), ==, 2);
+	reply = post(fx, "/logout", cookie, withdraw);
+	assert_status(&reply, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_portal_app_get_told_kept(fx->app), ==, 0);
+	reply = get(fx, "/title/3", cookie);
+	assert_status(&reply, 200);
+	assert_lacks(reply.body, "Your request is made");
+	axis_test_reply_clear(&reply);
+
+	/* So does a session the daemon no longer knows. */
+	reply = post(fx, "/title/3/request", cookie, form);
+	assert_status(&reply, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_portal_app_get_told_kept(fx->app), ==, 1);
+	fx->robin_ended = TRUE;
+	reply = get(fx, "/title/3", cookie);
+	assert_status(&reply, 303);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/login?next=%2Ftitle%2F3");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_portal_app_get_told_kept(fx->app), ==, 0);
 }
 
 /* Spec (portal): An open redirect -- a `next` that is not a path of the
@@ -3912,7 +4103,7 @@ test_search_flood(Fixture *fx, gconstpointer data)
 		if (reply.status == 429)
 			refused++;
 		else
-			assert_status(&reply, 200);
+			assert_status(&reply, 303);
 		axis_test_reply_clear(&reply);
 	}
 	g_assert_cmpuint(asked(fx, "request"), ==, AXIS_PORTAL_ASKS_A_MINUTE_HERE);
@@ -3974,10 +4165,10 @@ test_log(Fixture *fx, gconstpointer data)
 	assert_status(&reply, 200);
 	axis_test_reply_clear(&reply);
 	reply = post(fx, "/title/3/request", cookie, form);
-	assert_status(&reply, 200);
+	assert_status(&reply, 303);
 	axis_test_reply_clear(&reply);
 	reply = post(fx, "/requests/reqAAAAAAAAAAAAAAAAAAA/withdraw", cookie, withdraw);
-	assert_status(&reply, 200);
+	assert_status(&reply, 303);
 	axis_test_reply_clear(&reply);
 	reply = post(fx, "/title/3/request", cookie, "kind=movie");
 	assert_status(&reply, 403);
@@ -4094,6 +4285,7 @@ main(int argc, char **argv)
 	ADD("/portal/pages/engine-paths", MODE_PROXY, test_engine_paths);
 	ADD("/portal/pages/headers-not-passed-on", MODE_PROXY, test_headers_not_passed_on);
 	ADD("/portal/pages/session-ended", MODE_PROXY, test_session_ended);
+	ADD("/portal/pages/answer-after-redirect", MODE_PROXY, test_answer_after_redirect);
 	ADD("/portal/session/cookie", MODE_PROXY, test_cookie);
 	ADD("/portal/session/post-without-token", MODE_PROXY, test_post_without_token);
 	ADD("/portal/session/nothing-secret-in-an-address", MODE_PROXY, test_nothing_secret);

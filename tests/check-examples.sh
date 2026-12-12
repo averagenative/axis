@@ -1473,7 +1473,7 @@ traefik_portal() {
 	*) fail "traefik: the portal's session cookie is Secure and __Host-" ;;
 	esac
 	case $out in
-	*"ask=200 made"*"requests=200 listed"*) pass "traefik: the requester asks for a movie and sees it among My requests" ;;
+	*"ask=303 made"*"requests=200 listed"*) pass "traefik: the requester asks for a movie and sees it among My requests" ;;
 	*) fail "traefik: the requester asks for a movie and sees it among My requests" ;;
 	esac
 	line=$(podman logs "$axis" 2>&1 | grep 'audit: portal login: user=robin' | tail -n 1)
