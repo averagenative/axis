@@ -2647,6 +2647,11 @@ test_proxy_listed(Fixture *fx, gconstpointer data)
 	assert_has(reply.body, "name=\"password\"");
 	/* Whom the page is for, said where the password is typed; and no link
 	 * out of the portal: it does not say where Axis is. */
+	/* The stylesheet is named with a version, so that a browser that kept
+	 * an older stylesheet does not use it for this page; and the mark has a
+	 * size of its own without the stylesheet. */
+	assert_has(reply.body, "href=\"" AXIS_PORTAL_STYLE_PATH "?v=");
+	assert_has(reply.body, "<svg class=\"mark\" width=\"34\" height=\"34\"");
 	assert_has(reply.body, "This page is for people who ask for titles. Administrators log in at Axis itself, never "
 		"here.");
 	assert_lacks(reply.body, "href=\"http");
