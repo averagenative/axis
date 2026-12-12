@@ -647,6 +647,10 @@ What to expect:
   episode that the file held, as soon as the file is gone. This is the
   same search as **Search now** on the title's page. A file of no movie or
   episode has nothing to search for.
+- A movie's next file goes into the folder that the deleted file was in,
+  with the subtitles and pictures that stayed there, while that folder is
+  still on the disk. See
+  [Where the movie's file goes](04-find-and-download-a-movie.md#where-the-movies-file-goes).
 - Axis never deletes a file by itself. A monitored movie or episode with
   no file is wanted again, so Axis searches for it at its next scheduled
   search, and **Delete and search** does it now. A title that is not
@@ -711,6 +715,11 @@ it when it is due. This happens before the record is removed.
 
 A file that only the last complete scan missed is not marked missing yet.
 Its page says that the next complete scan decides.
+
+A movie's next file goes into the folder that its missing file was in, while
+that folder is still on the disk and the record of the missing file is
+kept. See
+[Where the movie's file goes](04-find-and-download-a-movie.md#where-the-movies-file-goes).
 
 ## Clear the leftovers
 

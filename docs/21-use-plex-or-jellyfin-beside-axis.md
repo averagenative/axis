@@ -167,7 +167,11 @@ folder carries its TheTVDB number when Axis has one, and its TMDb number
 otherwise. A series that has a folder of its own on disk already, such as
 `TV/Harbour Lights`, gets its episodes in that folder instead, under the
 file names Axis gives them; see
-[Where new episodes go](07-add-a-series.md#where-new-episodes-go). Axis hides
+[Where new episodes go](07-add-a-series.md#where-new-episodes-go). A movie
+that has a folder of its own already, such as
+`Movies/The Lantern Keepers 2023`, gets its new file in that folder too, so
+that the server sees one folder for the movie; see
+[Where the movie's file goes](04-find-and-download-a-movie.md#where-the-movies-file-goes). Axis hides
 its own work files from the servers by their names, which start with a dot: `.axis-partial-` for a file that is not placed yet,
 and the `.axis-recycle` folder at the top of each disk.
 

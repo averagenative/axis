@@ -338,7 +338,7 @@ Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_i
 
 An import started.
 
-For a series, `library` is the series' library folder at the start, even when the episode then goes into another library folder.
+For a series or a movie, `library` is the title's library folder at the start, even when the file then goes into the title's own folder in another library folder.
 
 Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`
 
@@ -686,7 +686,7 @@ Fields: `title`, `title_id`, `title_kind`, `import_id`, `download_id`, `release`
 
 ### `import.name`
 
-A movie's file is about to be named. Set `name`: the name without its folder or its ending. A name that is not a plain file name is left out. The first answer is kept, so that a retry gives the same name.
+A movie's file is about to be named. Set `name`: the name without its folder or its ending. A name that is not a plain file name is left out. The first answer is kept, so that a retry gives the same name. `folder` is the folder the file goes into: the movie's own folder on disk when Axis uses it, else the folder Axis names.
 
 When a plugin cannot answer: the name the naming rules give.
 
