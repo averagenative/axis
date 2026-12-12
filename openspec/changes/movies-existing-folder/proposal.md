@@ -27,6 +27,6 @@ A movie on disk in a folder of another name, such as `Hearth 1995 Remastered` fr
 
 - Code: `src/import/axis-import.h` (`AxisImportFolderFrom`, `AxisImportTarget.folder_from`, `axis_import_film_folder_name()`), `src/import/axis-import-decide.c`, `src/import/axis-import-run.c` (`choose_place()`, `folder_refusal()`, `elsewhere_refusal()`, `elsewhere_full()`, `set_owner()`, `name_film()`, `finish()`), `src/modules/movies/axis-movies-import.c` (`own_folder()`, `last_folder()`).
 - Tests: `tests/test-import.c` (`/import/own-folder/*`, `/import/upgrade-of-a-brought-file`), `tests/test-import-mounts.c` (`/import/mounts/film-own-folder/*`).
-- Docs: `docs/04-find-and-download-a-movie.md`, `docs/16-migrate-from-radarr-and-sonarr.md`, `docs/21-use-plex-or-jellyfin-beside-axis.md`, `docs/PLUGIN-EVENTS.md`, `openspec/project.md` (known limits).
+- Docs: `docs/04-find-and-download-a-movie.md`, `docs/05-imports-leftovers-and-cleanup-jobs.md`, `docs/16-migrate-from-radarr-and-sonarr.md`, `docs/21-use-plex-or-jellyfin-beside-axis.md`, `docs/PLUGIN-EVENTS.md`, `openspec/project.md` (known limits).
 - Specs: import.
 - No migration.

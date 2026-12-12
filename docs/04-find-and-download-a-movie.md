@@ -728,7 +728,7 @@ Axis finds the movie's own folder as follows:
   is the file that you deleted with **Delete this file** or **Delete and
   search for a replacement**, the file that an import replaced, or the file
   that a scan found missing, whichever was last.
-- If the movie never had a file, the folder that identification linked to
+- If Axis knows of no last file, the folder that identification linked to
   the movie.
 - The file always gets the name Axis gives it. Only the folder is the
   movie's own.

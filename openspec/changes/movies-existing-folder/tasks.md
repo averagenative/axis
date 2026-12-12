@@ -18,13 +18,13 @@ The rule the owner decided after `series-existing-folder` reported what happens 
 
 ## 2. Tests (done)
 
-- [x] 2.1 `tests/test-import.c`, `/import/own-folder/*`: present, axis-named, loose, nested, shared, shared-identified, foreign-id, not-utf8, recycled, recycled-by-import, missing, identified, gone, other-root, not-movies, two-places, rerun; `/import/upgrade-of-a-brought-file` now expects the old folder.
+- [x] 2.1 `tests/test-import.c`, `/import/own-folder/*`: present, axis-named, axis-named-shared, loose, nested, shared, shared-identified, foreign-id, not-utf8, recycled, recycled-by-import, missing, identified, gone, other-root, not-movies, two-places, rerun; `/import/plugin/name/own-folder`; `/import/upgrade-of-a-brought-file` now expects the old folder.
 - [x] 2.2 `tests/test-import-mounts.c`, `/import/mounts/film-own-folder/*`: other-disk, read-only, offline, full, would-copy, not-movies, in-flight, none.
 
 ## 3. Spec and docs (done)
 
 - [x] 3.1 import spec: the naming requirement says when the film's own folder is used; a new requirement for the film's own folder.
-- [x] 3.2 `docs/04-find-and-download-a-movie.md`, `docs/16-migrate-from-radarr-and-sonarr.md`, `docs/21-use-plex-or-jellyfin-beside-axis.md`, `docs/PLUGIN-EVENTS.md`.
+- [x] 3.2 `docs/04-find-and-download-a-movie.md` (Where the movie's file goes, What can go wrong, Verified), `docs/05-imports-leftovers-and-cleanup-jobs.md` (Delete a file, Replace a missing file), `docs/16-migrate-from-radarr-and-sonarr.md`, `docs/21-use-plex-or-jellyfin-beside-axis.md`, `docs/PLUGIN-EVENTS.md` (`import.started`, `import.name`).
 - [x] 3.3 `openspec/project.md`: the known limit "Movies are not changed" is gone; the film's limits are said.
 
 ## 4. Checks (done)

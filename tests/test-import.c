@@ -2670,6 +2670,29 @@ test_own_folder_axis_named(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(said, ==, "");
 }
 
+/* Spec: The film's file is in the folder Axis names, which also holds
+ * another film's file: the new file goes there, as before, and the import
+ * says that the folder also holds files of another title. */
+static void
+test_own_folder_axis_named_shared(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	gint64 other = add_film(fx, "108");
+	g_autofree gchar *file_id = own_file_at(fx, movie, HEARTH_FOLDER "/" OLD_FILE);
+	g_autofree gchar *other_id = own_file_at(fx, other, HEARTH_FOLDER "/Rokan.1998.mkv");
+	g_autofree gchar *placed = hearth_path(fx, HEARTH_FILE);
+	g_autofree gchar *said = NULL;
+	gint64 id;
+
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-own", NULL);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	said = said_of(fx, id);
+	g_assert_cmpstr(said, ==, "Imported into Axis's own folder for the movie, " HEARTH_FOLDER ", the folder of its file "
+		"on disk; that folder also holds files of another title, which may be linked to the wrong title: look at "
+		"them.");
+}
+
 /* Spec: The film's file lies directly in the library folder: the folder
  * Axis names, saying why. */
 static void
@@ -3501,6 +3524,26 @@ test_plugin_name(Fixture *fx, gconstpointer data)
 	axis_test_plugins_do(&plugins, "import.name=name-A Third Name (1995)");
 	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
 	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	axis_test_plugins_detach(&plugins);
+}
+
+/* movies-existing-folder: a plugin's name for the file, in the film's own
+ * folder on disk. */
+static void
+test_plugin_name_own_folder(Fixture *fx, gconstpointer data)
+{
+	gint64 movie = add_film(fx, "107");
+	g_autofree gchar *file_id = own_file_at(fx, movie, OWN_FOLDER "/Hearth.1995.WEB-DL.1080p.mkv");
+	g_autofree gchar *placed = g_build_filename(fx->films, OWN_FOLDER, "Another Name (1995).mkv", NULL);
+	g_autofree gchar *axis_folder = g_build_filename(fx->films, HEARTH_FOLDER, NULL);
+	AxisTestPlugins plugins;
+	gint64 id;
+
+	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-name", NULL);
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, "import.name=name-Another Name (1995)");
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	g_assert_false(g_file_test(axis_folder, G_FILE_TEST_EXISTS));
 	axis_test_plugins_detach(&plugins);
 }
 
@@ -8956,6 +8999,7 @@ main(int argc, char **argv)
 	ADD_PLUGIN("decide/missing", "missing", test_plugin_decide);
 	ADD_PLUGIN("resumed", NULL, test_plugin_resumed);
 	ADD_PLUGIN("name/kept", NULL, test_plugin_name);
+	ADD_PLUGIN("name/own-folder", NULL, test_plugin_name_own_folder);
 	ADD_PLUGIN("name/up", "../../escaped", test_plugin_bad_name);
 	ADD_PLUGIN("name/slash", "a/b", test_plugin_bad_name);
 	ADD_PLUGIN("name/dot", ".hidden", test_plugin_bad_name);
@@ -9013,6 +9057,7 @@ main(int argc, char **argv)
 	ADD("/import/upgrade-of-a-brought-file", test_upgrade_of_a_brought_file);
 	ADD("/import/own-folder/present", test_own_folder_present);
 	ADD("/import/own-folder/axis-named", test_own_folder_axis_named);
+	ADD("/import/own-folder/axis-named-shared", test_own_folder_axis_named_shared);
 	ADD("/import/own-folder/loose", test_own_folder_loose);
 	ADD("/import/own-folder/nested", test_own_folder_nested);
 	ADD("/import/own-folder/shared", test_own_folder_shared);
