@@ -1,0 +1,119 @@
+# Set up Axis for a person: notes for agents
+
+This page is for an AI agent that installs, configures or looks after Axis on a
+person's server. It says what order to work in, what to check, and what is the
+person's decision and not yours. It does not repeat the guide: it points to the
+page that has each step.
+
+If you change the code or the documents of Axis, read
+[Work in this repository](AGENTS-contributing.md) instead.
+
+## Rules that hold throughout
+
+- **Look before you write.** Start with the media mounted read-only. Axis can
+  then scan and show the library and cannot change a byte of it.
+- **The person decides what changes their files and their other services.** Ask
+  before any of these, each time, and say what you will do:
+  - mounting a disk so that Axis can write to it, and switching off read-only
+    storage in Axis;
+  - deleting or moving a file in the library, by Axis or by a command of yours;
+  - stopping, removing or reconfiguring another service, such as Radarr, Sonarr,
+    a download client, a media server or a reverse proxy;
+  - making anything reachable from the internet.
+- **Secrets stay out of the conversation.** Do not print a password, a token or
+  an API key, and do not put one in a command line or a compose file. Write it
+  to a file that only its user can read, from standard input. When the person
+  must choose a password, give them the command to run themselves.
+- **Report what you checked and what you did not.** Each page of the guide ends
+  with a **Verified** note that says what ran on a real server. Read it before
+  you rely on the page, and tell the person when you follow a step that the note
+  marks as not run.
+- **Do not guess a setting.** Every setting is in
+  [the deployment guide](../deploy/README.md). A setting that is not there does
+  not exist.
+
+## Choose how to run it
+
+Axis runs in a container, beside PostgreSQL. Choose one example and follow its
+own README:
+
+| The person has | Use |
+| --- | --- |
+| Docker or Podman, and wants to look first | [The Compose example](../deploy/examples/compose/README.md) |
+| Nothing yet, and wants indexers and download clients too | [The full-stack example](../deploy/examples/compose-full/README.md) |
+| Traefik, or wants HTTPS and a host name | [The Traefik example](../deploy/examples/traefik/README.md) |
+| Kubernetes | [The Kubernetes example](../deploy/examples/kubernetes/README.md) |
+| Podman with systemd | [The Quadlet example](../deploy/examples/quadlet/README.md) |
+
+Use a released image tag, not `latest` or `nightly`, unless the person asks for
+one of those. The quick start in [the README](../README.md#quick-start) names
+the current tag.
+
+## The order to work in
+
+1. **Install and look.** Follow
+   [Install and look read-only](01-install-and-look-read-only.md). The first
+   administrator is made with a one-time setup token from the log of Axis. The
+   person opens the setup page and chooses the password; you do not.
+2. **Check that it runs.** The container reports healthy, the login page
+   answers, and the log has a line that begins `schema check: the database has
+   every object the migrations make`. Read the log for lines marked `ERROR` or
+   `WARNING` and explain each one to the person.
+3. **Add the disks and library folders.** Follow
+   [Add disks and library folders](02-add-disks-and-library-folders.md), and
+   wait for the first complete scan.
+4. **Let Axis recognize what is on disk.** Follow
+   [Recognize movies and series on disk](06-identify-movies-and-series-on-disk.md).
+   A doubt that Axis raises is the person's to confirm.
+5. **Connect indexers and download clients.** Follow
+   [Connect indexers and download clients](03-connect-indexers-and-download-clients.md).
+   Each has a test: run it and read the sentence it gives.
+6. **Only then let Axis write.** Mount the disks read-write and switch off
+   read-only storage when the person says so. Try one movie from start to end
+   with [Find and download a movie](04-find-and-download-a-movie.md) before
+   anything larger.
+
+After that, each of these is optional and has its own page:
+
+| The person wants to | Page |
+| --- | --- |
+| Move from Radarr and Sonarr | [Migrate from Radarr and Sonarr](16-migrate-from-radarr-and-sonarr.md) |
+| Let other people ask for titles, with or without the request portal | [Let other people ask for titles](20-let-other-people-ask-for-titles.md) |
+| Get notices in Matrix, Discord, ntfy or Gotify | [Get notices outside Axis](26-get-notices-outside-axis.md) |
+| Have Plex or Jellyfin see what Axis imports | [Use Plex or Jellyfin beside Axis](21-use-plex-or-jellyfin-beside-axis.md) |
+| Convert files to save space, on this server or a worker | [Convert a whole library](10-convert-a-whole-library.md), [Run conversions on a worker](11-run-conversions-on-a-worker.md) |
+| Reach Axis through a reverse proxy | [Run behind a reverse proxy](13-run-behind-a-reverse-proxy.md) |
+| Back up and restore the database | [Back up, restore and repair the database](14-back-up-restore-and-repair-the-database.md) |
+
+## Things that are easy to get wrong
+
+- **Radarr and Sonarr beside Axis.** While both manage the same library, both
+  download and import. Axis reads them through their own APIs and changes
+  nothing in them. Do not stop or remove them unless the person asks.
+- **Requests need defaults.** A request is approved automatically only when a
+  default library folder and quality profile are set for its kind. Until then
+  every request waits for an administrator. Set the defaults before the first
+  account for another person is made.
+- **The request portal.** It is a second container with a host name of its own.
+  An administrator's password is never typed into it. Its two networks are
+  internal; with rootful Podman and firewalld they need the step in
+  [the Traefik example](../deploy/examples/traefik/README.md#the-request-portal).
+- **A movie in cinemas is not searched for at once.** A movie is searched from
+  its home release unless its **Search from** setting says otherwise. Its page
+  says "Not available yet" and the date. That is not a fault.
+- **Axis keeps the first file.** By default Axis never replaces a file with a
+  better release by itself. Do not switch that on unless the person asks.
+- **An upgrade.** Change the image tag and start the container again. Axis
+  applies its migrations when it starts. Back up the database first, as
+  [Back up, restore and repair the database](14-back-up-restore-and-repair-the-database.md)
+  describes.
+
+## When something goes wrong
+
+1. Read the sentence Axis shows. Most say what to do.
+2. Search [Troubleshoot by symptom](23-troubleshoot-by-symptom.md) for its
+   words.
+3. Read the **What can go wrong** table on the page for the part you use.
+4. If it is a fault in Axis, follow [Report a problem](REPORTING.md). File a
+   report only when the person asked for it or approved it, show them the
+   finished report first, and redact it as that page says.

@@ -63,6 +63,8 @@ does not repeat them.
 | Refuse or prefer releases, keep quiet hours, and keep files from being replaced or deleted | [Filter, delay and protect](27-filter-delay-and-protect.md) |
 | Find the cause of a problem from what I see | [Troubleshoot by symptom](23-troubleshoot-by-symptom.md) |
 | Report a problem, myself or through an agent that looks after Axis, with the evidence and without private data | [Report a problem](REPORTING.md) |
+| Have an AI agent install and set up Axis for me, and know what it must ask me first | [Set up Axis for a person: notes for agents](AGENTS-setup.md) |
+| Have an AI agent change the code or the documents of Axis | [Work in this repository: notes for agents](AGENTS-contributing.md) |
 | Back up and restore the database, check data checksums, and find out what is wrong when the database is the problem | [Back up, restore, and repair the database](14-back-up-restore-and-repair-the-database.md) |
 | Choose how long Axis keeps the history of movies, series, downloads, and imports | [Choose how long Axis keeps history](14-back-up-restore-and-repair-the-database.md#choose-how-long-axis-keeps-history) |
 
