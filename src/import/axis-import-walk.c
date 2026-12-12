@@ -28,6 +28,7 @@
 
 #include "library/axis-library-name.h"
 #include "storage/axis-storage-error.h"
+#include "storage/axis-volume-write.h"
 
 /* ── Found entries ──────────────────────────────────────────────── */
 
@@ -431,6 +432,20 @@ axis_import_open_found_why(
 		*fd_out = -1;
 	if (why != NULL)
 		*why = AXIS_IMPORT_OPEN_CHANGED;
+	/* A checked DVD title whose download is the disc folder itself: in the
+	 * work area at the volume's top (disc-download-is-the-disc).  The walk
+	 * never finds such a path in a download. */
+	if (axis_import_disc_work_file(found->dir, found->name)) {
+		current = openat(axis_volume_guard_get_fd(guard), AXIS_VOLUME_WORK_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+			O_NOCTTY | O_CLOEXEC);
+		if (current < 0)
+			return changed(error, why, why_of_errno(errno));
+		if (fstat(current, &st) != 0 || (guint64)st.st_dev != dev) {
+			close(current);
+			return changed(error, why, AXIS_IMPORT_OPEN_LINK);
+		}
+		goto opened;
+	}
 	split_path(source_path, &parent, &last);
 	current = axis_volume_guard_open_dir(guard, parent, error);
 	if (current < 0)
@@ -457,6 +472,7 @@ axis_import_open_found_why(
 			return changed(error, why, AXIS_IMPORT_OPEN_LINK);
 		}
 	}
+opened:
 	if (fd_out == NULL) {
 		gint rc = fstatat(current, found->name, &st, AT_SYMLINK_NOFOLLOW);
 		gint err = errno;

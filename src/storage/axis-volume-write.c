@@ -1952,6 +1952,7 @@ gboolean
 axis_volume_write_work_name_valid(const gchar *name)
 {
 	const gchar *p = NULL;
+	gboolean disc = FALSE;
 
 	if (name == NULL)
 		return FALSE;
@@ -1960,12 +1961,17 @@ axis_volume_write_work_name_valid(const gchar *name)
 			return FALSE;
 		return strcmp(p, ".mkv") == 0 || strcmp(p, ".mp4") == 0;
 	}
-	/* A DVD title being assembled (dvd-disc-folders): disc-<row>-<attempt>. */
-	if (g_str_has_prefix(name, "disc-"))
+	/* A DVD title being assembled (dvd-disc-folders): disc-<row>-<attempt>;
+	 * checked, and imported from here because its download is the disc
+	 * folder itself, under the same name with .mkv
+	 * (disc-download-is-the-disc). */
+	if (g_str_has_prefix(name, "disc-")) {
+		disc = TRUE;
 		name += 5;
+	}
 	if (!number_of(name, 19, &p) || *p != '-' || !number_of(p + 1, 3, &p))
 		return FALSE;
-	return strcmp(p, ".tmp") == 0;
+	return strcmp(p, ".tmp") == 0 || (disc && strcmp(p, ".mkv") == 0);
 }
 
 /* @work is the directory AXIS_VOLUME_WORK_DIR at the top of the guard's
