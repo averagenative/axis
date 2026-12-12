@@ -474,6 +474,7 @@ ask for the title either.
 | "The request is no longer waiting." | An administrator decided it before you withdrew it. |
 | A request stays **Requested** although automatic approval is on | The row on the **Requests** page says why: no defaults are set, a default is missing, or the request lists too many seasons. |
 | A page of yours shows no **Request** button | You are an administrator and use **Add**; or your limit for that kind is 0; or the title is closed, available, or requested already. |
+| The portal is healthy, the reverse proxy answers 502 for the portal's host name, and the portal's log says "trusted proxy name traefik does not resolve" | On a host where firewalld runs, with rootful Podman, the portal's internal networks are not in firewalld's `trusted` zone, so the portal's container cannot reach their name server. Run `sudo firewall-cmd --get-active-zones`. If the portal's subnets (`172.30.1.0/24` and `172.30.2.0/24` in the Traefik example) are not listed under `trusted`, add them with `sudo firewall-cmd --zone=trusted --add-source=...`, add them again with `--permanent`, and restart the portal. The portal's container can then reach every port that the host listens on, at the host's address on each of those networks (the gateway). See [Rootful Podman with firewalld](../deploy/examples/traefik/README.md#rootful-podman-with-firewalld) and [What the address rule covers](../deploy/examples/traefik/README.md#what-the-address-rule-covers). |
 
 ## Verified
 

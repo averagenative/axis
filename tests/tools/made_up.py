@@ -230,8 +230,9 @@ PRIVATE_ADDRESSES = frozenset((
     "172.30.1.3", "172.30.2.2", "172.30.2.3", "10.44.250.2",
     # The host's own address (the gateway) on each of the portal's two
     # networks in the Traefik example, which Traefik's router and
-    # AXIS_PORTAL_PEERS name too.
-    "172.30.1.1", "172.30.2.1",
+    # AXIS_PORTAL_PEERS name too, and on the portal's network in the Quadlet
+    # example, which its firewalld note names.
+    "172.30.1.1", "172.30.2.1", "172.31.78.1",
 ))
 
 
