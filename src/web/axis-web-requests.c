@@ -1209,6 +1209,9 @@ admin_notes(const AxisRequestInfo *info)
 {
 	HtmxTd *td = htmx_td_new();
 
+	/* Sentences under the state: on a phone the cell takes its own line, so
+	 * that the title beside it is not left one letter wide. */
+	htmx_element_add_class(HTMX_ELEMENT(td), "state-detail");
 	add_admin_notes(td, info);
 	return HTMX_NODE(td);
 }

@@ -756,6 +756,8 @@ test_decide(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "robin, ");
 	assert_contains(reply.body, "sam, ");
 	assert_contains(reply.body, "An approval looks for 1 movie.");
+	/* Its state cell has sentences: on a phone it takes its own line. */
+	assert_contains(reply.body, "state-detail");
 	assert_contains(reply.body, "Not for this library");
 	/* No defaults yet: the approval asks for the folder and the profile. */
 	assert_contains(reply.body, "name=\"root\"");
