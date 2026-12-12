@@ -1740,11 +1740,12 @@ test_account_changes(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	g_assert_cmpint(N("SELECT count(*) FROM app_user WHERE username = 'quill'"), ==, 0);
 	/* (Eleven characters are enough for an account of the engine's own.) */
-	reply = admin_post(fx, admin, "/admin/users", "/admin/users", "username=wren&password=elevenchars&role=user");
+	reply = admin_post(fx, admin, "/admin/users", "/admin/users", "username=wren&password=elevenchars&password_confirm=elevenchars&role=user");
 	assert_status(&reply, 303);
 	axis_test_reply_clear(&reply);
 	reply = admin_post(fx, admin, "/admin/users", "/admin/users",
-		"username=quill&password=a-made-up-pass-of-quality&role=requester");
+		"username=quill&password=a-made-up-pass-of-quality&password_confirm=a-made-up-pass-of-quality"
+		"&role=requester");
 	assert_status(&reply, 303);
 	axis_test_reply_clear(&reply);
 	g_assert_cmpint(N("SELECT count(*) FROM app_user WHERE username = 'quill' AND role = 'requester'"

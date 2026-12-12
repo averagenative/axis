@@ -912,6 +912,10 @@ users_page(
 		HTMX_INPUT_TEXT, "off", NULL));
 	axis_web_auth_add(form, axis_web_auth_field("new_user_password", "Password (at least 10 characters)",
 		"password", HTMX_INPUT_PASSWORD, "new-password", NULL));
+	/* Typed twice: nobody reads a password back from the dots, and the
+	 * person it is for cannot log in with a slip of the hand. */
+	axis_web_auth_add(form, axis_web_auth_field("new_user_password_confirm", "Password again",
+		"password_confirm", HTMX_INPUT_PASSWORD, "new-password", NULL));
 	htmx_element_add_class(HTMX_ELEMENT(role_field), "field");
 	htmx_node_set_text_content(HTMX_NODE(role_text), "Role");
 	htmx_element_set_id(HTMX_ELEMENT(role), "role");
@@ -1044,6 +1048,8 @@ handle_create_user(
 		if (problem != NULL)
 			return users_page(request, 400, TRUE, problem);
 	}
+	if (g_strcmp0(password, htmx_request_get_form_value(request, "password_confirm")) != 0)
+		return users_page(request, 400, TRUE, "The two passwords do not match.");
 
 	work = g_new0(CreateWork, 1);
 	work->username = g_steal_pointer(&username);

@@ -2708,7 +2708,8 @@ test_admin_manage_accounts(Fixture *fx, gconstpointer data)
 {
 	g_autoptr(Client) admin = client_new(NULL);
 	g_autoptr(Client) erin = client_new(NULL);
-	const gchar *create[] = { "username", "Erin", "password", BOB_PASSWORD, "role", "user", NULL };
+	const gchar *create[] = { "username", "Erin", "password", BOB_PASSWORD, "password_confirm", BOB_PASSWORD, "role",
+		"user", NULL };
 	const gchar *reset[] = { "password", "erins-new-password", NULL };
 	const gchar *promote[] = { "role", "admin", NULL };
 	g_autofree gchar *base = NULL;
@@ -2720,6 +2721,26 @@ test_admin_manage_accounts(Fixture *fx, gconstpointer data)
 	start(fx);
 	login_ok(fx, admin, "alice", ALICE_PASSWORD);
 
+	/* The password is typed twice: one that differs, or is missing, makes no
+	 * account. */
+	{
+		const gchar *slip[] = { "username", "Erin", "password", BOB_PASSWORD, "password_confirm",
+			BOB_PASSWORD "x", "role", "user", NULL };
+		const gchar *once[] = { "username", "Erin", "password", BOB_PASSWORD, "role", "user", NULL };
+
+		reply = post_as(fx, admin, "/admin/users", slip);
+		g_assert_cmpuint(reply.status, ==, 400);
+		assert_contains(reply.body, "The two passwords do not match.");
+		reply_clear(&reply);
+		reply = post_as(fx, admin, "/admin/users", once);
+		g_assert_cmpuint(reply.status, ==, 400);
+		assert_contains(reply.body, "The two passwords do not match.");
+		reply_clear(&reply);
+		reply = get(fx, admin, "/admin/users");
+		assert_contains(reply.body, "name=\"password_confirm\"");
+		assert_lacks(reply.body, ">erin<");
+		reply_clear(&reply);
+	}
 	reply = post_as(fx, admin, "/admin/users", create);
 	g_assert_cmpuint(reply.status, ==, 303);
 	assert_redirect_to(&reply, "/admin/users?done=created");
@@ -3382,7 +3403,8 @@ test_back_to_place(Fixture *fx, gconstpointer data)
 	g_autoptr(Client) admin = client_new(NULL);
 	g_autoptr(Client) phone = client_new(NULL);
 	g_autoptr(Client) bob = client_new(NULL);
-	const gchar *create[] = { "username", "Erin", "password", BOB_PASSWORD, "role", "user", NULL };
+	const gchar *create[] = { "username", "Erin", "password", BOB_PASSWORD, "password_confirm", BOB_PASSWORD, "role",
+		"user", NULL };
 	const gchar *reset[] = { "password", "erins-new-password", NULL };
 	const gchar *promote[] = { "role", "admin", NULL };
 	const gchar *theme[] = { "theme", "dusk", NULL };
