@@ -98,6 +98,18 @@ axis_import_disc_drop_outputs(
 const AxisWorkerDiscHooks *
 axis_import_disc_worker_hooks(void);
 
+/* Whether @path (stored form: an import_file row's, or a placed title's) is
+ * a checked DVD title in the work area of the download's disk, taken from
+ * there because its download is the disc folder itself
+ * (disc-download-is-the-disc): ".axis-work/disc-<row>-<attempt>.mkv",
+ * relative to the volume's top, not to the download.  *@name (nullable)
+ * points at its name in @path. */
+gboolean
+axis_import_disc_work_path(
+	const gchar  *path,
+	const gchar **name
+);
+
 /**
  * axis_import_disc_choose:
  * @folder: the disc folder (its stored place in the download, as the page

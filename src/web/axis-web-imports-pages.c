@@ -856,6 +856,7 @@ disc_card(
 	gboolean series = g_strcmp0(info->module, "tv") == 0;
 	gboolean busy = FALSE;
 	gboolean placed = FALSE;
+	gboolean itself = FALSE;
 	guint repeated = 0;
 	guint i;
 	guint k;
@@ -872,7 +873,19 @@ disc_card(
 		if (g_strcmp0(t->state, "placed") == 0 && t->equal_dts > 0)
 			repeated++;
 	}
-	ADD(card, axis_web_storage_text("help", series ?
+	/* A download that is the disc folder itself: no folder in it holds the
+	 * disc folder (disc-download-is-the-disc). */
+	for (i = 0; i < json_array_get_length(discs); i++) {
+		JsonObject *d = json_array_get_object_element(discs, i);
+
+		itself = itself || (g_strcmp0(json_object_get_string_member_with_default(d, "kind", ""), "dvd") == 0 &&
+			json_object_get_string_member_with_default(d, "folder", "")[0] == '\0');
+	}
+	ADD(card, axis_web_storage_text("help", series && itself ?
+		"A series' DVD holds its episodes as titles. Axis assembles the titles you choose into one file each, without "
+		"converting anything (the picture, sound and subtitles are copied), and checks each file. The download is the "
+		"disc folder itself, and Axis writes nothing inside a disc folder, so each file stays in the work area of the "
+		"download's disk; then you say which episode each file is with Assign by hand." : series ?
 		"A series' DVD holds its episodes as titles. Axis assembles the titles you choose into one file each, without "
 		"converting anything (the picture, sound and subtitles are copied), checks each file, and puts it beside the disc "
 		"folder in the download; then you say which episode each file is with Assign by hand." :
@@ -954,9 +967,18 @@ disc_card(
 				if (row->checks != NULL)
 					ADD(state, checks_list(row->checks));
 				if (row->placed_name != NULL) {
+					const gchar *work_name = NULL;
 					g_autofree gchar *as = axis_library_name_display(row->placed_name);
-					g_autofree gchar *line = g_strdup_printf("In the download as %s.", as);
+					g_autofree gchar *line = NULL;
 
+					/* The download is the disc folder itself
+					 * (disc-download-is-the-disc). */
+					if (axis_import_disc_work_path(row->placed_name, &work_name))
+						line = g_strdup_printf("In the work area of the download's disk as %s: the download is the disc "
+							"folder itself, and Axis writes nothing inside a disc folder, so the import takes the file "
+							"from there.", work_name);
+					else
+						line = g_strdup_printf("In the download as %s.", as);
 					ADD(state, axis_web_storage_text("range-detail", line));
 				}
 			}
