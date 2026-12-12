@@ -2283,6 +2283,33 @@ axis_import_series_folder_name(
 	return folder;
 }
 
+gchar *
+axis_import_film_folder_name(
+	const AxisImportTarget *target,
+	AxisImportLayout        layout
+){
+	AxisImportNameInput input;
+	AxisImportName name;
+	gchar *folder = NULL;
+
+	g_return_val_if_fail(target != NULL, NULL);
+
+	/* The folder's name does not depend on the file: as an import of the
+	 * film names it. */
+	memset(&input, 0, sizeof(input));
+	memset(&name, 0, sizeof(name));
+	input.title = target->title;
+	input.year = target->year;
+	input.tmdb_id = target->tmdb_id;
+	input.imdb_id = target->imdb_id;
+	input.layout = layout;
+	input.extension = ".mkv";
+	if (axis_import_name_build(&input, &name, NULL))
+		folder = g_steal_pointer(&name.folder);
+	axis_import_name_clear(&name);
+	return folder;
+}
+
 const gchar *
 axis_import_folder_name_problem(
 	const gchar  *stored,

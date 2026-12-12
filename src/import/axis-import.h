@@ -250,6 +250,29 @@ void
 axis_import_season_folder_free(AxisImportSeasonFolder *folder);
 
 /**
+ * AxisImportFolderFrom:
+ * @AXIS_IMPORT_FOLDER_FROM_FILES: the folder holds the title's present files
+ *   (a series', and a film's that has a file on disk)
+ * @AXIS_IMPORT_FOLDER_FROM_RECYCLED: a film with no file on disk: the folder
+ *   held its last file, which went into the recycle folder (replaced, or
+ *   deleted by a person)
+ * @AXIS_IMPORT_FOLDER_FROM_MISSING: a film with no file on disk: the folder
+ *   held its last file, which a scan found missing
+ * @AXIS_IMPORT_FOLDER_FROM_IDENTIFIED: a film with no file on disk:
+ *   identification linked the folder to it
+ *
+ * What says that a folder is the title's own (series-existing-folder,
+ * movies-existing-folder), for the sentences of the import.
+ */
+typedef enum
+{
+	AXIS_IMPORT_FOLDER_FROM_FILES = 0,
+	AXIS_IMPORT_FOLDER_FROM_RECYCLED,
+	AXIS_IMPORT_FOLDER_FROM_MISSING,
+	AXIS_IMPORT_FOLDER_FROM_IDENTIFIED
+} AxisImportFolderFrom;
+
+/**
  * AxisImportTarget:
  * @owner_id: the owner's record of the title (a film)
  * @grab_id: the grab the download came from, 0 for none
@@ -328,28 +351,31 @@ typedef struct
 	 * overridden for the import. */
 	gboolean            assigned;
 	gint64              root_id;
-	/* A series' own folder on disk (series-existing-folder), set by an owner
-	 * whose title keeps its files in a folder of its own: the folder that
-	 * holds most of the title's present files, directly in the library
-	 * folder @folder_root_id (a TV library folder), by the stored form of its
+	/* A title's own folder on disk (series-existing-folder,
+	 * movies-existing-folder), set by an owner whose title keeps its files
+	 * in a folder of its own: a series' folder that holds most of its present
+	 * files, a film's that holds its present file or held its last one
+	 * (@folder_from says which), directly in the library folder
+	 * @folder_root_id (one for the title's media), by the stored form of its
 	 * name (@folder: one name, never rebuilt from the title), with the
 	 * title's present files in it (@folder_files) and elsewhere
 	 * (@folder_others, in @folder_places other folders or directly in a
 	 * library folder), and (element-type AxisImportSeasonFolder) (nullable)
-	 * the folders in it that hold a season (@folder_seasons).  The core
-	 * places the files there, in the season's folder, instead of in the
-	 * folder Axis names, when its checks allow it (adopt_folder() in
-	 * axis-import-run.c), and says which it used and why.  @folder_refused:
-	 * (nullable) when the title has present files but no folder that can be
-	 * used, why, as the end of a sentence ("its files lie directly in the
-	 * library folder"); when that is because the folder that holds most of
-	 * them is shared with another title, that folder (@folder_shared, its
-	 * stored name, in @folder_shared_root_id), so that the core can tell
-	 * when it is the very folder Axis names.  @folder_capped: the title has
-	 * more files than the owner reads, and the counts are of those it read
-	 * (the real ones are at least these). */
+	 * the folders in it that hold a season (@folder_seasons; a series' only).
+	 * The core places the files there (a series' in the season's folder)
+	 * instead of in the folder Axis names, when its checks allow it
+	 * (choose_place() in axis-import-run.c), and says which it used and why.
+	 * @folder_refused: (nullable) when the title has a folder on disk that
+	 * cannot be used, why, as the end of a sentence ("its files lie directly
+	 * in the library folder"); when that is because that folder is shared
+	 * with another title, that folder (@folder_shared, its stored name, in
+	 * @folder_shared_root_id), so that the core can tell when it is the very
+	 * folder Axis names.  @folder_capped: the title has more files than the
+	 * owner reads, and the counts are of those it read (the real ones are at
+	 * least these). */
 	gint64              folder_root_id;
 	gchar              *folder;
+	AxisImportFolderFrom folder_from;
 	guint               folder_files;
 	guint               folder_others;
 	guint               folder_places;
@@ -697,16 +723,17 @@ typedef struct
 	gboolean   (*search_now)(gpointer data, gint64 owner_id, const GArray *items, const gchar *user, gchar **said,
 	                         GError **error);
 	/* (nullable; the last member, so that an owner that does not name it has
-	 * none; series-existing-folder) On @conn, by an import's run only, after
-	 * resolve() and once the run holds the title (no other import of it runs):
-	 * the title's own folder on disk, into @target's @folder_root_id,
-	 * @folder, @folder_files, @folder_others, @folder_places, @folder_capped,
-	 * @folder_seasons, @folder_refused and @folder_shared (see
-	 * #AxisImportTarget).  When @folder is set on entry (an import whose
-	 * earlier runs placed files already: the folder they used, in
-	 * @folder_root_id), that folder is kept whatever the files say, and only
-	 * its counts and the folders in it that hold a season are given.  Reads
-	 * only. */
+	 * none; series-existing-folder, movies-existing-folder) On @conn, by an
+	 * import's run only, after resolve() and once the run holds the title (no
+	 * other import of it runs): the title's own folder on disk, into
+	 * @target's @folder_root_id, @folder, @folder_from, @folder_files,
+	 * @folder_others, @folder_places, @folder_capped, @folder_seasons,
+	 * @folder_refused and @folder_shared (see #AxisImportTarget).  When
+	 * @folder is set on entry (an import whose earlier runs placed files
+	 * already: the folder they used, in @folder_root_id), that folder is kept
+	 * whatever the files say, and only its counts and the folders in it that
+	 * hold a season are given.  An owner without it imports into the folder
+	 * Axis names, as before.  Reads only. */
 	gboolean   (*own_folder)(gpointer data, AxisDbConn *conn, AxisImportTarget *target, GError **error);
 } AxisImportOwnerInfo;
 
@@ -2233,6 +2260,24 @@ axis_import_names_for(
  */
 gchar *
 axis_import_series_folder_name(
+	const AxisImportTarget *target,
+	AxisImportLayout        layout
+);
+
+/**
+ * axis_import_film_folder_name:
+ * @target: the film (its title, year and identifiers)
+ * @layout: the folder's form
+ *
+ * The name Axis gives a film's folder under @layout, as an import of its
+ * file builds it (movies-existing-folder: to tell a folder in Axis's own
+ * form from a person's).
+ *
+ * Returns: (transfer full) (nullable): the name (bytes, UTF-8); %NULL when
+ *   none can be built
+ */
+gchar *
+axis_import_film_folder_name(
 	const AxisImportTarget *target,
 	AxisImportLayout        layout
 );

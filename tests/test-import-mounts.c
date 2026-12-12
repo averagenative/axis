@@ -1797,12 +1797,14 @@ series_world_new(void)
 	return world;
 }
 
-/* A download of @release in the folder @rel of @disk (volume @volume), one
- * video for each of @names, its client's item (size @size_bytes as its
- * client reported it; -1: none), and its import.  Returns the import. */
+/* A download for @module of @release in the folder @rel of @disk (volume
+ * @volume), one video for each of @names, its client's item (size
+ * @size_bytes as its client reported it; -1: none), and its import.  Returns
+ * the import. */
 static gint64
-download_at(
+download_for(
 	World              *world,
+	const gchar        *module,
 	gint64              volume,
 	const gchar        *disk,
 	const gchar        *rel,
@@ -1828,17 +1830,31 @@ download_at(
 		client_path, NULL);
 	id = q(world, "INSERT INTO download (client_id, client_name, client_ref, protocol, source, release_name, module,"
 		" state, size_bytes, client_path, volume_id, rel_path, sent_at, completed_at) VALUES (%" G_GINT64_FORMAT ","
-		" 'SABnzbd', 'SABnzbd_nzo_storm', 'usenet', 'file', '%s', '" SERIES_MODULE "', 'completed', %s,"
-		" '%s', %" G_GINT64_FORMAT ", '%s/%s', now(), now()) RETURNING id", world->client_id, release, size, client_path,
-		volume, rel, release);
+		" 'SABnzbd', 'SABnzbd_nzo_storm', 'usenet', 'file', '%s', '%s', 'completed', %s,"
+		" '%s', %" G_GINT64_FORMAT ", '%s/%s', now(), now()) RETURNING id", world->client_id, release, module, size,
+		client_path, volume, rel, release);
 	conn = axis_db_pool_acquire(world->pool, &error);
 	g_assert_no_error(error);
-	g_assert_true(axis_import_request(world->import, conn, SERIES_MODULE, g_ascii_strtoll(id, NULL, 10), &import_id,
-		NULL, &error));
+	g_assert_true(axis_import_request(world->import, conn, module, g_ascii_strtoll(id, NULL, 10), &import_id, NULL,
+		&error));
 	g_assert_no_error(error);
 	axis_db_pool_release(world->pool, conn);
 	g_assert_cmpint(import_id, >, 0);
 	return import_id;
+}
+
+/* The series' download: download_for() the stand-in series owner. */
+static gint64
+download_at(
+	World              *world,
+	gint64              volume,
+	const gchar        *disk,
+	const gchar        *rel,
+	const gchar        *release,
+	const gchar *const *names,
+	gint64              size_bytes
+){
+	return download_for(world, SERIES_MODULE, volume, disk, rel, release, names, size_bytes);
 }
 
 /* The download of S02E02 on @disk (volume @volume), its client's item, and
@@ -2548,6 +2564,349 @@ test_own_folder_bad_name(void)
 	in_namespace(own_folder_bad_name);
 }
 
+/* ── A film's own folder on another disk (movies-existing-folder) ─── */
+
+#define FILM_MODULE "testfilmsown"
+#define FILM_OWN    "Hearth 1995 Remastered"
+
+static gboolean
+film_resolve(
+	gpointer            data,
+	AxisDbConn         *conn,
+	gint64              download_id,
+	gint64              owner_id,
+	AxisImportTarget  **target_out,
+	gchar             **problem,
+	GError            **error
+){
+	World *world = data;
+	AxisImportTarget *target = axis_import_target_new();
+
+	*problem = NULL;
+	target->owner_id = 1;
+	target->label = g_strdup("Hearth (1995)");
+	target->title = g_strdup("Hearth");
+	target->year = 1995;
+	target->tmdb_id = g_strdup("6001");
+	target->grab_release = g_strdup(RELEASE);
+	target->root_id = world->root_id;
+	target->profile_ok = axis_quality_builtin_profile(AXIS_QUALITY_DEFAULT_SLUG, &target->profile);
+	*target_out = target;
+	return TRUE;
+}
+
+/* The film's own folder: Hearth 1995 Remastered, with its one file on disk,
+ * in the library folder the test says. */
+static gboolean
+film_own_folder(
+	gpointer           data,
+	AxisDbConn        *conn,
+	AxisImportTarget  *target,
+	GError           **error
+){
+	World *world = data;
+
+	/* The folder an earlier run of the import used is kept, as the real
+	 * owner keeps it. */
+	if (target->folder != NULL) {
+		if (world->own_root > 0 && (target->folder_root_id != world->own_root ||
+		    strcmp(target->folder, FILM_OWN) != 0))
+			target->folder_others = 1;
+		return TRUE;
+	}
+	if (world->own_root > 0) {
+		target->folder_root_id = world->own_root;
+		target->folder = g_strdup(FILM_OWN);
+		target->folder_from = AXIS_IMPORT_FOLDER_FROM_FILES;
+		target->folder_files = 1;
+	}
+	return TRUE;
+}
+
+static const AxisImportOwnerInfo film_info = {
+	.module = FILM_MODULE,
+	.noun = "film",
+	.resolve = film_resolve,
+	.name_matches = owner_name_matches,
+	.link = owner_link,
+	.note = owner_note,
+	.own_folder = film_own_folder
+};
+
+/* The world with a film whose owner finds its own folder: its library
+ * folder on disk B, another library folder for movies on disk C holding the
+ * film's own folder, Hearth 1995 Remastered, with its file in it. */
+static World *
+film_world_new(void)
+{
+	World *world = world_new();
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *old = NULL;
+
+	world->disk_c = g_build_filename(world->dir, "disk-c", NULL);
+	axis_test_storage_mkdir(world->disk_c);
+	mount_tmpfs(world->disk_c);
+	world->volume_c = add_volume(world, world->disk_c, "Old films disk");
+	world->other = g_build_filename(world->disk_c, "films", NULL);
+	axis_test_storage_mkdir(world->other);
+	g_assert_true(axis_storage_add_root(world->storage, world->volume_c, "films", AXIS_MEDIA_MOVIES, "old films",
+		&world->other_root, &error));
+	g_assert_no_error(error);
+	/* (And a library folder for TV, on disk B.) */
+	world->series = g_build_filename(world->disk_b, "series", NULL);
+	axis_test_storage_mkdir(world->series);
+	g_assert_true(axis_storage_add_root(world->storage, world->volume_b, "series", AXIS_MEDIA_TV, NULL,
+		&world->series_root, &error));
+	g_assert_no_error(error);
+	old = g_build_filename(world->other, FILM_OWN, "Hearth.1995.DVDRip.mkv", NULL);
+	write_media(old, "AXISFAKE duration=6000 width=720 height=576 vcodec=mpeg2video", 64 * 1024);
+	world->own_root = world->other_root;
+	axis_import_add_owner(world->import, &film_info, world);
+	return world;
+}
+
+/* The film's download on @disk (volume @volume), its client's item, and its
+ * import.  Returns the import. */
+static gint64
+film_download(
+	World       *world,
+	gint64       volume,
+	const gchar *disk
+){
+	static const gchar *const names[] = { RELEASE ".mkv", NULL };
+
+	return download_for(world, FILM_MODULE, volume, disk, "complete", RELEASE, names, EPISODE_SIZE);
+}
+
+/* How many videos the folder @top/@folder holds; each has the name Axis
+ * gives the film's file. */
+static guint
+films_in(
+	const gchar *top,
+	const gchar *folder
+){
+	g_autofree gchar *dir = g_build_filename(top, folder, NULL);
+	GDir *listing = g_dir_open(dir, 0, NULL);
+	const gchar *name;
+	guint n = 0;
+
+	if (listing == NULL)
+		return 0;
+	while ((name = g_dir_read_name(listing)) != NULL) {
+		if (!g_str_has_suffix(name, ".mkv") || g_str_has_prefix(name, "Hearth.1995.DVDRip"))
+			continue;
+		g_assert_true(g_str_has_prefix(name, "Hearth (1995) {tmdb-6001} [BluRay 1080p]"));
+		n++;
+	}
+	g_dir_close(listing);
+	return n;
+}
+
+/* Spec: The film's own folder on another disk, which can take the file:
+ * there, copied, under the name Axis gives it, saying in which library
+ * folder; the film's old file stays (this import replaces nothing). */
+static void
+film_own_folder_other_disk(void)
+{
+	World *world = film_world_new();
+	gint64 id = film_download(world, world->volume_a, world->disk_a);
+	g_autofree gchar *old = g_build_filename(world->other, FILM_OWN, "Hearth.1995.DVDRip.mkv", NULL);
+
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(films_in(world->other, FILM_OWN), ==, 1);
+	g_assert_cmpuint(films_in(world->films, FOLDER), ==, 0);
+	g_assert_true(g_file_test(old, G_FILE_TEST_IS_REGULAR));
+	assert_reason_has(world, id, "Imported into the movie's own folder " FILM_OWN " in old films (not in films, the "
+		"movie's library folder), the folder of its file on disk.");
+	assert_wf(world, "copy", "SELECT mode FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	assert_wf(world, "t", "SELECT root_id = %" G_GINT64_FORMAT " AND dest_dir = '" FILM_OWN "' FROM import WHERE id = %"
+		G_GINT64_FORMAT, world->other_root, id);
+	g_assert_cmpuint(world->linked, ==, 1);
+	world_free(world);
+}
+
+static void
+test_film_own_folder_other_disk(void)
+{
+	in_namespace(film_own_folder_other_disk);
+}
+
+/* Spec: The disk of the film's own folder is read-only: the folder Axis
+ * names, in the film's library folder, saying why. */
+static void
+film_own_folder_read_only(void)
+{
+	World *world = film_world_new();
+	gint64 id = film_download(world, world->volume_a, world->disk_a);
+
+	remount(world->disk_c, TRUE);
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(films_in(world->films, FOLDER), ==, 1);
+	assert_reason_has(world, id, "Imported into Axis's own folder for the movie, " FOLDER ", in films, not into the "
+		"movie's folder " FILM_OWN " in old films: disk Old films disk, where that folder is, is mounted read-only.");
+	remount(world->disk_c, FALSE);
+	g_assert_cmpuint(films_in(world->other, FILM_OWN), ==, 0);
+	world_free(world);
+}
+
+static void
+test_film_own_folder_read_only(void)
+{
+	in_namespace(film_own_folder_read_only);
+}
+
+/* Spec: The disk of the film's own folder is offline: the folder Axis
+ * names, saying why. */
+static void
+film_own_folder_offline(void)
+{
+	World *world = film_world_new();
+	gint64 id = film_download(world, world->volume_a, world->disk_a);
+
+	g_assert_cmpint(umount2(world->disk_c, MNT_DETACH), ==, 0);
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(films_in(world->films, FOLDER), ==, 1);
+	assert_reason_has(world, id, ", not into the movie's folder " FILM_OWN " in old films: ");
+	assert_reason_has(world, id, "where that folder is, is offline (");
+	world_free(world);
+}
+
+static void
+test_film_own_folder_offline(void)
+{
+	in_namespace(film_own_folder_offline);
+}
+
+/* Spec: The disk of the film's own folder has no room for a copy of the
+ * download and the floor: the folder Axis names, saying why. */
+static void
+film_own_folder_full(void)
+{
+	World *world = film_world_new();
+	gint64 id = film_download(world, world->volume_a, world->disk_a);
+	g_autofree gchar *filler = g_build_filename(world->disk_c, "filler", NULL);
+	g_autofree guchar *bytes = g_malloc0(12 * 1024 * 1024);
+
+	g_assert_true(g_file_set_contents(filler, (const gchar *)bytes, 12 * 1024 * 1024, NULL));
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(films_in(world->films, FOLDER), ==, 1);
+	g_assert_cmpuint(films_in(world->other, FILM_OWN), ==, 0);
+	assert_reason_has(world, id, ", not into the movie's folder " FILM_OWN " in old films: ");
+	assert_reason_has(world, id, "free, and a copy of the download there needs ");
+	world_free(world);
+}
+
+static void
+test_film_own_folder_full(void)
+{
+	in_namespace(film_own_folder_full);
+}
+
+/* Spec: The download is on the disk of the film's library folder, and the
+ * film's own folder on another: a hard link in the folder Axis names, never
+ * a copy into the film's own folder, saying why. */
+static void
+film_own_folder_would_copy(void)
+{
+	World *world = film_world_new();
+	gint64 id = film_download(world, world->volume_b, world->disk_b);
+
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(films_in(world->films, FOLDER), ==, 1);
+	g_assert_cmpuint(films_in(world->other, FILM_OWN), ==, 0);
+	assert_reason_has(world, id, "the download is on Films disk, as films is, and the movie's folder is on Old films "
+		"disk: putting the file there would take a copy instead of a rename or a hard link.");
+	assert_wf(world, "hardlink", "SELECT mode FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	world_free(world);
+}
+
+static void
+test_film_own_folder_would_copy(void)
+{
+	in_namespace(film_own_folder_would_copy);
+}
+
+/* Spec: The film's own folder is in a library folder that is not one for
+ * movies, or one Axis does not know: the folder Axis names, saying why. */
+static void
+film_own_folder_not_movies(void)
+{
+	World *world = film_world_new();
+	gint64 id = film_download(world, world->volume_a, world->disk_a);
+
+	world->own_root = world->series_root;
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(films_in(world->films, FOLDER), ==, 1);
+	assert_reason_has(world, id, "not into the movie's folder " FILM_OWN " in series: series is not a library folder "
+		"for movies.");
+	world_free(world);
+}
+
+static void
+test_film_own_folder_not_movies(void)
+{
+	in_namespace(film_own_folder_not_movies);
+}
+
+/* A run that died with the file placed in the film's own folder, whose disk
+ * is read-only when the next run comes: it waits for that disk (never a
+ * second copy in the folder Axis names), and finishes there once the disk
+ * can be written; and when the owner gives no folder of the film's own any
+ * more, the next run still finishes there, saying so. */
+static void
+film_own_folder_in_flight(void)
+{
+	World *world = film_world_new();
+	gint64 id = film_download(world, world->volume_a, world->disk_a);
+	g_autofree gchar *state = NULL;
+
+	run_dies(world, id, "published");
+	g_assert_cmpuint(films_in(world->other, FILM_OWN), ==, 1);
+	remount(world->disk_c, TRUE);
+	g_assert_cmpstr(run(world, id), ==, "waiting");
+	state = state_of(world, id);
+	g_assert_cmpstr(state, ==, "waiting/volume_read_only");
+	g_assert_cmpuint(films_in(world->films, FOLDER), ==, 0);
+	remount(world->disk_c, FALSE);
+	world->own_root = 0;
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(films_in(world->other, FILM_OWN), ==, 1);
+	g_assert_cmpuint(films_in(world->films, FOLDER), ==, 0);
+	g_assert_cmpuint(world->linked, ==, 1);
+	assert_wf(world, "t", "SELECT root_id = %" G_GINT64_FORMAT " AND dest_dir = '" FILM_OWN "' FROM import WHERE id = %"
+		G_GINT64_FORMAT, world->other_root, id);
+	assert_reason_has(world, id, "Imported into the movie's folder " FILM_OWN " in old films (not in films, the movie's "
+		"library folder), where an earlier run of this import began placing its files.");
+	world_free(world);
+}
+
+static void
+test_film_own_folder_in_flight(void)
+{
+	in_namespace(film_own_folder_in_flight);
+}
+
+/* An owner that finds no folder of a film's own (the stand-in films owner):
+ * the folder Axis names, as before, and nothing said. */
+static void
+film_own_folder_none(void)
+{
+	World *world = film_world_new();
+	gint64 id = film_download(world, world->volume_a, world->disk_a);
+
+	world->own_root = 0;
+	g_assert_cmpstr(run(world, id), ==, "imported");
+	g_assert_cmpuint(films_in(world->films, FOLDER), ==, 1);
+	assert_wf(world, "", "SELECT coalesce(reason_text, '') FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	world_free(world);
+}
+
+static void
+test_film_own_folder_none(void)
+{
+	in_namespace(film_own_folder_none);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2592,5 +2951,13 @@ main(int argc, char **argv)
 	g_test_add_func("/import/mounts/own-folder/size-db-error", test_own_folder_size_db_error);
 	g_test_add_func("/import/mounts/own-folder/no-root", test_own_folder_no_root);
 	g_test_add_func("/import/mounts/own-folder/bad-name", test_own_folder_bad_name);
+	g_test_add_func("/import/mounts/film-own-folder/other-disk", test_film_own_folder_other_disk);
+	g_test_add_func("/import/mounts/film-own-folder/read-only", test_film_own_folder_read_only);
+	g_test_add_func("/import/mounts/film-own-folder/offline", test_film_own_folder_offline);
+	g_test_add_func("/import/mounts/film-own-folder/full", test_film_own_folder_full);
+	g_test_add_func("/import/mounts/film-own-folder/would-copy", test_film_own_folder_would_copy);
+	g_test_add_func("/import/mounts/film-own-folder/not-movies", test_film_own_folder_not_movies);
+	g_test_add_func("/import/mounts/film-own-folder/in-flight", test_film_own_folder_in_flight);
+	g_test_add_func("/import/mounts/film-own-folder/none", test_film_own_folder_none);
 	return g_test_run();
 }

@@ -2457,12 +2457,13 @@ old_hearth(
 		" 'webdl_1080p', 'Hearth.1995.1080p.WEB-DL.x264-OLD')", file_id, movie);
 }
 
-/* import-from-arr, task 3.8: what an upgrade does with a movie whose file
- * lies in a folder Axis did not name (Radarr named it) and whose link was
- * brought over.  The new file goes into the folder of Axis's own naming, and
- * the Radarr-named file is retired by the ordinary retirement, wherever it
- * lies: the movie is never left with two copies, and nothing is deleted
- * outright.  What else was in Radarr's folder stays there, untouched. */
+/* import-from-arr, task 3.8, as movies-existing-folder changed it: what an
+ * upgrade does with a movie whose file lies in a folder Axis did not name
+ * (Radarr named it) and whose link was brought over.  The new file goes into
+ * that folder, the film's own, under the name Axis gives it, and the
+ * Radarr-named file is retired by the ordinary retirement: the movie is never
+ * left with two copies or two folders, and nothing is deleted outright.  What
+ * else was in Radarr's folder stays there, beside the new file. */
 #define RADARR_FOLDER "Hearth 1995 Remastered"
 #define RADARR_FILE   "Hearth.1995.WEB-DL.1080p.mkv"
 
@@ -2476,8 +2477,9 @@ test_upgrade_of_a_brought_file(Fixture *fx, gconstpointer data)
 	g_autofree gchar *radarr_folder = g_build_filename(fx->films, RADARR_FOLDER, NULL);
 	g_autofree gchar *axis_folder = g_build_filename(fx->films, HEARTH_FOLDER, NULL);
 	g_autofree gchar *recycled = g_build_filename(fx->disk, ".axis-recycle", "films", RADARR_FOLDER, RADARR_FILE, NULL);
-	g_autofree gchar *placed = hearth_path(fx, HEARTH_FILE);
+	g_autofree gchar *placed = g_build_filename(fx->films, RADARR_FOLDER, HEARTH_FILE, NULL);
 	g_autofree gchar *file_id = NULL;
+	g_autofree gchar *said = NULL;
 	AxisImportReport report;
 	GStatBuf old_st;
 	gint64 id;
@@ -2503,16 +2505,19 @@ test_upgrade_of_a_brought_file(Fixture *fx, gconstpointer data)
 	id = hearth_import(fx, movie, "torrent", HEARTH_RELEASE, "t-brought", NULL);
 	g_assert_cmpstr(run(fx, id, &report), ==, "imported");
 	assert_qf(fx, "true", "SELECT upgrade::text FROM import WHERE id = %" G_GINT64_FORMAT, id);
-	/* The new file is in the folder Axis names, not in Radarr's. */
+	/* The new file is in Radarr's folder, the film's own, under the name
+	 * Axis gives it; no folder of Axis's naming is made. */
 	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
-	g_assert_cmpuint(count_videos(axis_folder), ==, 1);
+	g_assert_false(g_file_test(axis_folder, G_FILE_TEST_EXISTS));
+	said = q(fx, "SELECT reason_text FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_cmpstr(said, ==, "Imported into the movie's own folder " RADARR_FOLDER ", the folder of its file on disk.");
 	/* Radarr's file is retired, the same file, into the recycle folder of
 	 * its disk under its own folder's name: not deleted, and not left as a
 	 * second copy. */
 	g_assert_false(g_file_test(old_path, G_FILE_TEST_EXISTS));
 	g_assert_false(g_file_test(old_sub, G_FILE_TEST_EXISTS));
 	g_assert_cmpuint((guint64)stat_of(recycled).st_ino, ==, (guint64)old_st.st_ino);
-	g_assert_cmpuint(count_videos(radarr_folder), ==, 0);
+	g_assert_cmpuint(count_videos(radarr_folder), ==, 1);
 	g_assert_cmpuint(report.recycled, ==, 2);
 	assert_qf(fx, "2", "SELECT count(*) FROM import_recycle WHERE import_id = %" G_GINT64_FORMAT " AND state = 'kept'",
 		id);
