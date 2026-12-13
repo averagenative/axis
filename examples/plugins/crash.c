@@ -44,5 +44,5 @@ AXIS_PLUGIN_DEFINE({
 	"crash", "Crash", "1.0", "AGPL-3.0-or-later",
 	"Goes wrong on purpose, to show what Axis does with a plugin that does.",
 	settings, events, NULL, NULL, NULL, 0,
-	NULL, NULL, event, NULL, NULL, NULL, 5, 0, 0
+	NULL, NULL, event, NULL, NULL, NULL, 5, 0, 0, NULL
 });

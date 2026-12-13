@@ -771,6 +771,9 @@ invoke_body(gpointer data)
 	case OP_PROVIDE:
 		self->ok = info->provide != NULL && info->provide(host, &self->call, &self->answer);
 		break;
+	case OP_TICK:
+		self->ok = info->tick == NULL || info->tick(host, &self->call, &reason);
+		break;
 	}
 	running_here = NULL;
 	/* Its reason is read here, in this very function, while a bad one is

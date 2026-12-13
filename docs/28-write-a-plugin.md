@@ -92,7 +92,7 @@ AXIS_PLUGIN_DEFINE({
 	"hello", "Hello", "1.0", "AGPL-3.0-or-later",
 	"Greets every download that has finished, in the log.",
 	settings, events, NULL, NULL, NULL, 0,
-	NULL, NULL, event, NULL, NULL, NULL, 0, 0, 0
+	NULL, NULL, event, NULL, NULL, NULL, 0, 0, 0, NULL
 });
 ```
 
@@ -171,7 +171,7 @@ AXIS_PLUGIN_DEFINE({
 	"title-words", "Title words", "1.0", "AGPL-3.0-or-later",
 	"Remembers the title that was imported last.",
 	NULL, events, NULL, NULL, NULL, 0,
-	NULL, NULL, event, NULL, NULL, NULL, 0, 0, 0
+	NULL, NULL, event, NULL, NULL, NULL, 0, 0, 0, NULL
 });
 ```
 
@@ -215,7 +215,7 @@ AXIS_PLUGIN_DEFINE({
 	"small-only", "Small only", "1.0", "AGPL-3.0-or-later",
 	"Refuses releases over a size.",
 	settings, NULL, hooks, NULL, NULL, 0,
-	NULL, NULL, NULL, decide, NULL, NULL, 0, 0, 0
+	NULL, NULL, NULL, decide, NULL, NULL, 0, 0, 0, NULL
 });
 ```
 

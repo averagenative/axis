@@ -33,5 +33,5 @@ AXIS_PLUGIN_DEFINE({
 	"hello", "Hello", "1.0", "AGPL-3.0-or-later",
 	"Greets every download that has finished, in the log.",
 	settings, events, NULL, NULL, NULL, 0,
-	NULL, NULL, event, NULL, NULL, NULL, 0, 0, 0
+	NULL, NULL, event, NULL, NULL, NULL, 0, 0, 0, NULL
 });

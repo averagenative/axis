@@ -544,6 +544,7 @@ column	download.completed_at	type=timestamp with time zone	null=yes	default=	ide
 column	download.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	download.done_bytes	type=bigint	null=yes	default=	identity=	generated=
 column	download.eta_s	type=bigint	null=yes	default=	identity=	generated=
+column	download.failure	type=text	null=yes	default=	identity=	generated=
 column	download.finished_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	download.folder_removal	type=text	null=yes	default=	identity=	generated=
 column	download.folder_removal_text	type=text	null=yes	default=	identity=	generated=
@@ -2111,6 +2112,7 @@ constraint	discover_list.discover_list_seed_title_id_fkey	type=foreign key	colum
 constraint	download.download_client_id_fkey	type=foreign key	columns=client_id	references=download_client (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	download.download_client_name_form	type=check	definition=CHECK char_lengthclient_name >= 1 AND char_lengthclient_name <= 64 AND client_name !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
 constraint	download.download_completed_located	type=check	definition=CHECK state <> 'completed'::text OR rel_path IS NOT NULL	deferrable=no	valid=yes
+constraint	download.download_failure	type=check	definition=CHECK failure IS NULL OR failure = ANY ARRAY['incomplete'::text, 'retention'::text, 'repair'::text, 'password'::text, 'unpack'::text, 'space'::text, 'refused'::text, 'aborted'::text, 'fetch'::text, 'files'::text, 'other'::text]	deferrable=no	valid=yes
 constraint	download.download_figures	type=check	definition=CHECK size_bytes IS NULL OR size_bytes >= 0 AND done_bytes IS NULL OR done_bytes >= 0 AND rate_bps IS NULL OR rate_bps >= 0 AND eta_s IS NULL OR eta_s >= 0 AND missing_polls >= 0	deferrable=no	valid=yes
 constraint	download.download_folder_removal	type=check	definition=CHECK folder_removal IS NULL OR folder_removal = ANY ARRAY['pending'::text, 'waiting'::text, 'done'::text, 'gone'::text, 'left'::text]	deferrable=no	valid=yes
 constraint	download.download_folder_removal_text	type=check	definition=CHECK folder_removal_text IS NULL OR char_lengthfolder_removal_text <= 1000	deferrable=no	valid=yes
@@ -2740,15 +2742,17 @@ function	meta_default_source()	returns=trigger	language=plpgsql	volatility=volat
 function	movie_follow_title_merge()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=f65ee25b76c9428b680aeabb3316692a68174f278a5890dddf796996ddca2657
 function	plugin_emit(p_event text, p_entity text, p_title bigint, p_fields jsonb)	returns=void	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=a5e706c7fa49a586545858e0c2c7c5180edc321e5a600357346fbfbc28d3abfa
 function	plugin_emit_rows(p_rows jsonb)	returns=void	language=sql	volatility=volatile	strict=no	security=invoker	body=80f6a1c2ddbc5e84c0fc52eba371569b6209932177cf38e65129bd3a1eb77da5
+function	plugin_grab_facts(p_module text, p_grab bigint, p_at timestamp with time zone, p_failed boolean)	returns=jsonb	language=sql	volatility=stable	strict=no	security=invoker	body=a45e96f3123780c7e62ea7857bc1c29adc8c187f96d46a69c55e4a2ecb8e390e
+function	plugin_import_facts(p_event text, p_import bigint, p_at timestamp with time zone)	returns=jsonb	language=sql	volatility=stable	strict=no	security=invoker	body=b142bcf4da01802d26f5659d2115abe48947e869f5d5f9d9b0ee7972d1ee1502
 function	plugin_on_conversion()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=e89d113316b536f68cc55cb332a5e06352e4f32e37e75845acd476d88537e00f
 function	plugin_on_conversion_run()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=ed6f88b537f5988508ad04b555d1f98432f8dcf90cdd866ed3cfe909f9694cfa
-function	plugin_on_download()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=49d11fd10571e3a0c95a57324ff0f6b4f4b9e763c28bb7d2cc30941afa7fbca0
+function	plugin_on_download()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=4912ad33811911d50e2ad2268e553fe7e4dc2d0f83649670aaf6ca2fb20206b6
 function	plugin_on_episodes_added()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=cd22104eafcd54db74fcfe7d30de1c6a54cc4b121f3b1906cb96bb4b352c7281
 function	plugin_on_episodes_changed()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=bdd2e98df88c08a4f7cf9348ba23c9ab8d4c97daf632baa5369fc35c01bc7be4
-function	plugin_on_grab()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=04f90f26a54cc8f0840c55f3d5a5148eb9b94645f519e63da58679f2dc8f2497
+function	plugin_on_grab()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=fba48e53deef3fcdccafbf7743cf7697f7acd5379a8eed7702a35b356aeff05b
 function	plugin_on_identity()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=b8810e69630b86a737f3ee6271260f2bf864d1a34e5c88312262a1b735e4b82e
-function	plugin_on_import()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=e0f03a90aa44163f07daae3ce8a5211bf3f131919643cadea426af2c088457ca
-function	plugin_on_import_file()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=53b961de63be26ef16fb6cbbe5e40f269c8d32ebfe6b85557ba527f07631d8b0
+function	plugin_on_import()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=75f201d415a55d8afd474ed0f0cb4e2bface9bcffc5d81351c3820732477215d
+function	plugin_on_import_file()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=84671a490840e177c23974247862226493bb0f8de7689dd9c874577592500bfb
 function	plugin_on_job()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=d4d31661f0a730d58ae2d24476b32ca17e750c0d4cd9806869d74476c57e7f5e
 function	plugin_on_movies()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=4fc5fbd92e0bb704373b4d572269f3cb8dccab474529811ad2fa0204f3bcb128
 function	plugin_on_recycle()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=8dea463fc70bd6e6eed8511d004cb3887d1dbbca5c2d7cf6bf6252f8da90357b
@@ -2766,6 +2770,7 @@ function	plugin_on_worker()	returns=trigger	language=plpgsql	volatility=volatile
 function	plugin_on_youtube()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=bd88296f0a11b832a88cebd941ca6fb0f579433cf38cd7976ec24312a7d4f936
 function	plugin_path(p_volume bigint, p_rel text)	returns=text	language=sql	volatility=stable	strict=no	security=invoker	body=c5fd06b4e6196798f4c80c6934760afd21bd806c7278357710c5ed436db36de1
 function	plugin_root_path(p_root bigint, p_rel text)	returns=text	language=sql	volatility=stable	strict=no	security=invoker	body=58f3ba02c6c0f6e73084e3dbbbf54b628a9d519fbdab9414daf72fe5122ee31f
+function	plugin_series_missing(p_series bigint)	returns=bigint	language=sql	volatility=stable	strict=no	security=invoker	body=82bcb49a0b5946af5dfbacb5556f7027709792eedecf8a7334578b181935dc99
 function	plugin_title_fields(p_title bigint)	returns=jsonb	language=sql	volatility=stable	strict=no	security=invoker	body=ab8a040e0325bec7d3463ad6883b395eb76e90d2fb17fbdc71e3551912e16619
 function	plugin_title_of_file(p_file bigint)	returns=text	language=sql	volatility=stable	strict=no	security=invoker	body=14fbf337bc10db5de09cc614104a328b643308d343d8f583d3f82624914b2706
 function	plugin_title_of_import(p_import bigint)	returns=text	language=sql	volatility=stable	strict=no	security=invoker	body=dd126bbcf861cdca4975534c465cefd3454ab1a5f0293b3acf50b4a2c5a27a31

@@ -953,6 +953,113 @@ test_add(Fixture *fx, gconstpointer data)
 	server_free(s);
 }
 
+/* Whether the option @label of @page is the one selected. */
+static gboolean
+option_selected(const gchar *page, const gchar *label)
+{
+	g_autofree gchar *close = g_strdup_printf(">%s</option>", label);
+	const gchar *end = strstr(page, close);
+	const gchar *begin;
+	g_autofree gchar *option = NULL;
+
+	if (end == NULL)
+		g_error("no option %s in: %.3000s", label, page);
+	begin = g_strrstr_len(page, end - page, "<option");
+	g_assert_nonnull(begin);
+	option = g_strndup(begin, (gsize)(end - begin));
+	return strstr(option, "selected") != NULL;
+}
+
+/* Spec (plugins): Group repeated events, on the page: a new destination's
+ * form offers By title with a quiet time of 5 minutes and a longest wait of
+ * 30; what is chosen is saved, and shown in the destination's row; a value
+ * out of bounds is refused in plain words, and nothing is saved. */
+static void
+test_grouping(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *fields;
+		const gchar *said;
+	} bad[] = {
+		{ "group=Sometimes", "Group repeated events must be Off or By title." },
+		{ "group_quiet=0", "The quiet time must be a whole number of minutes from 1 to 120." },
+		{ "group_quiet=121", "The quiet time must be a whole number of minutes from 1 to 120." },
+		{ "group_quiet=five", "The quiet time must be a whole number of minutes from 1 to 120." },
+		{ "group_wait=0", "The longest wait must be a whole number of minutes from 1 to 1440." },
+		{ "group_wait=1441", "The longest wait must be a whole number of minutes from 1 to 1440." },
+		{ "group_wait=-3", "The longest wait must be a whole number of minutes from 1 to 1440." }
+	};
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *desk = NULL;
+	g_autofree gchar *phone = NULL;
+	g_autofree gchar *before = NULL;
+	guint i;
+
+	webhook_on(fx);
+	destination(fx, 1, "Desk", "https://ntfy.example.com/desk", "download.failed");
+	form = get(fx, fx->admin, "/admin/notices/new", 200);
+	assert_has(form, "Group repeated events");
+	{
+		g_autofree gchar *select = tag_with(form, "name", "group");
+
+		g_assert_true(g_str_has_prefix(select, "<select"));
+	}
+	g_assert_true(option_selected(form, "By title"));
+	g_assert_false(option_selected(form, "Off"));
+	{
+		g_autofree gchar *quiet = tag_with(form, "name", "group_quiet");
+		g_autofree gchar *longest = tag_with(form, "name", "group_wait");
+
+		assert_has(quiet, "value=\"5\"");
+		assert_has(longest, "value=\"30\"");
+	}
+	g_assert_cmpuint(post(fx, "/admin/notices/new", "name=Phone&kind=ntfy&url=https%3A%2F%2Fntfy.example.com%2Fphone&"
+		"group=Off&group_quiet=+10+&group_wait=60&events%3Ashown=yes&events%3Adownload.failed=yes", NULL), ==, 303);
+	{
+		g_autofree gchar *group = value_of(fx, 2, "group", NULL);
+		g_autofree gchar *quiet = value_of(fx, 2, "group_quiet", NULL);
+		g_autofree gchar *longest = value_of(fx, 2, "group_wait", NULL);
+
+		g_assert_cmpstr(group, ==, "Off");
+		g_assert_cmpstr(quiet, ==, "10");
+		g_assert_cmpstr(longest, ==, "60");
+	}
+	page = get(fx, fx->admin, "/admin/notices", 200);
+	desk = row_of(page, "Desk");
+	assert_has(desk, "Repeated events are grouped by title: quiet time 5 minutes, longest wait 30 minutes.");
+	phone = row_of(page, "Phone");
+	assert_has(phone, "Each event is sent at once.");
+	/* The change form shows what is saved. */
+	g_free(form);
+	form = get(fx, fx->admin, "/admin/notices/2", 200);
+	g_assert_true(option_selected(form, "Off"));
+	/* Mistakes: nothing saved. */
+	before = stored(fx);
+	for (i = 0; i < G_N_ELEMENTS(bad); i++) {
+		g_autofree gchar *fields = g_strdup_printf("place=&%s", bad[i].fields);
+		g_autofree gchar *body = NULL;
+		g_autofree gchar *after = NULL;
+
+		if (post(fx, "/admin/notices/1", fields, &body) != 409)
+			g_error("the page took %s", bad[i].fields);
+		assert_has(body, bad[i].said);
+		after = stored(fx);
+		g_assert_cmpstr(after, ==, before);
+	}
+	/* A change of one field leaves the others. */
+	g_assert_cmpuint(post(fx, "/admin/notices/1", "place=&group=Off", NULL), ==, 303);
+	{
+		g_autofree gchar *group = value_of(fx, 1, "group", NULL);
+		g_autofree gchar *quiet = value_of(fx, 1, "group_quiet", NULL);
+
+		g_assert_cmpstr(group, ==, "Off");
+		g_assert_cmpstr(quiet, ==, "5");
+	}
+	g_assert_cmpint(webhook_state(fx), ==, AXIS_PLUGIN_ACTIVE);
+}
+
 /* Spec: A mistake.  And the page holds the same addresses wrong as the
  * plugin's activate(). */
 static void
@@ -2414,6 +2521,7 @@ main(int argc, char **argv)
 	ADD("add/takes-nothing", NULL, test_add_takes_nothing);
 	ADD("add/store-full", NULL, test_add_store_full);
 	ADD("mistake", NULL, test_mistake);
+	ADD("grouping", NULL, test_grouping);
 	ADD("mistake/matrix", NULL, test_matrix_mistake);
 	ADD("matrix", NULL, test_matrix);
 	ADD("secrets-not-shown", NULL, test_secrets_not_shown);

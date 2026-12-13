@@ -55,5 +55,5 @@ AXIS_PLUGIN_DEFINE({
 	"grab-count", "Grab count", "1.0", "AGPL-3.0-or-later",
 	"Counts the releases that were grabbed, on the dashboard.",
 	NULL, events, hooks, NULL, NULL, 0,
-	NULL, NULL, event, decide, NULL, NULL, 0, 0, 1
+	NULL, NULL, event, decide, NULL, NULL, 0, 0, 1, NULL
 });

@@ -31,6 +31,7 @@
  */
 
 #include "acquire/axis-acquire-private.h"
+#include "download/axis-download-words.h"
 #include "jobs/axis-history.h"
 
 #include <string.h>
@@ -750,7 +751,10 @@ handle_problems(
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
 		const gchar *state = axis_db_result_get_text(rows, i, 2);
-		const gchar *message = axis_db_result_get_text(rows, i, 4);
+		/* In Axis's plain words, as the downloads layer records them now; a
+		 * download recorded before has the client's own (notice-grouping). */
+		g_autofree gchar *message = axis_db_result_get_text(rows, i, 4) != NULL ?
+			axis_download_failure_words(axis_db_result_get_text(rows, i, 4), NULL) : NULL;
 		const gchar *client = axis_db_result_get_text(rows, i, 5);
 		AxisAcquireFailure failure;
 		gboolean has_ref = FALSE;

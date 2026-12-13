@@ -146,5 +146,5 @@ static const gchar *const hooks[] = { "convert.before", "grab.before", NULL };
 AXIS_PLUGIN_DEFINE({
 	AXIS_PLUGIN_HEAD, "quiet-hours", "Quiet hours", "1.0", "AGPL-3.0-or-later",
 	"Holds back automatic grabs and conversions at certain hours.",
-	settings, NULL, hooks, NULL, NULL, 10, activate, NULL, NULL, decide, NULL, NULL, 0, 0, 0
+	settings, NULL, hooks, NULL, NULL, 10, activate, NULL, NULL, decide, NULL, NULL, 0, 0, 0, NULL
 });

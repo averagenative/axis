@@ -341,6 +341,15 @@ axis_plugin_manager_get_pool(AxisPluginManager *self);
 guint
 axis_plugin_manager_deliver(AxisPluginManager *self);
 
+/* Calls tick() of each active plugin that has one, here and now, with @now_s
+ * as the time (0: now): tests, which choose the time; the thread does it
+ * every 30 seconds otherwise.  How many did their work. */
+guint
+axis_plugin_manager_tick(
+	AxisPluginManager *self,
+	gint64             now_s
+);
+
 /* ── The layers' side ───────────────────────────────────────────── */
 
 typedef struct

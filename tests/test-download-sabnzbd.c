@@ -2460,7 +2460,10 @@ test_fixture_answers_through_the_layer(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(info->client_path, ==, "/downloads/complete/axis/Some.Film.2020.1080p.WEB-DL");
 	g_clear_pointer(&info, axis_download_info_free);
 	g_assert_true(axis_downloads_get(fx->downloads, failed, &info, &error));
-	g_assert_cmpstr(info->message, ==, "Aborted, cannot be completed - https://sabnzbd.org/not-complete");
+	/* The client's reason in Axis's plain words, without its link to its
+	 * help (download/axis-download-words.h). */
+	g_assert_cmpstr(info->message, ==, "The posting is incomplete on the Usenet servers: too many of its parts are "
+		"missing, so it cannot be completed.");
 	g_clear_pointer(&info, axis_download_info_free);
 	g_assert_true(axis_downloads_get(fx->downloads, verifying, &info, &error));
 	g_assert_cmpint(info->size_bytes, ==, 1073741824);
@@ -2591,11 +2594,13 @@ test_post_processing_then_completed(Fixture *fx, gconstpointer data)
 	g_assert_null(client->problem);
 }
 
+/* The client's reason, in Axis's plain words, and its kind. */
 static void
 test_failed_with_the_clients_reason(Fixture *fx, gconstpointer data)
 {
 	AxisDownloadPollReport report;
 	g_autofree gchar *message = NULL;
+	g_autofree gchar *failure = NULL;
 	gint64 id = add_release(fx, "Some.Film.2020.1080p");
 	g_autofree gchar *ref = ref_of(fx, id);
 
@@ -2606,7 +2611,10 @@ test_failed_with_the_clients_reason(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(report.failed, ==, 1);
 	assert_state(fx, id, "failed");
 	message = q(fx, "SELECT message FROM download WHERE id = %" G_GINT64_FORMAT, id);
-	g_assert_cmpstr(message, ==, "Aborted, cannot be completed - see the log");
+	g_assert_cmpstr(message, ==, "The posting is incomplete on the Usenet servers: too many of its parts are missing, so "
+		"it cannot be completed.");
+	failure = q(fx, "SELECT failure FROM download WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_cmpstr(failure, ==, "incomplete");
 }
 
 /* ── Unknown status words ───────────────────────────────────────── */

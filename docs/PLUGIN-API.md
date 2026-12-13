@@ -46,13 +46,14 @@ The interface grows by appending, both ways:
 | `event_timeout_s` | 30 unless set, at most 3700 |
 | `decide_timeout_s` | 2 unless set, at most 30. Axis waits for it |
 | `parallel` | how many events at once, of different things. 1 unless set, at most 8 |
+| `tick` | work done at intervals, such as sending what the plugin held back. Called about every 30 seconds while the plugin is on, and once soon after Axis starts, with the name `tick`, the time of the call and no fields; one at a time, within `event_timeout_s`. `FALSE` with a reason is written in the log, and the next tick comes as ever. Added after the first version: a plugin built before has none, and is not called |
 
 Axis never unloads a plugin. After **Settings** are saved, `deactivate()` and
 `activate()` are called on the same object, and its `static` variables are as
 they were. A changed file that was approved is loaded beside the old one.
 
-`activate()`, `event()` and `decide()` of one plugin can run at the same
-time, and a call that was left behind because it took too long can still be
+`activate()`, `event()`, `decide()` and `tick()` of one plugin can run at the
+same time, and a call that was left behind because it took too long can still be
 running when the next begins.
 
 Why `activate()` or `event()` returns `FALSE` is given with `host->reason()`,
@@ -125,8 +126,10 @@ like any other.
 | `answer_block` | for `page.block`: at most 20 |
 | `reason` | why `activate()` or `event()` returns `FALSE`, copied (added after the first version) |
 
-There are no timers. A plugin that must do something at intervals does it
-when it hears an event.
+There are no timers but `tick()`. A plugin that must do something at
+intervals does it there, or when it hears an event. No tick comes while
+plugins are paused or Axis stops, so a plugin keeps what it must still do in
+its store (`data_set`), not in memory alone.
 
 ## Decisions
 

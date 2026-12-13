@@ -311,7 +311,7 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/meta/axis-meta-json.c $(SRCDIR)/meta/axis-meta-tvdb-parse.c \
                     $(SRCDIR)/download/axis-download-bencode.c $(SRCDIR)/download/axis-download-model.c \
                     $(SRCDIR)/download/axis-download-path.c $(SRCDIR)/core/axis-http-cookie.c \
-                    $(SRCDIR)/download/axis-download-sabnzbd-parse.c \
+                    $(SRCDIR)/download/axis-download-sabnzbd-parse.c $(SRCDIR)/download/axis-download-words.c \
                     $(SRCDIR)/download/axis-download-deluge-parse.c \
                     $(SRCDIR)/download/axis-download-qbittorrent-parse.c \
                     $(SRCDIR)/indexer/axis-indexer-model.c $(SRCDIR)/indexer/axis-indexer-prowlarr-parse.c \

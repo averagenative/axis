@@ -1843,6 +1843,78 @@ test_series_candidate_fill_ids(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_db_pool_get_n_in_use(fx->pool), ==, 0);
 }
 
+/*
+ * notice-grouping: the webhook plugin's destinations in use group repeated
+ * events by title after the migration, as a new one does; one set to Off
+ * stays Off, one not in use gets nothing, and another plugin's settings are
+ * left as they are.  download.failure is there, with its check.
+ */
+static void
+test_notice_grouping(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GDir) dir = NULL;
+	g_autoptr(GPtrArray) files = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) keep = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GArray) before = g_array_new(FALSE, TRUE, sizeof(AxisDbMigration));
+	const gchar *entry;
+	gboolean found = FALSE;
+	guint i;
+
+	if (fx->db == NULL)
+		return;
+
+	dir = g_dir_open(AXIS_MIGRATION_DIR, 0, &error);
+	g_assert_no_error(error);
+	while ((entry = g_dir_read_name(dir)) != NULL)
+		g_ptr_array_add(files, g_strdup(entry));
+	g_ptr_array_sort_values(files, (GCompareFunc)strcmp);
+	/* Every migration before it, as an older daemon applied them. */
+	for (i = 0; i < files->len; i++) {
+		const gchar *file = g_ptr_array_index(files, i);
+		g_autofree gchar *path = g_build_filename(AXIS_MIGRATION_DIR, file, NULL);
+		AxisDbMigration migration;
+		gchar *contents = NULL;
+		gchar *name = NULL;
+		gint64 version = 0;
+
+		g_assert_true(axis_db_migration_parse_filename(file, &version, &name));
+		g_ptr_array_add(keep, name);
+		if (g_strcmp0(name, "notice_grouping") == 0) {
+			found = TRUE;
+			break;
+		}
+		g_assert_true(g_file_get_contents(path, &contents, NULL, &error));
+		g_ptr_array_add(keep, contents);
+		memset(&migration, 0, sizeof(migration));
+		migration.version = version;
+		migration.name = name;
+		migration.sql = contents;
+		migration.no_transaction = axis_db_migration_has_no_transaction_marker(contents);
+		g_array_append_val(before, migration);
+	}
+	g_assert_true(found);
+	g_assert_true(axis_db_migrate_with(fx->pool, (const AxisDbMigration *)before->data, before->len, &error));
+	g_assert_no_error(error);
+	axis_test_db_exec(fx->db, "INSERT INTO plugin (id, settings) VALUES ('webhook', '{\"url\": \"https://ntfy.example.com/a\","
+		" \"kind\": \"ntfy\", \"url_2\": \"https://ntfy.example.com/b\", \"group_2\": \"Off\", \"url_3\": \"\","
+		" \"events_4\": \"download.failed\"}'), ('lantern-notifier', '{\"url\": \"https://ntfy.example.com/c\"}')");
+
+	g_assert_true(axis_db_migrate(fx->pool, &error));
+	g_assert_no_error(error);
+	assert_query(fx, "SELECT settings ->> 'group' FROM plugin WHERE id = 'webhook'", "By title");
+	assert_query(fx, "SELECT settings ->> 'group_2' FROM plugin WHERE id = 'webhook'", "Off");
+	assert_query(fx, "SELECT count(*) FROM plugin, jsonb_object_keys(settings) k WHERE id = 'webhook'"
+		" AND k IN ('group_3', 'group_4', 'group_5')", "0");
+	assert_query(fx, "SELECT settings::text FROM plugin WHERE id = 'lantern-notifier'",
+		"{\"url\": \"https://ntfy.example.com/c\"}");
+	assert_query(fx, "SELECT convalidated::text FROM pg_constraint WHERE conname = 'download_failure'", "true");
+	assert_query(fx, "SELECT count(*) FROM pg_proc WHERE proname IN ('plugin_grab_facts', 'plugin_import_facts',"
+		" 'plugin_series_missing')", "3");
+	assert_lock_free(fx);
+	g_assert_cmpuint(axis_db_pool_get_n_in_use(fx->pool), ==, 0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1873,6 +1945,7 @@ main(int argc, char **argv)
 	ADD("/db/migrate/profile-wait-on-rows", test_profile_wait_on_rows);
 	ADD("/db/migrate/plugin-data-written-at", test_plugin_data_written_at);
 	ADD("/db/migrate/series-candidate-fill-ids", test_series_candidate_fill_ids);
+	ADD("/db/migrate/notice-grouping", test_notice_grouping);
 
 	return g_test_run();
 }

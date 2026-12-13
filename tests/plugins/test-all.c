@@ -551,7 +551,8 @@ AXIS_PLUGIN_DEFINE({
 #if SHAPE == SHAPE_ABI
 	AXIS_PLUGIN_ABI + 1, sizeof(AxisPluginInfo),
 #elif SHAPE == SHAPE_SIZE
-	AXIS_PLUGIN_ABI, sizeof(AxisPluginInfo) - 8,
+	/* Shorter than the first version's: it ends before parallel. */
+	AXIS_PLUGIN_ABI, G_STRUCT_OFFSET(AxisPluginInfo, parallel),
 #elif SHAPE == SHAPE_LONGER
 	/* As one built against a later header, with fields this Axis lacks. */
 	AXIS_PLUGIN_ABI, sizeof(AxisPluginInfo) + 64,
