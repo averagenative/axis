@@ -226,10 +226,15 @@ client that stops answering and later answers with errors is one outage.
 When you switch a download client or an indexer off and on again, its wait
 begins again.
 
-The movies and series are counted again after a search or an import ends,
-at most once in 5 minutes, and every 10 minutes when nothing ended. The
-other notices are read again within about 10 seconds of a change, and every
-minute.
+The movies and series are counted again within about 10 seconds when you
+change one of them yourself: when you stop or start monitoring a movie, an
+episode, a season, or a series, change the quality profile or the library
+folder of a title, add or remove a title, clear a blocklist, grab a release by hand,
+give up on a download, or dismiss or resolve an import. Two counts that your
+changes cause are at least 10 seconds apart, so a burst of clicks is one
+count. After a search or an import ends, they are counted again at most once
+in 5 minutes, and every 10 minutes when nothing ended. The other notices are
+read again within about 10 seconds of a change, and every minute.
 
 ## Dismiss a notice
 
@@ -299,7 +304,8 @@ Only administrators see this card.
 | "Axis has not looked yet since it started." | Axis was started less than a minute ago. Wait, or reload the page. |
 | "Axis could not read the imports at its last look." | Axis could not reach its database for that group of notices. The page shows what it last knew and says since when. It tries again every minute. If the message stays, check the database. See [Back up, restore, and repair the database](14-back-up-restore-and-repair-the-database.md). |
 | A notice about a details provider's key is back after you dismissed it | Axis was restarted. Axis keeps that refusal in memory only, so after a restart it counts as new. Change the key to end it. |
-| A movie or a series that you just fixed is still counted | The movies and series are counted at most once in 5 minutes. Wait, and the number follows. |
+| A movie or a series that you just fixed is still counted | When you fixed it yourself, the number follows within about 10 seconds; reload the page if your browser has no live connection. When a search or an import fixed it, the movies and series are counted at most once in 5 minutes. Wait, and the number follows. |
+| The series' number stays the same while you change one series after another | Counting the series takes several readings on a large library, and each change you make begins the count again. The number follows when you pause for about half a minute. |
 | A disk that is offline has no notice just after Axis starts | Axis judges a disk only after its own first check of it, which runs as Axis starts. The notice appears at the next look. |
 | An indexer that fails has no notice | Axis asks an indexer that does not answer, or fails, again by itself: one minute after the failed contact, then after longer waits, up to 10 minutes apart. The notice appears only when a contact at least 30 minutes after the first failed one also fails, which can take about 45 minutes. To check now, open the indexer's page and select **Test**. |
 | An indexer that stopped answering for a moment, for example while its container restarted, is back to **Working**, and you did not test it | Axis asked it again by itself, and it answered. No notice appears for a short outage. |
@@ -343,6 +349,10 @@ Only administrators see this card.
   `tests/test-web-browser.c`).
 - A dismissal that is kept across a restart, during the first count of the
   series, and while a disk is offline is covered by the test suite.
+- The counts that follow your own change at once, at most every 10 seconds,
+  and the count of the series that begins again after your change are
+  covered by the test suite (`tests/test-web-attention.c`). They have not
+  been tried on a real server.
 - **Dismiss** on the **Jobs** page, the **Dismissed** filter, and a retry
   of a dismissed job are covered by the test suite with test jobs
   (`tests/test-web-jobs.c`, `tests/test-job-lifecycle.c`). They have not

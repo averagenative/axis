@@ -836,6 +836,45 @@ it when it is due. This happens before the record is removed.
 A file that only the last complete scan missed is not marked missing yet.
 Its page says that the next complete scan decides.
 
+### Forget files you removed yourself
+
+When you remove files from a disk yourself, the next complete scan only
+suspects them, and the scan after it, an hour or more later, marks them
+missing. You do not have to wait for that. An administrator can forget
+them now:
+
+1. Open **Library**, then **Files**, and select **All files**. Set **Scan
+   state** to **Not found by the last scan (suspected)** and select
+   **Filter**. A library folder's page links to the same list for that
+   folder and the folders below it: **Files here and below that the last
+   scan did not find**.
+2. Tick the files you removed, and select **I removed these: forget them
+   now**. To take every file of the list, select **I removed all N files of
+   this list: forget them now** instead. That button takes at most 500
+   files. When the list holds more, it says **forget the first 500 now**,
+   and you select it again for the rest.
+
+Axis first looks for each file on its disk:
+
+- A file that is not there: Axis removes its record now. This is what the
+  next complete scan and then **Remove this record now** would do. The
+  file's links to a movie or an episode go with the record, and the movie
+  or the episode is wanted again if it is monitored.
+- A file that is there after all: Axis leaves it as it is. It does not mark
+  it present: the next complete scan finds it and keeps its record.
+- A file on a disk that is away, or that did not answer: Axis leaves it.
+  Nothing is concluded from a disk that cannot be read.
+
+Nothing on any disk is changed. Axis comes back to the list with a notice,
+for example: "The record of 1 file was removed: it was not on its disk. Its
+links to a movie or an episode went with it. 1 is on its disk after all: it
+is left as it is, and the next scan finds it and keeps its record."
+
+The second button takes the files that the list holds when you select it.
+If a complete scan finished after the list was shown, Axis refuses and
+removes nothing: load the list again and choose again. A user who is not an
+administrator sees the list without the tick boxes and the buttons.
+
 A movie's next file goes into the folder that its missing file was in, while
 that folder is still on the disk and the record of the missing file is
 kept. See
@@ -969,6 +1008,8 @@ Here is what happens in each case:
 | What you see | What to do |
 | --- | --- |
 | The import is **Waiting** with "Storage is read-only" | Switch **Read-only storage** off in **Settings**. |
+| **I removed these: forget them now** says a file "is on its disk after all" | The file is still there. Remove it first, or leave it: the next complete scan finds it and keeps its record. |
+| **I removed all N files of this list** answers "A scan has completed since this list was shown" | Load the list again and select the button again. |
 | A download of VOB files is blocked, and says that no worker can read its disk | This happens only when **Where converted files are checked** is **Only on a worker**. Mount the download's disk on a worker and retry, or choose another value so that this server assembles the title. See [Import a download that is a DVD disc folder](#import-a-download-that-is-a-dvd-disc-folder). |
 | A DVD's import says "failed check" with a number | The file Axis made from the disc did not pass that check, and nothing was imported. Select **Retry this import** to make it again. If it fails the same way, the disc copy is damaged or unusual: dismiss the import. |
 | A DVD's import says the disc is encrypted (CSS) | Axis does not decrypt discs. Dismiss the import, or delete the download and search again. |
@@ -1016,6 +1057,10 @@ Here is what happens in each case:
 | The client's line says Axis "cannot read its entries" for some downloads | The client lists those downloads without a name, a category or a label that Axis can read. Axis keeps those downloads as they were, and follows the others as before. Look at them in the client. |
 
 ## Verified
+
+- **I removed these: forget them now** has run in tests only, with made-up
+  files on a scratch folder and a real database. It has not been seen in a
+  browser or run on a real library yet.
 
 - **Play** on an import's file has run in tests only, with an HTTP client, on
   a real database and a real directory. No browser, VLC or mpv has played a

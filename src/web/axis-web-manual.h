@@ -154,6 +154,9 @@ axis_web_manual_read_clear(AxisWebManualRead *read);
  * @block: (nullable) (worker thread) Block this release
  *   (axis_acquire_block_candidate()); without it no row offers it, and the
  *   route answers 404
+ * @module: the module's id ("movies"), whose count of titles that need
+ *   attention follows a grab or a block made here at once
+ *   (axis_web_attention_titles_changed())
  */
 typedef struct
 {
@@ -178,6 +181,7 @@ typedef struct
 	                       AxisAcquireGrabResult *result, GError **error);
 	gboolean (*block)(gpointer data, const AxisWebManualTarget *target, gint64 candidate_id, const gchar *user,
 	                  GError **error);
+	const gchar              *module;
 } AxisWebManualInfo;
 
 /* Registers the routes (from the module's register_routes: they carry its

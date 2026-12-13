@@ -1837,6 +1837,10 @@ act_done(
 		return axis_web_error_respond(request, status, "Not done", work->error->message);
 	}
 	axis_web_storage_audit(request, "import %" G_GINT64_FORMAT " %s", work->id, axis_import_action_name(work->action));
+	/* A dismissed or resolved import can end, or begin, a title's need for
+	 * attention (its download left at its client): counted again at once,
+	 * of every module (the import's owner is not read here). */
+	axis_web_attention_titles_changed(axis_web_from_request(request), NULL);
 	location = g_strdup_printf("/imports/%" G_GINT64_FORMAT, work->opened > 0 ? work->opened : work->id);
 	return axis_web_place_redirect(request, location, work->opened > 0 ? "manual" :
 		axis_import_action_name(work->action), "import-actions");
@@ -2025,6 +2029,8 @@ anyway_all_done(
 			axis_import_action_name(AXIS_IMPORT_ACT_ANYWAY));
 	axis_web_storage_audit(request, "imports: import all anyway: queued=%u cannot=%u newer=%u refused=%u gone=%u",
 		work->queued->len, work->cannot, work->newer, work->refused, work->gone);
+	if (work->queued->len > 0)
+		axis_web_attention_titles_changed(axis_web_from_request(request), NULL);
 	/* The counts ride in the address, as the folder's "read again" does: the
 	 * helper adds done and at. */
 	location = g_string_new(NULL);

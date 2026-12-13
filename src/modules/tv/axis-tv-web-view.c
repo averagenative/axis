@@ -20,6 +20,11 @@
  *   GET /series/calendar        the episodes of the last week and the next
  *                               two, by the day they air
  *   GET /series/wanted          the episodes wanted or needing attention
+ *                               (?state=attention, &reason=<kind>: one
+ *                               reason's; ?series=ID: one series')
+ *   POST /series/wanted/unmonitor  stop monitoring the ticked episodes, or
+ *                               every one of a reason the page listed (an
+ *                               administrator's; axis-web-unmonitor.h)
  *   GET /series/history         what happened to every series
  *
  * Everything that came from a provider, an indexer or a client is set as
@@ -41,6 +46,7 @@
 #include "web/axis-web-place.h"
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-titles.h"
+#include "web/axis-web-unmonitor.h"
 #include "core/axis-size.h"
 #include "release/axis-release.h"
 
@@ -284,6 +290,18 @@ typedef struct
 	gboolean     held;
 	/* Wanted: how many episodes are wanted in all (the tab All). */
 	guint        total;
+	/* Wanted: one series' episodes (0: every series'), those that need
+	 * attention for one reason, by why; and for an administrator, the
+	 * episodes the button for every one of a reason stops (at most
+	 * AXIS_WEB_UNMONITOR_MAX of @n_stoppable). */
+	gint64                series_filter;
+	gboolean              by_reason;
+	AxisAcquireAttention  reason;
+	guint                 kinds[AXIS_ACQUIRE_ATTENTION_FAILED + 1];
+	gboolean              admin;
+	GString              *all_ids;
+	guint                 n_all;
+	guint                 n_stoppable;
 } AllWork;
 
 /* An entry of a page: index into @summaries or @disks. */
@@ -316,6 +334,8 @@ all_work_free(gpointer data)
 	g_free(work->previous);
 	g_clear_pointer(&work->tv_roots, g_ptr_array_unref);
 	g_clear_pointer(&work->disks, g_ptr_array_unref);
+	if (work->all_ids != NULL)
+		g_string_free(work->all_ids, TRUE);
 	if (work->entries != NULL) {
 		guint i;
 
@@ -2519,8 +2539,16 @@ series_done(
 	/* What Axis is doing for it now. */
 	ADD(info, axis_tv_web_series_line(work->series, work->figures.downloading, work->work));
 	/* What needs attention, each reason with where it is put right. */
-	if (work->summary->attention->len > 0)
+	if (work->summary->attention->len > 0) {
 		ADD(info, axis_tv_web_attention(work->summary, admin));
+		/* Many of them at once: on Wanted, this series' alone. */
+		if (admin) {
+			g_autofree gchar *many = g_strdup_printf("/series/wanted?state=attention&series=%" G_GINT64_FORMAT,
+				work->series->id);
+
+			ADD(info, axis_web_browser_link(many, "Stop monitoring several of these at once"));
+		}
+	}
 	ADD(info, axis_tv_web_completeness(work->summary));
 	{
 		HtmxP *line = htmx_p_new();
@@ -4665,14 +4693,32 @@ wanted_run(
 
 		g_ptr_array_add(work->series, g_steal_pointer(&summary->series));
 	}
-	/* The tab's episodes, in order (the members are ordered already). */
+	/* The tab's episodes, in order (the members are ordered already): of
+	 * one series, of one reason, when the address says so. */
+	work->all_ids = g_string_new(NULL);
 	for (i = 0; i < members->len; i++) {
 		const AxisTvMember *member = &g_array_index(members, AxisTvMember, i);
 
 		if (!wanted_state(member->state, upgrades) || (work->filtered && member->state != work->filter) ||
 		    (work->held && !member->held))
 			continue;
+		if (work->series_filter != 0 && member->series_id != work->series_filter)
+			continue;
+		if (member->state == AXIS_TV_ATTENTION && (guint)member->kind < G_N_ELEMENTS(work->kinds))
+			work->kinds[member->kind]++;
+		if (work->by_reason && member->kind != work->reason)
+			continue;
 		g_array_append_val(kept, *member);
+		/* What not monitoring it puts right (not what is in flight). */
+		if (work->admin && work->filtered && member->state == AXIS_TV_ATTENTION &&
+		    axis_acquire_attention_ends_unmonitored(member->kind)) {
+			work->n_stoppable++;
+			if (work->n_all < AXIS_WEB_UNMONITOR_MAX) {
+				g_string_append_printf(work->all_ids, "%s%" G_GINT64_FORMAT, work->all_ids->len > 0 ? "," : "",
+					member->id);
+				work->n_all++;
+			}
+		}
 	}
 	work->matching = kept->len;
 	/* The page: after an episode, before one, or the first (an episode no
@@ -4704,6 +4750,121 @@ wanted_run(
 	axis_db_pool_release(self->pool, conn);
 }
 
+/* The Wanted page's own filters as a query ("reason=rejected&series=12"),
+ * or %NULL for none; @reason: with the reason's. */
+static gchar *
+wanted_more(
+	const AllWork *work,
+	gboolean       reason
+){
+	GString *more = g_string_new(NULL);
+
+	if (reason && work->by_reason)
+		g_string_append_printf(more, "reason=%s", axis_acquire_attention_name(work->reason));
+	if (work->series_filter != 0)
+		g_string_append_printf(more, "%sseries=%" G_GINT64_FORMAT, more->len > 0 ? "&" : "", work->series_filter);
+	if (more->len == 0) {
+		g_string_free(more, TRUE);
+		return NULL;
+	}
+	return g_string_free(more, FALSE);
+}
+
+/* The tab's address, with the filters: "/series/wanted?state=..&..". */
+static gchar *
+wanted_href(
+	const AllWork *work,
+	gboolean       reason
+){
+	g_autofree gchar *more = wanted_more(work, reason);
+	gboolean upgrades = work->filtered && work->filter == AXIS_TV_UPGRADE_WANTED;
+	const gchar *state = work->held ? "held" : upgrades ? "upgrade_wanted" : work->filtered ? "attention" : NULL;
+
+	return g_strdup_printf("/series/wanted%s%s%s%s%s", state != NULL || more != NULL ? "?" : "",
+		state != NULL ? "state=" : "", state != NULL ? state : "", state != NULL && more != NULL ? "&" : "",
+		more != NULL ? more : "");
+}
+
+/* A reason's name for a person: the kind's phrase with a capital. */
+static gchar *
+reason_label(AxisAcquireAttention kind)
+{
+	const gchar *phrase = axis_acquire_attention_phrase(kind);
+
+	return g_strdup_printf("%c%s", g_ascii_toupper(phrase[0]), phrase + 1);
+}
+
+/* The reasons the episodes that need attention have (of the series the
+ * address names), each a link to its own. */
+static HtmxNode *
+reason_tabs(const AllWork *work)
+{
+	HtmxNav *tabs = htmx_nav_new();
+	HtmxUl *list = htmx_ul_new();
+	AllWork every = *work;
+	g_autofree gchar *href = NULL;
+	guint total = 0;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(work->kinds); i++)
+		total += work->kinds[i];
+	htmx_element_add_class(HTMX_ELEMENT(tabs), "kind-tabs");
+	htmx_element_set_attribute(HTMX_ELEMENT(tabs), "aria-label", "Why they need attention");
+	every.by_reason = FALSE;
+	href = wanted_href(&every, FALSE);
+	ADD(list, tab_item(href, "Every reason", total, !work->by_reason));
+	for (i = AXIS_ACQUIRE_ATTENTION_NONE + 1; i < G_N_ELEMENTS(work->kinds); i++) {
+		AllWork one = *work;
+		g_autofree gchar *link = NULL;
+		g_autofree gchar *label = NULL;
+		gboolean current = work->by_reason && work->reason == (AxisAcquireAttention)i;
+
+		if (work->kinds[i] == 0 && !current)
+			continue;
+		one.by_reason = TRUE;
+		one.reason = (AxisAcquireAttention)i;
+		link = wanted_href(&one, TRUE);
+		label = reason_label((AxisAcquireAttention)i);
+		ADD(list, tab_item(link, label, work->kinds[i], current));
+	}
+	ADD(tabs, list);
+	return HTMX_NODE(tabs);
+}
+
+/* While one series' episodes are listed (?series=ID, which a series' page
+ * links to): which series, and the way back to every series'.  No list of
+ * every series is drawn: on a large library it would weigh more than the
+ * page's hundred rows. */
+static HtmxNode *
+series_filter_line(const AllWork *work)
+{
+	HtmxP *line = htmx_p_new();
+	HtmxSpan *before = htmx_span_new();
+	HtmxSpan *after = htmx_span_new();
+	AllWork every = *work;
+	g_autofree gchar *back = NULL;
+	g_autofree gchar *page = g_strdup_printf("/series/%" G_GINT64_FORMAT, work->series_filter);
+	g_autofree gchar *label = NULL;
+	guint i;
+
+	for (i = 0; i < work->series->len && label == NULL; i++) {
+		const AxisTvSeries *s = g_ptr_array_index(work->series, i);
+
+		if (s->id == work->series_filter)
+			label = axis_tv_series_label(s->title, s->year);
+	}
+	every.series_filter = 0;
+	back = wanted_href(&every, TRUE);
+	htmx_element_add_class(HTMX_ELEMENT(line), "help");
+	htmx_node_set_text_content(HTMX_NODE(before), "Only the episodes of ");
+	ADD(line, before);
+	ADD(line, link_text(page, label != NULL ? label : "one series"));
+	htmx_node_set_text_content(HTMX_NODE(after), ". ");
+	ADD(line, after);
+	ADD(line, link_text(back, "Show every series"));
+	return HTMX_NODE(line);
+}
+
 static HtmxResponse *
 wanted_done(
 	AxisTv      *self,
@@ -4712,24 +4873,33 @@ wanted_done(
 ){
 	AllWork *work = data;
 	g_autoptr(HtmxDiv) content = htmx_div_new();
+	g_autofree gchar *more = wanted_more(work, TRUE);
+	AxisWebNotice placed;
 	HtmxNode *card;
 	HtmxNav *tabs;
 	HtmxUl *list;
 	HtmxNode *table;
 	HtmxTbody *body;
+	HtmxNode *form = NULL;
 	guint total = work->total;
 	guint rows = 0;
+	guint ticks = 0;
 	guint held = work->matching;
 	guint i;
 	AxisWebListAddress address;
 
 	gboolean upgrades = work->filtered && work->filter == AXIS_TV_UPGRADE_WANTED;
+	/* Many at once: an administrator's, of what needs attention. */
+	gboolean stopping = work->admin && work->filtered && !upgrades;
+	/* The button for every one: of one reason (held is one). */
+	gboolean every = stopping && (work->by_reason || work->held);
 
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
 	memset(&address, 0, sizeof(address));
 	address.path = "/series/wanted";
 	address.state = work->held ? "held" : upgrades ? "upgrade_wanted" : work->filtered ? "attention" : NULL;
+	address.more = more;
 	address.after = work->after;
 	address.before = work->before;
 	ADD(content, heading(1, "Wanted episodes"));
@@ -4737,9 +4907,28 @@ wanted_done(
 		"Each is searched for automatically, the ones aired in the last week first, with more time between searches "
 		"while nothing is found. An episode already on disk is not listed here; one below its quality profile's cutoff is "
 		"under Upgrade wanted."));
-	card = axis_web_storage_card(upgrades ? "Episodes wanted for an upgrade" : work->held ?
-		"Episodes with a release only you can grab" : work->filtered ? "Episodes that need attention" :
-		"All wanted episodes");
+	axis_web_notice_begin(&placed, request, FALSE, axis_web_unmonitor_notice(request, "episode", "episodes"),
+		HTMX_NODE(content));
+	{
+		g_autofree gchar *title = work->by_reason ? reason_label(work->reason) : NULL;
+
+		card = axis_web_storage_card(upgrades ? "Episodes wanted for an upgrade" : work->held ?
+			"Episodes with a release only you can grab" : work->by_reason ? title : work->filtered ?
+			"Episodes that need attention" : "All wanted episodes");
+	}
+	htmx_element_set_id(HTMX_ELEMENT(card), AXIS_WEB_UNMONITOR_PLACE);
+	if (stopping) {
+		form = axis_web_auth_post_form(request, "/series/wanted/unmonitor");
+		ADD(form, axis_web_auth_hidden("state", work->held ? "held" : "attention"));
+		if (work->by_reason || work->held)
+			ADD(form, axis_web_auth_hidden("reason", axis_acquire_attention_name(work->held ?
+				AXIS_ACQUIRE_ATTENTION_REJECTED : work->reason)));
+		if (work->series_filter != 0) {
+			g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, work->series_filter);
+
+			ADD(form, axis_web_auth_hidden("series", id));
+		}
+	}
 	table = axis_web_table_new("series-wanted", wanted_columns);
 	body = htmx_tbody_new();
 	for (i = 0; i < work->episodes->len; i++) {
@@ -4762,7 +4951,7 @@ wanted_done(
 		 * rule).  One whose state changed between the two statements is left
 		 * out: the next view lists it where it is now. */
 		if (!wanted_state(state, upgrades) || (work->filtered && state != work->filter) ||
-		    (work->held && kind != AXIS_ACQUIRE_ATTENTION_REJECTED))
+		    (work->held && kind != AXIS_ACQUIRE_ATTENTION_REJECTED) || (work->by_reason && kind != work->reason))
 			continue;
 		label = axis_tv_series_label(s->title, s->year);
 		number = axis_tv_episode_label(e->season, e->number);
@@ -4776,6 +4965,12 @@ wanted_done(
 
 			htmx_element_add_class(HTMX_ELEMENT(line), "episode-line");
 			ADD(line, bdi_text(text));
+			if (form != NULL && state == AXIS_TV_ATTENTION && axis_acquire_attention_ends_unmonitored(kind)) {
+				g_autofree gchar *named = g_strdup_printf("%s %s", label, number);
+
+				ADD(cell, axis_web_unmonitor_tick(e->id, named));
+				ticks++;
+			}
 			ADD(cell, link_text(href, label));
 			ADD(cell, line);
 			ADD(row, cell);
@@ -4820,17 +5015,52 @@ wanted_done(
 			upgrades));
 	ADD(tabs, list);
 	ADD(content, tabs);
+	/* Needs attention: by why, and by series. */
+	if (work->filtered && !work->held && !upgrades)
+		ADD(content, reason_tabs(work));
+	if (work->series_filter != 0)
+		ADD(content, series_filter_line(work));
 	ADD(table, body);
+	if (rows > 0)
+		axis_web_notice_put(&placed, card, AXIS_WEB_UNMONITOR_PLACE);
 	if (rows == 0) {
 		/* What is not shown is freed with the page's other pieces. */
 		HtmxDiv *unused = htmx_div_new();
 
 		ADD(unused, card);
 		ADD(unused, table);
+		if (form != NULL)
+			ADD(unused, form);
 		g_object_unref(unused);
 		ADD(content, axis_web_storage_text("no-results", upgrades ? "No episode on disk is wanted for an upgrade." :
 			work->held ? "No episode has a release that waits for Grab this one." :
+			work->by_reason ? "No episode needs attention for this reason." :
 			work->filtered ? "No episode needs attention." : "No episode is wanted."));
+	} else if (form != NULL) {
+		g_autofree gchar *help = NULL;
+
+		ADD(form, table);
+		if (ticks == 0)
+			help = g_strdup("None of these can be put right by not monitoring it: what is in flight (a blocked import, "
+				"a download left at its client) needs a person whether or not Axis looks for the episode.");
+		else if (every && work->n_all < work->n_stoppable)
+			help = g_strdup_printf("An episode that is no longer monitored is not searched for by itself, and no "
+				"longer needs attention for this. Its series' page can start monitoring it again. The second button "
+				"takes the first %u of the %u listed on every page; the rest stay for the next time.", work->n_all,
+				work->n_stoppable);
+		else if (every)
+			help = g_strdup("An episode that is no longer monitored is not searched for by itself, and no longer "
+				"needs attention for this. Its series' page can start monitoring it again. The second button takes "
+				"every one listed, on every page.");
+		else
+			help = g_strdup("An episode that is no longer monitored is not searched for by itself, and no longer "
+				"needs attention for a reason about finding it. Its series' page can start monitoring it again. To "
+				"stop monitoring every episode of one reason, choose the reason above.");
+		axis_web_unmonitor_buttons(form, ticks, every ? work->all_ids->str : NULL, every ? work->n_all : 0, help);
+		ADD(card, form);
+		ADD(content, card);
+		ADD(content, axis_web_list_foot_new(&address, work->matching, rows, "episode", "episodes", work->next,
+			work->previous));
 	} else {
 		ADD(card, table);
 		ADD(content, card);
@@ -4839,6 +5069,7 @@ wanted_done(
 		ADD(content, axis_web_list_foot_new(&address, work->matching, rows, "episode", "episodes", work->next,
 			work->previous));
 	}
+	axis_web_notice_end(&placed);
 	return axis_web_page_respond(request, "Wanted episodes", HTMX_NODE(content));
 }
 
@@ -4850,14 +5081,182 @@ handle_wanted(
 ){
 	AllWork *work = g_new0(AllWork, 1);
 	const gchar *state = htmx_request_get_query_param(request, "state");
+	const gchar *series = htmx_request_get_query_param(request, "series");
+	guint64 value = 0;
 
 	/* "held": the episodes that need attention and wait for Grab this one. */
 	work->held = g_strcmp0(state, "held") == 0;
-	work->filtered = work->held || g_strcmp0(state, "attention") == 0 || g_strcmp0(state, "upgrade_wanted") == 0;
+	/* One reason's: of those that need attention (not of held). */
+	work->by_reason = !work->held && (state == NULL || g_strcmp0(state, "attention") == 0) &&
+		axis_acquire_attention_from_name(htmx_request_get_query_param(request, "reason"), &work->reason);
+	work->filtered = work->held || work->by_reason || g_strcmp0(state, "attention") == 0 ||
+		g_strcmp0(state, "upgrade_wanted") == 0;
 	work->filter = g_strcmp0(state, "upgrade_wanted") == 0 ? AXIS_TV_UPGRADE_WANTED : AXIS_TV_ATTENTION;
+	if (series != NULL && g_ascii_string_to_unsigned(series, 10, 1, G_MAXINT64, &value, NULL))
+		work->series_filter = (gint64)value;
+	work->admin = axis_web_request_is_admin(request);
 	work->after = query_value(request, "after", 24);
 	work->before = query_value(request, "before", 24);
 	return axis_tv_web_dispatch(user_data, request, wanted_run, wanted_done, work, all_work_free);
+}
+
+/* ── Stop monitoring, many at once ──────────────────────────────── */
+
+typedef struct
+{
+	GArray               *ids;	/* gint64: what the post names */
+	gboolean              all;	/* the button for every one of a reason */
+	gboolean              held;	/* posted from the tab held */
+	gboolean              by_reason;
+	AxisAcquireAttention  reason;
+	gint64                series_filter;
+	gchar                *user;
+	AxisWebUnmonitored    counts;
+	GError               *error;
+} UnmonitorWork;
+
+static void
+unmonitor_work_free(gpointer data)
+{
+	UnmonitorWork *work = data;
+
+	g_clear_pointer(&work->ids, g_array_unref);
+	g_free(work->user);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+/* Each episode the post names, as it is now: stopped when it still needs
+ * attention for a reason that not monitoring it ends (for the button of a
+ * reason, that reason), else left and counted by why.  The change is the
+ * episode's own (axis_tv_set_episode_monitored(), as its row's tick box on
+ * the series' page): the series' history says who.  The episodes and their
+ * series are read first, the changes made after, each in its own
+ * transaction. */
+static void
+unmonitor_run(
+	AxisTv   *self,
+	gpointer  data
+){
+	UnmonitorWork *work = data;
+	g_autoptr(GPtrArray) episodes = NULL;
+	g_autoptr(GHashTable) by_id = g_hash_table_new(g_int64_hash, g_int64_equal);
+	g_autoptr(GHashTable) series = g_hash_table_new_full(g_int64_hash, g_int64_equal, NULL,
+		(GDestroyNotify)axis_tv_series_free);
+	g_autoptr(GString) ids = g_string_new("{");
+	AxisTvRules rules;
+	AxisDbConn *conn;
+	guint i;
+
+	axis_tv_get_rules(self, &rules);
+	for (i = 0; i < work->ids->len; i++)
+		g_string_append_printf(ids, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", g_array_index(work->ids, gint64, i));
+	g_string_append_c(ids, '}');
+	conn = axis_db_pool_acquire(self->pool, &work->error);
+	if (conn == NULL)
+		return;
+	if (!axis_tv_store_episodes_of(conn, AXIS_TV_EPISODES_OF_IDS, ids->str, FALSE, &episodes, &work->error)) {
+		axis_db_pool_release(self->pool, conn);
+		return;
+	}
+	for (i = 0; i < episodes->len; i++) {
+		AxisTvEpisode *e = g_ptr_array_index(episodes, i);
+		AxisTvSeries *s = NULL;
+
+		g_hash_table_insert(by_id, &e->id, e);
+		if (g_hash_table_contains(series, &e->series_id))
+			continue;
+		if (!axis_tv_store_series_one(conn, e->series_id, &s, &work->error)) {
+			axis_db_pool_release(self->pool, conn);
+			return;
+		}
+		if (s != NULL)
+			g_hash_table_insert(series, &s->id, s);
+	}
+	axis_db_pool_release(self->pool, conn);
+	for (i = 0; i < work->ids->len; i++) {
+		gint64 id = g_array_index(work->ids, gint64, i);
+		const AxisTvEpisode *e = g_hash_table_lookup(by_id, &id);
+		const AxisTvSeries *s = e != NULL ? g_hash_table_lookup(series, &e->series_id) : NULL;
+		g_autoptr(GError) local = NULL;
+		AxisAcquireAttention kind = AXIS_ACQUIRE_ATTENTION_NONE;
+		AxisTvState state;
+
+		if (s == NULL) {
+			work->counts.gone++;
+			continue;
+		}
+		state = axis_tv_episode_derive_attention(e, s, &rules, NULL, &kind);
+		if (state != AXIS_TV_ATTENTION)
+			work->counts.not_needed++;
+		else if (!axis_acquire_attention_ends_unmonitored(kind))
+			work->counts.in_flight++;
+		else if (work->all && kind != work->reason)
+			work->counts.other++;
+		else if (!axis_tv_set_episode_monitored(self, e->series_id, e->id, FALSE, work->user, &local)) {
+			if (local->domain != AXIS_TV_ERROR) {
+				g_propagate_error(&work->error, g_steal_pointer(&local));
+				return;
+			}
+			if (local->code == AXIS_TV_ERROR_NOT_FOUND)
+				work->counts.gone++;
+			else
+				work->counts.refused++;
+		} else {
+			work->counts.stopped++;
+		}
+	}
+}
+
+static HtmxResponse *
+unmonitor_done(
+	AxisTv      *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	UnmonitorWork *work = data;
+	g_autoptr(GString) location = g_string_new(work->held ? "/series/wanted?state=held" :
+		"/series/wanted?state=attention");
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	if (work->by_reason && !work->held)
+		g_string_append_printf(location, "&reason=%s", axis_acquire_attention_name(work->reason));
+	if (work->series_filter != 0)
+		g_string_append_printf(location, "&series=%" G_GINT64_FORMAT, work->series_filter);
+	axis_web_storage_audit(request, "episodes: monitoring stopped for %u of %u", work->counts.stopped,
+		work->ids->len);
+	if (work->counts.stopped > 0)
+		axis_web_attention_titles_changed(axis_web_from_request(request), AXIS_TV_MODULE_ID);
+	axis_web_unmonitor_counts_add(location, &work->counts);
+	return axis_web_place_redirect(request, location->str, "unmonitored", AXIS_WEB_UNMONITOR_PLACE);
+}
+
+static HtmxResponse *
+handle_unmonitor(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	UnmonitorWork *work = g_new0(UnmonitorWork, 1);
+	const gchar *series = htmx_request_get_form_value(request, "series");
+	guint64 value = 0;
+
+	work->ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	work->held = g_strcmp0(htmx_request_get_form_value(request, "state"), "held") == 0;
+	work->by_reason = axis_acquire_attention_from_name(htmx_request_get_form_value(request, "reason"),
+		&work->reason);
+	if (series != NULL && g_ascii_string_to_unsigned(series, 10, 1, G_MAXINT64, &value, NULL))
+		work->series_filter = (gint64)value;
+	if (!axis_web_unmonitor_posted(request, work->ids, &work->all) || (work->all && !work->by_reason)) {
+		gboolean none = work->ids->len == 0 && !work->all;
+
+		unmonitor_work_free(work);
+		return axis_web_error_respond(request, 400, "Not changed", none ? "Tick at least one episode." :
+			"The form is not one this page offers. Load the page again.");
+	}
+	work->user = g_strdup(axis_web_request_get_username(request));
+	return axis_tv_web_dispatch(user_data, request, unmonitor_run, unmonitor_done, work, unmonitor_work_free);
 }
 
 /* ── History ────────────────────────────────────────────────────── */
@@ -4980,6 +5379,8 @@ axis_tv_web_register_pages(
 	axis_web_route_full(web, HTMX_METHOD_GET, "/series", AXIS_WEB_ROUTE_DEFAULT, handle_grid, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/series/calendar", AXIS_WEB_ROUTE_DEFAULT, handle_calendar, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/series/wanted", AXIS_WEB_ROUTE_DEFAULT, handle_wanted, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/series/wanted/unmonitor", AXIS_WEB_ROUTE_ADMIN, handle_unmonitor,
+		self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/series/history", AXIS_WEB_ROUTE_DEFAULT, handle_history, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/series/on-disk/:id", AXIS_WEB_ROUTE_DEFAULT, handle_disk, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/series/:id", AXIS_WEB_ROUTE_DEFAULT, handle_series, self);

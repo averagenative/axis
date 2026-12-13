@@ -19,6 +19,7 @@
 #include "web/axis-web-notice.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-titles.h"
+#include "web/axis-web-unmonitor.h"
 
 /* ── Pieces ─────────────────────────────────────────────────────── */
 
@@ -1105,6 +1106,19 @@ folder_done(
 		BROWSER_ADD(card, axis_web_storage_text("help", "These only ask for work to be done; nothing on the "
 			"disk is changed. Asking twice queues the work once. A request covers at most 10,000 files; "
 			"when a folder holds more, the page says so."));
+		/* Files removed by hand: forgotten from the flat list
+		 * (forget-suspected-files). */
+		{
+			g_autofree gchar *href = g_strdup_printf("/library/files?state=suspected&under=%" G_GINT64_FORMAT,
+				view->dir->id);
+			HtmxP *line = htmx_p_new();
+
+			htmx_element_add_class(HTMX_ELEMENT(line), "help");
+			BROWSER_ADD(line, axis_web_browser_link(href, "Files here and below that the last scan did not find"));
+			BROWSER_ADD(card, line);
+			BROWSER_ADD(card, axis_web_storage_text("help", "If you removed files yourself, that list lets you "
+				"forget them now instead of waiting for the next scan."));
+		}
 		BROWSER_ADD(content, card);
 	}
 
@@ -1605,6 +1619,114 @@ count_text(const AxisFileList *list)
 	return g_strdup_printf("%s %s.", count, list->count == 1 ? "file" : "files");
 }
 
+/* The notice of "I removed these: forget them now", from the counts its
+ * redirect carries (axis_web_browser_forget_location()), or %NULL. */
+static gchar *
+forget_notice(HtmxRequest *request)
+{
+	/* Each after its count: "1 is ...", "2 are ...". */
+	static const struct
+	{
+		const gchar *name;
+		const gchar *one;
+		const gchar *many;
+	} left[] = {
+		{ "there", "is on its disk after all: it is left as it is, and the next scan finds it and keeps its record",
+		  "are on their disks after all: they are left as they are, and the next scan finds them and keeps their "
+		  "records" },
+		{ "away", "is on a disk that is away or did not answer: it is left as it is",
+		  "are on a disk that is away or did not answer: they are left as they are" },
+		{ "unchecked", "could not be looked at (a link, another disk or a folder is on the way): it is left as it is",
+		  "could not be looked at (a link, another disk or a folder is on the way): they are left as they are" },
+		{ "scanned", "was found by a scan since: its record stays", "were found by a scan since: their records stay" },
+		{ "busy", "was not changed because a scan of its disk is running or its record changed a moment ago: try "
+		  "again later", "were not changed because a scan of their disk is running or their records changed a "
+		  "moment ago: try again later" },
+		{ "gone", "was not in the index any more", "were not in the index any more" }
+	};
+	g_autoptr(GString) text = NULL;
+	guint forgot;
+	guint i;
+
+	if (g_strcmp0(htmx_request_get_query_param(request, AXIS_WEB_PLACE_DONE), "forgotten") != 0)
+		return NULL;
+	forgot = axis_web_browser_query_count(request, "forgot");
+	text = g_string_new(NULL);
+	if (forgot == 0)
+		g_string_append(text, "No record was removed.");
+	else if (forgot == 1)
+		g_string_append(text, "The record of 1 file was removed: it was not on its disk. Its links to a movie or an "
+			"episode went with it.");
+	else
+		g_string_append_printf(text, "The records of %u files were removed: they were not on their disks. Their "
+			"links to movies and episodes went with them.", forgot);
+	for (i = 0; i < G_N_ELEMENTS(left); i++) {
+		guint n = axis_web_browser_query_count(request, left[i].name);
+
+		if (n == 0)
+			continue;
+		g_string_append_printf(text, " %u %s.", n, n == 1 ? left[i].one : left[i].many);
+	}
+	return g_string_free(g_steal_pointer(&text), FALSE);
+}
+
+/* The table of the files the last scan did not find, in the form that
+ * forgets the ones a person removed: a tick box on each, "I removed these:
+ * forget them now", and the button for every file of the list (at most
+ * AXIS_LIBRARY_FORGET_MAX).  @query: the list's filter, to come back to. */
+static HtmxNode *
+forget_form(
+	HtmxRequest    *request,
+	const ListWork *work,
+	const gchar    *query
+){
+	HtmxNode *form = axis_web_auth_post_form(request, "/library/files/forget");
+	g_autofree gchar *since = g_strdup_printf("%" G_GINT64_FORMAT, work->latest);
+	HtmxDiv *buttons = htmx_div_new();
+	guint n_picks = 0;
+	HtmxNode *table = axis_web_browser_file_table_picked(work->list->files, TRUE, &n_picks);
+	const AxisFileList *list = work->list;
+	gboolean all_known = !list->count_unknown && !list->count_capped && list->count <= AXIS_LIBRARY_FORGET_MAX;
+
+	BROWSER_ADD(form, axis_web_auth_hidden("filter", query));
+	BROWSER_ADD(form, axis_web_auth_hidden("since", since));
+	BROWSER_ADD(form, table);
+	htmx_element_add_class(HTMX_ELEMENT(buttons), "film-actions");
+	if (n_picks > 0) {
+		HtmxButton *picked = htmx_button_new_submit();
+
+		htmx_node_set_text_content(HTMX_NODE(picked), "I removed these: forget them now");
+		htmx_element_set_attribute(HTMX_ELEMENT(picked), "name", "which");
+		htmx_element_set_attribute(HTMX_ELEMENT(picked), "value", "picked");
+		BROWSER_ADD(buttons, picked);
+	}
+	{
+		HtmxButton *every = htmx_button_new_submit();
+		g_autofree gchar *label = all_known ? g_strdup_printf(list->count == 1 ? "I removed the 1 file of this list: "
+			"forget it now" : "I removed all %" G_GUINT64_FORMAT " files of this list: forget them now", list->count) :
+			g_strdup_printf("I removed all the files of this list: forget the first %d now", AXIS_LIBRARY_FORGET_MAX);
+
+		htmx_node_set_text_content(HTMX_NODE(every), label);
+		htmx_element_set_attribute(HTMX_ELEMENT(every), "name", "which");
+		htmx_element_set_attribute(HTMX_ELEMENT(every), "value", "all");
+		BROWSER_ADD(buttons, every);
+	}
+	BROWSER_ADD(form, buttons);
+	{
+		g_autofree gchar *help = g_strdup_printf("For files you removed yourself, so that you need not wait for the "
+			"next complete scan. Axis first looks for each file on its disk. A file that is there after all is left "
+			"as it is: the next scan finds it and keeps its record. A file on a disk that is away is left too. For "
+			"each file that is not there, Axis removes its record now, as the next scan and then Remove this record "
+			"now on the file's page would: its links to a movie or an episode go with it, and the movie or episode "
+			"is wanted again if it is monitored. Nothing on any disk is changed. The second button takes the files "
+			"the list holds when you select it, at most %d, and refuses if a scan completed since the list was "
+			"shown.", AXIS_LIBRARY_FORGET_MAX);
+
+		BROWSER_ADD(form, axis_web_storage_text("help", help));
+	}
+	return form;
+}
+
 static HtmxResponse *
 list_done(
 	AxisWebBrowser *self,
@@ -1618,6 +1740,7 @@ list_done(
 	HtmxHeading *title;
 	HtmxNode *card;
 	AxisLibraryFilter plain;
+	AxisWebNotice placed;
 
 	if (work->error != NULL) {
 		if (g_error_matches(work->error, AXIS_DB_ERROR, AXIS_DB_ERROR_TIMEOUT) ||
@@ -1651,6 +1774,7 @@ list_done(
 	BROWSER_ADD(content, title);
 	BROWSER_ADD(content, axis_web_page_intro("Every file of every library folder in one list, to filter and "
 		"sort by type, library folder, codec, resolution, size, age and more, to find the files a question is about."));
+	axis_web_notice_begin(&placed, request, FALSE, forget_notice(request), HTMX_NODE(content));
 
 	card = axis_web_storage_card("Filter");
 	BROWSER_ADD(card, filter_form(&work->filter, work->roots));
@@ -1674,6 +1798,9 @@ list_done(
 			"files Axis has read have: other files are not listed."));
 
 	card = axis_web_storage_card("Matching files");
+	htmx_element_set_id(HTMX_ELEMENT(card), AXIS_WEB_BROWSER_FORGET_PLACE);
+	if (work->list->files->len > 0)
+		axis_web_notice_put(&placed, card, AXIS_WEB_BROWSER_FORGET_PLACE);
 	if (work->list->files->len == 0) {
 		BROWSER_ADD(card, axis_web_storage_text("help", "No file matches these filters. Change them, or clear "
 			"the filters:"));
@@ -1696,12 +1823,19 @@ list_done(
 				g_strdup("/library/files");
 		axis_library_filter_clear(&plain);
 
-		BROWSER_ADD(card, axis_web_browser_file_table(work->list->files, TRUE));
+		/* The files the last scan did not find: an administrator forgets
+		 * the ones removed by hand (forget-suspected-files). */
+		if (axis_web_request_is_admin(request) && g_strcmp0(work->filter.state, "suspected") == 0 &&
+		    !axis_library_filter_needs_estimator(&work->filter))
+			BROWSER_ADD(card, forget_form(request, work, query));
+		else
+			BROWSER_ADD(card, axis_web_browser_file_table(work->list->files, TRUE));
 		if (first != NULL || next != NULL)
 			BROWSER_ADD(card, axis_web_browser_pager(first, next));
 	}
 	BROWSER_ADD(content, card);
 
+	axis_web_notice_end(&placed);
 	axis_web_page_add_topic(request, AXIS_WEB_BROWSER_TOPIC);
 	return axis_web_page_respond(request, "All files", HTMX_NODE(content));
 }
@@ -1714,8 +1848,9 @@ list_handle(
 ){
 	ListWork *work = g_new0(ListWork, 1);
 	GError *error = NULL;
+	g_autofree gchar *query = axis_web_browser_query_without_notice(htmx_request_get_query(request));
 
-	if (!axis_library_filter_parse(htmx_request_get_query(request), &work->filter, &error)) {
+	if (!axis_library_filter_parse(query, &work->filter, &error)) {
 		HtmxResponse *response = axis_web_error_respond(request, 400, "The filter is not valid",
 			error->message);
 

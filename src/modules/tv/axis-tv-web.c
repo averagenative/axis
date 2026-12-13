@@ -2076,6 +2076,10 @@ act_done(
 		return axis_web_error_respond(request, status, act_heading(work->act), message);
 	}
 	axis_web_storage_audit(request, "series %" G_GINT64_FORMAT " %s", work->series_id, act_name(work->act));
+	/* What needs attention follows a person's change at once (a search
+	 * asked for changes nothing until it ends, which is told by its job). */
+	if (work->act != ACT_SEARCH)
+		axis_web_attention_titles_changed(axis_web_from_request(request), AXIS_TV_MODULE_ID);
 	switch (work->act) {
 	case ACT_ADD:
 		key = work->manage ? "managed" : "added";
@@ -2680,7 +2684,8 @@ static const AxisWebManualInfo manual_info = {
 	 * (add-force-grab-and-assign, F2). */
 	manual_force_preview,
 	manual_force_grab,
-	manual_block
+	manual_block,
+	AXIS_TV_MODULE_ID
 };
 
 /* ── Block and search again (web/axis-web-block.c) ──────────────── */
@@ -2723,7 +2728,8 @@ static const AxisWebBlockInfo block_info = {
 	manual_release,
 	manual_status,
 	block_find,
-	block_grab
+	block_grab,
+	AXIS_TV_MODULE_ID
 };
 
 /* ── Kept by hand ───────────────────────────────────────────────── */
@@ -3073,8 +3079,14 @@ activity_words(
  *     a count takes as many readings as it needs, and the notice is the last
  *     finished count's until it is done;
  *   - a count begins only when axis_attention_titles_due() says so: after a
- *     search or an import ended, never sooner than five minutes after the
- *     count before was finished, and every ten minutes when nothing ended.
+ *     person's own change at once (act_done(), the Wanted page's "Stop
+ *     monitoring"), after a search or an import ended never sooner than five
+ *     minutes after the count before was finished, and every ten minutes
+ *     when nothing ended;
+ *   - a person's change while a count is under way begins it again from the
+ *     first series, rather than a second count after it: what it went
+ *     through before the change may be out of date, and two counts never run
+ *     side by side.
  */
 #define ATTENTION_BATCH 50
 
@@ -3247,13 +3259,16 @@ attention_source(
 	g_autofree gchar *text = NULL;
 	AxisAttentionItem *item;
 	/* Called at every reading: it also remembers the jobs that ended. */
-	gboolean due = axis_attention_titles_due(titles, reading, attention_kinds);
+	gboolean due = axis_attention_titles_due(titles, reading, attention_kinds, AXIS_TV_MODULE_ID);
 
-	if (!self->attention_pass.running && due) {
+	/* A count under way goes on; one a person's change asks for begins it
+	 * again. */
+	if (due && (!self->attention_pass.running || titles->asked)) {
 		memset(&self->attention_pass, 0, sizeof(self->attention_pass));
 		self->attention_pass.running = TRUE;
-		/* What ends from here on is for the count after this one. */
-		titles->dirty = FALSE;
+		/* What ends, and what a person changes, from here on is for the
+		 * count after this one. */
+		axis_attention_titles_taken(titles, reading);
 	}
 	if (self->attention_pass.running) {
 		gint64 until = g_get_monotonic_time() + (gint64)reading->deadline_ms * 1000;

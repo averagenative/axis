@@ -130,8 +130,15 @@ G_BEGIN_DECLS
 #define AXIS_ATTENTION_READY_WAIT_S    (10 * 60)
 
 /* Whatever ended, two counts of a module's titles are at least this far
- * apart. */
+ * apart.  A person's own change does not wait for it
+ * (axis_web_attention_titles_changed()). */
 #define AXIS_ATTENTION_TITLES_FLOOR_S  (5 * 60)
+
+/* Two counts that a person's changes began are at least this far apart,
+ * however fast the clicks come: a burst of them is one count.  The board's
+ * own readings are no closer (AXIS_ATTENTION_MIN_GAP_S after the one before
+ * ended), so the count follows a person's change at the next reading. */
+#define AXIS_ATTENTION_TITLES_ASKED_GAP_S  AXIS_ATTENTION_MIN_GAP_S
 
 /* The wait of the sources added by attention-missing-sources, a constant as
  * the others are: the outbound interface is read every few seconds, and a VPN
@@ -273,6 +280,9 @@ axis_attention_duration(gint64 us);
  *   judges its waits by this, never by the clock
  * @jobs_ended: (element-type utf8 utf8): the kinds of the jobs that ended
  *   since the reading before (a set)
+ * @titles_changed: (element-type utf8 utf8): the modules ("movies", "tv")
+ *   whose titles a person changed since the reading before, "" for every
+ *   module's (a set; axis_web_attention_titles_changed())
  * @deadline_ms: how long a source's statement may take in all
  *   (%AXIS_ATTENTION_DEADLINE_MS): pass it to axis_db_pool_query_bounded()
  *
@@ -282,6 +292,7 @@ typedef struct
 {
 	gint64      now_us;
 	GHashTable *jobs_ended;
+	GHashTable *titles_changed;
 	guint       deadline_ms;
 } AxisAttentionReading;
 
@@ -297,7 +308,11 @@ axis_attention_reading_job_ended(
  * AxisAttentionTitles:
  * @known: counted at least once
  * @dirty: a job that can change the count ended since it was counted
+ * @asked: a person changed what it counts since its count began
+ *   (axis_web_attention_titles_changed())
  * @read_us: the reading's time when it was counted
+ * @asked_us: the reading's time when the last count that a person's change
+ *   began, began
  * @count: how many titles need attention for a reason of their own
  * @newest: the highest id among them
  * @top: the most common reason among them (an AxisAcquireAttention)
@@ -313,7 +328,9 @@ typedef struct
 {
 	gboolean known;
 	gboolean dirty;
+	gboolean asked;
 	gint64   read_us;
+	gint64   asked_us;
 	guint64  count;
 	gint64   newest;
 	guint    top;
@@ -326,18 +343,33 @@ typedef struct
  *   names, ended by %NULL: the searches and the imports, never a job that
  *   runs every minute whatever happened (one that follows the downloads, or
  *   plans the searches)
+ * @module: the module whose titles are counted ("movies"), as
+ *   axis_web_attention_titles_changed() names it
  *
  * Whether the titles are to be counted in @reading.  The first time, always.
- * After that never sooner than %AXIS_ATTENTION_TITLES_FLOOR_S after the count
- * before, whatever ended; then when a job of @kinds ended since (remembered
- * until a count is made), or %AXIS_ATTENTION_TITLES_EVERY_S after the count
- * before when none did.
+ * When a person changed them since the count began (remembered until a count
+ * is begun, see axis_attention_titles_taken()), at once, whatever the floor,
+ * but never sooner than %AXIS_ATTENTION_TITLES_ASKED_GAP_S after the last
+ * count that a person's change began.  Else never sooner than
+ * %AXIS_ATTENTION_TITLES_FLOOR_S after the count before, whatever ended; then
+ * when a job of @kinds ended since (remembered until a count is made), or
+ * %AXIS_ATTENTION_TITLES_EVERY_S after the count before when none did.
  */
 gboolean
 axis_attention_titles_due(
 	AxisAttentionTitles        *titles,
 	const AxisAttentionReading *reading,
-	const gchar *const         *kinds
+	const gchar *const         *kinds,
+	const gchar                *module
+);
+
+/* A count of @titles is made, or begun, in @reading: the jobs that ended and
+ * the person's changes made before it are in it, and are forgotten.  A count
+ * that fails is not taken: what it was for is counted at the next reading. */
+void
+axis_attention_titles_taken(
+	AxisAttentionTitles        *titles,
+	const AxisAttentionReading *reading
 );
 
 /**
@@ -438,6 +470,25 @@ void
 axis_web_attention_job_ended(
 	AxisWeb     *self,
 	const gchar *kind
+);
+
+/*
+ * A person changed what can change the count of a module's titles that need
+ * attention, and the change is done (committed): a title's monitoring, its
+ * quality profile or library folder, a title added or removed, a blocklist
+ * cleared, a grab by hand, a download given up, an import dismissed or
+ * resolved.  As axis_web_attention_changed(), and the titles of @module
+ * ("movies", "tv"; %NULL for every module's) are counted at the next reading
+ * without waiting for %AXIS_ATTENTION_TITLES_FLOOR_S
+ * (axis_attention_titles_due()).  The one call a post handler makes for
+ * such a change, from its answer (on the main loop; the shell of the
+ * request is axis_web_from_request()), once it worked.  A shell that was not
+ * started, or %NULL, ignores it.
+ */
+void
+axis_web_attention_titles_changed(
+	AxisWeb     *self,
+	const gchar *module
 );
 
 /**

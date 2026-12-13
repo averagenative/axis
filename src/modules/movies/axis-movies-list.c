@@ -264,6 +264,9 @@ cursor_parse(
 	"   WHEN t.release_date IS NULL THEN coalesce(t.status = 'released', false)" \
 	"   ELSE t.release_date + CASE WHEN m.min_availability = 'released' THEN $12::integer ELSE 0 END" \
 	"     <= $11::date END THEN 'not_available'" \
+	/* Not monitored: nothing about finding it waits for a person (as \
+	 * axis_movie_derive_attention() says). */ \
+	" WHEN NOT m.monitored THEN 'wanted'" \
 	" WHEN m.root_id IS NULL THEN 'attention'" \
 	" WHEN NOT coalesce(v.state = ANY ($13::text[]), false) THEN 'attention'" \
 	" WHEN NOT coalesce(p.usable, false) THEN 'attention'" \

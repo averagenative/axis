@@ -119,6 +119,7 @@ struct _AxisWebAttention
 	GHashTable *touched;		/* keys a person dismissed or restored before the rows were read */
 	GPtrArray  *ended;		/* of Dismissal*: rows of notices that ended, to delete */
 	GHashTable *jobs_ended;		/* a set of kinds, since the last reading began */
+	GHashTable *titles_changed;	/* a set of modules ("": all), since the last reading began */
 	gboolean    started;
 	gboolean    stopping;
 	gboolean    reading;		/* a reading is on its thread */
@@ -292,11 +293,22 @@ axis_attention_reading_job_ended(
 	return reading->jobs_ended != NULL && g_hash_table_contains(reading->jobs_ended, kind);
 }
 
+/* Whether a person changed @module's titles since the reading before. */
+static gboolean
+reading_titles_changed(
+	const AxisAttentionReading *reading,
+	const gchar                *module
+){
+	return reading->titles_changed != NULL && (g_hash_table_contains(reading->titles_changed, "") ||
+		(module != NULL && g_hash_table_contains(reading->titles_changed, module)));
+}
+
 gboolean
 axis_attention_titles_due(
 	AxisAttentionTitles        *titles,
 	const AxisAttentionReading *reading,
-	const gchar *const         *kinds
+	const gchar *const         *kinds,
+	const gchar                *module
 ){
 	gint64 age;
 	guint i;
@@ -309,15 +321,38 @@ axis_attention_titles_due(
 		if (axis_attention_reading_job_ended(reading, kinds[i]))
 			titles->dirty = TRUE;
 	}
+	/* And a person's change, until a count is begun after it. */
+	if (reading_titles_changed(reading, module))
+		titles->asked = TRUE;
 	if (!titles->known)
 		return TRUE;
 	age = reading->now_us - titles->read_us;
 	/* The clock went back: count, and begin from there. */
 	if (age < 0)
 		return TRUE;
+	/* A person's change is counted at once, whatever the floor: the person
+	 * looks for its effect.  Two such counts are at least the gap apart (the
+	 * clock gone back counts as past it); within it the count that a change
+	 * began is the latest, and nothing else is due either. */
+	if (titles->asked)
+		return titles->asked_us == 0 || reading->now_us < titles->asked_us ||
+			reading->now_us - titles->asked_us >= (gint64)AXIS_ATTENTION_TITLES_ASKED_GAP_S * G_USEC_PER_SEC;
 	if (age < (gint64)AXIS_ATTENTION_TITLES_FLOOR_S * G_USEC_PER_SEC)
 		return FALSE;
 	return titles->dirty || age >= (gint64)AXIS_ATTENTION_TITLES_EVERY_S * G_USEC_PER_SEC;
+}
+
+void
+axis_attention_titles_taken(
+	AxisAttentionTitles        *titles,
+	const AxisAttentionReading *reading
+){
+	g_return_if_fail(titles != NULL && reading != NULL);
+
+	titles->dirty = FALSE;
+	if (titles->asked)
+		titles->asked_us = reading->now_us;
+	titles->asked = FALSE;
 }
 
 /* attention_dismissal's own rule for a kind: '^[a-z][a-z0-9_.]{0,62}$'. */
@@ -1009,6 +1044,7 @@ reading_free(Reading *reading)
 	}
 	g_array_unref(reading->runs);
 	g_clear_pointer(&reading->reading.jobs_ended, g_hash_table_unref);
+	g_clear_pointer(&reading->reading.titles_changed, g_hash_table_unref);
 	g_ptr_array_unref(reading->dismissals);
 	g_ptr_array_unref(reading->forget);
 	tell_free(reading->tell);
@@ -1340,6 +1376,8 @@ begin_reading(AxisWebAttention *self)
 	reading->reading.deadline_ms = self->deadline_ms;
 	reading->reading.jobs_ended = self->jobs_ended;
 	self->jobs_ended = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	reading->reading.titles_changed = self->titles_changed;
+	self->titles_changed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	reading->runs = g_array_new(FALSE, TRUE, sizeof(Run));
 	reading->dismissals = g_ptr_array_new_with_free_func((GDestroyNotify)dismissal_free);
 	/* The rows of the notices the reading before found ended. */
@@ -1421,6 +1459,7 @@ axis_web_attention_new(AxisWeb *web)
 	self->touched = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	self->ended = g_ptr_array_new_with_free_func((GDestroyNotify)dismissal_free);
 	self->jobs_ended = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	self->titles_changed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	self->min_gap_ms = AXIS_ATTENTION_MIN_GAP_S * 1000;
 	self->period_ms = AXIS_ATTENTION_PERIOD_S * 1000;
 	self->deadline_ms = AXIS_ATTENTION_DEADLINE_MS;
@@ -1479,6 +1518,7 @@ axis_web_attention_free(AxisWebAttention *self)
 	g_hash_table_unref(self->touched);
 	g_ptr_array_unref(self->ended);
 	g_hash_table_unref(self->jobs_ended);
+	g_hash_table_unref(self->titles_changed);
 	g_free(self->signature);
 	tell_free(self->tell);
 	g_free(self->tell_signature);
@@ -1555,6 +1595,20 @@ axis_web_attention_job_ended(
 	const gchar *kind
 ){
 	mark_stale(web != NULL ? axis_web_get_attention(web) : NULL, kind);
+}
+
+void
+axis_web_attention_titles_changed(
+	AxisWeb     *web,
+	const gchar *module
+){
+	AxisWebAttention *self = web != NULL ? axis_web_get_attention(web) : NULL;
+
+	/* Kept for the next reading, which begins after the change was made:
+	 * its count reads the change. */
+	if (self != NULL && is_live(self))
+		g_hash_table_add(self->titles_changed, g_strdup(module != NULL ? module : ""));
+	mark_stale(self, NULL);
 }
 
 AxisAttentionPing *

@@ -129,11 +129,40 @@ axis_web_browser_format_count(guint64 value);
 HtmxNode *
 axis_web_browser_progress_block(const AxisRootOverview *root);
 
+/* ── I removed these: forget them now (forget-suspected-files) ──── */
+
+/* The place on All files the notice of a post is drawn at. */
+#define AXIS_WEB_BROWSER_FORGET_PLACE "matching-files"
+
+/* @query without the parts a post's redirect adds for its notice ("done",
+ * "at" and the counts), for axis_library_filter_parse() (transfer full;
+ * %NULL for %NULL). */
+gchar *
+axis_web_browser_query_without_notice(const gchar *query);
+
+/* A count the redirect carries in the address: digits only, at most six;
+ * anything else is 0. */
+guint
+axis_web_browser_query_count(
+	HtmxRequest *request,
+	const gchar *name
+);
+
 /* The files table of a folder or the flat list. */
 HtmxNode *
 axis_web_browser_file_table(
 	GPtrArray *files,
 	gboolean   show_directory
+);
+
+/* The same, with a tick box ("pick_<id>", axis-web-unmonitor.h) on each row
+ * of a file the last complete scan did not find (forget-suspected-files);
+ * *@n_picks: how many. */
+HtmxNode *
+axis_web_browser_file_table_picked(
+	GPtrArray *files,
+	gboolean   show_directory,
+	guint     *n_picks
 );
 
 /* The paging line: "Next" when @next_href is set, "First page" when

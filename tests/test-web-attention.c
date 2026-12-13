@@ -54,6 +54,7 @@
 #include "web/axis-web.h"
 #include "web/axis-web-arr.h"
 #include "web/axis-web-attention.h"
+#include "web/axis-web-unmonitor.h"
 #include "web/axis-web-attention-reason.h"
 #include "web/axis-web-auth.h"
 #include "web/axis-web-auth-private.h"
@@ -2257,6 +2258,486 @@ test_titles_are_counted_seldom(Fixture *fx, gconstpointer data)
 	by_time = page_of(fx, fx->admin);
 	assert_contains(by_time, "4 movies need attention");
 }
+
+/* small-batch, 1: a person's own change (here: a movie removed by its form)
+ * is counted at the next reading, without the five minutes' floor; two such
+ * counts are at least the gap apart; a job's end still waits for the floor;
+ * and a post that is refused asks for no count. */
+static void
+test_titles_follow_a_person(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *page = NULL;
+	AxisTestReply reply;
+	gint64 film;
+
+	start(fx);
+	film = add_movie(fx, "Lantern Bay", "exhausted", TRUE, NULL);
+	first = g_strdup_printf("/films/%" G_GINT64_FORMAT "/remove", film);
+	film = add_movie(fx, "Copper Kettle Lane", "exhausted", TRUE, NULL);
+	second = g_strdup_printf("/films/%" G_GINT64_FORMAT "/remove", film);
+	add_movie(fx, "Gullwing Ferry", "exhausted", TRUE, NULL);
+	clock_at(fx, 20);
+	axis_web_attention_job_ended(fx->web, "movies.search");
+	read_board(fx);
+	page = page_of(fx, fx->admin);
+	assert_contains(page, "3 movies need attention");
+
+	/* A minute later, well within the floor: one removed, and the count says
+	 * so at once. */
+	clock_at(fx, 21);
+	reply = post_as(fx, fx->admin, TRUE, first, "confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	read_board(fx);
+	g_clear_pointer(&page, g_free);
+	page = page_of(fx, fx->admin);
+	assert_contains(page, "2 movies need attention");
+
+	/* Another at once: within the gap, the count stays... */
+	reply = post_as(fx, fx->admin, TRUE, second, "confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	read_board(fx);
+	g_clear_pointer(&page, g_free);
+	page = page_of(fx, fx->admin);
+	assert_contains(page, "2 movies need attention");
+	/* ...and the change is remembered: counted once the gap is over, still
+	 * within the floor. */
+	clock_at(fx, 22);
+	read_board(fx);
+	g_clear_pointer(&page, g_free);
+	page = page_of(fx, fx->admin);
+	assert_contains(page, "1 movie needs attention");
+
+	/* A search's end still waits for the floor after the last count. */
+	add_movie(fx, "The Morning Tide Report", "exhausted", TRUE, NULL);
+	clock_at(fx, 23);
+	axis_web_attention_job_ended(fx->web, "movies.search");
+	read_board(fx);
+	g_clear_pointer(&page, g_free);
+	page = page_of(fx, fx->admin);
+	assert_contains(page, "1 movie needs attention");
+	clock_at(fx, 28);
+	read_board(fx);
+	g_clear_pointer(&page, g_free);
+	page = page_of(fx, fx->admin);
+	assert_contains(page, "2 movies need attention");
+
+	/* A post that is refused changes nothing, and asks for no count. */
+	add_movie(fx, "Harbour Lights", "exhausted", TRUE, NULL);
+	clock_at(fx, 29);
+	reply = post_as(fx, fx->admin, TRUE, first, "");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	read_board(fx);
+	g_clear_pointer(&page, g_free);
+	page = page_of(fx, fx->admin);
+	assert_contains(page, "2 movies need attention");
+}
+
+/* small-batch, 1: the series' count goes through the series fifty at a time,
+ * over as many readings as it needs.  A person's change while it is under
+ * way begins it again (the series it went through may have changed): the
+ * count it finishes includes the change, and is not finished first with what
+ * it read before (which would show 3,000 here). */
+static void
+test_series_count_begins_again(Fixture *fx, gconstpointer data)
+{
+	AxisAttentionTuning tuning;
+	AxisTestReply reply;
+	g_autofree gchar *action = NULL;
+	g_autofree gchar *page = NULL;
+	gint64 title;
+	gint64 first;
+	guint readings = 0;
+
+	start(fx);
+	title = qi(fx, "INSERT INTO meta_title (kind, title, year, status, provider, provider_id) VALUES"
+		" ('series', 'The Morning Tide Report', 2019, 'ended', 'fixture', 's1') RETURNING id");
+	first = qi(fx, "INSERT INTO series (title_id, quality_profile_id) VALUES (%" G_GINT64_FORMAT ","
+		" (SELECT id FROM quality_profile WHERE slug = 'balanced')) RETURNING id", title);
+	sql(fx, "INSERT INTO series_season (series_id, number, monitored) VALUES (%" G_GINT64_FORMAT ", 1, true)", first);
+	sql(fx, "INSERT INTO series_episode (series_id, season_number, number, title, air_date, monitored) VALUES"
+		" (%" G_GINT64_FORMAT ", 1, 1, 'Low Water', DATE '2019-03-04', true)", first);
+	clock_at(fx, 6);
+	axis_web_attention_job_ended(fx->web, "tv.search");
+	read_board(fx);
+	page = page_of(fx, fx->admin);
+	assert_contains(page, "1 series needs attention");
+
+	/* 2,999 more: sixty batches, more than one reading of 20 ms goes
+	 * through. */
+	sql(fx, "WITH t AS (INSERT INTO meta_title (kind, title, year, status, provider, provider_id)"
+		" SELECT 'series', 'Generated Series ' || i, 2019, 'ended', 'fixture', 'g' || i FROM generate_series(1, 2999) i"
+		" RETURNING id), s AS (INSERT INTO series (title_id, quality_profile_id) SELECT id,"
+		" (SELECT id FROM quality_profile WHERE slug = 'balanced') FROM t RETURNING id),"
+		" n AS (INSERT INTO series_season (series_id, number, monitored) SELECT id, 1, true FROM s RETURNING 1)"
+		" INSERT INTO series_episode (series_id, season_number, number, title, air_date, monitored)"
+		" SELECT id, 1, 1, 'Low Water', DATE '2019-03-04', true FROM s");
+	memset(&tuning, 0, sizeof(tuning));
+	tuning.deadline_ms = 20;
+	tuning.clock_offset_us = 12 * MINUTES;
+	axis_web_attention_set_tuning(fx->web, &tuning);
+	axis_web_attention_job_ended(fx->web, "tv.search");
+	read_once(fx);
+	/* The count is under way, the first series behind it: a person removes
+	 * that one. */
+	g_clear_pointer(&page, g_free);
+	page = page_of(fx, fx->admin);
+	assert_contains(page, "1 series needs attention");
+	action = g_strdup_printf("/series/%" G_GINT64_FORMAT "/remove", first);
+	reply = post_as(fx, fx->admin, TRUE, action, "confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	/* The first count finished after the change has it. */
+	do {
+		g_assert_cmpuint(readings, <, 400);
+		read_once(fx);
+		readings++;
+		g_clear_pointer(&page, g_free);
+		page = page_of(fx, fx->admin);
+	} while (strstr(page, "1 series needs attention") != NULL);
+	g_test_message("the count began again took %u readings", readings);
+	assert_lacks(page, "3,000 series");
+	assert_lacks(page, "3000 series");
+	assert_contains(page, "2999 series need attention");
+}
+
+/* ── Stop monitoring from Wanted ────────────────────────────────── */
+
+/* The page a post's redirect leads to, read as @cookie's user. */
+static gchar *
+followed(
+	Fixture       *fx,
+	const gchar   *cookie,
+	AxisTestReply *reply
+){
+	const gchar *location = axis_test_reply_header(reply, "Location");
+	AxisTestReply page;
+	gchar *body;
+
+	g_assert_cmpuint(reply->status, ==, 303);
+	g_assert_nonnull(location);
+	page = get_as(fx, cookie, location);
+	g_assert_cmpuint(page.status, ==, 200);
+	body = g_steal_pointer(&page.body);
+	axis_test_reply_clear(&page);
+	return body;
+}
+
+static gchar *
+body_of(
+	Fixture     *fx,
+	const gchar *cookie,
+	const gchar *path
+){
+	AxisTestReply page = get_as(fx, cookie, path);
+	gchar *body;
+
+	g_assert_cmpuint(page.status, ==, 200);
+	body = g_steal_pointer(&page.body);
+	axis_test_reply_clear(&page);
+	return body;
+}
+
+static void
+assert_tick(
+	const gchar *body,
+	gint64       id,
+	gboolean     there
+){
+	g_autofree gchar *name = g_strdup_printf("name=\"pick_%" G_GINT64_FORMAT "\"", id);
+
+	if (there)
+		assert_contains(body, name);
+	else
+		assert_lacks(body, name);
+}
+
+/* Spec (movies): Stop monitoring many at once from Wanted. */
+static void
+test_wanted_unmonitor_movies(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *board = NULL;
+	g_autoptr(GString) many = g_string_new("which=all&reason=exhausted&all=");
+	AxisTestReply reply;
+	gint64 lantern;
+	gint64 copper;
+	gint64 gullwing;
+	gint64 pebble;
+	gint64 kettle;
+	gint64 harbour;
+	guint i;
+
+	start(fx);
+	lantern = add_movie(fx, "Lantern Bay", "exhausted", TRUE, NULL);
+	copper = add_movie(fx, "Copper Kettle Lane", "exhausted", TRUE, NULL);
+	harbour = add_movie(fx, "Harbour Lights", "exhausted", TRUE, NULL);
+	gullwing = add_movie(fx, "Gullwing Ferry", "no_indexer", TRUE, NULL);
+	/* No destination: stopping it keeps it without one. */
+	pebble = add_movie(fx, "Pebble Harbour", NULL, FALSE, NULL);
+	/* Its import is blocked: in flight, which not monitoring it does not end. */
+	kettle = add_movie(fx, "Kettle Point", NULL, TRUE, NULL);
+	sql(fx, "INSERT INTO import (module, owner_id, title_label, source_path, state) VALUES ('movies', %"
+		G_GINT64_FORMAT ", 'Kettle Point (2001)', 'downloads/kettle.point', 'blocked')", kettle);
+	clock_at(fx, 20);
+	axis_web_attention_job_ended(fx->web, "movies.search");
+	read_board(fx);
+	board = page_of(fx, fx->admin);
+	/* (The blocked import and the missing indexer are told by their own
+	 * lines.) */
+	assert_contains(board, "4 movies need attention");
+
+	/* The tab: a tick for each that not monitoring puts right, one button,
+	 * and the reasons, each a link to its own. */
+	body = body_of(fx, fx->admin, "/films/wanted?state=attention");
+	assert_contains(body, "Stop monitoring the selected");
+	assert_contains(body, "action=\"/films/wanted/unmonitor\"");
+	assert_tick(body, lantern, TRUE);
+	assert_tick(body, pebble, TRUE);
+	assert_tick(body, gullwing, TRUE);
+	assert_tick(body, kettle, FALSE);
+	assert_lacks(body, "Stop monitoring all");
+	assert_contains(body, "reason=exhausted");
+	assert_contains(body, "Every acceptable release failed");
+	assert_contains(body, "No destination");
+	g_clear_pointer(&body, g_free);
+	/* A viewer sees the list, not the form. */
+	body = body_of(fx, fx->viewer, "/films/wanted?state=attention");
+	assert_contains(body, "Lantern Bay");
+	assert_lacks(body, "Stop monitoring");
+	assert_lacks(body, "pick_");
+	g_clear_pointer(&body, g_free);
+	/* One reason: its films alone, and the button for all of them. */
+	body = body_of(fx, fx->admin, "/films/wanted?state=attention&reason=exhausted");
+	assert_contains(body, "Stop monitoring all 3 that need attention for this reason");
+	assert_contains(body, "Copper Kettle Lane");
+	assert_lacks(body, "Gullwing Ferry");
+	assert_lacks(body, "Kettle Point");
+	g_clear_pointer(&body, g_free);
+
+	/* Refused: a viewer, a post without its token, a post that names none,
+	 * one that names too many, the button of a reason without the reason. */
+	form = g_strdup_printf("which=picked&pick_%" G_GINT64_FORMAT "=yes", lantern);
+	reply = post_as(fx, fx->viewer, TRUE, "/films/wanted/unmonitor", form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, FALSE, "/films/wanted/unmonitor", form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, TRUE, "/films/wanted/unmonitor", "which=picked");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	for (i = 1; i <= AXIS_WEB_UNMONITOR_MAX + 1; i++)
+		g_string_append_printf(many, "%s%u", i > 1 ? "," : "", i);
+	reply = post_as(fx, fx->admin, TRUE, "/films/wanted/unmonitor", many->str);
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	g_clear_pointer(&form, g_free);
+	form = g_strdup_printf("which=all&all=%" G_GINT64_FORMAT, lantern);
+	reply = post_as(fx, fx->admin, TRUE, "/films/wanted/unmonitor", form);
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM movie WHERE NOT monitored"), ==, 0);
+
+	/* The ticked: two stopped, the blocked import left, one gone. */
+	g_clear_pointer(&form, g_free);
+	form = g_strdup_printf("which=picked&pick_%" G_GINT64_FORMAT "=yes&pick_%" G_GINT64_FORMAT "=yes&pick_%"
+		G_GINT64_FORMAT "=yes&pick_999999=yes", gullwing, pebble, kettle);
+	reply = post_as(fx, fx->admin, TRUE, "/films/wanted/unmonitor", form);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/films/wanted?state=attention&stopped=2"
+		"&in_flight=1&gone=1&done=unmonitored&at=wanted-list#wanted-list");
+	body = followed(fx, fx->admin, &reply);
+	axis_test_reply_clear(&reply);
+	assert_contains(body, "2 movies are no longer monitored: Axis does not search for them by itself. Each change is "
+		"in its history with your name. 2 were left as they were: 1 needs attention for a blocked import or a "
+		"download left at its client, which stopping the monitoring does not end; 1 removed since the page was "
+		"shown.");
+	assert_lacks(body, "Gullwing Ferry");
+	assert_lacks(body, "Pebble Harbour");
+	assert_contains(body, "Kettle Point");
+	g_clear_pointer(&body, g_free);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM movie WHERE NOT monitored"), ==, 2);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM movie WHERE id = %" G_GINT64_FORMAT " AND NOT monitored"
+		" AND root_id IS NULL", pebble), ==, 1);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM movie_event WHERE movie_id = %" G_GINT64_FORMAT " AND by_user = 'root'"
+		" AND text = 'Changed by root: not monitored.'", gullwing), ==, 1);
+
+	/* The button of a reason: of what the page listed, only what still needs
+	 * attention for it. */
+	sql(fx, "DELETE FROM movie_search WHERE movie_id = %" G_GINT64_FORMAT, lantern);
+	sql(fx, "UPDATE movie_search SET outcome = 'none_acceptable' WHERE movie_id = %" G_GINT64_FORMAT, harbour);
+	g_clear_pointer(&form, g_free);
+	form = g_strdup_printf("which=all&reason=exhausted&all=%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT ",%"
+		G_GINT64_FORMAT, lantern, copper, harbour);
+	reply = post_as(fx, fx->admin, TRUE, "/films/wanted/unmonitor", form);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/films/wanted?state=attention&reason=exhausted"
+		"&stopped=1&not_needed=1&other=1&done=unmonitored&at=wanted-list#wanted-list");
+	body = followed(fx, fx->admin, &reply);
+	axis_test_reply_clear(&reply);
+	assert_contains(body, "1 movie is no longer monitored: Axis does not search for it by itself. Each change is in "
+		"its history with your name. 2 were left as they were: 1 no longer needed attention; 1 needs attention for "
+		"another reason now.");
+	assert_contains(body, "No movie needs attention for this reason.");
+	g_clear_pointer(&body, g_free);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM movie WHERE NOT monitored AND id IN (%" G_GINT64_FORMAT ",%"
+		G_GINT64_FORMAT ",%" G_GINT64_FORMAT ")", lantern, copper, harbour), ==, 1);
+
+	/* The count follows: the rejected alone is left of its own.  (The
+	 * readings the pages' requests let run counted the first post; a
+	 * person's count is made at most every few seconds, so the clock moves
+	 * on.) */
+	clock_at(fx, 21);
+	read_board(fx);
+	g_clear_pointer(&board, g_free);
+	board = page_of(fx, fx->admin);
+	assert_contains(board, "1 movie needs attention because the profile rejected what was found.");
+}
+
+/* Spec (tv): Stop monitoring many at once from Wanted; one series'. */
+static void
+test_wanted_unmonitor_series(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *board = NULL;
+	g_autofree gchar *where = NULL;
+	gint64 morning;
+	gint64 watch;
+	gint64 low_water;
+	gint64 ropes;
+	gint64 slack;
+	gint64 mooring;
+	gint64 fog;
+
+	start(fx);
+	/* Two series with no library folder as their destination. */
+	morning = qi(fx, "WITH t AS (INSERT INTO meta_title (kind, title, year, status, provider, provider_id) VALUES"
+		" ('series', 'The Morning Tide Report', 2019, 'ended', 'fixture', 's1') RETURNING id)"
+		" INSERT INTO series (title_id, quality_profile_id) SELECT id, (SELECT id FROM quality_profile"
+		" WHERE slug = 'balanced') FROM t RETURNING id");
+	watch = qi(fx, "WITH t AS (INSERT INTO meta_title (kind, title, year, status, provider, provider_id) VALUES"
+		" ('series', 'Harbour Watch', 2020, 'ended', 'fixture', 's2') RETURNING id)"
+		" INSERT INTO series (title_id, quality_profile_id) SELECT id, (SELECT id FROM quality_profile"
+		" WHERE slug = 'balanced') FROM t RETURNING id");
+	sql(fx, "INSERT INTO series_season (series_id, number, monitored) VALUES (%" G_GINT64_FORMAT ", 1, true), (%"
+		G_GINT64_FORMAT ", 1, true)", morning, watch);
+	low_water = qi(fx, "INSERT INTO series_episode (series_id, season_number, number, title, air_date, monitored)"
+		" VALUES (%" G_GINT64_FORMAT ", 1, 1, 'Low Water', DATE '2019-03-04', true) RETURNING id", morning);
+	ropes = qi(fx, "INSERT INTO series_episode (series_id, season_number, number, title, air_date, monitored)"
+		" VALUES (%" G_GINT64_FORMAT ", 1, 2, 'The Ropes', DATE '2019-03-11', true) RETURNING id", morning);
+	slack = qi(fx, "INSERT INTO series_episode (series_id, season_number, number, title, air_date, monitored)"
+		" VALUES (%" G_GINT64_FORMAT ", 1, 1, 'Slack Tide', DATE '2020-05-01', true) RETURNING id", watch);
+	mooring = qi(fx, "INSERT INTO series_episode (series_id, season_number, number, title, air_date, monitored)"
+		" VALUES (%" G_GINT64_FORMAT ", 1, 2, 'Mooring Lines', DATE '2020-05-08', true) RETURNING id", watch);
+	fog = qi(fx, "INSERT INTO series_episode (series_id, season_number, number, title, air_date, monitored)"
+		" VALUES (%" G_GINT64_FORMAT ", 1, 3, 'Fog Bell', DATE '2020-05-15', true) RETURNING id", watch);
+	clock_at(fx, 6);
+	axis_web_attention_job_ended(fx->web, "tv.search");
+	read_board(fx);
+	board = page_of(fx, fx->admin);
+	assert_contains(board, "2 series need attention");
+
+	/* The tab: a tick for each, the reasons, the series. */
+	body = body_of(fx, fx->admin, "/series/wanted?state=attention");
+	assert_contains(body, "Stop monitoring the selected");
+	assert_contains(body, "action=\"/series/wanted/unmonitor\"");
+	assert_tick(body, low_water, TRUE);
+	assert_tick(body, fog, TRUE);
+	assert_lacks(body, "Stop monitoring all");
+	assert_contains(body, "reason=no_root");
+	assert_contains(body, "No destination");
+	/* Each tick is named for a screen reader. */
+	assert_contains(body, "aria-label=\"Select ");
+	/* No list of every series: a series' page leads to its own. */
+	assert_lacks(body, "name=\"series\"");
+	assert_lacks(body, "Show every series");
+	g_clear_pointer(&body, g_free);
+	body = body_of(fx, fx->viewer, "/series/wanted?state=attention");
+	assert_contains(body, "Low Water");
+	assert_lacks(body, "pick_");
+	assert_lacks(body, "Stop monitoring");
+	g_clear_pointer(&body, g_free);
+	/* One reason of one series: its episodes alone, and the button for all
+	 * of them. */
+	path = g_strdup_printf("/series/wanted?state=attention&reason=no_root&series=%" G_GINT64_FORMAT, watch);
+	body = body_of(fx, fx->admin, path);
+	assert_contains(body, "Stop monitoring all 3 that need attention for this reason");
+	assert_contains(body, "Fog Bell");
+	assert_lacks(body, "Low Water");
+	assert_contains(body, "Only the episodes of ");
+	assert_contains(body, "href=\"/series/wanted?state=attention&amp;reason=no_root\"><bdi>Show every series</bdi></a>");
+	g_clear_pointer(&body, g_free);
+	/* A series' page leads there for its own. */
+	g_clear_pointer(&path, g_free);
+	path = g_strdup_printf("/series/%" G_GINT64_FORMAT, morning);
+	body = body_of(fx, fx->admin, path);
+	g_clear_pointer(&where, g_free);
+	where = g_strdup_printf("/series/wanted?state=attention&amp;series=%" G_GINT64_FORMAT, morning);
+	assert_contains(body, where);
+	assert_contains(body, "Stop monitoring several of these at once");
+	g_clear_pointer(&body, g_free);
+
+	/* A viewer's post is refused. */
+	form = g_strdup_printf("which=picked&pick_%" G_GINT64_FORMAT "=yes", low_water);
+	{
+		AxisTestReply reply = post_as(fx, fx->viewer, TRUE, "/series/wanted/unmonitor", form);
+
+		g_assert_cmpuint(reply.status, ==, 403);
+		axis_test_reply_clear(&reply);
+	}
+
+	/* The ticked one, in the series' history with the person's name. */
+	{
+		AxisTestReply reply = post_as(fx, fx->admin, TRUE, "/series/wanted/unmonitor", form);
+
+		g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/series/wanted?state=attention&stopped=1"
+			"&done=unmonitored&at=wanted-list#wanted-list");
+		body = followed(fx, fx->admin, &reply);
+		axis_test_reply_clear(&reply);
+	}
+	assert_contains(body, "1 episode is no longer monitored: Axis does not search for it by itself.");
+	assert_lacks(body, "Low Water");
+	assert_contains(body, "The Ropes");
+	g_clear_pointer(&body, g_free);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series_episode WHERE id = %" G_GINT64_FORMAT " AND NOT monitored",
+		low_water), ==, 1);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series_event WHERE episode_id = %" G_GINT64_FORMAT
+		" AND kind = 'monitored' AND by_user = 'root'", low_water), ==, 1);
+
+	/* Every one of the reason the page listed for one series. */
+	g_clear_pointer(&form, g_free);
+	form = g_strdup_printf("which=all&reason=no_root&series=%" G_GINT64_FORMAT "&all=%" G_GINT64_FORMAT ",%"
+		G_GINT64_FORMAT ",%" G_GINT64_FORMAT, watch, slack, mooring, fog);
+	{
+		AxisTestReply reply = post_as(fx, fx->admin, TRUE, "/series/wanted/unmonitor", form);
+		g_autofree gchar *expected = g_strdup_printf("/series/wanted?state=attention&reason=no_root&series=%"
+			G_GINT64_FORMAT "&stopped=3&done=unmonitored&at=wanted-list#wanted-list", watch);
+
+		g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, expected);
+		body = followed(fx, fx->admin, &reply);
+		axis_test_reply_clear(&reply);
+	}
+	assert_contains(body, "3 episodes are no longer monitored: Axis does not search for them by itself.");
+	assert_contains(body, "No episode needs attention for this reason.");
+	g_clear_pointer(&body, g_free);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series_episode WHERE NOT monitored"), ==, 4);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series_episode WHERE id = %" G_GINT64_FORMAT " AND monitored",
+		ropes), ==, 1);
+
+	/* The count follows: one series still needs attention. */
+	clock_at(fx, 7);
+	read_board(fx);
+	g_clear_pointer(&board, g_free);
+	board = page_of(fx, fx->admin);
+	assert_contains(board, "1 series needs attention");
+}
+
 
 /* Finding 2: a disk this daemon has not checked is not judged by the age its
  * row gives. */
@@ -4945,6 +5426,10 @@ main(int argc, char **argv)
 	ADD("/web-attention/stop/while-blocked", test_stop_while_blocked);
 	ADD("/web-attention/live", test_live);
 	ADD("/web-attention/review/titles-counted-seldom", test_titles_are_counted_seldom);
+	ADD("/web-attention/person/titles-at-once", test_titles_follow_a_person);
+	ADD("/web-attention/person/series-count-begins-again", test_series_count_begins_again);
+	ADD("/web-attention/person/wanted-unmonitor-movies", test_wanted_unmonitor_movies);
+	ADD("/web-attention/person/wanted-unmonitor-series", test_wanted_unmonitor_series);
 	AXIS_TEST_ADD_DB_CASE("/web-attention/review/disk-not-checked-yet", Fixture, OFFLINE_BEFORE_START,
 		test_disk_not_checked_yet);
 	ADD("/web-attention/review/reason-changes", test_reason_changes_keep_the_clock);

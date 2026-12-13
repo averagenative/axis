@@ -664,12 +664,16 @@ search_with_new_profile(
 	return TRUE;
 }
 
+/* The edit, in the caller's transaction.  @monitoring_only: only the
+ * spec's monitored (and user) is read; the profile, the destination and the
+ * availability stay as they are, unchecked (axis_movies_set_monitored()). */
 static gboolean
 edit_in_transaction(
 	AxisMovies          *self,
 	AxisDbConn          *conn,
 	gint64               movie_id,
 	const AxisMovieSpec *spec,
+	gboolean             monitoring_only,
 	AxisMovieEdited     *edited,
 	GError             **error
 ){
@@ -683,6 +687,7 @@ edit_in_transaction(
 		6 * 3600));
 	gboolean found = FALSE;
 	gboolean reset;
+	AxisMovieAvailability availability;
 	Checked checked;
 	const gchar *params[7];
 	gboolean ok;
@@ -694,9 +699,19 @@ edit_in_transaction(
 			g_set_error_literal(error, AXIS_MOVIES_ERROR, AXIS_MOVIES_ERROR_NOT_FOUND, "there is no such movie");
 		return FALSE;
 	}
-	if (!check_spec(self, conn, spec, &checked, error)) {
+	if (monitoring_only) {
+		/* As they are, whatever they are: a film whose destination was
+		 * removed, or whose profile cannot be used, can stop being
+		 * monitored. */
+		memset(&checked, 0, sizeof(checked));
+		checked.profile_id = facts->profile_id;
+		checked.root_id = facts->root_id;
+		availability = facts->availability;
+	} else if (!check_spec(self, conn, spec, &checked, error)) {
 		checked_clear(&checked);
 		return FALSE;
+	} else {
+		availability = spec->availability;
 	}
 	if (checked.profile_id != facts->profile_id)
 		g_string_append_printf(changes, "%sthe quality profile to %s", changes->len > 0 ? ", " : "",
@@ -706,9 +721,9 @@ edit_in_transaction(
 	if (spec->monitored != facts->monitored)
 		g_string_append_printf(changes, "%s%s", changes->len > 0 ? ", " : "", spec->monitored ? "monitored" :
 			"not monitored");
-	if (spec->availability != facts->availability)
+	if (availability != facts->availability)
 		g_string_append_printf(changes, "%swhat to search from to %s", changes->len > 0 ? ", " : "",
-			axis_movie_availability_label(spec->availability));
+			axis_movie_availability_label(availability));
 	edited->monitored = spec->monitored;
 	if (changes->len == 0) {
 		checked_clear(&checked);
@@ -717,7 +732,7 @@ edit_in_transaction(
 	edited->changed = TRUE;
 	edited->profile_changed = checked.profile_id != facts->profile_id;
 	/* What it may be searched for, and when, changed: the floor starts over. */
-	reset = spec->availability != facts->availability || checked.profile_id != facts->profile_id ||
+	reset = availability != facts->availability || checked.profile_id != facts->profile_id ||
 		(spec->monitored && !facts->monitored);
 	profile_text = axis_movies_int_text(checked.profile_id);
 	root_text = axis_movies_int_text(checked.root_id);
@@ -725,10 +740,11 @@ edit_in_transaction(
 	params[1] = profile_text;
 	params[2] = root_text;
 	params[3] = spec->monitored ? "true" : "false";
-	params[4] = axis_movie_availability_name(spec->availability);
+	params[4] = axis_movie_availability_name(availability);
 	params[5] = reset ? "true" : "false";
 	params[6] = floor;
-	ok = axis_db_conn_exec(conn, "UPDATE movie SET quality_profile_id = $2::bigint, root_id = $3::bigint,"
+	/* (A destination that was removed stays none.) */
+	ok = axis_db_conn_exec(conn, "UPDATE movie SET quality_profile_id = $2::bigint, root_id = NULLIF($3::bigint, 0),"
 		" monitored = $4::boolean, min_availability = $5, updated_at = now(),"
 		" search_floor_s = CASE WHEN $6::boolean THEN $7::integer ELSE search_floor_s END,"
 		" next_search_at = CASE WHEN $6::boolean THEN NULL ELSE next_search_at END"
@@ -761,12 +777,44 @@ axis_movies_edit_full(
 	memset(&local, 0, sizeof(local));
 	if (conn == NULL)
 		return FALSE;
-	ok = axis_db_conn_begin(conn, error) && edit_in_transaction(self, conn, movie_id, spec, &local, error) &&
+	ok = axis_db_conn_begin(conn, error) && edit_in_transaction(self, conn, movie_id, spec, FALSE, &local, error) &&
 		axis_db_conn_commit(conn, error);
 	axis_db_conn_rollback(conn, NULL);
 	axis_db_pool_release(self->pool, conn);
 	if (ok && edited != NULL)
 		*edited = local;
+	return ok;
+}
+
+gboolean
+axis_movies_set_monitored(
+	AxisMovies   *self,
+	gint64        movie_id,
+	gboolean      monitored,
+	const gchar  *user,
+	gboolean     *changed,
+	GError      **error
+){
+	AxisMovieEdited local;
+	AxisMovieSpec spec;
+	AxisDbConn *conn;
+	gboolean ok;
+
+	memset(&local, 0, sizeof(local));
+	memset(&spec, 0, sizeof(spec));
+	spec.monitored = monitored;
+	spec.user = user;
+	if (changed != NULL)
+		*changed = FALSE;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_db_conn_begin(conn, error) && edit_in_transaction(self, conn, movie_id, &spec, TRUE, &local, error) &&
+		axis_db_conn_commit(conn, error);
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	if (ok && changed != NULL)
+		*changed = local.changed;
 	return ok;
 }
 

@@ -1076,6 +1076,27 @@ axis_movies_edit(
 );
 
 /**
+ * axis_movies_set_monitored:
+ * @changed: (out) (optional): it was not so already
+ *
+ * Stops or starts monitoring a film and changes nothing else: the edit's own
+ * change, history line ("Changed by ...: not monitored.") and search floor,
+ * with the film's profile, destination and availability as they are, none
+ * of them checked (a film whose destination was removed, or whose profile
+ * cannot be used, can stop being monitored).  Fails with
+ * %AXIS_MOVIES_ERROR_NOT_FOUND for a film that is not managed.
+ */
+gboolean
+axis_movies_set_monitored(
+	AxisMovies   *self,
+	gint64        movie_id,
+	gboolean      monitored,
+	const gchar  *user,
+	gboolean     *changed,
+	GError      **error
+);
+
+/**
  * AxisMovieEdited:
  * @changed: anything changed
  * @profile_changed: the quality profile changed

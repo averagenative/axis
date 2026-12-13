@@ -349,6 +349,8 @@ axis_web_list_href(const AxisWebListAddress *address)
 	g_autoptr(GString) query = g_string_new(NULL);
 
 	query_add(query, "state", address->state);
+	if (address->more != NULL && address->more[0] != '\0')
+		g_string_append_printf(query, "%c%s", query->len > 0 ? '&' : '?', address->more);
 	query_add(query, "q", address->name);
 	if (address->sort != NULL && g_strcmp0(address->sort, address->default_sort) != 0)
 		query_add(query, "sort", address->sort);

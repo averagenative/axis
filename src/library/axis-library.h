@@ -310,6 +310,64 @@ axis_library_scan_root(
 );
 
 /**
+ * AxisLibraryForgotten:
+ * @forgotten: not on its disk: its record was removed
+ * @there: on its disk after all: left as it is, for the next scan, which
+ *   finds it and keeps its record
+ * @away: its disk is away, or did not answer: left as it is
+ * @unchecked: could not be looked at (a link, another disk or a folder on
+ *   the way, or an error): left as it is
+ * @found_by_scan: a complete scan found it since: its record stays
+ * @gone: not in the index any more
+ * @busy: a scan of its disk runs now, or its record changed a moment ago:
+ *   left as it is
+ */
+typedef struct
+{
+	guint forgotten;
+	guint there;
+	guint away;
+	guint unchecked;
+	guint found_by_scan;
+	guint gone;
+	guint busy;
+} AxisLibraryForgotten;
+
+/* At most this many files in one axis_library_forget_suspected(). */
+#define AXIS_LIBRARY_FORGET_MAX 500
+
+/**
+ * axis_library_forget_suspected:
+ * @self: the library
+ * @file_ids: (element-type gint64): files of the index, each once, at most
+ *   %AXIS_LIBRARY_FORGET_MAX
+ * @user: (nullable): who asks, for the log
+ * @result: (out): what became of them
+ * @error: (nullable): return location for an error
+ *
+ * "I removed these: forget them now" (forget-suspected-files): of the files
+ * the last complete scan did not find (suspected, or missing already), each
+ * one that is not on its disk now has its record removed at once, as the
+ * next scan and then axis_library_forget_missing() would: marked missing,
+ * then deleted by the scan's own statement with its links, under the lock
+ * of its root's conclusions.  Each disk is looked at through its volume's
+ * guard, read only: a file is not there only when the guard's check after
+ * the look still passes.  A file that is there after all is left for the
+ * next scan, not marked present.  Nothing on any disk is changed.
+ *
+ * Returns: %FALSE on a database error (what was removed before it stays
+ *   removed)
+ */
+gboolean
+axis_library_forget_suspected(
+	AxisLibrary          *self,
+	GArray               *file_ids,
+	const gchar          *user,
+	AxisLibraryForgotten *result,
+	GError              **error
+);
+
+/**
  * axis_library_forget_missing:
  * @self: the library
  * @file_id: a file of the index

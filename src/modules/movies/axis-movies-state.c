@@ -660,6 +660,13 @@ axis_movie_derive_attention(
 	} else if (!axis_movie_available(facts, rules, &from)) {
 		state = AXIS_MOVIE_NOT_AVAILABLE;
 		why = not_available_reason(facts, rules, from);
+	} else if (!facts->monitored) {
+		/* Not monitored: nothing about finding it (where to, by which
+		 * profile, what its last search found) waits for a person, who chose
+		 * not to look for it, as an episode that is not monitored (STATE_SQL
+		 * says the same).  What is in flight still does, above. */
+		state = AXIS_MOVIE_WANTED;
+		why = wanted_reason(facts, rules);
 	} else if (facts->root_id == 0) {
 		state = AXIS_MOVIE_ATTENTION;
 		kind = AXIS_ACQUIRE_ATTENTION_NO_ROOT;

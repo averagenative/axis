@@ -1306,6 +1306,47 @@ with tabs **All**, **Needs attention** and **Upgrade wanted**. Axis searches
 automatically, the episodes of the last week first. **History** lists what
 happened to every series.
 
+On **Needs attention**, a row under the tabs names each reason with how
+many episodes it has, such as **No destination**. Select one to see only
+its episodes. To see the episodes of one series, open the series' page and
+select **Stop monitoring several of these at once**, which an administrator
+sees while some of its episodes need attention. The list then says which
+series it shows, with **Show every series** to go back. The address keeps
+both filters, for example
+`/series/wanted?state=attention&reason=no_root&series=12`.
+
+### Stop monitoring many episodes at once
+
+When you no longer want Axis to look for episodes that need attention, you
+can stop monitoring them from **Wanted** instead of one row at a time on
+each series' page. An administrator does this:
+
+1. Open **Media**, **TV**, **Wanted**, and select **Needs attention**. The
+   tab **Waiting for Grab this one**, which **Needs attention** links to,
+   works the same way.
+2. Choose a reason, a series, or both, if you want.
+3. Tick the episodes you want to stop, and select **Stop monitoring the
+   selected**. When you chose a reason, or on **Waiting for Grab this one**,
+   you can select **Stop monitoring all N that need attention for this
+   reason** instead. That button takes every episode the filter lists, on
+   every page of the list, at most 500.
+
+A series' page that has episodes that need attention links to the same list
+for that series alone: **Stop monitoring several of these at once**.
+
+Axis checks each episode again when you post the form. It changes only an
+episode that still needs attention, and with the second button only one
+that still needs attention for the same reason. The change is the same as
+clearing the episode's tick box on its series' page: the series' history
+says "S01E02 not monitored by *your name*." Axis comes back to the list
+with a notice that says how many episodes it changed, how many it left, and
+why. The count on **Needs attention** follows within seconds.
+
+An episode that is not monitored and has no file is **Not monitored**: Axis
+does not search for it by itself. An episode whose import is blocked, or
+whose download is left at its client, still needs attention and has no tick
+box: follow the reason's link to deal with it.
+
 ## What can go wrong
 
 | What you see | What to do |
@@ -1319,6 +1360,7 @@ happened to every series.
 | **Grab this one** says "the search that found it has expired: search again" | Select **Manual search again**, then grab the release from the new list. |
 | **Grab this one** shows **A download is in flight** | Another release that holds one of its episodes is downloading. To take the release you chose instead, see [Replace a download in flight](#replace-a-download-in-flight). |
 | **Needs attention** on an episode | Read the line beside it, and follow its link to what you can do: a missing destination, an offline disk or a search that ended badly. |
+| After **Stop monitoring the selected**, the notice says some episodes were left | An episode changed after the page was shown, or its import is blocked or its download is left at its client. Load the page again; deal with what is in flight from the reason's link. |
 | "No air date is known for it." | Select **Search anyway**, or wait until the provider gives a date. |
 | A folded season shows only **Show the episodes of season 3** when you unfold it | The page could not fetch the season's episodes: the browser does not run scripts, or Axis did not answer. Select the link; it opens the page with that season unfolded. |
 | Your browser's find does not find an episode on the series' page | The episode is in a folded season, whose episodes the page does not hold. Unfold the season, then search again. |
@@ -1339,6 +1381,9 @@ happened to every series.
 
 ## Verified
 
+- Stopping the monitoring of many episodes at once from **Wanted**, and the
+  filters by reason and by series, have run in the tests only, with made-up
+  series. They have not been seen in a browser yet.
 - Where new episodes go, in the series' own folder or in the folder that
   Axis names, has run in the tests only, with made-up series, on scratch
   folders and on small disks that the tests mount. It has not run on a real

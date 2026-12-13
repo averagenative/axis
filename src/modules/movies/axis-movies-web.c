@@ -859,6 +859,10 @@ act_done(
 		return axis_web_error_respond(request, status, act_heading(work->act), message);
 	}
 	axis_web_storage_audit(request, "film %" G_GINT64_FORMAT " %s", work->movie_id, act_name(work->act));
+	/* What needs attention follows a person's change at once (a search
+	 * asked for changes nothing until it ends, which is told by its job). */
+	if (work->act != ACT_SEARCH)
+		axis_web_attention_titles_changed(axis_web_from_request(request), AXIS_MOVIES_MODULE_ID);
 	switch (work->act) {
 	case ACT_ADD:
 		key = work->count > 0 ? "managed" : "added";
@@ -1453,7 +1457,8 @@ static const AxisWebManualInfo manual_info = {
 	manual_grab,
 	manual_force_preview,
 	manual_force_grab,
-	manual_block
+	manual_block,
+	AXIS_MOVIES_MODULE_ID
 };
 
 /* ── Block and search again (web/axis-web-block.c) ──────────────── */
@@ -1496,7 +1501,8 @@ static const AxisWebBlockInfo block_info = {
 	manual_release,
 	manual_status,
 	block_find,
-	block_grab
+	block_grab,
+	AXIS_MOVIES_MODULE_ID
 };
 
 /* ── Kept by hand ───────────────────────────────────────────────── */
@@ -1625,9 +1631,10 @@ static const gchar *const attention_kinds[] = { AXIS_MOVIES_SEARCH_KIND, AXIS_IM
  * it out, in the database), under the reading's deadline.  It is still the
  * heaviest statement of the board (it derives every managed movie's state),
  * so it is made only when axis_attention_titles_due() says so: after a
- * search or an import ended, never sooner than five minutes after the count
- * before, and every ten minutes when nothing ended; what was last counted is
- * given in between.  Only a person ends these, so there is no wait.
+ * person's own change at once (act_done(), the Wanted page's "Stop
+ * monitoring"), after a search or an import ended never sooner than five
+ * minutes after the count before, and every ten minutes when nothing ended;
+ * what was last counted is given in between.  Only a person ends these, so there is no wait.
  * "newest" is the highest id among the movies counted.
  */
 static gboolean
@@ -1642,7 +1649,7 @@ attention_source(
 	g_autofree gchar *text = NULL;
 	AxisAttentionItem *item;
 
-	if (axis_attention_titles_due(titles, reading, attention_kinds)) {
+	if (axis_attention_titles_due(titles, reading, attention_kinds, AXIS_MOVIES_MODULE_ID)) {
 		guint64 reasons[AXIS_MOVIES_ATTENTION_KINDS];
 		gint64 highest[AXIS_MOVIES_ATTENTION_KINDS];
 		guint64 count = 0;
@@ -1670,7 +1677,7 @@ attention_source(
 		titles->n_reasons = n_reasons;
 		titles->read_us = reading->now_us;
 		titles->known = TRUE;
-		titles->dirty = FALSE;
+		axis_attention_titles_taken(titles, reading);
 	}
 
 	if (titles->count == 0)

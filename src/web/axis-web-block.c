@@ -260,6 +260,7 @@ work_finished(
 		g_autofree gchar *location = g_strdup_printf("%s&done=%s", here, work->cancelled ? (grab->searches ?
 			"cancelled" : "cancelled-held") : "blocked");
 
+		axis_web_attention_titles_changed(axis_web_from_request(work->request), work->reg->info->module);
 		axis_web_storage_audit(work->request, "%s %" G_GINT64_FORMAT " grab %" G_GINT64_FORMAT " release put on the "
 			"blocklist by hand, %s", work->reg->info->noun, grab->owner_id, grab->grab_id, work->cancelled ?
 			"its download given up on and the next best looked for" : "for the future only: nothing else changed");

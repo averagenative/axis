@@ -18,6 +18,7 @@
 #include "library/axis-library-name.h"
 #include "probe/axis-probe-model.h"
 #include "web/axis-web-text.h"
+#include "web/axis-web-unmonitor.h"
 
 HtmxNode *
 axis_web_browser_link(
@@ -225,10 +226,11 @@ format_cell(
 	BROWSER_ADD(row, td);
 }
 
-HtmxNode *
-axis_web_browser_file_table(
+static HtmxNode *
+file_table(
 	GPtrArray *files,
-	gboolean   show_directory
+	gboolean   show_directory,
+	guint     *n_picks
 ){
 	static const AxisWebColumn columns[] = {
 		{ "Name", AXIS_WEB_COL_NAME },
@@ -260,6 +262,12 @@ axis_web_browser_file_table(
 		HtmxA *link = htmx_a_new_with_href(href);
 
 		htmx_element_add_class(HTMX_ELEMENT(name), "scan-path");
+		if (n_picks != NULL && g_strcmp0(file->state, "suspected") == 0) {
+			g_autofree gchar *label = axis_library_name_display(slash != NULL ? slash + 1 : file->rel_path);
+
+			BROWSER_ADD(name, axis_web_unmonitor_tick(file->id, label));
+			(*n_picks)++;
+		}
 		BROWSER_ADD(link, axis_web_browser_name_node(slash != NULL ? slash + 1 : file->rel_path));
 		BROWSER_ADD(name, link);
 		if (show_directory && directory != NULL) {
@@ -286,6 +294,24 @@ axis_web_browser_file_table(
 	}
 	BROWSER_ADD(table, body);
 	return table;
+}
+
+HtmxNode *
+axis_web_browser_file_table(
+	GPtrArray *files,
+	gboolean   show_directory
+){
+	return file_table(files, show_directory, NULL);
+}
+
+HtmxNode *
+axis_web_browser_file_table_picked(
+	GPtrArray *files,
+	gboolean   show_directory,
+	guint     *n_picks
+){
+	*n_picks = 0;
+	return file_table(files, show_directory, n_picks);
 }
 
 HtmxNode *

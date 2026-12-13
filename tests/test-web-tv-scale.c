@@ -1063,6 +1063,9 @@ test_pages(Fixture *fx, gconstpointer data)
 	cost = cost_of(fx, "/series/wanted?state=attention", "Episodes that need attention");
 	g_assert_cmpint(cost.ms, <, TARGET_LIST_MS * SLACK);
 	g_assert_cmpuint(cost.episodes, <=, 100);
+	/* An administrator's: a tick box a row (about 100 bytes), the reasons'
+	 * row and the buttons; no list of every series. */
+	g_assert_cmpuint(cost.bytes, <, 120 * 1024);
 	cost = cost_of(fx, "/series/wanted?state=upgrade_wanted", "Episodes wanted for an upgrade");
 	g_assert_cmpint(cost.ms, <, TARGET_LIST_MS * SLACK);
 	g_assert_cmpuint(cost.episodes, <=, 100);
