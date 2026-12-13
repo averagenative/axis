@@ -157,6 +157,9 @@ axis_web_titles_new(
  * @default_sort: the order when none is given
  * @view: the view (always written: a link keeps it)
  * @after, @before: (nullable): a page's cursor
+ * @more: (nullable): a page's own filters, written after the state as they
+ *   are ("reason=exhausted&series=12": names and values the page wrote,
+ *   escaped)
  */
 typedef struct
 {
@@ -168,6 +171,7 @@ typedef struct
 	AxisWebView  view;
 	const gchar *after;
 	const gchar *before;
+	const gchar *more;
 } AxisWebListAddress;
 
 /* The address as a link: the path and its query, escaped. */

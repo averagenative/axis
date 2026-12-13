@@ -265,6 +265,45 @@ On the **Movies** list and on **Wanted**, the reason of a movie that needs
 attention is a link to that box. The dashboard names the most common reason
 after the count.
 
+### Stop monitoring many movies at once
+
+Sometimes you no longer want Axis to look for movies that need attention,
+for example several old movies that no indexer has. You can stop
+monitoring them from **Wanted** instead of opening each one. An
+administrator does this:
+
+1. Open **Media**, **Movies**, **Wanted**, and select the **Needs
+   attention** tab.
+2. To see the movies of one reason only, select the reason in the row under
+   the tabs, such as **Every acceptable release failed**. Each reason shows
+   how many movies it has.
+3. Tick the movies you want to stop, and select **Stop monitoring the
+   selected**. When you chose a reason, you can select **Stop monitoring
+   all N that need attention for this reason** instead. N is the number of
+   movies the page listed, at most 500.
+
+Axis checks each movie again when you post the form. It changes only a
+movie that still needs attention, and with the second button only one that
+still needs attention for the same reason. The change is the same as
+clearing **Monitored** in **Settings for this movie**: the movie's history
+says "Changed by *your name*: not monitored." Axis comes back to the list
+with a notice that says how many movies it changed, how many it left, and
+why. For example: "2 movies are no longer monitored: Axis does not search
+for them by itself. Each change is in its history with your name. 1 was left
+as it was: 1 needs attention for another reason now." The count on **Needs
+attention** follows within seconds.
+
+A movie that is not monitored no longer needs attention for a reason about
+finding it: no destination, a quality profile that cannot be used, or what
+its last search found. It is listed as **Wanted** with "Not monitored".
+What is in flight still needs attention, because only a person can end it:
+an import that is blocked, or a download left at its client. Those rows
+have no tick box. To look for a movie again, select **Monitored** in
+**Settings for this movie**.
+
+A user who is not an administrator sees the list without the tick boxes and
+the buttons.
+
 ### Search by hand and choose a release
 
 A manual search asks every indexer now and lists everything it finds. It
@@ -864,6 +903,8 @@ in two folders stays in two folders.
 | **Grab this one** shows **A download is in flight** | Another release of the movie is downloading. To take the release you chose instead, see [Replace a download in flight](#replace-a-download-in-flight). |
 | A movie with a file is never searched for a better release, and no movie says **Upgrade wanted** | **Better releases** is **Never replace a file Axis has with another release**, the default. Set it to **As each quality profile says**, or replace the file from **Manual search**. See [Choose whether Axis replaces a file with a better release](#choose-whether-axis-replaces-a-file-with-a-better-release). |
 | **Wanted** forever, last search found nothing | Check that an indexer is **Working** and that it covers movies. |
+| **Stop monitoring the selected** leaves a movie with "needs attention for another reason now" or "no longer needed attention" | The movie changed after the page was shown, and Axis changed nothing. Load the page again and choose again. |
+| A movie that needs attention has no tick box on **Wanted** | Its import is blocked or a download of it is left at its client. Stopping the monitoring does not end that: follow the reason's link and deal with the import or the download. |
 | **Wanted** with "Waiting for 2160p: ...", and releases rejected with "accepted from ..." | The quality profile waits for a better quality. Wait for the day it names, grab a release now with **Grab this one** from **Manual search**, or shorten the waits in the profile. See [Wait for a better quality, then settle](#wait-for-a-better-quality-then-settle). |
 | Every release is under **Ruled out** with "it could be more than one title (2 titles fit ...)" | Another movie of the same name and year is known to Axis, and the indexers state no identifier of your movie on those releases. Use an indexer that states the IMDb or TMDb identifier, or check a release and use **Grab it by force**. See [How Axis tells two movies of the same name apart](#how-axis-tells-two-movies-of-the-same-name-apart). |
 | A release is under **Ruled out** with "its indexer says it is ..., another movie than this one" | The indexer states another movie's identifier on it. If you have checked that the release is your movie, use **Grab it by force**. |
@@ -875,6 +916,9 @@ in two folders stays in two folders.
 
 ## Verified
 
+- Stopping the monitoring of many movies at once from **Wanted** has run in
+  the tests only, with made-up movies. It has not been seen in a browser
+  yet.
 - One movie has been taken end to end on a real server: search, SABnzbd,
   a hardlinked import, and Plex.
 - Where the movie's file goes, in its own folder or in the folder that Axis

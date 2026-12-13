@@ -96,6 +96,40 @@ axis_acquire_attention_phrase(AxisAcquireAttention kind)
 	return (guint)kind < G_N_ELEMENTS(phrases) ? phrases[kind] : "something else";
 }
 
+static const gchar *const attention_names[] = {
+	"none", "import", "left_at_client", "no_root", "root_offline", "profile_unusable", "rejected", "exhausted",
+	"no_indexer", "indexer_error", "no_client", "client_error", "metadata", "failed"
+};
+
+const gchar *
+axis_acquire_attention_name(AxisAcquireAttention kind)
+{
+	return (guint)kind < G_N_ELEMENTS(attention_names) ? attention_names[kind] : "none";
+}
+
+gboolean
+axis_acquire_attention_from_name(
+	const gchar          *name,
+	AxisAcquireAttention *kind
+){
+	guint i;
+
+	for (i = AXIS_ACQUIRE_ATTENTION_NONE + 1; name != NULL && i < G_N_ELEMENTS(attention_names); i++) {
+		if (strcmp(attention_names[i], name) == 0) {
+			*kind = (AxisAcquireAttention)i;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+gboolean
+axis_acquire_attention_ends_unmonitored(AxisAcquireAttention kind)
+{
+	return kind != AXIS_ACQUIRE_ATTENTION_NONE && kind != AXIS_ACQUIRE_ATTENTION_IMPORT &&
+		kind != AXIS_ACQUIRE_ATTENTION_LEFT_AT_CLIENT;
+}
+
 gboolean
 axis_acquire_attention_is_own(AxisAcquireAttention kind)
 {

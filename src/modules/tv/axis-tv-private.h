@@ -350,15 +350,16 @@ typedef enum
 
 /* An episode by its place, with the state its facts give it.  @held: it
  * needs attention because its last search found a release only a person can
- * grab. */
+ * grab.  @kind: why it needs attention (NONE when it does not). */
 typedef struct
 {
-	gint64       series_id;
-	gint64       id;
-	gint         season;
-	gint         number;
-	AxisTvState  state;
-	gboolean     held;
+	gint64                series_id;
+	gint64                id;
+	gint                  season;
+	gint                  number;
+	AxisTvState           state;
+	gboolean              held;
+	AxisAcquireAttention  kind;
 } AxisTvMember;
 
 /**

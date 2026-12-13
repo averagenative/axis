@@ -11,6 +11,10 @@
  *                         ?sort=added|title|year|size), and what
  *                         identification holds back for a person
  *   GET /films/wanted     the films wanted or needing attention, with why
+ *                         (?state=attention, &reason=<kind>: one reason's)
+ *   POST /films/wanted/unmonitor  stop monitoring the ticked films, or every
+ *                         one of a reason the page listed (an
+ *                         administrator's; axis-web-unmonitor.h)
  *                         (?state=attention for those alone)
  *   GET /films/history    what happened to every film, the latest first
  *                         (?before=<event id> for the next page)
@@ -38,6 +42,7 @@
 #include "web/axis-web-private.h"
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-titles.h"
+#include "web/axis-web-unmonitor.h"
 
 #define ADD axis_web_storage_add
 
@@ -2169,14 +2174,20 @@ axis_movies_web_detail(
 
 /* ── The Films list ─────────────────────────────────────────────── */
 
+#define N_KINDS (AXIS_ACQUIRE_ATTENTION_FAILED + 1)
+
 /* What the Wanted page reads (all the wanted films, at once). */
 typedef struct
 {
-	gboolean        filtered;
-	AxisMovieState  filter;
-	GPtrArray      *films;	/* AxisMoviesShown */
-	guint           counts[AXIS_MOVIE_N_STATES];
-	GError         *error;
+	gboolean              filtered;
+	AxisMovieState        filter;
+	gboolean              by_reason;	/* the films that need attention for one reason */
+	AxisAcquireAttention  reason;
+	gboolean              admin;
+	GPtrArray            *films;	/* AxisMoviesShown */
+	guint                 counts[AXIS_MOVIE_N_STATES];
+	guint                 kinds[N_KINDS];	/* the films that need attention, by why */
+	GError               *error;
 } GridWork;
 
 static void
@@ -2628,12 +2639,61 @@ wanted_run(
 
 		if (wanted)
 			work->counts[shown->state]++;
-		if (!wanted || (work->filtered && shown->state != work->filter)) {
+		if (shown->state == AXIS_MOVIE_ATTENTION && (guint)shown->kind < N_KINDS)
+			work->kinds[shown->kind]++;
+		if (!wanted || (work->filtered && shown->state != work->filter) ||
+		    (work->by_reason && shown->kind != work->reason)) {
 			axis_movies_shown_free(shown);
 			continue;
 		}
 		g_ptr_array_add(work->films, shown);
 	}
+}
+
+/* A reason's name for a person: the kind's phrase with a capital. */
+static gchar *
+reason_label(AxisAcquireAttention kind)
+{
+	const gchar *phrase = axis_acquire_attention_phrase(kind);
+
+	return g_strdup_printf("%c%s", g_ascii_toupper(phrase[0]), phrase + 1);
+}
+
+/* The Wanted page's address for the attention tab, one reason's or all. */
+static gchar *
+wanted_reason_href(
+	gboolean             by_reason,
+	AxisAcquireAttention reason
+){
+	if (!by_reason)
+		return g_strdup("/films/wanted?state=attention");
+	return g_strdup_printf("/films/wanted?state=attention&reason=%s", axis_acquire_attention_name(reason));
+}
+
+/* The reasons the films that need attention have, each a link to its own. */
+static HtmxNode *
+reason_tabs(const GridWork *work)
+{
+	HtmxNav *tabs = htmx_nav_new();
+	HtmxUl *list = htmx_ul_new();
+	guint i;
+
+	htmx_element_add_class(HTMX_ELEMENT(tabs), "kind-tabs");
+	htmx_element_set_attribute(HTMX_ELEMENT(tabs), "aria-label", "Why they need attention");
+	ADD(list, tab_item("/films/wanted?state=attention", "Every reason", work->counts[AXIS_MOVIE_ATTENTION],
+		!work->by_reason));
+	for (i = AXIS_ACQUIRE_ATTENTION_NONE + 1; i < N_KINDS; i++) {
+		g_autofree gchar *href = NULL;
+		g_autofree gchar *label = NULL;
+
+		if (work->kinds[i] == 0 && !(work->by_reason && work->reason == (AxisAcquireAttention)i))
+			continue;
+		href = wanted_reason_href(TRUE, (AxisAcquireAttention)i);
+		label = reason_label((AxisAcquireAttention)i);
+		ADD(list, tab_item(href, label, work->kinds[i], work->by_reason && work->reason == (AxisAcquireAttention)i));
+	}
+	ADD(tabs, list);
+	return HTMX_NODE(tabs);
 }
 
 static HtmxResponse *
@@ -2644,8 +2704,13 @@ wanted_done(
 ){
 	GridWork *work = data;
 	g_autoptr(HtmxDiv) content = htmx_div_new();
+	g_autoptr(GString) all_ids = g_string_new(NULL);
+	AxisWebNotice placed;
 	HtmxNav *tabs;
 	HtmxUl *list;
+	HtmxNode *form = NULL;
+	guint n_ticks = 0;
+	guint n_all = 0;
 	guint total;
 	guint i;
 
@@ -2657,6 +2722,8 @@ wanted_done(
 	ADD(content, axis_web_storage_text(NULL, "The movies Axis is looking for, and those that need a decision. Each "
 		"is searched for automatically, the least recently searched first, with more time between searches while "
 		"nothing is found."));
+	axis_web_notice_begin(&placed, request, FALSE, axis_web_unmonitor_notice(request, "movie", "movies"),
+		HTMX_NODE(content));
 	tabs = htmx_nav_new();
 	htmx_element_add_class(HTMX_ELEMENT(tabs), "kind-tabs");
 	htmx_element_set_attribute(HTMX_ELEMENT(tabs), "aria-label", "Wanted movies");
@@ -2666,14 +2733,27 @@ wanted_done(
 		work->filtered && work->filter == AXIS_MOVIE_ATTENTION));
 	ADD(tabs, list);
 	ADD(content, tabs);
+	if (work->filtered && (work->counts[AXIS_MOVIE_ATTENTION] > 0 || work->by_reason))
+		ADD(content, reason_tabs(work));
 	if (work->films->len == 0) {
-		ADD(content, axis_web_storage_text("no-results", work->filtered ? "No movie needs attention." :
-			"No movie is wanted."));
+		ADD(content, axis_web_storage_text("no-results", work->by_reason ? "No movie needs attention for this "
+			"reason." : work->filtered ? "No movie needs attention." : "No movie is wanted."));
 	} else {
-		HtmxNode *card = axis_web_storage_card(work->filtered ? "Movies that need attention" : "All wanted movies");
+		g_autofree gchar *title = work->by_reason ? reason_label(work->reason) : NULL;
+		HtmxNode *card = axis_web_storage_card(work->by_reason ? title : work->filtered ?
+			"Movies that need attention" : "All wanted movies");
 		HtmxNode *table = axis_web_table_new("films-wanted", wanted_columns);
 		HtmxTbody *body = htmx_tbody_new();
 
+		htmx_element_set_id(HTMX_ELEMENT(card), AXIS_WEB_UNMONITOR_PLACE);
+		axis_web_notice_put(&placed, card, AXIS_WEB_UNMONITOR_PLACE);
+		/* An administrator stops monitoring films that need attention for a
+		 * reason it ends, many at once (not what is in flight). */
+		if (work->admin && work->filtered) {
+			form = axis_web_auth_post_form(request, "/films/wanted/unmonitor");
+			if (work->by_reason)
+				ADD(form, axis_web_auth_hidden("reason", axis_acquire_attention_name(work->reason)));
+		}
 		for (i = 0; i < work->films->len; i++) {
 			const AxisMoviesShown *shown = g_ptr_array_index(work->films, i);
 			const AxisMovieFacts *f = shown->facts;
@@ -2682,10 +2762,21 @@ wanted_done(
 			HtmxTr *row = htmx_tr_new();
 			HtmxA *link = htmx_a_new_with_href(href);
 			HtmxBdi *name = htmx_bdi_new();
+			HtmxTd *first = htmx_td_new();
 
 			htmx_node_set_text_content(HTMX_NODE(name), label);
 			ADD(link, name);
-			ADD(row, cell_node(HTMX_NODE(link)));
+			if (form != NULL && shown->state == AXIS_MOVIE_ATTENTION &&
+			    axis_acquire_attention_ends_unmonitored(shown->kind)) {
+				ADD(first, axis_web_unmonitor_tick(f->id, label));
+				n_ticks++;
+				if (work->by_reason && n_all < AXIS_WEB_UNMONITOR_MAX) {
+					g_string_append_printf(all_ids, "%s%" G_GINT64_FORMAT, all_ids->len > 0 ? "," : "", f->id);
+					n_all++;
+				}
+			}
+			ADD(first, link);
+			ADD(row, first);
 			ADD(row, cell_node(mark_of(shown)));
 			if (shown->state == AXIS_MOVIE_ATTENTION) {
 				/* What is wrong, a link to where it is put right. */
@@ -2705,9 +2796,32 @@ wanted_done(
 			ADD(body, row);
 		}
 		ADD(table, body);
-		ADD(card, table);
+		if (form == NULL) {
+			ADD(card, table);
+		} else {
+			g_autofree gchar *help = NULL;
+
+			ADD(form, table);
+			if (n_ticks == 0)
+				help = g_strdup("None of these can be put right by not monitoring it: what is in flight (a blocked "
+					"import, a download left at its client) needs a person whether or not Axis looks for the "
+					"movie.");
+			else if (work->by_reason && n_all < n_ticks)
+				help = g_strdup_printf("A movie that is no longer monitored is not searched for by itself, and "
+					"no longer needs attention for this. Its page can start monitoring it again. The second "
+					"button takes the first %u of the %u listed; the rest stay for the next time.", n_all, n_ticks);
+			else
+				help = g_strdup(work->by_reason ? "A movie that is no longer monitored is not searched for by itself, "
+					"and no longer needs attention for this. Its page can start monitoring it again." :
+					"A movie that is no longer monitored is not searched for by itself, and no longer needs "
+					"attention for a reason about finding it. Its page can start monitoring it again. To stop "
+					"monitoring every movie of one reason, choose the reason above.");
+			axis_web_unmonitor_buttons(form, n_ticks, work->by_reason ? all_ids->str : NULL, n_all, help);
+			ADD(card, form);
+		}
 		ADD(content, card);
 	}
+	axis_web_notice_end(&placed);
 	return axis_web_page_respond(request, "Wanted movies", HTMX_NODE(content));
 }
 
@@ -2718,10 +2832,134 @@ handle_wanted(
 	gpointer     user_data
 ){
 	GridWork *work = g_new0(GridWork, 1);
+	const gchar *reason = htmx_request_get_query_param(request, "reason");
 
-	work->filtered = g_strcmp0(htmx_request_get_query_param(request, "state"), "attention") == 0;
 	work->filter = AXIS_MOVIE_ATTENTION;
+	work->by_reason = axis_acquire_attention_from_name(reason, &work->reason);
+	/* One reason's films are among those that need attention. */
+	work->filtered = work->by_reason || g_strcmp0(htmx_request_get_query_param(request, "state"), "attention") == 0;
+	work->admin = axis_web_request_is_admin(request);
 	return axis_movies_web_dispatch(user_data, request, wanted_run, wanted_done, work, grid_work_free);
+}
+
+/* ── Stop monitoring, many at once ──────────────────────────────── */
+
+typedef struct
+{
+	GArray               *ids;	/* gint64: what the post names */
+	gboolean              all;	/* the button for every one of a reason */
+	gboolean              by_reason;
+	AxisAcquireAttention  reason;
+	gchar                *user;
+	AxisWebUnmonitored    counts;
+	GError               *error;
+} UnmonitorWork;
+
+static void
+unmonitor_work_free(gpointer data)
+{
+	UnmonitorWork *work = data;
+
+	g_clear_pointer(&work->ids, g_array_unref);
+	g_free(work->user);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+/* Each film the post names, as it is now: stopped when it still needs
+ * attention for a reason that not monitoring it ends (for the button of a
+ * reason, that reason), else left and counted by why.  The change is the
+ * film's own edit (axis_movies_set_monitored()): its history says who. */
+static void
+unmonitor_run(
+	AxisMovies *self,
+	gpointer    data
+){
+	UnmonitorWork *work = data;
+	AxisMovieRules rules;
+	guint i;
+
+	axis_movies_get_rules(self, &rules);
+	for (i = 0; i < work->ids->len; i++) {
+		gint64 id = g_array_index(work->ids, gint64, i);
+		g_autoptr(GError) local = NULL;
+		AxisMovieFacts *facts = NULL;
+		AxisMoviesShown *shown;
+		gboolean changed = FALSE;
+
+		if (!axis_movies_get(self, id, &facts, &local)) {
+			if (!g_error_matches(local, AXIS_MOVIES_ERROR, AXIS_MOVIES_ERROR_NOT_FOUND)) {
+				g_propagate_error(&work->error, g_steal_pointer(&local));
+				return;
+			}
+			work->counts.gone++;
+			continue;
+		}
+		shown = axis_movies_shown_new(facts, &rules);
+		if (shown->facts->library_only || shown->state != AXIS_MOVIE_ATTENTION)
+			work->counts.not_needed++;
+		else if (!axis_acquire_attention_ends_unmonitored(shown->kind))
+			work->counts.in_flight++;
+		else if (work->all && shown->kind != work->reason)
+			work->counts.other++;
+		else if (!axis_movies_set_monitored(self, id, FALSE, work->user, &changed, &local)) {
+			if (local->domain != AXIS_MOVIES_ERROR) {
+				g_propagate_error(&work->error, g_steal_pointer(&local));
+				axis_movies_shown_free(shown);
+				return;
+			}
+			if (local->code == AXIS_MOVIES_ERROR_NOT_FOUND)
+				work->counts.gone++;
+			else
+				work->counts.refused++;
+		} else if (changed) {
+			work->counts.stopped++;
+		} else {
+			work->counts.not_needed++;
+		}
+		axis_movies_shown_free(shown);
+	}
+}
+
+static HtmxResponse *
+unmonitor_done(
+	AxisMovies  *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	UnmonitorWork *work = data;
+	g_autofree gchar *path = wanted_reason_href(work->by_reason, work->reason);
+	g_autoptr(GString) location = g_string_new(path);
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	axis_web_storage_audit(request, "films: monitoring stopped for %u of %u", work->counts.stopped, work->ids->len);
+	if (work->counts.stopped > 0)
+		axis_web_attention_titles_changed(axis_web_from_request(request), AXIS_MOVIES_MODULE_ID);
+	axis_web_unmonitor_counts_add(location, &work->counts);
+	return axis_web_place_redirect(request, location->str, "unmonitored", AXIS_WEB_UNMONITOR_PLACE);
+}
+
+static HtmxResponse *
+handle_unmonitor(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	UnmonitorWork *work = g_new0(UnmonitorWork, 1);
+	const gchar *reason = htmx_request_get_form_value(request, "reason");
+
+	work->ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	work->by_reason = axis_acquire_attention_from_name(reason, &work->reason);
+	if (!axis_web_unmonitor_posted(request, work->ids, &work->all) || (work->all && !work->by_reason)) {
+		gboolean none = work->ids->len == 0 && !work->all;
+
+		unmonitor_work_free(work);
+		return axis_web_error_respond(request, 400, "Not changed", none ? "Tick at least one movie." :
+			"The form is not one this page offers. Load the page again.");
+	}
+	work->user = g_strdup(axis_web_request_get_username(request));
+	return axis_movies_web_dispatch(user_data, request, unmonitor_run, unmonitor_done, work, unmonitor_work_free);
 }
 
 /* ── History ────────────────────────────────────────────────────── */
@@ -2846,5 +3084,7 @@ axis_movies_web_register_pages(
 ){
 	axis_web_route_full(web, HTMX_METHOD_GET, "/films", AXIS_WEB_ROUTE_DEFAULT, handle_list, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/films/wanted", AXIS_WEB_ROUTE_DEFAULT, handle_wanted, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/films/wanted/unmonitor", AXIS_WEB_ROUTE_ADMIN, handle_unmonitor,
+		self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/films/history", AXIS_WEB_ROUTE_DEFAULT, handle_history, self);
 }

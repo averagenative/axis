@@ -1184,6 +1184,7 @@ axis_tv_store_overview(
 				member.number = number;
 				member.state = state;
 				member.held = held;
+				member.kind = state == AXIS_TV_ATTENTION ? kind : AXIS_ACQUIRE_ATTENTION_NONE;
 				g_array_append_val(*members, member);
 			}
 		}

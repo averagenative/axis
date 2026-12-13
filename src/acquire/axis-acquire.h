@@ -204,6 +204,24 @@ axis_acquire_attention_of_outcome(const gchar *outcome);
 const gchar *
 axis_acquire_attention_phrase(AxisAcquireAttention kind);
 
+/* The kind's name in an address ("exhausted", "no_root"; stable), and back:
+ * FALSE for a name that is no kind's, or NONE's. */
+const gchar *
+axis_acquire_attention_name(AxisAcquireAttention kind);
+
+gboolean
+axis_acquire_attention_from_name(
+	const gchar          *name,
+	AxisAcquireAttention *kind
+);
+
+/* Whether a person's stopping the title's (or the episode's) monitoring ends
+ * its need for attention for @kind: every kind but what is in flight (a
+ * blocked import, a download left at its client), which needs a person
+ * whether or not the title is looked for. */
+gboolean
+axis_acquire_attention_ends_unmonitored(AxisAcquireAttention kind);
+
 /*
  * Whether the kind is the title's own, for the page "Needs attention"
  * (add-attention-notices): every acceptable release failed, the profile
