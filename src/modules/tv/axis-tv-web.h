@@ -195,6 +195,15 @@ axis_tv_web_done_text(
 	const GPtrArray    *episodes
 );
 
+/* The same with @apart, how many of the series' listed episodes are held
+ * apart, counted by the caller. */
+gchar *
+axis_tv_web_done_text_apart(
+	const gchar        *key,
+	const AxisTvSeries *series,
+	guint               apart
+);
+
 /* Where an episode that needs attention is put right: its releases (a
  * search's outcome), its import, else its row on the series' page
  * (transfer full). */
@@ -249,12 +258,13 @@ axis_tv_web_season_line(
 );
 
 /* The series' line: how many of its searches are in hand (running,
- * waiting), how many episodes are downloading; else what its last search of
- * all of it found a while ago. */
+ * waiting), how many episodes are @downloading (counted by the caller, of
+ * every season); else what its last search of all of it found a while
+ * ago. */
 HtmxNode *
 axis_tv_web_series_line(
 	const AxisTvSeries *series,
-	const GPtrArray    *episodes,
+	guint               downloading,
 	const AxisTvWork   *work
 );
 
@@ -306,12 +316,13 @@ axis_tv_web_answer(
 );
 
 /* When the series' page fetches its lines again (axis_web_activity_trigger()):
- * every while its searches or downloads are in hand, and once when a button
+ * every while its searches or downloads are in hand (@in_flight: an episode
+ * of any season is in a grab or left at its client), and once when a button
  * that says "a moment ago" may be pressed again. */
 gchar *
 axis_tv_web_trigger(
 	const AxisTvWork *work,
-	const GPtrArray  *episodes
+	gboolean          in_flight
 );
 
 /* The pages (axis-tv-web-view.c). */

@@ -1441,8 +1441,12 @@ axis_tv_episodes_read(void);
 /* For tests, to explain their plans: the text of a statement of the store,
  * by name: "classes" (the episodes counted by class; $1 series ids or NULL,
  * $2 the last day that has aired, $3 'wanted', 'upgrade' or neither),
- * "episodes" (the episode facts of the series $1; $2 the gone ones too),
- * "series-list" ($1 series ids or NULL) and "series-all".  The caller frees
+ * "classes-by-season" (the same by season too, for one series' page; $3
+ * 'attention' to list those that need attention), "season-facts" (one
+ * series' gone, kept, held and downloading episodes by season; $1 the
+ * series, $2 its numbering), "episodes" (the episode facts of the series
+ * $1; $2 the gone ones too), "series-list" ($1 series ids or NULL) and
+ * "series-all".  The caller frees
  * it; %NULL for another name. */
 gchar *
 axis_tv_store_statement(const gchar *name);
@@ -1482,6 +1486,124 @@ axis_tv_get(
 	AxisTvSeries  **series,
 	GPtrArray     **episodes,
 	GError        **error
+);
+
+/* How many episodes that need attention a series' page reads the facts of,
+ * to name them and their reasons at its top (season-on-open): the count is
+ * exact whatever their number. */
+#define AXIS_TV_ATTENTION_READ 100
+
+/**
+ * AxisTvSeasonFigures:
+ *
+ * What the head of one season on a series' page says, counted by the
+ * database (axis_tv_get_figures()), its episodes not read: of its listed
+ * episodes, how many have a file, are wanted or need attention, are
+ * monitored and aired, and have no air date with nothing in flight; and
+ * whether the season itself is monitored.
+ */
+typedef struct
+{
+	gint      season;
+	gboolean  monitored;
+	guint     episodes;
+	guint     have;
+	guint     wanted;
+	guint     aired;
+	guint     undated;
+} AxisTvSeasonFigures;
+
+/**
+ * AxisTvFigures:
+ * @summary: the series with every count, its state and its sentence, as
+ *   axis_tv_summary_new() gives them from every episode's facts; @attention
+ *   lists the first %AXIS_TV_ATTENTION_READ episodes that need attention, by
+ *   season and number, when they were asked for (the count of them,
+ *   @counts[%AXIS_TV_ATTENTION], is every one).  It owns the series.
+ * @seasons: AxisTvSeasonFigures, by number, of every season with a listed
+ *   episode
+ * @gone: episodes no longer listed, of the numbering the series follows
+ * @lacked: episodes a change of numbering kept without a counterpart
+ * @held: listed episodes held apart after a migration (Sonarr has a file
+ *   for each that Axis does not see)
+ * @downloading: listed episodes whose download is downloading at its client
+ * @in_flight: a listed episode is in a grab, or left at its client
+ *
+ * A series' page as it is drawn before any season is opened.
+ */
+typedef struct
+{
+	AxisTvSummary *summary;
+	GArray        *seasons;
+	guint          gone;
+	guint          lacked;
+	guint          held;
+	guint          downloading;
+	gboolean       in_flight;
+} AxisTvFigures;
+
+void
+axis_tv_figures_clear(AxisTvFigures *figures);
+
+/*
+ * One series' figures (AxisTvFigures), without reading its episodes' facts:
+ * the series, its episodes counted by class and season, and the season's
+ * ticks and the counts of gone, held and downloading episodes (three
+ * statements); with @attention, the facts of the episodes that need
+ * attention too, at most %AXIS_TV_ATTENTION_READ of them (one more, when
+ * there are any).  %AXIS_TV_ERROR_NOT_FOUND for no such series.
+ */
+gboolean
+axis_tv_get_figures(
+	AxisTv         *self,
+	gint64          series_id,
+	gboolean        attention,
+	AxisTvFigures  *figures,
+	GError        **error
+);
+
+/* The facts of the listed episodes of the seasons @seasons (gint) of one
+ * series (AxisTvEpisode, by season and number): one statement. */
+gboolean
+axis_tv_get_seasons(
+	AxisTv        *self,
+	gint64         series_id,
+	const GArray  *seasons,
+	GPtrArray    **episodes,
+	GError       **error
+);
+
+/* The season of the listed episode @episode_id of the series, or -1 when it
+ * has no such episode. */
+gboolean
+axis_tv_get_season_of(
+	AxisTv   *self,
+	gint64    series_id,
+	gint64    episode_id,
+	gint     *season,
+	GError  **error
+);
+
+/* The facts of the series' episodes that are no longer listed and carry
+ * the numbering they came from (those a change of numbering kept are among
+ * them). */
+gboolean
+axis_tv_get_lacked(
+	AxisTv      *self,
+	gint64       series_id,
+	GPtrArray  **episodes,
+	GError     **error
+);
+
+/* The place of each listed episode of seasons 1 and up, for its absolute
+ * number (axis_tv_absolute_state()): AxisTvEpisode with only its id, series,
+ * season, number and absolute number, by season and number. */
+gboolean
+axis_tv_get_places(
+	AxisTv      *self,
+	gint64       series_id,
+	GPtrArray  **episodes,
+	GError     **error
 );
 
 typedef struct

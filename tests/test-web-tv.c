@@ -809,21 +809,35 @@ test_pages(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Season 1");
 	assert_contains(reply.body, "Season 2");
 	assert_contains(reply.body, "Specials");
-	assert_contains(reply.body, "High Water (1)");
-	assert_contains(reply.body, "film-mark-in_library");
-	assert_contains(reply.body, "film-mark-upgrade_wanted");
-	assert_contains(reply.body, "film-mark-downloading");
 	assert_contains(reply.body, "film-mark-searching");
 	assert_contains(reply.body, "film-mark-attention");
 	assert_contains(reply.body, "film-mark-not_aired");
-	assert_contains(reply.body, "film-mark-unmonitored");
 	assert_contains(reply.body, "No air date is known");
-	assert_contains(reply.body, "40%");
 	assert_contains(reply.body, "numbered for episodes that TMDb's episode list does not have");
-	/* The latest season open, the others closed. */
+	/* Spec (tv, season-on-open): the latest season open with its rows, the
+	 * others closed with their counts and none of their rows: each is
+	 * fetched when it is opened, and a browser without scripts follows its
+	 * link to the page with it open. */
 	assert_contains(reply.body, "<details id=\"season-2\" class=\"season\" open=\"open\">");
-	assert_contains(reply.body, "<details id=\"season-1\" class=\"season\">");
-	assert_contains(reply.body, "<details id=\"season-0\" class=\"season\">");
+	assert_contains(reply.body, "2 of 4 episodes in the library</p>");
+	assert_lacks(reply.body, "High Water (1)");
+	assert_lacks(reply.body, "40%");
+	{
+		g_autofree gchar *closed = g_strdup_printf("<details id=\"season-1\" class=\"season\" hx-trigger=\"toggle once\""
+			" hx-get=\"/series/%" G_GINT64_FORMAT "/season/1\" hx-target=\"find .season-body\" hx-swap=\"outerHTML\">",
+			s.harbour);
+		g_autofree gchar *specials = g_strdup_printf("hx-get=\"/series/%" G_GINT64_FORMAT "/season/0\"", s.harbour);
+		g_autofree gchar *link = g_strdup_printf("<div class=\"season-body\"><p class=\"help\"><a href=\"/series/%"
+			G_GINT64_FORMAT "?season=1#season-1\">Show the episodes of season 1</a></p></div>", s.harbour);
+		g_autofree gchar *link0 = g_strdup_printf("<a href=\"/series/%" G_GINT64_FORMAT "?season=0#season-0\">Show the"
+			" specials</a>", s.harbour);
+
+		assert_contains(reply.body, closed);
+		assert_contains(reply.body, specials);
+		assert_contains(reply.body, link);
+		assert_contains(reply.body, link0);
+		g_assert_cmpuint(count_of(reply.body, "hx-trigger=\"toggle once\""), ==, 2);
+	}
 	assert_contains(reply.body, "action=\"/series/");
 	/* Spec (web-shell, tidy-labels): A link read alone names the page it opens. */
 	assert_contains(reply.body, ">Series overview</a>");
@@ -831,25 +845,106 @@ test_pages(Fixture *fx, gconstpointer data)
 	/* Spec (web-shell, tidy-labels): One state word for movies and TV; an episode that needs attention. */
 	assert_contains(reply.body, ">Needs attention<");
 	assert_lacks(reply.body, ">Attention<");
-	g_assert_cmpuint(axis_test_web_assert_tables(reply.body), >=, 3);
+	/* (The open season's and the history's: a closed season has none.) */
+	g_assert_cmpuint(axis_test_web_assert_tables(reply.body), >=, 2);
 	assert_csp_clean(reply.body);
 	axis_test_reply_clear(&reply);
-	/* With one season open, as a link to it asks. */
+	/* With one season open, as a link to it asks: its rows, and none of
+	 * the latest's. */
 	g_free(path);
 	path = g_strdup_printf("/series/%" G_GINT64_FORMAT "?season=1", s.harbour);
 	reply = get_as(fx, fx->admin, path);
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "<details id=\"season-1\" class=\"season\" open=\"open\">");
-	assert_contains(reply.body, "<details id=\"season-2\" class=\"season\">");
+	assert_contains(reply.body, "<details id=\"season-2\" class=\"season\" hx-trigger=\"toggle once\"");
+	assert_contains(reply.body, "High Water (1)");
+	assert_contains(reply.body, "film-mark-in_library");
+	assert_contains(reply.body, "film-mark-upgrade_wanted");
+	assert_contains(reply.body, "film-mark-downloading");
+	assert_contains(reply.body, "40%");
+	assert_lacks(reply.body, ">Storm</bdi>");
 	save_page("series-page-season.html", reply.body);
 	axis_test_reply_clear(&reply);
 	/* For a viewer: the same facts, nothing to do. */
 	reply = get_as(fx, fx->viewer, path);
 	assert_contains(reply.body, "film-mark-attention");
+	assert_contains(reply.body, "High Water (1)");
 	assert_lacks(reply.body, "action=\"/series/");
 	assert_lacks(reply.body, "Search now");
 	assert_lacks(reply.body, "Remove");
 	axis_test_reply_clear(&reply);
+	/* The specials, not monitored. */
+	g_free(path);
+	path = g_strdup_printf("/series/%" G_GINT64_FORMAT "?season=0", s.harbour);
+	reply = get_as(fx, fx->admin, path);
+	assert_contains(reply.body, "<details id=\"season-0\" class=\"season\" open=\"open\">");
+	assert_contains(reply.body, "film-mark-unmonitored");
+	axis_test_reply_clear(&reply);
+
+	/* Spec (tv, season-on-open): a season's rows when it is opened, the
+	 * same as the page draws them open; for a viewer, no button. */
+	g_free(path);
+	path = g_strdup_printf("/series/%" G_GINT64_FORMAT "/season/1", s.harbour);
+	{
+		static const gchar *const htmx[] = { "HX-Request", "true", NULL };
+		g_autofree gchar *e3 = g_strdup_printf("id=\"episode-%" G_GINT64_FORMAT "\"", episode_id(fx, s.harbour, 1, 3));
+		g_autofree gchar *page = g_strdup_printf("/series/%" G_GINT64_FORMAT "?season=1#season-1", s.harbour);
+
+		reply = axis_test_web_request(fx->session, fx->port, "GET", path, fx->admin, htmx, NULL);
+		g_assert_cmpuint(reply.status, ==, 200);
+		g_assert_true(g_str_has_prefix(reply.body, "<div class=\"season-body\">"));
+		assert_lacks(reply.body, "<html");
+		assert_lacks(reply.body, "<details");
+		assert_contains(reply.body, e3);
+		assert_contains(reply.body, "High Water (1)");
+		assert_contains(reply.body, "40%");
+		assert_contains(reply.body, "id=\"activity-season-1\"");
+		assert_contains(reply.body, "Save monitoring of this season");
+		assert_contains(reply.body, "<input class=\"season-shown\" type=\"hidden\" name=\"open\" value=\"1\" />");
+		assert_lacks(reply.body, ">Storm</bdi>");
+		assert_csp_clean(reply.body);
+		save_page("series-season-rows.html", reply.body);
+		axis_test_reply_clear(&reply);
+		reply = axis_test_web_request(fx->session, fx->port, "GET", path, fx->viewer, htmx, NULL);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, e3);
+		assert_contains(reply.body, "id=\"activity-season-1\"");
+		assert_lacks(reply.body, "<form");
+		assert_lacks(reply.body, "act-episode-");
+		axis_test_reply_clear(&reply);
+		/* Not from htmx (a link, a browser without scripts): the page with
+		 * that season open. */
+		reply = get_as(fx, fx->viewer, path);
+		g_assert_cmpuint(reply.status, ==, 303);
+		g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, page);
+		axis_test_reply_clear(&reply);
+		/* A season the series does not have, and a series that is not. */
+		g_free(path);
+		path = g_strdup_printf("/series/%" G_GINT64_FORMAT "/season/7", s.harbour);
+		reply = axis_test_web_request(fx->session, fx->port, "GET", path, fx->admin, htmx, NULL);
+		g_assert_cmpuint(reply.status, ==, 404);
+		axis_test_reply_clear(&reply);
+		reply = axis_test_web_request(fx->session, fx->port, "GET", "/series/999999/season/1", fx->admin, htmx, NULL);
+		g_assert_cmpuint(reply.status, ==, 404);
+		axis_test_reply_clear(&reply);
+		/* ?season=N of a season it does not have opens none. */
+		g_free(path);
+		path = g_strdup_printf("/series/%" G_GINT64_FORMAT "?season=7", s.harbour);
+		reply = get_as(fx, fx->admin, path);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_lacks(reply.body, "open=\"open\"");
+		assert_lacks(reply.body, "id=\"episode-");
+		axis_test_reply_clear(&reply);
+		/* ?episode=ID opens the season that holds it. */
+		g_free(path);
+		path = g_strdup_printf("/series/%" G_GINT64_FORMAT "?episode=%" G_GINT64_FORMAT, s.harbour,
+			episode_id(fx, s.harbour, 1, 3));
+		reply = get_as(fx, fx->admin, path);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "<details id=\"season-1\" class=\"season\" open=\"open\">");
+		assert_contains(reply.body, e3);
+		axis_test_reply_clear(&reply);
+	}
 
 	/* An episode's releases: what each holds and why not. */
 	g_free(path);
@@ -2743,7 +2838,8 @@ test_hand_files_controls(Fixture *fx, gconstpointer data)
 		axis_test_db_exec(fx->t->db, one);
 		axis_test_db_exec(fx->t->db, two);
 	}
-	reply = get_as(fx, fx->admin, "/series/1");
+	/* (Season 1, which holds the episode: the page opens the latest.) */
+	reply = get_as(fx, fx->admin, "/series/1?season=1");
 	g_assert_cmpuint(reply.status, ==, 200);
 	want = g_strdup_printf("name=\"file\" value=\"%" G_GINT64_FORMAT "\" /><input type=\"hidden\" name=\"keep\" "
 		"value=\"no\"", second);
@@ -3620,6 +3716,10 @@ test_repeated_clicks(Fixture *fx, gconstpointer data)
 	assert_answers(locations, "searching", "already_searching", row);
 	reply = follow(fx, g_ptr_array_index(locations, 4));
 	assert_notice_at(reply.body, row, "Nothing new was queued: a search of S01E01 is waiting for its turn, queued");
+	/* Spec (tv, season-on-open): the row's season is open, though it is not
+	 * the latest, which is closed. */
+	assert_contains(reply.body, "<details id=\"season-1\" class=\"season\" open=\"open\">");
+	assert_contains(reply.body, "<details id=\"season-2\" class=\"season\" hx-trigger=\"toggle once\"");
 	assert_contains(strstr(reply.body, act), "disabled=\"disabled\"");
 	assert_contains(strstr(reply.body, act), ">Waiting for its turn</button>");
 	axis_test_reply_clear(&reply);
@@ -3785,6 +3885,9 @@ test_activity_lines(Fixture *fx, gconstpointer data)
 	gint64 storm = episode_id(fx, s.harbour, 2, 2);
 	g_autofree gchar *page = g_strdup_printf("/series/%" G_GINT64_FORMAT "?season=1", s.harbour);
 	g_autofree gchar *lines = g_strdup_printf("/series/%" G_GINT64_FORMAT "/activity", s.harbour);
+	/* (As the probe of a page where season 1 is open and season 2 was
+	 * opened sends it: an empty field of its own, then each season's.) */
+	g_autofree gchar *lines_open = g_strdup_printf("%s?open=&open=1&open=2", lines);
 	g_autofree gchar *line = g_strdup_printf("id=\"activity-episode-%" G_GINT64_FORMAT "\"", e1);
 	g_autofree gchar *storm_line = g_strdup_printf("id=\"activity-episode-%" G_GINT64_FORMAT "\"", storm);
 	g_autofree gchar *topic = g_strdup_printf("topic=act:tv.search:%" G_GINT64_FORMAT, s.harbour);
@@ -3808,13 +3911,17 @@ test_activity_lines(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 200);
 	/* S01E03 downloads at 40 %: its line says where and how far. */
 	assert_contains(strstr(reply.body, line), "Downloading at SABnzbd:");
-	/* S02E02's search is queued (the scene): its line says so; S02E01's last
-	 * search found releases a moment ago. */
-	assert_contains(strstr(reply.body, storm_line), "A search of S02E02 is waiting for its turn, queued");
+	/* Season 2 is closed: its lines and rows come when it is opened
+	 * (season-on-open).  The series' line counts every season's. */
+	assert_lacks(reply.body, storm_line);
 	assert_contains(reply.body, "id=\"activity-series\"");
 	assert_contains(reply.body, "1 search of this series is in hand: 0 running, 1 waiting for its turn. 2 episodes are "
 		"downloading.");
-	assert_contains(reply.body, "id=\"activity-season-2\"");
+	assert_contains(reply.body, "id=\"activity-season-1\"");
+	assert_lacks(reply.body, "id=\"activity-season-2\"");
+	/* The probe sends the seasons the page has. */
+	assert_contains(strstr(reply.body, "id=\"activity-probe\""), "hx-include=\".season-shown\"");
+	assert_contains(reply.body, "<input class=\"season-shown\" type=\"hidden\" name=\"open\" value=\"1\" />");
 	/* It follows its topics; its probe asks for its lines. */
 	assert_contains(reply.body, topic);
 	assert_contains(reply.body, title_topic);
@@ -3832,17 +3939,28 @@ test_activity_lines(Fixture *fx, gconstpointer data)
 	assert_csp_clean(reply.body);
 	save_page("series-activity.html", reply.body);
 	axis_test_reply_clear(&reply);
-	/* The fragment: every line out of band; an administrator's buttons too. */
-	reply = get_as(fx, fx->viewer, lines);
+	/* The fragment: every line out of band of the seasons the page has;
+	 * an administrator's buttons too. */
+	reply = get_as(fx, fx->viewer, lines_open);
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "hx-swap-oob=\"true\"");
 	assert_contains(reply.body, line);
+	/* S02E02's search is queued (the scene): its line says so. */
+	assert_contains(strstr(reply.body, storm_line), "A search of S02E02 is waiting for its turn, queued");
+	assert_contains(reply.body, "id=\"activity-season-2\"");
 	assert_lacks(reply.body, "<html");
 	assert_lacks(reply.body, "act-episode-");
 	/* The probe again, with the trigger of the moment. */
 	assert_contains(strstr(reply.body, "id=\"activity-probe\""), "hx-trigger=\"sse:activity delay:400ms");
 	axis_test_reply_clear(&reply);
-	reply = get_as(fx, fx->admin, lines);
+	/* Of a page with no season open, the series' line alone. */
+	reply = get_as(fx, fx->viewer, lines);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "id=\"activity-series\"");
+	assert_lacks(reply.body, "id=\"activity-episode-");
+	assert_lacks(reply.body, "id=\"activity-season-");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, lines_open);
 	{
 		g_autofree gchar *act = g_strdup_printf("id=\"act-episode-%" G_GINT64_FORMAT "\"", storm);
 

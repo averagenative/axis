@@ -501,20 +501,24 @@ axis_tv_web_attention(
 	g_autoptr(GPtrArray) groups = axis_tv_attention_groups(summary->attention);
 	HtmxDiv *box = htmx_div_new();
 	HtmxUl *list = htmx_ul_new();
+	/* Every one of them, also those whose facts were not read (a series'
+	 * page reads AXIS_TV_ATTENTION_READ of them): the count is the state's. */
+	guint total = MAX(summary->attention->len, summary->counts[AXIS_TV_ATTENTION]);
 	guint shown = 0;
 	guint i;
 	guint k;
 
 	htmx_element_set_id(HTMX_ELEMENT(box), "attention");
 	htmx_element_add_class(HTMX_ELEMENT(box), "attention-box");
-	if (summary->attention->len == 1) {
+	if (total == 1 && summary->attention->len == 1) {
 		const AxisTvAttentionItem *item = g_ptr_array_index(summary->attention, 0);
 		g_autofree gchar *label = axis_tv_episode_label(item->season, item->number);
 		g_autofree gchar *lead = g_strdup_printf("%s needs attention.", label);
 
 		ADD(box, axis_web_storage_text("attention-lead", lead));
 	} else {
-		g_autofree gchar *lead = g_strdup_printf("%u episodes need attention.", summary->attention->len);
+		g_autofree gchar *lead = total == 1 ? g_strdup("1 episode needs attention.") :
+			g_strdup_printf("%u episodes need attention.", total);
 
 		ADD(box, axis_web_storage_text("attention-lead", lead));
 	}
@@ -551,10 +555,13 @@ axis_tv_web_attention(
 		shown += group->items->len;
 	}
 	ADD(box, list);
-	if (shown < summary->attention->len) {
+	if (shown < total) {
 		HtmxP *more = htmx_p_new();
-		g_autofree gchar *text = g_strdup_printf("And %u more %s, for other reasons: ", summary->attention->len - shown,
-			summary->attention->len - shown == 1 ? "episode" : "episodes");
+		/* (Of those not read, the reason is not known here: not said.) */
+		g_autofree gchar *text = total > summary->attention->len ?
+			g_strdup_printf("And %u more %s: ", total - shown, total - shown == 1 ? "episode" : "episodes") :
+			g_strdup_printf("And %u more %s, for other reasons: ", total - shown,
+			total - shown == 1 ? "episode" : "episodes");
 
 		htmx_element_add_class(HTMX_ELEMENT(more), "attention-more");
 		add_text(HTMX_NODE(more), text);
@@ -571,11 +578,6 @@ axis_tv_web_done_text(
 	const AxisTvSeries *series,
 	const GPtrArray    *episodes
 ){
-	const gchar *name = series != NULL && series->profile_name != NULL ? series->profile_name : "the new one";
-	gboolean held = series != NULL && axis_tv_hold_stops(series->search_hold);
-	const gchar *busy = held ? "The series was migrated and is held, so Axis queued no search of its own. Searches "
-		"that someone asked for were queued or running already" : "No new search was queued: searches for the series "
-		"were queued or running already";
 	guint apart = 0;
 	guint i;
 
@@ -585,6 +587,20 @@ axis_tv_web_done_text(
 		if (series != NULL && e->series_id == series->id && !e->gone && axis_tv_hold_stops(e->search_hold))
 			apart++;
 	}
+	return axis_tv_web_done_text_apart(key, series, apart);
+}
+
+gchar *
+axis_tv_web_done_text_apart(
+	const gchar        *key,
+	const AxisTvSeries *series,
+	guint               apart
+){
+	const gchar *name = series != NULL && series->profile_name != NULL ? series->profile_name : "the new one";
+	gboolean held = series != NULL && axis_tv_hold_stops(series->search_hold);
+	const gchar *busy = held ? "The series was migrated and is held, so Axis queued no search of its own. Searches "
+		"that someone asked for were queued or running already" : "No new search was queued: searches for the series "
+		"were queued or running already";
 	/* A held series: what is queued or running is what someone asked for, and
 	 * the hold is why Axis queued nothing of its own. */
 	if (g_strcmp0(key, "profile") == 0 && held)

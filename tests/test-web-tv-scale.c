@@ -46,6 +46,7 @@
 #include "meta/axis-meta.h"
 #include "modules/movies/axis-movies.h"
 #include "modules/tv/axis-tv.h"
+#include "modules/tv/axis-tv-private.h"
 #include "quality/axis-quality-store.h"
 #include "web/axis-session-store.h"
 #include "web/axis-web.h"
@@ -1066,7 +1067,9 @@ test_pages(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(cost.ms, <, TARGET_LIST_MS * SLACK);
 	g_assert_cmpuint(cost.episodes, <=, 100);
 
-	/* The calendar reads its three weeks; a series' page its own episodes. */
+	/* The calendar reads its three weeks; a series' page the episodes of its
+	 * open season (the latest of two, 12) and of those that need attention
+	 * that it names (season-on-open). */
 	cost = cost_of(fx, "/series/calendar", "TV calendar");
 	g_assert_cmpint(cost.ms, <, TARGET_OTHER_MS * SLACK);
 	g_assert_cmpuint(cost.episodes, <, 3000);
@@ -1074,7 +1077,8 @@ test_pages(Fixture *fx, gconstpointer data)
 	series_page = g_strdup_printf("/series/%s", one);
 	cost = cost_of(fx, series_page, "Generated Series");
 	g_assert_cmpint(cost.ms, <, TARGET_OTHER_MS * SLACK);
-	g_assert_cmpuint(cost.episodes, ==, 24);
+	g_assert_cmpuint(cost.episodes, >=, 12);
+	g_assert_cmpuint(cost.episodes, <, 24);
 	cost = cost_of(fx, "/series/history", NULL);
 	g_assert_cmpint(cost.ms, <, TARGET_OTHER_MS * SLACK);
 	cost = cost_of(fx, "/films", NULL);
@@ -1156,6 +1160,439 @@ test_pages(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(cards);
 }
 
+/* ── A series' page from its figures, as from every episode's facts ─ */
+
+/*
+ * What a series' page says of every season without reading its episodes
+ * (axis_tv_get_figures(), season-on-open) is what it said from every
+ * episode's facts: the series' counts, state, sentence and the episodes
+ * that need attention; each season's head (how many episodes, with a file,
+ * wanted, aired and monitored, with no air date, whether it is monitored);
+ * the gone episodes, those a change of numbering kept, the held ones, the
+ * downloads, and whether anything is in flight.  Every series of the varied
+ * library, whose episodes are in every state.
+ */
+static void
+test_figures_as_derived(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) ids = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *list = NULL;
+	AxisTvRules rules;
+	guint lacked_seen = 0;
+	guint held_seen = 0;
+	guint attention_seen = 0;
+	guint i;
+
+	make_varied(fx);
+	make_settled(fx);
+	/* Some gone episodes were kept by a change of numbering: of another
+	 * numbering than the one their series follows. */
+	sql(fx, "UPDATE series_episode e SET source = CASE WHEN s.episode_source LIKE 'tvdb%%' THEN 'tmdb-aired'"
+		" ELSE 'tvdb-aired' END FROM series s WHERE s.id = e.series_id AND e.gone_at IS NOT NULL AND e.series_id %% 4 = 0");
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series_episode e JOIN series s ON s.id = e.series_id"
+		" WHERE e.gone_at IS NOT NULL AND e.source <> s.episode_source"), >, 0);
+	list = axis_test_db_query(fx->t->db, "SELECT string_agg(id::text, ',' ORDER BY id) FROM series");
+	ids = g_ptr_array_new_with_free_func(g_free);
+	{
+		g_auto(GStrv) each = g_strsplit(list, ",", -1);
+
+		for (i = 0; each[i] != NULL; i++)
+			g_ptr_array_add(ids, g_strdup(each[i]));
+	}
+	g_assert_cmpuint(ids->len, ==, VARIED_SERIES + SETTLED_SERIES);
+	axis_tv_get_rules(fx->tv, &rules);
+	for (i = 0; i < ids->len; i++) {
+		gint64 id = g_ascii_strtoll(g_ptr_array_index(ids, i), NULL, 10);
+		g_autoptr(GPtrArray) episodes = NULL;
+		AxisTvSeries *series = NULL;
+		AxisTvSummary *derived;
+		AxisTvFigures figures;
+		guint gone = 0;
+		guint lacked = 0;
+		guint held = 0;
+		guint downloading = 0;
+		gboolean in_flight = FALSE;
+		guint k;
+
+		g_assert_true(axis_tv_get(fx->tv, id, &series, &episodes, &error));
+		g_assert_no_error(error);
+		derived = axis_tv_summary_new(series, episodes, &rules);
+		g_assert_true(axis_tv_get_figures(fx->tv, id, TRUE, &figures, &error));
+		g_assert_no_error(error);
+		assert_same_summary(figures.summary, derived);
+		/* Each season's head, as the page counted it from the facts. */
+		for (k = 0; k < figures.seasons->len; k++) {
+			const AxisTvSeasonFigures *f = &g_array_index(figures.seasons, AxisTvSeasonFigures, k);
+			AxisTvSeasonFigures d;
+			guint j;
+
+			memset(&d, 0, sizeof(d));
+			for (j = 0; j < episodes->len; j++) {
+				const AxisTvEpisode *e = g_ptr_array_index(episodes, j);
+				AxisTvState state;
+
+				if (e->season != f->season || e->gone)
+					continue;
+				state = axis_tv_episode_derive(e, series, &rules, NULL);
+				d.episodes++;
+				d.monitored = e->season_monitored;
+				d.have += e->n_files > 0 ? 1 : 0;
+				d.wanted += state == AXIS_TV_WANTED || state == AXIS_TV_ATTENTION ? 1 : 0;
+				d.aired += e->monitored && axis_tv_episode_aired(e, &rules, NULL) ? 1 : 0;
+				d.undated += state == AXIS_TV_NOT_AIRED && e->air_date == NULL && !axis_tv_episode_in_flight(e) ?
+					1 : 0;
+			}
+			g_assert_cmpuint(f->episodes, >, 0);
+			g_assert_cmpuint(f->episodes, ==, d.episodes);
+			g_assert_cmpuint(f->have, ==, d.have);
+			g_assert_cmpuint(f->wanted, ==, d.wanted);
+			g_assert_cmpuint(f->aired, ==, d.aired);
+			g_assert_cmpuint(f->undated, ==, d.undated);
+			g_assert_cmpint(f->monitored, ==, d.monitored);
+			if (k > 0)
+				g_assert_cmpint(g_array_index(figures.seasons, AxisTvSeasonFigures, k - 1).season, <, f->season);
+		}
+		for (k = 0; k < episodes->len; k++) {
+			const AxisTvEpisode *e = g_ptr_array_index(episodes, k);
+			guint j;
+			gboolean listed = FALSE;
+
+			if (e->gone) {
+				if (g_strcmp0(e->source, series->episode_source) == 0)
+					gone++;
+				else
+					lacked++;
+				continue;
+			}
+			for (j = 0; j < figures.seasons->len && !listed; j++)
+				listed = g_array_index(figures.seasons, AxisTvSeasonFigures, j).season == e->season;
+			g_assert_true(listed);
+			held += axis_tv_hold_stops(e->search_hold) ? 1 : 0;
+			downloading += axis_tv_episode_in_flight(e) && e->download_known &&
+				e->download_state == AXIS_DOWNLOAD_DOWNLOADING ? 1 : 0;
+			in_flight = in_flight || axis_tv_episode_in_flight(e);
+		}
+		g_assert_cmpuint(figures.gone, ==, gone);
+		g_assert_cmpuint(figures.lacked, ==, lacked);
+		g_assert_cmpuint(figures.held, ==, held);
+		g_assert_cmpuint(figures.downloading, ==, downloading);
+		g_assert_cmpint(figures.in_flight, ==, in_flight);
+		lacked_seen += lacked;
+		held_seen += held;
+		attention_seen += derived->attention->len;
+		/* Without the episodes that need attention: the same counts. */
+		axis_tv_figures_clear(&figures);
+		g_assert_true(axis_tv_get_figures(fx->tv, id, FALSE, &figures, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(figures.summary->attention->len, ==, 0);
+		g_assert_cmpuint(figures.summary->counts[AXIS_TV_ATTENTION], ==, derived->attention->len);
+		axis_tv_figures_clear(&figures);
+		axis_tv_summary_free(derived);
+	}
+	/* The library is what it claims. */
+	g_assert_cmpuint(lacked_seen, >, 0);
+	g_assert_cmpuint(held_seen, >, 0);
+	g_assert_cmpuint(attention_seen, >, 0);
+	/* A series that is not there. */
+	{
+		AxisTvFigures figures;
+
+		g_assert_false(axis_tv_get_figures(fx->tv, 999999, TRUE, &figures, &error));
+		g_assert_error(error, AXIS_TV_ERROR, AXIS_TV_ERROR_NOT_FOUND);
+		g_assert_null(figures.summary);
+		g_clear_error(&error);
+	}
+}
+
+/* ── A long series: a season's episodes when it is opened ───────── */
+
+#define LONG_SEASONS  26
+#define LONG_EPISODES 60
+#define LONG_SPECIALS 10
+#define LONG_WHERE    "e.series_id = (SELECT s.id FROM series s JOIN meta_title t ON t.id = s.title_id" \
+	" WHERE t.provider_id = 'long1')"
+
+/*
+ * One series of 26 seasons of 60 episodes and 10 specials (1,570 episodes),
+ * as a long-running series has: every aired episode of the first 25
+ * seasons in the library but one in thirteen, which is wanted; of those, the
+ * ones of every fifth season need attention (the profile rejected what was
+ * found); one downloads; the last 20 of season 26 have not aired.
+ */
+static gint64
+make_long_series(Fixture *fx)
+{
+	sql(fx, "WITH t AS (INSERT INTO meta_title (kind, title, year, status, provider, provider_id)"
+		" VALUES ('series', 'Generated Long Series', 2000, 'continuing', 'fixture', 'long1') RETURNING id),"
+		" s AS (INSERT INTO series (title_id, quality_profile_id, root_id) SELECT t.id,"
+		"  (SELECT id FROM quality_profile WHERE slug = 'balanced'), %" G_GINT64_FORMAT " FROM t RETURNING id),"
+		" n AS (INSERT INTO series_season (series_id, number, monitored) SELECT s.id, g, g > 0 FROM s,"
+		"  generate_series(0, %d) g RETURNING 1)"
+		" INSERT INTO series_episode (series_id, season_number, number, title, air_date, monitored)"
+		" SELECT s.id, g, e, 'Long Part ' || g || '.' || e,"
+		"  CASE WHEN g = %d AND e > 40 THEN DATE '2026-12-01' + e ELSE DATE '2000-01-03' + g * 7 * 39 + e END, g > 0"
+		" FROM s, generate_series(0, %d) g, generate_series(1, CASE WHEN g = 0 THEN %d ELSE %d END) e",
+		fx->root_id, LONG_SEASONS, LONG_SEASONS, LONG_SEASONS, LONG_SPECIALS, LONG_EPISODES);
+	add_files(fx, LONG_WHERE " AND e.season_number > 0 AND e.number % 13 <> 0 AND e.air_date < DATE '2026-11-01'",
+		"'webdl_1080p'", "", "", "long");
+	add_searches(fx, LONG_WHERE " AND e.season_number % 5 = 0 AND e.number % 13 = 0", "none_acceptable", "scheduled", 0);
+	add_searches(fx, LONG_WHERE " AND e.season_number % 5 <> 0 AND e.number % 13 = 0", "nothing_found", "scheduled", 0);
+	add_grabs(fx, LONG_WHERE " AND e.season_number = 3 AND e.number = 26", "downloading", FALSE, FALSE);
+	sql(fx, "ANALYZE");
+	return qi(fx, "SELECT s.id FROM series s JOIN meta_title t ON t.id = s.title_id WHERE t.provider_id = 'long1'");
+}
+
+/* How many times @needle is in @html. */
+static guint
+count_of(
+	const gchar *html,
+	const gchar *needle
+){
+	const gchar *at;
+	guint n = 0;
+
+	for (at = strstr(html, needle); at != NULL; at = strstr(at + strlen(needle), needle))
+		n++;
+	return n;
+}
+
+/* The opening tags of @html. */
+static guint
+tags_of(const gchar *html)
+{
+	const gchar *at;
+	guint n = 0;
+
+	for (at = strchr(html, '<'); at != NULL; at = strchr(at + 1, '<'))
+		n += g_ascii_isalpha(at[1]) ? 1 : 0;
+	return n;
+}
+
+/* The id of the episode @season x @number of the long series. */
+static gint64
+long_episode(
+	Fixture *fx,
+	gint     season,
+	gint     number
+){
+	g_autofree gchar *text = g_strdup_printf("SELECT e.id FROM series_episode e WHERE " LONG_WHERE
+		" AND e.season_number = %d AND e.number = %d", season, number);
+
+	return qi(fx, text);
+}
+
+/* Whether @html holds the row of the episode @id. */
+static gboolean
+has_row(
+	const gchar *html,
+	gint64       id
+){
+	g_autofree gchar *needle = g_strdup_printf("id=\"episode-%" G_GINT64_FORMAT "\"", id);
+
+	return strstr(html, needle) != NULL;
+}
+
+static void
+test_series_seasons(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const htmx[] = { "HX-Request", "true", NULL };
+	g_autofree gchar *viewer = axis_web_auth_open_test_session(fx->auth, "viewer", AXIS_USER_ROLE_USER);
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *path = NULL;
+	gint64 series_id;
+	AxisTestReply reply;
+	guint episodes;
+	guint statements;
+	gint64 began;
+	gint64 ms;
+
+	series_id = make_long_series(fx);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series_episode e WHERE " LONG_WHERE), ==,
+		LONG_SEASONS * LONG_EPISODES + LONG_SPECIALS);
+	page = g_strdup_printf("/series/%" G_GINT64_FORMAT, series_id);
+
+	/* The first view: its size, its tags, its rows, and what it read. */
+	episodes = axis_tv_episodes_read();
+	statements = axis_db_pool_get_statements_sent(fx->t->pool);
+	began = g_get_monotonic_time();
+	reply = get_page(fx, page);
+	ms = (g_get_monotonic_time() - began) / 1000;
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_test_message("the first view of a series of %d episodes in %d seasons and the specials: %" G_GINT64_FORMAT " ms, %"
+		G_GSIZE_FORMAT " bytes, %u tags, %u episode rows, %u forms, %u statements, %u episodes' facts read",
+		LONG_SEASONS * LONG_EPISODES + LONG_SPECIALS, LONG_SEASONS, ms, reply.length, tags_of(reply.body),
+		count_of(reply.body, "id=\"episode-"), count_of(reply.body, "<form"),
+		axis_db_pool_get_statements_sent(fx->t->pool) - statements, axis_tv_episodes_read() - episodes);
+	/* The live fragment of the page as it was loaded: the latest season open. */
+	{
+		g_autofree gchar *lines = g_strdup_printf("%s/activity?open=&open=%d", page, LONG_SEASONS);
+		AxisTestReply live;
+
+		episodes = axis_tv_episodes_read();
+		began = g_get_monotonic_time();
+		live = axis_test_web_request(fx->session, fx->port, "GET", lines, fx->admin, htmx, NULL);
+		g_assert_cmpuint(live.status, ==, 200);
+		g_test_message("its live fragment: %" G_GINT64_FORMAT " ms, %" G_GSIZE_FORMAT " bytes, %u episodes' facts read",
+			(g_get_monotonic_time() - began) / 1000, live.length, axis_tv_episodes_read() - episodes);
+		/* Only the open season's lines and buttons. */
+		g_assert_cmpuint(axis_tv_episodes_read() - episodes, ==, LONG_EPISODES);
+		g_assert_true(strstr(live.body, "id=\"activity-season-26\"") != NULL);
+		g_assert_null(strstr(live.body, "id=\"activity-season-3\""));
+		{
+			g_autofree gchar *mine = g_strdup_printf("id=\"activity-episode-%" G_GINT64_FORMAT "\"",
+				long_episode(fx, LONG_SEASONS, 1));
+			g_autofree gchar *other = g_strdup_printf("id=\"activity-episode-%" G_GINT64_FORMAT "\"",
+				long_episode(fx, 3, 26));
+
+			assert_contains(live.body, mine);
+			assert_lacks(live.body, other);
+		}
+		/* The series' own line still counts what downloads in a closed season. */
+		assert_contains(live.body, "1 episode is downloading.");
+		axis_test_reply_clear(&live);
+	}
+
+	/* The first view holds the rows of the open season only: the latest. */
+	g_assert_cmpuint(count_of(reply.body, "id=\"episode-"), ==, LONG_EPISODES);
+	g_assert_true(has_row(reply.body, long_episode(fx, LONG_SEASONS, 1)));
+	g_assert_true(has_row(reply.body, long_episode(fx, LONG_SEASONS, LONG_EPISODES)));
+	g_assert_false(has_row(reply.body, long_episode(fx, LONG_SEASONS - 1, 1)));
+	g_assert_false(has_row(reply.body, long_episode(fx, 1, 1)));
+	g_assert_false(has_row(reply.body, long_episode(fx, 0, 1)));
+	/* It read the facts of that season, and of the episodes that need
+	 * attention (listed at the top, in other seasons), and no others. */
+	g_assert_cmpuint(axis_tv_episodes_read() - episodes, <=, LONG_EPISODES + 5 * 4);
+	/* A closed season says what it says today, and fetches its rows when it
+	 * is opened, with a plain link for a browser without scripts. */
+	assert_contains(reply.body, "<p class=\"season-name\">Season 1</p>");
+	assert_contains(reply.body, "56 of 60 episodes in the library, 4 wanted");
+	path = g_strdup_printf("hx-get=\"/series/%" G_GINT64_FORMAT "/season/1\"", series_id);
+	assert_contains(reply.body, path);
+	g_clear_pointer(&path, g_free);
+	assert_contains(reply.body, "hx-trigger=\"toggle once\"");
+	path = g_strdup_printf("href=\"/series/%" G_GINT64_FORMAT "?season=1#season-1\">Show the episodes of season 1</a>",
+		series_id);
+	assert_contains(reply.body, path);
+	g_clear_pointer(&path, g_free);
+	assert_contains(reply.body, ">Show the specials</a>");
+	/* The header counts every season's episodes, and names the ones that need
+	 * attention in closed seasons, linked to their rows. */
+	assert_contains(reply.body, "20 episodes need attention.");
+	path = g_strdup_printf("/series/%" G_GINT64_FORMAT "/releases?episode=%" G_GINT64_FORMAT, series_id,
+		long_episode(fx, 5, 13));
+	assert_contains(reply.body, path);
+	g_clear_pointer(&path, g_free);
+	assert_contains(reply.body, "1 episode is downloading.");
+	axis_test_reply_clear(&reply);
+
+	/* Opening a season (htmx): that season's rows, and no others. */
+	path = g_strdup_printf("%s/season/1", page);
+	episodes = axis_tv_episodes_read();
+	began = g_get_monotonic_time();
+	reply = axis_test_web_request(fx->session, fx->port, "GET", path, fx->admin, htmx, NULL);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_test_message("opening season 1: %" G_GINT64_FORMAT " ms, %" G_GSIZE_FORMAT " bytes, %u tags, %u episodes' facts read",
+		(g_get_monotonic_time() - began) / 1000, reply.length, tags_of(reply.body), axis_tv_episodes_read() - episodes);
+	g_assert_cmpuint(axis_tv_episodes_read() - episodes, ==, LONG_EPISODES);
+	g_assert_cmpuint(count_of(reply.body, "id=\"episode-"), ==, LONG_EPISODES);
+	g_assert_true(has_row(reply.body, long_episode(fx, 1, 1)));
+	g_assert_false(has_row(reply.body, long_episode(fx, 2, 1)));
+	g_assert_false(has_row(reply.body, long_episode(fx, LONG_SEASONS, 1)));
+	/* A fragment: no page around it, the season's buttons in it. */
+	assert_lacks(reply.body, "<html");
+	assert_contains(reply.body, "class=\"season-body\"");
+	assert_contains(reply.body, "Search for this season");
+	assert_contains(reply.body, "Save monitoring of this season");
+	assert_contains(reply.body, "class=\"season-shown\" type=\"hidden\" name=\"open\" value=\"1\"");
+	axis_test_reply_clear(&reply);
+	/* A viewer: the same rows, no button. */
+	reply = axis_test_web_request(fx->session, fx->port, "GET", path, viewer, htmx, NULL);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(count_of(reply.body, "id=\"episode-"), ==, LONG_EPISODES);
+	assert_lacks(reply.body, "<form");
+	assert_lacks(reply.body, "Search for this season");
+	axis_test_reply_clear(&reply);
+	/* Without scripts: the page with that season open. */
+	reply = get_page(fx, path);
+	g_assert_cmpuint(reply.status, ==, 303);
+	{
+		g_autofree gchar *location = g_strdup_printf("/series/%" G_GINT64_FORMAT "?season=1#season-1", series_id);
+
+		g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, location);
+	}
+	axis_test_reply_clear(&reply);
+	g_clear_pointer(&path, g_free);
+	/* A season the series does not have, and a series that is not there. */
+	path = g_strdup_printf("%s/season/%d", page, LONG_SEASONS + 1);
+	reply = axis_test_web_request(fx->session, fx->port, "GET", path, fx->admin, htmx, NULL);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	g_clear_pointer(&path, g_free);
+	reply = axis_test_web_request(fx->session, fx->port, "GET", "/series/999999/season/1", fx->admin, htmx, NULL);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	reply = axis_test_web_request(fx->session, fx->port, "GET", "/series/1/season/x", fx->admin, htmx, NULL);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+
+	/* ?season=N opens that season, and only it is read. */
+	path = g_strdup_printf("%s?season=3", page);
+	episodes = axis_tv_episodes_read();
+	reply = get_page(fx, path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(count_of(reply.body, "id=\"episode-"), ==, LONG_EPISODES);
+	g_assert_true(has_row(reply.body, long_episode(fx, 3, 26)));
+	g_assert_false(has_row(reply.body, long_episode(fx, LONG_SEASONS, 1)));
+	g_assert_cmpuint(axis_tv_episodes_read() - episodes, <=, LONG_EPISODES + 5 * 4);
+	axis_test_reply_clear(&reply);
+	g_clear_pointer(&path, g_free);
+	/* ?episode=ID opens the season that holds it. */
+	path = g_strdup_printf("%s?episode=%" G_GINT64_FORMAT, page, long_episode(fx, 7, 2));
+	reply = get_page(fx, path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(count_of(reply.body, "id=\"episode-"), ==, LONG_EPISODES);
+	g_assert_true(has_row(reply.body, long_episode(fx, 7, 2)));
+	axis_test_reply_clear(&reply);
+	g_clear_pointer(&path, g_free);
+	/* The specials, by ?season=0. */
+	path = g_strdup_printf("%s?season=0", page);
+	reply = get_page(fx, path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(count_of(reply.body, "id=\"episode-"), ==, LONG_SPECIALS);
+	g_assert_true(has_row(reply.body, long_episode(fx, 0, 1)));
+	axis_test_reply_clear(&reply);
+	g_clear_pointer(&path, g_free);
+
+	/* The live fragment of a page where two seasons were opened. */
+	path = g_strdup_printf("%s/activity?open=&open=3&open=%d", page, LONG_SEASONS);
+	episodes = axis_tv_episodes_read();
+	reply = axis_test_web_request(fx->session, fx->port, "GET", path, fx->admin, htmx, NULL);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(axis_tv_episodes_read() - episodes, ==, 2 * LONG_EPISODES);
+	assert_contains(reply.body, "id=\"activity-season-3\"");
+	assert_contains(reply.body, "id=\"act-season-3\"");
+	assert_lacks(reply.body, "id=\"activity-season-1\"");
+	assert_contains(reply.body, "hx-include=\".season-shown\"");
+	axis_test_reply_clear(&reply);
+	g_clear_pointer(&path, g_free);
+
+	/* More episodes need attention than the page reads the facts of: it
+	 * names those it read, and counts every one (four in each aired season
+	 * but the one of S03E26, which downloads, and three of the latest). */
+	sql(fx, "UPDATE series_search SET outcome = 'none_acceptable', outcome_text = 'As the test made it: none_acceptable.'"
+		" WHERE outcome = 'nothing_found' AND series_id = %" G_GINT64_FORMAT, series_id);
+	episodes = axis_tv_episodes_read();
+	reply = get_page(fx, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(axis_tv_episodes_read() - episodes, ==, LONG_EPISODES + AXIS_TV_ATTENTION_READ);
+	assert_contains(reply.body, "102 episodes need attention.");
+	assert_contains(reply.body, "and 96 more</span>");
+	assert_contains(reply.body, "And 2 more episodes: ");
+	assert_contains(reply.body, "/series/wanted?state=attention");
+	axis_test_reply_clear(&reply);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1164,6 +1601,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/tv-scale/counted-as-derived", Fixture, NULL, test_counted_as_derived);
 	AXIS_TEST_ADD_DB_CASE("/web/tv-scale/wanted-pages", Fixture, NULL, test_wanted_pages);
 	AXIS_TEST_ADD_DB_CASE("/web/tv-scale/pages", Fixture, NULL, test_pages);
+	AXIS_TEST_ADD_DB_CASE("/web/tv-scale/figures-as-derived", Fixture, NULL, test_figures_as_derived);
+	AXIS_TEST_ADD_DB_CASE("/web/tv-scale/series-seasons", Fixture, NULL, test_series_seasons);
 
 	return g_test_run();
 }

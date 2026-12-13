@@ -452,12 +452,17 @@ static const gchar episodes_select[] =
  * (axis_tv_episodes_read()). */
 static gint episodes_read;
 
-/* Which episodes: a series' (or several'), the ones named, or those that air
- * between two days; $2: the gone ones too. */
+/* Which episodes: a series' (or several'), the ones named, those that air
+ * between two days, some seasons of one series, or a series' that a change of
+ * numbering kept without a counterpart (gone, of another numbering than the
+ * series follows: $2 must be true for them); $2: the gone ones too. */
 static const gchar *const episodes_where[] = {
 	" WHERE e.series_id = ANY ($1::bigint[])",
 	" WHERE e.id = ANY ($1::bigint[])",
-	" WHERE e.air_date BETWEEN ($1::date[])[1] AND ($1::date[])[2]"
+	" WHERE e.air_date BETWEEN ($1::date[])[1] AND ($1::date[])[2]",
+	" WHERE e.series_id = ($1::bigint[])[1] AND e.season_number = ANY (($1::bigint[])[2:])",
+	" WHERE e.series_id = ANY ($1::bigint[]) AND e.gone_at IS NOT NULL AND e.source IS NOT NULL"
+	" AND e.source IS DISTINCT FROM (SELECT sx.episode_source FROM series sx WHERE sx.id = e.series_id)"
 };
 
 #define EPISODES_ORDER \
@@ -771,60 +776,100 @@ axis_tv_store_schedule_series(
 enum
 {
 	C_SERIES, C_MONITORED, C_AIR, C_GRAB, C_GRAB_COMPLETED, C_DOWNLOAD, C_IMPORT_STATE, C_REMOVAL, C_JOB, C_FILES,
-	C_KEPT, C_KEPT_BROUGHT, C_QUALITIES, C_OUTCOME, C_PERSON_ONLY, C_COUNT, C_MEMBERS
+	C_KEPT, C_KEPT_BROUGHT, C_QUALITIES, C_OUTCOME, C_PERSON_ONLY, C_COUNT, C_MEMBERS, C_SEASON
 };
 
-static const gchar classes_select[] =
-	"WITH " JOBS_IN_FLIGHT ", " REMOVALS_PENDING ","
-	" og AS MATERIALIZED (SELECT ge.episode_id, gg.completed_at IS NOT NULL AS completed, gg.download_id"
-	"   FROM series_grab_episode ge JOIN series_grab gg ON gg.id = ge.grab_id WHERE ge.open),"
-	" imp AS MATERIALIZED (SELECT DISTINCT ON (ii.download_id) ii.download_id, ii.state FROM import ii"
-	"   WHERE ii.download_id IN (SELECT og.download_id FROM og WHERE og.download_id IS NOT NULL)"
-	"   ORDER BY ii.download_id, ii.id DESC),"
-	" conv AS (SELECT DISTINCT ON (c.file_id) c.file_id, 'c' || coalesce(c.source_quality, '') AS made FROM conversion c"
-	"   WHERE c.state = 'done' AND c.outcome = 'replace' ORDER BY c.file_id, c.id DESC),"
-	/* As the episode facts' own: the fields files_quality() reads, without
-	 * the release's name, which no state depends on. */
-	" f AS (SELECT sfe.episode_id, bool_or(sf.kept) AS kept,"
-	"   coalesce(bool_and(sf.kept_how IS NOT DISTINCT FROM '" AXIS_TV_KEPT_HOW_BROUGHT "'"
-	"    AND sf.hand_how IS NOT DISTINCT FROM 'brought') FILTER (WHERE sf.kept), false) AS kept_brought,"
-	/* (In no stated order: an episode of two files may make two classes of
-	 * the same facts, which count the same; ordering the files of every
-	 * episode sorted every file of the library.) */
-	"   string_agg(coalesce(sf.quality, '') || ':' || coalesce(conv.made, '') || ':' || coalesce(sf.resolution, '')"
-	"    || ':', E'\\x1f') AS qualities"
-	"   FROM series_file_episode sfe JOIN series_file sf ON sf.file_id = sfe.file_id"
-	"   JOIN library_file lf ON lf.id = sf.file_id AND lf.state = 'present'"
-	"   LEFT JOIN conv ON conv.file_id = lf.id"
-	"   WHERE ($1::bigint[] IS NULL OR sf.series_id = ANY ($1::bigint[])) GROUP BY sfe.episode_id),"
-	" x AS (SELECT e.id, e.series_id, e.season_number, e.number, e.monitored, e.air_date,"
-	"   CASE WHEN e.air_date IS NULL THEN 0 WHEN e.air_date <= DATE '1970-01-01' THEN 1"
-	"    WHEN e.air_date <= $2::date THEN 2 ELSE 3 END AS air,"
-	"   og.episode_id IS NOT NULL AS grab, coalesce(og.completed, false) AS grab_completed,"
-	"   og.download_id IS NOT NULL AS download, imp.state AS import_state, rp.episode_id IS NOT NULL AS removal,"
-	"   " JOBS_STATE " AS job, f.episode_id IS NOT NULL AS files, coalesce(f.kept, false) AS kept,"
-	"   coalesce(f.kept_brought, false) AS kept_brought, f.qualities, ls.outcome, coalesce(ls.person_only, false)"
-	"    AS person_only"
-	"   FROM series_episode e"
-	JOBS_JOINS("e")
-	"   LEFT JOIN rp ON rp.episode_id = e.id"
-	"   LEFT JOIN og ON og.episode_id = e.id"
-	"   LEFT JOIN imp ON imp.download_id = og.download_id"
-	"   LEFT JOIN f ON f.episode_id = e.id"
-	"   LEFT JOIN LATERAL (SELECT s2.outcome, s2.n_person_only > 0 AS person_only FROM series_search s2"
-	"    WHERE s2.episode_id = e.id AND s2.finished_at IS NOT NULL AND s2.cause <> 'list'"
-	"    AND e.monitored AND e.air_date <= $2::date AND f.episode_id IS NULL AND og.episode_id IS NULL"
-	"    ORDER BY s2.id DESC LIMIT 1) ls ON true"
-	"   WHERE e.gone_at IS NULL AND ($1::bigint[] IS NULL OR e.series_id = ANY ($1::bigint[])))"
-	" SELECT x.series_id, x.monitored, min(x.air_date)::text, x.grab, x.grab_completed, x.download, x.import_state,"
-	"  x.removal, x.job, x.files, x.kept, x.kept_brought, x.qualities, x.outcome, x.person_only, count(*),"
-	"  string_agg(x.season_number || ':' || x.number || ':' || x.id, ',') FILTER (WHERE"
+/* The classes, with the members a FILTER condition names (in SQL), and
+ * with @season (", x.season_number", or "") a class within a season too:
+ * its number after the members. */
+#define CLASSES_OF(members, season) \
+	"WITH " JOBS_IN_FLIGHT ", " REMOVALS_PENDING "," \
+	" og AS MATERIALIZED (SELECT ge.episode_id, gg.completed_at IS NOT NULL AS completed, gg.download_id" \
+	"   FROM series_grab_episode ge JOIN series_grab gg ON gg.id = ge.grab_id WHERE ge.open)," \
+	" imp AS MATERIALIZED (SELECT DISTINCT ON (ii.download_id) ii.download_id, ii.state FROM import ii" \
+	"   WHERE ii.download_id IN (SELECT og.download_id FROM og WHERE og.download_id IS NOT NULL)" \
+	"   ORDER BY ii.download_id, ii.id DESC)," \
+	" conv AS (SELECT DISTINCT ON (c.file_id) c.file_id, 'c' || coalesce(c.source_quality, '') AS made FROM conversion c" \
+	"   WHERE c.state = 'done' AND c.outcome = 'replace' ORDER BY c.file_id, c.id DESC)," \
+	/* As the episode facts' own: the fields files_quality() reads, without \
+	 * the release's name, which no state depends on. */ \
+	" f AS (SELECT sfe.episode_id, bool_or(sf.kept) AS kept," \
+	"   coalesce(bool_and(sf.kept_how IS NOT DISTINCT FROM '" AXIS_TV_KEPT_HOW_BROUGHT "'" \
+	"    AND sf.hand_how IS NOT DISTINCT FROM 'brought') FILTER (WHERE sf.kept), false) AS kept_brought," \
+	/* (In no stated order: an episode of two files may make two classes of \
+	 * the same facts, which count the same; ordering the files of every \
+	 * episode sorted every file of the library.) */ \
+	"   string_agg(coalesce(sf.quality, '') || ':' || coalesce(conv.made, '') || ':' || coalesce(sf.resolution, '')" \
+	"    || ':', E'\\x1f') AS qualities" \
+	"   FROM series_file_episode sfe JOIN series_file sf ON sf.file_id = sfe.file_id" \
+	"   JOIN library_file lf ON lf.id = sf.file_id AND lf.state = 'present'" \
+	"   LEFT JOIN conv ON conv.file_id = lf.id" \
+	"   WHERE ($1::bigint[] IS NULL OR sf.series_id = ANY ($1::bigint[])) GROUP BY sfe.episode_id)," \
+	" x AS (SELECT e.id, e.series_id, e.season_number, e.number, e.monitored, e.air_date," \
+	"   CASE WHEN e.air_date IS NULL THEN 0 WHEN e.air_date <= DATE '1970-01-01' THEN 1" \
+	"    WHEN e.air_date <= $2::date THEN 2 ELSE 3 END AS air," \
+	"   og.episode_id IS NOT NULL AS grab, coalesce(og.completed, false) AS grab_completed," \
+	"   og.download_id IS NOT NULL AS download, imp.state AS import_state, rp.episode_id IS NOT NULL AS removal," \
+	"   " JOBS_STATE " AS job, f.episode_id IS NOT NULL AS files, coalesce(f.kept, false) AS kept," \
+	"   coalesce(f.kept_brought, false) AS kept_brought, f.qualities, ls.outcome, coalesce(ls.person_only, false)" \
+	"    AS person_only" \
+	"   FROM series_episode e" \
+	JOBS_JOINS("e") \
+	"   LEFT JOIN rp ON rp.episode_id = e.id" \
+	"   LEFT JOIN og ON og.episode_id = e.id" \
+	"   LEFT JOIN imp ON imp.download_id = og.download_id" \
+	"   LEFT JOIN f ON f.episode_id = e.id" \
+	"   LEFT JOIN LATERAL (SELECT s2.outcome, s2.n_person_only > 0 AS person_only FROM series_search s2" \
+	"    WHERE s2.episode_id = e.id AND s2.finished_at IS NOT NULL AND s2.cause <> 'list'" \
+	"    AND e.monitored AND e.air_date <= $2::date AND f.episode_id IS NULL AND og.episode_id IS NULL" \
+	"    ORDER BY s2.id DESC LIMIT 1) ls ON true" \
+	"   WHERE e.gone_at IS NULL AND ($1::bigint[] IS NULL OR e.series_id = ANY ($1::bigint[])))" \
+	" SELECT x.series_id, x.monitored, min(x.air_date)::text, x.grab, x.grab_completed, x.download, x.import_state," \
+	"  x.removal, x.job, x.files, x.kept, x.kept_brought, x.qualities, x.outcome, x.person_only, count(*)," \
+	"  string_agg(x.season_number || ':' || x.number || ':' || x.id, ',') FILTER (WHERE" \
+	members ")" season \
+	" FROM x GROUP BY x.series_id, x.monitored, x.air, CASE WHEN x.air = 1 THEN x.air_date END, x.grab," \
+	"  x.grab_completed, x.download, x.import_state, x.removal, x.job, x.files, x.kept, x.kept_brought, x.qualities," \
+	"  x.outcome, x.person_only" season
+
+static const gchar classes_select[] = CLASSES_OF(
 	"   ($3::text = 'wanted' AND (x.removal OR x.job IS NOT NULL OR x.grab"
 	"    OR (NOT x.files AND x.monitored AND x.air = 2)))"
-	"   OR ($3::text = 'upgrade' AND x.files AND x.monitored AND NOT x.kept))"
-	" FROM x GROUP BY x.series_id, x.monitored, x.air, CASE WHEN x.air = 1 THEN x.air_date END, x.grab,"
-	"  x.grab_completed, x.download, x.import_state, x.removal, x.job, x.files, x.kept, x.kept_brought, x.qualities,"
-	"  x.outcome, x.person_only";
+	"   OR ($3::text = 'upgrade' AND x.files AND x.monitored AND NOT x.kept)", "");
+
+/* One series' classes within each season (axis_tv_store_figures()); with $3
+ * 'attention', the members of every class that may need attention: in a grab,
+ * left at its client, or monitored, aired and without a file. */
+static const gchar classes_by_season_select[] = CLASSES_OF(
+	"   $3::text = 'attention' AND (x.removal OR x.grab OR (NOT x.files AND x.monitored AND x.air = 2))",
+	", x.season_number");
+
+/*
+ * What else of one series ($1) its page says without reading its episodes,
+ * by season: whether the season is monitored (as an episode's facts say it,
+ * true without a row), and how many of its episodes are gone (of the
+ * numbering the series follows, $2, or none) or kept by a change of
+ * numbering, held apart (AXIS_TV_EPISODE_HELD_SQL, as the facts read it:
+ * an empty hold holds nothing), and downloading at their client.  An
+ * episode is in at most one open grab (series_grab_episode_one_open).
+ */
+static const gchar season_facts_select[] =
+	"SELECT e.season_number, coalesce(bool_or(ss.monitored) FILTER (WHERE e.gone_at IS NULL), true),"
+	" count(*) FILTER (WHERE e.gone_at IS NOT NULL AND (e.source IS NULL OR e.source = $2::text)),"
+	" count(*) FILTER (WHERE e.gone_at IS NOT NULL AND e.source IS NOT NULL AND e.source IS DISTINCT FROM $2::text),"
+	" count(*) FILTER (WHERE e.gone_at IS NULL AND e.search_hold <> '' AND " AXIS_TV_EPISODE_HELD_SQL("e") "),"
+	" count(*) FILTER (WHERE e.gone_at IS NULL AND d.state = 'downloading')"
+	" FROM series_episode e"
+	" LEFT JOIN series_season ss ON ss.series_id = e.series_id AND ss.number = e.season_number"
+	" LEFT JOIN series_grab_episode ge ON ge.episode_id = e.id AND ge.open"
+	" LEFT JOIN series_grab g ON g.id = ge.grab_id"
+	" LEFT JOIN download d ON d.id = g.download_id"
+	" WHERE e.series_id = $1::bigint GROUP BY e.season_number";
+
+enum
+{
+	F_SEASON, F_MONITORED, F_GONE, F_LACKED, F_HELD, F_DOWNLOADING
+};
 
 /* A class as the episode its state is derived from.  It borrows from
  * @result and owns nothing but what files_quality() gives it. */
@@ -990,6 +1035,10 @@ axis_tv_store_statement(const gchar *name)
 {
 	if (g_strcmp0(name, "classes") == 0)
 		return g_strdup(classes_select);
+	if (g_strcmp0(name, "classes-by-season") == 0)
+		return g_strdup(classes_by_season_select);
+	if (g_strcmp0(name, "season-facts") == 0)
+		return g_strdup(season_facts_select);
 	if (g_strcmp0(name, "episodes") == 0)
 		return g_strconcat(episodes_select, episodes_where[AXIS_TV_EPISODES_OF_SERIES], EPISODES_ORDER, NULL);
 	if (g_strcmp0(name, "schedule") == 0)
@@ -1259,6 +1308,277 @@ axis_tv_store_summaries(
 	*summaries = g_ptr_array_new_with_free_func((GDestroyNotify)axis_tv_summary_free);
 	while (series->len > 0)
 		g_ptr_array_add(*summaries, axis_tv_summary_new(g_ptr_array_steal_index(series, 0), episodes, &rules));
+	return TRUE;
+}
+
+/* ── One series' page, before a season is opened ────────────────── */
+
+void
+axis_tv_figures_clear(AxisTvFigures *figures)
+{
+	if (figures == NULL)
+		return;
+	g_clear_pointer(&figures->summary, axis_tv_summary_free);
+	g_clear_pointer(&figures->seasons, g_array_unref);
+	memset(figures, 0, sizeof(*figures));
+}
+
+/* The figures of @season, made when it is not there yet. */
+static AxisTvSeasonFigures *
+season_figures(
+	GArray *seasons,
+	gint    season
+){
+	AxisTvSeasonFigures added;
+	guint i;
+
+	for (i = 0; i < seasons->len; i++) {
+		AxisTvSeasonFigures *f = &g_array_index(seasons, AxisTvSeasonFigures, i);
+
+		if (f->season == season)
+			return f;
+	}
+	memset(&added, 0, sizeof(added));
+	added.season = season;
+	added.monitored = TRUE;
+	g_array_append_val(seasons, added);
+	return &g_array_index(seasons, AxisTvSeasonFigures, seasons->len - 1);
+}
+
+static gint
+compare_seasons(
+	gconstpointer a,
+	gconstpointer b
+){
+	const AxisTvSeasonFigures *x = a;
+	const AxisTvSeasonFigures *y = b;
+
+	return x->season < y->season ? -1 : x->season > y->season;
+}
+
+/* The members "season:number:id,..." of one class of @series_id, added to
+ * @members. */
+static void
+members_add(
+	GArray      *members,
+	gint64       series_id,
+	const gchar *listed
+){
+	g_auto(GStrv) each = NULL;
+	guint k;
+
+	if (listed == NULL || listed[0] == '\0')
+		return;
+	each = g_strsplit(listed, ",", -1);
+	for (k = 0; each[k] != NULL; k++) {
+		AxisTvMember member;
+		gint season = 0;
+		gint number = 0;
+		gint64 id = 0;
+
+		if (sscanf(each[k], "%d:%d:%" G_GINT64_FORMAT, &season, &number, &id) != 3)
+			continue;
+		memset(&member, 0, sizeof(member));
+		member.series_id = series_id;
+		member.id = id;
+		member.season = season;
+		member.number = number;
+		member.state = AXIS_TV_ATTENTION;
+		g_array_append_val(members, member);
+	}
+}
+
+/* The first AXIS_TV_ATTENTION_READ of @members (by season and number),
+ * read whole, each that needs attention an item of @summary's, as
+ * axis_tv_summary_new() makes it. */
+static gboolean
+attention_read(
+	AxisDbConn         *conn,
+	AxisTvSummary      *summary,
+	GArray             *members,
+	const AxisTvRules  *rules,
+	GError            **error
+){
+	g_autoptr(GPtrArray) episodes = NULL;
+	g_autoptr(GString) ids = g_string_new("{");
+	guint i;
+
+	g_array_sort(members, compare_members);
+	for (i = 0; i < members->len && i < AXIS_TV_ATTENTION_READ; i++)
+		g_string_append_printf(ids, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "",
+			g_array_index(members, AxisTvMember, i).id);
+	g_string_append_c(ids, '}');
+	if (!axis_tv_store_episodes_of(conn, AXIS_TV_EPISODES_OF_IDS, ids->str, FALSE, &episodes, error))
+		return FALSE;
+	for (i = 0; i < episodes->len; i++) {
+		const AxisTvEpisode *e = g_ptr_array_index(episodes, i);
+		g_autofree gchar *why = NULL;
+		AxisAcquireAttention kind = AXIS_ACQUIRE_ATTENTION_NONE;
+		AxisTvAttentionItem *item;
+
+		/* (What changed between the two statements is as the later one
+		 * says: an episode no longer in need of it is not named.) */
+		if (e->series_id != summary->series->id || e->gone ||
+		    axis_tv_episode_derive_attention(e, summary->series, rules, &why, &kind) != AXIS_TV_ATTENTION)
+			continue;
+		item = g_new0(AxisTvAttentionItem, 1);
+		item->episode_id = e->id;
+		item->season = e->season;
+		item->number = e->number;
+		item->kind = kind;
+		item->reason = g_steal_pointer(&why);
+		item->search_id = e->search_id;
+		item->import_id = kind == AXIS_ACQUIRE_ATTENTION_IMPORT ? e->import_id : 0;
+		g_ptr_array_add(summary->attention, item);
+	}
+	return TRUE;
+}
+
+gboolean
+axis_tv_store_figures(
+	AxisTv         *self,
+	AxisDbConn     *conn,
+	AxisTvSeries   *series,
+	gboolean        attention,
+	AxisTvFigures  *figures,
+	GError        **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(AxisDbResult) facts = NULL;
+	g_autoptr(GArray) members = g_array_new(FALSE, TRUE, sizeof(AxisTvMember));
+	g_autofree gchar *ids = g_strdup_printf("{%" G_GINT64_FORMAT "}", series->id);
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, series->id);
+	AxisTvSummary *summary = g_new0(AxisTvSummary, 1);
+	AxisTvRules rules;
+	gboolean any = FALSE;
+	gchar aired[11];
+	const gchar *params[3];
+	guint n;
+	guint i;
+
+	memset(figures, 0, sizeof(*figures));
+	summary->series = series;
+	summary->state = AXIS_TV_IN_LIBRARY;
+	summary->attention = g_ptr_array_new_with_free_func((GDestroyNotify)axis_tv_attention_item_free);
+	figures->summary = summary;
+	figures->seasons = g_array_new(FALSE, TRUE, sizeof(AxisTvSeasonFigures));
+	axis_tv_get_rules(self, &rules);
+	/* (As axis_tv_store_overview() counts: the last day that has aired.) */
+	axis_tv_today(rules.now_us - rules.air_delay_s * G_USEC_PER_SEC, aired);
+	params[0] = ids;
+	params[1] = aired;
+	params[2] = attention ? "attention" : "none";
+	if (!axis_db_conn_exec(conn, classes_by_season_select, 3, params, &result, error))
+		return FALSE;
+	n = axis_db_result_get_n_rows(result);
+	for (i = 0; i < n; i++) {
+		AxisAcquireAttention kind = AXIS_ACQUIRE_ATTENTION_NONE;
+		AxisTvSeasonFigures *season;
+		AxisTvEpisode e;
+		AxisTvState state;
+		guint count;
+
+		class_episode(result, i, &e);
+		count = (guint)get_int(result, i, C_COUNT, 0);
+		state = axis_tv_episode_derive_attention(&e, series, &rules, NULL, &kind);
+		summary_count(summary, &e, &rules, state, count, &any);
+		/* What the season's head says, as the page said it from the facts. */
+		season = season_figures(figures->seasons, (gint)get_int(result, i, C_SEASON, 0));
+		season->episodes += count;
+		if (e.n_files > 0)
+			season->have += count;
+		if (state == AXIS_TV_WANTED || state == AXIS_TV_ATTENTION)
+			season->wanted += count;
+		if (e.monitored && axis_tv_episode_aired(&e, &rules, NULL))
+			season->aired += count;
+		if (state == AXIS_TV_NOT_AIRED && e.air_date == NULL && !axis_tv_episode_in_flight(&e))
+			season->undated += count;
+		if (axis_tv_episode_in_flight(&e))
+			figures->in_flight = TRUE;
+		if (attention && state == AXIS_TV_ATTENTION)
+			members_add(members, series->id, axis_db_result_get_text(result, i, C_MEMBERS));
+		g_free(e.worst_release);
+	}
+	params[0] = id;
+	params[1] = series->episode_source;
+	if (!axis_db_conn_exec(conn, season_facts_select, 2, params, &facts, error))
+		return FALSE;
+	n = axis_db_result_get_n_rows(facts);
+	for (i = 0; i < n; i++) {
+		gint number = (gint)get_int(facts, i, F_SEASON, 0);
+		guint k;
+
+		figures->gone += (guint)get_int(facts, i, F_GONE, 0);
+		figures->lacked += (guint)get_int(facts, i, F_LACKED, 0);
+		figures->held += (guint)get_int(facts, i, F_HELD, 0);
+		figures->downloading += (guint)get_int(facts, i, F_DOWNLOADING, 0);
+		/* (A season of gone episodes alone is not shown.) */
+		for (k = 0; k < figures->seasons->len; k++) {
+			AxisTvSeasonFigures *f = &g_array_index(figures->seasons, AxisTvSeasonFigures, k);
+
+			if (f->season == number)
+				f->monitored = get_bool(facts, i, F_MONITORED);
+		}
+	}
+	g_array_sort(figures->seasons, compare_seasons);
+	if (members->len > 0 && !attention_read(conn, summary, members, &rules, error))
+		return FALSE;
+	summary_say(summary);
+	return TRUE;
+}
+
+gboolean
+axis_tv_store_places(
+	AxisDbConn   *conn,
+	gint64        series_id,
+	GPtrArray   **episodes,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, series_id);
+	const gchar *params[1];
+	guint i;
+
+	params[0] = id;
+	if (!axis_db_conn_exec(conn, "SELECT id, season_number, number, coalesce(absolute_number, 0) FROM series_episode"
+	        " WHERE series_id = $1::bigint AND gone_at IS NULL AND season_number > 0"
+	        " ORDER BY season_number, number, id", 1, params, &result, error))
+		return FALSE;
+	*episodes = g_ptr_array_new_with_free_func((GDestroyNotify)axis_tv_episode_free);
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		AxisTvEpisode *e = g_new0(AxisTvEpisode, 1);
+
+		e->id = get_int(result, i, 0, 0);
+		e->series_id = series_id;
+		e->season = (gint)get_int(result, i, 1, 0);
+		e->number = (gint)get_int(result, i, 2, 0);
+		e->absolute = (gint)get_int(result, i, 3, 0);
+		g_ptr_array_add(*episodes, e);
+	}
+	return TRUE;
+}
+
+gboolean
+axis_tv_store_season_of(
+	AxisDbConn  *conn,
+	gint64       series_id,
+	gint64       episode_id,
+	gint        *season,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *series = g_strdup_printf("%" G_GINT64_FORMAT, series_id);
+	g_autofree gchar *episode = g_strdup_printf("%" G_GINT64_FORMAT, episode_id);
+	const gchar *params[2];
+
+	*season = -1;
+	params[0] = episode;
+	params[1] = series;
+	if (!axis_db_conn_exec(conn, "SELECT season_number FROM series_episode WHERE id = $1::bigint"
+	        " AND series_id = $2::bigint AND gone_at IS NULL", 2, params, &result, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(result) > 0)
+		*season = (gint)get_int(result, 0, 0, -1);
 	return TRUE;
 }
 

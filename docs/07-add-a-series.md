@@ -239,6 +239,24 @@ read what Axis found. After a search that found nothing, an episode's
 button reads **Search again now**, and its line says when Axis searches
 again by itself.
 
+The page opens with the latest season unfolded and the other seasons
+folded; the specials come last. A folded season's heading still says
+whether the season is monitored and how many of its episodes are in the
+library and wanted. Axis reads a season's episodes only when you unfold it,
+so a series with many seasons opens quickly: the episodes appear a moment
+after you select the season's heading. To open the page at another season,
+add `?season=` and the season's number to the page's address, for example
+`/series/12?season=1`; `?season=0` opens the specials. A link to one
+episode, with `?episode=` and the episode's number in Axis, opens the season
+that holds it. In a browser that does not run scripts, a folded season
+shows a link, **Show the episodes of season 3** (**Show the specials** for
+the specials), that opens the page with that season unfolded.
+
+Your browser's find (Ctrl+F) searches only the seasons that are unfolded
+or that you unfolded since the page opened, because the page does not
+hold the episodes of a folded season. To find an episode by its title in
+another season, unfold that season first.
+
 ### Anime series
 
 Anime releases are often numbered 1, 2, 3 and on across seasons (an absolute
@@ -520,8 +538,10 @@ happening to them now:
   6 releases and sent one to a download client", "found nothing", or "did
   not finish" and why.
 
-The lines change by themselves while the page is open. When you reload the
-page, they show the state at that moment.
+The lines change by themselves while the page is open: the series' line,
+and the lines of the seasons that are unfolded, or that you unfolded, and
+of their episodes. A folded season's line waits until you unfold it. When
+you reload the page, the lines show the state at that moment.
 
 A search button that would only repeat a search in hand cannot be
 selected. It reads **Searching** or **Waiting for its turn** while that same
@@ -534,8 +554,8 @@ click moves it ahead of them. This keeps clicking from using up an
 indexer's allowance.
 
 After you select a search, **Monitor**, **Stop monitoring** or a **Save** button, the page
-comes back to the episode, season or card you used, and the notice is shown
-there instead of at the top of the page.
+comes back to the episode, season or card you used, with that season
+unfolded, and the notice is shown there instead of at the top of the page.
 
 The **Activity** tab lists everything Axis is doing now, in plain words,
 and what ended in the last hour. The header shows how many things are
@@ -1300,6 +1320,8 @@ happened to every series.
 | **Grab this one** shows **A download is in flight** | Another release that holds one of its episodes is downloading. To take the release you chose instead, see [Replace a download in flight](#replace-a-download-in-flight). |
 | **Needs attention** on an episode | Read the line beside it, and follow its link to what you can do: a missing destination, an offline disk or a search that ended badly. |
 | "No air date is known for it." | Select **Search anyway**, or wait until the provider gives a date. |
+| A folded season shows only **Show the episodes of season 3** when you unfold it | The page could not fetch the season's episodes: the browser does not run scripts, or Axis did not answer. Select the link; it opens the page with that season unfolded. |
+| Your browser's find does not find an episode on the series' page | The episode is in a folded season, whose episodes the page does not hold. Unfold the season, then search again. |
 | Season pack imported but some episodes missing | Open the series and read each episode's state. Axis searches for what is still wanted. |
 | "Nothing new was queued: a search of season 1 ended a moment ago" | That search ran less than a minute ago. Read what it found on the season's line, or ask again at the time the notice gives. |
 | A season search found no pack, and its episodes are searched one by one | This is expected: when no whole-season pack is acceptable, Axis searches for each wanted episode of the season by itself. |
@@ -1370,6 +1392,14 @@ happened to every series.
   That the lines change by themselves while the page is open is checked as
   far as the hub's event and the page's fragment; it has not been seen in a
   browser yet.
+- That a series' page reads the episodes of the unfolded season only, and a
+  folded season's when you unfold it, has run in the tests only, with a
+  made-up series of 26 seasons and 1,570 episodes: the first view went from
+  about 3 MB and 1,570 episode rows to about 140 KB and 60 rows. The headings'
+  counts and the list of what needs attention were checked against the
+  counts made from every episode, on a generated library. Unfolding a season
+  in a browser, and the lines of an unfolded season changing by themselves,
+  have not been seen in a browser yet.
 - The waits of a quality profile for an episode, and its search on the day a
   wait ends, have run in the tests only, with a made-up series and release
   names.

@@ -2221,6 +2221,117 @@ axis_tv_get(
 	return ok;
 }
 
+gboolean
+axis_tv_get_figures(
+	AxisTv         *self,
+	gint64          series_id,
+	gboolean        attention,
+	AxisTvFigures  *figures,
+	GError        **error
+){
+	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
+	AxisTvSeries *series = NULL;
+	gboolean ok;
+
+	memset(figures, 0, sizeof(*figures));
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_tv_store_series_one(conn, series_id, &series, error);
+	if (ok && series == NULL) {
+		g_set_error_literal(error, AXIS_TV_ERROR, AXIS_TV_ERROR_NOT_FOUND, "there is no such series");
+		ok = FALSE;
+	}
+	/* (The figures own the series from here, whatever comes of it.) */
+	if (ok)
+		ok = axis_tv_store_figures(self, conn, series, attention, figures, error);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok)
+		axis_tv_figures_clear(figures);
+	return ok;
+}
+
+gboolean
+axis_tv_get_seasons(
+	AxisTv        *self,
+	gint64         series_id,
+	const GArray  *seasons,
+	GPtrArray    **episodes,
+	GError       **error
+){
+	g_autoptr(GString) which = g_string_new(NULL);
+	AxisDbConn *conn;
+	gboolean ok;
+	guint i;
+
+	*episodes = NULL;
+	g_string_append_printf(which, "{%" G_GINT64_FORMAT, series_id);
+	for (i = 0; seasons != NULL && i < seasons->len; i++)
+		g_string_append_printf(which, ",%d", g_array_index(seasons, gint, i));
+	g_string_append_c(which, '}');
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_tv_store_episodes_of(conn, AXIS_TV_EPISODES_OF_SEASONS, which->str, FALSE, episodes, error);
+	axis_db_pool_release(self->pool, conn);
+	return ok;
+}
+
+gboolean
+axis_tv_get_season_of(
+	AxisTv   *self,
+	gint64    series_id,
+	gint64    episode_id,
+	gint     *season,
+	GError  **error
+){
+	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
+	gboolean ok;
+
+	*season = -1;
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_tv_store_season_of(conn, series_id, episode_id, season, error);
+	axis_db_pool_release(self->pool, conn);
+	return ok;
+}
+
+gboolean
+axis_tv_get_lacked(
+	AxisTv      *self,
+	gint64       series_id,
+	GPtrArray  **episodes,
+	GError     **error
+){
+	g_autofree gchar *ids = g_strdup_printf("{%" G_GINT64_FORMAT "}", series_id);
+	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
+	gboolean ok;
+
+	*episodes = NULL;
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_tv_store_episodes_of(conn, AXIS_TV_EPISODES_OF_LACKED, ids, TRUE, episodes, error);
+	axis_db_pool_release(self->pool, conn);
+	return ok;
+}
+
+gboolean
+axis_tv_get_places(
+	AxisTv      *self,
+	gint64       series_id,
+	GPtrArray  **episodes,
+	GError     **error
+){
+	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
+	gboolean ok;
+
+	*episodes = NULL;
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_tv_store_places(conn, series_id, episodes, error);
+	axis_db_pool_release(self->pool, conn);
+	return ok;
+}
+
 void
 axis_tv_releases_free(AxisTvReleases *releases)
 {

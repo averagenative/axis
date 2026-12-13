@@ -6,9 +6,13 @@
  *                               complete it is and its worst state
  *                               (?state=<name> filters)
  *   GET /series/:id             a series: its facts, its seasons (each a
- *                               <details> with its monitoring and counts)
- *                               with their episodes, its history
- *                               (?season=N opens that season)
+ *                               <details> with its monitoring and counts),
+ *                               the episodes of the one that is open, its
+ *                               history (?season=N opens that season,
+ *                               ?episode=ID the one that holds it; else the
+ *                               latest)
+ *   GET /series/:id/season/:n   a season's episodes, fetched by htmx when it
+ *                               is opened (else the page with it open)
  *   GET /series/:id/releases    the latest search of an episode
  *                               (?episode=ID) or a season (?season=N): every
  *                               release with its verdict, its reasons and
@@ -928,10 +932,17 @@ typedef struct
 {
 	gint64          series_id;
 	gint            open_season;	/* -1: the default */
+	gboolean        season_asked;	/* ?season=N named it, whether the series has it or not */
+	gint64          open_episode;	/* ?episode=ID, or the row a post came back to: its season opens */
+	gint            season_only;	/* GET /series/:id/season/:n: that season's rows alone; -1 otherwise */
 	gchar          *done;
-	AxisTvSeries   *series;
-	GPtrArray      *episodes;
-	AxisTvSummary  *summary;
+	AxisTvSeries   *series;	/* the figures' (their summary owns it), or the season's own */
+	AxisTvFigures   figures;	/* what the page says of every season, its episodes not read */
+	AxisTvSummary  *summary;	/* the figures' */
+	GArray         *shown;	/* gint: the seasons whose rows are drawn, or that the live page has */
+	GPtrArray      *episodes;	/* (nullable) the listed episodes of those seasons, and no others */
+	GPtrArray      *lacked;	/* (nullable) the episodes a change of numbering kept */
+	GPtrArray      *places;	/* (nullable) an anime series' listed episodes: their absolute numbers */
 	GPtrArray      *events;
 	gchar          *poster;
 	AxisTvChoices   choices;
@@ -956,6 +967,18 @@ typedef struct
 	GError         *error;
 } SeriesWork;
 
+static SeriesWork *
+series_work_new(gint64 series_id)
+{
+	SeriesWork *work = g_new0(SeriesWork, 1);
+
+	work->series_id = series_id;
+	work->open_season = -1;
+	work->season_only = -1;
+	work->shown = g_array_new(FALSE, FALSE, sizeof(gint));
+	return work;
+}
+
 static void
 series_work_free(gpointer data)
 {
@@ -965,12 +988,16 @@ series_work_free(gpointer data)
 	g_free(work->numbering_to);
 	g_free(work->not_refreshed);
 
-	/* The summary owns the series. */
-	if (work->summary != NULL)
-		axis_tv_summary_free(work->summary);
+	/* The figures' summary owns the series; a season's rows alone read it
+	 * by itself. */
+	if (work->figures.summary != NULL)
+		axis_tv_figures_clear(&work->figures);
 	else
 		axis_tv_series_free(work->series);
+	g_clear_pointer(&work->shown, g_array_unref);
 	g_clear_pointer(&work->episodes, g_ptr_array_unref);
+	g_clear_pointer(&work->lacked, g_ptr_array_unref);
+	g_clear_pointer(&work->places, g_ptr_array_unref);
 	g_clear_pointer(&work->events, g_ptr_array_unref);
 	axis_tv_work_free(work->work);
 	g_free(work->poster);
@@ -979,6 +1006,71 @@ series_work_free(gpointer data)
 	axis_tv_disk_detail_free(work->disk);
 	g_clear_error(&work->error);
 	g_free(work);
+}
+
+/* Whether YouTube is switched on, for an administrator's page: one
+ * statement, no program. */
+static void
+youtube_read(
+	AxisTv     *self,
+	SeriesWork *work
+){
+	g_autoptr(GError) local = NULL;
+
+	if (work->youtube_module && self->youtube != NULL &&
+	    !axis_youtube_switched_on(self->youtube, &work->youtube_on, &local))
+		g_debug("series: whether YouTube is switched on could not be read: %s", local->message);
+}
+
+/* Which season the page opens: the one ?season=N names (none when the
+ * series has no such season), else the one that holds ?episode=ID or the
+ * row a post came back to, else the latest (never the specials), as it
+ * always was.  Its number goes in @work->shown when the series has it. */
+static void
+series_open(
+	AxisTv     *self,
+	SeriesWork *work
+){
+	g_autoptr(GError) local = NULL;
+	gint open = work->season_asked ? work->open_season : -1;
+	guint i;
+
+	if (!work->season_asked && work->open_episode > 0 &&
+	    !axis_tv_get_season_of(self, work->series_id, work->open_episode, &open, &local))
+		g_debug("series: the season of an episode could not be read: %s", local->message);
+	for (i = 0; open < 0 && !work->season_asked && i < work->figures.seasons->len; i++) {
+		const AxisTvSeasonFigures *f = &g_array_index(work->figures.seasons, AxisTvSeasonFigures,
+			work->figures.seasons->len - 1 - i);
+
+		if (f->season > 0)
+			open = f->season;
+	}
+	work->open_season = open;
+	for (i = 0; i < work->figures.seasons->len; i++) {
+		if (g_array_index(work->figures.seasons, AxisTvSeasonFigures, i).season == open)
+			g_array_append_val(work->shown, open);
+	}
+}
+
+/* GET /series/:id/season/:n: the series, its work in hand, and that
+ * season's listed episodes; %AXIS_TV_ERROR_NOT_FOUND when it has none. */
+static void
+season_run(
+	AxisTv     *self,
+	SeriesWork *work
+){
+	if (!axis_tv_get(self, work->series_id, &work->series, NULL, &work->error))
+		return;
+	g_array_append_val(work->shown, work->season_only);
+	if (!axis_tv_get_seasons(self, work->series_id, work->shown, &work->episodes, &work->error))
+		return;
+	if (work->episodes->len == 0) {
+		g_set_error_literal(&work->error, AXIS_TV_ERROR, AXIS_TV_ERROR_NOT_FOUND, "there is no such season");
+		return;
+	}
+	if (!axis_tv_get_work(self, work->series_id, AXIS_WEB_ACTIVITY_OUTCOME_S, &work->work, &work->error))
+		return;
+	youtube_read(self, work);
 }
 
 static void
@@ -990,15 +1082,43 @@ series_run(
 	g_autoptr(GError) local = NULL;
 
 	axis_tv_get_rules(self, &work->rules);
-	if (!axis_tv_get(self, work->series_id, &work->series, &work->episodes, &work->error))
+	if (work->season_only >= 0) {
+		season_run(self, work);
 		return;
-	work->summary = axis_tv_summary_new(work->series, work->episodes, &work->rules);
+	}
+	/*
+	 * The series and its episodes counted by the database, by season, not
+	 * one episode's facts read (season-on-open); for the page, the episodes
+	 * that need attention too, to name them at its top.
+	 */
+	if (!axis_tv_get_figures(self, work->series_id, !work->lines_only && !work->start_only, &work->figures,
+	        &work->error))
+		return;
+	work->summary = work->figures.summary;
+	work->series = work->summary->series;
 	/* Its searches in hand and lately ended: two statements for every line. */
 	if (!axis_tv_get_work(self, work->series_id, AXIS_WEB_ACTIVITY_OUTCOME_S, &work->work, &work->error))
 		return;
-	/* The live fragment needs nothing more, nor the confirmation. */
-	if (work->lines_only || work->start_only)
+	/* The confirmation needs nothing more. */
+	if (work->start_only)
 		return;
+	/* The rows of the one season the page opens, or of those the live page
+	 * has opened, and no others. */
+	if (!work->lines_only)
+		series_open(self, work);
+	if (work->shown->len > 0 &&
+	    !axis_tv_get_seasons(self, work->series_id, work->shown, &work->episodes, &work->error))
+		return;
+	if (work->lines_only)
+		return;
+	if (work->figures.lacked > 0 && !axis_tv_get_lacked(self, work->series_id, &work->lacked, &local)) {
+		g_debug("series: the episodes a change of numbering kept could not be read: %s", local->message);
+		g_clear_error(&local);
+	}
+	if (work->series->anime && !axis_tv_get_places(self, work->series_id, &work->places, &local)) {
+		g_debug("series: the absolute numbers of its episodes could not be read: %s", local->message);
+		g_clear_error(&local);
+	}
 	if (!axis_tv_list_events(self, work->series_id, 0, AXIS_TV_WEB_EVENTS_SHOWN, &work->events, &work->error))
 		return;
 	work->poster = axis_meta_artwork_find(self->meta, work->series->provider, work->series->poster_ref,
@@ -1011,12 +1131,7 @@ series_run(
 		work->not_refreshed = axis_tv_numbering_not_refreshed(self, work->series);
 	}
 	work->tvdb_key = axis_tv_tvdb_offered(self);
-	/* One statement, no program: whether the switch is on. */
-	if (work->youtube_module && self->youtube != NULL &&
-	    !axis_youtube_switched_on(self->youtube, &work->youtube_on, &local)) {
-		g_debug("series: whether YouTube is switched on could not be read: %s", local->message);
-		g_clear_error(&local);
-	}
+	youtube_read(self, work);
 	if (!axis_tv_list_misplaced(self, work->series_id, 0, &work->misplaced, NULL, NULL, &local)) {
 		g_debug("series: the files whose names say another episode could not be read: %s", local->message);
 		g_clear_error(&local);
@@ -1166,7 +1281,7 @@ season_counts(
 
 	*aired = 0;
 	*undated = 0;
-	for (i = 0; i < work->episodes->len; i++) {
+	for (i = 0; work->episodes != NULL && i < work->episodes->len; i++) {
 		const AxisTvEpisode *e = g_ptr_array_index(work->episodes, i);
 
 		if (e->season != season || e->gone)
@@ -1364,63 +1479,51 @@ episode_row(
 	return HTMX_NODE(row);
 }
 
+/* The class of the hidden field each drawn season has, which the page's
+ * probe sends with its name, "open" (series_probe()). */
+#define SEASON_SHOWN "season-shown"
+
+/*
+ * A season's rows and its buttons: the body of its <details>, drawn open on
+ * the page, or fetched when a person opens it (GET /series/:id/season/:n,
+ * season-on-open).  Of @work->episodes, the season's own.  A hidden field
+ * says the page has its rows, so that the live fragment draws its lines.
+ */
 static HtmxNode *
-season_section(
+season_body(
 	HtmxRequest      *request,
 	const SeriesWork *work,
 	gint              season,
-	gboolean          open,
 	gboolean          admin
 ){
-	HtmxDetails *details = htmx_details_new();
-	HtmxSummary *summary = htmx_summary_new();
 	HtmxDiv *body = htmx_div_new();
 	HtmxDiv *actions = htmx_div_new();
 	g_autofree gchar *id = g_strdup_printf("season-%d", season);
-	g_autofree gchar *name = season == 0 ? g_strdup("Specials") : g_strdup_printf("Season %d", season);
-	g_autofree gchar *meta = NULL;
 	g_autofree gchar *season_text = axis_tv_int_text(season);
 	HtmxNode *table = axis_web_table_new("series-episodes", work->series->anime ? episode_columns_anime :
 		episode_columns);
+	HtmxNode *shown = axis_web_auth_hidden("open", season_text);
 	HtmxTbody *rows = htmx_tbody_new();
 	gboolean monitored = FALSE;
-	gboolean any_search = FALSE;
-	guint total = 0;
-	guint have = 0;
-	guint wanted = 0;
 	guint undated = 0;
 	guint i;
 
-	for (i = 0; i < work->episodes->len; i++) {
+	for (i = 0; work->episodes != NULL && i < work->episodes->len; i++) {
 		const AxisTvEpisode *e = g_ptr_array_index(work->episodes, i);
-		AxisTvState state;
 
 		if (e->season != season || e->gone)
 			continue;
-		total++;
 		monitored = e->season_monitored;
-		state = axis_tv_episode_derive(e, work->series, &work->rules, NULL);
-		if (e->n_files > 0)
-			have++;
-		if (state == AXIS_TV_WANTED || state == AXIS_TV_ATTENTION)
-			wanted++;
-		if (state == AXIS_TV_NOT_AIRED && e->air_date == NULL && !axis_tv_episode_in_flight(e))
+		if (axis_tv_episode_derive(e, work->series, &work->rules, NULL) == AXIS_TV_NOT_AIRED && e->air_date == NULL &&
+		    !axis_tv_episode_in_flight(e))
 			undated++;
 		ADD(rows, episode_row(request, work, e, admin));
 	}
-	meta = wanted > 0 ? g_strdup_printf("%u of %u %s in the library, %u wanted", have, total,
-			total == 1 ? "episode" : "episodes", wanted) :
-		g_strdup_printf("%u of %u %s in the library", have, total, total == 1 ? "episode" : "episodes");
-	htmx_element_set_id(HTMX_ELEMENT(details), id);
-	htmx_element_add_class(HTMX_ELEMENT(details), "season");
-	htmx_details_set_open(details, open);
-	ADD(summary, axis_web_storage_text("season-name", name));
-	ADD(summary, axis_web_storage_text("season-monitored", monitored ? "Monitored" : "Not monitored"));
-	ADD(summary, axis_web_storage_text("season-meta", meta));
-	ADD(details, summary);
 	htmx_element_add_class(HTMX_ELEMENT(body), "season-body");
 	htmx_element_add_class(HTMX_ELEMENT(actions), "film-actions");
 	htmx_element_add_class(HTMX_ELEMENT(actions), "season-actions");
+	htmx_element_add_class(HTMX_ELEMENT(shown), SEASON_SHOWN);
+	ADD(body, shown);
 	/* What a person asked for of it, or what was found lately; and what
 	 * was just done, here. */
 	if (work->notice != NULL)
@@ -1441,19 +1544,13 @@ season_section(
 			work->work, "Manual search of the season"));
 		ADD(actions, season_search_act(request, work, season, TRUE));
 	}
-	for (i = 0; i < work->episodes->len && !any_search; i++) {
-		const AxisTvEpisode *e = g_ptr_array_index(work->episodes, i);
-
-		any_search = e->season == season;
-	}
 	{
 		g_autofree gchar *href = g_strdup_printf("/series/%" G_GINT64_FORMAT "/releases?season=%d", work->series->id,
 			season);
 		g_autofree gchar *found = season == 0 ? g_strdup("Releases found for the specials") :
 			g_strdup_printf("Releases found for season %d", season);
 
-		if (any_search)
-			ADD(actions, axis_web_browser_link(href, found));
+		ADD(actions, axis_web_browser_link(href, found));
 	}
 	ADD(body, actions);
 	if (undated > 0) {
@@ -1471,7 +1568,61 @@ season_section(
 	}
 	ADD(table, rows);
 	ADD(body, table);
-	ADD(details, body);
+	return HTMX_NODE(body);
+}
+
+/*
+ * A season: a <details> whose summary says, from the figures, its name,
+ * whether it is monitored and how many of its episodes are in the library
+ * and wanted.  Open, with its rows; closed, with none (season-on-open): its
+ * rows are fetched once, when a person opens it, into the place of its body,
+ * which holds a plain link to the page with it open for a browser without
+ * scripts.
+ */
+static HtmxNode *
+season_section(
+	HtmxRequest               *request,
+	const SeriesWork          *work,
+	const AxisTvSeasonFigures *f,
+	gboolean                   open,
+	gboolean                   admin
+){
+	HtmxDetails *details = htmx_details_new();
+	HtmxSummary *summary = htmx_summary_new();
+	g_autofree gchar *id = g_strdup_printf("season-%d", f->season);
+	g_autofree gchar *name = f->season == 0 ? g_strdup("Specials") : g_strdup_printf("Season %d", f->season);
+	g_autofree gchar *meta = f->wanted > 0 ? g_strdup_printf("%u of %u %s in the library, %u wanted", f->have,
+			f->episodes, f->episodes == 1 ? "episode" : "episodes", f->wanted) :
+		g_strdup_printf("%u of %u %s in the library", f->have, f->episodes, f->episodes == 1 ? "episode" : "episodes");
+
+	htmx_element_set_id(HTMX_ELEMENT(details), id);
+	htmx_element_add_class(HTMX_ELEMENT(details), "season");
+	htmx_details_set_open(details, open);
+	ADD(summary, axis_web_storage_text("season-name", name));
+	ADD(summary, axis_web_storage_text("season-monitored", f->monitored ? "Monitored" : "Not monitored"));
+	ADD(summary, axis_web_storage_text("season-meta", meta));
+	ADD(details, summary);
+	if (open) {
+		ADD(details, season_body(request, work, f->season, admin));
+	} else {
+		g_autofree gchar *rows = g_strdup_printf("/series/%" G_GINT64_FORMAT "/season/%d", work->series->id, f->season);
+		g_autofree gchar *page = g_strdup_printf("/series/%" G_GINT64_FORMAT "?season=%d#season-%d", work->series->id,
+			f->season, f->season);
+		g_autofree gchar *words = f->season == 0 ? g_strdup("Show the specials") :
+			g_strdup_printf("Show the episodes of season %d", f->season);
+		HtmxDiv *body = htmx_div_new();
+		HtmxP *line = htmx_p_new();
+
+		htmx_element_set_attribute(HTMX_ELEMENT(details), "hx-get", rows);
+		htmx_element_set_attribute(HTMX_ELEMENT(details), "hx-trigger", "toggle once");
+		htmx_element_set_attribute(HTMX_ELEMENT(details), "hx-target", "find .season-body");
+		htmx_element_set_attribute(HTMX_ELEMENT(details), "hx-swap", "outerHTML");
+		htmx_element_add_class(HTMX_ELEMENT(body), "season-body");
+		htmx_element_add_class(HTMX_ELEMENT(line), "help");
+		ADD(line, axis_web_browser_link(page, words));
+		ADD(body, line);
+		ADD(details, body);
+	}
 	return HTMX_NODE(details);
 }
 
@@ -1743,14 +1894,9 @@ facts_card(
 	 * episodes whose files Axis does not see.  Said where its searches are
 	 * started, with the ways on. */
 	{
-		guint unseen = 0;
+		/* (Of every season: counted by the database.) */
+		guint unseen = work->figures.held;
 
-		for (i = 0; work->episodes != NULL && i < work->episodes->len; i++) {
-			const AxisTvEpisode *e = g_ptr_array_index(work->episodes, i);
-
-			if (!e->gone && axis_tv_hold_stops(e->search_hold))
-				unseen++;
-		}
 		if (axis_tv_hold_stops(s->search_hold)) {
 			/* Said before the press: which buttons start searching for the
 			 * whole series, and which are one search and no more. */
@@ -1837,7 +1983,7 @@ anime_card(
 	htmx_element_set_id(HTMX_ELEMENT(card), "anime-numbering");
 	ADD(card, axis_web_storage_text(NULL, "This series is marked as anime. Axis numbers it by season, as media servers "
 		"do (S06E12)."));
-	axis_tv_absolute_state(s, work->episodes, &absolute);
+	axis_tv_absolute_state(s, work->places, &absolute);
 	state = axis_tv_absolute_sentence(s, &absolute, work->tvdb_key);
 	if (absolute.state == AXIS_TV_ABSOLUTE_NOT_USABLE) {
 		ADD(card, axis_web_storage_text("notice notice-warning anime-state", state));
@@ -1943,8 +2089,8 @@ lacked_card(
 	HtmxTbody *body = NULL;
 	guint i;
 
-	for (i = 0; i < work->episodes->len; i++) {
-		const AxisTvEpisode *e = g_ptr_array_index(work->episodes, i);
+	for (i = 0; work->lacked != NULL && i < work->lacked->len; i++) {
+		const AxisTvEpisode *e = g_ptr_array_index(work->lacked, i);
 		g_autofree gchar *label = NULL;
 		g_autofree gchar *file = NULL;
 		HtmxTr *row;
@@ -2110,11 +2256,12 @@ series_notice(
 	/* (A search of one episode that found it not wanted says nothing of the
 	 * episodes held apart: they are not why.) */
 	if (g_strcmp0(work->done, "already_searching") != 0 && g_strcmp0(work->done, "searched_recently") != 0)
-		return axis_tv_web_done_text(work->done, work->series, g_strcmp0(work->done, "nothing_wanted") == 0 &&
-			place != NULL && g_str_has_prefix(place, "episode-") ? NULL : work->episodes);
+		return axis_tv_web_done_text_apart(work->done, work->series, g_strcmp0(work->done, "nothing_wanted") == 0 &&
+			place != NULL && g_str_has_prefix(place, "episode-") ? 0 : work->figures.held);
 	if (place != NULL && g_str_has_prefix(place, "episode-")) {
 		g_ascii_string_to_signed(place + strlen("episode-"), 10, 1, G_MAXINT64, &item, NULL);
-		for (i = 0; i < work->episodes->len; i++) {
+		/* (Of the season shown: the one that holds it, series_open().) */
+		for (i = 0; work->episodes != NULL && i < work->episodes->len; i++) {
 			const AxisTvEpisode *e = g_ptr_array_index(work->episodes, i);
 
 			if (e->id != item)
@@ -2134,11 +2281,35 @@ series_notice(
 	}
 	answer = axis_tv_web_answer(work->done, work->series->id, scope, scope == AXIS_TV_SCOPE_SERIES ? 0 : item, season,
 		episode, work->episodes, work->work);
-	return answer != NULL ? answer : axis_tv_web_done_text(work->done, work->series, work->episodes);
+	return answer != NULL ? answer : axis_tv_web_done_text_apart(work->done, work->series, work->figures.held);
+}
+
+/*
+ * The page's probe (axis_web_activity_probe()), which sends the seasons whose
+ * rows the page has: each drawn season's body has a hidden field "open" of
+ * the class SEASON_SHOWN (season_body()), and the probe includes them all,
+ * with an empty one of its own so that its selector always finds one.
+ */
+static HtmxNode *
+series_probe(
+	HtmxRequest        *request,
+	const SeriesWork   *work,
+	const gchar *const *topics
+){
+	g_autofree gchar *url = g_strdup_printf("/series/%" G_GINT64_FORMAT "/activity", work->series->id);
+	g_autofree gchar *trigger = axis_tv_web_trigger(work->work, work->figures.in_flight);
+	HtmxNode *probe = axis_web_activity_probe(request, url, topics, trigger);
+	HtmxNode *none = axis_web_auth_hidden("open", "");
+
+	htmx_element_set_attribute(HTMX_ELEMENT(probe), "hx-include", "." SEASON_SHOWN);
+	htmx_element_add_class(HTMX_ELEMENT(none), SEASON_SHOWN);
+	ADD(probe, none);
+	return probe;
 }
 
 /* The live fragment: every line and search button of the page, out of band,
- * drawn as the page draws them. */
+ * drawn as the page draws them: the series', and those of the seasons whose
+ * rows the page has (their episodes alone are read). */
 static HtmxResponse *
 series_lines_done(
 	HtmxRequest *request,
@@ -2150,13 +2321,14 @@ series_lines_done(
 	guint i;
 	guint k;
 
-	axis_web_activity_add_oob(HTMX_NODE(fragment), axis_tv_web_series_line(work->series, work->episodes, work->work));
+	axis_web_activity_add_oob(HTMX_NODE(fragment), axis_tv_web_series_line(work->series, work->figures.downloading,
+		work->work));
 	if (admin) {
 		axis_web_activity_add_oob(HTMX_NODE(fragment), series_search_act(request, work));
 		axis_web_activity_add_oob(HTMX_NODE(fragment), axis_tv_web_manual_act(request, work->series->id,
 			AXIS_TV_SCOPE_SERIES, 0, -1, work->work, "Manual search of the whole series"));
 	}
-	for (i = 0; i < work->episodes->len; i++) {
+	for (i = 0; work->episodes != NULL && i < work->episodes->len; i++) {
 		const AxisTvEpisode *e = g_ptr_array_index(work->episodes, i);
 		gboolean known = FALSE;
 
@@ -2185,12 +2357,7 @@ series_lines_done(
 		axis_web_activity_add_oob(HTMX_NODE(fragment), season_search_act(request, work, season, TRUE));
 	}
 	/* The probe again, with when to ask next. */
-	{
-		g_autofree gchar *url = g_strdup_printf("/series/%" G_GINT64_FORMAT "/activity", work->series->id);
-		g_autofree gchar *trigger = axis_tv_web_trigger(work->work, work->episodes);
-
-		axis_web_activity_add_oob(HTMX_NODE(fragment), axis_web_activity_probe(NULL, url, NULL, trigger));
-	}
+	axis_web_activity_add_oob(HTMX_NODE(fragment), series_probe(NULL, work, NULL));
 	return axis_web_activity_respond(HTMX_NODE(fragment));
 }
 
@@ -2216,15 +2383,8 @@ series_start_done(
 	HtmxNode *card = axis_web_storage_card("What this starts");
 	HtmxNode *form;
 	HtmxP *away = htmx_p_new();
-	guint unseen = 0;
-	guint i;
+	guint unseen = work->figures.held;
 
-	for (i = 0; work->episodes != NULL && i < work->episodes->len; i++) {
-		const AxisTvEpisode *e = g_ptr_array_index(work->episodes, i);
-
-		if (!e->gone && axis_tv_hold_stops(e->search_hold))
-			unseen++;
-	}
 	ADD(content, heading(1, head));
 	htmx_element_set_id(HTMX_ELEMENT(card), "start-searching");
 	if (!held && unseen == 0) {
@@ -2261,6 +2421,38 @@ series_start_done(
 	return axis_web_page_respond(request, head, HTMX_NODE(content));
 }
 
+/* Whether the page draws the rows of @season. */
+static gboolean
+season_shown(
+	const SeriesWork *work,
+	gint              season
+){
+	guint i;
+
+	for (i = 0; work->shown != NULL && i < work->shown->len; i++) {
+		if (g_array_index(work->shown, gint, i) == season)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* GET /series/:id/season/:n from htmx: the season's body, which takes the
+ * place of the closed season's (season_section()). */
+static HtmxResponse *
+season_done(
+	HtmxRequest *request,
+	SeriesWork  *work
+){
+	g_autoptr(HtmxNode) body = season_body(request, work, work->season_only, axis_web_request_is_admin(request));
+	g_autofree gchar *markup = htmx_element_render(HTMX_ELEMENT(body));
+	HtmxResponse *response = htmx_response_new();
+
+	htmx_response_set_content(response, markup);
+	htmx_response_set_content_type(response, "text/html; charset=utf-8");
+	htmx_response_add_header(response, "Cache-Control", "no-store");
+	return response;
+}
+
 static HtmxResponse *
 series_done(
 	AxisTv      *self,
@@ -2270,10 +2462,9 @@ series_done(
 	SeriesWork *work = data;
 	gboolean admin = axis_web_request_is_admin(request);
 	g_autoptr(HtmxDiv) content = htmx_div_new();
-	g_autoptr(GArray) seasons = g_array_new(FALSE, FALSE, sizeof(gint));
 	g_autofree gchar *label = NULL;
 	g_autofree gchar *title_href = NULL;
-	g_autofree gchar *probe = NULL;
+	const GArray *seasons;
 	gchar *topics[3];
 	AxisWebNotice notice;
 	HtmxResponse *response;
@@ -2281,15 +2472,17 @@ series_done(
 	HtmxDiv *head;
 	HtmxDiv *info;
 	AxisMetaTitle title;
-	guint gone = 0;
-	gint latest = -1;
+	guint gone;
 	guint i;
 	guint k;
 
 	if (g_error_matches(work->error, AXIS_TV_ERROR, AXIS_TV_ERROR_NOT_FOUND))
-		return axis_web_error_respond(request, 404, "Not found", "There is no such series.");
+		return axis_web_error_respond(request, 404, "Not found", work->season_only >= 0 ? "There is no such season." :
+			"There is no such series.");
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
+	if (work->season_only >= 0)
+		return season_done(request, work);
 	if (work->lines_only)
 		return series_lines_done(request, work);
 	if (work->start_only)
@@ -2324,7 +2517,7 @@ series_done(
 		ADD(info, line);
 	}
 	/* What Axis is doing for it now. */
-	ADD(info, axis_tv_web_series_line(work->series, work->episodes, work->work));
+	ADD(info, axis_tv_web_series_line(work->series, work->figures.downloading, work->work));
 	/* What needs attention, each reason with where it is put right. */
 	if (work->summary->attention->len > 0)
 		ADD(info, axis_tv_web_attention(work->summary, admin));
@@ -2348,21 +2541,10 @@ series_done(
 	/* What of it is monitored, and the one form for all of it. */
 	ADD(content, monitoring_card(request, work, admin));
 
-	/* The seasons, the latest first, the specials last. */
-	for (i = 0; i < work->episodes->len; i++) {
-		const AxisTvEpisode *e = g_ptr_array_index(work->episodes, i);
-		gboolean known = FALSE;
-
-		if (e->gone) {
-			gone++;
-			continue;
-		}
-		for (k = 0; k < seasons->len && !known; k++)
-			known = g_array_index(seasons, gint, k) == e->season;
-		if (!known)
-			g_array_append_val(seasons, e->season);
-		latest = MAX(latest, e->season);
-	}
+	/* The seasons, the latest first, the specials last: each counted by
+	 * the database, and the rows of the one that is open alone
+	 * (season-on-open). */
+	seasons = work->figures.seasons;
 	card = axis_web_storage_card("Episodes by season");
 	/* Whose numbering the seasons are (add-metadata-tvdb), with TheTVDB's
 	 * notice beside them when they are its. */
@@ -2394,16 +2576,17 @@ series_done(
 		ADD(card, axis_web_storage_text("help", text));
 	}
 	for (k = seasons->len; k > 0; k--) {
-		gint season = g_array_index(seasons, gint, k - 1);
+		const AxisTvSeasonFigures *f = &g_array_index(seasons, AxisTvSeasonFigures, k - 1);
 
-		if (season == 0)
+		if (f->season == 0)
 			continue;
-		ADD(card, season_section(request, work, season, work->open_season >= 0 ? season == work->open_season :
-			season == latest, admin));
+		ADD(card, season_section(request, work, f, season_shown(work, f->season), admin));
 	}
 	for (k = 0; k < seasons->len; k++) {
-		if (g_array_index(seasons, gint, k) == 0)
-			ADD(card, season_section(request, work, 0, work->open_season == 0, admin));
+		const AxisTvSeasonFigures *f = &g_array_index(seasons, AxisTvSeasonFigures, k);
+
+		if (f->season == 0)
+			ADD(card, season_section(request, work, f, season_shown(work, 0), admin));
 	}
 	ADD(content, card);
 	card = lacked_card(work, admin);
@@ -2416,12 +2599,7 @@ series_done(
 	if (card != NULL)
 		ADD(content, card);
 	/* (Those a change of numbering left are in the card above.) */
-	for (i = 0; i < work->episodes->len; i++) {
-		const AxisTvEpisode *e = g_ptr_array_index(work->episodes, i);
-
-		if (e->gone && g_strcmp0(e->source, work->series->episode_source) != 0 && e->source != NULL)
-			gone--;
-	}
+	gone = work->figures.gone;
 	if (gone > 0) {
 		g_autofree gchar *text = g_strdup_printf("%u %s no longer in %s: kept with %s files and history, "
 			"never searched for.", gone, gone == 1 ? "episode is" : "episodes are",
@@ -2448,12 +2626,7 @@ series_done(
 	work->notice = NULL;
 	/* Its lines follow what happens, by the hub. */
 	series_topics(work->series, topics);
-	probe = g_strdup_printf("/series/%" G_GINT64_FORMAT "/activity", work->series->id);
-	{
-		g_autofree gchar *trigger = axis_tv_web_trigger(work->work, work->episodes);
-
-		ADD(content, axis_web_activity_probe(request, probe, (const gchar *const *)topics, trigger));
-	}
+	ADD(content, series_probe(request, work, (const gchar *const *)topics));
 	for (i = 0; topics[i] != NULL; i++)
 		g_free(topics[i]);
 	{
@@ -2473,15 +2646,28 @@ handle_series(
 	SeriesWork *work;
 	gint64 id = axis_web_storage_param_id(params);
 	const gchar *season = htmx_request_get_query_param(request, "season");
+	const gchar *episode = htmx_request_get_query_param(request, "episode");
 	const gchar *done = htmx_request_get_query_param(request, "done");
+	const gchar *place = axis_web_place_of(request);
 	guint64 value = 0;
 
 	if (id <= 0)
 		return axis_web_error_respond(request, 404, "Not found", "There is no such series.");
-	work = g_new0(SeriesWork, 1);
-	work->series_id = id;
-	work->open_season = season != NULL && g_ascii_string_to_unsigned(season, 10, 0, 10000, &value, NULL) ?
-		(gint)value : -1;
+	work = series_work_new(id);
+	work->season_asked = season != NULL && g_ascii_string_to_unsigned(season, 10, 0, 10000, &value, NULL);
+	work->open_season = work->season_asked ? (gint)value : -1;
+	/* The season that holds ?episode=ID opens, or the one of the row a post
+	 * came back to (when it did not name the season). */
+	if (episode != NULL && g_ascii_string_to_unsigned(episode, 10, 1, G_MAXINT64, &value, NULL))
+		work->open_episode = (gint64)value;
+	else if (place != NULL && g_str_has_prefix(place, "episode-") &&
+	         g_ascii_string_to_unsigned(place + strlen("episode-"), 10, 1, G_MAXINT64, &value, NULL))
+		work->open_episode = (gint64)value;
+	else if (!work->season_asked && place != NULL && g_str_has_prefix(place, "season-") &&
+	         g_ascii_string_to_unsigned(place + strlen("season-"), 10, 0, 10000, &value, NULL)) {
+		work->season_asked = TRUE;
+		work->open_season = (gint)value;
+	}
 	{
 		g_autofree gchar *known = axis_tv_web_done_text(done, NULL, NULL);
 
@@ -2497,8 +2683,13 @@ handle_series(
 	return axis_tv_web_dispatch(user_data, request, series_run, series_done, work, series_work_free);
 }
 
+/* The most seasons the live fragment draws the lines of. */
+#define SEASONS_SHOWN_MAX 1000
+
 /* GET /series/:id/activity: the page's lines and search buttons, out of
- * band (what its probe asks for when the hub says something changed). */
+ * band (what its probe asks for when the hub says something changed): the
+ * series', and those of the seasons whose rows the page has, which it names
+ * as ?open=N, once each (series_probe()). */
 static HtmxResponse *
 handle_series_lines(
 	HtmxRequest *request,
@@ -2507,13 +2698,69 @@ handle_series_lines(
 ){
 	SeriesWork *work;
 	gint64 id = axis_web_storage_param_id(params);
+	const gchar *query = htmx_request_get_query(request);
+	g_auto(GStrv) pairs = NULL;
+	guint i;
 
 	if (id <= 0)
 		return axis_web_error_respond(request, 404, "Not found", "There is no such series.");
-	work = g_new0(SeriesWork, 1);
-	work->series_id = id;
-	work->open_season = -1;
+	work = series_work_new(id);
 	work->lines_only = TRUE;
+	/* (A field repeated: read from the query itself.  Anything else in it,
+	 * and an empty or a bad number, is passed over.) */
+	pairs = query != NULL ? g_strsplit(query, "&", 2 * SEASONS_SHOWN_MAX) : NULL;
+	for (i = 0; pairs != NULL && pairs[i] != NULL && work->shown->len < SEASONS_SHOWN_MAX; i++) {
+		guint64 value = 0;
+		gboolean known = FALSE;
+		guint k;
+
+		if (!g_str_has_prefix(pairs[i], "open=") ||
+		    !g_ascii_string_to_unsigned(pairs[i] + strlen("open="), 10, 0, 10000, &value, NULL))
+			continue;
+		for (k = 0; k < work->shown->len && !known; k++)
+			known = g_array_index(work->shown, gint, k) == (gint)value;
+		if (!known) {
+			gint season = (gint)value;
+
+			g_array_append_val(work->shown, season);
+		}
+	}
+	return axis_tv_web_dispatch(user_data, request, series_run, series_done, work, series_work_free);
+}
+
+/*
+ * GET /series/:id/season/:n: a season's rows and buttons, which htmx puts
+ * in the page when a person opens a closed season (season-on-open).  Not
+ * from htmx (a browser without scripts, a link): the page with that season
+ * open.  404 for a series or a season that is not there.
+ */
+static HtmxResponse *
+handle_series_season(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	SeriesWork *work;
+	gint64 id = axis_web_storage_param_id(params);
+	const gchar *number = params != NULL ? g_hash_table_lookup(params, "number") : NULL;
+	guint64 value = 0;
+
+	if (id <= 0 || number == NULL || !g_ascii_string_to_unsigned(number, 10, 0, 10000, &value, NULL))
+		return axis_web_error_respond(request, 404, "Not found", "There is no such season.");
+	if (!htmx_request_is_htmx(request)) {
+		g_autofree gchar *page = g_strdup_printf("/series/%" G_GINT64_FORMAT "?season=%d#season-%d", id, (gint)value,
+			(gint)value);
+
+		return axis_web_auth_redirect(request, page);
+	}
+	work = series_work_new(id);
+	work->season_only = (gint)value;
+	if (axis_web_request_is_admin(request)) {
+		AxisWeb *web = axis_web_from_request(request);
+		AxisModuleRegistry *registry = web != NULL ? axis_web_get_registry(web) : NULL;
+
+		work->youtube_module = registry != NULL && axis_module_registry_is_enabled(registry, AXIS_YOUTUBE_MODULE_ID);
+	}
 	return axis_tv_web_dispatch(user_data, request, series_run, series_done, work, series_work_free);
 }
 
@@ -2529,9 +2776,7 @@ handle_series_start(
 
 	if (id <= 0)
 		return axis_web_error_respond(request, 404, "Not found", "There is no such series.");
-	work = g_new0(SeriesWork, 1);
-	work->series_id = id;
-	work->open_season = -1;
+	work = series_work_new(id);
 	work->start_only = TRUE;
 	return axis_tv_web_dispatch(user_data, request, series_run, series_done, work, series_work_free);
 }
@@ -4738,6 +4983,8 @@ axis_tv_web_register_pages(
 	axis_web_route_full(web, HTMX_METHOD_GET, "/series/history", AXIS_WEB_ROUTE_DEFAULT, handle_history, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/series/on-disk/:id", AXIS_WEB_ROUTE_DEFAULT, handle_disk, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/series/:id", AXIS_WEB_ROUTE_DEFAULT, handle_series, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/series/:id/season/:number", AXIS_WEB_ROUTE_DEFAULT,
+		handle_series_season, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/series/:id/activity", AXIS_WEB_ROUTE_DEFAULT, handle_series_lines,
 		self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/series/:id/releases", AXIS_WEB_ROUTE_DEFAULT, handle_releases, self);
