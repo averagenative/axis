@@ -46,6 +46,7 @@
 #include "web/axis-web-place.h"
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-titles.h"
+#include "web/axis-web-title-files.h"
 #include "web/axis-web-unmonitor.h"
 #include "core/axis-size.h"
 #include "release/axis-release.h"
@@ -165,33 +166,6 @@ check_field(
 	ADD(div, input);
 	ADD(div, label);
 	return HTMX_NODE(div);
-}
-
-static HtmxNode *
-confirm_form(
-	HtmxRequest *request,
-	const gchar *action,
-	const gchar *opener,
-	const gchar *confirm_id,
-	const gchar *confirm_text,
-	const gchar *button,
-	const gchar *name,
-	const gchar *value
-){
-	HtmxDetails *details = htmx_details_new();
-	HtmxSummary *summary = htmx_summary_new();
-	HtmxNode *form = axis_web_auth_post_form(request, action);
-
-	htmx_element_add_class(HTMX_ELEMENT(details), "film-confirm");
-	htmx_node_set_text_content(HTMX_NODE(summary), opener);
-	ADD(details, summary);
-	htmx_element_add_class(HTMX_ELEMENT(form), "film-confirm-form");
-	if (name != NULL)
-		ADD(form, axis_web_auth_hidden(name, value));
-	ADD(form, check_field(confirm_id, confirm_text, "confirm", FALSE));
-	ADD(form, axis_web_auth_button(button, "button-danger button-small"));
-	ADD(details, form);
-	return HTMX_NODE(details);
 }
 
 static HtmxNode *
@@ -984,6 +958,9 @@ typedef struct
 	 * (asked in the run, for an administrator only). */
 	gboolean        youtube_module;
 	gboolean        youtube_on;
+	/* (nullable) The deletion of files of it that is under way or ended in
+	 * the last hour (delete-with-files). */
+	AxisImportTitleFilesJob *files_job;
 	GError         *error;
 } SeriesWork;
 
@@ -1024,6 +1001,7 @@ series_work_free(gpointer data)
 	g_free(work->done);
 	axis_tv_choices_clear(&work->choices);
 	axis_tv_disk_detail_free(work->disk);
+	axis_import_title_files_job_free(work->files_job);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -1162,6 +1140,11 @@ series_run(
 	g_clear_error(&local);
 	if (!axis_tv_get_disk_detail(self, work->series->title_id, &work->disk, &local))
 		g_debug("series: what is on disk of a series could not be read: %s", local->message);
+	/* A deletion of files of a season of it: one statement. */
+	g_clear_error(&local);
+	if (self->import != NULL &&
+	    !axis_import_title_files_job(self->import, AXIS_TV_MODULE_ID, work->series_id, &work->files_job, &local))
+		g_debug("series: the deletion of its files could not be read: %s", local->message);
 }
 
 static const gchar *
@@ -1509,6 +1492,18 @@ episode_row(
  * season-on-open).  Of @work->episodes, the season's own.  A hidden field
  * says the page has its rows, so that the live fragment draws its lines.
  */
+/* "Delete this season's files", a link to its page (axis-tv-web-files.c). */
+static HtmxNode *
+season_delete_link(
+	gint64 series_id,
+	gint   season
+){
+	g_autofree gchar *href = g_strdup_printf("/series/%" G_GINT64_FORMAT "/season/%d/delete", series_id, season);
+
+	return axis_web_browser_link(href, season == 0 ? "Delete the files of the specials" :
+		"Delete this season's files");
+}
+
 static HtmxNode *
 season_body(
 	HtmxRequest      *request,
@@ -1525,6 +1520,7 @@ season_body(
 	HtmxNode *shown = axis_web_auth_hidden("open", season_text);
 	HtmxTbody *rows = htmx_tbody_new();
 	gboolean monitored = FALSE;
+	gboolean with_files = FALSE;
 	guint undated = 0;
 	guint i;
 
@@ -1534,6 +1530,7 @@ season_body(
 		if (e->season != season || e->gone)
 			continue;
 		monitored = e->season_monitored;
+		with_files = with_files || e->n_files > 0;
 		if (axis_tv_episode_derive(e, work->series, &work->rules, NULL) == AXIS_TV_NOT_AIRED && e->air_date == NULL &&
 		    !axis_tv_episode_in_flight(e))
 			undated++;
@@ -1572,6 +1569,10 @@ season_body(
 
 		ADD(actions, axis_web_browser_link(href, found));
 	}
+	/* Deleting its files (delete-with-files): a page of its own, which says
+	 * what goes and what stays before anything does. */
+	if (admin && with_files)
+		ADD(actions, season_delete_link(work->series->id, season));
 	ADD(body, actions);
 	if (undated > 0) {
 		g_autofree gchar *text = undated == 1 ?
@@ -1641,6 +1642,15 @@ season_section(
 		htmx_element_add_class(HTMX_ELEMENT(line), "help");
 		ADD(line, axis_web_browser_link(page, words));
 		ADD(body, line);
+		/* Reachable without its rows: the figures say whether it has any. */
+		if (admin && f->have > 0) {
+			HtmxDiv *acts = htmx_div_new();
+
+			htmx_element_add_class(HTMX_ELEMENT(acts), "film-actions");
+			htmx_element_add_class(HTMX_ELEMENT(acts), "season-actions");
+			ADD(acts, season_delete_link(work->series->id, f->season));
+			ADD(body, acts);
+		}
 		ADD(details, body);
 	}
 	return HTMX_NODE(details);
@@ -1964,15 +1974,14 @@ facts_card(
 		ADD(row, axis_tv_web_manual_act(request, s->id, AXIS_TV_SCOPE_SERIES, 0, -1, work->work,
 			"Manual search of the whole series"));
 		ADD(row, button_form(request, sync, "Update details now", "button-small", NULL));
+		/* Its own page (axis-tv-web-files.c): the series only, or with its
+		 * files, each said in full before anything is done. */
 		{
-			HtmxNode *remove_form = confirm_form(request, remove, "Remove this series", "series-remove-confirm",
-				"Forget this series, its searches and its blocklist. No file is touched: while its episodes are on "
-				"disk and recognised by Identify, it stays in TV as a series on disk that Axis does not manage",
-				"Yes, remove this series", NULL, NULL);
+			HtmxNode *link = axis_web_browser_link(remove, "Remove this series");
 
-			htmx_element_add_class(HTMX_ELEMENT(remove_form), "film-confirm-danger");
-			htmx_element_add_class(HTMX_ELEMENT(remove_form), "actions-apart");
-			ADD(row, remove_form);
+			htmx_element_add_class(HTMX_ELEMENT(link), "actions-apart");
+			htmx_element_add_class(HTMX_ELEMENT(link), "series-remove-link");
+			ADD(row, link);
 		}
 		ADD(card, row);
 	}
@@ -2564,6 +2573,19 @@ series_done(
 		ADD(info, line);
 	}
 	ADD(info, axis_web_browser_link(title_href, "Series overview"));
+	/* Removing it, with or without its files, easy to find
+	 * (delete-with-files). */
+	if (admin) {
+		g_autofree gchar *remove = g_strdup_printf("/series/%" G_GINT64_FORMAT "/remove", work->series->id);
+		HtmxP *line = htmx_p_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(line), "series-remove-top");
+		ADD(line, axis_web_browser_link(remove, "Remove"));
+		ADD(info, line);
+	}
+	/* The deletion of some of its files, under way or just ended. */
+	if (work->files_job != NULL)
+		ADD(info, axis_web_title_files_job_notice(work->files_job));
 	ADD(head, info);
 	ADD(content, head);
 	/* What of it is monitored, and the one form for all of it. */

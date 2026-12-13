@@ -12,7 +12,10 @@
  *   GET, POST /films/block-release    Block and search again
  *                                     (web/axis-web-block.h)
  *   POST /films/:id/edit              profile, root, monitoring, availability
- *   POST /films/:id/remove            forget the film (confirm=yes)
+ *   POST /films/:id/remove            forget the film (confirm=yes); with
+ *                                     files=yes, and its files
+ *                                     (axis-movies-web-files.c, which has
+ *                                     the GET of its page too)
  *   GET  /films/:id/state             a film's state block (htmx: polled while
  *                                     it searches or downloads)
  *   /films/:id/manual...              a manual search of the film
@@ -523,8 +526,18 @@ actions_render(
 			HtmxNode *resolve;
 
 			ADD(piece, axis_movies_web_state_block(figures->shown));
-			if (admin)
+			if (admin) {
+				g_autofree gchar *remove = g_strdup_printf("/films/%" G_GINT64_FORMAT "/remove",
+					figures->shown->facts->id);
+				HtmxP *line = htmx_p_new();
+
 				ADD(piece, axis_movies_web_actions(request, figures->shown));
+				/* Removing it, with or without its files, easy to find
+				 * (delete-with-files). */
+				htmx_element_add_class(HTMX_ELEMENT(line), "film-remove-top");
+				ADD(line, axis_web_browser_link(remove, "Remove"));
+				ADD(piece, line);
+			}
 			/* Next to what is wrong, what puts it right. */
 			resolve = axis_movies_web_resolve(request, figures->shown, figures->detail,
 				figures->choices_read ? &figures->choices : NULL, &figures->tried);
@@ -1034,9 +1047,13 @@ handle_edit(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	return start_act(request, params, user_data, ACT_EDIT);
 }
 
+/* POST /films/:id/remove: the movie only (files=no or none, as before), or
+ * with its files (files=yes: axis-movies-web-files.c). */
 static HtmxResponse *
 handle_remove(HtmxRequest *request, GHashTable *params, gpointer user_data)
 {
+	if (g_strcmp0(htmx_request_get_form_value(request, "files"), "yes") == 0)
+		return axis_movies_web_files_remove(request, params, user_data);
 	return start_act(request, params, user_data, ACT_REMOVE);
 }
 
@@ -1777,6 +1794,7 @@ axis_movies_web_register(
 	axis_movies_web_register_pages(self, web);
 	axis_movies_web_register_links(self, web);
 	axis_movies_web_register_file_link(self, web);
+	axis_movies_web_register_files(self, web);
 	axis_web_manual_register(web, &manual_info, self);
 	axis_web_add_activity_words(web, AXIS_MOVIES_SEARCH_KIND, activity_words, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/films", AXIS_WEB_ROUTE_ADMIN, handle_add, self);

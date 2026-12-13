@@ -3256,6 +3256,329 @@ axis_import_set_on_imported(
 	gpointer            data
 );
 
+/* ── A title's files deleted (axis-import-title-files.c) ─────────── */
+
+/*
+ * delete-with-files: a person removes a movie or a series from Axis with its
+ * files, or deletes the files of one season of a series.  The owner (the
+ * module) locks the title in its own transaction and names the video files
+ * linked to what is deleted, each with what it holds and why it stays when
+ * the owner leaves it (an episode outside the season).  The layer judges the
+ * rest from the index, in that transaction (axis_import_title_files_judge()):
+ * each video's subtitles (axis_import_subtitle_of(), the companions an import
+ * and a rename by hand take), what stays and why (a link to another title, a
+ * second name on the disk, a file the last scan did not find), what else is
+ * in the folders, and what is in the way of the whole deletion (an import of
+ * the title open, another deletion of its files under way, a disk that is
+ * away or read-only, read-only storage, a conversion under way).  The owner
+ * makes its own change (the title removed, or the season not monitored) and
+ * queues the job in the same transaction (axis_import_title_files_enqueue()).
+ *
+ * The job (axis_import_title_files_run()) takes the files one at a time,
+ * each in a transaction that locks its index row: it is still the file the
+ * review showed (its inode and size), linked to nothing else, not being
+ * converted, with no import of the title open; then it is retired into the
+ * recycle folder of its own disk as a duplicate removed by hand is
+ * (axis_import_retire_duplicate(): a recycle row first, a rename that never
+ * replaces a name, never follows a link and never leaves the disk; then its
+ * index row and links dropped at once).  A file with another name (a hard
+ * link) is never taken.  A subtitle goes only when its video went.  Then each
+ * folder that held a file goes when it is empty, by one rmdir, and only the
+ * ones the owner allowed (axis_import_title_files_judge()'s @folders), never a
+ * library folder; what is still in a folder that stays is counted and a few
+ * of its names said.  The title's history says what went, where it is, until
+ * when, and what stays.  The recycle cleanup deletes the files after
+ * import.recycle_retention, as any retired file; until then Recycled
+ * duplicates lists each one, to be put back by hand.
+ *
+ * The job stops, with what it did recorded and what remains said, when a
+ * disk cannot be written any more, when an import of the title opens, or
+ * when it is cancelled; it can be retried, and a retry takes only what
+ * remains (what went is no longer in the index).
+ */
+
+/* The job; one deletion of a title's files at a time (de-duplicated by
+ * AXIS_IMPORT_TITLE_FILES_KEY_PREFIX, the module and the owner's id), on the
+ * maintenance queue. */
+#define AXIS_IMPORT_TITLE_FILES_KIND        "import.title_files"
+#define AXIS_IMPORT_TITLE_FILES_KEY_PREFIX  "import.title_files:"
+/* At most this many files (videos and subtitles) in one deletion. */
+#define AXIS_IMPORT_TITLE_FILES_MAX         5000
+/* At most this many names of what stays in a folder are said. */
+#define AXIS_IMPORT_TITLE_FILES_NAMED       5
+
+/**
+ * AxisImportTitleVideo:
+ * @library_file_id: a video file linked to what is deleted
+ * @label: (nullable): what it holds, for a sentence ("S01E03"); %NULL for a
+ *   movie
+ * @items: (element-type gint64): the owner's ids of what it holds (its
+ *   episodes); empty for a movie
+ * @left: (nullable): why the owner leaves it ("it also holds S03E01, which is
+ *   not in season 2")
+ * @folders: how many of the folders above the file may be removed once they
+ *   are empty: 0 none, 1 its own folder, 2 that one and the one above (a
+ *   series' folder above a season folder).  Never a library folder.
+ *
+ * What an owner names for axis_import_title_files_judge().
+ */
+typedef struct
+{
+	gint64  library_file_id;
+	gchar  *label;
+	GArray *items;
+	gchar  *left;
+	guint   folders;
+} AxisImportTitleVideo;
+
+AxisImportTitleVideo *
+axis_import_title_video_new(void);
+
+void
+axis_import_title_video_free(AxisImportTitleVideo *video);
+
+/**
+ * AxisImportTitleFile:
+ * @library_file_id, @root_id, @volume_id, @root_path, @rel_path, @inode,
+ *   @size: the file as the index records it (@root_path: its library
+ *   folder's place on the disk, storage form; @rel_path: its place in it,
+ *   stored form)
+ * @video_id: for a subtitle, the video it goes with; 0 for a video
+ * @label, @items, @folders: as the owner named them (a subtitle: its
+ *   video's)
+ * @volume_name: (nullable): its disk
+ * @left: (nullable): why it stays
+ */
+typedef struct
+{
+	gint64   library_file_id;
+	gint64   root_id;
+	gint64   volume_id;
+	gchar   *root_path;
+	gchar   *rel_path;
+	gint64   inode;
+	gint64   size;
+	gint64   video_id;
+	gchar   *label;
+	GArray  *items;
+	guint    folders;
+	gchar   *volume_name;
+	gchar   *left;
+} AxisImportTitleFile;
+
+void
+axis_import_title_file_free(AxisImportTitleFile *file);
+
+/* The files of a plan on one disk. */
+typedef struct
+{
+	gchar   *name;
+	guint    files;
+	guint64  bytes;
+} AxisImportTitleDisk;
+
+/**
+ * AxisImportTitleFiles:
+ * @module, @owner_id: the owner's (a movie, a series)
+ * @season: the season whose files are deleted; -1 for the whole title
+ * @title_id: its metadata title, 0 for none
+ * @title_label: "Harbour Lights (2024)"
+ * @label: what is deleted, in words: "Harbour Lights (2024)", "season 2 of
+ *   Harbour Lights (2024)", "the specials of Harbour Lights (2024)"
+ * @href: (nullable): the title's page
+ *
+ * The owner sets the above (axis_import_title_files_new()); the layer the
+ * rest (axis_import_title_files_judge()):
+ * @take: (element-type AxisImportTitleFile): what goes, each video and then
+ *   its subtitles
+ * @left: (element-type AxisImportTitleFile): the linked videos, and the
+ *   subtitles of the videos that go, that stay, each with why
+ * @n_videos: the videos of @take; @bytes: the size of @take
+ * @disks: (element-type AxisImportTitleDisk): @take by disk
+ * @folders: (element-type utf8): the folders @take is in, as shown, at most
+ *   20 ("Harbour Lights (2024)/Season 02 in TV")
+ * @n_folders: how many there are
+ * @n_others: the other files the index has in those folders, which stay;
+ *   @others: (element-type utf8) a few of their names, as shown
+ * @busy: (nullable): why nothing can be deleted now, in a sentence
+ * @job_id: a deletion of the title's files is queued or running: its job
+ * @retention_s: import.recycle_retention
+ * @digest: what a deletion must find unchanged
+ */
+typedef struct
+{
+	const gchar  *module;
+	gint64        owner_id;
+	gint          season;
+	gint64        title_id;
+	gchar        *title_label;
+	gchar        *label;
+	gchar        *href;
+	GPtrArray    *take;
+	GPtrArray    *left;
+	guint         n_videos;
+	guint64       bytes;
+	GPtrArray    *disks;
+	GPtrArray    *folders;
+	guint         n_folders;
+	guint         n_others;
+	GPtrArray    *others;
+	gchar        *busy;
+	gint64        job_id;
+	gint64        retention_s;
+	gchar        *digest;
+} AxisImportTitleFiles;
+
+AxisImportTitleFiles *
+axis_import_title_files_new(
+	const gchar *module,
+	gint64       owner_id,
+	gint         season
+);
+
+void
+axis_import_title_files_free(AxisImportTitleFiles *plan);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisImportTitleFiles, axis_import_title_files_free)
+
+/**
+ * axis_import_title_files_judge:
+ * @conn: the owner's transaction, which holds the title locked
+ * @plan: the owner's part set
+ * @videos: (element-type AxisImportTitleVideo): what the owner named
+ *
+ * Fills the rest of @plan from the index, the disks' states and the
+ * settings (see above).  Looks at no disk and writes nothing.  Blocks on the
+ * database.
+ */
+gboolean
+axis_import_title_files_judge(
+	AxisImport            *self,
+	AxisDbConn            *conn,
+	AxisImportTitleFiles  *plan,
+	const GPtrArray       *videos,
+	GError               **error
+);
+
+/**
+ * axis_import_title_files_enqueue:
+ * @conn: the owner's transaction (the job is queued in it)
+ * @plan: a plan judged in that transaction, with nothing in the way (no
+ *   @busy) and something to take
+ * @user: who asks
+ * @removed: the owner removes the title in that transaction: nothing is
+ *   linked to it again when a file is put back
+ *
+ * Queues the job of @plan, and sets its @job_id.
+ */
+gboolean
+axis_import_title_files_enqueue(
+	AxisImport            *self,
+	AxisDbConn            *conn,
+	AxisImportTitleFiles  *plan,
+	const gchar           *user,
+	gboolean               removed,
+	GError               **error
+);
+
+/**
+ * AxisImportTitleFilesReport:
+ * @moved: files moved into a recycle folder (@unrecorded of them with their
+ *   record left to the cleanup); @bytes: their size
+ * @gone: files no longer in the index (an earlier run took them)
+ * @left: files left during the run, each said in @text
+ * @remaining: files not looked at, because the run stopped
+ * @folders_removed: empty folders removed
+ * @stopped: the run stopped before the end (@text says why and what remains)
+ * @cancelled: it stopped because its job was cancelled
+ * @text: what was done, in sentences (the history's event)
+ * @summary: the same in one line of at most 200 characters (the job's last
+ *   progress message)
+ */
+typedef struct
+{
+	guint     moved;
+	guint     unrecorded;
+	guint64   bytes;
+	guint     gone;
+	guint     left;
+	guint     remaining;
+	guint     folders_removed;
+	gboolean  stopped;
+	gboolean  cancelled;
+	gchar    *text;
+	gchar    *summary;
+} AxisImportTitleFilesReport;
+
+void
+axis_import_title_files_report_clear(AxisImportTitleFilesReport *report);
+
+/**
+ * axis_import_title_files_run:
+ * @payload: the job's
+ * @context: (nullable): the job's (progress, cancellation)
+ * @report: (out caller-allocates): what was done
+ *
+ * The job (see above).  %FALSE only for a payload that names nothing and an
+ * error of the database before anything was done; a run that stops says so in
+ * @report.  Blocks on the database and the disks.
+ */
+gboolean
+axis_import_title_files_run(
+	AxisImport                  *self,
+	JsonObject                  *payload,
+	AxisJobContext              *context,
+	AxisImportTitleFilesReport  *report,
+	GError                     **error
+);
+
+/**
+ * AxisImportTitleFilesJob:
+ * @id: the job
+ * @state: "queued", "running", "succeeded", "failed", "cancelled"
+ * @season: the season whose files it deletes; -1 for the whole title
+ * @label: what it deletes, in words (the plan's @label)
+ * @progress, @message: how far it is, while it runs
+ * @last_error: (nullable): why it stopped
+ */
+typedef struct
+{
+	gint64   id;
+	gchar   *state;
+	gint     season;
+	gchar   *label;
+	gdouble  progress;
+	gchar   *message;
+	gchar   *last_error;
+} AxisImportTitleFilesJob;
+
+void
+axis_import_title_files_job_free(AxisImportTitleFilesJob *job);
+
+/* When a file in a recycle folder is deleted for good, by the retention
+ * import.recycle_retention: "after 2 days", "at the next clean-up" (0). */
+gchar *
+axis_import_retention_words(gint64 seconds);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisImportTitleFilesJob, axis_import_title_files_job_free)
+
+/**
+ * axis_import_title_files_job:
+ * @job: (out) (transfer full) (nullable): the deletion of the title's files
+ *   that is queued or running, or else the latest that ended in the last
+ *   hour; %NULL for none
+ *
+ * For the title's page.  Reads only.
+ */
+gboolean
+axis_import_title_files_job(
+	AxisImport                *self,
+	const gchar               *module,
+	gint64                     owner_id,
+	AxisImportTitleFilesJob  **job,
+	GError                   **error
+);
+
 G_END_DECLS
 
 #endif /* AXIS_IMPORT_H */

@@ -346,6 +346,23 @@ axis_tv_web_register_numbering(
 	AxisWeb *web
 );
 
+/* Removing a series with its files, and deleting a season's files: their
+ * pages and posts (axis-tv-web-files.c, delete-with-files). */
+void
+axis_tv_web_register_files(
+	AxisTv  *self,
+	AxisWeb *web
+);
+
+/* POST /series/:id/remove with files=yes: what handle_remove() in
+ * axis-tv-web.c hands on. */
+HtmxResponse *
+axis_tv_web_files_remove(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+);
+
 /* An episode given a YouTube video: its page, the look and the pick
  * (axis-tv-web-youtube.c, youtube-episode). */
 void

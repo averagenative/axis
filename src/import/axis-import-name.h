@@ -391,6 +391,27 @@ axis_import_subtitle_name(
 	guint                     number
 );
 
+/**
+ * axis_import_subtitle_of:
+ * @sub: a file's name in a folder (bytes, or the stored form, as @names)
+ * @stem: a video's name in that folder without its extension
+ *   (axis_import_extension()), the same form
+ * @names: (element-type utf8): every name in the folder, the same form
+ *
+ * Whether @sub is the subtitle of the video @stem: a subtitle file by its
+ * extension (axis_import_file_kind()) whose name begins with "@stem.", when no
+ * other video in @names has a longer stem it begins with (the subtitle of
+ * "Film.2.mkv" is not "Film.mkv"'s).  What a file renamed by hand takes with
+ * it, and what a deletion of a title's files takes with each video
+ * (delete-with-files).  Pure.
+ */
+gboolean
+axis_import_subtitle_of(
+	const gchar     *sub,
+	const gchar     *stem,
+	const GPtrArray *names
+);
+
 /* The name of an extra by suffix in the film's folder: its own name,
  * cleaned and fitted (the suffix kept). */
 gchar *

@@ -246,35 +246,6 @@ folder_names(gint dir)
 	return names;
 }
 
-/* Whether @sub (a subtitle's name) is the subtitle of the video @stem in
- * @names: it begins with "@stem.", and no other video there has a longer stem
- * it begins with (the subtitle of "Film.2.mkv" is not "Film.mkv"'s). */
-static gboolean
-subtitle_of(
-	const gchar     *sub,
-	const gchar     *stem,
-	const GPtrArray *names
-){
-	gsize n = strlen(stem);
-	guint i;
-
-	if (strncmp(sub, stem, n) != 0 || sub[n] != '.')
-		return FALSE;
-	for (i = 0; i < names->len; i++) {
-		const gchar *other = g_ptr_array_index(names, i);
-		g_autofree gchar *other_stem = NULL;
-		gsize m;
-
-		if (axis_import_file_kind(other, strlen(other)) != AXIS_IMPORT_FILE_VIDEO)
-			continue;
-		other_stem = stem_of(other);
-		m = strlen(other_stem);
-		if (m > n && strncmp(sub, other_stem, m) == 0 && sub[m] == '.')
-			return FALSE;
-	}
-	return TRUE;
-}
-
 /* The index row at @rel in @root, if there is one: its id, or 0. */
 static gboolean
 indexed_at(
@@ -650,7 +621,7 @@ review(
 		guint number;
 
 		if (axis_import_file_kind(sub_name, strlen(sub_name)) != AXIS_IMPORT_FILE_SUBTITLE ||
-		    !subtitle_of(sub_name, old_stem, names) || !axis_import_subtitle_read(sub_name, strlen(sub_name), &sub) ||
+		    !axis_import_subtitle_of(sub_name, old_stem, names) || !axis_import_subtitle_read(sub_name, strlen(sub_name), &sub) ||
 		    fstatat(dir, sub_name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode))
 			continue;
 		/* A number tells apart two that would have one name. */

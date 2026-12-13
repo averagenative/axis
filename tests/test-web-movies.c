@@ -940,6 +940,17 @@ test_actions(Fixture *fx, gconstpointer data)
 	/* Removing: a viewer is refused; it asks to be confirmed. */
 	g_free(action);
 	action = g_strdup_printf("/films/%s/remove", movie);
+	/* Its page, without the import module: the movie alone can be removed,
+	 * and its files not (delete-with-files). */
+	reply = get_as(fx, fx->viewer, action);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, action);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Remove the movie only.");
+	assert_contains(reply.body, "its import module is not running.");
+	assert_lacks(reply.body, "name=\"files_confirm\"");
+	axis_test_reply_clear(&reply);
 	reply = post_as(fx, fx->viewer, page, action, "confirm=yes");
 	g_assert_cmpuint(reply.status, ==, 403);
 	axis_test_reply_clear(&reply);

@@ -827,8 +827,12 @@ test_pages(Fixture *fx, gconstpointer data)
 			" hx-get=\"/series/%" G_GINT64_FORMAT "/season/1\" hx-target=\"find .season-body\" hx-swap=\"outerHTML\">",
 			s.harbour);
 		g_autofree gchar *specials = g_strdup_printf("hx-get=\"/series/%" G_GINT64_FORMAT "/season/0\"", s.harbour);
+		/* (With, for an administrator, the link that deletes its files:
+		 * the season has some, delete-with-files.) */
 		g_autofree gchar *link = g_strdup_printf("<div class=\"season-body\"><p class=\"help\"><a href=\"/series/%"
-			G_GINT64_FORMAT "?season=1#season-1\">Show the episodes of season 1</a></p></div>", s.harbour);
+			G_GINT64_FORMAT "?season=1#season-1\">Show the episodes of season 1</a></p><div class=\"film-actions"
+			" season-actions\"><a href=\"/series/%" G_GINT64_FORMAT "/season/1/delete\">Delete this season's"
+			" files</a></div></div>", s.harbour, s.harbour);
 		g_autofree gchar *link0 = g_strdup_printf("<a href=\"/series/%" G_GINT64_FORMAT "?season=0#season-0\">Show the"
 			" specials</a>", s.harbour);
 
@@ -1247,6 +1251,23 @@ test_actions(Fixture *fx, gconstpointer data)
 	/* Removing asks to be confirmed. */
 	g_free(action);
 	action = g_strdup_printf("/series/%s/remove", series);
+	/* Its page, without the import module: the series alone can be
+	 * removed, and its files not (delete-with-files). */
+	reply = get_as(fx, fx->viewer, action);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, action);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Remove the series only. No file is touched");
+	assert_contains(reply.body, "Its files cannot be deleted now: Axis cannot delete files now: its import module is "
+		"not running.");
+	assert_lacks(reply.body, "name=\"files_confirm\"");
+	assert_lacks(reply.body, "name=\"digest\"");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, series_page, action, "files=yes&files_confirm=yes&confirm=yes&digest="
+		"0123456789abcdef0123456789abcdef");
+	g_assert_cmpuint(reply.status, ==, 409);
+	axis_test_reply_clear(&reply);
 	reply = post_as(fx, fx->admin, series_page, action, NULL);
 	g_assert_cmpuint(reply.status, ==, 400);
 	axis_test_reply_clear(&reply);

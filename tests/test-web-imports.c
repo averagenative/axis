@@ -6802,6 +6802,462 @@ test_file_missing(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* ── delete-with-files: the pages ───────────────────────────────── */
+
+#define TF_FOLDER  "Harbour Lights (2024)"
+#define TF_S01E01  TF_FOLDER "/Season 01/Harbour Lights (2024) - S01E01.mkv"
+#define TF_S01SUB  TF_FOLDER "/Season 01/Harbour Lights (2024) - S01E01.en.srt"
+#define TF_S01E02  TF_FOLDER "/Season 01/Harbour Lights (2024) - S01E02.mkv"
+#define TF_S02E01  TF_FOLDER "/Season 02/Harbour Lights (2024) - S02E01.mkv"
+
+/* A video of season @season of @series holding @episodes, at @rel in the TV
+ * folder, linked as an import links it. */
+static gint64
+season_video(
+	Fixture     *fx,
+	gint64       series,
+	const gchar *rel,
+	gint         season,
+	const gchar *episodes,
+	guint        seed
+){
+	g_autofree gchar *path = g_build_filename(fx->shows, rel, NULL);
+	gint64 file;
+
+	write_media(path, EPISODE_LINE, 64 * 1024 + seed * 1024, seed);
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->series_root));
+	axis_test_db_exec(fx->t->db, "UPDATE library_root_state SET complete_generation = generation");
+	file = qi(fx, "SELECT id FROM library_file WHERE rel_path = '%s'", rel);
+	exec(fx, "INSERT INTO series_file (file_id, series_id, quality, release_name, linked_by) VALUES (%" G_GINT64_FORMAT
+		", %" G_GINT64_FORMAT ", 'webdl_1080p', 'Harbour.Lights.S01.1080p.WEB-DL.x264-GRP', 'root')", file, series);
+	exec(fx, "INSERT INTO series_file_episode (file_id, episode_id) SELECT %" G_GINT64_FORMAT ", e.id FROM"
+		" series_episode e WHERE e.series_id = %" G_GINT64_FORMAT " AND e.season_number = %d AND e.number = ANY"
+		" ('{%s}'::integer[]) AND e.gone_at IS NULL", file, series, season, episodes);
+	return file;
+}
+
+/* A text file at @rel under @top, then the scan of @root. */
+static void
+text_file(
+	Fixture     *fx,
+	const gchar *top,
+	gint64       root,
+	const gchar *rel
+){
+	g_autofree gchar *path = g_build_filename(top, rel, NULL);
+	g_autofree gchar *dir = g_path_get_dirname(path);
+
+	g_assert_cmpint(g_mkdir_with_parents(dir, 0755), ==, 0);
+	g_assert_true(g_file_set_contents(path, "1\n00:00:01,000 --> 00:00:02,000\nAhoy.\n", -1, NULL));
+	axis_scan_result_free(axis_test_library_scan(fx->t, root));
+	axis_test_db_exec(fx->t->db, "UPDATE library_root_state SET complete_generation = generation");
+}
+
+/* The deletion's job, run once as the queue would run it. */
+static void
+title_files_run(
+	Fixture *fx,
+	gint64   job
+){
+	g_autofree gchar *text = q(fx, "SELECT payload::text FROM job WHERE id = %" G_GINT64_FORMAT, job);
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autoptr(GError) error = NULL;
+	AxisImportTitleFilesReport report;
+
+	g_assert_nonnull(text);
+	g_assert_true(json_parser_load_from_data(parser, text, -1, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_import_title_files_run(fx->import, json_node_get_object(json_parser_get_root(parser)), NULL,
+		&report, &error));
+	g_assert_no_error(error);
+	g_assert_false(report.stopped);
+	axis_import_title_files_report_clear(&report);
+	exec(fx, "UPDATE job SET state = 'succeeded', finished_at = now() WHERE id = %" G_GINT64_FORMAT, job);
+}
+
+/*
+ * delete-with-files, a season's files from the series' page: the link is an
+ * administrator's, by each season that has files, opened or not; the page
+ * says what goes, where and for how long, with "Stop monitoring this season"
+ * ticked; a viewer, a post without the token, one not ticked, one out of
+ * date and one while storage is read-only change nothing; the post queues
+ * the job and comes back to the season, whose page says how far it is.
+ */
+static void
+test_title_files_season(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 series = add_harbour(fx);
+	g_autofree gchar *page = g_strdup_printf("/series/%" G_GINT64_FORMAT, series);
+	g_autofree gchar *review = g_strdup_printf("/series/%" G_GINT64_FORMAT "/season/1/delete", series);
+	g_autofree gchar *href = g_strdup_printf("href=\"%s\"", review);
+	g_autofree gchar *href2 = g_strdup_printf("href=\"/series/%" G_GINT64_FORMAT "/season/2/delete\"", series);
+	g_autofree gchar *remove = g_strdup_printf("href=\"/series/%" G_GINT64_FORMAT "/remove\"", series);
+	g_autofree gchar *e1 = g_build_filename(fx->shows, TF_S01E01, NULL);
+	g_autofree gchar *sub = g_build_filename(fx->shows, TF_S01SUB, NULL);
+	g_autofree gchar *e2 = g_build_filename(fx->shows, TF_S01E02, NULL);
+	g_autofree gchar *other = g_build_filename(fx->shows, TF_S02E01, NULL);
+	g_autofree gchar *recycled = g_build_filename(fx->disk, ".axis-recycle", "series", TF_S01E01, NULL);
+	g_autofree gchar *season_dir = g_build_filename(fx->shows, TF_FOLDER, "Season 01", NULL);
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *back = NULL;
+	g_autofree gchar *job_href = NULL;
+	AxisTestReply reply;
+	gint64 job;
+
+	season_video(fx, series, TF_S01E01, 1, "1", 61);
+	season_video(fx, series, TF_S01E02, 1, "2", 62);
+	season_video(fx, series, TF_S02E01, 2, "1", 63);
+	text_file(fx, fx->shows, fx->series_root, TF_S01SUB);
+	assert_qf(fx, "subtitle", "SELECT kind FROM library_file WHERE rel_path = '%s'", TF_S01SUB);
+
+	/* A viewer: no link, and neither the page nor the post. */
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, href);
+	assert_lacks(reply.body, href2);
+	assert_lacks(reply.body, remove);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, review);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->viewer, page, review, "confirm=yes&stop=yes&digest=0123456789abcdef0123456789abcdef");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+
+	/* An administrator: Remove near the top, and each season's link, the
+	 * closed season's too (the page opens the latest). */
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	assert_contains(reply.body, remove);
+	assert_contains(reply.body, ">Remove<");
+	assert_contains(reply.body, ">Remove this series<");
+	assert_contains(reply.body, href);
+	assert_contains(reply.body, href2);
+	assert_contains(reply.body, ">Delete this season&#39;s files<");
+	axis_test_reply_clear(&reply);
+
+	/* The page: what goes, where, for how long; nothing written. */
+	reply = get_as(fx, fx->admin, review);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	assert_forms_carry_token(reply.body);
+	save_page("title-files-season.html", reply.body);
+	assert_contains(reply.body, "Delete the files of season 1 of Harbour Lights (2024)");
+	assert_contains(reply.body, "The series stays, with its other seasons");
+	assert_contains(reply.body, "Its 3 files (");
+	assert_contains(reply.body, "Harbour Lights (2024)/Season 01");
+	assert_contains(reply.body, "3 files go: 2 videos and 1 subtitle beside them.");
+	assert_contains(reply.body, "Harbour Lights (2024) - S01E01.en.srt");
+	assert_lacks(reply.body, "S02E01");
+	assert_contains(reply.body, ".axis-recycle at the top of Disk one");
+	assert_contains(reply.body, "Axis deletes them from there after 2 days");
+	assert_contains(reply.body, "Duplicates, Recycled duplicates");
+	assert_contains(reply.body, "Stop monitoring this season");
+	assert_contains(reply.body, "Otherwise Axis sees its episodes as missing once their files are gone, and downloads "
+		"them again.");
+	assert_contains(reply.body, "Yes, delete these 3 files");
+	assert_contains(reply.body, ">Delete the files<");
+	g_assert_true(strstr(reply.body, "name=\"stop\"") != NULL);
+	{
+		const gchar *stop = strstr(reply.body, "id=\"season-delete-stop\"");
+		const gchar *end = stop != NULL ? strchr(stop, '>') : NULL;
+		g_autofree gchar *tag = NULL;
+
+		g_assert_nonnull(end);
+		tag = g_strndup(stop, (gsize)(end - stop));
+		g_assert_nonnull(strstr(tag, "checked"));
+	}
+	digest = digest_of(reply.body);
+	axis_test_reply_clear(&reply);
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'import.title_files'");
+
+	/* Refused: no token, no tick, a bad form, out of date. */
+	form = g_strdup_printf("confirm=yes&stop=yes&digest=%s", digest);
+	reply = post_as(fx, fx->admin, NULL, review, form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	{
+		g_autofree gchar *unticked = g_strdup_printf("stop=yes&digest=%s", digest);
+
+		assert_post(fx, review, review, unticked, 400, "Tick the box to confirm.");
+	}
+	assert_post(fx, review, review, "confirm=yes&stop=yes&digest=xyz", 400, "The form is not complete");
+	assert_post(fx, review, review, "confirm=yes&stop=yes&digest=0123456789abcdef0123456789abcdef", 409,
+		"what would be deleted changed since the page was shown");
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'import.title_files'");
+
+	/* Read-only storage: the page says so and offers nothing; the post is
+	 * refused. */
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "true", &error));
+	g_assert_no_error(error);
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+	reply = get_as(fx, fx->admin, review);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Read-only storage is on");
+	assert_contains(reply.body, "Nothing can be deleted now.");
+	assert_lacks(reply.body, "name=\"confirm\"");
+	axis_test_reply_clear(&reply);
+	assert_post(fx, page, review, form, 409, "Read-only storage is on");
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+	g_assert_no_error(error);
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'import.title_files'");
+	assert_qf(fx, "t", "SELECT monitored FROM series_season WHERE series_id = %" G_GINT64_FORMAT " AND number = 1",
+		series);
+
+	/* Confirmed: the job queued, the season not monitored, back at it. */
+	reply = post_as(fx, fx->admin, review, review, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	back = g_strdup_printf("%s?season=1&done=files_deleting_stopped&at=season-1#season-1", page);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, back);
+	axis_test_reply_clear(&reply);
+	job = qi(fx, "SELECT id FROM job WHERE kind = 'import.title_files' AND state = 'queued'");
+	assert_qf(fx, "f", "SELECT monitored FROM series_season WHERE series_id = %" G_GINT64_FORMAT " AND number = 1",
+		series);
+	g_assert_true(g_file_test(e1, G_FILE_TEST_IS_REGULAR));
+	job_href = g_strdup_printf("href=\"/jobs/%" G_GINT64_FORMAT "\"", job);
+	reply = get_as(fx, fx->admin, back);
+	g_assert_cmpuint(reply.status, ==, 200);
+	save_page("title-files-season-queued.html", reply.body);
+	assert_contains(reply.body, "The files of that season are being deleted");
+	assert_contains(reply.body, "The season is no longer monitored");
+	assert_contains(reply.body, "The files of season 1 of Harbour Lights (2024) are about to be deleted");
+	assert_contains(reply.body, job_href);
+	axis_test_reply_clear(&reply);
+	/* A second post while it is queued: refused, naming the job. */
+	reply = get_as(fx, fx->admin, review);
+	assert_contains(reply.body, "is under way already");
+	assert_lacks(reply.body, "name=\"confirm\"");
+	axis_test_reply_clear(&reply);
+
+	/* Run: the very files in the recycle folder, the other season's stays,
+	 * the empty season folder gone; the page says it is done. */
+	title_files_run(fx, job);
+	g_assert_false(g_file_test(e1, G_FILE_TEST_EXISTS));
+	g_assert_false(g_file_test(e2, G_FILE_TEST_EXISTS));
+	g_assert_false(g_file_test(sub, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(recycled, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(g_file_test(other, G_FILE_TEST_IS_REGULAR));
+	g_assert_false(g_file_test(season_dir, G_FILE_TEST_EXISTS));
+	assert_qf(fx, "3|tv|root", "SELECT count(*) || '|' || min(owner_module) || '|' || min(by_user) FROM import_recycle"
+		" WHERE state = 'kept'");
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file WHERE series_id = %" G_GINT64_FORMAT, series);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "The files of season 1 of Harbour Lights (2024) were deleted.");
+	assert_contains(reply.body, job_href);
+	assert_lacks(reply.body, href);
+	assert_contains(reply.body, href2);
+	axis_test_reply_clear(&reply);
+	assert_qf(fx, "true", "SELECT bool_or(text LIKE 'The files of season 1 of Harbour Lights (2024) were deleted by "
+		"root. 3 files (%%) went into the recycle folder of Disk one%%')::text FROM series_event WHERE series_id = %"
+		G_GINT64_FORMAT, series);
+	reply = get_as(fx, fx->admin, review);
+	assert_contains(reply.body, "Season 1 has no file Axis could delete.");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * delete-with-files, a series removed with its files: the removal's page
+ * keeps "Remove the series only" as the default and asks for the files' own
+ * tick; without it, or without the removal's, nothing is done; with both,
+ * the series is gone at once, the job's page is next, and the job empties
+ * its folders.
+ */
+static void
+test_title_files_series(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_harbour(fx);
+	gint64 title = qi(fx, "SELECT title_id FROM series WHERE id = %" G_GINT64_FORMAT, series);
+	g_autofree gchar *page = g_strdup_printf("/series/%" G_GINT64_FORMAT, series);
+	g_autofree gchar *title_page = g_strdup_printf("/title/%" G_GINT64_FORMAT, title);
+	g_autofree gchar *action = g_strdup_printf("/series/%" G_GINT64_FORMAT "/remove", series);
+	g_autofree gchar *href = g_strdup_printf("href=\"%s\"", action);
+	g_autofree gchar *folder = g_build_filename(fx->shows, TF_FOLDER, NULL);
+	g_autofree gchar *e1 = g_build_filename(fx->shows, TF_S01E01, NULL);
+	g_autofree gchar *e3 = g_build_filename(fx->shows, TF_S02E01, NULL);
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *location = NULL;
+	AxisTestReply reply;
+	gint64 job;
+
+	season_video(fx, series, TF_S01E01, 1, "1", 71);
+	season_video(fx, series, TF_S02E01, 2, "1", 72);
+	text_file(fx, fx->shows, fx->series_root, TF_S01SUB);
+
+	/* The title's page leads to it too, for an administrator. */
+	reply = get_as(fx, fx->admin, title_page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, href);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, title_page);
+	assert_lacks(reply.body, href);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, action);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->admin, action);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	assert_forms_carry_token(reply.body);
+	save_page("title-files-series.html", reply.body);
+	assert_contains(reply.body, "Remove Harbour Lights (2024)");
+	assert_contains(reply.body, "Its files stay on disk unless you choose below to delete them too.");
+	assert_contains(reply.body, "Remove the series only. No file is touched");
+	assert_contains(reply.body, "Also delete its 3 files (");
+	assert_contains(reply.body, "in 2 folders");
+	assert_contains(reply.body, "Harbour Lights (2024)/Season 02");
+	assert_contains(reply.body, "Yes, delete these 3 files too");
+	assert_contains(reply.body, "Yes, remove this series");
+	{
+		const gchar *only = strstr(reply.body, "id=\"series-remove-only\"");
+		const gchar *with = strstr(reply.body, "id=\"series-remove-files\"");
+		g_autofree gchar *tag_only = NULL;
+		g_autofree gchar *tag_with = NULL;
+
+		g_assert_nonnull(only);
+		g_assert_nonnull(with);
+		tag_only = g_strndup(only, (gsize)(strchr(only, '>') - only));
+		tag_with = g_strndup(with, (gsize)(strchr(with, '>') - with));
+		g_assert_nonnull(strstr(tag_only, "checked"));
+		g_assert_null(strstr(tag_with, "checked"));
+	}
+	digest = digest_of(reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* The files chosen without their own tick, or without the removal's:
+	 * nothing done. */
+	{
+		g_autofree gchar *no_files_tick = g_strdup_printf("files=yes&confirm=yes&digest=%s", digest);
+		g_autofree gchar *no_confirm = g_strdup_printf("files=yes&files_confirm=yes&digest=%s", digest);
+
+		assert_post(fx, action, action, no_files_tick, 400, "Tick the box to delete its files too, or choose to "
+			"remove the series only. Nothing was removed.");
+		assert_post(fx, action, action, no_confirm, 400, "Tick the box to confirm.");
+		assert_post(fx, action, action, "files=yes&files_confirm=yes&confirm=yes&digest=0123456789abcdef0123456789abcdef",
+			409, "what would be deleted changed since the page was shown");
+	}
+	assert_qf(fx, "1", "SELECT count(*) FROM series WHERE id = %" G_GINT64_FORMAT, series);
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'import.title_files'");
+
+	/* Both: the series is gone at once, and the job's page is next. */
+	form = g_strdup_printf("files=yes&files_confirm=yes&confirm=yes&digest=%s", digest);
+	reply = post_as(fx, fx->admin, action, action, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	job = qi(fx, "SELECT id FROM job WHERE kind = 'import.title_files'");
+	location = g_strdup_printf("/jobs/%" G_GINT64_FORMAT, job);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, location);
+	axis_test_reply_clear(&reply);
+	assert_qf(fx, "0", "SELECT count(*) FROM series WHERE id = %" G_GINT64_FORMAT, series);
+	assert_qf(fx, "true", "SELECT bool_or(text LIKE 'Removed by root, with its files: 3 files (%%) go into the recycle"
+		" folder of their disk (job %%')::text FROM series_event WHERE kind = 'removed' AND by_user = 'root'");
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	g_assert_true(g_file_test(e1, G_FILE_TEST_IS_REGULAR));
+
+	/* The job: every file in the recycle folder, the folders emptied and
+	 * gone, the TV folder itself kept. */
+	title_files_run(fx, job);
+	g_assert_false(g_file_test(e1, G_FILE_TEST_EXISTS));
+	g_assert_false(g_file_test(e3, G_FILE_TEST_EXISTS));
+	g_assert_false(g_file_test(folder, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(fx->shows, G_FILE_TEST_IS_DIR));
+	/* (No owner to put them back to: the series is gone.) */
+	assert_qf(fx, "3", "SELECT count(*) FROM import_recycle WHERE state = 'kept' AND owner_module IS NULL"
+		" AND by_user = 'root' AND label LIKE 'Harbour Lights (2024) %%'");
+	assert_qf(fx, "true", "SELECT bool_or(text LIKE 'The files of Harbour Lights (2024) were deleted by root. 3 files"
+		" (%%')::text FROM series_event WHERE series_id IS NULL AND kind = 'removed'");
+}
+
+/*
+ * delete-with-files, a movie removed with its file and the subtitle beside
+ * it, from the Remove link on its page: the folder goes once it is empty.
+ */
+static void
+test_title_files_movie(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *path = NULL;
+	gint64 hearth = add_film(fx, "107");
+	gint64 title = title_id_of(fx, hearth);
+	g_autofree gchar *title_page = g_strdup_printf("/title/%" G_GINT64_FORMAT, title);
+	g_autofree gchar *action = g_strdup_printf("/films/%" G_GINT64_FORMAT "/remove", hearth);
+	g_autofree gchar *href = g_strdup_printf("href=\"%s\"", action);
+	g_autofree gchar *folder = g_build_filename(fx->films, "Hearth (1995) {tmdb-6001}", NULL);
+	g_autofree gchar *sub = g_build_filename(folder, "Hearth (1995) {tmdb-6001} [WEB-DL 1080p].en.srt", NULL);
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *location = NULL;
+	AxisTestReply reply;
+	gint64 job;
+
+	film_file(fx, hearth, "Hearth (1995) {tmdb-6001}", "Hearth (1995) {tmdb-6001} [WEB-DL 1080p].mkv", TRUE, &path);
+	text_file(fx, fx->films, fx->root_id, "Hearth (1995) {tmdb-6001}/Hearth (1995) {tmdb-6001} [WEB-DL 1080p].en.srt");
+
+	reply = get_as(fx, fx->admin, title_page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, href);
+	assert_contains(reply.body, ">Remove<");
+	assert_contains(reply.body, ">Remove this movie<");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, title_page);
+	assert_lacks(reply.body, href);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, action);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->admin, action);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	assert_forms_carry_token(reply.body);
+	save_page("title-files-movie.html", reply.body);
+	assert_contains(reply.body, "Remove Hearth (1995)");
+	assert_contains(reply.body, "Remove the movie only. No file is touched: while its file is on disk");
+	assert_contains(reply.body, "Also delete its 2 files (");
+	assert_contains(reply.body, "Hearth (1995) {tmdb-6001} [WEB-DL 1080p].en.srt");
+	assert_contains(reply.body, "2 files go: 1 video and 1 subtitle beside it.");
+	assert_contains(reply.body, "Yes, delete these 2 files too");
+	digest = digest_of(reply.body);
+	axis_test_reply_clear(&reply);
+
+	{
+		g_autofree gchar *no_files_tick = g_strdup_printf("files=yes&confirm=yes&digest=%s", digest);
+
+		assert_post(fx, action, action, no_files_tick, 400, "Tick the box to delete its files too");
+		assert_post(fx, action, action, "files=yes&files_confirm=yes&confirm=yes&digest=0123456789abcdef0123456789abcdef",
+			409, "Nothing was removed or deleted");
+	}
+	assert_qf(fx, "1", "SELECT count(*) FROM movie WHERE id = %" G_GINT64_FORMAT, hearth);
+
+	form = g_strdup_printf("files=yes&files_confirm=yes&confirm=yes&digest=%s", digest);
+	reply = post_as(fx, fx->admin, action, action, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	job = qi(fx, "SELECT id FROM job WHERE kind = 'import.title_files'");
+	location = g_strdup_printf("/jobs/%" G_GINT64_FORMAT, job);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, location);
+	axis_test_reply_clear(&reply);
+	assert_qf(fx, "0", "SELECT count(*) FROM movie WHERE id = %" G_GINT64_FORMAT, hearth);
+	assert_qf(fx, "true", "SELECT bool_or(text LIKE 'Removed by root, with its files: 2 files (%%) go into the recycle"
+		" folder of their disk (job %%')::text FROM movie_event WHERE kind = 'removed' AND by_user = 'root'");
+
+	title_files_run(fx, job);
+	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+	g_assert_false(g_file_test(sub, G_FILE_TEST_EXISTS));
+	g_assert_false(g_file_test(folder, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(fx->films, G_FILE_TEST_IS_DIR));
+	assert_qf(fx, "2", "SELECT count(*) FROM import_recycle WHERE state = 'kept' AND owner_module IS NULL"
+		" AND by_user = 'root' AND label = 'Hearth (1995)'");
+	assert_qf(fx, "true", "SELECT bool_or(text LIKE 'The files of Hearth (1995) were deleted by root. 2 files (%%')::text"
+		" FROM movie_event WHERE kind = 'removed'");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -6856,6 +7312,9 @@ main(int argc, char **argv)
 	ADD("/web/imports/play/gone", test_play_gone);
 	ADD("/web/imports/play/cap", test_play_cap);
 	ADD("/web/imports/play/series", test_play_series);
+	ADD("/web/imports/title-files/season", test_title_files_season);
+	ADD("/web/imports/title-files/series", test_title_files_series);
+	ADD("/web/imports/title-files/movie", test_title_files_movie);
 #define ADD_FILE_PAGE(path, func) AXIS_TEST_ADD_DB_CASE(path, Fixture, FILE_PAGE, func)
 	ADD_FILE_PAGE("/web/imports/file/delete", test_file_delete);
 	ADD_FILE_PAGE("/web/imports/file/delete-and-search", test_file_delete_and_search);

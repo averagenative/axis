@@ -232,6 +232,9 @@ Use these controls on the same page:
 - The **Settings for this movie** card holds the **Quality profile**,
   **Destination**, **Search from** and **Monitored**. Select **Save** to keep
   a change. **Remove this movie** is last, apart from the other controls.
+  It opens the page that removes the movie, with or without its files (see
+  [Remove a movie](#remove-a-movie)), as **Remove** under the movie's state
+  does.
   The **Settings for this movie** link beside the profile name leads to the
   card.
 
@@ -891,6 +894,51 @@ its folder is the one that Axis names.
 Axis moves no file that is already in the library. A movie whose files are
 in two folders stays in two folders.
 
+## Remove a movie
+
+Only an administrator can do this. Removing a movie deletes none of its
+files unless you choose to.
+
+1. On the movie's page, select **Remove** under its state.
+2. Read the page. It writes nothing. **Remove the movie only** is selected:
+   Axis forgets the movie, its searches, its blocklist and its monitoring,
+   and touches no file. While its file is on disk and identification
+   recognises it, the movie stays in **Movies** as **In library**, not
+   managed.
+3. To delete its files too, select **Also delete its N files (size) in
+   folder**. The page lists the files that go, the files that stay and why,
+   and the other files in the same folder, which stay. Then select **Yes,
+   delete these N files too** as well. Deleting needs both.
+4. Select **Yes, remove this movie**, then **Remove**.
+
+With the files, Axis removes the movie at once and starts a job that moves
+the files. The job's page opens and shows how far the job is. When it ends,
+the history, under **History**, says which files went and which stayed.
+
+What goes, what stays, and when Axis refuses are the same as for a series:
+see
+[Remove a series, or delete the files of a season](07-add-a-series.md#remove-a-series-or-delete-the-files-of-a-season).
+In short:
+
+- Each video file that Axis links to the movie goes, with the subtitle
+  files beside it whose names start with the video's name. Other files,
+  such as an `.nfo` file or a poster, stay.
+- The files move into `.axis-recycle` at the top of their own disk, for
+  the time set in **Keep files replaced by an upgrade for** (two days by
+  default). Until then an administrator can put each back from
+  **Duplicates**, then **Recycled duplicates**, as a file of no title,
+  because the movie is gone.
+- The movie's folder goes when the job ends, only if it is empty then.
+- A file with a second name on its disk (a hard link), a symbolic link, a
+  file in a downloads folder, and a file that is also another title's stay.
+- Axis refuses while **Read-only storage** is on, a disk of the files is
+  offline or read-only, an import of the movie is open, or a conversion of
+  its file is under way. A download in progress is left with its client.
+
+Removing a movie with its files does not change how Axis keeps one copy of
+each movie, and Axis still never replaces a file with a better release by
+itself.
+
 ## What can go wrong
 
 | What you see | What to do |
@@ -913,6 +961,8 @@ in two folders stays in two folders.
 | The import is **Waiting**: its path does not map | Add a path mapping on the client's page. |
 | A new file went into a folder that Axis named, beside the movie's own folder | Read the import's page: its sentence says why Axis did not use the movie's own folder. For a disk that was read-only, offline or full, put the disk right; the next import of the movie goes to its own folder again. See [Where the movie's file goes](#where-the-movies-file-goes). |
 | A movie's files are in two folders | This is expected for a movie that was split before: Axis puts each new file in the folder that holds the most of the movie's files, and does not move or merge the files that are already there. |
+| "Its files cannot be deleted now:" on the page that removes a movie | Read the reason, put it right (for example, wait for the import, or turn off **Read-only storage**), then open the page again. You can still remove the movie without its files. |
+| A file of the movie stays after **Also delete its files** | The page and the history name the file and the reason. To delete it anyway, use its own page, or delete it yourself. |
 
 ## Verified
 

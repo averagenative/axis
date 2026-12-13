@@ -11989,6 +11989,592 @@ test_own_folder_capped(Fixture *fx, gconstpointer data)
 		"more than 20000 episode files on disk.");
 }
 
+/* ── A series' files deleted (delete-with-files) ───────────────── */
+
+#define FILES_E01 "Harbour Lights (2024) - S01E01 - Arrival [WEBDL-1080p].mkv"
+#define FILES_E01_SUB "Harbour Lights (2024) - S01E01 - Arrival [WEBDL-1080p].en.srt"
+#define FILES_E02 "Harbour Lights (2024) - S01E02 - Low Tide [WEBDL-1080p].mkv"
+#define FILES_S02E01 "Harbour Lights (2024) - S02E01 - Breakwater [WEBDL-1080p].mkv"
+#define FILES_SUB_TEXT "1\n00:00:01,000 --> 00:00:02,000\nAhoy.\n"
+
+/* "{id}" of an episode. */
+static gchar *
+episode_set(
+	Fixture *fx,
+	gint64   series,
+	gint     season,
+	gint     number
+){
+	return g_strdup_printf("{%" G_GINT64_FORMAT "}", episode_id(fx, series, season, number));
+}
+
+/* A video file in @season's folder, found by a scan and linked to @episodes
+ * ("{12,13}"); its library file id. */
+static gint64
+linked_in(
+	Fixture     *fx,
+	gint64       series,
+	gint         season,
+	const gchar *name,
+	guint        seed,
+	const gchar *episodes
+){
+	g_autofree gchar *dir = season_dir(fx, season);
+	g_autofree gchar *path = g_build_filename(dir, name, NULL);
+	gint64 id;
+
+	write_media(path, EPISODE_LINE, 64 * 1024, seed);
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->root_id));
+	id = qi(fx, "SELECT id FROM library_file WHERE root_id = %" G_GINT64_FORMAT " AND base_name = '%s'", fx->root_id,
+		name);
+	exec(fx, "INSERT INTO series_file (file_id, series_id, quality, release_name) VALUES (%" G_GINT64_FORMAT ", %"
+		G_GINT64_FORMAT ", 'webdl_1080p', '%s')", id, series, name);
+	exec(fx, "INSERT INTO series_file_episode (file_id, episode_id) SELECT %" G_GINT64_FORMAT ", unnest('%s'::bigint[])",
+		id, episodes);
+	return id;
+}
+
+static gchar *
+in_season(
+	Fixture     *fx,
+	gint         season,
+	const gchar *name
+){
+	g_autofree gchar *dir = season_dir(fx, season);
+
+	return g_build_filename(dir, name, NULL);
+}
+
+static gchar *
+recycled_at(
+	Fixture     *fx,
+	gint         season,
+	const gchar *name
+){
+	g_autofree gchar *folder = g_strdup_printf("Season %02d", season);
+
+	return g_build_filename(fx->disk, ".axis-recycle", "series", SERIES_FOLDER, folder, name, NULL);
+}
+
+static AxisImportTitleFiles *
+files_review(
+	Fixture *fx,
+	gint64   series,
+	gint     season
+){
+	AxisImportTitleFiles *plan = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_tv_files_review(fx->tv, series, season, &plan, &error));
+	g_assert_no_error(error);
+	g_assert_nonnull(plan);
+	return plan;
+}
+
+/* The deletion as reviewed now; its job. */
+static gint64
+files_delete(
+	Fixture  *fx,
+	gint64    series,
+	gint      season,
+	gboolean  stop
+){
+	g_autoptr(AxisImportTitleFiles) review = files_review(fx, series, season);
+	g_autoptr(AxisImportTitleFiles) plan = NULL;
+	g_autoptr(GError) error = NULL;
+	gboolean stale = TRUE;
+
+	g_assert_null(review->busy);
+	g_assert_true(axis_tv_files_delete(fx->tv, series, season, review->digest, stop, "root", &plan, &stale, &error));
+	g_assert_no_error(error);
+	g_assert_false(stale);
+	g_assert_null(plan->busy);
+	g_assert_cmpint(plan->job_id, >, 0);
+	return plan->job_id;
+}
+
+/* The job's run, as its handler makes it, from its payload; the job marked
+ * as ended. */
+static void
+files_run(
+	Fixture                     *fx,
+	gint64                       job,
+	AxisImportTitleFilesReport  *report
+){
+	g_autofree gchar *text = q(fx, "SELECT payload::text FROM job WHERE id = %" G_GINT64_FORMAT, job);
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autoptr(GError) error = NULL;
+
+	g_assert_nonnull(text);
+	g_assert_true(json_parser_load_from_data(parser, text, -1, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_import_title_files_run(fx->import, json_node_get_object(json_parser_get_root(parser)), NULL,
+		report, &error));
+	g_assert_no_error(error);
+	exec(fx, "UPDATE job SET state = 'succeeded', finished_at = now() WHERE id = %" G_GINT64_FORMAT
+		" AND state = 'queued'", job);
+}
+
+/*
+ * delete-with-files, a season: its videos and their subtitles go into the
+ * recycle folder of their disk, the very files; what else is in the folder
+ * (an .nfo) stays and keeps the folder; the index drops what went at once;
+ * the season is not monitored any more; the other season is not touched;
+ * the history says who, how many, how big, and what stayed.
+ */
+static void
+test_files_season(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisImportTitleFiles) plan = NULL;
+	g_autofree gchar *e01 = in_season(fx, 1, FILES_E01);
+	g_autofree gchar *sub = in_season(fx, 1, FILES_E01_SUB);
+	g_autofree gchar *e02 = in_season(fx, 1, FILES_E02);
+	g_autofree gchar *nfo = in_season(fx, 1, "season.nfo");
+	g_autofree gchar *other = in_season(fx, 2, FILES_S02E01);
+	g_autofree gchar *set1 = NULL;
+	g_autofree gchar *set2 = NULL;
+	g_autofree gchar *set3 = NULL;
+	g_autofree gchar *event = NULL;
+	gint64 series = add_series(fx);
+	AxisImportTitleFilesReport report;
+	guint64 inode;
+	gint64 job;
+	gint64 f1;
+	gint64 f2;
+	gint64 f3;
+
+	set1 = episode_set(fx, series, 1, 1);
+	set2 = episode_set(fx, series, 1, 2);
+	set3 = episode_set(fx, series, 2, 1);
+	write_text(sub, FILES_SUB_TEXT);
+	write_text(nfo, "<season/>\n");
+	f1 = linked_in(fx, series, 1, FILES_E01, 1, set1);
+	f2 = linked_in(fx, series, 1, FILES_E02, 2, set2);
+	f3 = linked_in(fx, series, 2, FILES_S02E01, 3, set3);
+	inode = inode_at(e01);
+
+	/* The review: two videos and a subtitle; the .nfo stays and is said. */
+	plan = files_review(fx, series, 1);
+	g_assert_null(plan->busy);
+	g_assert_cmpuint(plan->take->len, ==, 3);
+	g_assert_cmpuint(plan->n_videos, ==, 2);
+	g_assert_cmpuint(plan->left->len, ==, 0);
+	g_assert_cmpuint(plan->n_others, ==, 1);
+	g_assert_cmpstr(g_ptr_array_index(plan->others, 0), ==, SERIES_FOLDER "/Season 01/season.nfo");
+	g_assert_cmpuint(plan->n_folders, ==, 1);
+	g_assert_cmpstr(g_ptr_array_index(plan->folders, 0), ==, SERIES_FOLDER "/Season 01 in series");
+	g_assert_cmpstr(plan->label, ==, "season 1 of Harbour Lights (2024)");
+	g_assert_cmpuint(plan->disks->len, ==, 1);
+	g_assert_cmpuint(((AxisImportTitleDisk *)g_ptr_array_index(plan->disks, 0))->files, ==, 3);
+	g_assert_cmpint(plan->retention_s, >, 0);
+	g_assert_cmpuint(strlen(plan->digest), ==, 32);
+	/* Nothing was written by the review. */
+	g_assert_true(g_file_test(e01, G_FILE_TEST_IS_REGULAR));
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = '" AXIS_IMPORT_TITLE_FILES_KIND "'");
+
+	job = files_delete(fx, series, 1, TRUE);
+	/* Queued, the season not monitored now; nothing moved yet. */
+	assert_qf(fx, "queued|maintenance|import.title_files:tv:" , "SELECT state || '|' || queue || '|' ||"
+		" left(dedupe_key, 22) FROM job WHERE id = %" G_GINT64_FORMAT, job);
+	assert_qf(fx, "0", "SELECT count(*) FROM series_episode WHERE series_id = %" G_GINT64_FORMAT " AND season_number = 1"
+		" AND monitored", series);
+	assert_qf(fx, "f", "SELECT monitored FROM series_season WHERE series_id = %" G_GINT64_FORMAT " AND number = 1", series);
+	g_assert_true(g_file_test(e01, G_FILE_TEST_IS_REGULAR));
+	/* A second review finds the deletion under way. */
+	{
+		g_autoptr(AxisImportTitleFiles) again = files_review(fx, series, 1);
+
+		g_assert_nonnull(again->busy);
+		assert_contains(again->busy, "under way already");
+		g_assert_cmpint(again->job_id, ==, job);
+	}
+
+	memset(&report, 0, sizeof(report));
+	files_run(fx, job, &report);
+	g_assert_cmpuint(report.moved, ==, 3);
+	g_assert_cmpuint(report.left, ==, 0);
+	g_assert_false(report.stopped);
+	g_assert_cmpuint(report.folders_removed, ==, 0);
+	/* The very file in the recycle folder; its subtitle too; the .nfo and the
+	 * folder stay; season 2 is untouched. */
+	g_assert_false(g_file_test(e01, G_FILE_TEST_EXISTS));
+	g_assert_false(g_file_test(e02, G_FILE_TEST_EXISTS));
+	g_assert_false(g_file_test(sub, G_FILE_TEST_EXISTS));
+	{
+		g_autofree gchar *moved = recycled_at(fx, 1, FILES_E01);
+		g_autofree gchar *moved_sub = recycled_at(fx, 1, FILES_E01_SUB);
+
+		g_assert_cmpuint(inode_at(moved), ==, inode);
+		g_assert_true(g_file_test(moved_sub, G_FILE_TEST_IS_REGULAR));
+	}
+	g_assert_true(g_file_test(nfo, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(g_file_test(other, G_FILE_TEST_IS_REGULAR));
+	/* The index at once: no row for what went, so no "not found by the last
+	 * scan"; the links with them; season 2's as it was. */
+	assert_qf(fx, "0", "SELECT count(*) FROM library_file WHERE id IN (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ")",
+		f1, f2);
+	assert_qf(fx, "0", "SELECT count(*) FROM library_file WHERE base_name = '" FILES_E01_SUB "'");
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file WHERE file_id = %" G_GINT64_FORMAT, f3);
+	assert_qf(fx, "0", "SELECT count(*) FROM series_file WHERE file_id IN (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ")",
+		f1, f2);
+	/* Recycled as a duplicate removed by hand is: kept, by root, with what it
+	 * was a file of, to be put back (linked again) from Recycled duplicates. */
+	assert_qf(fx, "3|3|3", "SELECT count(*) || '|' || count(*) FILTER (WHERE state = 'kept' AND by_user = 'root')"
+		" || '|' || count(*) FILTER (WHERE remove_after > now()) FROM import_recycle WHERE import_id IS NULL");
+	assert_qf(fx, "Harbour Lights (2024) S01E01", "SELECT label FROM import_recycle WHERE original_path LIKE"
+		" '%%/" FILES_E01 "'");
+	assert_qf(fx, "tv", "SELECT owner_module FROM import_recycle WHERE original_path LIKE '%%/" FILES_E01 "'");
+	/* The history: who, how many, how big, where. */
+	event = q(fx, "SELECT text FROM series_event WHERE series_id = %" G_GINT64_FORMAT " AND kind = 'hand_link'"
+		" AND by_user = 'root' ORDER BY id DESC LIMIT 1", series);
+	assert_contains(event, "The files of season 1 of Harbour Lights (2024) were deleted by root.");
+	assert_contains(event, "3 files (");
+	assert_contains(event, "went into the recycle folder of Disk one");
+	assert_contains(event, "Folders that stay: " SERIES_FOLDER "/Season 01, which still holds 1 file (season.nfo)");
+	assert_contains(report.text, "Recycled duplicates");
+	axis_import_title_files_report_clear(&report);
+	/* Season 2 can still be deleted; season 1 has nothing left to delete. */
+	{
+		g_autoptr(AxisImportTitleFiles) none = files_review(fx, series, 1);
+
+		g_assert_cmpuint(none->take->len, ==, 0);
+	}
+}
+
+/*
+ * delete-with-files, a whole series: removed as Remove removes it, and all
+ * its files go; each folder they were in goes once it is empty (the season
+ * folders, then the series' folder), and never the library folder itself.
+ */
+static void
+test_files_series(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *set1 = NULL;
+	g_autofree gchar *set2 = NULL;
+	g_autofree gchar *series_dir = g_build_filename(fx->shows, SERIES_FOLDER, NULL);
+	g_autofree gchar *removed = NULL;
+	g_autofree gchar *event = NULL;
+	gint64 series = add_series(fx);
+	gint64 title = qi(fx, "SELECT title_id FROM series WHERE id = %" G_GINT64_FORMAT, series);
+	AxisImportTitleFilesReport report;
+	gint64 job;
+
+	set1 = episode_set(fx, series, 1, 1);
+	set2 = episode_set(fx, series, 2, 1);
+	linked_in(fx, series, 1, FILES_E01, 1, set1);
+	linked_in(fx, series, 2, FILES_S02E01, 3, set2);
+	job = files_delete(fx, series, -1, FALSE);
+	/* The series is gone at once, as Remove leaves it; its event says so. */
+	assert_qf(fx, "0", "SELECT count(*) FROM series WHERE id = %" G_GINT64_FORMAT, series);
+	removed = q(fx, "SELECT text FROM series_event WHERE title_id = %" G_GINT64_FORMAT " AND kind = 'removed'"
+		" ORDER BY id DESC LIMIT 1", title);
+	assert_contains(removed, "Removed by root, with its files: 2 files (");
+
+	memset(&report, 0, sizeof(report));
+	files_run(fx, job, &report);
+	g_assert_cmpuint(report.moved, ==, 2);
+	g_assert_cmpuint(report.folders_removed, ==, 3);
+	g_assert_false(g_file_test(series_dir, G_FILE_TEST_EXISTS));
+	/* The library folder stays, even empty. */
+	g_assert_true(g_file_test(fx->shows, G_FILE_TEST_IS_DIR));
+	assert_qf(fx, "0", "SELECT count(*) FROM library_file WHERE root_id = %" G_GINT64_FORMAT, fx->root_id);
+	/* Put back, a removed series' file goes back unlinked. */
+	assert_qf(fx, "2|0", "SELECT count(*) || '|' || count(owner_module) FROM import_recycle WHERE import_id IS NULL");
+	event = q(fx, "SELECT text FROM series_event WHERE title_id = %" G_GINT64_FORMAT " AND series_id IS NULL"
+		" AND kind = 'removed' ORDER BY id DESC LIMIT 1", title);
+	assert_contains(event, "The files of Harbour Lights (2024) were deleted by root. 2 files");
+	assert_contains(event, "3 empty folders were removed.");
+	axis_import_title_files_report_clear(&report);
+}
+
+/* A link with an extra name: a hard link from @path to a file beside the
+ * library folder. */
+static void
+hard_link(
+	Fixture     *fx,
+	const gchar *path,
+	const gchar *name
+){
+	g_autofree gchar *other = g_build_filename(fx->disk, name, NULL);
+
+	g_assert_cmpint(link(path, other), ==, 0);
+}
+
+/*
+ * delete-with-files: what is never taken.  A file that also holds an episode
+ * of another season, a file with a second name on its disk (a hard link),
+ * and a symbolic link named as a subtitle are left and named; a subtitle of
+ * a video that stays stays; the folder that still holds them stays.
+ */
+static void
+test_files_left(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisImportTitleFiles) plan = NULL;
+	g_autofree gchar *set1 = NULL;
+	g_autofree gchar *set2 = NULL;
+	g_autofree gchar *both = NULL;
+	g_autofree gchar *e01 = in_season(fx, 1, FILES_E01);
+	g_autofree gchar *e02 = in_season(fx, 1, FILES_E02);
+	g_autofree gchar *e04 = in_season(fx, 1, "Harbour Lights (2024) - S01E04-S02E01 [WEBDL-1080p].mkv");
+	g_autofree gchar *e02_sub = in_season(fx, 1, "Harbour Lights (2024) - S01E02 - Low Tide [WEBDL-1080p].en.srt");
+	g_autofree gchar *outside = g_build_filename(fx->disk, "outside.srt", NULL);
+	g_autofree gchar *link_path = in_season(fx, 1, "Harbour Lights (2024) - S01E01 - Arrival [WEBDL-1080p].de.srt");
+	g_autofree gchar *season = season_dir(fx, 1);
+	g_autofree gchar *event = NULL;
+	gint64 series = add_series(fx);
+	AxisImportTitleFilesReport report;
+	gint64 job;
+	guint i;
+	gboolean said_double = FALSE;
+	gboolean said_link = FALSE;
+
+	set1 = episode_set(fx, series, 1, 1);
+	set2 = episode_set(fx, series, 1, 2);
+	both = g_strdup_printf("{%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT "}", episode_id(fx, series, 1, 4),
+		episode_id(fx, series, 2, 1));
+	write_text(outside, FILES_SUB_TEXT);
+	write_text(e02_sub, FILES_SUB_TEXT);
+	g_assert_cmpint(g_mkdir_with_parents(season, 0755), ==, 0);
+	g_assert_cmpint(symlink(outside, link_path), ==, 0);
+	linked_in(fx, series, 1, FILES_E01, 1, set1);
+	linked_in(fx, series, 1, FILES_E02, 2, set2);
+	linked_in(fx, series, 1, "Harbour Lights (2024) - S01E04-S02E01 [WEBDL-1080p].mkv", 5, both);
+	/* E02 gets a second name, as a download that still seeds has; the scan
+	 * records it. */
+	hard_link(fx, e02, "second-name.mkv");
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->root_id));
+	assert_qf(fx, "2", "SELECT nlink FROM library_file WHERE base_name = '" FILES_E02 "'");
+
+	plan = files_review(fx, series, 1);
+	g_assert_null(plan->busy);
+	/* E01 alone goes (the link named as its subtitle is no subtitle). */
+	g_assert_cmpuint(plan->take->len, ==, 1);
+	g_assert_cmpuint(plan->left->len, ==, 2);
+	for (i = 0; i < plan->left->len; i++) {
+		const AxisImportTitleFile *f = g_ptr_array_index(plan->left, i);
+
+		if (strstr(f->rel_path, "S01E04") != NULL) {
+			g_assert_cmpstr(f->left, ==, "it also holds S02E01, which is not in this season");
+			said_double = TRUE;
+		} else if (strstr(f->rel_path, "S01E02") != NULL) {
+			assert_contains(f->left, "another name on its disk (a hard link");
+			said_link = TRUE;
+		}
+	}
+	g_assert_true(said_double && said_link);
+	/* E02's subtitle, the link and the double are what else is there. */
+	g_assert_cmpuint(plan->n_others, ==, 2);
+
+	job = files_delete(fx, series, 1, FALSE);
+	/* Not stopped from monitoring: said in the history. */
+	assert_qf(fx, "t", "SELECT monitored FROM series_season WHERE series_id = %" G_GINT64_FORMAT " AND number = 1", series);
+	memset(&report, 0, sizeof(report));
+	files_run(fx, job, &report);
+	g_assert_cmpuint(report.moved, ==, 1);
+	g_assert_false(g_file_test(e01, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(e02, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(g_file_test(e02_sub, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(g_file_test(e04, G_FILE_TEST_IS_REGULAR));
+	/* The link is where it was, and not followed: its target is untouched. */
+	g_assert_true(g_file_test(link_path, G_FILE_TEST_IS_SYMLINK));
+	g_assert_true(g_file_test(outside, G_FILE_TEST_IS_REGULAR));
+	event = q(fx, "SELECT text FROM series_event WHERE series_id = %" G_GINT64_FORMAT " AND kind = 'hand_link'"
+		" AND text LIKE 'The files of%%' ORDER BY id DESC LIMIT 1", series);
+	assert_contains(event, "1 file (");
+	assert_contains(event, "Left by the review: ");
+	assert_contains(event, "S01E04-S02E01 [WEBDL-1080p].mkv (it also holds S02E01, which is not in this season)");
+	assert_contains(event, "a hard link");
+	assert_contains(event, "Folders that stay: " SERIES_FOLDER "/Season 01, which still holds 4 files");
+	axis_import_title_files_report_clear(&report);
+}
+
+/*
+ * delete-with-files: nothing is deleted while a disk is away or storage is
+ * read-only (the review says why, and a deletion asked for then does
+ * nothing), while a download for the season is on the way, or when what was
+ * reviewed changed (a new file of the season).
+ */
+static void
+test_files_refused(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisImportTitleFiles) plan = NULL;
+	g_autoptr(AxisImportTitleFiles) after = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *set1 = NULL;
+	g_autofree gchar *set2 = NULL;
+	g_autofree gchar *e01 = in_season(fx, 1, FILES_E01);
+	g_autofree gchar *digest = NULL;
+	gint64 series = add_series(fx);
+	gboolean stale = FALSE;
+
+	set1 = episode_set(fx, series, 1, 1);
+	set2 = episode_set(fx, series, 1, 2);
+	linked_in(fx, series, 1, FILES_E01, 1, set1);
+	plan = files_review(fx, series, 1);
+	g_assert_null(plan->busy);
+	digest = g_strdup(plan->digest);
+	g_clear_pointer(&plan, axis_import_title_files_free);
+
+	/* Read-only storage. */
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "true", &error));
+	g_assert_no_error(error);
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+	plan = files_review(fx, series, 1);
+	assert_contains(plan->busy, "Read-only storage is on");
+	g_assert_true(axis_tv_files_delete(fx->tv, series, 1, digest, TRUE, "root", &after, &stale, &error));
+	g_assert_no_error(error);
+	g_assert_false(stale);
+	assert_contains(after->busy, "Read-only storage is on");
+	g_clear_pointer(&after, axis_import_title_files_free);
+	g_clear_pointer(&plan, axis_import_title_files_free);
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+	g_assert_no_error(error);
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+
+	/* The disk away. */
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*is offline*");
+	axis_test_library_unplug(fx->t, fx->disk, "disk1");
+	g_assert_true(axis_storage_check_volume(fx->t->storage, fx->volume_id, NULL, &error));
+	g_assert_no_error(error);
+	plan = files_review(fx, series, 1);
+	assert_contains(plan->busy, "The disk Disk one is offline");
+	g_assert_true(axis_tv_files_delete(fx->tv, series, 1, digest, TRUE, "root", &after, &stale, &error));
+	g_assert_no_error(error);
+	assert_contains(after->busy, "offline");
+	g_clear_pointer(&after, axis_import_title_files_free);
+	g_clear_pointer(&plan, axis_import_title_files_free);
+	axis_test_library_plug(fx->t, fx->disk, "disk1");
+	g_assert_true(axis_storage_check_volume(fx->t->storage, fx->volume_id, NULL, &error));
+	g_assert_no_error(error);
+
+	/* A download on the way for an episode of the season. */
+	add_download(fx, series, "Harbour.Lights.S01E02.1080p.WEB-DL-GRP", "nzo_files_refused", set2);
+	plan = files_review(fx, series, 1);
+	assert_contains(plan->busy, "A download for S01E02 is on the way");
+	g_clear_pointer(&plan, axis_import_title_files_free);
+	exec(fx, "UPDATE series_grab SET closed_at = now(), close_reason = 'imported' WHERE series_id = %" G_GINT64_FORMAT,
+		series);
+
+	/* What was reviewed changed: a new file of the season. */
+	linked_in(fx, series, 1, FILES_E02, 2, set2);
+	g_assert_true(axis_tv_files_delete(fx->tv, series, 1, digest, TRUE, "root", &after, &stale, &error));
+	g_assert_no_error(error);
+	g_assert_true(stale);
+	g_assert_cmpuint(after->take->len, ==, 2);
+	/* Nothing done by any of them. */
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = '" AXIS_IMPORT_TITLE_FILES_KIND "'");
+	assert_qf(fx, "t", "SELECT monitored FROM series_season WHERE series_id = %" G_GINT64_FORMAT " AND number = 1", series);
+	g_assert_true(g_file_test(e01, G_FILE_TEST_IS_REGULAR));
+}
+
+static void
+unplug_now(
+	Fixture  *fx,
+	gpointer  data
+){
+	g_autoptr(GError) error = NULL;
+
+	axis_test_library_unplug(fx->t, fx->disk, "disk1");
+	g_assert_true(axis_storage_check_volume(fx->t->storage, fx->volume_id, NULL, &error));
+	g_assert_no_error(error);
+}
+
+/*
+ * delete-with-files: a run that stops half-way (its disk goes away after the
+ * first file) leaves a correct index (what went is gone from it, what stayed
+ * is in it as it was), removes no folder, and says what remains; run again
+ * once the disk is back, it takes the rest and only the rest.
+ */
+static void
+test_files_midway(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *set1 = NULL;
+	g_autofree gchar *set2 = NULL;
+	g_autofree gchar *e01 = in_season(fx, 1, FILES_E01);
+	g_autofree gchar *e02 = in_season(fx, 1, FILES_E02);
+	g_autofree gchar *season = season_dir(fx, 1);
+	g_autofree gchar *event = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 series = add_series(fx);
+	AxisImportTitleFilesReport report;
+	gint64 job;
+	gint64 f2;
+
+	set1 = episode_set(fx, series, 1, 1);
+	set2 = episode_set(fx, series, 1, 2);
+	linked_in(fx, series, 1, FILES_E01, 1, set1);
+	f2 = linked_in(fx, series, 1, FILES_E02, 2, set2);
+	job = files_delete(fx, series, 1, TRUE);
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*is offline*");
+	fx->hook.at = "title_files_moved";
+	fx->hook.nth = 1;
+	fx->hook.verdict = AXIS_IMPORT_HOOK_GO;
+	fx->hook.then = unplug_now;
+	memset(&report, 0, sizeof(report));
+	files_run(fx, job, &report);
+	g_assert_true(report.stopped);
+	g_assert_cmpuint(report.moved, ==, 1);
+	g_assert_cmpuint(report.remaining, ==, 1);
+	g_assert_cmpuint(report.folders_removed, ==, 0);
+	assert_contains(report.text, "stopped: the disk Disk one cannot be written now");
+	assert_contains(report.text, "1 file was not looked at and stays where it was: retry the job");
+	axis_import_title_files_report_clear(&report);
+	fx->hook.at = NULL;
+	fx->hook.then = NULL;
+	axis_test_library_plug(fx->t, fx->disk, "disk1");
+	g_assert_true(axis_storage_check_volume(fx->t->storage, fx->volume_id, NULL, &error));
+	g_assert_no_error(error);
+	/* The index as the disk is: E01 gone from it, E02 in it, linked. */
+	g_assert_false(g_file_test(e01, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(e02, G_FILE_TEST_IS_REGULAR));
+	assert_qf(fx, "0", "SELECT count(*) FROM library_file WHERE base_name = '" FILES_E01 "'");
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file WHERE file_id = %" G_GINT64_FORMAT, f2);
+	event = q(fx, "SELECT text FROM series_event WHERE series_id = %" G_GINT64_FORMAT " AND kind = 'hand_link'"
+		" AND text LIKE 'The deletion%%' ORDER BY id DESC LIMIT 1", series);
+	assert_contains(event, "stopped");
+
+	/* Again (as a retry runs the same job): the rest, and the empty folder. */
+	exec(fx, "UPDATE job SET state = 'queued', finished_at = NULL WHERE id = %" G_GINT64_FORMAT, job);
+	memset(&report, 0, sizeof(report));
+	files_run(fx, job, &report);
+	g_assert_false(report.stopped);
+	g_assert_cmpuint(report.moved, ==, 1);
+	g_assert_cmpuint(report.gone, ==, 1);
+	g_assert_cmpuint(report.folders_removed, ==, 1);
+	g_assert_false(g_file_test(e02, G_FILE_TEST_EXISTS));
+	g_assert_false(g_file_test(season, G_FILE_TEST_EXISTS));
+	axis_import_title_files_report_clear(&report);
+}
+
+/* delete-with-files: a file linked again elsewhere after the review stays
+ * (it holds an episode of another season by the time the job looks). */
+static void
+test_files_relinked(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *set1 = NULL;
+	g_autofree gchar *e01 = in_season(fx, 1, FILES_E01);
+	gint64 series = add_series(fx);
+	AxisImportTitleFilesReport report;
+	gint64 job;
+	gint64 f1;
+
+	set1 = episode_set(fx, series, 1, 1);
+	f1 = linked_in(fx, series, 1, FILES_E01, 1, set1);
+	job = files_delete(fx, series, 1, FALSE);
+	exec(fx, "INSERT INTO series_file_episode (file_id, episode_id) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ")",
+		f1, episode_id(fx, series, 2, 1));
+	memset(&report, 0, sizeof(report));
+	files_run(fx, job, &report);
+	g_assert_cmpuint(report.moved, ==, 0);
+	g_assert_cmpuint(report.left, ==, 1);
+	assert_contains(report.text, "(it holds an episode of another season now)");
+	g_assert_true(g_file_test(e01, G_FILE_TEST_IS_REGULAR));
+	axis_import_title_files_report_clear(&report);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -12006,6 +12592,12 @@ main(int argc, char **argv)
 	ADD("/tv/duplicates-shared-file", test_duplicates_shared_file);
 	ADD("/tv/duplicates-relinked", test_duplicates_relinked);
 	ADD("/tv/duplicates-converting", test_duplicates_converting);
+	ADD("/tv/files/season", test_files_season);
+	ADD("/tv/files/series", test_files_series);
+	ADD("/tv/files/left", test_files_left);
+	ADD("/tv/files/refused", test_files_refused);
+	ADD("/tv/files/midway", test_files_midway);
+	ADD("/tv/files/relinked", test_files_relinked);
 	ADD("/tv/assign-import", test_assign_import);
 	ADD("/tv/assign-again-keeps-placed", test_assign_again_keeps_placed);
 	ADD("/tv/assign-left-alone-not-imported", test_assign_left_alone_not_imported);

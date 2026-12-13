@@ -9,6 +9,7 @@
 #include <json-glib/json-glib.h>
 #include <string.h>
 
+#include "core/axis-size.h"
 #include "jobs/axis-job-builtin.h"
 #include "jobs/axis-job-error.h"
 #include "jobs/axis-job-registry.h"
@@ -883,6 +884,151 @@ axis_movies_remove(
 		axis_db_conn_commit(conn, error);
 	axis_db_conn_rollback(conn, NULL);
 	axis_db_pool_release(self->pool, conn);
+	return ok;
+}
+
+/* ── A movie removed with its files (delete-with-files) ───────────── */
+
+/* The review of the movie's files, and with @digest their deletion: the
+ * movie removed as remove_in_transaction() removes it, and the deletion
+ * queued, in the caller's transaction.  *@stale: the review changed; nothing
+ * is written then, nor when something is in the way (@plan's @busy). */
+static gboolean
+files_in_transaction(
+	AxisMovies             *self,
+	AxisDbConn             *conn,
+	gint64                  movie_id,
+	const gchar            *digest,
+	const gchar            *user,
+	AxisImportTitleFiles  **plan_out,
+	gboolean               *stale,
+	GError                **error
+){
+	g_autoptr(AxisMovieFacts) facts = NULL;
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(GPtrArray) videos = g_ptr_array_new_with_free_func((GDestroyNotify)axis_import_title_video_free);
+	g_autofree gchar *id = axis_movies_int_text(movie_id);
+	g_autofree gchar *label = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *size = NULL;
+	AxisImportTitleFiles *plan;
+	const gchar *params[1];
+	gboolean found = FALSE;
+	gboolean on_disk = FALSE;
+	guint i;
+
+	*plan_out = NULL;
+	*stale = FALSE;
+	if (self->import == NULL) {
+		g_set_error_literal(error, AXIS_MOVIES_ERROR, AXIS_MOVIES_ERROR_UNUSABLE, "files cannot be deleted without "
+			"the import module");
+		return FALSE;
+	}
+	if (!axis_movies_store_lock(conn, movie_id, &found, error))
+		return FALSE;
+	if (!found || !axis_movies_store_facts_one(conn, movie_id, &facts, error) || facts == NULL) {
+		if (error != NULL && *error == NULL)
+			g_set_error_literal(error, AXIS_MOVIES_ERROR, AXIS_MOVIES_ERROR_NOT_FOUND, "there is no such movie");
+		return FALSE;
+	}
+	params[0] = id;
+	/* Its video files; a movie's folder goes with it when it is empty. */
+	if (!axis_db_conn_exec(conn, "SELECT mf.file_id, lf.rel_path FROM movie_file mf JOIN library_file lf"
+	        " ON lf.id = mf.file_id WHERE mf.movie_id = $1::bigint AND lf.kind <> 'subtitle'"
+	        " ORDER BY lf.rel_path, mf.file_id", 1, params, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		AxisImportTitleVideo *video = axis_import_title_video_new();
+		const gchar *rel = axis_db_result_get_text(rows, i, 1);
+
+		axis_db_result_get_int64(rows, i, 0, &video->library_file_id);
+		video->folders = rel != NULL && strchr(rel, '/') != NULL ? 1 : 0;
+		g_ptr_array_add(videos, video);
+	}
+	label = axis_movies_title_label(facts->title, facts->year);
+	plan = axis_import_title_files_new(AXIS_MOVIES_MODULE_ID, movie_id, -1);
+	*plan_out = plan;
+	plan->title_id = facts->title_id;
+	plan->title_label = g_strdup(label);
+	plan->label = g_strdup(label);
+	plan->href = g_strdup_printf("/films/%" G_GINT64_FORMAT, movie_id);
+	if (!axis_import_title_files_judge(self->import, conn, plan, videos, error))
+		return FALSE;
+	if (digest == NULL)
+		return TRUE;
+	if (plan->digest == NULL || strcmp(plan->digest, digest) != 0) {
+		*stale = TRUE;
+		return TRUE;
+	}
+	if (plan->busy != NULL)
+		return TRUE;
+	if (!axis_db_conn_exec(conn, "DELETE FROM library_hand_unlink WHERE module = '" AXIS_MOVIES_MODULE_ID "'"
+	        " AND owner_id = $1::bigint", 1, params, NULL, error) ||
+	    (plan->take->len > 0 && !axis_import_title_files_enqueue(self->import, conn, plan, user, TRUE, error)) ||
+	    !axis_db_conn_exec(conn, "DELETE FROM movie WHERE id = $1::bigint", 1, params, NULL, error) ||
+	    !axis_movies_store_on_disk(conn, facts->title_id, &on_disk, error))
+		return FALSE;
+	size = axis_size_format(plan->bytes);
+	if (plan->take->len > 0)
+		text = g_strdup_printf("Removed%s%s, with its files: %u %s (%s) %s into the recycle folder of %s disk (job %"
+			G_GINT64_FORMAT "), and this history says what went once that is done%s.", user != NULL ? " by " : "",
+			user != NULL ? user : "", plan->take->len, plan->take->len == 1 ? "file" : "files", size,
+			plan->take->len == 1 ? "goes" : "go", plan->take->len == 1 ? "its" : "their", plan->job_id,
+			axis_movie_in_flight(facts) ? "; its download in progress was left with its client" : "");
+	else
+		text = g_strdup_printf("Removed%s%s, with its files: it had none to delete%s.", user != NULL ? " by " : "",
+			user != NULL ? user : "", axis_movie_in_flight(facts) ?
+			"; its download in progress was left with its client" : "");
+	return axis_movies_store_event(conn, 0, facts->title_id, label, "removed", text, user, 0, 0, error);
+}
+
+gboolean
+axis_movies_files_review(
+	AxisMovies             *self,
+	gint64                  movie_id,
+	AxisImportTitleFiles  **plan,
+	GError                **error
+){
+	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
+	gboolean stale = FALSE;
+	gboolean ok;
+
+	*plan = NULL;
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_db_conn_begin(conn, error) && files_in_transaction(self, conn, movie_id, NULL, NULL, plan, &stale, error);
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok)
+		g_clear_pointer(plan, axis_import_title_files_free);
+	return ok;
+}
+
+gboolean
+axis_movies_files_delete(
+	AxisMovies             *self,
+	gint64                  movie_id,
+	const gchar            *digest,
+	const gchar            *user,
+	AxisImportTitleFiles  **plan,
+	gboolean               *stale,
+	GError                **error
+){
+	AxisDbConn *conn;
+	gboolean ok;
+
+	*plan = NULL;
+	*stale = FALSE;
+	g_return_val_if_fail(digest != NULL, FALSE);
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_db_conn_begin(conn, error) && files_in_transaction(self, conn, movie_id, digest, user, plan, stale,
+		error) && axis_db_conn_commit(conn, error);
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok)
+		g_clear_pointer(plan, axis_import_title_files_free);
 	return ok;
 }
 
