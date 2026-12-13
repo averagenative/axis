@@ -3913,6 +3913,31 @@ a:focus-visible .chart-bar {
 	overflow-wrap: anywhere;
 }
 
+/* On a card the marks share the row over the poster: the library's mark
+ * gives way, and the request's keeps its words on one line (it broke inside
+ * a word before, squeezed by the other). */
+.card-actions {
+	left: 0.375rem;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+}
+
+.card-actions > .film-mark {
+	flex: 0 1 10rem;
+	min-width: 5rem;
+}
+
+.card-actions > .request-piece {
+	flex: none;
+	max-width: 100%;
+	margin-top: 0;
+}
+
+.card-actions .request-mark {
+	overflow-wrap: normal;
+	white-space: nowrap;
+}
+
 .request-mark-can {
 	border-style: dashed;
 }
