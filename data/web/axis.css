@@ -810,6 +810,25 @@ col.col-actions {
 	white-space: normal;
 }
 
+/* A found release has two buttons (grab it, block it): the column is as
+ * wide as the longer one, and they stand one above the other, so that
+ * neither is cut off at the card's edge. */
+.data-table.kind-manual-releases col.col-actions {
+	width: 10.75rem;
+}
+
+.data-table.kind-manual-releases td.col-actions {
+	white-space: normal;
+}
+
+.data-table.kind-manual-releases td.col-actions > .film-button + .film-button {
+	margin-top: 0.25rem;
+}
+
+.data-table.kind-manual-releases td.col-actions > .film-button > button {
+	white-space: nowrap;
+}
+
 /* Several controls in a cell wrap as whole controls, to the right. */
 .data-table td.col-controls .inline-form {
 	display: inline-flex;
