@@ -6,6 +6,9 @@
  *
  *   GET  /imports                   waiting, blocked, and recent imports with
  *                                   how each was placed
+ *   POST /imports/anyway            import_anyway for every blocked import
+ *                                   the page offered it for (ids=,
+ *                                   confirm=yes; admin; import-all-anyway)
  *   GET  /imports/:id               one import: every file found with its
  *                                   decision and reasons, the actions
  *   POST /imports/:id/act           an action: import_anyway, choose_file

@@ -103,6 +103,64 @@ The page does not play a file when:
 Playing counts toward the same limit as every other player in Axis (8 at
 once). A player that you pause keeps its place until you close it.
 
+## Import a blocked import anyway
+
+A check can stop an import that you know is right. For example, the runtime
+check stops a movie whose file runs much shorter or longer than the movie's
+runtime.
+**Import anyway** overrides the name check, the runtime check, the quality
+check and a file that could not be read. It never overrides a disk that is
+away or read-only, a copy that does not verify, or a path outside a known
+disk. You need to be an administrator.
+
+To import one blocked import:
+
+1. Open **Activity**, then **Imports**, and open the import.
+2. In **Ways to resolve this import**, tick **I checked: it is this movie**
+   (for a series, **I checked: these are its episodes**).
+3. Select **Import anyway**.
+
+Axis records what you overrode, with your name, on the import's page and in
+the title's history, and queues the import again.
+
+### Import every blocked import that you checked
+
+When many imports are blocked by checks that you can override, such as 18
+movies that the runtime check stopped, you can import them all with one
+button:
+
+1. Open **Activity**, then **Imports**. Under the list in **Blocked
+   imports**, a paragraph says how many of the imports in the list can be
+   imported anyway.
+2. Check the imports in the list. Open one to see its files and its
+   reasons.
+3. Tick **I checked: these are the right files**.
+4. Select **Import all N anyway**, where N is that number. When only one
+   can be imported anyway, the button is **Import 1 anyway**.
+
+Axis does for each of them what **Import anyway** does on the import's own
+page: it checks again that the import is still blocked and that "Import
+anyway" can override every reason, records what you overrode with your
+name, and queues the import again. The page comes back to **Blocked
+imports** and says how many imports were queued, how many were left as
+they are, and why.
+
+The button is there only when at least one blocked import can be imported
+anyway. Axis leaves these imports as they are:
+
+- An import that "Import anyway" cannot override: a disk that is away or
+  read-only, a copy that does not verify, a path outside a known disk,
+  several files that could each be the movie, or an import that is partly
+  imported. Open it to resolve it on its own page.
+- An import that was blocked after you opened the page. You have not seen
+  it, so Axis does not take it. Open the page again to include it.
+- An import that is no longer blocked when you select the button, for
+  example because someone retried it in the meantime.
+
+The button takes at most the first 100 blocked imports, which is as many
+as the page lists. When more are blocked, select it again after the page
+shows the rest.
+
 ## Assign a download's files by hand
 
 Sometimes Axis cannot tell what a finished download holds, or reads it
@@ -918,6 +976,8 @@ Here is what happens in each case:
 | **Retry job** on the **Jobs** page says "This job cannot be retried from the Jobs page. Retry the import on its page under Imports" | An import is tried again from its own page, which resets it and checks that no other import of its title is open. Open the import under **Imports** and select **Retry** there. Axis also takes up a waiting import by itself. |
 | The import is **Blocked** | Open it. The **What resolves it** card lists what you can do. Reasons Axis never lets you override: a volume that is away or read-only, a copy that does not verify, a path outside a volume. |
 | A torrent's import waits for its client | The client has not confirmed that it let go. Check that it answers, then **Import anyway** on the import's page if you know it is safe. |
+| **Blocked imports** has no **Import all N anyway** button | No blocked import in the list can be imported anyway, or you are not an administrator. Open each import to resolve it on its own page. |
+| After **Import all N anyway**, the page says that some imports were "left as they are" | "Import anyway" cannot override what blocks them, they were blocked after you opened the page, or Axis refused them when it looked again. Each is still under **Blocked imports**. Open it to see what blocks it. |
 | Every import is a copy and space doubles for a while | The download folder and the library are on different disks, or on one disk mounted twice. See the layout rule above. |
 | **Files gone** on an import you did not expect | A cleanup job deleted the download first. Make its age longer than your slowest import. |
 | A leftover does not say **Yes** | Read its reason. Delete it by hand on the disk if you are sure. |
@@ -1016,3 +1076,6 @@ Here is what happens in each case:
 - The import page's line of its job, the answer to **Retry this import** while the
   import waits, and the return to the **Ways to resolve this import** card after an
   action have run in the tests only; they have not been seen in a browser.
+- **Import all N anyway** has run in tests only, on a real database with
+  made-up imports of movies and of a series. It has not run on a real
+  server or in a browser.

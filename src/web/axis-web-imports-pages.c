@@ -165,6 +165,16 @@ read_only_notice(AxisWebImports *self)
 
 /* ── Activity -> Imports ────────────────────────────────────────── */
 
+/* How many blocked imports the page lists, and "Import all anyway" looks
+ * at. */
+#define BLOCKED_SHOWN 100
+
+/* The place of the card "Blocked imports", where "Import all anyway"
+ * comes back to with its notice. */
+#define BLOCKED_PLACE "imports-blocked"
+
+static gboolean anyway_offered(const AxisImportInfo *info);
+
 typedef struct
 {
 	GPtrArray *waiting;
@@ -192,7 +202,7 @@ list_run(
 ){
 	ListWork *work = data;
 
-	if (axis_import_list(self->import, AXIS_IMPORT_LIST_BLOCKED, 100, &work->blocked, &work->error) &&
+	if (axis_import_list(self->import, AXIS_IMPORT_LIST_BLOCKED, BLOCKED_SHOWN, &work->blocked, &work->error) &&
 	    axis_import_list(self->import, AXIS_IMPORT_LIST_WAITING, 100, &work->waiting, &work->error))
 		axis_import_list(self->import, AXIS_IMPORT_LIST_RECENT, 50, &work->recent, &work->error);
 }
@@ -289,6 +299,119 @@ recent_table(GPtrArray *imports)
 	return table;
 }
 
+/* "Import all anyway" (import-all-anyway): one form for every blocked
+ * import whose own page offers "Import anyway", added to @card.  It carries
+ * the ids of those imports, so that its post takes none that was blocked
+ * after the page was drawn, which the person has not seen.  Nothing when
+ * none is offered. */
+static void
+anyway_all_add(
+	HtmxNode    *card,
+	HtmxRequest *request,
+	GPtrArray   *blocked
+){
+	g_autoptr(GString) ids = g_string_new(NULL);
+	g_autofree gchar *help = NULL;
+	g_autofree gchar *label = NULL;
+	HtmxNode *form;
+	guint n = 0;
+	guint i;
+
+	for (i = 0; i < blocked->len; i++) {
+		const AxisImportInfo *info = g_ptr_array_index(blocked, i);
+
+		if (!anyway_offered(info))
+			continue;
+		g_string_append_printf(ids, "%s%" G_GINT64_FORMAT, n > 0 ? "," : "", info->id);
+		n++;
+	}
+	if (n == 0)
+		return;
+	help = g_strdup_printf("%u of the imports above %s blocked only by what \"Import anyway\" can override: the name, "
+		"the runtime or the quality check, or a file that could not be read. When you have checked that %s, %s. "
+		"%s imported anyway as on its own page, and what you override is recorded with your name. Any other import "
+		"is left as it is: a disk that is away or read-only, a copy that does not verify, or a path outside a known "
+		"disk is never overridden. An import blocked after this page was shown is not included.", n,
+		n == 1 ? "is" : "are", n == 1 ? "it has the right files" : "they are the right files",
+		n == 1 ? "import it from here" : "import them all at once", n == 1 ? "It is" : "Each is");
+	ADD(card, axis_web_storage_text("help", help));
+	form = axis_web_auth_post_form(request, "/imports/anyway");
+	htmx_element_add_class(HTMX_ELEMENT(form), "film-form");
+	ADD(form, axis_web_auth_hidden("ids", ids->str));
+	ADD(form, axis_web_storage_checkbox("imports-anyway-confirm", "I checked: these are the right files", "confirm",
+		TRUE));
+	label = n == 1 ? g_strdup("Import 1 anyway") : g_strdup_printf("Import all %u anyway", n);
+	ADD(form, axis_web_auth_button(label, "button-primary"));
+	ADD(card, form);
+}
+
+/* A count in the address after "Import all anyway": digits only, at most
+ * six of them; anything else is none. */
+static guint
+anyway_all_count(
+	HtmxRequest *request,
+	const gchar *name
+){
+	const gchar *text = htmx_request_get_query_param(request, name);
+	gsize i;
+
+	if (text == NULL || text[0] == '\0' || strlen(text) > 6)
+		return 0;
+	for (i = 0; text[i] != '\0'; i++) {
+		if (!g_ascii_isdigit(text[i]))
+			return 0;
+	}
+	return (guint)g_ascii_strtoull(text, NULL, 10);
+}
+
+/* What "Import all anyway" did, from the counts its redirect carries (as
+ * the folder's "read again" carries its count), or %NULL. */
+static gchar *
+anyway_all_notice(HtmxRequest *request)
+{
+	guint queued;
+	guint cannot;
+	guint newer;
+	guint refused;
+	guint gone;
+	guint left;
+	GString *text;
+
+	if (g_strcmp0(htmx_request_get_query_param(request, AXIS_WEB_PLACE_DONE), "import_all") != 0)
+		return NULL;
+	queued = anyway_all_count(request, "queued");
+	cannot = anyway_all_count(request, "cannot");
+	newer = anyway_all_count(request, "newer");
+	refused = anyway_all_count(request, "refused");
+	gone = anyway_all_count(request, "gone");
+	left = cannot + newer + refused;
+	text = g_string_new(NULL);
+	if (queued == 0)
+		g_string_append(text, "No import was queued.");
+	else
+		g_string_append_printf(text, "%u %s queued again, with what blocked %s overridden in your name.", queued,
+			queued == 1 ? "import is" : "imports are", queued == 1 ? "it" : "them");
+	if (left > 0) {
+		g_autoptr(GPtrArray) parts = g_ptr_array_new_with_free_func(g_free);
+		g_autofree gchar *joined = NULL;
+
+		if (cannot > 0)
+			g_ptr_array_add(parts, g_strdup_printf("%u that \"Import anyway\" cannot override", cannot));
+		if (newer > 0)
+			g_ptr_array_add(parts, g_strdup_printf("%u blocked after the page was shown", newer));
+		if (refused > 0)
+			g_ptr_array_add(parts, g_strdup_printf("%u that Axis refused when it looked again", refused));
+		g_ptr_array_add(parts, NULL);
+		joined = g_strjoinv(", ", (gchar **)parts->pdata);
+		g_string_append_printf(text, " %u %s left as %s: %s. Open %s to see what blocks it.", left,
+			left == 1 ? "is" : "are", left == 1 ? "it is" : "they are", joined, left == 1 ? "it" : "each");
+	}
+	if (gone > 0)
+		g_string_append_printf(text, " %u %s no longer blocked, and %s left alone.", gone, gone == 1 ? "was" : "were",
+			gone == 1 ? "was" : "were");
+	return g_string_free(text, FALSE);
+}
+
 static HtmxResponse *
 list_done(
 	AxisWebImports *self,
@@ -299,6 +422,7 @@ list_done(
 	g_autoptr(HtmxDiv) content = NULL;
 	HtmxNode *notice;
 	HtmxNode *card;
+	AxisWebNotice placed;
 
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
@@ -324,12 +448,17 @@ list_done(
 		ADD(links, axis_web_browser_link("/imports/naming", "File naming"));
 		ADD(content, links);
 	}
+	axis_web_notice_begin(&placed, request, FALSE, anyway_all_notice(request), HTMX_NODE(content));
 
 	card = axis_web_storage_card("Blocked imports");
+	htmx_element_set_id(HTMX_ELEMENT(card), BLOCKED_PLACE);
+	axis_web_notice_put(&placed, card, BLOCKED_PLACE);
 	if (work->blocked->len == 0)
 		ADD(card, axis_web_storage_text("help", "Nothing is blocked."));
 	else
 		ADD(card, open_table(work->blocked));
+	if (axis_web_request_is_admin(request))
+		anyway_all_add(card, request, work->blocked);
 	ADD(content, card);
 
 	card = axis_web_storage_card("Waiting imports");
@@ -345,6 +474,7 @@ list_done(
 	else
 		ADD(card, recent_table(work->recent));
 	ADD(content, card);
+	axis_web_notice_end(&placed);
 	return axis_web_page_respond(request, "Imports", HTMX_NODE(content));
 }
 
@@ -1212,6 +1342,14 @@ overridable(const AxisImportInfo *info)
 		g_strcmp0(info->reason, "place_failed") != 0 && g_strcmp0(info->reason, "inside_root") != 0;
 }
 
+/* Whether an import's page offers "Import anyway": the one rule for its
+ * button and for "Import all anyway" on the Imports page. */
+static gboolean
+anyway_offered(const AxisImportInfo *info)
+{
+	return g_strcmp0(info->state, "blocked") == 0 && overridable(info);
+}
+
 static HtmxNode *
 act_form(
 	HtmxRequest *request,
@@ -1259,7 +1397,7 @@ actions_card(
 	htmx_element_set_id(HTMX_ELEMENT(card), "import-actions");
 	axis_web_notice_put(placed, card, "import-actions");
 	htmx_element_add_class(HTMX_ELEMENT(card), "import-actions");
-	if (blocked && overridable(info)) {
+	if (anyway_offered(info)) {
 		HtmxNode *form = axis_web_auth_post_form(request, href);
 
 		htmx_element_add_class(HTMX_ELEMENT(form), "film-form");
@@ -1742,6 +1880,187 @@ handle_act(
 		return axis_web_error_respond(request, 400, "Not done", "Tick the box to confirm.");
 	}
 	return axis_web_imports_dispatch(user_data, request, act_run, act_done, work, act_work_free);
+}
+
+/* ── Import all anyway ──────────────────────────────────────────── */
+
+/* (import-all-anyway) "Import anyway" for every blocked import the
+ * Imports page offered it for, as each one's own page posts it: what is
+ * blocked is read again at the post, the page's own rule picks the ones
+ * its button would be offered for, and axis_import_act() takes each under
+ * its lock with its own checks and its own record.  The rest is left as it
+ * is, counted by why. */
+typedef struct
+{
+	GArray *offered;	/* gint64: the imports the page offered it for */
+	gchar  *user;
+	GArray *queued;	/* gint64 */
+	guint   cannot;	/* left: "import anyway" cannot override what blocks it */
+	guint   newer;	/* left: blocked after the page was drawn */
+	guint   refused;	/* left: axis_import_act() said no when it looked again */
+	guint   gone;	/* offered, and no longer blocked */
+	GError *error;
+} AnywayAllWork;
+
+static void
+anyway_all_work_free(gpointer data)
+{
+	AnywayAllWork *work = data;
+
+	g_array_unref(work->offered);
+	g_array_unref(work->queued);
+	g_free(work->user);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+/* The ids the page offered it for ("12,15,40"): at most BLOCKED_SHOWN,
+ * each a number of at most 18 digits and above 0; FALSE for anything
+ * else. */
+static gboolean
+anyway_all_ids(
+	const gchar *text,
+	GArray      *ids
+){
+	g_auto(GStrv) parts = NULL;
+	guint i;
+
+	if (text == NULL || text[0] == '\0' || strlen(text) > BLOCKED_SHOWN * 19)
+		return FALSE;
+	parts = g_strsplit(text, ",", BLOCKED_SHOWN + 1);
+	if (g_strv_length(parts) > BLOCKED_SHOWN)
+		return FALSE;
+	for (i = 0; parts[i] != NULL; i++) {
+		gint64 id;
+		gsize k;
+
+		if (parts[i][0] == '\0' || strlen(parts[i]) > 18)
+			return FALSE;
+		for (k = 0; parts[i][k] != '\0'; k++) {
+			if (!g_ascii_isdigit(parts[i][k]))
+				return FALSE;
+		}
+		id = g_ascii_strtoll(parts[i], NULL, 10);
+		if (id <= 0)
+			return FALSE;
+		g_array_append_val(ids, id);
+	}
+	return TRUE;
+}
+
+static gboolean
+anyway_all_has(
+	GArray *ids,
+	gint64  id
+){
+	guint i;
+
+	for (i = 0; i < ids->len; i++) {
+		if (g_array_index(ids, gint64, i) == id)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static void
+anyway_all_run(
+	AxisWebImports *self,
+	gpointer        data
+){
+	AnywayAllWork *work = data;
+	g_autoptr(GPtrArray) blocked = NULL;
+	guint i;
+
+	/* What is blocked now, as the page lists it. */
+	if (!axis_import_list(self->import, AXIS_IMPORT_LIST_BLOCKED, BLOCKED_SHOWN, &blocked, &work->error))
+		return;
+	for (i = 0; i < work->offered->len; i++) {
+		gint64 id = g_array_index(work->offered, gint64, i);
+		gboolean listed = FALSE;
+		guint k;
+
+		for (k = 0; k < blocked->len && !listed; k++)
+			listed = ((const AxisImportInfo *)g_ptr_array_index(blocked, k))->id == id;
+		if (!listed)
+			work->gone++;
+	}
+	for (i = 0; i < blocked->len; i++) {
+		const AxisImportInfo *info = g_ptr_array_index(blocked, i);
+		g_autoptr(GError) local = NULL;
+		gint64 id = info->id;
+
+		if (!anyway_offered(info)) {
+			work->cannot++;
+			continue;
+		}
+		if (!anyway_all_has(work->offered, id)) {
+			work->newer++;
+			continue;
+		}
+		if (axis_import_act(self->import, id, AXIS_IMPORT_ACT_ANYWAY, -1, 0, work->user, NULL, &local)) {
+			g_array_append_val(work->queued, id);
+			continue;
+		}
+		if (local->domain != AXIS_IMPORT_ERROR)
+			g_warning("imports: import %" G_GINT64_FORMAT " could not be imported anyway: %s", id, local->message);
+		work->refused++;
+	}
+}
+
+static HtmxResponse *
+anyway_all_done(
+	AxisWebImports *self,
+	HtmxRequest    *request,
+	gpointer        data
+){
+	AnywayAllWork *work = data;
+	g_autoptr(GString) location = NULL;
+	guint i;
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	/* Each one as its own page records it, then what was left. */
+	for (i = 0; i < work->queued->len; i++)
+		axis_web_storage_audit(request, "import %" G_GINT64_FORMAT " %s", g_array_index(work->queued, gint64, i),
+			axis_import_action_name(AXIS_IMPORT_ACT_ANYWAY));
+	axis_web_storage_audit(request, "imports: import all anyway: queued=%u cannot=%u newer=%u refused=%u gone=%u",
+		work->queued->len, work->cannot, work->newer, work->refused, work->gone);
+	/* The counts ride in the address, as the folder's "read again" does: the
+	 * helper adds done and at. */
+	location = g_string_new(NULL);
+	g_string_append_printf(location, "/imports?queued=%u", work->queued->len);
+	if (work->cannot > 0)
+		g_string_append_printf(location, "&cannot=%u", work->cannot);
+	if (work->newer > 0)
+		g_string_append_printf(location, "&newer=%u", work->newer);
+	if (work->refused > 0)
+		g_string_append_printf(location, "&refused=%u", work->refused);
+	if (work->gone > 0)
+		g_string_append_printf(location, "&gone=%u", work->gone);
+	return axis_web_place_redirect(request, location->str, "import_all", BLOCKED_PLACE);
+}
+
+static HtmxResponse *
+handle_anyway_all(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	AnywayAllWork *work;
+
+	if (!axis_web_storage_form_yes(request, "confirm"))
+		return axis_web_error_respond(request, 400, "Not done", "Tick the box to confirm.");
+	work = g_new0(AnywayAllWork, 1);
+	work->offered = g_array_new(FALSE, FALSE, sizeof(gint64));
+	work->queued = g_array_new(FALSE, FALSE, sizeof(gint64));
+	if (!anyway_all_ids(htmx_request_get_form_value(request, "ids"), work->offered)) {
+		anyway_all_work_free(work);
+		return axis_web_error_respond(request, 400, "Not done", "Open the Imports page again, and use its button "
+			"there.");
+	}
+	work->user = g_strdup(axis_web_request_get_username(request));
+	return axis_web_imports_dispatch(user_data, request, anyway_all_run, anyway_all_done, work,
+		anyway_all_work_free);
 }
 
 /* ── Manual import ──────────────────────────────────────────────── */
@@ -2581,6 +2900,7 @@ axis_web_imports_register_pages(
 	axis_web_route_full(web, HTMX_METHOD_GET, "/imports/naming", AXIS_WEB_ROUTE_ADMIN, handle_naming, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/imports/naming/preview", AXIS_WEB_ROUTE_ADMIN, handle_preview, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/imports/naming", AXIS_WEB_ROUTE_ADMIN, handle_naming_save, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/imports/anyway", AXIS_WEB_ROUTE_ADMIN, handle_anyway_all, self);
 	/* (by-hand) Before /imports/:id, as the pages above are. */
 	axis_web_imports_register_byhand(self, web);
 	axis_web_get(web, "/imports/:id", handle_import, self);
