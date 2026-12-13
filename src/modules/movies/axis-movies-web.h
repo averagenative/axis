@@ -319,6 +319,23 @@ axis_movies_web_register_file_link(
 	AxisWeb    *web
 );
 
+/* Removing a movie with its files: its page and its post
+ * (axis-movies-web-files.c, delete-with-files). */
+void
+axis_movies_web_register_files(
+	AxisMovies *self,
+	AxisWeb    *web
+);
+
+/* POST /films/:id/remove with files=yes: what handle_remove() in
+ * axis-movies-web.c hands on. */
+HtmxResponse *
+axis_movies_web_files_remove(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+);
+
 G_END_DECLS
 
 #endif /* AXIS_MOVIES_WEB_H */

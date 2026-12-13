@@ -1145,10 +1145,51 @@ axis_movies_try_profiles(
 	GError          **error
 );
 
+/**
+ * axis_movies_files_review:
+ * @plan: (out) (transfer full): what a removal with the movie's files takes
+ *   and leaves, and what is in its way (axis_import_title_files_judge())
+ *
+ * The review of a removal of the movie with its files (delete-with-files).
+ * Writes nothing.
+ */
+gboolean
+axis_movies_files_review(
+	AxisMovies             *self,
+	gint64                  movie_id,
+	AxisImportTitleFiles  **plan,
+	GError                **error
+);
+
+/**
+ * axis_movies_files_delete:
+ * @digest: the review's, as the person confirmed it
+ * @plan: (out) (transfer full): the review made again, with its @job_id
+ *   once the deletion is queued
+ * @stale: (out): the review is not as the person confirmed it: nothing was
+ *   done, and @plan is the new one to show
+ *
+ * Removes the movie as axis_movies_remove() does and queues the deletion of
+ * its files as reviewed, in one transaction.  Nothing is done when the
+ * review changed (@stale) or something is in its way (@plan's @busy).  The
+ * files go in a job (axis_import_title_files_run()).
+ */
+gboolean
+axis_movies_files_delete(
+	AxisMovies             *self,
+	gint64                  movie_id,
+	const gchar            *digest,
+	const gchar            *user,
+	AxisImportTitleFiles  **plan,
+	gboolean               *stale,
+	GError                **error
+);
+
 /* Forgets a film: its searches, grabs and blocklist (its history is kept).
- * No file is touched, and a download in progress stays with its client.  A
- * film whose files identification links stays in the list as a movie on
- * disk that Axis does not manage. */
+ * No file is touched (axis_movies_files_delete() removes it with its files),
+ * and a download in progress stays with its client.  A film whose files
+ * identification links stays in the list as a movie on disk that Axis does
+ * not manage. */
 gboolean
 axis_movies_remove(
 	AxisMovies   *self,

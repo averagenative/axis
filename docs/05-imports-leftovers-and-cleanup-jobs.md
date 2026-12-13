@@ -24,7 +24,7 @@ Open **System**, then **General**, then **Settings**, and find the
 | **Files taken from a download** | **Move into the library** (default), **Always hardlink** | **Move into the library** renames or copies the files into the library. **Always hardlink** keeps the files where they are and links them. |
 | **After a torrent is imported** | **Remove it from the download client** (default), **Leave it seeding** | **Remove it from the download client** stops the torrent as soon as every wanted file is in the library. **Leave it seeding** keeps it seeding, which a private tracker that needs a ratio requires. A seeding torrent is hardlinked into the library, which takes no extra space. |
 | **Download and library on different disks** | **Copy and verify** (default), **Never copy: block the import** | With **Copy and verify**, a file on another disk is copied. The Download clients and Storage pages say so once for each download client that has library folders on other disks: for a Usenet client, or a torrent client that is removed after import, the copy costs only time and needs no action; for a torrent left seeding, it costs as much space again while the torrent seeds. With **Never copy: block the import**, such an import is blocked and never copied. |
-| **Keep files replaced by an upgrade for** | a duration, `2d` by default | When an upgrade replaces a file, the old one waits in `.axis-recycle` at the top of its disk for this long. `0` removes it as soon as the upgrade is recorded. A file removed on the **Duplicates** page waits there the same way. |
+| **Keep files replaced by an upgrade for** | a duration, `2d` by default | When an upgrade replaces a file, the old one waits in `.axis-recycle` at the top of its disk for this long. `0` removes it as soon as the upgrade is recorded. A file removed on the **Duplicates** page, or deleted with a movie, a series or a season, waits there the same way. |
 
 With the defaults, each import goes like this:
 
@@ -672,7 +672,11 @@ To find a removed file again, open **Duplicates**, then **Recycled
 duplicates**. The list shows each removed file, the movie or episode it
 was a file of, who removed it and when, where it is now, and when it is
 deleted. It also lists the files deleted from their own page (see
-[Delete or replace one file](#delete-or-replace-one-file)).
+[Delete or replace one file](#delete-or-replace-one-file)), and the files
+deleted with a movie, a series or a season (see
+[Remove a series, or delete the files of a season](07-add-a-series.md#remove-a-series-or-delete-the-files-of-a-season)).
+A file deleted with a removed movie or series comes back as a file of no
+title.
 
 ### Put a removed duplicate back
 

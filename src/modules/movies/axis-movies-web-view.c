@@ -51,7 +51,8 @@
 static const gchar list_note[] = "This list is the whole movie library: the movies added to Axis, and every movie "
 	"on disk that identification (Library, Identify) has recognised. A movie on disk that Axis does not "
 	"manage is never searched for, downloaded, upgraded, renamed or moved; open it and choose Manage this movie to "
-	"change that. Removing a movie from Axis never deletes its files.";
+	"change that. Removing a movie from Axis deletes none of its files unless you choose to on the page that removes "
+	"it.";
 
 /* The foot of a managed movie's page and of the add form. */
 static const gchar library_note[] = "A movie whose file identification (Library, Identify) recognises on "
@@ -2013,7 +2014,7 @@ options_card(
 		g_autofree gchar *remove = g_strdup_printf("/films/%" G_GINT64_FORMAT "/remove", f->id);
 		HtmxNode *form = axis_web_auth_post_form(request, action);
 		HtmxDiv *row = htmx_div_new();
-		HtmxNode *remove_form;
+		HtmxNode *remove_link;
 
 		htmx_element_add_class(HTMX_ELEMENT(form), "film-form");
 		ADD(form, select_field("film-edit-profile", "Quality profile", NULL, profile_select(choices, f->profile_id),
@@ -2036,17 +2037,15 @@ options_card(
 		ADD(card, axis_web_storage_text("help", "A new quality profile searches for a monitored movie again at once, "
 			"with the new profile's rules. A new destination alone searches for nothing."));
 		ADD(card, axis_web_storage_text("as-of", added_text));
-		/* The card's one action that removes, last and set apart.  With its
-		 * file on disk it stays listed, not managed: say so before. */
+		/* The card's one action that removes, last and set apart: its own
+		 * page (axis-movies-web-files.c), which says what stays and what
+		 * goes, the movie only or with its files, before anything is done. */
 		htmx_element_add_class(HTMX_ELEMENT(row), "film-actions");
 		htmx_element_add_class(HTMX_ELEMENT(row), "settings-actions");
-		remove_form = confirm_form(request, remove, "Remove this movie", "film-remove-confirm", f->n_files > 0 ?
-			"Stop managing this movie: forget its searches and its blocklist. No file is touched; while its file is on "
-			"disk and recognised by identification, it stays in Movies as In library, not managed" :
-			"Forget this movie, its searches and its blocklist (no file is touched)", "Yes, remove this movie");
-		htmx_element_add_class(HTMX_ELEMENT(remove_form), "film-confirm-danger");
-		htmx_element_add_class(HTMX_ELEMENT(remove_form), "actions-apart");
-		ADD(row, remove_form);
+		remove_link = axis_web_browser_link(remove, "Remove this movie");
+		htmx_element_add_class(HTMX_ELEMENT(remove_link), "actions-apart");
+		htmx_element_add_class(HTMX_ELEMENT(remove_link), "film-remove-link");
+		ADD(row, remove_link);
 		ADD(card, row);
 		return card;
 	}

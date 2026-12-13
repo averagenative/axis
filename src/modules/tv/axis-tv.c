@@ -10,9 +10,12 @@
 #include <json-glib/json-glib.h>
 #include <string.h>
 
+#include "core/axis-size.h"
+#include "identify/axis-identify-rules.h"
 #include "jobs/axis-job-builtin.h"
 #include "jobs/axis-job-error.h"
 #include "jobs/axis-job-registry.h"
+#include "library/axis-library-name.h"
 
 /* ── Settings ───────────────────────────────────────────────────── */
 
@@ -1511,6 +1514,320 @@ axis_tv_remove(
 	if (!in_transaction(self, remove_one, &change, error))
 		return FALSE;
 	axis_tv_note_followed(self);
+	return TRUE;
+}
+
+/* ── A series' files deleted (delete-with-files) ──────────────────── */
+
+static gboolean season_one(AxisTv *self, AxisDbConn *conn, gpointer data, GError **error);
+
+#define EPISODE_CODE_OF(e) "'S' || lpad(" e ".season_number::text, 2, '0') || 'E' || lpad(" e ".number::text, 2, '0')"
+
+typedef struct
+{
+	gint64                 series_id;
+	gint                   season;	/* -1: the whole series, which is removed */
+	const gchar           *digest;	/* (nullable) the review only */
+	gboolean               stop_monitoring;
+	const gchar           *user;
+	AxisImportTitleFiles  *plan;	/* out */
+	gboolean               stale;	/* out */
+	gboolean               done;	/* out */
+} Files;
+
+/* How many folders above a file of the series may go once empty: a season's
+ * file its own folder when that is the season's (its name reads as that
+ * season: "Season 02", "S2", "Specials"); a whole series' file its own folder
+ * and, when that is a season folder, the series' folder above it. */
+static guint
+folders_for(
+	const gchar *rel,
+	gint         season
+){
+	const gchar *slash = rel != NULL ? strrchr(rel, '/') : NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *shown = NULL;
+	const gchar *last;
+	gint read;
+
+	if (slash == NULL)
+		return 0;
+	dir = g_strndup(rel, (gsize)(slash - rel));
+	last = strrchr(dir, '/');
+	shown = axis_library_name_display(last != NULL ? last + 1 : dir);
+	read = axis_identify_season_folder(shown);
+	if (season >= 0)
+		return read == season ? 1 : 0;
+	return read >= 0 ? 2 : 1;
+}
+
+/* The series' video files (of the season, or all), each with what it holds
+ * and, for a season, what it holds of another season, which keeps it. */
+static gboolean
+files_videos(
+	AxisDbConn   *conn,
+	gint64        series_id,
+	gint          season,
+	GPtrArray   **videos,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *id = axis_tv_int_text(series_id);
+	g_autofree gchar *number = axis_tv_int_text(season);
+	const gchar *params[2];
+	guint i;
+
+	*videos = NULL;
+	params[0] = id;
+	params[1] = number;
+	if (!axis_db_conn_exec(conn, "SELECT sf.file_id, lf.rel_path,"
+	        " string_agg(" EPISODE_CODE_OF("e") ", ', ' ORDER BY e.season_number, e.number) FILTER (WHERE e.id IS NOT NULL),"
+	        " array_agg(e.id ORDER BY e.season_number, e.number) FILTER (WHERE e.id IS NOT NULL),"
+	        " string_agg(" EPISODE_CODE_OF("e") ", ', ' ORDER BY e.season_number, e.number)"
+	        "  FILTER (WHERE e.id IS NOT NULL AND e.season_number <> $2::integer)"
+	        " FROM series_file sf JOIN library_file lf ON lf.id = sf.file_id"
+	        " LEFT JOIN series_file_episode x ON x.file_id = sf.file_id"
+	        " LEFT JOIN series_episode e ON e.id = x.episode_id AND e.series_id = sf.series_id"
+	        " WHERE sf.series_id = $1::bigint AND lf.kind <> 'subtitle' GROUP BY sf.file_id, lf.rel_path"
+	        " HAVING $2::integer < 0 OR bool_or(e.season_number = $2::integer) ORDER BY lf.rel_path, sf.file_id",
+	        2, params, &rows, error))
+		return FALSE;
+	*videos = g_ptr_array_new_with_free_func((GDestroyNotify)axis_import_title_video_free);
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		AxisImportTitleVideo *video = axis_import_title_video_new();
+		const gchar *ids = axis_db_result_get_text(rows, i, 3);
+		const gchar *outside = axis_db_result_get_text(rows, i, 4);
+
+		axis_db_result_get_int64(rows, i, 0, &video->library_file_id);
+		video->label = g_strdup(axis_db_result_get_text(rows, i, 2));
+		if (ids != NULL && ids[0] == '{') {
+			g_auto(GStrv) parts = g_strsplit_set(ids, "{},", -1);
+			guint j;
+
+			for (j = 0; parts[j] != NULL; j++) {
+				gint64 v;
+
+				if (parts[j][0] == '\0')
+					continue;
+				v = g_ascii_strtoll(parts[j], NULL, 10);
+				if (v > 0)
+					g_array_append_val(video->items, v);
+			}
+		}
+		if (season >= 0 && outside != NULL && outside[0] != '\0')
+			video->left = g_strdup_printf("it also holds %s, which %s not in %s", outside,
+				strchr(outside, ',') != NULL ? "are" : "is", season == 0 ? "the specials" : "this season");
+		video->folders = folders_for(axis_db_result_get_text(rows, i, 1), season);
+		g_ptr_array_add(*videos, video);
+	}
+	return TRUE;
+}
+
+/* A download on the way for an episode of the season: its import would
+ * place a file in it. */
+static gboolean
+files_grab(
+	AxisDbConn   *conn,
+	gint64        series_id,
+	gint          season,
+	gchar       **busy,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *id = axis_tv_int_text(series_id);
+	g_autofree gchar *number = axis_tv_int_text(season);
+	const gchar *params[2];
+
+	*busy = NULL;
+	params[0] = id;
+	params[1] = number;
+	if (!axis_db_conn_exec(conn, "SELECT " EPISODE_CODE_OF("e") ", g.release_name FROM series_grab_episode ge"
+	        " JOIN series_grab g ON g.id = ge.grab_id JOIN series_episode e ON e.id = ge.episode_id"
+	        " WHERE g.closed_at IS NULL AND e.series_id = $1::bigint AND e.season_number = $2::integer"
+	        " ORDER BY e.number LIMIT 1", 2, params, &rows, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(rows) > 0)
+		*busy = g_strdup_printf("A download for %s is on the way (%s), and its import would place a file in this "
+			"season. Wait for it, or remove that download on the Downloads page, then look again.",
+			axis_db_result_get_text(rows, 0, 0), axis_db_result_get_text(rows, 0, 1) != NULL ?
+			axis_db_result_get_text(rows, 0, 1) : "a release");
+	return TRUE;
+}
+
+static gboolean
+files_one(
+	AxisTv      *self,
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	Files *files = data;
+	g_autoptr(AxisTvSeries) series = NULL;
+	g_autoptr(GPtrArray) videos = NULL;
+	g_autofree gchar *label = NULL;
+	AxisImportTitleFiles *plan;
+
+	if (self->import == NULL) {
+		g_set_error_literal(error, AXIS_TV_ERROR, AXIS_TV_ERROR_UNUSABLE, "files cannot be deleted without the "
+			"import module");
+		return FALSE;
+	}
+	if (!locked_series(conn, files->series_id, &series, error))
+		return FALSE;
+	if (files->season >= 0) {
+		g_autoptr(AxisDbResult) found = NULL;
+		g_autofree gchar *id = axis_tv_int_text(files->series_id);
+		g_autofree gchar *number = axis_tv_int_text(files->season);
+		const gchar *params[2];
+
+		params[0] = id;
+		params[1] = number;
+		if (!axis_db_conn_exec(conn, "SELECT 1 FROM series_season WHERE series_id = $1::bigint AND number = $2::integer"
+		        " UNION ALL SELECT 1 FROM series_episode WHERE series_id = $1::bigint AND season_number = $2::integer"
+		        " LIMIT 1", 2, params, &found, error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(found) == 0) {
+			g_set_error_literal(error, AXIS_TV_ERROR, AXIS_TV_ERROR_NOT_FOUND, "the series has no such season");
+			return FALSE;
+		}
+	}
+	if (!files_videos(conn, files->series_id, files->season, &videos, error))
+		return FALSE;
+	label = axis_tv_series_label(series->title, series->year);
+	plan = axis_import_title_files_new(AXIS_TV_MODULE_ID, files->series_id, files->season);
+	files->plan = plan;
+	plan->title_id = series->title_id;
+	plan->title_label = g_strdup(label);
+	plan->label = files->season < 0 ? g_strdup(label) : files->season == 0 ?
+		g_strdup_printf("the specials of %s", label) : g_strdup_printf("season %d of %s", files->season, label);
+	plan->href = g_strdup_printf("/series/%" G_GINT64_FORMAT, files->series_id);
+	if (!axis_import_title_files_judge(self->import, conn, plan, videos, error))
+		return FALSE;
+	if (plan->busy == NULL && files->season >= 0 && !files_grab(conn, files->series_id, files->season, &plan->busy,
+	        error))
+		return FALSE;
+	/* The review alone; or a deletion that finds what was reviewed changed,
+	 * or something in its way: nothing is written. */
+	if (files->digest == NULL)
+		return TRUE;
+	if (plan->digest == NULL || strcmp(plan->digest, files->digest) != 0) {
+		files->stale = TRUE;
+		return TRUE;
+	}
+	if (plan->busy != NULL)
+		return TRUE;
+	if (files->season < 0) {
+		g_autofree gchar *id = axis_tv_int_text(files->series_id);
+		g_autofree gchar *text = NULL;
+		g_autofree gchar *size = axis_size_format(plan->bytes);
+		const gchar *params[1];
+
+		params[0] = id;
+		if (!axis_db_conn_exec(conn, "DELETE FROM library_hand_unlink WHERE module = '" AXIS_TV_MODULE_ID "'"
+		        " AND owner_id = $1::bigint", 1, params, NULL, error) ||
+		    (plan->take->len > 0 && !axis_import_title_files_enqueue(self->import, conn, plan, files->user, TRUE,
+		        error)) ||
+		    !axis_db_conn_exec(conn, "DELETE FROM series WHERE id = $1::bigint", 1, params, NULL, error))
+			return FALSE;
+		if (plan->take->len > 0)
+			text = g_strdup_printf("Removed%s%s, with its files: %u %s (%s) %s into the recycle folder of %s disk "
+				"(job %" G_GINT64_FORMAT "), and this history says what went once that is done. Any download in "
+				"progress was left with its client.", files->user != NULL ? " by " : "",
+				files->user != NULL ? files->user : "", plan->take->len, plan->take->len == 1 ? "file" : "files",
+				size, plan->take->len == 1 ? "goes" : "go", plan->take->len == 1 ? "its" : "their", plan->job_id);
+		else
+			text = g_strdup_printf("Removed%s%s, with its files: it had none to delete. Any download in progress was "
+				"left with its client.", files->user != NULL ? " by " : "", files->user != NULL ? files->user : "");
+		files->done = TRUE;
+		return axis_tv_store_event(conn, 0, series->title_id, label, 0, "removed", text, files->user, 0, 0, error);
+	}
+	if (plan->take->len == 0) {
+		g_set_error_literal(error, AXIS_TV_ERROR, AXIS_TV_ERROR_INVALID, "there is no file of that season to delete");
+		return FALSE;
+	}
+	if (files->stop_monitoring) {
+		Change change;
+
+		memset(&change, 0, sizeof(change));
+		change.series_id = files->series_id;
+		change.season = files->season;
+		change.flag = FALSE;
+		change.user = files->user;
+		if (!season_one(self, conn, &change, error))
+			return FALSE;
+	}
+	if (!axis_import_title_files_enqueue(self->import, conn, plan, files->user, FALSE, error))
+		return FALSE;
+	files->done = TRUE;
+	{
+		g_autofree gchar *size = axis_size_format(plan->bytes);
+
+		return axis_tv_store_eventf(conn, series, 0, "hand_link", files->user, error, "The files of %s were asked to "
+			"be deleted%s%s: %u %s (%s) %s into the recycle folder of %s disk (job %" G_GINT64_FORMAT ")%s.",
+			files->season == 0 ? "the specials" : "this season", files->user != NULL ? " by " : "",
+			files->user != NULL ? files->user : "", plan->take->len, plan->take->len == 1 ? "file" : "files", size,
+			plan->take->len == 1 ? "goes" : "go", plan->take->len == 1 ? "its" : "their", plan->job_id,
+			files->stop_monitoring ? ", and the season is no longer monitored" :
+			"; the season stays monitored, so Axis searches for its episodes again");
+	}
+}
+
+gboolean
+axis_tv_files_review(
+	AxisTv                 *self,
+	gint64                  series_id,
+	gint                    season,
+	AxisImportTitleFiles  **plan,
+	GError                **error
+){
+	Files files;
+	gboolean ok;
+
+	*plan = NULL;
+	memset(&files, 0, sizeof(files));
+	files.series_id = series_id;
+	files.season = season;
+	ok = in_transaction(self, files_one, &files, error);
+	if (ok)
+		*plan = files.plan;
+	else
+		axis_import_title_files_free(files.plan);
+	return ok;
+}
+
+gboolean
+axis_tv_files_delete(
+	AxisTv                 *self,
+	gint64                  series_id,
+	gint                    season,
+	const gchar            *digest,
+	gboolean                stop_monitoring,
+	const gchar            *user,
+	AxisImportTitleFiles  **plan,
+	gboolean               *stale,
+	GError                **error
+){
+	Files files;
+	gboolean ok;
+
+	*plan = NULL;
+	*stale = FALSE;
+	g_return_val_if_fail(digest != NULL, FALSE);
+	memset(&files, 0, sizeof(files));
+	files.series_id = series_id;
+	files.season = season;
+	files.digest = digest;
+	files.stop_monitoring = stop_monitoring;
+	files.user = user;
+	ok = in_transaction(self, files_one, &files, error);
+	if (!ok) {
+		axis_import_title_files_free(files.plan);
+		return FALSE;
+	}
+	*plan = files.plan;
+	*stale = files.stale;
+	if (files.done && season < 0)
+		axis_tv_note_followed(self);
 	return TRUE;
 }
 

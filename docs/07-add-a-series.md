@@ -131,8 +131,11 @@ episode**. Its controls are in one row: **Search for every wanted episode**
 searches for everything wanted; **Update details now** asks the provider for new
 episodes right away (Axis does this on a schedule anyway: each series about
 every six hours, however many series you have); **Remove this
-series**, last and apart from the others, forgets the series and touches no
-file.
+series**, last and apart from the others, opens the page that removes the
+series, with or without its files (see
+[Remove a series, or delete the files of a season](#remove-a-series-or-delete-the-files-of-a-season)).
+The same page opens from **Remove** under the series' name, and from
+**Remove** on the **Series overview** page.
 
 Under the series' name, a mark and a sentence say how the series stands.
 The mark is the worst state of its episodes. A series reads **Not
@@ -1292,6 +1295,104 @@ To add waits to a profile, and for what they cost while **Better
 releases** is **Never**, see
 [Wait for a better quality, then settle](04-find-and-download-a-movie.md#wait-for-a-better-quality-then-settle).
 
+### Remove a series, or delete the files of a season
+
+Only an administrator can do this. Removing a series deletes none of its
+files unless you choose to.
+
+To remove a series:
+
+1. On the series' page, select **Remove** under the series' name.
+2. Read the page. It writes nothing. **Remove the series only** is
+   selected: Axis forgets the series, its searches, its blocklist and its
+   monitoring, and touches no file. While its episodes are on disk and
+   Identify recognises them, the series stays in **TV** as a series on disk
+   that Axis does not manage.
+3. To delete its files too, select **Also delete its N files (size) in
+   folder**. The page lists the files that go, the files that stay and why,
+   the other files in the same folders, which stay, and the disks. Then
+   select **Yes, delete these N files too** as well. Deleting needs both.
+4. Select **Yes, remove this series**, then **Remove**.
+
+With the files, Axis removes the series at once and starts a job that moves
+the files. The job's page opens and shows how far the job is. When it ends,
+the series' history, under **History**, says which files went and which
+stayed.
+
+To delete the files of one season and keep the series:
+
+1. On the series' page, select **Delete this season's files** among the
+   season's controls, or **Delete the files of the specials**. A season with
+   at least one file has the link, folded or not.
+2. Read the page. It writes nothing. It lists what goes and what stays, as
+   for a series.
+3. **Stop monitoring this season** is selected. Leave it selected unless you
+   want new copies: otherwise Axis sees the season's episodes as missing once
+   their files are gone, and downloads them again.
+4. Select **Yes, delete these N files**, then **Delete the files**.
+
+The series' page opens again at that season. Under the series' name, a
+notice says how far the deletion is, with a link to its job, until an hour
+after the job ends.
+
+What goes:
+
+- Each video file that Axis links to the series, or to an episode of that
+  season, and the subtitle files beside it whose names start with the
+  video's name. An `.nfo` file, a picture, and any other file that Axis does
+  not link to the series stay.
+- Each file moves into `.axis-recycle` at the top of its own disk, under its
+  library path, the same way as a file removed on the **Duplicates** page.
+  It stays there for the time set in **Keep files replaced by an upgrade
+  for** (two days by default). Until then, an administrator can put it back
+  from **Duplicates**, then **Recycled duplicates**. A season's file comes
+  back linked to its episodes. A file of a removed series comes back as a
+  file of no title, because the series is gone.
+- If that setting is `0`, the page says that the files are deleted for good
+  at the next clean-up. You cannot undo this.
+- The library's index drops each file as it moves.
+- A folder that the files leave goes when the job ends, only if it is empty
+  then: the season's folder, and for a removed series the series' folder
+  too. Axis removes no other folder, never a library folder itself, and
+  nothing that is in a folder that stays.
+
+What stays, and why. The page and the history name each file:
+
+- A file that also holds an episode of another season, or that is also a
+  file of another title.
+- A file that has a second name on its disk (a hard link), such as a file
+  that a torrent still seeds. Deleting one of its names frees no space, so
+  Axis leaves it.
+- A symbolic link, a file in a downloads folder, and a file that the last
+  scan did not find.
+- A subtitle whose video stays.
+
+Axis refuses the request, and changes nothing, in these cases. The page
+says which one applies:
+
+- **Read-only storage** is on, or a disk that holds one of the files is
+  offline, is not the disk that Axis recorded, or is mounted read-only.
+- An import of the series is open, or a deletion of its files is under way.
+- A conversion of one of its files is under way.
+- For a season, a download for one of its episodes is on the way. Removing
+  the series leaves a download in progress with its client, as removing it
+  without its files does.
+- More than 5000 files would go at once, or fewer with very long names. Delete
+  them a season at a time.
+- What would be deleted changed since the page was shown. The page shows
+  how it is now: read it again, then confirm.
+
+While the job runs:
+
+- Before it moves a file, the job checks the file again: the same file on
+  the disk, the same links, no import of the series open, and no conversion
+  of it. A file that changed stays, and the history names it.
+- If a disk goes offline or becomes read-only, or an import of the series
+  opens, the job stops. The files that it moved are in the recycle folder
+  and out of the index. The rest stay where they are, and the history says
+  how many. No folder is removed. To take the rest, select **Retry** on the
+  job's page, or delete again from the series' page.
+
 ### The calendar
 
 Open **Media**, **TV**, **Calendar**. The page is titled **TV calendar**. It lists the episodes of the series
@@ -1378,6 +1479,9 @@ box: follow the reason's link to deal with it.
 | **Not added**: "The series was not added: it was to follow TheTVDB's aired order, and ..." | Read the reason. If TheTVDB or TMDb did not answer in time, select **Try again** a minute later. If TheTVDB does not list the series, select **Add it with TMDb's numbering**. The **Requests** page offers the same two buttons for an approved request. |
 | **Not added**: "its episodes on disk were read under TMDb's numbering" | Add the series with TMDb's numbering. Then use **Change the episode numbering** on its page to move it to TheTVDB's aired order. |
 | The add form says "The default for new series is TheTVDB's aired order, but Axis has no TheTVDB key that TheTVDB accepts" | Set a TheTVDB key and test it on **Movie and TV details**, or set the default back to TMDb. |
+| "Its files cannot be deleted now:" on the page that removes a series, or a season's deletion page says "Nothing can be deleted now." | Read the reason, put it right (for example, wait for the import, or turn off **Read-only storage**), then open the page again. You can still remove the series without its files. |
+| A file of the series stays after **Also delete its files** | The page and the series' history name the file and the reason. To delete it anyway, use its own page, or delete it yourself. |
+| The deletion's job failed with "stopped: the disk ... cannot be written now" | Put the disk right, then select **Retry** on the job's page. The files that went are in the recycle folder; the rest are where they were. |
 
 ## Verified
 

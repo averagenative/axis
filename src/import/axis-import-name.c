@@ -1210,6 +1210,36 @@ axis_import_subtitle_read(
 	return TRUE;
 }
 
+gboolean
+axis_import_subtitle_of(
+	const gchar     *sub,
+	const gchar     *stem,
+	const GPtrArray *names
+){
+	gsize n;
+	guint i;
+
+	if (sub == NULL || stem == NULL || stem[0] == '\0')
+		return FALSE;
+	n = strlen(stem);
+	if (axis_import_file_kind(sub, strlen(sub)) != AXIS_IMPORT_FILE_SUBTITLE || strncmp(sub, stem, n) != 0 ||
+	    sub[n] != '.')
+		return FALSE;
+	for (i = 0; names != NULL && i < names->len; i++) {
+		const gchar *other = g_ptr_array_index(names, i);
+		g_autofree gchar *ext = NULL;
+		gsize m;
+
+		if (other == NULL || axis_import_file_kind(other, strlen(other)) != AXIS_IMPORT_FILE_VIDEO)
+			continue;
+		ext = axis_import_extension(other, strlen(other));
+		m = strlen(other) - (ext != NULL ? strlen(ext) : 0);
+		if (m > n && strncmp(sub, other, m) == 0 && sub[m] == '.')
+			return FALSE;
+	}
+	return TRUE;
+}
+
 gchar *
 axis_import_subtitle_name(
 	const gchar              *stem,

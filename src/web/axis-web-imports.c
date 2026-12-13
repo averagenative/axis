@@ -417,11 +417,49 @@ cleanup_handler(
 	return TRUE;
 }
 
+/* A title's files, or a season's, deleted after a person confirmed it
+ * (delete-with-files): what was done is in the title's history; a run that
+ * stopped fails, saying what remains, and may be retried. */
+static gboolean
+title_files_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisWebImports *self = user_data;
+	AxisImportTitleFilesReport report;
+	gboolean ok;
+
+	memset(&report, 0, sizeof(report));
+	if (!axis_import_title_files_run(self->import, axis_job_context_get_payload(context), context, &report, error)) {
+		if (error != NULL && *error != NULL && (*error)->domain == AXIS_IMPORT_ERROR) {
+			g_autofree gchar *message = g_strdup((*error)->message);
+
+			g_clear_error(error);
+			g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_PERMANENT, message);
+		}
+		return FALSE;
+	}
+	ok = !report.stopped;
+	if (report.cancelled)
+		g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_CANCELLED, "Cancelled.");
+	else if (!ok && axis_job_context_get_stop_reason(context) == AXIS_JOB_STOP_SHUTDOWN)
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_CANCELLED, "stopped");
+	else if (!ok)
+		g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_PERMANENT, report.text);
+	else
+		axis_job_context_set_progress(context, 1.0, report.summary);
+	axis_import_title_files_report_clear(&report);
+	return ok;
+}
+
 static const AxisJobHandlerInfo handlers[] = {
 	{ AXIS_IMPORT_KIND, AXIS_DOWNLOAD_QUEUE, 3, run_handler,
 	  "Importing a download into the library", AXIS_JOB_CLASS_WORK },
 	{ AXIS_IMPORT_CLEANUP_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, cleanup_handler,
 	  "Removing old replaced files and download leftovers after imports", AXIS_JOB_CLASS_UPKEEP },
+	{ AXIS_IMPORT_TITLE_FILES_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, title_files_handler,
+	  "Deleting the files of a movie, a series or a season", AXIS_JOB_CLASS_WORK },
 	{ AXIS_IMPORT_DISC_KIND, "convert", 1, disc_handler,
 	  "Assembling a DVD title into one file on this server", AXIS_JOB_CLASS_WORK },
 	{ AXIS_IMPORT_DISC_CHECK_KIND, "convert", 3, disc_check_handler,

@@ -1921,13 +1921,63 @@ axis_tv_try_profiles(
 	GError          **error
 );
 
-/* Forgets a series (its history is kept).  No file is touched. */
+/* Forgets a series (its history is kept).  No file is touched
+ * (axis_tv_files_delete() removes it with its files). */
 gboolean
 axis_tv_remove(
 	AxisTv       *self,
 	gint64        series_id,
 	const gchar  *user,
 	GError      **error
+);
+
+/**
+ * axis_tv_files_review:
+ * @season: a season (0: the specials), whose files are deleted while the
+ *   series stays; -1 for all the series' files, deleted as it is removed
+ * @plan: (out) (transfer full): what a deletion takes and leaves, and what
+ *   is in its way (axis_import_title_files_judge())
+ *
+ * The review of a deletion of the series' files (delete-with-files).  Writes
+ * nothing.  %AXIS_TV_ERROR_NOT_FOUND for no such series or season.
+ */
+gboolean
+axis_tv_files_review(
+	AxisTv                 *self,
+	gint64                  series_id,
+	gint                    season,
+	AxisImportTitleFiles  **plan,
+	GError                **error
+);
+
+/**
+ * axis_tv_files_delete:
+ * @digest: the review's, as the person confirmed it
+ * @stop_monitoring: (a season) the season is no longer monitored, so that
+ *   Axis does not search for its episodes again
+ * @plan: (out) (transfer full): the review made again, with its @job_id once
+ *   the deletion is queued
+ * @stale: (out): the review is not as the person confirmed it: nothing was
+ *   done, and @plan is the new one to show
+ *
+ * Deletes the series' files as reviewed, in one transaction with the series:
+ * for a season (axis_tv_files_review()), the season is set not monitored if
+ * asked and the deletion queued; for the whole series, it is removed as
+ * axis_tv_remove() removes it and the deletion queued.  Nothing is done when
+ * the review changed (@stale) or something is in its way (@plan's @busy).
+ * The files go in a job (axis_import_title_files_run()).
+ */
+gboolean
+axis_tv_files_delete(
+	AxisTv                 *self,
+	gint64                  series_id,
+	gint                    season,
+	const gchar            *digest,
+	gboolean                stop_monitoring,
+	const gchar            *user,
+	AxisImportTitleFiles  **plan,
+	gboolean               *stale,
+	GError                **error
 );
 
 /* A season monitored or not, with its episodes (the specials' too). */

@@ -731,6 +731,12 @@ axis_tv_web_done_message(const gchar *key)
 		{ "nothing_undated", "No monitored episode of that season is missing without an air date: nothing was "
 		  "searched for." },
 		{ "removed", "The series was removed. No file was touched." },
+		{ "files_deleting", "The files of that season are being deleted: they go into the recycle folder of their disk, "
+		  "and the season's history says which went. The season is still monitored, so Axis searches for its "
+		  "episodes again once their files are gone." },
+		{ "files_deleting_stopped", "The files of that season are being deleted: they go into the recycle folder of "
+		  "their disk, and the season's history says which went. The season is no longer monitored, so Axis does not "
+		  "download its episodes again." },
 		{ "numbering", "The episode numbering was changed. No file was moved or renamed." },
 		{ "placed", "Placed by its name: only the file's link moved, to the episode its name says; the file on disk was "
 		  "not touched. Both episodes' history says so." },
@@ -1592,6 +1598,16 @@ actions_render(
 		ADD(state, axis_tv_web_completeness(figures->summary));
 		ADD(piece, state);
 		ADD(piece, axis_web_browser_link(href, "Episodes and downloads"));
+		/* Removing it, with or without its files (delete-with-files). */
+		if (admin) {
+			g_autofree gchar *remove = g_strdup_printf("/series/%" G_GINT64_FORMAT "/remove",
+				figures->summary->series->id);
+			HtmxP *line_remove = htmx_p_new();
+
+			htmx_element_add_class(HTMX_ELEMENT(line_remove), "series-remove-top");
+			ADD(line_remove, axis_web_browser_link(remove, "Remove"));
+			ADD(piece, line_remove);
+		}
 	} else if (figures->disk != NULL) {
 		/* On disk, not managed: what it is, and how to have Axis manage it. */
 		g_autofree gchar *href = g_strdup_printf("/series/on-disk/%" G_GINT64_FORMAT, figures->disk->title_id);
@@ -2414,9 +2430,13 @@ handle_sync(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	return start_act(request, params, user_data, ACT_SYNC);
 }
 
+/* POST /series/:id/remove: the series only (files=no or none, as before),
+ * or with its files (files=yes: axis-tv-web-files.c). */
 static HtmxResponse *
 handle_remove(HtmxRequest *request, GHashTable *params, gpointer user_data)
 {
+	if (g_strcmp0(htmx_request_get_form_value(request, "files"), "yes") == 0)
+		return axis_tv_web_files_remove(request, params, user_data);
 	return start_act(request, params, user_data, ACT_REMOVE);
 }
 
@@ -3444,6 +3464,7 @@ axis_tv_web_register(
 	axis_tv_web_register_pages(self, web);
 	axis_tv_web_register_numbering(self, web);
 	axis_tv_web_register_links(self, web);
+	axis_tv_web_register_files(self, web);
 	axis_tv_web_register_youtube(self, web);
 	axis_web_manual_register(web, &manual_info, self);
 	axis_web_add_activity_words(web, AXIS_TV_SEARCH_KIND, activity_words, self);
