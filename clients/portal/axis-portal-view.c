@@ -246,6 +246,18 @@ list_label(const gchar *list)
 	return label;
 }
 
+/* Whether @list has anything of @kind.  The daemon names its lists once,
+ * for both kinds, and two of them are of movies only (a movie comes out and
+ * is released to buy; a series is on the air or is not): under TV their
+ * tabs would lead to a list that is always empty. */
+static gboolean
+list_is_for(
+	const gchar    *list,
+	AxisPortalKind  kind
+){
+	return kind != AXIS_PORTAL_KIND_IS_SERIES || (strcmp(list, "released") != 0 && strcmp(list, "upcoming") != 0);
+}
+
 /* "Season 2", or "Specials" for season 0. */
 static void
 season_name(
@@ -490,8 +502,11 @@ axis_portal_view_home(
 	}
 	g_string_append(out, "<nav class=\"tabs lists\">");
 	for (i = 0; hello->lists[i] != NULL; i++) {
-		g_autofree gchar *label = list_label(hello->lists[i]);
+		g_autofree gchar *label = NULL;
 
+		if (!list_is_for(hello->lists[i], kind))
+			continue;
+		label = list_label(hello->lists[i]);
 		/* A list's name is of [a-z0-9_-]: the reader refused any other. */
 		g_string_append_printf(out, "<a%s href=\"/?kind=%s&amp;list=", strcmp(hello->lists[i], list) == 0 ?
 			" class=\"here\"" : "", kind_word(kind));

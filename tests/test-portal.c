@@ -1745,6 +1745,13 @@ test_list_names(Fixture *fx, gconstpointer data)
 		"<a class=\"here\" href=\"/?kind=movie&amp;list=released\">Released</a>"
 		"<a href=\"/?kind=movie&amp;list=top_rated\">Top rated</a>");
 	axis_test_reply_clear(&reply);
+	/* Under TV the lists of movies only have no tab. */
+	reply = get(fx, "/?kind=series&list=trending", cookie);
+	assert_status(&reply, 200);
+	assert_has(reply.body, "<a class=\"here\" href=\"/?kind=series&amp;list=trending\">Trending</a>"
+		"<a href=\"/?kind=series&amp;list=top_rated\">Top rated</a>");
+	assert_lacks(reply.body, "list=released");
+	axis_test_reply_clear(&reply);
 	for (i = 0; i < fx->calls->len; i++) {
 		const Call *call = g_ptr_array_index(fx->calls, i);
 
