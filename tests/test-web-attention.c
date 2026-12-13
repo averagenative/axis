@@ -2652,7 +2652,11 @@ test_wanted_unmonitor_series(Fixture *fx, gconstpointer data)
 	assert_lacks(body, "Stop monitoring all");
 	assert_contains(body, "reason=no_root");
 	assert_contains(body, "No destination");
-	assert_contains(body, "name=\"series\"");
+	/* Each tick is named for a screen reader. */
+	assert_contains(body, "aria-label=\"Select ");
+	/* No list of every series: a series' page leads to its own. */
+	assert_lacks(body, "name=\"series\"");
+	assert_lacks(body, "Show every series");
 	g_clear_pointer(&body, g_free);
 	body = body_of(fx, fx->viewer, "/series/wanted?state=attention");
 	assert_contains(body, "Low Water");
@@ -2666,6 +2670,8 @@ test_wanted_unmonitor_series(Fixture *fx, gconstpointer data)
 	assert_contains(body, "Stop monitoring all 3 that need attention for this reason");
 	assert_contains(body, "Fog Bell");
 	assert_lacks(body, "Low Water");
+	assert_contains(body, "Only the episodes of ");
+	assert_contains(body, "href=\"/series/wanted?state=attention&amp;reason=no_root\"><bdi>Show every series</bdi></a>");
 	g_clear_pointer(&body, g_free);
 	/* A series' page leads there for its own. */
 	g_clear_pointer(&path, g_free);

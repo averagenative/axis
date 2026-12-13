@@ -1308,8 +1308,11 @@ happened to every series.
 
 On **Needs attention**, a row under the tabs names each reason with how
 many episodes it has, such as **No destination**. Select one to see only
-its episodes. To see the episodes of one series, choose it under **Series**
-and select **Show**. The address keeps both, for example
+its episodes. To see the episodes of one series, open the series' page and
+select **Stop monitoring several of these at once**, which an administrator
+sees while some of its episodes need attention. The list then says which
+series it shows, with **Show every series** to go back. The address keeps
+both filters, for example
 `/series/wanted?state=attention&reason=no_root&series=12`.
 
 ### Stop monitoring many episodes at once

@@ -20,21 +20,15 @@ axis_web_unmonitor_tick(
 	const gchar *label
 ){
 	g_autofree gchar *name = g_strdup_printf(AXIS_WEB_UNMONITOR_PICK "%" G_GINT64_FORMAT, id);
-	g_autofree gchar *field = g_strdup_printf("pick-%" G_GINT64_FORMAT, id);
 	g_autofree gchar *text = g_strdup_printf("Select %s", label != NULL ? label : "this one");
-	HtmxSpan *box = htmx_span_new();
 	HtmxInput *tick = htmx_input_new(HTMX_INPUT_CHECKBOX);
-	HtmxLabel *words = htmx_label_new_for(field);
 
-	htmx_element_add_class(HTMX_ELEMENT(box), "row-pick");
-	htmx_element_set_id(HTMX_ELEMENT(tick), field);
+	/* One element a row (a page holds a hundred): its name for a screen
+	 * reader is an attribute, not a label of its own. */
 	htmx_input_set_name(tick, name);
 	htmx_input_set_value(tick, "yes");
-	htmx_element_add_class(HTMX_ELEMENT(words), "visually-hidden");
-	htmx_node_set_text_content(HTMX_NODE(words), text);
-	ADD(box, tick);
-	ADD(box, words);
-	return HTMX_NODE(box);
+	htmx_element_set_attribute(HTMX_ELEMENT(tick), "aria-label", text);
+	return HTMX_NODE(tick);
 }
 
 /* A whole number above 0 of at most 18 digits, else 0. */

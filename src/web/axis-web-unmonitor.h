@@ -29,8 +29,8 @@ G_BEGIN_DECLS
 /* The place of the form on its page (the notice is drawn there). */
 #define AXIS_WEB_UNMONITOR_PLACE  "wanted-list"
 
-/* The tick box of a row, to put at the start of its first cell, with a
- * label for a screen reader: "Select <@label>". */
+/* The tick box of a row, to put at the start of its first cell, named for
+ * a screen reader (aria-label) "Select <@label>". */
 HtmxNode *
 axis_web_unmonitor_tick(
 	gint64       id,

@@ -11,7 +11,7 @@ One slice. Tests use the real shell on a loopback port, a real database and made
 
 - [x] 2.1 `src/web/axis-web-unmonitor.{c,h}`: the tick box, what a post names (bounded, each once), the counts in the address and the notice, the two buttons.
 - [x] 2.2 Movies, Wanted: the reasons' row, the form for an administrator, `POST /films/wanted/unmonitor`.
-- [x] 2.3 TV, Wanted: the reasons' row, the series filter, the form for an administrator on Needs attention and Waiting for Grab this one, `POST /series/wanted/unmonitor`; the link from a series' page.
+- [x] 2.3 TV, Wanted: the reasons' row, the series filter (a line naming the series, no list of every series: `/web/tv-scale/pages` keeps a page of a hundred under its budget), the form for an administrator on Needs attention and Waiting for Grab this one, `POST /series/wanted/unmonitor`; the link from a series' page.
 
 ## 3. Tests
 

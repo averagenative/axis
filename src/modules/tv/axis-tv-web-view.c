@@ -291,14 +291,13 @@ typedef struct
 	/* Wanted: how many episodes are wanted in all (the tab All). */
 	guint        total;
 	/* Wanted: one series' episodes (0: every series'), those that need
-	 * attention for one reason, by why; the series the tab lists; and for an
-	 * administrator, the episodes the button for every one of a reason
-	 * stops (at most AXIS_WEB_UNMONITOR_MAX of @n_stoppable). */
+	 * attention for one reason, by why; and for an administrator, the
+	 * episodes the button for every one of a reason stops (at most
+	 * AXIS_WEB_UNMONITOR_MAX of @n_stoppable). */
 	gint64                series_filter;
 	gboolean              by_reason;
 	AxisAcquireAttention  reason;
 	guint                 kinds[AXIS_ACQUIRE_ATTENTION_FAILED + 1];
-	GHashTable           *listed_series;	/* gint64 set */
 	gboolean              admin;
 	GString              *all_ids;
 	guint                 n_all;
@@ -335,7 +334,6 @@ all_work_free(gpointer data)
 	g_free(work->previous);
 	g_clear_pointer(&work->tv_roots, g_ptr_array_unref);
 	g_clear_pointer(&work->disks, g_ptr_array_unref);
-	g_clear_pointer(&work->listed_series, g_hash_table_unref);
 	if (work->all_ids != NULL)
 		g_string_free(work->all_ids, TRUE);
 	if (work->entries != NULL) {
@@ -4697,7 +4695,6 @@ wanted_run(
 	}
 	/* The tab's episodes, in order (the members are ordered already): of
 	 * one series, of one reason, when the address says so. */
-	work->listed_series = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
 	work->all_ids = g_string_new(NULL);
 	for (i = 0; i < members->len; i++) {
 		const AxisTvMember *member = &g_array_index(members, AxisTvMember, i);
@@ -4705,8 +4702,6 @@ wanted_run(
 		if (!wanted_state(member->state, upgrades) || (work->filtered && member->state != work->filter) ||
 		    (work->held && !member->held))
 			continue;
-		if (!g_hash_table_contains(work->listed_series, &member->series_id))
-			g_hash_table_add(work->listed_series, g_memdup2(&member->series_id, sizeof(gint64)));
 		if (work->series_filter != 0 && member->series_id != work->series_filter)
 			continue;
 		if (member->state == AXIS_TV_ATTENTION && (guint)member->kind < G_N_ELEMENTS(work->kinds))
@@ -4836,56 +4831,38 @@ reason_tabs(const AllWork *work)
 	return HTMX_NODE(tabs);
 }
 
-/* A plain form that shows one series' episodes (a GET: the address keeps
- * the tab and the reason). */
+/* While one series' episodes are listed (?series=ID, which a series' page
+ * links to): which series, and the way back to every series'.  No list of
+ * every series is drawn: on a large library it would weigh more than the
+ * page's hundred rows. */
 static HtmxNode *
-series_filter_form(const AllWork *work)
+series_filter_line(const AllWork *work)
 {
-	HtmxForm *form = htmx_form_new();
-	HtmxDiv *field = htmx_div_new();
-	HtmxLabel *label = htmx_label_new_for("wanted-series");
-	HtmxSelect *select = htmx_select_new_with_name("series");
-	HtmxOption *every = htmx_option_new_with_value("", "Every series");
-	HtmxButton *button = htmx_button_new_submit();
-	gboolean upgrades = work->filtered && work->filter == AXIS_TV_UPGRADE_WANTED;
+	HtmxP *line = htmx_p_new();
+	HtmxSpan *before = htmx_span_new();
+	HtmxSpan *after = htmx_span_new();
+	AllWork every = *work;
+	g_autofree gchar *back = NULL;
+	g_autofree gchar *page = g_strdup_printf("/series/%" G_GINT64_FORMAT, work->series_filter);
+	g_autofree gchar *label = NULL;
 	guint i;
 
-	htmx_element_set_attribute(HTMX_ELEMENT(form), "action", "/series/wanted");
-	htmx_element_set_attribute(HTMX_ELEMENT(form), "method", "get");
-	htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
-	if (work->filtered)
-		ADD(form, axis_web_auth_hidden("state", work->held ? "held" : upgrades ? "upgrade_wanted" : "attention"));
-	if (work->by_reason)
-		ADD(form, axis_web_auth_hidden("reason", axis_acquire_attention_name(work->reason)));
-	htmx_element_add_class(HTMX_ELEMENT(field), "field");
-	htmx_node_set_text_content(HTMX_NODE(label), "Series");
-	htmx_element_set_id(HTMX_ELEMENT(select), "wanted-series");
-	if (work->series_filter == 0)
-		htmx_option_set_selected(every, TRUE);
-	ADD(select, every);
-	/* The series in the order they are listed in (by title). */
-	for (i = 0; i < work->series->len; i++) {
+	for (i = 0; i < work->series->len && label == NULL; i++) {
 		const AxisTvSeries *s = g_ptr_array_index(work->series, i);
-		g_autofree gchar *value = NULL;
-		g_autofree gchar *text = NULL;
-		HtmxOption *option;
 
-		if (!g_hash_table_contains(work->listed_series, &s->id) && s->id != work->series_filter)
-			continue;
-		value = g_strdup_printf("%" G_GINT64_FORMAT, s->id);
-		text = axis_tv_series_label(s->title, s->year);
-		option = htmx_option_new_with_value(value, text);
 		if (s->id == work->series_filter)
-			htmx_option_set_selected(option, TRUE);
-		ADD(select, option);
+			label = axis_tv_series_label(s->title, s->year);
 	}
-	ADD(field, label);
-	ADD(field, select);
-	ADD(form, field);
-	htmx_element_add_class(HTMX_ELEMENT(button), "button-small");
-	htmx_node_set_text_content(HTMX_NODE(button), "Show");
-	ADD(form, button);
-	return HTMX_NODE(form);
+	every.series_filter = 0;
+	back = wanted_href(&every, TRUE);
+	htmx_element_add_class(HTMX_ELEMENT(line), "help");
+	htmx_node_set_text_content(HTMX_NODE(before), "Only the episodes of ");
+	ADD(line, before);
+	ADD(line, link_text(page, label != NULL ? label : "one series"));
+	htmx_node_set_text_content(HTMX_NODE(after), ". ");
+	ADD(line, after);
+	ADD(line, link_text(back, "Show every series"));
+	return HTMX_NODE(line);
 }
 
 static HtmxResponse *
@@ -5041,8 +5018,8 @@ wanted_done(
 	/* Needs attention: by why, and by series. */
 	if (work->filtered && !work->held && !upgrades)
 		ADD(content, reason_tabs(work));
-	if (g_hash_table_size(work->listed_series) > 1 || work->series_filter != 0)
-		ADD(content, series_filter_form(work));
+	if (work->series_filter != 0)
+		ADD(content, series_filter_line(work));
 	ADD(table, body);
 	if (rows > 0)
 		axis_web_notice_put(&placed, card, AXIS_WEB_UNMONITOR_PLACE);
