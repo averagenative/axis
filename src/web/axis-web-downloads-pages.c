@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "db/axis-db-pool.h"
+#include "download/axis-download-words.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
 #include "web/axis-web-storage-private.h"
@@ -485,7 +486,11 @@ recent_row(
 			ADD(place, left);
 		}
 	} else {
-		const gchar *why = info->message != NULL ? info->message : info->problem;
+		/* A failure in Axis's plain words: one recorded before they were
+		 * (notice-grouping) has the client's own, with its links. */
+		g_autofree gchar *plain = info->state == AXIS_DOWNLOAD_FAILED && info->message != NULL ?
+			axis_download_failure_words(info->message, NULL) : NULL;
+		const gchar *why = plain != NULL ? plain : info->message != NULL ? info->message : info->problem;
 
 		if (info->state == AXIS_DOWNLOAD_GONE && why == NULL)
 			why = "No longer in the client, which did not say why.";

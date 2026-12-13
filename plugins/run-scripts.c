@@ -359,5 +359,5 @@ AXIS_PLUGIN_DEFINE({
 	AXIS_PLUGIN_HEAD, "run-scripts", "Run scripts", "1.0", "AGPL-3.0-or-later",
 	"Runs a script of yours when something happens (a download finished, a conversion failed and the like), or to decide "
 	"whether something may.",
-	settings, events, hooks, NULL, NULL, 0, activate, NULL, event, decide, NULL, NULL, 3700, 25, 4
+	settings, events, hooks, NULL, NULL, 0, activate, NULL, event, decide, NULL, NULL, 3700, 25, 4, NULL
 });

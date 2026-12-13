@@ -43,14 +43,35 @@
  *     that is answered 2xx.  A 403 that stays says the account is not in the
  *     room and could not join it, not that the token was refused.  Nothing is
  *     stored: every send that is answered 403 tries the join.
+ *   - group, group_quiet and group_wait (and "_2" to "_5"), added after the
+ *     first version: "Off" or "By title", and two numbers of minutes
+ *     (notice-grouping).  A destination whose group is not set groups by
+ *     title, as the default says.
  * And for itself alone: tmp:settled:<event id> lists the destinations that
  * are done with an event, written as each is done while another still wants
  * the event, so that a retry sends to the others alone.  "1,3:404": 1 took
  * it, 3 gave it up when its server answered 404.  A retry of Axis's own sends
  * to neither; the first attempt, which "Deliver again" makes once more, sends
  * to one that gave up too, since an administrator may have corrected it.  A
- * list of the first version has numbers alone, each one that took it.  Axis
+ * list of the first version has numbers alone, each one that took it.  An
+ * event held back for a destination is done for it, as one it took.  Axis
  * removes a value under tmp: seven days after it was last written.
+ *
+ * Grouping (notice-grouping).  For a destination that groups by title, the
+ * events of a title's grabs, downloads and imports (and file.linked) that no
+ * person asked for (their field by_hand is not "true"), but for an import
+ * that needs a person or took some of the files only, are collected in a
+ * window of the destination, the event's name and the title: the first is
+ * sent at once and opens it, and the next ones are held back.  What is held
+ * is sent as one summary by tick() when the title has been quiet for the
+ * quiet time since the last one, or at the longest wait since the first one
+ * held; a summary of one event is that event, sent as it would have been.  A
+ * window that was quiet for the quiet time with nothing held is closed, and
+ * the next event opens a new one.  tmp:group:<N> is destination N's list of
+ * windows with their times (a key file, a group "<event> <title id>" each),
+ * and tmp:hold:<N>:<event>:<title id> a window's whole state; both are
+ * written again whenever the window changes, so a value is never seven days
+ * old while it holds anything.  What is held survives a stop of Axis.
  */
 
 #include <string.h>
@@ -159,9 +180,9 @@ name_of(
 /* ── The message ────────────────────────────────────────────────── */
 
 static gboolean
-is_notice(const AxisPluginCall *call)
+is_notice(const gchar *event)
 {
-	return strcmp(call->name, "attention.raised") == 0 || strcmp(call->name, "attention.ended") == 0;
+	return strcmp(event, "attention.raised") == 0 || strcmp(event, "attention.ended") == 0;
 }
 
 /* A notice's level, as the bell says it. */
@@ -177,14 +198,68 @@ level_words(const gchar *state)
 	return "Needs attention: ";
 }
 
-/* "Download finished: The Lantern Keepers (2031)", "Not working: The disk
- * Attic has been offline for 25 minutes." and the like.  A notice that ended
- * says why: "Resolved: The disk Attic is online again, after 25 minutes
- * offline." when the reason stands alone (it names what the notice was
- * about), and otherwise what the notice said after it: "Resolved: The disk
- * was removed from Axis. Earlier: The disk Attic has been offline for 25
- * minutes."; one told ended without a reason, "No longer needs attention: "
- * and what it said. */
+/* What Axis does about a download that failed or is gone, from the fields
+ * blocklist and retry; %NULL for another event, or one without them. */
+static const gchar *
+next_step(
+	const AxisPluginHost *host,
+	const AxisPluginCall *call
+){
+	const gchar *blocklist = host->field(host, call, "blocklist");
+	const gchar *retry = host->field(host, call, "retry");
+	gboolean blocked = strcmp(blocklist, "true") == 0;
+	gboolean again = strcmp(retry, "true") == 0;
+
+	if ((strcmp(call->name, "download.failed") != 0 && strcmp(call->name, "download.gone") != 0) ||
+	    (*blocklist == '\0' && *retry == '\0'))
+		return NULL;
+	if (blocked && again)
+		return "Axis puts the release on the blocklist and looks for another one.";
+	if (blocked)
+		return "Axis puts the release on the blocklist. It was chosen by hand, so Axis does not look for another: "
+			"choose one in a manual search.";
+	if (again)
+		return "Axis looks for another release.";
+	return "It was chosen by hand, so Axis does not look for another.";
+}
+
+/* @text on one line, whatever a name from outside has in it, and of a length
+ * that every service takes. */
+static gchar *
+one_line(GString *text)
+{
+	g_autoptr(GString) line = g_string_new(NULL);
+	const gchar *p;
+
+	for (p = text->str; *p != '\0'; p = g_utf8_next_char(p)) {
+		gunichar c = g_utf8_get_char(p);
+		GUnicodeType type = g_unichar_type(c);
+
+		if (type == G_UNICODE_CONTROL || type == G_UNICODE_FORMAT || type == G_UNICODE_LINE_SEPARATOR ||
+		    type == G_UNICODE_PARAGRAPH_SEPARATOR)
+			g_string_append_c(line, ' ');
+		else
+			g_string_append_unichar(line, c);
+	}
+	if (line->len > 1500) {
+		g_autofree gchar *cut = g_utf8_substring(line->str, 0, MIN(g_utf8_strlen(line->str, -1), 700));
+
+		g_string_assign(line, cut);
+	}
+	return g_string_free(g_steal_pointer(&line), FALSE);
+}
+
+/* "Download failed: The Lantern Keepers (2031) S05E03,
+ * The.Lantern.Keepers.S05E03.1080p.WEB-DL-GRP. It could not be repaired. Axis puts the release on the
+ * blocklist and looks for another one.", "Not working: The disk Attic has
+ * been offline for 25 minutes." and the like: the event's words, what it is
+ * about (the title, its episodes, and for a grab or a download the release),
+ * why, and what Axis does next.  A notice that ended says why: "Resolved:
+ * The disk Attic is online again, after 25 minutes offline." when the reason
+ * stands alone (it names what the notice was about), and otherwise what the
+ * notice said after it: "Resolved: The disk was removed from Axis. Earlier:
+ * The disk Attic has been offline for 25 minutes."; one told ended without a
+ * reason, "No longer needs attention: " and what it said. */
 static gchar *
 sentence(
 	const AxisPluginHost *host,
@@ -195,7 +270,7 @@ sentence(
 	};
 	g_autoptr(GString) text = g_string_new(call->test ? "Test: " : "");
 
-	if (is_notice(call)) {
+	if (is_notice(call->name)) {
 		const gchar *said = host->field(host, call, "text");
 		const gchar *what = *said != '\0' ? said : host->field(host, call, "notice");
 		gboolean ended = strcmp(call->name, "attention.ended") == 0;
@@ -212,7 +287,11 @@ sentence(
 	} else {
 		const gchar *subject = "";
 		const gchar *error = host->field(host, call, "error");
+		const gchar *episodes = host->field(host, call, "episodes");
+		const gchar *release = host->field(host, call, "release");
+		const gchar *next = next_step(host, call);
 		g_autofree gchar *name = g_strdup(call->name);
+		gboolean of_title = *host->field(host, call, "title") != '\0';
 		guint i;
 
 		g_strdelimit(name, ".-", ' ');
@@ -225,48 +304,35 @@ sentence(
 			g_string_append_printf(text, ": %s", subject);
 		if (*host->field(host, call, "year") != '\0')
 			g_string_append_printf(text, " (%s)", host->field(host, call, "year"));
+		/* Which of the title's episodes, and which release of it: the one
+		 * thing the event is about. */
+		if (of_title && *episodes != '\0')
+			g_string_append_printf(text, " %s", episodes);
+		if (of_title && *release != '\0' && (g_str_has_prefix(call->name, "grab.") ||
+		    g_str_has_prefix(call->name, "download.")))
+			g_string_append_printf(text, ", %s", release);
 		if (*error != '\0')
 			g_string_append_printf(text, ". %s", error);
+		if (next != NULL)
+			g_string_append_printf(text, "%s %s", *error != '\0' && strchr(".!?", error[strlen(error) - 1]) != NULL ?
+				"" : ".", next);
 	}
-	/* One line, whatever a name from outside has in it. */
-	{
-		g_autoptr(GString) line = g_string_new(NULL);
-		const gchar *p;
-
-		for (p = text->str; *p != '\0'; p = g_utf8_next_char(p)) {
-			gunichar c = g_utf8_get_char(p);
-			GUnicodeType type = g_unichar_type(c);
-
-			if (type == G_UNICODE_CONTROL || type == G_UNICODE_FORMAT || type == G_UNICODE_LINE_SEPARATOR ||
-			    type == G_UNICODE_PARAGRAPH_SEPARATOR)
-				g_string_append_c(line, ' ');
-			else
-				g_string_append_unichar(line, c);
-		}
-		g_string_assign(text, line->str);
-	}
-	if (text->len > 1500) {
-		g_autofree gchar *cut = g_utf8_substring(text->str, 0, MIN(g_utf8_strlen(text->str, -1), 700));
-
-		g_string_assign(text, cut);
-	}
-	return g_string_free(g_steal_pointer(&text), FALSE);
+	return one_line(text);
 }
 
-/* The address of a notice's page in this Axis, or %NULL: only for a notice,
- * when "Address of this Axis, for links" is set, and for a path that stays a
- * link as it is (a path of Axis has nothing else in it). */
+/* @path, a page of Axis, as a link: %NULL when "Address of this Axis, for
+ * links" is not set, or the path is not one that stays a link as it is (a
+ * path of Axis has nothing else in it). */
 static gchar *
-link_of(
+absolute_link(
 	const AxisPluginHost *host,
-	const AxisPluginCall *call
+	const gchar          *path
 ){
 	g_autofree gchar *address = host->setting(host, "axis_address");
-	const gchar *path = host->field(host, call, "link");
 	gsize length;
 	const gchar *p;
 
-	if (!is_notice(call) || path[0] != '/')
+	if (path == NULL || path[0] != '/')
 		return NULL;
 	g_strstrip(address);
 	length = strlen(address);
@@ -296,14 +362,15 @@ no_markdown(const gchar *text)
 	return g_string_free(g_steal_pointer(&out), FALSE);
 }
 
+/* What is sent to a destination of @kind: @text and @link (nullable) in the
+ * service's form, and @json whole for JSON. */
 static gchar *
 body_for(
-	const AxisPluginHost *host,
-	const AxisPluginCall *call,
-	const gchar          *kind
+	const gchar *kind,
+	const gchar *text,
+	const gchar *link,
+	const gchar *json
 ){
-	g_autofree gchar *text = sentence(host, call);
-	g_autofree gchar *link = link_of(host, call);
 	g_autoptr(GString) out = g_string_new(NULL);
 
 	if (strcmp(kind, "Discord") == 0) {
@@ -340,9 +407,7 @@ body_for(
 		append_json(out, line);
 		g_string_append_c(out, '}');
 	} else {
-		g_autofree gchar *json = host->call_json(host, call);
-
-		g_string_append(out, json);
+		g_string_append(out, json != NULL ? json : "{}");
 	}
 	return g_string_free(g_steal_pointer(&out), FALSE);
 }
@@ -376,14 +441,19 @@ given_up(const gchar *text)
 	return g_strdup_printf("%.*s, given up.", (gint)length, text);
 }
 
-/* Sends @call to destination @n: the status, or 0, and in @text what came of
- * it. */
+/* Sends @text and @link (nullable), or @json for a JSON destination, to
+ * destination @n: the status, or 0, and in @answer what came of it.  @txn is
+ * the Matrix transaction's id, the same at every attempt; %NULL for a test,
+ * which is its own each time. */
 static guint
-send_to(
+send_body(
 	const AxisPluginHost  *host,
-	const AxisPluginCall  *call,
 	guint                  n,
-	gchar                **text
+	const gchar           *txn,
+	const gchar           *text,
+	const gchar           *link,
+	const gchar           *json,
+	gchar                **answer
 ){
 	g_autofree gchar *join_url = NULL;
 	gboolean is_matrix;
@@ -391,7 +461,7 @@ send_to(
 	g_autofree gchar *kind = setting_of(host, "kind", n);
 	g_autofree gchar *token = setting_of(host, "token", n);
 	g_autofree gchar *header = setting_of(host, "header", n);
-	g_autofree gchar *body = body_for(host, call, kind);
+	g_autofree gchar *body = body_for(kind, text, link, json);
 	g_autofree gchar *problem = NULL;
 	g_autofree gchar *call_url = NULL;
 	g_autofree gchar *bearer = NULL;
@@ -407,16 +477,15 @@ send_to(
 		g_autofree gchar *room = setting_of(host, "room", n);
 		g_autofree gchar *base = g_strstrip(g_strdup(url));
 		g_autofree gchar *room_part = g_uri_escape_string(g_strstrip(room), NULL, FALSE);
-		g_autofree gchar *txn = NULL;
+		g_autofree gchar *made = NULL;
 		g_autofree gchar *txn_part = NULL;
 		gsize length = strlen(base);
 
 		/* The same id for the same event and destination at every attempt, so
 		 * that a homeserver that took it once sends nothing more; a test is
 		 * its own each time. */
-		txn = call->test ? g_strdup_printf("axis-test-%" G_GINT64_FORMAT "-%u", g_get_real_time(), n) :
-			g_strdup_printf("axis-%s-%u", call->id, n);
-		txn_part = g_uri_escape_string(txn, NULL, FALSE);
+		made = txn != NULL ? g_strdup(txn) : g_strdup_printf("axis-test-%" G_GINT64_FORMAT "-%u", g_get_real_time(), n);
+		txn_part = g_uri_escape_string(made, NULL, FALSE);
 		while (length > 0 && base[length - 1] == '/')
 			length--;
 		call_url = g_strdup_printf("%.*s/_matrix/client/v3/rooms/%s/send/m.room.message/%s", (gint)length, base,
@@ -455,30 +524,52 @@ send_to(
 			g_clear_pointer(&problem, g_free);
 			status = host->http(host, &request, NULL, &problem);
 			if (status >= 200 && status <= 299) {
-				*text = g_strdup_printf("The account joined the room. The server answered %u.", status);
+				*answer = g_strdup_printf("The account joined the room. The server answered %u.", status);
 				return status;
 			}
 		}
 		if (status == 403) {
-			*text = g_strdup("The homeserver answered 403: the account is not in the room and could not join it "
+			*answer = g_strdup("The homeserver answered 403: the account is not in the room and could not join it "
 				"(invite it, or choose a room it can join), or it may not write there.");
 			return status;
 		}
 	}
 	if (problem != NULL)
-		*text = as_sentence(problem);
+		*answer = as_sentence(problem);
 	else if (status == 0)
-		*text = g_strdup("The server did not answer.");
+		*answer = g_strdup("The server did not answer.");
 	else
-		*text = g_strdup_printf("The server answered %u.", status);
+		*answer = g_strdup_printf("The server answered %u.", status);
 	return status;
 }
 
-/* answer:N, for the page Notices: what destination @n last answered. */
+/* Sends @call to destination @n: the status, or 0, and in @answer what came
+ * of it. */
+static guint
+send_to(
+	const AxisPluginHost  *host,
+	const AxisPluginCall  *call,
+	guint                  n,
+	gchar                **answer
+){
+	g_autofree gchar *kind = setting_of(host, "kind", n);
+	g_autofree gchar *text = sentence(host, call);
+	g_autofree gchar *link = absolute_link(host, host->field(host, call, "link"));
+	gboolean words = strcmp(kind, "Discord") == 0 || strcmp(kind, "ntfy") == 0 || strcmp(kind, "Matrix") == 0 ||
+		strcmp(kind, "Gotify") == 0;
+	g_autofree gchar *json = words ? NULL : host->call_json(host, call);
+	g_autofree gchar *txn = call->test ? NULL : g_strdup_printf("axis-%s-%u", call->id, n);
+
+	return send_body(host, n, txn, text, link, json, answer);
+}
+
+/* answer:N, for the page Notices: what destination @n last answered, of
+ * @event. */
 static void
 remember_answer(
 	const AxisPluginHost *host,
-	const AxisPluginCall *call,
+	const gchar          *event,
+	gboolean              test,
 	guint                 n,
 	const gchar          *text
 ){
@@ -486,8 +577,8 @@ remember_answer(
 	g_autoptr(GString) value = g_string_new(NULL);
 
 	g_string_append_printf(value, "{\"time\": %" G_GINT64_FORMAT ", \"event\": ", g_get_real_time() / G_USEC_PER_SEC);
-	append_json(value, call->name);
-	g_string_append_printf(value, ", \"test\": %s, \"text\": ", call->test ? "true" : "false");
+	append_json(value, event);
+	g_string_append_printf(value, ", \"test\": %s, \"text\": ", test ? "true" : "false");
 	append_json(value, text);
 	g_string_append_c(value, '}');
 	(void)host->data_set(host, key, value->str);
@@ -596,6 +687,989 @@ tell(
 	host->reason(host, reason->str);
 }
 
+/* ── Grouping repeated events ───────────────────────────────────── */
+
+/* The kinds of a download's failure (the field failure), in the words of a
+ * count of them. */
+static const struct
+{
+	const gchar *kind;
+	const gchar *words;
+} failure_words[] = {
+	{ "incomplete", "incomplete on Usenet" },
+	{ "retention", "too old for the Usenet servers" },
+	{ "repair", "could not be repaired" },
+	{ "password", "locked with a password" },
+	{ "unpack", "could not be unpacked" },
+	{ "space", "could not be written" },
+	{ "refused", "refused by the download client" },
+	{ "aborted", "stopped by the download client" },
+	{ "fetch", "could not be fetched" },
+	{ "files", "lost at the download client" },
+	{ "other", "for another reason" }
+};
+
+#define FAILURE_KINDS G_N_ELEMENTS(failure_words)
+
+/* What a summary says of the events it stands for, one and more. */
+static const struct
+{
+	const gchar *event;
+	const gchar *one;
+	const gchar *many;
+} phrases[] = {
+	{ "grab.decided", "release was chosen", "releases were chosen" },
+	{ "grab.sent", "release was sent to a download client", "releases were sent to a download client" },
+	{ "grab.failed", "grab failed", "grabs failed" },
+	{ "grab.replaced", "grab was replaced by another", "grabs were replaced by others" },
+	{ "download.started", "download started", "downloads started" },
+	{ "download.finished", "download finished", "downloads finished" },
+	{ "download.failed", "download failed", "downloads failed" },
+	{ "download.removed", "download was removed", "downloads were removed" },
+	{ "download.gone", "download is gone from its client", "downloads are gone from their client" },
+	{ "download.stalled", "download stalled", "downloads stalled" },
+	{ "import.started", "import started", "imports started" },
+	{ "import.finished", "import finished", "imports finished" },
+	{ "import.upgraded", "import replaced a file with a better one", "imports replaced a file with a better one" },
+	{ "import.partial", "import took some of the files", "imports took some of the files" },
+	{ "import.waiting", "import waits", "imports wait" },
+	{ "import.dismissed", "import was dismissed", "imports were dismissed" },
+	{ "file.linked", "file was taken into the library", "files were taken into the library" }
+};
+
+/* Windows of one destination at most: an event that would open one more is
+ * sent at once.  The episodes' words a window keeps, and the ids of events it
+ * held (so that one delivered again is not counted twice). */
+#define MAX_WINDOWS 100
+#define MAX_LABELS  40
+#define MAX_IDS     50
+
+/* Tries of a summary that its destination did not take, 1, 4, 16 and 64
+ * minutes apart and so on; and the seconds a tick sends for, so that it
+ * stays well within its deadline. */
+#define SUMMARY_TRIES 6
+#define TICK_BUDGET_S 60
+
+/* Every window of every destination; and the windows whose summary is being
+ * sent, "N <event> <title id>", which an event does not join meanwhile. */
+static GMutex holding;
+static GHashTable *flushing;
+
+typedef struct
+{
+	gchar     *event;
+	gchar     *title_id;
+	gchar     *opener;    /* the id of the event that opened it */
+	gint64     last;      /* the time of the last event in it */
+	guint      held;
+	gint64     first;     /* of the first held, and of the last */
+	gint64     lasth;
+	gchar     *first_id;
+	guint      tries;     /* of its summary */
+	gint64     retry;
+	gchar     *title;
+	gchar     *year;
+	gchar     *title_kind;
+	gchar     *page;      /* the title's own page in Axis */
+	gint       season;    /* of all held: -1 none yet, -2 several or unknown */
+	guint      episodes;
+	gboolean   known;     /* every held one said how many episodes */
+	GPtrArray *labels;
+	guint      failures[FAILURE_KINDS];
+	guint      facts;     /* held ones that said what Axis does next */
+	guint      blocked;
+	guint      retried;
+	gchar     *missing;
+	GPtrArray *ids;
+	/* The one held, while it is the only one: as it is sent alone. */
+	gchar     *one_id;
+	gchar     *one_text;
+	gchar     *one_link;
+	gchar     *one_json;
+} Window;
+
+static void
+window_free(Window *w)
+{
+	if (w == NULL)
+		return;
+	g_free(w->event);
+	g_free(w->title_id);
+	g_free(w->opener);
+	g_free(w->first_id);
+	g_free(w->title);
+	g_free(w->year);
+	g_free(w->title_kind);
+	g_free(w->page);
+	g_ptr_array_unref(w->labels);
+	g_free(w->missing);
+	g_ptr_array_unref(w->ids);
+	g_free(w->one_id);
+	g_free(w->one_text);
+	g_free(w->one_link);
+	g_free(w->one_json);
+	g_free(w);
+}
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(Window, window_free)
+
+/* What it holds goes; what it is and the ids it held stay. */
+static void
+window_empty(Window *w)
+{
+	w->held = 0;
+	w->first = 0;
+	w->lasth = 0;
+	g_clear_pointer(&w->first_id, g_free);
+	w->tries = 0;
+	w->retry = 0;
+	w->season = -1;
+	w->episodes = 0;
+	w->known = TRUE;
+	g_ptr_array_set_size(w->labels, 0);
+	memset(w->failures, 0, sizeof(w->failures));
+	w->facts = 0;
+	w->blocked = 0;
+	w->retried = 0;
+	g_clear_pointer(&w->missing, g_free);
+	g_clear_pointer(&w->one_id, g_free);
+	g_clear_pointer(&w->one_text, g_free);
+	g_clear_pointer(&w->one_link, g_free);
+	g_clear_pointer(&w->one_json, g_free);
+}
+
+static Window *
+window_new(
+	const gchar *event,
+	const gchar *title_id
+){
+	Window *w = g_new0(Window, 1);
+
+	w->event = g_strdup(event);
+	w->title_id = g_strdup(title_id);
+	w->labels = g_ptr_array_new_with_free_func(g_free);
+	w->ids = g_ptr_array_new_with_free_func(g_free);
+	window_empty(w);
+	return w;
+}
+
+static gchar *
+window_key(
+	guint        n,
+	const gchar *event,
+	const gchar *title_id
+){
+	return g_strdup_printf("tmp:hold:%u:%s:%s", n, event, title_id);
+}
+
+static gchar *
+list_key(guint n)
+{
+	return g_strdup_printf("tmp:group:%u", n);
+}
+
+static gchar *
+text_of(
+	GKeyFile    *file,
+	const gchar *key
+){
+	return g_key_file_get_string(file, "window", key, NULL);
+}
+
+static gint64
+number_of(
+	GKeyFile    *file,
+	const gchar *group,
+	const gchar *key
+){
+	return g_key_file_get_int64(file, group, key, NULL);
+}
+
+static void
+list_into(
+	GKeyFile    *file,
+	const gchar *key,
+	GPtrArray   *list
+){
+	g_auto(GStrv) items = g_key_file_get_string_list(file, "window", key, NULL, NULL);
+	guint i;
+
+	for (i = 0; items != NULL && items[i] != NULL; i++)
+		g_ptr_array_add(list, g_strdup(items[i]));
+}
+
+/* The window under @key, or %NULL. */
+static Window *
+window_read(
+	const AxisPluginHost *host,
+	const gchar          *key
+){
+	g_autofree gchar *text = host->data_get(host, key);
+	g_autoptr(GKeyFile) file = g_key_file_new();
+	g_autofree gchar *event = NULL;
+	g_autofree gchar *title_id = NULL;
+	g_autofree gint *counts = NULL;
+	gsize n_counts = 0;
+	Window *w;
+	guint i;
+
+	if (text == NULL || !g_key_file_load_from_data(file, text, (gsize)-1, G_KEY_FILE_NONE, NULL))
+		return NULL;
+	event = text_of(file, "event");
+	title_id = text_of(file, "title_id");
+	if (event == NULL || title_id == NULL)
+		return NULL;
+	w = window_new(event, title_id);
+	w->opener = text_of(file, "opener");
+	w->last = number_of(file, "window", "last");
+	w->held = (guint)number_of(file, "window", "held");
+	w->first = number_of(file, "window", "first");
+	w->lasth = number_of(file, "window", "lasth");
+	w->first_id = text_of(file, "first_id");
+	w->tries = (guint)number_of(file, "window", "tries");
+	w->retry = number_of(file, "window", "retry");
+	w->title = text_of(file, "title");
+	w->year = text_of(file, "year");
+	w->title_kind = text_of(file, "title_kind");
+	w->page = text_of(file, "page");
+	w->season = (gint)number_of(file, "window", "season");
+	w->episodes = (guint)number_of(file, "window", "episodes");
+	w->known = g_key_file_get_boolean(file, "window", "known", NULL);
+	list_into(file, "labels", w->labels);
+	counts = g_key_file_get_integer_list(file, "window", "failures", &n_counts, NULL);
+	for (i = 0; counts != NULL && i < n_counts && i < FAILURE_KINDS; i++)
+		w->failures[i] = (guint)MAX(counts[i], 0);
+	w->facts = (guint)number_of(file, "window", "facts");
+	w->blocked = (guint)number_of(file, "window", "blocked");
+	w->retried = (guint)number_of(file, "window", "retried");
+	w->missing = text_of(file, "missing");
+	list_into(file, "ids", w->ids);
+	w->one_id = text_of(file, "one_id");
+	w->one_text = text_of(file, "one_text");
+	w->one_link = text_of(file, "one_link");
+	w->one_json = text_of(file, "one_json");
+	if (w->opener == NULL)
+		w->opener = g_strdup("");
+	return w;
+}
+
+static void
+put_text(
+	GKeyFile    *file,
+	const gchar *key,
+	const gchar *value
+){
+	if (value != NULL)
+		g_key_file_set_string(file, "window", key, value);
+}
+
+/* @w under @key, and its line in destination @n's list @list (written too).
+ * Whether both were written. */
+static gboolean
+window_write(
+	const AxisPluginHost *host,
+	guint                 n,
+	GKeyFile             *list,
+	const gchar          *key,
+	const Window         *w
+){
+	g_autoptr(GKeyFile) file = g_key_file_new();
+	g_autofree gchar *group = g_strdup_printf("%s %s", w->event, w->title_id);
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *lines = NULL;
+	g_autofree gchar *where = list_key(n);
+	gint counts[FAILURE_KINDS];
+	guint i;
+
+	put_text(file, "event", w->event);
+	put_text(file, "title_id", w->title_id);
+	put_text(file, "opener", w->opener);
+	g_key_file_set_int64(file, "window", "last", w->last);
+	g_key_file_set_int64(file, "window", "held", w->held);
+	g_key_file_set_int64(file, "window", "first", w->first);
+	g_key_file_set_int64(file, "window", "lasth", w->lasth);
+	put_text(file, "first_id", w->first_id);
+	g_key_file_set_int64(file, "window", "tries", w->tries);
+	g_key_file_set_int64(file, "window", "retry", w->retry);
+	put_text(file, "title", w->title);
+	put_text(file, "year", w->year);
+	put_text(file, "title_kind", w->title_kind);
+	put_text(file, "page", w->page);
+	g_key_file_set_int64(file, "window", "season", w->season);
+	g_key_file_set_int64(file, "window", "episodes", w->episodes);
+	g_key_file_set_boolean(file, "window", "known", w->known);
+	if (w->labels->len > 0)
+		g_key_file_set_string_list(file, "window", "labels", (const gchar *const *)w->labels->pdata, w->labels->len);
+	for (i = 0; i < FAILURE_KINDS; i++)
+		counts[i] = (gint)w->failures[i];
+	g_key_file_set_integer_list(file, "window", "failures", counts, FAILURE_KINDS);
+	g_key_file_set_int64(file, "window", "facts", w->facts);
+	g_key_file_set_int64(file, "window", "blocked", w->blocked);
+	g_key_file_set_int64(file, "window", "retried", w->retried);
+	put_text(file, "missing", w->missing);
+	if (w->ids->len > 0)
+		g_key_file_set_string_list(file, "window", "ids", (const gchar *const *)w->ids->pdata, w->ids->len);
+	put_text(file, "one_id", w->one_id);
+	put_text(file, "one_text", w->one_text);
+	put_text(file, "one_link", w->one_link);
+	put_text(file, "one_json", w->one_json);
+	text = g_key_file_to_data(file, NULL, NULL);
+	/* The list first: a window it does not name is never sent, and one it
+	 * names that is not there is taken off it. */
+	g_key_file_set_int64(list, group, "last", w->last);
+	g_key_file_set_int64(list, group, "held", w->held);
+	g_key_file_set_int64(list, group, "first", w->first);
+	g_key_file_set_int64(list, group, "lasth", w->lasth);
+	g_key_file_set_int64(list, group, "retry", w->retry);
+	lines = g_key_file_to_data(list, NULL, NULL);
+	return host->data_set(host, where, lines) && host->data_set(host, key, text);
+}
+
+/* The window @group of destination @n gone, from its list @list too. */
+static void
+window_drop(
+	const AxisPluginHost *host,
+	guint                 n,
+	GKeyFile             *list,
+	const gchar          *group
+){
+	g_autofree gchar *where = list_key(n);
+	g_autofree gchar *event = g_strdup(group);
+	gchar *space = strrchr(event, ' ');
+	gsize count = 0;
+	g_auto(GStrv) left = NULL;
+
+	if (space != NULL) {
+		g_autofree gchar *key = NULL;
+
+		*space = '\0';
+		key = window_key(n, event, space + 1);
+		(void)host->data_set(host, key, NULL);
+	}
+	(void)g_key_file_remove_group(list, group, NULL);
+	left = g_key_file_get_groups(list, &count);
+	if (count == 0) {
+		(void)host->data_set(host, where, NULL);
+	} else {
+		g_autofree gchar *lines = g_key_file_to_data(list, NULL, NULL);
+
+		(void)host->data_set(host, where, lines);
+	}
+}
+
+/* Destination @n's list of windows; empty when there is none. */
+static GKeyFile *
+list_read(
+	const AxisPluginHost *host,
+	guint                 n
+){
+	g_autofree gchar *key = list_key(n);
+	g_autofree gchar *text = host->data_get(host, key);
+	GKeyFile *file = g_key_file_new();
+
+	if (text != NULL && !g_key_file_load_from_data(file, text, (gsize)-1, G_KEY_FILE_NONE, NULL)) {
+		g_key_file_free(file);
+		file = g_key_file_new();
+	}
+	return file;
+}
+
+static gboolean
+groups_by_title(
+	const AxisPluginHost *host,
+	guint                 n
+){
+	g_autofree gchar *group = setting_of(host, "group", n);
+
+	return strcmp(group, "By title") == 0;
+}
+
+/* Destination @n's setting @base, in minutes, as seconds. */
+static gint64
+seconds_of(
+	const AxisPluginHost *host,
+	const gchar          *base,
+	guint                 n
+){
+	g_autofree gchar *key = n == 1 ? g_strdup(base) : g_strdup_printf("%s_%u", base, n);
+
+	return MAX(host->setting_integer(host, key), 1) * 60;
+}
+
+/* Whether @call may be held back to be sent with others of its kind: an
+ * event of a title's grab, download or import that no person asked for, and
+ * not one that waits for a person (an import that needs one, or that took
+ * some of the files only). */
+static gboolean
+may_be_held(
+	const AxisPluginHost *host,
+	const AxisPluginCall *call
+){
+	const gchar *title_id = host->field(host, call, "title_id");
+	const gchar *p;
+
+	if (call->test || strcmp(host->field(host, call, "by_hand"), "true") == 0 ||
+	    strcmp(call->name, "import.needs-review") == 0 || strcmp(call->name, "import.partial") == 0)
+		return FALSE;
+	if (*title_id == '\0' || strlen(title_id) > 20)
+		return FALSE;
+	for (p = title_id; *p != '\0'; p++) {
+		if (!g_ascii_isdigit(*p))
+			return FALSE;
+	}
+	return g_str_has_prefix(call->name, "grab.") || g_str_has_prefix(call->name, "download.") ||
+		g_str_has_prefix(call->name, "import.") || strcmp(call->name, "file.linked") == 0;
+}
+
+/* The title's own page, from a page of it: "/series/7" of
+ * "/series/7/releases?episode=88", "/films/3" of "/films/3"; the Imports page
+ * of an import's. */
+static gchar *
+title_page(const gchar *link)
+{
+	const gchar *p;
+
+	if (g_str_has_prefix(link, "/imports/"))
+		return g_strdup("/imports");
+	if (!g_str_has_prefix(link, "/series/") && !g_str_has_prefix(link, "/films/"))
+		return NULL;
+	p = strchr(link + 1, '/') + 1;
+	while (g_ascii_isdigit(*p))
+		p++;
+	return g_strndup(link, (gsize)(p - link));
+}
+
+/* @call, held in @w: its facts counted, and kept whole while it is the only
+ * one (@text, @link and @json: as it would have been sent). */
+static void
+window_add(
+	const AxisPluginHost *host,
+	const AxisPluginCall *call,
+	Window               *w,
+	const gchar          *text,
+	const gchar          *link,
+	const gchar          *json
+){
+	const gchar *season = host->field(host, call, "season");
+	const gchar *count = host->field(host, call, "episode_count");
+	const gchar *label = host->field(host, call, "episodes");
+	const gchar *missing = host->field(host, call, "missing");
+	const gchar *blocklist = host->field(host, call, "blocklist");
+	const gchar *retry = host->field(host, call, "retry");
+	g_autofree gchar *page = title_page(host->field(host, call, "link"));
+	guint64 number = 0;
+	guint i;
+
+	w->held++;
+	if (w->held == 1) {
+		w->first = call->time;
+		w->lasth = call->time;
+		w->first_id = g_strdup(call->id);
+		w->one_id = g_strdup(call->id);
+		w->one_text = g_strdup(text);
+		w->one_link = g_strdup(link);
+		w->one_json = g_strdup(json);
+	} else {
+		g_clear_pointer(&w->one_id, g_free);
+		g_clear_pointer(&w->one_text, g_free);
+		g_clear_pointer(&w->one_link, g_free);
+		g_clear_pointer(&w->one_json, g_free);
+	}
+	w->first = MIN(w->first, call->time);
+	w->lasth = MAX(w->lasth, call->time);
+	w->last = MAX(w->last, call->time);
+	g_free(w->title);
+	w->title = g_strdup(host->field(host, call, "title"));
+	g_free(w->year);
+	w->year = g_strdup(host->field(host, call, "year"));
+	g_free(w->title_kind);
+	w->title_kind = g_strdup(host->field(host, call, "title_kind"));
+	if (page != NULL) {
+		g_free(w->page);
+		w->page = g_steal_pointer(&page);
+	}
+	if (!g_ascii_string_to_unsigned(season, 10, 0, 100000, &number, NULL))
+		w->season = -2;
+	else if (w->season == -1)
+		w->season = (gint)number;
+	else if (w->season != (gint)number)
+		w->season = -2;
+	if (g_ascii_string_to_unsigned(count, 10, 0, 100000, &number, NULL))
+		w->episodes += (guint)number;
+	else
+		w->known = FALSE;
+	if (*label != '\0' && w->labels->len < MAX_LABELS && strlen(label) <= 40) {
+		gboolean seen = FALSE;
+
+		for (i = 0; i < w->labels->len; i++)
+			seen = seen || strcmp(g_ptr_array_index(w->labels, i), label) == 0;
+		if (!seen)
+			g_ptr_array_add(w->labels, g_strdup(label));
+	}
+	if (strcmp(call->name, "download.failed") == 0) {
+		const gchar *kind = host->field(host, call, "failure");
+		guint found = FAILURE_KINDS - 1;
+
+		for (i = 0; i < FAILURE_KINDS; i++) {
+			if (strcmp(failure_words[i].kind, kind) == 0)
+				found = i;
+		}
+		w->failures[found]++;
+	}
+	if (*blocklist != '\0' || *retry != '\0') {
+		w->facts++;
+		w->blocked += strcmp(blocklist, "true") == 0;
+		w->retried += strcmp(retry, "true") == 0;
+	}
+	if (*missing != '\0') {
+		g_free(w->missing);
+		w->missing = g_strdup(missing);
+	}
+	g_ptr_array_add(w->ids, g_strdup(call->id));
+	while (w->ids->len > MAX_IDS)
+		g_ptr_array_remove_index(w->ids, 0);
+}
+
+/* Whether @call is held back for destination @n, to be sent with others of
+ * its kind for its title; it is recorded so.  %FALSE: it is sent now, as the
+ * first of its kind for the title (it opens a window) or as one that cannot
+ * be held.  @text, @link and @json are the call as it would be sent. */
+static gboolean
+hold(
+	const AxisPluginHost *host,
+	const AxisPluginCall *call,
+	guint                 n,
+	const gchar          *text,
+	const gchar          *link,
+	const gchar          *json
+){
+	const gchar *title_id = host->field(host, call, "title_id");
+	gint64 quiet = seconds_of(host, "group_quiet", n);
+	g_autofree gchar *key = window_key(n, call->name, title_id);
+	g_autofree gchar *group = g_strdup_printf("%s %s", call->name, title_id);
+	g_autofree gchar *busy = g_strdup_printf("%u %s", n, group);
+	g_autoptr(GKeyFile) list = NULL;
+	g_autoptr(Window) w = NULL;
+	gboolean held = FALSE;
+	guint i;
+
+	g_mutex_lock(&holding);
+	if (flushing != NULL && g_hash_table_contains(flushing, busy)) {
+		g_mutex_unlock(&holding);
+		return FALSE;
+	}
+	list = list_read(host, n);
+	if (g_key_file_has_group(list, group))
+		w = window_read(host, key);
+	/* Quiet for the quiet time with nothing held: closed, and this one opens
+	 * a new window. */
+	if (w != NULL && w->held == 0 && call->time - w->last >= quiet && strcmp(w->opener, call->id) != 0)
+		g_clear_pointer(&w, window_free);
+	if (w == NULL) {
+		gsize count = 0;
+		g_auto(GStrv) groups = g_key_file_get_groups(list, &count);
+
+		/* Sent at once; and with no room for its window, nothing is held
+		 * after it either. */
+		if (count < MAX_WINDOWS || g_key_file_has_group(list, group)) {
+			w = window_new(call->name, title_id);
+			g_free(w->opener);
+			w->opener = g_strdup(call->id);
+			w->last = call->time;
+			(void)window_write(host, n, list, key, w);
+		}
+	} else if (strcmp(w->opener, call->id) == 0) {
+		/* The one that opened it, again: sent. */
+	} else {
+		for (i = 0; i < w->ids->len && !held; i++)
+			held = strcmp(g_ptr_array_index(w->ids, i), call->id) == 0;
+		if (!held) {
+			window_add(host, call, w, text, link, json);
+			held = window_write(host, n, list, key, w);
+		}
+	}
+	g_mutex_unlock(&holding);
+	return held;
+}
+
+/* "in the last 25 minutes", "in the last 3 hours": since @from, at @now. */
+static gchar *
+span_words(
+	gint64 from,
+	gint64 now
+){
+	gint64 minutes = MAX((now - from + 59) / 60, 1);
+
+	if (minutes >= 120)
+		return g_strdup_printf("in the last %" G_GINT64_FORMAT " hours", (minutes + 30) / 60);
+	return g_strdup_printf("in the last %" G_GINT64_FORMAT " minute%s", minutes, minutes == 1 ? "" : "s");
+}
+
+/* "The Lantern Keepers (2031): 14 more downloads failed in the last 30 minutes (13
+ * incomplete on Usenet, 1 could not be repaired). Axis put them on the
+ * blocklist and is looking for other releases. Episodes: S05E03, S05E04 and
+ * 12 more. 9 episodes still have no file." and the like: what @w holds, at
+ * @now. */
+static gchar *
+summary_text(
+	const Window *w,
+	gint64        now
+){
+	g_autoptr(GString) text = g_string_new(w->title != NULL && *w->title != '\0' ? w->title : "A title");
+	g_autofree gchar *span = span_words(w->first, now);
+	const gchar *one = NULL;
+	const gchar *many = NULL;
+	guint i;
+
+	if (w->year != NULL && *w->year != '\0')
+		g_string_append_printf(text, " (%s)", w->year);
+	for (i = 0; i < G_N_ELEMENTS(phrases); i++) {
+		if (strcmp(phrases[i].event, w->event) == 0) {
+			one = phrases[i].one;
+			many = phrases[i].many;
+		}
+	}
+	if (strcmp(w->event, "import.finished") == 0 && w->known && w->episodes > 0)
+		g_string_append_printf(text, ": %u more episode%s imported %s", w->episodes, w->episodes == 1 ? " was" :
+			"s were", span);
+	else if (one != NULL)
+		g_string_append_printf(text, ": %u more %s %s", w->held, w->held == 1 ? one : many, span);
+	else
+		g_string_append_printf(text, ": %u more events %s %s", w->held, w->event, span);
+	if (strcmp(w->event, "download.failed") == 0) {
+		gboolean first = TRUE;
+
+		g_string_append(text, " (");
+		for (i = 0; i < FAILURE_KINDS; i++) {
+			if (w->failures[i] == 0)
+				continue;
+			g_string_append_printf(text, "%s%u %s", first ? "" : ", ", w->failures[i], failure_words[i].words);
+			first = FALSE;
+		}
+		g_string_append(text, ")");
+		if (first)
+			g_string_truncate(text, text->len - 3);
+	}
+	g_string_append_c(text, '.');
+	/* What Axis does about them, when each said so. */
+	if (w->facts == w->held && w->facts > 0) {
+		if (w->blocked == w->held && w->retried == w->held)
+			g_string_append(text, " Axis put them on the blocklist and is looking for other releases.");
+		else if (w->blocked == w->held && w->retried == 0)
+			g_string_append(text, " Axis put them on the blocklist. They were chosen by hand, so Axis does not look "
+				"for others.");
+		else if (w->blocked == w->held)
+			g_string_append_printf(text, " Axis put them on the blocklist and is looking for other releases for %u of "
+				"them.", w->retried);
+		else if (w->blocked == 0 && w->retried == w->held)
+			g_string_append(text, " Axis is looking for other releases.");
+		else if (w->blocked > 0 || w->retried > 0)
+			g_string_append_printf(text, " Axis put %u of them on the blocklist and is looking for other releases for "
+				"%u.", w->blocked, w->retried);
+	}
+	if (w->labels->len > 0) {
+		guint shown = MIN(w->labels->len, 10);
+		guint more = w->labels->len - shown;
+
+		g_string_append(text, w->labels->len == 1 ? " Episode: " : " Episodes: ");
+		for (i = 0; i < shown; i++)
+			g_string_append_printf(text, "%s%s", i == 0 ? "" : i + 1 == shown && more == 0 ? " and " : ", ",
+				(const gchar *)g_ptr_array_index(w->labels, i));
+		if (more > 0)
+			g_string_append_printf(text, " and %u more", more);
+		g_string_append_c(text, '.');
+	}
+	if (w->missing != NULL && strcmp(w->missing, "0") != 0 && *w->missing != '\0')
+		g_string_append_printf(text, " %s episode%s still %s no file.", w->missing, strcmp(w->missing, "1") == 0 ? "" :
+			"s", strcmp(w->missing, "1") == 0 ? "has" : "have");
+	return one_line(text);
+}
+
+/* The page a summary of @w links to: the title's, at the season when every
+ * one held was of one. */
+static gchar *
+summary_path(const Window *w)
+{
+	if (w->page == NULL || *w->page == '\0')
+		return NULL;
+	if (g_str_has_prefix(w->page, "/series/") && w->season >= 0)
+		return g_strdup_printf("%s?season=%d", w->page, w->season);
+	return g_strdup(w->page);
+}
+
+static void
+json_field(
+	GString     *out,
+	const gchar *name,
+	const gchar *value,
+	gboolean    *first
+){
+	if (value == NULL || *value == '\0')
+		return;
+	g_string_append(out, *first ? "" : ",");
+	append_json(out, name);
+	g_string_append_c(out, ':');
+	append_json(out, value);
+	*first = FALSE;
+}
+
+/* The summary of @w as a JSON destination is sent it: an event "summary"
+ * whose fields say what it stands for (docs/26-get-notices-outside-axis.md). */
+static gchar *
+summary_json(
+	const Window *w,
+	gint64        now,
+	guint         attempt,
+	const gchar  *text,
+	const gchar  *path
+){
+	g_autoptr(GString) out = g_string_new("{\"event\":\"summary\",\"id\":");
+	g_autoptr(GString) failures = g_string_new(NULL);
+	g_autofree gchar *id = g_strdup_printf("group-%s", w->first_id != NULL ? w->first_id : "0");
+	g_autofree gchar *count = g_strdup_printf("%u", w->held);
+	g_autofree gchar *first_time = g_strdup_printf("%" G_GINT64_FORMAT, w->first);
+	g_autofree gchar *last_time = g_strdup_printf("%" G_GINT64_FORMAT, w->lasth);
+	g_autofree gchar *episodes = w->known && w->episodes > 0 ? g_strdup_printf("%u", w->episodes) : NULL;
+	g_autofree gchar *season = w->season >= 0 ? g_strdup_printf("%d", w->season) : NULL;
+	g_autofree gchar *labels = NULL;
+	gboolean first = TRUE;
+	guint i;
+
+	for (i = 0; i < FAILURE_KINDS; i++) {
+		if (w->failures[i] > 0)
+			g_string_append_printf(failures, "%s%s=%u", failures->len > 0 ? "," : "", failure_words[i].kind,
+				w->failures[i]);
+	}
+	for (i = 0; i < w->labels->len; i++) {
+		gchar *joined = g_strconcat(labels != NULL ? labels : "", labels != NULL ? ", " : "",
+			(const gchar *)g_ptr_array_index(w->labels, i), NULL);
+
+		g_free(labels);
+		labels = joined;
+	}
+	append_json(out, id);
+	g_string_append_printf(out, ",\"time\":%" G_GINT64_FORMAT ",\"attempt\":%u,\"test\":false,\"fields\":{", now,
+		attempt);
+	json_field(out, "summary_of", w->event, &first);
+	json_field(out, "title", w->title, &first);
+	json_field(out, "title_id", w->title_id, &first);
+	json_field(out, "title_kind", w->title_kind, &first);
+	json_field(out, "year", w->year, &first);
+	json_field(out, "count", count, &first);
+	json_field(out, "first", first_time, &first);
+	json_field(out, "last", last_time, &first);
+	json_field(out, "failures", failures->str, &first);
+	json_field(out, "episodes", labels, &first);
+	json_field(out, "episode_count", episodes, &first);
+	json_field(out, "season", season, &first);
+	json_field(out, "missing", w->missing, &first);
+	json_field(out, "link", path, &first);
+	json_field(out, "text", text, &first);
+	g_string_append(out, "}}");
+	return g_string_free(g_steal_pointer(&out), FALSE);
+}
+
+static void
+flushing_set(
+	const gchar *busy,
+	gboolean     on
+){
+	if (flushing == NULL)
+		flushing = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	if (on)
+		g_hash_table_add(flushing, g_strdup(busy));
+	else
+		g_hash_table_remove(flushing, busy);
+}
+
+/* Sends what window @group of destination @n holds, at @now: alone when it
+ * is one event, as one summary otherwise.  Taken, given up or tried for the
+ * last time, it is emptied, and closed when the title is quiet; else it is
+ * tried again later. */
+static void
+flush_window(
+	const AxisPluginHost *host,
+	guint                 n,
+	const gchar          *group,
+	gint64                now
+){
+	g_autofree gchar *event = g_strdup(group);
+	g_autofree gchar *busy = g_strdup_printf("%u %s", n, group);
+	g_autofree gchar *key = NULL;
+	g_autofree gchar *name = name_of(host, n);
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *link = NULL;
+	g_autofree gchar *json = NULL;
+	g_autofree gchar *txn = NULL;
+	g_autofree gchar *answer = NULL;
+	g_autoptr(GKeyFile) list = NULL;
+	g_autoptr(Window) w = NULL;
+	gchar *space = strrchr(event, ' ');
+	gint64 quiet = seconds_of(host, "group_quiet", n);
+	gboolean grouped = groups_by_title(host, n);
+	gboolean took;
+	gboolean final;
+	guint status;
+	guint held;
+
+	if (space == NULL)
+		return;
+	*space = '\0';
+	key = window_key(n, event, space + 1);
+	g_mutex_lock(&holding);
+	list = list_read(host, n);
+	w = g_key_file_has_group(list, group) ? window_read(host, key) : NULL;
+	if (w == NULL || w->held == 0) {
+		/* Nothing to send: a list that said otherwise is put right. */
+		if (w == NULL)
+			window_drop(host, n, list, group);
+		else
+			(void)window_write(host, n, list, key, w);
+		flushing_set(busy, FALSE);
+		g_mutex_unlock(&holding);
+		return;
+	}
+	g_mutex_unlock(&holding);
+	/* (Nobody adds to it meanwhile: it is flushing.) */
+	if (w->held == 1 && w->one_text != NULL) {
+		text = g_strdup(w->one_text);
+		path = g_strdup(w->one_link);
+		json = g_strdup(w->one_json);
+		txn = g_strdup_printf("axis-%s-%u", w->one_id, n);
+	} else {
+		text = summary_text(w, now);
+		path = summary_path(w);
+		json = summary_json(w, now, w->tries + 1, text, path);
+		txn = g_strdup_printf("axis-group-%s-%u", w->first_id != NULL ? w->first_id : "0", n);
+	}
+	link = absolute_link(host, path);
+	status = send_body(host, n, txn, text, link, json, &answer);
+	took = status >= 200 && status < 300;
+	final = took || status == 400 || status == 401 || status == 403 || status == 404 || status == 410 ||
+		w->tries + 1 >= SUMMARY_TRIES;
+	held = w->held;
+	g_mutex_lock(&holding);
+	g_clear_pointer(&list, g_key_file_free);
+	list = list_read(host, n);
+	if (final) {
+		gboolean closed = !grouped || now - w->lasth >= quiet;
+
+		w->last = MAX(w->last, w->lasth);
+		window_empty(w);
+		if (closed)
+			window_drop(host, n, list, group);
+		else
+			(void)window_write(host, n, list, key, w);
+	} else {
+		w->tries++;
+		w->retry = now + (G_GINT64_CONSTANT(60) << (2 * (w->tries - 1)));
+		(void)window_write(host, n, list, key, w);
+	}
+	flushing_set(busy, FALSE);
+	g_mutex_unlock(&holding);
+	if (!took) {
+		g_autofree gchar *said = g_strdup_printf("%s: what was held back of %u event%s %s could not be sent%s: %s", name,
+			held, held == 1 ? "" : "s", event, final ? ", and was given up" : " and is tried again later", answer);
+
+		host->log(host, G_LOG_LEVEL_MESSAGE, said);
+	}
+	if (final && !took) {
+		g_autofree gchar *ended = given_up(answer);
+
+		remember_answer(host, event, FALSE, n, ended);
+	} else {
+		remember_answer(host, event, FALSE, n, answer);
+	}
+}
+
+/* What destination @n holds that is due, sent; and the windows that are
+ * closed, removed.  All of it at once when the destination no longer groups,
+ * and none of it, with a word in the log, when it has no address any more.
+ * %FALSE when the time of the tick ran out. */
+static gboolean
+flush_destination(
+	const AxisPluginHost *host,
+	guint                 n,
+	gint64                now,
+	gint64                until
+){
+	g_autoptr(GKeyFile) list = NULL;
+	g_autoptr(GPtrArray) due = g_ptr_array_new_with_free_func(g_free);
+	g_auto(GStrv) groups = NULL;
+	gint64 quiet = seconds_of(host, "group_quiet", n);
+	gint64 longest = seconds_of(host, "group_wait", n);
+	gboolean grouped = groups_by_title(host, n);
+	gsize count = 0;
+	guint dropped = 0;
+	guint i;
+
+	g_mutex_lock(&holding);
+	list = list_read(host, n);
+	groups = g_key_file_get_groups(list, &count);
+	if (count > 0 && !in_use(host, n)) {
+		for (i = 0; groups[i] != NULL; i++) {
+			dropped += (guint)number_of(list, groups[i], "held");
+			window_drop(host, n, list, groups[i]);
+		}
+		g_mutex_unlock(&holding);
+		if (dropped > 0) {
+			g_autofree gchar *said = g_strdup_printf("destination %u has no address any more: %u event%s held back "
+				"for it %s dropped", n, dropped, dropped == 1 ? "" : "s", dropped == 1 ? "was" : "were");
+
+			host->log(host, G_LOG_LEVEL_MESSAGE, said);
+		}
+		return TRUE;
+	}
+	for (i = 0; groups != NULL && groups[i] != NULL; i++) {
+		g_autofree gchar *busy = g_strdup_printf("%u %s", n, groups[i]);
+		gint64 last = number_of(list, groups[i], "last");
+		gint64 held = number_of(list, groups[i], "held");
+		gint64 first = number_of(list, groups[i], "first");
+		gint64 lasth = number_of(list, groups[i], "lasth");
+		gint64 retry = number_of(list, groups[i], "retry");
+
+		if (flushing != NULL && g_hash_table_contains(flushing, busy))
+			continue;
+		if (held == 0) {
+			if (now - last >= quiet || !grouped)
+				window_drop(host, n, list, groups[i]);
+			continue;
+		}
+		if (now >= retry && (!grouped || now - lasth >= quiet || now - first >= longest)) {
+			flushing_set(busy, TRUE);
+			g_ptr_array_add(due, g_strdup(groups[i]));
+		}
+	}
+	g_mutex_unlock(&holding);
+	for (i = 0; i < due->len; i++) {
+		if (g_get_monotonic_time() < until) {
+			flush_window(host, n, g_ptr_array_index(due, i), now);
+		} else {
+			g_autofree gchar *busy = g_strdup_printf("%u %s", n, (const gchar *)g_ptr_array_index(due, i));
+
+			g_mutex_lock(&holding);
+			flushing_set(busy, FALSE);
+			g_mutex_unlock(&holding);
+		}
+	}
+	return g_get_monotonic_time() < until;
+}
+
+static gboolean
+tick(
+	const AxisPluginHost  *host,
+	const AxisPluginCall  *call,
+	gchar                **reason
+){
+	gint64 until = g_get_monotonic_time() + TICK_BUDGET_S * G_USEC_PER_SEC;
+	guint n;
+
+	for (n = 1; n <= DESTINATIONS; n++)
+		(void)flush_destination(host, n, call->time, until);
+	return TRUE;
+}
+
 static gboolean
 event(
 	const AxisPluginHost  *host,
@@ -603,11 +1677,14 @@ event(
 	gchar                **reason
 ){
 	const gchar *only = call->test ? host->field(host, call, "destination") : "";
-	g_autofree gchar *list_key = g_strdup_printf("tmp:settled:%s", call->id);
+	g_autofree gchar *settled_key = g_strdup_printf("tmp:settled:%s", call->id);
 	g_autoptr(GPtrArray) parts = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *single = NULL;
+	g_autofree gchar *single_json = NULL;
 	/* At the first attempt, which "Deliver again" makes once more, one that
 	 * gave the event up is sent it again; at a retry of Axis's own, not. */
 	gboolean again_to_given_up = call->attempt <= 1;
+	gboolean holdable = may_be_held(host, call);
 	gboolean listed = FALSE;
 	gboolean all_took = TRUE;
 	Settled settled;
@@ -647,21 +1724,22 @@ event(
 	 * then sent to all again, at least once as ever.) */
 	memset(&settled, 0, sizeof(settled));
 	if (!call->test) {
-		g_autofree gchar *list = host->data_get(host, list_key);
+		g_autofree gchar *list = host->data_get(host, settled_key);
 
 		if (list != NULL) {
 			settled_from(list, &settled);
 			listed = TRUE;
 		}
 	}
-	/* 3. Each of the others in turn. */
+	/* 3. Each of the others in turn: held back, or sent. */
 	for (n = 1; n <= DESTINATIONS; n++) {
 		g_autofree gchar *name = NULL;
 		g_autofree gchar *text = NULL;
 		g_autofree gchar *before = NULL;
 		gboolean took;
 		gboolean final;
-		guint status;
+		gboolean held = FALSE;
+		guint status = 0;
 
 		if ((wanted & (1u << n)) == 0)
 			continue;
@@ -676,10 +1754,23 @@ event(
 			continue;
 		}
 		before = settled_list(&settled);
-		status = send_to(host, call, n, &text);
-		took = status >= 200 && status < 300;
-		/* It will not take it later either: not worth an hour of trying. */
-		final = took || status == 400 || status == 401 || status == 403 || status == 404 || status == 410;
+		if (holdable && groups_by_title(host, n)) {
+			if (single == NULL) {
+				single = sentence(host, call);
+				single_json = host->call_json(host, call);
+			}
+			held = hold(host, call, n, single, host->field(host, call, "link"), single_json);
+		}
+		if (held) {
+			took = TRUE;
+			final = TRUE;
+			text = g_strdup("Held back, to be sent with the others of its kind for the title.");
+		} else {
+			status = send_to(host, call, n, &text);
+			took = status >= 200 && status < 300;
+			/* It will not take it later either: not worth an hour of trying. */
+			final = took || status == 400 || status == 401 || status == 403 || status == 404 || status == 410;
+		}
 		all_took = all_took && took;
 		settled.took &= ~(1u << n);
 		settled.gave_up &= ~(1u << n);
@@ -696,9 +1787,10 @@ event(
 			g_autofree gchar *after = settled_list(&settled);
 
 			if (strcmp(before, after) != 0)
-				listed = host->data_set(host, list_key, *after != '\0' ? after : NULL) || listed;
+				listed = host->data_set(host, settled_key, *after != '\0' ? after : NULL) || listed;
 		}
-		remember_answer(host, call, n, text);
+		if (!held)
+			remember_answer(host, call->name, call->test, n, text);
 		if (!call->test && final && !took) {
 			g_autofree gchar *ended = given_up(text);
 
@@ -714,7 +1806,7 @@ event(
 	if ((wanted & ~(settled.took | settled.gave_up)) != 0)
 		return FALSE;
 	if (listed)
-		(void)host->data_set(host, list_key, NULL);
+		(void)host->data_set(host, settled_key, NULL);
 	return TRUE;
 }
 
@@ -857,7 +1949,18 @@ activate(
 	  "which Axis sends after \"Bearer \".", NULL, 0, 0, NULL }, \
 	{ "header" S, AXIS_PLUGIN_SETTING_TEXT, "Destination " #N ": Header the token is sent in", "Empty: Authorization. " \
 	  "For Gotify: X-Gotify-Key. Not used for Matrix.", "", 0, 0, NULL }, \
-	{ "events" S, AXIS_PLUGIN_SETTING_EVENTS, "Destination " #N ": Events", NULL, "", 0, 0, NULL }
+	{ "events" S, AXIS_PLUGIN_SETTING_EVENTS, "Destination " #N ": Events", NULL, "", 0, 0, NULL }, \
+	{ "group" S, AXIS_PLUGIN_SETTING_CHOICE, "Destination " #N ": Group repeated events", "By title: the first " \
+	  "event of a kind for a title is sent at once, and the next ones of that kind for it are held back and sent " \
+	  "together, when the title has been quiet for the quiet time or at the longest wait. What a person asked for, " \
+	  "Needs attention and an import that needs a person or took some of the files only are always sent at once. " \
+	  "Off: every event at once.", \
+	  "By title", 0, 0, "Off|By title" }, \
+	{ "group_quiet" S, AXIS_PLUGIN_SETTING_INTEGER, "Destination " #N ": Quiet time, in minutes", "What is held " \
+	  "back for a title is sent when no event of its kind came for it for this long.", "5", 1, 120, NULL }, \
+	{ "group_wait" S, AXIS_PLUGIN_SETTING_INTEGER, "Destination " #N ": Longest wait, in minutes", "What is held " \
+	  "back for a title is sent at the latest this long after the first of it, however many more come.", "30", 1, \
+	  1440, NULL }
 
 static const AxisPluginSetting settings[] = {
 	DESTINATION(1, ""),
@@ -880,5 +1983,5 @@ AXIS_PLUGIN_DEFINE({
 	AXIS_PLUGIN_HEAD, "webhook", "Webhook notifier", "1.0", "AGPL-3.0-or-later",
 	"Tells an address when something happens: Discord, ntfy, Gotify, a Matrix room, or a server of yours that takes "
 	"JSON.",
-	settings, events, NULL, NULL, NULL, 0, activate, NULL, event, NULL, NULL, NULL, 150, 0, 2
+	settings, events, NULL, NULL, NULL, 0, activate, NULL, event, NULL, NULL, NULL, 150, 0, 2, tick
 });

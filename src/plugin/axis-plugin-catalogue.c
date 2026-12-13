@@ -8,11 +8,14 @@
 #include <string.h>
 
 #define TITLE "title title_id title_kind year tmdb_id tvdb_id imdb_id "
-#define GRAB TITLE "grab_id release quality size_bytes indexer protocol download_id season reason error user manual"
+/* What a notice of it names and links to, and whether a person asked for it
+ * (notice-grouping: data/migrations/20261213194955_notice_grouping.sql). */
+#define NOTICE " episodes episode_count link by_hand"
+#define GRAB TITLE "grab_id release quality size_bytes indexer protocol download_id season reason error user manual" NOTICE
 #define DOWNLOAD TITLE "download_id release client client_ref protocol size_bytes done_bytes percent download_path " \
-	"state old_state error"
+	"state old_state error failure season blocklist retry missing" NOTICE
 #define IMPORT TITLE "import_id download_id release quality protocol library download_path file_path mode state " \
-	"old_state reason error user"
+	"old_state reason error user season" NOTICE
 #define RECYCLE "import_id file_path recycle_path title quality release size_bytes user state"
 #define CONVERSION "conversion_id run_id file_id file_path old_path library profile encoder worker outcome " \
 	"size_before size_after duration_s state old_state error user"
@@ -55,7 +58,7 @@ static const AxisPluginEventInfo events[] = {
 	{ "download.stalled", "A download stalled", DOWNLOAD },
 	{ "download.started", "A download started", DOWNLOAD },
 	{ "file.linked", "A file was taken into the library",
-	  TITLE "import_id download_id release quality size_bytes library file_id file_path" },
+	  TITLE "import_id download_id release quality size_bytes library file_id file_path season" NOTICE },
 	{ "file.purged", "A file was deleted from the recycle folder", RECYCLE },
 	{ "file.recycled", "A file was moved to the recycle folder", RECYCLE },
 	{ "file.renamed", "A file was renamed", "file_id library file_path old_path user" },

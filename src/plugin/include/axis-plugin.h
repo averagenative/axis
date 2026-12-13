@@ -230,6 +230,16 @@ typedef struct
 	guint                     event_timeout_s;  /* 0: 30; at most 3700 */
 	guint                     decide_timeout_s; /* 0: 2; at most 30: Axis waits for it */
 	guint                     parallel;         /* events at once, of different things; 0: 1; at most 8 */
+
+	/* Added after the first version: a plugin built against the first header
+	 * has none, and an Axis of the first version calls none. */
+
+	/* Called about every 30 seconds while it is active, for what a plugin does
+	 * at intervals, such as sending what it held back: call->name is "tick",
+	 * call->time the time now, and there are no fields.  One at a time, with
+	 * the deadline of an event.  %FALSE, with a reason: it could not now,
+	 * which is logged; the next comes all the same. */
+	gboolean                (*tick)      (const AxisPluginHost *host, const AxisPluginCall *call, gchar **reason);
 } AxisPluginInfo;
 
 /* AXIS_PLUGIN_DEFINE({ AXIS_PLUGIN_HEAD, "my-plugin", ... }).  A plugin built

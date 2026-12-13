@@ -102,10 +102,17 @@ enum
 	PART_TOKEN,
 	PART_HEADER,
 	PART_EVENTS,
+	/* Added after the first version (notice-grouping): how repeated events
+	 * are grouped, the quiet time and the longest wait, in minutes. */
+	PART_GROUP,
+	PART_QUIET,
+	PART_WAIT,
 	N_PARTS
 };
 
-static const gchar *const parts[N_PARTS] = { "name", "kind", "url", "room", "token", "header", "events" };
+static const gchar *const parts[N_PARTS] = {
+	"name", "kind", "url", "room", "token", "header", "events", "group", "group_quiet", "group_wait"
+};
 
 /* What a new destination hears of. */
 static const gchar *const offered[] = {
@@ -675,6 +682,25 @@ address_problem(const gchar *text)
  * (web/axis-matrix-parse.h). */
 #define room_problem axis_matrix_room_problem
 
+/* Whether @value (nullable: not on the form) is a number of minutes that
+ * destination @n's @part takes: from its minimum to its maximum. */
+static gboolean
+minutes_fit(
+	const AxisPluginView *view,
+	guint                 n,
+	guint                 part,
+	const gchar          *value
+){
+	gint index = part_index(view, n, parts[part]);
+	g_autofree gchar *number = value != NULL ? g_strstrip(g_strdup(value)) : NULL;
+	guint64 minutes = 0;
+
+	if (value == NULL || index < 0)
+		return TRUE;
+	return g_ascii_string_to_unsigned(number, 10, (guint64)MAX(view->settings[index].minimum, 0),
+		(guint64)MAX(view->settings[index].maximum, 0), &minutes, NULL);
+}
+
 /* Why destination @n, as @form would leave it, would keep the plugin from
  * starting, or %NULL.  @adding: it is not in use yet. */
 static const gchar *
@@ -708,6 +734,13 @@ destination_problem(
 		if (*token == '\0' && !token_kept)
 			return "A Matrix destination needs an access token.";
 	}
+	if (form->values[PART_GROUP] != NULL && strcmp(form->values[PART_GROUP], "Off") != 0 &&
+	    strcmp(form->values[PART_GROUP], "By title") != 0)
+		return "Group repeated events must be Off or By title.";
+	if (!minutes_fit(view, n, PART_QUIET, form->values[PART_QUIET]))
+		return "The quiet time must be a whole number of minutes from 1 to 120.";
+	if (!minutes_fit(view, n, PART_WAIT, form->values[PART_WAIT]))
+		return "The longest wait must be a whole number of minutes from 1 to 1440.";
 	return NULL;
 }
 
@@ -1672,6 +1705,20 @@ events_cell(
 	ADD(cell, line("help", names->str));
 }
 
+/* How destination @n groups repeated events, in a line for its row. */
+static gchar *
+group_words(
+	const AxisPluginView *view,
+	guint                 n
+){
+	const gchar *group = value_at(view, part_index(view, n, "group"));
+
+	if (strcmp(group, "Off") == 0)
+		return g_strdup("Each event is sent at once.");
+	return g_strdup_printf("Repeated events are grouped by title: quiet time %s minutes, longest wait %s minutes.",
+		value_at(view, part_index(view, n, "group_quiet")), value_at(view, part_index(view, n, "group_wait")));
+}
+
 /* What it last answered and when ("The server answered 200, 3 minutes ago,
  * a test"), and of which event: read as data that may be anything. */
 static void
@@ -1757,6 +1804,11 @@ destinations_card(Work *work)
 		ADD(row, htmx_td_new_with_text(name));
 		ADD(row, service_cell(view, n));
 		events_cell(events, value_at(view, part_index(view, n, "events")));
+		if (part_index(view, n, "group") >= 0) {
+			g_autofree gchar *grouping = group_words(view, n);
+
+			ADD(events, line("help", grouping));
+		}
 		ADD(row, events);
 		answer_cell(answer, &work->answers[n]);
 		ADD(row, answer);
@@ -2003,8 +2055,9 @@ add_field(
 		ADD(form, events_field(s, n, value));
 		return;
 	}
-	if (part == PART_KIND) {
-		g_auto(GStrv) services = services_of(view, n);
+	if (part == PART_KIND || part == PART_GROUP) {
+		g_auto(GStrv) services = part == PART_KIND ? services_of(view, n) :
+			g_strsplit(s->choices != NULL ? s->choices : "Off|By title", "|", -1);
 		HtmxSelect *select = htmx_select_new_with_name(parts[part]);
 		guint i;
 
@@ -3117,8 +3170,8 @@ read_form(
 		if (i == PART_EVENTS || value == NULL)
 			continue;
 		form->values[i] = g_strdup(value);
-		/* An address is not its spaces; a room id has none. */
-		if (i == PART_URL || i == PART_ROOM)
+		/* An address is not its spaces; a room id and a number have none. */
+		if (i == PART_URL || i == PART_ROOM || i == PART_QUIET || i == PART_WAIT)
 			g_strstrip(form->values[i]);
 	}
 	read_events(request, form);

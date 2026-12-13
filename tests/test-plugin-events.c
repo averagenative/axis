@@ -537,6 +537,133 @@ test_case(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* ── What a notice names ────────────────────────────────────────── */
+
+/* A series with ten aired episodes of season 5 and no file, and an automatic
+ * grab of S05E03 of a scheduled search, downloading. */
+#define SERIES_GRAB \
+	"INSERT INTO series (id, title_id, root_id, quality_profile_id, episode_source) OVERRIDING SYSTEM VALUE VALUES" \
+	" (8, 1, 1, 1, 'tmdb');" \
+	"INSERT INTO series_episode (id, series_id, season_number, number, monitored, air_date) OVERRIDING SYSTEM VALUE" \
+	" SELECT 80 + n, 8, 5, n, true, DATE '2020-01-01' + n FROM generate_series(1, 10) n;" \
+	"INSERT INTO series_search (id, series_id, cause, scope) OVERRIDING SYSTEM VALUE VALUES (20, 8, 'scheduled', 'series')," \
+	" (21, 8, 'manual', 'episode'), (22, 8, 'manual', 'season'), (23, 8, 'list', 'episode');" \
+	"INSERT INTO series_grab (id, series_id, release_name, protocol, holds, episode_id, search_id, download_id, manual)" \
+	" OVERRIDING SYSTEM VALUE VALUES (30, 8, 'The.Lantern.Keepers.S05E03.1080p.WEB-DL-GRP', 'usenet', 'S05E03', 83, 20, 5," \
+	" false);" \
+	"INSERT INTO series_grab_episode (grab_id, episode_id, open) VALUES (30, 83, true);" \
+	"INSERT INTO download (id, client_id, client_name, module, title_id, release_name, protocol, state)" \
+	" OVERRIDING SYSTEM VALUE VALUES (5, 1, 'Client one', 'tv', 1, 'The.Lantern.Keepers.S05E03.1080p.WEB-DL-GRP', 'usenet'," \
+	" 'downloading')"
+
+/* Download 5 fails, after @before (without triggers); the one event. */
+static void
+fails(Fixture *fx, const gchar *before)
+{
+	g_autofree gchar *sql = g_strdup_printf("UPDATE download SET state = 'downloading', failure = NULL; %s", before);
+
+	put(fx, sql);
+	run(fx, "UPDATE download SET state = 'failed', message = 'It could not be repaired.', failure = 'repair'");
+}
+
+/* Spec (plugins): A notice of a title's grab, download or import says which
+ * episodes, links to the page where a person acts on it, says whether a
+ * person asked for it, and, of a failed download, why and what Axis does
+ * about it. */
+static void
+test_notice_facts(Fixture *fx, gconstpointer data)
+{
+	listen_to_all(fx);
+	put(fx, SERIES_GRAB);
+	/* Automatic: Axis puts it on the blocklist and looks again. */
+	fails(fx, "SELECT 1");
+	field_is(fx, "episodes", "S05E03");
+	field_is(fx, "episode_count", "1");
+	field_is(fx, "season", "5");
+	field_is(fx, "link", "/series/8/releases?episode=83");
+	field_is(fx, "by_hand", "false");
+	field_is(fx, "blocklist", "true");
+	field_is(fx, "retry", "true");
+	field_is(fx, "missing", "10");
+	field_is(fx, "failure", "repair");
+	field_is(fx, "error", "It could not be repaired.");
+	events_are(fx, "download.failed");
+	/* Search now of one episode is by hand; of a season, not; a manual
+	 * search is. */
+	fails(fx, "UPDATE series_grab SET search_id = 21");
+	field_is(fx, "by_hand", "true");
+	events_are(fx, "download.failed");
+	fails(fx, "UPDATE series_grab SET search_id = 22");
+	field_is(fx, "by_hand", "false");
+	events_are(fx, "download.failed");
+	fails(fx, "UPDATE series_grab SET search_id = 23");
+	field_is(fx, "by_hand", "true");
+	events_are(fx, "download.failed");
+	/* Of the search when a person added the series: for 15 minutes. */
+	fails(fx, "UPDATE series_search SET cause = 'added' WHERE id = 20; UPDATE series_grab SET search_id = 20;"
+		" UPDATE series SET added_by = 'root', added_at = now() - interval '5 minutes'");
+	field_is(fx, "by_hand", "true");
+	events_are(fx, "download.failed");
+	fails(fx, "UPDATE series SET added_at = now() - interval '20 minutes'");
+	field_is(fx, "by_hand", "false");
+	events_are(fx, "download.failed");
+	/* A release a person chose, set aside by hand: no new search. */
+	fails(fx, "UPDATE series_grab SET manual = true, set_aside = 'hand'");
+	field_is(fx, "by_hand", "true");
+	field_is(fx, "retry", "false");
+	field_is(fx, "blocklist", "true");
+	events_are(fx, "download.failed");
+	/* A grab of the whole season links to the season's releases. */
+	fails(fx, "UPDATE series_grab SET manual = false, set_aside = NULL, episode_id = NULL, holds = 'S05',"
+		" season_number = 5; INSERT INTO series_grab_episode (grab_id, episode_id, open) SELECT 30, 80 + n, true FROM"
+		" generate_series(1, 10) n WHERE n <> 3; INSERT INTO library_file (id, root_id, rel_path, state)"
+		" OVERRIDING SYSTEM VALUE VALUES (40, 1, 'a.mkv', 'present'); INSERT INTO series_file_episode (file_id, episode_id)"
+		" VALUES (40, 81)");
+	field_is(fx, "episodes", "S05");
+	field_is(fx, "episode_count", "10");
+	field_is(fx, "link", "/series/8/releases?season=5");
+	field_is(fx, "missing", "9");
+	events_are(fx, "download.failed");
+	/* The import of it links to the series at the season; one that needs a
+	 * person, to itself; one a person asked for is by hand. */
+	put(fx, "INSERT INTO import (id, module, title_id, owner_id, grab_id, download_id, release_name, state)"
+		" OVERRIDING SYSTEM VALUE VALUES (6, 'tv', 1, 8, 30, 5, 'The.Lantern.Keepers.S05.1080p.WEB-DL-GRP', 'running')");
+	run(fx, "UPDATE import SET state = 'imported', finished_at = now()");
+	field_is(fx, "link", "/series/8?season=5");
+	field_is(fx, "episodes", "S05");
+	field_is(fx, "season", "5");
+	field_is(fx, "by_hand", "false");
+	field_is(fx, "blocklist", NULL);
+	events_are(fx, "import.finished");
+	put(fx, "UPDATE import SET state = 'running', requested_by = 'root'");
+	run(fx, "UPDATE import SET state = 'blocked', reason = 'name', reason_text = 'x'");
+	field_is(fx, "link", "/imports/6");
+	field_is(fx, "by_hand", "true");
+	events_are(fx, "import.needs-review");
+	/* A movie: its page; a grab of Search now is by hand. */
+	put(fx, GRAB "; INSERT INTO movie_search (id, movie_id, cause) OVERRIDING SYSTEM VALUE VALUES (24, 3, 'scheduled'),"
+		" (25, 3, 'manual'); UPDATE movie_grab SET search_id = 24, download_id = 9; INSERT INTO download (id, module,"
+		" title_id, release_name, protocol, state) OVERRIDING SYSTEM VALUE VALUES (9, 'movies', 1,"
+		" 'The.Lantern.Keepers.2031', 'torrent', 'downloading')");
+	run(fx, "UPDATE download SET state = 'failed', failure = 'incomplete' WHERE id = 9");
+	field_is(fx, "link", "/films/3");
+	field_is(fx, "by_hand", "false");
+	field_is(fx, "retry", "true");
+	field_is(fx, "missing", NULL);
+	field_is(fx, "episodes", NULL);
+	events_are(fx, "download.failed");
+	put(fx, "UPDATE download SET state = 'downloading' WHERE id = 9; UPDATE movie_grab SET search_id = 25");
+	run(fx, "UPDATE download SET state = 'failed', failure = 'incomplete' WHERE id = 9");
+	field_is(fx, "by_hand", "true");
+	events_are(fx, "download.failed");
+	/* A grab of a movie: the same facts, its own season none. */
+	run(fx, "UPDATE movie_grab SET sent_at = now()");
+	field_is(fx, "link", "/films/3");
+	field_is(fx, "by_hand", "true");
+	field_is(fx, "blocklist", NULL);
+	events_are(fx, "grab.sent");
+}
+
 /* Whoever makes the change, and however its search path is set: the change is
  * made, and told. */
 static void
@@ -839,6 +966,7 @@ main(
 		g_test_add(path, Fixture, &each[i], axis_test_db_case_setup, axis_test_db_case_run, axis_test_db_case_teardown);
 	}
 	AXIS_TEST_ADD_DB_CASE("/plugin-events/never-fails", Fixture, NULL, test_never_fails);
+	AXIS_TEST_ADD_DB_CASE("/plugin-events/notice-facts", Fixture, NULL, test_notice_facts);
 	g_test_add_func("/plugin-events/catalogue", test_catalogue);
 	g_test_add_func("/plugin-events/document", test_document);
 	AXIS_TEST_ADD_DB_CASE("/plugin-events/tell-lock", Fixture, NULL, test_tell_lock);

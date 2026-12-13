@@ -178,5 +178,5 @@ AXIS_PLUGIN_DEFINE({
 	AXIS_PLUGIN_HEAD, "release-rules", "Release rules", "1.0", "AGPL-3.0-or-later",
 	"Refuses or prefers releases by words in their name, group, indexer, size, age and seeders. It never takes what Axis "
 	"itself refuses.",
-	settings, NULL, hooks, NULL, NULL, 0, activate, NULL, NULL, decide, NULL, NULL, 0, 0, 0
+	settings, NULL, hooks, NULL, NULL, 0, activate, NULL, NULL, decide, NULL, NULL, 0, 0, 0, NULL
 });

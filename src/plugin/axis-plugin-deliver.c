@@ -22,6 +22,7 @@
 #define POLL_MS      2000
 #define BATCH        20
 #define PRUNE_S      G_GINT64_CONSTANT(3600)
+#define TICK_S       G_GINT64_CONSTANT(30)
 
 typedef struct
 {
@@ -458,6 +459,112 @@ axis_plugin_manager_deliver(AxisPluginManager *self)
 	return handled;
 }
 
+/* ── Ticks ──────────────────────────────────────────────────────── */
+
+/* Whether @plugin is active, has a tick() and none of it runs; it is marked
+ * as running. */
+static gboolean
+tick_begins(Plugin *plugin)
+{
+	gboolean yes;
+
+	g_mutex_lock(&plugin->manager->lock);
+	yes = plugin->state == AXIS_PLUGIN_ACTIVE && plugin->info != NULL && plugin->info->tick != NULL && !plugin->ticking;
+	if (yes)
+		plugin->ticking = TRUE;
+	g_mutex_unlock(&plugin->manager->lock);
+	return yes;
+}
+
+/* Calls @plugin's tick(), with @now_s as the time (0: now), as an event is
+ * called, and marks it as no longer running.  Whether it did its work. */
+static gboolean
+tick_one(
+	AxisPluginManager *self,
+	Plugin            *plugin,
+	gint64             now_s
+){
+	g_autoptr(Invocation) invocation = axis_plugin_invocation_new(plugin, OP_TICK, "tick");
+	g_autofree gchar *problem = NULL;
+	AxisPluginCallStatus status = AXIS_PLUGIN_CALL_OK;
+	guint timeout_ms;
+	gboolean ok;
+
+	if (now_s > 0)
+		invocation->call.time = now_s;
+	g_mutex_lock(&self->lock);
+	timeout_ms = plugin->event_timeout_s * 1000;
+	g_mutex_unlock(&self->lock);
+	invocation = axis_plugin_invoke_status(g_steal_pointer(&invocation), timeout_ms, &problem, &status);
+	ok = invocation != NULL && invocation->ok;
+	if (invocation == NULL && status != AXIS_PLUGIN_CALL_REFUSED)
+		g_message("plugin %s: its tick did not run to its end: %s", plugin->id, problem != NULL ? problem : "no reason");
+	else if (invocation != NULL && !invocation->ok)
+		g_message("plugin %s: its tick could not do its work now: %s", plugin->id, invocation->reason != NULL ?
+			invocation->reason : "it gave no reason");
+	g_mutex_lock(&self->lock);
+	plugin->ticking = FALSE;
+	g_mutex_unlock(&self->lock);
+	return ok;
+}
+
+static gpointer
+tick_thread(gpointer data)
+{
+	Plugin *plugin = data;
+	AxisPluginManager *self = plugin->manager;
+
+	(void)tick_one(self, plugin, 0);
+	g_mutex_lock(&self->lock);
+	self->deliverers--;
+	g_cond_broadcast(&self->wake);
+	g_mutex_unlock(&self->lock);
+	return NULL;
+}
+
+/* Each active plugin with a tick() whose last one ended, on a thread of its
+ * own: one that takes long holds up nobody else. */
+static void
+tick_all(AxisPluginManager *self)
+{
+	g_autoptr(GPtrArray) list = axis_plugin_snapshot(self);
+	guint i;
+
+	for (i = 0; i < list->len; i++) {
+		Plugin *plugin = g_ptr_array_index(list, i);
+		GThread *thread;
+
+		if (!tick_begins(plugin))
+			continue;
+		g_mutex_lock(&self->lock);
+		self->deliverers++;
+		g_mutex_unlock(&self->lock);
+		thread = g_thread_try_new("axis-plugin-tick", tick_thread, plugin, NULL);
+		if (thread != NULL)
+			g_thread_unref(thread);
+		else
+			(void)tick_thread(plugin);
+	}
+}
+
+guint
+axis_plugin_manager_tick(
+	AxisPluginManager *self,
+	gint64             now_s
+){
+	g_autoptr(GPtrArray) list = axis_plugin_snapshot(self);
+	guint done = 0;
+	guint i;
+
+	for (i = 0; i < list->len; i++) {
+		Plugin *plugin = g_ptr_array_index(list, i);
+
+		if (!halted(self) && tick_begins(plugin) && tick_one(self, plugin, now_s))
+			done++;
+	}
+	return done;
+}
+
 /* What is old goes: what was delivered, the runs, and the events that nobody
  * waits for any more. */
 void
@@ -529,6 +636,7 @@ axis_plugin_deliver_main(gpointer data)
 {
 	AxisPluginManager *self = data;
 	gint64 prune_at = 0;
+	gint64 tick_at = 0;
 	guint stuck;
 	gint64 until;
 
@@ -544,6 +652,12 @@ axis_plugin_deliver_main(gpointer data)
 			}
 			axis_plugin_write_notes(self);
 			(void)begin_all(self, FALSE);
+			/* The first at the start: what a plugin held back while Axis was
+			 * stopped is sent when it is due. */
+			if (g_get_monotonic_time() >= tick_at) {
+				tick_all(self);
+				tick_at = g_get_monotonic_time() + TICK_S * G_USEC_PER_SEC;
+			}
 		}
 		g_mutex_lock(&self->lock);
 		/* Woken when a delivery is done: the next may begin. */

@@ -75,6 +75,7 @@ struct _Plugin
 	gint                   running;    /* atomic: calls in flight, abandoned ones too */
 	guint                  epoch;      /* (manager->lock) grows at each start and stop: a call's of an earlier one is not this one's */
 	GCancellable          *cancellable; /* (manager->lock) its scripts end when it is stopped */
+	gboolean               ticking;    /* (manager->lock) its tick() runs */
 	gconstpointer          code;       /* of info */
 	gsize                  code_length;
 };
@@ -130,7 +131,8 @@ typedef enum
 	OP_DEACTIVATE,
 	OP_EVENT,
 	OP_DECIDE,
-	OP_PROVIDE
+	OP_PROVIDE,
+	OP_TICK
 } Operation;
 
 /* A call on its way, owned by the plugin thread while it runs.  What a

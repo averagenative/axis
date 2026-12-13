@@ -3058,6 +3058,359 @@ test_webhook_ended_reason(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* ── Webhook: repeated events, grouped by title ─────────────────── */
+
+/* The tests' clock: an event's time is its created_at, a tick's the time it
+ * is given. */
+#define AT0 G_GINT64_CONSTANT(2000000000)
+
+#define INCOMPLETE "The posting is incomplete on the Usenet servers: too many of its parts are missing, so it cannot " \
+	"be completed."
+#define REPAIR "It could not be repaired."
+
+/* A failed download of The Lantern Keepers' episode S05E@episode, of the
+ * kind @failure, which Axis grabbed (or a person, @by_hand). */
+static gchar *
+failed_fields(guint episode, const gchar *failure, gboolean by_hand)
+{
+	return g_strdup_printf("{\"title\": \"The Lantern Keepers\", \"year\": 2031, \"title_id\": 7, \"title_kind\": "
+		"\"series\", \"episodes\": \"S05E%02u\", \"episode_count\": 1, \"season\": 5, \"release\": "
+		"\"The.Lantern.Keepers.S05E%02u.1080p.WEB-DL-GRP\", \"error\": \"%s\", \"failure\": \"%s\", \"blocklist\": true, "
+		"\"retry\": %s, \"missing\": 9, \"link\": \"/series/3/releases?episode=%u\", \"by_hand\": %s}", episode, episode,
+		strcmp(failure, "repair") == 0 ? REPAIR : INCOMPLETE, failure, by_hand ? "false" : "true", 80 + episode,
+		by_hand ? "true" : "false");
+}
+
+/* @event at @at, delivered. */
+static void
+emit_at(Fixture *fx, const gchar *event, const gchar *entity, const gchar *fields, gint64 at)
+{
+	g_autofree gchar *sql = g_strdup_printf("UPDATE plugin_event SET created_at = to_timestamp(%" G_GINT64_FORMAT
+		") WHERE id = (SELECT max(id) FROM plugin_event)", at);
+
+	emit(fx, event, entity, fields);
+	axis_test_db_exec(fx->db, sql);
+	(void)axis_test_plugins_deliver(fx);
+}
+
+/* Episode S05E@episode failed at @at. */
+static void
+failed_at(Fixture *fx, guint episode, const gchar *failure, gboolean by_hand, gint64 at)
+{
+	g_autofree gchar *fields = failed_fields(episode, failure, by_hand);
+	g_autofree gchar *entity = g_strdup_printf("download:%u", episode);
+
+	emit_at(fx, "download.failed", entity, fields, at);
+}
+
+/* Destination 1 of service @kind, for @events, with the address of this Axis
+ * for links; grouped by title as a new one is. */
+static Server *
+grouped(Fixture *fx, const gchar *kind, const gchar *events)
+{
+	Server *s = server_new();
+
+	webhook_ready(fx);
+	destination(fx, 1, s, kind, events);
+	axis_test_plugins_set(fx, "webhook", "axis_address", "https://axis.example.com");
+	return s;
+}
+
+static guint
+held_windows(Fixture *fx)
+{
+	g_autofree gchar *count = one(fx, "SELECT count(*) FROM plugin_data WHERE plugin_id = 'webhook' AND key LIKE "
+		"'tmp:hold:%'");
+
+	return (guint)g_ascii_strtoull(count, NULL, 10);
+}
+
+static void
+tick_at(Fixture *fx, gint64 at)
+{
+	g_assert_cmpuint(axis_plugin_manager_tick(fx->manager, at), ==, 1);
+}
+
+#define ALONE_3 "Download failed: The Lantern Keepers (2031) S05E03, The.Lantern.Keepers.S05E03.1080p.WEB-DL-GRP. " \
+	INCOMPLETE " Axis puts the release on the blocklist and looks for another one. " \
+	"https://axis.example.com/series/3/releases?episode=83"
+
+/* Spec (plugins): A failure notice names what failed and links to it.  One
+ * that Axis grabbed says Axis looks for another; one a person chose, that it
+ * does not, and where to choose. */
+static void
+test_webhook_group_words(Fixture *fx, gconstpointer data)
+{
+	Server *s = grouped(fx, "ntfy", "download.failed");
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *by_hand = NULL;
+
+	failed_at(fx, 3, "incomplete", FALSE, AT0);
+	g_assert_cmpuint(requests_of(s), ==, 1);
+	first = body_of(s);
+	g_assert_cmpstr(first, ==, ALONE_3);
+	failed_at(fx, 4, "repair", TRUE, AT0 + 10);
+	g_assert_cmpuint(requests_of(s), ==, 2);
+	by_hand = body_of(s);
+	g_assert_cmpstr(by_hand, ==, "Download failed: The Lantern Keepers (2031) S05E04, "
+		"The.Lantern.Keepers.S05E04.1080p.WEB-DL-GRP. " REPAIR " Axis puts the release on the blocklist. It was chosen "
+		"by hand, so Axis does not look for another: choose one in a manual search. "
+		"https://axis.example.com/series/3/releases?episode=84");
+	server_free(s);
+}
+
+/* Spec (plugins): What a person asked for is sent at once, each on its own,
+ * and opens no window. */
+static void
+test_webhook_group_by_hand(Fixture *fx, gconstpointer data)
+{
+	Server *s = grouped(fx, "ntfy", "download.failed");
+	guint i;
+
+	for (i = 1; i <= 4; i++)
+		failed_at(fx, i, "incomplete", TRUE, AT0 + 30 * i);
+	g_assert_cmpuint(requests_of(s), ==, 4);
+	g_assert_cmpuint(held_windows(fx), ==, 0);
+	server_free(s);
+}
+
+/* Spec (plugins): The first automatic event of a kind for a title is sent at
+ * once, the next ones are held, and they are sent as one summary once the
+ * title has been quiet for the quiet time; the window then closes, and the
+ * next event opens a new one. */
+static void
+test_webhook_group_quiet(Fixture *fx, gconstpointer data)
+{
+	Server *s = grouped(fx, "ntfy", "download.failed");
+	g_autofree gchar *held = NULL;
+	g_autofree gchar *states = NULL;
+	g_autofree gchar *summary = NULL;
+	g_autofree gchar *after = NULL;
+
+	failed_at(fx, 1, "incomplete", FALSE, AT0);
+	failed_at(fx, 2, "incomplete", FALSE, AT0 + 60);
+	failed_at(fx, 3, "repair", FALSE, AT0 + 120);
+	g_assert_cmpuint(requests_of(s), ==, 1);
+	/* Held is done: the event is not delivered again. */
+	states = one(fx, "SELECT string_agg(DISTINCT state, ',') FROM plugin_delivery");
+	g_assert_cmpstr(states, ==, "done");
+	held = last_reason(fx);
+	assert_has(held, "Held back, to be sent with the others of its kind for the title.");
+	g_assert_cmpuint(held_windows(fx), ==, 1);
+	/* Not quiet yet. */
+	tick_at(fx, AT0 + 120 + 299);
+	g_assert_cmpuint(requests_of(s), ==, 1);
+	tick_at(fx, AT0 + 120 + 300);
+	g_assert_cmpuint(requests_of(s), ==, 2);
+	summary = body_of(s);
+	g_assert_cmpstr(summary, ==, "The Lantern Keepers (2031): 2 more downloads failed in the last 6 minutes (1 "
+		"incomplete on Usenet, 1 could not be repaired). Axis put them on the blocklist and is looking for other "
+		"releases. Episodes: S05E02 and S05E03. 9 episodes still have no file. "
+		"https://axis.example.com/series/3?season=5");
+	g_assert_cmpuint(held_windows(fx), ==, 0);
+	/* Sent once: a tick after sends nothing. */
+	tick_at(fx, AT0 + 2000);
+	g_assert_cmpuint(requests_of(s), ==, 2);
+	/* A new window, opened by an event that is sent at once. */
+	failed_at(fx, 3, "incomplete", FALSE, AT0 + 3000);
+	g_assert_cmpuint(requests_of(s), ==, 3);
+	after = body_of(s);
+	g_assert_cmpstr(after, ==, ALONE_3);
+	server_free(s);
+}
+
+/* Spec (plugins): A title that is never quiet gets its summary at the longest
+ * wait; one more held after it, alone, is sent as the notice it is. */
+static void
+test_webhook_group_longest(Fixture *fx, gconstpointer data)
+{
+	Server *s = grouped(fx, "ntfy", "download.failed");
+	g_autofree gchar *summary = NULL;
+	g_autofree gchar *alone = NULL;
+	guint i;
+
+	/* Every 4 minutes, with a quiet time of 5. */
+	for (i = 0; i <= 8; i++)
+		failed_at(fx, i + 1, "incomplete", FALSE, AT0 + 240 * i);
+	g_assert_cmpuint(requests_of(s), ==, 1);
+	/* 29 minutes after the first held. */
+	tick_at(fx, AT0 + 240 + 1799);
+	g_assert_cmpuint(requests_of(s), ==, 1);
+	tick_at(fx, AT0 + 240 + 1800);
+	g_assert_cmpuint(requests_of(s), ==, 2);
+	summary = body_of(s);
+	g_assert_cmpstr(summary, ==, "The Lantern Keepers (2031): 8 more downloads failed in the last 30 minutes (8 "
+		"incomplete on Usenet). Axis put them on the blocklist and is looking for other releases. Episodes: S05E02, "
+		"S05E03, S05E04, S05E05, S05E06, S05E07, S05E08 and S05E09. 9 episodes still have no file. "
+		"https://axis.example.com/series/3?season=5");
+	/* The title is not quiet: the next one is held, and sent alone. */
+	failed_at(fx, 3, "incomplete", FALSE, AT0 + 2100);
+	g_assert_cmpuint(requests_of(s), ==, 2);
+	tick_at(fx, AT0 + 2100 + 300);
+	g_assert_cmpuint(requests_of(s), ==, 3);
+	alone = body_of(s);
+	g_assert_cmpstr(alone, ==, ALONE_3);
+	g_assert_cmpuint(held_windows(fx), ==, 0);
+	server_free(s);
+}
+
+/* Spec (plugins): What is held is in the plugin's store, and a new start
+ * sends it. */
+static void
+test_webhook_group_restart(Fixture *fx, gconstpointer data)
+{
+	Server *s = grouped(fx, "ntfy", "download.failed");
+	g_autofree gchar *summary = NULL;
+
+	failed_at(fx, 1, "incomplete", FALSE, AT0);
+	failed_at(fx, 2, "incomplete", FALSE, AT0 + 60);
+	failed_at(fx, 3, "incomplete", FALSE, AT0 + 120);
+	g_assert_cmpuint(requests_of(s), ==, 1);
+	axis_test_plugins_stop(fx);
+	axis_test_plugins_start(fx);
+	g_assert_cmpint(axis_test_plugins_state(fx, "webhook"), ==, AXIS_PLUGIN_ACTIVE);
+	g_assert_cmpuint(held_windows(fx), ==, 1);
+	tick_at(fx, AT0 + 1000);
+	g_assert_cmpuint(requests_of(s), ==, 2);
+	summary = body_of(s);
+	assert_has(summary, "The Lantern Keepers (2031): 2 more downloads failed in the last 16 minutes");
+	server_free(s);
+}
+
+/* Spec (plugins): With Off, every event is sent at once; what was held when
+ * it was set is sent at the next tick. */
+static void
+test_webhook_group_off(Fixture *fx, gconstpointer data)
+{
+	Server *s = grouped(fx, "ntfy", "download.failed");
+	g_autofree gchar *summary = NULL;
+	guint i;
+
+	failed_at(fx, 1, "incomplete", FALSE, AT0);
+	failed_at(fx, 2, "incomplete", FALSE, AT0 + 10);
+	failed_at(fx, 3, "incomplete", FALSE, AT0 + 20);
+	g_assert_cmpuint(requests_of(s), ==, 1);
+	set_of(fx, 1, "group", "Off");
+	tick_at(fx, AT0 + 30);
+	g_assert_cmpuint(requests_of(s), ==, 2);
+	summary = body_of(s);
+	assert_has(summary, "The Lantern Keepers (2031): 2 more downloads failed");
+	g_assert_cmpuint(held_windows(fx), ==, 0);
+	for (i = 4; i <= 6; i++)
+		failed_at(fx, i, "incomplete", FALSE, AT0 + 40 + i);
+	g_assert_cmpuint(requests_of(s), ==, 5);
+	g_assert_cmpuint(held_windows(fx), ==, 0);
+	server_free(s);
+}
+
+/* Spec (plugins): Needs attention, its end, an import that needs a person
+ * and one that took some of the files only are never held, even of one
+ * title. */
+static void
+test_webhook_group_never_held(Fixture *fx, gconstpointer data)
+{
+	Server *s = grouped(fx, "ntfy", "attention.raised\nattention.ended\nimport.needs-review\nimport.partial");
+	guint i;
+
+	for (i = 0; i < 3; i++) {
+		emit_at(fx, "attention.raised", "notice:1", "{\"text\": \"The Lantern Keepers (2031) needs you.\", \"title_id\": 7,"
+			" \"state\": \"failing\"}", AT0 + i);
+		emit_at(fx, "attention.ended", "notice:1", "{\"text\": \"The Lantern Keepers (2031) needs you.\", \"title_id\": 7}",
+			AT0 + 10 + i);
+		emit_at(fx, "import.needs-review", "import:4", "{\"title\": \"The Lantern Keepers\", \"year\": 2031, \"title_id\": 7,"
+			" \"link\": \"/imports/4\", \"by_hand\": false}", AT0 + 20 + i);
+		emit_at(fx, "import.partial", "import:5", "{\"title\": \"The Lantern Keepers\", \"year\": 2031, \"title_id\": 7,"
+			" \"link\": \"/series/3?season=5\", \"by_hand\": false}", AT0 + 30 + i);
+	}
+	g_assert_cmpuint(requests_of(s), ==, 12);
+	g_assert_cmpuint(held_windows(fx), ==, 0);
+	server_free(s);
+}
+
+/* Spec (plugins): A JSON destination gets a summary as one event "summary",
+ * whose fields say what it stands for. */
+static void
+test_webhook_group_json(Fixture *fx, gconstpointer data)
+{
+	Server *s = grouped(fx, "JSON", "download.failed");
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *first = NULL;
+	g_autoptr(JsonNode) node = NULL;
+	g_autoptr(JsonNode) single = NULL;
+	JsonObject *object;
+	JsonObject *fields;
+	gchar *opener;
+
+	failed_at(fx, 1, "incomplete", FALSE, AT0);
+	first = body_of(s);
+	single = json_from_string(first, NULL);
+	g_assert_nonnull(single);
+	/* A single event is as it was, with its new fields. */
+	g_assert_cmpstr(json_object_get_string_member(json_node_get_object(single), "event"), ==, "download.failed");
+	opener = one(fx, "SELECT min(id) FROM plugin_event");
+	failed_at(fx, 2, "incomplete", FALSE, AT0 + 60);
+	failed_at(fx, 3, "repair", FALSE, AT0 + 120);
+	tick_at(fx, AT0 + 600);
+	g_assert_cmpuint(requests_of(s), ==, 2);
+	body = body_of(s);
+	node = json_from_string(body, NULL);
+	g_assert_nonnull(node);
+	object = json_node_get_object(node);
+	g_assert_cmpstr(json_object_get_string_member(object, "event"), ==, "summary");
+	g_assert_false(json_object_get_boolean_member(object, "test"));
+	g_assert_cmpint(json_object_get_int_member(object, "time"), ==, AT0 + 600);
+	g_assert_cmpint(json_object_get_int_member(object, "attempt"), ==, 1);
+	{
+		g_autofree gchar *second = g_strdup_printf("group-%" G_GINT64_FORMAT, g_ascii_strtoll(opener, NULL, 10) + 1);
+
+		g_assert_cmpstr(json_object_get_string_member(object, "id"), ==, second);
+	}
+	g_free(opener);
+	fields = json_object_get_object_member(object, "fields");
+	g_assert_cmpstr(json_object_get_string_member(fields, "summary_of"), ==, "download.failed");
+	g_assert_cmpstr(json_object_get_string_member(fields, "title"), ==, "The Lantern Keepers");
+	g_assert_cmpstr(json_object_get_string_member(fields, "title_id"), ==, "7");
+	g_assert_cmpstr(json_object_get_string_member(fields, "title_kind"), ==, "series");
+	g_assert_cmpstr(json_object_get_string_member(fields, "year"), ==, "2031");
+	g_assert_cmpstr(json_object_get_string_member(fields, "count"), ==, "2");
+	g_assert_cmpstr(json_object_get_string_member(fields, "failures"), ==, "incomplete=1,repair=1");
+	g_assert_cmpstr(json_object_get_string_member(fields, "episodes"), ==, "S05E02, S05E03");
+	g_assert_cmpstr(json_object_get_string_member(fields, "episode_count"), ==, "2");
+	g_assert_cmpstr(json_object_get_string_member(fields, "season"), ==, "5");
+	g_assert_cmpstr(json_object_get_string_member(fields, "missing"), ==, "9");
+	g_assert_cmpstr(json_object_get_string_member(fields, "link"), ==, "/series/3?season=5");
+	g_assert_cmpstr(json_object_get_string_member(fields, "first"), ==, "2000000060");
+	g_assert_cmpstr(json_object_get_string_member(fields, "last"), ==, "2000000120");
+	assert_has(json_object_get_string_member(fields, "text"), "The Lantern Keepers (2031): 2 more downloads failed");
+	server_free(s);
+}
+
+/* Spec (plugins): Imports of a series group the same way, and say how many
+ * episodes came. */
+static void
+test_webhook_group_imports(Fixture *fx, gconstpointer data)
+{
+	Server *s = grouped(fx, "ntfy", "import.finished");
+	g_autofree gchar *summary = NULL;
+	guint i;
+
+	for (i = 1; i <= 4; i++) {
+		g_autofree gchar *fields = g_strdup_printf("{\"title\": \"The Lantern Keepers\", \"year\": 2031, \"title_id\": 7,"
+			" \"title_kind\": \"series\", \"episodes\": \"S02E%02u-E%02u\", \"episode_count\": 2, \"season\": 2,"
+			" \"link\": \"/series/3?season=2\", \"by_hand\": false}", 2 * i - 1, 2 * i);
+		g_autofree gchar *entity = g_strdup_printf("import:%u", i);
+
+		emit_at(fx, "import.finished", entity, fields, AT0 + 60 * i);
+	}
+	g_assert_cmpuint(requests_of(s), ==, 1);
+	tick_at(fx, AT0 + 1000);
+	g_assert_cmpuint(requests_of(s), ==, 2);
+	summary = body_of(s);
+	g_assert_cmpstr(summary, ==, "The Lantern Keepers (2031): 6 more episodes were imported in the last 15 minutes. "
+		"Episodes: S02E03-E04, S02E05-E06 and S02E07-E08. https://axis.example.com/series/3?season=2");
+	server_free(s);
+}
+
 int
 main(
 	int    argc,
@@ -3140,6 +3493,15 @@ main(
 	ADD("webhook/matrix/join", test_webhook_matrix_join);
 	ADD("webhook/matrix/room", test_webhook_matrix_room);
 	ADD("webhook/matrix/mentions", test_webhook_matrix_mentions);
+	ADD("webhook/group/words", test_webhook_group_words);
+	ADD("webhook/group/by-hand", test_webhook_group_by_hand);
+	ADD("webhook/group/quiet", test_webhook_group_quiet);
+	ADD("webhook/group/longest", test_webhook_group_longest);
+	ADD("webhook/group/restart", test_webhook_group_restart);
+	ADD("webhook/group/off", test_webhook_group_off);
+	ADD("webhook/group/never-held", test_webhook_group_never_held);
+	ADD("webhook/group/json", test_webhook_group_json);
+	ADD("webhook/group/imports", test_webhook_group_imports);
 	ADD("rules/all", test_rules);
 	ADD("rules/prefer", test_rules_prefer);
 	ADD("rules/bad-pattern", test_rules_bad_pattern);

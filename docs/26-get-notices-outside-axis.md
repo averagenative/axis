@@ -39,10 +39,12 @@ You need three things:
    person** and **An import finished** chosen. Clear what you do not want.
    For more about the groups of events, see
    [Choose events by group](#choose-events-by-group).
-6. Choose **Add this destination**. If a field is wrong, Axis shows the form
+6. Leave **Group repeated events** at **By title**, or choose **Off** to have
+   every event sent at once. See [Group repeated events](#group-repeated-events).
+7. Choose **Add this destination**. If a field is wrong, Axis shows the form
    again with what you typed and says what to correct. It saves nothing
    until the whole form is right.
-7. Choose **Send a test** on the destination's line, and look at your phone
+8. Choose **Send a test** on the destination's line, and look at your phone
    or your room. See [Send a test](#send-a-test).
 
 To change a destination, choose **Change** on its line. To stop using one,
@@ -402,6 +404,189 @@ The sentences name your disks, titles and hosts, so these names reach the
 service you send to. Send them only to a service that you trust with them. A
 JSON destination gets all the fields of the event.
 
+### A grab, a download or an import
+
+A line about a title's grab, download or import names the one thing it is
+about, says why when something went wrong, and links to the page where you
+can act on it:
+
+```text
+Download failed: The Lantern Keepers (2031) S05E03, The.Lantern.Keepers.S05E03.1080p.WEB-DL-GRP. The posting is incomplete on the Usenet servers: too many of its parts are missing, so it cannot be completed. Axis puts the release on the blocklist and looks for another one. https://axis.example.com/series/3/releases?episode=83
+```
+
+The line has these parts, in this order:
+
+1. What happened, such as "Download failed".
+2. The title and its year. For a series, the episodes, such as `S05E03`, or
+   `S05` for a whole season.
+3. For a grab or a download, the name of the release.
+4. Why, when the event has a reason.
+5. For a failed download, what Axis does about it.
+6. The link, when you set **Address of this Axis, for links**.
+
+What Axis does about a failed download depends on who chose the release:
+
+| The release | What the line says |
+| --- | --- |
+| Axis chose it | "Axis puts the release on the blocklist and looks for another one." |
+| A person chose it | "Axis puts the release on the blocklist. It was chosen by hand, so Axis does not look for another: choose one in a manual search." |
+| A YouTube video that Axis chose | "Axis looks for another release." |
+
+The link opens the page where you can act on the event:
+
+| Event | The link opens |
+| --- | --- |
+| A grab or a download of one episode | the releases of that episode |
+| A grab or a download of a season | the releases of that season |
+| An import of a series | the series, at its season |
+| A grab, a download or an import of a movie | the movie |
+| An import that needs a person, or that waits | the import |
+
+Axis says why a download failed in plain words, and leaves out the links to
+the download client's help. The **Downloads** page shows the same words.
+Some of what SABnzbd says, and what Axis says instead:
+
+| SABnzbd says | Axis says |
+| --- | --- |
+| "Aborted, cannot be completed - https://sabnzbd.org/not-complete" | "The posting is incomplete on the Usenet servers: too many of its parts are missing, so it cannot be completed." |
+| "Repair failed, not enough repair blocks (187 short)" | "It could not be repaired: it is 187 repair blocks short." |
+| "Unpacking failed, archive requires a password" | "It could not be unpacked: its archive asks for a password." |
+| "Unpacking failed, write error or disk is full?" | "It could not be unpacked: the download client could not write its files, and its disk may be full." |
+| "Duplicate NZB" | "The download client refused it as a duplicate of a download it had." |
+
+A reason that Axis does not know is kept as the client gave it, without its
+web addresses. A JSON destination gets the kind of reason in the field
+`failure`, such as `incomplete` ([Plugin events](PLUGIN-EVENTS.md#why-a-download-failed)).
+
+## Group repeated events
+
+When Axis works on a title on its own, it can make many events in a row,
+such as a failed download for each of 14 episodes. By default, a destination
+gets the first of them at once, and the rest as one summary.
+
+Each destination has three settings for this, on its form:
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| **Group repeated events** | **By title** or **Off** | **By title** |
+| **Quiet time, in minutes** | 1 to 120 | 5 |
+| **Longest wait, in minutes** | 1 to 1440 | 30 |
+
+A destination that you added before this version of Axis groups by title
+too: the upgrade sets **By title** for every destination that has an
+address. Choose **Off** to have every event sent at once, as before. The
+destinations' table says which a destination does, under its events.
+
+### How events are grouped
+
+With **By title**, Axis groups the events of each title's grabs, downloads
+and imports (`grab.*`, `download.*`, `import.*` and `file.linked`) that Axis
+made on its own:
+
+1. The first event of a kind for a title, such as the first failed download
+   of a series, is sent at once.
+2. The next events of that kind for that title are held back. The plugin's
+   own page shows each of them as "Held back, to be sent with the others of
+   its kind for the title."
+3. Axis sends what it held as one summary when no event of that kind came
+   for the title for the quiet time, or at the longest wait after the first
+   event it held, whichever comes first. Axis looks about every 30 seconds,
+   so a summary can come up to about 30 seconds after that.
+4. While the title stays busy, the events that come after the summary are
+   held again. Once the title has been quiet for the quiet time, the next
+   event is sent at once again.
+
+Each destination groups on its own, and so does each kind of event: the
+failed downloads and the finished imports of one title come in separate
+summaries.
+
+What Axis holds is kept in the database, so it is sent after a restart too.
+A destination holds back the events of at most 100 titles and kinds at a
+time; after that, a new title's events are sent at once. When you set a
+destination to **Off**, Axis sends what it held at its next look. When you
+remove a destination, what it held is dropped, and the log says how many
+events were dropped.
+
+### What a summary says
+
+A summary is one line:
+
+```text
+The Lantern Keepers (2031): 2 more downloads failed in the last 6 minutes (1 incomplete on Usenet, 1 could not be repaired). Axis put them on the blocklist and is looking for other releases. Episodes: S05E02 and S05E03. 9 episodes still have no file. https://axis.example.com/series/3?season=5
+```
+
+```text
+The Lantern Keepers (2031): 6 more episodes were imported in the last 15 minutes. Episodes: S02E03-E04, S02E05-E06 and S02E07-E08. https://axis.example.com/series/3?season=2
+```
+
+It says "more" because the first event of the kind was sent on its own. The
+summary has these parts:
+
+- The title, how many more events of the kind came, and over how long,
+  counted from the first event that was held.
+- For failed downloads, how many failed for each reason.
+- What Axis does about them, when each event said so.
+- The episodes, at most 10, then how many more.
+- For failed downloads of a series, how many of its aired, monitored
+  episodes still have no file.
+- The link to the title's page, at the season when all were of one season.
+
+A summary that stands for one event is that event's own line, as it would
+have been sent at once.
+
+### What is never held
+
+These are always sent at once, each on its own:
+
+- What a person asked for:
+  - A release that a person chose, such as with **Grab this one** or **Grab
+    it anyway**, or a YouTube video that a person picked.
+  - A release of a manual search, and of **Search now** of a movie or of one
+    episode. **Search now** of a season or of a whole series is work that
+    Axis does on many episodes, so its events are grouped.
+  - A release of the search that Axis makes when a person adds a title, for
+    15 minutes after it was added. A title added for a request of the
+    request portal counts too.
+  - An import that a person asked for, allowed with **Import anyway**, or
+    whose files a person assigned.
+- **Something needs your attention** and **Something no longer needs your
+  attention**.
+- **An import needs a person** (`import.needs-review`), and an import that
+  took some of the files only (`import.partial`), which waits for a person
+  too.
+- **Send a test**.
+
+The plugin **Quiet hours** holds back automatic grabs and conversions at the
+hours you set. It does not hold back notices, and grouping does not depend on
+it.
+
+### A summary on a JSON destination
+
+A JSON destination gets a summary as one event named `summary`. A single
+event keeps its fields as before. The summary's `id` is `group-` and the id
+of the first event it holds, and its `attempt` counts the tries of the
+summary:
+
+```json
+{"event":"summary","id":"group-1042","time":1965000420,"attempt":1,"test":false,"fields":{"summary_of":"download.failed","title":"The Lantern Keepers","title_id":"7","title_kind":"series","year":"2031","count":"2","first":"1965000060","last":"1965000120","failures":"incomplete=1,repair=1","episodes":"S05E02, S05E03","episode_count":"2","season":"5","missing":"9","link":"/series/3?season=5","text":"The Lantern Keepers (2031): 2 more downloads failed in the last 6 minutes (1 incomplete on Usenet, 1 could not be repaired). Axis put them on the blocklist and is looking for other releases. Episodes: S05E02 and S05E03. 9 episodes still have no file."}}
+```
+
+| Field | What it is |
+| --- | --- |
+| `summary_of` | the event that the summary stands for, such as `download.failed` |
+| `title`, `title_id`, `title_kind`, `year` | the title |
+| `count` | how many events it stands for |
+| `first`, `last` | when the first and the last of them came, in seconds since 1970 |
+| `failures` | for `download.failed`, how many of each kind of reason, such as `incomplete=13,repair=1` |
+| `episodes`, `episode_count` | the episodes, and how many, when the events said |
+| `season` | the season, when all were of one |
+| `missing` | for a series, how many aired, monitored episodes still have no file |
+| `link` | the title's page in Axis, a path |
+| `text` | the line that the other services get, without the link |
+
+A field that has no value is left out. Every value is text. A summary of one
+event is that event, with its own name and fields.
+
 ## When a service does not answer
 
 Axis tries again after 10 seconds, 40 seconds and so on, six times in about
@@ -449,8 +634,9 @@ shows the same settings in five groups, **Destination 1** to
 **Destination 5**, and keeps working. Each setting there has the label of
 the Notices page with "Destination N: " before it. The labels are **Name**,
 **Service**, **Address**, **Room**, **Token**, **Header the token is sent
-in** and **Events**, then **Seconds each may take** and **Address of this
-Axis, for links**. A destination is in use while it has an address.
+in**, **Events**, **Group repeated events**, **Quiet time, in minutes** and
+**Longest wait, in minutes**, then **Seconds each may take** and **Address
+of this Axis, for links**. A destination is in use while it has an address.
 
 Change a destination on one page at a time, **Notices** or **Plugins**, not
 both. A form of one page that you opened before a change on the other is not
@@ -487,6 +673,9 @@ you stop using it, or remove it on the Notices page.
 | "The homeserver no longer takes the access token (it answered 401). Sign in again." | The session was logged out, such as in your Matrix client. Sign in again. |
 | "The homeserver asks Axis to wait (it answered 429)." | Wait a minute, and try again. |
 | Nothing comes | No event is chosen under **Events**. A test is sent whatever is chosen. |
+| Only the first failed download of a title comes, and the rest later | **Group repeated events** is **By title**. The rest come as one summary after the quiet time, or at the longest wait. Choose **Off** to have each sent at once. |
+| "The quiet time must be a whole number of minutes from 1 to 120." | Type a whole number of minutes from 1 to 120. |
+| "The longest wait must be a whole number of minutes from 1 to 1440." | Type a whole number of minutes from 1 to 1440. |
 | "Axis is busy. Try again in a few seconds." | Many pages or tests were in progress. Wait and try again. |
 
 ## Verified
@@ -529,6 +718,19 @@ you stop using it, or remove it on the Notices page.
   search, and a room created with a person invited, which became a
   destination and took a test. Neither the password nor the token was in any
   page that came back.
+- The lines of a failed download, a grab and an import, their links, and
+  grouping by title are covered by the test suite with a local server and
+  the tests' own clock (`tests/test-plugin-builtins.c`): the first event at
+  once and the next ones held, a summary after the quiet time and at the
+  longest wait, a summary of one event, **Off**, a restart, what a person
+  asked for, what is never held, a series' imports, and the JSON summary.
+  The plain words for the clients' reasons are covered by
+  `tests/test-download-words.c` and a fuzz target
+  (`tests/fuzz/fuzz-download-sabnzbd.c`), the fields that each event carries
+  by `tests/test-plugin-events.c`, the form's three settings by
+  `tests/test-web-notify.c`, and the upgrade's default by
+  `tests/test-db-migrate.c`. Grouping has not been run against a real
+  service or a real library yet.
 - Not run: a restart with a notice standing, ntfy or Gotify on a phone, and,
   against a real homeserver, joining a room from an invitation, signing in
   with a token, and a homeserver without password sign-in.

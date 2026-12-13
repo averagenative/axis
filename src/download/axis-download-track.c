@@ -35,6 +35,7 @@
 #include <unistd.h>
 
 #include "db/axis-db-conn.h"
+#include "download/axis-download-words.h"
 #include "storage/axis-storage-error.h"
 #include "storage/axis-storage-path.h"
 #include "storage/axis-volume-guard.h"
@@ -178,6 +179,7 @@ typedef struct
 	gchar             *rel_path;
 	guint64            location_inode;	/* what is at the place, when completed now */
 	gchar             *message;
+	const gchar       *failure;	/* of a failed one: axis_download_failure_words()'s kind */
 	gchar             *problem;
 	gchar             *reason;	/* why a finished download is not taken */
 	gboolean           stalled;
@@ -299,8 +301,10 @@ take_item(
 		break;
 	case AXIS_DOWNLOAD_ITEM_FAILED:
 		change->state = AXIS_DOWNLOAD_FAILED;
-		if (change->message == NULL)
-			change->message = g_strdup("The client says it failed, without saying why.");
+		/* Why, in Axis's plain words, and without the client's links to its
+		 * help (notice-grouping): what every page and notice shows. */
+		g_free(change->message);
+		change->message = axis_download_failure_words(item->message, &change->failure);
 		change->finished_now = TRUE;
 		change->rate_bps = -1;
 		change->eta_s = -1;
@@ -377,7 +381,7 @@ write_change(
 	g_autofree gchar *problem = axis_download_text_clean(change->problem, AXIS_DOWNLOAD_MESSAGE_MAX_CHARS);
 	g_autofree gchar *inode = change->completed_now && change->location_inode > 0 ?
 		g_strdup_printf("%" G_GUINT64_FORMAT, change->location_inode) : NULL;
-	const gchar *params[20];
+	const gchar *params[21];
 
 	params[0] = id_text;
 	params[1] = axis_download_state_to_string(change->before->state);
@@ -399,6 +403,7 @@ write_change(
 	params[17] = change->finished_now ? "true" : "false";
 	params[18] = stall;
 	params[19] = inode;
+	params[20] = change->failure;
 	/* Stalled is decided here, where the time of the last growth is: a
 	 * torrent in progress, seen now, that has not grown for stall_after.  The
 	 * inode of the place is the one seen when it completed. */
@@ -407,6 +412,7 @@ write_change(
 	        " size_bytes = $5::bigint, done_bytes = $6::bigint, rate_bps = $7::bigint, eta_s = $8::bigint,"
 	        " client_path = $9::text, volume_id = $10::bigint, rel_path = $11::text, message = $12::text,"
 	        " problem = $13::text, missing_polls = $16::integer,"
+	        " failure = CASE WHEN $3::text = 'failed' THEN coalesce($21::text, failure) END,"
 	        " location_inode = CASE WHEN $17::boolean THEN $20::bigint WHEN $11::text IS NULL THEN NULL"
 	        "  ELSE location_inode END,"
 	        " seen_at = CASE WHEN $14::boolean THEN now() ELSE seen_at END,"
@@ -418,7 +424,7 @@ write_change(
 	        " finished_at = CASE WHEN $18::boolean THEN coalesce(finished_at, now()) ELSE finished_at END,"
 	        " updated_at = now()"
 	        " WHERE id = $1::bigint AND state = $2::text RETURNING stalled",
-	        20, params, &result, error))
+	        21, params, &result, error))
 		return FALSE;
 	*written = axis_db_result_get_n_rows(result) > 0;
 	*stalled = FALSE;

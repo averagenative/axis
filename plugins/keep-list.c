@@ -139,5 +139,5 @@ static const gchar *const hooks[] = { "convert.before", "purge.before", "replace
 AXIS_PLUGIN_DEFINE({
 	AXIS_PLUGIN_HEAD, "keep-list", "Keep list", "1.0", "AGPL-3.0-or-later",
 	"Keeps files and titles from being replaced, converted, or deleted from the recycle folder.",
-	settings, NULL, hooks, NULL, NULL, -10, activate, NULL, NULL, decide, NULL, NULL, 0, 0, 0
+	settings, NULL, hooks, NULL, NULL, -10, activate, NULL, NULL, decide, NULL, NULL, 0, 0, 0, NULL
 });

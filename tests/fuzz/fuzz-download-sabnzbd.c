@@ -14,6 +14,8 @@
  *
  *  - an answer is exactly one of ok (with a document), refused or about the
  *    key (with the words, cleaned, or none), unreadable (with a reason);
+ *  - a failed slot's reason, in Axis's words (axis-download-words.h), is
+ *    never empty, has no address, and is the same when made again;
  *  - a list holds at most AXIS_SABNZBD_MAX_SLOTS slots, each with a valid
  *    identifier (once), a clean name and a category, a state of the right
  *    list (completed and failed only from the history, paused only from
@@ -35,6 +37,7 @@
 
 #include "download/axis-download-model.h"
 #include "download/axis-download-sabnzbd-parse.h"
+#include "download/axis-download-words.h"
 #include "storage/axis-storage-path.h"
 
 int
@@ -89,6 +92,20 @@ check_slots(
 			abort();
 		if (!axis_download_item_check(item))
 			abort();
+		/* Its reason in Axis's words: never empty, with no address, and the
+		 * same when made again. */
+		if (item->state == AXIS_DOWNLOAD_ITEM_FAILED) {
+			const gchar *kind = NULL;
+			const gchar *again_kind = NULL;
+			gchar *words = axis_download_failure_words(item->message, &kind);
+			gchar *again = axis_download_failure_words(words, &again_kind);
+
+			if (*words == '\0' || kind == NULL || again_kind == NULL || strcmp(words, again) != 0 ||
+			    strstr(words, "http://") != NULL || strstr(words, "https://") != NULL)
+				abort();
+			g_free(words);
+			g_free(again);
+		}
 	}
 }
 

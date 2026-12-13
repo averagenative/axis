@@ -75,5 +75,5 @@ AXIS_PLUGIN_DEFINE({
 	"list-indexer", "List indexer", "1.0", "AGPL-3.0-or-later",
 	"An indexer whose releases are a list that you write.",
 	settings, NULL, NULL, NULL, NULL, 0,
-	NULL, NULL, NULL, NULL, providers, provide, 0, 0, 0
+	NULL, NULL, NULL, NULL, providers, provide, 0, 0, 0, NULL
 });
