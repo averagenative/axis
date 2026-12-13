@@ -616,7 +616,8 @@ test_pages(Fixture *fx, gconstpointer data)
 	for (i = 0; marks[i] != NULL; i++)
 		assert_contains(reply.body, marks[i]);
 	assert_contains(reply.body, "This list is the whole movie library");
-	assert_contains(reply.body, "Removing a movie from Axis never deletes its files.");
+	assert_contains(reply.body, "Removing a movie from Axis deletes none of its files unless you choose to on the page "
+		"that removes it.");
 	/* (The name filter is a GET form: it changes nothing.) */
 	assert_lacks(reply.body, "action=\"/films\" method=\"post\"");
 	assert_lacks(reply.body, "action=\"/films/");
@@ -4040,11 +4041,21 @@ test_library(Fixture *fx, gconstpointer data)
 		assert_contains(reply.body, "film-mark-in_library");
 		assert_contains(reply.body, "Balanced, not monitored");
 		assert_contains(reply.body, "Remove this movie");
-		assert_contains(reply.body, "while its file is on disk and recognised by identification, it stays in Movies "
-			"as In library, not managed");
 		assert_lacks(reply.body, "Manage this movie");
 		save_page("title-managed-from-disk.html", reply.body);
 		axis_test_reply_clear(&reply);
+		/* The removal's page says beforehand that it stays listed
+		 * (delete-with-files: the confirmation is a page of its own). */
+		{
+			g_autofree gchar *managed = q(fx, "SELECT id FROM movie WHERE title_id = %" G_GINT64_FORMAT, lantern);
+			g_autofree gchar *remove = g_strdup_printf("/films/%s/remove", managed);
+
+			reply = get_as(fx, fx->admin, remove);
+			g_assert_cmpuint(reply.status, ==, 200);
+			assert_contains(reply.body, "while its file is on disk and recognised by identification, it stays in "
+				"Movies as In library, not managed");
+			axis_test_reply_clear(&reply);
+		}
 	}
 	/* The counts are the same movies: one fewer on disk alone, the same in
 	 * the library. */

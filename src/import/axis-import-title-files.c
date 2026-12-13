@@ -812,10 +812,23 @@ axis_import_title_files_judge(
 	}
 	if (!others_in(conn, plan, error))
 		return FALSE;
-	/* What stands in the way, in order. */
-	if (plan->busy == NULL && plan->take->len > AXIS_IMPORT_TITLE_FILES_MAX)
-		plan->busy = g_strdup_printf("There are too many files to delete at once (%u; at most %u). Delete them a "
-			"season at a time.", plan->take->len, (guint)AXIS_IMPORT_TITLE_FILES_MAX);
+	/* What stands in the way, in order.  The job's payload holds every file
+	 * (its path, its label and a few numbers): long paths fill it before the
+	 * count does, so its size is bounded too, with room to spare. */
+	{
+		gsize bytes = 0;
+
+		for (i = 0; i < plan->take->len; i++) {
+			const AxisImportTitleFile *f = g_ptr_array_index(plan->take, i);
+
+			bytes += 2 * strlen(f->rel_path) + (f->label != NULL ? 2 * strlen(f->label) : 0) + 200 +
+				20 * (f->items != NULL ? f->items->len : 0);
+		}
+		if (plan->busy == NULL && (plan->take->len > AXIS_IMPORT_TITLE_FILES_MAX ||
+		    bytes > AXIS_JOB_MAX_PAYLOAD_BYTES / 4 * 3))
+			plan->busy = g_strdup_printf("There are too many files to delete at once (%u; at most %u, fewer with long "
+				"names). Delete them a season at a time.", plan->take->len, (guint)AXIS_IMPORT_TITLE_FILES_MAX);
+	}
 	busy_disks(self, plan);
 	for (i = 0; i < plan->take->len && plan->busy == NULL; i++) {
 		const AxisImportTitleFile *f = g_ptr_array_index(plan->take, i);

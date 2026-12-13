@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "core/axis-size.h"
+#include "web/axis-web-attention.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
 #include "web/axis-web-storage-private.h"
@@ -210,6 +211,9 @@ files_done(
 		axis_web_storage_audit(request, "movie %" G_GINT64_FORMAT " removed with its files: %u files (%s) into the "
 			"recycle folder, job %" G_GINT64_FORMAT, work->movie_id, work->plan->take->len, size, work->plan->job_id);
 	}
+	/* What needs attention follows a person's change at once: a title gone,
+	 * or a season not monitored. */
+	axis_web_attention_titles_changed(axis_web_from_request(request), AXIS_MOVIES_MODULE_ID);
 	if (work->plan->job_id > 0) {
 		g_autofree gchar *location = g_strdup_printf("/jobs/%" G_GINT64_FORMAT, work->plan->job_id);
 

@@ -30,6 +30,7 @@
 
 #include <string.h>
 
+#include "web/axis-web-attention.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
 #include "web/axis-web-place.h"
@@ -326,6 +327,9 @@ files_done(
 			work->plan->take->len, size, work->plan->job_id, work->season >= 0 && work->stop ?
 			", season not monitored" : "");
 	}
+	/* What needs attention follows a person's change at once: a title gone,
+	 * or a season not monitored. */
+	axis_web_attention_titles_changed(axis_web_from_request(request), AXIS_TV_MODULE_ID);
 	if (work->season >= 0) {
 		g_autofree gchar *page = g_strdup_printf("/series/%" G_GINT64_FORMAT "?season=%d", work->series_id,
 			work->season);

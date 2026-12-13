@@ -1377,7 +1377,8 @@ says which one applies:
 - For a season, a download for one of its episodes is on the way. Removing
   the series leaves a download in progress with its client, as removing it
   without its files does.
-- More than 5000 files would go at once. Delete them a season at a time.
+- More than 5000 files would go at once, or fewer with very long names. Delete
+  them a season at a time.
 - What would be deleted changed since the page was shown. The page shows
   how it is now: read it again, then confirm.
 
