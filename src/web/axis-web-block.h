@@ -60,6 +60,7 @@ typedef struct
  *   @download_id and @import_id that is not 0, with its owner; an error in
  *   the module's words when there is none
  * @block: (worker thread) Block and search again (axis_acquire_block_grab())
+ * @module: as AxisWebManualInfo's
  */
 typedef struct
 {
@@ -72,6 +73,7 @@ typedef struct
 	                 GError **error);
 	gboolean (*block)(gpointer data, gint64 owner_id, gint64 grab_id, const gchar *user, gboolean *cancelled,
 	                  GError **error);
+	const gchar *module;
 } AxisWebBlockInfo;
 
 /* Registers the routes (from the module's register_routes); @info must

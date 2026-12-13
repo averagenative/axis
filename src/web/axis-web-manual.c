@@ -1715,6 +1715,7 @@ grab_done(Work *work)
 	if (work->grabbed.n_replaced > 0)
 		replaced = g_strdup_printf(", replacing %s it is not better than as ticked", work->grabbed.n_replaced == 1 ?
 			"a file" : "files");
+	axis_web_attention_titles_changed(axis_web_from_request(work->request), work->reg->info->module);
 	axis_web_storage_audit(work->request, "%s %" G_GINT64_FORMAT " release %" G_GINT64_FORMAT " grabbed by hand from "
 		"a manual search, the quality profile set aside%s%s%s", work->reg->info->noun, work->target.owner_id,
 		work->candidate, replaced != NULL ? replaced : "", work->grabbed.numbering ?
@@ -1770,6 +1771,7 @@ block_done(Work *work)
 
 	if (work->error != NULL)
 		return failed(work, "Not blocked");
+	axis_web_attention_titles_changed(axis_web_from_request(work->request), work->reg->info->module);
 	axis_web_storage_audit(work->request, "%s %" G_GINT64_FORMAT " release %" G_GINT64_FORMAT " put on the blocklist "
 		"from a manual search", work->reg->info->noun, work->target.owner_id, work->candidate);
 	/* Back at its row, which says who blocked it. */
@@ -2189,6 +2191,7 @@ force_done(Work *work)
 		htmx_response_set_status(response, 409);
 		return response;
 	}
+	axis_web_attention_titles_changed(axis_web_from_request(work->request), work->reg->info->module);
 	/* What the grab recorded, not what was posted. */
 	{
 		g_autofree gchar *swapped = swap_audit(work);

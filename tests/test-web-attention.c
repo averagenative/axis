@@ -2258,6 +2258,152 @@ test_titles_are_counted_seldom(Fixture *fx, gconstpointer data)
 	assert_contains(by_time, "4 movies need attention");
 }
 
+/* small-batch, 1: a person's own change (here: a movie removed by its form)
+ * is counted at the next reading, without the five minutes' floor; two such
+ * counts are at least the gap apart; a job's end still waits for the floor;
+ * and a post that is refused asks for no count. */
+static void
+test_titles_follow_a_person(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *page = NULL;
+	AxisTestReply reply;
+	gint64 film;
+
+	start(fx);
+	film = add_movie(fx, "Lantern Bay", "exhausted", TRUE, NULL);
+	first = g_strdup_printf("/films/%" G_GINT64_FORMAT "/remove", film);
+	film = add_movie(fx, "Copper Kettle Lane", "exhausted", TRUE, NULL);
+	second = g_strdup_printf("/films/%" G_GINT64_FORMAT "/remove", film);
+	add_movie(fx, "Gullwing Ferry", "exhausted", TRUE, NULL);
+	clock_at(fx, 20);
+	axis_web_attention_job_ended(fx->web, "movies.search");
+	read_board(fx);
+	page = page_of(fx, fx->admin);
+	assert_contains(page, "3 movies need attention");
+
+	/* A minute later, well within the floor: one removed, and the count says
+	 * so at once. */
+	clock_at(fx, 21);
+	reply = post_as(fx, fx->admin, TRUE, first, "confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	read_board(fx);
+	g_clear_pointer(&page, g_free);
+	page = page_of(fx, fx->admin);
+	assert_contains(page, "2 movies need attention");
+
+	/* Another at once: within the gap, the count stays... */
+	reply = post_as(fx, fx->admin, TRUE, second, "confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	read_board(fx);
+	g_clear_pointer(&page, g_free);
+	page = page_of(fx, fx->admin);
+	assert_contains(page, "2 movies need attention");
+	/* ...and the change is remembered: counted once the gap is over, still
+	 * within the floor. */
+	clock_at(fx, 22);
+	read_board(fx);
+	g_clear_pointer(&page, g_free);
+	page = page_of(fx, fx->admin);
+	assert_contains(page, "1 movie needs attention");
+
+	/* A search's end still waits for the floor after the last count. */
+	add_movie(fx, "The Morning Tide Report", "exhausted", TRUE, NULL);
+	clock_at(fx, 23);
+	axis_web_attention_job_ended(fx->web, "movies.search");
+	read_board(fx);
+	g_clear_pointer(&page, g_free);
+	page = page_of(fx, fx->admin);
+	assert_contains(page, "1 movie needs attention");
+	clock_at(fx, 28);
+	read_board(fx);
+	g_clear_pointer(&page, g_free);
+	page = page_of(fx, fx->admin);
+	assert_contains(page, "2 movies need attention");
+
+	/* A post that is refused changes nothing, and asks for no count. */
+	add_movie(fx, "Harbour Lights", "exhausted", TRUE, NULL);
+	clock_at(fx, 29);
+	reply = post_as(fx, fx->admin, TRUE, first, "");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	read_board(fx);
+	g_clear_pointer(&page, g_free);
+	page = page_of(fx, fx->admin);
+	assert_contains(page, "2 movies need attention");
+}
+
+/* small-batch, 1: the series' count goes through the series fifty at a time,
+ * over as many readings as it needs.  A person's change while it is under
+ * way begins it again (the series it went through may have changed): the
+ * count it finishes includes the change, and is not finished first with what
+ * it read before (which would show 3,000 here). */
+static void
+test_series_count_begins_again(Fixture *fx, gconstpointer data)
+{
+	AxisAttentionTuning tuning;
+	AxisTestReply reply;
+	g_autofree gchar *action = NULL;
+	g_autofree gchar *page = NULL;
+	gint64 title;
+	gint64 first;
+	guint readings = 0;
+
+	start(fx);
+	title = qi(fx, "INSERT INTO meta_title (kind, title, year, status, provider, provider_id) VALUES"
+		" ('series', 'The Morning Tide Report', 2019, 'ended', 'fixture', 's1') RETURNING id");
+	first = qi(fx, "INSERT INTO series (title_id, quality_profile_id) VALUES (%" G_GINT64_FORMAT ","
+		" (SELECT id FROM quality_profile WHERE slug = 'balanced')) RETURNING id", title);
+	sql(fx, "INSERT INTO series_season (series_id, number, monitored) VALUES (%" G_GINT64_FORMAT ", 1, true)", first);
+	sql(fx, "INSERT INTO series_episode (series_id, season_number, number, title, air_date, monitored) VALUES"
+		" (%" G_GINT64_FORMAT ", 1, 1, 'Low Water', DATE '2019-03-04', true)", first);
+	clock_at(fx, 6);
+	axis_web_attention_job_ended(fx->web, "tv.search");
+	read_board(fx);
+	page = page_of(fx, fx->admin);
+	assert_contains(page, "1 series needs attention");
+
+	/* 2,999 more: sixty batches, more than one reading of 20 ms goes
+	 * through. */
+	sql(fx, "WITH t AS (INSERT INTO meta_title (kind, title, year, status, provider, provider_id)"
+		" SELECT 'series', 'Generated Series ' || i, 2019, 'ended', 'fixture', 'g' || i FROM generate_series(1, 2999) i"
+		" RETURNING id), s AS (INSERT INTO series (title_id, quality_profile_id) SELECT id,"
+		" (SELECT id FROM quality_profile WHERE slug = 'balanced') FROM t RETURNING id),"
+		" n AS (INSERT INTO series_season (series_id, number, monitored) SELECT id, 1, true FROM s RETURNING 1)"
+		" INSERT INTO series_episode (series_id, season_number, number, title, air_date, monitored)"
+		" SELECT id, 1, 1, 'Low Water', DATE '2019-03-04', true FROM s");
+	memset(&tuning, 0, sizeof(tuning));
+	tuning.deadline_ms = 20;
+	tuning.clock_offset_us = 12 * MINUTES;
+	axis_web_attention_set_tuning(fx->web, &tuning);
+	axis_web_attention_job_ended(fx->web, "tv.search");
+	read_once(fx);
+	/* The count is under way, the first series behind it: a person removes
+	 * that one. */
+	g_clear_pointer(&page, g_free);
+	page = page_of(fx, fx->admin);
+	assert_contains(page, "1 series needs attention");
+	action = g_strdup_printf("/series/%" G_GINT64_FORMAT "/remove", first);
+	reply = post_as(fx, fx->admin, TRUE, action, "confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	/* The first count finished after the change has it. */
+	do {
+		g_assert_cmpuint(readings, <, 400);
+		read_once(fx);
+		readings++;
+		g_clear_pointer(&page, g_free);
+		page = page_of(fx, fx->admin);
+	} while (strstr(page, "1 series needs attention") != NULL);
+	g_test_message("the count began again took %u readings", readings);
+	assert_lacks(page, "3,000 series");
+	assert_lacks(page, "3000 series");
+	assert_contains(page, "2999 series need attention");
+}
+
 /* Finding 2: a disk this daemon has not checked is not judged by the age its
  * row gives. */
 static void
@@ -4945,6 +5091,8 @@ main(int argc, char **argv)
 	ADD("/web-attention/stop/while-blocked", test_stop_while_blocked);
 	ADD("/web-attention/live", test_live);
 	ADD("/web-attention/review/titles-counted-seldom", test_titles_are_counted_seldom);
+	ADD("/web-attention/person/titles-at-once", test_titles_follow_a_person);
+	ADD("/web-attention/person/series-count-begins-again", test_series_count_begins_again);
 	AXIS_TEST_ADD_DB_CASE("/web-attention/review/disk-not-checked-yet", Fixture, OFFLINE_BEFORE_START,
 		test_disk_not_checked_yet);
 	ADD("/web-attention/review/reason-changes", test_reason_changes_keep_the_clock);
