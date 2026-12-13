@@ -14,6 +14,14 @@
 # As written it uses an NVIDIA GPU.  For an Intel or AMD GPU (VA-API) or for
 # the CPU only, follow the three places marked ENCODER.
 
+# What Docker or Podman keeps of the worker's standard error, its whole log:
+# three files of 10 MB at most (../../README.md, "Log files").
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   worker:
     # EDIT: the same version as Axis on the server.
@@ -21,6 +29,7 @@ services:
     container_name: axis-worker
     entrypoint: ["/usr/bin/axis-worker"]
     restart: unless-stopped
+    logging: *logging
 
     # Your own user (PUID and PGID in .env): it reads the token file, and
     # what it writes through the mounts is written as you.

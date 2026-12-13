@@ -20,7 +20,14 @@
  *               schema_check (strict|warn, default strict): whether a
  *               difference the schema check at start finds keeps /readyz
  *               from answering ready (db/axis-db-schema.h)
- *   [log]       level (debug|info|warning|error), format (text|json)
+ *   [log]       level (debug|info|warning|error), format (text|json),
+ *               files (true|false, default true), dir (an absolute path;
+ *               default the folder logs of data.dir), max_size (a size such
+ *               as 10MiB, 64KiB..1GiB, default 10 MiB), keep (0..1000,
+ *               default 10), keep_audit (0..1000, default 20), max_total (a
+ *               size, 1MiB..1TiB, default 500 MiB), access_routine
+ *               (true|false, default false): the log files and their
+ *               rotation (core/axis-log-files.h); read at start
  *   [jobs]      concurrency (list of queue:count), grace_period (seconds)
  *   [workers]   lease (seconds, 2..3600, default 60)
  *   [data]      dir (an absolute path, default /var/lib/axis)
@@ -87,7 +94,9 @@
  * AXIS_SECURE_COOKIES, AXIS_DATABASE_URL, AXIS_DATABASE_POOL_SIZE,
  * AXIS_DATABASE_WAIT, AXIS_DATABASE_STATEMENT_TIMEOUT,
  * AXIS_DATABASE_LOCK_TIMEOUT, AXIS_DATABASE_SCHEMA_CHECK, AXIS_LOG_LEVEL,
- * AXIS_LOG_FORMAT, AXIS_JOBS_CONCURRENCY,
+ * AXIS_LOG_FORMAT, AXIS_LOG_FILES, AXIS_LOG_DIR, AXIS_LOG_MAX_SIZE,
+ * AXIS_LOG_KEEP, AXIS_LOG_KEEP_AUDIT, AXIS_LOG_MAX_TOTAL,
+ * AXIS_LOG_ACCESS_ROUTINE, AXIS_JOBS_CONCURRENCY,
  * AXIS_JOBS_GRACE_PERIOD, AXIS_WORKER_LEASE, AXIS_DATA_DIR,
  * AXIS_ADMIN_USERNAME, AXIS_ADMIN_PASSWORD, AXIS_METRICS_TOKEN,
  * AXIS_TMDB_KEY, AXIS_TVDB_KEY, AXIS_TVDB_PIN,
@@ -141,6 +150,11 @@ G_BEGIN_DECLS
 #define AXIS_CONFIG_MIN_WORKER_LEASE  2
 #define AXIS_CONFIG_MAX_WORKER_LEASE  3600
 #define AXIS_CONFIG_DEFAULT_DATA_DIR  "/var/lib/axis"
+/* log.max_size and log.max_total, in bytes. */
+#define AXIS_CONFIG_MIN_LOG_MAX_SIZE  (G_GUINT64_CONSTANT(64) * 1024)
+#define AXIS_CONFIG_MAX_LOG_MAX_SIZE  (G_GUINT64_CONSTANT(1024) * 1024 * 1024)
+#define AXIS_CONFIG_MIN_LOG_MAX_TOTAL (G_GUINT64_CONSTANT(1024) * 1024)
+#define AXIS_CONFIG_MAX_LOG_MAX_TOTAL (G_GUINT64_CONSTANT(1024) * 1024 * 1024 * 1024)
 /* The request limits (web/axis-web-limits.h), in seconds and connections. */
 #define AXIS_CONFIG_DEFAULT_HEAD_TIMEOUT    30
 #define AXIS_CONFIG_DEFAULT_BODY_TIMEOUT    60
@@ -375,6 +389,33 @@ axis_config_get_plugins_scripts_unconfined(AxisConfig *self);
 /* The folder of an administrator's plugins and scripts; "" for none. */
 const gchar *
 axis_config_get_plugins_dir(AxisConfig *self);
+
+/* log.files: whether the daemon writes its log files. */
+gboolean
+axis_config_get_log_files(AxisConfig *self);
+
+/* The log files' folder: log.dir, or the folder logs of data.dir when it is
+ * not set.  Transfer full. */
+gchar *
+axis_config_dup_log_dir(AxisConfig *self);
+
+/* log.max_size, log.keep, log.keep_audit and log.max_total. */
+guint64
+axis_config_get_log_max_size(AxisConfig *self);
+
+guint
+axis_config_get_log_keep(AxisConfig *self);
+
+guint
+axis_config_get_log_keep_audit(AxisConfig *self);
+
+guint64
+axis_config_get_log_max_total(AxisConfig *self);
+
+/* log.access_routine: whether access.log has the routine requests too
+ * (static files, the icons, the probes' successes). */
+gboolean
+axis_config_get_log_access_routine(AxisConfig *self);
 
 /**
  * axis_config_get_data_dir:

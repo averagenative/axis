@@ -4,6 +4,7 @@
  */
 
 #include "core/axis-log.h"
+#include "core/axis-log-files.h"
 
 #include <errno.h>
 #include <string.h>
@@ -72,14 +73,23 @@ axis_log_should_write(
 	return axis_log_level_from_glib(flags) >= threshold;
 }
 
+gchar *
+axis_log_stamp(gint64 time_us)
+{
+	g_autoptr(GDateTime) at = g_date_time_new_from_unix_utc(time_us / G_USEC_PER_SEC);
+	g_autofree gchar *head = NULL;
+
+	if (at == NULL || time_us < 0)
+		return g_strdup("0000-00-00T00:00:00.000Z");
+	head = g_date_time_format(at, "%Y-%m-%dT%H:%M:%S");
+	return g_strdup_printf("%s.%03dZ", head, (gint)((time_us % G_USEC_PER_SEC) / 1000));
+}
+
 /* The time of a line: UTC with milliseconds, 2026-11-27T17:54:06.123Z. */
 static gchar *
 log_stamp(void)
 {
-	g_autoptr(GDateTime) now = g_date_time_new_now_utc();
-	g_autofree gchar *head = g_date_time_format(now, "%Y-%m-%dT%H:%M:%S");
-
-	return g_strdup_printf("%s.%03dZ", head, g_date_time_get_microsecond(now) / 1000);
+	return axis_log_stamp(g_get_real_time());
 }
 
 gchar *
@@ -112,8 +122,8 @@ axis_log_format(
 
 /* @text as a JSON string, quotes included: valid UTF-8 (invalid sequences
  * become U+FFFD), with '"', '\' and every control character escaped. */
-static void
-append_json_string(
+void
+axis_log_append_json_string(
 	GString     *out,
 	const gchar *text
 ){
@@ -159,13 +169,13 @@ axis_log_format_json(
 	g_autofree gchar *stamp = log_stamp();
 	GString *line = g_string_new("{\"time\":");
 
-	append_json_string(line, stamp);
+	axis_log_append_json_string(line, stamp);
 	g_string_append(line, ",\"level\":");
-	append_json_string(line, axis_log_level_to_string(axis_log_level_from_glib(flags)));
+	axis_log_append_json_string(line, axis_log_level_to_string(axis_log_level_from_glib(flags)));
 	g_string_append(line, ",\"domain\":");
-	append_json_string(line, domain != NULL ? domain : "-");
+	axis_log_append_json_string(line, domain != NULL ? domain : "-");
 	g_string_append(line, ",\"message\":");
-	append_json_string(line, message);
+	axis_log_append_json_string(line, message);
 	g_string_append_c(line, '}');
 
 	return g_string_free(line, FALSE);
@@ -192,6 +202,43 @@ field_dup(
 	}
 
 	return NULL;
+}
+
+/*
+ * The same line to the installed log files (axis-log-files.h): axis.log,
+ * and audit.log for an audit line.  A message too long for a file's line is
+ * cut there, at a character, and says how much was left out; standard error
+ * has it whole.
+ */
+static void
+tee_to_files(
+	GLogLevelFlags  log_level,
+	const gchar    *domain,
+	const gchar    *message,
+	const gchar    *line
+){
+	g_autofree gchar *cut = NULL;
+	g_autofree gchar *shorter = NULL;
+	gboolean audit = message != NULL && g_str_has_prefix(message, "audit: ");
+
+	if (message != NULL && strlen(message) > AXIS_LOG_FILES_MAX_MESSAGE) {
+		const gchar *end = message + AXIS_LOG_FILES_MAX_MESSAGE;
+		gsize total = strlen(message);
+
+		/* Back to the start of a character, when it is valid UTF-8. */
+		while (end > message && ((guchar)*end & 0xc0) == 0x80)
+			end--;
+		cut = g_strdup_printf("%.*s ... [%" G_GSIZE_FORMAT " more bytes are on standard error only]",
+			(gint)(end - message), message, total - (gsize)(end - message));
+		if (g_atomic_int_get(&axis_log_output_format) == AXIS_LOG_FORMAT_JSON)
+			shorter = axis_log_format_json(log_level, domain, cut);
+		else
+			shorter = axis_log_format(log_level, domain, cut);
+		line = shorter;
+	}
+	axis_log_files_write_installed(AXIS_LOG_STREAM_MAIN, line, -1);
+	if (audit)
+		axis_log_files_write_installed(AXIS_LOG_STREAM_AUDIT, line, -1);
 }
 
 static GLogWriterOutput
@@ -224,6 +271,7 @@ axis_log_writer(
 		written = write(STDERR_FILENO, out, strlen(out));
 	} while (written < 0 && errno == EINTR);
 
+	tee_to_files(log_level, domain, message, line);
 	return G_LOG_WRITER_HANDLED;
 }
 

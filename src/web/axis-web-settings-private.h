@@ -100,6 +100,11 @@ axis_web_outbound_register_page(AxisWebSettings *self, AxisWeb *web);
 void
 axis_web_sandbox_register_page(AxisWebSettings *self, AxisWeb *web);
 
+/* The Log files page, its downloads and its notice
+ * (web/axis-web-logs-page.c). */
+void
+axis_web_logs_register_page(AxisWebSettings *self, AxisWeb *web);
+
 G_END_DECLS
 
 #endif /* AXIS_WEB_SETTINGS_PRIVATE_H */

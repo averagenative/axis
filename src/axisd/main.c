@@ -30,6 +30,7 @@
 #include "core/axis-error.h"
 #include "core/axis-crash.h"
 #include "core/axis-log.h"
+#include "core/axis-log-files.h"
 #include "core/axis-module.h"
 #include "core/axis-module-state.h"
 #include "core/axis-outbound.h"
@@ -72,6 +73,7 @@
 #include "transcode/axis-conversion-run.h"
 #include "transcode/axis-estimator.h"
 #include "web/axis-web.h"
+#include "web/axis-access-log.h"
 #include "web/axis-web-plugins.h"
 #include "web/axis-web-analysis.h"
 #include "web/axis-web-arr.h"
@@ -1832,6 +1834,15 @@ serve(
 		axis_portal_api_set_serving(portal_api, portal_serving, gate);
 		portal_server = htmx_server_new();
 		axis_portal_api_install(portal_api, portal_server, axis_config_get_max_connections(config));
+		/* Every request of the portal API in api.log, naming the portal by
+		 * its token's number. */
+		{
+			AxisAccessLogOptions options;
+
+			memset(&options, 0, sizeof(options));
+			options.stream = AXIS_LOG_STREAM_API;
+			axis_access_log_install(portal_server, &options);
+		}
 		/* On an address of its own when one is set (server.portal_listen_host),
 		 * so that the portal's network alone reaches it. */
 		if (!htmx_server_listen_on(portal_server, axis_config_get_portal_host(config), portal_port, &local) ||
@@ -2219,6 +2230,18 @@ run(
 		axis_web_limits_set_bodies(limits, FALSE);
 		axis_web_limits_set_refusal(limits, gate_refusal_words, &gate);
 	}
+	/* A line for every request in access.log, and for the worker API's in
+	 * api.log (web/axis-access-log.h). */
+	{
+		AxisAccessLogOptions options;
+
+		memset(&options, 0, sizeof(options));
+		options.stream = AXIS_LOG_STREAM_ACCESS;
+		options.api_prefix = AXIS_WORKER_API_PREFIX;
+		options.secret_prefixes = axis_web_auth_secret_path_prefixes();
+		options.routine = axis_config_get_log_access_routine(config) ? NULL : axis_web_auth_is_routine_request;
+		axis_access_log_install(server, &options);
+	}
 	if (!htmx_server_listen_on(server, axis_config_get_host(config),
 	                           axis_config_get_port(config), &local)) {
 		g_set_error(error, AXIS_ERROR, AXIS_ERROR_LISTEN,
@@ -2409,6 +2432,46 @@ check_database(
 	return axis_database_check_report_status(report);
 }
 
+/*
+ * The log files (core/axis-log-files.h): opened once the data directory is
+ * there.  A folder that cannot be written is said once, and on the page Log
+ * files and at Needs attention; the daemon goes on without the files, and
+ * its log still goes to standard error.
+ */
+static void
+open_log_files(AxisConfig *config)
+{
+	g_autofree gchar *dir = axis_config_dup_log_dir(config);
+	g_autoptr(GError) error = NULL;
+	AxisLogFilesOptions options;
+	AxisLogFiles *files;
+
+	if (!axis_config_get_log_files(config)) {
+		axis_log_files_set_off(NULL, NULL);
+		g_info("log files: off (log.files); the log goes to standard error only");
+		return;
+	}
+	axis_log_files_options_init(&options);
+	options.dir = dir;
+	options.max_bytes = axis_config_get_log_max_size(config);
+	options.keep = axis_config_get_log_keep(config);
+	options.keep_audit = axis_config_get_log_keep_audit(config);
+	options.max_total = axis_config_get_log_max_total(config);
+	files = axis_log_files_open(&options, &error);
+	if (files == NULL) {
+		axis_log_files_keep_early(FALSE);
+		axis_log_files_set_off(dir, error->message);
+		g_warning("log files: Axis writes no log files: %s. It goes on without them; its log still goes to "
+			"standard error. Make the folder writable by Axis's user, or set log.dir (AXIS_LOG_DIR), and restart",
+			error->message);
+		return;
+	}
+	axis_log_files_install(files);
+	g_message("log files: in %s (axis.log, access.log, api.log, audit.log; each rotated at %" G_GUINT64_FORMAT
+		" bytes, %u kept, %u for audit.log, %" G_GUINT64_FORMAT " bytes in all at most)", dir, options.max_bytes,
+		options.keep, options.keep_audit, options.max_total);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2535,6 +2598,10 @@ main(int argc, char **argv)
 
 	axis_log_init(axis_config_get_log_level(config));
 	axis_log_set_format(axis_config_get_log_format(config));
+	/* The lines of the start are kept until the log files are open, and are
+	 * the first lines of axis.log then (core/axis-log-files.h). */
+	if (axis_config_get_log_files(config))
+		axis_log_files_keep_early(TRUE);
 	/* A fatal signal leaves its stack in the log (axis-crash.h). */
 	axis_crash_report_install("axis", "axisd " AXIS_VERSION " (" AXIS_GIT_SHA ")");
 	/* No other process of its user (a helper among them) may read its
@@ -2586,6 +2653,7 @@ main(int argc, char **argv)
 		g_critical("%s", error->message);
 		return 1;
 	}
+	open_log_files(config);
 
 	status = run(config, data, &error);
 	axis_outbound_watch_stop();
@@ -2593,6 +2661,8 @@ main(int argc, char **argv)
 		g_critical("%s", error->message);
 	else
 		g_info("stopped");
+	/* What is queued for the files is written before the process ends. */
+	axis_log_files_shutdown();
 	/* Not by way of exit(), whatever the status: the destructors of the
 	 * plugins' objects would run in this thread, unguarded and for as long as
 	 * they like, while calls that were given up may still run. */

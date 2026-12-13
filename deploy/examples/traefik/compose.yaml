@@ -10,6 +10,15 @@
 #
 #   docker compose up -d
 
+# What Docker or Podman keeps of each container's standard error: three files
+# of 10 MB at most.  Axis writes and rotates log files of its own in its data
+# volume besides (../../README.md, "Log files").
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   traefik:
     # EDIT: pin the Traefik version you have tested.  Not one before 3.6.1
@@ -19,6 +28,7 @@ services:
     # host name.  (Seen with Traefik 3.3 and Docker 29; 3.6.25 worked.)
     image: docker.io/library/traefik:v3.6
     restart: unless-stopped
+    logging: *logging
     command:
       - --providers.docker=true
       # Only containers with traefik.enable=true are routed.
@@ -65,6 +75,7 @@ services:
     # EDIT: the published image, or AXIS_IMAGE=localhost/axis:latest.
     image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:0.1.0-rc7}
     restart: unless-stopped
+    logging: *logging
     user: "${PUID:-1000}:${PGID:-1000}"
     read_only: true
     cap_drop:
@@ -136,6 +147,7 @@ services:
   postgres:
     image: docker.io/library/postgres:17
     restart: unless-stopped
+    logging: *logging
     user: "999:999"
     read_only: true
     cap_drop:

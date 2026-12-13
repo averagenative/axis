@@ -110,6 +110,10 @@ spec:
             # range there is 10.44.250.0/28).
             - name: AXIS_TRUSTED_PROXIES
               value: 10.42.0.0/16
+            # JSON lines on standard error, which the kubelet keeps and
+            # rotates (containerLogMaxSize, 10 MiB by default), and in the
+            # log files Axis writes and rotates itself in the data volume,
+            # under logs/ (../../README.md, "Log files").
             - name: AXIS_LOG_FORMAT
               value: json
             # Prometheus (optional): put a token in the secret as

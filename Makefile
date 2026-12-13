@@ -178,6 +178,7 @@ CORE_SOURCES := \
 	$(SRCDIR)/api/axis-worker-proto.c \
 	$(SRCDIR)/core/axis-crash.c \
 	$(SRCDIR)/core/axis-log.c \
+	$(SRCDIR)/core/axis-log-files.c \
 	$(SRCDIR)/disc/axis-disc.c \
 	$(SRCDIR)/disc/axis-disc-assemble.c \
 	$(SRCDIR)/disc/axis-disc-ifo.c \
@@ -241,6 +242,7 @@ AXIS_WORKER    := $(OUTDIR)/axis-worker
 PORTAL_SHARED_SOURCES := \
 	$(SRCDIR)/core/axis-proxy.c \
 	$(SRCDIR)/core/axis-proxy-resolver.c \
+	$(SRCDIR)/web/axis-access-log.c \
 	$(SRCDIR)/web/axis-login-throttle.c \
 	$(SRCDIR)/web/axis-secret.c \
 	$(SRCDIR)/web/axis-web-auth-input.c \

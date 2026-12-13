@@ -124,6 +124,24 @@ axis_log_format_json(
 );
 
 /**
+ * axis_log_stamp:
+ * @time_us: a real time, as g_get_real_time() gives
+ *
+ * Returns: (transfer full): the time as a line begins with it: UTC with
+ *   milliseconds, "2026-11-27T17:54:06.123Z"
+ */
+gchar *
+axis_log_stamp(gint64 time_us);
+
+/* Appends @text as a JSON string, quotes included: valid UTF-8 (invalid
+ * sequences become U+FFFD), '"', '\' and every control character escaped. */
+void
+axis_log_append_json_string(
+	GString     *out,
+	const gchar *text
+);
+
+/**
  * axis_log_init:
  * @threshold: messages below this level are dropped
  *
@@ -131,6 +149,11 @@ axis_log_format_json(
  * message, in the text format until axis_log_set_format()).  GLib allows a
  * writer to be installed once per process, so call this once, early in
  * main().  Use axis_log_set_level() afterwards.
+ *
+ * The writer also gives each line it writes to the installed log files
+ * (core/axis-log-files.h), if any: to axis.log, and a message that begins
+ * "audit: " to audit.log as well.  A message longer than
+ * %AXIS_LOG_FILES_MAX_MESSAGE bytes is cut there, and only there.
  */
 void
 axis_log_init(AxisLogLevel threshold);

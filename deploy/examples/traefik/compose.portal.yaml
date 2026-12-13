@@ -70,6 +70,15 @@
 #
 # Change the lines marked EDIT.
 
+# What Docker or Podman keeps of each container's standard error: three files
+# of 10 MB at most.  Axis writes and rotates log files of its own in its data
+# volume besides (../../README.md, "Log files").
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   traefik:
     # Whatever the portal's own container asks Traefik for is refused (403),
@@ -142,6 +151,7 @@ services:
     image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:0.1.0-rc7}
     entrypoint: ["/usr/bin/axis-portal"]
     restart: unless-stopped
+    logging: *logging
     user: "${PUID:-1000}:${PGID:-1000}"
     read_only: true
     tmpfs:

@@ -159,8 +159,34 @@ port = 7800
 level = info
 
 # text (the default), or json: one JSON object per line, with the members
-# time, level, domain and message.
+# time, level, domain and message.  The log files use it too.
 # format = text
+
+# Beside standard error, the daemon writes axis.log (the same lines),
+# access.log (a line for each request to the web interface), api.log (a line
+# for each request of a worker or the request portal) and audit.log (what
+# accounts did), and rotates them itself (deploy/README.md, "Log files").
+# false writes no files.
+# files = true
+
+# The folder of the log files, an absolute path.  Empty: logs in the data
+# directory.
+# dir =
+
+# A file that would grow past this is rotated (64KiB to 1GiB).
+# max_size = 10MiB
+
+# Rotated files kept of each log, and of audit.log (0 to 1000).
+# keep = 10
+# keep_audit = 20
+
+# The most the log files may take together; the oldest rotated files are
+# removed first (1MiB to 1TiB).
+# max_total = 500MiB
+
+# true: access.log has a line for static files, the icons and the probes'
+# successes too.
+# access_routine = false
 
 [setup]
 # The first administrator, created when the daemon starts and no account

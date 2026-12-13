@@ -64,6 +64,7 @@
 
 #include <glib.h>
 #include <htmx-glib.h>
+#include <libsoup/soup.h>
 
 #include "core/axis-proxy.h"
 
@@ -246,6 +247,16 @@ axis_web_limits_set_sources(
 	AxisWebLimitsTrustedFunc  trusted,
 	AxisWebLimitsExemptFunc   exempt,
 	gpointer                  user_data
+);
+
+/* The client of @message as the limits see it: the connection's address,
+ * or the client a trusted proxy forwards for (axis_proxy_resolve(), with
+ * the list the limits judge proxies by).  For the access log of a request
+ * answered before the auth looked at it.  Transfer full. */
+gchar *
+axis_web_limits_client_of(
+	AxisWebLimits     *self,
+	SoupServerMessage *message
 );
 
 /* One paragraph for the administrators' pages when a cap has refused

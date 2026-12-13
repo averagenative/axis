@@ -23,6 +23,7 @@
 #include <libsoup/soup.h>
 #include <string.h>
 
+#include "web/axis-access-log.h"
 #include "web/axis-web-headers.h"
 
 #define LIMITS_KEY    "axis-web-limits"
@@ -106,6 +107,22 @@ trusted_of(AxisWebLimits *self)
 	AxisProxyList *list = self->trusted != NULL ? self->trusted(self->sources_data) : NULL;
 
 	return list != NULL ? list : self->own_trusted;
+}
+
+gchar *
+axis_web_limits_client_of(
+	AxisWebLimits     *self,
+	SoupServerMessage *message
+){
+	gchar *client = NULL;
+	gboolean https = FALSE;
+
+	g_return_val_if_fail(self != NULL && message != NULL, NULL);
+
+	axis_proxy_resolve(trusted_of(self), soup_server_message_get_remote_host(message), FALSE,
+		soup_message_headers_get_list(soup_server_message_get_request_headers(message), "X-Forwarded-For"), NULL,
+		&client, &https);
+	return client;
 }
 
 /* "/api/v1/worker" itself, or anything below it. */
@@ -397,6 +414,9 @@ answer_now(
 	Linger *linger;
 	gsize done = 0;
 
+	/* Before the connection is taken from libsoup, which then reports the
+	 * request no more (and taking it says the client went away). */
+	axis_access_log_refused(message, status, strlen(text));
 	io = soup_server_message_steal_connection(message);
 	if (io == NULL) {
 		SoupMessageHeaders *response = soup_server_message_get_response_headers(message);

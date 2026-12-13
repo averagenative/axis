@@ -1624,7 +1624,7 @@ static const struct
 	{ AXIS_NAV_SYSTEM_GENERAL, "Settings|Modules|File naming|Plugins|Notices" },
 	{ AXIS_NAV_SYSTEM_SOURCES, "Indexers|Download clients|Movie and TV details|YouTube downloader|Migrate" },
 	{ AXIS_NAV_SYSTEM_ACCESS, "Users|Reverse proxies|Request portal|Outbound network" },
-	{ AXIS_NAV_SYSTEM_HEALTH, "Database|Helper programs|Setup guide" },
+	{ AXIS_NAV_SYSTEM_HEALTH, "Database|Helper programs|Log files|Setup guide" },
 };
 
 /* Spec: Every System page is in exactly one group. */

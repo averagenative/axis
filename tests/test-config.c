@@ -1357,6 +1357,75 @@ test_log_format(void)
 	assert_config_error(error, "AXIS_LOG_FORMAT", "text or json");
 }
 
+/* Spec (deployment): Log files written and rotated by Axis.  The defaults,
+ * the folder in the data directory unless log.dir is set, sizes in the units
+ * the settings use, the bounds, and the environment over the file. */
+static void
+test_log_files(void)
+{
+	static const gchar *const bad[][2] = {
+		{ "AXIS_LOG_FILES", "yes" }, { "AXIS_LOG_DIR", "logs" }, { "AXIS_LOG_DIR", "/var/lib/../axis" },
+		{ "AXIS_LOG_MAX_SIZE", "10" }, { "AXIS_LOG_MAX_SIZE", "2GiB" }, { "AXIS_LOG_MAX_SIZE", "ten" },
+		{ "AXIS_LOG_KEEP", "1001" }, { "AXIS_LOG_KEEP", "-1" }, { "AXIS_LOG_KEEP_AUDIT", "many" },
+		{ "AXIS_LOG_MAX_TOTAL", "512KiB" }, { "AXIS_LOG_ACCESS_ROUTINE", "1" }
+	};
+	g_autoptr(AxisConfig) config = axis_config_new();
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *description = NULL;
+	g_auto(GStrv) env = make_env("AXIS_LOG_MAX_SIZE", "2MiB", "AXIS_LOG_KEEP_AUDIT", "40", "AXIS_LOG_FILES", "false",
+		NULL);
+	guint i;
+
+	g_assert_true(axis_config_get_log_files(config));
+	dir = axis_config_dup_log_dir(config);
+	g_assert_cmpstr(dir, ==, "/var/lib/axis/logs");
+	g_clear_pointer(&dir, g_free);
+	g_assert_cmpuint(axis_config_get_log_max_size(config), ==, 10 * 1024 * 1024);
+	g_assert_cmpuint(axis_config_get_log_keep(config), ==, 10);
+	g_assert_cmpuint(axis_config_get_log_keep_audit(config), ==, 20);
+	g_assert_cmpuint(axis_config_get_log_max_total(config), ==, G_GUINT64_CONSTANT(500) * 1024 * 1024);
+	g_assert_false(axis_config_get_log_access_routine(config));
+	description = axis_config_describe(config);
+	g_assert_nonnull(strstr(description, "log_files=true log_dir=/var/lib/axis/logs log_max_size=10485760 log_keep=10 "
+		"log_keep_audit=20 log_max_total=524288000 log_access_routine=false"));
+	g_clear_pointer(&description, g_free);
+
+	/* The folder follows the data directory until it is set. */
+	g_assert_true(axis_config_load_data(config, "[data]\ndir = /srv/made-up\n", &error));
+	g_assert_no_error(error);
+	dir = axis_config_dup_log_dir(config);
+	g_assert_cmpstr(dir, ==, "/srv/made-up/logs");
+	g_clear_pointer(&dir, g_free);
+
+	g_assert_true(axis_config_load_data(config, "[log]\ndir = /var/log/axis/\nmax_size = 64KiB\nkeep = 0\n"
+		"max_total = 1GiB\naccess_routine = true\n", &error));
+	g_assert_no_error(error);
+	dir = axis_config_dup_log_dir(config);
+	g_assert_cmpstr(dir, ==, "/var/log/axis");
+	g_clear_pointer(&dir, g_free);
+	g_assert_cmpuint(axis_config_get_log_max_size(config), ==, 64 * 1024);
+	g_assert_cmpuint(axis_config_get_log_keep(config), ==, 0);
+	g_assert_cmpuint(axis_config_get_log_max_total(config), ==, G_GUINT64_CONSTANT(1024) * 1024 * 1024);
+	g_assert_true(axis_config_get_log_access_routine(config));
+
+	g_assert_true(axis_config_apply_environment(config, env, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(axis_config_get_log_max_size(config), ==, 2 * 1024 * 1024);
+	g_assert_cmpuint(axis_config_get_log_keep_audit(config), ==, 40);
+	g_assert_false(axis_config_get_log_files(config));
+
+	for (i = 0; i < G_N_ELEMENTS(bad); i++) {
+		g_auto(GStrv) one = make_env(bad[i][0], bad[i][1], NULL);
+
+		g_assert_false(axis_config_apply_environment(config, one, &error));
+		g_assert_nonnull(error);
+		if (strstr(error->message, bad[i][0]) == NULL)
+			g_error("%s=%s: the message does not name the variable: %s", bad[i][0], bad[i][1], error->message);
+		g_clear_error(&error);
+	}
+}
+
 /* Spec (outbound-binding): The setting.  outbound.bind: none by default, an
  * interface or an address in canonical form, from the file or the
  * environment; a bad value stops the start and says what is expected; and an
@@ -1547,6 +1616,7 @@ main(int argc, char **argv)
 	g_test_add_func("/config/metrics/token-rules", test_metrics_token_rules);
 	g_test_add_func("/config/database/wait", test_database_wait);
 	g_test_add_func("/config/log/format", test_log_format);
+	g_test_add_func("/config/log/files", test_log_files);
 	g_test_add_func("/config/outbound", test_outbound);
 	g_test_add_func("/config/server/proxies", test_proxy_settings);
 	g_test_add_func("/config/server/proxies-invalid", test_proxy_settings_invalid);

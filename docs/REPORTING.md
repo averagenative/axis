@@ -75,7 +75,15 @@ Axis writes one line for each event to standard error. Each line starts with the
    kubectl -n axis logs deploy/axisd --since-time=2026-11-30T10:00:00Z | awk '$1 <= "2026-11-30T10:05:00"'
    ```
 
-3. If the problem is a crash, take the crash report whole. It is one line that holds `crashed: signal`, then one line for each stack frame:
+3. Axis also keeps its log in files of its own, in `logs/` in its data directory ([Log files](../deploy/README.md#log-files)). They help when the container's log has already been rotated away. An administrator can download them from **System**, then **Health**, then **Log files**, or read them in the container. Take the same window from them, by the time at the start of each line:
+
+   ```sh
+   docker compose exec axis sh -c 'cat /var/lib/axis/logs/axis.log.1 /var/lib/axis/logs/axis.log' | awk '$1 >= "2026-11-30T10:00:00" && $1 <= "2026-11-30T10:05:00"'
+   ```
+
+   If a request failed (a page that answered with an error, a worker that was refused), take its lines of `access.log` or `api.log` from the same window as well. Each has the status Axis answered.
+
+4. If the problem is a crash, take the crash report whole. It is one line that holds `crashed: signal`, then one line for each stack frame:
 
    ```sh
    docker compose logs --no-log-prefix axis | grep -A 40 "crashed: signal"
@@ -128,7 +136,7 @@ A report is public. Redact it before you file it.
 
 1. Remove every API key, token, password and cookie. Remove every database URL with a password. Do not replace a secret with a part of it.
 2. Replace every real title, file name and release name with a made-up one. If the title itself is the bug, give its pattern instead, for example "a title that ends in a year" or "a title with a colon and an accented letter".
-3. Replace every host name, user name, home path and IP address. Replace the name of every private indexer or tracker.
+3. Replace every host name, user name, home path and IP address. Replace the name of every private indexer or tracker. A line of `access.log` or `api.log` holds the account's name and the client's address, and its path can hold a title's or a folder's name: replace all three. The paths hold no query string, and the links for media players are already written as `[hidden]`.
 4. Keep each replacement the same everywhere in the report, so that a log line and a step still match.
 5. Read the finished report once more from the top, as a stranger.
 
