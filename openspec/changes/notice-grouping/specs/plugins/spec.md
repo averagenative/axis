@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A notice of a title's grab, download or import names its one thing
-The events of grabs, of downloads other than `download.progress`, of imports and `file.linked` SHALL carry the episodes they are about in words such as `S05E03` and their count, the season when the episodes are of one, the path of the page in Axis where a person acts on the event, and whether a person asked for it. The page SHALL be the releases of the episode or of the season for a grab or a download of a series, the series at the season for an import of a series, the movie for a movie, and the import itself for an import that needs a person or waits. An event SHALL count as asked for by a person when it is of a release a person chose, of a manual search, of **Search now** of a movie or of one episode, of the search that adding a title starts within 15 minutes of a person adding it, or of an import a person asked for, overrode or assigned; **Search now** of a season or of a series SHALL NOT count. `download.failed` and `download.gone` SHALL say whether Axis puts the release on the blocklist and whether it looks for another, by the follow-up's own rules, and for a series how many aired, monitored episodes have no file; `download.failed` SHALL carry the kind of its reason. The Webhook notifier's line of such an event SHALL name the title, its year, the episodes, and for a grab or a download the release; SHALL say why in the plain words that the download layer recorded; SHALL say what Axis does about a failed download only when the event says so; and SHALL end with the absolute link when the address of Axis for links is set.
+The events of grabs, of downloads other than `download.progress`, of imports and `file.linked` SHALL carry the episodes they are about in words such as `S05E03` and their count, the season when the episodes are of one, the path of the page in Axis where a person acts on the event, and whether a person asked for it. The page SHALL be the releases of the episode or of the season for a grab or a download of a series, the series at the season for an import of a series, the movie for a movie, and the import itself for an import that needs a person or waits. An event SHALL count as asked for by a person when it is of a release a person chose, of a manual search, of **Search now** of a movie or of one episode, of the search that adding a movie starts within 15 minutes of a person adding it (a movie placed for a request of the request portal included), or of an import a person asked for, overrode or assigned; **Search now** of a season or of a series SHALL NOT count, and neither SHALL the search that adding a series starts, whoever added it and however soon after. `download.failed` and `download.gone` SHALL say whether Axis puts the release on the blocklist and whether it looks for another, by the follow-up's own rules, and for a series how many aired, monitored episodes have no file; `download.failed` SHALL carry the kind of its reason. The Webhook notifier's line of such an event SHALL name the title, its year, the episodes, and for a grab or a download the release; SHALL say why in the plain words that the download layer recorded; SHALL say what Axis does about a failed download only when the event says so; and SHALL end with the absolute link when the address of Axis for links is set.
 
 #### Scenario: An automatic download of one episode fails
 - **WHEN** a download of S05E03 that Axis grabbed fails because the posting is incomplete
@@ -15,6 +15,10 @@ The events of grabs, of downloads other than `download.progress`, of imports and
 - **WHEN** a release of **Search now** of a season fails
 - **THEN** its event does not count as asked for by a person
 
+#### Scenario: A person adds a movie or a series
+- **WHEN** a release of the search that Axis starts when a person adds a movie fails within 15 minutes of the adding, and so does a release of the search that Axis starts when a person adds a series
+- **THEN** the event of the movie counts as asked for by a person, and the event of the series does not
+
 #### Scenario: An import of a season finishes
 - **WHEN** an import of a series' season 5 finishes
 - **THEN** its event links to the series at season 5, and an import of it that needs a person links to the import
@@ -25,6 +29,10 @@ Each Webhook notifier destination SHALL have **Group repeated events**, **Off** 
 #### Scenario: Fifteen failures of one series
 - **WHEN** fifteen automatic downloads of one series fail within a few minutes, for a destination that groups by title
 - **THEN** the first is sent at once, the others are held, and once the series has been quiet for the quiet time one summary says how many more failed, for which reasons, what Axis does, which episodes, and how many still have no file, with a link to the series at the season
+
+#### Scenario: A person adds series with many episodes
+- **WHEN** a person adds five series with hundreds of episodes, and the downloads of Axis's searches for them fail one after the other, for a destination that groups by title
+- **THEN** the first failure of each series is sent at once and the others of that series are held and sent as summaries
 
 #### Scenario: A title that is never quiet
 - **WHEN** failures of one series keep coming every four minutes with a quiet time of five

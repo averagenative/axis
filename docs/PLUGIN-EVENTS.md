@@ -275,8 +275,10 @@ following:
 - A release of a search that a person started: a manual search, or **Search
   now** of a movie or of one episode. **Search now** of a season or of a
   whole series is work for Axis on many episodes, and does not count.
-- A release of the search that Axis makes when a person adds a movie or a
-  series, for 15 minutes after it was added.
+- A release of the search that Axis makes when a person adds a movie, for 15
+  minutes after it was added. A movie added for a request of the request
+  portal counts too. The search that Axis makes when a person adds a series
+  does not count, even right after: it is work for Axis on many episodes.
 - An import that a person started, allowed with **Import anyway**, or whose
   files they assigned.
 

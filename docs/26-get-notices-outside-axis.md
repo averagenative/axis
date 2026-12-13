@@ -496,6 +496,12 @@ made on its own:
    held again. Once the title has been quiet for the quiet time, the next
    event is sent at once again.
 
+For example, when you add a series, Axis searches for all of its episodes on
+its own, so the events of those searches are grouped. You get the first
+failed download of the series at once, so you know that the search started,
+and the rest as summaries. When you add a movie, its first search is yours:
+see [What is never held](#what-is-never-held).
+
 Each destination groups on its own, and so does each kind of event: the
 failed downloads and the finished imports of one title come in separate
 summaries.
@@ -544,9 +550,11 @@ These are always sent at once, each on its own:
   - A release of a manual search, and of **Search now** of a movie or of one
     episode. **Search now** of a season or of a whole series is work that
     Axis does on many episodes, so its events are grouped.
-  - A release of the search that Axis makes when a person adds a title, for
-    15 minutes after it was added. A title added for a request of the
-    request portal counts too.
+  - A release of the search that Axis makes when a person adds a movie, for
+    15 minutes after the movie was added. A movie added for a request of the
+    request portal counts too. This applies to movies only: the searches
+    that Axis makes when you add a series are grouped, even right after you
+    add it.
   - An import that a person asked for, allowed with **Import anyway**, or
     whose files a person assigned.
 - **Something needs your attention** and **Something no longer needs your

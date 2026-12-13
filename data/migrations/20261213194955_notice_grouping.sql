@@ -26,11 +26,14 @@
 -- force, a YouTube video picked: the grab's manual), one of a search a
 -- person started (a manual search, cause 'list'; Search now of a movie or of
 -- one episode, cause 'manual'), one of the search Axis makes when a person
--- adds a title (cause 'added') for 15 minutes after it was added, and an
--- import a person asked for, allowed (Import anyway) or assigned.  Search now
--- of a season or a whole series is not: it is work for Axis on many
--- episodes.  The webhook plugin sends what is by hand at once, and groups the
--- rest by title (plugins/webhook.c).
+-- adds a movie (cause 'added') for 15 minutes after it was added (a movie
+-- placed for a portal request has the person who decided it, or the
+-- requester, as added_by), and an import a person asked for, allowed (Import
+-- anyway) or assigned.  Search now of a season or a whole series is not, nor
+-- a search of a series that adding it starts: both are work for Axis on many
+-- episodes, the case the grouping is for.  The webhook plugin sends what is
+-- by hand at once, and groups the rest by title (plugins/webhook.c), the
+-- first event of a kind for a title at once too.
 --
 -- The webhook plugin's destinations in use (with an address) get "group"
 -- (and "group_2" to "group_5") "By title" where it is not set: the setting's
@@ -73,12 +76,11 @@ CREATE FUNCTION plugin_grab_facts(p_module text, p_grab bigint, p_at timestamptz
 		SELECT jsonb_build_object('episodes', g.holds, 'episode_count', nullif(ep.n, 0), 'season', ep.season,
 			'link', '/series/' || g.series_id || '/releases' || CASE WHEN g.episode_id IS NOT NULL AND ep.n <= 1
 				THEN '?episode=' || g.episode_id WHEN ep.season IS NOT NULL THEN '?season=' || ep.season ELSE '' END,
-			'by_hand', g.manual OR coalesce(s.cause = 'list' OR (s.cause = 'manual' AND s.scope = 'episode'), false)
-				OR coalesce(s.cause = 'added' AND v.added_by IS NOT NULL AND p_at < v.added_at + interval '15 minutes', false),
+			'by_hand', g.manual OR coalesce(s.cause = 'list' OR (s.cause = 'manual' AND s.scope = 'episode'), false),
 			'blocklist', CASE WHEN p_failed THEN g.protocol <> 'youtube' END,
 			'retry', CASE WHEN p_failed THEN g.set_aside IS DISTINCT FROM 'hand' END,
 			'missing', CASE WHEN p_failed THEN plugin_series_missing(g.series_id) END)
-		FROM series_grab g JOIN series v ON v.id = g.series_id LEFT JOIN series_search s ON s.id = g.search_id
+		FROM series_grab g LEFT JOIN series_search s ON s.id = g.search_id
 		CROSS JOIN LATERAL (SELECT count(*) AS n, CASE WHEN min(e.season_number) = max(e.season_number)
 			THEN min(e.season_number) ELSE g.season_number END AS season
 			FROM series_grab_episode ge JOIN series_episode e ON e.id = ge.episode_id WHERE ge.grab_id = g.id) ep

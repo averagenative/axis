@@ -599,12 +599,10 @@ test_notice_facts(Fixture *fx, gconstpointer data)
 	fails(fx, "UPDATE series_grab SET search_id = 23");
 	field_is(fx, "by_hand", "true");
 	events_are(fx, "download.failed");
-	/* Of the search when a person added the series: for 15 minutes. */
+	/* Of the search when a person added the series: not by hand, even at
+	 * once (it is work on many episodes; movies only count). */
 	fails(fx, "UPDATE series_search SET cause = 'added' WHERE id = 20; UPDATE series_grab SET search_id = 20;"
 		" UPDATE series SET added_by = 'root', added_at = now() - interval '5 minutes'");
-	field_is(fx, "by_hand", "true");
-	events_are(fx, "download.failed");
-	fails(fx, "UPDATE series SET added_at = now() - interval '20 minutes'");
 	field_is(fx, "by_hand", "false");
 	events_are(fx, "download.failed");
 	/* A release a person chose, set aside by hand: no new search. */
@@ -662,6 +660,23 @@ test_notice_facts(Fixture *fx, gconstpointer data)
 	field_is(fx, "by_hand", "true");
 	field_is(fx, "blocklist", NULL);
 	events_are(fx, "grab.sent");
+	/* Of the search when a person added the movie: for 15 minutes; when no
+	 * person added it, not. */
+	put(fx, "UPDATE download SET state = 'downloading' WHERE id = 9; UPDATE movie_search SET cause = 'added' WHERE id = 24;"
+		" UPDATE movie_grab SET search_id = 24; UPDATE movie SET added_by = 'root', added_at = now() - interval '5 minutes'");
+	run(fx, "UPDATE download SET state = 'failed', failure = 'incomplete' WHERE id = 9");
+	field_is(fx, "by_hand", "true");
+	events_are(fx, "download.failed");
+	put(fx, "UPDATE download SET state = 'downloading' WHERE id = 9;"
+		" UPDATE movie SET added_at = now() - interval '20 minutes'");
+	run(fx, "UPDATE download SET state = 'failed', failure = 'incomplete' WHERE id = 9");
+	field_is(fx, "by_hand", "false");
+	events_are(fx, "download.failed");
+	put(fx, "UPDATE download SET state = 'downloading' WHERE id = 9;"
+		" UPDATE movie SET added_by = NULL, added_at = now() - interval '5 minutes'");
+	run(fx, "UPDATE download SET state = 'failed', failure = 'incomplete' WHERE id = 9");
+	field_is(fx, "by_hand", "false");
+	events_are(fx, "download.failed");
 }
 
 /* Whoever makes the change, and however its search path is set: the change is

@@ -33,7 +33,7 @@ One slice. Tests use a real database, a local server, the tests' own clock and m
 
 - [x] 6.1 `tests/test-download-words.c`: SABnzbd's texts, a torrent client's and none, and a text that Axis does not know, without its addresses; idempotent.
 - [x] 6.2 `tests/test-plugin-builtins.c`, `/plugin-builtins/webhook/group/*`: the line and its link, by hand at once, the first at once and the next held, the quiet time, the longest wait, a summary of one, a restart, Off, what is never held, the JSON summary, a series' imports.
-- [x] 6.3 `tests/test-plugin-events.c`, `/plugin-events/notice-facts`: the fields of a failed download, a grab and an import, for a series and a movie, by hand and not.
+- [x] 6.3 `tests/test-plugin-events.c`, `/plugin-events/notice-facts`: the fields of a failed download, a grab and an import, for a series and a movie, by hand and not; the search that adding a movie starts is by hand for 15 minutes, and the search that adding a series starts is not.
 - [x] 6.4 `tests/test-web-notify.c`, `/web-notify/grouping`; `tests/test-db-migrate.c`, `/db/migrate/notice-grouping`; `tests/test-download-sabnzbd.c` and `tests/fuzz/fuzz-download-sabnzbd.c` for the plain words.
 
 ## 7. Documentation
