@@ -292,6 +292,7 @@ register_routes(
 	axis_web_modules_register_page(self, web);
 	axis_web_outbound_register_page(self, web);
 	axis_web_sandbox_register_page(self, web);
+	axis_web_logs_register_page(self, web);
 }
 
 static const gchar *const log_level_choices[] = { "config", "debug", "info", "warning", "error", NULL };
@@ -362,6 +363,7 @@ static const AxisNavEntry nav_entries[] = {
 	{ "Modules", "/admin/modules", 20, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_GENERAL, 0 },
 	{ "Outbound network", "/admin/network", 40, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_ACCESS, 0 },
 	{ "Helper programs", "/admin/helpers", 20, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_HEALTH, 0 },
+	{ "Log files", "/admin/logs", 30, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_HEALTH, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
 

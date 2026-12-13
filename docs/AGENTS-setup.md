@@ -116,6 +116,12 @@ After that, each of these is optional and has its own page:
 2. Search [Troubleshoot by symptom](23-troubleshoot-by-symptom.md) for its
    words.
 3. Read the **What can go wrong** table on the page for the part you use.
-4. If it is a fault in Axis, follow [Report a problem](REPORTING.md). File a
+4. Read the log around the time it happened: standard error of the `axis`
+   container, or Axis's own files in `logs/` in its data directory
+   (`/var/lib/axis/logs` in the image). `axis.log` has the same lines as
+   standard error; `access.log` has a line for each request with its status,
+   so a page that failed shows there; `api.log` has a worker's and the
+   request portal's requests ([Log files](../deploy/README.md#log-files)).
+5. If it is a fault in Axis, follow [Report a problem](REPORTING.md). File a
    report only when the person asked for it or approved it, show them the
    finished report first, and redact it as that page says.

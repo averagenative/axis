@@ -170,6 +170,12 @@ test_exact_compose(void)
 		"    container_name: axis-worker-desk\n"
 		"    entrypoint: [\"/usr/bin/axis-worker\"]\n"
 		"    restart: unless-stopped\n"
+		"    # What Docker or Podman keeps of its standard error, at most.\n"
+		"    logging:\n"
+		"      driver: json-file\n"
+		"      options:\n"
+		"        max-size: \"10m\"\n"
+		"        max-file: \"3\"\n"
 		"    # Your own user (PUID and PGID in .env): it reads the token file,\n"
 		"    # and writes through the mounts as you do.\n"
 		"    user: \"${PUID:-1000}:${PGID:-1000}\"\n"
@@ -453,6 +459,7 @@ assert_invariants(
 		assert_has(text, "    pids_limit: 512\n");
 		assert_has(text, "    tmpfs:\n      - /run/secrets:rw,noexec,nosuid,size=64k,mode=0755\n      - /tmp:rw,noexec,nosuid,size=256m,mode=1777\n");
 		assert_has(text, "    user: \"${PUID:-1000}:${PGID:-1000}\"\n");
+		assert_has(text, "    logging:\n      driver: json-file\n      options:\n        max-size: \"10m\"\n");
 		assert_lacks(text, "privileged");
 		break;
 	case AXIS_ATTACH_TOOL_QUADLET:

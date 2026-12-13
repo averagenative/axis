@@ -16,6 +16,15 @@ Start with three places that see the most:
   changes nothing
   ([Check the database](14-back-up-restore-and-repair-the-database.md#check-the-database)).
 
+When a page or a worker misbehaves and the screen says too little, read the
+log. **System**, then **Health**, then **Log files** lists Axis's own log
+files, and an administrator can download each one: `axis.log` has every line
+of the log, `access.log` a line for each request to the web interface with
+its status and the account, `api.log` a line for each request of a worker or
+the request portal, and `audit.log` what accounts did
+([Log files](../deploy/README.md#log-files)). The same log goes to standard
+error, which `docker compose logs axis` or `kubectl logs` shows.
+
 If nothing here explains the problem, see [Report a problem](REPORTING.md)
 for what to gather and how to file it, for a person or for an agent.
 
@@ -129,6 +138,8 @@ Open **Activity**, then **Imports**. An import that waits says why under
 | "No helper program is run: the sandbox is enforced, and this machine lacks" a layer | **Sandbox for helper programs** is **Enforce**, and the kernel or the container runtime does not offer a required layer. Nothing is probed, converted or fetched from YouTube. | **System**, then **Health**, then **Helper programs**; [The helper programs' sandbox](../deploy/README.md#the-helper-programs-sandbox) |
 | "The helper programs run without" a layer | The sandbox is best effort, and a required layer is missing on this machine. Axis works, with less protection. Without the file system rules, YouTube is held (see [YouTube cannot run](#youtube-cannot-run)). | **System**, then **Health**, then **Helper programs**; [The helper programs' sandbox](../deploy/README.md#the-helper-programs-sandbox) |
 | "could not be started: it was not run, because its sandbox could not be set up:" and a reason | A probe, a conversion or a YouTube download was refused by the sandbox. The reason says which layer or folder. | **System**, then **Health**, then **Helper programs** |
+| "Axis cannot write its log files:" or "Axis writes no log files since it started:" and a reason | The log folder can't be created or written: the data volume is full or read-only, the folder belongs to another user, every user may write it, or a symbolic link is at a log file's name. Axis goes on, and its log still goes to standard error. | **System**, then **Health**, then **Log files**; [Log files](../deploy/README.md#log-files) |
+| A worker's request fails, and the worker's log says the daemon refused it | The worker's token is wrong, or the worker is of another release. `api.log` has one line for each of its requests, with the status Axis answered. | **System**, then **Health**, then **Log files**; [Run conversions on a worker](11-run-conversions-on-a-worker.md#what-can-go-wrong) |
 
 ## Verified
 
@@ -139,5 +150,5 @@ Open **Activity**, then **Imports**. An import that waits says why under
   the test suite. The messages about imports, conversions, workers,
   YouTube, the helper programs' sandbox and the outbound interface are
   covered by the test suite, with
-  stand-ins for the services. None of the rows was checked against every
+  stand-ins for the services. So are the messages about the log files. None of the rows was checked against every
   real service that can cause it.

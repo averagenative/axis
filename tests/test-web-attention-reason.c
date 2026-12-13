@@ -238,6 +238,7 @@ static const Case cases[] = {
 	{ "library.unread", "", 3, "-", NULL, NULL, 0, NULL,
 	  "No file in the library is listed as unreadable now, down from 3.", T },
 	{ "library.unscanned", "", 1, "-", NULL, NULL, 0, NULL, "No library folder is without a complete scan now.", T },
+	{ "logs.unwritable", "", 1, "-", NULL, NULL, 0, NULL, "Axis writes its log files again.", T },
 	{ "meta.no_key", "tmdb", 1, "-", NULL, NULL, 0, NULL, "A TMDb key is set now, or Axis no longer needs one.", T },
 	{ "meta.no_key", "tvdb", 1, "-", NULL, NULL, 0, NULL,
 	  "A TheTVDB key is set now, or no series follows TheTVDB's numbering any more.", T },

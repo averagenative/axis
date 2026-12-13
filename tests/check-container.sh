@@ -15,6 +15,8 @@
 #     certificate verification) with a throwaway TLS listener on 127.0.0.1
 #     whose certificate it is given the CA of, and refuses the same
 #     listener without that CA
+#   - every service of the example caps what the runtime keeps of its log
+#     (logging: driver json-file, max-size)
 #   - both services become healthy, in the order the example asks for
 #   - the daemon runs as a non-root user, with no capabilities, no new
 #     privileges and a read-only root filesystem
@@ -251,6 +253,9 @@ done
 	&& y '.services.axis.volumes[]' | grep -qx 'axis-data:/var/lib/axis' \
 	&& pass "axis: its data directory is the named volume axis-data" \
 	|| fail "axis: its data directory is the named volume axis-data"
+[ "$(y '[.services[] | select((.logging.options."max-size" // "") == "")] | length')" = 0 ] \
+	&& pass "every service caps what the runtime keeps of its log (logging: max-size)" \
+	|| fail "every service caps what the runtime keeps of its log (logging: max-size)"
 y '(.services.postgres.environment // {}) | keys | .[]' | grep -qx POSTGRES_PASSWORD_FILE \
 	&& ! y '(.services.postgres.environment // {}) | keys | .[]' | grep -qx POSTGRES_PASSWORD \
 	&& pass "postgres: the password comes from a secret" || fail "postgres: the password comes from a secret"

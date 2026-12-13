@@ -13,6 +13,7 @@
 
 #include "api/axis-worker-proto.h"
 #include "axis-version.h"
+#include "web/axis-access-log.h"
 
 #define REQUEST_KEY    "axis-web"
 #define KEEP_CACHE_KEY "axis-web-keep-cache-policy"
@@ -776,6 +777,23 @@ unanswered(
 
 /* ── Middleware ─────────────────────────────────────────────────── */
 
+/* Who sent the request, as the auth decided it, for its line in the access
+ * log (web/axis-access-log.h): the account signed in, the client's address
+ * behind the trusted proxies, and on the worker API the worker. */
+static void
+note_access(HtmxRequest *request)
+{
+	const AxisAuthState *state = axis_web_auth_state(request);
+	g_autofree gchar *caller = NULL;
+
+	if (state == NULL)
+		return;
+	if (state->worker_name != NULL)
+		caller = g_strconcat("worker:", state->worker_name, NULL);
+	axis_access_log_note(htmx_request_get_message(request), state->user_id != 0 ? state->username : NULL,
+		state->client_address, caller);
+}
+
 static void
 web_middleware(
 	HtmxContext        *context,
@@ -791,6 +809,7 @@ web_middleware(
 	g_object_set_data(G_OBJECT(request), REQUEST_KEY, self);
 
 	next(context, next_data);
+	note_access(request);
 
 	response = htmx_context_get_response(context);
 	if (response == NULL) {

@@ -238,7 +238,14 @@ interface and kept in the database.
 | `AXIS_TVDB_KEY` / `_FILE` | none | TheTVDB's API key, instead of setting it in the web interface. Use the `_FILE` form. |
 | `AXIS_TVDB_PIN` / `_FILE` | none | TheTVDB's subscriber PIN, only for a user-supported key. Use the `_FILE` form. |
 | `AXIS_LOG_LEVEL` | `info` | `debug`, `info`, `warning` or `error` |
-| `AXIS_LOG_FORMAT` | `text` | `json`: one JSON object per line ([Logs](#logs)) |
+| `AXIS_LOG_FORMAT` | `text` | `json`: one JSON object per line ([Logs](#logs)), in the log files too |
+| `AXIS_LOG_FILES` | `true` | `false`: Axis writes no log files, only standard error ([Log files](#log-files)) |
+| `AXIS_LOG_DIR` | `logs` in the data directory | The folder of the log files, an absolute path |
+| `AXIS_LOG_MAX_SIZE` | `10MiB` | The size at which a log file is rotated (`64KiB` to `1GiB`) |
+| `AXIS_LOG_KEEP` | `10` | Rotated files kept of each log (`0` to `1000`) |
+| `AXIS_LOG_KEEP_AUDIT` | `20` | Rotated files kept of `audit.log` (`0` to `1000`) |
+| `AXIS_LOG_MAX_TOTAL` | `500MiB` | The most the log files may take together; the oldest rotated files go first (`1MiB` to `1TiB`) |
+| `AXIS_LOG_ACCESS_ROUTINE` | `false` | `true`: `access.log` has a line for static files, icons and successful probes too |
 | `AXIS_CORE_DUMPS` | not set | `1`: `axisd` (and an `axis-worker` given it) stays dumpable, so that the kernel can write a core dump of it ([When a program crashes](#when-a-program-crashes)). Without it, no other process of its user can read its memory. |
 | `AXIS_LISTEN_HOST`, `AXIS_LISTEN_PORT` | `0.0.0.0`, `7800` in the image | Where it listens. This server's own worker reaches it over loopback, so it must listen on `0.0.0.0` or a loopback address ([This server's own worker](#this-servers-own-worker)) |
 | `AXIS_CONVERT_ON_THIS_SERVER` | not set | `off` or `on`: whether this server converts files itself, instead of the setting **Convert on this server** ([This server's own worker](#this-servers-own-worker)). Not set, the setting decides; it is on by default. |
@@ -589,7 +596,9 @@ before it is remembered again. Its size
 is capped (Settings, Movie and TV details, "Artwork kept, at most"). Axis creates the
 directory if it is missing (its parent must exist). This server's own worker
 keeps its scratch and state folders in `this-server/` there (mode 0700): a
-conversion's short-lived files and the measurement of its encoders.
+conversion's short-lived files and the measurement of its encoders. Axis
+writes its log files in `logs/` there (mode 0750), 500 MiB at most by
+default ([Log files](#log-files)).
 
 ## Your disks
 
@@ -1790,6 +1799,82 @@ takes effect at once, and one line in the log says so. Choose **As the
 configuration says** to go back to `AXIS_LOG_LEVEL`. The setting applies to
 `axisd` only: `axis-worker` and `axis-portal` take their level from their own
 configuration.
+
+### Log files
+
+Beside standard error, `axisd` writes its log into files of its own and
+rotates them itself, the same under Compose, Kubernetes, Quadlet or a bare
+install. The files are in `logs/` in the data directory
+(`/var/lib/axis/logs` in the image), or in the folder `AXIS_LOG_DIR` names:
+
+| File | What it holds |
+| --- | --- |
+| `axis.log` | Every line standard error gets, in the same format |
+| `access.log` | One line for each request to the web interface |
+| `api.log` | One line for each request of a worker (the worker API) or of the request portal (the portal API) |
+| `audit.log` | The lines that begin `audit:`: sign-ins, accounts and settings changed, and what else an account did. They are in `axis.log` too. |
+
+A file that would grow past `AXIS_LOG_MAX_SIZE` (10 MiB) is renamed to
+`access.log.1`, the one before to `access.log.2` and so on, and a new file is
+begun. Of each log the newest `AXIS_LOG_KEEP` (10) rotated files are kept, of
+`audit.log` `AXIS_LOG_KEEP_AUDIT` (20). Then, while the log files add up to
+more than `AXIS_LOG_MAX_TOTAL` (500 MiB), the oldest rotated file is removed.
+Axis counts and removes only these names and their numbered files, never
+another file in the folder.
+
+A line of `access.log` has these fields, separated by one space, `-` for one
+that is empty:
+
+    2026-11-18T11:06:40.123Z made-up-admin 192.0.2.10 GET /movies/12 200 5120 12
+
+That is the time the request ended (UTC, milliseconds), the account signed in,
+the client's address (the client a [trusted proxy](#behind-a-proxy) forwards
+for, else the connection's), the method, the path, the status, the bytes of
+the response body and the milliseconds the request took. A line of `api.log`
+has one more field after the time, who called: `worker:` and the worker's
+name, or `portal:` and the number of the portal's token. A request the client
+gave up on before Axis answered has the status `0`. An event stream (the live
+updates of the pages) is one line, when it ends, with how long it was open.
+
+With `AXIS_LOG_FORMAT=json` each line is one JSON object with the members
+`time`, `caller` (`api.log` only), `user`, `client`, `method`, `path`,
+`status`, `bytes` and `ms`, `null` for a field that is empty:
+
+    {"time":"2026-11-18T11:06:40.123Z","user":"made-up-admin","client":"192.0.2.10","method":"GET","path":"/movies/12","status":200,"bytes":5120,"ms":12}
+
+What the lines never hold: a password, a cookie, a CSRF token, an API key or
+token, a header, a form or any other request body, or a query string (the
+path is written without it). A path that carries a secret, the link a media
+player gets (`/play/file/...`), has that part written as `[hidden]`. A
+control character, a space, a quote or a backslash in a field is written as
+`\xHH`, so a request can't add a line or a field of its own; a field longer
+than 1024 bytes (a path) or 128 bytes (a name) is cut and ends with `...`.
+
+By default `access.log` leaves out the requests that would fill it with
+nothing to read: static files, the icons a browser asks for, and the probes
+`/livez`, `/readyz` and `/healthz`, while they succeed. One of them that
+fails is logged. `AXIS_LOG_ACCESS_ROUTINE=true` logs them all.
+
+To read the files, open **System**, **Health**, **Log files** in the web
+interface: it lists each file with its size and when it was last written, and
+an administrator can download each one. In a container you can also read
+them where they are, for example `docker compose exec axis tail -f
+/var/lib/axis/logs/access.log`.
+
+Writing a line never waits for the disk: lines are queued in memory and
+written by a thread of their own, without an `fsync`. If the folder can't
+be created or written, Axis says so once on standard error and under
+**Needs attention**, and goes on without the files; its log still goes to
+standard error. If the folder is removed while Axis runs, Axis creates it
+again. Axis does not write through a symbolic link at a log file's name, and
+refuses a folder that every user may write. A crash report goes to standard
+error only.
+
+`axis-worker` and `axis-portal` write no log files; their log goes to
+standard error, which the container runtime keeps. The Compose examples cap
+what Docker or Podman keeps of each container's standard error with
+`logging: driver: json-file` and `max-size`/`max-file`; on Kubernetes the
+kubelet rotates it (`containerLogMaxSize`, 10 MiB by default).
 
 ### When a program crashes
 

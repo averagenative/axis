@@ -19,6 +19,15 @@
 # Everything is plain Compose Specification, so Docker Compose and Podman
 # Compose both read it.
 
+# What Docker or Podman keeps of each container's standard error: three files
+# of 10 MB at most.  Axis writes and rotates log files of its own in its data
+# volume besides (../../README.md, "Log files").
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   axis:
     # EDIT: the published image (the release candidate 0.1.0-rc7 for now; the
@@ -26,6 +35,7 @@ services:
     # `make container` builds locally: AXIS_IMAGE=localhost/axis:latest
     image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:0.1.0-rc7}
     restart: unless-stopped
+    logging: *logging
 
     # Never root.  PUID and PGID pick the user and group; the image works with
     # any (an arbitrary user id with group 0 too), and only the data volume
@@ -135,6 +145,7 @@ services:
     entrypoint: ["/usr/bin/axis-worker"]
     profiles: ["worker"]
     restart: unless-stopped
+    logging: *logging
 
     # As locked down as axis.  Besides /tmp (its scratch and state
     # directories) the worker writes only in .axis-work at the top of a
@@ -212,6 +223,7 @@ services:
     # axis_database_url at it and remove this service.
     image: docker.io/library/postgres:17
     restart: unless-stopped
+    logging: *logging
 
     # The image's own user, started directly: the usual start-as-root-then-
     # drop dance needs capabilities that are dropped here.

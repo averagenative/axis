@@ -89,6 +89,27 @@ axis_web_auth_new(
 );
 
 /**
+ * axis_web_auth_is_routine_request:
+ * @path: a request's path
+ * @status: what it was answered
+ *
+ * Whether the access log leaves the request out unless log.access_routine
+ * says otherwise: a static file, one of the icons a browser asks for at the
+ * site root, or a probe (/livez, /readyz, /healthz), answered with less than
+ * 400.  A failure of any of them is logged.
+ */
+gboolean
+axis_web_auth_is_routine_request(
+	const gchar *path,
+	guint        status
+);
+
+/* The prefixes of the paths whose next part is a secret (the links for a
+ * media player, /play/file/<token>): what the access log masks. */
+const gchar *const *
+axis_web_auth_secret_path_prefixes(void);
+
+/**
  * axis_web_auth_new_with_admin:
  * @admin_username: (nullable): setup.admin_username
  * @admin_password: (nullable): setup.admin_password; given with

@@ -13,12 +13,22 @@
 
 x-axis-user: &axis-user "${PUID:-1000}:${PGID:-1000}"
 
+# What Docker or Podman keeps of each container's standard error: three files
+# of 10 MB at most.  Axis writes and rotates log files of its own in its data
+# volume besides (../../README.md, "Log files").
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   axis:
     # EDIT: the published image, or AXIS_IMAGE=localhost/axis:latest for one
     # built with `make container`.
     image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:0.1.0-rc7}
     restart: unless-stopped
+    logging: *logging
     # The same user and group as the download clients below, so that the
     # files each one writes the others can read, link and rename.
     user: *axis-user
@@ -115,6 +125,7 @@ services:
   postgres:
     image: docker.io/library/postgres:17
     restart: unless-stopped
+    logging: *logging
     user: "999:999"
     read_only: true
     cap_drop:
@@ -160,6 +171,7 @@ services:
     # EDIT: pin a version you have tested.
     image: lscr.io/linuxserver/prowlarr:latest
     restart: unless-stopped
+    logging: *logging
     environment:
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
@@ -178,6 +190,7 @@ services:
     # EDIT: pin a version you have tested.
     image: lscr.io/linuxserver/sabnzbd:latest
     restart: unless-stopped
+    logging: *logging
     environment:
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
@@ -199,6 +212,7 @@ services:
     # EDIT: pin a version you have tested.
     image: lscr.io/linuxserver/deluge:latest
     restart: unless-stopped
+    logging: *logging
     environment:
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}

@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "core/axis-proxy.h"
+#include "web/axis-access-log.h"
 #include "web/axis-login-throttle.h"
 #include "web/axis-password.h"
 #include "web/axis-web-auth-portal.h"
@@ -399,6 +400,14 @@ portal_gate(
 		htmx_context_set_response(context, response);
 		return;
 	}
+	/* The access log names the portal by its token's number, never by the
+	 * token. */
+	{
+		g_autofree gchar *caller = g_strdup_printf("portal:%" G_GINT64_FORMAT, id);
+
+		axis_access_log_note(message, NULL, NULL, caller);
+	}
+
 	/* The token's budget: every request that presents it, whatever it asks,
 	 * so that a portal in the wrong hands cannot keep the daemon busy; but a
 	 * call that the person's own budget then refuses gives its share back
@@ -1839,6 +1848,7 @@ handle_operation(
 
 		if (!axis_web_auth_portal_person(self->auth, req->proof, &user_id, &name))
 			return no_proof();
+		axis_access_log_note(htmx_request_get_message(request), name, NULL, NULL);
 		wait = budget_take(&self->by_person, user_id, now);
 		if (wait > 0) {
 			budget_give_back(&self->by_token, gate->token);

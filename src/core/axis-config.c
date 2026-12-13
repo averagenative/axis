@@ -5,8 +5,10 @@
 
 #include "core/axis-config.h"
 #include "core/axis-error.h"
+#include "core/axis-log-files.h"
 #include "core/axis-outbound-parse.h"
 #include "core/axis-proxy.h"
+#include "core/axis-setting-units.h"
 #include "storage/axis-storage-path.h"
 
 #include <string.h>
@@ -30,6 +32,13 @@ struct _AxisConfig
 	gboolean      database_schema_warn;	/* database.schema_check is warn */
 	AxisLogLevel  log_level;
 	AxisLogFormat log_format;
+	gboolean      log_files;
+	gchar        *log_dir;		/* "": the folder logs of data_dir; else absolute, normalised */
+	guint64       log_max_size;
+	guint         log_keep;
+	guint         log_keep_audit;
+	guint64       log_max_total;
+	gboolean      log_access_routine;
 	guint         jobs_grace_period;
 	gchar        *jobs_concurrency;	/* normalised "queue:n,queue:n", or NULL */
 	guint         worker_lease;
@@ -102,6 +111,13 @@ static gboolean set_statement_timeout(AxisConfig *cfg, const gchar *value, const
 static gboolean set_lock_timeout(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_schema_check(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_log_format(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
+static gboolean set_log_files(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
+static gboolean set_log_dir(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
+static gboolean set_log_max_size(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
+static gboolean set_log_keep(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
+static gboolean set_log_keep_audit(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
+static gboolean set_log_max_total(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
+static gboolean set_log_access_routine(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_admin_username(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_admin_password(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_metrics_token(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
@@ -141,6 +157,13 @@ static const Setting settings[] = {
 	{ "database", "schema_check", "AXIS_DATABASE_SCHEMA_CHECK", set_schema_check, FALSE, FALSE },
 	{ "log",      "level",        "AXIS_LOG_LEVEL",          set_level,        FALSE, FALSE },
 	{ "log",      "format",       "AXIS_LOG_FORMAT",         set_log_format,   FALSE, FALSE },
+	{ "log",      "files",        "AXIS_LOG_FILES",          set_log_files,    FALSE, FALSE },
+	{ "log",      "dir",          "AXIS_LOG_DIR",            set_log_dir,      FALSE, FALSE },
+	{ "log",      "max_size",     "AXIS_LOG_MAX_SIZE",       set_log_max_size, FALSE, FALSE },
+	{ "log",      "keep",         "AXIS_LOG_KEEP",           set_log_keep,     FALSE, FALSE },
+	{ "log",      "keep_audit",   "AXIS_LOG_KEEP_AUDIT",     set_log_keep_audit, FALSE, FALSE },
+	{ "log",      "max_total",    "AXIS_LOG_MAX_TOTAL",      set_log_max_total, FALSE, FALSE },
+	{ "log",      "access_routine", "AXIS_LOG_ACCESS_ROUTINE", set_log_access_routine, FALSE, FALSE },
 	{ "jobs",     "concurrency",  "AXIS_JOBS_CONCURRENCY",   set_concurrency,  FALSE, FALSE },
 	{ "jobs",     "grace_period", "AXIS_JOBS_GRACE_PERIOD",  set_grace_period, FALSE, FALSE },
 	{ "workers",  "lease",        "AXIS_WORKER_LEASE",       set_worker_lease, FALSE, FALSE },
@@ -186,6 +209,13 @@ axis_config_new(void)
 	self->database_lock_timeout = AXIS_CONFIG_DEFAULT_LOCK_TIMEOUT;
 	self->log_level = AXIS_CONFIG_DEFAULT_LOG_LEVEL;
 	self->log_format = AXIS_LOG_FORMAT_TEXT;
+	self->log_files = TRUE;
+	self->log_dir = g_strdup("");
+	self->log_max_size = AXIS_LOG_FILES_DEFAULT_MAX_BYTES;
+	self->log_keep = AXIS_LOG_FILES_DEFAULT_KEEP;
+	self->log_keep_audit = AXIS_LOG_FILES_DEFAULT_KEEP_AUDIT;
+	self->log_max_total = AXIS_LOG_FILES_DEFAULT_MAX_TOTAL;
+	self->log_access_routine = FALSE;
 	self->jobs_grace_period = AXIS_CONFIG_DEFAULT_GRACE_PERIOD;
 	self->jobs_concurrency = NULL;
 	self->worker_lease = AXIS_CONFIG_DEFAULT_WORKER_LEASE;
@@ -213,6 +243,7 @@ config_clear(AxisConfig *self)
 	secret_free(self->database_url);
 	g_free(self->jobs_concurrency);
 	g_free(self->data_dir);
+	g_free(self->log_dir);
 	g_free(self->plugins_dir);
 	g_free(self->admin_username);
 	secret_free(self->admin_password);
@@ -251,6 +282,7 @@ config_copy(const AxisConfig *self)
 	copy->database_url = g_strdup(self->database_url);
 	copy->jobs_concurrency = g_strdup(self->jobs_concurrency);
 	copy->data_dir = g_strdup(self->data_dir);
+	copy->log_dir = g_strdup(self->log_dir);
 	copy->plugins_dir = g_strdup(self->plugins_dir);
 	copy->admin_username = g_strdup(self->admin_username);
 	copy->admin_password = g_strdup(self->admin_password);
@@ -899,6 +931,148 @@ set_log_format(
 	}
 
 	return TRUE;
+}
+
+/* "true" or "false" into @flag. */
+static gboolean
+parse_bool(
+	const gchar  *value,
+	const gchar  *label,
+	gboolean     *flag,
+	GError      **error
+){
+	if (g_strcmp0(value, "true") != 0 && g_strcmp0(value, "false") != 0) {
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG, "%s: expected true or false", label);
+		return FALSE;
+	}
+	*flag = strcmp(value, "true") == 0;
+	return TRUE;
+}
+
+static gboolean
+set_log_files(
+	AxisConfig  *cfg,
+	const gchar *value,
+	const gchar *label,
+	GError     **error
+){
+	return parse_bool(value, label, &cfg->log_files, error);
+}
+
+static gboolean
+set_log_access_routine(
+	AxisConfig  *cfg,
+	const gchar *value,
+	const gchar *label,
+	GError     **error
+){
+	return parse_bool(value, label, &cfg->log_access_routine, error);
+}
+
+/* Empty (the folder logs of the data directory), or an absolute path as the
+ * data directory's is. */
+static gboolean
+set_log_dir(
+	AxisConfig  *cfg,
+	const gchar *value,
+	const gchar *label,
+	GError     **error
+){
+	g_autofree gchar *normalised = NULL;
+	const gchar *problem = NULL;
+
+	if (value == NULL || (*value != '\0' && !axis_storage_path_normalize(value, TRUE, &normalised, &problem))) {
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG, "%s: the log folder %s (expected an absolute path such as "
+			"/var/lib/axis/logs, or nothing for the folder logs in the data directory)", label,
+			problem != NULL ? problem : "is not a path");
+		return FALSE;
+	}
+	g_free(cfg->log_dir);
+	cfg->log_dir = normalised != NULL ? g_steal_pointer(&normalised) : g_strdup("");
+	return TRUE;
+}
+
+/* A size as axis_setting_parse_byte_size() reads it, from @min to @max. */
+static gboolean
+parse_log_size(
+	const gchar  *value,
+	const gchar  *label,
+	const gchar  *what,
+	guint64       min,
+	guint64       max,
+	guint64      *bytes,
+	GError      **error
+){
+	gint64 parsed = 0;
+
+	if (value == NULL || !axis_setting_parse_byte_size(value, &parsed) || parsed < 0 || (guint64)parsed < min ||
+	    (guint64)parsed > max) {
+		g_autofree gchar *low = g_format_size_full(min, G_FORMAT_SIZE_IEC_UNITS);
+		g_autofree gchar *high = g_format_size_full(max, G_FORMAT_SIZE_IEC_UNITS);
+
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG, "%s: invalid %s '%s' (expected a size such as 10MiB, from "
+			"%s to %s)", label, what, value != NULL ? value : "", low, high);
+		return FALSE;
+	}
+	*bytes = (guint64)parsed;
+	return TRUE;
+}
+
+static gboolean
+set_log_max_size(
+	AxisConfig  *cfg,
+	const gchar *value,
+	const gchar *label,
+	GError     **error
+){
+	return parse_log_size(value, label, "size of a log file", AXIS_CONFIG_MIN_LOG_MAX_SIZE,
+		AXIS_CONFIG_MAX_LOG_MAX_SIZE, &cfg->log_max_size, error);
+}
+
+static gboolean
+set_log_max_total(
+	AxisConfig  *cfg,
+	const gchar *value,
+	const gchar *label,
+	GError     **error
+){
+	return parse_log_size(value, label, "size of the log folder", AXIS_CONFIG_MIN_LOG_MAX_TOTAL,
+		AXIS_CONFIG_MAX_LOG_MAX_TOTAL, &cfg->log_max_total, error);
+}
+
+static gboolean
+parse_log_keep(
+	const gchar  *value,
+	const gchar  *label,
+	guint        *keep,
+	GError      **error
+){
+	if (!parse_uint(value, 0, AXIS_LOG_FILES_MAX_KEEP, keep)) {
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_CONFIG, "%s: invalid count '%s' (expected a number of rotated "
+			"files from 0 to %d)", label, value != NULL ? value : "", AXIS_LOG_FILES_MAX_KEEP);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+static gboolean
+set_log_keep(
+	AxisConfig  *cfg,
+	const gchar *value,
+	const gchar *label,
+	GError     **error
+){
+	return parse_log_keep(value, label, &cfg->log_keep, error);
+}
+
+static gboolean
+set_log_keep_audit(
+	AxisConfig  *cfg,
+	const gchar *value,
+	const gchar *label,
+	GError     **error
+){
+	return parse_log_keep(value, label, &cfg->log_keep_audit, error);
 }
 
 /* Only its presence and length are checked here; the web layer applies
@@ -2117,15 +2291,68 @@ axis_config_redact_url(const gchar *url)
 	return result;
 }
 
+gboolean
+axis_config_get_log_files(AxisConfig *self)
+{
+	g_return_val_if_fail(self != NULL, TRUE);
+	return self->log_files;
+}
+
+gchar *
+axis_config_dup_log_dir(AxisConfig *self)
+{
+	g_return_val_if_fail(self != NULL, NULL);
+	if (self->log_dir[0] != '\0')
+		return g_strdup(self->log_dir);
+	return g_build_filename(self->data_dir, AXIS_LOG_FILES_DEFAULT_DIR_NAME, NULL);
+}
+
+guint64
+axis_config_get_log_max_size(AxisConfig *self)
+{
+	g_return_val_if_fail(self != NULL, AXIS_LOG_FILES_DEFAULT_MAX_BYTES);
+	return self->log_max_size;
+}
+
+guint
+axis_config_get_log_keep(AxisConfig *self)
+{
+	g_return_val_if_fail(self != NULL, AXIS_LOG_FILES_DEFAULT_KEEP);
+	return self->log_keep;
+}
+
+guint
+axis_config_get_log_keep_audit(AxisConfig *self)
+{
+	g_return_val_if_fail(self != NULL, AXIS_LOG_FILES_DEFAULT_KEEP_AUDIT);
+	return self->log_keep_audit;
+}
+
+guint64
+axis_config_get_log_max_total(AxisConfig *self)
+{
+	g_return_val_if_fail(self != NULL, AXIS_LOG_FILES_DEFAULT_MAX_TOTAL);
+	return self->log_max_total;
+}
+
+gboolean
+axis_config_get_log_access_routine(AxisConfig *self)
+{
+	g_return_val_if_fail(self != NULL, FALSE);
+	return self->log_access_routine;
+}
+
 gchar *
 axis_config_describe(AxisConfig *self)
 {
 	g_autofree gchar *url = NULL;
 	g_autofree gchar *wait = NULL;
+	g_autofree gchar *log_dir = NULL;
 
 	g_return_val_if_fail(self != NULL, NULL);
 
 	url = axis_config_redact_url(self->database_url);
+	log_dir = axis_config_dup_log_dir(self);
 	if (self->database_wait == AXIS_CONFIG_WAIT_FOREVER)
 		wait = g_strdup("forever");
 	else
@@ -2140,7 +2367,9 @@ axis_config_describe(AxisConfig *self)
 		"jobs_concurrency=%s jobs_grace_period=%u worker_lease=%u "
 		"data_dir=%s first_admin=%s metrics=%s outbound_bind=%s outbound_bind_scope=%s head_timeout=%u "
 		"body_timeout=%u idle_timeout=%u max_connections=%u max_connections_per_address=%u portal_listen_host=%s "
-		"portal_listen_port=%u portal_peers=%s convert_on_this_server=%s",
+		"portal_listen_port=%u portal_peers=%s convert_on_this_server=%s log_files=%s log_dir=%s "
+		"log_max_size=%" G_GUINT64_FORMAT " log_keep=%u log_keep_audit=%u log_max_total=%" G_GUINT64_FORMAT " "
+		"log_access_routine=%s",
 		self->host, (guint)self->port,
 		self->trusted_proxies[0] != '\0' ? self->trusted_proxies : "(none)",
 		self->secure_cookies == AXIS_SECURE_COOKIES_ALWAYS ? "always" : "auto",
@@ -2160,5 +2389,7 @@ axis_config_describe(AxisConfig *self)
 		self->idle_timeout, self->max_connections, self->max_per_address,
 		self->portal_host != NULL ? self->portal_host : self->host, (guint)self->portal_port,
 		self->portal_peers[0] != '\0' ? self->portal_peers : "(none)",
-		self->convert_on_this_server != NULL ? self->convert_on_this_server : "(the Settings page)");
+		self->convert_on_this_server != NULL ? self->convert_on_this_server : "(the Settings page)",
+		self->log_files ? "true" : "false", log_dir, self->log_max_size, self->log_keep, self->log_keep_audit,
+		self->log_max_total, self->log_access_routine ? "true" : "false");
 }

@@ -1,8 +1,9 @@
 # storage.yaml - the daemon's data directory and the one media volume
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# axis-data: the daemon's own files (artwork it can fetch again).  Small,
-# one pod at a time.
+# axis-data: the daemon's own files (artwork it can fetch again, and its log
+# files in logs/, which it rotates itself and holds to 500 MiB:
+# AXIS_LOG_MAX_TOTAL).  Small, one pod at a time.
 #
 # axis-media: downloads AND library, on one volume, mounted once at /data
 # in every pod that touches them (Axis, the workers, and the download

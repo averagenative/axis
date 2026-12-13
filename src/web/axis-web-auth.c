@@ -147,6 +147,31 @@ axis_web_auth_is_public_path(const gchar *path)
 }
 
 gboolean
+axis_web_auth_is_routine_request(
+	const gchar *path,
+	guint        status
+){
+	static const gchar *const routine[] = {
+		"/livez", "/readyz", "/healthz", "/favicon.ico", "/apple-touch-icon.png",
+		"/apple-touch-icon-precomposed.png", NULL
+	};
+
+	if (path == NULL || status >= 400)
+		return FALSE;
+	return g_str_has_prefix(path, AXIS_WEB_STATIC_PREFIX) || g_strv_contains(routine, path);
+}
+
+const gchar *const *
+axis_web_auth_secret_path_prefixes(void)
+{
+	static const gchar *const prefixes[] = {
+		AXIS_WEB_PREVIEW_LINK_PREFIX "file/", AXIS_WEB_PREVIEW_LINK_PREFIX "trial/", NULL
+	};
+
+	return prefixes;
+}
+
+gboolean
 axis_web_auth_is_public_pattern(const gchar *pattern)
 {
 	guint i;
