@@ -1,7 +1,18 @@
 /*
  * axis-web-browser-actions.c - the Library pages' actions: scan a root,
- * probe the files under a folder again
+ * probe the files under a folder again, forget the files a person removed
+ * that the last scan did not find
  * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ *   POST /library/files/forget   "I removed these: forget them now": the
+ *                                ticked files of All files (pick_<id>), or
+ *                                which=all: every file the list's filter
+ *                                ("filter", in the address's own form)
+ *                                holds now that the last scan did not find,
+ *                                at most AXIS_LIBRARY_FORGET_MAX, refused
+ *                                when a scan completed since the list was
+ *                                shown ("since"); then back to the list
+ *                                with what became of them
  *
  * An action only creates jobs: it marks what is to be done in the index and
  * puts the work on the queue, whose de-duplication keys make a second
@@ -14,8 +25,11 @@
 
 #include "web/axis-web-browser-private.h"
 
+#include <string.h>
+
 #include "db/axis-db-error.h"
 #include "web/axis-web-place.h"
+#include "web/axis-web-unmonitor.h"
 
 typedef struct
 {
@@ -215,11 +229,231 @@ handle_reprobe(
 	return axis_web_browser_dispatch(user_data, request, reprobe_run, reprobe_done, work, action_work_free);
 }
 
+/* ── I removed these: forget them now ──────────────────────────── */
+
+/* The parts of a redirect's address that are its notice's. */
+static const gchar *const notice_keys[] = {
+	AXIS_WEB_PLACE_DONE, AXIS_WEB_PLACE_AT, "forgot", "there", "away", "unchecked", "scanned", "busy", "gone", NULL
+};
+
+gchar *
+axis_web_browser_query_without_notice(const gchar *query)
+{
+	g_auto(GStrv) parts = NULL;
+	GString *kept;
+	guint i;
+
+	if (query == NULL)
+		return NULL;
+	parts = g_strsplit(query, "&", -1);
+	kept = g_string_new(NULL);
+	for (i = 0; parts[i] != NULL; i++) {
+		const gchar *equals = strchr(parts[i], '=');
+		gsize length = equals != NULL ? (gsize)(equals - parts[i]) : strlen(parts[i]);
+		gboolean notice = FALSE;
+		guint k;
+
+		for (k = 0; notice_keys[k] != NULL; k++)
+			notice = notice || (strlen(notice_keys[k]) == length && strncmp(parts[i], notice_keys[k], length) == 0);
+		if (notice)
+			continue;
+		g_string_append_printf(kept, "%s%s", kept->len > 0 ? "&" : "", parts[i]);
+	}
+	return g_string_free(kept, FALSE);
+}
+
+guint
+axis_web_browser_query_count(
+	HtmxRequest *request,
+	const gchar *name
+){
+	const gchar *text = htmx_request_get_query_param(request, name);
+	gsize i;
+
+	if (text == NULL || text[0] == '\0' || strlen(text) > 6)
+		return 0;
+	for (i = 0; text[i] != '\0'; i++) {
+		if (!g_ascii_isdigit(text[i]))
+			return 0;
+	}
+	return (guint)g_ascii_strtoull(text, NULL, 10);
+}
+
+typedef struct
+{
+	GArray               *ids;	/* gint64 */
+	gboolean              all;
+	AxisLibraryFilter     filter;	/* the list's, to come back to */
+	gint64                since;	/* the newest complete scan the list knew */
+	gchar                *user;
+	gboolean              stale;	/* a scan completed since */
+	AxisLibraryForgotten  result;
+	GError               *error;
+} ForgetWork;
+
+static void
+forget_work_free(gpointer data)
+{
+	ForgetWork *work = data;
+
+	g_clear_pointer(&work->ids, g_array_unref);
+	axis_library_filter_clear(&work->filter);
+	g_free(work->user);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+/* Every file the list's filter holds now that the last scan did not find,
+ * at most AXIS_LIBRARY_FORGET_MAX, in the list's order. */
+static gboolean
+forget_list(
+	AxisWebBrowser  *self,
+	ForgetWork      *work,
+	GError         **error
+){
+	AxisLibraryFilter filter;
+	gboolean ok = TRUE;
+	guint pages;
+
+	axis_library_filter_copy(&filter, &work->filter);
+	filter.state = "suspected";
+	filter.after = 0;
+	filter.since = 0;
+	for (pages = 0; ok && work->ids->len < AXIS_LIBRARY_FORGET_MAX && pages <= AXIS_LIBRARY_FORGET_MAX /
+	     AXIS_LIBRARY_PAGE_SIZE; pages++) {
+		AxisFileList *list = NULL;
+		guint i;
+
+		ok = axis_library_list_files(self->library, &filter, &list, error);
+		if (!ok)
+			break;
+		for (i = 0; i < list->files->len && work->ids->len < AXIS_LIBRARY_FORGET_MAX; i++) {
+			const AxisBrowseFile *file = g_ptr_array_index(list->files, i);
+
+			g_array_append_val(work->ids, file->id);
+		}
+		filter.after = list->next;
+		axis_file_list_free(list);
+		if (filter.after <= 0)
+			break;
+	}
+	axis_library_filter_clear(&filter);
+	return ok;
+}
+
+static void
+forget_run(
+	AxisWebBrowser *self,
+	gpointer        data
+){
+	ForgetWork *work = data;
+
+	if (work->all) {
+		gint64 latest = 0;
+
+		if (!axis_library_latest_scan(self->library, work->filter.root_id, &latest, &work->error))
+			return;
+		if (latest > work->since) {
+			work->stale = TRUE;
+			return;
+		}
+		if (!forget_list(self, work, &work->error))
+			return;
+	}
+	axis_library_forget_suspected(self->library, work->ids, work->user, &work->result, &work->error);
+}
+
+static HtmxResponse *
+forget_done(
+	AxisWebBrowser *self,
+	HtmxRequest    *request,
+	gpointer        data
+){
+	ForgetWork *work = data;
+	AxisLibraryFilter plain;
+	g_autofree gchar *query = NULL;
+	g_autoptr(GString) location = NULL;
+	const struct
+	{
+		const gchar *name;
+		guint        value;
+	} counts[] = {
+		{ "forgot", work->result.forgotten }, { "there", work->result.there }, { "away", work->result.away },
+		{ "unchecked", work->result.unchecked }, { "scanned", work->result.found_by_scan },
+		{ "busy", work->result.busy }, { "gone", work->result.gone }
+	};
+	guint i;
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	if (work->stale)
+		return axis_web_error_respond(request, 409, "Nothing was forgotten", "A scan has completed since this list "
+			"was shown, so the list may be out of date. Load the list again, and choose again.");
+	axis_web_storage_audit(request, "library: forgot %u of %u files the last scan did not find", work->result.forgotten,
+		work->ids->len);
+	/* Back to the list as it was asked for (re-written from the filter, so
+	 * that nothing of the post but the filter's own values is in it). */
+	axis_library_filter_copy(&plain, &work->filter);
+	plain.after = 0;
+	plain.since = 0;
+	query = axis_library_filter_to_query(&plain, FALSE);
+	axis_library_filter_clear(&plain);
+	location = g_string_new("/library/files");
+	if (query[0] != '\0')
+		g_string_append_printf(location, "?%s", query);
+	for (i = 0; i < G_N_ELEMENTS(counts); i++) {
+		if (counts[i].value > 0 || i == 0)
+			g_string_append_printf(location, "%c%s=%u", strchr(location->str, '?') != NULL ? '&' : '?',
+				counts[i].name, counts[i].value);
+	}
+	return axis_web_place_redirect(request, location->str, "forgotten", AXIS_WEB_BROWSER_FORGET_PLACE);
+}
+
+static HtmxResponse *
+handle_forget(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	ForgetWork *work = g_new0(ForgetWork, 1);
+	const gchar *filter = htmx_request_get_form_value(request, "filter");
+	const gchar *since = htmx_request_get_form_value(request, "since");
+	g_autofree gchar *query = axis_web_browser_query_without_notice(filter != NULL ? filter : "");
+	guint64 value = 0;
+
+	work->ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	if (!axis_library_filter_parse(query, &work->filter, NULL) || axis_library_filter_needs_estimator(&work->filter) ||
+	    since == NULL || !g_ascii_string_to_unsigned(since, 10, 0, G_MAXINT64, &value, NULL)) {
+		forget_work_free(work);
+		return axis_web_error_respond(request, 400, "Nothing was forgotten", "The form is not one this page offers. "
+			"Load the list again.");
+	}
+	work->since = (gint64)value;
+	/* The second button: what the list holds when it is posted. */
+	work->all = g_strcmp0(htmx_request_get_form_value(request, "which"), "all") == 0;
+	if (!work->all) {
+		gboolean all = FALSE;
+
+		if (!axis_web_unmonitor_posted(request, work->ids, &all) || all) {
+			gboolean none = work->ids->len == 0 && g_strcmp0(htmx_request_get_form_value(request, "which"),
+				"picked") == 0;
+
+			forget_work_free(work);
+			return axis_web_error_respond(request, 400, "Nothing was forgotten", none ? "Tick at least one file." :
+				"The form is not one this page offers. Load the list again.");
+		}
+	}
+	work->user = g_strdup(axis_web_request_get_username(request));
+	return axis_web_browser_dispatch(user_data, request, forget_run, forget_done, work, forget_work_free);
+}
+
 void
 axis_web_browser_register_actions(
 	AxisWebBrowser *self,
 	AxisWeb        *web
 ){
+	axis_web_route_full(web, HTMX_METHOD_POST, "/library/files/forget", AXIS_WEB_ROUTE_ADMIN, handle_forget,
+		self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/library/root/:id/scan", AXIS_WEB_ROUTE_ADMIN, handle_scan,
 		self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/library/folder/:id/probe", AXIS_WEB_ROUTE_ADMIN,

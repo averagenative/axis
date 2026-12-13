@@ -1795,6 +1795,220 @@ test_live(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&page);
 }
 
+/* ── I removed these: forget them now ──────────────────────────── */
+
+/* The newest complete scan the page knew, as its form carries it. */
+static gchar *
+since_of(const gchar *body)
+{
+	g_autoptr(GRegex) regex = g_regex_new("name=\"since\" value=\"([0-9]+)\"|value=\"([0-9]+)\" name=\"since\"", 0, 0,
+		NULL);
+	g_autoptr(GMatchInfo) info = NULL;
+	gchar *value;
+
+	g_assert_true(g_regex_match(regex, body, 0, &info));
+	value = g_match_info_fetch(info, 1);
+	if (value == NULL || value[0] == '\0') {
+		g_free(value);
+		value = g_match_info_fetch(info, 2);
+	}
+	return value;
+}
+
+static void
+remove_file(
+	Fixture     *fx,
+	const gchar *rel
+){
+	g_autofree gchar *path = g_build_filename(fx->films, rel, NULL);
+
+	g_assert_cmpint(g_unlink(path), ==, 0);
+}
+
+/* The page a post's redirect leads to. */
+static gchar *
+followed(
+	Fixture       *fx,
+	AxisTestReply *reply
+){
+	const gchar *location = axis_test_reply_header(reply, "Location");
+	AxisTestReply page;
+	gchar *body;
+
+	g_assert_cmpuint(reply->status, ==, 303);
+	g_assert_nonnull(location);
+	page = get_as(fx, fx->admin, location);
+	g_assert_cmpuint(page.status, ==, 200);
+	body = g_steal_pointer(&page.body);
+	axis_test_reply_clear(&page);
+	return body;
+}
+
+/* Spec (library-browser): I removed these: forget them now. */
+static void
+test_forget_suspected(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *since = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *link = NULL;
+	g_autoptr(GString) many = g_string_new("filter=state%3Dsuspected&since=0&which=picked");
+	AxisTestReply page;
+	AxisTestReply reply;
+	gint64 subtitle;
+	gint64 extra;
+	gint64 notes;
+	gint64 brannock;
+	gint64 alder;
+	guint i;
+
+	SKIP_WITHOUT_DB(fx);
+	tree(fx);
+	scan_now(fx);
+	subtitle = id_of(fx, "Alder (1979)/Alder.en.srt");
+	extra = id_of(fx, "Alder (1979)/Extras/making-of.mp4");
+	notes = id_of(fx, "notes.txt");
+	brannock = id_of(fx, "Brannock (1985)/Brannock.mkv");
+	alder = id_of(fx, "Alder (1979)/Alder.mkv");
+	/* Three removed by hand; the scan does not find them. */
+	remove_file(fx, "Alder (1979)/Alder.en.srt");
+	remove_file(fx, "Alder (1979)/Extras/making-of.mp4");
+	remove_file(fx, "notes.txt");
+	scan_now(fx);
+	/* And one the scan did not find that is there after all. */
+	execf(fx, "UPDATE library_file SET state = 'suspected', suspected_at = now(), suspected_scan_id ="
+		" (SELECT max(id) FROM library_scan) WHERE id = %" G_GINT64_FORMAT, brannock);
+	assert_query(fx, "SELECT count(*) FROM library_file WHERE state = 'suspected'", "4");
+
+	/* A viewer sees the list, not the form. */
+	page = get_as(fx, fx->viewer, "/library/files?state=suspected");
+	g_assert_cmpuint(page.status, ==, 200);
+	assert_contains(page.body, "4 files.");
+	assert_lacks(page.body, "forget them now");
+	assert_lacks(page.body, "pick_");
+	axis_test_reply_clear(&page);
+	/* An administrator: a tick box on each, and the two buttons. */
+	page = get_as(fx, fx->admin, "/library/files?state=suspected");
+	assert_contains(page.body, "action=\"/library/files/forget\"");
+	assert_contains(page.body, "I removed these: forget them now");
+	assert_contains(page.body, "I removed all 4 files of this list: forget them now");
+	g_free(link);
+	link = g_strdup_printf("name=\"pick_%" G_GINT64_FORMAT "\"", subtitle);
+	assert_contains(page.body, link);
+	assert_contains(page.body, "Axis first looks for each file on its disk.");
+	since = since_of(page.body);
+	axis_test_reply_clear(&page);
+	/* A file the scan found has no form around it. */
+	page = get_as(fx, fx->admin, "/library/files");
+	assert_lacks(page.body, "forget them now");
+	axis_test_reply_clear(&page);
+	/* A folder's page leads there. */
+	g_free(link);
+	link = g_strdup_printf("/library/folder/%" G_GINT64_FORMAT, dir_id(fx, "Alder (1979)"));
+	page = get_as(fx, fx->admin, link);
+	g_free(link);
+	link = g_strdup_printf("href=\"/library/files?state=suspected&amp;under=%" G_GINT64_FORMAT "\"",
+		dir_id(fx, "Alder (1979)"));
+	assert_contains(page.body, link);
+	assert_contains(page.body, "Files here and below that the last scan did not find");
+	axis_test_reply_clear(&page);
+
+	/* Refused: a viewer, none ticked, too many, a filter that is not one. */
+	form = g_strdup_printf("filter=state%%3Dsuspected&since=%s&which=picked&pick_%" G_GINT64_FORMAT "=yes", since,
+		subtitle);
+	reply = post_as(fx, fx->viewer, "/library/files/forget", form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/library/files/forget", "filter=state%3Dsuspected&since=0&which=picked");
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "Tick at least one file.");
+	axis_test_reply_clear(&reply);
+	for (i = 1; i <= AXIS_LIBRARY_FORGET_MAX + 1; i++)
+		g_string_append_printf(many, "&pick_%u=yes", i);
+	reply = post_as(fx, fx->admin, "/library/files/forget", many->str);
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/library/files/forget", "filter=nonsense%3D1&since=0&which=all");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	assert_query(fx, "SELECT count(*) FROM library_file WHERE state = 'suspected'", "4");
+
+	/* The ticked: one forgotten, one there after all, one not in the index. */
+	g_free(form);
+	form = g_strdup_printf("filter=state%%3Dsuspected&since=%s&which=picked&pick_%" G_GINT64_FORMAT "=yes&pick_%"
+		G_GINT64_FORMAT "=yes&pick_999999=yes", since, subtitle, brannock);
+	reply = post_as(fx, fx->admin, "/library/files/forget", form);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/library/files?state=suspected&forgot=1&there=1"
+		"&gone=1&done=forgotten&at=matching-files#matching-files");
+	body = followed(fx, &reply);
+	axis_test_reply_clear(&reply);
+	assert_contains(body, "The record of 1 file was removed: it was not on its disk. Its links to a movie or an "
+		"episode went with it. 1 is on its disk after all: it is left as it is, and the next scan finds it and "
+		"keeps its record. 1 was not in the index any more.");
+	assert_contains(body, "3 files.");
+	g_clear_pointer(&body, g_free);
+	g_free(link);
+	link = g_strdup_printf("SELECT count(*) FROM library_file WHERE id = %" G_GINT64_FORMAT, subtitle);
+	assert_query(fx, link, "0");
+	g_free(link);
+	link = g_strdup_printf("SELECT state FROM library_file WHERE id = %" G_GINT64_FORMAT, brannock);
+	assert_query(fx, link, "suspected");
+
+	/* The disk away: nothing is concluded from what cannot be seen. */
+	{
+		g_autofree gchar *away = g_build_filename(fx->dir, "away", NULL);
+
+		g_assert_cmpint(g_rename(fx->disk, away), ==, 0);
+		g_free(form);
+		form = g_strdup_printf("filter=state%%3Dsuspected&since=%s&which=picked&pick_%" G_GINT64_FORMAT "=yes", since,
+			notes);
+		reply = post_as(fx, fx->admin, "/library/files/forget", form);
+		g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/library/files?state=suspected&forgot=0"
+			"&away=1&done=forgotten&at=matching-files#matching-files");
+		body = followed(fx, &reply);
+		axis_test_reply_clear(&reply);
+		assert_contains(body, "No record was removed. 1 is on a disk that is away or did not answer: it is left as "
+			"it is.");
+		g_clear_pointer(&body, g_free);
+		g_assert_cmpint(g_rename(away, fx->disk), ==, 0);
+	}
+
+	/* Every file of the list: refused after a scan completed since the list
+	 * was shown, then the list as it is. */
+	reply = post_as(fx, fx->admin, "/library/files/forget", "filter=state%3Dsuspected&since=0&which=all");
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "A scan has completed since this list was shown");
+	axis_test_reply_clear(&reply);
+	assert_query(fx, "SELECT count(*) FROM library_file WHERE state = 'suspected'", "3");
+	g_free(form);
+	form = g_strdup_printf("filter=state%%3Dsuspected&since=%s&which=all", since);
+	reply = post_as(fx, fx->admin, "/library/files/forget", form);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/library/files?state=suspected&forgot=2&there=1"
+		"&done=forgotten&at=matching-files#matching-files");
+	body = followed(fx, &reply);
+	axis_test_reply_clear(&reply);
+	assert_contains(body, "The records of 2 files were removed: they were not on their disks.");
+	g_clear_pointer(&body, g_free);
+	g_free(link);
+	link = g_strdup_printf("SELECT count(*) FROM library_file WHERE id IN (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ")",
+		extra, notes);
+	assert_query(fx, link, "0");
+	/* What the scan found is untouched, on record and on disk. */
+	g_free(link);
+	link = g_strdup_printf("SELECT state FROM library_file WHERE id = %" G_GINT64_FORMAT, alder);
+	assert_query(fx, link, "present");
+	{
+		g_autofree gchar *path = g_build_filename(fx->films, "Brannock (1985)", "Brannock.mkv", NULL);
+
+		g_assert_true(g_file_test(path, G_FILE_TEST_EXISTS));
+	}
+	/* The next scan finds the one that was there and keeps its record. */
+	scan_now(fx);
+	g_free(link);
+	link = g_strdup_printf("SELECT state FROM library_file WHERE id = %" G_GINT64_FORMAT, brannock);
+	assert_query(fx, link, "present");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1816,6 +2030,7 @@ main(int argc, char **argv)
 	ADD("/web/browser/actions/scan-now", test_scan_now);
 	ADD("/web/browser/actions/reprobe-folder", test_reprobe_folder);
 	ADD("/web/browser/actions/reprobe-capped", test_reprobe_is_capped);
+	ADD("/web/browser/actions/forget-suspected", test_forget_suspected);
 	ADD("/web/browser/back-to-place", test_back_to_place);
 	ADD("/web/browser/live", test_live);
 #undef ADD
