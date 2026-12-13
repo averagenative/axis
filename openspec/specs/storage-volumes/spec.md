@@ -113,7 +113,7 @@ The engine SHALL record each online volume's total and free space at every prese
 - **THEN** each online volume shows its total and free space as of its last check, and each offline volume shows when it was last seen
 
 ### Requirement: Work area
-Each volume SHALL have a work area at its top, `.axis-work`, made by the daemon through a write guard without following links, which is the only place temporary and trial files of conversions, and DVD titles being assembled for an import (`disc-<title>-<attempt>.tmp`), are written. A DVD title's output SHALL count as accounted for while its import is open (waiting, running or blocked) and its title is being assembled, checked, or waits to be moved, and SHALL be removed by the import when its title fails or its import is dismissed; otherwise it is a leftover. Its leftovers SHALL be shown with their sizes.
+Each volume SHALL have a work area at its top, `.axis-work`, made by the daemon through a write guard without following links, which is the only place temporary and trial files of conversions, DVD titles being assembled for an import (`disc-<title>-<attempt>.tmp`), and a checked DVD title that an import takes from there because its download is the disc folder itself (`disc-<title>-<attempt>.mkv`, given that name within the work area without replacing a file), are written. A DVD title's output SHALL count as accounted for while its import is open (waiting, running or blocked) and its title is being assembled, checked, or waits to be moved, and so SHALL its `.mkv` name while its import is open and its title is checked or placed there; the output SHALL be removed by the import when its title fails or its import is dismissed; otherwise it is a leftover (such as the `.mkv` name a hardlink into the library leaves, once the import is done, which the tidy job removes after the grace time while the library's file stays). Its leftovers SHALL be shown with their sizes.
 
 #### Scenario: Created on first use
 - **WHEN** a conversion first needs a volume's work area, or an import first hands a DVD title of a download on that volume to a worker
@@ -130,6 +130,14 @@ Each volume SHALL have a work area at its top, `.axis-work`, made by the daemon 
 #### Scenario: A dismissed import's title is
 - **WHEN** an import is dismissed while its title's output is in the work area
 - **THEN** the output is removed, or, where a job still writes it, left to the tidy job as a leftover
+
+#### Scenario: A title imported from the work area
+- **WHEN** the tidy job lists a work area that holds `disc-<title>-<attempt>.mkv` of an import that is open
+- **THEN** it is not listed as a leftover and not removed
+
+#### Scenario: Its second name after the import
+- **WHEN** such a title was imported by a hardlink, and the import is done
+- **THEN** the tidy job lists the work area's name as a leftover of Axis's and removes it after the grace time, and the library's file stays
 
 ### Requirement: Conversion's writes go through the volume write layer
 Every change the daemon makes to a file for a conversion SHALL be made by the volume write layer through a write guard: settling the output's mode, owner and time in the work area, moving the output from the work area into the source's directory under a temporary name without replacing anything, renaming a trial within the work area, removing a file of the work area by its Axis name and inode, and the existing exchange, publish, retire and recycled-file removal. A library file SHALL never be removed except by retiring it into the recycle folder of its own volume.
