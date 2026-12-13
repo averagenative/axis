@@ -316,7 +316,10 @@ typedef enum
 {
 	AXIS_TV_EPISODES_OF_SERIES,	/* "{1,2}": series ids */
 	AXIS_TV_EPISODES_OF_IDS,	/* "{1,2}": episode ids */
-	AXIS_TV_EPISODES_OF_DAYS	/* "{2026-11-07,2026-11-28}": air dates, both included */
+	AXIS_TV_EPISODES_OF_DAYS,	/* "{2026-11-07,2026-11-28}": air dates, both included */
+	AXIS_TV_EPISODES_OF_SEASONS,	/* "{7,1,3}": the series 7's seasons 1 and 3 */
+	AXIS_TV_EPISODES_OF_LACKED	/* "{7}": the series 7's episodes a change of numbering kept (gone: ask
+					   with_gone) */
 } AxisTvEpisodesOf;
 
 /* As axis_tv_store_episodes(), of other episodes than whole series': the
@@ -399,6 +402,36 @@ axis_tv_store_overview_attention(
 	GPtrArray   *summaries,
 	guint        first,
 	guint        n,
+	GError     **error
+);
+
+/* One series' figures (axis_tv_get_figures()), of @series, which the
+ * figures' summary owns from here on, even when this fails. */
+gboolean
+axis_tv_store_figures(
+	AxisTv         *self,
+	AxisDbConn     *conn,
+	AxisTvSeries   *series,
+	gboolean        attention,
+	AxisTvFigures  *figures,
+	GError        **error
+);
+
+/* axis_tv_get_places() and axis_tv_get_season_of(), on @conn. */
+gboolean
+axis_tv_store_places(
+	AxisDbConn   *conn,
+	gint64        series_id,
+	GPtrArray   **episodes,
+	GError      **error
+);
+
+gboolean
+axis_tv_store_season_of(
+	AxisDbConn  *conn,
+	gint64       series_id,
+	gint64       episode_id,
+	gint        *season,
 	GError     **error
 );
 

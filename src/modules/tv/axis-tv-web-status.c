@@ -6,8 +6,9 @@
  *
  * Every line and button is drawn from the series' work in hand and its
  * searches that ended a while ago (axis_tv_get_work(): two statements) and
- * the episodes' facts the page reads anyway, so the page, a reload and the
- * live fragment (GET /series/:id/activity) are the same code.
+ * the facts the page reads anyway (its figures, and the episodes of the
+ * seasons it shows), so the page, a reload, an opened season and the live
+ * fragment (GET /series/:id/activity) are the same code.
  */
 
 #include "modules/tv/axis-tv-web.h"
@@ -166,14 +167,13 @@ axis_tv_web_season_line(
 HtmxNode *
 axis_tv_web_series_line(
 	const AxisTvSeries *series,
-	const GPtrArray    *episodes,
+	guint               downloading,
 	const AxisTvWork   *work
 ){
 	g_autoptr(GString) text = g_string_new(NULL);
 	AxisWebActivityTone tone = AXIS_WEB_ACTIVITY_RUNNING;
 	guint running = 0;
 	guint waiting = 0;
-	guint downloading = 0;
 	guint i;
 
 	for (i = 0; work != NULL && work->live != NULL && i < work->live->len; i++) {
@@ -183,12 +183,6 @@ axis_tv_web_series_line(
 			running++;
 		else
 			waiting++;
-	}
-	for (i = 0; episodes != NULL && i < episodes->len; i++) {
-		const AxisTvEpisode *e = g_ptr_array_index(episodes, i);
-
-		downloading += !e->gone && axis_tv_episode_in_flight(e) && e->download_known &&
-			e->download_state == AXIS_DOWNLOAD_DOWNLOADING ? 1 : 0;
 	}
 	if (running + waiting > 0) {
 		g_autofree gchar *count = axis_web_count(running + waiting, "search of this series is", "searches of this "
@@ -350,17 +344,12 @@ axis_tv_web_manual_act(
 gchar *
 axis_tv_web_trigger(
 	const AxisTvWork *work,
-	const GPtrArray  *episodes
+	gboolean          in_flight
 ){
-	gboolean in_hand = work != NULL && work->live != NULL && work->live->len > 0;
+	gboolean in_hand = in_flight || (work != NULL && work->live != NULL && work->live->len > 0);
 	gint64 wake = 0;
 	guint i;
 
-	for (i = 0; !in_hand && episodes != NULL && i < episodes->len; i++) {
-		const AxisTvEpisode *e = g_ptr_array_index(episodes, i);
-
-		in_hand = !e->gone && axis_tv_episode_in_flight(e);
-	}
 	/* A button that says "a moment ago" comes back when the minute is over. */
 	for (i = 0; work != NULL && work->ended != NULL && i < work->ended->len; i++) {
 		const AxisTvEnded *ended = g_ptr_array_index(work->ended, i);
