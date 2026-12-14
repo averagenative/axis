@@ -37,3 +37,9 @@
 - [x] 5.2 The message page's link **Back to the page you came from**, escaped; the visit's way back given to every message page, also one answered after the daemon.
 - [x] 5.3 Tests: `/portal/form/came-from` (good, foreign, missing, malformed, credentials, ports, schemes, not a page, too long), `/portal/pages/way-back`.
 - [x] 5.4 Guide 20.
+
+## 6. A fixed place for the leftovers
+
+- [x] 6.1 **Download leftovers** in the Imports module's navigation, under Activity after Imports, administrators only.
+- [x] 6.2 Tests: `/web/imports/pages` (its place, not for a viewer), `/web/imports/leftovers` (marked while open).
+- [x] 6.3 Guide 05's path to the page.

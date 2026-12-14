@@ -912,10 +912,12 @@ no download and no import. Examples are a download Axis gave up on whose files
 the client kept, a download that failed, and what a rule left of a
 download's folder.
 
-1. Open **Activity**, then **Downloads**. When something is left, a line
-   says "1 file or folder in the download clients' folders for Axis belongs
-   to no download and no import, so none of it was imported". Select
-   **Leftovers in the download folders**.
+1. Open **Activity**, then **Download leftovers**, beside **Imports**. The
+   page is called **Leftovers in the download folders**, and only
+   administrators see it. When something is left, the **Downloads** page
+   also says so, for example "1 file or folder in the download clients'
+   folders for Axis belongs to no download and no import, so none of it was
+   imported", and links to the same page.
 2. For each client, the page shows a card named **Leftovers at** the client,
    with **Download folder for Axis** and the **Disk** it is on. The table has the columns **Name**, **Size**,
    **Changed** and **Can be deleted**. A folder shows a **Folder** badge.

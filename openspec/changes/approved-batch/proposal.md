@@ -9,6 +9,7 @@ The owner approved a list of small changes after 1.0.0. Each is one commit of th
 3. The runtime check blocks many right episode imports: a special, a finale or an extended episode runs longer than the runtime the provider gives, and a file 25 percent longer is held for a person.
 4. On Users, the New account form asks for the password twice, but Set password and a requester's change of role take it once: a typing slip sets a password nobody knows.
 5. The portal's error page offers only the main page: a requester whose search led to an error must search again.
+6. Leftovers in the download folders is reached only from a line on Downloads that shows while something is left, so an administrator who wants to look cannot find it.
 
 ## What changes
 
@@ -17,6 +18,7 @@ The owner approved a list of small changes after 1.0.0. Each is one commit of th
 - **3. The runtime check of an episode's longer file.** `axis_import_runtime_judge()` (`import/axis-import.h`) is the one rule: a movie's file either way, and an episode's shorter file, by `import.runtime_tolerance` and at least 10 minutes, as before; an episode's longer file only when it is also more than 3 times as long. A longer episode file let through gets a note on its line of the import's page (the reason `runtime_long`, not overridable, not a blocker). The decision, Assign by hand's runtime tick and the YouTube pick's warning use it. The setting's help and guides 05, 07 and 17 say the rule.
 - **4. Password again on the accounts table.** Set password and a requester's change of role each get a second box, **Password again**, and are refused with "The two passwords do not match." as the New account form is. Both forms keep the class of every form of a table's actions, which wraps its controls on a narrow screen.
 - **5. A way back from the portal's error page.** `axis_portal_form_came_from()` reads the Referer once per request: the request's own scheme, its host and port, no credentials, and a path that `axis_portal_form_safe_next()` takes. The message page then has **Back to the page you came from**, escaped, above the link to the main page. No redirect; the strict content security policy and the `same-origin` referrer policy are as they were.
+- **6. A fixed place for the leftovers.** The Imports module's navigation gets **Download leftovers** (administrators only) under Activity, after Imports and before Jobs, to `/downloads/leftovers`. The line on Downloads stays.
 - No migration.
 
 ## What does not change
@@ -27,7 +29,7 @@ The owner approved a list of small changes after 1.0.0. Each is one commit of th
 
 ## Impact
 
-- Capabilities: `tv`, `deployment`, `import`, `web-auth`, `portal`.
-- Code: `src/modules/tv/axis-tv-web-view.c`; `clients/portal/axis-portal-config.c` and `.h`, `clients/portal/axis-portal-app.c` and `.h`, `clients/portal/main.c`, `src/web/axis-web-logs-page.c`, `Makefile` (`core/axis-setting-units.c` shared with the portal), `deploy/Containerfile`; `src/import/axis-import.h`, `axis-import-private.h`, `axis-import-decide.c`, `axis-import-assign.c`, `axis-import.c`, `src/modules/tv/axis-tv-youtube.c`; `src/web/axis-web-account.c`; `clients/portal/axis-portal-form.c` and `.h`, `clients/portal/axis-portal-view.c` and `.h`, `clients/portal/axis-portal-app.c`.
-- Tests: `tests/test-web-attention.c`, `tests/test-web-tv-scale.c`, `tests/test-portal.c`, `tests/test-portal-process.c`, `tests/test-log-files.c`, `tests/test-import.c`, `tests/test-tv.c`, `tests/test-web-auth.c`, `tests/test-portal-api.c`.
+- Capabilities: `tv`, `deployment`, `import`, `web-auth`, `portal`, `web-shell`.
+- Code: `src/modules/tv/axis-tv-web-view.c`; `clients/portal/axis-portal-config.c` and `.h`, `clients/portal/axis-portal-app.c` and `.h`, `clients/portal/main.c`, `src/web/axis-web-logs-page.c`, `Makefile` (`core/axis-setting-units.c` shared with the portal), `deploy/Containerfile`; `src/import/axis-import.h`, `axis-import-private.h`, `axis-import-decide.c`, `axis-import-assign.c`, `axis-import.c`, `src/modules/tv/axis-tv-youtube.c`; `src/web/axis-web-account.c`; `clients/portal/axis-portal-form.c` and `.h`, `clients/portal/axis-portal-view.c` and `.h`, `clients/portal/axis-portal-app.c`; `src/web/axis-web-imports.c`.
+- Tests: `tests/test-web-attention.c`, `tests/test-web-tv-scale.c`, `tests/test-portal.c`, `tests/test-portal-process.c`, `tests/test-log-files.c`, `tests/test-import.c`, `tests/test-tv.c`, `tests/test-web-auth.c`, `tests/test-portal-api.c`, `tests/test-web-imports.c`.
 - Documents: `docs/07-add-a-series.md`, `docs/20-let-other-people-ask-for-titles.md`, `docs/23-troubleshoot-by-symptom.md`, `deploy/README.md`, `deploy/examples/traefik/compose.portal.yaml`, `deploy/examples/kubernetes/portal.yaml`, `deploy/examples/quadlet/axis-portal.container`, `data/axis-portal.conf.example`, `openspec/project.md`, `docs/05-imports-leftovers-and-cleanup-jobs.md`, `docs/17-download-from-youtube.md`, `docs/12-themes-and-accounts.md`.
