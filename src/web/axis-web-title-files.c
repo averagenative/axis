@@ -663,8 +663,16 @@ asked_card(const AxisImportTitleFilesDescription *d)
 	}
 	/* The files it was to move, until it says what it moved. */
 	if ((!ended || !d->has_outcome) && d->asked->len > 0) {
-		ADD(card, axis_web_storage_text("help", d->n_files == 1 ? "The file it is to move into the recycle folder:" :
-			"The files it is to move into the recycle folder:"));
+		/* A job that ended before Axis recorded what such a job did. */
+		if (ended)
+			ADD(card, axis_web_storage_text("help", d->n_files == 1 ? "The job has ended. It ran before Axis recorded "
+				"what such a job did, so this page cannot say what became of the file. The file it was asked to move "
+				"into the recycle folder:" : "The job has ended. It ran before Axis recorded what such a job did, so "
+				"this page cannot say what became of each file. The files it was asked to move into the recycle "
+				"folder:"));
+		else
+			ADD(card, axis_web_storage_text("help", d->n_files == 1 ? "The file it is to move into the recycle folder:" :
+				"The files it is to move into the recycle folder:"));
 		ADD(card, named_list(d->asked, d->n_files, "title-files-job-asked"));
 	}
 	if (d->n_review_left > 0) {
