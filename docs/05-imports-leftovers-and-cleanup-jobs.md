@@ -851,7 +851,9 @@ them now:
    state** to **Not found by the last scan (suspected)** and select
    **Filter**. A library folder's page links to the same list for that
    folder and the folders below it: **Files here and below that the last
-   scan did not find**.
+   scan did not find**. Files that a second scan has marked missing stay
+   listed for 30 days: to forget those, set **Scan state** to **Missing**.
+   The same buttons are there.
 2. Tick the files you removed, and select **I removed these: forget them
    now**. To take every file of the list, select **I removed all N files of
    this list: forget them now** instead. That button takes at most 500

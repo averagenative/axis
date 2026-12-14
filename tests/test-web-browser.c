@@ -2007,6 +2007,34 @@ test_forget_suspected(Fixture *fx, gconstpointer data)
 	g_free(link);
 	link = g_strdup_printf("SELECT state FROM library_file WHERE id = %" G_GINT64_FORMAT, brannock);
 	assert_query(fx, link, "present");
+
+	/* A file a second scan confirmed missing is listed for 30 days: the same
+	 * form is on that list, and forgets it at once. */
+	remove_file(fx, "Alder (1979)/Alder.mkv");
+	scan_now(fx);
+	execf(fx, "UPDATE library_file SET state = 'missing', missing_at = now() WHERE id = %" G_GINT64_FORMAT, alder);
+	page = get_as(fx, fx->viewer, "/library/files?state=missing");
+	assert_contains(page.body, "1 file.");
+	assert_lacks(page.body, "forget it now");
+	axis_test_reply_clear(&page);
+	page = get_as(fx, fx->admin, "/library/files?state=missing");
+	assert_contains(page.body, "action=\"/library/files/forget\"");
+	assert_contains(page.body, "I removed the 1 file of this list: forget it now");
+	g_free(link);
+	link = g_strdup_printf("name=\"pick_%" G_GINT64_FORMAT "\"", alder);
+	assert_contains(page.body, link);
+	g_free(since);
+	since = since_of(page.body);
+	axis_test_reply_clear(&page);
+	g_free(form);
+	form = g_strdup_printf("filter=state%%3Dmissing&since=%s&which=all", since);
+	reply = post_as(fx, fx->admin, "/library/files/forget", form);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/library/files?state=missing&forgot=1"
+		"&done=forgotten&at=matching-files#matching-files");
+	axis_test_reply_clear(&reply);
+	g_free(link);
+	link = g_strdup_printf("SELECT count(*) FROM library_file WHERE id = %" G_GINT64_FORMAT, alder);
+	assert_query(fx, link, "0");
 }
 
 int
