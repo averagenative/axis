@@ -6,8 +6,8 @@
 # this one.
 
 PROJECT_NAME    = axis
-VERSION_MAJOR   = 0
-VERSION_MINOR   = 1
+VERSION_MAJOR   = 1
+VERSION_MINOR   = 0
 VERSION_MICRO   = 0
 
 # A pre-release's suffix, such as VERSION_SUFFIX=-rc1 for the release

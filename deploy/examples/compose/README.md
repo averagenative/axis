@@ -14,8 +14,8 @@ Works with Docker Compose and Podman Compose.
 In `compose.yaml`, every line to change is marked `EDIT`:
 
 - `image:` (both services): the image is published as
-  `ghcr.io/averagenative/axis`. The example names the release `0.1.0`.
-  The minor line (`0.1`) and `latest` follow each final release (see
+  `ghcr.io/averagenative/axis`. The example names the release `1.0.0`.
+  The minor line (`1.0`) and `latest` follow each final release (see
   [Published images](../../README.md#published-images)). To use an image
   that you built with `make container`, set
   `AXIS_IMAGE=localhost/axis:latest` in a `.env` file beside `compose.yaml`.

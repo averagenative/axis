@@ -26,7 +26,7 @@ services:
   axis:
     # EDIT: the published image, or AXIS_IMAGE=localhost/axis:latest for one
     # built with `make container`.
-    image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:0.1.0}
+    image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:1.0.0}
     restart: unless-stopped
     logging: *logging
     # The same user and group as the download clients below, so that the

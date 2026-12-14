@@ -46,7 +46,7 @@ Run each command where Axis runs. The examples use the names in the deployment e
    kubectl -n axis exec deploy/axisd -- axisd --version  # Kubernetes
    ```
 
-   The output looks like `axisd 0.1.0 (abc1234)`. The footer of every page shows the same version.
+   The output looks like `axisd 1.0.0 (abc1234)`. The footer of every page shows the same version.
 
 2. Get the image tag, the architecture and the PostgreSQL version:
 
@@ -89,7 +89,7 @@ Axis writes one line for each event to standard error. Each line starts with the
    docker compose logs --no-log-prefix axis | grep -A 40 "crashed: signal"
    ```
 
-   Keep every line of the report, from the `crashed:` line to the last `crash: frame` line. [When a program crashes](../deploy/README.md#when-a-program-crashes) explains them. Do not turn the offsets into names yourself. The maintainers do that with the debug files of your build, so give the build that the `crashed:` line names (`axisd 0.1.0 (abc1234)`).
+   Keep every line of the report, from the `crashed:` line to the last `crash: frame` line. [When a program crashes](../deploy/README.md#when-a-program-crashes) explains them. Do not turn the offsets into names yourself. The maintainers do that with the debug files of your build, so give the build that the `crashed:` line names (`axisd 1.0.0 (abc1234)`).
 
 ### Get a debug log of one reproduction
 
@@ -175,12 +175,12 @@ ExampleAgent 2.1 (model example-large)
 
 ### Axis version and commit
 
-axisd 0.1.0 (abc1234)
+axisd 1.0.0 (abc1234)
 
 ### How Axis runs
 
 Runs as: Compose
-Image tag: 0.1.0
+Image tag: 1.0.0
 Architecture: x86_64
 PostgreSQL: 17.2
 

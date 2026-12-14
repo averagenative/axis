@@ -30,10 +30,10 @@ x-logging: &logging
 
 services:
   axis:
-    # EDIT: the published image (the release 0.1.0; the minor line "0.1"
+    # EDIT: the published image (the release 1.0.0; the minor line "1.0"
     # follows each fix release), or the one
     # `make container` builds locally: AXIS_IMAGE=localhost/axis:latest
-    image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:0.1.0}
+    image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:1.0.0}
     restart: unless-stopped
     logging: *logging
 
@@ -141,7 +141,7 @@ services:
   # on 127.0.0.1, which is this container pair's own loopback: the token
   # never crosses a network, and plain http is allowed only for that.
   worker:
-    image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:0.1.0}
+    image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:1.0.0}
     entrypoint: ["/usr/bin/axis-worker"]
     profiles: ["worker"]
     restart: unless-stopped

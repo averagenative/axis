@@ -34,38 +34,39 @@ The rest of this page is what the examples share.
 Images are built and pushed by the GitHub Actions workflow
 `.github/workflows/images.yml`, when a version tag is pushed and once a
 night. A release
-candidate (a tag with a suffix, such as `v0.1.1-rc1`) and a final release
-(such as `v0.1.0`) get different tags:
+candidate (a tag with a suffix, such as `v1.0.1-rc1`) and a final release
+(such as `v1.0.0`) get different tags:
 
 | Tag | Published by | Moves? | Use it when |
 | --- | --- | --- | --- |
-| `0.1.1-rc1` | a release candidate | never | you want exactly this release candidate |
+| `1.0.1-rc1` | a release candidate | never | you want exactly this release candidate |
 | `rc` | a release candidate | to each new release candidate | you want to try what the next release will be |
-| `0.1.0` | a final release | never | you want exactly this build (recommended for a server) |
-| `0.1` | a final release | to each new `0.1.x` | you want fixes without changes in behaviour |
+| `1.0.0` | a final release | never | you want exactly this build (recommended for a server) |
+| `1.0` | a final release | to each new `1.0.x` | you want fixes without changes in behaviour |
 | `latest` | a final release | to every final release | trying things out |
 | `nightly` | the nightly build of the main branch | every night that main has a new commit | trying a change before it is released; never for a server you rely on |
 
-A release candidate never moves `0.1` or `latest`. A workflow run that
+A release candidate never moves `1.0` or `latest`. A workflow run that
 someone starts by hand at a commit without a version tag publishes
 `sha-<commit>` only.
 
 The first published image is from the tag `v0.1.0-rc2` (`v0.1.0-rc1` has no
-image: its build failed). The first final release is `0.1.0`: it exists
-under that name, as `0.1` and as `latest`, and the examples name `0.1.0`.
-The tag `rc` stays at the last release candidate before it, `0.1.0-rc7`,
-until a later version has a candidate. Before a tag's run finishes, or to run your own build, build the
+image: its build failed). The first final release is `1.0.0`: it exists
+under that name, as `1.0` and as `latest`, and the examples name `1.0.0`.
+Its release candidates were numbered `0.1.0-rc1` to `0.1.0-rc7`, and the tag
+`rc` stays at the last of them until a later version has a candidate.
+Before a tag's run finishes, or to run your own build, build the
 image where you run it, or for both architectures on machines of your own
 ([below](#building-the-images-yourself)).
 
 Each image's labels name the commit it was built from
 (`org.opencontainers.image.revision`), its version and its source; `axisd
 --version` in the image prints the version and commit too, and for a release
-candidate the version includes the suffix (`axisd 0.1.1-rc1`). Images are
+candidate the version includes the suffix (`axisd 1.0.1-rc1`). Images are
 signed with cosign, keyless, by the workflow's identity:
 
 ```sh
-cosign verify ghcr.io/averagenative/axis:0.1.0 \
+cosign verify ghcr.io/averagenative/axis:1.0.0 \
     --certificate-identity-regexp '^https://github.com/averagenative/axis/' \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -146,7 +147,7 @@ The login is yours, done beforehand; nothing in the repository holds a
 secret. A push needs a committed working tree, and uses the workflow's tag
 policy: at a commit tagged `vX.Y.Z` (which must be `config.mk`'s version)
 `X.Y.Z`, `X.Y` and `latest`; at a commit tagged as a release candidate, such
-as `v0.1.1-rc1` (build it with `VERSION_SUFFIX=-rc1`), `0.1.1-rc1` and `rc`;
+as `v1.0.1-rc1` (build it with `VERSION_SUFFIX=-rc1`), `1.0.1-rc1` and `rc`;
 at any other commit `sha-<commit>` only (`bash deploy/images.sh tags` prints
 them). Images pushed this way are not signed; the workflow's are.
 
@@ -519,7 +520,7 @@ A standby does the following:
 - It logs a warning that names the daemon that holds the database, again when that changes, and every 10 minutes. The name gives that daemon's instance (new at each start), version, process ID, and host:
 
   ```
-  the database is in use by another Axis daemon: session 4242 (axisd 1f0c9a3b5d7e2468 0.1.0 pid 1 on media-box) from 10.0.2.15, connected since 2026-11-17 09:12:44 UTC. This daemon serves only the probes and runs no job until that one stops, then takes over; ...
+  the database is in use by another Axis daemon: session 4242 (axisd 1f0c9a3b5d7e2468 1.0.0 pid 1 on media-box) from 10.0.2.15, connected since 2026-11-17 09:12:44 UTC. This daemon serves only the probes and runs no job until that one stops, then takes over; ...
   ```
 
 - It tries again every 2 seconds and takes over when the other daemon stops, within `AXIS_DATABASE_WAIT`. With the default, `forever`, it waits as long as it takes. With `0`, it exits at once with status 1 and names the daemon that holds the database.
@@ -1887,7 +1888,7 @@ it first writes a report to its log, in the log's format: one line with the
 signal, the address, the thread and the build, then one line for each frame
 of that thread's stack, as a file and an offset in it:
 
-    ERROR axis: crashed: signal 11 (SIGSEGV) at address 0x10 (nothing is mapped there), in thread pool-7 (id 41); build axisd 0.1.0 (abc1234). ...
+    ERROR axis: crashed: signal 11 (SIGSEGV) at address 0x10 (nothing is mapped there), in thread pool-7 (id 41); build axisd 1.0.0 (abc1234). ...
     ERROR axis: crash: frame 0: /usr/bin/axisd+0x1a2b3c (the instruction that faulted)
     ERROR axis: crash: frame 1: /usr/lib/x86_64-linux-gnu/libglib-2.0.so.0+0x7dd52
 
