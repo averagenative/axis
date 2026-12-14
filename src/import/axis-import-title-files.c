@@ -199,6 +199,11 @@ row_bool(
 static gchar *
 key_of(const AxisImportTitleFiles *plan)
 {
+	/* A title with no owner (a series on disk that Axis does not manage): by
+	 * its metadata title. */
+	if (plan->owner_id <= 0 && plan->title_id > 0)
+		return g_strdup_printf(AXIS_IMPORT_TITLE_FILES_KEY_PREFIX "%s:title-%" G_GINT64_FORMAT, plan->module,
+			plan->title_id);
 	return g_strdup_printf(AXIS_IMPORT_TITLE_FILES_KEY_PREFIX "%s:%" G_GINT64_FORMAT, plan->module, plan->owner_id);
 }
 
@@ -449,6 +454,7 @@ subtitles_in(
 			sub->label = g_strdup(video->label);
 			g_array_append_vals(sub->items, video->items->data, video->items->len);
 			sub->folders = video->folders;
+			sub->no_item = video->no_item;
 			if (why == NULL && !owners_of(self, conn, plan->module, 0, id, &mine, NULL, &why, error)) {
 				axis_import_title_file_free(sub);
 				return FALSE;
@@ -738,6 +744,8 @@ axis_import_title_files_judge(
 		f->label = g_strdup(video->label);
 		g_array_append_vals(f->items, video->items->data, video->items->len);
 		f->folders = video->folders;
+		f->no_item = video->no_item;
+		f->tied_title_id = video->tied_title_id;
 		if (video->left != NULL) {
 			g_free(why);
 			why = g_strdup(video->left);
@@ -920,6 +928,10 @@ axis_import_title_files_enqueue(
 			json_array_add_int_element(items, g_array_index(f->items, gint64, j));
 		json_object_set_array_member(o, "items", items);
 		json_object_set_int_member(o, "folders", f->folders);
+		if (f->no_item)
+			json_object_set_boolean_member(o, "no_item", TRUE);
+		if (f->tied_title_id > 0)
+			json_object_set_int_member(o, "tied", f->tied_title_id);
 		json_array_add_object_element(files, o);
 	}
 	json_object_set_array_member(payload, "files", files);
@@ -960,6 +972,7 @@ typedef struct
 	gchar   *label;
 	GArray  *items;
 	guint    folders;
+	gint64   tied;	/* identification alone ties it to this title */
 } Wanted;
 
 static void
@@ -1088,6 +1101,7 @@ wanted_of(JsonObject *payload)
 		w->video = member_int(o, "video");
 		w->label = g_strdup(member_text(o, "label"));
 		w->folders = (guint)CLAMP(member_int(o, "folders"), 0, 2);
+		w->tied = MAX(member_int(o, "tied"), 0);
 		w->items = g_array_new(FALSE, FALSE, sizeof(gint64));
 		if (items != NULL && JSON_NODE_HOLDS_ARRAY(items)) {
 			JsonArray *a = json_node_get_array(items);
@@ -1160,6 +1174,31 @@ import_opened(
 
 /* One file, in its own transaction on @conn: taken (*@place: where it was),
  * or left, or the run stops (*@why says why for both). */
+/* Whether identification still ties @file_id to the metadata title
+ * @title_id (a unit linked to it holds the file). */
+static gboolean
+still_tied(
+	AxisDbConn  *conn,
+	gint64       file_id,
+	gint64       title_id,
+	gboolean    *tied,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *file = axis_import_int_text(file_id);
+	g_autofree gchar *title = axis_import_int_text(title_id);
+	const gchar *params[2];
+
+	params[0] = file;
+	params[1] = title;
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM library_identity_file lif JOIN library_identity li"
+	        " ON li.id = lif.identity_id AND li.state = 'linked' AND li.title_id = $2::bigint"
+	        " WHERE lif.file_id = $1::bigint", 2, params, &rows, error))
+		return FALSE;
+	*tied = axis_db_result_get_n_rows(rows) > 0;
+	return TRUE;
+}
+
 static gboolean
 take_one(
 	Job            *job,
@@ -1246,10 +1285,24 @@ take_one(
 		*why = other;
 		goto out;
 	}
-	if (!job->removed && w->video == 0 && !mine) {
+	if (!job->removed && w->video == 0 && !mine && w->tied == 0) {
 		*outcome = OUT_LEFT;
 		*why = g_strdup("it is no longer a file of this series");
 		goto out;
+	}
+	/* A file that identification alone tied to the title: still so. */
+	if (w->tied > 0) {
+		gboolean tied = FALSE;
+
+		if (!still_tied(conn, w->id, w->tied, &tied, error)) {
+			ok = FALSE;
+			goto out;
+		}
+		if (!tied) {
+			*outcome = OUT_LEFT;
+			*why = g_strdup("Identify no longer ties it to this title");
+			goto out;
+		}
 	}
 	for (i = 0; mine && job->allowed != NULL && i < items->len; i++)
 		if (!g_hash_table_contains(job->allowed, &g_array_index(items, gint64, i))) {
@@ -1740,7 +1793,10 @@ axis_import_title_files_run(
 	job.module = member_text(payload, "module");
 	job.owner = job.module != NULL ? axis_import_find_owner(self, job.module) : NULL;
 	job.owner_id = member_int(payload, "owner_id");
-	if (wanted == NULL || job.owner == NULL || job.owner_id <= 0 || job.owner->info->note == NULL) {
+	/* An owner's title; or a title with none, whose files go as a removed
+	 * title's (a series on disk that Axis does not manage). */
+	if (wanted == NULL || job.owner == NULL || job.owner->info->note == NULL || (job.owner_id <= 0 &&
+	    !(member_bool(payload, "removed") && member_int(payload, "title_id") > 0))) {
 		g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "The job names no files of a title "
 			"Axis knows.");
 		return FALSE;

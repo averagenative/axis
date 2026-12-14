@@ -12575,6 +12575,194 @@ test_files_relinked(Fixture *fx, gconstpointer data)
 	axis_import_title_files_report_clear(&report);
 }
 
+/* A video at @rel in the TV folder, found by a scan, that identification
+ * ties to @title in the unit at @unit (made if it is not there) and places
+ * on no episode; its library file id. */
+static gint64
+tied_file(
+	Fixture     *fx,
+	gint64       title,
+	const gchar *unit,
+	const gchar *rel,
+	guint        seed
+){
+	g_autofree gchar *path = g_build_filename(fx->shows, rel, NULL);
+	gint64 file;
+	gint64 identity;
+
+	write_media(path, EPISODE_LINE, 64 * 1024, seed);
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->root_id));
+	file = qi(fx, "SELECT id FROM library_file WHERE root_id = %" G_GINT64_FORMAT " AND rel_path = '%s'", fx->root_id,
+		rel);
+	identity = qi(fx, "SELECT coalesce((SELECT id FROM library_identity WHERE root_id = %" G_GINT64_FORMAT
+		" AND rel_path = '%s'), 0)", fx->root_id, unit);
+	if (identity == 0)
+		identity = qi(fx, "INSERT INTO library_identity (root_id, scope_hash, unit_kind, rel_path, state, title_id,"
+			" linked_how) VALUES (%" G_GINT64_FORMAT ", '\\x00', 'folder', '%s', 'linked', %" G_GINT64_FORMAT ", 'auto')"
+			" RETURNING id", fx->root_id, unit, title);
+	exec(fx, "INSERT INTO library_identity_file (file_id, identity_id) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT
+		")", file, identity);
+	return file;
+}
+
+/*
+ * fixes-1.0.1: a series removed with its files also takes the files that
+ * identification ties to it and places on no episode (the series' page's
+ * "Files on disk on no episode"), with the subtitle beside one; a season's
+ * deletion leaves them and counts them; the job takes one only while
+ * identification still ties it to the series, and so leaves one that was
+ * tied to another title meanwhile.
+ */
+static void
+test_files_no_episode(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *set1 = NULL;
+	g_autofree gchar *extra = g_build_filename(fx->shows, SERIES_FOLDER, "Harbour Lights - Behind the Scenes.mkv",
+		NULL);
+	g_autofree gchar *extra_sub = g_build_filename(fx->shows, SERIES_FOLDER, "Harbour Lights - Behind the Scenes.en.srt",
+		NULL);
+	g_autofree gchar *blooper = g_build_filename(fx->shows, SERIES_FOLDER, "Harbour Lights - Bloopers.mkv", NULL);
+	gint64 series = add_series(fx);
+	gint64 title = qi(fx, "SELECT title_id FROM series WHERE id = %" G_GINT64_FORMAT, series);
+	gint64 street = title_of(fx, AXIS_META_KIND_SERIES, "201");
+	AxisImportTitleFilesReport report;
+	guint count = 99;
+	gint64 job;
+	gint64 f_extra;
+	gint64 f_blooper;
+	guint i;
+	guint no_item = 0;
+	gboolean extra_taken = FALSE;
+	g_autoptr(GError) error = NULL;
+
+	set1 = episode_set(fx, series, 1, 1);
+	linked_in(fx, series, 1, FILES_E01, 1, set1);
+	write_text(extra_sub, FILES_SUB_TEXT);
+	f_extra = tied_file(fx, title, SERIES_FOLDER, SERIES_FOLDER "/Harbour Lights - Behind the Scenes.mkv", 7);
+	f_blooper = tied_file(fx, title, SERIES_FOLDER, SERIES_FOLDER "/Harbour Lights - Bloopers.mkv", 8);
+
+	/* A season's deletion leaves them, and says how many there are. */
+	{
+		g_autoptr(AxisImportTitleFiles) season = files_review(fx, series, 1);
+
+		for (i = 0; i < season->take->len; i++)
+			g_assert_cmpint(((AxisImportTitleFile *)g_ptr_array_index(season->take, i))->library_file_id, !=, f_extra);
+		g_assert_cmpuint(season->take->len, ==, 1);
+	}
+	g_assert_true(axis_tv_files_no_episode(fx->tv, series, &count, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(count, ==, 2);
+
+	/* The whole series takes them, each marked as on no episode and as tied
+	 * to the title, and the subtitle beside one with it. */
+	{
+		g_autoptr(AxisImportTitleFiles) plan = files_review(fx, series, -1);
+
+		g_assert_null(plan->busy);
+		g_assert_cmpuint(plan->take->len, ==, 4);
+		g_assert_cmpuint(plan->n_videos, ==, 3);
+		for (i = 0; i < plan->take->len; i++) {
+			const AxisImportTitleFile *f = g_ptr_array_index(plan->take, i);
+
+			no_item += f->no_item ? 1 : 0;
+			if (f->library_file_id == f_extra) {
+				extra_taken = TRUE;
+				g_assert_cmpint(f->tied_title_id, ==, title);
+			}
+		}
+		g_assert_true(extra_taken);
+		g_assert_cmpuint(no_item, ==, 3);
+	}
+	job = files_delete(fx, series, -1, FALSE);
+	assert_qf(fx, "t", "SELECT (payload->'files') @> '[{\"no_item\": true, \"tied\": %" G_GINT64_FORMAT "}]'"
+		" FROM job WHERE id = %" G_GINT64_FORMAT, title, job);
+	/* Meanwhile identification ties the bloopers to another title. */
+	exec(fx, "WITH n AS (INSERT INTO library_identity (root_id, scope_hash, unit_kind, rel_path, state, title_id,"
+		" linked_how) VALUES (%" G_GINT64_FORMAT ", '\\x01', 'file', '%s', 'linked', %" G_GINT64_FORMAT ", 'chosen')"
+		" RETURNING id) UPDATE library_identity_file SET identity_id = (SELECT id FROM n) WHERE file_id = %"
+		G_GINT64_FORMAT, fx->root_id, SERIES_FOLDER "/Harbour Lights - Bloopers.mkv", street, f_blooper);
+
+	memset(&report, 0, sizeof(report));
+	files_run(fx, job, &report);
+	g_assert_cmpuint(report.moved, ==, 3);
+	g_assert_cmpuint(report.left, ==, 1);
+	assert_contains(report.text, "(Identify no longer ties it to this title)");
+	g_assert_false(g_file_test(extra, G_FILE_TEST_EXISTS));
+	g_assert_false(g_file_test(extra_sub, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(blooper, G_FILE_TEST_IS_REGULAR));
+	assert_qf(fx, "0", "SELECT count(*) FROM library_file WHERE id = %" G_GINT64_FORMAT, f_extra);
+	axis_import_title_files_report_clear(&report);
+}
+
+/*
+ * fixes-1.0.1: the files of a series on disk that Axis does not manage, by
+ * its title: every video identification ties to it goes, with no series in
+ * Axis to remove; one that a series managed meanwhile links stays.
+ */
+static void
+test_files_on_disk(Fixture *fx, gconstpointer data)
+{
+	gint64 street = title_of(fx, AXIS_META_KIND_SERIES, "201");
+	g_autoptr(AxisImportTitleFiles) review = NULL;
+	g_autoptr(AxisImportTitleFiles) plan = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *first = g_build_filename(fx->shows, "Fixture Street (2021)/Season 01/Fixture Street - S01E01.mkv",
+		NULL);
+	g_autofree gchar *second = g_build_filename(fx->shows, "Fixture Street (2021)/Season 01/Fixture Street - S01E02.mkv",
+		NULL);
+	AxisImportTitleFilesReport report;
+	gboolean stale = TRUE;
+	gint64 f2;
+
+	tied_file(fx, street, "Fixture Street (2021)", "Fixture Street (2021)/Season 01/Fixture Street - S01E01.mkv", 11);
+	f2 = tied_file(fx, street, "Fixture Street (2021)", "Fixture Street (2021)/Season 01/Fixture Street - S01E02.mkv",
+		12);
+	g_assert_true(axis_tv_disk_files_review(fx->tv, street, &review, &error));
+	g_assert_no_error(error);
+	g_assert_null(review->busy);
+	g_assert_cmpuint(review->take->len, ==, 2);
+	g_assert_cmpint(review->owner_id, ==, 0);
+	g_assert_cmpint(review->title_id, ==, street);
+	g_assert_true(axis_tv_disk_files_delete(fx->tv, street, review->digest, "root", &plan, &stale, &error));
+	g_assert_no_error(error);
+	g_assert_false(stale);
+	g_assert_cmpint(plan->job_id, >, 0);
+	{
+		g_autofree gchar *key = g_strdup_printf("import.title_files:tv:title-%" G_GINT64_FORMAT, street);
+
+		assert_qf(fx, key, "SELECT dedupe_key FROM job WHERE id = %" G_GINT64_FORMAT, plan->job_id);
+	}
+	/* A second review finds the deletion under way. */
+	{
+		g_autoptr(AxisImportTitleFiles) again = NULL;
+
+		g_assert_true(axis_tv_disk_files_review(fx->tv, street, &again, &error));
+		g_assert_nonnull(again->busy);
+	}
+	/* Managed meanwhile, its second file linked to the series: it stays. */
+	{
+		gint64 managed = add_series_full(fx, "201", AXIS_TV_MONITOR_NONE, FALSE, FALSE);
+
+		exec(fx, "INSERT INTO series_file (file_id, series_id, quality, release_name) VALUES (%" G_GINT64_FORMAT ", %"
+			G_GINT64_FORMAT ", 'webdl_1080p', 'Fixture Street - S01E02')", f2, managed);
+	}
+	memset(&report, 0, sizeof(report));
+	files_run(fx, plan->job_id, &report);
+	g_assert_cmpuint(report.moved, ==, 1);
+	g_assert_cmpuint(report.left, ==, 1);
+	assert_contains(report.text, "it is a file of Fixture Street");
+	g_assert_false(g_file_test(first, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(second, G_FILE_TEST_IS_REGULAR));
+	axis_import_title_files_report_clear(&report);
+	/* Not a series on disk: a managed series' title. */
+	{
+		g_autoptr(AxisImportTitleFiles) none = NULL;
+
+		g_assert_false(axis_tv_disk_files_review(fx->tv, street, &none, &error));
+		g_assert_error(error, AXIS_TV_ERROR, AXIS_TV_ERROR_NOT_FOUND);
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -12598,6 +12786,8 @@ main(int argc, char **argv)
 	ADD("/tv/files/refused", test_files_refused);
 	ADD("/tv/files/midway", test_files_midway);
 	ADD("/tv/files/relinked", test_files_relinked);
+	ADD("/tv/files/no-episode", test_files_no_episode);
+	ADD("/tv/files/on-disk", test_files_on_disk);
 	ADD("/tv/assign-import", test_assign_import);
 	ADD("/tv/assign-again-keeps-placed", test_assign_again_keeps_placed);
 	ADD("/tv/assign-left-alone-not-imported", test_assign_left_alone_not_imported);

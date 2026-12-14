@@ -127,6 +127,11 @@ take_item(
 	return name_item(shown);
 }
 
+/* The files of @plan's take that are on no episode (@no_item), or the
+ * others: at most AXIS_WEB_TITLE_FILES_NAMED named, the rest counted. */
+static HtmxNode *take_list(const AxisImportTitleFiles *plan, const gchar *common, gboolean no_item,
+	const gchar *css_class);
+
 /* "N more" closing a list cut at @shown of @total. */
 static void
 list_more(
@@ -142,6 +147,34 @@ list_more(
 	ADD(list, htmx_li_new_with_text(more));
 }
 
+static HtmxNode *
+take_list(
+	const AxisImportTitleFiles *plan,
+	const gchar                *common,
+	gboolean                    no_item,
+	const gchar                *css_class
+){
+	HtmxUl *list = htmx_ul_new();
+	guint shown = 0;
+	guint total = 0;
+	guint i;
+
+	htmx_element_add_class(HTMX_ELEMENT(list), css_class);
+	for (i = 0; i < plan->take->len; i++) {
+		const AxisImportTitleFile *f = g_ptr_array_index(plan->take, i);
+
+		if (f->no_item != no_item)
+			continue;
+		total++;
+		if (shown < AXIS_WEB_TITLE_FILES_NAMED) {
+			ADD(list, take_item(f, common));
+			shown++;
+		}
+	}
+	list_more(list, total, shown);
+	return HTMX_NODE(list);
+}
+
 HtmxNode *
 axis_web_title_files_deleted_card(
 	const AxisImportTitleFiles *plan,
@@ -154,6 +187,7 @@ axis_web_title_files_deleted_card(
 	g_autofree gchar *when = axis_import_retention_words(plan->retention_s);
 	HtmxNode *card;
 	HtmxUl *list;
+	guint n_no_item = 0;
 	guint i;
 
 	if (common != NULL) {
@@ -170,9 +204,9 @@ axis_web_title_files_deleted_card(
 	{
 		g_autofree gchar *what = axis_web_count(plan->take->len, "file goes", "files go");
 		g_autofree gchar *videos = axis_web_count(plan->n_videos, "video", "videos");
-		g_autofree gchar *head = g_strdup_printf("%s: %s and %u %s beside %s.", what, videos,
-			plan->take->len - plan->n_videos, plan->take->len - plan->n_videos == 1 ? "subtitle" : "subtitles",
-			plan->n_videos == 1 ? "it" : "them");
+		g_autofree gchar *head = plan->take->len == plan->n_videos ? g_strdup_printf("%s: %s.", what, videos) :
+			g_strdup_printf("%s: %s and %u %s beside %s.", what, videos, plan->take->len - plan->n_videos,
+			plan->take->len - plan->n_videos == 1 ? "subtitle" : "subtitles", plan->n_videos == 1 ? "it" : "them");
 
 		ADD(card, axis_web_storage_text(NULL, head));
 	}
@@ -184,12 +218,30 @@ axis_web_title_files_deleted_card(
 
 		ADD(card, axis_web_storage_text("help", text));
 	}
-	list = htmx_ul_new();
-	htmx_element_add_class(HTMX_ELEMENT(list), "title-files-take");
-	for (i = 0; i < plan->take->len && i < AXIS_WEB_TITLE_FILES_NAMED; i++)
-		ADD(list, take_item(g_ptr_array_index(plan->take, i), common));
-	list_more(list, plan->take->len, AXIS_WEB_TITLE_FILES_NAMED);
-	ADD(card, list);
+	for (i = 0; i < plan->take->len; i++)
+		n_no_item += ((const AxisImportTitleFile *)g_ptr_array_index(plan->take, i))->no_item ? 1 : 0;
+	if (n_no_item < plan->take->len)
+		ADD(card, take_list(plan, common, FALSE, "title-files-take"));
+	/* A series' files on no episode, apart (the series' page lists them as
+	 * "Files on disk on no episode"). */
+	{
+		guint n = n_no_item;
+
+		if (n > 0) {
+			HtmxHeading *h3 = htmx_h3_new();
+			g_autofree gchar *files = axis_web_count(n, "file", "files");
+			g_autofree gchar *text = g_strdup_printf("%s of the series that %s on no episode", files,
+				n == 1 ? "is" : "are");
+
+			htmx_node_set_text_content(HTMX_NODE(h3), text);
+			ADD(card, h3);
+			ADD(card, axis_web_storage_text("help", n == 1 ? "Identify ties it to the series, but it holds no episode "
+				"of it that Axis knows of: the series' page lists it under Files on disk on no episode." : "Identify ties "
+				"them to the series, but none of them holds an episode of it that Axis knows of: the series' page lists "
+				"them under Files on disk on no episode."));
+			ADD(card, take_list(plan, common, TRUE, "title-files-unplaced"));
+		}
+	}
 	/* Where they go, and for how long. */
 	{
 		g_autoptr(GString) disks = g_string_new(NULL);
@@ -204,8 +256,9 @@ axis_web_title_files_deleted_card(
 			text = g_strdup_printf("They are moved into the recycle folder of their own disk (.axis-recycle at the top "
 				"of %s), under their library paths, and Axis deletes them from there %s. Until then an administrator "
 				"can put each back from Duplicates, Recycled duplicates%s. A folder they leave goes only if it is "
-				"empty then; nothing else in it is touched.", disks->str, when, plan->season < 0 ? ", as a file of no "
-				"title, since the title is removed" : "");
+				"empty then; nothing else in it is touched.", disks->str, when, plan->season >= 0 ? "" :
+				plan->owner_id <= 0 ? ", as a file of no title, since Axis does not manage it" : ", as a file of no "
+				"title, since the title is removed");
 		else
 			text = g_strdup_printf("They are moved into the recycle folder of their own disk (.axis-recycle at the top "
 				"of %s), which keeps nothing here (import.recycle_retention is 0): they are deleted for good at the "

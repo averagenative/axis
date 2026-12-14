@@ -1951,6 +1951,61 @@ axis_tv_files_review(
 );
 
 /**
+ * axis_tv_disk_files_review:
+ * @title_id: a series on disk that Axis does not manage, by its title
+ * @plan: (out) (transfer full): what a deletion of its files takes and
+ *   leaves: every video identification ties to the title, and their
+ *   subtitles (axis_import_title_files_judge())
+ *
+ * As axis_tv_files_review() for a series on disk.  Writes nothing.
+ * %AXIS_TV_ERROR_NOT_FOUND when the title is not a series on disk (Axis
+ * manages it, or identification ties no file to it).
+ */
+gboolean
+axis_tv_disk_files_review(
+	AxisTv                 *self,
+	gint64                  title_id,
+	AxisImportTitleFiles  **plan,
+	GError                **error
+);
+
+/**
+ * axis_tv_disk_files_delete:
+ *
+ * Deletes the files of a series on disk as reviewed: the deletion queued in
+ * one transaction with the title's history, as axis_tv_files_delete() does
+ * for a removed series; nothing is removed from Axis.
+ */
+gboolean
+axis_tv_disk_files_delete(
+	AxisTv                 *self,
+	gint64                  title_id,
+	const gchar            *digest,
+	const gchar            *user,
+	AxisImportTitleFiles  **plan,
+	gboolean               *stale,
+	GError                **error
+);
+
+/**
+ * axis_tv_files_no_episode:
+ * @count: (out): the series' video files on disk that are on no episode
+ *
+ * For a season's page: how many files the series' removal with its files
+ * would take that are on no episode, which a season's deletion leaves (the
+ * series' files that hold no episode, and the files that identification ties
+ * to its title and places on none, as the series' page lists them).  Reads
+ * only.
+ */
+gboolean
+axis_tv_files_no_episode(
+	AxisTv   *self,
+	gint64    series_id,
+	guint    *count,
+	GError  **error
+);
+
+/**
  * axis_tv_files_delete:
  * @digest: the review's, as the person confirmed it
  * @stop_monitoring: (a season) the season is no longer monitored, so that

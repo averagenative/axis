@@ -7260,6 +7260,176 @@ test_title_files_series(Fixture *fx, gconstpointer data)
 		" (%%')::text FROM series_event WHERE series_id IS NULL AND kind = 'removed'");
 }
 
+/* A video at @rel in the TV folder that identification ties to @title in
+ * the unit at @unit (made if it is not there), on no episode of it; its
+ * library file id. */
+static gint64
+tied_video(
+	Fixture     *fx,
+	gint64       title,
+	const gchar *unit,
+	const gchar *rel,
+	guint        seed
+){
+	g_autofree gchar *path = g_build_filename(fx->shows, rel, NULL);
+	gint64 file;
+	gint64 identity;
+
+	write_media(path, EPISODE_LINE, 64 * 1024 + seed * 1024, seed);
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->series_root));
+	axis_test_db_exec(fx->t->db, "UPDATE library_root_state SET complete_generation = generation");
+	file = qi(fx, "SELECT id FROM library_file WHERE rel_path = '%s'", rel);
+	identity = qi(fx, "SELECT coalesce((SELECT id FROM library_identity WHERE root_id = %" G_GINT64_FORMAT
+		" AND rel_path = '%s'), 0)", fx->series_root, unit);
+	if (identity == 0)
+		identity = qi(fx, "INSERT INTO library_identity (root_id, scope_hash, unit_kind, rel_path, state, title_id,"
+			" linked_how) VALUES (%" G_GINT64_FORMAT ", '\\x00', 'folder', '%s', 'linked', %" G_GINT64_FORMAT ", 'auto')"
+			" RETURNING id", fx->series_root, unit, title);
+	exec(fx, "INSERT INTO library_identity_file (file_id, identity_id) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT
+		") ON CONFLICT (file_id) DO UPDATE SET identity_id = excluded.identity_id", file, identity);
+	return file;
+}
+
+#define TF_EXTRA  TF_FOLDER "/Harbour Lights - Behind the Scenes.mkv"
+
+/*
+ * fixes-1.0.1: the files that identification ties to a series and places
+ * on no episode go with the series' files: its removal's page lists them
+ * under a heading of their own; a season's page leaves them, and says how
+ * many there are and where they go.
+ */
+static void
+test_title_files_no_episode(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_harbour(fx);
+	gint64 title = qi(fx, "SELECT title_id FROM series WHERE id = %" G_GINT64_FORMAT, series);
+	g_autofree gchar *remove = g_strdup_printf("/series/%" G_GINT64_FORMAT "/remove", series);
+	g_autofree gchar *season = g_strdup_printf("/series/%" G_GINT64_FORMAT "/season/1/delete", series);
+	g_autofree gchar *remove_href = g_strdup_printf("href=\"%s\"", remove);
+	AxisTestReply reply;
+
+	season_video(fx, series, TF_S01E01, 1, "1", 81);
+	tied_video(fx, title, TF_FOLDER, TF_S01E01, 81);
+	tied_video(fx, title, TF_FOLDER, TF_EXTRA, 82);
+
+	reply = get_as(fx, fx->admin, season);
+	g_assert_cmpuint(reply.status, ==, 200);
+	save_page("title-files-season-no-episode.html", reply.body);
+	assert_contains(reply.body, "1 file goes: 1 video.");
+	assert_lacks(reply.body, "Behind the Scenes");
+	{
+		const gchar *const marks[] = {
+			"<h2>What stays</h2>", "The series also has 1 file on no episode, which belongs to no season: it stays "
+			"here. It goes when you remove the series with its files (", remove_href, "), or one at a time from each "
+			"file&#39;s own page (Delete this file)", NULL
+		};
+
+		assert_in_order(reply.body, marks);
+	}
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->admin, remove);
+	g_assert_cmpuint(reply.status, ==, 200);
+	save_page("title-files-series-no-episode.html", reply.body);
+	{
+		const gchar *const marks[] = {
+			"<h2>What is deleted: 2 files (", "<bdi>Season 01/Harbour Lights (2024) - S01E01.mkv</bdi>",
+			"<h3>1 file of the series that is on no episode</h3>", "Files on disk on no episode",
+			"<bdi>Harbour Lights - Behind the Scenes.mkv</bdi>", "<h2>Remove this series</h2>",
+			">Remove, and delete its 2 files<", NULL
+		};
+
+		assert_in_order(reply.body, marks);
+	}
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * fixes-1.0.1: a series on disk that Axis does not manage has "Delete its
+ * files" for an administrator: its page lists every file identification
+ * ties to it, the post queues the deletion and leads to the job's page, and
+ * the job takes them; nothing of Axis is removed.
+ */
+static void
+test_title_files_on_disk(Fixture *fx, gconstpointer data)
+{
+	AxisMetaTitleAnswer answer;
+	g_autoptr(GError) error = NULL;
+	gint64 title;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *action = NULL;
+	g_autofree gchar *href = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *location = NULL;
+	g_autofree gchar *e1 = g_build_filename(fx->shows, TF_S01E01, NULL);
+	g_autofree gchar *extra = g_build_filename(fx->shows, TF_EXTRA, NULL);
+	AxisTestReply reply;
+	gint64 job;
+
+	memset(&answer, 0, sizeof(answer));
+	g_assert_true(axis_meta_lookup(fx->meta, "fixture", AXIS_META_KIND_SERIES, "202", 5000, &answer, &error));
+	g_assert_no_error(error);
+	title = answer.title->id;
+	axis_meta_title_answer_clear(&answer);
+	page = g_strdup_printf("/series/on-disk/%" G_GINT64_FORMAT, title);
+	action = g_strdup_printf("/series/on-disk/%" G_GINT64_FORMAT "/delete", title);
+	href = g_strdup_printf("href=\"%s\"", action);
+	tied_video(fx, title, TF_FOLDER, TF_S01E01, 91);
+	tied_video(fx, title, TF_FOLDER, TF_EXTRA, 92);
+	text_file(fx, fx->shows, fx->series_root, TF_S01SUB);
+
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, href);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, action);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, href);
+	assert_contains(reply.body, ">Delete its files<");
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->admin, action);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	assert_forms_carry_token(reply.body);
+	save_page("title-files-on-disk.html", reply.body);
+	assert_contains(reply.body, "Delete the files of Harbour Lights (2024)");
+	assert_contains(reply.body, "Axis does not manage this series");
+	{
+		const gchar *const marks[] = {
+			"<h2>What is deleted: 3 files (", ") in Harbour Lights (2024)</h2>",
+			"3 files go: 2 videos and 1 subtitle beside them.", "<h2>Delete these files</h2>",
+			"Yes, delete these 3 files", ">Delete the files<", "<h2>What stays</h2>", NULL
+		};
+
+		assert_in_order(reply.body, marks);
+	}
+	digest = digest_of(reply.body);
+	axis_test_reply_clear(&reply);
+	assert_post(fx, action, action, "digest=0123456789abcdef0123456789abcdef", 400, "Tick the box to confirm.");
+	assert_post(fx, action, action, "confirm=yes&digest=0123456789abcdef0123456789abcdef", 409,
+		"what would be deleted changed since the page was shown");
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'import.title_files'");
+
+	form = g_strdup_printf("confirm=yes&digest=%s", digest);
+	reply = post_as(fx, fx->admin, action, action, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	job = qi(fx, "SELECT id FROM job WHERE kind = 'import.title_files'");
+	location = g_strdup_printf("/jobs/%" G_GINT64_FORMAT, job);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, location);
+	axis_test_reply_clear(&reply);
+	title_files_run(fx, job);
+	g_assert_false(g_file_test(e1, G_FILE_TEST_EXISTS));
+	g_assert_false(g_file_test(extra, G_FILE_TEST_EXISTS));
+	assert_qf(fx, "0", "SELECT count(*) FROM series");
+	assert_qf(fx, "true", "SELECT bool_or(text LIKE 'Its files were asked to be deleted by root, as a series on disk"
+		" that Axis does not manage: 3 files (%%')::text FROM series_event WHERE series_id IS NULL AND kind = 'removed'");
+}
+
 /*
  * delete-with-files, a movie removed with its file and the subtitle beside
  * it, from the Remove link on its page: the folder goes once it is empty.
@@ -7414,6 +7584,8 @@ main(int argc, char **argv)
 	ADD("/web/imports/play/series", test_play_series);
 	ADD("/web/imports/title-files/season", test_title_files_season);
 	ADD("/web/imports/title-files/series", test_title_files_series);
+	ADD("/web/imports/title-files/no-episode", test_title_files_no_episode);
+	ADD("/web/imports/title-files/on-disk", test_title_files_on_disk);
 	ADD("/web/imports/title-files/movie", test_title_files_movie);
 #define ADD_FILE_PAGE(path, func) AXIS_TEST_ADD_DB_CASE(path, Fixture, FILE_PAGE, func)
 	ADD_FILE_PAGE("/web/imports/file/delete", test_file_delete);

@@ -1357,6 +1357,18 @@ What goes:
   season, and the subtitle files beside it whose names start with the
   video's name. An `.nfo` file, a picture, and any other file that Axis does
   not link to the series stay.
+- For a removed series, also each video file that Identify ties to the
+  series but that holds none of its episodes: the files that the series'
+  page lists under **Files on disk on no episode**, such as an extra or a
+  file with a name that Axis cannot read. The page lists them under their
+  own heading, "N files of the series that are on no episode". Before it
+  moves one, the job checks that Identify still ties it to the series. A
+  file that Identify ties to another title by then stays.
+- A season's deletion leaves those files, because they belong to no season.
+  Its page says how many the series has, and where they go: with the
+  series, when you remove it with its files, or one at a time from each
+  file's own page (**Delete this file**). On the series' page, each name
+  under **Files on disk on no episode** opens the file's page.
 - Each file moves into `.axis-recycle` at the top of its own disk, under its
   library path, the same way as a file removed on the **Duplicates** page.
   It stays there for the time set in **Keep files replaced by an upgrade
@@ -1389,6 +1401,7 @@ says which one applies:
 - **Read-only storage** is on, or a disk that holds one of the files is
   offline, is not the disk that Axis recorded, or is mounted read-only.
 - An import of the series is open, or a deletion of its files is under way.
+  The page links to that import or that job.
 - A conversion of one of its files is under way.
 - For a season, a download for one of its episodes is on the way. Removing
   the series leaves a download in progress with its client, as removing it
@@ -1408,6 +1421,24 @@ While the job runs:
   and out of the index. The rest stay where they are, and the history says
   how many. No folder is removed. To take the rest, select **Retry** on the
   job's page, or delete again from the series' page.
+
+### Delete the files of a series that Axis does not manage
+
+A series on disk that Axis does not manage has no **Remove**, because
+nothing of it is in Axis. An administrator can still delete its files:
+
+1. In **Media**, then **TV**, open the series on disk.
+2. Select **Delete its files** under the series' name.
+3. Read the page. It writes nothing. Its cards are **What is deleted**,
+   **Delete these files** and **What stays**, as for a series that Axis
+   manages. The files are every video that Identify ties to the series, and
+   the subtitle files beside them.
+4. Select **Yes, delete these N files**, then **Delete the files**.
+
+The job's page opens. The files go into the recycle folder of their disk,
+and every rule above applies: the job checks each file again, and leaves a
+file that Identify no longer ties to the series, or that a series that Axis
+now manages links to. Axis removes nothing else, and searches for nothing.
 
 ### The calendar
 
@@ -1506,6 +1537,11 @@ box: follow the reason's link to deal with it.
   after it, and the order of the cards on the removal's page and on a
   season's page, have run in the tests only, with made-up series. They have
   not been seen in a browser yet.
+- The files on no episode that go with a removed series, the job's check
+  that Identify still ties each one to the series, the note on a season's
+  page, and **Delete its files** for a series that Axis does not manage,
+  have run in the tests only, with made-up series and files. They have not
+  been seen in a browser or run on a real library yet.
 - Stopping the monitoring of many episodes at once from **Wanted**, and the
   filters by reason and by series, have run in the tests only, with made-up
   series. They have not been seen in a browser yet.

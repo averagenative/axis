@@ -2889,7 +2889,15 @@ file_place(const AxisTvDiskFile *f)
 
 	htmx_element_add_class(HTMX_ELEMENT(box), "identify-line");
 	ADD(box, axis_web_storage_text("episode-reason", where));
-	ADD(box, axis_web_browser_name_node(f->rel_path));
+	/* Its name leads to its own page (Delete this file, among others). */
+	if (f->file_id > 0) {
+		g_autofree gchar *href = g_strdup_printf("/library/file/%" G_GINT64_FORMAT, f->file_id);
+		HtmxA *link = htmx_a_new_with_href(href);
+
+		ADD(link, axis_web_browser_name_node(f->rel_path));
+		ADD(box, link);
+	} else
+		ADD(box, axis_web_browser_name_node(f->rel_path));
 	if (f->away)
 		ADD(box, axis_web_browser_badge("Disk offline", "badge-note"));
 	return HTMX_NODE(box);
@@ -2909,7 +2917,9 @@ unplaced_card(const AxisTvDiskDetail *detail)
 		return NULL;
 	card = axis_web_storage_card("Files on disk on no episode");
 	ADD(card, axis_web_storage_text("help", "Identify reads each video in the series' folders for the episodes its "
-		"name holds. These hold none of the series' episodes, so they count for none; nothing is done with them."));
+		"name holds. These hold none of the series' episodes, so they count for none, and nothing is done with them "
+		"by itself. Each can be deleted from its own page (open its name, then Delete this file); removing the series "
+		"with its files, or deleting the files of a series Axis does not manage, deletes them too."));
 	table = axis_web_table_new("series-unplaced", unplaced_columns);
 	body = htmx_tbody_new();
 	for (i = 0; i < detail->unplaced->len; i++) {
@@ -3250,6 +3260,16 @@ disk_done(
 		ADD(info, axis_web_storage_text("help", line->str));
 	}
 	ADD(info, axis_web_browser_link(title_href, "Series overview"));
+	/* Its files deleted, for an administrator: the confirmation's own page
+	 * (axis-tv-web-files.c). */
+	if (admin) {
+		g_autofree gchar *delete = g_strdup_printf("/series/on-disk/%" G_GINT64_FORMAT "/delete", work->title_id);
+		HtmxP *line = htmx_p_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(line), "series-delete-files");
+		ADD(line, axis_web_browser_link(delete, "Delete its files"));
+		ADD(info, line);
+	}
 	ADD(head, info);
 	ADD(content, head);
 

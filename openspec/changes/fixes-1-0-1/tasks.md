@@ -17,11 +17,11 @@
 
 ## 3. The files on no episode
 
-- [ ] 3.1 One rule for a series' files on no episode (`AXIS_TV_NO_EPISODE_FILES`), used by the series' page and by the removal.
-- [ ] 3.2 A series removed with its files takes them, with their subtitles; the page lists them under their own heading.
-- [ ] 3.3 A season's page says how many the series has and where to delete them.
-- [ ] 3.4 A series on disk that Axis does not manage: **Delete its files**.
-- [ ] 3.5 Tests in `tests/test-tv.c` (`/tv/files/*`) and the pages; guide 07.
+- [x] 3.1 One rule for a series' files on no episode (`AXIS_TV_NO_EPISODE_WHERE`), used by the series' counts and by the removal.
+- [x] 3.2 A series removed with its files takes them, with their subtitles, each re-checked by the job as still tied to the title; the page lists them under their own heading.
+- [x] 3.3 A season's page says how many the series has and where to delete them; the series' page links each of them to its file's page.
+- [x] 3.4 A series on disk that Axis does not manage: **Delete its files**.
+- [x] 3.5 Tests in `tests/test-tv.c` (`/tv/files/no-episode`, `/tv/files/on-disk`) and `tests/test-web-imports.c`; guide 07.
 
 ## 4. The job's page in words
 

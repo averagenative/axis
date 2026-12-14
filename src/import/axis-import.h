@@ -3319,16 +3319,23 @@ axis_import_set_on_imported(
  * @folders: how many of the folders above the file may be removed once they
  *   are empty: 0 none, 1 its own folder, 2 that one and the one above (a
  *   series' folder above a season folder).  Never a library folder.
+ * @no_item: it holds no item of the owner's (a series' file that is on no
+ *   episode), for the page to list apart
+ * @tied_title_id: identification alone ties the file to this metadata title
+ *   (nothing links it to the owner): the job takes it only while
+ *   identification still does; 0 otherwise
  *
  * What an owner names for axis_import_title_files_judge().
  */
 typedef struct
 {
-	gint64  library_file_id;
-	gchar  *label;
-	GArray *items;
-	gchar  *left;
-	guint   folders;
+	gint64   library_file_id;
+	gchar   *label;
+	GArray  *items;
+	gchar   *left;
+	guint    folders;
+	gboolean no_item;
+	gint64   tied_title_id;
 } AxisImportTitleVideo;
 
 AxisImportTitleVideo *
@@ -3344,8 +3351,8 @@ axis_import_title_video_free(AxisImportTitleVideo *video);
  *   folder's place on the disk, storage form; @rel_path: its place in it,
  *   stored form)
  * @video_id: for a subtitle, the video it goes with; 0 for a video
- * @label, @items, @folders: as the owner named them (a subtitle: its
- *   video's)
+ * @label, @items, @folders, @no_item, @tied_title_id: as the owner named
+ *   them (a subtitle: its video's)
  * @volume_name: (nullable): its disk
  * @root_name: (nullable): its library folder's name
  * @left: (nullable): why it stays
@@ -3366,6 +3373,8 @@ typedef struct
 	gchar   *volume_name;
 	gchar   *root_name;
 	gchar   *left;
+	gboolean no_item;
+	gint64   tied_title_id;
 } AxisImportTitleFile;
 
 void
