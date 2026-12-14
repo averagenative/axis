@@ -81,6 +81,7 @@ axis_import_title_file_free(AxisImportTitleFile *file)
 	g_free(file->label);
 	g_clear_pointer(&file->items, g_array_unref);
 	g_free(file->volume_name);
+	g_free(file->root_name);
 	g_free(file->left);
 	g_free(file);
 }
@@ -198,6 +199,11 @@ row_bool(
 static gchar *
 key_of(const AxisImportTitleFiles *plan)
 {
+	/* A title with no owner (a series on disk that Axis does not manage): by
+	 * its metadata title. */
+	if (plan->owner_id <= 0 && plan->title_id > 0)
+		return g_strdup_printf(AXIS_IMPORT_TITLE_FILES_KEY_PREFIX "%s:title-%" G_GINT64_FORMAT, plan->module,
+			plan->title_id);
 	return g_strdup_printf(AXIS_IMPORT_TITLE_FILES_KEY_PREFIX "%s:%" G_GINT64_FORMAT, plan->module, plan->owner_id);
 }
 
@@ -326,6 +332,7 @@ file_of_row(
 	f->inode = row_int(rows, i, C_INODE);
 	f->size = row_int(rows, i, C_SIZE);
 	f->volume_name = g_strdup(axis_db_result_get_text(rows, i, C_VOLUME_NAME));
+	f->root_name = g_strdup(axis_db_result_get_text(rows, i, C_ROOT_NAME));
 	f->items = g_array_new(FALSE, FALSE, sizeof(gint64));
 	*why = NULL;
 	if (g_strcmp0(axis_db_result_get_text(rows, i, C_MEDIA_TYPE), "downloads") == 0)
@@ -447,6 +454,7 @@ subtitles_in(
 			sub->label = g_strdup(video->label);
 			g_array_append_vals(sub->items, video->items->data, video->items->len);
 			sub->folders = video->folders;
+			sub->no_item = video->no_item;
 			if (why == NULL && !owners_of(self, conn, plan->module, 0, id, &mine, NULL, &why, error)) {
 				axis_import_title_file_free(sub);
 				return FALSE;
@@ -736,6 +744,8 @@ axis_import_title_files_judge(
 		f->label = g_strdup(video->label);
 		g_array_append_vals(f->items, video->items->data, video->items->len);
 		f->folders = video->folders;
+		f->no_item = video->no_item;
+		f->tied_title_id = video->tied_title_id;
 		if (video->left != NULL) {
 			g_free(why);
 			why = g_strdup(video->left);
@@ -918,6 +928,10 @@ axis_import_title_files_enqueue(
 			json_array_add_int_element(items, g_array_index(f->items, gint64, j));
 		json_object_set_array_member(o, "items", items);
 		json_object_set_int_member(o, "folders", f->folders);
+		if (f->no_item)
+			json_object_set_boolean_member(o, "no_item", TRUE);
+		if (f->tied_title_id > 0)
+			json_object_set_int_member(o, "tied", f->tied_title_id);
 		json_array_add_object_element(files, o);
 	}
 	json_object_set_array_member(payload, "files", files);
@@ -958,6 +972,7 @@ typedef struct
 	gchar   *label;
 	GArray  *items;
 	guint    folders;
+	gint64   tied;	/* identification alone ties it to this title */
 } Wanted;
 
 static void
@@ -998,6 +1013,7 @@ typedef struct
 	GPtrArray              *disks;	/* names of the disks moved onto */
 	GPtrArray              *moved;	/* Wanted (borrowed) of the files moved */
 	GHashTable             *where;	/* gint64 id -> root and volume, for the folders */
+	GPtrArray              *moved_shown;	/* the first files moved, as a person reads them */
 	gchar                  *stop;	/* why it stopped */
 } Job;
 
@@ -1086,6 +1102,7 @@ wanted_of(JsonObject *payload)
 		w->video = member_int(o, "video");
 		w->label = g_strdup(member_text(o, "label"));
 		w->folders = (guint)CLAMP(member_int(o, "folders"), 0, 2);
+		w->tied = MAX(member_int(o, "tied"), 0);
 		w->items = g_array_new(FALSE, FALSE, sizeof(gint64));
 		if (items != NULL && JSON_NODE_HOLDS_ARRAY(items)) {
 			JsonArray *a = json_node_get_array(items);
@@ -1158,6 +1175,31 @@ import_opened(
 
 /* One file, in its own transaction on @conn: taken (*@place: where it was),
  * or left, or the run stops (*@why says why for both). */
+/* Whether identification still ties @file_id to the metadata title
+ * @title_id (a unit linked to it holds the file). */
+static gboolean
+still_tied(
+	AxisDbConn  *conn,
+	gint64       file_id,
+	gint64       title_id,
+	gboolean    *tied,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *file = axis_import_int_text(file_id);
+	g_autofree gchar *title = axis_import_int_text(title_id);
+	const gchar *params[2];
+
+	params[0] = file;
+	params[1] = title;
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM library_identity_file lif JOIN library_identity li"
+	        " ON li.id = lif.identity_id AND li.state = 'linked' AND li.title_id = $2::bigint"
+	        " WHERE lif.file_id = $1::bigint", 2, params, &rows, error))
+		return FALSE;
+	*tied = axis_db_result_get_n_rows(rows) > 0;
+	return TRUE;
+}
+
 static gboolean
 take_one(
 	Job            *job,
@@ -1244,10 +1286,24 @@ take_one(
 		*why = other;
 		goto out;
 	}
-	if (!job->removed && w->video == 0 && !mine) {
+	if (!job->removed && w->video == 0 && !mine && w->tied == 0) {
 		*outcome = OUT_LEFT;
 		*why = g_strdup("it is no longer a file of this series");
 		goto out;
+	}
+	/* A file that identification alone tied to the title: still so. */
+	if (w->tied > 0) {
+		gboolean tied = FALSE;
+
+		if (!still_tied(conn, w->id, w->tied, &tied, error)) {
+			ok = FALSE;
+			goto out;
+		}
+		if (!tied) {
+			*outcome = OUT_LEFT;
+			*why = g_strdup("Identify no longer ties it to this title");
+			goto out;
+		}
 	}
 	for (i = 0; mine && job->allowed != NULL && i < items->len; i++)
 		if (!g_hash_table_contains(job->allowed, &g_array_index(items, gint64, i))) {
@@ -1713,6 +1769,79 @@ cut_label(const gchar *label)
 	return g_strdup_printf("%.*s...", (gint)(end - label), label);
 }
 
+/* ── What was done, for the job's page ─────────────────────────── */
+
+static void
+outcome_clear(
+	AxisDbConn *conn,
+	gint64      job_id
+){
+	g_autofree gchar *id = axis_import_int_text(job_id);
+	g_autoptr(GError) local = NULL;
+	const gchar *params[1];
+
+	params[0] = id;
+	if (!axis_db_conn_exec(conn, "UPDATE job SET payload = payload - 'outcome' WHERE id = $1::bigint"
+	        " AND payload ? 'outcome'", 1, params, NULL, &local))
+		g_debug("title files: the job's earlier outcome was not cleared: %s", local->message);
+}
+
+static JsonArray *
+text_array(
+	const GPtrArray *texts,
+	guint            most
+){
+	JsonArray *a = json_array_new();
+	guint i;
+
+	for (i = 0; texts != NULL && i < texts->len && i < most; i++)
+		json_array_add_string_element(a, g_ptr_array_index(texts, i));
+	return a;
+}
+
+/* The outcome, a member of the job's own payload (the job table has no
+ * column for a result); written once, by the run that ends.  A failure to
+ * write it changes nothing that was done: the page then says less. */
+static void
+outcome_write(
+	Job                               *job,
+	AxisDbConn                        *conn,
+	gint64                             job_id,
+	const AxisImportTitleFilesReport  *report,
+	const GPtrArray                   *kept
+){
+	g_autoptr(JsonObject) o = json_object_new();
+	g_autoptr(JsonNode) node = json_node_new(JSON_NODE_OBJECT);
+	g_autofree gchar *id = axis_import_int_text(job_id);
+	g_autofree gchar *text = NULL;
+	g_autoptr(GError) local = NULL;
+	const gchar *params[2];
+
+	json_object_set_int_member(o, "moved", report->moved);
+	json_object_set_int_member(o, "bytes", (gint64)MIN(report->bytes, (guint64)G_MAXINT64));
+	json_object_set_int_member(o, "gone", report->gone);
+	json_object_set_int_member(o, "left", report->left);
+	json_object_set_int_member(o, "remaining", report->remaining);
+	json_object_set_int_member(o, "folders_removed", report->folders_removed);
+	json_object_set_boolean_member(o, "stopped", report->stopped);
+	json_object_set_boolean_member(o, "cancelled", report->cancelled);
+	if (job->stop != NULL)
+		json_object_set_string_member(o, "stop", job->stop);
+	json_object_set_array_member(o, "disks", text_array(job->disks, G_MAXUINT));
+	json_object_set_array_member(o, "left_files", text_array(job->left, AXIS_IMPORT_TITLE_FILES_SHOWN));
+	json_object_set_array_member(o, "kept", text_array(kept, AXIS_IMPORT_TITLE_FILES_SHOWN));
+	json_object_set_array_member(o, "moved_files", text_array(job->moved_shown, AXIS_IMPORT_TITLE_FILES_SHOWN));
+	json_object_set_int_member(o, "ended_us", g_get_real_time());
+	json_node_set_object(node, o);
+	text = json_to_string(node, FALSE);
+	params[0] = id;
+	params[1] = text;
+	if (!axis_db_conn_exec(conn, "UPDATE job SET payload = jsonb_set(payload, '{outcome}', $2::jsonb)"
+	        " WHERE id = $1::bigint", 2, params, NULL, &local))
+		g_warning("title files: what job %" G_GINT64_FORMAT " did could not be written for its page: %s", job_id,
+			local->message);
+}
+
 gboolean
 axis_import_title_files_run(
 	AxisImport                  *self,
@@ -1738,7 +1867,10 @@ axis_import_title_files_run(
 	job.module = member_text(payload, "module");
 	job.owner = job.module != NULL ? axis_import_find_owner(self, job.module) : NULL;
 	job.owner_id = member_int(payload, "owner_id");
-	if (wanted == NULL || job.owner == NULL || job.owner_id <= 0 || job.owner->info->note == NULL) {
+	/* An owner's title; or a title with none, whose files go as a removed
+	 * title's (a series on disk that Axis does not manage). */
+	if (wanted == NULL || job.owner == NULL || job.owner->info->note == NULL || (job.owner_id <= 0 &&
+	    !(member_bool(payload, "removed") && member_int(payload, "title_id") > 0))) {
 		g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "The job names no files of a title "
 			"Axis knows.");
 		return FALSE;
@@ -1779,6 +1911,10 @@ axis_import_title_files_run(
 		g_clear_pointer(&job.allowed, g_hash_table_unref);
 		return FALSE;
 	}
+	/* What an earlier run did is not this run's. */
+	if (context != NULL)
+		outcome_clear(conn, axis_job_context_get_id(context));
+	job.moved_shown = g_ptr_array_new_with_free_func(g_free);
 	for (i = 0; i < wanted->len; i++) {
 		const Wanted *w = g_ptr_array_index(wanted, i);
 		g_autoptr(GError) local = NULL;
@@ -1819,6 +1955,8 @@ axis_import_title_files_run(
 
 			report->moved++;
 			report->bytes += (guint64)MAX(w->size, 0);
+			if (job.moved_shown->len < AXIS_IMPORT_TITLE_FILES_SHOWN)
+				g_ptr_array_add(job.moved_shown, shown_path(w->rel));
 			if (why != NULL)
 				report->unrecorded++;
 			*key = w->id;
@@ -1853,6 +1991,9 @@ axis_import_title_files_run(
 	if (!(report->stopped && !report->cancelled && context != NULL &&
 	    axis_job_context_get_stop_reason(context) == AXIS_JOB_STOP_SHUTDOWN))
 		tell(&job, conn, text);
+	/* What was done, for the job's page. */
+	if (context != NULL)
+		outcome_write(&job, conn, axis_job_context_get_id(context), report, kept);
 	axis_db_pool_release(self->pool, conn);
 	report->text = g_steal_pointer(&text);
 	{
@@ -1878,11 +2019,231 @@ axis_import_title_files_run(
 	g_ptr_array_unref(job.disks);
 	g_hash_table_unref(job.where);
 	g_clear_pointer(&job.allowed, g_hash_table_unref);
+	g_ptr_array_unref(job.moved_shown);
 	g_free(job.stop);
 	return TRUE;
 }
 
 /* ── For the title's page ───────────────────────────────────────── */
+
+/* The columns of a job read for a page, and the row made of them. */
+#define JOB_COLUMNS \
+	"id, state::text, payload->>'season', payload->>'label', progress, progress_message, last_error," \
+	" CASE WHEN jsonb_typeof(payload->'files') = 'array' THEN jsonb_array_length(payload->'files') ELSE 0 END," \
+	" (SELECT coalesce(sum(CASE WHEN jsonb_typeof(f->'size') = 'number' THEN (f->>'size')::numeric ELSE 0 END), 0)" \
+	"  FROM jsonb_array_elements(CASE WHEN jsonb_typeof(payload->'files') = 'array' THEN payload->'files'" \
+	"  ELSE '[]'::jsonb END) f)::text," \
+	" CASE WHEN jsonb_typeof(payload->'retention_s') = 'number' THEN (payload->>'retention_s')::numeric ELSE 0 END" \
+	"  ::text," \
+	" coalesce(payload->>'removed' = 'true', false)"
+
+static AxisImportTitleFilesJob *
+job_of_row(AxisDbResult *rows)
+{
+	AxisImportTitleFilesJob *out = g_new0(AxisImportTitleFilesJob, 1);
+	const gchar *bytes = axis_db_result_get_text(rows, 0, 8);
+	const gchar *retention = axis_db_result_get_text(rows, 0, 9);
+
+	out->id = row_int(rows, 0, 0);
+	out->state = g_strdup(axis_db_result_get_text(rows, 0, 1));
+	out->season = axis_db_result_is_null(rows, 0, 2) ? -1 : (gint)g_ascii_strtoll(axis_db_result_get_text(rows, 0, 2),
+		NULL, 10);
+	out->label = g_strdup(axis_db_result_get_text(rows, 0, 3));
+	out->progress = axis_db_result_is_null(rows, 0, 4) ? 0 : g_ascii_strtod(axis_db_result_get_text(rows, 0, 4), NULL);
+	out->message = g_strdup(axis_db_result_get_text(rows, 0, 5));
+	out->last_error = g_strdup(axis_db_result_get_text(rows, 0, 6));
+	out->n_files = (guint)CLAMP(row_int(rows, 0, 7), 0, G_MAXINT32);
+	out->bytes = bytes != NULL ? g_ascii_strtoull(bytes, NULL, 10) : 0;
+	out->retention_s = retention != NULL ? MAX(g_ascii_strtoll(retention, NULL, 10), 0) : 0;
+	out->removed = row_bool(rows, 0, 10);
+	return out;
+}
+
+gboolean
+axis_import_title_files_job_get(
+	AxisImport                *self,
+	gint64                     job_id,
+	const gchar               *module,
+	AxisImportTitleFilesJob  **job,
+	GError                   **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *id = axis_import_int_text(job_id);
+	const gchar *params[3];
+
+	g_return_val_if_fail(self != NULL && job != NULL && module != NULL, FALSE);
+
+	*job = NULL;
+	if (job_id <= 0)
+		return TRUE;
+	params[0] = id;
+	params[1] = AXIS_IMPORT_TITLE_FILES_KIND;
+	params[2] = module;
+	if (!axis_db_pool_exec(self->pool, "SELECT " JOB_COLUMNS " FROM job WHERE id = $1::bigint AND kind = $2"
+	        " AND payload->>'module' = $3", 3, params, &rows, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(rows) > 0)
+		*job = job_of_row(rows);
+	return TRUE;
+}
+
+void
+axis_import_title_files_description_free(AxisImportTitleFilesDescription *self)
+{
+	if (self == NULL)
+		return;
+	g_free(self->module);
+	g_free(self->title_label);
+	g_free(self->label);
+	g_free(self->user);
+	g_clear_pointer(&self->asked, g_ptr_array_unref);
+	g_clear_pointer(&self->review_left, g_ptr_array_unref);
+	g_free(self->state);
+	g_free(self->stop);
+	g_clear_pointer(&self->disks, g_ptr_array_unref);
+	g_clear_pointer(&self->left_files, g_ptr_array_unref);
+	g_clear_pointer(&self->kept, g_ptr_array_unref);
+	g_clear_pointer(&self->moved_files, g_ptr_array_unref);
+	g_free(self);
+}
+
+/* The strings of @o's array @name (at most @most), as a person reads them
+ * when @paths. */
+static GPtrArray *
+texts_of(
+	JsonObject  *o,
+	const gchar *name,
+	guint        most,
+	gboolean     paths
+){
+	GPtrArray *out = g_ptr_array_new_with_free_func(g_free);
+	JsonNode *node = o != NULL && json_object_has_member(o, name) ? json_object_get_member(o, name) : NULL;
+	JsonArray *a;
+	guint i;
+
+	if (node == NULL || !JSON_NODE_HOLDS_ARRAY(node))
+		return out;
+	a = json_node_get_array(node);
+	for (i = 0; i < json_array_get_length(a) && out->len < most; i++) {
+		JsonNode *e = json_array_get_element(a, i);
+
+		if (JSON_NODE_HOLDS_VALUE(e) && json_node_get_value_type(e) == G_TYPE_STRING)
+			g_ptr_array_add(out, paths ? shown_path(json_node_get_string(e)) : g_strdup(json_node_get_string(e)));
+	}
+	return out;
+}
+
+static guint
+count_of(
+	JsonObject  *o,
+	const gchar *name
+){
+	return (guint)CLAMP(member_int(o, name), 0, G_MAXINT32);
+}
+
+/* @text parsed as a JSON object; %NULL when it is not one. */
+static JsonObject *
+object_of(const gchar *text)
+{
+	g_autoptr(JsonParser) parser = json_parser_new();
+	JsonNode *root;
+
+	if (text == NULL || !json_parser_load_from_data(parser, text, -1, NULL))
+		return NULL;
+	root = json_parser_get_root(parser);
+	if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
+		return NULL;
+	return json_object_ref(json_node_get_object(root));
+}
+
+gboolean
+axis_import_title_files_describe(
+	AxisImport                        *self,
+	gint64                             job_id,
+	AxisImportTitleFilesDescription  **out,
+	GError                           **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *id = axis_import_int_text(job_id);
+	g_autofree gchar *shown = g_strdup_printf("%d", AXIS_IMPORT_TITLE_FILES_SHOWN);
+	g_autoptr(JsonObject) asked = NULL;
+	g_autoptr(JsonObject) done = NULL;
+	g_autoptr(JsonObject) first = NULL;
+	AxisImportTitleFilesDescription *d;
+	const gchar *params[3];
+
+	g_return_val_if_fail(self != NULL && out != NULL, FALSE);
+
+	*out = NULL;
+	if (job_id <= 0)
+		return TRUE;
+	params[0] = id;
+	params[1] = AXIS_IMPORT_TITLE_FILES_KIND;
+	params[2] = shown;
+	/* The payload without its list of files, which may be long; the list
+	 * counted, and its first files. */
+	if (!axis_db_pool_exec(self->pool, "WITH j AS (SELECT state::text AS state, finished_at, payload,"
+	        "   CASE WHEN jsonb_typeof(payload->'files') = 'array' THEN payload->'files' ELSE '[]'::jsonb END AS files"
+	        "   FROM job WHERE id = $1::bigint AND kind = $2)"
+	        " SELECT j.state, " "coalesce((extract(epoch FROM j.finished_at) * 1000000)::bigint, 0)::text,"
+	        " (j.payload - 'files' - 'outcome')::text, (j.payload->'outcome')::text,"
+	        " jsonb_array_length(j.files)::text,"
+	        " (SELECT count(*) FROM jsonb_array_elements(j.files) f WHERE NOT f ? 'video')::text,"
+	        " (SELECT count(*) FROM jsonb_array_elements(j.files) f WHERE NOT f ? 'video'"
+	        "   AND f->'no_item' = 'true'::jsonb)::text,"
+	        " (SELECT coalesce(sum(CASE WHEN jsonb_typeof(f->'size') = 'number' THEN (f->>'size')::numeric ELSE 0 END),"
+	        "   0) FROM jsonb_array_elements(j.files) f)::text,"
+	        " json_build_object('rels', (SELECT coalesce(json_agg(f->>'rel' ORDER BY n), '[]'::json)"
+	        "   FROM jsonb_array_elements(j.files) WITH ORDINALITY AS x(f, n) WHERE n <= $3::int))::text"
+	        " FROM j", 3, params, &rows, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(rows) == 0)
+		return TRUE;
+	asked = object_of(axis_db_result_get_text(rows, 0, 2));
+	if (asked == NULL)
+		return TRUE;
+	done = object_of(axis_db_result_get_text(rows, 0, 3));
+	first = object_of(axis_db_result_get_text(rows, 0, 8));
+	d = g_new0(AxisImportTitleFilesDescription, 1);
+	d->state = g_strdup(axis_db_result_get_text(rows, 0, 0));
+	d->finished_us = row_int(rows, 0, 1);
+	d->module = g_strdup(member_text(asked, "module"));
+	d->owner_id = member_int(asked, "owner_id");
+	d->season = (gint)CLAMP(member_int(asked, "season"), -1, G_MAXINT32);
+	if (!json_object_has_member(asked, "season"))
+		d->season = -1;
+	d->title_id = member_int(asked, "title_id");
+	d->title_label = g_strdup(member_text(asked, "title_label"));
+	d->label = g_strdup(member_text(asked, "label"));
+	d->user = g_strdup(member_text(asked, "user"));
+	d->removed = member_bool(asked, "removed");
+	d->retention_s = member_int(asked, "retention_s");
+	d->n_files = (guint)CLAMP(row_int(rows, 0, 4), 0, G_MAXINT32);
+	d->n_videos = (guint)CLAMP(row_int(rows, 0, 5), 0, G_MAXINT32);
+	d->n_no_item = (guint)CLAMP(row_int(rows, 0, 6), 0, G_MAXINT32);
+	d->bytes = (guint64)MAX(g_ascii_strtoll(axis_db_result_get_text(rows, 0, 7) != NULL ?
+		axis_db_result_get_text(rows, 0, 7) : "0", NULL, 10), 0);
+	d->asked = texts_of(first, "rels", AXIS_IMPORT_TITLE_FILES_SHOWN, TRUE);
+	d->n_review_left = count_of(asked, "n_left");
+	d->review_left = texts_of(asked, "left", AXIS_IMPORT_TITLE_FILES_SHOWN, FALSE);
+	d->has_outcome = done != NULL;
+	d->moved = count_of(done, "moved");
+	d->moved_bytes = (guint64)MAX(member_int(done, "bytes"), 0);
+	d->gone = count_of(done, "gone");
+	d->left = count_of(done, "left");
+	d->remaining = count_of(done, "remaining");
+	d->folders_removed = count_of(done, "folders_removed");
+	d->stopped = member_bool(done, "stopped");
+	d->cancelled = member_bool(done, "cancelled");
+	d->stop = g_strdup(member_text(done, "stop"));
+	d->disks = texts_of(done, "disks", AXIS_IMPORT_TITLE_FILES_SHOWN, FALSE);
+	d->left_files = texts_of(done, "left_files", AXIS_IMPORT_TITLE_FILES_SHOWN, FALSE);
+	d->kept = texts_of(done, "kept", AXIS_IMPORT_TITLE_FILES_SHOWN, FALSE);
+	d->moved_files = texts_of(done, "moved_files", AXIS_IMPORT_TITLE_FILES_SHOWN, FALSE);
+	d->ended_us = member_int(done, "ended_us");
+	*out = d;
+	return TRUE;
+}
 
 gboolean
 axis_import_title_files_job(
@@ -1896,28 +2257,17 @@ axis_import_title_files_job(
 	g_autofree gchar *key = g_strdup_printf(AXIS_IMPORT_TITLE_FILES_KEY_PREFIX "%s:%" G_GINT64_FORMAT, module,
 		owner_id);
 	const gchar *params[3];
-	AxisImportTitleFilesJob *out;
 
 	*job = NULL;
 	params[0] = AXIS_IMPORT_TITLE_FILES_KIND;
 	params[1] = AXIS_JOB_MAINTENANCE_QUEUE;
 	params[2] = key;
-	if (!axis_db_pool_exec(self->pool, "SELECT id, state::text, payload->>'season', payload->>'label', progress,"
-	        " progress_message, last_error FROM job WHERE kind = $1 AND queue = $2 AND dedupe_key = $3"
-	        " AND (state IN ('queued', 'running') OR finished_at > now() - interval '1 hour')"
+	if (!axis_db_pool_exec(self->pool, "SELECT " JOB_COLUMNS " FROM job WHERE kind = $1 AND queue = $2"
+	        " AND dedupe_key = $3 AND (state IN ('queued', 'running') OR finished_at > now() - interval '1 hour')"
 	        " ORDER BY state IN ('queued', 'running') DESC, id DESC LIMIT 1", 3, params, &rows, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(rows) == 0)
 		return TRUE;
-	out = g_new0(AxisImportTitleFilesJob, 1);
-	out->id = row_int(rows, 0, 0);
-	out->state = g_strdup(axis_db_result_get_text(rows, 0, 1));
-	out->season = axis_db_result_is_null(rows, 0, 2) ? -1 : (gint)g_ascii_strtoll(axis_db_result_get_text(rows, 0, 2),
-		NULL, 10);
-	out->label = g_strdup(axis_db_result_get_text(rows, 0, 3));
-	out->progress = axis_db_result_is_null(rows, 0, 4) ? 0 : g_ascii_strtod(axis_db_result_get_text(rows, 0, 4), NULL);
-	out->message = g_strdup(axis_db_result_get_text(rows, 0, 5));
-	out->last_error = g_strdup(axis_db_result_get_text(rows, 0, 6));
-	*job = out;
+	*job = job_of_row(rows);
 	return TRUE;
 }

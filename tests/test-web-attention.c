@@ -2287,7 +2287,7 @@ test_titles_follow_a_person(Fixture *fx, gconstpointer data)
 	/* A minute later, well within the floor: one removed, and the count says
 	 * so at once. */
 	clock_at(fx, 21);
-	reply = post_as(fx, fx->admin, TRUE, first, "confirm=yes");
+	reply = post_as(fx, fx->admin, TRUE, first, "keep_files=yes&confirm=yes");
 	g_assert_cmpuint(reply.status, ==, 303);
 	axis_test_reply_clear(&reply);
 	read_board(fx);
@@ -2296,7 +2296,7 @@ test_titles_follow_a_person(Fixture *fx, gconstpointer data)
 	assert_contains(page, "2 movies need attention");
 
 	/* Another at once: within the gap, the count stays... */
-	reply = post_as(fx, fx->admin, TRUE, second, "confirm=yes");
+	reply = post_as(fx, fx->admin, TRUE, second, "keep_files=yes&confirm=yes");
 	g_assert_cmpuint(reply.status, ==, 303);
 	axis_test_reply_clear(&reply);
 	read_board(fx);
@@ -2388,7 +2388,7 @@ test_series_count_begins_again(Fixture *fx, gconstpointer data)
 	page = page_of(fx, fx->admin);
 	assert_contains(page, "1 series needs attention");
 	action = g_strdup_printf("/series/%" G_GINT64_FORMAT "/remove", first);
-	reply = post_as(fx, fx->admin, TRUE, action, "confirm=yes");
+	reply = post_as(fx, fx->admin, TRUE, action, "keep_files=yes&confirm=yes");
 	g_assert_cmpuint(reply.status, ==, 303);
 	axis_test_reply_clear(&reply);
 	/* The first count finished after the change has it. */

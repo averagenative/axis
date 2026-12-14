@@ -610,14 +610,18 @@ HtmxNode *
 axis_web_jobs_payload_new(const AxisJobRow *row)
 {
 	HtmxSection *section = htmx_section_new();
-	HtmxHeading *title = htmx_h2_new();
+	HtmxDetails *details = htmx_details_new();
+	HtmxSummary *title = htmx_summary_new();
 	g_autofree gchar *payload = g_utf8_make_valid(row->payload != NULL ? row->payload : "", -1);
 
+	/* Folded: what the job was given, as it was given, for whoever needs
+	 * it; the page says the rest in words. */
 	htmx_element_set_id(HTMX_ELEMENT(section), "job-payload");
 	htmx_element_add_class(HTMX_ELEMENT(section), "card");
 	htmx_node_set_text_content(HTMX_NODE(title), "Job input (payload)");
-	add(section, title);
-	add(section, htmx_pre_new_with_text(payload));
+	add(details, title);
+	add(details, htmx_pre_new_with_text(payload));
+	add(section, details);
 
 	return HTMX_NODE(section);
 }

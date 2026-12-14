@@ -3203,7 +3203,7 @@ test_webhook_group_quiet(Fixture *fx, gconstpointer data)
 	tick_at(fx, AT0 + 120 + 300);
 	g_assert_cmpuint(requests_of(s), ==, 2);
 	summary = body_of(s);
-	g_assert_cmpstr(summary, ==, "The Lantern Keepers (2031): 2 more downloads failed in the last 6 minutes (1 "
+	g_assert_cmpstr(summary, ==, "The Lantern Keepers (2031): 2 more downloads failed for 2 episodes in the last 6 minutes (1 "
 		"incomplete on Usenet, 1 could not be repaired). Axis put them on the blocklist and is looking for other "
 		"releases. Episodes: S05E02 and S05E03. 9 episodes still have no file. "
 		"https://axis.example.com/series/3?season=5");
@@ -3239,7 +3239,7 @@ test_webhook_group_longest(Fixture *fx, gconstpointer data)
 	tick_at(fx, AT0 + 240 + 1800);
 	g_assert_cmpuint(requests_of(s), ==, 2);
 	summary = body_of(s);
-	g_assert_cmpstr(summary, ==, "The Lantern Keepers (2031): 8 more downloads failed in the last 30 minutes (8 "
+	g_assert_cmpstr(summary, ==, "The Lantern Keepers (2031): 8 more downloads failed for 8 episodes in the last 30 minutes (8 "
 		"incomplete on Usenet). Axis put them on the blocklist and is looking for other releases. Episodes: S05E02, "
 		"S05E03, S05E04, S05E05, S05E06, S05E07, S05E08 and S05E09. 9 episodes still have no file. "
 		"https://axis.example.com/series/3?season=5");
@@ -3273,7 +3273,7 @@ test_webhook_group_restart(Fixture *fx, gconstpointer data)
 	tick_at(fx, AT0 + 1000);
 	g_assert_cmpuint(requests_of(s), ==, 2);
 	summary = body_of(s);
-	assert_has(summary, "The Lantern Keepers (2031): 2 more downloads failed in the last 16 minutes");
+	assert_has(summary, "The Lantern Keepers (2031): 2 more downloads failed for 2 episodes in the last 16 minutes");
 	server_free(s);
 }
 
@@ -3294,7 +3294,7 @@ test_webhook_group_off(Fixture *fx, gconstpointer data)
 	tick_at(fx, AT0 + 30);
 	g_assert_cmpuint(requests_of(s), ==, 2);
 	summary = body_of(s);
-	assert_has(summary, "The Lantern Keepers (2031): 2 more downloads failed");
+	assert_has(summary, "The Lantern Keepers (2031): 2 more downloads failed for 2 episodes");
 	g_assert_cmpuint(held_windows(fx), ==, 0);
 	for (i = 4; i <= 6; i++)
 		failed_at(fx, i, "incomplete", FALSE, AT0 + 40 + i);
@@ -3381,7 +3381,7 @@ test_webhook_group_json(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(json_object_get_string_member(fields, "link"), ==, "/series/3?season=5");
 	g_assert_cmpstr(json_object_get_string_member(fields, "first"), ==, "2000000060");
 	g_assert_cmpstr(json_object_get_string_member(fields, "last"), ==, "2000000120");
-	assert_has(json_object_get_string_member(fields, "text"), "The Lantern Keepers (2031): 2 more downloads failed");
+	assert_has(json_object_get_string_member(fields, "text"), "The Lantern Keepers (2031): 2 more downloads failed for 2 episodes");
 	server_free(s);
 }
 
@@ -3408,6 +3408,185 @@ test_webhook_group_imports(Fixture *fx, gconstpointer data)
 	summary = body_of(s);
 	g_assert_cmpstr(summary, ==, "The Lantern Keepers (2031): 6 more episodes were imported in the last 15 minutes. "
 		"Episodes: S02E03-E04, S02E05-E06 and S02E07-E08. https://axis.example.com/series/3?season=2");
+	server_free(s);
+}
+
+/* The fields of an import of The Lantern Keepers whose episodes are
+ * @label, @count of them. */
+static gchar *
+imported_fields(
+	const gchar *label,
+	guint        count
+){
+	return g_strdup_printf("{\"title\": \"The Lantern Keepers\", \"year\": 2031, \"title_id\": 7, \"title_kind\": "
+		"\"series\", \"episodes\": \"%s\", \"episode_count\": %u, \"link\": \"/series/3\", \"by_hand\": false}", label,
+		count);
+}
+
+/* The "fields" of the last summary @s was sent, a JSON destination's. */
+static JsonObject *
+summary_fields(
+	Server       *s,
+	JsonNode    **keep
+){
+	g_autofree gchar *body = body_of(s);
+
+	*keep = json_from_string(body, NULL);
+	g_assert_nonnull(*keep);
+	return json_object_get_object_member(json_node_get_object(*keep), "fields");
+}
+
+/* Spec (plugins): A summary counts the downloads and the distinct episodes
+ * they were for: many failures of a few episodes are not that many episodes. */
+static void
+test_webhook_group_distinct(Fixture *fx, gconstpointer data)
+{
+	Server *s = grouped(fx, "JSON", "download.failed");
+	g_autoptr(JsonNode) keep = NULL;
+	JsonObject *fields;
+	guint i;
+
+	/* 24 failures of episodes 1 to 3, the first sent at once. */
+	for (i = 0; i < 24; i++)
+		failed_at(fx, i % 3 + 1, "incomplete", FALSE, AT0 + 10 * i);
+	g_assert_cmpuint(requests_of(s), ==, 1);
+	tick_at(fx, AT0 + 1000);
+	g_assert_cmpuint(requests_of(s), ==, 2);
+	fields = summary_fields(s, &keep);
+	g_assert_cmpstr(json_object_get_string_member(fields, "count"), ==, "23");
+	g_assert_cmpstr(json_object_get_string_member(fields, "episode_count"), ==, "3");
+	g_assert_cmpstr(json_object_get_string_member(fields, "episodes"), ==, "S05E02, S05E03, S05E01");
+	assert_has(json_object_get_string_member(fields, "text"), "The Lantern Keepers (2031): 23 more downloads failed "
+		"for 3 episodes in the last ");
+	assert_has(json_object_get_string_member(fields, "text"), "(23 incomplete on Usenet).");
+	server_free(s);
+}
+
+/* Spec (plugins): A run of episodes, and a season pack, count as the
+ * episodes they stand for, each once. */
+static void
+test_webhook_group_runs_and_packs(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *label;
+		guint        count;
+	} events[] = {
+		{ "S01E01", 1 }, { "S02E01-E02", 2 }, { "S02E02-E03", 2 }, { "S03", 10 }, { "S03E02", 1 }, { "S04E01", 1 }
+	};
+	Server *s = grouped(fx, "JSON", "import.finished");
+	g_autoptr(JsonNode) keep = NULL;
+	JsonObject *fields;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(events); i++) {
+		g_autofree gchar *body = imported_fields(events[i].label, events[i].count);
+		g_autofree gchar *entity = g_strdup_printf("import:%u", i + 1);
+
+		emit_at(fx, "import.finished", entity, body, AT0 + 60 * i);
+	}
+	tick_at(fx, AT0 + 1000);
+	g_assert_cmpuint(requests_of(s), ==, 2);
+	fields = summary_fields(s, &keep);
+	/* S02E01, E02 and E03; the pack of S03 (its one named episode is in it);
+	 * S04E01. */
+	g_assert_cmpstr(json_object_get_string_member(fields, "episode_count"), ==, "14");
+	assert_has(json_object_get_string_member(fields, "text"), "The Lantern Keepers (2031): 14 more episodes were "
+		"imported in the last ");
+	server_free(s);
+}
+
+/* Spec (plugins): A label that is not of the forms Axis counts gives no
+ * count of episodes, and no wrong one. */
+static void
+test_webhook_group_unknown_label(Fixture *fx, gconstpointer data)
+{
+	Server *s = grouped(fx, "JSON", "import.finished");
+	g_autoptr(JsonNode) keep = NULL;
+	JsonObject *fields;
+	guint i;
+
+	for (i = 0; i < 3; i++) {
+		g_autofree gchar *body = imported_fields(i == 1 ? "Specials 1 and 2" : "S01E01", 1);
+		g_autofree gchar *entity = g_strdup_printf("import:%u", i + 1);
+
+		emit_at(fx, "import.finished", entity, body, AT0 + 60 * i);
+	}
+	tick_at(fx, AT0 + 1000);
+	g_assert_cmpuint(requests_of(s), ==, 2);
+	fields = summary_fields(s, &keep);
+	g_assert_false(json_object_has_member(fields, "episode_count"));
+	assert_has(json_object_get_string_member(fields, "text"), "2 more imports finished in the last ");
+	g_assert_null(strstr(json_object_get_string_member(fields, "text"), " for "));
+	server_free(s);
+}
+
+/* Spec (plugins): When the list of episodes is cut, the summary says how
+ * many more there are, and never a wrong number. */
+static void
+test_webhook_group_more(Fixture *fx, gconstpointer data)
+{
+	Server *s = grouped(fx, "ntfy", "download.failed");
+	g_autofree gchar *summary = NULL;
+	guint i;
+
+	for (i = 1; i <= 26; i++)
+		failed_at(fx, i, "incomplete", FALSE, AT0 + 10 * i);
+	tick_at(fx, AT0 + 1000);
+	g_assert_cmpuint(requests_of(s), ==, 2);
+	summary = body_of(s);
+	assert_has(summary, "25 more downloads failed for 25 episodes in the last ");
+	assert_has(summary, " Episodes: S05E02, S05E03, S05E04, S05E05, S05E06, S05E07, S05E08, S05E09, S05E10, S05E11 "
+		"and 15 more. 9 episodes still have no file.");
+	server_free(s);
+}
+
+/* Spec (plugins): More episodes than a window keeps are said as "more than",
+ * and the count of episodes is still right while it fits. */
+static void
+test_webhook_group_overflow(Fixture *fx, gconstpointer data)
+{
+	Server *s = grouped(fx, "ntfy", "download.failed");
+	g_autofree gchar *summary = NULL;
+	guint i;
+
+	for (i = 1; i <= 216; i++)
+		failed_at(fx, i, "incomplete", FALSE, AT0 + i);
+	tick_at(fx, AT0 + 2000);
+	g_assert_cmpuint(requests_of(s), ==, 2);
+	summary = body_of(s);
+	assert_has(summary, "215 more downloads failed for 215 episodes in the last ");
+	assert_has(summary, "S05E11 and more than 190 more.");
+	server_free(s);
+}
+
+/* Spec (plugins): A window that a version before this one wrote has no
+ * distinct episodes: it still loads and is sent, without a count of
+ * episodes. */
+static void
+test_webhook_group_old_window(Fixture *fx, gconstpointer data)
+{
+	Server *s = grouped(fx, "JSON", "download.failed");
+	g_autoptr(JsonNode) keep = NULL;
+	JsonObject *fields;
+
+	failed_at(fx, 1, "incomplete", FALSE, AT0);
+	failed_at(fx, 2, "incomplete", FALSE, AT0 + 60);
+	failed_at(fx, 3, "incomplete", FALSE, AT0 + 120);
+	g_assert_cmpuint(held_windows(fx), ==, 1);
+	/* As the first release wrote it: the sum of the events' counts, "known",
+	 * and none of the new keys. */
+	axis_test_db_exec(fx->db, "UPDATE plugin_data SET value = regexp_replace(value, '^(counted|cut|eps|packs)=.*$\n?', "
+		"'', 'ng') || E'episodes=2\\nknown=true\\n' WHERE plugin_id = 'webhook' AND key LIKE 'tmp:hold:%'");
+	failed_at(fx, 4, "incomplete", FALSE, AT0 + 180);
+	tick_at(fx, AT0 + 1000);
+	g_assert_cmpuint(requests_of(s), ==, 2);
+	fields = summary_fields(s, &keep);
+	g_assert_cmpstr(json_object_get_string_member(fields, "count"), ==, "3");
+	g_assert_false(json_object_has_member(fields, "episode_count"));
+	assert_has(json_object_get_string_member(fields, "text"), "The Lantern Keepers (2031): 3 more downloads failed in "
+		"the last ");
+	g_assert_cmpuint(held_windows(fx), ==, 0);
 	server_free(s);
 }
 
@@ -3502,6 +3681,12 @@ main(
 	ADD("webhook/group/never-held", test_webhook_group_never_held);
 	ADD("webhook/group/json", test_webhook_group_json);
 	ADD("webhook/group/imports", test_webhook_group_imports);
+	ADD("webhook/group/distinct", test_webhook_group_distinct);
+	ADD("webhook/group/runs-and-packs", test_webhook_group_runs_and_packs);
+	ADD("webhook/group/unknown-label", test_webhook_group_unknown_label);
+	ADD("webhook/group/more", test_webhook_group_more);
+	ADD("webhook/group/overflow", test_webhook_group_overflow);
+	ADD("webhook/group/old-window", test_webhook_group_old_window);
 	ADD("rules/all", test_rules);
 	ADD("rules/prefer", test_rules_prefer);
 	ADD("rules/bad-pattern", test_rules_bad_pattern);

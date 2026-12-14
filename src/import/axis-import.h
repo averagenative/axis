@@ -3319,16 +3319,23 @@ axis_import_set_on_imported(
  * @folders: how many of the folders above the file may be removed once they
  *   are empty: 0 none, 1 its own folder, 2 that one and the one above (a
  *   series' folder above a season folder).  Never a library folder.
+ * @no_item: it holds no item of the owner's (a series' file that is on no
+ *   episode), for the page to list apart
+ * @tied_title_id: identification alone ties the file to this metadata title
+ *   (nothing links it to the owner): the job takes it only while
+ *   identification still does; 0 otherwise
  *
  * What an owner names for axis_import_title_files_judge().
  */
 typedef struct
 {
-	gint64  library_file_id;
-	gchar  *label;
-	GArray *items;
-	gchar  *left;
-	guint   folders;
+	gint64   library_file_id;
+	gchar   *label;
+	GArray  *items;
+	gchar   *left;
+	guint    folders;
+	gboolean no_item;
+	gint64   tied_title_id;
 } AxisImportTitleVideo;
 
 AxisImportTitleVideo *
@@ -3344,9 +3351,10 @@ axis_import_title_video_free(AxisImportTitleVideo *video);
  *   folder's place on the disk, storage form; @rel_path: its place in it,
  *   stored form)
  * @video_id: for a subtitle, the video it goes with; 0 for a video
- * @label, @items, @folders: as the owner named them (a subtitle: its
- *   video's)
+ * @label, @items, @folders, @no_item, @tied_title_id: as the owner named
+ *   them (a subtitle: its video's)
  * @volume_name: (nullable): its disk
+ * @root_name: (nullable): its library folder's name
  * @left: (nullable): why it stays
  */
 typedef struct
@@ -3363,7 +3371,10 @@ typedef struct
 	GArray  *items;
 	guint    folders;
 	gchar   *volume_name;
+	gchar   *root_name;
 	gchar   *left;
+	gboolean no_item;
+	gint64   tied_title_id;
 } AxisImportTitleFile;
 
 void
@@ -3543,6 +3554,9 @@ axis_import_title_files_run(
  * @label: what it deletes, in words (the plan's @label)
  * @progress, @message: how far it is, while it runs
  * @last_error: (nullable): why it stopped
+ * @n_files: the files it was asked to take; @bytes: their size
+ * @retention_s: how long the recycle folder keeps them
+ * @removed: the title was removed with them
  */
 typedef struct
 {
@@ -3553,6 +3567,10 @@ typedef struct
 	gdouble  progress;
 	gchar   *message;
 	gchar   *last_error;
+	guint    n_files;
+	guint64  bytes;
+	gint64   retention_s;
+	gboolean removed;
 } AxisImportTitleFilesJob;
 
 void
@@ -3580,6 +3598,112 @@ axis_import_title_files_job(
 	gint64                     owner_id,
 	AxisImportTitleFilesJob  **job,
 	GError                   **error
+);
+
+/**
+ * axis_import_title_files_job_get:
+ * @job_id: a job named by an address
+ * @module: the owner's module the job must be of
+ * @job: (out) (transfer full) (nullable): the deletion of a title's files of
+ *   @module that is the job @job_id, or %NULL when there is no such job
+ *
+ * For the page a removal with files comes back to.  Reads only.
+ */
+gboolean
+axis_import_title_files_job_get(
+	AxisImport                *self,
+	gint64                     job_id,
+	const gchar               *module,
+	AxisImportTitleFilesJob  **job,
+	GError                   **error
+);
+
+/* At most this many files are named in a job's outcome, and on its page. */
+#define AXIS_IMPORT_TITLE_FILES_SHOWN  50
+
+/**
+ * AxisImportTitleFilesDescription:
+ *
+ * A deletion of a title's files, for its job's page, in what was asked (the
+ * payload) and what was done (the outcome its run wrote into the payload).
+ *
+ * What was asked: @module, @owner_id (0 for a series on disk that Axis does
+ * not manage), @season (-1: the whole title), @title_id, @title_label,
+ * @label ("season 1 of Harbour Lights (2024)"), @user (nullable: who asked),
+ * @removed (the title was removed with it), @retention_s; @n_files of them,
+ * @n_videos videos (the rest subtitles), @n_no_item on no episode, @bytes in
+ * all; @asked: the first %AXIS_IMPORT_TITLE_FILES_SHOWN files as a person
+ * reads their paths; @n_review_left the files the review left, @review_left
+ * the first of them, "name (why)".
+ *
+ * The job: @state ("queued", "running", "succeeded", "failed",
+ * "cancelled"), @finished_us (0 while it has not ended).
+ *
+ * What was done, when @has_outcome (the last run that ended): @moved files
+ * (@moved_bytes) into the recycle folder of @disks (names), @gone already,
+ * @left (each in @left_files, the first named, "name (why)"),
+ * @remaining not looked at because it @stopped (@stop says why;
+ * @cancelled), @folders_removed, @kept: the folders that stay with what
+ * they still hold; @moved_files: the first files moved; @ended_us: when the
+ * run ended.
+ */
+typedef struct
+{
+	gchar      *module;
+	gint64      owner_id;
+	gint        season;
+	gint64      title_id;
+	gchar      *title_label;
+	gchar      *label;
+	gchar      *user;
+	gboolean    removed;
+	gint64      retention_s;
+	guint       n_files;
+	guint       n_videos;
+	guint       n_no_item;
+	guint64     bytes;
+	GPtrArray  *asked;
+	guint       n_review_left;
+	GPtrArray  *review_left;
+	gchar      *state;
+	gint64      finished_us;
+	gboolean    has_outcome;
+	guint       moved;
+	guint64     moved_bytes;
+	guint       gone;
+	guint       left;
+	guint       remaining;
+	guint       folders_removed;
+	gboolean    stopped;
+	gboolean    cancelled;
+	gchar      *stop;
+	GPtrArray  *disks;
+	GPtrArray  *left_files;
+	GPtrArray  *kept;
+	GPtrArray  *moved_files;
+	gint64      ended_us;
+} AxisImportTitleFilesDescription;
+
+void
+axis_import_title_files_description_free(AxisImportTitleFilesDescription *self);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisImportTitleFilesDescription, axis_import_title_files_description_free)
+
+/**
+ * axis_import_title_files_describe:
+ * @job_id: a job
+ * @out: (out) (transfer full) (nullable): what the deletion of a title's
+ *   files that is the job @job_id was asked and did; %NULL when the job is
+ *   not one
+ *
+ * For the job's page.  Reads only.
+ */
+gboolean
+axis_import_title_files_describe(
+	AxisImport                        *self,
+	gint64                             job_id,
+	AxisImportTitleFilesDescription  **out,
+	GError                           **error
 );
 
 G_END_DECLS

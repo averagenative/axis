@@ -276,6 +276,10 @@ typedef struct
 	GString              *all_ids;
 	guint                 n_all;
 	guint                 n_stoppable;
+	/* After a removal with files (done=removed_files&job=): the deletion's
+	 * job, for the notice. */
+	gint64                    files_job_id;
+	AxisImportTitleFilesJob  *files_job;
 } AllWork;
 
 /* An entry of a page: index into @summaries or @disks. */
@@ -308,6 +312,7 @@ all_work_free(gpointer data)
 	g_free(work->previous);
 	g_clear_pointer(&work->tv_roots, g_ptr_array_unref);
 	g_clear_pointer(&work->disks, g_ptr_array_unref);
+	axis_import_title_files_job_free(work->files_job);
 	if (work->all_ids != NULL)
 		g_string_free(work->all_ids, TRUE);
 	if (work->entries != NULL) {
@@ -474,6 +479,14 @@ grid_run(
 	axis_tv_get_rules(self, &work->rules);
 	axis_web_view_choose(self->pool, work->user_id, "series", work->view_asked, &work->view);
 	limit = axis_web_view_page_size(work->view);
+	/* The deletion a removal with files queued, for its notice (one row). */
+	if (work->files_job_id > 0 && self->import != NULL) {
+		g_autoptr(GError) local = NULL;
+
+		if (!axis_import_title_files_job_get(self->import, work->files_job_id, AXIS_TV_MODULE_ID, &work->files_job,
+		        &local))
+			g_debug("series: the deletion's job could not be read: %s", local->message);
+	}
 	if (key != NULL && key[0] == '\0')
 		g_clear_pointer(&key, g_free);
 	if (key != NULL) {
@@ -723,7 +736,10 @@ grid_done(
 	address.before = work->before;
 	ADD(content, heading(1, "All series"));
 	done = axis_tv_web_done_message(work->done);
-	if (done != NULL)
+	/* A removal with files: what became of them, from the deletion's job. */
+	if (g_strcmp0(work->done, "removed_files") == 0)
+		ADD(content, axis_web_title_files_removed_notice(work->files_job, work->files_job_id, "series"));
+	else if (done != NULL)
 		ADD(content, axis_web_auth_notice(FALSE, done));
 	tabs = htmx_nav_new();
 	htmx_element_add_class(HTMX_ELEMENT(tabs), "kind-tabs");
@@ -902,6 +918,15 @@ handle_grid(
 	work->filtered = state != NULL && axis_tv_state_from_name(state, &work->filter);
 	if (axis_tv_web_done_message(done) != NULL)
 		work->done = g_strdup(done);
+	/* The job of a removal with files, read for its notice; an administrator's
+	 * alone (the job's page is theirs too). */
+	if (g_strcmp0(done, "removed_files") == 0 && axis_web_request_is_admin(request)) {
+		const gchar *job = htmx_request_get_query_param(request, "job");
+		guint64 id = 0;
+
+		if (job != NULL && g_ascii_string_to_unsigned(job, 10, 1, G_MAXINT64, &id, NULL))
+			work->files_job_id = (gint64)id;
+	}
 	work->user_id = auth != NULL ? auth->user_id : 0;
 	if (sort != NULL && (strcmp(sort, "title") == 0 || strcmp(sort, "year") == 0 || strcmp(sort, "size") == 0 ||
 	                     strcmp(sort, "added") == 0))
@@ -2864,7 +2889,15 @@ file_place(const AxisTvDiskFile *f)
 
 	htmx_element_add_class(HTMX_ELEMENT(box), "identify-line");
 	ADD(box, axis_web_storage_text("episode-reason", where));
-	ADD(box, axis_web_browser_name_node(f->rel_path));
+	/* Its name leads to its own page (Delete this file, among others). */
+	if (f->file_id > 0) {
+		g_autofree gchar *href = g_strdup_printf("/library/file/%" G_GINT64_FORMAT, f->file_id);
+		HtmxA *link = htmx_a_new_with_href(href);
+
+		ADD(link, axis_web_browser_name_node(f->rel_path));
+		ADD(box, link);
+	} else
+		ADD(box, axis_web_browser_name_node(f->rel_path));
 	if (f->away)
 		ADD(box, axis_web_browser_badge("Disk offline", "badge-note"));
 	return HTMX_NODE(box);
@@ -2884,7 +2917,9 @@ unplaced_card(const AxisTvDiskDetail *detail)
 		return NULL;
 	card = axis_web_storage_card("Files on disk on no episode");
 	ADD(card, axis_web_storage_text("help", "Identify reads each video in the series' folders for the episodes its "
-		"name holds. These hold none of the series' episodes, so they count for none; nothing is done with them."));
+		"name holds. These hold none of the series' episodes, so they count for none, and nothing is done with them "
+		"by itself. Each can be deleted from its own page (open its name, then Delete this file); removing the series "
+		"with its files, or deleting the files of a series Axis does not manage, deletes them too."));
 	table = axis_web_table_new("series-unplaced", unplaced_columns);
 	body = htmx_tbody_new();
 	for (i = 0; i < detail->unplaced->len; i++) {
@@ -3225,6 +3260,16 @@ disk_done(
 		ADD(info, axis_web_storage_text("help", line->str));
 	}
 	ADD(info, axis_web_browser_link(title_href, "Series overview"));
+	/* Its files deleted, for an administrator: the confirmation's own page
+	 * (axis-tv-web-files.c). */
+	if (admin) {
+		g_autofree gchar *delete = g_strdup_printf("/series/on-disk/%" G_GINT64_FORMAT "/delete", work->title_id);
+		HtmxP *line = htmx_p_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(line), "series-delete-files");
+		ADD(line, axis_web_browser_link(delete, "Delete its files"));
+		ADD(info, line);
+	}
 	ADD(head, info);
 	ADD(content, head);
 

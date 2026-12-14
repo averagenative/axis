@@ -708,7 +708,7 @@ test_manage(Fixture *fx, gconstpointer data)
 
 	/* Removed: no file touched, a series on disk again. */
 	remove = g_strdup_printf("%s/remove", series_page);
-	reply = post_as(fx, fx->admin, series_page, remove, "confirm=yes");
+	reply = post_as(fx, fx->admin, series_page, remove, "keep_files=yes&confirm=yes");
 	g_assert_cmpuint(reply.status, ==, 303);
 	{
 		g_autofree gchar *back = g_strdup_printf("%s?done=unmanaged", page);
@@ -716,7 +716,7 @@ test_manage(Fixture *fx, gconstpointer data)
 		g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, back);
 		axis_test_reply_clear(&reply);
 		reply = get_as(fx, fx->admin, back);
-		assert_contains(reply.body, "Axis no longer manages this series. No file was touched");
+		assert_contains(reply.body, "Axis no longer manages this series. Its files were not touched");
 		assert_contains(reply.body, "5 of 6 aired episodes on disk");
 		axis_test_reply_clear(&reply);
 	}

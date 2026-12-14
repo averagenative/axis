@@ -1527,6 +1527,7 @@ typedef struct
 {
 	gint64                 series_id;
 	gint                   season;	/* -1: the whole series, which is removed */
+	gint64                 title_id;	/* else: a series on disk that Axis does not manage */
 	const gchar           *digest;	/* (nullable) the review only */
 	gboolean               stop_monitoring;
 	const gchar           *user;
@@ -1562,7 +1563,12 @@ folders_for(
 }
 
 /* The series' video files (of the season, or all), each with what it holds
- * and, for a season, what it holds of another season, which keeps it. */
+ * and, for a season, what it holds of another season, which keeps it.  For
+ * the whole series also the files that identification ties to its title and
+ * places on no episode (AXIS_TV_NO_EPISODE_WHERE, the series' page's "Files
+ * on disk on no episode"), which nothing links to it: each marked as on no
+ * episode and as tied, so that the job takes it only while identification
+ * still ties it to the title. */
 static gboolean
 files_videos(
 	AxisDbConn   *conn,
@@ -1618,7 +1624,29 @@ files_videos(
 			video->left = g_strdup_printf("it also holds %s, which %s not in %s", outside,
 				strchr(outside, ',') != NULL ? "are" : "is", season == 0 ? "the specials" : "this season");
 		video->folders = folders_for(axis_db_result_get_text(rows, i, 1), season);
+		video->no_item = video->items->len == 0;
 		g_ptr_array_add(*videos, video);
+	}
+	if (season < 0) {
+		g_autoptr(AxisDbResult) unplaced = NULL;
+
+		if (!axis_db_conn_exec(conn, "SELECT llf.id, llf.rel_path, s.title_id FROM series s,"
+		        AXIS_TV_ON_DISK_TABLES " WHERE s.id = $1::bigint AND" AXIS_TV_NO_EPISODE_WHERE("s.title_id")
+		        " AND llf.kind <> 'subtitle'"
+		        " AND NOT EXISTS (SELECT 1 FROM series_file sf WHERE sf.file_id = llf.id AND sf.series_id = s.id)"
+		        " ORDER BY llf.rel_path, llf.id", 1, params, &unplaced, error)) {
+			g_clear_pointer(videos, g_ptr_array_unref);
+			return FALSE;
+		}
+		for (i = 0; i < axis_db_result_get_n_rows(unplaced); i++) {
+			AxisImportTitleVideo *video = axis_import_title_video_new();
+
+			axis_db_result_get_int64(unplaced, i, 0, &video->library_file_id);
+			axis_db_result_get_int64(unplaced, i, 2, &video->tied_title_id);
+			video->folders = folders_for(axis_db_result_get_text(unplaced, i, 1), -1);
+			video->no_item = TRUE;
+			g_ptr_array_add(*videos, video);
+		}
 	}
 	return TRUE;
 }
@@ -1654,6 +1682,95 @@ files_grab(
 	return TRUE;
 }
 
+/*
+ * The files of a series on disk that Axis does not manage: every video that
+ * identification ties to its title (AXIS_TV_ON_DISK_TABLES), each marked as
+ * tied, so that the job takes it only while identification still ties it to
+ * the title and while nothing links it to a title (a series managed
+ * meanwhile links its files, and keeps them).  Nothing is removed from Axis:
+ * the job's run is as a removed title's (no owner to put a file back to).
+ */
+static gboolean
+disk_files_one(
+	AxisTv      *self,
+	AxisDbConn  *conn,
+	Files       *files,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(GPtrArray) disk = NULL;
+	g_autoptr(GPtrArray) videos = g_ptr_array_new_with_free_func((GDestroyNotify)axis_import_title_video_free);
+	g_autofree gchar *id = axis_tv_int_text(files->title_id);
+	g_autofree gchar *titles = g_strdup_printf("{%" G_GINT64_FORMAT "}", files->title_id);
+	g_autofree gchar *label = NULL;
+	const AxisTvOnDisk *on;
+	AxisImportTitleFiles *plan;
+	const gchar *params[1];
+	guint i;
+
+	params[0] = id;
+	/* The title first, as managing it would take it. */
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM meta_title WHERE id = $1::bigint AND kind = 'series' FOR UPDATE", 1,
+	        params, &rows, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(rows) > 0 && !axis_tv_store_on_disk(conn, titles, NULL, &disk, error))
+		return FALSE;
+	if (disk == NULL || disk->len == 0) {
+		g_set_error_literal(error, AXIS_TV_ERROR, AXIS_TV_ERROR_NOT_FOUND, "there is no such series on disk");
+		return FALSE;
+	}
+	on = g_ptr_array_index(disk, 0);
+	g_clear_pointer(&rows, axis_db_result_free);
+	if (!axis_db_conn_exec(conn, "SELECT llf.id, llf.rel_path,"
+	        " NOT EXISTS (SELECT 1 FROM library_episode_file v WHERE v.file_id = llf.id AND v.title_id = li.title_id)"
+	        " FROM" AXIS_TV_ON_DISK_TABLES " WHERE li.state = 'linked' AND li.title_id = $1::bigint"
+	        " AND llf.kind <> 'subtitle' ORDER BY llf.rel_path, llf.id", 1, params, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		AxisImportTitleVideo *video = axis_import_title_video_new();
+
+		axis_db_result_get_int64(rows, i, 0, &video->library_file_id);
+		video->tied_title_id = files->title_id;
+		video->no_item = g_strcmp0(axis_db_result_get_text(rows, i, 2), "t") == 0;
+		video->folders = folders_for(axis_db_result_get_text(rows, i, 1), -1);
+		g_ptr_array_add(videos, video);
+	}
+	label = axis_tv_series_label(on->title, on->year);
+	plan = axis_import_title_files_new(AXIS_TV_MODULE_ID, 0, -1);
+	files->plan = plan;
+	plan->title_id = files->title_id;
+	plan->title_label = g_strdup(label);
+	plan->label = g_strdup(label);
+	plan->href = g_strdup_printf("/series/on-disk/%" G_GINT64_FORMAT, files->title_id);
+	if (!axis_import_title_files_judge(self->import, conn, plan, videos, error))
+		return FALSE;
+	if (files->digest == NULL)
+		return TRUE;
+	if (plan->digest == NULL || strcmp(plan->digest, files->digest) != 0) {
+		files->stale = TRUE;
+		return TRUE;
+	}
+	if (plan->busy != NULL)
+		return TRUE;
+	if (plan->take->len == 0) {
+		g_set_error_literal(error, AXIS_TV_ERROR, AXIS_TV_ERROR_INVALID, "it has no file to delete");
+		return FALSE;
+	}
+	if (!axis_import_title_files_enqueue(self->import, conn, plan, files->user, TRUE, error))
+		return FALSE;
+	files->done = TRUE;
+	{
+		g_autofree gchar *size = axis_size_format(plan->bytes);
+		g_autofree gchar *text = g_strdup_printf("Its files were asked to be deleted%s%s, as a series on disk that "
+			"Axis does not manage: %u %s (%s) %s into the recycle folder of %s disk (job %" G_GINT64_FORMAT ").",
+			files->user != NULL ? " by " : "", files->user != NULL ? files->user : "", plan->take->len,
+			plan->take->len == 1 ? "file" : "files", size, plan->take->len == 1 ? "goes" : "go",
+			plan->take->len == 1 ? "its" : "their", plan->job_id);
+
+		return axis_tv_store_event(conn, 0, files->title_id, label, 0, "removed", text, files->user, 0, 0, error);
+	}
+}
+
 static gboolean
 files_one(
 	AxisTv      *self,
@@ -1672,6 +1789,8 @@ files_one(
 			"import module");
 		return FALSE;
 	}
+	if (files->title_id > 0)
+		return disk_files_one(self, conn, files, error);
 	if (!locked_series(conn, files->series_id, &series, error))
 		return FALSE;
 	if (files->season >= 0) {
@@ -1793,6 +1912,84 @@ axis_tv_files_review(
 	else
 		axis_import_title_files_free(files.plan);
 	return ok;
+}
+
+gboolean
+axis_tv_disk_files_review(
+	AxisTv                 *self,
+	gint64                  title_id,
+	AxisImportTitleFiles  **plan,
+	GError                **error
+){
+	Files files;
+	gboolean ok;
+
+	*plan = NULL;
+	memset(&files, 0, sizeof(files));
+	files.title_id = title_id;
+	files.season = -1;
+	ok = in_transaction(self, files_one, &files, error);
+	if (ok)
+		*plan = files.plan;
+	else
+		axis_import_title_files_free(files.plan);
+	return ok;
+}
+
+gboolean
+axis_tv_disk_files_delete(
+	AxisTv                 *self,
+	gint64                  title_id,
+	const gchar            *digest,
+	const gchar            *user,
+	AxisImportTitleFiles  **plan,
+	gboolean               *stale,
+	GError                **error
+){
+	Files files;
+
+	*plan = NULL;
+	*stale = FALSE;
+	g_return_val_if_fail(digest != NULL, FALSE);
+	memset(&files, 0, sizeof(files));
+	files.title_id = title_id;
+	files.season = -1;
+	files.digest = digest;
+	files.user = user;
+	if (!in_transaction(self, files_one, &files, error)) {
+		axis_import_title_files_free(files.plan);
+		return FALSE;
+	}
+	*plan = files.plan;
+	*stale = files.stale;
+	return TRUE;
+}
+
+gboolean
+axis_tv_files_no_episode(
+	AxisTv   *self,
+	gint64    series_id,
+	guint    *count,
+	GError  **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *id = axis_tv_int_text(series_id);
+	const gchar *params[1];
+
+	*count = 0;
+	params[0] = id;
+	if (!axis_db_pool_exec(self->pool, "SELECT count(*) FROM ("
+	        " SELECT sf.file_id FROM series_file sf JOIN library_file lf ON lf.id = sf.file_id AND lf.state = 'present'"
+	        "  AND lf.kind <> 'subtitle' WHERE sf.series_id = $1::bigint AND NOT EXISTS (SELECT 1"
+	        "  FROM series_file_episode x JOIN series_episode e ON e.id = x.episode_id AND e.series_id = sf.series_id"
+	        "  WHERE x.file_id = sf.file_id)"
+	        " UNION SELECT llf.id FROM series s," AXIS_TV_ON_DISK_TABLES " WHERE s.id = $1::bigint AND"
+	        AXIS_TV_NO_EPISODE_WHERE("s.title_id") " AND NOT EXISTS (SELECT 1 FROM series_file sf"
+	        "  WHERE sf.file_id = llf.id AND sf.series_id = s.id)) u", 1, params, &rows, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(rows) > 0)
+		*count = (guint)g_ascii_strtoull(axis_db_result_get_text(rows, 0, 0), NULL, 10);
+	return TRUE;
 }
 
 gboolean

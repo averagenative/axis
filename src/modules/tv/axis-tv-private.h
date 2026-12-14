@@ -956,6 +956,16 @@ axis_tv_queue_narrower(
 	" WHERE li.state = 'linked' AND li.title_id IS NOT NULL" \
 	" AND NOT EXISTS (SELECT 1 FROM series ls WHERE ls.title_id = li.title_id)"
 
+/* With AXIS_TV_ON_DISK_TABLES, the conditions for the files of the title
+ * @title (an SQL expression) that are on no episode of it: identification
+ * ties them to it, and places none of them on an episode of its data.  The
+ * series' page lists these as "Files on disk on no episode", the list of
+ * series counts them, and a series removed with its files takes them: one
+ * rule for all three. */
+#define AXIS_TV_NO_EPISODE_WHERE(title) \
+	" li.state = 'linked' AND li.title_id = " title \
+	" AND NOT EXISTS (SELECT 1 FROM library_episode_file v WHERE v.file_id = llf.id AND v.title_id = " title ")"
+
 /**
  * axis_tv_store_on_disk:
  * @titles: (nullable): a bigint[] of meta_title ids, or %NULL for every

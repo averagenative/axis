@@ -3,19 +3,22 @@
  * (delete-with-files)
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- *   GET  /films/:id/remove   the removal's page: remove the movie only (the
- *                            default), or with its files, each said in full;
- *                            writes nothing
- *   POST /films/:id/remove   confirm=yes; with files=yes also
- *                            files_confirm=yes and digest= (axis-movies-web.c
- *                            sends that post here)
+ *   GET  /films/:id/remove   the removal's page: what its files are, and
+ *                            two buttons, "Remove, and keep its files" and
+ *                            "Remove, and delete its N files"; writes
+ *                            nothing
+ *   POST /films/:id/remove   confirm=yes and keep_files=yes, or
+ *                            delete_files=yes with digest=
+ *                            (axis-movies-web.c sends that post here);
+ *                            anything else is refused with 400
  *
  * An administrator's (AXIS_WEB_ROUTE_ADMIN, the shell's CSRF check for the
  * post).  The review is made again for the post
  * (axis_movies_files_delete()): one that differs from the page's digest, or
  * that something is in the way of, changes nothing and shows the page again
- * with status 409.  The deletion itself is a job, followed on its page, the
- * movie being gone.  Every name is set as text.
+ * with status 409.  The deletion itself is a job; the list of movies the post
+ * comes back to says the movie was removed and its files are being deleted,
+ * with a link to the job.  Every name is set as text.
  */
 
 #include "modules/movies/axis-movies-web.h"
@@ -98,86 +101,46 @@ remove_page(
 	HtmxResponse *response;
 	HtmxNode *card;
 	HtmxNode *form;
-	HtmxDiv *actions;
 
 	htmx_node_set_text_content(HTMX_NODE(h1), title);
 	ADD(content, h1);
 	ADD(content, axis_web_page_intro("Removing a movie makes Axis forget it: its searches, its blocklist and its "
-		"monitoring. Its history is kept, and a download in progress is left with its client. Its files stay on disk "
-		"unless you choose below to delete them too."));
+		"monitoring. Its history is kept, and a download in progress is left with its client. The button you press "
+		"below says what becomes of its files: kept on disk, or deleted too."));
 	if (notice != NULL)
 		ADD(content, axis_web_auth_notice(TRUE, notice));
-	card = axis_web_storage_card("What to remove");
+	/* What is deleted with the second button, first; then the confirmation;
+	 * then what stays. */
+	if (can_delete) {
+		g_autofree gchar *count = axis_web_count(plan->take->len, "file", "files");
+		g_autofree gchar *note = g_strdup_printf("These go only with the button \"Remove, and delete its %s\".",
+			count);
+
+		ADD(content, axis_web_title_files_deleted_card(plan, note));
+	}
+	card = axis_web_storage_card("Remove this movie");
+	htmx_element_add_class(HTMX_ELEMENT(card), "title-files-confirm");
+	if (plan->busy != NULL) {
+		g_autofree gchar *text = g_strdup_printf("Its files cannot be deleted now: %s", plan->busy);
+
+		ADD(card, axis_web_storage_text("notice notice-warning", text));
+		{
+			HtmxNode *link = axis_web_title_files_busy_link(plan);
+
+			if (link != NULL)
+				ADD(card, link);
+		}
+	} else if (!can_delete)
+		ADD(card, axis_web_storage_text("help", "It has no file Axis could delete."));
 	form = axis_web_auth_post_form(request, action);
 	htmx_element_add_class(HTMX_ELEMENT(form), "form");
 	htmx_element_add_class(HTMX_ELEMENT(form), "title-remove-form");
-	{
-		HtmxFieldset *set = htmx_fieldset_new();
-		HtmxDiv *only = htmx_div_new();
-		HtmxInput *radio = htmx_input_new(HTMX_INPUT_RADIO);
-		HtmxLabel *plain = htmx_label_new_for("film-remove-only");
-
-		ADD(set, htmx_legend_new_with_text("Its files"));
-		htmx_element_add_class(HTMX_ELEMENT(only), "field-check");
-		htmx_input_set_name(radio, "files");
-		htmx_input_set_value(radio, "no");
-		htmx_element_set_id(HTMX_ELEMENT(radio), "film-remove-only");
-		htmx_element_set_attribute(HTMX_ELEMENT(radio), "checked", "checked");
-		htmx_node_set_text_content(HTMX_NODE(plain), work->facts->n_files > 0 ? "Remove the movie only. No file is "
-			"touched: while its file is on disk and recognised by identification, it stays in Movies as In library, "
-			"not managed." : "Remove the movie only. No file is touched.");
-		ADD(only, radio);
-		ADD(only, plain);
-		ADD(set, only);
-		if (can_delete) {
-			HtmxDiv *with = htmx_div_new();
-			HtmxInput *choice = htmx_input_new(HTMX_INPUT_RADIO);
-			HtmxLabel *words = htmx_label_new_for("film-remove-files");
-			g_autofree gchar *what = axis_web_title_files_what(plan);
-			g_autofree gchar *line = g_strdup_printf("Also delete its %s", what);
-
-			htmx_element_add_class(HTMX_ELEMENT(with), "field-check");
-			htmx_input_set_name(choice, "files");
-			htmx_input_set_value(choice, "yes");
-			htmx_element_set_id(HTMX_ELEMENT(choice), "film-remove-files");
-			htmx_node_set_text_content(HTMX_NODE(words), line);
-			ADD(with, choice);
-			ADD(with, words);
-			ADD(set, with);
-			ADD(set, axis_web_title_files_review(plan));
-			{
-				g_autofree gchar *count = axis_web_count(plan->take->len, "file", "files");
-				g_autofree gchar *tick = g_strdup_printf("Yes, delete these %s too", count);
-
-				ADD(set, axis_web_storage_checkbox("film-remove-files-confirm", tick, "files_confirm", FALSE));
-			}
-			ADD(set, axis_web_storage_text("help", "Deleting needs both: the choice above and this tick."));
-			ADD(form, axis_web_auth_hidden("digest", plan->digest));
-		} else if (plan->busy != NULL) {
-			g_autofree gchar *text = g_strdup_printf("Its files cannot be deleted now: %s", plan->busy);
-
-			ADD(set, axis_web_storage_text("notice notice-warning", text));
-			{
-				HtmxNode *link = axis_web_title_files_busy_link(plan);
-
-				if (link != NULL)
-					ADD(set, link);
-			}
-		} else {
-			ADD(set, axis_web_storage_text("help", "It has no file Axis could delete."));
-			if (plan->left->len > 0)
-				ADD(set, axis_web_title_files_review(plan));
-		}
-		ADD(form, set);
-	}
-	ADD(form, axis_web_storage_checkbox("film-remove-confirm", "Yes, remove this movie", "confirm", TRUE));
-	actions = htmx_div_new();
-	htmx_element_add_class(HTMX_ELEMENT(actions), "actions");
-	ADD(actions, axis_web_auth_button("Remove", "button-danger"));
-	ADD(actions, axis_web_browser_link(back, "Keep it"));
-	ADD(form, actions);
+	axis_web_title_files_remove_buttons(form, plan, "film", "movie", work->facts->n_files > 0 ? "While its file is on "
+		"disk and recognised by identification, it stays in Movies as In library, not managed." : "", back);
 	ADD(card, form);
 	ADD(content, card);
+	if (can_delete || (plan->busy == NULL && plan->left->len > 0))
+		ADD(content, axis_web_title_files_stays_card(plan, NULL));
 	response = axis_web_page_respond(request, title, HTMX_NODE(content));
 	if (status != 200)
 		htmx_response_set_status(response, status);
@@ -220,16 +183,19 @@ files_done(
 	/* What needs attention follows a person's change at once: a title gone,
 	 * or a season not monitored. */
 	axis_web_attention_titles_changed(axis_web_from_request(request), AXIS_MOVIES_MODULE_ID);
+	/* The movie is gone: the list says it was removed and that its files are
+	 * being deleted, with a link to the job. */
 	if (work->plan->job_id > 0) {
-		g_autofree gchar *location = g_strdup_printf("/jobs/%" G_GINT64_FORMAT, work->plan->job_id);
+		g_autofree gchar *location = g_strdup_printf("/films?done=removed_files&job=%" G_GINT64_FORMAT,
+			work->plan->job_id);
 
 		return axis_web_auth_redirect(request, location);
 	}
 	return axis_web_auth_redirect(request, "/films?done=removed");
 }
 
-/* POST /films/:id/remove with files=yes (from handle_remove in
- * axis-movies-web.c). */
+/* POST /films/:id/remove with delete_files=yes (from handle_remove in
+ * axis-movies-web.c, which has refused any other mix of the buttons). */
 HtmxResponse *
 axis_movies_web_files_remove(
 	HtmxRequest *request,
@@ -243,12 +209,11 @@ axis_movies_web_files_remove(
 	if (id <= 0)
 		return axis_web_error_respond(request, 404, "Not found", "There is no such movie.");
 	if (!axis_web_storage_form_yes(request, "confirm"))
-		return axis_web_error_respond(request, 400, "Not removed", "Tick the box to confirm.");
-	if (!axis_web_storage_form_yes(request, "files_confirm"))
-		return axis_web_error_respond(request, 400, "Not removed", "Tick the box to delete its files too, or choose to "
-			"remove the movie only. Nothing was removed.");
+		return axis_web_error_respond(request, 400, "Not removed", "Tick the box to confirm. Nothing was removed and "
+			"no file was touched.");
 	if (!axis_web_title_files_digest_valid(digest))
-		return axis_web_error_respond(request, 400, "Not removed", "The form is not complete: open the page again.");
+		return axis_web_error_respond(request, 400, "Not removed", "The form is not complete: open the page again. "
+			"Nothing was removed and no file was touched.");
 	work = g_new0(FilesWork, 1);
 	work->movie_id = id;
 	work->post = TRUE;

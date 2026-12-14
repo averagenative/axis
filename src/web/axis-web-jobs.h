@@ -16,7 +16,10 @@
  *                         succeeded, failed, cancelled, or active for
  *                         queued and running) and "queue", and "before"
  *                         for the next page
- *   GET  /jobs/:id        one job, with its last error
+ *   GET  /jobs/:id        one job, with its last error, a card in words
+ *                         from its kind's owner when it has one
+ *                         (axis_web_jobs_add_describe()), and for an
+ *                         administrator its payload, folded
  *   POST /jobs/:id/cancel administrators only
  *   POST /jobs/:id/retry  administrators only: a new job with the same
  *                         kind and payload
@@ -125,6 +128,47 @@ void
 axis_web_jobs_set_kinds(
 	AxisWebJobs     *self,
 	AxisJobRegistry *kinds
+);
+
+/**
+ * AxisWebJobDescribeCollect:
+ * @job_id: the job shown
+ * @admin: the person is an administrator
+ *
+ * Reads what a kind's card on the job's page shows, on the page's worker
+ * thread; %NULL for no card.
+ */
+typedef gpointer (*AxisWebJobDescribeCollect)(
+	gint64    job_id,
+	gboolean  admin,
+	gpointer  user_data
+);
+
+/* Draws that card on the main loop (%NULL for none). */
+typedef HtmxNode *(*AxisWebJobDescribeRender)(
+	HtmxRequest *request,
+	gint64       job_id,
+	gpointer     figures,
+	gpointer     user_data
+);
+
+/**
+ * axis_web_jobs_add_describe:
+ * @kind: the job kind the card is for
+ *
+ * The job's page of a job of @kind says in words what it was asked and
+ * what it did, by its owner's card, after the job's detail; its payload
+ * stays below, folded.  At most one for a kind, eight in all; main thread,
+ * before serving.  @user_data must outlive the pages (axis_web_jobs_stop()).
+ */
+void
+axis_web_jobs_add_describe(
+	AxisWebJobs                *self,
+	const gchar                *kind,
+	AxisWebJobDescribeCollect   collect,
+	AxisWebJobDescribeRender    render,
+	GDestroyNotify              free_figures,
+	gpointer                    user_data
 );
 
 G_END_DECLS

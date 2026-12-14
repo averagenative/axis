@@ -1258,20 +1258,33 @@ test_actions(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, action);
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "Remove the series only. No file is touched");
+	assert_contains(reply.body, ">Remove, and keep its files<");
 	assert_contains(reply.body, "Its files cannot be deleted now: Axis cannot delete files now: its import module is "
 		"not running.");
+	/* No button that deletes, when nothing can be. */
+	assert_lacks(reply.body, "name=\"delete_files\"");
 	assert_lacks(reply.body, "name=\"files_confirm\"");
 	assert_lacks(reply.body, "name=\"digest\"");
 	axis_test_reply_clear(&reply);
-	reply = post_as(fx, fx->admin, series_page, action, "files=yes&files_confirm=yes&confirm=yes&digest="
+	reply = post_as(fx, fx->admin, series_page, action, "delete_files=yes&confirm=yes&digest="
 		"0123456789abcdef0123456789abcdef");
 	g_assert_cmpuint(reply.status, ==, 409);
 	axis_test_reply_clear(&reply);
 	reply = post_as(fx, fx->admin, series_page, action, NULL);
 	g_assert_cmpuint(reply.status, ==, 400);
 	axis_test_reply_clear(&reply);
+	/* The removal's tick, but no button: refused; the button without the
+	 * tick: refused. */
 	reply = post_as(fx, fx->admin, series_page, action, "confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, series_page, action, "keep_files=yes");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	g_free(n);
+	n = q(fx, "SELECT count(*) FROM series");
+	g_assert_cmpstr(n, ==, "1");
+	reply = post_as(fx, fx->admin, series_page, action, "keep_files=yes&confirm=yes");
 	g_assert_cmpuint(reply.status, ==, 303);
 	assert_contains(axis_test_reply_header(&reply, "Location"), "/series?done=removed");
 	axis_test_reply_clear(&reply);

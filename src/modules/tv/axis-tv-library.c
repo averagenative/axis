@@ -264,8 +264,7 @@ static const gchar counts_select[] =
 	" coalesce(p.on_disk, 0), coalesce(p.specials, 0), coalesce(p.copies, 0), coalesce(p.beyond, 0),"
 	" (SELECT count(*) FROM meta_season_followed ms WHERE ms.title_id = t.id AND ms.number > 0"
 	"   AND ms.episodes_fetched_at IS NULL),"
-	" (SELECT count(*) FROM" AXIS_TV_ON_DISK_TABLES " WHERE li.state = 'linked' AND li.title_id = t.id"
-	"   AND NOT EXISTS (SELECT 1 FROM library_episode_file v WHERE v.file_id = llf.id AND v.title_id = t.id))"
+	" (SELECT count(*) FROM" AXIS_TV_ON_DISK_TABLES " WHERE" AXIS_TV_NO_EPISODE_WHERE("t.id") ")"
 	" FROM unnest ($1::bigint[]) AS t (id)"
 	" LEFT JOIN LATERAL (SELECT count(*) FILTER (WHERE x.season_number > 0) AS on_disk,"
 	"   count(*) FILTER (WHERE x.season_number = 0) AS specials, count(*) FILTER (WHERE x.n > 1) AS copies,"
@@ -427,8 +426,9 @@ axis_tv_get_on_disk_by_titles(
 
 /* ── One series' page ───────────────────────────────────────────── */
 
-/* Every present video of the series' folders on disk, with what its name
- * holds as read ("season:number:date", in its order), the episodes of the
+/* Every present video of the series' folders on disk (a file with no
+ * "placed" is on no episode: the rule of AXIS_TV_NO_EPISODE_WHERE), with what
+ * its name holds as read ("season:number:date", in its order), the episodes of the
  * series' data it is placed on ("season:number"), and whether the title its
  * own name states (if any) is one of the series' names. */
 static const gchar files_select[] =

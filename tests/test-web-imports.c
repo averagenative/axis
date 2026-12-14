@@ -47,6 +47,8 @@
 #include "download/axis-download.h"
 #include "import/axis-import.h"
 #include "import/axis-import-private.h"
+#include "jobs/axis-job-builtin.h"
+#include "jobs/axis-job-private.h"
 #include "indexer/axis-indexer.h"
 #include "indexer/axis-indexer-prowlarr.h"
 #include "library/axis-library-keep.h"
@@ -63,6 +65,8 @@
 #include "web/axis-web-hub.h"
 #include "web/axis-web-imports.h"
 #include "web/axis-web-imports-private.h"
+#include "web/axis-web-jobs.h"
+#include "web/axis-web-title-files.h"
 #include "web/axis-web-library.h"
 #include "web/axis-web-preview.h"
 #include "web/axis-web-probe.h"
@@ -115,6 +119,7 @@ typedef struct
 	AxisWebPreview       *preview;	/* (play) plays the files of imports, and the library's */
 	gchar                *tool[3];
 	AxisWebHub           *hub;
+	AxisWebJobs          *jobs;	/* the job's page of a deletion of a title's files */
 	AxisWebStorage       *storage_ui;
 	AxisWebLibrary       *library_ui;	/* (file-delete-and-replace) the file page's tests only */
 	AxisWebProbe         *probe_ui;	/* the same: the page of one library file */
@@ -227,6 +232,9 @@ fixture_setup(Fixture *fx, gconstpointer data)
 		axis_web_imports_set_preview(fx->imports_ui, fx->preview);
 	}
 	fx->hub = axis_web_hub_new(NULL);
+	fx->jobs = axis_web_jobs_new(fx->t->pool, fx->hub);
+	axis_web_jobs_add_describe(fx->jobs, AXIS_IMPORT_TITLE_FILES_KIND, axis_web_title_files_job_collect,
+		axis_web_title_files_job_render, axis_web_title_files_job_free, fx->import);
 	fx->storage_ui = axis_web_storage_new(fx->t->storage, fx->hub);
 	if (data == FILE_PAGE) {
 		fx->library_ui = axis_web_library_new(fx->t->library, fx->t->storage);
@@ -240,6 +248,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_settings_get_module(), fx->web_settings,
 		&error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_storage_get_module(), fx->storage_ui, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_jobs_get_module(), fx->jobs, &error));
 	if (data == FILE_PAGE) {
 		g_assert_true(axis_module_registry_register(fx->registry, axis_web_library_get_module(), fx->library_ui,
 			&error));
@@ -333,6 +342,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 		axis_web_probe_stop(fx->probe_ui);
 	if (fx->library_ui != NULL)
 		axis_web_library_stop(fx->library_ui);
+	axis_web_jobs_stop(fx->jobs);
 	axis_web_imports_stop(fx->imports_ui);
 	axis_web_preview_stop(fx->preview);
 	axis_module_registry_stop_all(fx->registry);
@@ -345,6 +355,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 		;
 	axis_web_free(fx->web);
 	axis_web_hub_free(fx->hub);
+	axis_web_jobs_free(fx->jobs);
 	axis_web_storage_free(fx->storage_ui);
 	axis_web_auth_free(fx->auth);
 	g_object_unref(fx->server);
@@ -5231,37 +5242,55 @@ stopped_import(
 	return g_ascii_strtoll(id, NULL, 10);
 }
 
-/* The ids the page's "Import all anyway" form carries. */
+/* The ids the page's "Import the selected anyway" form carries a tick
+ * for, in the order of the page ("12,15,40"). */
 static gchar *
 anyway_ids_of(const gchar *body)
 {
-	g_autoptr(GRegex) after = g_regex_new("name=\"ids\"[^>]*value=\"([0-9,]+)\"", 0, 0, NULL);
-	g_autoptr(GRegex) before = g_regex_new("value=\"([0-9,]+)\"[^>]*name=\"ids\"", 0, 0, NULL);
-	g_autoptr(GMatchInfo) first = NULL;
-	g_autoptr(GMatchInfo) second = NULL;
+	g_autoptr(GRegex) tick = g_regex_new("<input[^>]*name=\"pick_([0-9]+)\"", 0, 0, NULL);
+	g_autoptr(GMatchInfo) info = NULL;
+	GString *ids = g_string_new(NULL);
 
-	if (g_regex_match(after, body, 0, &first))
-		return g_match_info_fetch(first, 1);
-	if (g_regex_match(before, body, 0, &second))
-		return g_match_info_fetch(second, 1);
-	g_error("no ids in:\n%s", body);
-	return NULL;
+	g_regex_match(tick, body, 0, &info);
+	while (g_match_info_matches(info)) {
+		g_autofree gchar *id = g_match_info_fetch(info, 1);
+
+		g_string_append_printf(ids, "%s%s", ids->len > 0 ? "," : "", id);
+		g_match_info_next(info, NULL);
+	}
+	return g_string_free(ids, FALSE);
+}
+
+/* The tag of the tick of @id, which is ticked and named for a screen reader;
+ * NULL when there is none. */
+static gchar *
+anyway_tick_of(
+	const gchar *body,
+	gint64       id
+){
+	g_autofree gchar *pattern = g_strdup_printf("<input[^>]*name=\"pick_%" G_GINT64_FORMAT "\"[^>]*>", id);
+	g_autoptr(GRegex) tick = g_regex_new(pattern, 0, 0, NULL);
+	g_autoptr(GMatchInfo) info = NULL;
+
+	if (!g_regex_match(tick, body, 0, &info))
+		return NULL;
+	return g_match_info_fetch(info, 0);
 }
 
 /*
- * "Import all anyway" on the Imports page is offered for the blocked
- * imports whose own page offers "Import anyway", and for those alone.  Its
- * post takes each of them as that page does (overridden in the user's
- * name, recorded, queued), leaves the others as they are, takes none that
- * was blocked after the page was shown, and comes back to the card with a
- * notice that counts both.  Without its tick, its token or an
- * administrator it changes nothing.
+ * "Import the selected anyway" on the Imports page has a tick, ticked, for
+ * the blocked imports whose own page offers "Import anyway", and for those
+ * alone, in one form that wraps the table.  Its post takes the ticked ones
+ * as that page does (overridden in the user's name, recorded, queued),
+ * leaves the others as they are, takes none that was blocked after the page
+ * was shown, and comes back to the card with a notice that counts what was
+ * queued and what was left.  Without a tick, its confirmation, its token or
+ * an administrator it changes nothing.
  */
 static void
 test_anyway_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 {
 	g_autofree gchar *ids = NULL;
-	g_autofree gchar *escaped = NULL;
 	g_autofree gchar *form = NULL;
 	g_autofree gchar *no_tick = NULL;
 	g_autofree gchar *expected = NULL;
@@ -5271,8 +5300,10 @@ test_anyway_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 	gint64 orchard;
 	gint64 meridian;
 	gint64 harbour;
+	gint64 brook;
 	gint64 partial;
 	gint64 later;
+	g_autofree gchar *tag = NULL;
 	AxisTestReply reply;
 
 	/* Nothing that "import anyway" can override: no form. */
@@ -5283,6 +5314,7 @@ test_anyway_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 	assert_contains(reply.body, "Copper Valley (2007)");
 	assert_lacks(reply.body, "/imports/anyway");
 	assert_lacks(reply.body, "I checked: these are the right files");
+	assert_lacks(reply.body, "pick_");
 	axis_test_reply_clear(&reply);
 
 	/* Two movies and a series' episode it can override; one partly
@@ -5293,22 +5325,45 @@ test_anyway_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 		"blocked", "wrong_name", TRUE);
 	harbour = stopped_import(fx, "tv", "Harbour Lights (2024)", "Harbour.Lights.S01E01.1080p.WEB-DL.x264-MADEUP",
 		"blocked", "runtime", TRUE);
+	brook = stopped_import(fx, "movies", "Silver Brook (2012)", "Silver.Brook.2012.1080p.BluRay.x264-MADEUP",
+		"blocked", "runtime", TRUE);
 	partial = stopped_import(fx, "movies", "Thornbury Gate (1999)", "Thornbury.Gate.1999.1080p.BluRay.x264-MADEUP",
 		"partial", "runtime", TRUE);
 	reply = get_as(fx, fx->admin, "/imports");
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "id=\"imports-blocked\"");
-	assert_contains(reply.body, "3 of the imports above are blocked only by what");
-	assert_contains(reply.body, "When you have checked that they are the right files, import them all at once. Each is "
-		"imported anyway as on its own page, and what you override is recorded with your name.");
+	assert_contains(reply.body, "4 of the imports below are blocked only by what");
+	assert_contains(reply.body, "Untick the ones to leave out.");
+	assert_contains(reply.body, "Each ticked import is imported anyway as on its own page, and what you override is "
+		"recorded with your name.");
 	assert_contains(reply.body, "I checked: these are the right files");
-	assert_contains(reply.body, "Import all 3 anyway");
+	assert_contains(reply.body, "Import the selected anyway");
+	assert_lacks(reply.body, "Import all");
+	assert_lacks(reply.body, "name=\"ids\"");
+	assert_lacks(reply.body, "name=\"shown\"");
+	/* One form wraps the blocked table; the waiting table has no tick. */
+	{
+		g_autoptr(GRegex) wrapped = g_regex_new("<form[^>]*action=\"/imports/anyway\".*?<table.*?Lantern Orchard.*?"
+			"</table>.*?</form>", G_REGEX_DOTALL, 0, NULL);
+
+		g_assert_true(g_regex_match(wrapped, reply.body, 0, NULL));
+	}
+	assert_contains(reply.body, "<th class=\"col-text\" scope=\"col\">Include</th>");
+	/* A tick, ticked and named, for the overridable rows only. */
+	tag = anyway_tick_of(reply.body, orchard);
+	g_assert_nonnull(tag);
+	assert_contains(tag, "checked");
+	assert_contains(tag, "aria-label=\"Import anyway: Lantern Orchard (2003)\"");
+	assert_contains(tag, "value=\"yes\"");
+	g_clear_pointer(&tag, g_free);
+	g_assert_null((tag = anyway_tick_of(reply.body, offline)));
+	g_assert_null((tag = anyway_tick_of(reply.body, partial)));
 	assert_csp_clean(reply.body);
 	assert_forms_carry_token(reply.body);
 	axis_test_web_assert_tables(reply.body);
 	ids = anyway_ids_of(reply.body);
-	expected = g_strdup_printf("%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT, orchard, meridian,
-		harbour);
+	expected = g_strdup_printf("%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT,
+		orchard, meridian, harbour, brook);
 	g_assert_cmpstr(ids, ==, expected);
 	save_page("imports-anyway-all.html", reply.body);
 	axis_test_reply_clear(&reply);
@@ -5319,11 +5374,13 @@ test_anyway_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 	assert_lacks(reply.body, "/imports/anyway");
 	axis_test_reply_clear(&reply);
 
-	/* No token, a viewer, no tick, no ids or ids that are not numbers:
+	/* No token, a viewer, no tick, or a tick whose name is not an id:
 	 * refused, and nothing changed. */
-	escaped = g_uri_escape_string(ids, NULL, TRUE);
-	form = g_strdup_printf("ids=%s&confirm=yes", escaped);
-	no_tick = g_strdup_printf("ids=%s", escaped);
+	/* The page's own post with brook unticked: the ticks of the other three,
+	 * and nothing else of the list. */
+	form = g_strdup_printf("pick_%" G_GINT64_FORMAT "=yes&pick_%" G_GINT64_FORMAT "=yes&pick_%" G_GINT64_FORMAT
+		"=yes&confirm=yes", orchard, meridian, harbour);
+	no_tick = g_strdup_printf("pick_%" G_GINT64_FORMAT "=yes", orchard);
 	reply = post_as(fx, fx->admin, NULL, "/imports/anyway", form);
 	g_assert_cmpuint(reply.status, ==, 403);
 	axis_test_reply_clear(&reply);
@@ -5334,14 +5391,30 @@ test_anyway_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 	g_assert_cmpuint(reply.status, ==, 400);
 	assert_contains(reply.body, "Tick the box to confirm.");
 	axis_test_reply_clear(&reply);
+	/* None ticked (a tick that is not "yes" is none): nothing done. */
 	reply = post_as(fx, fx->admin, "/imports", "/imports/anyway", "confirm=yes");
 	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "Tick at least one import.");
 	axis_test_reply_clear(&reply);
-	reply = post_as(fx, fx->admin, "/imports", "/imports/anyway", "ids=1%2C-2&confirm=yes");
+	reply = post_as(fx, fx->admin, "/imports", "/imports/anyway", "pick_1=no&confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "Tick at least one import.");
+	axis_test_reply_clear(&reply);
+	/* A name that is not an id. */
+	reply = post_as(fx, fx->admin, "/imports", "/imports/anyway", "pick_x1=yes&confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/imports", "/imports/anyway", "pick_-2=yes&confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/imports", "/imports/anyway", "pick_0=yes&confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/imports", "/imports/anyway", "pick_1234567890123456789=yes&confirm=yes");
 	g_assert_cmpuint(reply.status, ==, 400);
 	axis_test_reply_clear(&reply);
 	assert_qf(fx, "0", "SELECT count(*) FROM import_action");
-	assert_qf(fx, "4/1", "SELECT count(*) FILTER (WHERE state = 'blocked') || '/' || count(*) FILTER (WHERE state ="
+	assert_qf(fx, "5/1", "SELECT count(*) FILTER (WHERE state = 'blocked') || '/' || count(*) FILTER (WHERE state ="
 		" 'partial') FROM import");
 	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE dedupe_key LIKE '" AXIS_IMPORT_KEY_PREFIX "%%'");
 
@@ -5355,7 +5428,8 @@ test_anyway_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 	reply = post_as(fx, fx->admin, "/imports", "/imports/anyway", form);
 	g_assert_cmpuint(reply.status, ==, 303);
 	location = g_strdup(axis_test_reply_header(&reply, "Location"));
-	g_assert_true(g_str_has_prefix(location, "/imports?queued=2&cannot=2&newer=1&gone=1&done=import_all"));
+	g_assert_true(g_str_has_prefix(location,
+		"/imports?queued=2&cannot=2&unticked=2&gone=1&done=import_all"));
 	assert_back_to_place(fx, &reply, "imports-blocked");
 
 	/* Each one as its own page takes it: overridden in the user's name,
@@ -5372,7 +5446,10 @@ test_anyway_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 	assert_qf(fx, "1", "SELECT count(*) FROM job WHERE dedupe_key = '" AXIS_IMPORT_KEY_PREFIX "%" G_GINT64_FORMAT
 		"' AND state = 'queued'", harbour);
 	/* The others are as they were: the disk away, the partly imported one,
-	 * the one blocked since, and the one retried meanwhile. */
+	 * the one left unticked, the one blocked since, and the one retried
+	 * meanwhile. */
+	assert_qf(fx, "blocked/runtime/", "SELECT state || '/' || reason || '/' || coalesce(override_by, '')"
+		" FROM import WHERE id = %" G_GINT64_FORMAT, brook);
 	assert_qf(fx, "blocked/volume_offline/", "SELECT state || '/' || reason || '/' || coalesce(override_by, '')"
 		" FROM import WHERE id = %" G_GINT64_FORMAT, offline);
 	assert_qf(fx, "partial/runtime/", "SELECT state || '/' || reason || '/' || coalesce(override_by, '')"
@@ -5388,20 +5465,31 @@ test_anyway_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 	reply = get_as(fx, fx->admin, after);
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "2 imports are queued again, with what blocked them overridden in your name.");
-	assert_contains(reply.body, "3 are left as they are: 2 that &quot;Import anyway&quot; cannot override, 1 blocked "
-		"after the page was shown. Open each to see what blocks it.");
+	assert_contains(reply.body, "4 are left as they are: 2 that &quot;Import anyway&quot; cannot override, 2 that were "
+		"not ticked (left out, or blocked after the page was shown). Open each to see what blocks it.");
 	assert_contains(reply.body, "1 was no longer blocked, and was left alone.");
-	assert_contains(reply.body, "Import 1 anyway");
-	assert_contains(reply.body, "1 of the imports above is blocked only by what");
-	assert_contains(reply.body, "When you have checked that it has the right files, import it from here. It is "
-		"imported anyway as on its own page");
+	assert_contains(reply.body, "Import the selected anyway");
+	assert_contains(reply.body, "2 of the imports below are blocked only by what");
 	g_clear_pointer(&ids, g_free);
 	ids = anyway_ids_of(reply.body);
 	g_free(expected);
-	expected = g_strdup_printf("%" G_GINT64_FORMAT, later);
+	expected = g_strdup_printf("%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT, brook, later);
 	g_assert_cmpstr(ids, ==, expected);
 	save_page("imports-anyway-all-done.html", reply.body);
 	axis_test_reply_clear(&reply);
+
+	/* A ticked import that is no longer blocked: it counts as gone, and
+	 * what was not ticked as not ticked. */
+	{
+		g_autofree gchar *gone_form = g_strdup_printf("pick_%" G_GINT64_FORMAT "=yes&confirm=yes", meridian);
+
+		reply = post_as(fx, fx->admin, "/imports", "/imports/anyway", gone_form);
+		g_assert_cmpuint(reply.status, ==, 303);
+		g_assert_true(g_str_has_prefix(axis_test_reply_header(&reply, "Location"),
+			"/imports?queued=0&cannot=2&unticked=2&gone=1&done=import_all"));
+		axis_test_reply_clear(&reply);
+	}
+	assert_qf(fx, "2", "SELECT count(*) FROM import_action");
 
 	/* The notice's words for one, and for a refusal; a count that is not a
 	 * number is none; without its word there is no notice. */
@@ -6804,6 +6892,26 @@ test_file_missing(Fixture *fx, gconstpointer data)
 
 /* ── delete-with-files: the pages ───────────────────────────────── */
 
+/* @marks in @body, each found after the one before it (in the text with no
+ * <wbr />): the order of a confirmation page's cards (fixes-1.0.1). */
+static void
+assert_in_order(
+	const gchar        *body,
+	const gchar *const *marks
+){
+	g_autofree gchar *plain = axis_test_web_unbroken(body);
+	const gchar *at = plain;
+	guint i;
+
+	for (i = 0; marks[i] != NULL; i++) {
+		const gchar *found = strstr(at, marks[i]);
+
+		if (found == NULL)
+			g_error("expected '%s' after '%s' in:\n%s", marks[i], i > 0 ? marks[i - 1] : "the start", body);
+		at = found + strlen(marks[i]);
+	}
+}
+
 #define TF_FOLDER  "Harbour Lights (2024)"
 #define TF_S01E01  TF_FOLDER "/Season 01/Harbour Lights (2024) - S01E01.mkv"
 #define TF_S01SUB  TF_FOLDER "/Season 01/Harbour Lights (2024) - S01E01.en.srt"
@@ -6853,7 +6961,8 @@ text_file(
 	axis_test_db_exec(fx->t->db, "UPDATE library_root_state SET complete_generation = generation");
 }
 
-/* The deletion's job, run once as the queue would run it. */
+/* The deletion's job, run once as the queue would run it, with its context
+ * (so that it writes what it did for its page). */
 static void
 title_files_run(
 	Fixture *fx,
@@ -6863,12 +6972,25 @@ title_files_run(
 	g_autoptr(JsonParser) parser = json_parser_new();
 	g_autoptr(GError) error = NULL;
 	AxisImportTitleFilesReport report;
+	AxisJobContext *context;
+	AxisJobClaim claim;
 
 	g_assert_nonnull(text);
 	g_assert_true(json_parser_load_from_data(parser, text, -1, &error));
 	g_assert_no_error(error);
-	g_assert_true(axis_import_title_files_run(fx->import, json_node_get_object(json_parser_get_root(parser)), NULL,
+	memset(&claim, 0, sizeof(claim));
+	claim.id = job;
+	claim.kind = (gchar *)AXIS_IMPORT_TITLE_FILES_KIND;
+	claim.queue = (gchar *)AXIS_JOB_MAINTENANCE_QUEUE;
+	claim.payload = (gchar *)"{}";
+	claim.attempt = 1;
+	claim.max_attempts = 1;
+	claim.lease_token = (gchar *)"00000000-0000-0000-0000-000000000000";
+	context = axis_job_context_new(&claim, json_node_get_object(json_parser_get_root(parser)), fx->t->pool, NULL,
+		NULL, NULL);
+	g_assert_true(axis_import_title_files_run(fx->import, json_node_get_object(json_parser_get_root(parser)), context,
 		&report, &error));
+	axis_job_context_unref(context);
 	g_assert_no_error(error);
 	g_assert_false(report.stopped);
 	axis_import_title_files_report_clear(&report);
@@ -6947,10 +7069,20 @@ test_title_files_season(Fixture *fx, gconstpointer data)
 	save_page("title-files-season.html", reply.body);
 	assert_contains(reply.body, "Delete the files of season 1 of Harbour Lights (2024)");
 	assert_contains(reply.body, "The series stays, with its other seasons");
-	assert_contains(reply.body, "Its 3 files (");
-	assert_contains(reply.body, "Harbour Lights (2024)/Season 01");
 	assert_contains(reply.body, "3 files go: 2 videos and 1 subtitle beside them.");
-	assert_contains(reply.body, "Harbour Lights (2024) - S01E01.en.srt");
+	/* What goes in a card of its own, the folder in its heading and each
+	 * file by its name below it; then the confirmation; then what stays
+	 * (fixes-1.0.1). */
+	{
+		const gchar *const marks[] = {
+			"<h2>What is deleted: 3 files (", ") in Harbour Lights (2024)/Season 01</h2>",
+			"<bdi>Harbour Lights (2024) - S01E01.en.srt</bdi>", "<h2>Delete these files</h2>",
+			"Yes, delete these 3 files", ">Delete the files<", "<h2>What stays</h2>",
+			"The files of its other seasons, and the series itself, stay", NULL
+		};
+
+		assert_in_order(reply.body, marks);
+	}
 	assert_lacks(reply.body, "S02E01");
 	assert_contains(reply.body, ".axis-recycle at the top of Disk one");
 	assert_contains(reply.body, "Axis deletes them from there after 2 days");
@@ -7063,12 +7195,42 @@ test_title_files_season(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/* The removal's two buttons in @body: the one that keeps first and plain,
+ * the one that deletes second and drawn as dangerous, saying how many files;
+ * no choice and no tick of the files' own. */
+static void
+assert_remove_buttons(
+	const gchar *body,
+	const gchar *delete_label
+){
+	const gchar *keep = strstr(body, ">Remove, and keep its files<");
+	const gchar *drop = strstr(body, delete_label);
+	g_autofree gchar *drop_tag = NULL;
+	const gchar *open;
+
+	g_assert_nonnull(keep);
+	g_assert_nonnull(drop);
+	g_assert_true(keep < drop);
+	open = drop;
+	while (open > body && *open != '<')
+		open--;
+	drop_tag = g_strndup(open, (gsize)(drop - open));
+	assert_contains(drop_tag, "button-danger");
+	assert_contains(drop_tag, "name=\"delete_files\"");
+	assert_contains(drop_tag, "value=\"yes\"");
+	assert_contains(body, "name=\"keep_files\"");
+	assert_lacks(body, "type=\"radio\"");
+	assert_lacks(body, "name=\"files_confirm\"");
+	assert_lacks(body, "name=\"files\"");
+}
+
 /*
- * delete-with-files, a series removed with its files: the removal's page
- * keeps "Remove the series only" as the default and asks for the files' own
- * tick; without it, or without the removal's, nothing is done; with both,
- * the series is gone at once, the job's page is next, and the job empties
- * its folders.
+ * delete-with-files, a series removed with its files: the removal's page has
+ * no choice of its own for the files, only two buttons that each say what
+ * they do (fixes-1.0.1); a post that names both, neither, or a field of the
+ * earlier form is refused with 400 and nothing is done; the button that
+ * deletes removes the series at once, and the list of series that follows
+ * says so and links the job, which empties the folders.
  */
 static void
 test_title_files_series(Fixture *fx, gconstpointer data)
@@ -7085,6 +7247,7 @@ test_title_files_series(Fixture *fx, gconstpointer data)
 	g_autofree gchar *digest = NULL;
 	g_autofree gchar *form = NULL;
 	g_autofree gchar *location = NULL;
+	g_autofree gchar *job_href = NULL;
 	AxisTestReply reply;
 	gint64 job;
 
@@ -7110,51 +7273,72 @@ test_title_files_series(Fixture *fx, gconstpointer data)
 	assert_forms_carry_token(reply.body);
 	save_page("title-files-series.html", reply.body);
 	assert_contains(reply.body, "Remove Harbour Lights (2024)");
-	assert_contains(reply.body, "Its files stay on disk unless you choose below to delete them too.");
-	assert_contains(reply.body, "Remove the series only. No file is touched");
-	assert_contains(reply.body, "Also delete its 3 files (");
-	assert_contains(reply.body, "in 2 folders");
-	assert_contains(reply.body, "Harbour Lights (2024)/Season 02");
-	assert_contains(reply.body, "Yes, delete these 3 files too");
-	assert_contains(reply.body, "Yes, remove this series");
+	assert_contains(reply.body, "The button you press below says what becomes of its files");
+	assert_contains(reply.body, "They are in 2 folders:");
 	{
-		const gchar *only = strstr(reply.body, "id=\"series-remove-only\"");
-		const gchar *with = strstr(reply.body, "id=\"series-remove-files\"");
-		g_autofree gchar *tag_only = NULL;
-		g_autofree gchar *tag_with = NULL;
+		const gchar *const marks[] = {
+			"<h2>What is deleted: 3 files (", ") in Harbour Lights (2024)</h2>",
+			"These go only with the button &quot;Remove, and delete its 3 files&quot;.",
+			"Below Harbour Lights (2024), in the library folder ", "<bdi>Season 01/Harbour Lights (2024) - S01E01.mkv</bdi>",
+			"<bdi>Season 02/Harbour Lights (2024) - S02E01.mkv</bdi>", "<h2>Remove this series</h2>",
+			"Yes, remove this series", ">Remove, and keep its files<", ">Remove, and delete its 3 files<",
+			"<h2>What stays</h2>", "Nothing of it stays", NULL
+		};
 
-		g_assert_nonnull(only);
-		g_assert_nonnull(with);
-		tag_only = g_strndup(only, (gsize)(strchr(only, '>') - only));
-		tag_with = g_strndup(with, (gsize)(strchr(with, '>') - with));
-		g_assert_nonnull(strstr(tag_only, "checked"));
-		g_assert_null(strstr(tag_with, "checked"));
+		assert_in_order(reply.body, marks);
 	}
+	assert_contains(reply.body, "Yes, remove this series");
+	assert_contains(reply.body, "&quot;Remove, and keep its files&quot; touches no file.");
+	assert_contains(reply.body, "&quot;Remove, and delete its 3 files&quot; deletes the 3 files (");
+	assert_remove_buttons(reply.body, ">Remove, and delete its 3 files<");
 	digest = digest_of(reply.body);
 	axis_test_reply_clear(&reply);
 
-	/* The files chosen without their own tick, or without the removal's:
-	 * nothing done. */
+	/* Both buttons, neither, a value that is not yes, the earlier form's
+	 * fields (with either of its choices), or the delete without the
+	 * removal's tick: refused, and nothing done. */
 	{
-		g_autofree gchar *no_files_tick = g_strdup_printf("files=yes&confirm=yes&digest=%s", digest);
-		g_autofree gchar *no_confirm = g_strdup_printf("files=yes&files_confirm=yes&digest=%s", digest);
+		g_autofree gchar *both = g_strdup_printf("keep_files=yes&delete_files=yes&confirm=yes&digest=%s", digest);
+		g_autofree gchar *neither = g_strdup_printf("confirm=yes&digest=%s", digest);
+		g_autofree gchar *other = g_strdup_printf("delete_files=1&confirm=yes&digest=%s", digest);
+		g_autofree gchar *earlier = g_strdup_printf("files=yes&files_confirm=yes&confirm=yes&digest=%s", digest);
+		g_autofree gchar *earlier_mixed = g_strdup_printf("files=no&delete_files=yes&confirm=yes&digest=%s", digest);
+		g_autofree gchar *no_confirm = g_strdup_printf("delete_files=yes&digest=%s", digest);
 
-		assert_post(fx, action, action, no_files_tick, 400, "Tick the box to delete its files too, or choose to "
-			"remove the series only. Nothing was removed.");
+		assert_post(fx, action, action, both, 400, "The form must say one thing about the files");
+		assert_post(fx, action, action, neither, 400, "Nothing was removed and no file was touched");
+		assert_post(fx, action, action, other, 400, "The form must say one thing about the files");
+		assert_post(fx, action, action, earlier, 400, "This form is from an earlier version of the page.");
+		assert_post(fx, action, action, "files=no&confirm=yes", 400, "This form is from an earlier version");
+		assert_post(fx, action, action, earlier_mixed, 400, "This form is from an earlier version");
 		assert_post(fx, action, action, no_confirm, 400, "Tick the box to confirm.");
-		assert_post(fx, action, action, "files=yes&files_confirm=yes&confirm=yes&digest=0123456789abcdef0123456789abcdef",
+		assert_post(fx, action, action, "delete_files=yes&confirm=yes", 400, "The form is not complete");
+		assert_post(fx, action, action, "delete_files=yes&confirm=yes&digest=0123456789abcdef0123456789abcdef",
 			409, "what would be deleted changed since the page was shown");
 	}
 	assert_qf(fx, "1", "SELECT count(*) FROM series WHERE id = %" G_GINT64_FORMAT, series);
 	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'import.title_files'");
+	g_assert_true(g_file_test(e1, G_FILE_TEST_IS_REGULAR));
 
-	/* Both: the series is gone at once, and the job's page is next. */
-	form = g_strdup_printf("files=yes&files_confirm=yes&confirm=yes&digest=%s", digest);
+	/* The button that deletes: the series is gone at once, and the list of
+	 * series says so, with the job. */
+	form = g_strdup_printf("delete_files=yes&confirm=yes&digest=%s", digest);
 	reply = post_as(fx, fx->admin, action, action, form);
 	g_assert_cmpuint(reply.status, ==, 303);
 	job = qi(fx, "SELECT id FROM job WHERE kind = 'import.title_files'");
-	location = g_strdup_printf("/jobs/%" G_GINT64_FORMAT, job);
+	location = g_strdup_printf("/series?done=removed_files&job=%" G_GINT64_FORMAT, job);
 	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, location);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, location);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Harbour Lights (2024) was removed. Its 3 files are being deleted (they wait in the "
+		"recycle folder for ");
+	job_href = g_strdup_printf("href=\"/jobs/%" G_GINT64_FORMAT "\"", job);
+	assert_contains(reply.body, job_href);
+	axis_test_reply_clear(&reply);
+	/* Someone else's job, or none, named in the address: a plain sentence. */
+	reply = get_as(fx, fx->admin, "/series?done=removed_files&job=999999");
+	assert_contains(reply.body, "The series was removed. Its files are being deleted");
 	axis_test_reply_clear(&reply);
 	assert_qf(fx, "0", "SELECT count(*) FROM series WHERE id = %" G_GINT64_FORMAT, series);
 	assert_qf(fx, "true", "SELECT bool_or(text LIKE 'Removed by root, with its files: 3 files (%%) go into the recycle"
@@ -7176,6 +7360,268 @@ test_title_files_series(Fixture *fx, gconstpointer data)
 		" AND by_user = 'root' AND label LIKE 'Harbour Lights (2024) %%'");
 	assert_qf(fx, "true", "SELECT bool_or(text LIKE 'The files of Harbour Lights (2024) were deleted by root. 3 files"
 		" (%%')::text FROM series_event WHERE series_id IS NULL AND kind = 'removed'");
+}
+
+/* A video at @rel in the TV folder that identification ties to @title in
+ * the unit at @unit (made if it is not there), on no episode of it; its
+ * library file id. */
+static gint64
+tied_video(
+	Fixture     *fx,
+	gint64       title,
+	const gchar *unit,
+	const gchar *rel,
+	guint        seed
+){
+	g_autofree gchar *path = g_build_filename(fx->shows, rel, NULL);
+	gint64 file;
+	gint64 identity;
+
+	write_media(path, EPISODE_LINE, 64 * 1024 + seed * 1024, seed);
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->series_root));
+	axis_test_db_exec(fx->t->db, "UPDATE library_root_state SET complete_generation = generation");
+	file = qi(fx, "SELECT id FROM library_file WHERE rel_path = '%s'", rel);
+	identity = qi(fx, "SELECT coalesce((SELECT id FROM library_identity WHERE root_id = %" G_GINT64_FORMAT
+		" AND rel_path = '%s'), 0)", fx->series_root, unit);
+	if (identity == 0)
+		identity = qi(fx, "INSERT INTO library_identity (root_id, scope_hash, unit_kind, rel_path, state, title_id,"
+			" linked_how) VALUES (%" G_GINT64_FORMAT ", '\\x00', 'folder', '%s', 'linked', %" G_GINT64_FORMAT ", 'auto')"
+			" RETURNING id", fx->series_root, unit, title);
+	exec(fx, "INSERT INTO library_identity_file (file_id, identity_id) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT
+		") ON CONFLICT (file_id) DO UPDATE SET identity_id = excluded.identity_id", file, identity);
+	return file;
+}
+
+#define TF_EXTRA  TF_FOLDER "/Harbour Lights - Behind the Scenes.mkv"
+
+/*
+ * fixes-1.0.1: the files that identification ties to a series and places
+ * on no episode go with the series' files: its removal's page lists them
+ * under a heading of their own; a season's page leaves them, and says how
+ * many there are and where they go.
+ */
+static void
+test_title_files_no_episode(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_harbour(fx);
+	gint64 title = qi(fx, "SELECT title_id FROM series WHERE id = %" G_GINT64_FORMAT, series);
+	g_autofree gchar *remove = g_strdup_printf("/series/%" G_GINT64_FORMAT "/remove", series);
+	g_autofree gchar *season = g_strdup_printf("/series/%" G_GINT64_FORMAT "/season/1/delete", series);
+	g_autofree gchar *remove_href = g_strdup_printf("href=\"%s\"", remove);
+	AxisTestReply reply;
+
+	season_video(fx, series, TF_S01E01, 1, "1", 81);
+	tied_video(fx, title, TF_FOLDER, TF_S01E01, 81);
+	tied_video(fx, title, TF_FOLDER, TF_EXTRA, 82);
+
+	reply = get_as(fx, fx->admin, season);
+	g_assert_cmpuint(reply.status, ==, 200);
+	save_page("title-files-season-no-episode.html", reply.body);
+	assert_contains(reply.body, "1 file goes: 1 video.");
+	assert_lacks(reply.body, "Behind the Scenes");
+	{
+		const gchar *const marks[] = {
+			"<h2>What stays</h2>", "The series also has 1 file on no episode, which belongs to no season: it stays "
+			"here. It goes when you remove the series with its files (", remove_href, "), or one at a time from each "
+			"file&#39;s own page (Delete this file)", NULL
+		};
+
+		assert_in_order(reply.body, marks);
+	}
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->admin, remove);
+	g_assert_cmpuint(reply.status, ==, 200);
+	save_page("title-files-series-no-episode.html", reply.body);
+	{
+		const gchar *const marks[] = {
+			"<h2>What is deleted: 2 files (", "<bdi>Season 01/Harbour Lights (2024) - S01E01.mkv</bdi>",
+			"<h3>1 file of the series that is on no episode</h3>", "Files on disk on no episode",
+			"<bdi>Harbour Lights - Behind the Scenes.mkv</bdi>", "<h2>Remove this series</h2>",
+			">Remove, and delete its 2 files<", NULL
+		};
+
+		assert_in_order(reply.body, marks);
+	}
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * fixes-1.0.1: a series on disk that Axis does not manage has "Delete its
+ * files" for an administrator: its page lists every file identification
+ * ties to it, the post queues the deletion and leads to the job's page, and
+ * the job takes them; nothing of Axis is removed.
+ */
+static void
+test_title_files_on_disk(Fixture *fx, gconstpointer data)
+{
+	AxisMetaTitleAnswer answer;
+	g_autoptr(GError) error = NULL;
+	gint64 title;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *action = NULL;
+	g_autofree gchar *href = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *location = NULL;
+	g_autofree gchar *e1 = g_build_filename(fx->shows, TF_S01E01, NULL);
+	g_autofree gchar *extra = g_build_filename(fx->shows, TF_EXTRA, NULL);
+	AxisTestReply reply;
+	gint64 job;
+
+	memset(&answer, 0, sizeof(answer));
+	g_assert_true(axis_meta_lookup(fx->meta, "fixture", AXIS_META_KIND_SERIES, "202", 5000, &answer, &error));
+	g_assert_no_error(error);
+	title = answer.title->id;
+	axis_meta_title_answer_clear(&answer);
+	page = g_strdup_printf("/series/on-disk/%" G_GINT64_FORMAT, title);
+	action = g_strdup_printf("/series/on-disk/%" G_GINT64_FORMAT "/delete", title);
+	href = g_strdup_printf("href=\"%s\"", action);
+	tied_video(fx, title, TF_FOLDER, TF_S01E01, 91);
+	tied_video(fx, title, TF_FOLDER, TF_EXTRA, 92);
+	text_file(fx, fx->shows, fx->series_root, TF_S01SUB);
+
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, href);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, action);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, href);
+	assert_contains(reply.body, ">Delete its files<");
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->admin, action);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	assert_forms_carry_token(reply.body);
+	save_page("title-files-on-disk.html", reply.body);
+	assert_contains(reply.body, "Delete the files of Harbour Lights (2024)");
+	assert_contains(reply.body, "Axis does not manage this series");
+	{
+		const gchar *const marks[] = {
+			"<h2>What is deleted: 3 files (", ") in Harbour Lights (2024)</h2>",
+			"3 files go: 2 videos and 1 subtitle beside them.", "<h2>Delete these files</h2>",
+			"Yes, delete these 3 files", ">Delete the files<", "<h2>What stays</h2>", NULL
+		};
+
+		assert_in_order(reply.body, marks);
+	}
+	digest = digest_of(reply.body);
+	axis_test_reply_clear(&reply);
+	assert_post(fx, action, action, "digest=0123456789abcdef0123456789abcdef", 400, "Tick the box to confirm.");
+	assert_post(fx, action, action, "confirm=yes&digest=0123456789abcdef0123456789abcdef", 409,
+		"what would be deleted changed since the page was shown");
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'import.title_files'");
+
+	form = g_strdup_printf("confirm=yes&digest=%s", digest);
+	reply = post_as(fx, fx->admin, action, action, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	job = qi(fx, "SELECT id FROM job WHERE kind = 'import.title_files'");
+	location = g_strdup_printf("/jobs/%" G_GINT64_FORMAT, job);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, location);
+	axis_test_reply_clear(&reply);
+	title_files_run(fx, job);
+	g_assert_false(g_file_test(e1, G_FILE_TEST_EXISTS));
+	g_assert_false(g_file_test(extra, G_FILE_TEST_EXISTS));
+	assert_qf(fx, "0", "SELECT count(*) FROM series");
+	assert_qf(fx, "true", "SELECT bool_or(text LIKE 'Its files were asked to be deleted by root, as a series on disk"
+		" that Axis does not manage: 3 files (%%')::text FROM series_event WHERE series_id IS NULL AND kind = 'removed'");
+}
+
+/*
+ * fixes-1.0.1: the job's page of a deletion of a title's files says in
+ * words what was asked and what was done, for an administrator: while it
+ * waits, the files it is to move; once it ran, what moved, where and until
+ * when, what stayed and why, the folders removed and kept with what they
+ * hold, and links to the title's page and to Recycled duplicates; the
+ * payload is folded below.  A viewer sees neither.
+ */
+static void
+test_title_files_job_page(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_harbour(fx);
+	gint64 title = qi(fx, "SELECT title_id FROM series WHERE id = %" G_GINT64_FORMAT, series);
+	g_autofree gchar *action = g_strdup_printf("/series/%" G_GINT64_FORMAT "/remove", series);
+	g_autofree gchar *e3 = g_build_filename(fx->shows, TF_S02E01, NULL);
+	g_autofree gchar *second = g_build_filename(fx->shows, TF_FOLDER, "Season 02", "second-name.mkv", NULL);
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *title_href = g_strdup_printf("href=\"/title/%" G_GINT64_FORMAT "\"", title);
+	AxisTestReply reply;
+	gint64 job;
+
+	season_video(fx, series, TF_S01E01, 1, "1", 75);
+	season_video(fx, series, TF_S02E01, 2, "1", 76);
+	text_file(fx, fx->shows, fx->series_root, TF_S01SUB);
+	reply = get_as(fx, fx->admin, action);
+	g_assert_cmpuint(reply.status, ==, 200);
+	digest = digest_of(reply.body);
+	axis_test_reply_clear(&reply);
+	form = g_strdup_printf("delete_files=yes&confirm=yes&digest=%s", digest);
+	reply = post_as(fx, fx->admin, action, action, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	job = qi(fx, "SELECT id FROM job WHERE kind = 'import.title_files'");
+	page = g_strdup_printf("/jobs/%" G_GINT64_FORMAT, job);
+
+	/* Queued: what was asked, and the files it is to move. */
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	save_page("title-files-job-queued.html", reply.body);
+	{
+		const gchar *const marks[] = {
+			"<h2>What was asked</h2>", "root asked to delete the files of Harbour Lights (2024), when the series was "
+			"removed: 3 files (", "), 2 videos and 1 subtitle beside them.", "The files it is to move into the recycle "
+			"folder:", "<bdi>Harbour Lights (2024)/Season 01/Harbour Lights (2024) - S01E01.mkv</bdi>",
+			"<h2>What was done</h2>", "Nothing yet: the job waits for its turn.", title_href,
+			"href=\"/duplicates/recycled\"", "id=\"job-payload\"", "<summary>Job input (payload)</summary>", NULL
+		};
+
+		assert_in_order(reply.body, marks);
+	}
+	axis_test_reply_clear(&reply);
+
+	/* Run, with a second name on the disk for the season 2 file: it stays,
+	 * and so does its folder. */
+	g_assert_cmpint(link(e3, second), ==, 0);
+	title_files_run(fx, job);
+	g_assert_true(g_file_test(e3, G_FILE_TEST_IS_REGULAR));
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	save_page("title-files-job-done.html", reply.body);
+	assert_lacks(reply.body, "The files it is to move");
+	{
+		const gchar *const marks[] = {
+			"<h2>What was asked</h2>", "<h2>What was done</h2>", "Moved 2 files (",
+			") into the recycle folder of Disk one (.axis-recycle at the top of the disk).",
+			"Axis deletes them for good after 2 days, at about ", "Until then an administrator can put each back "
+			"from Recycled duplicates.", "1 file stayed on disk, each with why:",
+			"Harbour Lights (2024) - S02E01.mkv (The file has another name on its disk", "1 empty folder was removed.",
+			"This folder stays, with what it still holds:", "Harbour Lights (2024), which still holds 1 file",
+			"The files moved:",
+			"Harbour Lights (2024) - S01E01.mkv", "Open Harbour Lights (2024)", "Recycled duplicates", NULL
+		};
+
+		assert_in_order(reply.body, marks);
+	}
+	axis_test_reply_clear(&reply);
+	/* The payload holds what was done, for this page. */
+	assert_qf(fx, "2", "SELECT payload->'outcome'->>'moved' FROM job WHERE id = %" G_GINT64_FORMAT, job);
+
+	/* A viewer: the job, without the words or the payload. */
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "What was asked");
+	assert_lacks(reply.body, "Job input (payload)");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(g_unlink(second), ==, 0);
 }
 
 /*
@@ -7221,29 +7667,45 @@ test_title_files_movie(Fixture *fx, gconstpointer data)
 	assert_forms_carry_token(reply.body);
 	save_page("title-files-movie.html", reply.body);
 	assert_contains(reply.body, "Remove Hearth (1995)");
-	assert_contains(reply.body, "Remove the movie only. No file is touched: while its file is on disk");
-	assert_contains(reply.body, "Also delete its 2 files (");
-	assert_contains(reply.body, "Hearth (1995) {tmdb-6001} [WEB-DL 1080p].en.srt");
+	assert_contains(reply.body, "&quot;Remove, and keep its files&quot; touches no file. While its file is on disk");
+	{
+		const gchar *const marks[] = {
+			"<h2>What is deleted: 2 files (", ") in Hearth (1995) {tmdb-6001}</h2>",
+			"<bdi>Hearth (1995) {tmdb-6001} [WEB-DL 1080p].en.srt</bdi>", "<h2>Remove this movie</h2>",
+			">Remove, and keep its files<", ">Remove, and delete its 2 files<", "<h2>What stays</h2>", NULL
+		};
+
+		assert_in_order(reply.body, marks);
+	}
 	assert_contains(reply.body, "2 files go: 1 video and 1 subtitle beside it.");
-	assert_contains(reply.body, "Yes, delete these 2 files too");
+	assert_contains(reply.body, "Yes, remove this movie");
+	assert_remove_buttons(reply.body, ">Remove, and delete its 2 files<");
 	digest = digest_of(reply.body);
 	axis_test_reply_clear(&reply);
 
 	{
-		g_autofree gchar *no_files_tick = g_strdup_printf("files=yes&confirm=yes&digest=%s", digest);
+		g_autofree gchar *both = g_strdup_printf("keep_files=yes&delete_files=yes&confirm=yes&digest=%s", digest);
+		g_autofree gchar *earlier = g_strdup_printf("files=yes&files_confirm=yes&confirm=yes&digest=%s", digest);
 
-		assert_post(fx, action, action, no_files_tick, 400, "Tick the box to delete its files too");
-		assert_post(fx, action, action, "files=yes&files_confirm=yes&confirm=yes&digest=0123456789abcdef0123456789abcdef",
+		assert_post(fx, action, action, both, 400, "The form must say one thing about the files");
+		assert_post(fx, action, action, "confirm=yes", 400, "The form must say one thing about the files");
+		assert_post(fx, action, action, earlier, 400, "This form is from an earlier version of the page.");
+		assert_post(fx, action, action, "delete_files=yes&confirm=yes&digest=0123456789abcdef0123456789abcdef",
 			409, "Nothing was removed or deleted");
 	}
 	assert_qf(fx, "1", "SELECT count(*) FROM movie WHERE id = %" G_GINT64_FORMAT, hearth);
 
-	form = g_strdup_printf("files=yes&files_confirm=yes&confirm=yes&digest=%s", digest);
+	form = g_strdup_printf("delete_files=yes&confirm=yes&digest=%s", digest);
 	reply = post_as(fx, fx->admin, action, action, form);
 	g_assert_cmpuint(reply.status, ==, 303);
 	job = qi(fx, "SELECT id FROM job WHERE kind = 'import.title_files'");
-	location = g_strdup_printf("/jobs/%" G_GINT64_FORMAT, job);
+	location = g_strdup_printf("/films?done=removed_files&job=%" G_GINT64_FORMAT, job);
 	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, location);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, location);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Hearth (1995) was removed. Its 2 files are being deleted (they wait in the recycle "
+		"folder for ");
 	axis_test_reply_clear(&reply);
 	assert_qf(fx, "0", "SELECT count(*) FROM movie WHERE id = %" G_GINT64_FORMAT, hearth);
 	assert_qf(fx, "true", "SELECT bool_or(text LIKE 'Removed by root, with its files: 2 files (%%) go into the recycle"
@@ -7316,6 +7778,9 @@ main(int argc, char **argv)
 	ADD("/web/imports/play/series", test_play_series);
 	ADD("/web/imports/title-files/season", test_title_files_season);
 	ADD("/web/imports/title-files/series", test_title_files_series);
+	ADD("/web/imports/title-files/no-episode", test_title_files_no_episode);
+	ADD("/web/imports/title-files/on-disk", test_title_files_on_disk);
+	ADD("/web/imports/title-files/job-page", test_title_files_job_page);
 	ADD("/web/imports/title-files/movie", test_title_files_movie);
 #define ADD_FILE_PAGE(path, func) AXIS_TEST_ADD_DB_CASE(path, Fixture, FILE_PAGE, func)
 	ADD_FILE_PAGE("/web/imports/file/delete", test_file_delete);

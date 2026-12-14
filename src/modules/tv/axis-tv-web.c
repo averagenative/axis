@@ -44,6 +44,7 @@
 #include "web/axis-web-place.h"
 #include "web/axis-web-ready.h"
 #include "web/axis-web-storage-private.h"
+#include "web/axis-web-title-files.h"
 #include "web/axis-web-limits.h"
 
 /* A picker's form of one item too many must reach the page, which refuses
@@ -694,8 +695,9 @@ axis_tv_web_done_message(const gchar *key)
 		{ "added", "The series was added: its wanted episodes are searched for as they air." },
 		{ "managed", "Axis manages this series now. Its episodes on disk are in the library, so only the missing "
 		  "episodes it monitors are wanted. Nothing was searched for, and nothing on disk was touched." },
-		{ "unmanaged", "Axis no longer manages this series. No file was touched: its episodes are still on disk, so "
-		  "it stays in TV as a series on disk that Axis does not manage." },
+		{ "unmanaged", "Axis no longer manages this series. Its files were not touched: its episodes are still on "
+		  "disk, so it stays in TV as a series on disk that Axis does not manage. To delete one of its files, open "
+		  "the file (Library) and use Delete this file." },
 		{ "searching", "A search is queued: what it finds is listed under the episode's or the season's releases." },
 		{ "already_searching", "Nothing new was queued: a search that does that work was queued or running already." },
 		{ "searched_recently", "Nothing new was queued: that was searched for a moment ago. You can ask again in a "
@@ -730,7 +732,11 @@ axis_tv_web_done_message(const gchar *key)
 		  "listed under that episode's releases." },
 		{ "nothing_undated", "No monitored episode of that season is missing without an air date: nothing was "
 		  "searched for." },
-		{ "removed", "The series was removed. No file was touched." },
+		{ "removed", "The series was removed. Its files were not touched. Identify finds none of its episodes on "
+		  "disk, so it is not listed as a series on disk; a file of it that is still in a library folder can be "
+		  "deleted from its own page (Library, Delete this file)." },
+		{ "removed_files", "The series was removed. Its files are being deleted: they go into the recycle folder of "
+		  "their disk, and the deletion's job says which went." },
 		{ "files_deleting", "The files of that season are being deleted: they go into the recycle folder of their disk, "
 		  "and the season's history says which went. The season is still monitored, so Axis searches for its "
 		  "episodes again once their files are gone." },
@@ -2430,12 +2436,19 @@ handle_sync(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	return start_act(request, params, user_data, ACT_SYNC);
 }
 
-/* POST /series/:id/remove: the series only (files=no or none, as before),
- * or with its files (files=yes: axis-tv-web-files.c). */
+/* POST /series/:id/remove: the series only (keep_files=yes), or with its
+ * files (delete_files=yes: axis-tv-web-files.c); the button pressed says
+ * which, and a post that says both, neither or anything else is refused
+ * (axis_web_title_files_remove_choice()). */
 static HtmxResponse *
 handle_remove(HtmxRequest *request, GHashTable *params, gpointer user_data)
 {
-	if (g_strcmp0(htmx_request_get_form_value(request, "files"), "yes") == 0)
+	const gchar *why = NULL;
+	gboolean delete = FALSE;
+
+	if (!axis_web_title_files_remove_choice(request, &delete, &why))
+		return axis_web_error_respond(request, 400, "Not removed", why);
+	if (delete)
 		return axis_tv_web_files_remove(request, params, user_data);
 	return start_act(request, params, user_data, ACT_REMOVE);
 }

@@ -1298,34 +1298,51 @@ releases** is **Never**, see
 ### Remove a series, or delete the files of a season
 
 Only an administrator can do this. Removing a series deletes none of its
-files unless you choose to.
+files unless you press the button that says so.
 
 To remove a series:
 
 1. On the series' page, select **Remove** under the series' name.
-2. Read the page. It writes nothing. **Remove the series only** is
-   selected: Axis forgets the series, its searches, its blocklist and its
-   monitoring, and touches no file. While its episodes are on disk and
-   Identify recognises them, the series stays in **TV** as a series on disk
-   that Axis does not manage.
-3. To delete its files too, select **Also delete its N files (size) in
-   folder**. The page lists the files that go, the files that stay and why,
-   the other files in the same folders, which stay, and the disks. Then
-   select **Yes, delete these N files too** as well. Deleting needs both.
-4. Select **Yes, remove this series**, then **Remove**.
+2. Read the page. It writes nothing. It has three cards, in this order:
+   - **What is deleted: N files (size) in folder**: the files that go if
+     you delete them, each named by its path below that folder, where they
+     go, and the disks.
+   - **Remove this series**: the confirmation and the buttons.
+   - **What stays**: the files of the series that stay and why, and the
+     other files in the same folders, which stay.
+3. Select **Yes, remove this series**.
+4. Select one of the two buttons. Each one says what it does:
+   - **Remove, and keep its files**: Axis forgets the series, its searches,
+     its blocklist and its monitoring, and touches no file. While its
+     episodes are on disk and Identify recognises them, the series stays in
+     **TV** as a series on disk that Axis does not manage.
+   - **Remove, and delete its N files**: Axis forgets the series in the same
+     way and deletes the files that the page lists. This button is red. It
+     is missing when Axis cannot delete the files now, and the page says
+     why.
+
+A form that names both buttons, or neither, is refused, and nothing is
+removed. So is a form from a page that an earlier version of Axis drew:
+open the page again.
 
 With the files, Axis removes the series at once and starts a job that moves
-the files. The job's page opens and shows how far the job is. When it ends,
-the series' history, under **History**, says which files went and which
-stayed.
+the files. The list of series opens with a notice: "Harbour Lights (2024)
+was removed. Its 3 files are being deleted (they wait in the recycle folder
+for 2 days)." The notice links to the job, which shows how far it is. When
+it ends, the job's page says what was done (see
+[The deletion's job page](#the-deletions-job-page)), and the series'
+history, under **History**, says which files went and which stayed.
+
+Without the files, the notice says that the files were not touched, and how
+to delete them later.
 
 To delete the files of one season and keep the series:
 
 1. On the series' page, select **Delete this season's files** among the
    season's controls, or **Delete the files of the specials**. A season with
    at least one file has the link, folded or not.
-2. Read the page. It writes nothing. It lists what goes and what stays, as
-   for a series.
+2. Read the page. It writes nothing. Its cards are **What is deleted**,
+   **Delete these files** and **What stays**, as for a series.
 3. **Stop monitoring this season** is selected. Leave it selected unless you
    want new copies: otherwise Axis sees the season's episodes as missing once
    their files are gone, and downloads them again.
@@ -1341,6 +1358,18 @@ What goes:
   season, and the subtitle files beside it whose names start with the
   video's name. An `.nfo` file, a picture, and any other file that Axis does
   not link to the series stay.
+- For a removed series, also each video file that Identify ties to the
+  series but that holds none of its episodes: the files that the series'
+  page lists under **Files on disk on no episode**, such as an extra or a
+  file with a name that Axis cannot read. The page lists them under their
+  own heading, "N files of the series that are on no episode". Before it
+  moves one, the job checks that Identify still ties it to the series. A
+  file that Identify ties to another title by then stays.
+- A season's deletion leaves those files, because they belong to no season.
+  Its page says how many the series has, and where they go: with the
+  series, when you remove it with its files, or one at a time from each
+  file's own page (**Delete this file**). On the series' page, each name
+  under **Files on disk on no episode** opens the file's page.
 - Each file moves into `.axis-recycle` at the top of its own disk, under its
   library path, the same way as a file removed on the **Duplicates** page.
   It stays there for the time set in **Keep files replaced by an upgrade
@@ -1373,6 +1402,7 @@ says which one applies:
 - **Read-only storage** is on, or a disk that holds one of the files is
   offline, is not the disk that Axis recorded, or is mounted read-only.
 - An import of the series is open, or a deletion of its files is under way.
+  The page links to that import or that job.
 - A conversion of one of its files is under way.
 - For a season, a download for one of its episodes is on the way. Removing
   the series leaves a download in progress with its client, as removing it
@@ -1392,6 +1422,51 @@ While the job runs:
   and out of the index. The rest stay where they are, and the history says
   how many. No folder is removed. To take the rest, select **Retry** on the
   job's page, or delete again from the series' page.
+
+#### The deletion's job page
+
+Only an administrator sees this. The page of a job that deletes a title's
+files, under **Jobs**, says in words what the job was asked and what it
+did, below the job's state and progress:
+
+- **What was asked**: who asked, which title or season, why (the title was
+  removed, or Axis does not manage the series), and how many files, how big.
+  While the job waits or runs, the card names the files that it is to move,
+  up to 50. The files that the page left on disk are named too.
+- **What was done**, once the job ends:
+  - How many files moved, how big, into the recycle folder of which disk,
+    and when Axis deletes them for good, with the date.
+  - The files that stayed on disk, each with why, up to 50.
+  - The files that were gone already, the empty folders removed, and the
+    folders that stay with what they still hold.
+  - If the job stopped, why, and how many files it did not look at.
+  - The files moved, up to 50.
+- Links to the title's page and to **Recycled duplicates**, where each file
+  can be put back until it is deleted for good.
+
+The job's input, as the job was given it, is folded below under **Job
+input (payload)**. Select it to open it.
+
+A deletion that ran before Axis 1.0.1 does not say what it did on its page.
+Its title's history does.
+
+### Delete the files of a series that Axis does not manage
+
+A series on disk that Axis does not manage has no **Remove**, because
+nothing of it is in Axis. An administrator can still delete its files:
+
+1. In **Media**, then **TV**, open the series on disk.
+2. Select **Delete its files** under the series' name.
+3. Read the page. It writes nothing. Its cards are **What is deleted**,
+   **Delete these files** and **What stays**, as for a series that Axis
+   manages. The files are every video that Identify ties to the series, and
+   the subtitle files beside them.
+4. Select **Yes, delete these N files**, then **Delete the files**.
+
+The job's page opens. The files go into the recycle folder of their disk,
+and every rule above applies: the job checks each file again, and leaves a
+file that Identify no longer ties to the series, or that a series that Axis
+now manages links to. Axis removes nothing else, and searches for nothing.
 
 ### The calendar
 
@@ -1485,6 +1560,19 @@ box: follow the reason's link to deal with it.
 
 ## Verified
 
+- Removing a series with the two buttons, **Remove, and keep its files**
+  and **Remove, and delete its N files**, the notice on the list of series
+  after it, and the order of the cards on the removal's page and on a
+  season's page, have run in the tests only, with made-up series. They have
+  not been seen in a browser yet.
+- The files on no episode that go with a removed series, the job's check
+  that Identify still ties each one to the series, the note on a season's
+  page, and **Delete its files** for a series that Axis does not manage,
+  have run in the tests only, with made-up series and files. They have not
+  been seen in a browser or run on a real library yet.
+- The deletion's job page in words, with the job's input folded, has run in
+  the tests only, with a made-up series. It has not been seen in a browser
+  yet.
 - Stopping the monitoring of many episodes at once from **Wanted**, and the
   filters by reason and by series, have run in the tests only, with made-up
   series. They have not been seen in a browser yet.

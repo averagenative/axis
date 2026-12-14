@@ -741,8 +741,16 @@ static const struct
  * sent at once.  The episodes' words a window keeps, and the ids of events it
  * held (so that one delivered again is not counted twice). */
 #define MAX_WINDOWS 100
-#define MAX_LABELS  40
+#define MAX_LABELS  200
 #define MAX_IDS     50
+/* The distinct episodes a window counts, and the season packs it notes.
+ * Past either, the count is unknown and a summary does not state one. */
+#define MAX_EPISODES 1000
+#define MAX_PACKS    200
+/* The most episodes one label may span ("S05E03-E40"). */
+#define MAX_SPAN     100
+/* How many labels a window of an older version kept at most. */
+#define OLD_MAX_LABELS 40
 
 /* Tries of a summary that its destination did not take, 1, 4, 16 and 64
  * minutes apart and so on; and the seconds a tick sends for, so that it
@@ -772,8 +780,10 @@ typedef struct
 	gchar     *title_kind;
 	gchar     *page;      /* the title's own page in Axis */
 	gint       season;    /* of all held: -1 none yet, -2 several or unknown */
-	guint      episodes;
-	gboolean   known;     /* every held one said how many episodes */
+	gboolean   known;     /* the episodes could all be counted (episodes, packs) */
+	GPtrArray *episodes;  /* the distinct single episodes held, "5:3" (season:episode) */
+	GPtrArray *packs;     /* the season packs held, "5:22" (season:episodes of it) */
+	gboolean   cut;       /* a label was left out of labels: it was full or too long */
 	GPtrArray *labels;
 	guint      failures[FAILURE_KINDS];
 	guint      facts;     /* held ones that said what Axis does next */
@@ -801,6 +811,8 @@ window_free(Window *w)
 	g_free(w->year);
 	g_free(w->title_kind);
 	g_free(w->page);
+	g_ptr_array_unref(w->episodes);
+	g_ptr_array_unref(w->packs);
 	g_ptr_array_unref(w->labels);
 	g_free(w->missing);
 	g_ptr_array_unref(w->ids);
@@ -824,8 +836,10 @@ window_empty(Window *w)
 	w->tries = 0;
 	w->retry = 0;
 	w->season = -1;
-	w->episodes = 0;
 	w->known = TRUE;
+	w->cut = FALSE;
+	g_ptr_array_set_size(w->episodes, 0);
+	g_ptr_array_set_size(w->packs, 0);
 	g_ptr_array_set_size(w->labels, 0);
 	memset(w->failures, 0, sizeof(w->failures));
 	w->facts = 0;
@@ -847,6 +861,8 @@ window_new(
 
 	w->event = g_strdup(event);
 	w->title_id = g_strdup(title_id);
+	w->episodes = g_ptr_array_new_with_free_func(g_free);
+	w->packs = g_ptr_array_new_with_free_func(g_free);
 	w->labels = g_ptr_array_new_with_free_func(g_free);
 	w->ids = g_ptr_array_new_with_free_func(g_free);
 	window_empty(w);
@@ -933,9 +949,19 @@ window_read(
 	w->title_kind = text_of(file, "title_kind");
 	w->page = text_of(file, "page");
 	w->season = (gint)number_of(file, "window", "season");
-	w->episodes = (guint)number_of(file, "window", "episodes");
-	w->known = g_key_file_get_boolean(file, "window", "known", NULL);
 	list_into(file, "labels", w->labels);
+	/* A window an older version wrote has no distinct episodes: what it
+	 * summed counted an episode once for each event, so its count is not
+	 * known, and its labels were cut at OLD_MAX_LABELS. */
+	if (g_key_file_has_key(file, "window", "counted", NULL)) {
+		w->known = g_key_file_get_boolean(file, "window", "counted", NULL);
+		w->cut = g_key_file_get_boolean(file, "window", "cut", NULL);
+		list_into(file, "eps", w->episodes);
+		list_into(file, "packs", w->packs);
+	} else {
+		w->known = FALSE;
+		w->cut = w->labels->len >= OLD_MAX_LABELS;
+	}
 	counts = g_key_file_get_integer_list(file, "window", "failures", &n_counts, NULL);
 	for (i = 0; counts != NULL && i < n_counts && i < FAILURE_KINDS; i++)
 		w->failures[i] = (guint)MAX(counts[i], 0);
@@ -996,8 +1022,13 @@ window_write(
 	put_text(file, "title_kind", w->title_kind);
 	put_text(file, "page", w->page);
 	g_key_file_set_int64(file, "window", "season", w->season);
-	g_key_file_set_int64(file, "window", "episodes", w->episodes);
-	g_key_file_set_boolean(file, "window", "known", w->known);
+	g_key_file_set_boolean(file, "window", "counted", w->known);
+	g_key_file_set_boolean(file, "window", "cut", w->cut);
+	if (w->episodes->len > 0)
+		g_key_file_set_string_list(file, "window", "eps", (const gchar *const *)w->episodes->pdata,
+			w->episodes->len);
+	if (w->packs->len > 0)
+		g_key_file_set_string_list(file, "window", "packs", (const gchar *const *)w->packs->pdata, w->packs->len);
 	if (w->labels->len > 0)
 		g_key_file_set_string_list(file, "window", "labels", (const gchar *const *)w->labels->pdata, w->labels->len);
 	for (i = 0; i < FAILURE_KINDS; i++)
@@ -1139,6 +1170,177 @@ title_page(const gchar *link)
 	return g_strndup(link, (gsize)(p - link));
 }
 
+/* Digits at @p, 1 to 4 of them, as a number (at least 0), and @p after
+ * them; %FALSE when there are none or too many. */
+static gboolean
+label_number(
+	const gchar **p,
+	guint        *number
+){
+	guint digits = 0;
+
+	*number = 0;
+	while (g_ascii_isdigit(**p)) {
+		if (++digits > 4)
+			return FALSE;
+		*number = *number * 10 + (guint)(**p - '0');
+		(*p)++;
+	}
+	return digits > 0;
+}
+
+/* The words of the episodes of an event as what they stand for: "S05E03" is
+ * one episode, "S05E03-E04" a short run of them, and "S05" a season pack.
+ * Whether @label is of these forms: with @first and @last (both 0 for a
+ * pack, which has no single episodes). */
+static gboolean
+label_parse(
+	const gchar *label,
+	guint       *season,
+	guint       *first,
+	guint       *last
+){
+	const gchar *p = label;
+
+	*first = 0;
+	*last = 0;
+	if (*p++ != 'S' || !label_number(&p, season))
+		return FALSE;
+	if (*p == '\0')
+		return TRUE;
+	if (*p++ != 'E' || !label_number(&p, first))
+		return FALSE;
+	*last = *first;
+	if (*p == '-') {
+		p++;
+		if (*p++ != 'E' || !label_number(&p, last) || *last < *first || *last - *first >= MAX_SPAN)
+			return FALSE;
+	}
+	return *p == '\0' && *first > 0;
+}
+
+static gboolean
+list_has(
+	GPtrArray   *list,
+	const gchar *item
+){
+	guint i;
+
+	for (i = 0; i < list->len; i++) {
+		if (strcmp(g_ptr_array_index(list, i), item) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* The episodes of one event, from its words @label and its @count (as the
+ * event gave them), added to what @w counts.  An episode is counted once
+ * however many events name it; what cannot be counted, or does not fit,
+ * makes the count of @w unknown. */
+static void
+window_count(
+	Window      *w,
+	const gchar *label,
+	const gchar *count
+){
+	guint64 number = 0;
+	gboolean have = g_ascii_string_to_unsigned(count, 10, 0, 100000, &number, NULL);
+	guint season;
+	guint first;
+	guint last;
+	guint e;
+
+	if (!w->known)
+		return;
+	if (*label == '\0') {
+		/* A movie's event, or a series' that did not say which: only a
+		 * count above 0 means episodes that were not named. */
+		w->known = !have || number == 0;
+		return;
+	}
+	if (!label_parse(label, &season, &first, &last)) {
+		w->known = FALSE;
+		return;
+	}
+	if (first == 0) {
+		/* A season pack: as many as the event said, of that season. */
+		g_autofree gchar *prefix = g_strdup_printf("%u:", season);
+		guint i;
+
+		if (!have || number == 0) {
+			w->known = FALSE;
+			return;
+		}
+		for (i = 0; i < w->packs->len; i++) {
+			const gchar *held = g_ptr_array_index(w->packs, i);
+
+			if (g_str_has_prefix(held, prefix)) {
+				guint64 before = g_ascii_strtoull(held + strlen(prefix), NULL, 10);
+
+				if (number > before) {
+					g_free(g_ptr_array_index(w->packs, i));
+					w->packs->pdata[i] = g_strdup_printf("%u:%" G_GUINT64_FORMAT, season, number);
+				}
+				return;
+			}
+		}
+		if (w->packs->len >= MAX_PACKS) {
+			w->known = FALSE;
+			return;
+		}
+		g_ptr_array_add(w->packs, g_strdup_printf("%u:%" G_GUINT64_FORMAT, season, number));
+		return;
+	}
+	for (e = first; e <= last; e++) {
+		g_autofree gchar *key = g_strdup_printf("%u:%u", season, e);
+
+		if (list_has(w->episodes, key))
+			continue;
+		if (w->episodes->len >= MAX_EPISODES) {
+			w->known = FALSE;
+			return;
+		}
+		g_ptr_array_add(w->episodes, g_steal_pointer(&key));
+	}
+}
+
+/* How many distinct episodes @w holds, in @count: those named one by one,
+ * and for a season that has a pack, whichever is more of the pack's and the
+ * ones named of it.  %FALSE when that is not known. */
+static gboolean
+window_episode_count(
+	const Window *w,
+	guint        *count
+){
+	g_autoptr(GHashTable) seasons = g_hash_table_new(g_direct_hash, g_direct_equal);
+	GHashTableIter iter;
+	gpointer value;
+	guint i;
+
+	*count = 0;
+	if (!w->known)
+		return FALSE;
+	/* Each season's single episodes, then raised to its pack. */
+	for (i = 0; i < w->episodes->len; i++) {
+		guint season = (guint)g_ascii_strtoull(g_ptr_array_index(w->episodes, i), NULL, 10);
+
+		g_hash_table_insert(seasons, GUINT_TO_POINTER(season), GUINT_TO_POINTER(
+			GPOINTER_TO_UINT(g_hash_table_lookup(seasons, GUINT_TO_POINTER(season))) + 1));
+	}
+	for (i = 0; i < w->packs->len; i++) {
+		const gchar *pack = g_ptr_array_index(w->packs, i);
+		guint season = (guint)g_ascii_strtoull(pack, NULL, 10);
+		guint size = (guint)g_ascii_strtoull(strchr(pack, ':') != NULL ? strchr(pack, ':') + 1 : "0", NULL, 10);
+
+		if (size > GPOINTER_TO_UINT(g_hash_table_lookup(seasons, GUINT_TO_POINTER(season))))
+			g_hash_table_insert(seasons, GUINT_TO_POINTER(season), GUINT_TO_POINTER(size));
+	}
+	g_hash_table_iter_init(&iter, seasons);
+	while (g_hash_table_iter_next(&iter, NULL, &value))
+		*count += GPOINTER_TO_UINT(value);
+	return TRUE;
+}
+
 /* @call, held in @w: its facts counted, and kept whole while it is the only
  * one (@text, @link and @json: as it would have been sent). */
 static void
@@ -1194,17 +1396,12 @@ window_add(
 		w->season = (gint)number;
 	else if (w->season != (gint)number)
 		w->season = -2;
-	if (g_ascii_string_to_unsigned(count, 10, 0, 100000, &number, NULL))
-		w->episodes += (guint)number;
-	else
-		w->known = FALSE;
-	if (*label != '\0' && w->labels->len < MAX_LABELS && strlen(label) <= 40) {
-		gboolean seen = FALSE;
-
-		for (i = 0; i < w->labels->len; i++)
-			seen = seen || strcmp(g_ptr_array_index(w->labels, i), label) == 0;
-		if (!seen)
+	window_count(w, label, count);
+	if (*label != '\0' && !list_has(w->labels, label)) {
+		if (w->labels->len < MAX_LABELS && strlen(label) <= 40)
 			g_ptr_array_add(w->labels, g_strdup(label));
+		else
+			w->cut = TRUE;
 	}
 	if (strcmp(call->name, "download.failed") == 0) {
 		const gchar *kind = host->field(host, call, "failure");
@@ -1319,23 +1516,29 @@ summary_text(
 	g_autofree gchar *span = span_words(w->first, now);
 	const gchar *one = NULL;
 	const gchar *many = NULL;
+	g_autofree gchar *for_episodes = NULL;
+	guint distinct = 0;
 	guint i;
 
 	if (w->year != NULL && *w->year != '\0')
 		g_string_append_printf(text, " (%s)", w->year);
+	if (window_episode_count(w, &distinct) && distinct > 0)
+		for_episodes = g_strdup_printf(" for %u episode%s", distinct, distinct == 1 ? "" : "s");
 	for (i = 0; i < G_N_ELEMENTS(phrases); i++) {
 		if (strcmp(phrases[i].event, w->event) == 0) {
 			one = phrases[i].one;
 			many = phrases[i].many;
 		}
 	}
-	if (strcmp(w->event, "import.finished") == 0 && w->known && w->episodes > 0)
-		g_string_append_printf(text, ": %u more episode%s imported %s", w->episodes, w->episodes == 1 ? " was" :
+	if (strcmp(w->event, "import.finished") == 0 && distinct > 0 && for_episodes != NULL)
+		g_string_append_printf(text, ": %u more episode%s imported %s", distinct, distinct == 1 ? " was" :
 			"s were", span);
 	else if (one != NULL)
-		g_string_append_printf(text, ": %u more %s %s", w->held, w->held == 1 ? one : many, span);
+		g_string_append_printf(text, ": %u more %s%s %s", w->held, w->held == 1 ? one : many,
+			for_episodes != NULL ? for_episodes : "", span);
 	else
-		g_string_append_printf(text, ": %u more events %s %s", w->held, w->event, span);
+		g_string_append_printf(text, ": %u more events %s%s %s", w->held, w->event,
+			for_episodes != NULL ? for_episodes : "", span);
 	if (strcmp(w->event, "download.failed") == 0) {
 		gboolean first = TRUE;
 
@@ -1371,11 +1574,18 @@ summary_text(
 		guint shown = MIN(w->labels->len, 10);
 		guint more = w->labels->len - shown;
 
-		g_string_append(text, w->labels->len == 1 ? " Episode: " : " Episodes: ");
+		/* Whole when nothing was left out of the list; else the ones that
+		 * were kept and shown, and how many more were kept (or more than
+		 * that, when the list was full and some were dropped). */
+		g_string_append(text, w->labels->len == 1 && !w->cut ? " Episode: " : " Episodes: ");
 		for (i = 0; i < shown; i++)
-			g_string_append_printf(text, "%s%s", i == 0 ? "" : i + 1 == shown && more == 0 ? " and " : ", ",
-				(const gchar *)g_ptr_array_index(w->labels, i));
-		if (more > 0)
+			g_string_append_printf(text, "%s%s", i == 0 ? "" : i + 1 == shown && more == 0 && !w->cut ? " and " :
+				", ", (const gchar *)g_ptr_array_index(w->labels, i));
+		if (w->cut && more > 0)
+			g_string_append_printf(text, " and more than %u more", more);
+		else if (w->cut)
+			g_string_append(text, " and more");
+		else if (more > 0)
 			g_string_append_printf(text, " and %u more", more);
 		g_string_append_c(text, '.');
 	}
@@ -1429,12 +1639,15 @@ summary_json(
 	g_autofree gchar *count = g_strdup_printf("%u", w->held);
 	g_autofree gchar *first_time = g_strdup_printf("%" G_GINT64_FORMAT, w->first);
 	g_autofree gchar *last_time = g_strdup_printf("%" G_GINT64_FORMAT, w->lasth);
-	g_autofree gchar *episodes = w->known && w->episodes > 0 ? g_strdup_printf("%u", w->episodes) : NULL;
+	g_autofree gchar *episodes = NULL;
+	guint distinct = 0;
 	g_autofree gchar *season = w->season >= 0 ? g_strdup_printf("%d", w->season) : NULL;
 	g_autofree gchar *labels = NULL;
 	gboolean first = TRUE;
 	guint i;
 
+	if (window_episode_count(w, &distinct) && distinct > 0)
+		episodes = g_strdup_printf("%u", distinct);
 	for (i = 0; i < FAILURE_KINDS; i++) {
 		if (w->failures[i] > 0)
 			g_string_append_printf(failures, "%s%s=%u", failures->len > 0 ? "," : "", failure_words[i].kind,

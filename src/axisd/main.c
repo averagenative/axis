@@ -106,6 +106,7 @@
 #include "web/axis-web-settings.h"
 #include "web/axis-web-setup.h"
 #include "web/axis-web-storage.h"
+#include "web/axis-web-title-files.h"
 #include "web/axis-web-workers.h"
 #include "web/axis-web-youtube.h"
 #include "youtube/axis-youtube.h"
@@ -1548,6 +1549,10 @@ serve(
 	axis_web_imports_set_library(imports_ui, library);
 	axis_web_probe_add_file_card(probe_ui, axis_web_imports_file_collect, axis_web_imports_file_render,
 		axis_web_imports_file_free, imports_ui);
+	/* The job's page of a deletion of a title's files says in words what was
+	 * asked and what was done. */
+	axis_web_jobs_add_describe(jobs_ui, AXIS_IMPORT_TITLE_FILES_KIND, axis_web_title_files_job_collect,
+		axis_web_title_files_job_render, axis_web_title_files_job_free, import);
 	if (!axis_module_registry_register(registry, axis_web_imports_get_module(), imports_ui, error))
 		return 1;
 	/* Indexers: where releases are found.  Usenet indexers (Newznab) and
