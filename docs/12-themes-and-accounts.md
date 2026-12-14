@@ -95,11 +95,15 @@ username does not stop you from changing your password.
      role to requester**. A change of role ends the account's sessions. A
      requester is an account for the request portal only and cannot log in
      here. To give a requester another role, type a new password beside the
-     button. See
+     button, and the same password again in **Password again**. See
      [The Requester role](20-let-other-people-ask-for-titles.md#the-requester-role).
    - **Disable this account** or **Enable this account**. Disabling ends the
      account's sessions.
-   - **Set password**, which ends the account's sessions.
+   - **Set password**, which ends the account's sessions. Type the new
+     password in **New password** and the same password in **Password
+     again**. If the two differ, Axis says "The two passwords do not match."
+     and changes nothing. On a narrow screen, the two boxes and the button
+     stand one under the other.
    - **Delete this account**, which asks "Delete the account NAME?".
 
 ## Set the default theme and session length (administrators)
@@ -126,6 +130,7 @@ username does not stop you from changing your password.
 | "Too many failed attempts" on the login page, though you typed the right password | Someone failed with your username. Wait the seconds it says, or log in from a browser you logged in with since your last password change. |
 | "Live updates are off in this tab" | Your account already has the most live pages open that Axis allows (16, in its tabs and browsers). Close another Axis tab, or reload the page; the tab tries again within a minute. |
 | "The two new passwords do not match." | Retype both. |
+| "The two passwords do not match." on **User accounts** | The password and **Password again** differ, in **New account**, in **Set password** or beside **Change role to user** or **Change role to administrator** of a requester. Nothing was changed. Type the same password in both. |
 | "An account called NAME already exists." | Choose another username. |
 | "Choose one of the themes listed." | Pick a theme in the list. |
 | You are logged out after a password reset or a disable | Both end that account's sessions. Log in again. |
@@ -141,3 +146,8 @@ username does not stop you from changing your password.
 - Midnight became the default theme in the change `default-theme-midnight`
   (1,974 tests passing). No account was migrated: an account that chose a
   theme keeps it.
+- The second box, **Password again**, of **Set password** and of a
+  requester's change of role is covered by the test suite. Its layout on a
+  narrow phone follows the rule of every form in a table's actions (the
+  boxes and the button wrap, each on its own line); it has not been seen on
+  a phone.

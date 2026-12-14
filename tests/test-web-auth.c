@@ -2710,7 +2710,7 @@ test_admin_manage_accounts(Fixture *fx, gconstpointer data)
 	g_autoptr(Client) erin = client_new(NULL);
 	const gchar *create[] = { "username", "Erin", "password", BOB_PASSWORD, "password_confirm", BOB_PASSWORD, "role",
 		"user", NULL };
-	const gchar *reset[] = { "password", "erins-new-password", NULL };
+	const gchar *reset[] = { "password", "erins-new-password", "password_confirm", "erins-new-password", NULL };
 	const gchar *promote[] = { "role", "admin", NULL };
 	g_autofree gchar *base = NULL;
 	g_autofree gchar *path = NULL;
@@ -2758,6 +2758,31 @@ test_admin_manage_accounts(Fixture *fx, gconstpointer data)
 
 	login_ok(fx, erin, "erin", BOB_PASSWORD);
 	base = g_strdup_printf("/admin/users/%" G_GINT64_FORMAT, user_id(fx, "erin"));
+
+	/* The row's new password is typed twice, as on the New account form:
+	 * one that differs, or is missing, changes nothing. */
+	{
+		g_autofree gchar *again = g_strdup_printf("<label class=\"visually-hidden\" for=\"password-confirm-%"
+			G_GINT64_FORMAT "\">Password again</label>", user_id(fx, "erin"));
+		const gchar *slip[] = { "password", "erins-new-password", "password_confirm", "erins-new-passwort", NULL };
+		const gchar *once[] = { "password", "erins-new-password", NULL };
+
+		reply = get(fx, admin, "/admin/users");
+		assert_contains(reply.body, again);
+		assert_contains(reply.body, "placeholder=\"Password again\"");
+		reply_clear(&reply);
+		path = g_strconcat(base, "/password", NULL);
+		reply = post_as(fx, admin, path, slip);
+		g_assert_cmpuint(reply.status, ==, 400);
+		assert_contains(reply.body, "The two passwords do not match.");
+		reply_clear(&reply);
+		reply = post_as(fx, admin, path, once);
+		g_assert_cmpuint(reply.status, ==, 400);
+		assert_contains(reply.body, "The two passwords do not match.");
+		reply_clear(&reply);
+		g_clear_pointer(&path, g_free);
+		g_assert_true(logged_in(fx, erin));
+	}
 
 	/* A new password set by an administrator ends the account's sessions. */
 	path = g_strconcat(base, "/password", NULL);
@@ -3405,7 +3430,7 @@ test_back_to_place(Fixture *fx, gconstpointer data)
 	g_autoptr(Client) bob = client_new(NULL);
 	const gchar *create[] = { "username", "Erin", "password", BOB_PASSWORD, "password_confirm", BOB_PASSWORD, "role",
 		"user", NULL };
-	const gchar *reset[] = { "password", "erins-new-password", NULL };
+	const gchar *reset[] = { "password", "erins-new-password", "password_confirm", "erins-new-password", NULL };
 	const gchar *promote[] = { "role", "admin", NULL };
 	const gchar *theme[] = { "theme", "dusk", NULL };
 	const gchar *fields[] = { "current_password", ALICE_PASSWORD,

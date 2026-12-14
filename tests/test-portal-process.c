@@ -1165,7 +1165,7 @@ test_account_changes(Fixture *fx, gconstpointer data)
 	reply_clear(&reply);
 	g_free(path);
 	path = g_strdup_printf("/admin/users/%" G_GINT64_FORMAT "/role", fx->sam);
-	admin_change(fx, path, "role=user&password=a-new-password-of-sams");
+	admin_change(fx, path, "role=user&password=a-new-password-of-sams&password_confirm=a-new-password-of-sams");
 	reply = page(fx, "GET", "/requests", sam.session, NULL);
 	assert_status(&reply, 303);
 	g_assert_true(g_str_has_prefix(reply.location, "/login"));

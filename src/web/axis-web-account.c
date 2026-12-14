@@ -84,8 +84,31 @@ action_form(
 	return form;
 }
 
-/* A requester's change of role: the role, a new password for it, and one
- * button. */
+/* One password box of a row of the accounts' table, its label read by a
+ * screen reader only (the placeholder says the same). */
+static void
+password_box(
+	HtmxNode    *form,
+	const gchar *input_id,
+	const gchar *name,
+	const gchar *words
+){
+	HtmxInput *input = htmx_input_new(HTMX_INPUT_PASSWORD);
+	HtmxLabel *text = htmx_label_new_for(input_id);
+
+	htmx_element_add_class(HTMX_ELEMENT(text), "visually-hidden");
+	htmx_node_set_text_content(HTMX_NODE(text), words);
+	htmx_element_set_id(HTMX_ELEMENT(input), input_id);
+	htmx_input_set_name(input, name);
+	htmx_input_set_required(input, TRUE);
+	htmx_input_set_placeholder(input, words);
+	htmx_element_set_attribute(HTMX_ELEMENT(input), "autocomplete", "new-password");
+	axis_web_auth_add(form, text);
+	axis_web_auth_add(form, input);
+}
+
+/* A requester's change of role: the role, a new password for it typed
+ * twice, as the New account form asks, and one button. */
 static HtmxNode *
 role_form_with_password(
 	HtmxRequest *request,
@@ -96,20 +119,12 @@ role_form_with_password(
 ){
 	HtmxNode *form = axis_web_auth_post_form(request, action);
 	g_autofree gchar *input_id = g_strdup_printf("role-%s-password-%" G_GINT64_FORMAT, role, user_id);
-	HtmxInput *input = htmx_input_new(HTMX_INPUT_PASSWORD);
-	HtmxLabel *text = htmx_label_new_for(input_id);
+	g_autofree gchar *confirm_id = g_strdup_printf("role-%s-password-confirm-%" G_GINT64_FORMAT, role, user_id);
 
 	htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
 	axis_web_auth_add(form, axis_web_auth_hidden("role", role));
-	htmx_element_add_class(HTMX_ELEMENT(text), "visually-hidden");
-	htmx_node_set_text_content(HTMX_NODE(text), "New password for the new role");
-	htmx_element_set_id(HTMX_ELEMENT(input), input_id);
-	htmx_input_set_name(input, "password");
-	htmx_input_set_required(input, TRUE);
-	htmx_input_set_placeholder(input, "New password for the new role");
-	htmx_element_set_attribute(HTMX_ELEMENT(input), "autocomplete", "new-password");
-	axis_web_auth_add(form, text);
-	axis_web_auth_add(form, input);
+	password_box(form, input_id, "password", "New password for the new role");
+	password_box(form, confirm_id, "password_confirm", "Password again");
 	axis_web_auth_add(form, axis_web_auth_button(label, NULL));
 	return form;
 }
@@ -767,11 +782,10 @@ user_actions(
 	g_autofree gchar *password = g_strconcat(base, "/password", NULL);
 	g_autofree gchar *remove = g_strconcat(base, "/delete", NULL);
 	g_autofree gchar *input_id = g_strdup_printf("password-%" G_GINT64_FORMAT, user->id);
+	g_autofree gchar *again_id = g_strdup_printf("password-confirm-%" G_GINT64_FORMAT, user->id);
 	g_autofree gchar *confirm = g_strdup_printf("Delete the account %s?", user->username);
 	HtmxNode *reset = axis_web_auth_post_form(request, password);
 	HtmxNode *delete_form;
-	HtmxInput *input = htmx_input_new(HTMX_INPUT_PASSWORD);
-	HtmxLabel *label = htmx_label_new_for(input_id);
 
 	htmx_element_add_class(HTMX_ELEMENT(actions), "actions");
 
@@ -801,16 +815,10 @@ user_actions(
 		axis_web_auth_add(actions, action_form(request, end, NULL, NULL, end_label, NULL));
 	}
 
+	/* Typed twice, as on the New account form. */
 	htmx_element_add_class(HTMX_ELEMENT(reset), "inline-form");
-	htmx_element_add_class(HTMX_ELEMENT(label), "visually-hidden");
-	htmx_node_set_text_content(HTMX_NODE(label), "New password");
-	htmx_element_set_id(HTMX_ELEMENT(input), input_id);
-	htmx_input_set_name(input, "password");
-	htmx_input_set_required(input, TRUE);
-	htmx_input_set_placeholder(input, "New password");
-	htmx_element_set_attribute(HTMX_ELEMENT(input), "autocomplete", "new-password");
-	axis_web_auth_add(reset, label);
-	axis_web_auth_add(reset, input);
+	password_box(reset, input_id, "password", "New password");
+	password_box(reset, again_id, "password_confirm", "Password again");
 	axis_web_auth_add(reset, axis_web_auth_button("Set password", NULL));
 	axis_web_auth_add(actions, reset);
 
@@ -1280,6 +1288,8 @@ user_change(
 		problem = axis_auth_check_password(password);
 		if (problem != NULL)
 			return users_page(request, 400, TRUE, problem);
+		if (g_strcmp0(password, htmx_request_get_form_value(request, "password_confirm")) != 0)
+			return users_page(request, 400, TRUE, "The two passwords do not match.");
 	}
 
 	work = g_new0(UserWork, 1);
@@ -1391,6 +1401,9 @@ handle_reset_password(
 		problem = axis_user_check_requester_password(target->username, password);
 	if (problem != NULL)
 		return users_page(request, 400, TRUE, problem);
+	/* Typed twice, as on the New account form. */
+	if (g_strcmp0(password, htmx_request_get_form_value(request, "password_confirm")) != 0)
+		return users_page(request, 400, TRUE, "The two passwords do not match.");
 
 	work = g_new0(PasswordWork, 1);
 	work->user_id = id;

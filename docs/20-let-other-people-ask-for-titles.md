@@ -407,7 +407,8 @@ the portal. If you change your own role, you are logged out. Axis refuses to
 make the only enabled administrator a requester.
 
 To give a requester another role, type a new password in the field beside
-**Change role to user** or **Change role to administrator**. The person typed
+**Change role to user** or **Change role to administrator**, and the same
+password again in **Password again**. The person typed
 the old password into the portal, so it must not open Axis's own pages: Axis
 refuses the change without a new password, or with the one the account has
 now. The new password follows the rule of the new role (at least 10

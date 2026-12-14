@@ -24,3 +24,9 @@
 - [x] 3.4 The setting's help; guides 05, 07 and 17; the project record.
 - [x] 3.5 Tests: `/import/runtime-rule`, `/tv/import/runtime-episode`.
 
+## 4. Password again on the accounts table
+
+- [x] 4.1 Set password and a requester's change of role: a second box, **Password again** (`password_confirm`), labelled for screen readers.
+- [x] 4.2 Refused with "The two passwords do not match." after the password rules, as the New account form.
+- [x] 4.3 Tests: `/web-auth/admin/manage-accounts` (two that differ, one only), the portal API's requester role refusals; the tests that post these forms send both.
+- [x] 4.4 Guides 12 and 20.
