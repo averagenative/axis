@@ -1069,6 +1069,13 @@ test_pages(Fixture *fx, gconstpointer data)
 	cost = cost_of(fx, "/series/wanted?state=upgrade_wanted", "Episodes wanted for an upgrade");
 	g_assert_cmpint(cost.ms, <, TARGET_LIST_MS * SLACK);
 	g_assert_cmpuint(cost.episodes, <=, 100);
+	/* The box Series: one statement more (the series whose name contains
+	 * it), the counting given those series alone, the page no heavier. */
+	cost = cost_of(fx, "/series/wanted?state=attention&q=series+1", "value=\"series 1\"");
+	g_assert_cmpint(cost.ms, <, TARGET_LIST_MS * SLACK);
+	g_assert_cmpuint(cost.episodes, <=, 100);
+	g_assert_cmpuint(cost.statements, <, 9);
+	g_assert_cmpuint(cost.bytes, <, 120 * 1024);
 
 	/* The calendar reads its three weeks; a series' page the episodes of its
 	 * open season (the latest of two, 12) and of those that need attention

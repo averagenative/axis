@@ -1491,6 +1491,17 @@ series it shows, with **Show every series** to go back. The address keeps
 both filters, for example
 `/series/wanted?state=attention&reason=no_root&series=12`.
 
+To find the episodes of a series by its name, type part of the name in the
+**Series** box under the tabs and select **Filter**. The list then holds
+only the episodes of the series whose name contains what you typed, in
+upper or lower case: `harbour` finds "Harbour Watch" and "The Harbourmaster".
+Type at least 2 characters; with fewer, every series is listed. The tabs,
+their counts, the reasons, the pages and the buttons that stop monitoring
+keep the search, so **Stop monitoring all N that need attention for this
+reason** takes only the episodes of the series that the search found.
+Select **Clear** to see every series again. The address keeps the search
+too, for example `/series/wanted?state=attention&q=harbour`.
+
 ### Stop monitoring many episodes at once
 
 When you no longer want Axis to look for episodes that need attention, you
@@ -1576,6 +1587,10 @@ box: follow the reason's link to deal with it.
 - Stopping the monitoring of many episodes at once from **Wanted**, and the
   filters by reason and by series, have run in the tests only, with made-up
   series. They have not been seen in a browser yet.
+- The **Series** box on **Wanted**, with the tabs, the reasons, the pages
+  and the buttons that keep its search, has run in the tests only, with
+  made-up series, and on a generated library of 1,500 series in the scale
+  test. It has not been seen in a browser yet.
 - Where new episodes go, in the series' own folder or in the folder that
   Axis names, has run in the tests only, with made-up series, on scratch
   folders and on small disks that the tests mount. It has not run on a real
