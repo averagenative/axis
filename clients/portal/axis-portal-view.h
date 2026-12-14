@@ -52,6 +52,8 @@ typedef struct
 {
 	const AxisPortalWho *who;
 	const gchar         *csrf;	/* the session's CSRF token, for its forms */
+	const gchar         *came_from;	/* a page of the portal to go back to
+					 * (axis_portal_form_came_from()), or %NULL */
 } AxisPortalFrame;
 
 /* The login page.  @form_token: the pre-login form's token, or %NULL for no
@@ -64,7 +66,9 @@ axis_portal_view_login(
 	const gchar *message
 );
 
-/* A page that says one thing: a refusal, a failure, a path that is not one. */
+/* A page that says one thing: a refusal, a failure, a path that is not one.
+ * With @frame's came_from, a link back to that page too (never a
+ * redirect). */
 gchar *
 axis_portal_view_message(
 	const AxisPortalFrame *frame,

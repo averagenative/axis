@@ -30,3 +30,10 @@
 - [x] 4.2 Refused with "The two passwords do not match." after the password rules, as the New account form.
 - [x] 4.3 Tests: `/web-auth/admin/manage-accounts` (two that differ, one only), the portal API's requester role refusals; the tests that post these forms send both.
 - [x] 4.4 Guides 12 and 20.
+
+## 5. A way back from the portal's error page
+
+- [x] 5.1 `axis_portal_form_came_from()`: the Referer's path and query when it is this portal's own page, by scheme, host and port, without credentials.
+- [x] 5.2 The message page's link **Back to the page you came from**, escaped; the visit's way back given to every message page, also one answered after the daemon.
+- [x] 5.3 Tests: `/portal/form/came-from` (good, foreign, missing, malformed, credentials, ports, schemes, not a page, too long), `/portal/pages/way-back`.
+- [x] 5.4 Guide 20.

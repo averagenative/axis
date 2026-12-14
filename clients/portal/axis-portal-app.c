@@ -482,6 +482,7 @@ typedef struct
 	gboolean         https;
 	gboolean         secure;	/* the cookies are Secure and prefixed */
 	gchar           *back;		/* the path and query of a page, to come back to (nullable) */
+	gchar           *came_from;	/* the page of this portal its Referer names (nullable) */
 	gchar           *proof;		/* the proof of a session cookie this portal sealed: secret */
 	gchar           *session_key;	/* its hash: what the portal counts and keeps by */
 	gboolean         confirmed;	/* the daemon answered for it within AXIS_PORTAL_CONFIRMED_SECONDS */
@@ -504,6 +505,7 @@ visit_clear(Visit *visit)
 	g_free(visit->client);
 	g_free(visit->client_key);
 	g_free(visit->back);
+	g_free(visit->came_from);
 	axis_secret_free(visit->proof);
 	g_free(visit->session_key);
 	axis_secret_free(visit->csrf);
@@ -625,6 +627,30 @@ html_response(
 	return response;
 }
 
+/* The page of this portal that the request serve() is answering came from
+ * (Visit's came_from), while serve() answers it there and then; %NULL at
+ * any other time.  A page answered later, when the daemon has answered, has
+ * it in its frame (frame_of()). */
+static const gchar *answering_came_from;
+
+/* A page that says one thing.  @frame: (nullable) the person's, when known;
+ * without it, nobody's, with the way back of the request being answered. */
+static gchar *
+message_page(
+	const AxisPortalFrame *frame,
+	const gchar           *heading,
+	const gchar           *text
+){
+	AxisPortalFrame bare;
+
+	if (frame == NULL && answering_came_from != NULL) {
+		memset(&bare, 0, sizeof(bare));
+		bare.came_from = answering_came_from;
+		frame = &bare;
+	}
+	return axis_portal_view_message(frame, heading, text);
+}
+
 /* A page that says one thing, for nobody in particular. */
 static HtmxResponse *
 say(
@@ -632,7 +658,7 @@ say(
 	const gchar *heading,
 	const gchar *text
 ){
-	return html_response(status, axis_portal_view_message(NULL, heading, text));
+	return html_response(status, message_page(NULL, heading, text));
 }
 
 static HtmxResponse *
@@ -647,7 +673,7 @@ not_found(void)
 static HtmxResponse *
 unavailable_in(const AxisPortalFrame *frame)
 {
-	HtmxResponse *response = html_response(503, axis_portal_view_message(frame, "Requests are not available now",
+	HtmxResponse *response = html_response(503, message_page(frame, "Requests are not available now",
 		"Requests are not available at the moment. Try again in a few minutes."));
 
 	htmx_response_add_header(response, "Retry-After", "30");
@@ -684,7 +710,7 @@ too_many_in(
 	g_autofree gchar *when = wait_words(MAX(wait_s, 1));
 	g_autofree gchar *text = g_strdup_printf("%s Try again %s.", what, when);
 	g_autofree gchar *seconds = g_strdup_printf("%" G_GINT64_FORMAT, MAX(wait_s, 1));
-	HtmxResponse *response = html_response(429, axis_portal_view_message(frame, "Too many requests", text));
+	HtmxResponse *response = html_response(429, message_page(frame, "Too many requests", text));
 
 	htmx_response_add_header(response, "Retry-After", seconds);
 	return response;
@@ -1290,6 +1316,7 @@ frame_of(const Page *page)
 
 	frame.who = page->who;
 	frame.csrf = page->visit.csrf;
+	frame.came_from = page->visit.came_from;
 	return frame;
 }
 
@@ -2029,6 +2056,8 @@ page_new(
 	page->deferred = htmx_response_new_deferred();
 	page->visit = *visit;
 	memset(visit, 0, sizeof(*visit));
+	/* The way back is the page's now (frame_of()), and goes with it. */
+	answering_came_from = NULL;
 	page->search_kind = -1;
 	page->number = 1;
 	self->pending++;
@@ -2299,6 +2328,7 @@ handle_session(
 		 * is logged in does not tell them to log in.) */
 		frame.who = who;
 		frame.csrf = visit->csrf;
+		frame.came_from = visit->came_from;
 		note(self, NOTE_SESSION_CALLS, "refused a session from %s, which asked the daemon more than %d times in a "
 			"minute", visit->client, AXIS_PORTAL_SESSION_CALLS_A_MINUTE);
 		return too_many_in(who != NULL ? &frame : NULL, "There were too many requests.", seconds_of(wait));
@@ -2491,7 +2521,20 @@ serve(
 		visit.message = g_object_ref(message);
 		axis_access_log_note(message, NULL, visit.client, NULL);
 	}
-	proxied =peer != NULL && axis_ip_address_parse(peer, &from) && axis_proxy_list_contains(self->trusted, &from);
+	/* The page of this portal the browser came from, for a link back to it
+	 * on a page that says something went wrong (never a redirect); not the
+	 * page asked for itself. */
+	visit.came_from = axis_portal_form_came_from(header_of(request, "Referer"), forwarded_host != NULL ?
+		forwarded_host : header_of(request, "Host"), visit.https);
+	if (visit.came_from != NULL) {
+		g_autofree gchar *own = raw_query != NULL ? g_strconcat(htmx_request_get_path(request), "?", raw_query, NULL) :
+			g_strdup(htmx_request_get_path(request));
+
+		if (strcmp(own, visit.came_from) == 0)
+			g_clear_pointer(&visit.came_from, g_free);
+	}
+	answering_came_from = visit.came_from;
+	proxied = peer != NULL && axis_ip_address_parse(peer, &from) && axis_proxy_list_contains(self->trusted, &from);
 	if (self->resolver != NULL && peer != NULL && axis_ip_address_parse(peer, &from) && !proxied)
 		axis_proxy_resolver_poke(self->resolver);
 	/* (Slice P4.)  Forwarding headers from an address that is not listed are
@@ -2695,6 +2738,7 @@ serve(
 	response = handle_session(self, &visit);
 
 out:
+	answering_came_from = NULL;
 	visit_clear(&visit);
 	return response;
 }

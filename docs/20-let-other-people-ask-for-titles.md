@@ -336,6 +336,14 @@ files: read them in the portal's folder. See
    request that still waits, select **Withdraw**. **My requests** opens
    again and says "The request is withdrawn."
 
+When something goes wrong, for example a title that is not there any more
+or a form that has expired, the portal shows a page that says so. Below the
+message, **Back to the page you came from** returns to the portal's page you
+were on, such as your search, and **Back to the main page** (or **Go to the
+main page**, when you are not logged in) opens the first page. The first link
+is there only when the browser says that you came from a page of this same
+portal; it is never shown for another site's page.
+
 A requester cannot change a password in the portal. You set it on the
 **Users** page.
 
@@ -552,6 +560,10 @@ ask for the title either.
   the daemon's main port is open in this example. The script posted the
   administrator's correct password to it: Axis answered as for a wrong
   password and made no session.
+- **Back to the page you came from** on the portal's error page is covered by
+  the test suite: a page of the portal, another site, another port or
+  scheme, an address with a user name, a malformed one, and none. It has not
+  been tried in a real browser.
 - The portal's own log files (`AXIS_PORTAL_LOG_DIR`) are covered by the test
   suite, under the sanitizers: the real `axis-portal` against a real Axis
   wrote `axis.log` and `access.log` with the requester's name and the
