@@ -7032,6 +7032,8 @@ test_title_files_season(Fixture *fx, gconstpointer data)
 	/* A second post while it is queued: refused, naming the job. */
 	reply = get_as(fx, fx->admin, review);
 	assert_contains(reply.body, "is under way already");
+	assert_contains(reply.body, ">Open the job</a>");
+	assert_lacks(reply.body, "(/jobs/");
 	assert_lacks(reply.body, "name=\"confirm\"");
 	axis_test_reply_clear(&reply);
 

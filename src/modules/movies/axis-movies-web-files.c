@@ -157,6 +157,12 @@ remove_page(
 			g_autofree gchar *text = g_strdup_printf("Its files cannot be deleted now: %s", plan->busy);
 
 			ADD(set, axis_web_storage_text("notice notice-warning", text));
+			{
+				HtmxNode *link = axis_web_title_files_busy_link(plan);
+
+				if (link != NULL)
+					ADD(set, link);
+			}
 		} else {
 			ADD(set, axis_web_storage_text("help", "It has no file Axis could delete."));
 			if (plan->left->len > 0)

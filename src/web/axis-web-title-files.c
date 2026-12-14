@@ -242,3 +242,21 @@ axis_web_title_files_job_notice(const AxisImportTitleFilesJob *job)
 	}
 	return HTMX_NODE(box);
 }
+
+HtmxNode *
+axis_web_title_files_busy_link(const AxisImportTitleFiles *plan)
+{
+	g_autofree gchar *href = NULL;
+
+	if (plan == NULL || plan->busy == NULL)
+		return NULL;
+	if (plan->import_id > 0) {
+		href = g_strdup_printf("/imports/%" G_GINT64_FORMAT, plan->import_id);
+		return axis_web_browser_link(href, "Open the import");
+	}
+	if (plan->job_id > 0) {
+		href = g_strdup_printf("/jobs/%" G_GINT64_FORMAT, plan->job_id);
+		return axis_web_browser_link(href, "Open the job");
+	}
+	return NULL;
+}

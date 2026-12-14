@@ -59,4 +59,10 @@ axis_web_title_files_job_notice(const AxisImportTitleFilesJob *job);
 
 G_END_DECLS
 
+/* A link to what stands in the way of a deletion (@plan->busy): the import
+ * that is open, or the job of the deletion under way; %NULL when it is
+ * neither.  The caller adds it after the reason. */
+HtmxNode *
+axis_web_title_files_busy_link(const AxisImportTitleFiles *plan);
+
 #endif /* AXIS_WEB_TITLE_FILES_H */
