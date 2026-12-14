@@ -27,7 +27,7 @@
  * film. */
 #define SHORT_MS            (20 * 60 * 1000)
 /* The runtime check allows at least this much either way. */
-#define RUNTIME_SLACK_MS    (10 * 60 * 1000)
+#define RUNTIME_SLACK_MS    ((gint64)AXIS_IMPORT_RUNTIME_SLACK_MINUTES * 60 * 1000)
 
 gboolean
 axis_import_overridden(
@@ -245,17 +245,35 @@ axis_import_quality_key(AxisQuality quality)
 	return quality != AXIS_QUALITY_UNKNOWN ? axis_quality_name(quality) : "unknown";
 }
 
-gboolean
-axis_import_runtime_off(
-	const AxisImportSettings *settings,
-	gint64                    duration_ms,
-	gint                      runtime_minutes
+AxisImportRuntime
+axis_import_runtime_judge(
+	gint     tolerance_percent,
+	gint64   duration_ms,
+	gint     runtime_minutes,
+	gboolean episode
 ){
 	gint64 runtime_ms = (gint64)runtime_minutes * 60000;
 
 	if (runtime_minutes <= 0 || duration_ms <= 0)
-		return FALSE;
-	return ABS(duration_ms - runtime_ms) > MAX(runtime_ms * settings->runtime_tolerance / 100, (gint64)RUNTIME_SLACK_MS);
+		return AXIS_IMPORT_RUNTIME_FITS;
+	if (ABS(duration_ms - runtime_ms) <= MAX(runtime_ms * tolerance_percent / 100, RUNTIME_SLACK_MS))
+		return AXIS_IMPORT_RUNTIME_FITS;
+	/* Never stricter than the setting: only a file the setting blocks is
+	 * let through, and only a longer one of an episode. */
+	if (episode && duration_ms > runtime_ms && duration_ms <= runtime_ms * AXIS_IMPORT_EPISODE_LONG_TIMES)
+		return AXIS_IMPORT_RUNTIME_LONG;
+	return AXIS_IMPORT_RUNTIME_OFF;
+}
+
+gboolean
+axis_import_runtime_off(
+	const AxisImportSettings *settings,
+	gint64                    duration_ms,
+	gint                      runtime_minutes,
+	gboolean                  episode
+){
+	return axis_import_runtime_judge(settings->runtime_tolerance, duration_ms, runtime_minutes, episode) ==
+		AXIS_IMPORT_RUNTIME_OFF;
 }
 
 /* What a person assigned @f to be, when they did: the very file the review
@@ -640,7 +658,7 @@ title_fits(
 	gint64                  longest
 ){
 	if (expect->target->runtime_minutes > 0)
-		return !axis_import_runtime_off(expect->settings, t->duration_ms, expect->target->runtime_minutes);
+		return !axis_import_runtime_off(expect->settings, t->duration_ms, expect->target->runtime_minutes, FALSE);
 	return t->duration_ms >= SHORT_MS || t->duration_ms * 4 >= longest;
 }
 
@@ -1403,6 +1421,7 @@ axis_import_plan_free(AxisImportPlan *plan)
 		return;
 	axis_import_unit_free(plan->unit);
 	g_free(plan->quality_text);
+	g_free(plan->runtime_note);
 	axis_release_free(plan->file_release);
 	axis_release_free(plan->fields);
 	g_free(plan);
@@ -1717,17 +1736,28 @@ plan_file(
 		}
 	} else if (!kept && unit->runtime_minutes > 0 && f->duration_ms > 0) {
 		gint64 runtime_ms = (gint64)unit->runtime_minutes * 60000;
-		gint64 off = ABS(f->duration_ms - runtime_ms);
-		gint64 allowed = MAX(runtime_ms * expect->settings->runtime_tolerance / 100, (gint64)RUNTIME_SLACK_MS);
+		AxisImportRuntime judged = axis_import_runtime_judge(expect->settings->runtime_tolerance, f->duration_ms,
+			unit->runtime_minutes, TRUE);
+		g_autofree gchar *runs = minutes_text(f->duration_ms);
+		g_autofree gchar *should = minutes_text(runtime_ms);
 
-		if (off > allowed) {
-			g_autofree gchar *runs = minutes_text(f->duration_ms);
-			g_autofree gchar *should = minutes_text(runtime_ms);
+		if (judged == AXIS_IMPORT_RUNTIME_OFF && f->duration_ms < runtime_ms) {
 			g_autofree gchar *why = g_strdup_printf("The file runs %s; %s runs %s: more than \"Runtime difference "
 				"that blocks an import\" allows (%d percent, and at least 10 minutes; Settings, Imports).", runs, unit->label, should,
 				expect->settings->runtime_tolerance);
 
 			left = object(expect, f, objection, "runtime", why) || left;
+		} else if (judged == AXIS_IMPORT_RUNTIME_OFF) {
+			g_autofree gchar *why = g_strdup_printf("The file runs %s; %s runs %s: more than %d times as long. A longer "
+				"episode file is blocked only then (Settings, Imports, \"Runtime difference that blocks an import\").",
+				runs, unit->label, should, AXIS_IMPORT_EPISODE_LONG_TIMES);
+
+			left = object(expect, f, objection, "runtime", why) || left;
+		} else if (judged == AXIS_IMPORT_RUNTIME_LONG) {
+			/* Said once it is imported (below), not as a blocker. */
+			plan->runtime_note = g_strdup_printf("Longer than expected: the file runs %s and %s runs %s. A longer "
+				"episode file is blocked only when it runs more than %d times as long, so it was not held for this.",
+				runs, unit->label, should, AXIS_IMPORT_EPISODE_LONG_TIMES);
 		}
 	}
 	plan->quality = derive_quality(expect, f, plan->file_release, text, &plan->fields);
@@ -2013,6 +2043,10 @@ axis_import_decide_units(
 				plan->unit->episode_title : "", plan->unit->episode_title != NULL ? ")" : "",
 				plan->unit->note != NULL ? " " : "", plan->unit->note != NULL ? plan->unit->note : "",
 				beside != NULL ? beside : "");
+			/* A note, not a block: a longer file the episode rule let
+			 * through (axis_import_runtime_judge()). */
+			if (plan->runtime_note != NULL)
+				axis_import_found_reason(plan->found, "runtime_long", FALSE, "%s", plan->runtime_note);
 		}
 	}
 }

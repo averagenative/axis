@@ -913,6 +913,24 @@ on disk (see
 When the episodes of such a release have more than 200 files in your library,
 **Grab it anyway** sends nothing and tells you to use the manual search.
 
+### An episode file that runs longer than the episode
+
+A special, a finale or an extended episode often runs longer than the
+runtime that TMDb or TheTVDB gives. So the import's runtime check is lenient
+on that side for an episode: a file that runs longer is imported unless it
+runs more than 3 times as long as the episode. The import's page then notes
+it beside the file:
+
+> Longer than expected: the file runs 1 h 32 min and S02E10 runs 44 min. A
+> longer episode file is blocked only when it runs more than 3 times as long,
+> so it was not held for this.
+
+A file that runs shorter than the episode is held to **Runtime difference
+that blocks an import** (Settings, Imports), as a movie's file is either way.
+For a file of a double episode, the runtime is that of both episodes. When
+the provider gives no runtime for an episode, the series' runtime is used.
+See [Import a blocked import anyway](05-imports-leftovers-and-cleanup-jobs.md#import-a-blocked-import-anyway).
+
 ### Use a YouTube video for an episode
 
 When your indexers don't have an episode and it is on YouTube, select **Pick
@@ -1491,6 +1509,17 @@ series it shows, with **Show every series** to go back. The address keeps
 both filters, for example
 `/series/wanted?state=attention&reason=no_root&series=12`.
 
+To find the episodes of a series by its name, type part of the name in the
+**Series** box under the tabs and select **Filter**. The list then holds
+only the episodes of the series whose name contains what you typed, in
+upper or lower case: `harbour` finds "Harbour Watch" and "The Harbourmaster".
+Type at least 2 characters; with fewer, every series is listed. The tabs,
+their counts, the reasons, the pages and the buttons that stop monitoring
+keep the search, so **Stop monitoring all N that need attention for this
+reason** takes only the episodes of the series that the search found.
+Select **Clear** to see every series again. The address keeps the search
+too, for example `/series/wanted?state=attention&q=harbour`.
+
 ### Stop monitoring many episodes at once
 
 When you no longer want Axis to look for episodes that need attention, you
@@ -1576,6 +1605,13 @@ box: follow the reason's link to deal with it.
 - Stopping the monitoring of many episodes at once from **Wanted**, and the
   filters by reason and by series, have run in the tests only, with made-up
   series. They have not been seen in a browser yet.
+- The runtime check of an episode's file, a longer file imported with a note
+  and one more than 3 times as long blocked, has run in the tests only, with
+  made-up files. It has not run on a real library yet.
+- The **Series** box on **Wanted**, with the tabs, the reasons, the pages
+  and the buttons that keep its search, has run in the tests only, with
+  made-up series, and on a generated library of 1,500 series in the scale
+  test. It has not been seen in a browser yet.
 - Where new episodes go, in the series' own folder or in the folder that
   Axis names, has run in the tests only, with made-up series, on scratch
   folders and on small disks that the tests mount. It has not run on a real

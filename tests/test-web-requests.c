@@ -406,19 +406,52 @@ ask_movie(
 
 /* The state a title's card on a list of results reads: the name in the class
  * of the first request mark after the link to the title. */
+/* The card of @title on @page, from its <article> to its end. */
 static gchar *
-card_state(
+card_of(
 	const gchar *page,
 	gint64       title
 ){
 	g_autofree gchar *link = g_strdup_printf("/title/%" G_GINT64_FORMAT, title);
 	const gchar *at = strstr(page, link);
-	const gchar *mark;
+	const gchar *start = at;
 	const gchar *end;
 
 	g_assert_nonnull(at);
-	mark = strstr(at, "request-mark-");
-	g_assert_nonnull(mark);
+	while (start > page && strncmp(start, "<article", 8) != 0)
+		start--;
+	end = strstr(at, "</article>");
+	g_assert_nonnull(end);
+	return g_strndup(start, (gsize)(end - start));
+}
+
+/* How many state marks (the Movies or TV module's, the requests') a card has. */
+static guint
+card_marks(const gchar *card)
+{
+	const gchar *at = card;
+	guint n = 0;
+
+	while ((at = strstr(at, "-mark ")) != NULL) {
+		n++;
+		at++;
+	}
+	return n;
+}
+
+/* The request state a card shows (the end of its request-mark- class), or
+ * %NULL when it shows none. */
+static gchar *
+card_state(
+	const gchar *page,
+	gint64       title
+){
+	g_autofree gchar *card = card_of(page, title);
+	const gchar *mark = strstr(card, "request-mark-");
+	const gchar *end;
+
+	if (mark == NULL)
+		return NULL;
 	mark += strlen("request-mark-");
 	end = mark;
 	while (g_ascii_isalpha(*end))
@@ -1115,12 +1148,26 @@ test_states_of_a_search(Fixture *fx, gconstpointer data)
 		s3 = card_state(reply.body, kiln);
 		s4 = card_state(reply.body, bells);
 		s5 = card_state(reply.body, compass);
-		g_assert_cmpstr(s1, ==, "available");
-		g_assert_cmpstr(s2, ==, "downloading");
+		/* (approved-batch 8.)  In the library and being downloaded: the
+		 * Movies module's mark says so, and the card has no second mark of
+		 * the same meaning. */
+		g_assert_null(s1);
+		g_assert_null(s2);
 		g_assert_cmpstr(s3, ==, "requested");
 		g_assert_cmpstr(s4, ==, "declined");
 		g_assert_cmpstr(s5, ==, "can");
-		assert_contains(reply.body, "Available");
+		{
+			g_autofree gchar *had = card_of(reply.body, orchard);
+			g_autofree gchar *coming = card_of(reply.body, ledger);
+			g_autofree gchar *asked = card_of(reply.body, kiln);
+
+			assert_contains(had, ">In library<");
+			assert_lacks(had, "Available");
+			g_assert_cmpuint(card_marks(had), ==, 1);
+			assert_contains(coming, ">Downloading<");
+			g_assert_cmpuint(card_marks(coming), ==, 1);
+			g_assert_cmpuint(card_marks(asked), ==, 1);
+		}
 		assert_contains(reply.body, "Downloading");
 		assert_contains(reply.body, "Requested");
 		assert_contains(reply.body, "Declined");
@@ -1341,6 +1388,22 @@ test_new_account_switches(Fixture *fx, gconstpointer data)
 	g_assert_false(axis_settings_get_boolean(fx->r->settings, "requests.new_auto_series"));
 	reply = get_as(fx, fx->admin, "/requests/people");
 	assert_contains(reply.body, "checked");
+	/* (approved-batch 7.)  On, and without the defaults it needs: said at
+	 * the form, naming them, with the way there. */
+	{
+		const gchar *card = strstr(reply.body, "id=\"new-accounts\"");
+		const gchar *table = card != NULL ? strstr(card, "request-people") : NULL;
+		g_autofree gchar *part = card != NULL && table != NULL ? g_strndup(card, (gsize)(table - card)) : NULL;
+
+		g_assert_nonnull(part);
+		assert_contains(part, "Automatic approval is on for new accounts, but the library folder for requested "
+			"movies and the quality profile for requested movies are missing, so their movie requests wait for you.");
+		assert_contains(part, "href=\"/requests#defaults\">Set the defaults</a>");
+	}
+	axis_test_reply_clear(&reply);
+	axis_test_requests_set_defaults(fx->r);
+	reply = get_as(fx, fx->admin, "/requests/people");
+	assert_lacks(reply.body, "Automatic approval is on for");
 	axis_test_reply_clear(&reply);
 }
 
@@ -1407,6 +1470,21 @@ test_people(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/requests/people");
 	assert_contains(reply.body, "checked");
 	assert_contains(reply.body, "value=\"2\"");
+	/* (approved-batch 7.)  The switch is on and the defaults it needs are
+	 * missing: said on robin's row, and on no other. */
+	{
+		g_autofree gchar *anchor = g_strdup_printf("id=\"person-%" G_GINT64_FORMAT "\"", fx->r->robin);
+		const gchar *row = strstr(reply.body, anchor);
+		const gchar *end = row != NULL ? strstr(row, "</tr>") : NULL;
+		g_autofree gchar *part = row != NULL && end != NULL ? g_strndup(row, (gsize)(end - row)) : NULL;
+		const gchar *said = strstr(reply.body, "Automatic approval is on for this person");
+
+		g_assert_nonnull(part);
+		assert_contains(part, "Automatic approval is on for this person, but the library folder for requested movies "
+			"and the quality profile for requested movies are missing, so their movie requests wait for you.");
+		assert_contains(part, "href=\"/requests#defaults\">Set the defaults</a>");
+		g_assert_null(strstr(said + 1, "Automatic approval is on for this person"));
+	}
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->robin, "/requests");
 	assert_contains(reply.body, "Seasons of series: 2 of 2 left this week.");
@@ -1442,6 +1520,9 @@ test_people(Fixture *fx, gconstpointer data)
 		fx->r->films_root);
 	g_assert_cmpint(axis_settings_get_integer(fx->r->settings, AXIS_REQUESTS_SETTING_SERIES_PROFILE), ==,
 		fx->r->profile_id);
+	reply = get_as(fx, fx->admin, "/requests/people");
+	assert_lacks(reply.body, "Automatic approval is on for");
+	axis_test_reply_clear(&reply);
 	/* With them, robin's movie request is approved when it is made. */
 	{
 		gint64 orchard = film(fx, AXIS_TEST_REQUESTS_ORCHARD);
@@ -1621,6 +1702,68 @@ test_account_goes(Fixture *fx, gconstpointer data)
 		" AND requested_by IS NULL AND requested_name = 'sam'", sams), ==, 1);
 }
 
+/*
+ * (approved-batch 7.)  The Users page warns while automatic approval is on
+ * for someone who can ask and a default it needs is missing, naming each one
+ * and linking to the defaults; not for an administrator's or a disabled
+ * account, and not once the defaults are set.
+ */
+static void
+test_users_warning(Fixture *fx, gconstpointer data)
+{
+	AxisRequestDefaults defaults;
+	g_autoptr(GError) error = NULL;
+	AxisTestReply reply;
+
+	reply = get_as(fx, fx->admin, "/admin/users");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "Automatic approval is on for");
+	axis_test_reply_clear(&reply);
+
+	/* An administrator's switch is not one that waits. */
+	N("UPDATE app_user SET request_auto_movies = true WHERE id = %" G_GINT64_FORMAT " RETURNING id", fx->r->admin);
+	reply = get_as(fx, fx->admin, "/admin/users");
+	assert_lacks(reply.body, "Automatic approval is on for");
+	axis_test_reply_clear(&reply);
+
+	N("UPDATE app_user SET request_auto_movies = true WHERE id = %" G_GINT64_FORMAT " RETURNING id", fx->r->robin);
+	N("UPDATE app_user SET request_auto_series = true WHERE id = %" G_GINT64_FORMAT " RETURNING id", fx->r->sam);
+	reply = get_as(fx, fx->admin, "/admin/users");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Automatic approval is on for 2 people, but the library folder for requested movies, "
+		"the quality profile for requested movies, the library folder for requested series, and the quality profile "
+		"for requested series are missing, so their movie and series requests wait for you.");
+	assert_contains(reply.body, "href=\"/requests#defaults\">Set the defaults</a>");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* The movies' defaults set, and the series' folder only. */
+	memset(&defaults, 0, sizeof(defaults));
+	defaults.movies_root = fx->r->films_root;
+	defaults.movies_profile = fx->r->profile_id;
+	defaults.series_root = fx->r->series_root;
+	g_assert_true(axis_requests_set_defaults(fx->r->requests, &defaults, &error));
+	g_assert_no_error(error);
+	reply = get_as(fx, fx->admin, "/admin/users");
+	assert_contains(reply.body, "Automatic approval is on for 1 person, but the quality profile for requested series "
+		"is missing, so their series requests wait for you.");
+	assert_lacks(reply.body, "for requested movies");
+	axis_test_reply_clear(&reply);
+
+	/* A disabled account cannot ask. */
+	N("UPDATE app_user SET disabled = true WHERE id = %" G_GINT64_FORMAT " RETURNING id", fx->r->sam);
+	reply = get_as(fx, fx->admin, "/admin/users");
+	assert_lacks(reply.body, "Automatic approval is on for");
+	axis_test_reply_clear(&reply);
+	N("UPDATE app_user SET disabled = false WHERE id = %" G_GINT64_FORMAT " RETURNING id", fx->r->sam);
+
+	axis_test_requests_set_defaults(fx->r);
+	reply = get_as(fx, fx->admin, "/admin/users");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "Automatic approval is on for");
+	axis_test_reply_clear(&reply);
+}
+
 /* What a person typed is not written to the log above the debug level. */
 static void
 test_nothing_typed_is_logged(Fixture *fx, gconstpointer data)
@@ -1698,6 +1841,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/attention/requests", Fixture, NULL, test_attention);
 	AXIS_TEST_ADD_DB_CASE("/web/requests/nothing-typed-is-logged", Fixture, NULL, test_nothing_typed_is_logged);
 	AXIS_TEST_ADD_DB_CASE("/web/requests/account-goes", Fixture, GUINT_TO_POINTER(REAL_ACCOUNTS), test_account_goes);
+	AXIS_TEST_ADD_DB_CASE("/web/requests/users-warning", Fixture, GUINT_TO_POINTER(REAL_ACCOUNTS),
+		test_users_warning);
 
 	return g_test_run();
 }

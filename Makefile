@@ -242,6 +242,7 @@ AXIS_WORKER    := $(OUTDIR)/axis-worker
 PORTAL_SHARED_SOURCES := \
 	$(SRCDIR)/core/axis-proxy.c \
 	$(SRCDIR)/core/axis-proxy-resolver.c \
+	$(SRCDIR)/core/axis-setting-units.c \
 	$(SRCDIR)/web/axis-access-log.c \
 	$(SRCDIR)/web/axis-login-throttle.c \
 	$(SRCDIR)/web/axis-secret.c \

@@ -401,6 +401,39 @@ axis_portal_form_safe_next(const gchar *candidate)
 	return g_strdup(candidate);
 }
 
+gchar *
+axis_portal_form_came_from(
+	const gchar *referer,
+	const gchar *host,
+	gboolean     https
+){
+	g_autofree gchar *origin = NULL;
+	const gchar *scheme = https ? "https://" : "http://";
+	const gchar *authority;
+	const gchar *path;
+	gsize i;
+
+	if (referer == NULL || host == NULL || strlen(referer) > AXIS_PORTAL_REFERER_MAX)
+		return NULL;
+	for (i = 0; referer[i] != '\0'; i++) {
+		if ((guchar)referer[i] < 0x21 || (guchar)referer[i] > 0x7e)
+			return NULL;
+	}
+	/* The request's own scheme, not merely one that would match it. */
+	if (g_ascii_strncasecmp(referer, scheme, strlen(scheme)) != 0)
+		return NULL;
+	authority = referer + strlen(scheme);
+	path = authority + strcspn(authority, "/?#");
+	/* user:password@host is never this portal (axis_auth_origin_matches()
+	 * refuses an '@' too). */
+	if (path[0] != '/' || memchr(authority, '@', (gsize)(path - authority)) != NULL)
+		return NULL;
+	origin = g_strndup(referer, (gsize)(path - referer));
+	if (!axis_auth_origin_matches(origin, host, https))
+		return NULL;
+	return axis_portal_form_safe_next(path);
+}
+
 gboolean
 axis_portal_form_is_urlencoded(const gchar *content_type)
 {

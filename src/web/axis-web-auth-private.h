@@ -86,6 +86,26 @@ typedef void (*AxisAuthAccountGoneFunc)(
 	gpointer user_data
 );
 
+/**
+ * AxisAuthUsersWarningFunc:
+ * @words: (out): the warning, newly allocated
+ * @href: (out): the page where it is put right, newly allocated
+ * @label: (out): the words of the link there, newly allocated
+ * @user_data: (closure): as given to axis_web_auth_set_users_warning()
+ *
+ * Runs on a worker thread as an administrator opens the Users page: what
+ * another part of Axis has to say of the accounts there (the Requests
+ * module: automatic approval that is on and lacks a default it needs).  It
+ * may block on the database.  Returns: %TRUE and all three set when there is
+ * something to say.
+ */
+typedef gboolean (*AxisAuthUsersWarningFunc)(
+	gchar    **words,
+	gchar    **href,
+	gchar    **label,
+	gpointer   user_data
+);
+
 struct _AxisWebAuth
 {
 	AxisDbPool        *pool;		/* nullable (tests) */
@@ -126,6 +146,8 @@ struct _AxisWebAuth
 	AxisLoginThrottle *by_worker_address;	/* wrong worker tokens, per client address */
 	AxisAuthAccountGoneFunc account_gone;	/* told of an account disabled or deleted; nullable */
 	gpointer           account_gone_data;
+	AxisAuthUsersWarningFunc users_warning;	/* asked as the Users page is made; nullable */
+	gpointer           users_warning_data;
 	/* The portal API's logins (axis-web-auth-portal.c): counts of their own. */
 	AxisLoginThrottle *portal_by_user;
 	AxisLoginThrottle *portal_by_address;	/* the address the portal reports: only ever a refusal more */
@@ -167,6 +189,15 @@ axis_web_auth_set_account_gone(
 	AxisWebAuth             *self,
 	AxisAuthAccountGoneFunc  func,
 	gpointer                 user_data
+);
+
+/* What the Users page asks for its warning: see AxisAuthUsersWarningFunc.
+ * Main loop, before the Users page is used; %NULL removes it. */
+void
+axis_web_auth_set_users_warning(
+	AxisWebAuth              *self,
+	AxisAuthUsersWarningFunc  func,
+	gpointer                  user_data
 );
 
 /*

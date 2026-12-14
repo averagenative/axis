@@ -648,12 +648,14 @@ const gchar *
 axis_import_quality_key(AxisQuality quality);
 
 /* Whether a file that runs @duration_ms is further from @runtime_minutes
- * than the settings allow (the runtime check of every import). */
+ * than the settings allow, so that it blocks its import
+ * (axis_import_runtime_judge(); @episode: an episode's file). */
 gboolean
 axis_import_runtime_off(
 	const AxisImportSettings *settings,
 	gint64                    duration_ms,
-	gint                      runtime_minutes
+	gint                      runtime_minutes,
+	gboolean                  episode
 );
 
 /**
@@ -751,6 +753,7 @@ typedef struct
 	AxisRelease     *file_release;	/* the file's own name, parsed */
 	AxisRelease     *fields;	/* the release's fields with the file's put in */
 	gboolean         assigned;	/* a person assigned it by hand */
+	gchar           *runtime_note;	/* a longer episode's file let through */
 } AxisImportPlan;
 
 void

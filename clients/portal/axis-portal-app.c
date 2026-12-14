@@ -17,6 +17,7 @@
 #include "api/axis-portal-proto.h"
 #include "core/axis-proxy.h"
 #include "core/axis-proxy-resolver.h"
+#include "web/axis-access-log.h"
 #include "web/axis-login-throttle.h"
 #include "web/axis-secret.h"
 #include "web/axis-web-auth-input.h"
@@ -344,6 +345,7 @@ struct _AxisPortalApp
 	AxisProxyList     *trusted;
 	AxisProxyResolver *resolver;	/* nullable: only with names in the list */
 	gboolean           insecure;	/* tests: plain http from a browser is served */
+	gboolean           log_access_routine;	/* access.log has the stylesheet and the probe too */
 	guint              max_connections;
 	guint              max_per_address;
 	gchar             *form_key;	/* the key of the pre-login forms: secret, never leaves */
@@ -480,6 +482,7 @@ typedef struct
 	gboolean         https;
 	gboolean         secure;	/* the cookies are Secure and prefixed */
 	gchar           *back;		/* the path and query of a page, to come back to (nullable) */
+	gchar           *came_from;	/* the page of this portal its Referer names (nullable) */
 	gchar           *proof;		/* the proof of a session cookie this portal sealed: secret */
 	gchar           *session_key;	/* its hash: what the portal counts and keeps by */
 	gboolean         confirmed;	/* the daemon answered for it within AXIS_PORTAL_CONFIRMED_SECONDS */
@@ -492,6 +495,7 @@ typedef struct
 	gchar           *user_agent;	/* printable, cut */
 	AxisPortalForm  *query;
 	AxisPortalForm  *form;
+	SoupServerMessage *message;	/* a reference: for what access.log says of who */
 } Visit;
 
 static void
@@ -501,6 +505,7 @@ visit_clear(Visit *visit)
 	g_free(visit->client);
 	g_free(visit->client_key);
 	g_free(visit->back);
+	g_free(visit->came_from);
 	axis_secret_free(visit->proof);
 	g_free(visit->session_key);
 	axis_secret_free(visit->csrf);
@@ -510,6 +515,7 @@ visit_clear(Visit *visit)
 	g_free(visit->user_agent);
 	axis_portal_form_free(visit->query);
 	axis_portal_form_free(visit->form);
+	g_clear_object(&visit->message);
 	memset(visit, 0, sizeof(*visit));
 }
 
@@ -621,6 +627,30 @@ html_response(
 	return response;
 }
 
+/* The page of this portal that the request serve() is answering came from
+ * (Visit's came_from), while serve() answers it there and then; %NULL at
+ * any other time.  A page answered later, when the daemon has answered, has
+ * it in its frame (frame_of()). */
+static const gchar *answering_came_from;
+
+/* A page that says one thing.  @frame: (nullable) the person's, when known;
+ * without it, nobody's, with the way back of the request being answered. */
+static gchar *
+message_page(
+	const AxisPortalFrame *frame,
+	const gchar           *heading,
+	const gchar           *text
+){
+	AxisPortalFrame bare;
+
+	if (frame == NULL && answering_came_from != NULL) {
+		memset(&bare, 0, sizeof(bare));
+		bare.came_from = answering_came_from;
+		frame = &bare;
+	}
+	return axis_portal_view_message(frame, heading, text);
+}
+
 /* A page that says one thing, for nobody in particular. */
 static HtmxResponse *
 say(
@@ -628,7 +658,7 @@ say(
 	const gchar *heading,
 	const gchar *text
 ){
-	return html_response(status, axis_portal_view_message(NULL, heading, text));
+	return html_response(status, message_page(NULL, heading, text));
 }
 
 static HtmxResponse *
@@ -643,7 +673,7 @@ not_found(void)
 static HtmxResponse *
 unavailable_in(const AxisPortalFrame *frame)
 {
-	HtmxResponse *response = html_response(503, axis_portal_view_message(frame, "Requests are not available now",
+	HtmxResponse *response = html_response(503, message_page(frame, "Requests are not available now",
 		"Requests are not available at the moment. Try again in a few minutes."));
 
 	htmx_response_add_header(response, "Retry-After", "30");
@@ -680,7 +710,7 @@ too_many_in(
 	g_autofree gchar *when = wait_words(MAX(wait_s, 1));
 	g_autofree gchar *text = g_strdup_printf("%s Try again %s.", what, when);
 	g_autofree gchar *seconds = g_strdup_printf("%" G_GINT64_FORMAT, MAX(wait_s, 1));
-	HtmxResponse *response = html_response(429, axis_portal_view_message(frame, "Too many requests", text));
+	HtmxResponse *response = html_response(429, message_page(frame, "Too many requests", text));
 
 	htmx_response_add_header(response, "Retry-After", seconds);
 	return response;
@@ -1286,6 +1316,7 @@ frame_of(const Page *page)
 
 	frame.who = page->who;
 	frame.csrf = page->visit.csrf;
+	frame.came_from = page->visit.came_from;
 	return frame;
 }
 
@@ -1297,6 +1328,9 @@ page_finish(
 ){
 	AxisPortalApp *self = page->app;
 
+	/* access.log names the account the daemon said the session is of. */
+	if (page->who != NULL && page->who->name != NULL)
+		axis_access_log_note(page->visit.message, page->who->name, NULL, NULL);
 	htmx_response_complete(page->deferred, response);
 	g_object_unref(response);
 	g_object_unref(page->deferred);
@@ -1966,6 +2000,7 @@ step_login(
 		return;
 	}
 	g_message("login: %s from %s", login->name, visit->client);
+	axis_access_log_note(visit->message, login->name, NULL, NULL);
 	/* A login that worked forgets the address's failed ones, so that the
 	 * mistakes of a home do not add up to a delay for everyone there. */
 	axis_login_throttle_clear(self->logins, visit->client_key);
@@ -2021,6 +2056,8 @@ page_new(
 	page->deferred = htmx_response_new_deferred();
 	page->visit = *visit;
 	memset(visit, 0, sizeof(*visit));
+	/* The way back is the page's now (frame_of()), and goes with it. */
+	answering_came_from = NULL;
 	page->search_kind = -1;
 	page->number = 1;
 	self->pending++;
@@ -2291,6 +2328,7 @@ handle_session(
 		 * is logged in does not tell them to log in.) */
 		frame.who = who;
 		frame.csrf = visit->csrf;
+		frame.came_from = visit->came_from;
 		note(self, NOTE_SESSION_CALLS, "refused a session from %s, which asked the daemon more than %d times in a "
 			"minute", visit->client, AXIS_PORTAL_SESSION_CALLS_A_MINUTE);
 		return too_many_in(who != NULL ? &frame : NULL, "There were too many requests.", seconds_of(wait));
@@ -2477,7 +2515,26 @@ serve(
 	/* (Said here: a page that waits for the daemon takes the visit.) */
 	*https = visit.https;
 	visit.client_key = axis_proxy_address_key(visit.client);
-	proxied =peer != NULL && axis_ip_address_parse(peer, &from) && axis_proxy_list_contains(self->trusted, &from);
+	/* access.log names the client so decided (the proxy's word only when it
+	 * is a trusted proxy's), and later the account. */
+	if (message != NULL) {
+		visit.message = g_object_ref(message);
+		axis_access_log_note(message, NULL, visit.client, NULL);
+	}
+	/* The page of this portal the browser came from, for a link back to it
+	 * on a page that says something went wrong (never a redirect); not the
+	 * page asked for itself. */
+	visit.came_from = axis_portal_form_came_from(header_of(request, "Referer"), forwarded_host != NULL ?
+		forwarded_host : header_of(request, "Host"), visit.https);
+	if (visit.came_from != NULL) {
+		g_autofree gchar *own = raw_query != NULL ? g_strconcat(htmx_request_get_path(request), "?", raw_query, NULL) :
+			g_strdup(htmx_request_get_path(request));
+
+		if (strcmp(own, visit.came_from) == 0)
+			g_clear_pointer(&visit.came_from, g_free);
+	}
+	answering_came_from = visit.came_from;
+	proxied = peer != NULL && axis_ip_address_parse(peer, &from) && axis_proxy_list_contains(self->trusted, &from);
 	if (self->resolver != NULL && peer != NULL && axis_ip_address_parse(peer, &from) && !proxied)
 		axis_proxy_resolver_poke(self->resolver);
 	/* (Slice P4.)  Forwarding headers from an address that is not listed are
@@ -2681,6 +2738,7 @@ serve(
 	response = handle_session(self, &visit);
 
 out:
+	answering_came_from = NULL;
 	visit_clear(&visit);
 	return response;
 }
@@ -2718,6 +2776,26 @@ portal_middleware(
 
 /* ── Lifetime ───────────────────────────────────────────────────── */
 
+/* What access.log leaves out unless log_access_routine is set, as the
+ * daemon's access.log does: the stylesheet and a probe that succeeded. */
+static gboolean
+access_routine(
+	const gchar *path,
+	guint        status
+){
+	if (path == NULL || status >= 400)
+		return FALSE;
+	return g_str_has_prefix(path, "/static/") || strcmp(path, "/healthz") == 0;
+}
+
+gboolean
+axis_portal_app_access_is_routine(
+	const gchar *path,
+	guint        status
+){
+	return access_routine(path, status);
+}
+
 static AxisProxyList *
 limits_trusted(gpointer user_data)
 {
@@ -2742,6 +2820,7 @@ axis_portal_app_new(
 	}
 	self = g_new0(AxisPortalApp, 1);
 	self->insecure = config->insecure_browser_http;
+	self->log_access_routine = config->log_access_routine;
 	self->max_connections = config->max_connections;
 	self->max_per_address = config->max_per_address;
 	self->trusted = axis_proxy_list_parse(config->trusted_proxies != NULL ? config->trusted_proxies : "", &local);
@@ -2809,6 +2888,17 @@ axis_portal_app_install(
 	options.content_security_policy = AXIS_PORTAL_CSP;
 	limits = axis_web_limits_install(server, &options);
 	axis_web_limits_set_sources(limits, limits_trusted, NULL, self);
+	/* A line in access.log for every request, when the log files are
+	 * installed (log_dir): as the daemon's, never a query string, a header,
+	 * a cookie or a body. */
+	{
+		AxisAccessLogOptions log;
+
+		memset(&log, 0, sizeof(log));
+		log.stream = AXIS_LOG_STREAM_ACCESS;
+		log.routine = self->log_access_routine ? NULL : access_routine;
+		axis_access_log_install(server, &log);
+	}
 	htmx_server_use(server, portal_middleware, self, NULL);
 }
 

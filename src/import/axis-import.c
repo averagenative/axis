@@ -378,8 +378,11 @@ static const AxisSettingInfo setting_table[] = {
 	  "...) or they are in the standard folders (Trailers, Featurettes, ...). Nothing else is imported, and .nfo "
 	  "files never are.", 0, "true", 0, 0, 0, 0, NULL },
 	{ AXIS_IMPORT_SETTING_RUNTIME, AXIS_SETTING_INTEGER, "Runtime difference that blocks an import, in percent",
-	  "A file that runs further than this from the movie's runtime (and at least 10 minutes either way) blocks its "
-	  "import until a person decides.", 0, "25", 5, 200, 0, 0, NULL },
+	  "A movie's file that runs further than this from the movie's runtime, shorter or longer, and an episode's "
+	  "file that runs this much shorter than the episode, blocks its import until a person decides. The "
+	  "difference allowed is always at least 10 minutes. An episode's file that runs longer is blocked only when it "
+	  "runs more than 3 times as long as the episode; a longer one is imported, and the import's page notes it.",
+	  0, "25", 5, 200, 0, 0, NULL },
 	{ AXIS_IMPORT_SETTING_TORRENTS, AXIS_SETTING_CHOICE, "After a torrent is imported",
 	  "Remove it from the download client: " AXIS_IMPORT_TORRENTS_HELP_REMOVE " Leave it seeding: "
 	  AXIS_IMPORT_TORRENTS_HELP_SEED, 0,

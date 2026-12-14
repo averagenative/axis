@@ -419,6 +419,13 @@ axis_portal_view_message(
 	page_begin(out, heading, frame);
 	element(out, "h1", NULL, heading);
 	element(out, "p", "notice", text);
+	/* The page the browser came from, when it is one of this portal's
+	 * (checked by the caller): a link, escaped, never a redirect. */
+	if (frame != NULL && frame->came_from != NULL) {
+		g_string_append(out, "<p><a class=\"go\" href=\"");
+		axis_portal_view_escape(out, frame->came_from);
+		g_string_append(out, "\">Back to the page you came from</a></p>");
+	}
 	/* Whoever it is for: a person who is logged in is not told to log in
 	 * again, and "/" sends one who is not to the login. */
 	if (frame == NULL || frame->who == NULL)

@@ -474,6 +474,9 @@ static const AxisJobScheduleInfo schedules[] = {
 
 static const AxisNavEntry nav_entries[] = {
 	{ "Imports", "/imports", 6, AXIS_NAV_GROUP_ACTIVITY, FALSE, NULL, 0 },
+	/* Leftovers in the download folders (administrators only), beside
+	 * Imports: always there, not only while Downloads counts some. */
+	{ "Download leftovers", "/downloads/leftovers", 7, AXIS_NAV_GROUP_ACTIVITY, TRUE, NULL, 0 },
 	{ "File naming", "/imports/naming", 30, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_GENERAL, 0 },
 	/* Movies and episodes with more than one file: a page of the media, of
 	 * every type, after the types' own. */

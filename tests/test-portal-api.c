@@ -1609,7 +1609,8 @@ test_account_changes(Fixture *fx, gconstpointer data)
 	/* A password change ends every proof issued before. */
 	g_free(path);
 	path = g_strdup_printf("/admin/users/%" G_GINT64_FORMAT "/password", fx->tess);
-	reply = admin_post(fx, admin, "/admin/users", path, "password=a-new-made-up-password");
+	reply = admin_post(fx, admin, "/admin/users", path, "password=a-new-made-up-password"
+		"&password_confirm=a-new-made-up-password");
 	assert_status(&reply, 303);
 	axis_test_reply_clear(&reply);
 	g_free(expect(fx, "whoami", tess_body, 401));
@@ -1645,7 +1646,11 @@ test_account_changes(Fixture *fx, gconstpointer data)
 	{
 		static const gchar *const refused[] = {
 			"role=user", "role=user&password=", "role=user&password=short", "role=admin",
-			"role=user&password=" OTHER_PASSWORD, NULL
+			"role=user&password=" OTHER_PASSWORD "&password_confirm=" OTHER_PASSWORD,
+			/* Typed twice, as on the New account form: once, or two that
+			 * differ, is refused. */
+			"role=user&password=a-new-password-of-vics",
+			"role=user&password=a-new-password-of-vics&password_confirm=a-new-password-of-vicz", NULL
 		};
 		guint i;
 
@@ -1658,7 +1663,8 @@ test_account_changes(Fixture *fx, gconstpointer data)
 			fx->vic), ==, 1);
 		g_free(expect(fx, "whoami", vic_body, 200));
 	}
-	reply = admin_post(fx, admin, "/admin/users", path, "role=user&password=a-new-password-of-vics");
+	reply = admin_post(fx, admin, "/admin/users", path, "role=user&password=a-new-password-of-vics"
+		"&password_confirm=a-new-password-of-vics");
 	assert_status(&reply, 303);
 	axis_test_reply_clear(&reply);
 	g_free(expect(fx, "whoami", vic_body, 401));

@@ -1313,6 +1313,10 @@ test_web_page(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(strstr(reply.body, fx->dir));
 	g_assert_null(strstr(reply.body, "notes.txt"));
 	g_assert_null(strstr(reply.body, "/admin/logs/file/axis.log.1"));
+	/* The portal's files are in the portal's own folder. */
+	g_assert_nonnull(strstr(reply.body, "The request portal (axis-portal) writes its own log files, axis.log and "
+		"access.log, in a folder of its own when its log_dir (AXIS_PORTAL_LOG_DIR) is set. Axis cannot read that "
+		"folder, so they are not listed here: read them where the portal writes them."));
 	axis_test_web_assert_tables(reply.body);
 	axis_test_reply_clear(&reply);
 

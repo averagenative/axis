@@ -179,6 +179,33 @@ axis_portal_form_seasons(
 gchar *
 axis_portal_form_safe_next(const gchar *candidate);
 
+/* The longest Referer that is read. */
+#define AXIS_PORTAL_REFERER_MAX 2048
+
+/**
+ * axis_portal_form_came_from:
+ * @referer: (nullable): the request's Referer header
+ * @host: (nullable): the request's host, as the portal took it (Host, or a
+ *   trusted proxy's X-Forwarded-Host)
+ * @https: whether the request came over HTTPS, as the portal decided
+ *
+ * The page of this portal a request came from, for a link back to it on a
+ * page that says something went wrong.  Never a redirect.
+ *
+ * Returns: (transfer full) (nullable): the path and query of @referer when
+ *   it names a page of this portal: printable ASCII, at most
+ *   AXIS_PORTAL_REFERER_MAX bytes, the request's own scheme, its host and
+ *   port (a default port on either side ignored, case ignored), no
+ *   credentials, and a path and query that axis_portal_form_safe_next()
+ *   takes (one of the portal's own pages, starting with one "/"); else %NULL
+ */
+gchar *
+axis_portal_form_came_from(
+	const gchar *referer,
+	const gchar *host,
+	gboolean     https
+);
+
 /* Whether @content_type (nullable) declares an urlencoded form, with or
  * without parameters. */
 gboolean

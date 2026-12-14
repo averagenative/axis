@@ -53,6 +53,12 @@ Environment=AXIS_PORTAL_WEB_LISTEN_HOST=0.0.0.0
 # may see another).
 Environment=AXIS_PORTAL_TRUSTED_PROXIES=172.31.78.3
 Environment=AXIS_PORTAL_LOG_LEVEL=info
+# Optional: the portal's own log files, axis.log and access.log, rotated by
+# the portal (deploy/README.md, "The request portal's log files").  Uncomment
+# both lines; Podman makes the volume axis-portal-logs on first use.  The
+# folder is the portal's alone: the daemon cannot read it.
+# Environment=AXIS_PORTAL_LOG_DIR=/var/log/axis-portal
+# Volume=axis-portal-logs:/var/log/axis-portal:U
 # EDIT: any numeric ids; the portal reads no file of yours.
 User=1000
 Group=1000

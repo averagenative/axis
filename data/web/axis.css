@@ -4155,6 +4155,13 @@ a.folder-mark:hover {
 	margin-top: 0.75rem;
 }
 
+/* Removing a title: the buttons one under the other, each on a line of its
+ * own, then the way out, so that none shares a line with another. */
+.title-remove-actions {
+	flex-direction: column;
+	align-items: flex-start;
+}
+
 .film-actions {
 	display: flex;
 	flex-wrap: wrap;

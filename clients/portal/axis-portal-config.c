@@ -12,7 +12,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "core/axis-log-files.h"
 #include "core/axis-proxy.h"
+#include "core/axis-setting-units.h"
 
 #define TOKEN_LEN       43
 #define TOKEN_FILE_MAX  4096
@@ -42,6 +44,11 @@ static const struct
 	{ "max_connections_per_address", "AXIS_PORTAL_MAX_CONNECTIONS_PER_ADDRESS" },
 	{ "log_level", "AXIS_PORTAL_LOG_LEVEL" },
 	{ "log_format", "AXIS_PORTAL_LOG_FORMAT" },
+	{ "log_dir", "AXIS_PORTAL_LOG_DIR" },
+	{ "log_max_size", "AXIS_PORTAL_LOG_MAX_SIZE" },
+	{ "log_keep", "AXIS_PORTAL_LOG_KEEP" },
+	{ "log_max_total", "AXIS_PORTAL_LOG_MAX_TOTAL" },
+	{ "log_access_routine", "AXIS_PORTAL_LOG_ACCESS_ROUTINE" },
 	{ NULL, NULL }
 };
 
@@ -69,6 +76,7 @@ axis_portal_config_free(AxisPortalConfig *self)
 	g_free(self->listen_host);
 	g_free(self->trusted_proxies);
 	g_free(self->service_links);
+	g_free(self->log_dir);
 	g_free(self);
 }
 
@@ -610,6 +618,89 @@ load_token(
 	return TRUE;
 }
 
+/* The log folder: an absolute path of plain parts (no empty, "." or ".."
+ * part), not the root itself; a trailing '/' is dropped. */
+static gboolean
+parse_log_dir(
+	AxisPortalConfig  *config,
+	const gchar       *text,
+	const gchar       *from,
+	GError           **error
+){
+	g_autofree gchar *path = g_strdup(text);
+	gchar **parts;
+	gboolean plain = TRUE;
+	guint i;
+
+	while (strlen(path) > 1 && path[strlen(path) - 1] == '/')
+		path[strlen(path) - 1] = '\0';
+	if (!g_path_is_absolute(path) || strcmp(path, "/") == 0 || strlen(path) > 4096 ||
+	    !g_utf8_validate(path, -1, NULL))
+		return fail(error, "%s is not an absolute path to a folder, such as /var/log/axis-portal", from);
+	parts = g_strsplit(path + 1, "/", -1);
+	for (i = 0; parts[i] != NULL && plain; i++) {
+		const gchar *p;
+
+		plain = parts[i][0] != '\0' && strcmp(parts[i], ".") != 0 && strcmp(parts[i], "..") != 0;
+		for (p = parts[i]; *p != '\0' && plain; p++)
+			plain = (guchar)*p >= 0x20 && *p != 0x7f;
+	}
+	g_strfreev(parts);
+	if (!plain)
+		return fail(error, "%s has an empty, \".\" or \"..\" part, or a control character: give the folder's own "
+			"absolute path, such as /var/log/axis-portal", from);
+	config->log_dir = g_steal_pointer(&path);
+	return TRUE;
+}
+
+/* A size as the daemon's log.max_size and log.max_total read one. */
+static gboolean
+parse_log_size(
+	const gchar  *text,
+	const gchar  *from,
+	guint64       minimum,
+	guint64       maximum,
+	guint64      *bytes,
+	GError      **error
+){
+	gint64 parsed = 0;
+
+	if (!axis_setting_parse_byte_size(text, &parsed) || parsed < 0 || (guint64)parsed < minimum ||
+	    (guint64)parsed > maximum) {
+		g_autofree gchar *low = g_format_size_full(minimum, G_FORMAT_SIZE_IEC_UNITS);
+		g_autofree gchar *high = g_format_size_full(maximum, G_FORMAT_SIZE_IEC_UNITS);
+
+		return fail(error, "%s is not a size such as 10MiB from %s to %s", from, low, high);
+	}
+	*bytes = (guint64)parsed;
+	return TRUE;
+}
+
+/* The log files' keys: log_dir turns them on. */
+static gboolean
+load_log_files(
+	AxisPortalConfig  *config,
+	Raw               *raw,
+	GError           **error
+){
+	const gchar *text;
+
+	if ((text = raw_get(raw, "log_dir")) != NULL && !parse_log_dir(config, text, raw_from(raw, "log_dir"), error))
+		return FALSE;
+	if ((text = raw_get(raw, "log_max_size")) != NULL && !parse_log_size(text, raw_from(raw, "log_max_size"),
+	        AXIS_PORTAL_LOG_MIN_MAX_SIZE, AXIS_PORTAL_LOG_MAX_MAX_SIZE, &config->log_max_size, error))
+		return FALSE;
+	if ((text = raw_get(raw, "log_max_total")) != NULL && !parse_log_size(text, raw_from(raw, "log_max_total"),
+	        AXIS_PORTAL_LOG_MIN_MAX_TOTAL, AXIS_PORTAL_LOG_MAX_MAX_TOTAL, &config->log_max_total, error))
+		return FALSE;
+	if ((text = raw_get(raw, "log_keep")) != NULL && !parse_uint(text, 0, AXIS_LOG_FILES_MAX_KEEP, &config->log_keep))
+		return fail(error, "%s is not a number of rotated files from 0 to %d", raw_from(raw, "log_keep"),
+			AXIS_LOG_FILES_MAX_KEEP);
+	if ((text = raw_get(raw, "log_access_routine")) != NULL && !parse_bool(text, &config->log_access_routine))
+		return fail(error, "%s is not true or false", raw_from(raw, "log_access_routine"));
+	return TRUE;
+}
+
 AxisPortalConfig *
 axis_portal_config_load(
 	const gchar  *path,
@@ -632,6 +723,9 @@ axis_portal_config_load(
 	config->max_per_address = 32;
 	config->log_level = AXIS_LOG_LEVEL_INFO;
 	config->log_format = AXIS_LOG_FORMAT_TEXT;
+	config->log_max_size = AXIS_LOG_FILES_DEFAULT_MAX_BYTES;
+	config->log_keep = AXIS_LOG_FILES_DEFAULT_KEEP;
+	config->log_max_total = AXIS_LOG_FILES_DEFAULT_MAX_TOTAL;
 
 	if (path != NULL && !read_file(&raw, path, error))
 		goto out;
@@ -706,6 +800,8 @@ axis_portal_config_load(
 		}
 	}
 	config->trusted_proxies = g_strdup(text != NULL ? text : "");
+	if (!load_log_files(config, &raw, error))
+		goto out;
 
 	/* --healthcheck asks this machine's own port, and nothing of the daemon. */
 	if (!need_token) {
@@ -743,9 +839,13 @@ axis_portal_config_describe(const AxisPortalConfig *self)
 {
 	return g_strdup_printf("url=%s ca_file=%s allow_insecure_http=%s request_timeout=%us listen=%s:%u "
 		"trusted_proxies=%s insecure_browser_http=%s max_connections=%u max_connections_per_address=%u log_level=%s "
-		"log_format=%s", self->url != NULL ? self->url : "(none)", self->ca_file != NULL ? self->ca_file : "(system)",
-		self->allow_insecure_http ? "true" : "false", self->request_timeout_ms / 1000, self->listen_host,
-		(guint)self->listen_port, self->trusted_proxies[0] != '\0' ? self->trusted_proxies : "(none)",
+		"log_format=%s log_dir=%s log_max_size=%" G_GUINT64_FORMAT " log_keep=%u log_max_total=%" G_GUINT64_FORMAT
+		" log_access_routine=%s", self->url != NULL ? self->url : "(none)",
+		self->ca_file != NULL ? self->ca_file : "(system)", self->allow_insecure_http ? "true" : "false",
+		self->request_timeout_ms / 1000, self->listen_host, (guint)self->listen_port,
+		self->trusted_proxies[0] != '\0' ? self->trusted_proxies : "(none)",
 		self->insecure_browser_http ? "true" : "false", self->max_connections, self->max_per_address,
-		axis_log_level_to_string(self->log_level), self->log_format == AXIS_LOG_FORMAT_JSON ? "json" : "text");
+		axis_log_level_to_string(self->log_level), self->log_format == AXIS_LOG_FORMAT_JSON ? "json" : "text",
+		self->log_dir != NULL ? self->log_dir : "(none: no log files)", self->log_max_size, self->log_keep,
+		self->log_max_total, self->log_access_routine ? "true" : "false");
 }

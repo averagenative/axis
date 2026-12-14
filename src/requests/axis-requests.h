@@ -1041,6 +1041,8 @@ axis_requests_title_states(
  *
  * The administrator's defaults for placing a requested title: 0 for one that
  * is not set.  @movies_ok and @series_ok: both are set and still exist.
+ * @movies_root_ok and the three after it: that one is set and still exists
+ * (a library folder of its kind), so that what is missing can be named.
  */
 typedef struct
 {
@@ -1050,6 +1052,10 @@ typedef struct
 	gint64   series_profile;
 	gboolean movies_ok;
 	gboolean series_ok;
+	gboolean movies_root_ok;
+	gboolean movies_profile_ok;
+	gboolean series_root_ok;
+	gboolean series_profile_ok;
 } AxisRequestDefaults;
 
 gboolean

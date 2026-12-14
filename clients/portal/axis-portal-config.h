@@ -50,8 +50,22 @@
  *   max_connections_per_address  from one public address (32)
  *   log_level             debug, info, warning or error (info)
  *   log_format            text or json (text)
+ *   log_dir               a folder for the portal's own log files, as the
+ *                         daemon's log.dir (core/axis-log-files.h): axis.log
+ *                         (every line standard error gets) and access.log (a
+ *                         line for each request).  Not set (the default):
+ *                         no file is written
+ *   log_max_size          a file is rotated past this size (10MiB, 64KiB to
+ *                         1GiB), as log.max_size
+ *   log_keep              rotated files kept of each (10, 0 to 1000), as
+ *                         log.keep
+ *   log_max_total         the folder's log files at most (500MiB, 1MiB to
+ *                         1TiB), as log.max_total
+ *   log_access_routine    true: access.log has the stylesheet and the
+ *                         probe's successes too, as log.access_routine
+ *                         (false)
  *
- * The portal writes no file, and has no key that names a place to write.
+ * The portal writes no file but its log files, and those only in log_dir.
  */
 
 #ifndef AXIS_PORTAL_CONFIG_H
@@ -65,6 +79,13 @@ G_BEGIN_DECLS
 
 #define AXIS_PORTAL_CONFIG_MAX_FILE_SIZE (64 * 1024)
 #define AXIS_PORTAL_DEFAULT_PORT         7802
+
+/* The bounds of log_max_size and log_max_total: the daemon's
+ * (AXIS_CONFIG_MIN_LOG_MAX_SIZE and the rest, core/axis-config.h). */
+#define AXIS_PORTAL_LOG_MIN_MAX_SIZE     (G_GUINT64_CONSTANT(64) * 1024)
+#define AXIS_PORTAL_LOG_MAX_MAX_SIZE     (G_GUINT64_CONSTANT(1024) * 1024 * 1024)
+#define AXIS_PORTAL_LOG_MIN_MAX_TOTAL    (G_GUINT64_CONSTANT(1024) * 1024)
+#define AXIS_PORTAL_LOG_MAX_MAX_TOTAL    (G_GUINT64_CONSTANT(1024) * 1024 * 1024 * 1024)
 
 typedef struct
 {
@@ -86,6 +107,11 @@ typedef struct
 	AxisLogLevel   log_level;
 	AxisLogFormat  log_format;
 	gchar         *service_links;	/* Kubernetes' variables left aside, by name; nullable */
+	gchar         *log_dir;		/* nullable: no log files */
+	guint64        log_max_size;
+	guint          log_keep;
+	guint64        log_max_total;
+	gboolean       log_access_routine;
 } AxisPortalConfig;
 
 /**

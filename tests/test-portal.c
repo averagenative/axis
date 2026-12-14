@@ -829,6 +829,74 @@ load_env(
 	return axis_portal_config_load(NULL, envp, TRUE, error);
 }
 
+/* Spec (portal): The portal's log files -- no folder, no file (the default);
+ * log_dir and the rotation keys as the daemon's log.* read them; a folder
+ * that is not an absolute plain path, or a size or count out of range, is
+ * refused by its key. */
+static void
+test_config_log_files(void)
+{
+	static const gchar *const bad[] = {
+		"AXIS_PORTAL_LOG_DIR", "logs", "absolute path",
+		"AXIS_PORTAL_LOG_DIR", "/var/log/../etc", "\"..\" part",
+		"AXIS_PORTAL_LOG_DIR", "/var//log", "empty",
+		"AXIS_PORTAL_LOG_DIR", "/", "absolute path",
+		"AXIS_PORTAL_LOG_MAX_SIZE", "1KiB", "AXIS_PORTAL_LOG_MAX_SIZE is not a size",
+		"AXIS_PORTAL_LOG_MAX_SIZE", "ten", "AXIS_PORTAL_LOG_MAX_SIZE is not a size",
+		"AXIS_PORTAL_LOG_MAX_TOTAL", "2TiB", "AXIS_PORTAL_LOG_MAX_TOTAL is not a size",
+		"AXIS_PORTAL_LOG_KEEP", "1001", "AXIS_PORTAL_LOG_KEEP is not a number of rotated files",
+		"AXIS_PORTAL_LOG_ACCESS_ROUTINE", "sometimes", "AXIS_PORTAL_LOG_ACCESS_ROUTINE is not true or false",
+		NULL
+	};
+	g_autoptr(AxisPortalConfig) config = NULL;
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	/* The default: no folder, nothing written; the daemon's sizes. */
+	config = load_env((const gchar *const[]){ NULL }, &error);
+	g_assert_no_error(error);
+	g_assert_null(config->log_dir);
+	g_assert_cmpuint(config->log_max_size, ==, 10 * 1024 * 1024);
+	g_assert_cmpuint(config->log_keep, ==, 10);
+	g_assert_cmpuint(config->log_max_total, ==, G_GUINT64_CONSTANT(500) * 1024 * 1024);
+	g_assert_false(config->log_access_routine);
+	g_clear_pointer(&config, axis_portal_config_free);
+
+	/* Every key, from the environment. */
+	config = load_env((const gchar *const[]){ "AXIS_PORTAL_LOG_DIR", "/var/log/axis-portal/",
+		"AXIS_PORTAL_LOG_MAX_SIZE", "5MiB", "AXIS_PORTAL_LOG_KEEP", "3", "AXIS_PORTAL_LOG_MAX_TOTAL", "64MiB",
+		"AXIS_PORTAL_LOG_ACCESS_ROUTINE", "true", NULL }, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(config->log_dir, ==, "/var/log/axis-portal");
+	g_assert_cmpuint(config->log_max_size, ==, 5 * 1024 * 1024);
+	g_assert_cmpuint(config->log_keep, ==, 3);
+	g_assert_cmpuint(config->log_max_total, ==, 64 * 1024 * 1024);
+	g_assert_true(config->log_access_routine);
+	{
+		g_autofree gchar *described = axis_portal_config_describe(config);
+
+		assert_has(described, "log_dir=/var/log/axis-portal");
+		assert_has(described, "log_access_routine=true");
+	}
+	g_clear_pointer(&config, axis_portal_config_free);
+
+	/* And from the file. */
+	config = load("[portal]\nurl = http://127.0.0.1:7801\n" TOKEN_LINE "log_dir = /srv/portal-logs\nlog_keep = 0\n",
+		NULL, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(config->log_dir, ==, "/srv/portal-logs");
+	g_assert_cmpuint(config->log_keep, ==, 0);
+	g_clear_pointer(&config, axis_portal_config_free);
+
+	for (i = 0; bad[i] != NULL; i += 3) {
+		g_clear_error(&error);
+		config = load_env((const gchar *const[]){ bad[i], bad[i + 1], NULL }, &error);
+		g_assert_null(config);
+		g_assert_nonnull(error);
+		assert_has(error->message, bad[i + 2]);
+	}
+}
+
 /* Found by the review of P3 (S4): Kubernetes puts variables into every pod
  * of a namespace for each Service there, so a Service called axis-portal
  * stopped the portal from starting, and for most of them the message did not
@@ -1385,6 +1453,101 @@ test_wire_looks(void)
 
 /* A path is one of the portal's own, written exactly; a form is pairs
  * within the limits. */
+/* The way back from a page that says something went wrong: the Referer's
+ * path and query only when it names a page of this portal, by its own
+ * scheme, host and port, without credentials. */
+static void
+test_form_came_from(void)
+{
+	static const struct
+	{
+		const gchar *referer;
+		const gchar *host;
+		gboolean     https;
+		const gchar *expected;
+	} cases[] = {
+		/* A good one, its query kept. */
+		{ "https://requests.example.com/search?q=tide&kind=movie", "requests.example.com", TRUE,
+		  "/search?q=tide&kind=movie" },
+		{ "https://requests.example.com/title/7", "requests.example.com", TRUE, "/title/7" },
+		{ "https://requests.example.com/", "requests.example.com", TRUE, "/" },
+		{ "https://requests.example.com/requests?page=2", "requests.example.com", TRUE, "/requests?page=2" },
+		/* A default port on either side, and case, make no difference. */
+		{ "https://requests.example.com:443/title/7", "requests.example.com", TRUE, "/title/7" },
+		{ "https://Requests.Example.com/title/7", "requests.example.com:443", TRUE, "/title/7" },
+		{ "HTTPS://requests.example.com/title/7", "requests.example.com", TRUE, "/title/7" },
+		{ "http://127.0.0.1:7802/title/7", "127.0.0.1:7802", FALSE, "/title/7" },
+		/* Missing. */
+		{ NULL, "requests.example.com", TRUE, NULL },
+		{ "", "requests.example.com", TRUE, NULL },
+		{ "https://requests.example.com/title/7", NULL, TRUE, NULL },
+		/* Foreign: another host, another port, another scheme. */
+		{ "https://other.example.net/title/7", "requests.example.com", TRUE, NULL },
+		{ "https://requests.example.com.other.example.net/title/7", "requests.example.com", TRUE, NULL },
+		{ "https://requests.example.com:8443/title/7", "requests.example.com", TRUE, NULL },
+		{ "https://requests.example.com/title/7", "requests.example.com:8443", TRUE, NULL },
+		{ "http://requests.example.com/title/7", "requests.example.com", TRUE, NULL },
+		{ "https://requests.example.com/title/7", "requests.example.com", FALSE, NULL },
+		/* Credentials, either way round. */
+		{ "https://robin:made-up@requests.example.com/title/7", "requests.example.com", TRUE, NULL },
+		{ "https://requests.example.com@other.example.net/title/7", "requests.example.com", TRUE, NULL },
+		{ "https://robin@requests.example.com/title/7", "requests.example.com", TRUE, NULL },
+		/* Malformed. */
+		{ "requests.example.com/title/7", "requests.example.com", TRUE, NULL },
+		{ "/title/7", "requests.example.com", TRUE, NULL },
+		{ "https://", "requests.example.com", TRUE, NULL },
+		{ "https:///title/7", "requests.example.com", TRUE, NULL },
+		{ "https://requests.example.com", "requests.example.com", TRUE, NULL },
+		{ "https://requests.example.com?q=tide", "requests.example.com", TRUE, NULL },
+		{ "https://requests.example.com#top", "requests.example.com", TRUE, NULL },
+		{ "https://requests.example.com/title/7#top", "requests.example.com", TRUE, NULL },
+		{ "https://requests.example.com//other.example.net/title/7", "requests.example.com", TRUE, NULL },
+		{ "https://requests.example.com/\\other.example.net/title/7", "requests.example.com", TRUE, NULL },
+		{ "https://requests.example.com/title/7 x", "requests.example.com", TRUE, NULL },
+		{ "https://requests.example.com/title/7\tx", "requests.example.com", TRUE, NULL },
+		{ "https://requests.example.com/search?q=t\xc3\xa9", "requests.example.com", TRUE, NULL },
+		{ "javascript:alert(1)//requests.example.com/", "requests.example.com", TRUE, NULL },
+		/* Not a page of the portal. */
+		{ "https://requests.example.com/logout", "requests.example.com", TRUE, NULL },
+		{ "https://requests.example.com/title/7/request", "requests.example.com", TRUE, NULL },
+		{ "https://requests.example.com/static/portal.css", "requests.example.com", TRUE, NULL },
+		{ "https://requests.example.com/art/7", "requests.example.com", TRUE, NULL },
+		{ "https://requests.example.com/admin/users", "requests.example.com", TRUE, NULL },
+		{ "https://requests.example.com/login", "requests.example.com", TRUE, NULL },
+	};
+	g_autofree gchar *long_path = NULL;
+	g_autofree gchar *too_long = NULL;
+	g_autofree gchar *got = NULL;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *came = axis_portal_form_came_from(cases[i].referer, cases[i].host, cases[i].https);
+
+		if (g_strcmp0(came, cases[i].expected) != 0)
+			g_error("Referer %s (host %s, https %d): %s, not %s", cases[i].referer, cases[i].host, cases[i].https,
+				came != NULL ? came : "(none)", cases[i].expected != NULL ? cases[i].expected : "(none)");
+	}
+	/* Longer than is read. */
+	long_path = g_strnfill(AXIS_PORTAL_REFERER_MAX, 'a');
+	too_long = g_strconcat("https://requests.example.com/search?q=", long_path, NULL);
+	g_assert_null(axis_portal_form_came_from(too_long, "requests.example.com", TRUE));
+
+	/* The page says it as a link, escaped, beside the way to the main page. */
+	{
+		AxisPortalFrame frame;
+
+		memset(&frame, 0, sizeof(frame));
+		frame.came_from = "/search?q=tide&kind=movie";
+		got = axis_portal_view_message(&frame, "Not found", "There is no page at this address.");
+		assert_has(got, "<p><a class=\"go\" href=\"/search?q=tide&amp;kind=movie\">Back to the page you came "
+			"from</a></p>");
+		assert_has(got, "Go to the main page");
+		g_free(got);
+		got = axis_portal_view_message(NULL, "Not found", "There is no page at this address.");
+		assert_lacks(got, "Back to the page you came from");
+	}
+}
+
 static void
 test_form_reader(void)
 {
@@ -2079,6 +2242,92 @@ test_failure_words(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	g_assert_cmpstr(axis_portal_view_cause_words(AXIS_PORTAL_CAUSE_DOWNLOAD_FAILED), ==,
 		"A download failed. Axis is looking again.");
+}
+
+/* A page that says something went wrong links back to the page of the
+ * portal the browser came from, and only to one: never a redirect. */
+static void
+test_way_back(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *cookie = login_robin(fx);
+	g_autofree gchar *base = g_strdup_printf("https://127.0.0.1:%u", (guint)fx->port);
+	g_autofree gchar *good = g_strconcat(base, "/search?q=tide&kind=movie", NULL);
+	g_autofree gchar *angle = g_strconcat(base, "/search?q=\"><b>bold</b>", NULL);
+	g_autofree gchar *to_itself = g_strconcat(base, "/title/99", NULL);
+	g_autofree gchar *other_port = g_strdup_printf("https://127.0.0.1:%u/search?q=tide", (guint)fx->port + 1);
+	g_autofree gchar *with_user = g_strdup_printf("https://robin@127.0.0.1:%u/search?q=tide", (guint)fx->port);
+	g_autofree gchar *plain = g_strdup_printf("http://127.0.0.1:%u/search?q=tide", (guint)fx->port);
+	const gchar *const refused[] = {
+		"https://other.example.net/search?q=tide", other_port, with_user, plain, "not an address",
+		"https://127.0.0.1", NULL
+	};
+	AxisTestReply reply;
+	guint i;
+
+	/* A good one: the link, escaped; the status is the page's own. */
+	{
+		const gchar *const more[] = { "Referer", good, NULL };
+
+		reply = send_from(fx, "GET", "/no-such-page", cookie, NULL, NULL, more);
+		assert_status(&reply, 404);
+		assert_has(reply.body, "There is no page at this address.");
+		assert_has(reply.body, "<a class=\"go\" href=\"/search?q=tide&amp;kind=movie\">Back to the page you came "
+			"from</a>");
+		g_assert_null(axis_test_reply_header(&reply, "Location"));
+		axis_test_reply_clear(&reply);
+		/* Without a session too. */
+		reply = send_from(fx, "GET", "/no-such-page", NULL, NULL, NULL, more);
+		assert_status(&reply, 404);
+		assert_has(reply.body, "Back to the page you came from");
+		axis_test_reply_clear(&reply);
+	}
+	/* A page answered once the daemon has answered has it too. */
+	{
+		const gchar *const more[] = { "Referer", good, NULL };
+
+		script(fx, "title", 404, "{\"error\":\"not-found\",\"message\":\"there is no such thing\"}");
+		reply = send_from(fx, "GET", "/title/99", cookie, NULL, NULL, more);
+		assert_status(&reply, 404);
+		assert_has(reply.body, "There is no such title or request.");
+		assert_has(reply.body, "href=\"/search?q=tide&amp;kind=movie\">Back to the page you came from</a>");
+		axis_test_reply_clear(&reply);
+		g_hash_table_remove_all(fx->script);
+	}
+	/* What it holds is escaped, or it is not offered. */
+	{
+		const gchar *const more[] = { "Referer", angle, NULL };
+
+		reply = send_from(fx, "GET", "/no-such-page", cookie, NULL, NULL, more);
+		assert_status(&reply, 404);
+		assert_lacks(reply.body, "<b>bold");
+		axis_test_reply_clear(&reply);
+	}
+	/* Foreign, malformed, or the page asked for itself: no link. */
+	for (i = 0; refused[i] != NULL; i++) {
+		const gchar *const more[] = { "Referer", refused[i], NULL };
+
+		reply = send_from(fx, "GET", "/no-such-page", cookie, NULL, NULL, more);
+		assert_status(&reply, 404);
+		if (strstr(reply.body, "Back to the page you came from") != NULL)
+			g_error("Referer %s is offered as the way back", refused[i]);
+		axis_test_reply_clear(&reply);
+	}
+	{
+		const gchar *const more[] = { "Referer", to_itself, NULL };
+
+		script(fx, "title", 404, "{\"error\":\"not-found\",\"message\":\"there is no such thing\"}");
+		reply = send_from(fx, "GET", "/title/99", cookie, NULL, NULL, more);
+		assert_status(&reply, 404);
+		assert_lacks(reply.body, "Back to the page you came from");
+		axis_test_reply_clear(&reply);
+		g_hash_table_remove_all(fx->script);
+	}
+	/* None at all. */
+	reply = get(fx, "/no-such-page", cookie);
+	assert_status(&reply, 404);
+	assert_lacks(reply.body, "Back to the page you came from");
+	assert_has(reply.body, "Go to the main page");
+	axis_test_reply_clear(&reply);
 }
 
 /* Spec (portal): The engine's paths -- the portal answers a path it does
@@ -4271,10 +4520,12 @@ main(int argc, char **argv)
 	g_test_add_func("/portal/config/unknown-key", test_config_unknown_key);
 	g_test_add_func("/portal/config/plain-http-refused", test_config_plain_http);
 	g_test_add_func("/portal/config/service-links", test_config_service_links);
+	g_test_add_func("/portal/config/log-files", test_config_log_files);
 	g_test_add_func("/portal/wire/bodies", test_wire_bodies);
 	g_test_add_func("/portal/wire/answers", test_wire_answers);
 	g_test_add_func("/portal/wire/looks", test_wire_looks);
 	g_test_add_func("/portal/form/reader", test_form_reader);
+	g_test_add_func("/portal/form/came-from", test_form_came_from);
 
 #define ADD(path, mode, func) \
 	g_test_add(path, Fixture, GINT_TO_POINTER(mode), fixture_setup, func, fixture_teardown)
@@ -4290,6 +4541,7 @@ main(int argc, char **argv)
 	ADD("/portal/pages/list-names", MODE_PROXY, test_list_names);
 	ADD("/portal/pages/failure-plain-words", MODE_PROXY, test_failure_words);
 	ADD("/portal/pages/engine-paths", MODE_PROXY, test_engine_paths);
+	ADD("/portal/pages/way-back", MODE_PROXY, test_way_back);
 	ADD("/portal/pages/headers-not-passed-on", MODE_PROXY, test_headers_not_passed_on);
 	ADD("/portal/pages/session-ended", MODE_PROXY, test_session_ended);
 	ADD("/portal/pages/answer-after-redirect", MODE_PROXY, test_answer_after_redirect);

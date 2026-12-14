@@ -68,8 +68,9 @@ administrator's link on that page) shows what names Axis gives the files.
 ## Watch a download's file before you decide
 
 When an import is blocked, you can often settle it by watching the file. For
-example, an import says "the file runs 23 min; S11E14 runs 11 min". The file
-is probably a double episode. You need to be an administrator.
+example, an import says "the file runs 12 min; S11E14 runs 44 min". The file
+is probably a preview or a part of the episode. You need to be an
+administrator.
 
 1. Open **Activity**, then **Imports**, and open the import.
 2. In **Files in the download**, select **Play** next to a video file. The
@@ -108,6 +109,20 @@ once). A player that you pause keeps its place until you close it.
 A check can stop an import that you know is right. For example, the runtime
 check stops a movie whose file runs much shorter or longer than the movie's
 runtime.
+
+The runtime check reads **Runtime difference that blocks an import**
+(Settings, Imports; 25 percent by default, and always at least 10 minutes):
+
+- A movie's file is blocked when it runs further than that from the movie's
+  runtime, shorter or longer.
+- An episode's file is blocked when it runs that much shorter than the
+  episode.
+- An episode's file that runs longer is blocked only when it runs more than 3
+  times as long as the episode. A special, a finale or an extended episode
+  often runs long. A longer file is imported, and the import's page notes it
+  beside the file: "Longer than expected: the file runs 1 h 32 min and S02E10
+  runs 44 min."
+
 **Import anyway** overrides the name check, the runtime check, the quality
 check and a file that could not be read. It never overrides a disk that is
 away or read-only, a copy that does not verify, or a path outside a known
@@ -897,10 +912,12 @@ no download and no import. Examples are a download Axis gave up on whose files
 the client kept, a download that failed, and what a rule left of a
 download's folder.
 
-1. Open **Activity**, then **Downloads**. When something is left, a line
-   says "1 file or folder in the download clients' folders for Axis belongs
-   to no download and no import, so none of it was imported". Select
-   **Leftovers in the download folders**.
+1. Open **Activity**, then **Download leftovers**, beside **Imports**. The
+   page is called **Leftovers in the download folders**, and only
+   administrators see it. When something is left, the **Downloads** page
+   also says so, for example "1 file or folder in the download clients'
+   folders for Axis belongs to no download and no import, so none of it was
+   imported", and links to the same page.
 2. For each client, the page shows a card named **Leftovers at** the client,
    with **Download folder for Axis** and the **Disk** it is on. The table has the columns **Name**, **Size**,
    **Changed** and **Can be deleted**. A folder shows a **Folder** badge.

@@ -21,7 +21,8 @@
  *                               two, by the day they air
  *   GET /series/wanted          the episodes wanted or needing attention
  *                               (?state=attention, &reason=<kind>: one
- *                               reason's; ?series=ID: one series')
+ *                               reason's; ?series=ID: one series'; ?q=:
+ *                               the series whose name contains it)
  *   POST /series/wanted/unmonitor  stop monitoring the ticked episodes, or
  *                               every one of a reason the page listed (an
  *                               administrator's; axis-web-unmonitor.h)
@@ -276,6 +277,11 @@ typedef struct
 	GString              *all_ids;
 	guint                 n_all;
 	guint                 n_stoppable;
+	/* Wanted: what the box Series holds (?q=), and whether it filters (at
+	 * least WANTED_SEARCH_MIN characters): the series whose name contains
+	 * it, case ignored. */
+	gchar                *search;
+	gboolean              searching;
 	/* After a removal with files (done=removed_files&job=): the deletion's
 	 * job, for the notice. */
 	gint64                    files_job_id;
@@ -313,6 +319,7 @@ all_work_free(gpointer data)
 	g_clear_pointer(&work->tv_roots, g_ptr_array_unref);
 	g_clear_pointer(&work->disks, g_ptr_array_unref);
 	axis_import_title_files_job_free(work->files_job);
+	g_free(work->search);
 	if (work->all_ids != NULL)
 		g_string_free(work->all_ids, TRUE);
 	if (work->entries != NULL) {
@@ -4712,6 +4719,10 @@ wanted_state(
 /* How many episodes a page of Wanted lists. */
 #define WANTED_PAGE 100
 
+/* The fewest characters the box Series filters by, and the most it takes. */
+#define WANTED_SEARCH_MIN 2
+#define WANTED_SEARCH_MAX 100
+
 /*
  * A page of Wanted, in three statements whatever the library's size.  The
  * series and their episodes counted by state (axis_tv_store_overview()): the
@@ -4723,6 +4734,11 @@ wanted_state(
  * facts of the page's episodes alone are read (the episode facts statement,
  * by their ids), for the words of each row.  No episode that is not on the
  * page is read.
+ *
+ * With the box Series filled (?q=), one statement first: the series whose
+ * name contains it, case ignored, which the counting statements are then
+ * given, so that the tabs, the reasons, the pages and the button for every
+ * one of a reason hold their episodes alone.
  */
 static void
 wanted_run(
@@ -4737,6 +4753,7 @@ wanted_run(
 	gboolean upgrades = work->filtered && work->filter == AXIS_TV_UPGRADE_WANTED;
 	gint64 after = cursor_id(work->after);
 	gint64 before = after == 0 ? cursor_id(work->before) : 0;
+	g_autofree gchar *named = NULL;
 	AxisTvTotals totals;
 	AxisDbConn *conn;
 	guint start = 0;
@@ -4747,7 +4764,21 @@ wanted_run(
 	conn = axis_db_pool_acquire(self->pool, &work->error);
 	if (conn == NULL)
 		return;
-	if (!axis_tv_store_overview(self, conn, NULL, upgrades ? AXIS_TV_MEMBERS_OF_UPGRADES : AXIS_TV_MEMBERS_OF_WANTED,
+	/* The series whose name contains what the box holds ("{}": none). */
+	if (work->searching) {
+		g_autoptr(AxisDbResult) result = NULL;
+		const gchar *params[1] = { work->search };
+
+		if (!axis_db_conn_exec(conn, "SELECT coalesce(array_agg(s.id ORDER BY s.id), '{}')::text FROM series s"
+		        " JOIN meta_title t ON t.id = s.title_id WHERE strpos(lower(t.title), lower($1::text)) > 0", 1, params,
+		        &result, &work->error)) {
+			axis_db_pool_release(self->pool, conn);
+			return;
+		}
+		named = g_strdup(axis_db_result_get_n_rows(result) > 0 && axis_db_result_get_text(result, 0, 0) != NULL ?
+			axis_db_result_get_text(result, 0, 0) : "{}");
+	}
+	if (!axis_tv_store_overview(self, conn, named, upgrades ? AXIS_TV_MEMBERS_OF_UPGRADES : AXIS_TV_MEMBERS_OF_WANTED,
 	        &all, &totals, &members, &work->error)) {
 		axis_db_pool_release(self->pool, conn);
 		return;
@@ -4817,8 +4848,8 @@ wanted_run(
 	axis_db_pool_release(self->pool, conn);
 }
 
-/* The Wanted page's own filters as a query ("reason=rejected&series=12"),
- * or %NULL for none; @reason: with the reason's. */
+/* The Wanted page's own filters as a query ("reason=rejected&series=12&q=
+ * harbour"), or %NULL for none; @reason: with the reason's. */
 static gchar *
 wanted_more(
 	const AllWork *work,
@@ -4830,6 +4861,11 @@ wanted_more(
 		g_string_append_printf(more, "reason=%s", axis_acquire_attention_name(work->reason));
 	if (work->series_filter != 0)
 		g_string_append_printf(more, "%sseries=%" G_GINT64_FORMAT, more->len > 0 ? "&" : "", work->series_filter);
+	if (work->searching) {
+		g_autofree gchar *escaped = g_uri_escape_string(work->search, NULL, FALSE);
+
+		g_string_append_printf(more, "%sq=%s", more->len > 0 ? "&" : "", escaped);
+	}
 	if (more->len == 0) {
 		g_string_free(more, TRUE);
 		return NULL;
@@ -4896,6 +4932,77 @@ reason_tabs(const AllWork *work)
 	}
 	ADD(tabs, list);
 	return HTMX_NODE(tabs);
+}
+
+/* A tab's address (@base: "/series/wanted?state=attention") with what the
+ * box Series holds, so that a tab keeps the search. */
+static gchar *
+wanted_tab_href(
+	const AllWork *work,
+	const gchar   *base
+){
+	g_autofree gchar *escaped = NULL;
+
+	if (!work->searching)
+		return g_strdup(base);
+	escaped = g_uri_escape_string(work->search, NULL, FALSE);
+	return g_strdup_printf("%s%cq=%s", base, strchr(base, '?') != NULL ? '&' : '?', escaped);
+}
+
+/* The box Series: a GET form that keeps the tab, the reason and the series
+ * the address names, and starts again from the first page; with Clear, the
+ * same list without the search.  What is typed is matched against every
+ * managed series' name, case ignored, once it is two characters long. */
+static HtmxNode *
+wanted_search_form(const AllWork *work)
+{
+	HtmxDiv *bar = htmx_div_new();
+	HtmxForm *form = htmx_form_new();
+	HtmxLabel *label = htmx_label_new_for("wanted-series");
+	HtmxInput *input = htmx_input_new(HTMX_INPUT_TEXT);
+	HtmxButton *button = htmx_button_new_submit();
+	gboolean upgrades = work->filtered && work->filter == AXIS_TV_UPGRADE_WANTED;
+	const gchar *state = work->held ? "held" : upgrades ? "upgrade_wanted" : work->filtered ? "attention" : NULL;
+	g_autofree gchar *limit = g_strdup_printf("%d", WANTED_SEARCH_MAX);
+
+	htmx_element_add_class(HTMX_ELEMENT(bar), "list-bar");
+	htmx_element_set_attribute(HTMX_ELEMENT(form), "action", "/series/wanted");
+	htmx_element_set_attribute(HTMX_ELEMENT(form), "method", "get");
+	htmx_element_set_attribute(HTMX_ELEMENT(form), "role", "search");
+	htmx_element_add_class(HTMX_ELEMENT(form), "list-filter");
+	htmx_node_set_text_content(HTMX_NODE(label), "Series");
+	ADD(form, label);
+	htmx_element_set_id(HTMX_ELEMENT(input), "wanted-series");
+	htmx_input_set_name(input, "q");
+	htmx_input_set_placeholder(input, "Part of its name");
+	htmx_element_set_attribute(HTMX_ELEMENT(input), "maxlength", limit);
+	htmx_element_set_attribute(HTMX_ELEMENT(input), "autocomplete", "off");
+	if (work->search != NULL)
+		htmx_input_set_value(input, work->search);
+	ADD(form, input);
+	if (state != NULL)
+		ADD(form, axis_web_auth_hidden("state", state));
+	if (work->by_reason)
+		ADD(form, axis_web_auth_hidden("reason", axis_acquire_attention_name(work->reason)));
+	if (work->series_filter != 0) {
+		g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, work->series_filter);
+
+		ADD(form, axis_web_auth_hidden("series", id));
+	}
+	htmx_element_add_class(HTMX_ELEMENT(button), "button-small");
+	htmx_node_set_text_content(HTMX_NODE(button), "Filter");
+	ADD(form, button);
+	if (work->search != NULL) {
+		AllWork every = *work;
+		g_autofree gchar *href = NULL;
+
+		every.search = NULL;
+		every.searching = FALSE;
+		href = wanted_href(&every, TRUE);
+		ADD(form, axis_web_browser_link(href, "Clear"));
+	}
+	ADD(bar, form);
+	return HTMX_NODE(bar);
 }
 
 /* While one series' episodes are listed (?series=ID, which a series' page
@@ -4995,6 +5102,9 @@ wanted_done(
 
 			ADD(form, axis_web_auth_hidden("series", id));
 		}
+		/* (The list comes back with the same search.) */
+		if (work->searching)
+			ADD(form, axis_web_auth_hidden("q", work->search));
 	}
 	table = axis_web_table_new("series-wanted", wanted_columns);
 	body = htmx_tbody_new();
@@ -5069,22 +5179,33 @@ wanted_done(
 	htmx_element_add_class(HTMX_ELEMENT(tabs), "kind-tabs");
 	htmx_element_set_attribute(HTMX_ELEMENT(tabs), "aria-label", "Wanted episodes");
 	list = htmx_ul_new();
-	ADD(list, tab_item("/series/wanted", "All", total, !work->filtered));
-	ADD(list, tab_item("/series/wanted?state=attention", "Needs attention", work->counts[AXIS_TV_ATTENTION],
-		work->filtered && work->filter == AXIS_TV_ATTENTION && !work->held));
-	/* A part of "Needs attention", reached from the page of that name: its
-	 * tab is there only while it is the one open (its number is not known
-	 * to the other tabs, which do not read the searches). */
-	if (work->held)
-		ADD(list, tab_item("/series/wanted?state=held", "Waiting for Grab this one", held, TRUE));
-	if (work->counts[AXIS_TV_UPGRADE_WANTED] > 0 || upgrades)
-		ADD(list, tab_item("/series/wanted?state=upgrade_wanted", "Upgrade wanted", work->counts[AXIS_TV_UPGRADE_WANTED],
-			upgrades));
+	{
+		/* (Each keeps what the box Series holds.) */
+		g_autofree gchar *all_tab = wanted_tab_href(work, "/series/wanted");
+		g_autofree gchar *attention_tab = wanted_tab_href(work, "/series/wanted?state=attention");
+		g_autofree gchar *held_tab = wanted_tab_href(work, "/series/wanted?state=held");
+		g_autofree gchar *upgrade_tab = wanted_tab_href(work, "/series/wanted?state=upgrade_wanted");
+
+		ADD(list, tab_item(all_tab, "All", total, !work->filtered));
+		ADD(list, tab_item(attention_tab, "Needs attention", work->counts[AXIS_TV_ATTENTION],
+			work->filtered && work->filter == AXIS_TV_ATTENTION && !work->held));
+		/* A part of "Needs attention", reached from the page of that name: its
+		 * tab is there only while it is the one open (its number is not known
+		 * to the other tabs, which do not read the searches). */
+		if (work->held)
+			ADD(list, tab_item(held_tab, "Waiting for Grab this one", held, TRUE));
+		if (work->counts[AXIS_TV_UPGRADE_WANTED] > 0 || upgrades)
+			ADD(list, tab_item(upgrade_tab, "Upgrade wanted", work->counts[AXIS_TV_UPGRADE_WANTED], upgrades));
+	}
 	ADD(tabs, list);
 	ADD(content, tabs);
 	/* Needs attention: by why, and by series. */
 	if (work->filtered && !work->held && !upgrades)
 		ADD(content, reason_tabs(work));
+	ADD(content, wanted_search_form(work));
+	if (work->search != NULL && !work->searching)
+		ADD(content, axis_web_storage_text("help", "Type at least 2 characters of the name: until then, every series is "
+			"listed."));
 	if (work->series_filter != 0)
 		ADD(content, series_filter_line(work));
 	ADD(table, body);
@@ -5099,10 +5220,17 @@ wanted_done(
 		if (form != NULL)
 			ADD(unused, form);
 		g_object_unref(unused);
-		ADD(content, axis_web_storage_text("no-results", upgrades ? "No episode on disk is wanted for an upgrade." :
-			work->held ? "No episode has a release that waits for Grab this one." :
-			work->by_reason ? "No episode needs attention for this reason." :
-			work->filtered ? "No episode needs attention." : "No episode is wanted."));
+		if (work->searching) {
+			g_autofree gchar *none = g_strdup_printf("No episode of a series whose name contains \"%s\" is on this "
+				"list. Select Clear to see every series.", work->search);
+
+			ADD(content, axis_web_storage_text("no-results", none));
+		} else {
+			ADD(content, axis_web_storage_text("no-results", upgrades ? "No episode on disk is wanted for an upgrade." :
+				work->held ? "No episode has a release that waits for Grab this one." :
+				work->by_reason ? "No episode needs attention for this reason." :
+				work->filtered ? "No episode needs attention." : "No episode is wanted."));
+		}
 	} else if (form != NULL) {
 		g_autofree gchar *help = NULL;
 
@@ -5164,6 +5292,11 @@ handle_wanted(
 	work->admin = axis_web_request_is_admin(request);
 	work->after = query_value(request, "after", 24);
 	work->before = query_value(request, "before", 24);
+	/* The box Series: at most its length in characters; filtering from two. */
+	work->search = query_value(request, "q", WANTED_SEARCH_MAX * 4);
+	if (work->search != NULL && g_utf8_strlen(work->search, -1) > WANTED_SEARCH_MAX)
+		g_clear_pointer(&work->search, g_free);
+	work->searching = work->search != NULL && g_utf8_strlen(work->search, -1) >= WANTED_SEARCH_MIN;
 	return axis_tv_web_dispatch(user_data, request, wanted_run, wanted_done, work, all_work_free);
 }
 
@@ -5177,6 +5310,7 @@ typedef struct
 	gboolean              by_reason;
 	AxisAcquireAttention  reason;
 	gint64                series_filter;
+	gchar                *search;	/* the box Series, to come back to */
 	gchar                *user;
 	AxisWebUnmonitored    counts;
 	GError               *error;
@@ -5188,6 +5322,7 @@ unmonitor_work_free(gpointer data)
 	UnmonitorWork *work = data;
 
 	g_clear_pointer(&work->ids, g_array_unref);
+	g_free(work->search);
 	g_free(work->user);
 	g_clear_error(&work->error);
 	g_free(work);
@@ -5291,6 +5426,11 @@ unmonitor_done(
 		g_string_append_printf(location, "&reason=%s", axis_acquire_attention_name(work->reason));
 	if (work->series_filter != 0)
 		g_string_append_printf(location, "&series=%" G_GINT64_FORMAT, work->series_filter);
+	if (work->search != NULL) {
+		g_autofree gchar *escaped = g_uri_escape_string(work->search, NULL, FALSE);
+
+		g_string_append_printf(location, "&q=%s", escaped);
+	}
 	axis_web_storage_audit(request, "episodes: monitoring stopped for %u of %u", work->counts.stopped,
 		work->ids->len);
 	if (work->counts.stopped > 0)
@@ -5307,6 +5447,7 @@ handle_unmonitor(
 ){
 	UnmonitorWork *work = g_new0(UnmonitorWork, 1);
 	const gchar *series = htmx_request_get_form_value(request, "series");
+	const gchar *search = htmx_request_get_form_value(request, "q");
 	guint64 value = 0;
 
 	work->ids = g_array_new(FALSE, FALSE, sizeof(gint64));
@@ -5315,6 +5456,15 @@ handle_unmonitor(
 		&work->reason);
 	if (series != NULL && g_ascii_string_to_unsigned(series, 10, 1, G_MAXINT64, &value, NULL))
 		work->series_filter = (gint64)value;
+	/* The search the list was filtered by, as the list reads it; anything
+	 * else is left out of the way back. */
+	if (search != NULL && strlen(search) <= WANTED_SEARCH_MAX * 4 && g_utf8_validate(search, -1, NULL)) {
+		g_autofree gchar *stripped = g_strstrip(g_strdup(search));
+		glong n = g_utf8_strlen(stripped, -1);
+
+		if (n >= WANTED_SEARCH_MIN && n <= WANTED_SEARCH_MAX)
+			work->search = g_steal_pointer(&stripped);
+	}
 	if (!axis_web_unmonitor_posted(request, work->ids, &work->all) || (work->all && !work->by_reason)) {
 		gboolean none = work->ids->len == 0 && !work->all;
 

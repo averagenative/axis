@@ -183,10 +183,12 @@ What Axis checks first:
   changed after you looked the video up, nothing is downloaded and the page
   asks you to look it up again.
 
-If the video runs much longer or shorter than the episode's runtime, the
-confirmation says so. The import then stops and asks you, on the import's
-page, to confirm it with **Import anyway**. The limit is the setting
-**Runtime difference that blocks an import**, and at least 10 minutes.
+If the video runs much shorter than the episode's runtime, or more than 3
+times as long, the confirmation says so. The import then stops and asks you,
+on the import's page, to confirm it with **Import anyway**. The limit for a
+shorter video is the setting **Runtime difference that blocks an import**,
+and at least 10 minutes. A video that runs longer, but not 3 times as long,
+is imported, and the import's page notes that it ran long.
 
 If the download fails, Axis doesn't put the video on the series' blocklist
 and doesn't search for the episode by itself. The episode is wanted again:

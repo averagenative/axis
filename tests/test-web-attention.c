@@ -2738,6 +2738,129 @@ test_wanted_unmonitor_series(Fixture *fx, gconstpointer data)
 	assert_contains(board, "1 series needs attention");
 }
 
+/* Spec (tv): The box Series on Wanted: name contains, case ignored, from two
+ * characters, in the counting itself; kept by the tabs, the reasons, the
+ * pages and the buttons. */
+static void
+test_wanted_series_search(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *expected = NULL;
+	gint64 morning;
+	gint64 watch;
+	gint64 low_water;
+	gint64 slack;
+	gint64 mooring;
+	gint64 fog;
+
+	start(fx);
+	morning = qi(fx, "WITH t AS (INSERT INTO meta_title (kind, title, year, status, provider, provider_id) VALUES"
+		" ('series', 'The Morning Tide Report', 2019, 'ended', 'fixture', 's1') RETURNING id)"
+		" INSERT INTO series (title_id, quality_profile_id) SELECT id, (SELECT id FROM quality_profile"
+		" WHERE slug = 'balanced') FROM t RETURNING id");
+	watch = qi(fx, "WITH t AS (INSERT INTO meta_title (kind, title, year, status, provider, provider_id) VALUES"
+		" ('series', 'Harbour Watch', 2020, 'ended', 'fixture', 's2') RETURNING id)"
+		" INSERT INTO series (title_id, quality_profile_id) SELECT id, (SELECT id FROM quality_profile"
+		" WHERE slug = 'balanced') FROM t RETURNING id");
+	sql(fx, "INSERT INTO series_season (series_id, number, monitored) VALUES (%" G_GINT64_FORMAT ", 1, true), (%"
+		G_GINT64_FORMAT ", 1, true)", morning, watch);
+	low_water = qi(fx, "INSERT INTO series_episode (series_id, season_number, number, title, air_date, monitored)"
+		" VALUES (%" G_GINT64_FORMAT ", 1, 1, 'Low Water', DATE '2019-03-04', true) RETURNING id", morning);
+	slack = qi(fx, "INSERT INTO series_episode (series_id, season_number, number, title, air_date, monitored)"
+		" VALUES (%" G_GINT64_FORMAT ", 1, 1, 'Slack Tide', DATE '2020-05-01', true) RETURNING id", watch);
+	mooring = qi(fx, "INSERT INTO series_episode (series_id, season_number, number, title, air_date, monitored)"
+		" VALUES (%" G_GINT64_FORMAT ", 1, 2, 'Mooring Lines', DATE '2020-05-08', true) RETURNING id", watch);
+	fog = qi(fx, "INSERT INTO series_episode (series_id, season_number, number, title, air_date, monitored)"
+		" VALUES (%" G_GINT64_FORMAT ", 1, 3, 'Fog Bell', DATE '2020-05-15', true) RETURNING id", watch);
+	clock_at(fx, 6);
+
+	/* The box, empty, on every tab; no Clear while it is empty. */
+	body = body_of(fx, fx->admin, "/series/wanted");
+	assert_contains(body, "<label for=\"wanted-series\">Series</label>");
+	assert_contains(body, "name=\"q\"");
+	assert_contains(body, "Low Water");
+	assert_contains(body, "Fog Bell");
+	assert_lacks(body, ">Clear<");
+	g_clear_pointer(&body, g_free);
+
+	/* Part of the name, in another case: that series' episodes alone, the
+	 * tabs counting them alone and keeping the search. */
+	body = body_of(fx, fx->admin, "/series/wanted?state=attention&q=hARBOUR");
+	assert_contains(body, "Fog Bell");
+	assert_contains(body, "Slack Tide");
+	assert_lacks(body, "Low Water");
+	assert_contains(body, "value=\"hARBOUR\"");
+	assert_contains(body, "href=\"/series/wanted?q=hARBOUR\"");
+	assert_contains(body, "href=\"/series/wanted?state=attention&amp;q=hARBOUR\"");
+	assert_contains(body, "href=\"/series/wanted?state=attention&amp;reason=no_root&amp;q=hARBOUR\"");
+	assert_contains(body, "<span>Needs attention</span><span class=\"tab-count\">3</span>");
+	assert_contains(body, "href=\"/series/wanted?state=attention\">Clear</a>");
+	/* The form keeps the tab; the form that stops keeps the search. */
+	assert_contains(body, "name=\"state\" value=\"attention\"");
+	assert_contains(body, "name=\"q\" value=\"hARBOUR\"");
+	g_clear_pointer(&body, g_free);
+
+	/* One reason within the search: the button for all of them counts the
+	 * search's episodes alone. */
+	body = body_of(fx, fx->admin, "/series/wanted?state=attention&reason=no_root&q=watch");
+	assert_contains(body, "Stop monitoring all 3 that need attention for this reason");
+	assert_lacks(body, "Low Water");
+	assert_contains(body, "name=\"reason\" value=\"no_root\"");
+	g_clear_pointer(&body, g_free);
+	body = body_of(fx, fx->admin, "/series/wanted?state=attention&reason=no_root&q=tide");
+	assert_contains(body, "Stop monitoring all 1 that need attention for this reason");
+	assert_contains(body, "Low Water");
+	assert_lacks(body, "Fog Bell");
+	g_clear_pointer(&body, g_free);
+
+	/* One character: no filter, and the page says why. */
+	body = body_of(fx, fx->admin, "/series/wanted?q=w");
+	assert_contains(body, "Type at least 2 characters of the name: until then, every series is listed.");
+	assert_contains(body, "Low Water");
+	assert_contains(body, "Fog Bell");
+	g_clear_pointer(&body, g_free);
+
+	/* Nothing matches: said, with the way back. */
+	body = body_of(fx, fx->admin, "/series/wanted?q=Lighthouse");
+	assert_contains(body, "No episode of a series whose name contains &quot;Lighthouse&quot; is on this list.");
+	assert_lacks(body, "Low Water");
+	g_clear_pointer(&body, g_free);
+
+	/* A % or _ is matched as itself. */
+	body = body_of(fx, fx->admin, "/series/wanted?q=%25%25");
+	assert_contains(body, "No episode of a series whose name contains");
+	g_clear_pointer(&body, g_free);
+
+	/* Every one of the reason the searched list listed; back to the same
+	 * search. */
+	form = g_strdup_printf("which=all&reason=no_root&q=watch&all=%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT ",%"
+		G_GINT64_FORMAT, slack, mooring, fog);
+	{
+		AxisTestReply reply = post_as(fx, fx->admin, TRUE, "/series/wanted/unmonitor", form);
+
+		g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/series/wanted?state=attention&reason=no_root"
+			"&q=watch&stopped=3&done=unmonitored&at=wanted-list#wanted-list");
+		body = followed(fx, fx->admin, &reply);
+		axis_test_reply_clear(&reply);
+	}
+	assert_contains(body, "3 episodes are no longer monitored");
+	assert_contains(body, "value=\"watch\"");
+	g_clear_pointer(&body, g_free);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series_episode WHERE id = %" G_GINT64_FORMAT " AND monitored",
+		low_water), ==, 1);
+	/* A search that is not one the list takes is not carried back. */
+	g_clear_pointer(&form, g_free);
+	form = g_strdup_printf("which=picked&q=w&pick_%" G_GINT64_FORMAT "=yes", low_water);
+	{
+		AxisTestReply reply = post_as(fx, fx->admin, TRUE, "/series/wanted/unmonitor", form);
+
+		expected = g_strdup("/series/wanted?state=attention&stopped=1&done=unmonitored&at=wanted-list#wanted-list");
+		g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, expected);
+		axis_test_reply_clear(&reply);
+	}
+}
+
 
 /* Finding 2: a disk this daemon has not checked is not judged by the age its
  * row gives. */
@@ -5430,6 +5553,7 @@ main(int argc, char **argv)
 	ADD("/web-attention/person/series-count-begins-again", test_series_count_begins_again);
 	ADD("/web-attention/person/wanted-unmonitor-movies", test_wanted_unmonitor_movies);
 	ADD("/web-attention/person/wanted-unmonitor-series", test_wanted_unmonitor_series);
+	ADD("/web-attention/person/wanted-series-search", test_wanted_series_search);
 	AXIS_TEST_ADD_DB_CASE("/web-attention/review/disk-not-checked-yet", Fixture, OFFLINE_BEFORE_START,
 		test_disk_not_checked_yet);
 	ADD("/web-attention/review/reason-changes", test_reason_changes_keep_the_clock);

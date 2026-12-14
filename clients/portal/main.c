@@ -10,7 +10,9 @@
  * There is no option for the token: it comes from a file or the environment
  * (axis-portal-config.h), never from the command line, where every user of
  * the machine could read it.  The program talks to the daemon through the
- * portal API only, holds no database connection and writes no file.
+ * portal API only, holds no database connection, and writes no file but its
+ * own log files (axis.log and access.log, core/axis-log-files.h), and those
+ * only in log_dir, when it is set.
  */
 
 #include <glib.h>
@@ -29,6 +31,7 @@
 #include "axis-version.h"
 #include "core/axis-crash.h"
 #include "core/axis-log.h"
+#include "core/axis-log-files.h"
 
 #define TOKEN_VARIABLE "AXIS_PORTAL_TOKEN"
 
@@ -144,6 +147,45 @@ healthcheck(const AxisPortalConfig *config)
 	return 0;
 }
 
+/*
+ * The log files (core/axis-log-files.h), in log_dir alone: axis.log, every
+ * line standard error gets, and access.log, a line for each request (the
+ * access log is installed with the pages, axis-portal-app.c).  A folder that
+ * cannot be written is said once; the portal goes on without the files, and
+ * its log still goes to standard error.
+ */
+static void
+open_log_files(const AxisPortalConfig *config)
+{
+	g_autoptr(GError) error = NULL;
+	AxisLogFilesOptions options;
+	AxisLogFiles *files;
+
+	if (config->log_dir == NULL) {
+		axis_log_files_set_off(NULL, NULL);
+		return;
+	}
+	axis_log_files_options_init(&options);
+	options.dir = config->log_dir;
+	options.max_bytes = config->log_max_size;
+	options.keep = config->log_keep;
+	options.keep_audit = config->log_keep;
+	options.max_total = config->log_max_total;
+	files = axis_log_files_open(&options, &error);
+	if (files == NULL) {
+		axis_log_files_keep_early(FALSE);
+		axis_log_files_set_off(config->log_dir, error->message);
+		g_warning("log files: the portal writes no log files: %s. It goes on without them; its log still goes to "
+			"standard error. Make the folder writable by the portal's user, or set log_dir (AXIS_PORTAL_LOG_DIR), "
+			"and restart", error->message);
+		return;
+	}
+	axis_log_files_install(files);
+	g_message("log files: in %s (axis.log, access.log; each rotated at %" G_GUINT64_FORMAT " bytes, %u kept, %"
+		G_GUINT64_FORMAT " bytes in all at most)", config->log_dir, options.max_bytes, options.keep,
+		options.max_total);
+}
+
 static int
 run(const AxisPortalConfig *config)
 {
@@ -157,6 +199,10 @@ run(const AxisPortalConfig *config)
 
 	axis_log_init(config->log_level);
 	axis_log_set_format(config->log_format);
+	/* The lines of the start are kept until the log files are open, and are
+	 * the first lines of axis.log then. */
+	if (config->log_dir != NULL)
+		axis_log_files_keep_early(TRUE);
 	/* A fatal signal leaves its stack in the log (axis-crash.h). */
 	axis_crash_report_install("axis-portal", "axis-portal " AXIS_VERSION " (" AXIS_GIT_SHA ")");
 	g_message("axis-portal %s (%s) starts: %s", AXIS_VERSION, AXIS_GIT_SHA, settings);
@@ -173,10 +219,12 @@ run(const AxisPortalConfig *config)
 		g_warning("the daemon's address is plain http to %s, which is not this machine: the portal's token, and "
 			"every password and session that passes through, cross that network unencrypted (allow_insecure_http is "
 			"set)", config->host);
+	open_log_files(config);
 
 	app = axis_portal_app_new(config, &error);
 	if (app == NULL) {
 		g_printerr("axis-portal: %s\n", error->message);
+		axis_log_files_shutdown();
 		return 1;
 	}
 	server = htmx_server_new();
@@ -186,6 +234,7 @@ run(const AxisPortalConfig *config)
 		g_printerr("axis-portal: cannot listen on %s:%u: %s\n", config->listen_host, (guint)config->listen_port,
 			error->message);
 		axis_portal_app_free(app);
+		axis_log_files_shutdown();
 		return 1;
 	}
 	g_message("listening on %s:%u", config->listen_host, (guint)config->listen_port);
@@ -200,6 +249,8 @@ run(const AxisPortalConfig *config)
 	axis_portal_app_stop(app);
 	htmx_server_stop(server);
 	axis_portal_app_free(app);
+	/* What is queued is written before the program ends. */
+	axis_log_files_shutdown();
 	return 0;
 }
 

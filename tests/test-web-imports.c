@@ -771,6 +771,19 @@ test_pages(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Colliery (2004)");
 	assert_contains(reply.body, "Import a movie by hand");
 	assert_contains(reply.body, ">Imports<");
+	/* Leftovers in the download folders has its place under Activity, right
+	 * after Imports, whether or not anything is left. */
+	{
+		const gchar *imports = strstr(reply.body, "href=\"/imports\"");
+		const gchar *leftovers = strstr(reply.body, "href=\"/downloads/leftovers\">Download leftovers</a>");
+		const gchar *jobs = strstr(reply.body, "href=\"/jobs\"");
+
+		g_assert_nonnull(imports);
+		g_assert_nonnull(leftovers);
+		g_assert_nonnull(jobs);
+		g_assert_true(imports < leftovers && leftovers < jobs);
+		g_assert_null(strstr(leftovers + 1, "href=\"/downloads/leftovers\""));
+	}
 	assert_csp_clean(reply.body);
 	axis_test_web_assert_tables(reply.body);
 	save_page("imports.html", reply.body);
@@ -787,6 +800,8 @@ test_pages(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "Rokan (1998)");
 	assert_lacks(reply.body, "Import a movie by hand");
+	/* Not offered to whom it is refused. */
+	assert_lacks(reply.body, "Download leftovers");
 	axis_test_reply_clear(&reply);
 
 	/* A blocked import: its reasons and what resolves it. */
@@ -1352,6 +1367,19 @@ test_leftovers_page(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "/usenet/complete/axis");
 	assert_lacks(reply.body, "Saltmarsh.Signal.2019");
 	assert_contains(reply.body, "/downloads/leftovers/delete?client=");
+	/* Its menu entry, under Activity, is the one marked. */
+	{
+		const gchar *label = strstr(reply.body, ">Download leftovers</a>");
+		const gchar *start = label;
+		g_autofree gchar *tag = NULL;
+
+		g_assert_nonnull(label);
+		while (start > reply.body && strncmp(start, "<a ", 3) != 0)
+			start--;
+		tag = g_strndup(start, (gsize)(label - start));
+		assert_contains(tag, "href=\"/downloads/leftovers\"");
+		assert_contains(tag, "aria-current=\"page\"");
+	}
 	axis_test_reply_clear(&reply);
 	/* Nothing was deleted by looking. */
 	g_assert_true(g_file_test(old_file, G_FILE_TEST_IS_REGULAR));

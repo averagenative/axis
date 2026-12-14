@@ -84,8 +84,31 @@ action_form(
 	return form;
 }
 
-/* A requester's change of role: the role, a new password for it, and one
- * button. */
+/* One password box of a row of the accounts' table, its label read by a
+ * screen reader only (the placeholder says the same). */
+static void
+password_box(
+	HtmxNode    *form,
+	const gchar *input_id,
+	const gchar *name,
+	const gchar *words
+){
+	HtmxInput *input = htmx_input_new(HTMX_INPUT_PASSWORD);
+	HtmxLabel *text = htmx_label_new_for(input_id);
+
+	htmx_element_add_class(HTMX_ELEMENT(text), "visually-hidden");
+	htmx_node_set_text_content(HTMX_NODE(text), words);
+	htmx_element_set_id(HTMX_ELEMENT(input), input_id);
+	htmx_input_set_name(input, name);
+	htmx_input_set_required(input, TRUE);
+	htmx_input_set_placeholder(input, words);
+	htmx_element_set_attribute(HTMX_ELEMENT(input), "autocomplete", "new-password");
+	axis_web_auth_add(form, text);
+	axis_web_auth_add(form, input);
+}
+
+/* A requester's change of role: the role, a new password for it typed
+ * twice, as the New account form asks, and one button. */
 static HtmxNode *
 role_form_with_password(
 	HtmxRequest *request,
@@ -96,20 +119,12 @@ role_form_with_password(
 ){
 	HtmxNode *form = axis_web_auth_post_form(request, action);
 	g_autofree gchar *input_id = g_strdup_printf("role-%s-password-%" G_GINT64_FORMAT, role, user_id);
-	HtmxInput *input = htmx_input_new(HTMX_INPUT_PASSWORD);
-	HtmxLabel *text = htmx_label_new_for(input_id);
+	g_autofree gchar *confirm_id = g_strdup_printf("role-%s-password-confirm-%" G_GINT64_FORMAT, role, user_id);
 
 	htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
 	axis_web_auth_add(form, axis_web_auth_hidden("role", role));
-	htmx_element_add_class(HTMX_ELEMENT(text), "visually-hidden");
-	htmx_node_set_text_content(HTMX_NODE(text), "New password for the new role");
-	htmx_element_set_id(HTMX_ELEMENT(input), input_id);
-	htmx_input_set_name(input, "password");
-	htmx_input_set_required(input, TRUE);
-	htmx_input_set_placeholder(input, "New password for the new role");
-	htmx_element_set_attribute(HTMX_ELEMENT(input), "autocomplete", "new-password");
-	axis_web_auth_add(form, text);
-	axis_web_auth_add(form, input);
+	password_box(form, input_id, "password", "New password for the new role");
+	password_box(form, confirm_id, "password_confirm", "Password again");
 	axis_web_auth_add(form, axis_web_auth_button(label, NULL));
 	return form;
 }
@@ -767,11 +782,10 @@ user_actions(
 	g_autofree gchar *password = g_strconcat(base, "/password", NULL);
 	g_autofree gchar *remove = g_strconcat(base, "/delete", NULL);
 	g_autofree gchar *input_id = g_strdup_printf("password-%" G_GINT64_FORMAT, user->id);
+	g_autofree gchar *again_id = g_strdup_printf("password-confirm-%" G_GINT64_FORMAT, user->id);
 	g_autofree gchar *confirm = g_strdup_printf("Delete the account %s?", user->username);
 	HtmxNode *reset = axis_web_auth_post_form(request, password);
 	HtmxNode *delete_form;
-	HtmxInput *input = htmx_input_new(HTMX_INPUT_PASSWORD);
-	HtmxLabel *label = htmx_label_new_for(input_id);
 
 	htmx_element_add_class(HTMX_ELEMENT(actions), "actions");
 
@@ -801,16 +815,10 @@ user_actions(
 		axis_web_auth_add(actions, action_form(request, end, NULL, NULL, end_label, NULL));
 	}
 
+	/* Typed twice, as on the New account form. */
 	htmx_element_add_class(HTMX_ELEMENT(reset), "inline-form");
-	htmx_element_add_class(HTMX_ELEMENT(label), "visually-hidden");
-	htmx_node_set_text_content(HTMX_NODE(label), "New password");
-	htmx_element_set_id(HTMX_ELEMENT(input), input_id);
-	htmx_input_set_name(input, "password");
-	htmx_input_set_required(input, TRUE);
-	htmx_input_set_placeholder(input, "New password");
-	htmx_element_set_attribute(HTMX_ELEMENT(input), "autocomplete", "new-password");
-	axis_web_auth_add(reset, label);
-	axis_web_auth_add(reset, input);
+	password_box(reset, input_id, "password", "New password");
+	password_box(reset, again_id, "password_confirm", "Password again");
 	axis_web_auth_add(reset, axis_web_auth_button("Set password", NULL));
 	axis_web_auth_add(actions, reset);
 
@@ -828,12 +836,33 @@ user_actions(
 	return HTMX_NODE(cell);
 }
 
+/* What another part of Axis says on the Users page (AxisAuthUsersWarningFunc). */
+typedef struct
+{
+	gchar *words;
+	gchar *href;
+	gchar *label;
+} UsersWarning;
+
+static void
+users_warning_free(gpointer data)
+{
+	UsersWarning *warning = data;
+
+	g_free(warning->words);
+	g_free(warning->href);
+	g_free(warning->label);
+	g_free(warning);
+}
+
+/* The Users page; @warning (nullable) is said under its introduction. */
 static HtmxResponse *
-users_page(
-	HtmxRequest *request,
-	guint        status,
-	gboolean     error,
-	const gchar *message
+users_page_warned(
+	HtmxRequest        *request,
+	guint               status,
+	gboolean            error,
+	const gchar        *message,
+	const UsersWarning *warning
 ){
 	AxisWebAuth *auth = axis_web_auth_from_request(request);
 	const AxisAuthState *state = axis_web_auth_state(request);
@@ -869,6 +898,13 @@ users_page(
 		"can ask for a movie or a series while the Requests module is on, but change nothing else. A requester "
 		"cannot log in here at all: the account is for the request portal only, and its password needs at least 12 "
 		"characters. A requester given another role gets a new password in the same step."));
+	if (warning != NULL && warning->words != NULL) {
+		HtmxA *fix = htmx_a_new_with_href(warning->href);
+
+		axis_web_auth_add(content, axis_web_auth_notice(TRUE, warning->words));
+		htmx_node_set_text_content(HTMX_NODE(fix), warning->label);
+		axis_web_auth_add(content, fix);
+	}
 	axis_web_notice_begin(&place, request, error, g_strdup(message), HTMX_NODE(content));
 	htmx_element_set_id(HTMX_ELEMENT(accounts), "accounts");
 	axis_web_notice_put(&place, accounts, "accounts");
@@ -936,11 +972,52 @@ users_page(
 }
 
 static HtmxResponse *
+users_page(
+	HtmxRequest *request,
+	guint        status,
+	gboolean     error,
+	const gchar *message
+){
+	return users_page_warned(request, status, error, message, NULL);
+}
+
+static void
+users_warning_work(
+	AxisWebAuth *auth,
+	gpointer     data
+){
+	UsersWarning *warning = data;
+
+	if (!auth->users_warning(&warning->words, &warning->href, &warning->label, auth->users_warning_data)) {
+		g_clear_pointer(&warning->words, g_free);
+		g_clear_pointer(&warning->href, g_free);
+		g_clear_pointer(&warning->label, g_free);
+	}
+}
+
+static HtmxResponse *
+users_warning_done(
+	AxisWebAuth *auth,
+	HtmxRequest *request,
+	gpointer     data
+){
+	return users_page_warned(request, 200, FALSE, users_message(htmx_request_get_query_param(request, "done")), data);
+}
+
+static HtmxResponse *
 handle_users(
 	HtmxRequest *request,
 	GHashTable  *params,
 	gpointer     user_data
 ){
+	AxisWebAuth *auth = axis_web_auth_from_request(request);
+
+	/* What the Requests module has to say of the accounts is read off the
+	 * main loop; only while it is on, as its link below. */
+	if (auth->users_warning != NULL && auth->pool != NULL && auth->web != NULL &&
+	    axis_module_registry_is_enabled(axis_web_get_registry(auth->web), "requests"))
+		return axis_web_auth_dispatch(auth, request, users_warning_work, users_warning_done,
+			g_new0(UsersWarning, 1), users_warning_free);
 	return users_page(request, 200, FALSE,
 		users_message(htmx_request_get_query_param(request, "done")));
 }
@@ -1164,6 +1241,16 @@ axis_web_auth_set_account_gone(
 	self->account_gone_data = user_data;
 }
 
+void
+axis_web_auth_set_users_warning(
+	AxisWebAuth              *self,
+	AxisAuthUsersWarningFunc  func,
+	gpointer                  user_data
+){
+	self->users_warning = func;
+	self->users_warning_data = user_data;
+}
+
 static HtmxResponse *
 user_done(
 	AxisWebAuth *auth,
@@ -1280,6 +1367,8 @@ user_change(
 		problem = axis_auth_check_password(password);
 		if (problem != NULL)
 			return users_page(request, 400, TRUE, problem);
+		if (g_strcmp0(password, htmx_request_get_form_value(request, "password_confirm")) != 0)
+			return users_page(request, 400, TRUE, "The two passwords do not match.");
 	}
 
 	work = g_new0(UserWork, 1);
@@ -1391,6 +1480,9 @@ handle_reset_password(
 		problem = axis_user_check_requester_password(target->username, password);
 	if (problem != NULL)
 		return users_page(request, 400, TRUE, problem);
+	/* Typed twice, as on the New account form. */
+	if (g_strcmp0(password, htmx_request_get_form_value(request, "password_confirm")) != 0)
+		return users_page(request, 400, TRUE, "The two passwords do not match.");
 
 	work = g_new0(PasswordWork, 1);
 	work->user_id = id;

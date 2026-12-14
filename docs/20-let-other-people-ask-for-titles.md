@@ -56,6 +56,12 @@ the profile, and no request is approved automatically.
    | **Declined** | An administrator declined the last request for it. You can ask again. |
    | **Closed to requests** | An administrator decided that nobody can ask for it. |
 
+   On a card in search results and on **Discover**, a title that is in the
+   library or being downloaded shows the state of the **Movies** or **TV**
+   page in place of **Available** or **Downloading**, for example **In
+   library**: one mark, not two with the same meaning. The title's own page
+   shows both.
+
 3. Select **Request**. Axis shows "Requested. It waits for an administrator."
 
 A movie that is not out yet is looked for only when it is out. By default,
@@ -187,6 +193,20 @@ request that lists more than three seasons waits for you. A request also
 waits when no default folder and profile are set, or when one of them was
 removed. The request's row says why it waits.
 
+When a switch is on and a default that it needs is missing, Axis says so in
+three places, each with the link **Set the defaults** to the **Defaults**
+card:
+
+- On the person's row, for example "Automatic approval is on for this
+  person, but the library folder for requested movies and the quality
+  profile for requested movies are missing, so their movie requests wait for
+  you."
+- In the **New accounts** card, when a switch for new accounts is on, with
+  "new accounts" in place of "this person".
+- On the **User accounts** page, with the number of people whose requests
+  wait for that reason. An administrator's account and a disabled account
+  are not counted.
+
 To have new accounts start with automatic approval, use the **New accounts**
 card at the top of the same page:
 
@@ -299,6 +319,16 @@ running, and a login page at your own address.
 deployment guide explains the networks, what the reverse proxy must do, and
 what someone who takes over the portal can and cannot do.
 
+To keep the portal's own log in files, with a line for each page a
+requester opens, set `AXIS_PORTAL_LOG_DIR` and give the portal a volume
+there. Each example has the lines to uncomment. The portal then writes
+`axis.log` and `access.log` in that folder and rotates them itself. A line
+of `access.log` names the requester's account, the address the request came
+from, the path, and the status, and never a password, a cookie, the token or
+what was searched for. The daemon's **Log files** page does not list these
+files: read them in the portal's folder. See
+[The request portal's log files](../deploy/README.md#the-request-portals-log-files).
+
 ### What a requester does in the portal
 
 1. Open the portal's address and log in.
@@ -325,6 +355,14 @@ what someone who takes over the portal can and cannot do.
    movie that is not out yet says when Axis looks for it. To take back a
    request that still waits, select **Withdraw**. **My requests** opens
    again and says "The request is withdrawn."
+
+When something goes wrong, for example a title that is not there any more
+or a form that has expired, the portal shows a page that says so. Below the
+message, **Back to the page you came from** returns to the portal's page you
+were on, such as your search, and **Back to the main page** (or **Go to the
+main page**, when you are not logged in) opens the first page. The first link
+is there only when the browser says that you came from a page of this same
+portal; it is never shown for another site's page.
 
 A requester cannot change a password in the portal. You set it on the
 **Users** page.
@@ -397,7 +435,8 @@ the portal. If you change your own role, you are logged out. Axis refuses to
 make the only enabled administrator a requester.
 
 To give a requester another role, type a new password in the field beside
-**Change role to user** or **Change role to administrator**. The person typed
+**Change role to user** or **Change role to administrator**, and the same
+password again in **Password again**. The person typed
 the old password into the portal, so it must not open Axis's own pages: Axis
 refuses the change without a new password, or with the one the account has
 now. The new password follows the rule of the new role (at least 10
@@ -541,6 +580,21 @@ ask for the title either.
   the daemon's main port is open in this example. The script posted the
   administrator's correct password to it: Axis answered as for a wrong
   password and made no session.
+- **Back to the page you came from** on the portal's error page is covered by
+  the test suite: a page of the portal, another site, another port or
+  scheme, an address with a user name, a malformed one, and none. It has not
+  been tried in a real browser.
+- One state mark on a card for a title in the library or being downloaded
+  is covered by the test suite, for search results. **Discover** draws the
+  same piece and was not tested separately.
+- The warnings about a missing default for automatic approval, on a
+  person's row, in **New accounts** and on the **User accounts** page, are
+  covered by the test suite.
+- The portal's own log files (`AXIS_PORTAL_LOG_DIR`) are covered by the test
+  suite, under the sanitizers: the real `axis-portal` against a real Axis
+  wrote `axis.log` and `access.log` with the requester's name and the
+  forwarded address, and no query string, password, cookie or token. The
+  commented lines of the examples have not been run in a container.
 - Not run: Docker, the Kubernetes manifests of the portal on a cluster of more
   than one node, a reverse proxy in front of the Quadlet example, a certificate from a real
   certificate authority, a real browser, and a phone.

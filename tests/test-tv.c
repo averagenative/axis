@@ -4342,6 +4342,67 @@ test_import_blocked(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* The runtime check of an episode's file (each file here runs 45 minutes):
+ * longer than the episode but at most 3 times as long is imported with a
+ * note on the file; more than 3 times as long is blocked; shorter is held
+ * to the setting, as before.  (The files are small: the profile's size per
+ * minute, which a known runtime brings in, is overridden on each.) */
+static void
+test_import_runtime_episode(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const arrival[] = { ARRIVAL_FILE, NULL };
+	static const gchar *const low_tide[] = { LOW_TIDE_FILE, NULL };
+	static const gchar *const second[] = { "Harbour.Lights.S02E01.1080p.WEB-DL.DDP5.1.H.264-NTb.mkv", NULL };
+	g_autofree gchar *one = NULL;
+	g_autofree gchar *two = NULL;
+	g_autofree gchar *three = NULL;
+	g_autofree gchar *note = NULL;
+	g_autofree gchar *why = NULL;
+	gint64 series = add_series(fx);
+	gint64 import_id;
+
+	exec(fx, "UPDATE series_episode SET runtime_minutes = CASE WHEN season_number = 1 AND number = 1 THEN 20"
+		" WHEN season_number = 1 AND number = 2 THEN 10 WHEN season_number = 2 AND number = 1 THEN 90 END"
+		" WHERE series_id = %" G_GINT64_FORMAT " AND ((season_number = 1 AND number IN (1, 2)) OR (season_number = 2"
+		" AND number = 1))", series);
+
+	/* 45 minutes for 20: past 25 percent and 10 minutes, not 3 times. */
+	one = g_strdup_printf("{%" G_GINT64_FORMAT "}", episode_id(fx, series, 1, 1));
+	write_download(fx, "Harbour.Lights.S01E01.WEB-DL", arrival);
+	import_id = request_import(fx, add_download(fx, series, "Harbour.Lights.S01E01.WEB-DL", "nzo_long", one));
+	exec(fx, "UPDATE import SET override_codes = '{quality}' WHERE id = %" G_GINT64_FORMAT, import_id);
+	assert_import(fx, import_id, "imported");
+	assert_ep(fx, series, 1, 1, AXIS_TV_UPGRADE_WANTED, NULL);
+	note = q(fx, "SELECT string_agg(r->>'c' || '/' || (r->>'o') || ': ' || (r->>'t'), ' | ') FROM import_file f,"
+		" jsonb_array_elements(f.reasons) r WHERE f.import_id = %" G_GINT64_FORMAT " AND f.accepted", import_id);
+	assert_contains(note, "episode/false: Holds S01E01 (Arrival): imported.");
+	assert_contains(note, "runtime_long/false: Longer than expected: the file runs 45 min and S01E01 runs 20 min. A "
+		"longer episode file is blocked only when it runs more than 3 times as long, so it was not held for this.");
+	assert_qf(fx, "0", "SELECT jsonb_array_length(blockers)::text FROM import WHERE id = %" G_GINT64_FORMAT, import_id);
+
+	/* 45 minutes for 10: more than 3 times as long. */
+	two = g_strdup_printf("{%" G_GINT64_FORMAT "}", episode_id(fx, series, 1, 2));
+	write_download(fx, "Harbour.Lights.S01E02.WEB-DL", low_tide);
+	import_id = request_import(fx, add_download(fx, series, "Harbour.Lights.S01E02.WEB-DL", "nzo_three", two));
+	exec(fx, "UPDATE import SET override_codes = '{quality}' WHERE id = %" G_GINT64_FORMAT, import_id);
+	assert_import(fx, import_id, "blocked/runtime");
+	why = q(fx, "SELECT blockers->0->>'t' FROM import WHERE id = %" G_GINT64_FORMAT, import_id);
+	g_assert_cmpstr(why, ==, "The file runs 45 min; S01E02 runs 10 min: more than 3 times as long. A longer episode "
+		"file is blocked only then (Settings, Imports, \"Runtime difference that blocks an import\").");
+	assert_qf(fx, "true", "SELECT (blockers->0->>'o')::boolean::text FROM import WHERE id = %" G_GINT64_FORMAT, import_id);
+	g_clear_pointer(&why, g_free);
+
+	/* 45 minutes for 90: shorter, by the setting as before. */
+	three = g_strdup_printf("{%" G_GINT64_FORMAT "}", episode_id(fx, series, 2, 1));
+	write_download(fx, "Harbour.Lights.S02E01.WEB-DL", second);
+	import_id = request_import(fx, add_download(fx, series, "Harbour.Lights.S02E01.WEB-DL", "nzo_short", three));
+	exec(fx, "UPDATE import SET override_codes = '{quality}' WHERE id = %" G_GINT64_FORMAT, import_id);
+	assert_import(fx, import_id, "blocked/runtime");
+	why = q(fx, "SELECT blockers->0->>'t' FROM import WHERE id = %" G_GINT64_FORMAT, import_id);
+	assert_contains(why, "The file runs 45 min; S02E01 runs 1 h 30 min: more than \"Runtime difference that blocks an "
+		"import\" allows (25 percent, and at least 10 minutes; Settings, Imports).");
+}
+
 /* An upgrade of one episode leaves the other's file as it is. */
 static void
 test_import_upgrade(Fixture *fx, gconstpointer data)
@@ -12840,6 +12901,7 @@ main(int argc, char **argv)
 	ADD("/tv/import/extra", test_import_extra);
 	ADD("/tv/import/group-prefixed", test_import_group_prefixed);
 	ADD("/tv/import/blocked", test_import_blocked);
+	ADD("/tv/import/runtime-episode", test_import_runtime_episode);
 	ADD("/tv/import/upgrade", test_import_upgrade);
 	ADD("/tv/import/upgrade-refused-late", test_import_upgrade_refused_late);
 	ADD("/tv/import/keeps-double", test_import_keeps_double);
