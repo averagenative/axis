@@ -1774,6 +1774,10 @@ handle_person(
 }
 
 static const gchar *defaults_missing_words(const AxisRequestDefaults *defaults);
+static gchar *auto_missing_words(const AxisRequestDefaults *defaults, gboolean movies, gboolean series,
+	const gchar *who);
+static void add_auto_missing(HtmxNode *parent, const AxisRequestDefaults *defaults, gboolean movies,
+	gboolean series, const gchar *who);
 
 static void
 people_run(
@@ -1874,6 +1878,7 @@ people_done(
 			"Changing them changes nothing for accounts that exist: change those below. Automatic approval still "
 			"needs the default library folder and quality profile, and is still bounded by the person's limit and "
 			"by \"Most seasons approved automatically in one request\" (Settings, Requests)."));
+		add_auto_missing(newcard, &work->defaults, work->new_movies, work->new_series, "new accounts");
 		htmx_element_add_class(HTMX_ELEMENT(newform), "form");
 		ADD(newform, tick("new-auto-movies", "new_auto_movies",
 			"Approve movie requests automatically for new accounts", work->new_movies));
@@ -1917,6 +1922,10 @@ people_done(
 		} else {
 			HtmxNode *form = axis_web_auth_post_form(request, action);
 
+			/* Said at the switch that is on and cannot work yet. */
+			if (!person->disabled)
+				add_auto_missing(HTMX_NODE(controls), &work->defaults, person->auto_movies, person->auto_series,
+					"this person");
 			htmx_element_add_class(HTMX_ELEMENT(form), "form");
 			ADD(form, tick(movies_id, "auto_movies", "Approve their movie requests automatically",
 				person->auto_movies));
@@ -2113,6 +2122,118 @@ defaults_missing_words(const AxisRequestDefaults *defaults)
 }
 
 /*
+ * Automatic approval is on for @who (of movie requests when @movies, of
+ * series requests when @series), and a default that it needs is missing:
+ * the warning, naming each one as the Defaults card does; %NULL when
+ * nothing it needs is missing.
+ */
+static gchar *
+auto_missing_words(
+	const AxisRequestDefaults *defaults,
+	gboolean                   movies,
+	gboolean                   series,
+	const gchar               *who
+){
+	const gchar *missing[4];
+	g_autoptr(GString) list = g_string_new(NULL);
+	gboolean movies_lack = movies && !defaults->movies_ok;
+	gboolean series_lack = series && !defaults->series_ok;
+	guint n = 0;
+	guint i;
+
+	if (movies_lack && !defaults->movies_root_ok)
+		missing[n++] = "the library folder for requested movies";
+	if (movies_lack && !defaults->movies_profile_ok)
+		missing[n++] = "the quality profile for requested movies";
+	if (series_lack && !defaults->series_root_ok)
+		missing[n++] = "the library folder for requested series";
+	if (series_lack && !defaults->series_profile_ok)
+		missing[n++] = "the quality profile for requested series";
+	if (n == 0)
+		return NULL;
+	for (i = 0; i < n; i++) {
+		if (i > 0)
+			g_string_append(list, n == 2 ? " and " : i == n - 1 ? ", and " : ", ");
+		g_string_append(list, missing[i]);
+	}
+	return g_strdup_printf("Automatic approval is on for %s, but %s %s missing, so their %s wait for you.", who,
+		list->str, n == 1 ? "is" : "are", movies_lack && series_lack ? "movie and series requests" :
+		movies_lack ? "movie requests" : "series requests");
+}
+
+/* The warning above under @parent, with the way to the defaults. */
+static void
+add_auto_missing(
+	HtmxNode                  *parent,
+	const AxisRequestDefaults *defaults,
+	gboolean                   movies,
+	gboolean                   series,
+	const gchar               *who
+){
+	g_autofree gchar *words = auto_missing_words(defaults, movies, series, who);
+	HtmxA *set;
+
+	if (words == NULL)
+		return;
+	ADD(parent, axis_web_auth_notice(TRUE, words));
+	set = htmx_a_new_with_href("/requests#defaults");
+	htmx_node_set_text_content(HTMX_NODE(set), "Set the defaults");
+	ADD(parent, set);
+}
+
+/*
+ * For the Users page (AxisAuthUsersWarningFunc), on a worker: automatic
+ * approval is on for someone who can ask (an account that is not an
+ * administrator's and not disabled) and a default it needs is missing.
+ */
+static gboolean
+users_warning(
+	gchar    **words,
+	gchar    **href,
+	gchar    **label,
+	gpointer   user_data
+){
+	AxisRequests *self = user_data;
+	AxisRequestDefaults defaults = { 0 };
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *who = NULL;
+	const gchar *params[2];
+	gint64 people = 0;
+	gboolean movies = FALSE;
+	gboolean series = FALSE;
+
+	if (!axis_requests_get_defaults(self, &defaults, &error)) {
+		g_message("requests: the defaults for requested titles could not be read for the Users page: %s",
+			error->message);
+		return FALSE;
+	}
+	if (defaults.movies_ok && defaults.series_ok)
+		return FALSE;
+	params[0] = defaults.movies_ok ? "false" : "true";
+	params[1] = defaults.series_ok ? "false" : "true";
+	if (!axis_db_pool_exec(self->pool, "SELECT count(*), coalesce(bool_or(request_auto_movies AND $1::boolean), false),"
+	        " coalesce(bool_or(request_auto_series AND $2::boolean), false) FROM app_user WHERE role <> 'admin'"
+	        " AND NOT disabled AND (request_auto_movies AND $1::boolean OR request_auto_series AND $2::boolean)", 2,
+	        params, &result, &error)) {
+		g_message("requests: who has automatic approval could not be read for the Users page: %s", error->message);
+		return FALSE;
+	}
+	axis_db_result_get_int64(result, 0, 0, &people);
+	axis_db_result_get_boolean(result, 0, 1, &movies);
+	axis_db_result_get_boolean(result, 0, 2, &series);
+	if (people <= 0)
+		return FALSE;
+	who = people == 1 ? g_strdup("1 person") : g_strdup_printf("%" G_GINT64_FORMAT " people", people);
+	*words = auto_missing_words(&defaults, movies, series, who);
+	if (*words == NULL)
+		return FALSE;
+	*href = g_strdup("/requests#defaults");
+	*label = g_strdup("Set the defaults");
+	return TRUE;
+}
+
+/*
  * Someone can ask (an account that is not an administrator's and not
  * disabled), and the defaults that place a requested title are missing for a
  * kind: every request of that kind waits, whatever the person's switches
@@ -2212,8 +2333,10 @@ axis_web_requests_register(
 
 	/* A kind whose module is switched off cannot be asked for. */
 	axis_requests_set_registry(self, axis_web_get_registry(web));
-	if (auth != NULL)
+	if (auth != NULL) {
 		axis_web_auth_set_account_gone(auth, account_gone, self);
+		axis_web_auth_set_users_warning(auth, users_warning, self);
+	}
 	axis_web_add_title_actions(web, actions_collect, actions_render, figures_free, self);
 	axis_web_add_attention_source(web, "the requests", waiting_source, self);
 	axis_web_add_attention_source(web, "the approved requests", not_added_source, self);

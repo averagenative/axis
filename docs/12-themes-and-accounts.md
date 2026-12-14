@@ -106,6 +106,15 @@ username does not stop you from changing your password.
      stand one under the other.
    - **Delete this account**, which asks "Delete the account NAME?".
 
+While the **Requests** module is on, the **User accounts** page also warns
+when someone's requests are approved automatically but a default that the
+approval needs is missing. The warning names each missing default, for
+example "Automatic approval is on for 2 people, but the library folder for
+requested movies is missing, so their movie requests wait for you.", and
+the **Set the defaults** link opens the **Defaults** card on the
+**Requests** page. See
+[Let other people ask for titles](20-let-other-people-ask-for-titles.md).
+
 ## Set the default theme and session length (administrators)
 
 1. Open **System**, then **General**, then **Settings**, and find the **Web

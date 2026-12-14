@@ -43,3 +43,11 @@
 - [x] 6.1 **Download leftovers** in the Imports module's navigation, under Activity after Imports, administrators only.
 - [x] 6.2 Tests: `/web/imports/pages` (its place, not for a viewer), `/web/imports/leftovers` (marked while open).
 - [x] 6.3 Guide 05's path to the page.
+
+## 7. A missing default named where automatic approval is on
+
+- [x] 7.1 The defaults read says which of the four exists.
+- [x] 7.2 The warning on a person's row and in New accounts (People who ask).
+- [x] 7.3 The warning on the User accounts page, through a hook the Requests module sets, read on a worker.
+- [x] 7.4 Tests: `/web/requests/switches-and-limits`, `/web/requests/new-account-switches`, `/web/requests/users-warning`.
+- [x] 7.5 Guides 12 and 20.

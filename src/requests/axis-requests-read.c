@@ -1310,13 +1310,17 @@ axis_requests_defaults_read(
 	/* A default that was set and whose folder or profile was removed since
 	 * is gone: a request then waits, and its page says why. */
 	if (!axis_db_conn_exec(conn, "SELECT"
-	        " EXISTS (SELECT 1 FROM library_root WHERE id = $1::bigint AND media_type = 'movies')"
-	        "  AND EXISTS (SELECT 1 FROM quality_profile WHERE id = $2::bigint),"
-	        " EXISTS (SELECT 1 FROM library_root WHERE id = $3::bigint AND media_type = 'tv')"
-	        "  AND EXISTS (SELECT 1 FROM quality_profile WHERE id = $4::bigint)", 4, params, &result, error))
+	        " EXISTS (SELECT 1 FROM library_root WHERE id = $1::bigint AND media_type = 'movies'),"
+	        " EXISTS (SELECT 1 FROM quality_profile WHERE id = $2::bigint),"
+	        " EXISTS (SELECT 1 FROM library_root WHERE id = $3::bigint AND media_type = 'tv'),"
+	        " EXISTS (SELECT 1 FROM quality_profile WHERE id = $4::bigint)", 4, params, &result, error))
 		return FALSE;
-	axis_db_result_get_boolean(result, 0, 0, &defaults->movies_ok);
-	axis_db_result_get_boolean(result, 0, 1, &defaults->series_ok);
+	axis_db_result_get_boolean(result, 0, 0, &defaults->movies_root_ok);
+	axis_db_result_get_boolean(result, 0, 1, &defaults->movies_profile_ok);
+	axis_db_result_get_boolean(result, 0, 2, &defaults->series_root_ok);
+	axis_db_result_get_boolean(result, 0, 3, &defaults->series_profile_ok);
+	defaults->movies_ok = defaults->movies_root_ok && defaults->movies_profile_ok;
+	defaults->series_ok = defaults->series_root_ok && defaults->series_profile_ok;
 	return TRUE;
 }
 

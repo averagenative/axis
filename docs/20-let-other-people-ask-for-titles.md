@@ -187,6 +187,20 @@ request that lists more than three seasons waits for you. A request also
 waits when no default folder and profile are set, or when one of them was
 removed. The request's row says why it waits.
 
+When a switch is on and a default that it needs is missing, Axis says so in
+three places, each with the link **Set the defaults** to the **Defaults**
+card:
+
+- On the person's row, for example "Automatic approval is on for this
+  person, but the library folder for requested movies and the quality
+  profile for requested movies are missing, so their movie requests wait for
+  you."
+- In the **New accounts** card, when a switch for new accounts is on, with
+  "new accounts" in place of "this person".
+- On the **User accounts** page, with the number of people whose requests
+  wait for that reason. An administrator's account and a disabled account
+  are not counted.
+
 To have new accounts start with automatic approval, use the **New accounts**
 card at the top of the same page:
 
@@ -564,6 +578,9 @@ ask for the title either.
   the test suite: a page of the portal, another site, another port or
   scheme, an address with a user name, a malformed one, and none. It has not
   been tried in a real browser.
+- The warnings about a missing default for automatic approval, on a
+  person's row, in **New accounts** and on the **User accounts** page, are
+  covered by the test suite.
 - The portal's own log files (`AXIS_PORTAL_LOG_DIR`) are covered by the test
   suite, under the sanitizers: the real `axis-portal` against a real Axis
   wrote `axis.log` and `access.log` with the requester's name and the
