@@ -73,7 +73,7 @@ services:
 
   axis:
     # EDIT: the published image, or AXIS_IMAGE=localhost/axis:latest.
-    image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:0.1.0-rc7}
+    image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:1.0.0}
     restart: unless-stopped
     logging: *logging
     user: "${PUID:-1000}:${PGID:-1000}"

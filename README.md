@@ -16,9 +16,8 @@ What Axis is not:
   through Prowlarr if you run it.
 - **Not a media server.** Plex and Jellyfin stay your players. Axis tells
   them which folder changed.
-- **Not finished.** Axis is early software. Its public versions so far are
-  release candidates; the newest is 0.1.0-rc7. Start read-only and keep
-  backups. See [Status](#status).
+- **Young.** Axis is early software. Version 1.0.0 is its first release.
+  Start read-only and keep backups. See [Status](#status).
 
 Axis is a single daemon, `axisd`, with a PostgreSQL database and a
 server-rendered web interface built with
@@ -132,13 +131,13 @@ says what has been run for real, and
 unverified, weak or missing. Each guide page also ends with a **Verified**
 note. Axis writes nothing to a library while **Read-only storage** is on.
 
-The release candidate 0.1.0-rc7 holds everything planned for 1.0
-([the list](openspec/project.md#the-10-release)), and is meant to become
-1.0. Since 0.1.0-rc3 it has run on a real installation with a real library,
-against the services it talks to, and the defects that run found are fixed
-in it. That is still two installations, so keep backups. Version 1.0
-follows when this candidate has run for a while with no defect that blocks
-a release.
+Version 1.0.0 is the first release. It holds everything planned for 1.0
+([the list](openspec/project.md#the-10-release)), and more that its first
+real installation asked for. Its release candidates were numbered
+0.1.0-rc1 to 0.1.0-rc7; from 0.1.0-rc3 on they ran on that installation with a real library, against the
+services it talks to, and the defects that run found are fixed in it. That
+is still one installation in daily use, and the newest features have run
+there for hours, not weeks, so keep backups.
 
 ## Quick start
 
@@ -149,9 +148,9 @@ look and cannot change anything.
 You need Linux, `git`, and Docker with the Compose plugin or Podman with
 `podman compose`.
 
-The image is `ghcr.io/averagenative/axis`. The release candidate is published
-under the tag `0.1.0-rc7` and under the moving tag `rc`, for amd64 and
-arm64. The tags `0.1` and `latest` appear with the first final release.
+The image is `ghcr.io/averagenative/axis`. The release is published under
+the tag `1.0.0` and under the moving tags `1.0` and `latest`, for amd64 and
+arm64.
 The tag `nightly` is the main branch as it was last night, for trying a
 change before it is released.
 
@@ -164,11 +163,11 @@ change before it is released.
 
 2. Get the image, in one of two ways:
 
-   - **Pull the release candidate.** The example already names this tag, so
+   - **Pull the release.** The example already names this tag, so
      there is nothing to change:
 
      ```sh
-     docker pull ghcr.io/averagenative/axis:0.1.0-rc7    # or: podman pull
+     docker pull ghcr.io/averagenative/axis:1.0.0    # or: podman pull
      ```
 
    - **Build the image yourself.** This also needs GNU Make. It doesn't need

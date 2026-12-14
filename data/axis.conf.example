@@ -185,7 +185,8 @@ level = info
 # max_total = 500MiB
 
 # true: access.log has a line for static files, the icons and the probes'
-# successes too.
+# successes too, and api.log for a worker's requests for work that were given
+# nothing to do.
 # access_routine = false
 
 [setup]

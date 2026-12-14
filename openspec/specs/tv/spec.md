@@ -130,14 +130,14 @@ A series on disk SHALL stay listed while a disk that holds its files is offline,
 - **THEN** the series stays listed with "a disk offline", and its page names the disk and marks its files "Disk offline"
 
 ### Requirement: A series on disk can be managed
-An administrator SHALL be able to manage a series on disk from its page with a quality profile, a destination and a choice of what to monitor (future episodes by default, every episode, or nothing). Managing SHALL search for nothing. Its episodes on disk SHALL count as in the library, and only the missing episodes it monitors SHALL be wanted. Upgrades of the episodes on disk SHALL follow the quality profile. Removing the series SHALL touch no file, and the series SHALL be listed again as a series on disk.
+An administrator SHALL be able to manage a series on disk from its page with a quality profile, a destination and a choice of what to monitor (future episodes by default, every episode, or nothing). Managing SHALL search for nothing. Its episodes on disk SHALL count as in the library, and only the missing episodes it monitors SHALL be wanted. Upgrades of the episodes on disk SHALL follow the quality profile. Removing the series without its files SHALL touch no file, and the series SHALL be listed again as a series on disk.
 
 #### Scenario: Manage
 - **WHEN** an administrator manages a series on disk monitoring future episodes
 - **THEN** no search is made, its episodes on disk are in the library, and the page says Axis manages it now
 
 #### Scenario: Remove
-- **WHEN** an administrator removes a managed series whose files are on disk
+- **WHEN** an administrator removes a managed series whose files are on disk, keeping "Remove the series only"
 - **THEN** no file is touched, the page says Axis no longer manages it, and it is listed as a series on disk
 
 #### Scenario: Every identified series
@@ -395,15 +395,19 @@ While a button's very search is queued or running, or ended a moment ago, a seri
 - **THEN** the episode's row has a disabled "Waiting for its turn" button and no Search button
 
 ### Requirement: A series' page says what is happening
-A series' page SHALL show, for the series, each season and each episode, one line of what is happening to it: its own search in hand (running since when and what it says, or waiting for its turn and how many are ahead), the download of an episode at its client (how far, how much), else for fifteen minutes what its last search found (found and sent one to a client, found nothing, none acceptable, did not finish and why), else a wider search in hand, for information. The lines SHALL follow the hub: the page follows its series' search topic and its title's topic, and fetches its lines out of band in one request after the last of a burst of changes; while anything is in hand also every 30 seconds; without the stream the page SHALL be right as loaded. Anyone logged in SHALL see the lines; only an administrator the buttons.
+A series' page SHALL show, for the series, each season and each episode, one line of what is happening to it: its own search in hand (running since when and what it says, or waiting for its turn and how many are ahead), the download of an episode at its client (how far, how much), else for fifteen minutes what its last search found (found and sent one to a client, found nothing, none acceptable, did not finish and why), else a wider search in hand, for information. A season's line and its episodes' lines SHALL be drawn with the season's rows, that is when the season is open or once it was opened. The lines SHALL follow the hub: the page follows its series' search topic and its title's topic, and fetches its lines out of band in one request after the last of a burst of changes; while anything is in hand also every 30 seconds; without the stream the page SHALL be right as loaded. The request SHALL name the seasons whose rows the page has, and the answer SHALL read and draw the lines of those seasons alone, besides the series' line. Anyone logged in SHALL see the lines; only an administrator the buttons.
 
 #### Scenario: A download at its client
-- **WHEN** someone opens the page of a series whose S01E03 downloads at 40%
+- **WHEN** someone opens the page of a series whose S01E03 downloads at 40%, with season 1 open
 - **THEN** S01E03's line says it downloads at its client, with how far and how much
 
 #### Scenario: The live fragment
-- **WHEN** the page's probe asks for its lines
-- **THEN** the answer holds every line of the page (and for an administrator every search button) marked to replace its namesake, and no page around them
+- **WHEN** the page's probe asks for its lines, from a page where season 1 is open and season 2 was opened
+- **THEN** the answer holds the series' line and every line of seasons 1 and 2 and their episodes (and for an administrator every search button) marked to replace its namesake, reads the episodes of those two seasons alone, and holds no page around them
+
+#### Scenario: No season open
+- **WHEN** the probe of a page with no season open asks for its lines
+- **THEN** the answer holds the series' line and no line of a season or an episode
 
 ### Requirement: Actions come back to the row or card
 Every action a series' page or its releases page posts SHALL come back to the row or card it was posted from (an episode's row, a season, the settings card, the releases page's place), by the redirect's anchor, with the notice drawn inside that row or card. An episode's Monitor and Stop monitoring (for example Stop monitoring S02E03) SHALL come back with that episode's season open.
@@ -1159,4 +1163,72 @@ An episode with no file SHALL wait as its series' profile's waits say, counted f
 #### Scenario: An air date that moves
 - **WHEN** the metadata sync moves the air date of an episode that waits
 - **THEN** that episode is searched again soon, and paced by its new start; the other episodes are not touched
+
+### Requirement: A series' page reads the season it shows
+A series' page SHALL read the episodes of the one season it opens, and no others. Its header, its state and reason, each season's heading (monitored or not, how many episodes in the library and wanted), the count of gone, held and downloading episodes and of those a change of numbering kept SHALL be counted by the database, by season, and SHALL be the same as the ones derived from every episode's facts. The page SHALL open the season `?season=N` names (none when the series has no such season); else the season that holds `?episode=ID`, or the row a post came back to; else the latest season, never the specials. A closed season SHALL hold no row: the first time a person opens it, its body (its line, its buttons and its rows) SHALL be fetched from `GET /series/<id>/season/<n>` by htmx attributes alone, and a closed season SHALL hold a link to the page with it open ("Show the episodes of season N", "Show the specials"), for a browser without scripts. That route SHALL answer the season's body to htmx, the page with that season open to any other request, and 404 for a series or a season that is not there; it SHALL draw buttons for an administrator only. Of the episodes that need attention the page SHALL read the facts of at most 100, the first by season and number, and SHALL state the exact count of all of them, the ones not read counted in its "more" line with its link.
+
+#### Scenario: The first view of a long series
+- **WHEN** someone opens the page of a series of 26 seasons of 60 episodes and 10 specials
+- **THEN** the page holds the 60 rows of season 26 and no other row, every season's heading with its counts, a link to each closed season, and reads no more episodes' facts than season 26's and those of the episodes that need attention that it names
+
+#### Scenario: Opening a season
+- **WHEN** a person opens the closed season 1
+- **THEN** htmx fetches `GET /series/<id>/season/1`, whose answer is season 1's body with its 60 rows alone, and it takes the place of the link in that season
+
+#### Scenario: Without scripts
+- **WHEN** a browser without scripts follows "Show the episodes of season 1", or asks for `GET /series/<id>/season/1` itself
+- **THEN** it gets the page with season 1 open
+
+#### Scenario: A season that is not there
+- **WHEN** someone asks for `GET /series/<id>/season/27` of a series of 26 seasons
+- **THEN** the answer is 404
+
+#### Scenario: A link to an episode
+- **WHEN** someone opens `/series/<id>?episode=<ID of S07E02>`
+- **THEN** season 7 is open and S07E02's row is on the page
+
+#### Scenario: More episodes need attention than are read
+- **WHEN** 102 episodes of a series need attention
+- **THEN** its page says "102 episodes need attention.", names the reasons of the 100 it read, and counts the other 2 in its "more" line with the link to every episode that needs attention
+
+### Requirement: Many episodes stop being monitored at once from Wanted
+Wanted's Needs attention tab SHALL name each reason with its count, each a link to the tab with that reason alone (`reason=<kind>`), and SHALL show one series' episodes alone when its address names the series (`series=<id>`), saying which series and linking back to every series' without drawing a list of every series; the list's pages SHALL keep both. No tab SHALL grow by more than its tick boxes for this: a page of a hundred episodes on All SHALL stay as it was. For an administrator the tab, and the tab Waiting for Grab this one, SHALL be one plain form: a tick box on every row whose reason not monitoring ends (none on what is in flight), the button "Stop monitoring the selected", and with a reason chosen (on Waiting for Grab this one, always) the button "Stop monitoring all N that need attention for this reason", which carries the episodes the filter lists on every page (at most 500). Anyone else SHALL see the list with no form. A series' page whose episodes need attention SHALL link an administrator to that series' list. The post SHALL be an administrator's, with the CSRF check, SHALL name at most 500 episodes, and SHALL look at each again: it SHALL stop monitoring an episode only when it still needs attention for a reason that not monitoring ends (for the second button, the same reason), as its own tick box on the series' page does, whose history line names the person. It SHALL answer with a redirect back to the tab and its filters, whose notice says how many were changed and how many were left and why, and the Needs attention count SHALL follow.
+
+#### Scenario: One series, one reason
+- **WHEN** an administrator opens Needs attention for the reason "No destination" and one series of three episodes, and selects Stop monitoring all 3 that need attention for this reason
+- **THEN** the three are not monitored, the series' history says "S01E01 not monitored by NAME." for each, the tab says no episode needs attention for this reason, and Needs attention counts one series fewer
+
+#### Scenario: A viewer
+- **WHEN** a user who is not an administrator opens the tab, or posts the form
+- **THEN** the list shows no tick box and no button, and the post is refused with 403
+
+### Requirement: A series can be removed with its files
+The removal of a series SHALL have its own page (`GET /series/<id>/remove`, administrators only), reached from "Remove" under the series' name, from "Remove this series" in its settings card, and from "Remove" on its title's page. The page SHALL write nothing and SHALL offer "Remove the series only", selected, and "Also delete its N files (size) in <folder>", with the review of the files and a tick of its own; deleting SHALL need that choice, its tick and the removal's tick. With its files, the series SHALL be removed at once and its files deleted by a job as the import's requirement says; the administrator SHALL be taken to the job's page. A post that is not complete SHALL change nothing (400); one whose review changed, or that something is in the way of, SHALL change nothing and show the page again (409). Every post SHALL be audited with the person, the count and the size.
+
+#### Scenario: The default
+- **WHEN** an administrator opens the removal's page of a series with files
+- **THEN** "Remove the series only" is selected, the files' choice is not, and the page lists the files that would go
+
+#### Scenario: The files without their tick
+- **WHEN** an administrator posts the removal with the files chosen but without "Yes, delete these N files too"
+- **THEN** the answer is 400, and the series and its files are as they were
+
+#### Scenario: Removed with its files
+- **WHEN** an administrator posts both ticks and the page's digest
+- **THEN** the series is gone, its history says it was removed with its files and by whom, the job's page is next, and once the job ran its files are in the recycle folder and its emptied folders are gone
+
+#### Scenario: A viewer
+- **WHEN** a user who is not an administrator asks for the removal's page, or posts it
+- **THEN** the answer is 403, and no page of the series shows a link to it
+
+### Requirement: The files of one season can be deleted
+An administrator SHALL be able to delete the files of one season and keep the series, from "Delete this season's files" ("Delete the files of the specials") among the season's controls, which a folded season SHALL show from its counts without reading its rows when it has a file. The page (`GET /series/<id>/season/<n>/delete`) SHALL write nothing, SHALL show the review, and SHALL have "Stop monitoring this season" ticked, saying that otherwise Axis sees its episodes as missing and downloads them again. The post SHALL need its tick and the page's digest, SHALL stop monitoring the season when that box is ticked, and SHALL be refused while a download for an episode of the season is on the way. After it the series' page SHALL open at the season, and SHALL say how far the deletion is, with a link to its job, until an hour after the job ends.
+
+#### Scenario: Deleted, the season no longer monitored
+- **WHEN** an administrator confirms the deletion of season 1's files with the box ticked
+- **THEN** season 1 is not monitored, the series' page opens at season 1 and says its files are being deleted, and once the job ran they are in the recycle folder and season 2's files are where they were
+
+#### Scenario: A download on the way
+- **WHEN** a download for an episode of season 1 is on the way
+- **THEN** the page says so and offers no confirmation, and a post is refused with nothing done
 

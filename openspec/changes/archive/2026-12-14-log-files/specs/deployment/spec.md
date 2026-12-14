@@ -38,6 +38,10 @@ The daemon SHALL write one line for each request to the web interface in `access
 - **WHEN** a worker calls the worker API with its token
 - **THEN** `api.log` has one line naming `worker:` and its name, and no file holds the token
 
+#### Scenario: A worker with nothing to do
+- **WHEN** a worker asks for work, is given none, and `log.access_routine` is off
+- **THEN** `api.log` has no line for that request, and it has one for a request for work that is given a job or that fails
+
 #### Scenario: An event stream
 - **WHEN** a browser holds an event stream open and closes it
 - **THEN** `access.log` has no line for it while it is open and one line when it ends, with the milliseconds it was open

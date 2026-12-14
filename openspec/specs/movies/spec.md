@@ -180,17 +180,6 @@ An administrator SHALL be able to have Axis manage a movie on disk from its titl
 - **WHEN** someone who is not an administrator opens a movie on disk
 - **THEN** its state and files are shown, with no form, and it says an administrator can have Axis manage it
 
-### Requirement: Removing a film never deletes its files
-Removing a managed film SHALL NOT delete, move or change a file. When identification links its file on disk, the movie SHALL stay in the list as in library and not managed, and the administrator SHALL be taken to its page, which says so; its history SHALL be shown there. The confirmation SHALL say beforehand that it stays.
-
-#### Scenario: Removed with its file on disk
-- **WHEN** an administrator removes a managed film whose identified file is on disk
-- **THEN** the file is still there, the movie is listed as in library and not managed, and its page says Axis no longer manages it, with its history
-
-#### Scenario: Removed before identification looked at it
-- **WHEN** an administrator removes a managed film whose file an import linked and identification has not looked at yet
-- **THEN** no file is touched, the list is shown, and nothing says the movie stays listed
-
 ### Requirement: A disk that is away never takes a movie out of the list
 A movie whose files are on a disk that is offline SHALL stay in the list and in its counts, and it and its file SHALL say that the disk is offline. A movie on disk whose files a scan of an online disk found gone SHALL no longer be listed.
 
@@ -240,11 +229,15 @@ On a Discover card of a movie that is neither managed nor on disk, the Movies mo
 - **THEN** the browser is sent to the title page, as without one
 
 ### Requirement: A film that needs attention says why and where
-A film that needs attention SHALL say why in the words of its state, and its title page SHALL link that statement to what puts it right on the page (the box of what can be done, the settings card, the blocked import, the Downloads page or the Disks page, by the reason). The Movies list, in every view, and Wanted SHALL link the reason (and the list the state's mark) there; the dashboard SHALL say the most common reason after the count.
+A film that needs attention SHALL say why in the words of its state, and its title page SHALL link that statement to what puts it right on the page (the box of what can be done, the settings card, the blocked import, the Downloads page or the Disks page, by the reason). The Movies list, in every view, and Wanted SHALL link the reason (and the list the state's mark) there; the dashboard SHALL say the most common reason after the count. A film that is not monitored SHALL NOT need attention for a reason about finding it (no destination, an offline destination, a profile that cannot be used, what its last search found): it SHALL be Wanted, "Not monitored", as an episode that is not monitored. What is in flight (an import that is blocked, a download left at its client) SHALL still need attention.
 
 #### Scenario: The list
 - **WHEN** a film's last search found one release and its profile rejected it
 - **THEN** the Movies list's reason and Wanted's link to the box of what can be done on its page
+
+#### Scenario: Not monitored
+- **WHEN** a film whose last search was exhausted is no longer monitored
+- **THEN** it is Wanted with "Not monitored", and Needs attention no longer counts it; a film that is not monitored whose import is blocked still needs attention
 
 ### Requirement: What resolves a film's problem is next to it
 Next to a film's state, its page SHALL offer what resolves the reason it needs attention: for releases the profile rejected, Grab it anyway, a form "Use another quality profile for this movie" that lists every usable profile marked by what the search's own decision would make of those releases (saved through the film's edit, which searches again) and a link to the profile's page; for every other reason an action or a link. An administrator SHALL get the actions; anyone else SHALL get the words and no form.
@@ -631,4 +624,38 @@ A film with no file SHALL wait as its profile's waits say, counted from the late
 #### Scenario: A profile saved with shorter waits
 - **WHEN** an administrator saves a profile with shorter waits, and a film whose last search ended "waiting" has that profile
 - **THEN** that film is searched again soon, and then paced by the new waits; a film of another profile, or one that does not wait, is not touched
+
+### Requirement: Many films stop being monitored at once from Wanted
+Wanted's Needs attention tab SHALL name each reason with its count, each a link to the tab with that reason alone (`reason=<kind>`). For an administrator the tab SHALL be one plain form: a tick box on every row whose reason not monitoring ends (none on what is in flight), the button "Stop monitoring the selected", and with a reason chosen the button "Stop monitoring all N that need attention for this reason", which carries the films the page listed (at most 500). Anyone else SHALL see the list with no form. The post SHALL be an administrator's, with the CSRF check, SHALL name at most 500 films, and SHALL look at each again: it SHALL stop monitoring a film only when it still needs attention for a reason that not monitoring ends (for the second button, the same reason), through the film's own edit, whose history line names the person. It SHALL answer with a redirect back to the tab, whose notice says how many were changed and how many were left and why, and the Needs attention count SHALL follow.
+
+#### Scenario: The ticked films
+- **WHEN** an administrator ticks a film with no indexer, a film with no destination and a film whose import is blocked, and a film removed since, and selects Stop monitoring the selected
+- **THEN** the first two are no longer monitored (the second still with no destination), each history says "Changed by NAME: not monitored.", and the notice says 2 were changed and 2 left: 1 for a blocked import, 1 removed
+
+#### Scenario: Every one of a reason
+- **WHEN** an administrator selects Stop monitoring all 3 that need attention for this reason on "Every acceptable release failed", and since the page was drawn one of them no longer needs attention and the last search of another found only rejected releases
+- **THEN** only the third is changed, and the notice says 1 was changed and 2 left: 1 no longer needed attention, 1 needs attention for another reason now
+
+#### Scenario: Refused
+- **WHEN** a user who is not an administrator posts the form, or a post has no CSRF token, names no film, names more than 500, or is the second button without a reason
+- **THEN** nothing changes and the answer is 403 or 400
+
+### Requirement: Removing a film deletes its files only when a person chooses it
+Removing a managed film SHALL NOT delete, move or change a file unless the administrator chose "Also delete its N files" and ticked "Yes, delete these N files too" on the removal's page (`GET /films/<id>/remove`), which SHALL have "Remove the movie only" selected. Removed without its files, when identification links its file on disk, the movie SHALL stay in the list as in library and not managed, and the administrator SHALL be taken to its page, which says so; its history SHALL be shown there. The page SHALL say beforehand that it stays. Removed with its files, the movie SHALL be removed at once and its files deleted by a job as the import's requirement says, the administrator taken to the job's page. The page SHALL be reached from "Remove" under the movie's state and from "Remove this movie" in its settings card, for administrators only.
+
+#### Scenario: Removed with its file on disk
+- **WHEN** an administrator removes a managed film whose identified file is on disk, keeping "Remove the movie only"
+- **THEN** the file is still there, the movie is listed as in library and not managed, and its page says Axis no longer manages it, with its history
+
+#### Scenario: Removed before identification looked at it
+- **WHEN** an administrator removes a managed film whose file an import linked and identification has not looked at yet, keeping "Remove the movie only"
+- **THEN** no file is touched, the list is shown, and nothing says the movie stays listed
+
+#### Scenario: Removed with its files
+- **WHEN** an administrator removes a film with its file and the subtitle beside it, with both ticks
+- **THEN** the movie is gone, the job's page is next, and once the job ran both files are in the recycle folder and the movie's folder is gone if it was left empty
+
+#### Scenario: The files without their tick
+- **WHEN** an administrator posts the removal with the files chosen but without their tick
+- **THEN** the answer is 400, and the movie and its files are as they were
 
